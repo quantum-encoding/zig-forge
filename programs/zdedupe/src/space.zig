@@ -1428,9 +1428,16 @@ pub const Reader = struct {
     }
 
     /// The build-output layout folder `d` has (buildrule.shapes), from its
-    /// listing in the store: its folders once, its files only when a shape
-    /// still could match.
+    /// listing in the store.
     pub fn shapeOf(self: *const Reader, d: u32) ReadError!?buildrule.Rule {
+        const seen = try self.listingOf(d);
+        return buildrule.shapeOf(&seen);
+    }
+
+    /// Folder `d`'s children as the build-output layouts need them, from its
+    /// listing in the store: its folders once, its files only when a layout
+    /// still could match (every one names a folder).
+    pub fn listingOf(self: *const Reader, d: u32) ReadError!buildrule.Seen {
         const p = try self.dir(d);
         var seen: buildrule.Seen = .{};
         var c = d + 1;
@@ -1439,13 +1446,13 @@ pub const Reader = struct {
             seen.note(try self.dirName(&child), true);
             c = child.subtree_end;
         }
-        if (seen.dirs == 0) return null;
+        if (seen.dirs == 0) return seen;
         for (p.first_file..p.first_file + p.direct_files) |f| {
             const rec = try self.file(f);
             const name = try self.fileName(&rec);
             if (buildrule.Seen.wants(name)) seen.note(name, false);
         }
-        return buildrule.shapeOf(&seen);
+        return seen;
     }
 
     fn directFileNamed(self: *const Reader, parent: u32, name: []const u8) ReadError!?u64 {
@@ -2400,7 +2407,11 @@ pub const View = struct {
         if (rec.parent == no_parent) return null;
         if (buildrule.manifestsFor(name)) |manifests| {
             for (manifests) |m| {
-                if (try self.r.directFileNamed(rec.parent, m) != null) return .build;
+                if (try self.r.directFileNamed(rec.parent, m) != null) {
+                    const listed = try self.r.listingOf(d);
+                    if (buildrule.layoutHolds(name, &listed)) return .build;
+                    break;
+                }
             }
         }
         const parent = try self.r.dir(rec.parent);

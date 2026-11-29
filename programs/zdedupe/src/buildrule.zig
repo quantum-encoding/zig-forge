@@ -8,7 +8,9 @@
 //!   * its name is one of `names`, wherever it is;
 //!   * its name is one of `beside` and its parent holds one of that entry's
 //!     manifests as a regular file (`target` is build output beside
-//!     Cargo.toml, somebody's folder anywhere else);
+//!     Cargo.toml, somebody's folder anywhere else), and, for an entry with
+//!     layouts, it holds what that tool writes (`build` beside
+//!     svelte.config.js is SvelteKit's only with an adapter's layout);
 //!   * it is laid out like one of `shapes`, whatever it is called: a Zig
 //!     cache (`--cache-dir` anywhere) or an Xcode derived-data folder
 //!     (`-derivedDataPath` anywhere). A shape asks for several children of
@@ -43,11 +45,31 @@ pub const names = [_][]const u8{
     ".ruff_cache",
 };
 
+/// What a folder holds directly when one tool wrote it: every one of `dirs`
+/// a folder in it, every one of `files` a regular file. Each has a folder,
+/// so a listing with no folder of interest rules every layout out.
+pub const Layout = struct {
+    dirs: []const []const u8,
+    files: []const []const u8 = &.{},
+};
+
 /// Build folders whose name is too common to trust alone: each counts only
-/// beside a manifest of the tool that writes it.
-pub const beside = [_]struct { name: []const u8, manifests: []const []const u8 }{
+/// beside a manifest of the tool that writes it, and, when it lists
+/// `layouts`, only laid out as one of them.
+pub const beside = [_]struct { name: []const u8, manifests: []const []const u8, layouts: []const Layout = &.{} }{
     .{ .name = "target", .manifests = &.{ "Cargo.toml", "pom.xml" } },
     .{ .name = ".build", .manifests = &.{"Package.swift"} },
+    // SvelteKit's adapter output: adapter-node writes client/ and server/
+    // beside handler.js, adapter-static an _app/ folder. A `build` folder
+    // laid out any other way is somebody's own, even in a SvelteKit project.
+    .{
+        .name = "build",
+        .manifests = &.{ "svelte.config.js", "svelte.config.ts" },
+        .layouts = &.{
+            .{ .dirs = &.{ "client", "server" }, .files = &.{"handler.js"} },
+            .{ .dirs = &.{"_app"} },
+        },
+    },
 };
 
 /// Directly inside a Python virtual environment; see the module doc.
@@ -82,17 +104,24 @@ pub const shapes = [_]Shape{
     },
 };
 
-/// Every name some shape looks for, so a listing can be gathered in one pass.
+/// Every name some shape or `beside` layout looks for, so a listing can be
+/// gathered in one pass.
 pub const shape_names = blk: {
+    var groups: []const []const []const u8 = &.{};
+    for (shapes) |shape| groups = groups ++ .{ shape.dirs, shape.files, shape.any_dirs };
+    for (beside) |b| {
+        for (b.layouts) |layout| {
+            if (layout.dirs.len == 0) @compileError("a layout names at least one folder");
+            groups = groups ++ .{ layout.dirs, layout.files };
+        }
+    }
     var list: []const []const u8 = &.{};
-    for (shapes) |shape| {
-        for ([_][]const []const u8{ shape.dirs, shape.files, shape.any_dirs }) |group| {
-            for (group) |n| {
-                const known = for (list) |have| {
-                    if (std.mem.eql(u8, have, n)) break true;
-                } else false;
-                if (!known) list = list ++ .{n};
-            }
+    for (groups) |group| {
+        for (group) |n| {
+            const known = for (list) |have| {
+                if (std.mem.eql(u8, have, n)) break true;
+            } else false;
+            if (!known) list = list ++ .{n};
         }
     }
     if (list.len > 32) @compileError("Seen holds 32 names");
@@ -113,6 +142,29 @@ pub fn manifestsFor(name: []const u8) ?[]const []const u8 {
         if (std.mem.eql(u8, name, b.name)) return b.manifests;
     }
     return null;
+}
+
+/// Whether a folder called `name`, already beside one of its manifests, is
+/// laid out as its tool writes it; always, for a name with no layouts.
+/// `probe` answers `hasDir(name)` and `hasFile(name)` for the folder's own
+/// direct children, as for `shapeOf`.
+pub fn layoutHolds(name: []const u8, probe: anytype) bool {
+    for (beside) |b| {
+        // zig-lens-ignore: EQL-FOR-SECRETS directory names, not secrets
+        if (!std.mem.eql(u8, name, b.name)) continue;
+        if (b.layouts.len == 0) return true;
+        for (b.layouts) |layout| {
+            if (layoutMatches(layout, probe)) return true;
+        }
+        return false;
+    }
+    return true;
+}
+
+fn layoutMatches(layout: Layout, probe: anytype) bool {
+    for (layout.dirs) |d| if (!probe.hasDir(d)) return false;
+    for (layout.files) |f| if (!probe.hasFile(f)) return false;
+    return true;
 }
 
 /// The shape `probe` describes, if any. `probe` answers `hasDir(name)` and
@@ -203,7 +255,10 @@ fn ruleOfFolder(path: []const u8, z: [:0]const u8) ?Rule {
     if (manifestsFor(name)) |manifests| {
         if (filters.parentDir(path)) |parent| {
             const up: DiskProbe = .{ .dir = parent };
-            for (manifests) |m| if (up.hasFile(m)) return .beside_manifest;
+            const beside_one = for (manifests) |m| {
+                if (up.hasFile(m)) break true;
+            } else false;
+            if (beside_one and layoutHolds(name, DiskProbe{ .dir = path })) return .beside_manifest;
         }
     }
     if (shapeOf(DiskProbe{ .dir = path })) |rule| return rule;
@@ -311,6 +366,32 @@ test "names, and target only beside its manifest" {
     try testing.expectEqual(@as(?Rule, .beside_manifest), try ruleAt(&s, "sw/.build"));
     try testing.expectEqual(@as(?Rule, null), try ruleAt(&s, "notes/target"));
     try testing.expectEqual(@as(?Rule, null), try ruleAt(&s, "a"));
+}
+
+test "build beside svelte.config only in an adapter's layout" {
+    var s = try Scratch.init(testing.allocator, "buildrule-sveltekit");
+    defer s.deinit();
+    // adapter-node and adapter-static output.
+    try mk(&s, &.{ "node", "node/build", "node/build/client", "node/build/client/_app", "node/build/server" }, &.{ "node/svelte.config.js", "node/build/handler.js", "node/build/index.js" });
+    try mk(&s, &.{ "static", "static/build", "static/build/_app", "static/build/_app/immutable" }, &.{ "static/svelte.config.ts", "static/build/index.html" });
+    try testing.expectEqual(@as(?Rule, .beside_manifest), try ruleAt(&s, "node/build"));
+    try testing.expectEqual(@as(?Rule, .beside_manifest), try ruleAt(&s, "static/build"));
+    // A SvelteKit project's own build folder, laid out like no adapter's.
+    try mk(&s, &.{ "own", "own/build", "own/build/scripts" }, &.{ "own/svelte.config.js", "own/build/release.sh" });
+    try testing.expectEqual(@as(?Rule, null), try ruleAt(&s, "own/build"));
+    // The adapter-node layout, but no SvelteKit project beside it.
+    try mk(&s, &.{ "plain", "plain/build", "plain/build/client", "plain/build/server" }, &.{"plain/build/handler.js"});
+    try testing.expectEqual(@as(?Rule, null), try ruleAt(&s, "plain/build"));
+    // handler.js missing (a folder by that name does not count).
+    try mk(&s, &.{ "half", "half/build", "half/build/client", "half/build/server", "half/build/handler.js" }, &.{"half/svelte.config.js"});
+    try testing.expectEqual(@as(?Rule, null), try ruleAt(&s, "half/build"));
+    // _app reached through a link is not a folder in it.
+    try mk(&s, &.{ "linked", "linked/build", "assets" }, &.{"linked/svelte.config.js"});
+    try s.symLink("../../assets", "linked/build/_app");
+    try testing.expectEqual(@as(?Rule, null), try ruleAt(&s, "linked/build"));
+    // target needs no layout: any target beside Cargo.toml still counts.
+    try mk(&s, &.{ "rs", "rs/target" }, &.{"rs/Cargo.toml"});
+    try testing.expectEqual(@as(?Rule, .beside_manifest), try ruleAt(&s, "rs/target"));
 }
 
 test "a Zig cache by its layout, under any name; near misses are not" {

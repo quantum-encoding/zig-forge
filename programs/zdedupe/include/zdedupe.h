@@ -1087,8 +1087,9 @@ const char* zdedupe_results_space_largest(zdedupe_results* r, const char* query_
  * kind), "stale_days": 365 (0: off), "stale_min_bytes": 104857600,
  * "now": epoch seconds | null }. Four kinds, always in this order:
  * build_output (node_modules, zig-out, DerivedData, __pycache__, ...; target
- * only beside Cargo.toml or pom.xml, .build only beside Package.swift; under
- * any name a Zig cache (h/ o/ tmp/ z/), an Xcode derived-data folder
+ * only beside Cargo.toml or pom.xml, .build only beside Package.swift, build
+ * only beside svelte.config.js/.ts in a SvelteKit adapter's layout (client/
+ * server/ handler.js, or _app/); under any name a Zig cache (h/ o/ tmp/ z/), an Xcode derived-data folder
  * (info.plist, Build/, Logs/, Index.noindex/ or ModuleCache.noindex/) or a
  * folder with a valid CACHEDIR.TAG that is not a Python virtual environment
  * (pyvenv.cfg): the shared rule, src/buildrule.zig),
@@ -1159,9 +1160,10 @@ const char* zdedupe_results_space_trash(zdedupe_results* r, const char* items_js
  *
  * What `zdedupe clean` does, for a host: find the build output under some
  * folders (node_modules, target beside Cargo.toml, .build, zig-out,
- * .zig-cache, DerivedData, __pycache__, any folder with a valid
- * CACHEDIR.TAG that is not a Python virtual environment, ...: the core's
- * build-output rule), say whose it is (each folder's project and, where git
+ * .zig-cache, DerivedData, __pycache__, SvelteKit's build, any folder with
+ * a valid CACHEDIR.TAG that is not a Python virtual environment, ...: the
+ * core's build-output rule, found in an agent's .claude/worktrees too,
+ * though nothing else in .claude is read), say whose it is (each folder's project and, where git
  * answers, whether the main checkout already holds that project's work) and
  * which of it can go to the Trash. Only build output is ever moved, never a
  * project, a root or anything else. The answers are the CLI's JSON

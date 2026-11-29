@@ -544,6 +544,7 @@ const Worker = struct {
                 self.stats.excluded += 1;
                 record.skipped += 1;
                 try self.skip(dir_path, name, reason, entry.kind == DT_DIR);
+                if (reason == .credentials and w.agent_worktrees) try self.enterAgentWorktrees(dir_fd, dir_path, name);
                 continue;
             }
 
@@ -693,7 +694,33 @@ const Worker = struct {
         const full = if (name) |n| try self.join(path, n) else path;
         try self.skips.append(self.scratch(), .{ .path = full, .reason = reason, .dir = dir });
     }
+
+    /// `.claude` inside folder `dir_path` was just pruned as a credential
+    /// store, but an agent keeps its git worktrees in `.claude/worktrees`,
+    /// and those hold no keys. When both are real folders (a link is never
+    /// followed) the worktrees are walked like any other folder, and
+    /// `.claude` is recorded as a folder read only in part: incomplete, so it
+    /// is never reported as a copy of another, since nothing else in it is
+    /// listed or read.
+    fn enterAgentWorktrees(self: *Worker, dir_fd: c_int, dir_path: []const u8, name: []const u8) !void {
+        // zig-lens-ignore: EQL-FOR-SECRETS directory names, not secrets
+        if (!std.mem.eql(u8, name, agent_store)) return;
+        const store = pstat.lstatAt(dir_fd, agent_store) catch return;
+        if (!store.isDir()) return;
+        const worktrees = pstat.lstatAt(dir_fd, agent_store ++ "/" ++ agent_worktrees) catch return;
+        if (!worktrees.isDir()) return;
+        const store_path = try self.join(dir_path, name);
+        if (self.shared.walker.record_tree) {
+            try self.dirs.append(self.scratch(), .{ .path = store_path, .incomplete = true, .skipped = 1 });
+        }
+        try self.shared.push(try self.join(store_path, agent_worktrees));
+    }
 };
+
+/// The folder an AI agent keeps its keys and session logs in, pruned as a
+/// credential store, and the folder inside it that holds its git worktrees.
+pub const agent_store = ".claude";
+pub const agent_worktrees = "worktrees";
 
 /// The workers of one walk and what they share, on the heap and reference
 /// counted: the walk holds one reference and each started thread another.
@@ -900,6 +927,10 @@ pub const FastWalker = struct {
     skip_app_libraries: bool = false,
     /// Prune game launcher installs and game libraries.
     skip_game_libraries: bool = false,
+    /// Walk the git worktrees an AI agent keeps in `<repo>/.claude/worktrees`
+    /// though `.claude` itself is pruned as a credential store (see
+    /// `enterAgentWorktrees`).
+    agent_worktrees: bool = false,
     /// Also record dirs, unfollowed symlinks and extra hard links.
     record_tree: bool = false,
     /// macOS: never trigger a download of a cloud placeholder while walking
@@ -1013,6 +1044,12 @@ pub const FastWalker = struct {
 
     pub fn setOneFilesystem(self: *FastWalker, one: bool) void {
         self.one_filesystem = one;
+    }
+
+    /// See `agent_worktrees`. Off by default: a walk that compares folders
+    /// would otherwise meet a `.claude` folder it read only in part.
+    pub fn setAgentWorktrees(self: *FastWalker, on: bool) void {
+        self.agent_worktrees = on;
     }
 
     /// Another app's library packages and game libraries both.
@@ -1697,6 +1734,42 @@ test "an excluded path skips that folder with its contents, or that one file" {
         try std.testing.expectEqual(SkipReason.excluded, skip.reason);
         try std.testing.expect(std.mem.eql(u8, skip.path, folder) == skip.dir);
         try std.testing.expect(std.mem.eql(u8, skip.path, folder) or std.mem.eql(u8, skip.path, file));
+    }
+}
+
+test "agent worktrees under .claude are walked only when asked, and .claude stays left out" {
+    const Scratch = @import("testing_scratch.zig").Scratch;
+    var scratch = try Scratch.init(std.testing.allocator, "agentwt");
+    defer scratch.deinit();
+    try scratch.makeDir("repo");
+    try scratch.makeDir("repo/.claude");
+    try scratch.writeFile("repo/.claude/.credentials.json", "key");
+    try scratch.makeDir("repo/.claude/worktrees");
+    try scratch.makeDir("repo/.claude/worktrees/w1");
+    try scratch.writeFile("repo/.claude/worktrees/w1/a.txt", "x");
+
+    for ([_]bool{ false, true }) |on| {
+        var fw = FastWalker.init(std.testing.allocator);
+        defer fw.deinit();
+        fw.setIncludeHidden(true);
+        fw.setExcludes(&types.Config.credential_excludes);
+        fw.setAgentWorktrees(on);
+        fw.enableTreeRecording();
+        try fw.walk(scratch.path);
+        try fw.finish();
+        // The keys are never listed either way; the worktree's file only when asked.
+        for (fw.files.items) |file| try std.testing.expect(std.mem.indexOf(u8, file.path, ".credentials") == null);
+        try std.testing.expectEqual(@as(usize, if (on) 1 else 0), fw.files.items.len);
+        var store_record: ?DirRecord = null;
+        for (fw.dirs.items) |d| if (std.mem.endsWith(u8, d.path, "/repo/.claude")) {
+            store_record = d;
+        };
+        if (on) {
+            // Read in part, so never a copy of another folder.
+            try std.testing.expect(store_record.?.incomplete);
+        } else {
+            try std.testing.expect(store_record == null);
+        }
     }
 }
 

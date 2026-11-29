@@ -846,6 +846,14 @@ test "suggestions: build output, cache entries, unfinished downloads, large unto
     try fx.write("rs/Cargo.toml", 100);
     try fx.write("rs/target/debug/app", 30_000);
     try fx.write("plans/target/goals.txt", 2_000);
+    // SvelteKit adapter-node output is build output; a SvelteKit project's
+    // own build folder, laid out like no adapter's, is not.
+    try fx.write("sk/svelte.config.js", 100);
+    try fx.write("sk/build/client/_app/start.js", 5_000);
+    try fx.write("sk/build/server/index.js", 5_000);
+    try fx.write("sk/build/handler.js", 500);
+    try fx.write("mine/svelte.config.js", 100);
+    try fx.write("mine/build/notes.txt", 2_000);
     // A cache root is offered entry by entry.
     try fx.write(".cache/pip/wheel.whl", 8_000);
     try fx.write(".cache/huggingface/blob.incomplete", 90_000);
@@ -872,8 +880,10 @@ test "suggestions: build output, cache entries, unfinished downloads, large unto
     try testing.expect(findItem(build_items, "node_modules") != null);
     const target = findItem(build_items, "target") orelse return error.TestUnexpectedResult;
     try testing.expect(std.mem.endsWith(u8, str(target, "path"), "/rs/target"));
-    try testing.expectEqual(@as(usize, 2), build_items.array.items.len);
-    try testing.expectEqual(@as(i64, 2), int(build, "count"));
+    const sk_build = findItem(build_items, "build") orelse return error.TestUnexpectedResult;
+    try testing.expect(std.mem.endsWith(u8, str(sk_build, "path"), "/sk/build"));
+    try testing.expectEqual(@as(usize, 3), build_items.array.items.len);
+    try testing.expectEqual(@as(i64, 3), int(build, "count"));
 
     const caches = field(kindOf(answer, "caches"), "items");
     try testing.expect(findItem(caches, "pip") != null);
@@ -924,7 +934,7 @@ test "suggestions: build output, cache entries, unfinished downloads, large unto
     _ = try parse(arena, s.spaceTrash(items, FakeTrash.callback, &fake));
     const after = try parse(arena, s.spaceSuggest("{}"));
     try testing.expect(findItem(field(kindOf(after, "build_output"), "items"), "target") == null);
-    try testing.expectEqual(@as(i64, 1), int(kindOf(after, "build_output"), "count"));
+    try testing.expectEqual(@as(i64, 2), int(kindOf(after, "build_output"), "count"));
 
     // Below a folder: only what is inside it.
     const in_downloads = std.fmt.allocPrint(arena, "{{\"path\":\"{s}/Downloads\"}}", .{fx.tree.path}) catch unreachable;

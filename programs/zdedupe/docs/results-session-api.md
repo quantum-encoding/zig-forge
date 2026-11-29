@@ -200,7 +200,8 @@ One exception: inside a temp area (macOS `/private/tmp` and the account's
 `/private/var/folders/<a>/<b>/T`, Linux `/tmp` and `/var/tmp`, Windows
 `%TEMP%`), build output is not protected by where it is: a folder the shared
 build-output rule recognises (`src/buildrule.zig`: Disk Space's build-output
-names, `target`/`.build` beside their manifest, a Zig cache or Xcode
+names, `target`/`.build` beside their manifest, SvelteKit's `build` beside
+its config in an adapter's layout, a Zig cache or Xcode
 derived-data folder by its layout, a CACHEDIR.TAG folder) and everything
 inside it, checked on disk at the time of the call and only when every folder
 between the temp area and it is a real folder. The temp area itself, its

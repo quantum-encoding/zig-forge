@@ -70,7 +70,7 @@ pub const project_manifests = [_][]const u8{
     "package.json", "Cargo.toml",    "build.zig", "Package.swift",  "pyproject.toml",
     "setup.py",     "go.mod",        "pom.xml",   "build.gradle",   "build.gradle.kts",
     "Gemfile",      "composer.json", "deno.json", "CMakeLists.txt", "meson.build",
-    "mix.exs",      "pubspec.yaml",
+    "mix.exs",      "pubspec.yaml",  "svelte.config.js", "svelte.config.ts",
 };
 
 comptime {
@@ -313,6 +313,9 @@ pub fn scan(gpa: Allocator, io: Io, opts: Options) !Report {
         // one may be), so each is judged on disk below.
         fw.setExcludeCacheDirs(false);
         fw.setExcludes(&walk_excludes);
+        // An agent's worktrees under <repo>/.claude/worktrees are checkouts
+        // like any other, each with its own build output.
+        fw.setAgentWorktrees(true);
         fw.setThreads(opts.threads);
         fw.setMonitor(opts.monitor);
         // From macOS `/`, the Data volume is walked through its firmlinks
@@ -364,6 +367,9 @@ pub fn scan(gpa: Allocator, io: Io, opts: Options) !Report {
         // own records: folders it entered and regular files it listed.
         var listings: std.StringHashMapUnmanaged(buildrule.Seen) = .empty;
         defer listings.deinit(gpa);
+        // Beside a manifest, waiting on their own listing for the layout check.
+        var beside: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer beside.deinit(gpa);
         for (fw.dirs.items) |d| {
             const name = filters.baseName(d.path);
             const parent = filters.parentDir(d.path) orelse continue;
@@ -376,7 +382,7 @@ pub fn scan(gpa: Allocator, io: Io, opts: Options) !Report {
             const have = markers.get(parent) orelse 0;
             for (manifests) |m| {
                 if (have & manifestBit(m).? != 0) {
-                    try candidates.append(a, .{ .path = try a.dupe(u8, d.path), .rule = .beside_manifest });
+                    try beside.append(gpa, d.path);
                     break;
                 }
             }
@@ -386,6 +392,12 @@ pub fn scan(gpa: Allocator, io: Io, opts: Options) !Report {
             if (!buildrule.Seen.wants(name)) continue;
             const seen = listings.getPtr(filters.parentDir(f.path) orelse continue) orelse continue;
             seen.note(name, false);
+        }
+        const nothing_listed: buildrule.Seen = .{};
+        for (beside.items) |path| {
+            const listed = listings.getPtr(path) orelse &nothing_listed;
+            if (!buildrule.layoutHolds(filters.baseName(path), listed)) continue;
+            try candidates.append(a, .{ .path = try a.dupe(u8, path), .rule = .beside_manifest });
         }
         var listing_it = listings.iterator();
         while (listing_it.next()) |kv| {
@@ -691,8 +703,10 @@ fn hostTrash(a: Allocator, host: HostTrash, path: []const u8) MoveOutcome {
 
 fn resolveRoots(a: Allocator, given: []const []const u8) ![]Root {
     const roots = try a.alloc(Root, given.len);
-    for (given, roots) |g, *r| {
+    const devs = try a.alloc(u64, given.len);
+    for (given, roots, devs) |g, *r, *dev| {
         r.* = .{ .given = g, .path = g };
+        dev.* = 0;
         const real = gitinfo.realPath(a, g) orelse {
             r.err = "cannot be read";
             continue;
@@ -704,20 +718,50 @@ fn resolveRoots(a: Allocator, given: []const []const u8) ![]Root {
             continue;
         };
         if (!st.isDir()) r.err = "not a folder";
+        dev.* = st.dev;
     }
-    // A root inside another (or given twice) would be reported twice.
+    // A root inside another (or given twice) would be reported twice, unless
+    // the walk of the outer one never reaches it.
     for (roots, 0..) |*r, i| {
         if (r.err != null) continue;
         for (roots, 0..) |other, j| {
             if (i == j or other.err != null) continue;
             const same = std.mem.eql(u8, r.path, other.path);
-            if ((same and j < i) or (!same and filters.isAtOrUnder(r.path, other.path))) {
+            const inside = !same and filters.isAtOrUnder(r.path, other.path) and
+                devs[i] == devs[j] and walkReaches(other.path, r.path);
+            if ((same and j < i) or inside) {
                 r.err = "inside another root";
                 break;
             }
         }
     }
     return roots;
+}
+
+/// Whether the finding walk from root `outer` reaches `inner`, a folder on
+/// the same volume below it: not when a folder on the way, `inner` itself
+/// included, is one the walk prunes without a word, a credential store
+/// (bar an agent's `.claude/worktrees`, which it enters) or another app's
+/// library. Build output it prunes is a finding, so what lies inside that
+/// is reported with it.
+fn walkReaches(outer: []const u8, inner: []const u8) bool {
+    var parts = std.mem.tokenizeScalar(u8, inner[filters.trimSep(outer).len..], '/');
+    while (parts.next()) |part| {
+        const credential = for (types.Config.credential_excludes) |c| {
+            // zig-lens-ignore: EQL-FOR-SECRETS directory names, not secrets
+            if (std.mem.eql(u8, c, part)) break true;
+        } else false;
+        if (credential) {
+            const next = parts.peek() orelse return false;
+            // zig-lens-ignore: EQL-FOR-SECRETS directory names, not secrets
+            const agent = std.mem.eql(u8, part, fast_walker.agent_store) and std.mem.eql(u8, next, fast_walker.agent_worktrees);
+            if (!agent) return false;
+        }
+        for (types.Config.app_library_suffixes) |suffix| {
+            if (std.ascii.endsWithIgnoreCase(part, suffix)) return false;
+        }
+    }
+    return true;
 }
 
 fn mainRoots(a: Allocator, given: []const []const u8) ![]const []const u8 {
@@ -960,7 +1004,7 @@ fn stillBuildOutput(a: Allocator, b: *const BuildDir) ?[]const u8 {
     if (!st.isDir()) return "is no longer a folder (gone, or now a link)";
     return switch (b.rule) {
         .name => "is no longer build output",
-        .beside_manifest => "its manifest is gone, so it is no longer build output",
+        .beside_manifest => "its manifest is gone or its layout changed, so it is no longer build output",
         .cachedir_tag => "its CACHEDIR.TAG is gone, so it is no longer build output",
         .zig_cache, .xcode_derived_data => "its layout changed, so it is no longer build output",
     };
@@ -2310,6 +2354,107 @@ test "clean never takes a root, and reports a root inside another once" {
     try testing.expect(try f.scratch.exists("node_modules"));
     try testing.expectEqual(@as(u64, 0), report.roots[3].build_dirs);
     try testing.expect(try f.scratch.exists("crate/target/y"));
+}
+
+test "clean finds an agent's worktrees under .claude, and SvelteKit adapter output, never .claude's keys" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var f = try Fixture.init(a, "clean-agent-worktrees");
+    defer f.deinit();
+    const s = &f.scratch;
+    try s.makeDir("repo");
+    try s.writeFile("repo/package.json", "{}");
+    try s.makeDir("repo/.claude");
+    try s.writeFile("repo/.claude/.credentials.json", "key");
+    try s.makeDir("repo/.claude/projects");
+    try s.makeDir("repo/.claude/projects/node_modules");
+    // An agent's worktree of a SvelteKit app: packages and adapter-node output.
+    const wt = "repo/.claude/worktrees/agent-a1";
+    try s.makeDir("repo/.claude/worktrees");
+    try s.makeDir(wt);
+    try s.writeFile(wt ++ "/package.json", "{}");
+    try s.writeFile(wt ++ "/svelte.config.js", "export default {}");
+    try s.makeDir(wt ++ "/node_modules");
+    try s.writeFile(wt ++ "/node_modules/pkg.js", "1");
+    try s.makeDir(wt ++ "/build");
+    try s.makeDir(wt ++ "/build/client");
+    try s.makeDir(wt ++ "/build/server");
+    try s.writeFile(wt ++ "/build/handler.js", "2");
+    // The same app's own build folder in a second checkout, laid out like no adapter's.
+    try s.makeDir("app");
+    try s.writeFile("app/package.json", "{}");
+    try s.writeFile("app/svelte.config.ts", "export default {}");
+    try s.makeDir("app/build");
+    try s.writeFile("app/build/release.sh", "3");
+    // A worktrees link elsewhere is not followed.
+    try s.makeDir("other");
+    try s.makeDir("other/.claude");
+    try s.makeDir("elsewhere");
+    try s.makeDir("elsewhere/node_modules");
+    try s.symLink("../../elsewhere", "other/.claude/worktrees");
+
+    var report = try run(testing.allocator, testing.io, .{
+        .roots = &.{f.path(a, ".")},
+        .main_roots = &.{f.path(a, "none")},
+        .guard_fn = Fixture.guard,
+        .guard_ctx = &f,
+        .git_exe = "/nonexistent/zdedupe/git",
+        .trash_fn = fakeTrash,
+        .now = realtimeSeconds() + 2 * std.time.s_per_day,
+    }, true);
+    defer report.deinit();
+    var paths: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (report.build_dirs) |b| try paths.append(a, b.path);
+    const has = struct {
+        fn contains(list: []const []const u8, want: []const u8) bool {
+            for (list) |p| if (std.mem.eql(u8, p, want)) return true;
+            return false;
+        }
+    }.contains;
+    try testing.expect(has(paths.items, f.path(a, wt ++ "/node_modules")));
+    try testing.expect(has(paths.items, f.path(a, wt ++ "/build")));
+    try testing.expect(has(paths.items, f.path(a, "elsewhere/node_modules")));
+    // Nothing else in .claude is walked, and the project's own build stays its own.
+    try testing.expect(!has(paths.items, f.path(a, "repo/.claude/projects/node_modules")));
+    try testing.expect(!has(paths.items, f.path(a, "app/build")));
+    try testing.expectEqual(@as(usize, 3), report.build_dirs.len);
+}
+
+test "clean keeps a root the outer walk never reaches, and drops one it does" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var f = try Fixture.init(a, "clean-nested-roots");
+    defer f.deinit();
+    const s = &f.scratch;
+    try s.makeDir("repo");
+    try s.makeDir("repo/.claude");
+    try s.makeDir("repo/.claude/worktrees");
+    try s.makeDir("repo/.claude/worktrees/w1");
+    try s.writeFile("repo/.claude/worktrees/w1/package.json", "{}");
+    try s.makeDir("repo/.claude/worktrees/w1/node_modules");
+    try s.makeDir("keys");
+    try s.makeDir("keys/.ssh");
+    try s.makeDir("keys/.ssh/tool");
+    try s.writeFile("keys/.ssh/tool/package.json", "{}");
+    try s.makeDir("keys/.ssh/tool/node_modules");
+
+    var report = try run(testing.allocator, testing.io, .{
+        .roots = &.{ f.path(a, "."), f.path(a, "repo/.claude/worktrees"), f.path(a, "keys/.ssh/tool") },
+        .main_roots = &.{f.path(a, "none")},
+        .guard_fn = Fixture.guard,
+        .guard_ctx = &f,
+        .git_exe = "/nonexistent/zdedupe/git",
+        .trash_fn = fakeTrash,
+        .now = realtimeSeconds() + 2 * std.time.s_per_day,
+    }, true);
+    defer report.deinit();
+    // The outer walk enters .claude/worktrees, so that root would report twice.
+    try testing.expectEqualStrings("inside another root", report.roots[1].err.?);
+    // It never enters .ssh: a root named inside it is scanned on its own.
+    try testing.expect(report.roots[2].err == null);
+    try testing.expectEqual(@as(usize, 2), report.build_dirs.len);
 }
 
 test "clean with git: verdicts for each checkout and the project of each build folder" {

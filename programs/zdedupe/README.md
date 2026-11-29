@@ -69,7 +69,10 @@ named `node_modules`, `bower_components`, `.zig-cache`, `zig-cache`,
 `zig-out`, `DerivedData`, `__pycache__`, `.next`, `.nuxt`, `.svelte-kit`,
 `.turbo`, `.parcel-cache`, `.tox`, `.mypy_cache`, `.pytest_cache` or
 `.ruff_cache`; `target` beside `Cargo.toml` or `pom.xml`; `.build` beside
-`Package.swift`; whatever it is called, a Zig cache (folders `h/`, `o/`,
+`Package.swift`; `build` beside `svelte.config.js` or `svelte.config.ts`
+when laid out as a SvelteKit adapter writes it (`client/`, `server/` and
+`handler.js`, or `_app/`), so a project's own `build` folder is not;
+whatever it is called, a Zig cache (folders `h/`, `o/`,
 `tmp/` and `z/`) or an Xcode derived-data folder (`info.plist`, `Build/`,
 `Logs/`, and `Index.noindex/` or `ModuleCache.noindex/`); and any folder
 carrying a valid CACHEDIR.TAG, except a Python virtual environment
@@ -81,7 +84,14 @@ together.
 Roots are resolved to their real path. The walk stays on the roots'
 filesystems, never follows a link, never enters `.git` / `.hg` / `.svn` /
 `.bzr` or a credential store (`Config.credential_excludes`), and does not look
-for build output inside build output. A root is the scope, never a finding.
+for build output inside build output. One part of a credential store is
+walked: an AI agent's git worktrees in `<repo>/.claude/worktrees`, when
+both are real folders. Nothing else in `.claude` is listed or read, and
+the duplicate scan and Disk Space still leave all of it out. A root is the
+scope, never a finding. A root inside another is reported as "inside
+another root" when the outer walk reaches it; one it never reaches (inside
+a credential store, another app's library or another volume) is scanned on
+its own.
 
 **Identical copies** are found by content with the directory analysis
 (`src/dirs.zig`) over the build folders: names, bytes and links all match, and
@@ -91,7 +101,8 @@ a folder with anything unreadable in it is never a copy.
 its root, holding `.git` or a manifest (`package.json`, `Cargo.toml`,
 `build.zig`, `Package.swift`, `pyproject.toml`, `setup.py`, `go.mod`,
 `pom.xml`, `build.gradle(.kts)`, `Gemfile`, `composer.json`, `deno.json`,
-`CMakeLists.txt`, `meson.build`, `mix.exs`, `pubspec.yaml`). Every checkout
+`CMakeLists.txt`, `meson.build`, `mix.exs`, `pubspec.yaml`,
+`svelte.config.js`, `svelte.config.ts`). Every checkout
 under a root, and every outermost project, is reported too, build output or
 not; a checkout inside build output (a package manager's) is part of that
 output. For each, git (run read-only: `--no-optional-locks`,
