@@ -415,6 +415,7 @@ fn runClean(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !voi
     defer main_roots.deinit(allocator);
     var json = false;
     var move = false;
+    var delete = false;
     var caches = false;
     var older: i64 = clean.default_older_s;
     var threads: u32 = 0;
@@ -429,6 +430,8 @@ fn runClean(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !voi
             json = true;
         } else if (std.mem.eql(u8, arg, "--trash")) {
             move = true;
+        } else if (std.mem.eql(u8, arg, "--delete")) {
+            delete = true;
         } else if (std.mem.eql(u8, arg, "--caches")) {
             caches = true;
         } else if (std.mem.eql(u8, arg, "--older")) {
@@ -456,6 +459,7 @@ fn runClean(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !voi
         printCleanHelp();
         std.process.exit(1);
     }
+    if (move and delete) fatal("--trash and --delete: choose one");
 
     var result = try clean.run(allocator, io, .{
         .roots = roots.items,
@@ -463,7 +467,8 @@ fn runClean(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !voi
         .older_s = older,
         .threads = threads,
         .caches = caches,
-    }, move);
+        .permanently = delete,
+    }, move or delete);
     defer result.deinit();
 
     var out: Io.Writer.Allocating = .init(allocator);
@@ -492,7 +497,8 @@ fn printCleanHelp() void {
         \\zdedupe clean - build leftovers: where they are, whose they are, what can go
         \\
         \\USAGE:
-        \\  zdedupe clean [--json] [--trash] [--older AGE] [--main-roots DIR]... <ROOTS...>
+        \\  zdedupe clean [--json] [--trash | --delete] [--caches] [--older AGE]
+        \\                [--main-roots DIR]... <ROOTS...>
         \\
         \\Reports, for every build-output folder under ROOTS, its size on disk, file
         \\count, newest modification, kind and project; the sets of identical build
@@ -504,11 +510,13 @@ fn printCleanHelp() void {
         \\node_modules, bower_components, .zig-cache, zig-cache, zig-out, DerivedData,
         \\__pycache__, .next, .nuxt, .svelte-kit, .turbo, .parcel-cache, .tox,
         \\.mypy_cache, .pytest_cache, .ruff_cache; target beside Cargo.toml or
-        \\pom.xml; .build beside Package.swift; under any name, a Zig cache (h/ o/
-        \\tmp/ z/) or Xcode derived data (info.plist, Build/, Logs/, *.noindex/);
-        \\and any folder with a valid CACHEDIR.TAG, except a Python virtual
-        \\environment (pyvenv.cfg). Nothing else is ever moved, and whole project
-        \\copies never.
+        \\pom.xml; .build beside Package.swift; build beside svelte.config.js or .ts
+        \\when laid out as a SvelteKit adapter writes it; under any name, a Zig cache
+        \\(h/ o/ tmp/ z/) or Xcode derived data (info.plist, Build/, Logs/,
+        \\*.noindex/); and any folder with a valid CACHEDIR.TAG, except a Python
+        \\virtual environment (pyvenv.cfg). Nothing else is ever moved, and whole
+        \\project copies never. Credential stores are never entered, except an AI
+        \\agent's git worktrees in <repo>/.claude/worktrees.
         \\
         \\OPTIONS:
         \\  --json             The JSON document (schema zdedupe-clean/1, README)
@@ -517,24 +525,28 @@ fn printCleanHelp() void {
         \\                     area such as /private/tmp is not), not inside .git, read
         \\                     completely, and nothing in them modified or changed
         \\                     for AGE. Each is checked again just before it moves,
-        \\                     and stays if a running process is using it.
-        \\                     Never deletes anything permanently. Caches (a folder
-        \\                     found only by its CACHEDIR.TAG that is not a Cargo
-        \\                     build: model and package downloads) stay.
-        \\  --caches           With --trash, move caches too.
+        \\                     and stays if a running process is using it. Caches (a
+        \\                     folder found only by its CACHEDIR.TAG that is not a
+        \\                     Cargo build: model and package downloads) stay.
+        \\  --delete           Delete eligible build folders permanently instead, after
+        \\                     the same checks, each just before it goes. Links inside
+        \\                     are removed, never followed; a volume mounted inside one
+        \\                     is left alone. There is no undo.
+        \\  --caches           With --trash or --delete, take caches too.
         \\  --older AGE        30m, 24h, 3d, 2w (default 24h, at least 10m)
         \\  --main-roots DIR   Where main checkouts live, searched 4 levels deep for
         \\                     repos with the same origin (repeatable, or DIR:DIR;
         \\                     default ~/work)
         \\  -j, --threads N    Walk and hash threads (0 = auto)
         \\
-        \\Without --trash nothing is changed; the report says what --trash would move.
-        \\Exit status is 1 when no root could be scanned.
+        \\Without --trash or --delete nothing is changed; the report says what would
+        \\go. Exit status is 1 when no root could be scanned.
         \\
         \\EXAMPLES:
         \\  zdedupe clean /private/tmp/claude-502 ~/.baton/scratch
         \\  zdedupe clean --json ~/work/app/.claude/worktrees > clean.json
         \\  zdedupe clean --trash --older 3d ~/.baton/scratch
+        \\  zdedupe clean --delete --older 10m --json ~/work/app/.claude/worktrees/x
         \\
     );
 }

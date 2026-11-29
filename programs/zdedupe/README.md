@@ -50,18 +50,21 @@ whether that project's work is safe elsewhere, and on request moves the stale
 build output to the Trash.
 
 ```
-zdedupe clean [--json] [--trash] [--older AGE] [--main-roots DIR]... [-j N] <ROOTS...>
+zdedupe clean [--json] [--trash | --delete] [--caches] [--older AGE] [--main-roots DIR]... [-j N] <ROOTS...>
 
 --json             the JSON document below instead of the text report
---trash            move eligible build folders to the Trash (never a permanent delete)
+--trash            move eligible build folders to the Trash
+--delete           delete eligible build folders permanently instead, after the same
+                   checks (links inside removed, never followed; no undo)
+--caches           with --trash or --delete, take caches too
 --older AGE        how long nothing in a folder may have changed: 30m, 24h, 3d, 2w
                    (default 24h, at least 10m)
 --main-roots DIR   where main checkouts live (repeatable, or DIR:DIR; default ~/work)
 -j, --threads N    walk and hash threads (0 = auto)
 ```
 
-Without `--trash` nothing on disk changes, and the report says what `--trash`
-would move. Exit status 1 means no root could be scanned.
+Without `--trash` or `--delete` nothing on disk changes, and the report says
+what would go. Exit status 1 means no root could be scanned.
 
 **Build output** is the core's own definition (`src/buildrule.zig`), the one
 Disk Space suggests from and protection's temp-area exception asks: a folder
@@ -123,8 +126,10 @@ remote-tracking ref. The verdict:
 
 With no `git` the report says so and gives no verdicts.
 
-**What `--trash` moves**: only build folders, only to the Trash, and only
-those that lie below a root (never a root), are not and do not hold a
+**What `--trash` and `--delete` take**: only build folders, to the Trash (or,
+with `--delete`, deleted for good through `src/remove.zig`: descriptors only,
+links removed and never followed, never onto another volume), and only those
+that lie below a root (never a root), are not and do not hold a
 protected location (`src/protect.zig`, applied to the real path; build output
 in a temp area such as `/private/tmp` or `$TMPDIR` is not protected by where
 it is, everything else there is), are not inside a
@@ -222,7 +227,8 @@ going away changes `schema`.
   }],
   "totals": { "build_dirs": 4, "bytes": 3800000000, "files": 9900,
               "duplicate_reclaimable": 420000000, "eligible": 0, "eligible_bytes": 0 },
-  "trash": null                          // with --trash:
+  "trash": null                          // with --trash or --delete (each
+                                         // trashed_as null after --delete):
   // { "moved":   [{ "path": "...", "bytes": 1, "trashed_as": "/Users/me/.Trash/node_modules" }],
   //   "skipped": [{ "path": "...", "bytes": 1, "reason": "changed too recently (see newest_change)" }],
   //   "bytes_moved": 1 }

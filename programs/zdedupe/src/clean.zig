@@ -23,7 +23,8 @@
 //!     gitinfo.zig says where its main code lives and whether this copy holds
 //!     work found nowhere else.
 //!
-//! **What it may change: build output, to the Trash, nothing else.** A build
+//! **What it may change: build output, to the Trash or (`permanently`)
+//! deleted for good, nothing else.** A build
 //! folder is eligible when nothing in it, the folders included, was modified
 //! or had its status changed for `older_s` (default a day): a status change
 //! is set by the system, so an unpacker that restores old modification
@@ -206,6 +207,9 @@ pub const Report = struct {
     projects: []Project = &.{},
     git_version: ?[]const u8 = null,
     trash: ?TrashRun = null,
+    /// `trash` deleted the folders for good instead of moving them (the text
+    /// report says so; the JSON's `trashed_as` is null for each either way).
+    deleted: bool = false,
 
     pub fn deinit(self: *Report) void {
         self.arena.deinit();
@@ -536,11 +540,15 @@ pub fn scan(gpa: Allocator, io: Io, opts: Options) !Report {
     return report;
 }
 
-/// Scan, then move every eligible build folder to the Trash.
+/// Scan, then move every eligible build folder to the Trash, or with
+/// `opts.permanently` delete each for good, after the same checks.
 pub fn run(gpa: Allocator, io: Io, opts: Options, move: bool) !Report {
     var report = try scan(gpa, io, opts);
     errdefer report.deinit();
-    if (move) try trashEligible(gpa, &report, opts);
+    if (move) {
+        try trashEligible(gpa, &report, opts);
+        report.deleted = opts.permanently;
+    }
     return report;
 }
 
@@ -1453,8 +1461,13 @@ pub fn writeText(report: *const Report, out: *Io.Writer) !void {
 
     try out.writeAll("\n");
     if (report.trash) |t| {
-        try out.print("Moved to the Trash: {s} in {d} folder{s}\n", .{ types.formatBytes(t.bytes_moved, &size_buf), t.moved.len, plural(t.moved.len) });
-        for (t.moved) |m| try out.print("  {s:>10}  {s}\n              now {s}\n", .{ types.formatBytes(m.bytes, &size_buf), m.path, m.trashed_as orelse "in the Trash" });
+        if (report.deleted) {
+            try out.print("Deleted permanently: {s} in {d} folder{s}\n", .{ types.formatBytes(t.bytes_moved, &size_buf), t.moved.len, plural(t.moved.len) });
+            for (t.moved) |m| try out.print("  {s:>10}  {s}\n", .{ types.formatBytes(m.bytes, &size_buf), m.path });
+        } else {
+            try out.print("Moved to the Trash: {s} in {d} folder{s}\n", .{ types.formatBytes(t.bytes_moved, &size_buf), t.moved.len, plural(t.moved.len) });
+            for (t.moved) |m| try out.print("  {s:>10}  {s}\n              now {s}\n", .{ types.formatBytes(m.bytes, &size_buf), m.path, m.trashed_as orelse "in the Trash" });
+        }
         if (t.skipped.len > 0) {
             try out.print("Left in place: {d} folder{s}\n", .{ t.skipped.len, plural(t.skipped.len) });
             for (t.skipped) |s| try out.print("  {s:>10}  {s}\n              {s}\n", .{ types.formatBytes(s.bytes, &size_buf), s.path, s.reason });
