@@ -328,3 +328,25 @@ test "without setCaBundle the same request does read the filesystem (the probe s
     } else |_| {}
     try std.testing.expect(NoFilesystemIo.attempts > 0);
 }
+
+test "setCertValidationTime pins the validation clock and stops the trust-store scan" {
+    const gpa = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(gpa, .{});
+    defer threaded.deinit();
+    const io = NoFilesystemIo.wrap(threaded.io());
+
+    var client = http_client.HttpClient.initWithIo(gpa, io);
+    defer client.deinit();
+    // ISRG Root X1's Not Before (crt.sh), as a pinned validation time.
+    const pinned: std.Io.Timestamp = .{ .nanoseconds = 1433415878 * std.time.ns_per_s };
+    client.setCertValidationTime(pinned);
+    try std.testing.expectEqual(pinned.nanoseconds, client.client.now.?.nanoseconds);
+    try std.testing.expect(client.io().vtable == io.vtable);
+
+    if (client.get("https://127.0.0.1:9/", &.{})) |resp| {
+        var r = resp;
+        r.deinit();
+    } else |_| {}
+    try std.testing.expectEqual(@as(usize, 0), NoFilesystemIo.attempts);
+    try std.testing.expectEqual(pinned.nanoseconds, client.client.now.?.nanoseconds);
+}

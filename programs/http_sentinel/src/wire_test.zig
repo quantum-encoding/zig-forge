@@ -598,3 +598,117 @@ test "postExtractHeader, the *StreamToWriter family and PUT/PATCH/DELETE carry m
     try std.testing.expectEqualStrings("patch-body", loopback.requestBody(server.request(3).?));
     try std.testing.expectEqualStrings("DELETE /r HTTP/1.1", loopback.requestLine(server.request(4).?));
 }
+
+// ---------------------------------------------------------------------------
+// Every remaining public entry point, positively: RFC 9112 §3 request-line
+// method, §6.2 body framing, the RFC 9110 status the server sent.
+// ---------------------------------------------------------------------------
+
+fn statusResponse(buf: []u8, status: []const u8) ![]const u8 {
+    return std.fmt.bufPrint(buf, "HTTP/1.1 {s}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok", .{status});
+}
+
+test "every *WithOptions and *StreamToWriter entry point sends its method and body and reports the server's status" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    var w: [8][128]u8 = undefined;
+    const server = try loopback.Server.start(gpa, f.io(), &.{
+        try statusResponse(&w[0], "201 Created"), // postWithOptions
+        try statusResponse(&w[1], "200 OK"), // putWithOptions
+        try statusResponse(&w[2], "202 Accepted"), // patchWithOptions
+        try statusResponse(&w[3], "204 No Content"), // deleteWithOptions (204 carries no body)
+        try statusResponse(&w[4], "201 Created"), // postStreamToWriter
+        try statusResponse(&w[5], "200 OK"), // putStreamToWriter
+        try statusResponse(&w[6], "202 Accepted"), // patchStreamToWriter
+        try statusResponse(&w[7], "410 Gone"), // deleteStreamToWriter
+    });
+    defer server.finish();
+    var buf: [128]u8 = undefined;
+    const target = try url(&buf, server, "/e");
+    const c = &f.client;
+
+    var r0 = try c.postWithOptions(target, &.{}, "p0", .{});
+    defer r0.deinit();
+    var r1 = try c.putWithOptions(target, &.{}, "p1", .{});
+    defer r1.deinit();
+    var r2 = try c.patchWithOptions(target, &.{}, "p2", .{});
+    defer r2.deinit();
+    var r3 = try c.deleteWithOptions(target, &.{}, .{});
+    defer r3.deinit();
+    try std.testing.expectEqual(std.http.Status.created, r0.status);
+    try std.testing.expectEqual(std.http.Status.ok, r1.status);
+    try std.testing.expectEqual(std.http.Status.accepted, r2.status);
+    try std.testing.expectEqual(std.http.Status.no_content, r3.status);
+
+    var out_buf: [16]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&out_buf);
+    const s4 = try c.postStreamToWriter(target, &.{}, "p4", &out, .{});
+    const s5 = try c.putStreamToWriter(target, &.{}, "p5", &out, .{});
+    const s6 = try c.patchStreamToWriter(target, &.{}, "p6", &out, .{});
+    const s7 = try c.deleteStreamToWriter(target, &.{}, &out, .{});
+    try std.testing.expectEqual(std.http.Status.created, s4.status);
+    try std.testing.expectEqual(std.http.Status.ok, s5.status);
+    try std.testing.expectEqual(std.http.Status.accepted, s6.status);
+    try std.testing.expectEqual(std.http.Status.gone, s7.status);
+    try std.testing.expectEqualStrings("okokokok", out.buffered());
+
+    const want = [_][2][]const u8{
+        .{ "POST /e HTTP/1.1", "p0" },  .{ "PUT /e HTTP/1.1", "p1" },
+        .{ "PATCH /e HTTP/1.1", "p2" }, .{ "DELETE /e HTTP/1.1", "" },
+        .{ "POST /e HTTP/1.1", "p4" },  .{ "PUT /e HTTP/1.1", "p5" },
+        .{ "PATCH /e HTTP/1.1", "p6" }, .{ "DELETE /e HTTP/1.1", "" },
+    };
+    for (want, 0..) |wv, i| {
+        const req = server.request(i).?;
+        try std.testing.expectEqualStrings(wv[0], loopback.requestLine(req));
+        try std.testing.expectEqualStrings(wv[1], loopback.requestBody(req));
+    }
+}
+
+test "postStreaming buffers an event stream and yields the WHATWG example events" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const events = "data: YHOO\ndata: +2\ndata: 10\n\ndata: [DONE]\n\n";
+    var wire_buf: [256]u8 = undefined;
+    const wire = try std.fmt.bufPrint(&wire_buf, "HTTP/1.1 202 Accepted\r\nContent-Type: text/event-stream\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ events.len, events });
+    const server = try loopback.Server.start(gpa, f.io(), &.{wire});
+    defer server.finish();
+    var buf: [128]u8 = undefined;
+    const stream = try f.client.postStreaming(try url(&buf, server, "/s"), &.{}, "{}");
+    defer stream.deinit();
+    try std.testing.expectEqual(std.http.Status.accepted, stream.status);
+    try std.testing.expectEqualStrings("YHOO\n+2\n10", stream.next().?.data);
+    try std.testing.expect(stream.next().?.done);
+    try std.testing.expect(stream.next() == null);
+}
+
+test "downloadLargeFile follows more redirects than the default three" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    var r: [4][256]u8 = undefined;
+    const server = try loopback.Server.start(gpa, f.io(), &.{
+        try redirect(&r[0], "301 Moved Permanently", "/1"),
+        try redirect(&r[1], "302 Found", "/2"),
+        try redirect(&r[2], "307 Temporary Redirect", "/3"),
+        try redirect(&r[3], "308 Permanent Redirect", "/4"),
+        final_ok,
+    });
+    defer server.finish();
+    var buf: [128]u8 = undefined;
+    var resp = try f.client.downloadLargeFile(try url(&buf, server, "/0"), &.{}, .{});
+    defer resp.deinit();
+    try std.testing.expectEqualStrings("final", resp.body);
+    try std.testing.expectEqualStrings("GET /4 HTTP/1.1", loopback.requestLine(server.request(4).?));
+}
+
+test "captureError keeps one copy of the latest error body" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.client.captureError("first");
+    f.client.captureError("{\"error\":\"second\"}");
+    try std.testing.expectEqualStrings("{\"error\":\"second\"}", f.client.last_sse_error_body.?);
+}

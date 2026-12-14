@@ -468,5 +468,53 @@
       }
     ],
     "step": "test"
+  },
+  {
+    "id": "API-with-options-method",
+    "finding": "API",
+    "expect": "every *WithOptions and *StreamToWriter entry point",
+    "file": "src/http_client.zig",
+    "find": "        return self.requestBuffered(.PUT, url, headers, body, options);",
+    "replace": "        return self.requestBuffered(.POST, url, headers, body, options);"
+  },
+  {
+    "id": "API-stream-method",
+    "finding": "API",
+    "expect": "every *WithOptions and *StreamToWriter entry point",
+    "file": "src/http_client.zig",
+    "find": "        return self.streamToWriter(.PATCH, url, headers, body, dest, options);",
+    "replace": "        return self.streamToWriter(.PUT, url, headers, body, dest, options);"
+  },
+  {
+    "id": "API-postStreaming-status",
+    "finding": "API",
+    "expect": "postStreaming buffers an event stream",
+    "file": "src/http_client.zig",
+    "find": "            .status = http_response.status,",
+    "replace": "            .status = .ok,"
+  },
+  {
+    "id": "API-download-hops",
+    "finding": "API",
+    "expect": "downloadLargeFile follows more redirects than the default three",
+    "file": "src/http_client.zig",
+    "find": "        opts.max_redirects = 10;",
+    "replace": "        opts.max_redirects = 3;"
+  },
+  {
+    "id": "API-cert-time",
+    "finding": "API",
+    "expect": "setCertValidationTime pins the validation clock",
+    "file": "src/http_client.zig",
+    "find": "        self.client.now = ts;",
+    "replace": "        _ = self;\n        _ = ts;"
+  },
+  {
+    "id": "API-captureError",
+    "finding": "API",
+    "expect": "captureError keeps one copy",
+    "file": "src/http_client.zig",
+    "find": "        self.last_sse_error_body = self.allocator.dupe(u8, body) catch null;",
+    "replace": "        self.last_sse_error_body = self.allocator.dupe(u8, body[0 .. body.len / 2]) catch null;"
   }
 ]
