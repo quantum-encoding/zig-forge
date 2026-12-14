@@ -1,0 +1,1 @@
+{"id":"<UUID_4>","appName":"conf","userId":"u1","lastUpdateTime":"<TS_SECS>","events":[{"id":"row-1","invocationId":"","author":"user","timestamp":"<TS_SECS>","partial":false,"content":{"role":"user","parts":[{"text":"Say hello."}]}}],"state":{}}

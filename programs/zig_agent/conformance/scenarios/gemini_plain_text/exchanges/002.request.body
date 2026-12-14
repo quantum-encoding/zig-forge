@@ -1,0 +1,1 @@
+{"contents":[{"role":"user","parts":[{"text":"Say hello."}]}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true}}}

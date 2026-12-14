@@ -1,0 +1,260 @@
+{
+  "seq": 3,
+  "method": "POST",
+  "path": "/v1/projects/conf-project/locations/global/publishers/google/models/gemini-3.8-flash:streamGenerateContent?alt=sse",
+  "http_version": "HTTP/1.1",
+  "headers": [
+    [
+      "content-type",
+      "application/json"
+    ],
+    [
+      "authorization",
+      "Bearer <KEY>"
+    ],
+    [
+      "accept",
+      "*/*"
+    ],
+    [
+      "host",
+      "127.0.0.1:<PORT>"
+    ],
+    [
+      "content-length",
+      "6392"
+    ]
+  ],
+  "body_json": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "What is in notes.txt?"
+          }
+        ]
+      },
+      {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "name": "read_file",
+              "args": {
+                "path": "notes.txt"
+              }
+            },
+            "thoughtSignature": "c2lnLWdj"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "name": "read_file",
+              "response": {
+                "output": "alpha\nbeta\ngamma"
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "functionDeclarations": [
+          {
+            "name": "run_command",
+            "description": "Run ONE command line (not an argv array) in the working directory and return its output. `|`, `&&`, `||` and `;` are real operators, and the first token of EVERY stage must be an allowlisted binary (ls, cat, grep, rg, find, git, sed, awk, diff, curl, jq, make, cargo, npm, python3, node, …; no `sh`/`bash`, and no `rm`: use `trash`). There is no shell: `>`, globs (`*.rs`), `$VAR` and `$(…)` stay literal text, so nothing is injected. Quotes and backslash escapes are honored (a quoted `|` is an argument). `2>&1` and `2>/dev/null` are understood, as the `stderr` field's merge and discard. Output past `max_output_chars` is truncated with a visible marker; `output_file` keeps all of it. A trailing `&` is refused: use run_in_background. A command still running at the timeout moves to a background task (the result names its bg-N id for task_output and task_stop), or is killed where there are none.",
+            "parametersJsonSchema": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "description": "A command line, e.g. 'git log --oneline -5', 'git status --short | head -20' or 'cargo build && cargo test'. Pipes and chains work; redirection and globbing do not."
+                },
+                "stderr": {
+                  "type": "string",
+                  "enum": [
+                    "merge",
+                    "discard"
+                  ],
+                  "description": "What to do with stderr: merge it into the output (default) or discard it (as 2>/dev/null does)"
+                },
+                "max_output_chars": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Cap on the characters returned to you (default 30000); longer output keeps its start and its end. 0 removes the cap — pair it with output_file for very long output."
+                },
+                "output_file": {
+                  "type": "string",
+                  "description": "Also write the FULL, uncapped output to this file (a path under the working directory), so a capped reply can be followed by read_file"
+                },
+                "timeout": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Seconds to wait for the command before it moves to a background task (default 60, at most 600)"
+                }
+              },
+              "required": [
+                "command"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "read_file",
+            "description": "Read a text file inside the working directory. Returns up to 1500 lines (or your offset/limit window); output past the cap is truncated with a marker saying how to page. Binary files are refused by name rather than dumped, and a directory is refused with list_dir named — this reads files, not folders.",
+            "parametersJsonSchema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "file path, relative to the working directory"
+                },
+                "offset": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "1-based first line"
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "line count (default 1500)"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "write_file",
+            "description": "Write (create or fully replace) a text file inside the working directory. Parent directories are created. For a partial change use edit_file — it proves exactly one place changed.",
+            "parametersJsonSchema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "file path, relative to the working directory"
+                },
+                "content": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "content"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "edit_file",
+            "description": "Replace an exact string in a file inside the working directory. old_string must match EXACTLY ONCE (including whitespace) unless replace_all is set — zero matches is an error, several without replace_all is an error naming the count. This is the precise alternative to sed: it proves exactly what changed.",
+            "parametersJsonSchema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "old_string": {
+                  "type": "string"
+                },
+                "new_string": {
+                  "type": "string"
+                },
+                "replace_all": {
+                  "type": "boolean",
+                  "default": false
+                }
+              },
+              "required": [
+                "path",
+                "old_string",
+                "new_string"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "glob",
+            "description": "Find paths in the working directory matching a glob pattern. Wildcards: * (any chars WITHIN one path segment), ** (any number of path segments, zero included — a/**/b matches a/b), ? (exactly one char). Bracket classes like [ab] are not supported and match literally; matching is case-sensitive. Returns SORTED workdir-relative paths, capped at 500 with a marker when more remain. .git, target, node_modules, and hidden directories are skipped unless the pattern explicitly names them.",
+            "parametersJsonSchema": {
+              "type": "object",
+              "properties": {
+                "pattern": {
+                  "type": "string",
+                  "description": "glob pattern, e.g. src/**/*.rs"
+                },
+                "path": {
+                  "type": "string",
+                  "description": "optional directory to search under (default: the working directory root)"
+                }
+              },
+              "required": [
+                "pattern"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "grep",
+            "description": "Search file CONTENTS in the working directory for a literal substring (v1: no regex). Returns path:line: text, capped at 200 matches with a marker when more remain; lines over 500 chars are clipped. Binary files and files over the load bound are skipped; .git, target, node_modules, and hidden directories are skipped unless the path input is rooted there. Case-sensitive unless ignore_case is set.",
+            "parametersJsonSchema": {
+              "type": "object",
+              "properties": {
+                "pattern": {
+                  "type": "string",
+                  "description": "literal substring to find"
+                },
+                "path": {
+                  "type": "string",
+                  "description": "optional file or directory to search (default: the working directory root)"
+                },
+                "ignore_case": {
+                  "type": "boolean",
+                  "default": false
+                }
+              },
+              "required": [
+                "pattern"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "list_dir",
+            "description": "List one directory of the working directory: directories first (name/), then files (name (N bytes)), sorted by name, capped at 300 entries per call. When more remain the marker says how many and gives the offset to pass for the next page. Use glob to search deeper than one level.",
+            "parametersJsonSchema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "directory to list (default: the working directory root)"
+                },
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "how many entries to skip — page 2 of a capped listing is offset 300"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        ]
+      }
+    ],
+    "generationConfig": {
+      "maxOutputTokens": 65536,
+      "thinkingConfig": {
+        "includeThoughts": true
+      }
+    }
+  },
+  "served_by": "main#2"
+}

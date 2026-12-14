@@ -1,0 +1,12 @@
+{"type":"session","id":"<UUID_1>","model":"conf-model"}
+{"type":"tool_start","id":"call_t","name":"get_time"}
+{"type":"tool_input_progress","id":"call_t","name":"get_time","chars":10,"est_tokens":2}
+{"type":"tool_input_progress","id":"call_t","name":"get_time","chars":21,"est_tokens":5}
+{"type":"usage","tokens_in":300,"tokens_out":12,"context_tokens":300,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":300,"cache_read":0,"cache_write":0,"output_tokens":12,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"client_tool","id":"call_t","tool":"get_time","input":{"zone":"Asia/Tokyo"}}
+{"type":"done","reason":"awaiting_confirmation"}
+{"type":"action_resolved","id":"call_t","decision":"confirm","result":{"time":"09:30"}}
+{"type":"session","id":"<UUID_1>","model":"conf-model"}
+{"type":"text","content":"It is 09:30 in Tokyo."}
+{"type":"usage","tokens_in":640,"tokens_out":20,"context_tokens":340,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":340,"cache_read":0,"cache_write":0,"output_tokens":8,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"end_turn"}}
+{"type":"done","reason":"end_turn"}

@@ -1,0 +1,42 @@
+{
+  "dialect": "openai_chat",
+  "driver": "ffi",
+  "description": "A confirm-class host tool: action_staged, done awaiting_confirmation; the operator's decision goes back through agent_confirm.",
+  "runs": [
+    {
+      "ffi": {
+        "config": {
+          "backend": {
+            "kind": "openai_chat",
+            "base_url": "http://127.0.0.1:{PORT}/v1"
+          },
+          "default_model": "conf-model",
+          "client_tools": [
+            {
+              "name": "run_bash",
+              "description": "Run a shell command on the user's Mac.",
+              "input_schema": {
+                "type": "object",
+                "properties": {
+                  "command": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "command"
+                ],
+                "additionalProperties": false
+              },
+              "confirm": true,
+              "primary_arg": "command"
+            }
+          ]
+        },
+        "plan": [
+          "send {\"message\":\"List my home directory.\"}",
+          "confirm {\"session_id\":\"{SESSION_ID}\",\"action_id\":\"{ACTION_ID}\",\"decision\":{\"type\":\"confirm\",\"client_result\":{\"for_model\":\"exit 0\\nDesktop\\nDocuments\\n\"}}}"
+        ]
+      }
+    }
+  ]
+}

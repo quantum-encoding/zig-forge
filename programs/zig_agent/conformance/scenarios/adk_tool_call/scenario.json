@@ -1,0 +1,53 @@
+{
+  "dialect": "openai_chat",
+  "driver": "launcher",
+  "provider_port": 8000,
+  "description": "ADK projection of two model calls around one read_file call, with cache read and reasoning on a priced model: functionCall/functionResponse events and an execute_tool span.",
+  "runs": [
+    {
+      "launcher": {
+        "app": "conf",
+        "profile_toml": "name = \"conf\"\ndescription = \"conformance\"\n\n[model]\nprovider = \"splash\"\nmodel = \"conf-model\"\n\n[tools]\nbuiltin = [\"read_file\"]\n\n[guardrails]\ntier = \"ro\"\nworkdir = \"{WORKDIR}\"\n",
+        "requests": [
+          {
+            "method": "POST",
+            "path": "/api/apps/conf/users/u1/sessions",
+            "body": {},
+            "capture": {
+              "SESSION_ID": "id"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "/api/run_sse",
+            "body": {
+              "appName": "conf",
+              "userId": "u1",
+              "sessionId": "{SESSION_ID}",
+              "newMessage": {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "What is in notes.txt?"
+                  }
+                ]
+              },
+              "streaming": true
+            },
+            "save": "adk-run.sse"
+          },
+          {
+            "method": "GET",
+            "path": "/api/debug/trace/session/{SESSION_ID}",
+            "save": "adk-trace.json"
+          },
+          {
+            "method": "GET",
+            "path": "/api/apps/conf/users/u1/sessions/{SESSION_ID}",
+            "save": "adk-session.json"
+          }
+        ]
+      }
+    }
+  ]
+}

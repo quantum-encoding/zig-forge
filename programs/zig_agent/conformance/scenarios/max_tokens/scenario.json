@@ -1,0 +1,18 @@
+{
+  "dialect": "openai_chat",
+  "description": "The provider stops with finish_reason length.",
+  "args": [
+    "--base-url",
+    "http://127.0.0.1:{PORT}/v1",
+    "--api-format",
+    "openai",
+    "--model",
+    "conf-model",
+    "--db",
+    "none",
+    "--events",
+    "{EVENTS}",
+    "--json",
+    "Write a long essay."
+  ]
+}

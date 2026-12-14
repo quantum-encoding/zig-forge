@@ -1,0 +1,25 @@
+{
+  "seq": 2,
+  "status": 200,
+  "reason": "OK",
+  "headers": [
+    [
+      "content-type",
+      "text/event-stream"
+    ]
+  ],
+  "chunks": [
+    {
+      "after_ms": 0,
+      "text": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Plan a short greeting.\",\"thought\":true}]},\"index\":0}],\"modelVersion\":\"gemini-3.8-flash\",\"responseId\":\"resp-1\"}\r\n\r\n"
+    },
+    {
+      "after_ms": 0,
+      "text": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hello\"}]},\"index\":0}],\"modelVersion\":\"gemini-3.8-flash\",\"responseId\":\"resp-1\"}\r\n\r\n"
+    },
+    {
+      "after_ms": 0,
+      "text": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\" there.\"}]},\"index\":0,\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":1500,\"candidatesTokenCount\":3,\"thoughtsTokenCount\":12,\"cachedContentTokenCount\":1024,\"totalTokenCount\":1515},\"modelVersion\":\"gemini-3.8-flash\",\"responseId\":\"resp-1\"}\r\n\r\n"
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "seq": 2,
+  "method": "POST",
+  "path": "/v1/projects/conf-project/locations/global/publishers/google/models/gemini-3.8-flash:streamGenerateContent?alt=sse",
+  "http_version": "HTTP/1.1",
+  "headers": [
+    [
+      "content-type",
+      "application/json"
+    ],
+    [
+      "authorization",
+      "Bearer <KEY>"
+    ],
+    [
+      "accept",
+      "*/*"
+    ],
+    [
+      "host",
+      "127.0.0.1:<PORT>"
+    ],
+    [
+      "content-length",
+      "149"
+    ]
+  ],
+  "body_json": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Say hello."
+          }
+        ]
+      }
+    ],
+    "generationConfig": {
+      "maxOutputTokens": 65536,
+      "thinkingConfig": {
+        "includeThoughts": true
+      }
+    }
+  },
+  "served_by": "main#1"
+}

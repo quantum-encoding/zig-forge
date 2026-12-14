@@ -1,0 +1,45 @@
+{
+  "dialect": "openai_chat",
+  "description": "--tools rw: mkdir is a write the guard allows under rw, so the card is staged and the headless host confirms it at once in the same run (action_staged, done awaiting_confirmation, action_resolved, then the resumed turn).",
+  "runs": [
+    {
+      "args": [
+        "--base-url",
+        "http://127.0.0.1:{PORT}/v1",
+        "--api-format",
+        "openai",
+        "--model",
+        "conf-model",
+        "--db",
+        "{HOME}/agent.db",
+        "--events",
+        "{EVENTS}",
+        "--json",
+        "--tools",
+        "rw",
+        "--approvals",
+        "park",
+        "--no-verify",
+        "--deny",
+        "memory",
+        "--deny",
+        "read_skill",
+        "--deny",
+        "write_skill",
+        "--deny",
+        "render_chart",
+        "--deny",
+        "todo_write",
+        "--deny",
+        "context_status",
+        "--deny",
+        "run_in_background",
+        "--deny",
+        "task_output",
+        "--deny",
+        "task_stop",
+        "Run the command."
+      ]
+    }
+  ]
+}

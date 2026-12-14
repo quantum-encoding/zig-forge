@@ -1,0 +1,4 @@
+{"type":"session","id":"<UUID_1>","model":"conf-model"}
+{"type":"text","content":"Once upon"}
+{"type":"error","message":"Cancelled."}
+{"type":"done","reason":"error"}

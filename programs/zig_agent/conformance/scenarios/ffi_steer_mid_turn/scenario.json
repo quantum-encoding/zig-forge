@@ -1,0 +1,41 @@
+{
+  "dialect": "openai_chat",
+  "driver": "ffi",
+  "description": "agent_steer while the first model call is streaming: the message is folded in after that call's tool round (here the client tool's result), before the next model call.",
+  "runs": [
+    {
+      "ffi": {
+        "config": {
+          "backend": {
+            "kind": "openai_chat",
+            "base_url": "http://127.0.0.1:{PORT}/v1"
+          },
+          "default_model": "conf-model",
+          "client_tools": [
+            {
+              "name": "get_time",
+              "description": "Current local time in a time zone.",
+              "input_schema": {
+                "type": "object",
+                "properties": {
+                  "zone": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "zone"
+                ],
+                "additionalProperties": false
+              }
+            }
+          ]
+        },
+        "plan": [
+          "steer_on main#1 Also tell me the date.",
+          "send {\"message\":\"What time is it in Paris?\"}",
+          "confirm {\"session_id\":\"{SESSION_ID}\",\"action_id\":\"{ACTION_ID}\",\"decision\":{\"type\":\"confirm\",\"client_result\":{\"for_model\":\"14:05 CET, 15 Dec\"}}}"
+        ]
+      }
+    }
+  ]
+}

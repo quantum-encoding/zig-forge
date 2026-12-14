@@ -1,0 +1,11 @@
+{"type":"action_resolved","id":"call_a","decision":"confirm","result":{"command":"python3 -c 'print(1)'","status":0,"output":"1\n","timed_out":false}}
+{"type":"session","id":"<UUID_1>","model":"conf-model"}
+{"type":"tool_start","id":"call_b","name":"run_command"}
+{"type":"tool_input_progress","id":"call_b","name":"run_command","chars":17,"est_tokens":4}
+{"type":"tool_input_progress","id":"call_b","name":"run_command","chars":35,"est_tokens":8}
+{"type":"usage","tokens_in":1880,"tokens_out":60,"context_tokens":980,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":980,"cache_read":0,"cache_write":0,"output_tokens":30,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"tool_executing","id":"call_b","name":"run_command","input":{"command":"python3 -c 'print(2)'"}}
+{"type":"tool_result","id":"call_b","name":"run_command","preview":"exit 0\n2\n","data":{"command":"python3 -c 'print(2)'","status":0,"output":"2\n","timed_out":false}}
+{"type":"text","content":"Both ran: 1 and 2."}
+{"type":"usage","tokens_in":2940,"tokens_out":68,"context_tokens":1060,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":1060,"cache_read":0,"cache_write":0,"output_tokens":8,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"end_turn"}}
+{"type":"done","reason":"end_turn"}

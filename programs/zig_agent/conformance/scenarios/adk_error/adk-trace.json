@@ -1,0 +1,1 @@
+[{"name":"invoke_agent conf","start_time":"<TS_NS>","end_time":"<TS_NS>","span_id":"<SPAN_ID_1>","trace_id":"<TRACE_ID_1>","parent_span_id":"","attributes":{"gcp.vertex.agent.invocation_id":"inv-<UUID_2>","gcp.vertex.agent.session_id":"<UUID_4>","gen_ai.operation.name":"invoke_agent","gen_ai.agent.name":"conf"}}]

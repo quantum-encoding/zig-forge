@@ -1,0 +1,5 @@
+{"type":"session","id":"<UUID_1>","model":"conf-model"}
+{"type":"steered","content":"Answer in French."}
+{"type":"text","content":"Bonjour."}
+{"type":"usage","tokens_in":150,"tokens_out":3,"context_tokens":150,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":150,"cache_read":0,"cache_write":0,"output_tokens":3,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"end_turn"}}
+{"type":"done","reason":"end_turn"}

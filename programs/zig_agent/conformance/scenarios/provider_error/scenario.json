@@ -1,0 +1,18 @@
+{
+  "dialect": "openai_chat",
+  "description": "A non-retryable 400: the turn ends with error + done(error).",
+  "args": [
+    "--base-url",
+    "http://127.0.0.1:{PORT}/v1",
+    "--api-format",
+    "openai",
+    "--model",
+    "conf-model",
+    "--db",
+    "none",
+    "--events",
+    "{EVENTS}",
+    "--json",
+    "Say hello."
+  ]
+}

@@ -1,0 +1,235 @@
+{
+  "main": {
+    "method": "POST",
+    "path": "/v1/chat/completions"
+  },
+  "side": [
+    {
+      "match": {
+        "method": "GET",
+        "path": "/api/ps"
+      },
+      "response": {
+        "status": 404,
+        "reason": "Not Found",
+        "headers": [
+          [
+            "content-type",
+            "text/plain"
+          ]
+        ],
+        "chunks": [
+          {
+            "text": "404 page not found"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "method": "GET",
+        "path": "/v1/models"
+      },
+      "response": {
+        "status": 404,
+        "reason": "Not Found",
+        "headers": [
+          [
+            "content-type",
+            "text/plain"
+          ]
+        ],
+        "chunks": [
+          {
+            "text": "404 page not found"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "method": "GET",
+        "path": "/props"
+      },
+      "response": {
+        "status": 404,
+        "reason": "Not Found",
+        "headers": [
+          [
+            "content-type",
+            "text/plain"
+          ]
+        ],
+        "chunks": [
+          {
+            "text": "404 page not found"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "method": "POST",
+        "path": "/api/show"
+      },
+      "response": {
+        "status": 404,
+        "reason": "Not Found",
+        "headers": [
+          [
+            "content-type",
+            "text/plain"
+          ]
+        ],
+        "chunks": [
+          {
+            "text": "404 page not found"
+          }
+        ]
+      }
+    }
+  ],
+  "responses": [
+    {
+      "status": 200,
+      "reason": "OK",
+      "headers": [
+        [
+          "content-type",
+          "text/event-stream"
+        ]
+      ],
+      "chunks": [
+        {
+          "sse": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "conf-model",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "I will read it.\n<invoke name=\""
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "sse": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "conf-model",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "content": "read_file\">\n<parameter name=\"path\">notes.txt</parameter>\n</invoke>"
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "sse": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "conf-model",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "stop"
+              }
+            ]
+          }
+        },
+        {
+          "sse": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "conf-model",
+            "choices": [],
+            "usage": {
+              "prompt_tokens": 900,
+              "completion_tokens": 30,
+              "total_tokens": 930
+            }
+          }
+        },
+        {
+          "sse_raw": "[DONE]"
+        }
+      ]
+    },
+    {
+      "status": 200,
+      "reason": "OK",
+      "headers": [
+        [
+          "content-type",
+          "text/event-stream"
+        ]
+      ],
+      "chunks": [
+        {
+          "sse": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "conf-model",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "alpha, beta, gamma."
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "sse": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "conf-model",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "stop"
+              }
+            ]
+          }
+        },
+        {
+          "sse": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "conf-model",
+            "choices": [],
+            "usage": {
+              "prompt_tokens": 970,
+              "completion_tokens": 8,
+              "total_tokens": 978
+            }
+          }
+        },
+        {
+          "sse_raw": "[DONE]"
+        }
+      ]
+    }
+  ]
+}

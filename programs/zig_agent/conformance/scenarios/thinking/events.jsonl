@@ -1,0 +1,6 @@
+{"type":"session","id":"<UUID_1>","model":"conf-model"}
+{"type":"thinking","content":"The user asks 2+2. "}
+{"type":"thinking","content":"That is 4."}
+{"type":"text","content":"4"}
+{"type":"usage","tokens_in":130,"tokens_out":25,"context_tokens":130,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":130,"cache_read":0,"cache_write":0,"output_tokens":25,"reasoning_tokens":20,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"end_turn"}}
+{"type":"done","reason":"end_turn"}

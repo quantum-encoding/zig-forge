@@ -1,0 +1,23 @@
+{
+  "dialect": "openai_chat",
+  "driver": "ffi",
+  "description": "agent_steer before agent_send: the queued message enters history at the turn's first drain point (steered event) and rides the first request.",
+  "runs": [
+    {
+      "ffi": {
+        "config": {
+          "backend": {
+            "kind": "openai_chat",
+            "base_url": "http://127.0.0.1:{PORT}/v1"
+          },
+          "default_model": "conf-model",
+          "client_tools": []
+        },
+        "plan": [
+          "steer Answer in French.",
+          "send {\"message\":\"Say hello.\"}"
+        ]
+      }
+    }
+  ]
+}

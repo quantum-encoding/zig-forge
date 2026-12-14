@@ -1,0 +1,11 @@
+{"type":"session","id":"<UUID_1>","model":"conf-model"}
+{"type":"tool_start","id":"call_1","name":"read_file"}
+{"type":"tool_input_progress","id":"call_1","name":"read_file","chars":10,"est_tokens":2}
+{"type":"tool_input_progress","id":"call_1","name":"read_file","chars":20,"est_tokens":5,"path":"notes.txt"}
+{"type":"usage","tokens_in":70000,"tokens_out":20,"context_tokens":70000,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":70000,"cache_read":0,"cache_write":0,"output_tokens":20,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"tool_executing","id":"call_1","name":"read_file","input":{"path":"notes.txt"}}
+{"type":"tool_result","id":"call_1","name":"read_file","preview":"alpha\nbeta\ngamma","data":{"path":"notes.txt","lines":3,"offset":1,"shown":3}}
+{"type":"compaction","dropped_units":1,"tokens_before":70043,"tokens_after":20120,"handoff":true,"context_window":100000}
+{"type":"text","content":"notes.txt lists alpha, beta and gamma."}
+{"type":"usage","tokens_in":141000,"tokens_out":70,"context_tokens":900,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":900,"cache_read":0,"cache_write":0,"output_tokens":10,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"end_turn"}}
+{"type":"done","reason":"end_turn"}

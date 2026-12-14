@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "approvals": [
+    {
+      "route": "vertex",
+      "base_url": "http://127.0.0.1:{PORT}",
+      "origin": "http://127.0.0.1:{PORT}",
+      "keys": []
+    }
+  ]
+}

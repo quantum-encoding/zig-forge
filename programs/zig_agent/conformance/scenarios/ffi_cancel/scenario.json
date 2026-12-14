@@ -1,0 +1,23 @@
+{
+  "dialect": "openai_chat",
+  "driver": "ffi",
+  "description": "agent_cancel while the reply is streaming (the provider holds the stream open after one text delta): error Cancelled., done error, rc 4.",
+  "runs": [
+    {
+      "ffi": {
+        "config": {
+          "backend": {
+            "kind": "openai_chat",
+            "base_url": "http://127.0.0.1:{PORT}/v1"
+          },
+          "default_model": "conf-model",
+          "client_tools": []
+        },
+        "plan": [
+          "cancel_on hold_",
+          "send {\"message\":\"Write a long story.\"}"
+        ]
+      }
+    }
+  ]
+}

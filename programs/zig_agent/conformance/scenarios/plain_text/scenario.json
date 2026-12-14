@@ -1,0 +1,18 @@
+{
+  "dialect": "openai_chat",
+  "description": "One prompt, a streamed two-delta text reply, usage on the final chunk.",
+  "args": [
+    "--base-url",
+    "http://127.0.0.1:{PORT}/v1",
+    "--api-format",
+    "openai",
+    "--model",
+    "conf-model",
+    "--db",
+    "none",
+    "--events",
+    "{EVENTS}",
+    "--json",
+    "Say hello."
+  ]
+}

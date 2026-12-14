@@ -1,0 +1,8 @@
+{"type":"session","id":"<UUID_1>","model":"conf-model"}
+{"type":"context_window","model":"conf-model","tokens":50000,"previous":100000,"source":"vllm /v1/models"}
+{"type":"tool_start","id":"call_1","name":"read_file"}
+{"type":"tool_input_progress","id":"call_1","name":"read_file","chars":10,"est_tokens":2}
+{"type":"tool_input_progress","id":"call_1","name":"read_file","chars":20,"est_tokens":5,"path":"notes.txt"}
+{"type":"usage","tokens_in":49999,"tokens_out":20,"context_tokens":49999,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":49999,"cache_read":0,"cache_write":0,"output_tokens":20,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"error","message":"The server cut this prompt to fit its 50000-token window (49999 tokens arrived) — the start of the conversation, the instructions included, was dropped without an error. Compact the conversation or start a new chat."}
+{"type":"done","reason":"context_exceeded"}

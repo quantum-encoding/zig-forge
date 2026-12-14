@@ -1,0 +1,6 @@
+{"type":"session","id":"<UUID_1>","model":"conf-model"}
+{"type":"retry","phase":"establish","attempt":1,"reason":"HTTP 429: {\"error\":{\"message\":\"Rate limit reached\",\"type\":\"rate_limit\"}}"}
+{"type":"retry","phase":"establish","attempt":2,"reason":"HTTP 503: {\"error\":{\"message\":\"overloaded\",\"type\":\"server_error\"}}"}
+{"type":"text","content":"Hello."}
+{"type":"usage","tokens_in":120,"tokens_out":2,"context_tokens":120,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":120,"cache_read":0,"cache_write":0,"output_tokens":2,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"end_turn"}}
+{"type":"done","reason":"end_turn"}

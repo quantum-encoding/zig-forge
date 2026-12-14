@@ -1,0 +1,21 @@
+{
+  "seq": 1,
+  "status": 200,
+  "reason": "OK",
+  "headers": [
+    [
+      "content-type",
+      "application/json"
+    ],
+    [
+      "metadata-flavor",
+      "Google"
+    ]
+  ],
+  "chunks": [
+    {
+      "after_ms": 0,
+      "text": "{\"access_token\":\"ya29.conformance-token\",\"expires_in\":3599,\"token_type\":\"Bearer\"}"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "seq": 5,
+  "method": "POST",
+  "path": "/api/show",
+  "http_version": "HTTP/1.1",
+  "headers": [
+    [
+      "content-type",
+      "application/json"
+    ],
+    [
+      "accept",
+      "*/*"
+    ],
+    [
+      "host",
+      "127.0.0.1:<PORT>"
+    ],
+    [
+      "content-length",
+      "22"
+    ]
+  ],
+  "body_json": {
+    "model": "conf-model"
+  },
+  "served_by": "side"
+}

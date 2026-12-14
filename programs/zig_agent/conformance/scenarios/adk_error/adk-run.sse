@@ -1,0 +1,4 @@
+data: {"id":"<UUID_1>","invocationId":"inv-<UUID_2>","author":"conf","timestamp":"<TS_SECS>","partial":false,"content":{"role":"model","parts":[]},"errorCode":"RUN_ERROR","errorMessage":"api error 400: {\"error\":{\"message\":\"model not found: conf-model\",\"type\":\"invalid_request_error\"}}"}
+
+data: {"id":"<UUID_3>","invocationId":"inv-<UUID_2>","author":"conf","timestamp":"<TS_SECS>","partial":false,"content":{"role":"model","parts":[]},"turnComplete":true}
+
