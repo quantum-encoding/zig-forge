@@ -394,8 +394,10 @@ pub const HttpClient = struct {
         const protocol = http.Client.Protocol.fromScheme(uri.scheme) orelse return error.UnsupportedUriScheme;
         const port = uri.port orelse defaultPort(uri.scheme) orelse return error.UnsupportedUriScheme;
         var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
-        const host = (uri.host orelse return error.UriMissingHost).toRaw(&host_buf) catch return error.SsrfBlocked;
+        const host = (uri.host orelse return error.UriMissingHost).toRaw(&host_buf) catch return error.NameTooLong;
         const addr = try net_policy.resolveGlobal(self.io_handle, host, port);
+        // std.http.Client cannot connect to a bracketed IPv6 literal either.
+        const proxied_host = std.Io.net.HostName.init(host) catch return error.InvalidHostName;
         var ip_buf: [64]u8 = undefined;
         const ip_text = try net_policy.formatAddress(addr, &ip_buf);
         if (protocol == .tls) try self.ensureTrustStore();
@@ -403,7 +405,7 @@ pub const HttpClient = struct {
             .host = .{ .bytes = ip_text },
             .port = port,
             .protocol = protocol,
-            .proxied_host = std.Io.net.HostName.init(host) catch return error.SsrfBlocked,
+            .proxied_host = proxied_host,
             .proxied_port = port,
         });
     }
