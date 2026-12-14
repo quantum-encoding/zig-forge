@@ -19,7 +19,7 @@ inline fn syscall0(nr: u64) isize {
     return asm volatile ("int $0x80"
         : [ret] "={rax}" (-> isize),
         : [nr] "{rax}" (nr),
-        : "memory"
+        : .{ .memory = true }
     );
 }
 
@@ -28,7 +28,7 @@ inline fn syscall1(nr: u64, a1: u64) isize {
         : [ret] "={rax}" (-> isize),
         : [nr] "{rax}" (nr),
           [a1] "{rdi}" (a1),
-        : "memory"
+        : .{ .memory = true }
     );
 }
 
@@ -38,7 +38,7 @@ inline fn syscall2(nr: u64, a1: u64, a2: u64) isize {
         : [nr] "{rax}" (nr),
           [a1] "{rdi}" (a1),
           [a2] "{rsi}" (a2),
-        : "memory"
+        : .{ .memory = true }
     );
 }
 
@@ -49,7 +49,7 @@ inline fn syscall3(nr: u64, a1: u64, a2: u64, a3: u64) isize {
           [a1] "{rdi}" (a1),
           [a2] "{rsi}" (a2),
           [a3] "{rdx}" (a3),
-        : "memory"
+        : .{ .memory = true }
     );
 }
 

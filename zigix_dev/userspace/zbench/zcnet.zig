@@ -77,7 +77,7 @@ pub const ZcNet = struct {
 
     /// Release the current RX packet (advance consumer index).
     pub fn rxRelease(self: *ZcNet) void {
-        asm volatile ("mfence" ::: "memory");
+        asm volatile ("mfence" ::: .{ .memory = true });
         self.rx_cons.* = self.rx_cons.* +% 1;
     }
 
@@ -118,7 +118,7 @@ pub const ZcNet = struct {
             .flags = DESC_FLAG_VALID,
             ._pad = 0,
         };
-        asm volatile ("mfence" ::: "memory");
+        asm volatile ("mfence" ::: .{ .memory = true });
         self.tx_prod.* = prod +% 1;
     }
 
@@ -140,7 +140,7 @@ inline fn syscall0(nr: u64) isize {
     return asm volatile ("int $0x80"
         : [ret] "={rax}" (-> isize),
         : [nr] "{rax}" (nr),
-        : "memory"
+        : .{ .memory = true }
     );
 }
 

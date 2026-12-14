@@ -31,7 +31,7 @@ export fn _start() callconv(.naked) noreturn {
         asm volatile (
             "and $-16, %%rsp\n" ++
                 "call main"
-            ::: "memory"
+            ::: .{ .memory = true }
         );
     }
 }
@@ -88,9 +88,9 @@ fn volatileWriteU32(addr: usize, val: u32) void {
 // ARM64 data memory barrier — ensures all preceding stores are visible
 fn dmb() void {
     if (comptime is_aarch64) {
-        asm volatile ("dmb sy" ::: "memory");
+        asm volatile ("dmb sy" ::: .{ .memory = true });
     } else {
-        asm volatile ("mfence" ::: "memory");
+        asm volatile ("mfence" ::: .{ .memory = true });
     }
 }
 
@@ -194,9 +194,9 @@ export fn main() noreturn {
             // No packets — yield hint to reduce power consumption
             poll_cycles += 1;
             if (comptime is_aarch64) {
-                asm volatile ("yield" ::: "memory");
+                asm volatile ("yield" ::: .{ .memory = true });
             } else {
-                asm volatile ("pause" ::: "memory");
+                asm volatile ("pause" ::: .{ .memory = true });
             }
         }
     }

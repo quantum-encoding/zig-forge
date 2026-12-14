@@ -18,13 +18,13 @@ export fn _start() callconv(.naked) noreturn {
     if (comptime @import("builtin").cpu.arch == .aarch64) {
         asm volatile (
             "bl main"
-            ::: "memory"
+            ::: .{ .memory = true }
         );
     } else {
         asm volatile (
             "and $-16, %%rsp\n" ++
                 "call main"
-            ::: "memory"
+            ::: .{ .memory = true }
         );
     }
 }

@@ -27,7 +27,7 @@ export fn _start() callconv(.naked) noreturn {
         asm volatile (
             "and $-16, %%rsp\n" ++
                 "call main"
-            ::: "memory"
+            ::: .{ .memory = true }
         );
     }
 }

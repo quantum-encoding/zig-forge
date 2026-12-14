@@ -146,7 +146,7 @@ fn loadCr3(addr: u64) void {
     asm volatile ("mov %[addr], %%cr3"
         :
         : [addr] "r" (addr),
-        : "memory"
+        : .{ .memory = true }
     );
 }
 

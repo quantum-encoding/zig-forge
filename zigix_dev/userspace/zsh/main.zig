@@ -47,7 +47,7 @@ export fn _start() callconv(.naked) noreturn {
             "mov %%rsp, %%rdi\n" ++
                 "and $-16, %%rsp\n" ++
                 "call main"
-            ::: "memory"
+            ::: .{ .memory = true }
         );
     }
 }
