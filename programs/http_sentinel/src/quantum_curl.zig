@@ -8,16 +8,10 @@
 //! A protocol-aware HTTP request processor built on zig-http-concurrent
 
 const std = @import("std");
-const Engine = @import("engine/core.zig").Engine;
-const EngineConfig = @import("engine/core.zig").EngineConfig;
+const core = @import("engine/core.zig");
+const Engine = core.Engine;
+const EngineConfig = core.EngineConfig;
 const manifest = @import("engine/manifest.zig");
-
-/// Upper bound on the JSONL manifest read from stdin or `--file`. Each
-/// line is one HTTP request; even 100k requests at 600 bytes each fit
-/// well below this. The cap exists to refuse runaway input — anything
-/// piping multi-gigabyte content into quantum-curl is either a bug or
-/// an attempt to OOM the process.
-const MAX_STDIN_BYTES: usize = 64 * 1024 * 1024;
 
 pub fn main(init: std.process.Init) !void {
     const allocator = std.heap.smp_allocator;
@@ -45,6 +39,10 @@ pub fn main(init: std.process.Init) !void {
                 return error.InvalidArgs;
             };
             max_concurrency = try std.fmt.parseInt(u32, concurrency_str, 10);
+            if (max_concurrency == 0 or max_concurrency > core.MAX_CONCURRENCY) {
+                std.debug.print("Error: --concurrency must be between 1 and {d}\n", .{core.MAX_CONCURRENCY});
+                return error.InvalidArgs;
+            }
         } else {
             std.debug.print("Error: Unknown option: {s}\n", .{arg});
             return error.InvalidArgs;
@@ -104,77 +102,30 @@ fn readRequestsFromFile(
     file_path: []const u8,
     requests: *std.ArrayListUnmanaged(manifest.RequestManifest),
 ) !void {
-    // Pure Zig file reading via Io.Dir
     var io_threaded: std.Io.Threaded = .init(allocator, .{});
     defer io_threaded.deinit();
-    const io = io_threaded.io();
-
-    const dir_path = std.fs.path.dirname(file_path) orelse ".";
-    const file_name = std.fs.path.basename(file_path);
-
-    var dir = try std.Io.Dir.openDirAbsolute(io, dir_path, .{});
-    defer dir.close(io);
-
-    // Same cap as the stdin path — refuse runaway manifest files.
-    const content = try dir.readFileAlloc(
-        io,
-        file_name,
-        allocator,
-        std.Io.Limit.limited(MAX_STDIN_BYTES),
-    );
-    defer allocator.free(content);
-
-    try parseJsonLines(allocator, content, requests);
+    try manifest.loadJsonLinesFile(allocator, io_threaded.io(), std.Io.Dir.cwd(), file_path, requests);
 }
 
 fn readRequestsFromStdin(
     allocator: std.mem.Allocator,
     requests: *std.ArrayListUnmanaged(manifest.RequestManifest),
 ) !void {
-    // Read from stdin via Io.File
     var io_threaded: std.Io.Threaded = .init(allocator, .{});
     defer io_threaded.deinit();
     const io = io_threaded.io();
 
-    // Read all of stdin into memory using Io.Dir cwd and /dev/stdin.
-    // Cap at 64 MiB — generous for a JSONL manifest (each line is a
-    // single HTTP request) and tight enough that an attacker piping
-    // /dev/zero or a multi-gigabyte payload can't OOM the process.
-    const cwd = std.Io.Dir.cwd();
-    const content = cwd.readFileAlloc(
+    const content = std.Io.Dir.cwd().readFileAlloc(
         io,
         "/dev/stdin",
         allocator,
-        std.Io.Limit.limited(MAX_STDIN_BYTES),
+        std.Io.Limit.limited(manifest.MAX_MANIFEST_BYTES),
     ) catch {
         return; // No stdin available
     };
     defer allocator.free(content);
 
-    try parseJsonLines(allocator, content, requests);
-}
-
-fn parseJsonLines(
-    allocator: std.mem.Allocator,
-    content: []const u8,
-    requests: *std.ArrayListUnmanaged(manifest.RequestManifest),
-) !void {
-    var line_iter = std.mem.splitScalar(u8, content, '\n');
-    var line_num: usize = 0;
-
-    while (line_iter.next()) |line| {
-        line_num += 1;
-
-        const trimmed = std.mem.trim(u8, line, &std.ascii.whitespace);
-        if (trimmed.len == 0) continue;
-
-        const request = manifest.parseRequestManifest(allocator, trimmed) catch |err| {
-            std.debug.print("Error parsing line {}: {}\n", .{ line_num, err });
-            continue;
-        };
-
-        try requests.append(allocator, request);
-    }
+    try manifest.parseJsonLines(allocator, content, requests);
 }
 
 fn printUsage() void {
@@ -188,7 +139,7 @@ fn printUsage() void {
         \\    -h, --help              Show this help message
         \\    -f, --file [path]       Read requests from file (JSON Lines format)
         \\                            If not specified, reads from stdin
-        \\    -c, --concurrency [n]   Maximum concurrent requests (default: 50)
+        \\    -c, --concurrency [n]   Maximum concurrent requests, 1-200 (default: 50)
         \\
         \\INPUT FORMAT (JSON Lines):
         \\    {"id": "1", "method": "GET", "url": "https://example.com"}

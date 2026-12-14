@@ -19,6 +19,25 @@ const manifest = @import("manifest.zig");
 /// quantum-curl's stdin) can't pin a worker indefinitely.
 const MAX_BACKOFF_MS_ENGINE: u64 = 60_000;
 
+/// Upper bound on worker threads per batch; `processBatch` spawns one OS
+/// thread per in-flight request.
+pub const MAX_CONCURRENCY: u32 = 200;
+
+pub const ManifestHeaderError = error{ InvalidHeaderName, InvalidHeaderValue };
+
+/// Refuse manifest headers that are not RFC 9110 field lines: a name must be a
+/// `token` (§5.1), a value only VCHAR / obs-text / SP / HTAB (§5.5). Checked
+/// once per request, before any attempt, so a bad line is reported instead of
+/// retried.
+pub fn validateManifestHeaders(headers: ?std.json.ArrayHashMap([]const u8)) ManifestHeaderError!void {
+    const h = headers orelse return;
+    var it = h.map.iterator();
+    while (it.next()) |entry| {
+        if (!http_client_mod.isValidHeaderName(entry.key_ptr.*)) return error.InvalidHeaderName;
+        if (!http_client_mod.isValidHeaderValue(entry.value_ptr.*)) return error.InvalidHeaderValue;
+    }
+}
+
 /// Pure Zig mutex using atomics (no libc)
 const Mutex = struct {
     state: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
@@ -68,12 +87,12 @@ pub const EngineConfig = struct {
     /// Default retry attempts (can be overridden per-request)
     default_max_retries: u32 = 3,
 
-    /// SSRF guard for the manifest's INITIAL url. The client's
-    /// `isPrivateRedirect` only fires on redirect hops, so without this a
-    /// manifest line can directly target `169.254.169.254`,
-    /// `metadata.google.internal`, `127.0.0.1`, RFC 1918 ranges, etc.
-    /// Default false keeps the trusted-operator use case permissive; set
-    /// true when quantum-curl may be fed attacker-influenced manifests.
+    /// Refuse every destination that is not globally reachable: the
+    /// manifest URL and each redirect hop are resolved, every address is
+    /// checked, and the connection goes to the checked address (the client's
+    /// `public_only` policy). Default false keeps the trusted-operator use
+    /// case permissive; set true when quantum-curl may be fed
+    /// attacker-influenced manifests.
     block_private_urls: bool = false,
 };
 
@@ -119,6 +138,10 @@ pub fn Engine(comptime WriterType: type) type {
 
         /// Process a batch of request manifests
         pub fn processBatch(self: *Self, requests: []manifest.RequestManifest) !void {
+            // 0 would make every round spawn nothing and never advance.
+            if (self.config.max_concurrency == 0 or self.config.max_concurrency > MAX_CONCURRENCY)
+                return error.InvalidConcurrency;
+            if (requests.len == 0) return;
             const max_concurrent = @min(self.config.max_concurrency, requests.len);
 
             // Simple approach: spawn a thread for each request up to max_concurrency
@@ -168,6 +191,17 @@ pub fn Engine(comptime WriterType: type) type {
             };
             defer response.deinit();
 
+            validateManifestHeaders(request.headers) catch |err| {
+                response.error_message = std.fmt.allocPrint(
+                    self.allocator,
+                    "{s}: {s}",
+                    .{ categorizeError(err), @errorName(err) },
+                ) catch null;
+                response.latency_ms = @intCast(timer.read() / std.time.ns_per_ms);
+                self.writeResponse(&response);
+                return;
+            };
+
             // Execute request with retry — fresh HttpClient per attempt
             // so a bad TLS/connection state doesn't contaminate retries
             const max_retries = request.max_retries orelse self.config.default_max_retries;
@@ -186,6 +220,7 @@ pub fn Engine(comptime WriterType: type) type {
                     break;
                 };
                 defer http_client.deinit();
+                if (self.config.block_private_urls) http_client.address_policy = .public_only;
 
                 var result = self.executeHttpRequest(&http_client, request);
 
@@ -260,6 +295,8 @@ pub fn Engine(comptime WriterType: type) type {
                 => "invalid_url",
 
                 error.InvalidHeader,
+                error.InvalidHeaderName,
+                error.InvalidHeaderValue,
                 => "invalid_header",
 
                 error.SsrfBlocked,
@@ -271,10 +308,9 @@ pub fn Engine(comptime WriterType: type) type {
 
         /// Execute HTTP request
         fn executeHttpRequest(self: *Self, http_client: *HttpClient, request: *manifest.RequestManifest) !HttpClient.Response {
-            // SSRF guard for the initial URL (opt-in). The client only
-            // checks redirect targets, so this is the only place a
-            // manifest line pointing straight at a metadata/loopback/RFC1918
-            // host gets stopped before the request is sent.
+            // String-level refusal first, so an obviously private URL fails
+            // without a DNS query; the client's public_only policy then
+            // resolves and checks whatever passes.
             if (self.config.block_private_urls and http_client_mod.isPrivateRedirect(request.url)) {
                 return error.SsrfBlocked;
             }
@@ -344,4 +380,133 @@ pub fn Engine(comptime WriterType: type) type {
             _ = self.output_writer.write("\n") catch {};
         }
     };
+}
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+test "validateManifestHeaders: RFC 9110 token names and field values accepted" {
+    const allocator = std.testing.allocator;
+    // Every tchar from RFC 9110 §5.6.2, plus obs-text and HTAB/SP in a value (§5.5).
+    const line =
+        \\{"id":"a","method":"GET","url":"https://x","headers":{
+        \\"Content-Type":"text/html; charset=utf-8",
+        \\"!#$%&'*+-.^_`|~09azAZ":"v",
+        \\"X-Padded":"\t padded \t",
+        \\"X-Obs":"caf\u00e9"}}
+    ;
+    var req = try manifest.parseRequestManifest(allocator, line);
+    defer req.deinit();
+    try validateManifestHeaders(req.headers);
+    try validateManifestHeaders(null);
+}
+
+/// A manifest line up to its `headers` value; tests append the object and `}`.
+const manifest_prefix =
+    \\{"id":"a","method":"GET","url":"https://x","headers":
+;
+
+test "validateManifestHeaders: names outside RFC 9110 tchar refused" {
+    const allocator = std.testing.allocator;
+    const bad_names = [_][]const u8{
+        \\{"X Foo":"v"}
+        ,
+        \\{"X:Foo":"v"}
+        ,
+        \\{"X\"Foo":"v"}
+        ,
+        \\{"(x)":"v"}
+        ,
+        \\{"":"v"}
+        ,
+        \\{"X-F\u00f6o":"v"}
+        ,
+        \\{"a\u0000b":"v"}
+        ,
+    };
+    inline for (bad_names) |hdrs| {
+        const line = manifest_prefix ++ hdrs ++ "}";
+        var req = try manifest.parseRequestManifest(allocator, line);
+        defer req.deinit();
+        try std.testing.expectError(error.InvalidHeaderName, validateManifestHeaders(req.headers));
+    }
+}
+
+test "validateManifestHeaders: CR, LF, NUL and DEL in values refused" {
+    const allocator = std.testing.allocator;
+    const bad_values = [_][]const u8{
+        \\{"X-A":"a\r\nInjected: 1"}
+        ,
+        \\{"X-A":"a\u0000"}
+        ,
+        \\{"X-A":"\u007f"}
+        ,
+        \\{"X-A":"a\u000bb"}
+        ,
+    };
+    inline for (bad_values) |hdrs| {
+        const line = manifest_prefix ++ hdrs ++ "}";
+        var req = try manifest.parseRequestManifest(allocator, line);
+        defer req.deinit();
+        try std.testing.expectError(error.InvalidHeaderValue, validateManifestHeaders(req.headers));
+    }
+}
+
+const CaptureWriter = struct {
+    buf: *std.ArrayListUnmanaged(u8),
+    allocator: std.mem.Allocator,
+
+    pub fn write(self: CaptureWriter, bytes: []const u8) !usize {
+        try self.buf.appendSlice(self.allocator, bytes);
+        return bytes.len;
+    }
+};
+
+test "Engine: manifest line with an invalid header name is refused per request, not retried" {
+    const allocator = std.testing.allocator;
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    defer out.deinit(allocator);
+
+    var engine = try Engine(CaptureWriter).init(allocator, .{ .max_concurrency = 1 }, .{ .buf = &out, .allocator = allocator });
+    defer engine.deinit();
+
+    // Port 1 on loopback refuses at once, so a request that slipped past the
+    // check fails fast instead of reaching a network.
+    var requests = [_]manifest.RequestManifest{try manifest.parseRequestManifest(
+        allocator,
+        \\{"id":"h1","method":"GET","url":"http://127.0.0.1:1/","headers":{"X Foo":"bar"},"max_retries":0}
+        ,
+    )};
+    defer requests[0].deinit();
+
+    try engine.processBatch(&requests);
+
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, std.mem.trimEnd(u8, out.items, "\n"), .{});
+    defer parsed.deinit();
+    const obj = parsed.value.object;
+    try std.testing.expectEqualStrings("h1", obj.get("id").?.string);
+    try std.testing.expectEqual(@as(i64, 0), obj.get("status").?.integer);
+    try std.testing.expectEqual(@as(i64, 0), obj.get("retry_count").?.integer);
+    try std.testing.expectEqualStrings("invalid_header: InvalidHeaderName", obj.get("error").?.string);
+}
+
+test "Engine.processBatch: concurrency 0 and above the cap refused" {
+    const allocator = std.testing.allocator;
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    defer out.deinit(allocator);
+    const w: CaptureWriter = .{ .buf = &out, .allocator = allocator };
+    var none = [_]manifest.RequestManifest{};
+
+    var zero = try Engine(CaptureWriter).init(allocator, .{ .max_concurrency = 0 }, w);
+    defer zero.deinit();
+    try std.testing.expectError(error.InvalidConcurrency, zero.processBatch(&none));
+
+    var huge = try Engine(CaptureWriter).init(allocator, .{ .max_concurrency = MAX_CONCURRENCY + 1 }, w);
+    defer huge.deinit();
+    try std.testing.expectError(error.InvalidConcurrency, huge.processBatch(&none));
+}
+
+test "Engine: every pub decl compiles" {
+    std.testing.refAllDecls(Engine(CaptureWriter));
 }

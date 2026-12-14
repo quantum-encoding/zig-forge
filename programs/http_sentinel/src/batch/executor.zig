@@ -125,7 +125,9 @@ pub const BatchExecutor = struct {
 
     /// Execute all requests using thread pool
     pub fn execute(self: *BatchExecutor) !void {
-        if (self.config.concurrency == 0) return error.InvalidConcurrency;
+        if (self.config.concurrency == 0 or self.config.concurrency > types.MAX_CONCURRENCY)
+            return error.InvalidConcurrency;
+        if (self.config.retry_count > types.MAX_RETRY_COUNT) return error.InvalidRetryCount;
         if (self.requests.len == 0) return;
 
         // Create a thread-local Io for timing in the main execute thread
@@ -396,3 +398,39 @@ pub const BatchExecutor = struct {
         return self.results.items;
     }
 };
+
+test "BatchExecutor.execute: concurrency and retry_count bounds refused before any request" {
+    const allocator = std.testing.allocator;
+    var env_map = std.process.Environ.Map.init(allocator);
+    defer env_map.deinit();
+    var none = [_]types.BatchRequest{};
+
+    const Case = struct { concurrency: u32, retry_count: u32, err: anyerror };
+    const cases = [_]Case{
+        .{ .concurrency = 0, .retry_count = 2, .err = error.InvalidConcurrency },
+        .{ .concurrency = types.MAX_CONCURRENCY + 1, .retry_count = 2, .err = error.InvalidConcurrency },
+        .{ .concurrency = 1, .retry_count = types.MAX_RETRY_COUNT + 1, .err = error.InvalidRetryCount },
+        .{ .concurrency = 1, .retry_count = std.math.maxInt(u32), .err = error.InvalidRetryCount },
+    };
+    for (cases) |c| {
+        var executor = try BatchExecutor.init(allocator, &none, .{
+            .input_file = "in.csv",
+            .output_file = "out.csv",
+            .concurrency = c.concurrency,
+            .retry_count = c.retry_count,
+            .show_progress = false,
+        }, &env_map);
+        defer executor.deinit();
+        try std.testing.expectError(c.err, executor.execute());
+    }
+
+    var ok = try BatchExecutor.init(allocator, &none, .{
+        .input_file = "in.csv",
+        .output_file = "out.csv",
+        .concurrency = types.MAX_CONCURRENCY,
+        .retry_count = types.MAX_RETRY_COUNT,
+        .show_progress = false,
+    }, &env_map);
+    defer ok.deinit();
+    try ok.execute();
+}

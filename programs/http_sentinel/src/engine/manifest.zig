@@ -378,6 +378,50 @@ pub fn parseRequestManifest(allocator: std.mem.Allocator, json_line: []const u8)
     };
 }
 
+/// Upper bound on a JSONL manifest read from stdin or a file. Even 100k
+/// requests at 600 bytes each fit well below it; it refuses runaway input
+/// before it is held in memory.
+pub const MAX_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
+
+/// Parse JSON Lines into `requests`. A line that does not parse is reported
+/// and skipped, so one hostile line cannot take the batch down.
+pub fn parseJsonLines(
+    allocator: std.mem.Allocator,
+    content: []const u8,
+    requests: *std.ArrayListUnmanaged(RequestManifest),
+) !void {
+    var line_iter = std.mem.splitScalar(u8, content, '\n');
+    var line_num: usize = 0;
+
+    while (line_iter.next()) |line| {
+        line_num += 1;
+
+        const trimmed = std.mem.trim(u8, line, &std.ascii.whitespace);
+        if (trimmed.len == 0) continue;
+
+        var request = parseRequestManifest(allocator, trimmed) catch |err| {
+            std.debug.print("Error parsing line {}: {}\n", .{ line_num, err });
+            continue;
+        };
+        errdefer request.deinit();
+        try requests.append(allocator, request);
+    }
+}
+
+/// Read a JSONL manifest file and parse it into `requests`. `path` may be
+/// relative to `base` or absolute.
+pub fn loadJsonLinesFile(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    base: std.Io.Dir,
+    path: []const u8,
+    requests: *std.ArrayListUnmanaged(RequestManifest),
+) !void {
+    const content = try base.readFileAlloc(io, path, allocator, std.Io.Limit.limited(MAX_MANIFEST_BYTES));
+    defer allocator.free(content);
+    try parseJsonLines(allocator, content, requests);
+}
+
 /// Helper to write escaped JSON strings
 fn writeEscapedString(writer: anytype, s: []const u8) !void {
     for (s) |c| {
@@ -491,4 +535,72 @@ test "ResponseManifest.toJsonString: hostile id is escaped, output is one line" 
     try std.testing.expectEqual(@as(i64, 200), parsed.value.object.get("status").?.integer);
     try std.testing.expect(parsed.value.object.get("oops") == null);
     try std.testing.expectEqualStrings(hostile_id, parsed.value.object.get("id").?.string);
+}
+
+const Scratch = @import("test_scratch.zig").Scratch;
+
+fn freeRequests(allocator: std.mem.Allocator, requests: *std.ArrayListUnmanaged(RequestManifest)) void {
+    for (requests.items) |*req| req.deinit();
+    requests.deinit(allocator);
+}
+
+test "loadJsonLinesFile: relative manifest path resolves against the base directory" {
+    const allocator = std.testing.allocator;
+    var scratch = try Scratch.init(allocator, "manifest-rel");
+    defer scratch.deinit();
+    const io = scratch.io;
+
+    try scratch.dir.createDir(io, "jobs", .default_dir);
+    try scratch.dir.writeFile(io, .{
+        .sub_path = "jobs/req.jsonl",
+        .data = "{\"id\":\"1\",\"method\":\"GET\",\"url\":\"https://example.com\"}\n",
+    });
+
+    var requests: std.ArrayListUnmanaged(RequestManifest) = .empty;
+    defer freeRequests(allocator, &requests);
+    try loadJsonLinesFile(allocator, io, scratch.dir, "jobs/req.jsonl", &requests);
+    try std.testing.expectEqual(@as(usize, 1), requests.items.len);
+    try std.testing.expectEqualStrings("https://example.com", requests.items[0].url);
+}
+
+test "parseJsonLines: hostile lines skipped, good lines kept" {
+    const allocator = std.testing.allocator;
+    const content =
+        \\{"method":"GET","url":"x"}
+        \\{"id":"ok","method":"GET","url":"https://example.com"}
+        \\{"id":"a","method":"GET","url":"x","timeout_ms":-1}
+        \\not json
+    ;
+    var requests: std.ArrayListUnmanaged(RequestManifest) = .empty;
+    defer freeRequests(allocator, &requests);
+    try parseJsonLines(allocator, content, &requests);
+    try std.testing.expectEqual(@as(usize, 1), requests.items.len);
+    try std.testing.expectEqualStrings("ok", requests.items[0].id);
+}
+
+test "ResponseManifest.toJson: same escaped line as toJsonString" {
+    const allocator = std.testing.allocator;
+    const hostile = "x\",\"status\":500,\"oops\":\"\n";
+    var resp = ResponseManifest{
+        .id = try allocator.dupe(u8, hostile),
+        .status = 200,
+        .latency_ms = 1,
+        .error_message = try allocator.dupe(u8, "bad \"thing\"\r\n"),
+        .body = try allocator.dupe(u8, "{\"a\":1}\x01"),
+        .allocator = allocator,
+    };
+    defer resp.deinit();
+
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    try resp.toJson(&aw.writer);
+
+    const via_string = try resp.toJsonString(allocator);
+    defer allocator.free(via_string);
+    try std.testing.expectEqualStrings(via_string, aw.written());
+
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, std.mem.trimEnd(u8, via_string, "\n"), .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings(hostile, parsed.value.object.get("id").?.string);
+    try std.testing.expectEqualStrings("{\"a\":1}\x01", parsed.value.object.get("body").?.string);
 }

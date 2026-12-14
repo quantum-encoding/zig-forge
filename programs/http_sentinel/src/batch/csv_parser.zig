@@ -21,20 +21,21 @@ pub const ParseError = error{
     UnterminatedQuote,
 };
 
-/// Parse CSV file into BatchRequest array (pure Zig — no libc)
+/// Upper bound on a batch CSV. Far above any real prompt list; refuses a
+/// runaway or wrong file before it is held in memory.
+pub const MAX_CSV_BYTES: usize = 64 * 1024 * 1024;
+
+/// Parse a CSV file into BatchRequests. `file_path` may be relative to the
+/// working directory or absolute.
 pub fn parseFile(allocator: std.mem.Allocator, file_path: []const u8) ![]types.BatchRequest {
-    // Read file using Io.Dir APIs
     var io_threaded: std.Io.Threaded = .init(allocator, .{});
     defer io_threaded.deinit();
-    const io = io_threaded.io();
+    return parseFileIn(allocator, io_threaded.io(), std.Io.Dir.cwd(), file_path);
+}
 
-    const dir_path = std.fs.path.dirname(file_path) orelse ".";
-    const file_name = std.fs.path.basename(file_path);
-
-    var dir = try std.Io.Dir.openDirAbsolute(io, dir_path, .{});
-    defer dir.close(io);
-
-    const content = try dir.readFileAlloc(io, file_name, allocator, .unlimited);
+/// `parseFile` against an explicit base directory for relative paths.
+pub fn parseFileIn(allocator: std.mem.Allocator, io: std.Io, base: std.Io.Dir, file_path: []const u8) ![]types.BatchRequest {
+    const content = try base.readFileAlloc(io, file_path, allocator, std.Io.Limit.limited(MAX_CSV_BYTES));
     defer allocator.free(content);
 
     return try parseContent(allocator, content);
@@ -55,7 +56,10 @@ pub fn parseContent(allocator: std.mem.Allocator, content: []const u8) ![]types.
     // Parse header
     const header_line = line_iter.next() orelse return ParseError.InvalidHeader;
     const header = try parseHeader(allocator, header_line);
-    defer allocator.free(header);
+    defer {
+        for (header) |name| allocator.free(name);
+        allocator.free(header);
+    }
 
     // Parse data rows
     var id: u32 = 1;
@@ -82,7 +86,10 @@ pub fn parseContent(allocator: std.mem.Allocator, content: []const u8) ![]types.
 /// Parse CSV header row
 fn parseHeader(allocator: std.mem.Allocator, header_line: []const u8) ![][]const u8 {
     var headers: std.ArrayList([]const u8) = .empty;
-    errdefer headers.deinit(allocator);
+    errdefer {
+        for (headers.items) |name| allocator.free(name);
+        headers.deinit(allocator);
+    }
 
     const fields = try parseFields(allocator, header_line);
     defer {
@@ -108,7 +115,9 @@ fn parseHeader(allocator: std.mem.Allocator, header_line: []const u8) ![][]const
     // Store header names
     for (fields) |field| {
         const trimmed = std.mem.trim(u8, field, &std.ascii.whitespace);
-        try headers.append(allocator, try allocator.dupe(u8, trimmed));
+        const name = try allocator.dupe(u8, trimmed);
+        errdefer allocator.free(name);
+        try headers.append(allocator, name);
     }
 
     return headers.toOwnedSlice(allocator);
@@ -134,16 +143,16 @@ fn parseRow(
     var request = types.BatchRequest{
         .id = id,
         .provider = undefined,
-        .prompt = undefined,
+        .prompt = "",
         .allocator = allocator,
     };
-    errdefer {
-        if (@intFromPtr(request.prompt.ptr) != 0) allocator.free(request.prompt);
-        if (request.system_prompt) |sys| allocator.free(sys);
-    }
-
+    // `prompt` is owned only once `has_prompt` is set.
     var has_provider = false;
     var has_prompt = false;
+    errdefer {
+        if (has_prompt) allocator.free(request.prompt);
+        if (request.system_prompt) |sys| allocator.free(sys);
+    }
 
     for (headers, 0..) |header, i| {
         const value = std.mem.trim(u8, fields[i], &std.ascii.whitespace);
@@ -156,7 +165,9 @@ fn parseRow(
             has_provider = true;
         } else if (std.mem.eql(u8, header, "prompt")) {
             if (value.len == 0) return ParseError.MissingPrompt;
-            request.prompt = try allocator.dupe(u8, value);
+            const prompt = try allocator.dupe(u8, value);
+            if (has_prompt) allocator.free(request.prompt);
+            request.prompt = prompt;
             has_prompt = true;
         } else if (std.mem.eql(u8, header, "temperature")) {
             if (value.len > 0) {
@@ -174,7 +185,9 @@ fn parseRow(
             }
         } else if (std.mem.eql(u8, header, "system_prompt")) {
             if (value.len > 0) {
-                request.system_prompt = try allocator.dupe(u8, value);
+                const system_prompt = try allocator.dupe(u8, value);
+                if (request.system_prompt) |old| allocator.free(old);
+                request.system_prompt = system_prompt;
             }
         }
     }
@@ -295,4 +308,76 @@ test "parse CSV with optional fields" {
     try std.testing.expectEqual(@as(f32, 0.5), requests[0].temperature);
     try std.testing.expectEqual(@as(u32, 512), requests[0].max_tokens);
     try std.testing.expectEqualStrings("You are helpful", requests[0].system_prompt.?);
+}
+
+const Scratch = @import("../engine/test_scratch.zig").Scratch;
+
+test "parseFileIn: relative path resolves against the base directory" {
+    const allocator = std.testing.allocator;
+    var scratch = try Scratch.init(allocator, "csv-rel");
+    defer scratch.deinit();
+    const io = scratch.io;
+
+    try scratch.dir.createDir(io, "in", .default_dir);
+    try scratch.dir.writeFile(io, .{ .sub_path = "in/batch.csv", .data = "provider,prompt\ndeepseek,hi\n" });
+
+    const requests = try parseFileIn(allocator, io, scratch.dir, "in/batch.csv");
+    defer {
+        for (requests) |*req| req.deinit();
+        allocator.free(requests);
+    }
+    try std.testing.expectEqual(@as(usize, 1), requests.len);
+    try std.testing.expectEqualStrings("hi", requests[0].prompt);
+}
+
+test "parseFileIn: absolute path still accepted" {
+    const allocator = std.testing.allocator;
+    var scratch = try Scratch.init(allocator, "csv-abs");
+    defer scratch.deinit();
+    const io = scratch.io;
+
+    try scratch.dir.writeFile(io, .{ .sub_path = "batch.csv", .data = "provider,prompt\nclaude,yo\n" });
+    const abs = try scratch.join("batch.csv");
+    defer allocator.free(abs);
+
+    const requests = try parseFileIn(allocator, io, std.Io.Dir.cwd(), abs);
+    defer {
+        for (requests) |*req| req.deinit();
+        allocator.free(requests);
+    }
+    try std.testing.expectEqualStrings("yo", requests[0].prompt);
+}
+
+test "parseContent: a row rejected before its prompt is read is skipped, not freed blind" {
+    const allocator = std.testing.allocator;
+    // Provider column first, so the bad provider fails parseRow before any
+    // prompt has been allocated.
+    const csv =
+        \\provider,prompt
+        \\notaprovider,first
+        \\deepseek,second
+        \\claude,
+    ;
+    const requests = try parseContent(allocator, csv);
+    defer {
+        for (requests) |*req| req.deinit();
+        allocator.free(requests);
+    }
+    try std.testing.expectEqual(@as(usize, 1), requests.len);
+    try std.testing.expectEqualStrings("second", requests[0].prompt);
+}
+
+test "parseContent: a repeated prompt column keeps the last value without leaking" {
+    const allocator = std.testing.allocator;
+    const csv =
+        \\provider,prompt,prompt,system_prompt,system_prompt
+        \\deepseek,one,two,s1,s2
+    ;
+    const requests = try parseContent(allocator, csv);
+    defer {
+        for (requests) |*req| req.deinit();
+        allocator.free(requests);
+    }
+    try std.testing.expectEqualStrings("two", requests[0].prompt);
+    try std.testing.expectEqualStrings("s2", requests[0].system_prompt.?);
 }
