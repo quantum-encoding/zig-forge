@@ -1,59 +1,135 @@
 // Copyright (c) 2025 QUANTUM ENCODING LTD
-// Author: Rich <rich@quantumencoding.io>
 // Website: https://quantumencoding.io
 //
 // Licensed under the MIT License. See LICENSE file for details.
 
 const std = @import("std");
 const http = std.http;
+const net_policy = @import("net_policy.zig");
+const ca = @import("ca.zig");
+const sse = @import("sse.zig");
 
-/// Check if a URL targets a private/internal IP address (SSRF defense)
-pub fn isPrivateRedirect(url: []const u8) bool {
-    const uri = std.Uri.parse(url) catch return true;
-    const host_component = uri.host orelse return true;
+pub const AddressPolicy = net_policy.AddressPolicy;
 
-    const host = switch (host_component) {
-        .raw, .percent_encoded => |s| s,
+/// String-level SSRF check (no DNS). See `net_policy.isPrivateRedirect`.
+pub const isPrivateRedirect = net_policy.isPrivateRedirect;
+
+/// RFC 9110 §5.6.2 `tchar`.
+fn isTchar(c: u8) bool {
+    return switch (c) {
+        'a'...'z', 'A'...'Z', '0'...'9' => true,
+        '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~' => true,
+        else => false,
     };
+}
 
-    const private_prefixes = [_][]const u8{
-        "10.", "172.16.", "172.17.", "172.18.", "172.19.",
-        "172.20.", "172.21.", "172.22.", "172.23.", "172.24.",
-        "172.25.", "172.26.", "172.27.", "172.28.", "172.29.",
-        "172.30.", "172.31.", "192.168.", "127.", "0.",
-        "169.254.",
+/// RFC 9110 §5.1: `field-name = token`, `token = 1*tchar`.
+pub fn isValidHeaderName(name: []const u8) bool {
+    if (name.len == 0) return false;
+    for (name) |c| if (!isTchar(c)) return false;
+    return true;
+}
+
+/// RFC 9110 §5.5: a field value is built from VCHAR, obs-text, SP and HTAB.
+/// CR, LF, NUL and every other control byte are refused.
+pub fn isValidHeaderValue(value: []const u8) bool {
+    for (value) |c| switch (c) {
+        '\t', ' ', 0x21...0x7e, 0x80...0xff => {},
+        else => return false,
     };
-    for (private_prefixes) |prefix| {
-        if (std.mem.startsWith(u8, host, prefix)) return true;
-    }
+    return true;
+}
 
-    const blocked_hosts = [_][]const u8{
-        "localhost", "[::1]", "[::0]", "metadata.google.internal",
-    };
-    for (blocked_hosts) |blocked| {
-        if (std.ascii.eqlIgnoreCase(host, blocked)) return true;
+/// Refuse outbound headers that are not RFC 9110 field lines.
+fn validateHeaders(headers: []const http.Header) !void {
+    for (headers) |header| {
+        if (!isValidHeaderName(header.name)) return error.InvalidHeader;
+        if (!isValidHeaderValue(header.value)) return error.InvalidHeader;
     }
+}
 
-    if (!std.mem.eql(u8, uri.scheme, "http") and !std.mem.eql(u8, uri.scheme, "https")) {
-        return true;
+/// Headers that may follow a redirect to another origin. Everything else a
+/// caller set (Authorization, Cookie, x-api-key, x-goog-api-key, …) is
+/// dropped, so a redirect cannot carry credentials to a host the caller did
+/// not name.
+const cross_origin_safe_headers = [_][]const u8{
+    "accept", "accept-language", "cache-control", "content-type", "pragma", "user-agent",
+};
+
+fn isCrossOriginSafe(name: []const u8) bool {
+    for (cross_origin_safe_headers) |safe| {
+        if (std.ascii.eqlIgnoreCase(name, safe)) return true;
     }
-
     return false;
 }
 
-/// Validate outbound headers — reject CRLF injection attempts
-fn validateHeaders(headers: []const http.Header) !void {
-    for (headers) |header| {
-        for (header.name) |c| {
-            if (c == '\r' or c == '\n') return error.InvalidHeader;
-        }
-        for (header.value) |c| {
-            if (c == '\r' or c == '\n') return error.InvalidHeader;
-        }
-    }
+fn defaultPort(scheme: []const u8) ?u16 {
+    if (std.ascii.eqlIgnoreCase(scheme, "http")) return 80;
+    if (std.ascii.eqlIgnoreCase(scheme, "https")) return 443;
+    return null;
 }
 
-/// A robust, thread-safe HTTP client for Zig 0.16.0-dev.2187+
+/// RFC 6454 origin equality: scheme, host and port.
+fn sameOrigin(a: std.Uri, b: std.Uri) bool {
+    if (!std.ascii.eqlIgnoreCase(a.scheme, b.scheme)) return false;
+    const pa = a.port orelse defaultPort(a.scheme) orelse return false;
+    const pb = b.port orelse defaultPort(b.scheme) orelse return false;
+    if (pa != pb) return false;
+    var ba: [256]u8 = undefined;
+    var bb: [256]u8 = undefined;
+    const ha = (a.host orelse return false).toRaw(&ba) catch return false;
+    const hb = (b.host orelse return false).toRaw(&bb) catch return false;
+    return std.ascii.eqlIgnoreCase(ha, hb);
+}
+
+/// Caller headers that std.http.Client also emits on its own. They go through
+/// its override slots, so each is sent once with the caller's value.
+const Split = struct {
+    std_headers: http.Client.Request.Headers,
+    extra: []http.Header,
+};
+
+fn splitHeaders(gpa: std.mem.Allocator, headers: []const http.Header) !Split {
+    var std_headers: http.Client.Request.Headers = .{};
+    var extra: std.ArrayList(http.Header) = .empty;
+    errdefer extra.deinit(gpa);
+    for (headers) |h| {
+        const slot: ?*http.Client.Request.Headers.Value =
+            if (std.ascii.eqlIgnoreCase(h.name, "host")) &std_headers.host //
+            else if (std.ascii.eqlIgnoreCase(h.name, "authorization")) &std_headers.authorization //
+            else if (std.ascii.eqlIgnoreCase(h.name, "user-agent")) &std_headers.user_agent //
+            else if (std.ascii.eqlIgnoreCase(h.name, "connection")) &std_headers.connection //
+            else if (std.ascii.eqlIgnoreCase(h.name, "accept-encoding")) &std_headers.accept_encoding //
+            else if (std.ascii.eqlIgnoreCase(h.name, "content-type")) &std_headers.content_type //
+            else null;
+        if (slot) |v| {
+            // RFC 9110 §5.3: none of these is a list field; the first wins.
+            if (v.* == .default) v.* = .{ .override = h.value };
+        } else {
+            try extra.append(gpa, h);
+        }
+    }
+    return .{ .std_headers = std_headers, .extra = try extra.toOwnedSlice(gpa) };
+}
+
+/// A redirect may only lead to http or https, and never from https down to
+/// plaintext http, where the request would travel unencrypted.
+pub fn checkRedirectTarget(current: std.Uri, next: std.Uri) error{ UnsupportedUriScheme, InsecureRedirect }!void {
+    if (defaultPort(next.scheme) == null) return error.UnsupportedUriScheme;
+    if (std.ascii.eqlIgnoreCase(current.scheme, "https") and !std.ascii.eqlIgnoreCase(next.scheme, "https"))
+        return error.InsecureRedirect;
+}
+
+/// The redirect statuses RFC 9110 §15.4 defines with a Location to follow.
+fn isFollowableRedirect(status: http.Status) bool {
+    return switch (status) {
+        .moved_permanently, .found, .see_other, .temporary_redirect, .permanent_redirect => true,
+        else => false,
+    };
+}
+
+/// A pure-Zig HTTP/1.1 client over `std.http.Client`, safe to share only
+/// within one thread (use one client per worker).
 pub const HttpClient = struct {
     allocator: std.mem.Allocator,
     /// Non-null only when this client created its own `std.Io.Threaded` runtime
@@ -72,6 +148,8 @@ pub const HttpClient = struct {
     /// failed call). Lets callers surface the upstream error message to the
     /// user instead of an opaque ApiRequestFailed.
     last_sse_error_body: ?[]u8 = null,
+    /// Which destinations requests may reach. See `AddressPolicy`.
+    address_policy: AddressPolicy = .default,
 
     /// Initialize a new HTTP client backed by the default `std.Io.Threaded`
     /// runtime (pure Zig — no libc). Suitable for any hosted target.
@@ -102,22 +180,35 @@ pub const HttpClient = struct {
         };
     }
 
-    /// Pin the timestamp used for TLS certificate validity checks, which also
-    /// suppresses the filesystem CA rescan `std.http.Client` performs on its
-    /// first HTTPS request. Required on targets whose `CLOCK_REALTIME` is not
-    /// real wall time (e.g. Zigix's boot-relative clock, which would otherwise
-    /// read ~1970 and reject every valid certificate). Pair with `setCaBundle`
-    /// to supply trust anchors, since the rescan is skipped. Call before the
-    /// first HTTPS request.
+    /// Pin the timestamp used for TLS certificate validity checks. Required on
+    /// targets whose `CLOCK_REALTIME` is not real wall time (e.g. a kernel with
+    /// a boot-relative clock, which would read ~1970 and reject every valid
+    /// certificate). On its own this also stops `std.http.Client` from loading
+    /// the system trust store, so pair it with `setCaBundle`/`setCaBundlePem`.
+    /// Call before the first HTTPS request.
     pub fn setCertValidationTime(self: *HttpClient, ts: std.Io.Timestamp) void {
         self.client.now = ts;
     }
 
-    /// Supply CA trust anchors explicitly instead of rescanning the system
-    /// certificate store from the filesystem. Ownership of `bundle` transfers
-    /// to the underlying `std.http.Client`, which frees it in `deinit`.
+    /// Use `bundle` as the only trust anchors. The system trust store is never
+    /// read: `std.http.Client` scans the filesystem only while its validation
+    /// time is unset, so this sets it to the current real time unless
+    /// `setCertValidationTime` already pinned one. Ownership of `bundle`
+    /// transfers to the client, which frees it in `deinit`.
     pub fn setCaBundle(self: *HttpClient, bundle: std.crypto.Certificate.Bundle) void {
+        self.client.ca_bundle.deinit(self.allocator);
         self.client.ca_bundle = bundle;
+        if (self.client.now == null) self.client.now = std.Io.Timestamp.now(self.io_handle, .real);
+    }
+
+    /// Parse PEM `CERTIFICATE` blocks from memory and use them as the only
+    /// trust anchors, as `setCaBundle` does. Certificates already expired at
+    /// the validation time are skipped, as the system-store loader does.
+    pub fn setCaBundlePem(self: *HttpClient, pem: []const u8) !void {
+        const now = self.client.now orelse std.Io.Timestamp.now(self.io_handle, .real);
+        const bundle = try ca.bundleFromPem(self.allocator, pem, now.toSeconds());
+        self.setCaBundle(bundle);
+        self.client.now = now;
     }
 
     /// Get the Io handle for timing, sleep, random, etc.
@@ -147,27 +238,6 @@ pub const HttpClient = struct {
             threaded.deinit();
             self.allocator.destroy(threaded);
         }
-    }
-
-    /// Process response body with gzip decompression if needed
-    fn processBody(self: *HttpClient, body_data: []const u8, content_encoding: ?[]const u8, max_decompressed_size: usize) ![]u8 {
-        if (content_encoding) |encoding| {
-            if (std.mem.eql(u8, encoding, "gzip")) {
-                const flate = std.compress.flate;
-                var input_reader: std.Io.Reader = .fixed(body_data);
-                var decomp_buffer: [flate.max_window_len]u8 = undefined;
-                var decomp = flate.Decompress.init(&input_reader, .gzip, &decomp_buffer);
-
-                const decompressed = decomp.reader.allocRemaining(
-                    self.allocator,
-                    std.Io.Limit.limited(max_decompressed_size),
-                ) catch {
-                    return try self.allocator.dupe(u8, body_data);
-                };
-                return decompressed;
-            }
-        }
-        return try self.allocator.dupe(u8, body_data);
     }
 
     /// Response structure containing status code and body
@@ -205,66 +275,331 @@ pub const HttpClient = struct {
 
     /// Configuration options for requests
     pub const RequestOptions = struct {
+        /// Cap on the response body after decoding Content-Encoding. A larger
+        /// body fails with `error.StreamTooLong` rather than being truncated.
         max_body_size: usize = 64 * 1024 * 1024,
         timeout_ns: u64 = 0,
+        /// Redirects to follow. 0 hands a 3xx response back to the caller.
+        max_redirects: u8 = 3,
     };
 
-    /// A single Server-Sent Event parsed from an SSE stream
+    /// One server-sent event, dispatched per the WHATWG HTML event-stream
+    /// rules: `data` lines joined with LF, dispatched at a blank line.
     pub const SseEvent = struct {
         data: []const u8,
+        /// `data` is the literal `[DONE]` end-of-stream sentinel used by
+        /// OpenAI-style APIs.
         done: bool,
+        /// The `event:` field, or "message" when the event set none.
+        event: []const u8 = "message",
     };
 
     /// Callback for streaming SSE events. Return true to continue, false to stop.
     pub const SseCallback = *const fn (event: SseEvent, ctx: ?*anyopaque) bool;
 
-    /// Streaming response — reads full body then parses SSE events from it.
-    /// Used by postStreaming (Phase 1 blocking approach).
+    /// A fully buffered SSE body, read event by event.
     pub const StreamingResponse = struct {
         status: http.Status,
         allocator: std.mem.Allocator,
         body: []u8,
         pos: usize,
+        parser: sse.Parser = .{},
 
-        /// Read the next SSE event.
-        /// Returns null at end-of-stream or after [DONE].
+        /// The next event, or null at the end of the body. A trailing event
+        /// with no blank line after it is discarded, as the spec requires.
+        /// The returned slices stay valid until the next call.
         pub fn next(self: *StreamingResponse) ?SseEvent {
+            if (self.pos == 0 and std.mem.startsWith(u8, self.body, sse.bom)) self.pos = sse.bom.len;
             while (self.pos < self.body.len) {
-                const remaining = self.body[self.pos..];
-                const nl_pos = std.mem.indexOfScalar(u8, remaining, '\n');
-                const line = if (nl_pos) |pos| blk: {
-                    self.pos += pos + 1;
-                    break :blk remaining[0..pos];
-                } else blk: {
+                const rest = self.body[self.pos..];
+                // A final line without a terminator never completes an event.
+                const end = std.mem.indexOfAny(u8, rest, "\r\n") orelse {
                     self.pos = self.body.len;
-                    break :blk remaining;
+                    return null;
                 };
-
-                const trimmed = std.mem.trimEnd(u8, line, "\r");
-                if (trimmed.len == 0) continue;
-
-                if (std.mem.startsWith(u8, trimmed, "data:")) {
-                    var payload = trimmed["data:".len..];
-                    if (payload.len > 0 and payload[0] == ' ') payload = payload[1..];
-
-                    if (std.mem.eql(u8, payload, "[DONE]")) {
-                        return SseEvent{ .data = payload, .done = true };
-                    }
-
-                    return SseEvent{ .data = payload, .done = false };
-                }
+                var consumed = end + 1;
+                if (rest[end] == '\r' and end + 1 < rest.len and rest[end + 1] == '\n') consumed += 1;
+                self.pos += consumed;
+                const ev = self.parser.feedLine(self.allocator, rest[0..end]) catch return null;
+                if (ev) |e| return toSseEvent(e);
             }
             return null;
         }
 
         pub fn deinit(self: *StreamingResponse) void {
+            self.parser.deinit(self.allocator);
             self.allocator.free(self.body);
             self.allocator.destroy(self);
         }
     };
 
-    /// Perform a POST and return a buffered StreamingResponse (Phase 1: blocking).
-    /// Reads full body via post(), then parses SSE events from buffer.
+    fn toSseEvent(e: sse.Event) SseEvent {
+        return .{
+            .data = e.data,
+            .done = std.mem.eql(u8, e.data, "[DONE]"),
+            .event = e.event,
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // Request core
+    // ------------------------------------------------------------------
+
+    /// State for one logical request across redirect hops. Lives on the
+    /// caller's stack: `std.http.Client.Response` points back into `req`, and
+    /// TLS state points into the connection, so neither may move while the
+    /// body is read.
+    const Exchange = struct {
+        allocator: std.mem.Allocator,
+        req: http.Client.Request = undefined,
+        have_req: bool = false,
+        /// Current URL after a redirect, owned.
+        url: ?[]u8 = null,
+        /// Headers still allowed after a redirect, owned slice.
+        headers: ?[]http.Header = null,
+        /// This hop's headers other than std's own, owned slice.
+        extra: ?[]http.Header = null,
+
+        fn deinit(ex: *Exchange) void {
+            ex.endHop();
+            if (ex.url) |u| ex.allocator.free(u);
+            if (ex.headers) |h| ex.allocator.free(h);
+            if (ex.extra) |h| ex.allocator.free(h);
+        }
+
+        fn endHop(ex: *Exchange) void {
+            if (ex.have_req) ex.req.deinit();
+            ex.have_req = false;
+        }
+    };
+
+    /// Load the system trust store now, as `std.http.Client.request` would on
+    /// the first HTTPS request, for a connection opened outside it.
+    fn ensureTrustStore(self: *HttpClient) !void {
+        if (self.client.now != null) return;
+        var bundle: std.crypto.Certificate.Bundle = .empty;
+        errdefer bundle.deinit(self.allocator);
+        const now = std.Io.Timestamp.now(self.io_handle, .real);
+        bundle.rescan(self.allocator, self.io_handle, now) catch |err| switch (err) {
+            error.Canceled => |e| return e,
+            else => return error.CertificateBundleLoadFailure,
+        };
+        self.setCaBundle(bundle);
+        self.client.now = now;
+    }
+
+    /// Resolve the hop's host, refuse it if any address is special-purpose,
+    /// and open the connection to the exact address that was checked.
+    fn connectChecked(self: *HttpClient, uri: std.Uri) !*http.Client.Connection {
+        const protocol = http.Client.Protocol.fromScheme(uri.scheme) orelse return error.UnsupportedUriScheme;
+        const port = uri.port orelse defaultPort(uri.scheme) orelse return error.UnsupportedUriScheme;
+        var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
+        const host = (uri.host orelse return error.UriMissingHost).toRaw(&host_buf) catch return error.SsrfBlocked;
+        const addr = try net_policy.resolveGlobal(self.io_handle, host, port);
+        var ip_buf: [64]u8 = undefined;
+        const ip_text = try net_policy.formatAddress(addr, &ip_buf);
+        if (protocol == .tls) try self.ensureTrustStore();
+        return self.client.connectTcpOptions(.{
+            .host = .{ .bytes = ip_text },
+            .port = port,
+            .protocol = protocol,
+            .proxied_host = std.Io.net.HostName.init(host) catch return error.SsrfBlocked,
+            .proxied_port = port,
+        });
+    }
+
+    /// Whether the host of `uri` is special-purpose by literal, by name, or by
+    /// any address it resolves to.
+    fn targetsSpecialPurpose(self: *HttpClient, uri: std.Uri) bool {
+        var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
+        const host = (uri.host orelse return true).toRaw(&host_buf) catch return true;
+        const port = uri.port orelse defaultPort(uri.scheme) orelse return true;
+        _ = net_policy.resolveGlobal(self.io_handle, host, port) catch |err| return err == error.SsrfBlocked;
+        return false;
+    }
+
+    /// Send one logical request: validate headers, follow redirects under the
+    /// address policy, and return the final response head. The caller reads
+    /// the body through the returned `Response`, which points into `ex`.
+    fn send(
+        self: *HttpClient,
+        ex: *Exchange,
+        method_in: http.Method,
+        url_in: []const u8,
+        headers_in: []const http.Header,
+        body_in: ?[]const u8,
+        max_redirects: u8,
+    ) !http.Client.Response {
+        try validateHeaders(headers_in);
+
+        var method = method_in;
+        var body = body_in;
+        var headers = headers_in;
+        var uri = try std.Uri.parse(url_in);
+        const first_uri = uri;
+        var hops: u8 = 0;
+        // Default policy only: whether the first request already targeted a
+        // special-purpose address. Decided at the first redirect.
+        var origin_special: ?bool = null;
+
+        while (true) {
+            const check = switch (self.address_policy) {
+                .public_only => true,
+                .default => hops > 0 and !(origin_special orelse false),
+            };
+            const connection: ?*http.Client.Connection = if (check) try self.connectChecked(uri) else null;
+
+            const split = splitHeaders(self.allocator, headers) catch |err| {
+                if (connection) |c| self.client.connection_pool.release(c, self.io_handle);
+                return err;
+            };
+            if (ex.extra) |old| self.allocator.free(old);
+            ex.extra = split.extra;
+
+            ex.req = self.client.request(method, uri, .{
+                .headers = split.std_headers,
+                .extra_headers = split.extra,
+                .redirect_behavior = .unhandled,
+                .connection = connection,
+            }) catch |err| {
+                if (connection) |c| self.client.connection_pool.release(c, self.io_handle);
+                return err;
+            };
+            ex.have_req = true;
+
+            if (body) |b| {
+                ex.req.transfer_encoding = .{ .content_length = b.len };
+                var body_writer = try ex.req.sendBodyUnflushed(&.{});
+                try body_writer.writer.writeAll(b);
+                try body_writer.end();
+                const conn = ex.req.connection orelse return error.ConnectionLost;
+                try conn.flush();
+            } else {
+                try ex.req.sendBodiless();
+            }
+
+            const response = try ex.req.receiveHead(&.{});
+            const status = response.head.status;
+            if (!isFollowableRedirect(status) or max_redirects == 0) return response;
+            const location = response.head.location orelse return response;
+            if (hops >= max_redirects) return error.TooManyRedirects;
+
+            // Resolve the Location against the current URL (RFC 9110 §10.2.2,
+            // RFC 3986 §5) before this hop's buffers are released.
+            const aux = try self.allocator.alloc(u8, location.len + uri.path.percent_encoded.len + 2048);
+            defer self.allocator.free(aux);
+            @memcpy(aux[0..location.len], location);
+            var aux_rest: []u8 = aux;
+            const resolved = uri.resolveInPlace(location.len, &aux_rest) catch return error.HttpRedirectLocationInvalid;
+            var next_writer: std.Io.Writer.Allocating = .init(self.allocator);
+            defer next_writer.deinit();
+            try resolved.format(&next_writer.writer);
+            const next_url = try next_writer.toOwnedSlice();
+            var next_url_owned = true;
+            defer if (next_url_owned) self.allocator.free(next_url);
+            const next = std.Uri.parse(next_url) catch return error.HttpRedirectLocationInvalid;
+
+            try checkRedirectTarget(uri, next);
+
+            if (self.address_policy == .default and origin_special == null)
+                origin_special = self.targetsSpecialPurpose(first_uri);
+
+            // RFC 9110 §15.4.2-4: 301/302 turn POST into GET, 303 turns any
+            // method but HEAD into GET; 307/308 keep method and body.
+            const to_get = switch (status) {
+                .see_other => method != .HEAD,
+                .moved_permanently, .found => method == .POST,
+                else => false,
+            };
+            const drop_content = to_get and body != null;
+            if (to_get) {
+                method = .GET;
+                body = null;
+            }
+
+            const cross_origin = !sameOrigin(uri, next);
+            if (cross_origin or drop_content) {
+                var kept: std.ArrayList(http.Header) = .empty;
+                errdefer kept.deinit(self.allocator);
+                for (headers) |h| {
+                    if (cross_origin and !isCrossOriginSafe(h.name)) continue;
+                    if (drop_content and std.ascii.startsWithIgnoreCase(h.name, "content-")) continue;
+                    try kept.append(self.allocator, h);
+                }
+                const owned = try kept.toOwnedSlice(self.allocator);
+                if (ex.headers) |old| self.allocator.free(old);
+                ex.headers = owned;
+                headers = owned;
+            }
+
+            ex.endHop();
+            if (ex.url) |old| self.allocator.free(old);
+            ex.url = next_url;
+            next_url_owned = false;
+            uri = next;
+            hops += 1;
+        }
+    }
+
+    /// Read the whole body, decoding any Content-Encoding the server applied.
+    /// A body that fails to decode is an error, never returned as raw bytes.
+    fn readBody(self: *HttpClient, response: *http.Client.Response, max_body_size: usize) ![]u8 {
+        var transfer_buffer: [8192]u8 = undefined;
+        var decompress: http.Decompress = undefined;
+        var decompress_buffer: [std.compress.flate.max_window_len]u8 = undefined;
+        const coding = response.head.content_encoding;
+        const reader = response.readerDecompressing(&transfer_buffer, &decompress, &decompress_buffer);
+        const data = reader.allocRemaining(self.allocator, std.Io.Limit.limited(max_body_size)) catch |err| switch (err) {
+            error.ReadFailed => return response.bodyErr() orelse error.ReadFailed,
+            else => |e| return e,
+        };
+        errdefer self.allocator.free(data);
+        try verifyTrailer(coding, &decompress, data);
+        return data;
+    }
+
+    /// Check the integrity trailer of a gzip member (RFC 1952 §2.3.1: CRC-32
+    /// and ISIZE) or zlib stream (RFC 1950 §2.2: Adler-32) against the decoded
+    /// bytes. std's decoder reads the trailer but does not compare it.
+    fn verifyTrailer(coding: http.ContentEncoding, decompress: *const http.Decompress, decoded: []const u8) error{CorruptBody}!void {
+        switch (coding) {
+            .gzip => {
+                const t = decompress.flate.container_metadata.gzip;
+                if (t.crc != std.hash.Crc32.hash(decoded)) return error.CorruptBody;
+                if (t.count != @as(u32, @truncate(decoded.len))) return error.CorruptBody;
+            },
+            .deflate => {
+                const t = decompress.flate.container_metadata.zlib;
+                if (t.adler != std.hash.Adler32.hash(decoded)) return error.CorruptBody;
+            },
+            else => {},
+        }
+    }
+
+    fn requestBuffered(
+        self: *HttpClient,
+        method: http.Method,
+        url: []const u8,
+        headers: []const http.Header,
+        body: ?[]const u8,
+        options: RequestOptions,
+    ) !Response {
+        var ex: Exchange = .{ .allocator = self.allocator };
+        defer ex.deinit();
+        var response = try self.send(&ex, method, url, headers, body, options.max_redirects);
+        const status = response.head.status;
+        const data = if (method == .HEAD)
+            try self.allocator.alloc(u8, 0)
+        else
+            try self.readBody(&response, options.max_body_size);
+        return .{ .status = status, .body = data, .allocator = self.allocator };
+    }
+
+    // ------------------------------------------------------------------
+    // SSE
+    // ------------------------------------------------------------------
+
+    /// Perform a POST and return the body buffered as a `StreamingResponse`.
     pub fn postStreaming(
         self: *HttpClient,
         url: []const u8,
@@ -274,6 +609,7 @@ pub const HttpClient = struct {
         var http_response = try self.postWithOptions(url, headers, body, .{
             .max_body_size = 64 * 1024 * 1024,
         });
+        errdefer http_response.deinit();
 
         const stream = try self.allocator.create(StreamingResponse);
         stream.* = .{
@@ -282,16 +618,12 @@ pub const HttpClient = struct {
             .body = http_response.body,
             .pos = 0,
         };
-        http_response.body = try self.allocator.alloc(u8, 0);
-        http_response.deinit();
-
         return stream;
     }
 
-    /// TRUE incremental SSE streaming — reads line-by-line from TLS connection.
-    /// Request stays on the stack (no copy = no broken TLS pointers).
-    /// Calls `callback` for each SSE data event as it arrives from the server.
-    /// Returns the HTTP status code.
+    /// POST and deliver server-sent events to `callback` as they arrive.
+    /// Returns the HTTP status. On a 4xx/5xx status the body is captured into
+    /// `last_sse_error_body` instead of being parsed.
     pub fn postSseStream(
         self: *HttpClient,
         url: []const u8,
@@ -300,99 +632,48 @@ pub const HttpClient = struct {
         callback: SseCallback,
         ctx: ?*anyopaque,
     ) !http.Status {
-        try validateHeaders(headers);
-        const uri = try std.Uri.parse(url);
-
-        // Request lives on THIS stack frame — TLS pointers stay valid
-        var req = try self.client.request(.POST, uri, .{
-            .extra_headers = headers,
-        });
-        defer req.deinit();
-
-        req.transfer_encoding = .{ .content_length = body.len };
-        var body_writer = try req.sendBodyUnflushed(&.{});
-        try body_writer.writer.writeAll(body);
-        try body_writer.end();
-        // Null-safe flush — connection could be null if earlier steps partially failed
-        if (req.connection) |conn| {
-            try conn.flush();
-        } else {
-            return error.ConnectionLost;
-        }
-
-        var response = try req.receiveHead(&.{});
+        var ex: Exchange = .{ .allocator = self.allocator };
+        defer ex.deinit();
+        var response = try self.send(&ex, .POST, url, headers, body, 3);
         const status = response.head.status;
-        const is_gzip = response.head.content_encoding == .gzip;
 
-        // Buffers stay on this stack frame for both reader paths.
         var transfer_buffer: [16384]u8 = undefined;
         var decompress_buffer: [std.compress.flate.max_window_len]u8 = undefined;
-        var decompress: std.http.Decompress = undefined;
+        var decompress: http.Decompress = undefined;
+        const reader = response.readerDecompressing(&transfer_buffer, &decompress, &decompress_buffer);
 
-        // readerDecompressing asserts single-call, so we have to commit to
-        // one reader path up front based on status.
         if (@intFromEnum(status) >= 400) {
-            // Capture the error body so callers can surface the upstream
-            // reason (e.g. "model not found", "invalid API key").
             if (self.last_sse_error_body) |b| {
                 self.allocator.free(b);
                 self.last_sse_error_body = null;
             }
-            const err_reader = if (is_gzip)
-                response.readerDecompressing(&transfer_buffer, &decompress, &decompress_buffer)
-            else
-                response.reader(&transfer_buffer);
             var err_buf: std.Io.Writer.Allocating = .init(self.allocator);
-            errdefer err_buf.deinit();
-            _ = err_reader.streamRemaining(&err_buf.writer) catch {};
-            const owned = err_buf.toOwnedSlice() catch null;
-            self.last_sse_error_body = owned;
+            defer err_buf.deinit();
+            _ = reader.streamRemaining(&err_buf.writer) catch {};
+            self.last_sse_error_body = err_buf.toOwnedSlice() catch null;
             return status;
         }
 
-        // Success path — readerDecompressing transparently handles gzip/deflate;
-        // identity falls through.
-        const reader = response.readerDecompressing(&transfer_buffer, &decompress, &decompress_buffer);
-
-        // Read SSE events line-by-line using takeDelimiter
-        // This blocks on the TLS connection waiting for each chunk — true streaming
+        var stream: sse.Stream = .{};
+        defer stream.deinit(self.allocator);
         while (true) {
-            const line = reader.takeDelimiter('\n') catch break;
-            if (line == null) break; // EOF
-            const raw_line = line.?;
-
-            const trimmed = std.mem.trimEnd(u8, raw_line, "\r\n \t");
-            if (trimmed.len == 0) continue;
-
-            if (std.mem.startsWith(u8, trimmed, "data:")) {
-                var payload = trimmed["data:".len..];
-                if (payload.len > 0 and payload[0] == ' ') payload = payload[1..];
-                payload = std.mem.trimEnd(u8, payload, " \t");
-
-                const done = std.mem.eql(u8, payload, "[DONE]");
-                const event = SseEvent{ .data = payload, .done = done };
-
-                if (!callback(event, ctx)) break;
-                if (done) break;
-            }
+            const e = stream.next(self.allocator, reader) catch |err| switch (err) {
+                error.ReadFailed => return response.bodyErr() orelse error.ReadFailed,
+                else => |x| return x,
+            } orelse break;
+            const event = toSseEvent(e);
+            if (!callback(event, ctx) or event.done) break;
         }
-
-        // Drain remaining bytes so the connection can be cleanly closed or reused.
-        // SSE streams often have trailing chunk boundaries after [DONE].
-        _ = reader.discardRemaining() catch {};
-
         return status;
     }
 
-    /// Stream a request's response body directly to a caller-supplied Writer.
-    /// Private helper — use post/get/put/patch/deleteStreamToWriter wrappers.
-    ///
-    /// The Request stays on THIS stack frame (same pattern as postSseStream) so
-    /// the TLS connection's @fieldParentPtr chains remain valid during the stream.
-    /// Gzip content-encoding is handled transparently via inline flate.Decompress.
-    ///
-    /// Caller owns the Writer and must flush it after this function returns.
-    /// Returns status + bytes_written (no allocated body slice — zero buffering).
+    // ------------------------------------------------------------------
+    // Streaming to a writer
+    // ------------------------------------------------------------------
+
+    /// Stream a request's response body to `dest`, decoding Content-Encoding.
+    /// The body is written even on an error status so callers can read error
+    /// payloads. Caller owns the Writer and must flush it.
     fn streamToWriter(
         self: *HttpClient,
         method: http.Method,
@@ -402,180 +683,62 @@ pub const HttpClient = struct {
         dest: *std.Io.Writer,
         options: RequestOptions,
     ) !StreamedResponse {
-        _ = options; // reserved for future timeout wiring
-        try validateHeaders(headers);
-        const uri = try std.Uri.parse(url);
-
-        var req = try self.client.request(method, uri, .{
-            .extra_headers = headers,
-        });
-        defer req.deinit();
-
-        if (body) |b| {
-            req.transfer_encoding = .{ .content_length = b.len };
-            var body_writer = try req.sendBodyUnflushed(&.{});
-            try body_writer.writer.writeAll(b);
-            try body_writer.end();
-            if (req.connection) |conn| {
-                try conn.flush();
-            } else {
-                return error.ConnectionLost;
-            }
-        } else {
-            try req.sendBodiless();
-        }
-
-        var response = try req.receiveHead(&.{});
+        var ex: Exchange = .{ .allocator = self.allocator };
+        defer ex.deinit();
+        var response = try self.send(&ex, method, url, headers, body, options.max_redirects);
         const status = response.head.status;
 
-        // Even on HTTP error status we still drain the body to the writer so the
-        // caller can inspect error payloads. quantum_curl treats status>=400 as
-        // a failure separately.
         var transfer_buffer: [16384]u8 = undefined;
-        const response_reader = response.reader(&transfer_buffer);
-
-        const is_gzip = switch (response.head.content_encoding) {
-            .gzip => true,
-            else => false,
+        var decompress: http.Decompress = undefined;
+        var decompress_buffer: [std.compress.flate.max_window_len]u8 = undefined;
+        const reader = response.readerDecompressing(&transfer_buffer, &decompress, &decompress_buffer);
+        const n = reader.streamRemaining(dest) catch |err| switch (err) {
+            error.ReadFailed => return response.bodyErr() orelse error.ReadFailed,
+            else => |e| return e,
         };
-
-        var bytes: u64 = 0;
-        if (is_gzip) {
-            const flate = std.compress.flate;
-            var decomp_buffer: [flate.max_window_len]u8 = undefined;
-            var decomp = flate.Decompress.init(response_reader, .gzip, &decomp_buffer);
-            bytes = @intCast(try decomp.reader.streamRemaining(dest));
-        } else {
-            bytes = @intCast(try response_reader.streamRemaining(dest));
-        }
-
-        return StreamedResponse{
-            .status = status,
-            .bytes_written = bytes,
-        };
+        return .{ .status = status, .bytes_written = n };
     }
 
     /// POST with response body streamed directly to `dest` — no intermediate buffering.
-    pub fn postStreamToWriter(
-        self: *HttpClient,
-        url: []const u8,
-        headers: []const http.Header,
-        body: []const u8,
-        dest: *std.Io.Writer,
-        options: RequestOptions,
-    ) !StreamedResponse {
+    pub fn postStreamToWriter(self: *HttpClient, url: []const u8, headers: []const http.Header, body: []const u8, dest: *std.Io.Writer, options: RequestOptions) !StreamedResponse {
         return self.streamToWriter(.POST, url, headers, body, dest, options);
     }
 
     /// GET with response body streamed directly to `dest` — no intermediate buffering.
-    pub fn getStreamToWriter(
-        self: *HttpClient,
-        url: []const u8,
-        headers: []const http.Header,
-        dest: *std.Io.Writer,
-        options: RequestOptions,
-    ) !StreamedResponse {
+    pub fn getStreamToWriter(self: *HttpClient, url: []const u8, headers: []const http.Header, dest: *std.Io.Writer, options: RequestOptions) !StreamedResponse {
         return self.streamToWriter(.GET, url, headers, null, dest, options);
     }
 
     /// PUT with response body streamed directly to `dest` — no intermediate buffering.
-    pub fn putStreamToWriter(
-        self: *HttpClient,
-        url: []const u8,
-        headers: []const http.Header,
-        body: []const u8,
-        dest: *std.Io.Writer,
-        options: RequestOptions,
-    ) !StreamedResponse {
+    pub fn putStreamToWriter(self: *HttpClient, url: []const u8, headers: []const http.Header, body: []const u8, dest: *std.Io.Writer, options: RequestOptions) !StreamedResponse {
         return self.streamToWriter(.PUT, url, headers, body, dest, options);
     }
 
     /// PATCH with response body streamed directly to `dest` — no intermediate buffering.
-    pub fn patchStreamToWriter(
-        self: *HttpClient,
-        url: []const u8,
-        headers: []const http.Header,
-        body: []const u8,
-        dest: *std.Io.Writer,
-        options: RequestOptions,
-    ) !StreamedResponse {
+    pub fn patchStreamToWriter(self: *HttpClient, url: []const u8, headers: []const http.Header, body: []const u8, dest: *std.Io.Writer, options: RequestOptions) !StreamedResponse {
         return self.streamToWriter(.PATCH, url, headers, body, dest, options);
     }
 
     /// DELETE with response body streamed directly to `dest` — no intermediate buffering.
-    pub fn deleteStreamToWriter(
-        self: *HttpClient,
-        url: []const u8,
-        headers: []const http.Header,
-        dest: *std.Io.Writer,
-        options: RequestOptions,
-    ) !StreamedResponse {
+    pub fn deleteStreamToWriter(self: *HttpClient, url: []const u8, headers: []const http.Header, dest: *std.Io.Writer, options: RequestOptions) !StreamedResponse {
         return self.streamToWriter(.DELETE, url, headers, null, dest, options);
     }
 
+    // ------------------------------------------------------------------
+    // Buffered requests
+    // ------------------------------------------------------------------
+
     /// Perform a POST request
-    pub fn post(
-        self: *HttpClient,
-        url: []const u8,
-        headers: []const http.Header,
-        body: []const u8,
-    ) !Response {
-        return self.postWithOptions(url, headers, body, .{});
+    pub fn post(self: *HttpClient, url: []const u8, headers: []const http.Header, body: []const u8) !Response {
+        return self.requestBuffered(.POST, url, headers, body, .{});
     }
 
     /// Perform a POST request with custom options
-    pub fn postWithOptions(
-        self: *HttpClient,
-        url: []const u8,
-        headers: []const http.Header,
-        body: []const u8,
-        options: RequestOptions,
-    ) !Response {
-        try validateHeaders(headers);
-        const uri = try std.Uri.parse(url);
-
-        var req = try self.client.request(.POST, uri, .{
-            .extra_headers = headers,
-        });
-        defer req.deinit();
-
-        req.transfer_encoding = .{ .content_length = body.len };
-        var body_writer = try req.sendBodyUnflushed(&.{});
-        try body_writer.writer.writeAll(body);
-        try body_writer.end();
-        // Null-safe flush — connection could be null if earlier steps partially failed
-        if (req.connection) |conn| {
-            try conn.flush();
-        } else {
-            return error.ConnectionLost;
-        }
-
-        var response = try req.receiveHead(&.{});
-
-        var transfer_buffer: [8192]u8 = undefined;
-        const response_reader = response.reader(&transfer_buffer);
-
-        const body_data = try response_reader.allocRemaining(
-            self.allocator,
-            std.Io.Limit.limited(options.max_body_size),
-        );
-        defer self.allocator.free(body_data);
-
-        const content_encoding_str: ?[]const u8 = switch (response.head.content_encoding) {
-            .gzip => "gzip",
-            .identity => null,
-            else => null,
-        };
-        const final_body = try self.processBody(body_data, content_encoding_str, options.max_body_size);
-
-        return Response{
-            .status = response.head.status,
-            .body = final_body,
-            .allocator = self.allocator,
-        };
+    pub fn postWithOptions(self: *HttpClient, url: []const u8, headers: []const http.Header, body: []const u8, options: RequestOptions) !Response {
+        return self.requestBuffered(.POST, url, headers, body, options);
     }
 
-    /// POST that extracts a specific response header by name (case-insensitive)
+    /// POST that also returns one response header, matched case-insensitively.
     pub fn postExtractHeader(
         self: *HttpClient,
         url: []const u8,
@@ -583,28 +746,12 @@ pub const HttpClient = struct {
         body: []const u8,
         extract_header: []const u8,
     ) !ResponseWithHeader {
-        try validateHeaders(headers);
-        const uri = try std.Uri.parse(url);
-
-        var req = try self.client.request(.POST, uri, .{
-            .extra_headers = headers,
-        });
-        defer req.deinit();
-
-        req.transfer_encoding = .{ .content_length = body.len };
-        var body_writer = try req.sendBodyUnflushed(&.{});
-        try body_writer.writer.writeAll(body);
-        try body_writer.end();
-        // Null-safe flush — connection could be null if earlier steps partially failed
-        if (req.connection) |conn| {
-            try conn.flush();
-        } else {
-            return error.ConnectionLost;
-        }
-
-        var response = try req.receiveHead(&.{});
+        var ex: Exchange = .{ .allocator = self.allocator };
+        defer ex.deinit();
+        var response = try self.send(&ex, .POST, url, headers, body, 3);
 
         var extracted: ?[]u8 = null;
+        errdefer if (extracted) |v| self.allocator.free(v);
         var it = response.head.iterateHeaders();
         while (it.next()) |header| {
             if (std.ascii.eqlIgnoreCase(header.name, extract_header)) {
@@ -612,288 +759,66 @@ pub const HttpClient = struct {
                 break;
             }
         }
-
-        var transfer_buffer: [8192]u8 = undefined;
-        const response_reader = response.reader(&transfer_buffer);
-
-        const body_data = try response_reader.allocRemaining(
-            self.allocator,
-            std.Io.Limit.limited(64 * 1024 * 1024),
-        );
-        defer self.allocator.free(body_data);
-
-        const content_encoding_str: ?[]const u8 = switch (response.head.content_encoding) {
-            .gzip => "gzip",
-            .identity => null,
-            else => null,
-        };
-        const final_body = try self.processBody(body_data, content_encoding_str, 64 * 1024 * 1024);
-
-        return ResponseWithHeader{
-            .status = response.head.status,
-            .body = final_body,
-            .header_value = extracted,
-            .allocator = self.allocator,
-        };
+        const status = response.head.status;
+        const data = try self.readBody(&response, 64 * 1024 * 1024);
+        return .{ .status = status, .body = data, .header_value = extracted, .allocator = self.allocator };
     }
 
     /// Perform a GET request
     pub fn get(self: *HttpClient, url: []const u8, headers: []const http.Header) !Response {
-        return self.getWithOptions(url, headers, .{});
+        return self.requestBuffered(.GET, url, headers, null, .{});
     }
 
     /// Perform a GET request with custom options
     pub fn getWithOptions(self: *HttpClient, url: []const u8, headers: []const http.Header, options: RequestOptions) !Response {
-        try validateHeaders(headers);
-        const uri = try std.Uri.parse(url);
-
-        var req = try self.client.request(.GET, uri, .{ .extra_headers = headers });
-        defer req.deinit();
-
-        try req.sendBodiless();
-
-        var response = try req.receiveHead(&.{});
-
-        var transfer_buffer: [8192]u8 = undefined;
-        const response_reader = response.reader(&transfer_buffer);
-
-        const body_data = try response_reader.allocRemaining(
-            self.allocator,
-            std.Io.Limit.limited(options.max_body_size),
-        );
-        defer self.allocator.free(body_data);
-
-        const content_encoding_str: ?[]const u8 = switch (response.head.content_encoding) {
-            .gzip => "gzip",
-            .identity => null,
-            else => null,
-        };
-        const final_body = try self.processBody(body_data, content_encoding_str, options.max_body_size);
-
-        return Response{
-            .status = response.head.status,
-            .body = final_body,
-            .allocator = self.allocator,
-        };
+        return self.requestBuffered(.GET, url, headers, null, options);
     }
 
-    /// Perform a GET without following redirects (SSRF-safe for metadata endpoints)
+    /// GET that never follows a redirect: a 3xx comes back as the response.
+    /// For endpoints such as a cloud metadata server, where following a
+    /// redirect would send its headers somewhere else.
     pub fn getNoRedirect(self: *HttpClient, url: []const u8, headers: []const http.Header) !Response {
-        try validateHeaders(headers);
-        const uri = try std.Uri.parse(url);
-
-        var req = try self.client.request(.GET, uri, .{
-            .extra_headers = headers,
-            .redirect_behavior = .not_allowed,
-        });
-        defer req.deinit();
-
-        try req.sendBodiless();
-
-        var response = try req.receiveHead(&.{});
-
-        var transfer_buffer: [8192]u8 = undefined;
-        const response_reader = response.reader(&transfer_buffer);
-
-        const body_data = try response_reader.allocRemaining(self.allocator, std.Io.Limit.limited(64 * 1024 * 1024));
-        defer self.allocator.free(body_data);
-
-        return Response{
-            .status = response.head.status,
-            .body = try self.allocator.dupe(u8, body_data),
-            .allocator = self.allocator,
-        };
+        return self.requestBuffered(.GET, url, headers, null, .{ .max_redirects = 0 });
     }
 
     /// Perform a PUT request
     pub fn put(self: *HttpClient, url: []const u8, headers: []const http.Header, body: []const u8) !Response {
-        return self.putWithOptions(url, headers, body, .{});
+        return self.requestBuffered(.PUT, url, headers, body, .{});
     }
 
     pub fn putWithOptions(self: *HttpClient, url: []const u8, headers: []const http.Header, body: []const u8, options: RequestOptions) !Response {
-        try validateHeaders(headers);
-        const uri = try std.Uri.parse(url);
-
-        var req = try self.client.request(.PUT, uri, .{ .extra_headers = headers });
-        defer req.deinit();
-
-        req.transfer_encoding = .{ .content_length = body.len };
-        var body_writer = try req.sendBodyUnflushed(&.{});
-        try body_writer.writer.writeAll(body);
-        try body_writer.end();
-        // Null-safe flush — connection could be null if earlier steps partially failed
-        if (req.connection) |conn| {
-            try conn.flush();
-        } else {
-            return error.ConnectionLost;
-        }
-
-        var response = try req.receiveHead(&.{});
-
-        var transfer_buffer: [8192]u8 = undefined;
-        const response_reader = response.reader(&transfer_buffer);
-
-        const body_data = try response_reader.allocRemaining(self.allocator, std.Io.Limit.limited(options.max_body_size));
-        defer self.allocator.free(body_data);
-
-        const content_encoding_str: ?[]const u8 = switch (response.head.content_encoding) {
-            .gzip => "gzip", .identity => null, else => null,
-        };
-        const final_body = try self.processBody(body_data, content_encoding_str, options.max_body_size);
-
-        return Response{ .status = response.head.status, .body = final_body, .allocator = self.allocator };
+        return self.requestBuffered(.PUT, url, headers, body, options);
     }
 
     /// Perform a PATCH request
     pub fn patch(self: *HttpClient, url: []const u8, headers: []const http.Header, body: []const u8) !Response {
-        return self.patchWithOptions(url, headers, body, .{});
+        return self.requestBuffered(.PATCH, url, headers, body, .{});
     }
 
     pub fn patchWithOptions(self: *HttpClient, url: []const u8, headers: []const http.Header, body: []const u8, options: RequestOptions) !Response {
-        try validateHeaders(headers);
-        const uri = try std.Uri.parse(url);
-
-        var req = try self.client.request(.PATCH, uri, .{ .extra_headers = headers });
-        defer req.deinit();
-
-        req.transfer_encoding = .{ .content_length = body.len };
-        var body_writer = try req.sendBodyUnflushed(&.{});
-        try body_writer.writer.writeAll(body);
-        try body_writer.end();
-        // Null-safe flush — connection could be null if earlier steps partially failed
-        if (req.connection) |conn| {
-            try conn.flush();
-        } else {
-            return error.ConnectionLost;
-        }
-
-        var response = try req.receiveHead(&.{});
-
-        var transfer_buffer: [8192]u8 = undefined;
-        const response_reader = response.reader(&transfer_buffer);
-
-        const body_data = try response_reader.allocRemaining(self.allocator, std.Io.Limit.limited(options.max_body_size));
-        defer self.allocator.free(body_data);
-
-        const content_encoding_str: ?[]const u8 = switch (response.head.content_encoding) {
-            .gzip => "gzip", .identity => null, else => null,
-        };
-        const final_body = try self.processBody(body_data, content_encoding_str, options.max_body_size);
-
-        return Response{ .status = response.head.status, .body = final_body, .allocator = self.allocator };
+        return self.requestBuffered(.PATCH, url, headers, body, options);
     }
 
     /// Perform a DELETE request
     pub fn delete(self: *HttpClient, url: []const u8, headers: []const http.Header) !Response {
-        return self.deleteWithOptions(url, headers, .{});
+        return self.requestBuffered(.DELETE, url, headers, null, .{});
     }
 
     pub fn deleteWithOptions(self: *HttpClient, url: []const u8, headers: []const http.Header, options: RequestOptions) !Response {
-        try validateHeaders(headers);
-        const uri = try std.Uri.parse(url);
-
-        var req = try self.client.request(.DELETE, uri, .{ .extra_headers = headers });
-        defer req.deinit();
-
-        try req.sendBodiless();
-
-        var response = try req.receiveHead(&.{});
-
-        var transfer_buffer: [8192]u8 = undefined;
-        const response_reader = response.reader(&transfer_buffer);
-
-        const body_data = try response_reader.allocRemaining(self.allocator, std.Io.Limit.limited(options.max_body_size));
-        defer self.allocator.free(body_data);
-
-        const content_encoding_str: ?[]const u8 = switch (response.head.content_encoding) {
-            .gzip => "gzip", .identity => null, else => null,
-        };
-        const final_body = try self.processBody(body_data, content_encoding_str, options.max_body_size);
-
-        return Response{ .status = response.head.status, .body = final_body, .allocator = self.allocator };
+        return self.requestBuffered(.DELETE, url, headers, null, options);
     }
 
-    /// Perform a HEAD request (headers only, no body)
+    /// HEAD: the status and header section only. RFC 9110 §9.3.2: no body
+    /// follows, whatever Content-Length says.
     pub fn head(self: *HttpClient, url: []const u8, headers: []const http.Header) !Response {
-        try validateHeaders(headers);
-        const uri = try std.Uri.parse(url);
-
-        var req = try self.client.request(.HEAD, uri, .{ .extra_headers = headers });
-        defer req.deinit();
-
-        try req.sendBodiless();
-        const response = try req.receiveHead(&.{});
-
-        // A HEAD response carries Content-Length/Transfer-Encoding for the body the
-        // server *would* have sent, but no body follows — the status line and headers
-        // are the whole payload.
-        return Response{
-            .status = response.head.status,
-            .body = try self.allocator.alloc(u8, 0),
-            .allocator = self.allocator,
-        };
+        return self.requestBuffered(.HEAD, url, headers, null, .{});
     }
 
-    /// Download large file with manual redirect handling
+    /// GET that follows up to 10 redirects, each checked as any redirect is
+    /// (see `AddressPolicy`).
     pub fn downloadLargeFile(self: *HttpClient, initial_url: []const u8, headers: []const http.Header, options: RequestOptions) !Response {
-        try validateHeaders(headers);
-
-        var current_url = try self.allocator.dupe(u8, initial_url);
-        defer self.allocator.free(current_url);
-
-        var redirect_count: u8 = 0;
-        const max_redirects: u8 = 10;
-
-        while (redirect_count < max_redirects) {
-            const uri = std.Uri.parse(current_url) catch {
-                return self.getWithOptions(current_url, headers, options);
-            };
-
-            var req = self.client.request(.GET, uri, .{
-                .extra_headers = headers,
-                .redirect_behavior = .not_allowed,
-            }) catch {
-                return self.getWithOptions(current_url, headers, options);
-            };
-            defer req.deinit();
-
-            req.sendBodiless() catch {
-                return self.getWithOptions(current_url, headers, options);
-            };
-
-            var response = req.receiveHead(&.{}) catch {
-                return self.getWithOptions(current_url, headers, options);
-            };
-
-            const status_code = @intFromEnum(response.head.status);
-            if (status_code >= 300 and status_code < 400) {
-                if (response.head.location) |loc| {
-                    self.allocator.free(current_url);
-                    current_url = try self.allocator.dupe(u8, loc);
-
-                    if (isPrivateRedirect(current_url)) {
-                        return error.SsrfBlocked;
-                    }
-
-                    redirect_count += 1;
-                    continue;
-                }
-            }
-
-            var transfer_buffer: [8192]u8 = undefined;
-            const response_reader = response.reader(&transfer_buffer);
-
-            const body_data = try response_reader.allocRemaining(self.allocator, std.Io.Limit.limited(options.max_body_size));
-            defer self.allocator.free(body_data);
-
-            const content_encoding_str: ?[]const u8 = switch (response.head.content_encoding) {
-                .gzip => "gzip", .identity => null, else => null,
-            };
-            const final_body = try self.processBody(body_data, content_encoding_str, options.max_body_size);
-
-            return Response{ .status = response.head.status, .body = final_body, .allocator = self.allocator };
-        }
-
-        return error.TooManyRedirects;
+        var opts = options;
+        opts.max_redirects = 10;
+        return self.requestBuffered(.GET, initial_url, headers, null, opts);
     }
 };

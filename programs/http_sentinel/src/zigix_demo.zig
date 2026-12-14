@@ -12,15 +12,16 @@
 //! performs one GET against `build_options.zigix_url`.
 //!
 //! Bring-up milestones:
-//!   1. plaintext `http://`  — needs only socket + mmap + Io (all present on
-//!      Zigix today). This is the first thing to get green on real hardware/VM.
-//!   2. `https://`           — additionally needs a pinned cert-validation time
-//!      and an explicit CA bundle (both wired below), plus — for real security
-//!      rather than just a completed handshake — a Zigix RTC and CSPRNG. Those
-//!      are kernel-side gaps tracked in ZIGIX_INTEGRATION.md.
+//!   1. plaintext `http://`  — needs only socket + mmap + Io.
+//!   2. `https://`           — trust anchors are compiled in (`-Dzigix-ca-pem`,
+//!      default ISRG Root X1) and handed to the client with `setCaBundlePem`,
+//!      so the system trust store is never read and the image needs no CA
+//!      files. Certificates are checked against the kernel's real-time clock
+//!      unless `-Dzigix-cert-epoch-ns` pins a time.
 
 const std = @import("std");
 const build_options = @import("build_options");
+const zigix_ca = @import("zigix_ca");
 const HttpClient = @import("http-sentinel").HttpClient;
 
 pub fn main() !void {
@@ -41,14 +42,12 @@ pub fn main() !void {
     const is_https = std.mem.startsWith(u8, url, "https://");
 
     if (is_https) {
-        // Zigix's CLOCK_REALTIME is boot-relative today (reads ~1970), which
-        // would reject every valid certificate. Pin a plausible validation
-        // time; this also suppresses the filesystem CA rescan, so we must
-        // supply trust anchors ourselves. `.empty` lets the handshake complete
-        // for transport bring-up but fails chain verification — swap in a real
-        // bundle (packaged on the ext image, or embedded) for milestone 2.
-        client.setCertValidationTime(.{ .nanoseconds = build_options.zigix_cert_epoch_ns });
-        client.setCaBundle(.empty);
+        if (build_options.zigix_cert_epoch_ns != 0)
+            client.setCertValidationTime(.{ .nanoseconds = build_options.zigix_cert_epoch_ns });
+        client.setCaBundlePem(zigix_ca.pem) catch |err| {
+            std.debug.print("zigix-demo: embedded CA bundle rejected: {s}\n", .{@errorName(err)});
+            return err;
+        };
     }
 
     const headers = [_]std.http.Header{

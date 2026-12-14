@@ -29,6 +29,7 @@
 
 const std = @import("std");
 const HttpClient = @import("http_client.zig").HttpClient;
+const loopback = @import("testing/loopback.zig");
 
 /// One replayed server response: the literal wire bytes, and the status the
 /// client must report for them.
@@ -76,57 +77,6 @@ const vectors = [_]Vector{
     },
 };
 
-/// A one-shot loopback server that accepts a single connection, drains the
-/// request head, and replays `wire` verbatim. Runs on its own OS thread so the
-/// client call in the test body can block on the response.
-const Replay = struct {
-    io: std.Io,
-    server: *std.Io.net.Server,
-    wire: []const u8,
-    failed: ?anyerror = null,
-
-    fn run(self: *Replay) void {
-        self.serve() catch |err| {
-            self.failed = err;
-        };
-    }
-
-    fn serve(self: *Replay) !void {
-        const stream = try self.server.accept(self.io);
-        defer stream.close(self.io);
-
-        // Drain the request head so the client's write completes before we
-        // reply — closing on an unread socket surfaces as a reset, not a status.
-        var read_buffer: [8192]u8 = undefined;
-        var reader = stream.reader(self.io, &read_buffer);
-        while (true) {
-            const line = try reader.interface.takeDelimiterInclusive('\n');
-            if (line.len <= 2) break; // bare CRLF terminates the head
-        }
-
-        var write_buffer: [1024]u8 = undefined;
-        var writer = stream.writer(self.io, &write_buffer);
-        try writer.interface.writeAll(self.wire);
-        try writer.interface.flush();
-    }
-};
-
-/// Bind a listener on an ephemeral-ish loopback port. `std.Io.net` has no
-/// read-back of the bound address, so walk a fixed range until one is free
-/// and report the port we actually took.
-fn listenLoopback(io: std.Io) !struct { server: std.Io.net.Server, port: u16 } {
-    var port: u16 = 39701;
-    while (port < 39760) : (port += 1) {
-        const address = std.Io.net.IpAddress.parseIp4("127.0.0.1", port) catch unreachable;
-        const server = address.listen(io, .{ .reuse_address = true }) catch |err| switch (err) {
-            error.AddressInUse, error.AddressUnavailable => continue,
-            else => return err,
-        };
-        return .{ .server = server, .port = port };
-    }
-    return error.NoFreeLoopbackPort;
-}
-
 test "HEAD reports the server's real status, not a hardcoded 200" {
     const allocator = std.testing.allocator;
 
@@ -135,30 +85,27 @@ test "HEAD reports the server's real status, not a hardcoded 200" {
     const io = io_threaded.io();
 
     for (vectors) |vector| {
-        var bound = try listenLoopback(io);
-        defer bound.server.deinit(io);
-
-        var replay: Replay = .{ .io = io, .server = &bound.server, .wire = vector.wire };
-        const thread = try std.Thread.spawn(.{}, Replay.run, .{&replay});
+        const server = try loopback.Server.start(allocator, io, &.{vector.wire});
+        defer server.finish();
 
         var url_buffer: [64]u8 = undefined;
-        const url = try std.fmt.bufPrint(&url_buffer, "http://127.0.0.1:{d}/health", .{bound.port});
+        const url = try std.fmt.bufPrint(&url_buffer, "http://127.0.0.1:{d}/health", .{server.port});
 
-        var client = try HttpClient.init(allocator);
+        var client = HttpClient.initWithIo(allocator, io);
         defer client.deinit();
 
         var response = client.head(url, &.{}) catch |err| {
-            thread.join();
             std.debug.print("FAIL: {s} — head() errored: {t}\n", .{ vector.name, err });
             return err;
         };
         defer response.deinit();
-        thread.join();
+        server.join();
 
-        if (replay.failed) |err| {
+        if (server.failed) |err| {
             std.debug.print("FAIL: {s} — replay server errored: {t}\n", .{ vector.name, err });
             return err;
         }
+        try std.testing.expectEqualStrings("HEAD /health HTTP/1.1", loopback.requestLine(server.request(0).?));
 
         std.testing.expectEqual(vector.expect, response.status) catch |err| {
             std.debug.print(

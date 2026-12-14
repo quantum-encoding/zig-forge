@@ -45,20 +45,28 @@ Every one of them maps to a syscall Zigix's dispatch table already implements
    inject the `std.Io` handle instead of always constructing a `std.Io.Threaded`
    internally. Ownership is tracked (`io_threaded: ?*…`) so `deinit` never tears
    down an Io it does not own. `init` is unchanged for existing callers.
-2. **`setCertValidationTime` / `setCaBundle`** — the HTTPS bring-up seam. Pinning
-   `client.now` fixes cert-validity checks against Zigix's boot-relative clock
-   *and* suppresses the filesystem CA rescan; `setCaBundle` supplies trust
-   anchors explicitly since the rescan is skipped.
+2. **Trust anchors without a filesystem** — `setCaBundlePem(pem)` parses PEM
+   `CERTIFICATE` blocks from memory (`src/ca.zig`) and makes them the only trust
+   anchors; `setCaBundle(bundle)` does the same for a ready `Bundle`. Both set
+   the client's validation time, which is what stops `std.http.Client` from
+   scanning the system trust store on the first HTTPS request (it scans, and
+   then *replaces* the configured bundle, whenever that time is unset — the old
+   `setCaBundle` was silently discarded this way). `setCertValidationTime` still
+   pins the time explicitly. The test `setCaBundlePem: an HTTPS request never
+   reads the filesystem trust store` (`src/tier1_anchors.zig`) runs an HTTPS
+   request through an `std.Io` whose file and directory opens all fail and
+   count, and asserts zero attempts; its control test shows the same probe does
+   see the scan when no bundle is set.
 3. **`zigix` build target** (`build.zig`) — `os_tag=.linux, abi=.none, link_libc=false`,
-   installable, with `-Dzigix-url`, `-Dzigix-arch`, `-Dzigix-cert-epoch-ns`
-   options. `src/zigix_demo.zig` is the runnable bring-up program.
+   installable, with `-Dzigix-url`, `-Dzigix-arch`, `-Dzigix-ca-pem`
+   (PEM bundle compiled into the binary; default ISRG Root X1) and
+   `-Dzigix-cert-epoch-ns` (0, the default, uses the kernel's real-time clock).
+   `src/zigix_demo.zig` is the runnable bring-up program; on `https://` it calls
+   `setCaBundlePem` with the embedded bundle, so the image needs no CA files.
 
-Nothing on the pure-Zig live path uses C. The **one** `@cImport` in the whole
-tree is `src/crypto/tls.zig` (a BearSSL-based WebSocket client), which is
-**orphan / not imported by anything in the build graph**. It does not affect the
-Zigix build, but it contradicts the "zero `@cImport`" claim and should either be
-deleted or moved out of `src/`. Left in place pending a decision, since it looks
-like the start of a separate HFT feature rather than dead scaffolding.
+`zig build test` runs `tools/no_c_gate.zig`, which fails on any C binding, libc
+link or C source under `programs/http_sentinel` and on a `PT_INTERP` or
+`DT_NEEDED` in the `zigix` and `recon` ELFs.
 
 ## Kernel work completed (HTTPS entropy + wall clock)
 
@@ -98,13 +106,13 @@ running a *secure* HTTPS client.
 |---|-----|--------|
 | 1 | **`getrandom` was a non-cryptographic LCG** on both arches | ✅ **Done** — x86_64 RDRAND DRBG (`cpurng.zig`); aarch64 FEAT_RNG (`hwrng.zig`). |
 | 2 | **`clock_gettime` had no real wall clock** | ✅ **Done** — x86_64 CMOS RTC (`rtc.zig`); aarch64 already used its RTC. The client’s `setCertValidationTime` remains available as a pin/override. |
-| 3 | **CA trust anchors** (packaging, not kernel) | ⬜ Package a CA bundle on the ext image where `std.http.Client` expects it, **or** embed a pinned bundle and pass it via `setCaBundle` (client seam exists). |
+| 3 | **CA trust anchors** (packaging, not kernel) | ✅ **Done client-side** — the demo embeds a PEM bundle (`-Dzigix-ca-pem`) and passes it with `setCaBundlePem`; no filesystem scan (proved by test). Choose the bundle that covers the hosts the image must reach. |
 
 ### Reliability / correctness (fix before trusting it under load)
 
 | # | Gap | Evidence | Impact | Fix |
 |---|-----|----------|--------|-----|
-| 4 | **`poll`/`ppoll` is an always-ready stub** (returns `POLLIN\|POLLOUT` unconditionally) | `kernel/proc/syscall_table.zig:3524-3573` | `std.Io.Threaded` readiness checks are meaningless; only blocking `recv`/`epoll` are reliable. Fine for one blocking request, wrong for a concurrent event loop. | Implement real readiness: tie `poll`/`select`/`epoll` to socket buffer state in the TCP stack. |
+| 4 | ✅ **Closed kernel-side** (zigix-os 677f870, forge 3de240a0, validated on c4d-standard-4 and c4a-standard-4) | `kernel/proc/poll.zig` | `poll`, `ppoll`, `select`, `pselect6` report real readiness and honour timeouts on x86_64; `ppoll` does so for sockets on aarch64 (no `pselect6` there yet). A signal does not interrupt a waiting poll (no `EINTR`); the ppoll/pselect6 signal mask is ignored. `getsockname`/`getpeername` work on aarch64. | — |
 | 5 | **`setsockopt`/`getsockopt` are effectively stubs** | `kernel/proc/syscall_table.zig:2949,3005` | `TCP_NODELAY`, `SO_REUSEADDR`, timeouts silently no-op → latency/behavior surprises. | Honor at least `TCP_NODELAY`, `SO_REUSEADDR`, `SO_RCVTIMEO`/`SO_SNDTIMEO`. |
 | 6 | **Small kernel socket buffers** (RX 4 KB/conn, recv staging 1472–4096 B) | `kernel/net/tcp.zig:35-45` | TLS records up to 16 KB need multiple `recv` iterations; large API responses stress the path. | Validate multi-recv correctness under TLS; consider larger per-connection buffers. |
 
@@ -112,7 +120,7 @@ running a *secure* HTTPS client.
 
 | # | Gap | Evidence | Impact | Fix |
 |---|-----|----------|--------|-----|
-| 7 | **SMP is single-core (BSP-only scheduling)** | `kernel/proc/scheduler.zig:112-113` (APs skip the timer tick — "SMP CoW race" workaround) | Threads time-slice on one core → concurrency, not parallelism. The batch/engine fan-out works but won’t scale. | Resolve the CoW race so APs can schedule application threads. Not needed for a single request; needed for the 200-way batch executor. |
+| 7 | **Partly closed**: x86_64 runs user code on every CPU (kernel work serialised by one lock); `sched_getaffinity` still reports 1 CPU on both arches. Was: **SMP is single-core (BSP-only scheduling)** | `kernel/proc/scheduler.zig:112-113` (APs skip the timer tick — "SMP CoW race" workaround) | Threads time-slice on one core → concurrency, not parallelism. The batch/engine fan-out works but won’t scale. | Resolve the CoW race so APs can schedule application threads. Not needed for a single request; needed for the 200-way batch executor. |
 
 ## Recommended bring-up sequence
 

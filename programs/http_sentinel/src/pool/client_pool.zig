@@ -23,7 +23,8 @@ pub const ClientPool = struct {
     /// Each worker should call this once and own the client for its lifetime
     pub fn createClient(self: *ClientPool) !*HttpClient {
         const client = try self.allocator.create(HttpClient);
-        client.* = HttpClient.init(self.allocator);
+        errdefer self.allocator.destroy(client);
+        client.* = try HttpClient.init(self.allocator);
         return client;
     }
     
@@ -61,3 +62,11 @@ pub const HttpWorker = struct {
         return self.client.post(url, headers, body);
     }
 };
+test "ClientPool: each worker owns its own client, freed on deinit" {
+    var pool = ClientPool.init(std.testing.allocator);
+    var a = try HttpWorker.init(&pool, 0);
+    defer a.deinit();
+    var b = try HttpWorker.init(&pool, 1);
+    defer b.deinit();
+    try std.testing.expect(a.client != b.client);
+}

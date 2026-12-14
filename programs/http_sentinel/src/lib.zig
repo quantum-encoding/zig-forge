@@ -9,8 +9,15 @@ const std = @import("std");
 // Core HTTP client
 pub const HttpClient = @import("http_client.zig").HttpClient;
 
-// Connection pooling (legacy - has issues with Zig 0.16.0)
-pub const pool = @import("pool/pool.zig");
+// Destination classification (SSRF): IANA special-purpose ranges, WHATWG
+// numeric hosts, resolve-and-check.
+pub const net_policy = @import("net_policy.zig");
+
+// Server-sent events parser (WHATWG HTML event-stream rules).
+pub const sse = @import("sse.zig");
+
+// Trust anchors from PEM in memory, no filesystem access.
+pub const ca = @import("ca.zig");
 
 // Client pooling (recommended - client-per-worker pattern)
 pub const client_pool = @import("pool/client_pool.zig");
@@ -36,7 +43,6 @@ pub const audio = @import("audio/mod.zig");
 pub const batch = @import("batch.zig");
 
 // Re-export main types for convenience
-pub const ConnectionPool = pool.ConnectionPool;
 pub const ClientPool = client_pool.ClientPool;
 pub const HttpWorker = client_pool.HttpWorker;
 pub const RetryEngine = retry.RetryEngine;
@@ -60,4 +66,42 @@ pub const GoogleTTSClient = audio.GoogleTTSClient;
 
 test {
     std.testing.refAllDecls(@This());
+    // Every source file, so its tests run under `zig build test` whether or
+    // not a public decl reaches it.
+    _ = @import("http_client.zig");
+    _ = @import("net_policy.zig");
+    _ = @import("sse.zig");
+    _ = @import("ca.zig");
+    _ = @import("multipart.zig");
+    _ = @import("pool/client_pool.zig");
+    _ = @import("retry/retry.zig");
+    _ = @import("errors.zig");
+    _ = @import("encoding/base64.zig");
+    _ = @import("ai.zig");
+    _ = @import("ai/anthropic.zig");
+    _ = @import("ai/claude.zig");
+    _ = @import("ai/cloudflare.zig");
+    _ = @import("ai/common.zig");
+    _ = @import("ai/deepseek.zig");
+    _ = @import("ai/elevenlabs.zig");
+    _ = @import("ai/gemini.zig");
+    _ = @import("ai/grok.zig");
+    _ = @import("ai/heygen.zig");
+    _ = @import("ai/meshy.zig");
+    _ = @import("ai/openai.zig");
+    _ = @import("ai/response_manager.zig");
+    _ = @import("ai/vertex.zig");
+    _ = @import("audio/mod.zig");
+    _ = @import("audio/google_tts.zig");
+    _ = @import("audio/openai_stt.zig");
+    _ = @import("audio/openai_tts.zig");
+    _ = @import("audio/types.zig");
+    _ = @import("batch.zig");
+    _ = @import("batch/csv_parser.zig");
+    _ = @import("batch/executor.zig");
+    _ = @import("batch/types.zig");
+    _ = @import("batch/writer.zig");
+    _ = @import("model_costs.zig");
+    _ = @import("engine/core.zig");
+    _ = @import("engine/manifest.zig");
 }
