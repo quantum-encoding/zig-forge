@@ -210,14 +210,13 @@ pub fn parseHostLiteral(host: []const u8) ?Literal {
 
 /// Names that only ever resolve inside the caller's own network.
 fn isLocalName(name: []const u8) bool {
-    const exact = [_][]const u8{ "localhost", "metadata.google.internal", "metadata" };
-    for (exact) |e| if (std.ascii.eqlIgnoreCase(name, e)) return true;
     // RFC 6761 §6.3 .localhost, RFC 6762 .local (mDNS), RFC 8375 .home.arpa,
-    // ICANN-reserved private-use .internal.
+    // ICANN-reserved private-use .internal (metadata.google.internal).
     const suffixes = [_][]const u8{ ".localhost", ".local", ".home.arpa", ".internal" };
     for (suffixes) |s| if (std.ascii.endsWithIgnoreCase(name, s)) return true;
-    // A single-label name is completed by the resolver's search list, so it
-    // lands on whatever the local network calls it.
+    // A single-label name (localhost, metadata, intranet) is completed by the
+    // resolver's search list, so it lands on whatever the local network
+    // calls it.
     return std.mem.indexOfScalar(u8, name, '.') == null;
 }
 
