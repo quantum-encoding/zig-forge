@@ -29,7 +29,7 @@
     "expect": "CPython ipaddress golden: global addresses are allowed",
     "file": "src/net_policy.zig",
     "find": "    if (std.mem.eql(u8, a[0..10], &zero10) and a[10] == 0xff and a[11] == 0xff)\n        return isSpecialPurpose4(a[12..16].*);\n",
-    "replace": ""
+    "replace": "    if (std.mem.eql(u8, a[0..10], &zero10) and a[10] == 0xff and a[11] == 0xff and false)\n        return isSpecialPurpose4(a[12..16].*);\n"
   },
   {
     "id": "H4-nat64-embedded",
@@ -85,15 +85,23 @@
     "expect": "H4 bypass table",
     "file": "src/net_policy.zig",
     "find": "    while (host.len > 0 and host[host.len - 1] == '.') host = host[0 .. host.len - 1];\n    if (host.len == 0) return true;\n    return isLocalName(host);",
-    "replace": "    return isLocalName(host);"
+    "replace": "    while (host.len > 0 and host[host.len - 1] == '.' and false) host = host[0 .. host.len - 1];\n    if (host.len == 0) return true;\n    return isLocalName(host);"
   },
   {
-    "id": "H4-localhost-name",
+    "id": "H4-single-label",
     "finding": "H4",
     "expect": "H4 bypass table",
     "file": "src/net_policy.zig",
-    "find": "    const exact = [_][]const u8{ \"localhost\", \"metadata.google.internal\", \"metadata\" };",
-    "replace": "    const exact = [_][]const u8{ \"metadata.google.internal\", \"metadata\" };"
+    "find": "    return std.mem.indexOfScalar(u8, name, '.') == null;",
+    "replace": "    return false;"
+  },
+  {
+    "id": "H4-internal-suffix",
+    "finding": "H4",
+    "expect": "H4 bypass table",
+    "file": "src/net_policy.zig",
+    "find": "    const suffixes = [_][]const u8{ \".localhost\", \".local\", \".home.arpa\", \".internal\" };",
+    "replace": "    const suffixes = [_][]const u8{ \".localhost\", \".local\", \".home.arpa\" };"
   },
   {
     "id": "H4-percent-host",
@@ -101,7 +109,7 @@
     "expect": "H4 bypass table",
     "file": "src/net_policy.zig",
     "find": "        .percent_encoded => |s| blk: {\n            var o: usize = 0;",
-    "replace": "        .percent_encoded => |s| blk: {\n            if (true) break :blk s;\n            var o: usize = 0;"
+    "replace": "        .percent_encoded => |s| blk: {\n            if (s.len < 4096) break :blk s;\n            var o: usize = 0;"
   },
   {
     "id": "H4-rebinding-all-answers",
@@ -157,7 +165,7 @@
     "expect": "CVE-2022-27776",
     "file": "src/http_client.zig",
     "find": "    if (pa != pb) return false;\n",
-    "replace": ""
+    "replace": "    if (pa != pb and false) return false;\n"
   },
   {
     "id": "N1-redirect-303",
@@ -205,7 +213,7 @@
     "expect": "https may not fall back to http",
     "file": "src/http_client.zig",
     "find": "    if (std.ascii.eqlIgnoreCase(current.scheme, \"https\") and !std.ascii.eqlIgnoreCase(next.scheme, \"https\"))\n        return error.InsecureRedirect;\n",
-    "replace": ""
+    "replace": "    if (std.ascii.eqlIgnoreCase(current.scheme, \"https\") and !std.ascii.eqlIgnoreCase(next.scheme, \"https\") and false)\n        return error.InsecureRedirect;\n"
   },
   {
     "id": "N2-duplicate-std-headers",
@@ -221,15 +229,24 @@
     "expect": "M4: a gzip body that fails to decode",
     "file": "src/http_client.zig",
     "find": "        try verifyTrailer(coding, &decompress, data);\n",
-    "replace": ""
+    "replace": "        _ = coding;\n"
   },
   {
     "id": "M4-raw-body",
     "finding": "M4",
     "expect": "M4: a gzip body that fails to decode",
-    "file": "src/http_client.zig",
-    "find": "        const reader = response.readerDecompressing(&transfer_buffer, &decompress, &decompress_buffer);\n        const data = reader.allocRemaining",
-    "replace": "        const reader = response.reader(&transfer_buffer);\n        const data = reader.allocRemaining"
+    "edits": [
+      {
+        "file": "src/http_client.zig",
+        "find": "        const reader = response.readerDecompressing(&transfer_buffer, &decompress, &decompress_buffer);\n        const data = reader.allocRemaining",
+        "replace": "        _ = &decompress;\n        _ = &decompress_buffer;\n        const reader = response.reader(&transfer_buffer);\n        const data = reader.allocRemaining"
+      },
+      {
+        "file": "src/http_client.zig",
+        "find": "        try verifyTrailer(coding, &decompress, data);\n",
+        "replace": "        _ = coding;\n"
+      }
+    ]
   },
   {
     "id": "M4-zlib-trailer",
@@ -374,7 +391,7 @@
     "expect": "a certificate past its Not After is skipped",
     "file": "src/ca.zig",
     "find": "        try bundle.parseCert(gpa, decoded_start, now_sec);",
-    "replace": "        try bundle.parseCert(gpa, decoded_start, 0);"
+    "replace": "        try bundle.parseCert(gpa, decoded_start, now_sec - now_sec);"
   },
   {
     "id": "CA-no-blocks",
@@ -422,7 +439,8 @@
     "expect": "no-c-gate: FAIL",
     "file": "src/sse.zig",
     "find": "pub const bom = \"\\xEF\\xBB\\xBF\";",
-    "replace": "pub const bom = \"\\xEF\\xBB\\xBF\";\n// extern \"c\" fn write(fd: c_int, buf: [*]const u8, n: usize) isize;"
+    "replace": "pub const bom = \"\\xEF\\xBB\\xBF\";\n// extern \"c\" fn write(fd: c_int, buf: [*]const u8, n: usize) isize;",
+    "step": "test"
   },
   {
     "id": "NOC-link-libc",
@@ -430,7 +448,8 @@
     "expect": "no-c-gate: FAIL",
     "file": "build.zig",
     "find": "    const http_sentinel_module = b.addModule(\"http-sentinel\", .{\n        .root_source_file = b.path(\"src/lib.zig\"),\n        .target = target,\n        .optimize = optimize,\n        .link_libc = false,",
-    "replace": "    const http_sentinel_module = b.addModule(\"http-sentinel\", .{\n        .root_source_file = b.path(\"src/lib.zig\"),\n        .target = target,\n        .optimize = optimize,\n        .link_libc = true,"
+    "replace": "    const http_sentinel_module = b.addModule(\"http-sentinel\", .{\n        .root_source_file = b.path(\"src/lib.zig\"),\n        .target = target,\n        .optimize = optimize,\n        .link_libc = true,",
+    "step": "test"
   },
   {
     "id": "NOC-elf-interp",
@@ -447,6 +466,7 @@
         "find": "    zigix_exe_module.addOptions(\"build_options\", zigix_opts);",
         "replace": "    zigix_exe_module.addOptions(\"build_options\", zigix_opts);\n    @field(zigix_exe_module, \"link_\" ++ \"libc\") = true;"
       }
-    ]
+    ],
+    "step": "test"
   }
 ]
