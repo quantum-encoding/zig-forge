@@ -2,12 +2,12 @@
 
 Every regression test and external anchor was checked by breaking the thing it
 guards: `tools/mutate.zig` applied each recorded edit from `tests/mutations/*.json`
-to a clean copy of commit `f687136c`, ran `zig build unit` (every test root and the
+to a clean copy of commit `72f94338`, ran `zig build unit` (every test root and the
 attack suite; the no-C gate's own mutations run `zig build test`), and counted the
 mutation only when the build failed **and** its output named the expected test.
-Exceptions, noted in their rows: `N1-redirect-limit` was replayed on `342441ad`
+Exceptions, noted in their rows: `N1-redirect-limit` was replayed on `52e4d780`
 after its test was fixed, and the six `API-*` rows (added with their tests)
-on `677e314a`. A
+on `a0641e43`. A
 mutation that merely stopped the code compiling does not count; such entries were
 rewritten until they compiled. After each file's run the unmutated tree passed
 `zig build test`. Toolchain: Zig 0.17.0-p1 (`~/.local/zig-0.17.0-p1/zig`).
@@ -47,7 +47,7 @@ from `programs/http_sentinel`.
 | N1-redirect-303 | N1 | `src/http_client.zig` | unit | 303 turns POST into GET | red |
 | N1-redirect-307 | N1 | `src/http_client.zig` | unit | 307 and 308 keep the method and the body | red |
 | N1-content-fields | N1 | `src/http_client.zig` | unit | 303 turns POST into GET | red |
-| N1-redirect-limit | N1 | `src/http_client.zig` | unit | redirect limit | red on 342441ad (on f687136c the mutated client waited forever for a fifth connection; the test now scripts one) |
+| N1-redirect-limit | N1 | `src/http_client.zig` | unit | redirect limit | red on 52e4d780 (on 72f94338 the mutated client waited forever for a fifth connection; the test now scripts one) |
 | N1-no-redirect | N1 | `src/http_client.zig` | unit | redirect limit | red |
 | N1-downgrade | N1 | `src/http_client.zig` | unit | https may not fall back to http | red |
 | N2-duplicate-std-headers | N2 | `src/http_client.zig` | unit | a caller header std also emits is sent once | red |
@@ -78,12 +78,12 @@ from `programs/http_sentinel`.
 | NOC-extern-c | NOC | `src/sse.zig` | test | no-c-gate: FAIL | red |
 | NOC-link-libc | NOC | `build.zig` | test | no-c-gate: FAIL | red |
 | NOC-elf-interp | NOC | `build.zig` | test | PT_INTERP=true | red |
-| API-with-options-method | API | `src/http_client.zig` | unit | every *WithOptions and *StreamToWriter entry point | red on 677e314a |
-| API-stream-method | API | `src/http_client.zig` | unit | every *WithOptions and *StreamToWriter entry point | red on 677e314a |
-| API-postStreaming-status | API | `src/http_client.zig` | unit | postStreaming buffers an event stream | red on 677e314a |
-| API-download-hops | API | `src/http_client.zig` | unit | downloadLargeFile follows more redirects than the default three | red on 677e314a |
-| API-cert-time | API | `src/http_client.zig` | unit | setCertValidationTime pins the validation clock | red on 677e314a |
-| API-captureError | API | `src/http_client.zig` | unit | captureError keeps one copy | red on 677e314a |
+| API-with-options-method | API | `src/http_client.zig` | unit | every *WithOptions and *StreamToWriter entry point | red on a0641e43 |
+| API-stream-method | API | `src/http_client.zig` | unit | every *WithOptions and *StreamToWriter entry point | red on a0641e43 |
+| API-postStreaming-status | API | `src/http_client.zig` | unit | postStreaming buffers an event stream | red on a0641e43 |
+| API-download-hops | API | `src/http_client.zig` | unit | downloadLargeFile follows more redirects than the default three | red on a0641e43 |
+| API-cert-time | API | `src/http_client.zig` | unit | setCertValidationTime pins the validation clock | red on a0641e43 |
+| API-captureError | API | `src/http_client.zig` | unit | captureError keeps one copy | red on a0641e43 |
 
 ## `tests/mutations/adapters.json` — provider adapters and multipart
 
