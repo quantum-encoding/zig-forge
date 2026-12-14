@@ -53,7 +53,7 @@ fn validateHeaders(headers: []const http.Header) !void {
 /// dropped, so a redirect cannot carry credentials to a host the caller did
 /// not name.
 const cross_origin_safe_headers = [_][]const u8{
-    "accept", "accept-language", "cache-control", "content-type", "pragma", "user-agent",
+    "accept", "accept-encoding", "accept-language", "cache-control", "content-type", "pragma", "user-agent",
 };
 
 fn isCrossOriginSafe(name: []const u8) bool {
