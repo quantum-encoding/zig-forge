@@ -11,8 +11,9 @@ CoW, preemptive scheduler, ext2/3/4 with journaling, a Reno TCP stack, UEFI/ACPI
 boot. Neither is production. The gap is dominated by four themes, not missing
 foundations:
 
-1. **Functionally uniprocessor.** Neither actually schedules userspace on more
-   than one core today.
+1. **Kernel work is still serial on x86.** Both arches now run user code on
+   every core (aarch64 since 2026-07-18, x86 since 2026-12-14), but x86 does
+   it under one kernel lock.
 2. **Security hardening is half-applied.** Key CPU protections are detected but
    not enforced; no ASLR/KASLR.
 3. **Correctness holes** in `poll`/readiness, a few syscalls, and kernel-fault
@@ -30,17 +31,17 @@ concrete bugs in parallel, then bringing x86 to parity.
 
 | Dimension | x86_64 | aarch64 | Notes |
 |---|---|---|---|
-| SMP / multi-core | PROTOTYPE | PROTOTYPE | Both effectively 1-core. aarch64 design is better (per-CPU runqueues) but has a concrete AP bug. |
-| Memory management | PARTIAL | PARTIAL | CoW+demand paging both; no swap/OOM/KASLR either. x86 CoW is SMP-unsafe; aarch64 TLB shootdown is architecturally cleaner. |
+| SMP / multi-core | PARTIAL | PARTIAL | Both run user code on all cores (validated on 4). aarch64 has per-CPU runqueues + work-stealing; x86 serialises the kernel under one lock. |
+| Memory management | PARTIAL | PARTIAL | CoW+demand paging both; no swap/OOM/KASLR either. x86 flushes other CPUs' TLBs by acknowledged IPI; aarch64's broadcast `tlbi` is architecturally cleaner. |
 | Process / scheduler | PARTIAL | PARTIAL | Preemptive round-robin, no priorities/fairness on either. |
 | Syscall ABI | PARTIAL | PARTIAL | Broad Linux ABI; both have stubs. aarch64: `getsockname`/`getpeername` = ENOSYS. |
 | Filesystem | PARTIAL | PARTIAL | Shared code; ext3 journal replay real; no fsck; crash-consistency unproven. |
 | Networking | PARTIAL | PARTIAL | Shared TCP; no window scaling/SACK (64 KB ceiling); small buffers. |
 | Security hardening | PARTIAL | PARTIAL | x86: no SMEP/SMAP/ASLR. aarch64: PAN+BTI on (ahead), but PAuth not enforced, weak ASLR, no KASLR, W+X allowed. |
-| Interrupts & timers | PARTIAL | PARTIAL→PROD | aarch64 GICv3 per-CPU redistributor solid; x86 LAPIC has a mapping bug. |
+| Interrupts & timers | PARTIAL | PARTIAL→PROD | aarch64 GICv3 per-CPU redistributor solid; x86 LAPIC per-CPU timers, clock from the TSC. |
 | Drivers | PARTIAL | PARTIAL | Broad cloud coverage; thin error/recovery paths. |
 | Stability / fault handling | PARTIAL | PARTIAL | Userspace faults isolated; **any kernel fault halts the CPU** on both. |
-| Boot / platform | PARTIAL | PARTIAL→PROD | aarch64 boots on real Axion (best-validated); x86 has a real LAPIC-MMIO boot fault. |
+| Boot / platform | PARTIAL | PARTIAL→PROD | aarch64 boots on real Axion (best-validated); x86 boots on C4D (AMD Turin) and C3. |
 | Testing / CI | PROTOTYPE | PARTIAL | Rich boot self-tests, but no regression CI on either. |
 
 ## Where each arch leads
@@ -113,8 +114,10 @@ net-phase-gate fix + zhttpd backlog 64):
 
 Sustained hammers: ARM 2139/2140 (3 min, 4-way) and 1209/1212 (2 min)
 — 99.8-99.95%, instant recovery, zero faults. The concurrent-burst
-shortfall is zhttpd's serialized accept→fork loop (app-level), not
-kernel loss. Fixed this cycle: scheduler zombie stack/address-space
+shortfall in this table is not evidence of lost requests: until
+2026-12-14 the battery script miscounted probes that completed at the
+same moment (each wrote its status and its newline separately into one
+pipe), so the concurrent column under-reports. Fixed this cycle: scheduler zombie stack/address-space
 reuse (vacate protocol + idle stacks), execve per-CPU buffers (both
 arches), page-cache lock + pin leak, gvnic async TX ring + 512-slot RX
 with drop accounting, net phase gate on x86 (dual-consumer ring
@@ -153,7 +156,23 @@ FDT CPU-count parsing (local QEMU boots 2 of -smp 4).
    external HTTP is **intermittent** on x86 (~2/3 of connects get 200,
    rest time out; aarch64 was 8/8): suspect gvnic RX or TCP accept path
    under the x86 configuration — first x86 network follow-up.
-5. x86: synchronous, **acked** TLB shootdown on every CoW resolve and unmap
+5. ~~x86: let every CPU schedule.~~ **DONE 2026-12-14**, by a shorter route
+   than the one planned below. Outside the scheduler and the page allocator
+   the x86 tree has no locks, so one kernel lock (`arch/x86_64/klock.zig`)
+   serialises kernel code: held from kernel entry to exit, dropped on the way
+   to ring 3 and around halts. TLB flushes are acknowledged
+   (`vmm.tlbShootdown`), go only to CPUs that have the address space loaded,
+   and are served from the lock's spin loop. A reschedule IPI wakes a halted
+   CPU when a process it can run becomes ready. On c4d-standard-4 the boot
+   test reports user code on all 4 CPUs (`[smp-spread]`).
+   Two defects found on the way were fixed first: SSE state was saved per CPU
+   instead of per process, and the tick clock ran N times fast with N CPUs.
+   **Still open for x86 SMP:** finer locking so kernel work runs in parallel
+   too (per-CPU runqueues, then per-subsystem locks); XSAVE, so AVX can be
+   switched back on; a real CPU count from `sched_getaffinity` once the
+   thread-pool futex deadlock noted in the aarch64 kernel is understood.
+   The original plan, for reference:
+   x86: synchronous, **acked** TLB shootdown on every CoW resolve and unmap
    (remove the "no shootdown needed" shortcut; make `vmm.tlbShootdown` wait on
    `shootdown_ack`), add per-CPU runqueues, then delete the BSP-only guard
    (`scheduler.zig` `if (cpu.cpu_id != 0) return;`).
@@ -192,10 +211,11 @@ FDT CPU-count parsing (local QEMU boots 2 of -smp 4).
 
 ## Fast test loop (established this sprint)
 
+- Since 2026-12-14 the loop runs from the workstation with no build machine
+  (`tools/gce-image-test.sh --local`, see BUILD_TEST_RUNBOOK.md). Before that:
 - Build machine: `zigix-axion` (c4a-standard-4, europe-west4-a), Zig 0.16.0,
   builds both arches natively.
 - aarch64: `deploy_gce_image.sh build` → tar.gz (~3.5 MB) → GCE image
   (`--guest-os-features=UEFI_COMPATIBLE,GVNIC --architecture=ARM64`) → boot a
   `c4a-standard-1` (`nic-type=GVNIC`, boot disk ≥4 GB) → read serial console.
-- x86_64: blocked on the LAPIC fix (Tier 0 #1) before local QEMU boot works;
-  until then, verify via a GCE x86 image or code review.
+- x86_64: the same loop with `ARCH=x86_64`, on a c4d-standard-4 (AMD Turin).

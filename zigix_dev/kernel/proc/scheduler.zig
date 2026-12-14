@@ -7,6 +7,12 @@
 /// Process selection uses a global pickNext with atomic state claim to prevent
 /// two CPUs from picking the same process. Per-CPU runqueues (Step 5 optimization)
 /// can be added later.
+///
+/// Every CPU schedules. All of this runs under the kernel lock (klock.zig),
+/// which a CPU gives up in exactly three places here: before the iretq that
+/// starts the first process, before the iretq that enters a process from the
+/// idle stack, and around each halt that waits for an interrupt. Returns to
+/// ring 3 through an interrupt frame release it in interruptDispatch.
 
 const process = @import("process.zig");
 const tss_mod = @import("../arch/x86_64/tss.zig");
@@ -21,6 +27,8 @@ const types = @import("../types.zig");
 const klog = @import("../klog/klog.zig");
 const smp = @import("../arch/x86_64/smp.zig");
 const spinlock = @import("../arch/x86_64/spinlock.zig");
+const klock = @import("../arch/x86_64/klock.zig");
+const lapic = @import("../arch/x86_64/lapic.zig");
 
 const TIMESLICE_TICKS: u64 = 10; // 100ms at 100 Hz
 
@@ -78,14 +86,17 @@ pub fn startFirst(proc: *process.Process) noreturn {
     cpu.idle = false;
 
     serial.writeString("[sched] startFirst: TSS+FS\n");
-    tss_mod.setRsp0(proc.kernel_stack_top);
-    restoreFsBase(proc);
+    bindProcess(cpu, proc);
 
     const new_rsp = proc.kernel_stack_top - 64;
     const new_cr3 = proc.page_table;
     const ctx = proc.context;
+    cpu.active_cr3 = new_cr3;
+    // Held since early boot (main); from here the other CPUs may schedule.
+    klock.release();
 
     asm volatile (
+        \\fxrstor (%[fpu])
         \\movq %[new_rsp], %%rsp
         \\movq %[new_cr3], %%cr3
         \\pushq %[ss]
@@ -102,17 +113,24 @@ pub fn startFirst(proc: *process.Process) noreturn {
           [rflags] "r" (ctx.rflags),
           [cs] "r" (ctx.cs),
           [rip] "r" (ctx.rip),
+          [fpu] "r" (&proc.fpu_state),
         : .{ .memory = true }
     );
     unreachable;
 }
 
+/// Point this CPU's ring-3 state at `proc`: the kernel stack for its next
+/// entry from ring 3, its TLS base, and the area the interrupt stub saves
+/// and restores its SSE state through.
+fn bindProcess(cpu: *smp.CpuLocal, proc: *process.Process) void {
+    tss_mod.setRsp0(proc.kernel_stack_top);
+    restoreFsBase(proc);
+    cpu.fpu_ptr = @intFromPtr(&proc.fpu_state);
+}
+
 /// Called from timer IRQ handler on every tick.
 pub fn timerTick(frame: *idt.InterruptFrame) void {
     const cpu = smp.current();
-
-    // BSP-only scheduling — APs skip (workaround for SMP CoW race)
-    if (cpu.cpu_id != 0) return;
 
     // Wake sleeping processes whose wake_tick has expired (all CPUs check)
     const current_tick = idt.getTickCount();
@@ -123,6 +141,7 @@ pub fn timerTick(frame: *idt.InterruptFrame) void {
                 p.context.rax = 0;
                 if (p.state == .blocked) {
                     p.state = .ready;
+                    kick(p);
                 }
             }
         }
@@ -131,7 +150,7 @@ pub fn timerTick(frame: *idt.InterruptFrame) void {
     // RIP sampling: every 1000 ticks (~10s), print current process RIP
     {
         const tick = idt.getTickCount();
-        if (tick % 100 == 0 and tick > 0) {
+        if (cpu.cpu_id == 0 and tick % 100 == 0 and tick > 0) {
             if (cpu.current_process) |p| {
                 {
                     serial.writeString("[rip] pid=");
@@ -169,29 +188,7 @@ pub fn timerTick(frame: *idt.InterruptFrame) void {
     // over to pending-release so it is dropped once the coming iretq has
     // provably completed.
     if (cpu.current_idx == null) {
-        const flags = sched_lock.acquire();
-        const next_idx = pickNextUnlocked() orelse {
-            sched_lock.release(flags);
-            return;
-        };
-        const new_proc = process.getProcess(next_idx) orelse {
-            sched_lock.release(flags);
-            return;
-        };
-        new_proc.state = .running;
-        sched_lock.release(flags);
-
-        resolveParkClaim(cpu, new_proc);
-        claimStack(new_proc, cpu.cpu_id);
-        restoreContext(frame, &new_proc.context);
-        new_proc.cpu_id = @intCast(cpu.cpu_id);
-        cpu.current_idx = next_idx;
-        cpu.current_process = new_proc;
-        cpu.slice_remaining = TIMESLICE_TICKS;
-        cpu.idle = false;
-        tss_mod.setRsp0(new_proc.kernel_stack_top);
-        restoreFsBase(new_proc);
-        vmm.switchAddressSpace(new_proc.page_table);
+        pickUpWork(cpu, frame);
         return;
     }
 
@@ -255,11 +252,64 @@ pub fn timerTick(frame: *idt.InterruptFrame) void {
     cpu.current_idx = next_idx;
     cpu.current_process = new_proc;
     cpu.idle = false;
-    tss_mod.setRsp0(new_proc.kernel_stack_top);
-    restoreFsBase(new_proc);
+    bindProcess(cpu, new_proc);
 
     if (new_proc.page_table != old_proc.page_table) {
         vmm.switchAddressSpace(new_proc.page_table);
+    }
+}
+
+/// This CPU runs no process and took `frame` while halted: enter a ready
+/// process, if there is one, by rewriting the frame.
+fn pickUpWork(cpu: *smp.CpuLocal, frame: *idt.InterruptFrame) void {
+    const flags = sched_lock.acquire();
+    const next_idx = pickNextUnlocked() orelse {
+        sched_lock.release(flags);
+        return;
+    };
+    const new_proc = process.getProcess(next_idx) orelse {
+        sched_lock.release(flags);
+        return;
+    };
+    new_proc.state = .running;
+    sched_lock.release(flags);
+
+    resolveParkClaim(cpu, new_proc);
+    claimStack(new_proc, cpu.cpu_id);
+    restoreContext(frame, &new_proc.context);
+    new_proc.cpu_id = @intCast(cpu.cpu_id);
+    cpu.current_idx = next_idx;
+    cpu.current_process = new_proc;
+    cpu.slice_remaining = TIMESLICE_TICKS;
+    cpu.idle = false;
+    bindProcess(cpu, new_proc);
+    vmm.switchAddressSpace(new_proc.page_table);
+}
+
+/// Reschedule IPI: another CPU made a process ready that this one can run.
+/// A CPU that has found work since the IPI was sent ignores it.
+pub fn rescheduleIpi(frame: *idt.InterruptFrame) void {
+    const cpu = smp.current();
+    if (cpu.current_idx == null) pickUpWork(cpu, frame);
+}
+
+/// `p` just became ready. If a halted CPU can run it, wake that CPU now
+/// instead of leaving the process to its next timer tick.
+pub fn kick(p: *process.Process) void {
+    if (smp.online_cpus <= 1) return;
+    const me = smp.cpuId();
+    const claim = p.kstack_parked_cpu;
+    if (claim >= 0) {
+        // Only the CPU with frames on its kernel stack may resume it.
+        const c: u32 = @intCast(claim);
+        if (c != me) lapic.sendIpi(@truncate(smp.cpu_locals[c].apic_id), lapic.RESCHED_VECTOR);
+        return;
+    }
+    for (0..smp.MAX_CPUS) |i| {
+        const c = &smp.cpu_locals[i];
+        if (i == me or !c.online or !c.idle) continue;
+        lapic.sendIpi(@truncate(c.apic_id), lapic.RESCHED_VECTOR);
+        return;
     }
 }
 
@@ -382,6 +432,9 @@ fn idleLoop() noreturn {
     drainPendingRelease();
     while (true) {
         asm volatile ("cli");
+        // First pass: still held from the path that vacated to this stack.
+        // Later passes: the waking IRQ took and released it.
+        if (!klock.heldByMe()) klock.acquire();
         const flags = sched_lock.acquire();
         if (pickNextUnlocked()) |ni| {
             if (process.getProcess(ni)) |p| {
@@ -391,6 +444,7 @@ fn idleLoop() noreturn {
             }
         }
         sched_lock.release(flags);
+        klock.release();
         // sti;hlt is atomic (sti interrupt shadow): the waking IRQ either
         // returns here, or timerTick's idle path enters a process directly
         // from the IRQ frame on this (never-freed) idle stack.
@@ -414,18 +468,17 @@ fn enterProcess(cpu: *smp.CpuLocal, p: *process.Process) noreturn {
     cpu.current_process = p;
     cpu.slice_remaining = TIMESLICE_TICKS;
     cpu.idle = false;
-    tss_mod.setRsp0(p.kernel_stack_top);
-    restoreFsBase(p);
+    bindProcess(cpu, p);
     vmm.switchAddressSpace(p.page_table);
-    jumpToContext(&p.context, p.kernel_stack_top);
+    jumpToContext(&p.context, p.kernel_stack_top, &p.fpu_state);
 }
 
 /// iretq into a saved context. Builds a pop frame at the top of the target
 /// kernel stack (this CPU owns it — claimStack in enterProcess) in the same
-/// order commonStub restores, switches RSP there, pops every GPR, and
-/// iretqs. Runs with IF=0 throughout; the iretq reloads RFLAGS (IF) from the
-/// saved context.
-fn jumpToContext(ctx: *const process.Context, kstack_top: u64) noreturn {
+/// order commonStub restores, loads the process's SSE state, switches RSP
+/// there, pops every GPR, and iretqs. Runs with IF=0 throughout; the iretq
+/// reloads RFLAGS (IF) from the saved context.
+fn jumpToContext(ctx: *const process.Context, kstack_top: u64, fpu: *const [512]u8) noreturn {
     const base = kstack_top - 20 * 8;
     const f: [*]u64 = @ptrFromInt(base);
     f[0] = ctx.r15;
@@ -448,7 +501,11 @@ fn jumpToContext(ctx: *const process.Context, kstack_top: u64) noreturn {
     f[17] = ctx.rflags;
     f[18] = ctx.rsp;
     f[19] = ctx.ss;
+    // Nothing below touches shared state: the frame, the stack and the FPU
+    // area all belong to the process this CPU has claimed.
+    klock.release();
     asm volatile (
+        \\fxrstor (%[fpu])
         \\movq %[frame], %%rsp
         \\popq %%r15
         \\popq %%r14
@@ -468,6 +525,7 @@ fn jumpToContext(ctx: *const process.Context, kstack_top: u64) noreturn {
         \\iretq
         :
         : [frame] "r" (base),
+          [fpu] "r" (fpu),
         : .{ .memory = true }
     );
     unreachable;
@@ -606,8 +664,7 @@ pub fn blockAndSchedule(frame: *idt.InterruptFrame) void {
             cpu.current_process = old_proc;
             cpu.slice_remaining = TIMESLICE_TICKS;
             cpu.idle = false;
-            tss_mod.setRsp0(old_proc.kernel_stack_top);
-            restoreFsBase(old_proc);
+            bindProcess(cpu, old_proc);
             return;
         }
 
@@ -627,7 +684,11 @@ pub fn blockAndSchedule(frame: *idt.InterruptFrame) void {
         // sti;hlt is atomic (sti interrupt shadow). timerTick's idle path
         // may enter another process directly from the IRQ frame, abandoning
         // this loop — resolveParkClaim hands our claim to pending release.
+        // The kernel lock is dropped for the halt (the waking IRQ takes its
+        // own) and retaken before the loop looks at shared state again.
+        klock.release();
         asm volatile ("sti\nhlt\ncli" ::: .{ .memory = true });
+        klock.acquire();
     }
 }
 
@@ -650,8 +711,7 @@ fn switchFromPark(
     cpu.current_process = new_proc;
     cpu.slice_remaining = TIMESLICE_TICKS;
     cpu.idle = false;
-    tss_mod.setRsp0(new_proc.kernel_stack_top);
-    restoreFsBase(new_proc);
+    bindProcess(cpu, new_proc);
     if (new_proc.page_table != old_proc.page_table) {
         vmm.switchAddressSpace(new_proc.page_table);
     }
@@ -662,6 +722,7 @@ pub fn wakeProcess(pid: u64) void {
     if (process.findByPid(@truncate(pid))) |p| {
         if (p.state == .blocked_on_pipe or p.state == .blocked_on_wait or p.state == .blocked or p.state == .blocked_on_futex or p.state == .blocked_on_net) {
             p.state = .ready;
+            kick(p);
         }
     }
 }
@@ -669,6 +730,7 @@ pub fn wakeProcess(pid: u64) void {
 /// Make a newly created process runnable (called from fork/exec).
 pub fn makeRunnable(proc: *process.Process) void {
     proc.state = .ready;
+    kick(proc);
 }
 
 // --- Round-robin process selection (caller must hold sched_lock) ---

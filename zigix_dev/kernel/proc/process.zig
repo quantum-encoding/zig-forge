@@ -106,6 +106,10 @@ pub const Process = struct {
     exit_status: u64 = 0,
     clear_child_tid: u64 = 0, // set_tid_address target (0 = not set)
     fs_base: u64 = 0, // IA32_FS_BASE for TLS (set by arch_prctl ARCH_SET_FS)
+    // x87/SSE register state (FXSAVE image). The interrupt stub saves into it
+    // on every entry from ring 3 and restores from it on every return there,
+    // so the state follows the process across preemption and across CPUs.
+    fpu_state: [512]u8 align(64) = default_fpu_state,
     vmas: vma.VmaList = vma.emptyVmaList(),
     sig_pending: u64 = 0, // Pending signal bitmap
     sig_mask: u64 = 0, // Blocked signal mask
@@ -124,6 +128,17 @@ pub const Process = struct {
     umask_val: u32 = 0o022, // File creation mask
     sid: u64 = 0, // Session ID (0 = inherit from parent, set by setsid)
     capabilities: u64 = 0, // Zee eBPF capability bitmask (see security/capability.zig)
+};
+
+/// FXSAVE image of a freshly initialised FPU: x87 control word 0x037F and
+/// MXCSR 0x1F80 (all exceptions masked, round to nearest), registers empty.
+pub const default_fpu_state: [512]u8 = blk: {
+    var s: [512]u8 = @splat(0);
+    s[0] = 0x7F; // FCW low
+    s[1] = 0x03; // FCW high
+    s[24] = 0x80; // MXCSR low
+    s[25] = 0x1F; // MXCSR high
+    break :blk s;
 };
 
 /// Default mmap base (top of mmap region, allocates downward)

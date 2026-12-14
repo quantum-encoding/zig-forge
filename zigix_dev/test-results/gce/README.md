@@ -60,3 +60,8 @@ connected. `zgrep` had the same class of bug. Both were fixed to preserve the
 entry RSP in RDI before aligning — identical to the already-working `zsh`
 `_start`. x86 loopback now PASSES (this run). The bug was latent because x86
 `zcurl`/`zgrep` were never exercised until the GCE loopback test ran.
+
+> **Correction (2026-12-14):** the concurrent and hammer figures above
+> under-report. The script counted probes that finished at the same moment as
+> failures, so how many of these requests really failed is not known.
+> Sequential, post-burst and post-reap figures are unaffected.

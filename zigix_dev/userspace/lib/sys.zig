@@ -32,6 +32,7 @@ pub const NR = struct {
     pub const dup2: u64 = 33; // x86_64 only — use dup3 on generic ABI
     pub const dup3: u64 = if (is_generic_abi) 24 else 292;
     pub const getpid: u64 = if (is_generic_abi) 172 else 39;
+    pub const getcpu: u64 = if (is_generic_abi) 168 else 309;
     pub const socket: u64 = if (is_generic_abi) 198 else 41;
     pub const connect: u64 = if (is_generic_abi) 203 else 42;
     pub const sendto: u64 = if (is_generic_abi) 206 else 44;
@@ -393,6 +394,13 @@ pub fn wait4(pid: u64, wstatus: u64, options: u64) isize {
 
 pub fn getpid() u64 {
     return @bitCast(syscall0(NR.getpid));
+}
+
+/// CPU the caller is running on, or null where the kernel has no getcpu.
+pub fn getcpu() ?u32 {
+    var cpu: u32 = 0;
+    if (syscall3(NR.getcpu, @intFromPtr(&cpu), 0, 0) != 0) return null;
+    return cpu;
 }
 
 pub fn getcwd(buf: [*]u8, size: usize) isize {

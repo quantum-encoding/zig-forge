@@ -28,3 +28,8 @@ results in `../gce/` used the same arm64 shape and a c3-highcpu-4 for x86_64.
 
 The arm64 image has no `zsshd`: it does not compile at this commit and the
 image script skipped it without reporting.
+
+> **Correction (2026-12-14):** the concurrent and hammer figures above
+> under-report. The script counted probes that finished at the same moment as
+> failures, so how many of these requests really failed is not known.
+> Sequential, post-burst and post-reap figures are unaffected.

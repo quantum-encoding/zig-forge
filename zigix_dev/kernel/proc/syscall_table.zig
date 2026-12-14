@@ -148,6 +148,7 @@ pub fn init() void {
     table[273] = sysSetRobustList; // set_robust_list
     table[293] = sysPipe2; // pipe2
     table[302] = sysPrlimit64; // prlimit64
+    table[309] = sysGetcpu; // getcpu
     table[318] = sysGetrandom; // getrandom
     table[296] = sysPwritev; // pwritev
     table[334] = sysRseq; // rseq
@@ -2717,7 +2718,10 @@ fn sysSchedGetaffinity(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    // Write 1-byte mask: CPU 0 is available
+    // Report one CPU. Programs size their thread pools from this mask, and
+    // the aarch64 kernel reports one for the same reason: a real count there
+    // ran the Zig compiler's thread pool into a futex deadlock that is still
+    // open. The scheduler uses every CPU regardless.
     var mask: [1]u8 = .{0x01};
     if (syscall.copyToUser(current.page_table, mask_addr, &mask)) {
         // Zero remaining bytes if cpusetsize > 1
@@ -2735,6 +2739,30 @@ fn sysSchedGetaffinity(frame: *idt.InterruptFrame) void {
     } else {
         frame.rax = @bitCast(@as(i64, -errno.EFAULT));
     }
+}
+
+/// getcpu(cpu, node, unused) — nr 309. Either pointer may be null.
+fn sysGetcpu(frame: *idt.InterruptFrame) void {
+    const current = scheduler.currentProcess() orelse {
+        frame.rax = @bitCast(@as(i64, -errno.ESRCH));
+        return;
+    };
+    const smp_mod = @import("../arch/x86_64/smp.zig");
+    const cpu_id: u32 = smp_mod.cpuId();
+    const cpu_bytes: [4]u8 = .{ @truncate(cpu_id), @truncate(cpu_id >> 8), @truncate(cpu_id >> 16), @truncate(cpu_id >> 24) };
+    const node_bytes: [4]u8 = @splat(0);
+    const outs = [_]struct { addr: u64, bytes: *const [4]u8 }{
+        .{ .addr = frame.rdi, .bytes = &cpu_bytes },
+        .{ .addr = frame.rsi, .bytes = &node_bytes },
+    };
+    for (outs) |o| {
+        if (o.addr == 0) continue;
+        if (!syscall.validateUserBuffer(o.addr, 4) or !syscall.copyToUser(current.page_table, o.addr, o.bytes)) {
+            frame.rax = @bitCast(@as(i64, -errno.EFAULT));
+            return;
+        }
+    }
+    frame.rax = 0;
 }
 
 /// newfstatat(dirfd, pathname, statbuf, flags) — nr 262

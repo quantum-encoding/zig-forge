@@ -652,6 +652,7 @@ pub fn sysExecve(frame: *idt.InterruptFrame) void {
     current.sig_pending = 0;
     current.clear_child_tid = 0;
     current.fs_base = 0;
+    current.fpu_state = process.default_fpu_state;
     // Clear FS_BASE MSR — old value points to parent's destroyed TLS/mmap region.
     // Without this, the new binary's musl accesses %fs:0x38 at the stale address → SIGSEGV.
     serial.writeString("[execve] FS_BASE clear\n");

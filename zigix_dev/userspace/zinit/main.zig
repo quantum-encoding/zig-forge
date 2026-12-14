@@ -373,6 +373,55 @@ fn spawnSelfHost() isize {
     return pid;
 }
 
+/// Hold `pattern` in a SIMD register across `iters` loop passes with no
+/// syscall in between: the only way it can change is a context switch that
+/// does not carry the register with the process. True if it survived.
+fn simdHold(pattern: u64, iters: u64) bool {
+    if (comptime is_x86) {
+        const bad = asm volatile (
+            \\movq %[n], %%rcx
+            \\movq %[pat], %%xmm7
+            \\1:
+            \\movq %%xmm7, %%rdx
+            \\cmpq %[pat], %%rdx
+            \\jne 2f
+            \\decq %%rcx
+            \\jnz 1b
+            \\xorl %%eax, %%eax
+            \\jmp 3f
+            \\2:
+            \\movl $1, %%eax
+            \\3:
+            : [ret] "={rax}" (-> u64),
+            : [pat] "r" (pattern),
+              [n] "r" (iters),
+            : .{ .rcx = true, .rdx = true, .xmm7 = true, .cc = true }
+        );
+        return bad == 0;
+    } else {
+        const bad = asm volatile (
+            \\mov x9, %[n]
+            \\fmov d15, %[pat]
+            \\1:
+            \\fmov x10, d15
+            \\cmp x10, %[pat]
+            \\b.ne 2f
+            \\subs x9, x9, #1
+            \\b.ne 1b
+            \\mov x0, #0
+            \\b 3f
+            \\2:
+            \\mov x0, #1
+            \\3:
+            : [ret] "={x0}" (-> u64),
+            : [pat] "r" (pattern),
+              [n] "r" (iters),
+            : .{ .x9 = true, .x10 = true, .v15 = true, .nzcv = true }
+        );
+        return bad == 0;
+    }
+}
+
 fn waitForPid(target_pid: isize) isize {
     // Wait for the SPECIFIC PID, not any child (-1).
     // Using -1 causes reparented grandchildren (from zig build's process
@@ -2873,6 +2922,83 @@ export fn main() noreturn {
         puts(" passed\n");
         if (fs_pass == fs_total) {
             puts("[fs-test] ALL PASS\n");
+        }
+    }
+
+    // SIMD state test: CPU-bound children each keep their own pattern in a
+    // SIMD register while the scheduler time-slices them against each other.
+    // A kernel that does not save and restore that state per process hands
+    // one child another child's value.
+    {
+        const workers = 8;
+        puts("[fpu-test] ");
+        write_uint(workers);
+        puts(" workers holding SIMD state across preemption...\n");
+        var fpu_pids: [workers]isize = @splat(0);
+        var cpu_pipe: [2]u32 = .{ 0, 0 };
+        const have_cpu_pipe = sys.pipe(&cpu_pipe) == 0;
+        for (0..workers) |w| {
+            const cpid = sys.fork();
+            if (cpid == 0) {
+                const pattern: u64 = 0x0101010101010101 * @as(u64, w + 1) + 0xA5A5000000000000;
+                // Six short holds rather than one long one, noting the CPU
+                // between them: the report shows where user code really ran.
+                var seen_cpus: u64 = 0;
+                var held = true;
+                for (0..6) |_| {
+                    if (sys.getcpu()) |c| seen_cpus |= @as(u64, 1) << @as(u6, @truncate(c));
+                    if (!simdHold(pattern, 250_000_000)) held = false;
+                }
+                if (sys.getcpu()) |c| seen_cpus |= @as(u64, 1) << @as(u6, @truncate(c));
+                if (have_cpu_pipe) _ = sys.write(cpu_pipe[1], @ptrCast(&seen_cpus), 8);
+                sys.exit(if (held) 0 else 1);
+            }
+            fpu_pids[w] = cpid;
+        }
+        var fpu_ok: u64 = 0;
+        var fpu_run: u64 = 0;
+        for (0..workers) |w| {
+            if (fpu_pids[w] <= 0) continue;
+            fpu_run += 1;
+            var wstatus: u32 = 0;
+            _ = sys.wait4(@bitCast(@as(i64, fpu_pids[w])), @intFromPtr(&wstatus), 0);
+            // Linux wstatus: normal exit has low 7 bits 0, code in bits 8..15
+            if (wstatus & 0x7F == 0 and (wstatus >> 8) & 0xFF == 0) fpu_ok += 1;
+        }
+        puts("[fpu-test] Results: ");
+        write_uint(fpu_ok);
+        puts("/");
+        write_uint(fpu_run);
+        puts(" kept their state\n");
+        if (fpu_run == workers and fpu_ok == fpu_run) {
+            puts("[fpu-test] PASS\n");
+        } else {
+            puts("[fpu-test] FAIL\n");
+        }
+
+        // Each worker left one 8-byte CPU mask in the pipe before exiting.
+        if (have_cpu_pipe) {
+            var all_cpus: u64 = 0;
+            for (0..fpu_run) |_| {
+                var m: u64 = 0;
+                if (sys.read(cpu_pipe[0], @ptrCast(&m), 8) == 8) all_cpus |= m;
+            }
+            _ = sys.close(cpu_pipe[0]);
+            _ = sys.close(cpu_pipe[1]);
+            if (all_cpus == 0) {
+                puts("[smp-spread] getcpu unavailable\n");
+            } else {
+                puts("[smp-spread] user code ran on ");
+                write_uint(@popCount(all_cpus));
+                puts(" CPUs:");
+                for (0..64) |c| {
+                    if (all_cpus & (@as(u64, 1) << @as(u6, @intCast(c))) != 0) {
+                        puts(" ");
+                        write_uint(c);
+                    }
+                }
+                puts("\n");
+            }
         }
     }
 

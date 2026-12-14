@@ -39,6 +39,7 @@ const acpi_parser = @import("acpi/acpi_parser.zig");
 const acpi_io = @import("acpi/acpi_io.zig");
 const klog = @import("klog/klog.zig");
 const smp = @import("arch/x86_64/smp.zig");
+const klock = @import("arch/x86_64/klock.zig");
 const lapic = @import("arch/x86_64/lapic.zig");
 
 // ---- Static buffer for loading shell ELF from ext2 ----
@@ -102,6 +103,9 @@ export fn _start(boot_info_addr: u64) callconv(.c) noreturn {
     // Interrupt infrastructure
     gdt.init();
     smp.initBsp(); // Per-CPU state + GS_BASE (must be before idt.init for per-CPU fxsave)
+    // Boot runs under the kernel lock, so once the other CPUs are up their
+    // interrupt handlers wait for scheduler.startFirst to release it.
+    klock.acquire();
     idt.init();
     pic.init();
     pit.init();
@@ -737,35 +741,19 @@ fn enableSSE() void {
         : [cr0] "r" (cr0),
     );
 
-    earlySerialStr("[kernel] enableSSE: CPUID leaf 1\r\n");
-
-    // CPUID leaf 1: check XSAVE support (ECX bit 26) and AVX (ECX bit 28)
-    var cpuid1_ecx: u32 = undefined;
-    var cpuid1_eax: u32 = undefined;
-    var cpuid1_ebx: u32 = undefined;
-    var cpuid1_edx: u32 = undefined;
-    asm volatile ("cpuid"
-        : [_] "={eax}" (cpuid1_eax),
-          [_] "={ebx}" (cpuid1_ebx),
-          [_] "={ecx}" (cpuid1_ecx),
-          [_] "={edx}" (cpuid1_edx),
-        : [_] "{eax}" (@as(u32, 1)),
-    );
-    const has_xsave = (cpuid1_ecx & (1 << 26)) != 0;
-    const has_avx = (cpuid1_ecx & (1 << 28)) != 0;
-
     earlySerialStr("[kernel] enableSSE: CR4\r\n");
 
-    // CR4: set OSFXSR (bit 9) + OSXMMEXCPT (bit 10)
-    // Only set OSXSAVE (bit 18) if CPU supports XSAVE
+    // CR4: set OSFXSR (bit 9) + OSXMMEXCPT (bit 10).
+    // OSXSAVE (bit 18) stays clear, so CPUID reports AVX as unusable and
+    // userspace keeps to SSE: process state is saved with FXSAVE, which does
+    // not cover the upper halves of the YMM registers. The APs get the same
+    // settings in smp.enableSse.
     var cr4 = asm volatile ("movq %%cr4, %[cr4]"
         : [cr4] "=r" (-> u64),
     );
     cr4 |= (1 << 9) | (1 << 10); // OSFXSR + OSXMMEXCPT (always safe)
     cr4 &= ~@as(u64, 1 << 16); // Clear FSGSBASE — force arch_prctl for TLS
-    if (has_xsave) {
-        cr4 |= (1 << 18); // OSXSAVE — only if CPU supports it
-    }
+    cr4 &= ~@as(u64, 1 << 18); // Clear OSXSAVE
 
     // CPUID leaf 7: probe SMEP (EBX.7) and SMAP (EBX.20)
     var cpuid_ebx: u32 = undefined;
@@ -792,18 +780,6 @@ fn enableSSE() void {
     );
 
     earlySerialStr("[kernel] enableSSE: CR4 loaded\r\n");
-
-    // XCR0: enable x87 (bit 0) + SSE (bit 1), and AVX (bit 2) only if supported
-    if (has_xsave) {
-        const xcr0_val: u32 = if (has_avx) 7 else 3; // x87+SSE+AVX or x87+SSE
-        earlySerialStr("[kernel] enableSSE: xsetbv\r\n");
-        asm volatile ("xsetbv"
-            :
-            : [_] "{ecx}" (@as(u32, 0)),
-              [_] "{eax}" (xcr0_val),
-              [_] "{edx}" (@as(u32, 0)),
-        );
-    }
 
     earlySerialStr("[kernel] enableSSE: done\r\n");
 }

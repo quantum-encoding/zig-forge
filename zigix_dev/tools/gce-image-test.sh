@@ -43,7 +43,8 @@ REMOTE_DIR="${REMOTE_DIR:-zigix}"        # per-agent build dir on the VM ($HOME/
 MACHINE_TYPE="${MACHINE_TYPE:-$DEFAULT_MACHINE}"
 BOOT_DISK_SIZE="${BOOT_DISK_SIZE:-100GB}"
 TAGS="${TAGS:-zigix-test}"               # the tcp:80 firewall rule targets this tag
-IMG="$IMG_PREFIX-$(date +%Y%m%d-%H%M%S)"
+# The random suffix keeps two runs started in the same second apart.
+IMG="$IMG_PREFIX-$(date +%Y%m%d-%H%M%S)-$(printf '%04x' $RANDOM)"
 
 DO_BOOT=1
 SERIAL_ONLY=0

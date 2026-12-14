@@ -352,6 +352,7 @@ pub fn handle(frame: *exception.TrapFrame) void {
         SYS_renameat2 => sysRenameat2(frame),
         SYS_sched_setaffinity => 0, // stub — single-user OS, no affinity needed
         SYS_sched_getaffinity => sysSchedGetaffinity(frame),
+        168 => sysGetcpu(frame), // getcpu
         SYS_fallocate => sysFallocate(frame),
         SYS_flock => sysFlock(frame),
         SYS_mknodat => sysMknodat(frame),
@@ -4834,6 +4835,22 @@ fn sysFcntl(frame: *exception.TrapFrame) i64 {
 
 /// sched_getaffinity(pid, cpusetsize, mask) — nr 122
 /// Returns CPU mask based on actual online CPUs.
+/// getcpu(cpu, node, unused) — nr 168. Either pointer may be null.
+fn sysGetcpu(frame: *exception.TrapFrame) i64 {
+    const proc = scheduler.currentProcess() orelse return -3; // -ESRCH
+    const values = [2]u32{ smp.cpuId(), 0 };
+    for (0..2) |i| {
+        const addr = frame.x[i];
+        if (addr == 0) continue;
+        const pt = vmm.PhysAddr.from(proc.page_table);
+        if (vmm.translate(pt, vmm.VirtAddr.from(addr)) == null or
+            vmm.translate(pt, vmm.VirtAddr.from(addr + 3)) == null) return -14; // -EFAULT
+        const out: *align(1) u32 = @ptrFromInt(addr);
+        out.* = values[i];
+    }
+    return 0;
+}
+
 fn sysSchedGetaffinity(frame: *exception.TrapFrame) i64 {
     // pid = frame.x[0] — ignored, always return for current
     const cpusetsize = frame.x[1];

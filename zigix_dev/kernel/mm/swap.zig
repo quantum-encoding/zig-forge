@@ -210,15 +210,17 @@ pub fn evictOnePage() bool {
                     pte.os_bits = 2; // bit 1 of os_bits = swap marker (PTE bit 10)
                     pte.phys_frame = @intCast(slot);
 
-                    // Free the physical page
-                    pmm.freePage(old_phys);
-
-                    // Invalidate TLB for this virtual address
+                    // Invalidate TLB for this virtual address on every CPU
+                    // before the page can be handed to anyone else.
                     const virt = (@as(u64, pml4_idx) << 39) |
                         (@as(u64, pdpt_i) << 30) |
                         (@as(u64, pd_i) << 21) |
                         (@as(u64, pt_i) << 12);
                     vmm.invlpg(virt);
+                    vmm.tlbShootdown(.all);
+
+                    // Free the physical page
+                    pmm.freePage(old_phys);
 
                     return true;
                 }

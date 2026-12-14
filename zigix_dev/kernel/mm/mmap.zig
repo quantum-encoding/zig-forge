@@ -369,6 +369,7 @@ pub fn sysMprotect(frame: *idt.InterruptFrame) void {
             vmm.invlpg(page);
         }
     }
+    vmm.tlbShootdown(.{ .space = current.page_table });
 
     frame.rax = 0;
 }

@@ -12,6 +12,7 @@ const serial = @import("serial.zig");
 const io = @import("io.zig");
 const pic = @import("pic.zig");
 const smp = @import("smp.zig");
+const tsc = @import("tsc.zig");
 
 /// LAPIC timer fires on this vector.
 /// Must not conflict with PIC IRQs 32-47, syscall 0x80, or MSI-X vectors (48+).
@@ -20,6 +21,8 @@ pub const TIMER_VECTOR: u8 = 240;
 
 /// TLB shootdown IPI vector (Step 6)
 pub const TLB_SHOOTDOWN_VECTOR: u8 = 249;
+/// Sent to a halted CPU when a process it can run becomes ready.
+pub const RESCHED_VECTOR: u8 = 250;
 
 /// IA32_APIC_BASE MSR: bit 11 = APIC global enable, bits 12+ = base address.
 const IA32_APIC_BASE: u32 = 0x1B;
@@ -110,6 +113,9 @@ pub fn init() void {
     serial.writeString("[lapic] BSP APIC enabled, timer at ~100Hz (ticks=");
     writeDecimal(ticks_per_100hz);
     serial.writeString(")\n");
+    serial.writeString("[tsc]  tick clock from TSC, ");
+    writeDecimal(@truncate(tsc.mhz()));
+    serial.writeString(" MHz\n");
 }
 
 /// Initialize a secondary CPU's LAPIC timer (same calibration as BSP).
@@ -160,6 +166,7 @@ fn calibrateTimer() void {
     gate = io.inb(PIT_GATE);
     gate |= 0x01;
     io.outb(PIT_GATE, gate);
+    const tsc_start = tsc.rdtsc();
 
     // Wait for PIT to expire (bit 5 of port 0x61 goes high when channel 2 output is high)
     while (io.inb(PIT_GATE) & 0x20 == 0) {
@@ -168,6 +175,8 @@ fn calibrateTimer() void {
 
     // Read LAPIC timer current count
     const elapsed = 0xFFFFFFFF - read(REG_TIMER_CUR);
+    // The same 10 ms interval calibrates the tick clock.
+    tsc.calibrate(tsc.rdtsc() -% tsc_start);
 
     // Stop LAPIC timer
     write(REG_LVT_TIMER, TIMER_MASKED);

@@ -94,6 +94,7 @@ fn cloneThread(frame: *idt.InterruptFrame, parent: *process.Process, flags: u64,
     child.pgid = parent.pgid;
     // NOTE: state set to .ready AFTER all fields initialized (see below)
     child.page_table = parent.page_table; // CLONE_VM: share address space
+    child.fpu_state = parent.fpu_state; // as saved at this syscall's entry
     child.kernel_stack_phys = kstack_phys;
     child.kernel_stack_top = kstack_top;
     child.kernel_stack_guard = @intCast(pmm.ROWHAMMER_GUARD_PAGES);
@@ -169,6 +170,7 @@ fn cloneThread(frame: *idt.InterruptFrame, parent: *process.Process, flags: u64,
 
     // Mark child as ready ONLY after all fields are initialized
     child.state = .ready;
+    scheduler.kick(child);
 
     serial.writeString("[clone] PID ");
     writeDecimal(parent.pid);
@@ -249,6 +251,7 @@ fn cloneFork(frame: *idt.InterruptFrame, parent: *process.Process, child_stack: 
     child.egid = parent.egid;
     child.capabilities = parent.capabilities; // Zee eBPF: inherit capabilities on fork
     child.fs_base = parent.fs_base; // Inherit TLS pointer for context switch restore
+    child.fpu_state = parent.fpu_state; // as saved at this syscall's entry
 
     // Context: same as parent but rax=0, same RSP (CoW handles writes)
     child.context = .{
@@ -296,6 +299,7 @@ fn cloneFork(frame: *idt.InterruptFrame, parent: *process.Process, child_stack: 
     // initSlot (which zeros VMAs) and the VMA copy, causing the
     // child to run with empty VMAs → SIGSEGV on first TLS access.
     child.state = .ready;
+    scheduler.kick(child);
 
     // Parent returns child PID
     frame.rax = child_pid;
@@ -442,6 +446,10 @@ fn cowCopyUserPages(parent_pml4: types.PhysAddr, child_pml4: types.PhysAddr) boo
             }
         }
     }
+
+    // Other threads of the parent may be running on other CPUs with writable
+    // entries cached for pages the child now shares.
+    vmm.tlbShootdown(.{ .space = parent_pml4 });
 
     // Unpin parent's intermediate page table pages
     for (0..256) |unpin_idx| {

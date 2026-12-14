@@ -55,31 +55,42 @@ ext4=$($GREP -oE '\[ext4-test\] RESULTS: [0-9]+/[0-9]+ ALL PASS' "$BOOT_LOG" | t
 if $GREP -q '\[loopback-test\] PASS' "$BOOT_LOG"; then loop=PASS
 elif $GREP -q '\[loopback-test\] FAIL' "$BOOT_LOG"; then loop=FAIL
 else loop=N/A; fi
+# fpu-test: PASS / FAIL / (absent = image predates the test)
+if $GREP -q '\[fpu-test\] PASS' "$BOOT_LOG"; then fpu=PASS
+elif $GREP -q '\[fpu-test\] FAIL' "$BOOT_LOG"; then fpu=FAIL
+else fpu=N/A; fi
+fpu_detail=$($GREP -oE '\[fpu-test\] Results: [0-9]+/[0-9]+' "$BOOT_LOG" | tail -1 | $GREP -oE '[0-9]+/[0-9]+')
+# CPUs the fpu-test workers reported running on (absent = no getcpu / old image)
+spread=$($GREP -oE '\[smp-spread\] user code ran on [0-9]+ CPUs' "$BOOT_LOG" | tail -1 | $GREP -oE '[0-9]+')
 txq=$($GREP -c 'TX queue [0-9]* created' "$BOOT_LOG")
 rxq=$($GREP -c 'RX queue [0-9]* created' "$BOOT_LOG")
 login=$($GREP -c '^login:' "$BOOT_LOG")
 faults=$($GREP -cE 'PANIC|Synchronous Exception|Recursive exception|DEADLOCK|KERNEL FAULT' "$BOOT_LOG")
 
 # ---- 3. HTTP battery ----
-probe() { timeout 6 curl -s "http://$IP/www/index.html" -o /dev/null -w '%{http_code}' 2>/dev/null || echo F; }
+# One whole line per probe, written by curl in one piece. Concurrent probes
+# share a pipe: a status and its newline written separately interleave with
+# the others' ("200200"), and the line count then under-reports successes.
+probe() { timeout 6 curl -s "http://$IP/www/index.html" -o /dev/null -w '%{http_code}\n' 2>/dev/null || echo F; }
+ok200() { [ "$(probe | head -1)" = 200 ]; }
 
 say "HTTP battery against $IP"
-seq_ok=0; for _ in $(seq 1 30); do [ "$(probe)" = 200 ] && seq_ok=$((seq_ok+1)); done
+seq_ok=0; for _ in $(seq 1 30); do ok200 && seq_ok=$((seq_ok+1)); done
 conc_ok=0
 for _ in 1 2 3 4 5; do
-  R=$(for _ in $(seq 1 8); do (probe; echo) & done; wait)
+  R=$(for _ in $(seq 1 8); do probe & done; wait)
   conc_ok=$((conc_ok + $(printf '%s\n' "$R" | $GREP -c '^200$')))
   sleep 2
 done
-post_ok=0; for _ in $(seq 1 10); do [ "$(probe)" = 200 ] && post_ok=$((post_ok+1)); done
+post_ok=0; for _ in $(seq 1 10); do ok200 && post_ok=$((post_ok+1)); done
 sleep 30   # past the TCP reaper horizon (15s max)
-reap_ok=0; for _ in $(seq 1 10); do [ "$(probe)" = 200 ] && reap_ok=$((reap_ok+1)); done
+reap_ok=0; for _ in $(seq 1 10); do ok200 && reap_ok=$((reap_ok+1)); done
 
 # ---- 4. sustained hammer (90s, 4-way concurrent) ----
 say "90s sustained load"
 END=$((SECONDS+90)); ham_ok=0; ham_tot=0
 while [ $SECONDS -lt $END ]; do
-  R=$(for _ in 1 2 3 4; do (probe; echo) & done; wait)
+  R=$(for _ in 1 2 3 4; do probe & done; wait)
   ham_ok=$((ham_ok + $(printf '%s\n' "$R" | $GREP -c '^200$'))); ham_tot=$((ham_tot+4))
 done
 
@@ -92,9 +103,14 @@ faults_after=$($GREP -cE 'PANIC|Synchronous Exception|Recursive exception|DEADLO
 verdict=PASS
 [ "${login:-0}" -ge 1 ] || verdict=FAIL
 [ "$seq_ok" -ge 28 ] || verdict=FAIL
+[ "$conc_ok" -ge 36 ] || verdict=FAIL
+[ $((ham_ok * 100)) -ge $((ham_tot * 95)) ] || verdict=FAIL
 [ "$post_ok" -ge 8 ] || verdict=FAIL
 [ "$reap_ok" -ge 8 ] || verdict=FAIL
 [ "$faults_after" -eq 0 ] || verdict=FAIL
+[ "$fpu" != FAIL ] || verdict=FAIL
+# With more than one CPU online, user code has to have run on more than one.
+if [ -n "${spread:-}" ] && [ "${cpus:-1}" -gt 1 ] && [ "$spread" -lt 2 ]; then verdict=FAIL; fi
 
 {
   echo "Zigix GCE acceptance — $VM ($ARCH) @ $IP"
@@ -104,12 +120,14 @@ verdict=PASS
   echo "filesystem      : ${fs:-MISSING}"
   echo "ext4 tests      : ${ext4:-MISSING}"
   echo "loopback TCP    : ${loop}"
+  echo "SIMD state      : ${fpu} ${fpu_detail:-}"
+  echo "user code on    : ${spread:-N/A} CPUs"
   echo "gvnic queues    : TX=$txq RX=$rxq (multi-queue if >1 each)"
   echo "reached login:  : $([ "${login:-0}" -ge 1 ] && echo yes || echo NO)"
   echo "boot faults     : ${faults:-?}"
   echo "--- HTTP battery ---"
   echo "sequential      : $seq_ok/30"
-  echo "concurrent 5x8  : $conc_ok/40   (burst-shed expected; recovery is the gate)"
+  echo "concurrent 5x8  : $conc_ok/40"
   echo "post-burst      : $post_ok/10"
   echo "post-reap(30s)  : $reap_ok/10"
   echo "90s hammer      : $ham_ok/$ham_tot"

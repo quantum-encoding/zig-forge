@@ -223,7 +223,8 @@ gcloud compute connect-to-serial-port zigix-test --zone=europe-west4-a
 A healthy boot ends at `login:` after `[cpu] ARM Neoverse-V2`,
 `[rng] Hardware RNG available (FEAT_RNG)`, `[fs-test] 20/20 passed`,
 `zhttpd: listening on port 80`, with no `PSCI CPU_ON failed`, `DEADLOCK`,
-`[tick]`, or `[dp]` noise.
+`[tick]`, or `[dp]` noise. Both arches also print `[fpu-test] PASS` and
+`[smp-spread] user code ran on N CPUs`, N being the number online.
 
 ## Gotchas (learned the hard way)
 

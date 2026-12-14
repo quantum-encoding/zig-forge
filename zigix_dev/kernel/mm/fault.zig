@@ -297,8 +297,16 @@ fn handleCow(proc: anytype, fault_page: u64) bool {
     // Get the PTE
     const pte = vmm.getPTE(proc.page_table, fault_page) orelse return false;
 
-    // Check the CoW bit
-    if (pte.os_bits & vmm.PTE_COW == 0) return false; // Not a CoW page
+    // Not a CoW page. If it is present and writable, another thread of this
+    // address space resolved the same fault on another CPU and this CPU's
+    // TLB entry is stale: drop it and retry the access.
+    if (pte.os_bits & vmm.PTE_COW == 0) {
+        if (pte.present and pte.writable) {
+            vmm.invlpg(fault_page);
+            return true;
+        }
+        return false;
+    }
 
     const old_phys = pte.getPhysAddr();
     const ref = pmm.getRef(old_phys);
@@ -310,8 +318,8 @@ fn handleCow(proc: anytype, fault_page: u64) bool {
         raw &= ~(@as(u64, 1) << 9); // Clear CoW in os_bits (bit 9)
         pte.* = @bitCast(raw);
         vmm.invlpg(fault_page);
-        // No tlbShootdown needed: stale read-only TLB on other CPUs just causes
-        // a harmless re-fault that sees CoW already resolved and retries.
+        // Same page, more permission: a stale read-only entry on another CPU
+        // only costs it a fault, which finds the page writable and retries.
 
         return true;
     }
@@ -335,8 +343,9 @@ fn handleCow(proc: anytype, fault_page: u64) bool {
     };
     pte.setPhysAddr(new_phys);
     vmm.invlpg(fault_page);
-    // No tlbShootdown: other CPUs had the old read-only mapping cached.
-    // They'll fault on write, re-enter CoW, see ref=1, and resolve cleanly.
+    // Threads of this address space on other CPUs still map the old page:
+    // reads through that entry would miss everything written from now on.
+    vmm.tlbShootdown(.{ .space = proc.page_table });
 
     return true;
 }

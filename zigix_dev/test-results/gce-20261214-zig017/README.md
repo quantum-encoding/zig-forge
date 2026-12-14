@@ -25,3 +25,8 @@ day's run of the unported tree built with Zig 0.16.0 on the same machine shapes.
 | verdict | PASS | PASS |
 
 The arm64 image includes `zsshd`, which compiles again. Nothing here exercises it.
+
+> **Correction (2026-12-14):** the concurrent and hammer figures above
+> under-report. The script counted probes that finished at the same moment as
+> failures, so how many of these requests really failed is not known.
+> Sequential, post-burst and post-reap figures are unaffected.

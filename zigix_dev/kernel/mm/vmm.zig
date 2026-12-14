@@ -232,8 +232,11 @@ pub fn unmapPage(pml4_phys: types.PhysAddr, virt: types.VirtAddr) void {
     pt.entries[pt_idx] = .{}; // Zero = not present
 
     invlpg(virt);
-    tlbShootdown(); // Flush stale TLB entries on other CPUs
+    // The kernel half is the same in every address space.
+    tlbShootdown(if (virt < KERNEL_HALF) .{ .space = pml4_phys } else .all);
 }
+
+const KERNEL_HALF: u64 = 0xFFFF_8000_0000_0000;
 
 // --- Device MMIO mapping ---
 
@@ -381,6 +384,7 @@ pub fn destroyAddressSpace(pml4_phys: types.PhysAddr) void {
 
 /// Switch to a different address space.
 pub fn switchAddressSpace(pml4_phys: types.PhysAddr) void {
+    smp.current().active_cr3 = pml4_phys;
     writeCR3(pml4_phys);
 }
 
@@ -519,28 +523,74 @@ pub fn invlpg(virt: types.VirtAddr) void {
     );
 }
 
-// --- TLB Shootdown (SMP Step 6) ---
+// --- Cross-CPU TLB flush ---
+//
+// A CPU that removes or narrows a mapping makes every other CPU that may have
+// it cached flush, and waits until each has. A request is a per-CPU flag plus
+// an IPI. The flag is what counts: a target with interrupts off serves it
+// from its kernel-lock spin loop (the requester holds that lock while it
+// waits), and the IPI then finds nothing left to do.
 
-/// Atomic acknowledgment counter for TLB shootdown.
-var shootdown_ack: u32 = 0;
+/// Whom to flush: the CPUs that have one address space loaded, or all of them
+/// (kernel mappings are shared by every address space).
+pub const FlushScope = union(enum) {
+    all,
+    space: types.PhysAddr,
+};
 
-/// Broadcast TLB flush to all other CPUs.
-/// Non-blocking: sends IPI and returns immediately. APs handle it when
-/// they next service interrupts. This avoids deadlock when called from
-/// interrupt context (where APs may have IRQs disabled).
-pub fn tlbShootdown() void {
+/// pause iterations to wait for the acknowledgements, on the order of a
+/// second. A CPU that has not answered by then is wedged with interrupts off.
+const FLUSH_SPIN_LIMIT: u64 = 50_000_000;
+
+pub fn tlbShootdown(scope: FlushScope) void {
     if (smp.online_cpus <= 1) return;
-    lapic.broadcastIpi(lapic.TLB_SHOOTDOWN_VECTOR);
+    const me = smp.cpuId();
+
+    var asked: u32 = 0;
+    for (0..smp.MAX_CPUS) |i| {
+        if (i == me) continue;
+        const c = &smp.cpu_locals[i];
+        if (!@atomicLoad(bool, &c.online, .acquire)) continue;
+        switch (scope) {
+            .all => {},
+            .space => |pml4| if (c.active_cr3 != pml4) continue,
+        }
+        @atomicStore(u32, &c.tlb_flush_pending, 1, .release);
+        lapic.sendIpi(@truncate(c.apic_id), lapic.TLB_SHOOTDOWN_VECTOR);
+        asked += 1;
+    }
+    if (asked == 0) return;
+
+    var spins: u64 = 0;
+    while (flushOutstanding(me)) |cpu_id| {
+        asm volatile ("pause");
+        spins += 1;
+        if (spins == FLUSH_SPIN_LIMIT) {
+            serial.writeString("[tlb] flush not acknowledged by CPU ");
+            writeDecimal(cpu_id);
+            serial.writeString(" — continuing without it\n");
+            return;
+        }
+    }
 }
 
-/// Handle a TLB shootdown IPI — flush entire TLB by reloading CR3.
-/// Called from IDT vector handler.
-pub fn handleTlbShootdown() void {
-    // Full TLB flush: reload CR3
-    const cr3 = readCR3();
-    writeCR3(cr3);
-    // Signal completion
-    _ = @atomicRmw(u32, &shootdown_ack, .Add, 1, .release);
+/// First CPU other than `me` that still owes a flush, if any.
+fn flushOutstanding(me: u32) ?u64 {
+    for (0..smp.MAX_CPUS) |i| {
+        if (i == me) continue;
+        if (@atomicLoad(u32, &smp.cpu_locals[i].tlb_flush_pending, .acquire) != 0) return i;
+    }
+    return null;
+}
+
+/// Flush this CPU's TLB if another CPU asked for it. Called from the flush
+/// IPI and from the kernel-lock spin loop. Flush first, then acknowledge: the
+/// requester may free the page the moment it sees the flag clear.
+pub fn serviceTlbFlush() void {
+    const cpu = smp.current();
+    if (@atomicLoad(u32, &cpu.tlb_flush_pending, .acquire) == 0) return;
+    writeCR3(readCR3());
+    @atomicStore(u32, &cpu.tlb_flush_pending, 0, .release);
 }
 
 fn readCR3() u64 {

@@ -50,6 +50,17 @@ pub const CpuLocal = struct {
     // runs all its IRQ housekeeping there, and an overflow silently shreds
     // whatever PMM handed out below it.
     boot_stack_canary: u64 = 0,
+    // Page tables this CPU has loaded (physical PML4); 0 until its first
+    // switch, when it is still on the boot tables. Written by this CPU under
+    // the kernel lock, read by a CPU choosing whom to ask for a TLB flush.
+    active_cr3: u64 = 0,
+    // Set by a CPU that changed mappings this one may have cached; cleared by
+    // this CPU once it has flushed (vmm.serviceTlbFlush).
+    tlb_flush_pending: u32 = 0,
+    // Where the interrupt stub saves and restores SSE state for an entry from
+    // ring 3: the current process's Process.fpu_state. Points at fxsave_area
+    // while this CPU runs no process.
+    fpu_ptr: u64 = 0,
     // Per-CPU SSE/FPU save area (512 bytes, 64-byte aligned for fxsave)
     fxsave_area: [512]u8 align(64) = @splat(0),
 };
@@ -118,6 +129,7 @@ pub fn checkBootStackCanary() void {
 /// These MUST be used instead of hardcoded numbers — Zig reorders struct fields.
 pub const KSTACK_OFFSET = @offsetOf(CpuLocal, "kernel_stack_top");
 pub const SCRATCH_OFFSET = @offsetOf(CpuLocal, "scratch_rsp");
+pub const FPU_PTR_OFFSET = @offsetOf(CpuLocal, "fpu_ptr");
 
 pub const TIMESLICE_TICKS: u64 = 10; // 100ms at 100 Hz
 
@@ -177,6 +189,7 @@ pub fn initBsp() void {
     cpu_locals[0].idle = false;
     cpu_locals[0].self_ptr = &cpu_locals[0];
     cpu_locals[0].slice_remaining = TIMESLICE_TICKS;
+    cpu_locals[0].fpu_ptr = @intFromPtr(&cpu_locals[0].fxsave_area);
     idleStackCanaryInit();
 
     const addr = @intFromPtr(&cpu_locals[0]);
@@ -478,6 +491,7 @@ pub fn bootAPs(low_identity_live: bool) void {
         cpu_locals[ap_idx].idle = true;
         cpu_locals[ap_idx].online = false;
         cpu_locals[ap_idx].slice_remaining = TIMESLICE_TICKS;
+        cpu_locals[ap_idx].fpu_ptr = @intFromPtr(&cpu_locals[ap_idx].fxsave_area);
         cpu_locals[ap_idx].boot_stack_canary = hhdm.physToVirt(stack_phys);
 
         // Install trampoline with this AP's stack and CpuLocal
@@ -563,7 +577,8 @@ fn apEntry(cpu_local_addr: u64) callconv(.c) noreturn {
     // Signal BSP
     @atomicStore(bool, &cpu_local.online, true, .release);
 
-    // Idle loop — LAPIC timer will fire, scheduler can assign processes
+    // Idle on the boot stack until the scheduler's timer tick hands this CPU
+    // its first process; it never comes back here after that.
     while (true) {
         asm volatile ("sti\nhlt" ::: .{ .memory = true });
     }

@@ -7,6 +7,8 @@ const gdt = @import("gdt.zig");
 const pic = @import("pic.zig");
 const vmm = @import("../../mm/vmm.zig");
 const klog = @import("../../klog/klog.zig");
+const tsc = @import("tsc.zig");
+const klock = @import("klock.zig");
 
 // --- IDT gate descriptor (16 bytes on x86_64) ---
 
@@ -27,11 +29,6 @@ const IdtPtr = packed struct {
 
 var idt_entries: [256]IdtEntry = undefined;
 var idt_ptr: IdtPtr = undefined;
-
-// Static XSAVE buffer for SSE/AVX state save/restore in interrupt handler.
-// TODO(SMP Step 3): Replace with per-CPU fxsave via GS_BASE + CpuLocal.fxsave_area
-// when swapgs is added to commonStub. Safe for single-CPU (Step 1-2).
-export var fxsave_area: [512]u8 align(64) = @splat(0);
 
 fn makeGate(handler: u64, ist: u3) IdtEntry {
     return .{
@@ -150,83 +147,80 @@ const stubs = blk: {
 
 // --- Common stub: save registers, call Zig handler, restore, iretq ---
 //
-// CRITICAL: Must save SSE/AVX state to prevent kernel handlers from clobbering
-// user-mode XMM/YMM registers. Uses static XSAVE buffer (not reentrant for
-// nested interrupts, but sufficient since kernel code path is short).
+// The handler is compiled with SSE, so the interrupted context's x87/SSE state
+// is saved around it. From ring 3 that state belongs to the current process
+// and lives in its Process.fpu_state, reached through CpuLocal.fpu_ptr: when
+// the handler switches this CPU to another process, the return restores that
+// process's state. From ring 0 it is kernel state and is saved on the
+// interrupted stack, so nested entries each keep their own copy.
 
 export fn commonStub() callconv(.naked) void {
     const smp_mod = @import("smp.zig");
-    const fxoff = comptime smp_mod.FXSAVE_OFFSET;
+    const fpu_ptr = comptime std.fmt.comptimePrint("{d}", .{smp_mod.FPU_PTR_OFFSET});
+    const frame_cs = comptime std.fmt.comptimePrint("{d}", .{@offsetOf(InterruptFrame, "cs")});
     asm volatile (
         // Save all general-purpose registers
-        \\pushq %%rax
-        \\pushq %%rbx
-        \\pushq %%rcx
-        \\pushq %%rdx
-        \\pushq %%rsi
-        \\pushq %%rdi
-        \\pushq %%rbp
-        \\pushq %%r8
-        \\pushq %%r9
-        \\pushq %%r10
-        \\pushq %%r11
-        \\pushq %%r12
-        \\pushq %%r13
-        \\pushq %%r14
-        \\pushq %%r15
-        \\
-        // Save SSE state to per-CPU fxsave area.
-        // Read GS_BASE via rdmsr (regs already saved), add fxsave offset.
-        \\movl $0xC0000101, %%ecx
-        \\rdmsr
-        \\shlq $32, %%rdx
-        \\orq %%rdx, %%rax
-        \\addq %[fxoff], %%rax
-        \\fxsave (%%rax)
-        \\
-        \\// Pass pointer to InterruptFrame as first arg
-        \\movq %%rsp, %%rdi
-        \\
-        \\// Align stack to 16 bytes (ABI requirement for call)
-        \\movq %%rsp, %%rbp
-        \\andq $-16, %%rsp
-        \\
-        \\callq interruptDispatch
-        \\
-        // Restore SSE state from per-CPU fxsave area
-        \\movl $0xC0000101, %%ecx
-        \\rdmsr
-        \\shlq $32, %%rdx
-        \\orq %%rdx, %%rax
-        \\addq %[fxoff], %%rax
-        \\fxrstor (%%rax)
-        \\
-        \\// Restore stack
-        \\movq %%rbp, %%rsp
-        \\
-        \\// Restore all registers
-        \\popq %%r15
-        \\popq %%r14
-        \\popq %%r13
-        \\popq %%r12
-        \\popq %%r11
-        \\popq %%r10
-        \\popq %%r9
-        \\popq %%r8
-        \\popq %%rbp
-        \\popq %%rdi
-        \\popq %%rsi
-        \\popq %%rdx
-        \\popq %%rcx
-        \\popq %%rbx
-        \\popq %%rax
-        \\
-        \\// Remove vector and error_code from stack
-        \\addq $16, %%rsp
-        \\
-        \\iretq
-        :
-        : [fxoff] "i" (@as(u32, fxoff)),
+        "pushq %%rax\n" ++
+        "pushq %%rbx\n" ++
+        "pushq %%rcx\n" ++
+        "pushq %%rdx\n" ++
+        "pushq %%rsi\n" ++
+        "pushq %%rdi\n" ++
+        "pushq %%rbp\n" ++
+        "pushq %%r8\n" ++
+        "pushq %%r9\n" ++
+        "pushq %%r10\n" ++
+        "pushq %%r11\n" ++
+        "pushq %%r12\n" ++
+        "pushq %%r13\n" ++
+        "pushq %%r14\n" ++
+        "pushq %%r15\n" ++
+        // rdi = InterruptFrame for the handler; rbp keeps it across the call
+        "movq %%rsp, %%rdi\n" ++
+        "movq %%rsp, %%rbp\n" ++
+        // r12 = SSE save area: the process's (ring 3) or 512 bytes of this
+        // stack (ring 0). r12 is callee-saved, so it survives the handler.
+        "testb $3, " ++ frame_cs ++ "(%%rbp)\n" ++
+        "jz 1f\n" ++
+        "movq %%gs:" ++ fpu_ptr ++ ", %%r12\n" ++
+        "jmp 2f\n" ++
+        "1:\n" ++
+        "subq $512, %%rsp\n" ++
+        "andq $-16, %%rsp\n" ++
+        "movq %%rsp, %%r12\n" ++
+        "2:\n" ++
+        "fxsave (%%r12)\n" ++
+        // Align stack to 16 bytes (ABI requirement for call)
+        "andq $-16, %%rsp\n" ++
+        "callq interruptDispatch\n" ++
+        // The handler may have rewritten the frame to enter another process:
+        // a return to ring 3 restores whatever area this CPU points at now.
+        "testb $3, " ++ frame_cs ++ "(%%rbp)\n" ++
+        "jz 3f\n" ++
+        "movq %%gs:" ++ fpu_ptr ++ ", %%r12\n" ++
+        "3:\n" ++
+        "fxrstor (%%r12)\n" ++
+        // Restore stack
+        "movq %%rbp, %%rsp\n" ++
+        // Restore all registers
+        "popq %%r15\n" ++
+        "popq %%r14\n" ++
+        "popq %%r13\n" ++
+        "popq %%r12\n" ++
+        "popq %%r11\n" ++
+        "popq %%r10\n" ++
+        "popq %%r9\n" ++
+        "popq %%r8\n" ++
+        "popq %%rbp\n" ++
+        "popq %%rdi\n" ++
+        "popq %%rsi\n" ++
+        "popq %%rdx\n" ++
+        "popq %%rcx\n" ++
+        "popq %%rbx\n" ++
+        "popq %%rax\n" ++
+        // Remove vector and error_code from stack
+        "addq $16, %%rsp\n" ++
+        "iretq\n"
     );
 }
 
@@ -261,6 +255,21 @@ fn decLen(comptime val: usize) usize {
 
 export fn interruptDispatch(frame: *InterruptFrame) void {
     const vector: u8 = @truncate(frame.vector);
+
+    // A TLB flush request is served without the kernel lock: the requester
+    // holds that lock while it waits for this CPU.
+    if (vector == 249) {
+        const lapic = @import("lapic.zig");
+        lapic.eoi();
+        vmm.serviceTlbFlush();
+        return;
+    }
+
+    // Everything else runs under the kernel lock. An interrupt taken in
+    // kernel mode finds it already held by this CPU. Paths that leave through
+    // the scheduler instead of returning here release it themselves.
+    const took_klock = klock.enter();
+    defer if (took_klock) klock.release();
 
     // Entry from ring 3 proves this CPU's previous iretq completed: any
     // kernel stack it abandoned (parking or preemption claim) holds no live
@@ -433,16 +442,22 @@ export fn interruptDispatch(frame: *InterruptFrame) void {
         // priority class (includes all PIC IRQs 32–47).
         const lapic = @import("lapic.zig");
         lapic.eoi();
-    } else if (vector == 249) {
-        // TLB shootdown IPI
+    } else if (vector == 250) {
+        // Reschedule IPI. Its work is done by waking this CPU from its halt;
+        // an AP still idling on its boot stack has no loop to re-check from,
+        // so the handler enters the ready process itself.
         const lapic = @import("lapic.zig");
         lapic.eoi();
-        vmm.handleTlbShootdown();
+        const scheduler = @import("../../proc/scheduler.zig");
+        scheduler.rescheduleIpi(frame);
     } else if (vector == 240) {
         // LAPIC timer — per-CPU scheduling tick (vector 240)
         const lapic = @import("lapic.zig");
         lapic.eoi();
-        _ = @atomicRmw(u64, &tick_count, .Add, 1, .monotonic);
+        // Every CPU takes this tick; only the boot CPU's counts as time.
+        if (@import("smp.zig").cpuId() == 0) {
+            _ = @atomicRmw(u64, &tick_count, .Add, 1, .monotonic);
+        }
         // Debug: check for CpuLocal.kernel_stack_top corruption
         const tss_mod2 = @import("tss.zig");
         tss_mod2.checkKstackIntegrity();
@@ -598,8 +613,10 @@ fn irqHandler(irq: u8, frame: *InterruptFrame) void {
     }
 }
 
+/// 100 Hz ticks since boot. Read from the TSC once it is calibrated; before
+/// that (and if calibration failed) from the boot CPU's timer interrupts.
 pub fn getTickCount() u64 {
-    return @atomicLoad(u64, &tick_count, .monotonic);
+    return tsc.ticks() orelse @atomicLoad(u64, &tick_count, .monotonic);
 }
 
 // --- Init ---
