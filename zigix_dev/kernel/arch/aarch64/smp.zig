@@ -14,7 +14,7 @@ const scheduler = @import("scheduler.zig");
 const fdt = @import("fdt.zig");
 const boot = @import("boot.zig");
 
-pub const MAX_CPUS: u32 = 4;
+pub const MAX_CPUS: u32 = 80; // GCE c4a tops out at 72 vCPUs; headroom without waste
 pub const SMP_CPUS: u32 = 2; // Default for QEMU virt; override from FDT
 
 /// Boot context passed to secondary CPUs through PSCI context_id.
@@ -52,6 +52,29 @@ pub const PerCpu = extern struct {
     _pad1: [6]u8 = @splat(0),
     dedicated_pid: u64 = 0,
 
+    // Sync-exception recursion guard (see exception.zig vector entry).
+    // sync_depth is set to 1 in the EL1 sync vector before the TrapFrame
+    // save and cleared at the top of handleSyncException. If a sync
+    // exception arrives while it is still 1, the frame save itself faulted
+    // (bad SP) — the vector switches to emergency_stack_top and dumps state
+    // instead of recursing silently.
+    sync_depth: u32 = 0, // offset 80
+    _pad2: u32 = 0,
+    emergency_stack_top: u64 = 0, // offset 88
+    saved_sync_elr: u64 = 0, // offset 96 — first fault's ELR_EL1
+    saved_sync_esr: u64 = 0, // offset 104 — first fault's ESR_EL1
+    saved_sync_far: u64 = 0, // offset 112 — first fault's FAR_EL1
+
+    // Kernel-stack parking bookkeeping (see scheduler.blockAndSchedule).
+    // parked_on: the process whose kernel stack this CPU is currently parked
+    // on (claim held). pending_kstack_release: a claim this CPU abandoned by
+    // switching to another process — its frames on that stack die at the
+    // coming eret, so the claim is released at the next exception taken from
+    // EL0 (which proves the eret completed). Both are only ever touched by
+    // this CPU.
+    parked_on: ?*@import("process.zig").Process = null,
+    pending_kstack_release: ?*@import("process.zig").Process = null,
+
     pub const NO_PROCESS: usize = @import("std").math.maxInt(usize);
 };
 
@@ -63,6 +86,58 @@ comptime {
         @compileError("PerCpu.scratch_x0 must be at offset 16");
     if (@offsetOf(PerCpu, "scratch_x1") != 24)
         @compileError("PerCpu.scratch_x1 must be at offset 24");
+    if (@offsetOf(PerCpu, "sync_depth") != 80)
+        @compileError("PerCpu.sync_depth must be at offset 80");
+    if (@offsetOf(PerCpu, "emergency_stack_top") != 88)
+        @compileError("PerCpu.emergency_stack_top must be at offset 88");
+    if (@offsetOf(PerCpu, "saved_sync_elr") != 96)
+        @compileError("PerCpu.saved_sync_elr must be at offset 96");
+    if (@offsetOf(PerCpu, "saved_sync_esr") != 104)
+        @compileError("PerCpu.saved_sync_esr must be at offset 104");
+    if (@offsetOf(PerCpu, "saved_sync_far") != 112)
+        @compileError("PerCpu.saved_sync_far must be at offset 112");
+}
+
+/// Per-CPU emergency stacks for the sync-recursion path. Small: the
+/// emergency handler only prints via the lock-free UART path and parks.
+const EMERGENCY_STACK_SIZE: usize = 8192;
+var emergency_stacks: [MAX_CPUS][EMERGENCY_STACK_SIZE]u8 align(16) = undefined;
+
+fn emergencyStackTop(cpu_id: u32) u64 {
+    return @intFromPtr(&emergency_stacks[cpu_id]) + EMERGENCY_STACK_SIZE;
+}
+
+/// Per-CPU idle stacks. A CPU whose current process has died (exit / kill)
+/// must stop executing on that process's kernel stack BEFORE the process
+/// becomes reapable — wait4 frees the stack, and freed-stack reuse under a
+/// live SP corrupts whatever the memory becomes (observed as TrapFrame and
+/// spilled-register corruption on other CPUs under fork/exit storms). The
+/// scheduler switches SP here, then idles or enters the next process via a
+/// direct eret. These stacks are never freed, so idling and taking timer
+/// IRQs on them is always safe. Sized like process kernel stacks (128 KiB):
+/// the timer IRQ runs the full net/TCP/disk-polling housekeeping on this
+/// stack, and Debug-mode frames are fat — 32 KiB overflowed under HTTP load
+/// (adjacent idle stacks clobbered each other; observed as 0xAA-poisoned
+/// pointer dereferences in runqueue walks and virtio polling).
+const IDLE_STACK_SIZE: usize = 128 * 1024;
+var idle_stacks: [MAX_CPUS][IDLE_STACK_SIZE]u8 align(16) = undefined;
+
+pub fn idleStackTop(cpu_id: u32) u64 {
+    return @intFromPtr(&idle_stacks[cpu_id]) + IDLE_STACK_SIZE;
+}
+
+/// Overflow canaries at the bottom of each idle stack. Written once at BSP
+/// init, checked every time a CPU settles into the idle loop.
+pub fn idleStackCanaryInit() void {
+    for (0..MAX_CPUS) |i| {
+        const p: *u64 = @ptrCast(@alignCast(&idle_stacks[i][0]));
+        p.* = pmm.STACK_CANARY;
+    }
+}
+
+pub fn idleStackCanaryOk(cpu_id: u32) bool {
+    const p: *const u64 = @ptrCast(@alignCast(&idle_stacks[cpu_id][0]));
+    return p.* == pmm.STACK_CANARY;
 }
 
 pub var per_cpu_data: [MAX_CPUS]PerCpu = @splat(.{});
@@ -78,6 +153,8 @@ var secondary_ready: u32 = 0;
 pub fn initBsp() void {
     per_cpu_data[0].cpu_id = 0;
     per_cpu_data[0].online = true;
+    per_cpu_data[0].emergency_stack_top = emergencyStackTop(0);
+    idleStackCanaryInit();
 
     // Set kernel_stack_top to the current BSP boot stack so the exception
     // vector's SP reload is safe even before the scheduler starts a process.
@@ -132,6 +209,7 @@ pub fn bootSecondary(cpu_id: u32) bool {
         .kernel_stack_top = stack_top,
         .online = false,
         .idle = true,
+        .emergency_stack_top = emergencyStackTop(cpu_id),
     };
 
     // Populate boot context (all physical addresses, readable pre-MMU)

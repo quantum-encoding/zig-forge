@@ -1481,12 +1481,14 @@ fn ext2Read(desc: *vfs.FileDescription, buf: [*]u8, count: usize) isize {
         const chunk_max = @as(usize, block_size) - block_offset;
         const chunk = if (remaining < chunk_max) remaining else chunk_max;
 
-        // Page cache check (lock-free read — page_cache is thread-safe)
+        // Page cache check. lookup() pins the page (refcount) — release
+        // after copying or the pin leaks and the refcount saturates.
         if (page_cache.lookup(ino, file_block)) |cached_phys| {
             const cached_data: [*]const u8 = @ptrFromInt(cached_phys);
             for (0..chunk) |i| {
                 buf[bytes_read + i] = cached_data[block_offset + i];
             }
+            page_cache.release(cached_phys);
             bytes_read += chunk;
             offset += chunk;
             continue;
@@ -1763,85 +1765,12 @@ fn ext2Write(desc: *vfs.FileDescription, buf: [*]const u8, count: usize) isize {
 
 // ---- Truncate ----
 
-/// Free all blocks referenced by an extent tree (depth 0, 1, or 2).
-/// Traverses the tree, frees all physical data blocks, then frees internal nodes.
-fn freeExtentBlocks(iblock: *[60]u8) void {
-    const root: [*]const u8 = iblock;
-    const header = extents.getHeader(root);
-    if (!header.isValid() or header.entries == 0) return;
-
-    if (header.isLeaf()) {
-        // Depth 0: extents stored directly in inode root
-        const exts = extents.getExtents(root);
-        var i: u16 = 0;
-        while (i < header.entries) : (i += 1) {
-            const phys = exts[i].physicalBlock();
-            const count = exts[i].blockCount();
-            var b: u32 = 0;
-            while (b < count) : (b += 1) {
-                _ = freeBlock(@truncate(phys + b));
-            }
-        }
-    } else {
-        // Depth > 0: follow index entries to child nodes
-        const indices = extents.getIndices(root);
-        var idx: u16 = 0;
-        while (idx < header.entries) : (idx += 1) {
-            const child_phys = indices[idx].childBlock();
-            const child_buf = readBlockConst(child_phys) orelse continue;
-            const child_header = extents.getHeader(child_buf);
-            if (!child_header.isValid()) continue;
-
-            if (child_header.isLeaf()) {
-                // Leaf: free all data blocks
-                const exts = extents.getExtents(child_buf);
-                var i: u16 = 0;
-                while (i < child_header.entries) : (i += 1) {
-                    const phys = exts[i].physicalBlock();
-                    const count = exts[i].blockCount();
-                    var b: u32 = 0;
-                    while (b < count) : (b += 1) {
-                        _ = freeBlock(@truncate(phys + b));
-                    }
-                }
-            } else {
-                // Depth 2: another level of indices
-                const l2_indices = extents.getIndices(child_buf);
-                var l2_idx: u16 = 0;
-                while (l2_idx < child_header.entries) : (l2_idx += 1) {
-                    const l2_phys = l2_indices[l2_idx].childBlock();
-                    const l2_buf = readBlockConst(l2_phys) orelse continue;
-                    const l2_header = extents.getHeader(l2_buf);
-                    if (!l2_header.isValid()) continue;
-
-                    // Free leaf extents at depth 2
-                    const l2_exts = extents.getExtents(l2_buf);
-                    var i: u16 = 0;
-                    while (i < l2_header.entries) : (i += 1) {
-                        const phys = l2_exts[i].physicalBlock();
-                        const count = l2_exts[i].blockCount();
-                        var b: u32 = 0;
-                        while (b < count) : (b += 1) {
-                            _ = freeBlock(@truncate(phys + b));
-                        }
-                    }
-                    // Free the depth-1 leaf block itself
-                    _ = freeBlock(@truncate(l2_phys));
-                }
-            }
-            // Free the child block (index or leaf at depth 1)
-            _ = freeBlock(@truncate(child_phys));
-        }
-    }
-}
-
 fn freeFileBlocks(disk_inode: *Ext2DiskInode) void {
-    // ext4 extent tree path
+    // ext4 extent tree path — free all mapped blocks and tree nodes,
+    // reinitialize an empty root (extents.truncateBlocks with keep=0)
     if (extents.usesExtents(disk_inode.i_flags)) {
         const iblock: *[60]u8 = @ptrCast(&disk_inode.i_block);
-        freeExtentBlocks(iblock);
-        // Clear extent tree — reinitialize empty root
-        extents.initRoot(iblock);
+        _ = extents.truncateBlocks(iblock, 0, block_size, &readBlock, &writeBlock, &freeBlock);
         disk_inode.i_size = 0;
         disk_inode.i_blocks = 0;
         return;
@@ -1910,15 +1839,124 @@ fn ext2TruncateVfs(inode: *vfs.Inode) bool {
     };
 
     freeFileBlocks(&cache_entry.disk_inode);
+    page_cache.invalidateInode(cache_entry.ino);
     _ = writeInodeDisk(cache_entry.ino, &cache_entry.disk_inode);
     inode.size = 0;
     ext2_lock.release();
     return true;
 }
 
+/// Free data blocks referenced by entries [first..addrs_per_block) of an
+/// indirect block, then zero those entries. Two passes: freeing touches
+/// bitmap blocks (which can evict block-cache slots, and the cache is
+/// write-through — pending in-memory edits would be lost), so the entry
+/// zeroing and write-back happen together afterwards with no intervening
+/// block I/O. When first == 0 the caller frees the whole indirect block,
+/// so the entry write-back is skipped. Returns data blocks freed.
+fn trimIndirectEntries(ind_blk: u32, first: u32) u32 {
+    const addrs_per_block = block_size / 4;
+    var freed: u32 = 0;
+    var idx: u32 = first;
+    while (idx < addrs_per_block) : (idx += 1) {
+        const data = readBlock(ind_blk) orelse return freed;
+        const addr = readU32FromBlock(data, idx * 4);
+        if (addr != 0) {
+            _ = freeBlock(addr);
+            freed += 1;
+        }
+    }
+    if (first == 0 or freed == 0) return freed;
+    const data = readBlock(ind_blk) orelse return freed;
+    var j: u32 = first;
+    while (j < addrs_per_block) : (j += 1) {
+        writeU32ToBlock(data, j * 4, 0);
+    }
+    _ = writeBlock(ind_blk, data);
+    return freed;
+}
+
+/// Free all mapped blocks at or beyond logical block `keep` in a legacy
+/// indirect-map inode, clearing the corresponding pointers. Indirect
+/// blocks that become entirely unused are freed as well.
+/// Returns the number of blocks freed (data + metadata).
+fn truncateIndirectBlocks(disk_inode: *Ext2DiskInode, keep: u32) u32 {
+    var freed: u32 = 0;
+    const addrs_per_block = block_size / 4;
+
+    // Direct blocks (keep..11)
+    var i: u32 = keep;
+    while (i < 12) : (i += 1) {
+        if (disk_inode.i_block[i] != 0) {
+            _ = freeBlock(disk_inode.i_block[i]);
+            disk_inode.i_block[i] = 0;
+            freed += 1;
+        }
+    }
+
+    // Singly indirect
+    const single_limit = 12 + addrs_per_block;
+    if (disk_inode.i_block[12] != 0 and keep < single_limit) {
+        const ind_blk = disk_inode.i_block[12];
+        const first: u32 = if (keep > 12) keep - 12 else 0;
+        freed += trimIndirectEntries(ind_blk, first);
+        if (first == 0) {
+            _ = freeBlock(ind_blk);
+            disk_inode.i_block[12] = 0;
+            freed += 1;
+        }
+    }
+
+    // Doubly indirect
+    const double_limit = single_limit + addrs_per_block * addrs_per_block;
+    if (disk_inode.i_block[13] != 0 and keep < double_limit) {
+        const di_blk = disk_inode.i_block[13];
+        const adjusted: u32 = if (keep > single_limit) keep - single_limit else 0;
+        const first_ind = adjusted / addrs_per_block;
+        const keep_in_first = adjusted % addrs_per_block;
+        // First DI entry whose indirect block is freed entirely
+        const first_cleared: u32 = if (keep_in_first == 0) first_ind else first_ind + 1;
+
+        var di_idx: u32 = first_ind;
+        while (di_idx < addrs_per_block) : (di_idx += 1) {
+            const di_data = readBlock(di_blk) orelse break;
+            const ind_blk = readU32FromBlock(di_data, di_idx * 4);
+            if (ind_blk == 0) continue;
+            const first_entry: u32 = if (di_idx == first_ind) keep_in_first else 0;
+            freed += trimIndirectEntries(ind_blk, first_entry);
+            if (first_entry == 0) {
+                _ = freeBlock(ind_blk);
+                freed += 1;
+            }
+        }
+        if (adjusted == 0) {
+            _ = freeBlock(di_blk);
+            disk_inode.i_block[13] = 0;
+            freed += 1;
+        } else if (first_cleared < addrs_per_block) {
+            // Zero the DI entries whose children were freed (batched after
+            // all freeing, same eviction reasoning as trimIndirectEntries)
+            if (readBlock(di_blk)) |di_data| {
+                var idx: u32 = first_cleared;
+                var dirty = false;
+                while (idx < addrs_per_block) : (idx += 1) {
+                    if (readU32FromBlock(di_data, idx * 4) != 0) {
+                        writeU32ToBlock(di_data, idx * 4, 0);
+                        dirty = true;
+                    }
+                }
+                if (dirty) _ = writeBlock(di_blk, di_data);
+            }
+        }
+    }
+
+    return freed;
+}
+
 /// Set file size (for ftruncate to non-zero length).
-/// Updates ext2 disk inode i_size and writes to disk.
-/// Does NOT allocate blocks — they'll be allocated on demand during write.
+/// Shrinking frees all blocks beyond the new EOF (extent tree or indirect
+/// map) and zeroes the tail of the last kept block so a later extension
+/// reads back zeros, per POSIX. Growing just updates the size — blocks
+/// are allocated on demand during write, and reads treat holes as zeros.
 fn ext2Setsize(inode: *vfs.Inode, new_size: u64) bool {
     ext2_lock.acquire();
 
@@ -1927,9 +1965,48 @@ fn ext2Setsize(inode: *vfs.Inode, new_size: u64) bool {
         return false;
     };
 
-    cache_entry.disk_inode.i_size = @truncate(new_size);
+    const disk_inode = &cache_entry.disk_inode;
+    const old_size = getInodeFileSize(disk_inode);
+
+    if (new_size < old_size) {
+        // First logical block to keep fully; everything beyond is freed
+        const keep: u32 = @truncate((new_size + block_size - 1) / block_size);
+        var freed: u32 = 0;
+        if (extents.usesExtents(disk_inode.i_flags)) {
+            const iblock: *[60]u8 = @ptrCast(&disk_inode.i_block);
+            freed = extents.truncateBlocks(iblock, keep, block_size, &readBlock, &writeBlock, &freeBlock);
+        } else {
+            freed = truncateIndirectBlocks(disk_inode, keep);
+        }
+
+        // Drop stale page-cache pages for the truncated range
+        page_cache.invalidateInode(cache_entry.ino);
+
+        // Zero the tail of the last kept block
+        const tail: usize = @truncate(new_size % block_size);
+        if (tail != 0) {
+            const last_block: u32 = @truncate(new_size / block_size);
+            if (getFileBlock(cache_entry, last_block)) |phys| {
+                if (readBlock(phys)) |data| {
+                    for (tail..block_size) |o| data[o] = 0;
+                    _ = writeBlock(phys, data);
+                }
+            }
+        }
+
+        // Account freed sectors in i_blocks
+        const sectors_freed = freed * (block_size / 512);
+        if (disk_inode.i_blocks >= sectors_freed) {
+            disk_inode.i_blocks -= sectors_freed;
+        } else {
+            disk_inode.i_blocks = 0;
+        }
+    }
+
+    disk_inode.i_size = @truncate(new_size);
+    disk_inode.i_dir_acl = @truncate(new_size >> 32); // i_size_high (ext4)
     inode.size = new_size;
-    const ok = writeInodeDisk(cache_entry.ino, &cache_entry.disk_inode);
+    const ok = writeInodeDisk(cache_entry.ino, disk_inode);
 
     ext2_lock.release();
     return ok;
@@ -3053,7 +3130,20 @@ pub fn deinit() void {
 // ---- Public helpers for syscall layer ----
 
 /// Update inode mode (permission bits) on disk. Called by chmod syscall.
+/// True when an inode's fs_data points into ext2's own inode cache — i.e.
+/// the inode is ext2-backed. Guards the vfs.Inode-taking helpers below
+/// against inodes from other filesystems (tmpfs, procfs, devfs, fat32):
+/// blindly casting their fs_data reads garbage, and for the write paths
+/// would flush a garbage inode number to disk.
+fn isExt2Inode(inode: *const vfs.Inode) bool {
+    const p = @intFromPtr(inode.fs_data orelse return false);
+    const base = @intFromPtr(&inode_cache[0]);
+    const end = base + @sizeOf(@TypeOf(inode_cache));
+    return p >= base and p < end;
+}
+
 pub fn setInodeMode(inode: *vfs.Inode) void {
+    if (!isExt2Inode(inode)) return; // in-memory fs: VFS inode.mode is authoritative
     const cache_entry: *Ext2InodeCache = @alignCast(@ptrCast(
         inode.fs_data orelse return,
     ));
@@ -3063,6 +3153,7 @@ pub fn setInodeMode(inode: *vfs.Inode) void {
 
 /// Update inode uid/gid on disk. Called by chown syscall.
 pub fn setInodeOwner(inode: *vfs.Inode) void {
+    if (!isExt2Inode(inode)) return; // in-memory fs: VFS inode uid/gid are authoritative
     const cache_entry: *Ext2InodeCache = @alignCast(@ptrCast(
         inode.fs_data orelse return,
     ));
@@ -3239,6 +3330,7 @@ pub fn getSuperblockInfo() SuperblockInfo {
 /// Get inode timestamps (atime, mtime, ctime) from disk cache.
 pub const Timestamps = struct { atime: u32, mtime: u32, ctime: u32 };
 pub fn getTimestamps(inode: *vfs.Inode) Timestamps {
+    if (!isExt2Inode(inode)) return .{ .atime = 0, .mtime = 0, .ctime = 0 };
     const cache_entry: *Ext2InodeCache = @alignCast(@ptrCast(
         inode.fs_data orelse return .{ .atime = 0, .mtime = 0, .ctime = 0 },
     ));
@@ -3251,6 +3343,8 @@ pub fn getTimestamps(inode: *vfs.Inode) Timestamps {
 
 /// Update inode timestamps on disk. Called by utimensat syscall.
 pub fn setTimestamps(inode: *vfs.Inode, atime_sec: i64, atime_nsec: i64, mtime_sec: i64, mtime_nsec: i64) void {
+    if (!isExt2Inode(inode)) return; // in-memory fs: no persistent timestamps
+
     ext2_lock.acquire();
     defer ext2_lock.release();
 

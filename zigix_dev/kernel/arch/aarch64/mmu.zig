@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const uart = @import("uart.zig");
+const mem_map = @import("mem_map.zig");
 
 /// Page size (4KB)
 pub const PAGE_SIZE: usize = 4096;
@@ -72,9 +73,18 @@ var kernel_l0: *PageTable = undefined;
 var mmu_initialized = false;
 
 /// Static page tables for early boot (before PMM is available)
-/// Using 1GB block mappings (L1 blocks), we need L0 + L1 tables only
+/// Using 1GB block mappings (L1 blocks), we need L0 + L1 tables only.
+/// early_l1 covers L0[0] (0-512 GiB); early_l1_hi covers L0[1] (512 GiB-1 TiB)
+/// and is only installed when the firmware memory map reports RAM up there
+/// (e.g. c4a-highmem-72 = 576 GiB).
 var early_l0 align(PAGE_SIZE) = PageTable{ .entries = @as([ENTRIES_PER_TABLE]PageTableEntry, @splat(.{ .raw = 0 })) };
 var early_l1 align(PAGE_SIZE) = PageTable{ .entries = @as([ENTRIES_PER_TABLE]PageTableEntry, @splat(.{ .raw = 0 })) };
+var early_l1_hi align(PAGE_SIZE) = PageTable{ .entries = @as([ENTRIES_PER_TABLE]PageTableEntry, @splat(.{ .raw = 0 })) };
+
+/// Highest physical address the identity map can cover: L0[0] + L0[1],
+/// one static L1 table each = 1 TiB. Matches TCR_EL1.IPS = 40-bit PA.
+/// RAM beyond this is logged and left unused by the PMM.
+pub const IDENTITY_LIMIT: u64 = 1 << 40;
 
 /// Early MMU initialization with identity mapping using 1GB blocks
 /// This creates a simple identity map for boot before PMM exists
@@ -169,6 +179,135 @@ pub fn earlyInit() void {
     uart.writeString("[mmu]  L0 at ");
     uart.writeHex(@intFromPtr(&early_l0));
     uart.writeString("\n");
+}
+
+/// 1 GiB identity block descriptor for the given GiB index.
+fn identityBlockRaw(gib: u64, device: bool) u64 {
+    const base = gib << 30;
+    return if (device)
+        base | DESC_BLOCK | ATTR_AF | ATTR_IDX_DEVICE | ATTR_PXN | ATTR_UXN
+    else
+        base | DESC_BLOCK | ATTR_AF | ATTR_SH_INNER | ATTR_IDX_NORMAL;
+}
+
+/// L1 entry for a GiB index, installing L0[1] -> early_l1_hi on first use.
+fn earlyEntryFor(gib: u64) *PageTableEntry {
+    if (gib < ENTRIES_PER_TABLE) {
+        return &early_l1.entries[gib];
+    }
+    if (!early_l0.entries[1].isValid()) {
+        early_l0.entries[1].raw = @intFromPtr(&early_l1_hi) | DESC_TABLE;
+    }
+    return &early_l1_hi.entries[gib - ENTRIES_PER_TABLE];
+}
+
+/// Rebuild the identity map from the boot region list (mem_map).
+///
+/// Called after the MMU is on (early blanket map active) and the UEFI/FDT
+/// memory map has been parsed. Policy per 1 GiB block:
+///   - usable RAM is authoritative: mapped Normal, overriding anything else
+///     (with break-before-make when replacing a live different mapping),
+///   - reserved firmware ranges (ACPI, runtime services) are mapped Normal
+///     only where nothing is mapped yet — the early blanket map and static
+///     device windows are never downgraded,
+///   - firmware MMIO ranges are mapped Device only where nothing is mapped.
+/// GiB 0 (UART/GIC/ECAM low window) always stays Device.
+/// Coverage is capped at IDENTITY_LIMIT; clamped RAM is logged.
+pub fn mapRegions() void {
+    if (mem_map.count == 0) return;
+
+    const max_gib: u64 = IDENTITY_LIMIT >> 30;
+    var clamped_bytes: u64 = 0;
+
+    // Phase 1 (break): usable RAM that must replace a live, different
+    // mapping (e.g. a static device window the firmware says is RAM).
+    // ARM64 break-before-make: invalidate -> TLB flush -> install.
+    var any_broken = false;
+    for (mem_map.regions[0..mem_map.count]) |r| {
+        if (r.kind != .usable) continue;
+        if (r.end() > IDENTITY_LIMIT) {
+            clamped_bytes += r.end() - @max(r.base, IDENTITY_LIMIT);
+        }
+        var gib = r.base >> 30;
+        const gib_end = (r.end() + (1 << 30) - 1) >> 30;
+        while (gib < gib_end and gib < max_gib) : (gib += 1) {
+            if (gib == 0) continue;
+            const e = earlyEntryFor(gib);
+            if (e.isValid() and e.raw != identityBlockRaw(gib, false)) {
+                e.raw = 0;
+                any_broken = true;
+            }
+        }
+    }
+    if (any_broken) {
+        asm volatile ("dsb ishst");
+        asm volatile ("tlbi vmalle1is");
+        asm volatile ("dsb ish");
+        asm volatile ("isb");
+    }
+
+    // Phase 2 (make), pass A: reserved/device regions claim only invalid slots.
+    var new_normal: u64 = 0;
+    var new_device: u64 = 0;
+    for (mem_map.regions[0..mem_map.count]) |r| {
+        if (r.kind == .usable) continue;
+        var gib = r.base >> 30;
+        const gib_end = (r.end() + (1 << 30) - 1) >> 30;
+        while (gib < gib_end and gib < max_gib) : (gib += 1) {
+            if (gib == 0) continue;
+            const e = earlyEntryFor(gib);
+            if (e.isValid()) continue;
+            const dev = (r.kind == .device);
+            e.raw = identityBlockRaw(gib, dev);
+            if (dev) new_device += 1 else new_normal += 1;
+        }
+    }
+
+    // Phase 2, pass B: usable RAM — authoritative Normal mappings.
+    var ram_top: u64 = 0;
+    for (mem_map.regions[0..mem_map.count]) |r| {
+        if (r.kind != .usable) continue;
+        if (r.end() > ram_top) ram_top = @min(r.end(), IDENTITY_LIMIT);
+        var gib = r.base >> 30;
+        const gib_end = (r.end() + (1 << 30) - 1) >> 30;
+        while (gib < gib_end and gib < max_gib) : (gib += 1) {
+            if (gib == 0) continue;
+            const e = earlyEntryFor(gib);
+            const want = identityBlockRaw(gib, false);
+            if (e.raw != want) {
+                e.raw = want;
+                new_normal += 1;
+            }
+        }
+    }
+
+    // Publish the new entries to the walkers on all CPUs.
+    asm volatile ("dsb ishst");
+    asm volatile ("tlbi vmalle1is");
+    asm volatile ("dsb ish");
+    asm volatile ("isb");
+
+    uart.print("[mmu]  Identity map rebuilt from region list: +{} normal, +{} device 1GiB blocks, RAM top {x}\n", .{ new_normal, new_device, ram_top });
+    if (early_l0.entries[1].isValid()) {
+        uart.writeString("[mmu]  L0[1] installed (RAM above 512 GiB)\n");
+    }
+    if (clamped_bytes > 0) {
+        uart.print("[mmu]  WARNING: {} MB of RAM above the 1 TiB identity-map limit is NOT mapped and will not be used\n", .{clamped_bytes / (1024 * 1024)});
+    }
+}
+
+/// Raw view of the early L1 tables for vmm.init() — after mapRegions() they
+/// hold the region-driven identity map that the runtime kernel tables copy.
+pub fn earlyL1Raw() *const [ENTRIES_PER_TABLE]u64 {
+    return @ptrCast(&early_l1.entries);
+}
+
+pub fn earlyL1HiActive() bool {
+    return early_l0.entries[1].isValid();
+}
+
+pub fn earlyL1HiRaw() *const [ENTRIES_PER_TABLE]u64 {
+    return @ptrCast(&early_l1_hi.entries);
 }
 
 /// Enable the MMU (call after earlyInit or init)

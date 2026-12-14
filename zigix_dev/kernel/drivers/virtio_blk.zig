@@ -42,13 +42,13 @@ pub fn init(dev: *const pci.PciDevice) bool {
     // Enable PCI bus mastering (required for DMA)
     pci.enableBusMastering(dev);
 
-    // Extract I/O base from BAR0
-    const bar0 = dev.bar0;
-    if (bar0 & 1 == 0) {
+    // Extract I/O base from BAR0 (pci.zig strips the flag bits and records
+    // the space type separately in bar0_is_io)
+    if (!dev.bar0_is_io) {
         serial.writeString("[blk]  BAR0 is MMIO, not I/O space — unsupported\n");
         return false;
     }
-    io_base = @truncate(bar0 & 0xFFFFFFFC);
+    io_base = @truncate(dev.bar0 & 0xFFFFFFFC);
 
     // Read IRQ line
     irq = dev.irq_line;

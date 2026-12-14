@@ -1177,8 +1177,46 @@ export fn main() noreturn {
                         const n = sys.read(@intCast(fd3), &rbuf, 8192);
                         _ = sys.close(@intCast(fd3));
                         if (n == 4096 and rbuf[0] == 0xCC) {
-                            ext4_pass += 1;
-                            puts("[ext4-test] 5: truncate PASS (32KB→4KB)\n");
+                            // Extend-truncate: grow back to 8KB. The extended
+                            // region must read as zeros — stale 0xCC there
+                            // means shrink left old blocks mapped.
+                            var ok = false;
+                            const fd4 = sys.open("/ext4test/trunc.bin\x00", 1, 0); // O_WRONLY
+                            if (fd4 >= 0) {
+                                _ = sys.ftruncate(@intCast(fd4), 8192);
+                                _ = sys.close(@intCast(fd4));
+                                const fd5 = sys.open("/ext4test/trunc.bin\x00", 0, 0);
+                                if (fd5 >= 0) {
+                                    const n2 = sys.read(@intCast(fd5), &rbuf, 8192);
+                                    _ = sys.close(@intCast(fd5));
+                                    if (n2 == 8192 and rbuf[0] == 0xCC and rbuf[4095] == 0xCC and rbuf[4096] == 0 and rbuf[8191] == 0) {
+                                        ok = true;
+                                    } else { puts("[ext4-test] 5: FAIL (grow: wrong size or stale data)\n"); }
+                                } else { puts("[ext4-test] 5: FAIL (grow reopen)\n"); }
+                            } else { puts("[ext4-test] 5: FAIL (grow open)\n"); }
+
+                            // Shrink below one block: 8KB → 100 bytes
+                            if (ok) {
+                                ok = false;
+                                const fd6 = sys.open("/ext4test/trunc.bin\x00", 1, 0); // O_WRONLY
+                                if (fd6 >= 0) {
+                                    _ = sys.ftruncate(@intCast(fd6), 100);
+                                    _ = sys.close(@intCast(fd6));
+                                    const fd7 = sys.open("/ext4test/trunc.bin\x00", 0, 0);
+                                    if (fd7 >= 0) {
+                                        const n3 = sys.read(@intCast(fd7), &rbuf, 8192);
+                                        _ = sys.close(@intCast(fd7));
+                                        if (n3 == 100 and rbuf[0] == 0xCC and rbuf[99] == 0xCC) {
+                                            ok = true;
+                                        } else { puts("[ext4-test] 5: FAIL (sub-block shrink wrong size)\n"); }
+                                    } else { puts("[ext4-test] 5: FAIL (sub-block reopen)\n"); }
+                                } else { puts("[ext4-test] 5: FAIL (sub-block open)\n"); }
+                            }
+
+                            if (ok) {
+                                ext4_pass += 1;
+                                puts("[ext4-test] 5: truncate PASS (32KB→4KB, grow 8KB, 100B)\n");
+                            }
                         } else { puts("[ext4-test] 5: FAIL (wrong size after truncate)\n"); }
                     } else { puts("[ext4-test] 5: FAIL (verify open)\n"); }
                 } else { puts("[ext4-test] 5: FAIL (truncate open)\n"); }
@@ -2660,6 +2698,173 @@ export fn main() noreturn {
             }
         }
 
+        // Test 21: /tmp large file (2 MiB) — proves the tmpfs per-file cap is
+        // past 1 MiB (256 direct pages) and exercises the indirect page path.
+        {
+            fs_total += 1;
+            puts("[fs-test] 21: /tmp 2MiB file...\n");
+            const big_pages: usize = 512; // 512 x 4096 = 2 MiB
+            const fd = sys.open("/tmp/big2m_test.bin\x00", sys.O_WRONLY | sys.O_CREAT | sys.O_TRUNC, 0o644);
+            if (fd >= 0) {
+                var chunk: [4096]u8 = undefined;
+                var total_written: usize = 0;
+                var write_ok = true;
+                var wp: usize = 0;
+                while (wp < big_pages) : (wp += 1) {
+                    // Per-page pattern so a misplaced page is detectable
+                    for (0..4096) |i| {
+                        chunk[i] = @truncate((wp *% 31 +% i) & 0xFF);
+                    }
+                    const w = sys.write(@intCast(fd), &chunk, 4096);
+                    if (w == 4096) {
+                        total_written += 4096;
+                    } else {
+                        write_ok = false;
+                        break;
+                    }
+                }
+                _ = sys.close(@intCast(fd));
+                if (write_ok and total_written == big_pages * 4096) {
+                    // Verify reported size
+                    var statbuf: [144]u8 = undefined;
+                    var size_ok = false;
+                    if (sys.stat("/tmp/big2m_test.bin\x00", &statbuf) == 0) {
+                        const size = @as(*align(1) const u64, @ptrCast(&statbuf[STAT_SIZE_OFF])).*;
+                        size_ok = (size == big_pages * 4096);
+                    }
+                    // Read back and verify every page
+                    const rfd = sys.open("/tmp/big2m_test.bin\x00", 0, 0);
+                    if (size_ok and rfd >= 0) {
+                        var verify_ok = true;
+                        var rp: usize = 0;
+                        while (rp < big_pages) : (rp += 1) {
+                            var rbuf: [4096]u8 = undefined;
+                            const n = sys.read(@intCast(rfd), &rbuf, 4096);
+                            if (n != 4096) {
+                                verify_ok = false;
+                                break;
+                            }
+                            // Spot-check offsets in each page
+                            const offs = [_]usize{ 0, 1, 2047, 4095 };
+                            for (offs) |i| {
+                                if (rbuf[i] != @as(u8, @truncate((rp *% 31 +% i) & 0xFF))) {
+                                    verify_ok = false;
+                                    break;
+                                }
+                            }
+                            if (!verify_ok) break;
+                        }
+                        _ = sys.close(@intCast(rfd));
+                        if (verify_ok) {
+                            puts("[fs-test] 21: /tmp 2MiB file PASS (written+verified)\n");
+                            fs_pass += 1;
+                        } else {
+                            puts("[fs-test] 21: /tmp 2MiB file FAIL (readback mismatch at page ");
+                            write_uint(rp);
+                            puts(")\n");
+                        }
+                    } else {
+                        if (rfd >= 0) _ = sys.close(@intCast(rfd));
+                        puts("[fs-test] 21: /tmp 2MiB file FAIL (size/reopen)\n");
+                    }
+                } else {
+                    puts("[fs-test] 21: /tmp 2MiB file FAIL (wrote ");
+                    write_uint(total_written);
+                    puts("/2097152)\n");
+                }
+                _ = sys.unlink("/tmp/big2m_test.bin\x00");
+            } else {
+                puts("[fs-test] 21: /tmp 2MiB file FAIL (open ");
+                write_int(fd);
+                puts(")\n");
+            }
+        }
+
+        // Test 22: deep path beyond the old 256-byte limit — proves PATH_MAX
+        // (1024) is honored end-to-end. Builds a ~370-byte absolute path via
+        // 40 nested mkdirs, then creates, stats, and reads back a file at the
+        // bottom, and finally removes the whole chain bottom-up.
+        {
+            fs_total += 1;
+            puts("[fs-test] 22: deep path (>256 bytes)...\n");
+            var dpath: [640]u8 = undefined;
+            const base = "/tmp/dp";
+            for (0..base.len) |i| dpath[i] = base[i];
+            var plen: usize = base.len;
+            dpath[plen] = 0;
+            var deep_ok = sys.mkdir(&dpath, 0o755) == 0;
+            const comp = "/aaaaaaaa"; // 9 bytes per level
+            var level: usize = 0;
+            while (deep_ok and level < 40) : (level += 1) {
+                for (0..comp.len) |i| dpath[plen + i] = comp[i];
+                plen += comp.len;
+                dpath[plen] = 0;
+                if (sys.mkdir(&dpath, 0o755) != 0) deep_ok = false;
+            }
+            // plen = 7 + 40*9 = 367 — comfortably past the old 256 limit
+            if (deep_ok and plen > 256) {
+                const fname = "/deep.txt";
+                for (0..fname.len) |i| dpath[plen + i] = fname[i];
+                const flen = plen + fname.len;
+                dpath[flen] = 0;
+                const payload = "deep path test data\n";
+                var wrote_ok = false;
+                const wfd = sys.open(&dpath, sys.O_WRONLY | sys.O_CREAT | sys.O_TRUNC, 0o644);
+                if (wfd >= 0) {
+                    wrote_ok = sys.write(@intCast(wfd), payload, payload.len) == payload.len;
+                    _ = sys.close(@intCast(wfd));
+                }
+                var stat_ok = false;
+                if (wrote_ok) {
+                    var statbuf: [144]u8 = undefined;
+                    if (sys.stat(&dpath, &statbuf) == 0) {
+                        const size = @as(*align(1) const u64, @ptrCast(&statbuf[STAT_SIZE_OFF])).*;
+                        stat_ok = (size == payload.len);
+                    }
+                }
+                var read_ok = false;
+                if (stat_ok) {
+                    const rfd = sys.open(&dpath, 0, 0);
+                    if (rfd >= 0) {
+                        var rbuf: [64]u8 = undefined;
+                        const n = sys.read(@intCast(rfd), &rbuf, rbuf.len);
+                        _ = sys.close(@intCast(rfd));
+                        if (n == payload.len) {
+                            read_ok = true;
+                            for (0..payload.len) |i| {
+                                if (rbuf[i] != payload[i]) read_ok = false;
+                            }
+                        }
+                    }
+                }
+                if (read_ok) {
+                    puts("[fs-test] 22: deep path PASS (path len ");
+                    write_uint(flen);
+                    puts(")\n");
+                    fs_pass += 1;
+                } else if (!wrote_ok) {
+                    puts("[fs-test] 22: deep path FAIL (create/write at depth)\n");
+                } else if (!stat_ok) {
+                    puts("[fs-test] 22: deep path FAIL (stat at depth)\n");
+                } else {
+                    puts("[fs-test] 22: deep path FAIL (readback mismatch)\n");
+                }
+                // Cleanup: unlink the file, then remove directories bottom-up
+                _ = sys.unlink(&dpath);
+                var l: usize = plen;
+                while (l > base.len) : (l -= comp.len) {
+                    dpath[l] = 0;
+                    _ = sys.rmdir(&dpath);
+                }
+                dpath[base.len] = 0;
+                _ = sys.rmdir(&dpath);
+            } else {
+                puts("[fs-test] 22: deep path FAIL (mkdir chain stopped at level ");
+                write_uint(level);
+                puts(")\n");
+            }
+        }
+
         // Summary
         puts("[fs-test] Results: ");
         write_uint(fs_pass);
@@ -2671,8 +2876,9 @@ export fn main() noreturn {
         }
     }
 
-    // SMP stress test — fork+exec to give each worker its own address space
-    if (false) { // Debug: skip stress test but keep code compiled (binary layout test)
+    // SMP stress test — fork+exec to give each worker its own address space.
+    // Runs only when the zyes busy-loop worker is on the image.
+    if (fileExists("/bin/zyes\x00")) {
         puts("[smp-test] Spawning 16 workers via fork+exec...\n");
         var child_pids: [16]isize = @splat(0);
         var spawned: usize = 0;
@@ -2696,7 +2902,7 @@ export fn main() noreturn {
         puts(" workers spawned, running for 5s...\n");
 
         // Let them run for ~5 seconds
-        _ = sys.nanosleep(5, 0);
+        _ = sys.nanosleep(5);
 
         // Kill and reap
         for (0..spawned) |w| {
@@ -2714,6 +2920,41 @@ export fn main() noreturn {
         puts("[init] Started zhttpd (PID ");
         write_uint(@intCast(httpd_pid));
         puts(")\n");
+
+        // Loopback TCP self-test: fetch a page from our own zhttpd over
+        // 127.0.0.1. Exercises the kernel loopback delivery path end-to-end
+        // (connect → handshake → data → close, all without touching the NIC).
+        // zcurl exits 0 only when an HTTP response was actually received.
+        puts("[loopback-test] zcurl http://127.0.0.1/www/index.html\n");
+        var loopback_ok = false;
+        var attempt: u32 = 0;
+        while (attempt < 3 and !loopback_ok) : (attempt += 1) {
+            // Give zhttpd time to bind/listen (first pass) or retry after a miss
+            _ = sys.nanosleep(1);
+            const curl_pid = sys.fork();
+            if (curl_pid == 0) {
+                var envp_null: [1]u64 = .{0};
+                var argv_ptrs: [3]u64 = .{
+                    @intFromPtr(@as([*]const u8, "/bin/zcurl\x00")),
+                    @intFromPtr(@as([*]const u8, "http://127.0.0.1/www/index.html\x00")),
+                    0,
+                };
+                _ = sys.execve(@ptrFromInt(argv_ptrs[0]), @intFromPtr(&argv_ptrs), @intFromPtr(&envp_null));
+                sys.exit(127);
+            } else if (curl_pid > 0) {
+                var wstatus: u32 = 0;
+                _ = sys.wait4(@bitCast(@as(i64, curl_pid)), @intFromPtr(&wstatus), 0);
+                // Linux wstatus: normal exit code in bits 8..15
+                if ((wstatus >> 8) & 0xFF == 0) loopback_ok = true;
+            } else {
+                break; // fork failed — no point retrying
+            }
+        }
+        if (loopback_ok) {
+            puts("[loopback-test] PASS (HTTP over 127.0.0.1)\n");
+        } else {
+            puts("[loopback-test] FAIL (no HTTP response over 127.0.0.1)\n");
+        }
     }
 
     // Start zigix-chat AI server on port 8080 (only if binary exists)

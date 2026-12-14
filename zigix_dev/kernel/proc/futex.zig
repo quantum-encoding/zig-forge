@@ -13,7 +13,7 @@ const errno = @import("errno.zig");
 const FUTEX_WAIT: u64 = 0;
 const FUTEX_WAKE: u64 = 1;
 const FUTEX_PRIVATE_FLAG: u64 = 128;
-const MAX_WAITERS: usize = 128;
+const MAX_WAITERS: usize = 256;
 const HASH_BUCKETS: usize = 64;
 
 const WaitEntry = struct {

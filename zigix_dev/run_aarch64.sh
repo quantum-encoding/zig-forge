@@ -42,7 +42,7 @@ echo "[2/5] Building userspace programs..."
 EXTRA_DIR=$(mktemp -d)
 trap "rm -rf $EXTRA_DIR" EXIT
 
-for prog in zsh zinit zlogin zping zcurl zgrep zbench zhttpd zsshd; do
+for prog in zsh zinit zlogin zping zcurl zgrep zbench zhttpd zsshd zyes; do
     src="$SCRIPT_DIR/userspace/$prog"
     [ -d "$src" ] || continue
     echo "  Building $prog (aarch64)..."
@@ -109,10 +109,13 @@ fi
 echo "       Image: $(ls -lh $IMG | awk '{print $5}')"
 
 # 5. Launch QEMU
+# HTTP_PORT: host port forwarded to guest:80 (override when 8080 is taken,
+# e.g. parallel agent runs: HTTP_PORT=8091 ./run_aarch64.sh)
+HTTP_PORT="${HTTP_PORT:-8080}"
 echo "[5/5] Launching QEMU aarch64 (serial output below)..."
 echo "       Press Ctrl-A X to exit QEMU"
-echo "       Port forwarding: host:8080 → guest:80 (zhttpd)"
-echo "       Test with: curl http://localhost:8080/www/index.html"
+echo "       Port forwarding: host:$HTTP_PORT → guest:80 (zhttpd)"
+echo "       Test with: curl http://localhost:$HTTP_PORT/www/index.html"
 
 # Block device selection: virtio-blk (default) or NVMe
 # Usage: BLOCK_DEV=nvme ./run_aarch64.sh
@@ -147,7 +150,7 @@ qemu-system-aarch64 \
     -kernel "$KERNEL" \
     $DRIVE_ARGS \
     -device virtio-net-device,netdev=net0 \
-    -netdev user,id=net0,hostfwd=tcp::8080-:80 \
+    -netdev user,id=net0,hostfwd=tcp::${HTTP_PORT}-:80 \
     -serial mon:stdio \
     -display none \
     -no-reboot

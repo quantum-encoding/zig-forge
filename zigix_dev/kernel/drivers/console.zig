@@ -6,6 +6,15 @@
 const limine = @import("../limine.zig");
 const serial = @import("../arch/x86_64/serial.zig");
 const hhdm = @import("../mm/hhdm.zig");
+const spinlock = @import("../arch/x86_64/spinlock.zig");
+
+/// Serializes ALL console state (cursor, escape-parser state, scrolling)
+/// against concurrent CPUs. Without it, concurrent writers race cur_row /
+/// cur_col into out-of-bounds values and drawChar's `fb + y*pitch + x*4`
+/// arithmetic turns into wild HHDM writes megabytes past the framebuffer —
+/// observed as a #PF at the framebuffer end and, worse, as silent
+/// corruption of unrelated kernel globals once real SMP came up locally.
+var console_lock: spinlock.IrqSpinlock = .{};
 
 // ---- Framebuffer state ----
 
@@ -120,6 +129,8 @@ pub fn init() void {
 /// Write a buffer to the framebuffer console (no serial — caller handles that).
 pub fn write(buf: [*]const u8, count: usize) void {
     if (!enabled) return;
+    const flags = console_lock.acquire();
+    defer console_lock.release(flags);
     for (0..count) |i| {
         processChar(buf[i]);
     }
@@ -342,6 +353,9 @@ fn clearFromCursor() void {
 // ---- Pixel-level rendering ----
 
 fn drawChar(row: u32, col: u32, c: u8, fg_color: u32, bg_color: u32) void {
+    // Defense in depth: never let coordinate arithmetic escape the
+    // framebuffer, whatever state produced them.
+    if (row >= rows or col >= cols) return;
     const glyph_idx: usize = if (c >= 0x20 and c < 0x7F) c - 0x20 else 0;
     const glyph = &font[glyph_idx];
 

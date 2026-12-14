@@ -19,6 +19,19 @@ pub const S_IFDIR: u32 = 0o040000; // Directory
 pub const S_IFCHR: u32 = 0o020000; // Character device
 pub const S_IFIFO: u32 = 0o010000; // FIFO/pipe
 
+// --- Path limits ---
+
+/// Maximum path length in bytes, including the NUL terminator — the longest
+/// usable path is PATH_MAX - 1 bytes. Single source of truth for every path
+/// buffer in the aarch64 tree. Duplicated in kernel/fs/vfs.zig because the
+/// two architecture trees do not share source files; keep the values in sync.
+pub const PATH_MAX: usize = 1024;
+
+/// Maximum length of a single path component (Linux NAME_MAX, matches the
+/// ext2 on-disk directory-entry limit). Per-component buffers stay at
+/// NAME_MAX + 1 = 256 bytes — do not confuse with PATH_MAX.
+pub const NAME_MAX: usize = 255;
+
 // Permission/mode bits
 pub const S_ISUID: u32 = 0o004000; // Set user ID on exec
 pub const S_ISGID: u32 = 0o002000; // Set group ID on exec / mandatory locking
@@ -209,15 +222,15 @@ pub fn releaseFileDescriptionNoClose(desc: *FileDescription) void {
 // --- Mount table ---
 
 pub const MountPoint = struct {
-    path: [256]u8,
-    path_len: u8,
+    path: [PATH_MAX]u8,
+    path_len: u16, // widened from u8: PATH_MAX - 1 no longer fits in a byte
     root_inode: *Inode,
     in_use: bool,
 };
 
-const MAX_MOUNTS: usize = 8;
+const MAX_MOUNTS: usize = 32;
 var mounts: [MAX_MOUNTS]MountPoint = @as([MAX_MOUNTS]MountPoint, @splat(.{
-    .path = @as([256]u8, @splat(0)),
+    .path = @as([PATH_MAX]u8, @splat(0)),
     .path_len = 0,
     .root_inode = undefined,
     .in_use = false,
@@ -227,14 +240,15 @@ pub fn mount(path: []const u8, root_inode: *Inode) bool {
     vfs_lock.acquire();
     defer vfs_lock.release();
 
+    if (path.len >= PATH_MAX) return false; // reject rather than silently truncate
     for (0..MAX_MOUNTS) |i| {
         if (!mounts[i].in_use) {
-            const len = if (path.len > 255) 255 else path.len;
+            const len = path.len;
             for (0..len) |j| {
                 mounts[i].path[j] = path[j];
             }
             mounts[i].path[len] = 0;
-            mounts[i].path_len = @truncate(len);
+            mounts[i].path_len = @intCast(len);
             mounts[i].root_inode = root_inode;
             mounts[i].in_use = true;
             return true;
@@ -291,8 +305,8 @@ fn resolveFollowing(path: []const u8, depth: u8) ?*Inode {
     // Follow symlink in final component
     if (inode.mode & S_IFMT == S_IFLNK) {
         const readlink_fn = inode.ops.readlink orelse return null;
-        var target_buf: [256]u8 = undefined;
-        const len = readlink_fn(inode, &target_buf, 256);
+        var target_buf: [PATH_MAX]u8 = undefined;
+        const len = readlink_fn(inode, &target_buf, PATH_MAX);
         if (len <= 0) return null;
         const target_len: usize = @intCast(len);
         if (target_buf[0] == '/') {
@@ -317,8 +331,8 @@ fn resolveRelativeFollowing(dir: *Inode, rel_path: []const u8, depth: u8) ?*Inod
 
     if (inode.mode & S_IFMT == S_IFLNK) {
         const readlink_fn = inode.ops.readlink orelse return null;
-        var target_buf: [256]u8 = undefined;
-        const len = readlink_fn(inode, &target_buf, 256);
+        var target_buf: [PATH_MAX]u8 = undefined;
+        const len = readlink_fn(inode, &target_buf, PATH_MAX);
         if (len <= 0) return null;
         const target_len: usize = @intCast(len);
         if (target_buf[0] == '/') {
@@ -366,7 +380,7 @@ pub fn resolvePath(path: []const u8) ResolveResult {
     var pos: usize = 1; // Skip leading '/'
 
     // Accumulated path buffer for mount-point matching
-    var accum: [256]u8 = undefined;
+    var accum: [PATH_MAX]u8 = undefined;
     accum[0] = '/';
     var accum_len: usize = 1;
 

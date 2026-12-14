@@ -1,14 +1,17 @@
 /// Local APIC driver — per-CPU timer and interrupt acknowledgment.
 ///
-/// Each CPU has a Local APIC at physical address 0xFEE00000 (accessed via HHDM).
+/// Each CPU has a Local APIC at the physical address in IA32_APIC_BASE
+/// (0xFEE00000 on every known platform), mapped strong-uncacheable via
+/// vmm.mapMmio — the Limine HHDM is not guaranteed to cover device MMIO.
 /// The LAPIC timer provides per-CPU scheduling ticks, replacing the PIT which
 /// only fires on the BSP. The LAPIC also handles EOI for local interrupts and
 /// will be used for IPI delivery (Step 6).
 
-const hhdm = @import("../../mm/hhdm.zig");
+const vmm = @import("../../mm/vmm.zig");
 const serial = @import("serial.zig");
 const io = @import("io.zig");
 const pic = @import("pic.zig");
+const smp = @import("smp.zig");
 
 /// LAPIC timer fires on this vector.
 /// Must not conflict with PIC IRQs 32-47, syscall 0x80, or MSI-X vectors (48+).
@@ -18,7 +21,15 @@ pub const TIMER_VECTOR: u8 = 240;
 /// TLB shootdown IPI vector (Step 6)
 pub const TLB_SHOOTDOWN_VECTOR: u8 = 249;
 
-/// LAPIC MMIO base (virtual address via HHDM, set during init)
+/// IA32_APIC_BASE MSR: bit 11 = APIC global enable, bits 12+ = base address.
+const IA32_APIC_BASE: u32 = 0x1B;
+const APIC_BASE_ENABLE: u64 = 1 << 11;
+/// Base-address field mask: bits 12..51 (MAXPHYADDR upper bound).
+const APIC_BASE_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+
+/// LAPIC MMIO base (virtual address via vmm.mapMmio, set during init).
+/// Every CPU's LAPIC sits at the same physical address, so one mapping
+/// serves the BSP and all APs (the kernel half is shared).
 var lapic_base: u64 = 0;
 
 // LAPIC register offsets
@@ -63,10 +74,24 @@ pub fn id() u8 {
 }
 
 /// Initialize the BSP's Local APIC and start the periodic timer.
-/// Must be called after HHDM is initialized.
+/// Must be called after vmm.init() (mapMmio needs the kernel PML4).
 pub fn init() void {
-    // Map LAPIC via HHDM
-    lapic_base = hhdm.physToVirt(0xFEE00000);
+    // Read the LAPIC base from IA32_APIC_BASE rather than hardcoding it,
+    // and make sure the APIC is globally enabled (bit 11).
+    var base_msr = smp.rdmsr(IA32_APIC_BASE);
+    if (base_msr & APIC_BASE_ENABLE == 0) {
+        base_msr |= APIC_BASE_ENABLE;
+        smp.wrmsr(IA32_APIC_BASE, base_msr);
+    }
+    const lapic_phys = base_msr & APIC_BASE_MASK;
+
+    // Map the 4 KiB register page strong-uncacheable. The HHDM must not be
+    // used here: it is not guaranteed to cover device MMIO (faults on real
+    // Limine boots) and would be write-back-cacheable even if it did.
+    lapic_base = vmm.mapMmio(lapic_phys, 0x1000) catch {
+        serial.writeString("[lapic] ERROR: MMIO map failed — APIC disabled, staying on PIT\n");
+        return;
+    };
 
     // Enable APIC: set bit 8 in SVR, set spurious vector to 0xFF
     write(REG_SVR, 0x100 | 0xFF);
@@ -90,6 +115,9 @@ pub fn init() void {
 /// Initialize a secondary CPU's LAPIC timer (same calibration as BSP).
 /// Called from AP entry point (Step 3).
 pub fn initSecondary() void {
+    // BSP init failed or has not run — no mapping to program through.
+    if (lapic_base == 0) return;
+
     // Each CPU's LAPIC is at the same physical address but is CPU-local hardware
     // Enable APIC
     write(REG_SVR, 0x100 | 0xFF);

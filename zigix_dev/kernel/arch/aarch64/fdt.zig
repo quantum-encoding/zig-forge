@@ -227,9 +227,12 @@ pub fn parse(dtb: ?*anyopaque) void {
                 // Check for specific nodes
                 const name = name_ptr[0..name_len];
                 in_memory_node = strStartsWith(name, "memory");
-                in_cpus_node = (depth == 0 and strEql(name, "cpus")) or
-                    (in_cpus_node and depth > 0);
-                if (depth == 0 and strEql(name, "psci")) in_psci_node = true;
+                // Top-level nodes are seen at depth 1 (the root's BEGIN_NODE
+                // increments depth first) — the old `depth == 0` guards never
+                // matched, so cpu_count always fell back to SMP_CPUS=2 and
+                // QEMU -smp N booted only 2 CPUs.
+                if (strEql(name, "cpus")) in_cpus_node = true;
+                if (strEql(name, "psci")) in_psci_node = true;
 
                 // Count CPU nodes (children of /cpus with name starting "cpu@")
                 if (in_cpus_node and strStartsWith(name, "cpu@")) {

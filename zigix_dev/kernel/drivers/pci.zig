@@ -20,6 +20,7 @@ pub const PciDevice = struct {
     header_type: u8,
     bar0: u64,
     bar0_size: u64,
+    bar0_is_io: bool,
     irq_line: u8,
     irq_pin: u8,
     in_use: bool,
@@ -46,6 +47,7 @@ var devices: [MAX_DEVICES]PciDevice = @splat(.{
     .header_type = 0,
     .bar0 = 0,
     .bar0_size = 0,
+    .bar0_is_io = false,
     .irq_line = 0,
     .irq_pin = 0,
     .in_use = false,
@@ -174,6 +176,7 @@ fn addDevice(bus: u8, dev_slot: u8, func: u8) void {
         .header_type = hdr_type,
         .bar0 = bar0,
         .bar0_size = 0, // firmware-assigned, no probing needed
+        .bar0_is_io = is_io,
         .irq_line = irq_line,
         .irq_pin = irq_pin,
         .in_use = true,

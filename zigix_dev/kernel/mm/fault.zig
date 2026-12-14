@@ -223,6 +223,8 @@ fn handleDemandPage(proc: anytype, v: *vma.Vma, fault_page: u64) bool {
                     const dst: [*]u8 = @ptrFromInt(hhdm.physToVirt(phys));
                     const src: [*]const u8 = @ptrFromInt(hhdm.physToVirt(cached_phys));
                     for (0..PAGE_SIZE) |i| dst[i] = src[i];
+                    // lookup() pinned the page — drop the pin after the copy
+                    page_cache.release(cached_phys);
                     used_cache = true;
                 }
             }

@@ -70,6 +70,34 @@ fn dequeueUnlocked(rq: *RunQueue) ?*process.Process {
     return proc;
 }
 
+/// Dequeue the first STEALABLE process (caller must hold rq.lock).
+/// Skips processes whose kernel stack still hosts a parked CPU
+/// (kstack_parked_cpu != -1) — running one of those on another CPU would put
+/// two CPUs on the same kernel stack. Only the parking CPU may resume them,
+/// and it does so via its local queue, never via steal.
+fn dequeueStealableUnlocked(rq: *RunQueue) ?*process.Process {
+    var prev: ?*process.Process = null;
+    var cur = rq.head;
+    while (cur) |c| {
+        if (c.kstack_parked_cpu == -1) {
+            if (prev) |p| {
+                p.rq_next = c.rq_next;
+            } else {
+                rq.head = c.rq_next;
+            }
+            if (rq.tail == c) {
+                rq.tail = prev;
+            }
+            c.rq_next = null;
+            rq.len -= 1;
+            return c;
+        }
+        prev = c;
+        cur = c.rq_next;
+    }
+    return null;
+}
+
 /// Dequeue the first ready process from the local CPU's runqueue.
 /// Acquires local rq_lock.
 pub fn dequeueLocal() ?*process.Process {
@@ -137,11 +165,16 @@ pub fn leastLoadedCpu() u32 {
 
 /// Try to steal a process from the busiest other CPU's runqueue.
 /// Called by an idle CPU. Returns the stolen process or null.
+///
+/// Queue length does NOT include the victim's currently running process, so
+/// any queued entry means the victim is oversubscribed relative to an idle
+/// thief. Requiring len >= 2 here starves a lone ready process whenever its
+/// home CPU is busy (or wedged) — steal at len >= 1.
 pub fn trySteal(my_cpu: u32) ?*process.Process {
     var busiest: u32 = my_cpu;
     var busiest_len: u32 = 0;
 
-    // Find busiest CPU (must have >= 2 processes to be worth stealing from)
+    // Find the busiest other CPU
     var i: u32 = 0;
     while (i < smp.online_cpus) : (i += 1) {
         if (i == my_cpu) continue;
@@ -152,19 +185,24 @@ pub fn trySteal(my_cpu: u32) ?*process.Process {
         }
     }
 
-    if (busiest == my_cpu or busiest_len < 2) return null;
+    if (busiest == my_cpu or busiest_len < 1) return null;
 
     // Steal from busiest — acquire their lock
     const rq = &rqs[busiest];
-    rq.lock.acquire();
-    defer rq.lock.release();
+    const stolen = blk: {
+        rq.lock.acquire();
+        defer rq.lock.release();
 
-    // Double-check under lock
-    if (rq.len < 2) return null;
+        // Double-check under lock
+        if (rq.len < 1) break :blk null;
 
-    const stolen = dequeueUnlocked(rq);
-    if (stolen) |p| {
+        const p = dequeueStealableUnlocked(rq) orelse break :blk null;
         p.home_cpu = my_cpu;
+        break :blk p;
+    };
+    // Log outside the rq lock (uart takes its own lock)
+    if (stolen) |p| {
+        uart.print("[rq] CPU{} stole P{} from CPU{}\n", .{ my_cpu, p.pid, busiest });
     }
     return stolen;
 }

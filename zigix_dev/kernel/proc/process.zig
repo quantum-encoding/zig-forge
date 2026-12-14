@@ -82,6 +82,20 @@ pub const Process = struct {
     kernel_stack_phys: types.PhysAddr,
     kernel_stack_top: types.VirtAddr, // Virtual (HHDM) top of kernel stack
     kernel_stack_guard: u16 = 0, // Rowhammer guard pages on each side
+    // --- Vacate protocol (SMP exit-storm reap safety) ---
+    // cpu_id: CPU currently executing this process; -1 = off-CPU. Set plainly
+    // when a CPU picks the process up; set to -1 with a RELEASE store only
+    // after the CPU has provably stopped touching the process's kernel stack
+    // (claim taken, or vacated to the per-CPU idle stack). wait4's reap guard
+    // reads it with acquire.
+    cpu_id: i32 = -1,
+    // kstack_parked_cpu: CPU whose frames still live on this process's kernel
+    // stack — either parked in blockAndSchedule's hlt loop, or a switch-away
+    // whose final iretq has not yet provably completed. -1 = unclaimed.
+    // INVARIANT: a zombie is reapable (stack freed, address space destroyed,
+    // slot recycled) only when cpu_id == -1 AND kstack_parked_cpu == -1.
+    // The scheduler skips foreign-claimed processes when picking work.
+    kstack_parked_cpu: i32 = -1,
     context: Context,
     heap_start: u64, // First page after code section
     heap_current: u64, // Current break (page-aligned)
@@ -135,7 +149,7 @@ fn rdtsc() u64 {
     return (@as(u64, high) << 32) | low;
 }
 
-pub const MAX_PROCESSES = 256;
+pub const MAX_PROCESSES = 512;
 
 var processes: [MAX_PROCESSES]?Process = @splat(null);
 var slot_in_use: [MAX_PROCESSES]bool = @splat(false);

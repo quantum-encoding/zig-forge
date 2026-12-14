@@ -128,6 +128,17 @@ pub const Process = struct {
     rq_next: ?*Process = null,
     // CPU this process is assigned to for scheduling (set on fork/exec).
     home_cpu: u32 = 0,
+
+    // Kernel-stack parking claim. When a CPU blocks this process in
+    // blockAndSchedule, it keeps executing the park loop ON this process's
+    // kernel stack. Until that CPU runs something else THROUGH this stack's
+    // frame (eret), no other CPU may resume this process — two CPUs on one
+    // kernel stack corrupt each other's frames (observed as EL1 EC=0 jumps
+    // to garbage after cross-CPU steals of wait4-blocked processes).
+    // -1 = unclaimed. Set by blockAndSchedule; cleared when the parking CPU
+    // itself next runs this process; trySteal skips claimed processes; the
+    // zombie reaper defers kernel-stack free while claimed.
+    kstack_parked_cpu: i32 = -1,
 };
 
 /// Default mmap base (top of mmap region, allocates downward)
@@ -351,8 +362,11 @@ fn zeroSlot(idx: usize) void {
 /// Initialize a process slot directly in the table for CLONE_VM thread creation.
 /// Uses zeroSlot + field writes (no struct literal = no stack temporary).
 pub fn initSlotForClone(idx: usize, parent: *Process) *Process {
-    slot_in_use[idx] = true;
+    // Zero BEFORE publishing: getProcess must never return a slot mid-memset
+    // (a half-zeroed Process reads as state == .ready with stale fields to
+    // concurrent scanners like timerTick and the blockAndSchedule park loop).
     zeroSlot(idx);
+    slot_in_use[idx] = true;
     const child = &processes[idx];
     child.state = .blocked; // Not schedulable until caller finishes context setup
     child.page_table = parent.page_table;
@@ -361,6 +375,7 @@ pub fn initSlotForClone(idx: usize, parent: *Process) *Process {
     child.mmap_hint = parent.mmap_hint;
     child.umask_val = parent.umask_val;
     child.cpu_id = -1;
+    child.kstack_parked_cpu = -1;
     // Copy parent's VMAs element-by-element
     for (0..vma.MAX_VMAS) |i| {
         child.vmas[i] = parent.vmas[i];
@@ -371,11 +386,15 @@ pub fn initSlotForClone(idx: usize, parent: *Process) *Process {
 /// Initialize a fresh process slot (for createFromCode/ELF).
 /// Uses zeroSlot + stdio init + VMA init.
 pub fn initSlot(idx: usize) *Process {
-    slot_in_use[idx] = true;
+    // Zero BEFORE publishing: getProcess must never return a slot mid-memset
+    // (a half-zeroed Process reads as state == .ready with stale fields to
+    // concurrent scanners like timerTick and the blockAndSchedule park loop).
     zeroSlot(idx);
+    slot_in_use[idx] = true;
     const p = &processes[idx];
     p.state = .ready;
     p.cpu_id = -1;
+    p.kstack_parked_cpu = -1;
     p.mmap_hint = aslrMmapBase();
     p.cwd[0] = '/';
     p.cwd_len = 1;
@@ -386,8 +405,11 @@ pub fn initSlot(idx: usize) *Process {
 /// Initialize a process slot for fork (CoW). Uses zeroSlot to avoid creating
 /// a ~450KB stack temporary. Copies VMAs, fds, signals, CWD from parent.
 pub fn initSlotForFork(idx: usize, parent: *Process) *Process {
-    slot_in_use[idx] = true;
+    // Zero BEFORE publishing: getProcess must never return a slot mid-memset
+    // (a half-zeroed Process reads as state == .ready with stale fields to
+    // concurrent scanners like timerTick and the blockAndSchedule park loop).
     zeroSlot(idx);
+    slot_in_use[idx] = true;
     const child = &processes[idx];
     child.state = .blocked; // Not schedulable until caller finishes context setup
     child.heap_start = parent.heap_start;
@@ -395,6 +417,7 @@ pub fn initSlotForFork(idx: usize, parent: *Process) *Process {
     child.mmap_hint = parent.mmap_hint;
     child.umask_val = parent.umask_val;
     child.cpu_id = -1;
+    child.kstack_parked_cpu = -1;
     child.cwd_len = parent.cwd_len;
     // Copy VMAs element-by-element, incrementing file refs for file-backed VMAs
     for (0..vma.MAX_VMAS) |i| {

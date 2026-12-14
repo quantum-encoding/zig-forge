@@ -298,14 +298,24 @@ pub fn handleIrqWithFrame(frame: *@import("exception.zig").TrapFrame) void {
     const irq = acknowledge();
     if (irq == SPURIOUS_IRQ) return;
 
-    // Timer needs the frame for preemptive scheduling
+    // Timer needs the frame for preemptive scheduling.
+    // Re-arm (deasserting the level-triggered timer condition) and EOI
+    // BEFORE dispatching: timerTick may vacate a dead process's kernel stack
+    // and never return (scheduler.schedule), which must not skip the EOI.
+    // IRQs stay masked here, so the early EOI cannot cause nesting.
     if (irq == IRQ_TIMER) {
         const timer = @import("timer.zig");
+        timer.rearm();
+        endOfInterrupt(irq);
         timer.interruptWithFrame(frame);
+        return;
     } else if (irq == SGI_RESCHEDULE) {
         // IPI reschedule: force context switch on this CPU.
         // Needed when: (a) CPU is idle and a process became ready, or
         // (b) current process was marked zombie by exit_group on another CPU.
+        // SGIs are edge-triggered — EOI first, since timerTick may not return
+        // (dead-process vacate path).
+        endOfInterrupt(irq);
         const scheduler = @import("scheduler.zig");
         const cpu = smp.current();
         const is_killed = if (cpu.current_process) |p| (p.state == .zombie or p.killed) else false;
@@ -327,6 +337,7 @@ pub fn handleIrqWithFrame(frame: *@import("exception.zig").TrapFrame) void {
         if (cpu.idle or is_killed) {
             scheduler.timerTick(frame);
         }
+        return;
     } else {
         dispatchIrq(irq);
     }

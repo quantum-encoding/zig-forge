@@ -31,7 +31,7 @@ pub var debug_dp_trace: bool = false;
 
 // Per-CPU re-entrancy guard for data_abort_same handling.
 // Prevents infinite recursion if handlePageFault itself triggers a kernel fault.
-var kernel_fault_depth: [4]u8 = .{ 0, 0, 0, 0 };
+var kernel_fault_depth: [smp.MAX_CPUS]u8 = @as([smp.MAX_CPUS]u8, @splat(0));
 
 // ============================================================================
 // Exception Ring Buffer — per-CPU diagnostic trace of every exception entry/exit.
@@ -55,7 +55,7 @@ const ExcRingEntry = extern struct {
 
 /// Per-CPU ring buffers (static, in .bss — 64 entries × 40 bytes × 4 CPUs = 10 KiB)
 var exc_ring: [smp.MAX_CPUS][EXC_RING_SIZE]ExcRingEntry = @import("std").mem.zeroes([smp.MAX_CPUS][EXC_RING_SIZE]ExcRingEntry);
-var exc_ring_idx: [smp.MAX_CPUS]u32 = .{ 0, 0, 0, 0 };
+var exc_ring_idx: [smp.MAX_CPUS]u32 = @as([smp.MAX_CPUS]u32, @splat(0));
 
 fn ringRecord(cpu_id: u32, entry: ExcRingEntry) void {
     if (cpu_id >= smp.MAX_CPUS) return;
@@ -441,6 +441,32 @@ pub export fn vector_table() align(0x800) callconv(.naked) void {
         // needed at entry — just push the TrapFrame.
         \\exc_sync_sp0:
         \\exc_sync_spx:
+        // EL1-source sync only: recursion guard. If the TrapFrame save below
+        // faults (bad SP at exception entry), the resulting sync exception
+        // lands back here with sync_depth still set — without this guard the
+        // CPU spins in the vector forever with DAIF masked and zero output.
+        // The first fault's ELR/ESR/FAR are stashed in PerCpu so the
+        // emergency dump shows the original crash site, not the nested store.
+        // EL0-source sync (syscall hot path) enters at exc_sync_lower64 and
+        // skips the guard; a frame-save fault there re-enters via
+        // exc_sync_spx and is still caught one iteration later.
+        \\    msr TPIDRRO_EL0, x0
+        \\    mrs x0, TPIDR_EL1
+        \\    cbz x0, .Lsync_guard_done
+        \\    str x1, [x0, #24]           // PerCpu.scratch_x1
+        \\    ldr w1, [x0, #80]           // PerCpu.sync_depth
+        \\    cbnz w1, .Lsync_emergency
+        \\    mov w1, #1
+        \\    str w1, [x0, #80]           // sync_depth = 1 (cleared in handleSyncException)
+        \\    mrs x1, ELR_EL1
+        \\    str x1, [x0, #96]           // PerCpu.saved_sync_elr
+        \\    mrs x1, ESR_EL1
+        \\    str x1, [x0, #104]          // PerCpu.saved_sync_esr
+        \\    mrs x1, FAR_EL1
+        \\    str x1, [x0, #112]          // PerCpu.saved_sync_far
+        \\    ldr x1, [x0, #24]           // restore x1
+        \\.Lsync_guard_done:
+        \\    mrs x0, TPIDRRO_EL0         // restore x0 (TPIDRRO zeroed in handleSyncException)
         \\exc_sync_lower64:
         \\    sub sp, sp, #800
         \\    stp x0, x1, [sp, #(0 * 8)]
@@ -615,6 +641,22 @@ pub export fn vector_table() align(0x800) callconv(.naked) void {
         \\    ldp x0, x1, [x1]            // x0 = user x0, x1 = user x1
         \\    eret
 
+        // --- Sync-recursion emergency path ---
+        // Reached from the guard above with x0 = PerCpu pointer and the
+        // original x0/x1 stashed in TPIDRRO_EL0/scratch_x1. SP is unusable;
+        // switch to the per-CPU emergency stack and hand off to Zig for a
+        // lock-free dump. Never returns.
+        \\.Lsync_emergency:
+        \\    mov x1, sp                  // capture the bad SP for diagnosis
+        \\    ldr x0, [x0, #88]           // PerCpu.emergency_stack_top
+        \\    cbz x0, .Lsync_park         // no emergency stack yet: park
+        \\    mov sp, x0
+        \\    mov x0, x1                  // arg0 = faulting SP
+        \\    bl emergencySyncHandler
+        \\.Lsync_park:
+        \\    wfi
+        \\    b .Lsync_park
+
         // --- FIQ/SError/Unhandled halt loops ---
         \\exc_fiq_halt:
         \\exc_serror_halt:
@@ -624,11 +666,80 @@ pub export fn vector_table() align(0x800) callconv(.naked) void {
     );
 }
 
+/// Terminal handler for a recursive kernel sync exception (frame save
+/// faulted). Runs on the per-CPU emergency stack with all interrupts masked.
+/// Only lock-free UART output is safe here — the faulting CPU may hold any
+/// lock, including the UART TX lock.
+export fn emergencySyncHandler(bad_sp: u64) callconv(.c) noreturn {
+    const cpu = smp.current();
+    const nested_elr = asm volatile ("mrs %[r], ELR_EL1"
+        : [r] "=r" (-> u64),
+    );
+    const nested_esr = asm volatile ("mrs %[r], ESR_EL1"
+        : [r] "=r" (-> u64),
+    );
+    const nested_far = asm volatile ("mrs %[r], FAR_EL1"
+        : [r] "=r" (-> u64),
+    );
+
+    uart.crashString("\n[exc] FATAL: recursive kernel sync exception on CPU ");
+    uart.crashDec(cpu.cpu_id);
+    uart.crashString(" (TrapFrame save faulted)\n  first fault: ELR=");
+    uart.crashHex(cpu.saved_sync_elr);
+    uart.crashString(" ESR=");
+    uart.crashHex(cpu.saved_sync_esr);
+    uart.crashString(" FAR=");
+    uart.crashHex(cpu.saved_sync_far);
+    uart.crashString("\n  nested fault: ELR=");
+    uart.crashHex(nested_elr);
+    uart.crashString(" ESR=");
+    uart.crashHex(nested_esr);
+    uart.crashString(" FAR=");
+    uart.crashHex(nested_far);
+    uart.crashString(" SP=");
+    uart.crashHex(bad_sp);
+    uart.crashString("\n  kernel_stack_top=");
+    uart.crashHex(cpu.kernel_stack_top);
+    uart.crashString(" current_pid=");
+    if (cpu.current_process) |p| {
+        uart.crashDec(p.pid);
+    } else {
+        uart.crashString("none");
+    }
+    uart.crashString("\n[exc] CPU parked.\n");
+
+    while (true) {
+        asm volatile ("msr DAIFSet, #0xf");
+        asm volatile ("wfi");
+    }
+}
+
 // ============================================================================
 // Exception Handlers (called from assembly, regular calling convention)
 // ============================================================================
 
 export fn handleSyncException(frame: *TrapFrame) void {
+    // Frame save succeeded — disarm the vector's recursion guard and zero
+    // the TPIDRRO_EL0 scratch so the stashed kernel x0 can't leak to EL0.
+    // Must be first: anything that faults after this point is a fresh,
+    // legitimately nested sync exception. TPIDR_EL1 is read raw because
+    // this can run before smp.initBsp() (early-boot device probe faults).
+    const guard_tpidr = asm volatile ("mrs %[ret], TPIDR_EL1"
+        : [ret] "=r" (-> usize),
+    );
+    if (guard_tpidr != 0) {
+        @as(*smp.PerCpu, @ptrFromInt(guard_tpidr)).sync_depth = 0;
+    }
+    asm volatile ("msr TPIDRRO_EL0, xzr");
+
+    // Entry from EL0 proves the previous eret completed: release any kernel
+    // stack this CPU abandoned when it last switched processes (see
+    // scheduler.drainPendingRelease). Must run before any scheduler action
+    // in this exception. Guarded on TPIDR: this handler can run pre-SMP-init.
+    if (guard_tpidr != 0 and (frame.spsr & 0xF) == 0) {
+        scheduler.drainPendingRelease();
+    }
+
     ringRecordEntry(frame, 0); // 0 = sync entry
     const ec = getExceptionClass();
 
@@ -671,7 +782,7 @@ export fn handleSyncException(frame: *TrapFrame) void {
 
             // Re-entrancy guard: if handlePageFault itself triggers another
             // data_abort_same, we must not recurse — just halt.
-            if (cpu_id < 4 and kernel_fault_depth[cpu_id] == 0 and
+            if (cpu_id < smp.MAX_CPUS and kernel_fault_depth[cpu_id] == 0 and
                 far >= 0x400000 and far < 0x0001_0000_0000_0000)
             {
                 kernel_fault_depth[cpu_id] = 1;
@@ -954,6 +1065,13 @@ fn emulateMrs(frame: *TrapFrame) bool {
 }
 
 export fn handleIrqException(frame: *TrapFrame) void {
+    // Entry from EL0 proves the previous eret completed: release any kernel
+    // stack this CPU abandoned when it last switched processes. Must run
+    // before gic dispatch (timerTick) takes any scheduler action.
+    if ((frame.spsr & 0xF) == 0) {
+        scheduler.drainPendingRelease();
+    }
+
     ringRecordEntry(frame, 1); // 1 = irq entry
     gic.handleIrqWithFrame(frame);
 

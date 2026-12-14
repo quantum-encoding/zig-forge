@@ -40,7 +40,7 @@ pub const SIGTSTP: u6 = 20;
 pub const SIG_DFL: u64 = 0;
 pub const SIG_IGN: u64 = 1;
 
-pub const MAX_SIGNALS: usize = 32;
+pub const MAX_SIGNALS: usize = 64; // musl uses signals >= 32 (SIGCANCEL etc.) for threading
 
 /// Per-signal action configuration
 pub const SignalAction = struct {
@@ -73,20 +73,21 @@ pub fn postSignal(proc: *Process, sig: u6) void {
     if (sig == SIGCONT) {
         proc.sig_pending &= ~(@as(u64, 1) << SIGSTOP);
         proc.sig_pending &= ~(@as(u64, 1) << SIGTSTP);
-        switch (proc.state) {
-            .stopped, .blocked, .blocked_on_pipe, .blocked_on_wait, .blocked_on_futex, .blocked_on_net => {
-                scheduler.wakeProcess(proc.pid);
-            },
-            else => {},
-        }
     }
-    if (sig == SIGKILL) {
-        switch (proc.state) {
-            .stopped, .blocked, .blocked_on_pipe, .blocked_on_wait, .blocked_on_futex, .blocked_on_net => {
-                scheduler.wakeProcess(proc.pid);
-            },
-            else => {},
-        }
+
+    // Wake interruptible blocked states for any deliverable (unmasked)
+    // signal — blockAndSchedule refuses to re-park while one is pending, so
+    // the replayed syscall falls through to checkAndDeliver (e.g. Ctrl-C
+    // terminating a process blocked in recvfrom). SIGKILL always wakes.
+    // .stopped only wakes for SIGCONT/SIGKILL (job control semantics).
+    const deliverable = (proc.sig_mask & (@as(u64, 1) << sig)) == 0 or sig == SIGKILL;
+    const wake = switch (proc.state) {
+        .blocked, .blocked_on_pipe, .blocked_on_wait, .blocked_on_futex, .blocked_on_net => deliverable,
+        .stopped => (sig == SIGCONT or sig == SIGKILL),
+        else => false,
+    };
+    if (wake) {
+        scheduler.wakeProcess(proc.pid);
     }
 }
 

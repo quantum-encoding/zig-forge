@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+#
+# gce-acceptance-test.sh — full acceptance test for a running Zigix GCE VM.
+#
+# Captures, to an on-disk results directory:
+#   1. full boot serial console log
+#   2. parsed boot self-test results (CPUs, filesystem, loopback, gvnic queues)
+#   3. HTTP battery (sequential / concurrent / post-burst / post-reap recovery)
+#   4. sustained concurrent-load hammer
+#   5. a machine-readable summary line + PASS/FAIL verdict
+#
+# Usage:
+#   tools/gce-acceptance-test.sh <vm-name> <arch-label> [out-dir]
+#     e.g. tools/gce-acceptance-test.sh zigix-test-arm arm64 test-results/gce
+#
+# Env: PROJECT ZONE (defaults from the runbook). Requires gcloud + curl; the
+# VM must already be RUNNING and tagged so the :80 firewall rule applies.
+#
+set -u
+PROJECT="${PROJECT:-YOUR_PROJECT_ID}"
+ZONE="${ZONE:-europe-west4-a}"
+GREP=/usr/bin/grep
+
+VM="${1:?usage: gce-acceptance-test.sh <vm-name> <arch-label> [out-dir]}"
+ARCH="${2:?arch label required (e.g. arm64 / x86_64)}"
+OUT="${3:-test-results/gce}"
+mkdir -p "$OUT"
+
+BOOT_LOG="$OUT/${VM}-boot.log"
+SUMMARY="$OUT/${VM}-summary.txt"
+
+say() { printf '\n=== %s ===\n' "$*"; }
+
+IP=$(gcloud compute instances describe "$VM" --project="$PROJECT" --zone="$ZONE" \
+      --format='value(networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null)
+if [ -z "$IP" ]; then echo "FATAL: $VM has no external IP (running?)" >&2; exit 2; fi
+
+# ---- 1. boot serial log ----
+say "capturing boot serial log -> $BOOT_LOG"
+gcloud compute instances get-serial-port-output "$VM" --project="$PROJECT" \
+  --zone="$ZONE" --port=1 2>/dev/null > "$BOOT_LOG"
+echo "  $(wc -l < "$BOOT_LOG") lines"
+
+# ---- 2. parse boot self-tests ----
+# CPU count: aarch64 logs "[boot] N CPUs online"; x86 logs one "[smp] AP n online"
+# per secondary — count those + 1 BSP.
+cpus=$($GREP -oE '\[boot\] [0-9]+ CPUs online' "$BOOT_LOG" | tail -1 | $GREP -oE '[0-9]+' | head -1)
+if [ -z "${cpus:-}" ]; then
+  aps=$($GREP -c '\[smp\] AP [0-9]* online' "$BOOT_LOG")
+  [ "$aps" -gt 0 ] && cpus=$((aps + 1))
+fi
+fs=$($GREP -oE '\[fs-test\] Results: [0-9]+/[0-9]+ passed' "$BOOT_LOG" | tail -1)
+ext4=$($GREP -oE '\[ext4-test\] RESULTS: [0-9]+/[0-9]+ ALL PASS' "$BOOT_LOG" | tail -1)
+# loopback: PASS / FAIL / (absent = not run)
+if $GREP -q '\[loopback-test\] PASS' "$BOOT_LOG"; then loop=PASS
+elif $GREP -q '\[loopback-test\] FAIL' "$BOOT_LOG"; then loop=FAIL
+else loop=N/A; fi
+txq=$($GREP -c 'TX queue [0-9]* created' "$BOOT_LOG")
+rxq=$($GREP -c 'RX queue [0-9]* created' "$BOOT_LOG")
+login=$($GREP -c '^login:' "$BOOT_LOG")
+faults=$($GREP -cE 'PANIC|Synchronous Exception|Recursive exception|DEADLOCK|KERNEL FAULT' "$BOOT_LOG")
+
+# ---- 3. HTTP battery ----
+probe() { timeout 6 curl -s "http://$IP/www/index.html" -o /dev/null -w '%{http_code}' 2>/dev/null || echo F; }
+
+say "HTTP battery against $IP"
+seq_ok=0; for _ in $(seq 1 30); do [ "$(probe)" = 200 ] && seq_ok=$((seq_ok+1)); done
+conc_ok=0
+for _ in 1 2 3 4 5; do
+  R=$(for _ in $(seq 1 8); do (probe; echo) & done; wait)
+  conc_ok=$((conc_ok + $(printf '%s\n' "$R" | $GREP -c '^200$')))
+  sleep 2
+done
+post_ok=0; for _ in $(seq 1 10); do [ "$(probe)" = 200 ] && post_ok=$((post_ok+1)); done
+sleep 30   # past the TCP reaper horizon (15s max)
+reap_ok=0; for _ in $(seq 1 10); do [ "$(probe)" = 200 ] && reap_ok=$((reap_ok+1)); done
+
+# ---- 4. sustained hammer (90s, 4-way concurrent) ----
+say "90s sustained load"
+END=$((SECONDS+90)); ham_ok=0; ham_tot=0
+while [ $SECONDS -lt $END ]; do
+  R=$(for _ in 1 2 3 4; do (probe; echo) & done; wait)
+  ham_ok=$((ham_ok + $(printf '%s\n' "$R" | $GREP -c '^200$'))); ham_tot=$((ham_tot+4))
+done
+
+# faults again after load
+gcloud compute instances get-serial-port-output "$VM" --project="$PROJECT" \
+  --zone="$ZONE" --port=1 2>/dev/null > "$BOOT_LOG"
+faults_after=$($GREP -cE 'PANIC|Synchronous Exception|Recursive exception|DEADLOCK|KERNEL FAULT' "$BOOT_LOG")
+
+# ---- 5. verdict ----
+verdict=PASS
+[ "${login:-0}" -ge 1 ] || verdict=FAIL
+[ "$seq_ok" -ge 28 ] || verdict=FAIL
+[ "$post_ok" -ge 8 ] || verdict=FAIL
+[ "$reap_ok" -ge 8 ] || verdict=FAIL
+[ "$faults_after" -eq 0 ] || verdict=FAIL
+
+{
+  echo "Zigix GCE acceptance — $VM ($ARCH) @ $IP"
+  echo "date(utc-ish): captured this session"
+  echo "--- boot self-tests ---"
+  echo "CPUs online     : ${cpus:-?}"
+  echo "filesystem      : ${fs:-MISSING}"
+  echo "ext4 tests      : ${ext4:-MISSING}"
+  echo "loopback TCP    : ${loop}"
+  echo "gvnic queues    : TX=$txq RX=$rxq (multi-queue if >1 each)"
+  echo "reached login:  : $([ "${login:-0}" -ge 1 ] && echo yes || echo NO)"
+  echo "boot faults     : ${faults:-?}"
+  echo "--- HTTP battery ---"
+  echo "sequential      : $seq_ok/30"
+  echo "concurrent 5x8  : $conc_ok/40   (burst-shed expected; recovery is the gate)"
+  echo "post-burst      : $post_ok/10"
+  echo "post-reap(30s)  : $reap_ok/10"
+  echo "90s hammer      : $ham_ok/$ham_tot"
+  echo "faults after load: $faults_after"
+  echo "--- VERDICT: $verdict ---"
+} | tee "$SUMMARY"
+
+echo
+echo "saved: $BOOT_LOG"
+echo "saved: $SUMMARY"
+[ "$verdict" = PASS ]

@@ -14,7 +14,7 @@ const serial = @import("../arch/x86_64/serial.zig");
 const scheduler = @import("scheduler.zig");
 const errno = @import("errno.zig");
 
-const MAX_HEAP: u64 = 1024 * 1024 * 1024; // 1 GiB
+const MAX_HEAP: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB — large LLVM links exceed 1 GiB
 
 pub fn sysBrk(frame: *idt.InterruptFrame) void {
     const current = scheduler.currentProcess() orelse {

@@ -412,9 +412,14 @@ fn writeDecRaw(val: u64) void {
 // --- RX input functions ---
 
 /// Called from IRQ handler. Reads all available bytes into ring buffer.
+/// Ctrl-C (0x03) and Ctrl-Z (0x1A) are intercepted and converted to
+/// signals for the foreground process group (same as x86_64 serial.zig).
 /// Bytes starting with '>' are routed to the klog command parser.
 pub fn rxInterrupt() void {
     uart_rx_lock.acquire();
+
+    var pending_sigint = false;
+    var pending_sigtstp = false;
 
     // Read while RX FIFO has data
     while (!isRxFifoEmpty()) {
@@ -425,6 +430,16 @@ pub fn rxInterrupt() void {
 
         // klog command parser disabled: testing NVMe fix in isolation
         // if (klog.feedCommandByte(byte)) continue;
+
+        // Ctrl-C / Ctrl-Z → signal foreground pgroup, don't queue the byte
+        if (byte == 0x03) {
+            pending_sigint = true;
+            continue;
+        }
+        if (byte == 0x1A) {
+            pending_sigtstp = true;
+            continue;
+        }
 
         if (rx_count < RX_BUF_SIZE) {
             rx_buf[rx_head] = byte;
@@ -444,10 +459,32 @@ pub fn rxInterrupt() void {
 
     uart_rx_lock.release();
 
-    // Wake outside of lock to avoid lock ordering issues with scheduler
+    // Signal + wake outside of lock to avoid ordering issues with scheduler
+    const signal = @import("signal.zig");
+    if (pending_sigint and fg_pgid != 0) {
+        sendSignalToForeground(signal.SIGINT);
+    }
+    if (pending_sigtstp and fg_pgid != 0) {
+        sendSignalToForeground(signal.SIGTSTP);
+    }
+
     if (should_wake) {
         const sched = @import("scheduler.zig");
         sched.wakeProcess(pid);
+    }
+}
+
+/// Send a signal to all processes in the foreground process group.
+fn sendSignalToForeground(sig: u6) void {
+    const process_mod = @import("process.zig");
+    const signal = @import("signal.zig");
+
+    for (0..process_mod.MAX_PROCESSES) |i| {
+        if (process_mod.getProcess(i)) |p| {
+            if (p.pgid == fg_pgid and p.state != .zombie) {
+                signal.postSignal(p, sig);
+            }
+        }
     }
 }
 

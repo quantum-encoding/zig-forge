@@ -43,7 +43,7 @@ var runtime_min_level: sub.Level = .trace;
 var runtime_sub_levels: [sub.Subsystem.COUNT]sub.Level = @splat(sub.Level.trace);
 
 /// Maximum entries to drain per tick (prevent serial from monopolizing IRQ context).
-const MAX_DRAIN_PER_TICK: usize = 8;
+const MAX_DRAIN_PER_TICK: usize = 32;
 
 /// Format buffer — shared, only used from drain path (IRQ context, interrupts off).
 var fmt_buf: [512]u8 = undefined;

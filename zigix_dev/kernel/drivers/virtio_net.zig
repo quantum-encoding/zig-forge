@@ -22,7 +22,9 @@ const NetHeader = extern struct {
 
 const NET_HDR_SIZE: usize = @sizeOf(NetHeader); // 10
 const RX_BUF_COUNT: usize = 16;
-const RX_RING_SIZE: usize = 32;
+// Kernel-side packet ring. On overflow packets are DROPPED (counted),
+// never overwritten (the old 32-slot ring silently lapped the consumer).
+const RX_RING_SIZE: usize = 128;
 
 // Feature bits
 const VIRTIO_NET_F_MAC: u32 = 1 << 5;
@@ -57,16 +59,17 @@ const RxPacket = struct {
 var rx_ring: [RX_RING_SIZE]RxPacket = undefined;
 var rx_ring_head: usize = 0; // IRQ writes here
 var rx_ring_tail: usize = 0; // poll reads here
+pub var rx_drops: u64 = 0; // Packets dropped because the kernel ring was full
+var rx_drop_logged: u32 = 0;
 
 pub fn init(dev: *const pci.PciDevice) bool {
     pci.enableBusMastering(dev);
 
-    const bar0 = dev.bar0;
-    if (bar0 & 1 == 0) {
+    if (!dev.bar0_is_io) {
         serial.writeString("[net]  BAR0 is MMIO — unsupported\n");
         return false;
     }
-    io_base = @truncate(bar0 & 0xFFFFFFFC);
+    io_base = @truncate(dev.bar0 & 0xFFFFFFFC);
     irq = dev.irq_line;
 
     serial.writeString("[net]  virtio-net at I/O 0x");
@@ -264,13 +267,22 @@ pub fn handleIrq() void {
                 const next = rx_ring_head;
 
                 if (frame_len <= 1524) {
-                    const fl: usize = @intCast(frame_len);
-                    for (0..fl) |i| {
-                        rx_ring[next].data[i] = src[NET_HDR_SIZE + i];
+                    // Ring full → DROP (never overwrite an unread packet)
+                    if (rx_ring[next].valid or (next + 1) % RX_RING_SIZE == rx_ring_tail) {
+                        rx_drops += 1;
+                        if (rx_drop_logged < 5 or rx_drops % 1000 == 0) {
+                            rx_drop_logged += 1;
+                            serial.print("[net]  RX ring full: packet dropped (total {})\n", .{rx_drops});
+                        }
+                    } else {
+                        const fl: usize = @intCast(frame_len);
+                        for (0..fl) |i| {
+                            rx_ring[next].data[i] = src[NET_HDR_SIZE + i];
+                        }
+                        rx_ring[next].len = @truncate(frame_len);
+                        rx_ring[next].valid = true;
+                        rx_ring_head = (rx_ring_head + 1) % RX_RING_SIZE;
                     }
-                    rx_ring[next].len = @truncate(frame_len);
-                    rx_ring[next].valid = true;
-                    rx_ring_head = (rx_ring_head + 1) % RX_RING_SIZE;
                 }
             }
 

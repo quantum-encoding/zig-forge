@@ -9,7 +9,7 @@
 const vfs = @import("vfs.zig");
 const uart = @import("uart.zig");
 
-pub const MAX_VMAS: usize = 512;
+pub const MAX_VMAS: usize = 1024;
 
 pub const VmaFlags = packed struct {
     readable: bool = true,

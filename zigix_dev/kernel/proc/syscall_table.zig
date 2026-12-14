@@ -14,6 +14,7 @@ const scheduler = @import("scheduler.zig");
 const syscall = @import("syscall.zig");
 const memory = @import("memory.zig");
 const vfs = @import("../fs/vfs.zig");
+const PATH_MAX = vfs.PATH_MAX;
 const fd_table = @import("../fs/fd_table.zig");
 const pipe = @import("../fs/pipe.zig");
 
@@ -502,15 +503,19 @@ fn sysOpen(frame: *idt.InterruptFrame) void {
     }
 
     // Read raw path from user
-    var raw_path: [256]u8 = undefined;
-    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, 255);
+    var raw_path: [PATH_MAX]u8 = undefined;
+    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     }
+    if (raw_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
     // Resolve relative paths by prepending cwd
-    var path_buf: [512]u8 = undefined;
+    var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
     if (path_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -747,8 +752,14 @@ fn sysFtruncate(frame: *idt.InterruptFrame) void {
         }
         desc.inode.size = 0;
     } else {
-        // Set size (don't free pages — sparse file semantics)
-        desc.inode.size = length;
+        // Non-zero ftruncate: update both VFS and filesystem-level size.
+        // Without this, reads after close/reopen see the stale on-disk
+        // size. The fs op also frees blocks beyond the new EOF on shrink.
+        if (desc.inode.ops.setsize) |setsize_fn| {
+            _ = setsize_fn(desc.inode, length);
+        } else {
+            desc.inode.size = length;
+        }
     }
 
     frame.rax = 0;
@@ -769,15 +780,19 @@ fn sysStat(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    var raw_path: [256]u8 = undefined;
-    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, 255);
+    var raw_path: [PATH_MAX]u8 = undefined;
+    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     }
+    if (raw_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
     // Resolve relative paths by prepending cwd
-    var path_buf: [512]u8 = undefined;
+    var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
     if (path_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -850,15 +865,19 @@ fn sysMkdir(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    var raw_path: [256]u8 = undefined;
-    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, 255);
+    var raw_path: [PATH_MAX]u8 = undefined;
+    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     }
+    if (raw_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
     // Resolve relative paths by prepending cwd
-    var path_buf: [512]u8 = undefined;
+    var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
     if (path_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -915,15 +934,19 @@ fn sysUnlink(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    var raw_path: [256]u8 = undefined;
-    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, 255);
+    var raw_path: [PATH_MAX]u8 = undefined;
+    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     }
+    if (raw_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
     // Resolve relative paths by prepending cwd
-    var path_buf: [512]u8 = undefined;
+    var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
     if (path_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -984,10 +1007,14 @@ fn sysReadlink(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    var raw_path: [256]u8 = undefined;
-    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, 255);
+    var raw_path: [PATH_MAX]u8 = undefined;
+    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        return;
+    }
+    if (raw_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
         return;
     }
 
@@ -1022,7 +1049,7 @@ fn sysReadlink(frame: *idt.InterruptFrame) void {
     }
 
     // Resolve relative paths by prepending cwd
-    var path_buf: [512]u8 = undefined;
+    var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
     if (path_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -1041,8 +1068,8 @@ fn sysReadlink(frame: *idt.InterruptFrame) void {
     };
 
     // Call readlink into a kernel buffer, then copy to user
-    var kern_buf: [256]u8 = undefined;
-    const max_len = if (bufsiz > 256) 256 else @as(usize, @truncate(bufsiz));
+    var kern_buf: [PATH_MAX]u8 = undefined;
+    const max_len = if (bufsiz > PATH_MAX) PATH_MAX else @as(usize, @truncate(bufsiz));
     const len = readlink_fn(inode, &kern_buf, max_len);
     if (len < 0) {
         frame.rax = @bitCast(@as(i64, -errno.EINVAL));
@@ -1169,10 +1196,14 @@ fn sysOpenat(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    var path_buf: [256]u8 = undefined;
-    const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, 255);
+    var path_buf: [PATH_MAX]u8 = undefined;
+    const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, PATH_MAX);
     if (path_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        return;
+    }
+    if (path_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
         return;
     }
 
@@ -1325,6 +1356,7 @@ fn sysWait4(frame: *idt.InterruptFrame) void {
     const options = frame.rdx;
     var found_zombie: ?usize = null;
     var found_stopped: ?usize = null;
+    var claimed_zombie = false;
     var has_live_children = false;
 
     // Scan process table for matching children
@@ -1348,7 +1380,21 @@ fn sysWait4(frame: *idt.InterruptFrame) void {
                 }
 
                 if (p.state == .zombie) {
-                    if (found_zombie == null) found_zombie = i;
+                    // Reap guard (vacate protocol): a zombie is reapable only
+                    // once NO CPU executes on its kernel stack or in its
+                    // address space — published as cpu_id == -1 AND
+                    // kstack_parked_cpu == -1 with release stores after the
+                    // hosting CPU vacated to its idle stack and kernel CR3.
+                    // These acquire loads pair with them. Freeing the stack
+                    // or page tables any earlier corrupts the hosting CPU's
+                    // live frames once the memory is reused.
+                    if (@atomicLoad(i32, &p.cpu_id, .acquire) >= 0 or
+                        @atomicLoad(i32, &p.kstack_parked_cpu, .acquire) >= 0)
+                    {
+                        claimed_zombie = true;
+                    } else if (found_zombie == null) {
+                        found_zombie = i;
+                    }
                 } else if (p.state == .stopped and (options & WUNTRACED) != 0) {
                     if (found_stopped == null) found_stopped = i;
                     has_live_children = true;
@@ -1415,6 +1461,13 @@ fn sysWait4(frame: *idt.InterruptFrame) void {
         }
 
         frame.rax = child_pid;
+    } else if (claimed_zombie) {
+        // A dead child exists but its CPU has not finished vacating its
+        // kernel stack. REPLAY the syscall instead of blocking: the wake for
+        // this zombie may already have been consumed, so blocking here could
+        // sleep forever, and reaping now would free a live stack. The vacate
+        // completes within microseconds; the replayed wait4 then reaps.
+        frame.rip -= 2;
     } else if (has_live_children) {
         if ((options & WNOHANG) != 0) {
             // WNOHANG: no waitable child ready, return 0 immediately
@@ -1718,10 +1771,16 @@ fn sysChdir(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    var path_buf: [256]u8 = undefined;
-    const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, 255);
+    var path_buf: [PATH_MAX]u8 = undefined;
+    const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, PATH_MAX);
     if (path_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        return;
+    }
+    // Process.cwd is a fixed [256]u8 with a u8 length — a longer directory
+    // path cannot be stored, so reject it rather than truncating.
+    if (path_len >= current.cwd.len) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
         return;
     }
 
@@ -2050,15 +2109,19 @@ fn sysRmdir(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    var raw_path: [256]u8 = undefined;
-    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, 255);
+    var raw_path: [PATH_MAX]u8 = undefined;
+    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     }
+    if (raw_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
     // Resolve relative paths by prepending cwd
-    var path_buf: [512]u8 = undefined;
+    var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
     if (path_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -2328,15 +2391,19 @@ fn sysAccess(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    var raw_path: [256]u8 = undefined;
-    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, 255);
+    var raw_path: [PATH_MAX]u8 = undefined;
+    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     }
+    if (raw_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
     // Resolve relative paths
-    var path_buf: [512]u8 = undefined;
+    var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
     if (path_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -2542,29 +2609,37 @@ fn sysRename(frame: *idt.InterruptFrame) void {
     }
 
     // Copy both paths from user
-    var raw_old: [256]u8 = undefined;
-    const raw_old_len = syscall.copyFromUser(current.page_table, oldpath_addr, &raw_old, 255);
+    var raw_old: [PATH_MAX]u8 = undefined;
+    const raw_old_len = syscall.copyFromUser(current.page_table, oldpath_addr, &raw_old, PATH_MAX);
     if (raw_old_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     }
+    if (raw_old_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
-    var raw_new: [256]u8 = undefined;
-    const raw_new_len = syscall.copyFromUser(current.page_table, newpath_addr, &raw_new, 255);
+    var raw_new: [PATH_MAX]u8 = undefined;
+    const raw_new_len = syscall.copyFromUser(current.page_table, newpath_addr, &raw_new, PATH_MAX);
     if (raw_new_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     }
+    if (raw_new_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
     // Resolve relative paths
-    var old_buf: [512]u8 = undefined;
+    var old_buf: [PATH_MAX]u8 = undefined;
     const old_len = resolveRelativePath(current, &raw_old, raw_old_len, &old_buf);
     if (old_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
         return;
     }
 
-    var new_buf: [512]u8 = undefined;
+    var new_buf: [PATH_MAX]u8 = undefined;
     const new_len = resolveRelativePath(current, &raw_new, raw_new_len, &new_buf);
     if (new_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -2705,10 +2780,14 @@ fn sysNewfstatat(frame: *idt.InterruptFrame) void {
             return;
         }
 
-        var path_buf: [256]u8 = undefined;
-        const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, 255);
+        var path_buf: [PATH_MAX]u8 = undefined;
+        const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, PATH_MAX);
         if (path_len == 0) {
             frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+            return;
+        }
+        if (path_len >= PATH_MAX) {
+            frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
             return;
         }
 
@@ -2781,10 +2860,14 @@ fn sysFaccessat(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    var path_buf: [256]u8 = undefined;
-    const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, 255);
+    var path_buf: [PATH_MAX]u8 = undefined;
+    const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, PATH_MAX);
     if (path_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        return;
+    }
+    if (path_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
         return;
     }
 
@@ -3172,10 +3255,14 @@ fn sysUnlinkat(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    var path_buf: [256]u8 = undefined;
-    const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, 255);
+    var path_buf: [PATH_MAX]u8 = undefined;
+    const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, PATH_MAX);
     if (path_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        return;
+    }
+    if (path_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
         return;
     }
 
@@ -3275,10 +3362,14 @@ fn sysMkdirat(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    var name_buf: [256]u8 = undefined;
-    const name_len = syscall.copyFromUser(current.page_table, path_addr, &name_buf, 255);
+    var name_buf: [PATH_MAX]u8 = undefined;
+    const name_len = syscall.copyFromUser(current.page_table, path_addr, &name_buf, PATH_MAX);
     if (name_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        return;
+    }
+    if (name_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
         return;
     }
 
@@ -3472,10 +3563,10 @@ fn sysFchownat(frame: *idt.InterruptFrame) void {
         frame.rax = @bitCast(@as(i64, -errno.EFAULT));
         return;
     }
-    var raw_path: [256]u8 = undefined;
-    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, 255);
+    var raw_path: [PATH_MAX]u8 = undefined;
+    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) { frame.rax = @bitCast(@as(i64, -errno.ENOENT)); return; }
-    var path_buf: [512]u8 = undefined;
+    var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
     if (path_len == 0) { frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG)); return; }
     const inode = vfs.resolve(path_buf[0..path_len]) orelse {
@@ -3515,10 +3606,10 @@ fn sysFchmodat(frame: *idt.InterruptFrame) void {
         frame.rax = @bitCast(@as(i64, -errno.EFAULT));
         return;
     }
-    var raw_path: [256]u8 = undefined;
-    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, 255);
+    var raw_path: [PATH_MAX]u8 = undefined;
+    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) { frame.rax = @bitCast(@as(i64, -errno.ENOENT)); return; }
-    var path_buf: [512]u8 = undefined;
+    var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
     if (path_len == 0) { frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG)); return; }
     const inode = vfs.resolve(path_buf[0..path_len]) orelse {
@@ -3853,14 +3944,18 @@ fn sysStatx(frame: *idt.InterruptFrame) void {
             return;
         }
 
-        var raw_path: [256]u8 = undefined;
-        const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, 255);
+        var raw_path: [PATH_MAX]u8 = undefined;
+        const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
         if (raw_len == 0) {
             frame.rax = @bitCast(@as(i64, -errno.ENOENT));
             return;
         }
+        if (raw_len >= PATH_MAX) {
+            frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+            return;
+        }
 
-        var path_buf: [512]u8 = undefined;
+        var path_buf: [PATH_MAX]u8 = undefined;
         const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
         if (path_len == 0) {
             frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -3976,14 +4071,18 @@ fn sysChmod(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    var raw_path: [256]u8 = undefined;
-    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, 255);
+    var raw_path: [PATH_MAX]u8 = undefined;
+    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     }
+    if (raw_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
-    var path_buf: [512]u8 = undefined;
+    var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
     if (path_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -4026,14 +4125,18 @@ fn sysChown(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    var raw_path: [256]u8 = undefined;
-    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, 255);
+    var raw_path: [PATH_MAX]u8 = undefined;
+    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     }
+    if (raw_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
-    var path_buf: [512]u8 = undefined;
+    var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
     if (path_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -4081,14 +4184,18 @@ fn sysTruncate(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    var raw_path: [256]u8 = undefined;
-    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, 255);
+    var raw_path: [PATH_MAX]u8 = undefined;
+    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     }
+    if (raw_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
-    var path_buf: [512]u8 = undefined;
+    var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
     if (path_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -4117,7 +4224,13 @@ fn sysTruncate(frame: *idt.InterruptFrame) void {
         }
         inode.size = 0;
     } else {
-        inode.size = length;
+        // Non-zero truncate: update both VFS and filesystem-level size.
+        // The fs op also frees blocks beyond the new EOF on shrink.
+        if (inode.ops.setsize) |setsize_fn| {
+            _ = setsize_fn(inode, length);
+        } else {
+            inode.size = length;
+        }
     }
 
     frame.rax = 0;
@@ -4179,14 +4292,18 @@ fn sysUtimensat(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    var raw_path: [256]u8 = undefined;
-    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, 255);
+    var raw_path: [PATH_MAX]u8 = undefined;
+    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     }
+    if (raw_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
-    var path_buf: [512]u8 = undefined;
+    var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
     if (path_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -4221,22 +4338,30 @@ fn sysSymlink(frame: *idt.InterruptFrame) void {
     }
 
     // Read target path
-    var target_buf: [256]u8 = undefined;
-    const target_len = syscall.copyFromUser(current.page_table, target_addr, &target_buf, 255);
+    var target_buf: [PATH_MAX]u8 = undefined;
+    const target_len = syscall.copyFromUser(current.page_table, target_addr, &target_buf, PATH_MAX);
     if (target_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     }
+    if (target_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
     // Read and resolve linkpath
-    var raw_link: [256]u8 = undefined;
-    const raw_link_len = syscall.copyFromUser(current.page_table, linkpath_addr, &raw_link, 255);
+    var raw_link: [PATH_MAX]u8 = undefined;
+    const raw_link_len = syscall.copyFromUser(current.page_table, linkpath_addr, &raw_link, PATH_MAX);
     if (raw_link_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     }
+    if (raw_link_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
-    var link_buf: [512]u8 = undefined;
+    var link_buf: [PATH_MAX]u8 = undefined;
     const link_len = resolveRelativePath(current, &raw_link, raw_link_len, &link_buf);
     if (link_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -4302,14 +4427,18 @@ fn sysLink(frame: *idt.InterruptFrame) void {
     }
 
     // Resolve oldpath to get target inode
-    var raw_old: [256]u8 = undefined;
-    const raw_old_len = syscall.copyFromUser(current.page_table, oldpath_addr, &raw_old, 255);
+    var raw_old: [PATH_MAX]u8 = undefined;
+    const raw_old_len = syscall.copyFromUser(current.page_table, oldpath_addr, &raw_old, PATH_MAX);
     if (raw_old_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     }
+    if (raw_old_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
-    var old_buf: [512]u8 = undefined;
+    var old_buf: [PATH_MAX]u8 = undefined;
     const old_len = resolveRelativePath(current, &raw_old, raw_old_len, &old_buf);
     if (old_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -4328,14 +4457,18 @@ fn sysLink(frame: *idt.InterruptFrame) void {
     }
 
     // Resolve newpath to get parent + leaf
-    var raw_new: [256]u8 = undefined;
-    const raw_new_len = syscall.copyFromUser(current.page_table, newpath_addr, &raw_new, 255);
+    var raw_new: [PATH_MAX]u8 = undefined;
+    const raw_new_len = syscall.copyFromUser(current.page_table, newpath_addr, &raw_new, PATH_MAX);
     if (raw_new_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     }
+    if (raw_new_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
-    var new_buf: [512]u8 = undefined;
+    var new_buf: [PATH_MAX]u8 = undefined;
     const new_len = resolveRelativePath(current, &raw_new, raw_new_len, &new_buf);
     if (new_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -4745,7 +4878,7 @@ fn resolveFromInode(start: *vfs.Inode, path: []const u8) vfs.ResolveResult {
     return result;
 }
 
-fn resolveRelativePath(current: *process.Process, raw_path: []const u8, raw_len: usize, path_buf: *[512]u8) usize {
+fn resolveRelativePath(current: *process.Process, raw_path: []const u8, raw_len: usize, path_buf: *[PATH_MAX]u8) usize {
     var path_len: usize = 0;
     if (raw_path[0] != '/') {
         const cwd_len: usize = current.cwd_len;
@@ -4897,34 +5030,9 @@ fn sysFallocate(frame: *idt.InterruptFrame) void {
 
         // Only handle tmpfs for now (inode numbers >= 0x20000)
         if (inode.ino >= 0x20000 and inode.fs_data != null) {
-            const node_ptr: *anyopaque = inode.fs_data.?;
-            // Zero affected bytes in data pages
-            var pos = offset;
-            while (pos < end) {
-                const page_idx = pos / types.PAGE_SIZE;
-                const page_off: usize = @truncate(pos % types.PAGE_SIZE);
-                const chunk = @min(end - pos, types.PAGE_SIZE - page_off);
-
-                if (page_idx < 4096) { // MAX_DATA_PAGES
-                    // Read the data_pages field from the TmpfsNode
-                    // TmpfsNode layout: name(256) + name_len(1) + inode(vfs.Inode) + data_pages...
-                    // We need to get the data page at this index.
-                    // Use the inode's read function to check if page exists.
-                    // Simpler: cast fs_data to get the node.
-                    const TmpfsNode = @import("../fs/tmpfs.zig").TmpfsNode;
-                    const tnode: *TmpfsNode = @alignCast(@ptrCast(node_ptr));
-                    const dp_phys = if (tnode.dataPages()) |dp| dp[@as(usize, @truncate(page_idx))] else null;
-                    if (dp_phys) |phys| {
-                        const base: [*]u8 = @ptrFromInt(hhdm.physToVirt(phys));
-                        var k: usize = 0;
-                        while (k < chunk) : (k += 1) {
-                            base[page_off + k] = 0;
-                        }
-                    }
-                    // If page doesn't exist, it's already zero (sparse) — nothing to do.
-                }
-                pos += chunk;
-            }
+            const tmpfs = @import("../fs/tmpfs.zig");
+            const tnode: *tmpfs.TmpfsNode = @alignCast(@ptrCast(inode.fs_data.?));
+            tmpfs.punchHole(tnode, offset, end - offset);
             frame.rax = 0;
         } else {
             // ext2 or other fs: not supported yet
@@ -4955,13 +5063,17 @@ fn sysMknod(frame: *idt.InterruptFrame) void {
             frame.rax = @bitCast(@as(i64, -errno.EFAULT));
             return;
         }
-        var raw_path: [256]u8 = undefined;
-        const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, 255);
+        var raw_path: [PATH_MAX]u8 = undefined;
+        const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
         if (raw_len == 0) {
             frame.rax = @bitCast(@as(i64, -errno.ENOENT));
             return;
         }
-        var path_buf: [512]u8 = undefined;
+        if (raw_len >= PATH_MAX) {
+            frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+            return;
+        }
+        var path_buf: [PATH_MAX]u8 = undefined;
         const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
         if (path_len == 0) {
             frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
@@ -5170,15 +5282,19 @@ fn sysInotifyAddWatch(frame: *idt.InterruptFrame) void {
     };
     const ifd: i32 = @truncate(@as(i64, @bitCast(desc.offset)));
 
-    var path_buf: [256]u8 = undefined;
-    const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, 255);
+    var path_buf: [PATH_MAX]u8 = undefined;
+    const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, PATH_MAX);
     if (path_len == 0) {
         frame.rax = @bitCast(@as(i64, -errno.EFAULT));
         return;
     }
+    if (path_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
 
     // Resolve path to get inode number
-    var resolved_buf: [512]u8 = undefined;
+    var resolved_buf: [PATH_MAX]u8 = undefined;
     const resolved_len = resolveRelativePath(current, &path_buf, path_len, &resolved_buf);
     const resolve_path = if (resolved_len > 0) resolved_buf[0..resolved_len] else path_buf[0..path_len];
     const inode = vfs.resolve(resolve_path) orelse {
@@ -5248,11 +5364,11 @@ const tmpfs_mod = @import("../fs/tmpfs.zig");
 fn resolveInodeForXattr(frame: *idt.InterruptFrame) ?*vfs.Inode {
     const current = scheduler.currentProcess() orelse return null;
     const path_addr = frame.rdi;
-    var path_buf: [256]u8 = undefined;
-    const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, 255);
+    var path_buf: [PATH_MAX]u8 = undefined;
+    const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, PATH_MAX);
     if (path_len == 0) return null;
 
-    var resolved_buf: [512]u8 = undefined;
+    var resolved_buf: [PATH_MAX]u8 = undefined;
     const resolved_len = resolveRelativePath(current, &path_buf, path_len, &resolved_buf);
     if (resolved_len == 0) return null;
 

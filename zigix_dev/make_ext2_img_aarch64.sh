@@ -23,7 +23,7 @@ needs_build() {
 SHELL_BIN="$SCRIPT_DIR/userspace/zsh/zig-out/bin/zsh-aarch64"
 
 # zbench excluded — uses x86_64 inline asm, not yet ported to aarch64
-for prog in zsh zinit zlogin zping zcurl zgrep zhttpd zsshd zdpdk; do
+for prog in zsh zinit zlogin zping zcurl zgrep zhttpd zsshd zdpdk zyes; do
     src="$SCRIPT_DIR/userspace/$prog"
     [ -d "$src" ] || { echo "Skipping $prog (not found)"; continue; }
     bin="$SCRIPT_DIR/userspace/$prog/zig-out/bin/${prog}-aarch64"
@@ -74,7 +74,7 @@ fi
 EXTRA_DIR=$(mktemp -d)
 
 # Copy freestanding aarch64 binaries (strip -aarch64 suffix for /bin/ names)
-for prog in zinit zlogin zping zcurl zgrep zhttpd zsshd zdpdk; do
+for prog in zinit zlogin zping zcurl zgrep zhttpd zsshd zdpdk zyes; do
     src_bin="$SCRIPT_DIR/userspace/$prog/zig-out/bin/${prog}-aarch64"
     if [ -f "$src_bin" ]; then
         cp "$src_bin" "$EXTRA_DIR/$prog"

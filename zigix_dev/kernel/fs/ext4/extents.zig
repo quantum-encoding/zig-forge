@@ -291,3 +291,181 @@ pub fn insertInLeaf(buf: [*]u8, ext: Extent) bool {
 pub fn usesExtents(i_flags: u32) bool {
     return i_flags & EXTENTS_FL != 0;
 }
+
+// ── Tree truncation ────────────────────────────────────────────────────
+
+/// Block I/O callbacks for truncateBlocks. Supplied by the filesystem
+/// driver so the tree logic stays independent of its block cache/journal.
+pub const ReadBlockFn = *const fn (u64) ?[*]u8;
+pub const WriteBlockFn = *const fn (u64, [*]const u8) bool;
+pub const FreeBlockFn = *const fn (u32) bool;
+
+/// Largest node size truncateBlocks can stage. Covers 1K–4K filesystems.
+const MAX_NODE_SIZE: u32 = 4096;
+
+// Stable staging buffers for tree nodes. Block-cache pointers returned by
+// read callbacks can be evicted by the nested reads that freeing a block
+// performs (bitmap I/O), so each node is copied here before it is trimmed
+// and written back. Callers serialize truncation via the fs lock, so a
+// single set of buffers suffices (one per tree level below the root).
+var trunc_node_l1: [MAX_NODE_SIZE]u8 align(8) = undefined;
+var trunc_node_l2: [MAX_NODE_SIZE]u8 align(8) = undefined;
+
+/// Trim a leaf node in place so it maps only logical blocks < keep.
+/// Frees the physical data blocks beyond the boundary and shrinks or
+/// removes the affected extents. Returns the number of blocks freed.
+fn trimLeaf(buf: [*]u8, keep: u32, free_block: FreeBlockFn) u32 {
+    const header = getHeaderMut(buf);
+    const exts = getExtentsMut(buf);
+    var freed: u32 = 0;
+    var kept: u16 = 0;
+    var i: u16 = 0;
+    while (i < header.entries) : (i += 1) {
+        const lblk = exts[i].block;
+        const count = exts[i].blockCount();
+        const phys = exts[i].physicalBlock();
+        if (lblk >= keep) {
+            // Entirely beyond the boundary — free the whole extent
+            var b: u32 = 0;
+            while (b < count) : (b += 1) {
+                _ = free_block(@truncate(phys + b));
+            }
+            freed += count;
+        } else if (@as(u64, lblk) + count > keep) {
+            // Straddles the boundary — free the tail, shrink the extent
+            const keep_len: u32 = keep - lblk;
+            var b: u32 = keep_len;
+            while (b < count) : (b += 1) {
+                _ = free_block(@truncate(phys + b));
+            }
+            freed += count - keep_len;
+            exts[kept] = exts[i];
+            exts[kept].len = if (exts[i].isUninitialized())
+                @as(u16, @truncate(keep_len)) + 32768
+            else
+                @truncate(keep_len);
+            kept += 1;
+        } else {
+            // Entirely below the boundary — keep unchanged
+            exts[kept] = exts[i];
+            kept += 1;
+        }
+    }
+    header.entries = kept;
+    return freed;
+}
+
+/// Trim one child node (depth 1 below the root): either a leaf, or an
+/// index node whose children are leaves (depth-2 trees). The node is
+/// staged in a stable buffer, trimmed, and written back unless it became
+/// empty — in which case the node block itself is freed by the caller.
+fn trimChild(
+    child_phys: u64,
+    keep: u32,
+    node_size: u32,
+    read_block: ReadBlockFn,
+    write_block: WriteBlockFn,
+    free_block: FreeBlockFn,
+) struct { freed: u32, empty: bool } {
+    const cached = read_block(child_phys) orelse return .{ .freed = 0, .empty = false };
+    for (0..node_size) |i| trunc_node_l1[i] = cached[i];
+    const buf: [*]u8 = &trunc_node_l1;
+
+    const header = getHeaderMut(buf);
+    if (!header.isValid()) return .{ .freed = 0, .empty = false };
+    // Deeper trees than the write path can produce — leave untouched
+    if (header.depth > 1) return .{ .freed = 0, .empty = false };
+
+    var freed: u32 = 0;
+    if (header.isLeaf()) {
+        freed += trimLeaf(buf, keep, free_block);
+    } else {
+        // Depth 2: this node's children are leaves
+        const indices = getIndicesMut(buf);
+        var kept: u16 = 0;
+        var i: u16 = 0;
+        while (i < header.entries) : (i += 1) {
+            const leaf_phys = indices[i].childBlock();
+            const leaf_cached = read_block(leaf_phys) orelse {
+                indices[kept] = indices[i];
+                kept += 1;
+                continue;
+            };
+            for (0..node_size) |j| trunc_node_l2[j] = leaf_cached[j];
+            const leaf_buf: [*]u8 = &trunc_node_l2;
+            const leaf_header = getHeaderMut(leaf_buf);
+            if (!leaf_header.isValid() or !leaf_header.isLeaf()) {
+                indices[kept] = indices[i];
+                kept += 1;
+                continue;
+            }
+            freed += trimLeaf(leaf_buf, keep, free_block);
+            if (leaf_header.entries == 0) {
+                _ = free_block(@truncate(leaf_phys));
+                freed += 1;
+            } else {
+                _ = write_block(leaf_phys, leaf_buf);
+                indices[kept] = indices[i];
+                kept += 1;
+            }
+        }
+        header.entries = kept;
+    }
+
+    if (header.entries == 0) return .{ .freed = freed, .empty = true };
+    _ = write_block(child_phys, buf);
+    return .{ .freed = freed, .empty = false };
+}
+
+/// Shrink the extent tree so only logical blocks < keep stay mapped.
+/// Frees the physical data blocks beyond the boundary plus any tree nodes
+/// that become empty. keep == 0 frees everything and reinitializes the
+/// root as an empty leaf. Handles trees of depth 0–2 (matching the write
+/// path, which never grows beyond a root split).
+///
+/// Returns the total number of blocks freed (data + tree nodes) so the
+/// caller can adjust i_blocks.
+pub fn truncateBlocks(
+    iblock: *[60]u8,
+    keep: u32,
+    block_size: u32,
+    read_block: ReadBlockFn,
+    write_block: WriteBlockFn,
+    free_block: FreeBlockFn,
+) u32 {
+    if (block_size > MAX_NODE_SIZE) return 0;
+
+    const root: [*]u8 = iblock;
+    const header = getHeaderMut(root);
+    if (!header.isValid()) {
+        if (keep == 0) initRoot(iblock);
+        return 0;
+    }
+
+    var freed: u32 = 0;
+    if (header.isLeaf()) {
+        freed += trimLeaf(root, keep, free_block);
+    } else {
+        const indices = getIndicesMut(root);
+        var kept: u16 = 0;
+        var idx: u16 = 0;
+        while (idx < header.entries) : (idx += 1) {
+            const child_phys = indices[idx].childBlock();
+            const r = trimChild(child_phys, keep, block_size, read_block, write_block, free_block);
+            freed += r.freed;
+            if (r.empty) {
+                _ = free_block(@truncate(child_phys));
+                freed += 1;
+            } else {
+                indices[kept] = indices[idx];
+                kept += 1;
+            }
+        }
+        header.entries = kept;
+    }
+
+    // A fully emptied tree reverts to an empty depth-0 root so future
+    // extent inserts land directly in the inode leaf again.
+    if (header.entries == 0) initRoot(iblock);
+    return freed;
+}

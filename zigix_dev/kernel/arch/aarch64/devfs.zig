@@ -8,9 +8,9 @@ const vfs = @import("vfs.zig");
 const fd_table = @import("fd_table.zig");
 const timer = @import("timer.zig");
 
-const MAX_NODES: usize = 8;
+const MAX_NODES: usize = 32;
 const INO_BASE: u64 = 0x40000;
-const MAX_CHILDREN: usize = 8;
+const MAX_CHILDREN: usize = 32;
 
 const NodeType = enum {
     root_dir,

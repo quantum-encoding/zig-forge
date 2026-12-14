@@ -19,7 +19,7 @@ const types = @import("../../types.zig");
 const acpi_parser = @import("../../acpi/acpi_parser.zig");
 const vmm = @import("../../mm/vmm.zig");
 
-pub const MAX_CPUS: usize = 16;
+pub const MAX_CPUS: usize = 80; // GCE c3/c4 shapes reach 72+ vCPUs
 
 /// Per-CPU local data, accessed via GS_BASE.
 /// Field offsets are used by assembly (syscall entry, commonStub).
@@ -36,9 +36,83 @@ pub const CpuLocal = struct {
     idle: bool = true,
     online: bool = false,
     dedicated_pid: u64 = 0,
+    // Kernel-stack parking bookkeeping (see scheduler.blockAndSchedule).
+    // parked_on: the process whose kernel stack this CPU is currently parked
+    // on (claim held). pending_kstack_release: a claim this CPU abandoned by
+    // switching to another process — its frames on that stack die at the
+    // coming iretq, so the claim is released at the next ring-3 entry (which
+    // proves the iretq completed). Both are only ever touched by this CPU.
+    parked_on: ?*process.Process = null,
+    pending_kstack_release: ?*process.Process = null,
+    // HHDM virtual address of the canary at the bottom of this AP's boot
+    // stack (0 for the BSP — its boot stack comes from the bootloader).
+    // Checked from the timer tick: an AP idles on this stack forever and
+    // runs all its IRQ housekeeping there, and an overflow silently shreds
+    // whatever PMM handed out below it.
+    boot_stack_canary: u64 = 0,
     // Per-CPU SSE/FPU save area (512 bytes, 64-byte aligned for fxsave)
     fxsave_area: [512]u8 align(64) = @splat(0),
 };
+
+/// Per-CPU idle stacks. A CPU whose current process has died (exit / kill)
+/// must stop executing on that process's kernel stack BEFORE the process
+/// becomes reapable — wait4 frees the stack and destroys the address space,
+/// and freed-stack reuse under a live RSP corrupts whatever the memory
+/// becomes (proven on aarch64 under fork/exit storms: another child's fresh
+/// kstack was shredded by the halted CPU's IRQ frames). The scheduler
+/// switches RSP here, then idles or enters the next process via a direct
+/// iretq. These stacks are never freed, so idling and taking timer IRQs on
+/// them is always safe. Sized like the aarch64 idle stacks (128 KiB): the
+/// timer IRQ runs the full klog/net-poll/scheduler housekeeping on this
+/// stack and Debug-mode frames are fat — 32 KiB overflowed under HTTP load.
+pub const IDLE_STACK_SIZE: usize = 128 * 1024;
+var idle_stacks: [MAX_CPUS][IDLE_STACK_SIZE]u8 align(16) = undefined;
+
+pub fn idleStackTop(cpu_id: u32) u64 {
+    return @intFromPtr(&idle_stacks[cpu_id]) + IDLE_STACK_SIZE;
+}
+
+/// Overflow canaries at the bottom of each idle stack. Written once at BSP
+/// init, checked every time a CPU settles into the idle loop.
+pub fn idleStackCanaryInit() void {
+    for (0..MAX_CPUS) |i| {
+        const p: *u64 = @ptrCast(@alignCast(&idle_stacks[i][0]));
+        p.* = pmm.STACK_CANARY;
+    }
+}
+
+pub fn idleStackCanaryOk(cpu_id: u32) bool {
+    const p: *const u64 = @ptrCast(@alignCast(&idle_stacks[cpu_id][0]));
+    return p.* == pmm.STACK_CANARY;
+}
+
+/// Check this CPU's AP boot-stack canary (no-op on the BSP). Called from
+/// the timer tick so an overflow is caught loudly instead of silently
+/// corrupting adjacent PMM pages. Prints once, then clears the pointer to
+/// avoid a serial flood.
+pub fn checkBootStackCanary() void {
+    const cpu = current();
+    if (cpu.boot_stack_canary == 0) return;
+    const p: *const u64 = @ptrFromInt(cpu.boot_stack_canary);
+    if (p.* != pmm.STACK_CANARY) {
+        cpu.boot_stack_canary = 0;
+        serial.writeString("\n!!! AP BOOT STACK OVERFLOW CPU ");
+        var buf: [8]u8 = undefined;
+        var v: u32 = cpu.cpu_id;
+        var i: usize = 8;
+        if (v == 0) {
+            serial.writeString("0");
+        } else {
+            while (v > 0) {
+                i -= 1;
+                buf[i] = @truncate((v % 10) + '0');
+                v /= 10;
+            }
+            serial.writeString(buf[i..]);
+        }
+        serial.writeString(" !!!\n");
+    }
+}
 
 /// Offsets for assembly access via GS segment override.
 /// These MUST be used instead of hardcoded numbers — Zig reorders struct fields.
@@ -58,7 +132,14 @@ const IA32_STAR: u32 = 0xC0000081;
 const IA32_LSTAR: u32 = 0xC0000082;
 const IA32_SFMASK: u32 = 0xC0000084;
 
-const AP_STACK_PAGES: u64 = 8; // 32KB kernel stack per AP
+// 128 KiB kernel stack per AP. APs idle on this stack forever (they never
+// enter the scheduler) and every timer IRQ runs the full klog/net.poll
+// housekeeping on it with fat Debug-mode frames — 32 KiB provably
+// overflowed under sustained HTTP load on aarch64 (adjacent memory was
+// silently shredded); x86 showed the same signature (serial_lock and other
+// globals corrupted into a machine-wide wedge) once Limine boots gained
+// real SMP. Sized to match the per-CPU idle stacks.
+const AP_STACK_PAGES: u64 = 32;
 
 /// Trampoline physical address — must be below 1MB, page-aligned.
 /// 0x8000 is safe (Limine/UEFI leave this region usable).
@@ -66,7 +147,7 @@ const TRAMPOLINE_PHYS: u64 = 0x8000;
 const TRAMPOLINE_PAGE: u8 = 0x08; // TRAMPOLINE_PHYS >> 12
 
 /// Read a Model-Specific Register.
-inline fn rdmsr(msr: u32) u64 {
+pub inline fn rdmsr(msr: u32) u64 {
     var low: u32 = undefined;
     var high: u32 = undefined;
     asm volatile ("rdmsr"
@@ -96,6 +177,7 @@ pub fn initBsp() void {
     cpu_locals[0].idle = false;
     cpu_locals[0].self_ptr = &cpu_locals[0];
     cpu_locals[0].slice_remaining = TIMESLICE_TICKS;
+    idleStackCanaryInit();
 
     const addr = @intFromPtr(&cpu_locals[0]);
     wrmsr(MSR_GS_BASE, addr);
@@ -226,12 +308,17 @@ fn buildTrampoline(buf: [*]u8) void {
     buf[p] = 0x8B; p += 1; buf[p] = 0x00; p += 1; // mov eax, [eax]
     buf[p] = 0x0F; p += 1; buf[p] = 0x22; p += 1; buf[p] = 0xD8; p += 1; // mov cr3, eax
 
-    // Enable LME: rdmsr/wrmsr on IA32_EFER
+    // Enable LME + NXE: rdmsr/wrmsr on IA32_EFER.
+    // NXE must be set BEFORE paging is enabled: with NXE=0 the NX bit (63)
+    // in a PTE is a RESERVED bit, so the AP's very first stack write through
+    // Limine's NX-marked HHDM mappings takes a #PF with no IDT loaded →
+    // triple fault → the whole machine freezes. (The UEFI bootloader's page
+    // tables don't use NX, which is why this only bites the Limine path.)
     buf[p] = 0xB9; p += 1; buf[p] = 0x80; p += 1; buf[p] = 0x00; p += 1;
     buf[p] = 0x00; p += 1; buf[p] = 0xC0; p += 1; // mov ecx, 0xC0000080
     buf[p] = 0x0F; p += 1; buf[p] = 0x32; p += 1; // rdmsr
-    buf[p] = 0x0D; p += 1; buf[p] = 0x00; p += 1; buf[p] = 0x01; p += 1;
-    buf[p] = 0x00; p += 1; buf[p] = 0x00; p += 1; // or eax, 0x100
+    buf[p] = 0x0D; p += 1; buf[p] = 0x00; p += 1; buf[p] = 0x09; p += 1;
+    buf[p] = 0x00; p += 1; buf[p] = 0x00; p += 1; // or eax, 0x900 (LME|NXE)
     buf[p] = 0x0F; p += 1; buf[p] = 0x30; p += 1; // wrmsr
 
     // Enable paging (long mode activates): mov eax, cr0; or eax, 0x80000000; mov cr0, eax
@@ -317,7 +404,15 @@ fn installTrampoline(kernel_pml4: u64, stack_top: u64, cpu_local: *CpuLocal) voi
 
 /// Boot Application Processors using INIT/SIPI/SIPI via LAPIC.
 /// Uses ACPI MADT for CPU topology.
-pub fn bootAPs() void {
+///
+/// `low_identity_live` — true when booted via the native UEFI bootloader:
+/// the kernel reuses the bootloader's page tables whose PML4[0] identity map
+/// (1 GiB pages, 0–4 GiB) is *live* — the BSP still runs on the UEFI-provided
+/// boot stack in low memory, and the trampoline page at 0x8000 is already
+/// mapped through it. Clearing PML4[0] in that path unmaps the BSP's own
+/// stack and double-faults on the next push. Only the Limine path needs the
+/// stale-entry clear + explicit trampoline mapping.
+pub fn bootAPs(low_identity_live: bool) void {
     const config = &acpi_parser.config;
     if (config.apic_count <= 1) {
         serial.writeString("[smp] Single CPU detected — skipping AP boot\n");
@@ -339,18 +434,22 @@ pub fn bootAPs() void {
     serial.writeString("\n");
 
     // Identity-map the trampoline page so it's accessible after paging is enabled.
-    // The trampoline runs at physical 0x8000, but the kernel PML4 only has HHDM
-    // mappings (phys → phys+offset). We need virt 0x8000 → phys 0x8000 temporarily.
+    // The trampoline runs at physical 0x8000, but the Limine kernel PML4 only has
+    // HHDM mappings (phys → phys+offset). We need virt 0x8000 → phys 0x8000.
     //
-    // Clear PML4[0] first — it may contain a stale UEFI identity-map entry that
-    // points to freed boot memory. vmm.mapPage's ensureTable would follow it.
-    const pml4: *vmm.PageTable = hhdm.physToPtr(vmm.PageTable, kernel_cr3);
-    pml4.entries[0] = .{};
+    // Limine path only: clear PML4[0] first — it may contain a stale UEFI
+    // identity-map entry that points to freed boot memory. vmm.mapPage's
+    // ensureTable would follow it. In the native UEFI-bootloader path the
+    // identity map is live (BSP boot stack + trampoline) — leave it alone.
+    if (!low_identity_live) {
+        const pml4: *vmm.PageTable = hhdm.physToPtr(vmm.PageTable, kernel_cr3);
+        pml4.entries[0] = .{};
 
-    vmm.mapPage(kernel_cr3, TRAMPOLINE_PHYS, TRAMPOLINE_PHYS, .{ .writable = true }) catch {
-        serial.writeString("[smp] Failed to identity-map trampoline page\n");
-        return;
-    };
+        vmm.mapPage(kernel_cr3, TRAMPOLINE_PHYS, TRAMPOLINE_PHYS, .{ .writable = true }) catch {
+            serial.writeString("[smp] Failed to identity-map trampoline page\n");
+            return;
+        };
+    }
 
     var ap_idx: u32 = 1;
     var i: u8 = 0;
@@ -366,6 +465,11 @@ pub fn bootAPs() void {
         };
         const stack_top = hhdm.physToVirt(stack_phys) + AP_STACK_PAGES * types.PAGE_SIZE;
 
+        // Canary at the bottom of the AP stack, checked every timer tick
+        // (checkBootStackCanary).
+        const ap_canary: *u64 = @ptrFromInt(hhdm.physToVirt(stack_phys));
+        ap_canary.* = pmm.STACK_CANARY;
+
         // Initialize per-CPU data
         cpu_locals[ap_idx].cpu_id = ap_idx;
         cpu_locals[ap_idx].apic_id = target_apic_id;
@@ -374,6 +478,7 @@ pub fn bootAPs() void {
         cpu_locals[ap_idx].idle = true;
         cpu_locals[ap_idx].online = false;
         cpu_locals[ap_idx].slice_remaining = TIMESLICE_TICKS;
+        cpu_locals[ap_idx].boot_stack_canary = hhdm.physToVirt(stack_phys);
 
         // Install trampoline with this AP's stack and CpuLocal
         installTrampoline(kernel_cr3, stack_top, &cpu_locals[ap_idx]);

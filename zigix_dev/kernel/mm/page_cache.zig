@@ -11,6 +11,7 @@ const types = @import("../types.zig");
 const pmm = @import("pmm.zig");
 const hhdm = @import("hhdm.zig");
 const serial = @import("../arch/x86_64/serial.zig");
+const spinlock = @import("../arch/x86_64/spinlock.zig");
 
 const PAGE_SIZE = types.PAGE_SIZE;
 
@@ -49,6 +50,13 @@ var last_inode: u32 = 0;
 var last_page_index: u32 = 0;
 var sequential_count: u8 = 0;
 
+// SMP lock: protects all page cache data structures (hash table, LRU list,
+// entries). Lock order is cache_lock → pmm_lock (insert/evict call
+// pmm.incRef/freePage while holding cache_lock); pmm never calls into the
+// page cache with pmm_lock held (the OOM recovery chain runs unlocked), so
+// the ordering is acyclic.
+var cache_lock: spinlock.IrqSpinlock = .{};
+
 fn init_cache() [MAX_CACHED_PAGES]CacheEntry {
     @setEvalBranchQuota(100000);
     var c: [MAX_CACHED_PAGES]CacheEntry = undefined;
@@ -74,7 +82,26 @@ fn cacheHash(inode_num: u32, page_index: u32) usize {
 }
 
 /// Look up a page in the cache. Returns physical address or null.
+/// The returned page is pinned (refcount incremented) — caller MUST call
+/// release() after copying data to avoid leaking the page.
 pub fn lookup(inode_num: u32, page_index: u32) ?types.PhysAddr {
+    const fl = cache_lock.acquire();
+    defer cache_lock.release(fl);
+    if (lookupUnlocked(inode_num, page_index)) |phys| {
+        // Pin the page so a concurrent eviction cannot free it
+        // while the caller copies data from it.
+        pmm.incRef(phys);
+        return phys;
+    }
+    return null;
+}
+
+/// Release a page returned by lookup() — drops the pin acquired during lookup.
+pub fn release(phys: types.PhysAddr) void {
+    _ = pmm.decRef(phys);
+}
+
+fn lookupUnlocked(inode_num: u32, page_index: u32) ?types.PhysAddr {
     const bucket = cacheHash(inode_num, page_index);
     var idx = hash_table[bucket];
     while (idx != NONE) {
@@ -92,8 +119,11 @@ pub fn lookup(inode_num: u32, page_index: u32) ?types.PhysAddr {
 /// Insert a page into the cache. Caller has already populated the physical page.
 /// If cache is full, evicts the LRU entry (flushing if dirty).
 pub fn insert(inode_num: u32, page_index: u32, phys: types.PhysAddr) void {
-    // Check if already cached
-    if (lookup(inode_num, page_index) != null) return;
+    const fl = cache_lock.acquire();
+    defer cache_lock.release(fl);
+
+    // Check if already cached (use unlocked version — we hold the lock)
+    if (lookupUnlocked(inode_num, page_index) != null) return;
 
     // Find a free slot or evict LRU
     var slot: u16 = NONE;
@@ -140,6 +170,8 @@ pub fn insert(inode_num: u32, page_index: u32, phys: types.PhysAddr) void {
 
 /// Mark a cached page as dirty (for write-back).
 pub fn markDirty(inode_num: u32, page_index: u32) void {
+    const fl = cache_lock.acquire();
+    defer cache_lock.release(fl);
     const bucket = cacheHash(inode_num, page_index);
     var idx = hash_table[bucket];
     while (idx != NONE) {
@@ -154,6 +186,8 @@ pub fn markDirty(inode_num: u32, page_index: u32) void {
 
 /// Invalidate a single cached page (used after write to prevent stale reads).
 pub fn invalidatePage(inode_num: u32, page_index: u32) void {
+    const fl = cache_lock.acquire();
+    defer cache_lock.release(fl);
     const bucket = cacheHash(inode_num, page_index);
     var idx = hash_table[bucket];
     while (idx != NONE) {
@@ -168,6 +202,8 @@ pub fn invalidatePage(inode_num: u32, page_index: u32) void {
 
 /// Invalidate all cached pages for an inode (used on truncate/unlink).
 pub fn invalidateInode(inode_num: u32) void {
+    const fl = cache_lock.acquire();
+    defer cache_lock.release(fl);
     for (0..MAX_CACHED_PAGES) |i| {
         if (cache_entries[i].in_use and cache_entries[i].inode_num == inode_num) {
             removeEntry(@truncate(i));
@@ -241,8 +277,12 @@ fn removeEntry(idx: u16) void {
 
 /// Evict the least-recently-used clean cache entry.
 /// Returns the freed physical page address, or null if nothing to evict.
-/// Called by the PMM recovery chain on OOM.
+/// Called by the PMM recovery chain on OOM (with pmm_lock NOT held —
+/// allocPage runs the recovery chain unlocked, so taking cache_lock here
+/// cannot invert the cache_lock → pmm_lock order).
 pub fn evictOne() ?u64 {
+    const fl = cache_lock.acquire();
+    defer cache_lock.release(fl);
     // Walk LRU from tail (oldest) to find a clean entry to evict
     var idx = lru_tail;
     while (idx != NONE) {

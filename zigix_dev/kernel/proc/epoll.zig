@@ -38,7 +38,7 @@ pub const EPOLL_CTL_MOD: u32 = 3;
 // --- Data structures ---
 
 const MAX_EPOLL_INSTANCES: usize = 32;
-const MAX_EPOLL_ENTRIES: usize = 256;
+const MAX_EPOLL_ENTRIES: usize = 1024;
 
 const EpollEntry = struct {
     fd: u32,

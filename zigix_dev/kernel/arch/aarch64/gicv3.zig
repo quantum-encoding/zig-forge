@@ -10,6 +10,7 @@ const uart = @import("uart.zig");
 const fdt = @import("fdt.zig");
 const acpi = @import("acpi");
 const pmm = @import("pmm.zig");
+const smp = @import("smp.zig");
 
 /// Pin a physical page for DMA/hardware table use by saturating its PMM ref count.
 fn pinDmaPage(phys: u64) void {
@@ -30,8 +31,10 @@ fn pinDmaPages(base_phys: u64, num_pages: u64) void {
 /// Per-CPU redistributor SGI base addresses (indexed by MPIDR Aff0).
 /// Needed because SGI/PPI registers (IRQs 0-31) live in the redistributor,
 /// not the distributor. GICv3 distributor bank 0 is RAZ/WI.
-const MAX_CPUS = 4;
-var cpu_sgi_base: [MAX_CPUS]usize = .{ 0, 0, 0, 0 };
+/// Sized by smp.MAX_CPUS — a private duplicate here once drifted from
+/// smp's value, which silently corrupts SGI routing past the smaller cap.
+const MAX_CPUS = smp.MAX_CPUS;
+var cpu_sgi_base: [MAX_CPUS]usize = @as([MAX_CPUS]usize, @splat(0));
 
 // System register accessors via inline assembly.
 // ICC = Interrupt Controller CPU interface, EL1 = Exception Level 1.

@@ -2,8 +2,9 @@
 /// Static ARP table with request/reply handling.
 
 const serial = @import("../arch/x86_64/serial.zig");
+const idt = @import("../arch/x86_64/idt.zig");
 const ethernet = @import("ethernet.zig");
-const virtio_net = @import("../drivers/nic.zig");
+const nic = @import("../drivers/nic.zig");
 
 const ARP_HTYPE_ETHER: u16 = 1;
 const ARP_PTYPE_IPV4: u16 = 0x0800;
@@ -17,9 +18,13 @@ const ArpEntry = struct {
     ip: u32,
     mac_addr: [6]u8,
     valid: bool,
+    // Last touch (tick) — refreshed on update and successful resolve so a
+    // full table evicts the least-recently-used neighbor instead of never
+    // caching a 65th one.
+    last_used: u64 = 0,
 };
 
-const ARP_TABLE_SIZE: usize = 16;
+const ARP_TABLE_SIZE: usize = 64;
 var arp_table: [ARP_TABLE_SIZE]ArpEntry = @as([ARP_TABLE_SIZE]ArpEntry, @splat(.{
     .ip = 0,
     .mac_addr = .{ 0, 0, 0, 0, 0, 0 },
@@ -65,6 +70,7 @@ pub fn handleArp(data: []const u8) void {
 pub fn resolve(ip: u32) ?[6]u8 {
     for (0..ARP_TABLE_SIZE) |i| {
         if (arp_table[i].valid and arp_table[i].ip == ip) {
+            arp_table[i].last_used = idt.getTickCount();
             return arp_table[i].mac_addr;
         }
     }
@@ -83,7 +89,7 @@ pub fn sendRequest(target_ip: u32) void {
     ethernet.putU16BE(arp_pkt[6..8], ARP_OP_REQUEST);
 
     // Sender: our MAC + IP
-    for (0..6) |i| arp_pkt[8 + i] = virtio_net.mac[i];
+    for (0..6) |i| arp_pkt[8 + i] = nic.mac[i];
     ethernet.putU32BE(arp_pkt[14..18], our_ip);
 
     // Target: zero MAC + target IP
@@ -93,18 +99,26 @@ pub fn sendRequest(target_ip: u32) void {
     // Wrap in Ethernet frame (broadcast)
     var frame: [ethernet.ETH_HEADER_SIZE + ARP_PKT_SIZE]u8 = undefined;
     const broadcast = [6]u8{ 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
-    _ = ethernet.build(&frame, broadcast, virtio_net.mac, ethernet.ETH_P_ARP, &arp_pkt);
+    _ = ethernet.build(&frame, broadcast, nic.mac, ethernet.ETH_P_ARP, &arp_pkt);
 
-    _ = virtio_net.transmit(&frame);
+    _ = nic.transmit(&frame);
 }
 
 /// Blocking ARP resolve — send request, poll for reply.
-/// timeout_ticks: number of PIT ticks to wait (~10ms each at 100Hz).
-/// NOTE: This function may be called from timer IRQ context (IF=0).
-/// Uses spin-polling with pause, not hlt, to avoid hanging when
-/// interrupts are disabled.
+/// timeout_ticks: number of timer ticks to wait (~10ms each at 100Hz).
+///
+/// Tick-based wait (ported from the aarch64 tree): RX is polled through the
+/// nic.zig dispatch, so the wait works identically on virtio-net, gvnic and
+/// rtl8126. The previous implementation spun a fixed 50M-iteration budget,
+/// which tied the effective timeout to CPU speed and ignored timeout_ticks.
+///
+/// NOTE: This function may be called with IF=0 (e.g. from timer IRQ context).
+/// The tick counter still advances in that case on SMP — every online CPU's
+/// LAPIC timer increments it — but with a single online CPU and IF=0 it
+/// freezes. The stagnation failsafe below bounds the wait for that case
+/// (~50M pause iterations, matching the old spin budget) instead of hanging.
 pub fn resolveBlocking(ip: u32, timeout_ticks: u32) ?[6]u8 {
-    _ = timeout_ticks;
+    const net = @import("net.zig");
 
     // Check table first
     if (resolve(ip)) |m| return m;
@@ -112,33 +126,67 @@ pub fn resolveBlocking(ip: u32, timeout_ticks: u32) ?[6]u8 {
     // Send request
     sendRequest(ip);
 
-    // Spin-poll for reply. We use pause + processRxPackets to poll the
-    // virtio used ring directly (works even with IF=0 since the device
-    // updates the ring via DMA). Spin count ~50M ≈ ~500ms on modern CPUs.
-    var spins: u32 = 0;
-    while (spins < 50_000_000) : (spins += 1) {
-        if (spins % 10_000 == 0) {
-            // Poll virtio RX ring for the ARP reply
+    // RX-ring ownership: the NIC kernel rx_ring is single-consumer.
+    // - IF=0 → we are in IRQ context, i.e. inside net.poll()'s call chain
+    //   (the only IRQ-context path that reaches ipv4.send → resolveBlocking).
+    //   poll_busy is already held by this CPU, so touching the ring directly
+    //   is safe — and try-acquiring would self-deadlock the wait.
+    // - IF=1 → syscall context; another CPU's timer tick may be inside
+    //   net.poll() concurrently. Consume the ring ONLY under the poll guard;
+    //   when the guard is busy, the concurrent poll() dispatches the ARP
+    //   reply into the table for us and the resolve(ip) re-check picks it up.
+    const rflags = asm volatile (
+        \\pushfq
+        \\popq %[f]
+        : [f] "=r" (-> u64),
+    );
+    const in_irq_ctx = (rflags & 0x200) == 0;
+
+    const start = idt.getTickCount();
+    var last_tick = start;
+    var stagnant_polls: u32 = 0;
+    while (idt.getTickCount() -% start < timeout_ticks) {
+        // Poll the active NIC RX path for the ARP reply
+        if (in_irq_ctx) {
             processRxPackets();
-            if (resolve(ip)) |m| return m;
+        } else if (net.pollGuardTryAcquire()) {
+            processRxPackets();
+            net.pollGuardRelease();
         }
-        asm volatile ("pause");
+        if (resolve(ip)) |m| return m;
+
+        // Brief pause window between device polls (same cadence as before)
+        var p: u32 = 0;
+        while (p < 10_000) : (p += 1) {
+            asm volatile ("pause");
+        }
+
+        const now = idt.getTickCount();
+        if (now == last_tick) {
+            stagnant_polls += 1;
+            // Ticks frozen (single CPU, IF=0) — fall back to a bounded spin.
+            if (stagnant_polls > 5_000) return null;
+        } else {
+            last_tick = now;
+            stagnant_polls = 0;
+        }
     }
 
     return null;
 }
 
 fn processRxPackets() void {
-    // Check virtio-net for received packets and process them
-    virtio_net.handleIrq();
+    // Check the active NIC (virtio-net / gvnic / rtl8126) for received
+    // packets and process any ARP replies.
+    nic.handleIrq();
 
-    while (virtio_net.receive()) |pkt| {
+    while (nic.receive()) |pkt| {
         if (ethernet.parse(pkt.data)) |parsed| {
             if (parsed.hdr.ethertype == ethernet.ETH_P_ARP) {
                 handleArp(parsed.payload);
             }
         }
-        virtio_net.receiveConsume();
+        nic.receiveConsume();
     }
 }
 
@@ -152,7 +200,7 @@ fn sendReply(dst_mac: [6]u8, dst_ip: u32) void {
     ethernet.putU16BE(arp_pkt[6..8], ARP_OP_REPLY);
 
     // Sender: us
-    for (0..6) |i| arp_pkt[8 + i] = virtio_net.mac[i];
+    for (0..6) |i| arp_pkt[8 + i] = nic.mac[i];
     ethernet.putU32BE(arp_pkt[14..18], our_ip);
 
     // Target: requester
@@ -160,36 +208,46 @@ fn sendReply(dst_mac: [6]u8, dst_ip: u32) void {
     ethernet.putU32BE(arp_pkt[24..28], dst_ip);
 
     var frame: [ethernet.ETH_HEADER_SIZE + ARP_PKT_SIZE]u8 = undefined;
-    _ = ethernet.build(&frame, dst_mac, virtio_net.mac, ethernet.ETH_P_ARP, &arp_pkt);
-    _ = virtio_net.transmit(&frame);
+    _ = ethernet.build(&frame, dst_mac, nic.mac, ethernet.ETH_P_ARP, &arp_pkt);
+    _ = nic.transmit(&frame);
 }
 
 fn updateTable(ip: u32, mac_addr: [6]u8) void {
+    const now = idt.getTickCount();
     // Update existing entry
     for (0..ARP_TABLE_SIZE) |i| {
         if (arp_table[i].valid and arp_table[i].ip == ip) {
             arp_table[i].mac_addr = mac_addr;
+            arp_table[i].last_used = now;
             return;
         }
     }
-    // Add new entry
+    // Add new entry — prefer a free slot, else evict least-recently-used
+    var slot: usize = ARP_TABLE_SIZE;
+    var oldest_tick: u64 = ~@as(u64, 0);
     for (0..ARP_TABLE_SIZE) |i| {
         if (!arp_table[i].valid) {
-            arp_table[i].ip = ip;
-            arp_table[i].mac_addr = mac_addr;
-            arp_table[i].valid = true;
-
-            serial.writeString("[net]  ARP: ");
-            ethernet.writeIpAddr(ip);
-            serial.writeString(" -> ");
-            for (0..6) |j| {
-                if (j > 0) serial.writeByte(':');
-                writeHex8(mac_addr[j]);
-            }
-            serial.writeString("\n");
-            return;
+            slot = i;
+            break;
+        }
+        if (arp_table[i].last_used < oldest_tick) {
+            oldest_tick = arp_table[i].last_used;
+            slot = i;
         }
     }
+    arp_table[slot].ip = ip;
+    arp_table[slot].mac_addr = mac_addr;
+    arp_table[slot].valid = true;
+    arp_table[slot].last_used = now;
+
+    serial.writeString("[net]  ARP: ");
+    ethernet.writeIpAddr(ip);
+    serial.writeString(" -> ");
+    for (0..6) |j| {
+        if (j > 0) serial.writeByte(':');
+        writeHex8(mac_addr[j]);
+    }
+    serial.writeString("\n");
 }
 
 fn writeHex8(val: u8) void {

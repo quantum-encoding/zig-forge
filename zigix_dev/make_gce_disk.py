@@ -2,20 +2,21 @@
 """Create a GCE-compatible GPT disk image with ESP + ext4 root partition.
 
 Usage:
-    make_gce_disk.py <output.raw> <bootloader.efi> <kernel> [ext4_root.img]
+    make_gce_disk.py <output.raw> <bootloader.efi> <kernel> [ext4_root.img] [--arch=aarch64|x86_64]
 
 Creates a raw disk image with:
   - Protective MBR + GPT partition table
   - Partition 1: EFI System Partition (FAT32, 100MB)
-    Contains /EFI/BOOT/BOOTAA64.EFI and /zigix/zigix-aarch64
+    aarch64: /EFI/BOOT/BOOTAA64.EFI and /zigix/zigix-aarch64
+    x86_64:  /EFI/BOOT/BOOTX64.EFI  and /zigix/zigix
   - Partition 2: ext4 root (remaining space, from ext4_root.img or blank)
 
 The output is suitable for GCE import:
-    tar -czf zigix-arm64.tar.gz disk.raw
-    gcloud compute images create zigix-arm64 \\
-        --source-uri=gs://bucket/zigix-arm64.tar.gz \\
+    tar -czf zigix.tar.gz disk.raw
+    gcloud compute images create zigix \\
+        --source-uri=gs://bucket/zigix.tar.gz \\
         --guest-os-features=UEFI_COMPATIBLE \\
-        --architecture=ARM64
+        --architecture=ARM64   # or X86_64
 """
 
 import struct
@@ -68,15 +69,15 @@ def crc32(data):
     return zlib.crc32(data) & 0xFFFFFFFF
 
 
-def make_fat32_esp(bootloader_data, kernel_data):
+def make_fat32_esp(bootloader_data, kernel_data, arch="aarch64"):
     """Create a FAT32 filesystem image for the ESP.
 
     Uses 1 sector/cluster (512 bytes) to match mkfs.fat defaults,
     which is required for EDK2 UEFI firmware compatibility.
 
-    Directory structure:
-      /EFI/BOOT/BOOTAA64.EFI
-      /zigix/zigix-aarch64
+    Directory structure (per arch):
+      aarch64: /EFI/BOOT/BOOTAA64.EFI, /zigix/zigix-aarch64
+      x86_64:  /EFI/BOOT/BOOTX64.EFI,  /zigix/zigix
     """
     esp_size = ESP_SECTORS * SECTOR_SIZE
     fat = bytearray(esp_size)
@@ -279,22 +280,32 @@ def make_fat32_esp(bootloader_data, kernel_data):
     fat[pos:pos + 32] = make_dir_entry("BOOT       ", 0x10, boot_cluster)
     pos += 32
 
-    # /EFI/BOOT — BOOTAA64.EFI fits 8.3 natively
+    # Per-arch boot file 8.3 name and kernel LFN
+    if arch == "x86_64":
+        boot_83 = "BOOTX64 EFI"       # /EFI/BOOT/BOOTX64.EFI
+        kernel_lfn = "zigix"          # bootloader_x86 opens \zigix\zigix
+        kernel_83 = "ZIGIX      "
+    else:
+        boot_83 = "BOOTAA64EFI"       # /EFI/BOOT/BOOTAA64.EFI
+        kernel_lfn = "zigix-aarch64"
+        kernel_83 = "ZIGIX-~1   "
+
+    # /EFI/BOOT — boot file fits 8.3 natively
     pos = cluster_offset(boot_cluster)
     fat[pos:pos + 32] = make_dir_entry(".          ", 0x10, boot_cluster)
     pos += 32
     fat[pos:pos + 32] = make_dir_entry("..         ", 0x10, efi_cluster)
     pos += 32
-    fat[pos:pos + 32] = make_dir_entry("BOOTAA64EFI", 0x20, bootloader_cluster, len(bootloader_data))
+    fat[pos:pos + 32] = make_dir_entry(boot_83, 0x20, bootloader_cluster, len(bootloader_data))
     pos += 32
 
-    # /zigix — zigix-aarch64 needs LFN
+    # /zigix — kernel name written with LFN to preserve exact case
     pos = cluster_offset(zigix_cluster)
     fat[pos:pos + 32] = make_dir_entry(".          ", 0x10, zigix_cluster)
     pos += 32
     fat[pos:pos + 32] = make_dir_entry("..         ", 0x10, root_cluster)
     pos += 32
-    lfn_entries = make_lfn_entries("zigix-aarch64", "ZIGIX-~1   ", 0x20, kernel_cluster, len(kernel_data))
+    lfn_entries = make_lfn_entries(kernel_lfn, kernel_83, 0x20, kernel_cluster, len(kernel_data))
     for entry in lfn_entries:
         fat[pos:pos + 32] = entry
         pos += 32
@@ -393,14 +404,28 @@ def make_gpt(disk_uuid, esp_uuid, root_uuid):
 
 
 def main():
-    if len(sys.argv) < 4:
-        print("Usage: make_gce_disk.py <output.raw> <bootloader.efi> <kernel> [ext4_root.img]")
+    args = []
+    arch = "aarch64"
+    for a in sys.argv[1:]:
+        if a.startswith("--arch="):
+            arch = a.split("=", 1)[1]
+        else:
+            args.append(a)
+
+    if arch not in ("aarch64", "x86_64"):
+        print(f"ERROR: unsupported arch '{arch}' (aarch64 or x86_64)")
         sys.exit(1)
 
-    output_path = sys.argv[1]
-    bootloader_path = sys.argv[2]
-    kernel_path = sys.argv[3]
-    ext4_path = sys.argv[4] if len(sys.argv) > 4 else None
+    if len(args) < 3:
+        print("Usage: make_gce_disk.py <output.raw> <bootloader.efi> <kernel> [ext4_root.img] [--arch=aarch64|x86_64]")
+        sys.exit(1)
+
+    output_path = args[0]
+    bootloader_path = args[1]
+    kernel_path = args[2]
+    ext4_path = args[3] if len(args) > 3 else None
+
+    print(f"  Arch: {arch}")
 
     with open(bootloader_path, 'rb') as f:
         bootloader_data = f.read()
@@ -427,7 +452,7 @@ def main():
 
     # Build FAT32 ESP
     print("\n  Building FAT32 ESP...")
-    esp_image = make_fat32_esp(bootloader_data, kernel_data)
+    esp_image = make_fat32_esp(bootloader_data, kernel_data, arch)
 
     # Build GPT
     print("  Building GPT partition table...")
@@ -487,14 +512,15 @@ def main():
     print(f"  Partitions:")
     print(f"    1: ESP  (FAT32)  LBA {ESP_START_LBA}-{ESP_END_LBA}  ({ESP_SIZE_MB} MB)")
     print(f"    2: Root (ext4)   LBA {ROOT_START_LBA}-{ROOT_END_LBA}  ({(ROOT_END_LBA - ROOT_START_LBA + 1) * SECTOR_SIZE // (1024*1024)} MB)")
+    gce_arch = "X86_64" if arch == "x86_64" else "ARM64"
     print(f"\n  Next steps:")
     print(f"    mv {output_path} disk.raw")
-    print(f"    tar -czf zigix-arm64.tar.gz disk.raw")
-    print(f"    gsutil cp zigix-arm64.tar.gz gs://your-bucket/")
-    print(f"    gcloud compute images create zigix-arm64 \\")
-    print(f"        --source-uri=gs://your-bucket/zigix-arm64.tar.gz \\")
+    print(f"    tar -czf zigix.tar.gz disk.raw")
+    print(f"    gsutil cp zigix.tar.gz gs://your-bucket/")
+    print(f"    gcloud compute images create zigix \\")
+    print(f"        --source-uri=gs://your-bucket/zigix.tar.gz \\")
     print(f"        --guest-os-features=UEFI_COMPATIBLE \\")
-    print(f"        --architecture=ARM64")
+    print(f"        --architecture={gce_arch}")
 
 
 if __name__ == '__main__':

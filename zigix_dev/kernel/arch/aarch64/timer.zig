@@ -93,14 +93,19 @@ pub fn interrupt() void {
     setTimerValue(ticks_per_interrupt);
 }
 
-/// Called from GIC handler with access to TrapFrame
+/// Re-arm the countdown for the next tick. Called by the GIC handler BEFORE
+/// EOI (deasserts the level-triggered timer condition so the early EOI cannot
+/// immediately re-signal) and before interruptWithFrame.
+pub fn rearm() void {
+    setTimerValue(timer_frequency / TARGET_HZ);
+}
+
+/// Called from GIC handler with access to TrapFrame.
+/// The caller (gic.handleIrqWithFrame) has already re-armed the timer and
+/// EOI'd — this function may vacate onto the idle stack and never return.
 pub fn interruptWithFrame(frame: *@import("exception.zig").TrapFrame) void {
     _ = @atomicRmw(u64, &ticks, .Add, 1, .monotonic);
     smp.current().timer_ticks += 1;
-
-    // Reload the timer
-    const ticks_per_interrupt = timer_frequency / TARGET_HZ;
-    setTimerValue(ticks_per_interrupt);
 
     // Poll UART RX — GCE serial console may not trigger PL011 RX interrupt
     uart.pollRx();
@@ -112,15 +117,29 @@ pub fn interruptWithFrame(frame: *@import("exception.zig").TrapFrame) void {
         uart.print("[tick] t={} cpu={} pid={} elr={x}\n", .{ total_ticks, smp.cpuId(), pid, frame.elr });
     }
 
-    // Housekeeping: network poll, watchdog, futex poll.
-    // Run on any CPU — CPU 0 may be blocked in a syscall and not receiving ticks.
+    // Housekeeping. net.poll is gated by the claim-by-CAS housekeeping
+    // election (net.tickElect): exactly one CPU polls per tick period in
+    // steady state, with automatic CAS takeover by any other CPU if the
+    // claimant's heartbeat stalls (blocked in a syscall with IRQs off, or
+    // dead). This replaces the old every-CPU poll() storm of failed
+    // poll_busy CAS attempts; the poll_busy guard remains inside poll()
+    // as a belt-and-braces inner layer.
+    //
+    // watchdog.tick and futex.pollWaiters stay per-CPU deliberately:
+    //  - watchdog.tick is a non-shared counter + one idempotent MMIO pet
+    //    every PET_INTERVAL ticks — electing it buys nothing and extra
+    //    pets are harmless.
+    //  - futex.pollWaiters' spurious-wake fallback cadence (poll_tick %
+    //    100) is tick-rate dependent; gating it behind the election would
+    //    slow missed-wake recovery by the CPU count. Its work is already
+    //    serialized by futex_lock.
     if (smp.cpuId() < smp.MAX_CPUS) {
         //klog.drain(); // disabled: testing NVMe fix in isolation
         const watchdog = @import("watchdog.zig");
         watchdog.tick();
 
         const net = @import("net.zig");
-        net.poll();
+        if (net.tickElect()) net.poll();
 
         // Poll futex waiters every 10 ticks (~100ms) to catch missed wakes
         if (total_ticks % 10 == 0) {

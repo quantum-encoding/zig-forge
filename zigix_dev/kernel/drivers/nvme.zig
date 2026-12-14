@@ -1,4 +1,4 @@
-/// NVMe block device driver — polling-based, single I/O queue.
+/// NVMe block device driver — batched I/O, single I/O queue pair.
 ///
 /// Provides readSectors() / writeSectors() matching the virtio_blk API so ext2
 /// can use either driver transparently through the block_io abstraction.
@@ -6,14 +6,18 @@
 /// Init sequence: disable controller → allocate admin queues → enable →
 /// Identify Controller → Identify Namespace → create I/O queue pair.
 ///
-/// All I/O is synchronous (poll CQ after each command). MVP design — no MSI-X,
-/// no multi-queue, no PRP lists (transfers capped at 4KB per command).
+/// I/O is batched (design ported from the aarch64 driver): submit up to
+/// BATCH_DEPTH commands to the 256-deep SQ, ring the doorbell once, then reap
+/// all completions. Each in-flight command gets its own DMA page from a
+/// pre-allocated pool, exploiting NVMe's native command parallelism.
+/// Admin commands remain synchronous on a 16-deep admin queue.
 
 const serial = @import("../arch/x86_64/serial.zig");
 const idt = @import("../arch/x86_64/idt.zig");
 const pmm = @import("../mm/pmm.zig");
 const spinlock = @import("../arch/x86_64/spinlock.zig");
 const hhdm = @import("../mm/hhdm.zig");
+const vmm = @import("../mm/vmm.zig");
 const pci = @import("pci.zig");
 const klog = @import("../klog/klog.zig");
 const log = klog.scoped(.nvme);
@@ -86,11 +90,15 @@ const CqEntry = extern struct {
 // ---- Queue parameters ----
 
 const ADMIN_QUEUE_DEPTH: u16 = 16;
-const IO_QUEUE_DEPTH: u16 = 16;
+const IO_QUEUE_DEPTH: u16 = 256;
+
+/// Max commands submitted per doorbell ring (must be < IO_QUEUE_DEPTH).
+/// One DMA page per in-flight command.
+const BATCH_DEPTH: usize = 32;
 
 // ---- Static state ----
 
-var bar0_virt: usize = 0; // HHDM-mapped virtual address of BAR0
+var bar0_virt: usize = 0; // MMIO-mapped (strong-UC) virtual address of BAR0
 var initialized: bool = false;
 var doorbell_stride: u32 = 4;
 var io_lock: spinlock.IrqSpinlock = .{};
@@ -116,9 +124,17 @@ var io_cq_head: u16 = 0;
 var io_cq_phase: u1 = 1;
 var io_cid: u16 = 1;
 
-// DMA staging buffer (1 page)
+// DMA staging buffer (1 page) — used by admin-phase commands.
 var dma_buf_phys: u64 = 0;
 var dma_buf_virt: usize = 0;
+
+// DMA page pool for batched I/O — one page per in-flight command.
+var dma_pool_phys: [BATCH_DEPTH]u64 = @as([BATCH_DEPTH]u64, @splat(0));
+var dma_pool_virt: [BATCH_DEPTH]usize = @as([BATCH_DEPTH]usize, @splat(0));
+
+// Diagnostic counters
+var total_commands: u64 = 0;
+var total_timeouts: u32 = 0;
 
 // Identify data page
 var identify_phys: u64 = 0;
@@ -241,41 +257,47 @@ fn submitAdmin(cmd: *const SqEntry) bool {
     return true;
 }
 
-// ---- I/O command submission ----
+// ---- Batched I/O completion reaping ----
 
-fn submitIo(cmd: *const SqEntry) bool {
-    // Serialize all I/O queue access — prevents two concurrent readers from
-    // consuming each other's CQ completions (CID mismatch → infinite poll).
-    const flags = io_lock.acquire();
+/// Reap `count` completions from the I/O CQ. Returns number reaped.
+/// Caller must hold io_lock. Rings the CQ doorbell once after all reaps.
+fn reapCompletions(count: usize) usize {
+    const cq: [*]volatile CqEntry = @ptrFromInt(io_cq_virt);
+    var reaped: usize = 0;
+    var spins: u32 = 0;
+    const max_spins: u32 = 100_000_000;
 
-    const sq: [*]volatile SqEntry = @ptrFromInt(io_sq_virt);
-    sq[io_sq_tail] = cmd.*;
+    while (reaped < count and spins < max_spins) : (spins += 1) {
+        asm volatile ("mfence" ::: .{ .memory = true });
+        const entry = cq[io_cq_head];
+        const phase_bit: u1 = @truncate(entry.status & 1);
 
-    io_sq_tail += 1;
-    if (io_sq_tail >= IO_QUEUE_DEPTH) io_sq_tail = 0;
+        if (phase_bit == io_cq_phase) {
+            io_cq_head += 1;
+            if (io_cq_head >= IO_QUEUE_DEPTH) {
+                io_cq_head = 0;
+                io_cq_phase ^= 1;
+            }
+            reaped += 1;
 
-    writeReg32(sqDoorbell(1), io_sq_tail);
-
-    const completion = pollCompletion(
-        io_cq_virt,
-        &io_cq_head,
-        &io_cq_phase,
-        IO_QUEUE_DEPTH,
-        @truncate(cmd.cdw0 >> 16),
-    ) orelse {
-        io_lock.release(flags);
-        return false;
-    };
-
-    writeReg32(cqDoorbell(1), io_cq_head);
-    io_lock.release(flags);
-
-    if (!statusOk(completion.status)) {
-        log.err("io_cmd_failed", .{ .status = @as(u64, completion.status) });
-        return false;
+            if (!statusOk(entry.status)) {
+                log.err("io_cmd_failed", .{ .cid = @as(u64, entry.cid), .status = @as(u64, entry.status) });
+            }
+        } else {
+            asm volatile ("pause" ::: .{ .memory = true });
+        }
     }
 
-    return true;
+    if (reaped > 0) {
+        writeReg32(cqDoorbell(1), io_cq_head);
+    }
+
+    if (reaped < count) {
+        total_timeouts += 1;
+        log.err("poll_timeout", .{ .expected = @as(u64, count), .reaped = @as(u64, reaped), .cq_head = @as(u64, io_cq_head), .phase = @as(u64, io_cq_phase), .timeouts = @as(u64, total_timeouts) });
+    }
+
+    return reaped;
 }
 
 // ---- Helper: allocate a page, return phys + virt ----
@@ -333,8 +355,14 @@ pub fn init(dev: *const pci.PciDevice) bool {
         return false;
     }
 
-    // Map BAR0 physical MMIO address to kernel virtual via HHDM
-    bar0_virt = hhdm.physToVirt(dev.bar0);
+    // Map BAR0 strong-uncacheable — device MMIO must not go through the
+    // write-back HHDM (which is not guaranteed to cover it at all).
+    // 16 KiB covers the 4 KiB register file plus the doorbells for the
+    // admin + single I/O queue pair this driver creates, at any stride.
+    bar0_virt = vmm.mapMmio(dev.bar0, 0x4000) catch {
+        log.err("bar0_map_failed", .{});
+        return false;
+    };
     log.info("bar0_mapped", .{ .phys = dev.bar0, .virt = @as(u64, bar0_virt) });
 
     // Read CAP register
@@ -426,8 +454,18 @@ pub fn init(dev: *const pci.PciDevice) bool {
     dma_buf_phys = dma_page.phys;
     dma_buf_virt = dma_page.virt;
 
+    // Step 12: Allocate DMA page pool for batched I/O
+    for (0..BATCH_DEPTH) |i| {
+        const pool_page = allocDmaPage() orelse {
+            log.err("alloc_dma_pool", .{ .idx = @as(u64, i) });
+            return false;
+        };
+        dma_pool_phys[i] = pool_page.phys;
+        dma_pool_virt[i] = pool_page.virt;
+    }
+
     initialized = true;
-    log.info("init_complete", .{ .sectors = total_sectors, .secsize = @as(u64, sector_size) });
+    log.info("init_complete", .{ .sectors = total_sectors, .secsize = @as(u64, sector_size), .qdepth = @as(u64, IO_QUEUE_DEPTH), .batch = @as(u64, BATCH_DEPTH) });
     return true;
 }
 
@@ -524,12 +562,15 @@ fn identifyNamespace() bool {
 // ---- Create I/O Completion Queue ----
 
 fn createIoCq() bool {
-    const cq_page = allocDmaPage() orelse {
+    // CQ entry = 16 bytes. depth=256 → 4096 bytes = 1 page.
+    const cq_pages = (@as(u64, IO_QUEUE_DEPTH) * @sizeOf(CqEntry) + 4095) / 4096;
+    io_cq_phys = pmm.allocPages(cq_pages) orelse {
         log.err("alloc_io_cq", .{});
         return false;
     };
-    io_cq_phys = cq_page.phys;
-    io_cq_virt = cq_page.virt;
+    io_cq_virt = hhdm.physToVirt(io_cq_phys);
+    const zp: [*]u8 = @ptrFromInt(io_cq_virt);
+    for (0..cq_pages * 4096) |i| zp[i] = 0;
     io_cq_head = 0;
     io_cq_phase = 1;
 
@@ -552,12 +593,15 @@ fn createIoCq() bool {
 // ---- Create I/O Submission Queue ----
 
 fn createIoSq() bool {
-    const sq_page = allocDmaPage() orelse {
+    // SQ entry = 64 bytes. depth=256 → 16384 bytes = 4 contiguous pages.
+    const sq_pages = (@as(u64, IO_QUEUE_DEPTH) * @sizeOf(SqEntry) + 4095) / 4096;
+    io_sq_phys = pmm.allocPages(sq_pages) orelse {
         log.err("alloc_io_sq", .{});
         return false;
     };
-    io_sq_phys = sq_page.phys;
-    io_sq_virt = sq_page.virt;
+    io_sq_virt = hhdm.physToVirt(io_sq_phys);
+    const zp: [*]u8 = @ptrFromInt(io_sq_virt);
+    for (0..sq_pages * 4096) |i| zp[i] = 0;
     io_sq_tail = 0;
     io_cid = 1;
 
@@ -579,10 +623,16 @@ fn createIoSq() bool {
 
 // ---- Public read/write API ----
 
-/// Read sectors from NVMe. API matches virtio_blk.readSectors().
+/// Read sectors from NVMe using batched I/O. API matches
+/// virtio_blk.readSectors(). Submits up to BATCH_DEPTH commands, rings the
+/// SQ doorbell once, reaps all completions, then scatters DMA data out.
 pub fn readSectors(sector: u64, count: u32, buf: [*]u8) bool {
     if (!initialized) return false;
-    // NOTE: io_lock in submitIo handles interrupt disable/enable
+
+    // Serialize all I/O queue access — prevents two concurrent callers from
+    // consuming each other's CQ completions. IrqSpinlock also masks IRQs.
+    const flags = io_lock.acquire();
+    defer io_lock.release(flags);
 
     const sectors_per_page: u32 = 4096 / sector_size;
     const ext_sectors_per_cmd: u32 = @min(sectors_per_page * (sector_size / 512), 8);
@@ -592,46 +642,75 @@ pub fn readSectors(sector: u64, count: u32, buf: [*]u8) bool {
     var buf_off: usize = 0;
 
     while (remaining > 0) {
-        const chunk = @min(remaining, ext_sectors_per_cmd);
+        var batch_count: usize = 0;
+        var batch_chunks: [BATCH_DEPTH]u32 = undefined;
 
-        const lba = (cur_sector * 512) / sector_size;
-        const nlb: u32 = ((chunk * 512) + sector_size - 1) / sector_size;
+        // Fill the SQ with commands (no doorbell ring yet)
+        const sq: [*]volatile SqEntry = @ptrFromInt(io_sq_virt);
 
-        var cmd = makeSqEntry();
-        cmd.cdw0 = @as(u32, NVM_READ) | (@as(u32, io_cid) << 16);
-        io_cid +%= 1;
-        if (io_cid == 0) io_cid = 1;
-        cmd.nsid = namespace_id;
-        cmd.prp1 = dma_buf_phys;
-        cmd.cdw10 = @truncate(lba);
-        cmd.cdw11 = @truncate(lba >> 32);
-        cmd.cdw12 = nlb - 1;
+        while (batch_count < BATCH_DEPTH and remaining > 0) {
+            const chunk = @min(remaining, ext_sectors_per_cmd);
+            const lba = (cur_sector * 512) / sector_size;
+            const nlb: u32 = ((chunk * 512) + sector_size - 1) / sector_size;
 
-        if (!submitIo(&cmd)) {
+            const cid = io_cid;
+            io_cid +%= 1;
+            if (io_cid == 0) io_cid = 1;
+
+            var cmd = makeSqEntry();
+            cmd.cdw0 = @as(u32, NVM_READ) | (@as(u32, cid) << 16);
+            cmd.nsid = namespace_id;
+            cmd.prp1 = dma_pool_phys[batch_count]; // Each command gets its own DMA page
+            cmd.cdw10 = @truncate(lba);
+            cmd.cdw11 = @truncate(lba >> 32);
+            cmd.cdw12 = nlb - 1;
+
+            sq[io_sq_tail] = cmd;
+            io_sq_tail += 1;
+            if (io_sq_tail >= IO_QUEUE_DEPTH) io_sq_tail = 0;
+
+            batch_chunks[batch_count] = chunk;
+            batch_count += 1;
+
+            remaining -= chunk;
+            cur_sector += chunk;
+        }
+
+        if (batch_count == 0) break;
+
+        total_commands += batch_count;
+
+        // Ring SQ doorbell ONCE for the entire batch
+        writeReg32(sqDoorbell(1), io_sq_tail);
+
+        // Reap all completions
+        const reaped = reapCompletions(batch_count);
+        if (reaped < batch_count) {
+            log.err("read_batch_incomplete", .{ .reaped = @as(u64, reaped), .expected = @as(u64, batch_count) });
             return false;
         }
 
-        // Copy from DMA buffer to caller
-        const src: [*]const u8 = @ptrFromInt(dma_buf_virt);
-        const byte_count: usize = @as(usize, chunk) * 512;
-        for (0..byte_count) |i| {
-            buf[buf_off + i] = src[i];
+        // Scatter DMA data to caller buffer
+        for (0..batch_count) |i| {
+            const src: [*]const u8 = @ptrFromInt(dma_pool_virt[i]);
+            const byte_count: usize = @as(usize, batch_chunks[i]) * 512;
+            for (0..byte_count) |j| {
+                buf[buf_off + j] = src[j];
+            }
+            buf_off += byte_count;
         }
-
-        remaining -= chunk;
-        cur_sector += chunk;
-        buf_off += byte_count;
     }
 
     return true;
 }
 
-/// Write sectors to NVMe. API matches virtio_blk.writeSectors().
+/// Write sectors to NVMe using batched I/O. API matches
+/// virtio_blk.writeSectors().
 pub fn writeSectors(sector: u64, count: u32, buf: [*]const u8) bool {
     if (!initialized) return false;
 
-    asm volatile ("cli");
-    defer asm volatile ("sti");
+    const flags = io_lock.acquire();
+    defer io_lock.release(flags);
 
     const sectors_per_page: u32 = 4096 / sector_size;
     const ext_sectors_per_cmd: u32 = @min(sectors_per_page * (sector_size / 512), 8);
@@ -641,35 +720,60 @@ pub fn writeSectors(sector: u64, count: u32, buf: [*]const u8) bool {
     var buf_off: usize = 0;
 
     while (remaining > 0) {
-        const chunk = @min(remaining, ext_sectors_per_cmd);
+        var batch_count: usize = 0;
 
-        // Copy caller data to DMA buffer
-        const dst: [*]u8 = @ptrFromInt(dma_buf_virt);
-        const byte_count: usize = @as(usize, chunk) * 512;
-        for (0..byte_count) |i| {
-            dst[i] = buf[buf_off + i];
+        const sq: [*]volatile SqEntry = @ptrFromInt(io_sq_virt);
+
+        // Gather data into DMA pages and fill the SQ
+        while (batch_count < BATCH_DEPTH and remaining > 0) {
+            const chunk = @min(remaining, ext_sectors_per_cmd);
+            const byte_count: usize = @as(usize, chunk) * 512;
+
+            // Copy caller data to this batch slot's DMA page
+            const dst: [*]u8 = @ptrFromInt(dma_pool_virt[batch_count]);
+            for (0..byte_count) |i| {
+                dst[i] = buf[buf_off + i];
+            }
+
+            const lba = (cur_sector * 512) / sector_size;
+            const nlb: u32 = ((chunk * 512) + sector_size - 1) / sector_size;
+
+            const cid = io_cid;
+            io_cid +%= 1;
+            if (io_cid == 0) io_cid = 1;
+
+            var cmd = makeSqEntry();
+            cmd.cdw0 = @as(u32, NVM_WRITE) | (@as(u32, cid) << 16);
+            cmd.nsid = namespace_id;
+            cmd.prp1 = dma_pool_phys[batch_count];
+            cmd.cdw10 = @truncate(lba);
+            cmd.cdw11 = @truncate(lba >> 32);
+            cmd.cdw12 = nlb - 1;
+
+            sq[io_sq_tail] = cmd;
+            io_sq_tail += 1;
+            if (io_sq_tail >= IO_QUEUE_DEPTH) io_sq_tail = 0;
+
+            batch_count += 1;
+
+            remaining -= chunk;
+            cur_sector += chunk;
+            buf_off += byte_count;
         }
 
-        const lba = (cur_sector * 512) / sector_size;
-        const nlb: u32 = ((chunk * 512) + sector_size - 1) / sector_size;
+        if (batch_count == 0) break;
 
-        var cmd = makeSqEntry();
-        cmd.cdw0 = @as(u32, NVM_WRITE) | (@as(u32, io_cid) << 16);
-        io_cid +%= 1;
-        if (io_cid == 0) io_cid = 1;
-        cmd.nsid = namespace_id;
-        cmd.prp1 = dma_buf_phys;
-        cmd.cdw10 = @truncate(lba);
-        cmd.cdw11 = @truncate(lba >> 32);
-        cmd.cdw12 = nlb - 1;
+        total_commands += batch_count;
 
-        if (!submitIo(&cmd)) {
+        // Ring SQ doorbell ONCE
+        writeReg32(sqDoorbell(1), io_sq_tail);
+
+        // Reap all completions
+        const reaped = reapCompletions(batch_count);
+        if (reaped < batch_count) {
+            log.err("write_batch_incomplete", .{ .reaped = @as(u64, reaped), .expected = @as(u64, batch_count) });
             return false;
         }
-
-        remaining -= chunk;
-        cur_sector += chunk;
-        buf_off += byte_count;
     }
 
     return true;

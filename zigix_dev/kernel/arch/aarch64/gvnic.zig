@@ -21,6 +21,10 @@ const uart = @import("uart.zig");
 const pci = @import("pci.zig");
 const pmm = @import("pmm.zig");
 const gicv3 = @import("gicv3.zig");
+const spinlock = @import("spinlock.zig");
+const fdt = @import("fdt.zig");
+const acpi = @import("acpi");
+const smp = @import("smp.zig");
 
 // ---- gVNIC register offsets (BAR0, big-endian) ----
 
@@ -77,8 +81,10 @@ const RX_BUF_SIZE: u16 = 2048;
 // Number of RX buffers to pre-post
 const NUM_RX_BUFS: u16 = 128;
 
-// Kernel-side packet ring (same as virtio-net)
-const RX_RING_SLOTS: usize = 32;
+// Kernel-side packet ring (same pattern as virtio-net). 512 slots ≈ 760 KiB
+// static — sized so IRQ-rate bursts no longer lap the 100 Hz consumer; on
+// overflow packets are DROPPED (counted), never overwritten.
+const RX_RING_SLOTS: usize = 512;
 const MAX_PKT_SIZE: usize = 1524;
 
 // ---- DQO Descriptor structures (little-endian, packed) ----
@@ -195,43 +201,95 @@ var rx_queue_entries: u16 = 256;
 var num_counters: u16 = 0;
 var queue_format: u8 = QUEUE_FORMAT_DQO_RDA; // Negotiated from device options
 
-// TX state
-var tx_ring: [*]TxPktDesc = undefined;
-var tx_ring_phys: u64 = 0;
-var tx_comp_ring: [*]TxCompDesc = undefined;
-var tx_comp_phys: u64 = 0;
-var tx_res: *QueueResources = undefined;
-var tx_res_phys: u64 = 0;
-var tx_tail: u16 = 0;
-var tx_comp_head: u16 = 0;
-var tx_comp_gen: u1 = 0;
-var tx_buf_phys: u64 = 0; // Single TX bounce buffer
-var tx_buf_virt: [*]u8 = undefined;
+// ---- Multi-queue configuration ----
+//
+// The device reports default_num_queues at DESCRIBE_DEVICE (4 on GCE c3/c4a
+// shapes). We create N = min(MAX_QUEUES, device default, device max TX/RX,
+// CPU count) TX/RX queue pairs. Notification blocks follow the Linux gve
+// layout: TX queue q -> block q, RX queue q -> block N + q (N = pairs
+// configured), so the proven single-queue layout (TX=0, RX=1) is exactly
+// the N=1 special case.
+// If the device rejects CREATE_*_QUEUE for an id > 0, we fall back to the
+// pairs created so far and log it — the driver is correct either way.
+pub const MAX_QUEUES: u16 = 4;
+var num_queues: u16 = 1; // active queue pairs (finalized during init)
+var target_queues: u16 = 1; // planned pairs (fixes the ntfy-block layout)
+var configured_ntfy_blks: u32 = 0; // as sent in CONFIGURE_RESOURCES
 
-// RX state
-var rx_buf_ring: [*]RxBufDesc = undefined;
-var rx_buf_ring_phys: u64 = 0;
-var rx_comp_ring: [*]RxCompDesc = undefined;
-var rx_comp_phys: u64 = 0;
-var rx_res: *QueueResources = undefined;
-var rx_res_phys: u64 = 0;
-var rx_buf_tail: u16 = 0;
-pub var rx_comp_head: u16 = 0;
-pub var rx_comp_gen: u1 = 0;
+/// Notification-block ids, matching Linux gve (gve_tx_idx_to_ntfy /
+/// gve_rx_idx_to_ntfy): TX queue q -> block q; RX queue q -> block
+/// (num_ntfy_blks/2) + q. The @max keeps the legacy no-MSI-X path
+/// (configured_ntfy_blks == 0, single queue) on the proven RX block 1.
+fn txNtfyId(qid: u16) u32 {
+    return qid;
+}
+fn rxNtfyId(qid: u16) u32 {
+    return @max(configured_ntfy_blks / 2, 1) + qid;
+}
 
-// RX packet buffers (DMA)
-var rx_bufs_phys: [NUM_RX_BUFS]u64 = @splat(0);
-var rx_bufs_virt: [NUM_RX_BUFS][*]u8 = undefined;
+/// Per-queue TX state. transmit() claims the slot at .tail, copies the frame
+/// into that slot's dedicated bounce page and returns after ringing the
+/// doorbell — completions are reaped asynchronously via compl_tag (slot
+/// index) in reapTxCompletionsLocked(). Each queue has its own lock, ring,
+/// completion ring and bounce pages, so TX on different queues never
+/// contends.
+const TxQueue = struct {
+    ring: [*]TxPktDesc = undefined,
+    ring_phys: u64 = 0,
+    comp_ring: [*]TxCompDesc = undefined,
+    comp_phys: u64 = 0,
+    res: *QueueResources = undefined,
+    res_phys: u64 = 0,
+    tail: u16 = 0,
+    comp_head: u16 = 0,
+    comp_gen: u1 = 0,
+    // Per-slot TX bounce buffers (one DMA page per TX ring slot).
+    bufs_phys: [TX_RING_SIZE]u64 = @splat(0),
+    bufs_virt: [TX_RING_SIZE][*]u8 = undefined,
+    slot_busy: [TX_RING_SIZE]bool = @splat(false),
+    in_flight: u16 = 0,
+    db_index: u32 = 0,
+    ring_size: u16 = TX_RING_SIZE,
+    comp_size: u16 = TX_COMP_RING_SIZE,
+    lock: spinlock.IrqSpinlock = .{},
+};
 
-// Doorbell indices (from queue resources, converted from BE)
-var tx_db_index: u32 = 0;
-var rx_db_index: u32 = 0;
+/// Per-queue RX state: buffer-posting ring, completion ring and a private
+/// 128-buffer pool (buf_id space is per-queue). All queues drain into the
+/// single shared kernel rx_ring below (one producer: handleIrq under
+/// rx_busy; one consumer: the elected net.poll).
+const RxQueue = struct {
+    buf_ring: [*]RxBufDesc = undefined,
+    buf_ring_phys: u64 = 0,
+    comp_ring: [*]RxCompDesc = undefined,
+    comp_phys: u64 = 0,
+    res: *QueueResources = undefined,
+    res_phys: u64 = 0,
+    buf_tail: u16 = 0,
+    comp_head: u16 = 0,
+    comp_gen: u1 = 0,
+    bufs_phys: [NUM_RX_BUFS]u64 = @splat(0),
+    bufs_virt: [NUM_RX_BUFS][*]u8 = undefined,
+    db_index: u32 = 0,
+    buf_ring_size: u16 = RX_BUF_RING_SIZE,
+    comp_size: u16 = RX_COMP_RING_SIZE,
+};
 
-// Actual ring sizes (set from device-reported values at queue creation)
-var actual_tx_ring_size: u16 = TX_RING_SIZE;
-var actual_tx_comp_size: u16 = TX_COMP_RING_SIZE;
-var actual_rx_buf_size: u16 = RX_BUF_RING_SIZE;
-var actual_rx_comp_size: u16 = RX_COMP_RING_SIZE;
+var txqs: [MAX_QUEUES]TxQueue = @as([MAX_QUEUES]TxQueue, @splat(.{}));
+var rxqs: [MAX_QUEUES]RxQueue = @as([MAX_QUEUES]RxQueue, @splat(.{}));
+
+// Aggregate TX counters (across all queues)
+pub var tx_drops: u64 = 0; // Frames dropped because a TX ring stayed full (all queues)
+var tx_drop_logged: u32 = 0;
+
+/// Total in-flight TX frames across all queues (telemetry; approximate —
+/// each queue's counter is read without its lock).
+pub fn txInFlight() u32 {
+    var total: u32 = 0;
+    var qi: u16 = 0;
+    while (qi < num_queues) : (qi += 1) total += txqs[qi].in_flight;
+    return total;
+}
 
 // Counter and IRQ arrays
 var counter_array: [*]u32 = undefined;
@@ -251,6 +309,9 @@ var rx_ring: [RX_RING_SLOTS][MAX_PKT_SIZE]u8 = undefined;
 var rx_ring_len: [RX_RING_SLOTS]u16 = @splat(0);
 pub var rx_ring_head: u32 = 0;
 pub var rx_ring_tail: u32 = 0;
+pub var rx_drops: u64 = 0; // Packets dropped because the kernel ring was full
+var rx_drop_logged: u32 = 0;
+var rx_desyncs: u32 = 0; // Consumer-overran-producer recoveries (should stay 0)
 
 var initialized = false;
 pub var irq: u32 = 0;
@@ -436,8 +497,10 @@ fn setupMsix(dev: *const pci.PciDevice) u16 {
 
     uart.print("[gvnic] MSI-X target addr={x} (ITS={})\n", .{ msix_target, @as(u8, if (gicv3.translater_addr != 0) 1 else 0) });
 
+    // Program up to 16 entries — enough for 2*MAX_QUEUES notification
+    // blocks + the management vector.
     var vec: u16 = 0;
-    while (vec < table_size and vec < 8) : (vec += 1) {
+    while (vec < table_size and vec < 16) : (vec += 1) {
         const entry_addr = msix_table_bar + @as(usize, vec) * 16;
         const entry_lo: *volatile u32 = @ptrFromInt(entry_addr);
         const entry_hi: *volatile u32 = @ptrFromInt(entry_addr + 4);
@@ -716,9 +779,16 @@ fn aqDescribeDevice() bool {
 fn aqConfigureResources() bool {
     const actual_counters: u32 = if (num_counters > 0) @as(u32, num_counters) else 2;
 
-    // CONFIGURE_RESOURCES passes with 0 ntfy_blks. The issue is in the
-    // notification block parameters. Try both msix_base_idx values.
-    const num_ntfy_blks: u32 = if (msix_num_vectors >= 3) 2 else 0;
+    // 2 notification blocks per queue pair (TX=2q, RX=2q+1). Needs one
+    // spare MSI-X vector for management. CONFIGURE_RESOURCES passes with
+    // 0 ntfy_blks when MSI-X is unavailable (legacy IRQ fallback).
+    const num_ntfy_blks: u32 = if (msix_num_vectors >= 2 * @as(u32, target_queues) + 1)
+        2 * @as(u32, target_queues)
+    else if (msix_num_vectors >= 3)
+        2
+    else
+        0;
+    configured_ntfy_blks = num_ntfy_blks;
 
     uart.print("[gvnic] Configuring: counters={} ntfy_blks={} msix_vecs={} format={x}\n", .{ actual_counters, num_ntfy_blks, msix_num_vectors, queue_format });
 
@@ -759,49 +829,47 @@ fn aqConfigureResources() bool {
     return aqSubmit(&cmd);
 }
 
-fn aqCreateTxQueue() bool {
-    // Use device-reported queue size (from DESCRIBE_DEVICE)
-    const ring_size = tx_queue_entries;
-    uart.print("[gvnic] Creating TX queue: ring_size={}\n", .{ring_size});
+fn aqCreateTxQueue(qid: u16) bool {
+    const q = &txqs[qid];
+    // Use device-reported queue size (from DESCRIBE_DEVICE), clamped to the
+    // per-slot bounce-buffer capacity so compl_tag always indexes q.bufs_*.
+    // (The device is told this size in CREATE_TX_QUEUE, so the clamp is safe.)
+    const ring_size: u16 = @min(tx_queue_entries, TX_RING_SIZE);
+    uart.print("[gvnic] Creating TX queue {}: ring_size={}\n", .{ qid, ring_size });
 
     // Allocate TX descriptor ring (16 bytes per descriptor)
     const ring_bytes = @as(usize, ring_size) * @sizeOf(TxPktDesc);
     const ring_pages = (ring_bytes + PAGE_SIZE - 1) / PAGE_SIZE;
     const ring_dma = allocDmaPages(ring_pages);
-    tx_ring = @ptrCast(@alignCast(ring_dma.virt));
-    tx_ring_phys = ring_dma.phys;
+    q.ring = @ptrCast(@alignCast(ring_dma.virt));
+    q.ring_phys = ring_dma.phys;
 
     // Allocate TX completion ring (8 bytes per descriptor)
     const comp_bytes = @as(usize, ring_size) * @sizeOf(TxCompDesc);
     const comp_pages = (comp_bytes + PAGE_SIZE - 1) / PAGE_SIZE;
     const comp_dma = allocDmaPages(comp_pages);
-    tx_comp_ring = @ptrCast(@alignCast(comp_dma.virt));
-    tx_comp_phys = comp_dma.phys;
+    q.comp_ring = @ptrCast(@alignCast(comp_dma.virt));
+    q.comp_phys = comp_dma.phys;
 
     // Allocate queue resources (device writes doorbell index here)
     const res_dma = allocDmaPage();
-    tx_res = @ptrCast(@alignCast(res_dma.virt));
-    tx_res_phys = res_dma.phys;
-
-    // TX bounce buffer (single packet)
-    const buf_dma = allocDmaPage();
-    tx_buf_virt = buf_dma.virt;
-    tx_buf_phys = buf_dma.phys;
+    q.res = @ptrCast(@alignCast(res_dma.virt));
+    q.res_phys = res_dma.phys;
 
     var cmd: AdminCmd = .{ .opcode = @byteSwap(@as(u32, AQ_CREATE_TX_QUEUE)), .status = 0, .payload = @splat(0) };
-    // payload[0:4] = queue_id (be32) = 0
-    writeBe32InPayload(&cmd.payload, 0, 0);
+    // payload[0:4] = queue_id (be32)
+    writeBe32InPayload(&cmd.payload, 0, qid);
     // payload[4:8] = reserved = 0
     // payload[8:16] = queue_resources_addr (be64)
-    writeBe64InPayload(&cmd.payload, 8, tx_res_phys);
+    writeBe64InPayload(&cmd.payload, 8, q.res_phys);
     // payload[16:24] = tx_ring_addr (be64)
-    writeBe64InPayload(&cmd.payload, 16, tx_ring_phys);
+    writeBe64InPayload(&cmd.payload, 16, q.ring_phys);
     // payload[24:28] = queue_page_list_id (be32) = 0xFFFFFFFF (RDA mode)
     writeBe32InPayload(&cmd.payload, 24, 0xFFFFFFFF);
-    // payload[28:32] = ntfy_id (be32) = 0
-    writeBe32InPayload(&cmd.payload, 28, 0);
+    // payload[28:32] = ntfy_id (be32) = txNtfyId(qid) (Linux gve layout)
+    writeBe32InPayload(&cmd.payload, 28, txNtfyId(qid));
     // payload[32:40] = tx_comp_ring_addr (be64)
-    writeBe64InPayload(&cmd.payload, 32, tx_comp_phys);
+    writeBe64InPayload(&cmd.payload, 32, q.comp_phys);
     // payload[40:42] = tx_ring_size (be16) — use device-reported size
     cmd.payload[40] = @truncate(ring_size >> 8);
     cmd.payload[41] = @truncate(ring_size);
@@ -811,38 +879,50 @@ fn aqCreateTxQueue() bool {
 
     if (!aqSubmit(&cmd)) return false;
 
+    // Per-slot TX bounce buffers: one DMA page per ring slot so frames can
+    // be enqueued back-to-back without waiting for completions. Allocated
+    // only after the device accepted the queue, so a multi-queue fallback
+    // does not strand ring_size DMA pages.
+    var slot: usize = 0;
+    while (slot < ring_size) : (slot += 1) {
+        const buf_dma = allocDmaPage();
+        q.bufs_virt[slot] = buf_dma.virt;
+        q.bufs_phys[slot] = buf_dma.phys;
+    }
+
     // Read doorbell index (big-endian from device)
-    dmaInvalidateRange(@intFromPtr(tx_res), @sizeOf(QueueResources));
-    tx_db_index = @byteSwap(tx_res.db_index);
-    actual_tx_ring_size = tx_queue_entries;
-    actual_tx_comp_size = tx_queue_entries;
-    uart.print("[gvnic] TX queue created, doorbell={}\n", .{tx_db_index});
+    dmaInvalidateRange(@intFromPtr(q.res), @sizeOf(QueueResources));
+    q.db_index = @byteSwap(q.res.db_index);
+    q.ring_size = ring_size;
+    q.comp_size = ring_size;
+    uart.print("[gvnic] TX queue {} created, doorbell={}\n", .{ qid, q.db_index });
     return true;
 }
 
-fn aqCreateRxQueue() bool {
+fn aqCreateRxQueue(qid: u16) bool {
+    const q = &rxqs[qid];
     // Use device-reported queue size
     const ring_size = rx_queue_entries;
-    uart.print("[gvnic] Creating RX queue: ring_size={}\n", .{ring_size});
+    uart.print("[gvnic] Creating RX queue {}: ring_size={}\n", .{ qid, ring_size });
 
     // Allocate RX buffer descriptor ring (32 bytes per descriptor)
     const buf_bytes = @as(usize, ring_size) * @sizeOf(RxBufDesc);
     const buf_pages = (buf_bytes + PAGE_SIZE - 1) / PAGE_SIZE;
     const buf_dma = allocDmaPages(buf_pages);
-    rx_buf_ring = @ptrCast(@alignCast(buf_dma.virt));
-    rx_buf_ring_phys = buf_dma.phys;
+    q.buf_ring = @ptrCast(@alignCast(buf_dma.virt));
+    q.buf_ring_phys = buf_dma.phys;
 
     // Allocate RX completion ring (32 bytes per descriptor, GCE DQO format)
     const comp_bytes = @as(usize, ring_size) * @sizeOf(RxCompDesc);
     const comp_pages = (comp_bytes + PAGE_SIZE - 1) / PAGE_SIZE;
     const comp_dma = allocDmaPages(comp_pages);
-    rx_comp_ring = @ptrCast(@alignCast(comp_dma.virt));
-    rx_comp_phys = comp_dma.phys;
+    q.comp_ring = @ptrCast(@alignCast(comp_dma.virt));
+    q.comp_phys = comp_dma.phys;
 
     // Queue resources
     const res_dma = allocDmaPage();
-    rx_res = @ptrCast(@alignCast(res_dma.virt));
-    rx_res_phys = res_dma.phys;
+    q.res = @ptrCast(@alignCast(res_dma.virt));
+    q.res_phys = res_dma.phys;
 
     // Linux struct gve_adminq_create_rx_queue:
     //   0: queue_id (be32)
@@ -862,13 +942,13 @@ fn aqCreateRxQueue() bool {
     //   rx_desc_ring_addr = completion queue (NOT descriptors)
     //   rx_data_ring_addr = buffer queue (NOT data ring)
     var cmd: AdminCmd = .{ .opcode = @byteSwap(@as(u32, AQ_CREATE_RX_QUEUE)), .status = 0, .payload = @splat(0) };
-    writeBe32InPayload(&cmd.payload, 0, 0); // queue_id = 0
+    writeBe32InPayload(&cmd.payload, 0, qid); // queue_id
     // index = 0 (payload[4:8])
-    // ntfy_id = 1 (RX gets second notification block; TX gets 0)
-    writeBe32InPayload(&cmd.payload, 12, 1);
-    writeBe64InPayload(&cmd.payload, 16, rx_res_phys);
-    writeBe64InPayload(&cmd.payload, 24, rx_comp_phys); // DQO: completion ring
-    writeBe64InPayload(&cmd.payload, 32, rx_buf_ring_phys); // DQO: buffer posting ring
+    // ntfy_id = rxNtfyId(qid) (Linux gve layout; RX of queue 0 keeps 1)
+    writeBe32InPayload(&cmd.payload, 12, rxNtfyId(qid));
+    writeBe64InPayload(&cmd.payload, 16, q.res_phys);
+    writeBe64InPayload(&cmd.payload, 24, q.comp_phys); // DQO: completion ring
+    writeBe64InPayload(&cmd.payload, 32, q.buf_ring_phys); // DQO: buffer posting ring
     writeBe32InPayload(&cmd.payload, 40, 0xFFFFFFFF); // RDA mode
     // rx_ring_size = completion ring size (DQO)
     cmd.payload[44] = @truncate(ring_size >> 8);
@@ -882,43 +962,39 @@ fn aqCreateRxQueue() bool {
 
     if (!aqSubmit(&cmd)) return false;
 
-    dmaInvalidateRange(@intFromPtr(rx_res), @sizeOf(QueueResources));
-    rx_db_index = @byteSwap(rx_res.db_index);
-    actual_rx_buf_size = rx_queue_entries;
-    actual_rx_comp_size = rx_queue_entries;
-    uart.print("[gvnic] RX queue created, doorbell={}\n", .{rx_db_index});
+    dmaInvalidateRange(@intFromPtr(q.res), @sizeOf(QueueResources));
+    q.db_index = @byteSwap(q.res.db_index);
+    q.buf_ring_size = rx_queue_entries;
+    q.comp_size = rx_queue_entries;
+    uart.print("[gvnic] RX queue {} created, doorbell={}\n", .{ qid, q.db_index });
     return true;
 }
 
-fn postRxBuffers() void {
-    // Allocate DMA buffers and post to RX buffer descriptor ring
+fn postRxBuffers(qid: u16) void {
+    const q = &rxqs[qid];
+    // Allocate DMA buffers and post to this queue's buffer descriptor ring
     var i: u16 = 0;
     while (i < NUM_RX_BUFS) : (i += 1) {
         const buf = allocDmaPage();
-        rx_bufs_phys[i] = buf.phys;
-        rx_bufs_virt[i] = buf.virt;
+        q.bufs_phys[i] = buf.phys;
+        q.bufs_virt[i] = buf.virt;
 
-        rx_buf_ring[rx_buf_tail].buf_id = i;
-        rx_buf_ring[rx_buf_tail].buf_addr = buf.phys;
-        rx_buf_ring[rx_buf_tail].header_buf_addr = 0;
-        rx_buf_ring[rx_buf_tail].reserved0 = 0;
-        rx_buf_ring[rx_buf_tail].reserved1 = 0;
-        rx_buf_ring[rx_buf_tail].reserved2 = 0;
+        q.buf_ring[q.buf_tail].buf_id = i;
+        q.buf_ring[q.buf_tail].buf_addr = buf.phys;
+        q.buf_ring[q.buf_tail].header_buf_addr = 0;
+        q.buf_ring[q.buf_tail].reserved0 = 0;
+        q.buf_ring[q.buf_tail].reserved1 = 0;
+        q.buf_ring[q.buf_tail].reserved2 = 0;
 
-        rx_buf_tail = (rx_buf_tail + 1) % actual_rx_buf_size;
+        q.buf_tail = (q.buf_tail + 1) % q.buf_ring_size;
     }
 
-    // Dump first RX buffer descriptor for debugging
-    uart.print("[gvnic] RX buf[0]: id={} addr={x} hdr={x}\n", .{
-        rx_buf_ring[0].buf_id, rx_buf_ring[0].buf_addr, rx_buf_ring[0].header_buf_addr,
-    });
-
     // Flush buffer ring to make descriptors visible to device
-    dmaFlushRange(@intFromPtr(rx_buf_ring), @as(usize, rx_buf_tail) * @sizeOf(RxBufDesc));
+    dmaFlushRange(@intFromPtr(q.buf_ring), @as(usize, q.buf_tail) * @sizeOf(RxBufDesc));
 
     // Ring RX doorbell
-    writeDb32(rx_db_index, rx_buf_tail);
-    uart.print("[gvnic] {} RX buffers posted, tail={} db={x}\n", .{ NUM_RX_BUFS, rx_buf_tail, rx_db_index });
+    writeDb32(q.db_index, q.buf_tail);
+    uart.print("[gvnic] q{}: {} RX buffers posted, tail={} db={x}\n", .{ qid, NUM_RX_BUFS, q.buf_tail, q.db_index });
 }
 
 // ---- Notification block interrupt enable ----
@@ -929,7 +1005,9 @@ const GVE_ITR_CLEAR_PBA_BIT_DQO: u32 = 1 << 1;
 const GVE_ITR_NO_UPDATE_DQO: u32 = 3 << 3;
 
 fn enableNotifyBlockIrqs() void {
-    const num_ntfy_blks: u32 = if (msix_num_vectors >= 3) 2 else 0;
+    // Enable one TX + one RX block per active queue pair (Linux gve
+    // layout: TX=q, RX=N+q), never more than were configured.
+    const num_ntfy_blks: u32 = configured_ntfy_blks;
 
     // Invalidate the irq_db_indices DMA buffer — device wrote indices here
     dmaInvalidateRange(@intFromPtr(irq_db_indices), num_ntfy_blks * 64);
@@ -946,7 +1024,7 @@ fn enableNotifyBlockIrqs() void {
 
         // Write ITR enable with 20us coalesce interval for RX, 50us for TX
         // Interval in 2us units, shifted left by 5
-        const interval_us: u32 = if (i == 0) 50 / 2 else 20 / 2; // TX=0, RX=1
+        const interval_us: u32 = if (i < num_ntfy_blks / 2) 50 / 2 else 20 / 2; // TX=first half, RX=second half
         const itr_val = GVE_ITR_ENABLE_BIT_DQO | GVE_ITR_CLEAR_PBA_BIT_DQO |
             ((interval_us & 0xFFF) << 5);
 
@@ -1081,26 +1159,71 @@ pub fn init(dev: *const pci.PciDevice, bar2_addr: u64) bool {
         }
     }
 
+    // Decide the multi-queue target: device default (DESCRIBE_DEVICE),
+    // device max (BAR registers), CPU count and MAX_QUEUES all cap it;
+    // MSI-X must supply 2 notification vectors per pair + 1 management.
+    // NIC init runs before secondary CPUs boot, so the CPU count comes
+    // from the platform topology (FDT, then ACPI MADT — the same sources
+    // boot.zig uses to decide how many CPUs to start).
+    {
+        const cpus_topo: u16 = if (fdt.config.valid and fdt.config.cpu_count > 1)
+            fdt.config.cpu_count
+        else if (acpi.parser.config.valid and acpi.parser.config.cpu_count > 0)
+            acpi.parser.config.cpu_count
+        else
+            1;
+        const dev_default: u16 = if (default_num_queues > 0) default_num_queues else 1;
+        const dev_max: u16 = @intCast(@min(@max(max_tx, 1), @max(max_rx, 1), 0xFFFF));
+        target_queues = @min(MAX_QUEUES, @min(dev_default, @min(dev_max, @max(cpus_topo, 1))));
+        if (nvecs == 0) {
+            target_queues = 1; // legacy IRQ fallback — single queue
+        } else while (target_queues > 1 and nvecs < 2 * target_queues + 1) {
+            target_queues -= 1;
+        }
+        uart.print("[gvnic] Queue target: {} (default={} max_tx={} max_rx={} cpus={} msix={})\n", .{
+            target_queues, dev_default, max_tx, max_rx, cpus_topo, nvecs,
+        });
+    }
+
     // Configure resources (counters, IRQ doorbells, queue format)
     if (!aqConfigureResources()) {
         uart.writeString("[gvnic] CONFIGURE_RESOURCES failed\n");
         return false;
     }
 
-    // Create TX queue
-    if (!aqCreateTxQueue()) {
-        uart.writeString("[gvnic] CREATE_TX_QUEUE failed\n");
-        return false;
+    // Create TX/RX queue pairs. Queue 0 is mandatory; if the device
+    // rejects a CREATE for a later pair we fall back to what succeeded.
+    var created: u16 = 0;
+    var qi: u16 = 0;
+    while (qi < target_queues) : (qi += 1) {
+        if (!aqCreateTxQueue(qi)) {
+            if (qi == 0) {
+                uart.writeString("[gvnic] CREATE_TX_QUEUE failed\n");
+                return false;
+            }
+            uart.print("[gvnic] CREATE_TX_QUEUE {} rejected — falling back to {} queue pair(s)\n", .{ qi, created });
+            break;
+        }
+        if (!aqCreateRxQueue(qi)) {
+            if (qi == 0) {
+                uart.writeString("[gvnic] CREATE_RX_QUEUE failed\n");
+                return false;
+            }
+            // TX queue qi exists but has no RX partner — it is simply
+            // never used (we never ring its doorbell). Harmless.
+            uart.print("[gvnic] CREATE_RX_QUEUE {} rejected — falling back to {} queue pair(s)\n", .{ qi, created });
+            break;
+        }
+        created += 1;
     }
+    num_queues = created;
 
-    // Create RX queue
-    if (!aqCreateRxQueue()) {
-        uart.writeString("[gvnic] CREATE_RX_QUEUE failed\n");
-        return false;
+    // Post initial RX buffers on every active queue
+    qi = 0;
+    while (qi < num_queues) : (qi += 1) {
+        postRxBuffers(qi);
     }
-
-    // Post initial RX buffers
-    postRxBuffers();
+    uart.print("[gvnic] {} TX/RX queue pair(s) active\n", .{num_queues});
 
     // Enable notification block interrupts (CRITICAL — without this, no RX)
     // The device wrote IRQ doorbell indices into irq_db_indices DMA buffer
@@ -1137,119 +1260,271 @@ pub fn isInitialized() bool {
 
 /// Transmit a raw Ethernet frame (no virtio header needed).
 var tx_log_count: u32 = 0;
+
+/// TX path serialization: each queue's transmit shares .tail / .slot_busy /
+/// .comp_head across every caller landing on that queue (syscall senders on
+/// any CPU, TCP retransmit from timer-tick net.poll, completion reaping
+/// from handleIrq). Unlocked concurrent entry interleaves frames and
+/// desyncs the completion generation bit — hence a per-queue IrqSpinlock.
+/// The hold is short: reap + copy + descriptor + doorbell — no completion
+/// wait on the fast path. Different queues never contend.
+///
+/// Reap TX completions from one queue's DQO completion ring, freeing
+/// bounce-buffer slots (identified by compl_tag = slot index) for reuse.
+/// Must be called with q.lock held. Returns the number of slots freed.
+fn reapTxCompletionsLocked(q: *TxQueue) u32 {
+    var reaped: u32 = 0;
+    while (true) {
+        dmaInvalidateRange(@intFromPtr(&q.comp_ring[q.comp_head]), @sizeOf(TxCompDesc));
+        const comp = q.comp_ring[q.comp_head];
+        const gen: u1 = @truncate((comp.id_type_gen >> 15) & 1);
+        if (gen == q.comp_gen) break; // No new completion
+
+        const tag = comp.compl_tag;
+        if (tag < q.ring_size and q.slot_busy[tag]) {
+            q.slot_busy[tag] = false;
+            if (q.in_flight > 0) q.in_flight -= 1;
+            reaped += 1;
+        }
+        // Completions for a non-busy slot (duplicate/miss types) are ignored.
+
+        q.comp_head = (q.comp_head + 1) % q.comp_size;
+        if (q.comp_head == 0) q.comp_gen ^= 1;
+    }
+    return reaped;
+}
+
+/// Reap TX completions on every active queue (takes each queue's lock).
+/// Called from handleIrq so in-flight slots drain continuously without
+/// transmit() ever waiting on the device.
+pub fn reapTxCompletions() void {
+    if (!initialized) return;
+    var qi: u16 = 0;
+    while (qi < num_queues) : (qi += 1) {
+        const q = &txqs[qi];
+        q.lock.acquire();
+        defer q.lock.release();
+        _ = reapTxCompletionsLocked(q);
+    }
+}
+
+/// Asynchronous transmit: claims the next free TX ring slot, copies the
+/// frame into that slot's dedicated bounce page, rings the doorbell and
+/// returns. Only when ALL slots are in flight does it spin (bounded) for a
+/// completion; if none arrives the frame is dropped and counted.
+/// Queue selection: current CPU mod active queues — cheap, stable per CPU,
+/// and spreads senders across TX rings without shared state.
 pub fn transmit(data: []const u8) bool {
     if (!initialized) return false;
     if (data.len > PAGE_SIZE or data.len == 0) return false;
 
-    // Copy frame to TX DMA bounce buffer
-    for (0..data.len) |i| tx_buf_virt[i] = data[i];
+    const q = &txqs[@as(u16, @intCast(smp.cpuId() % num_queues))];
 
-    // Build TX packet descriptor
-    const idx = tx_tail;
-    tx_ring[idx] = .{
-        .buf_addr = tx_buf_phys,
+    q.lock.acquire();
+    defer q.lock.release();
+
+    // Opportunistically free completed slots (cheap; keeps the ring
+    // draining even between handleIrq runs).
+    _ = reapTxCompletionsLocked(q);
+
+    // Ring full: the slot at q.tail is still in flight. Bounded spin on
+    // the completion ring — this path is only reachable with every slot
+    // outstanding, unlike the old unconditional per-packet stall.
+    if (q.slot_busy[q.tail]) {
+        var spin: u32 = 0;
+        while (spin < 1_000_000) : (spin += 1) {
+            _ = reapTxCompletionsLocked(q);
+            if (!q.slot_busy[q.tail]) break;
+            asm volatile ("yield");
+        }
+        if (q.slot_busy[q.tail]) {
+            // Atomic: different queues drop under different locks.
+            const drops = @atomicRmw(u64, &tx_drops, .Add, 1, .monotonic) + 1;
+            if (tx_drop_logged < 5 or drops % 1000 == 0) {
+                tx_drop_logged += 1;
+                uart.print("[gvnic] TX ring full: frame dropped (total {})\n", .{drops});
+            }
+            return false;
+        }
+    }
+
+    // Claim the slot and copy the frame into its dedicated bounce page.
+    const idx = q.tail;
+    const buf = q.bufs_virt[idx];
+    for (0..data.len) |i| buf[i] = data[i];
+
+    // Build TX packet descriptor (compl_tag = slot index, echoed back in
+    // the completion so reapTxCompletionsLocked can free this exact slot)
+    q.ring[idx] = .{
+        .buf_addr = q.bufs_phys[idx],
         .dtype_flags = TX_DESC_DTYPE_PKT | (1 << 5) | (1 << 7), // dtype=0x0C, eop=1, report=1
         .reserved = 0,
         .compl_tag = idx,
         .buf_size = @truncate(data.len),
     };
 
-    tx_tail = (tx_tail + 1) % actual_tx_ring_size;
+    q.slot_busy[idx] = true;
+    q.in_flight += 1;
+    q.tail = (q.tail + 1) % q.ring_size;
 
     // Flush TX descriptor and bounce buffer to make visible to device
-    dmaFlushRange(@intFromPtr(&tx_ring[idx]), @sizeOf(TxPktDesc));
-    dmaFlushRange(@intFromPtr(tx_buf_virt), data.len);
+    dmaFlushRange(@intFromPtr(&q.ring[idx]), @sizeOf(TxPktDesc));
+    dmaFlushRange(@intFromPtr(buf), data.len);
 
-    // Ring TX doorbell
-    writeDb32(tx_db_index, tx_tail);
-
-    if (tx_log_count < 3) {
-        uart.print("[gvnic] TX: len={}\n", .{data.len});
-    }
-
-    // Poll for TX completion (synchronous for simplicity)
-    var spin: u32 = 0;
-    while (spin < 1_000_000) : (spin += 1) {
-        dmaInvalidateRange(@intFromPtr(&tx_comp_ring[tx_comp_head]), @sizeOf(TxCompDesc));
-        const comp = tx_comp_ring[tx_comp_head];
-        const gen: u1 = @truncate((comp.id_type_gen >> 15) & 1);
-        if (gen != tx_comp_gen) {
-            // New completion
-            tx_comp_head = (tx_comp_head + 1) % actual_tx_comp_size;
-            if (tx_comp_head == 0) tx_comp_gen ^= 1;
-            if (tx_log_count < 3) {
-                tx_log_count += 1;
-            }
-            return true;
-        }
-        asm volatile ("yield");
-    }
+    // Ring TX doorbell — done; completion is reaped asynchronously.
+    writeDb32(q.db_index, q.tail);
 
     if (tx_log_count < 3) {
-        uart.writeString("[gvnic] TX TIMEOUT\n");
         tx_log_count += 1;
+        uart.print("[gvnic] TX: len={} in_flight={}\n", .{ data.len, q.in_flight });
     }
-    return false; // TX timeout
+    return true;
 }
 
 /// Dequeue a received packet from the kernel ring.
+/// Acquire-load pairs with the producer's release-store of rx_ring_head so
+/// the packet bytes/length are visible before the slot appears non-empty.
 pub fn receive() ?struct { data: []const u8 } {
-    if (rx_ring_head == rx_ring_tail) return null;
-    const idx = rx_ring_tail % RX_RING_SLOTS;
+    const head = @atomicLoad(u32, &rx_ring_head, .acquire);
+    const tail = rx_ring_tail;
+    const used = head -% tail;
+    if (used == 0 or used > RX_RING_SLOTS) return null; // empty (or desynced)
+    const idx = tail % RX_RING_SLOTS;
     return .{ .data = rx_ring[idx][0..rx_ring_len[idx]] };
 }
 
 /// Advance RX ring tail after processing.
+/// Clamped: never advances past head. An unpaired receiveConsume() (or a
+/// second consumer racing the ring) previously pushed tail beyond head,
+/// wrapping the producer's fullness check and permanently deafening RX.
 pub fn receiveConsume() void {
-    rx_ring_tail +%= 1;
+    const head = @atomicLoad(u32, &rx_ring_head, .acquire);
+    const tail = rx_ring_tail;
+    const used = head -% tail;
+    if (used == 0 or used > RX_RING_SLOTS) return; // nothing to consume / desynced
+    @atomicStore(u32, &rx_ring_tail, tail +% 1, .release);
 }
 
 /// Check and log RX queue state (call from polling loop for debugging)
 pub fn logRxState() void {}
 
-/// IRQ handler — process RX completions from DQO completion ring.
-pub fn handleIrq() void {
+/// RX processing re-entrancy guard. handleIrq is entered from the elected
+/// net.poll tick AND from the MSI-X LPI handler — concurrent entry desyncs
+/// the per-queue comp_head/comp_gen and permanently kills RX (observed on
+/// the first multi-vCPU GCE boots: NIC went deaf after ~40 min). Skipping
+/// when busy is safe: the holder is draining, the next tick re-polls.
+/// With multi-queue this guard also makes handleIrq the single producer
+/// of the shared kernel rx_ring across all hardware queues.
+var rx_busy: u32 = 0;
+var rx_anomaly_logged: u32 = 0;
+
+/// Drain one RX queue's DQO completion ring into the shared kernel ring
+/// and repost its buffers. Caller holds the rx_busy guard, so the shared
+/// kernel ring keeps exactly one producer even with multiple queues.
+fn drainRxQueue(q: *RxQueue) void {
     var processed: u32 = 0;
-    while (processed < 32) : (processed += 1) {
-        dmaInvalidateRange(@intFromPtr(&rx_comp_ring[rx_comp_head]), @sizeOf(RxCompDesc));
-        const comp = rx_comp_ring[rx_comp_head];
+    var reposted: u32 = 0;
+    while (processed < 128) : (processed += 1) {
+        dmaInvalidateRange(@intFromPtr(&q.comp_ring[q.comp_head]), @sizeOf(RxCompDesc));
+        const comp = q.comp_ring[q.comp_head];
         const gen: u1 = @truncate((comp.pktlen_gen >> 14) & 1);
 
-        if (gen == rx_comp_gen) break; // No new completion
+        if (gen == q.comp_gen) break; // No new completion
 
         const pkt_len: u16 = comp.pktlen_gen & 0x3FFF;
         const buf_id = comp.buf_id;
 
-        if (pkt_len > 0 and pkt_len <= MAX_PKT_SIZE and buf_id < NUM_RX_BUFS) {
-            // Copy packet to kernel ring
-            const ring_idx = rx_ring_head % RX_RING_SLOTS;
-            const src = rx_bufs_virt[buf_id];
-            for (0..pkt_len) |i| rx_ring[ring_idx][i] = src[i];
-            rx_ring_len[ring_idx] = pkt_len;
-            rx_ring_head +%= 1;
+        if (buf_id < NUM_RX_BUFS) {
+            if (pkt_len > 0 and pkt_len <= MAX_PKT_SIZE) {
+                // Kernel ring full → DROP (never lap the consumer; the old
+                // 32-slot ring silently overwrote unread packets).
+                var tail = @atomicLoad(u32, &rx_ring_tail, .acquire);
+                var used = rx_ring_head -% tail;
+                if (used > RX_RING_SLOTS) {
+                    // Consumer overran the producer (head -% tail wrapped) —
+                    // an unrecoverable-by-waiting state where the fullness
+                    // check above would drop every packet forever. Resync by
+                    // declaring the ring empty (head is producer-owned).
+                    rx_desyncs += 1;
+                    if (rx_desyncs <= 5) {
+                        uart.print("[gvnic] RX ring desync (head-tail={}) — resynced (total {})\n", .{ used, rx_desyncs });
+                    }
+                    @atomicStore(u32, &rx_ring_head, tail, .release);
+                    used = 0;
+                    tail = @atomicLoad(u32, &rx_ring_tail, .acquire);
+                }
+                if (used >= RX_RING_SLOTS) {
+                    rx_drops += 1;
+                    if (rx_drop_logged < 5 or rx_drops % 1000 == 0) {
+                        rx_drop_logged += 1;
+                        uart.print("[gvnic] RX ring full: packet dropped (total {})\n", .{rx_drops});
+                    }
+                } else {
+                    // Copy packet to kernel ring, then publish with a
+                    // release-store so the consumer's acquire-load of head
+                    // observes the bytes and length.
+                    const ring_idx = rx_ring_head % RX_RING_SLOTS;
+                    const src = q.bufs_virt[buf_id];
+                    for (0..pkt_len) |i| rx_ring[ring_idx][i] = src[i];
+                    rx_ring_len[ring_idx] = pkt_len;
+                    @atomicStore(u32, &rx_ring_head, rx_ring_head +% 1, .release);
+                }
+            } else if (rx_anomaly_logged < 5) {
+                rx_anomaly_logged += 1;
+                uart.print("[gvnic] RX anomaly: len={} buf_id={} (buffer reposted)\n", .{ pkt_len, buf_id });
+            }
 
-            // Repost the buffer to the RX buffer ring
-            rx_buf_ring[rx_buf_tail].buf_id = buf_id;
-            rx_buf_ring[rx_buf_tail].buf_addr = rx_bufs_phys[buf_id];
-            rx_buf_ring[rx_buf_tail].header_buf_addr = 0;
-            rx_buf_ring[rx_buf_tail].reserved0 = 0;
-            rx_buf_ring[rx_buf_tail].reserved1 = 0;
-            rx_buf_ring[rx_buf_tail].reserved2 = 0;
-            rx_buf_tail = (rx_buf_tail + 1) % actual_rx_buf_size;
+            // ALWAYS repost a consumed buffer, even for zero-length/error
+            // completions — dropping it here permanently leaks it from the
+            // 128-buffer pool and the NIC goes deaf once the pool drains.
+            q.buf_ring[q.buf_tail].buf_id = buf_id;
+            q.buf_ring[q.buf_tail].buf_addr = q.bufs_phys[buf_id];
+            q.buf_ring[q.buf_tail].header_buf_addr = 0;
+            q.buf_ring[q.buf_tail].reserved0 = 0;
+            q.buf_ring[q.buf_tail].reserved1 = 0;
+            q.buf_ring[q.buf_tail].reserved2 = 0;
+            q.buf_tail = (q.buf_tail + 1) % q.buf_ring_size;
+            reposted += 1;
+        } else if (rx_anomaly_logged < 5) {
+            rx_anomaly_logged += 1;
+            uart.print("[gvnic] RX anomaly: bad buf_id={} len={} (cannot repost)\n", .{ buf_id, pkt_len });
         }
 
         // Advance completion head
-        rx_comp_head = (rx_comp_head + 1) % actual_rx_comp_size;
-        if (rx_comp_head == 0) rx_comp_gen ^= 1;
+        q.comp_head = (q.comp_head + 1) % q.comp_size;
+        if (q.comp_head == 0) q.comp_gen ^= 1;
     }
 
-    // Flush and ring RX buffer doorbell to repost buffers
-    if (processed > 0) {
-        dmaFlushRange(@intFromPtr(rx_buf_ring), @as(usize, actual_rx_buf_size) * @sizeOf(RxBufDesc));
-        writeDb32(rx_db_index, rx_buf_tail);
+    // Flush and ring this queue's RX buffer doorbell to repost buffers
+    if (reposted > 0) {
+        dmaFlushRange(@intFromPtr(q.buf_ring), @as(usize, q.buf_ring_size) * @sizeOf(RxBufDesc));
+        writeDb32(q.db_index, q.buf_tail);
+    }
+}
+
+/// IRQ handler — process RX completions on every active queue.
+pub fn handleIrq() void {
+    if (@cmpxchgStrong(u32, &rx_busy, 0, 1, .acquire, .monotonic) != null) return;
+    defer @atomicStore(u32, &rx_busy, 0, .release);
+
+    // Reap TX completions first — frees bounce-buffer slots so transmit()
+    // never has to wait on the device.
+    reapTxCompletions();
+
+    // Drain every RX queue into the shared kernel ring (single producer:
+    // this function under rx_busy).
+    var qi: u16 = 0;
+    while (qi < num_queues) : (qi += 1) {
+        drainRxQueue(&rxqs[qi]);
     }
 
-    // Re-arm notification blocks (unconditional, as in original working code)
-    rearmNotifyBlock(1); // RX
-    rearmNotifyBlock(0); // TX
+    // Re-arm the notification blocks of every active queue (Linux gve
+    // layout — same order as the proven single-queue path: RX then TX).
+    qi = 0;
+    while (qi < num_queues) : (qi += 1) {
+        if (configured_ntfy_blks > 0) {
+            rearmNotifyBlock(rxNtfyId(qi));
+            rearmNotifyBlock(txNtfyId(qi));
+        }
+    }
 }

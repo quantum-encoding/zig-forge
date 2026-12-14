@@ -1,7 +1,10 @@
 /// tmpfs — writable in-memory filesystem for /tmp.
 ///
-/// Fixed pool of 128 inodes. Files capped at 64 pages (256KB).
-/// Directories hold up to 32 children. Inode numbers start at 0x20000.
+/// Fixed pool of 4096 inodes. File data uses a direct table (256 pages, 1 MiB)
+/// plus up to 8 on-demand single-indirect pages (512 page slots each), for a
+/// per-file cap of 4352 pages = 17 MiB. Zig cc temp objects exceed 1 MiB, so
+/// the old 256-page cap broke self-host builds (EFBIG mid-compile).
+/// Inode numbers start at 0x20000.
 
 const types = @import("../types.zig");
 const pmm = @import("../mm/pmm.zig");
@@ -11,9 +14,15 @@ const serial = @import("../arch/x86_64/serial.zig");
 
 const MAX_NODES: usize = 4096; // zig cc creates many temp files/dirs during compilation
 // ?PhysAddr = optional u64 = 16 bytes on x86_64. One 4K page = 256 entries.
-const MAX_DATA_PAGES: usize = 256; // max pages per file (1MB), fits in one page table page
-const MAX_CHILDREN: usize = 128; // max children per dir, dynamically allocated
 const DATA_PAGES_PER_BLOCK: usize = types.PAGE_SIZE / @sizeOf(?types.PhysAddr); // 256
+const MAX_DIRECT_PAGES: usize = DATA_PAGES_PER_BLOCK; // 256 pages = 1 MiB direct
+/// Single-indirect blocks: each is a PMM page holding raw PhysAddr entries
+/// (8 bytes, 0 = hole) → 512 page slots per indirect block.
+const INDIRECT_BLOCKS: usize = 8;
+const PAGES_PER_INDIRECT: usize = types.PAGE_SIZE / @sizeOf(types.PhysAddr); // 512
+/// Per-file cap: 256 + 8×512 = 4352 pages = 17 MiB.
+pub const MAX_DATA_PAGES: usize = MAX_DIRECT_PAGES + INDIRECT_BLOCKS * PAGES_PER_INDIRECT;
+const MAX_CHILDREN: usize = 128; // max children per dir, dynamically allocated
 const CHILDREN_PER_BLOCK: usize = types.PAGE_SIZE / @sizeOf(usize); // 512 (pointer size)
 const INO_BASE: u64 = 0x20000;
 
@@ -48,11 +57,14 @@ pub const TmpfsNode = struct {
     name: [256]u8,
     name_len: u8,
     inode: vfs.Inode,
-    /// Pointer to PMM-allocated page holding data page addresses.
-    /// Each entry is ?PhysAddr (8 bytes). One 4K page = 512 entries.
+    /// Pointer to PMM-allocated page holding direct data page addresses.
+    /// Each entry is ?PhysAddr (16 bytes). One 4K page = 256 entries.
     /// Null until first write (allocated on demand).
     data_pages_ptr: ?[*]?types.PhysAddr = null,
     data_pages_phys: types.PhysAddr = 0, // physical page for freeing
+    /// Single-indirect blocks (allocated from PMM on demand, 0 = absent).
+    /// Each holds PAGES_PER_INDIRECT raw PhysAddr slots (0 = hole).
+    indirect_phys: [INDIRECT_BLOCKS]types.PhysAddr = @as([INDIRECT_BLOCKS]types.PhysAddr, @splat(0)),
     size: u64,
     /// Pointer to PMM-allocated page holding child pointers.
     /// Each entry is ?*TmpfsNode (8 bytes). One 4K page = 512 entries.
@@ -66,6 +78,44 @@ pub const TmpfsNode = struct {
 
     pub fn dataPages(self: *TmpfsNode) ?[*]?types.PhysAddr {
         return self.data_pages_ptr;
+    }
+
+    /// Return the physical data page backing file page `page_idx`, or null
+    /// if the page is a hole (or beyond the per-file cap).
+    pub fn getDataPage(self: *TmpfsNode, page_idx: usize) ?types.PhysAddr {
+        if (page_idx < MAX_DIRECT_PAGES) {
+            const dp = self.data_pages_ptr orelse return null;
+            return dp[page_idx];
+        }
+        if (page_idx >= MAX_DATA_PAGES) return null;
+        const rel = page_idx - MAX_DIRECT_PAGES;
+        const ind_phys = self.indirect_phys[rel / PAGES_PER_INDIRECT];
+        if (ind_phys == 0) return null;
+        const tbl: [*]const types.PhysAddr = @ptrFromInt(hhdm.physToVirt(ind_phys));
+        const entry = tbl[rel % PAGES_PER_INDIRECT];
+        return if (entry == 0) null else entry;
+    }
+
+    /// Record `phys` as the backing page for file page `page_idx`, allocating
+    /// the direct table / indirect block on demand. Returns false on OOM or
+    /// beyond-cap index (caller must free `phys` in that case).
+    fn setDataPage(self: *TmpfsNode, page_idx: usize, phys: types.PhysAddr) bool {
+        if (page_idx < MAX_DIRECT_PAGES) {
+            const dp = self.ensureDataPages() orelse return false;
+            dp[page_idx] = phys;
+            return true;
+        }
+        if (page_idx >= MAX_DATA_PAGES) return false;
+        const rel = page_idx - MAX_DIRECT_PAGES;
+        const slot = rel / PAGES_PER_INDIRECT;
+        if (self.indirect_phys[slot] == 0) {
+            const ind = pmm.allocPage() orelse return false;
+            zeroPage(ind);
+            self.indirect_phys[slot] = ind;
+        }
+        const tbl: [*]types.PhysAddr = @ptrFromInt(hhdm.physToVirt(self.indirect_phys[slot]));
+        tbl[rel % PAGES_PER_INDIRECT] = phys;
+        return true;
     }
 
     fn ensureDataPages(self: *TmpfsNode) ?[*]?types.PhysAddr {
@@ -125,6 +175,7 @@ pub fn init() *vfs.Inode {
         nodes[i].parent = null;
         nodes[i].data_pages_ptr = null;
         nodes[i].data_pages_phys = 0;
+        nodes[i].indirect_phys = @as([INDIRECT_BLOCKS]types.PhysAddr, @splat(0));
         nodes[i].children_ptr = null;
         nodes[i].children_phys = 0;
     }
@@ -346,7 +397,7 @@ fn tmpfsRead(desc: *vfs.FileDescription, buf: [*]u8, count: usize) isize {
 
         if (page_idx >= MAX_DATA_PAGES) break;
 
-        const dp_phys = if (node.dataPages()) |dp| dp[@as(usize, @truncate(page_idx))] else null;
+        const dp_phys = node.getDataPage(@as(usize, @truncate(page_idx)));
         if (dp_phys) |phys| {
             const ptr: [*]const u8 = @ptrFromInt(hhdm.physToVirt(phys));
             for (0..chunk) |i| {
@@ -388,14 +439,16 @@ fn tmpfsWrite(desc: *vfs.FileDescription, buf: [*]const u8, count: usize) isize 
             break;
         }
 
-        const dp = node.ensureDataPages() orelse break;
-        if (dp[@as(usize, @truncate(page_idx))] == null) {
+        const idx: usize = @truncate(page_idx);
+        const phys = node.getDataPage(idx) orelse blk: {
             const page = pmm.allocPage() orelse break;
             zeroPage(page);
-            dp[@as(usize, @truncate(page_idx))] = page;
-        }
-
-        const phys = dp[@as(usize, @truncate(page_idx))].?;
+            if (!node.setDataPage(idx, page)) {
+                pmm.freePage(page);
+                break;
+            }
+            break :blk page;
+        };
         const ptr: [*]u8 = @ptrFromInt(hhdm.physToVirt(phys));
         for (0..chunk) |i| {
             ptr[page_off + i] = buf[written + i];
@@ -465,7 +518,7 @@ fn tmpfsReadlink(inode: *vfs.Inode, buf: [*]u8, bufsize: usize) isize {
     const node: *TmpfsNode = @alignCast(@ptrCast(inode.fs_data orelse return -1));
     const target_len = inode.size;
     if (target_len == 0) return 0;
-    const page_phys = if (node.dataPages()) |dp| dp[0] orelse return -1 else return -1;
+    const page_phys = node.getDataPage(0) orelse return -1;
     const src: [*]const u8 = @ptrFromInt(hhdm.physToVirt(page_phys));
     const copy_len = if (target_len < bufsize) target_len else bufsize;
     for (0..copy_len) |i| buf[i] = src[i];
@@ -534,10 +587,6 @@ fn tmpfsSymlink(parent: *vfs.Inode, name: []const u8, target: []const u8) ?*vfs.
 
     // Store symlink target in first data page
     if (target.len > 0 and target.len <= types.PAGE_SIZE) {
-        const dp = node.ensureDataPages() orelse {
-            node.in_use = false;
-            return null;
-        };
         const page = pmm.allocPage() orelse {
             node.in_use = false;
             return null;
@@ -545,7 +594,11 @@ fn tmpfsSymlink(parent: *vfs.Inode, name: []const u8, target: []const u8) ?*vfs.
         zeroPage(page);
         const ptr: [*]u8 = @ptrFromInt(hhdm.physToVirt(page));
         for (0..target.len) |i| ptr[i] = target[i];
-        dp[0] = page;
+        if (!node.setDataPage(0, page)) {
+            pmm.freePage(page);
+            node.in_use = false;
+            return null;
+        }
     }
 
     const cp = parent_node.ensureChildren() orelse {
@@ -616,6 +669,7 @@ fn allocNode() ?*TmpfsNode {
             nodes[i].parent = null;
             nodes[i].data_pages_ptr = null;
             nodes[i].data_pages_phys = 0;
+            nodes[i].indirect_phys = @as([INDIRECT_BLOCKS]types.PhysAddr, @splat(0));
             nodes[i].children_ptr = null;
             nodes[i].children_phys = 0;
             return &nodes[i];
@@ -625,8 +679,9 @@ fn allocNode() ?*TmpfsNode {
 }
 
 fn freeDataPages(node: *TmpfsNode) void {
+    // Direct pages + the direct table page itself.
     if (node.dataPages()) |dp| {
-        for (0..MAX_DATA_PAGES) |i| {
+        for (0..MAX_DIRECT_PAGES) |i| {
             if (dp[i]) |phys| {
                 pmm.freePage(phys);
                 dp[i] = null;
@@ -638,6 +693,93 @@ fn freeDataPages(node: *TmpfsNode) void {
         node.data_pages_ptr = null;
         node.data_pages_phys = 0;
     }
+    // Indirect data pages + the indirect table pages themselves.
+    for (0..INDIRECT_BLOCKS) |s| {
+        const ind_phys = node.indirect_phys[s];
+        if (ind_phys == 0) continue;
+        const tbl: [*]types.PhysAddr = @ptrFromInt(hhdm.physToVirt(ind_phys));
+        for (0..PAGES_PER_INDIRECT) |i| {
+            if (tbl[i] != 0) {
+                pmm.freePage(tbl[i]);
+                tbl[i] = 0;
+            }
+        }
+        pmm.freePage(ind_phys);
+        node.indirect_phys[s] = 0;
+    }
+}
+
+/// Zero the byte range [offset, offset+len) in an open tmpfs file without
+/// changing its size (fallocate PUNCH_HOLE|KEEP_SIZE). Pages that were never
+/// allocated are already zero — nothing to do for them.
+pub fn punchHole(node: *TmpfsNode, offset: u64, len: u64) void {
+    const end = offset + len;
+    var pos = offset;
+    while (pos < end) {
+        const page_idx = pos / types.PAGE_SIZE;
+        const page_off: usize = @truncate(pos % types.PAGE_SIZE);
+        const chunk = @min(end - pos, types.PAGE_SIZE - page_off);
+        if (page_idx >= MAX_DATA_PAGES) break;
+        if (node.getDataPage(@as(usize, @truncate(page_idx)))) |phys| {
+            const base: [*]u8 = @ptrFromInt(hhdm.physToVirt(phys));
+            for (0..@as(usize, @truncate(chunk))) |k| base[page_off + k] = 0;
+        }
+        pos += chunk;
+    }
+}
+
+/// Boot-time self-test: write a 2 MiB pattern through the VFS ops, read it
+/// back, verify, then unlink. Proves the indirect path (pages ≥ 256) works.
+/// Runs on paths where no userspace fs-test exercises /tmp (diskless boot).
+pub fn selfTest(root: *vfs.Inode) bool {
+    const test_pages: usize = 512; // 2 MiB — well past the 256-page direct window
+    const inode = create(root, "tmpfs_selftest.bin", vfs.S_IFREG | 0o600) orelse return false;
+
+    var ok = true;
+    var buf: [types.PAGE_SIZE]u8 = undefined;
+    var desc = vfs.FileDescription{
+        .inode = inode,
+        .offset = 0,
+        .flags = vfs.O_RDWR,
+        .ref_count = 1,
+        .in_use = true,
+    };
+
+    var p: usize = 0;
+    while (p < test_pages) : (p += 1) {
+        for (0..types.PAGE_SIZE) |i| buf[i] = @truncate(p *% 31 +% i);
+        const n = tmpfsWrite(&desc, &buf, types.PAGE_SIZE);
+        if (n != types.PAGE_SIZE) {
+            ok = false;
+            break;
+        }
+    }
+
+    if (ok and inode.size != test_pages * types.PAGE_SIZE) ok = false;
+
+    if (ok) {
+        desc.offset = 0;
+        p = 0;
+        while (p < test_pages) : (p += 1) {
+            const n = tmpfsRead(&desc, &buf, types.PAGE_SIZE);
+            if (n != types.PAGE_SIZE) {
+                ok = false;
+                break;
+            }
+            // Spot-check a few offsets per page
+            const checks = [_]usize{ 0, 1, 2047, 4095 };
+            for (checks) |i| {
+                if (buf[i] != @as(u8, @truncate(p *% 31 +% i))) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok) break;
+        }
+    }
+
+    _ = unlink(root, "tmpfs_selftest.bin");
+    return ok;
 }
 
 fn freeChildren(node: *TmpfsNode) void {

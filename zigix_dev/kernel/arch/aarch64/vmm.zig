@@ -111,6 +111,12 @@ pub const MapFlags = struct {
 var kernel_l0_phys: PhysAddr = PhysAddr.zero();
 var initialized = false;
 
+/// Shared kernel L1 for L0[1] — identity map of RAM above 512 GiB.
+/// 0 when the machine has no RAM up there. All user address spaces point
+/// their L0[1] at this SAME table (user VAs never use L0[1]: code/heap live
+/// under L0[0], mmap/stack under L0[255] at 0x7F80_0000_0000+).
+var kernel_l1_hi_phys: u64 = 0;
+
 /// Initialize VMM with a new kernel page table
 pub fn init() !void {
     // Allocate a new L0 for full page table management
@@ -122,32 +128,33 @@ pub fn init() !void {
         l0.entries[i].raw = 0;
     }
 
-    // Identity map the first 4GB for kernel (device + RAM)
-    // This matches what earlyInit did with 1GB blocks, but we'll
-    // use the same approach for compatibility
-
     // Allocate L1 table
     const l1_phys = pmm.allocPage() orelse return error.OutOfMemory;
     const l1: *PageTable = @ptrFromInt(l1_phys);
 
-    for (0..ENTRIES_PER_TABLE) |i| {
-        l1.entries[i].raw = 0;
-    }
-
     // L0[0] points to L1
     l0.entries[0].raw = l1_phys | DESC_TABLE;
 
-    // Map first 64GB using 1GB blocks in L1 (matches earlyInit)
-    // L1[0]: Device memory (GIC, UART, PCI ECAM)
-    l1.entries[0].raw = (0x00000000) | DESC_BLOCK | ATTR_AF | ATTR_IDX_DEVICE | ATTR_PXN | ATTR_UXN;
+    // Copy the early L1 wholesale — after mmu.mapRegions() it holds the
+    // region-driven identity map (low device window, static device windows,
+    // and 1 GiB Normal blocks for every RAM region the firmware reported,
+    // up to 512 GiB). This replaces the old hardcoded 0-64 GiB map.
+    const early_lo = mmu.earlyL1Raw();
+    for (0..ENTRIES_PER_TABLE) |i| {
+        l1.entries[i].raw = early_lo[i];
+    }
 
-    // L1[1..63]: RAM + ACPI tables (covers up to 64GB for large GCE instances)
-    // GCE places ACPI RSDP above RAM (e.g., ~33GB on c4a-standard-8 with 32GB).
-    {
-        var i: usize = 1;
-        while (i < 64) : (i += 1) {
-            l1.entries[i].raw = (@as(u64, i) << 30) | DESC_BLOCK | ATTR_AF | ATTR_SH_INNER | ATTR_IDX_NORMAL;
+    // RAM above 512 GiB lives under L0[1] — copy the early hi table into a
+    // kernel-owned page and remember it so every address space shares it.
+    if (mmu.earlyL1HiActive()) {
+        const hi_phys = pmm.allocPage() orelse return error.OutOfMemory;
+        const hi: *PageTable = @ptrFromInt(hi_phys);
+        const early_hi = mmu.earlyL1HiRaw();
+        for (0..ENTRIES_PER_TABLE) |i| {
+            hi.entries[i].raw = early_hi[i];
         }
+        l0.entries[1].raw = hi_phys | DESC_TABLE;
+        kernel_l1_hi_phys = hi_phys;
     }
 
     kernel_l0_phys = PhysAddr.from(l0_phys);
@@ -155,6 +162,11 @@ pub fn init() !void {
 
     uart.writeString("[vmm]  Kernel L0 at ");
     uart.writeHex(l0_phys);
+    if (kernel_l1_hi_phys != 0) {
+        uart.writeString(" (L0[1] hi table at ");
+        uart.writeHex(kernel_l1_hi_phys);
+        uart.writeString(")");
+    }
     uart.writeString("\n");
 }
 
@@ -437,6 +449,12 @@ pub fn createAddressSpace() !PhysAddr {
         new_l0.entries[0].raw = new_l1_phys | DESC_TABLE;
     }
 
+    // Kernel identity map above 512 GiB (L0[1]) — shared, never copied.
+    // User VAs never fall in L0[1], so processes cannot modify this table.
+    if (kernel_l1_hi_phys != 0) {
+        new_l0.entries[1].raw = kernel_l1_hi_phys | DESC_TABLE;
+    }
+
     return PhysAddr.from(new_l0_phys);
 }
 
@@ -508,6 +526,12 @@ pub fn destroyUserPages(l0_phys_addr: PhysAddr) void {
         if (!l0.entries[l0_idx].isTable()) continue;
 
         const l1_phys = l0.entries[l0_idx].getPhysAddr();
+
+        // Shared kernel hi identity map (RAM above 512 GiB) — not user
+        // memory. Keep the mapping: the kernel needs it while this address
+        // space is still active (e.g. execve reusing the L0).
+        if (kernel_l1_hi_phys != 0 and l1_phys == kernel_l1_hi_phys) continue;
+
         const l1: *PageTable = @ptrFromInt(l1_phys);
 
         for (0..ENTRIES_PER_TABLE) |l1_idx| {
@@ -855,6 +879,14 @@ pub fn forkAddressSpace(parent_l0_phys_addr: PhysAddr, vma_list: *const vma.VmaL
         if (!parent_l0.entries[l0_idx].isTable()) continue;
 
         const parent_l1_phys = parent_l0.entries[l0_idx].getPhysAddr();
+
+        // Shared kernel hi identity map (RAM above 512 GiB): share the same
+        // table with the child — it holds only kernel 1 GiB block descriptors.
+        if (kernel_l1_hi_phys != 0 and parent_l1_phys == kernel_l1_hi_phys) {
+            child_l0.entries[l0_idx].raw = parent_l0.entries[l0_idx].raw;
+            continue;
+        }
+
         const parent_l1: *PageTable = @ptrFromInt(parent_l1_phys);
 
         // Allocate child L1

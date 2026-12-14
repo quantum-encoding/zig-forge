@@ -9,7 +9,7 @@
 const vfs = @import("vfs.zig");
 const uart = @import("uart.zig");
 
-pub const MAX_FDS: usize = 256;
+pub const MAX_FDS: usize = 1024;
 
 // --- UART I/O backend ---
 

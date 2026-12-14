@@ -62,7 +62,7 @@ pub const PciDevice = struct {
     in_use: bool,
 };
 
-const MAX_DEVICES: usize = 32;
+const MAX_DEVICES: usize = 64;
 var devices: [MAX_DEVICES]PciDevice = @splat(.{
     .bus = 0,
     .device = 0,

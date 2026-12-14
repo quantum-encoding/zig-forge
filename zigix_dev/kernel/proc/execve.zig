@@ -31,34 +31,44 @@ const syscall = @import("syscall.zig");
 const errno = @import("errno.zig");
 const syscall_entry = @import("../arch/x86_64/syscall_entry.zig");
 const ext2 = @import("../fs/ext2.zig");
+const smp = @import("../arch/x86_64/smp.zig");
 
 // Small buffer for ELF header + program headers (64 + 70*56 = ~4 KiB max)
 const ELF_HDR_BUF_SIZE: usize = 4096;
-var elf_hdr_buf: [ELF_HDR_BUF_SIZE]u8 = undefined;
 
-// Buffers for saving argv strings before address space teardown
+// Buffers for saving argv strings before address space teardown.
+// 128 KiB per buffer: long `zig build-exe`/linker command lines overflow the
+// old 32 KiB limit. Overflow returns -E2BIG (see below) — never silent
+// truncation. Cost: 16 CPUs × 3 × 128 KiB (arg + env + shebang-saved) = 6 MiB
+// BSS, acceptable for the target machines.
 const MAX_ARGS: usize = 256;
-const ARG_BUF_SIZE: usize = 32768;
-var arg_buf: [ARG_BUF_SIZE]u8 = undefined;
+const ARG_BUF_SIZE: usize = 131072;
 
 // Buffers for saving envp strings before address space teardown
 const MAX_ENV_ARGS: usize = 256;
-const ENV_BUF_SIZE: usize = 32768;
-var env_buf: [ENV_BUF_SIZE]u8 = undefined;
+const ENV_BUF_SIZE: usize = 131072;
 
-// --- Global arrays for sysExecve (moved from stack to prevent kernel stack overflow) ---
-// Safe as globals: int 0x80 disables interrupts, so execve is non-reentrant.
-var g_arg_offsets: [MAX_ARGS]usize = undefined;
-var g_arg_lens: [MAX_ARGS]usize = undefined;
-var g_env_offsets: [MAX_ENV_ARGS]usize = undefined;
-var g_env_lens: [MAX_ENV_ARGS]usize = undefined;
-var g_user_argv_addrs: [MAX_ARGS]u64 = undefined;
-var g_user_envp_addrs: [MAX_ENV_ARGS]u64 = undefined;
+// Exec scratch buffers are PER CPU: concurrent execve on two CPUs with a
+// single shared set interleaves header/argv data between the two processes
+// (observed on aarch64: exec of /bin/zhttpd picking up /bin/zlogin's e_entry
+// and phdrs, then loading zhttpd's file data at zlogin's layout → fault).
+// int 0x80 only disables interrupts on the local CPU — it does NOT serialize
+// execve across CPUs. Kernel code is non-preemptive per CPU, so per-CPU
+// buffers need no lock. All arrays are kept off the kernel stack.
+var elf_hdr_bufs: [smp.MAX_CPUS][ELF_HDR_BUF_SIZE]u8 = undefined;
+var arg_bufs: [smp.MAX_CPUS][ARG_BUF_SIZE]u8 = undefined;
+var env_bufs: [smp.MAX_CPUS][ENV_BUF_SIZE]u8 = undefined;
+var g_arg_offsets_cpu: [smp.MAX_CPUS][MAX_ARGS]usize = undefined;
+var g_arg_lens_cpu: [smp.MAX_CPUS][MAX_ARGS]usize = undefined;
+var g_env_offsets_cpu: [smp.MAX_CPUS][MAX_ENV_ARGS]usize = undefined;
+var g_env_lens_cpu: [smp.MAX_CPUS][MAX_ENV_ARGS]usize = undefined;
+var g_user_argv_addrs_cpu: [smp.MAX_CPUS][MAX_ARGS]u64 = undefined;
+var g_user_envp_addrs_cpu: [smp.MAX_CPUS][MAX_ENV_ARGS]u64 = undefined;
 
-// Shebang handling globals (saves copying the arg_buf before modification)
-var g_saved_args: [ARG_BUF_SIZE]u8 = undefined;
-var g_saved_offsets: [MAX_ARGS]usize = undefined;
-var g_saved_lens: [MAX_ARGS]usize = undefined;
+// Shebang handling buffers (saves copying the arg_buf before modification)
+var g_saved_args_cpu: [smp.MAX_CPUS][ARG_BUF_SIZE]u8 = undefined;
+var g_saved_offsets_cpu: [smp.MAX_CPUS][MAX_ARGS]usize = undefined;
+var g_saved_lens_cpu: [smp.MAX_CPUS][MAX_ARGS]usize = undefined;
 
 pub fn sysExecve(frame: *idt.InterruptFrame) void {
     const path_addr = frame.rdi;
@@ -70,10 +80,26 @@ pub fn sysExecve(frame: *idt.InterruptFrame) void {
         return;
     };
 
+    // This CPU's exec scratch buffers (no kernel preemption → stable cpu id).
+    // The shebang re-entry path below reuses these same pointers, so one
+    // execve call stays on one CPU's buffer set throughout.
+    const exec_cpu = smp.cpuId();
+    const elf_hdr_buf = &elf_hdr_bufs[exec_cpu];
+    const arg_buf = &arg_bufs[exec_cpu];
+    const env_buf = &env_bufs[exec_cpu];
+    const g_arg_offsets = &g_arg_offsets_cpu[exec_cpu];
+    const g_arg_lens = &g_arg_lens_cpu[exec_cpu];
+    const g_env_offsets = &g_env_offsets_cpu[exec_cpu];
+    const g_env_lens = &g_env_lens_cpu[exec_cpu];
+    const g_user_argv_addrs = &g_user_argv_addrs_cpu[exec_cpu];
+    const g_user_envp_addrs = &g_user_envp_addrs_cpu[exec_cpu];
+    const g_saved_args = &g_saved_args_cpu[exec_cpu];
+    const g_saved_offsets = &g_saved_offsets_cpu[exec_cpu];
+    const g_saved_lens = &g_saved_lens_cpu[exec_cpu];
+
     // Debug: verify kernel stack is correct at execve entry
     {
-        const smp_mod = @import("../arch/x86_64/smp.zig");
-        const cpu = smp_mod.current();
+        const cpu = smp.current();
         var rsp_val: u64 = undefined;
         asm volatile ("movq %%rsp, %[rsp]" : [rsp] "=r" (rsp_val));
         if (rsp_val < 0xFFFF800000000000) {
@@ -129,19 +155,29 @@ pub fn sysExecve(frame: *idt.InterruptFrame) void {
 
     if (argv_addr != 0 and syscall.validateUserBuffer(argv_addr, 8)) {
         var argv_ptr = argv_addr;
-        while (argc < MAX_ARGS) {
+        while (true) {
             const str_addr = readUserU64(current.page_table, argv_ptr) orelse break;
             if (str_addr == 0) break;
 
-            if (arg_total >= ARG_BUF_SIZE) break;
+            // Argument list exceeds kernel scratch capacity → E2BIG, never
+            // silent truncation (a truncated compiler/linker command line
+            // "succeeds" and then miscompiles).
+            if (argc >= MAX_ARGS or arg_total >= ARG_BUF_SIZE) {
+                frame.rax = @bitCast(@as(i64, -errno.E2BIG));
+                return;
+            }
             g_arg_offsets[argc] = arg_total;
             const remaining = ARG_BUF_SIZE - arg_total;
             const len = syscall.copyFromUser(current.page_table, str_addr, arg_buf[arg_total..], remaining);
+            if (len >= remaining) {
+                // String filled the whole remaining space — no room for the
+                // NUL terminator (or it was cut short). Also E2BIG.
+                frame.rax = @bitCast(@as(i64, -errno.E2BIG));
+                return;
+            }
             g_arg_lens[argc] = len;
             arg_total += len + 1;
-            if (arg_total <= ARG_BUF_SIZE) {
-                arg_buf[arg_total - 1] = 0;
-            }
+            arg_buf[arg_total - 1] = 0;
             argc += 1;
             argv_ptr += 8;
         }
@@ -153,19 +189,26 @@ pub fn sysExecve(frame: *idt.InterruptFrame) void {
 
     if (envp_addr != 0 and syscall.validateUserBuffer(envp_addr, 8)) {
         var envp_ptr = envp_addr;
-        while (envc < MAX_ENV_ARGS) {
+        while (true) {
             const str_addr = readUserU64(current.page_table, envp_ptr) orelse break;
             if (str_addr == 0) break;
 
-            if (env_total >= ENV_BUF_SIZE) break;
+            // Environment exceeds kernel scratch capacity → E2BIG (same
+            // policy as argv above — no silent truncation).
+            if (envc >= MAX_ENV_ARGS or env_total >= ENV_BUF_SIZE) {
+                frame.rax = @bitCast(@as(i64, -errno.E2BIG));
+                return;
+            }
             g_env_offsets[envc] = env_total;
             const remaining = ENV_BUF_SIZE - env_total;
             const len = syscall.copyFromUser(current.page_table, str_addr, env_buf[env_total..], remaining);
+            if (len >= remaining) {
+                frame.rax = @bitCast(@as(i64, -errno.E2BIG));
+                return;
+            }
             g_env_lens[envc] = len;
             env_total += len + 1;
-            if (env_total <= ENV_BUF_SIZE) {
-                env_buf[env_total - 1] = 0;
-            }
+            env_buf[env_total - 1] = 0;
             envc += 1;
             envp_ptr += 8;
         }
@@ -186,7 +229,7 @@ pub fn sysExecve(frame: *idt.InterruptFrame) void {
     }
 
     // Read first 4 KiB of the file (ELF header + program headers)
-    var hdr_bytes = readFileHead(exec_inode, &elf_hdr_buf) orelse {
+    var hdr_bytes = readFileHead(exec_inode, elf_hdr_buf) orelse {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     };
@@ -266,7 +309,7 @@ pub fn sysExecve(frame: *idt.InterruptFrame) void {
                 frame.rax = @bitCast(@as(i64, -errno.ENOENT));
                 return;
             };
-            hdr_bytes = readFileHead(exec_inode, &elf_hdr_buf) orelse {
+            hdr_bytes = readFileHead(exec_inode, elf_hdr_buf) orelse {
                 frame.rax = @bitCast(@as(i64, -errno.ENOENT));
                 return;
             };
@@ -381,7 +424,6 @@ pub fn sysExecve(frame: *idt.InterruptFrame) void {
         current.state = .zombie;
         current.exit_status = 127;
         scheduler.schedule(frame);
-        return;
     }
 
     // Pin the executable inode so it doesn't get evicted from cache during demand paging
@@ -395,7 +437,6 @@ pub fn sysExecve(frame: *idt.InterruptFrame) void {
             current.state = .zombie;
             current.exit_status = 127;
             scheduler.schedule(frame);
-            return;
         };
         zeroPage(stack_page);
         const vaddr = process.USER_STACK_TOP - (process.USER_STACK_PAGES - s) * types.PAGE_SIZE;
@@ -407,7 +448,6 @@ pub fn sysExecve(frame: *idt.InterruptFrame) void {
             current.state = .zombie;
             current.exit_status = 127;
             scheduler.schedule(frame);
-            return;
         };
     }
 

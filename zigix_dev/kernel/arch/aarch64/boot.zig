@@ -16,6 +16,7 @@ const process = @import("process.zig");
 const scheduler = @import("scheduler.zig");
 const vfs = @import("vfs.zig");
 const ramfs = @import("ramfs.zig");
+const tmpfs = @import("tmpfs.zig");
 const elf = @import("elf.zig");
 const virtio_blk = @import("virtio_blk.zig");
 const virtio_net = @import("virtio_net.zig");
@@ -27,6 +28,7 @@ const smp = @import("smp.zig");
 const procfs = @import("procfs.zig");
 const devfs = @import("devfs.zig");
 const boot_info = @import("boot_info.zig");
+const mem_map = @import("mem_map.zig");
 const acpi = @import("acpi");
 const typed_addr = @import("addr");
 const pci = @import("pci.zig");
@@ -49,6 +51,15 @@ extern const __stack_top: u8;
 
 /// Device Tree Blob pointer (set during boot)
 pub var dtb_ptr: ?*anyopaque = null;
+
+/// Early copy of the UEFI memory map. The bootloader allocates the map near
+/// the TOP of RAM (e.g. ~65 GiB on a 64 GiB instance) — above the 64 GiB
+/// early identity map — so the deferred post-MMU parse would fault on big
+/// instances. Instead the raw descriptors are copied here byte-wise while
+/// the MMU is still OFF (flat physical byte loads are always safe) and
+/// parsed from this buffer after the MMU is enabled.
+/// 64 KiB holds 1365 descriptors at 48 bytes each.
+var early_mmap_buf: [64 * 1024]u8 = undefined;
 
 /// PAN (Privileged Access Never) support flag — set at boot if CPU supports ARMv8.1 PAN.
 pub var pan_enabled: bool = false;
@@ -157,6 +168,7 @@ export fn kmain(x0_val: u64) noreturn {
 
             if (fdt.config.ram_count > 0) {
                 pmm.setRamSize(fdt.getTotalRamSize());
+                memMapFromFdt();
             }
         }
 
@@ -167,12 +179,31 @@ export fn kmain(x0_val: u64) noreturn {
 
         uart.print("[boot] UEFI memory map: {} entries\n", .{info.mmap_count});
 
-        // Save UEFI memory map info for deferred parsing after MMU is enabled.
-        // On GCE c4a-standard-8, the bootloader allocates the memory map above
-        // 32 GB (e.g., 0x83a4d9060). With MMU off, this address causes a fault.
-        // The early MMU init maps 0-64GB, making it accessible.
+        // Copy the UEFI memory map into a low static buffer NOW, while the
+        // MMU is still off. The bootloader allocates the map near the top of
+        // RAM (e.g. 0x83a4d9060 on a 32 GiB c4a, ~0x103e4f3060 on 64 GiB) —
+        // on instances >64 GiB that is beyond the early identity map, so a
+        // deferred in-place parse would fault. Byte-wise loads from flat
+        // physical memory are safe with the MMU off; the parse itself (and
+        // anything that could generate unaligned/SIMD access) stays deferred.
         if (info.mmap_addr != 0 and info.mmap_count > 0 and info.mmap_descriptor_size >= 40) {
-            saved_mmap_addr = info.mmap_addr;
+            const mmap_bytes = @as(u64, info.mmap_count) * @as(u64, info.mmap_descriptor_size);
+            if (mmap_bytes <= early_mmap_buf.len) {
+                // Volatile on BOTH sides: forces byte-granular, in-order
+                // accesses — with the MMU off all memory is Device-nGnRnE,
+                // where compiler-widened/unaligned accesses would fault.
+                const src: [*]const volatile u8 = @ptrFromInt(info.mmap_addr);
+                const dst: [*]volatile u8 = &early_mmap_buf;
+                for (0..mmap_bytes) |i| {
+                    dst[i] = src[i];
+                }
+                saved_mmap_addr = @intFromPtr(&early_mmap_buf);
+            } else {
+                // Map too large for the buffer — parse in place after MMU-on
+                // (works as long as the map sits below the early 64 GiB map).
+                uart.print("[boot] UEFI mmap too large to copy ({} bytes), parsing in place\n", .{mmap_bytes});
+                saved_mmap_addr = info.mmap_addr;
+            }
             saved_mmap_count = info.mmap_count;
             saved_mmap_desc_size = info.mmap_descriptor_size;
         }
@@ -184,9 +215,24 @@ export fn kmain(x0_val: u64) noreturn {
 
         if (fdt.config.ram_count > 0) {
             pmm.setRamSize(fdt.getTotalRamSize());
+            memMapFromFdt();
         }
     } else if (x0_val == 0) {
-        uart.writeString("[boot] No DTB (using QEMU virt defaults)\n");
+        // QEMU -kernel with an ELF image: no DTB pointer in X0, but QEMU
+        // still loads the generated DTB into RAM (2 MiB-aligned after the
+        // image). Scan the first 128 MiB for it so -m sizes beyond the
+        // 2 GiB default (and the real CPU count) are actually seen and used.
+        if (scanForDtb()) |dtb_addr| {
+            uart.print("[boot] DTB found by RAM scan at {x} (QEMU ELF boot)\n", .{dtb_addr});
+            dtb_ptr = @ptrFromInt(dtb_addr);
+            fdt.parse(dtb_ptr);
+            if (fdt.config.ram_count > 0) {
+                pmm.setRamSize(fdt.getTotalRamSize());
+                memMapFromFdt();
+            }
+        } else {
+            uart.writeString("[boot] No DTB (using QEMU virt defaults)\n");
+        }
     } else {
         uart.print("[boot] Unknown X0 value: {x} (using defaults)\n", .{x0_val});
     }
@@ -237,13 +283,16 @@ export fn kmain(x0_val: u64) noreturn {
     // Now that MMU is active with identity mapping covering 0-64GB,
     // parse UEFI memory map and ACPI tables (both may be above 4GB on GCE Axion).
 
-    // Parse UEFI memory map to detect actual RAM size.
+    // Parse the UEFI memory map into the boot region list.
+    // Usable = ConventionalMemory + Loader/BootServices Code+Data (all free
+    // after ExitBootServices — matches what the bootloader leaves behind).
+    // Everything else stays a reserved hole so the PMM never hands it out;
+    // firmware MMIO ranges are recorded for Device-memory identity mapping.
     if (saved_mmap_addr != 0) {
         uart.print("[boot] Parsing UEFI mmap at {x} ({} entries, desc_size={})\n", .{
             saved_mmap_addr, saved_mmap_count, saved_mmap_desc_size,
         });
-        var total_ram: u64 = 0;
-        var ram_end: u64 = 0;
+        mem_map.reset(.uefi);
         var i: u32 = 0;
         while (i < saved_mmap_count) : (i += 1) {
             const entry_addr = saved_mmap_addr + @as(u64, i) * @as(u64, saved_mmap_desc_size);
@@ -251,25 +300,32 @@ export fn kmain(x0_val: u64) noreturn {
             const phys_start = readU64At(entry_addr + 8);
             const num_pages = readU64At(entry_addr + 24);
             const region_size = num_pages * 4096;
+            if (region_size == 0) continue;
 
-            // EfiConventionalMemory=7, EfiBootServicesCode=3, EfiBootServicesData=4
-            // EfiLoaderCode=1, EfiLoaderData=2 — all usable after ExitBootServices
-            if (mem_type == 7 or mem_type == 3 or mem_type == 4 or
-                mem_type == 1 or mem_type == 2)
-            {
-                total_ram += region_size;
-                const end = phys_start + region_size;
-                if (end > ram_end) ram_end = end;
-            }
+            const kind: mem_map.Kind = switch (mem_type) {
+                // EfiLoaderCode=1, EfiLoaderData=2, EfiBootServicesCode=3,
+                // EfiBootServicesData=4, EfiConventionalMemory=7
+                1, 2, 3, 4, 7 => .usable,
+                // EfiMemoryMappedIO=11, EfiMemoryMappedIOPortSpace=12
+                11, 12 => .device,
+                // Reserved/RuntimeServices/ACPI/NVS/Unusable/PalCode/...
+                else => .reserved,
+            };
+            mem_map.add(phys_start, region_size, kind);
         }
-        if (total_ram > 0) {
-            uart.print("[boot] UEFI: {} MB usable RAM, end={x}\n", .{ total_ram / (1024 * 1024), ram_end });
-            const RAM_BASE: u64 = 0x40000000;
-            if (ram_end > RAM_BASE) {
-                pmm.setRamSize(ram_end - RAM_BASE);
-            }
+        uart.print("[boot] UEFI: {} regions, {} MB usable, top {x}\n", .{
+            mem_map.count, mem_map.usableTotal() / (1024 * 1024), mem_map.highestUsableEnd(),
+        });
+        if (mem_map.dropped > 0) {
+            uart.print("[boot] WARNING: {} UEFI regions dropped (list full)\n", .{mem_map.dropped});
         }
     }
+
+    // Rebuild the identity map from the region list (UEFI or FDT) BEFORE
+    // touching ACPI or the PMM: on big instances firmware data can sit above
+    // the 64 GiB early blanket map, and RAM beyond 64 GiB must be mapped
+    // before the PMM may hand it out.
+    mmu.mapRegions();
 
     if (saved_acpi_rsdp != 0) {
         acpi.io.init(&identityPhysToVirt, &uartWriteString);
@@ -404,6 +460,11 @@ export fn kmain(x0_val: u64) noreturn {
             nic_mod.registerVirtio();
             net.init();
             icmp.bootPing(0x0A000202);
+            // Hand off rx_ring ownership to the net.poll timer tick — same
+            // transition the gVNIC branch makes. Without it the phase stays
+            // .uninitialized and net.poll() drops every packet after boot
+            // (inbound TCP dead on QEMU while boot-time ping still works).
+            net.setPhase(.running);
         } else if (pci.findByVendorDevice(0x1AE0, 0x0042)) |gvnic_dev| {
             // Google gVNIC — needs BAR0 (registers) and BAR2 (doorbells)
             pci.enableDevice(gvnic_dev);
@@ -440,6 +501,7 @@ export fn kmain(x0_val: u64) noreturn {
             if (rtl8126.init(eth_dev)) {
                 nic_mod.registerRtl8126();
                 net.init();
+                net.setPhase(.running); // see virtio-net note above
             }
         }
     }
@@ -530,13 +592,19 @@ export fn kmain(x0_val: u64) noreturn {
         uart.writeString("[boot] devfs mounted at /dev\n");
     }
 
-    // Create /etc/resolv.conf with DNS server from DHCP (needed by musl getaddrinfo)
+    // Mount tmpfs at /tmp — RAM-backed scratch space (17 MiB/file cap),
+    // shadows the ext2/ramfs /tmp directory. Same layout as the x86 tree.
+    const tmpfs_root = tmpfs.init();
+    if (vfs.mount("/tmp", tmpfs_root)) {
+        uart.writeString("[boot] tmpfs mounted at /tmp\n");
+    }
+
+    // Create /etc/resolv.conf with the DNS server from DHCP (needed by musl
+    // getaddrinfo). ipv4.dns_ip defaults to 8.8.8.8 when DHCP gave no server —
+    // never QEMU's 10.0.2.3, which does not exist on GCE.
     {
         const ipv4_mod = @import("ipv4.zig");
-        const dns_ip = ipv4_mod.dns_ip;
-        if (dns_ip != 0) {
-            createResolvConf(dns_ip);
-        }
+        createResolvConf(ipv4_mod.dns_ip);
     }
 
     uart.writeString("\n[boot] Enabling interrupts...\n");
@@ -546,20 +614,24 @@ export fn kmain(x0_val: u64) noreturn {
 
     // Boot secondary CPUs
     {
-        // Prefer real topology: FDT (QEMU virt) or ACPI MADT (GCE / real HW,
-        // which ship no DTB). Only fall back to the SMP_CPUS guess when neither
-        // is present — otherwise a 1-vCPU instance tries to PSCI CPU_ON a
-        // nonexistent CPU 1 and logs a spurious failure.
+        // Prefer real topology: FDT (QEMU virt DTB boots) or ACPI MADT
+        // (GCE / real HW). With neither (QEMU -kernel ELF boots pass x0=0,
+        // no DTB at all), PROBE: PSCI CPU_ON refuses nonexistent CPUs, so
+        // attempt bring-up until the first refusal, bounded by MAX_CPUS.
+        // The old SMP_CPUS=2 fallback silently ignored -smp N.
+        var probe = false;
         const target_cpus: u32 = if (fdt.config.valid and fdt.config.cpu_count > 1)
             fdt.config.cpu_count
         else if (acpi.parser.config.valid and acpi.parser.config.cpu_count > 0)
             acpi.parser.config.cpu_count
-        else
-            smp.SMP_CPUS;
+        else blk: {
+            probe = true;
+            break :blk smp.MAX_CPUS;
+        };
 
         var cpu_id: u32 = 1;
         while (cpu_id < target_cpus) : (cpu_id += 1) {
-            _ = smp.bootSecondary(cpu_id);
+            if (!smp.bootSecondary(cpu_id) and probe) break;
         }
         uart.print("[boot] {} CPUs online\n", .{smp.online_cpus});
     }
@@ -640,6 +712,36 @@ pub fn halt() void {
 /// klog tick source — wraps timer.getTicks() for function pointer use.
 fn getTicksWrapper() u64 {
     return timer.getTicks();
+}
+
+/// Scan the first 128 MiB of RAM for an FDT blob (QEMU ELF -kernel boots
+/// load the generated DTB into RAM without passing its address in X0).
+/// The kernel image + BSS + stack range is skipped in one hop. A hit is
+/// validated beyond the magic by fdt.parse (header version check).
+fn scanForDtb() ?u64 {
+    const kernel_start: u64 = 0x40080000; // __load_addr (QEMU virt default)
+    const kernel_end = (@intFromPtr(&__stack_top) + 0xFFF) & ~@as(u64, 0xFFF);
+    const scan_end: u64 = 0x40000000 + 128 * 1024 * 1024;
+
+    var addr: u64 = 0x40000000;
+    while (addr < scan_end) : (addr += 0x1000) {
+        if (addr >= kernel_start and addr < kernel_end) {
+            addr = kernel_end - 0x1000; // loop increment lands on kernel_end
+            continue;
+        }
+        if (boot_info.isFdt(addr)) return addr;
+    }
+    return null;
+}
+
+/// Populate the boot region list from FDT /memory nodes (QEMU -kernel,
+/// U-Boot). Superseded later by the UEFI memory map when one was saved.
+fn memMapFromFdt() void {
+    if (fdt.config.ram_count == 0) return;
+    mem_map.reset(.fdt);
+    for (0..fdt.config.ram_count) |i| {
+        mem_map.add(fdt.config.ram[i].base, fdt.config.ram[i].size, .usable);
+    }
 }
 
 /// Byte-level memory reads for UEFI descriptors (avoids alignment faults).

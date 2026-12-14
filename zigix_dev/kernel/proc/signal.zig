@@ -170,11 +170,10 @@ pub fn terminateBySignal(frame: *InterruptFrame, sig: u6) void {
         }
     }
 
-    // Clear per-CPU reference to this process — prevents rescheduling zombie
-    const smp = @import("../arch/x86_64/smp.zig");
-    const cpu = smp.current();
-    cpu.current_idx = null;
-    cpu.current_process = null;
+    // NOTE: do NOT clear cpu.current_process/current_idx here — schedule()
+    // reads current_process to know which dying process to publish reapable
+    // (cpu_id = -1) after vacating its kernel stack. Clearing it early would
+    // leave the zombie claimed forever (wait4 would replay indefinitely).
 
     // Release dedicated core if held
     scheduler.clearDedicatedIfOwner(current.pid);

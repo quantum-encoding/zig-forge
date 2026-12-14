@@ -244,7 +244,7 @@ fn readLine(buf: []u8) usize {
 
 // ---- Command parsing ----
 
-const MAX_ARGS = 16;
+const MAX_ARGS = 64;
 const MAX_STAGES = 4;
 
 const Stage = struct {
@@ -832,7 +832,25 @@ fn builtin_kill(argv: [MAX_ARGS][*]const u8, argc: usize) void {
         return;
     }
 
-    const pid = parseUint(argSlice(argv[pid_arg]));
+    // %N job spec: signal the job's process group (kill(-pgid))
+    const target = argSlice(argv[pid_arg]);
+    if (target.len > 1 and target[0] == '%') {
+        const num = parseUint(target[1..]);
+        if (num < 1 or num > MAX_JOBS or !jobs[num - 1].in_use) {
+            puts("kill: no such job\n");
+            last_exit_status = 1;
+            return;
+        }
+        const pgid = jobs[num - 1].pgid;
+        const ret = sys.kill(@bitCast(-@as(i64, @bitCast(pgid))), sig);
+        if (ret < 0) {
+            puts("kill: no such process\n");
+            last_exit_status = 1;
+        }
+        return;
+    }
+
+    const pid = parseUint(target);
     if (pid == 0) {
         puts("kill: invalid PID\n");
         last_exit_status = 1;

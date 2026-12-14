@@ -26,3 +26,10 @@ demo_logs/
 
 # Stray binaries
 hello
+
+# Claude Code local state (agent worktrees)
+.claude/worktrees/
+
+# Raw disk images / image tarballs
+*.raw
+*.tar.gz

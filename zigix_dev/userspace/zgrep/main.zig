@@ -27,8 +27,13 @@ export fn _start() callconv(.naked) noreturn {
             \\b 1b
         );
     } else {
+        // x86-64: at entry RSP points to argc (SysV/Linux ABI). Preserve it
+        // in RDI (main's first arg) BEFORE aligning — `and $-16,%rsp` would
+        // otherwise destroy it, and reconstructing via RBP is unsound when
+        // the frame pointer is omitted (ReleaseSmall).
         asm volatile (
-            "and $-16, %%rsp\n" ++
+            "mov %%rsp, %%rdi\n" ++
+                "and $-16, %%rsp\n" ++
                 "call main"
             ::: .{ .memory = true }
         );
@@ -54,26 +59,14 @@ export fn _start() callconv(.naked) noreturn {
 ///
 /// This function returns null if argument extraction is not available.
 fn getArgv(initial_sp: usize) ?struct { argc: usize, argv: [*]const [*]const u8 } {
-    if (comptime @import("builtin").cpu.arch == .aarch64) {
-        // ARM64: _start saved original SP in x0, passed as initial_sp.
-        // Stack layout per ELF ABI: [SP+0]=argc, [SP+8]=argv[0], ...
-        if (initial_sp == 0) return null;
-        const stack_ptr: [*]const u64 = @ptrFromInt(initial_sp);
-        const argc = stack_ptr[0];
-        const argv: [*]const [*]const u8 = @ptrFromInt(initial_sp + 8);
-        return .{ .argc = argc, .argv = argv };
-    } else {
-        // x86_64: _start did `and $-16, rsp; call main`. The `call` pushed
-        // a return address. main's prologue pushed rbp. So the original
-        // stack (argc at top) is at rbp + 16.
-        const base: [*]const u64 = asm volatile (""
-            : [bp] "={rbp}" (-> [*]const u64),
-        );
-        const stack_ptr: [*]const u64 = @ptrFromInt(@intFromPtr(base) + 16);
-        const argc = stack_ptr[0];
-        const argv: [*]const [*]const u8 = @ptrFromInt(@intFromPtr(stack_ptr) + 8);
-        return .{ .argc = argc, .argv = argv };
-    }
+    // Both arches pass the entry stack pointer (points to argc) as main's
+    // first arg: x0 on aarch64, RDI on x86-64. Layout per ELF ABI:
+    // [SP+0]=argc, [SP+8]=argv[0], ...
+    if (initial_sp == 0) return null;
+    const stack_ptr: [*]const u64 = @ptrFromInt(initial_sp);
+    const argc = stack_ptr[0];
+    const argv: [*]const [*]const u8 = @ptrFromInt(initial_sp + 8);
+    return .{ .argc = argc, .argv = argv };
 }
 
 // ---- Main ----

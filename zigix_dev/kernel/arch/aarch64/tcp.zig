@@ -2,6 +2,7 @@
 /// Supports: 3-way handshake, data send/recv, connection close,
 /// retransmission with RTO, RTT measurement (RFC 6298), Reno congestion control.
 
+const std = @import("std");
 const ethernet = @import("ethernet.zig");
 const checksum = @import("checksum.zig");
 const ipv4 = @import("ipv4.zig");
@@ -34,8 +35,13 @@ pub const TcpState = enum {
     time_wait,
 };
 
-pub const MAX_TCP_CONNECTIONS: usize = 128;
-const RX_BUF_SIZE: usize = 4096;
+pub const MAX_TCP_CONNECTIONS: usize = 1024;
+// 32 KiB receive window (was 4 KiB, which capped throughput at ~4 KiB/RTT).
+// 32768 is the largest power of two that keeps the advertised window
+// (RX_BUF_SIZE - rx_count) and rx_head/rx_count within u16 — 65536 would
+// overflow the 16-bit TCP window field to 0 (advertised zero window when
+// empty). A true 64 KiB+ window needs the window-scaling option (deferred).
+const RX_BUF_SIZE: usize = 32768;
 
 // --- Retransmission / Congestion constants ---
 const TX_BUF_SIZE: u16 = 8192;
@@ -103,12 +109,27 @@ pub const TcpConnection = struct {
     // --- Timer ---
     rto_deadline: u64,
 
+    // --- Stale-connection reaper (see tcpTimerPoll) ---
+    // Stamped lazily by the reaper the first time it sees the slot in a
+    // reapable state; reset when the state changes. 0 = not armed.
+    reap_deadline: u64 = 0,
+    reap_state: TcpState = .closed,
+
     // --- Out-of-order reassembly ---
     ooo_segs: [MAX_OOO_SEGS]OooSegment = @splat(.{}),
 };
 
-var connections: [MAX_TCP_CONNECTIONS]TcpConnection = @splat(emptyConn());
-var next_ephemeral_port: u16 = 49152;
+// Zero-initialized so the ~25 MiB table lives in .bss, not .data:
+// emptyConn() has nonzero defaults (rto, cwnd, ssthresh, peer_window), and
+// using it as the static initializer would bake the whole array into the
+// kernel image. Every allocation path re-initializes its slot with
+// emptyConn() before use, and every reader gates on in_use, so the zeroed
+// initial state is never observed.
+var connections: [MAX_TCP_CONNECTIONS]TcpConnection = @splat(std.mem.zeroes(TcpConnection));
+
+const EPHEMERAL_PORT_FIRST: u16 = 49152;
+const EPHEMERAL_PORT_COUNT: usize = 16384; // 49152..65535 inclusive
+var next_ephemeral_port: u16 = EPHEMERAL_PORT_FIRST;
 
 /// SMP lock protecting all TCP connection state: connections[], next_ephemeral_port.
 /// Lock ordering: never hold tcp_lock while acquiring socket_lock (or vice versa).
@@ -151,22 +172,59 @@ fn emptyConn() TcpConnection {
 }
 
 /// Allocate a TCP connection slot. Returns index or null.
+/// The ephemeral port is checked against every live connection before use:
+/// blind wrap-around reuse of a still-active port makes the peer RST the
+/// old connection and steal segments once >16K connections have been made
+/// over the machine's uptime.
 pub fn allocConnection() ?usize {
     tcp_lock.acquire();
     defer tcp_lock.release();
 
+    var slot: ?usize = null;
     for (0..MAX_TCP_CONNECTIONS) |i| {
         if (!connections[i].in_use) {
-            connections[i] = emptyConn();
-            connections[i].in_use = true;
-            connections[i].local_ip = ipv4.our_ip;
-            connections[i].local_port = next_ephemeral_port;
-            next_ephemeral_port +%= 1;
-            if (next_ephemeral_port < 49152) next_ephemeral_port = 49152;
-            return i;
+            slot = i;
+            break;
         }
     }
+    const idx = slot orelse return null;
+
+    const port = allocEphemeralPortLocked() orelse return null;
+
+    connections[idx] = emptyConn();
+    connections[idx].in_use = true;
+    connections[idx].local_ip = ipv4.our_ip;
+    connections[idx].local_port = port;
+    return idx;
+}
+
+/// Pick the next free ephemeral port (49152..65535). Caller holds tcp_lock.
+/// Bounded: one full lap over the range; if every port is held by a live
+/// connection, give up and return null (cannot happen while
+/// MAX_TCP_CONNECTIONS < 16384).
+fn allocEphemeralPortLocked() ?u16 {
+    var attempts: usize = 0;
+    while (attempts < EPHEMERAL_PORT_COUNT) : (attempts += 1) {
+        const candidate = next_ephemeral_port;
+        next_ephemeral_port +%= 1;
+        if (next_ephemeral_port < EPHEMERAL_PORT_FIRST) next_ephemeral_port = EPHEMERAL_PORT_FIRST;
+        if (!localPortInUseLocked(candidate)) return candidate;
+    }
     return null;
+}
+
+/// True if any live (non-closed) connection occupies this local port.
+/// Caller holds tcp_lock.
+fn localPortInUseLocked(port: u16) bool {
+    for (0..MAX_TCP_CONNECTIONS) |i| {
+        if (connections[i].in_use and
+            connections[i].state != .closed and
+            connections[i].local_port == port)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 pub fn getConnection(idx: usize) ?*TcpConnection {
@@ -195,7 +253,10 @@ fn allocConnectionForServerLocked(local_port: u16, remote_ip: u32, remote_port: 
         if (!connections[i].in_use) {
             connections[i] = emptyConn();
             connections[i].in_use = true;
-            connections[i].local_ip = ipv4.our_ip;
+            // Loopback peer: normalize local_ip to the 127.x address so both
+            // endpoints of the connection use the same (src, dst) pair — the
+            // demux in findConnection and the pseudo-header checksum depend on it.
+            connections[i].local_ip = if (ipv4.isLoopback(remote_ip)) remote_ip else ipv4.our_ip;
             connections[i].local_port = local_port;
             connections[i].remote_ip = remote_ip;
             connections[i].remote_port = remote_port;
@@ -447,6 +508,8 @@ pub fn connect(conn_idx: usize, dst_ip: u32, dst_port: u16) bool {
     const conn = &connections[conn_idx];
     conn.remote_ip = dst_ip;
     conn.remote_port = dst_port;
+    // Loopback destination: normalize local_ip (see allocConnectionForServerLocked)
+    if (ipv4.isLoopback(dst_ip)) conn.local_ip = dst_ip;
 
     // Use timer tick count as pseudo-random ISN
     conn.send_next = @truncate(timer.getTicks() *% 2654435761);
@@ -657,6 +720,26 @@ fn advanceTxBuffer(conn: *TcpConnection, acked: u16) void {
 }
 
 /// Called from net.poll() at 100Hz.
+/// Reap timeouts per state, in ticks (100 Hz). TIME_WAIT is deliberately
+/// far below 2MSL: with a fixed-size table on an internet-reachable port,
+/// leaking slots for 60 s is a denial of service (observed: background
+/// port scans + a burst of failed handshakes filled the table and no new
+/// connection ever succeeded — ICMP kept answering while TCP was dead).
+const REAP_SYN_RCVD_TICKS: u64 = 500; // 5 s — handshake never completed
+const REAP_TIME_WAIT_TICKS: u64 = 1000; // 10 s
+const REAP_CLOSED_TICKS: u64 = 200; // 2 s grace for EOF delivery
+const REAP_ORPHAN_TICKS: u64 = 1500; // 15 s — fin_wait/closing/last_ack
+
+fn reapTicksForState(state: TcpState) u64 {
+    return switch (state) {
+        .syn_received, .syn_sent => REAP_SYN_RCVD_TICKS,
+        .time_wait => REAP_TIME_WAIT_TICKS,
+        .closed => REAP_CLOSED_TICKS,
+        .fin_wait_1, .fin_wait_2, .last_ack, .close_wait => REAP_ORPHAN_TICKS,
+        else => 0, // established, listen: never reaped here
+    };
+}
+
 pub fn tcpTimerPoll() void {
     tcp_lock.acquire();
     defer tcp_lock.release();
@@ -673,6 +756,33 @@ pub fn tcpTimerPoll() void {
             } else {
                 conn.rto_deadline = 0;
             }
+        }
+
+        // Stale-connection reaper. Without this, any handshake that never
+        // completes (port scans, dropped ACKs) and any conn not explicitly
+        // closed by a userspace socket occupies its slot FOREVER.
+        const reap_ticks = reapTicksForState(conn.state);
+        if (reap_ticks == 0) {
+            conn.reap_deadline = 0;
+        } else if (conn.reap_deadline == 0 or conn.reap_state != conn.state) {
+            // First sighting in this reapable state (or state changed): arm.
+            conn.reap_deadline = current_tick + reap_ticks;
+            conn.reap_state = conn.state;
+        } else if (current_tick >= conn.reap_deadline) {
+            // Don't reap a conn a blocked process is waiting on — wake it
+            // so it observes EOF/reset instead of dangling on a freed slot.
+            if (conn.waiting_pid != 0) {
+                const pid = conn.waiting_pid;
+                conn.waiting_pid = 0;
+                conn.state = .closed;
+                tcp_lock.release();
+                scheduler.wakeProcess(pid);
+                tcp_lock.acquire();
+                continue;
+            }
+            connections[i].in_use = false;
+            connections[i].state = .closed;
+            connections[i].reap_deadline = 0;
         }
     }
 }
@@ -899,8 +1009,9 @@ fn sendRst(remote_ip: u32, remote_port: u16, local_port: u16, seq: u32, ack: u32
     tcp_pkt[18] = 0;
     tcp_pkt[19] = 0;
 
-    // Compute checksum
-    const pseudo_sum = checksum.pseudoHeaderSum(ipv4.our_ip, remote_ip, ipv4.PROTO_TCP, TCP_HEADER_SIZE);
+    // Compute checksum (loopback peer: src is normalized to the 127.x address)
+    const rst_local_ip = if (ipv4.isLoopback(remote_ip)) remote_ip else ipv4.our_ip;
+    const pseudo_sum = checksum.pseudoHeaderSum(rst_local_ip, remote_ip, ipv4.PROTO_TCP, TCP_HEADER_SIZE);
     const cksum = checksum.checksumWithSeed(pseudo_sum, &tcp_pkt);
     ethernet.putU16BE(tcp_pkt[16..18], cksum);
 

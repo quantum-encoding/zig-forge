@@ -15,6 +15,7 @@ const scheduler = @import("scheduler.zig");
 const vmm = @import("vmm.zig");
 const pmm = @import("pmm.zig");
 const vfs = @import("vfs.zig");
+const PATH_MAX = vfs.PATH_MAX;
 const fd_table = @import("fd_table.zig");
 const vma = @import("vma.zig");
 const pipe = @import("pipe.zig");
@@ -28,6 +29,7 @@ const ethernet = @import("ethernet.zig");
 const net_ring = @import("net_ring.zig");
 const nic = @import("nic.zig");
 const ext2 = @import("ext2.zig");
+const tmpfs = @import("tmpfs.zig");
 const timer = @import("timer.zig");
 const epoll = @import("epoll.zig");
 const smp = @import("smp.zig");
@@ -693,7 +695,7 @@ fn resolveWithDirfd(proc: *process.Process, dirfd: u64, path: []const u8) vfs.Re
         }
         return vfs.ResolveResult{ .inode = null, .parent = null, .leaf_name = @as([256]u8, @splat(0)), .leaf_len = 0 };
     } else {
-        var abs_buf: [512]u8 = undefined;
+        var abs_buf: [PATH_MAX]u8 = undefined;
         const cwd = proc.cwd[0..proc.cwd_len];
         var abs_len: usize = cwd.len;
         for (0..cwd.len) |i| abs_buf[i] = cwd[i];
@@ -701,9 +703,13 @@ fn resolveWithDirfd(proc: *process.Process, dirfd: u64, path: []const u8) vfs.Re
             abs_buf[abs_len] = '/';
             abs_len += 1;
         }
-        const copy_len = @min(path.len, abs_buf.len - abs_len);
-        for (0..copy_len) |i| abs_buf[abs_len + i] = path[i];
-        abs_len += copy_len;
+        if (path.len > abs_buf.len - abs_len) {
+            // Combined cwd + path exceeds PATH_MAX — fail closed instead of
+            // silently truncating to a different (possibly existing) path.
+            return vfs.ResolveResult{ .inode = null, .parent = null, .leaf_name = @as([256]u8, @splat(0)), .leaf_len = 0 };
+        }
+        for (0..path.len) |i| abs_buf[abs_len + i] = path[i];
+        abs_len += path.len;
         return vfs.resolvePath(abs_buf[0..abs_len]);
     }
 }
@@ -736,13 +742,14 @@ fn sysOpenat(frame: *exception.TrapFrame) i64 {
     // Read path from user space (identity mapped), demand-paging across page boundaries
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
-    while (path_len < 255 and path_ptr[path_len] != 0) : (path_len += 1) {
+    while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {
         // If the next byte crosses a page boundary, ensure that page is mapped
         const next_addr = path_addr + path_len + 1;
-        if (next_addr & 0xFFF == 0 and path_len + 1 < 255) {
+        if (next_addr & 0xFFF == 0 and path_len + 1 < PATH_MAX) {
             if (!ensureUserPages(proc.page_table, next_addr, 1)) break;
         }
     }
+    if (path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
 
     if (path_len == 0) return -2; // -ENOENT
 
@@ -768,7 +775,7 @@ fn sysOpenat(frame: *exception.TrapFrame) i64 {
             return -9; // -EBADF: invalid dirfd
         } else {
             // AT_FDCWD — relative to CWD (build absolute path)
-            var abs_buf: [512]u8 = undefined;
+            var abs_buf: [PATH_MAX]u8 = undefined;
             const cwd = proc.cwd[0..proc.cwd_len];
             var abs_len: usize = cwd.len;
             for (0..cwd.len) |i| abs_buf[i] = cwd[i];
@@ -776,9 +783,9 @@ fn sysOpenat(frame: *exception.TrapFrame) i64 {
                 abs_buf[abs_len] = '/';
                 abs_len += 1;
             }
-            const copy_len = @min(path.len, abs_buf.len - abs_len);
-            for (0..copy_len) |i| abs_buf[abs_len + i] = path[i];
-            abs_len += copy_len;
+            if (path.len > abs_buf.len - abs_len) return -36; // -ENAMETOOLONG
+            for (0..path.len) |i| abs_buf[abs_len + i] = path[i];
+            abs_len += path.len;
             break :blk vfs.resolvePath(abs_buf[0..abs_len]);
         }
     };
@@ -1379,7 +1386,10 @@ fn sysChdir(frame: *exception.TrapFrame) i64 {
 
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
-    while (path_len < 255 and path_ptr[path_len] != 0) : (path_len += 1) {}
+    while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {}
+    // Process.cwd is a fixed [256]u8 with a u8 length — a longer directory
+    // path cannot be stored, so reject it rather than truncating.
+    if (path_len >= proc.cwd.len) return -36; // -ENAMETOOLONG
 
     const path = path_ptr[0..path_len];
     const inode = vfs.resolve(path) orelse return -2; // -ENOENT
@@ -1409,12 +1419,13 @@ fn sysMkdirat(frame: *exception.TrapFrame) i64 {
     // Read path from user space, demand-paging across page boundaries
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
-    while (path_len < 255 and path_ptr[path_len] != 0) : (path_len += 1) {
+    while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {
         const next_addr = path_addr + path_len + 1;
-        if (next_addr & 0xFFF == 0 and path_len + 1 < 255) {
+        if (next_addr & 0xFFF == 0 and path_len + 1 < PATH_MAX) {
             if (!ensureUserPages(proc.page_table, next_addr, 1)) break;
         }
     }
+    if (path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
 
     if (path_len == 0) return -2; // -ENOENT
 
@@ -1431,7 +1442,7 @@ fn sysMkdirat(frame: *exception.TrapFrame) i64 {
             return -9; // -EBADF
         } else {
             // AT_FDCWD — relative to CWD (build absolute path)
-            var abs_buf: [512]u8 = undefined;
+            var abs_buf: [PATH_MAX]u8 = undefined;
             const cwd = proc.cwd[0..proc.cwd_len];
             var abs_len: usize = cwd.len;
             for (0..cwd.len) |i| abs_buf[i] = cwd[i];
@@ -1439,9 +1450,9 @@ fn sysMkdirat(frame: *exception.TrapFrame) i64 {
                 abs_buf[abs_len] = '/';
                 abs_len += 1;
             }
-            const copy_len = @min(path.len, abs_buf.len - abs_len);
-            for (0..copy_len) |i| abs_buf[abs_len + i] = path[i];
-            abs_len += copy_len;
+            if (path.len > abs_buf.len - abs_len) return -36; // -ENAMETOOLONG
+            for (0..path.len) |i| abs_buf[abs_len + i] = path[i];
+            abs_len += path.len;
             break :blk vfs.resolvePath(abs_buf[0..abs_len]);
         }
     };
@@ -1480,12 +1491,13 @@ fn sysMknodat(frame: *exception.TrapFrame) i64 {
 
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
-    while (path_len < 255 and path_ptr[path_len] != 0) : (path_len += 1) {
+    while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {
         const next_addr = path_addr + path_len + 1;
-        if (next_addr & 0xFFF == 0 and path_len + 1 < 255) {
+        if (next_addr & 0xFFF == 0 and path_len + 1 < PATH_MAX) {
             if (!ensureUserPages(proc.page_table, next_addr, 1)) break;
         }
     }
+    if (path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
     if (path_len == 0) return -2;
 
     const path = path_ptr[0..path_len];
@@ -1499,7 +1511,7 @@ fn sysMknodat(frame: *exception.TrapFrame) i64 {
             }
             return -9;
         } else {
-            var abs_buf: [512]u8 = undefined;
+            var abs_buf: [PATH_MAX]u8 = undefined;
             const cwd = proc.cwd[0..proc.cwd_len];
             var abs_len: usize = cwd.len;
             for (0..cwd.len) |i| abs_buf[i] = cwd[i];
@@ -1507,9 +1519,9 @@ fn sysMknodat(frame: *exception.TrapFrame) i64 {
                 abs_buf[abs_len] = '/';
                 abs_len += 1;
             }
-            const copy_len = @min(path.len, abs_buf.len - abs_len);
-            for (0..copy_len) |i| abs_buf[abs_len + i] = path[i];
-            abs_len += copy_len;
+            if (path.len > abs_buf.len - abs_len) return -36; // -ENAMETOOLONG
+            for (0..path.len) |i| abs_buf[abs_len + i] = path[i];
+            abs_len += path.len;
             break :blk vfs.resolvePath(abs_buf[0..abs_len]);
         }
     };
@@ -1530,6 +1542,10 @@ fn sysMknodat(frame: *exception.TrapFrame) i64 {
         return -12;
     };
 
+    // Clear the pending rdev unconditionally — non-ext2 filesystems (tmpfs)
+    // never consume it, and a stale value would leak into the next ext2 create.
+    ext2.pending_mknod_rdev = 0;
+
     return 0;
 }
 
@@ -1547,12 +1563,13 @@ fn sysUnlinkat(frame: *exception.TrapFrame) i64 {
 
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
-    while (path_len < 255 and path_ptr[path_len] != 0) : (path_len += 1) {
+    while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {
         const next_addr = path_addr + path_len + 1;
-        if (next_addr & 0xFFF == 0 and path_len + 1 < 255) {
+        if (next_addr & 0xFFF == 0 and path_len + 1 < PATH_MAX) {
             if (!ensureUserPages(proc.page_table, next_addr, 1)) break;
         }
     }
+    if (path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
 
     if (path_len == 0) return -2;
 
@@ -1566,7 +1583,7 @@ fn sysUnlinkat(frame: *exception.TrapFrame) i64 {
             }
             return -9; // -EBADF
         } else {
-            var abs_buf: [512]u8 = undefined;
+            var abs_buf: [PATH_MAX]u8 = undefined;
             const cwd = proc.cwd[0..proc.cwd_len];
             var abs_len: usize = cwd.len;
             for (0..cwd.len) |i| abs_buf[i] = cwd[i];
@@ -1574,9 +1591,9 @@ fn sysUnlinkat(frame: *exception.TrapFrame) i64 {
                 abs_buf[abs_len] = '/';
                 abs_len += 1;
             }
-            const copy_len = @min(path.len, abs_buf.len - abs_len);
-            for (0..copy_len) |i| abs_buf[abs_len + i] = path[i];
-            abs_len += copy_len;
+            if (path.len > abs_buf.len - abs_len) return -36; // -ENAMETOOLONG
+            for (0..path.len) |i| abs_buf[abs_len + i] = path[i];
+            abs_len += path.len;
             break :blk vfs.resolvePath(abs_buf[0..abs_len]);
         }
     };
@@ -1626,12 +1643,13 @@ fn sysRenameat(frame: *exception.TrapFrame) i64 {
     if (!ensureUserPages(proc.page_table, old_path_addr, 1)) return -14;
     const old_path_ptr: [*]const u8 = @ptrFromInt(old_path_addr);
     var old_path_len: usize = 0;
-    while (old_path_len < 255 and old_path_ptr[old_path_len] != 0) : (old_path_len += 1) {
+    while (old_path_len < PATH_MAX and old_path_ptr[old_path_len] != 0) : (old_path_len += 1) {
         const next_addr = old_path_addr + old_path_len + 1;
-        if (next_addr & 0xFFF == 0 and old_path_len + 1 < 255) {
+        if (next_addr & 0xFFF == 0 and old_path_len + 1 < PATH_MAX) {
             if (!ensureUserPages(proc.page_table, next_addr, 1)) break;
         }
     }
+    if (old_path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
     if (old_path_len == 0) return -2;
     const old_path = old_path_ptr[0..old_path_len];
 
@@ -1639,12 +1657,13 @@ fn sysRenameat(frame: *exception.TrapFrame) i64 {
     if (!ensureUserPages(proc.page_table, new_path_addr, 1)) return -14;
     const new_path_ptr: [*]const u8 = @ptrFromInt(new_path_addr);
     var new_path_len: usize = 0;
-    while (new_path_len < 255 and new_path_ptr[new_path_len] != 0) : (new_path_len += 1) {
+    while (new_path_len < PATH_MAX and new_path_ptr[new_path_len] != 0) : (new_path_len += 1) {
         const next_addr = new_path_addr + new_path_len + 1;
-        if (next_addr & 0xFFF == 0 and new_path_len + 1 < 255) {
+        if (next_addr & 0xFFF == 0 and new_path_len + 1 < PATH_MAX) {
             if (!ensureUserPages(proc.page_table, next_addr, 1)) break;
         }
     }
+    if (new_path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
     if (new_path_len == 0) return -2;
     const new_path = new_path_ptr[0..new_path_len];
 
@@ -1720,12 +1739,13 @@ fn sysRenameat2(frame: *exception.TrapFrame) i64 {
         if (!ensureUserPages(proc.page_table, new_path_addr, 1)) return -14;
         const new_path_ptr: [*]const u8 = @ptrFromInt(new_path_addr);
         var new_path_len: usize = 0;
-        while (new_path_len < 255 and new_path_ptr[new_path_len] != 0) : (new_path_len += 1) {
+        while (new_path_len < PATH_MAX and new_path_ptr[new_path_len] != 0) : (new_path_len += 1) {
             const next_addr = new_path_addr + new_path_len + 1;
-            if (next_addr & 0xFFF == 0 and new_path_len + 1 < 255) {
+            if (next_addr & 0xFFF == 0 and new_path_len + 1 < PATH_MAX) {
                 if (!ensureUserPages(proc.page_table, next_addr, 1)) break;
             }
         }
+        if (new_path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
         if (new_path_len == 0) return -2;
         const new_path = new_path_ptr[0..new_path_len];
         const new_dirfd = frame.x[2];
@@ -1746,12 +1766,13 @@ fn sysRenameExchange(frame: *exception.TrapFrame) i64 {
     if (!ensureUserPages(proc.page_table, old_path_addr, 1)) return -14;
     const old_path_ptr: [*]const u8 = @ptrFromInt(old_path_addr);
     var old_path_len: usize = 0;
-    while (old_path_len < 255 and old_path_ptr[old_path_len] != 0) : (old_path_len += 1) {
+    while (old_path_len < PATH_MAX and old_path_ptr[old_path_len] != 0) : (old_path_len += 1) {
         const next_addr = old_path_addr + old_path_len + 1;
-        if (next_addr & 0xFFF == 0 and old_path_len + 1 < 255) {
+        if (next_addr & 0xFFF == 0 and old_path_len + 1 < PATH_MAX) {
             if (!ensureUserPages(proc.page_table, next_addr, 1)) break;
         }
     }
+    if (old_path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
     if (old_path_len == 0) return -2;
 
     // Resolve new path
@@ -1759,12 +1780,13 @@ fn sysRenameExchange(frame: *exception.TrapFrame) i64 {
     if (!ensureUserPages(proc.page_table, new_path_addr, 1)) return -14;
     const new_path_ptr: [*]const u8 = @ptrFromInt(new_path_addr);
     var new_path_len: usize = 0;
-    while (new_path_len < 255 and new_path_ptr[new_path_len] != 0) : (new_path_len += 1) {
+    while (new_path_len < PATH_MAX and new_path_ptr[new_path_len] != 0) : (new_path_len += 1) {
         const next_addr = new_path_addr + new_path_len + 1;
-        if (next_addr & 0xFFF == 0 and new_path_len + 1 < 255) {
+        if (next_addr & 0xFFF == 0 and new_path_len + 1 < PATH_MAX) {
             if (!ensureUserPages(proc.page_table, next_addr, 1)) break;
         }
     }
+    if (new_path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
     if (new_path_len == 0) return -2;
 
     const old_dirfd = frame.x[0];
@@ -1845,7 +1867,8 @@ fn sysFchmodat(frame: *exception.TrapFrame) i64 {
     if (!ensureUserPages(proc.page_table, path_addr, 1)) return -14;
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
-    while (path_len < 255 and path_ptr[path_len] != 0) : (path_len += 1) {}
+    while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {}
+    if (path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
     if (path_len == 0) return -2;
     const result = resolveWithDirfd(proc, dirfd, path_ptr[0..path_len]);
     const inode = result.inode orelse return -2; // -ENOENT
@@ -1865,7 +1888,8 @@ fn sysFchownat(frame: *exception.TrapFrame) i64 {
     if (!ensureUserPages(proc.page_table, path_addr, 1)) return -14;
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
-    while (path_len < 255 and path_ptr[path_len] != 0) : (path_len += 1) {}
+    while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {}
+    if (path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
     if (path_len == 0) return -2;
     const result = resolveWithDirfd(proc, dirfd, path_ptr[0..path_len]);
     const inode = result.inode orelse return -2; // -ENOENT
@@ -1903,7 +1927,8 @@ fn sysStat(frame: *exception.TrapFrame) i64 {
 
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
-    while (path_len < 255 and path_ptr[path_len] != 0) : (path_len += 1) {}
+    while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {}
+    if (path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
 
     // AT_EMPTY_PATH: stat the fd itself
     if (path_len == 0 and stat_flags & AT_EMPTY_PATH != 0) {
@@ -1949,7 +1974,7 @@ fn sysStat(frame: *exception.TrapFrame) i64 {
             return -9; // -EBADF: invalid dirfd
         } else {
             // AT_FDCWD — relative to CWD (build absolute path)
-            var abs_buf: [512]u8 = undefined;
+            var abs_buf: [PATH_MAX]u8 = undefined;
             const cwd = proc.cwd[0..proc.cwd_len];
             var abs_len: usize = cwd.len;
             for (0..cwd.len) |i| abs_buf[i] = cwd[i];
@@ -1957,9 +1982,9 @@ fn sysStat(frame: *exception.TrapFrame) i64 {
                 abs_buf[abs_len] = '/';
                 abs_len += 1;
             }
-            const copy_len = @min(path.len, abs_buf.len - abs_len);
-            for (0..copy_len) |i| abs_buf[abs_len + i] = path[i];
-            abs_len += copy_len;
+            if (path.len > abs_buf.len - abs_len) return -36; // -ENAMETOOLONG
+            for (0..path.len) |i| abs_buf[abs_len + i] = path[i];
+            abs_len += path.len;
             break :blk vfs.resolve(abs_buf[0..abs_len]) orelse {
                 if (proc.pid >= 2) {
                     uart.print("[stat-e] P{} fstatat(cwd): ", .{proc.pid});
@@ -2094,7 +2119,8 @@ fn sysStatx(frame: *exception.TrapFrame) i64 {
         if (!ensureUserPages(proc.page_table, path_addr, 1)) return -14;
         const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
         var path_len: usize = 0;
-        while (path_len < 255 and path_ptr[path_len] != 0) : (path_len += 1) {}
+        while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {}
+        if (path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
 
         if (path_len == 0) {
             // Empty path without AT_EMPTY_PATH
@@ -2112,7 +2138,7 @@ fn sysStatx(frame: *exception.TrapFrame) i64 {
             return -9; // -EBADF
         } else {
             // AT_FDCWD — relative to CWD
-            var abs_buf: [512]u8 = undefined;
+            var abs_buf: [PATH_MAX]u8 = undefined;
             const cwd = proc.cwd[0..proc.cwd_len];
             var abs_len: usize = cwd.len;
             for (0..cwd.len) |i| abs_buf[i] = cwd[i];
@@ -2120,9 +2146,9 @@ fn sysStatx(frame: *exception.TrapFrame) i64 {
                 abs_buf[abs_len] = '/';
                 abs_len += 1;
             }
-            const copy_len = @min(path.len, abs_buf.len - abs_len);
-            for (0..copy_len) |i| abs_buf[abs_len + i] = path[i];
-            abs_len += copy_len;
+            if (path.len > abs_buf.len - abs_len) return -36; // -ENAMETOOLONG
+            for (0..path.len) |i| abs_buf[abs_len + i] = path[i];
+            abs_len += path.len;
             break :blk vfs.resolve(abs_buf[0..abs_len]) orelse return -2;
         }
     };
@@ -2368,6 +2394,7 @@ fn sysWait4(frame: *exception.TrapFrame) i64 {
 
     // Search for zombie children
     var found_child = false;
+    var transient_child = false;
     for (0..process.MAX_PROCESSES) |i| {
         const child = process.getProcess(i) orelse continue;
         if (child.parent_pid != parent.pid) continue;
@@ -2378,6 +2405,26 @@ fn sysWait4(frame: *exception.TrapFrame) i64 {
         found_child = true;
 
         if (child.state == .zombie) {
+            // REAP SAFETY: a zombie is only reapable once no CPU executes on
+            // its kernel stack. Two conditions, checked in this order:
+            //   cpu_id >= 0            — its CPU is still mid-exit on the stack
+            //                            (cpu_id is cleared only after the CPU
+            //                            vacates onto its idle stack), and
+            //   kstack_parked_cpu != -1 — a CPU's frames still live on the
+            //                            stack from blockAndSchedule parking
+            //                            or a preemption in-flight eret.
+            // Skip such a child for now; it becomes reapable within
+            // microseconds (vacate) or by the owner CPU's next EL0 entry
+            // (drainPendingRelease). The acquire on cpu_id pairs with the
+            // release stores in the scheduler so a cleared cpu_id implies a
+            // visible claim.
+            if (@atomicLoad(i32, &child.cpu_id, .acquire) >= 0 or
+                @atomicLoad(i32, &child.kstack_parked_cpu, .acquire) != -1)
+            {
+                transient_child = true;
+                continue;
+            }
+
             const child_pid = child.pid;
             const exit_status = child.exit_status;
 
@@ -2452,6 +2499,16 @@ fn sysWait4(frame: *exception.TrapFrame) i64 {
         return 0; // No zombie yet, don't block
     }
 
+    // A zombie child exists but its CPU has not vacated its kernel stack yet
+    // (or a parked-stack claim is pending release). Do NOT block: the owner
+    // CPU's wakeReaper can fire between our scan and the blocked_on_wait
+    // store below — a lost wakeup. The window is tiny, so replay the syscall
+    // (busy-retry) until the child becomes reapable.
+    if (transient_child) {
+        frame.elr -= 4;
+        return 0;
+    }
+
     // Block until a child exits.
     // Back up ELR by 4 bytes to re-execute the SVC instruction on wake.
     // When woken (child exits → zombie), the replayed wait4 will find
@@ -2488,6 +2545,7 @@ fn sysWaitid(frame: *exception.TrapFrame) i64 {
 
     // Search for matching children
     var found_child = false;
+    var transient_child = false;
     for (0..process.MAX_PROCESSES) |i| {
         const child = process.getProcess(i) orelse continue;
         if (child.parent_pid != parent.pid) continue;
@@ -2504,6 +2562,16 @@ fn sysWaitid(frame: *exception.TrapFrame) i64 {
         found_child = true;
 
         if (child.state == .zombie and (options & WEXITED != 0)) {
+            // REAP SAFETY — see sysWait4: skip a zombie whose CPU has not yet
+            // vacated its kernel stack, or whose stack still hosts a parked
+            // CPU's frames. It becomes reapable within microseconds.
+            if (@atomicLoad(i32, &child.cpu_id, .acquire) >= 0 or
+                @atomicLoad(i32, &child.kstack_parked_cpu, .acquire) != -1)
+            {
+                transient_child = true;
+                continue;
+            }
+
             const child_pid = child.pid;
             const exit_status = child.exit_status;
 
@@ -2596,6 +2664,13 @@ fn sysWaitid(frame: *exception.TrapFrame) i64 {
                 for (0..128) |zi| buf[zi] = 0;
             }
         }
+        return 0;
+    }
+
+    // See sysWait4: a zombie whose CPU has not vacated yet must not put us to
+    // sleep (lost-wakeup window vs wakeReaper) — replay the syscall instead.
+    if (transient_child) {
+        frame.elr -= 4;
         return 0;
     }
 
@@ -3838,6 +3913,10 @@ fn sysFallocate(frame: *exception.TrapFrame) i64 {
     if (mode & FALLOC_FL_PUNCH_HOLE != 0) {
         // PUNCH_HOLE must be combined with KEEP_SIZE per Linux semantics
         if (mode & FALLOC_FL_KEEP_SIZE == 0) return -22; // -EINVAL
+        if (tmpfs.nodeFromInode(desc.inode)) |tnode| {
+            tmpfs.punchHole(tnode, offset, len);
+            return 0;
+        }
         return ext2.ext2PunchHole(@truncate(desc.inode.ino), offset, len);
     }
 
@@ -3870,11 +3949,12 @@ fn sysReadlinkat(frame: *exception.TrapFrame) i64 {
     const proc = scheduler.currentProcess() orelse return -3;
 
     // Ensure path pages are demand-paged with user PTEs
-    if (!ensureUserPages(proc.page_table, path_addr, 256)) return -14;
+    if (!ensureUserPages(proc.page_table, path_addr, PATH_MAX)) return -14;
 
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
-    while (path_len < 255 and path_ptr[path_len] != 0) : (path_len += 1) {}
+    while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {}
+    if (path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
 
     // Special case: /proc/self/exe → return process's executable path
     const self_exe = "/proc/self/exe";
@@ -3900,8 +3980,8 @@ fn sysReadlinkat(frame: *exception.TrapFrame) i64 {
 
     const readlink_fn = inode.ops.readlink orelse return -22; // -EINVAL
 
-    var kern_buf: [256]u8 = undefined;
-    const max_len: usize = if (bufsiz > 256) 256 else @truncate(bufsiz);
+    var kern_buf: [PATH_MAX]u8 = undefined;
+    const max_len: usize = if (bufsiz > PATH_MAX) PATH_MAX else @truncate(bufsiz);
     const len = readlink_fn(inode, &kern_buf, max_len);
     if (len < 0) return -22;
 
@@ -3926,17 +4006,19 @@ fn sysSymlinkat(frame: *exception.TrapFrame) i64 {
     const proc = scheduler.currentProcess() orelse return -3;
 
     // Read target string from user memory
-    if (!ensureUserPages(proc.page_table, target_addr, 256)) return -14; // -EFAULT
+    if (!ensureUserPages(proc.page_table, target_addr, PATH_MAX)) return -14; // -EFAULT
     const target_ptr: [*]const u8 = @ptrFromInt(target_addr);
     var target_len: usize = 0;
-    while (target_len < 255 and target_ptr[target_len] != 0) : (target_len += 1) {}
+    while (target_len < PATH_MAX and target_ptr[target_len] != 0) : (target_len += 1) {}
+    if (target_len >= PATH_MAX) return -36; // -ENAMETOOLONG
     if (target_len == 0) return -2; // -ENOENT
 
     // Read linkpath string from user memory
-    if (!ensureUserPages(proc.page_table, linkpath_addr, 256)) return -14; // -EFAULT
+    if (!ensureUserPages(proc.page_table, linkpath_addr, PATH_MAX)) return -14; // -EFAULT
     const link_ptr: [*]const u8 = @ptrFromInt(linkpath_addr);
     var link_len: usize = 0;
-    while (link_len < 255 and link_ptr[link_len] != 0) : (link_len += 1) {}
+    while (link_len < PATH_MAX and link_ptr[link_len] != 0) : (link_len += 1) {}
+    if (link_len >= PATH_MAX) return -36; // -ENAMETOOLONG
     if (link_len == 0) return -2; // -ENOENT
 
     // Resolve linkpath to find parent directory
@@ -3970,12 +4052,13 @@ fn sysLinkat(frame: *exception.TrapFrame) i64 {
     if (!ensureUserPages(proc.page_table, old_path_addr, 1)) return -14;
     const old_path_ptr: [*]const u8 = @ptrFromInt(old_path_addr);
     var old_path_len: usize = 0;
-    while (old_path_len < 255 and old_path_ptr[old_path_len] != 0) : (old_path_len += 1) {
+    while (old_path_len < PATH_MAX and old_path_ptr[old_path_len] != 0) : (old_path_len += 1) {
         const next_addr = old_path_addr + old_path_len + 1;
-        if (next_addr & 0xFFF == 0 and old_path_len + 1 < 255) {
+        if (next_addr & 0xFFF == 0 and old_path_len + 1 < PATH_MAX) {
             if (!ensureUserPages(proc.page_table, next_addr, 1)) break;
         }
     }
+    if (old_path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
     if (old_path_len == 0) return -2;
     const old_path = old_path_ptr[0..old_path_len];
 
@@ -3983,12 +4066,13 @@ fn sysLinkat(frame: *exception.TrapFrame) i64 {
     if (!ensureUserPages(proc.page_table, new_path_addr, 1)) return -14;
     const new_path_ptr: [*]const u8 = @ptrFromInt(new_path_addr);
     var new_path_len: usize = 0;
-    while (new_path_len < 255 and new_path_ptr[new_path_len] != 0) : (new_path_len += 1) {
+    while (new_path_len < PATH_MAX and new_path_ptr[new_path_len] != 0) : (new_path_len += 1) {
         const next_addr = new_path_addr + new_path_len + 1;
-        if (next_addr & 0xFFF == 0 and new_path_len + 1 < 255) {
+        if (next_addr & 0xFFF == 0 and new_path_len + 1 < PATH_MAX) {
             if (!ensureUserPages(proc.page_table, next_addr, 1)) break;
         }
     }
+    if (new_path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
     if (new_path_len == 0) return -2;
     const new_path = new_path_ptr[0..new_path_len];
 
@@ -4577,12 +4661,13 @@ fn sysFaccessat(frame: *exception.TrapFrame) i64 {
     // Read null-terminated path from user space (identity mapped)
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
-    while (path_len < 255 and path_ptr[path_len] != 0) : (path_len += 1) {}
+    while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {}
+    if (path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
 
     if (path_len == 0) return -2; // -ENOENT
 
     // Resolve relative paths using CWD
-    var path_buf: [512]u8 = undefined;
+    var path_buf: [PATH_MAX]u8 = undefined;
     var resolved_len: usize = 0;
 
     if (path_ptr[0] != '/') {
@@ -4597,7 +4682,7 @@ fn sysFaccessat(frame: *exception.TrapFrame) i64 {
             resolved_len += 1;
         }
         for (0..path_len) |i| {
-            if (resolved_len >= path_buf.len - 1) break;
+            if (resolved_len >= path_buf.len) return -36; // -ENAMETOOLONG
             path_buf[resolved_len] = path_ptr[i];
             resolved_len += 1;
         }
@@ -4939,15 +5024,21 @@ const elf = @import("elf.zig");
 
 /// Small buffer for ELF header + program headers (64 + 70*56 = ~4 KiB max)
 const ELF_HDR_BUF_SIZE: usize = 4096;
-var elf_hdr_buf: [ELF_HDR_BUF_SIZE]u8 = undefined;
 
 /// Buffers for saving argv/envp strings before address space teardown
 const MAX_ARGS: usize = 256;
-const ARG_BUF_SIZE: usize = 32768;
-var arg_buf: [ARG_BUF_SIZE]u8 = undefined;
+const ARG_BUF_SIZE: usize = 65536;
 const MAX_ENV_ARGS: usize = 256;
-const ENV_BUF_SIZE: usize = 32768;
-var env_buf: [ENV_BUF_SIZE]u8 = undefined;
+const ENV_BUF_SIZE: usize = 65536;
+
+// Exec scratch buffers are PER CPU: concurrent execve on two CPUs with a
+// single shared set interleaves header/argv data between the two processes
+// (observed: exec of /bin/zhttpd picking up /bin/zlogin's e_entry and phdrs,
+// then loading zhttpd's file data at zlogin's layout → SIGILL at EC=0).
+// Kernel code is non-preemptive per CPU, so per-CPU buffers need no lock.
+var elf_hdr_bufs: [smp.MAX_CPUS][ELF_HDR_BUF_SIZE]u8 = undefined;
+var arg_bufs: [smp.MAX_CPUS][ARG_BUF_SIZE]u8 = undefined;
+var env_bufs: [smp.MAX_CPUS][ENV_BUF_SIZE]u8 = undefined;
 
 /// execve(path, argv, envp) — nr 221
 /// Replace the current process image with a new ELF binary.
@@ -4973,6 +5064,12 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
         frame.x[0] = @bitCast(@as(i64, -3)); // -ESRCH
         return;
     };
+
+    // This CPU's exec scratch buffers (no kernel preemption → stable cpu id)
+    const exec_cpu = smp.cpuId();
+    const elf_hdr_buf = &elf_hdr_bufs[exec_cpu];
+    const arg_buf = &arg_bufs[exec_cpu];
+    const env_buf = &env_bufs[exec_cpu];
 
     // 1. Copy path from user space (identity mapped: phys == virt)
     if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(path_addr)) == null) {
@@ -5006,7 +5103,10 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
             const str_addr = readUserU64(argv_ptr);
             if (str_addr == 0) break; // NULL terminator
 
-            if (arg_total >= ARG_BUF_SIZE) break;
+            if (arg_total >= ARG_BUF_SIZE) {
+                frame.x[0] = @bitCast(@as(i64, -7)); // -E2BIG
+                return;
+            }
             arg_offsets[argc] = arg_total;
 
             // Copy null-terminated string
@@ -5015,6 +5115,12 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
             var slen: usize = 0;
             while (slen < ARG_BUF_SIZE - arg_total - 1 and sp[slen] != 0) : (slen += 1) {
                 arg_buf[arg_total + slen] = sp[slen];
+            }
+            if (sp[slen] != 0) {
+                // Argument didn't fit — fail loudly instead of silently
+                // truncating a command line into a different command.
+                frame.x[0] = @bitCast(@as(i64, -7)); // -E2BIG
+                return;
             }
             arg_buf[arg_total + slen] = 0;
             arg_lens[argc] = slen;
@@ -5037,7 +5143,10 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
             const str_addr = readUserU64(envp_ptr);
             if (str_addr == 0) break;
 
-            if (env_total >= ENV_BUF_SIZE) break;
+            if (env_total >= ENV_BUF_SIZE) {
+                frame.x[0] = @bitCast(@as(i64, -7)); // -E2BIG
+                return;
+            }
             env_offsets[envc] = env_total;
 
             if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(str_addr)) == null) break;
@@ -5045,6 +5154,10 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
             var slen: usize = 0;
             while (slen < ENV_BUF_SIZE - env_total - 1 and sp[slen] != 0) : (slen += 1) {
                 env_buf[env_total + slen] = sp[slen];
+            }
+            if (sp[slen] != 0) {
+                frame.x[0] = @bitCast(@as(i64, -7)); // -E2BIG
+                return;
             }
             env_buf[env_total + slen] = 0;
             env_lens[envc] = slen;
@@ -5070,7 +5183,7 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
     }
 
     // Read first 4 KiB of the file (ELF header + program headers)
-    var hdr_bytes = readFileHead(exec_inode, &elf_hdr_buf) orelse {
+    var hdr_bytes = readFileHead(exec_inode, elf_hdr_buf) orelse {
         uart.print("[execve] P{} readFileHead failed\n", .{current.pid});
         frame.x[0] = @bitCast(@as(i64, -2)); // -ENOENT
         return;
@@ -5159,7 +5272,7 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
                 frame.x[0] = @bitCast(@as(i64, -2)); // -ENOENT
                 return;
             };
-            hdr_bytes = readFileHead(exec_inode, &elf_hdr_buf) orelse {
+            hdr_bytes = readFileHead(exec_inode, elf_hdr_buf) orelse {
                 frame.x[0] = @bitCast(@as(i64, -2)); // -ENOENT
                 return;
             };
@@ -5771,7 +5884,7 @@ fn checkExecPermission(inode: *vfs.Inode, proc: *process.Process) bool {
 /// listen(sockfd, backlog) — nr 201
 fn sysListen(frame: *exception.TrapFrame) i64 {
     const fd = frame.x[0];
-    // backlog = frame.x[1] (ignored — fixed accept queue of 4)
+    const backlog_raw: i64 = @bitCast(frame.x[1]);
 
     const current = scheduler.currentProcess() orelse return -3; // -ESRCH
 
@@ -5788,8 +5901,14 @@ fn sysListen(frame: *exception.TrapFrame) i64 {
     tcp.freeConnection(sock.tcp_conn_idx);
     sock.tcp_conn_idx = tcp.MAX_TCP_CONNECTIONS; // sentinel
 
+    // Honor the backlog argument, clamped to [1, ACCEPT_QUEUE_SIZE] (Linux
+    // clamps to SOMAXCONN the same way; backlog <= 0 still permits one
+    // pending connection).
+    const clamped: i64 = @max(1, @min(backlog_raw, @as(i64, @intCast(socket.ACCEPT_QUEUE_SIZE))));
+    sock.backlog = @intCast(clamped);
+
     sock.listening = true;
-    uart.print("[syscall] listen(port={}) ok\n", .{sock.bound_port});
+    uart.print("[syscall] listen(port={}, backlog={}) ok\n", .{ sock.bound_port, sock.backlog });
     return 0;
 }
 
@@ -5820,7 +5939,7 @@ fn sysAccept(frame: *exception.TrapFrame) i64 {
 
     // Dequeue completed connection
     const conn_idx = sock.accept_queue[sock.accept_head];
-    sock.accept_head = @truncate((@as(usize, sock.accept_head) + 1) % 4);
+    sock.accept_head = @truncate((@as(usize, sock.accept_head) + 1) % socket.ACCEPT_QUEUE_SIZE);
     sock.accept_count -= 1;
 
     const conn = tcp.getConnection(conn_idx) orelse return -103; // -ECONNABORTED
@@ -6322,25 +6441,26 @@ fn copyUserStr(addr: u64, buf: []u8, proc: anytype) ?[]const u8 {
 }
 
 /// Resolve path to inode number for xattr operations
-fn xattrResolveIno(path_addr: u64, proc: anytype, comptime follow: bool) ?u32 {
+fn xattrResolveInode(path_addr: u64, proc: anytype, comptime follow: bool) ?*vfs.Inode {
     if (!ensureUserPages(proc.page_table, path_addr, 1)) return null;
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
-    while (path_len < 255 and path_ptr[path_len] != 0) : (path_len += 1) {
+    while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {
         const next = path_addr + path_len + 1;
-        if (next & 0xFFF == 0 and path_len + 1 < 255) {
+        if (next & 0xFFF == 0 and path_len + 1 < PATH_MAX) {
             if (!ensureUserPages(proc.page_table, next, 1)) break;
         }
     }
+    if (path_len >= PATH_MAX) return null; // path too long
     const path = path_ptr[0..path_len];
-    const inode = if (follow) vfs.resolve(path) else vfs.resolveNoFollow(path);
-    return if (inode) |i| @as(u32, @truncate(i.ino)) else null;
+    return if (follow) vfs.resolve(path) else vfs.resolveNoFollow(path);
 }
 
 /// getxattr/lgetxattr(path, name, value, size)
 fn sysGetxattr(frame: *exception.TrapFrame, comptime nofollow: bool) i64 {
     const proc = scheduler.currentProcess() orelse return -9;
-    const ino = xattrResolveIno(frame.x[0], proc, !nofollow) orelse return -2;
+    const inode = xattrResolveInode(frame.x[0], proc, !nofollow) orelse return -2;
+    const ino: u32 = @truncate(inode.ino);
 
     const name_addr = frame.x[1];
     const value_addr = frame.x[2];
@@ -6353,14 +6473,15 @@ fn sysGetxattr(frame: *exception.TrapFrame, comptime nofollow: bool) i64 {
     if (size == 0) {
         // Size query
         var dummy: [0]u8 = undefined;
-        return ext2.ext2Getxattr(ino, name, &dummy);
+        return tmpfs.xattrGet(inode, name, &dummy) orelse ext2.ext2Getxattr(ino, name, &dummy);
     }
 
     if (size > 65536) return -22;
     // Use stack buffer for small values, otherwise fail
     var value_buf: [4096]u8 = undefined;
     const buf_size = if (size <= 4096) @as(usize, @intCast(size)) else return -22;
-    const result = ext2.ext2Getxattr(ino, name, value_buf[0..buf_size]);
+    const result = tmpfs.xattrGet(inode, name, value_buf[0..buf_size]) orelse
+        ext2.ext2Getxattr(ino, name, value_buf[0..buf_size]);
     if (result < 0) return result;
 
     // Copy to userspace
@@ -6378,7 +6499,8 @@ fn sysFgetxattr(frame: *exception.TrapFrame) i64 {
     const proc = scheduler.currentProcess() orelse return -9;
     const fd = frame.x[0];
     const desc = fd_table.fdGet(&proc.fds, fd) orelse return -9;
-    const ino: u32 = @truncate(desc.inode.ino);
+    const inode = desc.inode;
+    const ino: u32 = @truncate(inode.ino);
 
     const name_addr = frame.x[1];
     const value_addr = frame.x[2];
@@ -6389,13 +6511,14 @@ fn sysFgetxattr(frame: *exception.TrapFrame) i64 {
 
     if (size == 0) {
         var dummy: [0]u8 = undefined;
-        return ext2.ext2Getxattr(ino, name, &dummy);
+        return tmpfs.xattrGet(inode, name, &dummy) orelse ext2.ext2Getxattr(ino, name, &dummy);
     }
 
     if (size > 4096) return -22;
     var value_buf: [4096]u8 = undefined;
     const buf_size: usize = @intCast(size);
-    const result = ext2.ext2Getxattr(ino, name, value_buf[0..buf_size]);
+    const result = tmpfs.xattrGet(inode, name, value_buf[0..buf_size]) orelse
+        ext2.ext2Getxattr(ino, name, value_buf[0..buf_size]);
     if (result < 0) return result;
 
     const len: usize = @intCast(result);
@@ -6409,7 +6532,8 @@ fn sysFgetxattr(frame: *exception.TrapFrame) i64 {
 /// setxattr/lsetxattr(path, name, value, size, flags)
 fn sysSetxattr(frame: *exception.TrapFrame, comptime nofollow: bool) i64 {
     const proc = scheduler.currentProcess() orelse return -9;
-    const ino = xattrResolveIno(frame.x[0], proc, !nofollow) orelse return -2;
+    const inode = xattrResolveInode(frame.x[0], proc, !nofollow) orelse return -2;
+    const ino: u32 = @truncate(inode.ino);
 
     const name_addr = frame.x[1];
     const value_addr = frame.x[2];
@@ -6429,7 +6553,8 @@ fn sysSetxattr(frame: *exception.TrapFrame, comptime nofollow: bool) i64 {
         } else return -14;
     }
 
-    return ext2.ext2Setxattr(ino, name, value_buf[0..val_len], flags);
+    return tmpfs.xattrSet(inode, name, value_buf[0..val_len], flags) orelse
+        ext2.ext2Setxattr(ino, name, value_buf[0..val_len], flags);
 }
 
 /// fsetxattr(fd, name, value, size, flags)
@@ -6437,7 +6562,8 @@ fn sysFsetxattr(frame: *exception.TrapFrame) i64 {
     const proc = scheduler.currentProcess() orelse return -9;
     const fd = frame.x[0];
     const desc = fd_table.fdGet(&proc.fds, fd) orelse return -9;
-    const ino: u32 = @truncate(desc.inode.ino);
+    const inode = desc.inode;
+    const ino: u32 = @truncate(inode.ino);
 
     const name_addr = frame.x[1];
     const value_addr = frame.x[2];
@@ -6457,26 +6583,29 @@ fn sysFsetxattr(frame: *exception.TrapFrame) i64 {
         } else return -14;
     }
 
-    return ext2.ext2Setxattr(ino, name, value_buf[0..val_len], flags);
+    return tmpfs.xattrSet(inode, name, value_buf[0..val_len], flags) orelse
+        ext2.ext2Setxattr(ino, name, value_buf[0..val_len], flags);
 }
 
 /// listxattr/llistxattr(path, list, size)
 fn sysListxattr(frame: *exception.TrapFrame, comptime nofollow: bool) i64 {
     const proc = scheduler.currentProcess() orelse return -9;
-    const ino = xattrResolveIno(frame.x[0], proc, !nofollow) orelse return -2;
+    const inode = xattrResolveInode(frame.x[0], proc, !nofollow) orelse return -2;
+    const ino: u32 = @truncate(inode.ino);
 
     const list_addr = frame.x[1];
     const size = frame.x[2];
 
     if (size == 0) {
         var dummy: [0]u8 = undefined;
-        return ext2.ext2Listxattr(ino, &dummy);
+        return tmpfs.xattrList(inode, &dummy) orelse ext2.ext2Listxattr(ino, &dummy);
     }
 
     if (size > 65536) return -22;
     var list_buf: [4096]u8 = undefined;
     const buf_size: usize = if (size <= 4096) @intCast(size) else return -22;
-    const result = ext2.ext2Listxattr(ino, list_buf[0..buf_size]);
+    const result = tmpfs.xattrList(inode, list_buf[0..buf_size]) orelse
+        ext2.ext2Listxattr(ino, list_buf[0..buf_size]);
     if (result < 0) return result;
 
     const len: usize = @intCast(result);
@@ -6494,20 +6623,22 @@ fn sysFlistxattr(frame: *exception.TrapFrame) i64 {
     const proc = scheduler.currentProcess() orelse return -9;
     const fd = frame.x[0];
     const desc = fd_table.fdGet(&proc.fds, fd) orelse return -9;
-    const ino: u32 = @truncate(desc.inode.ino);
+    const inode = desc.inode;
+    const ino: u32 = @truncate(inode.ino);
 
     const list_addr = frame.x[1];
     const size = frame.x[2];
 
     if (size == 0) {
         var dummy: [0]u8 = undefined;
-        return ext2.ext2Listxattr(ino, &dummy);
+        return tmpfs.xattrList(inode, &dummy) orelse ext2.ext2Listxattr(ino, &dummy);
     }
 
     if (size > 4096) return -22;
     var list_buf: [4096]u8 = undefined;
     const buf_size: usize = @intCast(size);
-    const result = ext2.ext2Listxattr(ino, list_buf[0..buf_size]);
+    const result = tmpfs.xattrList(inode, list_buf[0..buf_size]) orelse
+        ext2.ext2Listxattr(ino, list_buf[0..buf_size]);
     if (result < 0) return result;
 
     const len: usize = @intCast(result);
@@ -6523,13 +6654,14 @@ fn sysFlistxattr(frame: *exception.TrapFrame) i64 {
 /// removexattr/lremovexattr(path, name)
 fn sysRemovexattr(frame: *exception.TrapFrame, comptime nofollow: bool) i64 {
     const proc = scheduler.currentProcess() orelse return -9;
-    const ino = xattrResolveIno(frame.x[0], proc, !nofollow) orelse return -2;
+    const inode = xattrResolveInode(frame.x[0], proc, !nofollow) orelse return -2;
+    const ino: u32 = @truncate(inode.ino);
 
     const name_addr = frame.x[1];
     var name_buf: [256]u8 = undefined;
     const name = copyUserStr(name_addr, &name_buf, proc) orelse return -14;
 
-    return ext2.ext2Removexattr(ino, name);
+    return tmpfs.xattrRemove(inode, name) orelse ext2.ext2Removexattr(ino, name);
 }
 
 /// fremovexattr(fd, name)
@@ -6537,13 +6669,14 @@ fn sysfremovexattr(frame: *exception.TrapFrame) i64 {
     const proc = scheduler.currentProcess() orelse return -9;
     const fd = frame.x[0];
     const desc = fd_table.fdGet(&proc.fds, fd) orelse return -9;
-    const ino: u32 = @truncate(desc.inode.ino);
+    const inode = desc.inode;
+    const ino: u32 = @truncate(inode.ino);
 
     const name_addr = frame.x[1];
     var name_buf: [256]u8 = undefined;
     const name = copyUserStr(name_addr, &name_buf, proc) orelse return -14;
 
-    return ext2.ext2Removexattr(ino, name);
+    return tmpfs.xattrRemove(inode, name) orelse ext2.ext2Removexattr(ino, name);
 }
 
 // ============================================================================
@@ -6792,12 +6925,13 @@ fn sysInotifyAddWatch(frame: *exception.TrapFrame) i64 {
     if (!ensureUserPages(proc.page_table, path_addr, 1)) return -14;
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
-    while (path_len < 255 and path_ptr[path_len] != 0) : (path_len += 1) {
+    while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {
         const next = path_addr + path_len + 1;
-        if (next & 0xFFF == 0 and path_len + 1 < 255) {
+        if (next & 0xFFF == 0 and path_len + 1 < PATH_MAX) {
             if (!ensureUserPages(proc.page_table, next, 1)) break;
         }
     }
+    if (path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
     const path = path_ptr[0..path_len];
     const inode = vfs.resolve(path) orelse return -2;
 
@@ -6952,7 +7086,8 @@ fn sysUtimensat(frame: *exception.TrapFrame) i64 {
         if (!ensureUserPages(proc.page_table, path_addr, 1)) return -14;
         const ptr: [*]const u8 = @ptrFromInt(path_addr);
         var path_len: usize = 0;
-        while (path_len < 255 and ptr[path_len] != 0) : (path_len += 1) {}
+        while (path_len < PATH_MAX and ptr[path_len] != 0) : (path_len += 1) {}
+        if (path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
         if (path_len == 0) return -2;
         const path = ptr[0..path_len];
 
@@ -6965,7 +7100,7 @@ fn sysUtimensat(frame: *exception.TrapFrame) i64 {
             }
             return -9;
         } else {
-            var abs_buf: [512]u8 = undefined;
+            var abs_buf: [PATH_MAX]u8 = undefined;
             const cwd = proc.cwd[0..proc.cwd_len];
             var abs_len: usize = cwd.len;
             for (0..cwd.len) |i| abs_buf[i] = cwd[i];
@@ -6973,9 +7108,9 @@ fn sysUtimensat(frame: *exception.TrapFrame) i64 {
                 abs_buf[abs_len] = '/';
                 abs_len += 1;
             }
-            const copy_len = @min(path.len, abs_buf.len - abs_len);
-            for (0..copy_len) |i| abs_buf[abs_len + i] = path[i];
-            abs_len += copy_len;
+            if (path.len > abs_buf.len - abs_len) return -36; // -ENAMETOOLONG
+            for (0..path.len) |i| abs_buf[abs_len + i] = path[i];
+            abs_len += path.len;
             break :blk vfs.resolve(abs_buf[0..abs_len]) orelse return -2;
         }
     };

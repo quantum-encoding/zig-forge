@@ -1,16 +1,19 @@
 /// ARM64 Physical Memory Manager — bitmap allocator.
-/// For QEMU virt machine with known memory layout.
 ///
-/// QEMU virt machine memory map:
+/// Physical layout (QEMU virt and GCE Axion):
 /// - 0x00000000 - 0x3FFFFFFF : Device memory (GIC, UART, etc.)
-/// - 0x40000000 - onwards    : RAM (size depends on -m flag)
+/// - 0x40000000 - onwards    : RAM, described by the boot region list
 ///
-/// This is simpler than x86_64 PMM since we don't have Limine.
-/// Memory layout is either hardcoded (QEMU virt) or parsed from DTB.
+/// The allocator is driven by mem_map.zig (UEFI memory map, FDT /memory
+/// nodes, or a synthesized default). The bitmap spans from RAM_BASE to the
+/// highest usable address; every page starts reserved and only pages inside
+/// usable regions are freed, so firmware holes are never handed out.
 
 const uart = @import("uart.zig");
 const spinlock = @import("spinlock.zig");
 const page_cache = @import("page_cache.zig");
+const mem_map = @import("mem_map.zig");
+const mmu = @import("mmu.zig");
 
 pub const PAGE_SIZE: u64 = 4096;
 const PAGE_SHIFT: u6 = 12;
@@ -31,11 +34,15 @@ pub fn setRamSize(size: u64) void {
 }
 
 /// Bitmap: 1 = free, 0 = used/reserved
-/// Placed at end of kernel in RAM
+/// Placed in the first usable region with room after the kernel image.
 var bitmap: [*]u8 = undefined;
 var bitmap_size: u64 = 0;
 var total_pages: u64 = 0;
 var free_pages: u64 = 0;
+
+/// Pages inside usable regions (excludes holes in the bitmap span).
+/// This is what MemTotal/sysinfo should report.
+var usable_pages: u64 = 0;
 
 /// Reference counts for Copy-on-Write support
 var ref_counts: [*]u16 = undefined;
@@ -57,81 +64,167 @@ var initialized = false;
 /// Any allocPage returning below this or freePage called below this is a bug.
 var reserved_end: u64 = 0;
 
-/// Initialize PMM with QEMU virt memory layout
-pub fn init() void {
-    // Calculate where kernel ends (after stack)
-    const kernel_end = @intFromPtr(&__stack_top);
+/// Mark bitmap pages [page_lo, page_hi) free with byte-granular fill.
+/// Returns the number of pages freed. Updates the first-free tracker.
+fn markRangeFree(page_lo: u64, page_hi: u64, first_free: *u64) u64 {
+    var p = page_lo;
+    if (p == 0) p = 1; // page 0 is never handed out (freePage refuses it)
+    if (p >= page_hi) return 0;
+    const freed = page_hi - p;
+    if (p < first_free.*) first_free.* = p;
 
-    // Align kernel end to page boundary
+    while (p < page_hi and (p & 7) != 0) : (p += 1) setBit(p);
+    while (p + 8 <= page_hi) : (p += 8) bitmap[p / 8] = 0xFF;
+    while (p < page_hi) : (p += 1) setBit(p);
+    return freed;
+}
+
+/// Initialize PMM from the boot region list (UEFI memory map, FDT /memory
+/// nodes, or a synthesized default). Every page starts RESERVED; only pages
+/// inside usable regions — minus the kernel image and the PMM metadata —
+/// are freed. Firmware holes inside the RAM span are never handed out.
+pub fn init() void {
+    // Calculate where kernel ends (after stack), page-aligned
+    const kernel_end = @intFromPtr(&__stack_top);
     const kernel_end_aligned = (kernel_end + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
 
-    // Calculate total RAM pages
-    total_pages = ram_size / PAGE_SIZE;
+    // Fallback: no UEFI map and no FDT /memory nodes (QEMU virt without a
+    // DTB) — synthesize a single region from the default/configured ram_size.
+    if (mem_map.count == 0) {
+        mem_map.reset(.fallback);
+        mem_map.add(RAM_BASE, ram_size, .usable);
+    }
 
-    // Calculate bitmap and ref_counts sizes
+    // The bitmap spans [RAM_BASE, span_end): page index == (phys-RAM_BASE)/4K.
+    // Non-usable holes inside the span stay marked "used" forever.
+    var span_end = mem_map.highestUsableEnd();
+    if (span_end > mmu.IDENTITY_LIMIT) {
+        uart.print("[pmm]  WARNING: usable RAM ends at {x}, clamping to identity-map limit {x}\n", .{ span_end, mmu.IDENTITY_LIMIT });
+        span_end = mmu.IDENTITY_LIMIT;
+    }
+    if (span_end <= kernel_end_aligned) {
+        uart.writeString("[pmm]  FATAL: no usable RAM beyond the kernel image\n");
+        return;
+    }
+
+    total_pages = (span_end - RAM_BASE) / PAGE_SIZE;
     bitmap_size = (total_pages + 7) / 8;
     ref_counts_size = total_pages * 2; // u16 per page
-
     const metadata_size = bitmap_size + ref_counts_size;
     const metadata_pages = (metadata_size + PAGE_SIZE - 1) / PAGE_SIZE;
+    const metadata_bytes_aligned = metadata_pages * PAGE_SIZE;
 
-    // Place bitmap right after kernel
-    const bitmap_addr = kernel_end_aligned;
-    bitmap = @ptrFromInt(bitmap_addr);
-
-    // Place ref_counts after bitmap
-    const ref_counts_addr = bitmap_addr + bitmap_size;
-    ref_counts = @ptrFromInt(ref_counts_addr);
-
-    uart.writeString("[pmm]  RAM: ");
-    uart.writeHex(RAM_BASE);
-    uart.writeString(" - ");
-    uart.writeHex(RAM_BASE + ram_size);
-    uart.writeString(" (");
-    uart.writeDec(ram_size / 1024 / 1024);
-    uart.writeString(" MB)\n");
-
-    // Clear bitmap (all pages used)
-    for (0..bitmap_size) |i| {
-        bitmap[i] = 0;
+    // Log the region list — this is the boot evidence for what firmware gave us.
+    uart.writeString("[pmm]  Memory map source: ");
+    uart.writeString(switch (mem_map.source) {
+        .uefi => "UEFI",
+        .fdt => "FDT",
+        .fallback => "default",
+        .none => "none",
+    });
+    uart.print(", {} regions", .{mem_map.count});
+    if (mem_map.dropped > 0) {
+        uart.print(" ({} dropped)", .{mem_map.dropped});
+    }
+    uart.writeString("\n");
+    for (mem_map.regions[0..mem_map.count]) |r| {
+        uart.writeString("[pmm]   ");
+        uart.writeString(switch (r.kind) {
+            .usable => "usable  ",
+            .reserved => "reserved",
+            .device => "device  ",
+        });
+        uart.print(" {x}-{x} ({} MB)\n", .{ r.base, r.end(), r.size / (1024 * 1024) });
     }
 
-    // Zero ref counts
-    for (0..total_pages) |i| {
-        ref_counts[i] = 0;
+    // Place metadata in the first usable region with room after the kernel.
+    // At 576 GiB RAM this is ~306 MB (18 MB bitmap + 288 MB refcounts) taken
+    // from the usable pool and accounted below.
+    var meta_addr: u64 = 0;
+    for (mem_map.regions[0..mem_map.count]) |r| {
+        if (r.kind != .usable) continue;
+        var start = r.base;
+        if (start < kernel_end_aligned) start = kernel_end_aligned;
+        if (start < RAM_BASE) start = RAM_BASE;
+        const r_end = @min(r.end(), span_end);
+        if (start + metadata_bytes_aligned <= r_end) {
+            meta_addr = start;
+            break;
+        }
     }
+    if (meta_addr == 0) {
+        uart.writeString("[pmm]  FATAL: no usable region large enough for PMM metadata\n");
+        return;
+    }
+    const meta_end = meta_addr + metadata_bytes_aligned;
 
-    // Calculate first usable page (after kernel + metadata)
-    const metadata_end = bitmap_addr + metadata_size;
-    const first_free_page = (metadata_end - RAM_BASE + PAGE_SIZE - 1) / PAGE_SIZE;
+    bitmap = @ptrFromInt(meta_addr);
+    ref_counts = @ptrFromInt(meta_addr + bitmap_size);
 
-    // Mark pages from first_free_page to end as free
+    // Clear bitmap (ALL pages reserved) and zero refcounts
+    @memset(bitmap[0..bitmap_size], 0);
+    @memset(@as([*]u8, @ptrCast(ref_counts))[0..ref_counts_size], 0);
+
+    // Free only pages inside usable regions, excluding the kernel image
+    // [RAM_BASE, kernel_end_aligned) and the metadata [meta_addr, meta_end).
     free_pages = 0;
-    var page: u64 = first_free_page;
-    while (page < total_pages) : (page += 1) {
-        setBit(page);
-        free_pages += 1;
+    usable_pages = 0;
+    var skipped_low: u64 = 0;
+    var first_free: u64 = total_pages;
+    for (mem_map.regions[0..mem_map.count]) |r| {
+        if (r.kind != .usable) continue;
+        var lo = r.base;
+        const hi = @min(r.end(), span_end);
+        if (hi <= lo) continue;
+        if (lo < RAM_BASE) {
+            skipped_low += @min(hi, RAM_BASE) - lo;
+            lo = RAM_BASE;
+            if (hi <= lo) continue;
+        }
+        usable_pages += (hi - lo) / PAGE_SIZE;
+
+        // Walk the region, cutting out the reserved spans (ascending order:
+        // kernel image first, then metadata).
+        const res_spans = [2][2]u64{
+            .{ RAM_BASE, kernel_end_aligned },
+            .{ meta_addr, meta_end },
+        };
+        var cur = lo;
+        for (res_spans) |rs| {
+            if (cur >= hi) break;
+            const rs_lo = rs[0];
+            const rs_hi = rs[1];
+            if (rs_hi <= cur or rs_lo >= hi) continue;
+            if (rs_lo > cur) {
+                free_pages += markRangeFree((cur - RAM_BASE) / PAGE_SIZE, (@min(rs_lo, hi) - RAM_BASE) / PAGE_SIZE, &first_free);
+            }
+            if (rs_hi > cur) cur = rs_hi;
+        }
+        if (cur < hi) {
+            free_pages += markRangeFree((cur - RAM_BASE) / PAGE_SIZE, (hi - RAM_BASE) / PAGE_SIZE, &first_free);
+        }
     }
 
-    next_free_hint = first_free_page;
-    reserved_end = RAM_BASE + first_free_page * PAGE_SIZE;
+    next_free_hint = if (first_free < total_pages) first_free else 1;
+    // Watermark for the alloc/free-below-kernel bug checks. When the metadata
+    // sits directly after the kernel (the common case), extend it over both.
+    reserved_end = if (meta_addr == kernel_end_aligned) meta_end else kernel_end_aligned;
     initialized = true;
 
-    uart.writeString("[pmm]  Kernel ends at ");
-    uart.writeHex(kernel_end_aligned);
-    uart.writeString("\n");
-    uart.writeString("[pmm]  Bitmap at ");
-    uart.writeHex(bitmap_addr);
-    uart.writeString(" (");
-    uart.writeDec(metadata_pages);
-    uart.writeString(" pages)\n");
-    uart.writeString("[pmm]  Total: ");
-    uart.writeDec(total_pages);
-    uart.writeString(" pages, Free: ");
-    uart.writeDec(free_pages);
-    uart.writeString(" pages (");
-    uart.writeDec(free_pages * PAGE_SIZE / 1024 / 1024);
-    uart.writeString(" MB)\n");
+    const holes_pages = total_pages - usable_pages;
+    uart.print("[pmm]  Span {x}-{x}, usable {} MB, holes {} MB\n", .{
+        RAM_BASE, span_end, usable_pages * PAGE_SIZE / (1024 * 1024), holes_pages * PAGE_SIZE / (1024 * 1024),
+    });
+    if (skipped_low > 0) {
+        uart.print("[pmm]  Skipped {} KB usable below RAM_BASE {x}\n", .{ skipped_low / 1024, RAM_BASE });
+    }
+    uart.print("[pmm]  Kernel ends at {x}\n", .{kernel_end_aligned});
+    uart.print("[pmm]  Metadata at {x}: {} KB bitmap + {} KB refcounts ({} pages)\n", .{
+        meta_addr, bitmap_size / 1024, ref_counts_size / 1024, metadata_pages,
+    });
+    uart.print("[pmm]  Total: {} pages usable, Free: {} pages ({} MB)\n", .{
+        usable_pages, free_pages, free_pages * PAGE_SIZE / (1024 * 1024),
+    });
 }
 
 /// Allocate a single physical page. Returns physical address or null.
@@ -369,9 +462,10 @@ pub fn getFreePages() u64 {
     return free_pages;
 }
 
-/// Get total number of pages
+/// Get total number of usable RAM pages (excludes firmware holes inside the
+/// bitmap span — this is what MemTotal/sysinfo report).
 pub fn getTotalPages() u64 {
-    return total_pages;
+    return usable_pages;
 }
 
 /// Wrapper for mmu.zig compatibility

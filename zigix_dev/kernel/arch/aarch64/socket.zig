@@ -17,9 +17,12 @@ pub const IPPROTO_UDP: u16 = 17;
 
 pub const S_IFSOCK: u32 = 0o140000;
 
-const MAX_SOCKETS: usize = 32;
+const MAX_SOCKETS: usize = 512;
 const UDP_RX_BUF_SIZE: usize = 2048;
-const ACCEPT_QUEUE_SIZE: usize = 4;
+
+/// Hard capacity of every accept queue. The effective per-socket limit is
+/// min(listen() backlog, ACCEPT_QUEUE_SIZE) — see Socket.backlog.
+pub const ACCEPT_QUEUE_SIZE: usize = 128;
 
 pub const Socket = struct {
     family: u16,
@@ -44,6 +47,9 @@ pub const Socket = struct {
     accept_head: u8,
     accept_count: u8,
     accept_waiting_pid: u64,
+    // Effective accept-queue limit set by listen(); 0 (never listened) means
+    // full ACCEPT_QUEUE_SIZE capacity.
+    backlog: u8,
     in_use: bool,
     so_reuseaddr: bool,
     tcp_nodelay: bool,
@@ -87,6 +93,7 @@ fn emptySocket() Socket {
         .accept_head = 0,
         .accept_count = 0,
         .accept_waiting_pid = 0,
+        .backlog = 0,
         .in_use = false,
         .so_reuseaddr = false,
         .tcp_nodelay = false,
@@ -380,9 +387,20 @@ pub fn queueAcceptedConnection(local_port: u16, conn_idx: usize) void {
     };
     const sock = &sockets[sock_idx];
 
-    if (sock.accept_count >= ACCEPT_QUEUE_SIZE) {
+    // Honor the listen() backlog: min(backlog, ACCEPT_QUEUE_SIZE).
+    const limit: usize = if (sock.backlog == 0)
+        ACCEPT_QUEUE_SIZE
+    else
+        @min(@as(usize, sock.backlog), ACCEPT_QUEUE_SIZE);
+    if (sock.accept_count >= limit) {
         socket_lock.release();
-        return; // queue full, drop
+        // Queue full — free the connection immediately (acquires tcp_lock;
+        // safe: socket_lock already released). An established conn that is
+        // never queued for accept() would otherwise hold its slot forever
+        // (the reaper never touches established conns). The peer gets a RST
+        // on its next segment (no matching connection).
+        tcp.freeConnection(conn_idx);
+        return;
     }
 
     const tail = (@as(usize, sock.accept_head) + @as(usize, sock.accept_count)) % ACCEPT_QUEUE_SIZE;

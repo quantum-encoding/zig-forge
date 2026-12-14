@@ -56,7 +56,7 @@ const Elf64Phdr = extern struct {
     p_align: u64,
 };
 
-const MAX_SEGMENTS = 8;
+const MAX_SEGMENTS = 16;
 
 pub const SegmentInfo = struct {
     file_offset: u64,

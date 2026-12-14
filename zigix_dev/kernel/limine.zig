@@ -95,6 +95,21 @@ pub const HhdmResponse = extern struct {
     offset: u64,
 };
 
+// --- RSDP ---
+
+pub const RsdpRequest = extern struct {
+    id: [4]u64 = COMMON ++ .{ 0xc5e77b6b397e7b43, 0x27637845accdcf3c },
+    revision: u64 = 0,
+    response: ?*RsdpResponse = null,
+};
+
+pub const RsdpResponse = extern struct {
+    revision: u64,
+    /// Physical address of the RSDP with base revision >= 3 (this kernel
+    /// requests revision 3); HHDM-virtual with older revisions.
+    address: u64,
+};
+
 // --- SMP ---
 
 pub const SmpRequest = extern struct {

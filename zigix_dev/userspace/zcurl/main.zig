@@ -25,8 +25,12 @@ export fn _start() callconv(.naked) noreturn {
             \\b 1b
         );
     } else {
+        // x86-64: at entry RSP points to argc (SysV/Linux ABI). Preserve it
+        // in RDI (main's first arg) BEFORE aligning the stack — `and $-16,%rsp`
+        // otherwise destroys the pointer, and RBP is not set to it at entry.
         asm volatile (
-            "and $-16, %%rsp\n" ++
+            "mov %%rsp, %%rdi\n" ++
+                "and $-16, %%rsp\n" ++
                 "call main"
             ::: .{ .memory = true }
         );
@@ -34,20 +38,14 @@ export fn _start() callconv(.naked) noreturn {
 }
 
 export fn main(initial_sp: usize) noreturn {
-    if (comptime @import("builtin").cpu.arch == .aarch64) {
-        // ARM64: _start saved original SP in x0. Read argc/argv from stack.
-        if (initial_sp != 0) {
-            const stack_ptr: [*]const u64 = @ptrFromInt(initial_sp);
-            mainWithArgs(stack_ptr);
-        }
-        puts("zcurl: failed to read arguments\n");
-        sys.exit(1);
-    } else {
-        const stack_ptr = asm volatile (""
-            : [ret] "={rbp}" (-> [*]const u64),
-        );
+    // Both arches now pass the entry stack pointer (which points to argc) as
+    // the first argument: x0 on aarch64, RDI on x86-64.
+    if (initial_sp != 0) {
+        const stack_ptr: [*]const u64 = @ptrFromInt(initial_sp);
         mainWithArgs(stack_ptr);
     }
+    puts("zcurl: failed to read arguments\n");
+    sys.exit(1);
 }
 
 fn mainWithArgs(stack_ptr: [*]const u64) noreturn {
@@ -60,8 +58,12 @@ fn mainWithArgs(stack_ptr: [*]const u64) noreturn {
     }
 
     const url = argv[1];
-    doRequest(url);
-    sys.exit(0);
+    // Exit status reflects the transfer result so scripts (and the boot-time
+    // loopback self-test) can detect failure: 0 = response received, 1 = error.
+    if (doRequest(url)) {
+        sys.exit(0);
+    }
+    sys.exit(1);
 }
 
 // ---- I/O helpers ----
@@ -226,8 +228,10 @@ fn parseIpSlice(s: [*]const u8, len: usize) u32 {
 
 // ---- DNS resolver ----
 
-/// Read DNS server IP from /etc/resolv.conf, fallback to 10.0.2.3 (QEMU SLIRP).
-/// GCE uses 169.254.169.254 or gateway-provided DNS via DHCP.
+/// Read DNS server IP from /etc/resolv.conf, fallback to 8.8.8.8.
+/// The fallback is a public resolver on purpose: QEMU's 10.0.2.3 does not
+/// exist on GCE (which uses 169.254.169.254 or DHCP-provided DNS), while
+/// SLIRP forwards 8.8.8.8 through the host — so 8.8.8.8 works everywhere.
 fn getDnsServer() u32 {
     const fd = sys.open(@ptrCast("/etc/resolv.conf\x00"), 0, 0);
     if (fd >= 0) {
@@ -268,7 +272,7 @@ fn getDnsServer() u32 {
             }
         }
     }
-    return 0x0A000203; // Fallback: 10.0.2.3
+    return 0x08080808; // Fallback: 8.8.8.8
 }
 
 var dns_server_ip: u32 = 0;
@@ -419,12 +423,12 @@ fn skipDnsName(pkt: []const u8, start: usize) usize {
 
 // ---- HTTP client ----
 
-fn httpGet(ip: u32, port: u16, host: [*]const u8, host_len: usize, path: [*]const u8, path_len: usize) void {
+fn httpGet(ip: u32, port: u16, host: [*]const u8, host_len: usize, path: [*]const u8, path_len: usize) bool {
     // Create TCP socket
     const fd = sys.socket(2, 1, 6); // AF_INET, SOCK_STREAM, IPPROTO_TCP
     if (fd < 0) {
         puts("zcurl: tcp socket failed\n");
-        return;
+        return false;
     }
     const sock_fd: u64 = @intCast(fd);
 
@@ -435,7 +439,7 @@ fn httpGet(ip: u32, port: u16, host: [*]const u8, host_len: usize, path: [*]cons
     if (cr < 0) {
         puts("zcurl: connect failed\n");
         _ = sys.close(sock_fd);
-        return;
+        return false;
     }
 
     // Build HTTP/1.0 request
@@ -470,26 +474,29 @@ fn httpGet(ip: u32, port: u16, host: [*]const u8, host_len: usize, path: [*]cons
     if (sent < 0) {
         puts("zcurl: send failed\n");
         _ = sys.close(sock_fd);
-        return;
+        return false;
     }
 
     // Read response loop
     var buf: [1024]u8 = undefined;
+    var total: usize = 0;
     while (true) {
         const n = sys.recvfrom(sock_fd, &buf, 1024, 0, 0, 0);
         if (n <= 0) break; // EOF or error
+        total += @intCast(n);
         _ = sys.write(1, &buf, @intCast(n));
     }
 
     _ = sys.close(sock_fd);
+    return total > 0;
 }
 
 // ---- Main logic ----
 
-fn doRequest(url: [*]const u8) void {
+fn doRequest(url: [*]const u8) bool {
     const info = parseUrl(url) orelse {
         puts("zcurl: invalid URL (use http://hostname/path)\n");
-        return;
+        return false;
     };
 
     var ip: u32 = undefined;
@@ -504,7 +511,7 @@ fn doRequest(url: [*]const u8) void {
 
         ip = dnsResolve(info.host, info.host_len) orelse {
             puts("failed\n");
-            return;
+            return false;
         };
         write_ip(ip);
         putchar('\n');
@@ -516,5 +523,5 @@ fn doRequest(url: [*]const u8) void {
     write_uint(info.port);
     puts("...\n");
 
-    httpGet(ip, info.port, info.host, info.host_len, info.path, info.path_len);
+    return httpGet(ip, info.port, info.host, info.host_len, info.path, info.path_len);
 }

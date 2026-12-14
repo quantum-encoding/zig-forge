@@ -56,7 +56,7 @@ const Elf64Phdr = extern struct {
 };
 
 /// Maximum PT_LOAD segments we support
-const MAX_SEGMENTS = 8;
+const MAX_SEGMENTS = 16;
 
 /// Information about a single PT_LOAD segment to be placed after ExitBootServices.
 pub const SegmentInfo = struct {
@@ -134,16 +134,26 @@ pub fn parseKernel(data: []const u8) LoadError!ParseResult {
 /// Phase 2: Copy PT_LOAD segments to their final physical addresses.
 /// Call this AFTER ExitBootServices when all RAM is available.
 /// The `data` buffer must still be in memory (it was allocated via UEFI).
+///
+/// IMPORTANT — BSS is deliberately NOT zeroed here.
+///
+/// The kernel's `_start` clears its own BSS (`[__bss_start, __bss_end)`) before
+/// calling `kmain`; it must, because on the QEMU `-kernel` path there is no
+/// bootloader at all. Zeroing the BSS a second time from the bootloader is not
+/// only redundant, it is actively dangerous: the kernel's BSS is ~140 MiB and
+/// the `[filesz..memsz]` gap of the data segment spans far past the copied file
+/// image. On real UEFI firmware (e.g. GCE Axion) that gap overlaps live
+/// EfiBootServicesCode/Data — including the bootloader's own stack — that is
+/// still in use at this point (ExitBootServices only marks that memory
+/// reclaimable, it does not vacate it, and we are still executing on it). A
+/// blanket zero therefore wipes the running loader's stack mid-copy and faults.
+///
+/// So we copy each segment's file bytes only. The copy targets never reach past
+/// the end of the on-disk image (well below the firmware/BootServices region),
+/// and the kernel takes care of its own BSS once it is running on its own stack.
 pub fn placeSegments(data: [*]const u8, parse: *const ParseResult) void {
-    // Zero the entire kernel region first (covers BSS for all segments)
-    const region_size = parse.phys_end - parse.phys_base;
-    const dest_base: [*]u8 = @ptrFromInt(parse.phys_base);
-    var j: u64 = 0;
-    while (j < region_size) : (j += 1) {
-        dest_base[j] = 0;
-    }
-
-    // Copy file data for each segment
+    // Copy file data for each segment. The BSS gap [filesz..memsz] is left for
+    // the kernel's _start to clear (see note above).
     var i: u32 = 0;
     while (i < parse.segment_count) : (i += 1) {
         const seg = parse.segments[i];

@@ -55,8 +55,9 @@ export fn main() noreturn {
         sys.exit(1);
     }
 
-    // Listen
-    const listen_ret = sys.listen_sock(@intCast(server_fd), 4);
+    // Listen. The kernel now honors backlog (clamped to 128); 4 dropped
+    // most of an 8-way concurrent burst before the kernel even saw it.
+    const listen_ret = sys.listen_sock(@intCast(server_fd), 64);
     if (listen_ret < 0) {
         puts("zhttpd: listen() failed\n");
         sys.exit(1);

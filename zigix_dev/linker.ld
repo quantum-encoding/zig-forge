@@ -1,12 +1,12 @@
 OUTPUT_FORMAT(elf64-x86-64)
 ENTRY(_start)
 
-PHDRS
-{
-    text    PT_LOAD FLAGS((1 << 0) | (1 << 2)) ;  /* R + X */
-    rodata  PT_LOAD FLAGS((1 << 2)) ;              /* R     */
-    data    PT_LOAD FLAGS((1 << 1) | (1 << 2)) ;   /* R + W */
-}
+/* No PHDRS block: with explicit PHDRS, lld emits the RW segment with
+   filesz == memsz, materializing ~100 MB of .bss zeros into the ELF
+   (which overflowed the GCE image's ESP). Auto-generated program
+   headers give .bss a proper zero-fill (filesz < memsz) segment —
+   same approach as linker-aarch64.ld. Limine and BOOTX64 both
+   zero-fill memsz beyond filesz. */
 
 SECTIONS
 {
@@ -15,13 +15,13 @@ SECTIONS
 
     .text : {
         *(.text .text.*)
-    } :text
+    }
 
     . = ALIGN(4K);
 
     .rodata : {
         *(.rodata .rodata.*)
-    } :rodata
+    }
 
     . = ALIGN(4K);
 
@@ -29,7 +29,7 @@ SECTIONS
         *(.data .data.*)
         /* Limine request structs — must be in a writable, loadable segment */
         *(.limine_reqs)
-    } :data
+    }
 
     . = ALIGN(4K);
 
@@ -38,7 +38,7 @@ SECTIONS
         *(COMMON)
         *(.bss .bss.*)
         __bss_end = .;
-    } :data
+    }
 
     __kernel_end = .;
 

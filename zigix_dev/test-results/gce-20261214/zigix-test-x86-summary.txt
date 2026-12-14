@@ -1,0 +1,18 @@
+Zigix GCE acceptance — zigix-test-x86 (x86_64) @ <vm-ip>
+date(utc-ish): captured this session
+--- boot self-tests ---
+CPUs online     : 4
+filesystem      : [fs-test] Results: 22/22 passed
+ext4 tests      : [ext4-test] RESULTS: 8/8 ALL PASS
+loopback TCP    : PASS
+gvnic queues    : TX=4 RX=4 (multi-queue if >1 each)
+reached login:  : yes
+boot faults     : 0
+--- HTTP battery ---
+sequential      : 29/30
+concurrent 5x8  : 26/40   (burst-shed expected; recovery is the gate)
+post-burst      : 10/10
+post-reap(30s)  : 10/10
+90s hammer      : 574/932
+faults after load: 0
+--- VERDICT: PASS ---

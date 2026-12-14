@@ -146,8 +146,7 @@ fn loadCr3(addr: u64) void {
     asm volatile ("mov %[addr], %%cr3"
         :
         : [addr] "r" (addr),
-        : .{ .memory = true }
-    );
+        : .{ .memory = true });
 }
 
 /// Jump to the kernel entry point with rdi = boot_info_addr.

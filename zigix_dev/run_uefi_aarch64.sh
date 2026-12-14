@@ -72,9 +72,12 @@ elif [ -f "make_ext2_img.sh" ]; then
 fi
 
 # Step 5: Launch QEMU with UEFI firmware
+# MEM: guest RAM size (default 2G) — e.g. MEM=64G to test big-RAM layouts
+# with a real UEFI memory map (sparse allocation keeps this cheap).
+MEM="${MEM:-2G}"
 echo "[4/4] Launching QEMU UEFI..."
 echo ""
-echo "  QEMU: aarch64 virt, cortex-a72, 2GB RAM, 2 CPUs"
+echo "  QEMU: aarch64 virt, cortex-a72, $MEM RAM, 2 CPUs"
 echo "  Firmware: $UEFI_FW"
 echo "  Press Ctrl-A X to exit QEMU"
 echo ""
@@ -82,7 +85,7 @@ echo ""
 qemu-system-aarch64 \
     -M virt,gic-version=3 \
     -cpu cortex-a72 \
-    -m 2G \
+    -m "$MEM" \
     -smp 2 \
     -bios "$UEFI_FW" \
     -drive "file=fat:rw:${ESP_DIR},format=vvfat,if=virtio" \

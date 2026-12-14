@@ -50,6 +50,7 @@ var shell_elf_buf: [65536]u8 = undefined;
 pub export var base_revision: limine.BaseRevision linksection(".limine_reqs") = .{};
 pub export var memmap_request: limine.MemmapRequest linksection(".limine_reqs") = .{};
 pub export var hhdm_request: limine.HhdmRequest linksection(".limine_reqs") = .{};
+pub export var rsdp_request: limine.RsdpRequest linksection(".limine_reqs") = .{};
 // SMP uses INIT/SIPI/SIPI (kernel-owned AP boot), not Limine SMP protocol
 
 // ---- Kernel entry point ----
@@ -141,8 +142,10 @@ export fn _start(boot_info_addr: u64) callconv(.c) noreturn {
     rtc.init();
     // syscall_table.trace_all = true; // Debug: trace all processes
 
-    // Boot secondary CPUs (APs) via Limine SMP protocol
-    smp.bootAPs();
+    // Boot secondary CPUs (APs) via INIT/SIPI/SIPI. In the UEFI-bootloader
+    // path the low identity map is live (BSP boot stack + trampoline) and
+    // must be preserved; see smp.bootAPs.
+    smp.bootAPs(uefi_boot);
 
     // PCI bus scan + block device init (virtio-blk first, NVMe fallback)
     var blk_ok = false;
@@ -187,6 +190,13 @@ export fn _start(boot_info_addr: u64) callconv(.c) noreturn {
         const gvnic = @import("drivers/gvnic.zig");
         if (gvnic.init(gvnic_dev)) {
             nic.registerGvnic();
+            // DHCP owns the rx_ring exclusively from here: the APs are already
+            // ticking (smp.bootAPs above) and their timer-tick net.poll() must
+            // NOT consume from the same single-consumer ring while the DHCP
+            // loop below is draining it. Two concurrent consumers push
+            // rx_ring_tail past rx_ring_head and the producer then drops every
+            // packet forever ("RX ring full" with the ring actually empty).
+            net.setPhase(.dhcp);
             // Get IP from DHCP (GCE has a DHCP server on the virtual network)
             const dhcp = @import("net/dhcp.zig");
             if (dhcp.discover(500)) |cfg| {
@@ -201,6 +211,8 @@ export fn _start(boot_info_addr: u64) callconv(.c) noreturn {
             // Initialize kernel DNS resolver with DHCP-provided DNS server
             const dns = @import("lib/dns.zig");
             dns.init(ipv4.dns_ip);
+            // Hand off rx_ring ownership from the DHCP loop to net.poll.
+            net.setPhase(.running);
             net_ok = true;
             net_log.info("gvnic_ready", .{});
         } else {
@@ -214,6 +226,10 @@ export fn _start(boot_info_addr: u64) callconv(.c) noreturn {
             if (virtio_net.init(net_dev)) {
                 nic.registerVirtio();
                 net.init();
+                // No DHCP phase on virtio (static SLIRP config) — hand the
+                // rx_ring straight to net.poll. Without this the phase stays
+                // .uninitialized and inbound traffic is never consumed.
+                net.setPhase(.running);
                 net_ok = true;
             } else {
                 net_log.err("virtio_init_failed", .{});
@@ -244,6 +260,13 @@ export fn _start(boot_info_addr: u64) callconv(.c) noreturn {
                     const tmpfs_root = tmpfs.init();
                     if (vfs.mount("/tmp", tmpfs_root)) {
                         fs_log.info("mount_tmpfs", .{});
+                        // 2 MiB write/read/verify — proves the indirect page
+                        // path (files > 1 MiB) works before userspace runs.
+                        if (tmpfs.selfTest(tmpfs_root)) {
+                            fs_log.info("tmpfs_2mib_ok", .{});
+                        } else {
+                            fs_log.err("tmpfs_2mib_bad", .{});
+                        }
                     }
 
                     // Mount procfs at /proc for process/system info
@@ -276,7 +299,23 @@ export fn _start(boot_info_addr: u64) callconv(.c) noreturn {
             fs_log.fatal("no_filesystem", .{});
             halt();
         }
+        // Diskless boot still gets a writable /tmp (and the userspace fs-test
+        // never runs here, so verify the >1 MiB tmpfs path in-kernel).
+        const tmpfs_root = tmpfs.init();
+        if (vfs.mount("/tmp", tmpfs_root)) {
+            fs_log.info("mount_tmpfs", .{});
+            if (tmpfs.selfTest(tmpfs_root)) {
+                fs_log.info("tmpfs_2mib_ok", .{});
+            } else {
+                fs_log.err("tmpfs_2mib_bad", .{});
+            }
+        }
     }
+
+    // Create /etc/resolv.conf so userspace (musl getaddrinfo, zcurl) sees the
+    // DHCP-provided DNS server. ipv4.dns_ip defaults to 8.8.8.8 when DHCP gave
+    // no server — never QEMU's 10.0.2.3, which does not exist on GCE.
+    createResolvConf(ipv4.dns_ip);
 
     // Try to load init from /bin/zinit, fall back to /bin/zsh
     const proc_log = klog.scoped(.proc);
@@ -308,6 +347,84 @@ export fn _start(boot_info_addr: u64) callconv(.c) noreturn {
     earlySerialStr("[kernel] About to startFirst()\r\n");
     klog.flush();
     scheduler.startFirst(proc1);
+}
+
+// ---- /etc/resolv.conf creation ----
+
+/// Create /etc/resolv.conf with the given DNS server IP.
+/// Uses the VFS create + write path — works on both ramfs and ext2 root.
+/// Mirrors the aarch64 boot path (kernel/arch/aarch64/boot.zig).
+fn createResolvConf(dns_ip: u32) void {
+    const dns_log = klog.scoped(.net);
+
+    const etc_inode = vfs.resolve("/etc") orelse {
+        dns_log.warn("resolv_no_etc", .{});
+        return;
+    };
+
+    const create_fn = etc_inode.ops.create orelse {
+        dns_log.warn("resolv_no_create_op", .{});
+        return;
+    };
+
+    const file_inode = create_fn(etc_inode, "resolv.conf", vfs.S_IFREG | 0o644) orelse {
+        dns_log.warn("resolv_create_failed", .{});
+        return;
+    };
+
+    // Format: "nameserver A.B.C.D\n"
+    var buf: [64]u8 = undefined;
+    const prefix = "nameserver ";
+    var pos: usize = 0;
+    for (prefix) |c| {
+        buf[pos] = c;
+        pos += 1;
+    }
+
+    const octets = [4]u8{
+        @truncate(dns_ip >> 24),
+        @truncate(dns_ip >> 16),
+        @truncate(dns_ip >> 8),
+        @truncate(dns_ip),
+    };
+    for (octets, 0..) |octet, idx| {
+        if (idx > 0) {
+            buf[pos] = '.';
+            pos += 1;
+        }
+        if (octet >= 100) {
+            buf[pos] = '0' + octet / 100;
+            pos += 1;
+        }
+        if (octet >= 10) {
+            buf[pos] = '0' + (octet / 10) % 10;
+            pos += 1;
+        }
+        buf[pos] = '0' + octet % 10;
+        pos += 1;
+    }
+    buf[pos] = '\n';
+    pos += 1;
+
+    const write_fn = file_inode.ops.write orelse {
+        dns_log.warn("resolv_no_write_op", .{});
+        return;
+    };
+
+    var desc = vfs.FileDescription{
+        .inode = file_inode,
+        .offset = 0,
+        .flags = vfs.O_WRONLY,
+        .ref_count = 1,
+        .in_use = true,
+    };
+
+    const written = write_fn(&desc, @ptrCast(&buf), pos);
+    if (written > 0) {
+        dns_log.info("resolv_conf_created", .{ .dns = @as(u64, dns_ip) });
+    } else {
+        dns_log.err("resolv_write_failed", .{});
+    }
 }
 
 // ---- ext2 filesystem test ----
@@ -439,6 +556,48 @@ fn initMemory() void {
     // Milestone 4: virtual memory manager
     vmm.init();
     testVMM();
+
+    // Parse ACPI tables (MADT → CPU topology for smp.bootAPs). Previously
+    // only the UEFI BootInfo path did this, so Limine boots always came up
+    // single-CPU regardless of -smp. Limine's HHDM only covers usable /
+    // reclaimable / kernel / framebuffer regions, while SeaBIOS puts the
+    // RSDP in the legacy BIOS area and the XSDT/MADT in a reserved block —
+    // map those regions into the HHDM first (skipping anything already
+    // mapped; translate() handles huge pages, so Limine's existing mappings
+    // are never clobbered).
+    if (readVolatilePtr(limine.RsdpResponse, &rsdp_request.response)) |rsdp| {
+        if (memmap_resp) |resp| {
+            var mi: usize = 0;
+            while (mi < resp.entry_count) : (mi += 1) {
+                const e = resp.entries[mi];
+                switch (e.kind) {
+                    .reserved, .acpi_reclaimable, .acpi_nvs => {
+                        // Cap per region: plenty for ACPI tables, avoids
+                        // mapping flash/PCI holes wholesale.
+                        const len = @min(e.length, 16 * 1024 * 1024);
+                        var off: u64 = 0;
+                        while (off < len) : (off += 4096) {
+                            const phys = e.base + off;
+                            const virt = hhdm.physToVirt(phys);
+                            if (vmm.translate(vmm.getKernelPML4(), virt) != null) continue;
+                            vmm.mapPage(vmm.getKernelPML4(), virt, phys, .{}) catch break;
+                        }
+                    },
+                    else => {},
+                }
+            }
+        }
+        // Base revision 3 returns a physical address; older revisions return
+        // an HHDM pointer — normalize.
+        var rsdp_phys = rsdp.address;
+        if (rsdp_phys >= 0xffff_8000_0000_0000) rsdp_phys = hhdm.virtToPhys(rsdp_phys);
+        acpi_io.init(&hhdm.physToVirt, &serial.writeString);
+        if (acpi_parser.init(rsdp_phys)) {
+            klog.scoped(.acpi).info("tables_parsed_limine", .{});
+        }
+    } else {
+        mm_log.warn("no_rsdp", .{});
+    }
 }
 
 /// Initialize memory subsystem from UEFI BootInfo.

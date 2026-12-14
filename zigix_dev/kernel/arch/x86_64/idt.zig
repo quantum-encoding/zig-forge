@@ -262,6 +262,17 @@ fn decLen(comptime val: usize) usize {
 export fn interruptDispatch(frame: *InterruptFrame) void {
     const vector: u8 = @truncate(frame.vector);
 
+    // Entry from ring 3 proves this CPU's previous iretq completed: any
+    // kernel stack it abandoned (parking or preemption claim) holds no live
+    // frames anymore — release the claim so the process can be resumed by
+    // other CPUs or, if it died, reaped. Every kernel entry funnels through
+    // here (int 0x80, `syscall` via syscallEntry's fake frame, IRQs,
+    // exceptions), so this is the single drain point.
+    if (frame.cs & 3 != 0) {
+        const sched_drain = @import("../../proc/scheduler.zig");
+        sched_drain.drainPendingRelease();
+    }
+
     if (vector < 32) {
         // Double fault (#DF) — now runs on IST1 dedicated stack, always reachable.
         // Dump everything to serial for post-mortem analysis.
@@ -403,8 +414,25 @@ export fn interruptDispatch(frame: *InterruptFrame) void {
     } else if (vector >= 32 and vector < 48) {
         // Hardware IRQ (PIC)
         const irq = vector - 32;
-        irqHandler(irq, frame);
-        pic.sendEoi(irq);
+        if (irq == 0) {
+            // Timer: EOI BEFORE dispatch — timerTick may vacate a dead
+            // process's kernel stack onto the idle stack and never return
+            // through this frame. PIT is edge-triggered and IF stays 0 for
+            // the whole handler, so the early EOI cannot nest ticks.
+            pic.sendEoi(irq);
+            irqHandler(irq, frame);
+        } else {
+            irqHandler(irq, frame);
+            pic.sendEoi(irq);
+        }
+    } else if (vector >= 48 and vector < 64) {
+        // PCI MSI-X window (gvnic notification blocks start at vector 48).
+        // RX/TX work is done from the timer-tick net.poll; the interrupt only
+        // needs an EOI. Without it the LAPIC ISR bit for this vector stays
+        // in service forever, blocking every vector of equal or lower
+        // priority class (includes all PIC IRQs 32–47).
+        const lapic = @import("lapic.zig");
+        lapic.eoi();
     } else if (vector == 249) {
         // TLB shootdown IPI
         const lapic = @import("lapic.zig");
@@ -414,13 +442,25 @@ export fn interruptDispatch(frame: *InterruptFrame) void {
         // LAPIC timer — per-CPU scheduling tick (vector 240)
         const lapic = @import("lapic.zig");
         lapic.eoi();
-        tick_count += 1;
+        _ = @atomicRmw(u64, &tick_count, .Add, 1, .monotonic);
         // Debug: check for CpuLocal.kernel_stack_top corruption
         const tss_mod2 = @import("tss.zig");
         tss_mod2.checkKstackIntegrity();
+        // AP boot-stack overflow check (no-op on the BSP): the AP idles and
+        // runs all IRQ housekeeping on that stack — catch an overflow loudly
+        // before it silently shreds adjacent PMM pages.
+        const smp_mod = @import("smp.zig");
+        smp_mod.checkBootStackCanary();
+        // klog.drain stays per-CPU: it is internally serialized and
+        // draining from any ticking CPU keeps logs flowing even when the
+        // elected housekeeping CPU stalls (the case the election handles).
         klog.drain();
+        // net.poll is gated by the claim-by-CAS housekeeping election:
+        // exactly one CPU polls per tick period in steady state, with
+        // automatic CAS takeover if the claimant's heartbeat stalls. The
+        // poll_busy guard inside poll() remains as the inner layer.
         const net = @import("../../net/net.zig");
-        net.poll();
+        if (net.tickElect()) net.poll();
         const scheduler = @import("../../proc/scheduler.zig");
         scheduler.timerTick(frame);
     }
@@ -514,13 +554,16 @@ fn irqHandler(irq: u8, frame: *InterruptFrame) void {
     switch (irq) {
         0 => {
             // PIT timer
-            tick_count += 1;
+            _ = @atomicRmw(u64, &tick_count, .Add, 1, .monotonic);
 
             // Drain structured log ring buffer to serial
             klog.drain();
-            // Poll network stack (process packets from rx_ring)
+            // Poll network stack — gated by the housekeeping election
+            // (same claim as the LAPIC tick site; the PIT tick on the BSP
+            // participates as one more elector, keeping both vectors
+            // correct whether or not the LAPIC timer is active).
             const net = @import("../../net/net.zig");
-            net.poll();
+            if (net.tickElect()) net.poll();
             // Preemptive scheduling
             const scheduler = @import("../../proc/scheduler.zig");
             scheduler.timerTick(frame);
@@ -556,7 +599,7 @@ fn irqHandler(irq: u8, frame: *InterruptFrame) void {
 }
 
 pub fn getTickCount() u64 {
-    return tick_count;
+    return @atomicLoad(u64, &tick_count, .monotonic);
 }
 
 // --- Init ---

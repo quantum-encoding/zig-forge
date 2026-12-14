@@ -235,6 +235,50 @@ pub fn unmapPage(pml4_phys: types.PhysAddr, virt: types.VirtAddr) void {
     tlbShootdown(); // Flush stale TLB entries on other CPUs
 }
 
+// --- Device MMIO mapping ---
+
+/// Base of the kernel's device-MMIO virtual window (PML4 entry 320).
+/// Sits in the kernel half, well away from both the HHDM (entry 256+) and
+/// the kernel image (entry 511), so it can never collide with either.
+const MMIO_VIRT_BASE: u64 = 0xFFFF_A000_0000_0000;
+
+/// Bump pointer for MMIO window allocations. Boot-time, BSP-only — no lock.
+var next_mmio_virt: u64 = MMIO_VIRT_BASE;
+
+/// Map a physical device-MMIO region and return its kernel virtual address.
+///
+/// Pages are mapped strong-uncacheable (PCD|PWT selects PAT entry 3 = UC),
+/// global, writable, and no-execute. This is the only correct way to reach
+/// device registers (LAPIC, IOAPIC, HPET, ...): the Limine HHDM is not
+/// guaranteed to cover device MMIO at all, and even where it does, it is
+/// write-back-cacheable — wrong for registers with read/write side effects.
+///
+/// Must be called after init(), and before the first createAddressSpace()
+/// if the mapping has to be visible in user address spaces' kernel halves
+/// (the kernel PML4 half is copied by value at creation time). All current
+/// callers run during early boot, which satisfies both constraints.
+pub fn mapMmio(phys: types.PhysAddr, len: u64) !types.VirtAddr {
+    const page_off = phys & (PAGE_SIZE - 1);
+    const phys_base = phys - page_off;
+    const map_len = (page_off + len + PAGE_SIZE - 1) & ~@as(u64, PAGE_SIZE - 1);
+
+    const virt_base = next_mmio_virt;
+    var mapped: u64 = 0;
+    while (mapped < map_len) : (mapped += PAGE_SIZE) {
+        try mapPage(kernel_pml4_phys, virt_base + mapped, phys_base + mapped, .{
+            .writable = true,
+            .global = true,
+            .no_execute = true,
+            .cache_disable = true, // PCD=1 …
+            .write_through = true, // … PWT=1 → PAT entry 3 = strong UC
+        });
+        invlpg(virt_base + mapped);
+    }
+    next_mmio_virt = virt_base + map_len;
+
+    return virt_base + page_off;
+}
+
 /// Create a new address space with the kernel half (upper 256 PML4 entries) shared.
 pub fn createAddressSpace() !types.PhysAddr {
     const new_pml4_phys = pmm.allocPage() orelse return error.OutOfMemory;

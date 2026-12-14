@@ -203,7 +203,7 @@ pub fn sysAccept(frame: *idt.InterruptFrame) void {
 
     // Dequeue completed connection
     const conn_idx = sock.accept_queue[sock.accept_head];
-    sock.accept_head = @truncate((@as(usize, sock.accept_head) + 1) % 4);
+    sock.accept_head = @truncate((@as(usize, sock.accept_head) + 1) % socket.ACCEPT_QUEUE_SIZE);
     sock.accept_count -= 1;
 
     const conn = tcp.getConnection(conn_idx) orelse {
@@ -496,7 +496,7 @@ pub fn sysBind(frame: *idt.InterruptFrame) void {
 pub fn sysListen(frame: *idt.InterruptFrame) void {
 
     const fd = frame.rdi;
-    // backlog = frame.rsi (ignored — fixed accept queue of 4)
+    const backlog_raw: i64 = @bitCast(frame.rsi);
 
     const current = scheduler.currentProcess() orelse {
         frame.rax = @bitCast(@as(i64, -errno.ESRCH));
@@ -530,6 +530,12 @@ pub fn sysListen(frame: *idt.InterruptFrame) void {
     // Free the pre-allocated TCP connection (listening sockets don't use one)
     tcp.freeConnection(sock.tcp_conn_idx);
     sock.tcp_conn_idx = tcp.MAX_TCP_CONNECTIONS; // sentinel
+
+    // Honor the backlog argument, clamped to [1, ACCEPT_QUEUE_SIZE] (Linux
+    // clamps to SOMAXCONN the same way; backlog <= 0 still permits one
+    // pending connection).
+    const clamped: i64 = @max(1, @min(backlog_raw, @as(i64, @intCast(socket.ACCEPT_QUEUE_SIZE))));
+    sock.backlog = @intCast(clamped);
 
     sock.listening = true;
 

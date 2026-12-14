@@ -13,7 +13,7 @@
 #   ./deploy_gce_image.sh boot         # Create instance from custom image
 #
 # Environment:
-#   BUCKET    — GCS bucket for image upload (default: zigix-images)
+#   BUCKET    — GCS bucket for image upload (default: YOUR_BUCKET)
 #   IMAGE     — GCE image name (default: zigix-arm64-YYYYMMDD)
 #   INSTANCE  — Instance name for boot test (default: zigix-native)
 #   ZONE      — GCE zone (default: europe-west4-a)
@@ -59,12 +59,11 @@ build_all() {
     EXTRA_DIR=$(mktemp -d)
     trap "rm -rf $EXTRA_DIR" EXIT
 
-    for prog in zsh zinit zlogin zping zcurl zgrep zbench zhttpd zsshd; do
+    # zbench is x86_64-only (no -Darch option), so it is not in this list.
+    for prog in zsh zinit zlogin zping zcurl zgrep zhttpd zsshd zyes; do
         src="$SCRIPT_DIR/userspace/$prog"
-        [ -d "$src" ] || continue
-        (cd "$src" && zig build -Darch=aarch64 2>/dev/null) || continue
-        bin="$src/zig-out/bin/${prog}-aarch64"
-        [ -f "$bin" ] && cp "$bin" "$EXTRA_DIR/$prog"
+        (cd "$src" && zig build -Darch=aarch64) || { echo "ERROR: userspace/$prog failed to build" >&2; exit 1; }
+        cp "$src/zig-out/bin/${prog}-aarch64" "$EXTRA_DIR/$prog"
     done
     echo "       $(ls "$EXTRA_DIR" 2>/dev/null | wc -l | tr -d ' ') binaries"
 
