@@ -16,11 +16,15 @@
 const std = @import("std");
 const HttpClient = @import("../http_client.zig").HttpClient;
 const types = @import("types.zig");
+const common = @import("../ai/common.zig");
+const test_server = @import("../ai/test_server.zig");
 
 pub const GoogleTTSClient = struct {
     http_client: HttpClient,
     api_key: []const u8,
     allocator: std.mem.Allocator,
+    /// Models endpoint root; tests point it at a loopback server.
+    base_url: []const u8 = GOOGLE_API_BASE,
 
     const GOOGLE_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
     const MAX_CONTEXT_TOKENS = 32000; // 32k token context window limit
@@ -79,17 +83,26 @@ pub const GoogleTTSClient = struct {
         });
     }
 
-    fn buildSingleSpeakerPayload(self: *GoogleTTSClient, request: types.GoogleTTSRequest) ![]u8 {
-        // Escape text for JSON
-        const escaped_text = try self.escapeJson(request.text);
-        defer self.allocator.free(escaped_text);
+    // Both bodies go through std.json.Stringify: text and speaker names are
+    // caller-supplied and must stay string values.
 
-        return std.fmt.allocPrint(self.allocator,
-            \\{{"contents":[{{"parts":[{{"text":"{s}"}}]}}],"generationConfig":{{"responseModalities":["AUDIO"],"speechConfig":{{"voiceConfig":{{"prebuiltVoiceConfig":{{"voiceName":"{s}"}}}}}}}}}}
-        , .{
-            escaped_text,
-            request.voice.toString(),
-        });
+    const PrebuiltVoice = struct { prebuiltVoiceConfig: struct { voiceName: []const u8 } };
+    const Contents = [1]struct { parts: [1]struct { text: []const u8 } };
+
+    fn contentsFor(text: []const u8) Contents {
+        return .{.{ .parts = .{.{ .text = text }} }};
+    }
+
+    fn buildSingleSpeakerPayload(self: *GoogleTTSClient, request: types.GoogleTTSRequest) ![]u8 {
+        return std.json.Stringify.valueAlloc(self.allocator, .{
+            .contents = contentsFor(request.text),
+            .generationConfig = .{
+                .responseModalities = [_][]const u8{"AUDIO"},
+                .speechConfig = .{
+                    .voiceConfig = PrebuiltVoice{ .prebuiltVoiceConfig = .{ .voiceName = request.voice.toString() } },
+                },
+            },
+        }, .{});
     }
 
     fn buildMultiSpeakerPayload(
@@ -97,57 +110,24 @@ pub const GoogleTTSClient = struct {
         request: types.GoogleTTSRequest,
         speakers: []const types.SpeakerConfig,
     ) ![]u8 {
-        // Escape text for JSON
-        const escaped_text = try self.escapeJson(request.text);
-        defer self.allocator.free(escaped_text);
-
-        // Build speaker configs array
-        var speaker_configs: std.ArrayList(u8) = .empty;
-        defer speaker_configs.deinit(self.allocator);
-
-        for (speakers, 0..) |speaker, i| {
-            if (i > 0) {
-                try speaker_configs.append(self.allocator, ',');
-            }
-            const config = try std.fmt.allocPrint(self.allocator,
-                \\{{"speaker":"{s}","voiceConfig":{{"prebuiltVoiceConfig":{{"voiceName":"{s}"}}}}}}
-            , .{ speaker.name, speaker.voice.toString() });
-            defer self.allocator.free(config);
-            try speaker_configs.appendSlice(self.allocator, config);
+        const SpeakerVoice = struct { speaker: []const u8, voiceConfig: PrebuiltVoice };
+        const configs = try self.allocator.alloc(SpeakerVoice, speakers.len);
+        defer self.allocator.free(configs);
+        for (speakers, configs) |speaker, *config| {
+            config.* = .{
+                .speaker = speaker.name,
+                .voiceConfig = .{ .prebuiltVoiceConfig = .{ .voiceName = speaker.voice.toString() } },
+            };
         }
-
-        return std.fmt.allocPrint(self.allocator,
-            \\{{"contents":[{{"parts":[{{"text":"{s}"}}]}}],"generationConfig":{{"responseModalities":["AUDIO"],"speechConfig":{{"multiSpeakerVoiceConfig":{{"speakerVoiceConfigs":[{s}]}}}}}}}}
-        , .{
-            escaped_text,
-            speaker_configs.items,
-        });
-    }
-
-    fn escapeJson(self: *GoogleTTSClient, text: []const u8) ![]u8 {
-        var escaped: std.ArrayList(u8) = .empty;
-        errdefer escaped.deinit(self.allocator);
-
-        for (text) |c| {
-            switch (c) {
-                '"' => try escaped.appendSlice(self.allocator, "\\\""),
-                '\\' => try escaped.appendSlice(self.allocator, "\\\\"),
-                '\n' => try escaped.appendSlice(self.allocator, "\\n"),
-                '\r' => try escaped.appendSlice(self.allocator, "\\r"),
-                '\t' => try escaped.appendSlice(self.allocator, "\\t"),
-                else => {
-                    if (c < 0x20) {
-                        var buf: [6]u8 = undefined;
-                        const hex = try std.fmt.bufPrint(&buf, "\\u{x:0>4}", .{c});
-                        try escaped.appendSlice(self.allocator, hex);
-                    } else {
-                        try escaped.append(self.allocator, c);
-                    }
+        return std.json.Stringify.valueAlloc(self.allocator, .{
+            .contents = contentsFor(request.text),
+            .generationConfig = .{
+                .responseModalities = [_][]const u8{"AUDIO"},
+                .speechConfig = .{
+                    .multiSpeakerVoiceConfig = .{ .speakerVoiceConfigs = configs },
                 },
-            }
-        }
-
-        return try escaped.toOwnedSlice(self.allocator);
+            },
+        }, .{});
     }
 
     fn makeRequest(self: *GoogleTTSClient, model: types.GoogleTTSModel, payload: []const u8) ![]u8 {
@@ -158,7 +138,7 @@ pub const GoogleTTSClient = struct {
         const endpoint = try std.fmt.allocPrint(
             self.allocator,
             "{s}/{s}:generateContent",
-            .{ GOOGLE_API_BASE, model.toString() },
+            .{ self.base_url, model.toString() },
         );
         defer self.allocator.free(endpoint);
 
@@ -189,26 +169,21 @@ pub const GoogleTTSClient = struct {
         };
         defer parsed.deinit();
 
-        // Navigate: candidates[0].content.parts[0].inlineData.data
-        const candidates = parsed.value.object.get("candidates") orelse
-            return types.GoogleTTSError.InvalidResponse;
-        if (candidates.array.items.len == 0)
-            return types.GoogleTTSError.InvalidResponse;
-
-        const content = candidates.array.items[0].object.get("content") orelse
-            return types.GoogleTTSError.InvalidResponse;
-        const parts = content.object.get("parts") orelse
-            return types.GoogleTTSError.InvalidResponse;
-        if (parts.array.items.len == 0)
-            return types.GoogleTTSError.InvalidResponse;
-
-        const inline_data = parts.array.items[0].object.get("inlineData") orelse
-            return types.GoogleTTSError.InvalidResponse;
-        const data = inline_data.object.get("data") orelse
-            return types.GoogleTTSError.InvalidResponse;
+        // candidates[0].content.parts[0].inlineData.data, read with typed
+        // accessors so a wrong JSON type is InvalidResponse, not a panic.
+        const invalid = types.GoogleTTSError.InvalidResponse;
+        const root = common.jsonObject(parsed.value) orelse return invalid;
+        const candidates = common.jsonGetArray(root, "candidates") orelse return invalid;
+        if (candidates.len == 0) return invalid;
+        const candidate = common.jsonObject(candidates[0]) orelse return invalid;
+        const content = common.jsonGetObject(candidate, "content") orelse return invalid;
+        const parts = common.jsonGetArray(content, "parts") orelse return invalid;
+        if (parts.len == 0) return invalid;
+        const part = common.jsonObject(parts[0]) orelse return invalid;
+        const inline_data = common.jsonGetObject(part, "inlineData") orelse return invalid;
+        const base64_data = common.jsonGetString(inline_data, "data") orelse return invalid;
 
         // Decode base64 audio data
-        const base64_data = data.string;
         const decoded_len = std.base64.standard.Decoder.calcSizeForSlice(base64_data) catch
             return types.GoogleTTSError.Base64DecodeError;
         const audio_data = try self.allocator.alloc(u8, decoded_len);
@@ -281,4 +256,67 @@ test "GoogleTTSRequest defaults" {
     try std.testing.expectEqualStrings("Hello", req.text);
     try std.testing.expectEqual(types.GoogleVoice.kore, req.voice);
     try std.testing.expectEqual(types.GoogleTTSModel.gemini_2_5_flash_tts, req.model);
+}
+
+test "GoogleTTS H5: a speaker name cannot inject JSON into the request" {
+    const allocator = std.testing.allocator;
+    var client = try GoogleTTSClient.init(allocator, "AIza-test");
+    defer client.deinit();
+
+    // findings.md H5: speaker.name was interpolated with {s}, so this closed
+    // the string and added a sibling voice config.
+    const hostile = "Joe\",\"voiceConfig\":{\"prebuiltVoiceConfig\":{\"voiceName\":\"Evil\"}},\"x\":\"";
+    const speakers = [_]types.SpeakerConfig{
+        .{ .name = hostile, .voice = .kore },
+        .{ .name = "Jane", .voice = .puck },
+    };
+    const payload = try client.buildMultiSpeakerPayload(.{ .text = "Joe: hi\nJane: \"hey\"" }, &speakers);
+    defer allocator.free(payload);
+
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, payload, .{});
+    defer parsed.deinit();
+    const configs = parsed.value.object.get("generationConfig").?.object.get("speechConfig").?.object
+        .get("multiSpeakerVoiceConfig").?.object.get("speakerVoiceConfigs").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), configs.len);
+    try std.testing.expectEqualStrings(hostile, configs[0].object.get("speaker").?.string);
+    try std.testing.expectEqualStrings("Kore", configs[0].object.get("voiceConfig").?.object
+        .get("prebuiltVoiceConfig").?.object.get("voiceName").?.string);
+    try std.testing.expectEqualStrings("Joe: hi\nJane: \"hey\"", parsed.value.object.get("contents").?.array.items[0]
+        .object.get("parts").?.array.items[0].object.get("text").?.string);
+
+    const single = try client.buildSingleSpeakerPayload(.{ .text = "Say \"cheerfully\": have a wonderful day!", .voice = .kore });
+    defer allocator.free(single);
+    try std.testing.expectEqualStrings(
+        \\{"contents":[{"parts":[{"text":"Say \"cheerfully\": have a wonderful day!"}]}],"generationConfig":{"responseModalities":["AUDIO"],"speechConfig":{"voiceConfig":{"prebuiltVoiceConfig":{"voiceName":"Kore"}}}}}
+    , single);
+}
+
+test "GoogleTTS H1: API key travels in x-goog-api-key, never the URL" {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+
+    // A minimal generateContent reply carrying base64 audio ("UklGRg==" is "RIFF").
+    var server: test_server.Server = undefined;
+    try server.start(allocator, threaded.io(), test_server.okJson(
+        \\{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"audio/L16;codec=pcm;rate=24000","data":"UklGRg=="}}]}}]}
+    ));
+    defer server.deinit();
+
+    var client = try GoogleTTSClient.init(allocator, "AIza-test-key");
+    defer client.deinit();
+    var base_buf: [64]u8 = undefined;
+    client.base_url = try server.url(&base_buf, "/v1beta/models");
+
+    var response = client.speakSimple("Hello") catch |err| {
+        server.join() catch {};
+        return err;
+    };
+    defer response.deinit();
+    try server.join();
+
+    try std.testing.expectEqualStrings("RIFF", response.audio_data);
+    try std.testing.expectEqualStrings("/v1beta/models/gemini-2.5-flash-preview-tts:generateContent", server.target());
+    try std.testing.expect(std.mem.indexOf(u8, server.target(), "key=") == null);
+    try std.testing.expectEqualStrings("AIza-test-key", server.header("x-goog-api-key").?);
 }

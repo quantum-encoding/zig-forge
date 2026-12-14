@@ -77,76 +77,19 @@ pub const OpenAITTSClient = struct {
         });
     }
 
+    /// The /audio/speech body, through std.json.Stringify: `input` and
+    /// `instructions` are caller text and must stay string values.
     fn buildRequestPayload(self: *OpenAITTSClient, request: types.TTSRequest) ![]u8 {
-        // Escape text for JSON
-        var escaped_text: std.ArrayList(u8) = .empty;
-        defer escaped_text.deinit(self.allocator);
-
-        for (request.text) |c| {
-            switch (c) {
-                '"' => try escaped_text.appendSlice(self.allocator, "\\\""),
-                '\\' => try escaped_text.appendSlice(self.allocator, "\\\\"),
-                '\n' => try escaped_text.appendSlice(self.allocator, "\\n"),
-                '\r' => try escaped_text.appendSlice(self.allocator, "\\r"),
-                '\t' => try escaped_text.appendSlice(self.allocator, "\\t"),
-                else => {
-                    if (c < 0x20) {
-                        var buf: [6]u8 = undefined;
-                        const hex = try std.fmt.bufPrint(&buf, "\\u{x:0>4}", .{c});
-                        try escaped_text.appendSlice(self.allocator, hex);
-                    } else {
-                        try escaped_text.append(self.allocator, c);
-                    }
-                },
-            }
-        }
-
-        // Build optional parts
-        var optional_parts: std.ArrayList(u8) = .empty;
-        defer optional_parts.deinit(self.allocator);
-
-        // Add instructions if provided and model supports it
-        if (request.instructions) |instructions| {
-            if (request.model.supportsInstructions()) {
-                // Escape instructions
-                var escaped_instructions: std.ArrayList(u8) = .empty;
-                defer escaped_instructions.deinit(self.allocator);
-
-                for (instructions) |c| {
-                    switch (c) {
-                        '"' => try escaped_instructions.appendSlice(self.allocator, "\\\""),
-                        '\\' => try escaped_instructions.appendSlice(self.allocator, "\\\\"),
-                        '\n' => try escaped_instructions.appendSlice(self.allocator, "\\n"),
-                        else => try escaped_instructions.append(self.allocator, c),
-                    }
-                }
-
-                const instr_part = try std.fmt.allocPrint(self.allocator,
-                    \\,"instructions":"{s}"
-                , .{escaped_instructions.items});
-                defer self.allocator.free(instr_part);
-                try optional_parts.appendSlice(self.allocator, instr_part);
-            }
-        }
-
-        // Add speed if not default
-        if (request.speed != 1.0) {
-            const speed_part = try std.fmt.allocPrint(self.allocator,
-                \\,"speed":{d:.2}
-            , .{request.speed});
-            defer self.allocator.free(speed_part);
-            try optional_parts.appendSlice(self.allocator, speed_part);
-        }
-
-        return std.fmt.allocPrint(self.allocator,
-            \\{{"model":"{s}","input":"{s}","voice":"{s}","response_format":"{s}"{s}}}
-        , .{
-            request.model.toString(),
-            escaped_text.items,
-            request.voice.toString(),
-            request.format.toString(),
-            optional_parts.items,
-        });
+        const instructions: ?[]const u8 = if (request.model.supportsInstructions()) request.instructions else null;
+        const speed: ?f32 = if (request.speed != 1.0) request.speed else null;
+        return std.json.Stringify.valueAlloc(self.allocator, .{
+            .model = request.model.toString(),
+            .input = request.text,
+            .voice = request.voice.toString(),
+            .response_format = request.format.toString(),
+            .instructions = instructions,
+            .speed = speed,
+        }, .{ .emit_null_optional_fields = false });
     }
 
     fn makeRequest(self: *OpenAITTSClient, payload: []const u8) ![]u8 {
@@ -234,4 +177,36 @@ test "TTSRequest defaults" {
     try std.testing.expectEqual(types.Voice.coral, req.voice);
     try std.testing.expectEqual(types.TTSModel.gpt_4o_mini_tts, req.model);
     try std.testing.expectEqual(types.AudioFormat.mp3, req.format);
+}
+
+test "OpenAITTS H5: instructions with control characters stay one valid JSON string" {
+    const allocator = std.testing.allocator;
+    var client = try OpenAITTSClient.init(allocator, "sk-test");
+    defer client.deinit();
+
+    // The hand-rolled escaper passed CR, TAB and other control bytes through
+    // raw, which is invalid JSON (RFC 8259 §7).
+    const instructions = "Speak\r\n\tslowly \"calmly\" \\ \x01";
+    const payload = try client.buildRequestPayload(.{
+        .text = "Hello \"world\"",
+        .model = .gpt_4o_mini_tts,
+        .instructions = instructions,
+        .speed = 1.25,
+    });
+    defer allocator.free(payload);
+
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, payload, .{});
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    try std.testing.expectEqualStrings(instructions, root.get("instructions").?.string);
+    try std.testing.expectEqualStrings("Hello \"world\"", root.get("input").?.string);
+    try std.testing.expectEqualStrings("gpt-4o-mini-tts", root.get("model").?.string);
+    try std.testing.expectEqual(@as(f64, 1.25), root.get("speed").?.float);
+
+    // Defaults emit only the four required fields.
+    const plain = try client.buildRequestPayload(.{ .text = "hi", .model = .tts_1 });
+    defer allocator.free(plain);
+    try std.testing.expectEqualStrings(
+        \\{"model":"tts-1","input":"hi","voice":"coral","response_format":"mp3"}
+    , plain);
 }

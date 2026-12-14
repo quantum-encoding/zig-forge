@@ -9,6 +9,8 @@
 const std = @import("std");
 const HttpClient = @import("../http_client.zig").HttpClient;
 const types = @import("types.zig");
+const multipart = @import("../multipart.zig");
+const common = @import("../ai/common.zig");
 
 pub const OpenAISTTClient = struct {
     http_client: HttpClient,
@@ -101,24 +103,15 @@ pub const OpenAISTTClient = struct {
         );
         defer self.allocator.free(auth_header);
 
-        // Build multipart form data
-        const boundary = "----ZigAudioBoundary7MA4YWxkTrZu0gW";
-        const content_type = try std.fmt.allocPrint(
-            self.allocator,
-            "multipart/form-data; boundary={s}",
-            .{boundary},
-        );
-        defer self.allocator.free(content_type);
-
-        const body = try self.buildMultipartBody(boundary, request);
-        defer self.allocator.free(body);
+        var body = try self.buildMultipartBody(request);
+        defer body.deinit();
 
         const headers = [_]std.http.Header{
-            .{ .name = "Content-Type", .value = content_type },
+            .{ .name = "Content-Type", .value = body.content_type },
             .{ .name = "Authorization", .value = auth_header },
         };
 
-        var response = try self.http_client.post(endpoint, &headers, body);
+        var response = try self.http_client.post(endpoint, &headers, body.bytes);
         defer response.deinit();
 
         if (response.status != .ok) {
@@ -128,84 +121,41 @@ pub const OpenAISTTClient = struct {
         return try self.allocator.dupe(u8, response.body);
     }
 
-    fn buildMultipartBody(
-        self: *OpenAISTTClient,
-        boundary: []const u8,
-        request: types.STTRequest,
-    ) ![]u8 {
-        var body: std.ArrayList(u8) = .empty;
-        defer body.deinit(self.allocator);
+    fn buildMultipartBody(self: *OpenAISTTClient, request: types.STTRequest) !multipart.Body {
+        var temp_buf: [32]u8 = undefined;
+        var parts: [6]multipart.Part = undefined;
+        var n: usize = 0;
 
-        // File field
-        try body.appendSlice(self.allocator, "--");
-        try body.appendSlice(self.allocator, boundary);
-        try body.appendSlice(self.allocator, "\r\n");
-        const file_header = try std.fmt.allocPrint(self.allocator,
-            "Content-Disposition: form-data; name=\"file\"; filename=\"{s}\"\r\n" ++
-            "Content-Type: application/octet-stream\r\n\r\n",
-            .{request.filename},
-        );
-        defer self.allocator.free(file_header);
-        try body.appendSlice(self.allocator, file_header);
-        try body.appendSlice(self.allocator, request.audio_data);
-        try body.appendSlice(self.allocator, "\r\n");
-
-        // Model field
-        try body.appendSlice(self.allocator, "--");
-        try body.appendSlice(self.allocator, boundary);
-        try body.appendSlice(self.allocator, "\r\n");
-        try body.appendSlice(self.allocator, "Content-Disposition: form-data; name=\"model\"\r\n\r\n");
-        try body.appendSlice(self.allocator, request.model.toString());
-        try body.appendSlice(self.allocator, "\r\n");
-
-        // Response format field
-        try body.appendSlice(self.allocator, "--");
-        try body.appendSlice(self.allocator, boundary);
-        try body.appendSlice(self.allocator, "\r\n");
-        try body.appendSlice(self.allocator, "Content-Disposition: form-data; name=\"response_format\"\r\n\r\n");
-        try body.appendSlice(self.allocator, request.response_format.toString());
-        try body.appendSlice(self.allocator, "\r\n");
-
-        // Language field (optional)
+        parts[n] = .{
+            .name = "file",
+            .filename = request.filename,
+            .content_type = "application/octet-stream",
+            .data = request.audio_data,
+        };
+        n += 1;
+        parts[n] = .{ .name = "model", .data = request.model.toString() };
+        n += 1;
+        parts[n] = .{ .name = "response_format", .data = request.response_format.toString() };
+        n += 1;
         if (request.language) |lang| {
-            try body.appendSlice(self.allocator, "--");
-            try body.appendSlice(self.allocator, boundary);
-            try body.appendSlice(self.allocator, "\r\n");
-            try body.appendSlice(self.allocator, "Content-Disposition: form-data; name=\"language\"\r\n\r\n");
-            try body.appendSlice(self.allocator, lang);
-            try body.appendSlice(self.allocator, "\r\n");
+            parts[n] = .{ .name = "language", .data = lang };
+            n += 1;
         }
-
-        // Prompt field (optional)
         if (request.prompt) |prompt| {
             if (request.model.supportsPrompt()) {
-                try body.appendSlice(self.allocator, "--");
-                try body.appendSlice(self.allocator, boundary);
-                try body.appendSlice(self.allocator, "\r\n");
-                try body.appendSlice(self.allocator, "Content-Disposition: form-data; name=\"prompt\"\r\n\r\n");
-                try body.appendSlice(self.allocator, prompt);
-                try body.appendSlice(self.allocator, "\r\n");
+                parts[n] = .{ .name = "prompt", .data = prompt };
+                n += 1;
             }
         }
-
-        // Temperature field (if not default)
         if (request.temperature != 0.0) {
-            try body.appendSlice(self.allocator, "--");
-            try body.appendSlice(self.allocator, boundary);
-            try body.appendSlice(self.allocator, "\r\n");
-            try body.appendSlice(self.allocator, "Content-Disposition: form-data; name=\"temperature\"\r\n\r\n");
-            const temp_str = try std.fmt.allocPrint(self.allocator, "{d:.2}", .{request.temperature});
-            defer self.allocator.free(temp_str);
-            try body.appendSlice(self.allocator, temp_str);
-            try body.appendSlice(self.allocator, "\r\n");
+            parts[n] = .{
+                .name = "temperature",
+                .data = try std.fmt.bufPrint(&temp_buf, "{d:.2}", .{request.temperature}),
+            };
+            n += 1;
         }
 
-        // End boundary
-        try body.appendSlice(self.allocator, "--");
-        try body.appendSlice(self.allocator, boundary);
-        try body.appendSlice(self.allocator, "--\r\n");
-
-        return try body.toOwnedSlice(self.allocator);
+        return multipart.build(self.allocator, self.http_client.io(), parts[0..n]);
     }
 
     fn parseResponse(
@@ -231,20 +181,21 @@ pub const OpenAISTTClient = struct {
                 );
                 defer parsed.deinit();
 
-                const text = if (parsed.value.object.get("text")) |t|
-                    try self.allocator.dupe(u8, t.string)
+                const root = common.jsonObject(parsed.value) orelse return types.STTError.InvalidResponse;
+                const text_value = common.jsonGetString(root, "text") orelse return types.STTError.InvalidResponse;
+                const text = try self.allocator.dupe(u8, text_value);
+                errdefer self.allocator.free(text);
+
+                const language: ?[]u8 = if (common.jsonGetString(root, "language")) |lang|
+                    try self.allocator.dupe(u8, lang)
                 else
-                    return types.STTError.InvalidResponse;
+                    null;
 
-                var language: ?[]u8 = null;
-                if (parsed.value.object.get("language")) |lang| {
-                    language = try self.allocator.dupe(u8, lang.string);
-                }
-
-                var duration: ?f64 = null;
-                if (parsed.value.object.get("duration")) |dur| {
-                    duration = dur.float;
-                }
+                const duration: ?f64 = if (root.get("duration")) |dur| switch (dur) {
+                    .float => |f| f,
+                    .integer => |i| @floatFromInt(i),
+                    else => null,
+                } else null;
 
                 return types.STTResponse{
                     .text = text,
@@ -307,4 +258,43 @@ test "STTRequest defaults" {
     const req = OpenAISTTClient.defaultRequest("test");
     try std.testing.expectEqual(types.STTModel.gpt_4o_mini_transcribe, req.model);
     try std.testing.expectEqual(types.STTResponseFormat.text, req.response_format);
+}
+
+test "OpenAISTTClient C4/L2: hostile filename stays inside its part, boundary is per-request" {
+    const allocator = std.testing.allocator;
+    var client = try OpenAISTTClient.init(allocator, "test-key");
+    defer client.deinit();
+
+    // findings.md C4: with the filename interpolated raw and the boundary
+    // fixed, this closed the file part and added a second `model` field.
+    const hostile = "poc.wav\"\r\n\r\n------ZigAudioBoundary7MA4YWxkTrZu0gW\r\n" ++
+        "Content-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-evil";
+    const request: types.STTRequest = .{
+        .audio_data = "RIFF",
+        .filename = hostile,
+        .model = .whisper_1,
+        .prompt = "context",
+    };
+
+    var body = try client.buildMultipartBody(request);
+    defer body.deinit();
+    const parts = try multipart.testing.split(allocator, body);
+    defer allocator.free(parts);
+
+    try std.testing.expectEqual(@as(usize, 4), parts.len);
+    try std.testing.expectEqualStrings(
+        "Content-Disposition: form-data; name=\"file\"; filename=\"poc.wav%22%0D%0A%0D%0A" ++
+            "------ZigAudioBoundary7MA4YWxkTrZu0gW%0D%0AContent-Disposition: form-data; " ++
+            "name=%22model%22%0D%0A%0D%0Awhisper-evil\"\r\nContent-Type: application/octet-stream",
+        parts[0].headers,
+    );
+    try std.testing.expectEqualStrings("Content-Disposition: form-data; name=\"model\"", parts[1].headers);
+    try std.testing.expectEqualStrings("whisper-1", parts[1].data);
+    try std.testing.expectEqualStrings("context", parts[3].data);
+
+    // findings.md L2: the boundary was a constant, so file bytes could be
+    // crafted to close the envelope. Two bodies must not share one.
+    var again = try client.buildMultipartBody(request);
+    defer again.deinit();
+    try std.testing.expect(!std.mem.eql(u8, body.content_type, again.content_type));
 }

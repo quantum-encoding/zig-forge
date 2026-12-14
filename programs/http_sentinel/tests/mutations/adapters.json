@@ -1,0 +1,410 @@
+[
+  {
+    "id": "adapters-mp-quote",
+    "finding": "C4",
+    "file": "src/multipart.zig",
+    "find": "'\"' => try out.appendSlice(allocator, \"%22\"),",
+    "replace": "'\"' => try out.append(allocator, '\"'),",
+    "expect": "multipart anchor: curl 8.7.1 bytes for a filename containing a double quote"
+  },
+  {
+    "id": "adapters-mp-cr",
+    "finding": "C4",
+    "file": "src/multipart.zig",
+    "find": "'\\r' => try out.appendSlice(allocator, \"%0D\"),",
+    "replace": "'\\r' => try out.append(allocator, '\\r'),",
+    "expect": "multipart anchor: curl 8.7.1 bytes for CR, LF and quote in name and filename"
+  },
+  {
+    "id": "adapters-mp-lf",
+    "finding": "C4",
+    "file": "src/multipart.zig",
+    "find": "'\\n' => try out.appendSlice(allocator, \"%0A\"),",
+    "replace": "'\\n' => try out.append(allocator, '\\n'),",
+    "expect": "multipart anchor: WHATWG escapes only LF, CR and double quote"
+  },
+  {
+    "id": "adapters-mp-overescape",
+    "finding": "C4",
+    "file": "src/multipart.zig",
+    "find": "        else => try out.append(allocator, c),\n    };\n}",
+    "replace": "        '%' => try out.appendSlice(allocator, \"%25\"),\n        else => try out.append(allocator, c),\n    };\n}",
+    "expect": "multipart anchor: WHATWG escapes only LF, CR and double quote"
+  },
+  {
+    "id": "adapters-mp-delimiter",
+    "finding": "C4/L2",
+    "file": "src/multipart.zig",
+    "find": "if (countDelimiters(out.items, boundary) != parts.len + 1) return error.BoundaryInContent;",
+    "replace": "if (countDelimiters(out.items, boundary) == 0) return error.BoundaryInContent;",
+    "expect": "multipart RFC 2046: delimiter inside content is refused"
+  },
+  {
+    "id": "adapters-mp-fixed-boundary",
+    "finding": "L2",
+    "file": "src/multipart.zig",
+    "find": "        randomBoundary(io, &boundary);",
+    "replace": "        randomBoundary(io, &boundary);\n        @memset(&boundary, 'x');",
+    "expect": "multipart L2: build draws a fresh RFC 2046 boundary per body"
+  },
+  {
+    "id": "adapters-mp-grammar",
+    "finding": "L2",
+    "file": "src/multipart.zig",
+    "find": "if (boundary.len == 0 or boundary.len > 70) return false;",
+    "replace": "if (boundary.len == 0 or boundary.len > 71) return false;",
+    "expect": "multipart RFC 2046 boundary grammar"
+  },
+  {
+    "id": "adapters-mp-ctype",
+    "finding": "C4",
+    "file": "src/multipart.zig",
+    "find": "if (ct.len == 0 or !http_client.isValidHeaderValue(ct)) return error.InvalidContentType;",
+    "replace": "if (ct.len == 0) return error.InvalidContentType;",
+    "expect": "multipart: part content type must be a header value"
+  },
+  {
+    "id": "adapters-stt-static-boundary",
+    "finding": "C4/L2",
+    "file": "src/audio/openai_stt.zig",
+    "find": "return multipart.build(self.allocator, self.http_client.io(), parts[0..n]);",
+    "replace": "return multipart.buildWithBoundary(self.allocator, \"----ZigAudioBoundary7MA4YWxkTrZu0gW\", parts[0..n]);",
+    "expect": "OpenAISTTClient C4/L2: hostile filename stays inside its part, boundary is per-request"
+  },
+  {
+    "id": "adapters-grok-static-boundary",
+    "finding": "C4/L2",
+    "file": "src/ai/grok.zig",
+    "find": "        return multipart.build(allocator, io, &.{",
+    "replace": "        _ = io;\n        return multipart.buildWithBoundary(allocator, \"----ZigAIFileBoundary9f2e3d-\", &.{",
+    "expect": "GrokClient C4/L2: upload filename is escaped and the boundary is per-request"
+  },
+  {
+    "id": "adapters-m5-object-check",
+    "finding": "M5",
+    "file": "src/ai/common.zig",
+    "find": "    if (parsed.value != .object) return AIError.InvalidRequest;\n    try jw.write(parsed.value);",
+    "replace": "    try jw.write(parsed.value);",
+    "expect": "writeJsonObject M5: text that is not exactly one JSON object is refused"
+  },
+  {
+    "id": "adapters-m5-raw-splice",
+    "finding": "M5",
+    "file": "src/ai/common.zig",
+    "find": "    if (std.mem.trim(u8, raw, \" \\t\\r\\n\").len == 0) {",
+    "replace": "    if (raw.len < std.math.maxInt(usize)) {\n        try jw.beginWriteRaw();\n        try jw.writer.writeAll(raw);\n        jw.endWriteRaw();\n        return;\n    }\n    if (std.mem.trim(u8, raw, \" \\t\\r\\n\").len == 0) {",
+    "expect": "writeJsonObject M5: text that is not exactly one JSON object is refused"
+  },
+  {
+    "id": "adapters-m5-anthropic-schema",
+    "finding": "M5",
+    "file": "src/ai/anthropic.zig",
+    "find": "try common.writeJsonObject(self.allocator, &jw, tool.input_schema);",
+    "replace": "try jw.beginWriteRaw();\n                try jw.writer.writeAll(tool.input_schema);\n                jw.endWriteRaw();",
+    "expect": "Anthropic M5: hostile tool schema or prior-turn arguments are refused before sending"
+  },
+  {
+    "id": "adapters-m5-anthropic-args",
+    "finding": "M5",
+    "file": "src/ai/anthropic.zig",
+    "find": "try common.writeJsonObject(self.allocator, &jw, call.arguments);",
+    "replace": "try jw.beginWriteRaw();\n                try jw.writer.writeAll(call.arguments);\n                jw.endWriteRaw();",
+    "expect": "Anthropic M5: hostile tool schema or prior-turn arguments are refused before sending"
+  },
+  {
+    "id": "adapters-m5-openai-schema",
+    "finding": "M5",
+    "file": "src/ai/openai.zig",
+    "find": "    try common.writeJsonObject(allocator, jw, tool.input_schema);",
+    "replace": "    _ = allocator;\n    try jw.beginWriteRaw();\n    try jw.writer.writeAll(tool.input_schema);\n    jw.endWriteRaw();",
+    "expect": "OpenAI M5: hostile tool schema is refused on the tools and streaming paths"
+  },
+  {
+    "id": "adapters-m5-grok-schema",
+    "finding": "M5",
+    "file": "src/ai/grok.zig",
+    "find": "    try common.writeJsonObject(allocator, jw, tool.input_schema);",
+    "replace": "    _ = allocator;\n    try jw.beginWriteRaw();\n    try jw.writer.writeAll(tool.input_schema);\n    jw.endWriteRaw();",
+    "expect": "Grok M5: hostile tool schema is refused on the tools and streaming paths"
+  },
+  {
+    "id": "adapters-m5-gemini-schema",
+    "finding": "M5",
+    "file": "src/ai/gemini.zig",
+    "find": "    try common.writeJsonObject(allocator, jw, tool.input_schema);",
+    "replace": "    _ = allocator;\n    try jw.beginWriteRaw();\n    try jw.writer.writeAll(tool.input_schema);\n    jw.endWriteRaw();",
+    "expect": "Gemini M5: hostile tool schema or prior-turn args are refused before sending"
+  },
+  {
+    "id": "adapters-m5-gemini-args",
+    "finding": "M5",
+    "file": "src/ai/gemini.zig",
+    "find": "try common.writeJsonObject(self.allocator, jw, call.arguments);",
+    "replace": "_ = self;\n                try jw.beginWriteRaw();\n                try jw.writer.writeAll(call.arguments);\n                jw.endWriteRaw();",
+    "expect": "Gemini M5: hostile tool schema or prior-turn args are refused before sending"
+  },
+  {
+    "id": "adapters-m5-cloudflare-schema",
+    "finding": "M5",
+    "file": "src/ai/cloudflare.zig",
+    "find": "try common.writeJsonObject(gpa, &jw, t.input_schema);",
+    "replace": "try jw.beginWriteRaw();\n                try jw.writer.writeAll(t.input_schema);\n                jw.endWriteRaw();",
+    "expect": "Cloudflare payload M5/H5: hostile strings stay values, input_schema must be an object"
+  },
+  {
+    "id": "adapters-m7-wiring",
+    "finding": "M7",
+    "file": "src/ai/gemini.zig",
+    "find": "        try validateUploadUrl(upload_url);\n",
+    "replace": "",
+    "expect": "Gemini M7: uploadFile refuses a non-Google upload URL before sending the file"
+  },
+  {
+    "id": "adapters-m7-label-boundary",
+    "finding": "M7",
+    "file": "src/ai/gemini.zig",
+    "find": "(host.len > apex.len + 1 and host[host.len - apex.len - 1] == '.' and",
+    "replace": "(host.len > apex.len and",
+    "expect": "Gemini M7: resumable upload URL must be https on googleapis.com"
+  },
+  {
+    "id": "adapters-m7-scheme",
+    "finding": "M7",
+    "file": "src/ai/gemini.zig",
+    "find": "        if (!std.ascii.eqlIgnoreCase(uri.scheme, \"https\")) return common.AIError.InvalidResponse;\n",
+    "replace": "",
+    "expect": "Gemini M7: resumable upload URL must be https on googleapis.com"
+  },
+  {
+    "id": "adapters-m7-userinfo",
+    "finding": "M7",
+    "file": "src/ai/gemini.zig",
+    "find": "        if (uri.user != null or uri.password != null) return common.AIError.InvalidResponse;\n",
+    "replace": "",
+    "expect": "Gemini M7: resumable upload URL must be https on googleapis.com"
+  },
+  {
+    "id": "adapters-h2-identifier-slash",
+    "finding": "H2",
+    "file": "src/ai/common.zig",
+    "find": "(c >= '0' and c <= '9') or c == '-' or c == '_' or c == '.';\n        if (!ok) return AIError.InvalidRequest;",
+    "replace": "(c >= '0' and c <= '9') or c == '-' or c == '_' or c == '.' or c == '/' or c == '?';\n        if (!ok) return AIError.InvalidRequest;",
+    "expect": "validateIdentifier H2: ids that would restructure a URL are refused"
+  },
+  {
+    "id": "adapters-h2-grok-file-id",
+    "finding": "H2",
+    "file": "src/ai/grok.zig",
+    "find": "        try common.validateIdentifier(file_id);\n",
+    "replace": "",
+    "expect": "GrokClient H2: deleteFile refuses a file id that would restructure the URL"
+  },
+  {
+    "id": "adapters-h2-heygen-video-id",
+    "finding": "H2",
+    "file": "src/ai/heygen.zig",
+    "find": "    try common.validateIdentifier(video_id);\n",
+    "replace": "",
+    "expect": "HeyGen H2: video_id cannot add query parameters or change the path"
+  },
+  {
+    "id": "adapters-h2-meshy-task-id",
+    "finding": "H2",
+    "file": "src/ai/meshy.zig",
+    "find": "    try common.validateIdentifier(task_id);\n",
+    "replace": "",
+    "expect": "Meshy H2: pollTask URL is limited to known endpoints and one task-id segment"
+  },
+  {
+    "id": "adapters-h2-meshy-endpoint",
+    "finding": "H2",
+    "file": "src/ai/meshy.zig",
+    "find": "    } else return common.AIError.InvalidRequest;\n",
+    "replace": "    } else {}\n",
+    "expect": "Meshy H2: pollTask URL is limited to known endpoints and one task-id segment"
+  },
+  {
+    "id": "adapters-h2-elevenlabs-voice",
+    "finding": "H2",
+    "file": "src/ai/elevenlabs.zig",
+    "find": "    try common.validateIdentifier(resolved);\n",
+    "replace": "",
+    "expect": "ElevenLabs H2: voice id cannot override output_format or leave its segment"
+  },
+  {
+    "id": "adapters-h2-cloudflare-account",
+    "finding": "H2",
+    "file": "src/ai/cloudflare.zig",
+    "find": "        try common.validateIdentifier(config.account_id);\n",
+    "replace": "",
+    "expect": "Cloudflare H2: account_id must be a single path segment"
+  },
+  {
+    "id": "adapters-h2-gemini-model",
+    "finding": "H2",
+    "file": "src/ai/gemini.zig",
+    "find": "    fn makeRequest(self: *GeminiClient, model: []const u8, payload: []const u8) ![]u8 {\n        try common.validateModelName(model);\n",
+    "replace": "    fn makeRequest(self: *GeminiClient, model: []const u8, payload: []const u8) ![]u8 {\n",
+    "expect": "Gemini H2: a model name that would restructure the URL never reaches the wire"
+  },
+  {
+    "id": "adapters-h2-dot-segments",
+    "finding": "H2",
+    "file": "src/ai/common.zig",
+    "find": "        if (std.mem.eql(u8, segment, \".\") or std.mem.eql(u8, segment, \"..\")) return AIError.InvalidModel;\n",
+    "replace": "        _ = segment;\n",
+    "expect": "validateModelName: URL-injection attempts rejected"
+  },
+  {
+    "id": "adapters-c1-location",
+    "finding": "C1",
+    "file": "src/ai/vertex.zig",
+    "find": "        try common.validateGcpLocation(config.location);\n",
+    "replace": "",
+    "expect": "VertexClient C1: init refuses a location or project that would change the token's host"
+  },
+  {
+    "id": "adapters-c1-project",
+    "finding": "C1",
+    "file": "src/ai/vertex.zig",
+    "find": "        try common.validateGcpProjectId(config.project_id);\n",
+    "replace": "",
+    "expect": "VertexClient C1: init refuses a location or project that would change the token's host"
+  },
+  {
+    "id": "adapters-h1-gemini-key-in-url",
+    "finding": "H1",
+    "file": "src/ai/gemini.zig",
+    "find": "            \"{s}/models/{s}:generateContent\",\n            .{ self.base_url, model },",
+    "replace": "            \"{s}/models/{s}:generateContent?key={s}\",\n            .{ self.base_url, model, self.api_key },",
+    "expect": "Gemini golden: Google-published GenerateContentResponse (text, finishReason, usageMetadata)"
+  },
+  {
+    "id": "adapters-h1-google-tts-key-in-url",
+    "finding": "H1",
+    "file": "src/audio/google_tts.zig",
+    "find": "            \"{s}/{s}:generateContent\",\n            .{ self.base_url, model.toString() },",
+    "replace": "            \"{s}/{s}:generateContent?key={s}\",\n            .{ self.base_url, model.toString(), self.api_key },",
+    "expect": "GoogleTTS H1: API key travels in x-goog-api-key, never the URL"
+  },
+  {
+    "id": "adapters-h5-google-tts-speaker",
+    "finding": "H5",
+    "file": "src/audio/google_tts.zig",
+    "find": "        const SpeakerVoice = struct { speaker: []const u8, voiceConfig: PrebuiltVoice };\n        const configs = try self.allocator.alloc(SpeakerVoice, speakers.len);",
+    "replace": "        _ = std.fmt.allocPrint;\n        const SpeakerVoice = struct { speaker: []const u8, voiceConfig: PrebuiltVoice };\n        const configs = try self.allocator.alloc(SpeakerVoice, speakers.len);\n        if (speakers.len > 0) {\n            const raw = try std.fmt.allocPrint(self.allocator, \"{{\\\"contents\\\":[{{\\\"parts\\\":[{{\\\"text\\\":\\\"x\\\"}}]}}],\\\"generationConfig\\\":{{\\\"responseModalities\\\":[\\\"AUDIO\\\"],\\\"speechConfig\\\":{{\\\"multiSpeakerVoiceConfig\\\":{{\\\"speakerVoiceConfigs\\\":[{{\\\"speaker\\\":\\\"{s}\\\"}}]}}}}}}}}\", .{speakers[0].name});\n            self.allocator.free(configs);\n            return raw;\n        }",
+    "expect": "GoogleTTS H5: a speaker name cannot inject JSON into the request"
+  },
+  {
+    "id": "adapters-h5-openai-tts-instructions",
+    "finding": "H5",
+    "file": "src/audio/openai_tts.zig",
+    "find": "        const instructions: ?[]const u8 = if (request.model.supportsInstructions()) request.instructions else null;",
+    "replace": "        const instructions: ?[]const u8 = if (request.model.supportsInstructions()) request.instructions else null;\n        if (instructions) |text| {\n            var escaped: std.ArrayList(u8) = .empty;\n            defer escaped.deinit(self.allocator);\n            for (text) |c| switch (c) {\n                '\"' => try escaped.appendSlice(self.allocator, \"\\\\\\\"\"),\n                '\\\\' => try escaped.appendSlice(self.allocator, \"\\\\\\\\\"),\n                '\\n' => try escaped.appendSlice(self.allocator, \"\\\\n\"),\n                else => try escaped.append(self.allocator, c),\n            };\n            return std.fmt.allocPrint(self.allocator, \"{{\\\"model\\\":\\\"{s}\\\",\\\"input\\\":\\\"x\\\",\\\"instructions\\\":\\\"{s}\\\"}}\", .{ request.model.toString(), escaped.items });\n        }",
+    "expect": "OpenAITTS H5: instructions with control characters stay one valid JSON string"
+  },
+  {
+    "id": "adapters-h5-response-manager-export",
+    "finding": "H5",
+    "file": "src/ai/response_manager.zig",
+    "find": "        try writer.writeAll(\"{\\\"conversation_id\\\":\");\n        try writer.writeAll(id_json);",
+    "replace": "        try writer.writeAll(\"{\\\"conversation_id\\\":\\\"\");\n        try writer.writeAll(conversation_id);\n        try writer.writeAll(\"\\\"\");",
+    "expect": "ResponseManager: getConversation, getAllConversationIds, exportConversationJson"
+  },
+  {
+    "id": "adapters-l4-relative-path",
+    "finding": "L4",
+    "file": "src/ai/common.zig",
+    "find": "    const content = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_attachment_bytes)) catch |err| switch (err) {",
+    "replace": "    if (!std.fs.path.isAbsolute(path)) return error.FileOpenFailed;\n    const content = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_attachment_bytes)) catch |err| switch (err) {",
+    "expect": "loadImageFromFile L4: relative and absolute paths both load"
+  },
+  {
+    "id": "adapters-m3-argv",
+    "finding": "M3",
+    "file": "src/ai/vertex.zig",
+    "find": "            .argv = argv,\n",
+    "replace": "            .argv = argv[0..1],\n",
+    "expect": "VertexClient M3: the token command is an argv, never shell text"
+  },
+  {
+    "id": "adapters-golden-anthropic-usage",
+    "finding": "anchor",
+    "file": "src/ai/anthropic.zig",
+    "find": "if (common.jsonGetU32(usage_obj, \"input_tokens\")) |n| total_input_tokens = n;",
+    "replace": "if (common.jsonGetU32(usage_obj, \"output_tokens\")) |n| total_input_tokens = n;",
+    "expect": "Anthropic golden: documented basic response (msg_01XFDUDYJgAACzvnptvVoYEL)"
+  },
+  {
+    "id": "adapters-golden-anthropic-stop",
+    "finding": "anchor",
+    "file": "src/ai/anthropic.zig",
+    "find": "            const stop_reason_str = if (common.jsonGetString(root, \"stop_reason\")) |sr|",
+    "replace": "            const stop_reason_str = if (common.jsonGetString(root, \"type\")) |sr|",
+    "expect": "Anthropic golden: documented max_tokens response (msg_01Q8Faay6S7QPTvEUUQARt7h)"
+  },
+  {
+    "id": "adapters-golden-anthropic-types",
+    "finding": "anchor",
+    "file": "src/ai/common.zig",
+    "find": "    return switch (obj.get(key) orelse return null) {\n        .array => |a| a.items,\n        else => null,\n    };",
+    "replace": "    return (obj.get(key) orelse return null).array.items;",
+    "expect": "Anthropic response with wrong JSON types is InvalidResponse, not a panic"
+  },
+  {
+    "id": "adapters-golden-openai-usage",
+    "finding": "anchor",
+    "file": "src/ai/openai.zig",
+    "find": "                if (common.jsonGetU32(usage, \"output_tokens\")) |n| total_output_tokens = n;",
+    "replace": "                if (common.jsonGetU32(usage, \"total_tokens\")) |n| total_output_tokens = n;",
+    "expect": "OpenAI golden: documented text-input response"
+  },
+  {
+    "id": "adapters-golden-openai-item-type",
+    "finding": "anchor",
+    "file": "src/ai/openai.zig",
+    "find": "                const parts = common.jsonGetArray(item, \"content\") orelse continue;\n                for (parts) |part_value| {",
+    "replace": "                const parts = common.jsonGetArray(item, \"content\") orelse continue;\n                if (parts.len > 0) try text_content.appendSlice(self.allocator, \"[item]\");\n                for (parts) |part_value| {",
+    "expect": "OpenAI golden: documented web-search response skips the web_search_call item"
+  },
+  {
+    "id": "adapters-golden-gemini-usage",
+    "finding": "anchor",
+    "file": "src/ai/gemini.zig",
+    "find": "const candidate_tokens = common.jsonGetU32(usage, \"candidatesTokenCount\");",
+    "replace": "const candidate_tokens = common.jsonGetU32(usage, \"totalTokenCount\");",
+    "expect": "Gemini golden: Google-published GenerateContentResponse (text, finishReason, usageMetadata)"
+  },
+  {
+    "id": "adapters-golden-gemini-prompt-tokens",
+    "finding": "anchor",
+    "file": "src/ai/gemini.zig",
+    "find": "                    input_tokens = prompt_tokens orelse 0;",
+    "replace": "                    input_tokens = 0;\n                    _ = &prompt_tokens;",
+    "expect": "Gemini golden: Google-published GenerateContentResponse (text, finishReason, usageMetadata)"
+  },
+  {
+    "id": "adapters-rm-getconversation",
+    "finding": "anchor",
+    "file": "src/ai/response_manager.zig",
+    "find": "            if (std.mem.eql(u8, response.conversation_id, conversation_id)) {\n                results.append(self.allocator, response) catch return null;",
+    "replace": "            if (std.mem.eql(u8, response.conversation_id, conversation_id) or response.conversation_id.len > 0) {\n                results.append(self.allocator, response) catch return null;",
+    "expect": "ResponseManager: getConversation, getAllConversationIds, exportConversationJson"
+  },
+  {
+    "id": "adapters-golden-vertex-usage",
+    "finding": "anchor",
+    "file": "src/ai/vertex.zig",
+    "find": "const candidate_tokens = common.jsonGetU32(usage, \"candidatesTokenCount\");",
+    "replace": "const candidate_tokens = common.jsonGetU32(usage, \"totalTokenCount\");",
+    "expect": "Vertex golden: Google-published GenerateContentResponse through the Gemini route"
+  },
+  {
+    "id": "adapters-golden-vertex-text",
+    "finding": "anchor",
+    "file": "src/ai/vertex.zig",
+    "find": "                if (common.jsonGetString(part, \"text\")) |text| {\n                    if (text_content.items.len > 0) {",
+    "replace": "                if (common.jsonGetString(part, \"thought\")) |text| {\n                    if (text_content.items.len > 0) {",
+    "expect": "Vertex golden: Google-published GenerateContentResponse through the Gemini route"
+  }
+]

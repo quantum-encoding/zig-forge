@@ -55,6 +55,26 @@ pub const ModelUrls = struct {
     usdz: ?[]const u8 = null,
 };
 
+/// The task endpoints `pollTask` may address: the ones this client submits to.
+const task_endpoints = [_][]const u8{ "/v2/text-to-3d", "/v1/image-to-3d", "/v1/remesh", "/v1/retexture" };
+
+/// URL of one task. `endpoint_path` must be one of `task_endpoints`, and
+/// `task_id` (returned by Meshy) a single path segment.
+fn taskUrl(allocator: std.mem.Allocator, endpoint_path: []const u8, task_id: []const u8) ![]u8 {
+    for (task_endpoints) |known| {
+        if (std.mem.eql(u8, endpoint_path, known)) break;
+    } else return common.AIError.InvalidRequest;
+    try common.validateIdentifier(task_id);
+    return std.fmt.allocPrint(allocator, API_BASE ++ "{s}/{s}", .{ endpoint_path, task_id });
+}
+
+/// The `{"result": "<task id>"}` every submit endpoint returns.
+fn resultTaskId(allocator: std.mem.Allocator, value: std.json.Value) ![]u8 {
+    const root = common.jsonObject(value) orelse return common.AIError.InvalidResponse;
+    const id = common.jsonGetString(root, "result") orelse return common.AIError.InvalidResponse;
+    return allocator.dupe(u8, id);
+}
+
 pub const MeshyClient = struct {
     http_client: HttpClient,
     api_key: []const u8,
@@ -75,9 +95,12 @@ pub const MeshyClient = struct {
         self.http_client.deinit();
     }
 
-    fn authHeader(self: *MeshyClient) [2]std.http.Header {
-        var auth_buf: [256]u8 = undefined;
-        const auth = std.fmt.bufPrint(&auth_buf, "Bearer {s}", .{self.api_key}) catch "Bearer ";
+    /// Request headers whose Authorization value lives in `buf`, which
+    /// must outlive them. Keys too long for the buffer are refused rather
+    /// than truncated.
+    fn authHeader(self: *MeshyClient, buf: *[512]u8) ![2]std.http.Header {
+        const auth = std.fmt.bufPrint(buf, "Bearer {s}", .{self.api_key}) catch
+            return common.AIError.InvalidApiKey;
         return .{
             .{ .name = "Content-Type", .value = "application/json" },
             .{ .name = "Authorization", .value = auth },
@@ -101,7 +124,8 @@ pub const MeshyClient = struct {
         }, .{});
         defer self.allocator.free(payload);
 
-        const headers = self.authHeader();
+        var auth_buf: [512]u8 = undefined;
+        const headers = try self.authHeader(&auth_buf);
         var response = try self.http_client.post(API_BASE ++ "/v2/text-to-3d", &headers, payload);
         defer response.deinit();
         if (response.status != .ok) return common.AIError.ApiRequestFailed;
@@ -109,8 +133,7 @@ pub const MeshyClient = struct {
         // Parse {"result": "task_id"}
         const parsed = try std.json.parseFromSlice(std.json.Value, self.allocator, response.body, .{});
         defer parsed.deinit();
-        const task_id = parsed.value.object.get("result") orelse return common.AIError.InvalidResponse;
-        return try self.allocator.dupe(u8, task_id.string);
+        return resultTaskId(self.allocator, parsed.value);
     }
 
     /// Image-to-3D: submit job with image URL.
@@ -123,15 +146,15 @@ pub const MeshyClient = struct {
         }, .{});
         defer self.allocator.free(payload);
 
-        const headers = self.authHeader();
+        var auth_buf: [512]u8 = undefined;
+        const headers = try self.authHeader(&auth_buf);
         var response = try self.http_client.post(API_BASE ++ "/v1/image-to-3d", &headers, payload);
         defer response.deinit();
         if (response.status != .ok) return common.AIError.ApiRequestFailed;
 
         const parsed = try std.json.parseFromSlice(std.json.Value, self.allocator, response.body, .{});
         defer parsed.deinit();
-        const task_id = parsed.value.object.get("result") orelse return common.AIError.InvalidResponse;
-        return try self.allocator.dupe(u8, task_id.string);
+        return resultTaskId(self.allocator, parsed.value);
     }
 
     /// Remesh: re-topology an existing 3D model.
@@ -144,15 +167,15 @@ pub const MeshyClient = struct {
         }, .{});
         defer self.allocator.free(payload);
 
-        const headers = self.authHeader();
+        var auth_buf: [512]u8 = undefined;
+        const headers = try self.authHeader(&auth_buf);
         var response = try self.http_client.post(API_BASE ++ "/v1/remesh", &headers, payload);
         defer response.deinit();
         if (response.status != .ok) return common.AIError.ApiRequestFailed;
 
         const parsed = try std.json.parseFromSlice(std.json.Value, self.allocator, response.body, .{});
         defer parsed.deinit();
-        const task_id = parsed.value.object.get("result") orelse return common.AIError.InvalidResponse;
-        return try self.allocator.dupe(u8, task_id.string);
+        return resultTaskId(self.allocator, parsed.value);
     }
 
     /// Retexture: generate new textures for a 3D model.
@@ -165,20 +188,20 @@ pub const MeshyClient = struct {
         }, .{});
         defer self.allocator.free(payload);
 
-        const headers = self.authHeader();
+        var auth_buf: [512]u8 = undefined;
+        const headers = try self.authHeader(&auth_buf);
         var response = try self.http_client.post(API_BASE ++ "/v1/retexture", &headers, payload);
         defer response.deinit();
         if (response.status != .ok) return common.AIError.ApiRequestFailed;
 
         const parsed = try std.json.parseFromSlice(std.json.Value, self.allocator, response.body, .{});
         defer parsed.deinit();
-        const task_id = parsed.value.object.get("result") orelse return common.AIError.InvalidResponse;
-        return try self.allocator.dupe(u8, task_id.string);
+        return resultTaskId(self.allocator, parsed.value);
     }
 
     /// Poll task status until terminal state. Returns raw JSON response.
     pub fn pollTask(self: *MeshyClient, endpoint_path: []const u8, task_id: []const u8) ![]u8 {
-        const url = try std.fmt.allocPrint(self.allocator, API_BASE ++ "{s}/{s}", .{ endpoint_path, task_id });
+        const url = try taskUrl(self.allocator, endpoint_path, task_id);
         defer self.allocator.free(url);
 
         const auth_val = try std.fmt.allocPrint(self.allocator, "Bearer {s}", .{self.api_key});
@@ -198,9 +221,9 @@ pub const MeshyClient = struct {
             const parsed = try std.json.parseFromSlice(std.json.Value, self.allocator, response.body, .{});
             defer parsed.deinit();
 
-            if (parsed.value.object.get("status")) |status_val| {
-                const status = TaskStatus.fromString(status_val.string);
-                if (status.isTerminal()) {
+            const root = common.jsonObject(parsed.value) orelse return common.AIError.InvalidResponse;
+            if (common.jsonGetString(root, "status")) |status_text| {
+                if (TaskStatus.fromString(status_text).isTerminal()) {
                     return try self.allocator.dupe(u8, response.body);
                 }
             }
@@ -212,3 +235,29 @@ pub const MeshyClient = struct {
         return common.AIError.RequestTimeout;
     }
 };
+
+test "Meshy H2: pollTask URL is limited to known endpoints and one task-id segment" {
+    const allocator = std.testing.allocator;
+    const url = try taskUrl(allocator, "/v2/text-to-3d", "018a210d-8ba4-705c-b111-1f1776f7f578");
+    defer allocator.free(url);
+    try std.testing.expectEqualStrings("https://api.meshy.ai/openapi/v2/text-to-3d/018a210d-8ba4-705c-b111-1f1776f7f578", url);
+
+    try std.testing.expectError(common.AIError.InvalidRequest, taskUrl(allocator, "/v1/balance", "x"));
+    try std.testing.expectError(common.AIError.InvalidRequest, taskUrl(allocator, "@evil.com", "x"));
+    const hostile_ids = [_][]const u8{ "../../v1/balance", "x?y=1", "x#", "a/b", "" };
+    for (hostile_ids) |id| try std.testing.expectError(common.AIError.InvalidRequest, taskUrl(allocator, "/v1/remesh", id));
+}
+
+test "Meshy authHeader keeps the key in the caller's buffer and refuses an oversized key" {
+    const allocator = std.testing.allocator;
+    var client = try MeshyClient.init(allocator, "msy_test_key");
+    defer client.deinit();
+    var buf: [512]u8 = undefined;
+    const headers = try client.authHeader(&buf);
+    try std.testing.expectEqualStrings("Bearer msy_test_key", headers[1].value);
+    try std.testing.expect(headers[1].value.ptr == &buf);
+
+    var long_client = try MeshyClient.init(allocator, &@as([600]u8, @splat('k')));
+    defer long_client.deinit();
+    try std.testing.expectError(common.AIError.InvalidApiKey, long_client.authHeader(&buf));
+}

@@ -191,18 +191,16 @@ pub const AnthropicClient = struct {
             );
             defer parsed.deinit();
 
-            // Extract usage
-            if (parsed.value.object.get("usage")) |usage_obj| {
-                if (usage_obj.object.get("input_tokens")) |input| {
-                    total_input_tokens = @intCast(input.integer);
-                }
-                if (usage_obj.object.get("output_tokens")) |output| {
-                    total_output_tokens = @intCast(output.integer);
-                }
+            const root = common.jsonObject(parsed.value) orelse return common.AIError.InvalidResponse;
+
+            if (common.jsonGetObject(root, "usage")) |usage_obj| {
+                if (common.jsonGetU32(usage_obj, "input_tokens")) |n| total_input_tokens = n;
+                if (common.jsonGetU32(usage_obj, "output_tokens")) |n| total_output_tokens = n;
             }
 
-            // Extract content
-            const content_array = parsed.value.object.get("content") orelse
+            const content_array = common.jsonGetArray(root, "content") orelse
+                return common.AIError.InvalidResponse;
+            const message_id = common.jsonGetString(root, "id") orelse
                 return common.AIError.InvalidResponse;
 
             // Extract text content and tool calls from response
@@ -210,66 +208,77 @@ pub const AnthropicClient = struct {
             defer text_content.deinit(self.allocator);
 
             var tool_calls: std.ArrayList(common.ToolCall) = .empty;
-            errdefer {
+            defer {
                 for (tool_calls.items) |*tc| tc.deinit();
                 tool_calls.deinit(self.allocator);
             }
 
-            for (content_array.array.items) |block| {
-                if (block.object.get("type")) |type_val| {
-                    if (std.mem.eql(u8, type_val.string, "text")) {
-                        if (block.object.get("text")) |text_val| {
-                            if (text_content.items.len > 0) {
-                                try text_content.appendSlice(self.allocator, "\n");
-                            }
-                            try text_content.appendSlice(self.allocator, text_val.string);
+            for (content_array) |block_value| {
+                const block = common.jsonObject(block_value) orelse continue;
+                const block_type = common.jsonGetString(block, "type") orelse continue;
+                if (std.mem.eql(u8, block_type, "text")) {
+                    if (common.jsonGetString(block, "text")) |text| {
+                        if (text_content.items.len > 0) {
+                            try text_content.appendSlice(self.allocator, "\n");
                         }
-                    } else if (std.mem.eql(u8, type_val.string, "tool_use")) {
-                        // Extract tool call
-                        const tool_id = block.object.get("id") orelse continue;
-                        const tool_name = block.object.get("name") orelse continue;
-                        const tool_input = block.object.get("input") orelse continue;
-
-                        // Serialize input back to JSON string
-                        var input_writer: std.Io.Writer.Allocating = .init(self.allocator);
-                        defer input_writer.deinit();
-                        var write_stream: std.json.Stringify = .{
-                            .writer = &input_writer.writer,
-                            .options = .{},
-                        };
-                        try write_stream.write(tool_input);
-                        const input_json = input_writer.written();
-
-                        try tool_calls.append(self.allocator, .{
-                            .id = try self.allocator.dupe(u8, tool_id.string),
-                            .name = try self.allocator.dupe(u8, tool_name.string),
-                            .arguments = try self.allocator.dupe(u8, input_json),
-                            .allocator = self.allocator,
-                        });
+                        try text_content.appendSlice(self.allocator, text);
                     }
+                } else if (std.mem.eql(u8, block_type, "tool_use")) {
+                    const tool_id = common.jsonGetString(block, "id") orelse continue;
+                    const tool_name = common.jsonGetString(block, "name") orelse continue;
+                    const tool_input = block.get("input") orelse continue;
+
+                    // Serialize input back to JSON string
+                    var input_writer: std.Io.Writer.Allocating = .init(self.allocator);
+                    defer input_writer.deinit();
+                    var write_stream: std.json.Stringify = .{
+                        .writer = &input_writer.writer,
+                        .options = .{},
+                    };
+                    try write_stream.write(tool_input);
+
+                    const id_copy = try self.allocator.dupe(u8, tool_id);
+                    errdefer self.allocator.free(id_copy);
+                    const name_copy = try self.allocator.dupe(u8, tool_name);
+                    errdefer self.allocator.free(name_copy);
+                    const args_copy = try self.allocator.dupe(u8, input_writer.written());
+                    errdefer self.allocator.free(args_copy);
+                    try tool_calls.append(self.allocator, .{
+                        .id = id_copy,
+                        .name = name_copy,
+                        .arguments = args_copy,
+                        .allocator = self.allocator,
+                    });
                 }
             }
 
             const elapsed_ns = timer.read();
 
-            // Get stop reason
-            const stop_reason_str = if (parsed.value.object.get("stop_reason")) |sr|
-                try self.allocator.dupe(u8, sr.string)
+            const stop_reason_str = if (common.jsonGetString(root, "stop_reason")) |sr|
+                try self.allocator.dupe(u8, sr)
+            else
+                null;
+            errdefer if (stop_reason_str) |sr| self.allocator.free(sr);
+            const id_owned = try self.allocator.dupe(u8, message_id);
+            errdefer self.allocator.free(id_owned);
+            const content_owned = try text_content.toOwnedSlice(self.allocator);
+            errdefer self.allocator.free(content_owned);
+            const model_owned = try self.allocator.dupe(u8, config.model);
+            errdefer self.allocator.free(model_owned);
+            const provider_owned = try self.allocator.dupe(u8, self.provider_name);
+            errdefer self.allocator.free(provider_owned);
+            const calls_owned: ?[]common.ToolCall = if (tool_calls.items.len > 0)
+                try tool_calls.toOwnedSlice(self.allocator)
             else
                 null;
 
-            // Build response
             return common.AIResponse{
                 .message = .{
-                    .id = try self.allocator.dupe(u8,
-                        parsed.value.object.get("id").?.string),
+                    .id = id_owned,
                     .role = .assistant,
-                    .content = try text_content.toOwnedSlice(self.allocator),
+                    .content = content_owned,
                     .timestamp = getCurrentTimestamp(self.http_client.io()),
-                    .tool_calls = if (tool_calls.items.len > 0)
-                        try tool_calls.toOwnedSlice(self.allocator)
-                    else
-                        null,
+                    .tool_calls = calls_owned,
                     .allocator = self.allocator,
                 },
                 .usage = .{
@@ -277,8 +286,8 @@ pub const AnthropicClient = struct {
                     .output_tokens = total_output_tokens,
                 },
                 .metadata = .{
-                    .model = try self.allocator.dupe(u8, config.model),
-                    .provider = try self.allocator.dupe(u8, self.provider_name),
+                    .model = model_owned,
+                    .provider = provider_owned,
                     .turns_used = turn_count + 1,
                     .execution_time_ms = @intCast(elapsed_ns / std.time.ns_per_ms),
                     .max_turns_reached = false,
@@ -296,11 +305,18 @@ pub const AnthropicClient = struct {
         messages: []const std.json.Value,
         config: common.RequestConfig,
     ) ![]u8 {
-        // Every field is written through std.json.Stringify — no
-        // hand-rolled escaping, no allocPrint string interpolation.
-        // The `input_schema` field of each tool is already a JSON value
-        // as supplied by the caller; we emit it via beginWriteRaw so it
-        // lands in the payload as an object, not as a quoted string.
+        return self.buildPayload(messages, config, false);
+    }
+
+    fn buildPayload(
+        self: *AnthropicClient,
+        messages: []const std.json.Value,
+        config: common.RequestConfig,
+        stream: bool,
+    ) ![]u8 {
+        // Every field is written through std.json.Stringify. A tool's
+        // `input_schema` is caller-supplied JSON text: it is parsed and
+        // re-emitted as an object (common.writeJsonObject), never spliced.
         var aw: std.Io.Writer.Allocating = .init(self.allocator);
         errdefer aw.deinit();
         var jw: std.json.Stringify = .{ .writer = &aw.writer, .options = .{} };
@@ -331,9 +347,7 @@ pub const AnthropicClient = struct {
                 try jw.objectField("description");
                 try jw.write(tool.description);
                 try jw.objectField("input_schema");
-                try jw.beginWriteRaw();
-                try aw.writer.writeAll(tool.input_schema);
-                jw.endWriteRaw();
+                try common.writeJsonObject(self.allocator, &jw, tool.input_schema);
                 try jw.endObject();
             }
             try jw.endArray();
@@ -341,6 +355,11 @@ pub const AnthropicClient = struct {
 
         try jw.objectField("messages");
         try jw.write(messages);
+
+        if (stream) {
+            try jw.objectField("stream");
+            try jw.write(true);
+        }
 
         try jw.endObject();
 
@@ -394,7 +413,7 @@ pub const AnthropicClient = struct {
         ) catch return true; // Skip unparseable events
         defer parsed.deinit();
 
-        const obj = parsed.value.object;
+        const obj = common.jsonObject(parsed.value) orelse return true;
         const event_type = obj.get("type") orelse return true;
         if (event_type != .string) return true;
 
@@ -465,20 +484,8 @@ pub const AnthropicClient = struct {
             try messages.append(self.allocator, parsed.value);
         }
 
-        // Build payload using existing method (handles model, max_tokens, system, tools, messages)
-        var base_payload = try self.buildRequestPayload(messages.items, config);
-        defer self.allocator.free(base_payload);
-
-        // Inject "stream":true into the payload (before the closing })
-        var payload: std.ArrayList(u8) = .empty;
-        defer payload.deinit(self.allocator);
-        // Remove trailing }
-        if (base_payload.len > 0 and base_payload[base_payload.len - 1] == '}') {
-            try payload.appendSlice(self.allocator, base_payload[0 .. base_payload.len - 1]);
-            try payload.appendSlice(self.allocator, ",\"stream\":true}");
-        } else {
-            try payload.appendSlice(self.allocator, base_payload);
-        }
+        const payload = try self.buildPayload(messages.items, config, true);
+        defer self.allocator.free(payload);
 
         const endpoint = try std.fmt.allocPrint(self.allocator, "{s}/v1/messages", .{self.base_url});
         defer self.allocator.free(endpoint);
@@ -499,7 +506,7 @@ pub const AnthropicClient = struct {
         const status = try self.http_client.postSseStream(
             endpoint,
             &headers,
-            payload.items,
+            payload,
             sseEventHandler,
             &sse_ctx,
         );
@@ -535,7 +542,7 @@ pub const AnthropicClient = struct {
         const parsed = std.json.parseFromSlice(std.json.Value, a, event.data, .{}) catch return true;
         defer parsed.deinit();
 
-        const obj = parsed.value.object;
+        const obj = common.jsonObject(parsed.value) orelse return true;
         const event_type_v = obj.get("type") orelse return true;
         if (event_type_v != .string) return true;
         const event_type = event_type_v.string;
@@ -616,21 +623,11 @@ pub const AnthropicClient = struct {
     }
 
     fn readIndex(obj: std.json.ObjectMap) ?u32 {
-        const v = obj.get("index") orelse return null;
-        return switch (v) {
-            .integer => |i| if (i >= 0 and i <= std.math.maxInt(u32)) @intCast(i) else null,
-            else => null,
-        };
+        return common.jsonGetU32(obj, "index");
     }
 
     fn readU32Field(obj: std.json.ObjectMap, parent_key: []const u8, child_key: []const u8) ?u32 {
-        const parent = obj.get(parent_key) orelse return null;
-        if (parent != .object) return null;
-        const v = parent.object.get(child_key) orelse return null;
-        return switch (v) {
-            .integer => |i| if (i >= 0 and i <= std.math.maxInt(u32)) @intCast(i) else null,
-            else => null,
-        };
+        return common.jsonGetU32(common.jsonGetObject(obj, parent_key) orelse return null, child_key);
     }
 
     /// Tool-aware streaming with full conversation history.
@@ -673,17 +670,8 @@ pub const AnthropicClient = struct {
             try messages.append(self.allocator, parsed.value);
         }
 
-        var base_payload = try self.buildRequestPayload(messages.items, config);
-        defer self.allocator.free(base_payload);
-
-        var payload: std.ArrayList(u8) = .empty;
-        defer payload.deinit(self.allocator);
-        if (base_payload.len > 0 and base_payload[base_payload.len - 1] == '}') {
-            try payload.appendSlice(self.allocator, base_payload[0 .. base_payload.len - 1]);
-            try payload.appendSlice(self.allocator, ",\"stream\":true}");
-        } else {
-            try payload.appendSlice(self.allocator, base_payload);
-        }
+        const payload = try self.buildPayload(messages.items, config, true);
+        defer self.allocator.free(payload);
 
         const endpoint = try std.fmt.allocPrint(self.allocator, "{s}/v1/messages", .{self.base_url});
         defer self.allocator.free(endpoint);
@@ -703,7 +691,7 @@ pub const AnthropicClient = struct {
         const status = try self.http_client.postSseStream(
             endpoint,
             &headers,
-            payload.items,
+            payload,
             eventStreamHandler,
             &ctx,
         );
@@ -730,9 +718,9 @@ pub const AnthropicClient = struct {
 
     fn buildMessageJson(self: *AnthropicClient, msg: common.AIMessage) !std.json.Parsed(std.json.Value) {
         // Emit the message via std.json.Stringify, then re-parse so the
-        // caller gets a uniform std.json.Value back. tool_use `input`
-        // is already a JSON object string; we splice it via
-        // beginWriteRaw to avoid double-encoding.
+        // caller gets a uniform std.json.Value back. tool_use `input` is
+        // JSON text from a prior turn; common.writeJsonObject re-emits it
+        // as an object rather than double-encoding it as a string.
         var aw: std.Io.Writer.Allocating = .init(self.allocator);
         defer aw.deinit();
         var jw: std.json.Stringify = .{ .writer = &aw.writer, .options = .{} };
@@ -762,9 +750,7 @@ pub const AnthropicClient = struct {
                 try jw.objectField("name");
                 try jw.write(call.name);
                 try jw.objectField("input");
-                try jw.beginWriteRaw();
-                try aw.writer.writeAll(call.arguments);
-                jw.endWriteRaw();
+                try common.writeJsonObject(self.allocator, &jw, call.arguments);
                 try jw.endObject();
             }
 
@@ -899,4 +885,248 @@ test "buildRequestPayload escapes an adversarial model identifier" {
     // the model decodes to the exact adversarial bytes we passed in.
     try std.testing.expectEqualStrings(hostile_model, root.get("model").?.string);
     try std.testing.expectEqual(@as(i64, 8), root.get("max_tokens").?.integer);
+}
+
+// ── Provider goldens ────────────────────────────────────────────────────
+//
+// Response bodies copied verbatim from Anthropic's "Messages examples" page,
+// https://docs.anthropic.com/en/api/messages-examples (fetched 2026-12-14).
+// A loopback server replays each one to the public `sendMessage`, so the
+// whole request/response path runs against bytes Anthropic published.
+
+const test_server = @import("test_server.zig");
+
+const doc_basic_response =
+    \\{
+    \\  "id": "msg_01XFDUDYJgAACzvnptvVoYEL",
+    \\  "type": "message",
+    \\  "role": "assistant",
+    \\  "content": [
+    \\    {
+    \\      "type": "text",
+    \\      "text": "Hello!"
+    \\    }
+    \\  ],
+    \\  "model": "claude-opus-5-5",
+    \\  "stop_reason": "end_turn",
+    \\  "stop_sequence": null,
+    \\  "usage": {
+    \\    "input_tokens": 12,
+    \\    "output_tokens": 6
+    \\  }
+    \\}
+;
+
+const doc_max_tokens_response =
+    \\{
+    \\  "id": "msg_01Q8Faay6S7QPTvEUUQARt7h",
+    \\  "type": "message",
+    \\  "role": "assistant",
+    \\  "content": [
+    \\    {
+    \\      "type": "text",
+    \\      "text": "C"
+    \\    }
+    \\  ],
+    \\  "model": "claude-opus-4-5-20251101",
+    \\  "stop_reason": "max_tokens",
+    \\  "stop_sequence": null,
+    \\  "usage": {
+    \\    "input_tokens": 42,
+    \\    "output_tokens": 1
+    \\  }
+    \\}
+;
+
+const doc_thinking_response =
+    \\{
+    \\  "id": "msg_01HCDu5LRGeP2o7s2xGmxyx8",
+    \\  "type": "message",
+    \\  "role": "assistant",
+    \\  "content": [
+    \\    {
+    \\      "type": "thinking",
+    \\      "thinking": "",
+    \\      "signature": "EosnCkYICxIMMb3LzNrMu..."
+    \\    },
+    \\    {
+    \\      "type": "text",
+    \\      "text": "C"
+    \\    }
+    \\  ],
+    \\  "model": "claude-opus-5-5",
+    \\  "stop_reason": "end_turn",
+    \\  "stop_sequence": null,
+    \\  "usage": {
+    \\    "input_tokens": 60,
+    \\    "output_tokens": 32
+    \\  }
+    \\}
+;
+
+const Golden = struct {
+    body: []const u8,
+    id: []const u8,
+    text: []const u8,
+    stop_reason: []const u8,
+    input_tokens: u32,
+    output_tokens: u32,
+};
+
+fn expectGolden(comptime golden: Golden) !void {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+
+    var server: test_server.Server = undefined;
+    try server.start(allocator, threaded.io(), test_server.okJson(golden.body));
+    defer server.deinit();
+
+    var base_buf: [64]u8 = undefined;
+    var client = try AnthropicClient.init(allocator, .{
+        .api_key = "sk-ant-test",
+        .base_url = try server.url(&base_buf, ""),
+    });
+    defer client.deinit();
+
+    var response = client.sendMessage("Hello, Claude", .{ .model = "claude-opus-5-5", .max_tokens = 1024 }) catch |err| {
+        server.join() catch {};
+        return err;
+    };
+    defer response.deinit();
+    try server.join();
+
+    try std.testing.expectEqualStrings(golden.id, response.message.id);
+    try std.testing.expectEqualStrings(golden.text, response.message.content);
+    try std.testing.expectEqualStrings(golden.stop_reason, response.metadata.stop_reason.?);
+    try std.testing.expectEqual(golden.input_tokens, response.usage.input_tokens);
+    try std.testing.expectEqual(golden.output_tokens, response.usage.output_tokens);
+    try std.testing.expect(response.message.tool_calls == null);
+
+    // The request matches the documented shape: POST /v1/messages, the key
+    // in `x-api-key`, and a body with model, max_tokens and the user turn.
+    try std.testing.expectEqualStrings("/v1/messages", server.target());
+    try std.testing.expectEqualStrings("sk-ant-test", server.header("x-api-key").?);
+    try std.testing.expectEqualStrings("2023-06-01", server.header("anthropic-version").?);
+    const sent = try std.json.parseFromSlice(std.json.Value, allocator, server.body, .{});
+    defer sent.deinit();
+    try std.testing.expectEqualStrings("claude-opus-5-5", sent.value.object.get("model").?.string);
+    try std.testing.expectEqual(@as(i64, 1024), sent.value.object.get("max_tokens").?.integer);
+    const turn = sent.value.object.get("messages").?.array.items[0].object;
+    try std.testing.expectEqualStrings("user", turn.get("role").?.string);
+    try std.testing.expectEqualStrings("Hello, Claude", turn.get("content").?.string);
+}
+
+test "Anthropic golden: documented basic response (msg_01XFDUDYJgAACzvnptvVoYEL)" {
+    try expectGolden(.{
+        .body = doc_basic_response,
+        .id = "msg_01XFDUDYJgAACzvnptvVoYEL",
+        .text = "Hello!",
+        .stop_reason = "end_turn",
+        .input_tokens = 12,
+        .output_tokens = 6,
+    });
+}
+
+test "Anthropic golden: documented max_tokens response (msg_01Q8Faay6S7QPTvEUUQARt7h)" {
+    try expectGolden(.{
+        .body = doc_max_tokens_response,
+        .id = "msg_01Q8Faay6S7QPTvEUUQARt7h",
+        .text = "C",
+        .stop_reason = "max_tokens",
+        .input_tokens = 42,
+        .output_tokens = 1,
+    });
+}
+
+test "Anthropic golden: documented thinking block is not returned as text (msg_01HCDu5LRGeP2o7s2xGmxyx8)" {
+    try expectGolden(.{
+        .body = doc_thinking_response,
+        .id = "msg_01HCDu5LRGeP2o7s2xGmxyx8",
+        .text = "C",
+        .stop_reason = "end_turn",
+        .input_tokens = 60,
+        .output_tokens = 32,
+    });
+}
+
+test "Anthropic response with wrong JSON types is InvalidResponse, not a panic" {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+
+    var server: test_server.Server = undefined;
+    try server.start(allocator, threaded.io(), test_server.okJson(
+        \\{"id":7,"content":"not-an-array","usage":{"input_tokens":-1},"stop_reason":null}
+    ));
+    defer server.deinit();
+
+    var base_buf: [64]u8 = undefined;
+    var client = try AnthropicClient.init(allocator, .{ .api_key = "k", .base_url = try server.url(&base_buf, "") });
+    defer client.deinit();
+    try std.testing.expectError(common.AIError.InvalidResponse, client.sendMessage("hi", .{ .model = "m" }));
+    try server.join();
+}
+
+test "Anthropic M5: hostile tool schema or prior-turn arguments are refused before sending" {
+    const allocator = std.testing.allocator;
+    const fx = common.m5_fixtures;
+    // Nothing listens on 127.0.0.1:9: a payload that got built would fail
+    // to connect instead of returning InvalidRequest.
+    var client = try AnthropicClient.init(allocator, .{ .api_key = "k", .base_url = "http://127.0.0.1:9" });
+    defer client.deinit();
+    try std.testing.expectError(common.AIError.InvalidRequest, client.sendMessage("hi", .{ .model = "claude-opus-5-5", .tools = &fx.bad_tools }));
+    try std.testing.expectError(common.AIError.InvalidRequest, client.sendMessageWithContext("hi", &fx.history, .{ .model = "claude-opus-5-5" }));
+}
+
+test "Anthropic N11: hostile Messages stream events are skipped, never trusted" {
+    var log: test_server.EventLog = .{};
+    var ctx: AnthropicClient.EventCtx = .{ .user_callback = test_server.EventLog.record, .user_context = &log };
+    const hostile = test_server.non_object_events ++ [_][]const u8{
+        "{\"type\":5}",
+        "{\"type\":\"content_block_start\",\"content_block\":\"x\"}",
+        "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":1,\"name\":\"f\"}}",
+        "{\"type\":\"content_block_delta\",\"delta\":[1]}",
+        "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":{}}}",
+        "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":5}}",
+        "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":7}}",
+        "{\"type\":\"content_block_stop\",\"index\":-1}",
+        "{\"type\":\"content_block_stop\",\"index\":99999999999}",
+        "{\"type\":\"message_delta\",\"delta\":\"x\"}",
+        "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":1}}",
+    };
+    for (hostile) |data| {
+        try std.testing.expect(AnthropicClient.eventStreamHandler(.{ .data = data, .done = false }, &ctx));
+    }
+    try std.testing.expectEqual(@as(usize, 0), log.content());
+    try std.testing.expectEqual(@as(usize, 0), log.block_stop);
+    try std.testing.expectEqual(@as(usize, 0), log.message_stop);
+
+    try std.testing.expect(AnthropicClient.eventStreamHandler(.{
+        .data = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":-1,\"output_tokens\":99999999999}}",
+        .done = false,
+    }, &ctx));
+    try std.testing.expectEqual(@as(usize, 1), log.message_stop);
+    try std.testing.expectEqual(@as(u32, 0), log.input_tokens);
+    try std.testing.expectEqual(@as(u32, 0), log.output_tokens);
+}
+
+test "Anthropic N11: the text-only stream handler skips hostile deltas" {
+    var text: test_server.TextLog = .{};
+    var ctx: AnthropicClient.SseCtx = .{
+        .allocator = std.testing.allocator,
+        .user_callback = test_server.TextLog.record,
+        .user_context = &text,
+    };
+    const hostile = test_server.non_object_events ++ [_][]const u8{
+        "{\"type\":[]}",
+        "{\"type\":\"content_block_delta\",\"delta\":\"x\"}",
+        "{\"type\":\"content_block_delta\",\"delta\":{\"text\":5}}",
+        "{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}",
+    };
+    for (hostile) |data| {
+        try std.testing.expect(AnthropicClient.sseEventHandler(.{ .data = data, .done = false }, &ctx));
+    }
+    try std.testing.expectEqualStrings("ok", text.written());
+    try std.testing.expectEqual(@as(usize, 1), text.calls);
 }

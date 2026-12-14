@@ -59,6 +59,14 @@ fn buildTextToSpeechBody(
     }, .{});
 }
 
+/// `voice_id` is a friendly name or a caller-supplied voice id; it becomes a
+/// path segment ahead of a fixed query string.
+fn textToSpeechUrl(allocator: std.mem.Allocator, voice_id: []const u8) ![]u8 {
+    const resolved = Voices.resolve(voice_id);
+    try common.validateIdentifier(resolved);
+    return std.fmt.allocPrint(allocator, API_BASE ++ "/v1/text-to-speech/{s}?output_format=mp3_44100_128", .{resolved});
+}
+
 pub const ElevenLabsClient = struct {
     http_client: HttpClient,
     api_key: []const u8,
@@ -85,11 +93,7 @@ pub const ElevenLabsClient = struct {
         stability: f32,
         similarity: f32,
     ) ![]u8 {
-        const resolved_voice = Voices.resolve(voice_id);
-        const endpoint = try std.fmt.allocPrint(self.allocator,
-            API_BASE ++ "/v1/text-to-speech/{s}?output_format=mp3_44100_128",
-            .{resolved_voice},
-        );
+        const endpoint = try textToSpeechUrl(self.allocator, voice_id);
         defer self.allocator.free(endpoint);
 
         // Emit the whole body via std.json.Stringify so every field —
@@ -193,4 +197,16 @@ test "TTS body escapes a hostile model_id per RFC 8259 (no JSON injection)" {
     try std.testing.expectEqualStrings(hostile_model_id, obj.get("model_id").?.string);
     // The injected key name must NOT appear as a real top-level field.
     try std.testing.expect(obj.get("injected") == null);
+}
+
+test "ElevenLabs H2: voice id cannot override output_format or leave its segment" {
+    const allocator = std.testing.allocator;
+    const url = try textToSpeechUrl(allocator, "rachel");
+    defer allocator.free(url);
+    try std.testing.expectEqualStrings(
+        "https://api.elevenlabs.io/v1/text-to-speech/21m00Tcm4TlvDq8ikWAM?output_format=mp3_44100_128",
+        url,
+    );
+    const hostile = [_][]const u8{ "x?output_format=pcm_44100&", "x#", "../../v1/user", "a/b", "" };
+    for (hostile) |id| try std.testing.expectError(common.AIError.InvalidRequest, textToSpeechUrl(allocator, id));
 }

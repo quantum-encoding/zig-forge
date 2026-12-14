@@ -12,6 +12,7 @@
 //! - gcloud auth application-default login
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 /// Pure Zig timer using Io.Timestamp (no libc)
 const Timer = struct {
@@ -42,6 +43,12 @@ pub const VertexClient = struct {
     location: []const u8,
     allocator: std.mem.Allocator,
     access_token: ?[]u8 = null,
+    /// Test builds only: scheme and authority that replace Google's in every
+    /// endpoint, so tests can serve published responses over loopback. The
+    /// field is `void` outside tests; production endpoints are always Google.
+    test_api_root: TestApiRoot = if (builtin.is_test) null else {},
+
+    const TestApiRoot = if (builtin.is_test) ?[]const u8 else void;
 
     const VERTEX_API_BASE = "https://us-central1-aiplatform.googleapis.com/v1";
     const DEFAULT_LOCATION = "us-central1";
@@ -114,25 +121,19 @@ pub const VertexClient = struct {
 
     /// Get OAuth2 access token. Tries in order:
     /// 1. Cached token (from previous call)
-    /// 2. GCLOUD_ACCESS_TOKEN or GOOGLE_CLOUD_ACCESS_TOKEN env var
-    /// 3. Auto-refresh via gcp-token-refresh subprocess
-    /// 4. Auto-refresh via gcloud auth print-access-token
+    /// 2. `gcp-token-refresh`
+    /// 3. `gcloud auth print-access-token`
     fn getAccessToken(self: *VertexClient) ![]const u8 {
         if (self.access_token) |token| return token;
 
-        // Check env vars using process.run to echo them (pure Zig — no libc getenv)
-        // Note: On a Zig OS, env vars would come from the process init environ_map
-        // For now, try the token commands directly since env access requires libc on POSIX
-        {}
-
         // Try gcp-token-refresh (fast, no interactive auth)
-        if (self.runTokenCommand("gcp-token-refresh")) |token| {
+        if (self.runTokenCommand(&.{"gcp-token-refresh"})) |token| {
             self.access_token = token;
             return token;
         }
 
         // Fall back to gcloud CLI
-        if (self.runTokenCommand("gcloud auth print-access-token")) |token| {
+        if (self.runTokenCommand(&.{ "gcloud", "auth", "print-access-token" })) |token| {
             self.access_token = token;
             return token;
         }
@@ -145,39 +146,19 @@ pub const VertexClient = struct {
         return common.AIError.AuthenticationFailed;
     }
 
-    /// Run a token-fetch program and capture stdout (trimmed) as the
-    /// access token.
-    ///
-    /// Audit (SHELL-CHILD): previously this ran `/bin/sh -c <cmd>`,
-    /// which is an RCE primitive — any caller that can influence
-    /// `cmd` (env-var leakage, future config field, etc.) can break
-    /// out of the intended program via shell metacharacters
-    /// (`;`, `$()`, backticks, `|`). The two existing callers pass
-    /// hard-coded literals (`"gcp-token-refresh"` and
-    /// `"gcloud auth print-access-token"`) — neither needs a shell,
-    /// only argv-mode exec.
-    ///
-    /// We now whitespace-tokenize `cmd` into an argv array and run
-    /// it directly via `std.process.run`. Shell features (pipes,
-    /// redirects, globs, expansion) deliberately do not work; the
-    /// callers don't use them. This closes the RCE class entirely
-    /// for this code path.
-    fn runTokenCommand(self: *VertexClient, cmd: []const u8) ?[]u8 {
-        var argv_list: std.ArrayListUnmanaged([]const u8) = .empty;
-        defer argv_list.deinit(self.allocator);
-
-        var it = std.mem.tokenizeAny(u8, cmd, " \t");
-        while (it.next()) |tok| {
-            argv_list.append(self.allocator, tok) catch return null;
-        }
-        if (argv_list.items.len == 0) return null;
+    /// Run a token-fetch program and capture its trimmed stdout as the
+    /// access token. `argv` is executed directly (no shell), so nothing in
+    /// it is ever interpreted as shell syntax; callers pass fixed literals.
+    /// The program is resolved through PATH, as `gcloud` itself expects.
+    fn runTokenCommand(self: *VertexClient, argv: []const []const u8) ?[]u8 {
+        if (argv.len == 0) return null;
 
         var io_threaded: std.Io.Threaded = .init(self.allocator, .{});
         defer io_threaded.deinit();
         const io = io_threaded.io();
 
         const result = std.process.run(self.allocator, io, .{
-            .argv = argv_list.items,
+            .argv = argv,
         }) catch return null;
         defer self.allocator.free(result.stdout);
         defer self.allocator.free(result.stderr);
@@ -251,7 +232,6 @@ pub const VertexClient = struct {
         try contents.appendSlice(self.allocator, "]");
 
         var turn_count: u32 = 0;
-        var total_tokens: u32 = 0;
 
         while (turn_count < config.max_turns) : (turn_count += 1) {
             const payload = try self.buildRequestPayload(contents.items, config);
@@ -268,32 +248,37 @@ pub const VertexClient = struct {
             );
             defer parsed.deinit();
 
-            // Extract usage
-            if (parsed.value.object.get("usageMetadata")) |usage| {
-                if (usage.object.get("totalTokenCount")) |total| {
-                    total_tokens = @intCast(total.integer);
+            const root = common.jsonObject(parsed.value) orelse return common.AIError.InvalidResponse;
+
+            // usageMetadata reports the prompt and candidate counts separately.
+            var input_tokens: u32 = 0;
+            var output_tokens: u32 = 0;
+            if (common.jsonGetObject(root, "usageMetadata")) |usage| {
+                const prompt_tokens = common.jsonGetU32(usage, "promptTokenCount");
+                const candidate_tokens = common.jsonGetU32(usage, "candidatesTokenCount");
+                if (prompt_tokens != null or candidate_tokens != null) {
+                    input_tokens = prompt_tokens orelse 0;
+                    output_tokens = candidate_tokens orelse 0;
+                } else if (common.jsonGetU32(usage, "totalTokenCount")) |total| {
+                    output_tokens = total;
                 }
             }
 
-            // Extract candidates
-            const candidates = parsed.value.object.get("candidates") orelse
+            const candidates = common.jsonGetArray(root, "candidates") orelse
                 return common.AIError.InvalidResponse;
-
-            if (candidates.array.items.len == 0) {
+            if (candidates.len == 0) return common.AIError.InvalidResponse;
+            const candidate = common.jsonObject(candidates[0]) orelse
                 return common.AIError.InvalidResponse;
-            }
-
-            const candidate = candidates.array.items[0];
-            const content = candidate.object.get("content") orelse
+            const content = common.jsonGetObject(candidate, "content") orelse
                 return common.AIError.InvalidResponse;
-
-            const parts = content.object.get("parts") orelse
+            const parts = common.jsonGetArray(content, "parts") orelse
                 return common.AIError.InvalidResponse;
 
             // Check for function calls
             var has_function_call = false;
-            for (parts.array.items) |part| {
-                if (part.object.get("functionCall")) |_| {
+            for (parts) |part_value| {
+                const part = common.jsonObject(part_value) orelse continue;
+                if (part.get("functionCall") != null) {
                     has_function_call = true;
                     break;
                 }
@@ -304,9 +289,10 @@ pub const VertexClient = struct {
                 var func_result: std.ArrayList(u8) = .empty;
                 defer func_result.deinit(self.allocator);
 
-                for (parts.array.items) |part| {
-                    if (part.object.get("functionCall")) |fc| {
-                        const func_name = if (fc.object.get("name")) |n| n.string else "unknown";
+                for (parts) |part_value| {
+                    const part = common.jsonObject(part_value) orelse continue;
+                    if (common.jsonGetObject(part, "functionCall")) |fc| {
+                        const func_name = common.jsonGetString(fc, "name") orelse "unknown";
                         // Build a text representation of the function call for the response
                         // In production, this would dispatch to actual tool implementations
                         if (func_result.items.len > 0) {
@@ -316,10 +302,10 @@ pub const VertexClient = struct {
                         try func_result.appendSlice(self.allocator, func_name);
 
                         // Include arguments if available
-                        if (fc.object.get("args")) |args| {
+                        if (common.jsonGetObject(fc, "args")) |args| {
                             try func_result.appendSlice(self.allocator, "(");
                             // Serialize args object keys as parameter hints
-                            var args_iter = args.object.iterator();
+                            var args_iter = args.iterator();
                             var first = true;
                             while (args_iter.next()) |entry| {
                                 if (!first) try func_result.appendSlice(self.allocator, ", ");
@@ -346,8 +332,8 @@ pub const VertexClient = struct {
                             .allocator = self.allocator,
                         },
                         .usage = .{
-                            .input_tokens = 0,
-                            .output_tokens = total_tokens,
+                            .input_tokens = input_tokens,
+                            .output_tokens = output_tokens,
                         },
                         .metadata = .{
                             .model = try self.allocator.dupe(u8, config.model),
@@ -364,12 +350,13 @@ pub const VertexClient = struct {
             var text_content: std.ArrayList(u8) = .empty;
             defer text_content.deinit(self.allocator);
 
-            for (parts.array.items) |part| {
-                if (part.object.get("text")) |text| {
+            for (parts) |part_value| {
+                const part = common.jsonObject(part_value) orelse continue;
+                if (common.jsonGetString(part, "text")) |text| {
                     if (text_content.items.len > 0) {
                         try text_content.appendSlice(self.allocator, "\n");
                     }
-                    try text_content.appendSlice(self.allocator, text.string);
+                    try text_content.appendSlice(self.allocator, text);
                 }
             }
 
@@ -388,8 +375,8 @@ pub const VertexClient = struct {
                     .allocator = self.allocator,
                 },
                 .usage = .{
-                    .input_tokens = 0, // Vertex doesn't provide breakdown
-                    .output_tokens = total_tokens,
+                    .input_tokens = input_tokens,
+                    .output_tokens = output_tokens,
                 },
                 .metadata = .{
                     .model = try self.allocator.dupe(u8, config.model),
@@ -471,19 +458,19 @@ pub const VertexClient = struct {
         );
         defer parsed.deinit();
 
-        // Extract content from choices[0].message.content
-        const choices = parsed.value.object.get("choices") orelse return common.AIError.InvalidResponse;
-        if (choices.array.items.len == 0) return common.AIError.InvalidResponse;
-        const message = choices.array.items[0].object.get("message") orelse return common.AIError.InvalidResponse;
-        const content_val = message.object.get("content") orelse return common.AIError.InvalidResponse;
-        const text = content_val.string;
+        // choices[0].message.content
+        const root = common.jsonObject(parsed.value) orelse return common.AIError.InvalidResponse;
+        const choices = common.jsonGetArray(root, "choices") orelse return common.AIError.InvalidResponse;
+        if (choices.len == 0) return common.AIError.InvalidResponse;
+        const choice = common.jsonObject(choices[0]) orelse return common.AIError.InvalidResponse;
+        const message = common.jsonGetObject(choice, "message") orelse return common.AIError.InvalidResponse;
+        const text = common.jsonGetString(message, "content") orelse return common.AIError.InvalidResponse;
 
-        // Extract usage
         var input_tokens: u32 = 0;
         var output_tokens: u32 = 0;
-        if (parsed.value.object.get("usage")) |usage| {
-            if (usage.object.get("prompt_tokens")) |pt| input_tokens = @intCast(pt.integer);
-            if (usage.object.get("completion_tokens")) |ct| output_tokens = @intCast(ct.integer);
+        if (common.jsonGetObject(root, "usage")) |usage| {
+            if (common.jsonGetU32(usage, "prompt_tokens")) |n| input_tokens = n;
+            if (common.jsonGetU32(usage, "completion_tokens")) |n| output_tokens = n;
         }
 
         const elapsed_ns = timer.read();
@@ -583,6 +570,17 @@ pub const VertexClient = struct {
             ),
         };
         defer self.allocator.free(endpoint);
+        var target: []const u8 = endpoint;
+        var redirected: ?[]u8 = null;
+        defer if (redirected) |r| self.allocator.free(r);
+        if (builtin.is_test) {
+            if (self.test_api_root) |root| {
+                const path_at = std.mem.indexOfScalarPos(u8, endpoint, "https://".len, '/') orelse
+                    return common.AIError.InvalidRequest;
+                redirected = try std.mem.concat(self.allocator, u8, &.{ root, endpoint[path_at..] });
+                target = redirected.?;
+            }
+        }
 
         const auth_header = try std.fmt.allocPrint(
             self.allocator,
@@ -596,7 +594,7 @@ pub const VertexClient = struct {
             .{ .name = "Authorization", .value = auth_header },
         };
 
-        var response = try self.http_client.post(endpoint, &headers, payload);
+        var response = try self.http_client.post(target, &headers, payload);
         defer response.deinit();
 
         if (response.status != .ok) {
@@ -691,4 +689,79 @@ test "VertexClient config helpers" {
 
     const fast_cfg = VertexClient.fastConfig();
     try std.testing.expectEqualStrings(VertexClient.Models.GEMINI_FLASH_2_5, fast_cfg.model);
+}
+
+test "VertexClient C1: init refuses a location or project that would change the token's host" {
+    const allocator = std.testing.allocator;
+    // findings.md C1: `location` is the host-name prefix of every Gemini
+    // endpoint, so each of these sent the OAuth bearer token elsewhere.
+    const hostile_locations = [_][]const u8{
+        "evil.attacker.com#", "evil.com:443?", "evil.com/", "us-central1.evil.com", "user@evil.com", "",
+    };
+    for (hostile_locations) |location| {
+        try std.testing.expectError(common.AIError.InvalidRequest, VertexClient.init(allocator, .{
+            .project_id = "my-project-123",
+            .location = location,
+        }));
+    }
+    const hostile_projects = [_][]const u8{ "proj/../x", "proj?alt=sse", "proj#x", "evil.com", "a" };
+    for (hostile_projects) |project_id| {
+        try std.testing.expectError(common.AIError.InvalidRequest, VertexClient.init(allocator, .{
+            .project_id = project_id,
+            .location = "us-central1",
+        }));
+    }
+}
+
+test "VertexClient M3: the token command is an argv, never shell text" {
+    const allocator = std.testing.allocator;
+    var client = try VertexClient.init(allocator, .{ .project_id = "my-project-123" });
+    defer client.deinit();
+    // A shell would split "a b;c" and expand "$(id)"; argv-mode exec hands
+    // both to echo verbatim.
+    const out = client.runTokenCommand(&.{ "echo", "a b;c", "$(id)" }) orelse return error.TestUnexpectedResult;
+    defer allocator.free(out);
+    try std.testing.expectEqualStrings("a b;c $(id)", out);
+}
+
+// ── Provider golden ─────────────────────────────────────────────────────
+//
+// Google's published example response for Vertex `generateContent`
+// (testdata/README.md has the source URL), replayed over loopback through
+// the test-only `test_api_root`.
+
+const test_server = @import("test_server.zig");
+
+test "Vertex golden: Google-published GenerateContentResponse through the Gemini route" {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+
+    var server: test_server.Server = undefined;
+    try server.start(allocator, threaded.io(), test_server.okJson(@embedFile("testdata/google-send-chat-prompts-response.json")));
+    defer server.deinit();
+
+    var client = try VertexClient.init(allocator, .{ .project_id = "my-project-123", .location = "europe-west4" });
+    defer client.deinit();
+    client.access_token = try allocator.dupe(u8, "ya29.test-token");
+    var root_buf: [64]u8 = undefined;
+    client.test_api_root = try server.url(&root_buf, "");
+
+    var response = client.sendMessage("Why is the sky blue?", .{ .model = "gemini-2.5-flash" }) catch |err| {
+        server.join() catch {};
+        return err;
+    };
+    defer response.deinit();
+    try server.join();
+
+    try std.testing.expect(std.mem.startsWith(u8, response.message.content, "You're right to ask that! Rainbows are a beautiful"));
+    try std.testing.expectEqual(@as(usize, 1178), response.message.content.len);
+    try std.testing.expectEqual(@as(u32, 22), response.usage.input_tokens);
+    try std.testing.expectEqual(@as(u32, 256), response.usage.output_tokens);
+
+    try std.testing.expectEqualStrings(
+        "/v1/projects/my-project-123/locations/europe-west4/publishers/google/models/gemini-2.5-flash:generateContent",
+        server.target(),
+    );
+    try std.testing.expectEqualStrings("Bearer ya29.test-token", server.header("authorization").?);
 }
