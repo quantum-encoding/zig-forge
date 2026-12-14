@@ -620,15 +620,45 @@ def main():
     write_inode_ext4(testdir_ino, 0o40755, BLOCK_SIZE, 1,
                      make_extent_iblock([td_block]), nlink=2)
 
+    # Trust anchors: ZIGIX_CA_BUNDLE=<PEM file> becomes
+    # /etc/ssl/certs/ca-certificates.crt, where TLS clients look for them.
+    # Without it the image trusts no certificate authority.
+    ssl_ino = None
+    ca_bundle_path = os.environ.get('ZIGIX_CA_BUNDLE')
+    if ca_bundle_path:
+        if not os.path.isfile(ca_bundle_path):
+            sys.exit(f"ERROR: ZIGIX_CA_BUNDLE={ca_bundle_path} is not a file")
+        with open(ca_bundle_path, 'rb') as f:
+            ca_data = f.read()
+        if b'-----BEGIN CERTIFICATE-----' not in ca_data:
+            sys.exit(f"ERROR: ZIGIX_CA_BUNDLE={ca_bundle_path} holds no PEM certificate")
+        ca_ino = alloc_inode()
+        ca_blocks = alloc_file_blocks(ca_data)
+        write_file_data(ca_data, ca_blocks)
+        write_inode_ext4(ca_ino, 0o100644, len(ca_data), len(ca_blocks), make_extent_iblock(ca_blocks))
+        ssl_ino = alloc_inode()
+        certs_ino = alloc_inode()
+        certs_blocks = write_dir_blocks([(certs_ino, '.', FT_DIR), (ssl_ino, '..', FT_DIR),
+                                         (ca_ino, 'ca-certificates.crt', FT_REG)])
+        write_inode_ext4(certs_ino, 0o40755, len(certs_blocks) * BLOCK_SIZE, len(certs_blocks),
+                         make_extent_iblock(certs_blocks), nlink=2)
+        ssl_blocks = write_dir_blocks([(ssl_ino, '.', FT_DIR), (etc_ino, '..', FT_DIR),
+                                       (certs_ino, 'certs', FT_DIR)])
+        write_inode_ext4(ssl_ino, 0o40755, len(ssl_blocks) * BLOCK_SIZE, len(ssl_blocks),
+                         make_extent_iblock(ssl_blocks), nlink=3)
+        print(f"  CA bundle: {ca_bundle_path} ({ca_data.count(b'-----BEGIN CERTIFICATE-----')} certificates)")
+
     # /etc
     etc_block = alloc_block()
     etc_entries = make_dir_entry(etc_ino, '.', FT_DIR)
     etc_entries += make_dir_entry(2, '..', FT_DIR)
     etc_entries += make_dir_entry(motd_ino, 'motd', FT_REG)
+    if ssl_ino is not None:
+        etc_entries += make_dir_entry(ssl_ino, 'ssl', FT_DIR)
     etc_entries += make_dir_entry(passwd_ino, 'passwd', FT_REG, rec_len=BLOCK_SIZE - len(etc_entries))
     write_block(etc_block, etc_entries)
     write_inode_ext4(etc_ino, 0o40755, BLOCK_SIZE, 1,
-                     make_extent_iblock([etc_block]), nlink=2)
+                     make_extent_iblock([etc_block]), nlink=2 if ssl_ino is None else 3)
 
     # /www
     www_block = alloc_block()
@@ -733,6 +763,8 @@ def main():
         used_dirs += 1
     if zig_ino is not None:
         used_dirs += 1 + tree_dirs_created
+    if ssl_ino is not None:
+        used_dirs += 2  # /etc/ssl, /etc/ssl/certs
 
     bgd_block_data = bytearray(BLOCK_SIZE)
     total_free_blocks = 0

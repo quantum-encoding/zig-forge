@@ -5,6 +5,7 @@
 const idt = @import("../arch/x86_64/idt.zig");
 const serial = @import("../arch/x86_64/serial.zig");
 const vmm = @import("../mm/vmm.zig");
+const syscall = @import("syscall.zig");
 const hhdm = @import("../mm/hhdm.zig");
 const types = @import("../types.zig");
 const process_mod = @import("process.zig");
@@ -59,6 +60,20 @@ pub fn postSignal(proc: *Process, sig: u6) void {
     // SIGKILL must wake stopped processes so they can be scheduled and terminated
     if (sig == SIGKILL and proc.state == .stopped) {
         proc.state = .ready;
+    }
+
+    // A process blocked in a syscall is woken for any signal it has not
+    // masked (SIGKILL cannot be masked). It then returns towards user mode,
+    // where the signal is delivered; a blocking syscall was left rewound onto
+    // its instruction, so if the process survives the signal the call simply
+    // runs again. Without this a blocked process could not be killed at all.
+    const bit = @as(u64, 1) << sig;
+    const deliverable = sig == SIGKILL or (proc.sig_mask & bit) == 0;
+    if (deliverable) {
+        switch (proc.state) {
+            .blocked, .blocked_on_pipe, .blocked_on_wait, .blocked_on_futex, .blocked_on_net => scheduler.wakeProcess(proc.pid),
+            else => {},
+        }
     }
 }
 
@@ -504,7 +519,7 @@ fn writeToUserStack(page_table: u64, user_addr: u64, data: []const u8) bool {
         const page_off: usize = @truncate(addr & 0xFFF);
         const chunk = @min(remaining, types.PAGE_SIZE - page_off);
 
-        if (vmm.translate(page_table, addr)) |phys| {
+        if (syscall.userPageForWrite(page_table, addr)) |phys| {
             const ptr: [*]u8 = @ptrFromInt(hhdm.physToVirt(phys));
             for (0..chunk) |i| {
                 ptr[i] = data[offset + i];

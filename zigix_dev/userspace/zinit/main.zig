@@ -422,6 +422,59 @@ fn simdHold(pattern: u64, iters: u64) bool {
     }
 }
 
+/// A page of zinit's own data for [cow-test]: static data sits low in the
+/// address space, unlike mmap'd memory.
+var cow_static_page: [4096]u8 align(4096) = @splat(0);
+
+/// Run one client binary if it is on the image and report whether it exited
+/// 0. The wait is bounded, so a hung client fails its test, not the boot.
+fn runClientTest(path: [*:0]const u8, tag: []const u8, trace_level: u64) void {
+    if (!fileExists(path)) return;
+    puts("[");
+    puts(tag);
+    puts("] running ");
+    puts(std.mem.span(path));
+    puts("\n");
+    const spid = sys.fork();
+    if (spid == 0) {
+        var envp_null: [1]u64 = .{0};
+        var argv_ptrs: [2]u64 = .{ @intFromPtr(path), 0 };
+        sys.trace(trace_level); // what the kernel refuses this client shows up in the log
+        _ = sys.execve(path, @intFromPtr(&argv_ptrs), @intFromPtr(&envp_null));
+        sys.exit(127);
+    }
+    if (spid < 0) {
+        puts("[");
+        puts(tag);
+        puts("] FAIL (fork)\n");
+        return;
+    }
+    const WNOHANG: u64 = 1;
+    var wstatus: u32 = 0;
+    var reaped = false;
+    var tries: u32 = 0;
+    while (tries < 300 and !reaped) : (tries += 1) {
+        if (sys.wait4(@bitCast(@as(i64, spid)), @intFromPtr(&wstatus), WNOHANG) == spid) {
+            reaped = true;
+        } else {
+            _ = sys.sleepMs(100);
+        }
+    }
+    puts("[");
+    puts(tag);
+    if (!reaped) {
+        _ = sys.kill(@intCast(spid), 9);
+        _ = sys.wait4(@bitCast(@as(i64, spid)), 0, 0);
+        puts("] FAIL (no result after 30 s)\n");
+    } else if (wstatus & 0x7F == 0 and (wstatus >> 8) & 0xFF == 0) {
+        puts("] PASS\n");
+    } else {
+        puts("] FAIL (status ");
+        write_uint(wstatus);
+        puts(")\n");
+    }
+}
+
 fn waitForPid(target_pid: isize) isize {
     // Wait for the SPECIFIC PID, not any child (-1).
     // Using -1 causes reparented grandchildren (from zig build's process
@@ -3138,6 +3191,58 @@ export fn main() noreturn {
             check("socket()", false, &pt_pass, &pt_total);
         }
 
+        // UDP: a socket bound to port 0 gets a real port, a non-blocking
+        // receive does not wait, and each datagram arrives whole, on its own,
+        // with its sender's address.
+        const ua = sys.socket(2, 2, 0); // AF_INET, SOCK_DGRAM
+        const ub = sys.socket(2, 2, 0);
+        if (ua >= 0 and ub >= 0) {
+            const a: u64 = @intCast(ua);
+            const b: u64 = @intCast(ub);
+            var dest: [16]u8 = @splat(0); // 127.0.0.1, port filled in below
+            dest[0] = 2;
+            dest[4] = 127;
+            dest[7] = 1;
+            const bound = sys.bind(a, &dest, 16) == 0;
+            var a_name: [16]u8 = @splat(0);
+            var name_len: u32 = 16;
+            _ = sys.getsockname(a, &a_name, &name_len);
+            check("UDP bind to port 0 assigns a port", bound and (a_name[2] != 0 or a_name[3] != 0), &pt_pass, &pt_total);
+            dest[2] = a_name[2];
+            dest[3] = a_name[3];
+
+            var rbuf: [64]u8 = undefined;
+            const MSG_DONTWAIT: u64 = 0x40;
+            const r0 = sys.recvfrom(a, &rbuf, rbuf.len, MSG_DONTWAIT, 0, 0);
+            check("non-blocking UDP receive with nothing queued is EAGAIN", r0 == -11, &pt_pass, &pt_total);
+
+            _ = sys.sendto(b, "one", 3, 0, @intFromPtr(&dest), 16);
+            _ = sys.sendto(b, "three", 5, 0, @intFromPtr(&dest), 16);
+            var b_name: [16]u8 = @splat(0);
+            name_len = 16;
+            _ = sys.getsockname(b, &b_name, &name_len);
+
+            var ufd = [1]sys.PollFd{.{ .fd = @intCast(ua), .events = sys.POLLIN, .revents = 0 }};
+            const pr = sys.ppoll(&ufd, 1, 1000);
+            check("UDP socket readable once a datagram arrives", pr == 1 and ufd[0].revents & sys.POLLIN != 0, &pt_pass, &pt_total);
+
+            var src: [16]u8 = @splat(0);
+            var src_len: u32 = 16;
+            const r1 = sys.recvfrom(a, &rbuf, rbuf.len, 0, @intFromPtr(&src), @intFromPtr(&src_len));
+            check("first datagram arrives whole and alone", r1 == 3 and rbuf[0] == 'o' and rbuf[2] == 'e', &pt_pass, &pt_total);
+            check("recvfrom names the sender", src[0] == 2 and src[4] == 127 and
+                (b_name[2] != 0 or b_name[3] != 0) and src[2] == b_name[2] and src[3] == b_name[3], &pt_pass, &pt_total);
+
+            ufd[0].revents = 0;
+            _ = sys.ppoll(&ufd, 1, 1000);
+            const r2 = sys.recvfrom(a, &rbuf, rbuf.len, MSG_DONTWAIT, 0, 0);
+            check("second datagram is separate", r2 == 5 and rbuf[0] == 't' and rbuf[4] == 'e', &pt_pass, &pt_total);
+        } else {
+            check("UDP socket()", false, &pt_pass, &pt_total);
+        }
+        if (ua >= 0) _ = sys.close(@intCast(ua));
+        if (ub >= 0) _ = sys.close(@intCast(ub));
+
         // nanosleep sleeps and then reports success.
         const s0 = sys.monotonicMs();
         const sr = sys.sleepMs(120);
@@ -3151,6 +3256,204 @@ export fn main() noreturn {
         write_uint(pt_total);
         puts(" passed\n");
         if (pt_pass == pt_total) puts("[poll-test] PASS\n") else puts("[poll-test] FAIL\n");
+    }
+
+    // After fork, parent and child share their pages until one of them writes.
+    // A write the kernel makes for the child (the data of a read, a result
+    // struct) is such a write: it has to land in the child's own copy and
+    // leave the parent's memory as it was.
+    {
+        puts("[cow-test] kernel writes into memory shared after fork...\n");
+        var ct_pass: u64 = 0;
+        var ct_total: u64 = 0;
+        const check = struct {
+            fn run(name: []const u8, ok: bool, pass: *u64, total: *u64) void {
+                total.* += 1;
+                if (ok) {
+                    pass.* += 1;
+                } else {
+                    puts("[cow-test] FAILED: ");
+                    puts(name);
+                    puts("\n");
+                }
+            }
+        }.run;
+        const PAGE: usize = 4096;
+        const FILL: u8 = 0xA5;
+        const untouched = struct {
+            fn run(p: [*]const u8) bool {
+                for (0..16) |i| if (p[i] != FILL) return false;
+                return true;
+            }
+        }.run;
+
+        const mapped = sys.mmapAnon(3 * PAGE);
+        var cfds: [2]u32 = .{ 0, 0 };
+        if (mapped > 0 and sys.pipe(&cfds) == 0) {
+            const mem: [*]u8 = @ptrFromInt(@as(usize, @intCast(mapped)));
+            // One page per way the kernel writes to user memory, and one page
+            // of the program's own data, which sits low in the address space.
+            for (0..3 * PAGE) |i| mem[i] = FILL;
+            for (0..PAGE) |i| cow_static_page[i] = FILL;
+            _ = sys.write(cfds[1], "from-the-child!!", 16);
+            _ = sys.write(cfds[1], "child-low-memory", 16);
+
+            const cpid = sys.fork();
+            if (cpid == 0) {
+                // The child itself writes nothing here; only the kernel does.
+                const r = sys.read(cfds[0], mem, 16);
+                _ = sys.syscall2(sys.NR.clock_gettime, 1, @intFromPtr(mem + PAGE));
+                _ = sys.uname(mem + 2 * PAGE);
+                const r2 = sys.read(cfds[0], &cow_static_page, 16);
+                const saw_own = r == 16 and mem[0] == 'f' and !untouched(mem + PAGE) and !untouched(mem + 2 * PAGE);
+                const saw_low = r2 == 16 and cow_static_page[0] == 'c' and cow_static_page[15] == 'y';
+                sys.exit((if (saw_own) @as(u64, 0) else 1) | (if (saw_low) @as(u64, 0) else 2));
+            }
+            var cstatus: u32 = 0xFFFF;
+            if (cpid > 0) _ = sys.wait4(@intCast(cpid), @intFromPtr(&cstatus), 0);
+            const child_code: u32 = if (cpid > 0 and cstatus & 0xFF == 0) (cstatus >> 8) & 0xFF else 0xFF;
+            check("child sees what the kernel wrote for it", child_code & 1 == 0, &ct_pass, &ct_total);
+            check("child sees a read() into its own data page", child_code & 2 == 0, &ct_pass, &ct_total);
+            check("read() in the child leaves the parent's page alone", untouched(mem), &ct_pass, &ct_total);
+            check("clock_gettime() in the child leaves the parent's page alone", untouched(mem + PAGE), &ct_pass, &ct_total);
+            check("uname() in the child leaves the parent's page alone", untouched(mem + 2 * PAGE), &ct_pass, &ct_total);
+            check("read() in the child leaves the parent's data page alone", untouched(&cow_static_page), &ct_pass, &ct_total);
+            _ = sys.close(cfds[0]);
+            _ = sys.close(cfds[1]);
+        } else {
+            check("mmap and pipe", false, &ct_pass, &ct_total);
+        }
+        puts("[cow-test] Results: ");
+        write_uint(ct_pass);
+        puts("/");
+        write_uint(ct_total);
+        puts(" passed\n");
+        if (ct_pass == ct_total) puts("[cow-test] PASS\n") else puts("[cow-test] FAIL\n");
+    }
+
+    // Pointers a process hands the kernel are the process's claim, not a
+    // fact: one that aims at the kernel's own memory has to be refused with
+    // EFAULT, not followed.
+    {
+        puts("[uaccess-test] pointers a process may not use...\n");
+        var ua_pass: u64 = 0;
+        var ua_total: u64 = 0;
+        const check = struct {
+            fn run(name: []const u8, ok: bool, pass: *u64, total: *u64) void {
+                total.* += 1;
+                if (ok) {
+                    pass.* += 1;
+                } else {
+                    puts("[uaccess-test] FAILED: ");
+                    puts(name);
+                    puts("\n");
+                }
+            }
+        }.run;
+        const EFAULT: isize = -14;
+        const AT_FDCWD: u64 = @bitCast(@as(i64, -100));
+        // Where the kernel image is linked: mapped in every address space,
+        // for the kernel only.
+        const kernel_image: u64 = if (@import("builtin").cpu.arch == .x86_64) 0xFFFF_FFFF_8000_0000 else 0x4008_0000;
+
+        check("a path inside the kernel image is refused (faccessat)", sys.syscall3(sys.NR.faccessat, AT_FDCWD, kernel_image, 0) == EFAULT, &ua_pass, &ua_total);
+        check("a path inside the kernel image is refused (chdir)", sys.syscall1(sys.NR.chdir, kernel_image) == EFAULT, &ua_pass, &ua_total);
+
+        // The rest run in a child: a kernel that gets one wrong may kill the
+        // caller, and that must not be init. The child exits 0 if the kernel
+        // behaved, 1 if it did what it must not.
+        const probes = struct {
+            const KERNEL_IMAGE: u64 = if (@import("builtin").cpu.arch == .x86_64) 0xFFFF_FFFF_8000_0000 else 0x4008_0000;
+
+            /// A process may not map its own memory over the kernel's.
+            fn mapOverKernel() u64 {
+                const MAP_FIXED_PRIVATE_ANONYMOUS: u64 = 0x32;
+                const r = sys.syscall6(sys.NR.mmap, KERNEL_IMAGE, 4096, 3, MAP_FIXED_PRIVATE_ANONYMOUS, @bitCast(@as(i64, -1)), 0);
+                return if (r < 0) 0 else 1;
+            }
+
+            /// The kernel may not write, for a process, where the process
+            /// itself may not: read() into a read-only page.
+            fn readIntoReadOnly() u64 {
+                const PROT_READ: u64 = 1;
+                const MAP_PRIVATE_ANONYMOUS: u64 = 0x22;
+                const m = sys.syscall6(sys.NR.mmap, 0, 4096, PROT_READ, MAP_PRIVATE_ANONYMOUS, @bitCast(@as(i64, -1)), 0);
+                var fds: [2]u32 = .{ 0, 0 };
+                if (m <= 0 or sys.pipe(&fds) != 0) return 1;
+                _ = sys.write(fds[1], "must-not-land!!!", 16);
+                const page: [*]u8 = @ptrFromInt(@as(usize, @intCast(m)));
+                const r = sys.read(fds[0], page, 16);
+                return if (r < 0 and page[0] == 0) 0 else 1;
+            }
+
+            /// The same for a result the kernel writes itself.
+            fn resultIntoReadOnly() u64 {
+                const PROT_READ: u64 = 1;
+                const MAP_PRIVATE_ANONYMOUS: u64 = 0x22;
+                const m = sys.syscall6(sys.NR.mmap, 0, 4096, PROT_READ, MAP_PRIVATE_ANONYMOUS, @bitCast(@as(i64, -1)), 0);
+                if (m <= 0) return 1;
+                const page: [*]u8 = @ptrFromInt(@as(usize, @intCast(m)));
+                const r = sys.syscall2(sys.NR.clock_gettime, 0, @intCast(m));
+                var clean = true;
+                for (0..16) |i| if (page[i] != 0) {
+                    clean = false;
+                };
+                return if (r < 0 and clean) 0 else 1;
+            }
+
+            /// A read() into a page still shared with the parent: the kernel
+            /// has to take a fault on it, or copy it first, and deliver.
+            fn writeAfterFork() u64 {
+                var fds: [2]u32 = .{ 0, 0 };
+                if (sys.pipe(&fds) != 0) return 1;
+                _ = sys.write(fds[1], "delivered", 9);
+                const r = sys.read(fds[0], &cow_static_page, 9);
+                return if (r == 9 and cow_static_page[0] == 'd' and cow_static_page[8] == 'd') 0 else 1;
+            }
+
+            /// An address beyond the user range is no pointer at all.
+            fn beyondUserRange() u64 {
+                const beyond: u64 = 0xFFFF_0000_0040_0000;
+                const at_fdcwd: u64 = @bitCast(@as(i64, -100));
+                return if (sys.syscall3(sys.NR.faccessat, at_fdcwd, beyond, 0) == -14) 0 else 1;
+            }
+
+            /// Run `probe` in a child. True if the kernel behaved: the child
+            /// said so, or, where `kill_is_refusal`, the kernel ended the
+            /// child for the attempt.
+            fn held(comptime probe: fn () u64, kill_is_refusal: bool) bool {
+                const pid = sys.fork();
+                if (pid == 0) sys.exit(probe());
+                if (pid < 0) return false;
+                var status: u32 = 0xFFFF;
+                _ = sys.wait4(@intCast(pid), @intFromPtr(&status), 0);
+                if (status == 0) return true;
+                return kill_is_refusal and status != 0xFFFF and status != (1 << 8);
+            }
+        };
+        check("a mapping over the kernel image is refused", probes.held(probes.mapOverKernel, false), &ua_pass, &ua_total);
+        check("read() into read-only memory is refused", probes.held(probes.readIntoReadOnly, false), &ua_pass, &ua_total);
+        // For a result struct aarch64 ends the process where x86_64 returns
+        // EFAULT; both leave the page alone.
+        check("clock_gettime() into read-only memory writes nothing", probes.held(probes.resultIntoReadOnly, true), &ua_pass, &ua_total);
+        check("a pointer beyond the user address range is refused", probes.held(probes.beyondUserRange, false), &ua_pass, &ua_total);
+
+        // A process the kernel ended mid-syscall must not leave the CPU it ran
+        // on unable to serve the next one: writes to memory shared after fork
+        // still have to work, on every CPU.
+        var after_ok = true;
+        var round: u32 = 0;
+        while (round < 16) : (round += 1) {
+            if (!probes.held(probes.writeAfterFork, false)) after_ok = false;
+        }
+        check("kernel writes to shared memory still work afterwards", after_ok, &ua_pass, &ua_total);
+
+        puts("[uaccess-test] Results: ");
+        write_uint(ua_pass);
+        puts("/");
+        write_uint(ua_total);
+        puts(" passed\n");
+        if (ua_pass == ua_total) puts("[uaccess-test] PASS\n") else puts("[uaccess-test] FAIL\n");
     }
 
     // SMP stress test — fork+exec to give each worker its own address space.
@@ -3232,6 +3535,14 @@ export fn main() noreturn {
         } else {
             puts("[loopback-test] FAIL (no HTTP response over 127.0.0.1)\n");
         }
+
+        // http_sentinel's Zigix demos, when the image carries them: a stock
+        // std.http.Client built with no libc. The first fetches a page from
+        // the zhttpd above; the others go out to the network and are there to
+        // be read, not gated on.
+        runClientTest("/bin/zigix-sentinel-demo\x00", "sentinel-test", 1);
+        runClientTest("/bin/zigix-sentinel-ext\x00", "sentinel-ext", 1);
+        runClientTest("/bin/zigix-sentinel-tls\x00", "sentinel-tls", 1);
     }
 
     // Start zigix-chat AI server on port 8080 (only if binary exists)

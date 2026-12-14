@@ -104,6 +104,61 @@ tools/gce-acceptance-test.sh zigix-test-x86 x86_64 test-results/gce
 Update the rule's source range when the workstation's address changes
 (`gcloud compute firewall-rules update zigix-test-http --source-ranges=…`).
 
+## Running your own program
+
+Zigix runs static Linux-ABI ELF binaries: for Zig, target `x86_64-linux-none` or
+`aarch64-linux-none` with `link_libc = false`. To try one on real hardware:
+
+1. **Put it on the image.** Point `ZIGIX_EXTRA_BINS` at a directory of prebuilt
+   binaries; each file lands in `/bin` under its own name.
+   ```bash
+   ZIGIX_EXTRA_BINS=/path/to/x86-bins ARCH=x86_64 TEST_VM=zigix-test-x86 \
+     MACHINE_TYPE=c4d-standard-4 tools/gce-image-test.sh --local
+   ```
+   A program that makes TLS connections also needs trust anchors. The image
+   carries none unless `ZIGIX_CA_BUNDLE` names a PEM file, which becomes
+   `/etc/ssl/certs/ca-certificates.crt` (where `std.http.Client` and most TLS
+   libraries look). Mozilla's list as published by curl is one source; check
+   it against the hash published beside it:
+   ```bash
+   curl -sO https://curl.se/ca/cacert.pem
+   curl -s https://curl.se/ca/cacert.pem.sha256   # compare with: shasum -a 256 cacert.pem
+   ZIGIX_CA_BUNDLE=$PWD/cacert.pem ZIGIX_EXTRA_BINS=... tools/gce-image-test.sh --local
+   ```
+2. **Run it at boot.** zinit's `runClientTest(path, tag, trace_level)` runs a
+   binary if it is on the image, waits at most 30 s, and prints `[tag] PASS`
+   (exit 0) or `[tag] FAIL (...)` to the serial console. http_sentinel's demo is wired in
+   this way as `[sentinel-test]`, and the acceptance script gates on it. Add a
+   line next to it for a new program, or log in on the serial console and start
+   it by hand.
+3. **Read what the kernel did.** A process that calls
+   `prctl(0x5A474958, level)` (`sys.trace(level)` in `userspace/lib/sys.zig`)
+   gets its syscalls logged, and so does everything it forks or execs. Level 1
+   logs the ones that fail:
+   ```
+   [sc-err] pid=36 nr=257 ret=-9 a0=0x00000000ffffff9c a1=0x00007ffffffe70d0
+   ```
+   Level 2 logs every call as `[sc] ...` in the same shape, which shows where a
+   program that hangs stopped; level 0 turns it off. `nr` is the Linux syscall
+   number for that architecture, `ret` the errno or result, `a0`/`a1` the first
+   two arguments. `runClientTest` sets the level it is given for the program it
+   starts. A syscall the kernel does not have at all is always logged
+   (`[ENOSYS]` on x86_64, `Unknown syscall` on aarch64).
+
+What works for a network client, as measured with http_sentinel's client (a
+stock `std.http.Client`) on both machine types: name lookup over UDP against
+the resolver in `/etc/resolv.conf`, TCP connect, and TLS with the
+certificate checked against the bundle on disk and the kernel's wall clock.
+zinit runs `/bin/zigix-sentinel-ext` (plain HTTP by hostname) and
+`/bin/zigix-sentinel-tls` (HTTPS) when they are on the image; the acceptance
+script reports both without gating on them, since they need a route out.
+
+Things an unmodified program may assume that Zigix does not provide yet are
+listed in `PRODUCTION_ROADMAP.md`; the ones that bite first: one CPU reported by
+`sched_getaffinity`, no EINTR from a signal during `poll`, a 10 ms monotonic
+clock on x86_64, no IPv6 (`socket(AF_INET6)` is EAFNOSUPPORT), no `/etc/hosts`,
+no `/bin/sh`, no `$HOME`.
+
 ## One-time: build machine
 
 Only if `zigix-axion` doesn't exist (`gcloud compute instances list`):

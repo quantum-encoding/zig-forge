@@ -325,6 +325,7 @@ pub fn sysSendto(frame: *idt.InterruptFrame) void {
     }
 
     if (sock.sock_type == socket.SOCK_DGRAM) {
+        socket.udpEnsurePort(sock); // an unbound socket needs a source port for replies
         if (udp.send(sock.bound_port, dst_ip, dst_port, send_buf[0..total_copied])) {
             frame.rax = total_copied;
         } else {
@@ -390,17 +391,20 @@ pub fn sysRecvfrom(frame: *idt.InterruptFrame) void {
     if (sock.sock_type == socket.SOCK_STREAM) {
         result = tcp.recvData(sock.tcp_conn_idx, kernel_buf[0..read_len]);
     } else if (sock.sock_type == socket.SOCK_DGRAM) {
-        if (sock.udp_rx_count == 0) {
+        // One whole datagram, and who sent it.
+        if (socket.udpFront(sock)) |dg| {
+            const to_copy: usize = @min(read_len, dg.len);
+            for (0..to_copy) |i| kernel_buf[i] = dg.data[i];
+            putSockaddrIn(current.page_table, frame.r8, frame.r9, dg.src_ip, dg.src_port);
+            socket.udpPopFront(sock);
+            if (to_copy == 0) {
+                frame.rax = 0; // an empty datagram is a result, not "nothing yet"
+                return;
+            }
+            result = @intCast(to_copy);
+        } else {
             sock.blocked_pid = current.pid;
             result = -11; // EAGAIN
-        } else {
-            const to_copy: usize = if (read_len > sock.udp_rx_count) @as(usize, sock.udp_rx_count) else read_len;
-            for (0..to_copy) |i| {
-                kernel_buf[i] = sock.udp_rx_buf[(sock.udp_rx_head +% @as(u16, @truncate(i))) % 2048];
-            }
-            sock.udp_rx_head = (sock.udp_rx_head +% @as(u16, @truncate(to_copy))) % 2048;
-            sock.udp_rx_count -= @truncate(to_copy);
-            result = @intCast(to_copy);
         }
     } else if (sock.sock_type == socket.SOCK_RAW and sock.protocol == socket.IPPROTO_ICMP) {
         if (!sock.icmp_rx_ready) {
@@ -414,6 +418,11 @@ pub fn sysRecvfrom(frame: *idt.InterruptFrame) void {
             sock.icmp_rx_ready = false;
             result = @intCast(to_copy);
         }
+    }
+
+    if (result == -11 and (frame.r10 & MSG_DONTWAIT) != 0) {
+        frame.rax = @bitCast(@as(i64, -errno.EAGAIN));
+        return;
     }
 
     if (result == -11) {
@@ -488,6 +497,9 @@ pub fn sysBind(frame: *idt.InterruptFrame) void {
     };
 
     sock.bound_port = port;
+    // Port 0 asks the kernel to choose. A datagram socket gets its port now,
+    // so getsockname reports it and replies can be delivered.
+    if (port == 0 and sock.sock_type == socket.SOCK_DGRAM) socket.udpEnsurePort(sock);
 
     frame.rax = 0;
 }
@@ -671,6 +683,7 @@ pub fn sysSendmsg(frame: *idt.InterruptFrame) void {
             frame.rax = @bitCast(@as(i64, -errno.EIO));
         }
     } else if (sock.sock_type == socket.SOCK_DGRAM) {
+        socket.udpEnsurePort(sock); // an unbound socket needs a source port for replies
         if (udp.send(sock.bound_port, dst_ip, dst_port, send_buf[0..written])) {
             frame.rax = written;
         } else {
@@ -685,6 +698,60 @@ pub fn sysSendmsg(frame: *idt.InterruptFrame) void {
     } else {
         frame.rax = @bitCast(@as(i64, -errno.EINVAL));
     }
+}
+
+/// sendmmsg(fd, msgvec, vlen, flags) — nr 307. One sendmsg per entry; each
+/// entry's msg_len receives the bytes sent. Returns the number of messages
+/// sent, or the first one's error if none was.
+///
+/// Datagram sockets only: a datagram send never blocks, so the frame this
+/// loop borrows for each sendmsg is still this call's when it returns.
+pub fn sysSendmmsg(frame: *idt.InterruptFrame) void {
+    const msgvec = frame.rsi;
+    const vlen: usize = @truncate(@min(frame.rdx, 64));
+    const flags = frame.r10;
+
+    const current = scheduler.currentProcess() orelse {
+        frame.rax = @bitCast(@as(i64, -errno.ESRCH));
+        return;
+    };
+    const desc = fd_table.fdGet(&current.fds, frame.rdi) orelse {
+        frame.rax = @bitCast(@as(i64, -errno.EBADF));
+        return;
+    };
+    const sock = getSocketFromInode(desc.inode) orelse {
+        frame.rax = @bitCast(@as(i64, -errno.ENOTSOCK));
+        return;
+    };
+    if (sock.sock_type != socket.SOCK_DGRAM) {
+        frame.rax = @bitCast(@as(i64, -errno.EOPNOTSUPP));
+        return;
+    }
+
+    const MMSGHDR_SIZE: u64 = 64; // struct msghdr (56) + u32 msg_len + padding
+    const saved_rsi = frame.rsi;
+    const saved_rdx = frame.rdx;
+    var sent: u64 = 0;
+    var first_err: u64 = 0;
+    for (0..vlen) |i| {
+        const entry = msgvec + i * MMSGHDR_SIZE;
+        frame.rsi = entry;
+        frame.rdx = flags;
+        sysSendmsg(frame);
+        const r: i64 = @bitCast(frame.rax);
+        if (r < 0) {
+            if (sent == 0) first_err = frame.rax;
+            break;
+        }
+        var len_buf: [4]u8 = undefined;
+        const len32: u32 = @truncate(frame.rax);
+        for (0..4) |b| len_buf[b] = @truncate(len32 >> @intCast(b * 8));
+        _ = syscall.copyToUser(current.page_table, entry + 56, &len_buf);
+        sent += 1;
+    }
+    frame.rsi = saved_rsi;
+    frame.rdx = saved_rdx;
+    frame.rax = if (sent > 0 or vlen == 0) sent else first_err;
 }
 
 /// recvmsg(sockfd, msghdr, flags) — nr 47
@@ -758,20 +825,22 @@ pub fn sysRecvmsg(frame: *idt.InterruptFrame) void {
     }
 
     var result: isize = 0;
+    var msg_flags_out: u32 = 0;
     if (sock.sock_type == socket.SOCK_STREAM) {
         result = tcp.recvData(sock.tcp_conn_idx, kernel_buf[0..capacity]);
     } else if (sock.sock_type == socket.SOCK_DGRAM) {
-        if (sock.udp_rx_count == 0) {
+        // One whole datagram, and who sent it (msg_name, msg_namelen).
+        if (socket.udpFront(sock)) |dg| {
+            const to_copy: usize = @min(capacity, dg.len);
+            for (0..to_copy) |k| kernel_buf[k] = dg.data[k];
+            msg_flags_out = if (dg.len > capacity) MSG_TRUNC else 0;
+            const name_addr = readU64LE(msg[0..8]);
+            putSockaddrIn(current.page_table, name_addr, if (name_addr != 0) msg_addr + 8 else 0, dg.src_ip, dg.src_port);
+            socket.udpPopFront(sock);
+            result = @intCast(to_copy);
+        } else {
             sock.blocked_pid = current.pid;
             result = -11;
-        } else {
-            const to_copy: usize = if (capacity > sock.udp_rx_count) @as(usize, sock.udp_rx_count) else capacity;
-            for (0..to_copy) |k| {
-                kernel_buf[k] = sock.udp_rx_buf[(sock.udp_rx_head +% @as(u16, @truncate(k))) % 2048];
-            }
-            sock.udp_rx_head = (sock.udp_rx_head +% @as(u16, @truncate(to_copy))) % 2048;
-            sock.udp_rx_count -= @truncate(to_copy);
-            result = @intCast(to_copy);
         }
     } else if (sock.sock_type == socket.SOCK_RAW and sock.protocol == socket.IPPROTO_ICMP) {
         if (!sock.icmp_rx_ready) {
@@ -785,6 +854,11 @@ pub fn sysRecvmsg(frame: *idt.InterruptFrame) void {
         }
     } else {
         frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
+
+    if (result == -11 and (frame.rdx & MSG_DONTWAIT) != 0) {
+        frame.rax = @bitCast(@as(i64, -errno.EAGAIN));
         return;
     }
 
@@ -819,14 +893,38 @@ pub fn sysRecvmsg(frame: *idt.InterruptFrame) void {
         copied += want;
     }
 
-    // Zero msg_controllen + msg_flags so libc sees no ancillary data.
-    const zero16: [16]u8 = @splat(0);
-    _ = syscall.copyToUser(current.page_table, msg_addr + 40, &zero16);
+    // msg_controllen = 0 (no ancillary data) and msg_flags.
+    var tail16: [16]u8 = @splat(0);
+    for (0..4) |b| tail16[8 + b] = @truncate(msg_flags_out >> @intCast(b * 8));
+    _ = syscall.copyToUser(current.page_table, msg_addr + 40, &tail16);
 
     frame.rax = copied;
 }
 
 // --- Helpers ---
+
+const MSG_DONTWAIT: u64 = 0x40;
+const MSG_TRUNC: u32 = 0x20;
+
+/// Write a sockaddr_in for ip:port (host order) to user memory and, through
+/// `len_addr` if it is given, its length.
+fn putSockaddrIn(page_table: u64, addr: u64, len_addr: u64, ip: u32, port: u16) void {
+    if (addr == 0) return;
+    var sa: [16]u8 = @splat(0);
+    sa[0] = 2; // AF_INET
+    sa[2] = @truncate(port >> 8); // network byte order
+    sa[3] = @truncate(port);
+    sa[4] = @truncate(ip >> 24);
+    sa[5] = @truncate(ip >> 16);
+    sa[6] = @truncate(ip >> 8);
+    sa[7] = @truncate(ip);
+    if (!syscall.validateUserBuffer(addr, 16)) return;
+    _ = syscall.copyToUser(page_table, addr, &sa);
+    if (len_addr != 0 and syscall.validateUserBuffer(len_addr, 4)) {
+        const len: [4]u8 = .{ 16, 0, 0, 0 };
+        _ = syscall.copyToUser(page_table, len_addr, &len);
+    }
+}
 
 fn readU64LE(buf: []const u8) u64 {
     return @as(u64, buf[0]) |

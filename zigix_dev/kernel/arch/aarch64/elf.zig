@@ -96,7 +96,9 @@ pub fn loadElf(page_table: u64, data: []const u8) !ElfInfo {
 
         // Validate segment is in userspace
         if (phdr.p_vaddr >= USER_SPACE_END) return error.InvalidElf;
-        if (phdr.p_vaddr + phdr.p_memsz > USER_SPACE_END) return error.InvalidElf;
+        if (phdr.p_memsz > USER_SPACE_END - phdr.p_vaddr) return error.InvalidElf;
+        // A segment may not sit on addresses the kernel uses.
+        if (phdr.p_memsz != 0 and !vmm.userRangeAllowed(phdr.p_vaddr, phdr.p_vaddr + phdr.p_memsz)) return error.InvalidElf;
         if (phdr.p_filesz > phdr.p_memsz) return error.InvalidElf;
         if (phdr.p_offset + phdr.p_filesz > data.len) return error.InvalidElf;
 

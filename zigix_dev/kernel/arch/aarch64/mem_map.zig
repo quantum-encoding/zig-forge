@@ -52,6 +52,16 @@ pub var dropped: u32 = 0;
 
 const PAGE_SIZE: u64 = 4096;
 
+/// True if [start, end) touches RAM (usable or firmware-reserved): the
+/// memory the kernel itself lives in and reaches through its identity map.
+pub fn overlapsRam(start: u64, end: u64) bool {
+    for (regions[0..count]) |r| {
+        if (r.kind == .device) continue;
+        if (start < r.end() and end > r.base) return true;
+    }
+    return false;
+}
+
 /// Clear the list and record where the next population comes from.
 pub fn reset(src: Source) void {
     count = 0;

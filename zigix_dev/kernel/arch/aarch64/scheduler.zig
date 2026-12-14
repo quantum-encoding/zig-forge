@@ -288,6 +288,8 @@ fn switchStackAndCall(
     arg: u64,
     func: *const fn (u64) callconv(.c) noreturn,
 ) noreturn {
+    // Whatever this CPU was in the middle of on the old stack is over.
+    exception.kernelStackAbandoned(smp.current().cpu_id);
     asm volatile (
         \\mov sp, %[stk]
         \\br %[f]

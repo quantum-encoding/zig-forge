@@ -132,6 +132,11 @@ pub const Process = struct {
     event_wait: bool = false,
     poll_deadline: u64 = 0,
     poll_sig: u64 = 0,
+    // Syscall trace for this process, set with prctl(PR_ZIGIX_TRACE, level),
+    // inherited by children and kept across exec: 0 off, 1 logs every syscall
+    // that returns an error, 2 logs every syscall. For finding out what an
+    // unmodified program is being refused, or where it waits.
+    trace_level: u8 = 0,
     mmap_hint: u64 = 0x7000_0000_0000, // Per-process top-down mmap allocator
     umask_val: u32 = 0o022, // File creation mask
     sid: u64 = 0, // Session ID (0 = inherit from parent, set by setsid)

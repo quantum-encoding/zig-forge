@@ -1,0 +1,27 @@
+# x86_64, kernel before the write-path fix (boot h8, image zigix-x86-20261214-235340-660b)
+[cow-test] kernel writes into memory shared after fork...
+[cow-test] FAILED: read() in the child leaves the parent's page alone
+[cow-test] FAILED: clock_gettime() in the child leaves the parent's page alone
+[cow-test] FAILED: uname() in the child leaves the parent's page alone
+[cow-test] Results: 1/4 passed
+[cow-test] FAIL
+
+# aarch64, kernel before the pointer and fault fixes (boot h9red, image zigix-arm64-20261215-000403-2e79),
+# running the tests as they are in this tree
+[cow-test] kernel writes into memory shared after fork...
+[cow-test] FAILED: child sees a read() into its own data page
+[cow-test] Results: 5/6 passed
+[cow-test] FAIL
+[uaccess-test] pointers a process may not use...
+[uaccess-test] FAILED: a path inside the kernel image is refused (faccessat)
+[uaccess-test] FAILED: a path inside the kernel image is refused (chdir)
+[uaccess-test] FAILED: a mapping over the kernel image is refused
+[fault] Permission fault PID 17 at 7fffa4ffc000 (write, RO)
+[exc] KERNEL DATA ABORT FAR=0xffff000000400000 ELR=0x400f0c44 ESR=0x96000004 PID=18 LR=0x400f0bc0 SP_EL0=0x7ffffffe77d0
+  SP_EL1=0x49ba37e0 cpu=0 SPSR=0x820003c5
+[uaccess-test] Results: 2/5 passed
+[uaccess-test] FAIL
+[loopback-test] zcurl http://127.0.0.1/www/index.html
+[exc] KERNEL DATA ABORT FAR=0x7fffffffb5dc ELR=0x400f8124 ESR=0x9600004f PID=37 LR=0x400f7d90 SP_EL0=0x7fffffffb5c0
+  SP_EL1=0x49beda00 cpu=0 SPSR=0x820003c5
+(no login prompt: the boot stops at the loopback test after the second abort)

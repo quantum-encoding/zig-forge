@@ -289,6 +289,14 @@ fn handleDemandPage(proc: anytype, v: *vma.Vma, fault_page: u64) bool {
     return true;
 }
 
+/// Give the address space `page_table` its own writable copy of the
+/// copy-on-write page holding `addr`, as a write fault there would. For kernel
+/// code about to write to that page by its physical address, which no fault
+/// would catch. False if the page is not copy-on-write or no memory is left.
+pub fn resolveCow(page_table: u64, addr: u64) bool {
+    return handleCow(.{ .page_table = page_table }, addr & ~@as(u64, PAGE_SIZE - 1));
+}
+
 /// Copy-on-Write: copy the page if shared, or just remap writable if last ref.
 fn handleCow(proc: anytype, fault_page: u64) bool {
     const cow_flags = pt_lock.acquire();

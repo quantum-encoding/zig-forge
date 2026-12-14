@@ -421,6 +421,51 @@ pub fn translate(pml4_phys: types.PhysAddr, virt: types.VirtAddr) ?types.PhysAdd
     return pt.entries[pt_idx].getPhysAddr() + offset;
 }
 
+pub const Leaf = struct {
+    /// Physical address `virt` maps to.
+    phys: types.PhysAddr,
+    /// Ring 3 may touch it (the user bit is set at every level).
+    user: bool,
+    /// It may be written (the writable bit is set at every level).
+    writable: bool,
+    /// A 4 KiB page shared copy-on-write.
+    cow: bool,
+};
+
+/// The mapping behind `virt` and what it permits, whatever its page size.
+/// Null if nothing is mapped there.
+pub fn leaf(pml4_phys: types.PhysAddr, virt: types.VirtAddr) ?Leaf {
+    const pml4: *PageTable = hhdm.physToPtr(PageTable, pml4_phys);
+    const e4 = pml4.entries[(virt >> 39) & 0x1FF];
+    if (!e4.present) return null;
+    var user = e4.user;
+    var writable = e4.writable;
+
+    const pdpt: *PageTable = hhdm.physToPtr(PageTable, e4.getPhysAddr());
+    const e3 = pdpt.entries[(virt >> 30) & 0x1FF];
+    if (!e3.present) return null;
+    user = user and e3.user;
+    writable = writable and e3.writable;
+    if (e3.huge_page) return .{ .phys = e3.getPhysAddr() + (virt & 0x3FFFFFFF), .user = user, .writable = writable, .cow = false };
+
+    const pd: *PageTable = hhdm.physToPtr(PageTable, e3.getPhysAddr());
+    const e2 = pd.entries[(virt >> 21) & 0x1FF];
+    if (!e2.present) return null;
+    user = user and e2.user;
+    writable = writable and e2.writable;
+    if (e2.huge_page) return .{ .phys = e2.getPhysAddr() + (virt & 0x1FFFFF), .user = user, .writable = writable, .cow = false };
+
+    const pt: *PageTable = hhdm.physToPtr(PageTable, e2.getPhysAddr());
+    const e1 = pt.entries[(virt >> 12) & 0x1FF];
+    if (!e1.present) return null;
+    return .{
+        .phys = e1.getPhysAddr() + (virt & 0xFFF),
+        .user = user and e1.user,
+        .writable = writable and e1.writable,
+        .cow = e1.os_bits & PTE_COW != 0,
+    };
+}
+
 /// Get the kernel PML4 physical address.
 pub fn getKernelPML4() types.PhysAddr {
     return kernel_pml4_phys;

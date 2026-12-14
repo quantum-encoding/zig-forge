@@ -150,6 +150,7 @@ pub fn init() void {
     table[293] = sysPipe2; // pipe2
     table[302] = sysPrlimit64; // prlimit64
     table[309] = sysGetcpu; // getcpu
+    table[307] = socket_syscalls.sysSendmmsg; // sendmmsg
     table[318] = sysGetrandom; // getrandom
     table[296] = sysPwritev; // pwritev
     table[334] = sysRseq; // rseq
@@ -360,27 +361,35 @@ pub fn dispatch(frame: *idt.InterruptFrame) void {
 
     if (nr < MAX_SYSCALL) {
         if (table[@as(usize, @truncate(nr))]) |handler| {
-            // Trace all syscalls for crashing utility PIDs
-            if (scheduler.currentProcess()) |p| {
-                if (p.pid >= 10 and p.pid <= 25) {
-                    serial.writeString("[sc] ");
-                    writeDecSc(p.pid);
-                    serial.writeString(" nr=");
-                    writeDecSc(nr);
-                    serial.writeString("\n");
-                }
-            }
+            const traced = scheduler.currentProcess();
+            const rip_before = frame.rip;
+            const a0 = frame.rdi;
+            const a1 = frame.rsi;
             handler(frame);
-            // Log return value for mmap(9), brk(12), arch_prctl(158)
-            if (scheduler.currentProcess()) |p| {
-                if (p.pid >= 10 and p.pid <= 25 and (nr == 9 or nr == 12 or nr == 158)) {
-                    serial.writeString("[ret] ");
-                    writeDecSc(p.pid);
-                    serial.writeString(" nr=");
-                    writeDecSc(nr);
-                    serial.writeString("=0x");
-                    writeHexSc(frame.rax);
-                    serial.writeString("\n");
+            // Trace: only when the same process is still here and the call
+            // was not rewound for a replay (then rax is not a result).
+            if (traced) |p| {
+                if (p.trace_level != 0 and scheduler.currentProcess() == p and frame.rip == rip_before) {
+                    const ret: i64 = @bitCast(frame.rax);
+                    const failed = ret < 0 and ret >= -4095;
+                    if (failed or p.trace_level >= 2) {
+                        serial.writeString(if (failed) "[sc-err] pid=" else "[sc] pid=");
+                        writeDecSc(p.pid);
+                        serial.writeString(" nr=");
+                        writeDecSc(nr);
+                        if (failed) {
+                            serial.writeString(" ret=-");
+                            writeDecSc(@intCast(-ret));
+                        } else {
+                            serial.writeString(" ret=0x");
+                            writeHexSc(frame.rax);
+                        }
+                        serial.writeString(" a0=0x");
+                        writeHexSc(a0);
+                        serial.writeString(" a1=0x");
+                        writeHexSc(a1);
+                        serial.writeString("\n");
+                    }
                 }
             }
             return;
@@ -1161,9 +1170,16 @@ fn sysGetdents64(frame: *idt.InterruptFrame) void {
     frame.rax = total_written;
 }
 
+/// A directory descriptor argument of an *at syscall. It is a C int: only the
+/// low 32 bits of the register count, and callers differ in what they leave
+/// above them (AT_FDCWD arrives as 0xffffff9c as often as sign-extended).
+fn dirfdArg(raw: u64) u64 {
+    return @bitCast(@as(i64, @as(i32, @bitCast(@as(u32, @truncate(raw))))));
+}
+
 /// openat(dirfd, path, flags, mode) — nr 257, MVP: AT_FDCWD only
 fn sysOpenat(frame: *idt.InterruptFrame) void {
-    const dirfd = frame.rdi;
+    const dirfd = dirfdArg(frame.rdi);
     if (@as(i64, @bitCast(dirfd)) == vfs.AT_FDCWD) {
         // Shift openat args to open convention: path→rdi, flags→rsi, mode→rdx
         frame.rdi = frame.rsi;
@@ -1592,11 +1608,18 @@ fn sysClockGettime(frame: *idt.InterruptFrame) void {
     const clock_id = frame.rdi;
     const buf_addr = frame.rsi;
 
-    // Support CLOCK_REALTIME (0) and CLOCK_MONOTONIC (1)
-    if (clock_id > 1) {
-        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
-        return;
-    }
+    // REALTIME (0) and REALTIME_COARSE (5) read the wall clock; MONOTONIC (1),
+    // MONOTONIC_RAW (4), MONOTONIC_COARSE (6) and BOOTTIME (7) read time since
+    // boot (this kernel never suspends, so they are one clock). The CPU-time
+    // clocks (2, 3) are not kept.
+    const wall = switch (clock_id) {
+        0, 5 => true,
+        1, 4, 6, 7 => false,
+        else => {
+            frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+            return;
+        },
+    };
 
     if (!syscall.validateUserBuffer(buf_addr, 16)) {
         frame.rax = @bitCast(@as(i64, -errno.EFAULT));
@@ -1612,7 +1635,7 @@ fn sysClockGettime(frame: *idt.InterruptFrame) void {
     // at boot; CLOCK_MONOTONIC (1) reports boot-relative tick time.
     var seconds: u64 = undefined;
     var nanoseconds: u64 = undefined;
-    if (clock_id == 0) {
+    if (wall) {
         const now = rtc.realtimeNow();
         seconds = now.sec;
         nanoseconds = now.nsec;
@@ -1919,7 +1942,7 @@ fn sysReadv(frame: *idt.InterruptFrame) void {
             const page_offset: usize = @truncate(addr & 0xFFF);
             const chunk = @min(remaining, types.PAGE_SIZE - page_offset);
 
-            if (vmm.translate(current.page_table, addr)) |phys| {
+            if (syscall.userPageForWrite(current.page_table, addr)) |phys| {
                 const ptr: [*]u8 = @ptrFromInt(hhdm.physToVirt(phys));
                 const n = read_fn(desc, ptr, chunk);
                 if (n <= 0) {
@@ -2219,7 +2242,7 @@ fn sysPread64(frame: *idt.InterruptFrame) void {
         const page_offset: usize = @truncate(addr & 0xFFF);
         const chunk = @min(remaining, types.PAGE_SIZE - page_offset);
 
-        if (vmm.translate(current.page_table, addr)) |phys| {
+        if (syscall.userPageForWrite(current.page_table, addr)) |phys| {
             const ptr: [*]u8 = @ptrFromInt(hhdm.physToVirt(phys));
             const n = read_fn(desc, ptr, chunk);
             if (n <= 0) break;
@@ -2580,15 +2603,9 @@ fn sysFcntl(frame: *idt.InterruptFrame) void {
                 // struct flock { short l_type; ... } — l_type is first field (2 bytes on x86_64)
                 // Linux flock: l_type=i16 at offset 0, then l_whence=i16, l_start=i64, l_len=i64, l_pid=i32
                 const F_UNLCK: u16 = 2;
-                const pte = vmm.translate(proc.page_table, arg);
-                if (pte != null) {
-                    const phys = pte.? & ~@as(u64, 0xFFF);
-                    const off: usize = @truncate(arg & 0xFFF);
-                    const base: [*]u8 = @ptrFromInt(hhdm.physToVirt(phys));
-                    // Write F_UNLCK to l_type (first 2 bytes)
-                    base[off] = @truncate(F_UNLCK);
-                    base[off + 1] = 0;
-                }
+                // Write F_UNLCK to l_type (first 2 bytes)
+                const l_type: [2]u8 = .{ @truncate(F_UNLCK), 0 };
+                if (syscall.validateUserBuffer(arg, 2)) _ = syscall.copyToUser(proc.page_table, arg, &l_type);
             }
             frame.rax = 0;
         },
@@ -2772,7 +2789,7 @@ fn sysGetcpu(frame: *idt.InterruptFrame) void {
 /// newfstatat(dirfd, pathname, statbuf, flags) — nr 262
 /// Like stat but relative to a directory fd. AT_FDCWD supported.
 fn sysNewfstatat(frame: *idt.InterruptFrame) void {
-    const dirfd = frame.rdi;
+    const dirfd = dirfdArg(frame.rdi);
     const path_addr = frame.rsi;
     const buf_addr = frame.rdx;
     const flags = frame.r10;
@@ -2860,7 +2877,7 @@ fn sysNewfstatat(frame: *idt.InterruptFrame) void {
 /// faccessat(dirfd, pathname, mode, flags) — nr 269
 /// Like access but relative to a directory fd. AT_FDCWD supported.
 fn sysFaccessat(frame: *idt.InterruptFrame) void {
-    const dirfd = frame.rdi;
+    const dirfd = dirfdArg(frame.rdi);
 
     if (@as(i64, @bitCast(dirfd)) == vfs.AT_FDCWD) {
         frame.rdi = frame.rsi;
@@ -3192,13 +3209,13 @@ fn sysGetsockopt(frame: *idt.InterruptFrame) void {
     }
 
     if (optval_ptr != 0) {
-        if (vmm.translate(proc.page_table, optval_ptr)) |phys| {
+        if (syscall.userPageForWrite(proc.page_table, optval_ptr)) |phys| {
             const p: *align(1) u32 = @ptrFromInt(hhdm.physToVirt(phys));
             p.* = val;
         }
     }
     if (optlen_ptr != 0) {
-        if (vmm.translate(proc.page_table, optlen_ptr)) |phys| {
+        if (syscall.userPageForWrite(proc.page_table, optlen_ptr)) |phys| {
             const p: *align(1) u32 = @ptrFromInt(hhdm.physToVirt(phys));
             p.* = 4;
         }
@@ -3212,10 +3229,13 @@ fn sysClockGetres(frame: *idt.InterruptFrame) void {
     const clock_id = frame.rdi;
     const res_addr = frame.rsi;
 
-    // Support CLOCK_REALTIME (0) and CLOCK_MONOTONIC (1)
-    if (clock_id > 1) {
-        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
-        return;
+    // The clocks sysClockGettime serves.
+    switch (clock_id) {
+        0, 1, 4, 5, 6, 7 => {},
+        else => {
+            frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+            return;
+        },
     }
 
     // If res is NULL, just return success (per POSIX)
@@ -3248,7 +3268,7 @@ fn sysClockGetres(frame: *idt.InterruptFrame) void {
 /// unlinkat(dirfd, pathname, flags) — nr 261
 /// AT_FDCWD support. AT_REMOVEDIR flag delegates to rmdir.
 fn sysUnlinkat(frame: *idt.InterruptFrame) void {
-    const dirfd = frame.rdi;
+    const dirfd = dirfdArg(frame.rdi);
     const AT_REMOVEDIR: u64 = 0x200;
 
     // (debug logging removed — was accidentally breaking unlinkat by returning ESRCH)
@@ -3342,8 +3362,8 @@ fn sysUnlinkat(frame: *idt.InterruptFrame) void {
 /// renameat(olddirfd, oldpath, newdirfd, newpath) — nr 263
 /// AT_FDCWD support only.
 fn sysRenameat(frame: *idt.InterruptFrame) void {
-    const olddirfd = frame.rdi;
-    const newdirfd = frame.rdx;
+    const olddirfd = dirfdArg(frame.rdi);
+    const newdirfd = dirfdArg(frame.rdx);
 
     if (@as(i64, @bitCast(olddirfd)) != vfs.AT_FDCWD or @as(i64, @bitCast(newdirfd)) != vfs.AT_FDCWD) {
         frame.rax = @bitCast(@as(i64, -errno.EBADF));
@@ -3359,7 +3379,7 @@ fn sysRenameat(frame: *idt.InterruptFrame) void {
 /// mkdirat(dirfd, pathname, mode) — nr 266
 /// AT_FDCWD support.
 fn sysMkdirat(frame: *idt.InterruptFrame) void {
-    const dirfd = frame.rdi;
+    const dirfd = dirfdArg(frame.rdi);
 
     if (@as(i64, @bitCast(dirfd)) == vfs.AT_FDCWD) {
         // Shift: pathname→rdi, mode→rsi
@@ -3564,9 +3584,16 @@ fn sysFstatfs(frame: *idt.InterruptFrame) void {
 
 /// prctl(option, arg2, arg3, arg4, arg5) — nr 157
 fn sysPrctl(frame: *idt.InterruptFrame) void {
+    // PR_ZIGIX_TRACE: arg2 is the caller's new trace level (Process.trace_level).
+    if (frame.rdi == PR_ZIGIX_TRACE) {
+        if (scheduler.currentProcess()) |p| p.trace_level = @truncate(@min(frame.rsi, 2));
+    }
     // PR_SET_NAME = 15, others: return 0
     frame.rax = 0;
 }
+
+/// Zigix-only prctl option ("ZGIX"): set the caller's syscall trace level.
+pub const PR_ZIGIX_TRACE: u64 = 0x5A47_4958;
 
 /// clock_nanosleep(clockid, flags, request, remain) — nr 230
 /// Shift args and delegate to nanosleep.
@@ -3614,7 +3641,7 @@ fn sysFchownat(frame: *idt.InterruptFrame) void {
 /// readlinkat(dirfd, pathname, buf, bufsiz) — nr 267
 /// Check AT_FDCWD, shift args, delegate to readlink.
 fn sysReadlinkat(frame: *idt.InterruptFrame) void {
-    const dirfd = frame.rdi;
+    const dirfd = dirfdArg(frame.rdi);
     if (@as(i64, @bitCast(dirfd)) != vfs.AT_FDCWD) {
         frame.rax = @bitCast(@as(i64, -errno.EBADF));
         return;
@@ -3844,10 +3871,10 @@ fn sysPreadv(frame: *idt.InterruptFrame) void {
             const page_offset: usize = @truncate(addr & 0xFFF);
             const chunk = @min(remaining, types.PAGE_SIZE - page_offset);
 
-            const phys = vmm.translate(current.page_table, addr) orelse blk: {
+            const phys = syscall.userPageForWrite(current.page_table, addr) orelse blk: {
                 const fault = @import("../mm/fault.zig");
                 if (fault.demandPageUser(addr)) {
-                    break :blk vmm.translate(current.page_table, addr) orelse break;
+                    break :blk syscall.userPageForWrite(current.page_table, addr) orelse break;
                 }
                 break;
             };
@@ -3880,7 +3907,7 @@ fn sysPreadv(frame: *idt.InterruptFrame) void {
 /// statx(dirfd, pathname, flags, mask, statxbuf) — nr 332
 /// Extended stat. Zig uses this for fileLength() and filePathKind().
 fn sysStatx(frame: *idt.InterruptFrame) void {
-    const dirfd = frame.rdi;
+    const dirfd = dirfdArg(frame.rdi);
     const path_addr = frame.rsi;
     const flags: u32 = @truncate(frame.rdx);
     // mask in r10 (ignored — we fill everything)
@@ -4230,7 +4257,7 @@ fn sysFchdir(frame: *idt.InterruptFrame) void {
 /// utimensat(dirfd, pathname, times, flags) — nr 320
 /// Update file timestamps. times is struct timespec[2] or NULL (set to current time).
 fn sysUtimensat(frame: *idt.InterruptFrame) void {
-    const dirfd = frame.rdi;
+    const dirfd = dirfdArg(frame.rdi);
     const path_addr = frame.rsi;
     // times_addr = rdx, flags = r10
 
@@ -4364,7 +4391,7 @@ fn sysSymlink(frame: *idt.InterruptFrame) void {
 
 /// symlinkat(target, newdirfd, linkpath) — nr 266
 fn sysSymlinkat(frame: *idt.InterruptFrame) void {
-    const newdirfd = frame.rsi;
+    const newdirfd = dirfdArg(frame.rsi);
 
     if (@as(i64, @bitCast(newdirfd)) != vfs.AT_FDCWD) {
         frame.rax = @bitCast(@as(i64, -errno.EBADF));
@@ -4471,8 +4498,8 @@ fn sysLink(frame: *idt.InterruptFrame) void {
 
 /// linkat(olddirfd, oldpath, newdirfd, newpath, flags) — nr 265
 fn sysLinkat(frame: *idt.InterruptFrame) void {
-    const olddirfd = frame.rdi;
-    const newdirfd = frame.rdx;
+    const olddirfd = dirfdArg(frame.rdi);
+    const newdirfd = dirfdArg(frame.rdx);
 
     if (@as(i64, @bitCast(olddirfd)) != vfs.AT_FDCWD or @as(i64, @bitCast(newdirfd)) != vfs.AT_FDCWD) {
         frame.rax = @bitCast(@as(i64, -errno.EBADF));
@@ -5015,7 +5042,7 @@ fn sysMknod(frame: *idt.InterruptFrame) void {
 
 /// mknodat(dirfd, pathname, mode, dev) — nr 259
 fn sysMknodat(frame: *idt.InterruptFrame) void {
-    const dirfd = frame.rdi;
+    const dirfd = dirfdArg(frame.rdi);
     if (@as(i64, @bitCast(dirfd)) == vfs.AT_FDCWD) {
         frame.rdi = frame.rsi;
         frame.rsi = frame.rdx;
@@ -5383,14 +5410,12 @@ fn sysGetxattr(frame: *idt.InterruptFrame) void {
             }
             // Copy value to user buffer
             if (value_addr != 0 and vlen > 0) {
-                const phys = vmm.translate(current.page_table, value_addr) orelse {
+                if (!syscall.validateUserBuffer(value_addr, vlen) or
+                    !syscall.copyToUser(current.page_table, value_addr, node.xattrs[i].value[0..vlen]))
+                {
                     frame.rax = @bitCast(@as(i64, -errno.EFAULT));
                     return;
-                };
-                const base: [*]u8 = @ptrFromInt(hhdm.physToVirt(phys & ~@as(u64, 0xFFF)));
-                const off: usize = @truncate(value_addr & 0xFFF);
-                const copy_len = @min(vlen, @as(u16, @truncate(types.PAGE_SIZE - off)));
-                for (0..copy_len) |k| base[off + k] = node.xattrs[i].value[k];
+                }
             }
             frame.rax = vlen;
             return;
@@ -5440,7 +5465,7 @@ fn sysListxattr(frame: *idt.InterruptFrame) void {
 
     // Copy names to user buffer (null-separated)
     if (list_addr != 0 and total > 0) {
-        const phys = vmm.translate(current.page_table, list_addr) orelse {
+        const phys = syscall.userPageForWrite(current.page_table, list_addr) orelse {
             frame.rax = @bitCast(@as(i64, -errno.EFAULT));
             return;
         };

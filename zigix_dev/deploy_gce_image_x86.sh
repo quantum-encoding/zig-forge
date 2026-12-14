@@ -61,6 +61,14 @@ build_all() {
         (cd "$src" && zig build) || { echo "ERROR: userspace/$prog failed to build" >&2; exit 1; }
         cp "$src/zig-out/bin/$prog" "$EXTRA_DIR/$prog"
     done
+    # Prebuilt binaries from outside this tree (ZIGIX_EXTRA_BINS=<dir>): each
+    # file lands in /bin under its own name.
+    if [ -n "${ZIGIX_EXTRA_BINS:-}" ]; then
+        [ -d "$ZIGIX_EXTRA_BINS" ] || { echo "ERROR: ZIGIX_EXTRA_BINS=$ZIGIX_EXTRA_BINS is not a directory" >&2; exit 1; }
+        for f in "$ZIGIX_EXTRA_BINS"/*; do
+            [ -f "$f" ] && cp "$f" "$EXTRA_DIR/$(basename "$f")"
+        done
+    fi
     echo "       $(ls "$EXTRA_DIR" 2>/dev/null | wc -l | tr -d ' ') binaries"
 
     echo "[4/5] Creating ext4 root filesystem..."

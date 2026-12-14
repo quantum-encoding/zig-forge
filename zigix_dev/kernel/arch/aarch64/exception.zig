@@ -289,6 +289,27 @@ pub fn dumpExcRing() void {
     dump_in_progress = false;
 }
 
+/// The CPU is leaving its kernel stack for good (the process on it died or
+/// was switched out mid-handler), so a fault it was handling there will never
+/// return to clear the re-entrancy guard. Without this the guard stays set
+/// and every later kernel-mode fault on user memory on that CPU, such as a
+/// write to a copy-on-write page, is taken for a nested one and is fatal to
+/// its process.
+pub fn kernelStackAbandoned(cpu_id: u32) void {
+    if (cpu_id < smp.MAX_CPUS) kernel_fault_depth[cpu_id] = 0;
+}
+
+/// True if `addr` is memory of the running process: a page it has, or an
+/// address one of its mappings covers.
+fn isCurrentUserMemory(addr: u64) bool {
+    const proc = scheduler.currentProcess() orelse return false;
+    if (vmm.getPTE(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(addr & ~@as(u64, 0xFFF)))) |pte| {
+        if (pte.isValid() and pte.isUser()) return true;
+    }
+    const vp = process.getVmaOwner(proc);
+    return vma.findVma(&vp.vmas, addr) != null;
+}
+
 /// Device probe fault flag — set by data_abort_same when an MMIO read to
 /// device memory (< 0x40000000) triggers an external abort. Used by PCI
 /// config space reads to detect non-existent devices (Linux fixup_exception pattern).
@@ -761,20 +782,22 @@ export fn handleSyncException(frame: *TrapFrame) void {
             // user VMA, handle it like a normal page fault. Otherwise halt.
             const far = getFaultAddress();
 
-            // Device memory probe fault (ECAM/MMIO external abort).
-            // QEMU raises SError/data abort for reads to non-existent PCI devices.
-            // Skip the faulting load and set a flag so the caller returns 0xFFFFFFFF.
-            if (far < 0x40000000) {
-                @as(*volatile bool, @ptrCast(&device_probe_faulted)).* = true;
-                frame.elr += 4;
-                return;
-            }
-
             // Read TPIDR_EL1 directly — smp.current() panics if TPIDR_EL1 is 0
             // (not yet initialized during early boot before smp.initBsp()).
             const tpidr = asm volatile ("mrs %[ret], TPIDR_EL1"
                 : [ret] "=r" (-> usize),
             );
+
+            // Device memory probe fault (ECAM/MMIO external abort).
+            // QEMU raises SError/data abort for reads to non-existent PCI devices.
+            // Skip the faulting load and set a flag so the caller returns 0xFFFFFFFF.
+            // Programs live below 1 GiB too: a fault on the running process's
+            // own memory is a page fault to resolve, never an access to skip.
+            if (far < 0x40000000 and !(tpidr != 0 and isCurrentUserMemory(far))) {
+                @as(*volatile bool, @ptrCast(&device_probe_faulted)).* = true;
+                frame.elr += 4;
+                return;
+            }
             const cpu_id: u32 = if (tpidr != 0)
                 @as(*smp.PerCpu, @ptrFromInt(tpidr)).cpu_id
             else

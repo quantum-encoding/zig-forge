@@ -65,6 +65,27 @@ if $GREP -q '\[poll-test\] PASS' "$BOOT_LOG"; then poll=PASS
 elif $GREP -q '\[poll-test\] FAIL' "$BOOT_LOG"; then poll=FAIL
 else poll=N/A; fi
 poll_detail=$($GREP -oE '\[poll-test\] Results: [0-9]+/[0-9]+' "$BOOT_LOG" | tail -1 | $GREP -oE '[0-9]+/[0-9]+')
+# sentinel-test (http_sentinel's demo client): PASS / FAIL / (absent = not on the image)
+if $GREP -q '\[sentinel-test\] PASS' "$BOOT_LOG"; then sentinel=PASS
+elif $GREP -q '\[sentinel-test\] FAIL' "$BOOT_LOG"; then sentinel=FAIL
+else sentinel=N/A; fi
+# cow-test, uaccess-test: PASS / FAIL / (absent = image predates the test)
+if $GREP -q '\[cow-test\] PASS' "$BOOT_LOG"; then cow=PASS
+elif $GREP -q '\[cow-test\] FAIL' "$BOOT_LOG"; then cow=FAIL
+else cow=N/A; fi
+cow_detail=$($GREP -oE '\[cow-test\] Results: [0-9]+/[0-9]+' "$BOOT_LOG" | tail -1 | $GREP -oE '[0-9]+/[0-9]+')
+if $GREP -q '\[uaccess-test\] PASS' "$BOOT_LOG"; then uaccess=PASS
+elif $GREP -q '\[uaccess-test\] FAIL' "$BOOT_LOG"; then uaccess=FAIL
+else uaccess=N/A; fi
+uaccess_detail=$($GREP -oE '\[uaccess-test\] Results: [0-9]+/[0-9]+' "$BOOT_LOG" | tail -1 | $GREP -oE '[0-9]+/[0-9]+')
+# Fetches from the internet by hostname, plain and over TLS. Reported, not
+# gated: they depend on the VM's route out and on a remote site.
+if $GREP -q '\[sentinel-ext\] PASS' "$BOOT_LOG"; then ext_http=PASS
+elif $GREP -q '\[sentinel-ext\] FAIL' "$BOOT_LOG"; then ext_http=FAIL
+else ext_http=N/A; fi
+if $GREP -q '\[sentinel-tls\] PASS' "$BOOT_LOG"; then ext_https=PASS
+elif $GREP -q '\[sentinel-tls\] FAIL' "$BOOT_LOG"; then ext_https=FAIL
+else ext_https=N/A; fi
 # CPUs the fpu-test workers reported running on (absent = no getcpu / old image)
 spread=$($GREP -oE '\[smp-spread\] user code ran on [0-9]+ CPUs' "$BOOT_LOG" | tail -1 | $GREP -oE '[0-9]+')
 txq=$($GREP -c 'TX queue [0-9]* created' "$BOOT_LOG")
@@ -115,6 +136,9 @@ verdict=PASS
 [ "$faults_after" -eq 0 ] || verdict=FAIL
 [ "$fpu" != FAIL ] || verdict=FAIL
 [ "$poll" != FAIL ] || verdict=FAIL
+[ "$sentinel" != FAIL ] || verdict=FAIL
+[ "$cow" != FAIL ] || verdict=FAIL
+[ "$uaccess" != FAIL ] || verdict=FAIL
 # With more than one CPU online, user code has to have run on more than one.
 if [ -n "${spread:-}" ] && [ "${cpus:-1}" -gt 1 ] && [ "$spread" -lt 2 ]; then verdict=FAIL; fi
 
@@ -129,6 +153,10 @@ if [ -n "${spread:-}" ] && [ "${cpus:-1}" -gt 1 ] && [ "$spread" -lt 2 ]; then v
   echo "SIMD state      : ${fpu} ${fpu_detail:-}"
   echo "user code on    : ${spread:-N/A} CPUs"
   echo "poll + sockets  : ${poll} ${poll_detail:-}"
+  echo "memory after fork: ${cow} ${cow_detail:-}"
+  echo "refused pointers: ${uaccess} ${uaccess_detail:-}"
+  echo "http_sentinel   : ${sentinel}"
+  echo "internet (not gated): http by name ${ext_http}, https ${ext_https}"
   echo "gvnic queues    : TX=$txq RX=$rxq (multi-queue if >1 each)"
   echo "reached login:  : $([ "${login:-0}" -ge 1 ] && echo yes || echo NO)"
   echo "boot faults     : ${faults:-?}"

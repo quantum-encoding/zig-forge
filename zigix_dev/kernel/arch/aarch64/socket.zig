@@ -18,7 +18,113 @@ pub const IPPROTO_UDP: u16 = 17;
 pub const S_IFSOCK: u32 = 0o140000;
 
 const MAX_SOCKETS: usize = 512;
-const UDP_RX_BUF_SIZE: usize = 2048;
+// --- UDP receive queues ---
+//
+// A UDP socket receives whole datagrams, each with the address it came from:
+// recvfrom/recvmsg return exactly one, never a join of two, and tell the
+// caller who sent it. Datagrams wait in a pool shared by all sockets; each
+// socket queues indices into it. A datagram that finds its socket's queue or
+// the pool full is dropped, which UDP allows. All of it is under socket_lock.
+
+/// Largest payload kept: what fits one unfragmented Ethernet frame.
+pub const UDP_DGRAM_MAX: usize = 1472;
+const UDP_POOL_SIZE: usize = 64;
+const UDP_QUEUE_LEN: usize = 8;
+
+const UdpDatagram = struct {
+    src_ip: u32 = 0,
+    src_port: u16 = 0,
+    len: u16 = 0,
+    in_use: bool = false,
+    data: [UDP_DGRAM_MAX]u8 = undefined,
+};
+
+var udp_pool: [UDP_POOL_SIZE]UdpDatagram = @splat(.{});
+
+/// Queue `data` from src_ip:src_port on `sock`. False if it was dropped.
+/// The caller holds socket_lock.
+fn udpEnqueueLocked(sock: *Socket, src_ip: u32, src_port: u16, data: []const u8) bool {
+    if (sock.udp_q_count >= UDP_QUEUE_LEN) return false;
+    for (0..UDP_POOL_SIZE) |i| {
+        const dg = &udp_pool[i];
+        if (dg.in_use) continue;
+        const len = @min(data.len, UDP_DGRAM_MAX);
+        dg.in_use = true;
+        dg.src_ip = src_ip;
+        dg.src_port = src_port;
+        dg.len = @intCast(len);
+        for (0..len) |j| dg.data[j] = data[j];
+        const tail = (@as(usize, sock.udp_q_head) + sock.udp_q_count) % UDP_QUEUE_LEN;
+        sock.udp_q[tail] = @intCast(i);
+        sock.udp_q_count += 1;
+        return true;
+    }
+    return false;
+}
+
+/// Return every datagram queued on `sock` to the pool. Caller holds socket_lock.
+fn udpFlushLocked(sock: *Socket) void {
+    while (sock.udp_q_count > 0) {
+        udp_pool[sock.udp_q[sock.udp_q_head]].in_use = false;
+        sock.udp_q_head = @intCast((@as(usize, sock.udp_q_head) + 1) % UDP_QUEUE_LEN);
+        sock.udp_q_count -= 1;
+    }
+}
+
+pub const UdpReceived = struct {
+    /// Bytes copied out.
+    len: usize,
+    /// Size of the datagram; larger than `len` if it was truncated.
+    full_len: usize,
+    src_ip: u32,
+    src_port: u16,
+};
+
+/// Move the oldest datagram queued on `sock` into `out` (what does not fit is
+/// discarded) and report its size and sender. Null if none is queued; then
+/// `waiter_pid`, unless 0, is recorded as the process to wake when one comes.
+pub fn udpReceive(sock: *Socket, out: []u8, waiter_pid: u64) ?UdpReceived {
+    socket_lock.acquire();
+    defer socket_lock.release();
+    if (sock.udp_q_count == 0) {
+        if (waiter_pid != 0) sock.blocked_pid = waiter_pid;
+        return null;
+    }
+    const dg = &udp_pool[sock.udp_q[sock.udp_q_head]];
+    const n: usize = @min(out.len, dg.len);
+    for (0..n) |i| out[i] = dg.data[i];
+    const got = UdpReceived{ .len = n, .full_len = dg.len, .src_ip = dg.src_ip, .src_port = dg.src_port };
+    dg.in_use = false;
+    sock.udp_q_head = @intCast((@as(usize, sock.udp_q_head) + 1) % UDP_QUEUE_LEN);
+    sock.udp_q_count -= 1;
+    return got;
+}
+
+var next_udp_port: u16 = 49152;
+
+/// Give an unbound UDP socket a local port from the dynamic range, so replies
+/// to what it sends can find it. A socket that already has a port keeps it.
+pub fn udpEnsurePort(sock: *Socket) void {
+    socket_lock.acquire();
+    defer socket_lock.release();
+    if (sock.bound_port != 0) return;
+    var tries: usize = 0;
+    while (tries < 16384) : (tries += 1) {
+        const candidate = next_udp_port;
+        next_udp_port = if (next_udp_port == 65535) 49152 else next_udp_port + 1;
+        var taken = false;
+        for (0..MAX_SOCKETS) |i| {
+            if (sockets[i].in_use and sockets[i].sock_type == SOCK_DGRAM and sockets[i].bound_port == candidate) {
+                taken = true;
+                break;
+            }
+        }
+        if (!taken) {
+            sock.bound_port = candidate;
+            return;
+        }
+    }
+}
 
 /// Hard capacity of every accept queue. The effective per-socket limit is
 /// min(listen() backlog, ACCEPT_QUEUE_SIZE) — see Socket.backlog.
@@ -32,9 +138,10 @@ pub const Socket = struct {
     remote_ip: u32,
     remote_port: u16,
     tcp_conn_idx: usize, // Index into tcp.connections[]
-    udp_rx_buf: [UDP_RX_BUF_SIZE]u8,
-    udp_rx_head: u16,
-    udp_rx_count: u16,
+    // Datagrams waiting to be received, oldest first: indices into udp_pool
+    udp_q: [UDP_QUEUE_LEN]u8,
+    udp_q_head: u8,
+    udp_q_count: u8,
     // For raw ICMP sockets
     icmp_rx_buf: [256]u8,
     icmp_rx_len: u16,
@@ -80,9 +187,9 @@ fn emptySocket() Socket {
         .remote_ip = 0,
         .remote_port = 0,
         .tcp_conn_idx = 0,
-        .udp_rx_buf = @as([UDP_RX_BUF_SIZE]u8, @splat(0)),
-        .udp_rx_head = 0,
-        .udp_rx_count = 0,
+        .udp_q = @splat(0),
+        .udp_q_head = 0,
+        .udp_q_count = 0,
         .icmp_rx_buf = @as([256]u8, @splat(0)),
         .icmp_rx_len = 0,
         .icmp_rx_ready = false,
@@ -208,25 +315,10 @@ fn socketRead(desc: *vfs.FileDescription, buf: [*]u8, count: usize) isize {
         // TCP read — tcp.recvData acquires tcp_lock internally
         return tcp.recvData(tcp_conn_idx, buf[0..count]);
     } else if (sock_type == SOCK_DGRAM) {
-        // UDP read — lock around ring buffer access
-        socket_lock.acquire();
-
-        if (sock.udp_rx_count == 0) {
-            if (scheduler.currentProcess()) |proc| {
-                sock.blocked_pid = proc.pid;
-            }
-            socket_lock.release();
-            return -@as(isize, 11); // EAGAIN
-        }
-        const to_copy: usize = if (count > sock.udp_rx_count) @as(usize, sock.udp_rx_count) else count;
-        for (0..to_copy) |i| {
-            buf[i] = sock.udp_rx_buf[(sock.udp_rx_head +% @as(u16, @truncate(i))) % UDP_RX_BUF_SIZE];
-        }
-        sock.udp_rx_head = (sock.udp_rx_head +% @as(u16, @truncate(to_copy))) % @as(u16, UDP_RX_BUF_SIZE);
-        sock.udp_rx_count -= @truncate(to_copy);
-
-        socket_lock.release();
-        return @intCast(to_copy);
+        // UDP read: one datagram; what does not fit the buffer is discarded.
+        const pid: u64 = if (scheduler.currentProcess()) |proc| proc.pid else 0;
+        const got = udpReceive(sock, buf[0..count], pid) orelse return -@as(isize, 11); // EAGAIN
+        return @intCast(got.len);
     } else if (sock_type == SOCK_RAW and protocol == IPPROTO_ICMP) {
         // Raw ICMP socket — lock around ICMP rx buffer access
         socket_lock.acquire();
@@ -252,6 +344,9 @@ fn socketRead(desc: *vfs.FileDescription, buf: [*]u8, count: usize) isize {
 
 fn socketWrite(desc: *vfs.FileDescription, buf: [*]const u8, count: usize) isize {
     const idx = getSocketIndex(desc.inode) orelse return 0;
+
+    // A datagram socket needs a source port before it sends, for the replies.
+    if (sockets[idx].sock_type == SOCK_DGRAM) udpEnsurePort(&sockets[idx]);
 
     // Snapshot socket state under lock, release before calling TCP/UDP
     socket_lock.acquire();
@@ -299,6 +394,7 @@ fn socketClose(desc: *vfs.FileDescription) void {
         }
     }
 
+    udpFlushLocked(sock);
     sock.in_use = false;
     socket_lock.release();
 
@@ -315,8 +411,7 @@ fn socketClose(desc: *vfs.FileDescription) void {
 // --- UDP delivery callback ---
 
 fn deliverUdp(dst_port: u16, src_ip: u32, src_port: u16, data: []const u8) void {
-    _ = src_ip;
-    _ = src_port;
+    if (dst_port == 0) return; // no socket is ever bound to port 0
 
     var wake_pid: u64 = 0;
 
@@ -326,14 +421,10 @@ fn deliverUdp(dst_port: u16, src_ip: u32, src_port: u16, data: []const u8) void 
     for (0..MAX_SOCKETS) |i| {
         if (sockets[i].in_use and sockets[i].sock_type == SOCK_DGRAM and sockets[i].bound_port == dst_port) {
             const sock = &sockets[i];
-            const space = UDP_RX_BUF_SIZE - @as(usize, sock.udp_rx_count);
-            const to_copy = if (data.len > space) space else data.len;
-
-            for (0..to_copy) |j| {
-                const pos = (sock.udp_rx_head +% @as(u16, @truncate(sock.udp_rx_count)) +% @as(u16, @truncate(j))) % UDP_RX_BUF_SIZE;
-                sock.udp_rx_buf[pos] = data[j];
+            if (!udpEnqueueLocked(sock, src_ip, src_port, data)) {
+                socket_lock.release();
+                return;
             }
-            sock.udp_rx_count += @truncate(to_copy);
 
             // Save PID to wake outside the lock
             if (sock.blocked_pid != 0) {
@@ -496,7 +587,7 @@ pub fn checkReadiness(inode: *vfs.Inode) u32 {
     const is_listening = sock.listening;
     const sock_type = sock.sock_type;
     const tcp_conn_idx = sock.tcp_conn_idx;
-    const udp_rx_count = sock.udp_rx_count;
+    const udp_rx_count = sock.udp_q_count;
     const icmp_rx_ready = sock.icmp_rx_ready;
     const accept_count = sock.accept_count;
     socket_lock.release();

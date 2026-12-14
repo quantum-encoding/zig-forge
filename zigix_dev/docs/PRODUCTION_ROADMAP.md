@@ -36,8 +36,8 @@ concrete bugs in parallel, then bringing x86 to parity.
 | Process / scheduler | PARTIAL | PARTIAL | Preemptive round-robin, no priorities/fairness on either. |
 | Syscall ABI | PARTIAL | PARTIAL | Broad Linux ABI; both have stubs. `poll`/`select` readiness is real on both; aarch64 lacks `pselect6`. |
 | Filesystem | PARTIAL | PARTIAL | Shared code; ext3 journal replay real; no fsck; crash-consistency unproven. |
-| Networking | PARTIAL | PARTIAL | Shared TCP; no window scaling/SACK (64 KB ceiling); small buffers. |
-| Security hardening | PARTIAL | PARTIAL | x86: no SMEP/SMAP/ASLR. aarch64: PAN+BTI on (ahead), but PAuth not enforced, weak ASLR, no KASLR, W+X allowed. |
+| Networking | PARTIAL | PARTIAL | Shared TCP; no window scaling/SACK (64 KB ceiling); small buffers. DNS over UDP and HTTPS work from a stock client; no IPv6. |
+| Security hardening | PARTIAL | PARTIAL | x86: no SMEP/SMAP/ASLR. aarch64: PAN+BTI on, but the kernel shares the lower address half with user code (checked per pointer, not by layout), PAuth not enforced, weak ASLR, no KASLR, W+X allowed. |
 | Interrupts & timers | PARTIAL | PARTIAL→PROD | aarch64 GICv3 per-CPU redistributor solid; x86 LAPIC per-CPU timers, clock from the TSC. |
 | Drivers | PARTIAL | PARTIAL | Broad cloud coverage; thin error/recovery paths. |
 | Stability / fault handling | PARTIAL | PARTIAL | Userspace faults isolated; **any kernel fault halts the CPU** on both. |
@@ -183,6 +183,62 @@ FDT CPU-count parsing (local QEMU boots 2 of -smp 4).
    kernel-stack parking claim (`kstack_parked_cpu`) along with the runqueues.
 
 ### Tier 2 — security hardening
+- ~~x86: kernel writes to user memory bypass page protection.~~ **DONE
+  2026-12-15.** The x86 kernel writes to user buffers through its direct map
+  of physical memory, which is always writable, so nothing the CPU enforces
+  applied: after `fork`, a `read()`, `clock_gettime()` or `uname()` in the
+  child wrote into the page still shared with the parent, and a write into a
+  read-only mapping went through. Every such write (`read`, `readv`, `pread`,
+  `copyToUser` and its 45 callers, signal frames, `clone` tid, `getsockopt`,
+  xattr, `fcntl` lock) now gets its page from `syscall.userPageForWrite`:
+  user-accessible and writable, copy-on-write resolved first, EFAULT where the
+  process itself could not write. zinit's `[cow-test]` covers it (the previous
+  kernel scores 1/4 on its first four checks).
+- ~~aarch64: syscalls follow pointers into kernel memory.~~ **DONE
+  2026-12-15.** 64 pointer checks in 41 syscalls used `vmm.translate`, which
+  also finds the kernel's own identity mapping, so `faccessat` or `chdir` with
+  a path inside the kernel image read it, and write-type calls (`getcwd`,
+  `clock_gettime`, `set_tid_address` at exit, ...) could write it. They use
+  `userAddrOk` now (user-accessible page, faulted in if needed; this also
+  ends the false EFAULT for memory not touched yet, e.g. `prlimit64`), and
+  addresses past 48 bits are refused before the table walk. `mmap(MAP_FIXED)`,
+  the ELF loader and `brk` refuse ranges that touch RAM or the shared second
+  512 GiB (`vmm.userRangeAllowed`): a user page mapped there replaced the
+  kernel's own view of that address in that process. zinit's `[uaccess-test]`
+  covers these (the previous kernel fails four of its checks and takes a
+  kernel data abort on a fifth).
+- ~~aarch64: kernel-mode faults on user memory mishandled.~~ **DONE
+  2026-12-15.** Two bugs in the kernel-mode data abort path. A fault on any
+  address below 1 GiB was taken for a device probe and the faulting
+  instruction skipped, so a kernel write to a copy-on-write page of a
+  program's own data or heap was dropped without error (`[cow-test]`, static
+  page check). And a process killed from inside that handler left the CPU's
+  re-entrancy guard set for good, after which every recoverable fault on that
+  CPU killed its process (`[uaccess-test]`, last check; the previous kernel
+  does not reach login once it has run the read-only-write probe).
+- ~~aarch64: a `read()` into memory the caller may not write wedges every
+  pipe.~~ **DONE 2026-12-15.** File read functions write straight into the
+  user buffer, and the pipe one does it holding the one lock all pipes share.
+  A buffer in a read-only mapping faulted there, the process was ended, and
+  the lock was never released: the next pipe call on any CPU spun with
+  interrupts off. `read`, `readv`, `preadv` and `pread64` now make the buffer
+  writable first (`ensureUserWritable`: mapped, user, copy-on-write resolved)
+  and return EFAULT if they cannot.
+- **Still open, aarch64 address-space layout.** The kernel lives in the lower
+  half with user code (TTBR1 is off), which is what made all of the above
+  possible. Moving it to the upper half removes the class; until then:
+  pointer checks cover the first byte's page of a buffer, not its length; a
+  heap or mapping that grows into the device window below 1 GiB replaces the
+  kernel's view of those devices in that process; `mremap` is not range-checked
+  beyond the mmap region it allocates from; and outside the four read calls
+  a kernel write to a page the process may not write (a result struct into a
+  read-only mapping) ends the process (exit 139) where Linux returns EFAULT.
+  A process ended that way while its syscall holds a kernel lock leaves the
+  lock held; the read paths were the known case, the others are not audited.
+- **Still open, x86.** `readv`/`pread` report a short count, not EFAULT, when
+  the buffer becomes unwritable part-way; the checked write path is not yet
+  backed by SMAP (item 6), so a new direct-map write that skips it would not
+  fault.
 6. x86: enable CR4.SMEP|SMAP + STAC/CLAC around user-copy helpers.
 7. aarch64: enforce PAuth (program `APIAKey_EL1`, set SCTLR `EnIA`, emit PAC/AUT
    on kernel returns); reject `W|X` in `mprotect`.
@@ -207,6 +263,23 @@ FDT CPU-count parsing (local QEMU boots 2 of -smp 4).
     2026-12-14**; make silent-success stubs (`prctl`, `setitimer`,
     `sigaltstack`, ...) either correct or honestly ENOSYS so libc fallbacks
     trigger. `setsockopt`/`getsockopt` still accept options they do not apply.
+    **Network client path, 2026-12-15.** A stock `std.http.Client` (no libc)
+    now resolves a hostname and fetches over HTTP and HTTPS on both arches.
+    What it took: UDP sockets queue whole datagrams with their sender
+    (`recvfrom`/`recvmsg` fill in the address, one datagram per call,
+    `MSG_TRUNC`), get a local port at `bind(port 0)` or first send so replies
+    reach them, and honour `MSG_DONTWAIT`; `sendmmsg`; a 32-bit `AT_FDCWD` is
+    sign-extended; clock ids 4 to 7 are accepted; x86 SIGKILL wakes a blocked
+    process. zinit's `[poll-test]` gained six UDP checks. TLS needs trust
+    anchors on the image (`ZIGIX_CA_BUNDLE`, see the runbook).
+    **Still open:** no IPv6 (`socket(AF_INET6)` is EAFNOSUPPORT); no
+    `/etc/hosts`; a UDP socket holds at most 8 datagrams (64 system-wide) and
+    drops the rest; a connected UDP socket does not filter by peer. On both
+    arches `O_NONBLOCK`/`SOCK_NONBLOCK` do not make a socket or pipe read
+    non-blocking (x86 ignores the flags at `socket`, `accept4` and `pipe2`;
+    aarch64 stores them and never consults them): a read with nothing there
+    waits. Only `MSG_DONTWAIT` on `recvfrom`/`recvmsg` returns EAGAIN, so an
+    event loop has to poll before it reads.
 11. Kernel-fault recovery: exception-table fixups for user-copy faults; contain a
     kernel fault to one CPU + watchdog reset instead of wedging the box.
 12. Swap + OOM killer on `pmm` exhaustion (currently only page-cache shrink).

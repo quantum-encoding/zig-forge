@@ -162,7 +162,7 @@ pub fn sysRead(frame: *idt.InterruptFrame) void {
         const page_offset: usize = @truncate(addr & 0xFFF);
         const chunk = @min(remaining, types.PAGE_SIZE - page_offset);
 
-        if (vmm.translate(current.page_table, addr)) |phys| {
+        if (userPageForWrite(current.page_table, addr)) |phys| {
             const ptr: [*]u8 = @ptrFromInt(hhdm.physToVirt(phys));
             const n = read_fn(desc, ptr, chunk);
             if (n < 0) {
@@ -184,26 +184,11 @@ pub fn sysRead(frame: *idt.InterruptFrame) void {
             total_read += @intCast(n);
             if (@as(usize, @intCast(n)) < chunk) break; // Short read
         } else {
-            // Page not yet mapped — try demand paging and retry once
-            if (fault.demandPageUser(addr)) {
-                if (vmm.translate(current.page_table, addr)) |phys| {
-                    const ptr2: [*]u8 = @ptrFromInt(hhdm.physToVirt(phys));
-                    const n2 = read_fn(desc, ptr2, chunk);
-                    if (n2 > 0) {
-                        total_read += @intCast(n2);
-                        if (@as(usize, @intCast(n2)) < chunk) break;
-                        addr += chunk;
-                        remaining -= chunk;
-                        continue;
-                    } else if (n2 < 0) {
-                        if (n2 == -@as(isize, 11) and total_read == 0) {
-                            frame.rip -= 2;
-                            current.state = .blocked_on_pipe;
-                            scheduler.blockAndSchedule(frame);
-                            return;
-                        }
-                    }
-                }
+            // The process may not write here. With nothing read that is
+            // EFAULT; after a partial read the count stands.
+            if (total_read == 0) {
+                frame.rax = @bitCast(@as(i64, -errno.EFAULT));
+                return;
             }
             break;
         }
@@ -280,7 +265,7 @@ pub fn sysExit(frame: *idt.InterruptFrame) void {
         if (proc.clear_child_tid != 0) {
             const futex = @import("futex.zig");
             // Write 0 to the user address via page table + HHDM
-            if (vmm.translate(proc.page_table, proc.clear_child_tid)) |phys| {
+            if (userPageForWrite(proc.page_table, proc.clear_child_tid)) |phys| {
                 const ptr: *u32 = @ptrFromInt(hhdm.physToVirt(phys));
                 ptr.* = 0;
             }
@@ -329,6 +314,32 @@ pub fn validateUserBuffer(buf: u64, len: u64) bool {
     return true;
 }
 
+/// The physical address behind user address `addr`, for the kernel to write
+/// to through the HHDM on the process's behalf. The HHDM mapping is always
+/// writable, so nothing the CPU enforces for a write through `addr` itself
+/// applies; this does that work first. The page must be user-accessible and
+/// writable; a page not faulted in yet is faulted in, and one shared
+/// copy-on-write is given its private copy. Null where the process itself
+/// could not write: kernel memory, a read-only mapping, an unmapped address.
+pub fn userPageForWrite(page_table: u64, addr: u64) ?types.PhysAddr {
+    if (addr >= USER_SPACE_END) return null;
+    // At most: fault the page in, then break its sharing, then succeed.
+    var attempt: u8 = 0;
+    while (attempt < 3) : (attempt += 1) {
+        if (vmm.leaf(page_table, addr)) |l| {
+            if (!l.user) return null;
+            if (l.writable) return l.phys;
+            if (!l.cow or !fault.resolveCow(page_table, addr)) return null;
+        } else {
+            // Demand paging works on the running process's address space only.
+            const current = scheduler.currentProcess() orelse return null;
+            if (current.page_table != page_table) return null;
+            if (!fault.demandPageUser(addr)) return null;
+        }
+    }
+    return null;
+}
+
 /// Copy kernel data to user-space buffer via page table translation + HHDM.
 pub fn copyToUser(page_table: u64, user_addr: u64, data: []const u8) bool {
     var remaining = data.len;
@@ -339,12 +350,7 @@ pub fn copyToUser(page_table: u64, user_addr: u64, data: []const u8) bool {
         const page_off: usize = @truncate(addr & 0xFFF);
         const chunk = @min(remaining, types.PAGE_SIZE - page_off);
 
-        const phys = vmm.translate(page_table, addr) orelse blk: {
-            if (fault.demandPageUser(addr)) {
-                break :blk vmm.translate(page_table, addr) orelse return false;
-            }
-            return false;
-        };
+        const phys = userPageForWrite(page_table, addr) orelse return false;
         const ptr: [*]u8 = @ptrFromInt(hhdm.physToVirt(phys));
         for (0..chunk) |i| {
             ptr[i] = data[offset + i];

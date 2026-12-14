@@ -33,9 +33,12 @@ pub const NR = struct {
     pub const dup3: u64 = if (is_generic_abi) 24 else 292;
     pub const getpid: u64 = if (is_generic_abi) 172 else 39;
     pub const getcpu: u64 = if (is_generic_abi) 168 else 309;
+    pub const prctl: u64 = if (is_generic_abi) 167 else 157;
     pub const ppoll: u64 = if (is_generic_abi) 73 else 271;
     pub const pselect6: u64 = if (is_generic_abi) 72 else 270;
     pub const clock_gettime: u64 = if (is_generic_abi) 113 else 228;
+    pub const mmap: u64 = if (is_generic_abi) 222 else 9;
+    pub const faccessat: u64 = if (is_generic_abi) 48 else 269;
     pub const getsockname: u64 = if (is_generic_abi) 204 else 51;
     pub const getpeername: u64 = if (is_generic_abi) 205 else 52;
     pub const nanosleep_nr: u64 = if (is_generic_abi) 101 else 35;
@@ -421,6 +424,14 @@ pub fn pselectRead(nfds: usize, readfds: *[16]u64, timeout_ms: u64) isize {
     return syscall6(NR.pselect6, nfds, @intFromPtr(readfds), 0, 0, @intFromPtr(&ts), 0);
 }
 
+/// Map `len` bytes of zeroed, private, read-write memory. Returns its address,
+/// or a negative errno.
+pub fn mmapAnon(len: usize) isize {
+    const PROT_READ_WRITE: u64 = 3;
+    const MAP_PRIVATE_ANONYMOUS: u64 = 0x22;
+    return syscall6(NR.mmap, 0, len, PROT_READ_WRITE, MAP_PRIVATE_ANONYMOUS, @bitCast(@as(i64, -1)), 0);
+}
+
 /// Milliseconds on the monotonic clock.
 pub fn monotonicMs() u64 {
     var ts = [2]u64{ 0, 0 };
@@ -440,6 +451,13 @@ pub fn getpeername(fd: u64, addr: *[16]u8, len: *u32) isize {
 pub fn sleepMs(ms: u64) isize {
     const ts = [2]u64{ ms / 1000, (ms % 1000) * 1_000_000 };
     return syscall2(NR.nanosleep_nr, @intFromPtr(&ts), 0);
+}
+
+/// Ask the kernel to log this process's syscalls (and those of what it execs
+/// or forks): level 1 logs the ones that return an error, 2 logs all of them,
+/// 0 turns it off. Zigix only.
+pub fn trace(level: u64) void {
+    _ = syscall2(NR.prctl, 0x5A47_4958, level);
 }
 
 /// CPU the caller is running on, or null where the kernel has no getcpu.

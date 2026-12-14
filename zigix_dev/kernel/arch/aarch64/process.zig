@@ -100,6 +100,11 @@ pub const Process = struct {
     event_wait: bool = false,
     poll_deadline: u64 = 0,
     poll_sig: u64 = 0,
+    // Syscall trace for this process, set with prctl(PR_ZIGIX_TRACE, level),
+    // inherited by children and kept across exec: 0 off, 1 logs every syscall
+    // that returns an error, 2 logs every syscall. For finding out what an
+    // unmodified program is being refused, or where it waits.
+    trace_level: u8 = 0,
     cpu_id: i32 = -1,             // CPU currently running this process (-1 = not running)
     vma_lock: spinlock.IrqSpinlock = .{},  // Protects vmas + page_table for CLONE_VM threads
     fds: [fd_table.MAX_FDS]?*vfs.FileDescription = @splat(null),
@@ -381,6 +386,7 @@ pub fn initSlotForClone(idx: usize, parent: *Process) *Process {
     child.heap_current = parent.heap_current;
     child.mmap_hint = parent.mmap_hint;
     child.umask_val = parent.umask_val;
+    child.trace_level = parent.trace_level;
     child.cpu_id = -1;
     child.kstack_parked_cpu = -1;
     // Copy parent's VMAs element-by-element
@@ -423,6 +429,7 @@ pub fn initSlotForFork(idx: usize, parent: *Process) *Process {
     child.heap_current = parent.heap_current;
     child.mmap_hint = parent.mmap_hint;
     child.umask_val = parent.umask_val;
+    child.trace_level = parent.trace_level;
     child.cpu_id = -1;
     child.kstack_parked_cpu = -1;
     child.cwd_len = parent.cwd_len;

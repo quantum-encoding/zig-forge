@@ -333,6 +333,7 @@ pub fn handle(frame: *exception.TrapFrame) void {
         SYS_sendto => sysSendto(frame),
         SYS_recvfrom => sysRecvfrom(frame),
         SYS_sendmsg => sysSendmsg(frame),
+        269 => sysSendmmsg(frame), // sendmmsg
         SYS_recvmsg => sysRecvmsg(frame),
         SYS_bind => sysBind(frame),
         SYS_shutdown => sysShutdown(frame),
@@ -393,7 +394,7 @@ pub fn handle(frame: *exception.TrapFrame) void {
         SYS_getrusage => sysGetrusage(frame),
         SYS_statfs => sysStatfs(frame),
         SYS_fstatfs => sysStatfs(frame), // shares implementation with statfs
-        SYS_prctl => 0, // stub — return success
+        SYS_prctl => sysPrctl(frame),
         SYS_clock_nanosleep => sysClockNanosleep(frame),
         SYS_fchownat => sysFchownat(frame),
         SYS_fchmodat => sysFchmodat(frame),
@@ -436,6 +437,19 @@ pub fn handle(frame: *exception.TrapFrame) void {
     // Only set return value if no context switch or ELR rewind happened.
     if (scheduler.currentProcessIndex() == idx_before and frame.elr == elr_before) {
         frame.x[0] = @bitCast(result);
+        if (scheduler.currentProcess()) |p| {
+            if (p.trace_level != 0) {
+                if (result < 0 and result >= -4095) {
+                    uart.print("[sc-err] pid={} nr={} ret=-{} a0={x} a1={x}\n", .{
+                        p.pid, syscall_num, @as(u64, @intCast(-result)), saved_x0, frame.x[1],
+                    });
+                } else if (p.trace_level >= 2) {
+                    uart.print("[sc] pid={} nr={} ret={x} a0={x} a1={x}\n", .{
+                        p.pid, syscall_num, @as(u64, @bitCast(result)), saved_x0, frame.x[1],
+                    });
+                }
+            }
+        }
     }
 
     // Record in trace ring buffer for post-crash analysis (with original x0)
@@ -452,6 +466,9 @@ pub fn handle(frame: *exception.TrapFrame) void {
     panEnable();
 }
 
+/// One past the highest address TTBR0 translates (T0SZ = 16: 48 bits).
+const USER_VA_LIMIT: u64 = 0x0001_0000_0000_0000;
+
 /// Ensure all pages in [addr, addr+len) are mapped as user-accessible,
 /// demand-paging as needed. On ARM64, kernel identity-mapping PTEs may
 /// exist in L0[0] (the same 512GB range as user code). These are valid
@@ -459,6 +476,9 @@ pub fn handle(frame: *exception.TrapFrame) void {
 /// not user data. We must check the PTE user flag to distinguish.
 fn ensureUserPages(page_table: u64, addr: u64, len: usize) bool {
     if (len == 0) return true;
+    // Past 48 bits the table walk would wrap onto a low address and approve a
+    // range the access itself then faults on, in the kernel.
+    if (addr >= USER_VA_LIMIT or @as(u64, len) > USER_VA_LIMIT - addr) return false;
     var page = addr & ~@as(u64, 0xFFF);
     const end = addr + @as(u64, len);
     while (page < end) : (page += 4096) {
@@ -468,6 +488,51 @@ fn ensureUserPages(page_table: u64, addr: u64, len: usize) bool {
         }
     }
     return true;
+}
+
+/// Make [addr, addr+len) memory the kernel can write for the process without
+/// faulting: every page mapped, user-accessible and writable, with a
+/// copy-on-write page given its private copy first. False if the process
+/// itself may not write some of it (EFAULT for the caller).
+///
+/// A file's read function writes into the buffer it is handed, often under a
+/// lock (pipes hold the one lock all pipes share). A fault there is handled
+/// with that lock held, and if it ends the process the lock is never
+/// released. So the buffer is made writable before the call.
+fn ensureUserWritable(page_table: u64, addr: u64, len: usize) bool {
+    if (len == 0) return true;
+    if (!ensureUserPages(page_table, addr, len)) return false;
+    const pt = vmm.PhysAddr.from(page_table);
+    var page = addr & ~@as(u64, 0xFFF);
+    const end = addr + @as(u64, len);
+    while (page < end) : (page += 4096) {
+        const pte = vmm.getPTE(pt, vmm.VirtAddr.from(page)) orelse return false;
+        if (!pte.isValid() or !pte.isUser()) return false;
+        if (pte.isWritable()) continue;
+        if (!pte.isCow()) return false;
+        vmm.handleCowFault(pt, vmm.VirtAddr.from(page)) catch return false;
+    }
+    return true;
+}
+
+/// True if `addr` is memory the process may use: a user-accessible page,
+/// faulted in here if it is not there yet. Every pointer a process passes in
+/// is checked with this or ensureUserPages before the kernel follows it;
+/// vmm.translate cannot do it, because it also finds the kernel's own
+/// identity mapping, which sits in the same half of the address space.
+/// Faulting a page in takes the process's vma_lock: not for a caller that
+/// holds it.
+fn userAddrOk(page_table: u64, addr: u64) bool {
+    if (addr >= USER_VA_LIMIT) return false;
+    const page = addr & ~@as(u64, 0xFFF);
+    if (vmm.getPTE(vmm.PhysAddr.from(page_table), vmm.VirtAddr.from(page))) |pte| {
+        if (pte.isValid() and pte.isUser()) return true;
+    }
+    // Faulting a page in is only meaningful for the address space that is
+    // running: that is whose mappings the fault handler consults.
+    const current = scheduler.currentProcess() orelse return false;
+    if (current.page_table != page_table) return false;
+    return exception.demandPageUser(page);
 }
 
 /// read(fd, buf, count) -> bytes_read
@@ -485,8 +550,8 @@ fn sysRead(frame: *exception.TrapFrame) i64 {
 
     const len: usize = if (count > 1048576) 1048576 else @truncate(count);
 
-    // Ensure all pages in the user buffer are mapped (demand-page as needed)
-    if (!ensureUserPages(proc.page_table, buf_addr, len)) return -14; // -EFAULT
+    // The whole buffer mapped and writable before the read function sees it.
+    if (!ensureUserWritable(proc.page_table, buf_addr, len)) return -14; // -EFAULT
 
     const buf: [*]u8 = @ptrFromInt(buf_addr);
 
@@ -683,6 +748,13 @@ fn openFifo(proc: *process.Process, inode: *vfs.Inode, flags: u32) i64 {
 /// openat(dirfd, pathname, flags, mode) -> fd
 const AT_FDCWD: u64 = @bitCast(@as(i64, -100));
 
+/// A directory descriptor argument of an *at syscall. It is a C int: only the
+/// low 32 bits of the register count, and callers differ in what they leave
+/// above them (AT_FDCWD arrives as 0xffffff9c as often as sign-extended).
+fn dirfdArg(raw: u64) u64 {
+    return @bitCast(@as(i64, @as(i32, @bitCast(@as(u32, @truncate(raw))))));
+}
+
 /// Resolve a path using a dirfd, matching Linux semantics:
 /// - Absolute paths ignore the dirfd
 /// - AT_FDCWD resolves relative to CWD
@@ -730,7 +802,7 @@ fn checkPermission(inode: *vfs.Inode, wanted: u32, proc: *process.Process) bool 
 }
 
 fn sysOpenat(frame: *exception.TrapFrame) i64 {
-    const dirfd = frame.x[0];
+    const dirfd = dirfdArg(frame.x[0]);
     const path_addr = frame.x[1];
     const flags: u32 = @truncate(frame.x[2]);
     const mode: u32 = @truncate(frame.x[3]);
@@ -1038,7 +1110,7 @@ fn sysExit(frame: *exception.TrapFrame) i64 {
 
     // Handle clear_child_tid (pthread_join support)
     if (proc.clear_child_tid != 0) {
-        if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(proc.clear_child_tid))) |_| {
+        if (userAddrOk(proc.page_table, proc.clear_child_tid)) {
             const tid_ptr: *align(1) u32 = @ptrFromInt(proc.clear_child_tid);
             tid_ptr.* = 0;
             _ = futex.wakeAddress(proc.page_table, proc.clear_child_tid, 1);
@@ -1103,7 +1175,7 @@ fn sysExitGroup(frame: *exception.TrapFrame) i64 {
                 p.exit_status = status;
                 // Handle clear_child_tid for killed threads
                 if (p.clear_child_tid != 0) {
-                    if (vmm.translate(vmm.PhysAddr.from(p.page_table), vmm.VirtAddr.from(p.clear_child_tid))) |_| {
+                    if (userAddrOk(p.page_table, p.clear_child_tid)) {
                         const ptr: *align(1) u32 = @ptrFromInt(p.clear_child_tid);
                         ptr.* = 0;
                         _ = futex.wakeAddress(p.page_table, p.clear_child_tid, 1);
@@ -1166,6 +1238,10 @@ fn sysBrk(frame: *exception.TrapFrame) i64 {
     const new_brk = (addr + pmm.PAGE_SIZE - 1) & ~(pmm.PAGE_SIZE - 1);
 
     if (new_brk < vp.heap_start) {
+        return @intCast(vp.heap_current);
+    }
+    // The heap may not grow into addresses the kernel uses.
+    if (new_brk > vp.heap_current and !vmm.userRangeAllowed(vp.heap_current, new_brk)) {
         return @intCast(vp.heap_current);
     }
 
@@ -1364,7 +1440,7 @@ fn sysGetcwd(frame: *exception.TrapFrame) i64 {
     const size = frame.x[1];
     const proc = scheduler.currentProcess() orelse return -1;
 
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(buf_addr)) == null) return -14;
+    if (!userAddrOk(proc.page_table, buf_addr)) return -14;
 
     const cwd_len: usize = proc.cwd_len;
     if (cwd_len + 1 > size) return -34; // -ERANGE
@@ -1383,7 +1459,7 @@ fn sysChdir(frame: *exception.TrapFrame) i64 {
     const path_addr = frame.x[0];
     const proc = scheduler.currentProcess() orelse return -1;
 
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(path_addr)) == null) return -14;
+    if (!userAddrOk(proc.page_table, path_addr)) return -14;
 
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
@@ -1408,7 +1484,7 @@ fn sysChdir(frame: *exception.TrapFrame) i64 {
 
 /// mkdirat(dirfd, pathname, mode) -> 0
 fn sysMkdirat(frame: *exception.TrapFrame) i64 {
-    const dirfd = frame.x[0];
+    const dirfd = dirfdArg(frame.x[0]);
     const path_addr = frame.x[1];
     const mode: u32 = @truncate(frame.x[2]);
 
@@ -1473,7 +1549,7 @@ fn sysMkdirat(frame: *exception.TrapFrame) i64 {
 
 /// mknodat(dirfd, pathname, mode, dev) -> 0
 fn sysMknodat(frame: *exception.TrapFrame) i64 {
-    const dirfd = frame.x[0];
+    const dirfd = dirfdArg(frame.x[0]);
     const path_addr = frame.x[1];
     const mode: u32 = @truncate(frame.x[2]);
     const dev: u32 = @truncate(frame.x[3]);
@@ -1553,7 +1629,7 @@ fn sysMknodat(frame: *exception.TrapFrame) i64 {
 /// unlinkat(dirfd, pathname, flags) -> 0
 /// When flags contains AT_REMOVEDIR (0x200), behaves like rmdir.
 fn sysUnlinkat(frame: *exception.TrapFrame) i64 {
-    const dirfd = frame.x[0];
+    const dirfd = dirfdArg(frame.x[0]);
     const path_addr = frame.x[1];
     const flags = frame.x[2];
     const AT_REMOVEDIR: u64 = 0x200;
@@ -1634,9 +1710,9 @@ fn sysUnlinkat(frame: *exception.TrapFrame) i64 {
 
 /// renameat(olddirfd, oldpath, newdirfd, newpath) -> 0
 fn sysRenameat(frame: *exception.TrapFrame) i64 {
-    const old_dirfd = frame.x[0];
+    const old_dirfd = dirfdArg(frame.x[0]);
     const old_path_addr = frame.x[1];
-    const new_dirfd = frame.x[2];
+    const new_dirfd = dirfdArg(frame.x[2]);
     const new_path_addr = frame.x[3];
 
     const proc = scheduler.currentProcess() orelse return -1;
@@ -1749,7 +1825,7 @@ fn sysRenameat2(frame: *exception.TrapFrame) i64 {
         if (new_path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
         if (new_path_len == 0) return -2;
         const new_path = new_path_ptr[0..new_path_len];
-        const new_dirfd = frame.x[2];
+        const new_dirfd = dirfdArg(frame.x[2]);
         const new_result = resolveWithDirfd(proc, new_dirfd, new_path);
         if (new_result.inode != null) return -17; // -EEXIST
     }
@@ -1790,8 +1866,8 @@ fn sysRenameExchange(frame: *exception.TrapFrame) i64 {
     if (new_path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
     if (new_path_len == 0) return -2;
 
-    const old_dirfd = frame.x[0];
-    const new_dirfd = frame.x[2];
+    const old_dirfd = dirfdArg(frame.x[0]);
+    const new_dirfd = dirfdArg(frame.x[2]);
 
     const old_result = resolveWithDirfd(proc, old_dirfd, old_path_ptr[0..old_path_len]);
     const old_parent = old_result.inode orelse return -2; // -ENOENT
@@ -1861,7 +1937,7 @@ fn sysFchown(frame: *exception.TrapFrame) i64 {
 
 /// fchmodat(dirfd, path, mode, flags) -> 0
 fn sysFchmodat(frame: *exception.TrapFrame) i64 {
-    const dirfd = frame.x[0];
+    const dirfd = dirfdArg(frame.x[0]);
     const path_addr = frame.x[1];
     const new_mode: u32 = @truncate(frame.x[2]);
     const proc = scheduler.currentProcess() orelse return -1;
@@ -1881,7 +1957,7 @@ fn sysFchmodat(frame: *exception.TrapFrame) i64 {
 
 /// fchownat(dirfd, path, owner, group, flags) -> 0
 fn sysFchownat(frame: *exception.TrapFrame) i64 {
-    const dirfd = frame.x[0];
+    const dirfd = dirfdArg(frame.x[0]);
     const path_addr = frame.x[1];
     const owner: u32 = @truncate(frame.x[2]);
     const group: u32 = @truncate(frame.x[3]);
@@ -1903,7 +1979,7 @@ fn sysFchownat(frame: *exception.TrapFrame) i64 {
 
 /// fstat/newfstatat -> fill stat buffer
 fn sysStat(frame: *exception.TrapFrame) i64 {
-    const fd_or_dirfd = frame.x[0];
+    const fd_or_dirfd = dirfdArg(frame.x[0]);
     const path_or_buf = frame.x[1];
     const proc = scheduler.currentProcess() orelse return -1;
 
@@ -1911,7 +1987,7 @@ fn sysStat(frame: *exception.TrapFrame) i64 {
     const syscall_num = frame.x[8];
     if (syscall_num == SYS_fstat) {
         const desc = fd_table.fdGet(&proc.fds, fd_or_dirfd) orelse return -9;
-        if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(path_or_buf)) == null) return -14;
+        if (!userAddrOk(proc.page_table, path_or_buf)) return -14;
         fillStatBuf(desc.inode, path_or_buf);
         return 0;
     }
@@ -1923,8 +1999,8 @@ fn sysStat(frame: *exception.TrapFrame) i64 {
     const stat_flags: u32 = @truncate(frame.x[3]);
     const AT_EMPTY_PATH: u32 = 0x1000;
 
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(path_addr)) == null) return -14;
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(stat_addr)) == null) return -14;
+    if (!userAddrOk(proc.page_table, path_addr)) return -14;
+    if (!userAddrOk(proc.page_table, stat_addr)) return -14;
 
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
@@ -2098,7 +2174,7 @@ fn writeI64(buf: [*]u8, off: usize, val: i64) void {
 /// 136: u32 stx_dev_major   140: u32 stx_dev_minor
 /// 144: u64 stx_mnt_id      152-255: spare
 fn sysStatx(frame: *exception.TrapFrame) i64 {
-    const dirfd = frame.x[0];
+    const dirfd = dirfdArg(frame.x[0]);
     const path_addr = frame.x[1];
     const flags: u32 = @truncate(frame.x[2]);
     // mask = frame.x[3] — we always fill all fields
@@ -2203,7 +2279,7 @@ fn sysGetdents64(frame: *exception.TrapFrame) i64 {
     const proc = scheduler.currentProcess() orelse return -9;
     const desc = fd_table.fdGet(&proc.fds, fd_num) orelse return -9;
 
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(buf_addr)) == null) return -14;
+    if (!userAddrOk(proc.page_table, buf_addr)) return -14;
 
     // Must be a directory
     if (desc.inode.mode & vfs.S_IFMT != vfs.S_IFDIR) return -20;
@@ -2431,7 +2507,7 @@ fn sysWait4(frame: *exception.TrapFrame) i64 {
 
             // Write wstatus if pointer provided
             if (wstatus_addr != 0) {
-                if (vmm.translate(vmm.PhysAddr.from(parent.page_table), vmm.VirtAddr.from(wstatus_addr)) != null) {
+                if (userAddrOk(parent.page_table, wstatus_addr)) {
                     // Linux wstatus format: (exit_code << 8) for normal exit
                     const wstatus: u32 = @truncate((exit_status & 0xFF) << 8);
                     const buf: [*]u8 = @ptrFromInt(wstatus_addr);
@@ -2443,7 +2519,7 @@ fn sysWait4(frame: *exception.TrapFrame) i64 {
             // Without this, callers see garbage from the stack, causing @intCast panics
             // in Zig's getMaxRss() when rusage.maxrss is negative garbage.
             if (rusage_addr != 0) {
-                if (vmm.translate(vmm.PhysAddr.from(parent.page_table), vmm.VirtAddr.from(rusage_addr)) != null) {
+                if (userAddrOk(parent.page_table, rusage_addr)) {
                     const ru_buf: [*]u8 = @ptrFromInt(rusage_addr);
                     for (0..144) |ri| {
                         ru_buf[ri] = 0;
@@ -2587,10 +2663,10 @@ fn sysWaitid(frame: *exception.TrapFrame) i64 {
             //   offset 24: si_status (i32)
             if (infop_addr != 0) {
                 // Demand-page the siginfo buffer if needed
-                if (vmm.translate(vmm.PhysAddr.from(parent.page_table), vmm.VirtAddr.from(infop_addr)) == null) {
+                if (!userAddrOk(parent.page_table, infop_addr)) {
                     _ = exception.demandPageUser(infop_addr);
                 }
-                if (vmm.translate(vmm.PhysAddr.from(parent.page_table), vmm.VirtAddr.from(infop_addr)) != null) {
+                if (userAddrOk(parent.page_table, infop_addr)) {
                     const buf: [*]u8 = @ptrFromInt(infop_addr);
                     // Zero the entire 128-byte siginfo_t
                     for (0..128) |zi| buf[zi] = 0;
@@ -2609,7 +2685,7 @@ fn sysWaitid(frame: *exception.TrapFrame) i64 {
 
             // Zero-fill rusage if provided
             if (rusage_addr != 0) {
-                if (vmm.translate(vmm.PhysAddr.from(parent.page_table), vmm.VirtAddr.from(rusage_addr)) != null) {
+                if (userAddrOk(parent.page_table, rusage_addr)) {
                     const ru_buf: [*]u8 = @ptrFromInt(rusage_addr);
                     for (0..144) |ri| ru_buf[ri] = 0;
                 }
@@ -2657,10 +2733,10 @@ fn sysWaitid(frame: *exception.TrapFrame) i64 {
     if (options & WNOHANG != 0) {
         // No zombie yet — zero out siginfo to indicate no child changed state
         if (infop_addr != 0) {
-            if (vmm.translate(vmm.PhysAddr.from(parent.page_table), vmm.VirtAddr.from(infop_addr)) == null) {
+            if (!userAddrOk(parent.page_table, infop_addr)) {
                 _ = exception.demandPageUser(infop_addr);
             }
-            if (vmm.translate(vmm.PhysAddr.from(parent.page_table), vmm.VirtAddr.from(infop_addr)) != null) {
+            if (userAddrOk(parent.page_table, infop_addr)) {
                 const buf: [*]u8 = @ptrFromInt(infop_addr);
                 for (0..128) |zi| buf[zi] = 0;
             }
@@ -2788,6 +2864,8 @@ fn sysMmap(frame: *exception.TrapFrame) i64 {
 
     // MAP_FIXED: handle overlapping VMAs and unmap old pages
     if (flags & MAP_FIXED != 0) {
+        if (aligned_len > vmm.USER_SPACE_END - @min(map_addr, vmm.USER_SPACE_END) or
+            !vmm.userRangeAllowed(map_addr, map_addr + aligned_len)) return -12; // -ENOMEM
         const map_end = map_addr + aligned_len;
 
         // Remove/split/trim overlapping VMAs
@@ -2925,7 +3003,9 @@ fn sysMunmap(frame: *exception.TrapFrame) i64 {
     // read/write the freed physical page after PMM reuses it (SMP data corruption).
     var page: u64 = addr;
     while (page < addr + aligned_len) : (page += pmm.PAGE_SIZE) {
-        if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(page)) != null) {
+        // "Is anything mapped here", not a pointer check: nothing may be
+        // faulted in, and vma_lock is held.
+        if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(page))) |_| {
             if (vmm.getPTE(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(page))) |pte| {
                 const phys = pte.getPhysAddr();
                 const is_cow = pte.isCow();
@@ -2974,7 +3054,9 @@ fn sysMremap(frame: *exception.TrapFrame) i64 {
         // Shrink: unmap and free excess pages
         var page: u64 = old_addr + aligned_new;
         while (page < old_addr + aligned_old) : (page += pmm.PAGE_SIZE) {
-            if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(page)) != null) {
+            // "Is anything mapped here", not a pointer check: nothing may be
+            // faulted in, and vma_lock is held.
+            if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(page))) |_| {
                 if (vmm.getPTE(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(page))) |pte| {
                     const phys = pte.getPhysAddr();
                     const is_cow = pte.isCow();
@@ -3139,7 +3221,7 @@ fn cloneThread(frame: *exception.TrapFrame, parent: *process.Process, flags: u64
 
     // CLONE_PARENT_SETTID: write child TID to parent's address space
     if (flags & CLONE_PARENT_SETTID != 0 and parent_tidptr != 0) {
-        if (vmm.translate(vmm.PhysAddr.from(parent.page_table), vmm.VirtAddr.from(parent_tidptr))) |_| {
+        if (userAddrOk(parent.page_table, parent_tidptr)) {
             const ptr: *align(1) u32 = @ptrFromInt(parent_tidptr);
             ptr.* = @truncate(child_tid);
         }
@@ -3147,7 +3229,7 @@ fn cloneThread(frame: *exception.TrapFrame, parent: *process.Process, flags: u64
 
     // CLONE_CHILD_SETTID: write child TID to shared address space
     if (flags & CLONE_CHILD_SETTID != 0 and child_tidptr != 0) {
-        if (vmm.translate(vmm.PhysAddr.from(parent.page_table), vmm.VirtAddr.from(child_tidptr))) |_| {
+        if (userAddrOk(parent.page_table, child_tidptr)) {
             const ptr: *align(1) u32 = @ptrFromInt(child_tidptr);
             ptr.* = @truncate(child_tid);
         }
@@ -3176,7 +3258,7 @@ fn sysPipe2(frame: *exception.TrapFrame) i64 {
     const flags: u32 = @truncate(frame.x[1]);
 
     const proc = scheduler.currentProcess() orelse return -1;
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(pipefd_addr)) == null) return -14;
+    if (!userAddrOk(proc.page_table, pipefd_addr)) return -14;
 
     const result = pipe.createPipe() orelse return -24; // -EMFILE
 
@@ -3299,7 +3381,7 @@ fn sysConnect(frame: *exception.TrapFrame) i64 {
     const desc = fd_table.fdGet(&current.fds, fd) orelse return -9; // -EBADF
 
     if (addrlen < 16) return -14; // -EFAULT
-    if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(addr_ptr)) == null) return -14;
+    if (!userAddrOk(current.page_table, addr_ptr)) return -14;
 
     // Read sockaddr_in from user space (identity mapped via TTBR0)
     const sa_buf: [*]const u8 = @ptrFromInt(addr_ptr);
@@ -3369,7 +3451,7 @@ fn sysSendto(frame: *exception.TrapFrame) i64 {
     const current = scheduler.currentProcess() orelse return -3;
     const desc = fd_table.fdGet(&current.fds, fd) orelse return -9;
 
-    if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(buf_addr)) == null) return -14;
+    if (!userAddrOk(current.page_table, buf_addr)) return -14;
 
     const sock_idx = socket.getSocketIndexFromInode(desc.inode) orelse return -9;
     const sock = socket.getSocket(sock_idx) orelse return -9;
@@ -3379,7 +3461,7 @@ fn sysSendto(frame: *exception.TrapFrame) i64 {
     var dst_port: u16 = sock.remote_port;
 
     if (dest_addr != 0 and dest_addrlen >= 16) {
-        if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(dest_addr)) != null) {
+        if (userAddrOk(current.page_table, dest_addr)) {
             const sa_buf: [*]const u8 = @ptrFromInt(dest_addr);
             dst_port = ethernet.getU16BE(sa_buf[2..4]);
             dst_ip = ethernet.getU32BE(sa_buf[4..8]);
@@ -3395,6 +3477,7 @@ fn sysSendto(frame: *exception.TrapFrame) i64 {
     }
 
     if (sock.sock_type == socket.SOCK_DGRAM) {
+        socket.udpEnsurePort(sock); // an unbound socket needs a source port for replies
         if (udp.send(sock.bound_port, dst_ip, dst_port, send_buf[0..actual_len])) {
             return @intCast(actual_len);
         }
@@ -3425,7 +3508,7 @@ fn sysRecvfrom(frame: *exception.TrapFrame) i64 {
     const current = scheduler.currentProcess() orelse return -3;
     const desc = fd_table.fdGet(&current.fds, fd) orelse return -9;
 
-    if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(buf_addr)) == null) return -14;
+    if (!userAddrOk(current.page_table, buf_addr)) return -14;
 
     const sock_idx = socket.getSocketIndexFromInode(desc.inode) orelse return -9;
     const sock = socket.getSocket(sock_idx) orelse return -9;
@@ -3439,17 +3522,13 @@ fn sysRecvfrom(frame: *exception.TrapFrame) i64 {
     if (sock.sock_type == socket.SOCK_STREAM) {
         result = tcp.recvData(sock.tcp_conn_idx, kernel_buf[0..read_len]);
     } else if (sock.sock_type == socket.SOCK_DGRAM) {
-        if (sock.udp_rx_count == 0) {
-            sock.blocked_pid = current.pid;
-            result = -11; // EAGAIN
+        // One whole datagram, and who sent it (src_addr, addrlen).
+        if (socket.udpReceive(sock, kernel_buf[0..read_len], current.pid)) |got| {
+            _ = putSockaddrIn(current, frame.x[4], frame.x[5], got.src_ip, got.src_port);
+            if (got.len == 0) return 0; // an empty datagram is a result, not "nothing yet"
+            result = @intCast(got.len);
         } else {
-            const to_copy: usize = if (read_len > sock.udp_rx_count) @as(usize, sock.udp_rx_count) else read_len;
-            for (0..to_copy) |i| {
-                kernel_buf[i] = sock.udp_rx_buf[(sock.udp_rx_head +% @as(u16, @truncate(i))) % 2048];
-            }
-            sock.udp_rx_head = (sock.udp_rx_head +% @as(u16, @truncate(to_copy))) % 2048;
-            sock.udp_rx_count -= @truncate(to_copy);
-            result = @intCast(to_copy);
+            result = -11; // EAGAIN
         }
     } else if (sock.sock_type == socket.SOCK_RAW and sock.protocol == socket.IPPROTO_ICMP) {
         if (!sock.icmp_rx_ready) {
@@ -3464,6 +3543,9 @@ fn sysRecvfrom(frame: *exception.TrapFrame) i64 {
             result = @intCast(to_copy);
         }
     }
+
+    // MSG_DONTWAIT: report "nothing yet" instead of waiting for it.
+    if (result == -11 and (frame.x[3] & 0x40) != 0) return -11;
 
     if (result == -11) {
         // EAGAIN — block until data arrives.
@@ -3505,7 +3587,7 @@ fn sysBind(frame: *exception.TrapFrame) i64 {
     const desc = fd_table.fdGet(&current.fds, fd) orelse return -9;
 
     if (addrlen < 16) return -14;
-    if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(addr_ptr)) == null) return -14;
+    if (!userAddrOk(current.page_table, addr_ptr)) return -14;
 
     const sa_buf: [*]const u8 = @ptrFromInt(addr_ptr);
     const port = ethernet.getU16BE(sa_buf[2..4]);
@@ -3514,6 +3596,9 @@ fn sysBind(frame: *exception.TrapFrame) i64 {
     const sock = socket.getSocket(sock_idx) orelse return -9;
 
     sock.bound_port = port;
+    // Port 0 asks the kernel to choose. A datagram socket gets its port now,
+    // so getsockname reports it and replies can be delivered.
+    if (port == 0 and sock.sock_type == socket.SOCK_DGRAM) socket.udpEnsurePort(sock);
     return 0;
 }
 
@@ -3752,7 +3837,7 @@ var record_locks: [MAX_RECORD_LOCKS]RecordLock = @splat(.{
 /// Read struct flock from userspace (aarch64 layout)
 /// struct flock { short l_type; short l_whence; long l_start; long l_len; int l_pid; }
 fn readFlock(addr: u64, proc: anytype) struct { l_type: u16, l_whence: u16, l_start: u64, l_len: u64, l_pid: u32 } {
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(addr)) == null) return .{ .l_type = 0, .l_whence = 0, .l_start = 0, .l_len = 0, .l_pid = 0 };
+    if (!userAddrOk(proc.page_table, addr)) return .{ .l_type = 0, .l_whence = 0, .l_start = 0, .l_len = 0, .l_pid = 0 };
     const p: [*]const u8 = @ptrFromInt(addr);
     const l_type: u16 = @as(u16, p[0]) | (@as(u16, p[1]) << 8);
     const l_whence: u16 = @as(u16, p[2]) | (@as(u16, p[3]) << 8);
@@ -3785,7 +3870,7 @@ fn locksOverlap(a_start: u64, a_len: u64, b_start: u64, b_len: u64) bool {
 }
 
 fn fcntlGetlk(proc: *process.Process, desc: *vfs.FileDescription, arg: u64) i64 {
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(arg)) == null) return -14;
+    if (!userAddrOk(proc.page_table, arg)) return -14;
     const fl = readFlock(arg, proc);
     const ino = desc.inode.ino;
     const pid = proc.pid;
@@ -3807,7 +3892,7 @@ fn fcntlGetlk(proc: *process.Process, desc: *vfs.FileDescription, arg: u64) i64 
 
 fn fcntlSetlk(proc: *process.Process, desc: *vfs.FileDescription, arg: u64, blocking: bool) i64 {
     _ = blocking; // For now, non-blocking only (single-user OS avoids deadlock)
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(arg)) == null) return -14;
+    if (!userAddrOk(proc.page_table, arg)) return -14;
     const fl = readFlock(arg, proc);
     const ino = desc.inode.ino;
     const pid = proc.pid;
@@ -3941,7 +4026,7 @@ fn sysFallocate(frame: *exception.TrapFrame) i64 {
 
 /// readlinkat(dirfd, pathname, buf, bufsiz) -> bytes read or -errno
 fn sysReadlinkat(frame: *exception.TrapFrame) i64 {
-    const _dirfd = frame.x[0];
+    const _dirfd = dirfdArg(frame.x[0]);
     const path_addr = frame.x[1];
     const buf_addr = frame.x[2];
     const bufsiz = frame.x[3];
@@ -4000,7 +4085,7 @@ fn sysReadlinkat(frame: *exception.TrapFrame) i64 {
 /// symlinkat(target, newdirfd, linkpath) -> 0 or -errno
 fn sysSymlinkat(frame: *exception.TrapFrame) i64 {
     const target_addr = frame.x[0];
-    const _newdirfd = frame.x[1];
+    const _newdirfd = dirfdArg(frame.x[1]);
     const linkpath_addr = frame.x[2];
     _ = _newdirfd; // Only AT_FDCWD supported
 
@@ -4040,9 +4125,9 @@ fn sysSymlinkat(frame: *exception.TrapFrame) i64 {
 /// linkat(olddirfd, oldpath, newdirfd, newpath, flags) -> 0 or -errno
 /// Creates a hard link: new directory entry pointing to the same inode.
 fn sysLinkat(frame: *exception.TrapFrame) i64 {
-    const old_dirfd = frame.x[0];
+    const old_dirfd = dirfdArg(frame.x[0]);
     const old_path_addr = frame.x[1];
-    const new_dirfd = frame.x[2];
+    const new_dirfd = dirfdArg(frame.x[2]);
     const new_path_addr = frame.x[3];
     const flags: u32 = @truncate(frame.x[4]);
     _ = flags; // AT_EMPTY_PATH / AT_SYMLINK_FOLLOW — not needed for basic support
@@ -4128,7 +4213,7 @@ fn sysReadv(frame: *exception.TrapFrame) i64 {
 
         if (iov_len == 0) continue;
         const actual_len: usize = if (iov_len > 1048576) 1048576 else @truncate(iov_len);
-        if (!ensureUserPages(proc.page_table, iov_base, actual_len)) break;
+        if (!ensureUserWritable(proc.page_table, iov_base, actual_len)) break;
 
         const buf: [*]u8 = @ptrFromInt(iov_base);
         const n = read_fn(desc, buf, actual_len);
@@ -4234,7 +4319,7 @@ fn sysPreadv(frame: *exception.TrapFrame) i64 {
 
         if (iov_len == 0) continue;
         const actual_len: usize = if (iov_len > 1048576) 1048576 else @truncate(iov_len);
-        if (!ensureUserPages(proc.page_table, iov_base, actual_len)) break;
+        if (!ensureUserWritable(proc.page_table, iov_base, actual_len)) break;
 
         const buf: [*]u8 = @ptrFromInt(iov_base);
         const n = read_fn(&tmp_desc, buf, actual_len);
@@ -4333,14 +4418,22 @@ fn sysClockGettime(frame: *exception.TrapFrame) i64 {
     const clock_id = frame.x[0];
     const buf_addr = frame.x[1];
 
-    if (clock_id > 1) return -22; // -EINVAL (only CLOCK_REALTIME=0, CLOCK_MONOTONIC=1)
+    // REALTIME (0) and REALTIME_COARSE (5) read the wall clock; MONOTONIC (1),
+    // MONOTONIC_RAW (4), MONOTONIC_COARSE (6) and BOOTTIME (7) read time since
+    // boot (this kernel never suspends, so they are one clock). The CPU-time
+    // clocks (2, 3) are not kept.
+    const wall = switch (clock_id) {
+        0, 5 => true,
+        1, 4, 6, 7 => false,
+        else => return -22, // -EINVAL
+    };
 
     const proc = scheduler.currentProcess() orelse return -3;
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(buf_addr)) == null) return -14; // -EFAULT
+    if (!userAddrOk(proc.page_table, buf_addr)) return -14; // -EFAULT
 
     const buf: [*]u8 = @ptrFromInt(buf_addr);
 
-    if (clock_id == 0) {
+    if (wall) {
         // CLOCK_REALTIME — Unix epoch time from RTC + monotonic timer
         const rtc_mod = @import("rtc.zig");
         const t = rtc_mod.getEpochTime();
@@ -4476,7 +4569,7 @@ fn sysIoctl(frame: *exception.TrapFrame) i64 {
     if (fd <= 2) {
         if (request == TIOCSPGRP) {
             const proc = scheduler.currentProcess() orelse return -3;
-            if (arg != 0 and vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(arg)) != null) {
+            if (arg != 0 and userAddrOk(proc.page_table, arg)) {
                 const buf: [*]const u8 = @ptrFromInt(arg);
                 const pgid: u32 = @as(u32, buf[0]) |
                     (@as(u32, buf[1]) << 8) |
@@ -4489,7 +4582,7 @@ fn sysIoctl(frame: *exception.TrapFrame) i64 {
         }
         if (request == TIOCGPGRP) {
             const proc = scheduler.currentProcess() orelse return -3;
-            if (arg != 0 and vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(arg)) != null) {
+            if (arg != 0 and userAddrOk(proc.page_table, arg)) {
                 const buf: [*]u8 = @ptrFromInt(arg);
                 writeU32(buf, 0, uart.fg_pgid);
                 return 0;
@@ -4505,7 +4598,7 @@ fn sysIoctl(frame: *exception.TrapFrame) i64 {
                 return -25; // -ENOTTY — fd has a real FileDescription (not UART)
             }
             // Real terminal (UART) — return default 80x24
-            if (arg != 0 and vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(arg)) != null) {
+            if (arg != 0 and userAddrOk(proc.page_table, arg)) {
                 const buf: [*]u8 = @ptrFromInt(arg);
                 buf[0] = 24; buf[1] = 0; // ws_row = 24
                 buf[2] = 80; buf[3] = 0; // ws_col = 80
@@ -4569,7 +4662,7 @@ fn sysPread64(frame: *exception.TrapFrame) i64 {
 
     const read_fn = desc.inode.ops.read orelse return -9; // -EBADF
 
-    if (!ensureUserPages(current.page_table, buf_addr, if (count > 1048576) 1048576 else @truncate(count))) return -14;
+    if (!ensureUserWritable(current.page_table, buf_addr, if (count > 1048576) 1048576 else @truncate(count))) return -14;
 
     // Use a private FileDescription — pread must not touch the shared desc.offset
     // and must be safe for concurrent calls from CLONE_VM threads.
@@ -4657,7 +4750,7 @@ fn sysFaccessat(frame: *exception.TrapFrame) i64 {
 
     const proc = scheduler.currentProcess() orelse return -3; // -ESRCH
 
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(path_addr)) == null) return -14; // -EFAULT
+    if (!userAddrOk(proc.page_table, path_addr)) return -14; // -EFAULT
 
     // Read null-terminated path from user space (identity mapped)
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
@@ -4726,7 +4819,7 @@ fn sysNanosleep(frame: *exception.TrapFrame) i64 {
 
     const proc = scheduler.currentProcess() orelse return -3; // -ESRCH
 
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(req_addr)) == null) return -14; // -EFAULT
+    if (!userAddrOk(proc.page_table, req_addr)) return -14; // -EFAULT
 
     // Read timespec {tv_sec: i64, tv_nsec: i64} from user (identity mapped)
     const req_ptr: [*]const u8 = @ptrFromInt(req_addr);
@@ -4835,6 +4928,61 @@ fn sysFcntl(frame: *exception.TrapFrame) i64 {
 
 /// sched_getaffinity(pid, cpusetsize, mask) — nr 122
 /// Returns CPU mask based on actual online CPUs.
+/// sendmmsg(fd, msgvec, vlen, flags) — nr 269. One sendmsg per entry; each
+/// entry's msg_len receives the bytes sent. Returns the number of messages
+/// sent, or the first one's error if none was.
+///
+/// Datagram sockets only: a datagram send never blocks, so the frame this
+/// loop borrows for each sendmsg is still this call's when it returns.
+fn sysSendmmsg(frame: *exception.TrapFrame) i64 {
+    const msgvec = frame.x[1];
+    const vlen: usize = @truncate(@min(frame.x[2], 64));
+    const flags = frame.x[3];
+
+    const proc = scheduler.currentProcess() orelse return -3; // -ESRCH
+    if (fd_table.fdGet(&proc.fds, frame.x[0]) == null) return -9; // -EBADF
+    const sock = socketOfFd(proc, frame.x[0]) orelse return -88; // -ENOTSOCK
+    if (sock.sock_type != socket.SOCK_DGRAM) return -95; // -EOPNOTSUPP
+
+    const MMSGHDR_SIZE: u64 = 64; // struct msghdr (56) + u32 msg_len + padding
+    const saved_x1 = frame.x[1];
+    const saved_x2 = frame.x[2];
+    var sent: i64 = 0;
+    var first_err: i64 = 0;
+    for (0..vlen) |i| {
+        const entry = msgvec + i * MMSGHDR_SIZE;
+        frame.x[1] = entry;
+        frame.x[2] = flags;
+        const r = sysSendmsg(frame);
+        if (r < 0) {
+            if (sent == 0) first_err = r;
+            break;
+        }
+        const pt = vmm.PhysAddr.from(proc.page_table);
+        if (userAddrOk(pt.toInt(), entry + 56) and
+            userAddrOk(pt.toInt(), entry + 59))
+        {
+            const len: *align(1) u32 = @ptrFromInt(entry + 56);
+            len.* = @truncate(@as(u64, @intCast(r)));
+        }
+        sent += 1;
+    }
+    frame.x[1] = saved_x1;
+    frame.x[2] = saved_x2;
+    return if (sent > 0 or vlen == 0) sent else first_err;
+}
+
+/// Zigix-only prctl option ("ZGIX"): set the caller's syscall trace level.
+const PR_ZIGIX_TRACE: u64 = 0x5A47_4958;
+
+/// prctl(option, arg2, ...): every other option is accepted and ignored.
+fn sysPrctl(frame: *exception.TrapFrame) i64 {
+    if (frame.x[0] == PR_ZIGIX_TRACE) {
+        if (scheduler.currentProcess()) |p| p.trace_level = @truncate(@min(frame.x[1], 2));
+    }
+    return 0;
+}
+
 /// getcpu(cpu, node, unused) — nr 168. Either pointer may be null.
 fn sysGetcpu(frame: *exception.TrapFrame) i64 {
     const proc = scheduler.currentProcess() orelse return -3; // -ESRCH
@@ -4843,8 +4991,8 @@ fn sysGetcpu(frame: *exception.TrapFrame) i64 {
         const addr = frame.x[i];
         if (addr == 0) continue;
         const pt = vmm.PhysAddr.from(proc.page_table);
-        if (vmm.translate(pt, vmm.VirtAddr.from(addr)) == null or
-            vmm.translate(pt, vmm.VirtAddr.from(addr + 3)) == null) return -14; // -EFAULT
+        if (!userAddrOk(pt.toInt(), addr) or
+            !userAddrOk(pt.toInt(), addr + 3)) return -14; // -EFAULT
         const out: *align(1) u32 = @ptrFromInt(addr);
         out.* = values[i];
     }
@@ -4860,7 +5008,7 @@ fn sysSchedGetaffinity(frame: *exception.TrapFrame) i64 {
 
     if (cpusetsize == 0) return -22; // -EINVAL
 
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(mask_addr)) == null) return -14; // -EFAULT
+    if (!userAddrOk(proc.page_table, mask_addr)) return -14; // -EFAULT
 
     // Report 1 CPU to force single-threaded compilation (avoid thread pool deadlock)
     // TODO: Fix futex/condvar interaction and restore real CPU count
@@ -4900,7 +5048,7 @@ fn sysPrlimit64(frame: *exception.TrapFrame) i64 {
 
     // If old_rlim is non-null, write current limits
     if (old_rlim_addr != 0) {
-        if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(old_rlim_addr)) == null) return -14; // -EFAULT
+        if (!userAddrOk(proc.page_table, old_rlim_addr)) return -14; // -EFAULT
 
         var soft: u64 = RLIM_INFINITY;
         var hard: u64 = RLIM_INFINITY;
@@ -4949,7 +5097,7 @@ fn sysGetrandom(frame: *exception.TrapFrame) i64 {
 
     const actual_len: usize = if (buflen > 256) 256 else @truncate(buflen);
 
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(buf_addr)) == null) return -14; // -EFAULT
+    if (!userAddrOk(proc.page_table, buf_addr)) return -14; // -EFAULT
 
     // On Axion (Neoverse V2) FEAT_RNG is present, so hwrng draws true hardware
     // entropy. Without it, hwrng mixes CNTVCT/CNTPCT — predictable, unfit for
@@ -4994,12 +5142,12 @@ fn sysSysinfo(frame: *exception.TrapFrame) i64 {
 
     // Ensure both the first and last bytes of the 112-byte struct are mapped
     // (the buffer could span a page boundary)
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(info_addr)) == null) {
+    if (!userAddrOk(proc.page_table, info_addr)) {
         if (!ensureUserPages(proc.page_table, info_addr, 1)) return -14;
     }
     const end_addr = info_addr + 112 - 1;
     if ((end_addr & ~@as(u64, 0xFFF)) != (info_addr & ~@as(u64, 0xFFF))) {
-        if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(end_addr)) == null) {
+        if (!userAddrOk(proc.page_table, end_addr)) {
             if (!ensureUserPages(proc.page_table, end_addr, 1)) return -14;
         }
     }
@@ -5089,7 +5237,7 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
     const env_buf = &env_bufs[exec_cpu];
 
     // 1. Copy path from user space (identity mapped: phys == virt)
-    if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(path_addr)) == null) {
+    if (!userAddrOk(current.page_table, path_addr)) {
         if (!ensureUserPages(current.page_table, path_addr, 1)) {
             frame.x[0] = @bitCast(@as(i64, -14)); // -EFAULT
             return;
@@ -5113,10 +5261,10 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
     var arg_lens: [MAX_ARGS]usize = undefined;
     var arg_total: usize = 0;
 
-    if (argv_addr != 0 and vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(argv_addr)) != null) {
+    if (argv_addr != 0 and userAddrOk(current.page_table, argv_addr)) {
         var argv_ptr = argv_addr;
         while (argc < MAX_ARGS) {
-            if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(argv_ptr)) == null) break;
+            if (!userAddrOk(current.page_table, argv_ptr)) break;
             const str_addr = readUserU64(argv_ptr);
             if (str_addr == 0) break; // NULL terminator
 
@@ -5127,7 +5275,7 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
             arg_offsets[argc] = arg_total;
 
             // Copy null-terminated string
-            if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(str_addr)) == null) break;
+            if (!userAddrOk(current.page_table, str_addr)) break;
             const sp: [*]const u8 = @ptrFromInt(str_addr);
             var slen: usize = 0;
             while (slen < ARG_BUF_SIZE - arg_total - 1 and sp[slen] != 0) : (slen += 1) {
@@ -5153,10 +5301,10 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
     var env_lens: [MAX_ENV_ARGS]usize = undefined;
     var env_total: usize = 0;
 
-    if (envp_addr != 0 and vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(envp_addr)) != null) {
+    if (envp_addr != 0 and userAddrOk(current.page_table, envp_addr)) {
         var envp_ptr = envp_addr;
         while (envc < MAX_ENV_ARGS) {
-            if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(envp_ptr)) == null) break;
+            if (!userAddrOk(current.page_table, envp_ptr)) break;
             const str_addr = readUserU64(envp_ptr);
             if (str_addr == 0) break;
 
@@ -5166,7 +5314,7 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
             }
             env_offsets[envc] = env_total;
 
-            if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(str_addr)) == null) break;
+            if (!userAddrOk(current.page_table, str_addr)) break;
             const sp: [*]const u8 = @ptrFromInt(str_addr);
             var slen: usize = 0;
             while (slen < ENV_BUF_SIZE - env_total - 1 and sp[slen] != 0) : (slen += 1) {
@@ -5700,7 +5848,7 @@ fn sysPpoll(frame: *exception.TrapFrame) i64 {
 
         for (0..actual_nfds) |i| {
             const entry_addr = fds_addr + i * POLLFD_SIZE;
-            if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(entry_addr)) == null) {
+            if (!userAddrOk(proc.page_table, entry_addr)) {
                 // Demand-page the pollfd array
                 if (!exception.demandPageUser(entry_addr & ~@as(u64, 0xFFF))) break;
             }
@@ -5743,7 +5891,7 @@ fn sysPpoll(frame: *exception.TrapFrame) i64 {
         var forever = true;
         var wait_ticks: u64 = 0;
         if (tmo_addr != 0) {
-            if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(tmo_addr)) == null) return -14; // -EFAULT
+            if (!userAddrOk(proc.page_table, tmo_addr)) return -14; // -EFAULT
             const tmo: [*]const u8 = @ptrFromInt(tmo_addr);
             var tv_sec: u64 = 0;
             for (0..8) |k| tv_sec |= @as(u64, tmo[k]) << @intCast(k * 8);
@@ -5799,9 +5947,7 @@ fn sysPpoll(frame: *exception.TrapFrame) i64 {
 /// length through `len_addr` if it is given.
 fn putSockaddrIn(proc: *process.Process, addr: u64, len_addr: u64, ip: u32, port: u16) i64 {
     if (addr == 0) return 0;
-    const pt = vmm.PhysAddr.from(proc.page_table);
-    if (vmm.translate(pt, vmm.VirtAddr.from(addr)) == null or
-        vmm.translate(pt, vmm.VirtAddr.from(addr + 15)) == null) return -14; // -EFAULT
+    if (!ensureUserPages(proc.page_table, addr, 16)) return -14; // -EFAULT
     const sa: [*]u8 = @ptrFromInt(addr);
     for (0..16) |i| sa[i] = 0;
     sa[0] = 2; // AF_INET
@@ -5811,9 +5957,7 @@ fn putSockaddrIn(proc: *process.Process, addr: u64, len_addr: u64, ip: u32, port
     sa[5] = @truncate(ip >> 16);
     sa[6] = @truncate(ip >> 8);
     sa[7] = @truncate(ip);
-    if (len_addr != 0 and vmm.translate(pt, vmm.VirtAddr.from(len_addr)) != null and
-        vmm.translate(pt, vmm.VirtAddr.from(len_addr + 3)) != null)
-    {
+    if (len_addr != 0 and ensureUserPages(proc.page_table, len_addr, 4)) {
         const len: *align(1) u32 = @ptrFromInt(len_addr);
         len.* = 16;
     }
@@ -5858,7 +6002,7 @@ fn sysGetpeername(frame: *exception.TrapFrame) i64 {
 fn sysGetrusage(frame: *exception.TrapFrame) i64 {
     const buf_addr = frame.x[1];
     const proc = scheduler.currentProcess() orelse return -3; // -ESRCH
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(buf_addr)) == null) return -14; // -EFAULT
+    if (!userAddrOk(proc.page_table, buf_addr)) return -14; // -EFAULT
 
     // Zero-fill the 144-byte struct rusage
     const buf: [*]u8 = @ptrFromInt(buf_addr);
@@ -5873,7 +6017,7 @@ fn sysGetrusage(frame: *exception.TrapFrame) i64 {
 fn sysStatfs(frame: *exception.TrapFrame) i64 {
     const buf_addr = frame.x[1];
     const proc = scheduler.currentProcess() orelse return -3; // -ESRCH
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(buf_addr)) == null) return -14; // -EFAULT
+    if (!userAddrOk(proc.page_table, buf_addr)) return -14; // -EFAULT
 
     const buf: [*]u8 = @ptrFromInt(buf_addr);
     // Zero the struct first (120 bytes covers the statfs64 layout)
@@ -6056,7 +6200,7 @@ fn sysAccept(frame: *exception.TrapFrame) i64 {
 
     // Write peer address to user if requested
     if (addr_ptr != 0) {
-        if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(addr_ptr)) != null) {
+        if (userAddrOk(current.page_table, addr_ptr)) {
             var sa_buf: [16]u8 = @splat(0);
             sa_buf[0] = @truncate(socket.AF_INET); // sa_family low byte
             sa_buf[1] = @truncate(socket.AF_INET >> 8);
@@ -6154,6 +6298,7 @@ fn sysSendmsg(frame: *exception.TrapFrame) i64 {
         if (sent >= 0) return @as(i64, sent);
         return -5; // -EIO
     } else if (sock.sock_type == socket.SOCK_DGRAM) {
+        socket.udpEnsurePort(sock); // an unbound socket needs a source port for replies
         if (udp.send(sock.bound_port, dst_ip, dst_port, send_buf[0..written])) {
             return @intCast(written);
         }
@@ -6206,20 +6351,18 @@ fn sysRecvmsg(frame: *exception.TrapFrame) i64 {
     if (capacity == 0) return 0;
 
     var result: isize = 0;
+    var msg_flags_out: u32 = 0;
     if (sock.sock_type == socket.SOCK_STREAM) {
         result = tcp.recvData(sock.tcp_conn_idx, kernel_buf[0..capacity]);
     } else if (sock.sock_type == socket.SOCK_DGRAM) {
-        if (sock.udp_rx_count == 0) {
-            sock.blocked_pid = current.pid;
-            result = -11;
+        // One whole datagram, and who sent it (msg_name, msg_namelen).
+        if (socket.udpReceive(sock, kernel_buf[0..capacity], current.pid)) |got| {
+            const name_addr = readU64LE(msg_const[0..8]);
+            _ = putSockaddrIn(current, name_addr, if (name_addr != 0) msg_addr + 8 else 0, got.src_ip, got.src_port);
+            if (got.full_len > got.len) msg_flags_out = 0x20; // MSG_TRUNC
+            result = @intCast(got.len);
         } else {
-            const to_copy: usize = if (capacity > sock.udp_rx_count) @as(usize, sock.udp_rx_count) else capacity;
-            for (0..to_copy) |k| {
-                kernel_buf[k] = sock.udp_rx_buf[(sock.udp_rx_head +% @as(u16, @truncate(k))) % 2048];
-            }
-            sock.udp_rx_head = (sock.udp_rx_head +% @as(u16, @truncate(to_copy))) % 2048;
-            sock.udp_rx_count -= @truncate(to_copy);
-            result = @intCast(to_copy);
+            result = -11;
         }
     } else if (sock.sock_type == socket.SOCK_RAW and sock.protocol == socket.IPPROTO_ICMP) {
         if (!sock.icmp_rx_ready) {
@@ -6234,6 +6377,9 @@ fn sysRecvmsg(frame: *exception.TrapFrame) i64 {
     } else {
         return -22;
     }
+
+    // MSG_DONTWAIT: report "nothing yet" instead of waiting for it.
+    if (result == -11 and (frame.x[2] & 0x40) != 0) return -11;
 
     if (result == -11) {
         if (sock.sock_type == socket.SOCK_STREAM) {
@@ -6268,10 +6414,11 @@ fn sysRecvmsg(frame: *exception.TrapFrame) i64 {
         copied += want;
     }
 
-    // Clear msg_controllen + msg_flags so libc sees no ancillary data.
+    // msg_controllen = 0 (no ancillary data) and msg_flags.
     if (ensureUserPages(current.page_table, msg_addr + 40, 16)) {
         const msg_mut: [*]u8 = @ptrFromInt(msg_addr);
         for (40..56) |k| msg_mut[k] = 0;
+        for (0..4) |k| msg_mut[48 + k] = @truncate(msg_flags_out >> @intCast(k * 8));
     }
 
     return @intCast(copied);
@@ -6365,7 +6512,7 @@ fn sysSendfile(frame: *exception.TrapFrame) i64 {
     // Handle optional offset pointer
     const saved_offset = desc_in.offset;
     if (off_ptr != 0) {
-        if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(off_ptr))) |_| {
+        if (userAddrOk(proc.page_table, off_ptr)) {
             const off_bytes: [*]const u8 = @ptrFromInt(off_ptr);
             var off_val: u64 = 0;
             for (0..8) |i| {
@@ -6428,7 +6575,7 @@ fn sysSplice(frame: *exception.TrapFrame) i64 {
     const saved_in_offset = desc_in.offset;
     const saved_out_offset = desc_out.offset;
     if (off_in_ptr != 0) {
-        if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(off_in_ptr))) |_| {
+        if (userAddrOk(proc.page_table, off_in_ptr)) {
             const ob: [*]const u8 = @ptrFromInt(off_in_ptr);
             var v: u64 = 0;
             for (0..8) |i| v |= @as(u64, ob[i]) << @intCast(i * 8);
@@ -6436,7 +6583,7 @@ fn sysSplice(frame: *exception.TrapFrame) i64 {
         } else return -14;
     }
     if (off_out_ptr != 0) {
-        if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(off_out_ptr))) |_| {
+        if (userAddrOk(proc.page_table, off_out_ptr)) {
             const ob: [*]const u8 = @ptrFromInt(off_out_ptr);
             var v: u64 = 0;
             for (0..8) |i| v |= @as(u64, ob[i]) << @intCast(i * 8);
@@ -6576,7 +6723,7 @@ fn sysGetxattr(frame: *exception.TrapFrame, comptime nofollow: bool) i64 {
 
     // Copy to userspace
     const len: usize = @intCast(result);
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(value_addr))) |_| {
+    if (userAddrOk(proc.page_table, value_addr)) {
         const dst: [*]u8 = @ptrFromInt(value_addr);
         for (0..len) |i| dst[i] = value_buf[i];
     } else return -14;
@@ -6612,7 +6759,7 @@ fn sysFgetxattr(frame: *exception.TrapFrame) i64 {
     if (result < 0) return result;
 
     const len: usize = @intCast(result);
-    if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(value_addr))) |_| {
+    if (userAddrOk(proc.page_table, value_addr)) {
         const dst: [*]u8 = @ptrFromInt(value_addr);
         for (0..len) |i| dst[i] = value_buf[i];
     } else return -14;
@@ -6637,7 +6784,7 @@ fn sysSetxattr(frame: *exception.TrapFrame, comptime nofollow: bool) i64 {
     var value_buf: [4096]u8 = undefined;
     const val_len: usize = @intCast(size);
     if (val_len > 0) {
-        if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(value_addr))) |_| {
+        if (userAddrOk(proc.page_table, value_addr)) {
             const src: [*]const u8 = @ptrFromInt(value_addr);
             for (0..val_len) |i| value_buf[i] = src[i];
         } else return -14;
@@ -6667,7 +6814,7 @@ fn sysFsetxattr(frame: *exception.TrapFrame) i64 {
     var value_buf: [4096]u8 = undefined;
     const val_len: usize = @intCast(size);
     if (val_len > 0) {
-        if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(value_addr))) |_| {
+        if (userAddrOk(proc.page_table, value_addr)) {
             const src: [*]const u8 = @ptrFromInt(value_addr);
             for (0..val_len) |i| value_buf[i] = src[i];
         } else return -14;
@@ -6700,7 +6847,7 @@ fn sysListxattr(frame: *exception.TrapFrame, comptime nofollow: bool) i64 {
 
     const len: usize = @intCast(result);
     if (len > 0) {
-        if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(list_addr))) |_| {
+        if (userAddrOk(proc.page_table, list_addr)) {
             const dst: [*]u8 = @ptrFromInt(list_addr);
             for (0..len) |i| dst[i] = list_buf[i];
         } else return -14;
@@ -6733,7 +6880,7 @@ fn sysFlistxattr(frame: *exception.TrapFrame) i64 {
 
     const len: usize = @intCast(result);
     if (len > 0) {
-        if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(list_addr))) |_| {
+        if (userAddrOk(proc.page_table, list_addr)) {
             const dst: [*]u8 = @ptrFromInt(list_addr);
             for (0..len) |i| dst[i] = list_buf[i];
         } else return -14;
@@ -7070,14 +7217,14 @@ fn sysCopyFileRange(frame: *exception.TrapFrame) i64 {
     var out_off: u64 = desc_out.offset;
 
     if (off_in_ptr != 0) {
-        if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(off_in_ptr)) == null) {
+        if (!userAddrOk(proc.page_table, off_in_ptr)) {
             if (!exception.demandPageUser(off_in_ptr & ~@as(u64, 0xFFF))) return -14;
         }
         const p: *align(1) const u64 = @ptrFromInt(off_in_ptr);
         in_off = p.*;
     }
     if (off_out_ptr != 0) {
-        if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(off_out_ptr)) == null) {
+        if (!userAddrOk(proc.page_table, off_out_ptr)) {
             if (!exception.demandPageUser(off_out_ptr & ~@as(u64, 0xFFF))) return -14;
         }
         const p: *align(1) const u64 = @ptrFromInt(off_out_ptr);
@@ -7156,7 +7303,7 @@ fn sysUtimensat(frame: *exception.TrapFrame) i64 {
     // nsec == UTIME_NOW (0x3FFFFFFF) means use current time.
     // nsec == UTIME_OMIT (0x3FFFFFFE) means don't change.
     // times == NULL means set both to current time.
-    const dirfd = frame.x[0];
+    const dirfd = dirfdArg(frame.x[0]);
     const path_addr = frame.x[1];
     const times_addr = frame.x[2];
     _ = frame.x[3]; // flags (AT_SYMLINK_NOFOLLOW etc)

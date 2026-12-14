@@ -8,6 +8,7 @@ const types = @import("../types.zig");
 const pmm = @import("../mm/pmm.zig");
 const hhdm = @import("../mm/hhdm.zig");
 const vmm = @import("../mm/vmm.zig");
+const syscall = @import("syscall.zig");
 const vma = @import("../mm/vma.zig");
 const gdt = @import("../arch/x86_64/gdt.zig");
 const idt = @import("../arch/x86_64/idt.zig");
@@ -121,6 +122,7 @@ fn cloneThread(frame: *idt.InterruptFrame, parent: *process.Process, flags: u64,
     child.euid = parent.euid;
     child.egid = parent.egid;
     child.capabilities = parent.capabilities; // Zee eBPF: inherit capabilities on fork
+    child.trace_level = parent.trace_level;
 
     child.context = .{
         .r15 = frame.r15,
@@ -159,7 +161,7 @@ fn cloneThread(frame: *idt.InterruptFrame, parent: *process.Process, flags: u64,
     if (flags & CLONE_PARENT_SETTID != 0) {
         const ptid_addr = frame.rdx;
         if (ptid_addr != 0) {
-            if (vmm.translate(parent.page_table, ptid_addr)) |phys| {
+            if (syscall.userPageForWrite(parent.page_table, ptid_addr)) |phys| {
                 const ptr: *u32 = @ptrFromInt(hhdm.physToVirt(phys));
                 ptr.* = @truncate(child_tid);
             }
@@ -250,6 +252,7 @@ fn cloneFork(frame: *idt.InterruptFrame, parent: *process.Process, child_stack: 
     child.euid = parent.euid;
     child.egid = parent.egid;
     child.capabilities = parent.capabilities; // Zee eBPF: inherit capabilities on fork
+    child.trace_level = parent.trace_level;
     child.fs_base = parent.fs_base; // Inherit TLS pointer for context switch restore
     child.fpu_state = parent.fpu_state; // as saved at this syscall's entry
 

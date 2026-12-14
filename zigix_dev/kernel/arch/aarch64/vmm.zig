@@ -15,6 +15,7 @@
 const uart = @import("uart.zig");
 const pmm = @import("pmm.zig");
 const mmu = @import("mmu.zig");
+const mem_map = @import("mem_map.zig");
 const vma = @import("vma.zig");
 
 /// Typed address system (Chaos Rocket safety) — available for incremental adoption.
@@ -421,6 +422,23 @@ pub fn unmapPage(l0_phys_addr: PhysAddr, virt_addr: VirtAddr) void {
     l3.entries[l3_idx].raw = 0;
 
     invalidatePage(virt_addr);
+}
+
+/// One past the highest address a process may map.
+pub const USER_SPACE_END: u64 = 0x0000_8000_0000_0000;
+
+/// True if a process may have a mapping at [start, end).
+///
+/// The kernel's identity map of RAM sits in the same half of the address
+/// space as user code, and a user page mapped at an address replaces the
+/// kernel's own view of that address in that process. So a process may not
+/// choose an address the kernel uses: any RAM, or the second 512 GiB (L0[1]),
+/// whose table every address space shares.
+pub fn userRangeAllowed(start: u64, end: u64) bool {
+    if (end <= start or end > USER_SPACE_END) return false;
+    const shared_lo: u64 = 1 << 39;
+    if (start < mmu.IDENTITY_LIMIT and end > shared_lo) return false;
+    return !mem_map.overlapsRam(start, end);
 }
 
 /// Create a new user address space with kernel mappings.
