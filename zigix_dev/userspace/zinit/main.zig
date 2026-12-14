@@ -3002,6 +3002,157 @@ export fn main() noreturn {
         }
     }
 
+    // poll / socket-call test: readiness has to be real (an empty pipe and an
+    // idle listening socket are not readable), timeouts have to expire, and a
+    // waiting poll has to wake when its descriptor becomes ready.
+    {
+        puts("[poll-test] readiness, timeouts and wake-ups...\n");
+        var pt_pass: u64 = 0;
+        var pt_total: u64 = 0;
+        const check = struct {
+            fn run(name: []const u8, ok: bool, pass: *u64, total: *u64) void {
+                total.* += 1;
+                if (ok) {
+                    pass.* += 1;
+                } else {
+                    puts("[poll-test] FAILED: ");
+                    puts(name);
+                    puts("\n");
+                }
+            }
+        }.run;
+
+        var pfds: [2]u32 = .{ 0, 0 };
+        if (sys.pipe(&pfds) == 0) {
+            var pfd = [1]sys.PollFd{.{ .fd = @intCast(pfds[0]), .events = sys.POLLIN, .revents = 0 }};
+
+            // An empty pipe is not readable; the poll has to sit out its timeout.
+            var t0 = sys.monotonicMs();
+            var r = sys.ppoll(&pfd, 1, 150);
+            var waited = sys.monotonicMs() - t0;
+            check("empty pipe times out with 0", r == 0 and pfd[0].revents == 0, &pt_pass, &pt_total);
+            check("timeout lasted about 150 ms", waited >= 100 and waited < 1500, &pt_pass, &pt_total);
+
+            // Zero timeout returns at once.
+            t0 = sys.monotonicMs();
+            r = sys.ppoll(&pfd, 1, 0);
+            check("zero timeout returns at once", r == 0 and sys.monotonicMs() - t0 < 80, &pt_pass, &pt_total);
+
+            // No descriptors: a plain sleep.
+            t0 = sys.monotonicMs();
+            r = sys.ppoll(&pfd, 0, 100);
+            waited = sys.monotonicMs() - t0;
+            check("no descriptors sleeps for the timeout", r == 0 and waited >= 60 and waited < 1500, &pt_pass, &pt_total);
+
+            // A waiting poll wakes when a child writes.
+            const wpid = sys.fork();
+            if (wpid == 0) {
+                var none = [1]sys.PollFd{.{ .fd = -1, .events = 0, .revents = 0 }};
+                _ = sys.ppoll(&none, 0, 150);
+                _ = sys.write(pfds[1], "x", 1);
+                sys.exit(0);
+            }
+            pfd[0].revents = 0;
+            r = sys.ppoll(&pfd, 1, -1);
+            check("waiting poll wakes on write", r == 1 and pfd[0].revents & sys.POLLIN != 0, &pt_pass, &pt_total);
+            if (wpid > 0) _ = sys.wait4(@bitCast(@as(i64, wpid)), 0, 0);
+
+            // Data already there: readable with no wait.
+            pfd[0].revents = 0;
+            r = sys.ppoll(&pfd, 1, 0);
+            check("pipe with data is readable", r == 1 and pfd[0].revents & sys.POLLIN != 0, &pt_pass, &pt_total);
+
+            if (comptime is_x86) {
+                // select family, same pipe (aarch64 has no pselect6 yet)
+                var rset: [16]u64 = @splat(0);
+                rset[0] = @as(u64, 1) << @as(u6, @intCast(pfds[0]));
+                r = sys.pselectRead(pfds[0] + 1, &rset, 0);
+                check("pselect6 sees the data", r == 1 and rset[0] != 0, &pt_pass, &pt_total);
+                var byte: [1]u8 = .{0};
+                _ = sys.read(pfds[0], &byte, 1);
+                rset[0] = @as(u64, 1) << @as(u6, @intCast(pfds[0]));
+                t0 = sys.monotonicMs();
+                r = sys.pselectRead(pfds[0] + 1, &rset, 120);
+                waited = sys.monotonicMs() - t0;
+                check("pselect6 times out on the empty pipe", r == 0 and rset[0] == 0 and waited >= 80, &pt_pass, &pt_total);
+            }
+            _ = sys.close(pfds[0]);
+            _ = sys.close(pfds[1]);
+        } else {
+            check("pipe()", false, &pt_pass, &pt_total);
+        }
+
+        // Sockets: an idle listener is not readable; it becomes readable when
+        // a connection is queued; the socket knows its own address.
+        const lfd = sys.socket(2, 1, 0); // AF_INET, SOCK_STREAM
+        if (lfd >= 0) {
+            const port: u16 = 18080;
+            var addr: [16]u8 = @splat(0);
+            addr[0] = 2;
+            addr[2] = @truncate(port >> 8);
+            addr[3] = @truncate(port);
+            addr[4] = 127;
+            addr[7] = 1;
+            const lu: u64 = @intCast(lfd);
+            const bound = sys.bind(lu, &addr, 16) == 0 and sys.listen_sock(lu, 8) == 0;
+            check("bind + listen on 127.0.0.1", bound, &pt_pass, &pt_total);
+            if (bound) {
+                var sfd = [1]sys.PollFd{.{ .fd = @intCast(lfd), .events = sys.POLLIN, .revents = 0 }};
+                var r = sys.ppoll(&sfd, 1, 120);
+                check("idle listening socket is not readable", r == 0 and sfd[0].revents == 0, &pt_pass, &pt_total);
+
+                var name: [16]u8 = @splat(0xFF);
+                var name_len: u32 = 16;
+                const gs = sys.getsockname(lu, &name, &name_len);
+                check("getsockname reports the bound port", gs == 0 and name[0] == 2 and
+                    name[2] == @as(u8, @truncate(port >> 8)) and name[3] == @as(u8, @truncate(port)), &pt_pass, &pt_total);
+
+                const cpid = sys.fork();
+                if (cpid == 0) {
+                    const cfd = sys.socket(2, 1, 0);
+                    if (cfd < 0) sys.exit(1);
+                    const cr = sys.connect(@intCast(cfd), &addr, 16);
+                    // Hold the connection open long enough for the parent to look at it.
+                    var none = [1]sys.PollFd{.{ .fd = -1, .events = 0, .revents = 0 }};
+                    _ = sys.ppoll(&none, 0, 300);
+                    sys.exit(if (cr == 0) 0 else 2);
+                }
+                sfd[0].revents = 0;
+                r = sys.ppoll(&sfd, 1, 3000);
+                check("listener readable once a connection is queued", r == 1 and sfd[0].revents & sys.POLLIN != 0, &pt_pass, &pt_total);
+                if (r == 1) {
+                    const afd = sys.accept_sock(lu, 0, 0);
+                    check("accept after poll", afd >= 0, &pt_pass, &pt_total);
+                    if (afd >= 0) {
+                        var peer: [16]u8 = @splat(0xFF);
+                        var peer_len: u32 = 16;
+                        const gp = sys.getpeername(@intCast(afd), &peer, &peer_len);
+                        check("getpeername names the peer", gp == 0 and peer[0] == 2 and peer[4] == 127, &pt_pass, &pt_total);
+                        _ = sys.close(@intCast(afd));
+                    }
+                }
+                if (cpid > 0) _ = sys.wait4(@bitCast(@as(i64, cpid)), 0, 0);
+            }
+            _ = sys.close(lu);
+        } else {
+            check("socket()", false, &pt_pass, &pt_total);
+        }
+
+        // nanosleep sleeps and then reports success.
+        const s0 = sys.monotonicMs();
+        const sr = sys.sleepMs(120);
+        const slept = sys.monotonicMs() - s0;
+        check("nanosleep returns 0", sr == 0, &pt_pass, &pt_total);
+        check("nanosleep slept about 120 ms", slept >= 80 and slept < 1500, &pt_pass, &pt_total);
+
+        puts("[poll-test] Results: ");
+        write_uint(pt_pass);
+        puts("/");
+        write_uint(pt_total);
+        puts(" passed\n");
+        if (pt_pass == pt_total) puts("[poll-test] PASS\n") else puts("[poll-test] FAIL\n");
+    }
+
     // SMP stress test — fork+exec to give each worker its own address space.
     // Runs only when the zyes busy-loop worker is on the image.
     if (fileExists("/bin/zyes\x00")) {

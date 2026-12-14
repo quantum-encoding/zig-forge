@@ -33,6 +33,7 @@ const ext2 = @import("../fs/ext2.zig");
 const zcnet = @import("../net/zcnet.zig");
 const security = @import("../security/policy.zig");
 const epoll_mod = @import("epoll.zig");
+const poll_mod = @import("poll.zig");
 
 const Handler = *const fn (*idt.InterruptFrame) void;
 const MAX_SYSCALL: usize = 512; // Accommodates DPDK syscalls (510-511)
@@ -169,7 +170,7 @@ pub fn init() void {
     table[502] = zcnet.sysKick; // zcnet_kick
     // Phase 2: Zig compiler readiness
     table[6] = sysLstat; // lstat (alias stat, no symlinks)
-    table[7] = sysPoll; // poll
+    table[7] = poll_mod.sysPoll; // poll
     table[25] = mmap_mod.sysMremap; // mremap
     table[91] = sysFchmod; // fchmod
     table[93] = sysFchown; // fchown
@@ -182,7 +183,8 @@ pub fn init() void {
     table[260] = sysFchownat; // fchownat
     table[267] = sysReadlinkat; // readlinkat
     table[268] = sysFchmodat; // fchmodat
-    table[271] = sysPpoll; // ppoll
+    table[271] = poll_mod.sysPpoll; // ppoll
+    table[270] = poll_mod.sysPselect6; // pselect6
     table[292] = sysDup3; // dup3
     // epoll
     table[232] = epoll_mod.sysEpollWait; // epoll_wait
@@ -237,7 +239,7 @@ pub fn init() void {
     table[52] = sysGetpeername; // getpeername
     table[40] = sysSendfile; // sendfile
     table[326] = sysCopyFileRange; // copy_file_range
-    table[23] = sysSelect; // select
+    table[23] = poll_mod.sysSelect; // select
 
     serial.writeString("[syscall] Table initialized (136 handlers)\n");
 }
@@ -2493,9 +2495,11 @@ fn sysNanosleep(frame: *idt.InterruptFrame) void {
     }
 
     // Block until wake_tick, scheduler will wake us in timerTick
+    // The sleep is the whole call: when the tick wakes the process it
+    // resumes after the syscall with 0. Nothing is replayed.
     current.wake_tick = idt.getTickCount() + total_ticks;
     current.state = .blocked;
-    frame.rip -= 2; // Rewind past `int 0x80` for syscall restart
+    frame.rax = 0;
     scheduler.blockAndSchedule(frame);
 }
 
@@ -3653,76 +3657,9 @@ fn sysFchmodat(frame: *idt.InterruptFrame) void {
     frame.rax = 0;
 }
 
-/// ppoll(fds, nfds, tmo_p, sigmask, sigsetsize) — nr 271
-/// Delegate to sysPoll (ignore sigmask/timespec differences).
-fn sysPpoll(frame: *idt.InterruptFrame) void {
-    sysPoll(frame);
-}
-
 /// dup3(oldfd, newfd, flags) — nr 292. Delegate to dup2 (ignore flags).
 fn sysDup3(frame: *idt.InterruptFrame) void {
     sysDup2(frame);
-}
-
-/// poll(fds, nfds, timeout) — nr 7
-/// For our synchronous kernel, files are always ready.
-fn sysPoll(frame: *idt.InterruptFrame) void {
-    const fds_addr = frame.rdi;
-    const nfds = frame.rsi;
-
-    const current = scheduler.currentProcess() orelse {
-        frame.rax = @bitCast(@as(i64, -errno.ESRCH));
-        return;
-    };
-
-    if (nfds == 0) {
-        frame.rax = 0;
-        return;
-    }
-
-    // Cap nfds to prevent excessive work
-    const actual_nfds: usize = if (nfds > 64) 64 else @truncate(nfds);
-
-    // struct pollfd = { int fd; short events; short revents; } = 8 bytes
-    const POLLFD_SIZE: usize = 8;
-    var ready: usize = 0;
-
-    for (0..actual_nfds) |i| {
-        const entry_addr = fds_addr + i * POLLFD_SIZE;
-
-        if (!syscall.validateUserBuffer(entry_addr, POLLFD_SIZE)) break;
-
-        // Read pollfd from user
-        var pfd: [8]u8 = undefined;
-        const copied = syscall.copyFromUserRaw(current.page_table, entry_addr, &pfd, POLLFD_SIZE);
-        if (copied < POLLFD_SIZE) break;
-
-        const fd: i32 = @bitCast(@as(u32, pfd[0]) | (@as(u32, pfd[1]) << 8) |
-            (@as(u32, pfd[2]) << 16) | (@as(u32, pfd[3]) << 24));
-        const events: i16 = @bitCast(@as(u16, pfd[4]) | (@as(u16, pfd[5]) << 8));
-
-        // Set revents: if fd is valid, report events as ready
-        var revents: i16 = 0;
-        if (fd >= 0 and fd < @as(i32, @intCast(fd_table.MAX_FDS))) {
-            if (fd_table.fdGet(&current.fds, @intCast(fd)) != null) {
-                // POLLIN=1, POLLOUT=4, POLLHUP=16
-                revents = events & 0x0045; // POLLIN|POLLPRI|POLLOUT
-                if (revents != 0) ready += 1;
-            } else {
-                revents = 0x0020; // POLLNVAL
-            }
-        } else {
-            revents = 0x0020; // POLLNVAL
-        }
-
-        // Write revents back (bytes 6-7 of pollfd)
-        pfd[6] = @truncate(@as(u16, @bitCast(revents)));
-        pfd[7] = @truncate(@as(u16, @bitCast(revents)) >> 8);
-
-        _ = syscall.copyToUser(current.page_table, entry_addr, &pfd);
-    }
-
-    frame.rax = ready;
 }
 
 /// sched_dedicate(core_id) — nr 503 (Zigix custom).
@@ -4596,11 +4533,20 @@ fn sysGetsockname(frame: *idt.InterruptFrame) void {
     // Port in network byte order (big endian)
     sa[2] = @truncate(sock.bound_port >> 8);
     sa[3] = @truncate(sock.bound_port);
-    // Local IP: 10.0.2.15 for QEMU SLIRP
-    sa[4] = 10;
-    sa[5] = 0;
-    sa[6] = 2;
-    sa[7] = 15;
+    // Local address: the connection's own once there is one, else the
+    // interface address this host was configured with.
+    var local_ip: u32 = @import("../net/ipv4.zig").our_ip;
+    if (@import("../net/tcp.zig").getConnection(sock.tcp_conn_idx)) |conn| {
+        if (conn.local_ip != 0) local_ip = conn.local_ip;
+        if (sock.bound_port == 0) {
+            sa[2] = @truncate(conn.local_port >> 8);
+            sa[3] = @truncate(conn.local_port);
+        }
+    }
+    sa[4] = @truncate(local_ip >> 24);
+    sa[5] = @truncate(local_ip >> 16);
+    sa[6] = @truncate(local_ip >> 8);
+    sa[7] = @truncate(local_ip);
 
     if (!syscall.copyToUser(current.page_table, addr_ptr, &sa)) {
         frame.rax = @bitCast(@as(i64, -errno.EFAULT));
@@ -4777,72 +4723,6 @@ fn sysCopyFileRange(frame: *idt.InterruptFrame) void {
     }
 
     frame.rax = total;
-}
-
-/// select(nfds, readfds, writefds, exceptfds, timeout) — nr 23
-/// Convert fd_set bitmasks to poll-style checking.
-fn sysSelect(frame: *idt.InterruptFrame) void {
-    const nfds: usize = @truncate(frame.rdi);
-    const readfds_addr = frame.rsi;
-    const writefds_addr = frame.rdx;
-    // exceptfds = r10, timeout = r8
-
-    const current = scheduler.currentProcess() orelse {
-        frame.rax = @bitCast(@as(i64, -errno.ESRCH));
-        return;
-    };
-
-    if (nfds > fd_table.MAX_FDS) {
-        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
-        return;
-    }
-
-    // fd_set is 128 bytes (1024 bits) on Linux
-    const FD_SET_SIZE: usize = 128;
-    var read_set: [FD_SET_SIZE]u8 = @splat(0);
-    var write_set: [FD_SET_SIZE]u8 = @splat(0);
-    var ready: usize = 0;
-
-    // Read fd sets from user
-    if (readfds_addr != 0 and syscall.validateUserBuffer(readfds_addr, FD_SET_SIZE)) {
-        _ = syscall.copyFromUserRaw(current.page_table, readfds_addr, &read_set, FD_SET_SIZE);
-    }
-    if (writefds_addr != 0 and syscall.validateUserBuffer(writefds_addr, FD_SET_SIZE)) {
-        _ = syscall.copyFromUserRaw(current.page_table, writefds_addr, &write_set, FD_SET_SIZE);
-    }
-
-    // Check which fds are ready (for our simple kernel, valid fds are always ready)
-    var out_read: [FD_SET_SIZE]u8 = @splat(0);
-    var out_write: [FD_SET_SIZE]u8 = @splat(0);
-
-    for (0..nfds) |fd| {
-        const byte_idx = fd / 8;
-        const bit_idx: u3 = @truncate(fd % 8);
-        const mask: u8 = @as(u8, 1) << bit_idx;
-
-        if (read_set[byte_idx] & mask != 0) {
-            if (fd_table.fdGet(&current.fds, @truncate(fd)) != null) {
-                out_read[byte_idx] |= mask;
-                ready += 1;
-            }
-        }
-        if (write_set[byte_idx] & mask != 0) {
-            if (fd_table.fdGet(&current.fds, @truncate(fd)) != null) {
-                out_write[byte_idx] |= mask;
-                ready += 1;
-            }
-        }
-    }
-
-    // Write back result sets
-    if (readfds_addr != 0) {
-        _ = syscall.copyToUser(current.page_table, readfds_addr, &out_read);
-    }
-    if (writefds_addr != 0) {
-        _ = syscall.copyToUser(current.page_table, writefds_addr, &out_write);
-    }
-
-    frame.rax = ready;
 }
 
 // --- Helper: resolve relative path ---

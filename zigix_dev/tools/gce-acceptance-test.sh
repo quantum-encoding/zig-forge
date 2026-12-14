@@ -60,6 +60,11 @@ if $GREP -q '\[fpu-test\] PASS' "$BOOT_LOG"; then fpu=PASS
 elif $GREP -q '\[fpu-test\] FAIL' "$BOOT_LOG"; then fpu=FAIL
 else fpu=N/A; fi
 fpu_detail=$($GREP -oE '\[fpu-test\] Results: [0-9]+/[0-9]+' "$BOOT_LOG" | tail -1 | $GREP -oE '[0-9]+/[0-9]+')
+# poll-test: PASS / FAIL / (absent = image predates the test)
+if $GREP -q '\[poll-test\] PASS' "$BOOT_LOG"; then poll=PASS
+elif $GREP -q '\[poll-test\] FAIL' "$BOOT_LOG"; then poll=FAIL
+else poll=N/A; fi
+poll_detail=$($GREP -oE '\[poll-test\] Results: [0-9]+/[0-9]+' "$BOOT_LOG" | tail -1 | $GREP -oE '[0-9]+/[0-9]+')
 # CPUs the fpu-test workers reported running on (absent = no getcpu / old image)
 spread=$($GREP -oE '\[smp-spread\] user code ran on [0-9]+ CPUs' "$BOOT_LOG" | tail -1 | $GREP -oE '[0-9]+')
 txq=$($GREP -c 'TX queue [0-9]* created' "$BOOT_LOG")
@@ -109,6 +114,7 @@ verdict=PASS
 [ "$reap_ok" -ge 8 ] || verdict=FAIL
 [ "$faults_after" -eq 0 ] || verdict=FAIL
 [ "$fpu" != FAIL ] || verdict=FAIL
+[ "$poll" != FAIL ] || verdict=FAIL
 # With more than one CPU online, user code has to have run on more than one.
 if [ -n "${spread:-}" ] && [ "${cpus:-1}" -gt 1 ] && [ "$spread" -lt 2 ]; then verdict=FAIL; fi
 
@@ -122,6 +128,7 @@ if [ -n "${spread:-}" ] && [ "${cpus:-1}" -gt 1 ] && [ "$spread" -lt 2 ]; then v
   echo "loopback TCP    : ${loop}"
   echo "SIMD state      : ${fpu} ${fpu_detail:-}"
   echo "user code on    : ${spread:-N/A} CPUs"
+  echo "poll + sockets  : ${poll} ${poll_detail:-}"
   echo "gvnic queues    : TX=$txq RX=$rxq (multi-queue if >1 each)"
   echo "reached login:  : $([ "${login:-0}" -ge 1 ] && echo yes || echo NO)"
   echo "boot faults     : ${faults:-?}"

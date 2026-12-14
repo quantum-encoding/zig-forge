@@ -413,8 +413,8 @@ pub fn handle(frame: *exception.TrapFrame) void {
         SYS_inotify_rm_watch => sysInotifyRmWatch(frame),
         95 => sysWaitid(frame), // waitid
         // 281 (execveat) handled above with execve (early return path)
-        SYS_getsockname => -38, // TODO
-        SYS_getpeername => -38, // TODO
+        SYS_getsockname => sysGetsockname(frame),
+        SYS_getpeername => sysGetpeername(frame),
         // xattr syscalls
         SYS_getxattr, SYS_lgetxattr => sysGetxattr(frame, false),
         SYS_fgetxattr => sysFgetxattr(frame),
@@ -5672,11 +5672,14 @@ fn zeroPage(phys: u64) void {
     }
 }
 
-/// ppoll(fds, nfds, tmo_p, sigmask, sigsetsize) -> ready count
-/// Checks actual readiness for pipe fds (data available, EOF, writable).
-/// Non-pipe fds (regular files) are reported as always ready.
-/// If no fds are ready and timeout is non-zero, blocks until a pipe
-/// becomes readable then replays the syscall.
+/// ppoll(fds, nfds, timeout, sigmask, sigsetsize)
+///
+/// Readiness comes from the checks epoll uses: pipes, sockets, and everything
+/// else always ready. With nothing ready and time left, the process blocks
+/// and the SVC replays when it is woken: by a pipe it registered on, or by
+/// its next timer tick, which is what lets sockets and timeouts work. The
+/// deadline lives in the process, keyed by a signature of the call, because a
+/// replay starts with nothing but the registers. The signal mask is ignored.
 fn sysPpoll(frame: *exception.TrapFrame) i64 {
     const fds_addr = frame.x[0];
     const nfds = frame.x[1];
@@ -5684,17 +5687,15 @@ fn sysPpoll(frame: *exception.TrapFrame) i64 {
 
     const proc = scheduler.currentProcess() orelse return -3; // -ESRCH
 
-    if (nfds == 0) return 0;
-
     const actual_nfds: usize = if (nfds > 64) 64 else @truncate(nfds);
     const POLLFD_SIZE: usize = 8; // struct pollfd: i32 fd + i16 events + i16 revents
 
-    // Collect pipe inodes for the blocking phase
+    // Pipes polled for input, for the blocking phase
     var pipe_inodes: [64]?*vfs.Inode = @splat(null);
     var has_pipes = false;
 
     while (true) {
-        // Phase 1: Check actual readiness of each fd
+        // Phase 1: readiness of each fd
         var ready: usize = 0;
 
         for (0..actual_nfds) |i| {
@@ -5708,75 +5709,147 @@ fn sysPpoll(frame: *exception.TrapFrame) i64 {
 
             const fd: i32 = @bitCast(@as(u32, pfd[0]) | (@as(u32, pfd[1]) << 8) |
                 (@as(u32, pfd[2]) << 16) | (@as(u32, pfd[3]) << 24));
-            const events: i16 = @bitCast(@as(u16, pfd[4]) | (@as(u16, pfd[5]) << 8));
+            const events: u16 = @as(u16, pfd[4]) | (@as(u16, pfd[5]) << 8);
 
-            var revents: i16 = 0;
-            if (fd >= 0 and fd < @as(i32, @intCast(fd_table.MAX_FDS))) {
+            var revents: u16 = 0;
+            if (fd >= 0) { // a negative fd is skipped, revents 0
                 if (fd_table.fdGet(&proc.fds, @intCast(fd))) |desc| {
                     if (@intFromPtr(desc.inode) == 0) {
-                        revents = 0x0020; // POLLNVAL — treat null inode as invalid
-                    } else if (pipe.isPipeInode(desc.inode)) {
-                        // Check actual pipe readiness
-                        const pr = pipe.checkReadiness(desc.inode);
-                        if (pr & 0x001 != 0 and events & 1 != 0) revents |= 1; // POLLIN
-                        if (pr & 0x004 != 0 and events & 4 != 0) revents |= 4; // POLLOUT
-                        if (pr & 0x010 != 0) revents |= 0x10; // POLLHUP (always reported)
-                        // Track pipe inodes for potential blocking
-                        if (events & 1 != 0) {
+                        revents = 0x0020; // POLLNVAL
+                    } else {
+                        // POLLIN..POLLHUP share their values with EPOLLIN..EPOLLHUP.
+                        revents = @truncate(epoll.checkFdReadiness(&proc.fds, @intCast(fd), events));
+                        if (events & 1 != 0 and pipe.isPipeInode(desc.inode)) {
                             pipe_inodes[i] = desc.inode;
                             has_pipes = true;
                         }
-                    } else {
-                        // Non-pipe fds (regular files, sockets) are always ready
-                        revents = events & 0x0045; // POLLIN | POLLPRI | POLLOUT
                     }
-                    if (revents != 0) ready += 1;
                 } else {
                     revents = 0x0020; // POLLNVAL
                 }
-            } else {
-                revents = 0x0020; // POLLNVAL
             }
+            if (revents != 0) ready += 1;
 
-            pfd[6] = @truncate(@as(u16, @bitCast(revents)));
-            pfd[7] = @truncate(@as(u16, @bitCast(revents)) >> 8);
+            pfd[6] = @truncate(revents);
+            pfd[7] = @truncate(revents >> 8);
         }
 
         if (ready > 0) {
+            proc.event_wait = false;
             return @intCast(ready);
         }
 
-        // Phase 2: Nothing ready — check if we should block
-        // timeout == NULL (0) means infinite wait; {0,0} means non-blocking
+        // Phase 2: nothing ready. A null timeout waits forever; {0,0} does not wait.
+        var forever = true;
+        var wait_ticks: u64 = 0;
         if (tmo_addr != 0) {
-            if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(tmo_addr)) != null) {
-                const tmo: [*]const u8 = @ptrFromInt(tmo_addr);
-                var tv_sec: u64 = 0;
-                for (0..8) |k| tv_sec |= @as(u64, tmo[k]) << @intCast(k * 8);
-                var tv_nsec: u64 = 0;
-                for (0..8) |k| tv_nsec |= @as(u64, tmo[8 + k]) << @intCast(k * 8);
-                if (tv_sec == 0 and tv_nsec == 0) return 0; // Non-blocking poll
+            if (vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(tmo_addr)) == null) return -14; // -EFAULT
+            const tmo: [*]const u8 = @ptrFromInt(tmo_addr);
+            var tv_sec: u64 = 0;
+            for (0..8) |k| tv_sec |= @as(u64, tmo[k]) << @intCast(k * 8);
+            var tv_nsec: u64 = 0;
+            for (0..8) |k| tv_nsec |= @as(u64, tmo[8 + k]) << @intCast(k * 8);
+            forever = false;
+            // 100 Hz ticks, rounded up
+            wait_ticks = @min(tv_sec, 1 << 40) * 100 + (tv_nsec + 9_999_999) / 10_000_000;
+        }
+
+        const now = timer.getTicks();
+        // The replay re-executes the same instruction with the same registers.
+        const sig = frame.elr ^ (frame.x[0] << 1) ^ (frame.x[1] << 17) ^ (frame.x[8] << 48);
+        if (proc.event_wait and proc.poll_sig == sig) {
+            // A replay of a call that is already waiting.
+            if (proc.poll_deadline != 0 and now >= proc.poll_deadline) {
+                proc.event_wait = false;
+                return 0;
             }
+        } else {
+            if (!forever and wait_ticks == 0) {
+                proc.event_wait = false;
+                return 0;
+            }
+            proc.poll_deadline = if (forever) 0 else now + wait_ticks;
+            proc.event_wait = true;
+            proc.poll_sig = sig;
         }
 
-        // No pipe fds to wait on — can't block, return 0
-        if (!has_pipes) return 0;
-
-        // Phase 3: Atomically re-check pipe readiness and block if still empty.
-        // pollRegisterOrReady closes the TOCTOU race between Phase 1 check and
-        // the blocking decision by holding pipe_lock across both operations.
-        if (pipe.pollRegisterOrReady(pipe_inodes[0..actual_nfds])) {
-            // A pipe became ready during the race window — loop back to Phase 1
-            continue;
+        // Phase 3: block. The next tick wakes the process whatever happens,
+        // so a socket event (which has no poll registration) or a deadline
+        // costs at most one tick; a registered pipe wakes it sooner.
+        proc.wake_tick = now + 1;
+        if (has_pipes) {
+            // Re-checks the pipes and sets .blocked under pipe_lock, closing
+            // the window between the scan above and the block.
+            if (pipe.pollRegisterOrReady(pipe_inodes[0..actual_nfds])) {
+                proc.wake_tick = 0;
+                continue;
+            }
+        } else {
+            proc.state = .blocked;
         }
 
-        // Process is now .blocked (set atomically under pipe_lock).
-        // Rewind PC to replay SVC on wake — the next ppoll invocation
-        // will find ready fds in Phase 1.
+        // Rewind PC to replay the SVC on wake.
         frame.elr -= 4;
         scheduler.blockAndSchedule(frame);
         return 0;
     }
+}
+
+/// Write a sockaddr_in for `ip`:`port` (host order) to user memory, and the
+/// length through `len_addr` if it is given.
+fn putSockaddrIn(proc: *process.Process, addr: u64, len_addr: u64, ip: u32, port: u16) i64 {
+    if (addr == 0) return 0;
+    const pt = vmm.PhysAddr.from(proc.page_table);
+    if (vmm.translate(pt, vmm.VirtAddr.from(addr)) == null or
+        vmm.translate(pt, vmm.VirtAddr.from(addr + 15)) == null) return -14; // -EFAULT
+    const sa: [*]u8 = @ptrFromInt(addr);
+    for (0..16) |i| sa[i] = 0;
+    sa[0] = 2; // AF_INET
+    sa[2] = @truncate(port >> 8); // network byte order
+    sa[3] = @truncate(port);
+    sa[4] = @truncate(ip >> 24);
+    sa[5] = @truncate(ip >> 16);
+    sa[6] = @truncate(ip >> 8);
+    sa[7] = @truncate(ip);
+    if (len_addr != 0 and vmm.translate(pt, vmm.VirtAddr.from(len_addr)) != null and
+        vmm.translate(pt, vmm.VirtAddr.from(len_addr + 3)) != null)
+    {
+        const len: *align(1) u32 = @ptrFromInt(len_addr);
+        len.* = 16;
+    }
+    return 0;
+}
+
+fn socketOfFd(proc: *process.Process, fd: u64) ?*socket.Socket {
+    const desc = fd_table.fdGet(&proc.fds, fd) orelse return null;
+    const idx = socket.getSocketIndexFromInode(desc.inode) orelse return null;
+    return socket.getSocket(idx);
+}
+
+/// getsockname(fd, addr, addrlen)
+fn sysGetsockname(frame: *exception.TrapFrame) i64 {
+    const proc = scheduler.currentProcess() orelse return -3; // -ESRCH
+    if (fd_table.fdGet(&proc.fds, frame.x[0]) == null) return -9; // -EBADF
+    const sock = socketOfFd(proc, frame.x[0]) orelse return -88; // -ENOTSOCK
+
+    // The connection's own address once there is one, else the interface
+    // address and the bound port.
+    var ip: u32 = ipv4.our_ip;
+    var port: u16 = sock.bound_port;
+    if (tcp.getConnection(sock.tcp_conn_idx)) |conn| {
+        if (conn.local_ip != 0) ip = conn.local_ip;
+        if (port == 0) port = conn.local_port;
+    }
+    return putSockaddrIn(proc, frame.x[1], frame.x[2], ip, port);
+}
+
+/// getpeername(fd, addr, addrlen)
+fn sysGetpeername(frame: *exception.TrapFrame) i64 {
+    const proc = scheduler.currentProcess() orelse return -3; // -ESRCH
+    if (fd_table.fdGet(&proc.fds, frame.x[0]) == null) return -9; // -EBADF
+    const sock = socketOfFd(proc, frame.x[0]) orelse return -88; // -ENOTSOCK
+    if (sock.remote_ip == 0 and sock.remote_port == 0) return -107; // -ENOTCONN
+    return putSockaddrIn(proc, frame.x[1], frame.x[2], sock.remote_ip, sock.remote_port);
 }
 
 /// getrusage(who, usage) -> 0

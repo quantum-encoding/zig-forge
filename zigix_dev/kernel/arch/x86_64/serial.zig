@@ -116,6 +116,11 @@ pub fn print(comptime fmt: []const u8, args: anytype) void {
 /// Called from IRQ 4 handler. Reads all available bytes from COM1 into the ring buffer.
 /// Ctrl-C (0x03) and Ctrl-Z (0x1A) are intercepted and converted to signals.
 /// Bytes starting with '>' are routed to the klog command parser.
+/// True when console input is buffered and a read would not block.
+pub fn rxAvailable() bool {
+    return rx_count > 0;
+}
+
 pub fn rxInterrupt() void {
     const signal = @import("../../proc/signal.zig");
     const klog = @import("../../klog/klog.zig");
@@ -150,6 +155,9 @@ pub fn rxInterrupt() void {
         }
         // If buffer full, drop the byte (overrun)
     }
+
+    // Wake anything polling the console for input
+    if (rx_count > 0) @import("../../proc/epoll.zig").wakeAllWaiters();
 
     // Wake process waiting for input
     if (waiting_pid != 0 and rx_count > 0) {
@@ -195,6 +203,9 @@ pub fn pushInputByte(byte: u8) void {
         rx_head = (rx_head + 1) % RX_BUF_SIZE;
         rx_count += 1;
     }
+
+    // Wake anything polling the console for input
+    if (rx_count > 0) @import("../../proc/epoll.zig").wakeAllWaiters();
 
     // Wake process waiting for input
     if (waiting_pid != 0 and rx_count > 0) {

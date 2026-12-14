@@ -123,7 +123,7 @@ fn allocEpoll() ?usize {
 
 /// Check readiness of a single fd in the context of a process.
 /// Returns the ready event bitmask (intersection of requested events and actual readiness).
-fn checkFdReadiness(fds: *[fd_table.MAX_FDS]?*vfs.FileDescription, fd: u32, requested: u32) u32 {
+pub fn checkFdReadiness(fds: *[fd_table.MAX_FDS]?*vfs.FileDescription, fd: u32, requested: u32) u32 {
     if (fd >= fd_table.MAX_FDS) return 0;
     const desc = fds[fd] orelse return EPOLLHUP; // closed fd → HUP
 
@@ -138,6 +138,10 @@ fn checkFdReadiness(fds: *[fd_table.MAX_FDS]?*vfs.FileDescription, fd: u32, requ
     } else if (file_type == socket.S_IFSOCK) {
         // Socket
         ready = socket.checkReadiness(inode);
+    } else if (file_type == 0o020000 and inode.ino == 0) {
+        // The serial console: readable only when input is buffered
+        ready = EPOLLOUT;
+        if (serial.rxAvailable()) ready |= EPOLLIN;
     } else {
         // Regular file or other — always ready
         ready = EPOLLIN | EPOLLOUT;
@@ -154,6 +158,12 @@ pub fn wakeAllWaiters() void {
         if (instances[i].in_use and instances[i].waiting_pid != 0) {
             scheduler.wakeProcess(instances[i].waiting_pid);
             instances[i].waiting_pid = 0;
+        }
+    }
+    // poll and select waiters are marked on the process itself.
+    for (0..process.MAX_PROCESSES) |i| {
+        if (process.getProcess(i)) |p| {
+            if (p.event_wait) scheduler.wakeProcess(p.pid);
         }
     }
 }
@@ -387,6 +397,7 @@ pub fn sysEpollWait(frame: *idt.InterruptFrame) void {
     if (count > 0) {
         // Copy results to user
         const bytes: usize = @as(usize, count) * 12;
+        current.event_wait = false;
         if (syscall.copyToUser(current.page_table, events_ptr, ready_buf[0..bytes])) {
             ep.deadline_tick = 0;
             frame.rax = count;
@@ -398,6 +409,7 @@ pub fn sysEpollWait(frame: *idt.InterruptFrame) void {
 
     // No ready fds
     if (timeout == 0) {
+        current.event_wait = false;
         frame.rax = 0;
         return;
     }
@@ -409,21 +421,22 @@ pub fn sysEpollWait(frame: *idt.InterruptFrame) void {
             // Timeout expired
             ep.deadline_tick = 0;
             ep.waiting_pid = 0;
+            current.event_wait = false;
             frame.rax = 0;
             return;
         }
-        // Not expired, re-block with remaining time
-        current.wake_tick = ep.deadline_tick;
     } else if (timeout > 0) {
         // First entry — set deadline
         const ticks: u64 = (@as(u64, @intCast(timeout)) + 9) / 10; // 100Hz timer
         ep.deadline_tick = idt.getTickCount() + ticks;
-        current.wake_tick = ep.deadline_tick;
     }
-    // timeout == -1: infinite wait, no wake_tick
+    // timeout == -1: infinite wait, no deadline
 
-    // Block
+    // Block. The syscall replays when an event or the next tick wakes the
+    // process (event_wait); the deadline above is checked on each replay.
     ep.waiting_pid = current.pid;
+    current.event_wait = true;
+    current.poll_sig = 0;
     frame.rip -= 2;
     current.state = .blocked;
     scheduler.blockAndSchedule(frame);

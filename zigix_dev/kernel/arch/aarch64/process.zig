@@ -93,6 +93,13 @@ pub const Process = struct {
     pgid: u32 = 0,
     clear_child_tid: u64 = 0,
     wake_tick: u64 = 0,           // Timer-based wakeup (for epoll timeout, nanosleep)
+    // A ppoll of this process found nothing ready and is waiting.
+    // poll_deadline is the tick at which it gives up (0 = never); poll_sig
+    // identifies the waiting call, so a different call is not mistaken for
+    // its replay (syscall.sysPpoll).
+    event_wait: bool = false,
+    poll_deadline: u64 = 0,
+    poll_sig: u64 = 0,
     cpu_id: i32 = -1,             // CPU currently running this process (-1 = not running)
     vma_lock: spinlock.IrqSpinlock = .{},  // Protects vmas + page_table for CLONE_VM threads
     fds: [fd_table.MAX_FDS]?*vfs.FileDescription = @splat(null),

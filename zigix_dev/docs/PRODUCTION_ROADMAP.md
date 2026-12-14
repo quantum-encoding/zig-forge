@@ -34,7 +34,7 @@ concrete bugs in parallel, then bringing x86 to parity.
 | SMP / multi-core | PARTIAL | PARTIAL | Both run user code on all cores (validated on 4). aarch64 has per-CPU runqueues + work-stealing; x86 serialises the kernel under one lock. |
 | Memory management | PARTIAL | PARTIAL | CoW+demand paging both; no swap/OOM/KASLR either. x86 flushes other CPUs' TLBs by acknowledged IPI; aarch64's broadcast `tlbi` is architecturally cleaner. |
 | Process / scheduler | PARTIAL | PARTIAL | Preemptive round-robin, no priorities/fairness on either. |
-| Syscall ABI | PARTIAL | PARTIAL | Broad Linux ABI; both have stubs. aarch64: `getsockname`/`getpeername` = ENOSYS. |
+| Syscall ABI | PARTIAL | PARTIAL | Broad Linux ABI; both have stubs. `poll`/`select` readiness is real on both; aarch64 lacks `pselect6`. |
 | Filesystem | PARTIAL | PARTIAL | Shared code; ext3 journal replay real; no fsck; crash-consistency unproven. |
 | Networking | PARTIAL | PARTIAL | Shared TCP; no window scaling/SACK (64 KB ceiling); small buffers. |
 | Security hardening | PARTIAL | PARTIAL | x86: no SMEP/SMAP/ASLR. aarch64: PAN+BTI on (ahead), but PAuth not enforced, weak ASLR, no KASLR, W+X allowed. |
@@ -190,11 +190,23 @@ FDT CPU-count parsing (local QEMU boots 2 of -smp 4).
    stack; add a kernel load-slide (KASLR).
 
 ### Tier 3 — correctness & robustness
-9. Real `poll`/`select`/`ppoll` readiness (query per-fd socket/pipe/tty state —
-   the logic already exists in `socket.zig`), block with timeout on a wait queue.
-10. Fill syscall holes: implement `getsockname`/`getpeername` (aarch64); make
-    silent-success stubs (`prctl`, `setitimer`, `sigaltstack`, ...) either
-    correct or honestly ENOSYS so libc fallbacks trigger.
+9. ~~Real `poll`/`select`/`ppoll` readiness.~~ **DONE 2026-12-14.** x86_64:
+   `poll`, `ppoll`, `select` and `pselect6` (`proc/poll.zig`) use the checks
+   epoll already had for pipes and sockets, plus the serial console; aarch64:
+   `ppoll` does the same for sockets. A call with nothing ready blocks and
+   replays when an event or the next timer tick wakes it, with its deadline
+   kept in the process, so timeouts expire. zinit's `[poll-test]` covers it
+   (the previous x86 kernel scores 8/16). Fixed on the way: x86 `nanosleep`
+   and timed `epoll_wait` replayed their syscall with the number overwritten
+   and returned an error after waiting; x86 `getsockname` reported a
+   hard-coded 10.0.2.15.
+   **Still open:** signals do not interrupt a waiting poll with EINTR, and
+   the ppoll/pselect6 signal mask is ignored; aarch64 has no `pselect6`;
+   aarch64 `nanosleep` busy-waits for its whole duration.
+10. Fill syscall holes: ~~`getsockname`/`getpeername` (aarch64)~~ **done
+    2026-12-14**; make silent-success stubs (`prctl`, `setitimer`,
+    `sigaltstack`, ...) either correct or honestly ENOSYS so libc fallbacks
+    trigger. `setsockopt`/`getsockopt` still accept options they do not apply.
 11. Kernel-fault recovery: exception-table fixups for user-copy faults; contain a
     kernel fault to one CPU + watchdog reset instead of wedging the box.
 12. Swap + OOM killer on `pmm` exhaustion (currently only page-cache shrink).

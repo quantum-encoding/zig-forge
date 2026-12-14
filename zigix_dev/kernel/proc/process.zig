@@ -124,6 +124,14 @@ pub const Process = struct {
     egid: u16 = 0,
     exec_inode: ?*anyopaque = null, // Pinned executable inode (for ext2 unpin on exit)
     wake_tick: u64 = 0, // Tick count at which to wake from nanosleep (0 = not sleeping)
+    // A poll/select/epoll_wait of this process found nothing ready and is
+    // waiting: every timer tick and every pipe/socket/console event wakes the
+    // process, and the syscall runs again. poll_deadline is the tick at which
+    // a poll or select gives up (0 = never); poll_sig identifies the waiting
+    // call, so a different call is not mistaken for its replay (poll.zig).
+    event_wait: bool = false,
+    poll_deadline: u64 = 0,
+    poll_sig: u64 = 0,
     mmap_hint: u64 = 0x7000_0000_0000, // Per-process top-down mmap allocator
     umask_val: u32 = 0o022, // File creation mask
     sid: u64 = 0, // Session ID (0 = inherit from parent, set by setsid)

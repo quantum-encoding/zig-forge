@@ -138,11 +138,17 @@ pub fn timerTick(frame: *idt.InterruptFrame) void {
         if (process.getProcess(wi)) |p| {
             if (p.wake_tick > 0 and current_tick >= p.wake_tick) {
                 p.wake_tick = 0;
-                p.context.rax = 0;
                 if (p.state == .blocked) {
                     p.state = .ready;
                     kick(p);
                 }
+            }
+            // A waiting poll/select/epoll_wait re-runs its readiness check
+            // every tick: its timeout is checked there, and an event whose
+            // wake-up it missed costs one tick instead of a hang.
+            if (p.event_wait and p.state == .blocked) {
+                p.state = .ready;
+                kick(p);
             }
         }
     }

@@ -33,6 +33,12 @@ pub const NR = struct {
     pub const dup3: u64 = if (is_generic_abi) 24 else 292;
     pub const getpid: u64 = if (is_generic_abi) 172 else 39;
     pub const getcpu: u64 = if (is_generic_abi) 168 else 309;
+    pub const ppoll: u64 = if (is_generic_abi) 73 else 271;
+    pub const pselect6: u64 = if (is_generic_abi) 72 else 270;
+    pub const clock_gettime: u64 = if (is_generic_abi) 113 else 228;
+    pub const getsockname: u64 = if (is_generic_abi) 204 else 51;
+    pub const getpeername: u64 = if (is_generic_abi) 205 else 52;
+    pub const nanosleep_nr: u64 = if (is_generic_abi) 101 else 35;
     pub const socket: u64 = if (is_generic_abi) 198 else 41;
     pub const connect: u64 = if (is_generic_abi) 203 else 42;
     pub const sendto: u64 = if (is_generic_abi) 206 else 44;
@@ -389,11 +395,51 @@ pub fn execve(path: [*]const u8, argv: u64, envp: u64) isize {
 }
 
 pub fn wait4(pid: u64, wstatus: u64, options: u64) isize {
-    return syscall3(NR.wait4, pid, wstatus, options);
+    // The fourth argument is the rusage pointer. Left out, the kernel reads
+    // whatever the register held and writes a 144-byte rusage through it.
+    return syscall4(NR.wait4, pid, wstatus, options, 0);
 }
 
 pub fn getpid() u64 {
     return @bitCast(syscall0(NR.getpid));
+}
+
+pub const PollFd = extern struct { fd: i32, events: i16, revents: i16 };
+pub const POLLIN: i16 = 0x001;
+pub const POLLOUT: i16 = 0x004;
+
+/// ppoll with a millisecond timeout; negative waits forever.
+pub fn ppoll(fds: [*]PollFd, nfds: usize, timeout_ms: i64) isize {
+    if (timeout_ms < 0) return syscall5(NR.ppoll, @intFromPtr(fds), nfds, 0, 0, 0);
+    const ts = [2]u64{ @intCast(@divTrunc(timeout_ms, 1000)), @intCast(@rem(timeout_ms, 1000) * 1_000_000) };
+    return syscall5(NR.ppoll, @intFromPtr(fds), nfds, @intFromPtr(&ts), 0, 0);
+}
+
+/// pselect6 on read sets only, with a millisecond timeout.
+pub fn pselectRead(nfds: usize, readfds: *[16]u64, timeout_ms: u64) isize {
+    const ts = [2]u64{ timeout_ms / 1000, (timeout_ms % 1000) * 1_000_000 };
+    return syscall6(NR.pselect6, nfds, @intFromPtr(readfds), 0, 0, @intFromPtr(&ts), 0);
+}
+
+/// Milliseconds on the monotonic clock.
+pub fn monotonicMs() u64 {
+    var ts = [2]u64{ 0, 0 };
+    _ = syscall2(NR.clock_gettime, 1, @intFromPtr(&ts));
+    return ts[0] * 1000 + ts[1] / 1_000_000;
+}
+
+pub fn getsockname(fd: u64, addr: *[16]u8, len: *u32) isize {
+    return syscall3(NR.getsockname, fd, @intFromPtr(addr), @intFromPtr(len));
+}
+
+pub fn getpeername(fd: u64, addr: *[16]u8, len: *u32) isize {
+    return syscall3(NR.getpeername, fd, @intFromPtr(addr), @intFromPtr(len));
+}
+
+/// nanosleep for `ms` milliseconds, returning the raw syscall result.
+pub fn sleepMs(ms: u64) isize {
+    const ts = [2]u64{ ms / 1000, (ms % 1000) * 1_000_000 };
+    return syscall2(NR.nanosleep_nr, @intFromPtr(&ts), 0);
 }
 
 /// CPU the caller is running on, or null where the kernel has no getcpu.
@@ -640,7 +686,8 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) isize {
 }
 
 pub fn epoll_pwait(epfd: u64, events: u64, maxevents: u64, timeout: u64) isize {
-    return syscall4(NR.epoll_pwait, epfd, events, maxevents, timeout);
+    // Fifth argument: the signal mask pointer, none.
+    return syscall5(NR.epoll_pwait, epfd, events, maxevents, timeout, 0);
 }
 
 // ============================================================================

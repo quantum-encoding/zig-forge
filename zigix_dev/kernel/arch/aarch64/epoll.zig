@@ -155,7 +155,7 @@ fn allocEpoll() ?usize {
 
 /// Check readiness of a single fd in the context of a process.
 /// Returns the ready event bitmask (intersection of requested events and actual readiness).
-fn checkFdReadiness(fds: *[fd_table.MAX_FDS]?*vfs.FileDescription, fd: u32, requested: u32) u32 {
+pub fn checkFdReadiness(fds: *[fd_table.MAX_FDS]?*vfs.FileDescription, fd: u32, requested: u32) u32 {
     if (fd >= fd_table.MAX_FDS) return 0;
     const desc = fds[fd] orelse return EPOLLHUP; // closed fd -> HUP
 
