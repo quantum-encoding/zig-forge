@@ -396,11 +396,14 @@ test "redirect limit: one hop past max_redirects is an error; getNoRedirect retu
     try f.init();
     defer f.deinit();
     var r: [4][256]u8 = undefined;
+    // A fifth response is scripted so a client that follows one hop too many
+    // gets an answer and fails the assertion instead of waiting forever.
     const server = try loopback.Server.start(gpa, f.io(), &.{
         try redirect(&r[0], "302 Found", "/1"),
         try redirect(&r[1], "302 Found", "/2"),
         try redirect(&r[2], "302 Found", "/3"),
         try redirect(&r[3], "302 Found", "/4"),
+        final_ok,
     });
     defer server.finish();
     var buf: [128]u8 = undefined;
