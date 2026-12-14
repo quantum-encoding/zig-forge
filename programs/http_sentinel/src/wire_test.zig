@@ -336,6 +336,7 @@ test "curl CVE-2022-27776 / CVE-2018-1000007: a redirect to another port drops e
         .{ .name = "x-goog-api-key", .value = "secret" },
         .{ .name = "anthropic-version", .value = "2023-06-01" },
         .{ .name = "Accept", .value = "application/json" },
+        .{ .name = "Accept-Encoding", .value = "identity" },
         .{ .name = "User-Agent", .value = "http-sentinel-test" },
     });
     defer resp.deinit();
@@ -349,6 +350,7 @@ test "curl CVE-2022-27776 / CVE-2018-1000007: a redirect to another port drops e
     }
     try std.testing.expectEqualStrings("application/json", loopback.headerValue(landed, "accept").?);
     try std.testing.expectEqualStrings("http-sentinel-test", loopback.headerValue(landed, "user-agent").?);
+    try std.testing.expectEqualStrings("identity", loopback.headerValue(landed, "accept-encoding").?);
     // Nothing is in the secret's place anywhere in the landed request.
     try std.testing.expect(std.mem.indexOf(u8, landed, "secret") == null);
 }
