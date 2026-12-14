@@ -1,0 +1,5 @@
+{"type":"session","id":"<UUID_1>","model":"gpt-6-astra"}
+{"type":"estimate","input_tokens":10534,"approx_cost":0.10534}
+{"type":"text","content":"ok"}
+{"type":"usage","tokens_in":10600,"tokens_out":1,"context_tokens":10600,"cache_read":0,"cost_usd":0.10605,"cost_is_estimate":true,"cost_unpriced":false,"ttft_ms":"<MS>","call":{"model":"gpt-6-astra","input_tokens":10600,"cache_read":0,"cache_write":0,"output_tokens":1,"cost_usd":0.10605,"duration_ms":"<MS>","stop_reason":"end_turn"}}
+{"type":"done","reason":"end_turn"}

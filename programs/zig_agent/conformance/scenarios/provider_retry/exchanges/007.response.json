@@ -1,0 +1,21 @@
+{
+  "seq": 7,
+  "status": 503,
+  "reason": "Service Unavailable",
+  "headers": [
+    [
+      "retry-after",
+      "0"
+    ],
+    [
+      "content-type",
+      "application/json"
+    ]
+  ],
+  "chunks": [
+    {
+      "after_ms": 0,
+      "text": "{\"error\":{\"message\":\"overloaded\",\"type\":\"server_error\"}}"
+    }
+  ]
+}

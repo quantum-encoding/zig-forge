@@ -1,0 +1,34 @@
+{"type":"session","id":"<UUID_1>","model":"conf-model"}
+{"type":"tool_start","id":"call_1","name":"read_file"}
+{"type":"tool_input_progress","id":"call_1","name":"read_file","chars":30,"est_tokens":7,"path":"big.txt"}
+{"type":"tool_start","id":"call_2","name":"read_file"}
+{"type":"tool_input_progress","id":"call_2","name":"read_file","chars":30,"est_tokens":7,"path":"big.txt"}
+{"type":"tool_start","id":"call_3","name":"read_file"}
+{"type":"tool_input_progress","id":"call_3","name":"read_file","chars":30,"est_tokens":7,"path":"big.txt"}
+{"type":"tool_start","id":"call_4","name":"read_file"}
+{"type":"tool_input_progress","id":"call_4","name":"read_file","chars":30,"est_tokens":7,"path":"big.txt"}
+{"type":"tool_start","id":"call_5","name":"read_file"}
+{"type":"tool_input_progress","id":"call_5","name":"read_file","chars":30,"est_tokens":7,"path":"big.txt"}
+{"type":"tool_start","id":"call_6","name":"read_file"}
+{"type":"tool_input_progress","id":"call_6","name":"read_file","chars":30,"est_tokens":7,"path":"big.txt"}
+{"type":"tool_start","id":"call_7","name":"read_file"}
+{"type":"tool_input_progress","id":"call_7","name":"read_file","chars":30,"est_tokens":7,"path":"big.txt"}
+{"type":"usage","tokens_in":80000,"tokens_out":120,"context_tokens":80000,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":80000,"cache_read":0,"cache_write":0,"output_tokens":120,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"tool_executing","id":"call_1","name":"read_file","input":{"path":"big.txt","limit":101}}
+{"type":"tool_result","id":"call_1","name":"read_file","preview":"line 01 of the big fixture file\nline 02 of the big fixture file\nline 03 of the big fixture file\nline 04 of the big fixture file\nline 05 of the big fixture file\nline 06 of the big fixture file\nline 07 of the big fixture file\nline 08 of the big fixture file\nline 09 of the big fixture file\nline 10 of the big fixture file\nline 11 of the big fixture file\nline 12 of the big fixture file\nline 13 of the b","data":{"path":"big.txt","lines":40,"offset":1,"shown":40}}
+{"type":"tool_executing","id":"call_2","name":"read_file","input":{"path":"big.txt","limit":102}}
+{"type":"tool_result","id":"call_2","name":"read_file","preview":"line 01 of the big fixture file\nline 02 of the big fixture file\nline 03 of the big fixture file\nline 04 of the big fixture file\nline 05 of the big fixture file\nline 06 of the big fixture file\nline 07 of the big fixture file\nline 08 of the big fixture file\nline 09 of the big fixture file\nline 10 of the big fixture file\nline 11 of the big fixture file\nline 12 of the big fixture file\nline 13 of the b","data":{"path":"big.txt","lines":40,"offset":1,"shown":40}}
+{"type":"tool_executing","id":"call_3","name":"read_file","input":{"path":"big.txt","limit":103}}
+{"type":"tool_result","id":"call_3","name":"read_file","preview":"line 01 of the big fixture file\nline 02 of the big fixture file\nline 03 of the big fixture file\nline 04 of the big fixture file\nline 05 of the big fixture file\nline 06 of the big fixture file\nline 07 of the big fixture file\nline 08 of the big fixture file\nline 09 of the big fixture file\nline 10 of the big fixture file\nline 11 of the big fixture file\nline 12 of the big fixture file\nline 13 of the b","data":{"path":"big.txt","lines":40,"offset":1,"shown":40}}
+{"type":"tool_executing","id":"call_4","name":"read_file","input":{"path":"big.txt","limit":104}}
+{"type":"tool_result","id":"call_4","name":"read_file","preview":"line 01 of the big fixture file\nline 02 of the big fixture file\nline 03 of the big fixture file\nline 04 of the big fixture file\nline 05 of the big fixture file\nline 06 of the big fixture file\nline 07 of the big fixture file\nline 08 of the big fixture file\nline 09 of the big fixture file\nline 10 of the big fixture file\nline 11 of the big fixture file\nline 12 of the big fixture file\nline 13 of the b","data":{"path":"big.txt","lines":40,"offset":1,"shown":40}}
+{"type":"tool_executing","id":"call_5","name":"read_file","input":{"path":"big.txt","limit":105}}
+{"type":"tool_result","id":"call_5","name":"read_file","preview":"line 01 of the big fixture file\nline 02 of the big fixture file\nline 03 of the big fixture file\nline 04 of the big fixture file\nline 05 of the big fixture file\nline 06 of the big fixture file\nline 07 of the big fixture file\nline 08 of the big fixture file\nline 09 of the big fixture file\nline 10 of the big fixture file\nline 11 of the big fixture file\nline 12 of the big fixture file\nline 13 of the b","data":{"path":"big.txt","lines":40,"offset":1,"shown":40}}
+{"type":"tool_executing","id":"call_6","name":"read_file","input":{"path":"big.txt","limit":106}}
+{"type":"tool_result","id":"call_6","name":"read_file","preview":"line 01 of the big fixture file\nline 02 of the big fixture file\nline 03 of the big fixture file\nline 04 of the big fixture file\nline 05 of the big fixture file\nline 06 of the big fixture file\nline 07 of the big fixture file\nline 08 of the big fixture file\nline 09 of the big fixture file\nline 10 of the big fixture file\nline 11 of the big fixture file\nline 12 of the big fixture file\nline 13 of the b","data":{"path":"big.txt","lines":40,"offset":1,"shown":40}}
+{"type":"tool_executing","id":"call_7","name":"read_file","input":{"path":"big.txt","limit":107}}
+{"type":"tool_result","id":"call_7","name":"read_file","preview":"line 01 of the big fixture file\nline 02 of the big fixture file\nline 03 of the big fixture file\nline 04 of the big fixture file\nline 05 of the big fixture file\nline 06 of the big fixture file\nline 07 of the big fixture file\nline 08 of the big fixture file\nline 09 of the big fixture file\nline 10 of the big fixture file\nline 11 of the big fixture file\nline 12 of the big fixture file\nline 13 of the b","data":{"path":"big.txt","lines":40,"offset":1,"shown":40}}
+{"type":"tool_results_cleared","cleared_ids":["call_1"],"kept_recent":6,"tokens_before":82707,"tokens_after":82373,"context_window":100000}
+{"type":"text","content":"Done reading."}
+{"type":"usage","tokens_in":161000,"tokens_out":124,"context_tokens":81000,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":81000,"cache_read":0,"cache_write":0,"output_tokens":4,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"end_turn"}}
+{"type":"done","reason":"end_turn"}

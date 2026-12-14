@@ -1,0 +1,281 @@
+{
+  "main": {
+    "method": "POST",
+    "path": "/v1/chat/completions"
+  },
+  "side": [
+    {
+      "match": {
+        "method": "GET",
+        "path": "/api/ps"
+      },
+      "response": {
+        "status": 404,
+        "reason": "Not Found",
+        "headers": [
+          [
+            "content-type",
+            "text/plain"
+          ]
+        ],
+        "chunks": [
+          {
+            "text": "404 page not found"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "method": "GET",
+        "path": "/v1/models"
+      },
+      "response": {
+        "status": 404,
+        "reason": "Not Found",
+        "headers": [
+          [
+            "content-type",
+            "text/plain"
+          ]
+        ],
+        "chunks": [
+          {
+            "text": "404 page not found"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "method": "GET",
+        "path": "/props"
+      },
+      "response": {
+        "status": 404,
+        "reason": "Not Found",
+        "headers": [
+          [
+            "content-type",
+            "text/plain"
+          ]
+        ],
+        "chunks": [
+          {
+            "text": "404 page not found"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "method": "POST",
+        "path": "/api/show"
+      },
+      "response": {
+        "status": 404,
+        "reason": "Not Found",
+        "headers": [
+          [
+            "content-type",
+            "text/plain"
+          ]
+        ],
+        "chunks": [
+          {
+            "text": "404 page not found"
+          }
+        ]
+      }
+    }
+  ],
+  "responses": [
+    {
+      "status": 200,
+      "reason": "OK",
+      "headers": [
+        [
+          "content-type",
+          "text/event-stream"
+        ]
+      ],
+      "chunks": [
+        {
+          "sse": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "conf-model",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "index": 0,
+                      "id": "call_t",
+                      "type": "function",
+                      "function": {
+                        "name": "get_time",
+                        "arguments": ""
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          },
+          "after_ms": 150
+        },
+        {
+          "sse": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "conf-model",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "index": 0,
+                      "function": {
+                        "arguments": "{\"zone\":\"Eu"
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          },
+          "after_ms": 150
+        },
+        {
+          "sse": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "conf-model",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "index": 0,
+                      "function": {
+                        "arguments": "rope/Paris\"}"
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          },
+          "after_ms": 150
+        },
+        {
+          "sse": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "conf-model",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "tool_calls"
+              }
+            ]
+          },
+          "after_ms": 150
+        },
+        {
+          "sse": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "conf-model",
+            "choices": [],
+            "usage": {
+              "prompt_tokens": 300,
+              "completion_tokens": 12,
+              "total_tokens": 312
+            }
+          },
+          "after_ms": 150
+        },
+        {
+          "sse_raw": "[DONE]",
+          "after_ms": 150
+        }
+      ]
+    },
+    {
+      "status": 200,
+      "reason": "OK",
+      "headers": [
+        [
+          "content-type",
+          "text/event-stream"
+        ]
+      ],
+      "chunks": [
+        {
+          "sse": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "conf-model",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "It is 14:05 on 15 December in Paris."
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "sse": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "conf-model",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "stop"
+              }
+            ]
+          }
+        },
+        {
+          "sse": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "conf-model",
+            "choices": [],
+            "usage": {
+              "prompt_tokens": 380,
+              "completion_tokens": 12,
+              "total_tokens": 392
+            }
+          }
+        },
+        {
+          "sse_raw": "[DONE]"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "binary": {
+    "path_basename": "rust-agent-85c70e1f",
+    "sha256": "2f371f969b9332a0dfb06bc898eaa2277b142d59e0c4209241a535a3f511cb64"
+  },
+  "env": {
+    "AGENT_CONFIG_HOME": "<ROOT>/agent-config",
+    "ALL_PROXY": "http://127.0.0.1:9",
+    "BATON_HOME": "<BATON_HOME>",
+    "CHRONOS_CLOCK_PATH": "<ROOT>/chronos-tick",
+    "HOME": "<HOME>",
+    "HTTPS_PROXY": "http://127.0.0.1:9",
+    "HTTP_PROXY": "http://127.0.0.1:9",
+    "LANG": "C.UTF-8",
+    "NO_COLOR": "1",
+    "NO_PROXY": "127.0.0.1,localhost",
+    "PATH": "/usr/bin:/bin",
+    "RUST_AGENT_LOG_DIR": "<ROOT>/logs",
+    "TMPDIR": "<ROOT>/tmp",
+    "XDG_CACHE_HOME": "<HOME>/.cache",
+    "XDG_CONFIG_HOME": "<HOME>/.config",
+    "XDG_DATA_HOME": "<HOME>/.local/share"
+  },
+  "runs": [
+    {
+      "ffi_config": {
+        "backend": {
+          "kind": "openai_chat",
+          "base_url": "http://127.0.0.1:<PORT>/v1"
+        },
+        "default_model": "conf-model",
+        "client_tools": [
+          {
+            "name": "run_bash",
+            "description": "Run a shell command on the user's Mac.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "command"
+              ],
+              "additionalProperties": false
+            },
+            "confirm": true,
+            "primary_arg": "command"
+          }
+        ]
+      },
+      "ffi_plan": [
+        "send {\"message\":\"List my home directory.\"}",
+        "confirm {\"session_id\":\"{SESSION_ID}\",\"action_id\":\"{ACTION_ID}\",\"decision\":{\"type\":\"confirm\",\"client_result\":{\"for_model\":\"exit 0\\nDesktop\\nDocuments\\n\"}}}"
+      ],
+      "exit": 0
+    }
+  ],
+  "unanswered_requests": 0
+}

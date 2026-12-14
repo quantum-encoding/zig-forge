@@ -1,0 +1,21 @@
+{
+  "seq": 1,
+  "status": 200,
+  "reason": "OK",
+  "headers": [
+    [
+      "content-type",
+      "text/event-stream"
+    ]
+  ],
+  "chunks": [
+    {
+      "after_ms": 0,
+      "text": "data: {\"type\":\"rate_limit\",\"message\":\"stream failed: 429 from upstream\"}\n\n"
+    },
+    {
+      "after_ms": 0,
+      "text": "data: [DONE]\n\n"
+    }
+  ]
+}

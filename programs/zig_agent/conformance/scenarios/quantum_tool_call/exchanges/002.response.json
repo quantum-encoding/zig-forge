@@ -1,0 +1,25 @@
+{
+  "seq": 2,
+  "status": 200,
+  "reason": "OK",
+  "headers": [
+    [
+      "content-type",
+      "text/event-stream"
+    ]
+  ],
+  "chunks": [
+    {
+      "after_ms": 0,
+      "text": "data: {\"type\":\"content_delta\",\"delta\":{\"text\":\"alpha, beta, gamma.\"}}\n\n"
+    },
+    {
+      "after_ms": 0,
+      "text": "data: {\"type\":\"usage\",\"input_tokens\":2100,\"output_tokens\":6,\"cached_tokens\":1900,\"cost_ticks\":9000}\n\n"
+    },
+    {
+      "after_ms": 0,
+      "text": "data: [DONE]\n\n"
+    }
+  ]
+}

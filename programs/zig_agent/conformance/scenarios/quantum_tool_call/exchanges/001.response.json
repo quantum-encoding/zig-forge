@@ -1,0 +1,41 @@
+{
+  "seq": 1,
+  "status": 200,
+  "reason": "OK",
+  "headers": [
+    [
+      "content-type",
+      "text/event-stream"
+    ]
+  ],
+  "chunks": [
+    {
+      "after_ms": 0,
+      "text": "data: {\"type\":\"tool_use_start\",\"id\":\"toolu_1\",\"name\":\"read_file\"}\n\n"
+    },
+    {
+      "after_ms": 0,
+      "text": "data: {\"type\":\"tool_use_input_delta\",\"id\":\"toolu_1\",\"partial_json\":\"{\\\"path\\\":\"}\n\n"
+    },
+    {
+      "after_ms": 0,
+      "text": "data: {\"type\":\"tool_use_input_delta\",\"id\":\"toolu_1\",\"partial_json\":\"\\\"notes.txt\\\"}\"}\n\n"
+    },
+    {
+      "after_ms": 0,
+      "text": "data: {\"type\":\"tool_use_complete\",\"id\":\"toolu_1\",\"name\":\"read_file\",\"input\":{\"path\":\"notes.txt\"}}\n\n"
+    },
+    {
+      "after_ms": 0,
+      "text": "data: {\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read_file\",\"input\":{\"path\":\"notes.txt\"},\"thought_signature\":\"c2lnLTE=\"}\n\n"
+    },
+    {
+      "after_ms": 0,
+      "text": "data: {\"type\":\"usage\",\"input_tokens\":2000,\"output_tokens\":15,\"cost_ticks\":30000}\n\n"
+    },
+    {
+      "after_ms": 0,
+      "text": "data: [DONE]\n\n"
+    }
+  ]
+}

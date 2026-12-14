@@ -1,0 +1,33 @@
+{
+  "seq": 1,
+  "status": 200,
+  "reason": "OK",
+  "headers": [
+    [
+      "content-type",
+      "text/event-stream"
+    ]
+  ],
+  "chunks": [
+    {
+      "after_ms": 0,
+      "text": "data: {\"type\":\"thinking_delta\",\"delta\":{\"text\":\"Greet briefly.\"}}\n\n"
+    },
+    {
+      "after_ms": 0,
+      "text": "data: {\"type\":\"content_delta\",\"delta\":{\"text\":\"Hello\"}}\n\n"
+    },
+    {
+      "after_ms": 0,
+      "text": "data: {\"type\":\"content_delta\",\"delta\":{\"text\":\" there.\"}}\n\n"
+    },
+    {
+      "after_ms": 0,
+      "text": "data: {\"type\":\"usage\",\"input_tokens\":1200,\"output_tokens\":3,\"reasoning_tokens\":4,\"cached_tokens\":1000,\"cost_ticks\":15000}\n\n"
+    },
+    {
+      "after_ms": 0,
+      "text": "data: [DONE]\n\n"
+    }
+  ]
+}

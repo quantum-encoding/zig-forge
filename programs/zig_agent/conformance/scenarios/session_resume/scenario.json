@@ -1,0 +1,40 @@
+{
+  "dialect": "openai_chat",
+  "description": "Run 1 stores a session; run 2 resumes it with --session and the request carries the stored history before the new prompt.",
+  "runs": [
+    {
+      "args": [
+        "--base-url",
+        "http://127.0.0.1:{PORT}/v1",
+        "--api-format",
+        "openai",
+        "--model",
+        "conf-model",
+        "--db",
+        "{HOME}/agent.db",
+        "--events",
+        "{EVENTS}",
+        "--json",
+        "Remember the word kiwi."
+      ]
+    },
+    {
+      "args": [
+        "--base-url",
+        "http://127.0.0.1:{PORT}/v1",
+        "--api-format",
+        "openai",
+        "--model",
+        "conf-model",
+        "--db",
+        "{HOME}/agent.db",
+        "--events",
+        "{EVENTS}",
+        "--json",
+        "--session",
+        "{SESSION_ID}",
+        "Which word did I ask you to remember?"
+      ]
+    }
+  ]
+}

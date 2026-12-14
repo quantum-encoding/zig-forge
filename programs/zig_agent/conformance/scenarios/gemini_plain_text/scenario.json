@@ -1,0 +1,20 @@
+{
+  "dialect": "generate_content",
+  "description": "A thought part, two text parts, cumulative usageMetadata with cachedContentTokenCount and thoughtsTokenCount, finishReason STOP.",
+  "env": {
+    "GCP_PROJECT": "conf-project",
+    "GCP_REGION": "global",
+    "GCE_METADATA_HOST": "127.0.0.1:{PORT}",
+    "AGENT_CONFIG_HOME": "{BATON_HOME}"
+  },
+  "args": [
+    "--model",
+    "gemini-3.8-flash",
+    "--db",
+    "none",
+    "--events",
+    "{EVENTS}",
+    "--json",
+    "Say hello."
+  ]
+}

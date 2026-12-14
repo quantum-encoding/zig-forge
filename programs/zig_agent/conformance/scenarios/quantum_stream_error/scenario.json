@@ -1,0 +1,19 @@
+{
+  "dialect": "quantum",
+  "description": "The gateway answers 200 and then classifies the stream as failed (type rate_limit); the request is sent again and succeeds.",
+  "env": {
+    "AI_PROVIDER": "quantum",
+    "QUANTUM_API_KEY": "qai_k_conformance",
+    "QUANTUM_BASE_URL": "http://127.0.0.1:{PORT}"
+  },
+  "args": [
+    "--model",
+    "gemini-3.8-flash",
+    "--db",
+    "none",
+    "--events",
+    "{EVENTS}",
+    "--json",
+    "Say hello."
+  ]
+}

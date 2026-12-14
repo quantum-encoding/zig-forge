@@ -1,0 +1,21 @@
+{
+  "seq": 6,
+  "status": 429,
+  "reason": "Too Many Requests",
+  "headers": [
+    [
+      "retry-after",
+      "0"
+    ],
+    [
+      "content-type",
+      "application/json"
+    ]
+  ],
+  "chunks": [
+    {
+      "after_ms": 0,
+      "text": "{\"error\":{\"message\":\"Rate limit reached\",\"type\":\"rate_limit\"}}"
+    }
+  ]
+}

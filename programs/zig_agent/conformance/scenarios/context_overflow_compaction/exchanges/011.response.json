@@ -1,0 +1,17 @@
+{
+  "seq": 11,
+  "status": 400,
+  "reason": "Bad Request",
+  "headers": [
+    [
+      "content-type",
+      "application/json"
+    ]
+  ],
+  "chunks": [
+    {
+      "after_ms": 0,
+      "text": "{\"error\":{\"message\":\"This model's maximum context length is 65536 tokens. However, your messages resulted in 70000 tokens.\",\"type\":\"invalid_request_error\"}}"
+    }
+  ]
+}

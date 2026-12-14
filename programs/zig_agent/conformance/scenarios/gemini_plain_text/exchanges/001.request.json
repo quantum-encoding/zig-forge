@@ -1,0 +1,21 @@
+{
+  "seq": 1,
+  "method": "GET",
+  "path": "/computeMetadata/v1/instance/service-accounts/default/token",
+  "http_version": "HTTP/1.1",
+  "headers": [
+    [
+      "metadata-flavor",
+      "Google"
+    ],
+    [
+      "accept",
+      "*/*"
+    ],
+    [
+      "host",
+      "127.0.0.1:<PORT>"
+    ]
+  ],
+  "served_by": "side"
+}

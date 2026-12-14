@@ -1,0 +1,48 @@
+{
+  "seq": 1,
+  "method": "POST",
+  "path": "/qai/v1/chat",
+  "http_version": "HTTP/1.1",
+  "headers": [
+    [
+      "content-type",
+      "application/json"
+    ],
+    [
+      "accept",
+      "text/event-stream"
+    ],
+    [
+      "idempotency-key",
+      "<UUID>"
+    ],
+    [
+      "authorization",
+      "Bearer <KEY>"
+    ],
+    [
+      "x-api-key",
+      "<KEY>"
+    ],
+    [
+      "host",
+      "127.0.0.1:<PORT>"
+    ],
+    [
+      "content-length",
+      "113"
+    ]
+  ],
+  "body_json": {
+    "model": "gemini-3.8-flash",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Say hello."
+      }
+    ],
+    "stream": true,
+    "max_tokens": 65536
+  },
+  "served_by": "main#1"
+}

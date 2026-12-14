@@ -1,0 +1,9 @@
+{"type":"session","id":"<UUID_1>","model":"conf-model"}
+{"type":"text","content":"I will read it.\n<invoke name=\""}
+{"type":"text","content":"read_file\">\n<parameter name=\"path\">notes.txt</parameter>\n</invoke>"}
+{"type":"usage","tokens_in":900,"tokens_out":30,"context_tokens":900,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":900,"cache_read":0,"cache_write":0,"output_tokens":30,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"tool_executing","id":"xmltool_<NONCE_1>_0","name":"read_file","input":{"path":"notes.txt"}}
+{"type":"tool_result","id":"xmltool_<NONCE_1>_0","name":"read_file","preview":"alpha\nbeta\ngamma","data":{"path":"notes.txt","lines":3,"offset":1,"shown":3}}
+{"type":"text","content":"alpha, beta, gamma."}
+{"type":"usage","tokens_in":1870,"tokens_out":38,"context_tokens":970,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":970,"cache_read":0,"cache_write":0,"output_tokens":8,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"end_turn"}}
+{"type":"done","reason":"end_turn"}

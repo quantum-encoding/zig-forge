@@ -1,0 +1,58 @@
+{
+  "main": {
+    "method": "POST",
+    "path": "/qai/v1/chat"
+  },
+  "side": [],
+  "responses": [
+    {
+      "status": 200,
+      "reason": "OK",
+      "headers": [
+        [
+          "content-type",
+          "text/event-stream"
+        ]
+      ],
+      "chunks": [
+        {
+          "sse": {
+            "type": "thinking_delta",
+            "delta": {
+              "text": "Greet briefly."
+            }
+          }
+        },
+        {
+          "sse": {
+            "type": "content_delta",
+            "delta": {
+              "text": "Hello"
+            }
+          }
+        },
+        {
+          "sse": {
+            "type": "content_delta",
+            "delta": {
+              "text": " there."
+            }
+          }
+        },
+        {
+          "sse": {
+            "type": "usage",
+            "input_tokens": 1200,
+            "output_tokens": 3,
+            "reasoning_tokens": 4,
+            "cached_tokens": 1000,
+            "cost_ticks": 15000
+          }
+        },
+        {
+          "sse_raw": "[DONE]"
+        }
+      ]
+    }
+  ]
+}

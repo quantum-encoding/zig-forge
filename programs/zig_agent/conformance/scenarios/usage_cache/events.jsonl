@@ -1,0 +1,4 @@
+{"type":"session","id":"<UUID_1>","model":"deepseek-chat"}
+{"type":"text","content":"Hi."}
+{"type":"usage","tokens_in":5600,"tokens_out":7,"context_tokens":5600,"cache_read":4000,"cost_usd":0.0005574,"cost_is_estimate":true,"cost_unpriced":false,"ttft_ms":"<MS>","call":{"model":"deepseek-chat","input_tokens":1000,"cache_read":4000,"cache_write":600,"output_tokens":7,"cost_usd":0.0005574,"duration_ms":"<MS>","stop_reason":"end_turn"}}
+{"type":"done","reason":"end_turn"}

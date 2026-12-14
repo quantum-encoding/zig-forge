@@ -1,0 +1,17 @@
+{
+  "seq": 6,
+  "status": 400,
+  "reason": "Bad Request",
+  "headers": [
+    [
+      "content-type",
+      "application/json"
+    ]
+  ],
+  "chunks": [
+    {
+      "after_ms": 0,
+      "text": "{\"error\":{\"message\":\"model not found: conf-model\",\"type\":\"invalid_request_error\"}}"
+    }
+  ]
+}

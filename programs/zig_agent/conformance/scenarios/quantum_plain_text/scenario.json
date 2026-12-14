@@ -1,0 +1,19 @@
+{
+  "dialect": "quantum",
+  "description": "Gateway stream: thinking_delta, content_delta, usage with cost_ticks and cached_tokens, [DONE]. The cost is the provider's (cost_is_estimate false).",
+  "env": {
+    "AI_PROVIDER": "quantum",
+    "QUANTUM_API_KEY": "qai_k_conformance",
+    "QUANTUM_BASE_URL": "http://127.0.0.1:{PORT}"
+  },
+  "args": [
+    "--model",
+    "gemini-3.8-flash",
+    "--db",
+    "none",
+    "--events",
+    "{EVENTS}",
+    "--json",
+    "Say hello."
+  ]
+}

@@ -1,0 +1,4 @@
+{"type":"session","id":"<UUID_1>","model":"conf-model"}
+{"type":"text","content":"kiwi"}
+{"type":"usage","tokens_in":310,"tokens_out":7,"context_tokens":170,"cache_read":128,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":42,"cache_read":128,"cache_write":0,"output_tokens":2,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"end_turn"}}
+{"type":"done","reason":"end_turn"}

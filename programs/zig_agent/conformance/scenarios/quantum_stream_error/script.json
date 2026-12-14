@@ -1,0 +1,61 @@
+{
+  "main": {
+    "method": "POST",
+    "path": "/qai/v1/chat"
+  },
+  "side": [],
+  "responses": [
+    {
+      "status": 200,
+      "reason": "OK",
+      "headers": [
+        [
+          "content-type",
+          "text/event-stream"
+        ]
+      ],
+      "chunks": [
+        {
+          "sse": {
+            "type": "rate_limit",
+            "message": "stream failed: 429 from upstream"
+          }
+        },
+        {
+          "sse_raw": "[DONE]"
+        }
+      ]
+    },
+    {
+      "status": 200,
+      "reason": "OK",
+      "headers": [
+        [
+          "content-type",
+          "text/event-stream"
+        ]
+      ],
+      "chunks": [
+        {
+          "sse": {
+            "type": "content_delta",
+            "delta": {
+              "text": "Hello."
+            }
+          }
+        },
+        {
+          "sse": {
+            "type": "usage",
+            "input_tokens": 900,
+            "output_tokens": 2,
+            "cost_ticks": 2000
+          }
+        },
+        {
+          "sse_raw": "[DONE]"
+        }
+      ]
+    }
+  ]
+}

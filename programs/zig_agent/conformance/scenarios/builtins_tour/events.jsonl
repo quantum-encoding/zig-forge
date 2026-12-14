@@ -1,0 +1,74 @@
+{"type":"session","id":"<UUID_1>","model":"conf-model"}
+{"type":"tool_start","id":"call_01","name":"write_file"}
+{"type":"tool_input_progress","id":"call_01","name":"write_file","chars":30,"est_tokens":7,"path":"docs/a.md"}
+{"type":"tool_input_progress","id":"call_01","name":"write_file","chars":61,"est_tokens":15,"path":"docs/a.md"}
+{"type":"usage","tokens_in":950,"tokens_out":20,"context_tokens":950,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":950,"cache_read":0,"cache_write":0,"output_tokens":20,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"tool_executing","id":"call_01","name":"write_file","input":{"path":"docs/a.md","content":"# A\nalpha line\nbeta line\n"}}
+{"type":"tool_result","id":"call_01","name":"write_file","preview":"{\"wrote\":\"docs/a.md\",\"bytes\":25}","data":{"wrote":"docs/a.md","bytes":25}}
+{"type":"tool_start","id":"call_02","name":"edit_file"}
+{"type":"tool_input_progress","id":"call_02","name":"edit_file","chars":35,"est_tokens":8,"path":"docs/a.md"}
+{"type":"tool_input_progress","id":"call_02","name":"edit_file","chars":70,"est_tokens":17,"path":"docs/a.md"}
+{"type":"usage","tokens_in":1950,"tokens_out":40,"context_tokens":1000,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":1000,"cache_read":0,"cache_write":0,"output_tokens":20,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"tool_executing","id":"call_02","name":"edit_file","input":{"path":"docs/a.md","old_string":"beta line","new_string":"BETA line"}}
+{"type":"tool_result","id":"call_02","name":"edit_file","preview":"Edited docs/a.md. Now:\n     1\t# A\n     2\talpha line\n     3\tBETA line","data":{"edited":"docs/a.md","replacements":1,"matched":"exact"}}
+{"type":"tool_start","id":"call_03","name":"edit_file"}
+{"type":"tool_input_progress","id":"call_03","name":"edit_file","chars":29,"est_tokens":7,"path":"docs/a.md"}
+{"type":"tool_input_progress","id":"call_03","name":"edit_file","chars":58,"est_tokens":14,"path":"docs/a.md"}
+{"type":"usage","tokens_in":3000,"tokens_out":60,"context_tokens":1050,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":1050,"cache_read":0,"cache_write":0,"output_tokens":20,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"tool_executing","id":"call_03","name":"edit_file","input":{"path":"docs/a.md","old_string":"delta","new_string":"x"}}
+{"type":"tool_result","id":"call_03","name":"edit_file","preview":"{\"error\":\"docs/a.md: old_string not found — it must match the file EXACTLY, including whitespace. nothing in the file matches even the first line of your old_string («delta»)\"}","data":{"error":"docs/a.md: old_string not found — it must match the file EXACTLY, including whitespace. nothing in the file matches even the first line of your old_string («delta»)"}}
+{"type":"tool_start","id":"call_04","name":"glob"}
+{"type":"tool_input_progress","id":"call_04","name":"glob","chars":10,"est_tokens":2}
+{"type":"tool_input_progress","id":"call_04","name":"glob","chars":21,"est_tokens":5}
+{"type":"usage","tokens_in":4100,"tokens_out":80,"context_tokens":1100,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":1100,"cache_read":0,"cache_write":0,"output_tokens":20,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"tool_executing","id":"call_04","name":"glob","input":{"pattern":"**/*.md"}}
+{"type":"tool_result","id":"call_04","name":"glob","preview":"docs/a.md","data":{"pattern":"**/*.md","path":".","matches":1,"returned":1}}
+{"type":"tool_start","id":"call_05","name":"grep"}
+{"type":"tool_input_progress","id":"call_05","name":"grep","chars":9,"est_tokens":2}
+{"type":"tool_input_progress","id":"call_05","name":"grep","chars":18,"est_tokens":4}
+{"type":"usage","tokens_in":5250,"tokens_out":100,"context_tokens":1150,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":1150,"cache_read":0,"cache_write":0,"output_tokens":20,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"tool_executing","id":"call_05","name":"grep","input":{"pattern":"line"}}
+{"type":"tool_result","id":"call_05","name":"grep","preview":"docs/a.md:2: alpha line\ndocs/a.md:3: BETA line","data":{"pattern":"line","path":".","matches":2,"returned":2}}
+{"type":"tool_start","id":"call_06","name":"list_dir"}
+{"type":"tool_input_progress","id":"call_06","name":"list_dir","chars":2,"est_tokens":0}
+{"type":"usage","tokens_in":6450,"tokens_out":120,"context_tokens":1200,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":1200,"cache_read":0,"cache_write":0,"output_tokens":20,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"tool_executing","id":"call_06","name":"list_dir","input":{}}
+{"type":"tool_result","id":"call_06","name":"list_dir","preview":"docs/\nnotes.txt (17 bytes)","data":{"path":".","entries":2,"returned":2,"offset":0}}
+{"type":"tool_start","id":"call_07","name":"read_file"}
+{"type":"tool_input_progress","id":"call_07","name":"read_file","chars":20,"est_tokens":5,"path":"docs/a.md"}
+{"type":"tool_input_progress","id":"call_07","name":"read_file","chars":41,"est_tokens":10,"path":"docs/a.md"}
+{"type":"usage","tokens_in":7700,"tokens_out":140,"context_tokens":1250,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":1250,"cache_read":0,"cache_write":0,"output_tokens":20,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"tool_executing","id":"call_07","name":"read_file","input":{"path":"docs/a.md","offset":2,"limit":1}}
+{"type":"tool_result","id":"call_07","name":"read_file","preview":"alpha line\n[showing lines 2-2 of 3 — continue with offset 3]","data":{"path":"docs/a.md","lines":3,"offset":2,"shown":1}}
+{"type":"tool_start","id":"call_08","name":"read_file"}
+{"type":"tool_input_progress","id":"call_08","name":"read_file","chars":10,"est_tokens":2}
+{"type":"tool_input_progress","id":"call_08","name":"read_file","chars":21,"est_tokens":5,"path":"/etc/hosts"}
+{"type":"usage","tokens_in":9000,"tokens_out":160,"context_tokens":1300,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":1300,"cache_read":0,"cache_write":0,"output_tokens":20,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"tool_executing","id":"call_08","name":"read_file","input":{"path":"/etc/hosts"}}
+{"type":"tool_result","id":"call_08","name":"read_file","preview":"{\"error\":\"/etc/hosts: outside the working directory — every path resolves under <WORKDIR> (the operator has granted no other folder)\"}","data":{"error":"/etc/hosts: outside the working directory — every path resolves under <WORKDIR> (the operator has granted no other folder)"}}
+{"type":"tool_start","id":"call_09","name":"run_command"}
+{"type":"tool_input_progress","id":"call_09","name":"run_command","chars":18,"est_tokens":4}
+{"type":"tool_input_progress","id":"call_09","name":"run_command","chars":37,"est_tokens":9}
+{"type":"usage","tokens_in":10350,"tokens_out":180,"context_tokens":1350,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":1350,"cache_read":0,"cache_write":0,"output_tokens":20,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"tool_executing","id":"call_09","name":"run_command","input":{"command":"echo hello | tr a-z A-Z"}}
+{"type":"tool_result","id":"call_09","name":"run_command","preview":"exit 0\nHELLO\n","data":{"command":"echo hello | tr a-z A-Z","status":0,"output":"HELLO\n","timed_out":false}}
+{"type":"tool_start","id":"call_10","name":"run_command"}
+{"type":"tool_input_progress","id":"call_10","name":"run_command","chars":14,"est_tokens":3}
+{"type":"tool_input_progress","id":"call_10","name":"run_command","chars":29,"est_tokens":7}
+{"type":"usage","tokens_in":11750,"tokens_out":200,"context_tokens":1400,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":1400,"cache_read":0,"cache_write":0,"output_tokens":20,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"tool_executing","id":"call_10","name":"run_command","input":{"command":"cat missing.txt"}}
+{"type":"tool_result","id":"call_10","name":"run_command","preview":"exit 1\n[stderr]\ncat: missing.txt: No such file or directory\n","data":{"command":"cat missing.txt","status":1,"output":"[stderr]\ncat: missing.txt: No such file or directory\n","timed_out":false}}
+{"type":"tool_start","id":"call_11","name":"run_command"}
+{"type":"tool_input_progress","id":"call_11","name":"run_command","chars":10,"est_tokens":2}
+{"type":"tool_input_progress","id":"call_11","name":"run_command","chars":21,"est_tokens":5}
+{"type":"usage","tokens_in":13200,"tokens_out":220,"context_tokens":1450,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":1450,"cache_read":0,"cache_write":0,"output_tokens":20,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"tool_result","id":"call_11","name":"run_command","preview":"run_command: command not in allowlist: sleep — an operator extends the list with `extra_allow` under `[agent.exec]` in their own config.toml ($BATON_HOME/config.toml); a project's copy does not grant it, and is not yours to write. This is direct exec, not a shell, so a wrapper or builtin (`env VAR=x cmd`, `which`, `for`, `xargs`) is not a way round it","data":{"error":"run_command: command not in allowlist: sleep — an operator extends the list with `extra_allow` under `[agent.exec]` in their own config.toml ($BATON_HOME/config.toml); a project's copy does not grant it, and is not yours to write. This is direct exec, not a shell, so a wrapper or builtin (`env VAR=x cmd`, `which`, `for`, `xargs`) is not a way round it"}}
+{"type":"tool_start","id":"call_12","name":"run_command"}
+{"type":"tool_input_progress","id":"call_12","name":"run_command","chars":13,"est_tokens":3}
+{"type":"tool_input_progress","id":"call_12","name":"run_command","chars":27,"est_tokens":6}
+{"type":"usage","tokens_in":14700,"tokens_out":240,"context_tokens":1500,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":1500,"cache_read":0,"cache_write":0,"output_tokens":20,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"tool_executing","id":"call_12","name":"run_command","input":{"command":"cat docs/a.md"}}
+{"type":"tool_result","id":"call_12","name":"run_command","preview":"exit 0\n# A\nalpha line\nBETA line\n","data":{"command":"cat docs/a.md","status":0,"output":"# A\nalpha line\nBETA line\n","timed_out":false}}
+{"type":"text","content":"All steps done."}
+{"type":"usage","tokens_in":16300,"tokens_out":245,"context_tokens":1600,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":1600,"cache_read":0,"cache_write":0,"output_tokens":5,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"end_turn"}}
+{"type":"done","reason":"end_turn"}

@@ -1,0 +1,106 @@
+{
+  "main": {
+    "method": "POST",
+    "path": "/qai/v1/chat"
+  },
+  "side": [],
+  "responses": [
+    {
+      "status": 200,
+      "reason": "OK",
+      "headers": [
+        [
+          "content-type",
+          "text/event-stream"
+        ]
+      ],
+      "chunks": [
+        {
+          "sse": {
+            "type": "tool_use_start",
+            "id": "toolu_1",
+            "name": "read_file"
+          }
+        },
+        {
+          "sse": {
+            "type": "tool_use_input_delta",
+            "id": "toolu_1",
+            "partial_json": "{\"path\":"
+          }
+        },
+        {
+          "sse": {
+            "type": "tool_use_input_delta",
+            "id": "toolu_1",
+            "partial_json": "\"notes.txt\"}"
+          }
+        },
+        {
+          "sse": {
+            "type": "tool_use_complete",
+            "id": "toolu_1",
+            "name": "read_file",
+            "input": {
+              "path": "notes.txt"
+            }
+          }
+        },
+        {
+          "sse": {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "read_file",
+            "input": {
+              "path": "notes.txt"
+            },
+            "thought_signature": "c2lnLTE="
+          }
+        },
+        {
+          "sse": {
+            "type": "usage",
+            "input_tokens": 2000,
+            "output_tokens": 15,
+            "cost_ticks": 30000
+          }
+        },
+        {
+          "sse_raw": "[DONE]"
+        }
+      ]
+    },
+    {
+      "status": 200,
+      "reason": "OK",
+      "headers": [
+        [
+          "content-type",
+          "text/event-stream"
+        ]
+      ],
+      "chunks": [
+        {
+          "sse": {
+            "type": "content_delta",
+            "delta": {
+              "text": "alpha, beta, gamma."
+            }
+          }
+        },
+        {
+          "sse": {
+            "type": "usage",
+            "input_tokens": 2100,
+            "output_tokens": 6,
+            "cached_tokens": 1900,
+            "cost_ticks": 9000
+          }
+        },
+        {
+          "sse_raw": "[DONE]"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{"type":"session","id":"<UUID_1>","model":"gemini-3.8-flash"}
+{"type":"thinking","content":"Greet briefly."}
+{"type":"text","content":"Hello"}
+{"type":"text","content":" there."}
+{"type":"usage","tokens_in":2200,"tokens_out":3,"context_tokens":2200,"cache_read":1000,"cost_usd":1.5e-6,"cost_is_estimate":false,"cost_unpriced":false,"ttft_ms":"<MS>","call":{"model":"gemini-3.8-flash","input_tokens":1200,"cache_read":1000,"cache_write":0,"output_tokens":3,"reasoning_tokens":4,"cost_usd":1.5e-6,"duration_ms":"<MS>","stop_reason":"end_turn"}}
+{"type":"done","reason":"end_turn"}

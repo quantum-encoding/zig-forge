@@ -1,0 +1,17 @@
+{
+  "seq": 3,
+  "status": 200,
+  "reason": "OK",
+  "headers": [
+    [
+      "content-type",
+      "text/event-stream"
+    ]
+  ],
+  "chunks": [
+    {
+      "after_ms": 0,
+      "text": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"alpha, beta, gamma.\"}]},\"index\":0,\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":2480,\"candidatesTokenCount\":6,\"cachedContentTokenCount\":2048,\"totalTokenCount\":2486},\"modelVersion\":\"gemini-3.8-flash\",\"responseId\":\"resp-1\"}\r\n\r\n"
+    }
+  ]
+}

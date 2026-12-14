@@ -1,0 +1,5 @@
+{"type":"session","id":"<UUID_1>","model":"gemini-3.8-flash"}
+{"type":"retry","phase":"stream_replay","attempt":1,"reason":"the stream dropped after 1 events (stream: {\"type\":\"rate_limit\",\"message\":\"stream failed: 429 from upstream\"}); the partial reply is discarded and the request sent again"}
+{"type":"text","content":"Hello."}
+{"type":"usage","tokens_in":900,"tokens_out":2,"context_tokens":900,"cache_read":0,"cost_usd":2e-7,"cost_is_estimate":false,"cost_unpriced":false,"ttft_ms":"<MS>","call":{"model":"gemini-3.8-flash","input_tokens":900,"cache_read":0,"cache_write":0,"output_tokens":2,"cost_usd":2e-7,"duration_ms":"<MS>","stop_reason":"end_turn"}}
+{"type":"done","reason":"end_turn"}

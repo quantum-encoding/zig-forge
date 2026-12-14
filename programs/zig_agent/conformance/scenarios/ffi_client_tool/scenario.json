@@ -1,0 +1,40 @@
+{
+  "dialect": "openai_chat",
+  "driver": "ffi",
+  "description": "A host-executed tool (no approval): client_tool, done awaiting_confirmation; the host posts the result with agent_confirm and the turn resumes.",
+  "runs": [
+    {
+      "ffi": {
+        "config": {
+          "backend": {
+            "kind": "openai_chat",
+            "base_url": "http://127.0.0.1:{PORT}/v1"
+          },
+          "default_model": "conf-model",
+          "client_tools": [
+            {
+              "name": "get_time",
+              "description": "Current local time in a time zone.",
+              "input_schema": {
+                "type": "object",
+                "properties": {
+                  "zone": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "zone"
+                ],
+                "additionalProperties": false
+              }
+            }
+          ]
+        },
+        "plan": [
+          "send {\"message\":\"What time is it in Tokyo?\"}",
+          "confirm {\"session_id\":\"{SESSION_ID}\",\"action_id\":\"{ACTION_ID}\",\"decision\":{\"type\":\"confirm\",\"client_result\":{\"for_model\":\"09:30 JST\",\"for_client\":{\"time\":\"09:30\"}}}}"
+        ]
+      }
+    }
+  ]
+}

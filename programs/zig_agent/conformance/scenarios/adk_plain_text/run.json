@@ -1,0 +1,78 @@
+{
+  "binary": {
+    "path_basename": "rust-agent-85c70e1f",
+    "sha256": "2f371f969b9332a0dfb06bc898eaa2277b142d59e0c4209241a535a3f511cb64"
+  },
+  "env": {
+    "AGENT_CONFIG_HOME": "<ROOT>/agent-config",
+    "ALL_PROXY": "http://127.0.0.1:9",
+    "BATON_HOME": "<BATON_HOME>",
+    "CHRONOS_CLOCK_PATH": "<ROOT>/chronos-tick",
+    "HOME": "<HOME>",
+    "HTTPS_PROXY": "http://127.0.0.1:9",
+    "HTTP_PROXY": "http://127.0.0.1:9",
+    "LANG": "C.UTF-8",
+    "NO_COLOR": "1",
+    "NO_PROXY": "127.0.0.1,localhost",
+    "PATH": "/usr/bin:/bin",
+    "RUST_AGENT_LOG_DIR": "<ROOT>/logs",
+    "TMPDIR": "<ROOT>/tmp",
+    "XDG_CACHE_HOME": "<HOME>/.cache",
+    "XDG_CONFIG_HOME": "<HOME>/.config",
+    "XDG_DATA_HOME": "<HOME>/.local/share"
+  },
+  "runs": [
+    {
+      "launcher": {
+        "app": "conf",
+        "profile_toml": "name = \"conf\"\ndescription = \"conformance\"\n\n[model]\nprovider = \"splash\"\nmodel = \"conf-model\"\n\n\n[guardrails]\ntier = \"ro\"\nworkdir = \"<WORKDIR>\"\n",
+        "requests": [
+          {
+            "method": "POST",
+            "path": "/api/apps/conf/users/u1/sessions",
+            "body": {},
+            "capture": {
+              "SESSION_ID": "id"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "/api/run_sse",
+            "body": {
+              "appName": "conf",
+              "userId": "u1",
+              "sessionId": "<UUID_5>",
+              "newMessage": {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "Say hello."
+                  }
+                ]
+              },
+              "streaming": true
+            },
+            "save": "adk-run.sse"
+          },
+          {
+            "method": "GET",
+            "path": "/api/debug/trace/session/<UUID_5>",
+            "save": "adk-trace.json"
+          },
+          {
+            "method": "GET",
+            "path": "/api/apps/conf/users/u1/sessions/<UUID_5>",
+            "save": "adk-session.json"
+          }
+        ]
+      },
+      "http_status": {
+        "adk-run.sse": 200,
+        "adk-trace.json": 200,
+        "adk-session.json": 200
+      },
+      "exit": 0
+    }
+  ],
+  "unanswered_requests": 0
+}

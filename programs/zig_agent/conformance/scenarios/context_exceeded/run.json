@@ -1,0 +1,68 @@
+{
+  "binary": {
+    "path_basename": "rust-agent-85c70e1f",
+    "sha256": "2f371f969b9332a0dfb06bc898eaa2277b142d59e0c4209241a535a3f511cb64"
+  },
+  "env": {
+    "AGENT_CONFIG_HOME": "<ROOT>/agent-config",
+    "ALL_PROXY": "http://127.0.0.1:9",
+    "BATON_HOME": "<BATON_HOME>",
+    "CHRONOS_CLOCK_PATH": "<ROOT>/chronos-tick",
+    "HOME": "<HOME>",
+    "HTTPS_PROXY": "http://127.0.0.1:9",
+    "HTTP_PROXY": "http://127.0.0.1:9",
+    "LANG": "C.UTF-8",
+    "NO_COLOR": "1",
+    "NO_PROXY": "127.0.0.1,localhost",
+    "PATH": "/usr/bin:/bin",
+    "RUST_AGENT_LOG_DIR": "<ROOT>/logs",
+    "TMPDIR": "<ROOT>/tmp",
+    "XDG_CACHE_HOME": "<HOME>/.cache",
+    "XDG_CONFIG_HOME": "<HOME>/.config",
+    "XDG_DATA_HOME": "<HOME>/.local/share"
+  },
+  "runs": [
+    {
+      "argv": [
+        "--base-url",
+        "http://127.0.0.1:<PORT>/v1",
+        "--api-format",
+        "openai",
+        "--model",
+        "conf-model",
+        "--db",
+        "none",
+        "--events",
+        "<RAW>/events.1.jsonl",
+        "--json",
+        "--context-window",
+        "100000",
+        "--max-output-tokens",
+        "4096",
+        "--tools",
+        "ro",
+        "--deny",
+        "memory",
+        "--deny",
+        "read_skill",
+        "--deny",
+        "write_skill",
+        "--deny",
+        "render_chart",
+        "--deny",
+        "todo_write",
+        "--deny",
+        "context_status",
+        "--deny",
+        "run_in_background",
+        "--deny",
+        "task_output",
+        "--deny",
+        "task_stop",
+        "Summarise notes.txt for me."
+      ],
+      "exit": 1
+    }
+  ],
+  "unanswered_requests": 0
+}

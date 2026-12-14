@@ -1,0 +1,7 @@
+{"type":"session","id":"<UUID_1>","model":"conf-model"}
+{"type":"tool_start","id":"call_a","name":"run_command"}
+{"type":"tool_input_progress","id":"call_a","name":"run_command","chars":17,"est_tokens":4}
+{"type":"tool_input_progress","id":"call_a","name":"run_command","chars":35,"est_tokens":8}
+{"type":"usage","tokens_in":900,"tokens_out":30,"context_tokens":900,"cache_read":0,"cost_usd":0.0,"cost_is_estimate":true,"cost_unpriced":true,"ttft_ms":"<MS>","call":{"model":"conf-model","input_tokens":900,"cache_read":0,"cache_write":0,"output_tokens":30,"cost_usd":0.0,"duration_ms":"<MS>","stop_reason":"tool_use"}}
+{"type":"action_staged","id":"call_a","tool":"run_command","input":{"command":"python3 -c 'print(1)'"},"description":"⚠️ DESTRUCTIVE — inline code via `python3` can't be statically screened — run it only behind a fresh approval: python3 -c 'print(1)'"}
+{"type":"done","reason":"awaiting_confirmation"}

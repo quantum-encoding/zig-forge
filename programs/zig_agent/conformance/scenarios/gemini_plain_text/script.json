@@ -1,0 +1,56 @@
+{
+  "main": {
+    "method": "POST",
+    "path_contains": ":streamGenerateContent"
+  },
+  "side": [
+    {
+      "match": {
+        "method": "GET",
+        "path_prefix": "/computeMetadata/v1/instance/service-accounts/default/token"
+      },
+      "response": {
+        "status": 200,
+        "reason": "OK",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ],
+          [
+            "metadata-flavor",
+            "Google"
+          ]
+        ],
+        "chunks": [
+          {
+            "text": "{\"access_token\":\"ya29.conformance-token\",\"expires_in\":3599,\"token_type\":\"Bearer\"}"
+          }
+        ]
+      }
+    }
+  ],
+  "responses": [
+    {
+      "status": 200,
+      "reason": "OK",
+      "headers": [
+        [
+          "content-type",
+          "text/event-stream"
+        ]
+      ],
+      "chunks": [
+        {
+          "text": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Plan a short greeting.\",\"thought\":true}]},\"index\":0}],\"modelVersion\":\"gemini-3.8-flash\",\"responseId\":\"resp-1\"}\r\n\r\n"
+        },
+        {
+          "text": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hello\"}]},\"index\":0}],\"modelVersion\":\"gemini-3.8-flash\",\"responseId\":\"resp-1\"}\r\n\r\n"
+        },
+        {
+          "text": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\" there.\"}]},\"index\":0,\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":1500,\"candidatesTokenCount\":3,\"thoughtsTokenCount\":12,\"cachedContentTokenCount\":1024,\"totalTokenCount\":1515},\"modelVersion\":\"gemini-3.8-flash\",\"responseId\":\"resp-1\"}\r\n\r\n"
+        }
+      ]
+    }
+  ]
+}

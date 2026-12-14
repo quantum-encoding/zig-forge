@@ -1,0 +1,3 @@
+{"type":"session","id":"<UUID_1>","model":"conf-model"}
+{"type":"error","message":"api error 400: {\"error\":{\"message\":\"model not found: conf-model\",\"type\":\"invalid_request_error\"}}"}
+{"type":"done","reason":"error"}

@@ -1,0 +1,17 @@
+{
+  "seq": 14,
+  "status": 404,
+  "reason": "Not Found",
+  "headers": [
+    [
+      "content-type",
+      "text/plain"
+    ]
+  ],
+  "chunks": [
+    {
+      "after_ms": 0,
+      "text": "404 page not found"
+    }
+  ]
+}

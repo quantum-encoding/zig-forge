@@ -1,0 +1,6 @@
+  tenants: none wired (--tenants or AGENT_LAUNCHER_TENANTS names them)
+  conf                         chat       text  tier ro   conformance
+listening on http://127.0.0.1:<PORT>
+<TS>  INFO agent_sdk: launcher listening bind=127.0.0.1:<PORT> apps=1
+<TS>  INFO turn{session=<UUID_6> turn=<TURN>}: agent_core::agent: turn start model=conf-model
+<TS>  INFO turn{session=<UUID_6> turn=<TURN>}: agent_core::agent: turn end
