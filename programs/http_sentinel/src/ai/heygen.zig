@@ -10,6 +10,20 @@ const common = @import("common.zig");
 
 const API_BASE = "https://api.heygen.com";
 
+/// The `{"data": {"video_id": ...}}` both generate endpoints return.
+fn dataVideoId(allocator: std.mem.Allocator, value: std.json.Value) ![]u8 {
+    const root = common.jsonObject(value) orelse return common.AIError.InvalidResponse;
+    const data = common.jsonGetObject(root, "data") orelse return common.AIError.InvalidResponse;
+    const id = common.jsonGetString(data, "video_id") orelse return common.AIError.InvalidResponse;
+    return allocator.dupe(u8, id);
+}
+
+/// `video_id` comes back from HeyGen and lands in a query string.
+fn videoStatusUrl(allocator: std.mem.Allocator, video_id: []const u8) ![]u8 {
+    try common.validateIdentifier(video_id);
+    return std.fmt.allocPrint(allocator, API_BASE ++ "/v1/video_status.get?video_id={s}", .{video_id});
+}
+
 pub const HeyGenClient = struct {
     http_client: HttpClient,
     api_key: []const u8,
@@ -49,9 +63,7 @@ pub const HeyGenClient = struct {
         // Parse {"data": {"video_id": "..."}}
         const parsed = try std.json.parseFromSlice(std.json.Value, self.allocator, response.body, .{});
         defer parsed.deinit();
-        const data = parsed.value.object.get("data") orelse return common.AIError.InvalidResponse;
-        const video_id = data.object.get("video_id") orelse return common.AIError.InvalidResponse;
-        return try self.allocator.dupe(u8, video_id.string);
+        return dataVideoId(self.allocator, parsed.value);
     }
 
     /// Studio v2: avatar + script + voice → video.
@@ -101,15 +113,12 @@ pub const HeyGenClient = struct {
 
         const parsed = try std.json.parseFromSlice(std.json.Value, self.allocator, response.body, .{});
         defer parsed.deinit();
-        const data = parsed.value.object.get("data") orelse return common.AIError.InvalidResponse;
-        const video_id = data.object.get("video_id") orelse return common.AIError.InvalidResponse;
-        return try self.allocator.dupe(u8, video_id.string);
+        return dataVideoId(self.allocator, parsed.value);
     }
 
     /// Poll video status until complete. Returns video_url on success.
     pub fn pollVideo(self: *HeyGenClient, video_id: []const u8) ![]u8 {
-        const url = try std.fmt.allocPrint(self.allocator,
-            API_BASE ++ "/v1/video_status.get?video_id={s}", .{video_id});
+        const url = try videoStatusUrl(self.allocator, video_id);
         defer self.allocator.free(url);
 
         const headers = [_]std.http.Header{
@@ -125,17 +134,18 @@ pub const HeyGenClient = struct {
             const parsed = try std.json.parseFromSlice(std.json.Value, self.allocator, response.body, .{});
             defer parsed.deinit();
 
-            const data = parsed.value.object.get("data") orelse return common.AIError.InvalidResponse;
-            const status = data.object.get("status") orelse return common.AIError.InvalidResponse;
+            const root = common.jsonObject(parsed.value) orelse return common.AIError.InvalidResponse;
+            const data = common.jsonGetObject(root, "data") orelse return common.AIError.InvalidResponse;
+            const status = common.jsonGetString(data, "status") orelse return common.AIError.InvalidResponse;
 
-            if (std.mem.eql(u8, status.string, "completed")) {
-                if (data.object.get("video_url")) |url_val| {
-                    return try self.allocator.dupe(u8, url_val.string);
+            if (std.mem.eql(u8, status, "completed")) {
+                if (common.jsonGetString(data, "video_url")) |url_val| {
+                    return try self.allocator.dupe(u8, url_val);
                 }
                 return common.AIError.InvalidResponse;
             }
 
-            if (std.mem.eql(u8, status.string, "failed")) {
+            if (std.mem.eql(u8, status, "failed")) {
                 return common.AIError.ApiRequestFailed;
             }
 
@@ -168,3 +178,12 @@ pub const HeyGenClient = struct {
         return try self.allocator.dupe(u8, response.body);
     }
 };
+
+test "HeyGen H2: video_id cannot add query parameters or change the path" {
+    const allocator = std.testing.allocator;
+    const url = try videoStatusUrl(allocator, "8f3c2a1b9d");
+    defer allocator.free(url);
+    try std.testing.expectEqualStrings("https://api.heygen.com/v1/video_status.get?video_id=8f3c2a1b9d", url);
+    const hostile = [_][]const u8{ "x&callback_url=https://evil", "x#", "../v2/user", "x y", "" };
+    for (hostile) |id| try std.testing.expectError(common.AIError.InvalidRequest, videoStatusUrl(allocator, id));
+}

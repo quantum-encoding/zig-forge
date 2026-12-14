@@ -34,6 +34,21 @@ fn getCurrentTimestamp(io: std.Io) i64 {
 const HttpClient = @import("../http_client.zig").HttpClient;
 const common = @import("common.zig");
 
+/// One Responses API function tool. `input_schema` is caller JSON text,
+/// re-emitted as an object (findings.md M5).
+fn writeFunctionTool(allocator: std.mem.Allocator, jw: *std.json.Stringify, tool: common.ToolDefinition) !void {
+    try jw.beginObject();
+    try jw.objectField("type");
+    try jw.write("function");
+    try jw.objectField("name");
+    try jw.write(tool.name);
+    try jw.objectField("description");
+    try jw.write(tool.description);
+    try jw.objectField("parameters");
+    try common.writeJsonObject(allocator, jw, tool.input_schema);
+    try jw.endObject();
+}
+
 pub const OpenAIClient = struct {
     http_client: HttpClient,
     api_key: []const u8,
@@ -169,7 +184,7 @@ pub const OpenAIClient = struct {
             ) catch continue;
             defer parsed.deinit();
 
-            const obj = parsed.value.object;
+            const obj = common.jsonObject(parsed.value) orelse continue;
             const event_type = obj.get("type") orelse continue;
             if (event_type != .string) continue;
 
@@ -207,7 +222,7 @@ pub const OpenAIClient = struct {
         const parsed = std.json.parseFromSlice(std.json.Value, a, event.data, .{}) catch return true;
         defer parsed.deinit();
 
-        const obj = parsed.value.object;
+        const obj = common.jsonObject(parsed.value) orelse return true;
         const type_v = obj.get("type") orelse return true;
         if (type_v != .string) return true;
         const t = type_v.string;
@@ -254,19 +269,11 @@ pub const OpenAIClient = struct {
             var sr: ?[]const u8 = null;
             var in_t: u32 = 0;
             var out_t: u32 = 0;
-            if (obj.get("response")) |r| {
-                if (r == .object) {
-                    if (r.object.get("status")) |s| if (s == .string) {
-                        sr = s.string;
-                    };
-                    if (r.object.get("usage")) |u| if (u == .object) {
-                        if (u.object.get("input_tokens")) |it| if (it == .integer and it.integer >= 0) {
-                            in_t = @intCast(it.integer);
-                        };
-                        if (u.object.get("output_tokens")) |ot| if (ot == .integer and ot.integer >= 0) {
-                            out_t = @intCast(ot.integer);
-                        };
-                    };
+            if (common.jsonGetObject(obj, "response")) |r| {
+                sr = common.jsonGetString(r, "status");
+                if (common.jsonGetObject(r, "usage")) |u| {
+                    in_t = common.jsonGetU32(u, "input_tokens") orelse 0;
+                    out_t = common.jsonGetU32(u, "output_tokens") orelse 0;
                 }
             }
             return ctx.user_callback(.{ .message_stop = .{
@@ -280,11 +287,7 @@ pub const OpenAIClient = struct {
     }
 
     fn readU32(obj: std.json.ObjectMap, key: []const u8) ?u32 {
-        const v = obj.get(key) orelse return null;
-        return switch (v) {
-            .integer => |i| if (i >= 0 and i <= std.math.maxInt(u32)) @intCast(i) else null,
-            else => null,
-        };
+        return common.jsonGetU32(obj, key);
     }
 
     /// Tool-aware streaming with full conversation history.
@@ -325,18 +328,7 @@ pub const OpenAIClient = struct {
         try jw.beginArray();
         if (config.tools) |tool_defs| {
             for (tool_defs) |tool| {
-                try jw.beginObject();
-                try jw.objectField("type");
-                try jw.write("function");
-                try jw.objectField("name");
-                try jw.write(tool.name);
-                try jw.objectField("description");
-                try jw.write(tool.description);
-                try jw.objectField("parameters");
-                try jw.beginWriteRaw();
-                try aw.writer.writeAll(tool.input_schema);
-                jw.endWriteRaw();
-                try jw.endObject();
+                try writeFunctionTool(self.allocator, &jw, tool);
             }
         }
         try jw.endArray();
@@ -459,7 +451,7 @@ pub const OpenAIClient = struct {
             ) catch continue;
             defer parsed.deinit();
 
-            const obj = parsed.value.object;
+            const obj = common.jsonObject(parsed.value) orelse continue;
             const event_type = obj.get("type") orelse continue;
             if (event_type != .string) continue;
 
@@ -534,43 +526,32 @@ pub const OpenAIClient = struct {
             );
             defer parsed.deinit();
 
-            // Extract usage from Responses API format
-            if (parsed.value.object.get("usage")) |usage| {
-                if (usage.object.get("input_tokens")) |inp| {
-                    total_input_tokens = @intCast(inp.integer);
-                }
-                if (usage.object.get("output_tokens")) |outp| {
-                    total_output_tokens = @intCast(outp.integer);
-                }
+            const root = common.jsonObject(parsed.value) orelse return common.AIError.InvalidResponse;
+
+            if (common.jsonGetObject(root, "usage")) |usage| {
+                if (common.jsonGetU32(usage, "input_tokens")) |n| total_input_tokens = n;
+                if (common.jsonGetU32(usage, "output_tokens")) |n| total_output_tokens = n;
             }
 
-            // Extract output from Responses API format
-            // Response has "output" array with items containing "content" array
-            const output = parsed.value.object.get("output") orelse
+            // Responses API: `output` holds items; text lives in the
+            // `output_text` parts of `message` items.
+            const output = common.jsonGetArray(root, "output") orelse
                 return common.AIError.InvalidResponse;
 
-            if (output.array.items.len == 0) {
-                return common.AIError.InvalidResponse;
-            }
-
-            // Find the text content in the output
             var text_content: std.ArrayList(u8) = .empty;
             defer text_content.deinit(self.allocator);
 
-            for (output.array.items) |item| {
-                if (item.object.get("type")) |item_type| {
-                    if (std.mem.eql(u8, item_type.string, "message")) {
-                        if (item.object.get("content")) |content_arr| {
-                            for (content_arr.array.items) |content_item| {
-                                if (content_item.object.get("type")) |ct| {
-                                    if (std.mem.eql(u8, ct.string, "output_text")) {
-                                        if (content_item.object.get("text")) |text| {
-                                            try text_content.appendSlice(self.allocator, text.string);
-                                        }
-                                    }
-                                }
-                            }
-                        }
+            for (output) |item_value| {
+                const item = common.jsonObject(item_value) orelse continue;
+                const item_type = common.jsonGetString(item, "type") orelse continue;
+                if (!std.mem.eql(u8, item_type, "message")) continue;
+                const parts = common.jsonGetArray(item, "content") orelse continue;
+                for (parts) |part_value| {
+                    const part = common.jsonObject(part_value) orelse continue;
+                    const part_type = common.jsonGetString(part, "type") orelse continue;
+                    if (!std.mem.eql(u8, part_type, "output_text")) continue;
+                    if (common.jsonGetString(part, "text")) |text| {
+                        try text_content.appendSlice(self.allocator, text);
                     }
                 }
             }
@@ -581,14 +562,27 @@ pub const OpenAIClient = struct {
 
             const elapsed_ns = timer.read();
 
+            const id_owned = if (common.jsonGetString(root, "id")) |id|
+                try self.allocator.dupe(u8, id)
+            else
+                try common.generateId(self.allocator, self.http_client.io());
+            errdefer self.allocator.free(id_owned);
+            const content_owned = try text_content.toOwnedSlice(self.allocator);
+            errdefer self.allocator.free(content_owned);
+            const model_owned = try self.allocator.dupe(u8, config.model);
+            errdefer self.allocator.free(model_owned);
+            const provider_owned = try self.allocator.dupe(u8, "openai");
+            errdefer self.allocator.free(provider_owned);
+            const status_owned = if (common.jsonGetString(root, "status")) |status|
+                try self.allocator.dupe(u8, status)
+            else
+                null;
+
             return common.AIResponse{
                 .message = .{
-                    .id = if (parsed.value.object.get("id")) |id|
-                        try self.allocator.dupe(u8, id.string)
-                    else
-                        try common.generateId(self.allocator, self.http_client.io()),
+                    .id = id_owned,
                     .role = .assistant,
-                    .content = try text_content.toOwnedSlice(self.allocator),
+                    .content = content_owned,
                     .timestamp = getCurrentTimestamp(self.http_client.io()),
                     .allocator = self.allocator,
                 },
@@ -597,14 +591,11 @@ pub const OpenAIClient = struct {
                     .output_tokens = total_output_tokens,
                 },
                 .metadata = .{
-                    .model = try self.allocator.dupe(u8, config.model),
-                    .provider = try self.allocator.dupe(u8, "openai"),
+                    .model = model_owned,
+                    .provider = provider_owned,
                     .turns_used = turn_count + 1,
                     .execution_time_ms = @intCast(elapsed_ns / std.time.ns_per_ms),
-                    .stop_reason = if (parsed.value.object.get("status")) |status|
-                        try self.allocator.dupe(u8, status.string)
-                    else
-                        null,
+                    .stop_reason = status_owned,
                     .allocator = self.allocator,
                 },
             };
@@ -654,18 +645,7 @@ pub const OpenAIClient = struct {
         try jw.beginArray();
         if (config.tools) |tool_defs| {
             for (tool_defs) |tool| {
-                try jw.beginObject();
-                try jw.objectField("type");
-                try jw.write("function");
-                try jw.objectField("name");
-                try jw.write(tool.name);
-                try jw.objectField("description");
-                try jw.write(tool.description);
-                try jw.objectField("parameters");
-                try jw.beginWriteRaw();
-                try aw.writer.writeAll(tool.input_schema);
-                jw.endWriteRaw();
-                try jw.endObject();
+                try writeFunctionTool(self.allocator, &jw, tool);
             }
         }
         try jw.endArray();
@@ -702,17 +682,14 @@ pub const OpenAIClient = struct {
         // Extract usage
         var total_input_tokens: u32 = 0;
         var total_output_tokens: u32 = 0;
-        if (parsed.value.object.get("usage")) |usage| {
-            if (usage.object.get("input_tokens")) |inp| {
-                total_input_tokens = @intCast(inp.integer);
-            }
-            if (usage.object.get("output_tokens")) |outp| {
-                total_output_tokens = @intCast(outp.integer);
-            }
+        const root = common.jsonObject(parsed.value) orelse return common.AIError.InvalidResponse;
+        if (common.jsonGetObject(root, "usage")) |usage| {
+            if (common.jsonGetU32(usage, "input_tokens")) |n| total_input_tokens = n;
+            if (common.jsonGetU32(usage, "output_tokens")) |n| total_output_tokens = n;
         }
 
         // Extract output items — handle both "message" (text) and "function_call" (tools)
-        const output = parsed.value.object.get("output") orelse
+        const output = common.jsonGetArray(root, "output") orelse
             return common.AIError.InvalidResponse;
 
         var text_content: std.ArrayList(u8) = .empty;
@@ -724,27 +701,17 @@ pub const OpenAIClient = struct {
             tool_calls_list.deinit(self.allocator);
         }
 
-        for (output.array.items) |item| {
-            const item_type = (item.object.get("type") orelse continue).string;
+        for (output) |item_v| {
+            const item = common.jsonObject(item_v) orelse continue;
+            const item_type = common.jsonGetString(item, "type") orelse continue;
 
             if (std.mem.eql(u8, item_type, "message")) {
-                // Text content from message output
-                if (item.object.get("content")) |content_arr| {
-                    for (content_arr.array.items) |content_item| {
-                        if (content_item.object.get("type")) |ct| {
-                            if (std.mem.eql(u8, ct.string, "output_text")) {
-                                if (content_item.object.get("text")) |text| {
-                                    try text_content.appendSlice(self.allocator, text.string);
-                                }
-                            }
-                        }
-                    }
-                }
+                try common.appendOutputText(self.allocator, &text_content, item);
             } else if (std.mem.eql(u8, item_type, "function_call")) {
                 // Tool call — Responses API uses call_id (not nested function object)
-                const call_id = (item.object.get("call_id") orelse continue).string;
-                const fn_name = (item.object.get("name") orelse continue).string;
-                const fn_args = (item.object.get("arguments") orelse continue).string;
+                const call_id = common.jsonGetString(item, "call_id") orelse continue;
+                const fn_name = common.jsonGetString(item, "name") orelse continue;
+                const fn_args = common.jsonGetString(item, "arguments") orelse continue;
 
                 try tool_calls_list.append(self.allocator, .{
                     .id = try self.allocator.dupe(u8, call_id),
@@ -759,8 +726,8 @@ pub const OpenAIClient = struct {
 
         return common.AIResponse{
             .message = .{
-                .id = if (parsed.value.object.get("id")) |id|
-                    try self.allocator.dupe(u8, id.string)
+                .id = if (common.jsonGetString(root, "id")) |id|
+                    try self.allocator.dupe(u8, id)
                 else
                     try common.generateId(self.allocator, self.http_client.io()),
                 .role = .assistant,
@@ -784,8 +751,8 @@ pub const OpenAIClient = struct {
                 .provider = try self.allocator.dupe(u8, "openai"),
                 .turns_used = 1,
                 .execution_time_ms = @intCast(elapsed_ns / std.time.ns_per_ms),
-                .stop_reason = if (parsed.value.object.get("status")) |status|
-                    try self.allocator.dupe(u8, status.string)
+                .stop_reason = if (common.jsonGetString(root, "status")) |status|
+                    try self.allocator.dupe(u8, status)
                 else
                     null,
                 .allocator = self.allocator,
@@ -1097,4 +1064,331 @@ test "OpenAIClient config helpers" {
 
     const gpt5_codex_cfg = OpenAIClient.gpt5CodexConfig();
     try std.testing.expectEqualStrings(OpenAIClient.Models.GPT_5_CODEX, gpt5_codex_cfg.model);
+}
+
+// ── Provider goldens ────────────────────────────────────────────────────
+//
+// Response bodies copied verbatim from OpenAI's API reference, "Create a
+// model response", https://platform.openai.com/docs/api-reference/responses/create
+// (fetched 2026-12-14): the "Text input" and "Web search" examples. A
+// loopback server replays each to the public `sendMessage`.
+
+const test_server = @import("test_server.zig");
+
+const doc_text_input_response =
+    \\{
+    \\  "id": "resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b",
+    \\  "object": "response",
+    \\  "access_programs": null,
+    \\  "created_at": 1741476542,
+    \\  "status": "completed",
+    \\  "completed_at": 1741476543,
+    \\  "error": null,
+    \\  "incomplete_details": null,
+    \\  "instructions": null,
+    \\  "max_output_tokens": null,
+    \\  "model": "gpt-6.3-astra",
+    \\  "output": [
+    \\    {
+    \\      "type": "message",
+    \\      "id": "msg_67ccd2bf17f0819081ff3bb2cf6508e60bb6a6b452d3795b",
+    \\      "status": "completed",
+    \\      "role": "assistant",
+    \\      "content": [
+    \\        {
+    \\          "type": "output_text",
+    \\          "text": "In a peaceful grove beneath a silver moon, a unicorn named Lumina discovered a hidden pool that reflected the stars. As she dipped her horn into the water, the pool began to shimmer, revealing a pathway to a magical realm of endless night skies. Filled with wonder, Lumina whispered a wish for all who dream to find their own hidden magic, and as she glanced back, her hoofprints sparkled like stardust.",
+    \\          "annotations": [],
+    \\          "logprobs": []
+    \\        }
+    \\      ]
+    \\    }
+    \\  ],
+    \\  "parallel_tool_calls": true,
+    \\  "previous_response_id": null,
+    \\  "reasoning": {
+    \\    "effort": null,
+    \\    "summary": null
+    \\  },
+    \\  "store": true,
+    \\  "temperature": 1.0,
+    \\  "text": {
+    \\    "format": {
+    \\      "type": "text"
+    \\    }
+    \\  },
+    \\  "tool_choice": "auto",
+    \\  "tools": [],
+    \\  "top_p": 1.0,
+    \\  "truncation": "disabled",
+    \\  "usage": {
+    \\    "input_tokens": 36,
+    \\    "input_tokens_details": {
+    \\      "cached_tokens": 0,
+    \\      "cache_write_tokens": 0
+    \\    },
+    \\    "output_tokens": 87,
+    \\    "output_tokens_details": {
+    \\      "reasoning_tokens": 0
+    \\    },
+    \\    "total_tokens": 123
+    \\  },
+    \\  "user": null,
+    \\  "metadata": {}
+    \\}
+;
+
+const doc_web_search_response =
+    \\{
+    \\  "id": "resp_67ccf18ef5fc8190b16dbee19bc54e5f087bb177ab789d5c",
+    \\  "object": "response",
+    \\  "access_programs": null,
+    \\  "created_at": 1741484430,
+    \\  "status": "completed",
+    \\  "completed_at": 1741484431,
+    \\  "error": null,
+    \\  "incomplete_details": null,
+    \\  "instructions": null,
+    \\  "max_output_tokens": null,
+    \\  "model": "gpt-6.3-astra",
+    \\  "output": [
+    \\    {
+    \\      "type": "web_search_call",
+    \\      "id": "ws_67ccf18f64008190a39b619f4c8455ef087bb177ab789d5c",
+    \\      "status": "completed"
+    \\    },
+    \\    {
+    \\      "type": "message",
+    \\      "id": "msg_67ccf190ca3881909d433c50b1f6357e087bb177ab789d5c",
+    \\      "status": "completed",
+    \\      "role": "assistant",
+    \\      "content": [
+    \\        {
+    \\          "type": "output_text",
+    \\          "text": "As of today, March 9, 2025, one notable positive news story...",
+    \\          "annotations": [
+    \\            {
+    \\              "type": "url_citation",
+    \\              "start_index": 442,
+    \\              "end_index": 557,
+    \\              "url": "https://.../?utm_source=chatgpt.com",
+    \\              "title": "..."
+    \\            },
+    \\            {
+    \\              "type": "url_citation",
+    \\              "start_index": 962,
+    \\              "end_index": 1077,
+    \\              "url": "https://.../?utm_source=chatgpt.com",
+    \\              "title": "..."
+    \\            },
+    \\            {
+    \\              "type": "url_citation",
+    \\              "start_index": 1336,
+    \\              "end_index": 1451,
+    \\              "url": "https://.../?utm_source=chatgpt.com",
+    \\              "title": "..."
+    \\            }
+    \\          ],
+    \\          "logprobs": []
+    \\        }
+    \\      ]
+    \\    }
+    \\  ],
+    \\  "parallel_tool_calls": true,
+    \\  "previous_response_id": null,
+    \\  "reasoning": {
+    \\    "effort": null,
+    \\    "summary": null
+    \\  },
+    \\  "store": true,
+    \\  "temperature": 1.0,
+    \\  "text": {
+    \\    "format": {
+    \\      "type": "text"
+    \\    }
+    \\  },
+    \\  "tool_choice": "auto",
+    \\  "tools": [
+    \\    {
+    \\      "type": "web_search_preview",
+    \\      "domains": [],
+    \\      "search_context_size": "medium",
+    \\      "user_location": {
+    \\        "type": "approximate",
+    \\        "city": null,
+    \\        "country": "US",
+    \\        "region": null,
+    \\        "timezone": null
+    \\      }
+    \\    }
+    \\  ],
+    \\  "top_p": 1.0,
+    \\  "truncation": "disabled",
+    \\  "usage": {
+    \\    "input_tokens": 328,
+    \\    "input_tokens_details": {
+    \\      "cached_tokens": 0,
+    \\      "cache_write_tokens": 0
+    \\    },
+    \\    "output_tokens": 356,
+    \\    "output_tokens_details": {
+    \\      "reasoning_tokens": 0
+    \\    },
+    \\    "total_tokens": 684
+    \\  },
+    \\  "user": null,
+    \\  "metadata": {}
+    \\}
+;
+
+const OpenAIGolden = struct {
+    body: []const u8,
+    prompt: []const u8,
+    id: []const u8,
+    text: []const u8,
+    input_tokens: u32,
+    output_tokens: u32,
+};
+
+fn expectOpenAIGolden(comptime golden: OpenAIGolden) !void {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+
+    var server: test_server.Server = undefined;
+    try server.start(allocator, threaded.io(), test_server.okJson(golden.body));
+    defer server.deinit();
+
+    var base_buf: [64]u8 = undefined;
+    var client = try OpenAIClient.initWithConfig(allocator, .{
+        .api_key = "sk-test",
+        .base_url = try server.url(&base_buf, "/v1"),
+    });
+    defer client.deinit();
+
+    var response = client.sendMessage(golden.prompt, .{ .model = "gpt-6.3-astra" }) catch |err| {
+        server.join() catch {};
+        return err;
+    };
+    defer response.deinit();
+    try server.join();
+
+    try std.testing.expectEqualStrings(golden.id, response.message.id);
+    try std.testing.expectEqualStrings(golden.text, response.message.content);
+    try std.testing.expectEqualStrings("completed", response.metadata.stop_reason.?);
+    try std.testing.expectEqual(golden.input_tokens, response.usage.input_tokens);
+    try std.testing.expectEqual(golden.output_tokens, response.usage.output_tokens);
+
+    // Documented request: POST /v1/responses, bearer key, {model, input}.
+    try std.testing.expectEqualStrings("/v1/responses", server.target());
+    try std.testing.expectEqualStrings("Bearer sk-test", server.header("authorization").?);
+    const sent = try std.json.parseFromSlice(std.json.Value, allocator, server.body, .{});
+    defer sent.deinit();
+    try std.testing.expectEqualStrings("gpt-6.3-astra", sent.value.object.get("model").?.string);
+    try std.testing.expectEqualStrings(golden.prompt, sent.value.object.get("input").?.string);
+}
+
+test "OpenAI golden: documented text-input response (resp_67ccd2be…)" {
+    try expectOpenAIGolden(.{
+        .body = doc_text_input_response,
+        .prompt = "Tell me a three sentence bedtime story about a unicorn.",
+        .id = "resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b",
+        .text = "In a peaceful grove beneath a silver moon, a unicorn named Lumina discovered a hidden pool that reflected the stars. As she dipped her horn into the water, the pool began to shimmer, revealing a pathway to a magical realm of endless night skies. Filled with wonder, Lumina whispered a wish for all who dream to find their own hidden magic, and as she glanced back, her hoofprints sparkled like stardust.",
+        .input_tokens = 36,
+        .output_tokens = 87,
+    });
+}
+
+test "OpenAI golden: documented web-search response skips the web_search_call item (resp_67ccf18e…)" {
+    try expectOpenAIGolden(.{
+        .body = doc_web_search_response,
+        .prompt = "What was a positive news story from today?",
+        .id = "resp_67ccf18ef5fc8190b16dbee19bc54e5f087bb177ab789d5c",
+        .text = "As of today, March 9, 2025, one notable positive news story...",
+        .input_tokens = 328,
+        .output_tokens = 356,
+    });
+}
+
+test "OpenAI M5: hostile tool schema is refused on the tools and streaming paths" {
+    const allocator = std.testing.allocator;
+    const fx = common.m5_fixtures;
+    var client = try OpenAIClient.initWithConfig(allocator, .{ .api_key = "k", .base_url = "http://127.0.0.1:9/v1" });
+    defer client.deinit();
+    try std.testing.expectError(common.AIError.InvalidRequest, client.sendMessage("hi", .{ .model = "gpt-5", .tools = &fx.bad_tools }));
+    try std.testing.expectError(common.AIError.InvalidRequest, client.sendMessageStreamingWithEvents("hi", &.{}, .{ .model = "gpt-5", .tools = &fx.bad_tools }, fx.ignoreEvent, null));
+}
+
+fn openaiSend(comptime wire: []const u8, config: common.RequestConfig) !common.AIResponse {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+    var server: test_server.Server = undefined;
+    try server.start(allocator, threaded.io(), wire);
+    defer server.deinit();
+    var base_buf: [64]u8 = undefined;
+    var client = try OpenAIClient.initWithConfig(allocator, .{ .api_key = "sk-test", .base_url = try server.url(&base_buf, "") });
+    defer client.deinit();
+    const result = client.sendMessage("hi", config);
+    server.join() catch {};
+    return result;
+}
+
+test "OpenAI N11: hostile Responses API stream events are skipped, never trusted" {
+    var log: test_server.EventLog = .{};
+    var ctx: OpenAIClient.EventCtx = .{ .user_callback = test_server.EventLog.record, .user_context = &log };
+    for (test_server.non_object_events ++ test_server.responses_hostile_events) |data| {
+        try std.testing.expect(OpenAIClient.eventStreamHandler(.{ .data = data, .done = false }, &ctx));
+    }
+    try std.testing.expectEqual(@as(usize, 0), log.content());
+    for (test_server.responses_completed_hostile) |data| {
+        log = .{};
+        try std.testing.expect(OpenAIClient.eventStreamHandler(.{ .data = data, .done = false }, &ctx));
+        try std.testing.expectEqual(@as(usize, 1), log.message_stop);
+        try std.testing.expectEqual(@as(u32, 0), log.input_tokens);
+        try std.testing.expectEqual(@as(u32, 0), log.output_tokens);
+        try std.testing.expect(!log.stop_reason_seen);
+    }
+}
+
+test "OpenAI N11: hostile tool-call bodies give InvalidResponse or the valid call, never a crash" {
+    var config = OpenAIClient.defaultConfig();
+    config.tools = &.{.{ .name = "h", .description = "d", .input_schema = "{\"type\":\"object\"}" }};
+    try std.testing.expectError(common.AIError.InvalidResponse, openaiSend(test_server.okJson("[]"), config));
+    try std.testing.expectError(common.AIError.InvalidResponse, openaiSend(test_server.okJson("{\"output\":{}}"), config));
+
+    var response = try openaiSend(test_server.okJson(test_server.responses_hostile_tool_body), config);
+    defer response.deinit();
+    const calls = response.message.tool_calls.?;
+    try std.testing.expectEqual(@as(usize, 1), calls.len);
+    try std.testing.expectEqualStrings("d", calls[0].id);
+    try std.testing.expectEqualStrings("h", calls[0].name);
+    try std.testing.expectEqual(@as(u32, 0), response.usage.input_tokens);
+    try std.testing.expectEqual(@as(u32, 0), response.usage.output_tokens);
+
+    var text_response = try openaiSend(test_server.okJson(test_server.responses_hostile_body), config);
+    defer text_response.deinit();
+    try std.testing.expectEqualStrings("ok", text_response.message.content);
+    try std.testing.expect(text_response.metadata.stop_reason == null);
+    try std.testing.expect(!std.mem.eql(u8, text_response.message.id, "7"));
+}
+
+test "OpenAI N11: a hostile text stream yields only its well-formed delta" {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+    var server: test_server.Server = undefined;
+    try server.start(allocator, threaded.io(), test_server.okEventStream(
+        "data: [1]\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":[\"x\"]}\n\n" ++
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: [DONE]\n\n",
+    ));
+    defer server.deinit();
+    var base_buf: [64]u8 = undefined;
+    var client = try OpenAIClient.initWithConfig(allocator, .{ .api_key = "sk-test", .base_url = try server.url(&base_buf, "") });
+    defer client.deinit();
+    var text: test_server.TextLog = .{};
+    try client.sendMessageStreaming("hi", OpenAIClient.defaultConfig(), test_server.TextLog.record, &text);
+    server.join() catch {};
+    try std.testing.expectEqualStrings("ok", text.written());
+    try std.testing.expectEqual(@as(usize, 1), text.calls);
 }

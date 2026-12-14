@@ -554,8 +554,9 @@ pub const GoogleTTSResponse = struct {
 
     /// Convert PCM to WAV format
     pub fn toWav(self: *const GoogleTTSResponse, allocator: std.mem.Allocator) ![]u8 {
-        const data_size: u32 = @intCast(self.audio_data.len);
-        const file_size: u32 = 36 + data_size;
+        // RIFF sizes are u32 (RIFF/WAVE): longer audio cannot be a WAV file.
+        const data_size = std.math.cast(u32, self.audio_data.len) orelse return error.AudioTooLargeForWav;
+        const file_size = std.math.add(u32, 36, data_size) catch return error.AudioTooLargeForWav;
 
         var wav: std.ArrayList(u8) = .empty;
         errdefer wav.deinit(allocator);
@@ -609,4 +610,15 @@ test "GoogleVoice" {
 test "GoogleTTSModel" {
     try std.testing.expectEqual(GoogleTTSModel.gemini_2_5_flash_tts, GoogleTTSModel.fromString("flash").?);
     try std.testing.expectEqualStrings("gemini-2.5-flash-preview-tts", GoogleTTSModel.gemini_2_5_flash_tts.toString());
+}
+
+test "GoogleTTSResponse.toWav N11: audio longer than a RIFF u32 size is refused, not truncated" {
+    // Only the length is read before the size check, so a long slice over a
+    // one-byte buffer stands in for > 4 GiB of decoded upstream audio.
+    var byte: u8 = 0;
+    const huge: []u8 = @as([*]u8, @ptrCast(&byte))[0 .. @as(usize, std.math.maxInt(u32)) + 1];
+    const response: GoogleTTSResponse = .{ .audio_data = huge, .allocator = std.testing.allocator };
+    try std.testing.expectError(error.AudioTooLargeForWav, response.toWav(std.testing.allocator));
+    const edge: GoogleTTSResponse = .{ .audio_data = huge[0 .. std.math.maxInt(u32) - 35], .allocator = std.testing.allocator };
+    try std.testing.expectError(error.AudioTooLargeForWav, edge.toWav(std.testing.allocator));
 }

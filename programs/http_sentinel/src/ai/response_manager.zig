@@ -78,6 +78,17 @@ pub const ResponseManager = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
 
+        // Reserve every slot first so the appends after StoredResponse.init
+        // cannot fail: the stored record and the conversation entry land
+        // together or not at all.
+        try self.responses.ensureUnusedCapacity(self.allocator, 1);
+        try self.conversations.ensureUnusedCapacity(1);
+        const owned_key: ?[]u8 = if (self.conversations.contains(conversation_id))
+            null
+        else
+            try self.allocator.dupe(u8, conversation_id);
+        errdefer if (owned_key) |k| self.allocator.free(k);
+
         const stored = try StoredResponse.init(
             self.allocator,
             io,
@@ -85,37 +96,35 @@ pub const ResponseManager = struct {
             request,
             response,
         );
-
         try self.responses.append(self.allocator, stored);
 
-        // Update conversation data
         const gop = try self.conversations.getOrPut(conversation_id);
         if (!gop.found_existing) {
-            gop.key_ptr.* = try self.allocator.dupe(u8, conversation_id);
+            gop.key_ptr.* = owned_key.?;
             gop.value_ptr.* = ConversationData.init(self.allocator);
         }
-
-        try gop.value_ptr.addResponse(&stored);
+        gop.value_ptr.addResponse(&stored);
     }
 
-    /// Get all responses for a conversation
+    /// Responses stored for a conversation, oldest first; null when there are
+    /// none (or on allocation failure). The caller frees the returned slice
+    /// with the manager's allocator. The records are shallow copies: their
+    /// strings stay owned by the manager and live until `deinit`.
     pub fn getConversation(self: *ResponseManager, conversation_id: []const u8) ?[]const StoredResponse {
         self.mutex.lock();
         defer self.mutex.unlock();
 
-        var results = std.ArrayList(*const StoredResponse).init(self.allocator);
-        defer results.deinit();
+        var results: std.ArrayList(StoredResponse) = .empty;
+        defer results.deinit(self.allocator);
 
-        for (self.responses.items) |*response| {
+        for (self.responses.items) |response| {
             if (std.mem.eql(u8, response.conversation_id, conversation_id)) {
-                results.append(response) catch continue;
+                results.append(self.allocator, response) catch return null;
             }
         }
 
         if (results.items.len == 0) return null;
-
-        // Return owned slice (caller must free)
-        return results.toOwnedSlice() catch null;
+        return results.toOwnedSlice(self.allocator) catch null;
     }
 
     /// Get conversation statistics
@@ -132,15 +141,19 @@ pub const ResponseManager = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
 
-        var ids = std.ArrayList([]const u8).init(self.allocator);
-        errdefer ids.deinit();
-
+        var ids: std.ArrayList([]const u8) = .empty;
+        errdefer {
+            for (ids.items) |id| self.allocator.free(id);
+            ids.deinit(self.allocator);
+        }
         var it = self.conversations.keyIterator();
         while (it.next()) |key| {
-            try ids.append(try self.allocator.dupe(u8, key.*));
+            const id = try self.allocator.dupe(u8, key.*);
+            errdefer self.allocator.free(id);
+            try ids.append(self.allocator, id);
         }
 
-        return ids.toOwnedSlice();
+        return ids.toOwnedSlice(self.allocator);
     }
 
     /// Export conversation to JSON
@@ -154,9 +167,11 @@ pub const ResponseManager = struct {
 
         const data = self.conversations.get(conversation_id) orelse return error.ConversationNotFound;
 
-        try writer.writeAll("{\"conversation_id\":\"");
-        try writer.writeAll(conversation_id);
-        try writer.writeAll("\",\"messages\":[");
+        const id_json = try std.json.Stringify.valueAlloc(self.allocator, conversation_id, .{});
+        defer self.allocator.free(id_json);
+        try writer.writeAll("{\"conversation_id\":");
+        try writer.writeAll(id_json);
+        try writer.writeAll(",\"messages\":[");
 
         var first = true;
         for (self.responses.items) |*response| {
@@ -221,9 +236,13 @@ pub const StoredResponse = struct {
         request: Request,
         response: common.AIResponse,
     ) !StoredResponse {
+        const id = try common.generateId(allocator, io);
+        errdefer allocator.free(id);
+        const conv = try allocator.dupe(u8, conversation_id);
+        errdefer allocator.free(conv);
         return .{
-            .id = try common.generateId(allocator, io),
-            .conversation_id = try allocator.dupe(u8, conversation_id),
+            .id = id,
+            .conversation_id = conv,
             .timestamp = getCurrentTimestamp(io),
             .request = try request.clone(allocator),
             .response = response, // Ownership transferred
@@ -274,8 +293,10 @@ pub const Request = struct {
     }
 
     pub fn clone(self: Request, allocator: std.mem.Allocator) !Request {
+        const prompt = try allocator.dupe(u8, self.prompt);
+        errdefer allocator.free(prompt);
         return .{
-            .prompt = try allocator.dupe(u8, self.prompt),
+            .prompt = prompt,
             .model = try allocator.dupe(u8, self.model),
             .config = self.config,
             .allocator = allocator,
@@ -299,7 +320,7 @@ pub const ConversationData = struct {
         _ = self;
     }
 
-    pub fn addResponse(self: *ConversationData, response: *const StoredResponse) !void {
+    pub fn addResponse(self: *ConversationData, response: *const StoredResponse) void {
         self.stats.total_requests += 1;
         self.stats.total_input_tokens += response.response.usage.input_tokens;
         self.stats.total_output_tokens += response.response.usage.output_tokens;
@@ -379,4 +400,67 @@ test "ResponseManager basic operations" {
     try std.testing.expectEqual(@as(u32, 1), stats.?.total_requests);
     try std.testing.expectEqual(@as(u64, 10), stats.?.total_input_tokens);
     try std.testing.expectEqual(@as(u64, 5), stats.?.total_output_tokens);
+}
+
+fn testResponse(allocator: std.mem.Allocator, content: []const u8, input_tokens: u32) !common.AIResponse {
+    const id = try allocator.dupe(u8, "msg");
+    errdefer allocator.free(id);
+    const text = try allocator.dupe(u8, content);
+    errdefer allocator.free(text);
+    const model = try allocator.dupe(u8, "test-model");
+    errdefer allocator.free(model);
+    return .{
+        .message = .{ .id = id, .role = .assistant, .content = text, .timestamp = 0, .allocator = allocator },
+        .usage = .{ .input_tokens = input_tokens, .output_tokens = 1 },
+        .metadata = .{
+            .model = model,
+            .provider = try allocator.dupe(u8, "test"),
+            .execution_time_ms = 1,
+            .allocator = allocator,
+        },
+    };
+}
+
+test "ResponseManager: getConversation, getAllConversationIds, exportConversationJson" {
+    const allocator = std.testing.allocator;
+    var io_threaded = std.Io.Threaded.init_single_threaded;
+    const io = io_threaded.io();
+
+    var manager = ResponseManager.init(allocator);
+    defer manager.deinit();
+
+    // A conversation id carrying JSON metacharacters must stay one string
+    // value in the export, not close the field and add a sibling.
+    const hostile_id = "c1\",\"injected\":true,\"x\":\"";
+    const request = Request{ .prompt = "p", .model = "test-model", .config = .{ .model = "test-model" }, .allocator = allocator };
+
+    try manager.storeResponse(io, hostile_id, request, try testResponse(allocator, "first", 3));
+    try manager.storeResponse(io, "other", request, try testResponse(allocator, "elsewhere", 4));
+    try manager.storeResponse(io, hostile_id, request, try testResponse(allocator, "second", 5));
+
+    const records = manager.getConversation(hostile_id) orelse return error.TestExpectedRecords;
+    defer allocator.free(records);
+    try std.testing.expectEqual(@as(usize, 2), records.len);
+    try std.testing.expectEqualStrings("first", records[0].response.message.content);
+    try std.testing.expectEqualStrings("second", records[1].response.message.content);
+    try std.testing.expect(manager.getConversation("absent") == null);
+
+    const ids = try manager.getAllConversationIds();
+    defer {
+        for (ids) |id| allocator.free(id);
+        allocator.free(ids);
+    }
+    try std.testing.expectEqual(@as(usize, 2), ids.len);
+
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try manager.exportConversationJson(hostile_id, &out.writer);
+
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, out.written(), .{});
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    try std.testing.expectEqualStrings(hostile_id, root.get("conversation_id").?.string);
+    try std.testing.expect(root.get("injected") == null);
+    try std.testing.expectEqual(@as(usize, 2), root.get("messages").?.array.items.len);
+    try std.testing.expectEqual(@as(i64, 8), root.get("stats").?.object.get("total_input_tokens").?.integer);
 }

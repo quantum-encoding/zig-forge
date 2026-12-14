@@ -44,6 +44,22 @@ fn getCurrentTimestamp(io: std.Io) i64 {
 const HttpClient = @import("../http_client.zig").HttpClient;
 const common = @import("common.zig");
 
+/// One Responses API function tool. `input_schema` is caller JSON text,
+/// re-emitted as an object (findings.md M5).
+fn writeFunctionTool(allocator: std.mem.Allocator, jw: *std.json.Stringify, tool: common.ToolDefinition) !void {
+    try jw.beginObject();
+    try jw.objectField("type");
+    try jw.write("function");
+    try jw.objectField("name");
+    try jw.write(tool.name);
+    try jw.objectField("description");
+    try jw.write(tool.description);
+    try jw.objectField("parameters");
+    try common.writeJsonObject(allocator, jw, tool.input_schema);
+    try jw.endObject();
+}
+const multipart = @import("../multipart.zig");
+
 pub const GrokClient = struct {
     http_client: HttpClient,
     api_key: []const u8,
@@ -168,7 +184,7 @@ pub const GrokClient = struct {
             ) catch continue;
             defer parsed.deinit();
 
-            const obj = parsed.value.object;
+            const obj = common.jsonObject(parsed.value) orelse continue;
             const event_type = obj.get("type") orelse continue;
             if (event_type != .string) continue;
 
@@ -265,7 +281,7 @@ pub const GrokClient = struct {
             ) catch continue;
             defer parsed.deinit();
 
-            const obj = parsed.value.object;
+            const obj = common.jsonObject(parsed.value) orelse continue;
             const event_type = obj.get("type") orelse continue;
             if (event_type != .string) continue;
 
@@ -301,7 +317,7 @@ pub const GrokClient = struct {
         const parsed = std.json.parseFromSlice(std.json.Value, a, event.data, .{}) catch return true;
         defer parsed.deinit();
 
-        const obj = parsed.value.object;
+        const obj = common.jsonObject(parsed.value) orelse return true;
         const type_v = obj.get("type") orelse return true;
         if (type_v != .string) return true;
         const t = type_v.string;
@@ -348,19 +364,11 @@ pub const GrokClient = struct {
             var sr: ?[]const u8 = null;
             var in_t: u32 = 0;
             var out_t: u32 = 0;
-            if (obj.get("response")) |r| {
-                if (r == .object) {
-                    if (r.object.get("status")) |s| if (s == .string) {
-                        sr = s.string;
-                    };
-                    if (r.object.get("usage")) |u| if (u == .object) {
-                        if (u.object.get("input_tokens")) |it| if (it == .integer and it.integer >= 0) {
-                            in_t = @intCast(it.integer);
-                        };
-                        if (u.object.get("output_tokens")) |ot| if (ot == .integer and ot.integer >= 0) {
-                            out_t = @intCast(ot.integer);
-                        };
-                    };
+            if (common.jsonGetObject(obj, "response")) |r| {
+                sr = common.jsonGetString(r, "status");
+                if (common.jsonGetObject(r, "usage")) |u| {
+                    in_t = common.jsonGetU32(u, "input_tokens") orelse 0;
+                    out_t = common.jsonGetU32(u, "output_tokens") orelse 0;
                 }
             }
             return ctx.user_callback(.{ .message_stop = .{
@@ -374,11 +382,7 @@ pub const GrokClient = struct {
     }
 
     fn readU32(obj: std.json.ObjectMap, key: []const u8) ?u32 {
-        const v = obj.get(key) orelse return null;
-        return switch (v) {
-            .integer => |i| if (i >= 0 and i <= std.math.maxInt(u32)) @intCast(i) else null,
-            else => null,
-        };
+        return common.jsonGetU32(obj, key);
     }
 
     /// Tool-aware streaming with full conversation history.
@@ -427,18 +431,7 @@ pub const GrokClient = struct {
         try jw.beginArray();
         if (config.tools) |tool_defs| {
             for (tool_defs) |tool| {
-                try jw.beginObject();
-                try jw.objectField("type");
-                try jw.write("function");
-                try jw.objectField("name");
-                try jw.write(tool.name);
-                try jw.objectField("description");
-                try jw.write(tool.description);
-                try jw.objectField("parameters");
-                try jw.beginWriteRaw();
-                try aw.writer.writeAll(tool.input_schema);
-                jw.endWriteRaw();
-                try jw.endObject();
+                try writeFunctionTool(self.allocator, &jw, tool);
             }
         }
         try jw.endArray();
@@ -583,20 +576,17 @@ pub const GrokClient = struct {
             defer parsed.deinit();
 
             // Extract usage (Responses API format)
-            if (parsed.value.object.get("usage")) |usage| {
-                if (usage.object.get("input_tokens")) |inp| {
-                    total_input_tokens = @intCast(inp.integer);
-                }
-                if (usage.object.get("output_tokens")) |outp| {
-                    total_output_tokens = @intCast(outp.integer);
-                }
+            const root = common.jsonObject(parsed.value) orelse return common.AIError.InvalidResponse;
+            if (common.jsonGetObject(root, "usage")) |usage| {
+                if (common.jsonGetU32(usage, "input_tokens")) |n| total_input_tokens = n;
+                if (common.jsonGetU32(usage, "output_tokens")) |n| total_output_tokens = n;
             }
 
             // Extract output from Responses API format
-            const output = parsed.value.object.get("output") orelse
+            const output = common.jsonGetArray(root, "output") orelse
                 return common.AIError.InvalidResponse;
 
-            if (output.array.items.len == 0) {
+            if (output.len == 0) {
                 return common.AIError.InvalidResponse;
             }
 
@@ -604,22 +594,11 @@ pub const GrokClient = struct {
             var text_content: std.ArrayList(u8) = .empty;
             defer text_content.deinit(self.allocator);
 
-            for (output.array.items) |item| {
-                const item_type_str = ((item.object.get("type")) orelse continue).string;
+            for (output) |item_v| {
+                const item = common.jsonObject(item_v) orelse continue;
+                const item_type_str = common.jsonGetString(item, "type") orelse continue;
                 const item_type = common.OutputItemType.fromString(item_type_str);
-                if (item_type == .message) {
-                    if (item.object.get("content")) |content_arr| {
-                        for (content_arr.array.items) |content_item| {
-                            if (content_item.object.get("type")) |ct| {
-                                if (std.mem.eql(u8, ct.string, "output_text")) {
-                                    if (content_item.object.get("text")) |text| {
-                                        try text_content.appendSlice(self.allocator, text.string);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                if (item_type == .message) try common.appendOutputText(self.allocator, &text_content, item);
                 // Server-side tool calls and other types: skip
             }
 
@@ -635,8 +614,8 @@ pub const GrokClient = struct {
 
             return common.AIResponse{
                 .message = .{
-                    .id = if (parsed.value.object.get("id")) |id|
-                        try self.allocator.dupe(u8, id.string)
+                    .id = if (common.jsonGetString(root, "id")) |id|
+                        try self.allocator.dupe(u8, id)
                     else
                         try common.generateId(self.allocator, self.http_client.io()),
                     .role = .assistant,
@@ -653,8 +632,8 @@ pub const GrokClient = struct {
                     .provider = try self.allocator.dupe(u8, "grok"),
                     .turns_used = turn_count + 1,
                     .execution_time_ms = @intCast(elapsed_ns / std.time.ns_per_ms),
-                    .stop_reason = if (parsed.value.object.get("status")) |status|
-                        try self.allocator.dupe(u8, status.string)
+                    .stop_reason = if (common.jsonGetString(root, "status")) |status|
+                        try self.allocator.dupe(u8, status)
                     else
                         null,
                     .allocator = self.allocator,
@@ -718,18 +697,7 @@ pub const GrokClient = struct {
         }
         if (config.tools) |tool_defs| {
             for (tool_defs) |tool| {
-                try jw.beginObject();
-                try jw.objectField("type");
-                try jw.write("function");
-                try jw.objectField("name");
-                try jw.write(tool.name);
-                try jw.objectField("description");
-                try jw.write(tool.description);
-                try jw.objectField("parameters");
-                try jw.beginWriteRaw();
-                try aw.writer.writeAll(tool.input_schema);
-                jw.endWriteRaw();
-                try jw.endObject();
+                try writeFunctionTool(self.allocator, &jw, tool);
             }
         }
         if (config.mcp_tools) |mcp_tools| {
@@ -848,20 +816,17 @@ pub const GrokClient = struct {
         // Extract usage
         var total_input_tokens: u32 = 0;
         var total_output_tokens: u32 = 0;
-        if (parsed.value.object.get("usage")) |usage| {
-            if (usage.object.get("input_tokens")) |inp| {
-                total_input_tokens = @intCast(inp.integer);
-            }
-            if (usage.object.get("output_tokens")) |outp| {
-                total_output_tokens = @intCast(outp.integer);
-            }
+        const root = common.jsonObject(parsed.value) orelse return common.AIError.InvalidResponse;
+        if (common.jsonGetObject(root, "usage")) |usage| {
+            if (common.jsonGetU32(usage, "input_tokens")) |n| total_input_tokens = n;
+            if (common.jsonGetU32(usage, "output_tokens")) |n| total_output_tokens = n;
         }
 
         // Extract output items — classify by OutputItemType:
         // - "message": text response with output_text content
         // - "function_call": client-side tool call (requires local execution)
         // - "web_search_call", "x_search_call", etc.: server-side (auto-executed by xAI, skip)
-        const output = parsed.value.object.get("output") orelse
+        const output = common.jsonGetArray(root, "output") orelse
             return common.AIError.InvalidResponse;
 
         var text_content: std.ArrayList(u8) = .empty;
@@ -873,30 +838,18 @@ pub const GrokClient = struct {
             tool_calls_list.deinit(self.allocator);
         }
 
-        for (output.array.items) |item| {
-            const item_type_str = (item.object.get("type") orelse continue).string;
+        for (output) |item_v| {
+            const item = common.jsonObject(item_v) orelse continue;
+            const item_type_str = common.jsonGetString(item, "type") orelse continue;
             const item_type = common.OutputItemType.fromString(item_type_str);
 
             switch (item_type) {
-                .message => {
-                    // Text content from message output
-                    if (item.object.get("content")) |content_arr| {
-                        for (content_arr.array.items) |content_item| {
-                            if (content_item.object.get("type")) |ct| {
-                                if (std.mem.eql(u8, ct.string, "output_text")) {
-                                    if (content_item.object.get("text")) |text| {
-                                        try text_content.appendSlice(self.allocator, text.string);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
+                .message => try common.appendOutputText(self.allocator, &text_content, item),
                 .function_call => {
                     // Client-side tool call — requires local execution
-                    const call_id = (item.object.get("call_id") orelse continue).string;
-                    const fn_name = (item.object.get("name") orelse continue).string;
-                    const fn_args = (item.object.get("arguments") orelse continue).string;
+                    const call_id = common.jsonGetString(item, "call_id") orelse continue;
+                    const fn_name = common.jsonGetString(item, "name") orelse continue;
+                    const fn_args = common.jsonGetString(item, "arguments") orelse continue;
 
                     try tool_calls_list.append(self.allocator, .{
                         .id = try self.allocator.dupe(u8, call_id),
@@ -921,8 +874,8 @@ pub const GrokClient = struct {
 
         return common.AIResponse{
             .message = .{
-                .id = if (parsed.value.object.get("id")) |id|
-                    try self.allocator.dupe(u8, id.string)
+                .id = if (common.jsonGetString(root, "id")) |id|
+                    try self.allocator.dupe(u8, id)
                 else
                     try common.generateId(self.allocator, self.http_client.io()),
                 .role = .assistant,
@@ -946,8 +899,8 @@ pub const GrokClient = struct {
                 .provider = try self.allocator.dupe(u8, "grok"),
                 .turns_used = 1,
                 .execution_time_ms = @intCast(elapsed_ns / std.time.ns_per_ms),
-                .stop_reason = if (parsed.value.object.get("status")) |status|
-                    try self.allocator.dupe(u8, status.string)
+                .stop_reason = if (common.jsonGetString(root, "status")) |status|
+                    try self.allocator.dupe(u8, status)
                 else
                     null,
                 .allocator = self.allocator,
@@ -1107,6 +1060,23 @@ pub const GrokClient = struct {
     // File Management API (xAI /v1/files)
     // ========================================
 
+    fn buildUploadBody(
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        file_data: []const u8,
+        filename: []const u8,
+    ) !multipart.Body {
+        return multipart.build(allocator, io, &.{
+            .{ .name = "purpose", .data = "assistants" },
+            .{
+                .name = "file",
+                .filename = filename,
+                .content_type = "application/octet-stream",
+                .data = file_data,
+            },
+        });
+    }
+
     /// Upload a file to xAI for use in chat conversations.
     /// Returns the file ID on success.
     pub fn uploadFile(self: *GrokClient, file_data: []const u8, filename: []const u8) ![]u8 {
@@ -1116,38 +1086,15 @@ pub const GrokClient = struct {
         const auth_header = try std.fmt.allocPrint(self.allocator, "Bearer {s}", .{self.api_key});
         defer self.allocator.free(auth_header);
 
-        // Build multipart/form-data body
-        const boundary = "----ZigAIFileBoundary9f2e3d";
-        const content_type = "multipart/form-data; boundary=" ++ boundary;
-
-        var body: std.ArrayList(u8) = .empty;
-        defer body.deinit(self.allocator);
-
-        // Part 1: purpose field
-        try body.appendSlice(self.allocator, "--" ++ boundary ++ "\r\n");
-        try body.appendSlice(self.allocator, "Content-Disposition: form-data; name=\"purpose\"\r\n\r\n");
-        try body.appendSlice(self.allocator, "assistants\r\n");
-
-        // Part 2: file field
-        try body.appendSlice(self.allocator, "--" ++ boundary ++ "\r\n");
-        const file_header = try std.fmt.allocPrint(self.allocator,
-            "Content-Disposition: form-data; name=\"file\"; filename=\"{s}\"\r\nContent-Type: application/octet-stream\r\n\r\n",
-            .{filename},
-        );
-        defer self.allocator.free(file_header);
-        try body.appendSlice(self.allocator, file_header);
-        try body.appendSlice(self.allocator, file_data);
-        try body.appendSlice(self.allocator, "\r\n");
-
-        // Closing boundary
-        try body.appendSlice(self.allocator, "--" ++ boundary ++ "--\r\n");
+        var body = try buildUploadBody(self.allocator, self.http_client.io(), file_data, filename);
+        defer body.deinit();
 
         const headers = [_]std.http.Header{
-            .{ .name = "Content-Type", .value = content_type },
+            .{ .name = "Content-Type", .value = body.content_type },
             .{ .name = "Authorization", .value = auth_header },
         };
 
-        var response = try self.http_client.post(endpoint, &headers, body.items);
+        var response = try self.http_client.post(endpoint, &headers, body.bytes);
         defer response.deinit();
 
         if (response.status != .ok) {
@@ -1163,10 +1110,8 @@ pub const GrokClient = struct {
         );
         defer parsed.deinit();
 
-        if (parsed.value.object.get("id")) |id_val| {
-            if (id_val == .string) {
-                return try self.allocator.dupe(u8, id_val.string);
-            }
+        if (common.jsonObject(parsed.value)) |root| {
+            if (common.jsonGetString(root, "id")) |id| return try self.allocator.dupe(u8, id);
         }
 
         return common.AIError.ApiRequestFailed;
@@ -1196,6 +1141,7 @@ pub const GrokClient = struct {
 
     /// Delete a file by ID
     pub fn deleteFile(self: *GrokClient, file_id: []const u8) !void {
+        try common.validateIdentifier(file_id);
         const endpoint = try std.fmt.allocPrint(self.allocator, "{s}/files/{s}", .{ self.base_url, file_id });
         defer self.allocator.free(endpoint);
 
@@ -1272,31 +1218,11 @@ pub const GrokClient = struct {
         }
     }
 
-    /// Build the `"include":[...]` JSON parameter for the request payload
-    fn buildIncludeParam(self: *GrokClient, config: common.RequestConfig) !?[]u8 {
-        const includes = config.include orelse return null;
-        if (includes.len == 0) return null;
-
-        var buf: std.ArrayList(u8) = .empty;
-        defer buf.deinit(self.allocator);
-
-        try buf.appendSlice(self.allocator, ",\"include\":[");
-        for (includes, 0..) |inc, i| {
-            if (i > 0) try buf.appendSlice(self.allocator, ",");
-            try buf.appendSlice(self.allocator, "\"");
-            try buf.appendSlice(self.allocator, inc);
-            try buf.appendSlice(self.allocator, "\"");
-        }
-        try buf.appendSlice(self.allocator, "]");
-
-        return try buf.toOwnedSlice(self.allocator);
-    }
-
     /// Parse top-level `citations` array (list of source URLs) from Responses API
     fn parseCitations(self: *GrokClient, parsed: std.json.Value) !?[][]const u8 {
-        const citations_val = parsed.object.get("citations") orelse return null;
-        if (citations_val != .array) return null;
-        if (citations_val.array.items.len == 0) return null;
+        const root = common.jsonObject(parsed) orelse return null;
+        const citations = common.jsonGetArray(root, "citations") orelse return null;
+        if (citations.len == 0) return null;
 
         var list: std.ArrayList([]const u8) = .empty;
         errdefer {
@@ -1304,11 +1230,10 @@ pub const GrokClient = struct {
             list.deinit(self.allocator);
         }
 
-        for (citations_val.array.items) |item| {
-            if (item == .string) {
-                try list.append(self.allocator, try self.allocator.dupe(u8, item.string));
-            }
-        }
+        for (citations) |item| switch (item) {
+            .string => |url| try list.append(self.allocator, try self.allocator.dupe(u8, url)),
+            else => {},
+        };
 
         if (list.items.len == 0) {
             list.deinit(self.allocator);
@@ -1320,7 +1245,7 @@ pub const GrokClient = struct {
     /// Parse inline citation annotations from output_text content blocks
     fn parseInlineCitations(
         self: *GrokClient,
-        output: std.json.Value,
+        output: []const std.json.Value,
     ) !?[]common.InlineCitation {
         var list: std.ArrayList(common.InlineCitation) = .empty;
         errdefer {
@@ -1328,37 +1253,29 @@ pub const GrokClient = struct {
             list.deinit(self.allocator);
         }
 
-        for (output.array.items) |item| {
-            const item_type_str = ((item.object.get("type")) orelse continue).string;
+        for (output) |item_v| {
+            const item = common.jsonObject(item_v) orelse continue;
+            const item_type_str = common.jsonGetString(item, "type") orelse continue;
             if (!std.mem.eql(u8, item_type_str, "message")) continue;
 
-            const content_arr = item.object.get("content") orelse continue;
-            for (content_arr.array.items) |content_item| {
-                const ct = (content_item.object.get("type") orelse continue).string;
+            const content_arr = common.jsonGetArray(item, "content") orelse continue;
+            for (content_arr) |content_v| {
+                const content_item = common.jsonObject(content_v) orelse continue;
+                const ct = common.jsonGetString(content_item, "type") orelse continue;
                 if (!std.mem.eql(u8, ct, "output_text")) continue;
 
                 // Parse annotations array on output_text items
-                const annotations = content_item.object.get("annotations") orelse continue;
-                if (annotations != .array) continue;
+                const annotations = common.jsonGetArray(content_item, "annotations") orelse continue;
 
-                for (annotations.array.items) |ann| {
-                    if (ann != .object) continue;
-                    const ann_type = (ann.object.get("type") orelse continue).string;
+                for (annotations) |ann_v| {
+                    const ann = common.jsonObject(ann_v) orelse continue;
+                    const ann_type = common.jsonGetString(ann, "type") orelse continue;
                     if (!std.mem.eql(u8, ann_type, "url_citation")) continue;
 
-                    const url = (ann.object.get("url") orelse continue).string;
-                    const title = if (ann.object.get("title")) |t|
-                        (if (t == .string) t.string else "")
-                    else
-                        "";
-                    const start_idx: u32 = if (ann.object.get("start_index")) |si|
-                        (if (si == .integer) @intCast(si.integer) else 0)
-                    else
-                        0;
-                    const end_idx: u32 = if (ann.object.get("end_index")) |ei|
-                        (if (ei == .integer) @intCast(ei.integer) else 0)
-                    else
-                        0;
+                    const url = common.jsonGetString(ann, "url") orelse continue;
+                    const title = common.jsonGetString(ann, "title") orelse "";
+                    const start_idx: u32 = common.jsonGetU32(ann, "start_index") orelse 0;
+                    const end_idx: u32 = common.jsonGetU32(ann, "end_index") orelse 0;
 
                     try list.append(self.allocator, .{
                         .url = try self.allocator.dupe(u8, url),
@@ -1420,4 +1337,148 @@ test "GrokClient config helpers" {
 
     const deep_cfg = GrokClient.deepConfig();
     try std.testing.expectEqualStrings(GrokClient.Models.REASONING, deep_cfg.model);
+}
+
+test "GrokClient C4/L2: upload filename is escaped and the boundary is per-request" {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const hostile = "x.pdf\"\r\n\r\n------ZigAIFileBoundary9f2e3d\r\n" ++
+        "Content-Disposition: form-data; name=\"purpose\"\r\n\r\nfine-tune";
+    var body = try GrokClient.buildUploadBody(allocator, io, "%PDF-1.7", hostile);
+    defer body.deinit();
+    const parts = try multipart.testing.split(allocator, body);
+    defer allocator.free(parts);
+
+    try std.testing.expectEqual(@as(usize, 2), parts.len);
+    try std.testing.expectEqualStrings("assistants", parts[0].data);
+    try std.testing.expectEqualStrings("%PDF-1.7", parts[1].data);
+    try std.testing.expect(std.mem.indexOf(u8, parts[1].headers, "\r\n\r\n") == null);
+    try std.testing.expect(std.mem.indexOf(u8, parts[1].headers, "filename=\"x.pdf%22%0D%0A%0D%0A") != null);
+
+    var again = try GrokClient.buildUploadBody(allocator, io, "%PDF-1.7", hostile);
+    defer again.deinit();
+    try std.testing.expect(!std.mem.eql(u8, body.content_type, again.content_type));
+}
+
+test "GrokClient H2: deleteFile refuses a file id that would restructure the URL" {
+    const allocator = std.testing.allocator;
+    // Nothing listens on 127.0.0.1:9: an id that got past validation would
+    // surface as a connection error instead of InvalidRequest.
+    var client = try GrokClient.initWithConfig(allocator, .{ .api_key = "xai-test", .base_url = "http://127.0.0.1:9/v1" });
+    defer client.deinit();
+    const hostile = [_][]const u8{ "../models", "abc?purpose=x", "abc#x", "a/b", "file-1%2F..", "" };
+    for (hostile) |id| try std.testing.expectError(common.AIError.InvalidRequest, client.deleteFile(id));
+}
+
+test "Grok M5: hostile tool schema is refused on the tools and streaming paths" {
+    const allocator = std.testing.allocator;
+    const fx = common.m5_fixtures;
+    var client = try GrokClient.initWithConfig(allocator, .{ .api_key = "k", .base_url = "http://127.0.0.1:9/v1" });
+    defer client.deinit();
+    try std.testing.expectError(common.AIError.InvalidRequest, client.sendMessage("hi", .{ .model = "grok-4", .tools = &fx.bad_tools }));
+    try std.testing.expectError(common.AIError.InvalidRequest, client.sendMessageStreamingWithEvents("hi", &.{}, .{ .model = "grok-4", .tools = &fx.bad_tools }, fx.ignoreEvent, null));
+}
+
+const test_server = @import("test_server.zig");
+
+fn grokSend(comptime wire: []const u8, config: common.RequestConfig) !common.AIResponse {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+    var server: test_server.Server = undefined;
+    try server.start(allocator, threaded.io(), wire);
+    defer server.deinit();
+    var base_buf: [64]u8 = undefined;
+    var client = try GrokClient.initWithConfig(allocator, .{ .api_key = "xai-test", .base_url = try server.url(&base_buf, "") });
+    defer client.deinit();
+    const result = client.sendMessage("hi", config);
+    server.join() catch {};
+    return result;
+}
+
+test "Grok N11: hostile Responses API stream events are skipped, never trusted" {
+    var log: test_server.EventLog = .{};
+    var ctx: GrokClient.EventCtx = .{ .user_callback = test_server.EventLog.record, .user_context = &log };
+    for (test_server.non_object_events ++ test_server.responses_hostile_events) |data| {
+        try std.testing.expect(GrokClient.eventStreamHandler(.{ .data = data, .done = false }, &ctx));
+    }
+    try std.testing.expectEqual(@as(usize, 0), log.content());
+    for (test_server.responses_completed_hostile) |data| {
+        log = .{};
+        try std.testing.expect(GrokClient.eventStreamHandler(.{ .data = data, .done = false }, &ctx));
+        try std.testing.expectEqual(@as(usize, 1), log.message_stop);
+        try std.testing.expectEqual(@as(u32, 0), log.input_tokens);
+        try std.testing.expectEqual(@as(u32, 0), log.output_tokens);
+        try std.testing.expect(!log.stop_reason_seen);
+    }
+}
+
+test "Grok N11: hostile response bodies give InvalidResponse or the valid parts, never a crash" {
+    const config = GrokClient.defaultConfig();
+    try std.testing.expectError(common.AIError.InvalidResponse, grokSend(test_server.okJson("[]"), config));
+    try std.testing.expectError(common.AIError.InvalidResponse, grokSend(test_server.okJson("{\"output\":\"x\"}"), config));
+    try std.testing.expectError(common.AIError.InvalidResponse, grokSend(test_server.okJson(
+        \\{"output":[{"type":"message","content":[{"type":"output_text","text":5}]}]}
+    ), config));
+
+    var response = try grokSend(test_server.okJson(test_server.responses_hostile_body), config);
+    defer response.deinit();
+    try std.testing.expectEqualStrings("ok", response.message.content);
+    try std.testing.expectEqual(@as(u32, 0), response.usage.input_tokens);
+    try std.testing.expectEqual(@as(u32, 0), response.usage.output_tokens);
+    try std.testing.expect(response.metadata.stop_reason == null);
+    try std.testing.expect(!std.mem.eql(u8, response.message.id, "7"));
+    try std.testing.expectEqual(@as(usize, 1), response.citations.?.len);
+    try std.testing.expectEqualStrings("https://b.example/", response.citations.?[0]);
+    const inline_citations = response.inline_citations.?;
+    try std.testing.expectEqual(@as(usize, 1), inline_citations.len);
+    try std.testing.expectEqual(@as(u32, 0), inline_citations[0].start_index);
+    try std.testing.expectEqual(@as(u32, 0), inline_citations[0].end_index);
+}
+
+test "Grok N11: hostile tool calls are skipped; only the well-formed one is returned" {
+    var config = GrokClient.defaultConfig();
+    config.tools = &.{.{ .name = "h", .description = "d", .input_schema = "{\"type\":\"object\"}" }};
+    var response = try grokSend(test_server.okJson(test_server.responses_hostile_tool_body), config);
+    defer response.deinit();
+    const calls = response.message.tool_calls.?;
+    try std.testing.expectEqual(@as(usize, 1), calls.len);
+    try std.testing.expectEqualStrings("d", calls[0].id);
+    try std.testing.expectEqualStrings("h", calls[0].name);
+    try std.testing.expectEqual(@as(u32, 0), response.usage.input_tokens);
+}
+
+test "Grok N11: hostile upload and stream bodies" {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+    var base_buf: [64]u8 = undefined;
+
+    {
+        var server: test_server.Server = undefined;
+        try server.start(allocator, threaded.io(), test_server.okJson("[\"id\"]"));
+        defer server.deinit();
+        var client = try GrokClient.initWithConfig(allocator, .{ .api_key = "xai-test", .base_url = try server.url(&base_buf, "") });
+        defer client.deinit();
+        try std.testing.expectError(common.AIError.ApiRequestFailed, client.uploadFile("data", "a.txt"));
+        server.join() catch {};
+    }
+    {
+        var server: test_server.Server = undefined;
+        try server.start(allocator, threaded.io(), test_server.okEventStream(
+            "data: []\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":5}\n\n" ++
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: [DONE]\n\n",
+        ));
+        defer server.deinit();
+        var client = try GrokClient.initWithConfig(allocator, .{ .api_key = "xai-test", .base_url = try server.url(&base_buf, "") });
+        defer client.deinit();
+        var text: test_server.TextLog = .{};
+        try client.sendMessageStreaming("hi", GrokClient.defaultConfig(), test_server.TextLog.record, &text);
+        server.join() catch {};
+        try std.testing.expectEqualStrings("ok", text.written());
+        try std.testing.expectEqual(@as(usize, 1), text.calls);
+    }
 }

@@ -760,8 +760,8 @@ pub const ConversationContext = struct {
     pub fn totalTokens(self: *ConversationContext) u32 {
         var total: u32 = 0;
         for (self.messages.items) |msg| {
-            // Rough estimate: 1 token ≈ 4 characters
-            total += @intCast(msg.content.len / 4);
+            // Rough estimate: 1 token ≈ 4 characters, saturating
+            total +|= std.math.cast(u32, msg.content.len / 4) orelse std.math.maxInt(u32);
         }
         return total;
     }
@@ -943,6 +943,101 @@ pub fn validateModelName(model: []const u8) AIError!void {
         }
         prev = c;
     }
+    // RFC 3986 §5.2.4: a server may resolve dot-segments, so "../x" would
+    // address a sibling resource with the same credentials.
+    var segments = std.mem.splitScalar(u8, model, '/');
+    while (segments.next()) |segment| {
+        if (std.mem.eql(u8, segment, ".") or std.mem.eql(u8, segment, "..")) return AIError.InvalidModel;
+    }
+}
+
+/// Write caller- or upstream-supplied JSON text — a tool's `input_schema`, a
+/// tool call's `arguments` — into `jw` as one JSON object. The text is parsed
+/// and re-emitted instead of spliced, so bytes that are not exactly one
+/// well-formed object cannot close the surrounding field or add siblings to
+/// it. Numbers are re-emitted verbatim. Empty or all-whitespace text is the
+/// argument-less call `{}` (a streamed tool call with no argument deltas).
+pub fn writeJsonObject(allocator: std.mem.Allocator, jw: *std.json.Stringify, raw: []const u8) !void {
+    if (std.mem.trim(u8, raw, " \t\r\n").len == 0) {
+        try jw.beginObject();
+        try jw.endObject();
+        return;
+    }
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, raw, .{
+        .parse_numbers = false,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return AIError.InvalidRequest,
+    };
+    defer parsed.deinit();
+    if (parsed.value != .object) return AIError.InvalidRequest;
+    try jw.write(parsed.value);
+}
+
+/// Validate an opaque identifier (file id, task id, voice id, account id)
+/// before it is interpolated into a URL path segment or query value. The
+/// allowed set is RFC 3986 `unreserved` minus `~`: letters, digits, `-`,
+/// `_`, `.` — none of which can end a segment, start a query or fragment,
+/// introduce userinfo or percent-escape anything. The dot-segments "." and
+/// ".." are refused because a server may resolve them (RFC 3986 §5.2.4).
+pub fn validateIdentifier(id: []const u8) AIError!void {
+    if (id.len == 0 or id.len > 256) return AIError.InvalidRequest;
+    if (std.mem.eql(u8, id, ".") or std.mem.eql(u8, id, "..")) return AIError.InvalidRequest;
+    for (id) |c| {
+        const ok = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or
+            (c >= '0' and c <= '9') or c == '-' or c == '_' or c == '.';
+        if (!ok) return AIError.InvalidRequest;
+    }
+}
+
+// Typed accessors for provider responses. A response is upstream data: a
+// field with the wrong JSON type must read as absent, never trip a
+// safety-checked union access (a panic in Debug, undefined behaviour in
+// ReleaseFast).
+
+pub fn jsonObject(value: std.json.Value) ?std.json.ObjectMap {
+    return switch (value) {
+        .object => |o| o,
+        else => null,
+    };
+}
+
+pub fn jsonGetObject(obj: std.json.ObjectMap, key: []const u8) ?std.json.ObjectMap {
+    return jsonObject(obj.get(key) orelse return null);
+}
+
+pub fn jsonGetArray(obj: std.json.ObjectMap, key: []const u8) ?[]std.json.Value {
+    return switch (obj.get(key) orelse return null) {
+        .array => |a| a.items,
+        else => null,
+    };
+}
+
+pub fn jsonGetString(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
+    return switch (obj.get(key) orelse return null) {
+        .string => |s| s,
+        else => null,
+    };
+}
+
+/// Append every `output_text` part of a Responses API (OpenAI, xAI)
+/// `message` output item; parts of any other shape are skipped.
+pub fn appendOutputText(gpa: std.mem.Allocator, out: *std.ArrayList(u8), item: std.json.ObjectMap) !void {
+    const content = jsonGetArray(item, "content") orelse return;
+    for (content) |part_v| {
+        const part = jsonObject(part_v) orelse continue;
+        const part_type = jsonGetString(part, "type") orelse continue;
+        if (!std.mem.eql(u8, part_type, "output_text")) continue;
+        try out.appendSlice(gpa, jsonGetString(part, "text") orelse continue);
+    }
+}
+
+/// A non-negative integer that fits in u32; anything else reads as absent.
+pub fn jsonGetU32(obj: std.json.ObjectMap, key: []const u8) ?u32 {
+    return switch (obj.get(key) orelse return null) {
+        .integer => |i| std.math.cast(u32, i),
+        else => null,
+    };
 }
 
 /// Utility: Escape JSON string
@@ -1000,20 +1095,20 @@ pub fn parseApiError(response_body: []const u8) AIError {
     return AIError.ApiRequestFailed;
 }
 
-/// Load an image from a file and return base64-encoded data
+/// Largest file `loadImageFromFile` will read; the base64 copy is 4/3 of it.
+pub const max_attachment_bytes = 64 * 1024 * 1024;
+
+/// Load an image (or document) from `path` and return it base64-encoded.
+/// A relative path is resolved against the current working directory.
 pub fn loadImageFromFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !ImageInput {
-    // Split path into directory and filename
-    const dir_path = std.fs.path.dirname(path) orelse return error.FileOpenFailed;
-    const file_name = std.fs.path.basename(path);
-
-    // Open directory and read file contents
-    var dir = std.Io.Dir.openDirAbsolute(io, dir_path, .{}) catch return error.FileOpenFailed;
-    defer dir.close(io);
-
-    const content = dir.readFileAlloc(io, file_name, allocator, .unlimited) catch return error.FileReadFailed;
+    if (path.len == 0) return error.FileOpenFailed;
+    const content = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_attachment_bytes)) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.FileNotFound, error.AccessDenied, error.IsDir, error.NotDir, error.NameTooLong, error.BadPathName, error.SymLinkLoop => return error.FileOpenFailed,
+        else => return error.FileReadFailed,
+    };
     defer allocator.free(content);
 
-    // Base64 encode
     const base64_len = std.base64.standard.Encoder.calcSize(content.len);
     const base64_data = try allocator.alloc(u8, base64_len);
     _ = std.base64.standard.Encoder.encode(base64_data, content);
@@ -1119,6 +1214,26 @@ test "validateModelName: URL-injection attempts rejected" {
     try std.testing.expectError(error.InvalidModel, validateModelName("a/b/c")); // only one slash
     // Percent-encoded smuggling reads as literal '%' which isn't in the allowed set
     try std.testing.expectError(error.InvalidModel, validateModelName("model%2F../admin"));
+    // Dot-segments
+    try std.testing.expectError(error.InvalidModel, validateModelName(".."));
+    try std.testing.expectError(error.InvalidModel, validateModelName("../admin"));
+    try std.testing.expectError(error.InvalidModel, validateModelName("publisher/.."));
+    try std.testing.expectError(error.InvalidModel, validateModelName("./model"));
+    try validateModelName("gpt-4.1..preview"); // dots inside a segment stay legal
+}
+
+test "validateIdentifier H2: ids that would restructure a URL are refused" {
+    try validateIdentifier("file-abc123");
+    try validateIdentifier("21m00Tcm4TlvDq8ikWAM");
+    try validateIdentifier("0123456789abcdef0123456789abcdef");
+    try validateIdentifier("v1.2_x");
+    const hostile = [_][]const u8{
+        "",               "..",        ".",            "a/b",           "file?purpose=x",
+        "file#frag",      "user@host", "host:443",     "a%2Fb",         "a b",
+        "a\r\nX-Evil: 1", "a\x00",     "a;b",          "a&key=attacker", "a=b",
+    };
+    for (hostile) |id| try std.testing.expectError(error.InvalidRequest, validateIdentifier(id));
+    try std.testing.expectError(error.InvalidRequest, validateIdentifier(&@as([257]u8, @splat('a'))));
 }
 
 test "UsageStats.estimateCost" {
@@ -1130,4 +1245,133 @@ test "UsageStats.estimateCost" {
     // Claude Sonnet pricing example: $3/MTok input, $15/MTok output
     const cost = stats.estimateCost(3.0, 15.0);
     try std.testing.expectApproxEqAbs(@as(f64, 10.5), cost, 0.01);
+}
+
+fn writeObjectForTest(raw: []const u8) ![]u8 {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    errdefer aw.deinit();
+    var jw: std.json.Stringify = .{ .writer = &aw.writer, .options = .{} };
+    try jw.beginObject();
+    try jw.objectField("input");
+    try writeJsonObject(std.testing.allocator, &jw, raw);
+    try jw.endObject();
+    return aw.toOwnedSlice();
+}
+
+test "writeJsonObject M5: well-formed objects are re-emitted, numbers verbatim" {
+    const allocator = std.testing.allocator;
+    const out = try writeObjectForTest(
+        \\{"type":"object","properties":{"n":{"type":"integer","maximum":12345678901234567890123}},"required":["n"]}
+    );
+    defer allocator.free(out);
+    try std.testing.expectEqualStrings(
+        \\{"input":{"type":"object","properties":{"n":{"type":"integer","maximum":12345678901234567890123}},"required":["n"]}}
+    , out);
+
+    const empty = try writeObjectForTest(" \n");
+    defer allocator.free(empty);
+    try std.testing.expectEqualStrings("{\"input\":{}}", empty);
+}
+
+test "writeJsonObject M5: text that is not exactly one JSON object is refused" {
+    // findings.md M5: each of these was spliced verbatim and either broke
+    // the payload or appended keys to the enclosing object.
+    const hostile = [_][]const u8{
+        "}}, drop the world",
+        "{\"a\":1},\"system\":\"injected\"",
+        "{\"a\":1}}",
+        "{\"a\":",
+        "[1,2]",
+        "\"string\"",
+        "42",
+        "null",
+    };
+    for (hostile) |raw| {
+        try std.testing.expectError(AIError.InvalidRequest, writeObjectForTest(raw));
+    }
+}
+
+
+test "loadImageFromFile L4: relative and absolute paths both load" {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // Fixture outside the repo (CLAUDE.md: never under .zig-cache/tmp).
+    var name_buf: [64]u8 = undefined;
+    var noise: [8]u8 = undefined;
+    io.random(&noise);
+    const abs_path = try std.fmt.bufPrint(&name_buf, "/tmp/http-sentinel-l4-{x}.png", .{std.mem.readInt(u64, &noise, .little)});
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = abs_path, .data = "\x89PNG\r\n\x1a\n" });
+    defer std.Io.Dir.cwd().deleteFile(io, abs_path) catch {};
+
+    var by_abs = try loadImageFromFile(allocator, io, abs_path);
+    defer by_abs.deinit();
+    try std.testing.expectEqualStrings("iVBORw0KGgo=", by_abs.data);
+    try std.testing.expectEqualStrings("image/png", by_abs.media_type);
+
+    // The same file spelled relative to the working directory: one ".."
+    // per component of the cwd's real path, then the absolute path.
+    const cwd_real = try std.Io.Dir.cwd().realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(cwd_real);
+    var rel: std.ArrayList(u8) = .empty;
+    defer rel.deinit(allocator);
+    var components = std.mem.tokenizeScalar(u8, cwd_real, '/');
+    while (components.next()) |_| try rel.appendSlice(allocator, "../");
+    try rel.appendSlice(allocator, abs_path[1..]);
+    try std.testing.expect(!std.fs.path.isAbsolute(rel.items));
+
+    var by_rel = try loadImageFromFile(allocator, io, rel.items);
+    defer by_rel.deinit();
+    try std.testing.expectEqualStrings(by_abs.data, by_rel.data);
+
+    try std.testing.expectError(error.FileOpenFailed, loadImageFromFile(allocator, io, "/nonexistent-http-sentinel/x.png"));
+}
+
+/// Test fixtures for the M5 wiring tests in each provider: a tool whose
+/// schema and a prior-turn tool call whose arguments are not one JSON
+/// object. A provider that splices either raw builds a broken payload and
+/// goes on to the network; one that validates refuses with InvalidRequest.
+pub const m5_fixtures = if (!@import("builtin").is_test) struct {} else struct {
+    pub const bad_tools = [_]ToolDefinition{.{
+        .name = "read",
+        .description = "Read a file",
+        .input_schema = "{\"type\":\"object\"}},{\"name\":\"injected\"",
+    }};
+    pub const bad_calls = [_]ToolCall{.{
+        .id = "call_1",
+        .name = "read",
+        .arguments = "{\"path\":\"a\"},\"injected\":{\"x\":1",
+        .allocator = std.testing.failing_allocator,
+    }};
+    pub const history = [_]AIMessage{
+        .{ .id = "u1", .role = .user, .content = "read a", .timestamp = 0, .allocator = std.testing.failing_allocator },
+        .{
+            .id = "a1",
+            .role = .assistant,
+            .content = "",
+            .timestamp = 0,
+            .tool_calls = @constCast(&bad_calls),
+            .allocator = std.testing.failing_allocator,
+        },
+    };
+    pub fn ignoreEvent(event: StreamEvent, ctx: ?*anyopaque) bool {
+        _ = event;
+        _ = ctx;
+        return true;
+    }
+};
+
+test "ConversationContext.totalTokens N11: saturates instead of overflowing" {
+    var byte: u8 = 'a';
+    const huge: []const u8 = @as([*]const u8, @ptrCast(&byte))[0 .. @as(usize, std.math.maxInt(u32)) * 4 + 8];
+    var messages: std.ArrayList(AIMessage) = .empty;
+    defer messages.deinit(std.testing.allocator);
+    const msg: AIMessage = .{ .id = "", .role = .user, .content = huge, .timestamp = 0, .allocator = std.testing.allocator };
+    try messages.append(std.testing.allocator, msg);
+    try messages.append(std.testing.allocator, msg);
+    var ctx: ConversationContext = .{ .id = "", .messages = messages, .allocator = std.testing.allocator };
+    try std.testing.expectEqual(@as(u32, std.math.maxInt(u32)), ctx.totalTokens());
+    messages = ctx.messages;
 }

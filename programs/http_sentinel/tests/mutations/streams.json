@@ -1,0 +1,258 @@
+[
+  {
+    "id": "N11-grok-handler-root",
+    "finding": "N11",
+    "file": "src/ai/grok.zig",
+    "find": "        const obj = common.jsonObject(parsed.value) orelse return true;",
+    "replace": "        const obj = parsed.value.object;",
+    "expect": "Grok N11: hostile Responses API stream events"
+  },
+  {
+    "id": "N11-grok-completed-usage",
+    "finding": "N11",
+    "file": "src/ai/grok.zig",
+    "find": "                    out_t = common.jsonGetU32(u, \"output_tokens\") orelse 0;",
+    "replace": "                    if (u.get(\"output_tokens\")) |ot| if (ot == .integer and ot.integer >= 0) {\n                        out_t = @intCast(ot.integer);\n                    };",
+    "expect": "Grok N11: hostile Responses API stream events"
+  },
+  {
+    "id": "N11-grok-text-loop",
+    "finding": "N11",
+    "file": "src/ai/grok.zig",
+    "find": "            const obj = common.jsonObject(parsed.value) orelse continue;\n            const event_type = obj.get(\"type\") orelse continue;\n            if (event_type != .string) continue;\n\n            if (std.mem.eql(u8, event_type.string, \"response.output_text.delta\")) {\n                const delta = obj.get(\"delta\") orelse continue;\n                if (delta != .string) continue;\n\n                if (!callback(delta.string, context)) break;",
+    "replace": "            const obj = parsed.value.object;\n            const event_type = obj.get(\"type\") orelse continue;\n            if (event_type != .string) continue;\n\n            if (std.mem.eql(u8, event_type.string, \"response.output_text.delta\")) {\n                const delta = obj.get(\"delta\") orelse continue;\n                if (delta != .string) continue;\n\n                if (!callback(delta.string, context)) break;",
+    "expect": "Grok N11: hostile upload and stream bodies"
+  },
+  {
+    "id": "N11-grok-output-array",
+    "finding": "N11",
+    "file": "src/ai/grok.zig",
+    "find": "            const output = common.jsonGetArray(root, \"output\") orelse\n                return common.AIError.InvalidResponse;\n\n            if (output.len == 0) {",
+    "replace": "            const output = (root.get(\"output\") orelse\n                return common.AIError.InvalidResponse).array.items;\n\n            if (output.len == 0) {",
+    "expect": "Grok N11: hostile response bodies"
+  },
+  {
+    "id": "N11-grok-usage-intcast",
+    "finding": "N11",
+    "file": "src/ai/grok.zig",
+    "find": "            if (common.jsonGetObject(root, \"usage\")) |usage| {\n                if (common.jsonGetU32(usage, \"input_tokens\")) |n| total_input_tokens = n;\n                if (common.jsonGetU32(usage, \"output_tokens\")) |n| total_output_tokens = n;\n            }",
+    "replace": "            if (root.get(\"usage\")) |usage| {\n                if (usage.object.get(\"input_tokens\")) |inp| {\n                    total_input_tokens = @intCast(inp.integer);\n                }\n                if (usage.object.get(\"output_tokens\")) |outp| {\n                    total_output_tokens = @intCast(outp.integer);\n                }\n            }",
+    "expect": "Grok N11: hostile response bodies"
+  },
+  {
+    "id": "N11-grok-inline-index",
+    "finding": "N11",
+    "file": "src/ai/grok.zig",
+    "find": "                    const start_idx: u32 = common.jsonGetU32(ann, \"start_index\") orelse 0;",
+    "replace": "                    const start_idx: u32 = if (ann.get(\"start_index\")) |si| (if (si == .integer) @intCast(si.integer) else 0) else 0;",
+    "expect": "Grok N11: hostile response bodies"
+  },
+  {
+    "id": "N11-grok-citations",
+    "finding": "N11",
+    "file": "src/ai/grok.zig",
+    "find": "        for (citations) |item| switch (item) {\n            .string => |url| try list.append(self.allocator, try self.allocator.dupe(u8, url)),\n            else => {},\n        };",
+    "replace": "        for (citations) |item| {\n            try list.append(self.allocator, try self.allocator.dupe(u8, item.string));\n        }",
+    "expect": "Grok N11: hostile response bodies"
+  },
+  {
+    "id": "N11-grok-tool-call",
+    "finding": "N11",
+    "file": "src/ai/grok.zig",
+    "find": "                    const call_id = common.jsonGetString(item, \"call_id\") orelse continue;",
+    "replace": "                    const call_id = (item.get(\"call_id\") orelse continue).string;",
+    "expect": "Grok N11: hostile tool calls"
+  },
+  {
+    "id": "N11-grok-upload",
+    "finding": "N11",
+    "file": "src/ai/grok.zig",
+    "find": "        if (common.jsonObject(parsed.value)) |root| {\n            if (common.jsonGetString(root, \"id\")) |id| return try self.allocator.dupe(u8, id);",
+    "replace": "        if (@as(?std.json.ObjectMap, parsed.value.object)) |root| {\n            if (common.jsonGetString(root, \"id\")) |id| return try self.allocator.dupe(u8, id);",
+    "expect": "Grok N11: hostile upload and stream bodies"
+  },
+  {
+    "id": "N11-openai-handler-root",
+    "finding": "N11",
+    "file": "src/ai/openai.zig",
+    "find": "        const obj = common.jsonObject(parsed.value) orelse return true;",
+    "replace": "        const obj = parsed.value.object;",
+    "expect": "OpenAI N11: hostile Responses API stream events"
+  },
+  {
+    "id": "N11-openai-completed-usage",
+    "finding": "N11",
+    "file": "src/ai/openai.zig",
+    "find": "                    out_t = common.jsonGetU32(u, \"output_tokens\") orelse 0;",
+    "replace": "                    if (u.get(\"output_tokens\")) |ot| if (ot == .integer and ot.integer >= 0) {\n                        out_t = @intCast(ot.integer);\n                    };",
+    "expect": "OpenAI N11: hostile Responses API stream events"
+  },
+  {
+    "id": "N11-openai-text-loop",
+    "finding": "N11",
+    "file": "src/ai/openai.zig",
+    "find": "            const obj = common.jsonObject(parsed.value) orelse continue;\n            const event_type = obj.get(\"type\") orelse continue;\n            if (event_type != .string) continue;\n\n            if (std.mem.eql(u8, event_type.string, \"response.output_text.delta\")) {\n                const delta = obj.get(\"delta\") orelse continue;\n                if (delta != .string) continue;\n\n                if (!callback(delta.string, context)) break;",
+    "replace": "            const obj = parsed.value.object;\n            const event_type = obj.get(\"type\") orelse continue;\n            if (event_type != .string) continue;\n\n            if (std.mem.eql(u8, event_type.string, \"response.output_text.delta\")) {\n                const delta = obj.get(\"delta\") orelse continue;\n                if (delta != .string) continue;\n\n                if (!callback(delta.string, context)) break;",
+    "expect": "OpenAI N11: a hostile text stream"
+  },
+  {
+    "id": "N11-openai-tools-root",
+    "finding": "N11",
+    "file": "src/ai/openai.zig",
+    "find": "        const root = common.jsonObject(parsed.value) orelse return common.AIError.InvalidResponse;\n        if (common.jsonGetObject(root, \"usage\")) |usage| {",
+    "replace": "        const root = parsed.value.object;\n        if (common.jsonGetObject(root, \"usage\")) |usage| {",
+    "expect": "OpenAI N11: hostile tool-call bodies"
+  },
+  {
+    "id": "N11-openai-tool-call",
+    "finding": "N11",
+    "file": "src/ai/openai.zig",
+    "find": "                const call_id = common.jsonGetString(item, \"call_id\") orelse continue;",
+    "replace": "                const call_id = (item.get(\"call_id\") orelse continue).string;",
+    "expect": "OpenAI N11: hostile tool-call bodies"
+  },
+  {
+    "id": "N11-output-text-part",
+    "finding": "N11",
+    "file": "src/ai/common.zig",
+    "find": "        try out.appendSlice(gpa, jsonGetString(part, \"text\") orelse continue);",
+    "replace": "        try out.appendSlice(gpa, (part.get(\"text\") orelse continue).string);",
+    "expect": "Grok N11: hostile response bodies"
+  },
+  {
+    "id": "N11-anthropic-event-root",
+    "finding": "N11",
+    "file": "src/ai/anthropic.zig",
+    "find": "        const parsed = std.json.parseFromSlice(std.json.Value, a, event.data, .{}) catch return true;\n        defer parsed.deinit();\n\n        const obj = common.jsonObject(parsed.value) orelse return true;",
+    "replace": "        const parsed = std.json.parseFromSlice(std.json.Value, a, event.data, .{}) catch return true;\n        defer parsed.deinit();\n\n        const obj = parsed.value.object;",
+    "expect": "Anthropic N11: hostile Messages stream events"
+  },
+  {
+    "id": "N11-anthropic-sse-root",
+    "finding": "N11",
+    "file": "src/ai/anthropic.zig",
+    "find": "        ) catch return true; // Skip unparseable events\n        defer parsed.deinit();\n\n        const obj = common.jsonObject(parsed.value) orelse return true;",
+    "replace": "        ) catch return true; // Skip unparseable events\n        defer parsed.deinit();\n\n        const obj = parsed.value.object;",
+    "expect": "Anthropic N11: the text-only stream handler"
+  },
+  {
+    "id": "N11-anthropic-usage-range",
+    "finding": "N11",
+    "file": "src/ai/anthropic.zig",
+    "find": "        return common.jsonGetU32(common.jsonGetObject(obj, parent_key) orelse return null, child_key);",
+    "replace": "        const parent = common.jsonGetObject(obj, parent_key) orelse return null;\n        return switch (parent.get(child_key) orelse return null) {\n            .integer => |i| if (i >= 0) @intCast(i) else null,\n            else => null,\n        };",
+    "expect": "Anthropic N11: hostile Messages stream events"
+  },
+  {
+    "id": "N11-gemini-first-candidate",
+    "finding": "N11",
+    "file": "src/ai/gemini.zig",
+    "find": "        const root = common.jsonObject(value) orelse return null;\n        const candidates = common.jsonGetArray(root, \"candidates\") orelse return null;",
+    "replace": "        const root = value.object;\n        const candidates = (root.get(\"candidates\") orelse return null).array.items;",
+    "expect": "Gemini N11: hostile streamGenerateContent"
+  },
+  {
+    "id": "N11-gemini-parts",
+    "finding": "N11",
+    "file": "src/ai/gemini.zig",
+    "find": "        const content = common.jsonGetObject(candidate, \"content\") orelse return &.{};",
+    "replace": "        const content = (candidate.get(\"content\") orelse return &.{}).object;",
+    "expect": "Gemini N11: hostile streamGenerateContent"
+  },
+  {
+    "id": "N11-gemini-usage-range",
+    "finding": "N11",
+    "file": "src/ai/gemini.zig",
+    "find": "                in_t = common.jsonGetU32(um, \"promptTokenCount\") orelse 0;",
+    "replace": "                in_t = if (um.get(\"promptTokenCount\")) |pt| (if (pt == .integer and pt.integer >= 0) @intCast(pt.integer) else 0) else 0;",
+    "expect": "Gemini N11: hostile streamGenerateContent"
+  },
+  {
+    "id": "N11-gemini-text-loop",
+    "finding": "N11",
+    "file": "src/ai/gemini.zig",
+    "find": "                const text = common.jsonGetString(part, \"text\") orelse continue;\n                if (!callback(text, context)) return;",
+    "replace": "                const text = (part.get(\"text\") orelse continue).string;\n                if (!callback(text, context)) return;",
+    "expect": "Gemini N11: a hostile text stream"
+  },
+  {
+    "id": "N11-gemini-embed-partial",
+    "finding": "N11",
+    "file": "src/ai/gemini.zig",
+    "find": "            for (results[0..filled]) |*r| r.deinit();",
+    "replace": "            for (results) |*r| r.deinit();",
+    "expect": "Gemini N11: hostile embeddings"
+  },
+  {
+    "id": "N11-gemini-embed-values",
+    "finding": "N11",
+    "file": "src/ai/gemini.zig",
+    "find": "                    else => return common.AIError.InvalidResponse,\n                };",
+    "replace": "                    else => 0.0,\n                };",
+    "expect": "Gemini N11: hostile embeddings"
+  },
+  {
+    "id": "N11-gemini-embed-item",
+    "finding": "N11",
+    "file": "src/ai/gemini.zig",
+    "find": "            const emb_obj = common.jsonObject(emb_v) orelse return common.AIError.InvalidResponse;",
+    "replace": "            const emb_obj = emb_v.object;",
+    "expect": "Gemini N11: hostile embeddings"
+  },
+  {
+    "id": "N11-gemini-file-status",
+    "finding": "N11",
+    "file": "src/ai/gemini.zig",
+    "find": "            const root = common.jsonObject(parsed.value) orelse return common.AIError.InvalidResponse;\n            if (common.jsonGetString(root, \"state\")) |state| {",
+    "replace": "            const root = parsed.value.object;\n            if (common.jsonGetString(root, \"state\")) |state| {",
+    "expect": "Gemini N11: a hostile file-status body"
+  },
+  {
+    "id": "N11-cloudflare-root",
+    "finding": "N11",
+    "file": "src/ai/cloudflare.zig",
+    "find": "    if (parsed.value != .object) return true;\n",
+    "replace": "",
+    "expect": "Cloudflare N11"
+  },
+  {
+    "id": "N11-cloudflare-slot-bound",
+    "finding": "N11",
+    "file": "src/ai/cloudflare.zig",
+    "find": "                if (slot >= EventCtx.MAX_TOOL_SLOTS) continue;\n",
+    "replace": "",
+    "expect": "Cloudflare N11"
+  },
+  {
+    "id": "N11-cloudflare-u32-range",
+    "finding": "N11",
+    "file": "src/ai/cloudflare.zig",
+    "find": "        .integer => |i| if (i >= 0 and i <= std.math.maxInt(u32)) @intCast(i) else null,",
+    "replace": "        .integer => |i| if (i >= 0) @intCast(i) else null,",
+    "expect": "Cloudflare N11"
+  },
+  {
+    "id": "N11-towav-cast",
+    "finding": "N11",
+    "file": "src/audio/types.zig",
+    "find": "        const data_size = std.math.cast(u32, self.audio_data.len) orelse return error.AudioTooLargeForWav;",
+    "replace": "        const data_size: u32 = @intCast(self.audio_data.len);",
+    "expect": "toWav N11"
+  },
+  {
+    "id": "N11-towav-add",
+    "finding": "N11",
+    "file": "src/audio/types.zig",
+    "find": "        const file_size = std.math.add(u32, 36, data_size) catch return error.AudioTooLargeForWav;",
+    "replace": "        const file_size: u32 = 36 + data_size;",
+    "expect": "toWav N11"
+  },
+  {
+    "id": "N11-total-tokens",
+    "finding": "N11",
+    "file": "src/ai/common.zig",
+    "find": "            total +|= std.math.cast(u32, msg.content.len / 4) orelse std.math.maxInt(u32);",
+    "replace": "            total += @intCast(msg.content.len / 4);",
+    "expect": "totalTokens N11"
+  }
+]

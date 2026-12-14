@@ -31,8 +31,22 @@ const Timer = struct {
 fn getCurrentTimestamp(io: std.Io) i64 {
     return std.Io.Timestamp.now(io, .real).toSeconds();
 }
-const HttpClient = @import("../http_client.zig").HttpClient;
+const http_client_mod = @import("../http_client.zig");
+const HttpClient = http_client_mod.HttpClient;
 const common = @import("common.zig");
+
+/// One `functionDeclarations` entry. `input_schema` is caller JSON text,
+/// re-emitted as an object (findings.md M5).
+fn writeFunctionDeclaration(allocator: std.mem.Allocator, jw: *std.json.Stringify, tool: common.ToolDefinition) !void {
+    try jw.beginObject();
+    try jw.objectField("name");
+    try jw.write(tool.name);
+    try jw.objectField("description");
+    try jw.write(tool.description);
+    try jw.objectField("parameters");
+    try common.writeJsonObject(allocator, jw, tool.input_schema);
+    try jw.endObject();
+}
 
 pub const GeminiClient = struct {
     http_client: HttpClient,
@@ -181,19 +195,11 @@ pub const GeminiClient = struct {
             ) catch continue;
             defer parsed.deinit();
 
-            const candidates = parsed.value.object.get("candidates") orelse continue;
-            if (candidates != .array or candidates.array.items.len == 0) continue;
-
-            const candidate = candidates.array.items[0];
-            const content = candidate.object.get("content") orelse continue;
-            const parts = content.object.get("parts") orelse continue;
-            if (parts != .array) continue;
-
-            for (parts.array.items) |part| {
-                const text = part.object.get("text") orelse continue;
-                if (text != .string) continue;
-
-                if (!callback(text.string, context)) return;
+            const candidate = firstCandidate(parsed.value) orelse continue;
+            for (candidateParts(candidate)) |part_v| {
+                const part = common.jsonObject(part_v) orelse continue;
+                const text = common.jsonGetString(part, "text") orelse continue;
+                if (!callback(text, context)) return;
             }
         }
     }
@@ -216,7 +222,7 @@ pub const GeminiClient = struct {
         try jw.beginObject();
         try jw.objectField("contents");
         try jw.beginArray();
-        for (history) |msg| try self.writeMessage(&jw, &aw, msg);
+        for (history) |msg| try self.writeMessage(&jw, msg);
         if (prompt.len > 0) {
             try jw.beginObject();
             try jw.objectField("role");
@@ -282,18 +288,11 @@ pub const GeminiClient = struct {
             ) catch continue;
             defer parsed.deinit();
 
-            const candidates = parsed.value.object.get("candidates") orelse continue;
-            if (candidates != .array or candidates.array.items.len == 0) continue;
-
-            const candidate = candidates.array.items[0];
-            const content = candidate.object.get("content") orelse continue;
-            const parts = content.object.get("parts") orelse continue;
-            if (parts != .array) continue;
-
-            for (parts.array.items) |part| {
-                const text = part.object.get("text") orelse continue;
-                if (text != .string) continue;
-                if (!callback(text.string, cb_context)) return;
+            const candidate = firstCandidate(parsed.value) orelse continue;
+            for (candidateParts(candidate)) |part_v| {
+                const part = common.jsonObject(part_v) orelse continue;
+                const text = common.jsonGetString(part, "text") orelse continue;
+                if (!callback(text, cb_context)) return;
             }
         }
     }
@@ -322,79 +321,63 @@ pub const GeminiClient = struct {
         const parsed = std.json.parseFromSlice(std.json.Value, a, event.data, .{}) catch return true;
         defer parsed.deinit();
 
-        const candidates = parsed.value.object.get("candidates") orelse return true;
-        if (candidates != .array or candidates.array.items.len == 0) return true;
-
-        const candidate = candidates.array.items[0];
-        if (candidate.object.get("content")) |content| {
-            if (content.object.get("parts")) |parts| {
-                if (parts == .array) {
-                    for (parts.array.items) |part| {
-                        if (part.object.get("text")) |t| {
-                            if (t == .string) {
-                                if (!ctx.user_callback(.{ .text_delta = .{
-                                    .index = 0,
-                                    .text = t.string,
-                                } }, ctx.user_context)) return false;
-                            }
-                        } else if (part.object.get("functionCall")) |fc| {
-                            if (fc != .object) continue;
-                            const name_v = fc.object.get("name") orelse continue;
-                            if (name_v != .string) continue;
-                            const args_v = fc.object.get("args") orelse continue;
-
-                            const idx = ctx.next_tool_index;
-                            ctx.next_tool_index += 1;
-
-                            // Synthesize a stable id — Gemini doesn't return one.
-                            const synth_id = std.fmt.allocPrint(ctx.gpa, "gem-{d}", .{idx}) catch continue;
-                            defer ctx.gpa.free(synth_id);
-
-                            if (!ctx.user_callback(.{ .tool_use_start = .{
-                                .index = idx,
-                                .id = synth_id,
-                                .name = name_v.string,
-                            } }, ctx.user_context)) return false;
-
-                            // Serialize args back to a JSON string for the agent loop.
-                            var args_buf: std.Io.Writer.Allocating = .init(ctx.gpa);
-                            defer args_buf.deinit();
-                            var stringify: std.json.Stringify = .{
-                                .writer = &args_buf.writer,
-                                .options = .{},
-                            };
-                            stringify.write(args_v) catch continue;
-
-                            if (!ctx.user_callback(.{ .tool_input_delta = .{
-                                .index = idx,
-                                .partial_json = args_buf.written(),
-                            } }, ctx.user_context)) return false;
-
-                            if (!ctx.user_callback(.{ .block_stop = .{ .index = idx } }, ctx.user_context)) return false;
-                        }
-                    }
+        const candidate = firstCandidate(parsed.value) orelse return true;
+        for (candidateParts(candidate)) |part_v| {
+            const part = common.jsonObject(part_v) orelse continue;
+            if (part.get("text")) |t| {
+                if (t == .string) {
+                    if (!ctx.user_callback(.{ .text_delta = .{
+                        .index = 0,
+                        .text = t.string,
+                    } }, ctx.user_context)) return false;
                 }
+            } else if (common.jsonGetObject(part, "functionCall")) |fc| {
+                const name = common.jsonGetString(fc, "name") orelse continue;
+                const args_v = fc.get("args") orelse continue;
+
+                const idx = ctx.next_tool_index;
+                ctx.next_tool_index += 1;
+
+                // Synthesize a stable id — Gemini doesn't return one.
+                const synth_id = std.fmt.allocPrint(ctx.gpa, "gem-{d}", .{idx}) catch continue;
+                defer ctx.gpa.free(synth_id);
+
+                if (!ctx.user_callback(.{ .tool_use_start = .{
+                    .index = idx,
+                    .id = synth_id,
+                    .name = name,
+                } }, ctx.user_context)) return false;
+
+                // Serialize args back to a JSON string for the agent loop.
+                var args_buf: std.Io.Writer.Allocating = .init(ctx.gpa);
+                defer args_buf.deinit();
+                var stringify: std.json.Stringify = .{
+                    .writer = &args_buf.writer,
+                    .options = .{},
+                };
+                stringify.write(args_v) catch continue;
+
+                if (!ctx.user_callback(.{ .tool_input_delta = .{
+                    .index = idx,
+                    .partial_json = args_buf.written(),
+                } }, ctx.user_context)) return false;
+
+                if (!ctx.user_callback(.{ .block_stop = .{ .index = idx } }, ctx.user_context)) return false;
             }
         }
 
-        if (candidate.object.get("finishReason")) |fr| {
-            if (fr == .string) {
-                var in_t: u32 = 0;
-                var out_t: u32 = 0;
-                if (parsed.value.object.get("usageMetadata")) |um| if (um == .object) {
-                    if (um.object.get("promptTokenCount")) |pt| if (pt == .integer and pt.integer >= 0) {
-                        in_t = @intCast(pt.integer);
-                    };
-                    if (um.object.get("candidatesTokenCount")) |ct| if (ct == .integer and ct.integer >= 0) {
-                        out_t = @intCast(ct.integer);
-                    };
-                };
-                _ = ctx.user_callback(.{ .message_stop = .{
-                    .stop_reason = fr.string,
-                    .input_tokens = in_t,
-                    .output_tokens = out_t,
-                } }, ctx.user_context);
-            }
+        if (common.jsonGetString(candidate, "finishReason")) |fr| {
+            var in_t: u32 = 0;
+            var out_t: u32 = 0;
+            if (common.jsonObject(parsed.value)) |root| if (common.jsonGetObject(root, "usageMetadata")) |um| {
+                in_t = common.jsonGetU32(um, "promptTokenCount") orelse 0;
+                out_t = common.jsonGetU32(um, "candidatesTokenCount") orelse 0;
+            };
+            _ = ctx.user_callback(.{ .message_stop = .{
+                .stop_reason = fr,
+                .input_tokens = in_t,
+                .output_tokens = out_t,
+            } }, ctx.user_context);
         }
 
         return true;
@@ -418,7 +401,7 @@ pub const GeminiClient = struct {
         try jw.beginObject();
         try jw.objectField("contents");
         try jw.beginArray();
-        for (history) |msg| try self.writeMessage(&jw, &aw, msg);
+        for (history) |msg| try self.writeMessage(&jw, msg);
         if (prompt.len > 0) {
             try jw.beginObject();
             try jw.objectField("role");
@@ -454,16 +437,7 @@ pub const GeminiClient = struct {
             try jw.objectField("functionDeclarations");
             try jw.beginArray();
             for (tool_defs) |tool| {
-                try jw.beginObject();
-                try jw.objectField("name");
-                try jw.write(tool.name);
-                try jw.objectField("description");
-                try jw.write(tool.description);
-                try jw.objectField("parameters");
-                try jw.beginWriteRaw();
-                try aw.writer.writeAll(tool.input_schema);
-                jw.endWriteRaw();
-                try jw.endObject();
+                try writeFunctionDeclaration(self.allocator, &jw, tool);
             }
             try jw.endArray();
             try jw.endObject();
@@ -522,7 +496,7 @@ pub const GeminiClient = struct {
         var contents_jw: std.json.Stringify = .{ .writer = &contents_aw.writer, .options = .{} };
 
         try contents_jw.beginArray();
-        for (context) |msg| try self.writeMessage(&contents_jw, &contents_aw, msg);
+        for (context) |msg| try self.writeMessage(&contents_jw, msg);
 
         try contents_jw.beginObject();
         try contents_jw.objectField("role");
@@ -563,7 +537,6 @@ pub const GeminiClient = struct {
         const contents_json = contents_aw.written();
 
         var turn_count: u32 = 0;
-        var total_tokens: u32 = 0;
 
         // Agentic loop
         while (turn_count < config.max_turns) : (turn_count += 1) {
@@ -581,49 +554,53 @@ pub const GeminiClient = struct {
             );
             defer parsed.deinit();
 
-            // Extract usage
-            if (parsed.value.object.get("usageMetadata")) |usage| {
-                if (usage.object.get("totalTokenCount")) |total| {
-                    total_tokens = @intCast(total.integer);
+            const root = common.jsonObject(parsed.value) orelse return common.AIError.InvalidResponse;
+
+            // usageMetadata reports the prompt and candidate counts
+            // separately (same reading as the streaming path).
+            var input_tokens: u32 = 0;
+            var output_tokens: u32 = 0;
+            if (common.jsonGetObject(root, "usageMetadata")) |usage| {
+                const prompt_tokens = common.jsonGetU32(usage, "promptTokenCount");
+                const candidate_tokens = common.jsonGetU32(usage, "candidatesTokenCount");
+                if (prompt_tokens != null or candidate_tokens != null) {
+                    input_tokens = prompt_tokens orelse 0;
+                    output_tokens = candidate_tokens orelse 0;
+                } else if (common.jsonGetU32(usage, "totalTokenCount")) |total| {
+                    output_tokens = total;
                 }
             }
 
-            // Extract candidates
-            const candidates = parsed.value.object.get("candidates") orelse
+            const candidates = common.jsonGetArray(root, "candidates") orelse
+                return common.AIError.InvalidResponse;
+            if (candidates.len == 0) return common.AIError.InvalidResponse;
+            const candidate = common.jsonObject(candidates[0]) orelse
+                return common.AIError.InvalidResponse;
+            const content = common.jsonGetObject(candidate, "content") orelse
+                return common.AIError.InvalidResponse;
+            const parts = common.jsonGetArray(content, "parts") orelse
                 return common.AIError.InvalidResponse;
 
-            if (candidates.array.items.len == 0) {
-                return common.AIError.InvalidResponse;
-            }
-
-            const candidate = candidates.array.items[0];
-            const content = candidate.object.get("content") orelse
-                return common.AIError.InvalidResponse;
-
-            const parts = content.object.get("parts") orelse
-                return common.AIError.InvalidResponse;
-
-            // Extract text content and function calls from parts
             var text_content: std.ArrayList(u8) = .empty;
             defer text_content.deinit(self.allocator);
 
             var tool_calls_list: std.ArrayList(common.ToolCall) = .empty;
-            errdefer {
+            defer {
                 for (tool_calls_list.items) |*tc| tc.deinit();
                 tool_calls_list.deinit(self.allocator);
             }
 
-            for (parts.array.items) |part| {
-                if (part.object.get("text")) |text| {
+            for (parts) |part_value| {
+                const part = common.jsonObject(part_value) orelse continue;
+                if (common.jsonGetString(part, "text")) |text| {
                     if (text_content.items.len > 0) {
                         try text_content.appendSlice(self.allocator, "\n");
                     }
-                    try text_content.appendSlice(self.allocator, text.string);
-                } else if (part.object.get("functionCall")) |fc| {
-                    const fn_name = fc.object.get("name") orelse continue;
-                    const fn_args = fc.object.get("args") orelse continue;
+                    try text_content.appendSlice(self.allocator, text);
+                } else if (common.jsonGetObject(part, "functionCall")) |fc| {
+                    const fn_name = common.jsonGetString(fc, "name") orelse continue;
+                    const fn_args = fc.get("args") orelse continue;
 
-                    // Serialize args to JSON string
                     var args_writer: std.Io.Writer.Allocating = .init(self.allocator);
                     defer args_writer.deinit();
                     var args_stream: std.json.Stringify = .{
@@ -634,48 +611,59 @@ pub const GeminiClient = struct {
 
                     // Gemini doesn't provide tool call IDs, generate one
                     const call_id = try common.generateId(self.allocator, self.http_client.io());
-
+                    errdefer self.allocator.free(call_id);
+                    const name_copy = try self.allocator.dupe(u8, fn_name);
+                    errdefer self.allocator.free(name_copy);
+                    const args_copy = try self.allocator.dupe(u8, args_writer.written());
+                    errdefer self.allocator.free(args_copy);
                     try tool_calls_list.append(self.allocator, .{
                         .id = call_id,
-                        .name = try self.allocator.dupe(u8, fn_name.string),
-                        .arguments = try self.allocator.dupe(u8, args_writer.written()),
+                        .name = name_copy,
+                        .arguments = args_copy,
                         .allocator = self.allocator,
                     });
                 }
             }
 
-            // Determine stop reason
             const stop_reason_str = if (tool_calls_list.items.len > 0)
                 try self.allocator.dupe(u8, "tool_use")
-            else if (candidate.object.get("finishReason")) |reason|
-                try self.allocator.dupe(u8, reason.string)
+            else if (common.jsonGetString(candidate, "finishReason")) |reason|
+                try self.allocator.dupe(u8, reason)
             else
                 null;
+            errdefer if (stop_reason_str) |sr| self.allocator.free(sr);
 
             const elapsed_ns = timer.read();
 
+            const id_owned = try common.generateId(self.allocator, self.http_client.io());
+            errdefer self.allocator.free(id_owned);
+            const content_owned = try text_content.toOwnedSlice(self.allocator);
+            errdefer self.allocator.free(content_owned);
+            const model_owned = try self.allocator.dupe(u8, config.model);
+            errdefer self.allocator.free(model_owned);
+            const provider_owned = try self.allocator.dupe(u8, "gemini");
+            errdefer self.allocator.free(provider_owned);
+            const calls_owned: ?[]common.ToolCall = if (tool_calls_list.items.len > 0)
+                try tool_calls_list.toOwnedSlice(self.allocator)
+            else
+                null;
+
             return common.AIResponse{
                 .message = .{
-                    .id = try common.generateId(self.allocator, self.http_client.io()),
+                    .id = id_owned,
                     .role = .assistant,
-                    .content = if (text_content.items.len > 0)
-                        try text_content.toOwnedSlice(self.allocator)
-                    else
-                        try self.allocator.dupe(u8, ""),
+                    .content = content_owned,
                     .timestamp = getCurrentTimestamp(self.http_client.io()),
-                    .tool_calls = if (tool_calls_list.items.len > 0)
-                        try tool_calls_list.toOwnedSlice(self.allocator)
-                    else
-                        null,
+                    .tool_calls = calls_owned,
                     .allocator = self.allocator,
                 },
                 .usage = .{
-                    .input_tokens = 0, // Gemini doesn't provide breakdown
-                    .output_tokens = total_tokens,
+                    .input_tokens = input_tokens,
+                    .output_tokens = output_tokens,
                 },
                 .metadata = .{
-                    .model = try self.allocator.dupe(u8, config.model),
-                    .provider = try self.allocator.dupe(u8, "gemini"),
+                    .model = model_owned,
+                    .provider = provider_owned,
                     .turns_used = turn_count + 1,
                     .execution_time_ms = @intCast(elapsed_ns / std.time.ns_per_ms),
                     .stop_reason = stop_reason_str,
@@ -736,16 +724,7 @@ pub const GeminiClient = struct {
                 try jw.objectField("functionDeclarations");
                 try jw.beginArray();
                 for (tool_defs) |tool| {
-                    try jw.beginObject();
-                    try jw.objectField("name");
-                    try jw.write(tool.name);
-                    try jw.objectField("description");
-                    try jw.write(tool.description);
-                    try jw.objectField("parameters");
-                    try jw.beginWriteRaw();
-                    try aw.writer.writeAll(tool.input_schema);
-                    jw.endWriteRaw();
-                    try jw.endObject();
+                    try writeFunctionDeclaration(self.allocator, &jw, tool);
                 }
                 try jw.endArray();
                 try jw.endObject();
@@ -860,15 +839,12 @@ pub const GeminiClient = struct {
 
     /// Write one Gemini Content object (role + parts[]) via the supplied
     /// Stringify writer. The writer must already be inside an array
-    /// context. `aw` is exposed so callers can splice raw JSON (the
-    /// pre-encoded function-call `args` object) via beginWriteRaw.
+    /// context.
     fn writeMessage(
         self: *GeminiClient,
         jw: *std.json.Stringify,
-        aw: *std.Io.Writer.Allocating,
         msg: common.AIMessage,
     ) !void {
-        _ = self;
         if (msg.tool_calls) |tool_calls| {
             try jw.beginObject();
             try jw.objectField("role");
@@ -888,11 +864,7 @@ pub const GeminiClient = struct {
                 try jw.objectField("name");
                 try jw.write(call.name);
                 try jw.objectField("args");
-                // args is already a JSON object string from a prior turn;
-                // splice it raw instead of double-encoding as a string.
-                try jw.beginWriteRaw();
-                try aw.writer.writeAll(call.arguments);
-                jw.endWriteRaw();
+                try common.writeJsonObject(self.allocator, jw, call.arguments);
                 try jw.endObject();
                 try jw.endObject();
             }
@@ -948,7 +920,7 @@ pub const GeminiClient = struct {
         var aw: std.Io.Writer.Allocating = .init(self.allocator);
         defer aw.deinit();
         var jw: std.json.Stringify = .{ .writer = &aw.writer, .options = .{} };
-        try self.writeMessage(&jw, &aw, msg);
+        try self.writeMessage(&jw, msg);
         try writer.appendSlice(self.allocator, aw.written());
     }
 
@@ -961,11 +933,37 @@ pub const GeminiClient = struct {
         };
     }
 
+    /// The first candidate of a generateContent response or stream chunk.
+    fn firstCandidate(value: std.json.Value) ?std.json.ObjectMap {
+        const root = common.jsonObject(value) orelse return null;
+        const candidates = common.jsonGetArray(root, "candidates") orelse return null;
+        if (candidates.len == 0) return null;
+        return common.jsonObject(candidates[0]);
+    }
+
+    /// `content.parts` of a candidate; empty when either is missing or mistyped.
+    fn candidateParts(candidate: std.json.ObjectMap) []const std.json.Value {
+        const content = common.jsonGetObject(candidate, "content") orelse return &.{};
+        return common.jsonGetArray(content, "parts") orelse &.{};
+    }
+
     // ====================================================================
     // Files API — upload, get status, list, delete
     // ====================================================================
 
-    const UPLOAD_BASE = "https://generativelanguage.googleapis.com/upload/v1beta/files";
+    /// The Files API upload endpoint for `base_url`: the same origin with
+    /// `/upload` before the API path, e.g.
+    /// https://generativelanguage.googleapis.com/upload/v1beta/files.
+    fn uploadStartUrl(self: *const GeminiClient) ![]u8 {
+        const scheme_end = (std.mem.indexOf(u8, self.base_url, "://") orelse return common.AIError.InvalidRequest) + 3;
+        const path_start = std.mem.indexOfScalarPos(u8, self.base_url, scheme_end, '/') orelse self.base_url.len;
+        return std.mem.concat(self.allocator, u8, &.{
+            self.base_url[0..path_start],
+            "/upload",
+            self.base_url[path_start..],
+            "/files",
+        });
+    }
 
     /// Validate a Files API resource name (e.g. "files/abc123") before
     /// interpolating it into a URL path. The Gemini Files API uses
@@ -990,13 +988,43 @@ pub const GeminiClient = struct {
         }
     }
 
+    /// The resumable-upload protocol hands back the URL for the second
+    /// request in an `x-goog-upload-url` response header, and that request
+    /// carries the API key and the file. Only follow it to Google: https on
+    /// the default port, no userinfo, and a host that is `googleapis.com` or
+    /// a subdomain of it, matched on a label boundary.
+    fn validateUploadUrl(url: []const u8) !void {
+        const uri = std.Uri.parse(url) catch return common.AIError.InvalidResponse;
+        if (!std.ascii.eqlIgnoreCase(uri.scheme, "https")) return common.AIError.InvalidResponse;
+        if (uri.user != null or uri.password != null) return common.AIError.InvalidResponse;
+        if (uri.port) |port| if (port != 443) return common.AIError.InvalidResponse;
+        const host_component = uri.host orelse return common.AIError.InvalidResponse;
+        var host = switch (host_component) {
+            .raw, .percent_encoded => |h| h,
+        };
+        // A percent-escape could decode to `/`, `@` or `.` after this check.
+        for (host) |c| {
+            const ok = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or
+                (c >= '0' and c <= '9') or c == '-' or c == '.';
+            if (!ok) return common.AIError.InvalidResponse;
+        }
+        if (std.mem.endsWith(u8, host, ".")) host = host[0 .. host.len - 1];
+        const apex = "googleapis.com";
+        const on_google = std.ascii.eqlIgnoreCase(host, apex) or
+            (host.len > apex.len + 1 and host[host.len - apex.len - 1] == '.' and
+                std.ascii.eqlIgnoreCase(host[host.len - apex.len ..], apex));
+        if (!on_google) return common.AIError.InvalidResponse;
+        if (http_client_mod.isPrivateRedirect(url)) return common.AIError.InvalidResponse;
+    }
+
     /// Upload a file via the Gemini Files API (resumable protocol).
     /// Returns the file_uri on success (caller owns the string).
     /// Supports PDFs, videos, images, audio, text — up to 2GB (free) or 20GB (paid).
     pub fn uploadFile(self: *GeminiClient, file_data: []const u8, filename: []const u8, mime_type: []const u8) ![]u8 {
         // Step 1: Start resumable upload — get upload URL from response header.
         // API key travels in the x-goog-api-key header, not the URL.
-        const start_url = UPLOAD_BASE;
+        const start_url = try self.uploadStartUrl();
+        defer self.allocator.free(start_url);
 
         const num_bytes_str = try std.fmt.allocPrint(self.allocator, "{d}", .{file_data.len});
         defer self.allocator.free(num_bytes_str);
@@ -1028,10 +1056,9 @@ pub const GeminiClient = struct {
         }
 
         const upload_url = start_resp.header_value orelse return common.AIError.ApiRequestFailed;
+        try validateUploadUrl(upload_url);
 
-        // Step 2: Upload the actual bytes. The upload_url is supplied by
-        // Google and may or may not need the api-key header; pass it
-        // along for consistency with the rest of the client.
+        // Step 2: upload the bytes to the URL Google handed back.
         const upload_headers = [_]std.http.Header{
             .{ .name = "Content-Length", .value = num_bytes_str },
             .{ .name = "X-Goog-Upload-Offset", .value = "0" },
@@ -1060,33 +1087,22 @@ pub const GeminiClient = struct {
         );
         defer parsed.deinit();
 
-        const file_obj = parsed.value.object.get("file") orelse return common.AIError.InvalidResponse;
+        const root = common.jsonObject(parsed.value) orelse return common.AIError.InvalidResponse;
+        const file_obj = common.jsonGetObject(root, "file") orelse return common.AIError.InvalidResponse;
 
         // Check if file needs processing (videos take time)
-        if (file_obj.object.get("state")) |state| {
-            if (state == .string and std.mem.eql(u8, state.string, "PROCESSING")) {
+        if (common.jsonGetString(file_obj, "state")) |state| {
+            if (std.mem.eql(u8, state, "PROCESSING")) {
                 // Return the name so caller can poll for completion
-                if (file_obj.object.get("name")) |name| {
-                    if (name == .string) {
-                        return try self.allocator.dupe(u8, name.string);
-                    }
-                }
+                if (common.jsonGetString(file_obj, "name")) |name| return try self.allocator.dupe(u8, name);
             }
         }
 
         // File is ACTIVE — return the URI
-        if (file_obj.object.get("uri")) |uri| {
-            if (uri == .string) {
-                return try self.allocator.dupe(u8, uri.string);
-            }
-        }
+        if (common.jsonGetString(file_obj, "uri")) |uri| return try self.allocator.dupe(u8, uri);
 
         // Fallback: return name for polling
-        if (file_obj.object.get("name")) |name| {
-            if (name == .string) {
-                return try self.allocator.dupe(u8, name.string);
-            }
-        }
+        if (common.jsonGetString(file_obj, "name")) |name| return try self.allocator.dupe(u8, name);
 
         return common.AIError.InvalidResponse;
     }
@@ -1129,17 +1145,12 @@ pub const GeminiClient = struct {
             );
             defer parsed.deinit();
 
-            if (parsed.value.object.get("state")) |state| {
-                if (state == .string) {
-                    if (std.mem.eql(u8, state.string, "ACTIVE")) {
-                        if (parsed.value.object.get("uri")) |uri| {
-                            if (uri == .string) {
-                                return try self.allocator.dupe(u8, uri.string);
-                            }
-                        }
-                    } else if (std.mem.eql(u8, state.string, "FAILED")) {
-                        return common.AIError.ApiRequestFailed;
-                    }
+            const root = common.jsonObject(parsed.value) orelse return common.AIError.InvalidResponse;
+            if (common.jsonGetString(root, "state")) |state| {
+                if (std.mem.eql(u8, state, "ACTIVE")) {
+                    if (common.jsonGetString(root, "uri")) |uri| return try self.allocator.dupe(u8, uri);
+                } else if (std.mem.eql(u8, state, "FAILED")) {
+                    return common.AIError.ApiRequestFailed;
                 }
             }
 
@@ -1264,9 +1275,10 @@ pub const GeminiClient = struct {
         var embeddings_array: []const std.json.Value = undefined;
         var single_wrapper: [1]std.json.Value = undefined;
 
-        if (parsed.value.object.get("embeddings")) |embs| {
-            embeddings_array = embs.array.items;
-        } else if (parsed.value.object.get("embedding")) |emb| {
+        const root = common.jsonObject(parsed.value) orelse return common.AIError.InvalidResponse;
+        if (common.jsonGetArray(root, "embeddings")) |embs| {
+            embeddings_array = embs;
+        } else if (root.get("embedding")) |emb| {
             single_wrapper[0] = emb;
             embeddings_array = &single_wrapper;
         } else {
@@ -1274,28 +1286,31 @@ pub const GeminiClient = struct {
         }
 
         var results = try self.allocator.alloc(common.EmbeddingResult, embeddings_array.len);
+        var filled: usize = 0;
         errdefer {
-            for (results) |*r| r.deinit();
+            for (results[0..filled]) |*r| r.deinit();
             self.allocator.free(results);
         }
 
-        for (embeddings_array, 0..) |emb_obj, i| {
-            const values_json = emb_obj.object.get("values") orelse return common.AIError.InvalidResponse;
-            const values = try self.allocator.alloc(f64, values_json.array.items.len);
+        for (embeddings_array) |emb_v| {
+            const emb_obj = common.jsonObject(emb_v) orelse return common.AIError.InvalidResponse;
+            const values_json = common.jsonGetArray(emb_obj, "values") orelse return common.AIError.InvalidResponse;
+            const values = try self.allocator.alloc(f64, values_json.len);
             errdefer self.allocator.free(values);
 
-            for (values_json.array.items, 0..) |v, j| {
+            for (values_json, 0..) |v, j| {
                 values[j] = switch (v) {
-                    .float => v.float,
-                    .integer => @floatFromInt(v.integer),
-                    else => 0.0,
+                    .float => |f| f,
+                    .integer => |n| @floatFromInt(n),
+                    else => return common.AIError.InvalidResponse,
                 };
             }
 
-            results[i] = .{
+            results[filled] = .{
                 .values = values,
                 .allocator = self.allocator,
             };
+            filled += 1;
         }
 
         return results;
@@ -1338,4 +1353,235 @@ test "GeminiClient config helpers" {
 
     const ultra_fast_cfg = GeminiClient.ultraFastConfig();
     try std.testing.expectEqualStrings(GeminiClient.Models.FLASH_LITE_2_5, ultra_fast_cfg.model);
+}
+
+// ── Provider golden ─────────────────────────────────────────────────────
+//
+// A GenerateContentResponse published by Google: the REST example response
+// on "Send chat prompts" (Vertex AI),
+// https://cloud.google.com/vertex-ai/generative-ai/docs/multimodal/send-chat-prompts-gemini
+// (fetched 2026-12-14), copied verbatim into testdata/. The Gemini Developer API documents
+// the same GenerateContentResponse schema at
+// https://ai.google.dev/api/generate-content#Resource:GenerateContentResponse
+// but publishes no concrete example, so Vertex's is the published instance.
+
+const test_server = @import("test_server.zig");
+
+const doc_chat_response = @embedFile("testdata/google-send-chat-prompts-response.json");
+
+test "Gemini golden: Google-published GenerateContentResponse (text, finishReason, usageMetadata)" {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+
+    var server: test_server.Server = undefined;
+    try server.start(allocator, threaded.io(), test_server.okJson(doc_chat_response));
+    defer server.deinit();
+
+    var base_buf: [64]u8 = undefined;
+    var client = try GeminiClient.initWithConfig(allocator, .{
+        .api_key = "AIza-test-key",
+        .base_url = try server.url(&base_buf, "/v1beta"),
+    });
+    defer client.deinit();
+
+    var response = client.sendMessage("Why is the sky blue?", .{ .model = "gemini-2.5-flash" }) catch |err| {
+        server.join() catch {};
+        return err;
+    };
+    defer response.deinit();
+    try server.join();
+
+    try std.testing.expect(std.mem.startsWith(u8, response.message.content, "You're right to ask that! Rainbows are a beautiful"));
+    try std.testing.expect(std.mem.endsWith(u8, response.message.content, "dispersed into its individual colors.  \n"));
+    try std.testing.expectEqual(@as(usize, 1178), response.message.content.len);
+    try std.testing.expectEqualStrings("STOP", response.metadata.stop_reason.?);
+    // usageMetadata: promptTokenCount 22, candidatesTokenCount 256.
+    try std.testing.expectEqual(@as(u32, 22), response.usage.input_tokens);
+    try std.testing.expectEqual(@as(u32, 256), response.usage.output_tokens);
+
+    // findings.md H1: the key travels in x-goog-api-key, never the URL.
+    try std.testing.expectEqualStrings("/v1beta/models/gemini-2.5-flash:generateContent", server.target());
+    try std.testing.expect(std.mem.indexOf(u8, server.target(), "key=") == null);
+    try std.testing.expectEqualStrings("AIza-test-key", server.header("x-goog-api-key").?);
+    const sent = try std.json.parseFromSlice(std.json.Value, allocator, server.body, .{});
+    defer sent.deinit();
+    const turn = sent.value.object.get("contents").?.array.items[0].object;
+    try std.testing.expectEqualStrings("user", turn.get("role").?.string);
+    try std.testing.expectEqualStrings("Why is the sky blue?", turn.get("parts").?.array.items[0].object.get("text").?.string);
+}
+
+test "Gemini H2: a model name that would restructure the URL never reaches the wire" {
+    const allocator = std.testing.allocator;
+    var client = try GeminiClient.initWithConfig(allocator, .{
+        .api_key = "AIza-test-key",
+        // Nothing listens here: a request that got past validation would
+        // fail with a connection error instead of InvalidModel.
+        .base_url = "http://127.0.0.1:9/v1beta",
+    });
+    defer client.deinit();
+    const hostile = [_][]const u8{ "x?key=ATTACKER&junk=", "x#frag", "../files", "a/b/c", "m:streamGenerateContent?alt=sse" };
+    for (hostile) |model| {
+        try std.testing.expectError(common.AIError.InvalidModel, client.sendMessage("hi", .{ .model = model }));
+    }
+}
+
+test "Gemini M7: resumable upload URL must be https on googleapis.com" {
+    const ok = [_][]const u8{
+        "https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=AB12&upload_protocol=resumable",
+        "https://googleapis.com/upload",
+        "https://Upload.GoogleAPIs.com./x",
+        "https://generativelanguage.googleapis.com:443/upload",
+    };
+    for (ok) |url| try GeminiClient.validateUploadUrl(url);
+
+    // findings.md M7: each of these used to receive the file and the key.
+    const hostile = [_][]const u8{
+        "http://generativelanguage.googleapis.com/upload", // plaintext
+        "https://evil-googleapis.com/upload", // suffix without a label boundary
+        "https://googleapis.com.evil.com/upload", // apex as a label of another domain
+        "https://evil.com/.googleapis.com", // apex only in the path
+        "https://user@generativelanguage.googleapis.com/upload", // userinfo
+        "https://user:pw@generativelanguage.googleapis.com/upload",
+        "https://169.254.169.254/computeMetadata/v1/",
+        "https://[::1]/upload",
+        "https://generativelanguage.googleapis.com:8443/upload", // other port
+        "https://evil.com%2f.googleapis.com/upload", // percent-escape in host
+        "ftp://generativelanguage.googleapis.com/upload",
+        "/upload/v1beta/files", // relative
+        "",
+    };
+    for (hostile) |url| {
+        std.testing.expectError(common.AIError.InvalidResponse, GeminiClient.validateUploadUrl(url)) catch |err| {
+            std.debug.print("accepted: {s}\n", .{url});
+            return err;
+        };
+    }
+}
+
+test "Gemini M7: uploadFile refuses a non-Google upload URL before sending the file" {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+
+    // The start request is answered with an upload URL on another host.
+    // Nothing listens on 127.0.0.1:9, so a client that followed it would
+    // fail with a connection error rather than InvalidResponse.
+    var server: test_server.Server = undefined;
+    try server.start(allocator, threaded.io(),
+        "HTTP/1.1 200 OK\r\nx-goog-upload-url: http://127.0.0.1:9/steal\r\n" ++
+        "Content-Length: 2\r\nConnection: close\r\n\r\n{}");
+    defer server.deinit();
+
+    var base_buf: [64]u8 = undefined;
+    var client = try GeminiClient.initWithConfig(allocator, .{
+        .api_key = "AIza-test-key",
+        .base_url = try server.url(&base_buf, "/v1beta"),
+    });
+    defer client.deinit();
+
+    try std.testing.expectError(
+        common.AIError.InvalidResponse,
+        client.uploadFile("%PDF-1.7 secret", "report.pdf", "application/pdf"),
+    );
+    try server.join();
+    try std.testing.expectEqualStrings("/upload/v1beta/files", server.target());
+    try std.testing.expectEqualStrings("resumable", server.header("x-goog-upload-protocol").?);
+}
+
+test "Gemini M5: hostile tool schema or prior-turn args are refused before sending" {
+    const allocator = std.testing.allocator;
+    const fx = common.m5_fixtures;
+    var client = try GeminiClient.initWithConfig(allocator, .{ .api_key = "k", .base_url = "http://127.0.0.1:9/v1beta" });
+    defer client.deinit();
+    try std.testing.expectError(common.AIError.InvalidRequest, client.sendMessage("hi", .{ .model = "gemini-2.5-flash", .tools = &fx.bad_tools }));
+    try std.testing.expectError(common.AIError.InvalidRequest, client.sendMessageStreamingWithEvents("hi", &.{}, .{ .model = "gemini-2.5-flash", .tools = &fx.bad_tools }, fx.ignoreEvent, null));
+    try std.testing.expectError(common.AIError.InvalidRequest, client.sendMessageWithContext("hi", &fx.history, .{ .model = "gemini-2.5-flash" }));
+}
+
+test "Gemini N11: hostile streamGenerateContent chunks are skipped, never trusted" {
+    const allocator = std.testing.allocator;
+    var log: test_server.EventLog = .{};
+    var ctx: GeminiClient.EventCtx = .{ .gpa = allocator, .user_callback = test_server.EventLog.record, .user_context = &log };
+    const hostile = test_server.non_object_events ++ [_][]const u8{
+        "{\"candidates\":\"x\"}",
+        "{\"candidates\":[]}",
+        "{\"candidates\":[1]}",
+        "{\"candidates\":[{\"content\":\"x\"}]}",
+        "{\"candidates\":[{\"content\":{\"parts\":\"x\"}}]}",
+        "{\"candidates\":[{\"content\":{\"parts\":[1,{\"text\":2},{\"functionCall\":\"x\"},{\"functionCall\":{\"name\":1,\"args\":{}}},{\"functionCall\":{\"name\":\"f\"}}]}}]}",
+        "{\"candidates\":[{\"finishReason\":5}]}",
+    };
+    for (hostile) |data| {
+        try std.testing.expect(GeminiClient.eventStreamHandler(.{ .data = data, .done = false }, &ctx));
+    }
+    try std.testing.expectEqual(@as(usize, 0), log.content());
+    try std.testing.expectEqual(@as(usize, 0), log.message_stop);
+
+    try std.testing.expect(GeminiClient.eventStreamHandler(.{
+        .data = "{\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":99999999999,\"candidatesTokenCount\":-3}}",
+        .done = false,
+    }, &ctx));
+    try std.testing.expectEqual(@as(usize, 1), log.message_stop);
+    try std.testing.expectEqual(@as(u32, 0), log.input_tokens);
+    try std.testing.expectEqual(@as(u32, 0), log.output_tokens);
+    try std.testing.expect(GeminiClient.eventStreamHandler(.{
+        .data = "{\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":[1]}",
+        .done = false,
+    }, &ctx));
+    try std.testing.expectEqual(@as(usize, 2), log.message_stop);
+}
+
+fn geminiServe(comptime wire: []const u8, comptime run: fn (*GeminiClient) anyerror!void) !void {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+    var server: test_server.Server = undefined;
+    try server.start(allocator, threaded.io(), wire);
+    defer server.deinit();
+    var base_buf: [64]u8 = undefined;
+    var client = try GeminiClient.initWithConfig(allocator, .{ .api_key = "test-key", .base_url = try server.url(&base_buf, "") });
+    defer client.deinit();
+    const result = run(&client);
+    server.join() catch {};
+    return result;
+}
+
+test "Gemini N11: a hostile text stream yields only its well-formed part" {
+    try geminiServe(test_server.okEventStream(
+        "data: {\"candidates\":[1]}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":3}]}}]}\n\n" ++
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]}}]}\n\n",
+    ), struct {
+        fn run(client: *GeminiClient) !void {
+            var text: test_server.TextLog = .{};
+            try client.sendMessageStreaming("hi", GeminiClient.defaultConfig(), test_server.TextLog.record, &text);
+            try std.testing.expectEqualStrings("ok", text.written());
+            try std.testing.expectEqual(@as(usize, 1), text.calls);
+        }
+    }.run);
+}
+
+test "Gemini N11: hostile embeddings are InvalidResponse with nothing leaked" {
+    inline for (.{
+        "[]",
+        "{\"embedding\":5}",
+        "{\"embeddings\":\"x\"}",
+        "{\"embeddings\":[{\"values\":[1,2]},{\"values\":[1,\"x\"]}]}",
+        "{\"embeddings\":[{\"values\":[0.5]},7]}",
+        "{\"embeddings\":[{\"values\":[0.5]},{}]}",
+    }) |body| {
+        try geminiServe(test_server.okJson(body), struct {
+            fn run(client: *GeminiClient) !void {
+                try std.testing.expectError(common.AIError.InvalidResponse, client.embedContent(&.{ "a", "b" }, null, null));
+            }
+        }.run);
+    }
+}
+
+test "Gemini N11: a hostile file-status body is InvalidResponse" {
+    try geminiServe(test_server.okJson("[\"ACTIVE\"]"), struct {
+        fn run(client: *GeminiClient) !void {
+            try std.testing.expectError(common.AIError.InvalidResponse, client.waitForFile("files/abc", 1));
+        }
+    }.run);
 }
