@@ -60,6 +60,22 @@ pub fn build(b: *std.Build) void {
         .root_module = head_status_test_module,
     });
 
+    // Tier-1 external anchors that need no socket (src/tier1_anchors.zig) and
+    // the loopback wire tests (src/wire_test.zig). Own roots so they can reach
+    // internal functions the lib surface does not export.
+    const tier1_unit_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/tier1_anchors.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = false,
+    }) });
+    const wire_unit_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/wire_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = false,
+    }) });
+
     const run_lib_unit_tests = b.addRunArtifact(lib_unit_tests);
     const run_manifest_unit_tests = b.addRunArtifact(manifest_unit_tests);
     const run_security_unit_tests = b.addRunArtifact(security_unit_tests);
@@ -69,6 +85,8 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_manifest_unit_tests.step);
     test_step.dependOn(&run_security_unit_tests.step);
     test_step.dependOn(&run_head_status_unit_tests.step);
+    test_step.dependOn(&b.addRunArtifact(tier1_unit_tests).step);
+    test_step.dependOn(&b.addRunArtifact(wire_unit_tests).step);
 
     // Helper function to create executable with http-sentinel import
     const addExample = struct {
@@ -223,18 +241,30 @@ pub fn build(b: *std.Build) void {
         "URL the Zigix demo fetches (default plaintext http:// — milestone 1)",
     ) orelse "http://example.com/";
 
-    // Default cert-validation epoch: 2025-01-01T00:00:00Z in nanoseconds.
-    // Used only on the https:// path, to stand in for Zigix's not-yet-real
-    // wall clock. Override with -Dzigix-cert-epoch-ns once an RTC lands.
+    // 0 validates certificates against the kernel's real-time clock (Zigix
+    // has a real RTC on both architectures). A non-zero value pins the
+    // validation time instead.
     const zigix_cert_epoch_ns = b.option(
         i64,
         "zigix-cert-epoch-ns",
-        "TLS cert-validation timestamp in ns since Unix epoch (https:// only)",
-    ) orelse 1_735_689_600_000_000_000;
+        "Pin TLS cert-validation time, ns since Unix epoch (https:// only; 0 = real clock)",
+    ) orelse 0;
+
+    // Trust anchors compiled into the demo, so HTTPS needs no CA files on the
+    // Zigix image and the system trust store is never read.
+    const zigix_ca_pem = b.option(
+        std.Build.LazyPath,
+        "zigix-ca-pem",
+        "PEM bundle of trust anchors embedded in the Zigix demo (default: ISRG Root X1)",
+    ) orelse b.path("src/testdata/isrg-root-x1.pem");
 
     const zigix_opts = b.addOptions();
     zigix_opts.addOption([]const u8, "zigix_url", zigix_url);
     zigix_opts.addOption(i96, "zigix_cert_epoch_ns", zigix_cert_epoch_ns);
+
+    const zigix_ca_files = b.addWriteFiles();
+    _ = zigix_ca_files.addCopyFile(zigix_ca_pem, "ca.pem");
+    const zigix_ca_module = zigix_ca_files.add("zigix_ca.zig", "pub const pem = @embedFile(\"ca.pem\");\n");
 
     const zigix_target = b.resolveTargetQuery(.{
         .cpu_arch = zigix_arch,
@@ -257,6 +287,7 @@ pub fn build(b: *std.Build) void {
     });
     zigix_exe_module.addImport("http-sentinel", zigix_lib_module);
     zigix_exe_module.addOptions("build_options", zigix_opts);
+    zigix_exe_module.addAnonymousImport("zigix_ca", .{ .root_source_file = zigix_ca_module });
 
     const zigix_exe = b.addExecutable(.{
         .name = "zigix-sentinel-demo",
@@ -264,4 +295,28 @@ pub fn build(b: *std.Build) void {
     });
     const zigix_step = b.step("zigix", "Build the Zigix userspace HTTP demo (.linux/.none, no libc)");
     zigix_step.dependOn(&b.addInstallArtifact(zigix_exe, .{}).step);
+
+    // ------------------------------------------------------------------
+    // No-C gate (tools/no_c_gate.zig): every .zig/.zon file free of C
+    // bindings, libc and C sources, and the Linux-ABI artifacts static with
+    // no PT_INTERP and no DT_NEEDED. Part of `zig build test`.
+    // ------------------------------------------------------------------
+    const gate_exe = b.addExecutable(.{
+        .name = "no-c-gate",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/no_c_gate.zig"),
+            .target = b.graph.host,
+            .optimize = Optimize.Debug,
+        }),
+    });
+    const run_gate = b.addRunArtifact(gate_exe);
+    run_gate.addDirectoryArg(b.path("."));
+    run_gate.addArtifactArg(zigix_exe);
+    run_gate.addArtifactArg(recon_exe);
+    run_gate.expectExitCode(0);
+    run_gate.addCheck(.{ .expect_stdout_match = "no-c-gate: ok (" });
+    const gate_step = b.step("no-c", "Fail if any C, libc or dynamic linking reaches http_sentinel");
+    gate_step.dependOn(&run_gate.step);
+    test_step.dependOn(&run_gate.step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gate_exe.root_module })).step);
 }

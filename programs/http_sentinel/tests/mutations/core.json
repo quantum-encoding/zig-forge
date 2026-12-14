@@ -1,0 +1,452 @@
+[
+  {
+    "id": "H4-prefix-len",
+    "finding": "H4",
+    "expect": "block edges",
+    "file": "src/net_policy.zig",
+    "find": ".{ .net = .{ 172, 16, 0, 0 }, .len = 12 }",
+    "replace": ".{ .net = .{ 172, 16, 0, 0 }, .len = 11 }"
+  },
+  {
+    "id": "H4-cgnat-row",
+    "finding": "H4",
+    "expect": "IANA IPv4 special-purpose registry: Globally Reachable=False",
+    "file": "src/net_policy.zig",
+    "find": "    .{ .net = .{ 100, 64, 0, 0 }, .len = 10 }, // RFC 6598 shared address space\n",
+    "replace": ""
+  },
+  {
+    "id": "H4-linklocal-row",
+    "finding": "H4",
+    "expect": "IANA IPv4 special-purpose registry: Globally Reachable=False",
+    "file": "src/net_policy.zig",
+    "find": "    .{ .net = .{ 169, 254, 0, 0 }, .len = 16 }, // RFC 3927 link-local\n",
+    "replace": ""
+  },
+  {
+    "id": "H4-v4mapped",
+    "finding": "H4",
+    "expect": "CPython ipaddress golden: global addresses are allowed",
+    "file": "src/net_policy.zig",
+    "find": "    if (std.mem.eql(u8, a[0..10], &zero10) and a[10] == 0xff and a[11] == 0xff)\n        return isSpecialPurpose4(a[12..16].*);\n",
+    "replace": ""
+  },
+  {
+    "id": "H4-nat64-embedded",
+    "finding": "H4",
+    "expect": "IANA IPv6 special-purpose registry: Globally Reachable=True",
+    "file": "src/net_policy.zig",
+    "find": "    if (std.mem.eql(u8, a[0..12], &[_]u8{ 0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0 }))\n        return isSpecialPurpose4(a[12..16].*);\n",
+    "replace": ""
+  },
+  {
+    "id": "H4-global-unicast",
+    "finding": "H4",
+    "expect": "IANA IPv6 special-purpose registry: Globally Reachable=False",
+    "file": "src/net_policy.zig",
+    "find": "    if ((a[0] & 0xe0) != 0x20) return true;\n",
+    "replace": ""
+  },
+  {
+    "id": "H4-6to4-row",
+    "finding": "H4",
+    "expect": "CPython ipaddress golden: every non-global address is refused",
+    "file": "src/net_policy.zig",
+    "find": "    .{ .net = hex16(\"20020000000000000000000000000000\"), .len = 16 }, // RFC 3056 6to4, deprecated relays (RFC 7526)\n",
+    "replace": ""
+  },
+  {
+    "id": "H4-octal",
+    "finding": "H4",
+    "expect": "WHATWG URL IPv4 parser",
+    "file": "src/net_policy.zig",
+    "find": "        digits = digits[1..];\n        radix = 8;",
+    "replace": "        radix = 10;"
+  },
+  {
+    "id": "H4-hex",
+    "finding": "H4",
+    "expect": "WHATWG URL IPv4 parser",
+    "file": "src/net_policy.zig",
+    "find": "        radix = 16;\n        if (digits.len == 0) return 0;",
+    "replace": "        radix = 10;\n        if (digits.len == 0) return 0;"
+  },
+  {
+    "id": "H4-shorthand",
+    "finding": "H4",
+    "expect": "WHATWG URL IPv4 parser",
+    "file": "src/net_policy.zig",
+    "find": "    const last_limit: u64 = @as(u64, 1) << @intCast(8 * (5 - count));",
+    "replace": "    const last_limit: u64 = if (count == 4) 256 else 0;"
+  },
+  {
+    "id": "H4-trailing-dot-name",
+    "finding": "H4",
+    "expect": "H4 bypass table",
+    "file": "src/net_policy.zig",
+    "find": "    while (host.len > 0 and host[host.len - 1] == '.') host = host[0 .. host.len - 1];\n    if (host.len == 0) return true;\n    return isLocalName(host);",
+    "replace": "    return isLocalName(host);"
+  },
+  {
+    "id": "H4-localhost-name",
+    "finding": "H4",
+    "expect": "H4 bypass table",
+    "file": "src/net_policy.zig",
+    "find": "    const exact = [_][]const u8{ \"localhost\", \"metadata.google.internal\", \"metadata\" };",
+    "replace": "    const exact = [_][]const u8{ \"metadata.google.internal\", \"metadata\" };"
+  },
+  {
+    "id": "H4-percent-host",
+    "finding": "H4",
+    "expect": "H4 bypass table",
+    "file": "src/net_policy.zig",
+    "find": "        .percent_encoded => |s| blk: {\n            var o: usize = 0;",
+    "replace": "        .percent_encoded => |s| blk: {\n            if (true) break :blk s;\n            var o: usize = 0;"
+  },
+  {
+    "id": "H4-rebinding-all-answers",
+    "finding": "H4",
+    "expect": "H4: resolver answers are refused if any one is special-purpose",
+    "file": "src/net_policy.zig",
+    "find": "    for (addrs) |addr| if (isSpecialPurpose(addr)) return error.SsrfBlocked;",
+    "replace": "    if (isSpecialPurpose(addrs[0])) return error.SsrfBlocked;"
+  },
+  {
+    "id": "H4-every-entry-point",
+    "finding": "H4",
+    "expect": "H4: public_only refuses a special-purpose target on every entry point",
+    "file": "src/http_client.zig",
+    "find": "                .public_only => true,",
+    "replace": "                .public_only => hops > 0,"
+  },
+  {
+    "id": "L3-tchar",
+    "finding": "L3",
+    "expect": "RFC 9110 §5.6.2: a header name is exactly 1*tchar",
+    "file": "src/http_client.zig",
+    "find": "        '!', '#', '$', '%', '&', '\\'', '*', '+', '-', '.', '^', '_', '`', '|', '~' => true,",
+    "replace": "        '!', '#', '$', '%', '&', '\\'', '*', '+', '-', '.', '^', '_', '`', '|', '~', ' ' => true,"
+  },
+  {
+    "id": "L3-value-ctl",
+    "finding": "L3",
+    "expect": "RFC 9110 §5.5: a header value",
+    "file": "src/http_client.zig",
+    "find": "        '\\t', ' ', 0x21...0x7e, 0x80...0xff => {},",
+    "replace": "        '\\t', ' ', 0x21...0x7f, 0x80...0xff => {},"
+  },
+  {
+    "id": "L3-validate-call",
+    "finding": "L3",
+    "expect": "refused before any connection",
+    "file": "src/http_client.zig",
+    "find": "        if (!isValidHeaderName(header.name)) return error.InvalidHeader;\n        if (!isValidHeaderValue(header.value)) return error.InvalidHeader;",
+    "replace": "        _ = header;"
+  },
+  {
+    "id": "N1-cross-origin-strip",
+    "finding": "N1",
+    "expect": "CVE-2022-27776",
+    "file": "src/http_client.zig",
+    "find": "            const cross_origin = !sameOrigin(uri, next);",
+    "replace": "            const cross_origin = false;"
+  },
+  {
+    "id": "N1-origin-port",
+    "finding": "N1",
+    "expect": "CVE-2022-27776",
+    "file": "src/http_client.zig",
+    "find": "    if (pa != pb) return false;\n",
+    "replace": ""
+  },
+  {
+    "id": "N1-redirect-303",
+    "finding": "N1",
+    "expect": "303 turns POST into GET",
+    "file": "src/http_client.zig",
+    "find": "                .see_other => method != .HEAD,",
+    "replace": "                .see_other => false,"
+  },
+  {
+    "id": "N1-redirect-307",
+    "finding": "N1",
+    "expect": "307 and 308 keep the method and the body",
+    "file": "src/http_client.zig",
+    "find": "                .moved_permanently, .found => method == .POST,\n                else => false,",
+    "replace": "                .moved_permanently, .found => method == .POST,\n                else => method == .POST,"
+  },
+  {
+    "id": "N1-content-fields",
+    "finding": "N1",
+    "expect": "303 turns POST into GET",
+    "file": "src/http_client.zig",
+    "find": "                    if (drop_content and std.ascii.startsWithIgnoreCase(h.name, \"content-\")) continue;\n",
+    "replace": ""
+  },
+  {
+    "id": "N1-redirect-limit",
+    "finding": "N1",
+    "expect": "redirect limit",
+    "file": "src/http_client.zig",
+    "find": "            if (hops >= max_redirects) return error.TooManyRedirects;",
+    "replace": "            if (hops > max_redirects) return error.TooManyRedirects;"
+  },
+  {
+    "id": "N1-no-redirect",
+    "finding": "N1",
+    "expect": "redirect limit",
+    "file": "src/http_client.zig",
+    "find": "        return self.requestBuffered(.GET, url, headers, null, .{ .max_redirects = 0 });",
+    "replace": "        return self.requestBuffered(.GET, url, headers, null, .{ .max_redirects = 1 });"
+  },
+  {
+    "id": "N1-downgrade",
+    "finding": "N1",
+    "expect": "https may not fall back to http",
+    "file": "src/http_client.zig",
+    "find": "    if (std.ascii.eqlIgnoreCase(current.scheme, \"https\") and !std.ascii.eqlIgnoreCase(next.scheme, \"https\"))\n        return error.InsecureRedirect;\n",
+    "replace": ""
+  },
+  {
+    "id": "N2-duplicate-std-headers",
+    "finding": "N2",
+    "expect": "a caller header std also emits is sent once",
+    "file": "src/http_client.zig",
+    "find": "        if (slot) |v| {\n            // RFC 9110 §5.3: none of these is a list field; the first wins.\n            if (v.* == .default) v.* = .{ .override = h.value };\n        } else {",
+    "replace": "        if (slot) |_| {\n            try extra.append(gpa, h);\n        } else {"
+  },
+  {
+    "id": "M4-trailer",
+    "finding": "M4",
+    "expect": "M4: a gzip body that fails to decode",
+    "file": "src/http_client.zig",
+    "find": "        try verifyTrailer(coding, &decompress, data);\n",
+    "replace": ""
+  },
+  {
+    "id": "M4-raw-body",
+    "finding": "M4",
+    "expect": "M4: a gzip body that fails to decode",
+    "file": "src/http_client.zig",
+    "find": "        const reader = response.readerDecompressing(&transfer_buffer, &decompress, &decompress_buffer);\n        const data = reader.allocRemaining",
+    "replace": "        const reader = response.reader(&transfer_buffer);\n        const data = reader.allocRemaining"
+  },
+  {
+    "id": "M4-zlib-trailer",
+    "finding": "M4",
+    "expect": "RFC 9110 §8.4.1.2 deflate",
+    "file": "src/http_client.zig",
+    "find": "                if (t.adler != std.hash.Adler32.hash(decoded)) return error.CorruptBody;",
+    "replace": "                if (t.adler == std.hash.Adler32.hash(decoded)) return error.CorruptBody;"
+  },
+  {
+    "id": "body-cap",
+    "finding": "I3",
+    "expect": "max_body_size: an oversized body is an error",
+    "file": "src/http_client.zig",
+    "find": "        const data = reader.allocRemaining(self.allocator, std.Io.Limit.limited(max_body_size)) catch |err| switch (err) {",
+    "replace": "        const data = reader.allocRemaining(self.allocator, std.Io.Limit.limited(max_body_size)) catch |err| if (err == error.StreamTooLong) return self.allocator.alloc(u8, 0) else switch (err) {"
+  },
+  {
+    "id": "Z3-no-fs-scan",
+    "finding": "Z3",
+    "expect": "an HTTPS request never reads the filesystem trust store",
+    "edits": [
+      {
+        "file": "src/http_client.zig",
+        "find": "        if (self.client.now == null) self.client.now = std.Io.Timestamp.now(self.io_handle, .real);\n",
+        "replace": ""
+      },
+      {
+        "file": "src/http_client.zig",
+        "find": "        self.setCaBundle(bundle);\n        self.client.now = now;\n    }\n\n    /// Get the Io",
+        "replace": "        self.setCaBundle(bundle);\n    }\n\n    /// Get the Io"
+      }
+    ]
+  },
+  {
+    "id": "Z3-bundle-replaced",
+    "finding": "Z3",
+    "expect": "an HTTPS request never reads the filesystem trust store",
+    "file": "src/http_client.zig",
+    "find": "        self.client.ca_bundle.deinit(self.allocator);\n        self.client.ca_bundle = bundle;",
+    "replace": "        self.client.ca_bundle.deinit(self.allocator);\n        self.client.ca_bundle = bundle;\n        self.client.ca_bundle.deinit(self.allocator);\n        self.client.ca_bundle = .empty;"
+  },
+  {
+    "id": "HEAD-status",
+    "finding": "HEAD",
+    "expect": "HEAD reports the server's real status",
+    "file": "src/http_client.zig",
+    "find": "        return .{ .status = status, .body = data, .allocator = self.allocator };\n    }\n\n    // ------------------------------------------------------------------\n    // SSE",
+    "replace": "        return .{ .status = if (method == .HEAD) .ok else status, .body = data, .allocator = self.allocator };\n    }\n\n    // ------------------------------------------------------------------\n    // SSE"
+  },
+  {
+    "id": "RFC9112-content-length",
+    "finding": "RFC9112",
+    "expect": "a POST body is framed by a Content-Length",
+    "file": "src/http_client.zig",
+    "find": "                ex.req.transfer_encoding = .{ .content_length = b.len };\n                var body_writer = try ex.req.sendBodyUnflushed(&.{});\n                try body_writer.writer.writeAll(b);",
+    "replace": "                ex.req.transfer_encoding = .{ .content_length = b.len -| 1 };\n                var body_writer = try ex.req.sendBodyUnflushed(&.{});\n                try body_writer.writer.writeAll(b[0 .. b.len -| 1]);"
+  },
+  {
+    "id": "RFC9112-extra-headers",
+    "finding": "RFC9112",
+    "expect": "request-line is method SP origin-form",
+    "file": "src/http_client.zig",
+    "find": "                .extra_headers = split.extra,",
+    "replace": "                .extra_headers = &.{},"
+  },
+  {
+    "id": "SSE-done-stops",
+    "finding": "SSE",
+    "expect": "postSseStream: WHATWG example streams",
+    "file": "src/http_client.zig",
+    "find": "            if (!callback(event, ctx) or event.done) break;",
+    "replace": "            if (!callback(event, ctx)) break;"
+  },
+  {
+    "id": "SSE-error-capture",
+    "finding": "SSE",
+    "expect": "an error status captures the body",
+    "file": "src/http_client.zig",
+    "find": "            self.last_sse_error_body = err_buf.toOwnedSlice() catch null;",
+    "replace": "            self.last_sse_error_body = null;"
+  },
+  {
+    "id": "SSE-stream-decoding",
+    "finding": "SSE",
+    "expect": "the *StreamToWriter family",
+    "file": "src/http_client.zig",
+    "find": "        const reader = response.readerDecompressing(&transfer_buffer, &decompress, &decompress_buffer);\n        const n = reader.streamRemaining(dest)",
+    "replace": "        _ = &decompress;\n        _ = &decompress_buffer;\n        const reader = response.reader(&transfer_buffer);\n        const n = reader.streamRemaining(dest)"
+  },
+  {
+    "id": "SSE-join-lf",
+    "finding": "SSE",
+    "expect": "WHATWG SSE example 1",
+    "file": "src/sse.zig",
+    "find": "            p.data.items.len -= 1;\n",
+    "replace": ""
+  },
+  {
+    "id": "SSE-one-space",
+    "finding": "SSE",
+    "expect": "WHATWG SSE example 2",
+    "file": "src/sse.zig",
+    "find": "            if (value.len > 0 and value[0] == ' ') value = value[1..];",
+    "replace": "            value = std.mem.trimStart(u8, value, \" \");"
+  },
+  {
+    "id": "SSE-cr-eol",
+    "finding": "SSE",
+    "expect": "end-of-line = CRLF / LF / CR",
+    "file": "src/sse.zig",
+    "find": "            if (byte == '\\r' or byte == '\\n') {",
+    "replace": "            if (byte == '\\n') {"
+  },
+  {
+    "id": "SSE-bom",
+    "finding": "SSE",
+    "expect": "end-of-line = CRLF / LF / CR",
+    "file": "src/sse.zig",
+    "find": "                if (std.mem.eql(u8, head, bom)) reader.toss(bom.len);",
+    "replace": "                _ = head;"
+  },
+  {
+    "id": "SSE-eof-discard",
+    "finding": "SSE",
+    "expect": "last block needs a blank line",
+    "file": "src/sse.zig",
+    "find": "                error.EndOfStream => return null,\n                error.ReadFailed => return error.ReadFailed,\n            };\n            if (s.after_cr)",
+    "replace": "                error.EndOfStream => return s.parser.feedLine(gpa, \"\"),\n                error.ReadFailed => return error.ReadFailed,\n            };\n            if (s.after_cr)"
+  },
+  {
+    "id": "SSE-event-name",
+    "finding": "SSE",
+    "expect": "the event field names the event",
+    "file": "src/sse.zig",
+    "find": "        } else if (std.mem.eql(u8, field, \"event\")) {",
+    "replace": "        } else if (std.mem.eql(u8, field, \"evnt\")) {"
+  },
+  {
+    "id": "CA-expired-skip",
+    "finding": "Z3",
+    "expect": "a certificate past its Not After is skipped",
+    "file": "src/ca.zig",
+    "find": "        try bundle.parseCert(gpa, decoded_start, now_sec);",
+    "replace": "        try bundle.parseCert(gpa, decoded_start, 0);"
+  },
+  {
+    "id": "CA-no-blocks",
+    "finding": "Z3",
+    "expect": "malformed blocks are errors",
+    "file": "src/ca.zig",
+    "find": "    if (blocks == 0) return error.NoCertificates;\n",
+    "replace": ""
+  },
+  {
+    "id": "CA-missing-end",
+    "finding": "Z3",
+    "expect": "malformed blocks are errors",
+    "file": "src/ca.zig",
+    "find": "        const body_end = std.mem.indexOfPos(u8, pem, body_start, end_marker) orelse\n            return error.MissingEndCertificateMarker;",
+    "replace": "        const body_end = std.mem.indexOfPos(u8, pem, body_start, end_marker) orelse pem.len;"
+  },
+  {
+    "id": "B64-alphabet",
+    "finding": "B64",
+    "expect": "RFC 4648 §4/§5 alphabets",
+    "file": "src/encoding/base64.zig",
+    "find": "const url_safe = std.base64.url_safe_no_pad;",
+    "replace": "const url_safe = std.base64.standard_no_pad;"
+  },
+  {
+    "id": "B64-standard",
+    "finding": "B64",
+    "expect": "RFC 4648 §10: base64 encode and decode",
+    "file": "src/encoding/base64.zig",
+    "find": "pub fn encode(allocator: Allocator, data: []const u8) Allocator.Error![]u8 {\n    const encoded_len = standard.Encoder.calcSize(data.len);\n    const result = try allocator.alloc(u8, encoded_len);\n    _ = standard.Encoder.encode(result, data);",
+    "replace": "pub fn encode(allocator: Allocator, data: []const u8) Allocator.Error![]u8 {\n    const encoded_len = url_safe.Encoder.calcSize(data.len);\n    const result = try allocator.alloc(u8, encoded_len);\n    _ = url_safe.Encoder.encode(result, data);"
+  },
+  {
+    "id": "B64-len-url",
+    "finding": "B64",
+    "expect": "§5 + §3.2: base64url without padding",
+    "file": "src/encoding/base64.zig",
+    "find": "pub fn calcEncodedLenUrl(input_len: usize) usize {\n    return url_safe.Encoder.calcSize(input_len);",
+    "replace": "pub fn calcEncodedLenUrl(input_len: usize) usize {\n    return standard.Encoder.calcSize(input_len);"
+  },
+  {
+    "id": "NOC-extern-c",
+    "finding": "NOC",
+    "expect": "no-c-gate: FAIL",
+    "file": "src/sse.zig",
+    "find": "pub const bom = \"\\xEF\\xBB\\xBF\";",
+    "replace": "pub const bom = \"\\xEF\\xBB\\xBF\";\n// extern \"c\" fn write(fd: c_int, buf: [*]const u8, n: usize) isize;"
+  },
+  {
+    "id": "NOC-link-libc",
+    "finding": "NOC",
+    "expect": "no-c-gate: FAIL",
+    "file": "build.zig",
+    "find": "    const http_sentinel_module = b.addModule(\"http-sentinel\", .{\n        .root_source_file = b.path(\"src/lib.zig\"),\n        .target = target,\n        .optimize = optimize,\n        .link_libc = false,",
+    "replace": "    const http_sentinel_module = b.addModule(\"http-sentinel\", .{\n        .root_source_file = b.path(\"src/lib.zig\"),\n        .target = target,\n        .optimize = optimize,\n        .link_libc = true,"
+  },
+  {
+    "id": "NOC-elf-interp",
+    "finding": "NOC",
+    "expect": "PT_INTERP=true",
+    "edits": [
+      {
+        "file": "build.zig",
+        "find": "    const zigix_target = b.resolveTargetQuery(.{\n        .cpu_arch = zigix_arch,\n        .os_tag = .linux,\n        .abi = .none,\n    });",
+        "replace": "    const zigix_target = b.resolveTargetQuery(.{\n        .cpu_arch = zigix_arch,\n        .os_tag = .linux,\n        .abi = .gnu,\n    });"
+      },
+      {
+        "file": "build.zig",
+        "find": "    zigix_exe_module.addOptions(\"build_options\", zigix_opts);",
+        "replace": "    zigix_exe_module.addOptions(\"build_options\", zigix_opts);\n    @field(zigix_exe_module, \"link_\" ++ \"libc\") = true;"
+      }
+    ]
+  }
+]
