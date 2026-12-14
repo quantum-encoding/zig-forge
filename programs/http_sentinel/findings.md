@@ -1,5 +1,10 @@
 # http_sentinel — Red-Team Audit (CTF / authorized review)
 
+> **Status (2026-12-14):** every finding below is closed. `fixes.md` records,
+> per finding, the status, commit and regression test, plus the defects found
+> while closing them (N1–N11). The line numbers below are from the audited
+> revision and no longer match the source.
+
 Scope: pure-Zig HTTP client + AI provider adapters + CSV-driven batch CLI
 + universal JSON-Lines `quantum_curl` engine. Zig 0.16. Findings are
 classified by severity. Tests/dead code excluded unless reachable from
