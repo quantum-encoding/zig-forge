@@ -106,6 +106,8 @@ zigix-public/limine/
 .env
 .env.*
 *.pem
+# A public root certificate (no private key) used as a test anchor.
+!programs/http_sentinel/src/testdata/isrg-root-x1.pem
 *.key
 *.p12
 *.pfx
