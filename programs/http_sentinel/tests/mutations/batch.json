@@ -1,0 +1,250 @@
+[
+  {
+    "id": "H3-absolute",
+    "finding": "H3",
+    "file": "src/batch/writer.zig",
+    "find": "    if (path[0] == '/' or path[0] == '\\\\') return error.AbsolutePath;\n",
+    "replace": "    if (false) return error.AbsolutePath;\n",
+    "expect": "validateOutputPath: absolute, drive and UNC paths refused"
+  },
+  {
+    "id": "H3-dotdot",
+    "finding": "H3",
+    "file": "src/batch/writer.zig",
+    "find": "        if (std.mem.eql(u8, component, \"..\")) return error.PathTraversal;\n",
+    "replace": "        if (false) return error.PathTraversal;\n",
+    "expect": "validateOutputPath: .. components refused with either separator"
+  },
+  {
+    "id": "H3-exclusive",
+    "finding": "H3",
+    "file": "src/batch/writer.zig",
+    "find": "const file = try parent.dir.createFile(io, parent.name, .{ .exclusive = true });",
+    "replace": "const file = try parent.dir.createFile(io, parent.name, .{ .exclusive = false });",
+    "expect": "writeResultsIn: existing file is not overwritten"
+  },
+  {
+    "id": "H3-final-symlink",
+    "finding": "H3",
+    "file": "src/batch/writer.zig",
+    "find": "const file = try parent.dir.createFile(io, parent.name, .{ .exclusive = true });",
+    "replace": "const file = try parent.dir.createFile(io, parent.name, .{ .exclusive = false });",
+    "expect": "writeResultsIn: symlink as the output file is refused, its target untouched"
+  },
+  {
+    "id": "H3-parent-symlink",
+    "finding": "H3",
+    "file": "src/batch/writer.zig",
+    "find": "const sub = try parent.dir.openDir(io, name, .{ .follow_symlinks = false });",
+    "replace": "const sub = try parent.dir.openDir(io, name, .{ .follow_symlinks = true });",
+    "expect": "writeResultsIn: symlinked parent directory is refused"
+  },
+  {
+    "id": "L4-writer-relative",
+    "finding": "L4",
+    "file": "src/batch/writer.zig",
+    "find": "    var parent = try openParentNoFollow(io, base, path);\n    defer parent.close(io);\n\n    const file =",
+    "replace": "    _ = base;\n    var parent: Parent = .{ .dir = try std.Io.Dir.openDirAbsolute(io, std.fs.path.dirname(path) orelse \".\", .{}), .owned = true, .name = std.fs.path.basename(path) };\n    defer parent.close(io);\n\n    const file =",
+    "expect": "writeResultsIn: relative path under the base directory is written"
+  },
+  {
+    "id": "L4-csv-relative",
+    "finding": "L4",
+    "file": "src/batch/csv_parser.zig",
+    "find": "    const content = try base.readFileAlloc(io, file_path, allocator, std.Io.Limit.limited(MAX_CSV_BYTES));\n",
+    "replace": "    _ = base;\n    var legacy = try std.Io.Dir.openDirAbsolute(io, std.fs.path.dirname(file_path) orelse \".\", .{});\n    defer legacy.close(io);\n    const content = try legacy.readFileAlloc(io, std.fs.path.basename(file_path), allocator, std.Io.Limit.limited(MAX_CSV_BYTES));\n",
+    "expect": "parseFileIn: relative path resolves against the base directory"
+  },
+  {
+    "id": "N-csv-blind-free",
+    "finding": "csv parseRow (new)",
+    "file": "src/batch/csv_parser.zig",
+    "find": "        .prompt = \"\",\n        .allocator = allocator,\n    };\n    // `prompt` is owned only once `has_prompt` is set.\n    var has_provider = false;\n    var has_prompt = false;\n    errdefer {\n        if (has_prompt) allocator.free(request.prompt);\n",
+    "replace": "        .prompt = undefined,\n        .allocator = allocator,\n    };\n    // `prompt` is owned only once `has_prompt` is set.\n    var has_provider = false;\n    var has_prompt = false;\n    errdefer {\n        if (@intFromPtr(request.prompt.ptr) != 0) allocator.free(request.prompt);\n",
+    "expect": "a row rejected before its prompt is read is skipped, not freed blind"
+  },
+  {
+    "id": "N-csv-header-leak",
+    "finding": "csv parseContent (new)",
+    "file": "src/batch/csv_parser.zig",
+    "find": "    defer {\n        for (header) |name| allocator.free(name);\n        allocator.free(header);\n    }\n",
+    "replace": "    defer allocator.free(header);\n",
+    "expect": "parse simple CSV"
+  },
+  {
+    "id": "N-csv-dup-column-leak",
+    "finding": "csv parseRow (new)",
+    "file": "src/batch/csv_parser.zig",
+    "find": "            if (has_prompt) allocator.free(request.prompt);\n            request.prompt = prompt;\n",
+    "replace": "            request.prompt = prompt;\n",
+    "expect": "a repeated prompt column keeps the last value without leaking"
+  },
+  {
+    "id": "L4-manifest-relative",
+    "finding": "L4",
+    "file": "src/engine/manifest.zig",
+    "find": "    const content = try base.readFileAlloc(io, path, allocator, std.Io.Limit.limited(MAX_MANIFEST_BYTES));\n",
+    "replace": "    _ = base;\n    var legacy = try std.Io.Dir.openDirAbsolute(io, std.fs.path.dirname(path) orelse \".\", .{});\n    defer legacy.close(io);\n    const content = try legacy.readFileAlloc(io, std.fs.path.basename(path), allocator, std.Io.Limit.limited(MAX_MANIFEST_BYTES));\n",
+    "expect": "loadJsonLinesFile: relative manifest path resolves against the base directory"
+  },
+  {
+    "id": "C3-missing-id",
+    "finding": "C3",
+    "file": "src/engine/manifest.zig",
+    "find": "    const id_str = (try jsonStringField(obj, \"id\")) orelse return error.InvalidJson;\n",
+    "replace": "    const id_str = (try jsonStringField(obj, \"id\")) orelse \"missing\";\n",
+    "expect": "parseRequestManifest: missing id rejected, not panicked"
+  },
+  {
+    "id": "C3-wrong-type",
+    "finding": "C3",
+    "file": "src/engine/manifest.zig",
+    "find": "    if (v != .string) return error.InvalidJson;\n    return v.string;\n",
+    "replace": "    return v.string;\n",
+    "expect": "parseRequestManifest: id with wrong type rejected"
+  },
+  {
+    "id": "C3-negative-int",
+    "finding": "C3",
+    "file": "src/engine/manifest.zig",
+    "find": "    if (v.integer < 0) return error.InvalidJson;\n",
+    "replace": "    if (false) return error.InvalidJson;\n",
+    "expect": "parseRequestManifest: negative timeout_ms rejected"
+  },
+  {
+    "id": "C3-clamp",
+    "finding": "C3",
+    "file": "src/engine/manifest.zig",
+    "find": "    if (u > @as(u64, max)) return @as(T, max);\n",
+    "replace": "    if (false) return @as(T, max);\n",
+    "expect": "parseRequestManifest: huge max_retries clamped, not wrapped"
+  },
+  {
+    "id": "C3-header-type",
+    "finding": "C3",
+    "file": "src/engine/manifest.zig",
+    "find": "            if (entry.value_ptr.* != .string) return error.InvalidJson;\n",
+    "replace": "            if (false) return error.InvalidJson;\n",
+    "expect": "parseRequestManifest: header with non-string value rejected"
+  },
+  {
+    "id": "L1-id-escape",
+    "finding": "L1",
+    "file": "src/engine/manifest.zig",
+    "find": "        for (self.id) |c| {\n",
+    "replace": "        try writer.writeAll(self.id);\n        for (@as([]const u8, \"\")) |c| {\n",
+    "expect": "ResponseManifest.toJsonString: hostile id is escaped, output is one line"
+  },
+  {
+    "id": "M6-name",
+    "finding": "M6",
+    "file": "src/engine/core.zig",
+    "find": "        if (!http_client_mod.isValidHeaderName(entry.key_ptr.*)) return error.InvalidHeaderName;\n",
+    "replace": "        _ = entry.key_ptr;\n",
+    "expect": "validateManifestHeaders: names outside RFC 9110 tchar refused"
+  },
+  {
+    "id": "M6-value",
+    "finding": "M6",
+    "file": "src/engine/core.zig",
+    "find": "        if (!http_client_mod.isValidHeaderValue(entry.value_ptr.*)) return error.InvalidHeaderValue;\n",
+    "replace": "        _ = entry.value_ptr;\n",
+    "expect": "validateManifestHeaders: CR, LF, NUL and DEL in values refused"
+  },
+  {
+    "id": "M6-before-retry",
+    "finding": "M6",
+    "file": "src/engine/core.zig",
+    "find": "            validateManifestHeaders(request.headers) catch |err| {\n",
+    "replace": "            validateManifestHeaders(null) catch |err| {\n",
+    "expect": "Engine: manifest line with an invalid header name is refused per request, not retried"
+  },
+  {
+    "id": "I2-engine-concurrency",
+    "finding": "I2",
+    "file": "src/engine/core.zig",
+    "find": "            if (self.config.max_concurrency == 0 or self.config.max_concurrency > MAX_CONCURRENCY)\n",
+    "replace": "            if (false)\n",
+    "expect": "Engine.processBatch: concurrency 0 and above the cap refused"
+  },
+  {
+    "id": "I2-batch-retry",
+    "finding": "I2",
+    "file": "src/batch/executor.zig",
+    "find": "        if (self.config.retry_count > types.MAX_RETRY_COUNT) return error.InvalidRetryCount;\n",
+    "replace": "        if (false) return error.InvalidRetryCount;\n",
+    "expect": "BatchExecutor.execute: concurrency and retry_count bounds refused before any request"
+  },
+  {
+    "id": "I2-batch-concurrency",
+    "finding": "I2",
+    "file": "src/batch/executor.zig",
+    "find": "        if (self.config.concurrency == 0 or self.config.concurrency > types.MAX_CONCURRENCY)\n",
+    "replace": "        if (self.config.concurrency == 0)\n",
+    "expect": "BatchExecutor.execute: concurrency and retry_count bounds refused before any request"
+  },
+  {
+    "id": "M1-prefix",
+    "finding": "M1",
+    "file": "src/batch/types.zig",
+    "find": "    if (startsFormula(field)) try out.append(allocator, '\\'');\n",
+    "replace": "    if (false) try out.append(allocator, '\\'');\n",
+    "expect": "quoteCsvField: OWASP CSV Injection escaped-output examples"
+  },
+  {
+    "id": "M1-control-leads",
+    "finding": "M1",
+    "file": "src/batch/types.zig",
+    "find": "        '=', '+', '-', '@', '\\t', '\\r', '\\n' => return true,\n",
+    "replace": "        '=', '+', '-', '@' => return true,\n",
+    "expect": "quoteCsvField: every OWASP formula-initiating character is neutralised"
+  },
+  {
+    "id": "M1-full-width",
+    "finding": "M1",
+    "file": "src/batch/types.zig",
+    "find": "    const full_width = [_][]const u8{ \"\\u{FF1D}\", \"\\u{FF0B}\", \"\\u{FF0D}\", \"\\u{FF20}\" };\n",
+    "replace": "    const full_width = [_][]const u8{};\n",
+    "expect": "quoteCsvField: every OWASP formula-initiating character is neutralised"
+  },
+  {
+    "id": "M1-rfc4180-dquote",
+    "finding": "M1",
+    "file": "src/batch/types.zig",
+    "find": "        if (c == '\"') try out.append(allocator, '\"');\n",
+    "replace": "        if (false) try out.append(allocator, '\"');\n",
+    "expect": "quoteCsvField: RFC 4180"
+  },
+  {
+    "id": "H6-exponent-clamp",
+    "finding": "H6",
+    "file": "src/retry/retry.zig",
+    "find": "    const exponent = @min(attempt, MAX_BACKOFF_EXPONENT);\n",
+    "replace": "    const exponent = attempt;\n",
+    "expect": "safeBackoffMs: hostile huge attempt doesn't overflow"
+  },
+  {
+    "id": "H6-saturating-mul",
+    "finding": "H6",
+    "file": "src/retry/retry.zig",
+    "find": "    const product = std.math.mul(u64, base_ms, shifted) catch return max_ms;\n",
+    "replace": "    const product = base_ms *% shifted;\n",
+    "expect": "safeBackoffMs: large base_ms saturates without wrap"
+  },
+  {
+    "id": "I4-config-rpm",
+    "finding": "I4",
+    "file": "src/retry/retry.zig",
+    "find": "            .rate_limiter = RateLimiter.init(config.max_requests_per_minute, io),\n",
+    "replace": "            .rate_limiter = RateLimiter.init(200, io),\n",
+    "expect": "rate limit comes from RetryConfig.max_requests_per_minute"
+  },
+  {
+    "id": "I4-zero-rpm",
+    "finding": "I4",
+    "file": "src/retry/retry.zig",
+    "find": "            if (self.max_tokens == 0) return 0;\n",
+    "replace": "            if (false) return 0;\n",
+    "expect": "max_requests_per_minute = 0 disables the limiter instead of dividing by zero"
+  }
+]

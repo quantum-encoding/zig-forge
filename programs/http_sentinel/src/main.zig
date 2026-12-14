@@ -94,8 +94,8 @@ pub fn main(init: std.process.Init) !void {
                 return error.MissingArgument;
             }
             batch_concurrency = try std.fmt.parseInt(u32, args[i], 10);
-            if (batch_concurrency == 0 or batch_concurrency > 200) {
-                std.debug.print("Error: --concurrency must be between 1 and 200\n", .{});
+            if (batch_concurrency == 0 or batch_concurrency > batch.types.MAX_CONCURRENCY) {
+                std.debug.print("Error: --concurrency must be between 1 and {d}\n", .{batch.types.MAX_CONCURRENCY});
                 return error.InvalidArgument;
             }
         } else if (std.mem.eql(u8, arg, "--full-responses")) {
@@ -107,13 +107,8 @@ pub fn main(init: std.process.Init) !void {
                 return error.MissingArgument;
             }
             batch_retry = try std.fmt.parseInt(u32, args[i], 10);
-            // Match the exponent ceiling enforced by retry.safeBackoffMs.
-            // Beyond ~30 retries the backoff is already capped at the per-
-            // request max, so additional attempts just hammer the upstream
-            // and pin a CPU. We refuse to start rather than silently
-            // letting the retry count run away.
-            if (batch_retry > 30) {
-                std.debug.print("Error: --retry must be <= 30 (saw {d})\n", .{batch_retry});
+            if (batch_retry > batch.types.MAX_RETRY_COUNT) {
+                std.debug.print("Error: --retry must be <= {d} (saw {d})\n", .{ batch.types.MAX_RETRY_COUNT, batch_retry });
                 return error.InvalidArgument;
             }
         } else if (std.mem.startsWith(u8, arg, "--")) {
@@ -175,6 +170,16 @@ pub fn main(init: std.process.Init) !void {
             break :blk generated;
         };
         defer if (batch_output == null) allocator.free(output_file);
+
+        // Refuse a bad or taken output path before any request is paid for.
+        {
+            var io_threaded: std.Io.Threaded = .init(allocator, .{});
+            defer io_threaded.deinit();
+            batch.writer.preflightOutputPath(io_threaded.io(), std.Io.Dir.cwd(), output_file) catch |err| {
+                std.debug.print("Error: output path '{s}': {t}\n", .{ output_file, err });
+                return err;
+            };
+        }
 
         // Create batch config
         const batch_config = batch.BatchConfig{

@@ -101,6 +101,8 @@ pub const RetryConfig = struct {
     enable_circuit_breaker: bool = true,
     circuit_failure_threshold: u32 = 10,
     circuit_recovery_timeout_ms: u64 = 60000,
+    /// Token-bucket rate limit across `execute` calls; 0 disables it.
+    max_requests_per_minute: u32 = 200,
 };
 
 pub const CircuitState = enum {
@@ -211,6 +213,7 @@ pub const RetryEngine = struct {
         }
 
         pub fn tryAcquire(self: *RateLimiter, tokens_needed: f64) bool {
+            if (self.max_tokens == 0) return true;
             self.mutex.lock();
             defer self.mutex.unlock();
 
@@ -224,6 +227,7 @@ pub const RetryEngine = struct {
         }
 
         pub fn getWaitTimeMs(self: *RateLimiter, tokens_needed: f64) u64 {
+            if (self.max_tokens == 0) return 0;
             self.mutex.lock();
             defer self.mutex.unlock();
 
@@ -234,8 +238,11 @@ pub const RetryEngine = struct {
             }
 
             const tokens_deficit = tokens_needed - self.tokens;
-            const wait_seconds = tokens_deficit / self.refill_rate;
-            return @intFromFloat(wait_seconds * 1000.0);
+            const wait_ms = tokens_deficit / self.refill_rate * 1000.0;
+            // A deficit larger than the bucket can never be met; report the
+            // largest wait instead of converting an out-of-range float.
+            const max_wait_ms: f64 = @floatFromInt(std.math.maxInt(u32));
+            return @intFromFloat(@min(@max(wait_ms, 0.0), max_wait_ms));
         }
 
         fn refillTokens(self: *RateLimiter) void {
@@ -254,7 +261,7 @@ pub const RetryEngine = struct {
             .allocator = allocator,
             .config = config,
             .circuit_breaker = if (config.enable_circuit_breaker) CircuitBreaker.init(config, io) else null,
-            .rate_limiter = RateLimiter.init(200, io),
+            .rate_limiter = RateLimiter.init(config.max_requests_per_minute, io),
             .io = io,
         };
     }
@@ -477,4 +484,31 @@ test "RetryEngine.getCircuitBreakerStatus: does not livelock on lock re-acquire"
     try std.testing.expectEqual(CircuitState.closed, status.state);
     try std.testing.expectEqual(@as(u32, 0), status.failure_count);
     try std.testing.expect(status.can_execute);
+}
+
+test "RetryEngine: rate limit comes from RetryConfig.max_requests_per_minute" {
+    var io_threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer io_threaded.deinit();
+    const io = io_threaded.io();
+
+    const default_engine = RetryEngine.init(std.testing.allocator, .{}, io);
+    try std.testing.expectEqual(@as(f64, 200), default_engine.rate_limiter.max_tokens);
+
+    var engine = RetryEngine.init(std.testing.allocator, .{ .max_requests_per_minute = 2 }, io);
+    try std.testing.expectEqual(@as(f64, 2), engine.rate_limiter.max_tokens);
+    try std.testing.expect(engine.rate_limiter.tryAcquire(1.0));
+    try std.testing.expect(engine.rate_limiter.tryAcquire(1.0));
+    // A third request inside the same minute has to wait about 30 s (2 rpm).
+    try std.testing.expect(!engine.rate_limiter.tryAcquire(1.0));
+    const wait_ms = engine.rate_limiter.getWaitTimeMs(1.0);
+    try std.testing.expect(wait_ms > 25_000 and wait_ms <= 30_000);
+}
+
+test "RetryEngine: max_requests_per_minute = 0 disables the limiter instead of dividing by zero" {
+    var io_threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer io_threaded.deinit();
+
+    var engine = RetryEngine.init(std.testing.allocator, .{ .max_requests_per_minute = 0 }, io_threaded.io());
+    try std.testing.expect(engine.rate_limiter.tryAcquire(1.0));
+    try std.testing.expectEqual(@as(u64, 0), engine.rate_limiter.getWaitTimeMs(1.0));
 }
