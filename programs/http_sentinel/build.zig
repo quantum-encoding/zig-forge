@@ -80,13 +80,17 @@ pub fn build(b: *std.Build) void {
     const run_manifest_unit_tests = b.addRunArtifact(manifest_unit_tests);
     const run_security_unit_tests = b.addRunArtifact(security_unit_tests);
     const run_head_status_unit_tests = b.addRunArtifact(head_status_unit_tests);
-    const test_step = b.step("test", "Run library tests");
-    test_step.dependOn(&run_lib_unit_tests.step);
-    test_step.dependOn(&run_manifest_unit_tests.step);
-    test_step.dependOn(&run_security_unit_tests.step);
-    test_step.dependOn(&run_head_status_unit_tests.step);
-    test_step.dependOn(&b.addRunArtifact(tier1_unit_tests).step);
-    test_step.dependOn(&b.addRunArtifact(wire_unit_tests).step);
+    // `unit` is every test root and the attack suite; `test` adds the no-C
+    // gate, which cross-compiles the release Zigix and recon ELFs.
+    const unit_step = b.step("unit", "Run every test root without the no-C gate");
+    unit_step.dependOn(&run_lib_unit_tests.step);
+    unit_step.dependOn(&run_manifest_unit_tests.step);
+    unit_step.dependOn(&run_security_unit_tests.step);
+    unit_step.dependOn(&run_head_status_unit_tests.step);
+    unit_step.dependOn(&b.addRunArtifact(tier1_unit_tests).step);
+    unit_step.dependOn(&b.addRunArtifact(wire_unit_tests).step);
+    const test_step = b.step("test", "Run every test root, the attack suite and the no-C gate");
+    test_step.dependOn(unit_step);
 
     // Helper function to create executable with http-sentinel import
     const addExample = struct {
@@ -139,7 +143,7 @@ pub fn build(b: *std.Build) void {
     // Wire the security attack suite into `zig build test` so the SSRF/CRLF/
     // redirect-limit/path-traversal regressions run in CI, not just as a
     // standalone `zig build attack` binary that nobody invokes.
-    test_step.dependOn(&run_attack.step);
+    unit_step.dependOn(&run_attack.step);
 
     // Benchmark suite
     const bench = addExample(b, "http-bench", "tests/bench.zig", target, optimize, http_sentinel_module);
