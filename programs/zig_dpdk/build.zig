@@ -68,11 +68,12 @@ pub fn build(b: *std.Build) void {
     const hw_step = b.step("hw-test", "Build VFIO hardware integration test");
     hw_step.dependOn(&b.addInstallArtifact(hw_test_exe, .{}).step);
 
-    // AF_XDP echo test and its traffic source (Linux targets; built only by
+    // AF_XDP echo test and its traffic sources (Linux targets; built only by
     // their own steps, so a plain `zig build` on another OS is unaffected).
     const net_tools = [_]struct { name: []const u8, root: []const u8, step: []const u8, desc: []const u8 }{
         .{ .name = "zig-dpdk-xdp-echo", .root = "src/xdp_echo_main.zig", .step = "xdp-echo", .desc = "Build the AF_XDP UDP echo test (run on the machine under test)" },
         .{ .name = "zig-dpdk-udp-probe", .root = "src/udp_probe_main.zig", .step = "udp-probe", .desc = "Build the UDP probe that sends to an echo and measures what returns" },
+        .{ .name = "zig-dpdk-xdp-blast", .root = "src/xdp_blast_main.zig", .step = "xdp-blast", .desc = "Build the AF_XDP traffic generator (sends through the driver, measures what an echo returns)" },
     };
     for (net_tools) |tool| {
         const tool_exe = b.addExecutable(.{

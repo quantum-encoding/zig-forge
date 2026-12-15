@@ -245,6 +245,9 @@ const AfXdpQueueData = struct {
     umem_base: [*]u8,
     pool: *MBufPool,
     outstanding_tx: u32,
+    /// Frames the FILL ring is short of: taken by RX and not yet replaced
+    /// because the pool was empty at the time. Made up on later bursts.
+    fill_deficit: u32,
 };
 
 // ── Device State ─────────────────────────────────────────────────────
@@ -343,6 +346,7 @@ fn afxdpInit(dev_config: *pmd.DeviceConfig) pmd.PmdError!*pmd.Device {
         q.pool = &afdev.pool;
         q.umem_base = @ptrCast(afdev.pool.base);
         q.outstanding_tx = 0;
+        q.fill_deficit = 0;
 
         // Create XDP socket and configure rings
         q.xsk_fd = linuxCreateXsk() orelse
@@ -430,10 +434,15 @@ fn afxdpRxBurst(queue: *pmd.RxQueue, bufs: []*MBuf, max_pkts: u16) u16 {
     if (count > 0) {
         q.rx.submitConsumer();
         queue.stats.recordRx(count, 0); // byte count filled by caller if needed
-
-        // Refill FILL ring with fresh frames from pool
-        refillFillRing(q, count);
     }
+
+    // Give the kernel a fresh frame for each one taken, now or, where the
+    // pool was empty then, as soon as frames have come back to it.
+    if (count > 0 or q.fill_deficit > 0) refillFillRing(q, count);
+
+    // A zero-copy driver that ran out of fill-ring buffers stops receiving
+    // and flags the ring; it resumes only when told that buffers are back.
+    if (q.fill.needsWakeup()) linuxWakeRx(q.xsk_fd);
 
     return count;
 }
@@ -443,8 +452,9 @@ fn afxdpRxBurst(queue: *pmd.RxQueue, bufs: []*MBuf, max_pkts: u16) u16 {
 fn refillFillRing(q: *AfXdpQueueData, count: u16) void {
     q.fill.refreshConsumer();
 
-    var filled: u16 = 0;
-    while (filled < count and q.fill.freeSlots() > 0) {
+    const wanted: u32 = q.fill_deficit + count;
+    var filled: u32 = 0;
+    while (filled < wanted and q.fill.freeSlots() > 0) {
         const mbuf = q.pool.get() orelse break;
         const frame_offset: u64 = @intFromPtr(mbuf) - @intFromPtr(q.umem_base);
         q.fill.ring[q.fill.cached_prod & q.fill.mask] = frame_offset;
@@ -452,6 +462,7 @@ fn refillFillRing(q: *AfXdpQueueData, count: u16) void {
         filled += 1;
     }
 
+    q.fill_deficit = wanted - filled;
     if (filled > 0) {
         q.fill.submitProducer();
     }
@@ -487,10 +498,14 @@ fn afxdpTxBurst(queue: *pmd.TxQueue, bufs: []*MBuf, nb_pkts: u16) u16 {
     if (count > 0) {
         q.tx.submitProducer();
         queue.stats.recordTx(count, 0);
-
-        // Kick kernel to process TX ring (the one syscall on the TX hot path)
-        kickTx(q);
     }
+
+    // Kick the kernel to process the TX ring (the one syscall on the TX hot
+    // path) while frames are waiting in it, whether or not this call added
+    // any. A ring that is full takes no new frame, and if the kernel has gone
+    // idle with it full, only this wakes it: kicking only after a successful
+    // enqueue leaves that ring full for good.
+    if (q.outstanding_tx > 0) kickTx(q);
 
     return count;
 }
@@ -561,6 +576,13 @@ fn afxdpStop(device: *pmd.Device) void {
 
     // Free UMEM pool
     afdev.pool.destroy();
+}
+
+/// The pool whose frames are the UMEM. A frame handed to txBurst has to come
+/// from it: the kernel knows a packet only as an offset into that memory.
+pub fn umemPool(device: *pmd.Device) *MBufPool {
+    const afdev: *AfXdpDevice = @fieldParentPtr("dev", device);
+    return &afdev.pool;
 }
 
 /// How the XDP program is attached to `device`'s interface.
@@ -810,6 +832,14 @@ fn linuxSendto(fd: i32) void {
     // A zero-length send only wakes the kernel's TX path; the buffer is not read.
     const nothing: [1]u8 = .{0};
     _ = linux.sendto(@intCast(fd), &nothing, 0, MSG_DONTWAIT, null, 0);
+}
+
+/// Wake the kernel's receive path for this socket (a zero-length receive).
+fn linuxWakeRx(fd: i32) void {
+    if (comptime builtin.os.tag != .linux) return;
+    const linux = std.os.linux;
+    var nothing: [1]u8 = undefined;
+    _ = linux.recvfrom(@intCast(fd), &nothing, 0, MSG_DONTWAIT, null, null);
 }
 
 fn linuxClose(fd: i32) void {

@@ -21,15 +21,12 @@ const config = @import("core/config.zig");
 const mbuf_mod = @import("core/mbuf.zig");
 const pmd = @import("drivers/pmd.zig");
 const af_xdp = @import("drivers/af_xdp.zig");
-const arp = @import("net/arp.zig");
+const util = @import("net_tool_util.zig");
 
 const MBuf = mbuf_mod.MBuf;
 const print = std.debug.print;
 
-const ETH_HLEN: usize = 14;
-const ETHERTYPE_IPV4: u16 = 0x0800;
-const ETHERTYPE_ARP: u16 = 0x0806;
-const IPPROTO_UDP: u8 = 17;
+const ETH_HLEN = util.ETH_HLEN;
 
 const Counters = struct {
     rx: u64 = 0,
@@ -42,12 +39,6 @@ const Counters = struct {
     other: u64 = 0,
     malformed: u64 = 0,
 };
-
-fn nowNs() u64 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    return @as(u64, @intCast(ts.sec)) * 1_000_000_000 + @as(u64, @intCast(ts.nsec));
-}
 
 fn swapBytes(a: []u8, b: []u8) void {
     for (a, b) |*x, *y| {
@@ -63,15 +54,15 @@ const Kind = enum { udp, arp, ipv4_other, other, malformed };
 fn echoInPlace(frame: []u8) Kind {
     if (frame.len < ETH_HLEN) return .malformed;
     const ethertype = std.mem.readInt(u16, frame[12..14], .big);
-    if (ethertype == ETHERTYPE_ARP) return .arp;
-    if (ethertype != ETHERTYPE_IPV4) return .other;
+    if (ethertype == util.ETHERTYPE_ARP) return .arp;
+    if (ethertype != util.ETHERTYPE_IPV4) return .other;
 
     if (frame.len < ETH_HLEN + 20) return .malformed;
     const ip = frame[ETH_HLEN..];
     if (ip[0] >> 4 != 4) return .malformed;
     const ihl: usize = @as(usize, ip[0] & 0x0F) * 4;
     if (ihl < 20 or ip.len < ihl + 8) return .malformed;
-    if (ip[9] != IPPROTO_UDP) return .ipv4_other;
+    if (ip[9] != util.IPPROTO_UDP) return .ipv4_other;
     // A fragment other than the first carries no UDP header.
     if (std.mem.readInt(u16, ip[6..8], .big) & 0x1FFF != 0) return .ipv4_other;
 
@@ -80,32 +71,6 @@ fn echoInPlace(frame: []u8) Kind {
     const udp = ip[ihl..];
     swapBytes(udp[0..2], udp[2..4]);
     return .udp;
-}
-
-/// Turn an ARP request for `our_ip` into its reply, in place. False for any
-/// other ARP frame.
-fn arpReplyInPlace(frame: []u8, our_mac: pmd.MacAddr, our_ip: [4]u8) bool {
-    const header = arp.parse(frame[ETH_HLEN..]) orelse return false;
-    if (header.op() != .request or !std.mem.eql(u8, &header.target_ip, &our_ip)) return false;
-    // The reply is built from the request and written over it: work from a copy.
-    const request = header.*;
-    return arp.buildReply(frame, our_mac, &request) != null;
-}
-
-/// The interface's IPv4 address (ioctl SIOCGIFADDR), which the kernel keeps
-/// while the queue's traffic goes to this program.
-fn interfaceIpv4(name: []const u8) ?[4]u8 {
-    const linux = std.os.linux;
-    const fd = linux.socket(linux.AF.INET, linux.SOCK.DGRAM, 0);
-    if (@as(isize, @bitCast(fd)) < 0) return null;
-    defer _ = linux.close(@intCast(fd));
-    var ifr: [40]u8 = @splat(0); // struct ifreq
-    @memcpy(ifr[0..name.len], name);
-    const SIOCGIFADDR: u32 = 0x8915;
-    const rc = linux.ioctl(@intCast(fd), SIOCGIFADDR, @intFromPtr(&ifr));
-    if (@as(isize, @bitCast(rc)) < 0) return null;
-    // ifr_addr is a sockaddr_in: family at 16, port at 18, address at 20.
-    return ifr[20..24].*;
 }
 
 // Exported by hand so that a test build, whose runner has its own `main`,
@@ -148,7 +113,7 @@ fn run(argc: c_int, argv: [*]const [*:0]const u8) !void {
         print("socket bound: mode unknown (XDP_OPTIONS not readable)\n", .{});
     }
     const our_mac = dev.mac_addr;
-    const our_ip = interfaceIpv4(iface);
+    const our_ip = util.interfaceIpv4(iface);
     print("address: {x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}", .{
         our_mac.bytes[0], our_mac.bytes[1], our_mac.bytes[2], our_mac.bytes[3], our_mac.bytes[4], our_mac.bytes[5],
     });
@@ -163,7 +128,7 @@ fn run(argc: c_int, argv: [*]const [*:0]const u8) !void {
     var rx_bufs: [config.max_burst_size]*MBuf = undefined;
     var tx_bufs: [config.max_burst_size]*MBuf = undefined;
 
-    const start = nowNs();
+    const start = util.nowNs();
     const deadline = start + seconds * 1_000_000_000;
     var next_report = start + 1_000_000_000;
     var last = Counters{};
@@ -185,8 +150,8 @@ fn run(argc: c_int, argv: [*]const [*:0]const u8) !void {
                 .arp => {
                     c.arp += 1;
                     if (our_ip) |ip| {
-                        if (arpReplyInPlace(frame, our_mac, ip)) {
-                            m.pkt_len = @intCast(ETH_HLEN + @sizeOf(arp.ArpHeader));
+                        if (util.arpReplyInPlace(frame, our_mac, ip)) {
+                            m.pkt_len = @intCast(util.ARP_FRAME_LEN);
                             c.arp_replies += 1;
                             tx_bufs[ntx] = m;
                             ntx += 1;
@@ -224,7 +189,7 @@ fn run(argc: c_int, argv: [*]const [*:0]const u8) !void {
         // With nothing to send, still let the driver reclaim completed frames.
         if (ntx == 0) _ = dev.txBurst(0, tx_bufs[0..0], 0);
 
-        const now = nowNs();
+        const now = util.nowNs();
         if (now >= next_report) {
             print("  +{d:>3}s rx={d} echoed={d} tx={d} tx_dropped={d} (last second: rx {d}, tx {d})\n", .{
                 (now - start) / 1_000_000_000, c.rx,           c.echoed,
@@ -262,35 +227,6 @@ test "xdp_echo: an IPv4/UDP frame becomes its own reply" {
     try testing.expectEqual(@as(u8, 0x58), frame[42]);
 }
 
-test "xdp_echo: an ARP request for our address becomes the reply" {
-    const our_mac = pmd.MacAddr{ .bytes = .{ 0x42, 0x01, 0x0a, 0x3d, 0x00, 0x03 } };
-    const asker = [6]u8{ 0x42, 0x01, 0x0a, 0x3d, 0x00, 0x01 };
-    // who-has 10.61.0.3 tell 10.61.0.1, broadcast
-    var frame = [_]u8{
-        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x42, 0x01, 0x0a, 0x3d, 0x00, 0x01, 0x08, 0x06,
-        0,    1,    0x08, 0,    6,    4,    0,    1,
-        0x42, 0x01, 0x0a, 0x3d, 0x00, 0x01, 10,   61,   0,    1,
-        0,    0,    0,    0,    0,    0,    10,   61,   0,    3,
-    };
-    try testing.expect(arpReplyInPlace(&frame, our_mac, .{ 10, 61, 0, 3 }));
-    try testing.expectEqualSlices(u8, &asker, frame[0..6]); // to the asker
-    try testing.expectEqualSlices(u8, &our_mac.bytes, frame[6..12]); // from us
-    try testing.expectEqual(@as(u16, 2), std.mem.readInt(u16, frame[20..22], .big)); // reply
-    try testing.expectEqualSlices(u8, &our_mac.bytes, frame[22..28]); // sender MAC: ours
-    try testing.expectEqualSlices(u8, &.{ 10, 61, 0, 3 }, frame[28..32]); // sender IP: ours
-    try testing.expectEqualSlices(u8, &asker, frame[32..38]); // target MAC: the asker's
-    try testing.expectEqualSlices(u8, &.{ 10, 61, 0, 1 }, frame[38..42]); // target IP: the asker's
-
-    // A request for someone else's address is not ours to answer.
-    var other = frame;
-    other[20] = 0;
-    other[21] = 1;
-    other[41] = 9;
-    const before = other;
-    try testing.expect(!arpReplyInPlace(&other, our_mac, .{ 10, 61, 0, 3 }));
-    try testing.expectEqualSlices(u8, &before, &other);
-}
-
 test "xdp_echo: frames that are not IPv4/UDP are left alone" {
     var arp_frame: [42]u8 = @splat(0);
     arp_frame[12] = 0x08;
@@ -305,4 +241,8 @@ test "xdp_echo: frames that are not IPv4/UDP are left alone" {
     try testing.expectEqualSlices(u8, &before, &tcp);
     var short = [_]u8{ 1, 2, 3 };
     try testing.expectEqual(Kind.malformed, echoInPlace(&short));
+}
+
+test {
+    _ = util;
 }
