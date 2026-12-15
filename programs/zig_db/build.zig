@@ -67,7 +67,7 @@ pub fn build(b: *std.Build) void {
     // builds x86_64 and aarch64; `-Dtarget=native` runs it here).
     const selftest_step = b.step("selftest", "Build zig-db-selftest for x86_64-linux-none and aarch64-linux-none");
     for ([_][]const u8{ "x86_64-linux-none", "aarch64-linux-none" }) |triple| {
-        const t = b.resolveTargetQuery(std.Target.Query.parse(.{ .arch_os_abi = triple }) catch unreachable);
+        const t = b.resolveTargetQuery(std.Target.Query.parse(.{ .arch_os_abi = triple }) catch @panic("bad self-test triple"));
         const exe = selftestExe(b, t, options_mod);
         selftest_step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("selftest/{s}", .{triple}) } } }).step);
     }

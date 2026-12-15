@@ -15,7 +15,7 @@ fn tmpPath(label: []const u8) []const u8 {
         const t = std.c.getenv("TMPDIR") orelse break :blk "/tmp";
         break :blk std.mem.trimEnd(u8, std.mem.span(t), "/");
     } else "/tmp";
-    return std.fmt.bufPrint(&path_buf, "{s}/zig-db-bench-{s}.db", .{ base, label }) catch unreachable;
+    return std.fmt.bufPrint(&path_buf, "{s}/zig-db-bench-{s}.db", .{ base, label }) catch @panic("TMPDIR path too long");
 }
 
 fn fileSize(path: []const u8) u64 {

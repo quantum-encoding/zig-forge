@@ -60,6 +60,7 @@ pub const Recovery = struct {
 };
 
 pub const max_depth = 32;
+const ra_pages = 16;
 /// User keys are stored behind a one-byte namespace (§9).
 pub const max_user_key = page.max_key - 1;
 pub const max_value = page.max_value;
@@ -71,85 +72,101 @@ pub const ns_text: u8 = 0x02;
 const reader_free: u64 = 0;
 const reader_claimed: u64 = std.math.maxInt(u64);
 
-// ---- page cache ---------------------------------------------------------------------
+// ---- page caches --------------------------------------------------------------------
+//
+// Cached pages are keyed by (pgno, txn) and verified before they enter a cache. A given
+// (pgno, txn) names immutable content (reuse of a pgno gets a new txn), so entries never
+// go stale and need no invalidation.
 
-/// Direct-mapped cache of verified pages keyed by (pgno, txn). A given (pgno, txn) names
-/// immutable content, so entries never go stale; reuse of a pgno gets a new txn.
-const Cache = struct {
-    keys: []Ptr = &.{},
-    bufs: []*Page = &.{},
-    mask: usize = 0,
-    block: ?[]Page = null,
+const local_slots = 16;
 
-    fn init(allocator: std.mem.Allocator, want: u32) !Cache {
-        var n: usize = 16;
-        while (n < want) n *= 2;
-        const keys = try allocator.alloc(Ptr, n);
-        errdefer allocator.free(keys);
-        @memset(keys, Ptr.none);
-        const bufs = try allocator.alloc(*Page, n);
-        var made: usize = 0;
-        errdefer {
-            for (bufs[0..made]) |b| allocator.destroy(b);
-            allocator.free(bufs);
-        }
-        while (made < n) : (made += 1) bufs[made] = try allocator.create(Page);
-        return .{ .keys = keys, .bufs = bufs, .mask = n - 1 };
+/// A transaction's own page buffers: a page `load` returns lives here until a later load
+/// maps to the same slot. Allocated on first use.
+const Local = struct {
+    keys: [local_slots]Ptr = @splat(Ptr.none),
+    block: ?*[local_slots]Page = null,
+
+    inline fn slot(pgno: u64) usize {
+        return @intCast((pgno *% 0x9E3779B97F4A7C15 >> 40) & (local_slots - 1));
     }
 
-    /// One allocation for all buffers (read transactions; never used with `swapIn`).
-    fn initBlock(allocator: std.mem.Allocator, n: usize) !Cache {
-        const keys = try allocator.alloc(Ptr, n + 0);
-        errdefer allocator.free(keys);
-        @memset(keys, Ptr.none);
-        const block = try allocator.alloc(Page, n);
-        errdefer allocator.free(block);
-        const bufs = try allocator.alloc(*Page, n);
-        for (bufs, 0..) |*b, i| b.* = &block[i];
-        return .{ .keys = keys, .bufs = bufs, .mask = n - 1, .block = block };
-    }
-
-    fn deinit(c: *Cache, allocator: std.mem.Allocator) void {
-        if (c.block) |blk| {
-            allocator.free(blk);
-        } else {
-            for (c.bufs) |b| allocator.destroy(b);
-        }
-        allocator.free(c.bufs);
-        allocator.free(c.keys);
-        c.* = .{};
-    }
-
-    inline fn slot(c: *const Cache, pgno: u64) usize {
-        return @intCast((pgno *% 0x9E3779B97F4A7C15 >> 40) & c.mask);
-    }
-
-    fn get(c: *Cache, ptr: Ptr) ?*Page {
-        if (c.bufs.len == 0) return null;
-        const i = c.slot(ptr.pgno);
-        const k = c.keys[i];
-        if (k.pgno == ptr.pgno and k.txn == ptr.txn) return c.bufs[i];
+    fn get(l: *Local, ptr: Ptr) ?*Page {
+        const b = l.block orelse return null;
+        const i = slot(ptr.pgno);
+        if (l.keys[i].pgno == ptr.pgno and l.keys[i].txn == ptr.txn) return &b[i];
         return null;
     }
 
     /// The buffer for `ptr`'s slot, marked empty until `commit` names it.
-    fn claim(c: *Cache, ptr: Ptr) *Page {
-        const i = c.slot(ptr.pgno);
-        c.keys[i] = Ptr.none;
-        return c.bufs[i];
+    fn claim(l: *Local, allocator: std.mem.Allocator, ptr: Ptr) !*Page {
+        if (l.block == null) l.block = try allocator.create([local_slots]Page);
+        const i = slot(ptr.pgno);
+        l.keys[i] = Ptr.none;
+        return &l.block.?[i];
     }
 
-    fn commit(c: *Cache, ptr: Ptr) void {
-        c.keys[c.slot(ptr.pgno)] = ptr;
+    fn commit(l: *Local, ptr: Ptr) void {
+        l.keys[slot(ptr.pgno)] = ptr;
     }
 
-    /// Put `buf` in `ptr`'s slot and return the buffer it displaced.
-    fn swapIn(c: *Cache, ptr: Ptr, buf: *Page) *Page {
-        const i = c.slot(ptr.pgno);
-        const old = c.bufs[i];
-        c.bufs[i] = buf;
-        c.keys[i] = ptr;
-        return old;
+    fn deinit(l: *Local, allocator: std.mem.Allocator) void {
+        if (l.block) |b| allocator.destroy(b);
+        l.* = .{};
+    }
+};
+
+/// Verified pages shared by every transaction on every thread. Each slot is taken with a
+/// try-lock; a transaction that finds it busy treats it as a miss and reads the file, so
+/// no reader ever waits on another.
+const Shared = struct {
+    slots: []Slot = &.{},
+    mask: usize = 0,
+
+    const Slot = struct {
+        lock: std.atomic.Value(u32) = .init(0),
+        key: Ptr = Ptr.none,
+        page: Page = undefined,
+    };
+
+    fn init(allocator: std.mem.Allocator, want: u32) !Shared {
+        if (want == 0) return .{};
+        var n: usize = 16;
+        while (n < want) n *= 2;
+        const slots = try allocator.alloc(Slot, n);
+        for (slots) |*sl| {
+            sl.lock = .init(0);
+            sl.key = Ptr.none;
+        }
+        return .{ .slots = slots, .mask = n - 1 };
+    }
+
+    fn deinit(c: *Shared, allocator: std.mem.Allocator) void {
+        allocator.free(c.slots);
+        c.* = .{};
+    }
+
+    fn lockSlot(c: *Shared, pgno: u64) ?*Slot {
+        if (c.slots.len == 0) return null;
+        const sl = &c.slots[@intCast((pgno *% 0x9E3779B97F4A7C15 >> 32) & c.mask)];
+        if (sl.lock.cmpxchgStrong(0, 1, .acquire, .monotonic) != null) return null;
+        return sl;
+    }
+
+    /// Copy the cached page for `ptr` into `dst`; false on a miss or a busy slot.
+    fn get(c: *Shared, ptr: Ptr, dst: *Page) bool {
+        const sl = c.lockSlot(ptr.pgno) orelse return false;
+        defer sl.lock.store(0, .release);
+        if (sl.key.pgno != ptr.pgno or sl.key.txn != ptr.txn) return false;
+        dst.* = sl.page;
+        return true;
+    }
+
+    /// Remember a verified page (skipped if the slot is busy).
+    fn put(c: *Shared, ptr: Ptr, src: *const Page) void {
+        const sl = c.lockSlot(ptr.pgno) orelse return;
+        defer sl.lock.store(0, .release);
+        sl.page = src.*;
+        sl.key = ptr;
     }
 };
 
@@ -194,7 +211,10 @@ pub const Db = struct {
     free_pending: std.ArrayList(Pending) = .empty,
     /// Pages of the freelist chain the current meta points at.
     free_chain: std.ArrayList(u64) = .empty,
-    cache: Cache = .{},
+    /// Verified pages for every transaction (`Options.cache_pages`).
+    shared: Shared = .{},
+    /// The writer's own buffers, kept across write transactions.
+    wlocal: Local = .{},
     pool: Pool = .{},
     writer_active: std.atomic.Value(bool) = .init(false),
 
@@ -216,7 +236,7 @@ pub const Db = struct {
         errdefer db.destroy();
         db.readers = try allocator.alloc(std.atomic.Value(u64), @max(opts.max_readers, 1));
         for (db.readers) |*r| r.* = .init(reader_free);
-        db.cache = try Cache.init(allocator, opts.cache_pages);
+        db.shared = try Shared.init(allocator, opts.cache_pages);
         try db.recover();
         if (!opts.read_only and !mutation.is(.no_txn_burn)) try db.burnTxnId();
         db.publish();
@@ -259,7 +279,8 @@ pub const Db = struct {
         for (db.free_pending.items) |*p| p.pages.deinit(a);
         db.free_pending.deinit(a);
         db.free_chain.deinit(a);
-        db.cache.deinit(a);
+        db.shared.deinit(a);
+        db.wlocal.deinit(a);
         db.pool.deinit(a);
         a.free(db.readers);
         a.destroy(db);
@@ -322,19 +343,18 @@ pub const Db = struct {
                 if (v != reader_free and v < oldest) oldest = v;
             }
         }
-        var n: usize = 0;
-        while (n < db.free_pending.items.len and db.free_pending.items[n].txn <= oldest) : (n += 1) {}
-        if (n == 0) return;
-        var total: usize = 0;
-        for (db.free_pending.items[0..n]) |p| total += p.pages.items.len;
-        try db.free_ready.ensureUnusedCapacity(db.allocator, total);
-        for (db.free_pending.items[0..n]) |*p| {
-            db.free_ready.appendSliceAssumeCapacity(p.pages.items);
+        var done: usize = 0;
+        // Drop the moved entries even if an append runs out of memory part way.
+        defer if (done > 0) {
+            const rest = db.free_pending.items.len - done;
+            std.mem.copyForwards(Pending, db.free_pending.items[0..rest], db.free_pending.items[done..]);
+            db.free_pending.shrinkRetainingCapacity(rest);
+        };
+        while (done < db.free_pending.items.len and db.free_pending.items[done].txn <= oldest) : (done += 1) {
+            const p = &db.free_pending.items[done];
+            try db.free_ready.appendSlice(db.allocator, p.pages.items);
             p.pages.deinit(db.allocator);
         }
-        const rest = db.free_pending.items.len - n;
-        std.mem.copyForwards(Pending, db.free_pending.items[0..rest], db.free_pending.items[n..]);
-        db.free_pending.shrinkRetainingCapacity(rest);
     }
 
     const Snapshot = struct { txn: u64, root: Ptr, entries: u64 };
@@ -580,8 +600,14 @@ pub const Txn = struct {
     done: bool = false,
     failed: bool = false,
     reader_slot: usize = 0,
-    /// Read transactions' own page cache (allocated on first use).
-    rcache: Cache = .{},
+    /// Read transactions' own page buffers (write transactions use `Db.wlocal`).
+    rlocal: Local = .{},
+    /// One overflow run read in a single call.
+    run_buf: std.ArrayList(u8) = .empty,
+    /// Readahead window for cursors walking values in overflow pages.
+    ra: ?*[ra_pages]Page = null,
+    ra_start: u64 = 0,
+    ra_valid: bool = false,
     val_buf: std.ArrayList(u8) = .empty,
     /// Bumped by every modification so cursors know to re-seek.
     gen: u64 = 0,
@@ -610,15 +636,15 @@ pub const Txn = struct {
     /// The page `ptr` names, verified. Valid until the next load on this transaction.
     fn load(self: *Txn, ptr: Ptr, want: Db.Want) Error!*Page {
         if (self.writable and ptr.txn == self.id) return self.dirty.get(ptr.pgno) orelse error.Corrupt;
-        const cache = if (self.writable) &self.db.cache else blk: {
-            if (self.rcache.bufs.len == 0) self.rcache = try Cache.initBlock(self.alloc(), 8);
-            break :blk &self.rcache;
-        };
-        if (cache.get(ptr)) |p| return p;
-        const buf = cache.claim(ptr);
-        try self.db.storage.read(buf, ptr.pgno * page.size);
-        if (!pageOk(buf, ptr, want)) return error.Corrupt;
-        cache.commit(ptr);
+        const local = if (self.writable) &self.db.wlocal else &self.rlocal;
+        if (local.get(ptr)) |p| return p;
+        const buf = try local.claim(self.alloc(), ptr);
+        if (!self.db.shared.get(ptr, buf)) {
+            try self.db.storage.read(buf, ptr.pgno * page.size);
+            if (!pageOk(buf, ptr, want)) return error.Corrupt;
+            self.db.shared.put(ptr, buf);
+        }
+        local.commit(ptr);
         return buf;
     }
 
@@ -654,22 +680,32 @@ pub const Txn = struct {
     fn valueOf(self: *Txn, p: *const Page, i: usize) Error![]const u8 {
         return switch (page.leafValue(p, i)) {
             .inline_ => |v| v,
-            .big => |b| try self.readOverflow(b.ptr, b.len, &self.val_buf),
+            .big => |b| try self.readOverflow(b.ptr, b.len, &self.val_buf, false),
         };
     }
 
-    fn readOverflow(self: *Txn, ptr: Ptr, len: u32, out: *std.ArrayList(u8)) Error![]const u8 {
+    /// The value in the overflow run at `ptr`, assembled in `out`. `scan`: a cursor is
+    /// walking values, so read ahead past this run.
+    fn readOverflow(self: *Txn, ptr: Ptr, len: u32, out: *std.ArrayList(u8), scan: bool) Error![]const u8 {
         try out.resize(self.alloc(), len);
         const span = overflowPages(len);
-        var scratch: Page = undefined;
+        const own = self.writable and ptr.txn == self.id;
+        if (!own and !(scan and span <= ra_pages / 2)) {
+            // The whole run in one read.
+            try self.run_buf.resize(self.alloc(), @intCast(span * page.size));
+            try self.db.storage.read(self.run_buf.items, ptr.pgno * page.size);
+        }
         var j: u64 = 0;
         while (j < span) : (j += 1) {
             const pp: Ptr = .{ .pgno = ptr.pgno + j, .txn = ptr.txn };
-            const src: *const Page = if (self.writable and ptr.txn == self.id)
+            const src: *const Page = if (own)
                 self.dirty.get(pp.pgno) orelse return error.Corrupt
+            else if (scan and span <= ra_pages / 2)
+                try self.readAhead(pp)
             else blk: {
-                if (!try self.db.readVerified(&scratch, pp, .overflow)) return error.Corrupt;
-                break :blk &scratch;
+                const p: *const Page = @ptrCast(self.run_buf.items[@intCast(j * page.size)..].ptr);
+                if (!pageOk(p, pp, .overflow)) return error.Corrupt;
+                break :blk p;
             };
             const n = overflowChunk(len, j);
             if (page.count(src) != n) return error.Corrupt;
@@ -677,6 +713,24 @@ pub const Txn = struct {
             @memcpy(out.items[start..][0..@intCast(n)], src[page.header_size..][0..@intCast(n)]);
         }
         return out.items;
+    }
+
+    /// Overflow page `pp` through the readahead window, refilled from `pp` on a miss.
+    /// Pages this snapshot can see were written before it began and never change, so
+    /// window bytes for them are current; a page that fails verification is re-read.
+    fn readAhead(self: *Txn, pp: Ptr) Error!*const Page {
+        if (self.ra == null) self.ra = try self.alloc().create([ra_pages]Page);
+        const win = self.ra.?;
+        if (self.ra_valid and pp.pgno >= self.ra_start and pp.pgno < self.ra_start + ra_pages) {
+            const p = &win[@intCast(pp.pgno - self.ra_start)];
+            if (pageOk(p, pp, .overflow)) return p;
+        }
+        self.ra_valid = false;
+        try self.db.storage.read(std.mem.sliceAsBytes(win), pp.pgno * page.size);
+        self.ra_start = pp.pgno;
+        self.ra_valid = true;
+        if (!pageOk(&win[0], pp, .overflow)) return error.Corrupt;
+        return &win[0];
     }
 
     pub fn cursorRaw(self: *Txn) Cursor {
@@ -723,9 +777,10 @@ pub const Txn = struct {
 
     fn allocPage(self: *Txn) Error!u64 {
         if (self.loose.pop()) |p| return p;
-        try self.taken.ensureUnusedCapacity(self.alloc(), 1);
-        if (self.db.free_ready.pop()) |p| {
-            self.taken.appendAssumeCapacity(p);
+        if (self.db.free_ready.getLastOrNull()) |p| {
+            // Record it for abort before taking it, so running out of memory loses nothing.
+            try self.taken.append(self.alloc(), p);
+            _ = self.db.free_ready.pop();
             return p;
         }
         const p = self.page_count;
@@ -1108,8 +1163,16 @@ pub const Txn = struct {
         if (self.done) return;
         self.done = true;
         self.db.readers[self.reader_slot].store(reader_free, .seq_cst);
-        self.rcache.deinit(self.alloc());
-        self.val_buf.deinit(self.alloc());
+        self.rlocal.deinit(self.alloc());
+        self.freeBuffers();
+    }
+
+    fn freeBuffers(self: *Txn) void {
+        const a = self.alloc();
+        self.val_buf.deinit(a);
+        self.run_buf.deinit(a);
+        if (self.ra) |r| a.destroy(r);
+        self.ra = null;
     }
 
     pub fn abort(self: *Txn) void {
@@ -1130,7 +1193,7 @@ pub const Txn = struct {
         self.freed.deinit(a);
         self.loose.deinit(a);
         self.taken.deinit(a);
-        self.val_buf.deinit(a);
+        self.freeBuffers();
         self.done = true;
         self.db.writer_active.store(false, .seq_cst);
     }
@@ -1251,13 +1314,10 @@ pub const Txn = struct {
         self.loose.clearRetainingCapacity();
         try db.free_pending.append(a, .{ .txn = self.id, .pages = self.freed });
         self.freed = .empty;
-        // Keep what was just written hot for the next transaction.
+        // Keep what was just written hot for the next transactions.
         for (nos) |no| {
             const buf = self.dirty.get(no).?;
-            if (page.kind(buf) != .branch and page.kind(buf) != .leaf) continue;
-            const displaced = db.cache.swapIn(.{ .pgno = no, .txn = self.id }, buf);
-            _ = self.dirty.remove(no);
-            db.pool.put(a, displaced);
+            if (page.kind(buf) == .branch or page.kind(buf) == .leaf) db.shared.put(.{ .pgno = no, .txn = self.id }, buf);
         }
         self.releaseWrite();
     }
@@ -1519,7 +1579,7 @@ pub const Cursor = struct {
         }
         const v = switch (page.leafValue(&c.leaf, i)) {
             .inline_ => |x| x,
-            .big => |b| try c.txn.readOverflow(b.ptr, b.len, &c.val_buf),
+            .big => |b| try c.txn.readOverflow(b.ptr, b.len, &c.val_buf, true),
         };
         return .{ .key = if (c.ns != null) k[1..] else k, .value = v };
     }

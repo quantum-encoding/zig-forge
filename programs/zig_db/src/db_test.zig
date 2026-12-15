@@ -8,20 +8,20 @@ const file = @import("file.zig");
 const builtin = @import("builtin");
 
 /// A unique path under $TMPDIR (never inside the repo).
-pub fn tmpPath(buf: []u8, label: []const u8) []const u8 {
+pub fn tmpPath(buf: []u8, label: []const u8) ![]const u8 {
     const base: []const u8 = if (builtin.link_libc) blk: {
         const t = std.c.getenv("TMPDIR") orelse break :blk "/tmp";
         break :blk std.mem.trimEnd(u8, std.mem.span(t), "/");
     } else "/tmp";
     var rnd: [8]u8 = undefined;
     if (builtin.link_libc) std.c.arc4random_buf(&rnd, rnd.len) else @memset(&rnd, 7);
-    return std.fmt.bufPrint(buf, "{s}/zig-db-{s}-{x}.db", .{ base, label, std.mem.readInt(u64, &rnd, .little) }) catch unreachable;
+    return std.fmt.bufPrint(buf, "{s}/zig-db-{s}-{x}.db", .{ base, label, std.mem.readInt(u64, &rnd, .little) }) catch return error.TestBufferTooSmall;
 }
 
 test "db: real file survives close and reopen; F_FULLFSYNC or fsync per commit" {
     const a = std.testing.allocator;
     var pb: [512]u8 = undefined;
-    const path = tmpPath(&pb, "file");
+    const path = try tmpPath(&pb, "file");
     defer file.unlink(path) catch {};
     const S = struct {
         const v300: [300]u8 = @splat('v');
@@ -33,7 +33,7 @@ test "db: real file survives close and reopen; F_FULLFSYNC or fsync per commit" 
         var w = try db.beginWrite();
         var i: u32 = 0;
         var kb: [16]u8 = undefined;
-        while (i < 500) : (i += 1) try w.put(std.fmt.bufPrint(&kb, "k{d}", .{i}) catch unreachable, &S.v300);
+        while (i < 500) : (i += 1) try w.put(std.fmt.bufPrint(&kb, "k{d}", .{i}) catch return error.TestBufferTooSmall, &S.v300);
         try w.put("big", &S.big);
         try w.commit();
     }
@@ -89,7 +89,7 @@ test "db: thousands of keys split and merge, cursor walks both ways" {
         var w = try db.beginWrite();
         var i: u32 = 0;
         while (i < n) : (i += 1) {
-            const k = std.fmt.bufPrint(&kb, "key{d:0>8}", .{i}) catch unreachable;
+            const k = std.fmt.bufPrint(&kb, "key{d:0>8}", .{i}) catch return error.TestBufferTooSmall;
             try w.put(k, k);
         }
         try w.commit();
@@ -102,7 +102,7 @@ test "db: thousands of keys split and merge, cursor walks both ways" {
         var count: u32 = 0;
         var e = try c.first();
         while (e) |kv| : (e = try c.next()) {
-            const k = std.fmt.bufPrint(&kb, "key{d:0>8}", .{count}) catch unreachable;
+            const k = std.fmt.bufPrint(&kb, "key{d:0>8}", .{count}) catch return error.TestBufferTooSmall;
             try std.testing.expectEqualStrings(k, kv.key);
             count += 1;
         }
@@ -116,7 +116,7 @@ test "db: thousands of keys split and merge, cursor walks both ways" {
         var i: u32 = 0;
         while (i < n) : (i += 1) {
             if (i % 7 == 0) continue;
-            const k = std.fmt.bufPrint(&kb, "key{d:0>8}", .{i}) catch unreachable;
+            const k = std.fmt.bufPrint(&kb, "key{d:0>8}", .{i}) catch return error.TestBufferTooSmall;
             try std.testing.expect(try w.delete(k));
         }
         try w.commit();
@@ -142,7 +142,7 @@ test "db: overwrite workload reuses freed pages instead of growing the file" {
         var w = try db.beginWrite();
         var i: u32 = 0;
         while (i < 40) : (i += 1) {
-            const k = std.fmt.bufPrint(&kb, "k{d}", .{r.uintLessThan(u32, 800)}) catch unreachable;
+            const k = std.fmt.bufPrint(&kb, "k{d}", .{r.uintLessThan(u32, 800)}) catch return error.TestBufferTooSmall;
             const len = if (r.uintLessThan(u8, 20) == 0) 1000 + r.uintLessThan(usize, 5000) else r.uintLessThan(usize, 200);
             r.bytes(vb[0..len]);
             try w.put(k, vb[0..len]);
@@ -165,7 +165,7 @@ test "db: a reader holds its pages; they are reused once it ends" {
     {
         var w = try db.beginWrite();
         var i: u32 = 0;
-        while (i < 300) : (i += 1) try w.put(std.fmt.bufPrint(&kb, "k{d}", .{i}) catch unreachable, "old");
+        while (i < 300) : (i += 1) try w.put(std.fmt.bufPrint(&kb, "k{d}", .{i}) catch return error.TestBufferTooSmall, "old");
         try w.commit();
     }
     var reader = try db.beginRead();
@@ -173,19 +173,19 @@ test "db: a reader holds its pages; they are reused once it ends" {
     while (round < 30) : (round += 1) {
         var w = try db.beginWrite();
         var i: u32 = 0;
-        while (i < 300) : (i += 1) try w.put(std.fmt.bufPrint(&kb, "k{d}", .{i}) catch unreachable, "new");
+        while (i < 300) : (i += 1) try w.put(std.fmt.bufPrint(&kb, "k{d}", .{i}) catch return error.TestBufferTooSmall, "new");
         try w.commit();
     }
     // The snapshot still reads the old values from pages the writer was not allowed to reuse.
     var i: u32 = 0;
-    while (i < 300) : (i += 1) try std.testing.expectEqualStrings("old", (try reader.get(std.fmt.bufPrint(&kb, "k{d}", .{i}) catch unreachable)).?);
+    while (i < 300) : (i += 1) try std.testing.expectEqualStrings("old", (try reader.get(std.fmt.bufPrint(&kb, "k{d}", .{i}) catch return error.TestBufferTooSmall)).?);
     const grown = db.meta.page_count;
     reader.end();
     round = 0;
     while (round < 30) : (round += 1) {
         var w = try db.beginWrite();
         var j: u32 = 0;
-        while (j < 300) : (j += 1) try w.put(std.fmt.bufPrint(&kb, "k{d}", .{j}) catch unreachable, "newer");
+        while (j < 300) : (j += 1) try w.put(std.fmt.bufPrint(&kb, "k{d}", .{j}) catch return error.TestBufferTooSmall, "newer");
         try w.commit();
     }
     try std.testing.expectEqual(grown, db.meta.page_count);
@@ -236,7 +236,7 @@ fn readerThread(s: *Shared) void {
 test "db: readers on other threads always see one whole commit" {
     const a = std.testing.allocator;
     var pb: [512]u8 = undefined;
-    const path = tmpPath(&pb, "threads");
+    const path = try tmpPath(&pb, "threads");
     defer file.unlink(path) catch {};
     const db = try Db.openPath(a, path, .{ .sync = .fsync });
     defer db.close();
@@ -250,8 +250,8 @@ test "db: readers on other threads always see one whole commit" {
         var w = try db.beginWrite();
         var i: u32 = 0;
         while (i < 200) : (i += 1) {
-            const v = std.fmt.bufPrint(&vb, "g{d}:{d}", .{ g, i }) catch unreachable;
-            try w.put(std.fmt.bufPrint(&kb, "k{d:0>4}", .{i}) catch unreachable, v);
+            const v = std.fmt.bufPrint(&vb, "g{d}:{d}", .{ g, i }) catch return error.TestBufferTooSmall;
+            try w.put(std.fmt.bufPrint(&kb, "k{d:0>4}", .{i}) catch return error.TestBufferTooSmall, v);
         }
         try w.commit();
     }
