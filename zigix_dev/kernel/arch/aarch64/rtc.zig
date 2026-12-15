@@ -12,6 +12,7 @@
 /// We read RTCDR once at boot to get the epoch offset, then combine
 /// with the monotonic ARM Generic Timer for sub-second precision.
 
+const mmu = @import("mmu.zig");
 const fdt = @import("fdt.zig");
 const timer = @import("timer.zig");
 
@@ -34,13 +35,13 @@ const RTCLR: usize = 0x008;
 const RTCCR: usize = 0x00C;
 
 inline fn mmioRead(offset: usize) u32 {
-    const ptr: *volatile u32 = @ptrFromInt(rtc_base + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(rtc_base + offset));
     asm volatile ("dmb sy" ::: .{ .memory = true });
     return ptr.*;
 }
 
 inline fn mmioWrite(offset: usize, val: u32) void {
-    const ptr: *volatile u32 = @ptrFromInt(rtc_base + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(rtc_base + offset));
     ptr.* = val;
     asm volatile ("dmb sy" ::: .{ .memory = true });
 }

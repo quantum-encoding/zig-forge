@@ -1,0 +1,39 @@
+e2fsck 1.47.0 (Ubuntu, Linux 6.8) with -fn on ext4 images written by make_ext4_img.py.
+
+== 1 GiB image from the builder before this change (zigix-os 33408c8): exit status 8
+ext2fs_open2: Superblock checksum does not match superblock
+e2fsck: Superblock invalid, trying backup blocks...
+e2fsck: Superblock checksum does not match superblock while trying to open before.img
+
+== root partition of the aarch64 disk image (deploy_gce_image.sh build): exit status 0
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+root-arm.img: 34/32768 files (2.9% non-contiguous), 10472/262144 blocks
+
+== root partition of the x86_64 disk image (deploy_gce_image_x86.sh build): exit status 0
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+root-x86.img: 33/32768 files (3.0% non-contiguous), 10329/262144 blocks
+
+== the aarch64 disk image with correct checksums but /bin/zsh still added twice
+   (the image the first acceptance run of this folder booted)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Duplicate entry 'zsh' found.
+	Marking /bin (25) to be rebuilt.
+
+Pass 3: Checking directory connectivity
+Pass 3A: Optimizing directories
+Entry 'zsh' in /bin (25) has a non-unique filename.
+Rename to zs~0? no
+
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+
+root-arm.img: ********** WARNING: Filesystem still has errors **********

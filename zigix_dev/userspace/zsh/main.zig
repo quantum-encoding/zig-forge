@@ -406,9 +406,10 @@ fn builtin_cd(argv: [MAX_ARGS][*]const u8, argc: usize) void {
 
 fn builtin_pwd() void {
     var buf: [256]u8 = undefined;
+    // The result counts the terminating NUL.
     const ret = sys.getcwd(&buf, 256);
-    if (ret >= 0) {
-        puts(buf[0..@as(usize, @intCast(ret))]);
+    if (ret > 0) {
+        puts(buf[0 .. @as(usize, @intCast(ret)) - 1]);
         putchar('\n');
     } else {
         puts("/\n"); // Fallback

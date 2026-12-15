@@ -1,11 +1,10 @@
 /// ARM64 MMU (Memory Management Unit)
 /// 4-level page tables: L0 -> L1 -> L2 -> L3
-/// 4KB pages, 48-bit virtual addresses (256TB)
+/// 4KB pages, 48-bit virtual addresses (256TB) in each half
 ///
-/// This provides the same interface as x86_64 VMM:
-/// - mapPage(), unmapPage()
-/// - translate()
-/// - createAddressSpace(), switchAddressSpace()
+/// The address-space constants, the boot-time kernel tables (1 GiB blocks,
+/// built from the firmware's memory map) and TLB helpers. vmm.zig owns the
+/// tables after boot.
 
 const std = @import("std");
 const uart = @import("uart.zig");
@@ -14,6 +13,43 @@ const mem_map = @import("mem_map.zig");
 /// Page size (4KB)
 pub const PAGE_SIZE: usize = 4096;
 pub const PAGE_SHIFT: u6 = 12;
+
+/// The kernel lives in the upper half of the address space (TTBR1_EL1):
+/// physical address P is at KERNEL_VA_BASE | P, for RAM and devices alike.
+/// The lower half (TTBR0_EL1) belongs to user processes. Must match
+/// KERNEL_VA_BASE in linker-aarch64.ld.
+pub const KERNEL_VA_BASE: u64 = 0xFFFF_0000_0000_0000;
+
+/// The kernel's address for physical address `phys`.
+pub inline fn physToVirt(phys: u64) u64 {
+    return phys | KERNEL_VA_BASE;
+}
+
+/// The physical address behind a kernel address (or behind a physical
+/// address, which it leaves alone).
+pub inline fn virtToPhys(virt: u64) u64 {
+    return virt & ~KERNEL_VA_BASE;
+}
+
+/// TCR_EL1 for both halves: 48-bit addresses and a 4 KiB granule each,
+/// write-back cacheable table walks, 40-bit physical addresses. The entry
+/// stubs in boot.zig and smp.zig load the same value.
+pub const TCR_VALUE: u64 =
+    (16 << 0) | // T0SZ
+    (0b01 << 8) | // IRGN0: write-back
+    (0b01 << 10) | // ORGN0: write-back
+    (0b10 << 12) | // SH0
+    (0b00 << 14) | // TG0: 4 KiB
+    (16 << 16) | // T1SZ
+    (0b01 << 24) | // IRGN1
+    (0b01 << 26) | // ORGN1
+    (0b10 << 28) | // SH1
+    (0b10 << 30) | // TG1: 4 KiB
+    (@as(u64, 0b010) << 32); // IPS: 40-bit physical address
+
+comptime {
+    if (TCR_VALUE != 0x2_A510_2510) @compileError("TCR_VALUE changed: update the entry stubs in boot.zig and smp.zig");
+}
 
 /// Page table entry count (512 per table, 9 bits per level)
 const ENTRIES_PER_TABLE: usize = 512;
@@ -69,7 +105,6 @@ const PageTable = struct {
 };
 
 /// Kernel's root page table (L0)
-var kernel_l0: *PageTable = undefined;
 var mmu_initialized = false;
 
 /// Static page tables for early boot (before PMM is available)
@@ -81,13 +116,14 @@ var early_l0 align(PAGE_SIZE) = PageTable{ .entries = @as([ENTRIES_PER_TABLE]Pag
 var early_l1 align(PAGE_SIZE) = PageTable{ .entries = @as([ENTRIES_PER_TABLE]PageTableEntry, @splat(.{ .raw = 0 })) };
 var early_l1_hi align(PAGE_SIZE) = PageTable{ .entries = @as([ENTRIES_PER_TABLE]PageTableEntry, @splat(.{ .raw = 0 })) };
 
-/// Highest physical address the identity map can cover: L0[0] + L0[1],
+/// Highest physical address the kernel's map can cover: L0[0] + L0[1],
 /// one static L1 table each = 1 TiB. Matches TCR_EL1.IPS = 40-bit PA.
 /// RAM beyond this is logged and left unused by the PMM.
 pub const IDENTITY_LIMIT: u64 = 1 << 40;
 
-/// Early MMU initialization with identity mapping using 1GB blocks
-/// This creates a simple identity map for boot before PMM exists
+/// Build the kernel's boot tables out of 1 GiB blocks (no PMM yet) and load
+/// them in place of the entry stub's. The lower half keeps the same tables,
+/// as an identity map, until vmm.init.
 pub fn earlyInit() void {
     uart.writeString("[mmu]  Setting up early page tables...\n");
 
@@ -99,7 +135,7 @@ pub fn earlyInit() void {
     asm volatile ("isb");
 
     // Set up L0[0] to point to L1 table
-    early_l0.entries[0].raw = @intFromPtr(&early_l1) | DESC_TABLE;
+    early_l0.entries[0].raw = virtToPhys(@intFromPtr(&early_l1)) | DESC_TABLE;
 
     // Map first 4GB using 1GB blocks in L1
     // L1[0]: 0x00000000 - 0x3FFFFFFF (Device memory: GIC, UART, etc.)
@@ -144,27 +180,23 @@ pub fn earlyInit() void {
         : [mair] "r" (mair),
     );
 
-    // Set up TCR_EL1 (Translation Control Register)
-    // T0SZ = 16 (48-bit VA), TG0 = 4KB granule, IPS = 40-bit PA
-    // EPD1 = 1: Disable TTBR1 walks (we don't use upper VA range yet)
-    const tcr: u64 =
-        (16 << 0) |       // T0SZ: 48-bit addresses (64 - 48 = 16)
-        (0b00 << 14) |    // TG0: 4KB granule
-        (0b10 << 12) |    // SH0: Inner Shareable
-        (0b01 << 10) |    // ORGN0: Write-Back
-        (0b01 << 8) |     // IRGN0: Write-Back
-        (@as(u64, 1) << 23) | // EPD1: Disable TTBR1 translations
-        (@as(u64, 0b010) << 32); // IPS: 40-bit physical address
+    // TCR_EL1: both halves enabled (the kernel is already running in the
+    // upper one, on the entry stub's tables).
     asm volatile ("msr TCR_EL1, %[tcr]"
         :
-        : [tcr] "r" (tcr),
+        : [tcr] "r" (TCR_VALUE),
     );
 
-    // Set TTBR0_EL1 to point to our L0 table
-    const ttbr0 = @intFromPtr(&early_l0);
+    // The same tables serve both halves: the upper half is the kernel's
+    // linear map, the lower half the identity map of the same memory.
+    const l0_phys = virtToPhys(@intFromPtr(&early_l0));
     asm volatile ("msr TTBR0_EL1, %[ttbr]"
         :
-        : [ttbr] "r" (ttbr0),
+        : [ttbr] "r" (l0_phys),
+    );
+    asm volatile ("msr TTBR1_EL1, %[ttbr]"
+        :
+        : [ttbr] "r" (l0_phys),
     );
 
     // Invalidate TLBs again after loading new TTBR0, then full barrier
@@ -172,7 +204,6 @@ pub fn earlyInit() void {
     asm volatile ("dsb sy");
     asm volatile ("isb");
 
-    kernel_l0 = &early_l0;
     mmu_initialized = true;
 
     uart.writeString("[mmu]  Early page tables configured\n");
@@ -196,7 +227,7 @@ fn earlyEntryFor(gib: u64) *PageTableEntry {
         return &early_l1.entries[gib];
     }
     if (!early_l0.entries[1].isValid()) {
-        early_l0.entries[1].raw = @intFromPtr(&early_l1_hi) | DESC_TABLE;
+        early_l0.entries[1].raw = virtToPhys(@intFromPtr(&early_l1_hi)) | DESC_TABLE;
     }
     return &early_l1_hi.entries[gib - ENTRIES_PER_TABLE];
 }
@@ -350,142 +381,14 @@ pub fn enable() void {
         : [sctlr] "r" (sctlr),
     );
 
-    uart.writeString("[mmu]  MMU enabled with identity mapping\n");
-}
-
-/// Initialize MMU with identity mapping for kernel (requires PMM)
-pub fn init(pmm_alloc: *const fn () ?u64) !void {
-    // Allocate L0 table
-    const l0_phys = pmm_alloc() orelse return error.OutOfMemory;
-    kernel_l0 = @ptrFromInt(l0_phys);  // Direct mapping initially
-
-    // Zero out the table
-    @memset(std.mem.asBytes(&kernel_l0.entries), 0);
-
-    // Set up MAIR_EL1 (Memory Attribute Indirection Register)
-    // Index 0: Device-nGnRnE (0x00)
-    // Index 1: Normal, Inner/Outer Write-Back (0xFF)
-    const mair: u64 = 0x00 | (0xFF << 8);
-    asm volatile ("msr MAIR_EL1, %[mair]"
-        :
-        : [mair] "r" (mair),
-    );
-
-    // Set up TCR_EL1 (Translation Control Register)
-    // T0SZ = 16 (48-bit VA), TG0 = 4KB granule
-    const tcr: u64 =
-        (16 << 0) |  // T0SZ: 48-bit addresses
-        (0b00 << 14) |  // TG0: 4KB granule
-        (0b10 << 12) |  // SH0: Inner Shareable
-        (0b01 << 10) |  // ORGN0: Write-Back
-        (0b01 << 8);    // IRGN0: Write-Back
-    asm volatile ("msr TCR_EL1, %[tcr]"
-        :
-        : [tcr] "r" (tcr),
-    );
-
-    // Set TTBR0_EL1 to point to our page table
-    asm volatile ("msr TTBR0_EL1, %[ttbr]"
-        :
-        : [ttbr] "r" (l0_phys),
-    );
-
-    // Ensure all writes complete before enabling MMU
-    asm volatile ("dsb sy");
-    asm volatile ("isb");
-
-    mmu_initialized = true;
-    uart.writeString("[mmu]  Page tables configured\n");
-}
-
-/// Map a virtual page to a physical page
-pub fn mapPage(
-    l0: *PageTable,
-    virt: u64,
-    phys: u64,
-    flags: u64,
-    pmm_alloc: *const fn () ?u64,
-) !void {
-    const indices = getIndices(virt);
-
-    // Walk/create L0 -> L1 -> L2 -> L3
-    var table = l0;
-
-    // L0 -> L1
-    table = try getOrCreateTable(&table.entries[indices[0]], pmm_alloc);
-
-    // L1 -> L2
-    table = try getOrCreateTable(&table.entries[indices[1]], pmm_alloc);
-
-    // L2 -> L3
-    table = try getOrCreateTable(&table.entries[indices[2]], pmm_alloc);
-
-    // L3 entry (4KB page)
-    table.entries[indices[3]].raw = (phys & 0x0000_FFFF_FFFF_F000) |
-        DESC_PAGE |
-        ATTR_AF |
-        ATTR_SH_INNER |
-        ATTR_IDX_NORMAL |
-        flags;
-}
-
-/// Unmap a virtual page
-pub fn unmapPage(l0: *PageTable, virt: u64) void {
-    const indices = getIndices(virt);
-
-    var table = l0;
-
-    // Walk L0 -> L1 -> L2 -> L3
-    inline for (0..3) |level| {
-        const entry = &table.entries[indices[level]];
-        if (!entry.isValid() or !entry.isTable()) {
-            return;  // Not mapped
-        }
-        table = @ptrFromInt(entry.getPhysAddr());
-    }
-
-    // Clear L3 entry
-    table.entries[indices[3]].raw = 0;
-
-    // Invalidate TLB for this address
-    invalidatePage(virt);
-}
-
-/// Translate virtual address to physical
-pub fn translate(l0: *PageTable, virt: u64) ?u64 {
-    const indices = getIndices(virt);
-
-    var table = l0;
-
-    // Walk L0 -> L1 -> L2 -> L3
-    inline for (0..3) |level| {
-        const entry = &table.entries[indices[level]];
-        if (!entry.isValid()) {
-            return null;
-        }
-        if (!entry.isTable()) {
-            // Block mapping: L1 = 1GB, L2 = 2MB
-            const block_addr = entry.getPhysAddr();
-            const block_shift: u6 = if (level == 0) 39 else if (level == 1) 30 else 21;
-            const block_mask = (@as(u64, 1) << block_shift) - 1;
-            return block_addr | (virt & block_mask);
-        }
-        table = @ptrFromInt(entry.getPhysAddr());
-    }
-
-    const entry = &table.entries[indices[3]];
-    if (!entry.isValid()) {
-        return null;
-    }
-
-    return entry.getPhysAddr() | (virt & 0xFFF);
+    uart.writeString("[mmu]  MMU on: kernel in the upper half (TTBR1)\n");
 }
 
 /// Invalidate TLB entry for a virtual address
 pub fn invalidatePage(virt: u64) void {
     asm volatile ("tlbi vale1is, %[virt]"
         :
-        : [virt] "r" (virt >> 12),
+        : [virt] "r" ((virt >> 12) & 0xFFF_FFFF_FFFF),
     );
     asm volatile ("dsb sy");
     asm volatile ("isb");
@@ -496,33 +399,4 @@ pub fn invalidateAll() void {
     asm volatile ("tlbi vmalle1is");
     asm volatile ("dsb sy");
     asm volatile ("isb");
-}
-
-/// Get L0/L1/L2/L3 indices from virtual address
-fn getIndices(virt: u64) [4]u9 {
-    return .{
-        @truncate((virt >> 39) & 0x1FF),  // L0
-        @truncate((virt >> 30) & 0x1FF),  // L1
-        @truncate((virt >> 21) & 0x1FF),  // L2
-        @truncate((virt >> 12) & 0x1FF),  // L3
-    };
-}
-
-/// Get or create a page table at the given entry
-fn getOrCreateTable(entry: *PageTableEntry, pmm_alloc: *const fn () ?u64) !*PageTable {
-    if (entry.isValid() and entry.isTable()) {
-        return @ptrFromInt(entry.getPhysAddr());
-    }
-
-    // Allocate new table
-    const new_table_phys = pmm_alloc() orelse return error.OutOfMemory;
-    const new_table: *PageTable = @ptrFromInt(new_table_phys);
-
-    // Zero it out
-    @memset(std.mem.asBytes(&new_table.entries), 0);
-
-    // Update entry to point to new table
-    entry.raw = new_table_phys | DESC_TABLE;
-
-    return new_table;
 }

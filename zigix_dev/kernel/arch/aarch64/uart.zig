@@ -5,6 +5,7 @@
 /// - init(), writeByte(), writeString(), print()
 /// - readByte(), hasData(), rxInterrupt()
 
+const mmu = @import("mmu.zig");
 const std = @import("std");
 const spinlock = @import("spinlock.zig");
 const fdt = @import("fdt.zig");
@@ -66,27 +67,27 @@ var is_ns16550: bool = false;
 
 // MMIO helpers with proper memory barriers
 inline fn mmioWrite(offset: usize, value: u32) void {
-    const ptr: *volatile u32 = @ptrFromInt(uart_base + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(uart_base + offset));
     ptr.* = value;
     asm volatile ("dmb sy" ::: .{ .memory = true });
 }
 
 inline fn mmioRead(offset: usize) u32 {
     asm volatile ("dmb sy" ::: .{ .memory = true });
-    const ptr: *volatile u32 = @ptrFromInt(uart_base + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(uart_base + offset));
     return ptr.*;
 }
 
 // NS16550 MMIO helpers (byte-wide registers)
 inline fn ns16550Write(offset: usize, value: u8) void {
-    const ptr: *volatile u8 = @ptrFromInt(uart_base + offset);
+    const ptr: *volatile u8 = @ptrFromInt(mmu.physToVirt(uart_base + offset));
     ptr.* = value;
     asm volatile ("dmb sy" ::: .{ .memory = true });
 }
 
 inline fn ns16550Read(offset: usize) u8 {
     asm volatile ("dmb sy" ::: .{ .memory = true });
-    const ptr: *volatile u8 = @ptrFromInt(uart_base + offset);
+    const ptr: *volatile u8 = @ptrFromInt(mmu.physToVirt(uart_base + offset));
     return ptr.*;
 }
 
@@ -109,7 +110,7 @@ pub fn checkRxState(label: []const u8) void {
 /// GCE Axion (c4a) provides SPCR with the correct UART base and type.
 /// Must be called before init() if booting via UEFI (no FDT).
 pub fn initFromSpcr(spcr_addr: u64) void {
-    const spcr: [*]const u8 = @ptrFromInt(spcr_addr);
+    const spcr: [*]const u8 = @ptrFromInt(mmu.physToVirt(spcr_addr));
     // Offset 36: Interface Type (1 byte)
     const iface_type = spcr[36];
     // Offset 40-51: Base Address GAS (12 bytes: space_id, bit_width, bit_offset, access_size, address[8])
@@ -522,7 +523,7 @@ pub fn pollRx() void {
 /// Parse ACPI DBG2 table to find alternate debug UART.
 /// GCE may route serial console input through a debug port at a different address.
 pub fn initFromDbg2(dbg2_addr: u64) void {
-    const dbg2: [*]const u8 = @ptrFromInt(dbg2_addr);
+    const dbg2: [*]const u8 = @ptrFromInt(mmu.physToVirt(dbg2_addr));
     // DBG2 header: 36 bytes standard + 4 bytes offset to device info + 4 bytes num_entries
     const info_offset = @as(*align(1) const u32, @ptrCast(dbg2 + 36)).*;
     if (info_offset == 0 or info_offset > 200) return;
@@ -530,14 +531,14 @@ pub fn initFromDbg2(dbg2_addr: u64) void {
     // Device info at offset: revision(1), length(2), num_regs(1), str_len(2), str_off(2),
     //   namespace_len(2), namespace_off(2), port_type(2), port_subtype(2), reserved(2),
     //   base_addr_off(2), addr_size_off(2)
-    const info: [*]const u8 = @ptrFromInt(dbg2_addr + info_offset);
+    const info: [*]const u8 = @ptrFromInt(mmu.physToVirt(dbg2_addr + info_offset));
     const port_type = @as(*align(1) const u16, @ptrCast(info + 12)).*;
     const port_subtype = @as(*align(1) const u16, @ptrCast(info + 14)).*;
     const base_off = @as(*align(1) const u16, @ptrCast(info + 18)).*;
 
     if (base_off == 0) return;
     // GAS at info + base_off: space_id(1), bit_width(1), bit_offset(1), access_size(1), address(8)
-    const gas: [*]const u8 = @ptrFromInt(dbg2_addr + info_offset + base_off);
+    const gas: [*]const u8 = @ptrFromInt(mmu.physToVirt(dbg2_addr + info_offset + base_off));
     const base = @as(*align(1) const u64, @ptrCast(gas + 4)).*;
 
     if (base != 0 and base < 0x100000000 and base != uart_base) {

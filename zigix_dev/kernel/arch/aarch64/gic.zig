@@ -5,6 +5,7 @@
 ///
 /// Equivalent to x86_64/pic.zig but for ARM64.
 
+const mmu = @import("mmu.zig");
 const uart = @import("uart.zig");
 const smp = @import("smp.zig");
 const fdt = @import("fdt.zig");
@@ -49,27 +50,27 @@ const SPURIOUS_IRQ: u32 = 1023;
 
 // MMIO helpers
 inline fn distWrite(offset: usize, value: u32) void {
-    const ptr: *volatile u32 = @ptrFromInt(GICD_BASE + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(GICD_BASE + offset));
     ptr.* = value;
     asm volatile ("dsb sy" ::: .{ .memory = true });
 }
 
 inline fn distRead(offset: usize) u32 {
-    const ptr: *volatile u32 = @ptrFromInt(GICD_BASE + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(GICD_BASE + offset));
     const val = ptr.*;
     asm volatile ("dsb sy" ::: .{ .memory = true });
     return val;
 }
 
 inline fn cpuWrite(offset: usize, value: u32) void {
-    const ptr: *volatile u32 = @ptrFromInt(GICC_BASE + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(GICC_BASE + offset));
     ptr.* = value;
     asm volatile ("dsb sy" ::: .{ .memory = true });
 }
 
 inline fn cpuRead(offset: usize) u32 {
     asm volatile ("dsb sy" ::: .{ .memory = true });
-    const ptr: *volatile u32 = @ptrFromInt(GICC_BASE + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(GICC_BASE + offset));
     return ptr.*;
 }
 
@@ -77,7 +78,7 @@ inline fn cpuRead(offset: usize) u32 {
 /// Returns ArchRev field: 1=GICv1, 2=GICv2, 3=GICv3, 4=GICv4.
 /// Uses the default QEMU virt GICD address (0x08000000).
 fn probeGicVersion() u8 {
-    const pidr2_ptr: *volatile u32 = @ptrFromInt(GICD_BASE + 0xFFE8);
+    const pidr2_ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(GICD_BASE + 0xFFE8));
     const pidr2 = pidr2_ptr.*;
     return @truncate((pidr2 >> 4) & 0xF);
 }

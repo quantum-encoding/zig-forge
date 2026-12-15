@@ -159,7 +159,8 @@ pub fn computeChecksum(
         }
     }
 
-    return crc32c.finalize(crc);
+    // ext4 stores the running crc32c as it is, without the final inversion.
+    return crc;
 }
 
 /// Verify stored inode checksum.

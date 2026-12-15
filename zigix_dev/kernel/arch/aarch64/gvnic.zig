@@ -17,6 +17,7 @@
 /// All register accesses to BAR0 are big-endian (read/write with byte swap).
 /// All descriptor and doorbell accesses (BAR2/DMA) are little-endian (native).
 
+const mmu = @import("mmu.zig");
 const uart = @import("uart.zig");
 const pci = @import("pci.zig");
 const pmm = @import("pmm.zig");
@@ -319,7 +320,7 @@ pub var irq: u32 = 0;
 // ---- Big-endian MMIO helpers ----
 
 fn readBe32(addr: usize) u32 {
-    const ptr: *volatile u32 = @ptrFromInt(addr);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(addr));
     asm volatile ("dmb sy" ::: .{ .memory = true });
     const val = ptr.*;
     asm volatile ("dmb sy" ::: .{ .memory = true });
@@ -327,7 +328,7 @@ fn readBe32(addr: usize) u32 {
 }
 
 fn writeBe32(addr: usize, value: u32) void {
-    const ptr: *volatile u32 = @ptrFromInt(addr);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(addr));
     asm volatile ("dmb sy" ::: .{ .memory = true });
     ptr.* = @byteSwap(value);
     asm volatile ("dmb sy" ::: .{ .memory = true });
@@ -335,7 +336,7 @@ fn writeBe32(addr: usize, value: u32) void {
 
 fn writeBe16(addr: usize, value: u16) void {
     // Direct 16-bit write with byte swap (iowrite16be equivalent)
-    const ptr: *volatile u16 = @ptrFromInt(addr);
+    const ptr: *volatile u16 = @ptrFromInt(mmu.physToVirt(addr));
     asm volatile ("dmb sy" ::: .{ .memory = true });
     ptr.* = @byteSwap(value);
     asm volatile ("dmb sy" ::: .{ .memory = true });
@@ -343,7 +344,7 @@ fn writeBe16(addr: usize, value: u16) void {
 
 /// Write LE32 to doorbell BAR (DQO mode = native little-endian)
 fn writeDb32(offset: u32, value: u32) void {
-    const ptr: *volatile u32 = @ptrFromInt(bar2 + offset * 4);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(bar2 + offset * 4));
     asm volatile ("dmb sy" ::: .{ .memory = true });
     ptr.* = value;
     asm volatile ("dmb sy" ::: .{ .memory = true });
@@ -374,8 +375,8 @@ fn dmaFlushRange(addr: usize, len: usize) void {
 // ---- DMA allocation ----
 
 fn allocDmaPage() struct { phys: u64, virt: [*]u8 } {
-    const phys = pmm.allocPage() orelse @panic("gvnic: OOM");
-    const virt: [*]u8 = @ptrFromInt(phys);
+    const phys = pmm.allocPagePhys() orelse @panic("gvnic: OOM");
+    const virt: [*]u8 = @ptrFromInt(mmu.physToVirt(phys));
     for (0..PAGE_SIZE) |i| virt[i] = 0;
     // Pin for DMA safety — saturate ref count so PMM never reallocates this page.
     pinDmaPage(phys);
@@ -383,8 +384,8 @@ fn allocDmaPage() struct { phys: u64, virt: [*]u8 } {
 }
 
 fn allocDmaPages(n: usize) struct { phys: u64, virt: [*]u8 } {
-    const first = pmm.allocPages(n) orelse @panic("gvnic: OOM");
-    const virt: [*]u8 = @ptrFromInt(first);
+    const first = pmm.allocPagesPhys(n) orelse @panic("gvnic: OOM");
+    const virt: [*]u8 = @ptrFromInt(mmu.physToVirt(first));
     for (0..n * PAGE_SIZE) |i| virt[i] = 0;
     // Pin all pages for DMA safety.
     var p: usize = 0;
@@ -502,10 +503,10 @@ fn setupMsix(dev: *const pci.PciDevice) u16 {
     var vec: u16 = 0;
     while (vec < table_size and vec < 16) : (vec += 1) {
         const entry_addr = msix_table_bar + @as(usize, vec) * 16;
-        const entry_lo: *volatile u32 = @ptrFromInt(entry_addr);
-        const entry_hi: *volatile u32 = @ptrFromInt(entry_addr + 4);
-        const entry_data: *volatile u32 = @ptrFromInt(entry_addr + 8);
-        const entry_ctrl: *volatile u32 = @ptrFromInt(entry_addr + 12);
+        const entry_lo: *volatile u32 = @ptrFromInt(mmu.physToVirt(entry_addr));
+        const entry_hi: *volatile u32 = @ptrFromInt(mmu.physToVirt(entry_addr + 4));
+        const entry_data: *volatile u32 = @ptrFromInt(mmu.physToVirt(entry_addr + 8));
+        const entry_ctrl: *volatile u32 = @ptrFromInt(mmu.physToVirt(entry_addr + 12));
 
         entry_lo.* = @truncate(msix_target); // Address low
         entry_hi.* = @truncate(msix_target >> 32); // Address high
@@ -577,14 +578,14 @@ fn aqSubmit(cmd: *AdminCmd) bool {
             const slot_base = @intFromPtr(aq_buf) + offset;
             var si: usize = 0;
             while (si < 64) : (si += 4) {
-                const wp: *volatile u32 = @ptrFromInt(slot_base + si);
+                const wp: *volatile u32 = @ptrFromInt(mmu.physToVirt(slot_base + si));
                 uart.writeHex(@byteSwap(wp.*));
                 uart.writeString(" ");
             }
             uart.writeString("\n");
 
             // Read status from the slot via volatile (big-endian u32 at offset 4)
-            const status_ptr: *volatile u32 = @ptrFromInt(@intFromPtr(aq_buf) + offset + 4);
+            const status_ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(@intFromPtr(aq_buf) + offset + 4));
             const status = @byteSwap(status_ptr.*);
             if (status == 1) {
                 return true;
@@ -1096,7 +1097,7 @@ pub fn init(dev: *const pci.PciDevice, bar2_addr: u64) bool {
     aq_prod = 0;
 
     // Write driver version byte (Linux: gve_write_version, required before AQ setup)
-    const ver_ptr: *volatile u8 = @ptrFromInt(bar0 + REG_DRIVER_VERSION);
+    const ver_ptr: *volatile u8 = @ptrFromInt(mmu.physToVirt(bar0 + REG_DRIVER_VERSION));
     ver_ptr.* = 1; // GVE_DRIVER_VERSION_BYTE = 1
     asm volatile ("dmb sy" ::: .{ .memory = true });
 

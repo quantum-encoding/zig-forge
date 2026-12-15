@@ -7,6 +7,7 @@
 /// - CNTP_TVAL_EL0: Timer value (countdown)
 /// - CNTP_CTL_EL0: Timer control
 
+const mmu = @import("mmu.zig");
 const uart = @import("uart.zig");
 const smp = @import("smp.zig");
 const klog = @import("klog");
@@ -162,7 +163,7 @@ pub fn interruptWithFrame(frame: *@import("exception.zig").TrapFrame) void {
             // Dump surrounding BSS bytes (64 bytes around mmio_base)
             const base_addr = @intFromPtr(&virtio_blk.mmio_base);
             const dump_start = base_addr -| 16; // 16 bytes before
-            const dump_ptr: [*]const u8 = @ptrFromInt(dump_start);
+            const dump_ptr: [*]const u8 = @ptrFromInt(mmu.physToVirt(dump_start));
             uart.print("  BSS dump at {x}:\n  ", .{dump_start});
             for (0..80) |bi| {
                 uart.writeHexByte(dump_ptr[bi]);
@@ -173,7 +174,7 @@ pub fn interruptWithFrame(frame: *@import("exception.zig").TrapFrame) void {
             // Check if entire surrounding region is zeroed (page-wide corruption)
             const base_addr2 = @intFromPtr(&virtio_blk.mmio_base);
             var nonzero_count: u32 = 0;
-            const scan_ptr: [*]const u8 = @ptrFromInt(base_addr2 & ~@as(usize, 0xFFF)); // page start
+            const scan_ptr: [*]const u8 = @ptrFromInt(mmu.physToVirt(base_addr2 & ~@as(usize, 0xFFF))); // page start
             for (0..4096) |si| {
                 if (scan_ptr[si] != 0) nonzero_count += 1;
             }

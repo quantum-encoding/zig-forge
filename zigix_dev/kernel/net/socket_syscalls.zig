@@ -21,7 +21,9 @@ const ipv4 = @import("ipv4.zig");
 /// socket(domain, type, protocol) — nr 41
 pub fn sysSocket(frame: *idt.InterruptFrame) void {
     const domain: u16 = @truncate(frame.rdi);
-    const sock_type: u16 = @truncate(frame.rsi);
+    // The type argument carries SOCK_NONBLOCK and SOCK_CLOEXEC above the type.
+    const type_arg: u32 = @truncate(frame.rsi);
+    const sock_type: u16 = @truncate(type_arg & SOCK_TYPE_MASK);
     const protocol: u16 = @truncate(frame.rdx);
 
     const current = scheduler.currentProcess() orelse {
@@ -51,7 +53,7 @@ pub fn sysSocket(frame: *idt.InterruptFrame) void {
         return;
     };
     desc.inode = socket.getSocketInode(sock_idx);
-    desc.flags = vfs.O_RDWR;
+    desc.flags = vfs.O_RDWR | (if (type_arg & SOCK_NONBLOCK != 0) vfs.O_NONBLOCK else 0);
     desc.offset = 0;
 
     const fd_num = fd_table.fdAlloc(&current.fds, desc) orelse {
@@ -59,7 +61,6 @@ pub fn sysSocket(frame: *idt.InterruptFrame) void {
         frame.rax = @bitCast(@as(i64, -errno.EMFILE));
         return;
     };
-
 
     frame.rax = fd_num;
 }
@@ -162,7 +163,16 @@ pub fn sysConnect(frame: *idt.InterruptFrame) void {
 
 /// accept(sockfd, addr, addrlen) — nr 43
 pub fn sysAccept(frame: *idt.InterruptFrame) void {
+    acceptWithFlags(frame, 0);
+}
 
+/// accept4(sockfd, addr, addrlen, flags) — nr 288
+pub fn sysAccept4(frame: *idt.InterruptFrame) void {
+    acceptWithFlags(frame, @truncate(frame.r10));
+}
+
+/// accept, giving the new socket SOCK_NONBLOCK if `flags` asks for it.
+fn acceptWithFlags(frame: *idt.InterruptFrame, flags: u32) void {
     const fd = frame.rdi;
     const addr_ptr = frame.rsi;
     // addrlen_ptr = frame.rdx (ignored for MVP)
@@ -193,6 +203,10 @@ pub fn sysAccept(frame: *idt.InterruptFrame) void {
 
     // Check for queued connections
     if (sock.accept_count == 0) {
+        if (nonBlocking(desc)) {
+            frame.rax = @bitCast(@as(i64, -errno.EAGAIN));
+            return;
+        }
         // Block until a connection arrives
         sock.accept_waiting_pid = current.pid;
         frame.rip -= 2;
@@ -232,7 +246,7 @@ pub fn sysAccept(frame: *idt.InterruptFrame) void {
         return;
     };
     new_desc.inode = socket.getSocketInode(new_sock_idx);
-    new_desc.flags = vfs.O_RDWR;
+    new_desc.flags = vfs.O_RDWR | (if (flags & SOCK_NONBLOCK != 0) vfs.O_NONBLOCK else 0);
     new_desc.offset = 0;
 
     const new_fd = fd_table.fdAlloc(&current.fds, new_desc) orelse {
@@ -420,7 +434,7 @@ pub fn sysRecvfrom(frame: *idt.InterruptFrame) void {
         }
     }
 
-    if (result == -11 and (frame.r10 & MSG_DONTWAIT) != 0) {
+    if (result == -11 and ((frame.r10 & MSG_DONTWAIT) != 0 or nonBlocking(desc))) {
         frame.rax = @bitCast(@as(i64, -errno.EAGAIN));
         return;
     }
@@ -500,6 +514,10 @@ pub fn sysBind(frame: *idt.InterruptFrame) void {
     // Port 0 asks the kernel to choose. A datagram socket gets its port now,
     // so getsockname reports it and replies can be delivered.
     if (port == 0 and sock.sock_type == socket.SOCK_DGRAM) socket.udpEnsurePort(sock);
+    if (port == 0 and sock.sock_type == socket.SOCK_STREAM and !socket.tcpEnsurePort(sock)) {
+        frame.rax = @bitCast(@as(i64, -errno.EADDRINUSE));
+        return;
+    }
 
     frame.rax = 0;
 }
@@ -857,7 +875,7 @@ pub fn sysRecvmsg(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    if (result == -11 and (frame.rdx & MSG_DONTWAIT) != 0) {
+    if (result == -11 and ((frame.rdx & MSG_DONTWAIT) != 0 or nonBlocking(desc))) {
         frame.rax = @bitCast(@as(i64, -errno.EAGAIN));
         return;
     }
@@ -902,6 +920,15 @@ pub fn sysRecvmsg(frame: *idt.InterruptFrame) void {
 }
 
 // --- Helpers ---
+
+const SOCK_TYPE_MASK: u32 = 0xF;
+const SOCK_NONBLOCK: u32 = 0o4000;
+
+/// True if a call on `desc` that finds nothing to do must return EAGAIN
+/// instead of waiting.
+fn nonBlocking(desc: *const vfs.FileDescription) bool {
+    return desc.flags & vfs.O_NONBLOCK != 0;
+}
 
 const MSG_DONTWAIT: u64 = 0x40;
 const MSG_TRUNC: u32 = 0x20;

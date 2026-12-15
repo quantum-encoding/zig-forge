@@ -2967,6 +2967,92 @@ export fn main() noreturn {
             }
         }
 
+        // Test 23: getcwd writes the path with its terminator and returns
+        // the number of bytes written, as Linux does (a program that takes
+        // the result for a length is given one). Run in a child, which may
+        // change directory freely.
+        {
+            fs_total += 1;
+            const cpid = sys.fork();
+            if (cpid == 0) {
+                var cwd: [64]u8 = @splat(0xAA);
+                const want = "/tmp";
+                if (sys.chdir("/tmp\x00") != 0) sys.exit(2);
+                const n = sys.getcwd(&cwd, cwd.len);
+                if (n != want.len + 1) sys.exit(3);
+                for (want, 0..) |ch, i| {
+                    if (cwd[i] != ch) sys.exit(4);
+                }
+                if (cwd[want.len] != 0 or cwd[want.len + 1] != 0xAA) sys.exit(5);
+                // A buffer one byte short of path + terminator is refused.
+                if (sys.getcwd(&cwd, want.len) >= 0) sys.exit(6);
+                sys.exit(0);
+            }
+            var cstatus: u32 = 0xFFFF;
+            if (cpid > 0) _ = sys.wait4(@intCast(cpid), @intFromPtr(&cstatus), 0);
+            if (cstatus == 0) {
+                fs_pass += 1;
+                puts("[fs-test] 23: getcwd length and terminator PASS\n");
+            } else {
+                puts("[fs-test] 23: getcwd length and terminator FAIL (status ");
+                write_uint(cstatus >> 8);
+                puts(")\n");
+            }
+        }
+
+        // Test 24: the *at calls by their Linux numbers, as a program built
+        // for Linux makes them: unlinkat on a file and (AT_REMOVEDIR) on a
+        // directory, and statx of a name relative to an open directory.
+        {
+            fs_total += 1;
+            const O_WRONLY_CREAT: u64 = 0o101;
+            const AT_REMOVEDIR: u64 = 0x200;
+            var at_ok = sys.mkdir("/tmp/at_dir\x00", 0o755) == 0;
+            const afd = sys.open("/tmp/at_dir/leaf\x00", O_WRONLY_CREAT, 0o644);
+            if (afd >= 0) _ = sys.close(@intCast(afd)) else at_ok = false;
+            const dfd = sys.open("/tmp/at_dir\x00", 0, 0);
+            var stx: [256]u8 = @splat(0);
+            var why: []const u8 = "setup";
+            if (at_ok and dfd >= 0) {
+                why = "statx relative to a directory";
+                const r = sys.syscall5(sys.NR.statx, @intCast(dfd), @intFromPtr("leaf"), 0, 0x7FF, @intFromPtr(&stx));
+                // stx_mode is the u16 at offset 28: a regular file.
+                const mode = @as(u16, stx[28]) | (@as(u16, stx[29]) << 8);
+                at_ok = r == 0 and mode & 0o170000 == 0o100000;
+                // The same name does not exist relative to the working directory.
+                if (at_ok) at_ok = sys.syscall5(sys.NR.statx, sys.AT_FDCWD, @intFromPtr("leaf"), 0, 0x7FF, @intFromPtr(&stx)) < 0;
+            } else at_ok = false;
+            if (dfd >= 0) _ = sys.close(@intCast(dfd));
+            var removed: isize = 0;
+            var after: isize = 0;
+            if (at_ok) {
+                why = "unlinkat of a file";
+                removed = sys.unlinkat(sys.AT_FDCWD, "/tmp/at_dir/leaf\x00", 0);
+                after = sys.stat("/tmp/at_dir/leaf\x00", &stx);
+                at_ok = removed == 0 and after < 0;
+            }
+            if (at_ok) {
+                why = "unlinkat of a directory";
+                removed = sys.unlinkat(sys.AT_FDCWD, "/tmp/at_dir\x00", AT_REMOVEDIR);
+                after = sys.stat("/tmp/at_dir\x00", &stx);
+                at_ok = removed == 0 and after < 0;
+            }
+            if (at_ok) {
+                fs_pass += 1;
+                puts("[fs-test] 24: unlinkat and directory-relative statx PASS\n");
+            } else {
+                puts("[fs-test] 24: unlinkat and directory-relative statx FAIL (");
+                puts(why);
+                puts(": unlinkat ");
+                write_int(removed);
+                puts(", stat afterwards ");
+                write_int(after);
+                puts(")\n");
+                _ = sys.unlink("/tmp/at_dir/leaf\x00");
+                _ = sys.rmdir("/tmp/at_dir\x00");
+            }
+        }
+
         // Summary
         puts("[fs-test] Results: ");
         write_uint(fs_pass);
@@ -3352,9 +3438,9 @@ export fn main() noreturn {
         }.run;
         const EFAULT: isize = -14;
         const AT_FDCWD: u64 = @bitCast(@as(i64, -100));
-        // Where the kernel image is linked: mapped in every address space,
-        // for the kernel only.
-        const kernel_image: u64 = if (@import("builtin").cpu.arch == .x86_64) 0xFFFF_FFFF_8000_0000 else 0x4008_0000;
+        // Where the kernel image is linked: in the upper half of the address
+        // space on both architectures, for the kernel only.
+        const kernel_image: u64 = if (@import("builtin").cpu.arch == .x86_64) 0xFFFF_FFFF_8000_0000 else 0xFFFF_0000_4008_0000;
 
         check("a path inside the kernel image is refused (faccessat)", sys.syscall3(sys.NR.faccessat, AT_FDCWD, kernel_image, 0) == EFAULT, &ua_pass, &ua_total);
         check("a path inside the kernel image is refused (chdir)", sys.syscall1(sys.NR.chdir, kernel_image) == EFAULT, &ua_pass, &ua_total);
@@ -3363,13 +3449,64 @@ export fn main() noreturn {
         // caller, and that must not be init. The child exits 0 if the kernel
         // behaved, 1 if it did what it must not.
         const probes = struct {
-            const KERNEL_IMAGE: u64 = if (@import("builtin").cpu.arch == .x86_64) 0xFFFF_FFFF_8000_0000 else 0x4008_0000;
+            const KERNEL_IMAGE: u64 = if (@import("builtin").cpu.arch == .x86_64) 0xFFFF_FFFF_8000_0000 else 0xFFFF_0000_4008_0000;
+            /// The physical address the aarch64 kernel is loaded at. As a
+            /// virtual address it is in the lower half: the process's.
+            const KERNEL_LOAD_ADDRESS: u64 = 0x4008_0000;
+
+            /// Memory at the number the kernel's physical address happens to
+            /// be is ordinary process memory: mapped on request, written and
+            /// read back, and a system call can fill it.
+            fn ownsLowAddress() u64 {
+                const MAP_FIXED_PRIVATE_ANONYMOUS: u64 = 0x32;
+                const r = sys.syscall6(sys.NR.mmap, KERNEL_LOAD_ADDRESS, 4096, 3, MAP_FIXED_PRIVATE_ANONYMOUS, @bitCast(@as(i64, -1)), 0);
+                if (r < 0 or @as(u64, @intCast(r)) != KERNEL_LOAD_ADDRESS) return 1;
+                const page: [*]volatile u8 = @ptrFromInt(@as(usize, KERNEL_LOAD_ADDRESS));
+                for (0..4096) |i| page[i] = @truncate(i *% 31 +% 7);
+                for (0..4096) |i| if (page[i] != @as(u8, @truncate(i *% 31 +% 7))) return 1;
+                var fds: [2]u32 = .{ 0, 0 };
+                if (sys.pipe(&fds) != 0) return 1;
+                _ = sys.write(fds[1], "to-the-process!!", 16);
+                const dst: [*]u8 = @ptrFromInt(@as(usize, KERNEL_LOAD_ADDRESS));
+                if (sys.read(fds[0], dst, 16) != 16) return 1;
+                const want = "to-the-process!!";
+                for (0..16) |i| if (page[i] != want[i]) return 1;
+                return 0;
+            }
 
             /// A process may not map its own memory over the kernel's.
             fn mapOverKernel() u64 {
                 const MAP_FIXED_PRIVATE_ANONYMOUS: u64 = 0x32;
                 const r = sys.syscall6(sys.NR.mmap, KERNEL_IMAGE, 4096, 3, MAP_FIXED_PRIVATE_ANONYMOUS, @bitCast(@as(i64, -1)), 0);
                 return if (r < 0) 0 else 1;
+            }
+
+            /// Lengths and addresses no process can have are refused by the
+            /// memory calls. The kernel does arithmetic on them: a sum that
+            /// wraps there used to be a kernel panic.
+            fn wildNumbers() u64 {
+                const MAP_PRIVATE_ANONYMOUS: u64 = 0x22;
+                const none: u64 = @bitCast(@as(i64, -1));
+                const huge: u64 = 0xFFFF_FFFF_FFFF_F000;
+                const m = sys.syscall6(sys.NR.mmap, 0, 8192, 3, MAP_PRIVATE_ANONYMOUS, none, 0);
+                if (m <= 0) return 1;
+                const base: u64 = @intCast(m);
+                // A hint and a length whose sum wraps; then each on its own.
+                if (sys.syscall6(sys.NR.mmap, base, huge, 3, MAP_PRIVATE_ANONYMOUS, none, 0) >= 0) return 1;
+                if (sys.syscall6(sys.NR.mmap, 0, huge, 3, MAP_PRIVATE_ANONYMOUS, none, 0) >= 0) return 1;
+                const hinted = sys.syscall6(sys.NR.mmap, huge, 4096, 3, MAP_PRIVATE_ANONYMOUS, none, 0);
+                if (hinted <= 0 or @as(u64, @intCast(hinted)) >= 0x0000_8000_0000_0000) return 1;
+                if (sys.syscall2(sys.NR.munmap, base, huge) >= 0) return 1;
+                if (sys.syscall3(sys.NR.mprotect, base, huge, 1) >= 0) return 1;
+                if (sys.syscall4(sys.NR.mremap, base, 4096, huge, 0) >= 0) return 1;
+                if (sys.syscall4(sys.NR.mremap, base, huge, 4096, 0) >= 0) return 1;
+                const before = sys.syscall1(sys.NR.brk, 0);
+                if (sys.syscall1(sys.NR.brk, huge) != before) return 1;
+                // The mapping made first is still there and still the process's.
+                const page: [*]volatile u8 = @ptrFromInt(@as(usize, @intCast(base)));
+                page[0] = 0x5A;
+                page[4096] = 0xA5;
+                return if (page[0] == 0x5A and page[4096] == 0xA5) 0 else 1;
             }
 
             /// The kernel may not write, for a process, where the process
@@ -3432,6 +3569,10 @@ export fn main() noreturn {
             }
         };
         check("a mapping over the kernel image is refused", probes.held(probes.mapOverKernel, false), &ua_pass, &ua_total);
+        if (@import("builtin").cpu.arch == .aarch64) {
+            check("memory at the kernel's load address is the process's own", probes.held(probes.ownsLowAddress, false), &ua_pass, &ua_total);
+        }
+        check("the memory calls refuse numbers no process can have", probes.held(probes.wildNumbers, false), &ua_pass, &ua_total);
         check("read() into read-only memory is refused", probes.held(probes.readIntoReadOnly, false), &ua_pass, &ua_total);
         // For a result struct aarch64 ends the process where x86_64 returns
         // EFAULT; both leave the page alone.
@@ -3454,6 +3595,324 @@ export fn main() noreturn {
         write_uint(ua_total);
         puts(" passed\n");
         if (ua_pass == ua_total) puts("[uaccess-test] PASS\n") else puts("[uaccess-test] FAIL\n");
+    }
+
+    // The three tests below fork a child for anything that could wait
+    // forever on a kernel that gets it wrong, and give it a deadline.
+    const forked = struct {
+        const HUNG: u32 = 0xFFFF;
+
+        /// Wait up to `ms` for `pid` to end. Its wait status, or null if it
+        /// is still running.
+        fn reap(pid: isize, ms: u64) ?u32 {
+            const WNOHANG: u64 = 1;
+            var status: u32 = 0;
+            var waited: u64 = 0;
+            while (true) {
+                if (sys.wait4(@intCast(pid), @intFromPtr(&status), WNOHANG) == pid) return status;
+                if (waited >= ms) return null;
+                _ = sys.sleepMs(10);
+                waited += 10;
+            }
+        }
+
+        /// Run `probe` in a child. True if it exited 0 before the deadline.
+        /// A child still running at the deadline is killed and counts as failed.
+        fn passes(comptime probe: fn () u64, ms: u64) bool {
+            const pid = sys.fork();
+            if (pid == 0) sys.exit(probe());
+            if (pid < 0) return false;
+            if (reap(pid, ms)) |status| return status == 0;
+            _ = sys.kill(@intCast(pid), 9);
+            _ = reap(pid, 500);
+            return false;
+        }
+
+        /// 127.0.0.1 with the given port bytes (network order), as a sockaddr_in.
+        fn loopback(port_hi: u8, port_lo: u8) [16]u8 {
+            var sa: [16]u8 = @splat(0);
+            sa[0] = 2; // AF_INET
+            sa[2] = port_hi;
+            sa[3] = port_lo;
+            sa[4] = 127;
+            sa[7] = 1;
+            return sa;
+        }
+    };
+    const O_NONBLOCK: u64 = 0o4000;
+    const SOCK_NONBLOCK: u64 = 0o4000;
+    const EAGAIN: isize = -11;
+
+    // O_NONBLOCK: a read, receive or accept with nothing there returns
+    // EAGAIN at once; without the flag it still waits.
+    {
+        puts("[nonblock-test] reads that must not wait...\n");
+        var nb_pass: u64 = 0;
+        var nb_total: u64 = 0;
+        const check = struct {
+            fn run(name: []const u8, ok: bool, pass: *u64, total: *u64) void {
+                total.* += 1;
+                if (ok) {
+                    pass.* += 1;
+                } else {
+                    puts("[nonblock-test] FAILED: ");
+                    puts(name);
+                    puts("\n");
+                }
+            }
+        }.run;
+        const probes = struct {
+            fn pipe2Flag() u64 {
+                var fds: [2]u32 = .{ 0, 0 };
+                if (sys.syscall2(sys.NR.pipe2, @intFromPtr(&fds), O_NONBLOCK) != 0) return 1;
+                var buf: [8]u8 = undefined;
+                return if (sys.read(fds[0], &buf, buf.len) == EAGAIN) 0 else 1;
+            }
+
+            fn fcntlFlag() u64 {
+                const F_GETFL: u64 = 3;
+                const F_SETFL: u64 = 4;
+                var fds: [2]u32 = .{ 0, 0 };
+                if (sys.pipe(&fds) != 0) return 1;
+                const before = sys.fcntl(fds[0], F_GETFL, 0);
+                if (before < 0) return 1;
+                if (sys.fcntl(fds[0], F_SETFL, @as(u64, @intCast(before)) | O_NONBLOCK) != 0) return 1;
+                const after = sys.fcntl(fds[0], F_GETFL, 0);
+                // The flag is set and the access mode is what it was.
+                if (after < 0 or @as(u64, @intCast(after)) & O_NONBLOCK == 0) return 1;
+                if (@as(u64, @intCast(after)) & 3 != @as(u64, @intCast(before)) & 3) return 1;
+                var buf: [8]u8 = undefined;
+                if (sys.read(fds[0], &buf, buf.len) != EAGAIN) return 1;
+                // And with data there, it is delivered.
+                _ = sys.write(fds[1], "hi", 2);
+                return if (sys.read(fds[0], &buf, buf.len) == 2 and buf[0] == 'h') 0 else 1;
+            }
+
+            fn udpSocket() u64 {
+                const s_rc = sys.socket(2, 2 | SOCK_NONBLOCK, 0);
+                if (s_rc < 0) return 1;
+                const s: u64 = @intCast(s_rc);
+                const any_port = forked.loopback(0, 0);
+                if (sys.bind(s, &any_port, 16) != 0) return 1;
+                var buf: [32]u8 = undefined;
+                if (sys.recvfrom(s, &buf, buf.len, 0, 0, 0) != EAGAIN) return 1;
+                return if (sys.read(s, &buf, buf.len) == EAGAIN) 0 else 1;
+            }
+
+            fn acceptNothing() u64 {
+                const l_rc = sys.socket(2, 1 | SOCK_NONBLOCK, 0);
+                if (l_rc < 0) return 1;
+                const l: u64 = @intCast(l_rc);
+                const any_port = forked.loopback(0, 0);
+                if (sys.bind(l, &any_port, 16) != 0) return 1;
+                if (sys.syscall2(sys.NR.listen, l, 4) != 0) return 1;
+                return if (sys.syscall3(sys.NR.accept, l, 0, 0) == EAGAIN) 0 else 1;
+            }
+
+            /// A TCP connection over loopback, the accepted end non-blocking:
+            /// EAGAIN while nothing was sent, the data once it was.
+            fn tcpRead() u64 {
+                const l_rc = sys.socket(2, 1, 0);
+                const c_rc = sys.socket(2, 1, 0);
+                if (l_rc < 0 or c_rc < 0) return 1;
+                const l: u64 = @intCast(l_rc);
+                const c: u64 = @intCast(c_rc);
+                const any_port = forked.loopback(0, 0);
+                if (sys.bind(l, &any_port, 16) != 0) return 1;
+                var name: [16]u8 = @splat(0);
+                var name_len: u32 = 16;
+                if (sys.getsockname(l, &name, &name_len) != 0) return 1;
+                if (sys.syscall2(sys.NR.listen, l, 4) != 0) return 1;
+                const server = forked.loopback(name[2], name[3]);
+                if (sys.connect(c, &server, 16) != 0) return 2;
+                const a_rc = sys.syscall4(sys.NR.accept4, l, 0, 0, SOCK_NONBLOCK);
+                if (a_rc < 0) return 3;
+                const a: u64 = @intCast(a_rc);
+                var buf: [16]u8 = undefined;
+                if (sys.read(a, &buf, buf.len) != EAGAIN) return 4;
+                if (sys.recvfrom(a, &buf, buf.len, 0, 0, 0) != EAGAIN) return 5;
+                if (sys.write(c, "ping", 4) != 4) return 6;
+                var pfd = [1]sys.PollFd{.{ .fd = @intCast(a_rc), .events = sys.POLLIN, .revents = 0 }};
+                if (sys.ppoll(&pfd, 1, 2000) != 1) return 7;
+                return if (sys.read(a, &buf, buf.len) == 4 and buf[0] == 'p' and buf[3] == 'g') 0 else 8;
+            }
+        };
+        check("pipe2(O_NONBLOCK): an empty pipe reads EAGAIN", forked.passes(probes.pipe2Flag, 3000), &nb_pass, &nb_total);
+        check("fcntl(F_SETFL, O_NONBLOCK): EAGAIN, flags kept, data still read", forked.passes(probes.fcntlFlag, 3000), &nb_pass, &nb_total);
+        check("UDP socket(SOCK_NONBLOCK): recvfrom and read give EAGAIN", forked.passes(probes.udpSocket, 3000), &nb_pass, &nb_total);
+        check("listening socket(SOCK_NONBLOCK): accept gives EAGAIN", forked.passes(probes.acceptNothing, 3000), &nb_pass, &nb_total);
+        check("TCP accept4(SOCK_NONBLOCK): EAGAIN, then the data", forked.passes(probes.tcpRead, 6000), &nb_pass, &nb_total);
+
+        // Without the flag a read waits: the child must still be there after
+        // 200 ms, and get the byte written then.
+        var wfds: [2]u32 = .{ 0, 0 };
+        if (sys.pipe(&wfds) == 0) {
+            const wpid = sys.fork();
+            if (wpid == 0) {
+                var b: [1]u8 = .{0};
+                const r = sys.read(wfds[0], &b, 1);
+                sys.exit(if (r == 1 and b[0] == 'k') 0 else 1);
+            }
+            const early = forked.reap(wpid, 200);
+            _ = sys.write(wfds[1], "k", 1);
+            const late = forked.reap(wpid, 2000);
+            check("a blocking read still waits for data", wpid > 0 and early == null and late != null and late.? == 0, &nb_pass, &nb_total);
+            if (late == null and wpid > 0) {
+                _ = sys.kill(@intCast(wpid), 9);
+                _ = forked.reap(wpid, 500);
+            }
+            _ = sys.close(wfds[0]);
+            _ = sys.close(wfds[1]);
+        } else {
+            check("pipe()", false, &nb_pass, &nb_total);
+        }
+
+        puts("[nonblock-test] Results: ");
+        write_uint(nb_pass);
+        puts("/");
+        write_uint(nb_total);
+        puts(" passed\n");
+        if (nb_pass == nb_total) puts("[nonblock-test] PASS\n") else puts("[nonblock-test] FAIL\n");
+    }
+
+    // O_CREAT|O_EXCL: exactly one caller creates a file.
+    {
+        puts("[excl-test] exclusive create...\n");
+        var ex_pass: u64 = 0;
+        var ex_total: u64 = 0;
+        const check = struct {
+            fn run(name: []const u8, ok: bool, pass: *u64, total: *u64) void {
+                total.* += 1;
+                if (ok) {
+                    pass.* += 1;
+                } else {
+                    puts("[excl-test] FAILED: ");
+                    puts(name);
+                    puts("\n");
+                }
+            }
+        }.run;
+        const EEXIST: isize = -17;
+        const O_WRONLY: u64 = 1;
+        const O_CREAT: u64 = 0o100;
+        const O_EXCL: u64 = 0o200;
+        const O_DIRECTORY: u64 = 0o200000;
+        const path = "/tmp/zigix-excl-test\x00";
+        const leaf = "zigix-excl-test\x00";
+        _ = sys.unlink(path);
+
+        const first = sys.open(path, O_WRONLY | O_CREAT | O_EXCL, 0o644);
+        check("O_CREAT|O_EXCL creates a file that is not there", first >= 0, &ex_pass, &ex_total);
+        if (first >= 0) _ = sys.close(@intCast(first));
+
+        check("a second O_CREAT|O_EXCL is EEXIST", sys.open(path, O_WRONLY | O_CREAT | O_EXCL, 0o644) == EEXIST, &ex_pass, &ex_total);
+
+        const plain = sys.open(path, O_WRONLY | O_CREAT, 0o644);
+        check("O_CREAT alone opens the existing file", plain >= 0, &ex_pass, &ex_total);
+        if (plain >= 0) _ = sys.close(@intCast(plain));
+
+        const dir = sys.open("/tmp\x00", O_DIRECTORY, 0);
+        if (dir >= 0) {
+            const rel = sys.syscall4(sys.NR.openat, @intCast(dir), @intFromPtr(leaf), O_WRONLY | O_CREAT | O_EXCL, 0o644);
+            check("openat relative to a directory is EEXIST too", rel == EEXIST, &ex_pass, &ex_total);
+            if (rel >= 0) _ = sys.close(@intCast(rel));
+            _ = sys.close(@intCast(dir));
+        } else {
+            check("open /tmp", false, &ex_pass, &ex_total);
+        }
+
+        check("unlink", sys.unlink(path) == 0, &ex_pass, &ex_total);
+        const again = sys.open(path, O_WRONLY | O_CREAT | O_EXCL, 0o644);
+        check("after unlink it can be created again", again >= 0, &ex_pass, &ex_total);
+        if (again >= 0) _ = sys.close(@intCast(again));
+        _ = sys.unlink(path);
+
+        puts("[excl-test] Results: ");
+        write_uint(ex_pass);
+        puts("/");
+        write_uint(ex_total);
+        puts(" passed\n");
+        if (ex_pass == ex_total) puts("[excl-test] PASS\n") else puts("[excl-test] FAIL\n");
+    }
+
+    // SIGKILL ends a process whatever it is waiting in.
+    {
+        puts("[sigkill-test] killing processes that are waiting...\n");
+        var sk_pass: u64 = 0;
+        var sk_total: u64 = 0;
+        const check = struct {
+            fn run(name: []const u8, ok: bool, pass: *u64, total: *u64) void {
+                total.* += 1;
+                if (ok) {
+                    pass.* += 1;
+                } else {
+                    puts("[sigkill-test] FAILED: ");
+                    puts(name);
+                    puts("\n");
+                }
+            }
+        }.run;
+        const waits = struct {
+            fn inRead() u64 {
+                var fds: [2]u32 = .{ 0, 0 };
+                if (sys.pipe(&fds) != 0) return 3;
+                var b: [1]u8 = undefined;
+                _ = sys.read(fds[0], &b, 1);
+                return 3;
+            }
+            fn inPoll() u64 {
+                var fds: [2]u32 = .{ 0, 0 };
+                if (sys.pipe(&fds) != 0) return 3;
+                var pfd = [1]sys.PollFd{.{ .fd = @intCast(fds[0]), .events = sys.POLLIN, .revents = 0 }};
+                _ = sys.ppoll(&pfd, 1, 60_000);
+                return 3;
+            }
+            fn inRecv() u64 {
+                const s_rc = sys.socket(2, 2, 0);
+                if (s_rc < 0) return 3;
+                const any_port = forked.loopback(0, 0);
+                _ = sys.bind(@intCast(s_rc), &any_port, 16);
+                var buf: [16]u8 = undefined;
+                _ = sys.recvfrom(@intCast(s_rc), &buf, buf.len, 0, 0, 0);
+                return 3;
+            }
+            fn inAccept() u64 {
+                const l_rc = sys.socket(2, 1, 0);
+                if (l_rc < 0) return 3;
+                const any_port = forked.loopback(0, 0);
+                _ = sys.bind(@intCast(l_rc), &any_port, 16);
+                _ = sys.syscall2(sys.NR.listen, @intCast(l_rc), 4);
+                _ = sys.syscall3(sys.NR.accept, @intCast(l_rc), 0, 0);
+                return 3;
+            }
+            fn inSleep() u64 {
+                _ = sys.nanosleep(60);
+                return 3;
+            }
+
+            /// Start `wait`, give it time to block, kill it. True if it was
+            /// still waiting when killed and is gone within two seconds.
+            fn killed(comptime wait: fn () u64) bool {
+                const pid = sys.fork();
+                if (pid == 0) sys.exit(wait());
+                if (pid < 0) return false;
+                if (forked.reap(pid, 150) != null) return false; // it did not wait at all
+                _ = sys.kill(@intCast(pid), 9);
+                return forked.reap(pid, 2000) != null;
+            }
+        };
+        check("in read() on an empty pipe", waits.killed(waits.inRead), &sk_pass, &sk_total);
+        check("in poll()", waits.killed(waits.inPoll), &sk_pass, &sk_total);
+        check("in recvfrom() on a UDP socket", waits.killed(waits.inRecv), &sk_pass, &sk_total);
+        check("in accept()", waits.killed(waits.inAccept), &sk_pass, &sk_total);
+        check("in nanosleep()", waits.killed(waits.inSleep), &sk_pass, &sk_total);
+
+        puts("[sigkill-test] Results: ");
+        write_uint(sk_pass);
+        puts("/");
+        write_uint(sk_total);
+        puts(" passed\n");
+        if (sk_pass == sk_total) puts("[sigkill-test] PASS\n") else puts("[sigkill-test] FAIL\n");
     }
 
     // SMP stress test — fork+exec to give each worker its own address space.
@@ -3543,6 +4002,12 @@ export fn main() noreturn {
         runClientTest("/bin/zigix-sentinel-demo\x00", "sentinel-test", 1);
         runClientTest("/bin/zigix-sentinel-ext\x00", "sentinel-ext", 1);
         runClientTest("/bin/zigix-sentinel-tls\x00", "sentinel-tls", 1);
+
+        // Self-tests of programs from outside this tree, when the image
+        // carries them (ZIGIX_EXTRA_BINS): each exits 0 if it passed. Not
+        // gated on.
+        runClientTest("/bin/zig-db-selftest\x00", "zigdb-test", 1);
+        runClientTest("/bin/zig-agent-selftest\x00", "zigagent-test", 1);
     }
 
     // Start zigix-chat AI server on port 8080 (only if binary exists)

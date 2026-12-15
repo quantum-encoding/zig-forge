@@ -9,18 +9,23 @@
 ///   [20:12] L3 index  (9 bits)
 ///   [11:0]  page offset (12 bits)
 ///
-/// ARM64 uses identity mapping (phys == virt for kernel) for simplicity.
-/// User processes get their own L0 page table.
+/// The kernel is in the upper half (TTBR1_EL1): one table for every CPU and
+/// process, mapping physical address P at mmu.KERNEL_VA_BASE | P. Each process
+/// has its own table for the lower half (TTBR0_EL1), holding only its pages.
+///
+/// Addresses of physical pages inside the kernel (what pmm.allocPage returns,
+/// what a PTE decodes to, a PhysAddr) are those upper-half addresses: the form
+/// the kernel can dereference. mmu.virtToPhys gives the number hardware wants
+/// (a page-table entry, a table register, a device's DMA address).
 
 const uart = @import("uart.zig");
 const pmm = @import("pmm.zig");
 const mmu = @import("mmu.zig");
-const mem_map = @import("mem_map.zig");
 const vma = @import("vma.zig");
 
 /// Typed address system (Chaos Rocket safety) — available for incremental adoption.
-/// PhysAddr and VirtAddr are distinct types. On ARM64 (identity mapping), the
-/// conversion is a no-op, but the type distinction catches confusion at compile time.
+/// PhysAddr (a physical page, by its kernel address) and VirtAddr (an address
+/// to look up in a table) are distinct types, so the two cannot be swapped.
 pub const typed_addr = @import("addr");
 pub const PhysAddr = typed_addr.Phys;
 pub const VirtAddr = typed_addr.Virt;
@@ -51,6 +56,14 @@ const ATTR_IDX_NORMAL: u64 = 1 << 2;
 /// OS-defined bits for CoW tracking (using bits [58:55] which are software-defined)
 pub const PTE_COW: u64 = 1 << 55;
 
+/// The output-address field of a descriptor.
+const ADDR_MASK: u64 = 0x0000_FFFF_FFFF_F000;
+
+/// A table descriptor for the page table at kernel address `table`.
+inline fn tableDesc(table: u64) u64 {
+    return (mmu.virtToPhys(table) & ADDR_MASK) | DESC_TABLE;
+}
+
 /// Page Table Entry
 pub const PTE = packed struct(u64) {
     raw: u64,
@@ -67,8 +80,11 @@ pub const PTE = packed struct(u64) {
         return (self.raw & 0b11) == DESC_PAGE;
     }
 
+    /// The memory this entry points at, as the address the kernel reaches it
+    /// by (its upper-half address): a next-level table to walk, a page to
+    /// copy or to hand back to the allocator.
     pub fn getPhysAddr(self: PTE) u64 {
-        return self.raw & 0x0000_FFFF_FFFF_F000;
+        return mmu.physToVirt(self.raw & ADDR_MASK);
     }
 
     pub fn setPhysAddr(self: *PTE, phys: u64) void {
@@ -110,12 +126,27 @@ pub const MapFlags = struct {
 
 /// Kernel's root page table (L0)
 var kernel_l0_phys: PhysAddr = PhysAddr.zero();
+
+/// A root table with no entries: what TTBR0 holds on a CPU that is running
+/// no process. The kernel has nothing in the lower half, so a stray kernel
+/// access to a low address faults instead of reaching memory.
+var no_user_l0: u64 = 0;
+
+/// Whether `virt` is in the half of the address space that the table at `l0`
+/// translates: the kernel's table serves the upper half, every other table
+/// the lower half. 0xFFFF_0000_0040_0000 and 0x40_0000 have the same table
+/// indices, so a walk that skipped this would find a user mapping for a
+/// kernel address. (The kernel's table also accepts a bare physical address,
+/// meaning its upper-half alias.)
+inline fn covers(l0: u64, virt: u64) bool {
+    const top = virt >> 48;
+    if (top == 0) return true;
+    return top == 0xFFFF and l0 == kernel_l0_phys.toInt();
+}
 var initialized = false;
 
-/// Shared kernel L1 for L0[1] — identity map of RAM above 512 GiB.
-/// 0 when the machine has no RAM up there. All user address spaces point
-/// their L0[1] at this SAME table (user VAs never use L0[1]: code/heap live
-/// under L0[0], mmap/stack under L0[255] at 0x7F80_0000_0000+).
+/// The kernel's L1 for L0[1]: RAM above 512 GiB. 0 when the machine has
+/// none up there.
 var kernel_l1_hi_phys: u64 = 0;
 
 /// Initialize VMM with a new kernel page table
@@ -134,7 +165,7 @@ pub fn init() !void {
     const l1: *PageTable = @ptrFromInt(l1_phys);
 
     // L0[0] points to L1
-    l0.entries[0].raw = l1_phys | DESC_TABLE;
+    l0.entries[0].raw = tableDesc(l1_phys);
 
     // Copy the early L1 wholesale — after mmu.mapRegions() it holds the
     // region-driven identity map (low device window, static device windows,
@@ -154,12 +185,31 @@ pub fn init() !void {
         for (0..ENTRIES_PER_TABLE) |i| {
             hi.entries[i].raw = early_hi[i];
         }
-        l0.entries[1].raw = hi_phys | DESC_TABLE;
+        l0.entries[1].raw = tableDesc(hi_phys);
         kernel_l1_hi_phys = hi_phys;
     }
 
     kernel_l0_phys = PhysAddr.from(l0_phys);
+
+    no_user_l0 = pmm.allocPage() orelse return error.OutOfMemory;
+    const empty: *PageTable = @ptrFromInt(no_user_l0);
+    for (0..ENTRIES_PER_TABLE) |i| {
+        empty.entries[i].raw = 0;
+    }
     initialized = true;
+
+    // The upper half now walks these tables instead of the early ones.
+    asm volatile (
+        \\msr TTBR1_EL1, %[ttbr]
+        \\isb
+        \\tlbi vmalle1is
+        \\dsb sy
+        \\isb
+        :
+        : [ttbr] "r" (mmu.virtToPhys(l0_phys)),
+    );
+    // The boot identity map in the lower half ends here.
+    leaveUserSpace();
 
     uart.writeString("[vmm]  Kernel L0 at ");
     uart.writeHex(l0_phys);
@@ -173,6 +223,7 @@ pub fn init() !void {
 
 /// Map a 4KB virtual page to a physical frame
 pub fn mapPage(l0_phys_addr: PhysAddr, virt_addr: VirtAddr, phys_addr: PhysAddr, flags: MapFlags) !void {
+    if (!covers(l0_phys_addr.toInt(), virt_addr.toInt())) return error.BadAddress;
     const l0_phys = l0_phys_addr.toInt();
     const virt = virt_addr.toInt();
     const phys = phys_addr.toInt();
@@ -246,6 +297,7 @@ pub fn mapPage(l0_phys_addr: PhysAddr, virt_addr: VirtAddr, phys_addr: PhysAddr,
 /// Map a 2 MiB huge page via an L2 block descriptor (no L3 needed).
 /// Virtual and physical addresses must be 2MB-aligned.
 pub fn mapHugePage(l0_phys_addr: PhysAddr, virt_addr: VirtAddr, phys_addr: PhysAddr, flags: MapFlags) !void {
+    if (!covers(l0_phys_addr.toInt(), virt_addr.toInt())) return error.BadAddress;
     const l0_phys = l0_phys_addr.toInt();
     const virt = virt_addr.toInt();
     const phys = phys_addr.toInt();
@@ -293,6 +345,7 @@ pub fn mapHugePage(l0_phys_addr: PhysAddr, virt_addr: VirtAddr, phys_addr: PhysA
 
 /// Unmap a 2 MiB huge page (clear L2 block descriptor).
 pub fn unmapHugePage(l0_phys_addr: PhysAddr, virt_addr: VirtAddr) void {
+    if (!covers(l0_phys_addr.toInt(), virt_addr.toInt())) return;
     const l0_phys = l0_phys_addr.toInt();
     const virt = virt_addr.toInt();
     const l0_idx = (virt >> 39) & 0x1FF;
@@ -327,7 +380,7 @@ fn splitL1Block(entry: *PTE, l1_idx: usize) !void {
     var i: usize = 0;
     while (i < 512) : (i += 1) {
         const block_addr = block_base + (i * 2 * 1024 * 1024);
-        l2.entries[i].raw = block_addr | DESC_BLOCK | (block_attrs & ~@as(u64, 0b11));
+        l2.entries[i].raw = (mmu.virtToPhys(block_addr) & ADDR_MASK) | DESC_BLOCK | (block_attrs & ~@as(u64, 0b11));
     }
 
     // ARM64 break-before-make: must invalidate old mapping before installing new.
@@ -345,14 +398,14 @@ fn splitL1Block(entry: *PTE, l1_idx: usize) !void {
     while (va < base_va + (1 << 30)) : (va += 1 << 21) {
         asm volatile ("tlbi vale1is, %[va]"
             :
-            : [va] "r" (va >> 12),
+            : [va] "r" ((va >> 12) & 0xFFF_FFFF_FFFF),
         );
     }
     asm volatile ("dsb sy");
     asm volatile ("isb");
 
     // Step 3: Make — install new table descriptor
-    entry.raw = l2_phys | DESC_TABLE;
+    entry.raw = tableDesc(l2_phys);
 }
 
 /// Split a 2MB block mapping into 512 x 4KB page mappings.
@@ -369,7 +422,7 @@ fn splitL2Block(entry: *PTE, l1_idx: usize, l2_idx: usize) !void {
     var i: usize = 0;
     while (i < 512) : (i += 1) {
         const page_addr = block_base + (i * 4096);
-        l3.entries[i].raw = page_addr | DESC_PAGE | (block_attrs & ~@as(u64, 0b11));
+        l3.entries[i].raw = (mmu.virtToPhys(page_addr) & ADDR_MASK) | DESC_PAGE | (block_attrs & ~@as(u64, 0b11));
     }
 
     // ARM64 break-before-make: must invalidate old mapping before installing new.
@@ -387,18 +440,19 @@ fn splitL2Block(entry: *PTE, l1_idx: usize, l2_idx: usize) !void {
     while (va < base_va + (1 << 21)) : (va += PAGE_SIZE) {
         asm volatile ("tlbi vale1is, %[va]"
             :
-            : [va] "r" (va >> 12),
+            : [va] "r" ((va >> 12) & 0xFFF_FFFF_FFFF),
         );
     }
     asm volatile ("dsb sy");
     asm volatile ("isb");
 
     // Step 3: Make — install new table descriptor
-    entry.raw = l3_phys | DESC_TABLE;
+    entry.raw = tableDesc(l3_phys);
 }
 
 /// Unmap a 4KB virtual page
 pub fn unmapPage(l0_phys_addr: PhysAddr, virt_addr: VirtAddr) void {
+    if (!covers(l0_phys_addr.toInt(), virt_addr.toInt())) return;
     const l0_phys = l0_phys_addr.toInt();
     const virt = virt_addr.toInt();
     const l0_idx = (virt >> 39) & 0x1FF;
@@ -427,70 +481,35 @@ pub fn unmapPage(l0_phys_addr: PhysAddr, virt_addr: VirtAddr) void {
 /// One past the highest address a process may map.
 pub const USER_SPACE_END: u64 = 0x0000_8000_0000_0000;
 
-/// True if a process may have a mapping at [start, end).
-///
-/// The kernel's identity map of RAM sits in the same half of the address
-/// space as user code, and a user page mapped at an address replaces the
-/// kernel's own view of that address in that process. So a process may not
-/// choose an address the kernel uses: any RAM, or the second 512 GiB (L0[1]),
-/// whose table every address space shares.
+/// True if a process may have a mapping at [start, end): any range of the
+/// lower half. The kernel's memory is in the other half, out of reach of any
+/// address a process can name.
 pub fn userRangeAllowed(start: u64, end: u64) bool {
-    if (end <= start or end > USER_SPACE_END) return false;
-    const shared_lo: u64 = 1 << 39;
-    if (start < mmu.IDENTITY_LIMIT and end > shared_lo) return false;
-    return !mem_map.overlapsRam(start, end);
+    return end > start and end <= USER_SPACE_END;
 }
 
-/// Create a new user address space with kernel mappings.
-/// Each process gets its own L1 table for L0[0] so that user page mappings
-/// at low VAs (e.g., 0x400000) don't leak between address spaces via shared
-/// page tables. Kernel 1GB block descriptors are copied into the new L1.
+/// Create a new user address space: an empty lower half. The kernel is not
+/// in it; the kernel's half is TTBR1's, the same for every process.
 pub fn createAddressSpace() !PhysAddr {
     const new_l0_phys = pmm.allocPage() orelse return error.OutOfMemory;
     const new_l0: *PageTable = @ptrFromInt(new_l0_phys);
-    const kernel_l0: *PageTable = @ptrFromInt(kernel_l0_phys.toInt());
-
     for (0..ENTRIES_PER_TABLE) |i| {
         new_l0.entries[i].raw = 0;
     }
-
-    // Allocate a per-process L1 for L0[0] and copy kernel block descriptors.
-    if (kernel_l0.entries[0].isValid() and kernel_l0.entries[0].isTable()) {
-        const kernel_l1: *PageTable = @ptrFromInt(kernel_l0.entries[0].getPhysAddr());
-        const new_l1_phys = pmm.allocPage() orelse return error.OutOfMemory;
-        const new_l1: *PageTable = @ptrFromInt(new_l1_phys);
-
-        for (0..ENTRIES_PER_TABLE) |i| {
-            new_l1.entries[i] = kernel_l1.entries[i];
-        }
-
-        new_l0.entries[0].raw = new_l1_phys | DESC_TABLE;
-    }
-
-    // Kernel identity map above 512 GiB (L0[1]) — shared, never copied.
-    // User VAs never fall in L0[1], so processes cannot modify this table.
-    if (kernel_l1_hi_phys != 0) {
-        new_l0.entries[1].raw = kernel_l1_hi_phys | DESC_TABLE;
-    }
-
     return PhysAddr.from(new_l0_phys);
 }
 
 /// Destroy all user pages in an address space.
-/// L0[0] contains a per-process L1 with kernel block descriptors and split
-/// sub-tables for user pages at low VAs (0x400000). We free user page frames
-/// and clear their L3 entries (set to 0) so subsequent accesses trigger
-/// translation faults for demand paging. The split L2/L3 table pages are
-/// kept because they still contain kernel identity-map entries needed for
-/// device/RAM access. L0[1..511] are pure user pages — freed entirely.
+/// Under L0[0] (the first 512 GiB: program image and heap) the page frames
+/// are freed and their entries cleared, and the L1/L2/L3 tables stay for the
+/// next program to fill (execve reuses the address space);
+/// destroyAddressSpace frees them. Under L0[1..511] the tables go too.
 pub fn destroyUserPages(l0_phys_addr: PhysAddr) void {
     const l0_phys = l0_phys_addr.toInt();
     if (l0_phys == 0) return; // No page table to destroy
     const l0: *PageTable = @ptrFromInt(l0_phys);
 
-    // --- Handle L0[0]: per-process L1 with kernel identity map + user pages ---
-    // Only clear user page entries; keep L1/L2/L3 table structure intact
-    // so kernel identity-map access (UART, device MMIO, RAM) keeps working.
+    // --- L0[0]: clear the page entries, keep the L1/L2/L3 tables ---
     if (l0.entries[0].isValid() and l0.entries[0].isTable()) {
         const l1_phys = l0.entries[0].getPhysAddr();
         const l1: *PageTable = @ptrFromInt(l1_phys);
@@ -514,7 +533,7 @@ pub fn destroyUserPages(l0_phys_addr: PhysAddr) void {
                     continue;
                 }
 
-                // L3 table — free user pages, skip kernel split pages
+                // L3 table — free the pages
                 const l3_phys = l2.entries[l2_idx].getPhysAddr();
                 const l3: *PageTable = @ptrFromInt(l3_phys);
 
@@ -531,10 +550,7 @@ pub fn destroyUserPages(l0_phys_addr: PhysAddr) void {
                     pmm.freePage(page_phys);
                     l3.entries[l3_idx].raw = 0;
                 }
-                // Keep L3 table page — kernel split entries remain valid
             }
-            // Keep L2 table page — kernel 2MB block entries remain valid
-            // Keep L1 entry — still a table descriptor pointing to L2
         }
     }
 
@@ -544,11 +560,6 @@ pub fn destroyUserPages(l0_phys_addr: PhysAddr) void {
         if (!l0.entries[l0_idx].isTable()) continue;
 
         const l1_phys = l0.entries[l0_idx].getPhysAddr();
-
-        // Shared kernel hi identity map (RAM above 512 GiB) — not user
-        // memory. Keep the mapping: the kernel needs it while this address
-        // space is still active (e.g. execve reusing the L0).
-        if (kernel_l1_hi_phys != 0 and l1_phys == kernel_l1_hi_phys) continue;
 
         const l1: *PageTable = @ptrFromInt(l1_phys);
 
@@ -595,8 +606,7 @@ pub fn destroyAddressSpace(l0_phys_addr: PhysAddr) void {
     const l0_phys = l0_phys_addr.toInt();
     destroyUserPages(l0_phys_addr);
 
-    // Free page table pages for L0[0]: the per-process L1 and any split L2/L3
-    // tables that destroyUserPages kept intact for kernel identity-map access.
+    // Free the page tables under L0[0], which destroyUserPages keeps.
     const l0: *PageTable = @ptrFromInt(l0_phys);
     if (l0.entries[0].isValid() and l0.entries[0].isTable()) {
         const l1_phys = l0.entries[0].getPhysAddr();
@@ -622,9 +632,14 @@ pub fn destroyAddressSpace(l0_phys_addr: PhysAddr) void {
     pmm.freePage(l0_phys);
 }
 
+/// Give this CPU an empty lower half: it is running no process.
+pub fn leaveUserSpace() void {
+    switchAddressSpace(PhysAddr.from(no_user_l0));
+}
+
 /// Switch to a different address space
 pub fn switchAddressSpace(l0_phys: PhysAddr) void {
-    const raw = l0_phys.toInt();
+    const raw = mmu.virtToPhys(l0_phys.toInt());
     asm volatile (
         \\msr TTBR0_EL1, %[ttbr]
         \\isb
@@ -638,6 +653,7 @@ pub fn switchAddressSpace(l0_phys: PhysAddr) void {
 
 /// Translate virtual address to physical
 pub fn translate(l0_phys: PhysAddr, virt: VirtAddr) ?PhysAddr {
+    if (!covers(l0_phys.toInt(), virt.toInt())) return null;
     const l0_raw = l0_phys.toInt();
     const virt_raw = virt.toInt();
     const l0_idx = (virt_raw >> 39) & 0x1FF;
@@ -681,6 +697,7 @@ pub fn getKernelL0() PhysAddr {
 
 /// Get a mutable pointer to the leaf PTE for a virtual address
 pub fn getPTE(l0_phys_addr: PhysAddr, virt_addr: VirtAddr) ?*PTE {
+    if (!covers(l0_phys_addr.toInt(), virt_addr.toInt())) return null;
     const l0_phys = l0_phys_addr.toInt();
     const virt = virt_addr.toInt();
     const l0_idx = (virt >> 39) & 0x1FF;
@@ -711,7 +728,7 @@ pub fn invalidatePage(virt_addr: VirtAddr) void {
     const virt = virt_addr.toInt();
     asm volatile ("tlbi vale1is, %[virt]"
         :
-        : [virt] "r" (virt >> 12),
+        : [virt] "r" ((virt >> 12) & 0xFFF_FFFF_FFFF),
     );
     asm volatile ("dsb sy");
     asm volatile ("isb");
@@ -719,11 +736,11 @@ pub fn invalidatePage(virt_addr: VirtAddr) void {
 
 /// Ensure instruction cache coherency after writing code to a demand-paged page.
 /// ARM64 ICache is NOT coherent with DCache — after kernel writes code data
-/// to a physical page (via identity mapping), other CPUs' ICaches may have
-/// stale entries. Without this, SMP demand paging of executable pages causes
-/// wild branches from stale instruction fetches.
+/// to a physical page (through its own mapping of it), other CPUs' ICaches
+/// may have stale entries. Without this, SMP demand paging of executable
+/// pages causes wild branches from stale instruction fetches.
 ///
-/// data_va: identity-mapped address where kernel wrote the page data (= phys addr)
+/// data_va: the kernel's address for the page it wrote the data to
 /// exec_va: user virtual address where instructions will be fetched from
 pub fn syncCodePage(data_va_addr: PhysAddr, exec_va_addr: VirtAddr) void {
     const data_va = data_va_addr.toInt();
@@ -790,7 +807,7 @@ fn ensureTable(entry: *PTE) !u64 {
     asm volatile ("dsb ishst");
 
     // Install as table descriptor
-    entry.raw = new_phys | DESC_TABLE;
+    entry.raw = tableDesc(new_phys);
 
     return new_phys;
 }
@@ -812,8 +829,7 @@ pub fn forkAddressSpace(parent_l0_phys_addr: PhysAddr, vma_list: *const vma.VmaL
         child_l0.entries[i].raw = 0;
     }
 
-    // Deep-copy L0[0]: per-process L1 with kernel block descriptors + user pages.
-    // Kernel blocks are copied as-is; user pages get CoW treatment.
+    // Deep-copy L0[0] (program image and heap): pages are shared copy-on-write.
     if (parent_l0.entries[0].isValid() and parent_l0.entries[0].isTable()) {
         const par_l1_phys = parent_l0.entries[0].getPhysAddr();
         const par_l1: *PageTable = @ptrFromInt(par_l1_phys);
@@ -823,18 +839,13 @@ pub fn forkAddressSpace(parent_l0_phys_addr: PhysAddr, vma_list: *const vma.VmaL
         for (0..ENTRIES_PER_TABLE) |i| {
             ch_l1.entries[i].raw = 0;
         }
-        child_l0.entries[0].raw = ch_l1_phys | DESC_TABLE;
+        child_l0.entries[0].raw = tableDesc(ch_l1_phys);
 
         for (0..ENTRIES_PER_TABLE) |l1_i| {
             if (!par_l1.entries[l1_i].isValid()) continue;
 
-            if (!par_l1.entries[l1_i].isTable()) {
-                // Kernel 1GB block descriptor — copy as-is
-                ch_l1.entries[l1_i] = par_l1.entries[l1_i];
-                continue;
-            }
+            if (!par_l1.entries[l1_i].isTable()) continue;
 
-            // Split L1 entry — deep-copy L2
             const par_l2_phys = par_l1.entries[l1_i].getPhysAddr();
             const par_l2: *PageTable = @ptrFromInt(par_l2_phys);
 
@@ -843,18 +854,18 @@ pub fn forkAddressSpace(parent_l0_phys_addr: PhysAddr, vma_list: *const vma.VmaL
             for (0..ENTRIES_PER_TABLE) |i| {
                 ch_l2.entries[i].raw = 0;
             }
-            ch_l1.entries[l1_i].raw = ch_l2_phys | DESC_TABLE;
+            ch_l1.entries[l1_i].raw = tableDesc(ch_l2_phys);
 
             for (0..ENTRIES_PER_TABLE) |l2_i| {
                 if (!par_l2.entries[l2_i].isValid()) continue;
 
                 if (!par_l2.entries[l2_i].isTable()) {
-                    // L2 block (2MB kernel split or user hugepage) — copy as-is
+                    // L2 block (a 2 MiB user page) — the entry is copied as-is
                     ch_l2.entries[l2_i] = par_l2.entries[l2_i];
                     continue;
                 }
 
-                // L3 table — deep-copy with CoW for user pages
+                // L3 table — deep-copy, pages shared copy-on-write
                 const par_l3_phys = par_l2.entries[l2_i].getPhysAddr();
                 const par_l3: *PageTable = @ptrFromInt(par_l3_phys);
 
@@ -863,7 +874,7 @@ pub fn forkAddressSpace(parent_l0_phys_addr: PhysAddr, vma_list: *const vma.VmaL
                 for (0..ENTRIES_PER_TABLE) |i| {
                     ch_l3.entries[i].raw = 0;
                 }
-                ch_l2.entries[l2_i].raw = ch_l3_phys | DESC_TABLE;
+                ch_l2.entries[l2_i].raw = tableDesc(ch_l3_phys);
 
                 for (0..ENTRIES_PER_TABLE) |l3_i| {
                     if (!par_l3.entries[l3_i].isValid()) continue;
@@ -882,28 +893,18 @@ pub fn forkAddressSpace(parent_l0_phys_addr: PhysAddr, vma_list: *const vma.VmaL
                             ch_l3.entries[l3_i].raw = pte_raw;
                             pmm.incRef(page_phys);
                         }
-                    } else {
-                        // Kernel split page — copy as-is, no ref counting
-                        ch_l3.entries[l3_i] = par_l3.entries[l3_i];
                     }
                 }
             }
         }
     }
 
-    // Walk user entries (L0[1..511]) and deep-copy page table structure
+    // Walk L0[1..511] (mappings and stack) and deep-copy the table structure
     for (1..ENTRIES_PER_TABLE) |l0_idx| {
         if (!parent_l0.entries[l0_idx].isValid()) continue;
         if (!parent_l0.entries[l0_idx].isTable()) continue;
 
         const parent_l1_phys = parent_l0.entries[l0_idx].getPhysAddr();
-
-        // Shared kernel hi identity map (RAM above 512 GiB): share the same
-        // table with the child — it holds only kernel 1 GiB block descriptors.
-        if (kernel_l1_hi_phys != 0 and parent_l1_phys == kernel_l1_hi_phys) {
-            child_l0.entries[l0_idx].raw = parent_l0.entries[l0_idx].raw;
-            continue;
-        }
 
         const parent_l1: *PageTable = @ptrFromInt(parent_l1_phys);
 
@@ -913,7 +914,7 @@ pub fn forkAddressSpace(parent_l0_phys_addr: PhysAddr, vma_list: *const vma.VmaL
         for (0..ENTRIES_PER_TABLE) |i| {
             child_l1.entries[i].raw = 0;
         }
-        child_l0.entries[l0_idx].raw = child_l1_phys | DESC_TABLE;
+        child_l0.entries[l0_idx].raw = tableDesc(child_l1_phys);
 
         for (0..ENTRIES_PER_TABLE) |l1_idx| {
             if (!parent_l1.entries[l1_idx].isValid()) continue;
@@ -928,7 +929,7 @@ pub fn forkAddressSpace(parent_l0_phys_addr: PhysAddr, vma_list: *const vma.VmaL
             for (0..ENTRIES_PER_TABLE) |i| {
                 child_l2.entries[i].raw = 0;
             }
-            child_l1.entries[l1_idx].raw = child_l2_phys | DESC_TABLE;
+            child_l1.entries[l1_idx].raw = tableDesc(child_l2_phys);
 
             for (0..ENTRIES_PER_TABLE) |l2_idx| {
                 if (!parent_l2.entries[l2_idx].isValid()) continue;
@@ -943,7 +944,7 @@ pub fn forkAddressSpace(parent_l0_phys_addr: PhysAddr, vma_list: *const vma.VmaL
                 for (0..ENTRIES_PER_TABLE) |i| {
                     child_l3.entries[i].raw = 0;
                 }
-                child_l2.entries[l2_idx].raw = child_l3_phys | DESC_TABLE;
+                child_l2.entries[l2_idx].raw = tableDesc(child_l3_phys);
 
                 for (0..ENTRIES_PER_TABLE) |l3_idx| {
                     if (!parent_l3.entries[l3_idx].isValid()) continue;

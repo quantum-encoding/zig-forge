@@ -155,24 +155,29 @@ pub fn build(b: *std.Build) void {
     });
 
     kernel.setLinkerScript(linker_script);
+    // aarch64: the ELF entry is the physical address of _start (the linker
+    // script's _start_phys); the default would name the link-time one.
+    if (arch == .aarch64) kernel.entry = .{ .symbol_name = "_start_phys" };
 
     // Generate linker script with custom load address if specified
     if (arch == .aarch64) {
         if (load_addr) |addr| {
             const ld_content = std.fmt.allocPrint(b.allocator,
                 \\/* Generated linker script for load_addr=0x{x} */
-                \\ENTRY(_start)
+                \\ENTRY(_start_phys)
                 \\PROVIDE(__load_addr = 0x{x});
+                \\KERNEL_VA_BASE = 0xFFFF000000000000;
                 \\SECTIONS
                 \\{{
-                \\    . = __load_addr;
-                \\    .text : {{ *(.text._start) *(.text .text.*) }}
-                \\    .rodata : ALIGN(4K) {{ *(.rodata .rodata.*) }}
-                \\    .data : ALIGN(4K) {{ *(.data .data.*) }}
-                \\    .bss : ALIGN(4K) {{ __bss_start = .; *(.bss .bss.*) *(COMMON) __bss_end = .; }}
+                \\    . = KERNEL_VA_BASE + __load_addr;
+                \\    .text : AT(ADDR(.text) - KERNEL_VA_BASE) {{ *(.text._start) *(.text .text.*) }}
+                \\    .rodata : AT(ADDR(.rodata) - KERNEL_VA_BASE) ALIGN(4K) {{ *(.rodata .rodata.*) }}
+                \\    .data : AT(ADDR(.data) - KERNEL_VA_BASE) ALIGN(4K) {{ *(.data .data.*) }}
+                \\    .bss : AT(ADDR(.bss) - KERNEL_VA_BASE) ALIGN(4K) {{ __bss_start = .; *(.bss .bss.*) *(COMMON) __bss_end = .; }}
                 \\    . = ALIGN(16);
                 \\    . += 64K;
                 \\    __stack_top = .;
+                \\    _start_phys = _start - KERNEL_VA_BASE;
                 \\    /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) }}
                 \\}}
             , .{ addr, addr }) catch @panic("OOM");

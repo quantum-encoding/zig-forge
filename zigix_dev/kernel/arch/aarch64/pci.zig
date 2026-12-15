@@ -8,6 +8,7 @@
 /// QEMU with -kernel does NOT assign BARs — this scanner does full
 /// enumeration: probe BAR sizes, assign addresses, enable devices.
 
+const mmu = @import("mmu.zig");
 const uart = @import("uart.zig");
 const acpi = @import("acpi");
 const exception = @import("exception.zig");
@@ -110,7 +111,7 @@ fn ecamAddr(bus: u8, dev: u8, func: u8, offset: u12) usize {
 
 pub fn configRead32(bus: u8, dev: u8, func: u8, offset: u12) u32 {
     const addr = ecamAddr(bus, dev, func, offset);
-    const ptr: *volatile u32 = @ptrFromInt(addr);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(addr));
     @as(*volatile bool, @ptrCast(&exception.device_probe_faulted)).* = false;
     asm volatile ("dmb sy" ::: .{ .memory = true });
     const val = ptr.*;
@@ -121,7 +122,7 @@ pub fn configRead32(bus: u8, dev: u8, func: u8, offset: u12) u32 {
 
 pub fn configWrite32(bus: u8, dev: u8, func: u8, offset: u12, value: u32) void {
     const addr = ecamAddr(bus, dev, func, offset);
-    const ptr: *volatile u32 = @ptrFromInt(addr);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(addr));
     @as(*volatile bool, @ptrCast(&exception.device_probe_faulted)).* = false;
     asm volatile ("dmb sy" ::: .{ .memory = true });
     ptr.* = value;

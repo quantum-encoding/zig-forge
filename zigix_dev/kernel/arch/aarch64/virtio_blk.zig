@@ -3,6 +3,7 @@
 /// QEMU virt machine: `qemu-system-aarch64 -M virt -drive file=disk.img,format=raw,if=virtio`
 /// The drive appears as a virtio-mmio device with DeviceID=2.
 
+const mmu = @import("mmu.zig");
 const uart = @import("uart.zig");
 const pmm = @import("pmm.zig");
 const virtio = @import("virtio_mmio.zig");
@@ -73,14 +74,14 @@ pub fn init() bool {
         return false;
     }
 
-    // Allocate DMA buffers (identity mapped on ARM64)
-    header_phys = pmm.allocPage() orelse {
+    // Allocate DMA buffers
+    header_phys = pmm.allocPagePhys() orelse {
         uart.writeString("[blk]  Failed to alloc header page\n");
         return false;
     };
     zeroPage(header_phys);
 
-    data_phys = pmm.allocPage() orelse {
+    data_phys = pmm.allocPagePhys() orelse {
         uart.writeString("[blk]  Failed to alloc data page\n");
         pmm.freePage(header_phys);
         return false;
@@ -154,14 +155,14 @@ pub fn readSectors(sector: u64, count: u32, buf: [*]u8) bool {
     }
 
     // Fill request header
-    const header: *volatile BlkReqHeader = @ptrFromInt(header_phys);
+    const header: *volatile BlkReqHeader = @ptrFromInt(mmu.physToVirt(header_phys));
     header.req_type = VIRTIO_BLK_T_IN;
     header.reserved = 0;
     header.sector = sector;
 
     // Status byte at offset 16 in header page
     const status_phys = header_phys + 16;
-    const status_ptr: *volatile u8 = @ptrFromInt(header_phys + 16);
+    const status_ptr: *volatile u8 = @ptrFromInt(mmu.physToVirt(header_phys + 16));
     status_ptr.* = 0xFF; // sentinel
 
     const data_len = count * SECTOR_SIZE;
@@ -233,7 +234,7 @@ pub fn readSectors(sector: u64, count: u32, buf: [*]u8) bool {
         }
 
         // Copy DMA data to caller buffer
-        const src: [*]const u8 = @ptrFromInt(data_phys);
+        const src: [*]const u8 = @ptrFromInt(mmu.physToVirt(data_phys));
         for (0..data_len) |i| {
             buf[i] = src[i];
         }
@@ -274,20 +275,20 @@ pub fn writeSectors(sector: u64, count: u32, buf: [*]const u8) bool {
 
     // Copy caller data to DMA buffer
     const data_len = count * SECTOR_SIZE;
-    const dst: [*]u8 = @ptrFromInt(data_phys);
+    const dst: [*]u8 = @ptrFromInt(mmu.physToVirt(data_phys));
     for (0..data_len) |i| {
         dst[i] = buf[i];
     }
 
     // Fill request header
-    const header: *volatile BlkReqHeader = @ptrFromInt(header_phys);
+    const header: *volatile BlkReqHeader = @ptrFromInt(mmu.physToVirt(header_phys));
     header.req_type = VIRTIO_BLK_T_OUT;
     header.reserved = 0;
     header.sector = sector;
 
     // Status byte
     const status_phys = header_phys + 16;
-    const status_ptr: *volatile u8 = @ptrFromInt(header_phys + 16);
+    const status_ptr: *volatile u8 = @ptrFromInt(mmu.physToVirt(header_phys + 16));
     status_ptr.* = 0xFF;
 
     // ARM64 DMA coherency: clean header+data pages (CPU writes → device reads),
@@ -396,7 +397,7 @@ fn resetDevice() bool {
 }
 
 fn readConfig32(offset: usize) u32 {
-    const ptr: *volatile u32 = @ptrFromInt(mmio_base + virtio.REG_CONFIG + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(mmio_base + virtio.REG_CONFIG + offset));
     asm volatile ("dmb sy" ::: .{ .memory = true });
     return ptr.*;
 }
@@ -428,7 +429,7 @@ fn pinDmaPages(base_phys: u64, queue_size: u16) void {
 }
 
 fn zeroPage(phys: u64) void {
-    const ptr: [*]u8 = @ptrFromInt(phys);
+    const ptr: [*]u8 = @ptrFromInt(mmu.physToVirt(phys));
     for (0..4096) |i| {
         ptr[i] = 0;
     }

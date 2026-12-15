@@ -213,6 +213,14 @@ fn allocEphemeralPortLocked() ?u16 {
     return null;
 }
 
+/// A free port from the dynamic range for a socket bound to port 0, or null
+/// if every one is held by a live connection.
+pub fn pickEphemeralPort() ?u16 {
+    tcp_lock.acquire();
+    defer tcp_lock.release();
+    return allocEphemeralPortLocked();
+}
+
 /// True if any live (non-closed) connection occupies this local port.
 /// Caller holds tcp_lock.
 fn localPortInUseLocked(port: u16) bool {

@@ -7,7 +7,7 @@
 ///   - a synthesized default region (QEMU virt with no DTB).
 ///
 /// Consumed by:
-///   - mmu.mapRegions() — builds the kernel identity map from the regions
+///   - mmu.mapRegions() — builds the kernel's map of physical memory from the regions
 ///     (RAM as Normal memory, firmware MMIO ranges as Device memory),
 ///   - pmm.init() — frees ONLY usable pages, so reserved/MMIO holes inside
 ///     the RAM span are never handed out as allocatable memory.
@@ -20,7 +20,7 @@ pub const Kind = enum(u8) {
     /// RAM the PMM may hand out (UEFI Conventional/Loader/BootServices memory,
     /// FDT /memory ranges).
     usable,
-    /// RAM-like ranges that must stay identity-mapped but never allocated
+    /// RAM-like ranges that must stay mapped but never allocated
     /// (ACPI tables, UEFI runtime services, firmware-reserved holes).
     reserved,
     /// MMIO ranges described by firmware — mapped as Device memory.
@@ -51,16 +51,6 @@ pub var source: Source = .none;
 pub var dropped: u32 = 0;
 
 const PAGE_SIZE: u64 = 4096;
-
-/// True if [start, end) touches RAM (usable or firmware-reserved): the
-/// memory the kernel itself lives in and reaches through its identity map.
-pub fn overlapsRam(start: u64, end: u64) bool {
-    for (regions[0..count]) |r| {
-        if (r.kind == .device) continue;
-        if (start < r.end() and end > r.base) return true;
-    }
-    return false;
-}
 
 /// Clear the list and record where the next population comes from.
 pub fn reset(src: Source) void {

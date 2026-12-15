@@ -192,6 +192,12 @@ fn allocEphemeralPort() ?u16 {
     return null;
 }
 
+/// A free port from the dynamic range for a socket bound to port 0, or null
+/// if every one is held by a live connection.
+pub fn pickEphemeralPort() ?u16 {
+    return allocEphemeralPort();
+}
+
 /// True if any live (non-closed) connection occupies this local port.
 fn localPortInUse(port: u16) bool {
     for (0..MAX_TCP_CONNECTIONS) |i| {

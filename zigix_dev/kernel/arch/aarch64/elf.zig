@@ -2,7 +2,7 @@
 ///
 /// Supports static (ET_EXEC) non-PIE executables only for MVP.
 /// Each PT_LOAD segment is allocated via PMM, mapped via VMM, and file data
-/// is copied through identity mapping (ARM64: phys == virt).
+/// is copied through the kernel's own mapping of each page.
 /// BSS (p_memsz > p_filesz) is zero-filled.
 
 const pmm = @import("pmm.zig");
@@ -183,7 +183,7 @@ fn loadSegment(page_table: u64, data: []const u8, phdr: *align(1) const Elf64Phd
         const chunk = @min(remaining, PAGE_SIZE - page_off);
 
         // translate() returns the physical address.
-        // ARM64 identity mapping: phys == virt, so we can write directly.
+        // translate() gives the kernel's address of the page: write there.
         if (vmm.translate(vmm.PhysAddr.from(page_table), vmm.VirtAddr.from(vaddr))) |phys| {
             const dst: [*]u8 = @ptrFromInt(phys.toInt());
             for (0..chunk) |j| {
@@ -206,7 +206,6 @@ fn pageAlignUp(addr: u64) u64 {
 }
 
 fn zeroPage(phys: u64) void {
-    // ARM64 identity mapping: phys == virt
     const ptr: [*]u8 = @ptrFromInt(phys);
     for (0..PAGE_SIZE) |i| {
         ptr[i] = 0;

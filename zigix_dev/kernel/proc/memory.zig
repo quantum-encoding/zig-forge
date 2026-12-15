@@ -37,8 +37,9 @@ pub fn sysBrk(frame: *idt.InterruptFrame) void {
         serial.writeString("\n");
     }
 
-    // Query current break
-    if (requested == 0) {
+    // Query current break; a request past the user half of the address space
+    // is answered the same way (and must not reach the rounding below).
+    if (requested == 0 or requested > 0x0000_8000_0000_0000) {
         frame.rax = current.heap_current;
         return;
     }

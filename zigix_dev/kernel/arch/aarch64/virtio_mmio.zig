@@ -7,6 +7,7 @@
 /// Uses the legacy (v1) virtio-mmio protocol for compatibility with QEMU's
 /// default `-device virtio-blk-device` transport.
 
+const mmu = @import("mmu.zig");
 const uart = @import("uart.zig");
 const pmm = @import("pmm.zig");
 
@@ -62,12 +63,12 @@ pub const VIRTIO_IRQ_BASE: u32 = 48; // SPI 16 = GIC IRQ 48
 
 inline fn mmioRead32(base: usize, offset: usize) u32 {
     asm volatile ("dmb sy" ::: .{ .memory = true });
-    const ptr: *volatile u32 = @ptrFromInt(base + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(base + offset));
     return ptr.*;
 }
 
 inline fn mmioWrite32(base: usize, offset: usize, value: u32) void {
-    const ptr: *volatile u32 = @ptrFromInt(base + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(base + offset));
     ptr.* = value;
     asm volatile ("dmb sy" ::: .{ .memory = true });
 }
@@ -124,8 +125,9 @@ const CACHE_LINE_SIZE: u64 = 64; // All Cortex-A cores use 64-byte cache lines
 /// Use BEFORE DMA for CPU→device transfers (ensures device sees CPU writes).
 /// Use AFTER DMA for device→CPU transfers (ensures CPU sees device writes).
 pub fn dmaCleanRange(phys: u64, size: u64) void {
-    var addr = phys & ~(CACHE_LINE_SIZE - 1);
-    const end = phys + size;
+    // Cache maintenance takes a virtual address: the kernel's alias.
+    var addr = mmu.physToVirt(phys) & ~(CACHE_LINE_SIZE - 1);
+    const end = mmu.physToVirt(phys) + size;
     while (addr < end) : (addr += CACHE_LINE_SIZE) {
         asm volatile ("dc civac, %[addr]"
             :
@@ -143,8 +145,9 @@ pub fn dmaCleanRange(phys: u64, size: u64) void {
 /// Use BEFORE and AFTER DMA for device→CPU transfers.
 /// Uses civac (clean+invalidate) for safety — plain ivac can lose dirty data.
 pub fn dmaInvalidateRange(phys: u64, size: u64) void {
-    var addr = phys & ~(CACHE_LINE_SIZE - 1);
-    const end = phys + size;
+    // Cache maintenance takes a virtual address: the kernel's alias.
+    var addr = mmu.physToVirt(phys) & ~(CACHE_LINE_SIZE - 1);
+    const end = mmu.physToVirt(phys) + size;
     while (addr < end) : (addr += CACHE_LINE_SIZE) {
         asm volatile ("dc civac, %[addr]"
             :
@@ -254,7 +257,7 @@ pub fn initQueue(base: usize, queue_idx: u16) ?VirtQueue {
     const num_pages = total / PAGE_SIZE;
 
     // Allocate contiguous physical pages
-    const phys = pmm.allocPages(num_pages) orelse return null;
+    const phys = pmm.allocPagesPhys(num_pages) orelse return null;
     // Pin DMA pages — saturate ref count so PMM never reallocates them.
     {
         var pi: u64 = 0;
@@ -265,17 +268,16 @@ pub fn initQueue(base: usize, queue_idx: u16) ?VirtQueue {
             }
         }
     }
-    // ARM64 identity mapping: phys == virt
-    const virt = phys;
+    const virt = mmu.physToVirt(phys);
 
     // Zero the allocation
-    const ptr: [*]volatile u8 = @ptrFromInt(virt);
+    const ptr: [*]volatile u8 = @ptrFromInt(mmu.physToVirt(virt));
     for (0..total) |i| {
         ptr[i] = 0;
     }
 
     // Descriptor table at base
-    const desc: [*]VRingDesc = @ptrFromInt(virt);
+    const desc: [*]VRingDesc = @ptrFromInt(mmu.physToVirt(virt));
 
     // Build free descriptor chain — linear, NOT circular.
     // Last descriptor's next = 0xFFFF (sentinel, never a valid index).
@@ -288,15 +290,15 @@ pub fn initQueue(base: usize, queue_idx: u16) ?VirtQueue {
 
     // Available ring: right after descriptors
     const avail_base = virt + @as(u64, size) * 16;
-    const avail_flags: *volatile u16 = @ptrFromInt(avail_base);
-    const avail_idx: *volatile u16 = @ptrFromInt(avail_base + 2);
-    const avail_ring: [*]volatile u16 = @ptrFromInt(avail_base + 4);
+    const avail_flags: *volatile u16 = @ptrFromInt(mmu.physToVirt(avail_base));
+    const avail_idx: *volatile u16 = @ptrFromInt(mmu.physToVirt(avail_base + 2));
+    const avail_ring: [*]volatile u16 = @ptrFromInt(mmu.physToVirt(avail_base + 4));
 
     // Used ring at page-aligned offset
     const used_base = virt + used_offset;
-    const used_flags: *volatile u16 = @ptrFromInt(used_base);
-    const used_idx: *volatile u16 = @ptrFromInt(used_base + 2);
-    const used_ring: [*]volatile VRingUsedElem = @ptrFromInt(used_base + 4);
+    const used_flags: *volatile u16 = @ptrFromInt(mmu.physToVirt(used_base));
+    const used_idx: *volatile u16 = @ptrFromInt(mmu.physToVirt(used_base + 2));
+    const used_ring: [*]volatile VRingUsedElem = @ptrFromInt(mmu.physToVirt(used_base + 4));
 
     // Set queue alignment (legacy v1)
     mmioWrite32(base, REG_QUEUE_ALIGN, @truncate(PAGE_SIZE));
@@ -425,7 +427,7 @@ pub fn pollUsed(vq: *VirtQueue, base: usize) ?VRingUsedElem {
     }
 
     // Validate used_idx pointer is in a sane range (PMM-allocated page, >= RAM_BASE)
-    const used_ptr = @intFromPtr(vq.used_idx);
+    const used_ptr = mmu.virtToPhys(@intFromPtr(vq.used_idx));
     if (used_ptr < 0x40000000 or used_ptr >= 0x140000000) {
         uart.print("[virtio] BUG: pollUsed used_idx={x} (corrupted vq pointer)\n", .{used_ptr});
         uart.print("  vq_addr={x} qs={} base_phys={x} desc={x}\n", .{

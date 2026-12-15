@@ -6,6 +6,7 @@
 ///
 /// Used when FDT reports compatible = "arm,gic-v3".
 
+const mmu = @import("mmu.zig");
 const uart = @import("uart.zig");
 const fdt = @import("fdt.zig");
 const acpi = @import("acpi");
@@ -90,33 +91,33 @@ pub fn initDistributor() void {
     const gicd_base: usize = @truncate(fdt.config.gicd_base);
 
     // Disable distributor
-    const ctlr_ptr: *volatile u32 = @ptrFromInt(gicd_base);
+    const ctlr_ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(gicd_base));
     ctlr_ptr.* = 0;
     asm volatile ("dsb sy" ::: .{ .memory = true });
 
     // Read number of interrupt lines
-    const typer_ptr: *volatile u32 = @ptrFromInt(gicd_base + 0x004);
+    const typer_ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(gicd_base + 0x004));
     const typer = typer_ptr.*;
     const num_irqs = ((typer & 0x1F) + 1) * 32;
 
     // Disable all SPIs
     var i: usize = 1; // Skip SGIs/PPIs (bank 0)
     while (i < num_irqs / 32) : (i += 1) {
-        const ptr: *volatile u32 = @ptrFromInt(gicd_base + 0x180 + i * 4);
+        const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(gicd_base + 0x180 + i * 4));
         ptr.* = 0xFFFFFFFF;
     }
 
     // Set all SPIs to lowest priority
     i = 8;
     while (i < num_irqs / 4) : (i += 1) {
-        const ptr: *volatile u32 = @ptrFromInt(gicd_base + 0x400 + i * 4);
+        const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(gicd_base + 0x400 + i * 4));
         ptr.* = 0xFFFFFFFF;
     }
 
     // Set all SPIs to Group 1 NS
     i = 1;
     while (i < num_irqs / 32) : (i += 1) {
-        const ptr: *volatile u32 = @ptrFromInt(gicd_base + 0x080 + i * 4);
+        const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(gicd_base + 0x080 + i * 4));
         ptr.* = 0xFFFFFFFF;
     }
 
@@ -156,8 +157,8 @@ fn findRedistributor(gicr_region_base: usize) usize {
     var count: u32 = 0;
     while (count < 64) : (count += 1) { // Safety limit
         // Read GICR_TYPER at offset 0x08 (64-bit, read as two 32-bit halves)
-        const typer_lo_ptr: *volatile u32 = @ptrFromInt(frame + 0x08);
-        const typer_hi_ptr: *volatile u32 = @ptrFromInt(frame + 0x0C);
+        const typer_lo_ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(frame + 0x08));
+        const typer_hi_ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(frame + 0x0C));
         const typer: u64 = (@as(u64, typer_hi_ptr.*) << 32) | @as(u64, typer_lo_ptr.*);
 
         const gicr_aff: u64 = typer >> 32;
@@ -191,7 +192,7 @@ pub fn initRedistributor() void {
     uart.writeString("\n");
 
     // GICR_WAKER: clear ProcessorSleep bit to wake redistributor
-    const waker_ptr: *volatile u32 = @ptrFromInt(rd_base + 0x14);
+    const waker_ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(rd_base + 0x14));
     waker_ptr.* = waker_ptr.* & ~@as(u32, 1 << 1); // Clear ProcessorSleep
     asm volatile ("dsb sy" ::: .{ .memory = true });
 
@@ -209,18 +210,18 @@ pub fn initRedistributor() void {
     if (cpu_id < MAX_CPUS) cpu_sgi_base[cpu_id] = sgi_base;
 
     // Enable all SGIs and PPIs (bank 0)
-    const isenabler_ptr: *volatile u32 = @ptrFromInt(sgi_base + 0x100);
+    const isenabler_ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(sgi_base + 0x100));
     isenabler_ptr.* = 0xFFFFFFFF;
 
     // Set all SGI/PPI to Group 1
-    const igroupr_ptr: *volatile u32 = @ptrFromInt(sgi_base + 0x080);
+    const igroupr_ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(sgi_base + 0x080));
     igroupr_ptr.* = 0xFFFFFFFF;
 
     // Set all SGI/PPI to priority 0xA0 (below PMR=0xFF so interrupts are delivered).
     // Priority 0xFF with PMR 0xFF causes 0xFF < 0xFF = false → IRQs silently dropped.
     var i: usize = 0;
     while (i < 8) : (i += 1) {
-        const ptr: *volatile u32 = @ptrFromInt(sgi_base + 0x400 + i * 4);
+        const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(sgi_base + 0x400 + i * 4));
         ptr.* = 0xA0A0A0A0;
     }
 
@@ -253,12 +254,12 @@ pub fn enableIrq(irq: u32) void {
         const cpu_id: usize = @truncate(readMpidr() & 0xFF);
         const sgi_base = if (cpu_id < MAX_CPUS) cpu_sgi_base[cpu_id] else 0;
         if (sgi_base == 0) return;
-        const ptr: *volatile u32 = @ptrFromInt(sgi_base + 0x100);
+        const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(sgi_base + 0x100));
         ptr.* = @as(u32, 1) << bit_index;
     } else {
         // SPI: use distributor (GICD_ISENABLER)
         const gicd_base: usize = @truncate(fdt.config.gicd_base);
-        const ptr: *volatile u32 = @ptrFromInt(gicd_base + 0x100 + reg_index * 4);
+        const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(gicd_base + 0x100 + reg_index * 4));
         ptr.* = @as(u32, 1) << bit_index;
     }
     asm volatile ("dsb sy" ::: .{ .memory = true });
@@ -281,7 +282,7 @@ pub fn setPriority(irq: u32, priority: u8) void {
         break :blk @as(usize, @truncate(fdt.config.gicd_base));
     };
 
-    const ptr: *volatile u32 = @ptrFromInt(base + 0x400 + reg_index * 4);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(base + 0x400 + reg_index * 4));
     const current = ptr.*;
     const mask = ~(@as(u32, 0xFF) << byte_offset);
     ptr.* = (current & mask) | (@as(u32, priority) << byte_offset);
@@ -339,21 +340,21 @@ var its_initialized: bool = false;
 pub var translater_addr: u64 = 0;
 
 fn itsWrite32(offset: usize, val: u32) void {
-    const ptr: *volatile u32 = @ptrFromInt(its_base + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(its_base + offset));
     ptr.* = val;
     asm volatile ("dsb sy" ::: .{ .memory = true });
 }
 
 fn itsRead32(offset: usize) u32 {
     asm volatile ("dsb sy" ::: .{ .memory = true });
-    const ptr: *volatile u32 = @ptrFromInt(its_base + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(its_base + offset));
     return ptr.*;
 }
 
 fn itsWrite64(offset: usize, val: u64) void {
     // Write as two 32-bit halves (some ITS implementations need this)
-    const lo_ptr: *volatile u32 = @ptrFromInt(its_base + offset);
-    const hi_ptr: *volatile u32 = @ptrFromInt(its_base + offset + 4);
+    const lo_ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(its_base + offset));
+    const hi_ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(its_base + offset + 4));
     lo_ptr.* = @truncate(val);
     hi_ptr.* = @truncate(val >> 32);
     asm volatile ("dsb sy" ::: .{ .memory = true });
@@ -361,15 +362,15 @@ fn itsWrite64(offset: usize, val: u64) void {
 
 fn itsRead64(offset: usize) u64 {
     asm volatile ("dsb sy" ::: .{ .memory = true });
-    const lo_ptr: *volatile u32 = @ptrFromInt(its_base + offset);
-    const hi_ptr: *volatile u32 = @ptrFromInt(its_base + offset + 4);
+    const lo_ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(its_base + offset));
+    const hi_ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(its_base + offset + 4));
     return @as(u64, hi_ptr.*) << 32 | @as(u64, lo_ptr.*);
 }
 
 /// Issue a 32-byte ITS command. Writes to command queue and advances CWRITER.
 fn itsCommand(cmd: [32]u8) void {
     // Write command to queue at current write offset
-    const dst: [*]u8 = @ptrFromInt(@as(usize, @intFromPtr(cmd_queue_virt)) + cmd_write_offset);
+    const dst: [*]u8 = @ptrFromInt(mmu.physToVirt(@as(usize, @intFromPtr(cmd_queue_virt)) + cmd_write_offset));
     for (0..32) |i| dst[i] = cmd[i];
 
     // Clean cache for the command
@@ -377,7 +378,7 @@ fn itsCommand(cmd: [32]u8) void {
     var a = clean_addr & ~@as(usize, 63);
     const end = clean_addr + 32;
     while (a < end) : (a += 64) {
-        asm volatile ("dc cvac, %[addr]" :: [addr] "r" (a) : .{ .memory = true });
+        asm volatile ("dc cvac, %[addr]" :: [addr] "r" (mmu.physToVirt(a)) : .{ .memory = true });
     }
     asm volatile ("dsb sy" ::: .{ .memory = true });
 
@@ -420,13 +421,13 @@ pub fn initIts() bool {
 
     // 1. Allocate LPI configuration table (1 byte per LPI, min 8192 entries)
     // Table covers LPIs 8192..8192+N. We allocate 1 page = 4096 LPIs.
-    const lpi_cfg_page = pmm.allocPage() orelse {
+    const lpi_cfg_page = pmm.allocPagePhys() orelse {
         uart.writeString("[gicv3-its] OOM lpi_config\n");
         return false;
     };
     lpi_config_table = lpi_cfg_page;
     pinDmaPage(lpi_cfg_page);
-    const lpi_cfg_virt: [*]u8 = @ptrFromInt(lpi_cfg_page);
+    const lpi_cfg_virt: [*]u8 = @ptrFromInt(mmu.physToVirt(lpi_cfg_page));
     // Set all LPIs to priority 0xA0, enabled (bit 0 = 1)
     for (0..4096) |i| {
         lpi_cfg_virt[i] = 0xA0 | 0x01; // priority=0xA0, enable=1
@@ -434,22 +435,22 @@ pub fn initIts() bool {
     // Clean cache
     var ca = lpi_cfg_page & ~@as(usize, 63);
     while (ca < lpi_cfg_page + 4096) : (ca += 64) {
-        asm volatile ("dc cvac, %[addr]" :: [addr] "r" (ca) : .{ .memory = true });
+        asm volatile ("dc cvac, %[addr]" :: [addr] "r" (mmu.physToVirt(ca)) : .{ .memory = true });
     }
     asm volatile ("dsb sy" ::: .{ .memory = true });
 
     // 2. Allocate LPI pending table (1 bit per LPI, min 8192/8 = 1024 bytes)
-    const lpi_pend_page = pmm.allocPage() orelse {
+    const lpi_pend_page = pmm.allocPagePhys() orelse {
         uart.writeString("[gicv3-its] OOM lpi_pending\n");
         return false;
     };
     lpi_pending_table = lpi_pend_page;
     pinDmaPage(lpi_pend_page);
-    const lpi_pend_virt: [*]u8 = @ptrFromInt(lpi_pend_page);
+    const lpi_pend_virt: [*]u8 = @ptrFromInt(mmu.physToVirt(lpi_pend_page));
     for (0..4096) |i| lpi_pend_virt[i] = 0;
     ca = lpi_pend_page & ~@as(usize, 63);
     while (ca < lpi_pend_page + 4096) : (ca += 64) {
-        asm volatile ("dc cvac, %[addr]" :: [addr] "r" (ca) : .{ .memory = true });
+        asm volatile ("dc cvac, %[addr]" :: [addr] "r" (mmu.physToVirt(ca)) : .{ .memory = true });
     }
     asm volatile ("dsb sy" ::: .{ .memory = true });
 
@@ -472,8 +473,8 @@ pub fn initIts() bool {
         (0x07 << 7) | // Inner Write-Back, Read-Allocate, Write-Allocate
         (0x01 << 10) | // Inner Shareable
         11; // ID bits: 2^(11+1) = 4096 LPIs
-    const propbaser_lo: *volatile u32 = @ptrFromInt(rd_base + 0x70);
-    const propbaser_hi: *volatile u32 = @ptrFromInt(rd_base + 0x74);
+    const propbaser_lo: *volatile u32 = @ptrFromInt(mmu.physToVirt(rd_base + 0x70));
+    const propbaser_hi: *volatile u32 = @ptrFromInt(mmu.physToVirt(rd_base + 0x74));
     propbaser_lo.* = @truncate(propbaser);
     propbaser_hi.* = @truncate(propbaser >> 32);
     asm volatile ("dsb sy" ::: .{ .memory = true });
@@ -482,14 +483,14 @@ pub fn initIts() bool {
     const pendbaser: u64 = @as(u64, lpi_pending_table & 0x000FFFFFFFFFF000) |
         (0x07 << 7) | // Inner Write-Back
         (0x01 << 10); // Inner Shareable
-    const pendbaser_lo: *volatile u32 = @ptrFromInt(rd_base + 0x78);
-    const pendbaser_hi: *volatile u32 = @ptrFromInt(rd_base + 0x7C);
+    const pendbaser_lo: *volatile u32 = @ptrFromInt(mmu.physToVirt(rd_base + 0x78));
+    const pendbaser_hi: *volatile u32 = @ptrFromInt(mmu.physToVirt(rd_base + 0x7C));
     pendbaser_lo.* = @truncate(pendbaser);
     pendbaser_hi.* = @truncate(pendbaser >> 32);
     asm volatile ("dsb sy" ::: .{ .memory = true });
 
     // Enable LPIs in GICR_CTLR (bit 0)
-    const gicr_ctlr: *volatile u32 = @ptrFromInt(rd_base);
+    const gicr_ctlr: *volatile u32 = @ptrFromInt(mmu.physToVirt(rd_base));
     gicr_ctlr.* = gicr_ctlr.* | 1;
     asm volatile ("dsb sy" ::: .{ .memory = true });
     uart.writeString("[gicv3-its] LPIs enabled in redistributor\n");
@@ -545,31 +546,31 @@ pub fn initIts() bool {
 
     // 5. Allocate ITS command queue (64KB, aligned to ITS page size)
     const cmd_total_pages = 16 + its_page_4k_count;
-    const cmd_raw = pmm.allocPages(cmd_total_pages) orelse {
+    const cmd_raw = pmm.allocPagesPhys(cmd_total_pages) orelse {
         uart.writeString("[gicv3-its] OOM cmd_queue\n");
         return false;
     };
     cmd_queue = (cmd_raw + its_page_bytes - 1) & ~(its_page_bytes - 1);
     pinDmaPages(cmd_raw, cmd_total_pages);
-    cmd_queue_virt = @ptrFromInt(cmd_queue);
+    cmd_queue_virt = @ptrFromInt(mmu.physToVirt(cmd_queue));
     cmd_write_offset = 0;
-    const cq_virt: [*]u8 = @ptrFromInt(cmd_queue);
+    const cq_virt: [*]u8 = @ptrFromInt(mmu.physToVirt(cmd_queue));
     for (0..16 * 4096) |i| cq_virt[i] = 0;
     uart.print("[gicv3-its] Cmd queue at {x}\n", .{cmd_queue});
 
     // 6. Allocate and program Device table
     const dev_total_pages = its_page_4k_count * 2;
-    const dev_raw = pmm.allocPages(dev_total_pages) orelse {
+    const dev_raw = pmm.allocPagesPhys(dev_total_pages) orelse {
         uart.writeString("[gicv3-its] OOM dev_table\n");
         return false;
     };
     const dev_table_addr = (dev_raw + its_page_bytes - 1) & ~(its_page_bytes - 1);
     pinDmaPages(dev_raw, dev_total_pages);
-    const dev_table_virt: [*]u8 = @ptrFromInt(dev_table_addr);
+    const dev_table_virt: [*]u8 = @ptrFromInt(mmu.physToVirt(dev_table_addr));
     for (0..its_page_bytes) |i| dev_table_virt[i] = 0;
     ca = dev_table_addr & ~@as(usize, 63);
     while (ca < dev_table_addr + its_page_bytes) : (ca += 64) {
-        asm volatile ("dc cvac, %[addr]" :: [addr] "r" (ca) : .{ .memory = true });
+        asm volatile ("dc cvac, %[addr]" :: [addr] "r" (mmu.physToVirt(ca)) : .{ .memory = true });
     }
     asm volatile ("dsb sy" ::: .{ .memory = true });
 
@@ -588,17 +589,17 @@ pub fn initIts() bool {
     if (coll_baser_idx) |coll_bi| {
         const coll_baser_orig = itsRead64(GITS_BASER0 + coll_bi * 8);
         const coll_total_pages = its_page_4k_count * 2;
-        const coll_raw = pmm.allocPages(coll_total_pages) orelse {
+        const coll_raw = pmm.allocPagesPhys(coll_total_pages) orelse {
             uart.writeString("[gicv3-its] OOM coll_table\n");
             return false;
         };
         const coll_table_addr = (coll_raw + its_page_bytes - 1) & ~(its_page_bytes - 1);
         pinDmaPages(coll_raw, coll_total_pages);
-        const coll_virt: [*]u8 = @ptrFromInt(coll_table_addr);
+        const coll_virt: [*]u8 = @ptrFromInt(mmu.physToVirt(coll_table_addr));
         for (0..its_page_bytes) |i| coll_virt[i] = 0;
         ca = coll_table_addr & ~@as(usize, 63);
         while (ca < coll_table_addr + its_page_bytes) : (ca += 64) {
-            asm volatile ("dc cvac, %[addr]" :: [addr] "r" (ca) : .{ .memory = true });
+            asm volatile ("dc cvac, %[addr]" :: [addr] "r" (mmu.physToVirt(ca)) : .{ .memory = true });
         }
         asm volatile ("dsb sy" ::: .{ .memory = true });
 
@@ -640,17 +641,17 @@ pub fn initIts() bool {
     // Allocate ITT for device 0 (used by gVNIC)
     // Size: num_vectors * itte_size, 256-byte aligned minimum
     // Use a full page for simplicity
-    const itt = pmm.allocPage() orelse {
+    const itt = pmm.allocPagePhys() orelse {
         uart.writeString("[gicv3-its] OOM itt\n");
         return false;
     };
     itt_page = itt;
     pinDmaPage(itt);
-    const itt_virt: [*]u8 = @ptrFromInt(itt);
+    const itt_virt: [*]u8 = @ptrFromInt(mmu.physToVirt(itt));
     for (0..4096) |i| itt_virt[i] = 0;
     ca = itt & ~@as(usize, 63);
     while (ca < itt + 4096) : (ca += 64) {
-        asm volatile ("dc cvac, %[addr]" :: [addr] "r" (ca) : .{ .memory = true });
+        asm volatile ("dc cvac, %[addr]" :: [addr] "r" (mmu.physToVirt(ca)) : .{ .memory = true });
     }
     asm volatile ("dsb sy" ::: .{ .memory = true });
 

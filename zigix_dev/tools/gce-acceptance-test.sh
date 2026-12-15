@@ -78,6 +78,29 @@ if $GREP -q '\[uaccess-test\] PASS' "$BOOT_LOG"; then uaccess=PASS
 elif $GREP -q '\[uaccess-test\] FAIL' "$BOOT_LOG"; then uaccess=FAIL
 else uaccess=N/A; fi
 uaccess_detail=$($GREP -oE '\[uaccess-test\] Results: [0-9]+/[0-9]+' "$BOOT_LOG" | tail -1 | $GREP -oE '[0-9]+/[0-9]+')
+# nonblock-test, excl-test, sigkill-test: PASS / FAIL / (absent = image predates the test)
+for t in nonblock excl sigkill; do
+  if $GREP -q "\[$t-test\] PASS" "$BOOT_LOG"; then v=PASS
+  elif $GREP -q "\[$t-test\] FAIL" "$BOOT_LOG"; then v=FAIL
+  else v=N/A; fi
+  d=$($GREP -oE "\[$t-test\] Results: [0-9]+/[0-9]+" "$BOOT_LOG" | tail -1 | $GREP -oE '[0-9]+/[0-9]+')
+  eval "${t}=\$v; ${t}_detail=\$d"
+done
+# Self-tests of programs from outside this tree (zig_db, zig_agent), run by
+# zinit when the image carries them. Reported, not gated.
+for t in zigdb zigagent; do
+  if $GREP -q "\[$t-test\] PASS" "$BOOT_LOG"; then v=PASS
+  elif $GREP -q "\[$t-test\] FAIL" "$BOOT_LOG"; then v=FAIL
+  else v="not on image"; fi
+  eval "${t}=\$v"
+done
+# kspace-test: the aarch64 kernel checks its own address-space layout at boot
+# (kernel in the upper half, nothing of it in a process's half). x86_64 has no
+# such test: N/A there.
+if $GREP -q '\[kspace-test\] Results: [0-9]*/[0-9]* ALL PASS' "$BOOT_LOG"; then kspace=PASS
+elif $GREP -q '\[kspace-test\] Results:' "$BOOT_LOG"; then kspace=FAIL
+else kspace=N/A; fi
+kspace_detail=$($GREP -oE '\[kspace-test\] Results: [0-9]+/[0-9]+' "$BOOT_LOG" | tail -1 | $GREP -oE '[0-9]+/[0-9]+')
 # Fetches from the internet by hostname, plain and over TLS. Reported, not
 # gated: they depend on the VM's route out and on a remote site.
 if $GREP -q '\[sentinel-ext\] PASS' "$BOOT_LOG"; then ext_http=PASS
@@ -139,6 +162,10 @@ verdict=PASS
 [ "$sentinel" != FAIL ] || verdict=FAIL
 [ "$cow" != FAIL ] || verdict=FAIL
 [ "$uaccess" != FAIL ] || verdict=FAIL
+[ "$nonblock" != FAIL ] || verdict=FAIL
+[ "$excl" != FAIL ] || verdict=FAIL
+[ "$sigkill" != FAIL ] || verdict=FAIL
+[ "$kspace" != FAIL ] || verdict=FAIL
 # With more than one CPU online, user code has to have run on more than one.
 if [ -n "${spread:-}" ] && [ "${cpus:-1}" -gt 1 ] && [ "$spread" -lt 2 ]; then verdict=FAIL; fi
 
@@ -155,6 +182,11 @@ if [ -n "${spread:-}" ] && [ "${cpus:-1}" -gt 1 ] && [ "$spread" -lt 2 ]; then v
   echo "poll + sockets  : ${poll} ${poll_detail:-}"
   echo "memory after fork: ${cow} ${cow_detail:-}"
   echo "refused pointers: ${uaccess} ${uaccess_detail:-}"
+  echo "O_NONBLOCK      : ${nonblock} ${nonblock_detail:-}"
+  echo "O_EXCL          : ${excl} ${excl_detail:-}"
+  echo "SIGKILL waiters : ${sigkill} ${sigkill_detail:-}"
+  echo "kernel half    : ${kspace} ${kspace_detail:-}"
+  echo "zig_db / zig_agent self-tests (not gated): ${zigdb} / ${zigagent}"
   echo "http_sentinel   : ${sentinel}"
   echo "internet (not gated): http by name ${ext_http}, https ${ext_https}"
   echo "gvnic queues    : TX=$txq RX=$rxq (multi-queue if >1 each)"

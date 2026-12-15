@@ -14,6 +14,7 @@ const klog = @import("klog");
 const syscall = @import("syscall.zig");
 const scheduler = @import("scheduler.zig");
 const vmm = @import("vmm.zig");
+const mmu = @import("mmu.zig");
 const pmm = @import("pmm.zig");
 const vma = @import("vma.zig");
 const process = @import("process.zig");
@@ -116,12 +117,11 @@ export fn excRingRecordReturn(frame: *TrapFrame) void {
     });
 
     // --- SPSR validation ---
-    // Only fire if SPSR says EL1 AND ELR is in user address space (< 0x40000000).
-    // Nested exception returns (data_abort_same during SVC handler, IRQ during
-    // kernel code) legitimately have EL1 SPSR and kernel ELR — these are NOT
-    // corruption. The trap should only fire when we're about to eret to a USER
-    // address with kernel SPSR, which would cause an illegal execution state.
-    if ((frame.spsr & 0xF) != 0 and frame.elr < 0x40000000) {
+    // Fire if SPSR says EL1 and ELR is in the lower half: kernel code is only
+    // ever in the upper half, so that would be privileged execution of user
+    // memory. Nested exception returns (a data abort during a syscall, an IRQ
+    // in kernel code) have an EL1 SPSR and an upper-half ELR and are fine.
+    if ((frame.spsr & 0xF) != 0 and frame.elr < mmu.KERNEL_VA_BASE) {
         const tpidr = asm volatile ("mrs %[ret], TPIDR_EL1"
             : [ret] "=r" (-> usize),
         );
@@ -777,7 +777,7 @@ export fn handleSyncException(frame: *TrapFrame) void {
         },
         .data_abort_same => {
             // Kernel-mode data abort — can happen when the kernel accesses user
-            // memory via identity mapping during a syscall and the user page is
+            // memory directly during a syscall and the user page is
             // CoW or not yet demand-paged. If the faulting address is in a valid
             // user VMA, handle it like a normal page fault. Otherwise halt.
             const far = getFaultAddress();
@@ -791,9 +791,10 @@ export fn handleSyncException(frame: *TrapFrame) void {
             // Device memory probe fault (ECAM/MMIO external abort).
             // QEMU raises SError/data abort for reads to non-existent PCI devices.
             // Skip the faulting load and set a flag so the caller returns 0xFFFFFFFF.
-            // Programs live below 1 GiB too: a fault on the running process's
-            // own memory is a page fault to resolve, never an access to skip.
-            if (far < 0x40000000 and !(tpidr != 0 and isCurrentUserMemory(far))) {
+            // Only the kernel's own device window (the first GiB of physical
+            // addresses, in the upper half) qualifies: a fault on a lower-half
+            // address is the process's memory, to resolve or to refuse.
+            if (far >= mmu.KERNEL_VA_BASE and mmu.virtToPhys(far) < 0x40000000) {
                 @as(*volatile bool, @ptrCast(&device_probe_faulted)).* = true;
                 frame.elr += 4;
                 return;

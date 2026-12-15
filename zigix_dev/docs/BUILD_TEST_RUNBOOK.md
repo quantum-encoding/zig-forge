@@ -104,6 +104,33 @@ tools/gce-acceptance-test.sh zigix-test-x86 x86_64 test-results/gce
 Update the rule's source range when the workstation's address changes
 (`gcloud compute firewall-rules update zigix-test-http --source-ranges=…`).
 
+## Local pre-flight: the aarch64 image under QEMU
+
+`tools/qemu-uefi-arm64.sh disk.raw boot.log 300` boots the disk image the
+deploy script wrote under QEMU with the cloud VM's device layout: UEFI
+firmware, NVMe root disk, GICv3 with an ITS, ACPI tables, and a virtio
+network card in place of gVNIC. zinit's boot self-tests run as they do on the
+VM, including the HTTP and HTTPS fetches when the image carries the client
+binaries and a CA bundle (QEMU's user-mode network gives the guest a route
+out). It needs a Linux host or VM with `qemu-system-aarch64` and the AAVMF
+firmware; emulated, a boot through the self-tests to `login:` takes a few
+minutes.
+
+```bash
+deploy_gce_image.sh build
+tools/qemu-uefi-arm64.sh disk.raw /tmp/boot.log 300
+grep -E 'test\] (Results|RESULTS)|login:|KERNEL' /tmp/boot.log
+```
+
+What it does not cover: the gVNIC driver, the real machine's memory size and
+CPU features, and the HTTP load battery. A change to the aarch64 kernel goes
+through this first and then through the cloud run. Give the VM a network
+card: without one, loopback TCP does not deliver on aarch64 and `[poll-test]`
+fails (see the roadmap).
+
+`SNAP=off` keeps what the guest writes, to run Linux's `e2fsck` on the root
+partition afterwards (it starts at LBA 204834 of the image).
+
 ## Running your own program
 
 Zigix runs static Linux-ABI ELF binaries: for Zig, target `x86_64-linux-none` or

@@ -1,7 +1,7 @@
 /// Futex (fast userspace mutex) — hash-based wait queue on physical addresses.
 /// Supports FUTEX_WAIT (block if *uaddr == val) and FUTEX_WAKE (wake N waiters).
 ///
-/// ARM64 port: uses identity mapping (phys == virt) instead of HHDM.
+/// ARM64 port: vmm.translate returns the kernel's address of the page.
 
 const vmm = @import("vmm.zig");
 const uart = @import("uart.zig");
@@ -80,7 +80,7 @@ fn futexWait(uaddr: u64, expected_val: u64, proc: *process.Process) i64 {
 
     futex_lock.acquire();
 
-    // Read current u32 at the physical address (identity mapped)
+    // Read current u32 at the physical address
     const ptr: *const u32 = @ptrFromInt(phys);
     const current_val: u32 = ptr.*;
 

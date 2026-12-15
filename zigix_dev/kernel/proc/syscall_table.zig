@@ -160,11 +160,11 @@ pub fn init() void {
     table[54] = sysSetsockopt; // setsockopt
     table[55] = sysGetsockopt; // getsockopt
     table[110] = sysGetppid; // getppid
-    table[227] = sysClockGetres; // clock_getres
+    table[229] = sysClockGetres; // clock_getres
     table[258] = sysMkdirat; // mkdirat (was incorrectly at 266)
-    table[261] = sysUnlinkat; // unlinkat
-    table[263] = sysRenameat; // renameat
-    table[264] = sysRenameat; // renameat2 (flags in r8 — ignored for now, same as renameat)
+    table[263] = sysUnlinkat; // unlinkat
+    table[264] = sysRenameat; // renameat
+    table[316] = sysRenameat; // renameat2 (flags in r8 — ignored for now, same as renameat)
     // Zero-copy networking
     table[500] = zcnet.sysAttach; // zcnet_attach
     table[501] = zcnet.sysDetach; // zcnet_detach
@@ -365,7 +365,29 @@ pub fn dispatch(frame: *idt.InterruptFrame) void {
             const rip_before = frame.rip;
             const a0 = frame.rdi;
             const a1 = frame.rsi;
+            const a2 = frame.rdx;
+            const a3 = frame.r10;
+            const a4 = frame.r8;
+            const a5 = frame.r9;
             handler(frame);
+            // A system call changes rax (and rcx, r11) and nothing else: the
+            // caller gets its argument registers back as it passed them.
+            // Several handlers shift their arguments inside the frame to
+            // share code with an older call (unlinkat -> unlink), and
+            // compiled code keeps a value such as AT_FDCWD in rdi across the
+            // instruction for its next call. Only for a plain return to the
+            // same process: after execve, a signal frame, a context switch
+            // or a rewind for replay the frame is not this call's any more.
+            if (traced) |p| {
+                if (scheduler.currentProcess() == p and frame.rip == rip_before) {
+                    frame.rdi = a0;
+                    frame.rsi = a1;
+                    frame.rdx = a2;
+                    frame.r10 = a3;
+                    frame.r8 = a4;
+                    frame.r9 = a5;
+                }
+            }
             // Trace: only when the same process is still here and the call
             // was not rewound for a replay (then rax is not a result).
             if (traced) |p| {
@@ -538,6 +560,11 @@ fn sysOpen(frame: *idt.InterruptFrame) void {
     var inode: *vfs.Inode = undefined;
 
     if (result.inode) |found| {
+        // O_CREAT|O_EXCL: the caller wants to be the one who creates it.
+        if (flags & (vfs.O_CREAT | vfs.O_EXCL) == (vfs.O_CREAT | vfs.O_EXCL)) {
+            frame.rax = @bitCast(@as(i64, -errno.EEXIST));
+            return;
+        }
         // Follow symlinks unless O_NOFOLLOW is set
         if (found.mode & vfs.S_IFMT == vfs.S_IFLNK and flags & vfs.O_NOFOLLOW == 0) {
             inode = vfs.resolve(path_buf[0..path_len]) orelse {
@@ -1240,6 +1267,11 @@ fn sysOpenat(frame: *idt.InterruptFrame) void {
 
     var inode: *vfs.Inode = undefined;
     if (resolved.inode) |found| {
+        // O_CREAT|O_EXCL: the caller wants to be the one who creates it.
+        if (flags & (vfs.O_CREAT | vfs.O_EXCL) == (vfs.O_CREAT | vfs.O_EXCL)) {
+            frame.rax = @bitCast(@as(i64, -errno.EEXIST));
+            return;
+        }
         inode = found;
     } else if (flags & vfs.O_CREAT != 0) {
         const parent = resolved.parent orelse {
@@ -1297,6 +1329,10 @@ fn sysOpenat(frame: *idt.InterruptFrame) void {
 
 /// pipe(pipefd[2]) — nr 22
 fn sysPipe(frame: *idt.InterruptFrame) void {
+    pipeWithFlags(frame, 0);
+}
+
+fn pipeWithFlags(frame: *idt.InterruptFrame, flags: u32) void {
     const arr_addr = frame.rdi;
 
     const current = scheduler.currentProcess() orelse {
@@ -1313,6 +1349,8 @@ fn sysPipe(frame: *idt.InterruptFrame) void {
         frame.rax = @bitCast(@as(i64, -errno.ENFILE));
         return;
     };
+    result.read_desc.flags |= flags & vfs.O_NONBLOCK;
+    result.write_desc.flags |= flags & vfs.O_NONBLOCK;
 
     // Allocate fds for both ends
     const read_fd = fd_table.fdAlloc(&current.fds, result.read_desc) orelse {
@@ -1766,18 +1804,24 @@ fn sysGetcwd(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    if (size < @as(u64, current.cwd_len)) {
+    // As on Linux: the path with its terminator, and the length written,
+    // terminator included, as the result.
+    const len: usize = @as(usize, current.cwd_len) + 1;
+    if (size < len) {
         frame.rax = @bitCast(@as(i64, -errno.ERANGE));
         return;
     }
 
-    if (!syscall.validateUserBuffer(buf_addr, current.cwd_len)) {
+    if (!syscall.validateUserBuffer(buf_addr, len)) {
         frame.rax = @bitCast(@as(i64, -errno.EFAULT));
         return;
     }
 
-    if (syscall.copyToUser(current.page_table, buf_addr, current.cwd[0..current.cwd_len])) {
-        frame.rax = current.cwd_len;
+    var path: [current.cwd.len + 1]u8 = undefined;
+    @memcpy(path[0..current.cwd_len], current.cwd[0..current.cwd_len]);
+    path[current.cwd_len] = 0;
+    if (syscall.copyToUser(current.page_table, buf_addr, path[0..len])) {
+        frame.rax = len;
     } else {
         frame.rax = @bitCast(@as(i64, -errno.EFAULT));
     }
@@ -2582,8 +2626,10 @@ fn sysFcntl(frame: *idt.InterruptFrame) void {
             frame.rax = desc.flags;
         },
         F_SETFL => {
-            // Only allow changing O_APPEND, O_NONBLOCK, etc.
-            desc.flags = @truncate(arg);
+            // The access mode and creation flags are fixed at open; only the
+            // status flags change.
+            const changeable = vfs.O_APPEND | vfs.O_NONBLOCK;
+            desc.flags = (desc.flags & ~changeable) | (@as(u32, @truncate(arg)) & changeable);
             frame.rax = 0;
         },
         6, 7 => {
@@ -2935,10 +2981,10 @@ fn sysSetRobustList(frame: *idt.InterruptFrame) void {
 }
 
 /// pipe2(pipefd, flags) — nr 293
-/// Like pipe() but with flags (O_CLOEXEC, O_NONBLOCK). Flags ignored.
+/// pipe() with O_NONBLOCK applied to both ends. O_CLOEXEC is not tracked
+/// (close-on-exec is not implemented).
 fn sysPipe2(frame: *idt.InterruptFrame) void {
-    // Ignore flags (in rsi), delegate to pipe
-    sysPipe(frame);
+    pipeWithFlags(frame, @truncate(frame.rsi));
 }
 
 /// prlimit64(pid, resource, new_rlim, old_rlim) — nr 302
@@ -3359,7 +3405,7 @@ fn sysUnlinkat(frame: *idt.InterruptFrame) void {
     }
 }
 
-/// renameat(olddirfd, oldpath, newdirfd, newpath) — nr 263
+/// renameat(olddirfd, oldpath, newdirfd, newpath) — nr 264
 /// AT_FDCWD support only.
 fn sysRenameat(frame: *idt.InterruptFrame) void {
     const olddirfd = dirfdArg(frame.rdi);
@@ -3947,17 +3993,34 @@ fn sysStatx(frame: *idt.InterruptFrame) void {
             return;
         }
 
-        var path_buf: [PATH_MAX]u8 = undefined;
-        const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
-        if (path_len == 0) {
-            frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
-            return;
-        }
+        if (raw_path[0] != '/' and @as(i64, @bitCast(dirfd)) != vfs.AT_FDCWD) {
+            // A relative path is looked up from the directory the
+            // descriptor names, not from the working directory.
+            const dir_desc = fd_table.fdGet(&current.fds, dirfd) orelse {
+                frame.rax = @bitCast(@as(i64, -errno.EBADF));
+                return;
+            };
+            if (dir_desc.inode.mode & vfs.S_IFMT != vfs.S_IFDIR) {
+                frame.rax = @bitCast(@as(i64, -errno.ENOTDIR));
+                return;
+            }
+            inode = resolveFromInode(dir_desc.inode, raw_path[0..raw_len]).inode orelse {
+                frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+                return;
+            };
+        } else {
+            var path_buf: [PATH_MAX]u8 = undefined;
+            const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
+            if (path_len == 0) {
+                frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+                return;
+            }
 
-        inode = vfs.resolve(path_buf[0..path_len]) orelse {
-            frame.rax = @bitCast(@as(i64, -errno.ENOENT));
-            return;
-        };
+            inode = vfs.resolve(path_buf[0..path_len]) orelse {
+                frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+                return;
+            };
+        }
     }
 
     if (!syscall.validateUserBuffer(buf_addr, 256)) {
@@ -4515,10 +4578,10 @@ fn sysLinkat(frame: *idt.InterruptFrame) void {
 // --- Phase 3.4: Socket + advanced I/O ---
 
 /// accept4(fd, addr, addrlen, flags) — nr 288
-/// Like accept but with flags (SOCK_CLOEXEC, SOCK_NONBLOCK). Flags ignored.
+/// accept with SOCK_NONBLOCK applied to the new socket. SOCK_CLOEXEC is not
+/// tracked (close-on-exec is not implemented).
 fn sysAccept4(frame: *idt.InterruptFrame) void {
-    // Ignore flags in r10, delegate to accept
-    socket_syscalls.sysAccept(frame);
+    socket_syscalls.sysAccept4(frame);
 }
 
 /// getsockname(fd, addr, addrlen) — nr 51

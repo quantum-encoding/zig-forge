@@ -1,0 +1,39 @@
+Boots of the kernel before these changes (zigix-os 33408c8) with the three new
+self-tests added to zinit. Same machine types as the acceptance runs.
+
+== aarch64, c4a-standard-4 ==
+[nonblock-test] reads that must not wait...
+[nonblock-test] FAILED: UDP socket(SOCK_NONBLOCK): recvfrom and read give EAGAIN
+[nonblock-test] FAILED: listening socket(SOCK_NONBLOCK): accept gives EAGAIN
+[nonblock-test] FAILED: TCP accept4(SOCK_NONBLOCK): EAGAIN, then the data
+[nonblock-test] Results: 3/6 passed
+[nonblock-test] FAIL
+[excl-test] exclusive create...
+[excl-test] FAILED: a second O_CREAT|O_EXCL is EEXIST
+[excl-test] FAILED: openat relative to a directory is EEXIST too
+[excl-test] Results: 4/6 passed
+[excl-test] FAIL
+[sigkill-test] killing processes that are waiting...
+[sigkill-test] FAILED: in accept()
+[sigkill-test] FAILED: in nanosleep()
+[sigkill-test] Results: 3/5 passed
+[sigkill-test] FAIL
+
+== x86_64, c4d-standard-4 ==
+[nonblock-test] reads that must not wait...
+[nonblock-test] FAILED: pipe2(O_NONBLOCK): an empty pipe reads EAGAIN
+[nonblock-test] FAILED: fcntl(F_SETFL, O_NONBLOCK): EAGAIN, flags kept, data still read
+[nonblock-test] FAILED: UDP socket(SOCK_NONBLOCK): recvfrom and read give EAGAIN
+[nonblock-test] FAILED: listening socket(SOCK_NONBLOCK): accept gives EAGAIN
+[nonblock-test] FAILED: TCP accept4(SOCK_NONBLOCK): EAGAIN, then the data
+[nonblock-test] Results: 1/6 passed
+[nonblock-test] FAIL
+[excl-test] exclusive create...
+[excl-test] FAILED: a second O_CREAT|O_EXCL is EEXIST
+[excl-test] FAILED: openat relative to a directory is EEXIST too
+[excl-test] Results: 4/6 passed
+[excl-test] FAIL
+[sigkill-test] killing processes that are waiting...
+[sigkill-test] FAILED: in accept()
+[sigkill-test] Results: 4/5 passed
+[sigkill-test] FAIL

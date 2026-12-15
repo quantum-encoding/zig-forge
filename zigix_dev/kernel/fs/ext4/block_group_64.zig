@@ -140,7 +140,8 @@ pub const BlockGroupDesc64 = extern struct {
             crc = crc32c.update(crc, raw + 0x20, desc_size - 0x20);
         }
 
-        return @truncate(crc32c.finalize(crc));
+        // ext4 stores the running crc32c as it is, without the final inversion.
+        return @truncate(crc);
     }
 
     /// Verify stored checksum against computed.

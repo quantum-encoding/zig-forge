@@ -1,0 +1,64 @@
+The two self-tests on x86_64 (c4d-standard-4) before the system call table and statx
+fixes. Kernel trace lines other than refused calls are left out; of the refused calls,
+mkdirat EEXIST and statx ENOENT repeats are left out.
+
+[zigdb-test] running /bin/zig-db-selftest
+zig-db-selftest: x86_64-linux, sse4.2
+[sc-err] pid=72 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00007fffffffc590
+file: zig-db-selftest.db
+  [5s] seed 1: 2049 ops, 193 commits, 46 reopens
+  seed 1: 3000 ops, 278 commits, 65 reopens, 24 reader checks: ok
+fuzz: 3000 ops, 278 commits, 65 reopens on the real file: ok
+reopen: 2000 keys and a 100 KiB value intact after close and reopen: ok
+[sc-err] pid=72 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00007fffffffc590
+SELFTEST FAIL: could not delete zig-db-selftest.db
+[zigdb-test] FAIL (status 256)
+[zigagent-test] running /bin/zig-agent-selftest
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff308a498d
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff308a4a3c
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff308a4aeb
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff308a4b93
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff308a4c8e
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff308a4ce2
+PASS plain_text (500 ms)
+FAIL tool_call_one (470 ms)
+    request main#2 body differs:
+      want {"model":"conf-model","stream":true,"stream_options":{"include_usage":true},"max_tokens":128000,"messages":[{"role":"user","content":"What is in notes.txt?"},{"role":"assistant","content":n
+      got  {"model":"conf-model","stream":true,"stream_options":{"include_usage":true},"max_tokens":128000,"messages":[{"role":"user","content":"What is in notes.txt?"},{"ro
+    events line 6:
+      want {"type":"tool_result","id":"call_1","name":"read_file","preview":"alpha\nbeta\ngamma","data":{"path":"notes.txt","lines":3,"offset":1,"shown":3}}
+      got  {"type":"tool_result","id":"call_1","name":"read_file","preview":"{\"error\":\"notes.txt: No such file or directory (os error 2)\"}","data":{"error":"notes.txt: No such file or directory (o
+    scratch kept at /tmp/zig-agent-selftest-13f267bad7c7bf0b/zab-replay-tool_call_one-82d20265898376a0
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff3076d3f5
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff3076d4ac
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff3076d563
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff3076d613
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff3076d71a
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff3076d772
+PASS provider_retry (510 ms)
+FAIL quantum_tool_call (390 ms)
+    request main#2 body differs:
+      want {"model":"gemini-3.8-flash","messages":[{"role":"user","content":"What is in notes.txt?"},{"role":"assistant","content_blocks":[{"type":"tool_use","id":"toolu_1","name":"read_file","input":
+      got  {"model":"gemini-3.8-flash","messages":[{"role":"user","content":"What is in notes.txt?"},{"role":"assistant","content_blocks":[{"type":"tool_use","id":"toolu_1","name":"read_file","input":
+    events line 6:
+      want {"type":"tool_result","id":"toolu_1","name":"read_file","preview":"alpha\nbeta\ngamma","data":{"path":"notes.txt","lines":3,"offset":1,"shown":3}}
+      got  {"type":"tool_result","id":"toolu_1","name":"read_file","preview":"{\"error\":\"notes.txt: No such file or directory (os error 2)\"}","data":{"error":"notes.txt: No such file or directory (
+    scratch kept at /tmp/zig-agent-selftest-13f267bad7c7bf0b/zab-replay-quantum_tool_call-95aebf5541e0445d
+FAIL gemini_tool_call (390 ms)
+    request main#2 body differs:
+      want {"contents":[{"role":"user","parts":[{"text":"What is in notes.txt?"}]},{"role":"model","parts":[{"functionCall":{"name":"read_file","args":{"path":"notes.txt"}},"thoughtSignature":"c2lnLWd
+      got  {"contents":[{"role":"user","parts":[{"text":"What is in notes.txt?"}]},{"role":"model","parts":[{"functionCall":{"name":"read_file","args":{"path":"notes
+    events line 6:
+      want {"type":"tool_result","id":"call_resp-1_1","name":"read_file","preview":"alpha\nbeta\ngamma","data":{"path":"notes.txt","lines":3,"offset":1,"shown":3}}
+      got  {"type":"tool_result","id":"call_resp-1_1","name":"read_file","preview":"{\"error\":\"notes.txt: No such file or directory (os error 2)\"}","data":{"error":"notes.txt: No such file or direc
+    scratch kept at /tmp/zig-agent-selftest-13f267bad7c7bf0b/zab-replay-gemini_tool_call-2b0f2d30b3f2dd6d
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff305aa549
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff305aa5ab
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff305aa662
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff305aa719
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff305aa7c9
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff305aa8d0
+[sc-err] pid=73 nr=263 ret=-9 a0=0xffffffffffffff9c a1=0x00006fff305aa928
+PASS session_resume (850 ms)
+SELFTEST FAIL
+[zigagent-test] FAIL (status 256)

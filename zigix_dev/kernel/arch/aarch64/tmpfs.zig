@@ -17,10 +17,10 @@ const types = struct {
     pub const PAGE_SIZE: usize = 4096;
 };
 
-/// ARM64 uses identity mapping (phys == virt), no HHDM offset
+/// The allocator's addresses are already the kernel's: nothing to add.
 const hhdm = struct {
     pub fn physToVirt(phys: u64) u64 {
-        return phys; // identity map on ARM64
+        return phys;
     }
 };
 

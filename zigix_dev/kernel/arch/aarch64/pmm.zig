@@ -85,7 +85,7 @@ fn markRangeFree(page_lo: u64, page_hi: u64, first_free: *u64) u64 {
 /// are freed. Firmware holes inside the RAM span are never handed out.
 pub fn init() void {
     // Calculate where kernel ends (after stack), page-aligned
-    const kernel_end = @intFromPtr(&__stack_top);
+    const kernel_end = mmu.virtToPhys(@intFromPtr(&__stack_top));
     const kernel_end_aligned = (kernel_end + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
 
     // Fallback: no UEFI map and no FDT /memory nodes (QEMU virt without a
@@ -158,8 +158,8 @@ pub fn init() void {
     }
     const meta_end = meta_addr + metadata_bytes_aligned;
 
-    bitmap = @ptrFromInt(meta_addr);
-    ref_counts = @ptrFromInt(meta_addr + bitmap_size);
+    bitmap = @ptrFromInt(mmu.physToVirt(meta_addr));
+    ref_counts = @ptrFromInt(mmu.physToVirt(meta_addr + bitmap_size));
 
     // Clear bitmap (ALL pages reserved) and zero refcounts
     @memset(bitmap[0..bitmap_size], 0);
@@ -229,7 +229,7 @@ pub fn init() void {
 
 /// Allocate a single physical page. Returns physical address or null.
 /// If memory is exhausted, tries shrinking the page cache before giving up.
-pub fn allocPage() ?u64 {
+pub fn allocPagePhys() ?u64 {
     if (!initialized) return null;
 
     return allocPageInner() orelse {
@@ -286,7 +286,7 @@ fn allocPageInner() ?u64 {
 }
 
 /// Free a physical page (uses reference counting)
-pub fn freePage(phys: u64) void {
+pub fn freePagePhys(phys: u64) void {
     if (!initialized) return;
     if (phys < RAM_BASE) return;
     if (phys < reserved_end) {
@@ -319,7 +319,7 @@ pub fn freePage(phys: u64) void {
 
 /// Increment reference count (for CoW).
 /// Saturates at 65535 — a saturated page is permanently pinned (leak > UAF).
-pub fn incRef(phys: u64) void {
+fn incRefPhys(phys: u64) void {
     if (!initialized) return;
     if (phys < RAM_BASE) return;
     const page = (phys - RAM_BASE) / PAGE_SIZE;
@@ -334,7 +334,7 @@ pub fn incRef(phys: u64) void {
 
 /// Decrement reference count, returns new count.
 /// Saturated pages (ref == 65535) are never freed — prevents UAF from overflow.
-pub fn decRef(phys: u64) u16 {
+fn decRefPhys(phys: u64) u16 {
     if (!initialized) return 0;
     if (phys < RAM_BASE) return 0;
     const page = (phys - RAM_BASE) / PAGE_SIZE;
@@ -362,7 +362,7 @@ pub fn decRef(phys: u64) u16 {
 }
 
 /// Get reference count for a page
-pub fn getRef(phys: u64) u16 {
+fn getRefPhys(phys: u64) u16 {
     if (!initialized) return 0;
     if (phys < RAM_BASE) return 0;
     const page = (phys - RAM_BASE) / PAGE_SIZE;
@@ -371,7 +371,7 @@ pub fn getRef(phys: u64) u16 {
 }
 
 /// Allocate n contiguous pages
-pub fn allocPages(count: u64) ?u64 {
+pub fn allocPagesPhys(count: u64) ?u64 {
     if (!initialized) return null;
     if (count == 0) return null;
 
@@ -407,10 +407,10 @@ pub fn allocPages(count: u64) ?u64 {
 }
 
 /// Free n contiguous pages
-pub fn freePages(phys: u64, count: u64) void {
+pub fn freePagesPhys(phys: u64, count: u64) void {
     var i: u64 = 0;
     while (i < count) : (i += 1) {
-        freePage(phys + i * PAGE_SIZE);
+        freePagePhys(phys + i * PAGE_SIZE);
     }
 }
 
@@ -425,15 +425,15 @@ pub const STACK_CANARY: u64 = 0xDEAD_BEEF_CAFE_BABE;
 /// Allocate `count` contiguous pages with `guard` buffer pages on each side.
 /// Returns the physical address of the first usable page (guard pages precede it).
 /// Guard pages are pinned via incRef to prevent accidental freeing.
-pub fn allocPagesGuarded(count: u64, guard: u64) ?u64 {
+fn allocPagesGuardedPhys(count: u64, guard: u64) ?u64 {
     const total = count + 2 * guard;
-    const base_phys = allocPages(total) orelse return null;
+    const base_phys = allocPagesPhys(total) orelse return null;
 
     // Pin guard pages (incRef raises ref from 1→2, preventing accidental free)
     var i: u64 = 0;
     while (i < guard) : (i += 1) {
-        incRef(base_phys + i * PAGE_SIZE);
-        incRef(base_phys + (count + guard + i) * PAGE_SIZE);
+        incRefPhys(base_phys + i * PAGE_SIZE);
+        incRefPhys(base_phys + (count + guard + i) * PAGE_SIZE);
     }
 
     return base_phys + guard * PAGE_SIZE;
@@ -441,20 +441,20 @@ pub fn allocPagesGuarded(count: u64, guard: u64) ?u64 {
 
 /// Free a guarded allocation. Must pass the same guard count used at allocation.
 /// `phys` is the address returned by allocPagesGuarded (first usable page).
-pub fn freePagesGuarded(phys: u64, count: u64, guard: u64) void {
+fn freePagesGuardedPhys(phys: u64, count: u64, guard: u64) void {
     const base_phys = phys - guard * PAGE_SIZE;
 
     // Unpin guard pages (decRef 2→1, then freePage drops 1→0)
     var i: u64 = 0;
     while (i < guard) : (i += 1) {
-        _ = decRef(base_phys + i * PAGE_SIZE);
-        freePage(base_phys + i * PAGE_SIZE);
-        _ = decRef(base_phys + (count + guard + i) * PAGE_SIZE);
-        freePage(base_phys + (count + guard + i) * PAGE_SIZE);
+        _ = decRefPhys(base_phys + i * PAGE_SIZE);
+        freePagePhys(base_phys + i * PAGE_SIZE);
+        _ = decRefPhys(base_phys + (count + guard + i) * PAGE_SIZE);
+        freePagePhys(base_phys + (count + guard + i) * PAGE_SIZE);
     }
 
     // Free the usable pages
-    freePages(phys, count);
+    freePagesPhys(phys, count);
 }
 
 /// Get number of free pages
@@ -469,13 +469,13 @@ pub fn getTotalPages() u64 {
 }
 
 /// Wrapper for mmu.zig compatibility
-pub fn allocPageWrapper() ?u64 {
-    return allocPage();
+fn allocPageWrapperPhys() ?u64 {
+    return allocPagePhys();
 }
 
 /// Allocate a 2MB hugepage (512 contiguous 4KB pages, 2MB-aligned).
 /// Returns physical address (guaranteed 2MB-aligned) or null if unavailable.
-pub fn allocHugePage() ?u64 {
+fn allocHugePagePhys() ?u64 {
     if (!initialized) return null;
 
     pmm_lock.acquire();
@@ -551,7 +551,7 @@ pub fn allocHugePage() ?u64 {
 }
 
 /// Free a 2MB hugepage (512 contiguous pages).
-pub fn freeHugePage(phys: u64) void {
+fn freeHugePagePhys(phys: u64) void {
     if (!initialized) return;
     if (phys < RAM_BASE) return;
     if (phys & (HUGE_PAGE_SIZE - 1) != 0) return; // Must be 2MB-aligned
@@ -597,4 +597,60 @@ fn testBit(page: u64) bool {
     const byte_idx = page / 8;
     const bit_idx: u3 = @truncate(page & 7);
     return (bitmap[byte_idx] & (@as(u8, 1) << bit_idx)) != 0;
+}
+
+// ---- Public interface ----
+//
+// The kernel names a page by its address in the kernel's own half of the
+// address space (mmu.physToVirt of its physical address): that is what it
+// can dereference. Everything above works in physical addresses; these
+// wrappers are the boundary. Page-table entries and devices need the
+// physical address back and convert with mmu.virtToPhys where they use it.
+
+pub fn allocPage() ?u64 {
+    return mmu.physToVirt(allocPagePhys() orelse return null);
+}
+
+pub fn freePage(addr: u64) void {
+    freePagePhys(mmu.virtToPhys(addr));
+}
+
+pub fn incRef(addr: u64) void {
+    incRefPhys(mmu.virtToPhys(addr));
+}
+
+pub fn decRef(addr: u64) u16 {
+    return decRefPhys(mmu.virtToPhys(addr));
+}
+
+pub fn getRef(addr: u64) u16 {
+    return getRefPhys(mmu.virtToPhys(addr));
+}
+
+pub fn allocPages(count: u64) ?u64 {
+    return mmu.physToVirt(allocPagesPhys(count) orelse return null);
+}
+
+pub fn freePages(addr: u64, count: u64) void {
+    freePagesPhys(mmu.virtToPhys(addr), count);
+}
+
+pub fn allocPagesGuarded(count: u64, guard: u64) ?u64 {
+    return mmu.physToVirt(allocPagesGuardedPhys(count, guard) orelse return null);
+}
+
+pub fn freePagesGuarded(addr: u64, count: u64, guard: u64) void {
+    freePagesGuardedPhys(mmu.virtToPhys(addr), count, guard);
+}
+
+pub fn allocPageWrapper() ?u64 {
+    return mmu.physToVirt(allocPageWrapperPhys() orelse return null);
+}
+
+pub fn allocHugePage() ?u64 {
+    return mmu.physToVirt(allocHugePagePhys() orelse return null);
+}
+
+pub fn freeHugePage(addr: u64) void {
+    freeHugePagePhys(mmu.virtToPhys(addr));
 }

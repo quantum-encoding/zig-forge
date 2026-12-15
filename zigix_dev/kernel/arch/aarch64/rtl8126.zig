@@ -13,6 +13,7 @@
 ///   - Linux r8169_main.c (shared RTL8125/8126 code path)
 ///   - RTL8125B datasheet (register-compatible reference)
 
+const mmu = @import("mmu.zig");
 const uart = @import("uart.zig");
 const pmm = @import("pmm.zig");
 const gic = @import("gic.zig");
@@ -156,20 +157,20 @@ var tx_lock: spinlock.IrqSpinlock = .{};
 // ---- MMIO register access (with ARM64 memory barriers) ----
 
 fn readReg8(offset: usize) u8 {
-    const ptr: *volatile u8 = @ptrFromInt(bar0_base + offset);
+    const ptr: *volatile u8 = @ptrFromInt(mmu.physToVirt(bar0_base + offset));
     asm volatile ("dmb sy" ::: .{ .memory = true });
     return ptr.*;
 }
 
 fn writeReg8(offset: usize, val: u8) void {
-    const ptr: *volatile u8 = @ptrFromInt(bar0_base + offset);
+    const ptr: *volatile u8 = @ptrFromInt(mmu.physToVirt(bar0_base + offset));
     asm volatile ("dmb sy" ::: .{ .memory = true });
     ptr.* = val;
     asm volatile ("dmb sy" ::: .{ .memory = true });
 }
 
 fn readReg32(offset: usize) u32 {
-    const ptr: *volatile u32 = @ptrFromInt(bar0_base + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(bar0_base + offset));
     asm volatile ("dmb sy" ::: .{ .memory = true });
     const val = ptr.*;
     asm volatile ("dmb sy" ::: .{ .memory = true });
@@ -177,20 +178,20 @@ fn readReg32(offset: usize) u32 {
 }
 
 fn writeReg32(offset: usize, val: u32) void {
-    const ptr: *volatile u32 = @ptrFromInt(bar0_base + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(bar0_base + offset));
     asm volatile ("dmb sy" ::: .{ .memory = true });
     ptr.* = val;
     asm volatile ("dmb sy" ::: .{ .memory = true });
 }
 
 fn readReg16(offset: usize) u16 {
-    const ptr: *volatile u16 = @ptrFromInt(bar0_base + offset);
+    const ptr: *volatile u16 = @ptrFromInt(mmu.physToVirt(bar0_base + offset));
     asm volatile ("dmb sy" ::: .{ .memory = true });
     return ptr.*;
 }
 
 fn writeReg16(offset: usize, val: u16) void {
-    const ptr: *volatile u16 = @ptrFromInt(bar0_base + offset);
+    const ptr: *volatile u16 = @ptrFromInt(mmu.physToVirt(bar0_base + offset));
     asm volatile ("dmb sy" ::: .{ .memory = true });
     ptr.* = val;
     asm volatile ("dmb sy" ::: .{ .memory = true });
@@ -199,7 +200,7 @@ fn writeReg16(offset: usize, val: u16) void {
 // ---- Helper: zero a physical page ----
 
 fn zeroPage(phys: u64) void {
-    const ptr: [*]u8 = @ptrFromInt(phys);
+    const ptr: [*]u8 = @ptrFromInt(mmu.physToVirt(phys));
     for (0..4096) |i| {
         ptr[i] = 0;
     }
@@ -234,7 +235,7 @@ fn readMac() void {
 // ---- Descriptor ring initialization ----
 
 fn initTxRing() void {
-    const ring: [*]volatile TxDesc = @ptrFromInt(tx_ring_phys);
+    const ring: [*]volatile TxDesc = @ptrFromInt(mmu.physToVirt(tx_ring_phys));
 
     for (0..TX_RING_SIZE) |i| {
         ring[i].opts1 = 0; // Driver owns all TX descriptors
@@ -250,7 +251,7 @@ fn initTxRing() void {
 }
 
 fn initRxRing() void {
-    const ring: [*]volatile RxDesc = @ptrFromInt(rx_ring_phys);
+    const ring: [*]volatile RxDesc = @ptrFromInt(mmu.physToVirt(rx_ring_phys));
 
     for (0..RX_RING_SIZE) |i| {
         // Map RX descriptors to DMA buffers (round-robin: desc i uses buf i % RX_BUF_COUNT)
@@ -338,11 +339,11 @@ pub fn init(dev: *const pci.PciDevice) bool {
     uart.writeString("\n");
 
     // Step 4: Allocate descriptor rings
-    tx_ring_phys = pmm.allocPage() orelse {
+    tx_ring_phys = pmm.allocPagePhys() orelse {
         uart.writeString("[rtl8126] Failed to alloc TX ring\n");
         return false;
     };
-    rx_ring_phys = pmm.allocPage() orelse {
+    rx_ring_phys = pmm.allocPagePhys() orelse {
         uart.writeString("[rtl8126] Failed to alloc RX ring\n");
         pmm.freePage(tx_ring_phys);
         return false;
@@ -351,7 +352,7 @@ pub fn init(dev: *const pci.PciDevice) bool {
     zeroPage(rx_ring_phys);
 
     // Step 5: Allocate TX DMA buffer
-    tx_buf_phys = pmm.allocPage() orelse {
+    tx_buf_phys = pmm.allocPagePhys() orelse {
         uart.writeString("[rtl8126] Failed to alloc TX buffer\n");
         pmm.freePage(tx_ring_phys);
         pmm.freePage(rx_ring_phys);
@@ -360,7 +361,7 @@ pub fn init(dev: *const pci.PciDevice) bool {
 
     // Step 6: Allocate RX DMA buffers
     for (0..RX_BUF_COUNT) |i| {
-        rx_buf_phys[i] = pmm.allocPage() orelse {
+        rx_buf_phys[i] = pmm.allocPagePhys() orelse {
             uart.writeString("[rtl8126] Failed to alloc RX buffer\n");
             // Free already allocated buffers
             for (0..i) |j| pmm.freePage(rx_buf_phys[j]);
@@ -445,7 +446,7 @@ pub fn transmit(data: []const u8) bool {
     tx_lock.acquire();
     defer tx_lock.release();
 
-    const ring: [*]volatile TxDesc = @ptrFromInt(tx_ring_phys);
+    const ring: [*]volatile TxDesc = @ptrFromInt(mmu.physToVirt(tx_ring_phys));
 
     // Check if descriptor is available (OWN must be 0 = driver owns)
     if (ring[tx_next].opts1 & DESC_OWN != 0) {
@@ -453,7 +454,7 @@ pub fn transmit(data: []const u8) bool {
     }
 
     // Copy frame to TX DMA buffer
-    const buf: [*]u8 = @ptrFromInt(tx_buf_phys);
+    const buf: [*]u8 = @ptrFromInt(mmu.physToVirt(tx_buf_phys));
     for (0..data.len) |i| {
         buf[i] = data[i];
     }
@@ -495,7 +496,7 @@ pub fn transmit(data: []const u8) bool {
 // ---- Process completed RX descriptors ----
 
 fn processRx() void {
-    const ring: [*]volatile RxDesc = @ptrFromInt(rx_ring_phys);
+    const ring: [*]volatile RxDesc = @ptrFromInt(mmu.physToVirt(rx_ring_phys));
 
     var processed: u32 = 0;
     while (processed < RX_RING_SIZE) : (processed += 1) {
@@ -511,7 +512,7 @@ fn processRx() void {
         if (frame_len > 0 and frame_len <= 1524) {
             // Read DMA buffer
             const buf_idx = rx_next % RX_BUF_COUNT;
-            const src: [*]const u8 = @ptrFromInt(rx_buf_phys[buf_idx]);
+            const src: [*]const u8 = @ptrFromInt(mmu.physToVirt(rx_buf_phys[buf_idx]));
             const fl: usize = @intCast(frame_len);
 
             // Copy to kernel rx_ring

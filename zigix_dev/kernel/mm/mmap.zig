@@ -38,15 +38,31 @@ const GIGA_PAGE_SIZE: u64 = pmm.GIGA_PAGE_SIZE; // 1 GiB
 
 const process = @import("../proc/process.zig");
 
-fn allocMmapRegion(proc: *process.Process, len: u64) u64 {
-    proc.mmap_hint -= len;
-    proc.mmap_hint &= ~@as(u64, PAGE_SIZE - 1); // page-align down
-    return proc.mmap_hint;
+/// One past the highest address a process can have.
+const USER_SPACE_END: u64 = 0x0000_8000_0000_0000;
+
+/// Lowest address the top-down mmap region may reach: well above the program
+/// and its heap, which grow up from the bottom of the address space.
+const MMAP_FLOOR: u64 = 0x0000_1000_0000_0000;
+
+/// True if [addr, addr+len) lies within the addresses a process can have.
+/// The memory calls check their arguments with this before any arithmetic on
+/// them: the kernel is built with overflow checks, so a sum that wraps on a
+/// caller's numbers is a kernel panic.
+fn userSpan(addr: u64, len: u64) bool {
+    return addr <= USER_SPACE_END and len <= USER_SPACE_END - addr;
 }
 
-fn allocMmapRegionHuge(proc: *process.Process, len: u64) u64 {
+/// True if the mmap region has `len` bytes left above its floor.
+fn mmapRegionHas(proc: *const process.Process, len: u64) bool {
+    return proc.mmap_hint >= MMAP_FLOOR and len <= proc.mmap_hint - MMAP_FLOOR;
+}
+
+/// Take `len` bytes from the top-down mmap region; null when it is used up.
+fn allocMmapRegion(proc: *process.Process, len: u64) ?u64 {
+    if (!mmapRegionHas(proc, len)) return null;
     proc.mmap_hint -= len;
-    proc.mmap_hint &= ~@as(u64, HUGE_PAGE_SIZE - 1); // 2MB-align down
+    proc.mmap_hint &= ~@as(u64, PAGE_SIZE - 1); // page-align down
     return proc.mmap_hint;
 }
 
@@ -89,6 +105,14 @@ pub fn sysMmap(frame: *idt.InterruptFrame) void {
         return;
     };
 
+    // GiB-page rounding below adds up to 1 GiB to the length.
+    if (length > USER_SPACE_END - GIGA_PAGE_SIZE or
+        (flags & MAP_FIXED != 0 and !userSpan(addr, length + GIGA_PAGE_SIZE)))
+    {
+        frame.rax = @bitCast(@as(i64, -errno.ENOMEM));
+        return;
+    }
+
     const aligned_len = alignUp(length);
 
     // W^X enforcement: reject simultaneous write+execute
@@ -122,6 +146,10 @@ pub fn sysMmap(frame: *idt.InterruptFrame) void {
                 mapped_addr = addr;
             } else {
                 // Align the mmap hint to the page size
+                if (!mmapRegionHas(current, aligned_huge_len)) {
+                    frame.rax = @bitCast(@as(i64, -errno.ENOMEM));
+                    return;
+                }
                 current.mmap_hint -= aligned_huge_len;
                 current.mmap_hint &= ~(page_sz - 1);
                 mapped_addr = current.mmap_hint;
@@ -196,7 +224,10 @@ pub fn sysMmap(frame: *idt.InterruptFrame) void {
             // Remove/trim any existing VMAs that overlap the MAP_FIXED range
             _ = vma.handleMapFixedOverlap(&current.vmas, mapped_addr, mapped_addr + aligned_len);
         } else {
-            mapped_addr = allocMmapRegion(current, aligned_len);
+            mapped_addr = allocMmapRegion(current, aligned_len) orelse {
+                frame.rax = @bitCast(@as(i64, -errno.ENOMEM));
+                return;
+            };
         }
 
         // Create VMA (pages allocated on demand via fault handler)
@@ -259,7 +290,10 @@ pub fn sysMmap(frame: *idt.InterruptFrame) void {
             // Remove/trim any existing VMAs that overlap the MAP_FIXED range
             _ = vma.handleMapFixedOverlap(&current.vmas, mapped_addr, mapped_addr + aligned_len);
         } else {
-            mapped_addr = allocMmapRegion(current, aligned_len);
+            mapped_addr = allocMmapRegion(current, aligned_len) orelse {
+                frame.rax = @bitCast(@as(i64, -errno.ENOMEM));
+                return;
+            };
         }
 
         // Store inode pointer (as anyopaque) — cast back in fault handler
@@ -280,8 +314,8 @@ pub fn sysMunmap(frame: *idt.InterruptFrame) void {
     const addr = frame.rdi;
     const length = frame.rsi;
 
-    // Validate: addr must be page-aligned, length > 0
-    if (addr & (PAGE_SIZE - 1) != 0 or length == 0) {
+    // Validate: addr must be page-aligned, length > 0, the range a user one
+    if (addr & (PAGE_SIZE - 1) != 0 or length == 0 or !userSpan(addr, length)) {
         frame.rax = @bitCast(@as(i64, -errno.EINVAL));
         return;
     }
@@ -319,6 +353,10 @@ pub fn sysMprotect(frame: *idt.InterruptFrame) void {
     // Validate
     if (addr & (PAGE_SIZE - 1) != 0 or length == 0) {
         frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
+    if (!userSpan(addr, length)) {
+        frame.rax = @bitCast(@as(i64, -errno.ENOMEM));
         return;
     }
 
@@ -385,8 +423,10 @@ pub fn sysMremap(frame: *idt.InterruptFrame) void {
     const new_size = frame.rdx;
     const flags = frame.r10;
 
-    // Validate page alignment
-    if (old_addr & (PAGE_SIZE - 1) != 0 or old_size == 0 or new_size == 0) {
+    // Validate page alignment and that both sizes fit in user space
+    if (old_addr & (PAGE_SIZE - 1) != 0 or old_size == 0 or new_size == 0 or
+        !userSpan(old_addr, old_size) or !userSpan(old_addr, new_size))
+    {
         frame.rax = @bitCast(@as(i64, -errno.EINVAL));
         return;
     }
@@ -452,7 +492,10 @@ pub fn sysMremap(frame: *idt.InterruptFrame) void {
     }
 
     // Allocate new region
-    const new_addr = allocMmapRegion(current, aligned_new);
+    const new_addr = allocMmapRegion(current, aligned_new) orelse {
+        frame.rax = @bitCast(@as(i64, -errno.ENOMEM));
+        return;
+    };
 
     // Create new VMA
     if (vma.addMmapVma(&current.vmas, new_addr, new_addr + aligned_new, v.flags, v.inode, v.file_offset) == null) {

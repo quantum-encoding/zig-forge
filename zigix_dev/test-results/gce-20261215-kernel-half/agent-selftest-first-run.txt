@@ -1,0 +1,14 @@
+zig-agent-selftest's first run on Zigix (aarch64, under QEMU, the kernel before the
+memory-call and getcwd fixes). mkdirat EEXIST lines (912 of them) are left out.
+
+[zigagent-test] running /bin/zig-agent-selftest
+[execve] P71 entry=0x1085318 sp=0x7fffffffdef0 segs=4 /bin/zig-agent-selftest
+[sc-err] pid=71 nr=291 ret=-2 a0=0xffffffffffffff9c a1=0x7fff1754cb0d
+[syscall] listen(port=49169, backlog=64) ok
+[sc-err] pid=71 nr=291 ret=-2 a0=0xffffffffffffff9c a1=0x7fff17519951
+
+[PANIC] integer overflow
+[PANIC] ret_addr=0xffff00004010cf90
+  [...]
+[zigagent-test[rq] CPU1 stole P71 from CPU0
+] FAIL (no result after 30 s)

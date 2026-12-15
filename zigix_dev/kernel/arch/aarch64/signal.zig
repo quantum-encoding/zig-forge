@@ -198,7 +198,7 @@ fn deliverToHandler(frame: *TrapFrame, proc: *Process, sig: u6, action: *const S
     const trampoline_addr = new_sp + 0x330;
 
     // Build signal frame
-    // We write directly to user memory (identity mapped after vmm.translate)
+    // We write directly to user memory
     const phys = vmm.translate(vmm.PhysAddr.from(proc.page_table), vmm.VirtAddr.from(new_sp)) orelse {
         terminateBySignal(frame, sig);
         return;
@@ -431,7 +431,7 @@ fn isDefaultStop(sig: u6) bool {
     return sig == SIGTSTP;
 }
 
-// --- User memory helpers (identity mapped) ---
+// --- User memory helpers ---
 
 fn writeToUser(page_table: u64, user_addr: u64, value: u64) bool {
     const phys = (vmm.translate(vmm.PhysAddr.from(page_table), vmm.VirtAddr.from(user_addr)) orelse return false).toInt();

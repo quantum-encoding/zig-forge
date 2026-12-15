@@ -111,15 +111,17 @@ pub fn parseKernel(data: []const u8) LoadError!ParseResult {
             return error.SegmentOutOfBounds;
         }
 
-        const seg_start = pageAlignDown(phdr.p_vaddr);
-        const seg_end = pageAlignUp(phdr.p_vaddr + phdr.p_memsz);
+        // Segments go where the image says they load (p_paddr). The kernel
+        // is linked in the upper half and loaded low; e_entry is physical.
+        const seg_start = pageAlignDown(phdr.p_paddr);
+        const seg_end = pageAlignUp(phdr.p_paddr + phdr.p_memsz);
 
         if (seg_start < result.phys_base) result.phys_base = seg_start;
         if (seg_end > result.phys_end) result.phys_end = seg_end;
 
         result.segments[result.segment_count] = .{
             .file_offset = phdr.p_offset,
-            .vaddr = phdr.p_vaddr,
+            .vaddr = phdr.p_paddr,
             .filesz = phdr.p_filesz,
             .memsz = phdr.p_memsz,
         };

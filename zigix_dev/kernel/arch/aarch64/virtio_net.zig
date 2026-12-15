@@ -2,6 +2,7 @@
 /// Two virtqueues: RX (queue 0), TX (queue 1).
 /// 16 pre-posted RX buffers, 1 TX buffer, kernel rx_ring for IRQ→poll handoff.
 
+const mmu = @import("mmu.zig");
 const uart = @import("uart.zig");
 const pmm = @import("pmm.zig");
 const gic = @import("gic.zig");
@@ -38,7 +39,7 @@ pub var mac: [6]u8 = undefined;
 // RX buffer pages (one PMM page per buffer, 4096 bytes each)
 var rx_buf_phys: [RX_BUF_COUNT]u64 = @splat(0);
 
-// TX buffer page (identity mapped: phys == virt)
+// TX buffer page
 var tx_buf_phys: u64 = 0;
 
 // Kernel rx_ring: circular buffer of received packets
@@ -91,15 +92,15 @@ pub fn init() bool {
 
     // Allocate RX buffers and pre-post them
     for (0..RX_BUF_COUNT) |i| {
-        rx_buf_phys[i] = pmm.allocPage() orelse {
+        rx_buf_phys[i] = pmm.allocPagePhys() orelse {
             uart.writeString("[net]  Failed to alloc RX buffer\n");
             return false;
         };
         postRxBuffer(i);
     }
 
-    // Allocate TX buffer (identity mapped)
-    tx_buf_phys = pmm.allocPage() orelse {
+    // Allocate TX buffer
+    tx_buf_phys = pmm.allocPagePhys() orelse {
         uart.writeString("[net]  Failed to alloc TX buffer\n");
         return false;
     };
@@ -158,8 +159,7 @@ pub fn transmit(data: []const u8) bool {
     if (data.len > 1514) return false; // Max Ethernet frame
 
     // Fill TX buffer: net header (zeroed) + frame data
-    // Identity mapped: phys == virt
-    const buf_ptr: [*]u8 = @ptrFromInt(tx_buf_phys);
+    const buf_ptr: [*]u8 = @ptrFromInt(mmu.physToVirt(tx_buf_phys));
 
     // Zero net header
     for (0..NET_HDR_SIZE) |i| {
@@ -228,9 +228,9 @@ pub fn handleIrq() void {
         const desc_idx = @as(u16, @truncate(elem.id));
         const total_len = elem.len;
 
-        // Find which RX buffer this descriptor pointed to (identity mapped)
+        // Find which RX buffer this descriptor pointed to
         const buf_phys = rx_vq.desc[desc_idx].addr;
-        const src: [*]const u8 = @ptrFromInt(buf_phys);
+        const src: [*]const u8 = @ptrFromInt(mmu.physToVirt(buf_phys));
 
         // Skip net header, copy frame to rx_ring
         if (total_len > NET_HDR_SIZE) {
@@ -277,7 +277,7 @@ pub fn isInitialized() bool {
 // --- Config space access ---
 
 fn readConfig8(offset: usize) u8 {
-    const ptr: *volatile u8 = @ptrFromInt(mmio_base + virtio.REG_CONFIG + offset);
+    const ptr: *volatile u8 = @ptrFromInt(mmu.physToVirt(mmio_base + virtio.REG_CONFIG + offset));
     asm volatile ("dmb sy" ::: .{ .memory = true });
     return ptr.*;
 }

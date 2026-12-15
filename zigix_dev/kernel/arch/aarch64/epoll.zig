@@ -13,7 +13,7 @@
 ///   - Return values via frame.x[0] instead of frame.rax
 ///   - Arguments via frame.x[0..3] instead of rdi/rsi/rdx/r10
 ///   - SVC replay: frame.elr -= 4 (4-byte SVC instruction vs 2-byte syscall)
-///   - Identity mapping: no HHDM translation needed
+///   - User memory is written through the process's own addresses
 ///   - No errno module: raw negative error values
 ///   - No syscall.validateUserBuffer/copyFromUser/copyToUser: use vmm.translate + direct access
 
@@ -466,7 +466,7 @@ pub fn sysEpollWait(frame: *exception.TrapFrame) i64 {
     }
 
     if (count > 0) {
-        // Copy results to user memory (identity mapping: validate then write directly)
+        // Copy results to user memory (validate, then write through the user address)
         const bytes: usize = @as(usize, count) * 12;
         if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(events_ptr)) == null) {
             return EFAULT;

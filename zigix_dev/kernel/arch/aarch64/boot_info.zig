@@ -9,6 +9,8 @@
 ///   - FDT magic (0xD00DFEED big-endian at [0..4]) -> U-Boot/DTB
 ///   - Zero -> QEMU virt defaults
 
+const mmu = @import("mmu.zig");
+
 pub const ZIGIX_BOOT_MAGIC: u64 = 0x5A49474958424F4F; // "ZIGIXBOO" ASCII
 
 pub const BootInfo = extern struct {
@@ -39,13 +41,13 @@ pub const BootInfo = extern struct {
 pub fn isBootInfo(addr: u64) bool {
     if (addr == 0) return false;
     if (addr & 0x7 != 0) return false; // Must be 8-byte aligned
-    const ptr: *const u64 = @ptrFromInt(addr);
+    const ptr: *const u64 = @ptrFromInt(mmu.physToVirt(addr));
     return ptr.* == ZIGIX_BOOT_MAGIC;
 }
 
 /// Check if a memory address contains an FDT header (magic = 0xD00DFEED big-endian).
 pub fn isFdt(addr: u64) bool {
     if (addr == 0) return false;
-    const ptr: *const [4]u8 = @ptrFromInt(addr);
+    const ptr: *const [4]u8 = @ptrFromInt(mmu.physToVirt(addr));
     return ptr[0] == 0xD0 and ptr[1] == 0x0D and ptr[2] == 0xFE and ptr[3] == 0xED;
 }

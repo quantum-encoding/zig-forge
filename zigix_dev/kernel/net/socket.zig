@@ -76,6 +76,29 @@ pub fn udpPopFront(sock: *Socket) void {
     sock.udp_q_count -= 1;
 }
 
+/// Give a TCP socket bound to port 0 a local port from the dynamic range that
+/// no connection and no other bound socket uses, so it can listen and
+/// getsockname can report where. False if none is free.
+pub fn tcpEnsurePort(sock: *Socket) bool {
+    if (sock.bound_port != 0) return true;
+    var tries: usize = 0;
+    while (tries < 64) : (tries += 1) {
+        const candidate = tcp.pickEphemeralPort() orelse return false;
+        var taken = false;
+        for (0..MAX_SOCKETS) |i| {
+            if (sockets[i].in_use and sockets[i].sock_type == SOCK_STREAM and sockets[i].bound_port == candidate) {
+                taken = true;
+                break;
+            }
+        }
+        if (!taken) {
+            sock.bound_port = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
 var next_udp_port: u16 = 49152;
 
 /// Give an unbound UDP socket a local port from the dynamic range, so replies

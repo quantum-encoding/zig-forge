@@ -64,40 +64,97 @@ var early_mmap_buf: [64 * 1024]u8 = undefined;
 /// PAN (Privileged Access Never) support flag — set at boot if CPU supports ARMv8.1 PAN.
 pub var pan_enabled: bool = false;
 
-/// Kernel entry point
+/// Page tables the entry stub runs on until mmu.earlyInit() installs the
+/// kernel's own: one L0 and one L1 of 1 GiB blocks, loaded into both halves.
+export var boot_l0: [512]u64 align(4096) = @splat(0);
+export var boot_l1: [512]u64 align(4096) = @splat(0);
+
+/// Kernel entry point.
+///
+/// Entered at the kernel's PHYSICAL load address with the MMU off (X0 = the
+/// boot information the loader passes). The kernel is linked in the upper
+/// half, so nothing here may use a link-time address until the MMU is on:
+/// symbols are reached PC-relative (adrp), which yields their physical
+/// address, and the stub then maps
+///   lower half:  identity, 0..64 GiB   (it is executing there)
+///   upper half:  KERNEL_VA_BASE + the same memory
+/// with GiB 0 as device memory, turns the MMU on, and jumps to kmain at its
+/// link address. The constants are mmu.zig's (TCR_VALUE, MAIR, block attrs).
 export fn _start() callconv(.naked) noreturn {
     asm volatile (
-        // Save DTB pointer (passed in X0 by bootloader/U-Boot)
+        // Save the loader's X0 (boot information / DTB pointer)
         \\mov x19, x0
 
-        // Set up stack pointer
-        \\ldr x0, =__stack_top
-        \\mov sp, x0
-
-        // Clear BSS section
-        \\ldr x0, =__bss_start
-        \\ldr x1, =__bss_end
+        // Clear BSS (physical addresses)
+        \\adrp x0, __bss_start
+        \\add x0, x0, :lo12:__bss_start
+        \\adrp x1, __bss_end
+        \\add x1, x1, :lo12:__bss_end
         \\1:
         \\cmp x0, x1
-        \\b.ge 2f
+        \\b.hs 2f
         \\str xzr, [x0], #8
         \\b 1b
         \\2:
 
+        // boot_l0[0] -> boot_l1
+        \\adrp x2, boot_l0
+        \\add x2, x2, :lo12:boot_l0
+        \\adrp x3, boot_l1
+        \\add x3, x3, :lo12:boot_l1
+        \\orr x4, x3, #3
+        \\str x4, [x2]
 
-        // Clear SCTLR_EL1.A (alignment check) before any Zig code
-        \\mrs x1, SCTLR_EL1
-        \\bic x1, x1, #(1 << 1)
-        \\msr SCTLR_EL1, x1
-        \\isb
-        // Restore DTB pointer and call kmain
-        \\mov x0, x19
-        \\bl kmain
-
-        // Halt if kmain returns (infinite loop, never returns)
+        // boot_l1[1..63]: RAM, 1 GiB blocks of normal memory
+        // (block | normal | inner shareable | access flag = 0x705)
+        \\mov x5, #1
+        \\mov x6, #0x705
         \\3:
+        \\lsl x7, x5, #30
+        \\orr x7, x7, x6
+        \\str x7, [x3, x5, lsl #3]
+        \\add x5, x5, #1
+        \\cmp x5, #64
+        \\b.lo 3b
+
+        // boot_l1[0]: the device window (UART, GIC, PCI), never executable
+        // (block | device | access flag | PXN | UXN)
+        \\ldr x6, =0x0060000000000401
+        \\str x6, [x3]
+
+        // MAIR: index 0 = device, index 1 = normal write-back
+        \\mov x6, #0xFF00
+        \\msr MAIR_EL1, x6
+        // TCR: mmu.TCR_VALUE
+        \\ldr x6, =0x2A5102510
+        \\msr TCR_EL1, x6
+        \\msr TTBR0_EL1, x2
+        \\msr TTBR1_EL1, x2
+        \\tlbi vmalle1
+        \\dsb sy
+        \\isb
+
+        // MMU on, caches on, alignment checking off
+        \\mrs x6, SCTLR_EL1
+        \\orr x6, x6, #(1 << 0)
+        \\bic x6, x6, #(1 << 1)
+        \\orr x6, x6, #(1 << 2)
+        \\orr x6, x6, #(1 << 12)
+        \\msr SCTLR_EL1, x6
+        \\isb
+
+        // From here link-time addresses work. Stack, then kmain, both in the
+        // upper half.
+        \\ldr x6, =__stack_top
+        \\mov sp, x6
+        \\mov x0, x19
+        \\ldr x6, =kmain
+        \\blr x6
+
+        // Halt if kmain returns
+        \\4:
         \\wfi
-        \\b 3b
+        \\b 4b
     );
 }
 
@@ -156,14 +213,14 @@ export fn kmain(x0_val: u64) noreturn {
     var saved_mmap_desc_size: u32 = 0;
 
     if (boot_info.isBootInfo(x0_val)) {
-        const info: *const boot_info.BootInfo = @ptrFromInt(x0_val);
+        const info: *const boot_info.BootInfo = @ptrFromInt(mmu.physToVirt(x0_val));
         uart.writeString("[boot] UEFI boot detected (BootInfo v");
         uart.writeDec(info.version);
         uart.writeString(")\n");
 
         if (info.dtb_addr != 0) {
             uart.print("[boot] DTB at {x}\n", .{info.dtb_addr});
-            dtb_ptr = @ptrFromInt(info.dtb_addr);
+            dtb_ptr = @ptrFromInt(mmu.physToVirt(info.dtb_addr));
             fdt.parse(dtb_ptr);
 
             if (fdt.config.ram_count > 0) {
@@ -192,7 +249,7 @@ export fn kmain(x0_val: u64) noreturn {
                 // Volatile on BOTH sides: forces byte-granular, in-order
                 // accesses — with the MMU off all memory is Device-nGnRnE,
                 // where compiler-widened/unaligned accesses would fault.
-                const src: [*]const volatile u8 = @ptrFromInt(info.mmap_addr);
+                const src: [*]const volatile u8 = @ptrFromInt(mmu.physToVirt(info.mmap_addr));
                 const dst: [*]volatile u8 = &early_mmap_buf;
                 for (0..mmap_bytes) |i| {
                     dst[i] = src[i];
@@ -210,7 +267,7 @@ export fn kmain(x0_val: u64) noreturn {
     } else if (boot_info.isFdt(x0_val)) {
         // Raw DTB from U-Boot or similar bootloader
         uart.print("[boot] DTB at {x}\n", .{x0_val});
-        dtb_ptr = @ptrFromInt(x0_val);
+        dtb_ptr = @ptrFromInt(mmu.physToVirt(x0_val));
         fdt.parse(dtb_ptr);
 
         if (fdt.config.ram_count > 0) {
@@ -224,7 +281,7 @@ export fn kmain(x0_val: u64) noreturn {
         // 2 GiB default (and the real CPU count) are actually seen and used.
         if (scanForDtb()) |dtb_addr| {
             uart.print("[boot] DTB found by RAM scan at {x} (QEMU ELF boot)\n", .{dtb_addr});
-            dtb_ptr = @ptrFromInt(dtb_addr);
+            dtb_ptr = @ptrFromInt(mmu.physToVirt(dtb_addr));
             fdt.parse(dtb_ptr);
             if (fdt.config.ram_count > 0) {
                 pmm.setRamSize(fdt.getTotalRamSize());
@@ -411,7 +468,7 @@ export fn kmain(x0_val: u64) noreturn {
     process.initProcessTable();
 
     // Store kernel page table for SMP secondaries (initBsp already called early)
-    smp.kernel_ttbr0_for_smp = vmm.getKernelL0().toInt();
+    smp.kernel_ttbr0_for_smp = mmu.virtToPhys(vmm.getKernelL0().toInt());
 
     // Initialize VFS: mount ramfs as root filesystem
     const root_inode = ramfs.init();
@@ -441,6 +498,7 @@ export fn kmain(x0_val: u64) noreturn {
 
     // Test typed address system (Chaos Rocket safety)
     typedAddrTest();
+    kernelSpaceTest();
 
     // Test slab allocator
     slabTest();
@@ -720,7 +778,7 @@ fn getTicksWrapper() u64 {
 /// validated beyond the magic by fdt.parse (header version check).
 fn scanForDtb() ?u64 {
     const kernel_start: u64 = 0x40080000; // __load_addr (QEMU virt default)
-    const kernel_end = (@intFromPtr(&__stack_top) + 0xFFF) & ~@as(u64, 0xFFF);
+    const kernel_end = (mmu.virtToPhys(@intFromPtr(&__stack_top)) + 0xFFF) & ~@as(u64, 0xFFF);
     const scan_end: u64 = 0x40000000 + 128 * 1024 * 1024;
 
     var addr: u64 = 0x40000000;
@@ -746,7 +804,7 @@ fn memMapFromFdt() void {
 
 /// Byte-level memory reads for UEFI descriptors (avoids alignment faults).
 fn readU32At(addr: u64) u32 {
-    const p: [*]const u8 = @ptrFromInt(addr);
+    const p: [*]const u8 = @ptrFromInt(mmu.physToVirt(addr));
     return @as(u32, p[0]) | (@as(u32, p[1]) << 8) | (@as(u32, p[2]) << 16) | (@as(u32, p[3]) << 24);
 }
 
@@ -973,11 +1031,11 @@ fn typedAddrTest() void {
         uart.writeString("[typed-addr-test] 1: getKernelL0 non-null FAIL\n");
     }
 
-    // 2. translate kernel address (identity-mapped UART at 0x09000000)
+    // 2. translate a kernel address (the UART, physical 0x09000000)
     const uart_va = vmm.VirtAddr.from(0x09000000);
     if (vmm.translate(kl0, uart_va)) |phys| {
-        // ARM64 identity mapping: phys should match virt (within 1GB block)
-        if (phys.toInt() == 0x09000000) {
+        // The kernel's table maps physical address P at its upper-half alias.
+        if (phys.toInt() == mmu.physToVirt(0x09000000)) {
             uart.writeString("[typed-addr-test] 2: translate kernel VA PASS\n");
             passed += 1;
         } else {
@@ -1069,6 +1127,79 @@ fn typedAddrTest() void {
     } else {
         uart.writeString(" SOME FAILED\n");
     }
+}
+
+/// The kernel lives in the upper half of the address space and nothing of it
+/// is in the lower half, which belongs to whichever process is running.
+fn kernelSpaceTest() void {
+    const half = mmu.KERNEL_VA_BASE;
+    var passed: u32 = 0;
+    var total: u32 = 0;
+    const check = struct {
+        fn f(name: []const u8, ok: bool, p: *u32, t: *u32) void {
+            t.* += 1;
+            if (ok) p.* += 1;
+            uart.writeString("[kspace-test] ");
+            uart.writeDec(t.*);
+            uart.writeString(": ");
+            uart.writeString(name);
+            uart.writeString(if (ok) " PASS\n" else " FAIL\n");
+        }
+    }.f;
+
+    const sp = asm volatile ("mov %[ret], sp"
+        : [ret] "=r" (-> u64),
+    );
+    check("kernel code and stack are in the upper half", @intFromPtr(&kernelSpaceTest) >= half and sp >= half, &passed, &total);
+
+    const page = pmm.allocPage();
+    check("pages the kernel allocates are addressed in the upper half", page != null and page.? >= half, &passed, &total);
+    if (page) |pg| pmm.freePage(pg);
+
+    const tcr = asm volatile ("mrs %[ret], TCR_EL1"
+        : [ret] "=r" (-> u64),
+    );
+    const epd0 = (tcr >> 7) & 1;
+    const epd1 = (tcr >> 23) & 1;
+    check("both halves are translated, each through its own table register", epd0 == 0 and epd1 == 0 and ((tcr >> 16) & 0x3F) == 16, &passed, &total);
+
+    const ttbr0 = asm volatile ("mrs %[ret], TTBR0_EL1"
+        : [ret] "=r" (-> u64),
+    );
+    const ttbr1 = asm volatile ("mrs %[ret], TTBR1_EL1"
+        : [ret] "=r" (-> u64),
+    );
+    const table_mask: u64 = 0x0000_FFFF_FFFF_F000;
+    const lower: *const [512]u64 = @ptrFromInt(mmu.physToVirt(ttbr0 & table_mask));
+    var lower_entries: u32 = 0;
+    for (lower) |e| {
+        if (e & 1 != 0) lower_entries += 1;
+    }
+    check("with no process running the lower half maps nothing", lower_entries == 0 and (ttbr0 & table_mask) != (ttbr1 & table_mask), &passed, &total);
+
+    if (vmm.createAddressSpace()) |as| {
+        const root: *const [512]u64 = @ptrFromInt(as.toInt());
+        var entries: u32 = 0;
+        for (root) |e| {
+            if (e & 1 != 0) entries += 1;
+        }
+        check("a new process address space starts with no entries", entries == 0, &passed, &total);
+
+        const load_address: u64 = 0x4008_0000;
+        const low = vmm.translate(as, vmm.VirtAddr.from(load_address));
+        const high = vmm.translate(as, vmm.VirtAddr.from(half | load_address));
+        check("a process table does not translate the kernel image, at either address", low == null and high == null, &passed, &total);
+        vmm.destroyAddressSpace(as);
+    } else |_| {
+        check("a new process address space starts with no entries", false, &passed, &total);
+        check("a process table does not translate the kernel image, at either address", false, &passed, &total);
+    }
+
+    uart.writeString("[kspace-test] Results: ");
+    uart.writeDec(passed);
+    uart.writeByte('/');
+    uart.writeDec(total);
+    uart.writeString(if (passed == total) " ALL PASS\n" else " SOME FAILED\n");
 }
 
 fn slabTest() void {

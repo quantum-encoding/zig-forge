@@ -12,6 +12,7 @@
 ///
 /// If no watchdog is discovered, all functions are safe no-ops.
 
+const mmu = @import("mmu.zig");
 const uart = @import("uart.zig");
 
 /// SBSA Generic Watchdog register offsets (Refresh frame)
@@ -40,14 +41,14 @@ const PET_INTERVAL: u64 = 500;
 
 // MMIO helpers
 inline fn writeReg(base: usize, offset: usize, value: u32) void {
-    const ptr: *volatile u32 = @ptrFromInt(base + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(base + offset));
     ptr.* = value;
     asm volatile ("dmb sy" ::: .{ .memory = true });
 }
 
 inline fn readReg(base: usize, offset: usize) u32 {
     asm volatile ("dmb sy" ::: .{ .memory = true });
-    const ptr: *volatile u32 = @ptrFromInt(base + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(base + offset));
     return ptr.*;
 }
 

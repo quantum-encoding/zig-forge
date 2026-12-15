@@ -1,6 +1,6 @@
 /// Unified page cache — caches file data in physical pages indexed by (inode, page_index).
 ///
-/// ARM64 variant: uses identity mapping (phys == virt) instead of HHDM.
+/// ARM64 variant: the allocator's page addresses are kernel addresses.
 ///
 /// Sits between VFS and the ext2 block layer. On file read, check the page cache
 /// first; only go to disk on a miss. On write, mark the page dirty for later flush.

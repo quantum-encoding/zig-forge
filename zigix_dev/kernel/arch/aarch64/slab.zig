@@ -4,7 +4,7 @@
 /// Each Cache manages objects of one size. Each slab is one or more pages
 /// divided into fixed-size slots with an intrusive free list.
 ///
-/// ARM64 identity mapping: phys == virt, so PMM addresses are usable directly.
+/// PMM hands out kernel (upper-half) addresses, usable directly.
 /// x86_64 version would add HHDM offset in physToVirt().
 
 const pmm = @import("pmm.zig");
@@ -13,7 +13,7 @@ const uart = @import("uart.zig");
 const PAGE_SIZE: u64 = 4096;
 
 /// Convert PMM physical address to kernel virtual address.
-/// ARM64 identity map: phys == virt.
+/// PMM addresses are kernel addresses.
 inline fn physToVirt(phys: u64) u64 {
     return phys;
 }
@@ -365,7 +365,7 @@ pub fn kfree(ptr: [*]u8, size: u32) void {
         }
     }
 
-    // Large: return pages to PMM (on ARM64 identity map, virt == phys)
+    // Large: return pages to PMM (its addresses are the ones handed out)
     pmm.freePages(@intFromPtr(ptr), (@as(u64, size) + PAGE_SIZE - 1) / PAGE_SIZE);
 }
 

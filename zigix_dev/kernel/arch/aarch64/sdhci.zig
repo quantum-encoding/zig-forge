@@ -9,6 +9,7 @@
 /// Provides readSectors()/writeSectors() matching virtio_blk/NVMe API
 /// for transparent use via block_io abstraction.
 
+const mmu = @import("mmu.zig");
 const uart = @import("uart.zig");
 const timer = @import("timer.zig");
 const fdt = @import("fdt.zig");
@@ -105,32 +106,32 @@ var is_sdhc: bool = false; // SDHC/SDXC uses block addressing
 // ---- MMIO helpers ----
 
 fn read32(offset: u32) u32 {
-    const ptr: *volatile u32 = @ptrFromInt(base_addr + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(base_addr + offset));
     return ptr.*;
 }
 
 fn write32(offset: u32, val: u32) void {
-    const ptr: *volatile u32 = @ptrFromInt(base_addr + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(base_addr + offset));
     ptr.* = val;
 }
 
 fn read16(offset: u32) u16 {
-    const ptr: *volatile u16 = @ptrFromInt(base_addr + offset);
+    const ptr: *volatile u16 = @ptrFromInt(mmu.physToVirt(base_addr + offset));
     return ptr.*;
 }
 
 fn write16(offset: u32, val: u16) void {
-    const ptr: *volatile u16 = @ptrFromInt(base_addr + offset);
+    const ptr: *volatile u16 = @ptrFromInt(mmu.physToVirt(base_addr + offset));
     ptr.* = val;
 }
 
 fn read8(offset: u32) u8 {
-    const ptr: *volatile u8 = @ptrFromInt(base_addr + offset);
+    const ptr: *volatile u8 = @ptrFromInt(mmu.physToVirt(base_addr + offset));
     return ptr.*;
 }
 
 fn write8(offset: u32, val: u8) void {
-    const ptr: *volatile u8 = @ptrFromInt(base_addr + offset);
+    const ptr: *volatile u8 = @ptrFromInt(mmu.physToVirt(base_addr + offset));
     ptr.* = val;
 }
 

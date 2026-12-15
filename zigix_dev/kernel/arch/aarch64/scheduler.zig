@@ -311,7 +311,7 @@ fn exitVacated(old_ptr: u64) callconv(.c) noreturn {
     // must never reference them while idling (observed under load: level-0
     // instruction abort on kernel text — even the exception vector became
     // unfetchable — when a CPU idled in a reaped zombie's address space).
-    vmm.switchAddressSpace(vmm.getKernelL0());
+    vmm.leaveUserSpace();
     if (old_ptr != 0) {
         const old: *process.Process = @ptrFromInt(old_ptr);
         // Read before the release store: the slot may be reaped and recycled
@@ -331,7 +331,7 @@ fn exitVacated(old_ptr: u64) callconv(.c) noreturn {
 fn parkedZombieVacated(old_ptr: u64) callconv(.c) noreturn {
     // See exitVacated: leave the zombie's address space before releasing the
     // claim that is holding off the reaper's destroyAddressSpace.
-    vmm.switchAddressSpace(vmm.getKernelL0());
+    vmm.leaveUserSpace();
     const old: *process.Process = @ptrFromInt(old_ptr);
     const parent_pid = old.parent_pid;
     @atomicStore(i32, &old.kstack_parked_cpu, -1, .release);

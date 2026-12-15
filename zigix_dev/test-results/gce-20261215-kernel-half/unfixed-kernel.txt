@@ -1,0 +1,16 @@
+The kernel before the move to the upper half (zigix-os 33408c8) with the two
+layout checks added: the kernel's [kspace-test] and the new [uaccess-test]
+check in zinit. Booted under QEMU (tools/qemu-uefi-arm64.sh: UEFI, NVMe,
+GICv3 ITS, virtio-net), 4 emulated Cortex-A72 CPUs.
+
+[kspace-test] 1: kernel code and stack are in the upper half FAIL
+[kspace-test] 2: pages the kernel allocates are addressed in the upper half FAIL
+[kspace-test] 3: both halves are translated, each through its own table register FAIL
+[kspace-test] 4: with no process running the lower half maps nothing FAIL
+[kspace-test] 5: a new process address space starts with no entries FAIL
+[kspace-test] 6: a process table does not translate the kernel image, at either address FAIL
+[kspace-test] Results: 0/6 SOME FAILED
+[uaccess-test] pointers a process may not use...
+[uaccess-test] FAILED: memory at the kernel's load address is the process's own
+[uaccess-test] Results: 7/8 passed
+[uaccess-test] FAIL

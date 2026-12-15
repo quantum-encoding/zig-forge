@@ -118,7 +118,7 @@ For simplicity, start with identity mapping (kernel uses physical addresses dire
 
 ---
 
-### A3: Higher Half Direct Map (HHDM) ✅ (Using identity mapping)
+### A3: Higher Half Direct Map (HHDM) ✅ (identity mapping until 2026-12-15; a direct map in the upper half since, see A43)
 
 **Goal:** Map all physical memory at a fixed virtual offset for easy kernel access.
 
@@ -1386,10 +1386,12 @@ The self-hosting milestone (A35) is particularly significant: the Zig compiler i
 
 ### Phase 11: Hardening
 
-#### A43: User/Kernel Address Space Separation
+#### A43: User/Kernel Address Space Separation ✅ (2026-12-15)
 **Goal:** Move kernel to high virtual addresses (TTBR1_EL1) instead of identity mapping. User code uses TTBR0_EL1 only.
 
-**Why:** Current identity mapping means user processes can theoretically access kernel memory if permission bits are wrong. Proper split eliminates this entire class of bugs.
+**Why:** With the kernel identity-mapped in the lower half, a process could reach kernel memory wherever a permission bit or a pointer check was wrong. The split removes that class of bug.
+
+**Status:** Done. The kernel runs at `0xFFFF_0000_0000_0000` + physical address through TTBR1_EL1; a process's TTBR0_EL1 table holds only its own pages. Details, the boot path and the checks are in `docs/PRODUCTION_ROADMAP.md` (Tier 2); results in `test-results/gce-20261215-kernel-half/`. Sections above that say "identity mapping" describe the layout before this.
 
 #### A44: Stack Guard Pages
 **Goal:** Map guard pages (unmapped) at stack boundaries to catch stack overflow with a clean fault instead of silent memory corruption.

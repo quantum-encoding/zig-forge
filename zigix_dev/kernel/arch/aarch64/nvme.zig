@@ -11,6 +11,7 @@
 /// pre-allocated pool. This exploits NVMe's native parallelism — the device
 /// can process multiple commands concurrently (reorder, merge, pipeline).
 
+const mmu = @import("mmu.zig");
 const uart = @import("uart.zig");
 const pmm = @import("pmm.zig");
 const timer = @import("timer.zig");
@@ -19,7 +20,7 @@ const pci = @import("pci.zig");
 
 /// Pin a physical page for DMA by saturating its PMM ref count.
 /// Saturated pages (ref=65535) are never freed or reallocated.
-/// Without this, pmm.allocPage() can hand out DMA pages for kernel stacks,
+/// Without this, pmm.allocPagePhys() can hand out DMA pages for kernel stacks,
 /// causing NVMe DMA writes to corrupt kernel memory (v41-v43 SPSR corruption bug).
 fn pinDmaPage(phys: u64) void {
     var i: u32 = 0;
@@ -176,7 +177,7 @@ var nvme_lock: spinlock.IrqSpinlock = .{};
 // ---- Register access ----
 
 fn readReg32(offset: usize) u32 {
-    const ptr: *volatile u32 = @ptrFromInt(bar0_base + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(bar0_base + offset));
     asm volatile ("dmb sy" ::: .{ .memory = true });
     const val = ptr.*;
     asm volatile ("dmb sy" ::: .{ .memory = true });
@@ -184,7 +185,7 @@ fn readReg32(offset: usize) u32 {
 }
 
 fn writeReg32(offset: usize, val: u32) void {
-    const ptr: *volatile u32 = @ptrFromInt(bar0_base + offset);
+    const ptr: *volatile u32 = @ptrFromInt(mmu.physToVirt(bar0_base + offset));
     asm volatile ("dmb sy" ::: .{ .memory = true });
     ptr.* = val;
     asm volatile ("dmb sy" ::: .{ .memory = true });
@@ -228,7 +229,7 @@ fn pollCompletion(
     queue_depth: u16,
     expected_cid: u16,
 ) ?CqEntry {
-    const cq: [*]volatile CqEntry = @ptrFromInt(cq_phys);
+    const cq: [*]volatile CqEntry = @ptrFromInt(mmu.physToVirt(cq_phys));
 
     // Validate cq_head — external memory corruption can push it out of bounds
     // (observed: cq_head=1024 with queue_depth=256, caused by wild write during
@@ -333,7 +334,7 @@ fn statusOk(status: u16) bool {
 // ---- Admin command submission ----
 
 fn submitAdmin(cmd: *const SqEntry) bool {
-    const sq: [*]volatile SqEntry = @ptrFromInt(admin_sq_phys);
+    const sq: [*]volatile SqEntry = @ptrFromInt(mmu.physToVirt(admin_sq_phys));
     sq[admin_sq_tail] = cmd.*;
 
     // Advance tail
@@ -386,7 +387,7 @@ fn submitIo(cmd: *const SqEntry) bool {
         uart.print("[nvme] CORRUPT io_cq_head={} at cmd={}, resetting\n", .{ io_cq_head, total_commands });
         io_cq_head = 0;
         // Probe CQ to resync phase
-        const cq: [*]volatile CqEntry = @ptrFromInt(io_cq_phys);
+        const cq: [*]volatile CqEntry = @ptrFromInt(mmu.physToVirt(io_cq_phys));
         asm volatile ("dmb ld" ::: .{ .memory = true });
         const probe = cq[0];
         if (probe.cid != 0 or probe.sq_head != 0) {
@@ -405,7 +406,7 @@ fn submitIo(cmd: *const SqEntry) bool {
 
         if (attempt == 0) {
             // First attempt: write the command to the SQ
-            const sq: [*]volatile SqEntry = @ptrFromInt(io_sq_phys);
+            const sq: [*]volatile SqEntry = @ptrFromInt(mmu.physToVirt(io_sq_phys));
             sq[io_sq_tail] = cmd.*;
 
             io_sq_tail += 1;
@@ -456,7 +457,7 @@ fn submitIo(cmd: *const SqEntry) bool {
 // ---- Zero a physical page ----
 
 fn zeroPage(phys: u64) void {
-    const ptr: [*]u8 = @ptrFromInt(phys);
+    const ptr: [*]u8 = @ptrFromInt(mmu.physToVirt(phys));
     for (0..4096) |i| {
         ptr[i] = 0;
     }
@@ -540,11 +541,11 @@ pub fn init(dev: *const pci.PciDevice) bool {
     uart.writeString("[nvme] Controller disabled\n");
 
     // Step 2: Allocate admin queues
-    admin_sq_phys = pmm.allocPage() orelse {
+    admin_sq_phys = pmm.allocPagePhys() orelse {
         uart.writeString("[nvme] Failed to alloc admin SQ\n");
         return false;
     };
-    admin_cq_phys = pmm.allocPage() orelse {
+    admin_cq_phys = pmm.allocPagePhys() orelse {
         uart.writeString("[nvme] Failed to alloc admin CQ\n");
         pmm.freePage(admin_sq_phys);
         return false;
@@ -576,7 +577,7 @@ pub fn init(dev: *const pci.PciDevice) bool {
     writeReg32(REG_INTMS, 0xFFFFFFFF);
 
     // Step 6: Allocate identify page
-    identify_phys = pmm.allocPage() orelse {
+    identify_phys = pmm.allocPagePhys() orelse {
         uart.writeString("[nvme] Failed to alloc identify page\n");
         return false;
     };
@@ -596,7 +597,7 @@ pub fn init(dev: *const pci.PciDevice) bool {
     if (!createIoSq()) return false;
 
     // Step 11: Allocate DMA staging buffer
-    dma_buf_phys = pmm.allocPage() orelse {
+    dma_buf_phys = pmm.allocPagePhys() orelse {
         uart.writeString("[nvme] Failed to alloc DMA buffer\n");
         return false;
     };
@@ -605,7 +606,7 @@ pub fn init(dev: *const pci.PciDevice) bool {
 
     // Step 12: Allocate DMA page pool for batched I/O
     for (0..BATCH_DEPTH) |i| {
-        dma_pool[i] = pmm.allocPage() orelse {
+        dma_pool[i] = pmm.allocPagePhys() orelse {
             uart.print("[nvme] Failed to alloc DMA pool page {}\n", .{i});
             return false;
         };
@@ -637,7 +638,7 @@ fn identifyController() bool {
     }
 
     // Parse identify data
-    const data: [*]const u8 = @ptrFromInt(identify_phys);
+    const data: [*]const u8 = @ptrFromInt(mmu.physToVirt(identify_phys));
 
     // Serial Number: bytes 4-23 (ASCII, space-padded)
     uart.writeString("[nvme] SN: ");
@@ -685,7 +686,7 @@ fn identifyNamespace() bool {
         return false;
     }
 
-    const data: [*]const u8 = @ptrFromInt(identify_phys);
+    const data: [*]const u8 = @ptrFromInt(mmu.physToVirt(identify_phys));
 
     // NSZE: bytes 0-7 (u64 LE) — Namespace Size in logical blocks
     total_sectors = @as(u64, data[0]) |
@@ -725,12 +726,12 @@ fn identifyNamespace() bool {
 fn createIoCq() bool {
     // CQ entry = 16 bytes. depth=256 → 4096 bytes = 1 page
     const cq_pages = (@as(u64, IO_QUEUE_DEPTH) * @sizeOf(CqEntry) + 4095) / 4096;
-    io_cq_phys = pmm.allocPages(cq_pages) orelse {
+    io_cq_phys = pmm.allocPagesPhys(cq_pages) orelse {
         uart.writeString("[nvme] Failed to alloc I/O CQ\n");
         return false;
     };
     // Zero all pages
-    const ptr: [*]u8 = @ptrFromInt(io_cq_phys);
+    const ptr: [*]u8 = @ptrFromInt(mmu.physToVirt(io_cq_phys));
     for (0..cq_pages * 4096) |i| ptr[i] = 0;
     pinDmaPages(io_cq_phys, cq_pages);
     io_cq_head = 0;
@@ -759,11 +760,11 @@ fn createIoCq() bool {
 fn createIoSq() bool {
     // SQ entry = 64 bytes. depth=256 → 16384 bytes = 4 pages
     const sq_pages = (@as(u64, IO_QUEUE_DEPTH) * @sizeOf(SqEntry) + 4095) / 4096;
-    io_sq_phys = pmm.allocPages(sq_pages) orelse {
+    io_sq_phys = pmm.allocPagesPhys(sq_pages) orelse {
         uart.writeString("[nvme] Failed to alloc I/O SQ\n");
         return false;
     };
-    const sqptr: [*]u8 = @ptrFromInt(io_sq_phys);
+    const sqptr: [*]u8 = @ptrFromInt(mmu.physToVirt(io_sq_phys));
     for (0..sq_pages * 4096) |i| sqptr[i] = 0;
     pinDmaPages(io_sq_phys, sq_pages);
     io_sq_tail = 0;
@@ -792,7 +793,7 @@ fn createIoSq() bool {
 /// Reap `count` completions from the I/O CQ. Returns number reaped.
 /// Caller must hold nvme_lock.
 fn reapCompletions(count: usize) usize {
-    const cq: [*]volatile CqEntry = @ptrFromInt(io_cq_phys);
+    const cq: [*]volatile CqEntry = @ptrFromInt(mmu.physToVirt(io_cq_phys));
     var reaped: usize = 0;
     var spins: u32 = 0;
     const max_spins: u32 = 100_000_000;
@@ -861,7 +862,7 @@ pub fn readSectors(sector: u64, count: u32, buf: [*]u8) bool {
         var batch_cids: [BATCH_DEPTH]u16 = undefined;
 
         // Fill the SQ with commands (no doorbell ring yet)
-        const sq: [*]volatile SqEntry = @ptrFromInt(io_sq_phys);
+        const sq: [*]volatile SqEntry = @ptrFromInt(mmu.physToVirt(io_sq_phys));
 
         while (batch_count < BATCH_DEPTH and remaining > 0) {
             const chunk = @min(remaining, ext_sectors_per_cmd);
@@ -910,7 +911,7 @@ pub fn readSectors(sector: u64, count: u32, buf: [*]u8) bool {
 
         // Scatter DMA data to caller buffer
         for (0..batch_count) |i| {
-            const src: [*]const u8 = @ptrFromInt(dma_pool[i]);
+            const src: [*]const u8 = @ptrFromInt(mmu.physToVirt(dma_pool[i]));
             const byte_count: usize = @as(usize, batch_chunks[i]) * 512;
             for (0..byte_count) |j| {
                 buf[buf_off + j] = src[j];
@@ -940,7 +941,7 @@ pub fn writeSectors(sector: u64, count: u32, buf: [*]const u8) bool {
         var batch_count: usize = 0;
         var batch_chunks: [BATCH_DEPTH]u32 = undefined;
 
-        const sq: [*]volatile SqEntry = @ptrFromInt(io_sq_phys);
+        const sq: [*]volatile SqEntry = @ptrFromInt(mmu.physToVirt(io_sq_phys));
 
         // Gather data into DMA pages and fill SQ
         while (batch_count < BATCH_DEPTH and remaining > 0) {
@@ -948,7 +949,7 @@ pub fn writeSectors(sector: u64, count: u32, buf: [*]const u8) bool {
             const byte_count: usize = @as(usize, chunk) * 512;
 
             // Copy caller data to this batch slot's DMA page
-            const dst: [*]u8 = @ptrFromInt(dma_pool[batch_count]);
+            const dst: [*]u8 = @ptrFromInt(mmu.physToVirt(dma_pool[batch_count]));
             for (0..byte_count) |i| {
                 dst[i] = buf[buf_off + i];
             }

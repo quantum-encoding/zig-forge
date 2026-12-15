@@ -1,0 +1,50 @@
+e2fsck -fn (1.47.0) on the root partition of the aarch64 image from this tree
+after Zigix booted from it under QEMU and ran its self-tests (SNAP=off, so the
+guest's writes are in the image). The VM was stopped by the time limit, not
+shut down, and -n does not replay the journal: the free-count lines may be
+that. Lines repeated per inode are counted, not listed.
+
+  65 x  Inode N passes checks, but checksum does not match inode.
+  57 x  Inode N seems to contain garbage.
+
+e2fsck 1.47.0 (5-Feb-2023)
+ext2fs_open2: Superblock checksum does not match superblock
+e2fsck: Superblock invalid, trying backup blocks...
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Directory inode 15, block #0: directory passes checks but fails checksum.
+Fix? no
+Directory inode 2, block #0: directory passes checks but fails checksum.
+Fix? no
+Directory inode 42, block #0, offset 0: directory has no checksum.
+Fix? no
+Directory inode 42, block #0: directory passes checks but fails checksum.
+Fix? no
+Directory inode 49, block #0, offset 0: directory has no checksum.
+Fix? no
+Directory inode 49, block #0: directory passes checks but fails checksum.
+Fix? no
+Directory inode 102, block #0, offset 0: directory has no checksum.
+Fix? no
+Directory inode 102, block #0: directory passes checks but fails checksum.
+Fix? no
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+Free blocks count wrong for group #0 (20081, counted=19947).
+Fix? no
+Free blocks count wrong (249449, counted=249315).
+Fix? no
+Free inodes count wrong for group #0 (4056, counted=3991).
+Fix? no
+Directories count wrong for group #0 (12, counted=15).
+Fix? no
+Free inodes count wrong (32728, counted=32663).
+Fix? no
+Inode bitmap differences: Group 0 inode bitmap does not match checksum.
+IGNORED.
+Block bitmap differences: Group 0 block bitmap does not match checksum.
+IGNORED.
+root.img: ********** WARNING: Filesystem still has errors **********
+root.img: 40/32768 files (2.5% non-contiguous), 12695/262144 blocks
+e2fsck exit status 4

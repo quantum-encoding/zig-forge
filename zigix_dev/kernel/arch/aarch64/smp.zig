@@ -7,6 +7,7 @@
 
 const uart = @import("uart.zig");
 const pmm = @import("pmm.zig");
+const mmu = @import("mmu.zig");
 const gic = @import("gic.zig");
 const timer = @import("timer.zig");
 const exception = @import("exception.zig");
@@ -18,8 +19,9 @@ pub const MAX_CPUS: u32 = 80; // GCE c4a tops out at 72 vCPUs; headroom without 
 pub const SMP_CPUS: u32 = 2; // Default for QEMU virt; override from FDT
 
 /// Boot context passed to secondary CPUs through PSCI context_id.
-/// Stored at a known address readable by secondary before MMU is on.
-/// All addresses are physical (identity-mapped after MMU enable).
+/// The secondary reads it by physical address, before and just after it
+/// turns its MMU on. The table address is physical; the stack, per-CPU and
+/// vector addresses are the kernel's (upper half), used once the MMU is on.
 const SecondaryBootContext = struct {
     ttbr0: u64,         // offset 0:  kernel L0 page table physical address
     stack_top: u64,     // offset 8:  kernel stack top for this CPU
@@ -233,8 +235,9 @@ pub fn bootSecondary(cpu_id: u32) bool {
     //   X3 = context (pointer to SecondaryBootContext for this CPU)
     const func_id: u64 = 0xC4000003;
     const target_cpu: u64 = cpu_id;
-    const entry_addr: u64 = @intFromPtr(&secondary_entry);
-    const context: u64 = @intFromPtr(&boot_contexts[cpu_id]);
+    // The secondary starts with the MMU off: it needs physical addresses.
+    const entry_addr: u64 = mmu.virtToPhys(@intFromPtr(&secondary_entry));
+    const context: u64 = mmu.virtToPhys(@intFromPtr(&boot_contexts[cpu_id]));
 
     const result = psciCall(func_id, target_cpu, entry_addr, context);
 
@@ -312,16 +315,17 @@ export fn secondary_entry() callconv(.naked) noreturn {
         \\mov x1, #0xFF00
         \\msr MAIR_EL1, x1
 
-        // Set TCR_EL1: T0SZ=16, TG0=4KB, SH0=IS, ORGN0=WB, IRGN0=WB, IPS=40-bit
-        // Value = 16 | (0b00<<14) | (0b10<<12) | (0b01<<10) | (0b01<<8) | (0b010<<32)
-        //       = 0x0000_0002_0000_2510
+        // TCR_EL1 = mmu.TCR_VALUE (0x2_A510_2510): both halves enabled
         \\mov x1, #0x2510
+        \\movk x1, #0xA510, lsl #16
         \\movk x1, #0x2, lsl #32
         \\msr TCR_EL1, x1
 
-        // Load TTBR0 from boot context [x19 + 0]
+        // The kernel's tables, from boot context [x19 + 0], in both halves:
+        // identity below for this stub, the kernel's own addresses above.
         \\ldr x1, [x19, #0]
         \\msr TTBR0_EL1, x1
+        \\msr TTBR1_EL1, x1
 
         // Barriers before enabling MMU
         \\dsb sy
@@ -353,9 +357,11 @@ export fn secondary_entry() callconv(.naked) noreturn {
         \\msr VBAR_EL1, x1
         \\isb
 
-        // Call secondary_main(PerCpu pointer)
+        // Call secondary_main(PerCpu pointer) at its link address, in the
+        // upper half (this stub has been running at its physical address).
         \\mov x0, x20
-        \\bl secondary_main
+        \\ldr x1, =secondary_main
+        \\blr x1
 
         // Should not return; halt if it does
         \\1: wfi
@@ -367,6 +373,10 @@ export fn secondary_entry() callconv(.naked) noreturn {
 export fn secondary_main(percpu_ptr: *PerCpu) callconv(.c) void {
     const cpu_features = @import("cpu_features.zig");
     const sve_mod = @import("sve.zig");
+
+    // The entry stub ran in the lower half's identity map; it is no longer
+    // needed and this CPU has no process yet.
+    @import("vmm.zig").leaveUserSpace();
 
     // Verify secondary CPU is compatible with BSP
     cpu_features.probeSecondary(percpu_ptr.cpu_id);

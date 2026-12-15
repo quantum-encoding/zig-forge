@@ -35,9 +35,9 @@ concrete bugs in parallel, then bringing x86 to parity.
 | Memory management | PARTIAL | PARTIAL | CoW+demand paging both; no swap/OOM/KASLR either. x86 flushes other CPUs' TLBs by acknowledged IPI; aarch64's broadcast `tlbi` is architecturally cleaner. |
 | Process / scheduler | PARTIAL | PARTIAL | Preemptive round-robin, no priorities/fairness on either. |
 | Syscall ABI | PARTIAL | PARTIAL | Broad Linux ABI; both have stubs. `poll`/`select` readiness is real on both; aarch64 lacks `pselect6`. |
-| Filesystem | PARTIAL | PARTIAL | Shared code; ext3 journal replay real; no fsck; crash-consistency unproven. |
+| Filesystem | PARTIAL | PARTIAL | Shared code; ext3 journal replay real; images as built pass Linux `e2fsck -fn`; no fsck of its own; crash-consistency unproven. |
 | Networking | PARTIAL | PARTIAL | Shared TCP; no window scaling/SACK (64 KB ceiling); small buffers. DNS over UDP and HTTPS work from a stock client; no IPv6. |
-| Security hardening | PARTIAL | PARTIAL | x86: no SMEP/SMAP/ASLR. aarch64: PAN+BTI on, but the kernel shares the lower address half with user code (checked per pointer, not by layout), PAuth not enforced, weak ASLR, no KASLR, W+X allowed. |
+| Security hardening | PARTIAL | PARTIAL | x86: no SMEP/SMAP/ASLR. aarch64: PAN+BTI on, kernel in the upper address half with nothing of it in a process's half (TTBR1/TTBR0), PAuth not enforced, weak ASLR, no KASLR, W+X allowed. |
 | Interrupts & timers | PARTIAL | PARTIAL→PROD | aarch64 GICv3 per-CPU redistributor solid; x86 LAPIC per-CPU timers, clock from the TSC. |
 | Drivers | PARTIAL | PARTIAL | Broad cloud coverage; thin error/recovery paths. |
 | Stability / fault handling | PARTIAL | PARTIAL | Userspace faults isolated; **any kernel fault halts the CPU** on both. |
@@ -224,17 +224,47 @@ FDT CPU-count parsing (local QEMU boots 2 of -smp 4).
   interrupts off. `read`, `readv`, `preadv` and `pread64` now make the buffer
   writable first (`ensureUserWritable`: mapped, user, copy-on-write resolved)
   and return EFAULT if they cannot.
-- **Still open, aarch64 address-space layout.** The kernel lives in the lower
-  half with user code (TTBR1 is off), which is what made all of the above
-  possible. Moving it to the upper half removes the class; until then:
-  pointer checks cover the first byte's page of a buffer, not its length; a
-  heap or mapping that grows into the device window below 1 GiB replaces the
-  kernel's view of those devices in that process; `mremap` is not range-checked
-  beyond the mmap region it allocates from; and outside the four read calls
-  a kernel write to a page the process may not write (a result struct into a
-  read-only mapping) ends the process (exit 139) where Linux returns EFAULT.
-  A process ended that way while its syscall holds a kernel lock leaves the
-  lock held; the read paths were the known case, the others are not audited.
+- ~~aarch64 address-space layout: the kernel shared the lower half with user
+  code.~~ **DONE 2026-12-15.** The kernel is linked and runs in the upper
+  half (`0xFFFF_0000_0000_0000` + physical address, TTBR1_EL1) and a
+  process's table (TTBR0_EL1) holds only that process's pages: a new address
+  space starts empty, and a CPU running no process has an empty lower half.
+  What a process can name is its own memory or a fault; a kernel address is
+  outside anything its table translates.
+  How: the image is linked high and loaded low (`linker-aarch64.ld`; the ELF
+  entry and `p_paddr` are physical, the UEFI loader places segments by
+  `p_paddr`). A position-independent entry stub maps 0..64 GiB in both
+  halves, turns the MMU on and jumps to the link address; secondaries do the
+  same from the kernel's table and then drop the lower half. The allocator
+  hands the kernel upper-half addresses and page-table code converts at the
+  hardware boundary (`mmu.physToVirt`/`virtToPhys`); drivers allocate by
+  physical address and reach device registers and firmware tables through
+  the upper half. Every table walk refuses an address from the wrong half
+  (a user table walked with `0xFFFF…0040_0000` has the same indices as
+  `0x40_0000`). TLB invalidation by address masks its operand to the address
+  field (an upper-half address would otherwise set the TTL and ASID fields).
+  Removed with it: the refusal of user mappings that overlap RAM
+  (`vmm.userRangeAllowed` is now a range check), the copy of kernel block
+  descriptors into every process, and the kernel-mode data abort's treatment
+  of any fault below 1 GiB as a device probe (only the kernel's own device
+  window qualifies).
+  Checks: the kernel's `[kspace-test]` (6: code, stack and allocations in
+  the upper half, both halves on, empty lower half with no process, empty
+  new address space, a process table translates neither address of the
+  kernel image); zinit's `[uaccess-test]` gained "memory at the kernel's load
+  address is the process's own" (`mmap(MAP_FIXED)` at `0x4008_0000`, written,
+  read back, filled by `read()`). The previous kernel scores 0/6 and fails
+  the new check.
+  **Still open:** pointer checks cover the first byte's page of a buffer, not
+  its length (the rest is now the process's own half or a fault, never kernel
+  memory); outside the four read calls a kernel write to a page the process
+  may not write (a result struct into a read-only mapping) ends the process
+  (exit 139) where Linux returns EFAULT, and a process ended that way while
+  its syscall holds a kernel lock leaves the lock held (the read paths were
+  the known case, the others are not audited); the fork and teardown code
+  still treats the first 512 GiB separately from the rest (no VMA check, 2 MiB
+  entries copied as-is); kernel memory is mapped in 1 GiB blocks, all
+  writable and executable at EL1 (no read-only text, no W^X for the kernel).
 - **Still open, x86.** `readv`/`pread` report a short count, not EFAULT, when
   the buffer becomes unwritable part-way; the checked write path is not yet
   backed by SMAP (item 6), so a new direct-map write that skips it would not
@@ -257,8 +287,11 @@ FDT CPU-count parsing (local QEMU boots 2 of -smp 4).
    and returned an error after waiting; x86 `getsockname` reported a
    hard-coded 10.0.2.15.
    **Still open:** signals do not interrupt a waiting poll with EINTR, and
-   the ppoll/pselect6 signal mask is ignored; aarch64 has no `pselect6`;
-   aarch64 `nanosleep` busy-waits for its whole duration.
+   the ppoll/pselect6 signal mask is ignored; aarch64 has no `pselect6`.
+   aarch64 `nanosleep` no longer busy-waits (2026-12-15): the process blocks
+   until the timer tick that reaches its deadline and spins only the last
+   fraction of a tick, so the CPU is free meanwhile and SIGKILL ends a
+   sleeping process (`[sigkill-test]`; the previous kernel left it running).
 10. Fill syscall holes: ~~`getsockname`/`getpeername` (aarch64)~~ **done
     2026-12-14**; make silent-success stubs (`prctl`, `setitimer`,
     `sigaltstack`, ...) either correct or honestly ENOSYS so libc fallbacks
@@ -274,12 +307,67 @@ FDT CPU-count parsing (local QEMU boots 2 of -smp 4).
     anchors on the image (`ZIGIX_CA_BUNDLE`, see the runbook).
     **Still open:** no IPv6 (`socket(AF_INET6)` is EAFNOSUPPORT); no
     `/etc/hosts`; a UDP socket holds at most 8 datagrams (64 system-wide) and
-    drops the rest; a connected UDP socket does not filter by peer. On both
-    arches `O_NONBLOCK`/`SOCK_NONBLOCK` do not make a socket or pipe read
-    non-blocking (x86 ignores the flags at `socket`, `accept4` and `pipe2`;
-    aarch64 stores them and never consults them): a read with nothing there
-    waits. Only `MSG_DONTWAIT` on `recvfrom`/`recvmsg` returns EAGAIN, so an
-    event loop has to poll before it reads.
+    drops the rest; a connected UDP socket does not filter by peer.
+    **Non-blocking reads and `O_EXCL`, 2026-12-15.** `O_NONBLOCK` makes a
+    read with nothing there return EAGAIN on both arches: set at `pipe2`, at
+    `socket` and `accept4` (`SOCK_NONBLOCK`), or later with
+    `fcntl(F_SETFL)`, and honoured by `read`, `recvfrom`, `recvmsg` and
+    `accept` (aarch64 also `readv`). `F_SETFL` keeps the access mode it used
+    to overwrite (x86).
+    `open`/`openat` with `O_CREAT|O_EXCL` return EEXIST for a name that
+    exists. TCP `bind` to port 0 assigns a port, so `listen` works on it.
+    SIGKILL ends a process waiting in `accept` (and, on aarch64, in
+    `nanosleep`). zinit's `[nonblock-test]` (6), `[excl-test]` (6) and
+    `[sigkill-test]` (5) cover these; the previous kernels score 1/6, 4/6,
+    4/5 (x86) and 3/6, 4/6, 3/5 (aarch64).
+    **Still open:** `connect` and writes ignore `O_NONBLOCK` (a `connect`
+    waits for the handshake, a write for buffer space); x86 `readv` does not
+    go through the checked read path.
+    **Found by running other programs' self-tests on Zigix, 2026-12-15**
+    (zig_db's and zig_agent's, static Linux binaries with no libc; zinit
+    runs `/bin/zig-db-selftest` and `/bin/zig-agent-selftest` when the image
+    carries them). Both pass on both arches, on the cloud VMs, after these fixes:
+    - The memory calls did arithmetic on the caller's numbers before bounding
+      them, and the kernel is built with overflow checks: an aarch64 `mmap`
+      with a hint and a length whose sum wraps was a kernel panic from user
+      space, taken with the process's VMA lock held. `mmap`, `munmap`,
+      `mprotect`, `mremap` and `brk` on both arches now refuse a length or
+      address no process can have before computing with it; `mmap` bounds
+      its file offset; x86's top-down mmap region stops at a floor instead of
+      running down into the program and underflowing. `[uaccess-test]`: "the
+      memory calls refuse numbers no process can have".
+    - `getcwd` returned the buffer address (aarch64), or the length without
+      the terminator, which it did not write (x86_64). Linux returns the
+      number of bytes written, terminator included; the program took the
+      address for a length and asked `mmap` for 630 TiB, which is how the
+      first bug was reached. `[fs-test]` 23.
+    - x86_64 only: the system call table had `unlinkat` at 261 and
+      `renameat` at 263 (Linux: 263 and 264), `renameat2` at 264 (316) and
+      `clock_getres` at 227 (229), and the in-tree library called `renameat`
+      by the same wrong number, so only programs built for Linux noticed: a
+      stock binary's `unlinkat` reached `renameat` and got EBADF. And `statx`
+      looked a relative name up from the working directory whatever
+      directory descriptor it was given. `[fs-test]` 24.
+    - x86_64 only, found by that check: a system call returned with the
+      caller's argument registers changed. Handlers that share code with an
+      older call shift their arguments inside the saved frame (`unlinkat` to
+      `unlink`, `openat` to `open`, `newfstatat` to `stat`), and the frame is
+      what the caller gets back. Linux changes `rax`, `rcx` and `r11` only,
+      and compiled code relies on it: the check's second call reused `rdi`,
+      which it believed still held `AT_FDCWD`, and got EBADF. The dispatcher
+      now restores the six argument registers on a plain return.
+      Still open, read from the code and not tested: a call that is rewound
+      for a replay is replayed with the shifted arguments (a blocking `open`
+      reached through `openat`); on aarch64 a failing `execveat` returns
+      with `x1` and `x2` shifted.
+    Other arithmetic on caller-supplied numbers in the kernel has not been
+    audited, and the rest of the x86_64 table has only been read against the
+    Linux numbers, not tested entry by entry.
+    aarch64 with no network card at all (seen under QEMU, never on a cloud
+    VM): loopback TCP does not deliver, `[poll-test]` fails at "listener
+    readable once a connection is queued", and the kernel before the
+    upper-half move took a kernel-mode instruction abort at `0x9000018`
+    there. Not investigated.
 11. Kernel-fault recovery: exception-table fixups for user-copy faults; contain a
     kernel fault to one CPU + watchdog reset instead of wedging the box.
 12. Swap + OOM killer on `pmm` exhaustion (currently only page-cache shrink).
@@ -292,6 +380,23 @@ FDT CPU-count parsing (local QEMU boots 2 of -smp 4).
 14. **CI**: headless QEMU (x86) + GCE-boot (aarch64) matrix running the boot
     self-tests, journal power-cut, and fault injection; gate merges.
 15. `fsck` + crash-consistency harness proving ext3 replay leaves a mountable FS.
+    **Image builder, 2026-12-15.** `make_ext4_img.py` writes metadata
+    checksums the way Linux computes them (superblock, inodes, group
+    descriptors, bitmaps, directory-block tails), backup superblocks, and one
+    `/bin/zsh` instead of two: `e2fsck -fn` exits 0 on both architectures'
+    images as built (it exited 8 at the superblock before).
+    **Still open: the kernel does not keep them current.** After Zigix has
+    written to the filesystem, `e2fsck -fn` reports a stale superblock
+    checksum, a checksum mismatch on every inode the kernel wrote, directory
+    blocks it created with no checksum tail, and bitmap checksums that no
+    longer match (`test-results/gce-20261215-kernel-half/written-by-zigix-e2fsck.txt`).
+    Zigix checks inode and group-descriptor checksums with its own code,
+    which accepts what it wrote, and checks none of the others, so it keeps
+    working; Linux's checker wants a repair. Read from the code, not tested:
+    the kernel never sets `i_extra_isize` in an inode it creates, and Linux
+    leaves the upper checksum half out of the calculation for such an inode;
+    nothing rewrites the superblock checksum, a directory block's tail or a
+    bitmap checksum; x86_64 does not write group-descriptor checksums.
 16. Scheduler priorities/fairness (vruntime/CFS-lite; honor `nice`).
 
 ## Fast test loop (established this sprint)

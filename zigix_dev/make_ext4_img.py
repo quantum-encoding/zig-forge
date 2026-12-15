@@ -128,8 +128,7 @@ def inode_checksum(inode_buf, inode_size, inode_number, fs_uuid):
     buf[0x7C:0x7E] = b'\x00\x00'
     if inode_size >= 256:
         buf[0x82:0x84] = b'\x00\x00'
-    crc = crc32c_update(seed, bytes(buf))
-    return crc32c_finalize(crc)
+    return crc32c_update(seed, bytes(buf))
 
 def bgd_checksum(bgd_buf, desc_size, bg_number, fs_uuid):
     """Compute ext4 block group descriptor CRC32c checksum (lower 16 bits)."""
@@ -137,8 +136,38 @@ def bgd_checksum(bgd_buf, desc_size, bg_number, fs_uuid):
     seed = crc32c_update(seed, struct.pack('<I', bg_number))
     buf = bytearray(bgd_buf[:desc_size])
     buf[0x1E:0x20] = b'\x00\x00'
-    crc = crc32c_update(seed, bytes(buf))
-    return crc32c_finalize(crc) & 0xFFFF
+    return crc32c_update(seed, bytes(buf)) & 0xFFFF
+
+
+def dir_block_tail(block, dir_ino, generation, fs_uuid):
+    """Return `block` with an ext4 directory checksum tail in its last 12 bytes.
+
+    The last entry gives up 12 bytes of its slack to the tail (inode 0,
+    rec_len 12, name_len 0, file_type 0xDE, then the crc32c of everything
+    before the tail, seeded with the filesystem UUID, the directory's inode
+    number and its generation).
+    """
+    block = bytearray(block)
+    off = 0
+    last = None
+    while off < BLOCK_SIZE:
+        ino, rec_len, name_len, _ft = struct.unpack_from('<IHBB', block, off)
+        if rec_len < 8 or off + rec_len > BLOCK_SIZE:
+            raise ValueError(f"directory inode {dir_ino}: bad entry at offset {off}")
+        last = (off, ino, rec_len, name_len)
+        off += rec_len
+    off, ino, rec_len, name_len = last
+    used = 8 if ino == 0 else ((8 + name_len + 3) // 4) * 4
+    if rec_len - used < 12:
+        raise ValueError(f"directory inode {dir_ino}: no room for the checksum tail")
+    struct.pack_into('<H', block, off + 4, rec_len - 12)
+    tail = BLOCK_SIZE - 12
+    struct.pack_into('<IHBB', block, tail, 0, 12, 0, 0xDE)
+    seed = crc32c_update(0xFFFFFFFF, fs_uuid)
+    seed = crc32c_update(seed, struct.pack('<I', dir_ino))
+    seed = crc32c_update(seed, struct.pack('<I', generation))
+    struct.pack_into('<I', block, tail + 8, crc32c_update(seed, bytes(block[:tail])))
+    return bytes(block)
 
 
 def main():
@@ -542,6 +571,10 @@ def main():
             write_inode_ext4(zsh_ino, 0o100755, len(shell_binary), len(blocks), iblock)
 
         for name in sorted(extra_bins.keys()):
+            # The shell is already /bin/zsh; a second entry of that name is
+            # a duplicate directory entry (e2fsck: "non-unique filename").
+            if shell_binary and name == 'zsh':
+                continue
             data = extra_bins[name]
             ino = alloc_inode()
             blocks = alloc_file_blocks(data)
@@ -726,6 +759,45 @@ def main():
     iblock = make_extent_iblock(root_dir_blocks)
     write_inode_ext4(2, 0o40755, root_dir_size, len(root_dir_blocks), iblock, nlink=root_nlink)
 
+    # ---- Directory block checksums ----
+    # Every directory was written as plain ext2-style blocks above. Walk the
+    # inode table and add the metadata_csum tail to each directory block.
+    S_IFMT, S_IFDIR = 0o170000, 0o040000
+    for ino in range(1, next_inode):
+        ioff = inode_table_offset(ino)
+        mode = struct.unpack_from('<H', img, ioff)[0]
+        if mode & S_IFMT != S_IFDIR:
+            continue
+        generation = struct.unpack_from('<I', img, ioff + 0x64)[0]
+        magic, entries, _max, depth = struct.unpack_from('<HHHH', img, ioff + 0x28)
+        if magic != 0xF30A or depth != 0:
+            raise ValueError(f"directory inode {ino}: expected extents held in the inode")
+        for e in range(entries):
+            _lblk, ee_len, start_hi, start_lo = struct.unpack_from('<IHHI', img, ioff + 0x28 + 12 + e * 12)
+            first = (start_hi << 32) | start_lo
+            for blk in range(first, first + ee_len):
+                boff = blk * BLOCK_SIZE
+                img[boff:boff + BLOCK_SIZE] = dir_block_tail(img[boff:boff + BLOCK_SIZE], ino, generation, fs_uuid)
+
+    # ---- Backup superblocks ----
+    # sparse_super keeps a copy of the superblock and of the group descriptor
+    # table at the start of groups 1 and powers of 3, 5 and 7. Their blocks
+    # are in use; the copies themselves are written at the end.
+    def is_backup_group(g):
+        if g == 1:
+            return True
+        for base in (3, 5, 7):
+            n = base
+            while n < g:
+                n *= base
+            if n == g:
+                return True
+        return False
+    backup_groups = [g for g in range(1, NUM_GROUPS) if is_backup_group(g)]
+    for g in backup_groups:
+        allocated_blocks.add(g * BLOCKS_PER_GROUP)
+        allocated_blocks.add(g * BLOCKS_PER_GROUP + 1)
+
     # ---- Block bitmaps (blocks 2..9, one per group) ----
     for g in range(NUM_GROUPS):
         bitmap = bytearray(BLOCK_SIZE)
@@ -755,6 +827,8 @@ def main():
                 local = ino - group_ino_start
                 if 0 <= local < INODES_PER_GROUP:
                     bitmap[local // 8] |= (1 << (local % 8))
+        for i in range(INODES_PER_GROUP // 8, BLOCK_SIZE):
+            bitmap[i] = 0xFF
         write_block(IB_START + g, bitmap)
 
     # ---- Block group descriptors (block 1, 8 × 64 bytes) ----
@@ -799,6 +873,18 @@ def main():
         struct.pack_into('<H', bgd, 0x0C, free_blocks_g & 0xFFFF)
         struct.pack_into('<H', bgd, 0x0E, free_inodes_g & 0xFFFF)
         struct.pack_into('<H', bgd, 0x10, used_dirs_g & 0xFFFF)
+
+        # Bitmap checksums: crc32c seeded with the UUID, over the bits the
+        # group uses; low half at 0x18/0x1A, high half at 0x38/0x3A.
+        csum_seed = crc32c_update(0xFFFFFFFF, fs_uuid)
+        bb_off = (BB_START + g) * BLOCK_SIZE
+        ib_off = (IB_START + g) * BLOCK_SIZE
+        bb_csum = crc32c_update(csum_seed, bytes(img[bb_off:bb_off + BLOCKS_PER_GROUP // 8]))
+        ib_csum = crc32c_update(csum_seed, bytes(img[ib_off:ib_off + INODES_PER_GROUP // 8]))
+        struct.pack_into('<H', bgd, 0x18, bb_csum & 0xFFFF)
+        struct.pack_into('<H', bgd, 0x1A, ib_csum & 0xFFFF)
+        struct.pack_into('<H', bgd, 0x38, bb_csum >> 16)
+        struct.pack_into('<H', bgd, 0x3A, ib_csum >> 16)
 
         # Compute and store checksum
         csum = bgd_checksum(bytes(bgd), DESC_SIZE, g, fs_uuid)
@@ -857,7 +943,21 @@ def main():
     # 4 means 2^4 = 16 groups per flex group
     sb[0x174] = 4   # s_log_groups_per_flex
 
+    # metadata_csum: the superblock names its checksum algorithm (1 = crc32c)
+    # and carries a crc32c of everything before the checksum field, seeded
+    # with ~0 and not inverted at the end (ext4_superblock_csum).
+    sb[0x175] = 1   # s_checksum_type
+    struct.pack_into('<I', sb, 0x3FC, crc32c_update(0xFFFFFFFF, bytes(sb[:0x3FC])))
+
     img[1024:1024 + len(sb)] = sb
+
+    for g in backup_groups:
+        backup = bytearray(sb)
+        struct.pack_into('<H', backup, 0x5A, g)  # s_block_group_nr: which copy this is
+        struct.pack_into('<I', backup, 0x3FC, crc32c_update(0xFFFFFFFF, bytes(backup[:0x3FC])))
+        boff = g * BLOCKS_PER_GROUP * BLOCK_SIZE
+        img[boff:boff + len(backup)] = backup
+        img[boff + BLOCK_SIZE:boff + 2 * BLOCK_SIZE] = bgd_block_data
 
     # ---- Write image ----
     with open(sys.argv[1], 'wb') as f:

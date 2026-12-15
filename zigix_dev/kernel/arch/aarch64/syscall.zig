@@ -469,11 +469,17 @@ pub fn handle(frame: *exception.TrapFrame) void {
 /// One past the highest address TTBR0 translates (T0SZ = 16: 48 bits).
 const USER_VA_LIMIT: u64 = 0x0001_0000_0000_0000;
 
+/// True if [addr, addr+len) lies within the addresses a process can have.
+/// The memory calls check their arguments with this before any arithmetic on
+/// them: the kernel is built with overflow checks, so a sum that wraps on a
+/// caller's numbers is a kernel panic, taken with the caller's lock held.
+fn userSpan(addr: u64, len: u64) bool {
+    return addr <= vmm.USER_SPACE_END and len <= vmm.USER_SPACE_END - addr;
+}
+
 /// Ensure all pages in [addr, addr+len) are mapped as user-accessible,
-/// demand-paging as needed. On ARM64, kernel identity-mapping PTEs may
-/// exist in L0[0] (the same 512GB range as user code). These are valid
-/// entries that vmm.translate() finds, but they point to kernel memory,
-/// not user data. We must check the PTE user flag to distinguish.
+/// demand-paging as needed. A page counts only if its entry is marked
+/// user-accessible.
 fn ensureUserPages(page_table: u64, addr: u64, len: usize) bool {
     if (len == 0) return true;
     // Past 48 bits the table walk would wrap onto a low address and approve a
@@ -515,11 +521,18 @@ fn ensureUserWritable(page_table: u64, addr: u64, len: usize) bool {
     return true;
 }
 
+const SOCK_NONBLOCK: u32 = 0o4000;
+
+/// True if a call on `desc` that finds nothing to do must return EAGAIN
+/// instead of waiting.
+fn nonBlocking(desc: *const vfs.FileDescription) bool {
+    return desc.flags & vfs.O_NONBLOCK != 0;
+}
+
 /// True if `addr` is memory the process may use: a user-accessible page,
 /// faulted in here if it is not there yet. Every pointer a process passes in
 /// is checked with this or ensureUserPages before the kernel follows it;
-/// vmm.translate cannot do it, because it also finds the kernel's own
-/// identity mapping, which sits in the same half of the address space.
+/// vmm.translate alone does not check that the page is user-accessible.
 /// Faulting a page in takes the process's vma_lock: not for a caller that
 /// holds it.
 fn userAddrOk(page_table: u64, addr: u64) bool {
@@ -576,6 +589,7 @@ fn sysRead(frame: *exception.TrapFrame) i64 {
         }
         // Socket EAGAIN: set waiting_pid (TCP) and block for data arrival.
         // UDP/ICMP: socketRead already set sock.blocked_pid under socket_lock.
+        if (nonBlocking(desc)) return -11;
         if (socket.getSocketIndexFromInode(desc.inode)) |sock_idx| {
             if (socket.getSocket(sock_idx)) |sock| {
                 if (sock.sock_type == socket.SOCK_STREAM) {
@@ -812,7 +826,7 @@ fn sysOpenat(frame: *exception.TrapFrame) i64 {
     // Ensure first page of path is mapped (demand-page if needed)
     if (!ensureUserPages(proc.page_table, path_addr, 1)) return -14; // -EFAULT
 
-    // Read path from user space (identity mapped), demand-paging across page boundaries
+    // Read path from user space, demand-paging across page boundaries
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
     while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {
@@ -864,6 +878,9 @@ fn sysOpenat(frame: *exception.TrapFrame) i64 {
     };
 
     if (result.inode) |raw_inode| {
+        // O_CREAT|O_EXCL: the caller wants to be the one who creates it.
+        if (flags & (vfs.O_CREAT | vfs.O_EXCL) == (vfs.O_CREAT | vfs.O_EXCL)) return -17; // -EEXIST
+
         // Follow symlinks unless O_NOFOLLOW is set
         const inode = if (raw_inode.mode & vfs.S_IFMT == vfs.S_IFLNK and flags & vfs.O_NOFOLLOW == 0)
             vfs.resolve(path) orelse return -2 // -ENOENT (dangling symlink)
@@ -1227,7 +1244,7 @@ fn sysBrk(frame: *exception.TrapFrame) i64 {
     const proc = scheduler.currentProcess() orelse return -1;
     const vp = getVmaProcess(proc);
 
-    if (addr == 0) {
+    if (addr == 0 or !userSpan(addr, pmm.PAGE_SIZE)) {
         return @intCast(vp.heap_current);
     }
 
@@ -1451,7 +1468,9 @@ fn sysGetcwd(frame: *exception.TrapFrame) i64 {
     }
     buf[cwd_len] = 0;
 
-    return @intCast(buf_addr);
+    // Linux returns the length written, terminator included (the C library
+    // turns that into the buffer pointer).
+    return @intCast(cwd_len + 1);
 }
 
 /// chdir(path) -> 0
@@ -2787,7 +2806,7 @@ fn getVmaProcess(proc: *process.Process) *process.Process {
 
 /// mmap(addr, length, prot, flags, fd, offset) -> mapped_addr
 fn sysMmap(frame: *exception.TrapFrame) i64 {
-    const addr_hint = frame.x[0];
+    var addr_hint = frame.x[0];
     const length = frame.x[1];
     const prot: u32 = @truncate(frame.x[2]);
     const flags: u32 = @truncate(frame.x[3]);
@@ -2798,6 +2817,15 @@ fn sysMmap(frame: *exception.TrapFrame) i64 {
     const vp = getVmaProcess(proc);
 
     if (length == 0) return -22; // -EINVAL
+    if (length > vmm.USER_SPACE_END) return -12; // -ENOMEM
+    // The file position of a page is this plus its distance into the mapping.
+    if (offset > (@as(u64, 1) << 62)) return -75; // -EOVERFLOW
+    // An address no process can have: refused if it was demanded, ignored
+    // if it was a hint.
+    if (addr_hint >= vmm.USER_SPACE_END) {
+        if (flags & MAP_FIXED != 0) return -12; // -ENOMEM
+        addr_hint = 0;
+    }
 
     // W^X enforcement: reject simultaneous write+execute
     if ((prot & PROT_WRITE) != 0 and (prot & PROT_EXEC) != 0) return -22; // -EINVAL
@@ -2979,6 +3007,7 @@ fn sysMunmap(frame: *exception.TrapFrame) i64 {
     const vp = getVmaProcess(proc);
 
     if (addr & 0xFFF != 0) return -22; // -EINVAL, must be page-aligned
+    if (!userSpan(addr, length)) return -22; // -EINVAL
 
     vp.vma_lock.acquire();
     defer vp.vma_lock.release();
@@ -3036,6 +3065,7 @@ fn sysMremap(frame: *exception.TrapFrame) i64 {
     const flags = frame.x[3];
 
     if (old_addr & 0xFFF != 0 or old_size == 0 or new_size == 0) return -22; // -EINVAL
+    if (!userSpan(old_addr, old_size) or !userSpan(old_addr, new_size)) return -22; // -EINVAL
 
     const proc = scheduler.currentProcess() orelse return -3;
 
@@ -3343,7 +3373,9 @@ fn sysRtSigprocmask(frame: *exception.TrapFrame) i64 {
 /// socket(domain, type, protocol) — nr 198
 fn sysSocket(frame: *exception.TrapFrame) i64 {
     const domain: u16 = @truncate(frame.x[0]);
-    const sock_type: u16 = @truncate(frame.x[1]);
+    // The type argument carries SOCK_NONBLOCK and SOCK_CLOEXEC above the type.
+    const type_arg: u32 = @truncate(frame.x[1]);
+    const sock_type: u16 = @truncate(type_arg & 0xF);
     const protocol: u16 = @truncate(frame.x[2]);
 
     const current = scheduler.currentProcess() orelse return -3; // -ESRCH
@@ -3359,7 +3391,7 @@ fn sysSocket(frame: *exception.TrapFrame) i64 {
     // Create a VFS FileDescription for this socket
     const desc = vfs.allocFileDescription() orelse return -23;
     desc.inode = socket.getSocketInode(sock_idx);
-    desc.flags = vfs.O_RDWR;
+    desc.flags = vfs.O_RDWR | (if (type_arg & SOCK_NONBLOCK != 0) vfs.O_NONBLOCK else 0);
     desc.offset = 0;
 
     const fd_num = fd_table.fdAlloc(&current.fds, desc) orelse {
@@ -3383,7 +3415,7 @@ fn sysConnect(frame: *exception.TrapFrame) i64 {
     if (addrlen < 16) return -14; // -EFAULT
     if (!userAddrOk(current.page_table, addr_ptr)) return -14;
 
-    // Read sockaddr_in from user space (identity mapped via TTBR0)
+    // Read sockaddr_in from user space (through TTBR0: the process's table)
     const sa_buf: [*]const u8 = @ptrFromInt(addr_ptr);
 
     // Parse sockaddr_in: family(2) + port(2 BE) + addr(4 BE) + zero(8)
@@ -3544,8 +3576,8 @@ fn sysRecvfrom(frame: *exception.TrapFrame) i64 {
         }
     }
 
-    // MSG_DONTWAIT: report "nothing yet" instead of waiting for it.
-    if (result == -11 and (frame.x[3] & 0x40) != 0) return -11;
+    // MSG_DONTWAIT or O_NONBLOCK: report "nothing yet" instead of waiting for it.
+    if (result == -11 and ((frame.x[3] & 0x40) != 0 or nonBlocking(desc))) return -11;
 
     if (result == -11) {
         // EAGAIN — block until data arrives.
@@ -3599,6 +3631,7 @@ fn sysBind(frame: *exception.TrapFrame) i64 {
     // Port 0 asks the kernel to choose. A datagram socket gets its port now,
     // so getsockname reports it and replies can be delivered.
     if (port == 0 and sock.sock_type == socket.SOCK_DGRAM) socket.udpEnsurePort(sock);
+    if (port == 0 and sock.sock_type == socket.SOCK_STREAM and !socket.tcpEnsurePort(sock)) return -98; // -EADDRINUSE
     return 0;
 }
 
@@ -4230,6 +4263,23 @@ fn sysReadv(frame: *exception.TrapFrame) i64 {
                 scheduler.blockAndSchedule(frame);
                 return 0;
             }
+            // Nothing there yet. A socket waits for data as read() does;
+            // anything non-blocking says so. Returning 0 would read as EOF.
+            if (nonBlocking(desc)) return -11;
+            if (socket.getSocketIndexFromInode(desc.inode)) |sock_idx| {
+                if (socket.getSocket(sock_idx)) |sock| {
+                    if (sock.sock_type == socket.SOCK_STREAM) {
+                        if (tcp.getConnection(sock.tcp_conn_idx)) |conn| {
+                            conn.waiting_pid = proc.pid;
+                        }
+                    }
+                    proc.state = .blocked_on_net;
+                    frame.elr -= 4;
+                    scheduler.blockAndSchedule(frame);
+                    return 0;
+                }
+            }
+            return -11;
         }
         if (n <= 0) break;
         total_read += @intCast(n);
@@ -4462,6 +4512,7 @@ fn sysMprotect(frame: *exception.TrapFrame) i64 {
 
     if (addr & 0xFFF != 0) return -22; // -EINVAL, must be page-aligned
     if (length == 0) return -22;
+    if (!userSpan(addr, length)) return -12; // -ENOMEM
 
     const proc = scheduler.currentProcess() orelse return -1;
 
@@ -4752,7 +4803,7 @@ fn sysFaccessat(frame: *exception.TrapFrame) i64 {
 
     if (!userAddrOk(proc.page_table, path_addr)) return -14; // -EFAULT
 
-    // Read null-terminated path from user space (identity mapped)
+    // Read null-terminated path from user space
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
     while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {}
@@ -4821,33 +4872,56 @@ fn sysNanosleep(frame: *exception.TrapFrame) i64 {
 
     if (!userAddrOk(proc.page_table, req_addr)) return -14; // -EFAULT
 
-    // Read timespec {tv_sec: i64, tv_nsec: i64} from user (identity mapped)
+    // Read timespec {tv_sec: i64, tv_nsec: i64} from user
     const req_ptr: [*]const u8 = @ptrFromInt(req_addr);
     const tv_sec = readU64LE(req_ptr[0..8]);
     const tv_nsec = readU64LE(req_ptr[8..16]);
 
-    // Read ARM64 timer frequency (ticks per second)
+    // Read ARM64 timer frequency (counter ticks per second)
     const freq: u64 = asm volatile ("mrs %[ret], CNTFRQ_EL0"
         : [ret] "=r" (-> u64),
     );
-
-    // Calculate total ticks to wait
-    const total_ticks = tv_sec * freq + (tv_nsec * freq) / 1_000_000_000;
-
-    // Read current counter
-    const start: u64 = asm volatile ("mrs %[ret], CNTPCT_EL0"
+    const counter: u64 = asm volatile ("mrs %[ret], CNTPCT_EL0"
         : [ret] "=r" (-> u64),
     );
+    const total = @min(tv_sec, 1 << 30) * freq + (tv_nsec * freq) / 1_000_000_000;
 
-    // Busy-wait using ARM64 yield hint
-    while (true) {
-        const now: u64 = asm volatile ("mrs %[ret], CNTPCT_EL0"
-            : [ret] "=r" (-> u64),
-        );
-        if (now - start >= total_ticks) break;
-        asm volatile ("yield");
+    // The sleep ends at a counter value kept in the process across the
+    // replays of this call. The replay re-executes the same instruction with
+    // the same registers, which is how it is told from a new call.
+    const sig = frame.elr ^ (frame.x[0] << 1) ^ (frame.x[8] << 48) ^ 0x534C_4545_5000;
+    if (!(proc.event_wait and proc.poll_sig == sig)) {
+        if (total == 0) return 0;
+        proc.poll_deadline = counter +% total;
+        proc.poll_sig = sig;
+        proc.event_wait = true;
+    }
+    const deadline = proc.poll_deadline;
+    if (counter >= deadline) {
+        proc.event_wait = false;
+        return 0;
     }
 
+    // Less than one scheduler tick left: spin it out, for precision. Anything
+    // longer gives up the CPU until the tick the deadline falls in, so a
+    // sleeping process costs nothing and a signal can end it.
+    const per_tick = freq / 100;
+    const remaining = deadline - counter;
+    if (remaining < per_tick) {
+        while (true) {
+            const now: u64 = asm volatile ("mrs %[ret], CNTPCT_EL0"
+                : [ret] "=r" (-> u64),
+            );
+            if (now >= deadline) break;
+            asm volatile ("yield");
+        }
+        proc.event_wait = false;
+        return 0;
+    }
+    proc.wake_tick = timer.getTicks() + remaining / per_tick;
+    proc.state = .blocked;
+    frame.elr -= 4;
+    scheduler.blockAndSchedule(frame);
     return 0;
 }
 
@@ -5112,7 +5186,7 @@ fn sysGetrandom(frame: *exception.TrapFrame) i64 {
         uart.writeString("[getrandom] WARNING: FEAT_RNG unavailable, using INSECURE timer-entropy fallback\n");
     }
 
-    // Write directly to user buffer (identity mapped on ARM64)
+    // Write directly to user buffer
     const buf: [*]u8 = @ptrFromInt(buf_addr);
     hwrng.fillRandom(buf[0..actual_len]);
 
@@ -5236,7 +5310,7 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
     const arg_buf = &arg_bufs[exec_cpu];
     const env_buf = &env_bufs[exec_cpu];
 
-    // 1. Copy path from user space (identity mapped: phys == virt)
+    // 1. Copy path from user space
     if (!userAddrOk(current.page_table, path_addr)) {
         if (!ensureUserPages(current.page_table, path_addr, 1)) {
             frame.x[0] = @bitCast(@as(i64, -14)); // -EFAULT
@@ -5599,7 +5673,7 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
     while (i < argc) : (i += 1) {
         const slen = arg_lens[i] + 1; // +1 for NUL
         str_pos -= slen;
-        // Write string to user stack (identity mapped)
+        // Write string to user stack
         const dst: [*]u8 = @ptrFromInt(str_pos);
         for (0..slen) |k| dst[k] = arg_buf[arg_offsets[i] + k];
         user_argv_addrs[i] = str_pos;
@@ -5792,7 +5866,7 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
     // Return from exception will enter the new program
 }
 
-/// Read a u64 from a user-space address (identity mapped)
+/// Read a u64 from a user-space address
 fn readUserU64(addr: u64) u64 {
     const p: [*]const u8 = @ptrFromInt(addr);
     var val: u64 = 0;
@@ -5802,7 +5876,7 @@ fn readUserU64(addr: u64) u64 {
     return val;
 }
 
-/// Write a u64 to a user-space address (identity mapped)
+/// Write a u64 to a user-space address
 fn writeUserU64(addr: u64, val: u64) void {
     const p: [*]u8 = @ptrFromInt(addr);
     var v = val;
@@ -5812,7 +5886,7 @@ fn writeUserU64(addr: u64, val: u64) void {
     }
 }
 
-/// Zero a physical page (identity mapped)
+/// Zero a physical page
 fn zeroPage(phys: u64) void {
     const ptr: [*]u8 = @ptrFromInt(phys);
     for (0..4096) |k| {
@@ -6148,6 +6222,11 @@ fn sysListen(frame: *exception.TrapFrame) i64 {
 
 /// accept(sockfd, addr, addrlen) — nr 202
 fn sysAccept(frame: *exception.TrapFrame) i64 {
+    return acceptWithFlags(frame, 0);
+}
+
+/// accept, giving the new socket SOCK_NONBLOCK if `flags` asks for it.
+fn acceptWithFlags(frame: *exception.TrapFrame, flags: u32) i64 {
     const fd = frame.x[0];
     const addr_ptr = frame.x[1];
     // addrlen_ptr = frame.x[2] (ignored for MVP)
@@ -6163,6 +6242,7 @@ fn sysAccept(frame: *exception.TrapFrame) i64 {
 
     // Check for queued connections
     if (sock.accept_count == 0) {
+        if (nonBlocking(desc)) return -11; // -EAGAIN
         // Block until a connection arrives
         sock.accept_waiting_pid = current.pid;
         current.state = .blocked_on_net;
@@ -6190,7 +6270,7 @@ fn sysAccept(frame: *exception.TrapFrame) i64 {
     // Create VFS FileDescription + fd
     const new_desc = vfs.allocFileDescription() orelse return -23; // -ENFILE
     new_desc.inode = socket.getSocketInode(new_sock_idx);
-    new_desc.flags = 2; // O_RDWR
+    new_desc.flags = vfs.O_RDWR | (if (flags & SOCK_NONBLOCK != 0) vfs.O_NONBLOCK else 0);
     new_desc.offset = 0;
 
     const new_fd = fd_table.fdAlloc(&current.fds, new_desc) orelse {
@@ -6222,7 +6302,7 @@ fn sysAccept(frame: *exception.TrapFrame) i64 {
 /// Flags ignored for now — we don't track CLOEXEC on socket fds and the
 /// non-blocking semantics are negotiated via fcntl O_NONBLOCK in our stack.
 fn sysAccept4(frame: *exception.TrapFrame) i64 {
-    return sysAccept(frame);
+    return acceptWithFlags(frame, @truncate(frame.x[3]));
 }
 
 /// sendmsg(sockfd, msghdr, flags) — nr 211
@@ -6378,8 +6458,8 @@ fn sysRecvmsg(frame: *exception.TrapFrame) i64 {
         return -22;
     }
 
-    // MSG_DONTWAIT: report "nothing yet" instead of waiting for it.
-    if (result == -11 and (frame.x[2] & 0x40) != 0) return -11;
+    // MSG_DONTWAIT or O_NONBLOCK: report "nothing yet" instead of waiting for it.
+    if (result == -11 and ((frame.x[2] & 0x40) != 0 or nonBlocking(desc))) return -11;
 
     if (result == -11) {
         if (sock.sock_type == socket.SOCK_STREAM) {

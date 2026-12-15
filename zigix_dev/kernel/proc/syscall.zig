@@ -168,6 +168,10 @@ pub fn sysRead(frame: *idt.InterruptFrame) void {
             if (n < 0) {
                 // Check for EAGAIN with nothing read yet — block
                 if (n == -@as(isize, 11) and total_read == 0) {
+                    if (desc.flags & vfs.O_NONBLOCK != 0) {
+                        frame.rax = @bitCast(@as(i64, -errno.EAGAIN));
+                        return;
+                    }
                     // Rewind RIP past `int 0x80` (2 bytes) for syscall restart
                     frame.rip -= 2;
                     current.state = .blocked_on_pipe;

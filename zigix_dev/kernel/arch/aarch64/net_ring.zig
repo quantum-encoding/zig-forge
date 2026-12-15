@@ -2,7 +2,7 @@
 ///
 /// Architecture:
 ///   Kernel allocates contiguous physical pages for a shared ring region.
-///   These pages are mapped into both kernel (identity map) and userspace.
+///   These pages are mapped into both the kernel (its map of RAM) and userspace.
 ///   The hot path has zero kernel involvement — userspace polls ring indices
 ///   directly, reads packet data from the shared buffer pool, and advances
 ///   the consumer pointer. No syscall, no interrupt, no copy on RX consume.
@@ -130,7 +130,6 @@ pub fn create() ?*NetRing {
         }
     }
 
-    // Identity mapping: phys == virt
     ring.phys_base = base;
     ring.header = @ptrFromInt(base);
     ring.rx_ring = @ptrFromInt(base + HEADER_PAGES * 4096);
