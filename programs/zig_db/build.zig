@@ -5,6 +5,7 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const mutation = b.option([]const u8, "mutation", "Build with one deliberate fault (MUTATIONS.md)") orelse "none";
+    const soak = b.option(bool, "soak", "zig build test runs the long fuzz soak (400 seeds x 50k ops)") orelse false;
 
     const options = b.addOptions();
     options.addOption([]const u8, "mutation", mutation);
@@ -19,6 +20,18 @@ pub fn build(b: *std.Build) void {
     });
     mod.addImport("zig_db_options", options_mod);
 
+    // C ABI: libzig_db.a + include/zig_db.h (the default install).
+    const capi_mod = b.createModule(.{
+        .root_source_file = b.path("src/c_api.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = if (is_linux) false else null,
+    });
+    capi_mod.addImport("zig_db", mod);
+    const lib = b.addLibrary(.{ .linkage = .static, .name = "zig_db", .root_module = capi_mod });
+    b.installArtifact(lib);
+    b.getInstallStep().dependOn(&b.addInstallFile(b.path("include/zig_db.h"), "include/zig_db.h").step);
+
     // Fuzzer as a program: soak runs (`zig build fuzz -- --seeds 500 --ops 50000`).
     const fuzz_mod = b.createModule(.{
         .root_source_file = b.path("src/fuzz_main.zig"),
@@ -31,6 +44,35 @@ pub fn build(b: *std.Build) void {
     const fuzz_run = b.addRunArtifact(fuzz_exe);
     if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) fuzz_run.addPassthruArgs() else if (b.args) |a| fuzz_run.addArgs(a);
     b.step("fuzz", "Run the crash-recovery fuzzer (args: --seed N --seeds K --ops M)").dependOn(&fuzz_run.step);
+
+    // Benchmark: always ReleaseFast, on a real file in $TMPDIR.
+    const bench_lib = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = Optimize.ReleaseFast,
+        .link_libc = if (is_linux) false else null,
+    });
+    bench_lib.addImport("zig_db_options", options_mod);
+    const bench_mod = b.createModule(.{
+        .root_source_file = b.path("src/bench.zig"),
+        .target = target,
+        .optimize = Optimize.ReleaseFast,
+        .link_libc = if (is_linux) false else null,
+    });
+    bench_mod.addImport("zig_db", bench_lib);
+    const bench_exe = b.addExecutable(.{ .name = "zig-db-bench", .root_module = bench_mod, .use_llvm = true });
+    b.step("bench", "Run the benchmark (real file in $TMPDIR, deleted after)").dependOn(&b.addRunArtifact(bench_exe).step);
+
+    // Self-test for Linux and Zigix: static, no libc, no arguments (`zig build selftest`
+    // builds x86_64 and aarch64; `-Dtarget=native` runs it here).
+    const selftest_step = b.step("selftest", "Build zig-db-selftest for x86_64-linux-none and aarch64-linux-none");
+    for ([_][]const u8{ "x86_64-linux-none", "aarch64-linux-none" }) |triple| {
+        const t = b.resolveTargetQuery(std.Target.Query.parse(.{ .arch_os_abi = triple }) catch unreachable);
+        const exe = selftestExe(b, t, options_mod);
+        selftest_step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("selftest/{s}", .{triple}) } } }).step);
+    }
+    const selftest_host = selftestExe(b, target, options_mod);
+    b.step("selftest-run", "Build and run zig-db-selftest for the -Dtarget (default: this machine)").dependOn(&b.addRunArtifact(selftest_host).step);
 
     // Mutation tests (MUTATIONS.md): each deliberate fault must turn the fuzzer red.
     const mutants_step = b.step("mutants", "Build the fuzzer with each deliberate fault; every one must fail");
@@ -57,4 +99,50 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit, anchor and crash-recovery fuzz tests");
     const tests = b.addTest(.{ .root_module = mod, .use_llvm = true });
     test_step.dependOn(&b.addRunArtifact(tests).step);
+
+    // Deterministic crash-recovery fuzzing: 16 seeds x 20k operations by default
+    // (ReleaseSafe, about 15 s here); -Dsoak=true for 400 x 50k.
+    const fuzz_test = b.addRunArtifact(fuzz_exe);
+    fuzz_test.addArgs(if (soak) &.{ "--seed", "1000", "--seeds", "400", "--ops", "50000" } else &.{ "--seed", "1000", "--seeds", "16", "--ops", "20000" });
+    fuzz_test.expectExitCode(0);
+    test_step.dependOn(&fuzz_test.step);
+
+    // The C ABI as a C program uses it (host only: it runs).
+    if (target.query.isNative()) {
+        const smoke_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+        smoke_mod.addCSourceFile(.{ .file = b.path("tests/c_smoke.c") });
+        smoke_mod.addIncludePath(b.path("include"));
+        smoke_mod.linkLibrary(lib);
+        const smoke = b.addExecutable(.{ .name = "zig-db-c-smoke", .root_module = smoke_mod });
+        const smoke_run = b.addRunArtifact(smoke);
+        smoke_run.expectStdOutEqual("c_smoke: ok (zig_db 0.1.0 (format 1))\n");
+        test_step.dependOn(&smoke_run.step);
+    }
+}
+
+fn selftestExe(b: *std.Build, t: std.Build.ResolvedTarget, options_mod: *std.Build.Module) *std.Build.Step.Compile {
+    const linux = t.result.os.tag == .linux;
+    const m = b.createModule(.{
+        .root_source_file = b.path("src/selftest.zig"),
+        .target = t,
+        .optimize = Optimize.ReleaseSafe,
+        .link_libc = if (linux) false else null,
+        .single_threaded = true,
+        .strip = true,
+    });
+    m.addImport("zig_db_options", options_mod);
+    const exe = b.addExecutable(.{
+        .name = "zig-db-selftest",
+        .root_module = m,
+        .use_llvm = true,
+        .use_lld = if (linux) true else null,
+        .linkage = if (linux) .static else null,
+    });
+    // No RELRO: LLD would emit an empty .got as a PT_LOAD with no file bytes, which
+    // minimal ELF loaders (Rosetta's, possibly Zigix's) reject.
+    exe.link_z_relro = false;
+    // No stack-size note: the process keeps the kernel's default stack and Zig's startup
+    // makes no getrlimit/setrlimit call.
+    exe.stack_size = 0;
+    return exe;
 }

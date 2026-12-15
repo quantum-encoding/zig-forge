@@ -20,6 +20,7 @@ const std = @import("std");
 const db = @import("db.zig");
 const Txn = db.Txn;
 const vector = @import("vector.zig");
+const sort = @import("sort.zig");
 
 pub const Hit = vector.Hit;
 pub const max_name = 64;
@@ -245,35 +246,35 @@ pub const Index = struct {
         var arena = std.heap.ArenaAllocator.init(a);
         defer arena.deinit();
         const aa = arena.allocator();
-        var tf: std.StringArrayHashMapUnmanaged(u32) = .empty;
-        var length: u32 = 0;
+        // Collect, sort and count: each distinct term once, with its frequency.
+        var toks: std.ArrayList([]const u8) = .empty;
         var tok = Tokenizer.init(text);
-        while (tok.next()) |t| {
-            length +|= 1;
-            const gop = try tf.getOrPut(aa, t);
-            if (gop.found_existing) {
-                gop.value_ptr.* +|= 1;
-            } else {
-                gop.key_ptr.* = try aa.dupe(u8, t);
-                gop.value_ptr.* = 1;
-            }
-        }
+        while (tok.next()) |t| try toks.append(aa, try aa.dupe(u8, t));
+        sort.heapSort([]const u8, toks.items, {}, termLess);
+        const length: u32 = @intCast(@min(toks.items.len, std.math.maxInt(u32)));
+
         var record: std.ArrayList(u8) = .empty;
-        var hdr: [8]u8 = undefined;
-        std.mem.writeInt(u32, hdr[0..4], length, .little);
-        std.mem.writeInt(u32, hdr[4..8], @intCast(tf.count()), .little);
-        try record.appendSlice(aa, &hdr);
+        try record.appendNTimes(aa, 0, 8);
+        var nterms: u32 = 0;
         var kb: [key_cap]u8 = undefined;
-        var it = tf.iterator();
-        while (it.next()) |e| {
+        var i: usize = 0;
+        while (i < toks.items.len) {
+            const term = toks.items[i];
+            var j = i + 1;
+            while (j < toks.items.len and std.mem.eql(u8, toks.items[j], term)) j += 1;
+            const tf: u32 = @intCast(@min(j - i, std.math.maxInt(u32)));
             var pv: [8]u8 = undefined;
-            std.mem.writeInt(u32, pv[0..4], e.value_ptr.*, .little);
+            std.mem.writeInt(u32, pv[0..4], tf, .little);
             std.mem.writeInt(u32, pv[4..8], length, .little);
-            try txn.putRaw(postingKey(&kb, self.name(), e.key_ptr.*, doc), &pv);
-            try record.append(aa, @intCast(e.key_ptr.len));
-            try record.appendSlice(aa, e.key_ptr.*);
+            try txn.putRaw(postingKey(&kb, self.name(), term, doc), &pv);
+            try record.append(aa, @intCast(term.len));
+            try record.appendSlice(aa, term);
             try record.appendSlice(aa, pv[0..4]);
+            nterms += 1;
+            i = j;
         }
+        std.mem.writeInt(u32, record.items[0..4], length, .little);
+        std.mem.writeInt(u32, record.items[4..8], nterms, .little);
         try txn.putRaw(docKey(&kb, self.name(), doc), record.items);
         var s = try self.stats(txn);
         s.docs += 1;
@@ -319,36 +320,37 @@ pub const Index = struct {
         defer arena.deinit();
         const aa = arena.allocator();
 
-        var terms: std.StringArrayHashMapUnmanaged(void) = .empty;
+        var terms: std.ArrayList([]const u8) = .empty;
         var tok = Tokenizer.init(query);
-        while (tok.next()) |t| {
-            if (!terms.contains(t)) try terms.put(aa, try aa.dupe(u8, t), {});
-        }
+        while (tok.next()) |t| try terms.append(aa, try aa.dupe(u8, t));
+        sort.heapSort([]const u8, terms.items, {}, termLess);
         const n_docs: f64 = @floatFromInt(s.docs);
         const avgdl: f64 = @as(f64, @floatFromInt(s.tokens)) / n_docs;
         const p = self.params;
 
-        const Post = struct { doc: u64, tf: u32, dl: u32 };
-        var posts: std.ArrayList(Post) = .empty;
-        var scores: std.AutoArrayHashMapUnmanaged(u64, f64) = .empty;
+        // Every (doc, weight) contribution, then summed per doc.
+        var contrib: std.ArrayList(Scored) = .empty;
         var kb: [key_cap]u8 = undefined;
         var cur = txn.cursorRaw();
         defer cur.deinit();
-        for (terms.keys()) |term| {
-            posts.clearRetainingCapacity();
+        for (terms.items, 0..) |term, ti| {
+            if (ti > 0 and std.mem.eql(u8, terms.items[ti - 1], term)) continue;
+            const first = contrib.items.len;
             const prefix = postingPrefix(&kb, self.name(), term);
             var e = try cur.seek(prefix);
             while (e) |kv| : (e = try cur.next()) {
                 if (kv.key.len != prefix.len + 8 or !std.mem.startsWith(u8, kv.key, prefix)) break;
                 if (kv.value.len != 8) return error.Corrupt;
-                try posts.append(aa, .{
+                const tf: f64 = @floatFromInt(std.mem.readInt(u32, kv.value[0..4], .little));
+                const dl: f64 = @floatFromInt(std.mem.readInt(u32, kv.value[4..8], .little));
+                // Weight without idf for now; idf needs the count of postings first.
+                try contrib.append(aa, .{
                     .doc = std.mem.readInt(u64, kv.key[prefix.len..][0..8], .big),
-                    .tf = std.mem.readInt(u32, kv.value[0..4], .little),
-                    .dl = std.mem.readInt(u32, kv.value[4..8], .little),
+                    .score = (tf * (p.k1 + 1)) / (tf + p.k1 * (1 - p.b + p.b * dl / avgdl)),
                 });
             }
-            if (posts.items.len == 0) continue;
-            const df: f64 = @floatFromInt(posts.items.len);
+            const df: f64 = @floatFromInt(contrib.items.len - first);
+            if (df == 0) continue;
             const ratio = (n_docs - df + 0.5) / (df + 0.5);
             const idf = switch (p.idf) {
                 .lucene => @log(1 + ratio),
@@ -357,29 +359,42 @@ pub const Index = struct {
                     break :blk if (v <= 0) 1e-6 else v;
                 },
             };
-            for (posts.items) |po| {
-                const tf: f64 = @floatFromInt(po.tf);
-                const dl: f64 = @floatFromInt(po.dl);
-                const w = idf * (tf * (p.k1 + 1)) / (tf + p.k1 * (1 - p.b + p.b * dl / avgdl));
-                const gop = try scores.getOrPut(aa, po.doc);
-                gop.value_ptr.* = (if (gop.found_existing) gop.value_ptr.* else 0) + w;
+            for (contrib.items[first..]) |*c| c.score *= idf;
+        }
+        sort.heapSort(Scored, contrib.items, {}, docLess);
+        var merged: usize = 0;
+        for (contrib.items) |c| {
+            if (merged > 0 and contrib.items[merged - 1].doc == c.doc) {
+                contrib.items[merged - 1].score += c.score;
+            } else {
+                contrib.items[merged] = c;
+                merged += 1;
             }
         }
-        // Rank: best score first, ties by smaller doc id (scores are keyed in scan order).
-        const Ranked = struct { doc: u64, score: f64 };
-        const ranked = try aa.alloc(Ranked, scores.count());
-        for (scores.keys(), scores.values(), 0..) |d, sc, i| ranked[i] = .{ .doc = d, .score = sc };
-        std.mem.sort(Ranked, ranked, {}, struct {
-            fn lt(_: void, x: Ranked, y: Ranked) bool {
-                if (x.score != y.score) return x.score > y.score;
-                return x.doc < y.doc;
-            }
-        }.lt);
+        // Rank: best score first, ties by smaller doc id.
+        const ranked = contrib.items[0..merged];
+        sort.heapSort(Scored, ranked, {}, betterLess);
         const n = @min(out.len, ranked.len);
         for (ranked[0..n], out[0..n]) |r, *o| o.* = .{ .id = r.doc, .score = @floatCast(r.score) };
         return n;
     }
 };
+
+const Scored = struct { doc: u64, score: f64 };
+
+fn termLess(_: void, x: []const u8, y: []const u8) bool {
+    return std.mem.order(u8, x, y) == .lt;
+}
+
+fn docLess(_: void, x: Scored, y: Scored) bool {
+    return x.doc < y.doc;
+}
+
+/// "Less" for a max-first ranking: x sorts before y when it is better.
+fn betterLess(_: void, x: Scored, y: Scored) bool {
+    if (x.score != y.score) return x.score > y.score;
+    return x.doc < y.doc;
+}
 
 // ---- tests --------------------------------------------------------------------------
 

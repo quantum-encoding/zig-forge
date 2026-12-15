@@ -10,6 +10,7 @@ const Meta = page.Meta;
 const Storage = @import("storage.zig").Storage;
 const mutation = @import("mutation.zig");
 const file = @import("file.zig");
+const sort = @import("sort.zig");
 
 pub const Error = error{
     /// A page failed its checksum or identity check, or the structure is inconsistent.
@@ -367,7 +368,6 @@ pub const Db = struct {
     // ---- recovery (§5) ----------------------------------------------------------------
 
     fn recover(db: *Db) Error!void {
-        const file_size = try db.storage.size();
         const bufs = try db.allocator.alloc(Page, 2);
         defer db.allocator.free(bufs);
         try db.storage.read(&bufs[0], 0);
@@ -376,7 +376,7 @@ pub const Db = struct {
         const metas: [2]?Meta = .{ page.readMeta(&bufs[0], 0), page.readMeta(&bufs[1], 1) };
         const checks = [2]page.MetaCheck{ page.metaCheck(&bufs[0], 0), page.metaCheck(&bufs[1], 1) };
         if (metas[0] == null and metas[1] == null) {
-            if (file_size <= 2 * page.size) return db.initFresh();
+            if (try db.storage.size() <= 2 * page.size) return db.initFresh();
             if (checks[0] == .no_magic and checks[1] == .no_magic) return error.NotADatabase;
             return error.Corrupt;
         }
@@ -738,7 +738,7 @@ pub const Txn = struct {
         if (k == 1) return self.allocPage();
         const fr = &self.db.free_ready;
         if (fr.items.len >= k) {
-            std.mem.sort(u64, fr.items, {}, std.sort.asc(u64));
+            sort.sortU64(fr.items);
             var i: usize = 0;
             const kk: usize = @intCast(k);
             while (i + kk <= fr.items.len) : (i += 1) {
@@ -1195,7 +1195,7 @@ pub const Txn = struct {
             k += p.pages.items.len;
         }
         std.debug.assert(k == n);
-        std.mem.sort(u64, list, {}, std.sort.asc(u64));
+        sort.sortU64(list);
         for (list, 0..) |no, i| {
             if (no < 2 or no >= self.page_count or (i > 0 and list[i - 1] == no)) return error.Corrupt;
         }
@@ -1224,7 +1224,7 @@ pub const Txn = struct {
         var it = self.dirty.keyIterator();
         var di: usize = 0;
         while (it.next()) |no| : (di += 1) nos[di] = no.*;
-        std.mem.sort(u64, nos, {}, std.sort.asc(u64));
+        sort.sortU64(nos);
         for (nos) |no| {
             const buf = self.dirty.get(no).?;
             page.seal(buf);

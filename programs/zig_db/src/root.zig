@@ -35,4 +35,5 @@ test {
     _ = @import("fuzz_db.zig");
     _ = @import("vector.zig");
     _ = @import("text.zig");
+    _ = @import("sort.zig");
 }
