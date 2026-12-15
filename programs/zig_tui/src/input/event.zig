@@ -154,14 +154,31 @@ pub const FocusEvent = enum {
     lost,
 };
 
+/// A terminal's answer to DECRQM (`CSI ? Ps $ p`): `CSI ? Ps ; Pm $ y`.
+/// `value` 0 = mode not recognised, 1 = set, 2 = reset, 3 = permanently set, 4 = permanently reset.
+pub const ModeReport = struct {
+    mode: u16,
+    value: u16,
+};
+
+/// A terminal's answer to a cursor position request (`CSI 6 n`), 0-based.
+pub const CursorReport = struct {
+    x: u16,
+    y: u16,
+};
+
 /// Unified event type
 pub const Event = union(enum) {
     key: KeyEvent,
     mouse: MouseEvent,
     resize: ResizeEvent,
     focus: FocusEvent,
+    /// Bracketed-paste text, delivered in one or more pieces; the bytes are the terminal's
+    /// and are valid until the parser produces its next event.
     paste: []const u8,
     tick, // Timer tick for animations
+    mode_report: ModeReport,
+    cursor_report: CursorReport,
 
     /// Helper to check for specific key
     pub fn isKey(self: Event, key: Key) bool {

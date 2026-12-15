@@ -7,6 +7,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const cell_mod = @import("cell.zig");
 const color = @import("color.zig");
+const width_mod = @import("width.zig");
 
 pub const Cell = cell_mod.Cell;
 pub const Color = color.Color;
@@ -72,11 +73,34 @@ pub const Buffer = struct {
         const clipped = rect.intersect(self.area());
         if (clipped.isEmpty()) return;
 
+        var cell = c;
+        if (cell.wide != .narrow) cell = .{ .char = ' ', .style = c.style };
         var y = clipped.y;
         while (y < clipped.bottom()) : (y += 1) {
             const row_start = @as(usize, y) * self.width + clipped.x;
             const row_end = row_start + clipped.width;
-            @memset(self.cells[row_start..row_end], c);
+            // A wide pair cut by either edge loses its other half.
+            self.breakPairAt(clipped.x, y);
+            if (clipped.right() < self.width) self.breakPairAt(clipped.right(), y);
+            @memset(self.cells[row_start..row_end], cell);
+        }
+    }
+
+    /// Before column x of row y is overwritten: if x holds half of a wide pair, blank the
+    /// other half so no head is left without its spacer (or a spacer without its head).
+    fn breakPairAt(self: *Self, x: u16, y: u16) void {
+        const row = @as(usize, y) * self.width;
+        const cur = self.cells[row + x];
+        switch (cur.wide) {
+            .narrow => {},
+            .wide => if (x + 1 < self.width) {
+                const r = &self.cells[row + x + 1];
+                if (r.wide == .wide_spacer) r.* = .{ .char = ' ', .style = r.style };
+            },
+            .wide_spacer => if (x > 0) {
+                const l = &self.cells[row + x - 1];
+                if (l.wide == .wide) l.* = .{ .char = ' ', .style = l.style };
+            },
         }
     }
 
@@ -107,10 +131,38 @@ pub const Buffer = struct {
         return &self.cells[@as(usize, y) * self.width + x];
     }
 
-    /// Set cell at position
+    /// Set cell at position. Keeps wide pairs whole: a wide cell also writes its spacer
+    /// (or becomes a space when it does not fit the last column), and overwriting either
+    /// half of an existing pair blanks the other half.
     pub fn set(self: *Self, x: u16, y: u16, c: Cell) void {
         if (x >= self.width or y >= self.height) return;
-        self.cells[@as(usize, y) * self.width + x] = c;
+        const row = @as(usize, y) * self.width;
+        switch (c.wide) {
+            .narrow => {
+                self.breakPairAt(x, y);
+                self.cells[row + x] = c;
+            },
+            .wide => {
+                if (x + 1 >= self.width) {
+                    self.breakPairAt(x, y);
+                    self.cells[row + x] = .{ .char = ' ', .style = c.style };
+                    return;
+                }
+                self.breakPairAt(x, y);
+                self.breakPairAt(x + 1, y);
+                self.cells[row + x] = c;
+                self.cells[row + x + 1] = .{ .char = 0, .style = c.style, .wide = .wide_spacer };
+            },
+            .wide_spacer => {
+                // Only meaningful right of a head; anywhere else it is a blank.
+                if (x > 0 and self.cells[row + x - 1].wide == .wide) {
+                    self.cells[row + x] = c;
+                } else {
+                    self.breakPairAt(x, y);
+                    self.cells[row + x] = .{ .char = ' ', .style = c.style };
+                }
+            },
+        }
     }
 
     /// Set character at position with style
@@ -118,37 +170,60 @@ pub const Buffer = struct {
         self.set(x, y, Cell.styled(char, style));
     }
 
-    /// Write string at position
+    /// Write string at position. Controls and format characters are dropped, combining marks
+    /// attach to the cell written before them, and a wide character that does not fit the
+    /// remaining columns ends the write with a blank in the last column. Returns the
+    /// columns written.
     pub fn writeStr(self: *Self, x: u16, y: u16, str: []const u8, style: Style) u16 {
-        if (y >= self.height) return 0;
+        if (y >= self.height or x >= self.width) return 0;
 
         var cx = x;
-        var iter = std.unicode.Utf8Iterator{ .bytes = str, .i = 0 };
-        while (iter.nextCodepoint()) |cp| {
-            if (cx >= self.width) break;
-
+        var last: ?u16 = null;
+        var i: usize = 0;
+        while (i < str.len) {
+            const cp = nextCodepoint(str, &i);
+            if (width_mod.isControl(cp) or width_mod.isFormat(cp)) continue;
             const w = cell_mod.charWidth(cp);
-            if (w == 0) continue; // Skip zero-width chars for now
-
+            if (w == 0) {
+                if (last) |lx| {
+                    if (self.getMut(lx, y)) |c| _ = c.addMark(cp);
+                }
+                continue;
+            }
+            if (cx >= self.width) break;
+            if (w == 2 and cx + 1 >= self.width) {
+                self.set(cx, y, Cell{ .char = ' ', .style = style });
+                cx += 1;
+                break;
+            }
             self.set(cx, y, Cell{
                 .char = cp,
                 .style = style,
                 .wide = if (w == 2) .wide else .narrow,
             });
-            cx += 1;
-
-            // Handle wide characters
-            if (w == 2 and cx < self.width) {
-                self.set(cx, y, Cell{
-                    .char = 0,
-                    .style = style,
-                    .wide = .wide_spacer,
-                });
-                cx += 1;
-            }
+            last = cx;
+            cx += w;
         }
 
         return cx - x;
+    }
+
+    /// Decode one code point at `i.*` and advance; an invalid byte decodes as U+FFFD.
+    fn nextCodepoint(str: []const u8, i: *usize) u21 {
+        const n = std.unicode.utf8ByteSequenceLength(str[i.*]) catch {
+            i.* += 1;
+            return 0xFFFD;
+        };
+        if (i.* + n > str.len) {
+            i.* = str.len;
+            return 0xFFFD;
+        }
+        const cp = std.unicode.utf8Decode(str[i.* .. i.* + n]) catch {
+            i.* += 1;
+            return 0xFFFD;
+        };
+        i.* += n;
+        return cp;
     }
 
     /// Write string with alignment
@@ -349,6 +424,33 @@ pub const Buffer = struct {
         self.cells = new_cells;
         self.width = new_width;
         self.height = new_height;
+
+        // A narrower buffer can cut a wide pair at its new right edge.
+        if (new_width > 0) {
+            var ry: u16 = 0;
+            while (ry < new_height) : (ry += 1) {
+                const c = &self.cells[@as(usize, ry) * new_width + new_width - 1];
+                if (c.wide == .wide) c.* = .{ .char = ' ', .style = c.style };
+            }
+        }
+    }
+
+    /// Check the wide-pair invariant: every head has its spacer to the right and every
+    /// spacer has its head to the left.
+    pub fn pairsAreWhole(self: *const Self) bool {
+        var y: u16 = 0;
+        while (y < self.height) : (y += 1) {
+            var x: u16 = 0;
+            while (x < self.width) : (x += 1) {
+                const c = self.cells[@as(usize, y) * self.width + x];
+                switch (c.wide) {
+                    .narrow => {},
+                    .wide => if (x + 1 >= self.width or self.cells[@as(usize, y) * self.width + x + 1].wide != .wide_spacer) return false,
+                    .wide_spacer => if (x == 0 or self.cells[@as(usize, y) * self.width + x - 1].wide != .wide) return false,
+                }
+            }
+        }
+        return true;
     }
 
     /// Compare buffers, return iterator of differences
@@ -442,4 +544,55 @@ test "Buffer.diff" {
     try std.testing.expectEqual(@as(u16, 2), first.?.x);
     try std.testing.expectEqual(@as(u16, 2), first.?.y);
     try std.testing.expectEqual(@as(u21, 'X'), first.?.cell.char);
+}
+
+test "audit: a wide character that does not fit the last column is not written half" {
+    var buf = try Buffer.init(std.testing.allocator, 4, 1);
+    defer buf.deinit();
+    _ = buf.writeStr(0, 0, "abc\u{4E2D}", Style.default);
+    const last = buf.get(3, 0).?;
+    try std.testing.expect(last.wide != .wide);
+}
+
+test "audit: overwriting half of a wide character clears the other half" {
+    var buf = try Buffer.init(std.testing.allocator, 4, 1);
+    defer buf.deinit();
+    _ = buf.writeStr(0, 0, "\u{4E2D}", Style.default);
+    buf.set(1, 0, Cell.init('x'));
+    try std.testing.expect(buf.get(0, 0).?.wide != .wide);
+}
+
+test "writeStr attaches combining marks and drops controls and format characters" {
+    var buf = try Buffer.init(std.testing.allocator, 10, 1);
+    defer buf.deinit();
+    const n = buf.writeStr(0, 0, "e\u{301}\x1b[31m\u{202E}x", Style.default);
+    // e+mark, then "[31m" printable, then x; ESC and the bidi override are gone.
+    try std.testing.expectEqual(@as(u16, 6), n);
+    try std.testing.expectEqualSlices(u21, &.{0x301}, buf.get(0, 0).?.markSlice());
+    try std.testing.expectEqual(@as(u21, '['), buf.get(1, 0).?.char);
+    try std.testing.expectEqual(@as(u21, 'x'), buf.get(5, 0).?.char);
+}
+
+test "set keeps wide pairs whole from either side" {
+    var buf = try Buffer.init(std.testing.allocator, 6, 1);
+    defer buf.deinit();
+    _ = buf.writeStr(0, 0, "\u{4E2D}\u{6587}\u{5B57}", Style.default);
+    try std.testing.expect(buf.pairsAreWhole());
+    buf.set(1, 0, Cell.init('a')); // right half of the first
+    buf.set(2, 0, Cell.init('b')); // left half of the second
+    try std.testing.expect(buf.pairsAreWhole());
+    try std.testing.expectEqual(@as(u21, ' '), buf.get(0, 0).?.char);
+    try std.testing.expectEqual(@as(u21, ' '), buf.get(3, 0).?.char);
+    buf.set(5, 0, Cell{ .char = 0x4E2D, .wide = .wide }); // does not fit
+    try std.testing.expect(buf.pairsAreWhole());
+    buf.fill(.{ .x = 4, .y = 0, .width = 1, .height = 1 }, Cell.init('z'));
+    try std.testing.expect(buf.pairsAreWhole());
+}
+
+test "resize narrower blanks a wide head cut at the new edge" {
+    var buf = try Buffer.init(std.testing.allocator, 4, 1);
+    defer buf.deinit();
+    _ = buf.writeStr(1, 0, "\u{4E2D}", Style.default);
+    try buf.resize(2, 1);
+    try std.testing.expect(buf.pairsAreWhole());
 }

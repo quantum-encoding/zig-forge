@@ -6,6 +6,7 @@ pub const types = @import("types.zig");
 pub const color = @import("color.zig");
 pub const cell = @import("cell.zig");
 pub const buffer = @import("buffer.zig");
+pub const width = @import("width.zig");
 pub const theme = @import("theme.zig");
 
 // Type re-exports

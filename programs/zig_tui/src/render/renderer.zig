@@ -1,34 +1,64 @@
 //! Terminal renderer with differential output
 //!
-//! Renders buffers to the terminal using ANSI escape sequences.
-//! Supports differential rendering for efficient updates.
+//! The application draws a frame into a `Buffer`; `frame` returns the bytes that turn the
+//! terminal's current contents (the previous frame) into it, and `render` writes them.
+//!
+//! - Only cells that changed are written. The cursor moves only when the next changed cell
+//!   is not where the last write left it, SGR is sent only when the style changes, and a
+//!   changed tail of blanks is one erase-to-end-of-line.
+//! - A frame identical to the last, with the cursor where it was, is zero bytes.
+//! - The screen is cleared only on the first frame, after `invalidate`, and after a size
+//!   change; ordinary frames never clear.
+//! - Wide characters are written from their left cell and occupy two columns; a changed
+//!   half of a pair repaints the pair, so a terminal that erases the whole wide character
+//!   when either half is overwritten ends up with exactly the buffer's cells.
+//! - Nothing the terminal would act on leaves the renderer from a cell: C0/C1 controls,
+//!   DEL and format characters are written as `?`, and a cell whose character does not
+//!   have the width its slot claims is written as `?` too, so the cursor never drifts.
+//! - With `sync_output` the frame is wrapped in DEC mode 2026 (synchronized output) so
+//!   the terminal shows it at once.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const platform = @import("../platform/platform.zig");
 
 pub const Buffer = core.Buffer;
 pub const Cell = core.Cell;
 pub const Color = core.Color;
 pub const Style = core.Style;
 pub const Attrs = core.Attrs;
+pub const Position = core.Position;
+
+const width = core.width;
 
 /// Terminal renderer
 pub const Renderer = struct {
-    /// Output buffer for batching writes
+    /// Bytes of the frame being built (the last frame's after `frame` returns).
     output: std.ArrayListUnmanaged(u8),
-    /// Allocator
     allocator: std.mem.Allocator,
-    /// Previous frame buffer for differential updates
+    /// What the terminal shows now, as far as this renderer knows.
     prev_buffer: ?Buffer,
-    /// Current cursor position
+    /// Terminal cursor after the last byte sent; `cursor_valid` false when unknown
+    /// (start, after writing the last column, which leaves a wrap pending).
     cursor_x: u16,
     cursor_y: u16,
-    /// Current style state (to minimize SGR codes)
+    cursor_valid: bool = false,
+    /// SGR state the terminal is in.
     current_style: Style,
-    /// Terminal file descriptor
-    term_fd: std.posix.fd_t,
+    /// Where `render` writes.
+    term_fd: i32,
     /// Use true color (24-bit) or 256-color
     true_color: bool,
+    /// Wrap frames in synchronized-output mode 2026 (set once the terminal says it has it).
+    sync_output: bool = false,
+    /// Clear the screen before the next full repaint.
+    clear_next: bool = true,
+    /// Where the application wants the visible cursor after a frame; null hides it.
+    app_cursor: ?Position = null,
+    /// Cursor visibility the terminal is in (unknown at start: assume visible).
+    cursor_shown: bool = true,
+    /// Number of full repaints so far (first frame, invalidate, resize).
+    full_repaints: u32 = 0,
 
     const Self = @This();
 
@@ -41,7 +71,7 @@ pub const Renderer = struct {
             .cursor_x = 0,
             .cursor_y = 0,
             .current_style = .{},
-            .term_fd = std.posix.STDOUT_FILENO,
+            .term_fd = platform.stdout_fd,
             .true_color = true,
         };
     }
@@ -56,30 +86,51 @@ pub const Renderer = struct {
 
     /// Render a buffer to the terminal
     pub fn render(self: *Self, buffer: *const Buffer) !void {
-        // Clear output buffer
+        const bytes = try self.frame(buffer);
+        if (bytes.len > 0) try platform.writeAll(self.term_fd, bytes);
+    }
+
+    /// Build the bytes that turn the terminal into `buffer` and remember `buffer` as what
+    /// the terminal now shows. The slice is valid until the next call.
+    pub fn frame(self: *Self, buffer: *const Buffer) ![]const u8 {
         self.output.clearRetainingCapacity();
 
-        // Hide cursor during rendering
-        try self.output.appendSlice(self.allocator, "\x1b[?25l");
+        const full = if (self.prev_buffer) |*prev|
+            prev.width != buffer.width or prev.height != buffer.height
+        else
+            true;
 
-        if (self.prev_buffer) |*prev| {
-            // Differential render
-            try self.renderDiff(buffer, prev);
-            // Update previous buffer
-            self.copyBuffer(prev, buffer);
-        } else {
-            // Full render
+        if (self.sync_output) try self.out("\x1b[?2026h");
+        const body_start = self.output.items.len;
+
+        if (full) {
             try self.renderFull(buffer);
-            // Create previous buffer
+            if (self.prev_buffer) |*p| p.deinit();
             self.prev_buffer = try Buffer.init(self.allocator, buffer.width, buffer.height);
-            self.copyBuffer(&self.prev_buffer.?, buffer);
+        } else {
+            try self.renderDiff(buffer, &self.prev_buffer.?);
         }
+        @memcpy(self.prev_buffer.?.cells, buffer.cells);
 
-        // Show cursor
-        try self.output.appendSlice(self.allocator, "\x1b[?25h");
+        // Hide the cursor while cells are painted, so it is not seen jumping around.
+        if (self.output.items.len != body_start and self.cursor_shown) {
+            try self.output.insertSlice(self.allocator, body_start, "\x1b[?25l");
+            self.cursor_shown = false;
+        }
+        try self.placeCursor(buffer.width, buffer.height);
 
-        // Flush to terminal
-        try self.flush();
+        if (self.output.items.len == body_start) {
+            // Nothing changed: send nothing, not even the sync brackets.
+            self.output.clearRetainingCapacity();
+            return self.output.items;
+        }
+        if (self.sync_output) try self.out("\x1b[?2026l");
+        return self.output.items;
+    }
+
+    /// Set where the visible cursor goes after each frame; null hides it.
+    pub fn setCursor(self: *Self, pos: ?Position) void {
+        self.app_cursor = pos;
     }
 
     /// Force full redraw on next render
@@ -88,385 +139,442 @@ pub const Renderer = struct {
             buf.deinit();
             self.prev_buffer = null;
         }
+        self.clear_next = true;
+        self.cursor_valid = false;
     }
 
-    /// Resize handling
-    pub fn handleResize(self: *Self, width: u16, height: u16) !void {
-        if (self.prev_buffer) |*buf| {
-            try buf.resize(width, height);
-        }
+    /// The terminal changed size: its contents are unknown, so the next frame is a full
+    /// repaint over a cleared screen.
+    pub fn handleResize(self: *Self, w: u16, h: u16) !void {
+        _ = w;
+        _ = h;
+        self.invalidate();
+    }
+
+    fn out(self: *Self, bytes: []const u8) !void {
+        try self.output.appendSlice(self.allocator, bytes);
     }
 
     fn renderFull(self: *Self, buffer: *const Buffer) !void {
-        // Move to home position
-        try self.output.appendSlice(self.allocator, "\x1b[H");
+        self.full_repaints += 1;
+        try self.out("\x1b[0m");
+        self.current_style = .{};
+        // A size change (or a first frame) leaves the screen holding whatever the terminal
+        // made of the old contents; start from blank.
+        try self.out("\x1b[H\x1b[2J");
         self.cursor_x = 0;
         self.cursor_y = 0;
-
-        // Reset style
-        try self.output.appendSlice(self.allocator, "\x1b[0m");
-        self.current_style = .{};
+        self.cursor_valid = true;
+        self.clear_next = false;
 
         var y: u16 = 0;
         while (y < buffer.height) : (y += 1) {
-            if (y > 0) {
-                try self.output.appendSlice(self.allocator, "\r\n");
-                self.cursor_x = 0;
-                self.cursor_y = y;
-            }
-
             var x: u16 = 0;
-            while (x < buffer.width) : (x += 1) {
-                const cell = buffer.get(x, y) orelse Cell.empty;
-                try self.renderCell(cell);
+            while (x < buffer.width) {
+                const cell = buffer.cells[@as(usize, y) * buffer.width + x];
+                if (cell.wide == .wide_spacer) {
+                    x += 1;
+                    continue;
+                }
+                // The screen is blank: skip blank default cells instead of writing them.
+                if (isBlankDefault(cell)) {
+                    x += 1;
+                    continue;
+                }
+                try self.moveTo(x, y, buffer.width);
+                x += try self.emitCell(buffer, x, y);
             }
         }
     }
 
     fn renderDiff(self: *Self, current: *const Buffer, previous: *const Buffer) !void {
+        const w = current.width;
         var y: u16 = 0;
         while (y < current.height) : (y += 1) {
+            const row = @as(usize, y) * w;
+            const cur = current.cells[row .. row + w];
+            const prv = previous.cells[row .. row + w];
             var x: u16 = 0;
-            while (x < current.width) : (x += 1) {
-                const curr = current.get(x, y) orelse Cell.empty;
-                const prev = previous.get(x, y) orelse Cell.empty;
-
-                if (!curr.eql(prev)) {
-                    // Move cursor if not already there
-                    if (self.cursor_x != x or self.cursor_y != y) {
-                        try self.moveCursor(x, y);
-                    }
-                    try self.renderCell(curr);
-                    self.cursor_x = x + 1;
+            while (x < w) {
+                const changed = blk: {
+                    if (!cur[x].eql(prv[x])) break :blk true;
+                    // A head whose spacer changed (or the reverse) repaints the pair.
+                    if (cur[x].wide == .wide and x + 1 < w and !cur[x + 1].eql(prv[x + 1])) break :blk true;
+                    break :blk false;
+                };
+                if (!changed) {
+                    x += 1;
+                    continue;
                 }
+                if (cur[x].wide == .wide_spacer) {
+                    // Its head is unchanged but the spacer differs: repaint from the head.
+                    if (x > 0 and cur[x - 1].wide == .wide) {
+                        try self.moveTo(x - 1, y, w);
+                        x = x - 1 + try self.emitCell(current, x - 1, y);
+                    } else {
+                        x += 1;
+                    }
+                    continue;
+                }
+                // A tail of blanks to the end of the row is one erase.
+                if (try self.eraseTail(cur, prv, x, y, w)) break;
+                try self.moveTo(x, y, w);
+                x += try self.emitCell(current, x, y);
             }
         }
     }
 
-    fn renderCell(self: *Self, cell: Cell) !void {
-        // Skip wide char spacers
-        if (cell.isSpacer()) return;
+    /// From `x` to the end of the row every cell is a blank with the default style and at
+    /// least a few of them changed: erase to end of line instead of writing them.
+    fn eraseTail(self: *Self, cur: []const Cell, prv: []const Cell, x: u16, y: u16, w: u16) !bool {
+        var changed: u16 = 0;
+        var i = x;
+        while (i < w) : (i += 1) {
+            if (!isBlankDefault(cur[i])) return false;
+            if (!cur[i].eql(prv[i])) changed += 1;
+        }
+        if (changed < 4) return false;
+        try self.moveTo(x, y, w);
+        try self.applyStyle(.{});
+        try self.out("\x1b[K");
+        return true;
+    }
 
-        // Apply style changes
+    fn isBlankDefault(cell: Cell) bool {
+        return cell.wide == .narrow and (cell.char == ' ' or cell.char == 0) and
+            cell.marks[0] == 0 and cell.style.eql(.{});
+    }
+
+    /// Write the cell at (x, y) with the cursor already there; returns the columns it took.
+    fn emitCell(self: *Self, buffer: *const Buffer, x: u16, y: u16) !u16 {
+        const w = buffer.width;
+        const cell = buffer.cells[@as(usize, y) * w + x];
         try self.applyStyle(cell.style);
 
-        // Output character
-        if (cell.char == 0 or cell.char == ' ') {
-            try self.output.append(self.allocator, ' ');
+        var cols: u16 = 1;
+        if (cell.wide == .wide and x + 1 < w) {
+            cols = 2;
+            const cw = glyphWidth(cell.char);
+            if (cw == 2) {
+                try self.putCodepoint(cell.char);
+                try self.putMarks(cell);
+            } else if (cw == 1) {
+                // A narrow character in a wide slot: pad so the pair is still two columns.
+                try self.putCodepoint(cell.char);
+                try self.putMarks(cell);
+                try self.out(" ");
+            } else {
+                try self.out("? ");
+            }
         } else {
-            var buf: [4]u8 = undefined;
-            const len = std.unicode.utf8Encode(cell.char, &buf) catch 1;
-            try self.output.appendSlice(self.allocator, buf[0..len]);
+            const cw = glyphWidth(cell.char);
+            if (cell.wide == .wide_spacer or cell.char == 0 or cell.char == ' ') {
+                try self.out(" ");
+            } else if (cw == 1) {
+                try self.putCodepoint(cell.char);
+                try self.putMarks(cell);
+            } else {
+                try self.out("?");
+            }
         }
 
-        self.cursor_x += 1;
+        if (x + cols >= w) {
+            // The last column leaves a wrap pending: the next write needs an explicit move.
+            self.cursor_valid = false;
+        } else {
+            self.cursor_x = x + cols;
+            self.cursor_y = y;
+        }
+        return cols;
+    }
+
+    /// Width of a printable character, 0 for anything that must not be sent as itself.
+    fn glyphWidth(cp: u21) u8 {
+        if (width.isControl(cp) or width.isFormat(cp) or cp > 0x10FFFF or (cp >= 0xD800 and cp <= 0xDFFF)) return 0;
+        const cw = width.charWidth(cp);
+        return cw;
+    }
+
+    fn putMarks(self: *Self, cell: Cell) !void {
+        for (cell.markSlice()) |m| {
+            if (width.isControl(m) or width.isFormat(m)) continue;
+            if (width.charWidth(m) != 0) continue;
+            try self.putCodepoint(m);
+        }
+    }
+
+    fn putCodepoint(self: *Self, cp: u21) !void {
+        var buf: [4]u8 = undefined;
+        const len = std.unicode.utf8Encode(cp, &buf) catch {
+            try self.out("?");
+            return;
+        };
+        try self.out(buf[0..len]);
+    }
+
+    /// Move the terminal cursor to (x, y) with the shortest sequence that is safe.
+    fn moveTo(self: *Self, x: u16, y: u16, w: u16) !void {
+        _ = w;
+        if (self.cursor_valid and self.cursor_y == y) {
+            if (self.cursor_x == x) return;
+            if (x > self.cursor_x) {
+                const n = x - self.cursor_x;
+                if (n == 1) {
+                    try self.out("\x1b[C");
+                } else {
+                    try self.out("\x1b[");
+                    try self.appendNumber(n);
+                    try self.out("C");
+                }
+                self.cursor_x = x;
+                return;
+            }
+            if (x == 0) {
+                try self.out("\r");
+                self.cursor_x = 0;
+                return;
+            }
+        }
+        try self.out("\x1b[");
+        try self.appendNumber(@as(u32, y) + 1);
+        try self.output.append(self.allocator, ';');
+        try self.appendNumber(@as(u32, x) + 1);
+        try self.output.append(self.allocator, 'H');
+        self.cursor_x = x;
+        self.cursor_y = y;
+        self.cursor_valid = true;
+    }
+
+    /// Leave the cursor where the application wants it, shown; or hidden.
+    fn placeCursor(self: *Self, w: u16, h: u16) !void {
+        if (self.app_cursor) |pos| {
+            if (pos.x < w and pos.y < h) {
+                try self.moveTo(pos.x, pos.y, w);
+                if (!self.cursor_shown) {
+                    try self.out("\x1b[?25h");
+                    self.cursor_shown = true;
+                }
+                return;
+            }
+        }
+        if (self.cursor_shown) {
+            try self.out("\x1b[?25l");
+            self.cursor_shown = false;
+        }
     }
 
     fn applyStyle(self: *Self, style: Style) !void {
         if (self.current_style.eql(style)) return;
 
-        // Check if we need full reset
-        const need_reset = self.needsReset(self.current_style, style);
-
+        // Turning any attribute off needs a reset (SGR has no portable per-attribute off
+        // for all of them); a reset also returns both colors to default.
+        const need_reset = (self.current_style.attrs.toU8() & ~style.attrs.toU8()) != 0;
         if (need_reset) {
-            try self.output.appendSlice(self.allocator, "\x1b[0m");
+            try self.out("\x1b[0m");
             self.current_style = .{};
         }
 
-        // Apply attributes
         try self.applyAttrs(style.attrs);
-
-        // Apply foreground
-        if (!self.current_style.fg.eql(style.fg)) {
-            try self.applyForeground(style.fg);
-        }
-
-        // Apply background
-        if (!self.current_style.bg.eql(style.bg)) {
-            try self.applyBackground(style.bg);
-        }
-
+        if (!self.current_style.fg.eql(style.fg)) try self.applyColor(style.fg, false);
+        if (!self.current_style.bg.eql(style.bg)) try self.applyColor(style.bg, true);
         self.current_style = style;
     }
 
-    fn needsReset(self: *Self, old: Style, new: Style) bool {
-        _ = self;
-        // Need reset if any attribute is being turned off
-        const old_attrs = old.attrs.toU8();
-        const new_attrs = new.attrs.toU8();
-        return (old_attrs & ~new_attrs) != 0;
-    }
-
     fn applyAttrs(self: *Self, attrs: Attrs) !void {
-        if (attrs.bold and !self.current_style.attrs.bold) {
-            try self.output.appendSlice(self.allocator, "\x1b[1m");
-        }
-        if (attrs.dim and !self.current_style.attrs.dim) {
-            try self.output.appendSlice(self.allocator, "\x1b[2m");
-        }
-        if (attrs.italic and !self.current_style.attrs.italic) {
-            try self.output.appendSlice(self.allocator, "\x1b[3m");
-        }
-        if (attrs.underline and !self.current_style.attrs.underline) {
-            try self.output.appendSlice(self.allocator, "\x1b[4m");
-        }
-        if (attrs.blink and !self.current_style.attrs.blink) {
-            try self.output.appendSlice(self.allocator, "\x1b[5m");
-        }
-        if (attrs.reverse and !self.current_style.attrs.reverse) {
-            try self.output.appendSlice(self.allocator, "\x1b[7m");
-        }
-        if (attrs.hidden and !self.current_style.attrs.hidden) {
-            try self.output.appendSlice(self.allocator, "\x1b[8m");
-        }
-        if (attrs.strikethrough and !self.current_style.attrs.strikethrough) {
-            try self.output.appendSlice(self.allocator, "\x1b[9m");
-        }
+        const cur = self.current_style.attrs;
+        if (attrs.bold and !cur.bold) try self.out("\x1b[1m");
+        if (attrs.dim and !cur.dim) try self.out("\x1b[2m");
+        if (attrs.italic and !cur.italic) try self.out("\x1b[3m");
+        if (attrs.underline and !cur.underline) try self.out("\x1b[4m");
+        if (attrs.blink and !cur.blink) try self.out("\x1b[5m");
+        if (attrs.reverse and !cur.reverse) try self.out("\x1b[7m");
+        if (attrs.hidden and !cur.hidden) try self.out("\x1b[8m");
+        if (attrs.strikethrough and !cur.strikethrough) try self.out("\x1b[9m");
     }
 
-    fn applyForeground(self: *Self, fg: Color) !void {
-        switch (fg) {
-            .default => try self.output.appendSlice(self.allocator, "\x1b[39m"),
-            .ansi => |c| {
-                if (c < 8) {
-                    try self.appendSgr(30 + @as(u8, c));
-                } else {
-                    try self.appendSgr(90 + @as(u8, c) - 8);
-                }
+    fn applyColor(self: *Self, col: Color, bg: bool) !void {
+        switch (col) {
+            .default => try self.out(if (bg) "\x1b[49m" else "\x1b[39m"),
+            .ansi => |n| {
+                const base: u32 = if (n < 8) (if (bg) 40 else 30) else (if (bg) 100 else 90);
+                try self.out("\x1b[");
+                try self.appendNumber(base + (n & 7));
+                try self.out("m");
             },
-            .palette => |c| {
-                try self.output.appendSlice(self.allocator, "\x1b[38;5;");
-                try self.appendNumber(c);
-                try self.output.append(self.allocator, 'm');
+            .palette => |n| {
+                try self.out(if (bg) "\x1b[48;5;" else "\x1b[38;5;");
+                try self.appendNumber(n);
+                try self.out("m");
             },
-            .rgb => |c| {
+            .rgb => |rgb| {
                 if (self.true_color) {
-                    try self.output.appendSlice(self.allocator, "\x1b[38;2;");
-                    try self.appendNumber(c.r);
-                    try self.output.append(self.allocator, ';');
-                    try self.appendNumber(c.g);
-                    try self.output.append(self.allocator, ';');
-                    try self.appendNumber(c.b);
-                    try self.output.append(self.allocator, 'm');
+                    try self.out(if (bg) "\x1b[48;2;" else "\x1b[38;2;");
+                    try self.appendNumber(rgb.r);
+                    try self.out(";");
+                    try self.appendNumber(rgb.g);
+                    try self.out(";");
+                    try self.appendNumber(rgb.b);
+                    try self.out("m");
                 } else {
-                    // Fallback to 256-color
-                    try self.output.appendSlice(self.allocator, "\x1b[38;5;");
-                    try self.appendNumber(fg.to256());
-                    try self.output.append(self.allocator, 'm');
+                    try self.out(if (bg) "\x1b[48;5;" else "\x1b[38;5;");
+                    try self.appendNumber(col.to256());
+                    try self.out("m");
                 }
             },
         }
-    }
-
-    fn applyBackground(self: *Self, bg: Color) !void {
-        switch (bg) {
-            .default => try self.output.appendSlice(self.allocator, "\x1b[49m"),
-            .ansi => |c| {
-                if (c < 8) {
-                    try self.appendSgr(40 + @as(u8, c));
-                } else {
-                    try self.appendSgr(100 + @as(u8, c) - 8);
-                }
-            },
-            .palette => |c| {
-                try self.output.appendSlice(self.allocator, "\x1b[48;5;");
-                try self.appendNumber(c);
-                try self.output.append(self.allocator, 'm');
-            },
-            .rgb => |c| {
-                if (self.true_color) {
-                    try self.output.appendSlice(self.allocator, "\x1b[48;2;");
-                    try self.appendNumber(c.r);
-                    try self.output.append(self.allocator, ';');
-                    try self.appendNumber(c.g);
-                    try self.output.append(self.allocator, ';');
-                    try self.appendNumber(c.b);
-                    try self.output.append(self.allocator, 'm');
-                } else {
-                    try self.output.appendSlice(self.allocator, "\x1b[48;5;");
-                    try self.appendNumber(bg.to256());
-                    try self.output.append(self.allocator, 'm');
-                }
-            },
-        }
-    }
-
-    fn appendSgr(self: *Self, code: u8) !void {
-        try self.output.appendSlice(self.allocator, "\x1b[");
-        try self.appendNumber(code);
-        try self.output.append(self.allocator, 'm');
     }
 
     fn appendNumber(self: *Self, n: anytype) !void {
         var buf: [10]u8 = undefined;
         var val: u32 = @intCast(n);
         var len: usize = 0;
-
         if (val == 0) {
             try self.output.append(self.allocator, '0');
             return;
         }
-
         while (val > 0) {
             buf[len] = @intCast('0' + val % 10);
             val /= 10;
             len += 1;
         }
-
-        // Reverse
         var i: usize = 0;
         while (i < len) : (i += 1) {
             try self.output.append(self.allocator, buf[len - 1 - i]);
         }
     }
-
-    fn moveCursor(self: *Self, x: u16, y: u16) !void {
-        // CUP - Cursor Position (1-indexed)
-        try self.output.appendSlice(self.allocator, "\x1b[");
-        try self.appendNumber(y + 1);
-        try self.output.append(self.allocator, ';');
-        try self.appendNumber(x + 1);
-        try self.output.append(self.allocator, 'H');
-        self.cursor_x = x;
-        self.cursor_y = y;
-    }
-
-    fn copyBuffer(self: *Self, dest: *Buffer, src: *const Buffer) void {
-        _ = self;
-        const copy_w = @min(dest.width, src.width);
-        const copy_h = @min(dest.height, src.height);
-        var y: u16 = 0;
-        while (y < copy_h) : (y += 1) {
-            const dest_row = @as(usize, y) * dest.width;
-            const src_row = @as(usize, y) * src.width;
-            @memcpy(dest.cells[dest_row..][0..copy_w], src.cells[src_row..][0..copy_w]);
-        }
-    }
-
-    fn flush(self: *Self) !void {
-        if (self.output.items.len == 0) return;
-        _ = std.c.write(self.term_fd, self.output.items.ptr, self.output.items.len);
-    }
 };
 
-/// Terminal mode management
+/// Terminal mode management for the controlling terminal (stdin/stdout).
 pub const TerminalMode = struct {
-    orig_termios: ?std.posix.termios = null,
-    fd: std.posix.fd_t,
+    raw: ?platform.RawMode = null,
+    fd: i32,
 
     const Self = @This();
 
     pub fn init() Self {
-        return .{ .fd = std.posix.STDIN_FILENO };
+        return .{ .fd = platform.stdin_fd };
     }
 
-    /// Enter raw mode
+    /// Enter raw mode (no-op when stdin is not a terminal)
     pub fn enterRaw(self: *Self) !void {
-        self.orig_termios = std.posix.tcgetattr(self.fd) catch null;
-
-        if (self.orig_termios) |orig| {
-            var raw = orig;
-
-            // Input flags
-            raw.iflag.IGNBRK = false;
-            raw.iflag.BRKINT = false;
-            raw.iflag.PARMRK = false;
-            raw.iflag.ISTRIP = false;
-            raw.iflag.INLCR = false;
-            raw.iflag.IGNCR = false;
-            raw.iflag.ICRNL = false;
-            raw.iflag.IXON = false;
-
-            // Output flags
-            raw.oflag.OPOST = false;
-
-            // Local flags
-            raw.lflag.ECHO = false;
-            raw.lflag.ECHONL = false;
-            raw.lflag.ICANON = false;
-            raw.lflag.ISIG = false;
-            raw.lflag.IEXTEN = false;
-
-            // Control flags
-            raw.cflag.CSIZE = .CS8;
-            raw.cflag.PARENB = false;
-
-            // Control chars
-            raw.cc[@intFromEnum(std.posix.V.MIN)] = 0;
-            raw.cc[@intFromEnum(std.posix.V.TIME)] = 1;
-
-            try std.posix.tcsetattr(self.fd, .NOW, raw);
-        }
+        self.raw = platform.RawMode.enter(self.fd);
     }
 
     /// Exit raw mode
     pub fn exitRaw(self: *Self) void {
-        if (self.orig_termios) |orig| {
-            std.posix.tcsetattr(self.fd, .NOW, orig) catch {};
-            self.orig_termios = null;
-        }
+        if (self.raw) |*r| r.restore();
+        self.raw = null;
     }
 
-    /// Enter alternate screen
     pub fn enterAltScreen(self: *Self) void {
         _ = self;
-        const seq = "\x1b[?1049h";
-        _ = std.c.write(std.posix.STDOUT_FILENO, seq, seq.len);
+        send("\x1b[?1049h");
     }
 
-    /// Exit alternate screen
     pub fn exitAltScreen(self: *Self) void {
         _ = self;
-        const seq = "\x1b[?1049l";
-        _ = std.c.write(std.posix.STDOUT_FILENO, seq, seq.len);
+        send("\x1b[?1049l");
     }
 
     /// Enable mouse tracking (SGR mode)
     pub fn enableMouse(self: *Self) void {
         _ = self;
-        // Enable button events, drag events, and SGR encoding
-        const seq = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
-        _ = std.c.write(std.posix.STDOUT_FILENO, seq, seq.len);
+        send("\x1b[?1000h\x1b[?1002h\x1b[?1006h");
     }
 
-    /// Disable mouse tracking
     pub fn disableMouse(self: *Self) void {
         _ = self;
-        const seq = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
-        _ = std.c.write(std.posix.STDOUT_FILENO, seq, seq.len);
+        send("\x1b[?1006l\x1b[?1002l\x1b[?1000l");
     }
 
-    /// Enable focus tracking
     pub fn enableFocus(self: *Self) void {
         _ = self;
-        const seq = "\x1b[?1004h";
-        _ = std.c.write(std.posix.STDOUT_FILENO, seq, seq.len);
+        send("\x1b[?1004h");
     }
 
-    /// Disable focus tracking
     pub fn disableFocus(self: *Self) void {
         _ = self;
-        const seq = "\x1b[?1004l";
-        _ = std.c.write(std.posix.STDOUT_FILENO, seq, seq.len);
+        send("\x1b[?1004l");
     }
 
-    /// Clear screen
+    pub fn enableBracketedPaste(self: *Self) void {
+        _ = self;
+        send("\x1b[?2004h");
+    }
+
+    pub fn disableBracketedPaste(self: *Self) void {
+        _ = self;
+        send("\x1b[?2004l");
+    }
+
     pub fn clearScreen(self: *Self) void {
         _ = self;
-        const seq = "\x1b[2J\x1b[H";
-        _ = std.c.write(std.posix.STDOUT_FILENO, seq, seq.len);
+        send("\x1b[2J\x1b[H");
+    }
+
+    fn send(seq: []const u8) void {
+        platform.writeAll(platform.stdout_fd, seq) catch {};
     }
 };
 
 test "Renderer basic" {
     var renderer = Renderer.init(std.testing.allocator);
     defer renderer.deinit();
-
     var buf = try Buffer.init(std.testing.allocator, 10, 5);
     defer buf.deinit();
-
     _ = buf.writeStr(0, 0, "Hello", Style.default);
+    const bytes = try renderer.frame(&buf);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, "Hello") != null);
+}
 
-    // Can't actually test terminal output in unit tests
-    // Just verify no crashes
+test "audit: control characters in a cell never reach the terminal" {
+    var renderer = Renderer.init(std.testing.allocator);
+    defer renderer.deinit();
+    var buf = try Buffer.init(std.testing.allocator, 3, 1);
+    defer buf.deinit();
+    buf.set(0, 0, Cell.init(0x07));
+    buf.set(1, 0, Cell.init(0x9B));
+    try renderer.renderFull(&buf);
+    try std.testing.expect(std.mem.indexOfScalar(u8, renderer.output.items, 0x07) == null);
+    try std.testing.expect(std.mem.indexOf(u8, renderer.output.items, "\xC2\x9B") == null);
+}
+
+test "an unchanged frame is zero bytes" {
+    var renderer = Renderer.init(std.testing.allocator);
+    defer renderer.deinit();
+    var buf = try Buffer.init(std.testing.allocator, 10, 3);
+    defer buf.deinit();
+    _ = buf.writeStr(0, 1, "abc", Style.default);
+    renderer.setCursor(.{ .x = 3, .y = 1 });
+    _ = try renderer.frame(&buf);
+    try std.testing.expectEqual(@as(usize, 0), (try renderer.frame(&buf)).len);
+    renderer.sync_output = true;
+    try std.testing.expectEqual(@as(usize, 0), (try renderer.frame(&buf)).len);
+}
+
+test "an ordinary frame never clears the screen; a resize does" {
+    var renderer = Renderer.init(std.testing.allocator);
+    defer renderer.deinit();
+    var a = try Buffer.init(std.testing.allocator, 10, 3);
+    defer a.deinit();
+    _ = try renderer.frame(&a);
+    _ = a.writeStr(0, 0, "x", Style.default);
+    const diff = try renderer.frame(&a);
+    try std.testing.expect(std.mem.indexOf(u8, diff, "\x1b[2J") == null);
+    var b = try Buffer.init(std.testing.allocator, 12, 3);
+    defer b.deinit();
+    const resized = try renderer.frame(&b);
+    try std.testing.expect(std.mem.indexOf(u8, resized, "\x1b[2J") != null);
+}
+
+test "synchronized output brackets a frame that has changes" {
+    var renderer = Renderer.init(std.testing.allocator);
+    defer renderer.deinit();
+    renderer.sync_output = true;
+    var a = try Buffer.init(std.testing.allocator, 4, 1);
+    defer a.deinit();
+    _ = a.writeStr(0, 0, "hi", Style.default);
+    const bytes = try renderer.frame(&a);
+    try std.testing.expect(std.mem.startsWith(u8, bytes, "\x1b[?2026h"));
+    try std.testing.expect(std.mem.endsWith(u8, bytes, "\x1b[?2026l"));
 }

@@ -1,12 +1,14 @@
 //! Application runner
 //!
-//! Main entry point for TUI applications. Handles terminal setup,
-//! event loop, and widget rendering.
+//! Main entry point for callback-style TUI applications: sets the terminal up, waits for
+//! input or the tick, hands events to the event callback, and redraws through the
+//! differential renderer.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
 const input = @import("../input/input.zig");
 const render = @import("../render/render.zig");
+const terminal = @import("terminal.zig");
 
 pub const Buffer = core.Buffer;
 pub const Size = core.Size;
@@ -15,6 +17,7 @@ pub const Event = input.Event;
 pub const Parser = input.Parser;
 pub const Renderer = render.Renderer;
 pub const TerminalMode = render.TerminalMode;
+pub const Terminal = terminal.Terminal;
 
 /// Application configuration
 pub const Config = struct {
@@ -34,9 +37,7 @@ pub const Config = struct {
 pub const Application = struct {
     allocator: std.mem.Allocator,
     config: Config,
-    term_mode: TerminalMode,
     renderer: Renderer,
-    parser: Parser,
     buffer: Buffer,
     running: bool,
     size: Size,
@@ -52,13 +53,10 @@ pub const Application = struct {
     /// Create a new application
     pub fn init(allocator: std.mem.Allocator, config: Config) !Self {
         const size = detectTerminalSize() orelse config.default_size;
-
         return Self{
             .allocator = allocator,
             .config = config,
-            .term_mode = TerminalMode.init(),
             .renderer = Renderer.init(allocator),
-            .parser = Parser{},
             .buffer = try Buffer.init(allocator, size.width, size.height),
             .running = false,
             .size = size,
@@ -91,38 +89,59 @@ pub const Application = struct {
 
     /// Start the application
     pub fn run(self: *Self) !void {
-        // Setup terminal
-        try self.term_mode.enterRaw();
-        // Use defer (not errdefer) to ensure cleanup on ANY exit including panics
-        defer self.term_mode.exitRaw();
+        var term = try Terminal.init(.{
+            .alt_screen = self.config.alt_screen,
+            .mouse = self.config.mouse_enabled,
+            .focus = self.config.focus_tracking,
+            .default_size = self.config.default_size,
+        });
+        defer term.deinit();
 
-        if (self.config.alt_screen) {
-            self.term_mode.enterAltScreen();
-        }
-        defer if (self.config.alt_screen) self.term_mode.exitAltScreen();
-
-        if (self.config.mouse_enabled) {
-            self.term_mode.enableMouse();
-        }
-        defer if (self.config.mouse_enabled) self.term_mode.disableMouse();
-
-        if (self.config.focus_tracking) {
-            self.term_mode.enableFocus();
-        }
-        defer if (self.config.focus_tracking) self.term_mode.disableFocus();
-
-        self.term_mode.clearScreen();
-
+        try self.applySize(term.size);
+        self.renderer.invalidate();
         self.running = true;
 
-        // Main event loop
         while (self.running) {
-            // Render
+            self.renderer.sync_output = term.sync_supported;
             try self.renderFrame();
 
-            // Process input
-            try self.processInput();
+            const tick: ?u32 = if (self.config.tick_rate_ms > 0) self.config.tick_rate_ms else null;
+            var got_input = false;
+            var ctx = Ctx{ .app = self, .got_input = &got_input };
+            const r = try term.wait(tick, null, &ctx, Ctx.onEvent);
+            if (r.eof) self.running = false;
+            if (!got_input and tick != null and self.running) {
+                if (!self.handleEvent(.tick)) self.running = false;
+            }
         }
+    }
+
+    const Ctx = struct {
+        app: *Self,
+        got_input: *bool,
+
+        fn onEvent(ctx: *Ctx, ev: Event) void {
+            const self = ctx.app;
+            if (!self.running) return;
+            switch (ev) {
+                .resize => |r| {
+                    self.applySize(.{ .width = r.width, .height = r.height }) catch {
+                        self.running = false;
+                        return;
+                    };
+                },
+                else => ctx.got_input.* = true,
+            }
+            if (!self.handleEvent(ev)) self.running = false;
+        }
+    };
+
+    fn applySize(self: *Self, size: Size) !void {
+        if (size.width == self.size.width and size.height == self.size.height and
+            self.buffer.width == size.width and self.buffer.height == size.height) return;
+        self.size = size;
+        try self.buffer.resize(size.width, size.height);
+        try self.renderer.handleResize(size.width, size.height);
     }
 
     /// Stop the application
@@ -146,87 +165,11 @@ pub const Application = struct {
     }
 
     fn renderFrame(self: *Self) !void {
-        // Check for terminal resize
-        if (detectTerminalSize()) |new_size| {
-            if (new_size.width != self.size.width or new_size.height != self.size.height) {
-                self.size = new_size;
-                try self.buffer.resize(new_size.width, new_size.height);
-                self.renderer.invalidate(); // Force full redraw
-                // Notify user of resize
-                _ = self.handleEvent(.{ .resize = .{ .width = new_size.width, .height = new_size.height } });
-            }
-        }
-
-        // Clear buffer
         self.buffer.clear();
-
-        // Call user render function
         if (self.render_fn) |render_fn| {
             render_fn(&self.buffer, self.size);
         }
-
-        // Render to terminal
         try self.renderer.render(&self.buffer);
-    }
-
-    fn processInput(self: *Self) !void {
-        var buf: [64]u8 = undefined;
-
-        // Non-blocking read with poll
-        const POLLIN: i16 = 0x0001;
-        const POLLHUP: i16 = 0x0010;
-
-        var fds = [_]std.posix.pollfd{
-            .{
-                .fd = std.posix.STDIN_FILENO,
-                .events = POLLIN,
-                .revents = 0,
-            },
-        };
-
-        const timeout: i32 = if (self.config.tick_rate_ms > 0)
-            @intCast(self.config.tick_rate_ms)
-        else
-            100;
-
-        const poll_result = std.posix.poll(&fds, timeout) catch return;
-        if (poll_result == 0) {
-            // Timeout - send tick event
-            if (self.config.tick_rate_ms > 0) {
-                _ = self.handleEvent(.tick);
-            }
-            return;
-        }
-
-        if ((fds[0].revents & POLLIN) != 0) {
-            const n = std.posix.read(std.posix.STDIN_FILENO, &buf) catch return;
-            if (n == 0) return;
-
-            // Parse input bytes
-            for (buf[0..n]) |byte| {
-                if (self.parser.feed(byte)) |event| {
-                    if (!self.handleEvent(event)) {
-                        self.running = false;
-                        return;
-                    }
-                }
-            }
-        }
-
-        // Check for SIGWINCH (terminal resize)
-        if ((fds[0].revents & POLLHUP) != 0) {
-            if (detectTerminalSize()) |new_size| {
-                if (new_size.width != self.size.width or new_size.height != self.size.height) {
-                    self.size = new_size;
-                    try self.buffer.resize(new_size.width, new_size.height);
-                    try self.renderer.handleResize(new_size.width, new_size.height);
-                    _ = self.handleEvent(.{ .resize = .{
-                        .width = new_size.width,
-                        .height = new_size.height,
-                    } });
-                }
-            }
-        }
     }
 
     fn handleEvent(self: *Self, event: Event) bool {
@@ -234,47 +177,20 @@ pub const Application = struct {
         if (event.isCtrlC()) {
             return false;
         }
-
-        // Call user event handler
         if (self.event_fn) |event_fn| {
             return event_fn(event);
         }
-
         return true;
-    }
-
-    fn cleanup(self: *Self) void {
-        if (self.config.focus_tracking) {
-            self.term_mode.disableFocus();
-        }
-        if (self.config.mouse_enabled) {
-            self.term_mode.disableMouse();
-        }
-        if (self.config.alt_screen) {
-            self.term_mode.exitAltScreen();
-        }
-        self.term_mode.exitRaw();
     }
 };
 
-/// Detect terminal size using ioctl(TIOCGWINSZ).
-///
-/// Uses the portable `std.posix` winsize layout and the per-OS `TIOCGWINSZ`
-/// request value (`std.posix.T.IOCGWINSZ`) via the libc `ioctl`, so this works
-/// on macOS/BSD as well as Linux. The previous implementation hardcoded the
-/// Linux x86 request number (0x5413) and issued it through `std.os.linux.ioctl`,
-/// which silently failed on darwin and left every app stuck at default_size.
+/// The terminal's size from TIOCGWINSZ on stdout (then stdin), or null.
 fn detectTerminalSize() ?Size {
-    var ws: std.posix.winsize = .{ .row = 0, .col = 0, .xpixel = 0, .ypixel = 0 };
-    const result = std.c.ioctl(std.posix.STDOUT_FILENO, std.posix.T.IOCGWINSZ, &ws);
-    if (result == 0 and ws.col > 0 and ws.row > 0) {
-        return .{ .width = ws.col, .height = ws.row };
-    }
-    return null;
+    const platform = @import("../platform/platform.zig");
+    const ws = platform.windowSize(platform.stdout_fd) orelse platform.windowSize(platform.stdin_fd) orelse return null;
+    return .{ .width = ws.cols, .height = ws.rows };
 }
 
 test "Application init" {
-    // Can't fully test without terminal
-    // Just verify struct creation
     _ = Config{};
 }
