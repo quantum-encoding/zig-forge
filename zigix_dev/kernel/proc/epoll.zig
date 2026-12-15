@@ -134,14 +134,14 @@ pub fn checkFdReadiness(fds: *[fd_table.MAX_FDS]?*vfs.FileDescription, fd: u32, 
 
     if (file_type == vfs.S_IFIFO) {
         // Pipe
-        ready = pipe.checkReadiness(inode);
+        ready = pipe.checkReadiness(inode, desc.flags & vfs.O_ACCMODE);
     } else if (file_type == socket.S_IFSOCK) {
         // Socket
         ready = socket.checkReadiness(inode);
-    } else if (file_type == 0o020000 and inode.ino == 0) {
-        // The serial console: readable only when input is buffered
+    } else if (inode.ops == &fd_table.serial_ops) {
+        // The console (fd 0-2, /dev/serial0): readable when a read would not wait
         ready = EPOLLOUT;
-        if (serial.rxAvailable()) ready |= EPOLLIN;
+        if (@import("../drivers/tty.zig").readable()) ready |= EPOLLIN;
     } else {
         // Regular file or other — always ready
         ready = EPOLLIN | EPOLLOUT;
@@ -172,7 +172,13 @@ pub fn wakeAllWaiters() void {
 
 /// epoll_create1(flags) → fd — nr 291
 pub fn sysEpollCreate1(frame: *idt.InterruptFrame) void {
-    // flags (frame.rdi) ignored for MVP (EPOLL_CLOEXEC not needed)
+    // EPOLL_CLOEXEC is the only flag there is.
+    const EPOLL_CLOEXEC: u64 = 0o2000000;
+    const cloexec = frame.rdi & EPOLL_CLOEXEC != 0;
+    if (frame.rdi & ~EPOLL_CLOEXEC != 0) {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
 
     const current = scheduler.currentProcess() orelse {
         frame.rax = @bitCast(@as(i64, -errno.ESRCH));
@@ -199,6 +205,7 @@ pub fn sysEpollCreate1(frame: *idt.InterruptFrame) void {
         frame.rax = @bitCast(@as(i64, -errno.EMFILE));
         return;
     };
+    current.fd_cloexec[fd_num] = cloexec;
 
     frame.rax = fd_num;
 }

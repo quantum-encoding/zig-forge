@@ -426,9 +426,394 @@ fn simdHold(pattern: u64, iters: u64) bool {
 /// address space, unlike mmap'd memory.
 var cow_static_page: [4096]u8 align(4096) = @splat(0);
 
+/// [tty-test]: the console as a terminal, through the calls a full-screen
+/// program (zig-tui) makes. Typed input is simulated with TIOCSTI, and what
+/// the line sends back (echo) is measured with the transmit counter of
+/// TIOCGICOUNT. Probes that read run in a child with a deadline, so a kernel
+/// that blocks where it should not fails the check instead of the boot.
+const Tty = struct {
+    // Linux ioctl numbers (the same on x86_64 and aarch64).
+    const TCGETS: u64 = 0x5401;
+    const TCSETS: u64 = 0x5402;
+    const TCSETSW: u64 = 0x5403;
+    const TCSETSF: u64 = 0x5404;
+    const TIOCGPGRP: u64 = 0x540F;
+    const TIOCSPGRP: u64 = 0x5410;
+    const TIOCSTI: u64 = 0x5412;
+    const TIOCGWINSZ: u64 = 0x5413;
+    const TIOCSWINSZ: u64 = 0x5414;
+    const FIONREAD: u64 = 0x541B;
+    const TIOCGICOUNT: u64 = 0x545D;
+
+    // struct termios as the kernel copies it: four u32 flag words, c_line,
+    // c_cc[19]; 36 bytes.
+    const SIZE: usize = 36;
+    const IFLAG: usize = 0;
+    const OFLAG: usize = 4;
+    const CFLAG: usize = 8;
+    const LFLAG: usize = 12;
+    const CC: usize = 17;
+    const VINTR: usize = 0;
+    const VERASE: usize = 2;
+    const VKILL: usize = 3;
+    const VEOF: usize = 4;
+    const VTIME: usize = 5;
+    const VMIN: usize = 6;
+
+    const IGNBRK: u32 = 0o1;
+    const BRKINT: u32 = 0o2;
+    const PARMRK: u32 = 0o10;
+    const ISTRIP: u32 = 0o40;
+    const INLCR: u32 = 0o100;
+    const IGNCR: u32 = 0o200;
+    const ICRNL: u32 = 0o400;
+    const IXON: u32 = 0o2000;
+    const OPOST: u32 = 0o1;
+    const ONLCR: u32 = 0o4;
+    const CSIZE: u32 = 0o60;
+    const CS8: u32 = 0o60;
+    const PARENB: u32 = 0o400;
+    const ISIG: u32 = 0o1;
+    const ICANON: u32 = 0o2;
+    const ECHO: u32 = 0o10;
+    const ECHONL: u32 = 0o100;
+    const IEXTEN: u32 = 0o100000;
+
+    const ENOTTY: isize = -25;
+    const EFAULT: isize = -14;
+    const EPERM: isize = -1;
+    const EAGAIN: isize = -11;
+    const ESRCH: isize = -3;
+    const SIGINT: u64 = 2;
+    const SIGWINCH: u64 = 28;
+
+    /// The console's settings when the test started; put back after every probe.
+    var orig: [SIZE]u8 = @splat(0);
+    var have_orig = false;
+    var winch_seen: u32 = 0;
+
+    fn get(fd: u64, t: *[SIZE]u8) isize {
+        return sys.ioctl(fd, TCGETS, @intFromPtr(t));
+    }
+
+    fn set(req: u64, t: *const [SIZE]u8) isize {
+        return sys.ioctl(0, req, @intFromPtr(t));
+    }
+
+    fn word(t: *const [SIZE]u8, off: usize) u32 {
+        return @as(u32, t[off]) | (@as(u32, t[off + 1]) << 8) | (@as(u32, t[off + 2]) << 16) | (@as(u32, t[off + 3]) << 24);
+    }
+
+    fn setWord(t: *[SIZE]u8, off: usize, v: u32) void {
+        t[off] = @truncate(v);
+        t[off + 1] = @truncate(v >> 8);
+        t[off + 2] = @truncate(v >> 16);
+        t[off + 3] = @truncate(v >> 24);
+    }
+
+    /// zig-tui's raw mode (cfmakeraw): no line editing, echo, signals or
+    /// translation; a read waits for one byte.
+    fn raw(vmin: u8, vtime: u8) [SIZE]u8 {
+        var t = orig;
+        setWord(&t, IFLAG, word(&t, IFLAG) & ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON));
+        setWord(&t, OFLAG, word(&t, OFLAG) & ~OPOST);
+        setWord(&t, LFLAG, word(&t, LFLAG) & ~(ECHO | ECHONL | ICANON | ISIG | IEXTEN));
+        setWord(&t, CFLAG, (word(&t, CFLAG) & ~(CSIZE | PARENB)) | CS8);
+        t[CC + VMIN] = vmin;
+        t[CC + VTIME] = vtime;
+        return t;
+    }
+
+    fn enterRaw(vmin: u8, vtime: u8) bool {
+        const t = raw(vmin, vtime);
+        return set(TCSETSF, &t) == 0;
+    }
+
+    /// Put the console back as it was, dropping anything a probe left typed.
+    fn restore() void {
+        if (have_orig) _ = set(TCSETSF, &orig);
+    }
+
+    /// Simulate typing `bytes` on the console.
+    fn inject(bytes: []const u8) bool {
+        for (bytes) |*b| {
+            if (sys.ioctl(0, TIOCSTI, @intFromPtr(b)) != 0) return false;
+        }
+        return true;
+    }
+
+    /// Bytes the console line has sent (serial_icounter_struct.tx).
+    fn txCount() ?u32 {
+        var ic: [80]u8 align(4) = @splat(0);
+        if (sys.ioctl(0, TIOCGICOUNT, @intFromPtr(&ic)) != 0) return null;
+        return @as(u32, ic[20]) | (@as(u32, ic[21]) << 8) | (@as(u32, ic[22]) << 16) | (@as(u32, ic[23]) << 24);
+    }
+
+    fn pollIn(ms: i64) isize {
+        var pfd = [1]sys.PollFd{.{ .fd = 0, .events = sys.POLLIN, .revents = 0 }};
+        const n = sys.ppoll(&pfd, 1, ms);
+        if (n == 1 and pfd[0].revents & sys.POLLIN == 0) return -1;
+        return n;
+    }
+
+    /// rows, cols, xpixel, ypixel
+    fn getSize(fd: u64) ?[4]u16 {
+        var ws: [4]u16 = .{ 0, 0, 0, 0 };
+        if (sys.ioctl(fd, TIOCGWINSZ, @intFromPtr(&ws)) != 0) return null;
+        return ws;
+    }
+
+    fn setSize(ws: [4]u16) isize {
+        return sys.ioctl(0, TIOCSWINSZ, @intFromPtr(&ws));
+    }
+
+    fn eql(a: []const u8, b: []const u8) bool {
+        return std.mem.eql(u8, a, b);
+    }
+
+    fn onWinch(_: i32) callconv(.c) void {
+        winch_seen += 1;
+    }
+
+    fn onInterrupt(_: i32) callconv(.c) void {
+        sys.exit(0);
+    }
+
+    /// Install `handler` the way a C library does: with SA_RESTORER.
+    fn catchSignal(sig: u64, handler: *const fn (i32) callconv(.c) void) bool {
+        const SA_RESTORER: u64 = 0x04000000;
+        var act: [4]u64 = .{ @intFromPtr(handler), SA_RESTORER, @intFromPtr(&sigReturn), 0 };
+        return sys.rt_sigaction(sig, @intFromPtr(&act), 0) == 0;
+    }
+
+    /// Return from a signal handler: rt_sigreturn.
+    fn sigReturn() callconv(.naked) noreturn {
+        if (comptime is_x86) {
+            asm volatile ("mov $15, %%eax\nint $0x80");
+        } else {
+            asm volatile ("mov x8, #139\nsvc #0");
+        }
+    }
+
+    // -- Probes: each runs in a child and exits 0 when the kernel got it right.
+
+    fn rawPollEmpty() u64 {
+        if (!enterRaw(1, 0)) return 1;
+        return if (pollIn(0) == 0) 0 else 2;
+    }
+
+    fn rawOneByte() u64 {
+        if (!enterRaw(1, 0)) return 1;
+        if (!inject("k")) return 2;
+        if (pollIn(2000) != 1) return 3;
+        var buf: [64]u8 = undefined;
+        return if (sys.read(0, &buf, buf.len) == 1 and buf[0] == 'k') 0 else 4;
+    }
+
+    fn rawNoEcho() u64 {
+        if (!enterRaw(1, 0)) return 1;
+        const before = txCount() orelse return 2;
+        if (!inject("qz")) return 3;
+        const after = txCount() orelse return 4;
+        var buf: [8]u8 = undefined;
+        if (pollIn(2000) != 1 or sys.read(0, &buf, buf.len) != 2) return 5;
+        return if (after == before) 0 else 6;
+    }
+
+    fn rawControlBytes() u64 {
+        if (!enterRaw(1, 0)) return 1;
+        if (!inject("\r\x03\x04")) return 2;
+        if (pollIn(2000) != 1) return 3;
+        var buf: [8]u8 = undefined;
+        return if (sys.read(0, &buf, buf.len) == 3 and eql(buf[0..3], "\r\x03\x04")) 0 else 4;
+    }
+
+    fn rawEscapeSequence() u64 {
+        if (!enterRaw(1, 0)) return 1;
+        if (!inject("\x1b[A")) return 2;
+        if (pollIn(2000) != 1) return 3;
+        var buf: [64]u8 = undefined;
+        return if (sys.read(0, &buf, buf.len) == 3 and eql(buf[0..3], "\x1b[A")) 0 else 4;
+    }
+
+    fn outputTranslation() u64 {
+        // Canonical (ONLCR): "\n" goes out as "\r\n"; raw: as itself.
+        const t0 = txCount() orelse return 1;
+        _ = sys.write(1, "\n", 1);
+        const t1 = txCount() orelse return 2;
+        if (!enterRaw(1, 0)) return 3;
+        _ = sys.write(1, "\n", 1);
+        const t2 = txCount() orelse return 4;
+        _ = set(TCSETSF, &orig);
+        if (t1 -% t0 != 2) return 5;
+        return if (t2 -% t1 == 1) 0 else 6;
+    }
+
+    fn vmin0vtime0() u64 {
+        if (!enterRaw(0, 0)) return 1;
+        var buf: [8]u8 = undefined;
+        return if (sys.read(0, &buf, buf.len) == 0) 0 else 2;
+    }
+
+    fn vmin0vtime2() u64 {
+        if (!enterRaw(0, 2)) return 1;
+        var buf: [8]u8 = undefined;
+        const t0 = sys.monotonicMs();
+        if (sys.read(0, &buf, buf.len) != 0) return 2;
+        const waited = sys.monotonicMs() - t0;
+        if (waited < 150) return 3;
+        return if (waited < 2000) 0 else 4;
+    }
+
+    fn blockingRead() u64 {
+        if (!enterRaw(1, 0)) return 1;
+        var buf: [8]u8 = undefined;
+        return if (sys.read(0, &buf, buf.len) == 1 and buf[0] == 'w') 0 else 2;
+    }
+
+    fn fionread() u64 {
+        if (!enterRaw(1, 0)) return 1;
+        if (!inject("abc")) return 2;
+        var n: u32 = 0;
+        if (sys.ioctl(0, FIONREAD, @intFromPtr(&n)) != 0) return 3;
+        if (n != 3) return 4;
+        var buf: [8]u8 = undefined;
+        return if (sys.read(0, &buf, buf.len) == 3) 0 else 5;
+    }
+
+    fn nonblockEmpty() u64 {
+        const F_GETFL: u64 = 3;
+        const F_SETFL: u64 = 4;
+        const O_NONBLOCK: u64 = 0o4000;
+        if (!enterRaw(1, 0)) return 1;
+        const fl = sys.fcntl(0, F_GETFL, 0);
+        if (fl < 0) return 2;
+        if (sys.fcntl(0, F_SETFL, @as(u64, @intCast(fl)) | O_NONBLOCK) != 0) return 3;
+        var buf: [8]u8 = undefined;
+        const r = sys.read(0, &buf, buf.len);
+        _ = sys.fcntl(0, F_SETFL, @intCast(fl));
+        return if (r == EAGAIN) 0 else 4;
+    }
+
+    fn canonLine() u64 {
+        if (set(TCSETSF, &orig) != 0) return 1;
+        puts("[tty-test] a typed line, echoed: ");
+        if (!inject("seen")) return 2;
+        if (pollIn(100) != 0) return 3; // no line yet
+        if (!inject("\r")) return 4; // Enter: CR, read as NL (ICRNL)
+        if (pollIn(2000) != 1) return 5;
+        var buf: [64]u8 = undefined;
+        return if (sys.read(0, &buf, buf.len) == 5 and eql(buf[0..5], "seen\n")) 0 else 6;
+    }
+
+    fn canonEcho() u64 {
+        if (set(TCSETSF, &orig) != 0) return 1;
+        puts("[tty-test] echo count of a typed line: ");
+        const before = txCount() orelse return 2;
+        if (!inject("seen\r")) return 3;
+        const after = txCount() orelse return 4;
+        var buf: [64]u8 = undefined;
+        if (pollIn(2000) != 1 or sys.read(0, &buf, buf.len) != 5) return 5;
+        return if (after -% before == 6) 0 else 6; // "seen\r\n"
+    }
+
+    fn canonEditing() u64 {
+        if (set(TCSETSF, &orig) != 0) return 1;
+        puts("[tty-test] line editing, echoed: ");
+        if (!inject("abX\x7f\r")) return 2;
+        var buf: [64]u8 = undefined;
+        if (pollIn(2000) != 1) return 3;
+        if (!(sys.read(0, &buf, buf.len) == 3 and eql(buf[0..3], "ab\n"))) return 4;
+        puts("[tty-test] line kill, echoed: ");
+        if (!inject("junk\x15ok\r")) return 5;
+        if (pollIn(2000) != 1) return 6;
+        return if (sys.read(0, &buf, buf.len) == 3 and eql(buf[0..3], "ok\n")) 0 else 7;
+    }
+
+    fn canonEof() u64 {
+        if (set(TCSETSF, &orig) != 0) return 1;
+        if (!inject("\x04")) return 2;
+        var buf: [64]u8 = undefined;
+        if (pollIn(2000) != 1) return 3;
+        if (sys.read(0, &buf, buf.len) != 0) return 4;
+        if (!inject("hi\x04")) return 5;
+        if (pollIn(2000) != 1) return 6;
+        return if (sys.read(0, &buf, buf.len) == 2 and eql(buf[0..2], "hi")) 0 else 7;
+    }
+
+    /// In its own process group, made the foreground one.
+    fn becomeForeground() bool {
+        if (sys.setpgid(0, 0) != 0) return false;
+        var pg: u32 = @truncate(sys.getpid());
+        return sys.ioctl(0, TIOCSPGRP, @intFromPtr(&pg)) == 0;
+    }
+
+    /// The handler exits 0; reaching the end means SIGINT never came.
+    fn interruptChar() u64 {
+        if (!catchSignal(SIGINT, &onInterrupt)) return 1;
+        if (set(TCSETSF, &orig) != 0) return 2;
+        if (!becomeForeground()) return 3;
+        if (!inject("\x03")) return 4;
+        _ = sys.sleepMs(500);
+        return 5;
+    }
+
+    /// The handler returns: the process carries on after it.
+    fn winchCaught() u64 {
+        if (!catchSignal(SIGWINCH, &onWinch)) return 1;
+        if (!becomeForeground()) return 2;
+        const now = getSize(0) orelse return 3;
+        if (setSize(.{ now[0] +% 3, now[1] +% 5, 0, 0 }) != 0) return 4;
+        _ = sys.sleepMs(100);
+        _ = setSize(now);
+        return if (winch_seen >= 1) 0 else 5;
+    }
+
+    fn winchIgnoredByDefault() u64 {
+        if (!becomeForeground()) return 1;
+        const now = getSize(0) orelse return 2;
+        if (setSize(.{ now[0] +% 7, now[1] +% 9, 0, 0 }) != 0) return 3;
+        _ = sys.sleepMs(100);
+        _ = setSize(now);
+        return 0;
+    }
+
+    /// Another user may not take the console's signals to its own groups,
+    /// and a group that does not exist cannot be made the foreground.
+    fn foregroundRules() u64 {
+        var none: u32 = 0x7FFF_FFF0;
+        if (sys.ioctl(0, TIOCSPGRP, @intFromPtr(&none)) != ESRCH) return 1;
+        // A group of root's: a child in a group of its own, waiting. Orphaned
+        // when this probe exits, it ends by itself and init reaps it.
+        const holder = sys.fork();
+        if (holder == 0) {
+            _ = sys.setpgid(0, 0);
+            _ = sys.sleepMs(2000);
+            sys.exit(0);
+        }
+        if (holder < 0) return 2;
+        _ = sys.setpgid(@intCast(holder), @intCast(holder));
+        var roots: u32 = @intCast(holder);
+        if (sys.setuid(1000) != 0) return 3;
+        if (sys.ioctl(0, TIOCSPGRP, @intFromPtr(&roots)) != EPERM) return 4;
+        return if (becomeForeground()) 0 else 5; // its own group: allowed
+    }
+
+    fn stiNeedsRoot() u64 {
+        if (sys.setuid(1000) != 0) return 1;
+        const c: u8 = 'x';
+        return if (sys.ioctl(0, TIOCSTI, @intFromPtr(&c)) == EPERM) 0 else 2;
+    }
+};
+
 /// Run one client binary if it is on the image and report whether it exited
-/// 0. The wait is bounded, so a hung client fails its test, not the boot.
+/// 0. The wait is bounded (30 s), so a hung client fails its test, not the boot.
 fn runClientTest(path: [*:0]const u8, tag: []const u8, trace_level: u64) void {
+    runClientTestFor(path, tag, trace_level, 300);
+}
+
+/// The same with the bound given, in tenths of a second.
+fn runClientTestFor(path: [*:0]const u8, tag: []const u8, trace_level: u64, tenths: u32) void {
     if (!fileExists(path)) return;
     puts("[");
     puts(tag);
@@ -453,7 +838,7 @@ fn runClientTest(path: [*:0]const u8, tag: []const u8, trace_level: u64) void {
     var wstatus: u32 = 0;
     var reaped = false;
     var tries: u32 = 0;
-    while (tries < 300 and !reaped) : (tries += 1) {
+    while (tries < tenths and !reaped) : (tries += 1) {
         if (sys.wait4(@bitCast(@as(i64, spid)), @intFromPtr(&wstatus), WNOHANG) == spid) {
             reaped = true;
         } else {
@@ -465,7 +850,7 @@ fn runClientTest(path: [*:0]const u8, tag: []const u8, trace_level: u64) void {
     if (!reaped) {
         _ = sys.kill(@intCast(spid), 9);
         _ = sys.wait4(@bitCast(@as(i64, spid)), 0, 0);
-        puts("] FAIL (no result after 30 s)\n");
+        puts("] FAIL (no result in the time allowed)\n");
     } else if (wstatus & 0x7F == 0 and (wstatus >> 8) & 0xFF == 0) {
         puts("] PASS\n");
     } else {
@@ -3579,6 +3964,46 @@ export fn main() noreturn {
         check("clock_gettime() into read-only memory writes nothing", probes.held(probes.resultIntoReadOnly, true), &ua_pass, &ua_total);
         check("a pointer beyond the user address range is refused", probes.held(probes.beyondUserRange, false), &ua_pass, &ua_total);
 
+        // A seek whose target does not fit in a file position is an error,
+        // not arithmetic the kernel trips over.
+        {
+            const most: u64 = 0x7FFF_FFFF_FFFF_FFFF;
+            const fd = sys.open("/bin/zsh\x00", 0, 0);
+            var seek_ok = fd >= 0;
+            if (fd >= 0) {
+                const f: u64 = @intCast(fd);
+                seek_ok = seek_ok and sys.syscall3(sys.NR.lseek, f, 100, 0) == 100;
+                seek_ok = seek_ok and sys.syscall3(sys.NR.lseek, f, most, 1) < 0;
+                seek_ok = seek_ok and sys.syscall3(sys.NR.lseek, f, most, 2) < 0;
+                seek_ok = seek_ok and sys.syscall3(sys.NR.lseek, f, 0, 1) == 100;
+                _ = sys.close(f);
+            }
+            check("a seek past the largest file position is refused", seek_ok, &ua_pass, &ua_total);
+        }
+
+        // getsockopt stores its answer through two pointers the caller
+        // supplies, and setsockopt reads through one: none may point into
+        // the kernel.
+        {
+            const on_x86 = @import("builtin").cpu.arch == .x86_64;
+            const nr_get: u64 = if (on_x86) 55 else 209;
+            const nr_set: u64 = if (on_x86) 54 else 208;
+            const s = sys.socket(2, 1, 0);
+            var opt_ok = s >= 0;
+            if (s >= 0) {
+                const fd: u64 = @intCast(s);
+                var val: u32 = 0xAAAA_AAAA;
+                var len: u32 = 4;
+                opt_ok = opt_ok and sys.syscall5(nr_get, fd, 1, 2, kernel_image, @intFromPtr(&len)) == EFAULT;
+                opt_ok = opt_ok and sys.syscall5(nr_get, fd, 1, 2, @intFromPtr(&val), kernel_image) == EFAULT;
+                opt_ok = opt_ok and sys.syscall5(nr_set, fd, 1, 2, kernel_image, 4) == EFAULT;
+                opt_ok = opt_ok and sys.syscall5(nr_get, fd, 1, 2, @intFromPtr(&val), @intFromPtr(&len)) == 0;
+                opt_ok = opt_ok and val == 0 and len == 4;
+                _ = sys.close(fd);
+            }
+            check("getsockopt and setsockopt refuse pointers into the kernel", opt_ok, &ua_pass, &ua_total);
+        }
+
         // A process the kernel ended mid-syscall must not leave the CPU it ran
         // on unable to serve the next one: writes to memory shared after fork
         // still have to work, on every CPU.
@@ -3796,7 +4221,8 @@ export fn main() noreturn {
         const O_WRONLY: u64 = 1;
         const O_CREAT: u64 = 0o100;
         const O_EXCL: u64 = 0o200;
-        const O_DIRECTORY: u64 = 0o200000;
+        // One of the open flags whose value differs between the architectures.
+        const O_DIRECTORY: u64 = if (@import("builtin").cpu.arch == .x86_64) 0o200000 else 0o40000;
         const path = "/tmp/zigix-excl-test\x00";
         const leaf = "zigix-excl-test\x00";
         _ = sys.unlink(path);
@@ -3915,6 +4341,185 @@ export fn main() noreturn {
         if (sk_pass == sk_total) puts("[sigkill-test] PASS\n") else puts("[sigkill-test] FAIL\n");
     }
 
+    // The console as a terminal (see Tty).
+    {
+        puts("[tty-test] the console as a terminal...\n");
+        var tt_pass: u64 = 0;
+        var tt_total: u64 = 0;
+        const check = struct {
+            fn run(name: []const u8, ok: bool, pass: *u64, total: *u64) void {
+                total.* += 1;
+                if (ok) pass.* += 1;
+                // Only the verdict line says PASS or FAIL: scripts grep for it.
+                puts(if (ok) "[tty-test] passed: " else "[tty-test] FAILED: ");
+                puts(name);
+                puts("\n");
+                Tty.restore();
+            }
+        }.run;
+        const T = Tty;
+
+        T.have_orig = T.get(0, &T.orig) == 0;
+        var saved_pgrp: u32 = 0;
+        const have_pgrp = sys.ioctl(0, T.TIOCGPGRP, @intFromPtr(&saved_pgrp)) == 0;
+        const saved_size = T.getSize(0);
+
+        // isatty, the two ways libraries ask: TCGETS (glibc) and TIOCGWINSZ
+        // (musl, Zig's std).
+        check("isatty: TCGETS on the console succeeds", T.have_orig, &tt_pass, &tt_total);
+        check("isatty: TIOCGWINSZ on the console succeeds", saved_size != null, &tt_pass, &tt_total);
+        {
+            var t: [T.SIZE]u8 = undefined;
+            var fds: [2]u32 = .{ 0, 0 };
+            var ok = sys.pipe(&fds) == 0;
+            if (ok) {
+                ok = T.get(fds[0], &t) == T.ENOTTY and T.get(fds[1], &t) == T.ENOTTY and T.getSize(fds[0]) == null;
+                _ = sys.close(fds[0]);
+                _ = sys.close(fds[1]);
+            }
+            check("isatty: TCGETS and TIOCGWINSZ on a pipe are ENOTTY", ok, &tt_pass, &tt_total);
+            const f = sys.open("/etc/passwd\x00", sys.O_RDONLY, 0);
+            ok = f >= 0;
+            if (ok) {
+                ok = T.get(@intCast(f), &t) == T.ENOTTY and T.getSize(@intCast(f)) == null;
+                _ = sys.close(@intCast(f));
+            }
+            check("isatty: TCGETS and TIOCGWINSZ on a file are ENOTTY", ok, &tt_pass, &tt_total);
+        }
+
+        // The console starts the way Linux sets up a terminal line.
+        {
+            const o = &T.orig;
+            const lf = T.word(o, T.LFLAG);
+            const ok = T.have_orig and
+                lf & (T.ICANON | T.ECHO | T.ISIG | T.IEXTEN) == (T.ICANON | T.ECHO | T.ISIG | T.IEXTEN) and
+                T.word(o, T.IFLAG) & T.ICRNL != 0 and
+                T.word(o, T.OFLAG) & (T.OPOST | T.ONLCR) == (T.OPOST | T.ONLCR) and
+                T.word(o, T.CFLAG) & T.CSIZE == T.CS8 and
+                o[T.CC + T.VINTR] == 0x03 and o[T.CC + T.VEOF] == 0x04 and
+                o[T.CC + T.VERASE] == 0x7F and o[T.CC + T.VKILL] == 0x15;
+            check("starts canonical: ICANON ECHO ISIG IEXTEN, ICRNL, OPOST ONLCR, CS8, ^C ^D DEL ^U", ok, &tt_pass, &tt_total);
+        }
+
+        // Window size: a serial line has none until something sets it.
+        if (saved_size) |s| {
+            puts("[tty-test] size at boot: ");
+            write_uint(s[0]);
+            puts(" rows, ");
+            write_uint(s[1]);
+            puts(" columns\n");
+        }
+        check("a serial line with no size set reports 0 rows, 0 columns", saved_size != null and saved_size.?[0] == 0 and saved_size.?[1] == 0, &tt_pass, &tt_total);
+        {
+            var ok = T.setSize(.{ 33, 101, 7, 9 }) == 0;
+            if (ok) {
+                const got = T.getSize(1) orelse [4]u16{ 0, 0, 0, 0 };
+                ok = got[0] == 33 and got[1] == 101 and got[2] == 7 and got[3] == 9;
+            }
+            if (saved_size) |s| _ = T.setSize(s);
+            check("TIOCSWINSZ sets the size, TIOCGWINSZ reads it back", ok, &tt_pass, &tt_total);
+        }
+
+        // Raw mode as zig-tui sets it, and back.
+        {
+            const r = T.raw(1, 0);
+            var back: [T.SIZE]u8 = @splat(0);
+            const ok = T.set(T.TCSETS, &r) == 0 and T.get(0, &back) == 0 and T.eql(&back, &r);
+            check("raw mode (zig-tui's flags, VMIN 1, VTIME 0) set with TCSETS reads back", ok, &tt_pass, &tt_total);
+        }
+        {
+            const r = T.raw(0, 3);
+            var back: [T.SIZE]u8 = @splat(0);
+            var ok = T.set(T.TCSETSW, &r) == 0 and T.get(0, &back) == 0 and T.eql(&back, &r);
+            ok = ok and T.set(T.TCSETSF, &T.orig) == 0 and T.get(0, &back) == 0 and T.eql(&back, &T.orig);
+            check("TCSETSW (VMIN 0, VTIME 3) and TCSETSF set and read back", ok, &tt_pass, &tt_total);
+        }
+        {
+            const r = T.raw(1, 0);
+            var back: [T.SIZE]u8 = @splat(0);
+            const ok = T.have_orig and T.set(T.TCSETS, &r) == 0 and T.set(T.TCSETS, &T.orig) == 0 and
+                T.get(0, &back) == 0 and T.eql(&back, &T.orig);
+            check("canonical mode restored with TCSETS reads back as it was", ok, &tt_pass, &tt_total);
+        }
+
+        // Reading in raw mode: poll first, then read, as zig-tui does.
+        check("raw: nothing typed, poll reports nothing", forked.passes(T.rawPollEmpty, 3000), &tt_pass, &tt_total);
+        check("raw: one byte; poll sees it, read returns it without a newline", forked.passes(T.rawOneByte, 3000), &tt_pass, &tt_total);
+        check("raw: typed bytes are not echoed", forked.passes(T.rawNoEcho, 3000), &tt_pass, &tt_total);
+        check("raw: Enter arrives as CR, Ctrl+C and Ctrl+D as bytes", forked.passes(T.rawControlBytes, 3000), &tt_pass, &tt_total);
+        check("raw: an escape sequence (ESC [ A) arrives in one read", forked.passes(T.rawEscapeSequence, 3000), &tt_pass, &tt_total);
+        check("output: \\n goes out as \\r\\n when canonical, as \\n when raw", forked.passes(T.outputTranslation, 3000), &tt_pass, &tt_total);
+        check("raw VMIN 0 VTIME 0: a read with nothing there returns 0 at once", forked.passes(T.vmin0vtime0, 3000), &tt_pass, &tt_total);
+        check("raw VMIN 0 VTIME 2: a read waits about 200 ms, then returns 0", forked.passes(T.vmin0vtime2, 4000), &tt_pass, &tt_total);
+        check("raw: FIONREAD counts the bytes waiting", forked.passes(T.fionread, 3000), &tt_pass, &tt_total);
+        check("raw O_NONBLOCK: a read with nothing there is EAGAIN", forked.passes(T.nonblockEmpty, 3000), &tt_pass, &tt_total);
+        {
+            // VMIN 1: the read waits, and returns once a byte is typed.
+            const pid = sys.fork();
+            if (pid == 0) sys.exit(T.blockingRead());
+            const early = if (pid > 0) forked.reap(pid, 300) else null;
+            _ = T.inject("w");
+            const late = if (pid > 0 and early == null) forked.reap(pid, 3000) else early;
+            if (pid > 0 and late == null) {
+                _ = sys.kill(@intCast(pid), 9);
+                _ = forked.reap(pid, 500);
+            }
+            check("raw VMIN 1: a read waits for a byte and returns when one is typed", pid > 0 and early == null and late != null and late.? == 0, &tt_pass, &tt_total);
+        }
+
+        // Canonical mode: lines, echo, editing, end of file, ^C.
+        check("canonical: a partial line is not readable; Enter completes it", forked.passes(T.canonLine, 3000), &tt_pass, &tt_total);
+        check("canonical: a typed line and Enter are echoed (\"seen\\r\\n\")", forked.passes(T.canonEcho, 3000), &tt_pass, &tt_total);
+        check("canonical: DEL erases a character, ^U the line", forked.passes(T.canonEditing, 3000), &tt_pass, &tt_total);
+        check("canonical: ^D on an empty line reads 0; after text it ends the read", forked.passes(T.canonEof, 3000), &tt_pass, &tt_total);
+        {
+            const ok = forked.passes(T.interruptChar, 3000);
+            if (have_pgrp) _ = sys.ioctl(0, T.TIOCSPGRP, @intFromPtr(&saved_pgrp));
+            check("canonical: ^C sends SIGINT to the foreground group", ok, &tt_pass, &tt_total);
+        }
+
+        // A size change signals the foreground group; unhandled, it is ignored.
+        {
+            const caught = forked.passes(T.winchCaught, 3000);
+            if (have_pgrp) _ = sys.ioctl(0, T.TIOCSPGRP, @intFromPtr(&saved_pgrp));
+            check("TIOCSWINSZ sends SIGWINCH to the foreground group", caught, &tt_pass, &tt_total);
+            const survived = forked.passes(T.winchIgnoredByDefault, 3000);
+            if (have_pgrp) _ = sys.ioctl(0, T.TIOCSPGRP, @intFromPtr(&saved_pgrp));
+            check("SIGWINCH with no handler does not end the process", survived, &tt_pass, &tt_total);
+        }
+
+        {
+            const ok = forked.passes(T.foregroundRules, 3000);
+            if (have_pgrp) _ = sys.ioctl(0, T.TIOCSPGRP, @intFromPtr(&saved_pgrp));
+            check("TIOCSPGRP: no such group is ESRCH, another user's group EPERM, one's own allowed", ok, &tt_pass, &tt_total);
+        }
+        check("TIOCSTI is refused to a process that is not root", forked.passes(T.stiNeedsRoot, 3000), &tt_pass, &tt_total);
+        {
+            // Bad pointers: an unmapped low page and a kernel address.
+            const bad = [_]u64{ 0x10, 0xFFFF_8000_0000_0000 };
+            const reqs = [_]u64{ T.TCGETS, T.TCSETS, T.TCSETSW, T.TCSETSF, T.TIOCGWINSZ, T.TIOCSWINSZ, T.TIOCSTI, T.TIOCGICOUNT, T.FIONREAD, T.TIOCGPGRP, T.TIOCSPGRP };
+            var ok = true;
+            for (bad) |addr| {
+                for (reqs) |req| {
+                    if (sys.ioctl(0, req, addr) != T.EFAULT) ok = false;
+                }
+            }
+            var back: [T.SIZE]u8 = @splat(0);
+            ok = ok and T.get(0, &back) == 0 and T.eql(&back, &T.orig);
+            check("terminal ioctls with a bad pointer are EFAULT and change nothing", ok, &tt_pass, &tt_total);
+        }
+
+        if (saved_size) |s| _ = T.setSize(s);
+        if (have_pgrp) _ = sys.ioctl(0, T.TIOCSPGRP, @intFromPtr(&saved_pgrp));
+        T.restore();
+        puts("[tty-test] Results: ");
+        write_uint(tt_pass);
+        puts("/");
+        write_uint(tt_total);
+        puts(" passed\n");
+        if (tt_pass == tt_total) puts("[tty-test] PASS\n") else puts("[tty-test] FAIL\n");
+    }
+
     // SMP stress test — fork+exec to give each worker its own address space.
     // Runs only when the zyes busy-loop worker is on the image.
     if (fileExists("/bin/zyes\x00")) {
@@ -3994,6 +4599,11 @@ export fn main() noreturn {
         } else {
             puts("[loopback-test] FAIL (no HTTP response over 127.0.0.1)\n");
         }
+
+        // What Linux answers to a few hundred system calls, against what this
+        // kernel answers: zconform prints every difference and a count. Not
+        // gated on while the list is being worked through.
+        runClientTestFor("/bin/zconform\x00", "conform-test", 0, 3000);
 
         // http_sentinel's Zigix demos, when the image carries them: a stock
         // std.http.Client built with no libc. The first fetches a page from

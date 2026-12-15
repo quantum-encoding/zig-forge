@@ -29,6 +29,7 @@ pub const ESPIPE: i64 = 29; // Illegal seek (non-seekable fd)
 pub const EROFS: i64 = 30; // Read-only file system
 pub const ENOSYS: i64 = 38; // Function not implemented
 pub const ENOTEMPTY: i64 = 39; // Directory not empty
+pub const ELOOP: i64 = 40; // Too many levels of symbolic links
 pub const E2BIG: i64 = 7; // Argument list too long
 pub const EAFNOSUPPORT: i64 = 97; // Address family not supported
 pub const EADDRINUSE: i64 = 98; // Address already in use

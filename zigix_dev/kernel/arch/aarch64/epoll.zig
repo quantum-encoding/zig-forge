@@ -47,6 +47,11 @@ pub const EPOLL_CTL_MOD: u32 = 3;
 const ESRCH: i64 = -3;
 const EBADF: i64 = -9;
 const ENOMEM: i64 = -12;
+
+/// struct epoll_event as aarch64 Linux lays it out: events at 0, data at 8,
+/// 16 bytes. (The packed 12-byte form is x86_64's alone.)
+const EVENT_SIZE: usize = 16;
+const EVENT_DATA_AT: usize = 8;
 const EFAULT: i64 = -14;
 const EEXIST: i64 = -17;
 const EINVAL: i64 = -22;
@@ -166,10 +171,13 @@ pub fn checkFdReadiness(fds: *[fd_table.MAX_FDS]?*vfs.FileDescription, fd: u32, 
 
     if (file_type == vfs.S_IFIFO) {
         // Pipe — delegate to pipe subsystem
-        ready = pipe.checkReadiness(inode);
+        ready = pipe.checkReadiness(inode, desc.flags & vfs.O_ACCMODE);
     } else if (file_type == socket.S_IFSOCK) {
         // Socket — delegate to socket subsystem
         ready = socket.checkReadiness(inode);
+    } else if (@import("tty.zig").isConsole(desc)) {
+        // The console: readable when a read would not wait
+        ready = @import("tty.zig").readiness();
     } else {
         // Regular file or other — always ready
         ready = EPOLLIN | EPOLLOUT;
@@ -196,13 +204,6 @@ pub fn wakeAllWaiters() void {
     epoll_lock.release();
 
     // Wake processes outside lock to avoid holding epoll_lock across scheduler calls
-    if (wake_count > 0) {
-        uart.print("[ep-wake] waking {} pids:", .{wake_count});
-        for (0..wake_count) |i| {
-            uart.print(" P{}", .{pids_to_wake[i]});
-        }
-        uart.print("\n", .{});
-    }
     for (0..wake_count) |i| {
         scheduler.wakeProcess(pids_to_wake[i]);
     }
@@ -213,8 +214,8 @@ pub fn wakeAllWaiters() void {
 
 /// epoll_create1(flags) -> fd
 pub fn sysEpollCreate1(frame: *exception.TrapFrame) i64 {
-    // flags (frame.x[0]) ignored for MVP (EPOLL_CLOEXEC not needed)
-    _ = frame.x[0];
+    // EPOLL_CLOEXEC is the only flag there is.
+    if (frame.x[0] & ~@as(u64, 0o2000000) != 0) return -22; // -EINVAL
 
     const current = scheduler.currentProcess() orelse {
         return ESRCH;
@@ -277,20 +278,20 @@ pub fn sysEpollCtl(frame: *exception.TrapFrame) i64 {
             if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(event_ptr)) == null) {
                 return EFAULT;
             }
-            const ev_bytes = @as(*align(1) const [12]u8, @ptrFromInt(event_ptr));
+            const ev_bytes = @as(*align(1) const [EVENT_SIZE]u8, @ptrFromInt(event_ptr));
 
             const events = @as(u32, ev_bytes[0]) |
                 (@as(u32, ev_bytes[1]) << 8) |
                 (@as(u32, ev_bytes[2]) << 16) |
                 (@as(u32, ev_bytes[3]) << 24);
-            const data = @as(u64, ev_bytes[4]) |
-                (@as(u64, ev_bytes[5]) << 8) |
-                (@as(u64, ev_bytes[6]) << 16) |
-                (@as(u64, ev_bytes[7]) << 24) |
-                (@as(u64, ev_bytes[8]) << 32) |
-                (@as(u64, ev_bytes[9]) << 40) |
-                (@as(u64, ev_bytes[10]) << 48) |
-                (@as(u64, ev_bytes[11]) << 56);
+            const data = @as(u64, ev_bytes[EVENT_DATA_AT]) |
+                (@as(u64, ev_bytes[EVENT_DATA_AT + 1]) << 8) |
+                (@as(u64, ev_bytes[EVENT_DATA_AT + 2]) << 16) |
+                (@as(u64, ev_bytes[EVENT_DATA_AT + 3]) << 24) |
+                (@as(u64, ev_bytes[EVENT_DATA_AT + 4]) << 32) |
+                (@as(u64, ev_bytes[EVENT_DATA_AT + 5]) << 40) |
+                (@as(u64, ev_bytes[EVENT_DATA_AT + 6]) << 48) |
+                (@as(u64, ev_bytes[EVENT_DATA_AT + 7]) << 56);
 
             epoll_lock.acquire();
 
@@ -348,20 +349,20 @@ pub fn sysEpollCtl(frame: *exception.TrapFrame) i64 {
             if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(event_ptr)) == null) {
                 return EFAULT;
             }
-            const ev_bytes = @as(*align(1) const [12]u8, @ptrFromInt(event_ptr));
+            const ev_bytes = @as(*align(1) const [EVENT_SIZE]u8, @ptrFromInt(event_ptr));
 
             const events = @as(u32, ev_bytes[0]) |
                 (@as(u32, ev_bytes[1]) << 8) |
                 (@as(u32, ev_bytes[2]) << 16) |
                 (@as(u32, ev_bytes[3]) << 24);
-            const data = @as(u64, ev_bytes[4]) |
-                (@as(u64, ev_bytes[5]) << 8) |
-                (@as(u64, ev_bytes[6]) << 16) |
-                (@as(u64, ev_bytes[7]) << 24) |
-                (@as(u64, ev_bytes[8]) << 32) |
-                (@as(u64, ev_bytes[9]) << 40) |
-                (@as(u64, ev_bytes[10]) << 48) |
-                (@as(u64, ev_bytes[11]) << 56);
+            const data = @as(u64, ev_bytes[EVENT_DATA_AT]) |
+                (@as(u64, ev_bytes[EVENT_DATA_AT + 1]) << 8) |
+                (@as(u64, ev_bytes[EVENT_DATA_AT + 2]) << 16) |
+                (@as(u64, ev_bytes[EVENT_DATA_AT + 3]) << 24) |
+                (@as(u64, ev_bytes[EVENT_DATA_AT + 4]) << 32) |
+                (@as(u64, ev_bytes[EVENT_DATA_AT + 5]) << 40) |
+                (@as(u64, ev_bytes[EVENT_DATA_AT + 6]) << 48) |
+                (@as(u64, ev_bytes[EVENT_DATA_AT + 7]) << 56);
 
             epoll_lock.acquire();
 
@@ -438,7 +439,7 @@ pub fn sysEpollWait(frame: *exception.TrapFrame) i64 {
     // Scan monitored fds for readiness WITHOUT holding epoll_lock.
     // checkFdReadiness calls into pipe/socket which acquire their own locks.
     var count: u32 = 0;
-    var ready_buf: [256 * 12]u8 = undefined; // maxevents * sizeof(epoll_event)
+    var ready_buf: [256 * EVENT_SIZE]u8 = @splat(0); // maxevents * sizeof(epoll_event)
 
     for (0..MAX_EPOLL_ENTRIES) |i| {
         if (count >= maxevents) break;
@@ -446,28 +447,27 @@ pub fn sysEpollWait(frame: *exception.TrapFrame) i64 {
 
         const ready = checkFdReadiness(&current.fds, snapshot_fds[i], snapshot_events[i]);
         if (ready != 0) {
-            // Write epoll_event: { u32 events, u64 data } = 12 bytes packed
-            const off = count * 12;
+            const off = count * EVENT_SIZE;
             ready_buf[off] = @truncate(ready);
             ready_buf[off + 1] = @truncate(ready >> 8);
             ready_buf[off + 2] = @truncate(ready >> 16);
             ready_buf[off + 3] = @truncate(ready >> 24);
             const d = snapshot_data[i];
-            ready_buf[off + 4] = @truncate(d);
-            ready_buf[off + 5] = @truncate(d >> 8);
-            ready_buf[off + 6] = @truncate(d >> 16);
-            ready_buf[off + 7] = @truncate(d >> 24);
-            ready_buf[off + 8] = @truncate(d >> 32);
-            ready_buf[off + 9] = @truncate(d >> 40);
-            ready_buf[off + 10] = @truncate(d >> 48);
-            ready_buf[off + 11] = @truncate(d >> 56);
+            ready_buf[off + EVENT_DATA_AT] = @truncate(d);
+            ready_buf[off + EVENT_DATA_AT + 1] = @truncate(d >> 8);
+            ready_buf[off + EVENT_DATA_AT + 2] = @truncate(d >> 16);
+            ready_buf[off + EVENT_DATA_AT + 3] = @truncate(d >> 24);
+            ready_buf[off + EVENT_DATA_AT + 4] = @truncate(d >> 32);
+            ready_buf[off + EVENT_DATA_AT + 5] = @truncate(d >> 40);
+            ready_buf[off + EVENT_DATA_AT + 6] = @truncate(d >> 48);
+            ready_buf[off + EVENT_DATA_AT + 7] = @truncate(d >> 56);
             count += 1;
         }
     }
 
     if (count > 0) {
         // Copy results to user memory (validate, then write through the user address)
-        const bytes: usize = @as(usize, count) * 12;
+        const bytes: usize = @as(usize, count) * EVENT_SIZE;
         if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(events_ptr)) == null) {
             return EFAULT;
         }
@@ -538,27 +538,27 @@ pub fn sysEpollWait(frame: *exception.TrapFrame) i64 {
     // overwrites frame.x[0] (the epfd argument) with the return value.
     {
         var rc: u32 = 0;
-        var rc_buf: [256 * 12]u8 = undefined;
+        var rc_buf: [256 * EVENT_SIZE]u8 = @splat(0);
 
         for (0..MAX_EPOLL_ENTRIES) |ri| {
             if (rc >= maxevents) break;
             if (!snapshot_in_use[ri]) continue;
             const rready = checkFdReadiness(&current.fds, snapshot_fds[ri], snapshot_events[ri]);
             if (rready != 0) {
-                const off = rc * 12;
+                const off = rc * EVENT_SIZE;
                 rc_buf[off] = @truncate(rready);
                 rc_buf[off + 1] = @truncate(rready >> 8);
                 rc_buf[off + 2] = @truncate(rready >> 16);
                 rc_buf[off + 3] = @truncate(rready >> 24);
                 const d = snapshot_data[ri];
-                rc_buf[off + 4] = @truncate(d);
-                rc_buf[off + 5] = @truncate(d >> 8);
-                rc_buf[off + 6] = @truncate(d >> 16);
-                rc_buf[off + 7] = @truncate(d >> 24);
-                rc_buf[off + 8] = @truncate(d >> 32);
-                rc_buf[off + 9] = @truncate(d >> 40);
-                rc_buf[off + 10] = @truncate(d >> 48);
-                rc_buf[off + 11] = @truncate(d >> 56);
+                rc_buf[off + EVENT_DATA_AT] = @truncate(d);
+                rc_buf[off + EVENT_DATA_AT + 1] = @truncate(d >> 8);
+                rc_buf[off + EVENT_DATA_AT + 2] = @truncate(d >> 16);
+                rc_buf[off + EVENT_DATA_AT + 3] = @truncate(d >> 24);
+                rc_buf[off + EVENT_DATA_AT + 4] = @truncate(d >> 32);
+                rc_buf[off + EVENT_DATA_AT + 5] = @truncate(d >> 40);
+                rc_buf[off + EVENT_DATA_AT + 6] = @truncate(d >> 48);
+                rc_buf[off + EVENT_DATA_AT + 7] = @truncate(d >> 56);
                 rc += 1;
             }
         }
@@ -571,7 +571,7 @@ pub fn sysEpollWait(frame: *exception.TrapFrame) i64 {
             instances[ep_idx].deadline_tick = 0;
             epoll_lock.release();
 
-            const rc_bytes: usize = @as(usize, rc) * 12;
+            const rc_bytes: usize = @as(usize, rc) * EVENT_SIZE;
             if (vmm.translate(vmm.PhysAddr.from(current.page_table), vmm.VirtAddr.from(events_ptr)) == null) return EFAULT;
             const dest: [*]u8 = @ptrFromInt(events_ptr);
             for (0..rc_bytes) |b| {
@@ -583,7 +583,6 @@ pub fn sysEpollWait(frame: *exception.TrapFrame) i64 {
 
     // Block the process and replay the SVC instruction on wake.
     // Scheduler has its own sched_lock — never hold epoll_lock across this call.
-    uart.print("[ep-blk] P{} epfd={}\n", .{ current.pid, epfd });
     frame.elr -= 4; // ARM64 SVC is 4 bytes — replay on wake
     scheduler.blockAndSchedule(frame);
     return 0; // Dummy return — process has been switched out

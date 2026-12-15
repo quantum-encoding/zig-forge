@@ -130,6 +130,18 @@ pub const Process = struct {
     // a poll or select gives up (0 = never); poll_sig identifies the waiting
     // call, so a different call is not mistaken for its replay (poll.zig).
     event_wait: bool = false,
+    /// rip just after the system call in progress (set at entry). A blocking
+    /// call that is to run again when woken leaves the frame two bytes before.
+    syscall_rip: u64 = 0,
+    /// Where a parked call replays from; 0 once the process has entered the
+    /// kernel again. A signal is not delivered to a process about to replay
+    /// there: the call looks once more first.
+    syscall_restart_pc: u64 = 0,
+    /// The call wanted to sleep and was refused because a signal is waiting.
+    park_refused: bool = false,
+    /// A sleep in progress: the tick it ends at and the call it belongs to.
+    sleep_until: u64 = 0,
+    sleep_sig: u64 = 0,
     poll_deadline: u64 = 0,
     poll_sig: u64 = 0,
     // Syscall trace for this process, set with prctl(PR_ZIGIX_TRACE, level),
@@ -139,6 +151,19 @@ pub const Process = struct {
     trace_level: u8 = 0,
     mmap_hint: u64 = 0x7000_0000_0000, // Per-process top-down mmap allocator
     umask_val: u32 = 0o022, // File creation mask
+    /// Set for the length of an *at call given a directory: relative paths
+    /// resolve against the path that directory was opened by. Cleared at
+    /// every system call's entry.
+    at_dir: ?*vfs.FileDescription = null,
+    /// The real-time interval timer (setitimer ITIMER_REAL, alarm): the tick
+    /// SIGALRM is next sent at (0 = not armed) and the reload period in
+    /// ticks (0 = once). Not inherited by a child; kept across execve.
+    itimer_next: u64 = 0,
+    itimer_interval: u64 = 0,
+    /// FD_CLOEXEC, per descriptor number (not per open file): set where a
+    /// descriptor is made with a close-on-exec flag or by F_SETFD, false
+    /// again once the number is closed or made by dup.
+    fd_cloexec: [fd_table.MAX_FDS]bool = @as([fd_table.MAX_FDS]bool, @splat(false)),
     sid: u64 = 0, // Session ID (0 = inherit from parent, set by setsid)
     capabilities: u64 = 0, // Zee eBPF capability bitmask (see security/capability.zig)
 };
@@ -472,8 +497,25 @@ pub fn createFromElf(elf_data: []const u8) !*Process {
     // Set up VMAs for ELF segments, stack, and heap
     var proc_ptr = &(processes[idx].?);
     vma.initVmaList(&proc_ptr.vmas);
-    // Code VMA covers the entire ELF load region
-    _ = vma.addVma(&proc_ptr.vmas, USER_CODE_BASE, elf_info.highest_addr, vma.VMA_READ | vma.VMA_EXEC | vma.VMA_USER);
+    // One VMA per loaded segment, with the segment's own permissions (as
+    // execve records them): a write to the data after fork is then a
+    // copy-on-write fault, and a write to the code is refused.
+    if (elf.getHeader(elf_data)) |header| {
+        var ph_i: usize = 0;
+        while (ph_i < header.e_phnum) : (ph_i += 1) {
+            const phdr_off: usize = @intCast(header.e_phoff + @as(u64, ph_i) * @as(u64, header.e_phentsize));
+            if (phdr_off + @sizeOf(elf.Elf64Phdr) > elf_data.len) break;
+            const phdr: *align(1) const elf.Elf64Phdr = @ptrCast(&elf_data[phdr_off]);
+            if (phdr.p_type != 1) continue; // PT_LOAD
+            var seg_flags: u32 = vma.VMA_USER;
+            if (phdr.p_flags & 4 != 0) seg_flags |= vma.VMA_READ; // PF_R
+            if (phdr.p_flags & 2 != 0) seg_flags |= vma.VMA_WRITE; // PF_W
+            if (phdr.p_flags & 1 != 0) seg_flags |= vma.VMA_EXEC; // PF_X
+            const seg_start = phdr.p_vaddr & ~@as(u64, 0xFFF);
+            const seg_end = (phdr.p_vaddr + phdr.p_memsz + 0xFFF) & ~@as(u64, 0xFFF);
+            _ = vma.addVma(&proc_ptr.vmas, seg_start, seg_end, seg_flags);
+        }
+    }
     if (vma.addVma(&proc_ptr.vmas, USER_STACK_TOP - USER_STACK_VMA_PAGES * types.PAGE_SIZE, USER_STACK_TOP + types.PAGE_SIZE, vma.VMA_READ | vma.VMA_WRITE | vma.VMA_USER)) |stack_vma| {
         stack_vma.guard_pages = 1; // Stack overflow guard page at bottom
     }
@@ -575,4 +617,20 @@ fn zeroPage(phys: types.PhysAddr) void {
     for (0..types.PAGE_SIZE) |i| {
         ptr[i] = 0;
     }
+}
+
+/// How a process ended, as kept in `exit_status`: an exit code (0-255), or,
+/// for a process a signal ended, SIGNALED with the signal number.
+pub const SIGNALED: u64 = 1 << 32;
+
+/// `exit_status` for a process ended by signal `sig`.
+pub fn signalDeath(sig: anytype) u64 {
+    return SIGNALED | (@as(u64, sig) & 0x7F);
+}
+
+/// The status wait4 reports for `exit_status`: the signal in the low seven
+/// bits for a death by signal, the exit code in bits 8-15 otherwise.
+pub fn waitStatus(exit_status: u64) u32 {
+    if (exit_status & SIGNALED != 0) return @truncate(exit_status & 0x7F);
+    return @truncate((exit_status & 0xFF) << 8);
 }

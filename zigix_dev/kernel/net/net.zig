@@ -201,8 +201,10 @@ pub fn poll() void {
     }
     rx_consumed_total += count;
 
+    // A heartbeat for debugging the poller: trace level, so it stays off the
+    // console (where a program may be drawing) unless the build asks for it.
     if (poll_count % 6000 == 0) {
         const log = klog.scoped(.net);
-        log.info("poll_alive", .{ .polls = poll_count, .rx = rx_consumed_total, .hk_cpu = @as(u64, @atomicLoad(u32, &housekeeping_cpu, .monotonic)), .hk_takeovers = hk_takeovers });
+        log.trace("poll_alive", .{ .polls = poll_count, .rx = rx_consumed_total, .hk_cpu = @as(u64, @atomicLoad(u32, &housekeeping_cpu, .monotonic)), .hk_takeovers = hk_takeovers });
     }
 }

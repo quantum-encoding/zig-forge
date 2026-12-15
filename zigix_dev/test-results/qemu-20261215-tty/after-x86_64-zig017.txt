@@ -1,0 +1,39 @@
+[tty-test] the console as a terminal...
+[tty-test] passed: isatty: TCGETS on the console succeeds
+[tty-test] passed: isatty: TIOCGWINSZ on the console succeeds
+[tty-test] passed: isatty: TCGETS and TIOCGWINSZ on a pipe are ENOTTY
+[tty-test] passed: isatty: TCGETS and TIOCGWINSZ on a file are ENOTTY
+[tty-test] passed: starts canonical: ICANON ECHO ISIG IEXTEN, ICRNL, OPOST ONLCR, CS8, ^C ^D DEL ^U
+[tty-test] size at boot: 0 rows, 0 columns
+[tty-test] passed: a serial line with no size set reports 0 rows, 0 columns
+[tty-test] passed: TIOCSWINSZ sets the size, TIOCGWINSZ reads it back
+[tty-test] passed: raw mode (zig-tui's flags, VMIN 1, VTIME 0) set with TCSETS reads back
+[tty-test] passed: TCSETSW (VMIN 0, VTIME 3) and TCSETSF set and read back
+[tty-test] passed: canonical mode restored with TCSETS reads back as it was
+[tty-test] passed: raw: nothing typed, poll reports nothing
+[tty-test] passed: raw: one byte; poll sees it, read returns it without a newline
+[tty-test] passed: raw: typed bytes are not echoed
+[tty-test] passed: raw: Enter arrives as CR, Ctrl+C and Ctrl+D as bytes
+[tty-test] passed: raw: an escape sequence (ESC [ A) arrives in one read
+[tty-test] passed: output: \n goes out as \r\n when canonical, as \n when raw
+[tty-test] passed: raw VMIN 0 VTIME 0: a read with nothing there returns 0 at once
+[tty-test] passed: raw VMIN 0 VTIME 2: a read waits about 200 ms, then returns 0
+[tty-test] passed: raw: FIONREAD counts the bytes waiting
+[tty-test] passed: raw O_NONBLOCK: a read with nothing there is EAGAIN
+[tty-test] passed: raw VMIN 1: a read waits for a byte and returns when one is typed
+[tty-test] a typed line, echoed: seen
+[tty-test] passed: canonical: a partial line is not readable; Enter completes it
+[tty-test] echo count of a typed line: seen
+[tty-test] passed: canonical: a typed line and Enter are echoed ("seen\r\n")
+[tty-test] line editing, echoed: abX 
+[tty-test] line kill, echoed: junk    ok
+[tty-test] passed: canonical: DEL erases a character, ^U the line
+hi[tty-test] passed: canonical: ^D on an empty line reads 0; after text it ends the read
+^C[tty-test] passed: canonical: ^C sends SIGINT to the foreground group
+[tty-test] passed: TIOCSWINSZ sends SIGWINCH to the foreground group
+[tty-test] passed: SIGWINCH with no handler does not end the process
+[tty-test] passed: TIOCSPGRP: no such group is ESRCH, another user's group EPERM, one's own allowed
+[tty-test] passed: TIOCSTI is refused to a process that is not root
+[tty-test] passed: terminal ioctls with a bad pointer are EFAULT and change nothing
+[tty-test] Results: 31/31 passed
+[tty-test] PASS

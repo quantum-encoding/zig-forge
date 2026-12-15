@@ -1,8 +1,6 @@
 /// Per-process file descriptor table management and serial I/O backend.
 ///
-/// fd 0 = stdin (serial RX via IRQ 4 ring buffer, blocks if no data)
-/// fd 1 = stdout (serial write)
-/// fd 2 = stderr (serial write)
+/// fd 0, 1, 2 = the serial console, a terminal (drivers/tty.zig)
 ///
 /// Serial FileDescriptions are static singletons shared across all processes.
 
@@ -99,6 +97,9 @@ pub fn fdDup2(table: *[MAX_FDS]?*vfs.FileDescription, oldfd: u64, newfd: u64) i3
     const old_idx: usize = @truncate(oldfd);
     const new_idx: usize = @truncate(newfd);
     const src = table[old_idx] orelse return -1;
+    // Onto itself: nothing to do. Releasing first would free the one
+    // description both numbers name.
+    if (old_idx == new_idx) return 0;
 
     // Close newfd if currently open
     if (table[new_idx]) |existing| {
@@ -112,32 +113,13 @@ pub fn fdDup2(table: *[MAX_FDS]?*vfs.FileDescription, oldfd: u64, newfd: u64) i3
 
 // --- Serial operation implementations ---
 
+// The console terminal (drivers/tty.zig) does the line discipline; read(2)
+// and readv(2) on the console go to it directly so they can wait.
+
 fn serialRead(_: *vfs.FileDescription, buf: [*]u8, count: usize) isize {
-    // Read from serial RX ring buffer. If no data, return -EAGAIN
-    // (the caller in sysRead will block the process and restart the syscall).
-    var read: usize = 0;
-    while (read < count) {
-        if (serial.readByte()) |byte| {
-            buf[read] = byte;
-            read += 1;
-            // Return after each line (newline) for line-buffered behavior
-            if (byte == '\n' or byte == '\r') break;
-        } else {
-            break;
-        }
-    }
-    if (read == 0) {
-        // No data available — signal EAGAIN so sysRead blocks
-        return -@as(isize, 11); // -EAGAIN
-    }
-    return @intCast(read);
+    return @import("../drivers/tty.zig").readNow(buf, count);
 }
 
 fn serialWrite(_: *vfs.FileDescription, buf: [*]const u8, count: usize) isize {
-    for (0..count) |i| {
-        serial.writeByte(buf[i]);
-    }
-    // Mirror output to framebuffer console
-    console.write(buf, count);
-    return @intCast(count);
+    return @import("../drivers/tty.zig").write(buf, count);
 }

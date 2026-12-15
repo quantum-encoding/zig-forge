@@ -37,6 +37,22 @@ pub const ProcessState = enum {
     zombie,
 };
 
+/// Take a process out of a blocked state, exactly once. Wakers on several
+/// CPUs and the process itself (declining to sleep) may all try at the same
+/// moment; the one that gets `true` made the change and owns what follows
+/// it (putting the process on a run queue, or carrying on running). The
+/// others must do nothing.
+pub fn leaveBlocked(p: *Process, to: ProcessState) bool {
+    while (true) {
+        const from = @atomicLoad(ProcessState, &p.state, .acquire);
+        switch (from) {
+            .blocked, .blocked_on_pipe, .blocked_on_wait, .blocked_on_futex, .blocked_on_net => {},
+            else => return false,
+        }
+        if (@cmpxchgWeak(ProcessState, &p.state, from, to, .seq_cst, .seq_cst) == null) return true;
+    }
+}
+
 /// Saved CPU context — matches the TrapFrame layout from exception.zig (800 bytes)
 pub const Context = extern struct {
     x: [31]u64 = @splat(0),  // X0-X30
@@ -91,6 +107,12 @@ pub const Process = struct {
     mmap_hint: u64 = 0x7FFFF0000000,  // Top-down mmap allocator (starts at MMAP_REGION_END)
     umask_val: u32 = 0o022,
     pgid: u32 = 0,
+    sid: u32 = 0,
+    /// The real-time interval timer (setitimer ITIMER_REAL): the tick SIGALRM
+    /// is next sent at (0 = not armed) and the reload period in ticks (0 =
+    /// once). Not inherited by a child; kept across execve.
+    itimer_next: u64 = 0,
+    itimer_interval: u64 = 0,
     clear_child_tid: u64 = 0,
     wake_tick: u64 = 0,           // Timer-based wakeup (for epoll timeout, nanosleep)
     // A ppoll of this process found nothing ready and is waiting.
@@ -98,6 +120,12 @@ pub const Process = struct {
     // identifies the waiting call, so a different call is not mistaken for
     // its replay (syscall.sysPpoll).
     event_wait: bool = false,
+    /// Address of the svc a parked call replays from; 0 once the process has
+    /// entered the kernel again. A signal is not delivered to a process
+    /// about to replay there: the call looks once more first.
+    syscall_restart_pc: u64 = 0,
+    /// The call wanted to sleep and was refused because a signal is waiting.
+    park_refused: bool = false,
     poll_deadline: u64 = 0,
     poll_sig: u64 = 0,
     // Syscall trace for this process, set with prctl(PR_ZIGIX_TRACE, level),
@@ -138,6 +166,8 @@ pub const Process = struct {
     // Per-CPU runqueue linkage — intrusive singly-linked list.
     // null when not on any runqueue (running, blocked, or zombie).
     rq_next: ?*Process = null,
+    /// Linked into a run queue (set and cleared by runqueue.zig only).
+    on_rq: bool = false,
     // CPU this process is assigned to for scheduling (set on fork/exec).
     home_cpu: u32 = 0,
 
@@ -325,6 +355,7 @@ pub fn clearSlot(idx: usize) void {
     if (idx < MAX_PROCESSES) {
         if (slot_in_use[idx]) {
             unregisterPid(processes[idx].pid);
+            @import("runqueue.zig").purge(&processes[idx]);
         }
         slot_in_use[idx] = false;
         // Return to free list
@@ -387,6 +418,8 @@ pub fn initSlotForClone(idx: usize, parent: *Process) *Process {
     child.mmap_hint = parent.mmap_hint;
     child.umask_val = parent.umask_val;
     child.trace_level = parent.trace_level;
+    child.pgid = parent.pgid;
+    child.sid = parent.sid;
     child.cpu_id = -1;
     child.kstack_parked_cpu = -1;
     // Copy parent's VMAs element-by-element
@@ -430,6 +463,10 @@ pub fn initSlotForFork(idx: usize, parent: *Process) *Process {
     child.mmap_hint = parent.mmap_hint;
     child.umask_val = parent.umask_val;
     child.trace_level = parent.trace_level;
+    child.pgid = parent.pgid;
+    child.sid = parent.sid;
+    child.exe_path = parent.exe_path;
+    child.exe_path_len = parent.exe_path_len;
     child.cpu_id = -1;
     child.kstack_parked_cpu = -1;
     child.cwd_len = parent.cwd_len;
@@ -607,4 +644,20 @@ pub fn createFromElfData(data: []const u8) !*Process {
     uart.print("[proc] Created PID {} from ELF, entry={x}\n", .{ pid, elf_info.entry });
 
     return p;
+}
+
+/// How a process ended, as kept in `exit_status`: an exit code (0-255), or,
+/// for a process a signal ended, SIGNALED with the signal number.
+pub const SIGNALED: u64 = 1 << 32;
+
+/// `exit_status` for a process ended by signal `sig`.
+pub fn signalDeath(sig: anytype) u64 {
+    return SIGNALED | (@as(u64, sig) & 0x7F);
+}
+
+/// The status wait4 reports for `exit_status`: the signal in the low seven
+/// bits for a death by signal, the exit code in bits 8-15 otherwise.
+pub fn waitStatus(exit_status: u64) u32 {
+    if (exit_status & SIGNALED != 0) return @truncate(exit_status & 0x7F);
+    return @truncate((exit_status & 0xFF) << 8);
 }

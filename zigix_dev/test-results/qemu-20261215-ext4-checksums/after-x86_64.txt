@@ -1,0 +1,8 @@
+e2fsck 1.47.0 (5-Feb-2023)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+root.img: 107/32768 files (0.9% non-contiguous), 13176/262144 blocks
+e2fsck exit status 0

@@ -155,7 +155,36 @@ fn strless(a: []const u8, b: []const u8) bool {
 
 // ---- Line reading ----
 
+// The terminal as the shell found it (canonical, echo): what commands run
+// with. While a command line is typed the shell edits and echoes it itself,
+// so canonical mode and echo are off then.
+var cooked: [36]u8 align(4) = undefined;
+var have_cooked = false;
+var editing: [36]u8 align(4) = undefined;
+
+const TCGETS: u64 = 0x5401;
+const TCSETS: u64 = 0x5402;
+
+fn saveTerminal() void {
+    have_cooked = sys.ioctl(0, TCGETS, @intFromPtr(&cooked)) == 0;
+    if (!have_cooked) return;
+    editing = cooked;
+    const ICANON: u8 = 0o2;
+    const ECHO: u8 = 0o10;
+    const ECHONL: u8 = 0o100;
+    editing[12] &= ~(ICANON | ECHO | ECHONL); // c_lflag, low byte
+    editing[17 + 6] = 1; // VMIN
+    editing[17 + 5] = 0; // VTIME
+}
+
 fn readLine(buf: []u8) usize {
+    if (have_cooked) _ = sys.ioctl(0, TCSETS, @intFromPtr(&editing));
+    const len = editLine(buf);
+    if (have_cooked) _ = sys.ioctl(0, TCSETS, @intFromPtr(&cooked));
+    return len;
+}
+
+fn editLine(buf: []u8) usize {
     var pos: usize = 0;
     var browse_idx: usize = history_count;
     var saved_line: [256]u8 = undefined;
@@ -900,7 +929,7 @@ fn waitForForeground(pgid: u64, lead_pid: u64, job_idx: usize) void {
         }
 
         // Child exited
-        last_exit_status = (wstatus >> 8) & 0xFF;
+        last_exit_status = if (wstatus & 0x7F != 0) 128 + (wstatus & 0x7F) else (wstatus >> 8) & 0xFF;
         if (child_pid == lead_pid) {
             lead_done = true;
         }
@@ -2293,6 +2322,7 @@ export fn main(initial_sp: usize) noreturn {
 
     ignoreSig(2); // SIGINT
     ignoreSig(20); // SIGTSTP
+    saveTerminal();
 
     puts("Zigix shell v1.0\n");
     puts("Type 'help' for available commands.\n\n");

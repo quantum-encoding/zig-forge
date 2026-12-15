@@ -834,7 +834,7 @@ export fn handleSyncException(frame: *TrapFrame) void {
                     });
                     syscall.dumpTrace(64);
                     dumpExcRing();
-                    syscall.killThreadGroup(proc, 128 + @as(u64, signal.SIGSEGV));
+                    syscall.killThreadGroup(proc, process.signalDeath(signal.SIGSEGV));
                     scheduler.schedule(frame);
                     return;
                 }
@@ -907,7 +907,7 @@ export fn handleSyncException(frame: *TrapFrame) void {
                         uart.writeByte('\n');
                     }
                     syscall.dumpTrace(64);
-                    syscall.killThreadGroup(proc, 128 + @as(u64, signal.SIGSEGV));
+                    syscall.killThreadGroup(proc, process.signalDeath(signal.SIGSEGV));
                     scheduler.schedule(frame);
                     return;
                 }
@@ -1175,7 +1175,7 @@ fn handlePageFault(frame: *TrapFrame, is_instruction: bool) void {
         syscall.dumpTrace(64);
         // Kill process AND its entire thread group (threads may hold pipe FDs
         // that block the parent forever if not closed).
-        syscall.killThreadGroup(proc, 128 + @as(u64, signal.SIGSEGV));
+        syscall.killThreadGroup(proc, process.signalDeath(signal.SIGSEGV));
         scheduler.schedule(frame);
         return;
     }
@@ -1210,8 +1210,7 @@ fn handlePageFault(frame: *TrapFrame, is_instruction: bool) void {
                 uart.writeString("[fault] CoW OOM PID ");
                 uart.writeDec(proc.pid);
                 uart.writeString("\n");
-                proc.state = .zombie;
-                proc.exit_status = 137;
+                syscall.killThreadGroup(proc, process.signalDeath(signal.SIGKILL));
                 scheduler.schedule(frame);
                 return;
             };
@@ -1260,8 +1259,7 @@ fn handlePageFault(frame: *TrapFrame, is_instruction: bool) void {
                     uart.writeString("read?");
                 }
                 uart.writeString(")\n");
-                proc.state = .zombie;
-                proc.exit_status = 139;
+                syscall.killThreadGroup(proc, process.signalDeath(signal.SIGSEGV));
                 scheduler.schedule(frame);
                 return;
             }
@@ -1327,15 +1325,7 @@ fn handlePageFault(frame: *TrapFrame, is_instruction: bool) void {
         // Re-lookup VMA under lock to get stable VMA data.
         const vl = vma.findVma(&vp.vmas, far) orelse {
             vp.vma_lock.release();
-            proc.state = .zombie;
-            proc.exit_status = 128 + @as(u64, signal.SIGSEGV);
-            if (proc.parent_pid != 0) {
-                if (process.findByPid(proc.parent_pid)) |parent| {
-                    if (parent.state == .blocked_on_wait) {
-                        scheduler.wakeProcess(parent.pid);
-                    }
-                }
-            }
+            syscall.killThreadGroup(proc, process.signalDeath(signal.SIGSEGV));
             scheduler.schedule(frame);
             return;
         };
@@ -1356,8 +1346,7 @@ fn handlePageFault(frame: *TrapFrame, is_instruction: bool) void {
         // --- Phase 2: Allocate page and read file data (NO vma_lock held) ---
         const page = pmm.allocPage() orelse {
             uart.writeString("[fault] OOM during demand page\n");
-            proc.state = .zombie;
-            proc.exit_status = 137;
+            syscall.killThreadGroup(proc, process.signalDeath(signal.SIGKILL));
             scheduler.schedule(frame);
             return;
         };
@@ -1494,8 +1483,7 @@ fn handlePageFault(frame: *TrapFrame, is_instruction: bool) void {
             pmm.freePage(page);
             vp.vma_lock.release();
             uart.writeString("[fault] Failed to map demand page\n");
-            proc.state = .zombie;
-            proc.exit_status = 137;
+            syscall.killThreadGroup(proc, process.signalDeath(signal.SIGKILL));
             scheduler.schedule(frame);
             return;
         };

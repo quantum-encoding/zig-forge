@@ -13,6 +13,7 @@ const htree = @import("ext4/htree.zig");
 const inode_ext4 = @import("ext4/inode_ext4.zig");
 const mballoc = @import("ext4/mballoc.zig");
 const block_group_64 = @import("ext4/block_group_64.zig");
+const crc32c = @import("common/crc32c.zig");
 const page_cache = @import("../mm/page_cache.zig");
 const hhdm = @import("../mm/hhdm.zig");
 const pmm = @import("../mm/pmm.zig");
@@ -272,6 +273,16 @@ fn writeSuperblock() bool {
         blk[sb_offset + i] = src[i];
     }
 
+    // metadata_csum: the superblock ends in the crc32c of everything before
+    // it (seed all ones, not inverted), which has to follow every change.
+    if (superblock.s_feature_ro_compat & 0x0400 != 0) {
+        const csum = crc32c.update(0xFFFFFFFF, blk + sb_offset, 0x3FC);
+        blk[sb_offset + 0x3FC] = @truncate(csum);
+        blk[sb_offset + 0x3FD] = @truncate(csum >> 8);
+        blk[sb_offset + 0x3FE] = @truncate(csum >> 16);
+        blk[sb_offset + 0x3FF] = @truncate(csum >> 24);
+    }
+
     return writeBlock(sb_block, blk);
 }
 
@@ -279,6 +290,24 @@ fn writeBlockGroupDesc(group: u32, bgd: *const Ext2BlockGroupDesc) bool {
     const bgdt_block: u64 = if (block_size == 1024) 2 else 1;
     const ds: u32 = @as(u32, desc_size);
     const bgd_per_block = block_size / ds;
+
+    // metadata_csum: the descriptor carries a checksum of each of the
+    // group's two bitmaps (crc32c seeded with the UUID, over the bits a
+    // group has) and one of itself. Every bitmap change comes through here
+    // for the free counts, after the bitmap block itself was written, so
+    // all three are recomputed here. The bitmap sums are taken before the
+    // descriptor block is fetched: a block pointer is not kept across
+    // another readBlock.
+    const with_csum = superblock.s_feature_ro_compat & 0x0400 != 0 and ds >= 64;
+    var bb_csum: u32 = 0;
+    var ib_csum: u32 = 0;
+    if (with_csum) {
+        const seed = crc32c.seedFromUuid(&superblock.s_uuid);
+        const bb = readBlock(bgd.bg_block_bitmap) orelse return false;
+        bb_csum = crc32c.update(seed, bb, superblock.s_blocks_per_group / 8);
+        const ib = readBlock(bgd.bg_inode_bitmap) orelse return false;
+        ib_csum = crc32c.update(seed, ib, superblock.s_inodes_per_group / 8);
+    }
 
     const target_block = bgdt_block + @as(u64, group / bgd_per_block);
     const blk = readBlock(target_block) orelse return false;
@@ -290,6 +319,21 @@ fn writeBlockGroupDesc(group: u32, bgd: *const Ext2BlockGroupDesc) bool {
     const src: *const [32]u8 = @ptrCast(bgd);
     for (0..32) |i| {
         blk[offset + i] = src[i];
+    }
+
+    if (with_csum) {
+        blk[offset + 0x18] = @truncate(bb_csum);
+        blk[offset + 0x19] = @truncate(bb_csum >> 8);
+        blk[offset + 0x38] = @truncate(bb_csum >> 16);
+        blk[offset + 0x39] = @truncate(bb_csum >> 24);
+        blk[offset + 0x1A] = @truncate(ib_csum);
+        blk[offset + 0x1B] = @truncate(ib_csum >> 8);
+        blk[offset + 0x3A] = @truncate(ib_csum >> 16);
+        blk[offset + 0x3B] = @truncate(ib_csum >> 24);
+        const bgd64: *const block_group_64.BlockGroupDesc64 = @ptrCast(@alignCast(blk + offset));
+        const csum = bgd64.computeChecksum(group, &superblock.s_uuid, @truncate(ds));
+        blk[offset + 0x1E] = @truncate(csum);
+        blk[offset + 0x1F] = @truncate(csum >> 8);
     }
 
     return writeBlock(target_block, blk);
@@ -746,6 +790,41 @@ fn writeInodeDisk(ino: u32, disk_inode: *const Ext2DiskInode) bool {
     const src: *const [128]u8 = @ptrCast(disk_inode);
     for (0..128) |i| {
         blk[offset_in_block + i] = src[i];
+    }
+
+    // What the 128-byte record does not carry, for a reader that checks
+    // (e2fsck, Linux):
+    // - a 256-byte inode says how many of its extra bytes are in use
+    //   (i_extra_isize at 0x80); 32 covers the upper half of the checksum,
+    //   and without it the checksum is not where a reader looks for it;
+    // - an inode in use has times, and one whose last link is gone has a
+    //   deletion time.
+    {
+        const rec = blk + offset_in_block;
+        if (inode_size >= 160 and rec[0x80] == 0 and rec[0x81] == 0) {
+            for (0x80..0xA0) |i| rec[i] = 0;
+            rec[0x80] = 32;
+        }
+        const now: u32 = @truncate(@import("../arch/x86_64/rtc.zig").realtimeNow().sec);
+        const links = @as(u16, rec[0x1A]) | (@as(u16, rec[0x1B]) << 8);
+        const stamp = struct {
+            fn at(r: [*]u8, off: usize, t: u32) void {
+                if (r[off] | r[off + 1] | r[off + 2] | r[off + 3] != 0) return;
+                r[off] = @truncate(t);
+                r[off + 1] = @truncate(t >> 8);
+                r[off + 2] = @truncate(t >> 16);
+                r[off + 3] = @truncate(t >> 24);
+            }
+        }.at;
+        if (now != 0 and (rec[0] | rec[1]) != 0) {
+            if (links != 0) {
+                stamp(rec, 0x08, now); // atime
+                stamp(rec, 0x0C, now); // ctime
+                stamp(rec, 0x10, now); // mtime
+            } else {
+                stamp(rec, 0x14, now); // dtime
+            }
+        }
     }
 
     // ext4: store inode checksum when METADATA_CSUM enabled and inode_size >= 256
@@ -1566,6 +1645,59 @@ pub fn lookup(parent: *vfs.Inode, name: []const u8) ?*vfs.Inode {
 
 // ---- Create / Unlink ----
 
+/// True if a directory block ends in a checksum tail: a 12-byte entry with
+/// no inode and no name, marked 0xDE, whose last four bytes are the sum.
+fn hasDirTail(blk: [*]const u8) bool {
+    const t = block_size - 12;
+    return blk[t] == 0 and blk[t + 1] == 0 and blk[t + 2] == 0 and blk[t + 3] == 0 and
+        blk[t + 4] == 12 and blk[t + 5] == 0 and blk[t + 6] == 0 and blk[t + 7] == 0xDE;
+}
+
+/// metadata_csum: called on a directory's leaf block just before it is
+/// written. Gives the block a checksum tail if it has none (the last entry
+/// gives up 12 bytes of its slack; a block with no slack is left alone) and
+/// stores the crc32c of what precedes the tail, seeded with the UUID, the
+/// directory's inode number and its generation.
+fn sealDirBlock(dir_ino: u32, generation: u32, blk: [*]u8) void {
+    if (superblock.s_feature_ro_compat & 0x0400 == 0) return;
+    const tail = block_size - 12;
+    if (!hasDirTail(blk)) {
+        // An htree root or interior node ends in a tail of another kind and
+        // is not written through here; one that looks like either is left.
+        const first_len = @as(u32, blk[4]) | (@as(u32, blk[5]) << 8);
+        if (readU32FromBlock(blk, 0) == 0 and first_len == block_size) return;
+        const dotdot_len = @as(u32, blk[16]) | (@as(u32, blk[17]) << 8);
+        if (blk[0x1D] == 8 and dotdot_len == block_size - 12) return;
+
+        var off: u32 = 0;
+        var last: u32 = 0;
+        while (off < block_size) {
+            const rec_len = @as(u32, blk[off + 4]) | (@as(u32, blk[off + 5]) << 8);
+            if (rec_len < 8 or rec_len % 4 != 0 or off + rec_len > block_size) return;
+            last = off;
+            off += rec_len;
+        }
+        const last_len = @as(u32, blk[last + 4]) | (@as(u32, blk[last + 5]) << 8);
+        const used: u32 = if (readU32FromBlock(blk, last) == 0) 8 else (8 + @as(u32, blk[last + 6]) + 3) & ~@as(u32, 3);
+        if (last_len < used + 12) return;
+        blk[last + 4] = @truncate(last_len - 12);
+        blk[last + 5] = @truncate((last_len - 12) >> 8);
+        for (tail..block_size) |i| blk[i] = 0;
+        blk[tail + 4] = 12;
+        blk[tail + 7] = 0xDE;
+    }
+    const ino_le = [4]u8{ @truncate(dir_ino), @truncate(dir_ino >> 8), @truncate(dir_ino >> 16), @truncate(dir_ino >> 24) };
+    const gen_le = [4]u8{ @truncate(generation), @truncate(generation >> 8), @truncate(generation >> 16), @truncate(generation >> 24) };
+    var seed = crc32c.seedFromUuid(&superblock.s_uuid);
+    seed = crc32c.update(seed, &ino_le, 4);
+    seed = crc32c.update(seed, &gen_le, 4);
+    const csum = crc32c.update(seed, blk, tail);
+    blk[tail + 8] = @truncate(csum);
+    blk[tail + 9] = @truncate(csum >> 8);
+    blk[tail + 10] = @truncate(csum >> 16);
+    blk[tail + 11] = @truncate(csum >> 24);
+}
+
 fn addDirEntry(parent_cache: *Ext2InodeCache, new_ino: u32, name: []const u8, file_type: u8) bool {
     const name_len: u8 = @truncate(name.len);
     const needed_size: u16 = @truncate(((EXT2_DIR_HEADER_SIZE + name_len) + 3) & ~@as(usize, 3)); // align to 4
@@ -1588,6 +1720,8 @@ fn addDirEntry(parent_cache: *Ext2InodeCache, new_ino: u32, name: []const u8, fi
             const de_name_len = blk[block_off + 6];
 
             if (de_rec_len < EXT2_DIR_HEADER_SIZE or de_rec_len > block_size) break;
+            // The checksum tail is not a free entry.
+            if (block_off == block_size - 12 and hasDirTail(blk)) break;
 
             if (de_inode != 0) {
                 // Existing entry — check if there's slack space after the actual data
@@ -1613,6 +1747,7 @@ fn addDirEntry(parent_cache: *Ext2InodeCache, new_ino: u32, name: []const u8, fi
                     }
 
                     beginJournalTx(1);
+                    sealDirBlock(parent_cache.ino, parent_cache.disk_inode.i_generation, blk);
                     const ok = writeBlock(phys_block, blk);
                     commitJournalTx();
                     return ok;
@@ -1629,6 +1764,7 @@ fn addDirEntry(parent_cache: *Ext2InodeCache, new_ino: u32, name: []const u8, fi
                     }
 
                     beginJournalTx(1);
+                    sealDirBlock(parent_cache.ino, parent_cache.disk_inode.i_generation, blk);
                     const ok2 = writeBlock(phys_block, blk);
                     commitJournalTx();
                     return ok2;
@@ -1666,6 +1802,7 @@ fn addDirEntry(parent_cache: *Ext2InodeCache, new_ino: u32, name: []const u8, fi
 
     // Journal: dir block + inode table block in one transaction
     beginJournalTx(2);
+    sealDirBlock(parent_cache.ino, parent_cache.disk_inode.i_generation, new_blk);
     if (!writeBlock(new_phys, new_blk)) { commitJournalTx(); return false; }
 
     // Update parent size and blocks
@@ -1749,6 +1886,7 @@ fn ext2Create(parent: *vfs.Inode, name: []const u8, mode: u32) ?*vfs.Inode {
         blk[21] = '.';
 
         beginJournalTx(1);
+        sealDirBlock(new_ino, disk_inode.i_generation, blk);
         if (!writeBlock(dir_blk, blk)) {
             commitJournalTx();
             _ = freeBlock(dir_blk);
@@ -1845,6 +1983,7 @@ fn ext2Unlink(parent: *vfs.Inode, name: []const u8) bool {
                     }
 
                     beginJournalTx(1);
+                    sealDirBlock(parent_cache.ino, parent_cache.disk_inode.i_generation, blk);
                     if (!writeBlock(phys_block, blk)) { commitJournalTx(); return false; }
                     commitJournalTx();
 
@@ -1977,6 +2116,7 @@ fn ext2Rmdir(parent: *vfs.Inode, name: []const u8) bool {
                         writeU32ToBlock(blk, @truncate(block_off), 0);
                     }
                     beginJournalTx(1);
+                    sealDirBlock(parent_cache.ino, parent_cache.disk_inode.i_generation, blk);
                     if (!writeBlock(phys_block, blk)) { commitJournalTx(); return false; }
                     commitJournalTx();
 
@@ -2137,6 +2277,7 @@ fn ext2Rename(old_parent: *vfs.Inode, old_name: []const u8, new_parent: *vfs.Ino
                             writeU32ToBlock(blk, @truncate(block_off), 0);
                         }
                         beginJournalTx(1);
+                        sealDirBlock(old_parent_cache.ino, old_parent_cache.disk_inode.i_generation, blk);
                         _ = writeBlock(phys_block, blk);
                         commitJournalTx();
 
@@ -2154,6 +2295,7 @@ fn ext2Rename(old_parent: *vfs.Inode, old_name: []const u8, new_parent: *vfs.Ino
                                         // ".." is at offset 12 (after "." entry)
                                         writeU32ToBlock(db, 12, new_parent_cache2.ino);
                                         beginJournalTx(1);
+                                        sealDirBlock(child_cache.ino, child_cache.disk_inode.i_generation, db);
                                         _ = writeBlock(child_cache.disk_inode.i_block[0], db);
                                         commitJournalTx();
                                     }

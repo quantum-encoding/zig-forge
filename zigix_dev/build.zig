@@ -127,6 +127,13 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         });
         module.addImport("addr", safety_mod);
+
+        const ldisc_mod = b.createModule(.{
+            .root_source_file = b.path("kernel/tty/ldisc.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        module.addImport("ldisc", ldisc_mod);
     }
 
     // Load address override (aarch64 only)

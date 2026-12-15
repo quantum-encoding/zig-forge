@@ -22,9 +22,6 @@ disk=$1; log=$2; secs=${3:-300}; smp=${4:-4}
 code=${AAVMF_CODE:-/usr/share/AAVMF/AAVMF_CODE.fd}
 vars_src=${AAVMF_VARS:-/usr/share/AAVMF/AAVMF_VARS.fd}
 [ -f "$code" ] && [ -f "$vars_src" ] || { echo "UEFI firmware not found ($code)" >&2; exit 2; }
-vars=$(mktemp)
-trap 'rm -f "$vars"' EXIT
-cp "$vars_src" "$vars"
 accel="-cpu cortex-a72"
 [ -w /dev/kvm ] && [ "$(uname -m)" = aarch64 ] && accel="-accel kvm -cpu host"
 : > "$log"
@@ -33,7 +30,7 @@ rc=0
 timeout "$secs" qemu-system-aarch64 \
   -M virt,gic-version=3,its=on,highmem-ecam=off $accel -smp "$smp" -m 4G \
   -drive if=pflash,format=raw,readonly=on,file="$code" \
-  -drive if=pflash,format=raw,file="$vars" \
+  -drive if=pflash,format=raw,file="$vars_src",snapshot=on \
   -drive file="$disk",format=raw,if=none,id=d0,snapshot="${SNAP:-on}" \
   -device nvme,drive=d0,serial=zigix \
   -netdev user,id=n0 -device virtio-net-device,netdev=n0 \

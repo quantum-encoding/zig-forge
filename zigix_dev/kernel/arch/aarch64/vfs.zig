@@ -48,9 +48,11 @@ pub const O_APPEND: u32 = 0o2000;
 pub const O_NONBLOCK: u32 = 0o4000;
 pub const O_NOATIME: u32 = 0o1000000;
 pub const O_CLOEXEC: u32 = 0o2000000;
-pub const O_DIRECTORY: u32 = 0o200000;
-pub const O_NOFOLLOW: u32 = 0o400000;
-pub const O_TMPFILE: u32 = 0o20200000;
+// aarch64 has its own values for these three (x86_64 has the generic ones;
+// 0o200000 and 0o400000 are O_DIRECT and O_LARGEFILE here).
+pub const O_DIRECTORY: u32 = 0o40000;
+pub const O_NOFOLLOW: u32 = 0o100000;
+pub const O_TMPFILE: u32 = 0o20040000;
 
 pub const DT_FIFO: u8 = 1;
 pub const DT_CHR: u8 = 2;
@@ -160,6 +162,40 @@ pub fn checkFlockConflict(target: *const FileDescription, lock_op: u8) bool {
     return false;
 }
 
+/// The absolute path each directory was opened by, kept beside its
+/// FileDescription for fchdir. It names the directory as it was at open: a
+/// later rename is not followed.
+var fd_paths: [MAX_FILE_DESCRIPTIONS][256]u8 = undefined;
+var fd_path_lens: [MAX_FILE_DESCRIPTIONS]u16 = @splat(0);
+
+fn descIndex(desc: *FileDescription) ?usize {
+    const base = @intFromPtr(&fd_pool[0]);
+    const addr = @intFromPtr(desc);
+    if (addr < base) return null;
+    const idx = (addr - base) / @sizeOf(FileDescription);
+    return if (idx < MAX_FILE_DESCRIPTIONS) idx else null;
+}
+
+/// Record the path `desc` (a directory) was opened by. A path that does not
+/// fit is not recorded, and fchdir on the descriptor then fails.
+pub fn setDescPath(desc: *FileDescription, path: []const u8) void {
+    const idx = descIndex(desc) orelse return;
+    var norm: [PATH_MAX]u8 = undefined;
+    const n = normalizePath(path, &norm);
+    if (n == 0 or n > 255) {
+        fd_path_lens[idx] = 0;
+        return;
+    }
+    for (0..n) |i| fd_paths[idx][i] = norm[i];
+    fd_path_lens[idx] = @intCast(n);
+}
+
+/// The path recorded by setDescPath; empty if none.
+pub fn descPath(desc: *FileDescription) []const u8 {
+    const idx = descIndex(desc) orelse return &.{};
+    return fd_paths[idx][0..fd_path_lens[idx]];
+}
+
 pub fn allocFileDescription() ?*FileDescription {
     if (!fd_pool_initialized) initPool();
 
@@ -171,6 +207,7 @@ pub fn allocFileDescription() ?*FileDescription {
             fd_pool[i].in_use = true;
             fd_pool[i].offset = 0;
             fd_pool[i].ref_count = 1;
+            fd_path_lens[i] = 0;
             return &fd_pool[i];
         }
     }
@@ -356,9 +393,61 @@ pub const ResolveResult = struct {
     parent: ?*Inode,
     leaf_name: [256]u8,
     leaf_len: u8,
+    /// The walk stopped at a component that is not a directory (ENOTDIR,
+    /// where a missing name would be ENOENT).
+    not_dir: bool = false,
 };
 
-pub fn resolvePath(path: []const u8) ResolveResult {
+/// Rewrite an absolute path without "." and ".." components and without
+/// repeated or trailing slashes: "/a/./b/../c/" becomes "/a/c"; ".." at the
+/// root stays at the root. Textual only: ".." after a symbolic link names
+/// the link's parent, not its target's. Returns the length written to `out`,
+/// 0 if the path is not absolute or the result does not fit.
+pub fn normalizePath(path: []const u8, out: *[PATH_MAX]u8) usize {
+    if (path.len == 0 or path[0] != '/') return 0;
+    out[0] = '/';
+    var len: usize = 1;
+    var pos: usize = 1;
+    while (pos < path.len) {
+        while (pos < path.len and path[pos] == '/') pos += 1;
+        const start = pos;
+        while (pos < path.len and path[pos] != '/') pos += 1;
+        const comp = path[start..pos];
+        if (comp.len == 0 or (comp.len == 1 and comp[0] == '.')) continue;
+        if (comp.len == 2 and comp[0] == '.' and comp[1] == '.') {
+            while (len > 1 and out[len - 1] != '/') len -= 1;
+            if (len > 1) len -= 1;
+            continue;
+        }
+        if (len > 1) {
+            if (len >= PATH_MAX) return 0;
+            out[len] = '/';
+            len += 1;
+        }
+        if (comp.len > PATH_MAX - len) return 0;
+        for (comp, 0..) |ch, i| out[len + i] = ch;
+        len += comp.len;
+    }
+    return len;
+}
+
+/// True if `path` has a "." or ".." component, a doubled slash, or a
+/// trailing slash: something normalizePath would change.
+fn needsNormalizing(path: []const u8) bool {
+    var i: usize = 0;
+    while (i < path.len) : (i += 1) {
+        if (path[i] != '/') continue;
+        if (i + 1 == path.len) return path.len > 1;
+        if (path[i + 1] == '/') return true;
+        if (path[i + 1] == '.') {
+            if (i + 2 == path.len or path[i + 2] == '/') return true;
+            if (path[i + 2] == '.' and (i + 3 == path.len or path[i + 3] == '/')) return true;
+        }
+    }
+    return false;
+}
+
+pub fn resolvePath(path_in: []const u8) ResolveResult {
     var result = ResolveResult{
         .inode = null,
         .parent = null,
@@ -366,8 +455,17 @@ pub fn resolvePath(path: []const u8) ResolveResult {
         .leaf_len = 0,
     };
 
-    if (path.len == 0) return result;
-    if (path[0] != '/') return result; // Absolute paths only
+    if (path_in.len == 0) return result;
+    if (path_in[0] != '/') return result; // Absolute paths only
+
+    // "." and ".." are resolved in the text before the walk.
+    var normal: [PATH_MAX]u8 = undefined;
+    var path = path_in;
+    if (needsNormalizing(path_in)) {
+        const n = normalizePath(path_in, &normal);
+        if (n == 0) return result;
+        path = normal[0..n];
+    }
 
     const root = getRootInode() orelse return result;
 
@@ -399,7 +497,10 @@ pub fn resolvePath(path: []const u8) ResolveResult {
         if (component.len > 255) return result;
 
         // Check if current is a directory
-        if (current.mode & S_IFMT != S_IFDIR) return result;
+        if (current.mode & S_IFMT != S_IFDIR) {
+            result.not_dir = true;
+            return result;
+        }
 
         // Is this the last component?
         var at_end = pos >= path.len;
@@ -498,7 +599,10 @@ pub fn resolvePathFrom(start: *Inode, path: []const u8) ResolveResult {
         if (component.len == 0) continue;
         if (component.len > 255) return result;
 
-        if (current.mode & S_IFMT != S_IFDIR) return result;
+        if (current.mode & S_IFMT != S_IFDIR) {
+            result.not_dir = true;
+            return result;
+        }
 
         var at_end = pos >= path.len;
         if (!at_end) {

@@ -44,7 +44,8 @@ const lapic = @import("arch/x86_64/lapic.zig");
 
 // ---- Static buffer for loading shell ELF from ext2 ----
 
-var shell_elf_buf: [65536]u8 = undefined;
+/// Init (or the shell) is read whole into this before it becomes PID 1.
+var shell_elf_buf: [1024 * 1024]u8 = undefined;
 
 // ---- Limine requests (placed in .limine_reqs section) ----
 

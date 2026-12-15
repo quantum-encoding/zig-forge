@@ -103,6 +103,9 @@ fn cloneThread(frame: *idt.InterruptFrame, parent: *process.Process, flags: u64,
     child.heap_current = parent.heap_current;
     child.mmap_hint = parent.mmap_hint;
     child.fds = parent.fds;
+    child.fd_cloexec = parent.fd_cloexec;
+    child.itimer_next = 0;
+    child.itimer_interval = 0;
     // Increment ref_counts on inherited file descriptions.
     // Without this, child exit closes fds → ref drops to 0 → fd released
     // while parent still holds the reference → use-after-free / pool drain.
@@ -115,6 +118,10 @@ fn cloneThread(frame: *idt.InterruptFrame, parent: *process.Process, flags: u64,
     }
     child.cwd = parent.cwd;
     child.cwd_len = parent.cwd_len;
+    child.exe_path = parent.exe_path;
+    child.exe_path_len = parent.exe_path_len;
+    child.umask_val = parent.umask_val;
+    child.sid = parent.sid;
     child.parent_pid = parent.pid;
     child.vmas = parent.vmas;
     child.uid = parent.uid;
@@ -245,6 +252,10 @@ fn cloneFork(frame: *idt.InterruptFrame, parent: *process.Process, child_stack: 
     child.mmap_hint = parent.mmap_hint;
     child.cwd = parent.cwd;
     child.cwd_len = parent.cwd_len;
+    child.exe_path = parent.exe_path;
+    child.exe_path_len = parent.exe_path_len;
+    child.umask_val = parent.umask_val;
+    child.sid = parent.sid;
     child.parent_pid = parent.pid;
     child.vmas = parent.vmas;
     child.uid = parent.uid;
@@ -282,6 +293,9 @@ fn cloneFork(frame: *idt.InterruptFrame, parent: *process.Process, child_stack: 
 
     // Copy fd table with refcount increments
     child.fds = parent.fds;
+    child.fd_cloexec = parent.fd_cloexec;
+    child.itimer_next = 0;
+    child.itimer_interval = 0;
     for (0..fd_table.MAX_FDS) |i| {
         if (child.fds[i]) |desc| {
             if (desc.ref_count < 255) {

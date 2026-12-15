@@ -3,7 +3,7 @@
 ///
 /// This provides the same interface as x86_64/serial.zig:
 /// - init(), writeByte(), writeString(), print()
-/// - readByte(), hasData(), rxInterrupt()
+/// - rxInterrupt(): received bytes go to the console terminal (tty.zig)
 
 const mmu = @import("mmu.zig");
 const std = @import("std");
@@ -36,20 +36,10 @@ const UARTIMSC_RXIM: u32 = 1 << 4;  // RX interrupt mask
 
 var initialized = false;
 
-/// SMP locks — prevent interleaved output and RX buffer corruption.
+/// SMP locks: the TX lock keeps output from interleaving mid-byte-run; the
+/// RX lock gives the receive FIFO one reader (interrupt or timer poll).
 var uart_tx_lock: spinlock.IrqSpinlock = .{};
 var uart_rx_lock: spinlock.IrqSpinlock = .{};
-
-// RX ring buffer (filled by IRQ handler)
-const RX_BUF_SIZE: usize = 256;
-var rx_buf: [RX_BUF_SIZE]u8 = undefined;
-var rx_head: usize = 0;
-var rx_tail: usize = 0;
-var rx_count: usize = 0;
-
-/// PID of process blocked waiting for serial input (0 = none)
-pub var waiting_pid: u64 = 0;
-pub var fg_pgid: u32 = 0;
 
 // NS16550 register offsets
 const NS16550_THR: usize = 0x00;    // Transmit Holding Register
@@ -91,21 +81,6 @@ inline fn ns16550Read(offset: usize) u8 {
     return ptr.*;
 }
 
-/// Check RX state integrity. Call from boot.zig to track down corruption.
-pub fn checkRxState(label: []const u8) void {
-    if (rx_head >= RX_BUF_SIZE or rx_tail >= RX_BUF_SIZE or rx_count > RX_BUF_SIZE) {
-        writeString("[uart] CORRUPT ");
-        writeString(label);
-        writeString(" head=");
-        writeHex(rx_head);
-        writeString(" tail=");
-        writeHex(rx_tail);
-        writeString(" count=");
-        writeHex(rx_count);
-        writeString("\n");
-    }
-}
-
 /// Parse ACPI SPCR table to find the real serial console UART.
 /// GCE Axion (c4a) provides SPCR with the correct UART base and type.
 /// Must be called before init() if booting via UEFI (no FDT).
@@ -124,12 +99,6 @@ pub fn initFromSpcr(spcr_addr: u64) void {
 }
 
 pub fn init() void {
-    // Explicitly initialize RX state — BSS clear should handle this,
-    // but Zig Debug mode may rewrite undefined globals after BSS clear.
-    rx_head = 0;
-    rx_tail = 0;
-    rx_count = 0;
-
     // Apply dynamic UART base from FDT (if parsed before UART init)
     if (fdt.config.valid) {
         uart_base = @truncate(fdt.config.uart_base);
@@ -412,98 +381,27 @@ fn writeDecRaw(val: u64) void {
 
 // --- RX input functions ---
 
-/// Called from IRQ handler. Reads all available bytes into ring buffer.
-/// Ctrl-C (0x03) and Ctrl-Z (0x1A) are intercepted and converted to
-/// signals for the foreground process group (same as x86_64 serial.zig).
-/// Bytes starting with '>' are routed to the klog command parser.
+/// Called from the UART interrupt (and the timer's poll): drain the receive
+/// FIFO and hand the bytes to the console's line discipline, which turns
+/// ^C, ^\ and ^Z into signals when ISIG is set.
 pub fn rxInterrupt() void {
-    uart_rx_lock.acquire();
-
-    var pending_sigint = false;
-    var pending_sigtstp = false;
-
-    // Read while RX FIFO has data
-    while (!isRxFifoEmpty()) {
-        const byte: u8 = if (is_ns16550)
-            ns16550Read(NS16550_RBR)
-        else
-            @truncate(mmioRead(UARTDR) & 0xFF);
-
-        // klog command parser disabled: testing NVMe fix in isolation
-        // if (klog.feedCommandByte(byte)) continue;
-
-        // Ctrl-C / Ctrl-Z → signal foreground pgroup, don't queue the byte
-        if (byte == 0x03) {
-            pending_sigint = true;
-            continue;
+    while (true) {
+        var got: [64]u8 = undefined;
+        var n: usize = 0;
+        uart_rx_lock.acquire();
+        while (n < got.len and !isRxFifoEmpty()) : (n += 1) {
+            got[n] = if (is_ns16550)
+                ns16550Read(NS16550_RBR)
+            else
+                @truncate(mmioRead(UARTDR) & 0xFF);
         }
-        if (byte == 0x1A) {
-            pending_sigtstp = true;
-            continue;
-        }
-
-        if (rx_count < RX_BUF_SIZE) {
-            rx_buf[rx_head] = byte;
-            rx_head = (rx_head + 1) % RX_BUF_SIZE;
-            rx_count += 1;
-        }
+        // Clear RX interrupt (PL011 only; NS16550 auto-clears on read)
+        if (!is_ns16550) mmioWrite(UARTICR, UARTIMSC_RXIM);
+        uart_rx_lock.release();
+        if (n == 0) return;
+        @import("tty.zig").receiveFromLine(got[0..n]);
+        if (n < got.len) return;
     }
-
-    // Clear RX interrupt (PL011 only; NS16550 auto-clears on read)
-    if (!is_ns16550) {
-        mmioWrite(UARTICR, UARTIMSC_RXIM);
-    }
-
-    const should_wake = waiting_pid != 0 and rx_count > 0;
-    const pid = waiting_pid;
-    if (should_wake) waiting_pid = 0;
-
-    uart_rx_lock.release();
-
-    // Signal + wake outside of lock to avoid ordering issues with scheduler
-    const signal = @import("signal.zig");
-    if (pending_sigint and fg_pgid != 0) {
-        sendSignalToForeground(signal.SIGINT);
-    }
-    if (pending_sigtstp and fg_pgid != 0) {
-        sendSignalToForeground(signal.SIGTSTP);
-    }
-
-    if (should_wake) {
-        const sched = @import("scheduler.zig");
-        sched.wakeProcess(pid);
-    }
-}
-
-/// Send a signal to all processes in the foreground process group.
-fn sendSignalToForeground(sig: u6) void {
-    const process_mod = @import("process.zig");
-    const signal = @import("signal.zig");
-
-    for (0..process_mod.MAX_PROCESSES) |i| {
-        if (process_mod.getProcess(i)) |p| {
-            if (p.pgid == fg_pgid and p.state != .zombie) {
-                signal.postSignal(p, sig);
-            }
-        }
-    }
-}
-
-/// Read one byte from RX buffer. Returns null if empty.
-pub fn readByte() ?u8 {
-    uart_rx_lock.acquire();
-    defer uart_rx_lock.release();
-
-    if (rx_count == 0) return null;
-    const byte = rx_buf[rx_tail];
-    rx_tail = (rx_tail + 1) % RX_BUF_SIZE;
-    rx_count -= 1;
-    return byte;
-}
-
-/// Check if RX buffer has data available.
-pub fn hasData() bool {
-    return rx_count > 0;
 }
 
 /// Poll UART RX — called from timer tick as fallback when RX interrupt

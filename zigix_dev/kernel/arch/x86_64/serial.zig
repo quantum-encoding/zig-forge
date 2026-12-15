@@ -23,19 +23,6 @@ var initialized = false;
 // Console output hook — set by framebuffer console after init
 pub var console_hook: ?*const fn ([*]const u8, usize) void = null;
 
-// --- RX ring buffer (filled by IRQ 4 handler) ---
-const RX_BUF_SIZE: usize = 256;
-var rx_buf: [RX_BUF_SIZE]u8 = undefined;
-var rx_head: usize = 0; // Next write position
-var rx_tail: usize = 0; // Next read position
-var rx_count: usize = 0; // Bytes available
-
-/// PID of a process blocked waiting for serial input (0 = none).
-pub var waiting_pid: u64 = 0;
-
-/// Process group ID of the foreground group (0 = none).
-/// Ctrl-C/Ctrl-Z send signals to all processes in this group.
-pub var fg_pgid: u64 = 0;
 
 pub fn init() void {
     // Skip loopback self-test — GCE virtual COM1 may not support it,
@@ -111,121 +98,13 @@ pub fn print(comptime fmt: []const u8, args: anytype) void {
     writeString(s);
 }
 
-// --- RX input functions ---
+// --- RX input ---
 
-/// Called from IRQ 4 handler. Reads all available bytes from COM1 into the ring buffer.
-/// Ctrl-C (0x03) and Ctrl-Z (0x1A) are intercepted and converted to signals.
-/// Bytes starting with '>' are routed to the klog command parser.
-/// True when console input is buffered and a read would not block.
-pub fn rxAvailable() bool {
-    return rx_count > 0;
-}
-
+/// IRQ 4: every byte COM1 has received goes to the console terminal
+/// (drivers/tty.zig), which edits, echoes and signals.
 pub fn rxInterrupt() void {
-    const signal = @import("../../proc/signal.zig");
-    const klog = @import("../../klog/klog.zig");
-
-    // Read while data is available (LSR bit 0 = data ready)
+    const tty = @import("../../drivers/tty.zig");
     while ((io.inb(COM1 + LSR) & 0x01) != 0) {
-        const byte = io.inb(COM1 + DATA);
-
-        // Route to klog command parser (handles '>' prefix internally)
-        if (klog.feedCommandByte(byte)) continue;
-
-        // Ctrl-C → SIGINT to foreground process group
-        if (byte == 0x03) {
-            if (fg_pgid != 0) {
-                sendSignalToForeground(signal.SIGINT);
-            }
-            continue; // Don't queue the byte
-        }
-
-        // Ctrl-Z → SIGTSTP to foreground process group
-        if (byte == 0x1A) {
-            if (fg_pgid != 0) {
-                sendSignalToForeground(signal.SIGTSTP);
-            }
-            continue; // Don't queue the byte
-        }
-
-        if (rx_count < RX_BUF_SIZE) {
-            rx_buf[rx_head] = byte;
-            rx_head = (rx_head + 1) % RX_BUF_SIZE;
-            rx_count += 1;
-        }
-        // If buffer full, drop the byte (overrun)
+        tty.receiveFromLine(io.inb(COM1 + DATA));
     }
-
-    // Wake anything polling the console for input
-    if (rx_count > 0) @import("../../proc/epoll.zig").wakeAllWaiters();
-
-    // Wake process waiting for input
-    if (waiting_pid != 0 and rx_count > 0) {
-        const sched = @import("../../proc/scheduler.zig");
-        const pid = waiting_pid;
-        waiting_pid = 0;
-        sched.wakeProcess(pid);
-    }
-}
-
-/// Send a signal to all processes in the foreground process group.
-fn sendSignalToForeground(sig: u6) void {
-    const process_mod = @import("../../proc/process.zig");
-    const signal = @import("../../proc/signal.zig");
-
-    for (0..process_mod.MAX_PROCESSES) |i| {
-        if (process_mod.getProcess(i)) |p| {
-            if (p.pgid == fg_pgid and p.state != .zombie) {
-                signal.postSignal(p, sig);
-            }
-        }
-    }
-}
-
-/// Push a byte into the input ring buffer (used by PS/2 keyboard driver).
-/// Also handles Ctrl-C/Ctrl-Z signal dispatch and wakes blocked reader.
-pub fn pushInputByte(byte: u8) void {
-    const signal = @import("../../proc/signal.zig");
-
-    // Ctrl-C → SIGINT
-    if (byte == 0x03) {
-        if (fg_pgid != 0) sendSignalToForeground(signal.SIGINT);
-        return;
-    }
-    // Ctrl-Z → SIGTSTP
-    if (byte == 0x1A) {
-        if (fg_pgid != 0) sendSignalToForeground(signal.SIGTSTP);
-        return;
-    }
-
-    if (rx_count < RX_BUF_SIZE) {
-        rx_buf[rx_head] = byte;
-        rx_head = (rx_head + 1) % RX_BUF_SIZE;
-        rx_count += 1;
-    }
-
-    // Wake anything polling the console for input
-    if (rx_count > 0) @import("../../proc/epoll.zig").wakeAllWaiters();
-
-    // Wake process waiting for input
-    if (waiting_pid != 0 and rx_count > 0) {
-        const sched = @import("../../proc/scheduler.zig");
-        const pid = waiting_pid;
-        waiting_pid = 0;
-        sched.wakeProcess(pid);
-    }
-}
-
-/// Read one byte from the RX ring buffer. Returns null if empty.
-pub fn readByte() ?u8 {
-    if (rx_count == 0) return null;
-    const byte = rx_buf[rx_tail];
-    rx_tail = (rx_tail + 1) % RX_BUF_SIZE;
-    rx_count -= 1;
-    return byte;
-}
-
-/// Check if the RX buffer has data available.
-pub fn hasData() bool {
-    return rx_count > 0;
 }

@@ -1,0 +1,13 @@
+step                         screen
+start                        same
+typed a prompt               same
+turn 1: thinking             same
+turn 2: prose and code       same
+turn 3: a tool call          same
+turn 4: an approval card     same
+card: focus moved            same
+card: answered               same
+turn 5: a tier change        same
+Esc                          same
+Ctrl+D quits                 same
+RESULT: PASS (0 of 11 steps differ)

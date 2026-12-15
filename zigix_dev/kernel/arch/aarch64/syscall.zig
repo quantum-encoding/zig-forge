@@ -88,6 +88,7 @@ pub const SYS_kill: u64 = 129;
 pub const SYS_tgkill: u64 = 131;
 pub const SYS_rt_sigaction: u64 = 134;
 pub const SYS_rt_sigprocmask: u64 = 135;
+pub const SYS_rt_sigpending: u64 = 136;
 pub const SYS_rt_sigreturn: u64 = 139;
 pub const SYS_socket: u64 = 198;
 pub const SYS_bind: u64 = 200;
@@ -106,6 +107,12 @@ pub const SYS_setuid: u64 = 146;
 pub const SYS_setgid: u64 = 144;
 pub const SYS_setpgid: u64 = 154;
 pub const SYS_getpgid: u64 = 155;
+pub const SYS_getsid: u64 = 156;
+pub const SYS_setsid: u64 = 157;
+pub const SYS_truncate: u64 = 45;
+pub const SYS_fchdir: u64 = 50;
+pub const SYS_clock_getres: u64 = 114;
+pub const SYS_gettimeofday: u64 = 169;
 pub const SYS_getuid: u64 = 174;
 pub const SYS_geteuid: u64 = 175;
 pub const SYS_getgid: u64 = 176;
@@ -257,6 +264,11 @@ pub fn handle(frame: *exception.TrapFrame) void {
 
     const syscall_num = frame.x[8];
 
+    if (scheduler.currentProcess()) |p| {
+        p.syscall_restart_pc = 0;
+        p.park_refused = false;
+    }
+
     // execve/execveat modify frame directly and don't return a value
     if (syscall_num == SYS_execve) {
         sysExecve(frame);
@@ -289,7 +301,7 @@ pub fn handle(frame: *exception.TrapFrame) void {
     const elr_before = frame.elr;
     const saved_x0 = frame.x[0]; // Save before result overwrites it
 
-    const result: i64 = switch (syscall_num) {
+    var result: i64 = switch (syscall_num) {
         SYS_read => sysRead(frame),
         SYS_write => sysWrite(frame),
         SYS_openat => sysOpenat(frame),
@@ -307,7 +319,8 @@ pub fn handle(frame: *exception.TrapFrame) void {
         SYS_gettid => sysGettid(),
         SYS_sysinfo => sysSysinfo(frame),
         158 => sysGetgroups(frame),
-        103 => 0, // setitimer — stub
+        102 => sysGetitimer(frame),
+        103 => sysSetitimer(frame),
         SYS_uname => sysUname(frame),
         SYS_lseek => sysLseek(frame),
         SYS_dup => sysDup(frame),
@@ -324,6 +337,10 @@ pub fn handle(frame: *exception.TrapFrame) void {
         SYS_tgkill => sysKill(frame), // simplified: same as kill
         SYS_rt_sigaction => sysRtSigaction(frame),
         SYS_rt_sigprocmask => sysRtSigprocmask(frame),
+        SYS_rt_sigpending => blk: {
+            const p = scheduler.currentProcess() orelse break :blk -3;
+            break :blk signal.sysRtSigpending(frame.x[0], p);
+        },
         // SYS_rt_sigreturn handled above (before switch) — never reached here
         SYS_socket => sysSocket(frame),
         SYS_connect => sysConnect(frame),
@@ -369,6 +386,12 @@ pub fn handle(frame: *exception.TrapFrame) void {
         SYS_setgid => sysSetgid(frame),
         SYS_setpgid => sysSetpgid(frame),
         SYS_getpgid => sysGetpgid(frame),
+        SYS_getsid => sysGetsid(frame),
+        SYS_setsid => sysSetsid(frame),
+        SYS_truncate => sysTruncate(frame),
+        SYS_fchdir => sysFchdir(frame),
+        SYS_clock_getres => sysClockGetres(frame),
+        SYS_gettimeofday => sysGettimeofday(frame),
         SYS_getuid => sysGetuid(),
         SYS_geteuid => sysGetEuid(),
         SYS_getgid => sysGetgid(),
@@ -393,7 +416,11 @@ pub fn handle(frame: *exception.TrapFrame) void {
         SYS_umask => sysUmask(frame),
         SYS_getrusage => sysGetrusage(frame),
         SYS_statfs => sysStatfs(frame),
-        SYS_fstatfs => sysStatfs(frame), // shares implementation with statfs
+        SYS_fstatfs => blk: {
+            const p = scheduler.currentProcess() orelse break :blk -3;
+            if (fd_table.fdGet(&p.fds, frame.x[0]) == null) break :blk -9; // -EBADF
+            break :blk sysStatfs(frame);
+        },
         SYS_prctl => sysPrctl(frame),
         SYS_clock_nanosleep => sysClockNanosleep(frame),
         SYS_fchownat => sysFchownat(frame),
@@ -433,6 +460,23 @@ pub fn handle(frame: *exception.TrapFrame) void {
             break :blk -38; // -ENOSYS
         },
     };
+
+    // The call would have slept, and a signal is waiting instead: EINTR if a
+    // handler is about to run and the call is not restarted after it.
+    // Otherwise the frame stays at the svc and the call runs again.
+    if (scheduler.currentProcessIndex() == idx_before and frame.elr == elr_before -% 4) {
+        if (scheduler.currentProcess()) |p| {
+            if (p.park_refused and signal.interruptsCall(p, syscall_num)) {
+                if (syscall_num == SYS_nanosleep or syscall_num == SYS_clock_nanosleep) {
+                    sleepInterrupted(p, frame, syscall_num);
+                }
+                p.event_wait = false;
+                frame.elr = elr_before;
+                result = -4; // -EINTR
+            }
+            p.park_refused = false;
+        }
+    }
 
     // Only set return value if no context switch or ELR rewind happened.
     if (scheduler.currentProcessIndex() == idx_before and frame.elr == elr_before) {
@@ -480,7 +524,7 @@ fn userSpan(addr: u64, len: u64) bool {
 /// Ensure all pages in [addr, addr+len) are mapped as user-accessible,
 /// demand-paging as needed. A page counts only if its entry is marked
 /// user-accessible.
-fn ensureUserPages(page_table: u64, addr: u64, len: usize) bool {
+pub fn ensureUserPages(page_table: u64, addr: u64, len: usize) bool {
     if (len == 0) return true;
     // Past 48 bits the table walk would wrap onto a low address and approve a
     // range the access itself then faults on, in the kernel.
@@ -505,7 +549,7 @@ fn ensureUserPages(page_table: u64, addr: u64, len: usize) bool {
 /// lock (pipes hold the one lock all pipes share). A fault there is handled
 /// with that lock held, and if it ends the process the lock is never
 /// released. So the buffer is made writable before the call.
-fn ensureUserWritable(page_table: u64, addr: u64, len: usize) bool {
+pub fn ensureUserWritable(page_table: u64, addr: u64, len: usize) bool {
     if (len == 0) return true;
     if (!ensureUserPages(page_table, addr, len)) return false;
     const pt = vmm.PhysAddr.from(page_table);
@@ -519,6 +563,15 @@ fn ensureUserWritable(page_table: u64, addr: u64, len: usize) bool {
         vmm.handleCowFault(pt, vmm.VirtAddr.from(page)) catch return false;
     }
     return true;
+}
+
+/// True if a regular file's descriptor was not opened for this: reading a
+/// write-only one, or writing a read-only one (EBADF for the caller). Pipes,
+/// sockets and the console carry their direction in what they are.
+fn wrongAccess(desc: *const vfs.FileDescription, writing: bool) bool {
+    if (desc.inode.mode & vfs.S_IFMT != vfs.S_IFREG) return false;
+    const access = desc.flags & vfs.O_ACCMODE;
+    return if (writing) access == vfs.O_RDONLY else access == vfs.O_WRONLY;
 }
 
 const SOCK_NONBLOCK: u32 = 0o4000;
@@ -549,6 +602,27 @@ fn userAddrOk(page_table: u64, addr: u64) bool {
 }
 
 /// read(fd, buf, count) -> bytes_read
+/// Sleep until a socket has what the caller waits for (`want`: EPOLLIN
+/// 0x001 for data, a queued connection or end-of-file; EPOLLOUT 0x004 for
+/// an established connection), with the call set to run again on waking.
+///
+/// The caller looked, found nothing, and registered itself with the socket
+/// as the process to wake. What it waits for may have arrived between that
+/// look and the registration, when no waker knew whom to wake: so the
+/// socket is looked at once more after the process is marked asleep. If it
+/// is ready the process does not sleep, and the call simply runs again.
+fn sleepOnSocket(frame: *exception.TrapFrame, proc: *process.Process, inode: *vfs.Inode, want: u32) i64 {
+    proc.state = .blocked_on_net;
+    frame.elr -= 4;
+    if (socket.checkReadiness(inode) & (want | 0x008 | 0x010) != 0) {
+        // Stay awake, unless a waker got in first and queued the process:
+        // then the park goes ahead and that queue entry resumes it at once.
+        if (process.leaveBlocked(proc, .running)) return 0;
+    }
+    scheduler.blockAndSchedule(frame);
+    return 0;
+}
+
 fn sysRead(frame: *exception.TrapFrame) i64 {
     const fd_num = frame.x[0];
     const buf_addr = frame.x[1];
@@ -558,6 +632,8 @@ fn sysRead(frame: *exception.TrapFrame) i64 {
 
     // Look up file description
     const desc = fd_table.fdGet(&proc.fds, fd_num) orelse return -9; // -EBADF
+    if (wrongAccess(desc, false)) return -9; // -EBADF
+    if (desc.inode.mode & vfs.S_IFMT == vfs.S_IFDIR) return -21; // -EISDIR
 
     const read_fn = desc.inode.ops.read orelse return -9; // -EBADF
 
@@ -568,18 +644,13 @@ fn sysRead(frame: *exception.TrapFrame) i64 {
 
     const buf: [*]u8 = @ptrFromInt(buf_addr);
 
+    const tty = @import("tty.zig");
+    if (tty.isConsole(desc)) return tty.read(frame, proc, desc, buf, len);
+
     const result = read_fn(desc, buf, len);
 
     // EAGAIN — block and replay for blocking reads.
     if (result == -11) {
-        // UART stdin: always block (single reader, IRQ wakes it)
-        if (fd_num == 0) {
-            uart.waiting_pid = proc.pid;
-            proc.state = .blocked;
-            frame.elr -= 4;
-            scheduler.blockAndSchedule(frame);
-            return 0;
-        }
         // Blocking pipe: pipeRead already set proc.state = .blocked under
         // pipe_lock (SMP-safe). Just deschedule and replay on wake.
         if (pipe.isPipeInode(desc.inode) and proc.state == .blocked) {
@@ -597,10 +668,7 @@ fn sysRead(frame: *exception.TrapFrame) i64 {
                         conn.waiting_pid = proc.pid;
                     }
                 }
-                proc.state = .blocked_on_net;
-                frame.elr -= 4;
-                scheduler.blockAndSchedule(frame);
-                return 0;
+                return sleepOnSocket(frame, proc, desc.inode, 0x001);
             }
         }
     }
@@ -618,6 +686,7 @@ fn sysWrite(frame: *exception.TrapFrame) i64 {
 
     // Look up file description
     const desc = fd_table.fdGet(&proc.fds, fd_num) orelse return -9; // -EBADF
+    if (wrongAccess(desc, true)) return -9; // -EBADF
 
     const write_fn = desc.inode.ops.write orelse return -9; // -EBADF
 
@@ -882,10 +951,12 @@ fn sysOpenat(frame: *exception.TrapFrame) i64 {
         if (flags & (vfs.O_CREAT | vfs.O_EXCL) == (vfs.O_CREAT | vfs.O_EXCL)) return -17; // -EEXIST
 
         // Follow symlinks unless O_NOFOLLOW is set
-        const inode = if (raw_inode.mode & vfs.S_IFMT == vfs.S_IFLNK and flags & vfs.O_NOFOLLOW == 0)
-            vfs.resolve(path) orelse return -2 // -ENOENT (dangling symlink)
-        else
-            raw_inode;
+        const inode = if (raw_inode.mode & vfs.S_IFMT == vfs.S_IFLNK and flags & vfs.O_NOFOLLOW == 0) follow: {
+            var link_abs: [PATH_MAX]u8 = undefined;
+            const link_len = pathAt(proc, dirfd, path, &link_abs);
+            if (link_len < 0) return link_len;
+            break :follow vfs.resolve(link_abs[0..@intCast(link_len)]) orelse return -2; // -ENOENT (dangling symlink)
+        } else raw_inode;
 
         // Permission check on existing file
         const access_mode = flags & vfs.O_ACCMODE;
@@ -902,6 +973,12 @@ fn sysOpenat(frame: *exception.TrapFrame) i64 {
         // O_DIRECTORY check — must be a directory
         if (flags & vfs.O_DIRECTORY != 0 and inode.mode & vfs.S_IFMT != vfs.S_IFDIR) {
             return -20; // -ENOTDIR
+        }
+        // A symbolic link itself is not opened (O_NOFOLLOW found one).
+        if (inode.mode & vfs.S_IFMT == vfs.S_IFLNK) return -40; // -ELOOP
+        // A directory is opened for reading only.
+        if (inode.mode & vfs.S_IFMT == vfs.S_IFDIR and access_mode != vfs.O_RDONLY) {
+            return -21; // -EISDIR
         }
 
         // FIFO (named pipe) — redirect to pipe subsystem
@@ -920,6 +997,23 @@ fn sysOpenat(frame: *exception.TrapFrame) i64 {
             return -23; // -ENFILE
         };
         desc.inode = inode;
+        if (inode.mode & vfs.S_IFMT == vfs.S_IFDIR) {
+            // Remember the directory's path, for fchdir.
+            var dir_abs: [PATH_MAX]u8 = undefined;
+            var dir_len: usize = 0;
+            if (path[0] == '/' or dirfd == AT_FDCWD) {
+                dir_len = absolutePath(proc, path, &dir_abs);
+            } else if (fd_table.fdGet(&proc.fds, @truncate(dirfd))) |dir_desc| {
+                const base = vfs.descPath(dir_desc);
+                if (base.len != 0 and base.len + 1 + path.len <= dir_abs.len) {
+                    for (base, 0..) |ch, bi| dir_abs[bi] = ch;
+                    dir_abs[base.len] = '/';
+                    for (path, 0..) |ch, pi| dir_abs[base.len + 1 + pi] = ch;
+                    dir_len = base.len + 1 + path.len;
+                }
+            }
+            if (dir_len != 0) vfs.setDescPath(desc, dir_abs[0..dir_len]);
+        }
         desc.flags = flags;
 
         const fd = fd_table.fdAlloc(&proc.fds, desc) orelse {
@@ -930,6 +1024,8 @@ fn sysOpenat(frame: *exception.TrapFrame) i64 {
 
         return @intCast(fd);
     }
+
+    if (result.not_dir) return -20; // -ENOTDIR
 
     // File doesn't exist — create if O_CREAT
     if (flags & vfs.O_CREAT != 0) {
@@ -1104,6 +1200,13 @@ fn sysExit(frame: *exception.TrapFrame) i64 {
     // Mark process as zombie
     proc.state = .zombie;
     proc.exit_status = status;
+
+    // A process's end is a signal to its parent (ignored unless it asked).
+    if (proc.tgid == proc.pid and proc.parent_pid != 0) {
+        if (process.findByPid(proc.parent_pid)) |parent| {
+            signal.postSignal(parent, signal.SIGCHLD);
+        }
+    }
 
     // Reparent children to init (PID 1) — prevents permanent zombie leaks
     if (proc.tgid == proc.pid) {
@@ -1370,6 +1473,15 @@ fn sysUname(frame: *exception.TrapFrame) i64 {
 }
 
 /// lseek(fd, offset, whence) -> new_offset
+/// Where a seek lands: `base` plus `offset`, or null if that is not a
+/// position a file can have (the sum does not fit, or the base does not).
+fn seekTarget(base: u64, offset: i64) ?i64 {
+    if (base > 0x7FFF_FFFF_FFFF_FFFF) return null;
+    const sum = @addWithOverflow(@as(i64, @intCast(base)), offset);
+    if (sum[1] != 0) return null;
+    return sum[0];
+}
+
 fn sysLseek(frame: *exception.TrapFrame) i64 {
     const fd_num = frame.x[0];
     const offset: i64 = @bitCast(frame.x[1]);
@@ -1392,8 +1504,8 @@ fn sysLseek(frame: *exception.TrapFrame) i64 {
 
     const new_off: i64 = switch (whence) {
         SEEK_SET => offset,
-        SEEK_CUR => @as(i64, @intCast(desc.offset)) + offset,
-        SEEK_END => @as(i64, @intCast(desc.inode.size)) + offset,
+        SEEK_CUR => seekTarget(desc.offset, offset) orelse return -75, // -EOVERFLOW
+        SEEK_END => seekTarget(desc.inode.size, offset) orelse return -75,
         SEEK_DATA => blk: {
             // Return offset of next data at or after offset
             // For non-sparse files, offset itself is data if < size
@@ -1440,6 +1552,7 @@ fn sysDup3(frame: *exception.TrapFrame) i64 {
     const newfd = frame.x[1];
     const flags: u32 = @truncate(frame.x[2]);
     const proc = scheduler.currentProcess() orelse return -9;
+    if (oldfd == newfd or flags & ~vfs.O_CLOEXEC != 0) return -22; // -EINVAL
 
     if (fd_table.fdDup2(&proc.fds, oldfd, newfd) == 0) {
         // Per-fd cloexec: set based on dup3 flags, NOT inherited from source fd
@@ -1483,21 +1596,54 @@ fn sysChdir(frame: *exception.TrapFrame) i64 {
     const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
     var path_len: usize = 0;
     while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {}
+    if (path_len == 0) return -2; // -ENOENT
+    if (path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
+    const path = path_ptr[0..path_len];
+
+    // The working directory is kept as an absolute path with no "." or
+    // "..": a relative argument is joined to the current one first.
+    var joined: [PATH_MAX]u8 = undefined;
+    var joined_len: usize = 0;
+    if (path[0] != '/') {
+        const cwd = proc.cwd[0..proc.cwd_len];
+        if (cwd.len + 1 + path.len > joined.len) return -36;
+        for (cwd, 0..) |ch, i| joined[i] = ch;
+        joined[cwd.len] = '/';
+        joined_len = cwd.len + 1;
+    }
+    if (path.len > joined.len - joined_len) return -36;
+    for (path, 0..) |ch, i| joined[joined_len + i] = ch;
+    joined_len += path.len;
+
+    var absolute: [PATH_MAX]u8 = undefined;
+    const abs_len = vfs.normalizePath(joined[0..joined_len], &absolute);
+    if (abs_len == 0) return -36;
     // Process.cwd is a fixed [256]u8 with a u8 length — a longer directory
     // path cannot be stored, so reject it rather than truncating.
-    if (path_len >= proc.cwd.len) return -36; // -ENAMETOOLONG
+    if (abs_len >= proc.cwd.len) return -36; // -ENAMETOOLONG
 
-    const path = path_ptr[0..path_len];
-    const inode = vfs.resolve(path) orelse return -2; // -ENOENT
+    const inode = vfs.resolve(absolute[0..abs_len]) orelse return -2; // -ENOENT
 
     // Must be a directory
     if (inode.mode & vfs.S_IFMT != vfs.S_IFDIR) return -20; // -ENOTDIR
 
-    for (0..path_len) |i| {
-        proc.cwd[i] = path[i];
+    for (0..abs_len) |i| {
+        proc.cwd[i] = absolute[i];
     }
-    proc.cwd_len = @truncate(path_len);
+    proc.cwd_len = @truncate(abs_len);
 
+    return 0;
+}
+
+/// fchdir(fd) -> 0. The directory is the path it was opened by.
+fn sysFchdir(frame: *exception.TrapFrame) i64 {
+    const proc = scheduler.currentProcess() orelse return -1;
+    const desc = fd_table.fdGet(&proc.fds, frame.x[0]) orelse return -9; // -EBADF
+    if (desc.inode.mode & vfs.S_IFMT != vfs.S_IFDIR) return -20; // -ENOTDIR
+    const path = vfs.descPath(desc);
+    if (path.len == 0 or path.len >= proc.cwd.len) return -36; // -ENAMETOOLONG
+    for (path, 0..) |ch, i| proc.cwd[i] = ch;
+    proc.cwd_len = @truncate(path.len);
     return 0;
 }
 
@@ -1694,17 +1840,27 @@ fn sysUnlinkat(frame: *exception.TrapFrame) i64 {
         }
     };
 
+    // "." names a directory by a name that cannot be removed.
+    if (path[path_len - 1] == '.' and (path_len == 1 or path[path_len - 2] == '/')) {
+        return if (flags & AT_REMOVEDIR != 0) -22 else -21; // -EINVAL / -EISDIR
+    }
+
     const parent = result.parent orelse return -2;
+    // What is there decides the answer before the file system is asked.
+    const found = result.inode orelse return -2; // -ENOENT
+    const is_dir = found.mode & vfs.S_IFMT == vfs.S_IFDIR;
     if (!checkPermission(parent, 3, proc)) return -13; // -EACCES (need W+X on parent)
 
     const name = result.leaf_name[0..result.leaf_len];
 
     // AT_REMOVEDIR: remove directory (like rmdir)
     if (flags & AT_REMOVEDIR != 0) {
+        if (!is_dir) return -20; // -ENOTDIR
         const rmdir_fn = parent.ops.rmdir orelse return -38; // -ENOSYS
         if (rmdir_fn(parent, name)) return 0;
         return -39; // -ENOTEMPTY
     }
+    if (is_dir) return -21; // -EISDIR
 
     // Sticky bit enforcement: in a directory with S_ISVTX set,
     // only the file owner, directory owner, or root can delete files
@@ -1763,6 +1919,9 @@ fn sysRenameat(frame: *exception.TrapFrame) i64 {
     if (new_path_len == 0) return -2;
     const new_path = new_path_ptr[0..new_path_len];
 
+    if (dirfdErrno(proc, old_dirfd, old_path)) |e| return e;
+    if (dirfdErrno(proc, new_dirfd, new_path)) |e| return e;
+
     // Resolve old path using dirfd
     const old_result = resolveWithDirfd(proc, old_dirfd, old_path);
 
@@ -1775,6 +1934,18 @@ fn sysRenameat(frame: *exception.TrapFrame) i64 {
         uart.writeString(old_path);
         uart.writeString("\n");
         return -2; // -ENOENT
+    }
+
+    // A directory cannot be moved to a name inside itself: it would no
+    // longer be reachable from anywhere.
+    if (old_result.inode.?.mode & vfs.S_IFMT == vfs.S_IFDIR) {
+        var cut: usize = 1;
+        while (cut < new_path.len) : (cut += 1) {
+            if (new_path[cut] != '/') continue;
+            if (resolveWithDirfd(proc, new_dirfd, new_path[0..cut]).inode) |through| {
+                if (through == old_result.inode.?) return -22; // -EINVAL
+            }
+        }
     }
 
     // Both must have valid parent directories
@@ -1794,6 +1965,18 @@ fn sysRenameat(frame: *exception.TrapFrame) i64 {
         uart.writeString("\n");
         return -2;
     };
+
+    // What is already at the new name has to be the same kind of thing: a
+    // file does not replace a directory, nor a directory a file.
+    if (old_result.inode) |from| {
+        if (new_result.inode) |onto| {
+            if (from == onto) return 0;
+            const from_dir = from.mode & vfs.S_IFMT == vfs.S_IFDIR;
+            const onto_dir = onto.mode & vfs.S_IFMT == vfs.S_IFDIR;
+            if (!from_dir and onto_dir) return -21; // -EISDIR
+            if (from_dir and !onto_dir) return -20; // -ENOTDIR
+        }
+    }
 
     // Permission check: need W+X on both parent directories
     if (!checkPermission(old_parent, 3, proc)) return -13; // -EACCES
@@ -1845,6 +2028,7 @@ fn sysRenameat2(frame: *exception.TrapFrame) i64 {
         if (new_path_len == 0) return -2;
         const new_path = new_path_ptr[0..new_path_len];
         const new_dirfd = dirfdArg(frame.x[2]);
+        if (dirfdErrno(proc, new_dirfd, new_path)) |e| return e;
         const new_result = resolveWithDirfd(proc, new_dirfd, new_path);
         if (new_result.inode != null) return -17; // -EEXIST
     }
@@ -1966,6 +2150,7 @@ fn sysFchmodat(frame: *exception.TrapFrame) i64 {
     while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {}
     if (path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
     if (path_len == 0) return -2;
+    if (dirfdErrno(proc, dirfd, path_ptr[0..path_len])) |e| return e;
     const result = resolveWithDirfd(proc, dirfd, path_ptr[0..path_len]);
     const inode = result.inode orelse return -2; // -ENOENT
     if (proc.euid != 0 and proc.euid != inode.uid) return -1; // -EPERM
@@ -1987,6 +2172,7 @@ fn sysFchownat(frame: *exception.TrapFrame) i64 {
     while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {}
     if (path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
     if (path_len == 0) return -2;
+    if (dirfdErrno(proc, dirfd, path_ptr[0..path_len])) |e| return e;
     const result = resolveWithDirfd(proc, dirfd, path_ptr[0..path_len]);
     const inode = result.inode orelse return -2; // -ENOENT
     if (proc.euid != 0) return -1; // -EPERM
@@ -2201,6 +2387,7 @@ fn sysStatx(frame: *exception.TrapFrame) i64 {
 
     const proc = scheduler.currentProcess() orelse return -1;
     const AT_EMPTY_PATH: u32 = 0x1000;
+    const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
 
     if (!ensureUserPages(proc.page_table, statx_addr, 256)) return -14; // -EFAULT
 
@@ -2225,7 +2412,7 @@ fn sysStatx(frame: *exception.TrapFrame) i64 {
 
         const path = path_ptr[0..path_len];
         if (path[0] == '/') {
-            break :blk vfs.resolve(path) orelse return -2;
+            break :blk (if (flags & AT_SYMLINK_NOFOLLOW != 0) vfs.resolveNoFollow(path) else vfs.resolve(path)) orelse return -2;
         } else if (dirfd != AT_FDCWD) {
             if (fd_table.fdGet(&proc.fds, @truncate(dirfd))) |desc| {
                 const res = vfs.resolvePathFrom(desc.inode, path);
@@ -2245,7 +2432,7 @@ fn sysStatx(frame: *exception.TrapFrame) i64 {
             if (path.len > abs_buf.len - abs_len) return -36; // -ENAMETOOLONG
             for (0..path.len) |i| abs_buf[abs_len + i] = path[i];
             abs_len += path.len;
-            break :blk vfs.resolve(abs_buf[0..abs_len]) orelse return -2;
+            break :blk (if (flags & AT_SYMLINK_NOFOLLOW != 0) vfs.resolveNoFollow(abs_buf[0..abs_len]) else vfs.resolve(abs_buf[0..abs_len])) orelse return -2;
         }
     };
 
@@ -2527,8 +2714,7 @@ fn sysWait4(frame: *exception.TrapFrame) i64 {
             // Write wstatus if pointer provided
             if (wstatus_addr != 0) {
                 if (userAddrOk(parent.page_table, wstatus_addr)) {
-                    // Linux wstatus format: (exit_code << 8) for normal exit
-                    const wstatus: u32 = @truncate((exit_status & 0xFF) << 8);
+                    const wstatus: u32 = process.waitStatus(exit_status);
                     const buf: [*]u8 = @ptrFromInt(wstatus_addr);
                     writeU32(buf, 0, wstatus);
                 }
@@ -2692,13 +2878,13 @@ fn sysWaitid(frame: *exception.TrapFrame) i64 {
                     // si_signo = SIGCHLD (17)
                     writeU32(buf, 0, 17);
                     // si_errno = 0 (already zero)
-                    // si_code = CLD_EXITED (1)
-                    writeU32(buf, 8, 1);
+                    // si_code: CLD_EXITED (1), or CLD_KILLED (2) for a death by signal
+                    writeU32(buf, 8, if (exit_status & process.SIGNALED != 0) 2 else 1);
                     // si_pid
                     writeU32(buf, 16, @truncate(child_pid));
                     // si_uid = 0
-                    // si_status = exit code
-                    writeU32(buf, 24, @truncate(exit_status));
+                    // si_status: the exit code, or the signal
+                    writeU32(buf, 24, @truncate(exit_status & 0xFF));
                 }
             }
 
@@ -2817,6 +3003,10 @@ fn sysMmap(frame: *exception.TrapFrame) i64 {
     const vp = getVmaProcess(proc);
 
     if (length == 0) return -22; // -EINVAL
+    // Private or shared: a mapping is one of them (3 is MAP_SHARED_VALIDATE).
+    if (flags & (MAP_PRIVATE | MAP_SHARED) == 0) return -22;
+    if (offset & 0xFFF != 0) return -22;
+    if (flags & MAP_FIXED != 0 and addr_hint & 0xFFF != 0) return -22;
     if (length > vmm.USER_SPACE_END) return -12; // -ENOMEM
     // The file position of a page is this plus its distance into the mapping.
     if (offset > (@as(u64, 1) << 62)) return -75; // -EOVERFLOW
@@ -2942,6 +3132,10 @@ fn sysMmap(frame: *exception.TrapFrame) i64 {
         if (fd_raw < 0) return -9; // -EBADF
         const fd_num: u64 = @intCast(fd_raw);
         const desc = fd_table.fdGet(&proc.fds, fd_num) orelse return -9;
+        // A mapping reads the file; a shared writable one writes it too.
+        const access = desc.flags & vfs.O_ACCMODE;
+        if (access == vfs.O_WRONLY) return -13; // -EACCES
+        if (flags & MAP_SHARED != 0 and prot & PROT_WRITE != 0 and access != vfs.O_RDWR) return -13;
 
         // Page-align offset
         const page_offset = offset & ~@as(u64, 0xFFF);
@@ -3007,6 +3201,7 @@ fn sysMunmap(frame: *exception.TrapFrame) i64 {
     const vp = getVmaProcess(proc);
 
     if (addr & 0xFFF != 0) return -22; // -EINVAL, must be page-aligned
+    if (length == 0) return -22;
     if (!userSpan(addr, length)) return -22; // -EINVAL
 
     vp.vma_lock.acquire();
@@ -3065,7 +3260,8 @@ fn sysMremap(frame: *exception.TrapFrame) i64 {
     const flags = frame.x[3];
 
     if (old_addr & 0xFFF != 0 or old_size == 0 or new_size == 0) return -22; // -EINVAL
-    if (!userSpan(old_addr, old_size) or !userSpan(old_addr, new_size)) return -22; // -EINVAL
+    if (!userSpan(old_addr, old_size)) return -22; // -EINVAL
+    if (!userSpan(old_addr, new_size)) return -12; // -ENOMEM: no room for it anywhere
 
     const proc = scheduler.currentProcess() orelse return -3;
 
@@ -3288,6 +3484,7 @@ fn sysPipe2(frame: *exception.TrapFrame) i64 {
     const flags: u32 = @truncate(frame.x[1]);
 
     const proc = scheduler.currentProcess() orelse return -1;
+    if (flags & ~(vfs.O_NONBLOCK | vfs.O_CLOEXEC) != 0) return -22; // -EINVAL
     if (!userAddrOk(proc.page_table, pipefd_addr)) return -14;
 
     const result = pipe.createPipe() orelse return -24; // -EMFILE
@@ -3433,32 +3630,32 @@ fn sysConnect(frame: *exception.TrapFrame) i64 {
         // TCP connect (blocking)
         const conn = tcp.getConnection(sock.tcp_conn_idx) orelse return -111; // -ECONNREFUSED
 
-        // Check if already connected (syscall restart after wake)
+        if (!sock.connecting) {
+            // A socket that is connected does not connect again.
+            if (conn.state == .established) return -106; // -EISCONN
+            if (!tcp.connect(sock.tcp_conn_idx, ip, port)) return -111; // -ECONNREFUSED
+            sock.connecting = true;
+        }
+
+        // The answer may be in already: over loopback the reply to the SYN
+        // is handled before the send returns, and a replay of this call after
+        // a wake finds it here too.
+        conn.waiting_pid = current.pid;
         if (conn.state == .established) {
+            conn.waiting_pid = 0;
+            sock.connecting = false;
             sock.remote_ip = ip;
             sock.remote_port = port;
             return 0;
         }
-
-        // If connection failed (RST received), report error
-        if (conn.state == .closed and sock.remote_ip != 0) {
-            return -111; // -ECONNREFUSED
-        }
-
-        // If not already connecting, initiate the handshake
         if (conn.state != .syn_sent) {
-            if (!tcp.connect(sock.tcp_conn_idx, ip, port)) {
-                return -111;
-            }
+            conn.waiting_pid = 0;
+            sock.connecting = false;
+            return -111; // -ECONNREFUSED: the peer answered with a reset
         }
 
-        // Block until connection established or failed.
-        // Replay SVC on wake: the check at line 1246 will detect .established.
-        conn.waiting_pid = current.pid;
-        current.state = .blocked_on_net;
-        frame.elr -= 4;
-        scheduler.blockAndSchedule(frame);
-        return 0;
+        // Block until the handshake completes or is refused, then replay.
+        return sleepOnSocket(frame, current, desc.inode, 0x001 | 0x004);
     } else if (sock.sock_type == socket.SOCK_DGRAM) {
         // UDP connect just sets destination
         sock.remote_ip = ip;
@@ -3587,10 +3784,7 @@ fn sysRecvfrom(frame: *exception.TrapFrame) i64 {
                 conn.waiting_pid = current.pid;
             }
         }
-        current.state = .blocked_on_net;
-        frame.elr -= 4;
-        scheduler.blockAndSchedule(frame);
-        return 0;
+        return sleepOnSocket(frame, current, desc.inode, 0x001);
     }
 
     if (result < 0) {
@@ -3775,6 +3969,31 @@ fn sysSetpgid(frame: *exception.TrapFrame) i64 {
                 p.pgid = actual_pgid;
                 return 0;
             }
+        }
+    }
+    return -3; // -ESRCH
+}
+
+/// setsid() -> the new session's id. The caller becomes the leader of a new
+/// session and of a new process group; refused (-EPERM) if it already leads
+/// a process group.
+fn sysSetsid(frame: *exception.TrapFrame) i64 {
+    _ = frame;
+    const current = scheduler.currentProcess() orelse return -3;
+    if (current.pgid == current.pid) return -1; // -EPERM
+    current.sid = @truncate(current.pid);
+    current.pgid = @truncate(current.pid);
+    return @intCast(current.pid);
+}
+
+/// getsid(pid) -> session id or -ESRCH. pid=0 means self.
+fn sysGetsid(frame: *exception.TrapFrame) i64 {
+    const target_pid = frame.x[0];
+    const current = scheduler.currentProcess() orelse return -3;
+    if (target_pid == 0) return @intCast(current.sid);
+    for (0..process.MAX_PROCESSES) |i| {
+        if (process.getProcess(i)) |p| {
+            if (p.pid == target_pid) return @intCast(p.sid);
         }
     }
     return -3; // -ESRCH
@@ -3990,24 +4209,101 @@ fn sysFtruncate(frame: *exception.TrapFrame) i64 {
 
     const proc = scheduler.currentProcess() orelse return -3;
     const desc = fd_table.fdGet(&proc.fds, fd_num) orelse return -9; // -EBADF
+    if (length >> 63 != 0) return -22; // -EINVAL
+    if (desc.flags & vfs.O_ACCMODE == vfs.O_RDONLY) return -22; // -EINVAL: not open for writing
+    if (desc.inode.mode & vfs.S_IFMT != vfs.S_IFREG) return -22;
 
+    setFileLength(desc.inode, length);
+    return 0;
+}
+
+fn setFileLength(inode: *vfs.Inode, length: u64) void {
     if (length == 0) {
-        if (desc.inode.ops.truncate) |trunc_fn| {
-            _ = trunc_fn(desc.inode);
+        if (inode.ops.truncate) |trunc_fn| {
+            _ = trunc_fn(inode);
         }
-        desc.inode.size = 0;
+        inode.size = 0;
     } else {
-        // Non-zero ftruncate: update both VFS and filesystem-level size.
-        // Without this, file-backed mmap reads see the old (0) size from
-        // the ext2 disk inode and return EOF.
-        if (desc.inode.ops.setsize) |setsize_fn| {
-            _ = setsize_fn(desc.inode, length);
+        // The file system's own record of the size has to follow: a
+        // file-backed mapping reads the size from there.
+        if (inode.ops.setsize) |setsize_fn| {
+            _ = setsize_fn(inode, length);
         } else {
-            desc.inode.size = length;
+            inode.size = length;
         }
     }
+}
 
+/// truncate(path, length) -> 0
+fn sysTruncate(frame: *exception.TrapFrame) i64 {
+    const path_addr = frame.x[0];
+    const length = frame.x[1];
+    const proc = scheduler.currentProcess() orelse return -3;
+    if (!userAddrOk(proc.page_table, path_addr)) return -14; // -EFAULT
+    if (length >> 63 != 0) return -22; // -EINVAL
+
+    const path_ptr: [*]const u8 = @ptrFromInt(path_addr);
+    var path_len: usize = 0;
+    while (path_len < PATH_MAX and path_ptr[path_len] != 0) : (path_len += 1) {}
+    if (path_len == 0) return -2; // -ENOENT
+    if (path_len >= PATH_MAX) return -36; // -ENAMETOOLONG
+
+    var abs: [PATH_MAX]u8 = undefined;
+    const abs_len = absolutePath(proc, path_ptr[0..path_len], &abs);
+    if (abs_len == 0) return -36;
+    const inode = vfs.resolve(abs[0..abs_len]) orelse return -2; // -ENOENT
+    if (inode.mode & vfs.S_IFMT == vfs.S_IFDIR) return -21; // -EISDIR
+    if (inode.mode & vfs.S_IFMT != vfs.S_IFREG) return -22; // -EINVAL
+    if (!checkPermission(inode, 2, proc)) return -13; // -EACCES
+
+    setFileLength(inode, length);
     return 0;
+}
+
+/// The error for a directory handle that cannot serve a relative path:
+/// EBADF if it is not open, ENOTDIR if it is not a directory. null if the
+/// path is absolute, the handle is AT_FDCWD, or the handle is a directory.
+fn dirfdErrno(proc: *process.Process, dirfd: u64, path: []const u8) ?i64 {
+    if (path.len > 0 and path[0] == '/') return null;
+    if (dirfd == AT_FDCWD) return null;
+    const desc = fd_table.fdGet(&proc.fds, @truncate(dirfd)) orelse return -9; // -EBADF
+    if (desc.inode.mode & vfs.S_IFMT != vfs.S_IFDIR) return -20; // -ENOTDIR
+    return null;
+}
+
+/// `path` as an absolute path: itself if absolute, else joined to the
+/// working directory (AT_FDCWD) or to the path the directory `dirfd` was
+/// opened by. Returns the length written or a negative errno.
+fn pathAt(proc: *process.Process, dirfd: u64, path: []const u8, out: *[PATH_MAX]u8) i64 {
+    if (path.len == 0) return -2; // -ENOENT
+    if (path[0] == '/' or dirfd == AT_FDCWD) {
+        const n = absolutePath(proc, path, out);
+        return if (n == 0) -36 else @intCast(n); // -ENAMETOOLONG
+    }
+    if (dirfdErrno(proc, dirfd, path)) |e| return e;
+    const desc = fd_table.fdGet(&proc.fds, @truncate(dirfd)) orelse return -9;
+    const base = vfs.descPath(desc);
+    if (base.len == 0 or base.len + 1 + path.len > out.len) return -36;
+    for (base, 0..) |ch, i| out[i] = ch;
+    out[base.len] = '/';
+    for (path, 0..) |ch, i| out[base.len + 1 + i] = ch;
+    return @intCast(base.len + 1 + path.len);
+}
+
+/// `path` as an absolute path: itself, or joined to the working directory.
+/// Returns the length written, 0 if it does not fit.
+fn absolutePath(proc: *process.Process, path: []const u8, out: *[PATH_MAX]u8) usize {
+    var len: usize = 0;
+    if (path.len == 0 or path[0] != '/') {
+        const cwd = proc.cwd[0..proc.cwd_len];
+        if (cwd.len + 1 > out.len) return 0;
+        for (cwd, 0..) |ch, i| out[i] = ch;
+        out[cwd.len] = '/';
+        len = cwd.len + 1;
+    }
+    if (path.len > out.len - len) return 0;
+    for (path, 0..) |ch, i| out[len + i] = ch;
+    return len + path.len;
 }
 
 /// fallocate(fd, mode, offset, len) -> 0 or -errno
@@ -4059,11 +4355,10 @@ fn sysFallocate(frame: *exception.TrapFrame) i64 {
 
 /// readlinkat(dirfd, pathname, buf, bufsiz) -> bytes read or -errno
 fn sysReadlinkat(frame: *exception.TrapFrame) i64 {
-    const _dirfd = dirfdArg(frame.x[0]);
+    const dirfd = dirfdArg(frame.x[0]);
     const path_addr = frame.x[1];
     const buf_addr = frame.x[2];
     const bufsiz = frame.x[3];
-    _ = _dirfd;
 
     const proc = scheduler.currentProcess() orelse return -3;
 
@@ -4095,7 +4390,10 @@ fn sysReadlinkat(frame: *exception.TrapFrame) i64 {
         return @intCast(copy_len);
     }
 
-    const inode = vfs.resolveNoFollow(path_ptr[0..path_len]) orelse return -2; // -ENOENT
+    var link_abs: [PATH_MAX]u8 = undefined;
+    const link_abs_len = pathAt(proc, dirfd, path_ptr[0..path_len], &link_abs);
+    if (link_abs_len < 0) return link_abs_len;
+    const inode = vfs.resolveNoFollow(link_abs[0..@intCast(link_abs_len)]) orelse return -2; // -ENOENT
 
     const readlink_fn = inode.ops.readlink orelse return -22; // -EINVAL
 
@@ -4118,9 +4416,8 @@ fn sysReadlinkat(frame: *exception.TrapFrame) i64 {
 /// symlinkat(target, newdirfd, linkpath) -> 0 or -errno
 fn sysSymlinkat(frame: *exception.TrapFrame) i64 {
     const target_addr = frame.x[0];
-    const _newdirfd = dirfdArg(frame.x[1]);
+    const newdirfd = dirfdArg(frame.x[1]);
     const linkpath_addr = frame.x[2];
-    _ = _newdirfd; // Only AT_FDCWD supported
 
     const proc = scheduler.currentProcess() orelse return -3;
 
@@ -4141,7 +4438,10 @@ fn sysSymlinkat(frame: *exception.TrapFrame) i64 {
     if (link_len == 0) return -2; // -ENOENT
 
     // Resolve linkpath to find parent directory
-    const result = vfs.resolvePath(link_ptr[0..link_len]);
+    var link_abs: [PATH_MAX]u8 = undefined;
+    const link_abs_len = pathAt(proc, newdirfd, link_ptr[0..link_len], &link_abs);
+    if (link_abs_len < 0) return link_abs_len;
+    const result = vfs.resolvePath(link_abs[0..@intCast(link_abs_len)]);
     if (result.inode != null) return -17; // -EEXIST
 
     const parent = result.parent orelse return -2; // -ENOENT
@@ -4196,6 +4496,8 @@ fn sysLinkat(frame: *exception.TrapFrame) i64 {
     const new_path = new_path_ptr[0..new_path_len];
 
     // Resolve old path — must exist
+    if (dirfdErrno(proc, old_dirfd, old_path)) |e| return e;
+    if (dirfdErrno(proc, new_dirfd, new_path)) |e| return e;
     const old_result = resolveWithDirfd(proc, old_dirfd, old_path);
     const source_inode = old_result.inode orelse return -2; // -ENOENT
 
@@ -4228,12 +4530,16 @@ fn sysReadv(frame: *exception.TrapFrame) i64 {
 
     const proc = scheduler.currentProcess() orelse return -3;
     const desc = fd_table.fdGet(&proc.fds, fd_num) orelse return -9; // -EBADF
+    if (wrongAccess(desc, false)) return -9; // -EBADF
     const read_fn = desc.inode.ops.read orelse return -9;
 
     if (iovcnt == 0 or iovcnt > 1024) return -22; // -EINVAL
 
     var total_read: usize = 0;
     const cnt: usize = @truncate(iovcnt);
+
+    const tty = @import("tty.zig");
+    if (tty.isConsole(desc)) return tty.readv(frame, proc, desc, iov_addr, cnt);
 
     for (0..cnt) |i| {
         const iov_entry_addr = iov_addr + i * 16;
@@ -4251,13 +4557,6 @@ fn sysReadv(frame: *exception.TrapFrame) i64 {
         const buf: [*]u8 = @ptrFromInt(iov_base);
         const n = read_fn(desc, buf, actual_len);
         if (n == -11 and total_read == 0) {
-            if (fd_num == 0) {
-                uart.waiting_pid = proc.pid;
-                proc.state = .blocked;
-                frame.elr -= 4;
-                scheduler.blockAndSchedule(frame);
-                return 0;
-            }
             if (pipe.isPipeInode(desc.inode) and proc.state == .blocked) {
                 frame.elr -= 4;
                 scheduler.blockAndSchedule(frame);
@@ -4273,10 +4572,7 @@ fn sysReadv(frame: *exception.TrapFrame) i64 {
                             conn.waiting_pid = proc.pid;
                         }
                     }
-                    proc.state = .blocked_on_net;
-                    frame.elr -= 4;
-                    scheduler.blockAndSchedule(frame);
-                    return 0;
+                    return sleepOnSocket(frame, proc, desc.inode, 0x001);
                 }
             }
             return -11;
@@ -4296,6 +4592,7 @@ fn sysWritev(frame: *exception.TrapFrame) i64 {
 
     const proc = scheduler.currentProcess() orelse return -3;
     const desc = fd_table.fdGet(&proc.fds, fd_num) orelse return -9; // -EBADF
+    if (wrongAccess(desc, true)) return -9; // -EBADF
     const write_fn = desc.inode.ops.write orelse return -9;
 
     if (iovcnt == 0 or iovcnt > 1024) return -22; // -EINVAL
@@ -4342,6 +4639,7 @@ fn sysPreadv(frame: *exception.TrapFrame) i64 {
 
     const proc = scheduler.currentProcess() orelse return -3;
     const desc = fd_table.fdGet(&proc.fds, fd_num) orelse return -9; // -EBADF
+    if (wrongAccess(desc, false)) return -9; // -EBADF
     const read_fn = desc.inode.ops.read orelse return -9;
 
     if (iovcnt == 0 or iovcnt > 1024) return -22; // -EINVAL
@@ -4392,6 +4690,7 @@ fn sysPwritev(frame: *exception.TrapFrame) i64 {
 
     const proc = scheduler.currentProcess() orelse return -3;
     const desc = fd_table.fdGet(&proc.fds, fd_num) orelse return -9; // -EBADF
+    if (wrongAccess(desc, true)) return -9; // -EBADF
     const write_fn = desc.inode.ops.write orelse return -9;
 
     if (iovcnt == 0 or iovcnt > 1024) return -22; // -EINVAL
@@ -4464,6 +4763,99 @@ fn sysFdatasync(frame: *exception.TrapFrame) i64 {
 // ============================================================================
 
 /// clock_gettime(clockid, timespec) -> 0
+/// Ticks (100 Hz) in a timeval, rounded up so a timer is never early.
+fn timevalTicks(sec: u64, usec: u64) u64 {
+    return @min(sec, 1 << 40) * 100 + (usec + 9_999) / 10_000;
+}
+
+/// Write the process's interval timer as a struct itimerval.
+fn writeItimer(proc: *process.Process, addr: u64) void {
+    const now = timer.getTicks();
+    const left: u64 = if (proc.itimer_next == 0) 0 else if (proc.itimer_next > now) proc.itimer_next - now else 1;
+    const out: [*]u8 = @ptrFromInt(addr);
+    writeU64(out, 0, proc.itimer_interval / 100);
+    writeU64(out, 8, (proc.itimer_interval % 100) * 10_000);
+    writeU64(out, 16, left / 100);
+    writeU64(out, 24, (left % 100) * 10_000);
+}
+
+/// getitimer(which, curr_value) -> 0
+fn sysGetitimer(frame: *exception.TrapFrame) i64 {
+    // ITIMER_VIRTUAL and ITIMER_PROF count CPU time, which is not kept.
+    if (frame.x[0] != 0) return -22; // -EINVAL
+    const proc = scheduler.currentProcess() orelse return -3;
+    if (!userAddrOk(proc.page_table, frame.x[1]) or !userAddrOk(proc.page_table, frame.x[1] + 31)) return -14;
+    writeItimer(proc, frame.x[1]);
+    return 0;
+}
+
+/// setitimer(which, new_value, old_value) -> 0. ITIMER_REAL: SIGALRM when
+/// the time is up, and again every interval if one is given.
+fn sysSetitimer(frame: *exception.TrapFrame) i64 {
+    if (frame.x[0] != 0) return -22; // -EINVAL
+    const proc = scheduler.currentProcess() orelse return -3;
+    const new_addr = frame.x[1];
+    const old_addr = frame.x[2];
+
+    var interval: u64 = 0;
+    var value: u64 = 0;
+    if (new_addr != 0) {
+        if (!userAddrOk(proc.page_table, new_addr) or !userAddrOk(proc.page_table, new_addr + 31)) return -14;
+        const in: [*]const u8 = @ptrFromInt(new_addr);
+        const isec = readU64LE(in[0..8]);
+        const iusec = readU64LE(in[8..16]);
+        const vsec = readU64LE(in[16..24]);
+        const vusec = readU64LE(in[24..32]);
+        if (isec >> 63 != 0 or vsec >> 63 != 0 or iusec >= 1_000_000 or vusec >= 1_000_000) return -22;
+        interval = timevalTicks(isec, iusec);
+        value = timevalTicks(vsec, vusec);
+    }
+    if (old_addr != 0) {
+        if (!userAddrOk(proc.page_table, old_addr) or !userAddrOk(proc.page_table, old_addr + 31)) return -14;
+        writeItimer(proc, old_addr);
+    }
+    if (new_addr != 0) {
+        proc.itimer_interval = interval;
+        proc.itimer_next = if (value == 0) 0 else timer.getTicks() + value;
+    }
+    return 0;
+}
+
+/// clock_getres(clockid, res) -> 0. Every clock kept here advances with the
+/// 100 Hz tick or finer; the tick is what is promised.
+fn sysClockGetres(frame: *exception.TrapFrame) i64 {
+    switch (frame.x[0]) {
+        0, 1, 4, 5, 6, 7 => {},
+        else => return -22, // -EINVAL
+    }
+    const buf_addr = frame.x[1];
+    if (buf_addr == 0) return 0;
+    const proc = scheduler.currentProcess() orelse return -3;
+    if (!userAddrOk(proc.page_table, buf_addr)) return -14; // -EFAULT
+    const buf: [*]u8 = @ptrFromInt(buf_addr);
+    writeU64(buf, 0, 0);
+    writeU64(buf, 8, 10_000_000);
+    return 0;
+}
+
+/// gettimeofday(tv, tz) -> 0. The time zone is always UTC.
+fn sysGettimeofday(frame: *exception.TrapFrame) i64 {
+    const proc = scheduler.currentProcess() orelse return -3;
+    if (frame.x[0] != 0) {
+        if (!userAddrOk(proc.page_table, frame.x[0])) return -14; // -EFAULT
+        const t = @import("rtc.zig").getEpochTime();
+        const tv: [*]u8 = @ptrFromInt(frame.x[0]);
+        writeU64(tv, 0, t.sec);
+        writeU64(tv, 8, t.nsec / 1000);
+    }
+    if (frame.x[1] != 0) {
+        if (!userAddrOk(proc.page_table, frame.x[1])) return -14;
+        const tz: [*]u8 = @ptrFromInt(frame.x[1]);
+        for (0..8) |i| tz[i] = 0;
+    }
+    return 0;
+}
+
 fn sysClockGettime(frame: *exception.TrapFrame) i64 {
     const clock_id = frame.x[0];
     const buf_addr = frame.x[1];
@@ -4511,15 +4903,10 @@ fn sysMprotect(frame: *exception.TrapFrame) i64 {
     const prot: u32 = @truncate(frame.x[2]);
 
     if (addr & 0xFFF != 0) return -22; // -EINVAL, must be page-aligned
-    if (length == 0) return -22;
+    if (length == 0) return 0;
     if (!userSpan(addr, length)) return -12; // -ENOMEM
 
     const proc = scheduler.currentProcess() orelse return -1;
-
-    // Diagnostic: trace mprotect for PID 5 (debug crash)
-    if (proc.pid >= 5) {
-        uart.print("[mpr] P{} {x}+{x} prot={}\n", .{ proc.pid, addr, length, prot });
-    }
 
     const vp = getVmaProcess(proc);
 
@@ -4528,6 +4915,21 @@ fn sysMprotect(frame: *exception.TrapFrame) i64 {
 
     const aligned_len = (length + pmm.PAGE_SIZE - 1) & ~(pmm.PAGE_SIZE - 1);
     const prot_end = addr + aligned_len;
+
+    // Every page of the range has to be mapped. A mapping's recorded end
+    // may fall inside its last page (the heap, an ELF segment).
+    var covered = addr;
+    while (covered < prot_end) {
+        var next: u64 = 0;
+        for (&vp.vmas) |*v| {
+            if (v.in_use and v.start <= covered and v.end > covered) {
+                next = (v.end + pmm.PAGE_SIZE - 1) & ~(pmm.PAGE_SIZE - 1);
+                break;
+            }
+        }
+        if (next == 0) return -12; // -ENOMEM
+        covered = next;
+    }
     const writable = (prot & PROT_WRITE) != 0;
     const executable = (prot & PROT_EXEC) != 0;
     const readable = (prot & PROT_READ) != 0;
@@ -4602,72 +5004,15 @@ fn sysSetTidAddress(frame: *exception.TrapFrame) i64 {
 }
 
 // ============================================================================
-// ioctl — terminal foreground process group
+// ioctl — the console's terminal requests (tty.zig); nothing else has any
 // ============================================================================
 
-/// ioctl(fd, request, arg) -> 0 or -ENOTTY
+/// ioctl(fd, request, arg)
 fn sysIoctl(frame: *exception.TrapFrame) i64 {
-    const fd = frame.x[0];
-    const request = frame.x[1];
-    const arg = frame.x[2];
-
-    const TIOCGPGRP: u64 = 0x540F;
-    const TIOCSPGRP: u64 = 0x5410;
-    const TIOCGWINSZ: u64 = 0x5413;
-    const TCGETS: u64 = 0x5401;
-
-    // Terminal ioctls only on stdio fds
-    if (fd <= 2) {
-        if (request == TIOCSPGRP) {
-            const proc = scheduler.currentProcess() orelse return -3;
-            if (arg != 0 and userAddrOk(proc.page_table, arg)) {
-                const buf: [*]const u8 = @ptrFromInt(arg);
-                const pgid: u32 = @as(u32, buf[0]) |
-                    (@as(u32, buf[1]) << 8) |
-                    (@as(u32, buf[2]) << 16) |
-                    (@as(u32, buf[3]) << 24);
-                uart.fg_pgid = pgid;
-                return 0;
-            }
-            return -14; // -EFAULT
-        }
-        if (request == TIOCGPGRP) {
-            const proc = scheduler.currentProcess() orelse return -3;
-            if (arg != 0 and userAddrOk(proc.page_table, arg)) {
-                const buf: [*]u8 = @ptrFromInt(arg);
-                writeU32(buf, 0, uart.fg_pgid);
-                return 0;
-            }
-            return -14; // -EFAULT
-        }
-        if (request == TIOCGWINSZ) {
-            const proc = scheduler.currentProcess() orelse return -3;
-            // Only real UART-backed fds are terminals. These have NO entry
-            // in the fd table (sysWrite/sysRead special-case fd 0-2 to UART).
-            // Any fd with a FileDescription (pipe, regular file) is NOT a terminal.
-            if (fd_table.fdGet(&proc.fds, fd) != null) {
-                return -25; // -ENOTTY — fd has a real FileDescription (not UART)
-            }
-            // Real terminal (UART) — return default 80x24
-            if (arg != 0 and userAddrOk(proc.page_table, arg)) {
-                const buf: [*]u8 = @ptrFromInt(arg);
-                buf[0] = 24; buf[1] = 0; // ws_row = 24
-                buf[2] = 80; buf[3] = 0; // ws_col = 80
-                buf[4] = 0;  buf[5] = 0; // ws_xpixel = 0
-                buf[6] = 0;  buf[7] = 0; // ws_ypixel = 0
-                return 0;
-            }
-            return -14; // -EFAULT
-        }
-        if (request == TCGETS) {
-            const proc = scheduler.currentProcess() orelse return -3;
-            if (fd_table.fdGet(&proc.fds, fd) != null) {
-                return -25; // -ENOTTY — not a terminal
-            }
-            return -25; // -ENOTTY (UART doesn't implement full termios yet)
-        }
-    }
-
+    const proc = scheduler.currentProcess() orelse return -3;
+    const desc = fd_table.fdGet(&proc.fds, frame.x[0]) orelse return -9; // -EBADF
+    const tty = @import("tty.zig");
+    if (tty.isConsole(desc)) return tty.ioctl(proc, frame.x[1], frame.x[2]);
     return -25; // -ENOTTY
 }
 
@@ -4710,6 +5055,7 @@ fn sysPread64(frame: *exception.TrapFrame) i64 {
     const current = scheduler.currentProcess() orelse return -3; // -ESRCH
 
     const desc = fd_table.fdGet(&current.fds, fd) orelse return -9; // -EBADF
+    if (wrongAccess(desc, false)) return -9; // -EBADF
 
     const read_fn = desc.inode.ops.read orelse return -9; // -EBADF
 
@@ -4759,6 +5105,7 @@ fn sysPwrite64(frame: *exception.TrapFrame) i64 {
     const current = scheduler.currentProcess() orelse return -3; // -ESRCH
 
     const desc = fd_table.fdGet(&current.fds, fd) orelse return -9; // -EBADF
+    if (wrongAccess(desc, true)) return -9; // -EBADF
 
     const write_fn = desc.inode.ops.write orelse return -9; // -EBADF
 
@@ -4796,7 +5143,7 @@ fn sysPwrite64(frame: *exception.TrapFrame) i64 {
 /// faccessat(dirfd, pathname, mode, flags) — nr 48
 /// Check whether the calling process can access the file.
 fn sysFaccessat(frame: *exception.TrapFrame) i64 {
-    // dirfd = frame.x[0] — only AT_FDCWD supported
+    const dirfd = dirfdArg(frame.x[0]);
     const path_addr = frame.x[1];
 
     const proc = scheduler.currentProcess() orelse return -3; // -ESRCH
@@ -4811,32 +5158,11 @@ fn sysFaccessat(frame: *exception.TrapFrame) i64 {
 
     if (path_len == 0) return -2; // -ENOENT
 
-    // Resolve relative paths using CWD
+    // Relative paths start at the working directory or at dirfd.
     var path_buf: [PATH_MAX]u8 = undefined;
-    var resolved_len: usize = 0;
-
-    if (path_ptr[0] != '/') {
-        // Prepend CWD
-        const cwd_len: usize = proc.cwd_len;
-        for (0..cwd_len) |i| {
-            path_buf[i] = proc.cwd[i];
-        }
-        resolved_len = cwd_len;
-        if (resolved_len > 0 and path_buf[resolved_len - 1] != '/') {
-            path_buf[resolved_len] = '/';
-            resolved_len += 1;
-        }
-        for (0..path_len) |i| {
-            if (resolved_len >= path_buf.len) return -36; // -ENAMETOOLONG
-            path_buf[resolved_len] = path_ptr[i];
-            resolved_len += 1;
-        }
-    } else {
-        for (0..path_len) |i| {
-            path_buf[i] = path_ptr[i];
-        }
-        resolved_len = path_len;
-    }
+    const at_len = pathAt(proc, dirfd, path_ptr[0..path_len], &path_buf);
+    if (at_len < 0) return at_len;
+    const resolved_len: usize = @intCast(at_len);
 
     // Intercept pseudo-device paths
     const resolved_path = path_buf[0..resolved_len];
@@ -4866,16 +5192,58 @@ fn sysSchedYield() i64 {
 /// nanosleep(req, rem) — nr 101
 /// Sleep for the specified time. Busy-waits using ARM64 timer counter.
 fn sysNanosleep(frame: *exception.TrapFrame) i64 {
-    const req_addr = frame.x[0];
+    return sleepFor(frame, frame.x[0], null);
+}
 
+/// What is left of an interrupted sleep, for the caller that asked for it.
+/// A sleep until a given time (TIMER_ABSTIME) reports nothing.
+fn sleepInterrupted(proc: *process.Process, frame: *exception.TrapFrame, syscall_num: u64) void {
+    const rem_addr = if (syscall_num == SYS_nanosleep) frame.x[1] else blk: {
+        if (frame.x[1] & 1 != 0) return;
+        break :blk frame.x[3];
+    };
+    if (rem_addr == 0 or !proc.event_wait) return;
+    if (!userAddrOk(proc.page_table, rem_addr)) return;
+    const freq: u64 = asm volatile ("mrs %[ret], CNTFRQ_EL0"
+        : [ret] "=r" (-> u64),
+    );
+    const counter: u64 = asm volatile ("mrs %[ret], CNTPCT_EL0"
+        : [ret] "=r" (-> u64),
+    );
+    const left = if (proc.poll_deadline > counter) proc.poll_deadline - counter else 0;
+    const out: [*]u8 = @ptrFromInt(rem_addr);
+    writeU64(out, 0, left / freq);
+    writeU64(out, 8, ((left % freq) * 1_000_000_000) / freq);
+}
+
+/// Sleep for the time at `req_addr`, or, with `until` (nanoseconds already
+/// passed on the clock the time is measured on), until that time.
+fn sleepFor(frame: *exception.TrapFrame, req_addr: u64, until: ?u64) i64 {
     const proc = scheduler.currentProcess() orelse return -3; // -ESRCH
 
     if (!userAddrOk(proc.page_table, req_addr)) return -14; // -EFAULT
 
     // Read timespec {tv_sec: i64, tv_nsec: i64} from user
     const req_ptr: [*]const u8 = @ptrFromInt(req_addr);
-    const tv_sec = readU64LE(req_ptr[0..8]);
-    const tv_nsec = readU64LE(req_ptr[8..16]);
+    var tv_sec = readU64LE(req_ptr[0..8]);
+    var tv_nsec = readU64LE(req_ptr[8..16]);
+    if (tv_sec >> 63 != 0 or tv_nsec >= 1_000_000_000) return -22; // -EINVAL
+
+    if (until) |now_ns| {
+        const now_sec = now_ns / 1_000_000_000;
+        const now_nsec = now_ns % 1_000_000_000;
+        if (tv_sec < now_sec or (tv_sec == now_sec and tv_nsec <= now_nsec)) {
+            tv_sec = 0;
+            tv_nsec = 0;
+        } else {
+            tv_sec -= now_sec;
+            if (tv_nsec < now_nsec) {
+                tv_sec -= 1;
+                tv_nsec += 1_000_000_000;
+            }
+            tv_nsec -= now_nsec;
+        }
+    }
 
     // Read ARM64 timer frequency (counter ticks per second)
     const freq: u64 = asm volatile ("mrs %[ret], CNTFRQ_EL0"
@@ -5117,6 +5485,8 @@ fn sysPrlimit64(frame: *exception.TrapFrame) i64 {
     const RLIMIT_NOFILE: u32 = 7;
     const RLIMIT_AS: u32 = 9;
     const RLIM_INFINITY: u64 = 0xFFFFFFFFFFFFFFFF;
+    const RLIM_NLIMITS: u32 = 16;
+    if (resource >= RLIM_NLIMITS) return -22; // -EINVAL
 
     const proc = scheduler.currentProcess() orelse return -3; // -ESRCH
 
@@ -5163,7 +5533,8 @@ fn sysPrlimit64(frame: *exception.TrapFrame) i64 {
 fn sysGetrandom(frame: *exception.TrapFrame) i64 {
     const buf_addr = frame.x[0];
     const buflen = frame.x[1];
-    // flags = frame.x[2] — ignored
+    // GRND_NONBLOCK 1, GRND_RANDOM 2, GRND_INSECURE 4: one source serves all.
+    if (frame.x[2] & ~@as(u64, 7) != 0) return -22; // -EINVAL
 
     const proc = scheduler.currentProcess() orelse return -3; // -ESRCH
 
@@ -5407,7 +5778,9 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
     }
 
     // 3. Resolve executable inode and check permission
-    var exec_inode = vfs.resolve(path_buf[0..path_len]) orelse {
+    var exec_abs: [PATH_MAX]u8 = undefined;
+    const exec_abs_len = absolutePath(current, path_buf[0..path_len], &exec_abs);
+    var exec_inode = vfs.resolve(exec_abs[0..exec_abs_len]) orelse {
         uart.print("[execve] P{} ENOENT: ", .{current.pid});
         for (0..path_len) |pi| uart.writeByte(path_buf[pi]);
         uart.writeByte('\n');
@@ -5415,7 +5788,7 @@ pub fn sysExecve(frame: *exception.TrapFrame) void {
         return;
     };
 
-    if (!checkExecPermission(exec_inode, current)) {
+    if (exec_inode.mode & vfs.S_IFMT != vfs.S_IFREG or !checkExecPermission(exec_inode, current)) {
         uart.print("[execve] P{} EACCES\n", .{current.pid});
         frame.x[0] = @bitCast(@as(i64, -13)); // -EACCES
         return;
@@ -6115,13 +6488,24 @@ fn sysStatfs(frame: *exception.TrapFrame) i64 {
 }
 
 /// clock_nanosleep(clockid, flags, request, remain) -> 0
-/// Delegates to the existing sysNanosleep after shifting arguments:
-/// nanosleep expects (request=x0, remain=x1) but clock_nanosleep
-/// passes (clockid=x0, flags=x1, request=x2, remain=x3).
 fn sysClockNanosleep(frame: *exception.TrapFrame) i64 {
-    frame.x[0] = frame.x[2]; // request pointer
-    frame.x[1] = frame.x[3]; // remain pointer
-    return sysNanosleep(frame);
+    // The sleeping clocks: REALTIME 0, MONOTONIC 1, BOOTTIME 7, TAI 11 (no
+    // leap-second table is kept, so TAI reads as REALTIME).
+    const wall = switch (frame.x[0]) {
+        0, 11 => true,
+        1, 7 => false,
+        2, 4, 5, 6, 8, 9, 10 => return -95, // -EOPNOTSUPP: a clock, not one to sleep on
+        else => return -22, // -EINVAL
+    };
+    if (frame.x[1] & ~@as(u64, 1) != 0) return -22;
+    if (frame.x[1] & 1 == 0) return sleepFor(frame, frame.x[2], null);
+
+    // TIMER_ABSTIME
+    const now_ns: u64 = if (wall) blk: {
+        const t = @import("rtc.zig").getEpochTime();
+        break :blk t.sec * 1_000_000_000 + t.nsec;
+    } else timer.getTicks() * 10_000_000;
+    return sleepFor(frame, frame.x[2], now_ns);
 }
 
 /// Read the first `buf.len` bytes of a file via inode read op. Returns bytes read.
@@ -6178,11 +6562,10 @@ fn pageAlignUp(addr: u64) u64 {
 /// Note: ARM64 Inode does not carry uid/gid, so we check mode bits
 /// with owner/group defaulting to 0. Root always passes.
 fn checkExecPermission(inode: *vfs.Inode, proc: *process.Process) bool {
-    if (proc.euid == 0) return true;
-    const mode = inode.mode & 0o7777;
-    // Without uid/gid on Inode, treat all non-root as "other" class
-    const bits: u32 = mode & 7;
-    return (bits & 1) != 0;
+    // Root may run what anyone may run: a file with no execute bit at all
+    // is not a program.
+    if (proc.euid == 0) return inode.mode & 0o111 != 0;
+    return checkPermission(inode, 1, proc);
 }
 
 // ============================================================================
@@ -6245,10 +6628,7 @@ fn acceptWithFlags(frame: *exception.TrapFrame, flags: u32) i64 {
         if (nonBlocking(desc)) return -11; // -EAGAIN
         // Block until a connection arrives
         sock.accept_waiting_pid = current.pid;
-        current.state = .blocked_on_net;
-        frame.elr -= 4; // Replay SVC on wakeup (SVC is 4 bytes on ARM64)
-        scheduler.blockAndSchedule(frame);
-        return 0; // Never reached — frame belongs to different process after blockAndSchedule
+        return sleepOnSocket(frame, current, desc.inode, 0x001);
     }
 
     // Dequeue completed connection
@@ -6467,10 +6847,7 @@ fn sysRecvmsg(frame: *exception.TrapFrame) i64 {
                 conn.waiting_pid = current.pid;
             }
         }
-        current.state = .blocked_on_net;
-        frame.elr -= 4; // replay SVC on wake
-        scheduler.blockAndSchedule(frame);
-        return 0;
+        return sleepOnSocket(frame, current, desc.inode, 0x001);
     }
 
     if (result < 0) return @as(i64, result);
@@ -7463,7 +7840,7 @@ fn sysSetsockopt(frame: *exception.TrapFrame) i64 {
     const level: u32 = @truncate(frame.x[1]);
     const optname: u32 = @truncate(frame.x[2]);
     const optval_ptr = frame.x[3];
-    _ = frame.x[4]; // optlen
+    const optlen = frame.x[4];
 
     const proc = scheduler.currentProcess() orelse return -9; // -EBADF
     if (fd >= fd_table.MAX_FDS) return -9;
@@ -7472,11 +7849,14 @@ fn sysSetsockopt(frame: *exception.TrapFrame) i64 {
 
     const sock = socket.getSocket(sock_idx) orelse return -88;
 
-    // Read option value (typically 4-byte int)
-    const val: u32 = if (optval_ptr != 0)
-        @as(*align(1) const u32, @ptrFromInt(optval_ptr)).*
-    else
-        0;
+    // The option value: an int, read only from memory the caller can read.
+    var val: u32 = 0;
+    if (optval_ptr != 0 and optlen != 0) {
+        const n: usize = if (optlen >= 4) 4 else 1;
+        if (!userAddrOk(proc.page_table, optval_ptr) or !userAddrOk(proc.page_table, optval_ptr + n - 1)) return -14; // -EFAULT
+        const src: [*]const u8 = @ptrFromInt(optval_ptr);
+        for (0..n) |i| val |= @as(u32, src[i]) << @intCast(8 * i);
+    }
     const enabled = val != 0;
 
     const SOL_SOCKET: u32 = 1;
@@ -7515,31 +7895,41 @@ fn sysGetsockopt(frame: *exception.TrapFrame) i64 {
 
     const SOL_SOCKET: u32 = 1;
     const SO_REUSEADDR: u32 = 2;
+    const SO_TYPE: u32 = 3;
+    const SO_ERROR: u32 = 4;
     const SO_KEEPALIVE: u32 = 9;
     const IPPROTO_TCP: u32 = 6;
     const TCP_NODELAY: u32 = 1;
 
+    // An option this kernel does not keep is refused, not answered with 0.
     var val: u32 = 0;
     switch (level) {
         SOL_SOCKET => switch (optname) {
             SO_REUSEADDR => val = @intFromBool(sock.so_reuseaddr),
+            SO_TYPE => val = sock.sock_type,
+            SO_ERROR => val = 0,
             SO_KEEPALIVE => val = @intFromBool(sock.so_keepalive),
-            else => {},
+            else => return -92, // -ENOPROTOOPT
         },
         IPPROTO_TCP => switch (optname) {
             TCP_NODELAY => val = @intFromBool(sock.tcp_nodelay),
-            else => {},
+            else => return -92,
         },
-        else => {},
+        else => return -92,
     }
 
-    if (optval_ptr != 0) {
-        const p: *align(1) u32 = @ptrFromInt(optval_ptr);
-        p.* = val;
+    // The value goes only to memory the caller can write: the length is read
+    // first, and at most that many bytes (4 here) are stored.
+    if (optval_ptr == 0 or optlen_ptr == 0) return -14; // -EFAULT
+    if (!ensureUserWritable(proc.page_table, optlen_ptr, 4)) return -14;
+    const len_ptr: *align(1) u32 = @ptrFromInt(optlen_ptr);
+    if (len_ptr.* > 0x7FFF_FFFF) return -22; // -EINVAL
+    const n: usize = @min(len_ptr.*, 4);
+    if (n != 0) {
+        if (!ensureUserWritable(proc.page_table, optval_ptr, n)) return -14;
+        const dst: [*]u8 = @ptrFromInt(optval_ptr);
+        for (0..n) |i| dst[i] = @truncate(val >> @intCast(8 * i));
     }
-    if (optlen_ptr != 0) {
-        const p: *align(1) u32 = @ptrFromInt(optlen_ptr);
-        p.* = 4;
-    }
+    len_ptr.* = @intCast(n);
     return 0;
 }

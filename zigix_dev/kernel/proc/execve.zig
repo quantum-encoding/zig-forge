@@ -19,6 +19,7 @@ const idt = @import("../arch/x86_64/idt.zig");
 const gdt = @import("../arch/x86_64/gdt.zig");
 const serial = @import("../arch/x86_64/serial.zig");
 const vmm = @import("../mm/vmm.zig");
+const fd_table = @import("../fs/fd_table.zig");
 const hhdm = @import("../mm/hhdm.zig");
 const pmm = @import("../mm/pmm.zig");
 const types = @import("../types.zig");
@@ -223,7 +224,7 @@ pub fn sysExecve(frame: *idt.InterruptFrame) void {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     };
-    if (!checkExecPermission(exec_inode, current)) {
+    if (exec_inode.mode & vfs.S_IFMT != vfs.S_IFREG or !checkExecPermission(exec_inode, current)) {
         frame.rax = @bitCast(@as(i64, -errno.EACCES));
         return;
     }
@@ -645,6 +646,14 @@ pub fn sysExecve(frame: *idt.InterruptFrame) void {
     _ = vma.addVma(&current.vmas, process.USER_STACK_TOP - process.USER_STACK_VMA_PAGES * types.PAGE_SIZE, process.USER_STACK_TOP + types.PAGE_SIZE, vma.VMA_READ | vma.VMA_WRITE | vma.VMA_USER);
     _ = vma.addVma(&current.vmas, highest_addr, highest_addr, vma.VMA_READ | vma.VMA_WRITE | vma.VMA_USER);
 
+    // Descriptors marked close-on-exec do not reach the new program.
+    for (0..fd_table.MAX_FDS) |fi| {
+        if (current.fd_cloexec[fi]) {
+            _ = fd_table.fdClose(&current.fds, fi);
+            current.fd_cloexec[fi] = false;
+        }
+    }
+
     // Reset signal handlers to SIG_DFL (per POSIX)
     for (0..process.MAX_SIGNALS) |si| {
         current.sig_actions[si] = .{};
@@ -794,7 +803,9 @@ fn pageAlignUp(addr: u64) u64 {
 }
 
 fn checkExecPermission(inode: *vfs.Inode, proc: *process.Process) bool {
-    if (proc.euid == 0) return true;
+    // Root may run what anyone may run: a file with no execute bit at all
+    // is not a program.
+    if (proc.euid == 0) return inode.mode & 0o111 != 0;
     const mode = inode.mode & 0o7777;
     const bits: u32 = if (proc.euid == inode.uid)
         (mode >> 6) & 7

@@ -8,3 +8,4 @@ pub const mballoc = @import("ext4/mballoc.zig");
 pub const block_group_64 = @import("ext4/block_group_64.zig");
 pub const flex_bg = @import("ext4/flex_bg.zig");
 pub const delayed_alloc = @import("ext4/delayed_alloc.zig");
+pub const crc32c = @import("common/crc32c.zig");

@@ -1,0 +1,33 @@
+[tty-test] the console as a terminal...
+[tty-test] FAIL: isatty: TCGETS on the console succeeds
+[tty-test] FAIL: isatty: TIOCGWINSZ on the console succeeds
+[tty-test] PASS: isatty: TCGETS and TIOCGWINSZ on a pipe are ENOTTY
+[tty-test] PASS: isatty: TCGETS and TIOCGWINSZ on a file are ENOTTY
+[tty-test] FAIL: starts canonical: ICANON ECHO ISIG IEXTEN, ICRNL, OPOST ONLCR, CS8, ^C ^D DEL ^U
+[tty-test] FAIL: a serial line with no size set reports 0 rows, 0 columns
+[tty-test] FAIL: TIOCSWINSZ sets the size, TIOCGWINSZ reads it back
+[tty-test] FAIL: raw mode (zig-tui's flags, VMIN 1, VTIME 0) set with TCSETS reads back
+[tty-test] FAIL: TCSETSW (VMIN 0, VTIME 3) and TCSETSF set and read back
+[tty-test] FAIL: canonical mode restored with TCSETS reads back as it was
+[tty-test] FAIL: raw: nothing typed, poll reports nothing
+[tty-test] FAIL: raw: one byte; poll sees it, read returns it without a newline
+[tty-test] FAIL: raw: typed bytes are not echoed
+[tty-test] FAIL: raw: Enter arrives as CR, Ctrl+C and Ctrl+D as bytes
+[tty-test] FAIL: raw: an escape sequence (ESC [ A) arrives in one read
+[tty-test] FAIL: output: \n goes out as \r\n when canonical, as \n when raw
+[tty-test] FAIL: raw VMIN 0 VTIME 0: a read with nothing there returns 0 at once
+[tty-test] FAIL: raw VMIN 0 VTIME 2: a read waits about 200 ms, then returns 0
+[tty-test] FAIL: raw: FIONREAD counts the bytes waiting
+[tty-test] FAIL: raw O_NONBLOCK: a read with nothing there is EAGAIN
+[tty-test] FAIL: raw VMIN 1: a read waits for a byte and returns when one is typed
+[tty-test] FAIL: canonical: a partial line is not readable; Enter completes it
+[tty-test] FAIL: canonical: a typed line and Enter are echoed ("seen\r\n")
+[tty-test] FAIL: canonical: DEL erases a character, ^U the line
+[tty-test] FAIL: canonical: ^D on an empty line reads 0; after text it ends the read
+[tty-test] FAIL: canonical: ^C sends SIGINT to the foreground group
+[tty-test] FAIL: TIOCSWINSZ sends SIGWINCH to the foreground group
+[tty-test] FAIL: SIGWINCH with no handler does not end the process
+[tty-test] FAIL: TIOCSTI is refused to a process that is not root
+[tty-test] FAIL: terminal ioctls with a bad pointer are EFAULT and change nothing
+[tty-test] Results: 2/30 passed
+[tty-test] FAIL

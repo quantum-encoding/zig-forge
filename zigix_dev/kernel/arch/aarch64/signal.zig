@@ -2,7 +2,8 @@
 /// ARM64 port: signal frame saves X0-X30 + SP + ELR + SPSR + v0-v31 + FPCR + FPSR,
 /// trampoline uses SVC #0 with X8=139 (rt_sigreturn on AArch64).
 ///
-/// Default action: terminate for most signals, ignore for SIGCHLD/SIGCONT.
+/// Default action: terminate for most signals, ignore for SIGCHLD, SIGCONT,
+/// SIGURG and SIGWINCH.
 /// SIGKILL/SIGSTOP cannot be caught, blocked, or ignored.
 
 const uart = @import("uart.zig");
@@ -46,8 +47,64 @@ pub const MAX_SIGNALS: usize = 64; // musl uses signals >= 32 (SIGCANCEL etc.) f
 pub const SignalAction = struct {
     handler: u64 = SIG_DFL,
     flags: u64 = 0,
+    /// Where the handler returns to, when the program supplied it (SA_RESTORER).
+    restorer: u64 = 0,
+    /// Signals blocked while the handler runs, in the kernel's numbering
+    /// (bit n is signal n; a user set has signal n at bit n-1).
     mask: u64 = 0,
 };
+
+const SA_RESTORER: u64 = 0x04000000;
+
+/// A set of signals as a program passes it (signal n at bit n-1), in the
+/// kernel's numbering (signal n at bit n), and back.
+inline fn fromUserSet(set: u64) u64 {
+    return set << 1;
+}
+inline fn toUserSet(set: u64) u64 {
+    return set >> 1;
+}
+
+/// Where a handler returns to when the program gave no restorer: one page of
+/// code, the same physical page in every process that needs it, mapped
+/// read-and-execute just above the stack. It makes the rt_sigreturn call
+/// (`mov x8, #139; svc #0`). The stack itself is not executable.
+const SIGRETURN_VA: u64 = process.USER_STACK_TOP;
+var sigreturn_page: u64 = 0;
+
+fn sigreturnAddress(proc: *Process) ?u64 {
+    const table = vmm.PhysAddr.from(proc.page_table);
+    if (vmm.getPTE(table, vmm.VirtAddr.from(SIGRETURN_VA))) |pte| {
+        if (pte.isValid()) return SIGRETURN_VA;
+    }
+    var page = @atomicLoad(u64, &sigreturn_page, .acquire);
+    if (page == 0) {
+        const fresh = pmm.allocPage() orelse return null;
+        const code: [*]u8 = @ptrFromInt(fresh);
+        @memset(code[0..4096], 0);
+        const words: [*]align(1) u32 = @ptrCast(code);
+        words[0] = 0xD2801168; // mov x8, #139
+        words[1] = 0xD4000001; // svc #0
+        if (@cmpxchgStrong(u64, &sigreturn_page, 0, fresh, .acq_rel, .acquire)) |winner| {
+            pmm.freePage(fresh);
+            page = winner;
+        } else {
+            page = fresh;
+        }
+    }
+    // One reference per mapping: tearing an address space down drops it.
+    pmm.incRef(page);
+    vmm.mapPage(table, vmm.VirtAddr.from(SIGRETURN_VA), vmm.PhysAddr.from(page), .{
+        .user = true,
+        .writable = false,
+        .executable = true,
+    }) catch {
+        _ = pmm.decRef(page);
+        return null;
+    };
+    vmm.syncCodePage(vmm.PhysAddr.from(page), vmm.VirtAddr.from(SIGRETURN_VA));
+    return SIGRETURN_VA;
+}
 
 /// ARM64 signal frame layout (832 bytes, 16-byte aligned):
 ///   [0x000] trampoline_addr (X30/LR for handler return)
@@ -102,6 +159,13 @@ pub fn checkAndDeliver(frame: *TrapFrame) void {
     const deliverable = proc.sig_pending & ~proc.sig_mask;
     if (deliverable == 0) return;
 
+    // Woken out of a sleeping call: the call runs again before the signal is
+    // seen, so one whose answer arrived with the signal (a child's exit and
+    // its SIGCHLD) still gives the answer. If it would sleep again it is
+    // refused, and the dispatcher decides between EINTR and a restart.
+    if (proc.syscall_restart_pc != 0 and proc.syscall_restart_pc == frame.elr and !proc.killed and
+        deliverable & (@as(u64, 1) << SIGKILL) == 0) return;
+
     const sig: u6 = @truncate(@ctz(deliverable));
     proc.sig_pending &= ~(@as(u64, 1) << sig);
 
@@ -133,6 +197,28 @@ pub fn checkAndDeliver(frame: *TrapFrame) void {
     deliverToHandler(frame, proc, sig, &proc.sig_actions[@as(usize, sig)]);
 }
 
+const SA_RESTART: u64 = 0x1000_0000;
+
+/// True if the signal about to be delivered ends a sleeping call with EINTR:
+/// a handler will run, and either it was installed without SA_RESTART or the
+/// call is one Linux never restarts (the sleeps and the waits with a timeout).
+pub fn interruptsCall(proc: *Process, syscall_num: u64) bool {
+    const deliverable = proc.sig_pending & ~proc.sig_mask;
+    if (deliverable == 0) return false;
+    const sig: u6 = @truncate(@ctz(deliverable));
+    if (sig == SIGKILL or sig == SIGSTOP) return false;
+    const action = &proc.sig_actions[@as(usize, sig)];
+    if (action.handler == SIG_DFL or action.handler == SIG_IGN) return false;
+    if (action.flags & SA_RESTART == 0) return true;
+    return switch (syscall_num) {
+        101, 115 => true, // nanosleep, clock_nanosleep
+        72, 73 => true, // pselect6, ppoll
+        22 => true, // epoll_pwait
+        133, 137 => true, // rt_sigsuspend, rt_sigtimedwait
+        else => false,
+    };
+}
+
 /// Terminate the current process due to a signal.
 pub fn terminateBySignal(frame: *TrapFrame, sig: u6) void {
     const current = scheduler.currentProcess() orelse return;
@@ -143,18 +229,10 @@ pub fn terminateBySignal(frame: *TrapFrame, sig: u6) void {
     uart.writeDec(current.pid);
     uart.writeString(" (terminate)\n");
 
-    current.state = .zombie;
-    current.exit_status = 128 + @as(u64, sig);
-
-    // Wake parent if blocked on wait
-    if (current.parent_pid != 0) {
-        if (process.findByPid(current.parent_pid)) |parent| {
-            postSignal(parent, SIGCHLD);
-            if (parent.state == .blocked_on_wait) {
-                scheduler.wakeProcess(parent.pid);
-            }
-        }
-    }
+    // The same end as any other death: every thread of the process stopped,
+    // its descriptors closed (a pipe's reader must see end-of-file), its
+    // parent told.
+    @import("syscall.zig").killThreadGroup(current, process.signalDeath(sig));
 
     scheduler.schedule(frame);
 }
@@ -195,7 +273,15 @@ fn deliverToHandler(frame: *TrapFrame, proc: *Process, sig: u6, action: *const S
     var new_sp = frame.sp & ~@as(u64, 0xF);
     new_sp -= SIGNAL_FRAME_SIZE;
 
-    const trampoline_addr = new_sp + 0x330;
+    // The handler returns to the program's restorer if it gave one, else to
+    // the kernel's sigreturn page.
+    const trampoline_addr = if (action.flags & SA_RESTORER != 0 and action.restorer != 0)
+        action.restorer
+    else
+        sigreturnAddress(proc) orelse {
+            terminateBySignal(frame, sig);
+            return;
+        };
 
     // Build signal frame
     // We write directly to user memory
@@ -265,19 +351,6 @@ fn deliverToHandler(frame: *TrapFrame, proc: *Process, sig: u6, action: *const S
         return;
     }
 
-    // [0x330] Trampoline: MOV X8, #139; SVC #0
-    // AArch64 instructions (little-endian):
-    //   MOV X8, #139  = 0xD2801168 (MOVZ X8, #0x8B)
-    //   SVC #0        = 0xD4000001
-    if (!writeU32ToUser(proc.page_table, new_sp + 0x330, 0xD2801168)) {
-        terminateBySignal(frame, sig);
-        return;
-    }
-    if (!writeU32ToUser(proc.page_table, new_sp + 0x334, 0xD4000001)) {
-        terminateBySignal(frame, sig);
-        return;
-    }
-
     // Block handled signal during handler execution
     proc.sig_mask |= @as(u64, 1) << sig;
     proc.sig_mask |= action.mask;
@@ -306,7 +379,11 @@ pub fn sysRtSigreturn(frame: *TrapFrame) void {
     // Restore SP, ELR, SPSR
     frame.sp = readFromUser(proc.page_table, sig_frame_addr + 0x100) orelse return;
     frame.elr = readFromUser(proc.page_table, sig_frame_addr + 0x108) orelse return;
-    frame.spsr = readFromUser(proc.page_table, sig_frame_addr + 0x110) orelse return;
+    // The frame is the process's memory. Of the saved processor state only
+    // the condition flags are taken from it: the exception level, the stack
+    // selector and the interrupt masks are always EL0's.
+    const saved_spsr = readFromUser(proc.page_table, sig_frame_addr + 0x110) orelse return;
+    frame.spsr = saved_spsr & 0xF000_0000;
 
     // Restore v0-v31 SIMD/FP registers
     for (0..32) |i| {
@@ -378,33 +455,41 @@ pub fn sysRtSigaction(sig_num: u64, act_addr: u64, oldact_addr: u64, proc: *Proc
         const old = &proc.sig_actions[idx];
         if (!writeToUser(proc.page_table, oldact_addr + 0, old.handler)) return -14;
         if (!writeToUser(proc.page_table, oldact_addr + 8, old.flags)) return -14;
-        if (!writeToUser(proc.page_table, oldact_addr + 16, 0)) return -14; // restorer (unused)
-        if (!writeToUser(proc.page_table, oldact_addr + 24, old.mask)) return -14;
+        if (!writeToUser(proc.page_table, oldact_addr + 16, old.restorer)) return -14;
+        if (!writeToUser(proc.page_table, oldact_addr + 24, toUserSet(old.mask))) return -14;
     }
 
     // Read new action if provided
     // Layout of kernel sigaction struct (from musl k_sigaction):
     //   offset 0:  handler  (8 bytes)
     //   offset 8:  flags    (8 bytes)
-    //   offset 16: restorer (8 bytes) — unused on ARM64
+    //   offset 16: restorer (8 bytes) — used when flags has SA_RESTORER
     //   offset 24: mask     (8+ bytes)
     if (act_addr != 0) {
         proc.sig_actions[idx].handler = readFromUser(proc.page_table, act_addr + 0) orelse return -14;
         proc.sig_actions[idx].flags = readFromUser(proc.page_table, act_addr + 8) orelse return -14;
-        proc.sig_actions[idx].mask = readFromUser(proc.page_table, act_addr + 24) orelse return -14;
+        proc.sig_actions[idx].restorer = readFromUser(proc.page_table, act_addr + 16) orelse return -14;
+        proc.sig_actions[idx].mask = fromUserSet(readFromUser(proc.page_table, act_addr + 24) orelse return -14);
     }
 
+    return 0;
+}
+
+/// rt_sigpending(set, sigsetsize) — AArch64 syscall 136: the signals raised
+/// while blocked.
+pub fn sysRtSigpending(set_addr: u64, proc: *Process) i64 {
+    if (!writeToUser(proc.page_table, set_addr, toUserSet(proc.sig_pending & proc.sig_mask))) return -14;
     return 0;
 }
 
 /// rt_sigprocmask(how, set, oldset, sigsetsize) — AArch64 syscall 135
 pub fn sysRtSigprocmask(how: u64, set_addr: u64, oldset_addr: u64, proc: *Process) i64 {
     if (oldset_addr != 0) {
-        if (!writeToUser(proc.page_table, oldset_addr, proc.sig_mask)) return -14;
+        if (!writeToUser(proc.page_table, oldset_addr, toUserSet(proc.sig_mask))) return -14;
     }
 
     if (set_addr != 0) {
-        const new_set = readFromUser(proc.page_table, set_addr) orelse return -14;
+        const new_set = fromUserSet(readFromUser(proc.page_table, set_addr) orelse return -14);
 
         switch (how) {
             0 => proc.sig_mask |= new_set, // SIG_BLOCK
@@ -424,7 +509,9 @@ pub fn sysRtSigprocmask(how: u64, set_addr: u64, oldset_addr: u64, proc: *Proces
 // --- Default action table ---
 
 fn isDefaultIgnore(sig: u6) bool {
-    return sig == SIGCHLD or sig == SIGCONT;
+    const SIGURG: u6 = 23;
+    const SIGWINCH: u6 = 28;
+    return sig == SIGCHLD or sig == SIGCONT or sig == SIGURG or sig == SIGWINCH;
 }
 
 fn isDefaultStop(sig: u6) bool {

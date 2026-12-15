@@ -76,7 +76,7 @@ pub fn init() *vfs.Inode {
     const null_node = allocNode() orelse unreachable;
     setName(null_node, "null");
     null_node.node_type = .dev_null;
-    null_node.inode.mode = vfs.S_IFREG | 0o666;
+    null_node.inode.mode = vfs.S_IFCHR | 0o666;
     null_node.inode.nlink = 1;
     null_node.inode.ops = &dev_null_ops;
     addChild(root, null_node);
@@ -85,7 +85,7 @@ pub fn init() *vfs.Inode {
     const zero_node = allocNode() orelse unreachable;
     setName(zero_node, "zero");
     zero_node.node_type = .dev_zero;
-    zero_node.inode.mode = vfs.S_IFREG | 0o666;
+    zero_node.inode.mode = vfs.S_IFCHR | 0o666;
     zero_node.inode.nlink = 1;
     zero_node.inode.ops = &dev_zero_ops;
     addChild(root, zero_node);
@@ -94,7 +94,7 @@ pub fn init() *vfs.Inode {
     const urandom_node = allocNode() orelse unreachable;
     setName(urandom_node, "urandom");
     urandom_node.node_type = .dev_urandom;
-    urandom_node.inode.mode = vfs.S_IFREG | 0o666;
+    urandom_node.inode.mode = vfs.S_IFCHR | 0o666;
     urandom_node.inode.nlink = 1;
     urandom_node.inode.ops = &dev_urandom_ops;
     addChild(root, urandom_node);
@@ -103,7 +103,7 @@ pub fn init() *vfs.Inode {
     const serial_node = allocNode() orelse unreachable;
     setName(serial_node, "serial0");
     serial_node.node_type = .dev_serial0;
-    serial_node.inode.mode = vfs.S_IFREG | 0o666;
+    serial_node.inode.mode = vfs.S_IFCHR | 0o666;
     serial_node.inode.nlink = 1;
     serial_node.inode.ops = &fd_table.serial_ops;
     addChild(root, serial_node);

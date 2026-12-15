@@ -53,6 +53,18 @@ fn userSpan(addr: u64, len: u64) bool {
     return addr <= USER_SPACE_END and len <= USER_SPACE_END - addr;
 }
 
+/// Unmap and free every page mapped in [start, end), on every CPU's view.
+fn dropPages(proc: *process.Process, start: u64, end: u64) void {
+    var page = start;
+    while (page < end) : (page += PAGE_SIZE) {
+        if (vmm.translate(proc.page_table, page)) |phys| {
+            vmm.unmapPage(proc.page_table, page);
+            pmm.freePage(phys);
+        }
+    }
+    vmm.tlbShootdown(.{ .space = proc.page_table });
+}
+
 /// True if the mmap region has `len` bytes left above its floor.
 fn mmapRegionHas(proc: *const process.Process, len: u64) bool {
     return proc.mmap_hint >= MMAP_FLOOR and len <= proc.mmap_hint - MMAP_FLOOR;
@@ -96,6 +108,12 @@ pub fn sysMmap(frame: *idt.InterruptFrame) void {
 
     // Validate length
     if (length == 0) {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
+    // Private or shared: a mapping is one of them (3 is MAP_SHARED_VALIDATE).
+    // The file offset counts whole pages.
+    if (flags & (MAP_PRIVATE | MAP_SHARED) == 0 or offset & (PAGE_SIZE - 1) != 0) {
         frame.rax = @bitCast(@as(i64, -errno.EINVAL));
         return;
     }
@@ -221,8 +239,10 @@ pub fn sysMmap(frame: *idt.InterruptFrame) void {
                 return;
             }
             mapped_addr = addr;
-            // Remove/trim any existing VMAs that overlap the MAP_FIXED range
+            // Remove/trim any existing VMAs that overlap the MAP_FIXED range,
+            // and the pages that were mapped there with them
             _ = vma.handleMapFixedOverlap(&current.vmas, mapped_addr, mapped_addr + aligned_len);
+            dropPages(current, mapped_addr, mapped_addr + aligned_len);
         } else {
             mapped_addr = allocMmapRegion(current, aligned_len) orelse {
                 frame.rax = @bitCast(@as(i64, -errno.ENOMEM));
@@ -247,25 +267,6 @@ pub fn sysMmap(frame: *idt.InterruptFrame) void {
             return;
         }
 
-        // Debug: log mmap returns
-        if (current.pid >= 2) {
-            serial.writeString("[mmap] pid=");
-            serial.writeByte(@truncate((current.pid / 10) + '0'));
-            serial.writeByte(@truncate((current.pid % 10) + '0'));
-            serial.writeString(" addr=0x");
-            var hbuf: [16]u8 = undefined;
-            var hv = mapped_addr;
-            var hi: usize = 16;
-            while (hi > 0) { hi -= 1; hbuf[hi] = "0123456789abcdef"[@as(usize, @truncate(hv & 0xf))]; hv >>= 4; }
-            serial.writeString(&hbuf);
-            serial.writeString(" len=0x");
-            hv = aligned_len;
-            hi = 16;
-            while (hi > 0) { hi -= 1; hbuf[hi] = "0123456789abcdef"[@as(usize, @truncate(hv & 0xf))]; hv >>= 4; }
-            serial.writeString(&hbuf);
-            serial.writeString("\n");
-        }
-
         frame.rax = mapped_addr;
     } else {
         // File-backed mapping
@@ -279,6 +280,14 @@ pub fn sysMmap(frame: *idt.InterruptFrame) void {
             frame.rax = @bitCast(@as(i64, -errno.EBADF));
             return;
         };
+        // A mapping reads the file; a shared writable one writes it too.
+        const access = desc.flags & vfs.O_ACCMODE;
+        if (access == vfs.O_WRONLY or
+            (flags & MAP_SHARED != 0 and prot & PROT_WRITE != 0 and access != vfs.O_RDWR))
+        {
+            frame.rax = @bitCast(@as(i64, -errno.EACCES));
+            return;
+        }
 
         var mapped_addr: u64 = undefined;
         if (flags & MAP_FIXED != 0) {
@@ -287,8 +296,10 @@ pub fn sysMmap(frame: *idt.InterruptFrame) void {
                 return;
             }
             mapped_addr = addr;
-            // Remove/trim any existing VMAs that overlap the MAP_FIXED range
+            // Remove/trim any existing VMAs that overlap the MAP_FIXED range,
+            // and the pages that were mapped there with them
             _ = vma.handleMapFixedOverlap(&current.vmas, mapped_addr, mapped_addr + aligned_len);
+            dropPages(current, mapped_addr, mapped_addr + aligned_len);
         } else {
             mapped_addr = allocMmapRegion(current, aligned_len) orelse {
                 frame.rax = @bitCast(@as(i64, -errno.ENOMEM));
@@ -328,14 +339,7 @@ pub fn sysMunmap(frame: *idt.InterruptFrame) void {
     const aligned_len = alignUp(length);
     const unmap_end = addr + aligned_len;
 
-    // Walk pages in [addr, addr+aligned_len): unmap and free each mapped page
-    var page = addr;
-    while (page < unmap_end) : (page += PAGE_SIZE) {
-        if (vmm.translate(current.page_table, page)) |phys| {
-            vmm.unmapPage(current.page_table, page);
-            pmm.freePage(phys);
-        }
-    }
+    dropPages(current, addr, unmap_end);
 
     // Remove/trim/split VMAs that overlap with the munmap range
     _ = vma.handleRangeRemoval(&current.vmas, addr, unmap_end);
@@ -374,6 +378,18 @@ pub fn sysMprotect(frame: *idt.InterruptFrame) void {
         return;
     };
 
+    const writable = (prot & PROT_WRITE) != 0;
+    const no_execute = (prot & PROT_EXEC) == 0;
+    // PROT_NONE: the pages stay where they are and no user access reaches them.
+    const accessible = (prot & (PROT_READ | PROT_WRITE | PROT_EXEC)) != 0;
+
+    // W^X enforcement: reject simultaneous write+execute (before anything
+    // is changed)
+    if (writable and !no_execute) {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
+
     // Compute new VMA flags
     var new_flags = protToVmaFlags(prot);
     if (v.inode == null) new_flags |= vma.VMA_ANON;
@@ -385,14 +401,6 @@ pub fn sysMprotect(frame: *idt.InterruptFrame) void {
     }
 
     // Walk pages in range, update PTE permissions for any already-mapped pages
-    const writable = (prot & PROT_WRITE) != 0;
-    const no_execute = (prot & PROT_EXEC) == 0;
-
-    // W^X enforcement: reject simultaneous write+execute
-    if (writable and !no_execute) {
-        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
-        return;
-    }
 
     var page = addr;
     while (page < prot_end) : (page += PAGE_SIZE) {
@@ -401,8 +409,8 @@ pub fn sysMprotect(frame: *idt.InterruptFrame) void {
             var raw: u64 = @bitCast(pte.*);
             if (writable) raw |= @as(u64, 2) else raw &= ~@as(u64, 2);
             if (no_execute) raw |= @as(u64, 1) << 63 else raw &= ~(@as(u64, 1) << 63);
-            // Also update user bit based on new flags
-            if (new_flags & vma.VMA_USER != 0) raw |= @as(u64, 4) else raw &= ~@as(u64, 4);
+            // The user bit is what PROT_NONE takes away.
+            if (accessible and new_flags & vma.VMA_USER != 0) raw |= @as(u64, 4) else raw &= ~@as(u64, 4);
             pte.* = @bitCast(raw);
             vmm.invlpg(page);
         }
@@ -425,9 +433,14 @@ pub fn sysMremap(frame: *idt.InterruptFrame) void {
 
     // Validate page alignment and that both sizes fit in user space
     if (old_addr & (PAGE_SIZE - 1) != 0 or old_size == 0 or new_size == 0 or
-        !userSpan(old_addr, old_size) or !userSpan(old_addr, new_size))
+        !userSpan(old_addr, old_size))
     {
         frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
+    // No room for it anywhere.
+    if (!userSpan(old_addr, new_size)) {
+        frame.rax = @bitCast(@as(i64, -errno.ENOMEM));
         return;
     }
 

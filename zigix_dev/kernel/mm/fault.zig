@@ -130,6 +130,14 @@ pub fn resolve(cr2: u64, error_code: u64) bool {
         }
     }
 
+    // What the mapping allows decides first. A mapping with no access at all
+    // (PROT_NONE) is never filled in or made accessible, and a write is only
+    // resolved (demand page, copy-on-write) where the mapping is writable:
+    // otherwise a page made read-only by mprotect would be made writable
+    // again by the first write to it.
+    if (v.flags & (vma.VMA_READ | vma.VMA_WRITE | vma.VMA_EXEC) == 0) return false;
+    if (err.write and v.flags & vma.VMA_WRITE == 0) return false;
+
     if (!err.present) {
         // Check if this is a swapped-out page before demand paging
         if (swap.isActive()) {

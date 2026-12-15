@@ -61,6 +61,7 @@ pub fn sysSocket(frame: *idt.InterruptFrame) void {
         frame.rax = @bitCast(@as(i64, -errno.EMFILE));
         return;
     };
+    current.fd_cloexec[fd_num] = type_arg & SOCK_CLOEXEC != 0;
 
     frame.rax = fd_num;
 }
@@ -121,33 +122,40 @@ pub fn sysConnect(frame: *idt.InterruptFrame) void {
             return;
         };
 
-        // Check if already connected (syscall restart after wake)
+        if (!sock.connecting) {
+            // A socket that is connected does not connect again.
+            if (conn.state == .established) {
+                frame.rax = @bitCast(@as(i64, -errno.EISCONN));
+                return;
+            }
+            if (!tcp.connect(sock.tcp_conn_idx, ip, port)) {
+                frame.rax = @bitCast(@as(i64, -errno.ECONNREFUSED));
+                return;
+            }
+            sock.connecting = true;
+        }
+
+        // The answer may be in already: over loopback the reply to the SYN
+        // is handled before the send returns, and a replay of this call after
+        // a wake finds it here too.
+        conn.waiting_pid = current.pid;
         if (conn.state == .established) {
+            conn.waiting_pid = 0;
+            sock.connecting = false;
             sock.remote_ip = ip;
             sock.remote_port = port;
             frame.rax = 0;
             return;
         }
-
-        // If connection failed (RST received), report error
-        if (conn.state == .closed and sock.remote_ip != 0) {
+        if (conn.state != .syn_sent) {
+            conn.waiting_pid = 0;
+            sock.connecting = false;
             frame.rax = @bitCast(@as(i64, -errno.ECONNREFUSED));
             return;
         }
 
-        // If not already connecting, initiate the handshake
-        if (conn.state != .syn_sent) {
-            if (!tcp.connect(sock.tcp_conn_idx, ip, port)) {
-                frame.rax = @bitCast(@as(i64, -errno.ECONNREFUSED));
-                return;
-            }
-        }
-
-        // Block until connection established or failed
-        conn.waiting_pid = current.pid;
-        frame.rip -= 2;
-        current.state = .blocked_on_net;
-        scheduler.blockAndSchedule(frame);
+        // Block until the handshake completes or is refused, then replay.
+        sleepOnSocket(frame, current, desc.inode, 0x001 | 0x004);
         return;
     } else if (sock.sock_type == socket.SOCK_DGRAM) {
         // UDP connect just sets destination
@@ -209,9 +217,7 @@ fn acceptWithFlags(frame: *idt.InterruptFrame, flags: u32) void {
         }
         // Block until a connection arrives
         sock.accept_waiting_pid = current.pid;
-        frame.rip -= 2;
-        current.state = .blocked_on_net;
-        scheduler.blockAndSchedule(frame);
+        sleepOnSocket(frame, current, desc.inode, 0x001);
         return;
     }
 
@@ -254,6 +260,7 @@ fn acceptWithFlags(frame: *idt.InterruptFrame, flags: u32) void {
         frame.rax = @bitCast(@as(i64, -errno.EMFILE));
         return;
     };
+    current.fd_cloexec[new_fd] = flags & SOCK_CLOEXEC != 0;
 
     // Write peer address to user if requested
     if (addr_ptr != 0) {
@@ -446,9 +453,7 @@ pub fn sysRecvfrom(frame: *idt.InterruptFrame) void {
                 conn.waiting_pid = current.pid;
             }
         }
-        frame.rip -= 2;
-        current.state = .blocked_on_net;
-        scheduler.blockAndSchedule(frame);
+        sleepOnSocket(frame, current, desc.inode, 0x001);
         return;
     }
 
@@ -575,6 +580,11 @@ pub fn sysListen(frame: *idt.InterruptFrame) void {
 /// shutdown(sockfd, how) — nr 48
 pub fn sysShutdown(frame: *idt.InterruptFrame) void {
     const fd = frame.rdi;
+    // SHUT_RD 0, SHUT_WR 1, SHUT_RDWR 2
+    if (frame.rsi > 2) {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
 
     const current = scheduler.currentProcess() orelse {
         frame.rax = @bitCast(@as(i64, -errno.ESRCH));
@@ -886,9 +896,7 @@ pub fn sysRecvmsg(frame: *idt.InterruptFrame) void {
                 conn.waiting_pid = current.pid;
             }
         }
-        frame.rip -= 2; // replay syscall on wake
-        current.state = .blocked_on_net;
-        scheduler.blockAndSchedule(frame);
+        sleepOnSocket(frame, current, desc.inode, 0x001);
         return;
     }
 
@@ -923,6 +931,26 @@ pub fn sysRecvmsg(frame: *idt.InterruptFrame) void {
 
 const SOCK_TYPE_MASK: u32 = 0xF;
 const SOCK_NONBLOCK: u32 = 0o4000;
+
+/// Sleep until a socket has what the caller waits for (`want`: EPOLLIN
+/// 0x001 for data, a queued connection or end-of-file; EPOLLOUT 0x004 for
+/// an established connection), with the call set to run again on waking.
+///
+/// The caller looked, found nothing, and registered itself with the socket
+/// as the process to wake. What it waits for may have arrived between that
+/// look and the registration, when no waker knew whom to wake: so the
+/// socket is looked at once more after the process is marked asleep. If it
+/// is ready the process does not sleep, and the call simply runs again.
+fn sleepOnSocket(frame: *idt.InterruptFrame, current: *process.Process, inode: *vfs.Inode, want: u32) void {
+    frame.rip -= 2;
+    current.state = .blocked_on_net;
+    if (socket.checkReadiness(inode) & (want | 0x008 | 0x010) != 0) {
+        current.state = .running;
+        return;
+    }
+    scheduler.blockAndSchedule(frame);
+}
+const SOCK_CLOEXEC: u32 = 0o2000000;
 
 /// True if a call on `desc` that finds nothing to do must return EAGAIN
 /// instead of waiting.

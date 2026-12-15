@@ -1,0 +1,35 @@
+e2fsck 1.47.0 (5-Feb-2023)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Directory inode 15, block #0: directory passes checks but fails checksum.
+Fix? no
+
+Directory inode 2, block #0: directory passes checks but fails checksum.
+Fix? no
+
+Directory inode 45, block #0, offset 0: directory has no checksum.
+Fix? no
+
+Directory inode 45, block #0: directory passes checks but fails checksum.
+Fix? no
+
+Directory inode 52, block #0, offset 0: directory has no checksum.
+Fix? no
+
+Directory inode 52, block #0: directory passes checks but fails checksum.
+Fix? no
+
+Directory inode 105, block #0, offset 0: directory has no checksum.
+Fix? no
+
+Directory inode 105, block #0: directory passes checks but fails checksum.
+Fix? no
+
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+
+root.img: ********** WARNING: Filesystem still has errors **********
+
+root.img: 108/32768 files (0.9% non-contiguous), 13183/262144 blocks
+e2fsck exit status 4

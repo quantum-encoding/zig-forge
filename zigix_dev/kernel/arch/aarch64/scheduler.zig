@@ -438,9 +438,25 @@ pub fn blockAndSchedule(frame: *exception.TrapFrame) void {
     if (!old_proc.killed and old_proc.state != .zombie and
         (old_proc.sig_pending & ~old_proc.sig_mask) != 0)
     {
-        old_proc.state = .running;
-        return;
+        // Decline to sleep, unless a waker on another CPU has already made
+        // the process ready and queued it: then the park goes ahead, and
+        // that queue entry finds the process parked as it expects.
+        switch (@atomicLoad(process.ProcessState, &old_proc.state, .acquire)) {
+            .ready => {},
+            .blocked, .blocked_on_pipe, .blocked_on_wait, .blocked_on_futex, .blocked_on_net => {
+                if (process.leaveBlocked(old_proc, .running)) {
+                    old_proc.park_refused = true;
+                    return;
+                }
+            },
+            else => {
+                old_proc.state = .running;
+                old_proc.park_refused = true;
+                return;
+            },
+        }
     }
+    old_proc.syscall_restart_pc = frame.elr;
 
     // Claim old_proc's kernel stack: this CPU keeps executing on it (the
     // park loop below, and the frame pop on every exit path) until it erets.
@@ -588,21 +604,19 @@ pub fn blockAndSchedule(frame: *exception.TrapFrame) void {
 
 pub fn wakeProcess(pid: u64) void {
     if (process.findByPid(pid)) |p| {
-        switch (p.state) {
-            .blocked, .blocked_on_pipe, .blocked_on_wait, .blocked_on_futex, .blocked_on_net => {
-                p.state = .ready;
-                rq.enqueue(p.home_cpu, p);
+        // Only the caller that takes it out of its blocked state queues it:
+        // a second entry on a run queue would let two CPUs run the process.
+        if (process.leaveBlocked(p, .ready)) {
+            rq.enqueue(p.home_cpu, p);
 
-                // IPI to wake idle CPU
-                const my_cpu = smp.current().cpu_id;
-                const target = p.home_cpu;
-                if (target < smp.online_cpus and target != my_cpu) {
-                    if (smp.per_cpu_data[target].idle) {
-                        gic.sendSGI(target, gic.SGI_RESCHEDULE);
-                    }
+            // IPI to wake idle CPU
+            const my_cpu = smp.current().cpu_id;
+            const target = p.home_cpu;
+            if (target < smp.online_cpus and target != my_cpu) {
+                if (smp.per_cpu_data[target].idle) {
+                    gic.sendSGI(target, gic.SGI_RESCHEDULE);
                 }
-            },
-            else => {},
+            }
         }
     }
 }

@@ -1,0 +1,6 @@
+# Checks where Zigix answers differently from Linux on purpose: one
+# `name=answer` line each, the answer being what Zigix gives. A check listed
+# here that gives any other answer is an ordinary difference.
+
+# Memory is never writable and executable at once.
+mem.mmap.write.and.exec=EINVAL

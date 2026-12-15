@@ -131,6 +131,21 @@ fails (see the roadmap).
 `SNAP=off` keeps what the guest writes, to run Linux's `e2fsck` on the root
 partition afterwards (it starts at LBA 204834 of the image).
 
+`tools/qemu-uefi-x86.sh disk.raw boot.log 480` does the same for the x86_64
+image (OVMF, NVMe, a legacy virtio network card). On an arm64 host it is pure
+emulation: allow about eight minutes for a boot through the self-tests.
+
+## System calls compared with Linux
+
+`/bin/zconform` (source and how to record: `userspace/zconform/README.md`)
+runs at boot as `[conform-test]`: a few hundred system calls, each answer
+compared with what Linux gave for the same call. Every difference is a line
+`[conform] <check>: Linux <x>, here <y>`, then `Results: n/m passed`. A
+difference Zigix makes by design (`userspace/zconform/intended.txt`) is
+marked `(on purpose)` and counted apart. It is reported by the acceptance
+script and not gated on while the list is being worked through. The
+expectations were recorded on real Linux kernels; never edit them by hand.
+
 ## Running your own program
 
 Zigix runs static Linux-ABI ELF binaries: for Zig, target `x86_64-linux-none` or

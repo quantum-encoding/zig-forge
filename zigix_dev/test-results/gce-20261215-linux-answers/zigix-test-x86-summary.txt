@@ -1,0 +1,32 @@
+Zigix GCE acceptance — zigix-test-day2-x86 (x86_64) @ <vm-ip>
+date(utc-ish): captured this session
+--- boot self-tests ---
+CPUs online     : 4
+filesystem      : [fs-test] Results: 24/24 passed
+ext4 tests      : [ext4-test] RESULTS: 8/8 ALL PASS
+loopback TCP    : PASS
+SIMD state      : PASS 8/8
+user code on    : 4 CPUs
+poll + sockets  : PASS 22/22
+memory after fork: PASS 6/6
+refused pointers: PASS 10/10
+O_NONBLOCK      : PASS 6/6
+O_EXCL          : PASS 6/6
+SIGKILL waiters : PASS 5/5
+console as a tty: PASS 31/31
+kernel half    : N/A 
+zig_db / zig_agent self-tests (not gated): PASS / PASS
+syscalls as Linux answers (not gated): 499/520
+http_sentinel   : PASS
+internet (not gated): http by name PASS, https PASS
+gvnic queues    : TX=4 RX=4 (multi-queue if >1 each)
+reached login:  : yes
+boot faults     : 0
+--- HTTP battery ---
+sequential      : 30/30
+concurrent 5x8  : 40/40
+post-burst      : 10/10
+post-reap(30s)  : 10/10
+90s hammer      : 1160/1160
+faults after load: 0
+--- VERDICT: PASS ---

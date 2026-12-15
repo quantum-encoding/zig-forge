@@ -1,0 +1,287 @@
+e2fsck 1.47.0 (5-Feb-2023)
+Pass 1: Checking inodes, blocks, and sizes
+Inode 43 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 44 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 45 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 46 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 47 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 48 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 49 seems to contain garbage.  Clear? no
+
+Inode 49 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 50 seems to contain garbage.  Clear? no
+
+Inode 50 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 51 seems to contain garbage.  Clear? no
+
+Inode 51 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 52 seems to contain garbage.  Clear? no
+
+Inode 52 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 53 seems to contain garbage.  Clear? no
+
+Inode 53 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 54 seems to contain garbage.  Clear? no
+
+Inode 54 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 55 seems to contain garbage.  Clear? no
+
+Inode 55 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 56 seems to contain garbage.  Clear? no
+
+Inode 56 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 57 seems to contain garbage.  Clear? no
+
+Inode 57 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 58 seems to contain garbage.  Clear? no
+
+Inode 58 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 59 seems to contain garbage.  Clear? no
+
+Inode 59 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 60 seems to contain garbage.  Clear? no
+
+Inode 60 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 61 seems to contain garbage.  Clear? no
+
+Inode 61 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 62 seems to contain garbage.  Clear? no
+
+Inode 62 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 63 seems to contain garbage.  Clear? no
+
+Inode 63 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 64 seems to contain garbage.  Clear? no
+
+Inode 64 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 65 seems to contain garbage.  Clear? no
+
+Inode 65 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 66 seems to contain garbage.  Clear? no
+
+Inode 66 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 67 seems to contain garbage.  Clear? no
+
+Inode 67 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 68 seems to contain garbage.  Clear? no
+
+Inode 68 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 69 seems to contain garbage.  Clear? no
+
+Inode 69 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 70 seems to contain garbage.  Clear? no
+
+Inode 70 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 71 seems to contain garbage.  Clear? no
+
+Inode 71 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 72 seems to contain garbage.  Clear? no
+
+Inode 72 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 73 seems to contain garbage.  Clear? no
+
+Inode 73 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 74 seems to contain garbage.  Clear? no
+
+Inode 74 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 75 seems to contain garbage.  Clear? no
+
+Inode 75 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 76 seems to contain garbage.  Clear? no
+
+Inode 76 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 77 seems to contain garbage.  Clear? no
+
+Inode 77 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 78 seems to contain garbage.  Clear? no
+
+Inode 78 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 79 seems to contain garbage.  Clear? no
+
+Inode 79 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 80 seems to contain garbage.  Clear? no
+
+Inode 80 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 81 seems to contain garbage.  Clear? no
+
+Inode 81 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 82 seems to contain garbage.  Clear? no
+
+Inode 82 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 83 seems to contain garbage.  Clear? no
+
+Inode 83 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 84 seems to contain garbage.  Clear? no
+
+Inode 84 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 85 seems to contain garbage.  Clear? no
+
+Inode 85 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 86 seems to contain garbage.  Clear? no
+
+Inode 86 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 87 seems to contain garbage.  Clear? no
+
+Inode 87 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 88 seems to contain garbage.  Clear? no
+
+Inode 88 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 89 seems to contain garbage.  Clear? no
+
+Inode 89 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 90 seems to contain garbage.  Clear? no
+
+Inode 90 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 91 seems to contain garbage.  Clear? no
+
+Inode 91 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 92 seems to contain garbage.  Clear? no
+
+Inode 92 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 93 seems to contain garbage.  Clear? no
+
+Inode 93 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 94 seems to contain garbage.  Clear? no
+
+Inode 94 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 95 seems to contain garbage.  Clear? no
+
+Inode 95 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 96 seems to contain garbage.  Clear? no
+
+Inode 96 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 97 seems to contain garbage.  Clear? no
+
+Inode 97 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 98 seems to contain garbage.  Clear? no
+
+Inode 98 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 99 seems to contain garbage.  Clear? no
+
+Inode 99 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 100 seems to contain garbage.  Clear? no
+
+Inode 100 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 101 seems to contain garbage.  Clear? no
+
+Inode 101 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 102 seems to contain garbage.  Clear? no
+
+Inode 102 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 103 seems to contain garbage.  Clear? no
+
+Inode 103 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 104 seems to contain garbage.  Clear? no
+
+Inode 104 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 105 seems to contain garbage.  Clear? no
+
+Inode 105 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 106 seems to contain garbage.  Clear? no
+
+Inode 106 passes checks, but checksum does not match inode.  Fix? no
+
+Inode 107 seems to contain garbage.  Clear? no
+
+Inode 107 passes checks, but checksum does not match inode.  Fix? no
+
+Deleted inode 108 has zero dtime.  Fix? no
+
+Inode 108 passes checks, but checksum does not match inode.  Fix? no
+
+Pass 2: Checking directory structure
+Directory inode 15, block #0: directory passes checks but fails checksum.
+Fix? no
+
+Directory inode 2, block #0: directory passes checks but fails checksum.
+Fix? no
+
+Directory inode 44, block #0, offset 0: directory has no checksum.
+Fix? no
+
+Directory inode 44, block #0: directory passes checks but fails checksum.
+Fix? no
+
+Directory inode 51, block #0, offset 0: directory has no checksum.
+Fix? no
+
+Directory inode 51, block #0: directory passes checks but fails checksum.
+Fix? no
+
+Directory inode 104, block #0, offset 0: directory has no checksum.
+Fix? no
+
+Directory inode 104, block #0: directory passes checks but fails checksum.
+Fix? no
+
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+
+root.img: ********** WARNING: Filesystem still has errors **********
+
+root.img: 107/32768 files (0.9% non-contiguous), 13176/262144 blocks
+e2fsck exit status 4

@@ -35,6 +35,7 @@ pub const S_IFDIR: u32 = 0o040000; // Directory
 pub const S_IFIFO: u32 = 0o010000; // FIFO/pipe
 pub const S_IFLNK: u32 = 0o120000; // Symbolic link
 pub const S_IFSOCK: u32 = 0o140000; // Socket
+pub const S_IFCHR: u32 = 0o020000; // Character device
 
 pub const O_RDONLY: u32 = 0;
 pub const O_WRONLY: u32 = 1;
@@ -149,6 +150,40 @@ pub fn checkFlockConflict(target: *const FileDescription, lock_op: u8) bool {
     return false;
 }
 
+/// The absolute path each directory was opened by, kept beside its
+/// FileDescription for fchdir. It names the directory as it was at open: a
+/// later rename is not followed.
+var fd_paths: [MAX_FILE_DESCRIPTIONS][256]u8 = undefined;
+var fd_path_lens: [MAX_FILE_DESCRIPTIONS]u16 = @splat(0);
+
+fn descIndex(desc: *FileDescription) ?usize {
+    const base = @intFromPtr(&fd_pool[0]);
+    const addr = @intFromPtr(desc);
+    if (addr < base) return null;
+    const idx = (addr - base) / @sizeOf(FileDescription);
+    return if (idx < MAX_FILE_DESCRIPTIONS) idx else null;
+}
+
+/// Record the path `desc` (a directory) was opened by. A path that does not
+/// fit is not recorded, and fchdir on the descriptor then fails.
+pub fn setDescPath(desc: *FileDescription, path: []const u8) void {
+    const idx = descIndex(desc) orelse return;
+    var norm: [PATH_MAX]u8 = undefined;
+    const n = normalizePath(path, &norm);
+    if (n == 0 or n > 255) {
+        fd_path_lens[idx] = 0;
+        return;
+    }
+    for (0..n) |i| fd_paths[idx][i] = norm[i];
+    fd_path_lens[idx] = @intCast(n);
+}
+
+/// The path recorded by setDescPath; empty if none.
+pub fn descPath(desc: *FileDescription) []const u8 {
+    const idx = descIndex(desc) orelse return &.{};
+    return fd_paths[idx][0..fd_path_lens[idx]];
+}
+
 pub fn allocFileDescription() ?*FileDescription {
     const flags = fd_pool_lock.acquire();
     defer fd_pool_lock.release(flags);
@@ -158,6 +193,7 @@ pub fn allocFileDescription() ?*FileDescription {
             fd_pool[i].in_use = true;
             fd_pool[i].offset = 0;
             fd_pool[i].ref_count = 1;
+            fd_path_lens[i] = 0;
             return &fd_pool[i];
         }
     }
@@ -286,7 +322,17 @@ fn resolveFollowing(path: []const u8, depth: u8) ?*Inode {
         const len = readlink_fn(inode, &target_buf, PATH_MAX);
         if (len <= 0) return null;
         const target_len: usize = @intCast(len);
-        return resolveFollowing(target_buf[0..target_len], depth + 1);
+        if (target_buf[0] == '/') return resolveFollowing(target_buf[0..target_len], depth + 1);
+
+        // A relative target starts in the directory the link is in.
+        var dir_len = path.len;
+        while (dir_len > 1 and path[dir_len - 1] == '/') dir_len -= 1;
+        while (dir_len > 0 and path[dir_len - 1] != '/') dir_len -= 1;
+        var joined: [PATH_MAX]u8 = undefined;
+        if (dir_len + target_len > joined.len) return null;
+        for (0..dir_len) |i| joined[i] = path[i];
+        for (0..target_len) |i| joined[dir_len + i] = target_buf[i];
+        return resolveFollowing(joined[0 .. dir_len + target_len], depth + 1);
     }
 
     return inode;
@@ -299,9 +345,61 @@ pub const ResolveResult = struct {
     parent: ?*Inode,
     leaf_name: [256]u8,
     leaf_len: u8,
+    /// The walk stopped at a component that is not a directory (ENOTDIR,
+    /// where a missing name would be ENOENT).
+    not_dir: bool = false,
 };
 
-pub fn resolvePath(path: []const u8) ResolveResult {
+/// Rewrite an absolute path without "." and ".." components and without
+/// repeated or trailing slashes: "/a/./b/../c/" becomes "/a/c"; ".." at the
+/// root stays at the root. Textual only: ".." after a symbolic link names
+/// the link's parent, not its target's. Returns the length written to `out`,
+/// 0 if the path is not absolute or the result does not fit.
+pub fn normalizePath(path: []const u8, out: *[PATH_MAX]u8) usize {
+    if (path.len == 0 or path[0] != '/') return 0;
+    out[0] = '/';
+    var len: usize = 1;
+    var pos: usize = 1;
+    while (pos < path.len) {
+        while (pos < path.len and path[pos] == '/') pos += 1;
+        const start = pos;
+        while (pos < path.len and path[pos] != '/') pos += 1;
+        const comp = path[start..pos];
+        if (comp.len == 0 or (comp.len == 1 and comp[0] == '.')) continue;
+        if (comp.len == 2 and comp[0] == '.' and comp[1] == '.') {
+            while (len > 1 and out[len - 1] != '/') len -= 1;
+            if (len > 1) len -= 1;
+            continue;
+        }
+        if (len > 1) {
+            if (len >= PATH_MAX) return 0;
+            out[len] = '/';
+            len += 1;
+        }
+        if (comp.len > PATH_MAX - len) return 0;
+        for (comp, 0..) |ch, i| out[len + i] = ch;
+        len += comp.len;
+    }
+    return len;
+}
+
+/// True if `path` has a "." or ".." component, a doubled slash, or a
+/// trailing slash: something normalizePath would change.
+fn needsNormalizing(path: []const u8) bool {
+    var i: usize = 0;
+    while (i < path.len) : (i += 1) {
+        if (path[i] != '/') continue;
+        if (i + 1 == path.len) return path.len > 1;
+        if (path[i + 1] == '/') return true;
+        if (path[i + 1] == '.') {
+            if (i + 2 == path.len or path[i + 2] == '/') return true;
+            if (path[i + 2] == '.' and (i + 3 == path.len or path[i + 3] == '/')) return true;
+        }
+    }
+    return false;
+}
+
+pub fn resolvePath(path_in: []const u8) ResolveResult {
     var result = ResolveResult{
         .inode = null,
         .parent = null,
@@ -309,8 +407,17 @@ pub fn resolvePath(path: []const u8) ResolveResult {
         .leaf_len = 0,
     };
 
-    if (path.len == 0) return result;
-    if (path[0] != '/') return result; // Absolute paths only
+    if (path_in.len == 0) return result;
+    if (path_in[0] != '/') return result; // Absolute paths only
+
+    // "." and ".." are resolved in the text before the walk.
+    var normal: [PATH_MAX]u8 = undefined;
+    var path = path_in;
+    if (needsNormalizing(path_in)) {
+        const n = normalizePath(path_in, &normal);
+        if (n == 0) return result;
+        path = normal[0..n];
+    }
 
     const root = getRootInode() orelse return result;
 
@@ -342,7 +449,10 @@ pub fn resolvePath(path: []const u8) ResolveResult {
         if (component.len > 255) return result;
 
         // Check if current is a directory
-        if (current.mode & S_IFMT != S_IFDIR) return result;
+        if (current.mode & S_IFMT != S_IFDIR) {
+            result.not_dir = true;
+            return result;
+        }
 
         // Handle "." — stay at current directory
         if (component.len == 1 and component[0] == '.') {
@@ -502,6 +612,9 @@ pub fn readWholeFile(path: []const u8, buf: []u8) ?usize {
     if (inode.mode & S_IFMT != S_IFREG) return null;
 
     const read_fn = inode.ops.read orelse return null;
+
+    // A file that does not fit is refused, never handed out cut short.
+    if (inode.size > buf.len) return null;
 
     var desc = FileDescription{
         .inode = inode,

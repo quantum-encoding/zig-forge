@@ -58,6 +58,7 @@ pub fn init() void {
     // Signals
     table[13] = signal.sysRtSigaction; // rt_sigaction
     table[14] = signal.sysRtSigprocmask; // rt_sigprocmask
+    table[127] = signal.sysRtSigpending; // rt_sigpending
     table[15] = signal.sysRtSigreturn; // rt_sigreturn
     // I/O control
     table[16] = sysIoctl; // ioctl
@@ -202,7 +203,15 @@ pub fn init() void {
     table[295] = sysPreadv; // preadv
     table[332] = sysStatx; // statx
     table[112] = sysSetsid; // setsid
-    table[147] = sysGetsid; // getsid
+    table[124] = sysGetsid; // getsid
+    table[36] = sysGetitimer; // getitimer
+    table[37] = sysAlarm; // alarm
+    table[38] = sysSetitimer; // setitimer
+    table[96] = sysGettimeofday; // gettimeofday
+    table[99] = sysSysinfo; // sysinfo
+    table[201] = sysTime; // time
+    table[213] = sysEpollCreate; // epoll_create
+    table[281] = sysEpollPwait; // epoll_pwait
     table[115] = sysGetgroups; // getgroups
     table[116] = sysSetgroups; // setgroups
     // Phase 3.2: Filesystem metadata
@@ -211,7 +220,7 @@ pub fn init() void {
     table[94] = sysLchown; // lchown
     table[76] = sysTruncate; // truncate
     table[81] = sysFchdir; // fchdir
-    table[320] = sysUtimensat; // utimensat
+    table[280] = sysUtimensat; // utimensat
     // Phase 3.3: Filesystem structure
     table[88] = sysSymlink; // symlink
     table[266] = sysSymlinkat; // symlinkat
@@ -369,7 +378,30 @@ pub fn dispatch(frame: *idt.InterruptFrame) void {
             const a3 = frame.r10;
             const a4 = frame.r8;
             const a5 = frame.r9;
+            if (traced) |p| {
+                p.syscall_rip = rip_before;
+                p.syscall_restart_pc = 0;
+                p.park_refused = false;
+                p.at_dir = null;
+            }
             handler(frame);
+            // The call would have slept, and a signal is waiting instead:
+            // EINTR if a handler is about to run and the call is not
+            // restarted after it. Otherwise the frame stays on the
+            // instruction and the call runs again.
+            if (traced) |p| {
+                if (scheduler.currentProcess() == p and p.park_refused) {
+                    p.park_refused = false;
+                    if (frame.rip +% 2 == rip_before and signal.interruptsCall(p, nr)) {
+                        if (nr == 35) sleepInterrupted(p, a1);
+                        if (nr == 230 and a1 & 1 == 0) sleepInterrupted(p, a3);
+                        p.event_wait = false;
+                        p.sleep_until = 0;
+                        frame.rip = rip_before;
+                        frame.rax = @bitCast(@as(i64, -errno.EINTR));
+                    }
+                }
+            }
             // A system call changes rax (and rcx, r11) and nothing else: the
             // caller gets its argument registers back as it passed them.
             // Several handlers shift their arguments inside the frame to
@@ -491,6 +523,7 @@ fn openFifo(proc: *process.Process, inode: *vfs.Inode, flags: u32) i64 {
             vfs.releaseFileDescription(desc);
             return -@as(i64, errno.EMFILE);
         };
+        proc.fd_cloexec[fd] = flags & vfs.O_CLOEXEC != 0;
         return @intCast(fd);
     }
 
@@ -515,6 +548,7 @@ fn openFifo(proc: *process.Process, inode: *vfs.Inode, flags: u32) i64 {
     };
     const unused = if (access_mode == vfs.O_WRONLY) result.read_desc else result.write_desc;
     vfs.releaseFileDescriptionNoClose(unused);
+    proc.fd_cloexec[fd] = flags & vfs.O_CLOEXEC != 0;
     return @intCast(fd);
 }
 
@@ -540,7 +574,7 @@ fn sysOpen(frame: *idt.InterruptFrame) void {
     var raw_path: [PATH_MAX]u8 = undefined;
     const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
         return;
     }
     if (raw_len >= PATH_MAX) {
@@ -574,6 +608,9 @@ fn sysOpen(frame: *idt.InterruptFrame) void {
         } else {
             inode = found;
         }
+    } else if (result.not_dir) {
+        frame.rax = @bitCast(@as(i64, -errno.ENOTDIR));
+        return;
     } else if (flags & vfs.O_CREAT != 0) {
         // File doesn't exist, create it via parent's vtable
         const parent = result.parent orelse {
@@ -594,7 +631,7 @@ fn sysOpen(frame: *idt.InterruptFrame) void {
             frame.rax = @bitCast(@as(i64, -errno.EROFS));
             return;
         };
-        const file_mode = vfs.S_IFREG | (mode & 0o777);
+        const file_mode = vfs.S_IFREG | (mode & 0o777 & ~current.umask_val);
         inode = create_fn(parent, result.leaf_name[0..result.leaf_len], file_mode) orelse {
             frame.rax = @bitCast(@as(i64, -errno.ENFILE));
             return;
@@ -613,6 +650,14 @@ fn sysOpen(frame: *idt.InterruptFrame) void {
             frame.rax = @bitCast(@as(i64, -errno.EISDIR));
             return;
         }
+    } else if (flags & vfs.O_DIRECTORY != 0) {
+        frame.rax = @bitCast(@as(i64, -errno.ENOTDIR));
+        return;
+    }
+    // A symbolic link itself is not opened (O_NOFOLLOW found one).
+    if (inode.mode & vfs.S_IFMT == vfs.S_IFLNK) {
+        frame.rax = @bitCast(@as(i64, -errno.ELOOP));
+        return;
     }
 
     // FIFO (named pipe) — redirect to pipe subsystem
@@ -642,6 +687,7 @@ fn sysOpen(frame: *idt.InterruptFrame) void {
     desc.inode = inode;
     desc.flags = flags;
     desc.offset = 0;
+    if (inode.mode & vfs.S_IFMT == vfs.S_IFDIR) vfs.setDescPath(desc, path_buf[0..path_len]);
 
     if (flags & vfs.O_TRUNC != 0) {
         // Zee eBPF: security policy check for truncation
@@ -661,6 +707,7 @@ fn sysOpen(frame: *idt.InterruptFrame) void {
         frame.rax = @bitCast(@as(i64, -errno.EMFILE));
         return;
     };
+    current.fd_cloexec[fd_num] = flags & vfs.O_CLOEXEC != 0;
 
     frame.rax = fd_num;
 }
@@ -675,10 +722,20 @@ fn sysClose(frame: *idt.InterruptFrame) void {
     };
 
     if (fd_table.fdClose(&current.fds, fd)) {
+        current.fd_cloexec[@as(usize, @truncate(fd))] = false;
         frame.rax = 0;
     } else {
         frame.rax = @bitCast(@as(i64, -errno.EBADF));
     }
+}
+
+/// Where a seek lands: `base` plus `offset`, or null if that is not a
+/// position a file can have (the sum does not fit, or the base does not).
+fn seekTarget(base: u64, offset: i64) ?i64 {
+    if (base > 0x7FFF_FFFF_FFFF_FFFF) return null;
+    const sum = @addWithOverflow(@as(i64, @intCast(base)), offset);
+    if (sum[1] != 0) return null;
+    return sum[0];
 }
 
 /// lseek(fd, offset, whence) — nr 8
@@ -701,14 +758,25 @@ fn sysLseek(frame: *idt.InterruptFrame) void {
         return;
     };
 
-    const new_off: i64 = switch (whence) {
-        SEEK_SET => offset,
-        SEEK_CUR => @as(i64, @intCast(desc.offset)) + offset,
-        SEEK_END => @as(i64, @intCast(desc.inode.size)) + offset,
+    // A pipe, a socket and the console have no position.
+    const kind = desc.inode.mode & vfs.S_IFMT;
+    if (kind == vfs.S_IFIFO or kind == 0o140000 or (kind == 0o020000 and desc.inode.ino == 0)) {
+        frame.rax = @bitCast(@as(i64, -29)); // -ESPIPE
+        return;
+    }
+
+    const base: u64 = switch (whence) {
+        SEEK_SET => 0,
+        SEEK_CUR => desc.offset,
+        SEEK_END => desc.inode.size,
         else => {
             frame.rax = @bitCast(@as(i64, -errno.EINVAL));
             return;
         },
+    };
+    const new_off = seekTarget(base, offset) orelse {
+        frame.rax = @bitCast(@as(i64, -75)); // -EOVERFLOW
+        return;
     };
 
     if (new_off < 0) {
@@ -783,6 +851,13 @@ fn sysFtruncate(frame: *idt.InterruptFrame) void {
         frame.rax = @bitCast(@as(i64, -errno.EBADF));
         return;
     };
+    // A length, on a regular file open for writing.
+    if (length >> 63 != 0 or desc.flags & vfs.O_ACCMODE == vfs.O_RDONLY or
+        desc.inode.mode & vfs.S_IFMT != vfs.S_IFREG)
+    {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
 
     if (length == 0) {
         // Truncate to zero — call filesystem truncate op
@@ -795,7 +870,10 @@ fn sysFtruncate(frame: *idt.InterruptFrame) void {
         // Without this, reads after close/reopen see the stale on-disk
         // size. The fs op also frees blocks beyond the new EOF on shrink.
         if (desc.inode.ops.setsize) |setsize_fn| {
-            _ = setsize_fn(desc.inode, length);
+            if (!setsize_fn(desc.inode, length)) {
+                frame.rax = @bitCast(@as(i64, -27)); // -EFBIG
+                return;
+            }
         } else {
             desc.inode.size = length;
         }
@@ -822,7 +900,7 @@ fn sysStat(frame: *idt.InterruptFrame) void {
     var raw_path: [PATH_MAX]u8 = undefined;
     const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
         return;
     }
     if (raw_len >= PATH_MAX) {
@@ -907,7 +985,7 @@ fn sysMkdir(frame: *idt.InterruptFrame) void {
     var raw_path: [PATH_MAX]u8 = undefined;
     const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
         return;
     }
     if (raw_len >= PATH_MAX) {
@@ -951,7 +1029,7 @@ fn sysMkdir(frame: *idt.InterruptFrame) void {
         frame.rax = @bitCast(@as(i64, -errno.EROFS));
         return;
     };
-    const dir_mode = vfs.S_IFDIR | (mode & 0o777);
+    const dir_mode = vfs.S_IFDIR | (mode & 0o777 & ~current.umask_val);
     if (create_fn(parent, result.leaf_name[0..result.leaf_len], dir_mode)) |_| {
         frame.rax = 0;
     } else {
@@ -976,7 +1054,7 @@ fn sysUnlink(frame: *idt.InterruptFrame) void {
     var raw_path: [PATH_MAX]u8 = undefined;
     const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
         return;
     }
     if (raw_len >= PATH_MAX) {
@@ -996,6 +1074,10 @@ fn sysUnlink(frame: *idt.InterruptFrame) void {
 
     if (result.inode == null) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        return;
+    }
+    if (result.inode.?.mode & vfs.S_IFMT == vfs.S_IFDIR) {
+        frame.rax = @bitCast(@as(i64, -errno.EISDIR));
         return;
     }
 
@@ -1049,7 +1131,7 @@ fn sysReadlink(frame: *idt.InterruptFrame) void {
     var raw_path: [PATH_MAX]u8 = undefined;
     const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
         return;
     }
     if (raw_len >= PATH_MAX) {
@@ -1245,7 +1327,7 @@ fn sysOpenat(frame: *idt.InterruptFrame) void {
     var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, PATH_MAX);
     if (path_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
         return;
     }
     if (path_len >= PATH_MAX) {
@@ -1282,7 +1364,7 @@ fn sysOpenat(frame: *idt.InterruptFrame) void {
             frame.rax = @bitCast(@as(i64, -errno.EROFS));
             return;
         };
-        const file_mode = vfs.S_IFREG | (mode & 0o777);
+        const file_mode = vfs.S_IFREG | (mode & 0o777 & ~current.umask_val);
         inode = create_fn(parent, resolved.leaf_name[0..resolved.leaf_len], file_mode) orelse {
             frame.rax = @bitCast(@as(i64, -errno.ENFILE));
             return;
@@ -1307,6 +1389,17 @@ fn sysOpenat(frame: *idt.InterruptFrame) void {
     };
     desc.inode = inode;
     desc.flags = flags;
+    if (inode.mode & vfs.S_IFMT == vfs.S_IFDIR) {
+        // Remember the directory's path, for fchdir and the *at calls.
+        const base = vfs.descPath(dir_desc);
+        if (base.len != 0 and base.len + 1 + path_len <= PATH_MAX) {
+            var joined: [PATH_MAX]u8 = undefined;
+            for (base, 0..) |ch, bi| joined[bi] = ch;
+            joined[base.len] = '/';
+            for (0..path_len) |pi| joined[base.len + 1 + pi] = path_buf[pi];
+            vfs.setDescPath(desc, joined[0 .. base.len + 1 + path_len]);
+        }
+    }
     desc.offset = 0;
 
     if (flags & vfs.O_TRUNC != 0) {
@@ -1321,6 +1414,7 @@ fn sysOpenat(frame: *idt.InterruptFrame) void {
         frame.rax = @bitCast(@as(i64, -errno.EMFILE));
         return;
     };
+    current.fd_cloexec[fd_num] = flags & vfs.O_CLOEXEC != 0;
 
     frame.rax = fd_num;
 }
@@ -1340,6 +1434,10 @@ fn pipeWithFlags(frame: *idt.InterruptFrame, flags: u32) void {
         return;
     };
 
+    if (flags & ~(vfs.O_NONBLOCK | vfs.O_CLOEXEC) != 0) {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
     if (!syscall.validateUserBuffer(arr_addr, 8)) {
         frame.rax = @bitCast(@as(i64, -errno.EFAULT));
         return;
@@ -1366,6 +1464,8 @@ fn pipeWithFlags(frame: *idt.InterruptFrame, flags: u32) void {
         frame.rax = @bitCast(@as(i64, -errno.EMFILE));
         return;
     };
+    current.fd_cloexec[read_fd] = flags & vfs.O_CLOEXEC != 0;
+    current.fd_cloexec[write_fd] = flags & vfs.O_CLOEXEC != 0;
 
     // Write [read_fd, write_fd] to user array (two 32-bit ints)
     var buf: [8]u8 = undefined;
@@ -1391,6 +1491,8 @@ fn sysDup2(frame: *idt.InterruptFrame) void {
 
     const result = fd_table.fdDup2(&current.fds, oldfd, newfd);
     if (result == 0) {
+        // The new number does not inherit the flag; onto itself changes nothing.
+        if (oldfd != newfd) current.fd_cloexec[@as(usize, @truncate(newfd))] = false;
         frame.rax = newfd;
     } else {
         frame.rax = @bitCast(@as(i64, -errno.EBADF));
@@ -1470,7 +1572,7 @@ fn sysWait4(frame: *idt.InterruptFrame) void {
         const wstatus_addr = frame.rsi;
         if (wstatus_addr != 0 and syscall.validateUserBuffer(wstatus_addr, 4)) {
             // Linux wstatus format: (exit_code << 8) for normal exit
-            const wstatus: u32 = @truncate(child.exit_status << 8);
+            const wstatus: u32 = process.waitStatus(child.exit_status);
             var buf: [4]u8 = undefined;
             writeU32LE(&buf, wstatus);
             if (!syscall.copyToUser(current.page_table, wstatus_addr, &buf)) {
@@ -1640,6 +1742,192 @@ fn sysUname(frame: *idt.InterruptFrame) void {
     } else {
         frame.rax = @bitCast(@as(i64, -errno.EFAULT));
     }
+}
+
+/// Ticks (100 Hz) in a timeval, rounded up so a timer is never early.
+fn timevalTicks(sec: u64, usec: u64) u64 {
+    return @min(sec, 1 << 40) * 100 + (usec + 9_999) / 10_000;
+}
+
+/// Ticks until the process's interval timer fires; 0 if it is not armed.
+fn itimerLeft(proc: *process.Process) u64 {
+    const now = idt.getTickCount();
+    return if (proc.itimer_next == 0) 0 else if (proc.itimer_next > now) proc.itimer_next - now else 1;
+}
+
+/// Write the process's interval timer as a struct itimerval.
+fn writeItimer(proc: *process.Process, addr: u64) bool {
+    const left = itimerLeft(proc);
+    var out: [32]u8 = undefined;
+    writeU64LE(out[0..8], proc.itimer_interval / 100);
+    writeU64LE(out[8..16], (proc.itimer_interval % 100) * 10_000);
+    writeU64LE(out[16..24], left / 100);
+    writeU64LE(out[24..32], (left % 100) * 10_000);
+    return syscall.validateUserBuffer(addr, 32) and syscall.copyToUser(proc.page_table, addr, &out);
+}
+
+/// getitimer(which, curr_value) — nr 36
+fn sysGetitimer(frame: *idt.InterruptFrame) void {
+    const current = scheduler.currentProcess() orelse {
+        frame.rax = @bitCast(@as(i64, -errno.ESRCH));
+        return;
+    };
+    // ITIMER_VIRTUAL and ITIMER_PROF count CPU time, which is not kept.
+    if (frame.rdi != 0) {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
+    frame.rax = if (writeItimer(current, frame.rsi)) 0 else @bitCast(@as(i64, -errno.EFAULT));
+}
+
+/// setitimer(which, new_value, old_value) — nr 38. ITIMER_REAL: SIGALRM when
+/// the time is up, and again every interval if one is given.
+fn sysSetitimer(frame: *idt.InterruptFrame) void {
+    const current = scheduler.currentProcess() orelse {
+        frame.rax = @bitCast(@as(i64, -errno.ESRCH));
+        return;
+    };
+    if (frame.rdi != 0) {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
+    const new_addr = frame.rsi;
+    const old_addr = frame.rdx;
+
+    var interval: u64 = 0;
+    var value: u64 = 0;
+    if (new_addr != 0) {
+        var in: [32]u8 = undefined;
+        if (!syscall.validateUserBuffer(new_addr, 32) or
+            syscall.copyFromUserRaw(current.page_table, new_addr, &in, 32) < 32)
+        {
+            frame.rax = @bitCast(@as(i64, -errno.EFAULT));
+            return;
+        }
+        const isec = readU64LE(in[0..8]);
+        const iusec = readU64LE(in[8..16]);
+        const vsec = readU64LE(in[16..24]);
+        const vusec = readU64LE(in[24..32]);
+        if (isec >> 63 != 0 or vsec >> 63 != 0 or iusec >= 1_000_000 or vusec >= 1_000_000) {
+            frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+            return;
+        }
+        interval = timevalTicks(isec, iusec);
+        value = timevalTicks(vsec, vusec);
+    }
+    if (old_addr != 0 and !writeItimer(current, old_addr)) {
+        frame.rax = @bitCast(@as(i64, -errno.EFAULT));
+        return;
+    }
+    if (new_addr != 0) {
+        current.itimer_interval = interval;
+        current.itimer_next = if (value == 0) 0 else idt.getTickCount() + value;
+    }
+    frame.rax = 0;
+}
+
+/// alarm(seconds) — nr 37. Returns the seconds the previous alarm had left.
+fn sysAlarm(frame: *idt.InterruptFrame) void {
+    const current = scheduler.currentProcess() orelse {
+        frame.rax = @bitCast(@as(i64, -errno.ESRCH));
+        return;
+    };
+    const seconds: u64 = @as(u32, @truncate(frame.rdi));
+    const left = (itimerLeft(current) + 99) / 100;
+    current.itimer_interval = 0;
+    current.itimer_next = if (seconds == 0) 0 else idt.getTickCount() + seconds * 100;
+    frame.rax = left;
+}
+
+/// gettimeofday(tv, tz) — nr 96. The time zone is always UTC.
+fn sysGettimeofday(frame: *idt.InterruptFrame) void {
+    const current = scheduler.currentProcess() orelse {
+        frame.rax = @bitCast(@as(i64, -errno.ESRCH));
+        return;
+    };
+    if (frame.rdi != 0) {
+        const now = rtc.realtimeNow();
+        var tv: [16]u8 = undefined;
+        writeU64LE(tv[0..8], now.sec);
+        writeU64LE(tv[8..16], now.nsec / 1000);
+        if (!syscall.validateUserBuffer(frame.rdi, 16) or !syscall.copyToUser(current.page_table, frame.rdi, &tv)) {
+            frame.rax = @bitCast(@as(i64, -errno.EFAULT));
+            return;
+        }
+    }
+    if (frame.rsi != 0) {
+        const tz: [8]u8 = @splat(0);
+        if (!syscall.validateUserBuffer(frame.rsi, 8) or !syscall.copyToUser(current.page_table, frame.rsi, &tz)) {
+            frame.rax = @bitCast(@as(i64, -errno.EFAULT));
+            return;
+        }
+    }
+    frame.rax = 0;
+}
+
+/// time(tloc) — nr 201. Seconds since the epoch, also stored at tloc if given.
+fn sysTime(frame: *idt.InterruptFrame) void {
+    const current = scheduler.currentProcess() orelse {
+        frame.rax = @bitCast(@as(i64, -errno.ESRCH));
+        return;
+    };
+    const now = rtc.realtimeNow();
+    if (frame.rdi != 0) {
+        var out: [8]u8 = undefined;
+        writeU64LE(&out, now.sec);
+        if (!syscall.validateUserBuffer(frame.rdi, 8) or !syscall.copyToUser(current.page_table, frame.rdi, &out)) {
+            frame.rax = @bitCast(@as(i64, -errno.EFAULT));
+            return;
+        }
+    }
+    frame.rax = now.sec;
+}
+
+/// sysinfo(info) — nr 99. Uptime, memory and the number of processes; the
+/// load averages and swap are not kept and read as 0.
+fn sysSysinfo(frame: *idt.InterruptFrame) void {
+    const current = scheduler.currentProcess() orelse {
+        frame.rax = @bitCast(@as(i64, -errno.ESRCH));
+        return;
+    };
+    var info: [112]u8 = @splat(0);
+    writeU64LE(info[0..8], idt.getTickCount() / 100);
+    writeU64LE(info[32..40], pmm.getTotalPages() * types.PAGE_SIZE);
+    writeU64LE(info[40..48], pmm.getFreePages() * types.PAGE_SIZE);
+    var nprocs: u16 = 0;
+    for (0..process.MAX_PROCESSES) |i| {
+        if (process.getProcess(i) != null) nprocs += 1;
+    }
+    info[80] = @truncate(nprocs);
+    info[81] = @truncate(nprocs >> 8);
+    info[104] = 1; // mem_unit: the sizes above are in bytes
+    if (!syscall.validateUserBuffer(frame.rdi, 112) or !syscall.copyToUser(current.page_table, frame.rdi, &info)) {
+        frame.rax = @bitCast(@as(i64, -errno.EFAULT));
+        return;
+    }
+    frame.rax = 0;
+}
+
+/// epoll_create(size) — nr 213. The size is a hint that must be positive.
+fn sysEpollCreate(frame: *idt.InterruptFrame) void {
+    const size: i32 = @bitCast(@as(u32, @truncate(frame.rdi)));
+    if (size <= 0) {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
+    frame.rdi = 0;
+    epoll_mod.sysEpollCreate1(frame);
+}
+
+/// epoll_pwait(epfd, events, maxevents, timeout, sigmask, sigsetsize) — nr 281.
+/// Without a signal mask it is epoll_wait; swapping the mask for the wait is
+/// not implemented.
+fn sysEpollPwait(frame: *idt.InterruptFrame) void {
+    if (frame.r8 != 0) {
+        frame.rax = @bitCast(@as(i64, -errno.ENOSYS));
+        return;
+    }
+    epoll_mod.sysEpollWait(frame);
 }
 
 fn sysClockGettime(frame: *idt.InterruptFrame) void {
@@ -1844,18 +2132,29 @@ fn sysChdir(frame: *idt.InterruptFrame) void {
     var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, PATH_MAX);
     if (path_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
         return;
     }
+    if (path_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
+
+    // The working directory is kept as an absolute path with no "." or
+    // "..": a relative argument is joined to the current one first.
+    var joined: [PATH_MAX]u8 = undefined;
+    const joined_len = resolveRelativePath(current, &path_buf, path_len, &joined);
+    var absolute: [PATH_MAX]u8 = undefined;
+    const abs_len = if (joined_len == 0) 0 else vfs.normalizePath(joined[0..joined_len], &absolute);
     // Process.cwd is a fixed [256]u8 with a u8 length — a longer directory
     // path cannot be stored, so reject it rather than truncating.
-    if (path_len >= current.cwd.len) {
+    if (abs_len == 0 or abs_len >= current.cwd.len) {
         frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
         return;
     }
 
     // Validate the path exists and is a directory
-    const inode = vfs.resolve(path_buf[0..path_len]) orelse {
+    const inode = vfs.resolve(absolute[0..abs_len]) orelse {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
         return;
     };
@@ -1866,10 +2165,10 @@ fn sysChdir(frame: *idt.InterruptFrame) void {
     }
 
     // Update cwd
-    for (0..path_len) |i| {
-        current.cwd[i] = path_buf[i];
+    for (0..abs_len) |i| {
+        current.cwd[i] = absolute[i];
     }
-    current.cwd_len = @truncate(path_len);
+    current.cwd_len = @truncate(abs_len);
 
     frame.rax = 0;
 }
@@ -1877,61 +2176,19 @@ fn sysChdir(frame: *idt.InterruptFrame) void {
 // --- ioctl, writev, arch_prctl, exit_group ---
 
 /// ioctl(fd, request, ...) — nr 16
-/// Handles TIOCSPGRP/TIOCGPGRP for terminal foreground process group.
-/// Other requests return -ENOTTY (musl isatty check).
+/// The console's terminal requests (drivers/tty.zig); nothing else has any.
 fn sysIoctl(frame: *idt.InterruptFrame) void {
-    const fd = frame.rdi;
-    const request = frame.rsi;
-    const arg = frame.rdx;
-
-    const TIOCGPGRP: u64 = 0x540F;
-    const TIOCSPGRP: u64 = 0x5410;
-
-    // Only handle terminal ioctls on fd 0 (stdin/serial)
-    if (fd == 0 or fd == 1 or fd == 2) {
-        if (request == TIOCSPGRP) {
-            // Set foreground process group
-            const current = scheduler.currentProcess() orelse {
-                frame.rax = @bitCast(@as(i64, -errno.ESRCH));
-                return;
-            };
-            if (arg != 0 and syscall.validateUserBuffer(arg, 4)) {
-                var buf: [4]u8 = undefined;
-                const copied = syscall.copyFromUserRaw(current.page_table, arg, &buf, 4);
-                if (copied == 4) {
-                    const pgid: u32 = @as(u32, buf[0]) |
-                        (@as(u32, buf[1]) << 8) |
-                        (@as(u32, buf[2]) << 16) |
-                        (@as(u32, buf[3]) << 24);
-                    serial.fg_pgid = pgid;
-                    frame.rax = 0;
-                    return;
-                }
-            }
-            frame.rax = @bitCast(@as(i64, -errno.EFAULT));
-            return;
-        }
-        if (request == TIOCGPGRP) {
-            // Get foreground process group
-            const current = scheduler.currentProcess() orelse {
-                frame.rax = @bitCast(@as(i64, -errno.ESRCH));
-                return;
-            };
-            if (arg != 0 and syscall.validateUserBuffer(arg, 4)) {
-                const pgid: u32 = @truncate(serial.fg_pgid);
-                var buf: [4]u8 = undefined;
-                writeU32LE(&buf, pgid);
-                if (syscall.copyToUser(current.page_table, arg, &buf)) {
-                    frame.rax = 0;
-                    return;
-                }
-            }
-            frame.rax = @bitCast(@as(i64, -errno.EFAULT));
-            return;
-        }
-    }
-
-    frame.rax = @bitCast(@as(i64, -errno.ENOTTY));
+    const current = scheduler.currentProcess() orelse {
+        frame.rax = @bitCast(@as(i64, -errno.ESRCH));
+        return;
+    };
+    const desc = fd_table.fdGet(&current.fds, frame.rdi) orelse {
+        frame.rax = @bitCast(@as(i64, -errno.EBADF));
+        return;
+    };
+    const tty = @import("../drivers/tty.zig");
+    const rc: i64 = if (tty.isConsole(desc)) tty.ioctl(current, frame.rsi, frame.rdx) else -errno.ENOTTY;
+    frame.rax = @bitCast(rc);
 }
 
 /// readv(fd, iov, iovcnt) — nr 19
@@ -1963,6 +2220,9 @@ fn sysReadv(frame: *idt.InterruptFrame) void {
 
     var total_read: usize = 0;
     const cnt: usize = @truncate(iovcnt);
+
+    const tty = @import("../drivers/tty.zig");
+    if (tty.isConsole(desc)) return tty.readv(frame, current, desc, iov_addr, cnt);
 
     for (0..cnt) |i| {
         const iov_entry_addr = iov_addr + i * 16;
@@ -2142,12 +2402,18 @@ fn sysSigaltstack(frame: *idt.InterruptFrame) void {
 /// Send a signal to a specific thread.
 fn sysTkill(frame: *idt.InterruptFrame) void {
     const tid = frame.rdi;
+    // The number is checked before it is narrowed: 200 is not signal 8.
+    if (frame.rsi >= process.MAX_SIGNALS) {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
     const sig: u6 = @truncate(frame.rsi);
 
     for (0..process.MAX_PROCESSES) |i| {
         if (process.getProcess(i)) |proc| {
             if (proc.pid == tid) {
-                signal.postSignal(proc, sig);
+                // Signal 0 only asks whether the thread is there.
+                if (sig != 0) signal.postSignal(proc, sig);
                 frame.rax = 0;
                 return;
             }
@@ -2182,7 +2448,7 @@ fn sysRmdir(frame: *idt.InterruptFrame) void {
     var raw_path: [PATH_MAX]u8 = undefined;
     const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
         return;
     }
     if (raw_len >= PATH_MAX) {
@@ -2198,10 +2464,20 @@ fn sysRmdir(frame: *idt.InterruptFrame) void {
         return;
     }
 
+    // "." names a directory by a name that cannot be removed.
+    if (raw_path[raw_len - 1] == '.' and (raw_len == 1 or raw_path[raw_len - 2] == '/')) {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
+
     const result = vfs.resolvePath(path_buf[0..path_len]);
 
     if (result.inode == null) {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        return;
+    }
+    if (result.inode.?.mode & vfs.S_IFMT != vfs.S_IFDIR) {
+        frame.rax = @bitCast(@as(i64, -errno.ENOTDIR));
         return;
     }
 
@@ -2464,7 +2740,7 @@ fn sysAccess(frame: *idt.InterruptFrame) void {
     var raw_path: [PATH_MAX]u8 = undefined;
     const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
         return;
     }
     if (raw_len >= PATH_MAX) {
@@ -2530,8 +2806,26 @@ fn sysDup(frame: *idt.InterruptFrame) void {
 /// nanosleep(req, rem) — nr 35
 /// Sleep for the specified time. Busy-waits using tick counter.
 fn sysNanosleep(frame: *idt.InterruptFrame) void {
-    const req_addr = frame.rdi;
+    sleepFor(frame, frame.rdi, null);
+}
 
+/// What is left of an interrupted sleep, for the caller that asked for it.
+fn sleepInterrupted(proc: *process.Process, rem_addr: u64) void {
+    if (rem_addr == 0 or proc.sleep_until == 0) return;
+    if (!syscall.validateUserBuffer(rem_addr, 16)) return;
+    const now = idt.getTickCount();
+    const left = if (proc.sleep_until > now) proc.sleep_until - now else 0;
+    var out: [16]u8 = undefined;
+    writeU64LE(out[0..8], left / 100);
+    writeU64LE(out[8..16], (left % 100) * 10_000_000);
+    _ = syscall.copyToUser(proc.page_table, rem_addr, &out);
+}
+
+/// Sleep for the time at `req_addr`, or, with `until` (nanoseconds already
+/// passed on the clock the time is measured on), until that time. The call
+/// is replayed when the process is woken; the tick it ends at is kept in the
+/// process across the replays.
+fn sleepFor(frame: *idt.InterruptFrame, req_addr: u64, until: ?u64) void {
     const current = scheduler.currentProcess() orelse {
         frame.rax = @bitCast(@as(i64, -errno.ESRCH));
         return;
@@ -2550,23 +2844,52 @@ fn sysNanosleep(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    const tv_sec = readU64LE(req_buf[0..8]);
-    const tv_nsec = readU64LE(req_buf[8..16]);
+    var tv_sec = readU64LE(req_buf[0..8]);
+    var tv_nsec = readU64LE(req_buf[8..16]);
+    if (tv_sec >> 63 != 0 or tv_nsec >= 1_000_000_000) {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
 
-    // Convert to ticks (100 Hz timer = 10ms per tick)
-    const total_ticks = tv_sec * 100 + tv_nsec / 10_000_000;
+    if (until) |now_ns| {
+        const now_sec = now_ns / 1_000_000_000;
+        const now_nsec = now_ns % 1_000_000_000;
+        if (tv_sec < now_sec or (tv_sec == now_sec and tv_nsec <= now_nsec)) {
+            tv_sec = 0;
+            tv_nsec = 0;
+        } else {
+            tv_sec -= now_sec;
+            if (tv_nsec < now_nsec) {
+                tv_sec -= 1;
+                tv_nsec += 1_000_000_000;
+            }
+            tv_nsec -= now_nsec;
+        }
+    }
 
-    if (total_ticks == 0) {
+    // 100 Hz timer: 10 ms per tick, rounded up so a sleep is never short.
+    const total_ticks = @min(tv_sec, 1 << 40) * 100 + (tv_nsec + 9_999_999) / 10_000_000;
+
+    const now = idt.getTickCount();
+    // The replay re-executes the same instruction with the same registers.
+    const sig = frame.rip ^ (frame.rsp << 1) ^ (frame.rdi << 17) ^ (frame.rax << 48) ^ 0x534C_4545_5000;
+    if (!(current.sleep_until != 0 and current.sleep_sig == sig)) {
+        if (total_ticks == 0) {
+            frame.rax = 0;
+            return;
+        }
+        current.sleep_until = now + total_ticks;
+        current.sleep_sig = sig;
+    }
+    if (now >= current.sleep_until) {
+        current.sleep_until = 0;
         frame.rax = 0;
         return;
     }
 
-    // Block until wake_tick, scheduler will wake us in timerTick
-    // The sleep is the whole call: when the tick wakes the process it
-    // resumes after the syscall with 0. Nothing is replayed.
-    current.wake_tick = idt.getTickCount() + total_ticks;
+    current.wake_tick = current.sleep_until;
     current.state = .blocked;
-    frame.rax = 0;
+    frame.rip -= 2; // back onto `syscall` / `int 0x80`
     scheduler.blockAndSchedule(frame);
 }
 
@@ -2603,6 +2926,7 @@ fn sysFcntl(frame: *idt.InterruptFrame) void {
             for (min_fd..fd_table.MAX_FDS) |i| {
                 if (current.fds[i] == null) {
                     current.fds[i] = desc;
+                    current.fd_cloexec[i] = cmd == F_DUPFD_CLOEXEC;
                     new_fd = @truncate(i);
                     break;
                 }
@@ -2615,11 +2939,10 @@ fn sysFcntl(frame: *idt.InterruptFrame) void {
             }
         },
         F_GETFD => {
-            // We don't track close-on-exec per fd, return 0
-            frame.rax = 0;
+            frame.rax = @intFromBool(current.fd_cloexec[@as(usize, @truncate(fd))]);
         },
         F_SETFD => {
-            // Ignore close-on-exec flag (we don't implement it)
+            current.fd_cloexec[@as(usize, @truncate(fd))] = arg & 1 != 0; // FD_CLOEXEC
             frame.rax = 0;
         },
         F_GETFL => {
@@ -2680,7 +3003,7 @@ fn sysRename(frame: *idt.InterruptFrame) void {
     var raw_old: [PATH_MAX]u8 = undefined;
     const raw_old_len = syscall.copyFromUser(current.page_table, oldpath_addr, &raw_old, PATH_MAX);
     if (raw_old_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, oldpath_addr));
         return;
     }
     if (raw_old_len >= PATH_MAX) {
@@ -2691,7 +3014,7 @@ fn sysRename(frame: *idt.InterruptFrame) void {
     var raw_new: [PATH_MAX]u8 = undefined;
     const raw_new_len = syscall.copyFromUser(current.page_table, newpath_addr, &raw_new, PATH_MAX);
     if (raw_new_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, newpath_addr));
         return;
     }
     if (raw_new_len >= PATH_MAX) {
@@ -2714,6 +3037,14 @@ fn sysRename(frame: *idt.InterruptFrame) void {
         return;
     }
 
+    renameResolved(frame, current, old_buf[0..old_len], new_buf[0..new_len]);
+}
+
+/// rename, given both paths absolute.
+fn renameResolved(frame: *idt.InterruptFrame, current: *process.Process, old_buf: []const u8, new_buf: []const u8) void {
+    const old_len = old_buf.len;
+    const new_len = new_buf.len;
+
     // Resolve both paths to get parents and leaf names
     const old_result = vfs.resolvePath(old_buf[0..old_len]);
     if (old_result.inode == null) {
@@ -2725,6 +3056,21 @@ fn sysRename(frame: *idt.InterruptFrame) void {
         return;
     };
 
+    // A directory cannot be moved to a name inside itself: it would no
+    // longer be reachable from anywhere.
+    if (old_result.inode.?.mode & vfs.S_IFMT == vfs.S_IFDIR) {
+        var cut: usize = 1;
+        while (cut < new_len) : (cut += 1) {
+            if (new_buf[cut] != '/') continue;
+            if (vfs.resolve(new_buf[0..cut])) |through| {
+                if (through == old_result.inode.?) {
+                    frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+                    return;
+                }
+            }
+        }
+    }
+
     const new_result = vfs.resolvePath(new_buf[0..new_len]);
     const new_parent = new_result.parent orelse {
         frame.rax = @bitCast(@as(i64, -errno.ENOENT));
@@ -2732,7 +3078,23 @@ fn sysRename(frame: *idt.InterruptFrame) void {
     };
 
     // Permission check: need W+X on both parent directories
-    if (!checkPermission(old_parent, 3, current)) {
+// What is already at the new name has to be the same kind of thing: a
+    // file does not replace a directory, nor a directory a file.
+    if (new_result.inode) |onto| {
+        const from = old_result.inode.?;
+        if (from == onto) {
+            frame.rax = 0;
+            return;
+        }
+        const from_dir = from.mode & vfs.S_IFMT == vfs.S_IFDIR;
+        const onto_dir = onto.mode & vfs.S_IFMT == vfs.S_IFDIR;
+        if (from_dir != onto_dir) {
+            frame.rax = @bitCast(@as(i64, if (onto_dir) -errno.EISDIR else -errno.ENOTDIR));
+            return;
+        }
+    }
+
+        if (!checkPermission(old_parent, 3, current)) {
         frame.rax = @bitCast(@as(i64, -errno.EACCES));
         return;
     }
@@ -2878,7 +3240,7 @@ fn sysNewfstatat(frame: *idt.InterruptFrame) void {
         var path_buf: [PATH_MAX]u8 = undefined;
         const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, PATH_MAX);
         if (path_len == 0) {
-            frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+            frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
             return;
         }
         if (path_len >= PATH_MAX) {
@@ -2958,7 +3320,7 @@ fn sysFaccessat(frame: *idt.InterruptFrame) void {
     var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, PATH_MAX);
     if (path_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
         return;
     }
     if (path_len >= PATH_MAX) {
@@ -2998,6 +3360,11 @@ fn sysPrlimit64(frame: *idt.InterruptFrame) void {
     const RLIMIT_NOFILE: u32 = 7;
     const RLIMIT_AS: u32 = 9;
     const RLIM_INFINITY: u64 = 0xFFFFFFFFFFFFFFFF;
+    const RLIM_NLIMITS: u32 = 16;
+    if (resource >= RLIM_NLIMITS) {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
 
     const current = scheduler.currentProcess() orelse {
         frame.rax = @bitCast(@as(i64, -errno.ESRCH));
@@ -3055,6 +3422,11 @@ var warned_insecure_rng: bool = false;
 fn sysGetrandom(frame: *idt.InterruptFrame) void {
     const buf_addr = frame.rdi;
     const buflen = frame.rsi;
+    // GRND_NONBLOCK 1, GRND_RANDOM 2, GRND_INSECURE 4: one source serves all.
+    if (frame.rdx & ~@as(u64, 7) != 0) {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
 
     const current = scheduler.currentProcess() orelse {
         frame.rax = @bitCast(@as(i64, -errno.ESRCH));
@@ -3177,11 +3549,19 @@ fn sysSetsockopt(frame: *idt.InterruptFrame) void {
         return;
     };
 
-    const val: u32 = if (optval_ptr != 0) blk: {
-        const phys = vmm.translate(proc.page_table, optval_ptr) orelse break :blk @as(u32, 0);
-        const ptr: *align(1) const u32 = @ptrFromInt(hhdm.physToVirt(phys));
-        break :blk ptr.*;
-    } else 0;
+    // The option value: an int, read only from memory the caller can read.
+    var val: u32 = 0;
+    if (optval_ptr != 0 and frame.r8 != 0) {
+        var raw: [4]u8 = @splat(0);
+        const n: usize = if (frame.r8 >= 4) 4 else 1;
+        if (!syscall.validateUserBuffer(optval_ptr, n) or
+            syscall.copyFromUserRaw(proc.page_table, optval_ptr, &raw, n) != n)
+        {
+            frame.rax = @bitCast(@as(i64, -errno.EFAULT));
+            return;
+        }
+        val = readU32LE(&raw);
+    }
     const enabled = val != 0;
 
     const SOL_SOCKET: u32 = 1;
@@ -3242,29 +3622,55 @@ fn sysGetsockopt(frame: *idt.InterruptFrame) void {
 
     var val: u32 = 0;
     switch (level) {
+        // An option this kernel does not keep is refused, not answered with 0.
         SOL_SOCKET => switch (optname) {
             SO_REUSEADDR => val = @intFromBool(sock.so_reuseaddr),
+            3 => val = sock.sock_type, // SO_TYPE
+            4 => val = 0, // SO_ERROR
             SO_KEEPALIVE => val = @intFromBool(sock.so_keepalive),
-            else => {},
+            else => {
+                frame.rax = @bitCast(@as(i64, -92)); // -ENOPROTOOPT
+                return;
+            },
         },
         IPPROTO_TCP => switch (optname) {
             TCP_NODELAY => val = @intFromBool(sock.tcp_nodelay),
-            else => {},
+            else => {
+                frame.rax = @bitCast(@as(i64, -92));
+                return;
+            },
         },
-        else => {},
+        else => {
+            frame.rax = @bitCast(@as(i64, -92));
+            return;
+        },
     }
 
-    if (optval_ptr != 0) {
-        if (syscall.userPageForWrite(proc.page_table, optval_ptr)) |phys| {
-            const p: *align(1) u32 = @ptrFromInt(hhdm.physToVirt(phys));
-            p.* = val;
-        }
+    // The value goes only to memory the caller can write: the length is read
+    // first, and at most that many bytes (4 here) are stored.
+    var len_raw: [4]u8 = undefined;
+    if (optval_ptr == 0 or optlen_ptr == 0 or !syscall.validateUserBuffer(optlen_ptr, 4) or
+        syscall.copyFromUserRaw(proc.page_table, optlen_ptr, &len_raw, 4) != 4)
+    {
+        frame.rax = @bitCast(@as(i64, -errno.EFAULT));
+        return;
     }
-    if (optlen_ptr != 0) {
-        if (syscall.userPageForWrite(proc.page_table, optlen_ptr)) |phys| {
-            const p: *align(1) u32 = @ptrFromInt(hhdm.physToVirt(phys));
-            p.* = 4;
-        }
+    const given = readU32LE(&len_raw);
+    if (given > 0x7FFF_FFFF) {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
+    const n: usize = @min(given, 4);
+    var out: [4]u8 = undefined;
+    writeU32LE(&out, val);
+    var n_raw: [4]u8 = undefined;
+    writeU32LE(&n_raw, @intCast(n));
+    if (!syscall.validateUserBuffer(optval_ptr, n) or
+        (n != 0 and !syscall.copyToUser(proc.page_table, optval_ptr, out[0..n])) or
+        !syscall.copyToUser(proc.page_table, optlen_ptr, &n_raw))
+    {
+        frame.rax = @bitCast(@as(i64, -errno.EFAULT));
+        return;
     }
     frame.rax = 0;
 }
@@ -3314,94 +3720,18 @@ fn sysClockGetres(frame: *idt.InterruptFrame) void {
 /// unlinkat(dirfd, pathname, flags) — nr 261
 /// AT_FDCWD support. AT_REMOVEDIR flag delegates to rmdir.
 fn sysUnlinkat(frame: *idt.InterruptFrame) void {
-    const dirfd = dirfdArg(frame.rdi);
     const AT_REMOVEDIR: u64 = 0x200;
-
-    // (debug logging removed — was accidentally breaking unlinkat by returning ESRCH)
-
-    if (@as(i64, @bitCast(dirfd)) == vfs.AT_FDCWD) {
-        const flags = frame.rdx;
-        frame.rdi = frame.rsi;
-        if (flags & AT_REMOVEDIR != 0) {
-            sysRmdir(frame);
-        } else {
-            sysUnlink(frame);
-        }
-        return;
-    }
-
-    // Real dirfd — resolve via fd table
     const current = scheduler.currentProcess() orelse {
         frame.rax = @bitCast(@as(i64, -errno.ESRCH));
         return;
     };
-
-    const dir_desc = fd_table.fdGet(&current.fds, dirfd) orelse {
-        frame.rax = @bitCast(@as(i64, -errno.EBADF));
-        return;
-    };
-
-    const dir_inode = dir_desc.inode;
-    if (dir_inode.mode & vfs.S_IFMT != vfs.S_IFDIR) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOTDIR));
-        return;
-    }
-
-    const path_addr = frame.rsi;
-    if (!syscall.validateUserBuffer(path_addr, 1)) {
-        frame.rax = @bitCast(@as(i64, -errno.EFAULT));
-        return;
-    }
-
-    var path_buf: [PATH_MAX]u8 = undefined;
-    const path_len = syscall.copyFromUser(current.page_table, path_addr, &path_buf, PATH_MAX);
-    if (path_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
-        return;
-    }
-    if (path_len >= PATH_MAX) {
-        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
-        return;
-    }
-
-    const resolved = resolveFromInode(dir_inode, path_buf[0..path_len]);
-    if (resolved.inode == null) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
-        return;
-    }
-    const parent = resolved.parent orelse {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
-        return;
-    };
-
+    if (!enterAtDir(frame, current, dirfdArg(frame.rdi), frame.rsi)) return;
     const flags = frame.rdx;
+    frame.rdi = frame.rsi;
     if (flags & AT_REMOVEDIR != 0) {
-        // Remove directory
-        const rmdir_fn = parent.ops.rmdir orelse {
-            frame.rax = @bitCast(@as(i64, -errno.EROFS));
-            return;
-        };
-        if (rmdir_fn(parent, resolved.leaf_name[0..resolved.leaf_len])) {
-            frame.rax = 0;
-        } else {
-            frame.rax = @bitCast(@as(i64, -errno.ENOTEMPTY));
-        }
+        sysRmdir(frame);
     } else {
-        // Remove file
-        const inode = resolved.inode.?;
-        if (inode.mode & vfs.S_IFMT == vfs.S_IFDIR) {
-            frame.rax = @bitCast(@as(i64, -errno.EISDIR));
-            return;
-        }
-        const unlink_fn = parent.ops.unlink orelse {
-            frame.rax = @bitCast(@as(i64, -errno.EROFS));
-            return;
-        };
-        if (unlink_fn(parent, resolved.leaf_name[0..resolved.leaf_len])) {
-            frame.rax = 0;
-        } else {
-            frame.rax = @bitCast(@as(i64, -errno.ENOENT));
-        }
+        sysUnlink(frame);
     }
 }
 
@@ -3411,15 +3741,15 @@ fn sysRenameat(frame: *idt.InterruptFrame) void {
     const olddirfd = dirfdArg(frame.rdi);
     const newdirfd = dirfdArg(frame.rdx);
 
-    if (@as(i64, @bitCast(olddirfd)) != vfs.AT_FDCWD or @as(i64, @bitCast(newdirfd)) != vfs.AT_FDCWD) {
-        frame.rax = @bitCast(@as(i64, -errno.EBADF));
+    const current = scheduler.currentProcess() orelse {
+        frame.rax = @bitCast(@as(i64, -errno.ESRCH));
         return;
-    }
-
-    // Shift: oldpath→rdi, newpath→rsi
-    frame.rdi = frame.rsi;
-    frame.rsi = frame.r10; // 4th arg via r10
-    sysRename(frame);
+    };
+    var old_abs: [PATH_MAX]u8 = undefined;
+    const old_len = userPathAt(frame, current, olddirfd, frame.rsi, &old_abs) orelse return;
+    var new_abs: [PATH_MAX]u8 = undefined;
+    const new_len = userPathAt(frame, current, newdirfd, frame.r10, &new_abs) orelse return;
+    renameResolved(frame, current, old_abs[0..old_len], new_abs[0..new_len]);
 }
 
 /// mkdirat(dirfd, pathname, mode) — nr 266
@@ -3463,7 +3793,7 @@ fn sysMkdirat(frame: *idt.InterruptFrame) void {
     var name_buf: [PATH_MAX]u8 = undefined;
     const name_len = syscall.copyFromUser(current.page_table, path_addr, &name_buf, PATH_MAX);
     if (name_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
         return;
     }
     if (name_len >= PATH_MAX) {
@@ -3486,7 +3816,7 @@ fn sysMkdirat(frame: *idt.InterruptFrame) void {
         frame.rax = @bitCast(@as(i64, -errno.EROFS));
         return;
     };
-    const dir_mode = vfs.S_IFDIR | (mode & 0o777);
+    const dir_mode = vfs.S_IFDIR | (mode & 0o777 & ~current.umask_val);
     if (create_fn(parent, resolved.leaf_name[0..resolved.leaf_len], dir_mode)) |_| {
         frame.rax = 0;
     } else {
@@ -3623,8 +3953,14 @@ fn sysStatfs(frame: *idt.InterruptFrame) void {
 
 /// fstatfs(fd, buf) — nr 138. Same as statfs via fd.
 fn sysFstatfs(frame: *idt.InterruptFrame) void {
-    // Shift buf_addr to rsi position for sysStatfs
-    frame.rsi = frame.rsi;
+    const current = scheduler.currentProcess() orelse {
+        frame.rax = @bitCast(@as(i64, -errno.ESRCH));
+        return;
+    };
+    if (fd_table.fdGet(&current.fds, frame.rdi) == null) {
+        frame.rax = @bitCast(@as(i64, -errno.EBADF));
+        return;
+    }
     sysStatfs(frame);
 }
 
@@ -3642,13 +3978,33 @@ fn sysPrctl(frame: *idt.InterruptFrame) void {
 pub const PR_ZIGIX_TRACE: u64 = 0x5A47_4958;
 
 /// clock_nanosleep(clockid, flags, request, remain) — nr 230
-/// Shift args and delegate to nanosleep.
 fn sysClockNanosleep(frame: *idt.InterruptFrame) void {
-    // clockid=rdi, flags=rsi, request=rdx, remain=r10
-    // nanosleep wants: req=rdi, rem=rsi
-    frame.rdi = frame.rdx; // request → rdi
-    frame.rsi = frame.r10; // remain → rsi
-    sysNanosleep(frame);
+    // The sleeping clocks: REALTIME 0, MONOTONIC 1, BOOTTIME 7, TAI 11 (no
+    // leap-second table is kept, so TAI reads as REALTIME).
+    const wall = switch (frame.rdi) {
+        0, 11 => true,
+        1, 7 => false,
+        2, 4, 5, 6, 8, 9, 10 => {
+            frame.rax = @bitCast(@as(i64, -95)); // -EOPNOTSUPP: a clock, not one to sleep on
+            return;
+        },
+        else => {
+            frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+            return;
+        },
+    };
+    if (frame.rsi & ~@as(u64, 1) != 0) {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
+    if (frame.rsi & 1 == 0) return sleepFor(frame, frame.rdx, null);
+
+    // TIMER_ABSTIME
+    const now_ns: u64 = if (wall) blk: {
+        const t = rtc.realtimeNow();
+        break :blk t.sec * 1_000_000_000 + t.nsec;
+    } else idt.getTickCount() * 10_000_000;
+    sleepFor(frame, frame.rdx, now_ns);
 }
 
 /// fchownat(dirfd, pathname, owner, group, flags) — nr 260.
@@ -3664,13 +4020,14 @@ fn sysFchownat(frame: *idt.InterruptFrame) void {
         frame.rax = @bitCast(@as(i64, -errno.EPERM));
         return;
     }
+    if (!enterAtDir(frame, current, dirfdArg(frame.rdi), path_addr)) return;
     if (!syscall.validateUserBuffer(path_addr, 1)) {
         frame.rax = @bitCast(@as(i64, -errno.EFAULT));
         return;
     }
     var raw_path: [PATH_MAX]u8 = undefined;
     const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
-    if (raw_len == 0) { frame.rax = @bitCast(@as(i64, -errno.ENOENT)); return; }
+    if (raw_len == 0) { frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr)); return; }
     var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
     if (path_len == 0) { frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG)); return; }
@@ -3707,13 +4064,14 @@ fn sysFchmodat(frame: *idt.InterruptFrame) void {
         frame.rax = @bitCast(@as(i64, -errno.ESRCH));
         return;
     };
+    if (!enterAtDir(frame, current, dirfdArg(frame.rdi), path_addr)) return;
     if (!syscall.validateUserBuffer(path_addr, 1)) {
         frame.rax = @bitCast(@as(i64, -errno.EFAULT));
         return;
     }
     var raw_path: [PATH_MAX]u8 = undefined;
     const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
-    if (raw_len == 0) { frame.rax = @bitCast(@as(i64, -errno.ENOENT)); return; }
+    if (raw_len == 0) { frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr)); return; }
     var path_buf: [PATH_MAX]u8 = undefined;
     const path_len = resolveRelativePath(current, &raw_path, raw_len, &path_buf);
     if (path_len == 0) { frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG)); return; }
@@ -3732,7 +4090,18 @@ fn sysFchmodat(frame: *idt.InterruptFrame) void {
 
 /// dup3(oldfd, newfd, flags) — nr 292. Delegate to dup2 (ignore flags).
 fn sysDup3(frame: *idt.InterruptFrame) void {
+    const newfd = frame.rsi;
+    const flags: u32 = @truncate(frame.rdx);
+    if (frame.rdi == newfd or flags & ~vfs.O_CLOEXEC != 0) {
+        frame.rax = @bitCast(@as(i64, -errno.EINVAL));
+        return;
+    }
     sysDup2(frame);
+    if (frame.rax == newfd) {
+        if (scheduler.currentProcess()) |current| {
+            current.fd_cloexec[@as(usize, @truncate(newfd))] = flags & vfs.O_CLOEXEC != 0;
+        }
+    }
 }
 
 /// sched_dedicate(core_id) — nr 503 (Zigix custom).
@@ -3985,7 +4354,7 @@ fn sysStatx(frame: *idt.InterruptFrame) void {
         var raw_path: [PATH_MAX]u8 = undefined;
         const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
         if (raw_len == 0) {
-            frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+            frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
             return;
         }
         if (raw_len >= PATH_MAX) {
@@ -4016,7 +4385,8 @@ fn sysStatx(frame: *idt.InterruptFrame) void {
                 return;
             }
 
-            inode = vfs.resolve(path_buf[0..path_len]) orelse {
+            // AT_SYMLINK_NOFOLLOW names the link itself.
+            inode = (if (flags & 0x100 != 0) vfs.resolveNoFollow(path_buf[0..path_len]) else vfs.resolve(path_buf[0..path_len])) orelse {
                 frame.rax = @bitCast(@as(i64, -errno.ENOENT));
                 return;
             };
@@ -4129,7 +4499,7 @@ fn sysChmod(frame: *idt.InterruptFrame) void {
     var raw_path: [PATH_MAX]u8 = undefined;
     const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
         return;
     }
     if (raw_len >= PATH_MAX) {
@@ -4183,7 +4553,7 @@ fn sysChown(frame: *idt.InterruptFrame) void {
     var raw_path: [PATH_MAX]u8 = undefined;
     const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
         return;
     }
     if (raw_len >= PATH_MAX) {
@@ -4242,7 +4612,7 @@ fn sysTruncate(frame: *idt.InterruptFrame) void {
     var raw_path: [PATH_MAX]u8 = undefined;
     const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
         return;
     }
     if (raw_len >= PATH_MAX) {
@@ -4310,10 +4680,14 @@ fn sysFchdir(frame: *idt.InterruptFrame) void {
         return;
     }
 
-    // For fchdir we'd need the path associated with the fd.
-    // Since our kernel doesn't track inode→path mapping,
-    // return success (the fd is valid and is a directory).
-    // Most programs that use fchdir also did a prior openat which set the path.
+    // The directory is the path it was opened by.
+    const path = vfs.descPath(desc);
+    if (path.len == 0 or path.len >= current.cwd.len) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return;
+    }
+    for (path, 0..) |ch, i| current.cwd[i] = ch;
+    current.cwd_len = @truncate(path.len);
     frame.rax = 0;
 }
 
@@ -4342,6 +4716,7 @@ fn sysUtimensat(frame: *idt.InterruptFrame) void {
         return;
     }
 
+    if (!enterAtDir(frame, current, dirfd, path_addr)) return;
     if (!syscall.validateUserBuffer(path_addr, 1)) {
         frame.rax = @bitCast(@as(i64, -errno.EFAULT));
         return;
@@ -4350,7 +4725,7 @@ fn sysUtimensat(frame: *idt.InterruptFrame) void {
     var raw_path: [PATH_MAX]u8 = undefined;
     const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
     if (raw_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
         return;
     }
     if (raw_len >= PATH_MAX) {
@@ -4396,7 +4771,7 @@ fn sysSymlink(frame: *idt.InterruptFrame) void {
     var target_buf: [PATH_MAX]u8 = undefined;
     const target_len = syscall.copyFromUser(current.page_table, target_addr, &target_buf, PATH_MAX);
     if (target_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, target_addr));
         return;
     }
     if (target_len >= PATH_MAX) {
@@ -4408,7 +4783,7 @@ fn sysSymlink(frame: *idt.InterruptFrame) void {
     var raw_link: [PATH_MAX]u8 = undefined;
     const raw_link_len = syscall.copyFromUser(current.page_table, linkpath_addr, &raw_link, PATH_MAX);
     if (raw_link_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, linkpath_addr));
         return;
     }
     if (raw_link_len >= PATH_MAX) {
@@ -4485,7 +4860,7 @@ fn sysLink(frame: *idt.InterruptFrame) void {
     var raw_old: [PATH_MAX]u8 = undefined;
     const raw_old_len = syscall.copyFromUser(current.page_table, oldpath_addr, &raw_old, PATH_MAX);
     if (raw_old_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, oldpath_addr));
         return;
     }
     if (raw_old_len >= PATH_MAX) {
@@ -4515,7 +4890,7 @@ fn sysLink(frame: *idt.InterruptFrame) void {
     var raw_new: [PATH_MAX]u8 = undefined;
     const raw_new_len = syscall.copyFromUser(current.page_table, newpath_addr, &raw_new, PATH_MAX);
     if (raw_new_len == 0) {
-        frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, newpath_addr));
         return;
     }
     if (raw_new_len >= PATH_MAX) {
@@ -4876,15 +5251,75 @@ fn resolveFromInode(start: *vfs.Inode, path: []const u8) vfs.ResolveResult {
     return result;
 }
 
+/// Start an *at call: make relative paths in it resolve against the
+/// directory `dirfd` names. `first` is the first byte of the path, since an
+/// absolute path ignores the handle. False (with the error in rax) if the
+/// handle is not open or not a directory.
+fn enterAtDirFor(frame: *idt.InterruptFrame, current: *process.Process, dirfd: u64, first: u8) bool {
+    current.at_dir = null;
+    if (first == '/' or @as(i64, @bitCast(dirfd)) == vfs.AT_FDCWD) return true;
+    const desc = fd_table.fdGet(&current.fds, dirfd) orelse {
+        frame.rax = @bitCast(@as(i64, -errno.EBADF));
+        return false;
+    };
+    if (desc.inode.mode & vfs.S_IFMT != vfs.S_IFDIR) {
+        frame.rax = @bitCast(@as(i64, -errno.ENOTDIR));
+        return false;
+    }
+    current.at_dir = desc;
+    return true;
+}
+
+/// enterAtDirFor, reading the path's first byte from the caller. A path
+/// that cannot be read is left for the call itself to report.
+fn enterAtDir(frame: *idt.InterruptFrame, current: *process.Process, dirfd: u64, path_addr: u64) bool {
+    var first: [1]u8 = .{'/'};
+    if (syscall.validateUserBuffer(path_addr, 1)) {
+        if (syscall.copyFromUserRaw(current.page_table, path_addr, &first, 1) != 1) first[0] = '/';
+    }
+    return enterAtDirFor(frame, current, dirfd, first[0]);
+}
+
+/// Copy the path at `path_addr` from the caller and make it absolute for an
+/// *at call given `dirfd`. Null (with the error in rax) if it cannot be.
+fn userPathAt(frame: *idt.InterruptFrame, current: *process.Process, dirfd: u64, path_addr: u64, out: *[PATH_MAX]u8) ?usize {
+    if (!syscall.validateUserBuffer(path_addr, 1)) {
+        frame.rax = @bitCast(@as(i64, -errno.EFAULT));
+        return null;
+    }
+    var raw: [PATH_MAX]u8 = undefined;
+    const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw, PATH_MAX);
+    if (raw_len == 0) {
+        frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
+        return null;
+    }
+    if (raw_len >= PATH_MAX) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return null;
+    }
+    if (!enterAtDirFor(frame, current, dirfd, raw[0])) return null;
+    const n = resolveRelativePath(current, &raw, raw_len, out);
+    current.at_dir = null;
+    if (n == 0) {
+        frame.rax = @bitCast(@as(i64, -errno.ENAMETOOLONG));
+        return null;
+    }
+    return n;
+}
+
 fn resolveRelativePath(current: *process.Process, raw_path: []const u8, raw_len: usize, path_buf: *[PATH_MAX]u8) usize {
     var path_len: usize = 0;
     if (raw_path[0] != '/') {
-        const cwd_len: usize = current.cwd_len;
+        // Relative to the working directory, or, inside an *at call given a
+        // directory, to the path that directory was opened by.
+        const base: []const u8 = if (current.at_dir) |dir| vfs.descPath(dir) else current.cwd[0..current.cwd_len];
+        if (current.at_dir != null and base.len == 0) return 0;
+        const cwd_len: usize = base.len;
         // Check total length will fit: cwd + '/' + raw_len
-        const separator: usize = if (cwd_len > 0 and current.cwd[cwd_len - 1] != '/') 1 else 0;
+        const separator: usize = if (cwd_len > 0 and base[cwd_len - 1] != '/') 1 else 0;
         if (cwd_len + separator + raw_len >= path_buf.len) return 0; // overflow
         for (0..cwd_len) |i| {
-            path_buf[i] = current.cwd[i];
+            path_buf[i] = base[i];
         }
         path_len = cwd_len;
         if (separator == 1) {
@@ -4961,6 +5396,10 @@ fn writeU64LE(buf: *[8]u8, val: u64) void {
         buf[i] = @truncate(v);
         v >>= 8;
     }
+}
+
+fn readU32LE(buf: *const [4]u8) u32 {
+    return @as(u32, buf[0]) | (@as(u32, buf[1]) << 8) | (@as(u32, buf[2]) << 16) | (@as(u32, buf[3]) << 24);
 }
 
 fn writeU32LE(buf: *[4]u8, val: u32) void {
@@ -5064,7 +5503,7 @@ fn sysMknod(frame: *idt.InterruptFrame) void {
         var raw_path: [PATH_MAX]u8 = undefined;
         const raw_len = syscall.copyFromUser(current.page_table, path_addr, &raw_path, PATH_MAX);
         if (raw_len == 0) {
-            frame.rax = @bitCast(@as(i64, -errno.ENOENT));
+            frame.rax = @bitCast(syscall.emptyPathErrno(current.page_table, path_addr));
             return;
         }
         if (raw_len >= PATH_MAX) {

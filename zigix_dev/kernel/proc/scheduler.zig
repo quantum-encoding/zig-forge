@@ -136,6 +136,11 @@ pub fn timerTick(frame: *idt.InterruptFrame) void {
     const current_tick = idt.getTickCount();
     for (0..process.MAX_PROCESSES) |wi| {
         if (process.getProcess(wi)) |p| {
+            if (p.itimer_next != 0 and current_tick >= p.itimer_next and p.state != .zombie) {
+                p.itimer_next = if (p.itimer_interval != 0) current_tick + p.itimer_interval else 0;
+                const signal = @import("signal.zig");
+                signal.postSignal(p, signal.SIGALRM);
+            }
             if (p.wake_tick > 0 and current_tick >= p.wake_tick) {
                 p.wake_tick = 0;
                 if (p.state == .blocked) {
@@ -603,6 +608,18 @@ pub fn blockAndSchedule(frame: *idt.InterruptFrame) void {
     const cur_idx = cpu.current_idx orelse return;
     const old_proc = process.getProcess(cur_idx) orelse return;
 
+    // A call that will run again when woken (its frame is back on the
+    // instruction) does not sleep on a signal it has not masked: it returns,
+    // and the dispatcher answers EINTR or lets it run again after delivery.
+    if (old_proc.syscall_rip != 0 and frame.rip +% 2 == old_proc.syscall_rip) {
+        if (old_proc.sig_pending & ~old_proc.sig_mask != 0 and old_proc.state != .zombie) {
+            old_proc.state = .running;
+            old_proc.park_refused = true;
+            return;
+        }
+        old_proc.syscall_restart_pc = frame.rip;
+    }
+
     // Claim old_proc's kernel stack: this CPU keeps executing on it (the
     // park loop below, and the frame pop on every exit path) until iretq.
     old_proc.kstack_parked_cpu = @intCast(cpu.cpu_id);
@@ -755,6 +772,11 @@ fn pickNextUnlocked() ?usize {
             // resuming the process here would put two CPUs on one stack.
             const claim = p.kstack_parked_cpu;
             if (claim >= 0 and claim != my_id) continue;
+            // Nor one that is still executing on another CPU: a waker can
+            // make a process ready between its marking itself blocked and
+            // its CPU letting go of it.
+            const on_cpu = @atomicLoad(i32, &p.cpu_id, .acquire);
+            if (on_cpu >= 0 and on_cpu != my_id) continue;
             return idx;
         }
     }

@@ -149,6 +149,7 @@ const tmpfs_file_ops = vfs.FileOperations{
     .read = tmpfsRead,
     .write = tmpfsWrite,
     .truncate = tmpfsTruncate,
+    .setsize = tmpfsSetSize,
 };
 
 const tmpfs_symlink_ops = vfs.FileOperations{
@@ -475,10 +476,37 @@ fn tmpfsTruncate(inode: *vfs.Inode) bool {
     return true;
 }
 
+/// Set a file's length. Shrinking zeroes what is cut off, so the bytes read
+/// as zero if the file grows over them again (their pages stay allocated);
+/// growing leaves a hole.
+fn tmpfsSetSize(inode: *vfs.Inode, length: u64) bool {
+    const node: *TmpfsNode = @alignCast(@ptrCast(inode.fs_data orelse return false));
+    if (length > MAX_DATA_PAGES * types.PAGE_SIZE) return false;
+    if (length < node.size) punchHole(node, length, node.size - length);
+    node.size = length;
+    inode.size = length;
+    return true;
+}
+
 fn tmpfsReaddir(desc: *vfs.FileDescription, entry: *vfs.DirEntry) bool {
     const node: *TmpfsNode = @alignCast(@ptrCast(desc.inode.fs_data orelse return false));
 
-    const idx: usize = @truncate(desc.offset);
+    // Positions 0 and 1 are "." and ".."; the entries follow.
+    if (desc.offset < 2) {
+        entry.name = @as([256]u8, @splat(0));
+        entry.name[0] = '.';
+        entry.name_len = 1;
+        entry.ino = desc.inode.ino;
+        if (desc.offset == 1) {
+            entry.name[1] = '.';
+            entry.name_len = 2;
+            if (node.parent) |up| entry.ino = up.inode.ino;
+        }
+        entry.d_type = vfs.DT_DIR;
+        desc.offset += 1;
+        return true;
+    }
+    const idx: usize = @truncate(desc.offset - 2);
 
     // Regular children first
     if (idx < node.child_count) {
@@ -488,7 +516,11 @@ fn tmpfsReaddir(desc: *vfs.FileDescription, entry: *vfs.DirEntry) bool {
         for (0..child.name_len) |i| entry.name[i] = child.name[i];
         entry.name_len = child.name_len;
         entry.ino = child.inode.ino;
-        entry.d_type = if (child.inode.mode & vfs.S_IFMT == vfs.S_IFDIR) vfs.DT_DIR else vfs.DT_REG;
+        entry.d_type = switch (child.inode.mode & vfs.S_IFMT) {
+            vfs.S_IFDIR => vfs.DT_DIR,
+            vfs.S_IFLNK => vfs.DT_LNK,
+            else => vfs.DT_REG,
+        };
         desc.offset += 1;
         return true;
     }

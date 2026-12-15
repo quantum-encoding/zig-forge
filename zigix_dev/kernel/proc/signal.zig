@@ -1,5 +1,6 @@
 /// Signal delivery — per-process pending bitmap, mask, action table.
-/// Default action: terminate for most signals, ignore for SIGCHLD.
+/// Default action: terminate for most signals, ignore for SIGCHLD, SIGCONT,
+/// SIGURG and SIGWINCH.
 /// SIGKILL/SIGSTOP cannot be caught, blocked, or ignored.
 
 const idt = @import("../arch/x86_64/idt.zig");
@@ -41,7 +42,19 @@ pub const SIG_DFL: u64 = 0;
 pub const SIG_IGN: u64 = 1;
 
 const USER_SPACE_END: u64 = 0x0000_8000_0000_0000;
-const SIGNAL_FRAME_SIZE: u64 = 0xA8; // 168 bytes
+/// The saved registers, the legacy return stub, and at 0xA8 the signal mask
+/// to restore when the handler returns. 0xB8 keeps the handler's stack
+/// pointer where the ABI wants it after a call (rsp + 8 a multiple of 16).
+const SIGNAL_FRAME_SIZE: u64 = 0xB8;
+
+/// A set of signals as a program passes it (signal n at bit n-1), in the
+/// kernel's numbering (signal n at bit n), and back.
+inline fn fromUserSet(set: u64) u64 {
+    return set << 1;
+}
+inline fn toUserSet(set: u64) u64 {
+    return set >> 1;
+}
 
 // --- Core functions ---
 
@@ -77,6 +90,28 @@ pub fn postSignal(proc: *Process, sig: u6) void {
     }
 }
 
+const SA_RESTART: u64 = 0x1000_0000;
+
+/// True if the signal about to be delivered ends a sleeping call with EINTR:
+/// a handler will run, and either it was installed without SA_RESTART or the
+/// call is one Linux never restarts (the sleeps and the waits with a timeout).
+pub fn interruptsCall(proc: *Process, syscall_num: u64) bool {
+    const deliverable = proc.sig_pending & ~proc.sig_mask;
+    if (deliverable == 0) return false;
+    const sig: u6 = @truncate(@ctz(deliverable));
+    if (sig == SIGKILL or sig == SIGSTOP) return false;
+    const action = &proc.sig_actions[@as(usize, sig)];
+    if (action.handler == SIG_DFL or action.handler == SIG_IGN) return false;
+    if (action.flags & SA_RESTART == 0) return true;
+    return switch (syscall_num) {
+        35, 230 => true, // nanosleep, clock_nanosleep
+        7, 23, 270, 271 => true, // poll, select, pselect6, ppoll
+        232, 281 => true, // epoll_wait, epoll_pwait
+        34, 128, 130 => true, // pause, rt_sigtimedwait, rt_sigsuspend
+        else => false,
+    };
+}
+
 /// Check and deliver pending signals. Called before returning to userspace.
 pub fn checkAndDeliver(frame: *InterruptFrame) void {
     const proc = scheduler.currentProcess() orelse return;
@@ -100,6 +135,13 @@ pub fn checkAndDeliver(frame: *InterruptFrame) void {
 
     const deliverable = proc.sig_pending & ~proc.sig_mask;
     if (deliverable == 0) return;
+
+    // Woken out of a sleeping call: the call runs again before the signal is
+    // seen, so one whose answer arrived with the signal (a child's exit and
+    // its SIGCHLD) still gives the answer. If it would sleep again it is
+    // refused, and the dispatcher decides between EINTR and a restart.
+    if (proc.syscall_restart_pc != 0 and proc.syscall_restart_pc == frame.rip and
+        deliverable & (@as(u64, 1) << SIGKILL) == 0) return;
 
     // Lowest set bit = signal number
     const sig: u6 = @truncate(@ctz(deliverable));
@@ -162,7 +204,7 @@ pub fn terminateBySignal(frame: *InterruptFrame, sig: u6) void {
 
     current.state = .zombie;
     current.in_signal_handler = false;
-    current.exit_status = 128 + @as(u64, sig);
+    current.exit_status = process_mod.signalDeath(sig);
 
     // Wake vfork parent if this was a vfork child
     if (current.parent_pid != 0) {
@@ -255,7 +297,7 @@ fn deliverToHandler(frame: *InterruptFrame, proc: *Process, sig: u6, action: *co
         new_rsp + 0x98; // Legacy: trampoline on stack (requires executable stack)
 
     // Build signal frame in kernel buffer
-    var sig_frame: [0xA8]u8 = @splat(0);
+    var sig_frame: [SIGNAL_FRAME_SIZE]u8 = @splat(0);
     writeU64LE(sig_frame[0x00..0x08], return_addr);
     writeU64LE(sig_frame[0x08..0x10], frame.rax);
     writeU64LE(sig_frame[0x10..0x18], frame.rbx);
@@ -286,6 +328,8 @@ fn deliverToHandler(frame: *InterruptFrame, proc: *Process, sig: u6, action: *co
     sig_frame[0x9E] = 0x00;
     sig_frame[0x9F] = 0xcd;
     sig_frame[0xA0] = 0x80;
+
+    writeU64LE(sig_frame[0xA8..0xB0], proc.sig_mask);
 
     if (!writeToUserStack(proc.page_table, new_rsp, &sig_frame)) {
         terminateBySignal(frame, sig);
@@ -393,7 +437,7 @@ pub fn sysRtSigaction(frame: *InterruptFrame) void {
         writeU64LE(buf[0..8], current.sig_actions[idx].handler);
         writeU64LE(buf[8..16], current.sig_actions[idx].flags);
         writeU64LE(buf[16..24], current.sig_actions[idx].restorer);
-        writeU64LE(buf[24..32], current.sig_actions[idx].mask);
+        writeU64LE(buf[24..32], toUserSet(current.sig_actions[idx].mask));
         if (!writeToUserStack(current.page_table, oldact_addr, &buf)) {
             frame.rax = @bitCast(@as(i64, -errno.EFAULT));
             return;
@@ -409,10 +453,21 @@ pub fn sysRtSigaction(frame: *InterruptFrame) void {
         current.sig_actions[idx].handler = readU64LE(buf[0..8]);
         current.sig_actions[idx].flags = readU64LE(buf[8..16]);
         current.sig_actions[idx].restorer = readU64LE(buf[16..24]);
-        current.sig_actions[idx].mask = readU64LE(buf[24..32]);
+        current.sig_actions[idx].mask = fromUserSet(readU64LE(buf[24..32]));
     }
 
     frame.rax = 0;
+}
+
+/// rt_sigpending(set, sigsetsize) — nr 127: the signals raised while blocked.
+pub fn sysRtSigpending(frame: *InterruptFrame) void {
+    const current = scheduler.currentProcess() orelse {
+        frame.rax = @bitCast(@as(i64, -errno.ESRCH));
+        return;
+    };
+    var buf: [8]u8 = undefined;
+    writeU64LE(&buf, toUserSet(current.sig_pending & current.sig_mask));
+    frame.rax = if (writeToUserStack(current.page_table, frame.rdi, &buf)) 0 else @as(u64, @bitCast(@as(i64, -errno.EFAULT)));
 }
 
 /// rt_sigprocmask(how, set, oldset, sigsetsize) — nr 14
@@ -428,7 +483,7 @@ pub fn sysRtSigprocmask(frame: *InterruptFrame) void {
 
     if (oldset_addr != 0) {
         var buf: [8]u8 = undefined;
-        writeU64LE(&buf, current.sig_mask);
+        writeU64LE(&buf, toUserSet(current.sig_mask));
         if (!writeToUserStack(current.page_table, oldset_addr, &buf)) {
             frame.rax = @bitCast(@as(i64, -errno.EFAULT));
             return;
@@ -441,7 +496,7 @@ pub fn sysRtSigprocmask(frame: *InterruptFrame) void {
             frame.rax = @bitCast(@as(i64, -errno.EFAULT));
             return;
         }
-        const new_set = readU64LE(&buf);
+        const new_set = fromUserSet(readU64LE(&buf));
 
         switch (how) {
             0 => current.sig_mask |= new_set, // SIG_BLOCK
@@ -471,8 +526,15 @@ pub fn sysRtSigreturn(frame: *InterruptFrame) void {
 
     if (sig_frame_addr >= USER_SPACE_END) return;
 
-    var sig_frame: [0xA8]u8 = undefined;
+    var sig_frame: [SIGNAL_FRAME_SIZE]u8 = undefined;
     if (!readFromUserStack(current.page_table, sig_frame_addr, &sig_frame)) return;
+
+    // The frame is the process's memory: an instruction pointer outside
+    // user space would fault in the kernel on the way back.
+    if (readU64LE(sig_frame[0x80..0x88]) >= USER_SPACE_END) {
+        terminateBySignal(frame, SIGSEGV);
+        return;
+    }
 
     frame.rax = readU64LE(sig_frame[0x08..0x10]);
     frame.rbx = readU64LE(sig_frame[0x10..0x18]);
@@ -490,8 +552,15 @@ pub fn sysRtSigreturn(frame: *InterruptFrame) void {
     frame.r14 = readU64LE(sig_frame[0x70..0x78]);
     frame.r15 = readU64LE(sig_frame[0x78..0x80]);
     frame.rip = readU64LE(sig_frame[0x80..0x88]);
-    frame.rflags = readU64LE(sig_frame[0x88..0x90]);
+    // Of the flags, only the arithmetic and direction flags are the
+    // process's to set; interrupts stay on and the I/O privilege level at 0.
+    frame.rflags = (readU64LE(sig_frame[0x88..0x90]) & 0xCD5) | 0x202;
     frame.rsp = readU64LE(sig_frame[0x90..0x98]);
+
+    // The signals that were blocked before the handler ran.
+    current.sig_mask = readU64LE(sig_frame[0xA8..0xB0]);
+    current.sig_mask &= ~(@as(u64, 1) << SIGKILL);
+    current.sig_mask &= ~(@as(u64, 1) << SIGSTOP);
 
     const gdt = @import("../arch/x86_64/gdt.zig");
     frame.cs = gdt.USER_CS;
@@ -501,7 +570,9 @@ pub fn sysRtSigreturn(frame: *InterruptFrame) void {
 // --- Default action table ---
 
 fn isDefaultIgnore(sig: u6) bool {
-    return sig == SIGCHLD or sig == SIGCONT;
+    const SIGURG: u6 = 23;
+    const SIGWINCH: u6 = 28;
+    return sig == SIGCHLD or sig == SIGCONT or sig == SIGURG or sig == SIGWINCH;
 }
 
 fn isDefaultStop(sig: u6) bool {

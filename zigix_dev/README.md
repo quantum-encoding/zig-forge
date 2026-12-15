@@ -43,7 +43,7 @@ A dual-architecture operating system kernel written in Zig, targeting self-hosti
 | U15 | Multi-user + login (uid/gid, /etc/passwd, zlogin) | Complete |
 | U16 | Shell scripting (if/for/while, test, $?, shebang) | Complete |
 | U17 | Zig compiler port (streaming demand-paged ELF, 165 MB binary) | Complete |
-| U18 | SSH server (zsshd — curve25519, chacha20-poly1305, ed25519) | Complete |
+| U18 | SSH server (zsshd — curve25519, chacha20-poly1305, ed25519) | Not working: its X25519 and Ed25519 fail the RFC 7748 and RFC 8032 vectors (checked 2026-12-15), and the host key is blank. Not started at boot. |
 | U19 | HTTP server (zhttpd — static files, directory listing) | Complete |
 | U20 | Zero-copy networking (shared ring, zcnet syscalls, zbench) | Complete |
 
@@ -421,7 +421,7 @@ Nine freestanding programs written in Zig using direct `SVC #0` / `int $0x80` sy
 | zgrep | 67 KB | Grep — substring matching, works in shell pipelines |
 | zcurl | 69 KB | HTTP client — **dynamic DNS** (`/etc/resolv.conf` or fallback 10.0.2.3), HTTP/1.0 |
 | zhttpd | 71 KB | HTTP server — static file serving, directory listing, Content-Type, fork-per-connection |
-| zsshd | 83 KB | SSH server — curve25519-sha256, chacha20-poly1305, ed25519 host keys |
+| zsshd | 83 KB | SSH server — curve25519-sha256, chacha20-poly1305, ed25519 host keys. Does not complete a handshake yet (see U18) |
 | zbench | ~8 KB | Network benchmark — zero-copy shared ring throughput testing |
 
 ## Building & Running

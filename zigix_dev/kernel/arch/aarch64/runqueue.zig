@@ -9,6 +9,7 @@
 /// and process table iteration (not on the hot path).
 
 const process = @import("process.zig");
+const signal = @import("signal.zig");
 const spinlock = @import("spinlock.zig");
 const smp = @import("smp.zig");
 const uart = @import("uart.zig");
@@ -38,6 +39,9 @@ pub fn enqueue(cpu_id: u32, proc: *process.Process) void {
 
 /// Enqueue without acquiring lock (caller must hold rq.lock).
 fn enqueueUnlocked(rq: *RunQueue, proc: *process.Process) void {
+    // A process is on at most one run queue: the queue links through the
+    // process itself, so a second insert would corrupt both lists.
+    if (@cmpxchgStrong(bool, &proc.on_rq, false, true, .seq_cst, .seq_cst) != null) return;
     proc.rq_next = null;
     if (rq.tail) |t| {
         t.rq_next = proc;
@@ -55,45 +59,51 @@ pub fn dequeue(cpu_id: u32) ?*process.Process {
     const rq = &rqs[cpu_id];
     rq.lock.acquire();
     defer rq.lock.release();
-    return dequeueUnlocked(rq);
+    return takeRunnable(rq, smp.current().cpu_id, false);
 }
 
-/// Dequeue without acquiring lock (caller must hold rq.lock).
-fn dequeueUnlocked(rq: *RunQueue) ?*process.Process {
-    const proc = rq.head orelse return null;
-    rq.head = proc.rq_next;
-    if (rq.head == null) {
-        rq.tail = null;
-    }
-    proc.rq_next = null;
-    rq.len -= 1;
-    return proc;
-}
-
-/// Dequeue the first STEALABLE process (caller must hold rq.lock).
-/// Skips processes whose kernel stack still hosts a parked CPU
-/// (kstack_parked_cpu != -1) — running one of those on another CPU would put
-/// two CPUs on the same kernel stack. Only the parking CPU may resume them,
-/// and it does so via its local queue, never via steal.
-fn dequeueStealableUnlocked(rq: *RunQueue) ?*process.Process {
+/// Unlink and return the first entry of `rq` the CPU `me` may run (caller
+/// must hold rq.lock).
+///
+/// An entry is a hint, checked here against the process itself. A process
+/// that is no longer ready (it carried on running after a wake, blocked
+/// again, or died) makes its entry stale: unlinked and forgotten. One that
+/// is ready but still executing on another CPU, or whose kernel stack
+/// another CPU is parked on, is left in place: running it now would put two
+/// CPUs on one process. Only the CPU it is on (or parked on) takes it from
+/// its own queue; a steal takes only what is on no CPU at all.
+fn takeRunnable(rq: *RunQueue, me: u32, stealing: bool) ?*process.Process {
+    const mine: i32 = @intCast(me);
     var prev: ?*process.Process = null;
     var cur = rq.head;
     while (cur) |c| {
-        if (c.kstack_parked_cpu == -1) {
+        const next = c.rq_next;
+        const stale = @atomicLoad(process.ProcessState, &c.state, .acquire) != .ready;
+        const on_cpu = @atomicLoad(i32, &c.cpu_id, .acquire);
+        const claim = @atomicLoad(i32, &c.kstack_parked_cpu, .acquire);
+        const free = if (stealing)
+            on_cpu == -1 and claim == -1
+        else
+            (on_cpu == -1 or on_cpu == mine) and (claim == -1 or claim == mine);
+        if (stale or free) {
             if (prev) |p| {
-                p.rq_next = c.rq_next;
+                p.rq_next = next;
             } else {
-                rq.head = c.rq_next;
+                rq.head = next;
             }
-            if (rq.tail == c) {
-                rq.tail = prev;
-            }
+            if (rq.tail == c) rq.tail = prev;
             c.rq_next = null;
             rq.len -= 1;
-            return c;
+            @atomicStore(bool, &c.on_rq, false, .seq_cst);
+            if (!stale) return c;
+            // A waker may have made it ready between the look above and the
+            // flag being cleared, and skipped its own insert because the
+            // flag was still set: look again, so that wake is not lost.
+            if (@atomicLoad(process.ProcessState, &c.state, .seq_cst) == .ready) enqueueUnlocked(rq, c);
+        } else {
+            prev = c;
         }
-        prev = c;
-        cur = c.rq_next;
+        cur = next;
     }
     return null;
 }
@@ -133,6 +143,7 @@ pub fn removeFromQueue(cpu_id: u32, proc: *process.Process) void {
                 rq.tail = prev;
             }
             c.rq_next = null;
+            @atomicStore(bool, &c.on_rq, false, .release);
             rq.len -= 1;
             return;
         }
@@ -140,6 +151,14 @@ pub fn removeFromQueue(cpu_id: u32, proc: *process.Process) void {
         cur = c.rq_next;
     }
     // Not found — process wasn't on this queue (already dequeued or never enqueued)
+}
+
+/// Take a process off whichever run queue still links it. Called before its
+/// slot is freed: a queue entry must not outlive the process it points at.
+pub fn purge(proc: *process.Process) void {
+    if (!@atomicLoad(bool, &proc.on_rq, .acquire)) return;
+    var cpu: u32 = 0;
+    while (cpu < smp.MAX_CPUS) : (cpu += 1) removeFromQueue(cpu, proc);
 }
 
 /// Get the runqueue length for a CPU (lock-free read, approximate).
@@ -196,7 +215,7 @@ pub fn trySteal(my_cpu: u32) ?*process.Process {
         // Double-check under lock
         if (rq.len < 1) break :blk null;
 
-        const p = dequeueStealableUnlocked(rq) orelse break :blk null;
+        const p = takeRunnable(rq, my_cpu, true) orelse break :blk null;
         p.home_cpu = my_cpu;
         break :blk p;
     };
@@ -217,12 +236,15 @@ pub fn checkWakeTicks(cpu_id: u32) void {
     // one CPU does this work at a time (its own processes).
     for (0..process.MAX_PROCESSES) |i| {
         if (process.getProcess(i)) |p| {
+            if (p.home_cpu == cpu_id and p.itimer_next != 0 and now >= p.itimer_next and p.state != .zombie) {
+                p.itimer_next = if (p.itimer_interval != 0) now + p.itimer_interval else 0;
+                signal.postSignal(p, signal.SIGALRM);
+            }
             if (p.home_cpu == cpu_id and p.wake_tick != 0) {
                 if (p.state == .blocked or p.state == .blocked_on_net) {
                     if (now >= p.wake_tick) {
                         p.wake_tick = 0;
-                        p.state = .ready;
-                        enqueue(cpu_id, p);
+                        if (process.leaveBlocked(p, .ready)) enqueue(cpu_id, p);
                     }
                 }
             }

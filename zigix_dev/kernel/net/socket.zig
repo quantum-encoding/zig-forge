@@ -134,6 +134,9 @@ pub const Socket = struct {
     bound_port: u16,
     remote_ip: u32,
     remote_port: u16,
+    /// A connect() is in progress: it sent its SYN and is waiting, or will
+    /// find the outcome when its call is replayed.
+    connecting: bool = false,
     tcp_conn_idx: usize, // Index into tcp.connections[]
     // Datagrams waiting to be received, oldest first: indices into udp_pool
     udp_q: [UDP_QUEUE_LEN]u8,

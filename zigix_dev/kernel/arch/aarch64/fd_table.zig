@@ -1,8 +1,6 @@
 /// Per-process file descriptor table management and UART I/O backend.
 ///
-/// fd 0 = stdin (UART RX via IRQ ring buffer, blocks if no data)
-/// fd 1 = stdout (UART write)
-/// fd 2 = stderr (UART write)
+/// fd 0, 1, 2 = the serial console, a terminal (tty.zig)
 ///
 /// UART FileDescriptions are static singletons shared across all processes.
 
@@ -110,30 +108,13 @@ pub fn fdDup2(table: *[MAX_FDS]?*vfs.FileDescription, oldfd: u64, newfd: u64) i3
 
 // --- UART operation implementations ---
 
+// The console terminal (tty.zig) does the line discipline; read(2) and
+// readv(2) on the console go to it directly so they can wait.
+
 fn uartRead(_: *vfs.FileDescription, buf: [*]u8, count: usize) isize {
-    // Read from UART RX ring buffer. If no data, return -EAGAIN
-    // (the caller in sysRead will block the process and restart the syscall).
-    var read: usize = 0;
-    while (read < count) {
-        if (uart.readByte()) |byte| {
-            buf[read] = byte;
-            read += 1;
-            // Return after each line (newline) for line-buffered behavior
-            if (byte == '\n' or byte == '\r') break;
-        } else {
-            break;
-        }
-    }
-    if (read == 0) {
-        // No data available — signal EAGAIN so sysRead blocks
-        return -@as(isize, 11); // -EAGAIN
-    }
-    return @intCast(read);
+    return @import("tty.zig").readNow(buf, count);
 }
 
 fn uartWrite(_: *vfs.FileDescription, buf: [*]const u8, count: usize) isize {
-    for (0..count) |i| {
-        uart.writeByte(buf[i]);
-    }
-    return @intCast(count);
+    return @import("tty.zig").write(buf, count);
 }

@@ -74,8 +74,13 @@ pub fn sysWrite(frame: *idt.InterruptFrame) void {
             const ptr: [*]const u8 = @ptrFromInt(hhdm.physToVirt(phys));
             const n = write_fn(desc, ptr, chunk);
             if (n < 0) {
-                // Check for EAGAIN with nothing written yet — block
+                // Check for EAGAIN with nothing written yet — block, unless
+                // the descriptor is non-blocking
                 if (n == -@as(isize, 11) and written == 0) {
+                    if (desc.flags & vfs.O_NONBLOCK != 0) {
+                        frame.rax = @bitCast(@as(i64, -errno.EAGAIN));
+                        return;
+                    }
                     // Rewind RIP past `int 0x80` (2 bytes) for syscall restart
                     frame.rip -= 2;
                     current.state = .blocked_on_pipe;
@@ -87,6 +92,11 @@ pub fn sysWrite(frame: *idt.InterruptFrame) void {
                     const signal = @import("signal.zig");
                     signal.postSignal(current, signal.SIGPIPE);
                     frame.rax = @bitCast(@as(i64, -errno.EPIPE));
+                    return;
+                }
+                // Any other failure with nothing written is the call's answer.
+                if (written == 0) {
+                    frame.rax = @bitCast(@as(i64, n));
                     return;
                 }
                 break;
@@ -105,7 +115,13 @@ pub fn sysWrite(frame: *idt.InterruptFrame) void {
                         remaining -= chunk;
                         continue;
                     }
+                    break;
                 }
+            }
+            // The page is not there and cannot be: the caller's pointer is bad.
+            if (written == 0) {
+                frame.rax = @bitCast(@as(i64, -errno.EFAULT));
+                return;
             }
             break;
         }
@@ -141,6 +157,10 @@ pub fn sysRead(frame: *idt.InterruptFrame) void {
         return;
     }
 
+    if (desc.inode.mode & vfs.S_IFMT == vfs.S_IFDIR) {
+        frame.rax = @bitCast(@as(i64, -errno.EISDIR));
+        return;
+    }
     const read_fn = desc.inode.ops.read orelse {
         frame.rax = @bitCast(@as(i64, -errno.EBADF));
         return;
@@ -152,6 +172,9 @@ pub fn sysRead(frame: *idt.InterruptFrame) void {
     }
 
     const actual_len: usize = if (len > 1048576) 1048576 else @truncate(len);
+
+    const tty = @import("../drivers/tty.zig");
+    if (tty.isConsole(desc)) return tty.read(frame, current, desc, buf_addr, actual_len);
 
     // Iterate user buffer page-by-page, passing kernel pointers to VFS read
     var total_read: usize = 0;
@@ -175,10 +198,6 @@ pub fn sysRead(frame: *idt.InterruptFrame) void {
                     // Rewind RIP past `int 0x80` (2 bytes) for syscall restart
                     frame.rip -= 2;
                     current.state = .blocked_on_pipe;
-                    // If reading from serial (stdin), register for serial IRQ wakeup
-                    if (desc.inode.ino == 0 and desc.inode.mode & 0o170000 == 0o020000) {
-                        serial.waiting_pid = current.pid;
-                    }
                     scheduler.blockAndSchedule(frame);
                     return;
                 }
@@ -369,6 +388,15 @@ pub fn copyToUser(page_table: u64, user_addr: u64, data: []const u8) bool {
 
 /// Copy user-space data to kernel buffer via page table translation + HHDM.
 /// For null-terminated strings, set max_len to buffer size (stops at NUL or max_len).
+/// The error for a path that copied as empty: EFAULT if its first byte
+/// cannot be read, ENOENT if it is there and the string is "".
+pub fn emptyPathErrno(page_table: u64, user_addr: u64) i64 {
+    if (vmm.translate(page_table, user_addr) != null) return -errno.ENOENT;
+    if (user_addr < USER_SPACE_END and fault.demandPageUser(user_addr) and
+        vmm.translate(page_table, user_addr) != null) return -errno.ENOENT;
+    return -errno.EFAULT;
+}
+
 pub fn copyFromUser(page_table: u64, user_addr: u64, kernel_buf: []u8, max_len: usize) usize {
     var copied: usize = 0;
     var addr = user_addr;

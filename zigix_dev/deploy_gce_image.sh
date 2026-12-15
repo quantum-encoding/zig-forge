@@ -60,7 +60,7 @@ build_all() {
     trap "rm -rf $EXTRA_DIR" EXIT
 
     # zbench is x86_64-only (no -Darch option), so it is not in this list.
-    for prog in zsh zinit zlogin zping zcurl zgrep zhttpd zsshd zyes; do
+    for prog in zsh zinit zlogin zping zcurl zgrep zhttpd zsshd zyes zconform; do
         src="$SCRIPT_DIR/userspace/$prog"
         (cd "$src" && zig build -Darch=aarch64) || { echo "ERROR: userspace/$prog failed to build" >&2; exit 1; }
         cp "$src/zig-out/bin/${prog}-aarch64" "$EXTRA_DIR/$prog"

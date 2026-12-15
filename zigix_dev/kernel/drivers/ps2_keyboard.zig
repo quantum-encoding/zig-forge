@@ -72,15 +72,15 @@ pub fn irqHandler() void {
 
     // Handle Ctrl+letter (produce control codes 1-26)
     if (ctrl_held and ascii >= 'a' and ascii <= 'z') {
-        serial.pushInputByte(ascii - 'a' + 1);
+        @import("tty.zig").receiveFromKeyboard(ascii - 'a' + 1);
         return;
     }
     if (ctrl_held and ascii >= 'A' and ascii <= 'Z') {
-        serial.pushInputByte(ascii - 'A' + 1);
+        @import("tty.zig").receiveFromKeyboard(ascii - 'A' + 1);
         return;
     }
 
-    serial.pushInputByte(ascii);
+    @import("tty.zig").receiveFromKeyboard(ascii);
 }
 
 fn translateScancode(code: u8) u8 {

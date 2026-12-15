@@ -229,7 +229,11 @@ fn pipeClose(desc: *vfs.FileDescription) void {
 
 /// Check poll/epoll readiness for a pipe inode.
 /// Returns bitmask of EPOLLIN/EPOLLOUT/EPOLLHUP.
-pub fn checkReadiness(inode: *vfs.Inode) u32 {
+/// What poll reports for one end of a pipe (`access` is the descriptor's
+/// O_ACCMODE): the reading end has data (IN) and, once no writer is left,
+/// hang-up; the writing end has room (OUT) and, once no reader is left, an
+/// error.
+pub fn checkReadiness(inode: *vfs.Inode, access: u32) u32 {
     const idx = getPipeIndex(inode) orelse return 0;
 
     pipe_lock.acquire();
@@ -242,14 +246,14 @@ pub fn checkReadiness(inode: *vfs.Inode) u32 {
 
     var events: u32 = 0;
 
-    // Readable: has data, or EOF (no writers)
-    if (p.count > 0 or p.writers == 0) events |= 0x001; // EPOLLIN
-
-    // Writable: has space and has readers
-    if (p.count < PIPE_BUF_SIZE and p.readers > 0) events |= 0x004; // EPOLLOUT
-
-    // HUP: no writers left
-    if (p.writers == 0) events |= 0x010; // EPOLLHUP
+    if (access != vfs.O_WRONLY) {
+        if (p.count > 0) events |= 0x001; // EPOLLIN
+        if (p.writers == 0) events |= 0x010; // EPOLLHUP
+    }
+    if (access != vfs.O_RDONLY) {
+        if (p.count < PIPE_BUF_SIZE) events |= 0x004; // EPOLLOUT
+        if (p.readers == 0) events |= 0x008; // EPOLLERR
+    }
 
     pipe_lock.release();
 

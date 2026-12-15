@@ -78,8 +78,8 @@ if $GREP -q '\[uaccess-test\] PASS' "$BOOT_LOG"; then uaccess=PASS
 elif $GREP -q '\[uaccess-test\] FAIL' "$BOOT_LOG"; then uaccess=FAIL
 else uaccess=N/A; fi
 uaccess_detail=$($GREP -oE '\[uaccess-test\] Results: [0-9]+/[0-9]+' "$BOOT_LOG" | tail -1 | $GREP -oE '[0-9]+/[0-9]+')
-# nonblock-test, excl-test, sigkill-test: PASS / FAIL / (absent = image predates the test)
-for t in nonblock excl sigkill; do
+# nonblock-test, excl-test, sigkill-test, tty-test: PASS / FAIL / (absent = image predates the test)
+for t in nonblock excl sigkill tty; do
   if $GREP -q "\[$t-test\] PASS" "$BOOT_LOG"; then v=PASS
   elif $GREP -q "\[$t-test\] FAIL" "$BOOT_LOG"; then v=FAIL
   else v=N/A; fi
@@ -94,6 +94,8 @@ for t in zigdb zigagent; do
   else v="not on image"; fi
   eval "${t}=\$v"
 done
+# zconform: system calls compared with what Linux answers. Reported, not gated.
+conform=$($GREP -oE '\[conform-test\] Results: [0-9]+/[0-9]+' "$BOOT_LOG" | tail -1 | $GREP -oE '[0-9]+/[0-9]+')
 # kspace-test: the aarch64 kernel checks its own address-space layout at boot
 # (kernel in the upper half, nothing of it in a process's half). x86_64 has no
 # such test: N/A there.
@@ -165,6 +167,7 @@ verdict=PASS
 [ "$nonblock" != FAIL ] || verdict=FAIL
 [ "$excl" != FAIL ] || verdict=FAIL
 [ "$sigkill" != FAIL ] || verdict=FAIL
+[ "$tty" != FAIL ] || verdict=FAIL
 [ "$kspace" != FAIL ] || verdict=FAIL
 # With more than one CPU online, user code has to have run on more than one.
 if [ -n "${spread:-}" ] && [ "${cpus:-1}" -gt 1 ] && [ "$spread" -lt 2 ]; then verdict=FAIL; fi
@@ -185,8 +188,10 @@ if [ -n "${spread:-}" ] && [ "${cpus:-1}" -gt 1 ] && [ "$spread" -lt 2 ]; then v
   echo "O_NONBLOCK      : ${nonblock} ${nonblock_detail:-}"
   echo "O_EXCL          : ${excl} ${excl_detail:-}"
   echo "SIGKILL waiters : ${sigkill} ${sigkill_detail:-}"
+  echo "console as a tty: ${tty} ${tty_detail:-}"
   echo "kernel half    : ${kspace} ${kspace_detail:-}"
   echo "zig_db / zig_agent self-tests (not gated): ${zigdb} / ${zigagent}"
+  echo "syscalls as Linux answers (not gated): ${conform:-not on image}"
   echo "http_sentinel   : ${sentinel}"
   echo "internet (not gated): http by name ${ext_http}, https ${ext_https}"
   echo "gvnic queues    : TX=$txq RX=$rxq (multi-queue if >1 each)"

@@ -286,8 +286,9 @@ FDT CPU-count parsing (local QEMU boots 2 of -smp 4).
    and timed `epoll_wait` replayed their syscall with the number overwritten
    and returned an error after waiting; x86 `getsockname` reported a
    hard-coded 10.0.2.15.
-   **Still open:** signals do not interrupt a waiting poll with EINTR, and
-   the ppoll/pselect6 signal mask is ignored; aarch64 has no `pselect6`.
+   **Still open:** the ppoll/pselect6 signal mask is ignored; aarch64 has
+   no `pselect6`. A signal now ends a waiting call with EINTR (item 10,
+   2026-12-15: checked for `read` and `nanosleep`, not for poll itself).
    aarch64 `nanosleep` no longer busy-waits (2026-12-15): the process blocks
    until the timer tick that reaches its deadline and spins only the last
    fraction of a tick, so the CPU is free meanwhile and SIGKILL ends a
@@ -368,6 +369,116 @@ FDT CPU-count parsing (local QEMU boots 2 of -smp 4).
     readable once a connection is queued", and the kernel before the
     upper-half move took a kernel-mode instruction abort at `0x9000018`
     there. Not investigated.
+    **System calls compared with Linux (2026-12-15).** `/bin/zconform`
+    (`userspace/zconform/`) makes about 500 calls and compares each answer
+    with what a real Linux kernel gave; it runs at boot as `[conform-test]`.
+    First run: aarch64 353/497, x86_64 328/520. After two batches of
+    fixes and the terminal work (measured under QEMU): aarch64 476/497,
+    x86_64 499/520, plus one
+    difference kept on
+    purpose (memory writable and executable at once is refused). Beyond
+    error numbers, the list turned up and fixed:
+    - `lseek` added a caller's offset to the position unchecked: one call
+      panicked the kernel, on both architectures.
+    - A process killed by a signal was reported to its parent as having
+      exited with 128+n; aarch64 also left its descriptors open, so a pipe's
+      reader never saw end-of-file.
+    - A signal never interrupted a sleeping call. A call woken by a signal
+      now runs once more, and if it would sleep again returns EINTR when a
+      handler without SA_RESTART is about to run (always, for the sleeps and
+      timed waits). `nanosleep` reports the time left; `clock_nanosleep`
+      honours TIMER_ABSTIME; x86 `clock_nanosleep` no longer hands the
+      caller back shifted registers.
+    - `setitimer` was a stub that reported success on aarch64 and was
+      missing on x86: ITIMER_REAL now sends SIGALRM (`getitimer`, x86
+      `alarm` too). aarch64 gained `rt_sigpending`, `getsid`/`setsid`,
+      `truncate`, `fchdir`, `clock_getres`, `gettimeofday`; x86 gained
+      `gettimeofday`, `time`, `sysinfo`, `epoll_create`, `epoll_pwait`.
+    - x86 had `getsid` at 147 and `utimensat` at 320 (124 and 280).
+    - x86 never recorded close-on-exec: every descriptor crossed `execve`.
+      `dup2(fd, fd)` freed the open file. `fchdir` reported success and
+      changed nothing; a directory now remembers the path it was opened by
+      (a later rename of it is not followed).
+    - aarch64 used x86's values for `O_DIRECTORY` and `O_NOFOLLOW`, and
+      x86's packed 12-byte `epoll_event` (aarch64's is 16, data at 8).
+    - `.` and `..` in a path were looked up as names; `chdir` did not take a
+      relative path; tmpfs listed neither. aarch64 `execve`, `readlinkat`,
+      `symlinkat` did not take relative paths.
+    - `rename` put a file over a directory and a directory inside itself.
+    - x86: a write to memory mapped read-only succeeded after the first
+      fault; `mprotect(PROT_NONE)` left pages readable; `MAP_FIXED` over an
+      existing mapping kept the old pages; `write` with an unreadable buffer
+      and a write error with nothing written both returned 0; a
+      non-blocking write to a full pipe slept; `umask` was stored and never
+      applied; `ftruncate` on tmpfs changed only the reported size; a child
+      did not inherit its parent's umask, session or program path.
+    - aarch64 children did not inherit their process group.
+    - Arguments Linux refuses were accepted: flags to `pipe2`, `dup3`,
+      `epoll_create1`, `getrandom`, `mmap` (no sharing type, unaligned
+      offset or fixed address, shared-writable over a read-only file),
+      `munmap` of length 0, `mprotect` of unmapped memory, a bad `prlimit64`
+      resource, `nanosleep` nanoseconds, the `clock_nanosleep` clock.
+    - Second batch: x86 *at calls given a real directory handle resolve
+      against it (`renameat`, `unlinkat`, `fchmodat`, `fchownat`,
+      `utimensat`); a symbolic link with a relative target is followed (x86),
+      `open` follows a link named by a relative path (aarch64), `statx`
+      honours AT_SYMLINK_NOFOLLOW; `getsockopt` reports SO_TYPE and SO_ERROR
+      and refuses options it does not keep.
+    - `getsockopt` and `setsockopt` used the caller's pointers unchecked on
+      aarch64 (a write of the option value to any address, kernel memory
+      included); both architectures now copy through checked helpers, and
+      `[uaccess-test]` holds them to it.
+    **The scheduler, found on the way (aarch64).** With a signal now sent
+    to the parent on every child's exit, repeat boots showed about one in
+    eight ending in a hang or a kernel data abort. Cause: a waker could make
+    a process ready, and queue it, between the process marking itself
+    blocked and its declining to sleep because a signal was pending; the
+    process then ran on while sitting on a run queue, where another CPU
+    could steal it. The hole predates the signal work. Now: leaving a
+    blocked state is one atomic step that only one party wins
+    (`process.leaveBlocked`); a process is linked into at most one run
+    queue; an entry whose process is not ready is dropped when met; a
+    process still on another CPU is never taken. x86 picks by state, with
+    no queues: its `pickNext` gained the same "not while on another CPU"
+    rule.
+    **A lost wake-up in the socket calls (both).** `read`, `recvfrom`,
+    `recvmsg`, `accept` and `connect` looked, found nothing, and only then
+    registered themselves to be woken: data arriving in between woke nobody,
+    and the call slept until something else happened (seen as an HTTP
+    request never answered; this is a cause of the "occasional failed HTTP
+    request" noted under load). They now look once more after marking
+    themselves asleep.
+    Measured by repeat boots under QEMU with 4 CPUs (2026-12-15): before
+    the scheduler change 2 of 16 aarch64 boots failed (one hang in
+    `[smp-test]`, one kernel data abort); with it and before the socket
+    change 2 of 11 stalled on a loopback request; with both, 16 of 16
+    aarch64 and 4 of 4 x86_64 boots ran every self-test clean. On the cloud
+    machines the tree with all of this passes acceptance on C4A and C4D
+    (`test-results/gce-20261215-linux-answers/`): request hammer 1095 of
+    1096 and 1160 of 1160.
+    **Still different** (aarch64 list; x86 has these and: the old
+    `getdents`, a pipe's capacity (65535, not 65536), a shared file
+    mapping's writes reaching the file): the
+    socket group (a second `bind`, EADDRINUSE, the address `getsockname`
+    reports, half-close with `shutdown`, UDP source addresses and
+    unconnected sends, `socketpair`, IPv6, SOCK_CLOEXEC on aarch64);
+    `eventfd`; the CPU-time clocks (2, 3); file contents through `mmap` of a
+    tmpfs file (aarch64); a read at end-of-file with a bad pointer (Linux
+    returns 0).
+    `utimensat` reports success without storing the times.
+    `statfs` reports invented block counts. Signal masks passed to
+    `ppoll`/`pselect6`/`epoll_pwait` are still ignored.
+    **The console is a terminal (2026-12-15, `docs/TTY.md`).** One line
+    discipline for both kernels (`kernel/tty/ldisc.zig`): termios, canonical
+    and raw input, echo and line editing, signals from the keyboard, window
+    size, and `TIOCSPGRP` limited to groups the caller may signal. zinit's
+    `[tty-test]` holds it (31 checks; the kernel before scored 2 of 30), and
+    `tools/tty-drive.py` types into `zig-tui --demo` over the serial console
+    and compares every screen with Linux running the same binary: 11 of 11
+    identical on both architectures, built with Zig 0.16 and 0.17
+    (`test-results/qemu-20261215-tty/`). Not provided: pseudo-terminals (so
+    no terminal for an SSH session), sessions and controlling terminals;
+    kernel diagnostics still print on the console at run time.
 11. Kernel-fault recovery: exception-table fixups for user-copy faults; contain a
     kernel fault to one CPU + watchdog reset instead of wedging the box.
 12. Swap + OOM killer on `pmm` exhaustion (currently only page-cache shrink).
@@ -385,18 +496,23 @@ FDT CPU-count parsing (local QEMU boots 2 of -smp 4).
     descriptors, bitmaps, directory-block tails), backup superblocks, and one
     `/bin/zsh` instead of two: `e2fsck -fn` exits 0 on both architectures'
     images as built (it exited 8 at the superblock before).
-    **Still open: the kernel does not keep them current.** After Zigix has
-    written to the filesystem, `e2fsck -fn` reports a stale superblock
-    checksum, a checksum mismatch on every inode the kernel wrote, directory
-    blocks it created with no checksum tail, and bitmap checksums that no
-    longer match (`test-results/gce-20261215-kernel-half/written-by-zigix-e2fsck.txt`).
-    Zigix checks inode and group-descriptor checksums with its own code,
-    which accepts what it wrote, and checks none of the others, so it keeps
-    working; Linux's checker wants a repair. Read from the code, not tested:
-    the kernel never sets `i_extra_isize` in an inode it creates, and Linux
-    leaves the upper checksum half out of the calculation for such an inode;
-    nothing rewrites the superblock checksum, a directory block's tail or a
-    bitmap checksum; x86_64 does not write group-descriptor checksums.
+    **The kernel keeps them current (2026-12-15).** After Zigix has written
+    to the filesystem (zinit's tests create, append to, truncate, rename and
+    remove files and directories), `e2fsck -fn` exits 0 on both
+    architectures; before, it exited 4 with a stale superblock checksum, a
+    bitmap checksum, wrong free counts (read from the backup superblock) and
+    a complaint for every inode and directory block the kernel had written
+    (`test-results/qemu-20261215-ext4-checksums/`, QEMU). On every write the
+    kernel now recomputes the superblock checksum, both bitmap checksums and
+    the group descriptor's own (x86_64 wrote none of these); an inode record
+    it writes declares its extra size (`i_extra_isize`, without which Linux
+    looks for the checksum elsewhere), has times, and a deletion time once
+    its last link is gone; a directory leaf block gets a checksum tail when
+    it has room for one, refreshed on every change, and inserting a name
+    never reuses the tail. Not done: the checksum of an htree directory's
+    interior nodes (a directory large enough to split), of extent-tree
+    blocks outside the inode and of extended-attribute blocks; Zigix still
+    verifies only inode and group-descriptor checksums when it reads.
 16. Scheduler priorities/fairness (vruntime/CFS-lite; honor `nice`).
 
 ## Fast test loop (established this sprint)

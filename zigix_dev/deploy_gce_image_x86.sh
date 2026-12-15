@@ -56,7 +56,7 @@ build_all() {
     # Guardian-shield-safe cleanup: rename into scratch instead of rm -rf
     trap 'mv "$EXTRA_DIR" "${TMPDIR:-/tmp}/zigix-x86-extra-old.$$" 2>/dev/null || true' EXIT
 
-    for prog in zsh zinit zlogin zping zcurl zgrep zhttpd zyes; do
+    for prog in zsh zinit zlogin zping zcurl zgrep zhttpd zyes zconform; do
         src="$SCRIPT_DIR/userspace/$prog"
         (cd "$src" && zig build) || { echo "ERROR: userspace/$prog failed to build" >&2; exit 1; }
         cp "$src/zig-out/bin/$prog" "$EXTRA_DIR/$prog"
