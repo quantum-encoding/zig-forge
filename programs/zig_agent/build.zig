@@ -21,6 +21,10 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    // The OS layer (std.c on Apple, raw syscalls on Linux): every syscall the
+    // runtime, the replayer and the selftest make goes through it.
+    const os_mod = b.createModule(.{ .root_source_file = b.path("src/os.zig"), .target = target, .optimize = optimize, .link_libc = link_libc });
+
     const agent = b.addModule("zig_agent", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -28,6 +32,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = link_libc,
     });
     agent.addImport("http_sentinel", hs);
+    agent.addImport("agent_os", os_mod);
 
     // C ABI: libzig_agent.a + include/zig_agent.h.
     const ffi_mod = b.createModule(.{
@@ -42,11 +47,16 @@ pub fn build(b: *std.Build) void {
     b.installFile("include/zig_agent.h", "include/zig_agent.h");
 
     const cli = exe(b, "zig-agent", "cli/main.zig", target, optimize, link_libc, use_lld, &.{.{ "zig_agent", agent }});
-    const os_mod = b.createModule(.{ .root_source_file = b.path("src/os.zig"), .target = target, .optimize = optimize, .link_libc = link_libc });
     const replay = exe(b, "zig-agent-replay", "conformance/replay.zig", target, optimize, link_libc, use_lld, &.{ .{ "zig_toml", toml }, .{ "agent_os", os_mod } });
     const ffi_driver = exe(b, "zig-agent-ffi-driver", "conformance/ffi_driver.zig", target, optimize, link_libc, use_lld, &.{.{ "zig_agent_ffi", ffi_mod }});
-    const selftest = exe(b, "zig-agent-selftest", "selftest/main.zig", target, optimize, link_libc, use_lld, &.{ .{ "zig_agent", agent }, .{ "zig_agent_ffi", ffi_mod } });
-    _ = selftest;
+    // zig-agent-selftest: the replayer, the CLI and a few scenarios in one binary.
+    const replay_mod = b.createModule(.{ .root_source_file = b.path("conformance/replay.zig"), .target = target, .optimize = optimize, .link_libc = link_libc });
+    replay_mod.addImport("zig_toml", toml);
+    replay_mod.addImport("agent_os", os_mod);
+    const cli_mod = b.createModule(.{ .root_source_file = b.path("cli/main.zig"), .target = target, .optimize = optimize, .link_libc = link_libc });
+    cli_mod.addImport("zig_agent", agent);
+    const data_mod = b.createModule(.{ .root_source_file = b.path("conformance/selftest_data.zig"), .target = target, .optimize = optimize });
+    _ = exe(b, "zig-agent-selftest", "selftest/main.zig", target, optimize, link_libc, use_lld, &.{ .{ "zig_agent", agent }, .{ "replay", replay_mod }, .{ "zig_agent_cli", cli_mod }, .{ "selftest_data", data_mod } });
 
     // zig build conformance: replay every recorded scenario against the CLI
     // and the C ABI, behind the loopback-only guard.
@@ -69,8 +79,10 @@ pub fn build(b: *std.Build) void {
         .link_libc = link_libc,
         .imports = &.{ .{ .name = "zig_toml", .module = toml }, .{ .name = "agent_os", .module = os_mod } },
     }), .use_llvm = if (use_lld) true else null, .use_lld = if (use_lld) true else null });
+    const os_tests = b.addTest(.{ .root_module = os_mod, .use_llvm = if (use_lld) true else null, .use_lld = if (use_lld) true else null });
     const test_step = b.step("test", "Run the unit tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
+    test_step.dependOn(&b.addRunArtifact(os_tests).step);
     test_step.dependOn(&b.addRunArtifact(replay_tests).step);
 }
 

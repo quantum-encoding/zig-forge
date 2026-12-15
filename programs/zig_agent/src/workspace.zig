@@ -2,7 +2,7 @@
 //! (spec 11 §1.3, spec 07 §1.13). Path resolution goes through `os` only.
 
 const std = @import("std");
-const os = @import("os.zig");
+const os = @import("agent_os");
 const permissions = @import("permissions.zig");
 const guard = @import("guard.zig");
 const Allocator = std.mem.Allocator;

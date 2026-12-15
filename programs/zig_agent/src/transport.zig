@@ -8,7 +8,7 @@
 const std = @import("std");
 const hs = @import("http_sentinel");
 const host = @import("host.zig");
-const os = @import("os.zig");
+const os = @import("agent_os");
 const Allocator = std.mem.Allocator;
 
 const has_net_read = @hasField(std.Io.VTable, "netRead");

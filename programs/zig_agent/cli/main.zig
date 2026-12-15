@@ -242,12 +242,13 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     var it = std.process.Args.Iterator.init(init.args);
     while (it.next()) |x| argv.append(ar, x) catch return 2;
     const env = envMap(ar, init.environ) catch return 2;
-    return run(ar, argv.items, env) catch |e| {
+    return run(ar, argv.items, env, 1) catch |e| {
         die(1, "{s}", .{@errorName(e)});
     };
 }
 
-fn run(ar: Allocator, argv: []const []const u8, env: []const [2][]const u8) !u8 {
+/// One CLI invocation: `argv[0]` is the program name; the report goes to `out_fd`.
+pub fn run(ar: Allocator, argv: []const []const u8, env: []const [2][]const u8, out_fd: os.fd_t) !u8 {
     var args = parseArgs(ar, argv);
     if (args.confirm_action != null) {
         if (args.session == null) die(2, "--confirm-action needs --session <id>", .{});
@@ -512,7 +513,7 @@ fn run(ar: Allocator, argv: []const []const u8, env: []const [2][]const u8) !u8 
             try out.raw(",\"ticks\":[],\"chronos_warnings\":[]");
         } else stderrWrite(try std.fmt.allocPrint(ar, "[parked {s} — {s} — resume with --confirm-action {s} --session {s}]\n", .{ p.st.tool, p.st.description, p.st.id, agent.sessionId() orelse "" }));
         try out.byte('}');
-        try os.writeAll(1, out.items());
+        try os.writeAll(out_fd, out.items());
         return 3;
     }
     if (host_error) |e| {
@@ -524,7 +525,7 @@ fn run(ar: Allocator, argv: []const []const u8, env: []const [2][]const u8) !u8 
             try out.raw(",\"error\":");
             try out.str(e);
             try out.byte('}');
-            try os.writeAll(1, out.items());
+            try os.writeAll(out_fd, out.items());
         } else stderrWrite(try std.fmt.allocPrint(ar, "error: {s}\n", .{e}));
         return 1;
     }
@@ -573,10 +574,10 @@ fn run(ar: Allocator, argv: []const []const u8, env: []const [2][]const u8) !u8 
         try out.raw(",\"verified\":");
         try out.boolean(v.code_edits == 0);
         try out.raw(",\"bounced\":false},\"kept_running\":[]}");
-        try os.writeAll(1, out.items());
+        try os.writeAll(out_fd, out.items());
     } else {
-        try os.writeAll(1, collector.text.items);
-        if (collector.text.items.len > 0) try os.writeAll(1, "\n");
+        try os.writeAll(out_fd, collector.text.items);
+        if (collector.text.items.len > 0) try os.writeAll(out_fd, "\n");
         if (agent.sessionId()) |sid| stderrWrite(try std.fmt.allocPrint(ar, "[session {s} — resume with --session]\n", .{sid}));
     }
     // an ADK host reports the run's failure in band (errorCode), not in its exit

@@ -4,7 +4,7 @@
 //! prompt at all.
 
 const std = @import("std");
-const os = @import("os.zig");
+const os = @import("agent_os");
 const ws = @import("workspace.zig");
 const Allocator = std.mem.Allocator;
 

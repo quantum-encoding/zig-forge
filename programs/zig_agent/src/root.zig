@@ -1,7 +1,7 @@
 //! zig_agent: a pure-Zig agent runtime. See README.md for the host interface.
 
 pub const json = @import("json.zig");
-pub const os = @import("os.zig");
+pub const os = @import("agent_os");
 pub const types = @import("types.zig");
 pub const events = @import("events.zig");
 pub const xml = @import("xml.zig");

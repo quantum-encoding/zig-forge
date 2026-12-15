@@ -4,7 +4,7 @@
 
 const std = @import("std");
 const events = @import("events.zig");
-const os = @import("os.zig");
+const os = @import("agent_os");
 
 pub const Clock = struct {
     ctx: ?*anyopaque = null,

@@ -75,7 +75,7 @@ pub fn describe(buf: []u8, err: anyerror) []const u8 {
 }
 
 inline fn lcheck(rc: usize) Error!usize {
-    const e = linux.E.init(rc);
+    const e = linux.errno(rc);
     if (e == .SUCCESS) return rc;
     return fromE(e);
 }
@@ -472,6 +472,32 @@ fn childExec(opts: SpawnOptions, errfd: fd_t) noreturn {
     childFail(errfd, error.Other);
 }
 
+/// fork without exec: returns 0 in the child, which starts in `cwd` with the
+/// three descriptors in place, in a process group of its own, and must leave
+/// through `exitNow`.
+pub fn forkChild(cwd: [*:0]const u8, stdin: fd_t, stdout: fd_t, stderr: fd_t) Error!pid_t {
+    const pid: pid_t = if (is_linux) blk: {
+        const rc = linux.fork();
+        break :blk @intCast(@as(isize, @bitCast(try lcheck(rc))));
+    } else blk: {
+        const rc = c.fork();
+        if (rc < 0) return fromE(@enumFromInt(c._errno().*));
+        break :blk rc;
+    };
+    if (pid != 0) return pid;
+    if (is_linux) _ = linux.setpgid(0, 0) else _ = c.setpgid(0, 0);
+    const rc = if (is_linux) lcheck(linux.chdir(cwd)) else ccheck(c.chdir(cwd));
+    _ = rc catch exitNow(126);
+    const fds = [_]fd_t{ stdin, stdout, stderr };
+    for (fds, 0..) |fd, i| {
+        const target: fd_t = @intCast(i);
+        if (fd == target) continue;
+        const r = if (is_linux) lcheck(linux.dup3(fd, target, 0)) else ccheck(c.dup2(fd, target));
+        _ = r catch exitNow(126);
+    }
+    return 0;
+}
+
 fn childFail(errfd: fd_t, e: Error) noreturn {
     var n: u32 = 255;
     inline for (table) |t| if (e == t.err) {
@@ -495,8 +521,9 @@ pub fn waitpid(pid: pid_t, nohang: bool) Error!?Status {
     var status: u32 = 0;
     while (true) {
         const r = if (is_linux) blk: {
+            // the raw syscall: wait4's status pointer type differs between std versions
             var st: u32 = 0;
-            const rc = lcheck(linux.wait4(pid, &st, if (nohang) linux.W.NOHANG else 0, null));
+            const rc = lcheck(linux.syscall4(.wait4, @bitCast(@as(isize, pid)), @intFromPtr(&st), if (nohang) linux.W.NOHANG else 0, 0));
             status = st;
             break :blk rc;
         } else blk: {

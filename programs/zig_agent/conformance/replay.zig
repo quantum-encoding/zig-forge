@@ -632,7 +632,7 @@ fn exists(ar: Allocator, path: []const u8) bool {
     return true;
 }
 
-fn mkdirP(ar: Allocator, path: []const u8) !void {
+pub fn mkdirP(ar: Allocator, path: []const u8) !void {
     var i: usize = 1;
     while (i <= path.len) : (i += 1) {
         if (i == path.len or path[i] == '/') {
@@ -690,11 +690,24 @@ fn canonical(ar: Allocator, path: []const u8) ![]const u8 {
 
 // ------------------------------------------------------------------ one scenario
 
-const Opts = struct { scenarios: []const u8, cli: []const u8, ffi_driver: ?[]const u8, keep: bool, tmp: []const u8, verbose: bool };
+/// Runs the CLI in a forked copy of this process instead of exec'ing `cli`:
+/// argv (argv[0] included) and the environment, returns the exit code.
+pub const InProcess = *const fn (ar: Allocator, argv: []const []const u8, env: []const [2][]const u8) u8;
+
+pub const Opts = struct {
+    scenarios: []const u8,
+    cli: []const u8,
+    ffi_driver: ?[]const u8,
+    keep: bool,
+    tmp: []const u8,
+    verbose: bool,
+    in_process: ?InProcess = null,
+    run_timeout_s: u64 = 120,
+};
 
 const Candidate = struct { events: []const []const u8, stdout: []const u8, exit: u8, adk: [3]?[]const u8 = .{ null, null, null } };
 
-const Outcome = struct { pass: bool, notes: std.ArrayList([]const u8) = .empty };
+pub const Outcome = struct { pass: bool, notes: std.ArrayList([]const u8) = .empty };
 
 fn note(ar: Allocator, o: *Outcome, comptime fmt: []const u8, args: anytype) void {
     o.pass = false;
@@ -708,7 +721,7 @@ fn expandAll(ar: Allocator, s: []const u8, subst: []const [2][]const u8) ![]cons
 }
 
 /// Spawn the candidate and serve until it exits.
-fn runChild(ar: Allocator, srv: *Server, argv: []const []const u8, env: []const []const u8, cwd: []const u8, stdout_path: []const u8, stderr_path: []const u8) !u8 {
+fn runChild(ar: Allocator, opts: Opts, srv: *Server, argv: []const []const u8, env: []const []const u8, cwd: []const u8, stdout_path: []const u8, stderr_path: []const u8) !u8 {
     var av: std.ArrayList(?[*:0]const u8) = .empty;
     for (argv) |a| try av.append(ar, try ar.dupeSentinel(u8, a, 0));
     try av.append(ar, null);
@@ -721,14 +734,26 @@ fn runChild(ar: Allocator, srv: *Server, argv: []const []const u8, env: []const 
     defer os.close(err);
     const devnull = try os.openat(os.AT_FDCWD, "/dev/null", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     defer os.close(devnull);
-    const pid = try os.spawn(.{ .argv = @ptrCast(av.items.ptr), .envp = @ptrCast(ev.items.ptr), .cwd = try ar.dupeSentinel(u8, cwd, 0), .stdin = devnull, .stdout = out, .stderr = err });
+    const cwd_z = try ar.dupeSentinel(u8, cwd, 0);
+    const pid = if (opts.in_process != null and std.mem.eql(u8, argv[0], opts.cli)) blk: {
+        const p = try os.forkChild(cwd_z, devnull, out, err);
+        if (p == 0) {
+            var pairs: std.ArrayList([2][]const u8) = .empty;
+            for (env) |e| {
+                const eq = std.mem.indexOfScalar(u8, e, '=') orelse continue;
+                pairs.append(ar, .{ e[0..eq], e[eq + 1 ..] }) catch os.exitNow(125);
+            }
+            os.exitNow(opts.in_process.?(ar, argv, pairs.items));
+        }
+        break :blk p;
+    } else try os.spawn(.{ .argv = @ptrCast(av.items.ptr), .envp = @ptrCast(ev.items.ptr), .cwd = cwd_z, .stdin = devnull, .stdout = out, .stderr = err });
     const start = os.monotonicNs();
     var status: ?os.Status = null;
     while (true) {
         try srv.step(10);
         if (status == null) status = os.waitpid(pid, true) catch .{ .signaled = 0 };
         if (status != null and !srv.busy()) break;
-        if (os.monotonicNs() - start > 120 * std.time.ns_per_s) {
+        if (os.monotonicNs() - start > opts.run_timeout_s * std.time.ns_per_s) {
             os.killGroup(pid);
             os.killPid(pid);
             _ = os.waitpid(pid, false) catch {};
@@ -914,7 +939,7 @@ fn urlsOk(s: []const u8, mine: []const u8) bool {
     return true;
 }
 
-fn runScenario(gpa: Allocator, opts: Opts, name: []const u8) !Outcome {
+pub fn runScenario(gpa: Allocator, opts: Opts, name: []const u8) !Outcome {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     // the arena outlives the outcome notes; freed by the process
     const ar = arena_state.allocator();
@@ -1088,7 +1113,7 @@ fn runScenario(gpa: Allocator, opts: Opts, name: []const u8) !Outcome {
             note(ar, &o, "loopback guard refused the run: {s}", .{bad});
             return o;
         }
-        const code = try runChild(ar, &srv, argv.items, env.items, work, stdout_path, stderr_path);
+        const code = try runChild(ar, opts, &srv, argv.items, env.items, work, stdout_path, stderr_path);
         const stdout = readAll(ar, stdout_path) catch "";
         const events_text = readAll(ar, events_path) catch "";
         if (opts.verbose) {
@@ -1198,7 +1223,7 @@ fn runScenario(gpa: Allocator, opts: Opts, name: []const u8) !Outcome {
 }
 
 /// Remove a scratch tree this program created (files it wrote, nothing else).
-fn removeTree(ar: Allocator, path: []const u8) void {
+pub fn removeTree(ar: Allocator, path: []const u8) void {
     const entries = os.listDir(ar, ar.dupeSentinel(u8, path, 0) catch return) catch return;
     for (entries) |e| {
         const p = std.fmt.allocPrint(ar, "{s}/{s}", .{ path, e.name }) catch continue;
