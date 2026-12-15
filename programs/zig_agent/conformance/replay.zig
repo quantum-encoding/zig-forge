@@ -1308,3 +1308,15 @@ test "masker numbers uuids and masks timings" {
     const t = try m.text("{\"id\":\"0b6a1c2e-1111-4222-8333-444455556666\",\"ttft_ms\":12,\"x\":\"127.0.0.1:5432\"}");
     try std.testing.expectEqualStrings("{\"id\":\"<UUID_1>\",\"ttft_ms\":\"<MS>\",\"x\":\"127.0.0.1:<PORT>\"}", t);
 }
+
+test "loopback guard refuses every address but this server and the dead proxy port" {
+    const mine = "127.0.0.1:5555";
+    try std.testing.expect(urlsOk("--base-url http://127.0.0.1:5555/v1", mine));
+    try std.testing.expect(urlsOk("HTTPS_PROXY=http://127.0.0.1:9", mine));
+    try std.testing.expect(urlsOk("no url here", mine));
+    try std.testing.expect(!urlsOk("https://api.example.com/v1", mine));
+    try std.testing.expect(!urlsOk("http://127.0.0.1:6666/v1", mine));
+    try std.testing.expect(!urlsOk("http://localhost:5555/v1", mine));
+    try std.testing.expect(!urlsOk("{\"base_url\":\"http://192.0.2.1:5555\"}", mine));
+    try std.testing.expect(guardLoopback(&.{ "zig-agent", "--base-url", "http://127.0.0.1:5555/v1" }, &.{"OPENAI_BASE_URL=https://api.example.com"}, "", 5555) != null);
+}

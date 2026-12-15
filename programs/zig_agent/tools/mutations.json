@@ -1,0 +1,197 @@
+[
+ {
+  "id": "openai-stream-options",
+  "file": "src/dialects.zig",
+  "old": "\\\"stream\\\":true,\\\"stream_options\\\":{\\\"include_usage\\\":true},",
+  "new": "\\\"stream\\\":true,",
+  "guards": [
+   "plain_text"
+  ]
+ },
+ {
+  "id": "quantum-idempotency-key",
+  "file": "src/dialects.zig",
+  "old": ".name = \"idempotency-key\"",
+  "new": ".name = \"x-idempotency\"",
+  "guards": [
+   "quantum_plain_text"
+  ]
+ },
+ {
+  "id": "gemini-key-header",
+  "file": "src/dialects.zig",
+  "old": ".name = \"x-goog-api-key\"",
+  "new": ".name = \"x-goog-key\"",
+  "guards": [
+   "gemini_plain_text"
+  ]
+ },
+ {
+  "id": "json-integral-float",
+  "file": "src/json.zig",
+  "old": "try list.appendSlice(gpa, \".0\");",
+  "new": "try list.appendSlice(gpa, \"\");",
+  "guards": [
+   "plain_text",
+   "unit"
+  ]
+ },
+ {
+  "id": "json-zero-float",
+  "file": "src/json.zig",
+  "old": "if (nd == 1 and digits[0] == '0') return list.appendSlice(gpa, \"0.0\");",
+  "new": "if (nd == 1 and digits[0] == '0') return list.appendSlice(gpa, \"0\");",
+  "guards": [
+   "plain_text"
+  ]
+ },
+ {
+  "id": "guard-inline-program",
+  "file": "src/guard.zig",
+  "old": "return needs(c, \"inline code via `{s}` can't be statically screened",
+  "new": "return needs(c, \"inline code via `{s}` cannot be statically screened",
+  "guards": [
+   "approval_allow"
+  ]
+ },
+ {
+  "id": "display-quoting",
+  "file": "src/permissions.zig",
+  "old": "        try out.append(arena, '\\'');\n        var k: usize = 0;",
+  "new": "        try out.append(arena, '\"');\n        var k: usize = 0;",
+  "guards": [
+   "approval_allow"
+  ]
+ },
+ {
+  "id": "compaction-soft-84",
+  "file": "src/compaction.zig",
+  "old": ".soft = hard * 84 / 100,",
+  "new": ".soft = hard * 95 / 100,",
+  "guards": [
+   "compaction_tier1",
+   "compaction_tier2",
+   "context_overflow_compaction",
+   "unit"
+  ]
+ },
+ {
+  "id": "retry-cap",
+  "file": "src/agent.zig",
+  "old": "if (retryable and sends < 7) {",
+  "new": "if (retryable and sends < 1) {",
+  "guards": [
+   "provider_retry"
+  ]
+ },
+ {
+  "id": "cost-ceiling-text",
+  "file": "src/agent.zig",
+  "old": "\"Session cost ceiling reached (",
+  "new": "\"Cost ceiling reached (",
+  "guards": [
+   "budget"
+  ]
+ },
+ {
+  "id": "probe-max-model-len",
+  "file": "src/agent.zig",
+  "old": "json.getU64(e, \"max_model_len\")",
+  "new": "json.getU64(e, \"max_len\")",
+  "guards": [
+   "context_exceeded"
+  ]
+ },
+ {
+  "id": "usage-cached-tokens",
+  "file": "src/dialects.zig",
+  "old": "present(d, \"cached_tokens\")",
+  "new": "present(d, \"cache_tokens\")",
+  "guards": [
+   "usage_cache"
+  ]
+ },
+ {
+  "id": "stream-final-progress",
+  "file": "src/stream.zig",
+  "old": "if (!slot.restarted and slot.chars > slot.sent_chars) a.progress(",
+  "new": "if (false and !slot.restarted and slot.chars > slot.sent_chars) a.progress(",
+  "guards": [
+   "tool_call_one"
+  ]
+ },
+ {
+  "id": "xml-amp-entity",
+  "file": "src/xml.zig",
+  "old": ".{ \"&amp;\", \"&\" },",
+  "new": ".{ \"&amp;\", \"&amp;\" },",
+  "guards": [
+   "xml_tool_recovery",
+   "unit"
+  ]
+ },
+ {
+  "id": "exec-allowlist-text",
+  "file": "src/exec.zig",
+  "old": "\"run_command: command not in allowlist: {s}\"",
+  "new": "\"run_command: not allowed: {s}\"",
+  "guards": [
+   "builtins_tour"
+  ]
+ },
+ {
+  "id": "reject-reason",
+  "file": "cli/main.zig",
+  "old": ".{ .reject = .{ .reason = \"User rejected this action.\" } };",
+  "new": ".{ .reject = .{ .reason = \"Rejected.\" } };",
+  "guards": [
+   "approval_deny"
+  ]
+ },
+ {
+  "id": "resume-usage-baseline",
+  "file": "cli/main.zig",
+  "old": "s.turnStartTotals() else s.totals();",
+  "new": "s.totals() else s.totals();",
+  "guards": [
+   "approval_allow"
+  ]
+ },
+ {
+  "id": "pricing-gemini-flash",
+  "file": "src/pricing.zig",
+  "old": ".{ .id = \"gemini-3.8-flash\", .provider = G, .route = .google_genai, .rates = .{ .input = 1.5,",
+  "new": ".{ .id = \"gemini-3.8-flash\", .provider = G, .route = .google_genai, .rates = .{ .input = 1.25,",
+  "guards": [
+   "gemini_plain_text",
+   "gemini_tool_call"
+  ]
+ },
+ {
+  "id": "adk-finish-reason",
+  "file": "src/adk.zig",
+  "old": "if (eql(u8, s, x)) return \"STOP\";",
+  "new": "if (eql(u8, s, x)) return \"END\";",
+  "guards": [
+   "adk_plain_text"
+  ]
+ },
+ {
+  "id": "ffi-rc-cancelled",
+  "file": "src/ffi.zig",
+  "old": "pub const rc_cancelled: c_int = 4;",
+  "new": "pub const rc_cancelled: c_int = 3;",
+  "guards": [
+   "ffi_cancel"
+  ]
+ },
+ {
+  "id": "replay-loopback-guard",
+  "file": "conformance/replay.zig",
+  "old": "if (!std.mem.eql(u8, host, mine) and !std.mem.eql(u8, host, \"127.0.0.1:9\")) return false;",
+  "new": "if (!std.mem.eql(u8, host, mine) and !std.mem.eql(u8, host, \"127.0.0.1:9\") and host.len == 0) return false;",
+  "guards": [
+   "unit"
+  ]
+ }
+]

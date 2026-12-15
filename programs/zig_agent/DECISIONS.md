@@ -1,0 +1,30 @@
+# Decisions
+
+Where the spec or the brief left a choice open: the question, the choice, why. One line each.
+
+| Question | Choice | Why |
+|---|---|---|
+| `postSseStream` or the client underneath it? | Drive `HttpClient.initWithIo`'s public `std.http.Client` and frame with `http_sentinel.sse.Parser` | `postSseStream` reports neither the status before the body, `Retry-After` nor `X-QAI-Request-Id`, and reads without the wake pipe; the promoted surface is still the one used |
+| How does one thread see `cancel` during a blocked read? | `std.Io.Threaded.init_single_threaded` wrapped by an Io whose net read polls the socket and the agent's wake pipe (≤ 200 ms ticks) before every read | Zigix: signals do not interrupt `poll`/`read`, `O_NONBLOCK` is not relied on |
+| HTTPS trust anchors | `--ca-bundle FILE` (CLI) / `ca_bundle_pem` (C ABI) through `http_sentinel.ca`; no trust-store scan | Zigix has no trust store; the promoted `ca` module loads PEM only |
+| Session store shape for `--db P` | `P` is a directory of `<id>.jsonl` logs (dir 0700, files 0600); `--db none` keeps the session in memory | Spec decision: one log per session, one writer per log; no SQLite |
+| Default session dir | `$XDG_DATA_HOME/zig-agent/sessions`, else `$HOME/.local/share/zig-agent/sessions` | Spec 12 marks the name `[open]`; not the Rust's `rust-agent/agent.db` |
+| `--api-format gemini` | Public `generateContent` with `x-goog-api-key` (spec 05 §3.1); `GEMINI_API_KEY` by default | The brief's lane; Vertex is left out |
+| Gemini goldens say `"backend":"vertex","provider":"vertex"` | The comparator reads them as `gemini`/`gemini` in `result.json` only | The goldens were recorded on Vertex and the README sanctions replacing that lane |
+| ADK goldens come from the launcher's HTTP routes | `zig-agent --adk APP:USER --adk-sse F --adk-trace F --adk-session F` writes the three bodies; the replayer maps the profile (model, `[tools] builtin`, tier) to flags and gives the splash lane a key | A v1 runtime has no HTTP host; the artifacts are byte-compared as served |
+| Exit code in ADK mode | 0 once the ADK files are written | An ADK host reports a failed run in band (`errorCode`); the launcher golden exits 0 |
+| System prompt of embedding hosts | The C ABI and ADK hosts append the page-context rule (`za.context.page_context_rule`); the CLI sends none unless context files exist | The rule appears verbatim in every `ffi_*` and `adk_*` request golden and in no CLI golden |
+| `run_command` primary value for permission rules | The consent-form display of the argv stages (`python3 -c 'print(1)'`) | Rules are written against what the operator reads on the card |
+| `--json` usage on a `--confirm-action` resume | Counted from the turn's operator message (the parked turn's start); a new prompt on `--session` counts from the run's start | Both shapes are in the goldens (`approval_*`, `tier_change_mid_turn` vs `session_resume`) |
+| Child environment allowlist | The names the spec text gives, the language toolchains', proxy and CA variables, `LC_*`/`XDG_*`/`BATON_*`; secret-shaped names always dropped; `PATH` absolute entries only; `PYTHONUNBUFFERED=1` | The 121-name list sits in the spec's reviewer-only sources |
+| Atomic writes without `O_EXCL` | 128-bit random temp name, `O_NOFOLLOW`, fsync, `renameat`; unlink on failure | Zigix: no `O_EXCL` as a correctness mechanism |
+| Background jobs, `RUST_AGENT_COMMAND` tagging, `/proc` sweeps | None; a command's every stage runs in its own process group, killed at the deadline or on cancel | Brief: no background jobs in v1 |
+| Fork-bomb rule | Structural: any `N(){ N\|N& };N`, whitespace ignored | Catches every name, not one spelling; the repo's leak scanner refuses the literal pattern |
+| JSON Schema `pattern` | Not checked | No regex engine in `std`; spec 06 §1.4: without one, a pattern checks nothing |
+| `todo_write` (SHOULD) and its end-of-turn guard | Not built | Outside the conformance set; a model that calls it gets the unknown-tool reply |
+| `--approvals auto` / `judge` | Refused with exit 2 and a pointer to `reject`/`park` | Spec 07 leaves the judge out |
+| Verify-on-stop | Not built; `verification` reports code edits as `not verified` | Spec 03 leaves it out of the runtime and `[open]` for the CLI host; the goldens need only the no-edit and doc-only shapes |
+| Rate card | The models spec 09 names, with their schedules; any other model is `unpriced` | The full card lives in the reviewer-only sources |
+| Replayer dependencies | `src/os.zig` (std-only syscalls) and the promoted `zig_toml` for launcher profiles, not `std.Io` processes/sockets | `std.Io`'s process and socket APIs differ between 0.16 and 0.17; both builds must replay |
+| Self-test without exec | The runtime runs in a forked copy of `zig-agent-selftest` through the CLI's own `run`; the scripted provider runs in the parent; six scenarios embedded | One thread per process; Zigix has `fork`; nothing to install beside the binary |
+| Known divergences in the goldens | Applied to the golden side only: quantum reasoning tokens (+4 output tokens), the allowlist refusal text cut at its first ` — ` | `conformance/README.md` documents both |
