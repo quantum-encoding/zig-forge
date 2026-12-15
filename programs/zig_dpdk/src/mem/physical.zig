@@ -28,14 +28,18 @@ fn linuxVirtToPhys(virt: usize) u64 {
     const page_size: usize = 4096;
     const vpn = virt / page_size;
 
-    // Each pagemap entry is 8 bytes, indexed by virtual page number
-    const fd = std.posix.openat(std.posix.AT.FDCWD, "/proc/self/pagemap", .{ .ACCMODE = .RDONLY }, 0) catch return 0;
-    defer _ = std.c.close(fd);
+    // Each pagemap entry is 8 bytes, indexed by virtual page number.
+    // Raw syscalls: glibc and musl disagree on the name of 64-bit pread.
+    const linux = std.os.linux;
+    const fd_rc = linux.open("/proc/self/pagemap", .{ .ACCMODE = .RDONLY }, 0);
+    if (@as(isize, @bitCast(fd_rc)) < 0) return 0;
+    const fd: i32 = @intCast(fd_rc);
+    defer _ = linux.close(fd);
 
     const seek_offset: i64 = @intCast(vpn * 8);
 
     var buf: [8]u8 = undefined;
-    const n = std.c.pread64(fd, &buf, 8, seek_offset);
+    const n = linux.pread(fd, &buf, 8, seek_offset);
     if (n != 8) return 0;
 
     const entry = std.mem.readInt(u64, &buf, .little);

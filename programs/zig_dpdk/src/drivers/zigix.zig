@@ -26,7 +26,7 @@ const MBufPool = mbuf_mod.MBufPool;
 /// A full hardware fence (mfence) would be needed on weakly-ordered archs,
 /// but zcnet only runs on x86_64 Zigix.
 inline fn compilerFence() void {
-    asm volatile ("" ::: "memory");
+    asm volatile ("" ::: .{ .memory = true });
 }
 
 const RING_SIZE = platform.RING_SIZE;

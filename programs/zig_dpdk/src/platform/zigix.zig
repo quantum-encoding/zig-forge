@@ -147,7 +147,7 @@ inline fn syscall0(nr: u64) isize {
     return asm volatile ("int $0x80"
         : [ret] "={rax}" (-> isize),
         : [nr] "{rax}" (nr),
-        : "memory"
+        : .{ .memory = true }
     );
 }
 

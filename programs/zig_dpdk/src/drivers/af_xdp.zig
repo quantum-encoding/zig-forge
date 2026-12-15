@@ -36,6 +36,7 @@ const XDP_UMEM_FILL_RING: u32 = 5;
 const XDP_UMEM_COMPLETION_RING: u32 = 6;
 
 // Bind flags
+const XDP_COPY: u16 = 1 << 1;
 const XDP_ZEROCOPY: u16 = 1 << 2;
 const XDP_USE_NEED_WAKEUP: u16 = 1 << 3;
 
@@ -64,6 +65,10 @@ const BPF_MAP_TYPE_XSKMAP: u32 = 17;
 const BPF_PROG_TYPE_XDP: u32 = 6;
 const BPF_ANY: u64 = 0;
 const BPF_XDP: u32 = 37; // attach type
+
+// XDP attach flags (include/uapi/linux/if_link.h)
+const XDP_FLAGS_SKB_MODE: u32 = 1 << 1;
+const XDP_FLAGS_DRV_MODE: u32 = 1 << 2;
 
 // Frame configuration
 pub const DEFAULT_RING_SIZE: u32 = 2048;
@@ -244,6 +249,15 @@ const AfXdpQueueData = struct {
 
 // ── Device State ─────────────────────────────────────────────────────
 
+/// How the XDP program is attached to the interface.
+pub const AttachMode = enum {
+    /// Run by the NIC driver on its receive path. Needed for zero-copy.
+    native,
+    /// Run by the kernel's generic hook after the driver has built an skb:
+    /// works with any driver, costs a copy and an skb per packet.
+    generic,
+};
+
 const AfXdpDevice = struct {
     dev: pmd.Device,
     pool: MBufPool,
@@ -251,6 +265,7 @@ const AfXdpDevice = struct {
     xsk_map_fd: i32,
     xdp_link_fd: i32,
     ifindex: u32,
+    attach_mode: AttachMode,
     queue_data: [config.max_queues_per_port]AfXdpQueueData,
 };
 
@@ -299,10 +314,25 @@ fn afxdpInit(dev_config: *pmd.DeviceConfig) pmd.PmdError!*pmd.Device {
     afdev.xdp_prog_fd = linuxLoadXdpProgram(afdev.xsk_map_fd) orelse
         return pmd.PmdError.XdpProgramLoadFailed;
 
-    afdev.xdp_link_fd = linuxAttachXdpProgram(afdev.xdp_prog_fd, ifindex) orelse
-        return pmd.PmdError.XdpProgramLoadFailed;
+    // The NIC driver's own hook first. A driver without one, or one whose
+    // current settings rule it out, refuses; the generic hook then works with
+    // any driver, in copy mode.
+    if (linuxAttachXdpProgram(afdev.xdp_prog_fd, ifindex, XDP_FLAGS_DRV_MODE)) |link_fd| {
+        afdev.xdp_link_fd = link_fd;
+        afdev.attach_mode = .native;
+    } else {
+        std.debug.print(
+            "af_xdp: the driver refused native XDP; trying the generic hook (copy mode).\n" ++
+                "af_xdp: gve accepts it with: ethtool -G <iface> rx-buf-len 2048; ethtool -K <iface> rx-gro-hw off; RX = TX queue counts of at most half the maximum\n",
+            .{},
+        );
+        afdev.xdp_link_fd = linuxAttachXdpProgram(afdev.xdp_prog_fd, ifindex, XDP_FLAGS_SKB_MODE) orelse
+            return pmd.PmdError.XdpProgramLoadFailed;
+        afdev.attach_mode = .generic;
+    }
 
     afdev.ifindex = ifindex;
+    afdev.dev.mac_addr = linuxGetMac(&dev_config.iface_name) orelse .{};
 
     // Set up one XDP socket per RX queue
     const num_queues = dev_config.num_rx_queues;
@@ -328,7 +358,7 @@ fn afxdpInit(dev_config: *pmd.DeviceConfig) pmd.PmdError!*pmd.Device {
         linuxMapRings(q.xsk_fd, ring_size, q) catch
             return pmd.PmdError.QueueSetupFailed;
 
-        linuxBindXsk(q.xsk_fd, ifindex, queue_id) catch
+        linuxBindXsk(q.xsk_fd, ifindex, queue_id, afdev.attach_mode) catch
             return pmd.PmdError.BindFailed;
 
         // Add socket to XSKMAP
@@ -533,6 +563,28 @@ fn afxdpStop(device: *pmd.Device) void {
     afdev.pool.destroy();
 }
 
+/// How the XDP program is attached to `device`'s interface.
+pub fn attachMode(device: *pmd.Device) AttachMode {
+    const afdev: *AfXdpDevice = @fieldParentPtr("dev", device);
+    return afdev.attach_mode;
+}
+
+/// Whether the kernel bound queue `queue_id`'s socket zero-copy (the NIC
+/// driver reads and writes UMEM frames directly) or in copy mode. Null if the
+/// kernel does not report it. getsockopt(SOL_XDP, XDP_OPTIONS), Linux 5.3+.
+pub fn queueZeroCopy(device: *pmd.Device, queue_id: u8) ?bool {
+    if (comptime builtin.os.tag != .linux) return null;
+    if (queue_id >= device.num_rx_queues) return null;
+    const afdev: *AfXdpDevice = @fieldParentPtr("dev", device);
+    const XDP_OPTIONS: u32 = 8;
+    const XDP_OPTIONS_ZEROCOPY: u32 = 1 << 0;
+    var flags: u32 = 0;
+    var len: u32 = @sizeOf(u32);
+    const rc = std.os.linux.getsockopt(afdev.queue_data[queue_id].xsk_fd, SOL_XDP, XDP_OPTIONS, @ptrCast(&flags), &len);
+    if (@as(isize, @bitCast(rc)) < 0) return null;
+    return flags & XDP_OPTIONS_ZEROCOPY != 0;
+}
+
 fn afxdpStats(device: *const pmd.Device) stats_mod.PortStats {
     return device.stats;
 }
@@ -627,8 +679,8 @@ fn linuxMapRings(fd: i32, ring_size: u32, q: *AfXdpQueueData) !void {
     if (@as(isize, @bitCast(grc)) < 0) return error.GetsockoptFailed;
 
     // mmap each ring
-    const prot: u32 = @bitCast(linux.PROT{ .READ = true, .WRITE = true });
-    const flags: u32 = @bitCast(linux.MAP{ .TYPE = .SHARED, .POPULATE = true });
+    const prot = linux.PROT{ .READ = true, .WRITE = true };
+    const flags = linux.MAP{ .TYPE = .SHARED, .POPULATE = true };
 
     // RX ring
     const rx_size = offsets.rx.desc + @as(u64, ring_size) * @sizeOf(XdpDesc);
@@ -666,7 +718,7 @@ fn setupRingPointers(comptime T: type, ring: *XskRing(T), base: usize, off: *con
     ring.cached_cons = 0;
 }
 
-fn linuxBindXsk(fd: i32, ifindex: u32, queue_id: u32) !void {
+fn linuxBindXsk(fd: i32, ifindex: u32, queue_id: u32, attach_mode: AttachMode) !void {
     if (comptime builtin.os.tag != .linux) return error.NotSupported;
     const linux = std.os.linux;
 
@@ -674,31 +726,57 @@ fn linuxBindXsk(fd: i32, ifindex: u32, queue_id: u32) !void {
     addr.family = AF_XDP;
     addr.ifindex = ifindex;
     addr.queue_id = queue_id;
-    addr.flags = XDP_USE_NEED_WAKEUP | XDP_ZEROCOPY;
 
-    var rc = linux.bind(@intCast(fd), @ptrCast(&addr), @sizeOf(SockaddrXdp));
+    // Zero-copy only under the driver's own hook. Under the generic hook a
+    // driver may still accept a zero-copy bind (gve does), and then nothing
+    // drains the TX ring: its zero-copy transmit path exists only while its
+    // own XDP program is installed.
+    if (attach_mode == .native) {
+        addr.flags = XDP_USE_NEED_WAKEUP | XDP_ZEROCOPY;
+        const rc = linux.bind(@intCast(fd), @ptrCast(&addr), @sizeOf(SockaddrXdp));
+        if (@as(isize, @bitCast(rc)) >= 0) return;
+    }
+    addr.flags = XDP_USE_NEED_WAKEUP | XDP_COPY;
+    const rc = linux.bind(@intCast(fd), @ptrCast(&addr), @sizeOf(SockaddrXdp));
     if (@as(isize, @bitCast(rc)) < 0) {
-        // Retry without zero-copy (some drivers don't support it)
-        addr.flags = XDP_USE_NEED_WAKEUP;
-        rc = linux.bind(@intCast(fd), @ptrCast(&addr), @sizeOf(SockaddrXdp));
-        if (@as(isize, @bitCast(rc)) < 0) return error.BindFailed;
+        std.debug.print("af_xdp: bind to queue {d} failed: errno {d}\n", .{ queue_id, -@as(isize, @bitCast(rc)) });
+        return error.BindFailed;
     }
 }
 
 fn linuxCreateXskMap(max_queues: u8) ?i32 {
     if (comptime builtin.os.tag != .linux) return null;
-    return linuxBpfSyscall(BPF_MAP_CREATE, &bpfMapCreateAttr(max_queues));
+    return linuxBpfSyscall(BPF_MAP_CREATE, &bpfMapCreateAttr(max_queues), "create XSKMAP (BPF_MAP_CREATE)");
 }
 
 fn linuxLoadXdpProgram(map_fd: i32) ?i32 {
     if (comptime builtin.os.tag != .linux) return null;
     var prog = xdpRedirectProgram(map_fd);
-    return linuxBpfSyscall(BPF_PROG_LOAD, &bpfProgLoadAttr(&prog));
+    return linuxBpfSyscall(BPF_PROG_LOAD, &bpfProgLoadAttr(&prog), "load XDP program (BPF_PROG_LOAD)");
 }
 
-fn linuxAttachXdpProgram(prog_fd: i32, ifindex: u32) ?i32 {
+fn linuxAttachXdpProgram(prog_fd: i32, ifindex: u32, xdp_flags: u32) ?i32 {
     if (comptime builtin.os.tag != .linux) return null;
-    return linuxBpfSyscall(BPF_LINK_CREATE, &bpfLinkCreateAttr(prog_fd, ifindex));
+    return linuxBpfSyscall(BPF_LINK_CREATE, &bpfLinkCreateAttr(prog_fd, ifindex, xdp_flags), "attach XDP program (BPF_LINK_CREATE)");
+}
+
+/// The interface's hardware address (ioctl SIOCGIFHWADDR).
+fn linuxGetMac(name: *const [16]u8) ?pmd.MacAddr {
+    if (comptime builtin.os.tag != .linux) return null;
+    const linux = std.os.linux;
+    const fd = linux.socket(linux.AF.INET, linux.SOCK.DGRAM, 0);
+    if (@as(isize, @bitCast(fd)) < 0) return null;
+    defer _ = linux.close(@intCast(fd));
+
+    var ifr: [40]u8 = std.mem.zeroes([40]u8); // struct ifreq
+    @memcpy(ifr[0..16], name);
+    const SIOCGIFHWADDR: u32 = 0x8927;
+    const rc = linux.ioctl(@intCast(fd), SIOCGIFHWADDR, @intFromPtr(&ifr));
+    if (@as(isize, @bitCast(rc)) < 0) return null;
+    // ifr_hwaddr is a sockaddr: family at 16, address bytes from 18.
+    var mac = pmd.MacAddr{};
+    @memcpy(&mac.bytes, ifr[18..24]);
+    return mac;
 }
 
 fn linuxUpdateXskMap(map_fd: i32, key: u32, xsk_fd: i32) !void {
@@ -710,7 +788,7 @@ fn linuxUpdateXskMap(map_fd: i32, key: u32, xsk_fd: i32) !void {
     std.mem.writeInt(u64, attr[8..16], @intFromPtr(&k), .little); // key ptr
     std.mem.writeInt(u64, attr[16..24], @intFromPtr(&v), .little); // value ptr
     std.mem.writeInt(u64, attr[24..32], BPF_ANY, .little); // flags
-    const rc = linuxBpfSyscall(BPF_MAP_UPDATE_ELEM, &attr);
+    const rc = linuxBpfSyscall(BPF_MAP_UPDATE_ELEM, &attr, "add socket to XSKMAP (BPF_MAP_UPDATE_ELEM)");
     if (rc == null) return error.BpfFailed;
 }
 
@@ -729,7 +807,9 @@ fn linuxSetBusyPoll(fd: i32) void {
 fn linuxSendto(fd: i32) void {
     if (comptime builtin.os.tag != .linux) return;
     const linux = std.os.linux;
-    _ = linux.sendto(@intCast(fd), null, 0, MSG_DONTWAIT, null, 0);
+    // A zero-length send only wakes the kernel's TX path; the buffer is not read.
+    const nothing: [1]u8 = .{0};
+    _ = linux.sendto(@intCast(fd), &nothing, 0, MSG_DONTWAIT, null, 0);
 }
 
 fn linuxClose(fd: i32) void {
@@ -762,19 +842,27 @@ fn bpfProgLoadAttr(prog: *const [7]BpfInsn) [128]u8 {
     return attr;
 }
 
-fn bpfLinkCreateAttr(prog_fd: i32, ifindex: u32) [128]u8 {
+fn bpfLinkCreateAttr(prog_fd: i32, ifindex: u32, xdp_flags: u32) [128]u8 {
     var attr = std.mem.zeroes([128]u8);
     std.mem.writeInt(u32, attr[0..4], @bitCast(prog_fd), .little); // prog_fd
     std.mem.writeInt(u32, attr[4..8], ifindex, .little); // target_fd (ifindex for XDP)
     std.mem.writeInt(u32, attr[8..12], BPF_XDP, .little); // attach_type
+    std.mem.writeInt(u32, attr[12..16], xdp_flags, .little); // flags (XDP_FLAGS_*)
     return attr;
 }
 
-fn linuxBpfSyscall(cmd: u32, attr: *const [128]u8) ?i32 {
+/// bpf(2). On failure, says which step failed and the kernel's errno: the
+/// caller's error value cannot carry it, and without it a refusal such as a
+/// NIC driver's EOPNOTSUPP is indistinguishable from a bug here.
+fn linuxBpfSyscall(cmd: u32, attr: *const [128]u8, what: []const u8) ?i32 {
     if (comptime builtin.os.tag != .linux) return null;
     const linux = std.os.linux;
-    const rc = linux.syscall(.bpf, @as(usize, cmd), @intFromPtr(attr), @as(usize, 128));
-    if (@as(isize, @bitCast(rc)) < 0) return null;
+    const rc = linux.syscall3(.bpf, @as(usize, cmd), @intFromPtr(attr), @as(usize, 128));
+    const signed: isize = @bitCast(rc);
+    if (signed < 0) {
+        std.debug.print("af_xdp: {s} failed: errno {d}\n", .{ what, -signed });
+        return null;
+    }
     return @intCast(rc);
 }
 
