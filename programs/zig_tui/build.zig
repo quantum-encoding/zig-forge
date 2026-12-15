@@ -80,10 +80,15 @@ pub fn build(b: *std.Build) void {
 
     // `zig build cross`: zig-tui for the three supported targets, under zig-out/cross/.
     const cross_step = b.step("cross", "Build zig-tui for aarch64-macos, x86_64-linux-none and aarch64-linux-none");
-    const cross_targets = [_][]const u8{ "aarch64-macos.26.0", "x86_64-linux-none", "aarch64-linux-none" };
-    for (cross_targets) |triple| {
-        const q = std.Target.Query.parse(.{ .arch_os_abi = triple }) catch unreachable;
-        const t = b.resolveTargetQuery(q);
+    const v26: std.Target.Query.OsVersion = .{ .semver = .{ .major = 26, .minor = 0, .patch = 0 } };
+    const cross_targets = [_]struct { name: []const u8, query: std.Target.Query }{
+        .{ .name = "aarch64-macos.26.0", .query = .{ .cpu_arch = .aarch64, .os_tag = .macos, .os_version_min = v26 } },
+        .{ .name = "x86_64-linux-none", .query = .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .none } },
+        .{ .name = "aarch64-linux-none", .query = .{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .none } },
+    };
+    for (cross_targets) |ct| {
+        const triple = ct.name;
+        const t = b.resolveTargetQuery(ct.query);
         const t_libc: ?bool = if (t.result.os.tag == .linux) null else true;
         const cross_exe = addTuiExe(b, t, optimize, t_libc, scenarioModule(b), options, null);
         const install = b.addInstallArtifact(cross_exe, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("cross/{s}", .{triple}) } } });

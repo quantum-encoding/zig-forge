@@ -218,10 +218,25 @@ pub const Renderer = struct {
                 }
                 // A tail of blanks to the end of the row is one erase.
                 if (try self.eraseTail(cur, prv, x, y, w)) break;
+                try self.bridgeGap(current, cur, x, y);
                 try self.moveTo(x, y, w);
                 x += try self.emitCell(current, x, y);
             }
         }
+    }
+
+    /// Short run of unchanged cells between the cursor and the next change, in the style
+    /// the terminal is already in: writing them again is shorter than a cursor move.
+    fn bridgeGap(self: *Self, buffer: *const Buffer, cur: []const Cell, x: u16, y: u16) !void {
+        if (!self.cursor_valid or self.cursor_y != y or x <= self.cursor_x or x - self.cursor_x > 3) return;
+        var i = self.cursor_x;
+        while (i < x) : (i += 1) {
+            const c = cur[i];
+            if (c.wide != .narrow or !c.style.eql(self.current_style) or c.marks[0] != 0) return;
+            if (glyphWidth(c.char) != 1 and c.char != ' ' and c.char != 0) return;
+        }
+        i = self.cursor_x;
+        while (i < x) : (i += 1) _ = try self.emitCell(buffer, i, y);
     }
 
     /// From `x` to the end of the row every cell is a blank with the default style and at

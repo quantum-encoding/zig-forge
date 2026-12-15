@@ -64,8 +64,8 @@ const Stub = struct {
                 const lens = self.steer_len;
                 self.unlock();
                 for (0..n) |i| {
-                    var out: [256]u8 = undefined;
-                    const l = std.fmt.bufPrint(&out, "{{\"type\":\"steered\",\"content\":\"{s}\"}}", .{copies[i][0..lens[i]]}) catch continue;
+                    const l = std.json.Stringify.valueAlloc(std.heap.page_allocator, .{ .type = "steered", .content = copies[i][0..lens[i]] }, .{}) catch continue;
+                    defer std.heap.page_allocator.free(l);
                     self.emit(l);
                 }
                 _ = &copies;

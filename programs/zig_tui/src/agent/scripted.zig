@@ -136,6 +136,9 @@ pub const ScriptedAgent = struct {
     blocked: enum { none, hold, pause } = .none,
     now: u64 = 0,
     due: u64 = 0,
+    /// A turn started or resumed since the last pump: its first event is scheduled from
+    /// the next pump's time, not from a clock reading taken while the agent was idle.
+    rebase: bool = false,
 
     out: std.ArrayListUnmanaged([]u8) = .empty,
     out_head: usize = 0,
@@ -225,6 +228,7 @@ pub const ScriptedAgent = struct {
         self.blocked = .none;
         self.open_tools.clearRetainingCapacity();
         self.due = self.now + self.delayFor(self.peekLine());
+        self.rebase = true;
     }
 
     fn confirm(p: *anyopaque, session: []const u8, action_id: []const u8, decision: host.Decision) host.Error!void {
@@ -242,6 +246,7 @@ pub const ScriptedAgent = struct {
         self.stack.append(self.allocator, .{ .steps = steps }) catch return error.OutOfMemory;
         self.blocked = .none;
         self.due = self.now + self.delayFor(self.peekLine());
+        self.rebase = true;
     }
 
     fn setTier(p: *anyopaque, tier: host.Tier) void {
@@ -362,6 +367,10 @@ pub const ScriptedAgent = struct {
     /// Release every event whose time has come. Returns ms until the next one.
     fn pump(p: *anyopaque, now_ms: u64) ?u64 {
         const self = cast(p);
+        if (self.rebase) {
+            self.rebase = false;
+            if (now_ms > self.now) self.due += now_ms - self.now;
+        }
         self.now = now_ms;
         self.run() catch {};
         if (!self.active or self.blocked != .none) return null;
@@ -555,12 +564,14 @@ test "steer folds at the next steer point; take-back returns what never folded" 
     const h = agent.agentHost();
     try h.steer("before");
     try h.startTurn(null, "go");
-    _ = h.pump(10);
+    _ = h.pump(10); // the turn's schedule starts here: session is due at 20
+    try std.testing.expect(h.nextEvent() == null);
+    _ = h.pump(20);
     _ = h.nextEvent(); // session
     const st = h.nextEvent().?;
     try std.testing.expectEqualStrings("{\"type\":\"steered\",\"content\":\"before\"}", st);
     try h.steer("late");
-    _ = h.pump(100);
+    _ = h.pump(200);
     const back = try h.takePendingSteer(std.testing.allocator);
     defer {
         for (back) |b| std.testing.allocator.free(b);

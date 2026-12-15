@@ -41,6 +41,9 @@ const Harness = struct {
     held_since: ?u64 = null,
     now: u64 = 0,
     frames: u32 = 0,
+    /// The first frame that went wrong; reported after the golden comparison, so a
+    /// mutation that changes the screen names the golden it breaks.
+    problem: ?anyerror = null,
 
     fn init(allocator: std.mem.Allocator, w: u16, h: u16, turns: []const scripted.Turn, opts: scripted.Options) !*Harness {
         const self = try allocator.create(Harness);
@@ -147,18 +150,22 @@ const Harness = struct {
         const bytes = try self.renderer.frame(&self.buf);
         self.vt.feed(bytes);
         self.frames += 1;
+        if (self.problem != null) return;
         if (self.vt.errors.items.len != 0) {
             std.debug.print("frame {d}: terminal errors:\n{s}", .{ self.frames, self.vt.errors.items });
-            return error.TerminalErrors;
-        }
-        if (self.vt.wraps != 0 or self.vt.scrolls != 0) {
+            self.problem = error.TerminalErrors;
+        } else if (self.vt.wraps != 0 or self.vt.scrolls != 0) {
             std.debug.print("frame {d}: {d} wraps, {d} scrolls\n", .{ self.frames, self.vt.wraps, self.vt.scrolls });
-            return error.TerminalMoved;
-        }
-        if (self.vt.diff(&self.buf)) |at| {
+            self.problem = error.TerminalMoved;
+        } else if (self.vt.diff(&self.buf)) |at| {
             std.debug.print("frame {d}: terminal differs from the frame at {d},{d}\n", .{ self.frames, at.x, at.y });
-            return error.TornFrame;
+            self.problem = error.TornFrame;
         }
+    }
+
+    /// Every frame so far reached the terminal whole.
+    fn check(self: *Harness) !void {
+        if (self.problem) |e| return e;
     }
 
     fn screenText(self: *Harness) ![]u8 {
@@ -173,7 +180,7 @@ const Harness = struct {
             return;
         }
         const want = @embedFile("goldens/" ++ name ++ ".txt");
-        if (std.mem.eql(u8, want, got)) return;
+        if (std.mem.eql(u8, want, got)) return self.check();
         var wl = std.mem.splitScalar(u8, want, '\n');
         var gl = std.mem.splitScalar(u8, got, '\n');
         var line: usize = 1;
@@ -304,15 +311,15 @@ test "golden: Esc cancels the running turn after the escape timeout" {
     try h.advance(20);
     try h.keys("[A");
     try h.advance(100);
-    try std.testing.expectEqual(@import("app.zig").Phase.running, h.app.phase);
     try h.expectGolden("cancel_holding");
+    try std.testing.expectEqual(@import("app.zig").Phase.running, h.app.phase);
     try h.keys("\x1b");
     try h.advance(40); // still inside the escape timeout: nothing yet
     try std.testing.expectEqual(@import("app.zig").Phase.running, h.app.phase);
     try h.advance(20);
     try h.settle();
-    try std.testing.expectEqual(@import("app.zig").Phase.idle, h.app.phase);
     try h.expectGolden("cancel_done");
+    try std.testing.expectEqual(@import("app.zig").Phase.idle, h.app.phase);
 }
 
 test "golden: typing while the agent works steers the next iteration" {
@@ -447,6 +454,7 @@ test "steer typed into a turn that then ends comes back to the composer" {
     try h.settle();
     try std.testing.expectEqual(@import("app.zig").Phase.idle, h.app.phase);
     try std.testing.expectEqualStrings("and wave", h.app.composer.text.items);
+    try h.check();
 }
 
 test "interject cuts the stream and folds the text in now" {
@@ -462,4 +470,5 @@ test "interject cuts the stream and folds the text in now" {
     try std.testing.expectEqual(@import("app.zig").Phase.idle, h.app.phase);
     const text = try h.screenText();
     try std.testing.expect(std.mem.indexOf(u8, text, "\u{21B3} Make it short.\n") != null);
+    try h.check();
 }

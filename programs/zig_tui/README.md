@@ -1,66 +1,97 @@
 # zig_tui
 
-`zig_tui` is a terminal UI framework for Zig, providing a cell buffer, an
-input parser, a double-buffered renderer, an application event loop, box
-layouts, a theme system, and a set of ready-made widgets.
+`zig_tui` is a pure-Zig terminal UI framework (cell buffer, Unicode width tables, input
+parser, differential ANSI renderer, poll-based terminal loop, layouts, themes, widgets) and,
+built on it, `zig-tui`, the interactive terminal frontend that drives the `zig_agent`
+runtime through one small seam, `AgentHost`.
 
-## What it does
-
-- **Core** — a `Buffer` of `Cell`s with `Style`/`Attrs`/`Color`, `Rect`/`Size`/
-  `Position` geometry, Unicode width helpers (`charWidth`, `stringWidth`),
-  and a theme system (`Theme`, `Palette`, `ThemeManager`, plus `dark_theme`,
-  `light_theme`, `high_contrast_theme`).
-- **Input** — an escape-sequence `Parser` producing `Event`s (`KeyEvent`,
-  `MouseEvent`) with modifier tracking, plus a `Keybindings` map.
-- **Render** — a `Renderer` with terminal-mode control and diff-based redraw.
-- **App** — an `Application` event loop driven by user-supplied render and
-  event callbacks (see the example below).
-- **Layout** — `BoxLayout` with `hbox`/`vbox` helpers and `Constraint`s.
-- **Widgets** — `Label`, `Button`, `TextInput`, `TextArea`, `List`, `Table`,
-  `Checkbox`, `RadioGroup`, `ProgressBar`, `Spinner`, `Tabs`, `Tree`, `Modal`,
-  `Toast`, `FileBrowser`, `CommandPalette`, `StatusBar`, plus a `Widget`
-  interface and a `FocusManager`.
-
-## Quick start
-
-```zig
-const tui = @import("zig_tui");
-
-pub fn main() !void {
-    const allocator = std.heap.c_allocator;
-
-    var app = try tui.Application.init(allocator, .{});
-    defer app.deinit();
-
-    app.setRenderCallback(render);
-    app.setEventCallback(handleEvent);
-
-    try app.run();
-}
-
-fn render(buf: *tui.Buffer, size: tui.Size) void {
-    _ = size;
-    _ = buf.writeStr(0, 0, "Hello, TUI!", tui.Style.default);
-}
-
-fn handleEvent(event: tui.Event) bool {
-    if (event.isKey(.escape)) return false; // Quit
-    return true;
-}
-```
-
-## Build
+## zig-tui
 
 ```sh
-zig build          # build the library module + tui-demo executable
-zig build run      # run the bundled demo (src/demo.zig)
-zig build test     # run the unit tests
+zig build                       # zig-out/bin/zig-tui (and tui-demo, the widget demo)
+zig-out/bin/zig-tui --demo      # a scripted agent replays recorded turns, one per message
+zig-out/bin/zig-tui --config agent.json      # the zig_agent runtime (build with -Dzig-agent-lib)
 ```
 
-The library is exposed as a consumable module named `zig_tui` via
-`b.addModule` in `build.zig`.
+`--demo` plays recordings from `programs/zig_agent/conformance/scenarios` (thinking, a code
+block, tool cards, an approval card, a mid-turn tier change, the builtins tour, a steer, a
+held stream to cancel, cache usage, wide text, tool errors, a provider retry) and then starts
+over. `--tier ro|rw|auto` sets the starting tier (default `rw`).
+
+| key | does |
+|---|---|
+| Enter | send; while the agent works (or waits on a card), steer |
+| Alt+Enter, Shift+Enter, `\` then Enter | new line |
+| Ctrl+G | interject: cut the running reply and fold the text in now (falls back to steer where the runtime has no interject) |
+| Esc | cancel the running turn |
+| a / d, Left/Right + Enter, Esc | allow / deny the card on screen (Esc denies; Deny has focus) |
+| Shift+Tab | tier ro → rw → auto (a waiting card is decided again at once) |
+| Ctrl+O | sessions: type to filter, Enter resumes, Esc closes |
+| Ctrl+T | collapse or expand thinking |
+| Up / Down, Ctrl+P / Ctrl+N | prompt history |
+| PgUp / PgDn, Ctrl+End | scroll the transcript |
+| Ctrl+A / E / B / F / W / U / K | line editing |
+| Ctrl+L | redraw |
+| Ctrl+C twice, Ctrl+D on an empty line | quit |
+
+The footer shows the tier, the state, and the last `usage` event's numbers for that call:
+`prompt` (fresh + cache read + cache write), `cached`, `out` (reasoning included; the
+reasoning share when the provider reported it), the call's cost (`est` when estimated,
+`unpriced` when there was no price), `ctx` (prompt over the context window), and `Σ` the
+session's cost. Nothing is shown that the event does not carry.
+
+## The seam
+
+`src/agent/host.zig` defines `AgentHost`: start turn, the event stream in (the spec's wire
+lines), confirm, set tier, the tier matrix, steer, interject, cancel, take back unread steers,
+list sessions, a wake descriptor and a pump. Two implementations:
+
+- `ScriptedAgent` (`src/agent/scripted.zig`): recorded event sequences with controllable
+  timing; cancel, steer and interject generate what the spec says the runtime emits.
+- `FfiAgent` (`src/agent/ffi_adapter.zig`): the zig_agent C ABI (`agent_create`, `agent_send`,
+  `agent_confirm`, `agent_steer`, `agent_cancel`, `agent_take_pending_steer`), blocking calls
+  on a worker thread, events through a queue and a wake pipe. Built in with
+  `-Dzig-agent-lib=/path/to/libzig_agent.a`.
+
+`src/agent/store.zig` is the storage seam (prompt history, session index), in memory for now.
+
+## Framework
+
+- **Core**: `Buffer` of `Cell`s (a base character, up to two combining marks, style, wide
+  flag; wide pairs always whole), `Style`/`Color`/`Attrs`, geometry, `charWidth`/`stringWidth`
+  from Unicode 17.0.0 tables (`src/core/width_table.zig`, generated by `tools/gen_width.py`).
+- **Input**: `Parser` (keys with modifiers, SGR mouse, focus, bracketed paste, CSI u, DECRPM
+  and cursor reports; a lone ESC is resolved by `timeout()`).
+- **Render**: `Renderer.frame` returns the bytes that turn the last frame into the new one:
+  changed cells only, no clear except first frame / resize / invalidate, synchronized
+  output (mode 2026) when the terminal reports it, never a control character from a cell.
+- **Terminal / App**: `Terminal` polls stdin, a wake pipe and one more descriptor, with an
+  escape timeout, SIGWINCH plus timed re-measure, and a cursor-report fallback for the size;
+  `Application` is the callback-style loop on top. Reads always follow `poll` (no
+  O_NONBLOCK), so it works on Zigix.
+- **Platform**: `src/platform/platform.zig`, the only file that talks to the OS: raw
+  syscalls on Linux (static, no libc), libSystem on macOS.
+- **Layouts, themes, widgets**: `BoxLayout`, `Theme`, `Label`, `Button`, `TextInput`,
+  `TextArea`, `List`, `Table`, `Checkbox`, `RadioGroup`, `ProgressBar`, `Spinner`, `Tabs`,
+  `Tree`, `Modal`, `Toast`, `FileBrowser`, `CommandPalette`, `StatusBar`.
+
+## Build and test
+
+```sh
+zig build test                                   # unit tests, goldens, renderer property
+zig build cross -Doptimize=ReleaseSmall          # zig-out/cross/{aarch64-macos.26.0,x86_64-linux-none,aarch64-linux-none}/zig-tui
+python3 -I tools/check_static.py zig-out/cross/*-linux-none/zig-tui    # no PT_INTERP / PT_DYNAMIC / libc
+python3 -I tools/update_goldens.py <zig>         # rewrite src/agent/goldens/ from what renders now
+python3 -I tools/mutate.py <zig>                 # MUTATIONS.md
+```
+
+Builds and tests with Zig 0.17.0 (the forge's patched toolchain) and 0.16.0. The test suite
+needs no TTY: a VT interpreter (`src/testing/vt.zig`) applies the renderer's bytes to a
+screen, and every frame is checked against what the app drew. The renderer property runs
+3,000 random screen pairs through that VT and 1,000 through zterm_plex's emulator.
 
 ## Status
 
-Requires Zig 0.16.0. Developed and exercised on macOS/Linux terminals; it links
-libc for terminal I/O.
+v1. Decisions and their reasons: `DECISIONS.md`. Mutation results: `MUTATIONS.md`. Not yet
+done: an end-to-end turn through the real zig_agent runtime (its C ABI was still a stub when
+this was built), a zig_db storage adapter, persistence of history between runs.
