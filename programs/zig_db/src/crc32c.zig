@@ -27,6 +27,11 @@ const tables: [8][256]u32 = blk: {
 const arm_hw = builtin.cpu.arch == .aarch64 and std.Target.aarch64.featureSetHas(builtin.cpu.features, .crc);
 const x86_hw_static = builtin.cpu.arch == .x86_64 and std.Target.x86.featureSetHas(builtin.cpu.features, .sse4_2);
 
+/// Zig's own x86_64 backend (the default for a Debug build there) has no
+/// encoding for `crc32q` and fails the whole compile on it, so only an LLVM
+/// build takes the hardware path; the other gets the tables.
+const x86_asm = builtin.cpu.arch == .x86_64 and builtin.zig_backend != .stage2_x86_64;
+
 /// x86_64 without SSE4.2 in the target: 0 unknown, 1 table, 2 hardware.
 var x86_probe: std.atomic.Value(u8) = .init(0);
 
@@ -113,7 +118,7 @@ fn updateX86(crc_in: u32, data: []const u8) u32 {
 /// Raw update on the inverted register (callers start from 0xFFFFFFFF and invert at the end).
 fn updateAny(crc: u32, data: []const u8) u32 {
     if (arm_hw) return updateArm(crc, data);
-    if (builtin.cpu.arch == .x86_64 and x86HasSse42()) return updateX86(crc, data);
+    if (x86_asm and x86HasSse42()) return updateX86(crc, data);
     return updateTable(crc, data);
 }
 
@@ -140,7 +145,7 @@ pub fn checksum(data: []const u8) u32 {
 /// Name of the path `checksum` takes on this machine (reported by the benchmark).
 pub fn implName() []const u8 {
     if (arm_hw) return "armv8-crc";
-    if (builtin.cpu.arch == .x86_64 and x86HasSse42()) return "sse4.2";
+    if (x86_asm and x86HasSse42()) return "sse4.2";
     return "table";
 }
 
