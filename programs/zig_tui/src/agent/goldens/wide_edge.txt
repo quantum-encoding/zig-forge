@@ -1,0 +1,40 @@
+screen 40x16 cursor 5,14 shown
+|› Show wide text.                       |
+|                                        |
+|  yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy中|
+|  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx |
+|  中                                    |
+|  😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀|
+|  測試 café café 🌡 ⚠ ok                 |
+|                                        |
+|                                        |
+|                                        |
+|                                        |
+|                                        |
+|────────────────────────────────────────|
+|› 中文中文中文中文中文中文中文中文中文  |
+|  😀x                                   |
+| rw  ready         prompt 120 · cached 0|
+-- styles
+|aabbbbbbbbbbbbbbbccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccc|
+|dddddddddddddddddddddddddddddddddddddddd|
+|aacccccccccccccccccccccccccccccccccccccc|
+|aacccccccccccccccccccccccccccccccccccccc|
+|eeeecdddddcccccccccccccccccccccccccccccc|
+-- legend
+a = fg=ansi(12) bg=default bold
+b = fg=default bg=default bold
+c = fg=default bg=default
+d = fg=default bg=default dim
+e = fg=ansi(0) bg=ansi(3)

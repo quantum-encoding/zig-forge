@@ -1,0 +1,28 @@
+screen 100x10 cursor 2,8 shown
+|› Hi.                                                                                               |
+|                                                                                                    |
+|  Hi.                                                                                               |
+|                                                                                                    |
+|                                                                                                    |
+|                                                                                                    |
+|                                                                                                    |
+|────────────────────────────────────────────────────────────────────────────────────────────────────|
+|›                                                                                                   |
+| rw  ready            prompt 5,600 · cached 4,000 · out 7 · $0.0005574 est · ctx 2.8% · Σ $0.0005574|
+-- styles
+|aabbbccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd|
+|aacccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|eeeecdddddcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+-- legend
+a = fg=ansi(12) bg=default bold
+b = fg=default bg=default bold
+c = fg=default bg=default
+d = fg=default bg=default dim
+e = fg=ansi(0) bg=ansi(3)

@@ -1,0 +1,99 @@
+screen 100x44 cursor 2,42 shown
+|           2    alpha line                                                                          |
+|           3    BETA line                                                                           |
+|  ● edit_file docs/a.md                                                                             |
+|    ⎿ {"error":"docs/a.md: old_string not found — it must match the file EXACTLY, including         |
+|      whitespace. nothing in the file matches even the first line of your old_string («delta»)"}    |
+|  ● glob **/*.md                                                                                    |
+|    ⎿ docs/a.md                                                                                     |
+|  ● grep line                                                                                       |
+|    ⎿ docs/a.md:2: alpha line                                                                       |
+|      docs/a.md:3: BETA line                                                                        |
+|  ● list_dir                                                                                        |
+|    ⎿ docs/                                                                                         |
+|      notes.txt (17 bytes)                                                                          |
+|  ● read_file docs/a.md                                                                             |
+|    ⎿ alpha line                                                                                    |
+|      [showing lines 2-2 of 3 — continue with offset 3]                                             |
+|  ● read_file /etc/hosts                                                                            |
+|    ⎿ {"error":"/etc/hosts: outside the working directory — every path resolves under <WORKDIR> (the|
+|      operator has granted no other folder)"}                                                       |
+|  ● run_command pipeline                                                                            |
+|    $ echo hello | tr a-z A-Z                                                                       |
+|    ⎿ exit 0                                                                                        |
+|      HELLO                                                                                         |
+|  ● run_command argv                                                                                |
+|    $ cat missing.txt                                                                               |
+|    ⎿ exit 1                                                                                        |
+|      [stderr]                                                                                      |
+|      cat: missing.txt: No such file or directory                                                   |
+|  ● run_command                                                                                     |
+|    ⎿ run_command: command not in allowlist: sleep — an operator extends the list with `extra_allow`|
+|      under `[agent.exec]` in their own config.toml ($BATON_HOME/config.toml); a project's copy does|
+|      not grant it, and is not yours to write. This is direct exec, not a shell, so a wrapper or    |
+|      builtin (`env VAR=x cmd`, `which`, `for`, `xargs`) is not a way round it                      |
+|  ● run_command argv                                                                                |
+|    $ cat docs/a.md                                                                                 |
+|    ⎿ exit 0                                                                                        |
+|      # A                                                                                           |
+|      alpha line                                                                                    |
+|      BETA line                                                                                     |
+|                                                                                                    |
+|  All steps done.                                                                                   |
+|────────────────────────────────────────────────────────────────────────────────────────────────────|
+|›                                                                                                   |
+| rw  ready                                     prompt 1,600 · cached 0 · out 5 · unpriced · ctx 0.8%|
+-- styles
+|aaaaaabbbbbbbbbbbbbbbbbbbbcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaabbbbbbbbbbbbbbbbbbbccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|ddddeeeeeeeeecaaaaaaaaaccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaadddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddccccccccc|
+|ccccccddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddcccc|
+|ffffeeeecaaaaaaacccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaabbbbbbbbbccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|ffffeeeecaaaaccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaabbbbbbbbbbbbbbbbbbbbbbbccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaabbbbbbbbbbbbbbbbbbbbbbcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|ffffeeeeeeeecccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaabbbbbccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaabbbbbbbbbbbbbbbbbbbbcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|ffffeeeeeeeeecaaaaaaaaaccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaabbbbbbbbbbcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaabbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbccccccccccccccccccccccccccccccccccccccccccccc|
+|ddddeeeeeeeeecaaaaaaaaaacccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaadddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd|
+|ccccccdddddddddddddddddddddddddddddddddddddddccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|ffffeeeeeeeeeeeaaaaaaaaacccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaacccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaabbbbbbcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaabbbbbccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|ddddeeeeeeeeeeeaaaaacccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaacccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaaddddddcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaaddddddddcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaadddddddddddddddddddddddddddddddddddddddddddccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|ddddeeeeeeeeeeeccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaadddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd|
+|ccccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd|
+|ccccccddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddcccc|
+|ccccccddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddcccccccccccccccccccccc|
+|ffffeeeeeeeeeeeaaaaacccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaacccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaabbbbbbcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaabbbccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaabbbbbbbbbbcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaabbbbbbbbbccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|
+|ggcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|hhhhcaaaaacccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+-- legend
+a = fg=default bg=default dim
+b = fg=ansi(8) bg=default
+c = fg=default bg=default
+d = fg=ansi(1) bg=default
+e = fg=default bg=default bold
+f = fg=ansi(2) bg=default
+g = fg=ansi(12) bg=default bold
+h = fg=ansi(0) bg=ansi(3)

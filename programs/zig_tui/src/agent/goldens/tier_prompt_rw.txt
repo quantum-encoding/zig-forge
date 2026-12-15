@@ -1,0 +1,60 @@
+screen 80x24 cursor 20,23 hidden
+|› Run both.                                                                     |
+|                                                                                |
+|  ? run_command argv                                                            |
+|    $ python3 -c 'print(1)'                                                     |
+|    ⚠ DESTRUCTIVE — inline code via `python3` can't be statically screened — run|
+|    it only behind a fresh approval: python3 -c 'print(1)'                      |
+|    waiting for you (tier rw)                                                   |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|╭─ allow run_command? ─────────────────────────────────────────────────────────╮|
+|│ $ python3 -c 'print(1)'                                                      │|
+|│   Allow (a)    Deny (d)                                   tier rw, Shift+Tab │|
+|╰──────────────────────────────────────────────────────────────────────────────╯|
+|────────────────────────────────────────────────────────────────────────────────|
+|↳                                                                               |
+| rw  approval needed        prompt 900 · cached 0 · out 30 · unpriced · ctx 0.5%|
+-- styles
+|aabbbbbbbbbccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|ddddbbbbbbbbbbbeeeeecccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|eeeeeecccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|ccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd|
+|ccccddddddddddddddddddddddddddddddddddddddddddddddddddddddcccccccccccccccccccccc|
+|ccccdddddddddddddddddddddddddccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|dddffffffffffffffffffddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd|
+|dccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccd|
+|dccbbbbbbbbbbbccggggggggggcccccccccccccccccccccccccccccccccceeeeeeeeeeeeeeeeeecd|
+|dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd|
+|eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee|
+|hhcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|iiiicdddddddddddddddcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+-- legend
+a = fg=ansi(12) bg=default bold
+b = fg=default bg=default bold
+c = fg=default bg=default
+d = fg=ansi(3) bg=default
+e = fg=default bg=default dim
+f = fg=ansi(3) bg=default bold
+g = fg=default bg=default bold reverse
+h = fg=ansi(5) bg=default
+i = fg=ansi(0) bg=ansi(3)

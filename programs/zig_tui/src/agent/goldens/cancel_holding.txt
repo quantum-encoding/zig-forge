@@ -1,0 +1,33 @@
+screen 60x12 cursor 21,10 shown
+|› Write a long story.                                       |
+|                                                            |
+|  Once upon                                                 |
+|                                                            |
+|                                                            |
+|                                                            |
+|                                                            |
+|                                                            |
+|                                                            |
+|────────────────────────────────────────────────────────────|
+|↳ Write a long story.                                       |
+| rw  working                                                |
+-- styles
+|aabbbbbbbbbbbbbbbbbbbccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd|
+|eecccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|ffffcdddddddcccccccccccccccccccccccccccccccccccccccccccccccc|
+-- legend
+a = fg=ansi(12) bg=default bold
+b = fg=default bg=default bold
+c = fg=default bg=default
+d = fg=default bg=default dim
+e = fg=ansi(5) bg=default
+f = fg=ansi(0) bg=ansi(3)

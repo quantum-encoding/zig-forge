@@ -7,4 +7,15 @@ test {
     _ = @import("testing/property_test.zig");
     _ = @import("testing/zterm_crosscheck.zig");
     _ = @import("platform/platform.zig");
+    _ = @import("agent/event.zig");
+    _ = @import("agent/host.zig");
+    _ = @import("agent/policy.zig");
+    _ = @import("agent/scripted.zig");
+    _ = @import("agent/store.zig");
+    _ = @import("agent/transcript.zig");
+    _ = @import("agent/composer.zig");
+    _ = @import("agent/view.zig");
+    _ = @import("agent/app.zig");
+    _ = @import("agent/fixtures.zig");
+    _ = @import("agent/golden_test.zig");
 }

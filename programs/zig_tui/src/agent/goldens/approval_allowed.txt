@@ -1,0 +1,58 @@
+screen 80x24 cursor 2,22 shown
+|› Run the command.                                                              |
+|                                                                                |
+|  ● run_command argv                                                            |
+|    $ python3 -c 'print(1)'                                                     |
+|    allowed by you                                                              |
+|    ⎿ exit 0                                                                    |
+|      1                                                                         |
+|                                                                                |
+|  Done.                                                                         |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|────────────────────────────────────────────────────────────────────────────────|
+|›                                                                               |
+| rw  ready                   prompt 980 · cached 0 · out 6 · unpriced · ctx 0.5%|
+-- styles
+|aabbbbbbbbbbbbbbbbcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|ddddbbbbbbbbbbbeeeeecccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|eeeeeecccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|ccccddddddddddddddcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|eeeeeeffffffcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|eeeeeefccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee|
+|aacccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+|ggggceeeeecccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|
+-- legend
+a = fg=ansi(12) bg=default bold
+b = fg=default bg=default bold
+c = fg=default bg=default
+d = fg=ansi(2) bg=default
+e = fg=default bg=default dim
+f = fg=ansi(8) bg=default
+g = fg=ansi(0) bg=ansi(3)
