@@ -85,6 +85,7 @@ zig build cross -Doptimize=ReleaseSmall          # zig-out/cross/{aarch64-macos.
 python3 -I tools/check_static.py zig-out/cross/*-linux-none/zig-tui    # no PT_INTERP / PT_DYNAMIC / libc
 python3 -I tools/update_goldens.py <zig>         # rewrite src/agent/goldens/ from what renders now
 python3 -I tools/mutate.py <zig>                 # MUTATIONS.md
+python3 -I tools/e2e_zig_agent.py zig-out/bin/zig-tui ../zig_agent/conformance thinking /tmp/e2e "What is 2+2?"
 ```
 
 Builds and tests with Zig 0.17.0 (the forge's patched toolchain) and 0.16.0. The test suite
@@ -94,6 +95,6 @@ screen, and every frame is checked against what the app drew. The renderer prope
 
 ## Status
 
-v1. Decisions and their reasons: `DECISIONS.md`. Mutation results: `MUTATIONS.md`. Not yet
-done: an end-to-end turn through the real zig_agent runtime (its C ABI was still a stub when
-this was built).
+v1. Decisions and their reasons: `DECISIONS.md`. Mutation results: `MUTATIONS.md`.
+`tools/e2e_zig_agent.py` runs zig-tui on the real zig_agent runtime against the conformance
+fake provider (checked with the runtime at commit `5ddd41d3`: a full turn, and a cancel).

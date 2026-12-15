@@ -103,10 +103,11 @@ zig_agent terminal frontend); the spec references are to `programs/zig_agent/spe
 - Two turns are written by hand (prose + code, wide characters); their `usage` is the `plain_text` recording's line. Why: no recording has a code block or wide text; footer numbers still come from a recording.
 
 ### zig_agent adapter
-- Written against the C ABI of `ffi_driver.c` (`agent_create/send/confirm/steer/cancel`, plus `agent_take_pending_steer` from `03` §1.6, assumed to return a JSON array). Why: track 1's `ffi.zig` was still a stub and its header a placeholder when checked; the C ABI is the stable contract.
+- Written against the C ABI of `ffi_driver.c` (`agent_create/send/confirm/steer/cancel`, plus `agent_take_pending_steer` from `03` §1.6, as a JSON array). Why: track 1's `ffi.zig` was a stub when the adapter was written; its later `include/zig_agent.h` (commit `5ddd41d3`) has exactly these calls and semantics, and the adapter links against it unchanged.
 - Linked only with `-Dzig-agent-lib=PATH`; tests link an in-tree stand-in (`ffi_test.zig`). Why: zig_tui builds and tests without the runtime; the adapter's threads, queue and pipe are still exercised.
 - A call refused before any event gets a synthesized `error` + `done error`. Why: the "terminal pair" (`01` §1) keeps the frontend's turn state whole.
-- No end-to-end turn through the real runtime yet. Why: track 1's FFI had no implementation; that run is left for when it lands (see README, Status).
+- End-to-end check through the real runtime: `libzig_agent.a` built from track 1's commit `5ddd41d3` (exported read-only), zig-tui linked with `-Dzig-agent-lib`, the conformance fake provider on `127.0.0.1:0` (`tools/e2e_zig_agent.py`): the `thinking` scenario's deltas and footer reach the screen; in `ffi_cancel`, Esc cancels the held stream and `Cancelled.` shows. Why: the witness asks for one scripted turn through the real runtime once its API exists.
+- The FFI adapter's matrix stays host-side even with the real runtime. Why: its C ABI exposes no matrix; its Zig module has `permissions.matrix`, which a Zig-module adapter could call instead (not done: the C ABI is what the task names).
 
 ### Tests
 - Goldens are text rows + one style letter per cell + legend, compared byte for byte; `-Dgolden-dump=true` + `tools/update_goldens.py` regenerate. Why: readable diffs in review; styles are part of the screen.
