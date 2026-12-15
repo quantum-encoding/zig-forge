@@ -123,7 +123,7 @@ pub const Index = struct {
     pub fn remove(self: *const Index, txn: *Txn, id: u64) Error!bool {
         var kb: [key_cap]u8 = undefined;
         if (!try txn.deleteRaw(vecKey(&kb, self.name(), id))) return false;
-        try self.writeConfig(txn, (try self.count(txn)) - 1);
+        try self.writeConfig(txn, (try self.count(txn)) -| 1);
         return true;
     }
 

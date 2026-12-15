@@ -61,6 +61,8 @@ pub const Recovery = struct {
 
 pub const max_depth = 32;
 const ra_pages = 16;
+/// Page numbers at or past this are corrupt (their byte offset would not fit an i64).
+const max_pgno: u64 = 1 << 50;
 /// User keys are stored behind a one-byte namespace (§9).
 pub const max_user_key = page.max_key - 1;
 pub const max_value = page.max_value;
@@ -445,7 +447,8 @@ pub const Db = struct {
     }
 
     fn ptrInBounds(m: Meta, p: Ptr, span: u64) bool {
-        return p.pgno >= 2 and p.pgno + span <= m.page_count and p.txn >= 1 and p.txn <= m.txn;
+        return p.pgno >= 2 and p.pgno <= m.page_count and span <= m.page_count - p.pgno and
+            p.txn >= 1 and p.txn <= m.txn;
     }
 
     /// Accept `m` only if every page its transaction wrote is intact (§5).
@@ -534,6 +537,7 @@ pub const Db = struct {
 
     /// Read `ptr` into `buf` and check it (§3). False = the page is not what `ptr` names.
     fn readVerified(db: *Db, buf: *Page, ptr: Ptr, want: Want) Error!bool {
+        if (ptr.pgno >= max_pgno) return false;
         try db.storage.read(buf, ptr.pgno * page.size);
         return pageOk(buf, ptr, want);
     }
@@ -636,6 +640,7 @@ pub const Txn = struct {
     /// The page `ptr` names, verified. Valid until the next load on this transaction.
     fn load(self: *Txn, ptr: Ptr, want: Db.Want) Error!*Page {
         if (self.writable and ptr.txn == self.id) return self.dirty.get(ptr.pgno) orelse error.Corrupt;
+        if (ptr.pgno >= max_pgno) return error.Corrupt;
         const local = if (self.writable) &self.db.wlocal else &self.rlocal;
         if (local.get(ptr)) |p| return p;
         const buf = try local.claim(self.alloc(), ptr);
@@ -689,6 +694,7 @@ pub const Txn = struct {
     fn readOverflow(self: *Txn, ptr: Ptr, len: u32, out: *std.ArrayList(u8), scan: bool) Error![]const u8 {
         try out.resize(self.alloc(), len);
         const span = overflowPages(len);
+        if (ptr.pgno >= max_pgno) return error.Corrupt;
         const own = self.writable and ptr.txn == self.id;
         if (!own and !(scan and span <= ra_pages / 2)) {
             // The whole run in one read.
@@ -1102,7 +1108,7 @@ pub const Txn = struct {
             .big => |b| try self.freeOverflow(b.ptr, b.len),
         }
         page.removeCell(leaf, s.index);
-        self.entries -= 1;
+        self.entries -|= 1;
         try self.rebalance(&path);
     }
 

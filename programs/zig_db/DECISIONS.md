@@ -34,3 +34,18 @@ One line each: the question, the choice, why.
 - **Fuzzer's "previous commit" after an empty transaction?** The adapter reports whether a commit
   wrote a metapage; only those move the fallback state (an empty commit has no metapage to fall
   back to).
+- **Page cache shared across threads without blocking readers?** A direct-mapped cache keyed by
+  (pgno, txn) whose slots are taken with a try-lock; a busy slot is a miss and the reader reads
+  the file. (pgno, txn) names immutable content, so nothing is ever invalidated.
+- **Sorting in the library?** A small heapsort (`src/sort.zig`) instead of `std.mem.sort` and
+  hash maps in the text index: together they were 40% of the library's LLVM IR (94k lines
+  down to 56k), and compile time is a requirement.
+- **Big values in cursor scans?** One read per overflow run, plus a 16-page readahead window for
+  cursors; window bytes are verified like any page before use.
+- **Self-test ELF layout?** No RELRO (LLD emits an empty `.got` as a zero-file-size PT_LOAD
+  that Rosetta's loader rejects, and minimal loaders may too) and no stack-size note (so Zig's
+  startup makes no `prlimit64` call). `strace` then shows only the allowed syscalls.
+- **`size()` (lseek) on every open?** Only when neither metapage is valid, to tell a new file
+  from a corrupt one; a normal open makes no `lseek`.
+- **Self-test memory without `munmap`?** A size-class allocator over anonymous `mmap` that
+  recycles freed blocks and never unmaps.

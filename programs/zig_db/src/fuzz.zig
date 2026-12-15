@@ -600,4 +600,3 @@ fn optEql(a: ?[]const u8, b: ?[]const u8) bool {
 fn describe(v: ?[]const u8) []const u8 {
     return if (v == null) "null" else "bytes";
 }
-

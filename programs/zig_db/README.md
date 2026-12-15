@@ -32,6 +32,7 @@ choices behind them in [DECISIONS.md](DECISIONS.md); the fault-injection evidenc
 | Writers | one per `Db`, one `Db` per file, one process |
 | Readers | `Options.max_readers` at once (default 126) |
 | Page size | 4096 bytes |
+| Memory | shared page cache `Options.cache_pages` x 4 KiB (default 2048 = 8 MiB) |
 
 Not in v1: approximate nearest-neighbour indexes, shrinking the file, multi-process
 access, encryption, other secondary indexes, SQL, `mmap` reads.

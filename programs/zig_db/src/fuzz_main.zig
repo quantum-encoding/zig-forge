@@ -65,13 +65,13 @@ pub fn main(init: std.process.Init) !u8 {
         \\  data loss {d}, undetected corruption {d}
         \\
     , .{
-        seed,                    seed + seeds - 1,     secs,
-        total.ops,               total.puts,           total.deletes,
-        total.gets,              total.scans,          total.range_scans,
-        total.commits,           total.aborts,         total.reopens,
-        total.reader_checks,     total.crashes,        total.recovered_inflight,
-        total.recovered_last,    total.flips,          total.flips_detected,
-        total.flips_harmless,    total.flips_fell_back, total.data_loss,
+        seed,                        seed + seeds - 1,      secs,
+        total.ops,                   total.puts,            total.deletes,
+        total.gets,                  total.scans,           total.range_scans,
+        total.commits,               total.aborts,          total.reopens,
+        total.reader_checks,         total.crashes,         total.recovered_inflight,
+        total.recovered_last,        total.flips,           total.flips_detected,
+        total.flips_harmless,        total.flips_fell_back, total.data_loss,
         total.undetected_corruption,
     });
     return 0;
