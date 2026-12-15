@@ -1,0 +1,1498 @@
+//! The storage engine: a copy-on-write B+tree over 4 KB pages with dual metapages,
+//! one sync per commit, lock-free read snapshots and a persistent freelist.
+//! SPEC.md is the contract; the section numbers below refer to it.
+
+const std = @import("std");
+const page = @import("page.zig");
+const Page = page.Page;
+const Ptr = page.Ptr;
+const Meta = page.Meta;
+const Storage = @import("storage.zig").Storage;
+const mutation = @import("mutation.zig");
+
+pub const Error = error{
+    /// A page failed its checksum or identity check, or the structure is inconsistent.
+    Corrupt,
+    /// Neither metapage carries the zig_db magic and the file is not empty.
+    NotADatabase,
+    Io,
+    NoSpace,
+    OutOfMemory,
+    KeyTooLarge,
+    EmptyKey,
+    ValueTooLarge,
+    /// Write on a read transaction or a read-only database.
+    ReadOnly,
+    /// Another write transaction is open on this `Db`.
+    WriterActive,
+    /// Every reader slot is taken (`Options.max_readers`).
+    TooManyReaders,
+    /// An earlier commit failed to reach the medium; reopen the database.
+    Poisoned,
+    /// The transaction was already committed or aborted.
+    TxnClosed,
+    /// An operation inside this write transaction failed; it can only be aborted.
+    TxnFailed,
+};
+
+pub const Options = struct {
+    read_only: bool = false,
+    /// Concurrent read transactions.
+    max_readers: u16 = 126,
+    /// Pages the writer keeps between transactions (rounded up to a power of two).
+    cache_pages: u32 = 2048,
+};
+
+pub const Recovery = struct {
+    /// The file was empty (or a creation never completed) and was initialised.
+    created: bool = false,
+    /// A metapage was rejected: torn by a crash during commit, or corrupted.
+    fell_back: bool = false,
+    reason: Reason = .none,
+    /// Commit id the database opened at.
+    txn: u64 = 0,
+
+    pub const Reason = enum { none, meta_invalid, tree_invalid };
+};
+
+pub const max_depth = 32;
+/// User keys are stored behind a one-byte namespace (§9).
+pub const max_user_key = page.max_key - 1;
+pub const max_value = page.max_value;
+
+pub const ns_user: u8 = 0x00;
+pub const ns_vector: u8 = 0x01;
+pub const ns_text: u8 = 0x02;
+
+const reader_free: u64 = 0;
+const reader_claimed: u64 = std.math.maxInt(u64);
+
+// ---- page cache ---------------------------------------------------------------------
+
+/// Direct-mapped cache of verified pages keyed by (pgno, txn). A given (pgno, txn) names
+/// immutable content, so entries never go stale; reuse of a pgno gets a new txn.
+const Cache = struct {
+    keys: []Ptr = &.{},
+    bufs: []*Page = &.{},
+    mask: usize = 0,
+    block: ?[]Page = null,
+
+    fn init(allocator: std.mem.Allocator, want: u32) !Cache {
+        var n: usize = 16;
+        while (n < want) n *= 2;
+        const keys = try allocator.alloc(Ptr, n);
+        errdefer allocator.free(keys);
+        @memset(keys, Ptr.none);
+        const bufs = try allocator.alloc(*Page, n);
+        var made: usize = 0;
+        errdefer {
+            for (bufs[0..made]) |b| allocator.destroy(b);
+            allocator.free(bufs);
+        }
+        while (made < n) : (made += 1) bufs[made] = try allocator.create(Page);
+        return .{ .keys = keys, .bufs = bufs, .mask = n - 1 };
+    }
+
+    /// One allocation for all buffers (read transactions; never used with `swapIn`).
+    fn initBlock(allocator: std.mem.Allocator, n: usize) !Cache {
+        const keys = try allocator.alloc(Ptr, n + 0);
+        errdefer allocator.free(keys);
+        @memset(keys, Ptr.none);
+        const block = try allocator.alloc(Page, n);
+        errdefer allocator.free(block);
+        const bufs = try allocator.alloc(*Page, n);
+        for (bufs, 0..) |*b, i| b.* = &block[i];
+        return .{ .keys = keys, .bufs = bufs, .mask = n - 1, .block = block };
+    }
+
+    fn deinit(c: *Cache, allocator: std.mem.Allocator) void {
+        if (c.block) |blk| {
+            allocator.free(blk);
+        } else {
+            for (c.bufs) |b| allocator.destroy(b);
+        }
+        allocator.free(c.bufs);
+        allocator.free(c.keys);
+        c.* = .{};
+    }
+
+    inline fn slot(c: *const Cache, pgno: u64) usize {
+        return @intCast((pgno *% 0x9E3779B97F4A7C15 >> 40) & c.mask);
+    }
+
+    fn get(c: *Cache, ptr: Ptr) ?*Page {
+        if (c.bufs.len == 0) return null;
+        const i = c.slot(ptr.pgno);
+        const k = c.keys[i];
+        if (k.pgno == ptr.pgno and k.txn == ptr.txn) return c.bufs[i];
+        return null;
+    }
+
+    /// The buffer for `ptr`'s slot, marked empty until `commit` names it.
+    fn claim(c: *Cache, ptr: Ptr) *Page {
+        const i = c.slot(ptr.pgno);
+        c.keys[i] = Ptr.none;
+        return c.bufs[i];
+    }
+
+    fn commit(c: *Cache, ptr: Ptr) void {
+        c.keys[c.slot(ptr.pgno)] = ptr;
+    }
+
+    /// Put `buf` in `ptr`'s slot and return the buffer it displaced.
+    fn swapIn(c: *Cache, ptr: Ptr, buf: *Page) *Page {
+        const i = c.slot(ptr.pgno);
+        const old = c.bufs[i];
+        c.bufs[i] = buf;
+        c.keys[i] = ptr;
+        return old;
+    }
+};
+
+/// Recycled page buffers for dirty pages (writer only).
+const Pool = struct {
+    free: std.ArrayList(*Page) = .empty,
+
+    fn get(p: *Pool, allocator: std.mem.Allocator) !*Page {
+        if (p.free.pop()) |b| return b;
+        return allocator.create(Page);
+    }
+
+    fn put(p: *Pool, allocator: std.mem.Allocator, b: *Page) void {
+        if (p.free.items.len < 256) {
+            p.free.append(allocator, b) catch allocator.destroy(b);
+        } else allocator.destroy(b);
+    }
+
+    fn deinit(p: *Pool, allocator: std.mem.Allocator) void {
+        for (p.free.items) |b| allocator.destroy(b);
+        p.free.deinit(allocator);
+    }
+};
+
+const Pending = struct { txn: u64, pages: std.ArrayList(u64) };
+
+// ---- Db -----------------------------------------------------------------------------
+
+pub const Db = struct {
+    allocator: std.mem.Allocator,
+    storage: Storage,
+    opts: Options,
+    recovery: Recovery = .{},
+
+    // Writer-owned state.
+    meta: Meta = .{ .txn = 0 },
+    meta_slot: u64 = 0,
+    poisoned: bool = false,
+    /// Free pages any new write transaction may use.
+    free_ready: std.ArrayList(u64) = .empty,
+    /// Pages freed by commit `txn` that an open reader may still see (§7).
+    free_pending: std.ArrayList(Pending) = .empty,
+    /// Pages of the freelist chain the current meta points at.
+    free_chain: std.ArrayList(u64) = .empty,
+    cache: Cache = .{},
+    pool: Pool = .{},
+    writer_active: std.atomic.Value(bool) = .init(false),
+
+    // Published to readers (seqlock over atomics).
+    pub_seq: std.atomic.Value(u64) = .init(0),
+    pub_txn: std.atomic.Value(u64) = .init(0),
+    pub_root_pgno: std.atomic.Value(u64) = .init(0),
+    pub_root_txn: std.atomic.Value(u64) = .init(0),
+    pub_entries: std.atomic.Value(u64) = .init(0),
+    readers: []std.atomic.Value(u64) = &.{},
+
+    /// Called when the Db is closed (owners of the storage, e.g. `openPath`).
+    on_close: ?*const fn (ctx: *anyopaque, allocator: std.mem.Allocator) void = null,
+    on_close_ctx: ?*anyopaque = null,
+
+    pub fn open(allocator: std.mem.Allocator, storage: Storage, opts: Options) Error!*Db {
+        const db = try allocator.create(Db);
+        db.* = .{ .allocator = allocator, .storage = storage, .opts = opts };
+        errdefer db.destroy();
+        db.readers = try allocator.alloc(std.atomic.Value(u64), @max(opts.max_readers, 1));
+        for (db.readers) |*r| r.* = .init(reader_free);
+        db.cache = try Cache.init(allocator, opts.cache_pages);
+        try db.recover();
+        if (!opts.read_only and !mutation.is(.no_txn_burn)) try db.burnTxnId();
+        db.publish();
+        return db;
+    }
+
+    /// Release memory. No I/O. Every transaction must be finished first.
+    pub fn close(db: *Db) void {
+        std.debug.assert(!db.writer_active.load(.seq_cst));
+        const cb = db.on_close;
+        const ctx = db.on_close_ctx;
+        const allocator = db.allocator;
+        db.destroy();
+        if (cb) |f| f(ctx.?, allocator);
+    }
+
+    fn destroy(db: *Db) void {
+        const a = db.allocator;
+        db.free_ready.deinit(a);
+        for (db.free_pending.items) |*p| p.pages.deinit(a);
+        db.free_pending.deinit(a);
+        db.free_chain.deinit(a);
+        db.cache.deinit(a);
+        db.pool.deinit(a);
+        a.free(db.readers);
+        a.destroy(db);
+    }
+
+    /// Number of keys in the latest commit (all namespaces).
+    pub fn entryCount(db: *Db) u64 {
+        return db.snapshot().entries;
+    }
+
+    pub fn beginRead(db: *Db) Error!Txn {
+        var slot_index: ?usize = null;
+        for (db.readers, 0..) |*r, i| {
+            if (r.cmpxchgStrong(reader_free, reader_claimed, .seq_cst, .seq_cst) == null) {
+                slot_index = i;
+                break;
+            }
+        }
+        const si = slot_index orelse return error.TooManyReaders;
+        // Pin, then confirm the pin happened before the writer could move past it (§7).
+        var snap = db.snapshot();
+        while (true) {
+            db.readers[si].store(snap.txn, .seq_cst);
+            const again = db.snapshot();
+            if (again.txn == snap.txn) break;
+            snap = again;
+        }
+        return .{
+            .db = db,
+            .writable = false,
+            .id = snap.txn,
+            .root = snap.root,
+            .entries = snap.entries,
+            .reader_slot = si,
+        };
+    }
+
+    pub fn beginWrite(db: *Db) Error!Txn {
+        if (db.opts.read_only) return error.ReadOnly;
+        if (db.poisoned) return error.Poisoned;
+        if (db.writer_active.cmpxchgStrong(false, true, .seq_cst, .seq_cst) != null) return error.WriterActive;
+        errdefer db.writer_active.store(false, .seq_cst);
+        try db.releasePending();
+        return .{
+            .db = db,
+            .writable = true,
+            .id = db.meta.txn + 1,
+            .root = db.meta.root,
+            .entries = db.meta.entries,
+            .page_count = db.meta.page_count,
+        };
+    }
+
+    /// Move pages freed by commits no open reader can see into `free_ready` (§7).
+    fn releasePending(db: *Db) !void {
+        var oldest = db.meta.txn;
+        if (!mutation.is(.reuse_reader_pages)) {
+            for (db.readers) |*r| {
+                const v = r.load(.seq_cst);
+                if (v != reader_free and v < oldest) oldest = v;
+            }
+        }
+        var n: usize = 0;
+        while (n < db.free_pending.items.len and db.free_pending.items[n].txn <= oldest) : (n += 1) {}
+        if (n == 0) return;
+        var total: usize = 0;
+        for (db.free_pending.items[0..n]) |p| total += p.pages.items.len;
+        try db.free_ready.ensureUnusedCapacity(db.allocator, total);
+        for (db.free_pending.items[0..n]) |*p| {
+            db.free_ready.appendSliceAssumeCapacity(p.pages.items);
+            p.pages.deinit(db.allocator);
+        }
+        const rest = db.free_pending.items.len - n;
+        std.mem.copyForwards(Pending, db.free_pending.items[0..rest], db.free_pending.items[n..]);
+        db.free_pending.shrinkRetainingCapacity(rest);
+    }
+
+    const Snapshot = struct { txn: u64, root: Ptr, entries: u64 };
+
+    fn snapshot(db: *Db) Snapshot {
+        while (true) {
+            const s1 = db.pub_seq.load(.seq_cst);
+            if (s1 & 1 != 0) {
+                std.atomic.spinLoopHint();
+                continue;
+            }
+            const snap: Snapshot = .{
+                .txn = db.pub_txn.load(.seq_cst),
+                .root = .{ .pgno = db.pub_root_pgno.load(.seq_cst), .txn = db.pub_root_txn.load(.seq_cst) },
+                .entries = db.pub_entries.load(.seq_cst),
+            };
+            if (db.pub_seq.load(.seq_cst) == s1) return snap;
+        }
+    }
+
+    fn publish(db: *Db) void {
+        const s = db.pub_seq.load(.seq_cst);
+        db.pub_seq.store(s + 1, .seq_cst);
+        db.pub_txn.store(db.meta.txn, .seq_cst);
+        db.pub_root_pgno.store(db.meta.root.pgno, .seq_cst);
+        db.pub_root_txn.store(db.meta.root.txn, .seq_cst);
+        db.pub_entries.store(db.meta.entries, .seq_cst);
+        db.pub_seq.store(s + 2, .seq_cst);
+    }
+
+    // ---- recovery (§5) ----------------------------------------------------------------
+
+    fn recover(db: *Db) Error!void {
+        const file_size = try db.storage.size();
+        const bufs = try db.allocator.alloc(Page, 2);
+        defer db.allocator.free(bufs);
+        try db.storage.read(&bufs[0], 0);
+        try db.storage.read(&bufs[1], page.size);
+
+        const metas: [2]?Meta = .{ page.readMeta(&bufs[0], 0), page.readMeta(&bufs[1], 1) };
+        const checks = [2]page.MetaCheck{ page.metaCheck(&bufs[0], 0), page.metaCheck(&bufs[1], 1) };
+        if (metas[0] == null and metas[1] == null) {
+            if (file_size <= 2 * page.size) return db.initFresh();
+            if (checks[0] == .no_magic and checks[1] == .no_magic) return error.NotADatabase;
+            return error.Corrupt;
+        }
+        // A slot that has the magic but fails its checks was torn or corrupted.
+        for (checks) |c| if (c == .bad) {
+            db.recovery.fell_back = true;
+            db.recovery.reason = .meta_invalid;
+        };
+
+        var order: [2]u64 = .{ 0, 1 };
+        if (metas[0] == null or (metas[1] != null and metas[1].?.txn > metas[0].?.txn)) order = .{ 1, 0 };
+        for (order, 0..) |slot, rank| {
+            const m = metas[slot] orelse continue;
+            if (try db.validateCommit(m)) {
+                if (rank > 0) {
+                    db.recovery.fell_back = true;
+                    db.recovery.reason = .tree_invalid;
+                }
+                db.meta = m;
+                db.meta_slot = slot;
+                db.recovery.txn = m.txn;
+                return db.loadFreelist();
+            }
+        }
+        return error.Corrupt;
+    }
+
+    fn initFresh(db: *Db) Error!void {
+        if (db.opts.read_only) return error.ReadOnly;
+        const m: Meta = .{ .txn = 1 };
+        var buf: Page = undefined;
+        page.writeMeta(&buf, 0, m);
+        try db.storage.write(&buf, 0);
+        try db.storage.sync();
+        db.meta = m;
+        db.meta_slot = 0;
+        db.recovery = .{ .created = true, .txn = 1 };
+    }
+
+    /// A meta-only commit that takes the next transaction id durably before any data
+    /// page is written with it (§5).
+    fn burnTxnId(db: *Db) Error!void {
+        var m = db.meta;
+        m.txn += 1;
+        try db.writeMetaAndSync(m);
+    }
+
+    fn ptrInBounds(m: Meta, p: Ptr, span: u64) bool {
+        return p.pgno >= 2 and p.pgno + span <= m.page_count and p.txn >= 1 and p.txn <= m.txn;
+    }
+
+    /// Accept `m` only if every page its transaction wrote is intact (§5).
+    fn validateCommit(db: *Db, m: Meta) Error!bool {
+        if (!m.root.isNone()) {
+            if (!ptrInBounds(m, m.root, 1)) return false;
+            if (m.root.txn == m.txn) {
+                const scratch = try db.allocator.alloc(Page, max_depth);
+                defer db.allocator.free(scratch);
+                if (!try db.validateTree(m, m.root, scratch, 0)) return false;
+            }
+        }
+        if (m.free.isNone()) return m.free_count == 0;
+        if (!ptrInBounds(m, m.free, 1)) return false;
+        if (m.free.txn != m.txn) return true;
+        var buf: Page = undefined;
+        var p = m.free.pgno;
+        var total: u64 = 0;
+        var hops: u64 = 0;
+        while (p != 0) : (hops += 1) {
+            if (hops > m.page_count) return false;
+            const ptr: Ptr = .{ .pgno = p, .txn = m.txn };
+            if (!ptrInBounds(m, ptr, 1)) return false;
+            if (!try db.readVerified(&buf, ptr, .freelist)) return false;
+            total += page.count(&buf);
+            p = page.next(&buf);
+        }
+        return total == m.free_count;
+    }
+
+    fn validateTree(db: *Db, m: Meta, ptr: Ptr, scratch: []Page, depth: usize) Error!bool {
+        if (depth >= max_depth) return false;
+        const buf = &scratch[depth];
+        if (!try db.readVerified(buf, ptr, .tree)) return false;
+        const n = page.count(buf);
+        var i: usize = 0;
+        if (page.kind(buf) == .branch) {
+            while (i < n) : (i += 1) {
+                const c = page.childAt(buf, i);
+                if (!ptrInBounds(m, c, 1)) return false;
+                if (c.txn == m.txn and !try db.validateTree(m, c, scratch, depth + 1)) return false;
+            }
+            return true;
+        }
+        while (i < n) : (i += 1) {
+            switch (page.leafValue(buf, i)) {
+                .inline_ => {},
+                .big => |b| {
+                    const span = overflowPages(b.len);
+                    if (!ptrInBounds(m, b.ptr, span)) return false;
+                    if (b.ptr.txn != m.txn) continue;
+                    var ov: Page = undefined;
+                    var j: u64 = 0;
+                    while (j < span) : (j += 1) {
+                        if (!try db.readVerified(&ov, .{ .pgno = b.ptr.pgno + j, .txn = b.ptr.txn }, .overflow)) return false;
+                        if (page.count(&ov) != overflowChunk(b.len, j)) return false;
+                    }
+                },
+            }
+        }
+        return true;
+    }
+
+    fn loadFreelist(db: *Db) Error!void {
+        const m = db.meta;
+        var buf: Page = undefined;
+        var p = m.free;
+        var hops: u64 = 0;
+        while (!p.isNone()) : (hops += 1) {
+            if (hops > m.page_count or !ptrInBounds(m, p, 1)) return error.Corrupt;
+            if (!try db.readVerified(&buf, p, .freelist)) return error.Corrupt;
+            try db.free_chain.append(db.allocator, p.pgno);
+            const n = page.count(&buf);
+            var i: usize = 0;
+            while (i < n) : (i += 1) {
+                const no = std.mem.readInt(u64, buf[page.header_size + 8 * i ..][0..8], .little);
+                if (no < 2 or no >= m.page_count) return error.Corrupt;
+                try db.free_ready.append(db.allocator, no);
+            }
+            p = .{ .pgno = page.next(&buf), .txn = m.free.txn };
+        }
+        if (db.free_ready.items.len != m.free_count) return error.Corrupt;
+    }
+
+    const Want = enum { tree, overflow, freelist };
+
+    /// Read `ptr` into `buf` and check it (§3). False = the page is not what `ptr` names.
+    fn readVerified(db: *Db, buf: *Page, ptr: Ptr, want: Want) Error!bool {
+        try db.storage.read(buf, ptr.pgno * page.size);
+        return pageOk(buf, ptr, want);
+    }
+
+    // ---- commit (§4) ------------------------------------------------------------------
+
+    fn writeMetaAndSync(db: *Db, m: Meta) Error!void {
+        const slot: u64 = if (mutation.is(.same_meta_slot)) db.meta_slot else 1 - db.meta_slot;
+        var buf: Page = undefined;
+        page.writeMeta(&buf, slot, m);
+        if (mutation.is(.meta_after_fsync)) {
+            try db.storage.sync();
+            try db.storage.write(&buf, slot * page.size);
+        } else {
+            try db.storage.write(&buf, slot * page.size);
+            if (!mutation.is(.skip_fsync)) try db.storage.sync();
+        }
+        db.meta = m;
+        db.meta_slot = slot;
+    }
+};
+
+fn pageOk(buf: *const Page, ptr: Ptr, want: Db.Want) bool {
+    if (!mutation.is(.skip_checksum) and !page.checksumOk(buf)) return false;
+    if (page.pgno(buf) != ptr.pgno or page.txnOf(buf) != ptr.txn) return false;
+    return switch (want) {
+        .tree => page.nodeSane(buf),
+        .overflow => page.kind(buf) == .overflow and page.count(buf) <= page.overflow_capacity and page.count(buf) > 0,
+        .freelist => page.kind(buf) == .freelist and page.count(buf) <= page.freelist_capacity,
+    };
+}
+
+pub fn overflowPages(len: u64) u64 {
+    return (len + page.overflow_capacity - 1) / page.overflow_capacity;
+}
+
+fn overflowChunk(len: u64, j: u64) u64 {
+    const start = j * page.overflow_capacity;
+    return @min(page.overflow_capacity, len - start);
+}
+
+// ---- transactions -------------------------------------------------------------------
+
+const Level = struct { page: *Page, idx: usize };
+
+const Path = struct {
+    levels: [max_depth]Level = undefined,
+    len: usize = 0,
+
+    fn push(p: *Path, pg: *Page, idx: usize) Error!void {
+        if (p.len == max_depth) return error.Corrupt;
+        p.levels[p.len] = .{ .page = pg, .idx = idx };
+        p.len += 1;
+    }
+};
+
+pub const Txn = struct {
+    db: *Db,
+    writable: bool,
+    /// Read: the commit this snapshot pins. Write: the id this transaction commits as.
+    id: u64,
+    root: Ptr,
+    entries: u64,
+    done: bool = false,
+    failed: bool = false,
+    reader_slot: usize = 0,
+    /// Read transactions' own page cache (allocated on first use).
+    rcache: Cache = .{},
+    val_buf: std.ArrayList(u8) = .empty,
+    /// Bumped by every modification so cursors know to re-seek.
+    gen: u64 = 0,
+
+    // Write transactions only.
+    dirty: std.AutoHashMapUnmanaged(u64, *Page) = .empty,
+    /// Committed pages this transaction replaced or deleted.
+    freed: std.ArrayList(u64) = .empty,
+    /// Pages this transaction allocated and freed again: reusable at once.
+    loose: std.ArrayList(u64) = .empty,
+    /// Pages taken from `Db.free_ready` (returned on abort).
+    taken: std.ArrayList(u64) = .empty,
+    page_count: u64 = 0,
+
+    // ---- reads ------------------------------------------------------------------------
+
+    fn alloc(self: *Txn) std.mem.Allocator {
+        return self.db.allocator;
+    }
+
+    /// The page `ptr` names, verified. Valid until the next load on this transaction.
+    fn load(self: *Txn, ptr: Ptr, want: Db.Want) Error!*Page {
+        if (self.writable and ptr.txn == self.id) return self.dirty.get(ptr.pgno) orelse error.Corrupt;
+        const cache = if (self.writable) &self.db.cache else blk: {
+            if (self.rcache.bufs.len == 0) self.rcache = try Cache.initBlock(self.alloc(), 8);
+            break :blk &self.rcache;
+        };
+        if (cache.get(ptr)) |p| return p;
+        const buf = cache.claim(ptr);
+        try self.db.storage.read(buf, ptr.pgno * page.size);
+        if (!pageOk(buf, ptr, want)) return error.Corrupt;
+        cache.commit(ptr);
+        return buf;
+    }
+
+    fn checkOpen(self: *Txn) Error!void {
+        if (self.done) return error.TxnClosed;
+    }
+
+    fn checkWrite(self: *Txn) Error!void {
+        if (self.done) return error.TxnClosed;
+        if (!self.writable) return error.ReadOnly;
+        if (self.failed) return error.TxnFailed;
+    }
+
+    /// Value stored under the internal key, or null. Valid until the next call on `self`.
+    pub fn getRaw(self: *Txn, key: []const u8) Error!?[]const u8 {
+        try self.checkOpen();
+        var ptr = self.root;
+        if (ptr.isNone()) return null;
+        var depth: usize = 0;
+        while (depth < max_depth) : (depth += 1) {
+            const p = try self.load(ptr, .tree);
+            if (page.kind(p) == .branch) {
+                ptr = page.childAt(p, page.searchBranch(p, key));
+                continue;
+            }
+            const s = page.searchLeaf(p, key);
+            if (!s.found) return null;
+            return try self.valueOf(p, s.index);
+        }
+        return error.Corrupt;
+    }
+
+    fn valueOf(self: *Txn, p: *const Page, i: usize) Error![]const u8 {
+        return switch (page.leafValue(p, i)) {
+            .inline_ => |v| v,
+            .big => |b| try self.readOverflow(b.ptr, b.len, &self.val_buf),
+        };
+    }
+
+    fn readOverflow(self: *Txn, ptr: Ptr, len: u32, out: *std.ArrayList(u8)) Error![]const u8 {
+        try out.resize(self.alloc(), len);
+        const span = overflowPages(len);
+        var scratch: Page = undefined;
+        var j: u64 = 0;
+        while (j < span) : (j += 1) {
+            const pp: Ptr = .{ .pgno = ptr.pgno + j, .txn = ptr.txn };
+            const src: *const Page = if (self.writable and ptr.txn == self.id)
+                self.dirty.get(pp.pgno) orelse return error.Corrupt
+            else blk: {
+                if (!try self.db.readVerified(&scratch, pp, .overflow)) return error.Corrupt;
+                break :blk &scratch;
+            };
+            const n = overflowChunk(len, j);
+            if (page.count(src) != n) return error.Corrupt;
+            const start: usize = @intCast(j * page.overflow_capacity);
+            @memcpy(out.items[start..][0..@intCast(n)], src[page.header_size..][0..@intCast(n)]);
+        }
+        return out.items;
+    }
+
+    pub fn cursorRaw(self: *Txn) Cursor {
+        return .{ .txn = self, .ns = null };
+    }
+
+    // ---- user namespace ---------------------------------------------------------------
+
+    fn userKey(buf: *[page.max_key]u8, key: []const u8) Error![]const u8 {
+        if (key.len == 0) return error.EmptyKey;
+        if (key.len > max_user_key) return error.KeyTooLarge;
+        buf[0] = ns_user;
+        @memcpy(buf[1..][0..key.len], key);
+        return buf[0 .. key.len + 1];
+    }
+
+    pub fn get(self: *Txn, key: []const u8) Error!?[]const u8 {
+        var kb: [page.max_key]u8 = undefined;
+        return self.getRaw(try userKey(&kb, key));
+    }
+
+    pub fn put(self: *Txn, key: []const u8, value: []const u8) Error!void {
+        var kb: [page.max_key]u8 = undefined;
+        return self.putRaw(try userKey(&kb, key), value);
+    }
+
+    /// Returns whether the key existed.
+    pub fn delete(self: *Txn, key: []const u8) Error!bool {
+        var kb: [page.max_key]u8 = undefined;
+        return self.deleteRaw(try userKey(&kb, key));
+    }
+
+    /// Ordered cursor over the user keys.
+    pub fn cursor(self: *Txn) Cursor {
+        return .{ .txn = self, .ns = ns_user };
+    }
+
+    /// Keys in the user namespace (the database total counts index entries too).
+    pub fn entryCountAll(self: *const Txn) u64 {
+        return self.entries;
+    }
+
+    // ---- writes -----------------------------------------------------------------------
+
+    fn allocPage(self: *Txn) Error!u64 {
+        if (self.loose.pop()) |p| return p;
+        try self.taken.ensureUnusedCapacity(self.alloc(), 1);
+        if (self.db.free_ready.pop()) |p| {
+            self.taken.appendAssumeCapacity(p);
+            return p;
+        }
+        const p = self.page_count;
+        self.page_count += 1;
+        return p;
+    }
+
+    /// `k` contiguous pages: a run from the free set, else the end of the file.
+    fn allocRun(self: *Txn, k: u64) Error!u64 {
+        if (k == 1) return self.allocPage();
+        const fr = &self.db.free_ready;
+        if (fr.items.len >= k) {
+            std.mem.sort(u64, fr.items, {}, std.sort.asc(u64));
+            var i: usize = 0;
+            const kk: usize = @intCast(k);
+            while (i + kk <= fr.items.len) : (i += 1) {
+                if (fr.items[i + kk - 1] - fr.items[i] == k - 1) {
+                    const first = fr.items[i];
+                    try self.taken.appendSlice(self.alloc(), fr.items[i..][0..kk]);
+                    std.mem.copyForwards(u64, fr.items[i..], fr.items[i + kk ..]);
+                    fr.shrinkRetainingCapacity(fr.items.len - kk);
+                    return first;
+                }
+            }
+        }
+        const first = self.page_count;
+        self.page_count += k;
+        return first;
+    }
+
+    fn addDirty(self: *Txn, no: u64) Error!*Page {
+        const buf = try self.db.pool.get(self.alloc());
+        self.dirty.put(self.alloc(), no, buf) catch |e| {
+            self.db.pool.put(self.alloc(), buf);
+            return e;
+        };
+        return buf;
+    }
+
+    fn newNode(self: *Txn, k: page.Kind) Error!*Page {
+        const no = try self.allocPage();
+        const buf = try self.addDirty(no);
+        page.initNode(buf, k, no, self.id);
+        return buf;
+    }
+
+    fn freePage(self: *Txn, ptr: Ptr) Error!void {
+        if (ptr.txn == self.id) {
+            if (self.dirty.fetchRemove(ptr.pgno)) |kv| self.db.pool.put(self.alloc(), kv.value);
+            try self.loose.append(self.alloc(), ptr.pgno);
+        } else {
+            try self.freed.append(self.alloc(), ptr.pgno);
+        }
+    }
+
+    /// Make the page `ptr` names writable in this transaction (copy on write), updating
+    /// `ptr` to the copy.
+    fn touch(self: *Txn, ptr: *Ptr) Error!*Page {
+        if (ptr.txn == self.id) return self.dirty.get(ptr.pgno) orelse error.Corrupt;
+        const src = try self.load(ptr.*, .tree);
+        const no = try self.allocPage();
+        const buf = try self.addDirty(no);
+        @memcpy(buf, src);
+        page.setIdentity(buf, no, self.id);
+        try self.freed.append(self.alloc(), ptr.pgno);
+        ptr.* = .{ .pgno = no, .txn = self.id };
+        return buf;
+    }
+
+    fn touchChild(self: *Txn, parent: *Page, i: usize) Error!*Page {
+        var c = page.childAt(parent, i);
+        const p = try self.touch(&c);
+        page.setChildAt(parent, i, c);
+        return p;
+    }
+
+    /// Root-to-leaf path for `key` with every page on it writable.
+    fn touchPath(self: *Txn, key: []const u8) Error!Path {
+        var path: Path = .{};
+        var p = try self.touch(&self.root);
+        while (true) {
+            if (page.kind(p) == .leaf) {
+                try path.push(p, page.searchLeaf(p, key).index);
+                return path;
+            }
+            const i = page.searchBranch(p, key);
+            try path.push(p, i);
+            p = try self.touchChild(p, i);
+        }
+    }
+
+    pub fn putRaw(self: *Txn, key: []const u8, value: []const u8) Error!void {
+        try self.checkWrite();
+        if (key.len == 0) return error.EmptyKey;
+        if (key.len > page.max_key) return error.KeyTooLarge;
+        if (value.len > max_value) return error.ValueTooLarge;
+        self.putInner(key, value) catch |e| {
+            self.failed = true;
+            return e;
+        };
+    }
+
+    fn putInner(self: *Txn, key: []const u8, value: []const u8) Error!void {
+        self.gen +%= 1;
+        if (self.root.isNone()) {
+            const leaf = try self.newNode(.leaf);
+            self.root = .{ .pgno = page.pgno(leaf), .txn = self.id };
+        }
+        var path = try self.touchPath(key);
+        const leaf = path.levels[path.len - 1].page;
+        const s = page.searchLeaf(leaf, key);
+
+        var cell_buf: [page.max_cell]u8 = undefined;
+        const cell = if (page.needsOverflow(key.len, value.len)) blk: {
+            const ov = try self.writeOverflow(value);
+            break :blk page.buildLeafCell(&cell_buf, key, .{ .big = .{ .ptr = ov, .len = @intCast(value.len) } });
+        } else page.buildLeafCell(&cell_buf, key, .{ .inline_ = value });
+
+        if (s.found) {
+            switch (page.leafValue(leaf, s.index)) {
+                .inline_ => {},
+                .big => |b| try self.freeOverflow(b.ptr, b.len),
+            }
+            page.removeCell(leaf, s.index);
+        } else {
+            self.entries += 1;
+        }
+        if (page.insertCell(leaf, s.index, cell)) return;
+        try self.splitLeaf(&path, cell, s.index);
+    }
+
+    fn writeOverflow(self: *Txn, value: []const u8) Error!Ptr {
+        const span = overflowPages(value.len);
+        const first = try self.allocRun(span);
+        var j: u64 = 0;
+        while (j < span) : (j += 1) {
+            const buf = try self.addDirty(first + j);
+            page.initHeader(buf, .overflow, first + j, self.id);
+            const n: usize = @intCast(overflowChunk(value.len, j));
+            const start: usize = @intCast(j * page.overflow_capacity);
+            page.setCount(buf, @intCast(n));
+            @memcpy(buf[page.header_size..][0..n], value[start..][0..n]);
+            @memset(buf[page.header_size + n ..], 0);
+        }
+        return .{ .pgno = first, .txn = self.id };
+    }
+
+    fn freeOverflow(self: *Txn, ptr: Ptr, len: u32) Error!void {
+        const span = overflowPages(len);
+        var j: u64 = 0;
+        while (j < span) : (j += 1) try self.freePage(.{ .pgno = ptr.pgno + j, .txn = ptr.txn });
+    }
+
+    const max_cells = page.size / 8;
+
+    /// The cells of `p` with `extra` inserted at `at`, as slices into `copy`.
+    fn gatherCells(p: *const Page, copy: *Page, extra: []const u8, at: usize, out: *[max_cells][]const u8) usize {
+        copy.* = p.*;
+        const n = page.count(copy);
+        var k: usize = 0;
+        var i: usize = 0;
+        while (i <= n) : (i += 1) {
+            if (i == at) {
+                out[k] = extra;
+                k += 1;
+            }
+            if (i < n) {
+                out[k] = page.cell(copy, i);
+                k += 1;
+            }
+        }
+        return k;
+    }
+
+    /// Split point: the smallest s with both halves within the page, nearest to half.
+    fn chooseSplit(cells: []const []const u8, right_adjust: isize) usize {
+        var total: usize = 0;
+        for (cells) |c| total += c.len + 2;
+        var left: usize = 0;
+        var best: usize = 1;
+        var best_diff: usize = std.math.maxInt(usize);
+        var s: usize = 1;
+        while (s < cells.len) : (s += 1) {
+            left += cells[s - 1].len + 2;
+            const right_i: isize = @as(isize, @intCast(total - left)) + right_adjust;
+            const right: usize = @intCast(@max(right_i, 0));
+            if (left > page.body_size or right > page.body_size) continue;
+            const diff = if (left > right) left - right else right - left;
+            if (diff < best_diff) {
+                best_diff = diff;
+                best = s;
+            }
+        }
+        return best;
+    }
+
+    fn splitLeaf(self: *Txn, path: *Path, cell: []const u8, at: usize) Error!void {
+        const leaf = path.levels[path.len - 1].page;
+        var copy: Page = undefined;
+        var cells: [max_cells][]const u8 = undefined;
+        const n = gatherCells(leaf, &copy, cell, at, &cells);
+        const s = chooseSplit(cells[0..n], 0);
+
+        const no = page.pgno(leaf);
+        page.initNode(leaf, .leaf, no, self.id);
+        for (cells[0..s], 0..) |c, i| if (!page.insertCell(leaf, i, c)) return error.Corrupt;
+        const right = try self.newNode(.leaf);
+        for (cells[s..n], 0..) |c, i| if (!page.insertCell(right, i, c)) return error.Corrupt;
+
+        // Shortest separator: a prefix of the right's first key above the left's last.
+        const lk = page.keyAt(leaf, page.count(leaf) - 1);
+        const rk = page.keyAt(right, 0);
+        var common: usize = 0;
+        while (common < lk.len and common < rk.len and lk[common] == rk[common]) common += 1;
+        const sep = rk[0..@min(common + 1, rk.len)];
+        try self.insertSeparator(path, path.len - 1, sep, .{ .pgno = page.pgno(right), .txn = self.id });
+    }
+
+    /// Add `(sep, child)` to the parent of `path.levels[level]`, splitting upward as needed.
+    fn insertSeparator(self: *Txn, path: *Path, level: usize, sep: []const u8, child: Ptr) Error!void {
+        var cell_buf: [page.max_cell]u8 = undefined;
+        if (level == 0) {
+            // The split node was the root: grow the tree by one level.
+            const old_root = self.root;
+            const root = try self.newNode(.branch);
+            _ = page.insertCell(root, 0, page.buildBranchCell(&cell_buf, "", old_root));
+            _ = page.insertCell(root, 1, page.buildBranchCell(&cell_buf, sep, child));
+            self.root = .{ .pgno = page.pgno(root), .txn = self.id };
+            return;
+        }
+        const parent = path.levels[level - 1].page;
+        const at = path.levels[level - 1].idx + 1;
+        const cell = page.buildBranchCell(&cell_buf, sep, child);
+        if (page.insertCell(parent, at, cell)) return;
+
+        var copy: Page = undefined;
+        var cells: [max_cells][]const u8 = undefined;
+        const n = gatherCells(parent, &copy, cell, at, &cells);
+        // The right half's first key moves up, so the right page holds it as an empty key.
+        const s = chooseSplitBranch(cells[0..n]);
+        const no = page.pgno(parent);
+        page.initNode(parent, .branch, no, self.id);
+        for (cells[0..s], 0..) |c, i| if (!page.insertCell(parent, i, c)) return error.Corrupt;
+        const right = try self.newNode(.branch);
+        const promoted = cellKeyBranch(cells[s]);
+        var first_buf: [page.branch_cell_overhead]u8 = undefined;
+        const first = page.buildBranchCell(&first_buf, "", cellChildBranch(cells[s]));
+        if (!page.insertCell(right, 0, first)) return error.Corrupt;
+        for (cells[s + 1 .. n], 1..) |c, i| if (!page.insertCell(right, i, c)) return error.Corrupt;
+        try self.insertSeparator(path, level - 1, promoted, .{ .pgno = page.pgno(right), .txn = self.id });
+    }
+
+    fn chooseSplitBranch(cells: []const []const u8) usize {
+        var total: usize = 0;
+        for (cells) |c| total += c.len + 2;
+        var left: usize = 0;
+        var best: usize = 1;
+        var best_diff: usize = std.math.maxInt(usize);
+        var s: usize = 1;
+        while (s < cells.len) : (s += 1) {
+            left += cells[s - 1].len + 2;
+            // Right: cells[s] shrinks to an empty-key cell; cells[s+1..] unchanged.
+            const right = total - left - cellKeyBranch(cells[s]).len;
+            if (left > page.body_size or right > page.body_size) continue;
+            const diff = if (left > right) left - right else right - left;
+            if (diff < best_diff) {
+                best_diff = diff;
+                best = s;
+            }
+        }
+        return best;
+    }
+
+    fn cellKeyBranch(c: []const u8) []const u8 {
+        const klen = std.mem.readInt(u16, c[0..2], .little);
+        return c[page.branch_cell_overhead..][0..klen];
+    }
+
+    fn cellChildBranch(c: []const u8) Ptr {
+        return .{ .pgno = std.mem.readInt(u64, c[2..10], .little), .txn = std.mem.readInt(u64, c[10..18], .little) };
+    }
+
+    pub fn deleteRaw(self: *Txn, key: []const u8) Error!bool {
+        try self.checkWrite();
+        if (key.len == 0) return error.EmptyKey;
+        if (key.len > page.max_key) return error.KeyTooLarge;
+        // Look first so a miss copies nothing.
+        if (try self.getRawNoCopy(key) == false) return false;
+        self.deleteInner(key) catch |e| {
+            self.failed = true;
+            return e;
+        };
+        return true;
+    }
+
+    fn getRawNoCopy(self: *Txn, key: []const u8) Error!bool {
+        var ptr = self.root;
+        if (ptr.isNone()) return false;
+        var depth: usize = 0;
+        while (depth < max_depth) : (depth += 1) {
+            const p = try self.load(ptr, .tree);
+            if (page.kind(p) == .branch) {
+                ptr = page.childAt(p, page.searchBranch(p, key));
+                continue;
+            }
+            return page.searchLeaf(p, key).found;
+        }
+        return error.Corrupt;
+    }
+
+    fn deleteInner(self: *Txn, key: []const u8) Error!void {
+        self.gen +%= 1;
+        var path = try self.touchPath(key);
+        const leaf = path.levels[path.len - 1].page;
+        const s = page.searchLeaf(leaf, key);
+        if (!s.found) return error.Corrupt;
+        switch (page.leafValue(leaf, s.index)) {
+            .inline_ => {},
+            .big => |b| try self.freeOverflow(b.ptr, b.len),
+        }
+        page.removeCell(leaf, s.index);
+        self.entries -= 1;
+        try self.rebalance(&path);
+    }
+
+    /// Merge underfull pages on the path into a sibling where the two fit in one page,
+    /// then drop single-child roots.
+    fn rebalance(self: *Txn, path: *Path) Error!void {
+        var level = path.len - 1;
+        while (level > 0) : (level -= 1) {
+            const node = path.levels[level].page;
+            if (page.count(node) > 0 and page.used(node) >= page.body_size / 4) break;
+            const parent = path.levels[level - 1].page;
+            const ci = path.levels[level - 1].idx;
+            const pn = page.count(parent);
+            if (pn < 2) continue;
+            const li = if (ci + 1 < pn) ci else ci - 1;
+            const ri = li + 1;
+            const left = if (li == ci) node else try self.touchChild(parent, li);
+            const right = if (ri == ci) node else try self.touchChild(parent, ri);
+            const is_branch = page.kind(node) == .branch;
+            const sep = page.keyAt(parent, ri);
+            var need = page.used(left) + page.used(right);
+            if (is_branch) need += sep.len;
+            if (need > page.body_size) break;
+
+            var cell_buf: [page.max_cell]u8 = undefined;
+            const rn = page.count(right);
+            var i: usize = 0;
+            while (i < rn) : (i += 1) {
+                const c = if (is_branch and i == 0)
+                    page.buildBranchCell(&cell_buf, sep, page.childAt(right, 0))
+                else
+                    page.cell(right, i);
+                if (!page.insertCell(left, page.count(left), c)) return error.Corrupt;
+            }
+            const right_ptr = page.childAt(parent, ri);
+            page.removeCell(parent, ri);
+            try self.freePage(right_ptr);
+        }
+        // Collapse the root while it is a branch with one child or an empty leaf.
+        while (!self.root.isNone()) {
+            const r = try self.load(self.root, .tree);
+            if (page.kind(r) == .branch and page.count(r) == 1) {
+                const child = page.childAt(r, 0);
+                try self.freePage(self.root);
+                self.root = child;
+            } else if (page.kind(r) == .leaf and page.count(r) == 0) {
+                try self.freePage(self.root);
+                self.root = Ptr.none;
+            } else break;
+        }
+    }
+
+    // ---- end of transaction -----------------------------------------------------------
+
+    /// Finish a read transaction (or abort a write transaction).
+    pub fn end(self: *Txn) void {
+        if (self.writable) return self.abort();
+        if (self.done) return;
+        self.done = true;
+        self.db.readers[self.reader_slot].store(reader_free, .seq_cst);
+        self.rcache.deinit(self.alloc());
+        self.val_buf.deinit(self.alloc());
+    }
+
+    pub fn abort(self: *Txn) void {
+        if (self.done) return;
+        if (!self.writable) return self.end();
+        // Pages taken from the free set go back; everything else this txn made is dropped.
+        self.db.free_ready.appendSlice(self.alloc(), self.taken.items) catch {
+            // Out of memory: these pages leak until reopen (the on-disk freelist still has them).
+        };
+        self.releaseWrite();
+    }
+
+    fn releaseWrite(self: *Txn) void {
+        const a = self.alloc();
+        var it = self.dirty.valueIterator();
+        while (it.next()) |b| self.db.pool.put(a, b.*);
+        self.dirty.deinit(a);
+        self.freed.deinit(a);
+        self.loose.deinit(a);
+        self.taken.deinit(a);
+        self.val_buf.deinit(a);
+        self.done = true;
+        self.db.writer_active.store(false, .seq_cst);
+    }
+
+    pub fn commit(self: *Txn) Error!void {
+        if (self.done) return error.TxnClosed;
+        if (!self.writable) return self.end();
+        if (self.failed) {
+            self.abort();
+            return error.TxnFailed;
+        }
+        const db = self.db;
+        if (self.dirty.count() == 0 and self.freed.items.len == 0 and
+            self.root.pgno == db.meta.root.pgno and self.root.txn == db.meta.root.txn)
+        {
+            self.abort();
+            return;
+        }
+        self.commitInner() catch |e| {
+            // The medium may hold part of this commit; only a reopen can tell which state won.
+            db.poisoned = true;
+            self.releaseWrite();
+            return e;
+        };
+    }
+
+    fn commitInner(self: *Txn) Error!void {
+        const db = self.db;
+        const a = self.alloc();
+
+        // 1. The freelist this commit records: every page not reachable from it (§7).
+        try self.freed.appendSlice(a, db.free_chain.items);
+        var pending_total: usize = 0;
+        for (db.free_pending.items) |p| pending_total += p.pages.items.len;
+        var n: usize = db.free_ready.items.len + self.loose.items.len + self.freed.items.len + pending_total;
+        var chain: std.ArrayList(u64) = .empty;
+        defer chain.deinit(a);
+        while (true) {
+            const need = (n + page.freelist_capacity - 1) / page.freelist_capacity;
+            if (chain.items.len >= need) break;
+            if (self.loose.pop()) |p| {
+                try chain.append(a, p);
+                n -= 1;
+            } else if (db.free_ready.pop()) |p| {
+                try self.taken.append(a, p);
+                try chain.append(a, p);
+                n -= 1;
+            } else {
+                try chain.append(a, self.page_count);
+                self.page_count += 1;
+            }
+        }
+        const list = try a.alloc(u64, n);
+        defer a.free(list);
+        var k: usize = 0;
+        for ([_][]const u64{ db.free_ready.items, self.loose.items, self.freed.items }) |src| {
+            @memcpy(list[k..][0..src.len], src);
+            k += src.len;
+        }
+        for (db.free_pending.items) |p| {
+            @memcpy(list[k..][0..p.pages.items.len], p.pages.items);
+            k += p.pages.items.len;
+        }
+        std.debug.assert(k == n);
+        std.mem.sort(u64, list, {}, std.sort.asc(u64));
+        for (list, 0..) |no, i| {
+            if (no < 2 or no >= self.page_count or (i > 0 and list[i - 1] == no)) return error.Corrupt;
+        }
+
+        // 2. Write the freelist chain, then every dirty page, coalescing runs.
+        var w: Writer = .{ .db = db };
+        defer w.deinit(a);
+        var off: usize = 0;
+        for (chain.items, 0..) |no, ci| {
+            const buf = try db.pool.get(a);
+            defer db.pool.put(a, buf);
+            @memset(buf, 0);
+            page.initHeader(buf, .freelist, no, self.id);
+            const take = @min(page.freelist_capacity, list.len - off);
+            page.setCount(buf, @intCast(take));
+            page.setNext(buf, if (ci + 1 < chain.items.len) chain.items[ci + 1] else 0);
+            for (list[off..][0..take], 0..) |v, i| std.mem.writeInt(u64, buf[page.header_size + 8 * i ..][0..8], v, .little);
+            off += take;
+            page.seal(buf);
+            try w.add(a, no, buf);
+        }
+        try w.flush(a);
+
+        const nos = try a.alloc(u64, self.dirty.count());
+        defer a.free(nos);
+        var it = self.dirty.keyIterator();
+        var di: usize = 0;
+        while (it.next()) |no| : (di += 1) nos[di] = no.*;
+        std.mem.sort(u64, nos, {}, std.sort.asc(u64));
+        for (nos) |no| {
+            const buf = self.dirty.get(no).?;
+            page.seal(buf);
+            try w.add(a, no, buf);
+        }
+        try w.flush(a);
+
+        // 3. The new metapage in the other slot, then the one sync.
+        const m: Meta = .{
+            .txn = self.id,
+            .root = self.root,
+            .free = if (chain.items.len > 0) .{ .pgno = chain.items[0], .txn = self.id } else Ptr.none,
+            .free_count = n,
+            .page_count = self.page_count,
+            .entries = self.entries,
+        };
+        try db.writeMetaAndSync(m);
+
+        // Durable. Publish, then hand the freed pages to the reuse rules (§7).
+        db.publish();
+        db.free_chain.clearRetainingCapacity();
+        try db.free_chain.appendSlice(a, chain.items);
+        try db.free_ready.appendSlice(a, self.loose.items);
+        self.loose.clearRetainingCapacity();
+        try db.free_pending.append(a, .{ .txn = self.id, .pages = self.freed });
+        self.freed = .empty;
+        // Keep what was just written hot for the next transaction.
+        for (nos) |no| {
+            const buf = self.dirty.get(no).?;
+            if (page.kind(buf) != .branch and page.kind(buf) != .leaf) continue;
+            const displaced = db.cache.swapIn(.{ .pgno = no, .txn = self.id }, buf);
+            _ = self.dirty.remove(no);
+            db.pool.put(a, displaced);
+        }
+        self.releaseWrite();
+    }
+};
+
+/// Gathers pages with consecutive pgnos into one write.
+const Writer = struct {
+    db: *Db,
+    buf: std.ArrayList(u8) = .empty,
+    start: u64 = 0,
+    pages: u64 = 0,
+
+    const max_run = 256;
+
+    fn add(w: *Writer, a: std.mem.Allocator, no: u64, p: *const Page) Error!void {
+        if (w.pages > 0 and (no != w.start + w.pages or w.pages == max_run)) try w.flush(a);
+        if (w.pages == 0) w.start = no;
+        try w.buf.appendSlice(a, p);
+        w.pages += 1;
+    }
+
+    fn flush(w: *Writer, _: std.mem.Allocator) Error!void {
+        if (w.pages == 0) return;
+        try w.db.storage.write(w.buf.items, w.start * page.size);
+        w.buf.clearRetainingCapacity();
+        w.pages = 0;
+    }
+
+    fn deinit(w: *Writer, a: std.mem.Allocator) void {
+        w.buf.deinit(a);
+    }
+};
+
+// ---- cursors ------------------------------------------------------------------------
+
+pub const Entry = struct {
+    key: []const u8,
+    value: []const u8,
+};
+
+/// Ordered iteration. In a write transaction a cursor survives modifications: it
+/// re-seeks from its last key when the tree changed under it.
+pub const Cursor = struct {
+    txn: *Txn,
+    /// Namespace byte the cursor is confined to (null = raw keys).
+    ns: ?u8,
+    levels: [max_depth]struct { ptr: Ptr, idx: usize, n: usize } = undefined,
+    depth: usize = 0,
+    positioned: bool = false,
+    gen: u64 = 0,
+    leaf: Page = undefined,
+    key_buf: [page.max_key]u8 = undefined,
+    key_len: usize = 0,
+    val_buf: std.ArrayList(u8) = .empty,
+
+    pub fn deinit(c: *Cursor) void {
+        c.val_buf.deinit(c.txn.alloc());
+    }
+
+    pub fn first(c: *Cursor) Error!?Entry {
+        if (c.ns) |ns| return c.seekRaw(&.{ns});
+        try c.descendEdge(.first);
+        return c.current();
+    }
+
+    pub fn last(c: *Cursor) Error!?Entry {
+        if (c.ns) |ns| {
+            if (ns == 0xff) {
+                try c.descendEdge(.last);
+            } else {
+                try c.seekRawNoCheck(&.{ns + 1});
+                if (c.positioned) {
+                    try c.stepBack();
+                } else {
+                    try c.descendEdge(.last);
+                }
+            }
+            return c.current();
+        }
+        try c.descendEdge(.last);
+        return c.current();
+    }
+
+    /// First entry with key >= `key`.
+    pub fn seek(c: *Cursor, key: []const u8) Error!?Entry {
+        if (c.ns) |ns| {
+            var kb: [page.max_key]u8 = undefined;
+            if (key.len > max_user_key) return error.KeyTooLarge;
+            kb[0] = ns;
+            @memcpy(kb[1..][0..key.len], key);
+            return c.seekRaw(kb[0 .. key.len + 1]);
+        }
+        return c.seekRaw(key);
+    }
+
+    pub fn next(c: *Cursor) Error!?Entry {
+        if (!c.positioned) return null;
+        if (c.gen != c.txn.gen) {
+            // Re-find the last key; if it is still there, step past it.
+            const k = try c.txn.alloc().dupe(u8, c.key_buf[0..c.key_len]);
+            defer c.txn.alloc().free(k);
+            try c.seekRawNoCheck(k);
+            if (!c.positioned) return null;
+            const ck = c.leafKey();
+            if (!std.mem.eql(u8, ck, k)) return c.current();
+        }
+        try c.stepForward();
+        return c.current();
+    }
+
+    pub fn prev(c: *Cursor) Error!?Entry {
+        if (!c.positioned) return null;
+        if (c.gen != c.txn.gen) {
+            const k = try c.txn.alloc().dupe(u8, c.key_buf[0..c.key_len]);
+            defer c.txn.alloc().free(k);
+            try c.seekRawNoCheck(k);
+            if (!c.positioned) {
+                try c.descendEdge(.last);
+                return c.current();
+            }
+        }
+        try c.stepBack();
+        return c.current();
+    }
+
+    fn seekRaw(c: *Cursor, key: []const u8) Error!?Entry {
+        try c.seekRawNoCheck(key);
+        return c.current();
+    }
+
+    /// Position at the first key >= `key` (unpositioned if none).
+    fn seekRawNoCheck(c: *Cursor, key: []const u8) Error!void {
+        try c.txn.checkOpen();
+        c.gen = c.txn.gen;
+        c.depth = 0;
+        c.positioned = false;
+        var ptr = c.txn.root;
+        if (ptr.isNone()) return;
+        while (true) {
+            if (c.depth == max_depth) return error.Corrupt;
+            const p = try c.txn.load(ptr, .tree);
+            const n = page.count(p);
+            if (page.kind(p) == .branch) {
+                const i = page.searchBranch(p, key);
+                c.levels[c.depth] = .{ .ptr = ptr, .idx = i, .n = n };
+                c.depth += 1;
+                ptr = page.childAt(p, i);
+                continue;
+            }
+            c.leaf = p.*;
+            const s = page.searchLeaf(&c.leaf, key);
+            c.levels[c.depth] = .{ .ptr = ptr, .idx = s.index, .n = n };
+            c.depth += 1;
+            c.positioned = true;
+            if (s.index >= n) try c.nextLeaf();
+            return;
+        }
+    }
+
+    const Edge = enum { first, last };
+
+    fn descendEdge(c: *Cursor, edge: Edge) Error!void {
+        try c.txn.checkOpen();
+        c.gen = c.txn.gen;
+        c.depth = 0;
+        c.positioned = false;
+        if (c.txn.root.isNone()) return;
+        try c.descendFrom(c.txn.root, edge);
+    }
+
+    /// Push levels from `start` down to a leaf along the first or last child.
+    fn descendFrom(c: *Cursor, start: Ptr, edge: Edge) Error!void {
+        var ptr = start;
+        while (true) {
+            if (c.depth == max_depth) return error.Corrupt;
+            const p = try c.txn.load(ptr, .tree);
+            const n = page.count(p);
+            const i: usize = if (edge == .first) 0 else n -| 1;
+            if (page.kind(p) == .branch) {
+                c.levels[c.depth] = .{ .ptr = ptr, .idx = i, .n = n };
+                c.depth += 1;
+                ptr = page.childAt(p, i);
+                continue;
+            }
+            c.leaf = p.*;
+            c.levels[c.depth] = .{ .ptr = ptr, .idx = i, .n = n };
+            c.depth += 1;
+            c.positioned = n > 0;
+            if (n == 0 and edge == .first) try c.nextLeaf();
+            if (n == 0 and edge == .last) try c.prevLeaf();
+            return;
+        }
+    }
+
+    fn stepForward(c: *Cursor) Error!void {
+        const lv = &c.levels[c.depth - 1];
+        lv.idx += 1;
+        if (lv.idx >= lv.n) try c.nextLeaf();
+    }
+
+    fn stepBack(c: *Cursor) Error!void {
+        const lv = &c.levels[c.depth - 1];
+        if (lv.idx > 0 and lv.idx <= lv.n) {
+            lv.idx -= 1;
+            return;
+        }
+        try c.prevLeaf();
+    }
+
+    /// Move to the first entry of the next leaf (unpositioned at the end).
+    fn nextLeaf(c: *Cursor) Error!void {
+        var d = c.depth - 1;
+        while (d > 0) {
+            d -= 1;
+            const lv = &c.levels[d];
+            if (lv.idx + 1 < lv.n) {
+                lv.idx += 1;
+                const p = try c.txn.load(lv.ptr, .tree);
+                const child = page.childAt(p, lv.idx);
+                c.depth = d + 1;
+                return c.descendFrom(child, .first);
+            }
+        }
+        c.positioned = false;
+    }
+
+    fn prevLeaf(c: *Cursor) Error!void {
+        var d = c.depth - 1;
+        while (d > 0) {
+            d -= 1;
+            const lv = &c.levels[d];
+            if (lv.idx > 0) {
+                lv.idx -= 1;
+                const p = try c.txn.load(lv.ptr, .tree);
+                const child = page.childAt(p, lv.idx);
+                c.depth = d + 1;
+                return c.descendFrom(child, .last);
+            }
+        }
+        c.positioned = false;
+    }
+
+    fn leafKey(c: *Cursor) []const u8 {
+        return page.keyAt(&c.leaf, c.levels[c.depth - 1].idx);
+    }
+
+    /// The entry under the cursor, or null past either end or outside the namespace.
+    fn current(c: *Cursor) Error!?Entry {
+        if (!c.positioned) return null;
+        const i = c.levels[c.depth - 1].idx;
+        const k = page.keyAt(&c.leaf, i);
+        @memcpy(c.key_buf[0..k.len], k);
+        c.key_len = k.len;
+        if (c.ns) |ns| {
+            if (k.len == 0 or k[0] != ns) {
+                c.positioned = false;
+                return null;
+            }
+        }
+        const v = switch (page.leafValue(&c.leaf, i)) {
+            .inline_ => |x| x,
+            .big => |b| try c.txn.readOverflow(b.ptr, b.len, &c.val_buf),
+        };
+        return .{ .key = if (c.ns != null) k[1..] else k, .value = v };
+    }
+};

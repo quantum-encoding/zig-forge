@@ -1,0 +1,31 @@
+//! zig_db: an embedded, single-writer, copy-on-write B+tree database in pure Zig.
+//! See SPEC.md for the file format, commit protocol and guarantees.
+
+const db = @import("db.zig");
+const storage = @import("storage.zig");
+
+pub const Db = db.Db;
+pub const Txn = db.Txn;
+pub const Cursor = db.Cursor;
+pub const Entry = db.Entry;
+pub const Options = db.Options;
+pub const Recovery = db.Recovery;
+pub const Error = db.Error;
+pub const max_key = db.max_user_key;
+pub const max_value = db.max_value;
+
+pub const Storage = storage.Storage;
+pub const MemStorage = storage.MemStorage;
+pub const SimBlockDevice = @import("sim.zig").SimBlockDevice;
+pub const crc32c = @import("crc32c.zig");
+
+test {
+    _ = @import("crc32c.zig");
+    _ = @import("page.zig");
+    _ = @import("sim.zig");
+    _ = @import("oracle.zig");
+    _ = @import("toy.zig");
+    _ = @import("db.zig");
+    _ = @import("db_test.zig");
+    _ = @import("fuzz_db.zig");
+}
