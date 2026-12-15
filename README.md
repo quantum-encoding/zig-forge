@@ -33,6 +33,7 @@ zig-forge/
 | Program | Description | Binary | Status |
 |---------|-------------|--------|--------|
 | **zig_ai** | Universal AI CLI + agent SDK — Claude, Gemini, Grok, DeepSeek, OpenAI. Agent mode with 17 tools, orchestrator DAG engine, C FFI with 40+ exports. | `zig-ai` | Complete |
+| **zig_agent** | Agent runtime built to a written spec — OpenAI chat, Quantum gateway and Gemini `generateContent` dialects, streamed replies, tools under operator permission tiers, per-turn-fsync session log, C ABI. Replays 37 recorded conformance scenarios. | `zig-agent`, `libzig_agent.a` | v1 |
 | **zig_inference** | From-scratch ML inference — LLaMA text generation (GGUF) + Whisper speech-to-text (ggml). Quantized weights (Q4_0/Q8_0), mmap loading, multi-threaded matmul. | `zig-infer` | Complete |
 | **cerberus** | GPU/TPU ML predictor — Keras models, TPU training, GPU vs TPU benchmarking. | (Python) | Research |
 | **cognitive_telemetry_kit** | AI cognitive state monitoring — D-Bus server, SQLite persistence, Claude Code hooks, CSV export. | `chronos-hook`, `cognitive-state-server` | Complete |
@@ -114,6 +115,7 @@ zig-forge/
 | **zig_cron** | Task scheduler — interval-based (5s/1m/1h/1d), signal-based shutdown. | `zig-cron` | Complete |
 | **zig_watch** | File watcher — poll-based change detection, extension filtering, command execution. | `zig-watch` | Complete |
 | **distributed_kv** | Raft KV store — leader election, WAL with CRC32, TTL, CAS, watch/subscribe. | `kv-server`, `kv-client` | Complete |
+| **zig_db** | Embedded key-value database — one file, copy-on-write B+tree, one writer, lock-free read snapshots, one `fsync` per commit, vector index and BM25 text index, C ABI. Crash-recovery fuzzer against a simulated block device. | `libzig_db.a`, `zig-db-selftest` | v1 |
 | **wasm_runtime** | WebAssembly interpreter — MVP instruction set, stack VM, single-module instantiation, partial WASI preview1 (stdio/args/environ/clock/random; **no filesystem preopens**). No multi-module linking. | `wasm` | Beta |
 
 ### Developer Tools
@@ -133,7 +135,7 @@ zig-forge/
 | Program | Description | Binary | Status |
 |---------|-------------|--------|--------|
 | **zig_hal** | Hardware abstraction layer — MMIO register access, STM32F4, RP2040, ESP32-C3 targets. | `libzig_hal.a` | Complete |
-| **zig_tui** | Terminal UI framework — widgets, layouts, mouse support, 36 source files. Foundation for Zigix tools. | `tui-demo` | Complete |
+| **zig_tui** | Terminal UI framework — widgets, layouts, mouse support. Foundation for Zigix tools. Also the interactive frontend for zig_agent: differential cell renderer, composer, tool-call cards, permission prompt, headless golden suite. | `tui-demo`, `zig-tui` | Complete |
 | **audio_forge** | Real-time audio DSP — lock-free ring buffer, SIMD EQ/compression/reverb, ALSA/PipeWire/JACK. Pure Zig codecs (WAV/FLAC/MP3). | `audio-forge` | WIP |
 
 ### System Administration and Monitoring
