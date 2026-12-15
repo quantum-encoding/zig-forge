@@ -32,6 +32,28 @@ pub fn build(b: *std.Build) void {
     if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) fuzz_run.addPassthruArgs() else if (b.args) |a| fuzz_run.addArgs(a);
     b.step("fuzz", "Run the crash-recovery fuzzer (args: --seed N --seeds K --ops M)").dependOn(&fuzz_run.step);
 
+    // Mutation tests (MUTATIONS.md): each deliberate fault must turn the fuzzer red.
+    const mutants_step = b.step("mutants", "Build the fuzzer with each deliberate fault; every one must fail");
+    const mutant_bins = b.step("mutant-bins", "Install the mutant fuzzers to zig-out/mutants");
+    const mutants = [_][]const u8{ "skip_fsync", "meta_after_fsync", "skip_checksum", "reuse_reader_pages", "same_meta_slot", "no_txn_burn" };
+    for (mutants) |m| {
+        const mo = b.addOptions();
+        mo.addOption([]const u8, "mutation", m);
+        const mm = b.createModule(.{
+            .root_source_file = b.path("src/fuzz_main.zig"),
+            .target = target,
+            .optimize = Optimize.ReleaseSafe,
+            .link_libc = if (is_linux) false else null,
+        });
+        mm.addImport("zig_db_options", mo.createModule());
+        const exe = b.addExecutable(.{ .name = b.fmt("zig-db-fuzz-{s}", .{m}), .root_module = mm, .use_llvm = true });
+        const run = b.addRunArtifact(exe);
+        run.addArgs(&.{ "--seed", "1", "--seeds", "200", "--ops", "20000" });
+        run.expectExitCode(1);
+        mutants_step.dependOn(&run.step);
+        mutant_bins.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "mutants" } } }).step);
+    }
+
     const test_step = b.step("test", "Run unit, anchor and crash-recovery fuzz tests");
     const tests = b.addTest(.{ .root_module = mod, .use_llvm = true });
     test_step.dependOn(&b.addRunArtifact(tests).step);

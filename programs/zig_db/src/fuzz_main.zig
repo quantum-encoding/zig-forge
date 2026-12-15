@@ -6,6 +6,7 @@ const std = @import("std");
 const fuzz_db = @import("fuzz_db.zig");
 const fuzz = @import("fuzz.zig");
 const clock = @import("clock.zig");
+const mutation = @import("mutation.zig");
 
 var last_print: u64 = 0;
 var start_ns: u64 = 0;
@@ -46,7 +47,7 @@ pub fn main(init: std.process.Init) !u8 {
         f.progress = progress;
         f.run() catch |e| {
             if (e == error.FuzzFailed) {
-                std.debug.print("FUZZ FAIL {s}\nreproduce: zig build fuzz -- --seed {d} --seeds 1 --ops {d}\n", .{ f.failureMessage(), s, ops });
+                std.debug.print("FUZZ FAIL {s}\nreproduce: zig build fuzz -Dmutation={t} -- --seed {d} --seeds 1 --ops {d}\n", .{ f.failureMessage(), mutation.active, s, ops });
                 return 1;
             }
             return e;

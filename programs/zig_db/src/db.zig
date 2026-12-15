@@ -9,6 +9,7 @@ const Ptr = page.Ptr;
 const Meta = page.Meta;
 const Storage = @import("storage.zig").Storage;
 const mutation = @import("mutation.zig");
+const file = @import("file.zig");
 
 pub const Error = error{
     /// A page failed its checksum or identity check, or the structure is inconsistent.
@@ -37,6 +38,8 @@ pub const Error = error{
 
 pub const Options = struct {
     read_only: bool = false,
+    /// What `sync` means for `openPath` (SPEC §6).
+    sync: file.SyncMode = .full,
     /// Concurrent read transactions.
     max_readers: u16 = 126,
     /// Pages the writer keeps between transactions (rounded up to a power of two).
@@ -217,6 +220,26 @@ pub const Db = struct {
         if (!opts.read_only and !mutation.is(.no_txn_burn)) try db.burnTxnId();
         db.publish();
         return db;
+    }
+
+    pub const OpenPathError = Error || file.OpenError;
+
+    /// Open or create the database file at `path`. `close` closes the file.
+    pub fn openPath(allocator: std.mem.Allocator, path: []const u8, opts: Options) OpenPathError!*Db {
+        const fs = try allocator.create(file.FileStorage);
+        errdefer allocator.destroy(fs);
+        fs.* = try file.FileStorage.open(path, opts.sync);
+        errdefer fs.close();
+        const db = try open(allocator, fs.storage(), opts);
+        db.on_close = closeFile;
+        db.on_close_ctx = fs;
+        return db;
+    }
+
+    fn closeFile(ctx: *anyopaque, allocator: std.mem.Allocator) void {
+        const fs: *file.FileStorage = @ptrCast(@alignCast(ctx));
+        fs.close();
+        allocator.destroy(fs);
     }
 
     /// Release memory. No I/O. Every transaction must be finished first.
@@ -576,6 +599,11 @@ pub const Txn = struct {
     // ---- reads ------------------------------------------------------------------------
 
     fn alloc(self: *Txn) std.mem.Allocator {
+        return self.db.allocator;
+    }
+
+    /// The database's allocator (for index layers built on the transaction).
+    pub fn allocator(self: *Txn) std.mem.Allocator {
         return self.db.allocator;
     }
 

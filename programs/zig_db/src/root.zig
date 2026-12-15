@@ -17,7 +17,12 @@ pub const max_value = db.max_value;
 pub const Storage = storage.Storage;
 pub const MemStorage = storage.MemStorage;
 pub const SimBlockDevice = @import("sim.zig").SimBlockDevice;
+pub const FileStorage = @import("file.zig").FileStorage;
+pub const SyncMode = @import("file.zig").SyncMode;
+pub const unlink = @import("file.zig").unlink;
 pub const crc32c = @import("crc32c.zig");
+pub const vector = @import("vector.zig");
+pub const text = @import("text.zig");
 
 test {
     _ = @import("crc32c.zig");
@@ -28,4 +33,6 @@ test {
     _ = @import("db.zig");
     _ = @import("db_test.zig");
     _ = @import("fuzz_db.zig");
+    _ = @import("vector.zig");
+    _ = @import("text.zig");
 }
