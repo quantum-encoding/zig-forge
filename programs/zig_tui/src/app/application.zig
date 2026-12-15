@@ -109,7 +109,7 @@ pub const Application = struct {
             var got_input = false;
             var ctx = Ctx{ .app = self, .got_input = &got_input };
             const r = try term.wait(tick, null, &ctx, Ctx.onEvent);
-            if (r.eof) self.running = false;
+            if (r.eof or r.quit) self.running = false;
             if (!got_input and tick != null and self.running) {
                 if (!self.handleEvent(.tick)) self.running = false;
             }

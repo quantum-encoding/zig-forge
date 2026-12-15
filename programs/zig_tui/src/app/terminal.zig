@@ -45,6 +45,8 @@ pub const WaitResult = struct {
     extra_ready: bool = false,
     /// Terminal input ended (hang-up or end of file).
     eof: bool = false,
+    /// SIGTERM or SIGHUP arrived: leave the loop and restore the terminal.
+    quit: bool = false,
 };
 
 pub const Terminal = struct {
@@ -170,6 +172,7 @@ pub const Terminal = struct {
             const got = platform.read(self.wake[0], &buf) catch 0;
             result.woken = true;
             if (std.mem.indexOfScalar(u8, buf[0..got], 'W') != null) remeasure = true;
+            if (std.mem.indexOfScalar(u8, buf[0..got], 'Q') != null) result.quit = true;
         }
         if (n == 3 and fds[2].revents & (platform.POLLIN | platform.POLLHUP) != 0) result.extra_ready = true;
 

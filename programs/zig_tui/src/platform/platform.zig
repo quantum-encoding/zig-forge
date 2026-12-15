@@ -32,7 +32,7 @@ pub const Termios = if (is_linux) linux.termios else c.termios;
 pub const WinSize = struct { cols: u16, rows: u16 };
 
 fn linuxErr(rc: usize) ?linux.E {
-    const e = linux.E.init(rc);
+    const e = linux.errno(rc);
     return if (e == .SUCCESS) null else e;
 }
 
@@ -217,12 +217,14 @@ pub fn sleepMs(ms: u32) void {
     _ = poll(&none, @intCast(ms)) catch {};
 }
 
-var winch_fd: Fd = -1;
+var signal_fd: Fd = -1;
 
-fn onWinch(_: if (is_linux) linux.SIG else c.SIG) callconv(.c) void {
-    const fd = @atomicLoad(Fd, &winch_fd, .monotonic);
+const Sig = if (is_linux) linux.SIG else c.SIG;
+
+fn onSignal(sig: Sig) callconv(.c) void {
+    const fd = @atomicLoad(Fd, &signal_fd, .monotonic);
     if (fd < 0) return;
-    const b = [1]u8{'W'};
+    const b = [1]u8{if (sig == .WINCH) 'W' else 'Q'};
     if (is_linux) {
         _ = linux.write(fd, &b, 1);
     } else {
@@ -230,30 +232,68 @@ fn onWinch(_: if (is_linux) linux.SIG else c.SIG) callconv(.c) void {
     }
 }
 
-/// Route SIGWINCH to one byte on `wake_fd`, so a resize wakes the poll loop. Returns false
-/// where the signal cannot be installed; callers re-measure on a timer in any case, since
-/// on some systems (Zigix) a signal never reaches a waiting poll.
-pub fn installWinch(wake_fd: Fd) bool {
-    @atomicStore(Fd, &winch_fd, wake_fd, .monotonic);
+fn install(sig: Sig) bool {
     if (is_linux) {
         var act: linux.Sigaction = .{
-            .handler = .{ .handler = onWinch },
+            .handler = .{ .handler = onSignal },
             .mask = linux.sigemptyset(),
             .flags = linux.SA.RESTART,
         };
-        return linuxErr(linux.sigaction(.WINCH, &act, null)) == null;
+        return linuxErr(linux.sigaction(sig, &act, null)) == null;
     } else {
         var act: c.Sigaction = .{
-            .handler = .{ .handler = onWinch },
+            .handler = .{ .handler = onSignal },
             .mask = 0,
             .flags = c.SA.RESTART,
         };
-        return c.sigaction(.WINCH, &act, null) == 0;
+        return c.sigaction(sig, &act, null) == 0;
     }
 }
 
+/// Route SIGWINCH to a 'W' on `wake_fd`, and SIGTERM / SIGHUP to a 'Q', so a resize or a
+/// request to stop wakes the poll loop and the terminal is restored on the way out.
+/// Returns false where SIGWINCH cannot be installed; callers re-measure on a timer in any
+/// case, since on some systems (Zigix) a signal never reaches a waiting poll.
+pub fn installWinch(wake_fd: Fd) bool {
+    @atomicStore(Fd, &signal_fd, wake_fd, .monotonic);
+    _ = install(.TERM);
+    _ = install(.HUP);
+    return install(.WINCH);
+}
+
 pub fn uninstallWinch() void {
-    @atomicStore(Fd, &winch_fd, -1, .monotonic);
+    @atomicStore(Fd, &signal_fd, -1, .monotonic);
+}
+
+/// Read a whole file (at most `max` bytes) without std.fs, so the same code runs on every
+/// target and Zig version.
+pub fn readFile(allocator: std.mem.Allocator, path: []const u8, max: usize) ![]u8 {
+    var zpath: [4096]u8 = undefined;
+    if (path.len >= zpath.len) return error.NameTooLong;
+    @memcpy(zpath[0..path.len], path);
+    zpath[path.len] = 0;
+    const fd: Fd = blk: {
+        if (is_linux) {
+            const rc = linux.openat(linux.AT.FDCWD, @ptrCast(&zpath), .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+            if (linuxErr(rc) != null) return error.FileNotFound;
+            break :blk @intCast(rc);
+        } else {
+            const rc = c.open(@ptrCast(&zpath), .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
+            if (rc < 0) return error.FileNotFound;
+            break :blk rc;
+        }
+    };
+    defer close(fd);
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(allocator);
+    var buf: [16384]u8 = undefined;
+    while (true) {
+        const n = try read(fd, &buf);
+        if (n == 0) break;
+        if (out.items.len + n > max) return error.FileTooBig;
+        try out.appendSlice(allocator, buf[0..n]);
+    }
+    return out.toOwnedSlice(allocator);
 }
 
 /// Raw-mode guard for the controlling terminal: restores the original settings on `restore`.
