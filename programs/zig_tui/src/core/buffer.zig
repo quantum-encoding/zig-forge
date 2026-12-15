@@ -41,6 +41,12 @@ pub const Buffer = struct {
         };
     }
 
+    /// A copy with its own cells.
+    pub fn clone(self: *const Self) !Self {
+        const cells = try self.allocator.dupe(Cell, self.cells);
+        return .{ .cells = cells, .width = self.width, .height = self.height, .allocator = self.allocator };
+    }
+
     /// Free buffer memory
     pub fn deinit(self: *Self) void {
         self.allocator.free(self.cells);
@@ -81,7 +87,7 @@ pub const Buffer = struct {
             const row_end = row_start + clipped.width;
             // A wide pair cut by either edge loses its other half.
             self.breakPairAt(clipped.x, y);
-            if (clipped.right() < self.width) self.breakPairAt(clipped.right(), y);
+            self.breakPairAt(clipped.right() - 1, y);
             @memset(self.cells[row_start..row_end], cell);
         }
     }
@@ -586,6 +592,9 @@ test "set keeps wide pairs whole from either side" {
     buf.set(5, 0, Cell{ .char = 0x4E2D, .wide = .wide }); // does not fit
     try std.testing.expect(buf.pairsAreWhole());
     buf.fill(.{ .x = 4, .y = 0, .width = 1, .height = 1 }, Cell.init('z'));
+    try std.testing.expect(buf.pairsAreWhole());
+    _ = buf.writeStr(0, 0, "\u{4E2D}\u{6587}\u{5B57}", Style.default);
+    buf.fill(.{ .x = 1, .y = 0, .width = 2, .height = 1 }, Cell.init('z')); // cuts both outer pairs
     try std.testing.expect(buf.pairsAreWhole());
 }
 

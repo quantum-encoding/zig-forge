@@ -1,8 +1,40 @@
 const std = @import("std");
 
+/// Conformance recordings from programs/zig_agent used as realistic agent input: the
+/// ScriptedAgent replays them in the test suite and in `zig-tui --demo`.
+const scenario_files = [_][]const u8{
+    "plain_text/events.jsonl",
+    "thinking/events.jsonl",
+    "tool_call_one/events.jsonl",
+    "tool_calls_parallel/events.jsonl",
+    "tool_error/events.jsonl",
+    "builtins_tour/events.jsonl",
+    "approval_allow/events.1.jsonl",
+    "approval_allow/events.2.jsonl",
+    "approval_deny/events.1.jsonl",
+    "approval_deny/events.2.jsonl",
+    "tier_change_mid_turn/events.1.jsonl",
+    "tier_change_mid_turn/events.2.jsonl",
+    "usage_cache/events.jsonl",
+    "ffi_cancel/events.jsonl",
+    "ffi_steer_mid_turn/events.jsonl",
+    "ffi_steer_queued/events.jsonl",
+    "session_resume/events.1.jsonl",
+    "session_resume/events.2.jsonl",
+    "provider_error/events.jsonl",
+    "provider_retry/events.jsonl",
+    "max_tokens/events.jsonl",
+};
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // Linux builds use raw syscalls (src/platform/platform.zig) and need no libc, so a
+    // `*-linux-none` target is a static binary; macOS links libSystem.
+    const libc: ?bool = if (target.result.os.tag == .linux) null else true;
+
+    const zig_agent_lib = b.option([]const u8, "zig-agent-lib", "libzig_agent.a implementing the zig_agent C ABI; builds the zig_agent adapter into zig-tui");
+    const golden_dump = b.option(bool, "golden-dump", "Print every golden screen the suite renders (tools/update_goldens.py)") orelse false;
 
     // Main library module — exposed as a consumable module for other
     // in-tree projects (`@import("zig_tui")`).
@@ -10,8 +42,14 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/lib.zig"),
         .target = target,
         .optimize = optimize,
-        .link_libc = true,
+        .link_libc = libc,
     });
+
+    const scenarios = scenarioModule(b);
+
+    const options = b.addOptions();
+    options.addOption(bool, "zig_agent", zig_agent_lib != null);
+    options.addOption(bool, "golden_dump", golden_dump);
 
     // Demo application
     const demo = b.addExecutable(.{
@@ -20,28 +58,102 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/demo.zig"),
             .target = target,
             .optimize = optimize,
-            .link_libc = true,
+            .link_libc = libc,
         }),
     });
     demo.root_module.addImport("zig_tui", lib_mod);
     b.installArtifact(demo);
 
-    // Run demo
-    const run_cmd = b.addRunArtifact(demo);
+    // The agent terminal frontend.
+    const exe = addTuiExe(b, target, optimize, libc, scenarios, options, zig_agent_lib);
+    b.installArtifact(exe);
+
+    const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
     if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run_cmd.addPassthruArgs() else if (b.args) |args| run_cmd.addArgs(args);
-    const run_step = b.step("run", "Run the demo application");
+    const run_step = b.step("run", "Run zig-tui (pass --demo for the scripted agent)");
     run_step.dependOn(&run_cmd.step);
 
-    // Tests
-    const lib_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/lib.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
+    const demo_run = b.addRunArtifact(demo);
+    const demo_step = b.step("run-demo", "Run the widget demo application");
+    demo_step.dependOn(&demo_run.step);
+
+    // `zig build cross`: zig-tui for the three supported targets, under zig-out/cross/.
+    const cross_step = b.step("cross", "Build zig-tui for aarch64-macos, x86_64-linux-none and aarch64-linux-none");
+    const cross_targets = [_][]const u8{ "aarch64-macos.26.0", "x86_64-linux-none", "aarch64-linux-none" };
+    for (cross_targets) |triple| {
+        const q = std.Target.Query.parse(.{ .arch_os_abi = triple }) catch unreachable;
+        const t = b.resolveTargetQuery(q);
+        const t_libc: ?bool = if (t.result.os.tag == .linux) null else true;
+        const cross_exe = addTuiExe(b, t, optimize, t_libc, scenarioModule(b), options, null);
+        const install = b.addInstallArtifact(cross_exe, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("cross/{s}", .{triple}) } } });
+        cross_step.dependOn(&install.step);
+    }
+
+    // Tests: the framework, the agent host, the headless golden suite, the renderer
+    // property (against the in-tree VT and against zterm_plex's emulator).
+    const zterm = b.createModule(.{
+        .root_source_file = b.path("../zterm_plex/src/lib.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
     });
+    const test_mod = b.createModule(.{
+        .root_source_file = b.path("src/tests.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    test_mod.addImport("scenarios", scenarios);
+    test_mod.addImport("zterm_vt", zterm);
+    test_mod.addOptions("build_options", options);
+    const lib_tests = b.addTest(.{ .root_module = test_mod });
     const run_lib_tests = b.addRunArtifact(lib_tests);
-    const test_step = b.step("test", "Run unit tests");
+    const test_step = b.step("test", "Run unit tests, the golden suite and the renderer property");
     test_step.dependOn(&run_lib_tests.step);
+}
+
+fn addTuiExe(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    libc: ?bool,
+    scenarios: *std.Build.Module,
+    options: *std.Build.Step.Options,
+    zig_agent_lib: ?[]const u8,
+) *std.Build.Step.Compile {
+    const mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = libc,
+    });
+    mod.addImport("scenarios", scenarios);
+    mod.addOptions("build_options", options);
+    if (zig_agent_lib) |path| mod.addObjectFile(.{ .cwd_relative = path });
+    return b.addExecutable(.{ .name = "zig-tui", .root_module = mod });
+}
+
+/// A module embedding the conformance recordings: `scenarios.get("thinking/events.jsonl")`.
+fn scenarioModule(b: *std.Build) *std.Build.Module {
+    const wf = b.addWriteFiles();
+    var src: std.ArrayListUnmanaged(u8) = .empty;
+    src.appendSlice(b.allocator, "pub const files = [_]struct { name: []const u8, bytes: []const u8 }{\n") catch @panic("OOM");
+    for (scenario_files) |name| {
+        _ = wf.addCopyFile(b.path(b.fmt("../zig_agent/conformance/scenarios/{s}", .{name})), name);
+        src.appendSlice(b.allocator, b.fmt("    .{{ .name = \"{s}\", .bytes = @embedFile(\"{s}\") }},\n", .{ name, name })) catch @panic("OOM");
+    }
+    src.appendSlice(b.allocator,
+        \\};
+        \\
+        \\pub fn get(name: []const u8) []const u8 {
+        \\    for (files) |f| {
+        \\        if (@import("std").mem.eql(u8, f.name, name)) return f.bytes;
+        \\    }
+        \\    @panic("scenario not embedded; add it to build.zig scenario_files");
+        \\}
+        \\
+    ) catch @panic("OOM");
+    const root = wf.add("scenarios.zig", src.items);
+    return b.createModule(.{ .root_source_file = root });
 }
