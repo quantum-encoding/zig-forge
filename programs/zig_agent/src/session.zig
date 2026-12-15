@@ -4,6 +4,7 @@
 const std = @import("std");
 const json = @import("json.zig");
 const types = @import("types.zig");
+const compaction = @import("compaction.zig");
 const host = @import("host.zig");
 const Allocator = std.mem.Allocator;
 const Value = json.Value;
@@ -430,11 +431,6 @@ pub const Session = struct {
             for (r.content) |b| if (b == .tool_result) try results.put(b.tool_result.tool_use_id, b);
         }
         var out: std.ArrayList(types.Message) = .empty;
-        if (s.summary) |sum| {
-            const blk = try arena.alloc(types.Block, 1);
-            blk[0] = .{ .text = .{ .text = sum } };
-            try out.append(arena, .{ .role = .user, .content = blk });
-        }
         for (epoch.items) |r| {
             if (r.role == .assistant) {
                 try out.append(arena, .{ .role = .assistant, .content = r.content });
@@ -452,9 +448,43 @@ pub const Session = struct {
             if (kept.items.len == 0) continue;
             try out.append(arena, .{ .role = r.role, .content = try kept.toOwnedSlice(arena) });
         }
+        if (s.before_seq != null) try capAnchor(arena, out.items);
+        if (s.summary) |sum| {
+            const blk = try arena.alloc(types.Block, 1);
+            blk[0] = .{ .text = .{ .text = sum } };
+            try out.insert(arena, 0, .{ .role = .user, .content = blk });
+        }
         return out.toOwnedSlice(arena);
     }
 };
+
+pub const anchor_cap_chars = 76_000;
+
+/// Bound the first unit of a compacted epoch (spec 08 §1.5, spec 10 §1.8):
+/// when its tool results total more than 76,000 characters, each one longer
+/// than max(1,024, 76,000 / count) is sliced head 40% / tail 60%. The same
+/// bytes on every load, so the prefix stays cache-stable.
+fn capAnchor(arena: Allocator, msgs: []types.Message) !void {
+    const us = try compaction.units(arena, msgs);
+    if (us.len == 0) return;
+    const first = us[0];
+    var total: usize = 0;
+    var count: usize = 0;
+    for (msgs[first.start..first.end]) |m| for (m.content) |b| if (b == .tool_result) {
+        total += json.charCount(b.tool_result.content);
+        count += 1;
+    };
+    if (total <= anchor_cap_chars or count == 0) return;
+    const per = @max(1024, anchor_cap_chars / count);
+    for (msgs[first.start..first.end]) |*m| {
+        if (!types.hasToolResult(m.content)) continue;
+        const blocks = try arena.dupe(types.Block, m.content);
+        for (blocks) |*b| if (b.* == .tool_result) {
+            b.tool_result.content = try compaction.sliceHeadTail(arena, b.tool_result.content, per);
+        };
+        m.content = blocks;
+    }
+}
 
 /// A seq in plain decimal: `1`, `18.5`.
 pub fn writeSeq(o: *json.Out, seq: f64) !void {
@@ -498,4 +528,18 @@ test "log folds back to the same history" {
     const h = try s2.history(a);
     try std.testing.expectEqual(@as(usize, 3), h.len);
     try std.testing.expect(h[2].content[0].tool_result.is_error);
+}
+
+test "the anchor of a compacted epoch is capped" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const big = try a.alloc(u8, 50_000);
+    @memset(big, 'x');
+    var use = [_]types.Block{ .{ .tool_use = .{ .id = "c1", .name = "read_file", .input = json.emptyObject(a) } }, .{ .tool_use = .{ .id = "c2", .name = "read_file", .input = json.emptyObject(a) } } };
+    var res = [_]types.Block{ .{ .tool_result = .{ .tool_use_id = "c1", .content = big, .is_error = false } }, .{ .tool_result = .{ .tool_use_id = "c2", .content = big, .is_error = false } } };
+    var msgs = [_]types.Message{ .{ .role = .assistant, .content = &use }, .{ .role = .user, .content = &res } };
+    try capAnchor(a, &msgs);
+    for (msgs[1].content) |b| try std.testing.expect(json.charCount(b.tool_result.content) < 38_200);
+    try std.testing.expect(std.mem.indexOf(u8, msgs[1].content[0].tool_result.content, "compaction cap: 12000 of 50000") != null);
 }
