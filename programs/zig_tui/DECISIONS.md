@@ -89,7 +89,9 @@ zig_agent terminal frontend); the spec references are to `programs/zig_agent/spe
 - Context window = the host's configured value, updated by `context_window` / `compaction` / `tool_results_cleared` events; ctx is omitted while unknown. Why: invent nothing; ScriptedAgent reports 200,000 (`12` §4, unknown model).
 - Masked recording values (`"<MS>"`) decode as "not reported". Why: they are not numbers; nothing shows them.
 - The session picker merges the storage index with `list_sessions`, most recent first; "new session" first. Why: the C ABI has no list; the host's own index is the reliable one.
-- Storage seam: prompt history + session index, in memory. Why: the zig_db branch (track 2) has a B+tree engine commit but no API to bind yet; the seam takes a file or zig_db store later without touching the app.
+- Storage seam: prompt history + session index; `MemoryStore` by default, `ZigDbStore` with `-Dzig-db=<programs/zig_db>` and `--history FILE`. Why: the app needs only "append, list"; zig_db (track 2, commit `95e265d6` on its branch) gives durability across runs without the app knowing.
+- zig_db is wired by a path option, not `b.path("../zig_db")`. Why: zig_db was on another branch tonight; after both merge, `-Dzig-db=../zig_db` builds it in. Tested against that commit's tree (exported read-only): history and the session index survive a reopen (`zigdb_store.zig` test, MemStorage), and two real runs sharing a file in `$TMPDIR` recall the prompt and list the session.
+- ZigDbStore keys: `h` + big-endian sequence for history, `s` + id for sessions (JSON with a recency sequence); one committed write transaction per change; reads served from a MemoryStore loaded at open. Why: ordered keys give history order for free; the seam's borrowed slices must outlive a read transaction.
 
 ### ScriptedAgent
 - Recordings replay as recorded, whatever the tier (e.g. `tier_change_mid_turn` run 2 was recorded under yolo). Why: a recording is evidence; re-deriving it would invent events.

@@ -1,6 +1,8 @@
 //! Test root: the framework, the agent host and its headless golden suite, and the
 //! renderer property against two terminals.
 
+const build_options = @import("build_options");
+
 test {
     _ = @import("lib.zig");
     _ = @import("testing/vt.zig");
@@ -19,4 +21,5 @@ test {
     _ = @import("agent/fixtures.zig");
     _ = @import("agent/golden_test.zig");
     _ = @import("agent/ffi_test.zig");
+    if (build_options.zig_db) _ = @import("agent/zigdb_store.zig");
 }

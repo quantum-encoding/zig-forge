@@ -53,7 +53,9 @@ list sessions, a wake descriptor and a pump. Two implementations:
   on a worker thread, events through a queue and a wake pipe. Built in with
   `-Dzig-agent-lib=/path/to/libzig_agent.a`.
 
-`src/agent/store.zig` is the storage seam (prompt history, session index), in memory for now.
+`src/agent/store.zig` is the storage seam (prompt history, session index): `MemoryStore`, or
+`ZigDbStore` (`src/agent/zigdb_store.zig`) over a zig_db file with `-Dzig-db=../zig_db` and
+`zig-tui --history FILE`.
 
 ## Framework
 
@@ -94,4 +96,4 @@ screen, and every frame is checked against what the app drew. The renderer prope
 
 v1. Decisions and their reasons: `DECISIONS.md`. Mutation results: `MUTATIONS.md`. Not yet
 done: an end-to-end turn through the real zig_agent runtime (its C ABI was still a stub when
-this was built), a zig_db storage adapter, persistence of history between runs.
+this was built).

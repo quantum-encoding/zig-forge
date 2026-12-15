@@ -34,6 +34,7 @@ pub fn build(b: *std.Build) void {
     const libc: ?bool = if (target.result.os.tag == .linux) null else true;
 
     const zig_agent_lib = b.option([]const u8, "zig-agent-lib", "libzig_agent.a implementing the zig_agent C ABI; builds the zig_agent adapter into zig-tui");
+    const zig_db_dir = b.option([]const u8, "zig-db", "Path to programs/zig_db: build the zig_db storage adapter (zig-tui --history FILE)");
     const golden_dump = b.option(bool, "golden-dump", "Print every golden screen the suite renders (tools/update_goldens.py)") orelse false;
 
     // Main library module — exposed as a consumable module for other
@@ -49,6 +50,7 @@ pub fn build(b: *std.Build) void {
 
     const options = b.addOptions();
     options.addOption(bool, "zig_agent", zig_agent_lib != null);
+    options.addOption(bool, "zig_db", zig_db_dir != null);
     options.addOption(bool, "golden_dump", golden_dump);
 
     // Demo application
@@ -65,7 +67,9 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(demo);
 
     // The agent terminal frontend.
+    const zig_db = if (zig_db_dir) |dir| zigDbModule(b, dir, target, optimize) else null;
     const exe = addTuiExe(b, target, optimize, libc, scenarios, options, zig_agent_lib);
+    if (zig_db) |m| exe.root_module.addImport("zig_db", m);
     b.installArtifact(exe);
 
     const run_cmd = b.addRunArtifact(exe);
@@ -91,6 +95,7 @@ pub fn build(b: *std.Build) void {
         const t = b.resolveTargetQuery(ct.query);
         const t_libc: ?bool = if (t.result.os.tag == .linux) null else true;
         const cross_exe = addTuiExe(b, t, optimize, t_libc, scenarioModule(b), options, null);
+        if (zig_db_dir) |dir| cross_exe.root_module.addImport("zig_db", zigDbModule(b, dir, t, optimize));
         const install = b.addInstallArtifact(cross_exe, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("cross/{s}", .{triple}) } } });
         cross_step.dependOn(&install.step);
     }
@@ -112,6 +117,7 @@ pub fn build(b: *std.Build) void {
     test_mod.addImport("scenarios", scenarios);
     test_mod.addImport("zterm_vt", zterm);
     test_mod.addOptions("build_options", options);
+    if (zig_db) |m| test_mod.addImport("zig_db", m);
     const lib_tests = b.addTest(.{ .root_module = test_mod });
     const run_lib_tests = b.addRunArtifact(lib_tests);
     const test_step = b.step("test", "Run unit tests, the golden suite and the renderer property");
@@ -137,6 +143,20 @@ fn addTuiExe(
     mod.addOptions("build_options", options);
     if (zig_agent_lib) |path| mod.addObjectFile(.{ .cwd_relative = path });
     return b.addExecutable(.{ .name = "zig-tui", .root_module = mod });
+}
+
+/// zig_db as a module, from its source directory (`-Dzig-db=../zig_db`).
+fn zigDbModule(b: *std.Build, dir: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const opts = b.addOptions();
+    opts.addOption([]const u8, "mutation", "none");
+    const m = b.createModule(.{
+        .root_source_file = .{ .cwd_relative = b.pathJoin(&.{ dir, "src", "root.zig" }) },
+        .target = target,
+        .optimize = optimize,
+        .link_libc = if (target.result.os.tag == .linux) false else null,
+    });
+    m.addImport("zig_db_options", opts.createModule());
+    return m;
 }
 
 /// A module embedding the conformance recordings: `scenarios.get("thinking/events.jsonl")`.

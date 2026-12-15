@@ -19,12 +19,14 @@ const scripted = @import("agent/scripted.zig");
 const fixtures = @import("agent/fixtures.zig");
 const store_mod = @import("agent/store.zig");
 const ffi_adapter = if (build_options.zig_agent) @import("agent/ffi_adapter.zig") else struct {};
+const zigdb_store = if (build_options.zig_db) @import("agent/zigdb_store.zig") else struct {};
 
 const usage_text =
     \\zig-tui: terminal frontend for the zig_agent runtime
     \\
     \\usage: zig-tui --demo [--tier ro|rw|auto]
     \\       zig-tui --config FILE [--tier ro|rw|auto]   (built with -Dzig-agent-lib)
+    \\       --history FILE    keep prompt history and sessions in a zig_db file (built with -Dzig-db)
     \\
     \\keys:
     \\  Enter                    send; while the agent works, steer
@@ -54,6 +56,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var demo = false;
     var tier: host.Tier = .rw;
     var config_path: ?[]const u8 = null;
+    var history_path: ?[]const u8 = null;
 
     var args = std.process.Args.Iterator.init(init.args);
     _ = args.next();
@@ -63,6 +66,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
         } else if (std.mem.eql(u8, a, "--tier")) {
             const v = args.next() orelse fail("--tier needs ro, rw or auto", .{});
             tier = std.meta.stringToEnum(host.Tier, v) orelse fail("--tier {s}: expected ro, rw or auto", .{v});
+        } else if (std.mem.eql(u8, a, "--history")) {
+            history_path = args.next() orelse fail("--history needs a file", .{});
         } else if (std.mem.eql(u8, a, "--config")) {
             config_path = args.next() orelse fail("--config needs a file", .{});
         } else if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
@@ -80,22 +85,28 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
 
-    var store = store_mod.MemoryStore.init(gpa);
-    defer store.deinit();
+    var mem_store = store_mod.MemoryStore.init(gpa);
+    defer mem_store.deinit();
+    const store = blk: {
+        const path = history_path orelse break :blk mem_store.store();
+        if (!build_options.zig_db) fail("--history needs a build with -Dzig-db", .{});
+        const db_store = zigdb_store.ZigDbStore.openPath(gpa, path) catch |err| fail("{s}: {s}", .{ path, @errorName(err) });
+        break :blk db_store.store();
+    };
 
     if (demo) {
         const turns = try fixtures.demo(arena.allocator());
         var agent = scripted.ScriptedAgent.init(gpa, turns, .{ .loop_turns = true });
         defer agent.deinit();
         try agent.addSession(.{ .id = "0b6f2c1e-1d2a-4c8e-9a51-6f4d2b7c9e10", .model = "conf-model", .title = "Remember the word kiwi." });
-        return run(gpa, agent.agentHost(), store.store(), tier, "scripted demo: each message plays a recorded turn");
+        return run(gpa, agent.agentHost(), store, tier, "scripted demo: each message plays a recorded turn");
     }
     if (build_options.zig_agent) {
         const path = config_path orelse fail("--config FILE is required (the runtime's agent_create JSON)", .{});
         const config = platform.readFile(arena.allocator(), path, 1 << 20) catch |err| fail("{s}: {s}", .{ path, @errorName(err) });
         var adapter = ffi_adapter.FfiAgent.create(gpa, config) catch |err| fail("agent_create failed: {s}", .{@errorName(err)});
         defer adapter.destroy();
-        return run(gpa, adapter.agentHost(), store.store(), tier, null);
+        return run(gpa, adapter.agentHost(), store, tier, null);
     }
     fail("built without the zig_agent runtime (-Dzig-agent-lib); run with --demo", .{});
 }
