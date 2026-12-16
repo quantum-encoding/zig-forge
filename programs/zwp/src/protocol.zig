@@ -1,0 +1,251 @@
+//! zwp message definitions: opcodes, payloads, and what each message carries and targets.
+//!
+//! Requests travel client → zcomp, events zcomp → client. The two opcode ranges do not
+//! overlap, so a decoder for one direction rejects the other's opcodes as unknown.
+
+const std = @import("std");
+
+/// Versions this library speaks. `hello` carries the client's; zcomp answers with the
+/// lower of the two in `welcome`, and refuses a client below `version_min`.
+pub const version_min: u32 = 1;
+pub const version_max: u32 = 1;
+
+pub const max_damage_rects = 64;
+pub const max_mime_types = 16;
+pub const max_mime_bytes = 127;
+pub const max_title_bytes = 256;
+/// `client_name` and `keymap_name`.
+pub const max_name_bytes = 64;
+pub const max_key_utf8_bytes = 16;
+/// Largest buffer width or height, and largest min/max window size.
+pub const max_dimension: u32 = 16384;
+
+/// Damage rectangle in buffer pixels. `x + width` and `y + height` must fit an `i32`.
+pub const Rect = struct { x: i32, y: i32, width: i32, height: i32 };
+
+/// Pixel formats, as DRM fourcc codes (little-endian u32 pixels).
+pub const Format = enum(u32) {
+    /// 'AR24': memory order B, G, R, A; premultiplied alpha (B8G8R8A8_UNORM).
+    argb8888 = 0x34325241,
+    /// 'XR24': memory order B, G, R, X; the X byte is ignored (B8G8R8X8_UNORM).
+    xrgb8888 = 0x34325258,
+};
+
+pub const ObjectKind = enum { connection, window, buffer };
+
+pub const RequestOp = enum(u16) {
+    hello = 0x0001,
+    window_create = 0x0002,
+    window_destroy = 0x0003,
+    set_title = 0x0004,
+    set_min_size = 0x0005,
+    set_max_size = 0x0006,
+    buffer_create = 0x0007,
+    buffer_destroy = 0x0008,
+    attach = 0x0009,
+    damage = 0x000A,
+    commit = 0x000B,
+    ack_configure = 0x000C,
+    request_raise = 0x000D,
+    clipboard_offer = 0x000E,
+    clipboard_request = 0x000F,
+    set_cursor = 0x0010,
+};
+
+pub const EventOp = enum(u16) {
+    welcome = 0x8001,
+    configure = 0x8002,
+    frame_done = 0x8003,
+    buffer_release = 0x8004,
+    focus_in = 0x8005,
+    focus_out = 0x8006,
+    key = 0x8007,
+    pointer_enter = 0x8008,
+    pointer_leave = 0x8009,
+    pointer_motion = 0x800A,
+    pointer_button = 0x800B,
+    pointer_axis = 0x800C,
+    clipboard_send = 0x800D,
+    selection = 0x800E,
+    protocol_error = 0x800F,
+};
+
+pub fn requestOp(v: u16) ?RequestOp {
+    return switch (v) {
+        @intFromEnum(RequestOp.hello)...@intFromEnum(RequestOp.set_cursor) => @enumFromInt(v),
+        else => null,
+    };
+}
+
+pub fn eventOp(v: u16) ?EventOp {
+    return switch (v) {
+        @intFromEnum(EventOp.welcome)...@intFromEnum(EventOp.protocol_error) => @enumFromInt(v),
+        else => null,
+    };
+}
+
+/// Descriptors a request carries (SCM_RIGHTS on the same datagram).
+pub fn requestFds(op: RequestOp) u16 {
+    return switch (op) {
+        .buffer_create, .clipboard_request => 1,
+        else => 0,
+    };
+}
+
+pub fn eventFds(op: EventOp) u16 {
+    return switch (op) {
+        .clipboard_send => 1,
+        else => 0,
+    };
+}
+
+/// The kind of object a request's header `object_id` must name. Id 0 is the connection.
+pub fn requestTarget(op: RequestOp) ObjectKind {
+    return switch (op) {
+        .hello, .window_create, .buffer_create, .clipboard_offer, .clipboard_request, .set_cursor => .connection,
+        .buffer_destroy => .buffer,
+        .window_destroy, .set_title, .set_min_size, .set_max_size, .attach, .damage, .commit, .ack_configure, .request_raise => .window,
+    };
+}
+
+pub fn eventTarget(op: EventOp) ObjectKind {
+    return switch (op) {
+        .welcome, .clipboard_send, .selection, .protocol_error => .connection,
+        .buffer_release => .buffer,
+        .configure, .frame_done, .focus_in, .focus_out, .key, .pointer_enter, .pointer_leave, .pointer_motion, .pointer_button, .pointer_axis => .window,
+    };
+}
+
+// ---- request payloads ----
+
+pub const Hello = struct { protocol_version: u32, client_name: []const u8 };
+pub const NewId = struct { new_id: u32 };
+/// Decoded titles are valid UTF-8, at most 256 bytes, with C0, DEL and C1 controls removed.
+pub const SetTitle = struct { title: []const u8 };
+/// 0 in either field means "no limit".
+pub const Size = struct { width: u32, height: u32 };
+/// The memfd travels as the message's one descriptor. Sizes are checked here except against
+/// the memfd's size, which only the transport adapter knows: see `validateBufferLayout`.
+pub const BufferCreate = struct {
+    new_id: u32,
+    format: Format,
+    offset: u64,
+    width: u32,
+    height: u32,
+    stride: u32,
+};
+/// `buffer` 0 detaches (the window shows nothing after the next commit).
+pub const Attach = struct { buffer: u32 };
+pub const Damage = struct { rects: []const Rect };
+pub const Serial = struct { serial: u32 };
+/// `serial` is that of a recent input event the client received.
+pub const ClipboardOffer = struct { serial: u32, mime_types: []const []const u8 };
+/// The descriptor is the requester's pipe write end; zcomp forwards it in `clipboard_send`.
+pub const ClipboardRequest = struct { serial: u32, mime: []const u8 };
+/// `buffer` 0 hides the cursor.
+pub const SetCursor = struct { buffer: u32, hot_x: i32, hot_y: i32 };
+
+pub const Request = union(RequestOp) {
+    hello: Hello,
+    window_create: NewId,
+    window_destroy: void,
+    set_title: SetTitle,
+    set_min_size: Size,
+    set_max_size: Size,
+    buffer_create: BufferCreate,
+    buffer_destroy: void,
+    attach: Attach,
+    damage: Damage,
+    commit: void,
+    ack_configure: Serial,
+    request_raise: Serial,
+    clipboard_offer: ClipboardOffer,
+    clipboard_request: ClipboardRequest,
+    set_cursor: SetCursor,
+};
+
+// ---- event payloads ----
+
+pub const Welcome = struct { version: u32, scale: u32, keymap_name: []const u8 };
+
+pub const WindowStates = packed struct(u32) {
+    maximized: bool = false,
+    fullscreen: bool = false,
+    activated: bool = false,
+    resizing: bool = false,
+    _reserved: u28 = 0,
+};
+
+pub const Configure = struct { serial: u32, width: u32, height: u32, states: WindowStates };
+/// `timestamp_ns` is CLOCK_MONOTONIC.
+pub const FrameDone = struct { timestamp_ns: u64 };
+
+pub const KeyState = enum(u32) { released = 0, pressed = 1, repeated = 2 };
+
+pub const Modifiers = packed struct(u32) {
+    shift: bool = false,
+    ctrl: bool = false,
+    alt: bool = false,
+    super: bool = false,
+    caps_lock: bool = false,
+    num_lock: bool = false,
+    _reserved: u26 = 0,
+};
+
+/// `keycode` is the evdev code; `keysym` and `utf8` are zcomp's layout's resolution of it.
+pub const Key = struct {
+    serial: u32,
+    keycode: u32,
+    state: KeyState,
+    keysym: u32,
+    modifiers: Modifiers,
+    utf8: []const u8,
+};
+
+/// Pointer coordinates are window-local, 24.8 fixed point.
+pub const PointerEnter = struct { serial: u32, x: i32, y: i32 };
+pub const PointerLeave = struct { serial: u32 };
+pub const PointerMotion = struct { x: i32, y: i32 };
+pub const ButtonState = enum(u32) { released = 0, pressed = 1 };
+/// `button` is the evdev code (BTN_LEFT = 0x110).
+pub const PointerButton = struct { serial: u32, button: u32, state: ButtonState };
+pub const Axis = enum(u32) { vertical = 0, horizontal = 1 };
+/// `value` is 24.8 fixed point, in pixels.
+pub const PointerAxis = struct { axis: Axis, value: i32 };
+pub const ClipboardSend = struct { mime: []const u8 };
+pub const Selection = struct { mime_types: []const []const u8 };
+/// `code` is a `ErrorCode`; `message_serial` is the header serial of the offending message.
+pub const ProtocolErrorEvent = struct { code: u32, object_id: u32, message_serial: u32 };
+
+pub const Event = union(EventOp) {
+    welcome: Welcome,
+    configure: Configure,
+    frame_done: FrameDone,
+    buffer_release: void,
+    focus_in: void,
+    focus_out: void,
+    key: Key,
+    pointer_enter: PointerEnter,
+    pointer_leave: PointerLeave,
+    pointer_motion: PointerMotion,
+    pointer_button: PointerButton,
+    pointer_axis: PointerAxis,
+    clipboard_send: ClipboardSend,
+    selection: Selection,
+    protocol_error: ProtocolErrorEvent,
+};
+
+test "opcode ranges do not overlap and round-trip through requestOp/eventOp" {
+    var v: u32 = 0;
+    while (v <= 0xFFFF) : (v += 1) {
+        const r = requestOp(@intCast(v));
+        const e = eventOp(@intCast(v));
+        try std.testing.expect(r == null or e == null);
+        if (r) |op| try std.testing.expectEqual(@as(u16, @intCast(v)), @intFromEnum(op));
+        if (e) |op| try std.testing.expectEqual(@as(u16, @intCast(v)), @intFromEnum(op));
+    }
+    try std.testing.expectEqual(RequestOp.hello, requestOp(1).?);
+    try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0));
+    try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0x0011));
+    try std.testing.expectEqual(@as(?EventOp, null), eventOp(0x8010));
+}

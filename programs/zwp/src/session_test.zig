@@ -1,0 +1,239 @@
+//! The session rules: handshake, version negotiation, object ownership and kinds, new ids,
+//! limits, and the client's view of events.
+
+const std = @import("std");
+const p = @import("protocol.zig");
+const codec = @import("codec.zig");
+const session = @import("session.zig");
+const objects = @import("objects.zig");
+
+const testing = std.testing;
+
+const Server = struct {
+    s: session.ServerSession,
+    scratch: codec.Scratch = .{},
+    buf: [1024]u8 = undefined,
+    serial: u32 = 0,
+
+    fn init(limits: objects.Limits) !Server {
+        return .{ .s = try session.ServerSession.init(testing.allocator, limits) };
+    }
+
+    fn deinit(t: *Server) void {
+        t.s.deinit(testing.allocator);
+    }
+
+    fn send(t: *Server, object_id: u32, req: p.Request) !p.Request {
+        t.serial += 1;
+        const bytes = try codec.encodeRequest(&t.buf, object_id, t.serial, req);
+        return (try t.s.receive(bytes, p.requestFds(req), &t.scratch)).body;
+    }
+
+    fn hello(t: *Server) !void {
+        _ = try t.send(0, .{ .hello = .{ .protocol_version = p.version_max, .client_name = "test" } });
+    }
+};
+
+fn bc(id: u32) p.Request {
+    return .{ .buffer_create = .{ .new_id = id, .format = .argb8888, .offset = 0, .width = 1, .height = 1, .stride = 4 } };
+}
+
+test "handshake: nothing before hello" {
+    var t = try Server.init(.{});
+    defer t.deinit();
+    try testing.expectError(error.HelloRequired, t.send(0, .{ .window_create = .{ .new_id = 1 } }));
+    try testing.expectError(error.HelloRequired, t.send(0, bc(1)));
+    try t.hello();
+    _ = try t.send(0, .{ .window_create = .{ .new_id = 1 } });
+}
+
+test "handshake: a second hello is refused" {
+    var t = try Server.init(.{});
+    defer t.deinit();
+    try t.hello();
+    try testing.expectError(error.DuplicateHello, t.send(0, .{ .hello = .{ .protocol_version = 1, .client_name = "again" } }));
+}
+
+test "handshake: versions are negotiated, never assumed" {
+    var t = try Server.init(.{});
+    defer t.deinit();
+    try testing.expectError(error.UnsupportedVersion, t.send(0, .{ .hello = .{ .protocol_version = 0, .client_name = "old" } }));
+    try testing.expectEqual(@as(u32, 0), t.s.version);
+    _ = try t.send(0, .{ .hello = .{ .protocol_version = 9, .client_name = "new" } });
+    try testing.expectEqual(p.version_max, t.s.version);
+    const w = t.s.welcome(2, "us");
+    try testing.expectEqual(p.version_max, w.welcome.version);
+    try testing.expectEqual(@as(u32, 2), w.welcome.scale);
+}
+
+test "hello must target the connection" {
+    var t = try Server.init(.{});
+    defer t.deinit();
+    try testing.expectError(error.NotOwned, t.send(5, .{ .hello = .{ .protocol_version = 1, .client_name = "x" } }));
+}
+
+test "ownership: an object id the client never created" {
+    var t = try Server.init(.{});
+    defer t.deinit();
+    try t.hello();
+    try testing.expectError(error.NotOwned, t.send(5, .{ .set_title = .{ .title = "x" } }));
+    try testing.expectError(error.NotOwned, t.send(5, .commit));
+    try testing.expectError(error.NotOwned, t.send(5, .buffer_destroy));
+}
+
+test "ownership: an object of the wrong kind for the message" {
+    var t = try Server.init(.{});
+    defer t.deinit();
+    try t.hello();
+    _ = try t.send(0, bc(3));
+    _ = try t.send(0, .{ .window_create = .{ .new_id = 4 } });
+    try testing.expectError(error.WrongObjectKind, t.send(3, .{ .set_title = .{ .title = "x" } }));
+    try testing.expectError(error.WrongObjectKind, t.send(4, .buffer_destroy));
+    try testing.expectError(error.WrongObjectKind, t.send(4, .{ .window_create = .{ .new_id = 5 } }));
+    try testing.expectError(error.WrongObjectKind, t.send(3, .{ .clipboard_offer = .{ .serial = 1, .mime_types = &.{"text/plain"} } }));
+}
+
+test "ownership: object arguments of attach and set_cursor" {
+    var t = try Server.init(.{});
+    defer t.deinit();
+    try t.hello();
+    _ = try t.send(0, .{ .window_create = .{ .new_id = 1 } });
+    _ = try t.send(0, bc(2));
+    try testing.expectError(error.NotOwned, t.send(1, .{ .attach = .{ .buffer = 9 } }));
+    try testing.expectError(error.WrongObjectKind, t.send(1, .{ .attach = .{ .buffer = 1 } }));
+    _ = try t.send(1, .{ .attach = .{ .buffer = 2 } });
+    _ = try t.send(1, .{ .attach = .{ .buffer = 0 } });
+    try testing.expectError(error.NotOwned, t.send(0, .{ .set_cursor = .{ .buffer = 9, .hot_x = 0, .hot_y = 0 } }));
+    try testing.expectError(error.WrongObjectKind, t.send(0, .{ .set_cursor = .{ .buffer = 1, .hot_x = 0, .hot_y = 0 } }));
+    _ = try t.send(0, .{ .set_cursor = .{ .buffer = 2, .hot_x = 0, .hot_y = 0 } });
+    _ = try t.send(0, .{ .set_cursor = .{ .buffer = 0, .hot_x = 0, .hot_y = 0 } });
+}
+
+test "new ids: fresh, non-zero, and in the client's range" {
+    var t = try Server.init(.{});
+    defer t.deinit();
+    try t.hello();
+    _ = try t.send(0, .{ .window_create = .{ .new_id = 5 } });
+    try testing.expectError(error.IdInUse, t.send(0, .{ .window_create = .{ .new_id = 5 } }));
+    try testing.expectError(error.IdInUse, t.send(0, bc(5)));
+    try testing.expectError(error.IdOutOfRange, t.send(0, .{ .window_create = .{ .new_id = 0 } }));
+    try testing.expectError(error.IdOutOfRange, t.send(0, bc(objects.first_server_id)));
+    try testing.expectError(error.IdOutOfRange, t.send(0, bc(0xFFFF_FFFF)));
+    _ = try t.send(0, bc(objects.first_server_id - 1));
+}
+
+test "limits: windows and buffers per client" {
+    var t = try Server.init(.{ .max_windows = 2, .max_buffers = 1 });
+    defer t.deinit();
+    try t.hello();
+    _ = try t.send(0, .{ .window_create = .{ .new_id = 1 } });
+    _ = try t.send(0, .{ .window_create = .{ .new_id = 2 } });
+    try testing.expectError(error.LimitExceeded, t.send(0, .{ .window_create = .{ .new_id = 3 } }));
+    _ = try t.send(0, bc(10));
+    try testing.expectError(error.LimitExceeded, t.send(0, bc(11)));
+    _ = try t.send(1, .window_destroy);
+    _ = try t.send(0, .{ .window_create = .{ .new_id = 3 } });
+    _ = try t.send(10, .buffer_destroy);
+    _ = try t.send(0, bc(11));
+}
+
+test "destroy: the id is gone afterwards and may be reused" {
+    var t = try Server.init(.{});
+    defer t.deinit();
+    try t.hello();
+    _ = try t.send(0, .{ .window_create = .{ .new_id = 7 } });
+    _ = try t.send(7, .window_destroy);
+    try testing.expectError(error.NotOwned, t.send(7, .commit));
+    try testing.expectError(error.NotOwned, t.send(7, .window_destroy));
+    _ = try t.send(0, bc(7));
+    _ = try t.send(7, .buffer_destroy);
+}
+
+test "a refused request leaves the object table unchanged" {
+    var t = try Server.init(.{ .max_windows = 1, .max_buffers = 1 });
+    defer t.deinit();
+    try t.hello();
+    try testing.expectError(error.IdOutOfRange, t.send(0, .{ .window_create = .{ .new_id = 0 } }));
+    _ = try t.send(0, .{ .window_create = .{ .new_id = 1 } });
+    try testing.expectError(error.LimitExceeded, t.send(0, .{ .window_create = .{ .new_id = 2 } }));
+    try testing.expectError(error.NotOwned, t.send(2, .commit));
+    try testing.expectEqual(@as(u32, 1), t.s.objects.windows);
+}
+
+test "codec errors surface through the session" {
+    var t = try Server.init(.{});
+    defer t.deinit();
+    try t.hello();
+    var scratch: codec.Scratch = .{};
+    const bytes = try codec.encodeRequest(&t.buf, 0, 1, bc(3));
+    try testing.expectError(error.FdCountMismatch, t.s.receive(bytes, 0, &scratch));
+    try testing.expectEqual(@as(?p.ObjectKind, null), t.s.objects.kindOf(3));
+}
+
+// ---- client side ----
+
+const Client = struct {
+    s: session.ClientSession,
+    scratch: codec.Scratch = .{},
+    buf: [1024]u8 = undefined,
+
+    fn init() !Client {
+        return .{ .s = try session.ClientSession.init(testing.allocator, .{}) };
+    }
+
+    fn deinit(t: *Client) void {
+        t.s.deinit(testing.allocator);
+    }
+
+    fn get(t: *Client, object_id: u32, ev: p.Event) !session.ClientSession.Received {
+        const bytes = try codec.encodeEvent(&t.buf, object_id, 1, ev);
+        return t.s.receive(bytes, p.eventFds(ev), &t.scratch);
+    }
+
+    fn welcome(t: *Client) !void {
+        _ = try t.get(0, .{ .welcome = .{ .version = 1, .scale = 1, .keymap_name = "us" } });
+    }
+};
+
+test "client: nothing but welcome or protocol_error before welcome" {
+    var c = try Client.init();
+    defer c.deinit();
+    try testing.expectError(error.HelloRequired, c.get(0, .{ .selection = .{ .mime_types = &.{} } }));
+    _ = try c.get(0, .{ .protocol_error = .{ .code = 1, .object_id = 0, .message_serial = 1 } });
+    try c.welcome();
+    try testing.expectEqual(@as(u32, 1), c.s.version);
+    try testing.expectError(error.DuplicateHello, c.welcome());
+}
+
+test "client: a welcome version outside what this library speaks" {
+    var c = try Client.init();
+    defer c.deinit();
+    try testing.expectError(error.UnsupportedVersion, c.get(0, .{ .welcome = .{ .version = p.version_max + 1, .scale = 1, .keymap_name = "us" } }));
+    try testing.expectError(error.UnsupportedVersion, c.get(0, .{ .welcome = .{ .version = 0, .scale = 1, .keymap_name = "us" } }));
+}
+
+test "client: events for its own objects, of the right kind; destroyed ones are stale" {
+    var c = try Client.init();
+    defer c.deinit();
+    try c.welcome();
+    try c.s.sent(0, .{ .window_create = .{ .new_id = 1 } });
+    try c.s.sent(0, bc(2));
+    const fd = try c.get(1, .{ .frame_done = .{ .timestamp_ns = 5 } });
+    try testing.expect(!fd.stale);
+    try testing.expectError(error.WrongObjectKind, c.get(2, .focus_in));
+    try testing.expectError(error.WrongObjectKind, c.get(1, .buffer_release));
+    try testing.expectError(error.WrongObjectKind, c.get(1, .{ .selection = .{ .mime_types = &.{} } }));
+    try c.s.sent(2, .buffer_destroy);
+    const late = try c.get(2, .buffer_release);
+    try testing.expect(late.stale);
+    try testing.expect((try c.get(9, .focus_out)).stale);
+}
+
+test "client: sent() refuses what the server would refuse" {
+    var c = try Client.init();
+    defer c.deinit();
+    try c.s.sent(0, .{ .window_create = .{ .new_id = 1 } });
+    try testing.expectError(error.IdInUse, c.s.sent(0, .{ .window_create = .{ .new_id = 1 } }));
+    try testing.expectError(error.IdOutOfRange, c.s.sent(0, bc(0)));
+    try testing.expectError(error.NotOwned, c.s.sent(4, .window_destroy));
+}
