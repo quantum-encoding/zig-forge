@@ -1,0 +1,22 @@
+# The zinc theme (GUI_SPEC §3.6), zui's default. A theme file uses the same keys and may give
+# any subset of them.
+
+[colors]
+ground = "#1c1c1e"
+card = "#232326"
+card-2 = "#2c2c30"
+rule = "rgba(255,255,255,0.08)"
+ink = "#f4f4f5"
+ink-2 = "#a1a1aa"
+accent = "#93b4f5"
+signal = "#fbbf24"
+danger = "#f87171"
+
+[metrics]
+radius = 6
+font-size = 13
+mono-size = 13
+padding = 8
+
+[display]
+scale = 1

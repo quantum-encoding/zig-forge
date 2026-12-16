@@ -90,7 +90,8 @@ MUTATIONS = [
 
 
 def run_suite(zig, cache):
-    r = subprocess.run([zig, "build", "test", "--cache-dir", cache], cwd=HERE, capture_output=True, text=True)
+    # A failing test may print the bytes a mutant corrupted: decode them leniently.
+    r = subprocess.run([zig, "build", "test", "--cache-dir", cache], cwd=HERE, capture_output=True, text=True, encoding="utf-8", errors="replace")
     out = r.stderr + r.stdout
     goldens = sorted(set(re.findall(r"golden ([A-Za-z0-9_@.]+) differs", out)))
     tests = sorted(set(re.findall(r"error: '([^']+)' (?:failed|terminated)", out)))

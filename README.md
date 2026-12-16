@@ -161,6 +161,10 @@ zig-forge/
 |---------|-------------|--------|--------|
 | **zigix_desktop** | TUI window manager — tiled windows, PTY terminal emulation, PC-98 amber theme. Dual-use: Linux (full zig_tui + zterm_plex) or Zigix freestanding (13KB RISC-V ELF). | `zigix-desktop` | Complete |
 | **zigix_monitor** | System dashboard — CPU/memory/disk/network, tabbed interface, /proc integration. | `zigix-monitor` | Complete |
+| **zraster** | 2D renderer for the zigix GUI — premultiplied ARGB fills, blits, coverage masks, rounded rectangles, shadows, scaling, each `@Vector` and scalar bit-identical; damage regions with buffer age; box-drawing cell primitives. Freestanding core. | (library) | v1 |
+| **zfont** | TrueType for the zigix GUI — hardened `glyf` reader (CoreText-anchored, fuzzed), coverage rasterizer, glyph atlas, text layout; bundles Inter and JetBrains Mono (OFL). Freestanding core. | (library) | v1 |
+| **zwp** | The zigix window protocol — message codec, every validation rule, sessions, transport interface with an in-memory fake. Freestanding core. | (library) | v1 |
+| **zui** | Pixel toolkit for zigix apps — widget tree, box layout, focus and capture, overlays, damage-driven redraw, zinc theme from TOML. Freestanding core. | (library) | v1 |
 
 ### Cross-Platform Build Artifacts
 
