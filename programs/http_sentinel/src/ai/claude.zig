@@ -14,7 +14,12 @@ const common = @import("common.zig");
 pub const ClaudeClient = struct {
     client: anthropic.AnthropicClient,
 
-    const CLAUDE_API_BASE = "https://api.anthropic.com";
+    pub const DEFAULT_BASE_URL = "https://api.anthropic.com";
+
+    pub const Config = struct {
+        api_key: []const u8,
+        base_url: []const u8 = DEFAULT_BASE_URL,
+    };
 
     /// Available Claude models
     pub const Models = struct {
@@ -27,10 +32,14 @@ pub const ClaudeClient = struct {
 
     /// Initialize Claude client with API key
     pub fn init(allocator: std.mem.Allocator, api_key: []const u8) !ClaudeClient {
+        return initWithConfig(allocator, .{ .api_key = api_key });
+    }
+
+    pub fn initWithConfig(allocator: std.mem.Allocator, config: Config) !ClaudeClient {
         return .{
             .client = try anthropic.AnthropicClient.init(allocator, .{
-                .api_key = api_key,
-                .base_url = CLAUDE_API_BASE,
+                .api_key = config.api_key,
+                .base_url = config.base_url,
                 .provider_name = "claude",
             }),
         };

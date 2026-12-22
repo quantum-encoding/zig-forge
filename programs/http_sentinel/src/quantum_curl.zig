@@ -5,7 +5,7 @@
 // Licensed under the MIT License. See LICENSE file for details.
 
 //! Quantum Curl - Universal HTTP Engine
-//! A protocol-aware HTTP request processor built on zig-http-concurrent
+//! Reads JSON Lines requests, writes JSON Lines results to stdout.
 
 const std = @import("std");
 const core = @import("engine/core.zig");
@@ -64,9 +64,9 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (input_file) |file_path| {
-        try readRequestsFromFile(allocator, file_path, &requests);
+        try readRequestsFromFile(allocator, init.io, file_path, &requests);
     } else {
-        try readRequestsFromStdin(allocator, &requests);
+        try readRequestsFromStdin(allocator, init.io, &requests);
     }
 
     if (requests.items.len == 0) {
@@ -74,16 +74,14 @@ pub fn main(init: std.process.Init) !void {
         return error.NoRequests;
     }
 
-    // Initialize engine - write to stdout via Io.File
     const StdoutWriter = struct {
+        io: std.Io,
         pub fn write(self: @This(), bytes: []const u8) !usize {
-            _ = self;
-            // Use debug.print for stdout since Io.File needs io context
-            std.debug.print("{s}", .{bytes});
+            try std.Io.File.stdout().writeStreamingAll(self.io, bytes);
             return bytes.len;
         }
     };
-    const writer = StdoutWriter{};
+    const writer: StdoutWriter = .{ .io = init.io };
 
     const EngineType = Engine(@TypeOf(writer));
     var engine = try EngineType.init(
@@ -99,30 +97,24 @@ pub fn main(init: std.process.Init) !void {
 
 fn readRequestsFromFile(
     allocator: std.mem.Allocator,
+    io: std.Io,
     file_path: []const u8,
     requests: *std.ArrayListUnmanaged(manifest.RequestManifest),
 ) !void {
-    var io_threaded: std.Io.Threaded = .init(allocator, .{});
-    defer io_threaded.deinit();
-    try manifest.loadJsonLinesFile(allocator, io_threaded.io(), std.Io.Dir.cwd(), file_path, requests);
+    try manifest.loadJsonLinesFile(allocator, io, std.Io.Dir.cwd(), file_path, requests);
 }
 
 fn readRequestsFromStdin(
     allocator: std.mem.Allocator,
+    io: std.Io,
     requests: *std.ArrayListUnmanaged(manifest.RequestManifest),
 ) !void {
-    var io_threaded: std.Io.Threaded = .init(allocator, .{});
-    defer io_threaded.deinit();
-    const io = io_threaded.io();
-
-    const content = std.Io.Dir.cwd().readFileAlloc(
+    const content = try std.Io.Dir.cwd().readFileAlloc(
         io,
         "/dev/stdin",
         allocator,
         std.Io.Limit.limited(manifest.MAX_MANIFEST_BYTES),
-    ) catch {
-        return; // No stdin available
-    };
+    );
     defer allocator.free(content);
 
     try manifest.parseJsonLines(allocator, content, requests);
@@ -146,8 +138,8 @@ fn printUsage() void {
         \\    {"id": "2", "method": "POST", "url": "https://api.example.com", "body": "..."}
         \\
         \\OUTPUT FORMAT (JSON Lines):
-        \\    {"id": "1", "status": 200, "latency_ms": 45, "body": "..."}
-        \\    {"id": "2", "status": 500, "error": "Connection failed", "retry_count": 3}
+        \\    {"id": "1", "status": 200, "latency_ms": 45, "retry_count": 0, "body": "..."}
+        \\    {"id": "2", "status": 0, "latency_ms": 31, "retry_count": 3, "error": "connection_failed: ConnectionRefused"}
         \\
         \\EXAMPLES:
         \\    # Process from stdin

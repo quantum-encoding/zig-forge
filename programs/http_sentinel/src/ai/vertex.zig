@@ -153,10 +153,7 @@ pub const VertexClient = struct {
     fn runTokenCommand(self: *VertexClient, argv: []const []const u8) ?[]u8 {
         if (argv.len == 0) return null;
 
-        var io_threaded: std.Io.Threaded = .init(self.allocator, .{});
-        defer io_threaded.deinit();
-        const io = io_threaded.io();
-
+        const io = self.http_client.io();
         const result = std.process.run(self.allocator, io, .{
             .argv = argv,
         }) catch return null;

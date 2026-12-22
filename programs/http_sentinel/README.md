@@ -2,7 +2,7 @@
 
 http_sentinel is a pure-Zig HTTP/1.1 client library: it sends requests over TCP or TLS through `std.http.Client` and reads the responses (buffered, streamed to a writer, or as server-sent events), with no C and no libc, on Zig 0.17 and 0.16.
 
-The same package also carries clients for AI-provider APIs, a CSV batch runner and the quantum-curl engine, all built on that HTTP client. Those are **not** part of the promoted scope below.
+On top of the client it has a retry policy, a client pool and a JSON Lines request engine, also promoted. The package also carries clients for AI-provider APIs and a CSV batch runner for them, which are **not** part of the promoted scope below.
 
 **Developed by [QUANTUM ENCODING LTD](https://quantumencoding.io)**
 
@@ -14,13 +14,18 @@ Listed in the forge's "Promoted libraries" table for exactly this, with external
 |---|---|---|
 | `HttpClient`: GET, POST, PUT, PATCH, DELETE, HEAD, buffered / `*StreamToWriter` / `postSseStream` / `postStreaming` / `postExtractHeader` / `getNoRedirect` / `downloadLargeFile` | `src/http_client.zig` | RFC 9112 §3, §6.2, §7.1 and RFC 9110 §5, §8.4, §9.3.2, §15 over a loopback server (`src/wire_test.zig`, `src/head_status_test.zig`); gzip bytes from the gzip tool, zlib bytes from CPython |
 | Redirects | `src/http_client.zig` | RFC 9110 §15.4; curl CVE-2018-1000007 / CVE-2022-27776 credential rules |
+| Persistent connections, deadlines, cancellation, `request`, `last_outcome` | `src/http_client.zig`, `src/runtime.zig` | RFC 9112 §6.3, §8, §9.2, §9.3 and RFC 9110 §9.2.2, §15.2 over a scripted keep-alive server (`src/connection_test.zig`) |
+| Retry-After and HTTP-date | `src/http_date.zig` | RFC 9110 §5.6.7 and §10.2.3 examples; epoch values from BSD `date` |
+| Retry policy, backoff, circuit breaker, rate limit | `src/retry/retry.zig` (`retry`) | RFC 9110 §9.2.2, §15.5.9, §15.6.4, RFC 6585 §4, RFC 8470 §5.2; the AWS Architecture Blog backoff formulas; requests counted on the wire, delays checked in virtual time (`src/retry_test.zig`) |
+| Client pool | `src/pool/client_pool.zig` (`ClientPool`) | connections and borrowers counted on the wire (`src/engine_test.zig`) |
+| Manifest engine | `src/engine/*.zig` (`engine`) | JSON Lines and RFC 8259 §8.1 for the output, RFC 9110 field syntax for the input, the retry rules above on the wire (`src/engine_test.zig`) |
 | Destination policy (SSRF) | `src/net_policy.zig` | IANA IPv4/IPv6 special-purpose registries (RFC 6890), CPython `ipaddress.is_global`, WHATWG URL IPv4 parser examples (`src/security_test.zig`) |
 | Server-sent events | `src/sse.zig` | WHATWG HTML §9.2.6 example streams (`src/tier1_anchors.zig`) |
 | Trust anchors from memory | `src/ca.zig`, `HttpClient.setCaBundlePem` | ISRG Root X1 and its crt.sh SHA-256; a filesystem-refusing `std.Io` proves no trust-store scan |
 | Base64 | `src/encoding/base64.zig` | RFC 4648 §10 vectors, §4/§5 alphabets, §3.3 rejection |
 | multipart/form-data | `src/multipart.zig` | RFC 7578, RFC 2046 boundary grammar, WHATWG HTML escaping, curl 8.7.1 request captures |
 
-Not promoted: `src/ai/*`, `src/audio/*`, `src/batch/*`, `src/engine/*`, `src/retry/*`, `src/pool/client_pool.zig`, `src/model_costs.zig` and the `zig-ai` / `quantum-curl` executables. Every red-team finding in them is fixed and has a regression test (`fixes.md`), but provider coverage is partial: published response goldens exist for Anthropic Messages, OpenAI Responses, Gemini and Vertex only.
+Not promoted: `src/ai/*`, `src/audio/*`, `src/batch/*`, `src/model_costs.zig` and the `zig-ai` executable. Every red-team finding in them is fixed and has a regression test (`fixes.md`), but provider coverage is partial: published response goldens exist for Anthropic Messages, OpenAI Responses, Gemini and Vertex only.
 
 ## Behaviour that matters for security
 
@@ -29,6 +34,17 @@ Not promoted: `src/ai/*`, `src/audio/*`, `src/batch/*`, `src/engine/*`, `src/ret
 - **Destinations.** `client.address_policy` is `.default` or `.public_only`. Under `.default` the first request goes where the caller points it, and a redirect may not move into a special-purpose address unless the first request already targeted one. Under `.public_only` every hop is resolved, refused if *any* answer is special-purpose, and connected to the exact address that was checked. Special-purpose means the IANA registries' not-globally-reachable blocks plus multicast, reserved, deprecated transition prefixes and all IPv6 outside `2000::/3`; IPv4-mapped and NAT64 addresses are judged by the IPv4 address inside. `net_policy.isPrivateRedirect(url)` is the DNS-free string check.
 - **Bodies.** Content-Encoding gzip and deflate are decoded; a body that fails to decode is an error, never returned raw. Buffered reads also verify the gzip CRC-32/ISIZE and zlib Adler-32 trailers, which std reads but does not check. `max_body_size` (default 64 MiB) caps the decoded size and fails with `error.StreamTooLong` rather than truncating.
 - **TLS trust.** By default `std.http.Client` loads the system trust store on the first HTTPS request. `setCaBundlePem(pem)` / `setCaBundle(bundle)` replace it and stop that scan; `setCertValidationTime` pins the validation clock.
+
+## Behaviour that matters for reliability
+
+- **Nothing is sent twice by accident.** A request that is not idempotent (RFC 9110 §9.2.2) is repeated only when nothing was sent, when the server refused it unprocessed (408, 425, 429, or 503 with a Retry-After), or when the caller vouches for it with `RequestPolicy.idempotent` or an `Idempotency-Key` header. Idempotent requests are also repeated after 500, 502, 503, 504, 529 and lost connections. `HttpClient` itself resends one thing: an idempotent request, once, when a pooled connection turns out to be dead.
+- **Waiting.** `retry.RetryEngine.request` waits for the server's Retry-After plus its own backoff, or for the backoff alone: `min(max_delay_ms, base_delay_ms * multiplier^n)` less up to `jitter_factor` of it. When the server asks for more than `max_retry_after_ms`, its response is returned instead.
+- **Deadlines.** `RequestOptions.timeout_ns`, or `HttpClient.request_timeout_ns` for every call, bounds the whole call: connect, redirects and body. It needs an Io with concurrency; without one the call fails with `error.ConcurrencyUnavailable` rather than running unbounded.
+- **Cancellation.** Canceling the task that runs a request, a backoff or `Engine.processBatch` interrupts it with `error.Canceled`.
+- **Incomplete responses are errors.** A body shorter than its Content-Length is `error.IncompleteBody`.
+- **Connections** go back to the pool only after a complete exchange with nothing left over; 204 and 304 responses end at their header section.
+- **Threads.** One `HttpClient` serves one thread at a time; `ClientPool`, `RetryEngine` and `Engine` are thread-safe. Clients made with `init` share one process-wide `std.Io.Threaded`.
+- **Rate limit.** `max_requests_per_minute` is a token bucket: that many may go at once, then that many per minute.
 
 ## No C
 
@@ -44,12 +60,10 @@ zig build zigix     # static Zigix demo (-Dzigix-url, -Dzigix-arch, -Dzigix-ca-p
 zig run tools/mutate.zig -- "$(command -v zig)" /tmp/mutate-cache   # replay every recorded mutation
 ```
 
-`zig build test` from a fresh `--cache-dir` (0.17 caches test results, so a warm
-cache reports fewer) runs 237 tests on both Zig 0.17.0-p1 and 0.16.0: the
-library and its inline tests (160), `engine/manifest.zig` (13),
-`security_test.zig` SSRF anchors (14), `head_status_test.zig` (1),
-`tier1_anchors.zig` (22), `wire_test.zig` loopback anchors (26) and the gate's
-own test (1), plus the 11-check `attack-tests` executable and the no-C gate.
+`zig build test` runs every test root listed in `build.zig`, the 11-check
+`attack-tests` executable and the no-C gate, on both Zig 0.17.0-p1 and 0.16.0.
+0.17 caches test results, so count tests from a fresh `--cache-dir`.
+`-Dtest-filter=<text>` runs only the tests whose name contains the text.
 No test needs a network or an API key. `MUTATIONS.md` records the replay of
 every mutation in `tests/mutations/*.json`.
 
@@ -67,8 +81,6 @@ library still does not do:
 
 - Streaming reads (`*StreamToWriter`, `postSseStream`) decode gzip/deflate but
   do not compare the CRC-32/Adler-32 trailer; buffered reads do.
-- `RequestOptions.timeout_ns` is accepted and ignored: `std.http.Client` has no
-  per-request timeout to wire it to.
 - URLs with a bracketed IPv6 literal host cannot be connected (`std.http.Client`
   refuses them); they are classified correctly by `net_policy`.
 - Under the `.default` policy the first request resolves through std without
@@ -95,6 +107,8 @@ The public API is the export set of `src/lib.zig`. In-tree consumers that break 
 
 | Consumer | How it depends |
 |---|---|
+| `programs/http_sentinel_ffi` | none: it wraps `std.http.Client` itself |
+| `programs/zig_agent` | `HttpClient.initWithIo` through its `build.zig` |
 | `programs/gcp_auth` | `b.dependency("http_sentinel").module("http-sentinel")` |
 | `programs/zig_ai_server` | same; used in `iap.zig`, `stream.zig`, `search.zig`, `gcp.zig` |
 | `programs/qai_chat` | `build.zig.zon` dependency |

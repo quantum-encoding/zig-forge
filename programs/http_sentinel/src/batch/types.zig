@@ -57,7 +57,10 @@ pub const BatchResult = struct {
         if (text.len <= 200) {
             return try allocator.dupe(u8, text);
         }
-        const truncated = text[0..197];
+        // Up to 197 bytes, without splitting a UTF-8 sequence.
+        var end: usize = 197;
+        while (end > 194 and text[end] & 0xc0 == 0x80) end -= 1;
+        const truncated = text[0..end];
         return try std.fmt.allocPrint(allocator, "{s}...", .{truncated});
     }
 
@@ -100,8 +103,7 @@ pub const BatchResult = struct {
 
 /// Upper bound on `BatchConfig.concurrency`: one OS thread per worker.
 pub const MAX_CONCURRENCY: u32 = 200;
-/// Upper bound on `BatchConfig.retry_count`. Backoff saturates long before
-/// this (retry.MAX_BACKOFF_EXPONENT); more attempts only hammer the upstream.
+/// Upper bound on `BatchConfig.retry_count`.
 pub const MAX_RETRY_COUNT: u32 = 30;
 
 /// Batch processing configuration
@@ -110,9 +112,15 @@ pub const BatchConfig = struct {
     output_file: []const u8,
     concurrency: u32 = 50,
     full_responses: bool = false,
-    continue_on_error: bool = true,
+    /// Retries after the first attempt, where `retry.mayRetry` allows them.
     retry_count: u32 = 2,
-    timeout_ms: u64 = 120000,
+    /// Deadline for each attempt. 0: none.
+    timeout_ms: u64 = 120_000,
+    /// Longest Retry-After to wait for before giving up on a request.
+    max_retry_after_ms: u64 = 60_000,
+    /// Send every request here instead of to the provider's own API, for a
+    /// gateway or proxy. Not available for Vertex.
+    base_url: ?[]const u8 = null,
     show_progress: bool = true,
 };
 

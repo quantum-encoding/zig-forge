@@ -4,23 +4,23 @@
 //
 // Licensed under the MIT License. See LICENSE file for details.
 
-//! Universal HTTP Engine Core
-//! Processes HTTP request manifests with full concurrency, retry, and circuit breaking
+//! Runs a batch of request manifests on a fixed set of workers and writes one
+//! JSON line per request as it finishes. Workers keep their connections, and
+//! retries follow `retry.mayRetry`: a request that is not idempotent and may
+//! have been applied is never sent again.
 
 const std = @import("std");
 const http_client_mod = @import("../http_client.zig");
 const HttpClient = http_client_mod.HttpClient;
-const retry_mod = @import("../retry/retry.zig");
-const RetryEngine = retry_mod.RetryEngine;
+const RetryEngine = @import("../retry/retry.zig").RetryEngine;
+const ClientPool = @import("../pool/client_pool.zig").ClientPool;
+const runtime = @import("../runtime.zig");
 const manifest = @import("manifest.zig");
 
-/// Worst-case backoff between manifest-driven retries. Bounded so a
-/// hostile manifest (or a CI runner writing a junk JSON line into
-/// quantum-curl's stdin) can't pin a worker indefinitely.
-const MAX_BACKOFF_MS_ENGINE: u64 = 60_000;
+/// Longest backoff between retries.
+const max_backoff_ms: u64 = 60_000;
 
-/// Upper bound on worker threads per batch; `processBatch` spawns one OS
-/// thread per in-flight request.
+/// Upper bound on workers per batch. Each is an OS thread.
 pub const MAX_CONCURRENCY: u32 = 200;
 
 pub const ManifestHeaderError = error{ InvalidHeaderName, InvalidHeaderValue };
@@ -38,54 +38,21 @@ pub fn validateManifestHeaders(headers: ?std.json.ArrayHashMap([]const u8)) Mani
     }
 }
 
-/// Pure Zig mutex using atomics (no libc)
-const Mutex = struct {
-    state: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
-
-    const MAX_SPIN: u32 = 1000;
-
-    pub fn lock(self: *Mutex) void {
-        var spin: u32 = 0;
-        while (self.state.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) {
-            spin += 1;
-            if (spin >= MAX_SPIN) {
-                std.Thread.yield() catch {};
-                spin = 0;
-            }
-            std.atomic.spinLoopHint();
-        }
-    }
-
-    pub fn unlock(self: *Mutex) void {
-        self.state.store(0, .release);
-    }
-};
-
-/// Pure Zig timer using Io.Timestamp (no libc)
-const Timer = struct {
-    start_ts: std.Io.Timestamp,
-    io: std.Io,
-
-    pub fn start(io: std.Io) Timer {
-        return .{ .start_ts = std.Io.Timestamp.now(io, .awake), .io = io };
-    }
-
-    pub fn read(self: *const Timer) u64 {
-        const elapsed = self.start_ts.untilNow(self.io, .awake);
-        const ns = elapsed.toNanoseconds();
-        return if (ns > 0) @intCast(ns) else 0;
-    }
-};
-
 pub const EngineConfig = struct {
-    /// Maximum concurrent requests
+    /// Requests in flight at once.
     max_concurrency: u32 = 50,
 
-    /// Default timeout for requests (can be overridden per-request)
+    /// Deadline for each attempt unless the manifest line sets one. 0: none.
     default_timeout_ms: u64 = 30_000,
 
-    /// Default retry attempts (can be overridden per-request)
+    /// Retries after the first attempt unless the manifest line sets a number.
     default_max_retries: u32 = 3,
+
+    /// Longest Retry-After to wait for before giving up on a request.
+    max_retry_after_ms: u64 = 60_000,
+
+    /// Rate limit over the whole batch, retries included. 0: none.
+    max_requests_per_minute: u32 = 0,
 
     /// Refuse every destination that is not globally reachable: the
     /// manifest URL and each redirect hop are resolved, every address is
@@ -96,180 +63,172 @@ pub const EngineConfig = struct {
     block_private_urls: bool = false,
 };
 
+/// `WriterType` needs `write(bytes) !usize`. Calls to it never overlap.
 pub fn Engine(comptime WriterType: type) type {
     return struct {
         const Self = @This();
 
         allocator: std.mem.Allocator,
         config: EngineConfig,
-        retry_engine: RetryEngine,
-
-        /// Output writer for streaming results
         output_writer: WriterType,
+        output_mutex: std.Io.Mutex = .init,
+        /// The first failure to write a result line.
+        output_error: ?anyerror = null,
+        io: std.Io,
+        owns_runtime: bool,
 
-        /// Mutex for synchronized output
-        output_mutex: Mutex,
-
-        /// Io for timing and sleep — MUST be heap-allocated because
-        /// Io.Threaded.io() stores a pointer back to the Threaded instance,
-        /// and std.Io.Threaded itself has self-referential internal state
-        /// (worker_threads atomic, mutex, etc.) that cannot be safely moved.
-        io_threaded: *std.Io.Threaded,
-
+        /// An engine on the process-wide runtime.
         pub fn init(allocator: std.mem.Allocator, config: EngineConfig, output_writer: WriterType) !Self {
-            const io_threaded = try allocator.create(std.Io.Threaded);
-            errdefer allocator.destroy(io_threaded);
-            io_threaded.* = .init(allocator, .{});
+            var self = initWithIo(allocator, runtime.acquire(), config, output_writer);
+            self.owns_runtime = true;
+            return self;
+        }
 
-            return Self{
-                .allocator = allocator,
-                .config = config,
-                .retry_engine = RetryEngine.init(allocator, .{}, io_threaded.io()),
-                .output_writer = output_writer,
-                .output_mutex = .{},
-                .io_threaded = io_threaded,
-            };
+        /// An engine on the caller's Io, which must outlive it.
+        pub fn initWithIo(allocator: std.mem.Allocator, io: std.Io, config: EngineConfig, output_writer: WriterType) Self {
+            return .{ .allocator = allocator, .config = config, .output_writer = output_writer, .io = io, .owns_runtime = false };
         }
 
         pub fn deinit(self: *Self) void {
-            self.io_threaded.deinit();
-            self.allocator.destroy(self.io_threaded);
+            if (self.owns_runtime) runtime.release();
         }
 
-        /// Process a batch of request manifests
-        pub fn processBatch(self: *Self, requests: []manifest.RequestManifest) !void {
-            // 0 would make every round spawn nothing and never advance.
+        const Batch = struct {
+            requests: []const manifest.RequestManifest,
+            next: std.atomic.Value(usize) = .init(0),
+            pool: ClientPool,
+            retry: RetryEngine,
+        };
+
+        /// Run every request and write one line for each. Returns once all
+        /// workers have ended.
+        ///
+        /// When the task that calls this is canceled, requests in flight are
+        /// interrupted and reported as `canceled`, the rest are not started,
+        /// and `error.Canceled` is returned. A line that could not be written
+        /// gives `error.OutputFailed` after the batch has run.
+        pub fn processBatch(self: *Self, requests: []const manifest.RequestManifest) !void {
+            // No worker would ever take a request.
             if (self.config.max_concurrency == 0 or self.config.max_concurrency > MAX_CONCURRENCY)
                 return error.InvalidConcurrency;
             if (requests.len == 0) return;
-            const max_concurrent = @min(self.config.max_concurrency, requests.len);
+            const workers = @min(self.config.max_concurrency, requests.len);
 
-            // Simple approach: spawn a thread for each request up to max_concurrency
-            var threads = try self.allocator.alloc(std.Thread, max_concurrent);
-            defer self.allocator.free(threads);
-
-            var request_index: usize = 0;
-            while (request_index < requests.len) {
-                // Spawn threads up to max_concurrency
-                const batch_size = @min(max_concurrent, requests.len - request_index);
-
-                for (0..batch_size) |i| {
-                    const req_idx = request_index + i;
-                    threads[i] = try std.Thread.spawn(.{}, processRequestThread, .{ self, &requests[req_idx] });
-                }
-
-                // Wait for this batch to complete
-                for (threads[0..batch_size]) |thread| {
-                    thread.join();
-                }
-
-                request_index += batch_size;
-            }
-        }
-
-        /// Thread entry point
-        fn processRequestThread(self: *Self, request: *manifest.RequestManifest) void {
-            self.processRequest(request);
-        }
-
-        /// Process a single request with per-attempt client isolation
-        fn processRequest(self: *Self, request: *manifest.RequestManifest) void {
-            const io = self.io_threaded.io();
-            var timer = Timer.start(io);
-
-            var response = manifest.ResponseManifest{
-                .id = undefined,
-                .status = 0,
-                .latency_ms = 0,
-                .allocator = self.allocator,
+            self.output_error = null;
+            var batch: Batch = .{
+                .requests = requests,
+                .pool = .initWithIo(self.allocator, self.io, .{
+                    .max_idle = workers,
+                    .address_policy = if (self.config.block_private_urls) .public_only else .default,
+                }),
+                .retry = .init(self.allocator, .{
+                    .base_delay_ms = 100,
+                    .max_delay_ms = max_backoff_ms,
+                    .max_retry_after_ms = self.config.max_retry_after_ms,
+                    .max_requests_per_minute = self.config.max_requests_per_minute,
+                    // A batch talks to many hosts; one that is down must not
+                    // stop requests to the others.
+                    .enable_circuit_breaker = false,
+                }, self.io),
             };
+            defer batch.pool.deinit();
 
-            // Duplicate ID for response
-            response.id = self.allocator.dupe(u8, request.id) catch {
-                self.writeError(request.id, "Memory allocation failed");
-                return;
-            };
-            defer response.deinit();
-
-            validateManifestHeaders(request.headers) catch |err| {
-                response.error_message = std.fmt.allocPrint(
-                    self.allocator,
-                    "{s}: {s}",
-                    .{ categorizeError(err), @errorName(err) },
-                ) catch null;
-                response.latency_ms = @intCast(timer.read() / std.time.ns_per_ms);
-                self.writeResponse(&response);
-                return;
-            };
-
-            // Execute request with retry — fresh HttpClient per attempt
-            // so a bad TLS/connection state doesn't contaminate retries
-            const max_retries = request.max_retries orelse self.config.default_max_retries;
-            var retry_count: u32 = 0;
-            var last_err: ?anyerror = null;
-
-            while (retry_count <= max_retries) : (retry_count += 1) {
-                // Fresh HTTP client per attempt — isolates connection state
-                var http_client = HttpClient.init(self.allocator) catch |err| {
-                    last_err = err;
-                    // Short backoff before trying to init again
-                    if (retry_count < max_retries) {
-                        io.sleep(std.Io.Duration.fromMilliseconds(50), .awake) catch {};
-                        continue;
-                    }
+            var group: std.Io.Group = .init;
+            for (0..workers) |started| {
+                group.concurrent(self.io, runWorker, .{ self, &batch }) catch |err| {
+                    // Fewer workers still finish the batch.
+                    if (started == 0) return err;
                     break;
                 };
-                defer http_client.deinit();
-                if (self.config.block_private_urls) http_client.address_policy = .public_only;
-
-                var result = self.executeHttpRequest(&http_client, request);
-
-                if (result) |*http_response| {
-                    defer http_response.deinit();
-
-                    response.status = @intFromEnum(http_response.status);
-                    response.body = self.allocator.dupe(u8, http_response.body) catch null;
-                    response.retry_count = retry_count;
-                    last_err = null;
-                    break;
-                } else |err| {
-                    last_err = err;
-                    if (retry_count < max_retries) {
-                        const backoff_ms = retry_mod.safeBackoffMs(100, retry_count, MAX_BACKOFF_MS_ENGINE);
-                        io.sleep(std.Io.Duration.fromMilliseconds(@intCast(backoff_ms)), .awake) catch {};
-                        continue;
-                    }
-                    break;
-                }
             }
-
-            // If we never succeeded, write a categorized error message
-            if (last_err) |err| {
-                const category = categorizeError(err);
-                response.error_message = std.fmt.allocPrint(
-                    self.allocator,
-                    "{s}: {s}",
-                    .{ category, @errorName(err) },
-                ) catch null;
-                response.retry_count = retry_count;
-            }
-
-            const elapsed_ns = timer.read();
-            response.latency_ms = @intCast(elapsed_ns / std.time.ns_per_ms);
-
-            self.writeResponse(&response);
+            try group.await(self.io);
+            if (self.output_error != null) return error.OutputFailed;
         }
 
-        /// Categorize an error for clearer debugging
+        fn runWorker(self: *Self, batch: *Batch) std.Io.Cancelable!void {
+            const client: ?*HttpClient = batch.pool.acquire() catch null;
+            defer if (client) |c| batch.pool.release(c);
+            while (true) {
+                const i = batch.next.fetchAdd(1, .monotonic);
+                if (i >= batch.requests.len) return;
+                try self.processRequest(batch, client, &batch.requests[i]);
+            }
+        }
+
+        fn processRequest(self: *Self, batch: *Batch, client: ?*HttpClient, request: *const manifest.RequestManifest) std.Io.Cancelable!void {
+            const start = std.Io.Timestamp.now(self.io, .awake);
+            var attempts: u32 = 0;
+            const result = if (client) |c| self.send(batch, c, request, &attempts) else error.OutOfMemory;
+
+            // Borrows the request's id and the response's body: nothing here
+            // can fail to allocate and lose the result.
+            var line: manifest.ResponseManifest = .{
+                .id = request.id,
+                .status = 0,
+                .latency_ms = @intCast(@max(0, start.untilNow(self.io, .awake).toMilliseconds())),
+                .retry_count = attempts -| 1,
+                .allocator = self.allocator,
+            };
+            var message_buf: [128]u8 = undefined;
+            if (result) |response| {
+                var r = response;
+                defer r.deinit();
+                line.status = @intFromEnum(r.status);
+                line.body = r.body;
+                self.writeResponse(&line);
+            } else |err| {
+                var w: std.Io.Writer = .fixed(&message_buf);
+                w.print("{s}: {s}", .{ categorizeError(err), @errorName(err) }) catch {};
+                line.error_message = w.buffered();
+                self.writeResponse(&line);
+                if (err == error.Canceled) return error.Canceled;
+            }
+        }
+
+        fn send(self: *Self, batch: *Batch, client: *HttpClient, request: *const manifest.RequestManifest, attempts: *u32) !HttpClient.Response {
+            try validateManifestHeaders(request.headers);
+            // String-level refusal first, so an obviously private URL fails
+            // without a DNS query; the client's public_only policy then
+            // resolves and checks whatever passes.
+            if (self.config.block_private_urls and http_client_mod.isPrivateRedirect(request.url))
+                return error.SsrfBlocked;
+
+            var headers: std.ArrayList(std.http.Header) = .empty;
+            defer headers.deinit(self.allocator);
+            if (request.headers) |*map| {
+                var it = map.map.iterator();
+                while (it.next()) |entry| try headers.append(self.allocator, .{ .name = entry.key_ptr.*, .value = entry.value_ptr.* });
+            }
+
+            const method: std.http.Method = switch (request.method) {
+                inline else => |m| @field(std.http.Method, @tagName(m)),
+            };
+            const timeout_ms = request.timeout_ms orelse self.config.default_timeout_ms;
+            // Manifests often carry an empty body on every line.
+            const body = if (request.body) |b| (if (b.len == 0) null else b) else null;
+            return batch.retry.request(client, method, request.url, headers.items, body, .{
+                .max_attempts = (request.max_retries orelse self.config.default_max_retries) +| 1,
+                .attempts = attempts,
+                .options = .{ .timeout_ns = timeout_ms *| std.time.ns_per_ms },
+            });
+        }
+
+        /// Group an error for clearer debugging
         fn categorizeError(err: anyerror) []const u8 {
             return switch (err) {
                 error.ConnectionRefused,
                 error.ConnectionResetByPeer,
                 error.ConnectionTimedOut,
                 error.NetworkUnreachable,
+                error.NetworkDown,
                 error.HostUnreachable,
-                error.ConnectionLost,
+                error.HttpConnectionClosing,
+                error.ReadFailed,
+                error.WriteFailed,
                 => "connection_failed",
+
+                error.Timeout => "timeout",
+                error.Canceled => "canceled",
 
                 error.TlsInitializationFailed,
                 error.CertificateBundleLoadFailure,
@@ -278,106 +237,58 @@ pub fn Engine(comptime WriterType: type) type {
                 error.UnknownHostName,
                 error.TemporaryNameServerFailure,
                 error.NameServerFailure,
-                error.UnexpectedHostNameError,
                 => "dns_failed",
 
-                error.OutOfMemory,
-                => "out_of_memory",
+                error.OutOfMemory => "out_of_memory",
 
                 error.HttpHeadersInvalid,
-                error.HttpHeaderContinuationsUnsupported,
-                error.HttpTransferEncodingUnsupported,
+                error.HttpHeadersOversize,
+                error.HttpRequestTruncated,
+                error.HttpChunkInvalid,
+                error.HttpChunkTruncated,
+                error.IncompleteBody,
+                error.CorruptBody,
                 => "http_protocol_error",
 
                 error.UnsupportedUriScheme,
                 error.InvalidCharacter,
                 error.InvalidFormat,
+                error.InvalidPort,
+                error.InvalidHostName,
+                error.UriMissingHost,
                 => "invalid_url",
+
+                error.BodyNotAllowed => "invalid_request",
 
                 error.InvalidHeader,
                 error.InvalidHeaderName,
                 error.InvalidHeaderValue,
                 => "invalid_header",
 
-                error.SsrfBlocked,
-                => "ssrf_blocked",
+                error.SsrfBlocked => "ssrf_blocked",
 
                 else => "request_failed",
             };
         }
 
-        /// Execute HTTP request
-        fn executeHttpRequest(self: *Self, http_client: *HttpClient, request: *manifest.RequestManifest) !HttpClient.Response {
-            // String-level refusal first, so an obviously private URL fails
-            // without a DNS query; the client's public_only policy then
-            // resolves and checks whatever passes.
-            if (self.config.block_private_urls and http_client_mod.isPrivateRedirect(request.url)) {
-                return error.SsrfBlocked;
-            }
-
-            // Build headers
-            var headers: std.ArrayList(std.http.Header) = .empty;
-            defer headers.deinit(self.allocator);
-
-            if (request.headers) |*req_headers| {
-                var it = req_headers.map.iterator();
-                while (it.next()) |entry| {
-                    try headers.append(self.allocator, .{
-                        .name = entry.key_ptr.*,
-                        .value = entry.value_ptr.*,
-                    });
-                }
-            }
-
-            // Execute based on method
-            return switch (request.method) {
-                .GET => try http_client.get(request.url, headers.items),
-                .POST, .PUT, .PATCH => blk: {
-                    const body = request.body orelse "";
-                    if (request.method == .POST) {
-                        break :blk try http_client.post(request.url, headers.items, body);
-                    } else if (request.method == .PUT) {
-                        break :blk try http_client.put(request.url, headers.items, body);
-                    } else {
-                        break :blk try http_client.patch(request.url, headers.items, body);
-                    }
-                },
-                .DELETE => try http_client.delete(request.url, headers.items),
-                .HEAD, .OPTIONS => error.MethodNotSupported,
+        /// Write one result line whole, never interleaved with another.
+        fn writeResponse(self: *Self, response: *const manifest.ResponseManifest) void {
+            self.output_mutex.lockUncancelable(self.io);
+            defer self.output_mutex.unlock(self.io);
+            self.writeLine(response) catch |err| {
+                if (self.output_error == null) self.output_error = err;
             };
         }
 
-        /// Write response to output (thread-safe)
-        fn writeResponse(self: *Self, response: *manifest.ResponseManifest) void {
-            self.output_mutex.lock();
-            defer self.output_mutex.unlock();
-
-            // Format response as JSON and write to output
-            const json = response.toJsonString(self.allocator) catch |err| {
-                std.debug.print("Error formatting response: {}\n", .{err});
-                return;
-            };
+        fn writeLine(self: *Self, response: *const manifest.ResponseManifest) !void {
+            const json = try response.toJsonString(self.allocator);
             defer self.allocator.free(json);
-
-            _ = self.output_writer.write(json) catch |err| {
-                std.debug.print("Error writing response: {}\n", .{err});
-            };
-        }
-
-        /// Write error to output (thread-safe)
-        fn writeError(self: *Self, id: []const u8, error_message: []const u8) void {
-            self.output_mutex.lock();
-            defer self.output_mutex.unlock();
-
-            const json = std.json.Stringify.valueAlloc(self.allocator, .{
-                .id = id,
-                .status = 0,
-                .@"error" = error_message,
-            }, .{}) catch return;
-            defer self.allocator.free(json);
-
-            _ = self.output_writer.write(json) catch {};
-            _ = self.output_writer.write("\n") catch {};
+            var rest: []const u8 = json;
+            while (rest.len > 0) {
+                const n = try self.output_writer.write(rest);
+                if (n == 0) return error.WriteZero;
+                rest = rest[n..];
+            }
         }
     };
 }

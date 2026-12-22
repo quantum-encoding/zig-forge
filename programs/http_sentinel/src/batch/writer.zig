@@ -9,6 +9,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const types = @import("types.zig");
+const runtime = @import("../runtime.zig");
 
 pub const OutputPathError = error{
     EmptyPath,
@@ -108,9 +109,8 @@ pub fn writeResults(
     output_path: []const u8,
     full_responses: bool,
 ) !void {
-    var io_threaded: std.Io.Threaded = .init(allocator, .{});
-    defer io_threaded.deinit();
-    const io = io_threaded.io();
+    const io = runtime.acquire();
+    defer runtime.release();
 
     try writeResultsIn(allocator, io, std.Io.Dir.cwd(), results, output_path, full_responses);
     std.debug.print("Results written to: {s}\n", .{output_path});
@@ -176,9 +176,9 @@ fn writeFullResponses(
 
 /// Generate default output filename with timestamp
 pub fn generateOutputFilename(allocator: std.mem.Allocator) ![]u8 {
-    var io_threaded: std.Io.Threaded = .init(allocator, .{});
-    defer io_threaded.deinit();
-    const timestamp = std.Io.Timestamp.now(io_threaded.io(), .real).toSeconds();
+    const io = runtime.acquire();
+    defer runtime.release();
+    const timestamp = std.Io.Timestamp.now(io, .real).toSeconds();
     return try std.fmt.allocPrint(
         allocator,
         "batch_results_{d}.csv",

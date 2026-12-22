@@ -8,7 +8,8 @@
 //!
 //! Run from programs/http_sentinel. For every entry in tests/mutations/*.json
 //! the tool applies the recorded edit (each `find` must occur exactly once),
-//! runs `<zig> build unit` (or the entry's `step`), and restores the file. A mutation counts only when
+//! runs `<zig> build unit -Dtest-filter=<expect>` (or the entry's `step`, whole),
+//! and restores the file. A mutation counts only when
 //! the build fails AND its output names the expected test; a compile error or
 //! an unrelated failure does not. Finally the clean tree must pass. The result
 //! table is written to `record.md` (default MUTATIONS.md).
@@ -44,10 +45,11 @@ fn edits(gpa: std.mem.Allocator, e: Entry) ![]const Edit {
     return one;
 }
 
-fn runTests(gpa: std.mem.Allocator, io: std.Io, zig: []const u8, cache: []const u8, step: []const u8) !struct { ok: bool, output: []u8 } {
-    const result = try std.process.run(gpa, io, .{
-        .argv = &.{ zig, "build", step, "--cache-dir", cache },
-    });
+fn runTests(gpa: std.mem.Allocator, io: std.Io, zig: []const u8, cache: []const u8, step: []const u8, filter: ?[]const u8) !struct { ok: bool, output: []u8 } {
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.appendSlice(gpa, &.{ zig, "build", step, "-j3", "--cache-dir", cache });
+    if (filter) |f| try argv.append(gpa, try std.fmt.allocPrint(gpa, "-Dtest-filter={s}", .{f}));
+    const result = try std.process.run(gpa, io, .{ .argv = argv.items });
     defer gpa.free(result.stdout);
     defer gpa.free(result.stderr);
     const ok = switch (result.term) {
@@ -142,7 +144,7 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
         for (list, 0..) |ed, i| try cwd.writeFile(io, .{ .sub_path = ed.file, .data = mutated[i] });
-        const result = runTests(gpa, io, zig, cache, row.entry.step);
+        const result = runTests(gpa, io, zig, cache, row.entry.step, if (std.mem.eql(u8, row.entry.step, "unit")) row.entry.expect else null);
         // Restore in reverse so a file edited twice ends at its original.
         var i = list.len;
         while (i > 0) {
@@ -159,7 +161,7 @@ pub fn main(init: std.process.Init) !void {
         try w.flush();
     }
 
-    const clean = try runTests(gpa, io, zig, cache, "test");
+    const clean = try runTests(gpa, io, zig, cache, "test", null);
     try w.print("clean tree: {s}\n", .{if (clean.ok) "green" else "RED"});
     try w.flush();
 

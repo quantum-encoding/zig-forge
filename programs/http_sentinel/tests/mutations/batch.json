@@ -131,8 +131,8 @@
     "id": "L1-id-escape",
     "finding": "L1",
     "file": "src/engine/manifest.zig",
-    "find": "        for (self.id) |c| {\n",
-    "replace": "        try writer.writeAll(self.id);\n        for (@as([]const u8, \"\")) |c| {\n",
+    "find": "        try writeText(&json, self.id);\n",
+    "replace": "        try json.beginWriteRaw();\n        try json.writer.print(\"\\\"{s}\\\"\", .{self.id});\n        json.endWriteRaw();\n",
     "expect": "ResponseManifest.toJsonString: hostile id is escaped, output is one line"
   },
   {
@@ -155,8 +155,8 @@
     "id": "M6-before-retry",
     "finding": "M6",
     "file": "src/engine/core.zig",
-    "find": "            validateManifestHeaders(request.headers) catch |err| {\n",
-    "replace": "            validateManifestHeaders(null) catch |err| {\n",
+    "find": "            try validateManifestHeaders(request.headers);\n",
+    "replace": "",
     "expect": "Engine: manifest line with an invalid header name is refused per request, not retried"
   },
   {
@@ -214,37 +214,5 @@
     "find": "        if (c == '\"') try out.append(allocator, '\"');\n",
     "replace": "        if (false) try out.append(allocator, '\"');\n",
     "expect": "quoteCsvField: RFC 4180"
-  },
-  {
-    "id": "H6-exponent-clamp",
-    "finding": "H6",
-    "file": "src/retry/retry.zig",
-    "find": "    const exponent = @min(attempt, MAX_BACKOFF_EXPONENT);\n",
-    "replace": "    const exponent = attempt;\n",
-    "expect": "safeBackoffMs: hostile huge attempt doesn't overflow"
-  },
-  {
-    "id": "H6-saturating-mul",
-    "finding": "H6",
-    "file": "src/retry/retry.zig",
-    "find": "    const product = std.math.mul(u64, base_ms, shifted) catch return max_ms;\n",
-    "replace": "    const product = base_ms *% shifted;\n",
-    "expect": "safeBackoffMs: large base_ms saturates without wrap"
-  },
-  {
-    "id": "I4-config-rpm",
-    "finding": "I4",
-    "file": "src/retry/retry.zig",
-    "find": "            .rate_limiter = RateLimiter.init(config.max_requests_per_minute, io),\n",
-    "replace": "            .rate_limiter = RateLimiter.init(200, io),\n",
-    "expect": "rate limit comes from RetryConfig.max_requests_per_minute"
-  },
-  {
-    "id": "I4-zero-rpm",
-    "finding": "I4",
-    "file": "src/retry/retry.zig",
-    "find": "            if (self.max_tokens == 0) return 0;\n",
-    "replace": "            if (false) return 0;\n",
-    "expect": "max_requests_per_minute = 0 disables the limiter instead of dividing by zero"
   }
 ]

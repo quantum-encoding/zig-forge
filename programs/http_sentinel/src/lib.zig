@@ -19,11 +19,17 @@ pub const sse = @import("sse.zig");
 // Trust anchors from PEM in memory, no filesystem access.
 pub const ca = @import("ca.zig");
 
-// Client pooling (recommended - client-per-worker pattern)
+// Client pool: one borrower per client, connections kept between borrowers.
 pub const client_pool = @import("pool/client_pool.zig");
 
-// Retry engine
+// Retry policy, backoff, circuit breaker and rate limit
 pub const retry = @import("retry/retry.zig");
+
+// Manifest engine: many requests from JSON Lines, results as JSON Lines
+pub const engine = struct {
+    pub const core = @import("engine/core.zig");
+    pub const manifest = @import("engine/manifest.zig");
+};
 
 // Error definitions
 pub const errors = @import("errors.zig");
@@ -44,7 +50,6 @@ pub const batch = @import("batch.zig");
 
 // Re-export main types for convenience
 pub const ClientPool = client_pool.ClientPool;
-pub const HttpWorker = client_pool.HttpWorker;
 pub const RetryEngine = retry.RetryEngine;
 pub const HttpError = errors.HttpError;
 
@@ -71,6 +76,8 @@ test {
     _ = @import("http_client.zig");
     _ = @import("net_policy.zig");
     _ = @import("sse.zig");
+    _ = @import("runtime.zig");
+    _ = @import("http_date.zig");
     _ = @import("ca.zig");
     _ = @import("multipart.zig");
     _ = @import("pool/client_pool.zig");

@@ -4,190 +4,330 @@
 //
 // Licensed under the MIT License. See LICENSE file for details.
 
+//! Retry policy for HTTP requests: what may be sent again (RFC 9110 §9.2.2),
+//! when (Retry-After, else capped exponential backoff with jitter), and when
+//! to stop asking (circuit breaker, rate limit).
+
 const std = @import("std");
+const http = std.http;
+const http_client = @import("../http_client.zig");
+const HttpClient = http_client.HttpClient;
 
-/// Pure Zig mutex using atomics (no libc)
-const Mutex = struct {
-    state: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+pub const Outcome = http_client.Outcome;
+pub const isIdempotentMethod = http_client.isIdempotentMethod;
 
-    const MAX_SPIN: u32 = 1000;
+/// Longest single sleep, whatever a configuration or a server asks for.
+pub const max_sleep_ms: u64 = 24 * 60 * 60 * 1000;
 
-    pub fn lock(self: *Mutex) void {
-        var spin: u32 = 0;
-        while (self.state.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) {
-            spin += 1;
-            if (spin >= MAX_SPIN) {
-                std.Thread.yield() catch {};
-                spin = 0;
-            }
-            std.atomic.spinLoopHint();
-        }
+// ---------------------------------------------------------------------------
+// What may be retried
+// ---------------------------------------------------------------------------
+
+/// Whether the caller marked the request repeatable with an idempotency key
+/// (draft-ietf-httpapi-idempotency-key-header; Go's net/http reads the same
+/// two names this way).
+pub fn hasIdempotencyKey(headers: []const http.Header) bool {
+    for (headers) |h| {
+        if (std.ascii.eqlIgnoreCase(h.name, "idempotency-key")) return true;
+        if (std.ascii.eqlIgnoreCase(h.name, "x-idempotency-key")) return true;
     }
-
-    pub fn unlock(self: *Mutex) void {
-        self.state.store(0, .release);
-    }
-};
-
-/// Pure Zig timestamp using Io.Timestamp (no libc)
-const Instant = struct {
-    ts: std.Io.Timestamp,
-    io: std.Io,
-
-    pub fn now(io: std.Io) Instant {
-        return .{ .ts = std.Io.Timestamp.now(io, .awake), .io = io };
-    }
-
-    pub fn since(self: Instant, earlier: Instant) u64 {
-        const diff = earlier.ts.durationTo(self.ts);
-        const ns = diff.toNanoseconds();
-        return if (ns > 0) @intCast(ns) else 0;
-    }
-};
-
-/// Shared upper bound on the exponential-backoff exponent. 30 keeps
-/// `1 << exp` well-defined on u64 (max shift is 63, but the
-/// multiplication by `base_ms` would overflow first), and at base=1000ms
-/// the worst-case sleep is ~17.9 minutes — long enough to absorb any
-/// transient upstream outage without pinning a worker forever.
-///
-/// Anything beyond this is, in practice, an attacker (or a bug) trying
-/// to wedge the executor: --retry on the CLI is parsed without an
-/// explicit upper bound, and `max_retries` in a manifest is parsed from
-/// untrusted stdin. The cap turns "u64 wraps to zero, loop hammers
-/// upstream at line speed" into "we wait 17 minutes, then give up".
-pub const MAX_BACKOFF_EXPONENT: u32 = 30;
-
-/// Compute exponential backoff in milliseconds without overflow or UB.
-///
-/// Returns `min(base_ms * 2^attempt, max_ms)` with saturating semantics
-/// at every step. Replaces the bare
-///   `base_ms * (1 << @intCast(attempt))`
-/// pattern that:
-///   * panicked at attempt >= 64 (u6 shift overflow, since `1 << 64` is
-///     undefined for u64) and
-///   * silently wrapped at attempt >= 53-54 (the `base_ms *` multiplier
-///     overflows u64 to zero, removing the backoff entirely so the
-///     retry loop runs at line speed against the upstream).
-///
-/// Callers should pass `attempt` as the 0-indexed retry number
-/// (attempt 0 → base_ms, attempt 1 → 2*base_ms, ...).
-pub fn safeBackoffMs(base_ms: u64, attempt: u32, max_ms: u64) u64 {
-    if (base_ms == 0 or max_ms == 0) return 0;
-
-    // Clamp the exponent so the shift is well-defined AND the multiply
-    // below can't wrap. If the caller asked for a huge attempt count we
-    // still get bounded sleep (max_ms), never zero or UB.
-    const exponent = @min(attempt, MAX_BACKOFF_EXPONENT);
-
-    // Saturating shift: 1 << exponent for exponent in [0, 30].
-    const shifted: u64 = @as(u64, 1) << @intCast(exponent);
-
-    // Saturating multiply — std.math.mul returns error on overflow, we
-    // map that to max_ms so backoff is monotonically non-decreasing.
-    const product = std.math.mul(u64, base_ms, shifted) catch return max_ms;
-    return @min(product, max_ms);
+    return false;
 }
 
-/// Enterprise-grade retry engine with exponential backoff and jitter
-/// Implements production-level resilience patterns for high-frequency trading
+/// Failures of the network or the peer that a later attempt may not meet.
+/// Everything else (a bad URL or header, a refused destination, an oversized
+/// or corrupt body, out of memory, cancellation) would fail again or must
+/// reach the caller.
+pub fn isTransientError(err: anyerror) bool {
+    return switch (err) {
+        error.ConnectionRefused,
+        error.ConnectionResetByPeer,
+        error.ConnectionTimedOut,
+        error.Timeout,
+        error.NetworkUnreachable,
+        error.NetworkDown,
+        error.HostUnreachable,
+        error.TemporaryNameServerFailure,
+        error.NameServerFailure,
+        error.HttpConnectionClosing,
+        error.HttpRequestTruncated,
+        error.HttpChunkTruncated,
+        error.IncompleteBody,
+        error.ReadFailed,
+        error.WriteFailed,
+        error.SystemResources,
+        error.ProcessFdQuotaExceeded,
+        error.SystemFdQuotaExceeded,
+        => true,
+        else => false,
+    };
+}
+
+/// Whether to send the request again after `outcome`, with `err` the error it
+/// ended in, if any. `idempotent` says that sending it twice does no more than
+/// sending it once.
+///
+/// RFC 9110 §9.2.2: a request that is not idempotent is repeated only when it
+/// is known not to have been applied, which means that nothing was sent or
+/// that the server refused it unprocessed: 408 (§15.5.9), 425 (RFC 8470
+/// §5.2), 429 (RFC 6585 §4), or 503 with a Retry-After (§15.6.4).
+pub fn mayRetry(idempotent: bool, outcome: Outcome, err: ?anyerror) bool {
+    if (err) |e| return isTransientError(e) and (idempotent or !outcome.sent);
+    const status = outcome.status orelse return false;
+    return switch (@intFromEnum(status)) {
+        408, 425, 429 => true,
+        503 => idempotent or outcome.retry_after_ms != null,
+        // 529: not registered with IANA; used by several APIs for overload.
+        500, 502, 504, 529 => idempotent,
+        else => false,
+    };
+}
+
+// ---------------------------------------------------------------------------
+// When
+// ---------------------------------------------------------------------------
 
 pub const RetryConfig = struct {
+    /// Attempts in all, the first included. 0 behaves as 1.
     max_attempts: u32 = 5,
     base_delay_ms: u64 = 100,
-    max_delay_ms: u64 = 30000,
+    max_delay_ms: u64 = 30_000,
     backoff_multiplier: f64 = 2.0,
-    jitter_factor: f64 = 0.1,
+    /// Share of each delay that is random, 0 to 1. 0.5 is "equal jitter" and
+    /// 1 "full jitter" in the AWS Architecture Blog's terms.
+    jitter_factor: f64 = 0.5,
+    /// Longest Retry-After to wait for. When the server asks for more, its
+    /// response is returned: retrying sooner would ignore it.
+    max_retry_after_ms: u64 = 60_000,
     enable_circuit_breaker: bool = true,
+    /// Consecutive failed attempts that open the circuit.
     circuit_failure_threshold: u32 = 10,
-    circuit_recovery_timeout_ms: u64 = 60000,
-    /// Token-bucket rate limit across `execute` calls; 0 disables it.
+    circuit_recovery_timeout_ms: u64 = 60_000,
+    /// Consecutive successful probes that close it again.
+    circuit_success_threshold: u32 = 3,
+    /// Token bucket over all attempts: this many may go at once, refilled at
+    /// this many per minute. 0 disables it.
     max_requests_per_minute: u32 = 200,
 };
 
+/// Delay before retry number `retry` (0 is the first): `min(max_delay_ms,
+/// base_delay_ms * multiplier^retry)`, less a random share of up to
+/// `jitter_factor`. `random` is in [0, 1). Never more than `max_delay_ms` or
+/// `max_sleep_ms`; an overflowing or meaningless product is the cap, not 0.
+pub fn backoffDelayMs(config: RetryConfig, retry: u32, random: f64) u64 {
+    const cap: f64 = @floatFromInt(@min(config.max_delay_ms, max_sleep_ms));
+    const base: f64 = @floatFromInt(config.base_delay_ms);
+    if (base == 0) return 0;
+    const raw = base * std.math.pow(f64, config.backoff_multiplier, @floatFromInt(retry));
+    const delay = if (raw >= 0 and raw < cap) raw else cap;
+    const jitter = if (std.math.isNan(config.jitter_factor)) 0 else std.math.clamp(config.jitter_factor, 0, 1);
+    return @intFromFloat(delay - delay * jitter * random);
+}
+
+fn randomFraction(io: std.Io) f64 {
+    var bytes: [8]u8 = undefined;
+    io.random(&bytes);
+    const bits = std.mem.readInt(u64, &bytes, .little) >> 11;
+    return @as(f64, @floatFromInt(bits)) / @as(f64, 1 << 53);
+}
+
+fn sleepMs(io: std.Io, ms: u64) std.Io.Cancelable!void {
+    if (ms == 0) return;
+    return io.sleep(.fromMilliseconds(@intCast(@min(ms, max_sleep_ms))), .awake);
+}
+
+fn millisecondsSince(io: std.Io, earlier: std.Io.Timestamp) u64 {
+    return @intCast(@max(0, earlier.untilNow(io, .awake).toMilliseconds()));
+}
+
+// ---------------------------------------------------------------------------
+// Circuit breaker
+// ---------------------------------------------------------------------------
+
 pub const CircuitState = enum {
-    closed,    // Normal operation
-    open,      // Circuit is open, failing fast
-    half_open, // Testing if service recovered
+    /// Requests pass.
+    closed,
+    /// Requests fail at once until the recovery timeout has passed.
+    open,
+    /// One probe at a time decides between closed and open.
+    half_open,
 };
 
+/// Thread-safe. Every `admit` that returned true must be followed by exactly
+/// one of `onSuccess`, `onFailure` or `onNeutral`.
 pub const CircuitBreaker = struct {
-    state: CircuitState = .closed,
-    failure_count: u32 = 0,
-    success_count: u32 = 0,
-    last_failure_time: ?Instant = null,
     config: RetryConfig,
-    mutex: Mutex = .{},
     io: std.Io,
+    mutex: std.Io.Mutex = .init,
+    state: CircuitState = .closed,
+    /// Consecutive failures while closed.
+    failure_count: u32 = 0,
+    /// Consecutive successful probes while half open.
+    success_count: u32 = 0,
+    probe_in_flight: bool = false,
+    opened_at: std.Io.Timestamp = undefined,
 
     pub fn init(config: RetryConfig, io: std.Io) CircuitBreaker {
-        return CircuitBreaker{
-            .config = config,
-            .io = io,
+        return .{ .config = config, .io = io };
+    }
+
+    /// Ask to send one request.
+    pub fn admit(self: *CircuitBreaker) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (!self.wouldAdmitLocked()) return false;
+        if (self.state == .open) {
+            self.state = .half_open;
+            self.success_count = 0;
+        }
+        if (self.state == .half_open) self.probe_in_flight = true;
+        return true;
+    }
+
+    fn wouldAdmitLocked(self: *const CircuitBreaker) bool {
+        return switch (self.state) {
+            .closed => true,
+            .open => millisecondsSince(self.io, self.opened_at) >= self.config.circuit_recovery_timeout_ms,
+            .half_open => !self.probe_in_flight,
         };
     }
 
-    pub fn canExecute(self: *CircuitBreaker) bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        return self.canExecuteLocked();
-    }
-
-    /// Same as `canExecute` but assumes `self.mutex` is already held by
-    /// the caller. Required because the project's Mutex (a hand-rolled
-    /// spin-yield primitive — see top of file) is NOT recursive: a
-    /// second `lock()` from the same thread spin-yields forever and
-    /// burns a CPU, never deadlocking but never progressing either.
-    /// Callers in observability paths (`getCircuitBreakerStatus`) need
-    /// to read both the structured state AND the derived `can_execute`
-    /// while holding the lock for a single coherent snapshot.
-    fn canExecuteLocked(self: *CircuitBreaker) bool {
-        switch (self.state) {
-            .closed => return true,
-            .open => {
-                if (self.last_failure_time) |last_failure| {
-                    const now_inst = Instant.now(self.io);
-                    const elapsed_ns = now_inst.since(last_failure);
-                    const elapsed_ms = elapsed_ns / std.time.ns_per_ms;
-                    if (elapsed_ms > self.config.circuit_recovery_timeout_ms) {
-                        self.state = .half_open;
-                        return true;
-                    }
-                }
-                return false;
-            },
-            .half_open => return true,
-        }
-    }
-
     pub fn onSuccess(self: *CircuitBreaker) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-
-        self.failure_count = 0;
-        if (self.state == .half_open) {
-            self.success_count += 1;
-            if (self.success_count >= 3) {
-                self.state = .closed;
-                self.success_count = 0;
-            }
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        switch (self.state) {
+            .closed => self.failure_count = 0,
+            // A request admitted before the circuit opened.
+            .open => {},
+            .half_open => {
+                self.probe_in_flight = false;
+                self.success_count += 1;
+                if (self.success_count >= self.config.circuit_success_threshold) {
+                    self.state = .closed;
+                    self.failure_count = 0;
+                }
+            },
         }
     }
 
     pub fn onFailure(self: *CircuitBreaker) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-
-        self.failure_count += 1;
-        self.last_failure_time = Instant.now(self.io);
-
-        if (self.failure_count >= self.config.circuit_failure_threshold) {
-            self.state = .open;
-            self.success_count = 0;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        switch (self.state) {
+            .closed => {
+                self.failure_count += 1;
+                if (self.failure_count >= self.config.circuit_failure_threshold) self.openLocked();
+            },
+            .open => {},
+            .half_open => self.openLocked(),
         }
+    }
+
+    /// The request ended in a way that says nothing about the service, such
+    /// as cancellation or an error in the request itself.
+    pub fn onNeutral(self: *CircuitBreaker) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.probe_in_flight = false;
+    }
+
+    fn openLocked(self: *CircuitBreaker) void {
+        self.state = .open;
+        self.probe_in_flight = false;
+        self.opened_at = std.Io.Timestamp.now(self.io, .awake);
+    }
+
+    pub const Status = struct { state: CircuitState, failure_count: u32, success_count: u32, can_execute: bool };
+
+    /// A snapshot. Reading it changes nothing.
+    pub fn status(self: *CircuitBreaker) Status {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return .{
+            .state = self.state,
+            .failure_count = self.failure_count,
+            .success_count = self.success_count,
+            .can_execute = self.wouldAdmitLocked(),
+        };
     }
 };
 
+// ---------------------------------------------------------------------------
+// Rate limiter
+// ---------------------------------------------------------------------------
+
+/// Thread-safe token bucket. A caller that has to wait takes its token first,
+/// so waiters are spaced out instead of waking together.
+pub const RateLimiter = struct {
+    /// Below zero: tokens already promised to waiters.
+    tokens: f64,
+    max_tokens: f64,
+    /// Tokens per second.
+    refill_rate: f64,
+    last_refill: std.Io.Timestamp,
+    io: std.Io,
+    mutex: std.Io.Mutex = .init,
+
+    pub fn init(max_requests_per_minute: u32, io: std.Io) RateLimiter {
+        const max: f64 = @floatFromInt(max_requests_per_minute);
+        return .{
+            .tokens = max,
+            .max_tokens = max,
+            .refill_rate = max / 60.0,
+            .last_refill = std.Io.Timestamp.now(io, .awake),
+            .io = io,
+        };
+    }
+
+    /// Take a token now, or return false.
+    pub fn tryAcquire(self: *RateLimiter) bool {
+        if (self.max_tokens == 0) return true;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.refillLocked();
+        if (self.tokens < 1) return false;
+        self.tokens -= 1;
+        return true;
+    }
+
+    /// Take a token, sleeping until it is due. Cancellation gives it back.
+    pub fn acquire(self: *RateLimiter) std.Io.Cancelable!void {
+        if (self.max_tokens == 0) return;
+        const wait_ms = self.reserve();
+        sleepMs(self.io, wait_ms) catch |err| {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            self.tokens += 1;
+            return err;
+        };
+    }
+
+    /// Take a token and return how long until it is due.
+    fn reserve(self: *RateLimiter) u64 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.refillLocked();
+        self.tokens -= 1;
+        if (self.tokens >= 0) return 0;
+        const wait_ms = @ceil(-self.tokens / self.refill_rate * 1000.0);
+        return @intFromFloat(@min(wait_ms, @as(f64, max_sleep_ms)));
+    }
+
+    fn refillLocked(self: *RateLimiter) void {
+        const now = std.Io.Timestamp.now(self.io, .awake);
+        const elapsed_ns: f64 = @floatFromInt(@max(0, self.last_refill.durationTo(now).toNanoseconds()));
+        self.tokens = @min(self.max_tokens, self.tokens + elapsed_ns / std.time.ns_per_s * self.refill_rate);
+        self.last_refill = now;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Engine
+// ---------------------------------------------------------------------------
+
+/// Runs operations under one retry policy, circuit breaker and rate limit.
+/// Thread-safe: share one engine between the workers that talk to a service.
+/// Must not be moved while in use.
 pub const RetryEngine = struct {
     allocator: std.mem.Allocator,
     config: RetryConfig,
@@ -195,320 +335,155 @@ pub const RetryEngine = struct {
     rate_limiter: RateLimiter,
     io: std.Io,
 
-    const RateLimiter = struct {
-        tokens: f64,
-        max_tokens: f64,
-        refill_rate: f64, // tokens per second
-        last_refill: Instant,
-        mutex: Mutex = .{},
-
-        pub fn init(max_requests_per_minute: u32, io: std.Io) RateLimiter {
-            const max_tokens = @as(f64, @floatFromInt(max_requests_per_minute));
-            return RateLimiter{
-                .tokens = max_tokens,
-                .max_tokens = max_tokens,
-                .refill_rate = max_tokens / 60.0, // per second
-                .last_refill = Instant.now(io),
-            };
-        }
-
-        pub fn tryAcquire(self: *RateLimiter, tokens_needed: f64) bool {
-            if (self.max_tokens == 0) return true;
-            self.mutex.lock();
-            defer self.mutex.unlock();
-
-            self.refillTokens();
-
-            if (self.tokens >= tokens_needed) {
-                self.tokens -= tokens_needed;
-                return true;
-            }
-            return false;
-        }
-
-        pub fn getWaitTimeMs(self: *RateLimiter, tokens_needed: f64) u64 {
-            if (self.max_tokens == 0) return 0;
-            self.mutex.lock();
-            defer self.mutex.unlock();
-
-            self.refillTokens();
-
-            if (self.tokens >= tokens_needed) {
-                return 0;
-            }
-
-            const tokens_deficit = tokens_needed - self.tokens;
-            const wait_ms = tokens_deficit / self.refill_rate * 1000.0;
-            // A deficit larger than the bucket can never be met; report the
-            // largest wait instead of converting an out-of-range float.
-            const max_wait_ms: f64 = @floatFromInt(std.math.maxInt(u32));
-            return @intFromFloat(@min(@max(wait_ms, 0.0), max_wait_ms));
-        }
-
-        fn refillTokens(self: *RateLimiter) void {
-            const now_inst = Instant.now(self.last_refill.io);
-            const elapsed_ns = now_inst.since(self.last_refill);
-            const elapsed_seconds = @as(f64, @floatFromInt(elapsed_ns)) / @as(f64, std.time.ns_per_s);
-
-            const tokens_to_add = elapsed_seconds * self.refill_rate;
-            self.tokens = @min(self.max_tokens, self.tokens + tokens_to_add);
-            self.last_refill = now_inst;
-        }
-    };
-
     pub fn init(allocator: std.mem.Allocator, config: RetryConfig, io: std.Io) RetryEngine {
-        return RetryEngine{
+        return .{
             .allocator = allocator,
             .config = config,
-            .circuit_breaker = if (config.enable_circuit_breaker) CircuitBreaker.init(config, io) else null,
-            .rate_limiter = RateLimiter.init(config.max_requests_per_minute, io),
+            .circuit_breaker = if (config.enable_circuit_breaker) .init(config, io) else null,
+            .rate_limiter = .init(config.max_requests_per_minute, io),
             .io = io,
         };
     }
 
-    /// Execute function with retry logic and rate limiting
-    /// @param is_retryable_fn: Optional predicate to determine if an error is retryable
+    /// Run `func` until it succeeds, fails for good, or attempts run out.
+    /// Only for operations that are safe to repeat: this cannot know what
+    /// `func` did before it failed. Use `request` for HTTP.
+    /// `is_retryable` defaults to `isTransientError`.
     pub fn execute(
         self: *RetryEngine,
         comptime ReturnType: type,
         context: anytype,
         func: fn (@TypeOf(context)) anyerror!ReturnType,
-        is_retryable_fn: ?fn (err: anyerror) bool,
-    ) !ReturnType {
-        // Check circuit breaker
-        if (self.circuit_breaker) |*cb| {
-            if (!cb.canExecute()) {
-                return error.CircuitBreakerOpen;
-            }
-        }
-
+        is_retryable: ?fn (err: anyerror) bool,
+    ) anyerror!ReturnType {
         var attempt: u32 = 0;
-        var last_error: anyerror = undefined;
-
-        while (attempt < self.config.max_attempts) {
-            // Rate limiting
-            if (!self.rate_limiter.tryAcquire(1.0)) {
-                const wait_ms = self.rate_limiter.getWaitTimeMs(1.0);
-                if (wait_ms > 0 and wait_ms < 5000) { // Don't wait more than 5 seconds
-                    self.io.sleep(std.Io.Duration.fromMilliseconds(@intCast(wait_ms)), .awake) catch {};
-                }
-            }
-
-            // Attempt execution
-            const result = func(context);
-
-            if (result) |success| {
-                // Success - update circuit breaker
-                if (self.circuit_breaker) |*cb| {
-                    cb.onSuccess();
-                }
-                return success;
+        while (true) {
+            try self.begin();
+            attempt += 1;
+            if (func(context)) |value| {
+                self.report(.success);
+                return value;
             } else |err| {
-                last_error = err;
-                attempt += 1;
-
-                // Check if error is retryable
-                var should_retry = false;
-                if (is_retryable_fn) |predicate| {
-                    should_retry = predicate(err);
-                } else {
-                    // Default retry logic for common network errors
-                    should_retry = isDefaultRetryable(err);
-                }
-
-                if (!should_retry) {
-                    if (self.circuit_breaker) |*cb| {
-                        cb.onFailure();
-                    }
-                    return err;
-                }
-
-                // Calculate backoff delay
-                if (attempt < self.config.max_attempts) {
-                    const delay_ms = self.calculateBackoffDelay(attempt);
-                    self.io.sleep(std.Io.Duration.fromMilliseconds(@intCast(delay_ms)), .awake) catch {};
-                }
+                const retryable = err != error.Canceled and
+                    if (is_retryable) |predicate| predicate(err) else isTransientError(err);
+                self.report(if (retryable) .failure else .neutral);
+                if (!retryable or !self.goesOn(attempt)) return err;
+                try sleepMs(self.io, self.backoff(attempt - 1));
             }
         }
-
-        // All attempts failed
-        if (self.circuit_breaker) |*cb| {
-            cb.onFailure();
-        }
-
-        return last_error;
     }
 
-    fn isDefaultRetryable(err: anyerror) bool {
-        // Default retry logic for common network/system errors
-        return switch (err) {
-            error.ConnectionRefused,
-            error.ConnectionTimedOut,
-            error.ConnectionResetByPeer,
-            error.NetworkUnreachable,
-            error.HostUnreachable,
-            error.SystemResources,
-            error.Unexpected => true,
-            else => false,
+    pub const RequestPolicy = struct {
+        /// Whether sending the request twice does no more than sending it
+        /// once. Null decides by the method and by an idempotency key header.
+        idempotent: ?bool = null,
+        /// Replaces `RetryConfig.max_attempts`.
+        max_attempts: ?u32 = null,
+        /// Receives the number of attempts made, also on error.
+        attempts: ?*u32 = null,
+        options: HttpClient.RequestOptions = .{},
+    };
+
+    /// Send a request, retrying as `mayRetry` allows. When attempts run out,
+    /// or the server asks for a longer wait than `max_retry_after_ms`, the
+    /// last response or error is returned as it came.
+    pub fn request(
+        self: *RetryEngine,
+        client: *HttpClient,
+        method: http.Method,
+        url: []const u8,
+        headers: []const http.Header,
+        body: ?[]const u8,
+        policy: RequestPolicy,
+    ) !HttpClient.Response {
+        const idempotent = policy.idempotent orelse (isIdempotentMethod(method) or hasIdempotencyKey(headers));
+        const max_attempts = policy.max_attempts orelse self.config.max_attempts;
+        var attempt: u32 = 0;
+        defer if (policy.attempts) |out| {
+            out.* = attempt;
+        };
+        while (true) {
+            try self.begin();
+            attempt += 1;
+            // An idle connection the server has just closed would leave the
+            // fate of the request unknown, and it could not be repeated.
+            if (!idempotent) client.closeIdleConnections();
+            const result = client.request(method, url, headers, body, policy.options);
+            const err: ?anyerror = if (result) |_| null else |e| e;
+            const outcome = client.last_outcome;
+            self.report(verdict(outcome, err));
+
+            const wait_ms = self.delayFor(attempt - 1, outcome);
+            const again = mayRetry(idempotent, outcome, err) and attempt < max_attempts and
+                wait_ms != null and self.circuitAllows();
+            if (!again) return result;
+            if (result) |r| {
+                var response = r;
+                response.deinit();
+            } else |_| {}
+            try sleepMs(self.io, wait_ms.?);
+        }
+    }
+
+    const Verdict = enum { success, failure, neutral };
+
+    /// What an attempt says about the health of the service. A response below
+    /// 500 shows that it is up, whatever it thinks of the request.
+    fn verdict(outcome: Outcome, err: ?anyerror) Verdict {
+        if (err) |e| return if (isTransientError(e)) .failure else .neutral;
+        const status = outcome.status orelse return .neutral;
+        return if (@intFromEnum(status) >= 500) .failure else .success;
+    }
+
+    /// Wait for permission to make one attempt.
+    fn begin(self: *RetryEngine) error{ CircuitBreakerOpen, Canceled }!void {
+        if (self.circuit_breaker) |*cb| if (!cb.admit()) return error.CircuitBreakerOpen;
+        self.rate_limiter.acquire() catch |err| {
+            self.report(.neutral);
+            return err;
         };
     }
 
-    fn calculateBackoffDelay(self: *RetryEngine, attempt: u32) u64 {
-        const base = @as(f64, @floatFromInt(self.config.base_delay_ms));
-        const exp = @as(f64, @floatFromInt(attempt));
-        var delay = base * std.math.pow(f64, self.config.backoff_multiplier, exp);
-
-        // Guard against infinity/NaN from pow overflow
-        if (!std.math.isFinite(delay) or delay < 0) {
-            delay = @as(f64, @floatFromInt(self.config.max_delay_ms));
+    fn report(self: *RetryEngine, v: Verdict) void {
+        const cb = if (self.circuit_breaker) |*c| c else return;
+        switch (v) {
+            .success => cb.onSuccess(),
+            .failure => cb.onFailure(),
+            .neutral => cb.onNeutral(),
         }
-
-        // Cap at max delay
-        delay = @min(delay, @as(f64, @floatFromInt(self.config.max_delay_ms)));
-
-        // Add jitter — clamp factor to [0, 1] to prevent negative delays
-        const jitter_factor = std.math.clamp(self.config.jitter_factor, 0.0, 1.0);
-        const jitter_range = delay * jitter_factor;
-        var rand_bytes: [8]u8 = undefined;
-        self.io.random(&rand_bytes);
-        const rand_u64 = std.mem.readInt(u64, &rand_bytes, .little);
-        const rand_frac = @as(f64, @floatFromInt(rand_u64)) / @as(f64, @floatFromInt(@as(u64, std.math.maxInt(u64))));
-        const jitter = (rand_frac - 0.5) * jitter_range;
-        delay += jitter;
-
-        // Final clamp — ensure positive, prevent @intFromFloat UB on negative
-        return @max(1, @as(u64, @intFromFloat(@max(1.0, delay))));
     }
 
-    /// Get current rate limiter status
+    fn circuitAllows(self: *RetryEngine) bool {
+        return if (self.circuit_breaker) |*cb| cb.status().can_execute else true;
+    }
+
+    fn goesOn(self: *RetryEngine, attempts_made: u32) bool {
+        return attempts_made < self.config.max_attempts and self.circuitAllows();
+    }
+
+    fn backoff(self: *RetryEngine, retry: u32) u64 {
+        return backoffDelayMs(self.config, retry, randomFraction(self.io));
+    }
+
+    /// Delay before the next attempt, or null when the server asks for more
+    /// than the policy waits. The backoff is added to a Retry-After so that
+    /// clients told the same moment do not all come back at it.
+    pub fn delayFor(self: *RetryEngine, retry: u32, outcome: Outcome) ?u64 {
+        const own = self.backoff(retry);
+        const asked = outcome.retry_after_ms orelse return own;
+        if (asked > @min(self.config.max_retry_after_ms, max_sleep_ms)) return null;
+        return asked + own;
+    }
+
     pub fn getRateLimitStatus(self: *RetryEngine) struct { tokens: f64, max_tokens: f64, refill_rate: f64 } {
-        self.rate_limiter.mutex.lock();
-        defer self.rate_limiter.mutex.unlock();
-
-        self.rate_limiter.refillTokens();
-
-        return .{
-            .tokens = self.rate_limiter.tokens,
-            .max_tokens = self.rate_limiter.max_tokens,
-            .refill_rate = self.rate_limiter.refill_rate,
-        };
+        const rl = &self.rate_limiter;
+        rl.mutex.lockUncancelable(self.io);
+        defer rl.mutex.unlock(self.io);
+        rl.refillLocked();
+        return .{ .tokens = rl.tokens, .max_tokens = rl.max_tokens, .refill_rate = rl.refill_rate };
     }
 
-    /// Get circuit breaker status
-    pub fn getCircuitBreakerStatus(self: *RetryEngine) ?struct {
-        state: CircuitState,
-        failure_count: u32,
-        success_count: u32,
-        can_execute: bool
-    } {
-        if (self.circuit_breaker) |*cb| {
-            cb.mutex.lock();
-            defer cb.mutex.unlock();
-
-            // Use the *Locked variant — the public canExecute() would
-            // try to re-acquire `cb.mutex` and spin-yield forever (the
-            // hand-rolled Mutex is non-recursive).
-            return .{
-                .state = cb.state,
-                .failure_count = cb.failure_count,
-                .success_count = cb.success_count,
-                .can_execute = cb.canExecuteLocked(),
-            };
-        }
-        return null;
+    pub fn getCircuitBreakerStatus(self: *RetryEngine) ?CircuitBreaker.Status {
+        return if (self.circuit_breaker) |*cb| cb.status() else null;
     }
 };
-
-// ============================================================================
-// Tests
-// ============================================================================
-
-test "safeBackoffMs: small attempts produce expected geometric series" {
-    try std.testing.expectEqual(@as(u64, 100), safeBackoffMs(100, 0, 60_000));
-    try std.testing.expectEqual(@as(u64, 200), safeBackoffMs(100, 1, 60_000));
-    try std.testing.expectEqual(@as(u64, 400), safeBackoffMs(100, 2, 60_000));
-    try std.testing.expectEqual(@as(u64, 1600), safeBackoffMs(100, 4, 60_000));
-}
-
-test "safeBackoffMs: capped at max_ms" {
-    // 1000 << 10 = 1_024_000, max_ms = 60_000 — caller's cap wins.
-    try std.testing.expectEqual(@as(u64, 60_000), safeBackoffMs(1000, 10, 60_000));
-    try std.testing.expectEqual(@as(u64, 60_000), safeBackoffMs(1000, 30, 60_000));
-}
-
-test "safeBackoffMs: hostile huge attempt doesn't overflow" {
-    // The previous code panicked here in Debug and silently wrapped to 0
-    // in ReleaseFast — letting the retry loop hammer upstream with no
-    // backoff at all. safeBackoffMs must clamp instead.
-    try std.testing.expectEqual(@as(u64, 60_000), safeBackoffMs(1000, 64, 60_000));
-    try std.testing.expectEqual(@as(u64, 60_000), safeBackoffMs(1000, 100, 60_000));
-    try std.testing.expectEqual(@as(u64, 60_000), safeBackoffMs(1000, std.math.maxInt(u32), 60_000));
-}
-
-test "safeBackoffMs: large base_ms saturates without wrap" {
-    // base=2^40, attempt=30 would overflow u64 if multiplied — must
-    // saturate to max_ms, never wrap to a small value.
-    const huge_base: u64 = 1 << 40;
-    try std.testing.expectEqual(@as(u64, 60_000), safeBackoffMs(huge_base, 30, 60_000));
-}
-
-test "safeBackoffMs: zero base or zero max returns zero" {
-    try std.testing.expectEqual(@as(u64, 0), safeBackoffMs(0, 5, 60_000));
-    try std.testing.expectEqual(@as(u64, 0), safeBackoffMs(1000, 5, 0));
-}
-
-test "safeBackoffMs: monotonic non-decreasing across attempts" {
-    var prev: u64 = 0;
-    var attempt: u32 = 0;
-    while (attempt < 64) : (attempt += 1) {
-        const v = safeBackoffMs(100, attempt, 60_000);
-        try std.testing.expect(v >= prev);
-        prev = v;
-    }
-}
-
-test "RetryEngine.getCircuitBreakerStatus: does not livelock on lock re-acquire" {
-    // Pre-fix, this call sequence drove the hand-rolled non-recursive
-    // Mutex into a spin-yield livelock:
-    //   getCircuitBreakerStatus  → cb.mutex.lock()
-    //     → cb.canExecute()      → cb.mutex.lock()   ← deadlock
-    // canExecuteLocked is now called instead. The test merely has to
-    // *complete* — Stalling here would burn a test runner core.
-    var io_threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
-    defer io_threaded.deinit();
-    const io = io_threaded.io();
-
-    var engine = RetryEngine.init(std.testing.allocator, .{}, io);
-
-    const status = engine.getCircuitBreakerStatus().?;
-    try std.testing.expectEqual(CircuitState.closed, status.state);
-    try std.testing.expectEqual(@as(u32, 0), status.failure_count);
-    try std.testing.expect(status.can_execute);
-}
-
-test "RetryEngine: rate limit comes from RetryConfig.max_requests_per_minute" {
-    var io_threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
-    defer io_threaded.deinit();
-    const io = io_threaded.io();
-
-    const default_engine = RetryEngine.init(std.testing.allocator, .{}, io);
-    try std.testing.expectEqual(@as(f64, 200), default_engine.rate_limiter.max_tokens);
-
-    var engine = RetryEngine.init(std.testing.allocator, .{ .max_requests_per_minute = 2 }, io);
-    try std.testing.expectEqual(@as(f64, 2), engine.rate_limiter.max_tokens);
-    try std.testing.expect(engine.rate_limiter.tryAcquire(1.0));
-    try std.testing.expect(engine.rate_limiter.tryAcquire(1.0));
-    // A third request inside the same minute has to wait about 30 s (2 rpm).
-    try std.testing.expect(!engine.rate_limiter.tryAcquire(1.0));
-    const wait_ms = engine.rate_limiter.getWaitTimeMs(1.0);
-    try std.testing.expect(wait_ms > 25_000 and wait_ms <= 30_000);
-}
-
-test "RetryEngine: max_requests_per_minute = 0 disables the limiter instead of dividing by zero" {
-    var io_threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
-    defer io_threaded.deinit();
-
-    var engine = RetryEngine.init(std.testing.allocator, .{ .max_requests_per_minute = 0 }, io_threaded.io());
-    try std.testing.expect(engine.rate_limiter.tryAcquire(1.0));
-    try std.testing.expectEqual(@as(u64, 0), engine.rate_limiter.getWaitTimeMs(1.0));
-}

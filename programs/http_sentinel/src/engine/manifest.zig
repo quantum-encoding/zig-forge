@@ -26,10 +26,11 @@ pub const RequestManifest = struct {
     /// Optional request body
     body: ?[]const u8 = null,
 
-    /// Optional timeout in milliseconds (overrides default)
+    /// Deadline for each attempt in milliseconds (overrides the default; 0
+    /// means none)
     timeout_ms: ?u64 = null,
 
-    /// Optional retry configuration (overrides default)
+    /// Retries after the first attempt (overrides the default)
     max_retries: ?u32 = null,
 
     allocator: std.mem.Allocator,
@@ -94,158 +95,82 @@ pub const ResponseManifest = struct {
         }
     }
 
-    /// Serialize to JSON
-    pub fn toJson(self: *const ResponseManifest, writer: anytype) !void {
-        try writer.writeAll("{");
+    /// Bytes of a response body written to the output line.
+    pub const max_output_body: usize = 1000;
 
-        // ID — escape on the way out. The id originates from caller
-        // input (CSV / JSONL) and an id containing `"` or `\n` would
-        // otherwise corrupt the JSONL output stream that downstream
-        // consumers parse one line at a time.
-        try writer.writeAll("\"id\":\"");
-        try writeEscapedString(writer, self.id);
-        try writer.writeAll("\",");
-
-        // Status
-        try writer.print("\"status\":{},", .{self.status});
-
-        // Latency
-        try writer.print("\"latency_ms\":{},", .{self.latency_ms});
-
-        // Retry count
-        try writer.print("\"retry_count\":{}", .{self.retry_count});
-
-        // Error message if present
-        if (self.error_message) |err_msg| {
-            try writer.writeAll(",\"error\":\"");
-            try writeEscapedString(writer, err_msg);
-            try writer.writeAll("\"");
+    /// Write one JSON line. Bytes that are not UTF-8 become U+FFFD, since
+    /// JSON text must be UTF-8 (RFC 8259 §8.1). A body longer than
+    /// `max_output_body` is cut and marked with `"truncated":true`.
+    pub fn toJson(self: *const ResponseManifest, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        var json: std.json.Stringify = .{ .writer = writer };
+        try json.beginObject();
+        try json.objectField("id");
+        try writeText(&json, self.id);
+        try json.objectField("status");
+        try json.write(self.status);
+        try json.objectField("latency_ms");
+        try json.write(self.latency_ms);
+        try json.objectField("retry_count");
+        try json.write(self.retry_count);
+        if (self.error_message) |message| {
+            try json.objectField("error");
+            try writeText(&json, message);
         }
-
-        // Body if present (truncated for large responses)
         if (self.body) |body| {
-            try writer.writeAll(",\"body\":\"");
-            const max_body_len = 1000; // Truncate large bodies
-            const body_to_write = if (body.len > max_body_len) body[0..max_body_len] else body;
-            try writeEscapedString(writer, body_to_write);
-            if (body.len > max_body_len) {
-                try writer.writeAll("... (truncated)");
+            try json.objectField("body");
+            try writeText(&json, cutUtf8(body, max_output_body));
+            if (body.len > max_output_body) {
+                try json.objectField("truncated");
+                try json.write(true);
             }
-            try writer.writeAll("\"");
         }
-
-        try writer.writeAll("}\n");
+        try json.endObject();
+        try writer.writeByte('\n');
     }
 
-    /// Serialize to JSON string (allocated)
-    pub fn toJsonString(self: *const ResponseManifest, allocator: std.mem.Allocator) ![]u8 {
-        var list: std.ArrayListUnmanaged(u8) = .empty;
-        errdefer list.deinit(allocator);
+    /// `toJson` into an allocated string.
+    pub fn toJsonString(self: *const ResponseManifest, allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        self.toJson(&out.writer) catch return error.OutOfMemory;
+        return out.toOwnedSlice();
+    }
 
-        // Create a wrapper that writes to the array list
-        const ListWriter = struct {
-            list: *std.ArrayListUnmanaged(u8),
-            alloc: std.mem.Allocator,
+    /// The longest prefix of at most `limit` bytes that does not split a
+    /// UTF-8 sequence.
+    fn cutUtf8(text: []const u8, limit: usize) []const u8 {
+        if (text.len <= limit) return text;
+        var end = limit;
+        while (end > limit - 3 and text[end] & 0xc0 == 0x80) end -= 1;
+        return text[0..end];
+    }
 
-            pub fn writeAll(ctx: *@This(), data: []const u8) !void {
-                try ctx.list.appendSlice(ctx.alloc, data);
-            }
-
-            pub fn writeByte(ctx: *@This(), byte: u8) !void {
-                try ctx.list.append(ctx.alloc, byte);
-            }
-
-            pub fn print(ctx: *@This(), comptime fmt: []const u8, args: anytype) !void {
-                const str = try std.fmt.allocPrint(ctx.alloc, fmt, args);
-                defer ctx.alloc.free(str);
-                try ctx.list.appendSlice(ctx.alloc, str);
-            }
-        };
-        var writer = ListWriter{ .list = &list, .alloc = allocator };
-
-        try writer.writeAll("{");
-
-        // ID — escape on the way out (same reasoning as toJson above).
-        try writer.writeAll("\"id\":\"");
-        for (self.id) |c| {
-            switch (c) {
-                '"' => try writer.writeAll("\\\""),
-                '\\' => try writer.writeAll("\\\\"),
-                '\n' => try writer.writeAll("\\n"),
-                '\r' => try writer.writeAll("\\r"),
-                '\t' => try writer.writeAll("\\t"),
-                else => {
-                    if (c < 0x20) {
-                        try writer.print("\\u{x:0>4}", .{c});
-                    } else {
-                        try writer.writeByte(c);
-                    }
-                },
+    fn writeText(json: *std.json.Stringify, text: []const u8) std.Io.Writer.Error!void {
+        try json.beginWriteRaw();
+        const w = json.writer;
+        try w.writeByte('"');
+        var rest = text;
+        while (rest.len > 0) {
+            const good = validPrefix(rest);
+            try std.json.Stringify.encodeJsonStringChars(rest[0..good], .{}, w);
+            rest = rest[good..];
+            if (rest.len > 0) {
+                try w.writeAll("\u{FFFD}");
+                rest = rest[1..];
             }
         }
-        try writer.writeAll("\",");
+        try w.writeByte('"');
+        json.endWriteRaw();
+    }
 
-        // Status
-        try writer.print("\"status\":{},", .{self.status});
-
-        // Latency
-        try writer.print("\"latency_ms\":{},", .{self.latency_ms});
-
-        // Retry count
-        try writer.print("\"retry_count\":{}", .{self.retry_count});
-
-        // Error message if present
-        if (self.error_message) |err_msg| {
-            try writer.writeAll(",\"error\":\"");
-            for (err_msg) |c| {
-                switch (c) {
-                    '"' => try writer.writeAll("\\\""),
-                    '\\' => try writer.writeAll("\\\\"),
-                    '\n' => try writer.writeAll("\\n"),
-                    '\r' => try writer.writeAll("\\r"),
-                    '\t' => try writer.writeAll("\\t"),
-                    else => {
-                        if (c < 0x20) {
-                            try writer.print("\\u{x:0>4}", .{c});
-                        } else {
-                            try writer.writeByte(c);
-                        }
-                    },
-                }
-            }
-            try writer.writeAll("\"");
+    fn validPrefix(text: []const u8) usize {
+        var i: usize = 0;
+        while (i < text.len) {
+            const n = std.unicode.utf8ByteSequenceLength(text[i]) catch return i;
+            if (i + n > text.len or !std.unicode.utf8ValidateSlice(text[i..][0..n])) return i;
+            i += n;
         }
-
-        // Body if present (truncated for large responses)
-        if (self.body) |body| {
-            try writer.writeAll(",\"body\":\"");
-            const max_body_len = 1000;
-            const body_to_write = if (body.len > max_body_len) body[0..max_body_len] else body;
-            for (body_to_write) |c| {
-                switch (c) {
-                    '"' => try writer.writeAll("\\\""),
-                    '\\' => try writer.writeAll("\\\\"),
-                    '\n' => try writer.writeAll("\\n"),
-                    '\r' => try writer.writeAll("\\r"),
-                    '\t' => try writer.writeAll("\\t"),
-                    else => {
-                        if (c < 0x20) {
-                            try writer.print("\\u{x:0>4}", .{c});
-                        } else {
-                            try writer.writeByte(c);
-                        }
-                    },
-                }
-            }
-            if (body.len > max_body_len) {
-                try writer.writeAll("... (truncated)");
-            }
-            try writer.writeAll("\"");
-        }
-
-        try writer.writeAll("}\n");
-
-        return list.toOwnedSlice(allocator);
+        return i;
     }
 };
 
@@ -283,8 +208,7 @@ pub const Method = enum {
     }
 };
 
-/// Cap retry count to keep `1 << (attempts-1)` shifts well-defined and
-/// to bound worst-case backoff (~17 minutes at 30).
+/// Cap on retries, so one manifest line cannot occupy a worker for hours.
 const MAX_RETRIES_CAP: u32 = 30;
 /// Cap a single request timeout at 24 h so a hostile manifest cannot pin a worker indefinitely.
 const MAX_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000;
@@ -420,26 +344,6 @@ pub fn loadJsonLinesFile(
     const content = try base.readFileAlloc(io, path, allocator, std.Io.Limit.limited(MAX_MANIFEST_BYTES));
     defer allocator.free(content);
     try parseJsonLines(allocator, content, requests);
-}
-
-/// Helper to write escaped JSON strings
-fn writeEscapedString(writer: anytype, s: []const u8) !void {
-    for (s) |c| {
-        switch (c) {
-            '"' => try writer.writeAll("\\\""),
-            '\\' => try writer.writeAll("\\\\"),
-            '\n' => try writer.writeAll("\\n"),
-            '\r' => try writer.writeAll("\\r"),
-            '\t' => try writer.writeAll("\\t"),
-            else => {
-                if (c < 0x20) {
-                    try writer.print("\\u{x:0>4}", .{c});
-                } else {
-                    try writer.writeByte(c);
-                }
-            },
-        }
-    }
 }
 
 // ============================================================================
@@ -603,4 +507,46 @@ test "ResponseManifest.toJson: same escaped line as toJsonString" {
     defer parsed.deinit();
     try std.testing.expectEqualStrings(hostile, parsed.value.object.get("id").?.string);
     try std.testing.expectEqualStrings("{\"a\":1}\x01", parsed.value.object.get("body").?.string);
+}
+
+test "RFC 8259 §8.1: a body that is not UTF-8 still gives a valid JSON line" {
+    const allocator = std.testing.allocator;
+    // Unicode 15 §3.9, table 3-8: the ill-formed sequence 61 F1 80 80 E1 80 C2
+    // 62 80 63 80 BF 64 keeps its ASCII letters.
+    var resp = ResponseManifest{
+        .id = try allocator.dupe(u8, "a"),
+        .status = 200,
+        .latency_ms = 1,
+        .body = try allocator.dupe(u8, "\x61\xF1\x80\x80\xE1\x80\xC2\x62\x80\x63\x80\xBF\x64 caf\u{e9}"),
+        .allocator = allocator,
+    };
+    defer resp.deinit();
+    const line = try resp.toJsonString(allocator);
+    defer allocator.free(line);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(line));
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, line, .{});
+    defer parsed.deinit();
+    const text = parsed.value.object.get("body").?.string;
+    var letters: std.ArrayList(u8) = .empty;
+    defer letters.deinit(allocator);
+    for (text) |c| if (std.ascii.isAlphanumeric(c)) try letters.append(allocator, c);
+    try std.testing.expectEqualStrings("abcdcaf", letters.items);
+    try std.testing.expect(std.mem.endsWith(u8, text, " caf\u{e9}"));
+}
+
+test "a long body is cut at a character boundary and marked" {
+    const allocator = std.testing.allocator;
+    const body = try allocator.alloc(u8, 1200);
+    // Two-byte characters after one single byte, so 1000 falls inside one.
+    body[0] = 'x';
+    for (body[1..], 0..) |*c, i| c.* = if (i % 2 == 0) 0xC3 else 0xA9;
+    var resp = ResponseManifest{ .id = try allocator.dupe(u8, "a"), .status = 200, .latency_ms = 1, .body = body, .allocator = allocator };
+    defer resp.deinit();
+    const line = try resp.toJsonString(allocator);
+    defer allocator.free(line);
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, line, .{});
+    defer parsed.deinit();
+    const text = parsed.value.object.get("body").?.string;
+    try std.testing.expectEqualStrings(body[0..999], text);
+    try std.testing.expect(parsed.value.object.get("truncated").?.bool);
 }

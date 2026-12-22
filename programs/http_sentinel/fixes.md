@@ -63,6 +63,37 @@ Test files: `src/security_test.zig` (SSRF anchors), `src/tier1_anchors.zig`
 | N10 | Meshy `authHeader` returned a pointer into its own stack frame. | fixed | 29fca41a | `Meshy H2: …` (drives the header onto the wire) | adapters-h2-meshy-task-id |
 | N11 | Provider responses read unchecked (`.?`, wrong-tag union access, unchecked `@intCast`; about 200 sites in grok, openai, anthropic, gemini): a malformed or hostile upstream panicked in Debug and was undefined behaviour in release builds. Now read through `common.json*` checked accessors; upstream integers range-checked. Also fixed: `embedContent` freed uninitialised results and turned non-numbers into 0.0; `toWav` and `totalTokens` overflowed. | fixed | 29fca41a | `Grok N11: hostile Responses API stream events`, `… hostile response bodies`, `… hostile tool calls`, `… hostile upload and stream bodies`; `OpenAI N11: hostile Responses API stream events`, `… hostile tool-call bodies`, `… a hostile text stream`; `Anthropic N11: hostile Messages stream events`, `… the text-only stream handler`; `Gemini N11: hostile streamGenerateContent`, `… a hostile text stream`, `… hostile embeddings`, `… a hostile file-status body`; `Cloudflare N11 …`; `toWav N11 …`; `totalTokens N11 …` | streams.json (32) |
 
+## Second pass: connections, retry, pool, engine, batch
+
+Checked on 2026-12-22. Mutations are in `tests/mutations/retry.json`.
+
+| ID | Defect | Test(s) | Mutation(s) |
+|---|---|---|---|
+| K1 | A 204, or a 304 with a Content-Length, on a kept-alive connection was read to the end of the connection: the call hung until the server closed. | `RFC 9112 §6.3 rule 1: …` | CONN-bodyless-status, CONN-204 |
+| K2 | An interim 1xx other than 100 (such as 103 Early Hints) was returned as the final response. | `RFC 9110 §15.2: …`, `an endless run of 1xx …` | CONN-interim* |
+| K3 | An idempotent request that met a pooled connection the server had already closed failed. It is resent once on a new connection; other methods never are. | `RFC 9112 §9.3.1: …`, `RFC 9110 §9.2.2: …` (2) | CONN-resend* |
+| K4 | A connection whose request could not be written in full, or whose response head did not parse, went back to the pool. | `a connection that failed mid-exchange is not reused` | CONN-poisoned |
+| K5 | Bytes after a complete response would have been read as the answer to the next request. | `RFC 9112 §9.2: …` | CONN-excess-bytes |
+| K6 | Following a redirect first read its body without a limit. | `a redirect whose body never ends …` | CONN-redirect-drain |
+| K7 | A body cut short of its Content-Length was returned as a success. | `RFC 9112 §8: …` | CONN-incomplete-* |
+| K8 | `timeout_ns` was accepted and ignored, and so were the manifest's `timeout_ms` and `BatchConfig.timeout_ms`. | `timeout_ns: …` (2), `timeout_ms bounds a request …` (2) | TIME-client-default, ENG-timeout, BATCH-timeout |
+| K9 | Cancellation surfaced as `ReadFailed`, or was swallowed by a sleep or a DNS check. | `canceling the task …`, `cancellation during a backoff …`, `canceling the batch …` | TIME-cancel-lost, RETRY-cancel-swallowed, ENG-cancel |
+| K10 | Nothing told a caller whether a failed request might have been applied, and Retry-After was dropped. Now `HttpClient.last_outcome`. | `last_outcome: …` (3) | OUT-* |
+| K11 | Every client had its own `std.Io.Threaded`, whose `deinit` restores the SIGPIPE and SIGIO handlers it found. Clients freed in creation order left the others without them, so the next write to a closed socket ended the process. | `clients made by init share one runtime …` | RUN-refcount |
+| R1 | Retries ignored the method: the engine and the batch runner resent a POST after any failure. | `RFC 9110 §9.2.2: a POST is sent once …`, `mayRetry: …` (2), `retries: …`, `BatchExecutor: repeats …` | RETRY-*, BATCH-billed, BATCH-5xx |
+| R2 | `max_attempts = 0` returned an undefined error. | `execute: attempts are bounded …` | RETRY-*attempts |
+| R3 | The first retry waited twice the base delay, jitter could exceed the cap, and the engine and batch backoffs had none. | `AWS backoff formula: …`, `backoffDelayMs: …` | RETRY-backoff-*, RETRY-jitter |
+| R4 | Retry-After was not read. | `RFC 9110 §10.2.3: …` | RETRY-after-* |
+| R6 | The circuit breaker let every caller through when half open, counted an operation rather than its attempts, counted client errors, was changed by asking for its status, and was not consulted again between attempts. | `circuit breaker: …` (3) | CB-* |
+| R7 | A caller told to wait for the rate limiter went ahead without a token, and at once when the wait was over 5 s. | `rate limiter: …` (3) | RL-* |
+| P | `ClientPool` pooled nothing: it made a new client for every borrower. | `ClientPool: …` (4) | POOL-* |
+| E1 | The engine ran in waves, so one slow request held up the rest; it made a client per attempt, so no connection was reused; it retried permanent errors; HEAD and OPTIONS always failed. | `every request gets one line …`, `every manifest method …`, `timeout_ms bounds …` | ENG-shared-queue, ENG-retry-count |
+| E2 | If a worker thread could not be started, `processBatch` returned while the others still used its memory. | by construction: `std.Io.Group` is awaited on every path | — |
+| E3 | A response body that was not UTF-8 gave an invalid JSON line, a long one was cut inside a character, and a short write lost the rest of the line. | `RFC 8259 §8.1: …`, `a long body …`, `a writer that takes a few bytes …` | MAN-*, ENG-short-write, ENG-output-error |
+| E4 | `quantum-curl` wrote its results to stderr. | by hand | — |
+| B1 | The CSV reader split records at line breaks inside quoted fields, numbered requests by valid rows rather than by row, and accepted `nan` as a temperature. | `RFC 4180 §2.6 …`, `parseContent: …` (2) | CSV-* |
+| B2 | A result that could not be stored, or whose text could not be copied, was dropped after it had been paid for. | `BatchExecutor: every request ends as one result …` | BATCH-queue |
+
 ## Not finished, or limits that stay
 
 These are not open findings; they are the edges of what this branch
@@ -72,8 +103,6 @@ vouches for, and the README states them.
   and `postSseStream` decode with std's decoder, which detects malformed
   deflate data but not a CRC-32/Adler-32 mismatch; only buffered reads
   compare the trailer. Over TLS the record MAC covers integrity anyway.
-- **`RequestOptions.timeout_ns` is accepted and ignored**, as before:
-  `std.http.Client` exposes no per-request timeout to wire it to.
 - **IPv6 literal URLs** (`http://[2606:4700::1]/`) cannot be connected:
   std's `HostName` refuses the bracketed form. They are classified
   correctly; `public_only` pins resolved IPv6 addresses fine.

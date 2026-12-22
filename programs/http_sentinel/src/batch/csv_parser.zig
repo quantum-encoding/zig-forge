@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const runtime = @import("../runtime.zig");
 const cli = @import("../cli.zig");
 
 pub const ParseError = error{
@@ -28,9 +29,9 @@ pub const MAX_CSV_BYTES: usize = 64 * 1024 * 1024;
 /// Parse a CSV file into BatchRequests. `file_path` may be relative to the
 /// working directory or absolute.
 pub fn parseFile(allocator: std.mem.Allocator, file_path: []const u8) ![]types.BatchRequest {
-    var io_threaded: std.Io.Threaded = .init(allocator, .{});
-    defer io_threaded.deinit();
-    return parseFileIn(allocator, io_threaded.io(), std.Io.Dir.cwd(), file_path);
+    const io = runtime.acquire();
+    defer runtime.release();
+    return parseFileIn(allocator, io, std.Io.Dir.cwd(), file_path);
 }
 
 /// `parseFile` against an explicit base directory for relative paths.
@@ -41,7 +42,34 @@ pub fn parseFileIn(allocator: std.mem.Allocator, io: std.Io, base: std.Io.Dir, f
     return try parseContent(allocator, content);
 }
 
-/// Parse CSV content string
+/// Splits CSV text into records. A line break inside a quoted field belongs
+/// to the field (RFC 4180 §2.6).
+const RecordIterator = struct {
+    rest: []const u8,
+
+    fn next(self: *RecordIterator) ParseError!?[]const u8 {
+        if (self.rest.len == 0) return null;
+        var in_quotes = false;
+        for (self.rest, 0..) |c, i| {
+            if (c == '"') in_quotes = !in_quotes;
+            if (c == '\n' and !in_quotes) {
+                const record = self.rest[0..i];
+                self.rest = self.rest[i + 1 ..];
+                return std.mem.trimEnd(u8, record, "\r");
+            }
+        }
+        // Everything after the stray quote would be read as one field, so
+        // the rows it swallows cannot be recovered.
+        if (in_quotes) return ParseError.UnterminatedQuote;
+        const record = self.rest;
+        self.rest = "";
+        return std.mem.trimEnd(u8, record, "\r");
+    }
+};
+
+/// Parse CSV content. A record that is not a valid request is reported on
+/// stderr and skipped. `BatchRequest.id` is the record's position after the
+/// header, counting skipped ones, so results can be matched to the input.
 pub fn parseContent(allocator: std.mem.Allocator, content: []const u8) ![]types.BatchRequest {
     var requests: std.ArrayList(types.BatchRequest) = .empty;
     errdefer {
@@ -51,10 +79,13 @@ pub fn parseContent(allocator: std.mem.Allocator, content: []const u8) ![]types.
         requests.deinit(allocator);
     }
 
-    var line_iter = std.mem.splitScalar(u8, content, '\n');
+    // A UTF-8 byte order mark, as spreadsheets write, is not part of the
+    // first column's name.
+    const text = if (std.mem.startsWith(u8, content, "\u{FEFF}")) content[3..] else content;
+    var records: RecordIterator = .{ .rest = text };
 
     // Parse header
-    const header_line = line_iter.next() orelse return ParseError.InvalidHeader;
+    const header_line = (try records.next()) orelse return ParseError.InvalidHeader;
     const header = try parseHeader(allocator, header_line);
     defer {
         for (header) |name| allocator.free(name);
@@ -62,17 +93,18 @@ pub fn parseContent(allocator: std.mem.Allocator, content: []const u8) ![]types.
     }
 
     // Parse data rows
-    var id: u32 = 1;
-    while (line_iter.next()) |line| {
-        if (line.len == 0 or isWhitespace(line)) continue;
+    var id: u32 = 0;
+    while (try records.next()) |line| {
+        if (isWhitespace(line)) continue;
+        id += 1;
 
-        const request = parseRow(allocator, line, header, id) catch |err| {
-            std.debug.print("⚠️  Warning: Skipping row {}: {}\n", .{ id, err });
+        var request = parseRow(allocator, line, header, id) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            std.debug.print("Warning: skipping row {}: {}\n", .{ id, err });
             continue;
         };
-
+        errdefer request.deinit();
         try requests.append(allocator, request);
-        id += 1;
     }
 
     if (requests.items.len == 0) {
@@ -175,6 +207,8 @@ fn parseRow(
                     std.debug.print("Invalid temperature: {s}\n", .{value});
                     return err;
                 };
+                // parseFloat reads "nan" and "inf", which JSON cannot carry.
+                if (!std.math.isFinite(request.temperature)) return ParseError.InvalidTemperature;
             }
         } else if (std.mem.eql(u8, header, "max_tokens")) {
             if (value.len > 0) {
@@ -380,4 +414,35 @@ test "parseContent: a repeated prompt column keeps the last value without leakin
     }
     try std.testing.expectEqualStrings("two", requests[0].prompt);
     try std.testing.expectEqualStrings("s2", requests[0].system_prompt.?);
+}
+
+fn freeAll(allocator: std.mem.Allocator, requests: []types.BatchRequest) void {
+    for (requests) |*req| req.deinit();
+    allocator.free(requests);
+}
+
+test "RFC 4180 §2.6 and §2.1: quoted line breaks stay in the field, records end in CRLF" {
+    const allocator = std.testing.allocator;
+    // §2.6's example, `"aaa","b CRLF bb","ccc"`, in this parser's columns.
+    const requests = try parseContent(allocator, "provider,prompt,system_prompt\r\n\"claude\",\"b\r\nbb\",\"ccc\"\r\ndeepseek,yyy,xxx\r\n");
+    defer freeAll(allocator, requests);
+    try std.testing.expectEqual(@as(usize, 2), requests.len);
+    try std.testing.expectEqualStrings("b\r\nbb", requests[0].prompt);
+    try std.testing.expectEqualStrings("ccc", requests[0].system_prompt.?);
+    try std.testing.expectEqualStrings("yyy", requests[1].prompt);
+    try std.testing.expectEqualStrings("xxx", requests[1].system_prompt.?);
+}
+
+test "parseContent: ids are record positions, so a skipped row does not shift the rest" {
+    const allocator = std.testing.allocator;
+    const requests = try parseContent(allocator, "\u{FEFF}provider,prompt,temperature\nclaude,a,1\nnope,b,1\nclaude,c,nan\n\nclaude,d,0.5\n");
+    defer freeAll(allocator, requests);
+    try std.testing.expectEqual(@as(usize, 2), requests.len);
+    try std.testing.expectEqual(@as(u32, 1), requests[0].id);
+    try std.testing.expectEqual(@as(u32, 4), requests[1].id);
+}
+
+test "parseContent: an unclosed quote fails the file instead of hiding the rows after it" {
+    const allocator = std.testing.allocator;
+    try std.testing.expectError(error.UnterminatedQuote, parseContent(allocator, "provider,prompt\nclaude,a\nclaude,\"b\nclaude,c\n"));
 }

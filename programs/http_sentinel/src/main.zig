@@ -173,9 +173,7 @@ pub fn main(init: std.process.Init) !void {
 
         // Refuse a bad or taken output path before any request is paid for.
         {
-            var io_threaded: std.Io.Threaded = .init(allocator, .{});
-            defer io_threaded.deinit();
-            batch.writer.preflightOutputPath(io_threaded.io(), std.Io.Dir.cwd(), output_file) catch |err| {
+            batch.writer.preflightOutputPath(init.io, std.Io.Dir.cwd(), output_file) catch |err| {
                 std.debug.print("Error: output path '{s}': {t}\n", .{ output_file, err });
                 return err;
             };

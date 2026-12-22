@@ -302,7 +302,7 @@
     "finding": "RFC9112",
     "expect": "a POST body is framed by a Content-Length",
     "file": "src/http_client.zig",
-    "find": "                ex.req.transfer_encoding = .{ .content_length = b.len };\n                var body_writer = try ex.req.sendBodyUnflushed(&.{});\n                try body_writer.writer.writeAll(b);",
+    "find": "            ex.req.transfer_encoding = .{ .content_length = b.len };\n            var body_writer = try ex.req.sendBodyUnflushed(&.{});\n            try body_writer.writer.writeAll(b);",
     "replace": "                ex.req.transfer_encoding = .{ .content_length = b.len -| 1 };\n                var body_writer = try ex.req.sendBodyUnflushed(&.{});\n                try body_writer.writer.writeAll(b[0 .. b.len -| 1]);"
   },
   {

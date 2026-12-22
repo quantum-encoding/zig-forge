@@ -4,397 +4,269 @@
 //
 // Licensed under the MIT License. See LICENSE file for details.
 
-//! Batch executor - Concurrent request processing with thread pool
+//! Runs the requests of a batch CSV against their providers on a fixed set of
+//! workers.
 
 const std = @import("std");
 const types = @import("types.zig");
-const cli = @import("../cli.zig");
 const ai_common = @import("../ai/common.zig");
-const anthropic = @import("../ai/anthropic.zig");
+const claude = @import("../ai/claude.zig");
 const deepseek = @import("../ai/deepseek.zig");
 const gemini = @import("../ai/gemini.zig");
 const grok = @import("../ai/grok.zig");
 const vertex = @import("../ai/vertex.zig");
-const retry_mod = @import("../retry/retry.zig");
+const retry = @import("../retry/retry.zig");
+const runtime = @import("../runtime.zig");
+const HttpClient = @import("../http_client.zig").HttpClient;
 
-/// Worst-case backoff between retries. With base=1000 ms this is ~10
-/// doublings before the cap kicks in (1, 2, 4, 8, 16, 32, 64s). Beyond
-/// that we keep waiting `MAX_BACKOFF_MS_BATCH` but the loop terminates
-/// at `retry_count + 1` attempts anyway.
-const MAX_BACKOFF_MS_BATCH: u64 = 60_000;
-
-/// Pure Zig mutex using atomics (no libc)
-const Mutex = struct {
-    state: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
-
-    const MAX_SPIN: u32 = 1000;
-
-    pub fn lock(self: *Mutex) void {
-        var spin: u32 = 0;
-        while (self.state.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) {
-            spin += 1;
-            if (spin >= MAX_SPIN) {
-                std.Thread.yield() catch {};
-                spin = 0;
-            }
-            std.atomic.spinLoopHint();
-        }
-    }
-
-    pub fn unlock(self: *Mutex) void {
-        self.state.store(0, .release);
-    }
-};
-
-/// Pure Zig timer using Io.Timestamp (no libc)
-const Timer = struct {
-    start_ts: std.Io.Timestamp,
-    io: std.Io,
-
-    pub fn start(io: std.Io) Timer {
-        return .{ .start_ts = std.Io.Timestamp.now(io, .awake), .io = io };
-    }
-
-    pub fn read(self: *const Timer) u64 {
-        const elapsed = self.start_ts.untilNow(self.io, .awake);
-        const ns = elapsed.toNanoseconds();
-        return if (ns > 0) @intCast(ns) else 0;
-    }
-};
-
-/// Thread-safe batch executor using worker threads
 pub const BatchExecutor = struct {
     allocator: std.mem.Allocator,
     requests: []types.BatchRequest,
-    results: std.ArrayListUnmanaged(types.BatchResult),
-    results_mutex: Mutex,
-    work_queue_mutex: Mutex,
-    work_queue_index: usize,
-    completed: std.atomic.Value(u32),
-    failed: std.atomic.Value(u32),
+    /// One entry per finished request, in the order they finished.
+    results: std.ArrayListUnmanaged(types.BatchResult) = .empty,
+    results_mutex: std.Io.Mutex = .init,
+    next: std.atomic.Value(usize) = .init(0),
+    completed: std.atomic.Value(u32) = .init(0),
+    failed: std.atomic.Value(u32) = .init(0),
     config: types.BatchConfig,
     environ_map: *const std.process.Environ.Map,
+    io: std.Io,
+    owns_runtime: bool,
 
+    /// An executor on the process-wide runtime.
     pub fn init(
         allocator: std.mem.Allocator,
         requests: []types.BatchRequest,
         config: types.BatchConfig,
         environ_map: *const std.process.Environ.Map,
     ) !BatchExecutor {
+        var self = initWithIo(allocator, runtime.acquire(), requests, config, environ_map);
+        self.owns_runtime = true;
+        return self;
+    }
+
+    /// An executor whose workers and timing use the caller's Io, which must
+    /// outlive it. Provider clients still use the process-wide runtime.
+    pub fn initWithIo(
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        requests: []types.BatchRequest,
+        config: types.BatchConfig,
+        environ_map: *const std.process.Environ.Map,
+    ) BatchExecutor {
         return .{
             .allocator = allocator,
             .requests = requests,
-            .results = std.ArrayListUnmanaged(types.BatchResult).empty,
-            .results_mutex = .{},
-            .work_queue_mutex = .{},
-            .work_queue_index = 0,
-            .completed = std.atomic.Value(u32).init(0),
-            .failed = std.atomic.Value(u32).init(0),
             .config = config,
             .environ_map = environ_map,
+            .io = io,
+            .owns_runtime = false,
         };
     }
 
     pub fn deinit(self: *BatchExecutor) void {
-        for (self.results.items) |*result| {
-            result.deinit();
-        }
+        for (self.results.items) |*result| result.deinit();
         self.results.deinit(self.allocator);
+        if (self.owns_runtime) runtime.release();
     }
 
-    /// Get next work item from queue (thread-safe)
-    fn getNextWorkItem(self: *BatchExecutor) ?*types.BatchRequest {
-        self.work_queue_mutex.lock();
-        defer self.work_queue_mutex.unlock();
-
-        if (self.work_queue_index >= self.requests.len) {
-            return null;
-        }
-
-        const item = &self.requests[self.work_queue_index];
-        self.work_queue_index += 1;
-        return item;
-    }
-
-    /// Worker thread entry point
-    fn workerThread(self: *BatchExecutor) void {
-        while (self.getNextWorkItem()) |request| {
-            self.executeRequest(request);
-        }
-    }
-
-    /// Execute all requests using thread pool
+    /// Run every request once. Each ends as one result, successful or not.
+    /// If the calling task is canceled, the requests in flight end with an
+    /// error result, no more are started, and `error.Canceled` is returned.
     pub fn execute(self: *BatchExecutor) !void {
         if (self.config.concurrency == 0 or self.config.concurrency > types.MAX_CONCURRENCY)
             return error.InvalidConcurrency;
         if (self.config.retry_count > types.MAX_RETRY_COUNT) return error.InvalidRetryCount;
         if (self.requests.len == 0) return;
+        // Reserved up front: a finished, paid-for result is never dropped.
+        try self.results.ensureTotalCapacity(self.allocator, self.requests.len);
 
-        // Create a thread-local Io for timing in the main execute thread
-        var io_threaded: std.Io.Threaded = .init(self.allocator, .{});
-        defer io_threaded.deinit();
-        var timer = Timer.start(io_threaded.io());
-
-        // Determine concurrency level (cap at request count and concurrency limit)
-        const thread_count = @min(self.requests.len, self.config.concurrency);
-
+        const start = std.Io.Timestamp.now(self.io, .awake);
+        const workers = @min(self.requests.len, self.config.concurrency);
         if (self.config.show_progress) {
             std.debug.print("\n Starting batch processing...\n", .{});
             std.debug.print("   Requests: {}\n", .{self.requests.len});
-            std.debug.print("   Concurrency: {}\n", .{thread_count});
+            std.debug.print("   Concurrency: {}\n", .{workers});
             std.debug.print("   Retry count: {}\n\n", .{self.config.retry_count});
         }
 
-        // Create worker threads
-        var threads: std.ArrayListUnmanaged(std.Thread) = .empty;
-        defer threads.deinit(self.allocator);
+        var engine: retry.RetryEngine = .init(self.allocator, .{
+            .base_delay_ms = 1_000,
+            .max_delay_ms = 60_000,
+            .max_retry_after_ms = self.config.max_retry_after_ms,
+            // A batch can mix providers; one failing must not stop the rest.
+            .enable_circuit_breaker = false,
+            .max_requests_per_minute = 0,
+        }, self.io);
 
-        var i: usize = 0;
-        while (i < thread_count) : (i += 1) {
-            const thread = std.Thread.spawn(.{}, workerThread, .{self}) catch |err| {
-                std.debug.print("Failed to spawn thread {}: {}\n", .{ i, err });
-                continue;
-            };
-            threads.append(self.allocator, thread) catch |err| {
-                std.debug.print("Failed to track thread {}: {}\n", .{ i, err });
-                continue;
+        var group: std.Io.Group = .init;
+        for (0..workers) |started| {
+            group.concurrent(self.io, runWorker, .{ self, &engine }) catch |err| {
+                // Fewer workers still finish the batch.
+                if (started == 0) return err;
+                break;
             };
         }
-
-        // Wait for all threads to complete
-        for (threads.items) |thread| {
-            thread.join();
-        }
-
-        const elapsed_ns = timer.read();
-        const duration_s = @as(f64, @floatFromInt(elapsed_ns)) / @as(f64, std.time.ns_per_s);
+        try group.await(self.io);
 
         if (self.config.show_progress) {
-            std.debug.print("\n[INFO] Processed {}/{} requests (success: {} failed: {})...Done!\n\n", .{
-                self.requests.len,
-                self.requests.len,
-                self.completed.load(.acquire),
-                self.failed.load(.acquire),
-            });
-            std.debug.print("Batch complete!\n", .{});
-            std.debug.print("   Total time: {d:.2}s\n", .{duration_s});
+            const seconds = @as(f64, @floatFromInt(start.untilNow(self.io, .awake).toMilliseconds())) / 1000.0;
+            std.debug.print("Batch complete\n", .{});
+            std.debug.print("   Total time: {d:.2}s\n", .{seconds});
             std.debug.print("   Success: {}\n", .{self.completed.load(.acquire)});
             std.debug.print("   Failed: {}\n\n", .{self.failed.load(.acquire)});
         }
     }
 
-    /// Execute a single request (called by worker thread)
-    fn executeRequest(self: *BatchExecutor, request: *const types.BatchRequest) void {
-        // Create thread-local Io for timing and sleep
-        var io_threaded: std.Io.Threaded = .init(self.allocator, .{});
-        defer io_threaded.deinit();
-        const io = io_threaded.io();
-        var timer = Timer.start(io);
+    fn runWorker(self: *BatchExecutor, engine: *retry.RetryEngine) std.Io.Cancelable!void {
+        while (true) {
+            const i = self.next.fetchAdd(1, .monotonic);
+            if (i >= self.requests.len) return;
+            try self.executeRequest(engine, &self.requests[i]);
+        }
+    }
 
-        var result = types.BatchResult{
+    fn executeRequest(self: *BatchExecutor, engine: *retry.RetryEngine, request: *const types.BatchRequest) std.Io.Cancelable!void {
+        const start = std.Io.Timestamp.now(self.io, .awake);
+        const outcome = self.sendWithRetries(engine, request);
+
+        var result: types.BatchResult = .{
             .id = request.id,
             .provider = request.provider,
-            .prompt = undefined,
+            // An empty slice needs no allocation and may be freed.
+            .prompt = self.allocator.dupe(u8, request.prompt) catch "",
             .response = null,
             .input_tokens = 0,
             .output_tokens = 0,
             .cost = 0.0,
-            .execution_time_ms = 0,
+            .execution_time_ms = @intCast(@max(0, start.untilNow(self.io, .awake).toMilliseconds())),
             .error_message = null,
             .allocator = self.allocator,
         };
-
-        // Duplicate prompt for result. The previous code attempted a
-        // shorter fallback dupe under OOM and `catch unreachable`'d if
-        // even that failed — under genuine OOM the second allocation
-        // is just as likely to fail, so the worker now bails out cleanly
-        // without storing a half-initialized result.
-        result.prompt = self.allocator.dupe(u8, request.prompt) catch {
-            _ = self.failed.fetchAdd(1, .release);
-            return;
-        };
-
-        // Execute with retries
-        var attempts: u32 = 0;
-        const max_attempts = self.config.retry_count + 1;
-
-        while (attempts < max_attempts) : (attempts += 1) {
-            if (attempts > 0) {
-                // Exponential backoff via retry.safeBackoffMs — saturates
-                // instead of panicking on u6-shift overflow or wrapping
-                // u64 to zero. `attempts - 1` cannot underflow here
-                // because we're inside `if (attempts > 0)`.
-                const delay_ms = retry_mod.safeBackoffMs(1000, attempts - 1, MAX_BACKOFF_MS_BATCH);
-                io.sleep(std.Io.Duration.fromMilliseconds(@intCast(delay_ms)), .awake) catch {};
-            }
-
-            // Execute the request
-            const execute_result = self.executeWithProvider(request);
-
-            if (execute_result) |ai_response| {
-                var response = ai_response;
-                defer response.deinit();
-
-                // Success - populate result
-                result.response = self.allocator.dupe(u8, response.message.content) catch |err| {
-                    result.error_message = std.fmt.allocPrint(
-                        self.allocator,
-                        "Failed to copy response: {any}",
-                        .{err},
-                    ) catch null;
-                    break;
-                };
-                result.input_tokens = response.usage.input_tokens;
-                result.output_tokens = response.usage.output_tokens;
-                result.cost = request.provider.calculateCost(
-                    response.metadata.model,
-                    response.usage.input_tokens,
-                    response.usage.output_tokens,
-                );
-
-                const elapsed_ns = timer.read();
-                result.execution_time_ms = @intCast(elapsed_ns / std.time.ns_per_ms);
-
-                self.storeResult(result);
-                _ = self.completed.fetchAdd(1, .release);
-                return;
+        if (outcome) |ok| {
+            var response = ok;
+            defer response.deinit();
+            result.input_tokens = response.usage.input_tokens;
+            result.output_tokens = response.usage.output_tokens;
+            result.cost = request.provider.calculateCost(
+                response.metadata.model,
+                response.usage.input_tokens,
+                response.usage.output_tokens,
+            );
+            if (self.allocator.dupe(u8, response.message.content)) |text| {
+                result.response = text;
             } else |err| {
-                // Determine if we should retry
-                const should_retry = switch (err) {
-                    ai_common.AIError.RateLimitExceeded,
-                    ai_common.AIError.ApiRequestFailed,
-                    => true,
-                    else => false,
-                };
-
-                if (!should_retry or attempts == max_attempts - 1) {
-                    // Final failure - store error
-                    result.error_message = std.fmt.allocPrint(
-                        self.allocator,
-                        "{any}",
-                        .{err},
-                    ) catch null;
-
-                    const elapsed_ns = timer.read();
-                    result.execution_time_ms = @intCast(elapsed_ns / std.time.ns_per_ms);
-
-                    self.storeResult(result);
-                    _ = self.failed.fetchAdd(1, .release);
-                    return;
-                }
-
-                // Continue to retry
+                result.error_message = self.allocator.dupe(u8, @errorName(err)) catch null;
             }
+        } else |err| {
+            result.error_message = self.allocator.dupe(u8, @errorName(err)) catch null;
+        }
+        self.store(result);
+        if (outcome) |_| {} else |err| if (err == error.Canceled) return error.Canceled;
+    }
+
+    fn store(self: *BatchExecutor, result: types.BatchResult) void {
+        _ = (if (result.response != null) &self.completed else &self.failed).fetchAdd(1, .release);
+        self.results_mutex.lockUncancelable(self.io);
+        defer self.results_mutex.unlock(self.io);
+        // `execute` reserved the room, so this does not allocate.
+        self.results.append(self.allocator, result) catch {
+            var dropped = result;
+            dropped.deinit();
+        };
+    }
+
+    fn sendWithRetries(self: *BatchExecutor, engine: *retry.RetryEngine, request: *const types.BatchRequest) !ai_common.AIResponse {
+        var retries: u32 = 0;
+        while (true) : (retries += 1) {
+            var outcome: retry.Outcome = .{};
+            return self.sendOnce(request, &outcome) catch |err| {
+                if (retries >= self.config.retry_count or !mayRepeat(outcome, err)) return err;
+                const wait_ms = engine.delayFor(retries, outcome) orelse return err;
+                try self.io.sleep(.fromMilliseconds(@intCast(wait_ms)), .awake);
+                continue;
+            };
         }
     }
 
-    /// Get environment variable from environ map (pure Zig — no libc)
-    fn getEnvVar(self: *BatchExecutor, key: []const u8) ?[]const u8 {
-        return self.environ_map.get(key);
+    /// Generating a reply twice changes nothing on the provider's side, but
+    /// it is billed twice. So a request the provider answered with an error
+    /// is repeated, as the providers' own SDKs do, and one whose fate is
+    /// unknown (no response, a deadline, a reply cut short) is not.
+    fn mayRepeat(outcome: retry.Outcome, err: anyerror) bool {
+        const status = outcome.status orelse return retry.mayRetry(false, outcome, err);
+        if (@intFromEnum(status) < 400) return false;
+        return retry.mayRetry(true, outcome, null);
     }
 
-    /// Execute request with appropriate provider
-    fn executeWithProvider(
-        self: *BatchExecutor,
-        request: *const types.BatchRequest,
-    ) !ai_common.AIResponse {
+    fn key(self: *BatchExecutor, name: []const u8) ai_common.AIError![]const u8 {
+        return self.environ_map.get(name) orelse ai_common.AIError.AuthenticationFailed;
+    }
 
-        // Build request config
-        const req_config = ai_common.RequestConfig{
+    fn sendOnce(self: *BatchExecutor, request: *const types.BatchRequest, outcome: *retry.Outcome) !ai_common.AIResponse {
+        const gpa = self.allocator;
+        const override = self.config.base_url;
+        switch (request.provider) {
+            .claude => {
+                var client = try claude.ClaudeClient.initWithConfig(gpa, .{
+                    .api_key = try self.key("ANTHROPIC_API_KEY"),
+                    .base_url = override orelse claude.ClaudeClient.DEFAULT_BASE_URL,
+                });
+                defer client.deinit();
+                return self.run(&client, &client.client.http_client, request, outcome);
+            },
+            .deepseek => {
+                var client = try deepseek.DeepSeekClient.initWithConfig(gpa, .{
+                    .api_key = try self.key("DEEPSEEK_API_KEY"),
+                    .base_url = override orelse deepseek.DeepSeekClient.DEFAULT_BASE_URL,
+                });
+                defer client.deinit();
+                return self.run(&client, &client.client.http_client, request, outcome);
+            },
+            .gemini => {
+                var client = try gemini.GeminiClient.initWithConfig(gpa, .{
+                    .api_key = self.key("GEMINI_API_KEY") catch try self.key("GOOGLE_GENAI_API_KEY"),
+                    .base_url = override orelse gemini.GeminiClient.DEFAULT_BASE_URL,
+                });
+                defer client.deinit();
+                return self.run(&client, &client.http_client, request, outcome);
+            },
+            .grok => {
+                var client = try grok.GrokClient.initWithConfig(gpa, .{
+                    .api_key = try self.key("XAI_API_KEY"),
+                    .base_url = override orelse grok.GrokClient.DEFAULT_BASE_URL,
+                });
+                defer client.deinit();
+                return self.run(&client, &client.http_client, request, outcome);
+            },
+            .vertex => {
+                if (override != null) return ai_common.AIError.InvalidRequest;
+                var client = try vertex.VertexClient.init(gpa, .{ .project_id = try self.key("VERTEX_PROJECT_ID") });
+                defer client.deinit();
+                return self.run(&client, &client.http_client, request, outcome);
+            },
+        }
+    }
+
+    fn run(self: *BatchExecutor, client: anytype, http_client: *HttpClient, request: *const types.BatchRequest, outcome: *retry.Outcome) !ai_common.AIResponse {
+        http_client.request_timeout_ns = self.config.timeout_ms *| std.time.ns_per_ms;
+        defer outcome.* = http_client.last_outcome;
+        return client.sendMessage(request.prompt, .{
             .model = request.provider.getDefaultModel(),
             .temperature = request.temperature,
             .max_tokens = request.max_tokens,
             .system_prompt = request.system_prompt,
-            .max_turns = 1, // Single turn for batch processing
-        };
-
-        // Execute based on provider
-        return switch (request.provider) {
-            .claude => blk: {
-                const api_key = self.getEnvVar("ANTHROPIC_API_KEY") orelse
-                    return ai_common.AIError.AuthenticationFailed;
-
-                var client = try anthropic.AnthropicClient.init(
-                    self.allocator,
-                    .{ .api_key = api_key },
-                );
-                defer client.deinit();
-
-                break :blk try client.sendMessage(request.prompt, req_config);
-            },
-            .deepseek => blk: {
-                const api_key = self.getEnvVar("DEEPSEEK_API_KEY") orelse
-                    return ai_common.AIError.AuthenticationFailed;
-
-                var client = try deepseek.DeepSeekClient.init(
-                    self.allocator,
-                    api_key,
-                );
-                defer client.deinit();
-
-                break :blk try client.sendMessage(request.prompt, req_config);
-            },
-            .gemini => blk: {
-                const api_key = self.getEnvVar("GEMINI_API_KEY") orelse self.getEnvVar("GOOGLE_GENAI_API_KEY") orelse
-                    return ai_common.AIError.AuthenticationFailed;
-
-                var client = try gemini.GeminiClient.init(
-                    self.allocator,
-                    api_key,
-                );
-                defer client.deinit();
-
-                break :blk try client.sendMessage(request.prompt, req_config);
-            },
-            .grok => blk: {
-                const api_key = self.getEnvVar("XAI_API_KEY") orelse
-                    return ai_common.AIError.AuthenticationFailed;
-
-                var client = try grok.GrokClient.init(
-                    self.allocator,
-                    api_key,
-                );
-                defer client.deinit();
-
-                break :blk try client.sendMessage(request.prompt, req_config);
-            },
-            .vertex => blk: {
-                const project_id = self.getEnvVar("VERTEX_PROJECT_ID") orelse
-                    return ai_common.AIError.AuthenticationFailed;
-
-                var client = try vertex.VertexClient.init(
-                    self.allocator,
-                    .{ .project_id = project_id },
-                );
-                defer client.deinit();
-
-                break :blk try client.sendMessage(request.prompt, req_config);
-            },
-        };
+            .max_turns = 1,
+        });
     }
 
-    /// Thread-safe result storage
-    fn storeResult(self: *BatchExecutor, result: types.BatchResult) void {
-        self.results_mutex.lock();
-        defer self.results_mutex.unlock();
-
-        self.results.append(self.allocator, result) catch |err| {
-            std.debug.print("Warning: Failed to store result {}: {}\n", .{ result.id, err });
-        };
-    }
-
-    /// Get results sorted by ID
+    /// The results so far, sorted by request id. Not while `execute` runs.
     pub fn getResults(self: *BatchExecutor) ![]types.BatchResult {
-        self.results_mutex.lock();
-        defer self.results_mutex.unlock();
-
-        // Sort by ID
         std.mem.sort(types.BatchResult, self.results.items, {}, struct {
             pub fn lessThan(_: void, a: types.BatchResult, b: types.BatchResult) bool {
                 return a.id < b.id;
             }
         }.lessThan);
-
         return self.results.items;
     }
 };

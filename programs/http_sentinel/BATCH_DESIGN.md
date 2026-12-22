@@ -72,7 +72,7 @@ zig-ai --batch <input.csv> [options]
 - `--full-responses`: Save full responses to separate directory
 - `--continue-on-error`: Continue processing if individual requests fail (default: true)
 - `--retry <n>`: Number of retries for failed requests (default: 2)
-- `--timeout <ms>`: Per-request timeout in milliseconds (default: 120000)
+- Deadline per attempt: `BatchConfig.timeout_ms` (default: 120000; no flag)
 - `--progress`: Show progress bar (default: true)
 
 ### Examples

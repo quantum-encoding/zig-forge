@@ -1,0 +1,418 @@
+// Copyright (c) 2026 QUANTUM ENCODING LTD
+//
+// Licensed under the MIT License. See LICENSE file for details.
+
+//! Persistent-connection, framing, deadline and cancellation tests for
+//! HttpClient over loopback. Expected behaviour comes from RFC 9110 and
+//! RFC 9112; the section is named on each test.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const http_client = @import("http_client.zig");
+const script = @import("testing/script_server.zig");
+const HttpClient = http_client.HttpClient;
+
+const gpa = std.testing.allocator;
+
+const keep_alive_ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+
+const Fixture = struct {
+    threaded: std.Io.Threaded,
+    client: HttpClient,
+    url_buf: [128]u8,
+
+    fn init(self: *Fixture) void {
+        self.threaded = std.Io.Threaded.init(gpa, .{});
+        self.client = HttpClient.initWithIo(gpa, self.threaded.io());
+        // A regression in framing shows up as a read that never ends; the
+        // deadline turns it into a failure instead of a hang.
+        self.client.request_timeout_ns = 5 * std.time.ns_per_s;
+    }
+    fn deinit(self: *Fixture) void {
+        self.client.deinit();
+        self.threaded.deinit();
+    }
+    fn io(self: *Fixture) std.Io {
+        return self.threaded.io();
+    }
+    fn url(self: *Fixture, server: *const script.Server, path: []const u8) []const u8 {
+        return std.fmt.bufPrint(&self.url_buf, "http://127.0.0.1:{d}{s}", .{ server.port, path }) catch "";
+    }
+};
+
+test "RFC 9112 §9.3: sequential requests share one persistent connection" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const server = try script.Server.start(gpa, f.io(), &.{&.{
+        .{ .respond = keep_alive_ok }, .{ .respond = keep_alive_ok }, .{ .respond = keep_alive_ok },
+    }});
+    defer server.finish();
+
+    var a = try f.client.get(f.url(server, "/a"), &.{});
+    a.deinit();
+    var b = try f.client.post(f.url(server, "/b"), &.{}, "body");
+    b.deinit();
+    var c = try f.client.head(f.url(server, "/c"), &.{});
+    c.deinit();
+    try std.testing.expectEqual(@as(usize, 3), server.requestCount());
+    try std.testing.expectEqual(@as(usize, 1), server.connectionCount());
+}
+
+test "RFC 9112 §6.3 rule 1: 204 and 304 end at the header section, and the connection is reused" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    // RFC 9110 §8.6: a 304 may carry the Content-Length a 200 would have had.
+    const server = try script.Server.start(gpa, f.io(), &.{&.{
+        .{ .respond = "HTTP/1.1 204 No Content\r\n\r\n" },
+        .{ .respond = "HTTP/1.1 304 Not Modified\r\nContent-Length: 5000\r\nETag: \"x\"\r\n\r\n" },
+        .{ .respond = "HTTP/1.1 204 No Content\r\n\r\n" },
+        .{ .respond = "HTTP/1.1 204 No Content\r\n\r\n" },
+        .{ .respond = keep_alive_ok },
+    }});
+    defer server.finish();
+
+    var deleted = try f.client.delete(f.url(server, "/1"), &.{});
+    defer deleted.deinit();
+    try std.testing.expectEqual(std.http.Status.no_content, deleted.status);
+    try std.testing.expectEqual(@as(usize, 0), deleted.body.len);
+
+    var cached = try f.client.get(f.url(server, "/2"), &.{});
+    defer cached.deinit();
+    try std.testing.expectEqual(std.http.Status.not_modified, cached.status);
+    try std.testing.expectEqual(@as(usize, 0), cached.body.len);
+
+    var sink: std.Io.Writer.Allocating = .init(gpa);
+    defer sink.deinit();
+    const streamed = try f.client.deleteStreamToWriter(f.url(server, "/3"), &.{}, &sink.writer, .{});
+    try std.testing.expectEqual(std.http.Status.no_content, streamed.status);
+    try std.testing.expectEqual(@as(u64, 0), streamed.bytes_written);
+
+    var posted = try f.client.post(f.url(server, "/4"), &.{}, "x");
+    defer posted.deinit();
+    try std.testing.expectEqual(std.http.Status.no_content, posted.status);
+
+    var last = try f.client.get(f.url(server, "/5"), &.{});
+    defer last.deinit();
+    try std.testing.expectEqualStrings("ok", last.body);
+    try std.testing.expectEqual(@as(usize, 1), server.connectionCount());
+}
+
+test "RFC 9110 §15.2: interim 1xx responses are skipped until the final response" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    // The 103 example of RFC 8297 §2, then the final response.
+    const server = try script.Server.start(gpa, f.io(), &.{&.{.{ .respond = "HTTP/1.1 100 Continue\r\n\r\n" ++
+        "HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload; as=style\r\n\r\n" ++
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfinal" }}});
+    defer server.finish();
+    var resp = try f.client.get(f.url(server, "/"), &.{});
+    defer resp.deinit();
+    try std.testing.expectEqual(std.http.Status.ok, resp.status);
+    try std.testing.expectEqualStrings("final", resp.body);
+}
+
+test "an endless run of 1xx responses is an error" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const flood = comptime blk: {
+        @setEvalBranchQuota(10_000);
+        var s: []const u8 = "";
+        for (0..40) |_| s = s ++ "HTTP/1.1 103 Early Hints\r\n\r\n";
+        break :blk s;
+    };
+    const server = try script.Server.start(gpa, f.io(), &.{&.{.{ .respond_then_hold = flood }}});
+    defer server.finish();
+    try std.testing.expectError(error.TooManyInterimResponses, f.client.get(f.url(server, "/"), &.{}));
+}
+
+test "RFC 9112 §9.3.1: an idempotent request on a connection the server had closed is resent once on a new one" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    // The first connection answers once and closes without saying so.
+    const server = try script.Server.start(gpa, f.io(), &.{
+        &.{.{ .respond = keep_alive_ok }},
+        &.{.{ .respond = keep_alive_ok }},
+    });
+    defer server.finish();
+    var a = try f.client.get(f.url(server, "/a"), &.{});
+    a.deinit();
+    var b = try f.client.get(f.url(server, "/b"), &.{});
+    defer b.deinit();
+    try std.testing.expectEqualStrings("ok", b.body);
+    try std.testing.expectEqual(@as(usize, 2), server.connectionCount());
+}
+
+test "RFC 9110 §9.2.2: a POST that may have reached the server is never resent" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const server = try script.Server.start(gpa, f.io(), &.{
+        &.{ .{ .respond = keep_alive_ok }, .drop },
+        &.{.{ .respond = keep_alive_ok }},
+    });
+    defer server.finish();
+    var a = try f.client.get(f.url(server, "/a"), &.{});
+    a.deinit();
+    if (f.client.post(f.url(server, "/pay"), &.{}, "amount=1")) |r| {
+        var resp = r;
+        resp.deinit();
+        return error.PostWasReplayed;
+    } else |_| {}
+    try std.testing.expect(f.client.last_outcome.sent);
+    try std.testing.expectEqual(@as(usize, 2), server.requestCount());
+    try std.testing.expectEqual(@as(usize, 1), server.connectionCount());
+}
+
+test "RFC 9110 §9.2.2: an automatic resend that fails is not itself resent" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const server = try script.Server.start(gpa, f.io(), &.{
+        &.{ .{ .respond = keep_alive_ok }, .drop },
+        &.{.drop},
+        &.{.{ .respond = keep_alive_ok }},
+    });
+    defer server.finish();
+    var a = try f.client.get(f.url(server, "/a"), &.{});
+    a.deinit();
+    if (f.client.get(f.url(server, "/b"), &.{})) |r| {
+        var resp = r;
+        resp.deinit();
+        return error.ResentTwice;
+    } else |_| {}
+    try std.testing.expectEqual(@as(usize, 2), server.connectionCount());
+}
+
+test "a connection that failed mid-exchange is not reused" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const server = try script.Server.start(gpa, f.io(), &.{
+        // The body stops short of its Content-Length.
+        &.{.{ .respond = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc" }},
+        // An unparsable head, with a valid response queued behind it.
+        &.{.{ .respond_then_hold = "HTTP/1.1 abc OK\r\n\r\n" ++ keep_alive_ok }},
+        // More body than the caller accepts.
+        &.{.{ .respond_then_hold = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n12345678" }},
+        &.{.{ .respond = keep_alive_ok }},
+    });
+    defer server.finish();
+    for ([_][]const u8{ "/short", "/garbled", "/big" }) |path| {
+        if (f.client.postWithOptions(f.url(server, path), &.{}, "x", .{ .max_body_size = 4 })) |r| {
+            var resp = r;
+            resp.deinit();
+            return error.ExpectedFailure;
+        } else |_| {}
+        try std.testing.expectEqual(@as(usize, 0), f.client.client.connection_pool.free_len);
+    }
+    var ok = try f.client.post(f.url(server, "/ok"), &.{}, "x");
+    defer ok.deinit();
+    try std.testing.expectEqualStrings("ok", ok.body);
+    try std.testing.expectEqual(@as(usize, 4), server.connectionCount());
+}
+
+test "RFC 9112 §8: a body shorter than its Content-Length is incomplete, not a result" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const short = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100\r\n\r\ndata: a\n\n";
+    const server = try script.Server.startOptions(gpa, f.io(), &.{&.{.{ .respond = short }}}, true);
+    defer server.finish();
+    try std.testing.expectError(error.IncompleteBody, f.client.get(f.url(server, "/"), &.{}));
+    var sink: std.Io.Writer.Allocating = .init(gpa);
+    defer sink.deinit();
+    try std.testing.expectError(error.IncompleteBody, f.client.getStreamToWriter(f.url(server, "/"), &.{}, &sink.writer, .{}));
+    const ignore = struct {
+        fn cb(_: HttpClient.SseEvent, _: ?*anyopaque) bool {
+            return true;
+        }
+    }.cb;
+    try std.testing.expectError(error.IncompleteBody, f.client.postSseStream(f.url(server, "/"), &.{}, "x", ignore, null));
+}
+
+test "RFC 9112 §9.2: bytes after a complete response are never read as the next response" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const server = try script.Server.start(gpa, f.io(), &.{
+        &.{.{ .respond_then_hold = keep_alive_ok ++ "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nforged" }},
+        &.{.{ .respond = keep_alive_ok }},
+    });
+    defer server.finish();
+    var a = try f.client.get(f.url(server, "/a"), &.{});
+    a.deinit();
+    var b = try f.client.get(f.url(server, "/b"), &.{});
+    defer b.deinit();
+    try std.testing.expectEqualStrings("ok", b.body);
+    try std.testing.expectEqual(@as(usize, 2), server.connectionCount());
+}
+
+test "a redirect whose body never ends does not stall the client" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const server = try script.Server.start(gpa, f.io(), &.{
+        &.{.{ .respond_then_hold = "HTTP/1.1 302 Found\r\nLocation: /next\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n" }},
+        &.{.{ .respond = keep_alive_ok }},
+    });
+    defer server.finish();
+    var resp = try f.client.get(f.url(server, "/"), &.{});
+    defer resp.deinit();
+    try std.testing.expectEqualStrings("ok", resp.body);
+}
+
+test "timeout_ns: a silent server ends the call with error.Timeout on every entry point" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const server = try script.Server.startOptions(gpa, f.io(), &.{&.{.hold}}, true);
+    defer server.finish();
+    const short: HttpClient.RequestOptions = .{ .timeout_ns = 60 * std.time.ns_per_ms };
+    var sink: std.Io.Writer.Allocating = .init(gpa);
+    defer sink.deinit();
+
+    const start = std.Io.Timestamp.now(f.io(), .awake);
+    try std.testing.expectError(error.Timeout, f.client.getWithOptions(f.url(server, "/"), &.{}, short));
+    try std.testing.expect(f.client.last_outcome.sent);
+    try std.testing.expectError(error.Timeout, f.client.postWithOptions(f.url(server, "/"), &.{}, "x", short));
+    try std.testing.expectError(error.Timeout, f.client.getStreamToWriter(f.url(server, "/"), &.{}, &sink.writer, short));
+
+    f.client.request_timeout_ns = 60 * std.time.ns_per_ms;
+    try std.testing.expectError(error.Timeout, f.client.get(f.url(server, "/"), &.{}));
+    try std.testing.expectError(error.Timeout, f.client.postExtractHeader(f.url(server, "/"), &.{}, "x", "X-A"));
+    const ignore = struct {
+        fn cb(_: HttpClient.SseEvent, _: ?*anyopaque) bool {
+            return true;
+        }
+    }.cb;
+    try std.testing.expectError(error.Timeout, f.client.postSseStream(f.url(server, "/"), &.{}, "x", ignore, null));
+    const elapsed = start.untilNow(f.io(), .awake).toMilliseconds();
+    try std.testing.expect(elapsed >= 6 * 60 and elapsed < 5_000);
+    try std.testing.expectEqual(@as(usize, 0), f.client.client.connection_pool.free_len);
+}
+
+test "timeout_ns covers a body that stalls after the head" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const server = try script.Server.start(gpa, f.io(), &.{&.{
+        .{ .respond_then_hold = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc" },
+    }});
+    defer server.finish();
+    try std.testing.expectError(error.Timeout, f.client.getWithOptions(f.url(server, "/"), &.{}, .{ .timeout_ns = 60 * std.time.ns_per_ms }));
+}
+
+test "canceling the task that runs a request ends it with error.Canceled" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const server = try script.Server.startOptions(gpa, f.io(), &.{&.{.hold}}, true);
+    defer server.finish();
+    const Task = struct {
+        fn run(client: *HttpClient, target: []const u8, timeout_ns: u64) anyerror!void {
+            var r = try client.getWithOptions(target, &.{}, .{ .timeout_ns = timeout_ns });
+            r.deinit();
+        }
+    };
+    // With and without a deadline of its own: the two take different paths.
+    for ([_]u64{ 0, 30 * std.time.ns_per_s }, 1..) |timeout_ns, n| {
+        f.client.request_timeout_ns = 0;
+        var task = try f.io().concurrent(Task.run, .{ &f.client, f.url(server, "/"), timeout_ns });
+        while (server.requestCount() < n) try f.io().sleep(.fromMilliseconds(2), .awake);
+        try std.testing.expectError(error.Canceled, task.cancel(f.io()));
+        try std.testing.expectEqual(@as(usize, 0), f.client.client.connection_pool.free_len);
+    }
+}
+
+test "last_outcome: a refused connection sent nothing" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    // Port 1 on loopback has no listener.
+    try std.testing.expectError(error.ConnectionRefused, f.client.post("http://127.0.0.1:1/", &.{}, "x"));
+    try std.testing.expect(!f.client.last_outcome.sent);
+    try std.testing.expectEqual(null, f.client.last_outcome.status);
+}
+
+test "last_outcome: a POST answered 303 counts as sent although the next hop is refused" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const server = try script.Server.start(gpa, f.io(), &.{&.{
+        .{ .respond = "HTTP/1.1 303 See Other\r\nLocation: http://127.0.0.1:1/done\r\nContent-Length: 0\r\n\r\n" },
+    }});
+    defer server.finish();
+    try std.testing.expectError(error.ConnectionRefused, f.client.post(f.url(server, "/pay"), &.{}, "x"));
+    try std.testing.expect(f.client.last_outcome.sent);
+}
+
+test "last_outcome: status and Retry-After of the final response, both RFC 9110 §10.2.3 forms" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const server = try script.Server.start(gpa, f.io(), &.{&.{
+        .{ .respond = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 120\r\nContent-Length: 0\r\n\r\n" },
+        // §10.2.3's own date example, one minute after the Date header.
+        .{ .respond = "HTTP/1.1 429 Too Many Requests\r\nDate: Fri, 31 Dec 1999 23:58:59 GMT\r\n" ++
+            "Retry-After: Fri, 31 Dec 1999 23:59:59 GMT\r\nContent-Length: 0\r\n\r\n" },
+        .{ .respond = keep_alive_ok },
+    }});
+    defer server.finish();
+    var a = try f.client.get(f.url(server, "/"), &.{});
+    a.deinit();
+    try std.testing.expectEqual(std.http.Status.service_unavailable, f.client.last_outcome.status.?);
+    try std.testing.expectEqual(@as(?u64, 120_000), f.client.last_outcome.retry_after_ms);
+    var b = try f.client.get(f.url(server, "/"), &.{});
+    b.deinit();
+    try std.testing.expectEqual(@as(?u64, 60_000), f.client.last_outcome.retry_after_ms);
+    var c = try f.client.get(f.url(server, "/"), &.{});
+    c.deinit();
+    try std.testing.expectEqual(@as(?u64, null), f.client.last_outcome.retry_after_ms);
+}
+
+test "clients made by init share one runtime, so freeing one leaves the others' signal handling in place" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const posix = std.posix;
+    var before: posix.Sigaction = undefined;
+    posix.sigaction(.PIPE, null, &before);
+
+    var a = try HttpClient.init(gpa);
+    var b = try HttpClient.init(gpa);
+    var during: posix.Sigaction = undefined;
+    posix.sigaction(.PIPE, null, &during);
+    // Freed in creation order: a runtime per client would restore SIGPIPE's
+    // default here, and b's next write to a closed socket would end the process.
+    a.deinit();
+    var after_first: posix.Sigaction = undefined;
+    posix.sigaction(.PIPE, null, &after_first);
+    try std.testing.expectEqual(during.handler.handler, after_first.handler.handler);
+    try std.testing.expect(after_first.handler.handler != posix.SIG.DFL);
+    b.deinit();
+    var after: posix.Sigaction = undefined;
+    posix.sigaction(.PIPE, null, &after);
+    try std.testing.expectEqual(before.handler.handler, after.handler.handler);
+}
+
+test "request: every method of RFC 9110 §9.3 the engine sends, and no content where §9.3 defines none" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const methods = [_]std.http.Method{ .GET, .POST, .PUT, .PATCH, .DELETE, .OPTIONS };
+    const server = try script.Server.start(gpa, f.io(), &.{&.{
+        .{ .respond = keep_alive_ok }, .{ .respond = keep_alive_ok }, .{ .respond = keep_alive_ok },
+        .{ .respond = keep_alive_ok }, .{ .respond = keep_alive_ok }, .{ .respond = keep_alive_ok },
+    }});
+    defer server.finish();
+    for (methods, 0..) |m, i| {
+        var r = try f.client.request(m, f.url(server, "/m"), &.{}, null, .{});
+        r.deinit();
+        const line = server.request(i).bytes;
+        try std.testing.expect(std.mem.startsWith(u8, line, @tagName(m)));
+    }
+    try std.testing.expectError(error.BodyNotAllowed, f.client.request(.GET, f.url(server, "/m"), &.{}, "x", .{}));
+}

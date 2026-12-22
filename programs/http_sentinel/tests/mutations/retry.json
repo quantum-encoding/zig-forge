@@ -1,0 +1,626 @@
+[
+  {
+    "id": "CONN-bodyless-status",
+    "finding": "K1",
+    "file": "src/http_client.zig",
+    "find": "ex.bodyless = method == .HEAD or status.class() == .informational or\n                    status == .no_content or status == .not_modified;",
+    "replace": "ex.bodyless = method == .HEAD or status.class() == .informational or\n                    status == .no_content;",
+    "expect": "204 and 304 end at the header section"
+  },
+  {
+    "id": "CONN-204",
+    "finding": "K1",
+    "file": "src/http_client.zig",
+    "find": "                    status == .no_content or status == .not_modified;",
+    "replace": "                    status == .not_modified;",
+    "expect": "204 and 304 end at the header section"
+  },
+  {
+    "id": "CONN-interim",
+    "finding": "K2",
+    "file": "src/http_client.zig",
+    "find": "while (response.head.status.class() == .informational and response",
+    "replace": "while (false and response",
+    "expect": "interim 1xx responses are skipped"
+  },
+  {
+    "id": "CONN-interim-cap",
+    "finding": "K2",
+    "file": "src/http_client.zig",
+    "find": "if (interim > max_interim_responses) return error.TooManyInterimResponses;",
+    "replace": "if (interim > 1 << 40) return error.TooManyInterimResponses;",
+    "expect": "an endless run of 1xx responses"
+  },
+  {
+    "id": "CONN-resend",
+    "finding": "K3",
+    "file": "src/http_client.zig",
+    "find": "if (dead and reused and !resent and isIdempotentMethod(method)) {",
+    "replace": "if (false and dead and reused and !resent and isIdempotentMethod(method)) {",
+    "expect": "is resent once on a new one"
+  },
+  {
+    "id": "CONN-resend-post",
+    "finding": "K3",
+    "file": "src/http_client.zig",
+    "find": "if (dead and reused and !resent and isIdempotentMethod(method)) {",
+    "replace": "if (dead and reused and !resent) {",
+    "expect": "a POST that may have reached the server is never resent"
+  },
+  {
+    "id": "CONN-resend-twice",
+    "finding": "K3",
+    "file": "src/http_client.zig",
+    "find": "if (dead and reused and !resent and isIdempotentMethod(method)) {",
+    "replace": "if (dead and isIdempotentMethod(method)) {",
+    "expect": "an automatic resend that fails is not itself resent"
+  },
+  {
+    "id": "CONN-poisoned",
+    "finding": "K4",
+    "file": "src/http_client.zig",
+    "find": "            if (ex.have_req) ex.req.connection.?.closing = true;\n",
+    "replace": "            if (ex.have_req) ex.req.connection.?.closing = false;\n",
+    "expect": "a connection that failed mid-exchange is not reused"
+  },
+  {
+    "id": "CONN-excess-bytes",
+    "finding": "K5",
+    "file": "src/http_client.zig",
+    "find": "if (ex.req.reader.state == .ready and connection.reader().bufferedLen() > 0)",
+    "replace": "if (false)",
+    "expect": "bytes after a complete response are never read"
+  },
+  {
+    "id": "CONN-redirect-drain",
+    "finding": "K6",
+    "file": "src/http_client.zig",
+    "find": "if (keep_connection) ex.endHop() else ex.abandon();",
+    "replace": "ex.endHop();",
+    "expect": "a redirect whose body never ends"
+  },
+  {
+    "id": "CONN-incomplete-buffered",
+    "finding": "K7",
+    "file": "src/http_client.zig",
+    "find": "        if (coding == .identity) try ex.checkComplete();\n        try verifyTrailer(",
+    "replace": "        try verifyTrailer(",
+    "expect": "a body shorter than its Content-Length"
+  },
+  {
+    "id": "CONN-incomplete-stream",
+    "finding": "K7",
+    "file": "src/http_client.zig",
+    "find": "        if (coding == .identity) try ex.checkComplete();\n        return .{ .status = status, .bytes_written = n };",
+    "replace": "        return .{ .status = status, .bytes_written = n };",
+    "expect": "a body shorter than its Content-Length"
+  },
+  {
+    "id": "CONN-incomplete-sse",
+    "finding": "K7",
+    "file": "src/http_client.zig",
+    "find": "                if (coding == .identity) try ex.checkComplete();\n                break;",
+    "replace": "                break;",
+    "expect": "a body shorter than its Content-Length"
+  },
+  {
+    "id": "TIME-client-default",
+    "finding": "K8",
+    "file": "src/http_client.zig",
+    "find": "const limit = if (timeout_ns != 0) timeout_ns else self.request_timeout_ns;",
+    "replace": "const limit = if (timeout_ns != 0) timeout_ns else 5 * self.request_timeout_ns / self.request_timeout_ns * std.time.ns_per_s;",
+    "expect": "a silent server ends the call with error.Timeout"
+  },
+  {
+    "id": "TIME-cancel-lost",
+    "finding": "K9",
+    "file": "src/http_client.zig",
+    "find": "                if (connection.stream_reader.err) |e| if (e == error.Canceled) return error.Canceled;\n                const dead",
+    "replace": "                const dead",
+    "expect": "canceling the task that runs a request"
+  },
+  {
+    "id": "OUT-sent-before-connect",
+    "finding": "K10",
+    "file": "src/http_client.zig",
+    "find": "        self.last_outcome = .{};\n        try validateHeaders",
+    "replace": "        self.last_outcome = .{ .sent = true };\n        try validateHeaders",
+    "expect": "a refused connection sent nothing"
+  },
+  {
+    "id": "OUT-sent-reset-per-hop",
+    "finding": "K10",
+    "file": "src/http_client.zig",
+    "find": "        const split = try splitHeaders(self.allocator, headers);\n",
+    "replace": "        self.last_outcome.sent = false;\n        const split = try splitHeaders(self.allocator, headers);\n",
+    "expect": "a POST answered 303 counts as sent"
+  },
+  {
+    "id": "OUT-date-clock",
+    "finding": "K10",
+    "file": "src/http_client.zig",
+    "find": "const now = if (date) |d| http_date.parse(d, local) orelse local else local;",
+    "replace": "const now = if (date != null) local else local;",
+    "expect": "status and Retry-After of the final response"
+  },
+  {
+    "id": "OUT-retry-after",
+    "finding": "K10",
+    "file": "src/http_client.zig",
+    "find": "self.last_outcome.retry_after_ms = http_date.parseRetryAfter(value, now);",
+    "replace": "_ = value;\n        _ = now;",
+    "expect": "status and Retry-After of the final response"
+  },
+  {
+    "id": "RUN-refcount",
+    "finding": "K11",
+    "file": "src/runtime.zig",
+    "find": "    if (references == 0) threaded.deinit();",
+    "replace": "    threaded.deinit();",
+    "expect": "clients made by init share one runtime"
+  },
+  {
+    "id": "API-request-body",
+    "finding": "K12",
+    "file": "src/http_client.zig",
+    "find": "        if (!has_body and body != null) return error.BodyNotAllowed;\n",
+    "replace": "        if (!has_body and body != null) {}\n",
+    "expect": "every method of RFC 9110 §9.3 the engine sends"
+  },
+  {
+    "id": "DATE-two-digit-year",
+    "finding": "D",
+    "file": "src/http_date.zig",
+    "find": "if (year > this_year + 50) year -= 100;",
+    "replace": "if (year > this_year + 60) year -= 100;",
+    "expect": "an rfc850 year over 50 years ahead"
+  },
+  {
+    "id": "DATE-asctime",
+    "finding": "D",
+    "file": "src/http_date.zig",
+    "find": "    if (text.len == 24) {",
+    "replace": "    if (text.len == 23) {",
+    "expect": "the three example dates name the same instant"
+  },
+  {
+    "id": "DATE-leap",
+    "finding": "D",
+    "file": "src/http_date.zig",
+    "find": "and (@mod(year, 100) != 0 or @mod(year, 400) == 0)",
+    "replace": "and @mod(year, 100) != 0",
+    "expect": "HTTP-date: calendar edges"
+  },
+  {
+    "id": "DATE-month-length",
+    "finding": "D",
+    "file": "src/http_date.zig",
+    "find": "day > daysInMonth(year, month0)",
+    "replace": "day > 31",
+    "expect": "HTTP-date: anything else is refused"
+  },
+  {
+    "id": "RA-overflow",
+    "finding": "D",
+    "file": "src/http_date.zig",
+    "find": "catch return std.math.maxInt(u64);",
+    "replace": "catch return null;",
+    "expect": "Retry-After: hostile values"
+  },
+  {
+    "id": "RA-past-date",
+    "finding": "D",
+    "file": "src/http_date.zig",
+    "find": "return if (at <= now) 0 else @as(u64, @intCast(at - now)) * 1000;",
+    "replace": "return if (at <= now) null else @as(u64, @intCast(at - now)) * 1000;",
+    "expect": "both Retry-After examples"
+  },
+  {
+    "id": "RETRY-idempotent-put",
+    "finding": "R1",
+    "file": "src/http_client.zig",
+    "find": "        .GET, .HEAD, .OPTIONS, .TRACE, .PUT, .DELETE => true,",
+    "replace": "        .GET, .HEAD, .OPTIONS, .TRACE, .DELETE => true,",
+    "expect": "the idempotent methods are the safe ones"
+  },
+  {
+    "id": "RETRY-idempotent-patch",
+    "finding": "R1",
+    "file": "src/http_client.zig",
+    "find": "        .GET, .HEAD, .OPTIONS, .TRACE, .PUT, .DELETE => true,",
+    "replace": "        .GET, .HEAD, .OPTIONS, .TRACE, .PUT, .DELETE, .PATCH => true,",
+    "expect": "the idempotent methods are the safe ones"
+  },
+  {
+    "id": "RETRY-post-after-error",
+    "finding": "R1",
+    "file": "src/retry/retry.zig",
+    "find": "return isTransientError(e) and (idempotent or !outcome.sent);",
+    "replace": "return isTransientError(e);",
+    "expect": "a POST is sent once when its fate is unknown"
+  },
+  {
+    "id": "RETRY-post-after-5xx",
+    "finding": "R1",
+    "file": "src/retry/retry.zig",
+    "find": "        500, 502, 504, 529 => idempotent,",
+    "replace": "        500, 502, 504, 529 => true,",
+    "expect": "a POST is sent once when its fate is unknown"
+  },
+  {
+    "id": "RETRY-post-503",
+    "finding": "R1",
+    "file": "src/retry/retry.zig",
+    "find": "        503 => idempotent or outcome.retry_after_ms != null,",
+    "replace": "        503 => true,",
+    "expect": "a POST is sent once when its fate is unknown"
+  },
+  {
+    "id": "RETRY-429",
+    "finding": "R1",
+    "file": "src/retry/retry.zig",
+    "find": "        408, 425, 429 => true,",
+    "replace": "        408, 425 => true,\n        429 => idempotent,",
+    "expect": "a POST is repeated when refused unprocessed"
+  },
+  {
+    "id": "RETRY-idempotency-key",
+    "finding": "R1",
+    "file": "src/retry/retry.zig",
+    "find": "\"idempotency-key\")) return true;\n        if",
+    "replace": "\"idempotency-key\")) return false;\n        if",
+    "expect": "a POST is repeated when refused unprocessed"
+  },
+  {
+    "id": "RETRY-permanent-error",
+    "finding": "R1",
+    "file": "src/retry/retry.zig",
+    "find": "        error.SystemFdQuotaExceeded,\n        => true,",
+    "replace": "        error.SystemFdQuotaExceeded,\n        error.SsrfBlocked,\n        => true,",
+    "expect": "a non-idempotent request is repeated only if nothing was sent"
+  },
+  {
+    "id": "RETRY-attempts",
+    "finding": "R2",
+    "file": "src/retry/retry.zig",
+    "find": "const again = mayRetry(idempotent, outcome, err) and attempt < max_attempts and",
+    "replace": "const again = mayRetry(idempotent, outcome, err) and attempt <= max_attempts and",
+    "expect": "when attempts run out the last response is returned"
+  },
+  {
+    "id": "RETRY-execute-attempts",
+    "finding": "R2",
+    "file": "src/retry/retry.zig",
+    "find": "return attempts_made < self.config.max_attempts and self.circuitAllows();",
+    "replace": "return attempts_made <= self.config.max_attempts and self.circuitAllows();",
+    "expect": "execute: attempts are bounded"
+  },
+  {
+    "id": "RETRY-backoff-cap",
+    "finding": "R3",
+    "file": "src/retry/retry.zig",
+    "find": "const delay = if (raw >= 0 and raw < cap) raw else cap;",
+    "replace": "const delay = if (raw >= 0 and raw < 1e15) raw else cap;",
+    "expect": "AWS backoff formula"
+  },
+  {
+    "id": "RETRY-backoff-nan",
+    "finding": "R3",
+    "file": "src/retry/retry.zig",
+    "find": "const delay = if (raw >= 0 and raw < cap) raw else cap;",
+    "replace": "const delay = if (raw >= cap) cap else if (raw >= 0) raw else 0;",
+    "expect": "extreme settings give the cap"
+  },
+  {
+    "id": "RETRY-backoff-exponent",
+    "finding": "R3",
+    "file": "src/retry/retry.zig",
+    "find": "try sleepMs(self.io, wait_ms.?);",
+    "replace": "try sleepMs(self.io, wait_ms.? * 2);",
+    "expect": "request sleeps the jittered backoff"
+  },
+  {
+    "id": "RETRY-jitter",
+    "finding": "R3",
+    "file": "src/retry/retry.zig",
+    "find": "return @intFromFloat(delay - delay * jitter * random);",
+    "replace": "return @intFromFloat(delay - delay * jitter * random * 0);",
+    "expect": "AWS backoff formula"
+  },
+  {
+    "id": "RETRY-after-ignored",
+    "finding": "R4",
+    "file": "src/retry/retry.zig",
+    "find": "return asked + own;",
+    "replace": "return own;",
+    "expect": "Retry-After is a lower bound"
+  },
+  {
+    "id": "RETRY-after-limit",
+    "finding": "R4",
+    "file": "src/retry/retry.zig",
+    "find": "if (asked > @min(self.config.max_retry_after_ms, max_sleep_ms)) return null;",
+    "replace": "if (asked > max_sleep_ms) return null;",
+    "expect": "Retry-After is a lower bound"
+  },
+  {
+    "id": "RETRY-cancel-swallowed",
+    "finding": "R5",
+    "file": "src/retry/retry.zig",
+    "find": "                try sleepMs(self.io, self.backoff(attempt - 1));",
+    "replace": "                sleepMs(self.io, self.backoff(attempt - 1)) catch {};",
+    "expect": "cancellation during a backoff"
+  },
+  {
+    "id": "CB-threshold",
+    "finding": "R6",
+    "file": "src/retry/retry.zig",
+    "find": "if (self.failure_count >= self.config.circuit_failure_threshold) self.openLocked();",
+    "replace": "if (self.failure_count > self.config.circuit_failure_threshold) self.openLocked();",
+    "expect": "opens at the threshold"
+  },
+  {
+    "id": "CB-single-probe",
+    "finding": "R6",
+    "file": "src/retry/retry.zig",
+    "find": "            .half_open => !self.probe_in_flight,",
+    "replace": "            .half_open => true,",
+    "expect": "opens at the threshold"
+  },
+  {
+    "id": "CB-status-pure",
+    "finding": "R6",
+    "file": "src/retry/retry.zig",
+    "find": "            .can_execute = self.wouldAdmitLocked(),",
+    "replace": "            .can_execute = blk: {\n                const can = self.wouldAdmitLocked();\n                if (can and self.state == .open) self.state = .half_open;\n                break :blk can;\n            },",
+    "expect": "opens at the threshold"
+  },
+  {
+    "id": "CB-neutral",
+    "finding": "R6",
+    "file": "src/retry/retry.zig",
+    "find": "        defer self.mutex.unlock(self.io);\n        self.probe_in_flight = false;\n    }",
+    "replace": "        defer self.mutex.unlock(self.io);\n    }",
+    "expect": "a probe that says nothing about the service"
+  },
+  {
+    "id": "CB-client-errors",
+    "finding": "R6",
+    "file": "src/retry/retry.zig",
+    "find": "return if (@intFromEnum(status) >= 500) .failure else .success;",
+    "replace": "return if (@intFromEnum(status) >= 400) .failure else .success;",
+    "expect": "client errors do not"
+  },
+  {
+    "id": "CB-mid-loop",
+    "finding": "R6",
+    "file": "src/retry/retry.zig",
+    "find": "                wait_ms != null and self.circuitAllows();",
+    "replace": "                wait_ms != null;",
+    "expect": "an open circuit sends nothing"
+  },
+  {
+    "id": "RL-spacing",
+    "finding": "R7",
+    "file": "src/retry/retry.zig",
+    "find": "        self.tokens -= 1;\n        if (self.tokens >= 0) return 0;",
+    "replace": "        self.tokens = @max(self.tokens - 1, -1);\n        if (self.tokens >= 0) return 0;",
+    "expect": "rate limiter: the burst passes"
+  },
+  {
+    "id": "RL-burst",
+    "finding": "R7",
+    "file": "src/retry/retry.zig",
+    "find": "self.tokens = @min(self.max_tokens, self.tokens + elapsed_ns",
+    "replace": "self.tokens = @min(9 * self.max_tokens, self.tokens + elapsed_ns",
+    "expect": "rate limiter: the burst passes"
+  },
+  {
+    "id": "RL-zero",
+    "finding": "R7",
+    "file": "src/retry/retry.zig",
+    "find": "        if (self.max_tokens == 0) return;\n",
+    "replace": "",
+    "expect": "rate limiter: 0 disables it"
+  },
+  {
+    "id": "RL-lock",
+    "finding": "R7",
+    "file": "src/retry/retry.zig",
+    "find": "        if (self.max_tokens == 0) return true;\n        self.mutex.lockUncancelable(self.io);\n        defer self.mutex.unlock(self.io);\n",
+    "replace": "        if (self.max_tokens == 0) return true;\n",
+    "expect": "concurrent use loses no token"
+  },
+  {
+    "id": "POOL-reuse",
+    "finding": "P",
+    "file": "src/pool/client_pool.zig",
+    "find": "            break :blk self.idle.pop();",
+    "replace": "            break :blk null;",
+    "expect": "a released client comes back"
+  },
+  {
+    "id": "POOL-cap",
+    "finding": "P",
+    "file": "src/pool/client_pool.zig",
+    "find": "if (self.idle.items.len >= self.options.max_idle) break :blk false;",
+    "replace": "",
+    "expect": "idle ones are capped"
+  },
+  {
+    "id": "POOL-exclusive",
+    "finding": "P",
+    "file": "src/pool/client_pool.zig",
+    "find": "            break :blk self.idle.pop();",
+    "replace": "            break :blk self.idle.getLastOrNull();",
+    "expect": "ClientPool: concurrent borrowers"
+  },
+  {
+    "id": "POOL-policy-reset",
+    "finding": "P",
+    "file": "src/pool/client_pool.zig",
+    "find": "            client.address_policy = self.options.address_policy;\n        }",
+    "replace": "        }",
+    "expect": "settings, errors and unchecked connections"
+  },
+  {
+    "id": "POOL-policy-connections",
+    "finding": "P",
+    "file": "src/pool/client_pool.zig",
+    "find": "            client.closeIdleConnections();\n            client.address",
+    "replace": "            client.address",
+    "expect": "settings, errors and unchecked connections"
+  },
+  {
+    "id": "POOL-error-kept",
+    "finding": "P",
+    "file": "src/pool/client_pool.zig",
+    "find": "        client.clearCapturedError();\n",
+    "replace": "",
+    "expect": "settings, errors and unchecked connections"
+  },
+  {
+    "id": "POOL-anchors",
+    "finding": "P",
+    "file": "src/pool/client_pool.zig",
+    "find": "if (self.options.ca_bundle_pem) |pem| try client.setCaBundlePem(pem);",
+    "replace": "if (self.options.ca_bundle_pem) |pem| client.setCaBundlePem(pem) catch {};",
+    "expect": "trust anchors apply to every client"
+  },
+  {
+    "id": "ENG-shared-queue",
+    "finding": "E",
+    "file": "src/engine/core.zig",
+    "find": "const i = batch.next.fetchAdd(1, .monotonic);",
+    "replace": "const i = batch.next.load(.monotonic);\n                std.Thread.yield() catch {};\n                batch.next.store(i + 1, .monotonic);",
+    "expect": "every request gets one line"
+  },
+  {
+    "id": "ENG-timeout",
+    "finding": "E",
+    "file": "src/engine/core.zig",
+    "find": ".options = .{ .timeout_ns = timeout_ms *| std.time.ns_per_ms },",
+    "replace": ".options = .{ .timeout_ns = if (timeout_ms == 0) 0 else 9 * std.time.ns_per_s },",
+    "expect": "timeout_ms bounds a request"
+  },
+  {
+    "id": "ENG-cancel",
+    "finding": "E",
+    "file": "src/engine/core.zig",
+    "find": "                if (err == error.Canceled) return error.Canceled;\n",
+    "replace": "",
+    "expect": "canceling the batch interrupts requests"
+  },
+  {
+    "id": "ENG-short-write",
+    "finding": "E",
+    "file": "src/engine/core.zig",
+    "find": "                rest = rest[n..];",
+    "replace": "                rest = rest[rest.len..];",
+    "expect": "a writer that takes a few bytes"
+  },
+  {
+    "id": "ENG-output-error",
+    "finding": "E",
+    "file": "src/engine/core.zig",
+    "find": "            if (self.output_error != null) return error.OutputFailed;\n",
+    "replace": "",
+    "expect": "a writer that takes a few bytes"
+  },
+  {
+    "id": "ENG-retry-count",
+    "finding": "E",
+    "file": "src/engine/core.zig",
+    "find": ".max_attempts = (request.max_retries orelse self.config.default_max_retries) +| 1,",
+    "replace": ".max_attempts = 1,",
+    "expect": "retries: a GET survives a 503"
+  },
+  {
+    "id": "MAN-utf8",
+    "finding": "E",
+    "file": "src/engine/manifest.zig",
+    "find": "                try w.writeAll(\"\\u{FFFD}\");",
+    "replace": "                try w.writeByte(rest[0]);",
+    "expect": "a body that is not UTF-8"
+  },
+  {
+    "id": "MAN-cut",
+    "finding": "E",
+    "file": "src/engine/manifest.zig",
+    "find": "while (end > limit - 3 and text[end] & 0xc0 == 0x80) end -= 1;",
+    "replace": "",
+    "expect": "a long body is cut at a character boundary"
+  },
+  {
+    "id": "MAN-truncated-flag",
+    "finding": "E",
+    "file": "src/engine/manifest.zig",
+    "find": "                try json.write(true);",
+    "replace": "                try json.write(false);",
+    "expect": "a long body is cut at a character boundary"
+  },
+  {
+    "id": "BATCH-billed",
+    "finding": "B",
+    "file": "src/batch/executor.zig",
+    "find": "const status = outcome.status orelse return retry.mayRetry(false, outcome, err);",
+    "replace": "const status = outcome.status orelse return retry.mayRetry(true, outcome, err);",
+    "expect": "repeats a request the provider refused"
+  },
+  {
+    "id": "BATCH-5xx",
+    "finding": "B",
+    "file": "src/batch/executor.zig",
+    "find": "return retry.mayRetry(true, outcome, null);",
+    "replace": "return retry.mayRetry(false, outcome, null);",
+    "expect": "repeats a request the provider refused"
+  },
+  {
+    "id": "BATCH-timeout",
+    "finding": "B",
+    "file": "src/batch/executor.zig",
+    "find": "http_client.request_timeout_ns = self.config.timeout_ms *| std.time.ns_per_ms;",
+    "replace": "http_client.request_timeout_ns = 9 * std.time.ns_per_s;",
+    "expect": "timeout_ms bounds a request"
+  },
+  {
+    "id": "BATCH-queue",
+    "finding": "B",
+    "file": "src/batch/executor.zig",
+    "find": "const i = self.next.fetchAdd(1, .monotonic);",
+    "replace": "const i = self.next.load(.monotonic);\n            std.Thread.yield() catch {};\n            self.next.store(i + 1, .monotonic);",
+    "expect": "every request ends as one result"
+  },
+  {
+    "id": "CSV-quoted-newline",
+    "finding": "B",
+    "file": "src/batch/csv_parser.zig",
+    "find": "if (c == '\\n' and !in_quotes) {",
+    "replace": "if (c == '\\n') {",
+    "expect": "quoted line breaks stay in the field"
+  },
+  {
+    "id": "CSV-row-id",
+    "finding": "B",
+    "file": "src/batch/csv_parser.zig",
+    "find": "            std.debug.print(\"Warning: skipping row {}: {}\\n\", .{ id, err });\n",
+    "replace": "            std.debug.print(\"Warning: skipping row {}: {}\\n\", .{ id, err });\n            id -= 1;\n",
+    "expect": "ids are record positions"
+  },
+  {
+    "id": "CSV-nan",
+    "finding": "B",
+    "file": "src/batch/csv_parser.zig",
+    "find": "if (!std.math.isFinite(request.temperature)) return ParseError.InvalidTemperature;",
+    "replace": "",
+    "expect": "ids are record positions"
+  },
+  {
+    "id": "CSV-unclosed",
+    "finding": "B",
+    "file": "src/batch/csv_parser.zig",
+    "find": "        if (in_quotes) return ParseError.UnterminatedQuote;\n",
+    "replace": "",
+    "expect": "an unclosed quote fails the file"
+  }
+]
