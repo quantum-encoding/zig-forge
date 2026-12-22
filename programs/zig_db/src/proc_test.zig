@@ -1,4 +1,4 @@
-//! `zig-db-proc [seconds] [seed]`: the multi-process rules (SPEC §12) with real processes,
+//! `zig-db-proc [seconds] [seed] [directory] [mutation]`: the multi-process rules (SPEC §12) with real processes,
 //! real files and real SIGKILLs (0 seconds: without the random stress). Needs no libc on Linux. Exit 0 = every check passed.
 
 const std = @import("std");
@@ -8,6 +8,7 @@ const file = @import("file.zig");
 const locks = @import("locks.zig");
 const share = @import("share.zig");
 const clock = @import("clock.zig");
+const mutation = @import("mutation.zig");
 
 const Db = zdb.Db;
 const raw_linux = builtin.os.tag == .linux and !builtin.link_libc;
@@ -71,6 +72,7 @@ const Board = extern struct {
     commits: std.atomic.Value(u64) = .init(0),
     snapshots: std.atomic.Value(u64) = .init(0),
     busy: std.atomic.Value(u64) = .init(0),
+    compactions: std.atomic.Value(u64) = .init(0),
     max_pages: std.atomic.Value(u64) = .init(0),
     flag: std.atomic.Value(u64) = .init(0),
     errors: std.atomic.Value(u64) = .init(0),
@@ -228,6 +230,14 @@ fn stressWriter(path: []const u8, seed: u64) !void {
             _ = board.acked.fetchMax(g + 1, .seq_cst);
             _ = board.commits.fetchAdd(1, .seq_cst);
             _ = board.max_pages.fetchMax(db.meta.page_count, .seq_cst);
+            if (r.uintLessThan(u8, 25) == 0) {
+                const c = db.compact(.{ .max_pages = 64, .wait_ms = 10_000 }) catch |e| {
+                    if (e == error.WriterActive) continue;
+                    return e;
+                };
+                if (c.truncate_failed) return error.TruncateFailed;
+                _ = board.compactions.fetchAdd(1, .seq_cst);
+            }
         }
         db.close();
     }
@@ -311,7 +321,7 @@ fn stress(secs: u64, seed: u64) !void {
     defer t.end();
     const g = try readGeneration(&t);
     if (g < board.acked.load(.seq_cst)) return error.LostCommit;
-    print("  {d} kills, {d} commits, {d} snapshots, {d} pages at most, generation {d}\n", .{ kills, board.commits.load(.seq_cst), board.snapshots.load(.seq_cst), board.max_pages.load(.seq_cst), g });
+    print("  {d} kills, {d} commits, {d} snapshots, {d} compactions, {d} pages at most, generation {d}\n", .{ kills, board.commits.load(.seq_cst), board.snapshots.load(.seq_cst), board.compactions.load(.seq_cst), board.max_pages.load(.seq_cst), g });
     if (board.commits.load(.seq_cst) == 0 or board.snapshots.load(.seq_cst) == 0) return error.NothingHappened;
 }
 
@@ -555,6 +565,46 @@ fn replaced() !void {
     if (try readGeneration(&t) != 1) return error.WrongData;
 }
 
+/// One process shrinks the file while another one reads it; then nothing is left over.
+fn shrinking() !void {
+    board.* = .{};
+    const p = try Path.make("shrink");
+    defer p.remove();
+    const db = try Db.openPath(alloc, p.get(), opts);
+    defer db.close();
+    try commitGenerations(db, 2);
+    {
+        var t = try db.beginWrite();
+        defer t.abort();
+        var v: [3000]u8 = undefined;
+        @memset(&v, 1);
+        var kb: [16]u8 = undefined;
+        for (0..4000) |i| try t.put(try std.fmt.bufPrint(&kb, "bulk{d:0>5}", .{i}), v[0 .. 200 + i % 2800]);
+        try t.commit();
+        t = try db.beginWrite();
+        for (0..4000) |i| _ = try t.delete(try std.fmt.bufPrint(&kb, "bulk{d:0>5}", .{i}));
+        try t.commit();
+    }
+    const kid = try spawn(holdSnapshot, .{p.get()});
+    errdefer kill9(kid);
+    try waitFlag(1);
+    const r1 = try db.compact(.{});
+    try commitGenerations(db, 3);
+    board.flag.store(2, .seq_cst);
+    try waitFlag(3); // the child's snapshot still read back whole
+    kill9(kid);
+    const r2 = try db.compact(.{});
+    const fd = try file.openFd(p.get(), .{});
+    defer file.closeFd(fd);
+    var fs: file.FileStorage = .{ .fd = fd, .sync_mode = .fsync };
+    const size = try fs.storage().size();
+    print("  {d} pages, {d} beside a snapshot, {d} after it, {d} bytes\n", .{ r1.pages_before, r1.pages_after, r2.pages_after, size });
+    if (r2.pages_after > 150 or r2.blocked_by_readers or size != r2.pages_after * 4096) return error.NotShrunk;
+    var t = try db.beginRead();
+    defer t.end();
+    if (try readGeneration(&t) != 5) return error.WrongData;
+}
+
 fn overlappingReader(path: []const u8) !void {
     const db = try Db.openPath(alloc, path, opts);
     // Always at least one snapshot open, none of them for long.
@@ -606,7 +656,8 @@ pub fn main(init: std.process.Init) !u8 {
         if (std.c.getenv("TMPDIR")) |t| tmp_dir = std.mem.trimEnd(u8, std.mem.span(t), "/");
     }
     try mapBoard();
-    const only: ?[]const u8 = if (argv.len > 4) argv[4] else null;
+    // A fault for a `-Dmutation=selectable` build.
+    if (argv.len > 4 and !mutation.select(argv[4])) return 2;
 
     var failed: u32 = 0;
     inline for (.{
@@ -618,16 +669,15 @@ pub fn main(init: std.process.Init) !u8 {
         .{ "fork", forked, .{} },
         .{ "file replaced while open", replaced, .{} },
         .{ "page reuse across writer hand-offs", handoffReuse, .{} },
+        .{ "shrinking beside a reader", shrinking, .{} },
         .{ "stress with kills", stress, .{ secs, seed } },
     }) |c| {
-        if (only == null or std.mem.eql(u8, only.?, c[0])) {
-            const t0 = clock.nowNs();
-            if (@call(.auto, c[1], c[2])) |_| {
-                print("ok   {s} ({d} ms)\n", .{ c[0], (clock.nowNs() - t0) / std.time.ns_per_ms });
-            } else |e| {
-                print("FAIL {s}: {t}\n", .{ c[0], e });
-                failed += 1;
-            }
+        const t0 = clock.nowNs();
+        if (@call(.auto, c[1], c[2])) |_| {
+            print("ok   {s} ({d} ms)\n", .{ c[0], (clock.nowNs() - t0) / std.time.ns_per_ms });
+        } else |e| {
+            print("FAIL {s}: {t}\n", .{ c[0], e });
+            failed += 1;
         }
     }
     print("PROC {s}\n", .{if (failed == 0) "PASS" else "FAIL"});

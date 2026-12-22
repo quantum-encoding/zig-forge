@@ -1,13 +1,15 @@
 //! Compile-time fault switches for the mutation tests (MUTATIONS.md). Each breaks one
-//! durability or isolation rule on purpose; `zig build mutants` builds the fuzzer with
-//! each one and requires it to fail. A normal build has `.none` and every check below
-//! folds away.
+//! durability or isolation rule on purpose; `zig build mutants` runs the fuzzers with each
+//! one and requires them to fail. A normal build has `.none` and every check below folds
+//! away; `-Dmutation=selectable` builds one binary that takes the fault as an argument.
 
 const std = @import("std");
 const options = @import("zig_db_options");
 
 pub const Mutation = enum {
     none,
+    /// Chosen at run time (`select`), so one test binary serves every fault.
+    selectable,
     /// commit() never calls sync().
     skip_fsync,
     /// The metapage is written after the sync, so commit() returns before it is durable.
@@ -42,11 +44,30 @@ pub const Mutation = enum {
     skip_fork_check,
     /// Opening does not test that locks are enforced.
     skip_lock_probe,
+    /// compact() cuts off pages an open snapshot, or the previous commit, still uses.
+    trim_pending_pages,
+    /// compact() truncates the file after giving up the writer lock.
+    truncate_after_unlock,
+    /// compact() ends the file one page too early.
+    truncate_short,
 };
 
 pub const active: Mutation = std.meta.stringToEnum(Mutation, options.mutation) orelse
     @compileError("unknown -Dmutation value");
 
+var chosen: Mutation = .none;
+
+/// Pick the fault of a `selectable` build. False: unknown name, or not such a build.
+pub fn select(name: []const u8) bool {
+    if (active != .selectable) return false;
+    chosen = std.meta.stringToEnum(Mutation, name) orelse return false;
+    return true;
+}
+
+pub fn current() Mutation {
+    return if (active == .selectable) chosen else active;
+}
+
 pub inline fn is(m: Mutation) bool {
-    return active == m;
+    return if (active == .selectable) chosen == m else active == m;
 }

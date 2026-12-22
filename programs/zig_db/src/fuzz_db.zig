@@ -60,6 +60,13 @@ pub const DbTarget = struct {
         self.txn = null;
     }
 
+    /// Returns whether it committed anything. The contents never change.
+    pub fn compact(self: *DbTarget) anyerror!bool {
+        const before = self.db.meta.txn;
+        _ = try self.db.compact(.{ .max_pages = 64 });
+        return self.db.meta.txn != before;
+    }
+
     fn scanAll(txn: *Txn, c: *fuzz.Collector) anyerror!void {
         var cur = txn.cursor();
         defer cur.deinit();

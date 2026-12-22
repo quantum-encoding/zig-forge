@@ -184,8 +184,7 @@ on the same transaction or cursor.
 
 ## 11. Not supported
 
-Approximate nearest-neighbour indexes, file compaction (the file never shrinks; free pages are
-reused), encryption, secondary indexes beyond the vector and text indexes,
+Approximate nearest-neighbour indexes, encryption, secondary indexes beyond the vector and text indexes,
 SQL, `mmap` reads, dirty-page spilling, nested transactions, named sub-databases (namespaces are
 key prefixes, §9).
 
@@ -248,7 +247,8 @@ Under the `INIT` lock (waiting up to 30 s for another opener, then `error.Locked
    first process cannot burn an id, so it publishes with `inflight` set and the first writer does it.
 3. Otherwise the record must be valid and its nonce must be locked by another open file; if not, the
    lock file beside this name is not the live one (the file was opened through another link, or the
-   lock file was deleted): `error.LockFileMismatch`.
+   lock file was deleted): `error.LockFileMismatch`. Processes do not take `INIT` to leave, so if by
+   then nobody holds a session any more, this is a first open after all (step 2).
 4. Lock `SESSION` + nonce, release `INIT`.
 
 ### 12.3 Reading
@@ -321,3 +321,38 @@ with `error.LockingUnsupported` when:
 
 `.unlocked` skips all of it for a caller who knows better. A zig_db from before this section takes no
 locks: do not run one against a file that newer processes have open.
+
+## 13. Shrinking the file
+
+Ordinary commits reuse free pages and never shorten the file. `Db.compact` moves live pages from the
+end of the file into free pages nearer the start and cuts the end off, as a series of ordinary write
+transactions; other writers may run between them and readers never stop.
+
+Each round is one transaction with id *W*:
+
+1. **Move.** With *L* pages in use, every tree page at or past a cut just above *L* is copied to the
+   lowest reusable page below the cut, and its parents with it (copy on write, §4). A value in
+   overflow pages moves to the lowest free run that holds all of it. A round holds at most
+   `max_pages` pages in memory and stops moving before it would have to extend the file.
+2. **Trim.** If the last pages of the file are all *reusable* (freed by a commit *T* <= *W-1* that
+   no snapshot in any process predates, §7 and §12.4), the new metapage's `page_count` ends before
+   them and the freelist does not list them. Pages freed by *W* itself, or still visible to some
+   snapshot, stop the trim; a later round takes them.
+3. Commit as in §4, publish, and then, **still holding the writer lock**, truncate the file to
+   `page_count` pages.
+
+It ends when neither kind of move, nor a trim, makes the file shorter. An open snapshot older than the
+moves keeps the old copies in place: `compact` reports `blocked_by_readers` and can be run again.
+
+Why this is safe:
+
+- A trimmed page is not reachable from commit *W-1* (it was free there and reusable), so a crash at any
+  point, including one that makes the truncation durable but not *W*, falls back to a state that does
+  not need it. *W-1* may then claim more pages than the file has: they are free, read as zero, and
+  come back when written.
+- No snapshot can see a trimmed page; that is what "reusable" means.
+- A later transaction that grows the file again writes the new pages before its `sync`; if the medium
+  reorders the truncation after them, the missing pages fail that transaction's validation (§5).
+- Truncating after releasing the writer lock could cut off pages another process has just written, so
+  a process that dies between commit and truncation leaves a longer file, which is harmless; the next
+  `compact` cuts it.

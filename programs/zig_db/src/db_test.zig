@@ -5,6 +5,7 @@ const db_mod = @import("db.zig");
 const Db = db_mod.Db;
 const MemStorage = @import("storage.zig").MemStorage;
 const file = @import("file.zig");
+const page = @import("page.zig");
 const builtin = @import("builtin");
 
 /// A unique path under $TMPDIR (never inside the repo).
@@ -266,4 +267,178 @@ test "db: readers on other threads always see one whole commit" {
     try std.testing.expectEqual(@as(u64, 0), s.errors.load(.seq_cst));
     try std.testing.expectEqual(@as(u64, 0), s.torn.load(.seq_cst));
     try std.testing.expect(s.snapshots.load(.seq_cst) > 0);
+}
+
+/// Every key, its value checked; returns how many there are.
+fn checkAll(db: *Db) !u64 {
+    var r = try db.beginRead();
+    defer r.end();
+    var c = r.cursor();
+    defer c.deinit();
+    var n: u64 = 0;
+    var e = try c.first();
+    while (e) |kv| : (e = try c.next()) {
+        n += 1;
+        for (kv.value) |b| if (b != kv.key[kv.key.len - 1]) return error.WrongData;
+    }
+    return n;
+}
+
+fn fillAndThin(db: *Db, seed: u64, keys: u32, keep_one_in: u32, big_every: u32) !u64 {
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    var kb: [16]u8 = undefined;
+    var vb: [20_000]u8 = undefined;
+    var i: u32 = 0;
+    while (i < keys) {
+        var w = try db.beginWrite();
+        const end = @min(i + 1000, keys);
+        while (i < end) : (i += 1) {
+            const k = try std.fmt.bufPrint(&kb, "k{d:0>7}", .{i *% 7919 % keys});
+            const len = if (big_every != 0 and i % big_every == 0) 1100 + r.uintLessThan(usize, 18_000) else r.uintLessThan(usize, 300);
+            @memset(vb[0..len], k[k.len - 1]);
+            try w.put(k, vb[0..len]);
+        }
+        try w.commit();
+    }
+    var w = try db.beginWrite();
+    var left: u64 = 0;
+    i = 0;
+    while (i < keys) : (i += 1) {
+        if (r.uintLessThan(u32, keep_one_in) == 0) {
+            left += 1;
+        } else _ = try w.delete(try std.fmt.bufPrint(&kb, "k{d:0>7}", .{i}));
+    }
+    try w.commit();
+    return left;
+}
+
+test "compact: the file shrinks to what it holds, and holds it" {
+    const a = std.testing.allocator;
+    for ([_]u32{ 0, 5 }) |big_every| {
+        var mem = MemStorage.init(a);
+        defer mem.deinit();
+        const db = try Db.open(a, mem.storage(), .{});
+        defer db.close();
+        const want = try fillAndThin(db, 3, 20_000, 10, big_every);
+        const r = try db.compact(.{});
+        try std.testing.expect(!r.blocked_by_readers and !r.truncate_failed);
+        try std.testing.expectEqual(want, try checkAll(db));
+        const live = db.meta.page_count - db.meta.free_count;
+        // Little is left free, and the file ends where the database does.
+        try std.testing.expect(r.pages_after < r.pages_before / 3);
+        try std.testing.expect(r.pages_after <= live + live / 16 + 32);
+        try std.testing.expectEqual(r.pages_after * 4096, mem.bytes.items.len);
+        // Still a working database, also after a reopen.
+        var w = try db.beginWrite();
+        try w.put("x", "xx");
+        try w.commit();
+        const again = try Db.open(a, mem.storage(), .{ .read_only = true });
+        defer again.close();
+        try std.testing.expectEqual(want + 1, try checkAll(again));
+    }
+}
+
+test "compact: an open snapshot keeps its pages; the space comes back after it ends" {
+    const a = std.testing.allocator;
+    var mem = MemStorage.init(a);
+    defer mem.deinit();
+    const db = try Db.open(a, mem.storage(), .{ .cache_pages = 0 });
+    defer db.close();
+    const want = try fillAndThin(db, 4, 6000, 8, 9);
+    var old = try db.beginRead();
+    const r = try db.compact(.{ .max_pages = 200 });
+    try std.testing.expect(r.blocked_by_readers);
+    var c = old.cursor();
+    var n: u64 = 0;
+    var e = try c.first();
+    while (e) |_| : (e = try c.next()) n += 1;
+    c.deinit();
+    try std.testing.expectEqual(want, n);
+    old.end();
+    const s = try db.compact(.{});
+    try std.testing.expect(!s.blocked_by_readers and s.pages_after < r.pages_after);
+    try std.testing.expectEqual(want, try checkAll(db));
+}
+
+test "compact: an empty and a full database are left as they are" {
+    const a = std.testing.allocator;
+    var mem = MemStorage.init(a);
+    defer mem.deinit();
+    const db = try Db.open(a, mem.storage(), .{});
+    defer db.close();
+    _ = try db.compact(.{});
+    const n = try fillAndThin(db, 5, 3000, 1, 7);
+    const before = db.meta.page_count;
+    const r = try db.compact(.{});
+    try std.testing.expect(r.pages_after <= before);
+    try std.testing.expectEqual(n, try checkAll(db));
+}
+
+/// A file whose branch pages all share their children: 200^12 paths in 14 pages.
+fn sharedChildren(mem: *MemStorage, tree_txn: u64) !void {
+    const st = mem.storage();
+    const depth = 12;
+    var buf: page.Page = undefined;
+    var cell: [page.max_cell]u8 = undefined;
+    for (0..depth) |d| {
+        const no = 2 + d;
+        page.initNode(&buf, if (d + 1 < depth) .branch else .leaf, no, tree_txn);
+        if (d + 1 < depth) for (0..150) |i| {
+            const key = [2]u8{ @intCast(i), 1 };
+            _ = page.insertCell(&buf, i, page.buildBranchCell(&cell, if (i == 0) "" else &key, .{ .pgno = no + 1, .txn = tree_txn }));
+        };
+        page.seal(&buf);
+        try st.write(&buf, no * page.size);
+    }
+    @memset(&buf, 0);
+    page.initHeader(&buf, .freelist, 900, 7);
+    page.setCount(&buf, 400);
+    for (0..400) |i| page.setFreeAt(&buf, i, 100 + i);
+    page.seal(&buf);
+    try st.write(&buf, 900 * page.size);
+    page.writeMeta(&buf, 1, .{ .txn = 7, .root = .{ .pgno = 2, .txn = tree_txn }, .free = .{ .pgno = 900, .txn = 7 }, .free_count = 400, .page_count = 1000, .entries = 1 });
+    try st.write(&buf, page.size);
+}
+
+test "hostile file: shared children end as Corrupt, not as an endless walk" {
+    const a = std.testing.allocator;
+    {
+        // Written by the last commit: open walks it.
+        var mem = MemStorage.init(a);
+        defer mem.deinit();
+        try sharedChildren(&mem, 7);
+        try std.testing.expectError(error.Corrupt, Db.open(a, mem.storage(), .{}));
+    }
+    // Written earlier: open does not look, compact does.
+    var mem = MemStorage.init(a);
+    defer mem.deinit();
+    try sharedChildren(&mem, 3);
+    const db = try Db.open(a, mem.storage(), .{});
+    defer db.close();
+    try std.testing.expectError(error.Corrupt, db.compact(.{}));
+}
+
+test "hostile file: metapages with ids or sizes near the integer limits are refused" {
+    const a = std.testing.allocator;
+    for ([_]page.Meta{
+        .{ .txn = std.math.maxInt(u64) },
+        .{ .txn = page.max_txn + 1 },
+        .{ .txn = 5, .page_count = std.math.maxInt(u64) },
+    }) |m| {
+        var mem = MemStorage.init(a);
+        defer mem.deinit();
+        var buf: page.Page = undefined;
+        page.writeMeta(&buf, 0, m);
+        try mem.storage().write(&buf, 0);
+        try mem.storage().truncate(16 * page.size);
+        try std.testing.expectError(error.Corrupt, Db.open(a, mem.storage(), .{}));
+    }
+    // The last id that is still accepted leaves no room for another commit.
+    var mem = MemStorage.init(a);
+    defer mem.deinit();
+    var buf: page.Page = undefined;
+    page.writeMeta(&buf, 0, .{ .txn = page.max_txn });
+    try mem.storage().write(&buf, 0);
+    try std.testing.expectError(error.Corrupt, Db.open(a, mem.storage(), .{}));
 }

@@ -85,3 +85,16 @@ One line each: the question, the choice, why.
 - **`read_only` no longer creates a missing file.** It fails with `error.FileNotFound`.
 - **Detecting fork?** `getpid` at begin and commit. Two live processes never share a pid, so at most
   one can pass the check for a given open file, and that is what the exclusion needs.
+
+## Shrinking (SPEC §13)
+
+- **Move pages in place, or copy into a new file and rename?** In place. A rename leaves every other
+  process on the old inode, needs twice the space, and loses writes made meanwhile.
+- **Trim at every commit?** No, only in `compact`: cutting and regrowing the file costs metadata
+  writes in each `fsync`, and steady workloads reuse the space anyway.
+- **Which pages go where?** Lowest free page first, values in overflow runs before single pages
+  (single pages would break up the runs). No attempt to repack half-empty tree pages.
+- **Truncate before or after the commit is durable?** Either is crash-safe; after, because then a
+  failed commit has changed nothing.
+- **A failed truncation?** Reported in the result, not as an error: the commit is durable and the
+  database correct, only longer.

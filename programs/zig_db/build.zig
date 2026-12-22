@@ -91,52 +91,40 @@ pub fn build(b: *std.Build) void {
             linux_step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("linux/{s}", .{triple}) } } }).step);
     }
 
-    // Mutation tests (MUTATIONS.md): each deliberate fault must turn the fuzzer red.
-    const mutants_step = b.step("mutants", "Build the fuzzer with each deliberate fault; every one must fail");
-    const mutant_bins = b.step("mutant-bins", "Install the mutant fuzzers to zig-out/mutants");
-    const mutants = [_][]const u8{ "skip_fsync", "meta_after_fsync", "skip_checksum", "reuse_reader_pages", "same_meta_slot", "no_txn_burn" };
-    for (mutants) |m| {
-        const mo = b.addOptions();
-        mo.addOption([]const u8, "mutation", m);
-        const mm = b.createModule(.{
-            .root_source_file = b.path("src/fuzz_main.zig"),
-            .target = target,
-            .optimize = Optimize.ReleaseSafe,
-            .link_libc = if (is_linux) false else null,
-        });
-        mm.addImport("zig_db_options", mo.createModule());
-        const exe = b.addExecutable(.{ .name = b.fmt("zig-db-fuzz-{s}", .{m}), .root_module = mm, .use_llvm = true });
-        const run = b.addRunArtifact(exe);
-        run.addArgs(&.{ "--seed", "1", "--seeds", "200", "--ops", "20000" });
+    // Mutation tests (MUTATIONS.md): each deliberate fault must turn its test red. One
+    // binary of each kind takes the fault as an argument.
+    const mutants_step = b.step("mutants", "Run the fuzzers and the process test with each deliberate fault; every one must fail");
+    const mo = b.addOptions();
+    mo.addOption([]const u8, "mutation", "selectable");
+    const mutant_options = mo.createModule();
+    const mutant_mod = b.createModule(.{
+        .root_source_file = b.path("src/fuzz_main.zig"),
+        .target = target,
+        .optimize = Optimize.ReleaseSafe,
+        .link_libc = if (is_linux) false else null,
+    });
+    mutant_mod.addImport("zig_db_options", mutant_options);
+    const mutant_exe = b.addExecutable(.{ .name = "zig-db-mutants", .root_module = mutant_mod, .use_llvm = true });
+    const engine_faults = [_][]const u8{ "skip_fsync", "meta_after_fsync", "skip_checksum", "reuse_reader_pages", "same_meta_slot", "no_txn_burn", "trim_pending_pages", "truncate_short" };
+    for (engine_faults) |m| {
+        const run = b.addRunArtifact(mutant_exe);
+        run.addArgs(&.{ "--mutation", m, "--seed", "1", "--seeds", "200", "--ops", "20000" });
         run.expectExitCode(1);
         mutants_step.dependOn(&run.step);
-        mutant_bins.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "mutants" } } }).step);
     }
-
     // Faults in the multi-process protocol, against simulated processes.
-    const multi_mutants = [_][]const u8{ "reuse_reader_pages", "ignore_foreign_pins", "no_pin_recheck", "no_inflight_mark", "publish_before_sync", "no_writer_lock", "no_handoff_reload", "ignore_free_tags", "no_takeover_burn" };
-    for (multi_mutants) |m| {
-        const mo = b.addOptions();
-        mo.addOption([]const u8, "mutation", m);
-        const mm = b.createModule(.{
-            .root_source_file = b.path("src/fuzz_main.zig"),
-            .target = target,
-            .optimize = Optimize.ReleaseSafe,
-            .link_libc = if (is_linux) false else null,
-        });
-        mm.addImport("zig_db_options", mo.createModule());
-        const exe = b.addExecutable(.{ .name = b.fmt("zig-db-multi-{s}", .{m}), .root_module = mm, .use_llvm = true });
-        const run = b.addRunArtifact(exe);
-        run.addArgs(&.{ "--multi", "1", "--seed", "1", "--seeds", "400", "--ops", "3000" });
+    const multi_faults = [_][]const u8{ "reuse_reader_pages", "ignore_foreign_pins", "no_pin_recheck", "no_inflight_mark", "publish_before_sync", "no_writer_lock", "no_handoff_reload", "ignore_free_tags", "no_takeover_burn", "trim_pending_pages", "truncate_after_unlock", "truncate_short" };
+    for (multi_faults) |m| {
+        const run = b.addRunArtifact(mutant_exe);
+        run.addArgs(&.{ "--mutation", m, "--multi", "1", "--seed", "1", "--seeds", "400", "--ops", "3000" });
         run.expectExitCode(1);
         mutants_step.dependOn(&run.step);
     }
-    // Faults only real files, links and forks can show.
+    // Faults only real files, links and forks can show (0 s: without the random stress).
+    const mutant_proc = procExe(b, target, mutant_options);
     for ([_][]const u8{ "ignore_foreign_pins", "trust_stale_lock_file", "skip_fork_check" }) |m| {
-        const mo = b.addOptions();
-        mo.addOption([]const u8, "mutation", m);
-        const run = b.addRunArtifact(procExe(b, target, mo.createModule()));
-        run.addArg("0");
+        const run = b.addRunArtifact(mutant_proc);
+        run.addArgs(&.{ "0", "1", b.graph.environ_map.get("TMPDIR") orelse "/tmp", m });
         run.expectExitCode(1);
         mutants_step.dependOn(&run.step);
     }

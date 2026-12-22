@@ -35,6 +35,10 @@ pub fn main(init: std.process.Init) !u8 {
         const a = argv[ai];
         if (ai + 1 >= argv.len) return usage();
         const v = argv[ai + 1];
+        if (std.mem.eql(u8, a, "--mutation")) {
+            if (!mutation.select(v)) return usage();
+            continue;
+        }
         const n = std.fmt.parseInt(u64, v, 0) catch return usage();
         if (std.mem.eql(u8, a, "--seed")) seed = n else if (std.mem.eql(u8, a, "--seeds")) seeds = n else if (std.mem.eql(u8, a, "--ops")) ops = n else if (std.mem.eql(u8, a, "--multi")) multi = n else return usage();
     }
@@ -50,7 +54,7 @@ pub fn main(init: std.process.Init) !u8 {
         f.progress = progress;
         f.run() catch |e| {
             if (e == error.FuzzFailed) {
-                std.debug.print("FUZZ FAIL {s}\nreproduce: zig build fuzz -Dmutation={t} -- --seed {d} --seeds 1 --ops {d}\n", .{ f.failureMessage(), mutation.active, s, ops });
+                std.debug.print("FUZZ FAIL {s}\nreproduce: zig build fuzz -Dmutation=selectable -- --mutation {t} --seed {d} --seeds 1 --ops {d}\n", .{ f.failureMessage(), mutation.current(), s, ops });
                 return 1;
             }
             return e;
@@ -62,26 +66,26 @@ pub fn main(init: std.process.Init) !u8 {
     std.debug.print(
         \\FUZZ PASS seeds {d}..{d} in {d:.1}s
         \\  ops {d}: puts {d} deletes {d} gets {d} scans {d} range scans {d}
-        \\  commits {d} aborts {d} reopens {d} reader checks {d}
+        \\  commits {d} aborts {d} reopens {d} reader checks {d} compactions {d}
         \\  power losses {d}: recovered in-flight {d}, recovered last {d}
         \\  bit flips {d}: detected {d}, harmless {d}, fell back {d}
         \\  data loss {d}, undetected corruption {d}
         \\
     , .{
-        seed,                        seed + seeds - 1,      secs,
-        total.ops,                   total.puts,            total.deletes,
-        total.gets,                  total.scans,           total.range_scans,
-        total.commits,               total.aborts,          total.reopens,
-        total.reader_checks,         total.crashes,         total.recovered_inflight,
-        total.recovered_last,        total.flips,           total.flips_detected,
-        total.flips_harmless,        total.flips_fell_back, total.data_loss,
-        total.undetected_corruption,
+        seed,                     seed + seeds - 1,            secs,
+        total.ops,                total.puts,                  total.deletes,
+        total.gets,               total.scans,                 total.range_scans,
+        total.commits,            total.aborts,                total.reopens,
+        total.reader_checks,      total.compactions,           total.crashes,
+        total.recovered_inflight, total.recovered_last,        total.flips,
+        total.flips_detected,     total.flips_harmless,        total.flips_fell_back,
+        total.data_loss,          total.undetected_corruption,
     });
     return 0;
 }
 
 fn multiFailed(msg: []const u8) void {
-    std.debug.print("FUZZ FAIL {s}\nreproduce: add -Dmutation={t} and --multi 1\n", .{ msg, mutation.active });
+    std.debug.print("FUZZ FAIL {s}\nreproduce: zig build fuzz -Dmutation=selectable -- --mutation {t} --multi 1 --seed ... --ops ...\n", .{ msg, mutation.current() });
 }
 
 fn runMulti(gpa: std.mem.Allocator, seed: u64, seeds: u64, ops: u64) !u8 {
@@ -96,6 +100,6 @@ fn runMulti(gpa: std.mem.Allocator, seed: u64, seeds: u64, ops: u64) !u8 {
 }
 
 fn usage() u8 {
-    std.debug.print("usage: zig-db-fuzz [--seed N] [--seeds K] [--ops M] [--multi 1]\n", .{});
+    std.debug.print("usage: zig-db-fuzz [--seed N] [--seeds K] [--ops M] [--multi 1] [--mutation NAME]\n", .{});
     return 2;
 }

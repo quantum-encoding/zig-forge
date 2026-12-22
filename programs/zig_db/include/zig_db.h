@@ -108,6 +108,12 @@ int zdb_commit(zdb_txn *txn);
 /* Discards a write transaction or ends a read one. Frees `txn`. */
 void zdb_abort(zdb_txn *txn);
 
+/* Shorten the file: move pages into free space and cut off the end, in several write
+ * transactions, each waiting up to wait_ms for another writer. Sizes are in 4096-byte pages;
+ * either pointer may be NULL. Open read transactions keep the pages they need: run it again
+ * after they end. */
+int zdb_compact(zdb_db *db, uint32_t wait_ms, uint64_t *pages_before, uint64_t *pages_after);
+
 int zdb_get(zdb_txn *txn, const void *key, size_t klen, const void **val, size_t *vlen);
 int zdb_put(zdb_txn *txn, const void *key, size_t klen, const void *val, size_t vlen);
 /* ZDB_NOTFOUND if the key was absent. */

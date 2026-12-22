@@ -77,6 +77,9 @@ int main(void) {
     if (found != 1 || hits[0].id != 7 || !(hits[0].score > 0)) return 9;
     if (zdb_vec_search(r, "nope", v1, 3, ZDB_COSINE, hits, 4, &found) != ZDB_ENOINDEX) return 10;
     zdb_abort(r);
+    uint64_t before = 0, after = 0;
+    CHECK(zdb_compact(db, 0, &before, &after));
+    if (before == 0 || after == 0 || after > before) return 12;
     zdb_close(db);
 
     /* Reopen read-only: the commit is on disk. */

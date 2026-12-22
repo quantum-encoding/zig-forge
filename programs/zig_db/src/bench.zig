@@ -167,6 +167,38 @@ pub fn main(init: std.process.Init) !void {
         out("begin + one get + end ({s}): {d:.2} us; empty write transaction: {d:.2} us\n", .{ mode, seconds(rt) * 1e6 / reps, seconds(wt) * 1e6 / reps });
     }
 
+    // ---- shrinking ----------------------------------------------------------------
+    if (@hasDecl(Db, "compact")) for ([_]usize{ 100, 6000 }) |vlen| {
+        const path = tmpPath("compact");
+        remove(path);
+        defer remove(path);
+        const db = try Db.openPath(a, path, .{ .sync = .fsync });
+        defer db.close();
+        const keys: u64 = if (vlen == 100) 200_000 else 10_000;
+        const val = try a.alloc(u8, vlen);
+        defer a.free(val);
+        @memset(val, 'c');
+        var i: u64 = 0;
+        while (i < keys) {
+            var w = try db.beginWrite();
+            const end = i + 5000;
+            while (i < end) : (i += 1) try w.put(key(&kb, scramble(i, keys)), val);
+            try w.commit();
+        }
+        var w = try db.beginWrite();
+        i = 0;
+        while (i < keys) : (i += 1) if (i % 10 != 3) {
+            _ = try w.delete(key(&kb, scramble(i, keys)));
+        };
+        try w.commit();
+        const before = fileSize(path);
+        const t0 = clock.nowNs();
+        const r = try db.compact(.{});
+        const dt = clock.nowNs() - t0;
+        const mib = 1024.0 * 1024.0;
+        out("compact, {d} B values, 90% deleted: {d:.1} -> {d:.1} MiB in {d:.0} ms ({d} pages moved, {d} rounds)\n", .{ vlen, @as(f64, @floatFromInt(before)) / mib, @as(f64, @floatFromInt(fileSize(path))) / mib, seconds(dt) * 1e3, r.moved, r.rounds });
+    };
+
     // ---- vector search --------------------------------------------------------------
     {
         const path = tmpPath("vec");
