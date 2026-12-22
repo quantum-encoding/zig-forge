@@ -1,2 +1,3 @@
 # Database files a crashed self-test or bench run could leave behind.
 *.db
+*.db-lock

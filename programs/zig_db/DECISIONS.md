@@ -49,3 +49,39 @@ One line each: the question, the choice, why.
   from a corrupt one; a normal open makes no `lseek`.
 - **Self-test memory without `munmap`?** A size-class allocator over anonymous `mmap` that
   recycles freed blocks and never unmaps.
+
+## Several processes (SPEC §12)
+
+- **Reader table in shared memory, or locks as the table?** Locks. A read transaction on commit *T*
+  is a shared lock on byte `PIN + T`; the writer asks the kernel for the lowest locked byte. LMDB's
+  mapped table needs robust mutexes, slot clean-up after a kill, and pid checks that pid reuse
+  defeats; a lock needs none of it, because the kernel ends it with the process. Cost: about four
+  system calls per read transaction, none per `get`.
+- **OFD locks or POSIX `fcntl` locks?** OFD. POSIX locks vanish when *any* descriptor of the file is
+  closed anywhere in the process and do not exclude two `Db`s in one process. Linux has OFD locks
+  since 3.15; Darwin's SDK exposes the same commands and they were tested here.
+- **Lock the database file or a lock file?** The database file, so hard links and symlinks cannot give
+  two writers two different locks (a known way to corrupt SQLite files). Only the record lives in the
+  side file, and a live nonce ties it to the locks, so a stale or foreign side file is detected.
+- **Why a side file at all?** Two facts must outlive a dead writer: which commit is known durable, and
+  whether pages were being written. Metapages cannot say the first (a metapage is readable by other
+  processes before its `sync` returns), and in the database file the record would add a page to every
+  `fsync`.
+- **Map the lock file?** No. `pread`/`pwrite` of 256 bytes is cheap, cannot raise `SIGBUS`, and works
+  where shared mappings are not coherent.
+- **Interrupted commit: finish it or drop it?** Drop it while others live: the previous commit is
+  known durable, the attempt is not, and after a failed `fsync` Linux may report the next one as
+  successful without the data.
+- **Freed-at tags in the freelist, or treat every page as freed just now after a hand-off?** Tags.
+  Without them two writers taking turns under a steady stream of overlapping readers never reuse a
+  page and the file grows without bound. They sit where version 1 readers do not look, so the format
+  version stays 1 and files move both ways.
+- **Default mode?** `.shared`: opening one file twice used to be an undetected way to corrupt it.
+  `.exclusive` keeps the old per-transaction cost and still refuses a second process.
+- **Block in `beginWrite`?** No: it fails at once, as before. `beginWriteWait` polls with a deadline;
+  a blocking lock call could not honour one on Linux.
+- **Unknown filesystem?** Refuse by an allow-list on Linux. A lock test alone passes on network mounts
+  where another host's cache is not coherent.
+- **`read_only` no longer creates a missing file.** It fails with `error.FileNotFound`.
+- **Detecting fork?** `getpid` at begin and commit. Two live processes never share a pid, so at most
+  one can pass the check for a given open file, and that is what the exclusion needs.

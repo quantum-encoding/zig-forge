@@ -11,6 +11,10 @@ const Storage = @import("storage.zig").Storage;
 const mutation = @import("mutation.zig");
 const file = @import("file.zig");
 const sort = @import("sort.zig");
+const locks_mod = @import("locks.zig");
+const Locks = locks_mod.Locks;
+const share_mod = @import("share.zig");
+const Share = share_mod.Share;
 
 pub const Error = error{
     /// A page failed its checksum or identity check, or the structure is inconsistent.
@@ -25,7 +29,7 @@ pub const Error = error{
     ValueTooLarge,
     /// Write on a read transaction or a read-only database.
     ReadOnly,
-    /// Another write transaction is open on this `Db`.
+    /// Another write transaction is open, on this `Db` or in another process.
     WriterActive,
     /// Every reader slot is taken (`Options.max_readers`).
     TooManyReaders,
@@ -35,10 +39,31 @@ pub const Error = error{
     TxnClosed,
     /// An operation inside this write transaction failed; it can only be aborted.
     TxnFailed,
+    /// The file is open exclusively elsewhere, or is open and exclusive access was asked for.
+    Locked,
+    /// This filesystem or kernel cannot keep several processes apart (SPEC §12.6).
+    LockingUnsupported,
+    /// `<path>-lock` is not the one the processes using this file share (SPEC §12.2).
+    LockFileMismatch,
+    /// The file or its lock file was replaced while open; reopen.
+    SessionLost,
+    /// The `Db` was opened by this process's parent; open it again here (SPEC §12.5).
+    Forked,
+};
+
+pub const Access = enum {
+    /// Any number of processes: one writes at a time, the others read (SPEC §12).
+    shared,
+    /// This `Db` is the only one; a second open fails with `error.Locked`.
+    exclusive,
+    /// No locks. The caller guarantees that one `Db` at a time uses the file.
+    unlocked,
 };
 
 pub const Options = struct {
     read_only: bool = false,
+    /// Who else may use the file (`openPath` only; `open` takes no locks).
+    access: Access = .shared,
     /// What `sync` means for `openPath` (SPEC §6).
     sync: file.SyncMode = .full,
     /// Concurrent read transactions.
@@ -61,8 +86,7 @@ pub const Recovery = struct {
 
 pub const max_depth = 32;
 const ra_pages = 16;
-/// Page numbers at or past this are corrupt (their byte offset would not fit an i64).
-const max_pgno: u64 = 1 << 50;
+const max_pgno = page.max_pgno;
 /// User keys are stored behind a one-byte namespace (§9).
 pub const max_user_key = page.max_key - 1;
 pub const max_value = page.max_value;
@@ -195,6 +219,16 @@ const Pool = struct {
 
 const Pending = struct { txn: u64, pages: std.ArrayList(u64) };
 
+/// A free page and the commit that freed it.
+const Aged = struct {
+    txn: u64,
+    pgno: u64,
+
+    fn less(_: void, a: Aged, b: Aged) bool {
+        return if (a.txn != b.txn) a.txn < b.txn else a.pgno < b.pgno;
+    }
+};
+
 // ---- Db -----------------------------------------------------------------------------
 
 pub const Db = struct {
@@ -228,41 +262,99 @@ pub const Db = struct {
     pub_entries: std.atomic.Value(u64) = .init(0),
     readers: []std.atomic.Value(u64) = &.{},
 
+    /// Set when the file is locked (shared or exclusive access).
+    locks: ?Locks = null,
+    /// Set in shared access: the other processes' side of everything above.
+    share: ?Share = null,
+
     /// Called when the Db is closed (owners of the storage, e.g. `openPath`).
     on_close: ?*const fn (ctx: *anyopaque, allocator: std.mem.Allocator) void = null,
     on_close_ctx: ?*anyopaque = null,
 
+    /// Open over a caller's storage, with no locks: the caller guarantees that this is the
+    /// only `Db` using it.
     pub fn open(allocator: std.mem.Allocator, storage: Storage, opts: Options) Error!*Db {
+        const db = try create(allocator, storage, opts);
+        errdefer db.destroy();
+        try db.openAlone();
+        return db;
+    }
+
+    /// Open over a storage whose users coordinate through `l` (SPEC §12).
+    pub fn openLocked(allocator: std.mem.Allocator, storage: Storage, l: Locks, opts: Options) Error!*Db {
+        const db = try create(allocator, storage, opts);
+        // `destroy` drops every lock taken so far.
+        errdefer db.destroy();
+        db.locks = l;
+        try Share.enterInit(l);
+        if (!mutation.is(.skip_lock_probe) and !try l.enforced(share_mod.init_byte)) return error.LockingUnsupported;
+        const others = try Share.othersOpen(l);
+        if (opts.access == .exclusive) {
+            if (others) return error.Locked;
+            try Share.takeExclusive(l);
+            try db.openAlone();
+        } else {
+            db.share = try Share.init(allocator, l, db.readers.len);
+            const sh = &db.share.?;
+            if (others) {
+                // `meta.txn` stays 0, so the first write transaction loads the metapage.
+                const rec = try sh.joinSession();
+                db.recovery.txn = rec.txn;
+            } else {
+                try db.openAlone();
+                // Without a burnt id the first writer has to do it, as after a crash (§12.2).
+                try sh.startSession(db.record(db.meta, if (opts.read_only) db.meta.txn + 1 else 0));
+            }
+        }
+        Share.leaveInit(l);
+        return db;
+    }
+
+    fn create(allocator: std.mem.Allocator, storage: Storage, opts: Options) Error!*Db {
         const db = try allocator.create(Db);
         db.* = .{ .allocator = allocator, .storage = storage, .opts = opts };
         errdefer db.destroy();
         db.readers = try allocator.alloc(std.atomic.Value(u64), @max(opts.max_readers, 1));
         for (db.readers) |*r| r.* = .init(reader_free);
         db.shared = try Shared.init(allocator, opts.cache_pages);
-        try db.recover();
-        if (!opts.read_only and !mutation.is(.no_txn_burn)) try db.burnTxnId();
-        db.publish();
         return db;
+    }
+
+    /// Recover the file with nobody else using it.
+    fn openAlone(db: *Db) Error!void {
+        try db.recover();
+        if (!db.opts.read_only and !mutation.is(.no_txn_burn)) try db.burnTxnId();
+        db.publish();
     }
 
     pub const OpenPathError = Error || file.OpenError;
 
-    /// Open or create the database file at `path`. `close` closes the file.
+    const PathOwner = struct { fs: file.FileStorage, locks: locks_mod.FileLocks };
+
+    /// Open the database file at `path`, creating it unless `read_only`. In shared access
+    /// `<path>-lock` appears beside it. `close` closes both.
     pub fn openPath(allocator: std.mem.Allocator, path: []const u8, opts: Options) OpenPathError!*Db {
-        const fs = try allocator.create(file.FileStorage);
-        errdefer allocator.destroy(fs);
-        fs.* = try file.FileStorage.open(path, opts.sync);
-        errdefer fs.close();
-        const db = try open(allocator, fs.storage(), opts);
+        const own = try allocator.create(PathOwner);
+        errdefer allocator.destroy(own);
+        own.fs = if (opts.read_only) try file.FileStorage.openExisting(path, opts.sync) else try file.FileStorage.open(path, opts.sync);
+        errdefer own.fs.close();
+        own.locks = .none;
+        if (opts.access != .unlocked) own.locks = try locks_mod.FileLocks.open(path, own.fs.fd, opts.access == .shared);
+        errdefer own.locks.close();
+        const db = if (opts.access == .unlocked)
+            try open(allocator, own.fs.storage(), opts)
+        else
+            try openLocked(allocator, own.fs.storage(), own.locks.locks(), opts);
         db.on_close = closeFile;
-        db.on_close_ctx = fs;
+        db.on_close_ctx = own;
         return db;
     }
 
     fn closeFile(ctx: *anyopaque, allocator: std.mem.Allocator) void {
-        const fs: *file.FileStorage = @ptrCast(@alignCast(ctx));
-        fs.close();
-        allocator.destroy(fs);
+        const own: *PathOwner = @ptrCast(@alignCast(ctx));
+        own.locks.close();
+        own.fs.close();
+        allocator.destroy(own);
     }
 
     /// Release memory. No I/O. Every transaction must be finished first.
@@ -277,6 +369,9 @@ pub const Db = struct {
 
     fn destroy(db: *Db) void {
         const a = db.allocator;
+        // A forked child's copy must not drop the locks its parent still relies on.
+        if (db.locks) |l| if (l.owned()) Share.leave(l);
+        if (db.share) |*sh| sh.deinit(a);
         db.free_ready.deinit(a);
         for (db.free_pending.items) |*p| p.pages.deinit(a);
         db.free_pending.deinit(a);
@@ -290,10 +385,20 @@ pub const Db = struct {
 
     /// Number of keys in the latest commit (all namespaces).
     pub fn entryCount(db: *Db) u64 {
+        if (db.share) |*sh| if (sh.read()) |rec| return rec.entries else |_| {};
         return db.snapshot().entries;
     }
 
+    fn checkProcess(db: *const Db) Error!void {
+        if (db.locks) |l| if (!mutation.is(.skip_fork_check) and !l.owned()) return error.Forked;
+    }
+
+    fn record(_: *const Db, m: Meta, inflight: u64) share_mod.Record {
+        return .{ .nonce = 0, .inflight = inflight, .txn = m.txn, .root = m.root, .entries = m.entries, .page_count = m.page_count };
+    }
+
     pub fn beginRead(db: *Db) Error!Txn {
+        try db.checkProcess();
         var slot_index: ?usize = null;
         for (db.readers, 0..) |*r, i| {
             if (r.cmpxchgStrong(reader_free, reader_claimed, .seq_cst, .seq_cst) == null) {
@@ -303,8 +408,13 @@ pub const Db = struct {
         }
         const si = slot_index orelse return error.TooManyReaders;
         // Pin, then confirm the pin happened before the writer could move past it (§7).
-        var snap = db.snapshot();
-        while (true) {
+        var snap: Snapshot = undefined;
+        if (db.share) |*sh| {
+            errdefer db.readers[si].store(reader_free, .seq_cst);
+            snap = try pinShared(sh);
+            db.readers[si].store(snap.txn, .seq_cst);
+        } else snap = db.snapshot();
+        while (db.share == null) {
             db.readers[si].store(snap.txn, .seq_cst);
             const again = db.snapshot();
             if (again.txn == snap.txn) break;
@@ -320,11 +430,49 @@ pub const Db = struct {
         };
     }
 
+    /// The published commit, locked against reuse of its pages (SPEC §12.3).
+    fn pinShared(sh: *Share) Error!Snapshot {
+        var rec = try sh.read();
+        while (true) {
+            try sh.pin(rec.txn);
+            const again = sh.read() catch |e| {
+                sh.unpin(rec.txn);
+                return e;
+            };
+            if (again.txn == rec.txn or mutation.is(.no_pin_recheck)) return .{ .txn = rec.txn, .root = rec.root, .entries = rec.entries };
+            sh.unpin(rec.txn);
+            rec = again;
+        }
+    }
+
+    /// `beginWrite`, retried while another write transaction is open, for up to
+    /// `timeout_ms`. Only for a locked `Db` (`openPath`).
+    pub fn beginWriteWait(db: *Db, timeout_ms: u32) Error!Txn {
+        const l = db.locks orelse return db.beginWrite();
+        const start = l.now();
+        var wait: u64 = 50 * std.time.ns_per_us;
+        while (true) {
+            if (db.beginWrite()) |t| return t else |e| if (e != error.WriterActive) return e;
+            const spent = l.now() -% start;
+            const limit = @as(u64, timeout_ms) * std.time.ns_per_ms;
+            if (spent >= limit) return error.WriterActive;
+            l.pause(@min(wait, limit - spent));
+            wait = @min(wait * 2, 5 * std.time.ns_per_ms);
+        }
+    }
+
     pub fn beginWrite(db: *Db) Error!Txn {
+        try db.checkProcess();
         if (db.opts.read_only) return error.ReadOnly;
         if (db.poisoned) return error.Poisoned;
         if (db.writer_active.cmpxchgStrong(false, true, .seq_cst, .seq_cst) != null) return error.WriterActive;
         errdefer db.writer_active.store(false, .seq_cst);
+        if (db.share) |*sh| {
+            if (!try sh.tryWriter() and !mutation.is(.no_writer_lock)) return error.WriterActive;
+        }
+        errdefer if (db.share) |*sh| sh.dropWriter();
+        if (db.share) |*sh| try db.catchUp(sh);
+        if (db.meta.txn >= page.max_txn - 2) return error.Corrupt;
         try db.releasePending();
         return .{
             .db = db,
@@ -336,10 +484,66 @@ pub const Db = struct {
         };
     }
 
+    /// Under the writer lock: bring the writer's state to the published commit (SPEC §12.4).
+    fn catchUp(db: *Db, sh: *Share) Error!void {
+        const rec = try sh.read();
+        sh.seq = rec.seq;
+        if (rec.inflight != 0) return db.takeOver(sh, rec);
+        if (rec.txn == db.meta.txn) return;
+        if (mutation.is(.no_handoff_reload) and db.meta.txn != 0) return;
+        db.meta.txn = 0; // nothing loaded, should any of this fail
+        const found = try db.metaNamed(rec.txn);
+        try db.loadFreelist(found.meta, .shared);
+        db.meta = found.meta;
+        db.meta_slot = found.slot;
+        db.publish();
+    }
+
+    /// The last writer died or failed during its commit. The published commit is intact;
+    /// republish it under an id nobody can have written a page with (SPEC §12.5).
+    fn takeOver(db: *Db, sh: *Share, rec: share_mod.Record) Error!void {
+        db.meta.txn = 0;
+        const found = try db.metaNamed(rec.txn);
+        try db.loadFreelist(found.meta, .shared);
+        var m = found.meta;
+        m.txn = @max(rec.txn, rec.inflight, found.other_txn);
+        if (m.txn >= page.max_txn - 2) return error.Corrupt;
+        m.txn += 1;
+        db.meta_slot = found.slot;
+        if (mutation.is(.no_takeover_burn)) {
+            db.meta = found.meta;
+        } else db.writeMetaAndSync(m) catch |e| {
+            db.meta.txn = 0;
+            return e;
+        };
+        try sh.write(db.record(db.meta, 0));
+        db.publish();
+    }
+
+    const NamedMeta = struct { meta: Meta, slot: u64, other_txn: u64 };
+
+    /// The metapage of commit `txn`, and the id in the other slot (0 if that is invalid).
+    fn metaNamed(db: *Db, txn: u64) Error!NamedMeta {
+        var buf: Page = undefined;
+        var metas: [2]?Meta = undefined;
+        for (&metas, 0..) |*m, slot| {
+            try db.storage.read(&buf, slot * page.size);
+            m.* = page.readMeta(&buf, slot);
+        }
+        for (metas, 0..) |maybe, slot| {
+            const m = maybe orelse continue;
+            if (m.txn != txn) continue;
+            return .{ .meta = m, .slot = slot, .other_txn = if (metas[1 - slot]) |o| o.txn else 0 };
+        }
+        return error.Corrupt;
+    }
+
     /// Move pages freed by commits no open reader can see into `free_ready` (§7).
     fn releasePending(db: *Db) !void {
         var oldest = db.meta.txn;
-        if (!mutation.is(.reuse_reader_pages)) {
+        if (db.share) |*sh| {
+            oldest = try sh.oldestPin(oldest);
+        } else if (!mutation.is(.reuse_reader_pages)) {
             for (db.readers) |*r| {
                 const v = r.load(.seq_cst);
                 if (v != reader_free and v < oldest) oldest = v;
@@ -420,7 +624,7 @@ pub const Db = struct {
                 db.meta = m;
                 db.meta_slot = slot;
                 db.recovery.txn = m.txn;
-                return db.loadFreelist();
+                return db.loadFreelist(m, .alone);
             }
         }
         return error.Corrupt;
@@ -442,6 +646,7 @@ pub const Db = struct {
     /// page is written with it (§5).
     fn burnTxnId(db: *Db) Error!void {
         var m = db.meta;
+        if (m.txn >= page.max_txn - 2) return error.Corrupt;
         m.txn += 1;
         try db.writeMetaAndSync(m);
     }
@@ -512,25 +717,48 @@ pub const Db = struct {
         return true;
     }
 
-    fn loadFreelist(db: *Db) Error!void {
-        const m = db.meta;
+    /// Load the free pages of `m`. `.alone`: nobody else can be reading, so all are
+    /// reusable. `.shared`: other processes may still read some; the tags say which (§12.4).
+    fn loadFreelist(db: *Db, m: Meta, how: enum { alone, shared }) Error!void {
+        const a = db.allocator;
+        db.free_ready.clearRetainingCapacity();
+        db.free_chain.clearRetainingCapacity();
+        for (db.free_pending.items) |*p| p.pages.deinit(a);
+        db.free_pending.clearRetainingCapacity();
+        var aged: std.ArrayList(Aged) = .empty;
+        defer aged.deinit(a);
+
         var buf: Page = undefined;
         var p = m.free;
         var hops: u64 = 0;
+        var total: u64 = 0;
         while (!p.isNone()) : (hops += 1) {
             if (hops > m.page_count or !ptrInBounds(m, p, 1)) return error.Corrupt;
             if (!try db.readVerified(&buf, p, .freelist)) return error.Corrupt;
-            try db.free_chain.append(db.allocator, p.pgno);
+            try db.free_chain.append(a, p.pgno);
             const n = page.count(&buf);
+            const tag: page.FreeTag = if (how == .alone or mutation.is(.ignore_free_tags)) .ready else page.freeTag(&buf);
+            total += n;
             var i: usize = 0;
             while (i < n) : (i += 1) {
-                const no = std.mem.readInt(u64, buf[page.header_size + 8 * i ..][0..8], .little);
+                const no = page.freeAt(&buf, i);
                 if (no < 2 or no >= m.page_count) return error.Corrupt;
-                try db.free_ready.append(db.allocator, no);
+                switch (tag) {
+                    .ready => try db.free_ready.append(a, no),
+                    .none => try aged.append(a, .{ .txn = m.free.txn, .pgno = no }),
+                    .aged => try aged.append(a, .{ .txn = m.free.txn -| page.freeAge(&buf, i), .pgno = no }),
+                }
             }
             p = .{ .pgno = page.next(&buf), .txn = m.free.txn };
         }
-        if (db.free_ready.items.len != m.free_count) return error.Corrupt;
+        if (total != m.free_count) return error.Corrupt;
+
+        sort.heapSort(Aged, aged.items, {}, Aged.less);
+        for (aged.items) |x| {
+            const list = db.free_pending.items;
+            if (list.len == 0 or list[list.len - 1].txn != x.txn) try db.free_pending.append(a, .{ .txn = x.txn, .pages = .empty });
+            try db.free_pending.items[db.free_pending.items.len - 1].pages.append(a, x.pgno);
+        }
     }
 
     const Want = enum { tree, overflow, freelist };
@@ -572,6 +800,10 @@ fn pageOk(buf: *const Page, ptr: Ptr, want: Db.Want) bool {
 
 pub fn overflowPages(len: u64) u64 {
     return (len + page.overflow_capacity - 1) / page.overflow_capacity;
+}
+
+fn pagesFor(n: usize, per_page: usize) usize {
+    return (n + per_page - 1) / per_page;
 }
 
 fn overflowChunk(len: u64, j: u64) u64 {
@@ -1168,6 +1400,7 @@ pub const Txn = struct {
         if (self.writable) return self.abort();
         if (self.done) return;
         self.done = true;
+        if (self.db.share) |*sh| if (sh.locks.owned()) sh.unpin(self.id);
         self.db.readers[self.reader_slot].store(reader_free, .seq_cst);
         self.rlocal.deinit(self.alloc());
         self.freeBuffers();
@@ -1201,6 +1434,7 @@ pub const Txn = struct {
         self.taken.deinit(a);
         self.freeBuffers();
         self.done = true;
+        if (self.db.share) |*sh| if (sh.locks.owned()) sh.dropWriter();
         self.db.writer_active.store(false, .seq_cst);
     }
 
@@ -1212,6 +1446,10 @@ pub const Txn = struct {
             return error.TxnFailed;
         }
         const db = self.db;
+        db.checkProcess() catch |e| {
+            self.abort();
+            return e;
+        };
         if (self.dirty.count() == 0 and self.freed.items.len == 0 and
             self.root.pgno == db.meta.root.pgno and self.root.txn == db.meta.root.txn)
         {
@@ -1232,13 +1470,18 @@ pub const Txn = struct {
 
         // 1. The freelist this commit records: every page not reachable from it (§7).
         try self.freed.appendSlice(a, db.free_chain.items);
+        const tagged = db.share != null;
         var pending_total: usize = 0;
         for (db.free_pending.items) |p| pending_total += p.pages.items.len;
         var n: usize = db.free_ready.items.len + self.loose.items.len + self.freed.items.len + pending_total;
         var chain: std.ArrayList(u64) = .empty;
         defer chain.deinit(a);
         while (true) {
-            const need = (n + page.freelist_capacity - 1) / page.freelist_capacity;
+            const held = self.freed.items.len + pending_total;
+            const need = if (tagged)
+                pagesFor(n - held, page.free_ready_capacity) + pagesFor(held, page.free_aged_capacity)
+            else
+                pagesFor(n, page.freelist_capacity);
             if (chain.items.len >= need) break;
             if (self.loose.pop()) |p| {
                 try chain.append(a, p);
@@ -1269,20 +1512,48 @@ pub const Txn = struct {
             if (no < 2 or no >= self.page_count or (i > 0 and list[i - 1] == no)) return error.Corrupt;
         }
 
+        // Shared mode keeps apart the pages that others may still be reading, oldest first.
+        var aged: std.ArrayList(Aged) = .empty;
+        defer aged.deinit(a);
+        if (tagged) {
+            for (db.free_pending.items) |p| for (p.pages.items) |no| try aged.append(a, .{ .txn = p.txn, .pgno = no });
+            for (self.freed.items) |no| try aged.append(a, .{ .txn = self.id, .pgno = no });
+            k = db.free_ready.items.len + self.loose.items.len;
+            @memcpy(list[0..db.free_ready.items.len], db.free_ready.items);
+            @memcpy(list[db.free_ready.items.len..k], self.loose.items);
+            sort.sortU64(list[0..k]);
+        }
+
         // 2. Write the freelist chain, then every dirty page, coalescing runs.
+        if (db.share) |*sh| if (!mutation.is(.no_inflight_mark)) try sh.write(db.record(db.meta, self.id));
         var w: Writer = .{ .db = db };
         defer w.deinit(a);
         var off: usize = 0;
+        var aged_off: usize = 0;
         for (chain.items, 0..) |no, ci| {
             const buf = try db.pool.get(a);
             defer db.pool.put(a, buf);
             @memset(buf, 0);
             page.initHeader(buf, .freelist, no, self.id);
-            const take = @min(page.freelist_capacity, list.len - off);
-            page.setCount(buf, @intCast(take));
             page.setNext(buf, if (ci + 1 < chain.items.len) chain.items[ci + 1] else 0);
-            for (list[off..][0..take], 0..) |v, i| std.mem.writeInt(u64, buf[page.header_size + 8 * i ..][0..8], v, .little);
-            off += take;
+            // In shared mode only list[0..k] is reusable at once; the rest comes from `aged`.
+            if (off < k) {
+                const cap: usize = if (tagged) page.free_ready_capacity else page.freelist_capacity;
+                const take = @min(cap, k - off);
+                page.setCount(buf, @intCast(take));
+                for (list[off..][0..take], 0..) |v, i| page.setFreeAt(buf, i, v);
+                if (tagged) page.setFreeTag(buf, page.free_tag_ready);
+                off += take;
+            } else {
+                const take = @min(page.free_aged_capacity, aged.items.len - aged_off);
+                page.setCount(buf, @intCast(take));
+                for (aged.items[aged_off..][0..take], 0..) |x, i| {
+                    page.setFreeAt(buf, i, x.pgno);
+                    page.setFreeAge(buf, i, std.math.lossyCast(u32, self.id - x.txn));
+                }
+                page.setFreeTag(buf, page.free_tag_aged);
+                aged_off += take;
+            }
             page.seal(buf);
             try w.add(a, no, buf);
         }
@@ -1310,7 +1581,9 @@ pub const Txn = struct {
             .page_count = self.page_count,
             .entries = self.entries,
         };
+        if (mutation.is(.publish_before_sync)) if (db.share) |*sh| try sh.write(db.record(m, 0));
         try db.writeMetaAndSync(m);
+        if (!mutation.is(.publish_before_sync)) if (db.share) |*sh| try sh.write(db.record(m, 0));
 
         // Durable. Publish, then hand the freed pages to the reuse rules (§7).
         db.publish();

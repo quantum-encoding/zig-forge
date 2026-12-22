@@ -25,6 +25,29 @@ reads the overwritten page and its txn check fails.
 
 Reproduce any row: `zig build fuzz -Dmutation=<name> -- --seed <seed> --seeds 1 --ops 20000`.
 
+## Multi-process faults (SPEC §12)
+
+Recorded 2026-12-22, same machine and toolchain. `zig build mutants` runs these too.
+"Simulated" is `zig-db-fuzz --multi 1 --seed 1 --seeds 400 --ops 3000`: four processes over a
+simulated kernel and disk, killed or interleaved at any call, with power losses. "Real" is
+`zig-db-proc`: real processes, files, links, forks and SIGKILLs. The unmutated code passes
+both (400 seeds: 1.2M steps, 192,702 commits, 63,231 kills, 15,751 power losses).
+
+| Mutation | What it breaks | Simulated (seed, step) | Real |
+|---|---|---|---|
+| `ignore_foreign_pins` | the writer does not ask for other processes' snapshots | 1, 144: snapshot reads `Corrupt` | red: pages reused under a stopped reader |
+| `reuse_reader_pages` | the writer ignores its own process's snapshots | 1, 282: snapshot reads `Corrupt` | not run |
+| `no_pin_recheck` | `beginRead` does not look at the record again after pinning | 1, 174: stale snapshot | green in 15 s: the window is a few microseconds |
+| `no_inflight_mark` | a commit does not announce itself before writing pages | 2, 1433: wrong state after a power loss | green: needs a power loss |
+| `publish_before_sync` | other processes see a commit before its `sync` | 1, 997: a seen commit was lost | red |
+| `no_writer_lock` | a write transaction ignores another process's | 1, 15: wrong state | red |
+| `no_handoff_reload` | the writer keeps its own view after another one committed | 1, 19: wrong state | red |
+| `ignore_free_tags` | loaded free pages count as reusable at once | 1, 80: snapshot reads `Corrupt` | red |
+| `no_takeover_burn` | recovery from a dead writer reuses its transaction id | 3, 1987: wrong state after a power loss | green: needs a power loss |
+| `trust_stale_lock_file` | open trusts a lock file nobody holds | not modelled | red: opened through a hard link |
+| `skip_fork_check` | a forked child may use its parent's handle | not modelled | red |
+| `skip_lock_probe` | open does not test that locks exclude | unit test "a filesystem whose locks exclude nobody is refused" | needs such a filesystem |
+
 ## Task 0: the harness fails broken toy stores
 
 `src/toy.zig` test "task 0: the harness fails every broken toy store" (part of

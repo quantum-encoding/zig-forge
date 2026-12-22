@@ -18,6 +18,15 @@ fn tmpPath(label: []const u8) []const u8 {
     return std.fmt.bufPrint(&path_buf, "{s}/zig-db-bench-{s}.db", .{ base, label }) catch @panic("TMPDIR path too long");
 }
 
+fn remove(path: []const u8) void {
+    var b: [600]u8 = undefined;
+    zdb.unlink(std.fmt.bufPrint(&b, "{s}-lock", .{path}) catch return) catch {};
+    zdb.unlink(path) catch {};
+}
+
+/// Options for each access mode this library version has (older ones have none).
+const has_access = @hasField(zdb.Options, "access");
+
 fn fileSize(path: []const u8) u64 {
     var fs = zdb.FileStorage.open(path, .fsync) catch return 0;
     defer fs.close();
@@ -58,8 +67,8 @@ pub fn main(init: std.process.Init) !void {
     const batch: u64 = 10_000;
     for ([_]bool{ false, true }) |random| {
         const path = tmpPath(if (random) "rand" else "seq");
-        zdb.unlink(path) catch {};
-        defer zdb.unlink(path) catch {};
+        remove(path);
+        defer remove(path);
         const db = try Db.openPath(a, path, .{});
         defer db.close();
         const t0 = clock.nowNs();
@@ -104,8 +113,8 @@ pub fn main(init: std.process.Init) !void {
     for ([_]zdb.SyncMode{ .full, .fsync }) |mode| {
         if (!builtin.os.tag.isDarwin() and mode == .fsync) continue;
         const path = tmpPath("commit");
-        zdb.unlink(path) catch {};
-        defer zdb.unlink(path) catch {};
+        remove(path);
+        defer remove(path);
         const db = try Db.openPath(a, path, .{ .sync = mode });
         defer db.close();
         const commits: usize = 1000;
@@ -127,11 +136,42 @@ pub fn main(init: std.process.Init) !void {
         });
     }
 
+    // ---- transactions that do almost nothing ---------------------------------------
+    inline for (if (has_access) .{ "shared", "exclusive" } else .{"single-process"}) |mode| {
+        const path = tmpPath("txn");
+        remove(path);
+        defer remove(path);
+        var o: zdb.Options = .{ .sync = .fsync };
+        if (has_access) o.access = @field(zdb.Access, mode);
+        const db = try Db.openPath(a, path, o);
+        defer db.close();
+        {
+            var w = try db.beginWrite();
+            for (0..1000) |i| try w.put(key(&kb, i), &vb);
+            try w.commit();
+        }
+        const reps = 100_000;
+        const r0 = clock.nowNs();
+        for (0..reps) |i| {
+            var r = try db.beginRead();
+            if (try r.get(key(&kb, i % 1000)) == null) return error.BenchLostKeys;
+            r.end();
+        }
+        const rt = clock.nowNs() - r0;
+        const w0 = clock.nowNs();
+        for (0..reps) |_| {
+            var w = try db.beginWrite();
+            w.abort();
+        }
+        const wt = clock.nowNs() - w0;
+        out("begin + one get + end ({s}): {d:.2} us; empty write transaction: {d:.2} us\n", .{ mode, seconds(rt) * 1e6 / reps, seconds(wt) * 1e6 / reps });
+    }
+
     // ---- vector search --------------------------------------------------------------
     {
         const path = tmpPath("vec");
-        zdb.unlink(path) catch {};
-        defer zdb.unlink(path) catch {};
+        remove(path);
+        defer remove(path);
         const db = try Db.openPath(a, path, .{});
         defer db.close();
         const dim = 384;
@@ -171,8 +211,8 @@ pub fn main(init: std.process.Init) !void {
     // ---- BM25 ---------------------------------------------------------------------------
     {
         const path = tmpPath("text");
-        zdb.unlink(path) catch {};
-        defer zdb.unlink(path) catch {};
+        remove(path);
+        defer remove(path);
         const db = try Db.openPath(a, path, .{});
         defer db.close();
         const docs = 20_000;

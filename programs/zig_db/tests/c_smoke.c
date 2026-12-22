@@ -22,6 +22,7 @@ int main(void) {
     snprintf(path, sizeof path, "%s/zig-db-c-smoke-%d.db", tmp ? tmp : "/tmp", (int)getpid());
 
     zdb_db *db;
+    if (zdb_open(path, ZDB_READ_ONLY, &db) != ZDB_EACCESS || db != NULL) return 20;
     CHECK(zdb_open(path, ZDB_SYNC_FSYNC, &db));
     zdb_txn *w;
     CHECK(zdb_begin(db, 1, &w));
@@ -30,6 +31,12 @@ int main(void) {
     CHECK(zdb_put(w, "c", 1, "three", 5));
     zdb_txn *busy;
     if (zdb_begin(db, 1, &busy) != ZDB_EBUSY || busy != NULL) return 2;
+    if (zdb_begin_write_wait(db, 1, &busy) != ZDB_EBUSY || busy != NULL) return 21;
+    zdb_db *second;
+    if (zdb_open(path, ZDB_EXCLUSIVE, &second) != ZDB_ELOCKED || second != NULL) return 22;
+    CHECK(zdb_open(path, ZDB_SYNC_FSYNC, &second));
+    if (zdb_begin(second, 1, &busy) != ZDB_EBUSY) return 23;
+    zdb_close(second);
     CHECK(zdb_vec_create(w, "emb", 3, ZDB_VEC_F32));
     const float v1[3] = {1, 0, 0}, v2[3] = {0, 1, 0};
     CHECK(zdb_vec_add(w, "emb", 10, v1, 3));
@@ -79,6 +86,12 @@ int main(void) {
     if (vlen != 5) return 11;
     zdb_abort(r);
     zdb_close(db);
+    CHECK(zdb_open(path, ZDB_EXCLUSIVE, &db));
+    zdb_close(db);
+    CHECK(zdb_open(path, ZDB_UNLOCKED, &db));
+    zdb_close(db);
+    unlink(path);
+    strncat(path, "-lock", sizeof path - strlen(path) - 1);
     unlink(path);
     printf("c_smoke: ok (%s)\n", zdb_version());
     return 0;

@@ -25,6 +25,10 @@ pub const E_TXN: c_int = -13;
 pub const E_NOINDEX: c_int = -14;
 pub const E_MISMATCH: c_int = -15;
 pub const E_ACCESS: c_int = -16;
+pub const E_LOCKED: c_int = -17;
+pub const E_NOLOCKS: c_int = -18;
+pub const E_SESSION: c_int = -19;
+pub const E_FORKED: c_int = -20;
 
 const Db = struct { db: *zdb.Db };
 const TxnBox = struct { txn: zdb.Txn };
@@ -48,6 +52,10 @@ fn code(e: anyerror) c_int {
         error.TxnClosed, error.TxnFailed => E_TXN,
         error.IndexMismatch, error.DimensionMismatch => E_MISMATCH,
         error.FileNotFound, error.AccessDenied => E_ACCESS,
+        error.Locked => E_LOCKED,
+        error.LockingUnsupported => E_NOLOCKS,
+        error.LockFileMismatch, error.SessionLost => E_SESSION,
+        error.Forked => E_FORKED,
         else => E_INVAL,
     };
 }
@@ -65,6 +73,7 @@ export fn zdb_open(path: ?[*:0]const u8, flags: u32, out: ?*?*Db) c_int {
     const opts: zdb.Options = .{
         .read_only = flags & 1 != 0,
         .sync = if (flags & 2 != 0) .fsync else .full,
+        .access = if (flags & 8 != 0) .unlocked else if (flags & 4 != 0) .exclusive else .shared,
     };
     const box = gpa.create(Db) catch return E_NOMEM;
     box.db = zdb.Db.openPath(gpa, std.mem.span(p), opts) catch |e| {
@@ -87,6 +96,19 @@ export fn zdb_begin(db: ?*Db, write: c_int, out: ?*?*TxnBox) c_int {
     const d = db orelse return E_INVAL;
     const box = gpa.create(TxnBox) catch return E_NOMEM;
     box.txn = (if (write != 0) d.db.beginWrite() else d.db.beginRead()) catch |e| {
+        gpa.destroy(box);
+        return code(e);
+    };
+    o.* = box;
+    return OK;
+}
+
+export fn zdb_begin_write_wait(db: ?*Db, timeout_ms: u32, out: ?*?*TxnBox) c_int {
+    const o = out orelse return E_INVAL;
+    o.* = null;
+    const d = db orelse return E_INVAL;
+    const box = gpa.create(TxnBox) catch return E_NOMEM;
+    box.txn = d.db.beginWriteWait(timeout_ms) catch |e| {
         gpa.destroy(box);
         return code(e);
     };
@@ -295,10 +317,14 @@ export fn zdb_strerror(c: c_int) [*:0]const u8 {
         E_NOINDEX => "no such index",
         E_MISMATCH => "index exists with another dimension or kind, or vector length differs",
         E_ACCESS => "file not found or permission denied",
+        E_LOCKED => "database is open exclusively, or open elsewhere when exclusive access was asked for",
+        E_NOLOCKS => "this filesystem cannot be shared safely between processes",
+        E_SESSION => "lock file does not match the processes using this database",
+        E_FORKED => "database handle was inherited through fork; open it again",
         else => "unknown error",
     };
 }
 
 export fn zdb_version() [*:0]const u8 {
-    return "zig_db 0.1.0 (format 1)";
+    return "zig_db 0.2.0 (format 1)";
 }

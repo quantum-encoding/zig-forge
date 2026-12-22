@@ -74,6 +74,23 @@ pub fn build(b: *std.Build) void {
     const selftest_host = selftestExe(b, target, options_mod);
     b.step("selftest-run", "Build and run zig-db-selftest for the -Dtarget (default: this machine)").dependOn(&b.addRunArtifact(selftest_host).step);
 
+    // Real processes and real kills (`zig build proc -- <seconds> <seed>`).
+    const proc_exe = procExe(b, target, options_mod);
+    const proc_run = b.addRunArtifact(proc_exe);
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) proc_run.addPassthruArgs() else if (b.args) |x| proc_run.addArgs(x);
+    b.step("proc", "Run the multi-process test (args: seconds seed)").dependOn(&proc_run.step);
+
+    // The test programs as static Linux binaries, to run in a VM or container.
+    const linux_step = b.step("linux-tests", "Build zig-db-fuzz and zig-db-proc for x86_64- and aarch64-linux-none");
+    for ([_][]const u8{ "x86_64-linux-none", "aarch64-linux-none" }) |triple| {
+        const t = b.resolveTargetQuery(std.Target.Query.parse(.{ .arch_os_abi = triple }) catch @panic("bad triple"));
+        const fm = b.createModule(.{ .root_source_file = b.path("src/fuzz_main.zig"), .target = t, .optimize = Optimize.ReleaseSafe, .link_libc = false });
+        fm.addImport("zig_db_options", options_mod);
+        const fe = b.addExecutable(.{ .name = "zig-db-fuzz", .root_module = fm, .use_llvm = true });
+        for ([_]*std.Build.Step.Compile{ fe, procExe(b, t, options_mod) }) |exe|
+            linux_step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("linux/{s}", .{triple}) } } }).step);
+    }
+
     // Mutation tests (MUTATIONS.md): each deliberate fault must turn the fuzzer red.
     const mutants_step = b.step("mutants", "Build the fuzzer with each deliberate fault; every one must fail");
     const mutant_bins = b.step("mutant-bins", "Install the mutant fuzzers to zig-out/mutants");
@@ -96,6 +113,34 @@ pub fn build(b: *std.Build) void {
         mutant_bins.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "mutants" } } }).step);
     }
 
+    // Faults in the multi-process protocol, against simulated processes.
+    const multi_mutants = [_][]const u8{ "reuse_reader_pages", "ignore_foreign_pins", "no_pin_recheck", "no_inflight_mark", "publish_before_sync", "no_writer_lock", "no_handoff_reload", "ignore_free_tags", "no_takeover_burn" };
+    for (multi_mutants) |m| {
+        const mo = b.addOptions();
+        mo.addOption([]const u8, "mutation", m);
+        const mm = b.createModule(.{
+            .root_source_file = b.path("src/fuzz_main.zig"),
+            .target = target,
+            .optimize = Optimize.ReleaseSafe,
+            .link_libc = if (is_linux) false else null,
+        });
+        mm.addImport("zig_db_options", mo.createModule());
+        const exe = b.addExecutable(.{ .name = b.fmt("zig-db-multi-{s}", .{m}), .root_module = mm, .use_llvm = true });
+        const run = b.addRunArtifact(exe);
+        run.addArgs(&.{ "--multi", "1", "--seed", "1", "--seeds", "400", "--ops", "3000" });
+        run.expectExitCode(1);
+        mutants_step.dependOn(&run.step);
+    }
+    // Faults only real files, links and forks can show.
+    for ([_][]const u8{ "ignore_foreign_pins", "trust_stale_lock_file", "skip_fork_check" }) |m| {
+        const mo = b.addOptions();
+        mo.addOption([]const u8, "mutation", m);
+        const run = b.addRunArtifact(procExe(b, target, mo.createModule()));
+        run.addArg("0");
+        run.expectExitCode(1);
+        mutants_step.dependOn(&run.step);
+    }
+
     const test_step = b.step("test", "Run unit, anchor and crash-recovery fuzz tests");
     const tests = b.addTest(.{ .root_module = mod, .use_llvm = true });
     test_step.dependOn(&b.addRunArtifact(tests).step);
@@ -107,17 +152,39 @@ pub fn build(b: *std.Build) void {
     fuzz_test.expectExitCode(0);
     test_step.dependOn(&fuzz_test.step);
 
-    // The C ABI as a C program uses it (host only: it runs).
+    const multi_test = b.addRunArtifact(fuzz_exe);
+    multi_test.addArgs(if (soak) &.{ "--multi", "1", "--seed", "1000", "--seeds", "2000", "--ops", "5000" } else &.{ "--multi", "1", "--seed", "1000", "--seeds", "60", "--ops", "3000" });
+    multi_test.expectExitCode(0);
+    test_step.dependOn(&multi_test.step);
+
+    // Host only: these run.
     if (target.query.isNative()) {
+        const proc_test = b.addRunArtifact(proc_exe);
+        proc_test.addArg(if (soak) "120" else "4");
+        proc_test.expectExitCode(0);
+        test_step.dependOn(&proc_test.step);
+
+        // The C ABI as a C program uses it.
         const smoke_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
         smoke_mod.addCSourceFile(.{ .file = b.path("tests/c_smoke.c") });
         smoke_mod.addIncludePath(b.path("include"));
         smoke_mod.linkLibrary(lib);
         const smoke = b.addExecutable(.{ .name = "zig-db-c-smoke", .root_module = smoke_mod });
         const smoke_run = b.addRunArtifact(smoke);
-        smoke_run.expectStdOutEqual("c_smoke: ok (zig_db 0.1.0 (format 1))\n");
+        smoke_run.expectStdOutEqual("c_smoke: ok (zig_db 0.2.0 (format 1))\n");
         test_step.dependOn(&smoke_run.step);
     }
+}
+
+fn procExe(b: *std.Build, t: std.Build.ResolvedTarget, options_mod: *std.Build.Module) *std.Build.Step.Compile {
+    const m = b.createModule(.{
+        .root_source_file = b.path("src/proc_test.zig"),
+        .target = t,
+        .optimize = Optimize.ReleaseSafe,
+        .link_libc = if (t.result.os.tag == .linux) false else true,
+    });
+    m.addImport("zig_db_options", options_mod);
+    return b.addExecutable(.{ .name = "zig-db-proc", .root_module = m, .use_llvm = true });
 }
 
 fn selftestExe(b: *std.Build, t: std.Build.ResolvedTarget, options_mod: *std.Build.Module) *std.Build.Step.Compile {

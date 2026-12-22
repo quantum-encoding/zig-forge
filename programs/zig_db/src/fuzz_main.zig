@@ -1,10 +1,11 @@
-//! `zig-db-fuzz [--seed N] [--seeds K] [--ops M]`: the crash-recovery fuzzer as a
-//! program, for soak runs and the mutation tests. Exit 0 = every seed green, 1 = a seed
+//! `zig-db-fuzz [--seed N] [--seeds K] [--ops M] [--multi 1]`: the crash-recovery fuzzer
+//! as a program (`--multi 1`: simulated processes sharing one file, SPEC §12), for soak runs and the mutation tests. Exit 0 = every seed green, 1 = a seed
 //! failed (its reproducing seed is printed), 2 = usage.
 
 const std = @import("std");
 const fuzz_db = @import("fuzz_db.zig");
 const fuzz = @import("fuzz.zig");
+const fuzz_multi = @import("fuzz_multi.zig");
 const clock = @import("clock.zig");
 const mutation = @import("mutation.zig");
 
@@ -27,6 +28,7 @@ pub fn main(init: std.process.Init) !u8 {
     var seed: u64 = 1;
     var seeds: u64 = 20;
     var ops: u64 = 20_000;
+    var multi: u64 = 0;
     const argv = try init.minimal.args.toSlice(init.arena.allocator());
     var ai: usize = 1;
     while (ai < argv.len) : (ai += 2) {
@@ -34,10 +36,11 @@ pub fn main(init: std.process.Init) !u8 {
         if (ai + 1 >= argv.len) return usage();
         const v = argv[ai + 1];
         const n = std.fmt.parseInt(u64, v, 0) catch return usage();
-        if (std.mem.eql(u8, a, "--seed")) seed = n else if (std.mem.eql(u8, a, "--seeds")) seeds = n else if (std.mem.eql(u8, a, "--ops")) ops = n else return usage();
+        if (std.mem.eql(u8, a, "--seed")) seed = n else if (std.mem.eql(u8, a, "--seeds")) seeds = n else if (std.mem.eql(u8, a, "--ops")) ops = n else if (std.mem.eql(u8, a, "--multi")) multi = n else return usage();
     }
     start_ns = clock.nowNs();
     last_print = start_ns;
+    if (multi != 0) return runMulti(gpa, seed, seeds, ops);
     var total: fuzz.Stats = .{};
     var s = seed;
     while (s < seed + seeds) : (s += 1) {
@@ -77,7 +80,22 @@ pub fn main(init: std.process.Init) !u8 {
     return 0;
 }
 
+fn multiFailed(msg: []const u8) void {
+    std.debug.print("FUZZ FAIL {s}\nreproduce: add -Dmutation={t} and --multi 1\n", .{ msg, mutation.active });
+}
+
+fn runMulti(gpa: std.mem.Allocator, seed: u64, seeds: u64, ops: u64) !u8 {
+    const t = fuzz_multi.runSeeds(gpa, seed, seeds, ops, multiFailed) catch |e| {
+        if (e == error.FuzzFailed) return 1;
+        return e;
+    };
+    const secs = @as(f64, @floatFromInt(clock.nowNs() - start_ns)) / 1e9;
+    std.debug.print("MULTI PASS seeds {d}..{d} in {d:.1}s\n", .{ seed, seed + seeds - 1, secs });
+    inline for (comptime std.meta.fieldNames(fuzz_multi.Stats)) |f| std.debug.print("  {s} {d}\n", .{ f, @field(t, f) });
+    return 0;
+}
+
 fn usage() u8 {
-    std.debug.print("usage: zig-db-fuzz [--seed N] [--seeds K] [--ops M]\n", .{});
+    std.debug.print("usage: zig-db-fuzz [--seed N] [--seeds K] [--ops M] [--multi 1]\n", .{});
     return 2;
 }

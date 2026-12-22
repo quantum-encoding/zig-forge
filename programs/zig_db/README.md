@@ -19,8 +19,11 @@ choices behind them in [DECISIONS.md](DECISIONS.md); the fault-injection evidenc
   id) its parent expects; a bad page is `error.Corrupt`, never data.
 - **Snapshots.** A read transaction sees one commit for its whole life, on any thread, while
   the writer keeps committing. Pages it can still see are not reused until it ends.
-- **One writer by construction.** A second `beginWrite` on the same `Db` fails with
-  `error.WriterActive`. Nothing relies on file locks.
+- **One writer at a time.** A second `beginWrite`, on the same `Db` or in another process,
+  fails with `error.WriterActive`; `beginWriteWait(ms)` waits for its turn.
+- **Several processes.** Any number of processes read while one writes. A process that is
+  killed at any moment leaves nothing to clean up: its locks end with it, its unfinished
+  commit is dropped, and no reader ever sees it.
 
 ## Limits
 
@@ -29,13 +32,29 @@ choices behind them in [DECISIONS.md](DECISIONS.md); the fault-injection evidenc
 | Key | 1 to 511 bytes |
 | Value | 0 to 1 GiB (held in memory by the writing transaction) |
 | Database | 64-bit page numbers; the filesystem is the limit |
-| Writers | one per `Db`, one `Db` per file, one process |
-| Readers | `Options.max_readers` at once (default 126) |
+| Writers | one write transaction at a time per file, in any process |
+| Readers | `Options.max_readers` at once per `Db` (default 126), in any number of processes |
 | Page size | 4096 bytes |
 | Memory | shared page cache `Options.cache_pages` x 4 KiB (default 2048 = 8 MiB) |
 
-Not in v1: approximate nearest-neighbour indexes, shrinking the file, multi-process
-access, encryption, other secondary indexes, SQL, `mmap` reads.
+Not supported: approximate nearest-neighbour indexes, shrinking the file, encryption,
+other secondary indexes, SQL, `mmap` reads.
+
+## Several processes
+
+`openPath` shares the file by default, through byte-range locks on the database file and a
+small `app.db-lock` file beside it ([SPEC.md](SPEC.md) section 12).
+
+- `Options.access = .exclusive` keeps every other process out (`error.Locked`), needs no
+  lock file and makes no system call per transaction. `.unlocked` takes no locks: then you
+  guarantee one `Db` per file, as before.
+- Network, FUSE and unknown filesystems are refused with `error.LockingUnsupported`.
+- After `fork`, the child opens its own `Db`; an inherited one fails with `error.Forked`.
+- Open a file by one name. Through another link the lock file does not match and open fails
+  with `error.LockFileMismatch`.
+- A snapshot held open, even by a stopped process, keeps its pages from being reused, so the
+  file grows meanwhile.
+- zig_db versions before 0.2.0 take no locks. Do not mix them on a file that is open.
 
 ## Zig
 
@@ -104,9 +123,11 @@ undetected corruption.
 
 ```sh
 zig build                       # libzig_db.a + include/zig_db.h
-zig build test                  # unit, anchor, threads, C consumer, 320k fuzz operations
+zig build test                  # unit, anchor, threads, processes, C consumer, 500k fuzz operations
 zig build test -Dsoak=true      # the 20M-operation soak
 zig build fuzz -- --seed 7 --seeds 1 --ops 20000   # reproduce a seed
+zig build proc -- 60 1          # real processes, real kills, for 60 s with seed 1
+zig build linux-tests           # the fuzzer and the process test as static Linux binaries
 zig build mutants               # every deliberate fault must turn the fuzzer red
 zig build bench                 # real file in $TMPDIR, deleted afterwards
 zig build selftest              # zig-db-selftest for x86_64- and aarch64-linux-none

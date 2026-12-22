@@ -10,8 +10,9 @@ The tests are written against this file. Where code and SPEC disagree, one of th
   written again while any committed state or open reader can still reach it.
 - One writer transaction at a time per `Db` (a second `beginWrite` fails with `error.WriterActive`).
   Read transactions are snapshots: each pins the commit it started on and takes no lock.
-- Single process. Nothing relies on `fcntl`/`flock` or `O_EXCL`; opening the same file twice for
-  writing is the caller's bug and is not detected.
+- Several processes may have one file open: any number read while one writes (§12). `Db.open` over a
+  caller's `Storage`, and `openPath` with `.access = .unlocked`, take no locks: there the caller
+  guarantees that one `Db` at a time uses the file.
 
 ## 2. Storage interface
 
@@ -177,13 +178,146 @@ on the same transaction or cursor.
 | key | 1..511 bytes (user keys; 512 internal with a 1-byte namespace) |
 | value | 0..1 GiB; held in memory by the writing transaction |
 | database | pgnos are 64-bit; the practical limit is the filesystem |
-| writers | one per `Db`; one `Db` per file per process; one process |
-| readers | `Options.max_readers` concurrent read transactions (default 126) |
+| writers | one write transaction at a time per file, across all processes (§12) |
+| readers | `Options.max_readers` concurrent read transactions per `Db` (default 126); any number of processes |
 | transaction size | bounded by memory: dirty pages are not spilled before commit |
 
-## 11. Not in v1
+## 11. Not supported
 
 Approximate nearest-neighbour indexes, file compaction (the file never shrinks; free pages are
-reused), multi-process access, encryption, secondary indexes beyond the vector and text indexes,
+reused), encryption, secondary indexes beyond the vector and text indexes,
 SQL, `mmap` reads, dirty-page spilling, nested transactions, named sub-databases (namespaces are
 key prefixes, §9).
+
+## 12. Several processes
+
+`openPath` takes `Options.access`:
+
+| access | meaning |
+|---|---|
+| `.shared` (default) | any number of processes; one write transaction at a time among them |
+| `.exclusive` | this `Db` is the only one; others fail with `error.Locked`. No lock file, and no system call per transaction |
+| `.unlocked` | no locks at all: the caller guarantees one `Db` per file (the only mode for `Db.open`) |
+
+### 12.1 Where the state lives
+
+Liveness is kept only in **open file description (OFD) byte-range locks on the database file
+itself**. The kernel drops them when the last descriptor of an open file goes away, however the
+process ended, so there is no reader table to clean, no pid to test and no stale lock to break. The
+locked bytes are far past any data (offsets from 2^61) and are never written:
+
+| bytes | lock | held by |
+|---|---|---|
+| `INIT` = 2^61 | exclusive | a process while it opens the database |
+| `WRITER` = 2^61 + 1 | exclusive | the open write transaction |
+| `SESSION` = 2^61 + 2^40 + *nonce* (nonce < 2^40) | shared | every shared `Db`, for its life |
+| the whole `SESSION` range | exclusive | an exclusive `Db`, for its life |
+| `PIN` = 2^62 + *T* | shared | a `Db` with at least one open read transaction on commit *T* |
+
+Because the locks belong to the inode, two names for one file (links) still exclude each other.
+
+What must outlive a dead process, namely which commit is durable and whether one was in flight, is
+in the **lock file** `<path>-lock`: two 128-byte records at offsets 0 and 128, written alternately.
+
+| off | size | field |
+|---|---|---|
+| 0 | 8 | magic: the bytes `ZIGDBlk1` |
+| 8 | 8 | session nonce |
+| 16 | 8 | `seq`; the record lives in slot `seq & 1` |
+| 24 | 8 | `inflight`: 0, or the transaction id a writer began writing pages for |
+| 32 | 8 | published commit id |
+| 40 | 16 | published root pointer |
+| 56 | 8 | published key count |
+| 64 | 8 | published `page_count` |
+| 124 | 4 | CRC32C of bytes 0..124 |
+
+The current record is the valid one with the highest `seq`. A valid record with another nonce means
+the lock file serves another session: `error.SessionLost`. The lock file is read and written with
+`pread`/`pwrite`, never mapped, never synced, and holds nothing needed after every process is gone.
+It is not deleted on close (deleting it would race with an opener); removing it while no process has
+the database open is harmless.
+
+### 12.2 Opening
+
+Under the `INIT` lock (waiting up to 30 s for another opener, then `error.Locked`):
+
+1. Refuse an unsuitable filesystem (§12.6).
+2. If no other open file holds a lock in the `SESSION` range, this is the first process: recover
+   from the metapages (§5), burn a transaction id if writable, choose a random nonce, write a fresh
+   record. Whatever an earlier session or a crash left in the lock file is ignored. A read-only
+   first process cannot burn an id, so it publishes with `inflight` set and the first writer does it.
+3. Otherwise the record must be valid and its nonce must be locked by another open file; if not, the
+   lock file beside this name is not the live one (the file was opened through another link, or the
+   lock file was deleted): `error.LockFileMismatch`.
+4. Lock `SESSION` + nonce, release `INIT`.
+
+### 12.3 Reading
+
+`beginRead` reads the record, takes a shared lock on `PIN` + *T* for its commit *T* (once per `Db`
+and commit, counted in memory), then reads the record again; if the commit moved, it unpins and
+retries. A snapshot is therefore always a *published* commit, which is one whose `sync` returned:
+no process sees a transaction that a power loss could still take back.
+
+### 12.4 Writing
+
+`beginWrite` takes `WRITER` without waiting (`error.WriterActive` if another process has it;
+`beginWriteWait` retries until a deadline). Then:
+
+1. If the record has `inflight` set, a writer died or failed during its commit: §12.5.
+2. If the published commit is not the one this `Db` last saw, reload the metapage with that id and
+   its freelist.
+3. The oldest snapshot is the lowest locked byte in `PIN` .. `PIN` + *current* (asked with
+   `F_OFD_GETLK`, repeatedly narrowed until nothing lower is found) and this `Db`'s own readers.
+   Pages freed at or before it may be reused (§7).
+
+`commit` writes a record with `inflight` = its id **before** the first page write, and after `sync`
+returns writes a record that publishes the new commit and clears `inflight`. Only then does it
+return and release `WRITER`.
+
+Why a reader cannot lose its pages: a writer that scanned the pins before the reader's lock existed
+had a current commit *C*, and reuses only pages freed at or before *C*, which are invisible to *C*
+and everything later. If the reader's second look still shows *T*, then no commit after *T* was
+published before the pin, so *C* <= *T* for every writer that missed the pin.
+
+**Freed-at tags.** A writer in another process must know when each free page was freed, or it could
+reuse none of them while any older reader exists. In shared mode freelist pages carry tags in body
+space that format version 1 leaves zero; readers of version 1 ignore them:
+
+- last 8 bytes = `ZDBFREE1`: up to 507 pgnos, all reusable at once;
+- last 8 bytes = `ZDBFREE2`: up to 338 pgnos in the usual place, then at body offset 2704 one `u32`
+  per pgno: the page was freed by the commit that wrote this freelist minus that age;
+- anything else: a page written without tags; its pgnos count as freed by the commit that wrote it.
+
+### 12.5 When a process dies
+
+- **A reader dies**: the kernel drops its pin; the next write transaction can reuse the pages.
+- **A writer dies before its commit wrote anything**: the kernel drops `WRITER`; nothing to repair.
+- **A writer dies, or fails, during its commit** (`inflight` set): the published commit *N* is intact,
+  since the attempt wrote only free pages and the other metapage. The next writer writes *N*'s state
+  as a meta-only commit under an id above every id in the record and in either metapage, syncs, and
+  publishes it. The attempt is discarded: `commit` never returned success for it. Readers keep
+  reading *N* meanwhile and need no repair.
+- **Every process dies**: the next open is a first open (§12.2) and recovers as after a power loss. It
+  may then find the interrupted commit complete and keep it.
+- **A process is stopped, not dead**: its locks hold. Writers wait or fail with `error.WriterActive`,
+  a stopped reader keeps its pages from being reused; nothing is broken by a timeout.
+- **Pid reuse** cannot matter to locks or pins: no pid is stored anywhere shared.
+- **Fork.** A child shares the parent's open files, and so its locks. In a child every `begin` and
+  `commit` on an inherited `Db` fails with `error.Forked`; `end`, `abort` and `close` release memory
+  and descriptors but leave the parent's locks alone. The child opens its own `Db`. Descriptors are
+  close-on-exec. A child that neither execs nor closes keeps a dead parent's locks alive, which
+  blocks writers but never corrupts.
+
+### 12.6 Where it refuses
+
+Sharing needs coherent `pread`/`pwrite` and working OFD locks among all users of the file. Open fails
+with `error.LockingUnsupported` when:
+
+- the filesystem of the database or the lock file is not known to be local: on Linux anything but
+  ext2/3/4, XFS, Btrfs, F2FS, tmpfs, ramfs, overlayfs, ZFS, bcachefs, exFAT, FAT or NTFS; on Darwin
+  any mount without `MNT_LOCAL`;
+- the kernel does not know the OFD commands;
+- a second open file does not see the `INIT` lock the first one holds (locks that always succeed).
+
+`.unlocked` skips all of it for a caller who knows better. A zig_db from before this section takes no
+locks: do not run one against a file that newer processes have open.

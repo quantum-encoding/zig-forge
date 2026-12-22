@@ -28,34 +28,16 @@ pub const FileStorage = struct {
     full_sync_unsupported: bool = false,
 
     pub fn open(path: []const u8, sync_mode: SyncMode) OpenError!FileStorage {
-        var buf: [4096]u8 = undefined;
-        const z = try terminate(&buf, path);
-        if (raw_linux) {
-            const flags: linux.O = .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true };
-            const rc = linux.openat(linux.AT.FDCWD, z, flags, 0o644);
-            switch (linux.errno(rc)) {
-                .SUCCESS => return .{ .fd = @intCast(rc), .sync_mode = sync_mode },
-                .NOENT, .NOTDIR => return error.FileNotFound,
-                .ACCES, .PERM, .ROFS => return error.AccessDenied,
-                .NOSPC => return error.NoSpace,
-                else => return error.Io,
-            }
-        }
-        while (true) {
-            const rc = c.open(z, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, @as(c.mode_t, 0o644));
-            if (rc >= 0) return .{ .fd = rc, .sync_mode = sync_mode };
-            switch (c.errno(rc)) {
-                .INTR => continue,
-                .NOENT, .NOTDIR => return error.FileNotFound,
-                .ACCES, .PERM, .ROFS => return error.AccessDenied,
-                .NOSPC => return error.NoSpace,
-                else => return error.Io,
-            }
-        }
+        return .{ .fd = try openFd(path, .{ .create = true }), .sync_mode = sync_mode };
+    }
+
+    /// Open a file that must exist.
+    pub fn openExisting(path: []const u8, sync_mode: SyncMode) OpenError!FileStorage {
+        return .{ .fd = try openFd(path, .{}), .sync_mode = sync_mode };
     }
 
     pub fn close(self: *FileStorage) void {
-        if (raw_linux) _ = linux.close(self.fd) else _ = c.close(self.fd);
+        closeFd(self.fd);
         self.fd = -1;
     }
 
@@ -70,64 +52,11 @@ pub const FileStorage = struct {
     }
 
     fn read(ctx: *anyopaque, buf: []u8, offset: u64) Error!void {
-        const self = cast(ctx);
-        var done: usize = 0;
-        while (done < buf.len) {
-            const off: i64 = @intCast(offset + done);
-            const rest = buf[done..];
-            if (raw_linux) {
-                const rc = linux.pread(self.fd, rest.ptr, rest.len, off);
-                switch (linux.errno(rc)) {
-                    .SUCCESS => {
-                        if (rc == 0) break;
-                        done += rc;
-                    },
-                    .INTR => {},
-                    else => return error.Io,
-                }
-            } else {
-                const rc = c.pread(self.fd, rest.ptr, rest.len, off);
-                if (rc > 0) {
-                    done += @intCast(rc);
-                } else if (rc == 0) {
-                    break;
-                } else if (c.errno(rc) != .INTR) return error.Io;
-            }
-        }
-        // Past the end of the file reads as zero (SPEC §2).
-        @memset(buf[done..], 0);
+        return preadAll(cast(ctx).fd, buf, offset);
     }
 
     fn write(ctx: *anyopaque, buf: []const u8, offset: u64) Error!void {
-        const self = cast(ctx);
-        var done: usize = 0;
-        while (done < buf.len) {
-            const off: i64 = @intCast(offset + done);
-            const rest = buf[done..];
-            if (raw_linux) {
-                const rc = linux.pwrite(self.fd, rest.ptr, rest.len, off);
-                switch (linux.errno(rc)) {
-                    .SUCCESS => {
-                        if (rc == 0) return error.Io;
-                        done += rc;
-                    },
-                    .INTR => {},
-                    .NOSPC, .DQUOT, .FBIG => return error.NoSpace,
-                    else => return error.Io,
-                }
-            } else {
-                const rc = c.pwrite(self.fd, rest.ptr, rest.len, off);
-                if (rc > 0) {
-                    done += @intCast(rc);
-                } else if (rc == 0) {
-                    return error.Io;
-                } else switch (c.errno(rc)) {
-                    .INTR => {},
-                    .NOSPC, .DQUOT, .FBIG => return error.NoSpace,
-                    else => return error.Io,
-                }
-            }
-        }
+        return pwriteAll(cast(ctx).fd, buf, offset);
     }
 
     fn sync(ctx: *anyopaque) Error!void {
@@ -199,6 +128,96 @@ pub const FileStorage = struct {
         }
     }
 };
+
+pub const OpenFlags = struct { create: bool = false, nofollow: bool = false };
+
+/// Open `path` read-write, close-on-exec.
+pub fn openFd(path: []const u8, how: OpenFlags) OpenError!i32 {
+    var buf: [4096]u8 = undefined;
+    const z = try terminate(&buf, path);
+    while (true) {
+        const e = if (raw_linux) blk: {
+            const rc = linux.openat(linux.AT.FDCWD, z, .{ .ACCMODE = .RDWR, .CREAT = how.create, .NOFOLLOW = how.nofollow, .CLOEXEC = true }, 0o644);
+            const e = linux.errno(rc);
+            if (e == .SUCCESS) return @intCast(rc);
+            break :blk e;
+        } else blk: {
+            const rc = c.open(z, .{ .ACCMODE = .RDWR, .CREAT = how.create, .NOFOLLOW = how.nofollow, .CLOEXEC = true }, @as(c.mode_t, 0o644));
+            if (rc >= 0) return rc;
+            break :blk c.errno(rc);
+        };
+        switch (e) {
+            .INTR => continue,
+            .NOENT, .NOTDIR => return error.FileNotFound,
+            .ACCES, .PERM, .ROFS, .LOOP => return error.AccessDenied,
+            .NOSPC => return error.NoSpace,
+            else => return error.Io,
+        }
+    }
+}
+
+pub fn closeFd(fd: i32) void {
+    if (raw_linux) _ = linux.close(fd) else _ = c.close(fd);
+}
+
+/// Fill `buf` from `offset`; bytes past the end of the file read as zero (SPEC §2).
+pub fn preadAll(fd: i32, buf: []u8, offset: u64) Error!void {
+    var done: usize = 0;
+    while (done < buf.len) {
+        const off: i64 = @intCast(offset + done);
+        const rest = buf[done..];
+        if (raw_linux) {
+            const rc = linux.pread(fd, rest.ptr, rest.len, off);
+            switch (linux.errno(rc)) {
+                .SUCCESS => {
+                    if (rc == 0) break;
+                    done += rc;
+                },
+                .INTR => {},
+                else => return error.Io,
+            }
+        } else {
+            const rc = c.pread(fd, rest.ptr, rest.len, off);
+            if (rc > 0) {
+                done += @intCast(rc);
+            } else if (rc == 0) {
+                break;
+            } else if (c.errno(rc) != .INTR) return error.Io;
+        }
+    }
+    @memset(buf[done..], 0);
+}
+
+pub fn pwriteAll(fd: i32, buf: []const u8, offset: u64) Error!void {
+    var done: usize = 0;
+    while (done < buf.len) {
+        const off: i64 = @intCast(offset + done);
+        const rest = buf[done..];
+        if (raw_linux) {
+            const rc = linux.pwrite(fd, rest.ptr, rest.len, off);
+            switch (linux.errno(rc)) {
+                .SUCCESS => {
+                    if (rc == 0) return error.Io;
+                    done += rc;
+                },
+                .INTR => {},
+                .NOSPC, .DQUOT, .FBIG => return error.NoSpace,
+                else => return error.Io,
+            }
+        } else {
+            const rc = c.pwrite(fd, rest.ptr, rest.len, off);
+            if (rc > 0) {
+                done += @intCast(rc);
+            } else if (rc == 0) {
+                return error.Io;
+            } else switch (c.errno(rc)) {
+                .INTR => {},
+                .NOSPC, .DQUOT, .FBIG => return error.NoSpace,
+                else => return error.Io,
+            }
+        }
+    }
+}
 
 fn terminate(buf: *[4096]u8, path: []const u8) error{NameTooLong}![*:0]const u8 {
     if (path.len >= buf.len) return error.NameTooLong;

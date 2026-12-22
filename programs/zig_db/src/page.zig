@@ -17,6 +17,19 @@ pub const big_ptr_size = 16;
 pub const freelist_capacity = body_size / 8;
 pub const overflow_capacity = body_size;
 
+/// Page numbers at or past this are corrupt (their byte offset would not fit an i64).
+pub const max_pgno: u64 = 1 << 50;
+/// Transaction ids past this are corrupt: no real file gets there, and it leaves room for
+/// the lock offsets derived from ids (SPEC §12.1).
+pub const max_txn: u64 = 1 << 60;
+
+// Freelist pages written in shared mode end in a tag word (SPEC §12.4).
+pub const free_tag_ready: u64 = std.mem.readInt(u64, "ZDBFREE1", .little);
+pub const free_tag_aged: u64 = std.mem.readInt(u64, "ZDBFREE2", .little);
+pub const free_ready_capacity = 507;
+pub const free_aged_capacity = 338;
+const free_ages_offset = header_size + 8 * free_aged_capacity;
+
 pub const Page = [size]u8;
 
 pub const Kind = enum(u8) {
@@ -100,6 +113,31 @@ pub fn next(p: *const Page) u64 {
 }
 pub fn setNext(p: *Page, v: u64) void {
     wr64(p, 24, v);
+}
+
+/// Freelist entry `i`.
+pub fn freeAt(p: *const Page, i: usize) u64 {
+    return rd64(p, header_size + 8 * i);
+}
+pub fn setFreeAt(p: *Page, i: usize, no: u64) void {
+    wr64(p, header_size + 8 * i, no);
+}
+pub const FreeTag = enum { none, ready, aged };
+pub fn freeTag(p: *const Page) FreeTag {
+    const tag = rd64(p, size - 8);
+    if (tag == free_tag_ready and count(p) <= free_ready_capacity) return .ready;
+    if (tag == free_tag_aged and count(p) <= free_aged_capacity) return .aged;
+    return .none;
+}
+pub fn setFreeTag(p: *Page, tag: u64) void {
+    wr64(p, size - 8, tag);
+}
+/// Commits between freeing entry `i` of an aged page and writing the page.
+pub fn freeAge(p: *const Page, i: usize) u32 {
+    return rd32(p, free_ages_offset + 4 * i);
+}
+pub fn setFreeAge(p: *Page, i: usize, age: u32) void {
+    wr32(p, free_ages_offset + 4 * i, age);
 }
 
 pub fn initHeader(p: *Page, k: Kind, no: u64, txn: u64) void {
@@ -400,9 +438,9 @@ pub fn metaCheck(p: *const Page, slot: u64) MetaCheck {
     if (!checksumOk(p)) return .bad;
     if (kind(p) != .meta or pgno(p) != slot) return .bad;
     if (rd32(p, 40) != format_version or rd32(p, 44) != size) return .bad;
-    if (txnOf(p) == 0) return .bad;
+    if (txnOf(p) == 0 or txnOf(p) > max_txn) return .bad;
     const page_count = rd64(p, 88);
-    if (page_count < 2) return .bad;
+    if (page_count < 2 or page_count > max_pgno) return .bad;
     return .ok;
 }
 

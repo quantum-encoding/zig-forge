@@ -21,6 +21,12 @@
  * any thread concurrently with the writer. A transaction or cursor is used by one
  * thread at a time.
  *
+ * Processes: by default any number of processes may open one file; one writes at a time
+ * and the others read snapshots. A lock file, `<path>-lock`, appears beside it; leave it
+ * alone while the database is open. Network and FUSE filesystems are refused
+ * (ZDB_ENOLOCKS). After fork() the child must open its own handle; it may still end
+ * transactions and close the inherited one. SPEC.md section 12 has the rules.
+ *
  * Limits: keys 1..511 bytes, values up to 1 GiB, index names 1..64 bytes.
  */
 #ifndef ZIG_DB_H
@@ -49,19 +55,27 @@ enum {
     ZDB_EKEYSIZE = -7,   /* key empty or longer than 511 bytes */
     ZDB_EVALSIZE = -8,   /* value larger than 1 GiB */
     ZDB_EREADONLY = -9,  /* write on a read transaction or read-only database */
-    ZDB_EBUSY = -10,     /* another write transaction is open */
+    ZDB_EBUSY = -10,     /* another write transaction is open, here or in another process */
     ZDB_EREADERS = -11,  /* too many concurrent read transactions */
     ZDB_EPOISONED = -12, /* an earlier commit failed; close and reopen */
     ZDB_ETXN = -13,      /* transaction finished, or failed and must be aborted */
     ZDB_ENOINDEX = -14,  /* no vector index of that name */
     ZDB_EMISMATCH = -15, /* index dimension or kind differs from the call */
-    ZDB_EACCESS = -16    /* file not found or permission denied */
+    ZDB_EACCESS = -16,   /* file not found or permission denied */
+    ZDB_ELOCKED = -17,   /* open exclusively elsewhere, or open when exclusive was asked for */
+    ZDB_ENOLOCKS = -18,  /* filesystem or kernel cannot keep processes apart (see below) */
+    ZDB_ESESSION = -19,  /* the lock file or database file was replaced, or opened by another link */
+    ZDB_EFORKED = -20    /* handle inherited through fork: open the database again */
 };
 
 /* zdb_open flags */
 #define ZDB_READ_ONLY 1u
 /* Darwin: commit with fsync instead of F_FULLFSYNC (survives an OS crash, not power loss). */
 #define ZDB_SYNC_FSYNC 2u
+/* No other process, and no other handle, may open the file: ZDB_ELOCKED if one has it. */
+#define ZDB_EXCLUSIVE 4u
+/* Take no locks. The caller guarantees that one handle at a time uses the file. */
+#define ZDB_UNLOCKED 8u
 
 /* zdb_cursor_get ops */
 #define ZDB_FIRST 0
@@ -81,12 +95,14 @@ typedef struct zdb_hit {
     float score;
 } zdb_hit;
 
-/* Open or create the database file at `path`. */
+/* Open the database file at `path`, creating it unless ZDB_READ_ONLY is given. */
 int zdb_open(const char *path, uint32_t flags, zdb_db **out);
 void zdb_close(zdb_db *db);
 
 /* write != 0: the write transaction (ZDB_EBUSY if one is open); else a read snapshot. */
 int zdb_begin(zdb_db *db, int write, zdb_txn **out);
+/* As zdb_begin(db, 1, out), but waits up to timeout_ms for another write transaction. */
+int zdb_begin_write_wait(zdb_db *db, uint32_t timeout_ms, zdb_txn **out);
 /* Durable when it returns ZDB_OK. Frees `txn` in every case. Read transactions just end. */
 int zdb_commit(zdb_txn *txn);
 /* Discards a write transaction or ends a read one. Frees `txn`. */
