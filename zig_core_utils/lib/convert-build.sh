@@ -4,5 +4,7 @@
 cd "$(dirname "$0")/.." || exit 1
 for t in "$@"; do
     [ -d "$t/src" ] || { echo "no such utility: $t" >&2; exit 1; }
-    sed "s/@TOOL@/$t/g" lib/build.zig.in > "$t/build.zig"
+    script=null
+    for f in test/gnu_parity.sh tests/gnu_parity.sh; do [ -f "$t/$f" ] && script="\"$f\""; done
+    sed "s/@TOOL@/$t/g; s|@SCRIPT@|$script|" lib/build.zig.in > "$t/build.zig"
 done
