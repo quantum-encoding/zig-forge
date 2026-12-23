@@ -16,6 +16,9 @@ pub const bom = "\xEF\xBB\xBF";
 /// without bound.
 pub const max_line_len: usize = 16 * 1024 * 1024;
 
+/// Most data one event may gather over its `data` lines.
+pub const max_event_len: usize = 16 * 1024 * 1024;
+
 pub const Event = struct {
     data: []const u8,
     /// The `event` field, or "message" when the event set none.
@@ -64,6 +67,7 @@ pub const Parser = struct {
             if (value.len > 0 and value[0] == ' ') value = value[1..];
         }
         if (std.mem.eql(u8, field, "data")) {
+            if (p.data.items.len + value.len >= max_event_len) return error.SseEventTooLong;
             try p.data.appendSlice(gpa, value);
             try p.data.append(gpa, '\n');
         } else if (std.mem.eql(u8, field, "event")) {
@@ -122,3 +126,16 @@ pub const Stream = struct {
         }
     }
 };
+
+test "an event that never ends is refused at max_event_len" {
+    const gpa = std.testing.allocator;
+    var p: Parser = .{};
+    defer p.deinit(gpa);
+    const line = try gpa.alloc(u8, max_event_len / 2);
+    defer gpa.free(line);
+    @memset(line, 'x');
+    @memcpy(line[0..5], "data:");
+    try std.testing.expectEqual(null, try p.feedLine(gpa, line));
+    try std.testing.expectEqual(null, try p.feedLine(gpa, line));
+    try std.testing.expectError(error.SseEventTooLong, p.feedLine(gpa, line));
+}

@@ -1,0 +1,137 @@
+[
+  {
+    "id": "INFL-crc",
+    "finding": "checksum",
+    "step": "test",
+    "expect": "CRC32 and ISIZE are each compared",
+    "file": "src/lib.zig",
+    "find": "                if (stored.crc != self.crc.final()) return error.ChecksumMismatch;\n",
+    "replace": ""
+  },
+  {
+    "id": "INFL-isize",
+    "finding": "checksum",
+    "step": "test",
+    "expect": "CRC32 and ISIZE are each compared",
+    "file": "src/lib.zig",
+    "find": "                if (stored.count != self.len) return error.LengthMismatch;\n",
+    "replace": ""
+  },
+  {
+    "id": "INFL-adler",
+    "finding": "checksum",
+    "step": "test",
+    "expect": "a flipped data bit is ChecksumMismatch",
+    "file": "src/lib.zig",
+    "find": "            .zlib => |stored| if (stored.adler != self.adler.adler) return error.ChecksumMismatch,",
+    "replace": "            .zlib => {},"
+  },
+  {
+    "id": "INFL-truncated",
+    "finding": "checksum",
+    "step": "test",
+    "expect": "every truncation is Truncated",
+    "file": "src/lib.zig",
+    "find": "                    error.EndOfStream => error.Truncated,",
+    "replace": "                    error.EndOfStream => error.InvalidStream,"
+  },
+  {
+    "id": "INFL-members",
+    "finding": "checksum",
+    "step": "test",
+    "expect": "members are joined, and each is checked",
+    "file": "src/lib.zig",
+    "find": "        if (self.container == .gzip and next == 0x1f) {",
+    "replace": "        if (self.container == .gzip and next == 0x20) {"
+  },
+  {
+    "id": "INFL-member-crc-reset",
+    "finding": "checksum",
+    "step": "test",
+    "expect": "members are joined, and each is checked",
+    "file": "src/lib.zig",
+    "find": "            self.crc = .init();\n",
+    "replace": ""
+  },
+  {
+    "id": "INFL-member-len-reset",
+    "finding": "checksum",
+    "step": "test",
+    "expect": "members are joined, and each is checked",
+    "file": "src/lib.zig",
+    "find": "            self.len = 0;\n",
+    "replace": ""
+  },
+  {
+    "id": "INFL-trailing",
+    "finding": "checksum",
+    "step": "test",
+    "expect": "bytes after the stream are refused",
+    "file": "src/lib.zig",
+    "find": "        if (self.trailing == .reject) return error.TrailingData;\n",
+    "replace": ""
+  },
+  {
+    "id": "INFL-leave-zlib",
+    "finding": "checksum",
+    "step": "test",
+    "expect": "a zlib stream left for the caller",
+    "file": "src/lib.zig",
+    "find": "        if (self.trailing == .leave and self.container != .gzip) {",
+    "replace": "        if (false) {"
+  },
+  {
+    "id": "INFL-limit",
+    "finding": "checksum",
+    "step": "test",
+    "expect": "the output limit is exact",
+    "file": "src/lib.zig",
+    "find": "    try r.appendRemaining(gpa, &list, .limited(max +| 1));",
+    "replace": "    try r.appendRemaining(gpa, &list, .limited(max +| (1 << 30)));"
+  },
+  {
+    "id": "INFL-limit-exact",
+    "finding": "checksum",
+    "step": "test",
+    "expect": "the output limit is exact",
+    "file": "src/lib.zig",
+    "find": "    try r.appendRemaining(gpa, &list, .limited(max +| 1));",
+    "replace": "    try r.appendRemaining(gpa, &list, .limited(max));"
+  },
+  {
+    "id": "INFL-sticky",
+    "finding": "checksum",
+    "step": "test",
+    "expect": "small reads through a one-byte output",
+    "file": "src/lib.zig",
+    "find": "        if (self.err != null) return error.ReadFailed;\n",
+    "replace": "        if (self.err != null) return error.EndOfStream;\n"
+  },
+  {
+    "id": "INFL-http-complete",
+    "finding": "checksum",
+    "step": "test",
+    "expect": "a truncated or damaged HTTP body",
+    "file": "src/lib.zig",
+    "find": "    if (!httpBodyComplete(&request.reader)) return error.IncompleteBody;\n",
+    "replace": "    _ = request;\n"
+  },
+  {
+    "id": "INFL-http-gzip",
+    "finding": "checksum",
+    "step": "test",
+    "expect": "HTTP bodies are decoded and complete",
+    "file": "src/lib.zig",
+    "find": ".gzip => try decodeReaderAlloc(gpa, raw, .gzip, .reject, max)",
+    "replace": ".gzip => try readAllAlloc(gpa, raw, max)"
+  },
+  {
+    "id": "INFL-http-204",
+    "finding": "checksum",
+    "step": "test",
+    "expect": "HTTP bodies are decoded and complete",
+    "file": "src/lib.zig",
+    "find": "        .no_content, .not_modified => return gpa.alloc(u8, 0),",
+    "replace": "        .not_modified => return gpa.alloc(u8, 0),"
+  }
+]

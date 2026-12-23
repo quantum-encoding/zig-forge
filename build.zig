@@ -48,6 +48,7 @@ pub fn build(b: *std.Build) void {
     buildProgram(b, "zig_toml", target, optimize, build_all);
     buildProgram(b, "zig_msgpack", target, optimize, build_all);
     buildProgram(b, "zig_xlsx", target, optimize, build_all);
+    buildProgram(b, "zig_inflate", target, optimize, build_all);
     buildProgram(b, "zig_docx", target, optimize, build_all);
     buildProgram(b, "zig_base58", target, optimize, build_all);
     buildProgram(b, "zig_csv2json", target, optimize, build_all);
@@ -131,6 +132,7 @@ pub fn build(b: *std.Build) void {
     testProgram(b, "financial_engine", test_all);
     testProgram(b, "async_scheduler", test_all);
     testProgram(b, "zig_xlsx", test_all);
+    testProgram(b, "zig_inflate", test_all);
     testProgram(b, "zig_toml", test_all);
     testProgram(b, "zig_msgpack", test_all);
     testProgram(b, "zig_docx", test_all);

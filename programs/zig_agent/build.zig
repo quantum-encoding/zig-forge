@@ -15,6 +15,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = false,
     });
+    hs.addAnonymousImport("zig_inflate", .{ .root_source_file = b.path("../zig_inflate/src/lib.zig") });
     const toml = b.createModule(.{
         .root_source_file = b.path("../zig_toml/src/lib.zig"),
         .target = target,

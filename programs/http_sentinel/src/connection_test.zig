@@ -238,6 +238,196 @@ test "RFC 9112 §8: a body shorter than its Content-Length is incomplete, not a 
     try std.testing.expectError(error.IncompleteBody, f.client.postSseStream(f.url(server, "/"), &.{}, "x", ignore, null));
 }
 
+const Coding = enum { gzip, deflate };
+
+/// `data` as one stored block (RFC 1951 §3.2.4) in a gzip member (RFC 1952)
+/// or zlib stream (RFC 1950). Stored, a damaged data byte still inflates, so
+/// only the checksum can tell.
+fn storedStream(buf: []u8, coding: Coding, data: []const u8) ![]u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    try w.writeAll(switch (coding) {
+        .gzip => "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff",
+        .deflate => "\x78\x01",
+    });
+    try w.writeByte(1);
+    try w.writeInt(u16, @intCast(data.len), .little);
+    try w.writeInt(u16, ~@as(u16, @intCast(data.len)), .little);
+    try w.writeAll(data);
+    switch (coding) {
+        .gzip => {
+            try w.writeInt(u32, std.hash.Crc32.hash(data), .little);
+            try w.writeInt(u32, @intCast(data.len), .little);
+        },
+        .deflate => try w.writeInt(u32, std.hash.Adler32.hash(data), .big),
+    }
+    return w.buffered();
+}
+
+fn codedResponse(buf: []u8, coding: Coding, stated_len: ?usize, body: []const u8) ![]const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    try w.print("HTTP/1.1 200 OK\r\nContent-Encoding: {t}\r\n", .{coding});
+    if (stated_len) |n| {
+        try w.print("Content-Length: {d}\r\n\r\n", .{n});
+        try w.writeAll(body);
+    } else try w.print("Transfer-Encoding: chunked\r\n\r\n{x}\r\n{s}\r\n0\r\n\r\n", .{ body.len, body });
+    return w.buffered();
+}
+
+/// The result of reading `response`, with the connection closed after it,
+/// through every way of reading a body.
+fn expectEveryRead(want: anyerror!void, open_response: []const u8) !void {
+    const line_end = std.mem.indexOf(u8, open_response, "\r\n").?;
+    const response = try std.mem.concat(gpa, u8, &.{ open_response[0..line_end], "\r\nConnection: close", open_response[line_end..] });
+    defer gpa.free(response);
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const server = try script.Server.startOptions(gpa, f.io(), &.{&.{.{ .respond = response }}}, true);
+    defer server.finish();
+    const ignore = struct {
+        fn cb(_: HttpClient.SseEvent, _: ?*anyopaque) bool {
+            return true;
+        }
+    }.cb;
+    for (0..4) |way| {
+        var sink: std.Io.Writer.Allocating = .init(gpa);
+        defer sink.deinit();
+        const target = f.url(server, "/");
+        const got: anyerror!void = switch (way) {
+            0 => if (f.client.get(target, &.{})) |r| r2: {
+                var resp = r;
+                resp.deinit();
+                break :r2 {};
+            } else |e| e,
+            1 => if (f.client.getFull(target, &.{}, .{})) |r| r2: {
+                var resp = r;
+                resp.deinit();
+                break :r2 {};
+            } else |e| e,
+            2 => if (f.client.getStreamToWriter(target, &.{}, &sink.writer, .{})) |_| {} else |e| e,
+            3 => if (f.client.postSseStream(target, &.{}, "x", ignore, null)) |_| {} else |e| e,
+            else => unreachable,
+        };
+        std.testing.expectEqualDeep(want, got) catch |e| {
+            std.debug.print("way of reading: {d}\n", .{way});
+            return e;
+        };
+    }
+}
+
+test "a damaged compressed body is CorruptBody from every way of reading it" {
+    const event = "data: transfer 100 to alice\n\n";
+    for ([_]Coding{ .gzip, .deflate }) |coding| {
+        var body_buf: [256]u8 = undefined;
+        var wire: [512]u8 = undefined;
+        const body = try storedStream(&body_buf, coding, event);
+        try expectEveryRead({}, try codedResponse(&wire, coding, body.len, body));
+        try expectEveryRead({}, try codedResponse(&wire, coding, null, body));
+        // One bit of the data: "100" arrives as "900".
+        const digit = std.mem.indexOf(u8, body, "100").?;
+        body[digit] ^= 0x08;
+        try expectEveryRead(error.CorruptBody, try codedResponse(&wire, coding, body.len, body));
+        body[digit] ^= 0x08;
+        // One bit of the last trailer field.
+        body[body.len - 1] ^= 0x01;
+        try expectEveryRead(error.CorruptBody, try codedResponse(&wire, coding, body.len, body));
+    }
+}
+
+test "a truncated compressed body is IncompleteBody from every way of reading it" {
+    var body_buf: [256]u8 = undefined;
+    var wire: [512]u8 = undefined;
+    const body = try storedStream(&body_buf, .gzip, "data: a\n\n");
+    // The connection closed early; then a server that framed a cut body as whole.
+    try expectEveryRead(error.IncompleteBody, try codedResponse(&wire, .gzip, body.len, body[0 .. body.len - 1]));
+    for ([_]usize{ 0, 5, 12, body.len - 8, body.len - 1 }) |n|
+        try expectEveryRead(error.IncompleteBody, try codedResponse(&wire, .gzip, n, body[0..n]));
+    // The data is whole and verified, but the message is not.
+    try expectEveryRead(error.IncompleteBody, try codedResponse(&wire, .gzip, body.len + 1, body));
+    const chunked = try codedResponse(&wire, .gzip, null, body);
+    try expectEveryRead(error.HttpChunkTruncated, chunked[0 .. chunked.len - "0\r\n\r\n".len]);
+}
+
+test "RFC 1952 §2.2: every member of a gzip body is read and checked; other bytes after it are skipped" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    var one_buf: [64]u8 = undefined;
+    var two_buf: [64]u8 = undefined;
+    var wires: [4][512]u8 = undefined;
+    const one = try storedStream(&one_buf, .gzip, "one,");
+    const two = try storedStream(&two_buf, .gzip, "two");
+    const both = try std.mem.concat(gpa, u8, &.{ one, two });
+    defer gpa.free(both);
+    const padded = try std.mem.concat(gpa, u8, &.{ one, "\x00\x00\x00" });
+    defer gpa.free(padded);
+    // All on one connection: reading to the end of the message keeps it usable.
+    const server = try script.Server.start(gpa, f.io(), &.{&.{
+        .{ .respond = try codedResponse(&wires[0], .gzip, null, both) },
+        .{ .respond = try codedResponse(&wires[1], .gzip, padded.len, padded) },
+        .{ .respond = keep_alive_ok },
+    }});
+    defer server.finish();
+    for ([_][]const u8{ "one,two", "one,", "ok" }) |want| {
+        var resp = try f.client.get(f.url(server, "/"), &.{});
+        defer resp.deinit();
+        try std.testing.expectEqualStrings(want, resp.body);
+    }
+    try std.testing.expectEqual(@as(usize, 1), server.connectionCount());
+
+    both[one.len + 6] ^= 0xff; // The second member's header; MTIME is not checked.
+    both[both.len - 5] ^= 0x01;
+    try expectEveryRead(error.CorruptBody, try codedResponse(&wires[2], .gzip, both.len, both));
+    // More after the data than is worth reading.
+    const long = try gpa.alloc(u8, one.len + 70 * 1024);
+    defer gpa.free(long);
+    @memset(long, 0);
+    @memcpy(long[0..one.len], one);
+    const wire = try gpa.alloc(u8, long.len + 256);
+    defer gpa.free(wire);
+    try expectEveryRead(error.CorruptBody, try codedResponse(wire, .gzip, long.len, long));
+}
+
+test "max_stream_size bounds what a streamed body writes, exactly" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    var body_buf: [64]u8 = undefined;
+    var wire: [256]u8 = undefined;
+    const body = try storedStream(&body_buf, .gzip, "0123456789");
+    const server = try script.Server.start(gpa, f.io(), &.{
+        &.{ .{ .respond = try codedResponse(&wire, .gzip, body.len, body) }, .{ .respond = try codedResponse(&wire, .gzip, body.len, body) } },
+    });
+    defer server.finish();
+    var out_buf: [64]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&out_buf);
+    const whole = try f.client.getStreamToWriter(f.url(server, "/"), &.{}, &out, .{ .max_stream_size = 10 });
+    try std.testing.expectEqual(@as(u64, 10), whole.bytes_written);
+    out = .fixed(&out_buf);
+    try std.testing.expectError(error.StreamTooLong, f.client.getStreamToWriter(f.url(server, "/"), &.{}, &out, .{ .max_stream_size = 9 }));
+    try std.testing.expectEqualStrings("012345678", out.buffered());
+}
+
+test "postSseStream keeps at most max_sse_error_body of an error response" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const max = HttpClient.max_sse_error_body;
+    const wire = try gpa.alloc(u8, max + 4096);
+    defer gpa.free(wire);
+    @memset(wire, 'e');
+    const head = try std.fmt.bufPrint(wire, "HTTP/1.1 500 Oops\r\nContent-Length: {d}\r\n\r\n", .{max + 1});
+    const server = try script.Server.start(gpa, f.io(), &.{&.{.{ .respond = wire[0 .. head.len + max + 1] }}});
+    defer server.finish();
+    const ignore = struct {
+        fn cb(_: HttpClient.SseEvent, _: ?*anyopaque) bool {
+            return true;
+        }
+    }.cb;
+    try std.testing.expectEqual(std.http.Status.internal_server_error, try f.client.postSseStream(f.url(server, "/"), &.{}, "x", ignore, null));
+    try std.testing.expectEqual(max, f.client.last_sse_error_body.?.len);
+}
+
 test "RFC 9112 §9.2: bytes after a complete response are never read as the next response" {
     var f: Fixture = undefined;
     f.init();

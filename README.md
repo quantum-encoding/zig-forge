@@ -87,6 +87,7 @@ zig-forge/
 | **zig_toml** | TOML parser — full spec compliance, streaming parser, datetime support. | `zig_toml_demo` | Complete |
 | **zig_msgpack** | MessagePack codec — zero-allocation encoding, lazy decoding, extensions. | `msgpack-demo` | Complete |
 | **zig_xlsx** | XLSX to JSON — ZIP/DEFLATE parsing, shared strings, sparse columns. | `zig-xlsx` | Complete |
+| **zig_inflate** | Checked gzip/zlib decoding (CRC-32, length, Adler-32, all gzip members) with an output limit, and complete-or-error HTTP bodies for `std.http.Client`. | (library) | Complete |
 | **zig_docx** | DOCX to MDX — Word document conversion, image extraction, YAML frontmatter, folder batch mode. | `zig-docx` | Complete |
 | **zig_base58** | Base58 encoding — Bitcoin/IPFS compatible, Base58Check with SHA256. | `zbase58` | Complete |
 
@@ -398,6 +399,7 @@ zig build zig_websocket
 zig build zig_toml
 zig build zig_msgpack
 zig build zig_xlsx
+zig build zig_inflate
 zig build zig_docx
 zig build zig_base58
 zig build zig_bloom
