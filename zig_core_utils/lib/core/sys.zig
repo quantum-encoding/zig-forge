@@ -182,7 +182,12 @@ pub fn open(path: []const u8, o: Open) Error!fd_t {
     return openAt(cwd, path, o);
 }
 
+/// Never gives a standard descriptor, even when one of them is closed.
 pub fn openAt(dir: fd_t, path: []const u8, o: Open) Error!fd_t {
+    return aboveStandard(try openLowest(dir, path, o));
+}
+
+fn openLowest(dir: fd_t, path: []const u8, o: Open) Error!fd_t {
     var b: PathBuf = undefined;
     const p = try z(&b, path);
     while (true) {
@@ -198,8 +203,51 @@ pub fn close(fd: fd_t) void {
     closeChecked(fd) catch {};
 }
 
+// ── Closed standard streams ─────────────────────────────────────────────────
+//
+// The kernel gives a new file the lowest free descriptor. If a program is started
+// with standard output closed, that is 1, and everything meant for standard output
+// would go into the first file the program opens.
+
+/// Standard descriptors that were closed and are only kept from being given away.
+var held: [3]bool = @splat(false);
+
+fn isHeld(fd: fd_t) bool {
+    return fd >= 0 and fd < 3 and held[@intCast(fd)];
+}
+
+/// Move a new descriptor out of the way of the standard ones. If that fails it is
+/// closed.
+pub fn aboveStandard(fd: fd_t) Error!fd_t {
+    if (fd > 2) return fd;
+    defer closeRaw(fd) catch {};
+    const dup_cloexec: u32 = if (is_linux) 1030 else 67;
+    return @intCast(try if (is_linux) lx(L.syscall3(.fcntl, u(fd), dup_cloexec, 3)) else cx(std.c.fcntl(fd, dup_cloexec, @as(c_int, 3))));
+}
+
+/// Take the places of closed standard streams, for this program and those it starts.
+/// /dev/null is opened the wrong way round for each, so that using one still fails
+/// with EBADF. The calls here that would not notice, or would change /dev/null itself,
+/// treat it as closed.
+pub fn holdStandard() void {
+    for (0..3) |i| {
+        const fd: fd_t = @intCast(i);
+        if (isOpen(fd)) continue;
+        const got = openLowest(cwd, "/dev/null", .{ .mode = if (fd == 0) .w else .r }) catch return;
+        if (got != fd) return closeRaw(got) catch {};
+        // Programs started from here inherit it.
+        _ = (if (is_linux) lx(L.syscall3(.fcntl, u(fd), 2, 0)) else cx(std.c.fcntl(fd, std.c.F.SETFD, @as(c_int, 0)))) catch {};
+        held[i] = true;
+    }
+}
+
 /// Close and report a delayed write error, as network file systems give.
 pub fn closeChecked(fd: fd_t) Error!void {
+    if (isHeld(fd)) return error.EBADF;
+    return closeRaw(fd);
+}
+
+fn closeRaw(fd: fd_t) Error!void {
     _ = (if (is_linux) lx(L.syscall1(.close, u(fd))) else cx(std.c.close(fd))) catch |e|
         if (e != error.EINTR) return e;
 }
@@ -248,6 +296,7 @@ pub fn writeAll(fd: fd_t, buf: []const u8) Error!void {
 pub const Whence = enum(u32) { set = 0, cur = 1, end = 2, data = 3, hole = 4 };
 
 pub fn seek(fd: fd_t, off: i64, whence: Whence) Error!u64 {
+    if (isHeld(fd)) return error.EBADF;
     if (is_linux) return lx(L.syscall3(.lseek, u(fd), @bitCast(off), @intFromEnum(whence)));
     // Darwin numbers SEEK_HOLE 3 and SEEK_DATA 4.
     const w: c_int = switch (whence) {
@@ -259,20 +308,24 @@ pub fn seek(fd: fd_t, off: i64, whence: Whence) Error!u64 {
 }
 
 pub fn truncate(fd: fd_t, len: u64) Error!void {
+    if (isHeld(fd)) return error.EBADF;
     const n = std.math.cast(i64, len) orelse return error.EFBIG;
     _ = try if (is_linux) lx(L.syscall2(.ftruncate, u(fd), len)) else cx(std.c.ftruncate(fd, n));
 }
 
 pub fn fsync(fd: fd_t) Error!void {
+    if (isHeld(fd)) return error.EBADF;
     _ = try if (is_linux) lx(L.syscall1(.fsync, u(fd))) else cx(std.c.fsync(fd));
 }
 
 pub fn fdatasync(fd: fd_t) Error!void {
+    if (isHeld(fd)) return error.EBADF;
     _ = try if (is_linux) lx(L.syscall1(.fdatasync, u(fd))) else cx(std.c.fsync(fd));
 }
 
 /// Flush the file system holding `fd`; elsewhere flushes everything.
 pub fn syncfs(fd: fd_t) Error!void {
+    if (isHeld(fd)) return error.EBADF;
     if (is_linux) _ = try lx(L.syscall1(.syncfs, u(fd))) else C.sync();
 }
 
@@ -413,6 +466,7 @@ pub fn statAt(dir: fd_t, path: []const u8, f: Follow) Error!Stat {
 }
 
 pub fn fstat(fd: fd_t) Error!Stat {
+    if (isHeld(fd)) return error.EBADF;
     if (is_linux) return statxRaw(fd, "", AT_EMPTY_PATH);
     var s: std.c.Stat = undefined;
     _ = try cx(std.c.fstat(fd, &s));
@@ -536,6 +590,7 @@ pub fn chmodByHandle(dir: fd_t, path: []const u8, mode: u32, proc: bool) Error!v
 }
 
 pub fn fchmod(fd: fd_t, mode: u32) Error!void {
+    if (isHeld(fd)) return error.EBADF;
     _ = try if (is_linux) lx(L.syscall2(.fchmod, u(fd), mode)) else cx(std.c.fchmod(fd, @intCast(mode)));
 }
 
@@ -553,6 +608,7 @@ pub fn chownAt(dir: fd_t, path: []const u8, uid: u32, gid: u32, f: Follow) Error
 }
 
 pub fn fchown(fd: fd_t, uid: u32, gid: u32) Error!void {
+    if (isHeld(fd)) return error.EBADF;
     _ = try if (is_linux) lx(L.syscall3(.fchown, u(fd), uid, gid)) else cx(std.c.fchown(fd, uid, gid));
 }
 
@@ -586,6 +642,7 @@ pub fn utimensAt(dir: fd_t, path: []const u8, a: SetTime, m: SetTime, f: Follow)
 }
 
 pub fn futimens(fd: fd_t, a: SetTime, m: SetTime) Error!void {
+    if (isHeld(fd)) return error.EBADF;
     const t = setTimes(a, m);
     _ = try if (is_linux)
         lx(L.syscall4(.utimensat, u(fd), 0, @intFromPtr(&t), 0))
@@ -1053,11 +1110,13 @@ pub fn setpgid(pid: pid_t, pg: pid_t) Error!void {
 }
 
 pub fn dup2(a: fd_t, b: fd_t) Error!void {
+    if (isHeld(a)) return error.EBADF;
     if (a == b) return;
     _ = try if (is_linux) lx(L.syscall3(.dup3, u(a), u(b), 0)) else cx(std.c.dup2(a, b));
+    if (b >= 0 and b < 3) held[@intCast(b)] = false;
 }
 
-/// A pipe, read end first, both ends close-on-exec.
+/// A pipe, read end first, both ends close-on-exec and above the standard descriptors.
 pub fn pipe() Error![2]fd_t {
     var p: [2]fd_t = undefined;
     if (is_linux) {
@@ -1066,11 +1125,17 @@ pub fn pipe() Error![2]fd_t {
         _ = try cx(std.c.pipe(&p));
         for (p) |fd| _ = std.c.fcntl(fd, std.c.F.SETFD, @as(c_int, 1));
     }
-    return p;
+    const read_end = aboveStandard(p[0]) catch |e| {
+        closeRaw(p[1]) catch {};
+        return e;
+    };
+    errdefer closeRaw(read_end) catch {};
+    return .{ read_end, try aboveStandard(p[1]) };
 }
 
 /// Whether `fd` is open.
 pub fn isOpen(fd: fd_t) bool {
+    if (isHeld(fd)) return false;
     _ = (if (is_linux) lx(L.syscall3(.fcntl, u(fd), 1, 0)) else cx(std.c.fcntl(fd, std.c.F.GETFD))) catch return false;
     return true;
 }
@@ -1084,6 +1149,7 @@ pub fn isAppend(fd: fd_t) bool {
 /// Turn on (or off) flags of an open file: append, nonblock, sync, dsync, direct and
 /// noatime. The others in `o` are ignored. Kernels ignore some of these too.
 pub fn setFlags(fd: fd_t, o: Open, on: bool) Error!void {
+    if (isHeld(fd)) return error.EBADF;
     const old: u32 = @intCast(try if (is_linux) lx(L.syscall3(.fcntl, u(fd), 3, 0)) else cx(std.c.fcntl(fd, std.c.F.GETFL)));
     const new = if (on) old | o.later() else old & ~o.later();
     if (new == old) return;

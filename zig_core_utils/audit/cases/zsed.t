@@ -700,3 +700,8 @@ cd q; $T y/abc/\\\\n\\\\/ f
 cd q; $T y/abc/x\\/z/ f
 cd q; $T y\,\\\,\,x\, f
 cd q; $T z\;s/\^/x/ f
+# standard streams closed: nothing meant for one may land in a file
+printf 'a\n' > in1; $T -i -e s/a/b/ -e 'w out1' in1 <&-; cat in1 out1
+printf 'a\n' > in1; $T -i -e s/a/b/ -e 'w out1' in1 >&-; cat in1 out1
+printf 'a\n' > in1; $T -i -e s/a/b/ -e 'w out1' in1 2>&-; cat in1 out1
+printf 'a\n' > in1; $T -i -e s/a/b/ -e 'w out1' in1 <&- >&- 2>&-; cat in1 out1

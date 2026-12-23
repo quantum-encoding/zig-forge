@@ -303,3 +303,39 @@ test "file system figures and extended attributes" {
     const r = sys.getAttr("/", "user.zcu-none", &b, .follow);
     if (r) |_| return error.Unexpected else |e| try std.testing.expect(e == error.ENODATA or e == error.EUNKNOWN or e == error.EPERM or e == error.EOPNOTSUPP);
 }
+
+test "with standard streams closed no new descriptor takes their place" {
+    // In a child, because the test runner needs its own streams.
+    for ([_]bool{ false, true }) |hold| {
+        const pid = try sys.fork();
+        if (pid == 0) sys.exit(closedStreams(hold));
+        try std.testing.expectEqual(sys.Exit{ .exited = 0 }, (try sys.wait(pid, .{}, false)).?.exit);
+    }
+}
+
+/// 0, or the number of the check that failed.
+fn closedStreams(hold: bool) u8 {
+    for (0..3) |i| sys.close(@intCast(i));
+    if (hold) sys.holdStandard();
+    const f = sys.open("/dev/null", .{ .mode = .rw }) catch return 1;
+    if (f < 3) return 2;
+    const p = sys.pipe() catch return 3;
+    if (p[0] < 3 or p[1] < 3) return 4;
+    sys.writeAll(p[1], "ab") catch return 5;
+    var b: [2]u8 = undefined;
+    if ((sys.readFull(p[0], &b) catch return 6) != 2) return 7;
+    for (0..3) |i| {
+        const fd: sys.fd_t = @intCast(i);
+        if (sys.isOpen(fd)) return 8;
+        if (sys.fstat(fd)) |_| return 9 else |e| if (e != error.EBADF) return 10;
+        if (sys.futimens(fd, .now, .now)) |_| return 20 else |e| if (e != error.EBADF) return 21;
+        if (sys.fchmod(fd, 0o600)) |_| return 22 else |e| if (e != error.EBADF) return 23;
+        if (sys.closeChecked(fd)) |_| return 11 else |e| if (e != error.EBADF) return 12;
+    }
+    if (sys.read(0, &b)) |_| return 13 else |e| if (e != error.EBADF) return 14;
+    for ([_]sys.fd_t{ 1, 2 }) |fd| if (sys.write(fd, "x")) |_| return 15 else |e| if (e != error.EBADF) return 16;
+    sys.dup2(f, 1) catch return 17;
+    if (!sys.isOpen(1)) return 18;
+    sys.writeAll(1, "x") catch return 19;
+    return 0;
+}

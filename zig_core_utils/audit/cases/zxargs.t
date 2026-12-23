@@ -58,3 +58,8 @@ printf "a\\\nb\n" | $T -n1 echo
 printf '%s\n' "it's" | $T
 printf 'a b' | $T -n1 sh -c 'kill -TERM $$'
 $T -r -I {} echo {} < /dev/null
+# standard streams closed: nothing meant for one may land in a file
+printf 'q1\n' > in1; $T -a in1 cp -v in1 >&-; cat q1 q2 2>/dev/null
+printf 'q1\n' > in1; $T -a in1 cp -v in1 2>&-; cat q1 q2 2>/dev/null
+printf 'q1\n' > in1; $T -a in1 cp -v in1 <&- >&- 2>&-; cat q1 q2 2>/dev/null
+printf 'q1\n' > in1; $T -a in1 cp -v in1 <&-; cat q1 q2 2>/dev/null

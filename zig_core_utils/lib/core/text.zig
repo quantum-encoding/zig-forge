@@ -209,8 +209,9 @@ pub fn count(s: []const u8, c: u8) usize {
         const stop = i + @as(usize, @min((s.len - i) / 64, 255)) * 64;
         while (i < stop) : (i += 64) {
             const v: V = s[i..][0..64].*;
-            // Cannot wrap. A checked add of 64 lanes is miscompiled for arm64: Zig 0.16
-            // and 0.17.0 report overflow where there is none.
+            // Cannot wrap. Checked + - * on 32 or 64 lanes of u8 or i8 is miscompiled for
+            // arm64 in ReleaseSafe: Zig 0.16.0 and 0.17.0 report overflow where there is
+            // none.
             lanes +%= @intFromBool(v == @as(V, @splat(c)));
         }
         n += @reduce(.Add, @as(@Vector(64, u16), lanes));
@@ -590,17 +591,4 @@ pub fn invertRanges(r: []const Range) []const Range {
     }
     o.append(core.arena, .{ .lo = from, .hi = end_of_line }) catch core.oom();
     return o.items;
-}
-
-/// Take the places of standard descriptors that are closed. Otherwise the next file
-/// opened would get one of them, and what is meant for standard output or for messages
-/// would go into it. Using them still fails with EBADF, as it should.
-pub fn guardStandard() void {
-    for (0..3) |i| {
-        const fd: sys.fd_t = @intCast(i);
-        if (sys.isOpen(fd)) continue;
-        // Open the wrong way round for what the descriptor is for.
-        const got = sys.open("/dev/null", .{ .mode = if (fd == 0) .w else .r }) catch return;
-        if (got != fd) sys.close(got);
-    }
 }

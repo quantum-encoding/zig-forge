@@ -31,3 +31,8 @@ mkdir nohup.out h; script -qec "HOME=$PWD/h $T echo hi; echo \$?" /dev/null | tr
 umask 777; script -qec "$T echo hi" /dev/null | tr -d "\r"; ls -l nohup.out | cut -c1-10
 script -qec "$T echo hi >&-" /dev/null | tr -d "\r"; cat nohup.out
 printf "echo script\n" > s; chmod +x s; $T ./s
+# standard streams closed: nothing meant for one may land in a file
+$T echo hi <&-; cat nohup.out 2>/dev/null
+$T echo hi >&-; cat nohup.out 2>/dev/null
+$T echo hi 2>&-; cat nohup.out 2>/dev/null
+$T echo hi <&- >&- 2>&-; cat nohup.out 2>/dev/null

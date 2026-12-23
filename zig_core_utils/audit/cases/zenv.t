@@ -42,3 +42,8 @@ $T --default-signal echo ok
 $T -a zz sh -c 'echo $0'
 $T echo -n x
 $T > /dev/full
+# standard streams closed: nothing meant for one may land in a file
+printf 'q1\n' > in1; $T tee q2 < in1 >&-; cat q1 q2 2>/dev/null
+printf 'q1\n' > in1; $T tee q2 < in1 2>&-; cat q1 q2 2>/dev/null
+printf 'q1\n' > in1; $T tee q2 <&- >&- 2>&-; cat q1 q2 2>/dev/null
+printf 'q1\n' > in1; $T tee q2 <&-; cat q1 q2 2>/dev/null

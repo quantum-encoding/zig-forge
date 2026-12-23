@@ -38,3 +38,8 @@ E
 !end
 bash when $T -oL
 bash when $T -o0
+# standard streams closed: nothing meant for one may land in a file
+printf 'q1\n' > in1; $T -oL tee q2 < in1 >&-; cat q1 q2 2>/dev/null
+printf 'q1\n' > in1; $T -oL tee q2 < in1 2>&-; cat q1 q2 2>/dev/null
+printf 'q1\n' > in1; $T -oL tee q2 <&- >&- 2>&-; cat q1 q2 2>/dev/null
+printf 'q1\n' > in1; $T -oL tee q2 <&-; cat q1 q2 2>/dev/null

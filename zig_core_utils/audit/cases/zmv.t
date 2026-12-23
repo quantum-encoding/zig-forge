@@ -80,3 +80,12 @@ $T d/x d/sub
 $T -fi a b < /dev/null
 $T -if a b < /dev/null
 $T -in a b < /dev/null; cat b
+# standard streams closed: nothing meant for one may land in a file
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 out1 <&-; cat out1; ls in1 2>&1 | wc -l
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 out1 >&-; cat out1; ls in1 2>&1 | wc -l
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 out1 2>&-; cat out1; ls in1 2>&1 | wc -l
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 out1 <&- >&- 2>&-; cat out1; ls in1 2>&1 | wc -l
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 /dev/shm/zmv-${PWD##*/} <&-; cat /dev/shm/zmv-${PWD##*/}; rm -f /dev/shm/zmv-${PWD##*/}; ls in1 2>&1 | wc -l
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 /dev/shm/zmv-${PWD##*/} >&-; cat /dev/shm/zmv-${PWD##*/}; rm -f /dev/shm/zmv-${PWD##*/}; ls in1 2>&1 | wc -l
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 /dev/shm/zmv-${PWD##*/} 2>&-; cat /dev/shm/zmv-${PWD##*/}; rm -f /dev/shm/zmv-${PWD##*/}; ls in1 2>&1 | wc -l
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 /dev/shm/zmv-${PWD##*/} <&- >&- 2>&-; cat /dev/shm/zmv-${PWD##*/}; rm -f /dev/shm/zmv-${PWD##*/}; ls in1 2>&1 | wc -l

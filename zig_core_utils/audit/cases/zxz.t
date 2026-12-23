@@ -87,3 +87,12 @@ xz -c --x86 --lzma2 b > x.xz; $T -t x.xz 2>/dev/null; echo $?
 xz -c --delta=dist=4 --lzma2 b > x.xz; $T -t x.xz 2>/dev/null; echo $?
 xz -c b > x.xz; printf '\3' | dd of=x.xz bs=1 seek=7 conv=notrunc 2>/dev/null; $T -t x.xz 2>/dev/null; echo $?
 cp b.xz x.txz; $T -d x.txz; ls -A
+# standard streams closed: nothing meant for one may land in a file
+printf 'data\n' > in1; printf 'old\n' > out1; $T -vk in1 <&-; xzcat in1.xz
+printf 'data\n' > in1; printf 'old\n' > out1; $T -vk in1 >&-; xzcat in1.xz
+printf 'data\n' > in1; printf 'old\n' > out1; $T -vk in1 2>&-; xzcat in1.xz
+printf 'data\n' > in1; printf 'old\n' > out1; $T -vk in1 <&- >&- 2>&-; xzcat in1.xz
+printf 'data\n' > in1; printf 'old\n' > out1; xz in1; $T -dv in1.xz <&-; cat in1
+printf 'data\n' > in1; printf 'old\n' > out1; xz in1; $T -dv in1.xz >&-; cat in1
+printf 'data\n' > in1; printf 'old\n' > out1; xz in1; $T -dv in1.xz 2>&-; cat in1
+printf 'data\n' > in1; printf 'old\n' > out1; xz in1; $T -dv in1.xz <&- >&- 2>&-; cat in1

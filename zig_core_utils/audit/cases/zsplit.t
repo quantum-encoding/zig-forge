@@ -207,3 +207,8 @@ $T --verbose -l 10 f >&-; cat xaa
 umask 077; $T -l 10 f; ls -l xaa | cut -c1-10
 printf '\0\377\n\0' | $T -l 1; od -c xaa; od -c xab
 $T -l 10 --verbose f <&- >&- 2>&-; cat xaa
+# standard streams closed: nothing meant for one may land in a file
+printf 'data\n' > in1; printf 'old\n' > out1; $T -l 1 --verbose in1 sp <&-; cat spaa
+printf 'data\n' > in1; printf 'old\n' > out1; $T -l 1 --verbose in1 sp >&-; cat spaa
+printf 'data\n' > in1; printf 'old\n' > out1; $T -l 1 --verbose in1 sp 2>&-; cat spaa
+printf 'data\n' > in1; printf 'old\n' > out1; $T -l 1 --verbose in1 sp <&- >&- 2>&-; cat spaa
