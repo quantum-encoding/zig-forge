@@ -14,13 +14,13 @@
 //! Inputs are fed to both binaries as a temp FILE argument rather than stdin.
 //! `cut` treats a file path and stdin identically (verified: byte-for-byte
 //! equal output), and this keeps the harness on the simple `std.process.run`
-//! path. The zcut binary under test is located via the `zcut_path` build option
+//! path. The zcut binary under test is located via the `zcut_exe` build option
 //! (absolute install path injected by build.zig), so the test is cwd-independent.
 
 const std = @import("std");
 const build_options = @import("build_options");
 
-const ZCUT = build_options.zcut_path;
+const ZCUT = build_options.zcut_exe;
 
 extern "c" fn close(fd: c_int) c_int;
 extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;

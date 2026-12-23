@@ -11,7 +11,7 @@
 //! with the source of each expectation cited inline.
 //!
 //! The zuniq binary under test is passed in by build.zig via the generated
-//! `build_options` module (build_options.zuniq_bin).
+//! `build_options` module (build_options.zuniq_exe).
 
 const std = @import("std");
 const build_options = @import("build_options");
@@ -63,7 +63,7 @@ fn runIn(
     return .{ .stdout = r.stdout, .stderr = r.stderr, .code = code };
 }
 
-const zbin = build_options.zuniq_bin;
+const zbin = build_options.zuniq_exe;
 
 const Case = struct {
     name: []const u8,

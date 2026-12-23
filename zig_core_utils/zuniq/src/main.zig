@@ -1,504 +1,267 @@
-//! zuniq - Report or omit repeated lines
-//!
-//! High-performance uniq implementation in Zig.
+//! zuniq - report or leave out repeated lines, as GNU uniq does.
 
 const std = @import("std");
-const libc = std.c;
+const core = @import("core");
+const sys = core.sys;
+const text = core.text;
 
-const VERSION = "1.0.0";
+pub const std_options = core.std_options;
 
-extern "c" fn strerror(errnum: c_int) [*:0]const u8;
+const help =
+    \\Usage: zuniq [OPTION]... [INPUT [OUTPUT]]
+    \\Filter adjacent matching lines from INPUT (or standard input), writing to
+    \\OUTPUT (or standard output).
+    \\
+    \\With no options, matching lines are merged to the first occurrence.
+    \\
+    \\  -c, --count              prefix lines by the number of occurrences
+    \\  -d, --repeated           only print duplicate lines, one for each group
+    \\  -D                       print all duplicate lines
+    \\      --all-repeated[=METHOD]  like -D, but allow separating groups with an
+    \\                             empty line; METHOD is none (default), prepend
+    \\                             or separate
+    \\  -f, --skip-fields=N      avoid comparing the first N fields
+    \\      --group[=METHOD]     show all lines, separating groups with an empty
+    \\                             line; METHOD is separate (default), prepend,
+    \\                             append or both
+    \\  -i, --ignore-case        ignore differences in case when comparing
+    \\  -s, --skip-chars=N       avoid comparing the first N characters
+    \\  -u, --unique             only print unique lines
+    \\  -z, --zero-terminated    lines end with NUL, not newline
+    \\  -w, --check-chars=N      compare no more than N characters in lines
+    \\      --help               display this help and exit
+    \\      --version            output version information and exit
+    \\
+    \\A field is a run of blanks, then non-blank characters. Fields are skipped
+    \\before characters. Repeated lines are found only when they are
+    \\adjacent, so sort the input first if they are not.
+    \\
+;
 
-const GroupMethod = enum {
-    none,
-    prepend,
-    append,
-    separate,
-    both,
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zuniq", help, run);
+}
+
+const O = enum { count, repeated, all, all_repeated, skip_fields, group, ignore_case, skip_chars, unique, zero, check_chars, digit0, digit1, digit2, digit3, digit4, digit5, digit6, digit7, digit8, digit9, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .count, .s = 'c', .l = "count" },
+    .{ .id = .repeated, .s = 'd', .l = "repeated" },
+    .{ .id = .all, .s = 'D' },
+    .{ .id = .all_repeated, .l = "all-repeated", .arg = .optional },
+    .{ .id = .skip_fields, .s = 'f', .l = "skip-fields", .arg = .required },
+    .{ .id = .group, .l = "group", .arg = .optional },
+    .{ .id = .ignore_case, .s = 'i', .l = "ignore-case" },
+    .{ .id = .skip_chars, .s = 's', .l = "skip-chars", .arg = .required },
+    .{ .id = .unique, .s = 'u', .l = "unique" },
+    .{ .id = .zero, .s = 'z', .l = "zero-terminated" },
+    .{ .id = .check_chars, .s = 'w', .l = "check-chars", .arg = .required },
+    .{ .id = .digit0, .s = '0' },
+    .{ .id = .digit1, .s = '1' },
+    .{ .id = .digit2, .s = '2' },
+    .{ .id = .digit3, .s = '3' },
+    .{ .id = .digit4, .s = '4' },
+    .{ .id = .digit5, .s = '5' },
+    .{ .id = .digit6, .s = '6' },
+    .{ .id = .digit7, .s = '7' },
+    .{ .id = .digit8, .s = '8' },
+    .{ .id = .digit9, .s = '9' },
+    .{ .id = .help, .l = "help" },
+    .{ .id = .version, .l = "version" },
 };
 
-const AllRepeatedMethod = enum {
-    none,
-    prepend,
-    separate,
+/// Where empty lines go between groups.
+const Gap = enum { none, prepend, append, separate, both };
+
+/// What part of a line is compared.
+const Key = struct {
+    fields: u64 = 0,
+    chars: u64 = 0,
+    most: u64 = std.math.maxInt(u64),
+    fold: bool = false,
+
+    fn of(k: Key, line: []const u8) []const u8 {
+        var i: usize = 0;
+        var n: u64 = 0;
+        while (n < k.fields and i < line.len) : (n += 1) {
+            while (i < line.len) i += nonzero(separator(line[i..])) orelse break;
+            while (i < line.len and separator(line[i..]) == 0) i += text.charLen(line[i..]);
+        }
+        i += width(line[i..], k.chars);
+        return line[i..][0..width(line[i..], k.most)];
+    }
+
+    fn same(k: Key, a: []const u8, b: []const u8) bool {
+        return if (k.fold) std.ascii.eqlIgnoreCase(a, b) else std.mem.eql(u8, a, b);
+    }
 };
 
-const Config = struct {
-    count: bool = false,
-    repeated: bool = false,
-    unique: bool = false,
-    ignore_case: bool = false,
-    skip_fields: usize = 0,
-    skip_chars: usize = 0,
-    check_chars: usize = 0, // 0 means compare entire line
-    input_file: ?[]const u8 = null,
-    output_file: ?[]const u8 = null,
-    group: ?GroupMethod = null,
-    all_repeated: ?AllRepeatedMethod = null,
-    delimiter: u8 = '\n',
-};
-
-fn writeStdout(data: []const u8) void {
-    _ = libc.write(libc.STDOUT_FILENO, data.ptr, data.len);
+/// Bytes of the blank or newline at the start of `s`, or 0.
+inline fn separator(s: []const u8) usize {
+    return if (s[0] == '\n') 1 else text.blankLen(s);
 }
 
-fn writeStderr(data: []const u8) void {
-    _ = libc.write(libc.STDERR_FILENO, data.ptr, data.len);
+inline fn nonzero(n: usize) ?usize {
+    return if (n == 0) null else n;
 }
 
-fn writeFd(fd: c_int, data: []const u8) void {
-    _ = libc.write(fd, data.ptr, data.len);
+/// Bytes of the first `n` characters of `s`, or of all of it.
+fn width(s: []const u8, n: u64) usize {
+    if (s.len <= n) return s.len;
+    if (!core.utf8) return @intCast(n);
+    var i: usize = 0;
+    for (0..@intCast(n)) |_| {
+        if (i == s.len) break;
+        i += text.charLen(s[i..]);
+    }
+    return i;
 }
 
-/// Emit a diagnostic to stderr and terminate with GNU's failure status (1).
-fn fatal(parts: []const []const u8) noreturn {
-    writeStderr("zuniq: ");
-    for (parts) |p| writeStderr(p);
-    writeStderr("\n");
-    std.process.exit(1);
-}
-
-fn printUsage(fd: c_int) void {
-    const usage =
-        \\Usage: zuniq [OPTION]... [INPUT [OUTPUT]]
-        \\Filter adjacent matching lines from INPUT (or stdin),
-        \\writing to OUTPUT (or stdout).
-        \\
-        \\Options:
-        \\  -c, --count           Prefix lines by occurrence count
-        \\  -d, --repeated        Only print duplicate lines
-        \\  -D, --all-repeated[=METHOD]  Print all duplicate lines
-        \\                        METHOD: none (default), prepend, separate
-        \\  -u, --unique          Only print unique lines
-        \\  -i, --ignore-case     Ignore case when comparing
-        \\  -f, --skip-fields=N   Skip first N fields
-        \\  -s, --skip-chars=N    Skip first N characters
-        \\  -w, --check-chars=N   Compare no more than N characters
-        \\  -z, --zero-terminated Line delimiter is NUL, not newline
-        \\      --group[=METHOD]  Show all items, separate groups
-        \\                        METHOD: prepend, append, separate (default), both
-        \\      --help            Display this help and exit
-        \\      --version         Output version information and exit
-        \\
-        \\A field is a run of blanks followed by non-blank characters.
-        \\
-    ;
-    writeFd(fd, usage);
-}
-
-fn printVersion(fd: c_int) void {
-    writeFd(fd, "zuniq " ++ VERSION ++ "\n");
-}
-
-/// Parse an unsigned decimal argument for -f/-s/-w, exiting like GNU on garbage.
-fn parseCount(value: []const u8, kind: []const u8) usize {
-    return std.fmt.parseInt(usize, value, 10) catch {
-        fatal(&.{ value, ": invalid number of ", kind });
+fn size(v: []const u8, comptime what: []const u8) u64 {
+    return switch (text.number(v)) {
+        .value => |n| n,
+        .huge => std.math.maxInt(u64),
+        .invalid => core.die(1, "{s}: invalid number of " ++ what, .{v}),
     };
 }
 
-fn skipFields(line: []const u8, n: usize) []const u8 {
-    var remaining = line;
-    var fields_skipped: usize = 0;
+var key: Key = .{};
+var delim: u8 = '\n';
+var show_count = false;
+/// Which lines to print: those without a repeat, the first of a repeated group,
+/// and the others of a repeated group.
+var singles = true;
+var firsts = true;
+var others = false;
 
-    while (fields_skipped < n and remaining.len > 0) {
-        // Skip leading blanks
-        while (remaining.len > 0 and (remaining[0] == ' ' or remaining[0] == '\t')) {
-            remaining = remaining[1..];
-        }
-        // Skip non-blanks
-        while (remaining.len > 0 and remaining[0] != ' ' and remaining[0] != '\t') {
-            remaining = remaining[1..];
-        }
-        fields_skipped += 1;
+fn run(args: []const []const u8) u8 {
+    var group: Gap = .none;
+    var gap: Gap = .none;
+    var chosen = false;
+    var by_digits = false;
+    var p: P = .init(args, &options);
+    while (p.next()) |o| switch (o.id) {
+        .count => {
+            show_count = true;
+            chosen = true;
+        },
+        .repeated => {
+            singles = false;
+            chosen = true;
+        },
+        .all, .all_repeated => {
+            singles = false;
+            others = true;
+            chosen = true;
+            gap = if (o.value) |v| core.opts.choice(Gap, "--all-repeated", v, &.{
+                .{ "none", .none }, .{ "prepend", .prepend }, .{ "separate", .separate },
+            }, 1) else .none;
+        },
+        .skip_fields => {
+            key.fields = size(o.value.?, "fields to skip");
+            by_digits = false;
+        },
+        .group => group = if (o.value) |v| core.opts.choice(Gap, "--group", v, &.{
+            .{ "prepend", .prepend }, .{ "append", .append }, .{ "separate", .separate }, .{ "both", .both },
+        }, 1) else .separate,
+        .ignore_case => key.fold = true,
+        .skip_chars => key.chars = size(o.value.?, "bytes to skip"),
+        .unique => {
+            firsts = false;
+            chosen = true;
+        },
+        .zero => delim = 0,
+        .check_chars => key.most = size(o.value.?, "bytes to compare"),
+        // -N is an old spelling of -f N.
+        .digit0, .digit1, .digit2, .digit3, .digit4, .digit5, .digit6, .digit7, .digit8, .digit9 => {
+            if (!by_digits) key.fields = 0;
+            by_digits = true;
+            key.fields = key.fields *| 10 +| (@intFromEnum(o.id) - @intFromEnum(O.digit0));
+        },
+        .help => core.help(),
+        .version => core.version(),
+    };
+    const names = p.operands.items;
+    if (names.len > 2) core.usageErr(1, "extra operand {f}", .{core.q(names[2])});
+    if (group != .none and chosen) core.usageErr(1, "--group is mutually exclusive with -c/-d/-D/-u", .{});
+    if (show_count and others) core.usageErr(1, "printing all duplicated lines and repeat counts is meaningless", .{});
+
+    const in = if (names.len > 0) names[0] else "-";
+    const fd = text.open(in) orelse return 1;
+    if (names.len > 1 and !std.mem.eql(u8, names[1], "-")) {
+        const out = sys.open(names[1], .{ .mode = .w, .create = true, .trunc = true }) catch |e|
+            core.dieErr(1, e, "{f}", .{core.qf(names[1])});
+        sys.dup2(out, 1) catch |e| core.dieErr(1, e, "{f}", .{core.qf(names[1])});
+        sys.close(out);
     }
-
-    return remaining;
+    (if (singles and firsts and !show_count) merge(fd, group) else select(fd, gap)) catch |e| {
+        core.fail(e, "error reading {f}", .{core.qa(in)});
+        return 1;
+    };
+    return 0;
 }
 
-fn getCompareSlice(line: []const u8, cfg: *const Config) []const u8 {
-    var result = line;
+/// A copy of the last distinct line, in memory that is used again.
+const Kept = struct {
+    buf: []u8 = &.{},
+    line: []const u8 = "",
 
-    // Skip fields first
-    if (cfg.skip_fields > 0) {
-        result = skipFields(result, cfg.skip_fields);
+    fn set(k: *Kept, line: []const u8) void {
+        if (line.len > k.buf.len) k.buf = core.alloc(u8, @max(256, line.len * 2));
+        @memcpy(k.buf[0..line.len], line);
+        k.line = k.buf[0..line.len];
     }
+};
 
-    // Then skip chars
-    if (cfg.skip_chars > 0 and result.len > cfg.skip_chars) {
-        result = result[cfg.skip_chars..];
-    } else if (cfg.skip_chars > 0) {
-        result = "";
+/// Print the first line of each group, or all lines with the groups set apart.
+fn merge(fd: sys.fd_t, group: Gap) sys.Error!void {
+    const out = core.out;
+    var lines: core.input.Lines = .init(fd, delim);
+    var prev: Kept = .{};
+    var any = false;
+    while (try lines.next()) |l| {
+        const k = key.of(l.text);
+        const new = !any or !key.same(k, prev.line);
+        if (new and (group == .prepend or group == .both or (any and (group == .append or group == .separate)))) out.byte(delim);
+        if (new or group != .none) {
+            out.write(l.text);
+            out.byte(delim);
+        }
+        if (new) prev.set(k);
+        any = true;
+        if (out.failed()) return;
     }
-
-    // Limit to check_chars if specified
-    if (cfg.check_chars > 0 and result.len > cfg.check_chars) {
-        result = result[0..cfg.check_chars];
-    }
-
-    return result;
+    if (any and (group == .append or group == .both)) out.byte(delim);
 }
 
-fn linesEqual(a: []const u8, b: []const u8, ignore_case: bool) bool {
-    if (a.len != b.len) return false;
-
-    if (ignore_case) {
-        for (a, b) |ca, cb| {
-            const la = if (ca >= 'A' and ca <= 'Z') ca + 32 else ca;
-            const lb = if (cb >= 'A' and cb <= 'Z') cb + 32 else cb;
-            if (la != lb) return false;
-        }
-        return true;
+/// Print the chosen kinds of line, with counts or gaps.
+fn select(fd: sys.fd_t, gap: Gap) sys.Error!void {
+    const out = core.out;
+    var lines: core.input.Lines = .init(fd, delim);
+    var prev: Kept = .{};
+    const first = try lines.next() orelse return;
+    prev.set(first.text);
+    var repeats: u64 = 0;
+    var any = false;
+    while (try lines.next()) |l| {
+        const match = key.same(key.of(l.text), key.of(prev.line));
+        if (match) {
+            repeats += 1;
+            if (repeats == 1 and (gap == .prepend or (gap == .separate and any))) out.byte(delim);
+        } else if (repeats > 0) any = true;
+        if (match and !others) continue;
+        show(prev.line, match, repeats);
+        prev.set(l.text);
+        if (!match) repeats = 0;
+        if (out.failed()) return;
     }
-
-    return std.mem.eql(u8, a, b);
+    show(prev.line, false, repeats);
 }
 
-fn outputLine(out_fd: c_int, line: []const u8, count: u64, cfg: *const Config) void {
-    if (cfg.count) {
-        var buf: [32]u8 = undefined;
-        const count_str = std.fmt.bufPrint(&buf, "{d:>7} ", .{count}) catch return;
-        writeFd(out_fd, count_str);
-    }
-    writeFd(out_fd, line);
-    writeFd(out_fd, &[_]u8{cfg.delimiter});
-}
-
-pub fn main(init: std.process.Init) !void {
-    var cfg = Config{};
-
-    // Parse arguments
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
-    _ = args_iter.next(); // skip program name
-    var positional: usize = 0;
-    var end_of_opts = false;
-
-    while (args_iter.next()) |arg| {
-        if (!end_of_opts and std.mem.eql(u8, arg, "--")) {
-            end_of_opts = true;
-            continue;
-        }
-
-        // Long options
-        if (!end_of_opts and arg.len >= 2 and arg[0] == '-' and arg[1] == '-') {
-            if (std.mem.eql(u8, arg, "--help")) {
-                printUsage(libc.STDOUT_FILENO);
-                return;
-            } else if (std.mem.eql(u8, arg, "--version")) {
-                printVersion(libc.STDOUT_FILENO);
-                return;
-            } else if (std.mem.eql(u8, arg, "--count")) {
-                cfg.count = true;
-            } else if (std.mem.eql(u8, arg, "--repeated")) {
-                cfg.repeated = true;
-            } else if (std.mem.eql(u8, arg, "--unique")) {
-                cfg.unique = true;
-            } else if (std.mem.eql(u8, arg, "--ignore-case")) {
-                cfg.ignore_case = true;
-            } else if (std.mem.eql(u8, arg, "--zero-terminated")) {
-                cfg.delimiter = 0;
-            } else if (std.mem.eql(u8, arg, "--all-repeated")) {
-                cfg.all_repeated = .none;
-            } else if (std.mem.startsWith(u8, arg, "--all-repeated=")) {
-                const method = arg[15..];
-                if (std.mem.eql(u8, method, "none")) {
-                    cfg.all_repeated = .none;
-                } else if (std.mem.eql(u8, method, "prepend")) {
-                    cfg.all_repeated = .prepend;
-                } else if (std.mem.eql(u8, method, "separate")) {
-                    cfg.all_repeated = .separate;
-                } else {
-                    fatal(&.{ "invalid argument '", method, "' for '--all-repeated'" });
-                }
-            } else if (std.mem.eql(u8, arg, "--group")) {
-                cfg.group = .separate;
-            } else if (std.mem.startsWith(u8, arg, "--group=")) {
-                const method = arg[8..];
-                if (std.mem.eql(u8, method, "prepend")) {
-                    cfg.group = .prepend;
-                } else if (std.mem.eql(u8, method, "append")) {
-                    cfg.group = .append;
-                } else if (std.mem.eql(u8, method, "separate")) {
-                    cfg.group = .separate;
-                } else if (std.mem.eql(u8, method, "both")) {
-                    cfg.group = .both;
-                } else {
-                    fatal(&.{ "invalid argument '", method, "' for '--group'" });
-                }
-            } else if (std.mem.eql(u8, arg, "--skip-fields")) {
-                const v = args_iter.next() orelse fatal(&.{"option '--skip-fields' requires an argument"});
-                cfg.skip_fields = parseCount(v, "fields to skip");
-            } else if (std.mem.startsWith(u8, arg, "--skip-fields=")) {
-                cfg.skip_fields = parseCount(arg[14..], "fields to skip");
-            } else if (std.mem.eql(u8, arg, "--skip-chars")) {
-                const v = args_iter.next() orelse fatal(&.{"option '--skip-chars' requires an argument"});
-                cfg.skip_chars = parseCount(v, "bytes to skip");
-            } else if (std.mem.startsWith(u8, arg, "--skip-chars=")) {
-                cfg.skip_chars = parseCount(arg[13..], "bytes to skip");
-            } else if (std.mem.eql(u8, arg, "--check-chars")) {
-                const v = args_iter.next() orelse fatal(&.{"option '--check-chars' requires an argument"});
-                cfg.check_chars = parseCount(v, "bytes to compare");
-            } else if (std.mem.startsWith(u8, arg, "--check-chars=")) {
-                cfg.check_chars = parseCount(arg[14..], "bytes to compare");
-            } else {
-                fatal(&.{ "unrecognized option '", arg, "'" });
-            }
-            continue;
-        }
-
-        // Short option clusters (e.g. -c, -dc, -f1, -cf 1)
-        if (!end_of_opts and arg.len >= 2 and arg[0] == '-') {
-            var i: usize = 1;
-            while (i < arg.len) : (i += 1) {
-                const ch = arg[i];
-                switch (ch) {
-                    'c' => cfg.count = true,
-                    'd' => cfg.repeated = true,
-                    'u' => cfg.unique = true,
-                    'i' => cfg.ignore_case = true,
-                    'D' => cfg.all_repeated = .none,
-                    'z' => cfg.delimiter = 0,
-                    'f', 's', 'w' => {
-                        // Value is the rest of this token, or the next argument.
-                        const rest = arg[i + 1 ..];
-                        const kind: []const u8 = switch (ch) {
-                            'f' => "fields to skip",
-                            's' => "bytes to skip",
-                            else => "bytes to compare",
-                        };
-                        const value = if (rest.len > 0)
-                            rest
-                        else
-                            (args_iter.next() orelse fatal(&.{ "option requires an argument -- '", arg[i .. i + 1], "'" }));
-                        const n = parseCount(value, kind);
-                        switch (ch) {
-                            'f' => cfg.skip_fields = n,
-                            's' => cfg.skip_chars = n,
-                            else => cfg.check_chars = n,
-                        }
-                        i = arg.len; // consumed the remainder of the token
-                        break;
-                    },
-                    else => fatal(&.{ "invalid option -- '", arg[i .. i + 1], "'" }),
-                }
-            }
-            continue;
-        }
-
-        // Positional argument ("-" means stdin/stdout).
-        if (positional == 0) {
-            if (!std.mem.eql(u8, arg, "-")) cfg.input_file = arg;
-        } else if (positional == 1) {
-            if (!std.mem.eql(u8, arg, "-")) cfg.output_file = arg;
-        } else {
-            fatal(&.{ "extra operand '", arg, "'" });
-        }
-        positional += 1;
-    }
-
-    // Reject mutually-exclusive combinations, matching GNU's diagnostics.
-    if (cfg.all_repeated != null and cfg.count) {
-        fatal(&.{"printing all duplicated lines and repeat counts is meaningless"});
-    }
-    if (cfg.group != null and (cfg.count or cfg.repeated or cfg.unique or cfg.all_repeated != null)) {
-        fatal(&.{"--group is mutually exclusive with -c/-d/-D/-u"});
-    }
-
-    const allocator = std.heap.c_allocator;
-
-    // Open input
-    const in_fd: c_int = if (cfg.input_file) |path| blk: {
-        var path_buf: [4096]u8 = undefined;
-        const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch {
-            fatal(&.{ path, ": File name too long" });
-        };
-        const fd = libc.open(path_z.ptr, .{ .ACCMODE = .RDONLY }, @as(libc.mode_t, 0));
-        if (fd < 0) {
-            fatal(&.{ path, ": ", errnoString() });
-        }
-        break :blk fd;
-    } else 0;
-    defer {
-        if (cfg.input_file != null) _ = libc.close(in_fd);
-    }
-
-    // Open output
-    const out_fd: c_int = if (cfg.output_file) |path| blk: {
-        var path_buf: [4096]u8 = undefined;
-        const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch {
-            fatal(&.{ path, ": File name too long" });
-        };
-        const fd = libc.open(path_z.ptr, .{
-            .ACCMODE = .WRONLY,
-            .CREAT = true,
-            .TRUNC = true,
-        }, @as(libc.mode_t, 0o644));
-        if (fd < 0) {
-            fatal(&.{ path, ": ", errnoString() });
-        }
-        break :blk fd;
-    } else 1;
-    defer {
-        if (cfg.output_file != null) _ = libc.close(out_fd);
-    }
-
-    // Read the entire input into a growable heap buffer (no fixed cap).
-    var contents: std.ArrayListUnmanaged(u8) = .empty;
-    defer contents.deinit(allocator);
-    var chunk: [64 * 1024]u8 = undefined;
-    while (true) {
-        const n_raw = libc.read(in_fd, @ptrCast(&chunk), chunk.len);
-        if (n_raw < 0) {
-            fatal(&.{ "read error: ", errnoString() });
-        }
-        if (n_raw == 0) break;
-        contents.appendSlice(allocator, chunk[0..@intCast(n_raw)]) catch {
-            fatal(&.{"memory exhausted"});
-        };
-    }
-
-    const data = contents.items;
-
-    // Collect all lines with their compare slices
-    var all_lines: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer all_lines.deinit(allocator);
-
-    var lines_iter = std.mem.splitScalar(u8, data, cfg.delimiter);
-    while (lines_iter.next()) |line| {
-        if (line.len == 0 and lines_iter.peek() == null) continue;
-        all_lines.append(allocator, line) catch continue;
-    }
-
-    if (all_lines.items.len == 0) return;
-
-    const term = [_]u8{cfg.delimiter};
-
-    // Process with --group mode
-    if (cfg.group) |group_method| {
-        var group_start: usize = 0;
-        var is_first_group = true;
-
-        while (group_start < all_lines.items.len) {
-            // Find end of current group
-            var group_end = group_start + 1;
-            const first_compare = getCompareSlice(all_lines.items[group_start], &cfg);
-            while (group_end < all_lines.items.len) {
-                const compare = getCompareSlice(all_lines.items[group_end], &cfg);
-                if (!linesEqual(compare, first_compare, cfg.ignore_case)) break;
-                group_end += 1;
-            }
-
-            // Output group separator before.
-            // prepend/both: before every group. separate: between groups only.
-            if (group_method == .prepend or group_method == .both) {
-                writeFd(out_fd, &term);
-            } else if (group_method == .separate and !is_first_group) {
-                writeFd(out_fd, &term);
-            }
-
-            // Output all lines in group
-            for (all_lines.items[group_start..group_end]) |line| {
-                writeFd(out_fd, line);
-                writeFd(out_fd, &term);
-            }
-
-            // Output group separator after (append: after every group).
-            if (group_method == .append) {
-                writeFd(out_fd, &term);
-            }
-
-            is_first_group = false;
-            group_start = group_end;
-        }
-
-        // `both` emits a single trailing separator after the final group
-        // (matching GNU: a delimiter before every group plus one at the end).
-        if (group_method == .both) {
-            writeFd(out_fd, &term);
-        }
-        return;
-    }
-
-    // Process with --all-repeated mode
-    if (cfg.all_repeated) |all_rep_method| {
-        var group_start: usize = 0;
-        var is_first_group = true;
-
-        while (group_start < all_lines.items.len) {
-            // Find end of current group
-            var group_end = group_start + 1;
-            const first_compare = getCompareSlice(all_lines.items[group_start], &cfg);
-            while (group_end < all_lines.items.len) {
-                const compare = getCompareSlice(all_lines.items[group_end], &cfg);
-                if (!linesEqual(compare, first_compare, cfg.ignore_case)) break;
-                group_end += 1;
-            }
-
-            const group_size = group_end - group_start;
-
-            // Only output if duplicate (more than one line)
-            if (group_size > 1) {
-                // Output separator
-                if (all_rep_method == .prepend) {
-                    writeFd(out_fd, &term);
-                } else if (all_rep_method == .separate and !is_first_group) {
-                    writeFd(out_fd, &term);
-                }
-
-                // Output all lines in group
-                for (all_lines.items[group_start..group_end]) |line| {
-                    writeFd(out_fd, line);
-                    writeFd(out_fd, &term);
-                }
-
-                is_first_group = false;
-            }
-
-            group_start = group_end;
-        }
-        return;
-    }
-
-    // Standard processing (original behavior)
-    var prev_line: ?[]const u8 = null;
-    var prev_compare: ?[]const u8 = null;
-    var count: u64 = 0;
-
-    for (all_lines.items) |line| {
-        const compare = getCompareSlice(line, &cfg);
-
-        if (prev_compare) |prev| {
-            if (linesEqual(compare, prev, cfg.ignore_case)) {
-                count += 1;
-            } else {
-                // Output previous line
-                const is_duplicate = count > 1;
-                if ((!cfg.repeated or is_duplicate) and (!cfg.unique or !is_duplicate)) {
-                    outputLine(out_fd, prev_line.?, count, &cfg);
-                }
-                prev_line = line;
-                prev_compare = compare;
-                count = 1;
-            }
-        } else {
-            prev_line = line;
-            prev_compare = compare;
-            count = 1;
-        }
-    }
-
-    // Output last line
-    if (prev_line) |line| {
-        const is_duplicate = count > 1;
-        if ((!cfg.repeated or is_duplicate) and (!cfg.unique or !is_duplicate)) {
-            outputLine(out_fd, line, count, &cfg);
-        }
-    }
-}
-
-/// Human-readable message for the current C errno.
-fn errnoString() []const u8 {
-    const e = libc._errno().*;
-    const ptr = strerror(e);
-    return std.mem.sliceTo(ptr, 0);
+fn show(line: []const u8, match: bool, repeats: u64) void {
+    if (!(if (repeats == 0) singles else if (match) others else firsts)) return;
+    const out = core.out;
+    if (show_count) out.print("{d: >7} ", .{repeats + 1});
+    out.write(line);
+    out.byte(delim);
 }
