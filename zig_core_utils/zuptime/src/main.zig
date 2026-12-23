@@ -56,7 +56,7 @@ fn run(args: []const []const u8) u8 {
     const now = core.sys.now(.real);
     const zone: core.time.Zone = .local();
     if (what == .since) {
-        const t = zone.tm(.{ .sec = now.sec - @as(i64, @intCast(up)) });
+        const t = zone.tm(.{ .sec = core.digest.host.startTime() orelse now.sec });
         out.print("{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2}\n", .{ @as(u32, @intCast(@max(t.year, 0))), t.month, t.day, t.hour, t.min, t.sec });
         return 0;
     }

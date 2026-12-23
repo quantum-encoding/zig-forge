@@ -9,6 +9,7 @@ pub const codec = @import("codec.zig");
 pub const pack = @import("pack.zig");
 pub const host = @import("host.zig");
 pub const login = @import("login.zig");
+pub const icmp = @import("icmp.zig");
 pub const sysinfo = @import("sysinfo.zig");
 pub const pgrep = @import("pgrep.zig");
 
@@ -22,6 +23,7 @@ test {
     _ = pack;
     _ = host;
     _ = login;
+    _ = icmp;
     _ = sysinfo;
     _ = pgrep;
 }

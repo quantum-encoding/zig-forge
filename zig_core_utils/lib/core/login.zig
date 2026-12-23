@@ -473,12 +473,12 @@ test "a session as systemd 257 writes it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     core.arena = arena.allocator();
-    const text = "# This is private data. Do not parse.\nUID=4294967000\nUSER=pattern\nACTIVE=1\nSTATE=active\nREMOTE=1\n" ++
-        "TYPE=tty\nCLASS=user\nREMOTE_HOST=10.0.2.2\nSERVICE=sshd\nLEADER=2189108\nAUDIT=680\nREALTIME=1798048329726923\n";
+    const text = "# This is private data. Do not parse.\nUID=4294967000\nUSER=alice\nACTIVE=1\nSTATE=active\nREMOTE=1\n" ++
+        "TYPE=tty\nCLASS=user\nREMOTE_HOST=192.0.2.7\nSERVICE=sshd\nLEADER=2189108\nAUDIT=680\nREALTIME=1798048329726923\n";
     const e = session(text).?;
-    try std.testing.expectEqualStrings("pattern", e.user);
+    try std.testing.expectEqualStrings("alice", e.user);
     try std.testing.expectEqualStrings("sshd", e.line);
-    try std.testing.expectEqualStrings("10.0.2.2", e.host);
+    try std.testing.expectEqualStrings("192.0.2.7", e.host);
     try std.testing.expectEqual(1798048329, e.time);
     try std.testing.expectEqual(2189108, e.pid);
     try std.testing.expectEqual(null, session("UID=1\nCLASS=manager\nUSER=x\n"));

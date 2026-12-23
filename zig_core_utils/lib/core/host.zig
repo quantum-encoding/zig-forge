@@ -170,10 +170,21 @@ pub fn isLocked(fd: sys.fd_t) bool {
 /// Seconds since the system started, or null if it does not tell.
 pub fn uptime() ?u64 {
     if (sys.is_linux) return (core.procfs.uptime() orelse return null) / core.procfs.hz;
+    return @intCast(@max(sys.now(.real).sec - (startTime() orelse return null), 0));
+}
+
+/// When the system started, in seconds since 1970, or null if it does not tell.
+pub fn startTime() ?i64 {
+    if (sys.is_linux) {
+        const up: i64 = @intCast(core.procfs.uptime() orelse return null);
+        const t = sys.now(.real);
+        // Whole seconds of both would give one of two results, by the time of the call.
+        return @divFloor(t.sec * 100 + t.nsec / 10000000 - up, 100);
+    }
     var t: extern struct { sec: i64, usec: i64 } = undefined;
     var n: usize = @sizeOf(@TypeOf(t));
     if (std.c.sysctlbyname("kern.boottime", &t, &n, null, 0) != 0) return null;
-    return @intCast(@max(sys.now(.real).sec - t.sec, 0));
+    return t.sec;
 }
 
 /// The load over 1, 5 and 15 minutes with two decimals.
