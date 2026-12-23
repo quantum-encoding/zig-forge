@@ -124,7 +124,7 @@ fn run(all: []const []const u8) u8 {
 fn parseWidth(s: []const u8, most: i64) i64 {
     const v = text.number(s);
     if (v == .invalid) core.die(1, "invalid width: {f}", .{core.q(s)});
-    if (v == .huge or v.value > most) core.dieErr(1, error.ERANGE, "invalid width: {f}", .{core.q(s)});
+    if (v == .huge or v.value > most) core.dieErr(1, if (most == most_width) error.ERANGE else error.EOVERFLOW, "invalid width: {f}", .{core.q(s)});
     return @intCast(v.value);
 }
 

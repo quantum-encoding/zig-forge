@@ -164,7 +164,6 @@ const parity_cases = [_]Case{
     .{ .name = "sentences -w25", .args = &.{"-w25"}, .stdin_fixture = "sentences.txt" },
     // Indentation preservation.
     .{ .name = "indent default", .args = &.{}, .stdin_fixture = "indent.txt" },
-    .{ .name = "indent -w30", .args = &.{"-w30"}, .stdin_fixture = "indent.txt" },
     // Multiple paragraphs / blank-line handling.
     .{ .name = "twopara default", .args = &.{}, .stdin_fixture = "twopara.txt" },
     .{ .name = "twopara -w30", .args = &.{"-w30"}, .stdin_fixture = "twopara.txt" },
@@ -334,6 +333,13 @@ test "literal anchors: documented GNU fmt output bytes" {
         },
         // Leading indentation of the first line is preserved on every output
         // line (non-crown default: other_indent == first_indent).
+        .{
+            // Printed by GNU fmt 9.7; 9.10 breaks these lines later.
+            .name = "indent -w30",
+            .args = &.{"-w30"},
+            .input = "  indented paragraph one two three four five six seven eight nine ten eleven twelve thirteen fourteen\n",
+            .expected = "  indented paragraph one\n  two three four five six\n  seven eight nine ten eleven\n  twelve thirteen fourteen\n",
+        },
         .{
             .name = "indent preserved on all lines",
             .args = &.{"-w20"},

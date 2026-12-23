@@ -69,6 +69,7 @@ GAPS = {
     "zfold": ["counts UTF-8 characters and has -c, as GNU 9.10 does; 9.7 counts bytes"],
     "zod": ["after a file that cannot be read GNU 9.7 prints zeros in place of the next one; here its contents are shown (deliberate)",
             "-w0 is refused, where GNU 9.7 crashes; -S with -N shows the right offset"],
+    "zfmt": ["breaks lines as GNU 9.7 does; 9.10 prefers other breaks in some paragraphs"],
     "zpaste": ["-d takes whole UTF-8 characters, as GNU 9.10 does; 9.7 takes bytes"],
     "ztac": ["GNU 9.7 sometimes misses a separator that overlaps another at a buffer edge; here none is missed (deliberate)"],
     "zfind": ["-context is missing"],

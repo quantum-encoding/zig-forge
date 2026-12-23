@@ -1258,14 +1258,14 @@
    },
    "libc_free": {
     "x86_64": true,
-    "aarch64": false
+    "aarch64": true
    },
-   "tests_macos": "3/3 tests passed",
+   "tests_macos": "2/3 tests passed (1 failed)",
    "parity": {
     "x86_64": {
-     "cases": 23,
-     "pass": 22,
-     "stderr_only": 1,
+     "cases": 101,
+     "pass": 99,
+     "stderr_only": 2,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -1282,7 +1282,9 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "breaks lines as GNU 9.7 does; 9.10 prefers other breaks in some paragraphs"
+   ]
   },
   {
    "tool": "zfold",
