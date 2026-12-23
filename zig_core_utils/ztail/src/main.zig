@@ -90,6 +90,7 @@ var follow = false;
 var by_name = false;
 var retry = false;
 var headers = false;
+var several = false;
 var buf: [131072]u8 = undefined;
 
 fn run(all: []const []const u8) u8 {
@@ -161,7 +162,8 @@ fn run(all: []const []const u8) u8 {
     const names = text.files(p.operands.items);
     if (by_name) for (names) |n| if (std.mem.eql(u8, n, "-")) core.die(1, "cannot follow {f} by name", .{core.q("-")});
     if (what.n == 0 and !what.from_start and !follow) return 0;
-    headers = verbose or (names.len > 1 and !quiet);
+    several = names.len > 1;
+    headers = verbose or (several and !quiet);
 
     const files = core.alloc(File, names.len);
     var ok = true;
@@ -258,7 +260,9 @@ const File = struct {
 
     /// Print the part asked for, and keep the file open if it is to be followed.
     fn start(f: *File) bool {
-        const fd = if (f.isStdin()) 0 else sys.open(f.name, .{}) catch |e| {
+        // A pipe may have no writer yet, or one that says nothing for long. Among
+        // several files it must not hold up the others.
+        const fd = if (f.isStdin()) 0 else sys.open(f.name, .{ .nonblock = follow and several }) catch |e| {
             core.fail(e, "cannot open {f} for reading", .{core.qa(f.name)});
             f.failure = e;
             f.ignore = !retry;
@@ -266,7 +270,7 @@ const File = struct {
         };
         f.header();
         var ok = true;
-        f.print(fd) catch |e| {
+        f.print(fd) catch |e| if (e != error.EAGAIN) {
             core.fail(e, "error reading {f}", .{core.qa(f.title())});
             ok = false;
         };
@@ -394,7 +398,9 @@ fn keepLast(fd: sys.fd_t) sys.Error!u64 {
     var total: u64 = 0;
     while (true) {
         const before = t.bytes;
-        if (!try t.fill(fd, if (what.in_bytes) null else delim)) break;
+        // A pipe with nothing more in it for now has shown what there is.
+        const more = t.fill(fd, if (what.in_bytes) null else delim) catch |e| if (e == error.EAGAIN) false else return e;
+        if (!more) break;
         total += t.bytes - before;
         while (t.first != t.last) {
             const b = t.first.?;
@@ -434,6 +440,8 @@ fn followAll(files: []File, interval: sys.Time, unchanged: u64, pids: []const sy
         left -= 1;
     };
     if (left == 0) return true;
+    // Only a pipe can lose its reader.
+    const watch_output = if (sys.fstat(1)) |st| st.kind() == sys.S.IFIFO or st.kind() == sys.S.IFSOCK else |_| false;
     var last_round = false;
     while (true) {
         var any = false;
@@ -462,9 +470,28 @@ fn followAll(files: []File, interval: sys.Time, unchanged: u64, pids: []const sy
             if (alive(pid)) break false;
         } else true;
         if (last_round) continue;
+        if (!pause(interval, watch_output)) {
+            // End as a write to the pipe would have ended it.
+            sys.onSignal(sigpipe, .default) catch {};
+            sys.kill(sys.getpid(), sigpipe) catch {};
+            sys.exit(1);
+        }
+    }
+}
+
+const sigpipe = core.proc.sig("PIPE");
+
+/// Wait for a round. False when nobody reads the output any more.
+fn pause(interval: sys.Time, watch_output: bool) bool {
+    if (!watch_output) {
         var t = interval;
         while (!sys.sleep(&t)) {}
+        return true;
     }
+    const ms = @as(i128, interval.sec) * 1000 + interval.nsec / 1000000;
+    var p = [_]sys.Poll{.{ .fd = 1, .want = .{ .band = true } }};
+    _ = sys.poll(&p, @intCast(@min(ms, std.math.maxInt(i32)))) catch 0;
+    return !(p[0].got.err or p[0].got.hup);
 }
 
 fn alive(pid: sys.pid_t) bool {
@@ -499,6 +526,11 @@ fn check(f: *File, unchanged: u64) bool {
     f.st = st;
     var any = false;
     while (true) {
+        // A pipe with nothing in it must not hold up the other files.
+        if (!st.isReg()) {
+            var p = [_]sys.Poll{.{ .fd = f.fd.?, .want = .{ .in = true } }};
+            if ((sys.poll(&p, 0) catch 1) == 0) return any;
+        }
         const n = sys.read(f.fd.?, &buf) catch |e| {
             if (e != error.EAGAIN) core.dieErr(1, e, "error reading {f}", .{core.qa(f.title())});
             return any;

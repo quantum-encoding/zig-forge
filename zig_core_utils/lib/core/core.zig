@@ -99,7 +99,9 @@ fn localeIsUtf8() bool {
     for ([_][]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |k| {
         const v = getenv(k) orelse continue;
         if (v.len == 0) continue;
-        const dot = std.mem.indexOfScalar(u8, v, '.') orelse return false;
+        // macOS takes the name of the character set alone.
+        const dot = std.mem.indexOfScalar(u8, v, '.') orelse
+            return !sys.is_linux and std.ascii.eqlIgnoreCase(v, "UTF-8");
         const cs = v[dot + 1 ..];
         return std.ascii.startsWithIgnoreCase(cs, "utf-8") or std.ascii.startsWithIgnoreCase(cs, "utf8");
     }
@@ -246,6 +248,7 @@ test {
     _ = errno;
     _ = sys;
     _ = quote;
+    _ = opts;
     _ = users;
     _ = time;
     _ = date;

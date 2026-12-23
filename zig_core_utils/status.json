@@ -639,8 +639,8 @@
    "tests_macos": "29/29 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 122,
-     "pass": 122,
+     "cases": 127,
+     "pass": 127,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -678,8 +678,8 @@
    "tests_macos": "1/1 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 187,
-     "pass": 185,
+     "cases": 191,
+     "pass": 189,
      "stderr_only": 2,
      "fail": 0,
      "unrepeatable": 0,
@@ -820,11 +820,11 @@
    "tests_macos": "17/17 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 194,
-     "pass": 191,
+     "cases": 201,
+     "pass": 199,
      "stderr_only": 0,
      "fail": 2,
-     "unrepeatable": 1,
+     "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
@@ -1075,9 +1075,9 @@
    "tests_macos": "25/25 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 44,
-     "pass": 44,
-     "stderr_only": 0,
+     "cases": 48,
+     "pass": 47,
+     "stderr_only": 1,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -1250,9 +1250,9 @@
    "tests_macos": "9/9 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 181,
-     "pass": 179,
-     "stderr_only": 2,
+     "cases": 185,
+     "pass": 182,
+     "stderr_only": 3,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -1473,8 +1473,8 @@
    "tests_macos": "9/9 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 123,
-     "pass": 109,
+     "cases": 131,
+     "pass": 117,
      "stderr_only": 10,
      "fail": 4,
      "unrepeatable": 0,
@@ -1683,8 +1683,8 @@
    "tests_macos": "12/12 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 117,
-     "pass": 114,
+     "cases": 121,
+     "pass": 118,
      "stderr_only": 2,
      "fail": 1,
      "unrepeatable": 0,
@@ -1866,8 +1866,8 @@
    "tests_macos": "39/39 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 45,
-     "pass": 45,
+     "cases": 46,
+     "pass": 46,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -2116,8 +2116,8 @@
    "tests_macos": "17/17 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 30,
-     "pass": 30,
+     "cases": 34,
+     "pass": 34,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -2188,8 +2188,8 @@
    "tests_macos": "44/44 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 78,
-     "pass": 78,
+     "cases": 86,
+     "pass": 86,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -2226,9 +2226,9 @@
    "tests_macos": "2/2 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 50,
-     "pass": 49,
-     "stderr_only": 0,
+     "cases": 54,
+     "pass": 52,
+     "stderr_only": 1,
      "fail": 0,
      "unrepeatable": 1,
      "status": "run"
@@ -2296,8 +2296,8 @@
    "tests_macos": "4/4 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 33,
-     "pass": 32,
+     "cases": 37,
+     "pass": 36,
      "stderr_only": 0,
      "fail": 1,
      "unrepeatable": 0,
@@ -2815,8 +2815,8 @@
    "tests_macos": "8/8 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 109,
-     "pass": 108,
+     "cases": 113,
+     "pass": 112,
      "stderr_only": 1,
      "fail": 0,
      "unrepeatable": 0,
@@ -2983,8 +2983,8 @@
    "tests_macos": "10/10 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 72,
-     "pass": 71,
+     "cases": 73,
+     "pass": 72,
      "stderr_only": 0,
      "fail": 1,
      "unrepeatable": 0,
@@ -3093,9 +3093,9 @@
    "tests_macos": "45/45 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 695,
-     "pass": 686,
-     "stderr_only": 8,
+     "cases": 699,
+     "pass": 689,
+     "stderr_only": 9,
      "fail": 0,
      "unrepeatable": 1,
      "status": "run"
@@ -3271,8 +3271,8 @@
    "tests_macos": "6/6 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 35,
-     "pass": 35,
+     "cases": 39,
+     "pass": 39,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -3309,8 +3309,8 @@
    "tests_macos": "16/16 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 92,
-     "pass": 92,
+     "cases": 96,
+     "pass": 96,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -3379,8 +3379,8 @@
    "tests_macos": "6/6 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 125,
-     "pass": 122,
+     "cases": 130,
+     "pass": 127,
      "stderr_only": 2,
      "fail": 1,
      "unrepeatable": 0,
@@ -3418,8 +3418,8 @@
    "tests_macos": "1/1 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 198,
-     "pass": 194,
+     "cases": 202,
+     "pass": 198,
      "stderr_only": 2,
      "fail": 2,
      "unrepeatable": 0,
@@ -3520,10 +3520,10 @@
    "tests_macos": "3/3 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 29,
+     "cases": 33,
      "pass": 21,
-     "stderr_only": 8,
-     "fail": 0,
+     "stderr_only": 10,
+     "fail": 2,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -3655,8 +3655,8 @@
    "tests_macos": "16/16 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 11,
-     "pass": 11,
+     "cases": 12,
+     "pass": 12,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -3719,9 +3719,9 @@
    "tests_macos": "2/2 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 76,
-     "pass": 71,
-     "stderr_only": 5,
+     "cases": 80,
+     "pass": 74,
+     "stderr_only": 6,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -3756,8 +3756,8 @@
    "tests_macos": "32/32 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 175,
-     "pass": 171,
+     "cases": 178,
+     "pass": 174,
      "stderr_only": 4,
      "fail": 0,
      "unrepeatable": 0,
@@ -3776,9 +3776,7 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "looks for changes ten times a second instead of using inotify",
-    "-f notices that nobody reads its output only when it next writes",
-    "-f on a pipe among several files can hold up the others"
+    "looks for changes ten times a second instead of using inotify"
    ]
   },
   {
@@ -3838,8 +3836,8 @@
    "tests_macos": "15/15 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 62,
-     "pass": 60,
+     "cases": 71,
+     "pass": 69,
      "stderr_only": 2,
      "fail": 0,
      "unrepeatable": 0,
@@ -3857,9 +3855,7 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": [
-    "-p notices that a pipe has no reader only when it next writes"
-   ]
+   "gaps": []
   },
   {
    "tool": "ztest",
@@ -3910,8 +3906,8 @@
    "tests_macos": "8/8 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 47,
-     "pass": 41,
+     "cases": 48,
+     "pass": 42,
      "stderr_only": 1,
      "fail": 1,
      "unrepeatable": 4,
@@ -3945,9 +3941,9 @@
    "tests_macos": "2/2 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 37,
-     "pass": 37,
-     "stderr_only": 0,
+     "cases": 41,
+     "pass": 40,
+     "stderr_only": 1,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -3980,8 +3976,8 @@
    "tests_macos": "11/11 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 80,
-     "pass": 80,
+     "cases": 86,
+     "pass": 86,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -4128,8 +4124,8 @@
    "tests_macos": "42/42 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 48,
-     "pass": 48,
+     "cases": 52,
+     "pass": 52,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -4305,9 +4301,9 @@
    "tests_macos": "5/5 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 133,
-     "pass": 131,
-     "stderr_only": 2,
+     "cases": 137,
+     "pass": 137,
+     "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -4503,9 +4499,7 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": [
-    "on macOS a locale given only as LC_CTYPE=UTF-8 is not seen as UTF-8, so characters are counted as bytes"
-   ]
+   "gaps": []
   },
   {
    "tool": "zwho",
@@ -4596,10 +4590,10 @@
    "tests_macos": "no test count",
    "parity": {
     "x86_64": {
-     "cases": 43,
-     "pass": 19,
-     "stderr_only": 10,
-     "fail": 14,
+     "cases": 61,
+     "pass": 60,
+     "stderr_only": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },

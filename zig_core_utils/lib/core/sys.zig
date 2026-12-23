@@ -1133,6 +1133,41 @@ pub fn pipe() Error![2]fd_t {
     return .{ read_end, try aboveStandard(p[1]) };
 }
 
+/// What `poll` waits for on one descriptor, and what it found.
+pub const Poll = extern struct {
+    fd: fd_t,
+    want: Events = .{},
+    got: Events = .{},
+
+    pub const Events = packed struct(u16) {
+        in: bool = false,
+        pri: bool = false,
+        out: bool = false,
+        /// Never asked for but always reported: an error, such as a pipe that nobody
+        /// reads any more; the other end is closed; the descriptor is not open.
+        err: bool = false,
+        hup: bool = false,
+        invalid: bool = false,
+        _: u1 = 0,
+        /// Urgent input. Asking an output for it is how to learn on macOS as well that
+        /// nobody reads it any more; asking for nothing reports nothing there.
+        band: bool = false,
+        _2: u8 = 0,
+    };
+};
+
+/// Wait until something can be done with one of the descriptors, for at most `ms`
+/// milliseconds, or for ever when that is null. Returns how many have news, which is
+/// none when the time is up. A signal ends the wait with EINTR.
+pub fn poll(fds: []Poll, ms: ?u32) Error!usize {
+    for (fds) |*f| f.got = .{};
+    if (is_linux) {
+        const t: KTimespec = .{ .sec = (ms orelse 0) / 1000, .nsec = @as(u32, (ms orelse 0) % 1000) * 1000000 };
+        return lx(L.syscall5(.ppoll, @intFromPtr(fds.ptr), fds.len, if (ms == null) 0 else @intFromPtr(&t), 0, 8));
+    }
+    return cx(std.c.poll(@ptrCast(fds.ptr), @intCast(fds.len), if (ms) |m| std.math.cast(c_int, m) orelse std.math.maxInt(c_int) else -1));
+}
+
 /// Whether `fd` is open.
 pub fn isOpen(fd: fd_t) bool {
     if (isHeld(fd)) return false;

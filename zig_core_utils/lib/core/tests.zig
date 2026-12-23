@@ -339,3 +339,19 @@ fn closedStreams(hold: bool) u8 {
     sys.writeAll(1, "x") catch return 19;
     return 0;
 }
+
+test "poll reports input, a full stop for time, and a pipe that lost its reader" {
+    const p = try sys.pipe();
+    var f = [_]sys.Poll{.{ .fd = p[0], .want = .{ .in = true } }};
+    try std.testing.expectEqual(0, try sys.poll(&f, 0));
+    try std.testing.expectEqual(0, try sys.poll(&f, 5));
+    try sys.writeAll(p[1], "x");
+    try std.testing.expectEqual(1, try sys.poll(&f, null));
+    try std.testing.expect(f[0].got.in and !f[0].got.err);
+    sys.close(p[0]);
+    // Linux says error and macOS says hang-up.
+    f[0] = .{ .fd = p[1], .want = .{ .band = true } };
+    try std.testing.expectEqual(1, try sys.poll(&f, 1000));
+    try std.testing.expect(f[0].got.err or f[0].got.hup);
+    sys.close(p[1]);
+}

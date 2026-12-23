@@ -93,7 +93,12 @@ fn run(args: []const []const u8) u8 {
         };
     }
 
+    const polls = core.alloc(sys.Poll, outputs.len + 1);
     while (left > 0) {
+        if (mode == .warn_nopipe) {
+            waitForInput(outputs, polls, &left);
+            if (left == 0) break;
+        }
         const n = sys.read(0, &buf) catch |e| {
             core.fail(e, "read error", .{});
             status = 1;
@@ -111,6 +116,25 @@ fn run(args: []const []const u8) u8 {
     }
     for (outputs) |o| if (o.fd) |fd| sys.closeChecked(fd) catch |e| problem(e, o.name);
     return status;
+}
+
+/// Wait for input, and meanwhile let go of pipes that lose their reader, so that the
+/// program ends with the last of them even if no more input comes.
+fn waitForInput(outputs: []Output, polls: []sys.Poll, left: *usize) void {
+    polls[0] = .{ .fd = 0, .want = .{ .in = true } };
+    for (outputs, polls[1..]) |o, *p| p.* = .{ .fd = o.fd orelse -1, .want = .{ .band = true } };
+    while (left.* > 0) {
+        _ = sys.poll(polls, null) catch |e| if (e == error.EINTR) continue else return;
+        for (outputs, polls[1..]) |*o, *p| {
+            // Some systems cannot poll everything; writing will tell then.
+            if (p.got.invalid) p.fd = -1;
+            if (p.fd < 0 or !(p.got.err or p.got.hup)) continue;
+            p.fd = -1;
+            o.fd = null;
+            left.* -= 1;
+        }
+        if (@as(u16, @bitCast(polls[0].got)) != 0) return;
+    }
 }
 
 /// Report a failed output, and stop here in the modes that ask for it.

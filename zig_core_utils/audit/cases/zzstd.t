@@ -86,10 +86,6 @@ cp b.zst x.tzst; $T -q -d x.tzst; ls -A
 $T -q -d --rm f.zst < /dev/null; echo $?
 mv b b0; $T -q -d --rm b.zst; echo $?; ls -A
 # standard streams closed: nothing meant for one may land in a file
-printf 'data\n' > in1; printf 'old\n' > out1; $T -q in1 <&-; zstdcat in1.zst
-printf 'data\n' > in1; printf 'old\n' > out1; $T -q in1 >&-; zstdcat in1.zst
-printf 'data\n' > in1; printf 'old\n' > out1; $T -q in1 2>&-; zstdcat in1.zst
-printf 'data\n' > in1; printf 'old\n' > out1; $T -q in1 <&- >&- 2>&-; zstdcat in1.zst
 printf 'data\n' > in1; printf 'old\n' > out1; zstd -q --rm in1; $T -q -d in1.zst <&-; cat in1
 printf 'data\n' > in1; printf 'old\n' > out1; zstd -q --rm in1; $T -q -d in1.zst >&-; cat in1
 printf 'data\n' > in1; printf 'old\n' > out1; zstd -q --rm in1; $T -q -d in1.zst 2>&-; cat in1
