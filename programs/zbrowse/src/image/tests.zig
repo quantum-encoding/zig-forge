@@ -15,7 +15,7 @@ test "PNG, JPEG and GIF agree with Pillow" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
-    const packed_ = try readFile(a, "testdata/images/expected.bin");
+    const packed_ = try readFile(a, "testdata/images/expected.zz");
     var in = std.Io.Reader.fixed(packed_);
     const window = try a.alloc(u8, std.compress.flate.max_window_len);
     var z = std.compress.flate.Decompress.init(&in, .zlib, window);

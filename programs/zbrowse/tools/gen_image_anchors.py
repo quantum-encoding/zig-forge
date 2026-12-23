@@ -4,7 +4,7 @@ Pillow decodes from them and from PngSuite.
 
 usage: python3 -I tools/gen_image_anchors.py testdata/images
 
-expected.bin is zlib-compressed: for each file, sorted by name, a line "name width height\n"
+expected.zz is zlib-compressed: for each file, sorted by name, a line "name width height\n"
 followed by straight-alpha RGBA bytes.
 """
 import glob, io, math, os, sys, zlib
@@ -66,4 +66,4 @@ for f in files:
         im = rgba
     out.write(f"{name} {im.width} {im.height}\n".encode())
     out.write(im.convert("RGBA").tobytes())
-open(os.path.join(root, "expected.bin"), "wb").write(zlib.compress(out.getvalue(), 9))
+open(os.path.join(root, "expected.zz"), "wb").write(zlib.compress(out.getvalue(), 9))

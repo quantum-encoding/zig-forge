@@ -24,7 +24,7 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{ .name = "zbrowse", .root_module = exe_mod });
     b.installArtifact(exe);
     const run = b.addRunArtifact(exe);
-    run.addPassthruArgs();
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
     b.step("run", "Open the browser").dependOn(&run.step);
 
     const filter = b.option([]const u8, "filter", "Run only the tests whose name contains this");
