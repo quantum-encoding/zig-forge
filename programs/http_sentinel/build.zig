@@ -68,6 +68,8 @@ pub fn build(b: *std.Build) void {
                 .link_libc = false,
             });
             exe_module.addImport("http-sentinel", module);
+            // Two of them are rooted in src/ and compile the library's files directly.
+            exe_module.addAnonymousImport("zig_inflate", .{ .root_source_file = builder.path("../zig_inflate/src/lib.zig") });
 
             const exe = builder.addExecutable(.{
                 .name = name,
