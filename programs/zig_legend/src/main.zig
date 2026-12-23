@@ -193,16 +193,23 @@ pub fn main(init: std.process.Init) !u8 {
     const gpa = init.arena.allocator();
 
     var stdout_buffer: [8192]u8 = undefined;
-    var stdout_writer = Io.File.stdout().writer(io, &stdout_buffer);
+    var stdout_writer = Io.File.stdout().writerStreaming(io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
-    defer stdout.flush() catch {};
 
     var stderr_buffer: [2048]u8 = undefined;
-    var stderr_writer = Io.File.stderr().writer(io, &stderr_buffer);
+    var stderr_writer = Io.File.stderr().writerStreaming(io, &stderr_buffer);
     const stderr = &stderr_writer.interface;
-    defer stderr.flush() catch {};
 
-    const args = try init.minimal.args.toSlice(gpa);
+    const result = run(io, gpa, init.minimal.args, stdout, stderr);
+    const flushed = stdout.flush();
+    stderr.flush() catch {};
+    const code = try result;
+    try flushed;
+    return code;
+}
+
+fn run(io: Io, gpa: std.mem.Allocator, process_args: std.process.Args, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
+    const args = try process_args.toSlice(gpa);
     const opts = parseArgs(gpa, args, stderr, stdout) catch |err| switch (err) {
         error.ShowedHelp => return 0,
         error.BadArgs => return 2,

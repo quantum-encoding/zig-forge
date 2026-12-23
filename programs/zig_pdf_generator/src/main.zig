@@ -81,11 +81,11 @@ pub fn main(init: std.process.Init) !void {
     global_allocator = allocator;
 
     var stdout_buffer: [8192]u8 = undefined;
-    var stdout_writer = std.Io.File.stdout().writer(io, &stdout_buffer);
+    var stdout_writer = std.Io.File.stdout().writerStreaming(io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
 
     var stderr_buffer: [4096]u8 = undefined;
-    var stderr_writer = std.Io.File.stderr().writer(io, &stderr_buffer);
+    var stderr_writer = std.Io.File.stderr().writerStreaming(io, &stderr_buffer);
     const stderr = &stderr_writer.interface;
 
     // Collect args into a slice
@@ -479,10 +479,11 @@ fn writeImages(output_path: ?[]const u8, images: []const lib.pdf_extract.Extract
         var wbuf: [8192]u8 = undefined;
         var fw = file.writer(io, &wbuf);
         fw.interface.writeAll(img.bytes) catch continue;
-        fw.interface.flush() catch {};
+        fw.interface.flush() catch continue;
         count += 1;
     }
     try stderr.print("Extracted {d} image(s) to {s}/\n", .{ count, images_dir });
+    if (count < images.len) try stderr.print("Warning: {d} image(s) could not be written\n", .{images.len - count});
     try stderr.flush();
 }
 

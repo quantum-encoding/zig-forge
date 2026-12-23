@@ -111,6 +111,7 @@ var longest_word: isize = 0;
 var ref_width: isize = 0;
 
 fn run(args: []const []const u8) u8 {
+    core.text.guardStandard();
     var chosen: ?Format = null;
     var word: ?[]const u8 = null;
     var sentence: ?[]const u8 = null;

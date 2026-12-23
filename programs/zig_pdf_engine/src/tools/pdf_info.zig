@@ -30,14 +30,14 @@ pub fn main(init: std.process.Init) void {
     const args = args_list.items;
 
     var stdout_buffer: [4096]u8 = undefined;
-    var stdout_writer = std.Io.File.stdout().writer(init.io, &stdout_buffer);
+    var stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
 
     var file_path: ?[]const u8 = null;
     for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            stdout.writeAll(usage) catch {};
-            stdout.flush() catch {};
+            stdout.writeAll(usage) catch writeFailed();
+            stdout.flush() catch writeFailed();
             return;
         } else if (arg.len > 0 and arg[0] == '-') {
             std.debug.print("Error: Unknown option '{s}'\n\n{s}", .{ arg, usage });
@@ -59,8 +59,13 @@ pub fn main(init: std.process.Init) void {
     };
     defer doc.close();
 
-    report(stdout, &doc, path) catch {};
-    stdout.flush() catch {};
+    report(stdout, &doc, path) catch writeFailed();
+    stdout.flush() catch writeFailed();
+}
+
+fn writeFailed() noreturn {
+    std.debug.print("Error: cannot write to standard output\n", .{});
+    std.process.exit(1);
 }
 
 fn report(out: *std.Io.Writer, doc: *pdf.Document, path: []const u8) !void {

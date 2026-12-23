@@ -87,7 +87,7 @@ pub const MiningEngine = struct {
 
         const stdout_file = std.Io.File.stdout();
         var stdout_buf: [4096]u8 = undefined;
-        var stdout_writer = stdout_file.writer(io, &stdout_buf);
+        var stdout_writer = stdout_file.writerStreaming(io, &stdout_buf);
         const stdout = &stdout_writer.interface;
 
         try stdout.print("✅ Connected via io_uring!\n", .{});

@@ -194,7 +194,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
 
     var buf: [4096]u8 = undefined;
-    var stdout_writer = std.Io.File.stdout().writer(io, &buf);
+    var stdout_writer = std.Io.File.stdout().writerStreaming(io, &buf);
     const out = &stdout_writer.interface;
 
     try out.print("lockfree_queue benchmark ({d} iters, optimize={s})\n", .{

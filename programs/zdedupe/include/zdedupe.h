@@ -235,8 +235,9 @@ int zdedupe_add_exclude_path(zdedupe_ctx* ctx, const char* path);
  *   4 full hashing, 5 analyzing, 6 writing results, 7 done
  * `done`/`total` count work items of the current phase (meaningful for the
  * hashing phases); `files_found` grows during the walk. `bytes_done` /
- * `bytes_total` are the hashing phases' reads in bytes; a
- * sparse file counts its whole size. A progress bar should follow bytes - one big file can hold a phase up while the file count barely moves.
+ * `bytes_total` are the hashing phases' reads in bytes; a sparse file counts
+ * its whole size. A progress bar should follow bytes - one big file can hold
+ * a phase up while the file count barely moves.
  * `stalled_ms` is how long the item zdedupe_get_current_path names has been
  * in progress. While finding files, several seconds on one folder usually
  * means macOS is waiting for the user to answer a permission dialog for it:

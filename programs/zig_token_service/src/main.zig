@@ -13,7 +13,7 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
 
     var stdout_buffer: [8192]u8 = undefined;
-    var stdout_writer = Io.File.stdout().writer(io, &stdout_buffer);
+    var stdout_writer = Io.File.stdout().writerStreaming(io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
 
     try stdout.print(

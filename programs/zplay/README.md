@@ -9,6 +9,7 @@ Objective-C source; the shaders are in Metal's language, because Metal takes no 
 zig build demo                        # three toys on a board: point, click, drag, scroll, space
 zig build demo -- --png out.png       # one frame, no window; --soft for the software renderer
 zig build view -- model.glb           # look at a model: drag, scroll, space for the next clip
+zig-out/bin/zplay-crowd 400           # what a frame can hold, after zig build
 zig build test                        # units, and the two renderers against each other
 ```
 
@@ -58,6 +59,8 @@ Khronos' sample models, credited in `testdata/glb`.
 
 - Fill a `Scene` every frame between `begin` and `Stage.draw`. Lists have fixed sizes; what does
   not fit is counted in `dropped`.
+- Items that share a mesh are drawn in one call. `Renderer.Limits` sets how many items, quads and
+  board cells a frame may have; more is an error.
 - Meshes are added while loading. Adding one later makes the next frame copy them all.
 - Colours are written as sRGB and lit as linear light.
 - Everything runs headless on `zwin`'s fixed clock, so a frame can be compared with another.

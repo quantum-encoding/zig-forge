@@ -76,3 +76,4 @@ seq 1 200000 > big; $T big > /dev/full
 $T /proc/version | wc -l
 $T /proc/self/status | wc -l
 TMPDIR=/nosuch $T < f
+$T f - <&- >&-

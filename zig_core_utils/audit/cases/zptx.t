@@ -111,3 +111,4 @@ awk 'BEGIN{for(i=0;i<20000;i++)printf "w%d%s", i%977, i%17?" ":"\n"}' > x; $T x 
 $T <&-
 $T f >&-
 [utf8] printf 'caf\303\251 na\303\257ve \303\251t\303\251\n' | $T -W '\w+'
+$T -G f out >&-; wc -l < out

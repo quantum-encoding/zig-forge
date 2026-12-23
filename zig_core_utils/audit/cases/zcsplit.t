@@ -191,3 +191,5 @@ $T f /5/-2 3 /5/; cat xx02
 $T f /5/-2 3 /4/; cat xx02
 $T --suppress-matched f 5 /6/; cat xx01
 $T --suppress-matched f 5 /5/; cat xx01
+$T f 5 >&- 2>&-; cat xx00
+seq 1 200000 | $T - /199999/-199000 /5$/ '{3}'; md5sum xx*

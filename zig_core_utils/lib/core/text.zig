@@ -591,3 +591,16 @@ pub fn invertRanges(r: []const Range) []const Range {
     o.append(core.arena, .{ .lo = from, .hi = end_of_line }) catch core.oom();
     return o.items;
 }
+
+/// Take the places of standard descriptors that are closed. Otherwise the next file
+/// opened would get one of them, and what is meant for standard output or for messages
+/// would go into it. Using them still fails with EBADF, as it should.
+pub fn guardStandard() void {
+    for (0..3) |i| {
+        const fd: sys.fd_t = @intCast(i);
+        if (sys.isOpen(fd)) continue;
+        // Open the wrong way round for what the descriptor is for.
+        const got = sys.open("/dev/null", .{ .mode = if (fd == 0) .w else .r }) catch return;
+        if (got != fd) sys.close(got);
+    }
+}

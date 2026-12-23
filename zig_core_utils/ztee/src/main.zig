@@ -67,6 +67,7 @@ var status: u8 = 0;
 var buf: [131072]u8 = undefined;
 
 fn run(args: []const []const u8) u8 {
+    core.text.guardStandard();
     var append = false;
     var p: P = .init(args, &options);
     while (p.next()) |o| switch (o.id) {

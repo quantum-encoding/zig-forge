@@ -29,10 +29,14 @@ pub fn main(init: std.process.Init) !void {
     const allocator = init.arena.allocator();
 
     var stdout_buffer: [4096]u8 = undefined;
-    var stdout_writer = std.Io.File.stdout().writer(init.io, &stdout_buffer);
-    defer stdout_writer.flush() catch {};
-    const stdout = &stdout_writer.interface;
+    var stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &stdout_buffer);
+    const result = run(init, allocator, &stdout_writer.interface);
+    const flushed = stdout_writer.flush();
+    try result;
+    try flushed;
+}
 
+fn run(init: std.process.Init, allocator: std.mem.Allocator, stdout: *std.Io.Writer) !void {
     const args = try init.minimal.args.toSlice(allocator);
 
     if (args.len < 2) {

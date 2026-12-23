@@ -30,6 +30,11 @@ const Slot = struct {
     cells: mt.Buffer(gr.Cell),
     quads: mt.Buffer(ui.Quad),
     joints: ?mt.Buffer(sc.Rows) = null,
+    /// The flat layer's own pictures, and which version of them. One a slot, so that a program may
+    /// change them every frame.
+    sheet: ?Id = null,
+    sheet_size: [2]u32 = .{ 0, 0 },
+    sheet_version: u32 = 0,
     /// The commands that read this slot, until they are known to be done.
     running: ?Id = null,
 };
@@ -85,10 +90,6 @@ pub const Renderer = struct {
     shadow_map: Id,
     glyphs: Id,
     glyphs_drawn: u64 = 0,
-    /// The flat layer's own pictures, and which version of them.
-    sheet: ?Id = null,
-    sheet_size: [2]u32 = .{ 0, 0 },
-    sheet_version: u32 = 0,
     verts: ?mt.Buffer(mesh.Vertex) = null,
     index: ?mt.Buffer(u32) = null,
     extras: ?mt.Buffer(glb.Extra) = null,
@@ -106,6 +107,7 @@ pub const Renderer = struct {
     /// Seconds the GPU spent on the last frame known to be done.
     gpu_seconds: f64 = 0,
 
+    /// The most of each in one frame; drawing more is an error.
     pub const Limits = struct { items: usize, quads: usize, cells: usize = 1024 };
 
     pub fn init(d: mt.Device, limits: Limits) !Renderer {
@@ -170,12 +172,12 @@ pub const Renderer = struct {
             s.cells.deinit();
             s.quads.deinit();
             if (s.joints) |b| b.deinit();
+            if (s.sheet) |t| objc.release(t);
         }
         if (r.pictures) |*p| p.release();
         if (r.verts) |b| b.deinit();
         if (r.index) |b| b.deinit();
         if (r.extras) |b| b.deinit();
-        if (r.sheet) |t| objc.release(t);
         for (r.maps[0..r.n_maps]) |t| objc.release(t);
         for (r.samplers) |row| for (row) |q| objc.release(q);
         inline for (.{ "solid", "glass", "light", "depth_only", "shadow" }) |n| @field(r, n).release();
@@ -250,6 +252,9 @@ pub const Renderer = struct {
 
     /// Encode a frame into the window's commands.
     pub fn draw(r: *Renderer, scene: *const sc.Scene, flat: ?*const ui.Ui, target: mt.Target) !void {
+        if (scene.n > r.slot[0].instances.items.len) return error.TooManyItems;
+        if (scene.grid) |g| if (g.cells.len > r.slot[0].cells.items.len) return error.GridTooLarge;
+        if (flat) |u| if (u.n > r.slot[0].quads.items.len) return error.TooManyQuads;
         try r.load(scene.meshes);
         try r.resize(target.width, target.height);
         const s = &r.slot[r.frame % slots];
@@ -335,16 +340,15 @@ pub const Renderer = struct {
                 for (u.fonts.cache.atlas.pages.items, 0..) |q, k| gpu.upload(r.glyphs, k, q.data, ui.atlas_size, ui.atlas_size);
                 r.glyphs_drawn = drawn;
             }
-            if (u.sheet) |q| if (q.version != r.sheet_version or r.sheet == null) {
-                if (r.sheet == null or r.sheet_size[0] != q.w or r.sheet_size[1] != q.h) {
-                    for (&r.slot) |*k| if (k != s) r.settle(k);
-                    if (r.sheet) |t| objc.release(t);
-                    r.sheet = null;
-                    r.sheet = try gpu.texture(r.device, .{ .format = .bgra8, .w = q.w, .h = q.h, .shared = true });
-                    r.sheet_size = .{ q.w, q.h };
+            if (u.sheet) |q| if (q.version != s.sheet_version or s.sheet == null) {
+                if (s.sheet == null or s.sheet_size[0] != q.w or s.sheet_size[1] != q.h) {
+                    if (s.sheet) |t| objc.release(t);
+                    s.sheet = null;
+                    s.sheet = try gpu.texture(r.device, .{ .format = .bgra8, .w = q.w, .h = q.h, .shared = true });
+                    s.sheet_size = .{ q.w, q.h };
                 }
-                gpu.uploadLevel(r.sheet.?, 0, q.pixels, q.w, q.h);
-                r.sheet_version = q.version;
+                gpu.uploadLevel(s.sheet.?, 0, q.pixels, q.w, q.h);
+                s.sheet_version = q.version;
             };
             @memcpy(s.quads.items[0..u.n], u.quads[0..u.n]);
             pass.use(r.flat);
@@ -352,7 +356,7 @@ pub const Renderer = struct {
             pass.vertexBuffer(s.view.id, 0, 1);
             pass.fragmentBuffer(s.quads.id, 0, 0);
             pass.fragmentTexture(r.glyphs, 0);
-            pass.fragmentTexture(r.sheet orelse r.white, 1);
+            pass.fragmentTexture(s.sheet orelse r.white, 1);
             pass.quads(u.n);
         };
         pass.end();

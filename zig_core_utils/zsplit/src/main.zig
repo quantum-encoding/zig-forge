@@ -93,6 +93,7 @@ var names: Names = .{};
 var buf: [131072]u8 = undefined;
 
 fn run(args: []const []const u8) u8 {
+    core.text.guardStandard();
     var way: ?Way = null;
     var n: u64 = 0;
     var k: u64 = 0;

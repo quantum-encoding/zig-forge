@@ -89,6 +89,7 @@ GAPS = {
     "zptx": ["with -r or -S '\\n' GNU 9.7 stops at an empty line, and -W with an expression that can be empty never ends; neither happens here (deliberate)",
              "equal words from several files are listed in the order of the files; in GNU that order is arbitrary"],
     "zpr": ["a file name with a colon is not quoted in messages"],
+    "zwc": ["on macOS a locale given only as LC_CTYPE=UTF-8 is not seen as UTF-8, so characters are counted as bytes"],
     "zpaste": ["-d takes whole UTF-8 characters, as GNU 9.10 does; 9.7 takes bytes"],
     "ztac": ["GNU 9.7 sometimes misses a separator that overlaps another at a buffer edge; here none is missed (deliberate)"],
     "zfind": ["-context is missing"],

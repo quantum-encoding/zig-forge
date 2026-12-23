@@ -176,12 +176,12 @@ pub fn main(init: std.process.Init) !void {
 
     const stdout_file = std.Io.File.stdout();
     var stdout_buf: [1024]u8 = undefined;
-    var stdout_writer = stdout_file.writer(io, &stdout_buf);
+    var stdout_writer = stdout_file.writerStreaming(io, &stdout_buf);
     const out = &stdout_writer.interface;
 
     const stderr_file = std.Io.File.stderr();
     var stderr_buf: [512]u8 = undefined;
-    var stderr_writer = stderr_file.writer(io, &stderr_buf);
+    var stderr_writer = stderr_file.writerStreaming(io, &stderr_buf);
     const err = &stderr_writer.interface;
 
     const args = parseArgs(init.minimal.args) catch |e| switch (e) {
