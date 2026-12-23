@@ -147,7 +147,7 @@ fn run(args: []const []const u8) u8 {
     };
     if (directories and strip) core.die(1, "the strip option may not be used when installing a directory", .{});
     if (directories and target != null) core.die(1, "target directory not allowed when installing a directory", .{});
-    var o: copy.Options = .{ .contents = true, .remove_dest = true, .verbose = verbose, .times = times };
+    var o: copy.Options = .{ .contents = true, .remove_dest = true, .attrs = true, .rules = true, .verbose = verbose, .times = times };
     if (backup) o.backup = copy.backupKind(kind);
     o.suffix = copy.backupSuffix(suffix);
 

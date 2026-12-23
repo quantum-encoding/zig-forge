@@ -694,7 +694,7 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "extended attributes and ACLs are not copied",
+    "extended attributes and ACLs are not copied on Linux",
     "on macOS, not tried with iCloud files whose contents are not on the disk",
     "--debug prints what --verbose does",
     "names in one tree that are one at the destination are refused; GNU's keeps only one of them (deliberate)"
@@ -1791,7 +1791,7 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "extended attributes and ACLs are not copied",
+    "extended attributes and ACLs are not copied on Linux",
     "on macOS, not tried with iCloud files whose contents are not on the disk",
     "-o and -g refuse 4294967295, which GNU's takes and ignores (deliberate)",
     "only /etc/passwd and /etc/group are consulted on Linux"
@@ -2329,6 +2329,8 @@
     "names that are one at the destination, as where case does not matter, are refused; GNU's keeps only one of them (deliberate)",
     "attributes that the other file system cannot hold are left out with a warning",
     "kill -9 during a copy leaves a file named .zmv-*",
+    "network disks have not been tried",
+    "on macOS, a folder on exFAT with files named ._* beside those they belong to is refused and stays",
     "on macOS, not tried with iCloud files whose contents are not on the disk"
    ]
   },
