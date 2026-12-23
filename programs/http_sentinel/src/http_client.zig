@@ -298,6 +298,32 @@ pub const HttpClient = struct {
         }
     };
 
+    /// Response that keeps its header section.
+    pub const FullResponse = struct {
+        status: http.Status,
+        /// Every field line of the final response, in the order received,
+        /// repeats included. They describe the message as it was sent:
+        /// `body` is already decoded, so Content-Encoding no longer applies to
+        /// it and Content-Length need not match it.
+        headers: []http.Header,
+        body: []u8,
+        allocator: std.mem.Allocator,
+        /// Backs every name and value in `headers`.
+        header_bytes: []u8,
+
+        /// The first field with this name, compared without regard to case.
+        pub fn header(self: *const FullResponse, name: []const u8) ?[]const u8 {
+            for (self.headers) |h| if (std.ascii.eqlIgnoreCase(h.name, name)) return h.value;
+            return null;
+        }
+
+        pub fn deinit(self: *FullResponse) void {
+            self.allocator.free(self.body);
+            self.allocator.free(self.headers);
+            self.allocator.free(self.header_bytes);
+        }
+    };
+
     /// Configuration options for requests
     pub const RequestOptions = struct {
         /// Cap on the response body after decoding Content-Encoding. A larger
@@ -1066,6 +1092,36 @@ pub const HttpClient = struct {
     /// Perform a GET request with custom options
     pub fn getWithOptions(self: *HttpClient, url: []const u8, headers: []const http.Header, options: RequestOptions) !Response {
         return self.requestBuffered(.GET, url, headers, null, options);
+    }
+
+    /// GET that also returns the response headers. With `max_redirects = 0` a
+    /// 3xx comes back as the response, its Location as the server wrote it, for
+    /// a caller that follows redirects by its own rules. Such a caller takes
+    /// over what this client does between hops: dropping credentials for
+    /// another origin, refusing https to http, and limiting the count.
+    /// `address_policy` applies to each call either way.
+    pub fn getFull(self: *HttpClient, url: []const u8, headers: []const http.Header, options: RequestOptions) !FullResponse {
+        return self.bounded(options.timeout_ns, getFullTask, .{ self, url, headers, options });
+    }
+
+    fn getFullTask(self: *HttpClient, url: []const u8, headers: []const http.Header, options: RequestOptions) !FullResponse {
+        var ex: Exchange = .{ .allocator = self.allocator };
+        defer ex.deinit();
+        var response = try self.send(&ex, .GET, url, headers, null, options.max_redirects);
+        const status = response.head.status;
+
+        // Copied first: reading the body reuses the buffer they are in.
+        const header_bytes = try self.allocator.dupe(u8, response.head.bytes);
+        errdefer self.allocator.free(header_bytes);
+        var list: std.ArrayList(http.Header) = .empty;
+        defer list.deinit(self.allocator);
+        var it: http.HeaderIterator = .init(header_bytes);
+        while (it.next()) |h| try list.append(self.allocator, h);
+        const kept = try list.toOwnedSlice(self.allocator);
+        errdefer self.allocator.free(kept);
+
+        const data = try self.readBody(&ex, &response, options.max_body_size);
+        return .{ .status = status, .headers = kept, .body = data, .allocator = self.allocator, .header_bytes = header_bytes };
     }
 
     /// GET that never follows a redirect: a 3xx comes back as the response.

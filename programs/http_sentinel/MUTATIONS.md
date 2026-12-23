@@ -18,7 +18,7 @@ and the write.
 Entries for speech models and prices were added, and the ones whose code changed
 replayed, on the same day.
 
-**Result: 316 of 316 mutations went red as expected.**
+**Result: 322 of 322 mutations went red as expected.**
 
 Replay: `zig run tools/mutate.zig -- <zig> <cache-dir> [record.md] [file.json | id-prefix]`
 from `programs/http_sentinel`.
@@ -93,7 +93,7 @@ from `programs/http_sentinel`.
 
 ## `tests/mutations/retry.json` — connections, deadlines, retry, pool, engine, batch runner
 
-78 of 78 red; clean tree green.
+84 of 84 red; clean tree green.
 
 | id | finding | mutated file | step | expected failure | result |
 |---|---|---|---|---|---|
@@ -175,6 +175,12 @@ from `programs/http_sentinel`.
 | CSV-row-id | B | `src/batch/csv_parser.zig` | unit | ids are record positions | red |
 | CSV-nan | B | `src/batch/csv_parser.zig` | unit | ids are record positions | red |
 | CSV-unclosed | B | `src/batch/csv_parser.zig` | unit | an unclosed quote fails the file | red |
+| PIN-tls-name | additive | `src/http_client.zig` | unit | public_only over https: dialled at the checked address | red |
+| PIN-resolve-again | additive | `src/http_client.zig` | unit | public_only: every hop is resolved, checked, and dialled | red |
+| PIN-first-hop-only | additive | `src/http_client.zig` | unit | public_only: every hop is resolved, checked, and dialled | red |
+| FULL-borrowed | additive | `src/http_client.zig` | unit | getFull: every field line in order | red |
+| FULL-case | additive | `src/http_client.zig` | unit | getFull: every field line in order | red |
+| FULL-leak | additive | `src/http_client.zig` | unit | getFull: nothing leaks | red |
 
 ## `tests/mutations/batch.json` — request engine input and output
 
