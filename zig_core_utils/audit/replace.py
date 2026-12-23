@@ -50,7 +50,7 @@ for k in KINDS:
     ok(k + ": attribute carried", os.path.exists(T + "/" + KINDS[k][2]) and "user.zcu" in os.listxattr(T + "/" + KINDS[k][2]))
     # The file is synced before it gets its name, the folder before the original goes.
     s = [c for c in calls if c in ("fsync", "renameat2", "renameat", "unlinkat", "unlink")]
-    ok(k + ": order", s == ["fsync", "renameat2", "fsync", "unlinkat"], s)
+    ok(k + ": order", s == ["fsync", "renameat2", "fsync", "renameat2", "unlinkat"] or s == ["fsync", "renameat2", "fsync", "renameat", "unlinkat"], s)
     seen = {}
     for c in calls: seen[c] = seen.get(c, 0) + 1
     for c, m in seen.items():
@@ -121,8 +121,8 @@ for k in KINDS:
     ok(k + " 150 files", r.returncode == 0 and not any(os.path.exists(T + "/" + f) for f in names) and not kept(k, T, names, body) and len(os.listdir(T)) == 150, r.stderr)
     seen = {}; order = ""
     for m in re.finditer(r"^\d+ +([a-z0-9_]+)\(", open(W + "/trace").read(), re.M):
-        seen[m[1]] = seen.get(m[1], 0) + 1; order += {"fsync": "s", "renameat2": "r", "unlinkat": "u"}.get(m[1], "")
-    ok(k + " 150 files: order", re.fullmatch(r"(s+r+su+)+", order), order[:300])
+        seen[m[1]] = seen.get(m[1], 0) + 1; order += {"fsync": "s", "renameat2": "r", "renameat": "r", "unlinkat": "u"}.get(m[1], "")
+    ok(k + " 150 files: order", re.fullmatch(r"(s+r+s(r?u)+)+", order), order[:300])
     for c, m in seen.items():
         if c in ("execve", "exit_group", "brk", "mmap", "munmap", "rt_sigaction", "rt_sigprocmask", "arch_prctl", "getrandom", "mremap"): continue
         for i in sorted({1, 2, 30, 63, 64, 65, 66, 100, m // 2, m - 1, m} & set(range(1, m + 1))):

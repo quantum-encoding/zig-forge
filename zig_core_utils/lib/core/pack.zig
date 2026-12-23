@@ -571,7 +571,7 @@ fn syncNames(j: *Job, g: []Item) void {
             if (k.ok and std.mem.eql(u8, directoryOf(k.target), directoryOf(i.target))) break true;
         } else false;
         if (seen) continue;
-        syncDirectory(i.target) catch |e| for (g[n..]) |*k| {
+        sys.flushDir(directoryOf(i.target)) catch |e| for (g[n..]) |*k| {
             if (!k.ok or !std.mem.eql(u8, directoryOf(k.target), directoryOf(i.target))) continue;
             core.fail(e, "{f}: not removed, as {f} may not be on the disk yet", .{ core.qf(k.path), core.qf(k.target) });
             k.ok = false;
@@ -591,31 +591,20 @@ fn remove(fd: sys.fd_t, path: []const u8, target: []const u8, st: sys.Stat, lost
         return error.Kept;
     }
     // The name may lead elsewhere by now, or the file have been written to.
-    const same = same: {
-        const name = sys.statAt(sys.cwd, path, .nofollow) catch break :same false;
-        const there = if (name.isLink()) sys.stat(path) catch break :same false else name;
-        const read = sys.fstat(fd) catch break :same false;
-        break :same there.same(read) and core.moved.unchanged(st, there) and there.ctime.order(st.ctime) == .eq;
+    const gone = gone: {
+        const name = sys.statAt(sys.cwd, path, .nofollow) catch break :gone false;
+        const there = if (name.isLink()) sys.stat(path) catch break :gone false else name;
+        const read = sys.fstat(fd) catch break :gone false;
+        if (!there.same(read) or !core.moved.unchanged(st, there) or there.ctime.order(st.ctime) != .eq) break :gone false;
+        break :gone core.moved.takeAway(sys.cwd, path, name) catch |e| {
+            core.fail(e, "{f}", .{core.qf(path)});
+            return error.Kept;
+        };
     };
-    if (!same) {
+    if (!gone) {
         core.warn("{f}: changed or replaced meanwhile; not removed", .{core.qf(path)});
         return error.Kept;
     }
-    sys.unlinkAt(sys.cwd, path) catch |e| {
-        core.fail(e, "{f}", .{core.qf(path)});
-        return error.Kept;
-    };
-}
-
-/// Have the name of a new file written to the disk.
-fn syncDirectory(path: []const u8) sys.Error!void {
-    const fd = try sys.open(directoryOf(path), .{ .directory = true });
-    defer sys.close(fd);
-    sys.flushDrive(fd) catch |e| switch (e) {
-        // Some file systems have no such thing for directories.
-        error.EINVAL, error.EOPNOTSUPP => {},
-        else => return e,
-    };
 }
 
 /// Something of the original that the new file does not have.
