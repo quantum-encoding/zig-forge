@@ -186,7 +186,9 @@ def main():
     # Emulation shows less than the processor itself: keep count of what has only that.
     seen = [r["parity"].get("aarch64", {}) for r in rows]
     n["aarch64_real"] = sum(p.get("machine") == "real" for p in seen)
-    n["aarch64_emulated"] = sum(p.get("status") == "run" and p.get("machine") != "real" for p in seen)
+    n["aarch64_emulated"] = sum(p.get("machine") == "emulated" for p in seen)
+    # Results from before parity.py noted it.
+    n["aarch64_unknown"] = sum(p.get("status") == "run" and "machine" not in p for p in seen)
     with open(path, "w") as f:
         json.dump({"reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
                    "counts": n, "utilities": rows}, f, indent=1)
