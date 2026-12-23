@@ -306,10 +306,42 @@ fn isLast() bool {
 
 // ── Editing in place ────────────────────────────────────────────────────────
 
-const Edit = struct { target: []const u8, temp: []const u8, st: sys.Stat, file: script.File, out: core.Out };
+/// `fd` is the original, `st` it when opened, and `name` what had its name then: a
+/// link, perhaps.
+const Edit = struct { target: []const u8, temp: []const u8, fd: sys.fd_t, st: sys.Stat, name: sys.Stat, file: script.File, out: core.Out };
 var edit: ?*Edit = null;
 var edit_state: Edit = undefined;
 var edit_buffer: [32768]u8 = undefined;
+
+/// Signals that end the program remove the temporary file.
+fn onSignal(n: c_int) callconv(.c) void {
+    if (edit) |e| sys.unlinkAt(sys.cwd, e.temp) catch {};
+    const s: u8 = @intCast(n);
+    sys.onSignal(s, .default) catch {};
+    sys.maskSignal(s, false);
+    sys.kill(sys.getpid(), s) catch {};
+    sys.exit(128 +| s);
+}
+
+fn sameVersion(a: sys.Stat, b: sys.Stat) bool {
+    return a.same(b) and core.moved.unchanged(a, b) and a.ctime.order(b.ctime) == .eq;
+}
+
+/// Whether the original is as it was when it was opened, and still has its name.
+fn untouched(e: *const Edit) bool {
+    const now = sys.fstat(e.fd) catch return false;
+    const there = sys.stat(e.target) catch return false;
+    const name = sys.lstat(e.target) catch return false;
+    return sameVersion(now, e.st) and sameVersion(there, e.st) and sameVersion(name, e.name);
+}
+
+/// Keep both the original, which changed meanwhile, and what was made of its earlier
+/// contents.
+fn keepBoth(e: *const Edit) noreturn {
+    core.warn("{s} changed while it was edited and is left alone; the edited text is in {s}", .{ e.target, e.temp });
+    edit = null;
+    stop(panic);
+}
 
 fn startEdit(name: []const u8) ?sys.fd_t {
     const target = if (follow_links) followLinks(name) else name;
@@ -327,6 +359,12 @@ fn startEdit(name: []const u8) ?sys.fd_t {
     }
     const slash = if (std.mem.lastIndexOfScalar(u8, target, '/')) |k| k + 1 else 0;
     const e = &edit_state;
+    e.fd = fd;
+    e.name = sys.lstat(target) catch |x| core.dieErr(panic, x, "couldn't edit {s}", .{name});
+    inline for (.{ "HUP", "INT", "TERM" }) |s| {
+        const n = comptime core.proc.sig(s);
+        if (!sys.isIgnored(n)) sys.onSignal(n, .{ .call = onSignal }) catch {};
+    }
     var tries: u32 = 0;
     const temp_fd = while (true) : (tries += 1) {
         var r: [6]u8 = undefined;
@@ -355,6 +393,15 @@ fn finishEdit() void {
         core.fail(x, "couldn't write {s}", .{e.temp});
         stop(panic);
     }
+    // Resource forks, tags and other attributes; these need write permission.
+    const all = core.attrs.copy(e.fd, e.out.fd, .contents) catch |x| {
+        core.fail(x, "couldn't copy the attributes of {s}", .{e.target});
+        stop(panic);
+    };
+    if (!all) {
+        core.warn("couldn't copy all attributes of {s}", .{e.target});
+        stop(panic);
+    }
     // The owner first: changing it clears set-id bits. Not everyone may change it.
     sys.fchown(e.out.fd, e.st.uid, e.st.gid) catch {
         sys.fchown(e.out.fd, sys.keep, e.st.gid) catch {};
@@ -364,10 +411,16 @@ fn finishEdit() void {
     // them, but never for an owner other than the original's.
     const mask: u32 = if (sys.geteuid() == 0 and mine.uid == e.st.uid and mine.gid == e.st.gid) 0o7777 else 0o1777;
     sys.fchmod(e.out.fd, e.st.mode & mask) catch {};
+    // Capabilities, which only root may give, are lost like set-id bits.
+    _ = core.attrs.copy(e.fd, e.out.fd, .rules) catch |x| {
+        core.fail(x, "couldn't copy the access rules of {s}", .{e.target});
+        stop(panic);
+    };
     sys.closeChecked(e.out.fd) catch |x| {
         core.fail(x, "couldn't close {s}", .{e.temp});
         stop(panic);
     };
+    if (!untouched(e)) keepBoth(e);
     if (in_place.?.len > 0) {
         const b = backupName(e.target, in_place.?);
         sys.renameAt(sys.cwd, e.target, sys.cwd, b, .replace) catch |x| {

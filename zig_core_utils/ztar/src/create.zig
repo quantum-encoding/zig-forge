@@ -15,12 +15,16 @@ var log: *core.Out = undefined;
 
 const Id = struct { dev: u64, ino: u64 };
 /// Files with several names that are in the archive already.
-var linked: std.AutoHashMapUnmanaged(Id, []const u8) = .empty;
+var linked: std.AutoHashMapUnmanaged(Id, struct { path: []const u8, digest: Digest }) = .empty;
+
+const Digest = [32]u8;
+/// With --remove-files, over what goes into the archive as the contents of a file.
+var hasher: std.crypto.hash.Blake3 = undefined;
 /// Newest time of each member, for -u.
 var times: std.StringHashMapUnmanaged(sys.Time) = .empty;
 /// What --remove-files removes, in the order in which it went into the archive, a
 /// directory after its contents. Nothing goes before the archive is on the disk.
-const Doomed = struct { path: []const u8, dir: usize, st: sys.Stat };
+const Doomed = struct { path: []const u8, dir: usize, st: sys.Stat, digest: Digest };
 var doomed: std.ArrayListUnmanaged(Doomed) = .empty;
 /// The directory of -C that is being worked in.
 var current: usize = 0;
@@ -81,7 +85,7 @@ fn add(operands: []const []const u8) void {
                 if (c.excluded(e.path)) continue;
                 if (c.ignore_failed_read) core.warn("{f}: Warning: Cannot stat: {s}", .{ c.sh(e.path), core.errno.message(e.err) }) else c.failure(e.path, "Cannot stat", e.err);
             },
-            .post => doom(&e),
+            .post => doom(&e, @splat(0)),
             .unreadable => c.failure(e.path, "Cannot read directory", e.err),
             .cycle => core.warn("{f}: contains a cache directory tag or a loop; not dumped", .{c.sh(e.path)}),
             .node => {
@@ -222,18 +226,20 @@ fn file(e: *const core.fs.Walk.Entry) void {
     if (st.nlink > 1 and !c.hard_dereference) {
         if (linked.get(id)) |first| {
             m.kind = '1';
-            m.link = c.safe(c.stripped(c.transform(first, .hardlink)) orelse return, true);
+            m.link = c.safe(c.stripped(c.transform(first.path, .hardlink)) orelse return, true);
             tell(&m, e.path);
-            if (header(&m, e.path)) doom(e);
+            if (header(&m, e.path)) doom(e, first.digest);
             return;
         }
     }
+    if (c.remove_files) hasher = .init(.{});
     switch (st.kind()) {
         S.IFREG => if (!regular(e, &m)) return,
         S.IFLNK => {
             var b: [4096]u8 = undefined;
             const l = sys.readlinkAt(e.dir, e.name, &b) catch |x| return c.failure(e.path, "Cannot readlink", x);
             m.kind = '2';
+            if (c.remove_files) hasher.update(l);
             m.link = c.transform(l, .symlink);
             tell(&m, e.path);
             if (!header(&m, e.path)) return;
@@ -251,13 +257,15 @@ fn file(e: *const core.fs.Walk.Entry) void {
         },
         else => return c.problem("{f}: Unknown file type; file ignored", .{c.sh(e.path)}),
     }
-    if (st.nlink > 1) linked.put(core.arena, id, core.dupe(e.path)) catch core.oom();
-    doom(e);
+    var digest: Digest = @splat(0);
+    if (c.remove_files) hasher.final(&digest);
+    if (st.nlink > 1) linked.put(core.arena, id, .{ .path = core.dupe(e.path), .digest = digest }) catch core.oom();
+    doom(e, digest);
 }
 
-fn doom(e: *const core.fs.Walk.Entry) void {
+fn doom(e: *const core.fs.Walk.Entry, digest: Digest) void {
     if (!c.remove_files) return;
-    doomed.append(core.arena, .{ .path = core.dupe(e.path), .dir = current, .st = e.st }) catch core.oom();
+    doomed.append(core.arena, .{ .path = core.dupe(e.path), .dir = current, .st = e.st, .digest = digest }) catch core.oom();
 }
 
 /// Remove what is now in the archive, once that is complete and on the disk. `least`
@@ -291,7 +299,7 @@ fn removeOriginals(least: u64) void {
         // Removing one name of a file changes the ctime that its other names show.
         const same = now.same(d.st) and now.size == d.st.size and now.mtime.order(d.st.mtime) == .eq and
             (d.st.nlink > 1 or now.ctime.order(d.st.ctime) == .eq);
-        if (!same) {
+        if (!same or !asArchived(&d)) {
             c.problem("{f}: changed since it was read; not removed", .{c.sh(d.path)});
             continue;
         }
@@ -299,19 +307,43 @@ fn removeOriginals(least: u64) void {
     }
 }
 
+/// Whether a file, read once more, holds what went into the archive.
+fn asArchived(d: *const Doomed) bool {
+    var h: std.crypto.hash.Blake3 = .init(.{});
+    var buf: [65536]u8 = undefined;
+    if (d.st.isLink()) {
+        h.update(sys.readlinkAt(sys.cwd, d.path, buf[0..4096]) catch return false);
+    } else if (d.st.isReg()) {
+        const fd = sys.open(d.path, .{ .nofollow = true, .nonblock = true }) catch return false;
+        defer sys.close(fd);
+        const before = sys.fstat(fd) catch return false;
+        if (!before.same(d.st)) return false;
+        while (true) {
+            const n = sys.read(fd, &buf) catch return false;
+            if (n == 0) break;
+            h.update(buf[0..n]);
+        }
+        const after = sys.fstat(fd) catch return false;
+        if (after.ctime.order(before.ctime) != .eq or after.mtime.order(before.mtime) != .eq) return false;
+    } else return true;
+    var digest: Digest = undefined;
+    h.final(&digest);
+    return std.mem.eql(u8, &digest, &d.digest);
+}
+
 /// Flush the archive and the directory that names it, and check that it is the file
 /// that was written.
 fn settle(name: []const u8, least: u64) sys.Error!void {
     const fd = if (std.mem.eql(u8, name, "-")) 1 else try sys.open(name, .{ .nofollow = false });
     defer if (fd != 1) sys.close(fd);
-    try sys.fsync(fd);
+    try sys.flushDrive(fd);
     const st = try sys.fstat(fd);
     if (archive.self == null or !st.same(archive.self.?) or st.size < @max(least, 1)) return error.EIO;
     if (fd == 1) return;
     const dir = try sys.open(core.fs.dirName(name), .{ .directory = true });
     defer sys.close(dir);
     // Some file systems cannot flush a directory; the file itself is safe by now.
-    sys.fsync(dir) catch {};
+    sys.flushDrive(dir) catch {};
 }
 
 /// Dump a regular file. False when it is not in the archive.
@@ -344,10 +376,14 @@ fn regular(e: *const core.fs.Walk.Entry, m: *Member) bool {
     tell(m, e.path);
     if (!header(m, e.path)) return false;
     const whole = [1]format.Segment{.{ .offset = 0, .len = st.size }};
+    var at: u64 = 0;
     for (m.map orelse &whole) |s| {
         if (m.map != null) _ = sys.seek(fd, @intCast(s.offset), .set) catch {};
+        blank(s.offset - at);
         copy(fd, s.len, e.path);
+        at = s.offset + s.len;
     }
+    blank(st.size - at);
     out.padding(m.stored);
     const now = sys.fstat(fd) catch return true;
     if (now.size != st.size or now.mtime.order(st.mtime) != .eq or now.ctime.order(st.ctime) != .eq) {
@@ -374,15 +410,59 @@ fn copy(fd: sys.fd_t, n: u64, path: []const u8) void {
             return out.zeros(left);
         }
         out.put(buf[0..k]);
+        if (c.remove_files) hasher.update(buf[0..k]);
         left -= k;
     }
 }
 
-/// The parts of a file that hold data, or null if the file system does not say, or
-/// cannot be believed.
+/// Count a hole, which the archive has only as a gap, among the contents.
+fn blank(n: u64) void {
+    if (!c.remove_files) return;
+    const z: [65536]u8 = @splat(0);
+    var left = n;
+    while (left > 0) {
+        const k: usize = @intCast(@min(left, z.len));
+        hasher.update(z[0..k]);
+        left -= k;
+    }
+}
+
+/// The parts of a file that are not zeros, found by reading it.
+fn findData(fd: sys.fd_t, size: u64) ?[]const format.Segment {
+    var list: std.ArrayListUnmanaged(format.Segment) = .empty;
+    defer _ = sys.seek(fd, 0, .set) catch {};
+    const unit = 4096;
+    var buf: [16 * unit]u8 = undefined;
+    var at: u64 = 0;
+    while (at < size) {
+        const n = sys.readFull(fd, buf[0..@intCast(@min(buf.len, size - at))]) catch return null;
+        if (n == 0) return null;
+        var i: usize = 0;
+        while (i < n) : (i += unit) {
+            const part = buf[i..@min(i + unit, n)];
+            if (std.mem.allEqual(u8, part, 0)) continue;
+            if (list.items.len > 0) {
+                const last = &list.items[list.items.len - 1];
+                if (last.offset + last.len == at + i) {
+                    last.len += part.len;
+                    continue;
+                }
+            }
+            list.append(core.arena, .{ .offset = at + i, .len = part.len }) catch core.oom();
+        }
+        at += n;
+    }
+    // An empty part at the end records where the file ends.
+    list.append(core.arena, .{ .offset = size, .len = 0 }) catch core.oom();
+    return list.items;
+}
+
+/// The parts of a file that hold data, or null if that cannot be told.
 fn holes(fd: sys.fd_t, size: u64, blocks: u64) ?[]const format.Segment {
-    // macOS reports a file that it keeps compressed as one large hole.
-    if (!sys.is_linux) return null;
+    // macOS reports a file that it keeps compressed as one large hole, and ZFS has
+    // reported data just written as holes. Before anything is removed, and on macOS
+    // always, only the contents themselves count.
+    if (!sys.is_linux or c.remove_files) return findData(fd, size);
     var list: std.ArrayListUnmanaged(format.Segment) = .empty;
     var at: u64 = 0;
     while (at < size) {

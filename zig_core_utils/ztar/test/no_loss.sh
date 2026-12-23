@@ -1,0 +1,62 @@
+#!/bin/bash
+# no_loss.sh TOOL: files that ztar must not lose. Works in a new folder under
+# $TMPDIR and leaves it there. $CI, if set, is a directory on a file system that
+# ignores case.
+set -u
+T=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1"); W=$(mktemp -d "${TMPDIR:-/tmp}/ztar-loss-XXXXXX") || exit 1; cd "$W" || exit 1
+bad=0
+is() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got [$2], want [$3]"; bad=$((bad+1)); fi; }
+left() { find "$1" -name '.ztar-*' | wc -l | tr -d ' '; }
+
+# An archive that is cut short.
+head -c 100000 /dev/urandom > f; "$T" -cf f.tar f; head -c 5000 f.tar > cut.tar
+mkdir a; echo GOOD > a/f; "$T" -xf cut.tar -C a 2>/dev/null; is "cut archive reported" $? 2
+is "cut archive keeps the file" "$(cat a/f)" GOOD; is "nothing left behind" "$(left a)" 0
+for o in --unlink-first --recursive-unlink; do echo GOOD > a/f; "$T" -xf cut.tar $o -C a 2>/dev/null; is "the same with $o" "$(head -c 4 a/f)" GOOD; done
+"$T" -xf f.tar -C a; is "a whole one replaces it" "$? $(cksum < a/f)" "0 $(cksum < f)"
+
+# Killed while a file is being replaced.
+echo GOOD > a/f; mkfifo p; "$T" -xf p -C a & pid=$!; exec 9> p; head -c 60000 f.tar >&9; sleep 1
+is "a temporary file is in use" "$(left a)" 1
+kill -TERM $pid; exec 9>&-; wait $pid; is "ended by the signal" $? 143
+is "file kept when stopped" "$(cat a/f)" GOOD; is "nothing left when stopped" "$(left a)" 0
+
+# Other kinds replace a file, too.
+mkdir s b; ln -s here s/x; mkfifo s/y; echo one > s/z; ln s/z s/zz; mkdir s/w; "$T" -cf s.tar -C s x y z zz w
+for n in x y z zz w; do echo OLD > b/$n; done; "$T" -xf s.tar -C b; is "all kinds replaced" "$? $(readlink b/x) $([ -p b/y ] && echo pipe) $(cat b/z b/zz | tr '\n' ' ')$([ -d b/w ] && echo dir)" "0 here pipe one one dir"
+is "still linked" "$([ b/z -ef b/zz ] && echo yes)" yes; is "no temporary names" "$(left b)" 0
+"$T" -xf s.tar -C b; is "the same again" $? 0
+mkdir -p full/f/in; "$T" -xf f.tar -C full 2>/dev/null; is "a full directory stays" "$? $(ls full/f) $(left full)" "2 in 0"
+"$T" -xf f.tar --recursive-unlink -C full; is "unless told otherwise" "$? $(cksum < full/f)" "0 $(cksum < f)"
+
+# One name several times: the later wins.
+echo v1 > dup; "$T" -cf dup.tar dup; echo v2 > dup; "$T" -rf dup.tar dup; mkdir c; "$T" -xf dup.tar -C c; is "a later member wins" "$? $(cat c/dup)" "0 v2"
+
+# A directory that turns into a link while the archive is extracted.
+mkdir -p l/d1 l/d2 out r; echo SAFE > out/two; echo 1 > l/d1/one; echo 2 > l/d2/x; echo 3 > l/d1/two
+"$T" -cf l.tar -C l d1/one d2/x d1/two; mkfifo q; "$T" -xf q -C r 2>/dev/null & pid=$!; exec 9> q; head -c 2048 l.tar >&9; sleep 1
+mv r/d1 r/away; ln -s "$W/out" r/d1; tail -c +2049 l.tar >&9; exec 9>&-; wait $pid
+is "not written through a new link" "$? $(cat out/two)" "2 SAFE"
+
+# Directories that may be used but not read.
+mkdir -p n/deep; chmod 300 n/deep; "$T" -cf n.tar --transform 's,^,deep/,' f; echo OLD > n/deep/f; "$T" -xf n.tar -C n; is "an unreadable directory" "$? $(cksum < n/deep/f)" "0 $(cksum < f)"; chmod 700 n/deep; is "nothing left there" "$(left n)" 0
+
+# Zeros and holes.
+{ head -c 9000 /dev/urandom; head -c 200000 /dev/zero; echo mid; head -c 70000 /dev/zero; } > h; for i in 1 2; do dd if=/dev/zero of=h bs=1 count=1 seek=$((3000000 * i)) 2>/dev/null; done; cp h h0
+"$T" -cSf h.tar --remove-files h; is "sparse file archived, then removed" "$? $([ -e h ] && echo there)" "0 "
+mkdir hx; "$T" -xf h.tar -C hx; is "and whole again" "$(cksum < hx/h)" "$(cksum < h0)"
+
+# Removal of originals.
+mkdir m; for i in 1 2 3; do echo "p$i" > m/$i; done; ln m/1 m/4; ln -s 1 m/5; "$T" -cf m.tar --remove-files m; is "originals removed" "$? $([ -e m ] && echo there) $("$T" -tf m.tar | wc -l | tr -d ' ')" "0  6"
+mkdir k; echo p1 > k/1; "$T" -cf k.tar -I false --remove-files k 2>/dev/null; is "kept when the compressor fails" "$? $(cat k/1)" "2 p1"
+
+if [ -n "${CI:-}" ]; then
+  D=$(mktemp -d "$CI/ci-XXXXXX"); mkdir up lo; echo ONE > up/Name; echo two > lo/name; "$T" -cf ci.tar -C up Name -C ../lo name
+  mkdir "$D/1"; "$T" -xf ci.tar -C "$D/1" 2>/dev/null; is "names that differ by case" "$? $(cat "$D"/1/*)" "2 ONE"
+  for o in --skip-old-files --overwrite --unlink-first --keep-newer-files; do mkdir "$D/$o"; "$T" -xf ci.tar $o -C "$D/$o" 2>/dev/null; is "the same with $o" "$? $(cat "$D/$o"/*)" "2 ONE"; done
+  mkdir up/Dir lo/dir; echo A > up/Dir/a; echo B > lo/dir/a; "$T" -cf cd.tar -C up Dir -C ../lo dir; for p in "" pre; do mkdir "$D/2$p"; [ -n "$p" ] && mkdir "$D/2$p/Dir"; "$T" -xf cd.tar -C "$D/2$p" 2>/dev/null; is "directories by case $p" "$? $(cat "$D"/2$p/Dir/a)" "2 A"; done
+  echo SAFE > victim; mkdir lk; ln -s "$W/victim" lk/Link; echo EVIL > lo/link; "$T" -cf lk.tar -C lk Link -C ../lo link; mkdir "$D/3"; "$T" -xf lk.tar -C "$D/3" 2>/dev/null; is "no writing through a link by case" "$? $(cat victim)" "2 SAFE"
+  "$T" -xPf lk.tar -C "$D/3" 2>/dev/null; is "nor with -P" "$(cat victim)" SAFE
+  "$T" -xf ci.tar -C "$D/1" Name; is "extracting once more" $? 0
+fi
+echo "$bad failed; files in $W"; [ $bad = 0 ]

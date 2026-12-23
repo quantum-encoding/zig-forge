@@ -154,7 +154,8 @@ fn enterDir(want: usize) void {
 }
 
 /// The directory of the last member, kept open as the next is likely to be there.
-var place: ?struct { path: []const u8, dir: sys.fd_t } = null;
+/// Names are relative to `dir` from `base` on.
+var place: ?struct { path: []const u8, dir: sys.fd_t, base: usize } = null;
 var place_path: std.ArrayListUnmanaged(u8) = .empty;
 
 fn leavePlace() void {
@@ -169,35 +170,198 @@ fn enter(path: []const u8) ?At {
     const p = if (path.len > 1) std.mem.trimEnd(u8, path, "/") else path;
     const k = std.mem.lastIndexOfScalar(u8, p, '/');
     const head = if (k) |i| p[0 .. i + 1] else "";
-    const name = if (k) |i| p[i + 1 ..] else p;
-    if (place) |x| if (std.mem.eql(u8, x.path, head)) return .{ .dir = x.dir, .name = name };
+    if (place) |x| if (std.mem.eql(u8, x.path, head)) return .{ .dir = x.dir, .name = p[x.base..] };
     leavePlace();
-    var bad: []const u8 = "";
-    const r = core.fs.enter(p, 0o777 & ~umask | 0o700, null, &bad) catch |e| {
-        c.failure(path, "Cannot open", if (e == error.ENOTDIR) error.ENOTDIR else e);
+    var base: usize = 0;
+    const dir = goTo(head, &base) catch |e| {
+        if (e != error.Told) c.failure(path, "Cannot open", e);
         return null;
     };
     place_path.clearRetainingCapacity();
     place_path.appendSlice(core.arena, head) catch core.oom();
-    place = .{ .path = place_path.items, .dir = r.dir };
-    return .{ .dir = r.dir, .name = if (name.len > 0) name else "." };
+    place = .{ .path = place_path.items, .dir = dir, .base = base };
+    return .{ .dir = dir, .name = if (p.len > base) p[base..] else "." };
 }
 
-/// Remove what is in the way. A directory goes only when empty, or with
-/// --recursive-unlink.
-fn clear(at: At, path: []const u8) bool {
-    leaveLinks(at);
-    sys.unlinkAt(at.dir, at.name) catch |e| {
-        if (e == error.ENOENT) return true;
-        const st = sys.statAt(at.dir, at.name, .nofollow) catch return false;
-        if (!st.isDir()) return false;
-        sys.rmdirAt(at.dir, at.name) catch {
-            if (!c.recursive_unlink) return false;
-            var r: core.remove.Remover = .{ .o = .{ .recursive = true, .force = true } };
-            r.remove(path);
-            leavePlaceLater();
-            return r.ok;
+/// Open directory `path`, making what is missing. Links that were there before, or
+/// that the archive holds, are followed; one that takes the place of a directory
+/// used earlier is not. `base` is set to where names relative to the result start: it
+/// lags behind at directories that may be used but not read.
+fn goTo(path: []const u8, base: *usize) (sys.Error || error{Told})!sys.fd_t {
+    var dir: sys.fd_t = sys.cwd;
+    errdefer if (dir != sys.cwd) sys.close(dir);
+    if (path.len > 0 and path[0] == '/') dir = try sys.open("/", .{ .directory = true });
+    var at: usize = 0;
+    while (true) {
+        while (at < path.len and path[at] == '/') at += 1;
+        if (base.* < at and std.mem.trim(u8, path[base.*..at], "/").len == 0) base.* = at;
+        if (at == path.len) return dir;
+        at = std.mem.indexOfScalarPos(u8, path, at, '/') orelse path.len;
+        const here: At = .{ .dir = dir, .name = path[base.*..at] };
+        var st = sys.statAt(dir, here.name, .nofollow) catch |e| made: {
+            if (e != error.ENOENT) return e;
+            sys.mkdirAt(dir, here.name, 0o777 & ~umask | 0o700) catch |m| if (m != error.EEXIST) return m;
+            break :made try sys.statAt(dir, here.name, .nofollow);
         };
+        if (!isDots(here.name)) {
+            if (clashes(here, path[0..at], st)) return error.Told;
+            if (st.isLink() and usedAsDirectory(here)) return error.ELOOP;
+            use(here, path[0..at], st);
+        }
+        const how: sys.Open = .{ .directory = true, .nonblock = true, .nofollow = !st.isLink() };
+        const next = sys.openAt(dir, here.name, how) catch |e| {
+            if (e != error.EACCES) return e;
+            if (st.isLink()) st = try sys.statAt(dir, here.name, .follow);
+            if (!st.isDir()) return e;
+            continue;
+        };
+        if (dir != sys.cwd) sys.close(dir);
+        dir = next;
+        base.* = at;
+    }
+}
+
+fn isDots(name: []const u8) bool {
+    const b = if (std.mem.lastIndexOfScalar(u8, name, '/')) |k| name[k + 1 ..] else name;
+    return b.len == 0 or std.mem.eql(u8, b, ".") or std.mem.eql(u8, b, "..");
+}
+
+// ── Names that become one file ──────────────────────────────────────────────
+
+const Id = struct { dev: u64, ino: u64 };
+fn idOf(st: sys.Stat) Id {
+    return .{ .dev = st.dev(), .ino = st.ino };
+}
+
+/// The files and directories that this run has made or used, and under which names:
+/// where case or the form of accents does not matter, another member can arrive at one
+/// of them by another name, and would destroy it.
+var used: std.AutoHashMapUnmanaged(Id, void) = .empty;
+/// Whether a name, after the number of the directory it is in, was a directory.
+var spelled: std.StringHashMapUnmanaged(bool) = .empty;
+/// Paths by `folded`, for file systems whose file numbers do not last, such as FAT.
+var similar: std.StringHashMapUnmanaged(std.ArrayListUnmanaged([]const u8)) = .empty;
+
+var key_buffer: std.ArrayListUnmanaged(u8) = .empty;
+fn spelling(at: At) ?[]const u8 {
+    const dir = (if (at.dir == sys.cwd) sys.stat(".") else sys.fstat(at.dir)) catch return null;
+    key_buffer.clearRetainingCapacity();
+    key_buffer.appendSlice(core.arena, std.mem.asBytes(&[2]u64{ dir.dev(), dir.ino })) catch core.oom();
+    key_buffer.appendSlice(core.arena, at.name) catch core.oom();
+    return key_buffer.items;
+}
+
+/// `path` with capitals made small and every other character outside ASCII alike.
+fn folded(path: []const u8) []const u8 {
+    var b = std.ArrayListUnmanaged(u8).initCapacity(core.arena, path.len) catch core.oom();
+    for (std.mem.trimEnd(u8, path, "/")) |x| if (x < 0x80) b.appendAssumeCapacity(std.ascii.toLower(x)) else if (x >= 0xc0) b.appendAssumeCapacity(0xff);
+    return b.items;
+}
+
+/// Remember what is at a name now.
+fn use(at: At, path: []const u8, st: sys.Stat) void {
+    if (isDots(at.name)) return;
+    used.put(core.arena, idOf(st), {}) catch core.oom();
+    const k = spelling(at) orelse return;
+    const e = spelled.getOrPut(core.arena, k) catch core.oom();
+    if (!e.found_existing) {
+        e.key_ptr.* = core.dupe(k);
+        const s = similar.getOrPut(core.arena, folded(path)) catch core.oom();
+        if (!s.found_existing) s.value_ptr.* = .empty;
+        s.value_ptr.append(core.arena, core.dupe(std.mem.trimEnd(u8, path, "/"))) catch core.oom();
+    }
+    e.value_ptr.* = st.isDir();
+}
+
+fn useNow(at: At, path: []const u8) void {
+    use(at, path, statOf(at) orelse return);
+}
+
+fn usedAsDirectory(at: At) bool {
+    return spelled.get(spelling(at) orelse return false) orelse false;
+}
+
+/// Whether what is at a name was made or used by this run under another name only.
+fn clashes(at: At, path: []const u8, st: sys.Stat) bool {
+    if (isDots(at.name)) return false;
+    if (spelled.contains(spelling(at) orelse return false)) return false;
+    const clash = used.contains(idOf(st)) or other: {
+        const p = std.mem.trimEnd(u8, path, "/");
+        for ((similar.get(folded(p)) orelse break :other false).items) |o| {
+            if (std.mem.eql(u8, o, p)) continue;
+            const x = sys.lstat(o) catch continue;
+            const y = statOf(at) orelse continue;
+            if (x.same(y)) break :other true;
+        }
+        break :other false;
+    };
+    if (clash) c.problem("{f}: Not extracted, as in this directory the name means the same file as that of another member", .{c.sh(std.mem.trimEnd(u8, path, "/"))});
+    return clash;
+}
+
+// ── Replacing ───────────────────────────────────────────────────────────────
+
+/// What is being made to replace something. A signal that ends the program removes it.
+var temporary: ?At = null;
+var temporary_name: [8192]u8 = undefined;
+var watching = false;
+
+fn onSignal(n: c_int) callconv(.c) void {
+    if (temporary) |t| sys.unlinkAt(t.dir, t.name) catch {};
+    const s: u8 = @intCast(n);
+    sys.onSignal(s, .default) catch {};
+    sys.maskSignal(s, false);
+    sys.kill(sys.getpid(), s) catch {};
+    sys.exit(128 +| s);
+}
+
+/// A new name beside `at`.
+fn beside(at: At) At {
+    if (!watching) inline for (.{ "HUP", "INT", "TERM" }) |s| {
+        const n = comptime core.proc.sig(s);
+        if (!sys.isIgnored(n)) sys.onSignal(n, .{ .call = onSignal }) catch {};
+    };
+    watching = true;
+    var r: [8]u8 = undefined;
+    sys.random(&r) catch |e| c.fatal("Cannot choose a temporary name: {s}", .{core.errno.message(e)});
+    const name = std.fmt.bufPrint(&temporary_name, "{s}.ztar-{x:0>16}", .{ if (std.mem.lastIndexOfScalar(u8, at.name, '/')) |k| at.name[0 .. k + 1] else "", std.mem.readInt(u64, &r, .little) }) catch c.fatal("{f}: {s}", .{ c.sh(at.name), core.errno.message(error.ENAMETOOLONG) });
+    return .{ .dir = at.dir, .name = name };
+}
+
+fn dropTemporary() void {
+    if (temporary) |t| sys.unlinkAt(t.dir, t.name) catch {};
+    temporary = null;
+}
+
+/// Give the finished temporary file its name. What had the name goes only now; a
+/// directory only when empty, or with --recursive-unlink.
+fn putInPlace(at: At, path: []const u8, comptime what: []const u8) bool {
+    const t = temporary.?;
+    leaveLinks(at);
+    sys.renameAt(t.dir, t.name, at.dir, at.name, .replace) catch |e| {
+        const st = statOf(at);
+        const again = if (st != null and st.?.isDir())
+            if (clear(at, path)) sys.renameAt(t.dir, t.name, at.dir, at.name, .replace) else error.EEXIST
+        else
+            e;
+        again catch |x| {
+            dropTemporary();
+            c.failure(path, what, x);
+            return false;
+        };
+    };
+    temporary = null;
+    return true;
+}
+
+/// Remove a directory that is in the way.
+fn clear(at: At, path: []const u8) bool {
+    sys.rmdirAt(at.dir, at.name) catch {
+        if (!c.recursive_unlink) return false;
+        var r: core.remove.Remover = .{ .o = .{ .recursive = true, .force = true } };
+        r.remove(path);
+        leavePlaceLater();
+        return r.ok;
     };
     leavePlaceLater();
     return true;
@@ -299,57 +463,102 @@ fn owner(m: *const Member) struct { u: u32, g: u32 } {
     return .{ .u = u, .g = g };
 }
 
-const Choice = enum { go, leave };
+const Choice = enum { go, replace, leave };
 
-/// Something is at the name already. Decide, and clear the way if so decided.
-fn inTheWay(m: *const Member, at: At, path: []const u8, comptime what: []const u8) Choice {
+/// Something may be at the name already: whether to go on, and replace it.
+fn mayTake(m: *const Member, at: At, path: []const u8, comptime what: []const u8) Choice {
+    const st = statOf(at) orelse return .go;
+    if (clashes(at, path, st)) return .leave;
     switch (c.old) {
         .keep => c.failure(path, what, error.EEXIST),
         .skip => if (c.verbose > 0) core.warn("{f}: skipping existing file", .{c.sh(path)}),
         .newer => {
-            const st = sys.statAt(at.dir, at.name, .nofollow) catch return .go;
-            if (st.mtime.order(m.mtime) != .lt) {
-                core.warn("Current {f} is newer or same age", .{core.q(path)});
-                return .leave;
-            }
-            if (clear(at, path)) return .go;
-            c.failure(path, what, error.EEXIST);
+            if (st.mtime.order(m.mtime) == .lt) return .replace;
+            core.warn("Current {f} is newer or same age", .{core.q(path)});
         },
-        else => {
-            if (clear(at, path)) return .go;
-            c.failure(path, what, error.EEXIST);
-        },
+        else => return .replace,
     }
     return .leave;
 }
 
+/// Make something by `make(context, at)`: at its own name if that is free, otherwise
+/// under a temporary one, for `putInPlace`. Null when there is nothing more to do.
+fn begin(m: *const Member, at: At, path: []const u8, comptime what: []const u8, context: anytype, comptime make: anytype, comptime failed: anytype) ?At {
+    const choice = mayTake(m, at, path, what);
+    if (choice == .leave) return null;
+    if (choice == .go) {
+        if (make(context, at)) |_| return at else |e| if (e != error.EEXIST) {
+            failed(context, path, e);
+            return null;
+        }
+        // It came between the look and the attempt.
+        if (mayTake(m, at, path, what) == .leave) return null;
+    }
+    while (true) {
+        const t = beside(at);
+        make(context, t) catch |e| {
+            if (e == error.EEXIST) continue;
+            failed(context, path, e);
+            return null;
+        };
+        temporary = t;
+        return t;
+    }
+}
+
+const NewFile = struct {
+    fd: *sys.fd_t,
+    perm: u32,
+    // O_EXCL never follows a link that is in the way.
+    fn make(n: NewFile, at: At) sys.Error!void {
+        n.fd.* = try sys.openAt(at.dir, at.name, .{ .mode = .w, .create = true, .excl = true, .perm = n.perm });
+    }
+    fn failed(_: NewFile, path: []const u8, e: sys.Error) void {
+        c.failure(path, "Cannot open", e);
+    }
+};
+
+/// With --overwrite, the existing file itself is written.
+fn openExisting(at: At) ?sys.fd_t {
+    if (c.old != .overwrite) return null;
+    const fd = sys.openAt(at.dir, at.name, .{ .mode = .w, .nofollow = true, .nonblock = true }) catch return null;
+    const st = sys.fstat(fd) catch null;
+    if (st != null and st.?.isReg()) return fd;
+    sys.close(fd);
+    return null;
+}
+
 fn regular(m: *const Member, path: []const u8) format.Failure!void {
     const at = enter(path) orelse return;
-    if (c.old == .unlink_first) _ = clear(at, path);
-    // Private until complete; O_EXCL never follows a link that is in the way.
-    const new: sys.Open = .{ .mode = .w, .create = true, .excl = true, .perm = 0o600 };
-    const fd = open: {
-        if (c.old == .overwrite) {
-            if (sys.openAt(at.dir, at.name, .{ .mode = .w, .trunc = true, .nofollow = true, .nonblock = true })) |x| {
-                const st = sys.fstat(x) catch null;
-                if (st != null and st.?.isReg()) break :open x;
-                sys.close(x);
-            } else |_| {}
-        }
-        break :open sys.openAt(at.dir, at.name, new) catch |e| {
-            if (e != error.EEXIST) return c.failure(path, "Cannot open", e);
-            if (inTheWay(m, at, path, "Cannot open") == .leave) return;
-            break :open sys.openAt(at.dir, at.name, new) catch |x| return c.failure(path, "Cannot open", x);
+    var fd: sys.fd_t = undefined;
+    if (openExisting(at)) |x| {
+        fd = x;
+        const st = sys.fstat(fd) catch |e| return c.failure(path, "Cannot stat", e);
+        if (clashes(at, path, st)) return sys.close(fd);
+        sys.truncate(fd, 0) catch |e| {
+            sys.close(fd);
+            return c.failure(path, "Cannot open", e);
         };
-    };
+        // Private until complete.
+    } else _ = begin(m, at, path, "Cannot open", NewFile{ .fd = &fd, .perm = 0o600 }, NewFile.make, NewFile.failed) orelse return;
     var ok = true;
-    const written = store(m, fd, path, &ok);
-    if (written) |_| {} else |e| {
+    store(m, fd, path, &ok) catch |e| {
         sys.close(fd);
+        if (temporary != null) core.warn("{f}: incomplete in the archive; the existing file stays", .{c.sh(path)});
+        dropTemporary();
         return e;
-    }
+    };
     attributes(m, .{ .fd = fd }, path);
-    sys.closeChecked(fd) catch |e| c.failure(path, "Cannot close", e);
+    sys.closeChecked(fd) catch |e| {
+        ok = false;
+        c.failure(path, "Cannot close", e);
+    };
+    if (temporary != null) {
+        // The existing file is better than half of the new one.
+        if (!ok) return dropTemporary();
+        if (!putInPlace(at, path, "Cannot open")) return;
+    }
+    useNow(at, path);
 }
 
 fn store(m: *const Member, fd: sys.fd_t, path: []const u8, ok: *bool) format.Failure!void {
@@ -370,7 +579,10 @@ fn store(m: *const Member, fd: sys.fd_t, path: []const u8, ok: *bool) format.Fai
             };
         }
     }
-    if (m.map != null and ok.*) sys.truncate(fd, m.size) catch |e| c.failure(path, "Cannot truncate", e);
+    if (m.map != null and ok.*) sys.truncate(fd, m.size) catch |e| {
+        c.failure(path, "Cannot truncate", e);
+        ok.* = false;
+    };
 }
 
 const Target = union(enum) { fd: sys.fd_t, link: At };
@@ -419,7 +631,6 @@ var directories: std.ArrayListUnmanaged(Later) = .empty;
 fn directory(m: *const Member, path: []const u8) void {
     const at = enter(path) orelse return;
     var made = true;
-    if (c.old == .unlink_first and !(statOf(at) orelse return tryMake(m, at, path, &made)).isDir()) _ = clear(at, path);
     tryMake(m, at, path, &made);
 }
 
@@ -429,21 +640,40 @@ fn statOf(at: At) ?sys.Stat {
 
 fn tryMake(m: *const Member, at: At, path: []const u8, made: *bool) void {
     const perm = m.mode & 0o777 & ~umask | 0o700;
-    for (0..2) |_| {
-        sys.mkdirAt(at.dir, at.name, perm) catch |e| {
-            if (e != error.EEXIST and !(std.mem.eql(u8, at.name, ".") and e != error.EACCES)) return c.failure(path, "Cannot mkdir", e);
-            const st = statOf(at) orelse return c.failure(path, "Cannot mkdir", e);
-            const link_ok = st.isLink() and c.keep_dir_links and if (sys.statAt(at.dir, at.name, .follow)) |x| x.isDir() else |_| false;
-            if (st.isDir() or link_ok) {
-                made.* = false;
-                if (c.old == .skip and c.verbose > 0) core.warn("{f}: skipping existing file", .{c.sh(std.mem.trimEnd(u8, path, "/"))});
-                break;
+    const dots = std.mem.eql(u8, at.name, ".");
+    if (statOf(at)) |st| {
+        const link_ok = st.isLink() and c.keep_dir_links and if (sys.statAt(at.dir, at.name, .follow)) |x| x.isDir() else |_| false;
+        if (st.isDir() or link_ok) {
+            if (clashes(at, path, st)) return;
+            made.* = false;
+            if (c.old == .skip and c.verbose > 0) core.warn("{f}: skipping existing file", .{c.sh(std.mem.trimEnd(u8, path, "/"))});
+        }
+    }
+    if (made.*) {
+        if (dots) return c.failure(path, "Cannot mkdir", error.ENOENT);
+        const p = std.mem.trimEnd(u8, path, "/");
+        const D = struct {
+            perm: u32,
+            fn make(d: @This(), a: At) sys.Error!void {
+                return sys.mkdirAt(a.dir, a.name, d.perm);
             }
-            if (inTheWay(m, at, std.mem.trimEnd(u8, path, "/"), "Cannot mkdir") == .leave) return;
-            continue;
+            fn failed(_: @This(), name: []const u8, e: sys.Error) void {
+                c.failure(name, "Cannot mkdir", e);
+            }
         };
-        break;
-    } else return c.failure(path, "Cannot mkdir", error.EEXIST);
+        _ = begin(m, at, p, "Cannot mkdir", D{ .perm = perm }, D.make, D.failed) orelse return;
+        if (temporary) |t| {
+            // A directory cannot be renamed over a file, so the file goes just before.
+            temporary = null;
+            leaveLinks(at);
+            sys.unlinkAt(at.dir, at.name) catch |e| if (e != error.ENOENT) {
+                sys.rmdirAt(t.dir, t.name) catch {};
+                return c.failure(p, "Cannot mkdir", e);
+            };
+            sys.renameAt(t.dir, t.name, at.dir, at.name, .replace) catch |e| return c.failure(p, "Cannot mkdir", e);
+        }
+    }
+    useNow(at, path);
     if (!made.*) switch (c.old) {
         .keep, .skip, .newer => return,
         else => if (c.no_overwrite_dir) return,
@@ -473,17 +703,25 @@ fn leaveLinks(at: At) void {
     };
 }
 
+const NewLink = struct {
+    target: []const u8,
+    hard: bool = false,
+    fn make(l: NewLink, at: At) sys.Error!void {
+        return if (l.hard) sys.linkAt(sys.cwd, l.target, at.dir, at.name, .nofollow) else sys.symlinkAt(l.target, at.dir, at.name);
+    }
+    fn failed(l: NewLink, path: []const u8, e: sys.Error) void {
+        linkFailed(path, l.target, l.hard, e);
+    }
+};
+
 fn symlink(m: *const Member, path: []const u8) void {
     const at = enter(path) orelse return;
-    if (c.old == .unlink_first) _ = clear(at, path);
     const target = if (m.link.len > 0) c.transform(m.link, .symlink) else return c.failure(path, "Cannot create symlink", error.ENOENT);
     if (!c.absolute and (target[0] == '/' or c.hasDotDot(target))) return standIn(m, at, path, target);
-    sys.symlinkAt(target, at.dir, at.name) catch |e| {
-        if (e != error.EEXIST) return linkFailed(path, target, false, e);
-        if (inTheWay(m, at, path, "Cannot open") == .leave) return;
-        sys.symlinkAt(target, at.dir, at.name) catch |x| return linkFailed(path, target, false, x);
-    };
-    attributes(m, .{ .link = at }, path);
+    const new = begin(m, at, path, "Cannot open", NewLink{ .target = target }, NewLink.make, NewLink.failed) orelse return;
+    attributes(m, .{ .link = new }, path);
+    if (temporary != null and !putInPlace(at, path, "Cannot open")) return;
+    useNow(at, path);
 }
 
 fn linkFailed(path: []const u8, target: []const u8, hard: bool, e: anyerror) void {
@@ -491,13 +729,11 @@ fn linkFailed(path: []const u8, target: []const u8, hard: bool, e: anyerror) voi
 }
 
 fn standIn(m: *const Member, at: At, path: []const u8, target: []const u8) void {
-    const new: sys.Open = .{ .mode = .w, .create = true, .excl = true, .perm = 0 };
-    const fd = sys.openAt(at.dir, at.name, new) catch |e| again: {
-        if (e != error.EEXIST) return c.failure(path, "Cannot open", e);
-        if (inTheWay(m, at, path, "Cannot open") == .leave) return;
-        break :again sys.openAt(at.dir, at.name, new) catch |x| return c.failure(path, "Cannot open", x);
-    };
+    var fd: sys.fd_t = undefined;
+    _ = begin(m, at, path, "Cannot open", NewFile{ .fd = &fd, .perm = 0 }, NewFile.make, NewFile.failed) orelse return;
     defer sys.close(fd);
+    if (temporary != null and !putInPlace(at, path, "Cannot open")) return;
+    useNow(at, path);
     const st = sys.fstat(fd) catch |e| return c.failure(path, "Cannot stat", e);
     var keep = m.*;
     keep.name = "";
@@ -511,14 +747,14 @@ fn hardlink(m: *const Member, path: []const u8) void {
     const link = c.stripped(c.transform(m.link, .hardlink)) orelse return;
     const target = c.safe(link, true);
     const at = enter(path) orelse return;
-    if (c.old == .unlink_first and !sameFile(target, at)) _ = clear(at, path);
-    sys.linkAt(sys.cwd, target, at.dir, at.name, .nofollow) catch |e| {
-        if (e != error.EEXIST) return linkFailed(path, target, true, e);
-        // Already the same file: nothing to do, and removing it could lose it.
-        if (sameFile(target, at)) return;
-        if (inTheWay(m, at, path, "Cannot open") == .leave) return;
-        sys.linkAt(sys.cwd, target, at.dir, at.name, .nofollow) catch |x| return linkFailed(path, target, true, x);
-    };
+    // Already the same file: nothing to do, and replacing it could lose it.
+    if (sameFile(target, at)) {
+        if (!clashes(at, path, statOf(at) orelse return)) useNow(at, path);
+        return;
+    }
+    _ = begin(m, at, path, "Cannot open", NewLink{ .target = target, .hard = true }, NewLink.make, NewLink.failed) orelse return;
+    if (temporary != null and !putInPlace(at, path, "Cannot open")) return;
+    useNow(at, path);
     const st = statOf(at) orelse return;
     for (waiting.items) |*w| if (w.ino == st.ino and w.dev == st.dev()) w.also.append(core.arena, core.dupe(path)) catch core.oom();
 }
@@ -531,25 +767,25 @@ fn sameFile(target: []const u8, at: At) bool {
 
 fn special(m: *const Member, path: []const u8) void {
     const at = enter(path) orelse return;
-    if (c.old == .unlink_first) _ = clear(at, path);
     const S = sys.S;
-    const kind: u32 = switch (m.kind) {
-        '3' => S.IFCHR,
-        '4' => S.IFBLK,
-        else => S.IFIFO,
+    const Node = struct {
+        m: *const Member,
+        fn make(n: @This(), a: At) sys.Error!void {
+            const kind: u32 = switch (n.m.kind) {
+                '3' => S.IFCHR,
+                '4' => S.IFBLK,
+                else => S.IFIFO,
+            };
+            return sys.mknodAt(a.dir, a.name, kind | 0o600, n.m.major, n.m.minor);
+        }
+        fn failed(n: @This(), p: []const u8, e: sys.Error) void {
+            if (n.m.kind == '6') c.failure(p, "Cannot mkfifo", e) else c.failure(p, "Cannot mknod", e);
+        }
     };
-    for (0..2) |i| {
-        sys.mknodAt(at.dir, at.name, kind | 0o600, m.major, m.minor) catch |e| {
-            if (e != error.EEXIST or i == 1) {
-                if (m.kind == '6') c.failure(path, "Cannot mkfifo", e) else c.failure(path, "Cannot mknod", e);
-                return;
-            }
-            if (inTheWay(m, at, path, "Cannot open") == .leave) return;
-            continue;
-        };
-        break;
-    }
-    attributes(m, .{ .link = at }, path);
+    const new = begin(m, at, path, "Cannot open", Node{ .m = m }, Node.make, Node.failed) orelse return;
+    attributes(m, .{ .link = new }, path);
+    if (temporary != null and !putInPlace(at, path, "Cannot open")) return;
+    useNow(at, path);
 }
 
 /// The last steps: waiting links, then attributes of directories, innermost first.
