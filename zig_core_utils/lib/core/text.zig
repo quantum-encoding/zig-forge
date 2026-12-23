@@ -170,3 +170,148 @@ test "characters and blanks" {
     try std.testing.expectEqual(1, charLen("\xc3\xa9"));
     try std.testing.expectEqual(0, blankLen("\u{3000}"));
 }
+
+/// A count for `head -n`, `tail -c` and the like: digits, then maybe b, K, kB, KiB,
+/// M and so on. A count too large for 64 bits means the largest one. `what` names
+/// the unit in the message that ends the program when `s` is no such number.
+pub fn amount(s: []const u8, comptime what: []const u8) u64 {
+    return amountOf(s) orelse core.die(1, "invalid number of " ++ what ++ ": {f}", .{core.q(s)});
+}
+
+fn amountOf(s: []const u8) ?u64 {
+    var t = std.mem.trimStart(u8, s, " \t\n\r\x0b\x0c");
+    if (t.len > 1 and t[0] == '+' and std.ascii.isDigit(t[1])) t = t[1..];
+    const suffix = std.mem.trimStart(u8, t, "0123456789");
+    if (suffix.len > 0 and (suffix[0] == 'g' or suffix[0] == 't')) return null;
+    return core.size.parse(t, &.{.{ "b", 512 }}) catch |e| switch (e) {
+        error.Overflow => std.math.maxInt(u64),
+        else => null,
+    };
+}
+
+test "amounts" {
+    const max = std.math.maxInt(u64);
+    for ([_]struct { []const u8, ?u64 }{
+        .{ "10", 10 },     .{ "010", 10 },     .{ " +7", 7 },    .{ "1b", 512 },                   .{ "K", 1024 }, .{ "2kB", 2000 },
+        .{ "3KiB", 3072 }, .{ "1m", 1 << 20 }, .{ "1Q", max },   .{ "99999999999999999999", max }, .{ "", null },  .{ "x", null },
+        .{ "-3", null },   .{ "1g", null },    .{ "1kb", null }, .{ "+", null },
+    }) |c| try std.testing.expectEqual(c[1], amountOf(c[0]));
+}
+
+/// How often `c` occurs in `s`.
+pub fn count(s: []const u8, c: u8) usize {
+    const V = @Vector(64, u8);
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i + 64 <= s.len) {
+        // Each lane counts up to 255 matches before the lanes are added up.
+        var lanes: V = @splat(0);
+        const stop = i + @as(usize, @min((s.len - i) / 64, 255)) * 64;
+        while (i < stop) : (i += 64) {
+            const v: V = s[i..][0..64].*;
+            // Cannot wrap. A checked add of 64 lanes is miscompiled for arm64: Zig 0.16
+            // and 0.17.0 report overflow where there is none.
+            lanes +%= @intFromBool(v == @as(V, @splat(c)));
+        }
+        n += @reduce(.Add, @as(@Vector(64, u16), lanes));
+    }
+    for (s[i..]) |b| n += @intFromBool(b == c);
+    return n;
+}
+
+/// The index just after the `n`th `c` in `s`, which has that many. `n` is not 0.
+pub fn afterNth(s: []const u8, c: u8, n: usize) usize {
+    var i: usize = 0;
+    var left = n;
+    // Whole pieces are only counted, which is much faster than finding each one.
+    while (s.len - i > 4096 and left > 64) {
+        const k = count(s[i..][0..4096], c);
+        if (k >= left) break;
+        left -= k;
+        i += 4096;
+    }
+    while (left > 0) : (left -= 1) i = std.mem.indexOfScalarPos(u8, s, i, c).? + 1;
+    return i;
+}
+
+test "counting and finding the nth" {
+    var s: [40000]u8 = @splat('\n');
+    try std.testing.expectEqual(40000, count(&s, '\n'));
+    try std.testing.expectEqual(39990, afterNth(&s, '\n', 39990));
+    for (&s, 0..) |*b, i| b.* = if (i % 7 == 6) '\n' else 'x';
+    try std.testing.expectEqual(40000 / 7, count(&s, '\n'));
+    try std.testing.expectEqual(5 * 700, afterNth(&s, '\n', 500));
+    try std.testing.expectEqual(7, afterNth(&s, '\n', 1));
+    try std.testing.expectEqual(0, count("", 'x'));
+}
+
+/// Report output that failed while there was still more to write, as head, tail and
+/// split word it. A failure of the last small write is left to `core.finish`.
+pub fn checkOut() void {
+    const e = core.out.err orelse return;
+    if (core.out.sent <= 4096) return;
+    core.out.err = null;
+    core.dieErr(1, e, "error writing {f}", .{core.qa("standard output")});
+}
+
+/// Input kept back because it may turn out to be the end: a queue of blocks whose
+/// memory is used again.
+pub const Tail = struct {
+    pub const Block = struct {
+        next: ?*Block = null,
+        n: usize = 0,
+        /// Delimiters in this block.
+        ends: u64 = 0,
+        data: [65536 - 64]u8 = undefined,
+    };
+
+    first: ?*Block = null,
+    last: ?*Block = null,
+    spare: ?*Block = null,
+    bytes: u64 = 0,
+    ends: u64 = 0,
+
+    /// Read once into the end of the queue; false when the input has ended.
+    pub fn fill(t: *Tail, fd: sys.fd_t, delim: ?u8) sys.Error!bool {
+        const b = if (t.last != null and t.last.?.n < t.last.?.data.len) t.last.? else blk: {
+            const new = t.spare orelse core.arena.create(Block) catch core.oom();
+            t.spare = if (t.spare != null) new.next else null;
+            new.next = null;
+            new.n = 0;
+            new.ends = 0;
+            if (t.last) |l| l.next = new else t.first = new;
+            t.last = new;
+            break :blk new;
+        };
+        const got = try read(fd, b.data[b.n..]);
+        if (delim) |d| {
+            const k = count(b.data[b.n..][0..got], d);
+            b.ends += k;
+            t.ends += k;
+        }
+        b.n += got;
+        t.bytes += got;
+        return got > 0;
+    }
+
+    /// Give back the first block.
+    pub fn drop(t: *Tail) void {
+        const b = t.first.?;
+        t.first = b.next;
+        if (t.first == null) t.last = null;
+        t.bytes -= b.n;
+        t.ends -= b.ends;
+        b.next = t.spare;
+        t.spare = b;
+    }
+
+    /// Whether the input ends in the middle of a line.
+    pub fn unended(t: *const Tail, delim: u8) bool {
+        const b = t.last orelse return false;
+        // Only the newest block can be empty, and then its predecessor is full.
+        if (b.n > 0) return b.data[b.n - 1] != delim;
+        var p = t.first;
+        while (p) |x| : (p = x.next) if (x.next == b) return x.data[x.n - 1] != delim;
+        return false;
+    }
+};
