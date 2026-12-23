@@ -83,23 +83,23 @@
     "id": "CONN-incomplete-buffered",
     "finding": "K7",
     "file": "src/http_client.zig",
-    "find": "        if (coding == .identity) try ex.checkComplete();\n        try verifyTrailer(",
-    "replace": "        try verifyTrailer(",
+    "find": "        try body.finish();\n        return data;",
+    "replace": "        return data;",
     "expect": "a body shorter than its Content-Length"
   },
   {
     "id": "CONN-incomplete-stream",
     "finding": "K7",
     "file": "src/http_client.zig",
-    "find": "        if (coding == .identity) try ex.checkComplete();\n        return .{ .status = status, .bytes_written = n };",
-    "replace": "        return .{ .status = status, .bytes_written = n };",
+    "find": "        try response_body.finish();\n        return .{ .status",
+    "replace": "        return .{ .status",
     "expect": "a body shorter than its Content-Length"
   },
   {
     "id": "CONN-incomplete-sse",
     "finding": "K7",
     "file": "src/http_client.zig",
-    "find": "                if (coding == .identity) try ex.checkComplete();\n                break;",
+    "find": "                try response_body.finish();\n                break;",
     "replace": "                break;",
     "expect": "a body shorter than its Content-Length"
   },

@@ -226,35 +226,26 @@
   {
     "id": "M4-trailer",
     "finding": "M4",
-    "expect": "M4: a gzip body that fails to decode",
+    "expect": "a damaged compressed body is CorruptBody",
     "file": "src/http_client.zig",
-    "find": "        try verifyTrailer(coding, &decompress, data);\n",
-    "replace": "        _ = coding;\n"
+    "find": "            if (body.inflate) |inflate| if (inflate.err) |e| switch (e) {\n                error.ReadFailed => {},",
+    "replace": "            if (body.inflate) |inflate| if (inflate.err) |e| switch (@as(zig_inflate.Inflate.Error, if (e == error.ChecksumMismatch) error.ReadFailed else e)) {\n                error.ReadFailed => {},"
   },
   {
     "id": "M4-raw-body",
     "finding": "M4",
     "expect": "M4: a gzip body that fails to decode",
-    "edits": [
-      {
-        "file": "src/http_client.zig",
-        "find": "        const reader = response.readerDecompressing(&transfer_buffer, &decompress, &decompress_buffer);\n        const data = reader.allocRemaining",
-        "replace": "        _ = &decompress;\n        _ = &decompress_buffer;\n        const reader = response.reader(&transfer_buffer);\n        const data = reader.allocRemaining"
-      },
-      {
-        "file": "src/http_client.zig",
-        "find": "        try verifyTrailer(coding, &decompress, data);\n",
-        "replace": "        _ = coding;\n"
-      }
-    ]
+    "file": "src/http_client.zig",
+    "find": "                return &body.inflate.?.reader;\n",
+    "replace": "                body.inflate = null;\n                return body.raw;\n"
   },
   {
     "id": "M4-zlib-trailer",
     "finding": "M4",
-    "expect": "RFC 9110 §8.4.1.2 deflate",
+    "expect": "a damaged compressed body is CorruptBody",
     "file": "src/http_client.zig",
-    "find": "                if (t.adler != std.hash.Adler32.hash(decoded)) return error.CorruptBody;",
-    "replace": "                if (t.adler == std.hash.Adler32.hash(decoded)) return error.CorruptBody;"
+    "find": "                .deflate => .zlib,",
+    "replace": "                .deflate => .raw,"
   },
   {
     "id": "body-cap",
@@ -326,7 +317,7 @@
     "finding": "SSE",
     "expect": "an error status captures the body",
     "file": "src/http_client.zig",
-    "find": "            self.last_sse_error_body = err_buf.toOwnedSlice() catch null;",
+    "find": "            self.last_sse_error_body = err_buf.toOwnedSlice(self.allocator) catch null;",
     "replace": "            self.last_sse_error_body = null;"
   },
   {
@@ -334,8 +325,8 @@
     "finding": "SSE",
     "expect": "the *StreamToWriter family",
     "file": "src/http_client.zig",
-    "find": "        const reader = response.readerDecompressing(&transfer_buffer, &decompress, &decompress_buffer);\n        const n = reader.streamRemaining(dest)",
-    "replace": "        _ = &decompress;\n        _ = &decompress_buffer;\n        const reader = response.reader(&transfer_buffer);\n        const n = reader.streamRemaining(dest)"
+    "find": "        const max = options.max_stream_size orelse",
+    "replace": "        if (response_body.inflate != null) return .{ .status = status, .bytes_written = try response_body.raw.streamRemaining(dest) };\n        const max = options.max_stream_size orelse"
   },
   {
     "id": "SSE-join-lf",
@@ -516,5 +507,149 @@
     "file": "src/http_client.zig",
     "find": "        self.last_sse_error_body = self.allocator.dupe(u8, body) catch null;",
     "replace": "        self.last_sse_error_body = self.allocator.dupe(u8, body[0 .. body.len / 2]) catch null;"
+  },
+  {
+    "id": "BODY-truncated-kind",
+    "finding": "N3",
+    "expect": "a truncated compressed body is IncompleteBody",
+    "file": "src/http_client.zig",
+    "find": "                error.Truncated => return error.IncompleteBody,",
+    "replace": "                error.Truncated => return error.CorruptBody,"
+  },
+  {
+    "id": "BODY-message-after-data",
+    "finding": "N3",
+    "expect": "a truncated compressed body is IncompleteBody",
+    "file": "src/http_client.zig",
+    "find": "            if (body.inflate != null) while (true) {",
+    "replace": "            if (body.inflate != null) return;\n            if (body.inflate != null) while (true) {"
+  },
+  {
+    "id": "BODY-drain",
+    "finding": "N3",
+    "expect": "RFC 1952 §2.2: every member of a gzip body",
+    "file": "src/http_client.zig",
+    "find": "            if (body.inflate != null) while (true) {",
+    "replace": "            if (false) while (true) {"
+  },
+  {
+    "id": "BODY-trailing-cap",
+    "finding": "N3",
+    "expect": "RFC 1952 §2.2: every member of a gzip body",
+    "file": "src/http_client.zig",
+    "find": "                if (skipped > max_trailing) return error.CorruptBody;\n",
+    "replace": ""
+  },
+  {
+    "id": "BODY-trailing-policy",
+    "finding": "N3",
+    "expect": "RFC 1952 §2.2: every member of a gzip body",
+    "file": "src/http_client.zig",
+    "find": ".init(body.raw, c, .leave, &body.inflate_buffer)",
+    "replace": ".init(body.raw, c, .reject, &body.inflate_buffer)"
+  },
+  {
+    "id": "BODY-stream-cap",
+    "finding": "N3",
+    "expect": "max_stream_size bounds what a streamed body writes",
+    "file": "src/http_client.zig",
+    "find": "            if (n == max) {",
+    "replace": "            if (n == max and max > 10) {"
+  },
+  {
+    "id": "BODY-stream-cap-exact",
+    "finding": "N3",
+    "expect": "max_stream_size bounds what a streamed body writes",
+    "file": "src/http_client.zig",
+    "find": "                    error.EndOfStream => break,\n                    error.ReadFailed => return response_body.failure(),\n                };\n                return error.StreamTooLong;",
+    "replace": "                    error.EndOfStream => return error.StreamTooLong,\n                    error.ReadFailed => return response_body.failure(),\n                };\n                return error.StreamTooLong;"
+  },
+  {
+    "id": "SSE-error-cap",
+    "finding": "N3",
+    "expect": "postSseStream keeps at most max_sse_error_body",
+    "file": "src/http_client.zig",
+    "find": ".limited(max_sse_error_body)",
+    "replace": ".limited(max_sse_error_body + 1024)"
+  },
+  {
+    "id": "SSE-event-cap",
+    "finding": "N3",
+    "expect": "an event that never ends is refused",
+    "file": "src/sse.zig",
+    "find": "            if (p.data.items.len + value.len >= max_event_len) return error.SseEventTooLong;\n",
+    "replace": ""
+  },
+  {
+    "id": "CERT-host",
+    "finding": "certificate",
+    "expect": "a refused certificate says why",
+    "file": "src/http_client.zig",
+    "find": "            error.CertificateHostMismatch => error.CertificateHostMismatch,",
+    "replace": "            error.CertificateHostMismatch => error.TlsInitializationFailed,"
+  },
+  {
+    "id": "CERT-expired",
+    "finding": "certificate",
+    "expect": "a refused certificate says why",
+    "file": "src/http_client.zig",
+    "find": "            error.CertificateExpired => error.CertificateExpired,",
+    "replace": "            error.CertificateExpired => error.TlsInitializationFailed,"
+  },
+  {
+    "id": "CERT-not-yet",
+    "finding": "certificate",
+    "expect": "a refused certificate says why",
+    "file": "src/http_client.zig",
+    "find": "            error.CertificateNotYetValid => error.CertificateNotYetValid,",
+    "replace": "            error.CertificateNotYetValid => error.TlsInitializationFailed,"
+  },
+  {
+    "id": "CERT-untrusted",
+    "finding": "certificate",
+    "expect": "a refused certificate says why",
+    "file": "src/http_client.zig",
+    "find": "            => error.CertificateNotTrusted,",
+    "replace": "            => error.CertificateInvalid,"
+  },
+  {
+    "id": "CERT-forged",
+    "finding": "certificate",
+    "expect": "a refused certificate says why",
+    "file": "src/http_client.zig",
+    "find": "            error.CertificateSignatureInvalid,\n",
+    "replace": ""
+  },
+  {
+    "id": "CERT-invalid",
+    "finding": "certificate",
+    "expect": "a refused certificate says why",
+    "file": "src/http_client.zig",
+    "find": "            error.CertificateTimeInvalid,\n",
+    "replace": ""
+  },
+  {
+    "id": "CERT-default-path",
+    "finding": "certificate",
+    "expect": "a refused certificate says why",
+    "file": "src/http_client.zig",
+    "find": "                return self.tlsFailure(host, uri.port orelse 443, null);",
+    "replace": "                return if (host.len == 0) self.tlsFailure(host, 443, null) else err;"
+  },
+  {
+    "id": "CERT-checked-path",
+    "finding": "certificate",
+    "expect": "a refused certificate says why",
+    "file": "src/http_client.zig",
+    "find": "return self.tlsFailure(host, port, addr),",
+    "replace": "return if (host.len == 0) self.tlsFailure(host, port, addr) else error.TlsInitializationFailed,"
+  },
+  {
+    "id": "CERT-checked-address",
+    "finding": "certificate",
+    "expect": "public_only over https",
+    "file": "src/http_client.zig",
+    "find": "return self.tlsFailure(host, port, addr),",
+    "replace": "return self.tlsFailure(host, port, null),"
   }
 ]

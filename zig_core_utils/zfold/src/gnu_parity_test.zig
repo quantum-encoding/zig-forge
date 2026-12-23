@@ -25,7 +25,7 @@ const gnu_candidates = [_][]const u8{
     "/usr/local/bin/gfold",
 };
 
-const zfold_bin = build_options.zfold_bin;
+const zfold_bin = build_options.zfold_exe;
 
 fn exitCode(term: std.process.Child.Term) u8 {
     return switch (term) {

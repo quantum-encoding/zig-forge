@@ -1,0 +1,18 @@
+.{
+    .name = .zplay,
+    .version = "0.1.0",
+    .fingerprint = 0xa8d0ed552dab325,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "demo",
+        "README.md",
+    },
+    .dependencies = .{
+        .zraster = .{ .path = "../zraster" },
+        .zfont = .{ .path = "../zfont" },
+        .zwin = .{ .path = "../zwin" },
+    },
+}

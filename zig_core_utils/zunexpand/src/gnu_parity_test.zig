@@ -11,7 +11,7 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-const ZUNEXPAND = build_options.zunexpand_path;
+const ZUNEXPAND = build_options.zunexpand_exe;
 const io = std.testing.io;
 
 const GNU_CANDIDATES = [_][]const u8{

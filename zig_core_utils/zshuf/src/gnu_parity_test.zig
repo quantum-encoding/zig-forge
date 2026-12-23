@@ -38,7 +38,7 @@ fn envOr(name: [*:0]const u8, default: []const u8) []const u8 {
 }
 
 fn zbin() []const u8 {
-    return envOr("ZSHUF_BIN", "./zig-out/bin/zshuf");
+    return @import("build_options").zshuf_exe;
 }
 fn gbin() []const u8 {
     return envOr("GSHUF_BIN", "/opt/homebrew/bin/gshuf");

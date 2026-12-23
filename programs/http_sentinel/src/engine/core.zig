@@ -232,6 +232,11 @@ pub fn Engine(comptime WriterType: type) type {
 
                 error.TlsInitializationFailed,
                 error.CertificateBundleLoadFailure,
+                error.CertificateHostMismatch,
+                error.CertificateExpired,
+                error.CertificateNotYetValid,
+                error.CertificateNotTrusted,
+                error.CertificateInvalid,
                 => "tls_failed",
 
                 error.UnknownHostName,

@@ -4,7 +4,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const zwin = @import("zwin");
-pub const Pool = @import("pool.zig").Pool;
+pub const Pool = @import("zplay_cpu").pool.Pool;
 
 pub const Args = struct {
     headless: bool = false,

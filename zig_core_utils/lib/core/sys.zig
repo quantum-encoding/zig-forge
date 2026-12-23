@@ -1060,7 +1060,10 @@ pub fn random(buf: []u8) Error!void {
 }
 
 pub const Uname = struct {
-    raw: [6][65]u8 = @splat(@splat(0)),
+    raw: [6][width]u8 = @splat(@splat(0)),
+
+    /// Linux writes fields of 65 bytes; the version of a macOS kernel is longer.
+    const width = if (is_linux) 65 else 256;
 
     fn get(s: *const Uname, i: usize) []const u8 {
         return std.mem.sliceTo(&s.raw[i], 0);
@@ -1090,7 +1093,7 @@ pub fn uname() Error!Uname {
         const x = std.posix.uname();
         inline for (.{ "sysname", "nodename", "release", "version", "machine" }, 0..) |f, i| {
             const s = std.mem.sliceTo(&@field(x, f), 0);
-            const n = @min(s.len, 64);
+            const n = @min(s.len, Uname.width - 1);
             @memcpy(r.raw[i][0..n], s[0..n]);
         }
     }

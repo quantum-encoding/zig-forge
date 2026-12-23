@@ -13,6 +13,7 @@
     },
     .dependencies = .{
         .zraster = .{ .path = "../zraster" },
+        .zplay = .{ .path = "../zplay" },
         .zwin = .{ .path = "../zwin" },
     },
 }

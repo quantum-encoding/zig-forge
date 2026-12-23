@@ -13,6 +13,9 @@ pub const Out = struct {
     err: ?sys.Error = null,
     /// Send each completed line at once; for terminals and diagnostics.
     line_buffered: bool = false,
+    /// Send what is buffered once there is this much of it; 1 is unbuffered. Checked
+    /// after each call, so one call's text stays together.
+    limit: usize = std.math.maxInt(usize),
     /// Bytes handed to the system so far.
     sent: u64 = 0,
     w: std.Io.Writer,
@@ -50,6 +53,24 @@ pub const Out = struct {
         return o.sent + o.w.end;
     }
 
+    /// Buffer as stdbuf's modes ask: "L" by lines, "0" not at all, else a number of
+    /// bytes. Anything else changes nothing.
+    pub fn setMode(o: *Out, mode: []const u8, a: std.mem.Allocator) void {
+        if (std.mem.eql(u8, mode, "L")) {
+            o.line_buffered = true;
+            return;
+        }
+        for (mode) |c| if (!std.ascii.isDigit(c)) return;
+        const n = std.fmt.parseInt(usize, mode, 10) catch return;
+        if (n > o.w.buffer.len) {
+            // Room for a request beyond reason is not worth failing for.
+            const size = @min(n, 64 << 20);
+            const p = a.rawAlloc(size, .@"1", @returnAddress()) orelse return;
+            o.flush();
+            o.w.buffer = p[0..size];
+        } else o.limit = @max(n, 1);
+    }
+
     pub fn write(o: *Out, b: []const u8) void {
         if (b.len <= o.w.buffer.len - o.w.end) {
             @memcpy(o.w.buffer[o.w.end..][0..b.len], b);
@@ -63,14 +84,14 @@ pub const Out = struct {
                 o.w.end = b.len;
             }
         }
-        if (o.line_buffered and std.mem.indexOfScalar(u8, b, '\n') != null) o.flush();
+        if (o.w.end >= o.limit or (o.line_buffered and std.mem.indexOfScalar(u8, b, '\n') != null)) o.flush();
     }
 
     pub inline fn byte(o: *Out, b: u8) void {
         if (o.w.end == o.w.buffer.len) o.flush();
         o.w.buffer[o.w.end] = b;
         o.w.end += 1;
-        if (b == '\n' and o.line_buffered) o.flush();
+        if (o.w.end >= o.limit or (b == '\n' and o.line_buffered)) o.flush();
     }
 
     pub fn splat(o: *Out, b: u8, n: usize) void {
@@ -79,7 +100,7 @@ pub const Out = struct {
 
     pub fn print(o: *Out, comptime fmt: []const u8, args: anytype) void {
         o.w.print(fmt, args) catch {};
-        if (o.line_buffered) o.flush();
+        if (o.line_buffered or o.w.end >= o.limit) o.flush();
     }
 
     /// `s` padded on the left to `width` bytes.
@@ -103,6 +124,40 @@ pub const Out = struct {
         return o.err != null;
     }
 };
+
+test "the modes of stdbuf" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const Case = struct { mode: []const u8, after: [3]u64 };
+    // What has been sent after "ab", "c\n" and "de".
+    const cases = [_]Case{
+        .{ .mode = "0", .after = .{ 2, 4, 6 } },
+        .{ .mode = "L", .after = .{ 0, 4, 4 } },
+        .{ .mode = "3", .after = .{ 0, 4, 4 } },
+        .{ .mode = "5", .after = .{ 0, 0, 6 } },
+        .{ .mode = "100000", .after = .{ 0, 0, 0 } },
+        .{ .mode = "", .after = .{ 0, 0, 0 } },
+        .{ .mode = "x", .after = .{ 0, 0, 0 } },
+        .{ .mode = "99999999999999999999999", .after = .{ 0, 0, 0 } },
+    };
+    for (cases) |c| {
+        const p = try sys.pipe();
+        defer sys.close(p[0]);
+        var buf: [64]u8 = undefined;
+        var o: Out = .init(p[1], &buf);
+        if (c.mode.len > 0) o.setMode(c.mode, arena.allocator());
+        o.write("ab");
+        try std.testing.expectEqual(c.after[0], o.sent);
+        o.byte('c');
+        o.byte('\n');
+        if (c.after[1] != 0) try std.testing.expect(o.sent >= 3) else try std.testing.expectEqual(0, o.sent);
+        o.print("{s}", .{"de"});
+        o.flush();
+        sys.close(p[1]);
+        var got: [16]u8 = undefined;
+        try std.testing.expectEqualStrings("abc\nde", got[0..try sys.readFull(p[0], &got)]);
+    }
+}
 
 test "output is complete, in order, and failure is remembered" {
     const p = try sys.pipe();

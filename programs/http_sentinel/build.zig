@@ -8,6 +8,9 @@ pub fn build(b: *std.Build) void {
     const filters: []const []const u8 = if (test_filter) |f| b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM") else &.{};
     const test_root = b.option([]const u8, "test-root", "With -Dtest-filter: the only test root to build, such as src/retry_test.zig");
 
+    // Checked gzip/zlib decoding; every module rooted in src/ needs it.
+    const inflate_root = b.path("../zig_inflate/src/lib.zig");
+
     // Core HTTP Sentinel library module
     const http_sentinel_module = b.addModule("http-sentinel", .{
         .root_source_file = b.path("src/lib.zig"),
@@ -15,6 +18,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = false,
     });
+    http_sentinel_module.addAnonymousImport("zig_inflate", .{ .root_source_file = inflate_root });
 
     // `unit` is every test root and the attack suite; `test` adds the no-C
     // gate, which cross-compiles the release Zigix and recon ELFs.
@@ -41,6 +45,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .link_libc = false,
         }) });
+        tests.root_module.addAnonymousImport("zig_inflate", .{ .root_source_file = inflate_root });
         unit_step.dependOn(&b.addRunArtifact(tests).step);
     }
     const test_step = b.step("test", "Run every test root, the attack suite and the no-C gate");
@@ -152,6 +157,8 @@ pub fn build(b: *std.Build) void {
         .link_libc = false,
     });
 
+    recon_module.addAnonymousImport("zig_inflate", .{ .root_source_file = inflate_root });
+
     const recon_exe_module = b.createModule(.{
         .root_source_file = b.path("tests/recon.zig"),
         .target = recon_target,
@@ -236,6 +243,8 @@ pub fn build(b: *std.Build) void {
         .optimize = zigix_optimize,
         .link_libc = false,
     });
+
+    zigix_lib_module.addAnonymousImport("zig_inflate", .{ .root_source_file = inflate_root });
 
     const zigix_exe_module = b.createModule(.{
         .root_source_file = b.path("src/zigix_demo.zig"),

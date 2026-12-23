@@ -1,0 +1,37 @@
+const std = @import("std");
+const Optimize = std.builtin.OptimizeMode;
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    // A renderer without the optimizer is too slow to look at, so that has to be asked for.
+    const optimize = b.option(Optimize, "optimize", "Optimization mode (fast)") orelse Optimize.ReleaseFast;
+    const m = module(b, target, optimize, true);
+    // The processor's part alone: thread pool, vector lanes and rasterizer.
+    _ = b.addModule("zplay_cpu", .{ .root_source_file = b.path("src/cpu.zig"), .target = target, .optimize = optimize, .link_libc = true });
+
+    const demo = b.addExecutable(.{ .name = "zplay-demo", .root_module = b.createModule(.{ .root_source_file = b.path("demo/main.zig"), .target = target, .optimize = optimize, .link_libc = true }) });
+    demo.root_module.addImport("zplay", m);
+    demo.root_module.addImport("zfont_bundled", b.dependency("zfont", .{ .target = target, .optimize = optimize }).module("zfont_bundled"));
+    b.installArtifact(demo);
+    const run = b.addRunArtifact(demo);
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
+    b.step("demo", "Three toys on a board").dependOn(&run.step);
+
+    // Safety checks on, optimizer on.
+    const suite = module(b, target, Optimize.ReleaseSafe, false);
+    const run_tests = b.addRunArtifact(b.addTest(.{ .root_module = suite }));
+    run_tests.has_side_effects = true;
+    b.step("test", "Unit tests, and Metal against the software renderer").dependOn(&run_tests.step);
+}
+
+fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: Optimize, public: bool) *std.Build.Module {
+    const o = std.Build.Module.CreateOptions{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize, .link_libc = true };
+    const m = if (public) b.addModule("zplay", o) else b.createModule(o);
+    m.addImport("zraster", b.dependency("zraster", .{ .target = target, .optimize = optimize }).module("zraster"));
+    const zfont = b.dependency("zfont", .{ .target = target, .optimize = optimize });
+    m.addImport("zfont", zfont.module("zfont"));
+    m.addImport("zwin", b.dependency("zwin", .{ .target = target, .optimize = optimize }).module("zwin"));
+    if (target.result.os.tag == .macos) m.linkFramework("AudioToolbox", .{});
+    if (!public) m.addImport("zfont_bundled", zfont.module("zfont_bundled"));
+    return m;
+}

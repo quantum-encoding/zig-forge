@@ -87,6 +87,7 @@ zig-forge/
 | **zig_toml** | TOML parser — full spec compliance, streaming parser, datetime support. | `zig_toml_demo` | Complete |
 | **zig_msgpack** | MessagePack codec — zero-allocation encoding, lazy decoding, extensions. | `msgpack-demo` | Complete |
 | **zig_xlsx** | XLSX to JSON — ZIP/DEFLATE parsing, shared strings, sparse columns. | `zig-xlsx` | Complete |
+| **zig_inflate** | Checked gzip/zlib decoding (CRC-32, length, Adler-32, all gzip members) with an output limit, and complete-or-error HTTP bodies for `std.http.Client`. | (library) | Complete |
 | **zig_docx** | DOCX to MDX — Word document conversion, image extraction, YAML frontmatter, folder batch mode. | `zig-docx` | Complete |
 | **zig_base58** | Base58 encoding — Bitcoin/IPFS compatible, Base58Check with SHA256. | `zbase58` | Complete |
 
@@ -168,6 +169,7 @@ zig-forge/
 | **zui** | Pixel toolkit for zigix apps — widget tree, box layout, focus and capture, overlays, damage-driven redraw, zinc theme from TOML. Freestanding core. | (library) | v1 |
 | **zcomp** | The zigix compositor's core — serves zwp, focus and stacking, input routing, clipboard, damage-only frames on a memory backend and `/dev/gpu0`; a client library and two demos. Freestanding core; the process is in zigix-os. | (library) | v1 |
 | **zwin** | A window for a Zig program: ARGB frames, mouse, keys, text, clipboard and resize on macOS through the Objective-C runtime, a Metal compute layer, and a headless mode that plays scripted events and writes PNGs. | (library), `zwin-paint` | v1 |
+| **zplay** | A small game engine — scenes of meshes built in code, drawn by Metal (shadows, ambient occlusion, bloom) or a software reference renderer; board overlays, rigid-part animation, particles, UI quads, synthesised sound. | (library), `zplay-demo` | Begun |
 
 ### Cross-Platform Build Artifacts
 
@@ -399,6 +401,7 @@ zig build zig_websocket
 zig build zig_toml
 zig build zig_msgpack
 zig build zig_xlsx
+zig build zig_inflate
 zig build zig_docx
 zig build zig_base58
 zig build zig_bloom

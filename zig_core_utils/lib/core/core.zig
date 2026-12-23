@@ -50,6 +50,9 @@ pub var environ: [:null]const ?[*:0]const u8 = &.{};
 var arena_state: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
 pub var arena: std.mem.Allocator = undefined;
 
+/// Present in every utility on this foundation; stdbuf looks for it.
+pub const stdbuf_marker = "zig-forge: _STDBUF_O sets the buffering of standard output";
+
 var out_buf: [32768]u8 = undefined;
 var err_buf: [2048]u8 = undefined;
 var out_state: Out = .{ .fd = 1, .w = undefined };
@@ -74,6 +77,9 @@ pub fn start(i: Init, comptime default_name: []const u8, comptime help_msg: []co
     name = if (args.len > 0) basename(args[0]) else default_name;
     if (name.len == 0) name = default_name;
     utf8 = localeIsUtf8();
+    std.mem.doNotOptimizeAway(@as([*]const u8, stdbuf_marker));
+    // Standard error needs nothing: each message is sent as soon as it is complete.
+    if (getenv("_STDBUF_O")) |m| if (m.len > 0) out.setMode(m, arena);
     return finish(run(if (args.len > 0) args[1..] else args));
 }
 

@@ -44,54 +44,45 @@ fn applyFilter(allocator: std.mem.Allocator, name: []const u8, data: []const u8)
     return error.UnsupportedFilter;
 }
 
-/// FlateDecode filter - zlib/deflate decompression
-/// Uses Zig's built-in std.compress for zero external dependencies (Zig 0.16+ API)
-/// Used by most PDF streams (images, content streams, etc.)
+/// FlateDecode: a zlib stream, or raw deflate from writers that leave the
+/// zlib header out.
+///
+/// The Adler-32 is not compared, on purpose: files with a wrong one are
+/// common and every PDF viewer opens them. A stream that is malformed or cut
+/// short is an error.
 pub const FlateDecode = struct {
-    /// Decompress FlateDecode data
-    /// Returns decompressed data (caller owns memory)
-    pub fn decode(allocator: std.mem.Allocator, compressed: []const u8) ![]u8 {
-        if (compressed.len == 0) return try allocator.alloc(u8, 0);
+    /// Most bytes one stream may inflate to: a few KB can claim gigabytes.
+    pub const max_output: usize = 256 * 1024 * 1024;
 
-        // Try zlib format first (with header), then raw deflate
-        return decodeZlib(allocator, compressed) catch {
-            // Try raw deflate (no zlib header)
-            return decodeRaw(allocator, compressed);
+    pub const Error = error{ OutOfMemory, StreamTooLarge, ZlibDecompressFailed };
+
+    /// Caller owns the result.
+    pub fn decode(allocator: std.mem.Allocator, compressed: []const u8) Error![]u8 {
+        return decodeLimited(allocator, compressed, max_output);
+    }
+
+    fn decodeLimited(allocator: std.mem.Allocator, compressed: []const u8, max: usize) Error![]u8 {
+        if (compressed.len == 0) return allocator.alloc(u8, 0);
+        return inflate(allocator, compressed, .zlib, max) catch |err| switch (err) {
+            error.ZlibDecompressFailed => inflate(allocator, compressed, .raw, max),
+            else => |e| e,
         };
     }
 
-    /// Decode zlib format (with header) - Zig 0.16+ API
-    fn decodeZlib(allocator: std.mem.Allocator, compressed: []const u8) ![]u8 {
+    fn inflate(allocator: std.mem.Allocator, compressed: []const u8, container: std.compress.flate.Container, max: usize) Error![]u8 {
+        const window = try allocator.alloc(u8, std.compress.flate.max_window_len);
+        defer allocator.free(window);
         var in: std.Io.Reader = .fixed(compressed);
-        var aw: std.Io.Writer.Allocating = .init(allocator);
-        defer aw.deinit();
-
-        var decompress: std.compress.flate.Decompress = .init(&in, .zlib, &.{});
-        _ = decompress.reader.streamRemaining(&aw.writer) catch {
-            return error.ZlibDecompressFailed;
+        var decompress: std.compress.flate.Decompress = .init(&in, container, window);
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+        decompress.reader.appendRemaining(allocator, &out, .limited(max + 1)) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.StreamTooLong => error.StreamTooLarge,
+            error.ReadFailed => error.ZlibDecompressFailed,
         };
-
-        const written = aw.written();
-        if (written.len == 0) return error.ZlibDecompressFailed;
-
-        return allocator.dupe(u8, written);
-    }
-
-    /// Decode raw deflate (no zlib header) - Zig 0.16+ API
-    fn decodeRaw(allocator: std.mem.Allocator, compressed: []const u8) ![]u8 {
-        var in: std.Io.Reader = .fixed(compressed);
-        var aw: std.Io.Writer.Allocating = .init(allocator);
-        defer aw.deinit();
-
-        var decompress: std.compress.flate.Decompress = .init(&in, .raw, &.{});
-        _ = decompress.reader.streamRemaining(&aw.writer) catch {
-            return error.ZlibDecompressFailed;
-        };
-
-        const written = aw.written();
-        if (written.len == 0) return error.ZlibDecompressFailed;
-
-        return allocator.dupe(u8, written);
+        if (out.items.len == 0) return error.ZlibDecompressFailed;
+        return out.toOwnedSlice(allocator);
     }
 };
 
@@ -362,6 +353,19 @@ test "flatedecode basic" {
     const decompressed = try FlateDecode.decode(std.testing.allocator, &compressed);
     defer std.testing.allocator.free(decompressed);
     try std.testing.expectEqualStrings("Hello World", decompressed);
+}
+
+test "flatedecode: a wrong checksum is tolerated, a cut stream and a bomb are not" {
+    const a = std.testing.allocator;
+    var bytes = zlib_ends_cr;
+    bytes[bytes.len - 1] ^= 0x01;
+    const got = try FlateDecode.decode(a, &bytes);
+    defer a.free(got);
+    try std.testing.expectEqualStrings(text_ends_cr, got);
+    try std.testing.expectError(error.ZlibDecompressFailed, FlateDecode.decode(a, zlib_ends_cr[0 .. zlib_ends_cr.len / 2]));
+    const exact = try FlateDecode.decodeLimited(a, &zlib_ends_cr, text_ends_cr.len);
+    a.free(exact);
+    try std.testing.expectError(error.StreamTooLarge, FlateDecode.decodeLimited(a, &zlib_ends_cr, text_ends_cr.len - 1));
 }
 
 // Stream fixtures. The compressed bytes are CPython `zlib.compress` output (an

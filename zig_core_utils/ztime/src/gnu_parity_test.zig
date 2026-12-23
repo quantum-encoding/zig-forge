@@ -20,7 +20,7 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-const ZTIME = build_options.ztime_path;
+const ZTIME = build_options.ztime_exe;
 
 // libc primitives (std.posix no longer exposes fork/execvp/waitpid in 0.16).
 extern "c" fn fork() c_int;
@@ -142,21 +142,21 @@ test "%x prints the command's exit status (GNU: %x = exit status)" {
     const a = std.testing.allocator;
     const r = try runZtime(a, &.{ "-f", "%x", "sh", "-c", "exit 7" });
     defer r.deinit(a);
-    try std.testing.expectEqualStrings("7", r.stderr);
+    try std.testing.expectEqualStrings("Command exited with non-zero status 7\n7\n", r.stderr);
 }
 
 test "%C prints command name and arguments (GNU: %C)" {
     const a = std.testing.allocator;
     const r = try runZtime(a, &.{ "-f", "%C", "echo", "hello", "world" });
     defer r.deinit(a);
-    try std.testing.expectEqualStrings("echo hello world", r.stderr);
+    try std.testing.expectEqualStrings("echo hello world\n", r.stderr);
 }
 
 test "%% expands to a single literal percent (GNU: %%)" {
     const a = std.testing.allocator;
     const r = try runZtime(a, &.{ "-f", "%%", "true" });
     defer r.deinit(a);
-    try std.testing.expectEqualStrings("%", r.stderr);
+    try std.testing.expectEqualStrings("%\n", r.stderr);
 }
 
 test "%e and %E are distinct shapes (GNU: %e=seconds, %E=[h:]mm:ss.ss)" {
@@ -166,7 +166,7 @@ test "%e and %E are distinct shapes (GNU: %e=seconds, %E=[h:]mm:ss.ss)" {
     // Split on '|'.
     const bar = std.mem.indexOfScalar(u8, r.stderr, '|') orelse return error.NoSeparator;
     const e = r.stderr[0..bar];
-    const E = r.stderr[bar + 1 ..];
+    const E = std.mem.trimEnd(u8, r.stderr[bar + 1 ..], "\n");
 
     // %e: plain seconds "D.DD" — must NOT contain a colon.
     try std.testing.expect(std.mem.indexOfScalar(u8, e, ':') == null);

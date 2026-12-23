@@ -33,6 +33,7 @@ pub const ExtractError = error{
     EncryptedUnsupported,
     MalformedObject,
     MissingCatalog,
+    StreamTooLarge,
     OutOfMemory,
 };
 
@@ -783,6 +784,8 @@ pub const Document = struct {
     decryptor: ?Decryptor = null,
     /// The /Encrypt dictionary's own object number — never decrypted.
     encrypt_obj_num: ?u32 = null,
+    /// Bytes every FlateDecode stream so far has inflated to.
+    inflated: usize = 0,
 
     const ObjStm = struct {
         /// (object number, byte offset within `data`) pairs.
@@ -1219,7 +1222,8 @@ pub const Document = struct {
         for (filters.items, 0..) |fname, fi| {
             const pd: ?Dict = if (fi < parms.items.len) parms.items[fi] else null;
             if (std.mem.eql(u8, fname, "FlateDecode") or std.mem.eql(u8, fname, "Fl")) {
-                data = try inflate(self.arena, data);
+                data = try inflate(self.arena, data, @min(max_inflated_stream, max_inflated_total - self.inflated));
+                self.inflated += data.len;
                 data = try self.maybePredict(data, pd);
             } else if (std.mem.eql(u8, fname, "ASCIIHexDecode") or std.mem.eql(u8, fname, "AHx")) {
                 data = try asciiHexDecode(self.arena, data);
@@ -1822,27 +1826,42 @@ fn glyphNameToUnicode(name: []const u8) ?u21 {
 
 const flate = std.compress.flate;
 
+/// Most bytes one stream may inflate to, and all the streams of a document
+/// together: a few KB of deflate can claim gigabytes.
+const max_inflated_stream: usize = 256 * 1024 * 1024;
+const max_inflated_total: usize = 1024 * 1024 * 1024;
+
 /// zlib/deflate inflate. PDF /FlateDecode is nominally a zlib stream, but real
 /// files sometimes omit the 2-byte zlib header — so we try zlib first and fall
 /// back to a raw deflate stream.
-fn inflate(arena: std.mem.Allocator, data: []const u8) ExtractError![]u8 {
-    if (inflateContainer(arena, data, .zlib)) |out| return out else |_| {}
-    if (inflateContainer(arena, data, .raw)) |out| return out else |_| {}
+///
+/// Damage is tolerated on purpose, as PDF viewers do: writers in the wild cut
+/// streams short and get the Adler-32 wrong, and the text that did decode is
+/// worth more to a reader than an error. So a stream that breaks off yields
+/// what came before, and the checksum is not compared. More than `max` bytes
+/// is `StreamTooLarge`.
+fn inflate(arena: std.mem.Allocator, data: []const u8, max: usize) ExtractError![]u8 {
+    for ([_]flate.Container{ .zlib, .raw }) |container| {
+        return inflateContainer(arena, data, container, max) catch |e| switch (e) {
+            error.OutOfMemory, error.StreamTooLarge => |x| return x,
+            error.ReadFailed => continue,
+        };
+    }
     return ExtractError.UnsupportedFilter;
 }
 
-fn inflateContainer(arena: std.mem.Allocator, data: []const u8, container: flate.Container) ![]u8 {
+fn inflateContainer(arena: std.mem.Allocator, data: []const u8, container: flate.Container, max: usize) error{ OutOfMemory, StreamTooLarge, ReadFailed }![]u8 {
     var in: std.Io.Reader = .fixed(data);
     const window = try arena.alloc(u8, flate.max_window_len);
     var dec = flate.Decompress.init(&in, container, window);
-    var aw: std.Io.Writer.Allocating = .init(arena);
-    errdefer aw.deinit();
-    _ = dec.reader.streamRemaining(&aw.writer) catch |e| {
-        // A truncated/corrupt tail still leaves useful decoded bytes in `aw`;
-        // accept what we got rather than dropping the whole stream.
-        if (aw.written().len == 0) return e;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(arena);
+    dec.reader.appendRemaining(arena, &out, .limited(max + 1)) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.StreamTooLong => return error.StreamTooLarge,
+        error.ReadFailed => if (out.items.len == 0) return error.ReadFailed,
     };
-    return aw.toOwnedSlice();
+    return out.toOwnedSlice(arena);
 }
 
 /// ASCIIHexDecode: hex digits → bytes, terminated by '>'.
@@ -4347,8 +4366,22 @@ test "inflate round-trips zlib" {
     try comp.finish();
     const compressed = cw.buffered();
 
-    const out = try inflate(a, compressed);
+    const out = try inflate(a, compressed, 1 << 20);
     try testing.expectEqualStrings(original, out);
+}
+
+test "inflate: damaged streams yield what decoded, a bomb is StreamTooLarge" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    // `zlib.compress(b"A short line of page text.", 0)`, CPython: one stored block.
+    const stored = "\x78\x01\x01\x1a\x00\xe5\xffA short line of page text.\x7a\x09\x09\x1f";
+    try testing.expectEqualStrings("A short line of page text.", try inflate(a, stored, 64));
+    // The checksum is wrong, then missing.
+    try testing.expectEqualStrings("A short line of page text.", try inflate(a, stored[0 .. stored.len - 1] ++ "\x00", 64));
+    try testing.expectEqualStrings("A short line of page text.", try inflate(a, stored[0 .. stored.len - 4], 64));
+    try testing.expectError(error.UnsupportedFilter, inflate(a, "\xff\xff\xff", 64));
+    try testing.expectError(error.StreamTooLarge, inflate(a, stored, 25));
 }
 
 /// Test helper: locate a PNG chunk's data slice by 4-byte type, walking the
@@ -4394,7 +4427,7 @@ test "pngWrap: 2x2 DeviceRGB golden vector" {
 
     // IDAT decompresses back to the filtered raster (0x00 filter byte per row).
     const idat = findPngChunk(png, "IDAT").?;
-    const raw = try inflate(a, idat);
+    const raw = try inflate(a, idat, 1 << 20);
     const expected = [_]u8{
         0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00,
         0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
@@ -4414,7 +4447,7 @@ test "pngWrap: grayscale 1-component" {
     try testing.expectEqual(@as(u8, 0), ihdr[9]); // grayscale
 
     const idat = findPngChunk(png, "IDAT") orelse return error.TestUnexpectedResult;
-    const raw = try inflate(a, idat);
+    const raw = try inflate(a, idat, 1 << 20);
     const expected = [_]u8{ 0x00, 0x10, 0x20, 0x00, 0x30, 0x40 };
     try testing.expectEqualSlices(u8, &expected, raw);
 }
@@ -4438,7 +4471,7 @@ test "pngWrap: truncated samples pad without crashing" {
     const png = try pngWrap(a, 2, 2, 8, 3, &samples);
 
     const idat = findPngChunk(png, "IDAT") orelse return error.TestUnexpectedResult;
-    const raw = try inflate(a, idat);
+    const raw = try inflate(a, idat, 1 << 20);
     const expected = [_]u8{
         0x00, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,

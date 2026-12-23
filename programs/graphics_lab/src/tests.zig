@@ -6,7 +6,7 @@
 
 const std = @import("std");
 const zwin = @import("zwin");
-const Pool = @import("pool.zig").Pool;
+const Pool = @import("zplay_cpu").pool.Pool;
 const Marbles = @import("marbles/main.zig").Marbles;
 const Ink = @import("ink/main.zig").Ink;
 const Island = @import("island/main.zig").Island;
@@ -16,11 +16,8 @@ const t = std.testing;
 const gpa = t.allocator;
 
 test {
-    _ = @import("pool.zig");
-    _ = @import("simd.zig");
     _ = @import("marbles/scene.zig");
     _ = @import("ink/fluid.zig");
-    _ = @import("island/raster.zig");
     _ = @import("island/world.zig");
     _ = @import("island/light.zig");
 }

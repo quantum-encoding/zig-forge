@@ -45,5 +45,6 @@ fn module(b: *std.Build, root: []const u8, target: std.Build.ResolvedTarget, opt
     const m = b.createModule(.{ .root_source_file = b.path(root), .target = target, .optimize = optimize, .link_libc = true });
     m.addImport("zraster", zraster);
     m.addImport("zwin", zwin);
+    m.addImport("zplay_cpu", b.dependency("zplay", .{ .target = target, .optimize = optimize }).module("zplay_cpu"));
     return m;
 }

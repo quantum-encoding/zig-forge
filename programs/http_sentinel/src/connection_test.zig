@@ -238,6 +238,196 @@ test "RFC 9112 §8: a body shorter than its Content-Length is incomplete, not a 
     try std.testing.expectError(error.IncompleteBody, f.client.postSseStream(f.url(server, "/"), &.{}, "x", ignore, null));
 }
 
+const Coding = enum { gzip, deflate };
+
+/// `data` as one stored block (RFC 1951 §3.2.4) in a gzip member (RFC 1952)
+/// or zlib stream (RFC 1950). Stored, a damaged data byte still inflates, so
+/// only the checksum can tell.
+fn storedStream(buf: []u8, coding: Coding, data: []const u8) ![]u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    try w.writeAll(switch (coding) {
+        .gzip => "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff",
+        .deflate => "\x78\x01",
+    });
+    try w.writeByte(1);
+    try w.writeInt(u16, @intCast(data.len), .little);
+    try w.writeInt(u16, ~@as(u16, @intCast(data.len)), .little);
+    try w.writeAll(data);
+    switch (coding) {
+        .gzip => {
+            try w.writeInt(u32, std.hash.Crc32.hash(data), .little);
+            try w.writeInt(u32, @intCast(data.len), .little);
+        },
+        .deflate => try w.writeInt(u32, std.hash.Adler32.hash(data), .big),
+    }
+    return w.buffered();
+}
+
+fn codedResponse(buf: []u8, coding: Coding, stated_len: ?usize, body: []const u8) ![]const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    try w.print("HTTP/1.1 200 OK\r\nContent-Encoding: {t}\r\n", .{coding});
+    if (stated_len) |n| {
+        try w.print("Content-Length: {d}\r\n\r\n", .{n});
+        try w.writeAll(body);
+    } else try w.print("Transfer-Encoding: chunked\r\n\r\n{x}\r\n{s}\r\n0\r\n\r\n", .{ body.len, body });
+    return w.buffered();
+}
+
+/// The result of reading `response`, with the connection closed after it,
+/// through every way of reading a body.
+fn expectEveryRead(want: anyerror!void, open_response: []const u8) !void {
+    const line_end = std.mem.indexOf(u8, open_response, "\r\n").?;
+    const response = try std.mem.concat(gpa, u8, &.{ open_response[0..line_end], "\r\nConnection: close", open_response[line_end..] });
+    defer gpa.free(response);
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const server = try script.Server.startOptions(gpa, f.io(), &.{&.{.{ .respond = response }}}, true);
+    defer server.finish();
+    const ignore = struct {
+        fn cb(_: HttpClient.SseEvent, _: ?*anyopaque) bool {
+            return true;
+        }
+    }.cb;
+    for (0..4) |way| {
+        var sink: std.Io.Writer.Allocating = .init(gpa);
+        defer sink.deinit();
+        const target = f.url(server, "/");
+        const got: anyerror!void = switch (way) {
+            0 => if (f.client.get(target, &.{})) |r| r2: {
+                var resp = r;
+                resp.deinit();
+                break :r2 {};
+            } else |e| e,
+            1 => if (f.client.getFull(target, &.{}, .{})) |r| r2: {
+                var resp = r;
+                resp.deinit();
+                break :r2 {};
+            } else |e| e,
+            2 => if (f.client.getStreamToWriter(target, &.{}, &sink.writer, .{})) |_| {} else |e| e,
+            3 => if (f.client.postSseStream(target, &.{}, "x", ignore, null)) |_| {} else |e| e,
+            else => unreachable,
+        };
+        std.testing.expectEqualDeep(want, got) catch |e| {
+            std.debug.print("way of reading: {d}\n", .{way});
+            return e;
+        };
+    }
+}
+
+test "a damaged compressed body is CorruptBody from every way of reading it" {
+    const event = "data: transfer 100 to alice\n\n";
+    for ([_]Coding{ .gzip, .deflate }) |coding| {
+        var body_buf: [256]u8 = undefined;
+        var wire: [512]u8 = undefined;
+        const body = try storedStream(&body_buf, coding, event);
+        try expectEveryRead({}, try codedResponse(&wire, coding, body.len, body));
+        try expectEveryRead({}, try codedResponse(&wire, coding, null, body));
+        // One bit of the data: "100" arrives as "900".
+        const digit = std.mem.indexOf(u8, body, "100").?;
+        body[digit] ^= 0x08;
+        try expectEveryRead(error.CorruptBody, try codedResponse(&wire, coding, body.len, body));
+        body[digit] ^= 0x08;
+        // One bit of the last trailer field.
+        body[body.len - 1] ^= 0x01;
+        try expectEveryRead(error.CorruptBody, try codedResponse(&wire, coding, body.len, body));
+    }
+}
+
+test "a truncated compressed body is IncompleteBody from every way of reading it" {
+    var body_buf: [256]u8 = undefined;
+    var wire: [512]u8 = undefined;
+    const body = try storedStream(&body_buf, .gzip, "data: a\n\n");
+    // The connection closed early; then a server that framed a cut body as whole.
+    try expectEveryRead(error.IncompleteBody, try codedResponse(&wire, .gzip, body.len, body[0 .. body.len - 1]));
+    for ([_]usize{ 0, 5, 12, body.len - 8, body.len - 1 }) |n|
+        try expectEveryRead(error.IncompleteBody, try codedResponse(&wire, .gzip, n, body[0..n]));
+    // The data is whole and verified, but the message is not.
+    try expectEveryRead(error.IncompleteBody, try codedResponse(&wire, .gzip, body.len + 1, body));
+    const chunked = try codedResponse(&wire, .gzip, null, body);
+    try expectEveryRead(error.HttpChunkTruncated, chunked[0 .. chunked.len - "0\r\n\r\n".len]);
+}
+
+test "RFC 1952 §2.2: every member of a gzip body is read and checked; other bytes after it are skipped" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    var one_buf: [64]u8 = undefined;
+    var two_buf: [64]u8 = undefined;
+    var wires: [4][512]u8 = undefined;
+    const one = try storedStream(&one_buf, .gzip, "one,");
+    const two = try storedStream(&two_buf, .gzip, "two");
+    const both = try std.mem.concat(gpa, u8, &.{ one, two });
+    defer gpa.free(both);
+    const padded = try std.mem.concat(gpa, u8, &.{ one, "\x00\x00\x00" });
+    defer gpa.free(padded);
+    // All on one connection: reading to the end of the message keeps it usable.
+    const server = try script.Server.start(gpa, f.io(), &.{&.{
+        .{ .respond = try codedResponse(&wires[0], .gzip, null, both) },
+        .{ .respond = try codedResponse(&wires[1], .gzip, padded.len, padded) },
+        .{ .respond = keep_alive_ok },
+    }});
+    defer server.finish();
+    for ([_][]const u8{ "one,two", "one,", "ok" }) |want| {
+        var resp = try f.client.get(f.url(server, "/"), &.{});
+        defer resp.deinit();
+        try std.testing.expectEqualStrings(want, resp.body);
+    }
+    try std.testing.expectEqual(@as(usize, 1), server.connectionCount());
+
+    both[one.len + 6] ^= 0xff; // The second member's header; MTIME is not checked.
+    both[both.len - 5] ^= 0x01;
+    try expectEveryRead(error.CorruptBody, try codedResponse(&wires[2], .gzip, both.len, both));
+    // More after the data than is worth reading.
+    const long = try gpa.alloc(u8, one.len + 70 * 1024);
+    defer gpa.free(long);
+    @memset(long, 0);
+    @memcpy(long[0..one.len], one);
+    const wire = try gpa.alloc(u8, long.len + 256);
+    defer gpa.free(wire);
+    try expectEveryRead(error.CorruptBody, try codedResponse(wire, .gzip, long.len, long));
+}
+
+test "max_stream_size bounds what a streamed body writes, exactly" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    var body_buf: [64]u8 = undefined;
+    var wire: [256]u8 = undefined;
+    const body = try storedStream(&body_buf, .gzip, "0123456789");
+    const server = try script.Server.start(gpa, f.io(), &.{
+        &.{ .{ .respond = try codedResponse(&wire, .gzip, body.len, body) }, .{ .respond = try codedResponse(&wire, .gzip, body.len, body) } },
+    });
+    defer server.finish();
+    var out_buf: [64]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&out_buf);
+    const whole = try f.client.getStreamToWriter(f.url(server, "/"), &.{}, &out, .{ .max_stream_size = 10 });
+    try std.testing.expectEqual(@as(u64, 10), whole.bytes_written);
+    out = .fixed(&out_buf);
+    try std.testing.expectError(error.StreamTooLong, f.client.getStreamToWriter(f.url(server, "/"), &.{}, &out, .{ .max_stream_size = 9 }));
+    try std.testing.expectEqualStrings("012345678", out.buffered());
+}
+
+test "postSseStream keeps at most max_sse_error_body of an error response" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const max = HttpClient.max_sse_error_body;
+    const wire = try gpa.alloc(u8, max + 4096);
+    defer gpa.free(wire);
+    @memset(wire, 'e');
+    const head = try std.fmt.bufPrint(wire, "HTTP/1.1 500 Oops\r\nContent-Length: {d}\r\n\r\n", .{max + 1});
+    const server = try script.Server.start(gpa, f.io(), &.{&.{.{ .respond = wire[0 .. head.len + max + 1] }}});
+    defer server.finish();
+    const ignore = struct {
+        fn cb(_: HttpClient.SseEvent, _: ?*anyopaque) bool {
+            return true;
+        }
+    }.cb;
+    try std.testing.expectEqual(std.http.Status.internal_server_error, try f.client.postSseStream(f.url(server, "/"), &.{}, "x", ignore, null));
+    try std.testing.expectEqual(max, f.client.last_sse_error_body.?.len);
+}
+
 test "RFC 9112 §9.2: bytes after a complete response are never read as the next response" {
     var f: Fixture = undefined;
     f.init();
@@ -545,6 +735,13 @@ const HelloCatcher = struct {
     len: usize = 0,
 
     fn run(self: *HelloCatcher) void {
+        self.catchHello();
+        // The client connects once more to learn why the handshake failed.
+        const again = self.listener.accept(self.io) catch return;
+        again.close(self.io);
+    }
+
+    fn catchHello(self: *HelloCatcher) void {
         const stream = self.listener.accept(self.io) catch return;
         defer stream.close(self.io);
         var reader = stream.reader(self.io, &self.record);
@@ -573,16 +770,18 @@ test "public_only over https: dialled at the checked address, TLS opened for the
     client.setCertValidationTime(.{ .nanoseconds = 1_800_000_000 * std.time.ns_per_s });
 
     const result = client.getFull("https://secure.example/", &.{}, .{});
-    // Ends the catcher's accept if no connection was made.
+    // Ends the catcher's accepts if no connection was made.
     const own: std.Io.net.IpAddress = .{ .ip4 = .loopback(catcher.listener.socket.address.ip4.port) };
-    if (own.connect(threaded.io(), .{ .mode = .stream })) |s| s.close(threaded.io()) else |_| {}
+    for (0..2) |_| if (own.connect(threaded.io(), .{ .mode = .stream })) |s| s.close(threaded.io()) else |_| {};
     thread.join();
     if (result) |_| return error.TestUnexpectedResult else |_| {}
 
     try std.testing.expectEqual(@as(usize, 1), answers[0].asked);
-    try std.testing.expectEqual(@as(usize, 1), fake_net.dialled().len);
-    try std.testing.expectEqual(address, fake_net.dialled()[0].ip4.bytes);
-    try std.testing.expectEqual(@as(u16, 443), fake_net.dialled()[0].ip4.port);
+    try std.testing.expectEqual(@as(usize, 2), fake_net.dialled().len);
+    for (fake_net.dialled()) |dialled| {
+        try std.testing.expectEqual(address, dialled.ip4.bytes);
+        try std.testing.expectEqual(@as(u16, 443), dialled.ip4.port);
+    }
     // RFC 6066 §3: server_name extension (0), one host_name (0) entry. std
     // checks the certificate against the same name it sends here.
     const name = "secure.example";
@@ -590,4 +789,117 @@ test "public_only over https: dialled at the checked address, TLS opened for the
     const hello = catcher.record[0..catcher.len];
     try std.testing.expect(std.mem.indexOf(u8, hello, sni) != null);
     try std.testing.expect(std.mem.indexOf(u8, hello, "93.184.216.34") == null);
+}
+
+/// A TLS 1.2 server's ServerHello, Certificate and ServerKeyExchange (RFC 5246
+/// §7.4.1.3, §7.4.2, §7.4.3), the last with a worthless signature. A 1.2
+/// server sends its certificate unencrypted, so fixed bytes reach every check
+/// on it.
+const CertificateServer = struct {
+    io: std.Io,
+    listener: std.Io.net.Server,
+    certificate: []const u8,
+    stopping: std.atomic.Value(bool) = .init(false),
+    accepted: usize = 0,
+
+    fn run(self: *CertificateServer) void {
+        while (true) {
+            const stream = self.listener.accept(self.io) catch return;
+            defer stream.close(self.io);
+            if (self.stopping.load(.acquire)) return;
+            self.accepted += 1;
+            self.answer(stream) catch {};
+        }
+    }
+
+    fn answer(self: *CertificateServer, stream: std.Io.net.Stream) !void {
+        var hello_buf: [4096]u8 = undefined;
+        var reader = stream.reader(self.io, &hello_buf);
+        const head = try reader.interface.takeArray(5);
+        try reader.interface.discardAll(std.mem.readInt(u16, head[3..5], .big));
+        var writer = stream.writer(self.io, &.{});
+        const w = &writer.interface;
+        const cert_len = self.certificate.len;
+        // ServerHello: 1.2, a random, no session id, ECDHE_RSA_WITH_AES_128_GCM_SHA256.
+        const random: [32]u8 = @splat(7);
+        try w.writeAll("\x16\x03\x03\x00\x2a" ++ "\x02\x00\x00\x26" ++ "\x03\x03" ++ random ++ "\x00" ++ "\xc0\x2f" ++ "\x00");
+        try w.writeAll("\x16\x03\x03");
+        try w.writeInt(u16, @intCast(4 + 3 + 3 + cert_len), .big);
+        try w.writeByte(11);
+        try w.writeInt(u24, @intCast(3 + 3 + cert_len), .big);
+        try w.writeInt(u24, @intCast(3 + cert_len), .big);
+        try w.writeInt(u24, @intCast(cert_len), .big);
+        try w.writeAll(self.certificate);
+        // named_curve secp256r1, a 65-byte point, rsa_pkcs1_sha256, 256 bytes.
+        const point: [65]u8 = @splat(4);
+        const signature: [256]u8 = @splat(9);
+        try w.writeAll("\x16\x03\x03\x01\x4d" ++ "\x0c\x00\x01\x49" ++ "\x03\x00\x17\x41" ++ point ++ "\x04\x01\x01\x00" ++ signature);
+        // Until the client hangs up: closing with its alert unread could
+        // reset the connection before it has read the certificate.
+        stream.shutdown(self.io, .send) catch {};
+        _ = reader.interface.discardRemaining() catch {};
+    }
+};
+
+// `openssl req -x509` 4.0.3, 2026-12-23; the private keys were not kept.
+// Each is for secure.example from the test root and valid 2026 to 2056,
+// apart from what its name says.
+fn testCertificate(comptime name: []const u8) *const [@embedFile("testdata/tls/" ++ name ++ ".der").len:0]u8 {
+    return @embedFile("testdata/tls/" ++ name ++ ".der");
+}
+
+fn expectTlsError(want: anyerror, certificate: []const u8, policy: http_client.AddressPolicy) !void {
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const loopback = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
+    var server: CertificateServer = .{ .io = threaded.io(), .listener = try loopback.listen(threaded.io(), .{}), .certificate = certificate };
+    defer server.listener.deinit(threaded.io());
+    const own: std.Io.net.IpAddress = .{ .ip4 = .loopback(server.listener.socket.address.ip4.port) };
+    const thread = try std.Thread.spawn(.{}, CertificateServer.run, .{&server});
+    defer {
+        server.stopping.store(true, .release);
+        if (own.connect(threaded.io(), .{ .mode = .stream })) |s| s.close(threaded.io()) else |_| {}
+        thread.join();
+    }
+    var answers = [_]fake_net.Answer{.{ .host = "secure.example", .answers = &.{&.{.{ 93, 184, 216, 34 }}} }};
+    var client = HttpClient.initWithIo(gpa, fake_net.init(threaded.io(), &answers, own.ip4.port));
+    defer client.deinit();
+    client.address_policy = policy;
+    var bundle: std.crypto.Certificate.Bundle = .empty;
+    {
+        errdefer bundle.deinit(gpa);
+        try bundle.bytes.appendSlice(gpa, testCertificate("root"));
+        // 2027-01-15.
+        try bundle.parseCert(gpa, 0, 1_800_000_000);
+    }
+    client.setCaBundle(bundle);
+    client.setCertValidationTime(.{ .nanoseconds = 1_800_000_000 * std.time.ns_per_s });
+
+    if (client.getFull("https://secure.example/", &.{}, .{})) |r| {
+        var response = r;
+        response.deinit();
+        return error.TestUnexpectedResult;
+    } else |err| try std.testing.expectEqual(want, err);
+    try std.testing.expect(!client.last_outcome.sent);
+    // One more handshake at most, to the same address.
+    try std.testing.expectEqual(@as(usize, 2), fake_net.dialled().len);
+    for (fake_net.dialled()) |address| try std.testing.expectEqual([4]u8{ 93, 184, 216, 34 }, address.ip4.bytes);
+}
+
+test "a refused certificate says why: wrong name, expired, not yet valid, untrusted, unreadable" {
+    // Its first date, "260101000000Z", with a thirteenth month.
+    var unreadable = testCertificate("good").*;
+    unreadable[std.mem.indexOf(u8, &unreadable, "260101000000Z").? + 2 ..][0..2].* = "13".*;
+    for ([_]http_client.AddressPolicy{ .default, .public_only }) |policy| {
+        try expectTlsError(error.CertificateHostMismatch, testCertificate("wrong_name"), policy);
+        try expectTlsError(error.CertificateExpired, testCertificate("expired"), policy);
+        try expectTlsError(error.CertificateNotYetValid, testCertificate("not_yet"), policy);
+        try expectTlsError(error.CertificateNotTrusted, testCertificate("untrusted"), policy);
+        try expectTlsError(error.CertificateNotTrusted, testCertificate("self_signed"), policy);
+        // Names the trusted root as its issuer, signed by another key.
+        try expectTlsError(error.CertificateNotTrusted, testCertificate("forged"), policy);
+        try expectTlsError(error.CertificateInvalid, &unreadable, policy);
+        // A good certificate is not blamed for a handshake that breaks off.
+        try expectTlsError(error.TlsInitializationFailed, testCertificate("good"), policy);
+    }
 }

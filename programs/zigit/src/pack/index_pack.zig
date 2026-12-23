@@ -27,7 +27,8 @@
 
 const std = @import("std");
 const Io = std.Io;
-const Pack = @import("pack.zig").Pack;
+const pack_mod = @import("pack.zig");
+const Pack = pack_mod.Pack;
 const ObjType = @import("pack.zig").ObjType;
 const writer_mod = @import("writer.zig");
 const idx_writer = @import("idx_writer.zig");
@@ -94,7 +95,7 @@ pub const BuildError = error{
     // overflow ("commit " + a 20-digit length + NUL is 28 bytes), but the
     // inferred error must be representable in this explicit set.
     NoSpaceLeft,
-} || std.compress.flate.Decompress.Error || std.Io.Reader.Error;
+} || pack_mod.InflateError || std.Io.Reader.Error;
 
 pub fn build(
     allocator: std.mem.Allocator,
@@ -215,24 +216,14 @@ pub fn verifyWantsPresent(idx_bytes: []const u8, wants: []const [40]u8) !void {
 /// of *compressed* input bytes consumed. We discard the inflated
 /// output — pass 2 calls inflateAt to actually grab it.
 fn inflateConsumed(
-    _: std.mem.Allocator,
+    allocator: std.mem.Allocator,
     pack_bytes: []const u8,
     start_offset: u64,
     expected_size: u64,
 ) !u64 {
-    var src_reader: std.Io.Reader = .fixed(pack_bytes[@intCast(start_offset)..]);
-    var inflate_buf: [std.compress.flate.max_window_len]u8 = undefined;
-    var decompress = std.compress.flate.Decompress.init(&src_reader, .zlib, &inflate_buf);
-
-    var sink_buf: [4096]u8 = undefined;
-    var remaining = expected_size;
-    while (remaining > 0) {
-        const want: usize = @intCast(@min(remaining, sink_buf.len));
-        const slice = sink_buf[0..want];
-        try decompress.reader.readSliceAll(slice);
-        remaining -= slice.len;
-    }
-    return src_reader.seek;
+    var consumed: u64 = undefined;
+    allocator.free(try pack_mod.inflateObject(allocator, pack_bytes, start_offset, expected_size, &consumed));
+    return consumed;
 }
 
 fn resolveAt(
@@ -399,4 +390,30 @@ test "verifyWantsPresent accepts delivered wants and rejects a missing one" {
         error.WantNotDelivered,
         verifyWantsPresent(result.idx_bytes, &.{ hex_a, not_delivered }),
     );
+}
+
+test "an object that ends where the inflate window fills is followed by the next one" {
+    const allocator = testing.allocator;
+    const PackWriter = @import("writer.zig").PackWriter;
+    // Sizes on and around multiples of the 32 KiB history and 64 KiB window.
+    for ([_]usize{ 32768, 65535, 65536, 65537, 98304, 131072, 196608 }) |n| {
+        const big = try allocator.alloc(u8, n);
+        defer allocator.free(big);
+        var prng: std.Random.DefaultPrng = .init(n);
+        for (big, 0..) |*b, i| b.* = if (i % 7 == 0) prng.random().int(u8) else 'a';
+        const next = try computeOid(.blob, "next");
+        var w = try PackWriter.init(allocator, 2);
+        defer w.deinit();
+        _ = try w.addObject(try computeOid(.blob, big), .blob, big);
+        _ = try w.addObject(next, .blob, "next");
+        const finished = try w.finish();
+        defer allocator.free(finished.pack_bytes);
+        const result = build(allocator, finished.pack_bytes) catch |e| {
+            std.debug.print("object of {d} bytes\n", .{n});
+            return e;
+        };
+        defer allocator.free(result.idx_bytes);
+        const idx = try idx_reader.Idx.parse(result.idx_bytes);
+        try testing.expect(idx.findOffset(next) != null);
+    }
 }

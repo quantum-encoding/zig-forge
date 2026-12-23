@@ -9,6 +9,10 @@ const C = struct {
     extern "c" fn getlogin() ?[*:0]const u8;
     extern "c" fn ttyname(fd: c_int) ?[*:0]const u8;
     extern "c" fn gethostid() c_long;
+    extern "c" fn wait4(pid: c_int, status: *c_int, options: c_int, usage: *std.c.rusage) c_int;
+    extern "c" fn tcgetattr(fd: c_int, t: *Terminal) c_int;
+    extern "c" fn tcsetattr(fd: c_int, how: c_int, t: *const Terminal) c_int;
+    extern "c" fn ioctl(fd: c_int, req: c_ulong, ...) c_int;
     extern "c" fn sethostname(name: [*]const u8, len: c_int) c_int;
 };
 
@@ -158,6 +162,130 @@ pub fn isLocked(fd: sys.fd_t) bool {
     // F_SETLK of a read lock on all of it
     check(std.os.linux.syscall3(.fcntl, n, 6, @intFromPtr(&l))) catch |e| return e == error.EAGAIN or e == error.EACCES;
     return false;
+}
+
+// ── What a child used ───────────────────────────────────────────────────────
+
+pub const Usage = struct {
+    /// The status word of wait(2).
+    status: u32,
+    /// Microseconds.
+    user: u64,
+    system: u64,
+    /// kB.
+    max_rss: u64,
+    minor_faults: u64,
+    major_faults: u64,
+    swaps: u64,
+    in_blocks: u64,
+    out_blocks: u64,
+    sent: u64,
+    received: u64,
+    signals: u64,
+    voluntary: u64,
+    involuntary: u64,
+};
+
+/// Wait for a child to end and tell what it and its own children used.
+pub fn waitUsage(pid: sys.pid_t) sys.Error!Usage {
+    var st: i32 = 0;
+    if (sys.is_linux) {
+        // Two times of seconds and microseconds, then fourteen counters.
+        var r: [18]i64 = @splat(0);
+        while (true) {
+            check(std.os.linux.syscall4(.wait4, @bitCast(@as(isize, pid)), @intFromPtr(&st), 0, @intFromPtr(&r))) catch |e|
+                if (e == error.EINTR) continue else return e;
+            break;
+        }
+        const n: [18]u64 = @bitCast(r);
+        return .{
+            .status = @bitCast(st),
+            .user = n[0] * 1000000 + n[1],
+            .system = n[2] * 1000000 + n[3],
+            .max_rss = n[4],
+            .minor_faults = n[8],
+            .major_faults = n[9],
+            .swaps = n[10],
+            .in_blocks = n[11],
+            .out_blocks = n[12],
+            .sent = n[13],
+            .received = n[14],
+            .signals = n[15],
+            .voluntary = n[16],
+            .involuntary = n[17],
+        };
+    }
+    var r: std.c.rusage = undefined;
+    while (C.wait4(pid, &st, 0, &r) < 0) {
+        const e = core.errno.from(@enumFromInt(std.c._errno().*));
+        if (e != error.EINTR) return e;
+    }
+    const micros = struct {
+        fn f(t: anytype) u64 {
+            return @as(u64, @intCast(t.sec)) * 1000000 + @as(u64, @intCast(t.usec));
+        }
+    }.f;
+    return .{
+        .status = @bitCast(st),
+        .user = micros(r.utime),
+        .system = micros(r.stime),
+        // Darwin counts bytes.
+        .max_rss = @as(u64, @intCast(r.maxrss)) / 1024,
+        .minor_faults = @intCast(r.minflt),
+        .major_faults = @intCast(r.majflt),
+        .swaps = @intCast(r.nswap),
+        .in_blocks = @intCast(r.inblock),
+        .out_blocks = @intCast(r.oublock),
+        .sent = @intCast(r.msgsnd),
+        .received = @intCast(r.msgrcv),
+        .signals = @intCast(r.nsignals),
+        .voluntary = @intCast(r.nvcsw),
+        .involuntary = @intCast(r.nivcsw),
+    };
+}
+
+// ── Terminal settings ───────────────────────────────────────────────────────
+
+/// struct termios of the kernel: Linux has 32-bit flags, a line discipline and the
+/// speed inside the control flags; Darwin 64-bit flags and separate speeds.
+pub const Terminal = if (sys.is_linux) extern struct {
+    input: u32 = 0,
+    output: u32 = 0,
+    control: u32 = 0,
+    local: u32 = 0,
+    line: u8 = 0,
+    cc: [19]u8 = @splat(0),
+} else extern struct {
+    input: u64 = 0,
+    output: u64 = 0,
+    control: u64 = 0,
+    local: u64 = 0,
+    cc: [20]u8 = @splat(0),
+    ispeed: u64 = 0,
+    ospeed: u64 = 0,
+};
+
+pub fn getTerminal(fd: sys.fd_t) sys.Error!Terminal {
+    var t: Terminal = .{};
+    if (sys.is_linux) {
+        try check(std.os.linux.syscall3(.ioctl, @bitCast(@as(isize, fd)), 0x5401, @intFromPtr(&t)));
+    } else if (C.tcgetattr(fd, &t) != 0) return core.errno.from(@enumFromInt(std.c._errno().*));
+    return t;
+}
+
+/// Change the settings, with `drain` once pending output has been sent.
+pub fn setTerminal(fd: sys.fd_t, t: *const Terminal, drain: bool) sys.Error!void {
+    if (sys.is_linux) {
+        return check(std.os.linux.syscall3(.ioctl, @bitCast(@as(isize, fd)), if (drain) 0x5403 else 0x5402, @intFromPtr(t)));
+    }
+    if (C.tcsetattr(fd, @intFromBool(drain), t) != 0) return core.errno.from(@enumFromInt(std.c._errno().*));
+}
+
+pub fn setWindowSize(fd: sys.fd_t, size: sys.Size) sys.Error!void {
+    // Pixels are not known and set to 0, as stty does.
+    const w = [4]u16{ size.rows, size.cols, 0, 0 };
+    if (sys.is_linux) return check(std.os.linux.syscall3(.ioctl, @bitCast(@as(isize, fd)), 0x5414, @intFromPtr(&w)));
+    if (C.ioctl(fd, 0x80087467, &w) != 0) return core.errno.from(@enumFromInt(std.c._errno().*));
 }
 
 // ── Processors ──────────────────────────────────────────────────────────────

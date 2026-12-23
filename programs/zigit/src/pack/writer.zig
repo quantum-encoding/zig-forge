@@ -229,6 +229,39 @@ test "round-trip a single blob: write then read via Pack" {
     try testing.expectEqualStrings("hello, pack", payload);
 }
 
+test "inflateAt: damage, truncation and a wrong size are errors" {
+    const allocator = testing.allocator;
+    const pack_mod = @import("pack.zig");
+    var w = try PackWriter.init(allocator, 1);
+    defer w.deinit();
+    const text = "pay alice 100, then pay bob 100";
+    _ = try w.addObject(.{ .bytes = @splat(1) }, .blob, text);
+    const result = try w.finish();
+    defer allocator.free(result.pack_bytes);
+    const bytes = @constCast(result.pack_bytes);
+    const pack = try pack_mod.Pack.parse(bytes);
+    const header = try pack.readHeader(12);
+    const start: usize = @intCast(header.body_offset);
+    const end = bytes.len - 20;
+    for (start..end) |i| {
+        bytes[i] ^= 0x01;
+        defer bytes[i] ^= 0x01;
+        if (pack.inflateAt(allocator, start, text.len)) |got| {
+            defer allocator.free(got);
+            try testing.expectEqualStrings(text, got);
+        } else |_| {}
+    }
+    bytes[end - 1] ^= 0x01;
+    try testing.expectError(error.CorruptObject, pack.inflateAt(allocator, start, text.len));
+    bytes[end - 1] ^= 0x01;
+    try testing.expectError(error.PayloadSizeMismatch, pack.inflateAt(allocator, start, text.len - 1));
+    try testing.expectError(error.PayloadSizeMismatch, pack.inflateAt(allocator, start, 1 << 60));
+    var consumed: u64 = undefined;
+    try testing.expectError(error.UnexpectedEof, pack_mod.inflateObject(allocator, bytes[0 .. end - 1], start, text.len, &consumed));
+    allocator.free(try pack_mod.inflateObject(allocator, bytes, start, text.len, &consumed));
+    try testing.expectEqual(end - start, consumed);
+}
+
 test "writer rejects extra adds" {
     var oid: Oid = undefined;
     @memset(&oid.bytes, 0);

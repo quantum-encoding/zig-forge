@@ -10,6 +10,7 @@ const ca = @import("ca.zig");
 const sse = @import("sse.zig");
 const runtime = @import("runtime.zig");
 const http_date = @import("http_date.zig");
+const zig_inflate = @import("zig_inflate");
 
 pub const AddressPolicy = net_policy.AddressPolicy;
 
@@ -324,11 +325,20 @@ pub const HttpClient = struct {
         }
     };
 
+    /// Default cap on what a compressed body may decode to while streaming.
+    pub const max_decoded_stream: u64 = 1024 * 1024 * 1024;
+    /// How much of an error response `postSseStream` keeps.
+    pub const max_sse_error_body = 1024 * 1024;
+
     /// Configuration options for requests
     pub const RequestOptions = struct {
         /// Cap on the response body after decoding Content-Encoding. A larger
         /// body fails with `error.StreamTooLong` rather than being truncated.
         max_body_size: usize = 64 * 1024 * 1024,
+        /// Cap on the decoded bytes a `*StreamToWriter` call writes, past
+        /// which it fails with `error.StreamTooLong`. Null: no cap on a body
+        /// sent as it is, `max_decoded_stream` on a compressed one.
+        max_stream_size: ?u64 = null,
         /// Deadline for the whole call: connect, redirects, and reading the
         /// body. Past it the call is interrupted, its connection closed, and
         /// `error.Timeout` returned. 0 falls back to
@@ -457,7 +467,64 @@ pub const HttpClient = struct {
         /// that as an ordinary end of stream; its chunked reader and the
         /// decoders report their own truncation.
         fn checkComplete(ex: *const Exchange) error{IncompleteBody}!void {
-            if (ex.req.reader.state == .body_remaining_content_length) return error.IncompleteBody;
+            if (!zig_inflate.httpBodyComplete(&ex.req.reader)) return error.IncompleteBody;
+        }
+    };
+
+    /// A response body with any Content-Encoding undone. What the reader
+    /// delivers is unverified until `finish` succeeds.
+    const Body = struct {
+        ex: *const Exchange,
+        raw: *std.Io.Reader,
+        inflate: ?zig_inflate.Inflate,
+        transfer_buffer: [16384]u8,
+        inflate_buffer: [zig_inflate.Inflate.buffer_len]u8,
+
+        /// Data after the end of a compressed body that `finish` will skip.
+        const max_trailing = 64 * 1024;
+
+        const Error = http.Reader.BodyError || error{ ReadFailed, Canceled, IncompleteBody, CorruptBody };
+
+        fn start(body: *Body, ex: *const Exchange, response: *http.Client.Response) error{HttpContentEncodingUnsupported}!*std.Io.Reader {
+            const container: ?zig_inflate.Container = switch (response.head.content_encoding) {
+                .identity => null,
+                .gzip => .gzip,
+                .deflate => .zlib,
+                else => return error.HttpContentEncodingUnsupported,
+            };
+            body.ex = ex;
+            body.raw = response.reader(&body.transfer_buffer);
+            body.inflate = null;
+            if (container) |c| {
+                body.inflate = .init(body.raw, c, .leave, &body.inflate_buffer);
+                return &body.inflate.?.reader;
+            }
+            return body.raw;
+        }
+
+        /// The error behind a `ReadFailed` from the reader.
+        fn failure(body: *const Body) Error {
+            if (body.inflate) |inflate| if (inflate.err) |e| switch (e) {
+                error.ReadFailed => {},
+                error.Truncated => return error.IncompleteBody,
+                error.InvalidStream, error.ChecksumMismatch, error.LengthMismatch, error.TrailingData => return error.CorruptBody,
+            };
+            return body.ex.bodyError();
+        }
+
+        /// Call at the end of the stream: the message itself must be complete
+        /// too. Bytes between the end of the compressed data and the end of
+        /// the message are skipped, as browsers do.
+        fn finish(body: *Body) Error!void {
+            var skipped: usize = 0;
+            if (body.inflate != null) while (true) {
+                skipped += body.raw.discard(.limited(4096)) catch |err| switch (err) {
+                    error.EndOfStream => break,
+                    error.ReadFailed => return body.ex.bodyError(),
+                };
+                if (skipped > max_trailing) return error.CorruptBody;
+            };
+            try body.ex.checkComplete();
         }
     };
 
@@ -474,6 +541,94 @@ pub const HttpClient = struct {
         };
         self.setCaBundle(bundle);
         self.client.now = now;
+    }
+
+    /// Why a server's certificate was refused.
+    pub const CertificateError = error{
+        /// It is for another name.
+        CertificateHostMismatch,
+        CertificateExpired,
+        CertificateNotYetValid,
+        /// No chain from it to a trusted root: self-signed, from an unknown
+        /// issuer, or sent without the certificates in between.
+        CertificateNotTrusted,
+        /// It cannot be read, or uses an algorithm this client lacks.
+        CertificateInvalid,
+    };
+
+    const TlsFailure = CertificateError || error{ TlsInitializationFailed, Canceled };
+
+    /// Longest that finding the reason for a failed handshake may take.
+    const tls_reason_timeout_ns = 10 * std.time.ns_per_s;
+
+    /// The reason a TLS connection to `host` failed. std reports every
+    /// handshake failure as TlsInitializationFailed, so this makes one more
+    /// handshake to read the error, sends no request on it and closes it. The
+    /// outcome only names the failure: the connection stays refused even if
+    /// this handshake succeeds. `address` is the one that was checked, if any.
+    fn tlsFailure(self: *HttpClient, host: []const u8, port: u16, address: ?std.Io.net.IpAddress) TlsFailure {
+        self.bounded(tls_reason_timeout_ns, tlsHandshakeTask, .{ self, host, port, address }) catch |err| switch (err) {
+            error.Timeout, error.ConcurrencyUnavailable => return error.TlsInitializationFailed,
+            else => |e| return e,
+        };
+        return error.TlsInitializationFailed;
+    }
+
+    fn tlsHandshakeTask(self: *HttpClient, host: []const u8, port: u16, address: ?std.Io.net.IpAddress) TlsFailure!void {
+        const io_ = self.io_handle;
+        const Tls = std.crypto.tls.Client;
+        const stream = connect: {
+            if (address) |a| break :connect a.connect(io_, .{ .mode = .stream });
+            const name = std.Io.net.HostName.init(host) catch return error.TlsInitializationFailed;
+            break :connect name.connect(io_, port, .{ .mode = .stream });
+        } catch |err| return if (err == error.Canceled) error.Canceled else error.TlsInitializationFailed;
+        defer stream.close(io_);
+
+        const buffers = self.allocator.alloc([Tls.min_buffer_len]u8, 4) catch return error.TlsInitializationFailed;
+        defer self.allocator.free(buffers);
+        var reader = stream.reader(io_, &buffers[0]);
+        var writer = stream.writer(io_, &buffers[1]);
+        var entropy: [Tls.Options.entropy_len]u8 = undefined;
+        io_.random(&entropy);
+        _ = Tls.init(&reader.interface, &writer.interface, .{
+            .host = .{ .explicit = host },
+            .ca = .{ .bundle = .{
+                .gpa = self.allocator,
+                .io = io_,
+                .lock = &self.client.ca_bundle_lock,
+                .bundle = &self.client.ca_bundle,
+            } },
+            .read_buffer = &buffers[2],
+            .write_buffer = &buffers[3],
+            .entropy = &entropy,
+            .realtime_now = self.client.now orelse return error.TlsInitializationFailed,
+        }) catch |err| return switch (err) {
+            error.CertificateHostMismatch => error.CertificateHostMismatch,
+            error.CertificateExpired => error.CertificateExpired,
+            error.CertificateNotYetValid => error.CertificateNotYetValid,
+            // The last two: a certificate naming an issuer that did not sign it.
+            error.TlsCertificateNotVerified,
+            error.CertificateIssuerMismatch,
+            error.CertificateSignatureInvalid,
+            error.CertificateSignatureInvalidLength,
+            => error.CertificateNotTrusted,
+            error.CertificateFieldHasInvalidLength,
+            error.CertificateFieldHasWrongDataType,
+            error.CertificatePublicKeyInvalid,
+            error.CertificateSignatureAlgorithmMismatch,
+            error.CertificateSignatureAlgorithmUnsupported,
+            error.CertificateSignatureNamedCurveUnsupported,
+            error.CertificateSignatureUnsupportedBitCount,
+            error.CertificateTimeInvalid,
+            error.CertificateHasUnrecognizedObjectId,
+            error.CertificateHasInvalidBitString,
+            error.UnsupportedCertificateVersion,
+            => error.CertificateInvalid,
+            error.Canceled => error.Canceled,
+            error.ReadFailed => if ((reader.err orelse error.Unexpected) == error.Canceled) error.Canceled else error.TlsInitializationFailed,
+            error.WriteFailed => if ((writer.err orelse error.Unexpected) == error.Canceled) error.Canceled else error.TlsInitializationFailed,
+            else => error.TlsInitializationFailed,
+        };
     }
 
     /// Resolve the hop's host, refuse it if any address is special-purpose,
@@ -495,7 +650,10 @@ pub const HttpClient = struct {
             .protocol = protocol,
             .proxied_host = proxied_host,
             .proxied_port = port,
-        });
+        }) catch |err| switch (err) {
+            error.TlsInitializationFailed => return self.tlsFailure(host, port, addr),
+            else => |e| return e,
+        };
     }
 
     /// Whether the host of `uri` is special-purpose by literal, by name, or by
@@ -576,7 +734,12 @@ pub const HttpClient = struct {
                 .connection = checked,
             }) catch |err| {
                 if (checked) |c| self.client.connection_pool.release(c, self.io_handle);
-                return err;
+                // Through a proxy, a direct connection would answer for
+                // another path.
+                if (err != error.TlsInitializationFailed or self.client.https_proxy != null) return err;
+                var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
+                const host = (uri.host orelse return err).toRaw(&host_buf) catch return err;
+                return self.tlsFailure(host, uri.port orelse 443, null);
             };
             ex.have_req = true;
             const reused = self.client.connection_pool.free_len < idle_before;
@@ -730,37 +893,15 @@ pub const HttpClient = struct {
     /// A body that fails to decode is an error, never returned as raw bytes.
     fn readBody(self: *HttpClient, ex: *Exchange, response: *http.Client.Response, max_body_size: usize) ![]u8 {
         if (ex.bodyless) return self.allocator.alloc(u8, 0);
-        var transfer_buffer: [8192]u8 = undefined;
-        var decompress: http.Decompress = undefined;
-        var decompress_buffer: [std.compress.flate.max_window_len]u8 = undefined;
-        const coding = response.head.content_encoding;
-        const reader = response.readerDecompressing(&transfer_buffer, &decompress, &decompress_buffer);
+        var body: Body = undefined;
+        const reader = try body.start(ex, response);
         const data = reader.allocRemaining(self.allocator, std.Io.Limit.limited(max_body_size)) catch |err| switch (err) {
-            error.ReadFailed => return ex.bodyError(),
+            error.ReadFailed => return body.failure(),
             else => |e| return e,
         };
         errdefer self.allocator.free(data);
-        if (coding == .identity) try ex.checkComplete();
-        try verifyTrailer(coding, &decompress, data);
+        try body.finish();
         return data;
-    }
-
-    /// Check the integrity trailer of a gzip member (RFC 1952 §2.3.1: CRC-32
-    /// and ISIZE) or zlib stream (RFC 1950 §2.2: Adler-32) against the decoded
-    /// bytes. std's decoder reads the trailer but does not compare it.
-    fn verifyTrailer(coding: http.ContentEncoding, decompress: *const http.Decompress, decoded: []const u8) error{CorruptBody}!void {
-        switch (coding) {
-            .gzip => {
-                const t = decompress.flate.container_metadata.gzip;
-                if (t.crc != std.hash.Crc32.hash(decoded)) return error.CorruptBody;
-                if (t.count != @as(u32, @truncate(decoded.len))) return error.CorruptBody;
-            },
-            .deflate => {
-                const t = decompress.flate.container_metadata.zlib;
-                if (t.adler != std.hash.Adler32.hash(decoded)) return error.CorruptBody;
-            },
-            else => {},
-        }
     }
 
     fn Bounded(comptime Result: type) type {
@@ -914,26 +1055,23 @@ pub const HttpClient = struct {
         var response = try self.send(&ex, .POST, url, headers, body, 3);
         const status = response.head.status;
         if (ex.bodyless) return status;
-        const coding = response.head.content_encoding;
 
-        var transfer_buffer: [16384]u8 = undefined;
-        var decompress_buffer: [std.compress.flate.max_window_len]u8 = undefined;
-        var decompress: http.Decompress = undefined;
-        const reader = response.readerDecompressing(&transfer_buffer, &decompress, &decompress_buffer);
+        var response_body: Body = undefined;
+        const reader = try response_body.start(&ex, &response);
 
         if (@intFromEnum(status) >= 400) {
             if (self.last_sse_error_body) |b| {
                 self.allocator.free(b);
                 self.last_sse_error_body = null;
             }
-            var err_buf: std.Io.Writer.Allocating = .init(self.allocator);
-            defer err_buf.deinit();
-            _ = reader.streamRemaining(&err_buf.writer) catch |err| switch (err) {
+            var err_buf: std.ArrayList(u8) = .empty;
+            defer err_buf.deinit(self.allocator);
+            reader.appendRemaining(self.allocator, &err_buf, .limited(max_sse_error_body)) catch |err| switch (err) {
                 // The part that arrived still explains the failure.
                 error.ReadFailed => if (ex.bodyError() == error.Canceled) return error.Canceled,
-                error.WriteFailed => {},
+                error.StreamTooLong, error.OutOfMemory => {},
             };
-            self.last_sse_error_body = err_buf.toOwnedSlice() catch null;
+            self.last_sse_error_body = err_buf.toOwnedSlice(self.allocator) catch null;
             return status;
         }
 
@@ -941,10 +1079,10 @@ pub const HttpClient = struct {
         defer stream.deinit(self.allocator);
         while (true) {
             const e = stream.next(self.allocator, reader) catch |err| switch (err) {
-                error.ReadFailed => return ex.bodyError(),
+                error.ReadFailed => return response_body.failure(),
                 else => |x| return x,
             } orelse {
-                if (coding == .identity) try ex.checkComplete();
+                try response_body.finish();
                 break;
             };
             const event = toSseEvent(e);
@@ -958,6 +1096,8 @@ pub const HttpClient = struct {
     // ------------------------------------------------------------------
 
     /// Stream a request's response body to `dest`, decoding Content-Encoding.
+    /// Bytes reach `dest` before the body's checksum and length can be
+    /// checked, so on any error what it holds is to be thrown away.
     /// The body is written even on an error status so callers can read error
     /// payloads. Caller owns the Writer and must flush it.
     fn streamToWriter(
@@ -986,17 +1126,28 @@ pub const HttpClient = struct {
         var response = try self.send(&ex, method, url, headers, body, options.max_redirects);
         const status = response.head.status;
         if (ex.bodyless) return .{ .status = status, .bytes_written = 0 };
-        const coding = response.head.content_encoding;
 
-        var transfer_buffer: [16384]u8 = undefined;
-        var decompress: http.Decompress = undefined;
-        var decompress_buffer: [std.compress.flate.max_window_len]u8 = undefined;
-        const reader = response.readerDecompressing(&transfer_buffer, &decompress, &decompress_buffer);
-        const n = reader.streamRemaining(dest) catch |err| switch (err) {
-            error.ReadFailed => return ex.bodyError(),
-            else => |e| return e,
-        };
-        if (coding == .identity) try ex.checkComplete();
+        var response_body: Body = undefined;
+        const reader = try response_body.start(&ex, &response);
+        const max = options.max_stream_size orelse
+            if (response_body.inflate == null) std.math.maxInt(u64) else max_decoded_stream;
+        var n: u64 = 0;
+        while (true) {
+            // One byte past the cap tells a body that ends there from one that goes on.
+            if (n == max) {
+                _ = reader.peekByte() catch |err| switch (err) {
+                    error.EndOfStream => break,
+                    error.ReadFailed => return response_body.failure(),
+                };
+                return error.StreamTooLong;
+            }
+            n += reader.stream(dest, .limited64(max - n)) catch |err| switch (err) {
+                error.EndOfStream => break,
+                error.ReadFailed => return response_body.failure(),
+                error.WriteFailed => |e| return e,
+            };
+        }
+        try response_body.finish();
         return .{ .status = status, .bytes_written = n };
     }
 

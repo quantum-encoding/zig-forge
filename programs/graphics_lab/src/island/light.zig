@@ -1,7 +1,7 @@
 //! The island's light: the sky for an hour of the day, and the colour of one point under it.
 
 const std = @import("std");
-const raster = @import("raster.zig");
+const raster = @import("zplay_cpu").raster;
 const wd = @import("world.zig");
 const V = raster.V;
 const dot = raster.dot;
@@ -10,7 +10,7 @@ const mixv = wd.mixv;
 const smooth = wd.smooth;
 const normalize = wd.normalize;
 const hexv = wd.hexv;
-const Lanes = @import("../simd.zig").Lanes;
+const Lanes = @import("zplay_cpu").simd.Lanes;
 
 pub const Shadow = raster.Raster(1);
 
