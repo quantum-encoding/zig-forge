@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Layers</title>
+<style>*{box-sizing:border-box}body{margin:0;font:16px/1.5 sans-serif;color:#222;background:#fff}
+@layer utilities{.hidden{display:none}.wide{display:flex;width:700px}@layer kit.parts{.tabs{display:flex;width:700px}}@media(width>=1024px){.lg-flex{display:flex}}}
+.cover{position:relative;height:300px;background:#111;color:#fff;display:flex;flex-direction:column;justify-content:flex-end;padding:16px}.cover .words{z-index:4}.cover figure{position:absolute;inset:0;margin:0;background:#123}.grid{display:grid;position:relative}.grid p{grid-area:1/1;z-index:2}.grid div{grid-area:1/1;position:relative;background:#def}</style>
+<main><h1>Layers</h1><div class="tabs hidden lg-flex"><span>Shown only where there is room for it</span></div>
+<div class="cover"><div class="words"><h2>Words above the picture</h2><p>They are a flex item with a z-index and no position.</p></div><figure></figure></div>
+<div class="grid"><p>So is this one, in a grid.</p><div></div></div></main>

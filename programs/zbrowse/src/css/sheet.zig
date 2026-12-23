@@ -62,6 +62,8 @@ pub const Rules = struct {
     /// `@property` registrations by name.
     registered: std.StringHashMapUnmanaged(Registered) = .empty,
     uses_container: bool = false,
+    /// Lengths are given in shares of a container, as `50cqw` is.
+    uses_container_units: bool = false,
 
     pub const Registered = struct { initial: ?[]const u8 = null, inherits: bool = true };
 
@@ -99,11 +101,40 @@ pub const Rules = struct {
             try toks.append(s.gpa, tok);
         }
         var p: Parser = .{ .rules = s, .text = text, .quirks = quirks };
-        try p.rules_(toks.items, .{ .layer = layer }, 0);
+        if (!s.uses_container_units) for ([_][]const u8{ "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax" }) |unit| {
+            for (toks.items) |*k| if (k.kind == .dimension and eq(k.text, unit)) {
+                s.uses_container_units = true;
+            };
+        };
+        try p.rules_(toks.items, .{ .layer = layer, .layer_name = if (layer != unlayered and layer < s.layers.items.len) s.layers.items[layer] else "" }, 0);
+    }
+
+    /// Each layer's place in the cascade, weakest first. Layers rank in the order they were
+    /// first named, except that a layer's own rules outrank those of the layers within it.
+    pub fn layerRanks(s: *const Rules, a: Allocator) Allocator.Error![]const u16 {
+        const names = s.layers.items;
+        const ranks = try a.alloc(u16, names.len);
+        @memset(ranks, 0);
+        var next: u16 = 0;
+        s.rankWithin("", ranks, &next, 0);
+        return ranks;
+    }
+
+    fn rankWithin(s: *const Rules, outer: []const u8, ranks: []u16, next: *u16, depth: usize) void {
+        for (s.layers.items, 0..) |n, i| {
+            const dot = std.mem.lastIndexOfScalar(u8, n, '.');
+            if (!std.mem.eql(u8, if (dot) |d| n[0..d] else "", outer)) continue;
+            if (depth < limits.max_nesting) s.rankWithin(n, ranks, next, depth + 1);
+            ranks[i] = next.*;
+            next.* += 1;
+        }
     }
 
     fn layerIndex(s: *Rules, name: []const u8) Allocator.Error!u16 {
         for (s.layers.items, 0..) |l, i| if (std.mem.eql(u8, l, name)) return @intCast(i);
+        if (s.layers.items.len >= 1000) return 999;
+        // `a.b` lies in `a`, which exists from then on too.
+        if (std.mem.lastIndexOfScalar(u8, name, '.')) |dot| _ = try s.layerIndex(name[0..dot]);
         if (s.layers.items.len >= 1000) return 999;
         try s.layers.append(s.arena, try s.arena.dupe(u8, name));
         return @intCast(s.layers.items.len - 1);

@@ -280,6 +280,42 @@ test "images keep their shape and their room" {
     });
 }
 
+test "a stretched item gives percentage heights something to be of" {
+    // 120 px of grid row: the column inside fills it and spreads its three 16 px lines, with
+    // (120 - 48) / 2 between them. The picture takes half of its 100 px cell.
+    try check("<div class=g><div><div class=c><p id=a></p><p id=b></p><p id=c></p></div></div></div><div class=f><div><img id=d width=10 height=5></div></div>", ".g { display: grid; height: 120px } .c { display: flex; flex-direction: column; justify-content: space-between; height: 100% } p { margin: 0; height: 16px } .f { display: flex; height: 100px } img { display: block; width: 30px; height: 50% }", 200, .{
+        .{ "a", .{ 0, 0, 200, 16 } }, .{ "b", .{ 0, 52, 200, 16 } }, .{ "c", .{ 0, 104, 200, 16 } }, .{ "d", .{ 0, 120, 30, 50 } },
+    });
+}
+
+test "absolute boxes without offsets go where their container aligns them" {
+    const rules = "div { width: 100px; height: 50px } i { position: absolute; width: 20px; height: 10px }";
+    try check("<div style='display:grid;align-items:center'><i id=a></i></div><div style='display:grid;place-items:end'><i id=b></i></div><div style='display:flex;align-items:center;justify-content:center'><i id=c></i></div><div style='display:flex;justify-content:flex-end'><i id=d style='align-self:flex-end;margin-right:5px'></i></div>", rules, 200, .{
+        .{ "a", .{ 0, 20, 20, 10 } }, .{ "b", .{ 80, 90, 20, 10 } }, .{ "c", .{ 40, 120, 20, 10 } }, .{ "d", .{ 75, 190, 20, 10 } },
+    });
+}
+
+test "a positioned inline box holds the absolute boxes inside it" {
+    // Two inline blocks of 30 px stand before the span, which is as wide as the one inside it.
+    try check("<p><b></b><b></b><span><b></b><i id=a></i></span><b></b></p>", "p { margin: 0; font-size: 0; line-height: 0 } b { display: inline-block; width: 30px; height: 10px } span { position: relative } i { position: absolute; left: 0; right: 0; top: 0; height: 4px }", 200, .{
+        .{ "a", .{ 60, 10, 30, 4 } },
+    });
+}
+
+test "a closed details shows its first summary only, whatever the page says" {
+    try check("<details><summary id=a></summary><section id=x></section></details><details open><summary id=b></summary><section id=c></section></details>", "summary, section { display: flex; height: 10px }", 200, .{
+        .{ "a", .{ 0, 0, 200, 10 } }, .{ "b", .{ 0, 10, 200, 10 } }, .{ "c", .{ 0, 20, 200, 10 } },
+    });
+}
+
+test "min-width lets a grid column shrink below its content" {
+    // Each item holds a 300 px box. The first column may shrink to nothing, the second to 40 px
+    // and its 10 px of padding, and the third may not shrink.
+    try check("<div class=g><div id=a style='min-width: 0'><i></i></div></div><div class=g><div id=b style='min-width: 40px; padding-left: 10px'><i></i></div></div><div class=g><div id=c><i></i></div></div>", ".g { display: grid; grid-template-columns: auto; width: 30px } i { display: block; width: 300px; height: 10px }", 400, .{
+        .{ "a", .{ 0, 0, 30, 10 } }, .{ "b", .{ 0, 10, 50, 10 } }, .{ "c", .{ 0, 20, 300, 10 } },
+    });
+}
+
 test "deep and wide pages finish" {
     // On a thread with the stack the browser gives layout.
     const T = struct {

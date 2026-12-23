@@ -1,0 +1,13 @@
+<!doctype html><meta charset=utf-8><style>*{box-sizing:border-box}body{margin:10px;font:bold 13px sans-serif}
+.c{position:relative;width:180px;height:70px;margin:0 0 8px;background:#eee}.a{position:absolute}.b{width:60px;height:40px}.r{background:#c33}.g{background:#3a3}.u{background:#36c}main{display:grid;grid-template-columns:200px 200px;}</style><main>
+<div class=c><div class="a" style="inset:0"><div class="a b r" style="z-index:4;left:10px;top:10px">up</div></div><div class="a g" style="inset:20px 0 0">sheet</div></div>
+<div class=c><div style="position:relative;opacity:.99"><div class="a b r" style="z-index:4;left:10px;top:10px">kept</div></div><div class="a g" style="inset:20px 0 0">sheet</div></div>
+<div class=c><div style="overflow:hidden;width:50px;height:50px;background:#ccc"><div class="a b r" style="left:20px;top:10px">free</div></div></div>
+<div class=c><div style="overflow:hidden;position:relative;width:50px;height:50px;background:#ccc;border-radius:25px"><div class="a b r" style="left:0;top:10px;z-index:3">cut</div></div><div class="a u" style="left:30px;top:30px;width:40px;height:30px"></div></div>
+<div class=c><div style="position:relative"><div class="a b r" style="z-index:-1;left:10px;top:10px">below</div>text</div></div>
+<div class=c style="z-index:0"><div style="position:relative;background:#cce;height:30px"><div class="a b r" style="z-index:-1;left:10px;top:10px">below</div>text</div></div>
+<div class=c><div style="float:left;width:60px;height:60px;background:#dd8"><div class="b r" style="position:relative;z-index:2;left:20px">rise</div></div><div class="a g" style="left:0;top:30px;right:0;height:20px">sheet</div></div>
+<div class=c><div style="overflow:auto;height:60px;width:90px"><div class="b r" style="position:relative;z-index:2;left:60px;height:90px">scroll</div></div><div class="a u" style="left:50px;top:10px;width:30px;height:20px"></div></div>
+<div class=c style="display:flex"><div class="b r" style="z-index:1">flex</div><div class="b g" style="margin-left:-30px">item</div><div class="a u" style="left:0;top:20px;width:150px;height:14px"></div></div>
+<div class=c><div class="b g" style="transform:translate(5px,5px)"><div class="a b r" style="z-index:9;left:10px;top:10px">in</div></div><div class="a u" style="left:0;top:30px;width:150px;height:14px"></div></div>
+</main>

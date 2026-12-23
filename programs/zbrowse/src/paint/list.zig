@@ -204,7 +204,18 @@ pub const List = struct {
     }
 };
 
-const Positioned = struct { id: BoxId, z: i32, order: usize };
+/// A box that paints after the rest of the box `owner`, or before it when `z` is negative.
+const Positioned = struct {
+    owner: BoxId,
+    id: BoxId,
+    z: i32,
+    order: u32,
+
+    fn less(_: void, p: Positioned, q: Positioned) bool {
+        if (p.owner != q.owner) return p.owner < q.owner;
+        return if (p.z != q.z) p.z < q.z else p.order < q.order;
+    }
+};
 
 const Builder = struct {
     arena: Allocator,
@@ -213,6 +224,10 @@ const Builder = struct {
     doc: *const dom.Document,
     fonts: *const text.Fonts,
     items: std.ArrayList(Item) = .empty,
+    /// Sorted by owner, then by the order they paint in.
+    owned: std.ArrayList(Positioned) = .empty,
+    /// The clip each clipping box got.
+    entered: std.AutoHashMapUnmanaged(BoxId, u32) = .empty,
     clips: std.ArrayList(Clip) = .empty,
     groups: std.ArrayList(Group) = .empty,
     clip: u32 = 0,
@@ -344,7 +359,12 @@ const Builder = struct {
 
     fn positioned(b: *const Builder, id: BoxId) bool {
         const x = b.t.get(id);
-        return !x.anonymous and x.kind != .@"inline" and x.kind != .text and x.style.isPositioned();
+        if (x.anonymous or x.kind == .@"inline" or x.kind == .text) return false;
+        if (x.style.isPositioned()) return true;
+        // Flex and grid items keep to `z-index` without being positioned.
+        if (x.style.z_index == null or x.parent == none) return false;
+        const p = b.t.get(x.parent).kind;
+        return p == .flex or p == .grid;
     }
 
     /// How far `position: relative` and `translate()` move a box. Sticky boxes stay where they are.
@@ -625,20 +645,13 @@ const Builder = struct {
     }
 
     fn layered(b: *Builder, id: BoxId, x: f32, y: f32, depth: usize) Allocator.Error!void {
-        var above: std.ArrayList(Positioned) = .empty;
-        defer above.deinit(b.gpa);
-        try b.gather(id, &above);
-        std.mem.sort(Positioned, above.items, {}, struct {
-            fn less(_: void, p: Positioned, q: Positioned) bool {
-                return if (p.z != q.z) p.z < q.z else p.order < q.order;
-            }
-        }.less);
+        const above = b.ownedBy(id);
         var i: usize = 0;
-        while (i < above.items.len and above.items[i].z < 0) : (i += 1) try b.raised(above.items[i].id, id, x, y, depth);
+        while (i < above.len and above[i].z < 0) : (i += 1) try b.raised(above[i].id, id, x, y, depth);
         try b.backgrounds(id, x, y, depth);
         try b.floats(id, x, y, depth);
         try b.content(id, x, y, depth);
-        while (i < above.items.len) : (i += 1) try b.raised(above.items[i].id, id, x, y, depth);
+        while (i < above.len) : (i += 1) try b.raised(above[i].id, id, x, y, depth);
     }
 
     /// Set the clip for the contents of `id`. False when nothing of them can show.
@@ -661,42 +674,128 @@ const Builder = struct {
         }.f;
         const sx = scrolls(s.overflow_x);
         const sy = scrolls(s.overflow_y);
-        try b.clips.append(b.gpa, .{
+        const made: Clip = .{
             .parent = b.clip,
             .node = n.node,
             .rect = if (cuts_x and cuts_y or sx or sy) r else if (cuts_x) .{ .x = r.x, .y = -far, .w = r.w, .h = 2 * far } else .{ .x = -far, .y = r.y, .w = 2 * far, .h = r.h },
             .scroller = if (sx or sy) n.node else dom.none,
             .scroll_x = sx,
             .scroll_y = sy,
-        });
+        };
+        // Boxes painted later in the same scroller share its clip, and so its content's size.
+        const known = try b.entered.getOrPut(b.gpa, id);
+        if (known.found_existing) {
+            const k = &b.clips.items[known.value_ptr.*];
+            if (k.parent == b.clip and std.meta.eql(k.rect, made.rect)) {
+                b.clip = known.value_ptr.*;
+                return true;
+            }
+        }
+        try b.clips.append(b.gpa, made);
         b.clip = @intCast(b.clips.items.len - 1);
+        known.value_ptr.* = b.clip;
         return true;
     }
 
-    /// Positioned descendants that paint after the rest, outermost ones only.
-    fn gather(b: *Builder, id: BoxId, out: *std.ArrayList(Positioned)) Allocator.Error!void {
-        var c = b.t.get(id).first;
-        while (c != none) : (c = b.t.get(c).next) {
-            const x = b.t.get(c);
-            b.work += 1;
-            if (b.positioned(c)) {
-                try out.append(b.gpa, .{ .id = c, .z = x.style.z_index orelse 0, .order = out.items.len });
-            } else if (!b.isUnit(c)) try b.gather(c, out);
+    /// Give every positioned box to the box it paints with.
+    fn assign(b: *Builder) Allocator.Error!void {
+        const t = b.t;
+        var c = t.root;
+        while (c != none) {
+            if (c != t.root and b.positioned(c)) {
+                const o = b.ownerOf(c);
+                try b.owned.append(b.gpa, .{ .owner = o, .id = c, .z = t.get(c).style.z_index orelse 0, .order = @intCast(b.owned.items.len) });
+            }
+            if (t.get(c).first != none) {
+                c = t.get(c).first;
+                continue;
+            }
+            while (c != none and t.get(c).next == none) c = if (c == t.root) none else t.get(c).parent;
+            if (c != none) c = if (c == t.root) none else t.get(c).next;
         }
+        std.mem.sort(Positioned, b.owned.items, {}, Positioned.less);
     }
 
-    /// Boxes painted as a unit where they stand: floats, inline blocks, clipped boxes and
-    /// see-through ones. Their positioned descendants stay inside them.
+    fn ownedBy(b: *const Builder, id: BoxId) []const Positioned {
+        const all = b.owned.items;
+        const from = std.sort.lowerBound(Positioned, all, id, struct {
+            fn f(want: BoxId, p: Positioned) std.math.Order {
+                return std.math.order(want, p.owner);
+            }
+        }.f);
+        var to = from;
+        while (to < all.len and all[to].owner == id) to += 1;
+        return all[from..to];
+    }
+
+    /// The box `id` paints with. With a `z-index` other than 0 that is the nearest stacking
+    /// context. Otherwise the nearest box painted as a whole does, since the order comes out the
+    /// same, unless that box clips and `id` hangs from something outside it.
+    fn ownerOf(b: *Builder, id: BoxId) BoxId {
+        const s = b.t.get(id).style;
+        var hangs = Hangs.from(s);
+        var p = b.t.get(id).parent;
+        while (p != none and p != b.t.root) : (p = b.t.get(p).parent) {
+            b.work += 1;
+            const x = b.t.get(p);
+            if (x.anonymous or x.kind == .text) continue;
+            if (hangs.endsAt(x.style)) hangs = .no;
+            if (x.kind == .@"inline") continue;
+            if (b.stacks(p)) return p;
+            if ((s.z_index orelse 0) != 0) continue;
+            if (b.positioned(p) or (b.isUnit(p) and hangs == .no)) return p;
+        }
+        return b.t.root;
+    }
+
+    /// Whether `z-index` counts only within this box.
+    fn stacks(b: *const Builder, id: BoxId) bool {
+        const s = b.t.get(id).style;
+        return s.isolates() or s.move != null or s.position == .fixed or s.position == .sticky or (s.z_index != null and b.positioned(id));
+    }
+
+    /// Which box around it an absolute or fixed box is placed, and so clipped, by.
+    const Hangs = enum {
+        no,
+        positioned,
+        window,
+
+        fn from(s: *const Style) Hangs {
+            return switch (s.position) {
+                .absolute => .positioned,
+                .fixed => .window,
+                else => .no,
+            };
+        }
+
+        fn endsAt(h: Hangs, s: *const Style) bool {
+            return h == .positioned and s.isPositioned();
+        }
+    };
+
+    /// Boxes painted as a unit where they stand: floats, inline blocks, items of a flex box
+    /// or a grid, clipped boxes and see-through ones. Positioned boxes in them stay in them
+    /// unless `ownerOf` says otherwise.
     fn isUnit(b: *const Builder, id: BoxId) bool {
         const x = b.t.get(id);
         if (x.kind == .text or x.kind == .@"inline" or x.anonymous) return false;
-        return x.isFloat() or x.inline_level or x.style.clips() or x.style.isolates() or x.style.clip_hidden;
+        if (x.isFloat() or x.inline_level or x.style.clips() or x.style.isolates() or x.style.clip_hidden) return true;
+        if (x.parent == none) return false;
+        const p = b.t.get(x.parent).kind;
+        return p == .flex or p == .grid;
     }
 
     /// Paint a positioned descendant of `from`, whose corner is at (`x`, `y`).
     fn raised(b: *Builder, id: BoxId, from: BoxId, x: f32, y: f32, depth: usize) Allocator.Error!void {
-        var at: [2]f32 = .{ x, y };
+        const saved = b.clip;
+        defer b.clip = saved;
+        // Boxes between the two that cut this one, innermost first, and how far each is from it.
+        const Cut = struct { id: BoxId, back: [2]f32 };
+        var cuts: std.ArrayList(Cut) = .empty;
+        defer cuts.deinit(b.gpa);
+        var hangs = Hangs.from(b.t.get(id).style);
         // Add up the offsets between the two.
+        var at: [2]f32 = .{ 0, 0 };
         var c = id;
         while (c != from and c != none) {
             const n = b.t.get(c);
@@ -710,11 +809,36 @@ const Builder = struct {
                 at[0] += r[0];
                 at[1] += r[1];
             }
+            var q = n.parent;
+            while (q != p and q != none) : (q = b.t.get(q).parent) {
+                if (hangs.endsAt(b.t.get(q).style)) hangs = .no;
+            }
             c = p;
+            if (p == none or p == from) break;
+            const s = b.t.get(p).style;
+            if (b.t.get(p).anonymous) continue;
+            if (hangs.endsAt(s)) hangs = .no;
+            if (hangs != .no) continue;
+            if (s.clip_hidden) return;
+            if (s.clips()) try cuts.append(b.gpa, .{ .id = p, .back = at });
+        }
+        const span = at;
+        at = .{ x + at[0], y + at[1] };
+        var round: std.ArrayList(Opened) = .empty;
+        defer round.deinit(b.gpa);
+        while (cuts.pop()) |k| {
+            const q = [2]f32{ x + span[0] - k.back[0], y + span[1] - k.back[1] };
+            const before = b.clip;
+            if (!try b.enter(k.id, q[0], q[1])) {
+                while (round.pop()) |o| try b.pop(o);
+                return;
+            }
+            const m = b.t.get(k.id);
+            const f: Frame = .{ .border = .{ .x = q[0], .y = q[1], .w = m.w, .h = m.h }, .widths = m.border, .radius = radii(m.style, m.w, m.h) };
+            const in = f.at(.padding_box);
+            if (b.clip != before and isRound(in[1])) try round.append(b.gpa, try b.push(.{ .box = in[0], .radius = in[1], .round = true }));
         }
         const n = b.t.get(id);
-        const saved = b.clip;
-        defer b.clip = saved;
         if (n.style.position == .sticky and n.parent != none) {
             const p = b.t.get(n.parent);
             const s = n.style;
@@ -731,6 +855,7 @@ const Builder = struct {
             b.clip = @intCast(b.clips.items.len - 1);
         }
         try b.context(id, at[0], at[1], depth + 1);
+        while (round.pop()) |o| try b.pop(o);
     }
 
     fn skip(b: *const Builder, id: BoxId) bool {
@@ -1029,6 +1154,9 @@ pub fn build(arena: Allocator, gpa: Allocator, t: *const box.Tree, doc: *const d
         break;
     }
 
+    defer b.owned.deinit(gpa);
+    defer b.entered.deinit(gpa);
+    try b.assign();
     try b.context(t.root, 0, 0, 0);
     list.items = try arena.dupe(Item, b.items.items);
     list.clips = try arena.dupe(Clip, b.clips.items);

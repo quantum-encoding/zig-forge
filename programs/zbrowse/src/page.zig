@@ -101,6 +101,7 @@ pub const Page = struct {
     /// Characters the page has, by number.
     used: std.DynamicBitSetUnmanaged = .{},
     uses_container: bool = false,
+    uses_container_units: bool = false,
     /// The page says it has a dark style.
     declares_dark: bool = false,
     options: Options = .{},
@@ -605,6 +606,7 @@ pub const Page = struct {
         const styles = try css.compute(v, p.gpa, &p.doc, &rules, ua_dark or (o.dark and rules.dark_scheme), p.chooser());
         p.styles = styles;
         p.uses_container = rules.uses_container;
+        p.uses_container_units = rules.uses_container_units;
         try p.backgroundImages(&styles);
         p.tree = try box.build(v, &p.doc, &styles, .{ .ctx = p, .size = imageSize });
         _ = try flow.run(&p.tree, p.gpa, &p.doc, p.fonts, .{ .width = o.width, .height = o.height, .images = .{ .ctx = p, .size = imageSize } });

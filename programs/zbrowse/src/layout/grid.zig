@@ -226,6 +226,16 @@ fn plan(f: *Flow, id: BoxId, width: f32) Allocator.Error!Plan {
 
 const Size = struct { base: f32 = 0, limit: f32 = 0, fr: f32 = 0, auto: bool = false };
 
+/// The least an item asks of a column that sizes itself: its content's least width, unless a
+/// width or `min-width` of its own says otherwise, or it clips what does not fit.
+fn least(f: *Flow, id: BoxId, content: f32) Allocator.Error!f32 {
+    const b = f.t.get(id);
+    const s = b.style;
+    if (b.anonymous or s.width.kind == .len and !s.width.hasPct()) return content;
+    if (s.min_width.kind == .len and !s.min_width.hasPct()) return @min(content, (try f.widthOf(id, s.min_width, 0)).? + @max(0, b.margin[1] + b.margin[3]));
+    return if (s.clips()) 0 else content;
+}
+
 /// Column widths for a container `width` wide; `null` gives the content widths.
 fn columnSizes(f: *Flow, id: BoxId, p: *const Plan, width: ?f32) Allocator.Error![]Size {
     const a = f.scratch.allocator();
@@ -246,8 +256,7 @@ fn columnSizes(f: *Flow, id: BoxId, p: *const Plan, width: ?f32) Allocator.Error
         for (p.items) |x| {
             if (x.cols != 1 or x.col.? != i) continue;
             const w = try f.outerIntrinsic(x.id);
-            // A track that must shrink to nothing is written `minmax(0, 1fr)`.
-            const min = if (f.t.get(x.id).style.clips()) 0 else w[0];
+            const min = if (width != null and tr.min == .auto) try least(f, x.id, w[0]) else if (f.t.get(x.id).style.clips()) 0 else w[0];
             if (lo == null) z.base = @max(z.base, if (tr.min == .max_content) w[1] else min);
             if (hi == null and tr.max != .fr) z.limit = @max(z.limit, if (tr.max == .min_content) w[0] else w[1]);
             if (width == null and tr.max == .fr) z.limit = @max(z.limit, w[1]);
@@ -259,6 +268,7 @@ fn columnSizes(f: *Flow, id: BoxId, p: *const Plan, width: ?f32) Allocator.Error
         if (x.cols < 2) continue;
         f.work += x.cols;
         const w = try f.outerIntrinsic(x.id);
+        const min = if (width != null) try least(f, x.id, w[0]) else w[0];
         const part = sizes[x.col.?..][0..x.cols];
         var have: f32 = s.column_gap.resolve(base) * @as(f32, @floatFromInt(x.cols - 1));
         var have_max = have;
@@ -272,7 +282,7 @@ fn columnSizes(f: *Flow, id: BoxId, p: *const Plan, width: ?f32) Allocator.Error
         }
         if (open == 0 or has_fr) continue;
         for (part) |*z| if (z.auto) {
-            z.base += @max(0, w[0] - have) / open;
+            z.base += @max(0, min - have) / open;
             z.limit = @max(z.base, z.limit + @max(0, w[1] - have_max) / open);
         };
     }

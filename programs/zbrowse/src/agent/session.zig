@@ -32,6 +32,14 @@ pub const Outcome = struct {
         return o.failure == null and !o.page_instead and o.status >= 200 and o.status < 400;
     }
 
+    /// Whether a visitor's browser would fail too. A refusal to a program, a slow line or a
+    /// certificate that is not trusted here may all go differently there.
+    pub fn sure(o: Outcome) bool {
+        if (o.page_instead) return true;
+        if (o.failure) |f| return f != .timeout and f != .network and f != .not_trusted;
+        return o.status == 404 or o.status == 410 or o.status >= 500 and o.status != 503;
+    }
+
     /// What went wrong, in the tool's own words.
     pub fn why(o: Outcome, a: Allocator) ![]const u8 {
         if (o.page_instead) return "a web page was sent instead";
