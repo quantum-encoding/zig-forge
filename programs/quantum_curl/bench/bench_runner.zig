@@ -150,7 +150,7 @@ pub fn main(init: std.process.Init) !void {
     if (output_json) {
         const stdout_file = std.Io.File.stdout();
         var stdout_buffer: [8192]u8 = undefined;
-        var writer = stdout_file.writer(io, &stdout_buffer);
+        var writer = stdout_file.writerStreaming(io, &stdout_buffer);
         try writer.interface.writeAll("{\n  \"benchmarks\": [\n");
         for (results.items, 0..) |result, idx| {
             try result.toJson(&writer.interface);

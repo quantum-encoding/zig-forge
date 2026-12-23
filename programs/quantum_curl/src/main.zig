@@ -324,7 +324,7 @@ pub fn main(init: std.process.Init) !void {
     // Use larger buffer for high concurrency (64KB to handle burst writes)
     const stdout = std.Io.File.stdout();
     var stdout_buffer: [65536]u8 = undefined;
-    var writer = stdout.writer(io, &stdout_buffer);
+    const writer = stdout.writerStreaming(io, &stdout_buffer);
 
     const EngineType = Engine(@TypeOf(writer));
     var engine = try EngineType.init(
@@ -352,11 +352,9 @@ pub fn main(init: std.process.Init) !void {
         engine.setAuthRefresher(r);
     }
 
-    // Execute the Battle Plan
-    try engine.processBatch(requests.items);
-
-    // Flush any remaining buffered output
-    try std.Io.Writer.flush(&writer.interface);
+    // Execute the Battle Plan. The engine holds its own copy of the writer and
+    // flushes it after every result.
+    const batch = engine.processBatch(requests.items);
 
     // Print failure summary if fail logging was enabled
     if (failed_log_path) |log_path| {
@@ -367,6 +365,7 @@ pub fn main(init: std.process.Init) !void {
             .{ fail_logger.failed_count, requests.items.len, log_path },
         );
     }
+    try batch;
 }
 
 // Input parsing is handled by the ingest module (CSV, TSV, JSON, JSONL).

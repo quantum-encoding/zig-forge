@@ -85,6 +85,8 @@ pub fn Engine(comptime WriterType: type) type {
 
         /// Mutex for synchronized output
         output_mutex: Mutex,
+        /// A result could not be written to `output_writer`. Under `output_mutex`.
+        output_failed: bool = false,
 
         /// Optional failure logger — writes failed requests to a replay file
         fail_logger: ?*fail_log.FailLogger = null,
@@ -236,6 +238,8 @@ pub fn Engine(comptime WriterType: type) type {
             }
 
             std.debug.print("[quantum-curl] All {} waves complete ({} requests)\n", .{ wave, requests.len });
+            // Every request was sent, but the caller lacks some of the results.
+            if (self.output_failed) return error.OutputWriteFailed;
         }
 
         /// Thread entry point — wraps processRequest to prevent thread panics from killing the process
@@ -524,10 +528,13 @@ pub fn Engine(comptime WriterType: type) type {
 
             response.toJson(&self.output_writer.interface) catch |err| {
                 std.debug.print("Error writing response: {}\n", .{err});
+                self.output_failed = true;
             };
 
             // Flush immediately for real-time streaming
-            std.Io.Writer.flush(&self.output_writer.interface) catch {};
+            std.Io.Writer.flush(&self.output_writer.interface) catch {
+                self.output_failed = true;
+            };
 
             // Save response body to file — only on the buffered path. In
             // streaming mode the body was already piped straight to disk by
@@ -625,14 +632,20 @@ pub fn Engine(comptime WriterType: type) type {
             // properly escaped — both are attacker-influenced (id from the plan
             // file, error_message from libc/HTTP error text) and interpolating
             // them into a JSON-shaped format string is the JSON-IN-FMT class.
-            const w = &self.output_writer.interface;
+            writeErrorLine(&self.output_writer.interface, id, error_message) catch {
+                self.output_failed = true;
+            };
+        }
+
+        fn writeErrorLine(w: *std.Io.Writer, id: []const u8, error_message: []const u8) !void {
             var jw: std.json.Stringify = .{ .writer = w, .options = .{} };
-            jw.write(.{
+            try jw.write(.{
                 .id = id,
                 .status = 0,
                 .@"error" = error_message,
-            }) catch {};
-            w.writeByte('\n') catch {};
+            });
+            try w.writeByte('\n');
+            try w.flush();
         }
     };
 }
