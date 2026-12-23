@@ -2,12 +2,12 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 119,
+  "converted": 120,
   "text": 0,
   "pattern": 9,
   "files": 0,
   "system": 0,
-  "decide": 4
+  "decide": 3
  },
  "utilities": [
   {
@@ -576,15 +576,19 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "16/16 tests passed",
+   "tests_macos": "2/3 tests passed (1 skipped)",
    "parity": {},
-   "converted": false,
-   "group": "decide",
-   "decision": "Talks to the desktop clipboard; also installs a program named zpaste, which clashes with paste.",
-   "gaps": []
+   "converted": true,
+   "group": "done",
+   "decision": null,
+   "gaps": [
+    "text only",
+    "Wayland needs a compositor with ext-data-control or wlr-data-control, which GNOME's lacks; X11 serves there",
+    "X11 only on this host or through ssh"
+   ]
   },
   {
    "tool": "zcomm",
