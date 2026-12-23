@@ -9,6 +9,7 @@ const C = struct {
     extern "c" fn getlogin() ?[*:0]const u8;
     extern "c" fn ttyname(fd: c_int) ?[*:0]const u8;
     extern "c" fn gethostid() c_long;
+    extern "c" fn getloadavg(v: *[3]f64, n: c_int) c_int;
     extern "c" fn wait4(pid: c_int, status: *c_int, options: c_int, usage: *std.c.rusage) c_int;
     extern "c" fn tcgetattr(fd: c_int, t: *Terminal) c_int;
     extern "c" fn tcsetattr(fd: c_int, how: c_int, t: *const Terminal) c_int;
@@ -162,6 +163,27 @@ pub fn isLocked(fd: sys.fd_t) bool {
     // F_SETLK of a read lock on all of it
     check(std.os.linux.syscall3(.fcntl, n, 6, @intFromPtr(&l))) catch |e| return e == error.EAGAIN or e == error.EACCES;
     return false;
+}
+
+// ── Running time and load ───────────────────────────────────────────────────
+
+/// Seconds since the system started, or null if it does not tell.
+pub fn uptime() ?u64 {
+    if (sys.is_linux) return (core.procfs.uptime() orelse return null) / core.procfs.hz;
+    var t: extern struct { sec: i64, usec: i64 } = undefined;
+    var n: usize = @sizeOf(@TypeOf(t));
+    if (std.c.sysctlbyname("kern.boottime", &t, &n, null, 0) != 0) return null;
+    return @intCast(@max(sys.now(.real).sec - t.sec, 0));
+}
+
+/// The load over 1, 5 and 15 minutes with two decimals.
+pub fn loadAverages() ?[3][]const u8 {
+    if (sys.is_linux) return (@import("sysinfo.zig").Load.read() catch return null).average;
+    var v: [3]f64 = undefined;
+    if (C.getloadavg(&v, 3) != 3) return null;
+    var r: [3][]const u8 = undefined;
+    for (v, &r) |x, *s| s.* = std.fmt.allocPrint(core.arena, "{d:.2}", .{x}) catch return null;
+    return r;
 }
 
 // ── What a child used ───────────────────────────────────────────────────────

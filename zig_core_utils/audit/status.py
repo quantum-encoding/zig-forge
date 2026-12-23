@@ -23,7 +23,8 @@ GROUPS = {
              "zchown zchgrp zchroot zchcon zruncon zstat ztest zreadlink zrealpath zbasename zdirname zpathchk zpwd",
     "system": "zb2sum zmd5sum zsha1sum zsha256sum zsha512sum zcksum zsum zhashsum zbase32 zbase64 zbasenc zgzip zxz zzstd "
               "zpgrep zpkill zkill znice znohup zsleep ztime zstdbuf zstty ztty zuname zarch zhostid zhostname znproc "
-              "zfree zgroups zwhoami zlogname zprintenv ztrue zfalse zsys",
+              "zfree zgroups zwhoami zlogname zprintenv ztrue zfalse zsys "
+              "zwho zusers zuptime zpinky",
 }
 DECIDE = {
     "zsudo": "Security boundary: set-id program that authenticates through PAM. Needs a design decision, not a conversion.",
@@ -31,14 +32,15 @@ DECIDE = {
     "zping": "Raw sockets: privileges, and which ICMP socket type to use.",
     "zcurl": "TLS: which trust store and TLS code; the present tool has its own HTTP path.",
     "zclip": "Talks to the desktop clipboard; also installs a program named zpaste, which clashes with paste.",
-    "zwho": "Login records: read from /var/run/utmp, which many systems no longer keep; decide what replaces it.",
-    "zusers": "Login records, as zwho.",
-    "zuptime": "Login records for the user count, as zwho.",
-    "zpinky": "Login records, as zwho.",
 }
 GAPS = {
     "zsed": ["-E counts wherever it stands; GNU applies it only to the scripts after it", "in-place editing does not keep ACLs or extended attributes",
              "matching text beyond ASCII in UTF-8 is slower than GNU's"],
+    "zwho": ["a FILE that is missing or a directory is an error; GNU's then shows nobody and succeeds (deliberate)",
+             "control characters in records are shown as ? (deliberate)",
+             "without systemd it reads /run/utmp, which Debian 13's no longer does (deliberate)", "--lookup does not ask the name server"],
+    "zusers": ["a FILE that is missing or a directory is an error; GNU's then shows nobody and succeeds (deliberate)"],
+    "zpinky": ["~/.plan and ~/.project must be plain files of that user, not links (deliberate)", "--lookup does not ask the name server"],
     "zstdbuf": ["works only for the utilities here; warns about other commands, which GNU's affects if they use C streams (deliberate)"],
     "zfree": ["needs /proc"],
     "zsys": ["memory, processor and load need /proc"],

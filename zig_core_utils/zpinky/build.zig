@@ -1,57 +1,58 @@
+//! Written by ../lib/convert-build.sh. Links no libc on Linux; see ../GUIDE.md.
 const std = @import("std");
+
+const tool = "zpinky";
+/// A shell script with the comparison tests, for tools that have no Zig ones.
+const script: ?[]const u8 = null;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // macOS has no stable system call interface, so only there libSystem is used.
+    const libc = target.result.os.tag != .linux;
+    const strip = b.option(bool, "strip", "Leave out symbols and debug information") orelse false;
 
+    const core = b.createModule(.{
+        .root_source_file = b.path("../lib/core/core.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = libc,
+        .strip = strip,
+    });
     const exe = b.addExecutable(.{
-        .name = "zpinky",
+        .name = tool,
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
-            .link_libc = true,
+            .link_libc = libc,
+            .strip = strip,
+            .imports = &.{.{ .name = "core", .module = core }},
         }),
     });
-    exe.root_module.addAnonymousImport("cstat", .{
-        .root_source_file = b.path("../lib/core/cstat.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-    });
-
     b.installArtifact(exe);
 
-    // ---- tests ----------------------------------------------------------
-    // 1. Zig unit tests for the pure formatting/parsing helpers (anchored to
-    //    documented GNU pinky behavior and the passwd(5) format).
-    const unit_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/gnu_parity_test.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    const run_unit_tests = b.addRunArtifact(unit_tests);
+    const run = b.addRunArtifact(exe);
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
+    b.step("run", "Run " ++ tool).dependOn(&run.step);
 
-    // 2. End-to-end byte-for-byte diff of the built binary against the real
-    //    GNU coreutils `pinky` (the strong external anchor). Skips cleanly if
-    //    no GNU pinky is installed.
-    const gnu_diff = b.addSystemCommand(&.{"bash"});
-    gnu_diff.addFileArg(b.path("test/gnu_diff.sh"));
-    gnu_diff.addArtifactArg(exe);
-    // Never let cached success hide a regression: always re-run the harness.
-    gnu_diff.has_side_effects = true;
-
-    const test_step = b.step("test", "Run unit tests and the GNU-parity diff");
-    test_step.dependOn(&run_unit_tests.step);
-    test_step.dependOn(&gnu_diff.step);
-    // The tests compile parts of the program and need the same module.
-    for ([_]*std.Build.Module{ unit_tests.root_module }) |m| m.addAnonymousImport("cstat", .{
-        .root_source_file = b.path("../lib/core/cstat.zig"),
+    // The tests run the built program next to the GNU one and compare results.
+    const step = b.step("test", "Run the GNU comparison tests");
+    if (script) |s| {
+        const c = b.addSystemCommand(&.{"bash"});
+        c.addFileArg(b.path(s));
+        c.addArtifactArg(exe);
+        step.dependOn(&c.step);
+        return;
+    }
+    const options = b.addOptions();
+    options.addOptionPath(tool ++ "_exe", exe.getEmittedBin());
+    const tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/gnu_parity_test.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-    });
+    }) });
+    tests.root_module.addOptions("build_options", options);
+    step.dependOn(&b.addRunArtifact(tests).step);
 }
