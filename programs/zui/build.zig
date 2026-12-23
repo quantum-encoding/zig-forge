@@ -26,7 +26,8 @@ pub fn build(b: *std.Build) void {
     });
     suite_mod.addImport("zui", mod);
     suite_mod.addImport("zraster", deps.zraster);
-    suite_mod.addImport("zraster_testing", deps.zraster_testing.?);
+    // Host-only: absent when a dependent asks for the module for a freestanding target.
+    if (deps.zraster_testing) |t| suite_mod.addImport("zraster_testing", t);
     suite_mod.addImport("goldens", goldenManifest(b, "goldens/manifest.txt"));
     suite_mod.addOptions("build_options", opts);
     const suite = b.addTest(.{ .root_module = suite_mod });

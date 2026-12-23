@@ -81,6 +81,23 @@ pub const ErrorCode = enum(u32) {
     id_in_use,
     id_out_of_range,
     limit_exceeded,
+    // Refusals zcomp makes itself, beyond what the decoder and session check.
+    /// `buffer_create`'s descriptor is not a memfd carrying F_SEAL_SHRINK.
+    buffer_not_sealed,
+    /// zcomp could not map the buffer.
+    map_failed,
+    /// `ack_configure` names no configure that is waiting for one.
+    bad_configure_serial,
+    /// A buffer was committed before the window's first configure was acknowledged.
+    not_configured,
+    /// The committed buffer is not the size the window was configured to.
+    configure_size_mismatch,
+    /// The client's buffers map more bytes than one client may.
+    mapped_bytes_exceeded,
+    /// The client sent messages faster than one client may.
+    message_rate_exceeded,
+    /// zcomp ran out of a resource serving the client.
+    no_resources,
 };
 
 pub fn code(err: ProtocolError) ErrorCode {

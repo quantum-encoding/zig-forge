@@ -165,6 +165,7 @@ zig-forge/
 | **zfont** | TrueType for the zigix GUI — hardened `glyf` reader (CoreText-anchored, fuzzed), coverage rasterizer, glyph atlas, text layout; bundles Inter and JetBrains Mono (OFL). Freestanding core. | (library) | v1 |
 | **zwp** | The zigix window protocol — message codec, every validation rule, sessions, transport interface with an in-memory fake. Freestanding core. | (library) | v1 |
 | **zui** | Pixel toolkit for zigix apps — widget tree, box layout, focus and capture, overlays, damage-driven redraw, zinc theme from TOML. Freestanding core. | (library) | v1 |
+| **zcomp** | The zigix compositor's core — serves zwp, focus and stacking, input routing, clipboard, damage-only frames on a memory backend and `/dev/gpu0`; a client library and two demos. Freestanding core; the process is in zigix-os. | (library) | v1 |
 
 ### Cross-Platform Build Artifacts
 

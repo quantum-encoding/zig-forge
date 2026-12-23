@@ -149,5 +149,7 @@ These are choices the spec leaves open, recorded here and in zigix-os's GUI_SPEC
 - Pointer coordinates and axis values are 24.8 fixed point.
 - Titles longer than 256 bytes or not UTF-8 are refused as a protocol error; control
   characters are stripped, not refused.
-- Limits on mapped bytes and message rate (§3.2 "Limits") are zcomp's: the library enforces
-  the window and buffer counts.
+- Limits on mapped bytes and message rate (§3.2 "Limits") are zcomp's (`programs/zcomp`): the
+  library enforces the window and buffer counts. `ErrorCode` carries codes for zcomp's own
+  refusals (from `buffer_not_sealed` on) after the library's.
+- A `configure` of 0×0 leaves the size to the client: a window's first one is.

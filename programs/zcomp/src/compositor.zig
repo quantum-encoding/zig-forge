@@ -1,0 +1,1227 @@
+//! The compositor (GUI_SPEC §3.2, §3.3): clients, windows, z-order, focus, input routing, the
+//! clipboard, damage and frames. It makes no system calls: buffers come through `Platform`,
+//! messages through each client's `zwp.Transport`, frames through `Backend`, and the time is
+//! an argument.
+//!
+//! The process calls `clientReadable`, `clientWritable`, `input`, `flipDone` and
+//! `outputResized` as things happen, then `tick` once per wake-up, then closes the connections
+//! `popClosed` names. `deadline` says when `tick` is next needed with nothing else happening:
+//! null while idle, so an idle desktop sleeps.
+//!
+//! A client that breaks a rule is only marked (`fail`); `sweep` tears it down at the end of the
+//! call, so no window or buffer disappears while something is walking them.
+
+const std = @import("std");
+const zwp = @import("zwp");
+const zr = @import("zraster");
+const p = zwp.protocol;
+const ErrorCode = zwp.errors.ErrorCode;
+const platform_mod = @import("platform.zig");
+const Platform = platform_mod.Platform;
+const backend_mod = @import("backend.zig");
+const Backend = backend_mod.Backend;
+const input_mod = @import("input.zig");
+const keymap = @import("keymap.zig");
+const access = @import("access.zig");
+const chrome_mod = @import("chrome.zig");
+const Chrome = chrome_mod.Chrome;
+const Rect = zr.Rect;
+const Region = zr.Region;
+const ms = std.time.ns_per_ms;
+
+pub const Limits = struct {
+    objects: zwp.Limits = .{},
+    max_clients: usize = 64,
+    /// Bytes one client's buffers may map, whole pages.
+    mapped_bytes: u64 = 256 << 20,
+    /// Messages a second one client may send, and how many at once.
+    message_rate: u32 = 4000,
+    message_burst: u32 = 8000,
+    /// Messages waiting for a client that does not read.
+    out_queue: usize = 512,
+};
+
+pub const Options = struct {
+    session_uid: u32,
+    theme: chrome_mod.Theme,
+    limits: Limits = .{},
+    /// No more than one frame per this long.
+    frame_interval_ns: u64 = std.time.ns_per_s / 60,
+    /// How long after an input event its serial still justifies a clipboard or raise request.
+    serial_lifetime_ns: u64 = 5 * std.time.ns_per_s,
+    repeat_delay_ns: u64 = 500 * ms,
+    repeat_interval_ns: u64 = 40 * ms,
+};
+
+/// A flip the device never reports is given up on after this long.
+const flip_timeout_ns: u64 = std.time.ns_per_s;
+/// Messages handled for one client per wake-up, so one client cannot hold up the rest.
+const messages_per_turn = 64;
+
+const Buffer = struct {
+    client: *Client,
+    id: u32,
+    map: platform_mod.Mapping,
+    surface: zr.Surface,
+    /// XR24: the fourth byte is not alpha.
+    is_opaque: bool,
+    /// Holders: the client's object, and every window whose current or pending buffer it is.
+    refs: u32 = 1,
+    uses: u32 = 0,
+    /// Still the client's object.
+    named: bool = true,
+};
+
+const ConfigureState = struct {
+    serial: u32,
+    /// 0×0 leaves the size to the client.
+    w: u32,
+    h: u32,
+    /// Edges that stay put when the new size is committed.
+    keep_right: bool = false,
+    keep_bottom: bool = false,
+};
+
+pub const Window = struct {
+    client: *Client,
+    id: u32,
+    title_buf: [p.max_title_bytes]u8 = undefined,
+    title_len: usize = 0,
+    /// Content corner on the output.
+    x: i32 = 0,
+    y: i32 = 0,
+    /// Content size, once a buffer was shown.
+    w: u32 = 0,
+    h: u32 = 0,
+    placed: bool = false,
+    current: ?*Buffer = null,
+
+    // Pending until commit.
+    attached: bool = false,
+    pending: ?*Buffer = null,
+    damage: Region = .{},
+    pending_min: ?p.Size = null,
+    pending_max: ?p.Size = null,
+
+    min: p.Size = .{ .width = 0, .height = 0 },
+    max: p.Size = .{ .width = 0, .height = 0 },
+
+    /// Sent, not acknowledged. At most one at a time: a newer wish waits in `want`.
+    sent: ?ConfigureState = null,
+    /// Acknowledged, not committed.
+    acked: ?ConfigureState = null,
+    want: ?struct { w: u32, h: u32, keep_right: bool, keep_bottom: bool, resizing: bool } = null,
+    told_resizing: bool = false,
+
+    /// Committed since the last frame; owed a `frame_done`.
+    frame_due: bool = false,
+    /// In the frame being flipped to.
+    frame_flying: bool = false,
+
+    pub fn title(w: *const Window) []const u8 {
+        return w.title_buf[0..w.title_len];
+    }
+    pub fn mapped(w: *const Window) bool {
+        return w.current != null;
+    }
+    pub fn content(w: *const Window) Rect {
+        return Rect.init(w.x, w.y, @intCast(w.w), @intCast(w.h));
+    }
+};
+
+const OutMessage = struct {
+    bytes: []u8,
+    fd: ?zwp.Fd = null,
+    /// A pointer_motion, and for which window: a newer one replaces it.
+    motion_for: u32 = 0,
+};
+
+const recent_serials = 32;
+
+pub const Client = struct {
+    /// The process's name for the connection, given back by `popClosed`.
+    cookie: usize,
+    conn: zwp.Transport,
+    session: zwp.ServerSession,
+    windows: std.AutoHashMapUnmanaged(u32, *Window) = .empty,
+    buffers: std.AutoHashMapUnmanaged(u32, *Buffer) = .empty,
+    mapped_bytes: u64 = 0,
+    out: std.ArrayList(OutMessage) = .empty,
+    out_serial: u32 = 0,
+    in_serial: u32 = 0,
+    recent: [recent_serials]struct { serial: u32 = 0, at: u64 = 0 } = @splat(.{}),
+    recent_next: usize = 0,
+    /// Token bucket, in messages times 1e9.
+    tokens: u128 = 0,
+    tokens_at: u64 = 0,
+    doomed: bool = false,
+    reason: ?ErrorCode = null,
+    closed: bool = false,
+};
+
+const Edges = struct {
+    left: bool = false,
+    right: bool = false,
+    top: bool = false,
+    bottom: bool = false,
+
+    fn any(e: Edges) bool {
+        return e.left or e.right or e.top or e.bottom;
+    }
+};
+
+const Grab = union(enum) {
+    none,
+    /// A button went down in this window's content: it has the pointer until all are up.
+    client: *Window,
+    move: struct { win: *Window, dx: i32, dy: i32 },
+    resize: struct { win: *Window, edges: Edges, px: i32, py: i32, w: u32, h: u32 },
+};
+
+pub const Compositor = struct {
+    allocator: std.mem.Allocator,
+    platform: Platform,
+    backend: Backend,
+    opts: Options,
+    chrome: Chrome,
+    clients: std.ArrayList(*Client) = .empty,
+    /// Bottom to top.
+    stack: std.ArrayList(*Window) = .empty,
+    focused: ?*Window = null,
+    /// The window whose content is under the pointer, or that holds the pointer.
+    hover: ?*Window = null,
+    grab: Grab = .none,
+    buttons: input_mod.KeySet = .{},
+    /// Output pixels, 24.8.
+    px: i32 = 0,
+    py: i32 = 0,
+    pointer_stale: bool = false,
+    keys: keymap.State = .{},
+    keys_down: input_mod.KeySet = .{},
+    /// Keys whose press the focused window received: it alone gets their release.
+    keys_told: input_mod.KeySet = .{},
+    repeat: ?struct { code: u16, at: u64 } = null,
+    clip_owner: ?*Client = null,
+    clip_mimes: [p.max_mime_types][p.max_mime_bytes]u8 = undefined,
+    clip_lens: [p.max_mime_types]u8 = undefined,
+    clip_n: usize = 0,
+    cursor_image: backend_mod.CursorImage,
+    cursor_custom: bool = false,
+    cursor_hidden: bool = false,
+    cursor_set_due: bool = true,
+    cursor_move_due: bool = true,
+    serial: u32 = 0,
+    damage: Region = .{},
+    history: zr.damage.History = .{},
+    flip_at: ?u64 = null,
+    next_frame_at: u64 = 0,
+    frames: u64 = 0,
+    /// The backend is gone; the process should exit.
+    lost: bool = false,
+
+    pub fn init(allocator: std.mem.Allocator, platform: Platform, backend: Backend, opts: Options) !Compositor {
+        var c = Compositor{
+            .allocator = allocator,
+            .platform = platform,
+            .backend = backend,
+            .opts = opts,
+            .chrome = try Chrome.init(allocator, opts.theme),
+            .cursor_image = backend_mod.arrow(opts.theme.scale),
+        };
+        const s = backend.size();
+        c.px = @intCast(s.w / 2 * 256);
+        c.py = @intCast(s.h / 2 * 256);
+        c.damage.add(c.screen());
+        return c;
+    }
+
+    pub fn deinit(c: *Compositor) void {
+        for (c.clients.items) |cl| cl.doomed = true;
+        c.sweep();
+        while (c.popClosed()) |_| {}
+        c.clients.deinit(c.allocator);
+        c.stack.deinit(c.allocator);
+        c.chrome.deinit();
+    }
+
+    pub fn screen(c: *const Compositor) Rect {
+        const s = c.backend.size();
+        return Rect.init(0, 0, @intCast(s.w), @intCast(s.h));
+    }
+
+    // ---- connections ------------------------------------------------------------------
+
+    pub const AddError = error{ WrongUser, TooManyClients, OutOfMemory };
+
+    /// A new connection whose SO_PEERCRED uid is `peer_uid`. On an error the caller closes it.
+    pub fn addClient(c: *Compositor, conn: zwp.Transport, cookie: usize, peer_uid: u32, now: u64) AddError!*Client {
+        if (!access.peerAllowed(peer_uid, c.opts.session_uid)) return error.WrongUser;
+        if (c.clients.items.len >= c.opts.limits.max_clients) return error.TooManyClients;
+        const cl = try c.allocator.create(Client);
+        errdefer c.allocator.destroy(cl);
+        cl.* = .{
+            .cookie = cookie,
+            .conn = conn,
+            .session = zwp.ServerSession.init(c.allocator, c.opts.limits.objects) catch return error.OutOfMemory,
+            .tokens = @as(u128, c.opts.limits.message_burst) * std.time.ns_per_s,
+            .tokens_at = now,
+        };
+        errdefer cl.session.deinit(c.allocator);
+        try c.clients.append(c.allocator, cl);
+        return cl;
+    }
+
+    /// The next connection to close, by cookie. Its client is gone after this.
+    pub fn popClosed(c: *Compositor) ?usize {
+        for (c.clients.items, 0..) |cl, i| {
+            if (!cl.closed) continue;
+            const cookie = cl.cookie;
+            _ = c.clients.orderedRemove(i);
+            cl.session.deinit(c.allocator);
+            cl.windows.deinit(c.allocator);
+            cl.buffers.deinit(c.allocator);
+            cl.out.deinit(c.allocator);
+            c.allocator.destroy(cl);
+            return cookie;
+        }
+        return null;
+    }
+
+    /// Handle what the client sent, up to a turn's worth. The process polls level-triggered,
+    /// so what is left over brings it back.
+    pub fn clientReadable(c: *Compositor, cl: *Client, now: u64) void {
+        defer c.sweep();
+        var n: usize = 0;
+        while (!cl.doomed and n < messages_per_turn) : (n += 1) {
+            var buf: [zwp.wire.max_message_size]u8 align(8) = undefined;
+            var fds: [zwp.transport.max_fds_per_datagram]zwp.Fd = undefined;
+            const r = cl.conn.recv(&buf, &fds) catch |e| switch (e) {
+                error.WouldBlock => return,
+                error.Closed => {
+                    cl.doomed = true;
+                    return;
+                },
+            };
+            c.message(cl, r, &buf, fds[0..r.fd_count], now);
+        }
+    }
+
+    fn message(c: *Compositor, cl: *Client, r: zwp.transport.Received, buf: []const u8, fds: []const zwp.Fd, now: u64) void {
+        // Until a handler takes a descriptor it is closed here, whatever goes wrong.
+        var taken = false;
+        defer if (!taken) for (fds) |fd| c.platform.close(fd);
+        if (!c.takeToken(cl, now)) return fail(cl, .message_rate_exceeded);
+        if (r.truncated) return fail(cl, .too_long);
+        if (r.fds_truncated) return fail(cl, .fd_count_mismatch);
+        if (r.len >= zwp.wire.header_size) cl.in_serial = zwp.Header.read(buf[0..zwp.wire.header_size]).serial;
+        var scratch: zwp.Scratch = .{};
+        const d = cl.session.receive(buf[0..r.len], fds.len, &scratch) catch |e| return fail(cl, zwp.errors.code(e));
+        c.request(cl, d.header.object_id, d.body, fds, &taken, now) catch |e| switch (e) {
+            error.OutOfMemory => fail(cl, .no_resources),
+        };
+    }
+
+    fn takeToken(c: *Compositor, cl: *Client, now: u64) bool {
+        const l = c.opts.limits;
+        const cap = @as(u128, l.message_burst) * std.time.ns_per_s;
+        cl.tokens = @min(cap, cl.tokens + @as(u128, now -| cl.tokens_at) * l.message_rate);
+        cl.tokens_at = @max(now, cl.tokens_at);
+        if (cl.tokens < std.time.ns_per_s) return false;
+        cl.tokens -= std.time.ns_per_s;
+        return true;
+    }
+
+    /// End this client's connection, and no other, at the end of the call.
+    fn fail(cl: *Client, code: ErrorCode) void {
+        if (cl.doomed) return;
+        cl.doomed = true;
+        cl.reason = code;
+    }
+
+    /// Tear down every client marked since the last sweep. Losing a window can move focus,
+    /// and telling the next client can fail in turn, hence the loop.
+    fn sweep(c: *Compositor) void {
+        var again = true;
+        while (again) {
+            again = false;
+            for (c.clients.items) |cl| {
+                if (!cl.doomed or cl.closed) continue;
+                cl.closed = true;
+                again = true;
+                if (cl.reason) |code| {
+                    var buf: [64]u8 = undefined;
+                    cl.out_serial +%= 1;
+                    const ev: p.Event = .{ .protocol_error = .{ .code = @intFromEnum(code), .object_id = 0, .message_serial = cl.in_serial } };
+                    zwp.transport.sendEvent(cl.conn, &buf, 0, cl.out_serial, ev, &.{}) catch {};
+                }
+                if (c.clip_owner == cl) c.clearClipboard();
+                while (true) {
+                    var it = cl.windows.valueIterator();
+                    const w = it.next() orelse break;
+                    c.destroyWindow(w.*);
+                }
+                while (true) {
+                    var it = cl.buffers.valueIterator();
+                    const b = it.next() orelse break;
+                    c.destroyBuffer(b.*);
+                }
+                for (cl.out.items) |m| c.freeMessage(m);
+                cl.out.clearRetainingCapacity();
+            }
+        }
+        if (c.pointer_stale) c.repick();
+        // Repicking sends events, which can doom a client whose queue is full.
+        for (c.clients.items) |cl| if (cl.doomed and !cl.closed) return c.sweep();
+    }
+
+    // ---- sending ----------------------------------------------------------------------
+
+    /// Queue or send an event. `fd` is closed once sent or given up on.
+    fn sendFd(c: *Compositor, cl: *Client, object: u32, ev: p.Event, fd: ?zwp.Fd) void {
+        var keep_fd = false;
+        defer if (!keep_fd) if (fd) |f| c.platform.close(f);
+        if (cl.doomed) return;
+        var buf: [zwp.wire.max_message_size]u8 = undefined;
+        cl.out_serial +%= 1;
+        const bytes = zwp.encodeEvent(&buf, object, cl.out_serial, ev) catch return fail(cl, .no_resources);
+        const one = [1]zwp.Fd{fd orelse 0};
+        const fds: []const zwp.Fd = if (fd != null) &one else &.{};
+        if (cl.out.items.len == 0) {
+            if (cl.conn.send(bytes, fds)) |_| return else |e| switch (e) {
+                error.WouldBlock => {},
+                else => {
+                    cl.doomed = true;
+                    return;
+                },
+            }
+        }
+        const motion: u32 = if (ev == .pointer_motion) object else 0;
+        if (motion != 0 and cl.out.items.len > 0) {
+            // Only the newest position matters to a client that is behind.
+            const last = &cl.out.items[cl.out.items.len - 1];
+            if (last.motion_for == motion and last.bytes.len == bytes.len) {
+                @memcpy(last.bytes, bytes);
+                return;
+            }
+        }
+        if (cl.out.items.len >= c.opts.limits.out_queue) {
+            cl.doomed = true;
+            return;
+        }
+        const copy = c.allocator.dupe(u8, bytes) catch return fail(cl, .no_resources);
+        cl.out.append(c.allocator, .{ .bytes = copy, .fd = fd, .motion_for = motion }) catch {
+            c.allocator.free(copy);
+            return fail(cl, .no_resources);
+        };
+        keep_fd = true;
+    }
+
+    fn send(c: *Compositor, cl: *Client, object: u32, ev: p.Event) void {
+        c.sendFd(cl, object, ev, null);
+    }
+
+    fn freeMessage(c: *Compositor, m: OutMessage) void {
+        c.allocator.free(m.bytes);
+        if (m.fd) |f| c.platform.close(f);
+    }
+
+    pub fn wantsWrite(cl: *const Client) bool {
+        return cl.out.items.len > 0;
+    }
+
+    /// The connection takes data again: send what waited.
+    pub fn clientWritable(c: *Compositor, cl: *Client) void {
+        defer c.sweep();
+        var n: usize = 0;
+        while (n < cl.out.items.len and !cl.doomed) {
+            const m = cl.out.items[n];
+            const one = [1]zwp.Fd{m.fd orelse 0};
+            cl.conn.send(m.bytes, if (m.fd != null) &one else &.{}) catch |e| {
+                if (e != error.WouldBlock) cl.doomed = true;
+                break;
+            };
+            c.freeMessage(m);
+            n += 1;
+        }
+        const left = cl.out.items.len - n;
+        std.mem.copyForwards(OutMessage, cl.out.items[0..left], cl.out.items[n..]);
+        cl.out.items.len = left;
+    }
+
+    fn nextSerial(c: *Compositor) u32 {
+        c.serial +%= 1;
+        if (c.serial == 0) c.serial = 1;
+        return c.serial;
+    }
+
+    /// Remember a key or button event's serial: proof the user acted in this client. Entering
+    /// or leaving with the pointer is not an act, so those serials are not remembered.
+    fn remember(cl: *Client, serial: u32, now: u64) void {
+        cl.recent[cl.recent_next] = .{ .serial = serial, .at = now };
+        cl.recent_next = (cl.recent_next + 1) % recent_serials;
+    }
+
+    /// `serial` is one this client received with a key or button event, not long ago, and the
+    /// client has the focus.
+    fn mayAct(c: *const Compositor, cl: *const Client, serial: u32, now: u64) bool {
+        const f = c.focused orelse return false;
+        if (f.client != cl or serial == 0) return false;
+        for (cl.recent) |r| {
+            if (r.serial == serial) return now -| r.at <= c.opts.serial_lifetime_ns;
+        }
+        return false;
+    }
+
+    // ---- requests ---------------------------------------------------------------------
+
+    fn request(c: *Compositor, cl: *Client, object: u32, req: p.Request, fds: []const zwp.Fd, taken: *bool, now: u64) error{OutOfMemory}!void {
+        switch (req) {
+            .hello => c.send(cl, 0, cl.session.welcome(c.opts.theme.scale, keymap.name)),
+            .window_create => |m| {
+                try cl.windows.ensureUnusedCapacity(c.allocator, 1);
+                const w = try c.allocator.create(Window);
+                errdefer c.allocator.destroy(w);
+                w.* = .{ .client = cl, .id = m.new_id };
+                try c.stack.insert(c.allocator, c.newWindowIndex(cl), w);
+                cl.windows.putAssumeCapacity(m.new_id, w);
+                c.configure(w, .{ .serial = 0, .w = 0, .h = 0 }, false);
+            },
+            .window_destroy => c.destroyWindow(cl.windows.get(object).?),
+            .set_title => |m| {
+                const w = cl.windows.get(object).?;
+                w.title_len = zwp.sanitizeTitle(m.title, &w.title_buf).len;
+                if (w.mapped()) c.addDamage(c.chrome.titleBar(w.content()));
+            },
+            .set_min_size => |m| cl.windows.get(object).?.pending_min = m,
+            .set_max_size => |m| cl.windows.get(object).?.pending_max = m,
+            .buffer_create => |m| try c.createBuffer(cl, m, fds[0]),
+            .buffer_destroy => c.destroyBuffer(cl.buffers.get(object).?),
+            .attach => |m| {
+                const w = cl.windows.get(object).?;
+                const b: ?*Buffer = if (m.buffer == 0) null else cl.buffers.get(m.buffer).?;
+                if (b) |x| use(x);
+                if (w.pending) |old| c.unuse(old);
+                w.pending = b;
+                w.attached = true;
+            },
+            .damage => |m| {
+                const w = cl.windows.get(object).?;
+                for (m.rects) |r| w.damage.add(Rect.init(r.x, r.y, r.width, r.height));
+            },
+            .commit => c.commit(cl.windows.get(object).?),
+            .ack_configure => |m| {
+                const w = cl.windows.get(object).?;
+                const s = w.sent orelse return fail(cl, .bad_configure_serial);
+                if (s.serial != m.serial) return fail(cl, .bad_configure_serial);
+                w.acked = s;
+                w.sent = null;
+            },
+            .request_raise => |m| {
+                const w = cl.windows.get(object).?;
+                if (w.mapped() and c.mayAct(cl, m.serial, now)) {
+                    c.raise(w);
+                    c.setFocus(w);
+                }
+            },
+            .clipboard_offer => |m| {
+                if (!c.mayAct(cl, m.serial, now)) return;
+                c.clip_owner = if (m.mime_types.len == 0) null else cl;
+                c.clip_n = m.mime_types.len;
+                for (m.mime_types, 0..) |mt, i| {
+                    @memcpy(c.clip_mimes[i][0..mt.len], mt);
+                    c.clip_lens[i] = @intCast(mt.len);
+                }
+                c.sendSelection(cl);
+            },
+            .clipboard_request => |m| {
+                if (!c.mayAct(cl, m.serial, now)) return;
+                const owner = c.clip_owner orelse return;
+                for (0..c.clip_n) |i| {
+                    if (!std.mem.eql(u8, c.clip_mimes[i][0..c.clip_lens[i]], m.mime)) continue;
+                    taken.* = true;
+                    c.sendFd(owner, 0, .{ .clipboard_send = .{ .mime = m.mime } }, fds[0]);
+                    return;
+                }
+            },
+            .set_cursor => |m| {
+                const h = c.hover orelse return;
+                if (h.client != cl) return;
+                if (m.buffer == 0) {
+                    c.cursor_hidden = true;
+                    c.cursor_custom = true;
+                    c.cursor_set_due = true;
+                    return;
+                }
+                const s = cl.buffers.get(m.buffer).?.surface;
+                const dim = backend_mod.cursor_dim;
+                if (s.width > dim or s.height > dim or m.hot_x < 0 or m.hot_y < 0 or m.hot_x >= s.width or m.hot_y >= s.height) {
+                    return fail(cl, .size_too_large);
+                }
+                c.cursor_image = .{ .hot_x = @intCast(m.hot_x), .hot_y = @intCast(m.hot_y) };
+                const plane = zr.Surface{ .pixels = &c.cursor_image.pixels, .width = dim, .height = dim, .stride = dim };
+                blitContent(plane, 0, 0, cl.buffers.get(m.buffer).?, plane.bounds(), .src);
+                // The image is copied, so the client may reuse the buffer at once.
+                if (cl.buffers.get(m.buffer).?.uses == 0) c.send(cl, m.buffer, .buffer_release);
+                c.cursor_hidden = false;
+                c.cursor_custom = true;
+                c.cursor_set_due = true;
+            },
+        }
+    }
+
+    // ---- buffers ----------------------------------------------------------------------
+
+    fn createBuffer(c: *Compositor, cl: *Client, m: p.BufferCreate, fd: zwp.Fd) error{OutOfMemory}!void {
+        const info = c.platform.inspect(fd) catch return fail(cl, .buffer_not_sealed);
+        if (!info.shrink_sealed) return fail(cl, .buffer_not_sealed);
+        zwp.validateBufferLayout(m, info.size) catch |e| return fail(cl, zwp.errors.code(e));
+        const page = platform_mod.page_size;
+        const start = m.offset / page * page;
+        const len = std.mem.alignForward(u64, m.offset - start + @as(u64, m.stride) * m.height, page);
+        if (len > c.opts.limits.mapped_bytes - cl.mapped_bytes) return fail(cl, .mapped_bytes_exceeded);
+        try cl.buffers.ensureUnusedCapacity(c.allocator, 1);
+        const b = try c.allocator.create(Buffer);
+        const map = c.platform.map(fd, start, @intCast(len)) catch {
+            c.allocator.destroy(b);
+            return fail(cl, .map_failed);
+        };
+        // Offsets are multiples of 4, so the pixels are aligned.
+        const px: [*]zr.Pixel = @ptrCast(@alignCast(@constCast(map.ptr) + @as(usize, @intCast(m.offset - start))));
+        const n = (@as(usize, m.height) - 1) * (m.stride / 4) + m.width;
+        b.* = .{
+            .client = cl,
+            .id = m.new_id,
+            .map = map,
+            .surface = .{ .pixels = px[0..n], .width = m.width, .height = m.height, .stride = m.stride / 4 },
+            .is_opaque = m.format == .xrgb8888,
+        };
+        cl.mapped_bytes += len;
+        cl.buffers.putAssumeCapacity(m.new_id, b);
+    }
+
+    fn unref(c: *Compositor, b: *Buffer) void {
+        b.refs -= 1;
+        if (b.refs > 0) return;
+        b.client.mapped_bytes -= b.map.len;
+        c.platform.unmap(b.map);
+        c.allocator.destroy(b);
+    }
+
+    /// The client gives the buffer up. What a window still shows of it stays mapped, and
+    /// counted, until the window shows something else.
+    fn destroyBuffer(c: *Compositor, b: *Buffer) void {
+        _ = b.client.buffers.remove(b.id);
+        b.named = false;
+        c.unref(b);
+    }
+
+    fn use(b: *Buffer) void {
+        b.refs += 1;
+        b.uses += 1;
+    }
+
+    /// No longer read for this window; released to the client when nothing else reads it.
+    fn unuse(c: *Compositor, b: *Buffer) void {
+        b.uses -= 1;
+        if (b.uses == 0 and b.named) c.send(b.client, b.id, .buffer_release);
+        c.unref(b);
+    }
+
+    // ---- windows ----------------------------------------------------------------------
+
+    fn configure(c: *Compositor, w: *Window, s: ConfigureState, resizing: bool) void {
+        var st = s;
+        st.serial = c.nextSerial();
+        w.sent = st;
+        w.told_resizing = resizing;
+        c.send(w.client, w.id, .{ .configure = .{
+            .serial = st.serial,
+            .width = st.w,
+            .height = st.h,
+            .states = .{ .activated = c.focused == w, .resizing = resizing },
+        } });
+    }
+
+    /// Send the size wanted, once the client has dealt with the last one.
+    fn pushWant(c: *Compositor, w: *Window) void {
+        const want = w.want orelse return;
+        if (w.sent != null or w.acked != null or !w.mapped()) return;
+        w.want = null;
+        if (want.w == w.w and want.h == w.h and want.resizing == w.told_resizing) return;
+        c.configure(w, .{ .serial = 0, .w = want.w, .h = want.h, .keep_right = want.keep_right, .keep_bottom = want.keep_bottom }, want.resizing);
+    }
+
+    fn commit(c: *Compositor, w: *Window) void {
+        const cl = w.client;
+        const next = if (w.attached) w.pending else w.current;
+        if (next) |b| {
+            const bw = b.surface.width;
+            const bh = b.surface.height;
+            if (w.acked) |a| {
+                if (a.w != 0 and (a.w != bw or a.h != bh)) return fail(cl, .configure_size_mismatch);
+            } else if (w.w == 0) {
+                return fail(cl, .not_configured);
+            } else if (bw != w.w or bh != w.h) {
+                return fail(cl, .configure_size_mismatch);
+            }
+        }
+        if (w.pending_min) |m| w.min = m;
+        if (w.pending_max) |m| w.max = m;
+        w.pending_min = null;
+        w.pending_max = null;
+
+        const was_mapped = w.mapped();
+        const old_outer = c.chrome.outer(w.content());
+        var whole = false;
+        if (next) |b| {
+            if (w.acked) |a| {
+                const right = w.x + @as(i32, @intCast(w.w));
+                const bottom = w.y + @as(i32, @intCast(w.h));
+                whole = b.surface.width != w.w or b.surface.height != w.h;
+                w.w = b.surface.width;
+                w.h = b.surface.height;
+                if (a.keep_right) w.x = right - @as(i32, @intCast(w.w));
+                if (a.keep_bottom) w.y = bottom - @as(i32, @intCast(w.h));
+                w.acked = null;
+            }
+        }
+        if (w.attached) {
+            const old = w.current;
+            w.current = w.pending;
+            w.pending = null;
+            w.attached = false;
+            if (old) |o| c.unuse(o);
+        }
+        const now_mapped = w.mapped();
+        if (now_mapped != was_mapped or whole) {
+            if (was_mapped) c.addDamage(old_outer);
+            if (now_mapped) {
+                if (!w.placed) c.place(w);
+                c.addDamage(c.chrome.outer(w.content()));
+            }
+            c.pointer_stale = true;
+        } else if (now_mapped) {
+            for (w.damage.slice()) |r| {
+                c.addDamage(r.intersect(Rect.init(0, 0, @intCast(w.w), @intCast(w.h))).translate(w.x, w.y));
+            }
+        }
+        w.damage.clear();
+        w.frame_due = true;
+        if (now_mapped and !was_mapped) c.focusNew(w);
+        if (was_mapped and !now_mapped) c.lose(w);
+        c.pushWant(w);
+    }
+
+    /// The first position of a window: where it covers least of the others, the first such
+    /// place in reading order.
+    fn place(c: *Compositor, w: *Window) void {
+        const s: i32 = c.opts.theme.scale;
+        const scr = c.screen();
+        const m = c.chrome.metrics;
+        const size = c.chrome.outer(w.content());
+        var best: Rect = Rect.init(24 * s, 24 * s, size.w, size.h);
+        var least: u64 = std.math.maxInt(u64);
+        var y = best.y;
+        while (y == 24 * s or y + size.h <= scr.h) : (y += 48 * s) {
+            var x: i32 = 24 * s;
+            while (x == 24 * s or x + size.w <= scr.w) : (x += 48 * s) {
+                const at = Rect.init(x, y, size.w, size.h);
+                var covered: u64 = 0;
+                for (c.stack.items) |o| {
+                    if (o != w and o.mapped()) covered += at.intersect(c.chrome.outer(o.content())).area();
+                }
+                if (covered >= least) continue;
+                least = covered;
+                best = at;
+            }
+        }
+        w.x = best.x + m.border;
+        w.y = best.y + m.border + m.title;
+        w.placed = true;
+        c.keepReachable(w);
+    }
+
+    /// The title bar stays on the output with room to grab it.
+    fn keepReachable(c: *Compositor, w: *Window) void {
+        const scr = c.screen();
+        const grip = 48 * @as(i32, c.opts.theme.scale);
+        const m = c.chrome.metrics;
+        const top = m.title + m.border;
+        w.x = std.math.clamp(w.x, @min(0, grip - @as(i32, @intCast(w.w))), @max(0, scr.w - grip));
+        w.y = std.math.clamp(w.y, top, @max(top, scr.h));
+    }
+
+    /// Where a new window goes in the stack: on top, unless another client has the focus;
+    /// then under the focused window, so a background client cannot cover it.
+    fn newWindowIndex(c: *const Compositor, cl: *const Client) usize {
+        if (c.focused) |f| if (f.client != cl) return std.mem.indexOfScalar(*Window, c.stack.items, f).?;
+        return c.stack.items.len;
+    }
+
+    /// A window appeared: it takes the focus from nobody but its own client.
+    fn focusNew(c: *Compositor, w: *Window) void {
+        const f = c.focused orelse {
+            c.raise(w);
+            return c.setFocus(w);
+        };
+        if (f.client == w.client) {
+            c.raise(w);
+            c.setFocus(w);
+        }
+    }
+
+    fn raise(c: *Compositor, w: *Window) void {
+        const i = std.mem.indexOfScalar(*Window, c.stack.items, w).?;
+        if (i + 1 == c.stack.items.len) return;
+        std.mem.rotate(*Window, c.stack.items[i..], 1);
+        if (w.mapped()) c.addDamage(c.chrome.outer(w.content()));
+        c.pointer_stale = true;
+    }
+
+    /// The window shows nothing now: it holds no focus, pointer or grab.
+    fn lose(c: *Compositor, w: *Window) void {
+        switch (c.grab) {
+            .none => {},
+            .client => |g| if (g == w) {
+                c.grab = .none;
+            },
+            .move => |g| if (g.win == w) {
+                c.grab = .none;
+            },
+            .resize => |g| if (g.win == w) {
+                c.grab = .none;
+            },
+        }
+        if (c.hover == w) c.setHover(null);
+        if (c.focused == w) {
+            var i = c.stack.items.len;
+            const next = while (i > 0) {
+                i -= 1;
+                const o = c.stack.items[i];
+                if (o != w and o.mapped() and !o.client.doomed) break o;
+            } else null;
+            c.setFocus(next);
+        }
+        c.pointer_stale = true;
+    }
+
+    fn destroyWindow(c: *Compositor, w: *Window) void {
+        if (w.mapped()) c.addDamage(c.chrome.outer(w.content()));
+        // Out of the client's table first: events for it would name a dead object.
+        _ = w.client.windows.remove(w.id);
+        if (c.hover == w) c.dropHover();
+        const focused = c.focused == w;
+        if (focused) c.endKeys();
+        c.lose(w);
+        _ = c.stack.orderedRemove(std.mem.indexOfScalar(*Window, c.stack.items, w).?);
+        if (w.current) |b| c.unuse(b);
+        if (w.pending) |b| c.unuse(b);
+        c.allocator.destroy(w);
+    }
+
+    // ---- focus ------------------------------------------------------------------------
+
+    /// Forget what the focused window was told: focus_out says every key is up.
+    fn endKeys(c: *Compositor) void {
+        c.keys_told = .{};
+        c.repeat = null;
+    }
+
+    fn alive(w: *const Window) bool {
+        return w.client.windows.get(w.id) == w;
+    }
+
+    fn setFocus(c: *Compositor, w: ?*Window) void {
+        if (c.focused == w) return;
+        const old_client = if (c.focused) |o| o.client else null;
+        if (c.focused) |o| {
+            if (alive(o)) c.send(o.client, o.id, .focus_out);
+            if (o.mapped()) c.addDamage(c.chrome.outer(o.content()));
+        }
+        c.endKeys();
+        c.focused = w;
+        if (w) |n| {
+            c.send(n.client, n.id, .focus_in);
+            if (n.client != old_client) c.sendSelection(n.client);
+            c.addDamage(c.chrome.outer(n.content()));
+        }
+    }
+
+    // ---- clipboard --------------------------------------------------------------------
+
+    /// Tell the focused client what is on offer. No other client learns of it.
+    fn sendSelection(c: *Compositor, cl: *Client) void {
+        var list: [p.max_mime_types][]const u8 = undefined;
+        for (0..c.clip_n) |i| list[i] = c.clip_mimes[i][0..c.clip_lens[i]];
+        c.send(cl, 0, .{ .selection = .{ .mime_types = list[0..c.clip_n] } });
+    }
+
+    fn clearClipboard(c: *Compositor) void {
+        c.clip_owner = null;
+        c.clip_n = 0;
+        if (c.focused) |f| c.sendSelection(f.client);
+    }
+
+    // ---- input ------------------------------------------------------------------------
+
+    pub fn input(c: *Compositor, ev: input_mod.Event, now: u64) void {
+        defer c.sweep();
+        const s = c.screen();
+        switch (ev) {
+            .motion_abs => |m| c.movePointer(@intCast(@as(u64, m.x) * @as(u32, @intCast(s.w)) >> 8), @intCast(@as(u64, m.y) * @as(u32, @intCast(s.h)) >> 8)),
+            .motion_rel => |m| c.movePointer(c.px +| m.dx *| 256, c.py +| m.dy *| 256),
+            .wheel => |m| if (c.grab == .none or c.grab == .client) if (c.hover) |h| {
+                // Up is towards the start of the content: a negative distance.
+                const click = 15 * 256 * @as(i32, c.opts.theme.scale);
+                if (m.vertical != 0) c.send(h.client, h.id, .{ .pointer_axis = .{ .axis = .vertical, .value = 0 -| m.vertical *| click } });
+                if (m.horizontal != 0) c.send(h.client, h.id, .{ .pointer_axis = .{ .axis = .horizontal, .value = m.horizontal *| click } });
+            },
+            .key => |k| if (keymap.isButton(k.code)) c.button(k.code, k.pressed, now) else c.keyChange(k.code, k.pressed, now),
+        }
+    }
+
+    fn keyChange(c: *Compositor, code: u16, pressed: bool, now: u64) void {
+        if (code >= input_mod.key_count or c.keys_down.isSet(code) == pressed) return;
+        c.keys_down.set(code, pressed);
+        c.keys.update(code, pressed);
+        if (!pressed) if (c.repeat) |r| if (r.code == code) {
+            c.repeat = null;
+        };
+        const f = c.focused orelse return;
+        if (!pressed and !c.keys_told.isSet(code)) return;
+        c.keys_told.set(code, pressed);
+        c.sendKey(f, code, if (pressed) .pressed else .released, now);
+        if (pressed and !keymap.State.isModifier(code)) c.repeat = .{ .code = code, .at = now + c.opts.repeat_delay_ns };
+    }
+
+    fn sendKey(c: *Compositor, w: *Window, code: u16, state: p.KeyState, now: u64) void {
+        const mods = c.keys.modifiers();
+        const r = keymap.resolve(code, mods);
+        const serial = c.nextSerial();
+        remember(w.client, serial, now);
+        c.send(w.client, w.id, .{ .key = .{
+            .serial = serial,
+            .keycode = code,
+            .state = state,
+            .keysym = r.keysym,
+            .modifiers = mods,
+            .utf8 = if (state == .released) "" else r.text(),
+        } });
+    }
+
+    fn movePointer(c: *Compositor, x: i32, y: i32) void {
+        const s = c.screen();
+        const nx = std.math.clamp(x, 0, s.w * 256 - 1);
+        const ny = std.math.clamp(y, 0, s.h * 256 - 1);
+        if (nx == c.px and ny == c.py) return;
+        c.px = nx;
+        c.py = ny;
+        c.cursor_move_due = true;
+        const ix = nx >> 8;
+        const iy = ny >> 8;
+        switch (c.grab) {
+            .move => |g| {
+                c.addDamage(c.chrome.outer(g.win.content()));
+                g.win.x = ix - g.dx;
+                g.win.y = iy - g.dy;
+                c.keepReachable(g.win);
+                c.addDamage(c.chrome.outer(g.win.content()));
+            },
+            .resize => c.dragResize(true),
+            .client => |w| c.sendMotion(w),
+            .none => {
+                const before = c.hover;
+                c.repick();
+                if (c.hover) |h| if (h == before) c.sendMotion(h);
+            },
+        }
+    }
+
+    fn localX(c: *const Compositor, w: *const Window) i32 {
+        return c.px -| w.x *| 256;
+    }
+    fn localY(c: *const Compositor, w: *const Window) i32 {
+        return c.py -| w.y *| 256;
+    }
+
+    fn sendMotion(c: *Compositor, w: *Window) void {
+        c.send(w.client, w.id, .{ .pointer_motion = .{ .x = c.localX(w), .y = c.localY(w) } });
+    }
+
+    fn dragResize(c: *Compositor, resizing: bool) void {
+        const g = c.grab.resize;
+        const w = g.win;
+        const dx = (c.px >> 8) - g.px;
+        const dy = (c.py >> 8) - g.py;
+        var nw: i64 = g.w;
+        var nh: i64 = g.h;
+        if (g.edges.right) nw += dx;
+        if (g.edges.left) nw -= dx;
+        if (g.edges.bottom) nh += dy;
+        if (g.edges.top) nh -= dy;
+        const least = 64 * @as(u32, c.opts.theme.scale);
+        w.want = .{
+            .w = limit(nw, w.min.width, w.max.width, least),
+            .h = limit(nh, w.min.height, w.max.height, least),
+            .keep_right = g.edges.left,
+            .keep_bottom = g.edges.top,
+            .resizing = resizing,
+        };
+        c.pushWant(w);
+    }
+
+    /// `v` within the client's limits (0: none), the compositor's own least size, and what a
+    /// buffer can be.
+    fn limit(v: i64, min: u32, max: u32, least: u32) u32 {
+        const lo = @max(min, least);
+        const hi = @max(lo, if (max == 0) p.max_dimension else max);
+        return @intCast(std.math.clamp(v, lo, @min(hi, p.max_dimension)));
+    }
+
+    const Hit = struct { win: *Window, part: union(enum) { content, title, edge: Edges } };
+
+    fn hitTest(c: *const Compositor) ?Hit {
+        const x = c.px >> 8;
+        const y = c.py >> 8;
+        var i = c.stack.items.len;
+        while (i > 0) {
+            i -= 1;
+            const w = c.stack.items[i];
+            if (!w.mapped()) continue;
+            const r = w.content();
+            if (r.contains(x, y)) return .{ .win = w, .part = .content };
+            const m = c.chrome.metrics;
+            const o = c.chrome.outer(r);
+            if (!o.inset(-m.grip).contains(x, y)) continue;
+            // Near a corner both edges move.
+            const near = m.corner;
+            var e: Edges = .{
+                .left = x < r.x,
+                .right = x >= r.right(),
+                .top = y < o.y + m.border,
+                .bottom = y >= r.bottom(),
+            };
+            if (!e.any()) return .{ .win = w, .part = .title };
+            if (e.left or e.right) {
+                if (y < o.y + near) e.top = true;
+                if (y >= o.bottom() - near) e.bottom = true;
+            }
+            if (e.top or e.bottom) {
+                if (x < o.x + near) e.left = true;
+                if (x >= o.right() - near) e.right = true;
+            }
+            return .{ .win = w, .part = .{ .edge = e } };
+        }
+        return null;
+    }
+
+    fn button(c: *Compositor, code: u16, pressed: bool, now: u64) void {
+        if (code >= input_mod.key_count or c.buttons.isSet(code) == pressed) return;
+        const first = c.buttons.count() == 0;
+        c.buttons.set(code, pressed);
+        if (pressed and first and c.grab == .none) {
+            const hit = c.hitTest() orelse return;
+            const w = hit.win;
+            c.raise(w);
+            c.setFocus(w);
+            switch (hit.part) {
+                .content => {
+                    c.setHover(w);
+                    c.grab = .{ .client = w };
+                },
+                .title => if (code == input_mod.btn_left) {
+                    c.grab = .{ .move = .{ .win = w, .dx = (c.px >> 8) - w.x, .dy = (c.py >> 8) - w.y } };
+                },
+                .edge => |e| if (code == input_mod.btn_left) {
+                    c.grab = .{ .resize = .{ .win = w, .edges = e, .px = c.px >> 8, .py = c.py >> 8, .w = w.w, .h = w.h } };
+                },
+            }
+        }
+        switch (c.grab) {
+            .client => |w| {
+                const serial = c.nextSerial();
+                remember(w.client, serial, now);
+                c.send(w.client, w.id, .{ .pointer_button = .{ .serial = serial, .button = code, .state = if (pressed) .pressed else .released } });
+            },
+            .resize => if (c.buttons.count() == 0) c.dragResize(false),
+            else => {},
+        }
+        if (c.buttons.count() == 0 and c.grab != .none) {
+            c.grab = .none;
+            c.pointer_stale = true;
+        }
+    }
+
+    /// Find the window under the pointer again, unless one holds it.
+    fn repick(c: *Compositor) void {
+        c.pointer_stale = false;
+        if (c.grab != .none) return;
+        const hit = c.hitTest();
+        c.setHover(if (hit) |h| (if (h.part == .content) h.win else null) else null);
+    }
+
+    fn setHover(c: *Compositor, w: ?*Window) void {
+        if (c.hover == w) return;
+        if (c.hover) |o| c.send(o.client, o.id, .{ .pointer_leave = .{ .serial = c.nextSerial() } });
+        c.dropHover();
+        c.hover = w;
+        if (w) |n| c.send(n.client, n.id, .{ .pointer_enter = .{ .serial = c.nextSerial(), .x = c.localX(n), .y = c.localY(n) } });
+    }
+
+    /// The pointer left a window: its cursor goes with it.
+    fn dropHover(c: *Compositor) void {
+        c.hover = null;
+        if (!c.cursor_custom) return;
+        c.cursor_image = backend_mod.arrow(c.opts.theme.scale);
+        c.cursor_custom = false;
+        c.cursor_hidden = false;
+        c.cursor_set_due = true;
+    }
+
+    // ---- frames -----------------------------------------------------------------------
+
+    fn addDamage(c: *Compositor, r: Rect) void {
+        c.damage.add(r.intersect(c.screen()));
+    }
+
+    /// The last presented frame is on screen, at `at` (CLOCK_MONOTONIC).
+    pub fn flipDone(c: *Compositor, at: u64) void {
+        defer c.sweep();
+        if (c.flip_at == null) return;
+        c.flip_at = null;
+        for (c.stack.items) |w| if (w.frame_flying) {
+            w.frame_flying = false;
+            c.send(w.client, w.id, .{ .frame_done = .{ .timestamp_ns = at } });
+        };
+    }
+
+    pub fn flipPending(c: *const Compositor) bool {
+        return c.flip_at != null;
+    }
+
+    /// The backend's size changed (its buffers are new).
+    pub fn outputResized(c: *Compositor) void {
+        defer c.sweep();
+        c.history.reset();
+        c.damage.clear();
+        c.damage.add(c.screen());
+        const s = c.screen();
+        c.px = @min(c.px, s.w * 256 - 1);
+        c.py = @min(c.py, s.h * 256 - 1);
+        c.cursor_move_due = true;
+        for (c.stack.items) |w| if (w.placed) c.keepReachable(w);
+        c.pointer_stale = true;
+    }
+
+    fn anyDue(c: *const Compositor) bool {
+        for (c.stack.items) |w| if (w.frame_due) return true;
+        return false;
+    }
+
+    /// When `tick` has something to do if nothing else happens first; null: never.
+    pub fn deadline(c: *const Compositor) ?u64 {
+        var at: ?u64 = null;
+        const work = !c.damage.isEmpty() or c.anyDue();
+        if (work) at = if (c.flip_at) |f| f + flip_timeout_ns else c.next_frame_at;
+        if (c.cursor_set_due or c.cursor_move_due) at = @min(at orelse c.next_frame_at, c.next_frame_at);
+        if (c.repeat) |r| at = @min(at orelse r.at, r.at);
+        return at;
+    }
+
+    /// Once per wake-up, after its events: key repeat, the cursor, a frame if one is due.
+    pub fn tick(c: *Compositor, now: u64) void {
+        defer c.sweep();
+        if (c.repeat) |*r| if (now >= r.at) {
+            r.at = now + c.opts.repeat_interval_ns;
+            const code = r.code;
+            if (c.focused) |f| c.sendKey(f, code, .repeated, now);
+        };
+        if (c.cursor_move_due) c.cursor_move_due = !c.backend.moveCursor(c.px >> 8, c.py >> 8);
+        if (c.cursor_set_due) c.cursor_set_due = !c.backend.setCursor(if (c.cursor_hidden) null else &c.cursor_image);
+        if (c.cursor_move_due or c.cursor_set_due) c.next_frame_at = @max(c.next_frame_at, now + ms);
+        if (c.flip_at) |f| {
+            if (now -| f < flip_timeout_ns) return;
+            c.flipDone(now);
+        }
+        if (now < c.next_frame_at) return;
+        if (c.damage.isEmpty()) {
+            if (!c.anyDue()) return;
+            // Commits that changed nothing visible are still paced like frames.
+            c.next_frame_at = now + c.opts.frame_interval_ns;
+            for (c.stack.items) |w| if (w.frame_due) {
+                w.frame_due = false;
+                c.send(w.client, w.id, .{ .frame_done = .{ .timestamp_ns = now } });
+            };
+            return;
+        }
+        c.next_frame_at = now + c.opts.frame_interval_ns;
+        const f = c.backend.acquire();
+        const region = c.history.repaint(&c.damage, f.age, c.screen());
+        c.paint(f.surface, &region);
+        c.backend.present(&region) catch |e| switch (e) {
+            // The damage is kept, so the next frame repaints it.
+            error.Busy => return,
+            error.Lost => {
+                c.lost = true;
+                return;
+            },
+        };
+        c.history.push(&c.damage);
+        c.damage.clear();
+        c.flip_at = now;
+        c.frames += 1;
+        for (c.stack.items) |w| {
+            w.frame_flying = w.frame_due;
+            w.frame_due = false;
+        }
+    }
+
+    // ---- painting ---------------------------------------------------------------------
+
+    /// Repaint `region` bottom to top, starting at the topmost window whose opaque content
+    /// hides everything below it.
+    pub fn paint(c: *Compositor, s: zr.Surface, region: *const Region) void {
+        for (region.slice()) |r| {
+            var from: usize = 0;
+            var i = c.stack.items.len;
+            while (i > 0) {
+                i -= 1;
+                const w = c.stack.items[i];
+                if (w.current) |b| if (b.is_opaque and w.content().containsRect(r)) {
+                    from = i;
+                    break;
+                };
+            } else c.chrome.ground(s, r);
+            for (c.stack.items[from..]) |w| c.paintWindow(w, s, r);
+        }
+    }
+
+    /// Every pixel from scratch, with no shortcut: what `paint` must agree with.
+    pub fn paintReference(c: *Compositor, s: zr.Surface) void {
+        c.chrome.ground(s, s.bounds());
+        for (c.stack.items) |w| c.paintWindow(w, s, s.bounds());
+    }
+
+    fn paintWindow(c: *Compositor, w: *Window, s: zr.Surface, clip: Rect) void {
+        const b = w.current orelse return;
+        const r = w.content();
+        if (c.chrome.outer(r).intersect(clip).isEmpty()) return;
+        c.chrome.frame(s, clip, r, w.title(), c.focused == w);
+        blitContent(s, w.x, w.y, b, clip, .over);
+    }
+};
+
+/// A client's pixels onto `s`. The buffer is shared memory the client can change at any time:
+/// every pixel is read once, and no value it can hold is unsafe.
+fn blitContent(s: zr.Surface, x: i32, y: i32, b: *const Buffer, clip: Rect, op: zr.ops.Op) void {
+    const src = b.surface;
+    if (!b.is_opaque) return zr.ops.blit(.simd, s, x, y, src, src.bounds(), clip, op);
+    const at = zr.ops.placement(x, y, @intCast(src.width), @intCast(src.height), clip, s.bounds()) orelse return;
+    const n: usize = @intCast(at.r.w);
+    var row: u32 = 0;
+    while (row < at.r.h) : (row += 1) {
+        const to = s.row(@as(u32, @intCast(at.r.y)) + row)[@intCast(at.r.x)..][0..n];
+        const from = src.row(at.sy + row)[at.sx..][0..n];
+        for (to, from) |*d, v| d.* = v | 0xff00_0000;
+    }
+}

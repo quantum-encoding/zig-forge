@@ -1,0 +1,41 @@
+# The Phase 4 exit test, as one script: `zig build test` plays it on the memory backend and
+# makes the goldens; zigix-os `tools/zcomp-exit-test.py` plays it into QEMU and compares the
+# display with them. The output is 1280x800; positions are output pixels.
+#
+#   to X Y          move the pointer
+#   down / up       the left button
+#   type TEXT       type text; enter: the Enter key
+#   output W H      the display changes size (no `to` after it: positions are for 1280x800)
+#   shot NAME       everything settled, the display must be goldens/session-NAME
+shot start
+type first note
+enter
+type Second, with Shift!
+enter
+shot typed
+to 615 182
+down
+up
+down
+up
+shot focus
+to 500 40
+down
+to 400 100
+to 250 170
+up
+shot moved
+to 440 364
+down
+to 500 400
+to 560 444
+up
+shot resized
+to 100 70
+down
+up
+type raised
+enter
+shot raised
+output 900 700
+shot output

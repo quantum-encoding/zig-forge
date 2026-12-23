@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Break one rule at a time, run the suite, record what turned red.
+
+    python3 -I tools/mutate.py <zig> <empty work dir> [mutation-id ...]
+
+Works on a copy of this program and its path dependencies in the work dir, so the tree is
+never touched. Each mutation replaces one exact snippet (it must occur exactly once), runs
+`zig build test -Dquick` (fewer seeds, no scale 2 session, no freestanding check) and collects the tests that failed. A mutation that
+does not compile is invalid, not caught. Prints a Markdown table for MUTATIONS.md. Exit 1 if
+any mutation left the suite green or did not compile.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEPS = ["zcomp", "zwp", "zraster", "zfont", "zui", "zig_toml", "zig_tui", "zig-qrcode"]
+C, G, I, A, K = ("src/%s.zig" % n for n in ("compositor", "gpu", "input", "access", "keymap"))
+
+
+def m(id, what, file, find, replace=""):
+    return {"id": id, "what": what, "file": file, "find": find, "replace": replace}
+
+
+MUTATIONS = [
+    # ---- access and framing ----
+    m("peer-uid", "any uid may connect", C,
+      "        if (!access.peerAllowed(peer_uid, c.opts.session_uid)) return error.WrongUser;\n",
+      "        if (peer_uid > 1 << 30) return error.WrongUser;\n"),
+    m("peer-root", "root may connect", A, "    return peer_uid == session_uid;",
+      "    return peer_uid == session_uid or peer_uid == 0;"),
+    m("dir-mode", "the socket directory's mode is not checked", A,
+      "    if (mode & 0o7777 != 0o700) return error.WrongMode;\n"),
+    m("dir-owner", "the socket directory may be anyone's", A,
+      "    if (owner != session_uid) return error.WrongOwner;\n", "    if (owner > session_uid + 5000) return error.WrongOwner;\n"),
+    m("dir-symlink", "the socket directory may be a symlink", A,
+      "    if (mode & s_ifmt != s_ifdir) return error.NotADirectory;\n"),
+    m("fd-leak", "descriptors of a refused message stay open", C,
+      "        defer if (!taken) for (fds) |fd| c.platform.close(fd);\n",
+      "        defer if (!taken and !cl.doomed) for (fds) |fd| c.platform.close(fd);\n"),
+    m("error-continues", "a protocol error does not disconnect", C,
+      "|e| return fail(cl, zwp.errors.code(e));\n        c.request(", "return;\n        c.request("),
+    # ---- buffers ----
+    m("seal", "F_SEAL_SHRINK is not required", C,
+      "        if (!info.shrink_sealed) return fail(cl, .buffer_not_sealed);\n"),
+    m("layout", "a buffer is not checked against its memfd's size", C,
+      "        zwp.validateBufferLayout(m, info.size) catch |e| return fail(cl, zwp.errors.code(e));\n"),
+    m("offset-in-page", "a buffer's offset inside its page is ignored", C,
+      "@as(usize, @intCast(m.offset - start))));\n", "@as(usize, @intCast((m.offset - start) * 0))));\n"),
+    m("release-early", "buffer_release is sent at attach", C,
+      "                if (b) |x| use(x);\n",
+      "                if (b) |x| use(x);\n                if (b != null) c.send(cl, m.buffer, .buffer_release);\n"),
+    m("release-never", "buffer_release is never sent", C,
+      "        if (b.uses == 0 and b.named) c.send(b.client, b.id, .buffer_release);\n"),
+    m("release-dead", "a destroyed buffer is released to the client", C,
+      "        if (b.uses == 0 and b.named) c.send", "        if (b.uses == 0) c.send"),
+    m("xrgb-alpha", "XR24's fourth byte is taken as alpha", C,
+      "            .is_opaque = m.format == .xrgb8888,\n", "            .is_opaque = false,\n"),
+    # ---- commits and configure ----
+    m("commit-atomic", "damage takes effect before the commit", C,
+      "                for (m.rects) |r| w.damage.add(Rect.init(r.x, r.y, r.width, r.height));\n",
+      "                for (m.rects) |r| w.damage.add(Rect.init(r.x, r.y, r.width, r.height));\n                c.addDamage(w.content());\n"),
+    m("size-mismatch", "a commit need not match the acknowledged size", C,
+      "                if (a.w != 0 and (a.w != bw or a.h != bh)) return fail(cl, .configure_size_mismatch);\n",
+      "                _ = a;\n"),
+    m("size-unasked", "a client may change its size unasked", C,
+      "            } else if (bw != w.w or bh != w.h) {\n", "            } else if (bw == 0) {\n"),
+    m("not-configured", "a buffer may come before the first ack", C,
+      "            } else if (w.w == 0) {\n", "            } else if (bw == 0) {\n"),
+    m("ack-serial", "any serial acknowledges", C,
+      "                if (s.serial != m.serial) return fail(cl, .bad_configure_serial);\n", "                _ = m;\n"),
+    m("configure-flood", "a configure per pointer motion", C,
+      "        if (w.sent != null or w.acked != null or !w.mapped()) return;\n", "        if (!w.mapped()) return;\n"),
+    m("anchor", "a resize from the left moves the right edge", C,
+      "                if (a.keep_right) w.x = right - @as(i32, @intCast(w.w));\n", "                _ = right;\n"),
+    m("min-size", "the client's minimum size is ignored", C, "        const lo = @max(min, least);\n",
+      "        _ = min;\n        const lo = least;\n"),
+    # ---- focus and input ----
+    m("focus-steal", "a new window takes the focus", C, "        if (f.client == w.client) {\n",
+      "        if (f.client == w.client or w.mapped()) {\n"),
+    m("cover", "a background client's new window goes on top", C,
+      "        if (c.focused) |f| if (f.client != cl) return std.mem.indexOfScalar(*Window, c.stack.items, f).?;\n",
+      "        _ = cl;\n"),
+    m("raise-any", "any client may raise itself", C,
+      "                if (w.mapped() and c.mayAct(cl, m.serial, now)) {\n", "                _ = m;\n                if (w.mapped()) {\n"),
+    m("serial-client", "another client's serial counts", C,
+      "        if (f.client != cl or serial == 0) return false;\n        for (cl.recent)", "        if (serial == 0 or cl.closed) return false;\n        for (f.client.recent)"),
+    m("serial-age", "an old serial counts for ever", C,
+      "return now -| r.at <= c.opts.serial_lifetime_ns;", "return now >= r.at;"),
+    m("serial-hover", "moving the pointer in is a user action", C,
+      "        if (w) |n| c.send(n.client, n.id, .{ .pointer_enter = .{ .serial = c.nextSerial(),",
+      "        if (w) |n| remember(n.client, c.serial + 1, 1 << 40);\n        if (w) |n| c.send(n.client, n.id, .{ .pointer_enter = .{ .serial = c.nextSerial(),"),
+    m("keys-to-hover", "keys go to the window under the pointer", C,
+      "        const f = c.focused orelse return;\n        if (!pressed and", "        const f = c.hover orelse c.focused orelse return;\n        if (!pressed and"),
+    m("release-leak", "a release goes to a window that never saw the press", C,
+      "        if (!pressed and !c.keys_told.isSet(code)) return;\n"),
+    m("repeat-leak", "a held key goes on repeating into the next window", C,
+      "        c.keys_told = .{};\n        c.repeat = null;\n", "        c.keys_told = .{};\n"),
+    m("grab-lost", "a second button's release ends the pointer grab", C,
+      "        if (c.buttons.count() == 0 and c.grab != .none) {\n", "        if (!pressed and c.grab != .none) {\n"),
+    m("click-through", "a click reaches a covered window", C,
+      "            if (r.contains(x, y)) return .{ .win = w, .part = .content };\n",
+      "            if (r.contains(x, y) and (i == 0 or c.focused != w)) return .{ .win = w, .part = .content };\n"),
+    # ---- clipboard and cursor ----
+    m("clip-read", "a background client may read the clipboard", C,
+      "                if (!c.mayAct(cl, m.serial, now)) return;\n                const owner",
+      "                const owner"),
+    m("clip-set", "a background client may set the clipboard", C,
+      "                if (!c.mayAct(cl, m.serial, now)) return;\n                c.clip_owner", "                c.clip_owner"),
+    m("clip-stale", "the clipboard outlives its owner", C,
+      "                if (c.clip_owner == cl) c.clearClipboard();\n",
+      "                if (c.clip_owner == cl) c.clip_owner = null;\n"),
+    m("cursor-anywhere", "a client may set the cursor from outside", C,
+      "                if (h.client != cl) return;\n", "                _ = h;\n"),
+    m("cursor-stays", "a client's cursor stays after the pointer leaves", C,
+      "        if (!c.cursor_custom) return;\n", "        if (c.cursor_custom) return;\n"),
+    # ---- limits ----
+    m("limit-bytes", "mapped bytes are not limited", C,
+      "        if (len > c.opts.limits.mapped_bytes - cl.mapped_bytes) return fail(cl, .mapped_bytes_exceeded);\n"),
+    m("limit-bytes-shown", "a shown buffer's bytes are given back when destroyed", C,
+      "        b.named = false;\n        c.unref(b);", "        b.named = false;\n        if (b.refs > 1) {\n            b.client.mapped_bytes -= b.map.len;\n            b.client = b.client;\n            b.map.len = 0;\n        }\n        c.unref(b);"),
+    m("limit-rate", "the message rate is not limited", C,
+      "        if (!c.takeToken(cl, now)) return fail(cl, .message_rate_exceeded);\n", "        _ = c.takeToken(cl, now);\n"),
+    m("limit-queue", "a client that does not read is queued for without end", C,
+      "        if (cl.out.items.len >= c.opts.limits.out_queue) {\n", "        if (cl.out.items.len >= 1 << 20) {\n"),
+    m("limit-turn", "one client may hold the loop", C, "while (!cl.doomed and n < messages_per_turn)", "while (!cl.doomed)"),
+    # ---- frames ----
+    m("age", "a two-frame-old buffer gets only the newest damage", C,
+      "c.history.repaint(&c.damage, f.age, c.screen())", "c.history.repaint(&c.damage, @min(f.age, 1), c.screen())"),
+    m("move-damage", "a moved window leaves its old place on screen", C,
+      "                c.addDamage(c.chrome.outer(g.win.content()));\n                g.win.x", "                g.win.x"),
+    m("focus-damage", "a window losing the focus keeps its bright border", C,
+      "            if (o.mapped()) c.addDamage(c.chrome.outer(o.content()));\n"),
+    m("occlusion", "a see-through window hides what is below", C,
+      "if (b.is_opaque and w.content().containsRect(r))", "if (b.refs > 0 and w.content().containsRect(r))"),
+    m("pace", "frames are not paced", C,
+      "            c.next_frame_at = now + c.opts.frame_interval_ns;\n            for", "            for"),
+    m("busy-drop", "damage is dropped when the device is busy", C,
+      "            error.Busy => return,\n", "            error.Busy => {\n                c.damage.clear();\n                return;\n            },\n"),
+    m("frame-early", "frame_done is sent before the flip", C, "        c.flip_at = now;\n", "        c.flip_at = now;\n        defer c.flipDone(now);\n"),
+    # ---- gpu ----
+    m("gpu-rects", "the last damage rectangle is not transferred", G, ".nrects = n, .rects", ".nrects = @max(1, n - 1), .rects"),
+    m("gpu-age", "the other buffer does not age", G,
+      "        if (g.buffers[other].age != 0) g.buffers[other].age +|= 1;\n"),
+    m("gpu-resize-leak", "a resize never lets go of the old buffers", G,
+      "        for (old) |b| drop(g.dev, b);\n        return true;", "        _ = old;\n        return true;"),
+    m("gpu-format", "scanout buffers are imported with alpha", G, "        const buffers = try pair(dev, size, abi.format_xrgb);\n", "        const buffers = try pair(dev, size, abi.format_argb);\n"),
+    m("gpu-busy", "a full queue counts as a lost device", G, "            error.Again => return error.Busy,\n", "            error.Again => return error.Lost,\n"),
+    # ---- input and keymap ----
+    m("syn-dropped", "events after SYN_DROPPED are believed", I, "                d.dropping = true;\n"),
+    m("motion-order", "a button comes before the motion it came with", I, "        d.keys[d.n_keys] = .{ .key = .{ .code = code, .pressed = pressed } };\n        d.n_keys += 1;\n        return if (d.n_keys == max_keys)", "        d.keys[d.n_keys] = .{ .key = .{ .code = code, .pressed = pressed } };\n        d.n_keys += 1;\n        return if (d.n_keys > 0)"),
+    m("caps-digits", "Caps Lock shifts digits", K, "(letter and m.caps_lock)", "(m.caps_lock and (letter or c < 0x61))"),
+    m("ctrl-text", "Control does not change the text", K, "    if (m.ctrl) cp = control(cp);\n", "    if (m.ctrl and cp == 0) cp = control(cp);\n"),
+]
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    zig, work, only = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), sys.argv[3:]
+    skip = shutil.ignore_patterns(".zig-cache*", "zig-out", "zig-pkg")
+    for d in DEPS:
+        shutil.copytree(os.path.join(os.path.dirname(HERE), d), os.path.join(work, d), ignore=skip, dirs_exist_ok=True)
+    root = os.path.join(work, "zcomp")
+
+    def run():
+        r = subprocess.run([zig, "build", "test", "-j2", "-Dquick"], cwd=root, capture_output=True, text=True, timeout=1200)
+        out = r.stdout + r.stderr
+        return r.returncode, out, sorted(set(re.findall(r"error: '(?:[\w.]*\.)?test\.(.+?)' (?:failed|terminated|leaked|logged|timed)", out)))
+
+    code, out, _ = run()
+    if code != 0:
+        sys.exit("the suite is red before any mutation:\n" + out[-3000:])
+    print("| mutation | what breaks | tests that turned red |\n|---|---|---|", flush=True)
+    bad = n = 0
+    for mu in MUTATIONS:
+        if only and mu["id"] not in only:
+            continue
+        n += 1
+        path = os.path.join(root, mu["file"])
+        src = open(path).read()
+        if src.count(mu["find"]) != 1:
+            print("| `%s` | %s | **INVALID: snippet occurs %d times** |" % (mu["id"], mu["what"], src.count(mu["find"])), flush=True)
+            bad += 1
+            continue
+        try:
+            open(path, "w").write(src.replace(mu["find"], mu["replace"]))
+            try:
+                code, out, red = run()
+            except subprocess.TimeoutExpired:
+                code, out, red = 1, "", ["(the suite hung)"]
+        finally:
+            open(path, "w").write(src)
+        if "compilation error" in out:
+            err = re.search(r"error: .*", out)
+            verdict = "**INVALID: does not compile** " + (err.group(0) if err else "")
+            bad += 1
+        elif code == 0:
+            verdict = "**NONE: survived**"
+            bad += 1
+        else:
+            verdict = "; ".join(red[:3]) + (" (+%d)" % (len(red) - 3) if len(red) > 3 else "") if red else "(crashed)"
+        print("| `%s` | %s | %s |" % (mu["id"], mu["what"], verdict), flush=True)
+    print("\n%d of %d mutations red" % (n - bad, n))
+    sys.exit(1 if bad else 0)
+
+
+main()

@@ -1,0 +1,18 @@
+.{
+    .name = .zcomp,
+    .version = "0.1.0",
+    .fingerprint = 0x9f0ebf55efbf83ef,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "README.md",
+    },
+    .dependencies = .{
+        .zraster = .{ .path = "../zraster" },
+        .zfont = .{ .path = "../zfont" },
+        .zwp = .{ .path = "../zwp" },
+        .zui = .{ .path = "../zui" },
+    },
+}

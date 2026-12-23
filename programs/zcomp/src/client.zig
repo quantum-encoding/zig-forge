@@ -1,0 +1,234 @@
+//! The client side of zwp for a zui program: one window, two shared buffers, the configure and
+//! frame rules, and input turned into zui events. System calls are behind `zwp.Transport` and
+//! `Shm`, so the same code runs in the tests and on zigix. A separate module: a program that
+//! uses it links none of the compositor.
+
+const std = @import("std");
+const zwp = @import("zwp");
+const zr = @import("zraster");
+const zui = @import("zui");
+const p = zwp.protocol;
+
+/// A memfd sealed against shrinking, mapped writable. The descriptor goes to zcomp.
+pub const Memory = struct { fd: zwp.Fd, bytes: []align(4096) u8 };
+
+pub const Shm = struct {
+    ptr: *anyopaque,
+    vtable: *const VTable,
+
+    pub const VTable = struct {
+        create: *const fn (*anyopaque, len: usize) error{OutOfMemory}!Memory,
+        /// Close the descriptor; the mapping stays.
+        closeFd: *const fn (*anyopaque, zwp.Fd) void,
+        unmap: *const fn (*anyopaque, []align(4096) u8) void,
+    };
+};
+
+pub const Error = zwp.ProtocolError || zwp.transport.SendRequestError || error{
+    /// zcomp ended the connection; `App.refused` has its reason, if it gave one.
+    Disconnected,
+    InvalidSize,
+};
+
+pub const Options = struct {
+    title: []const u8,
+    name: []const u8,
+    /// Logical pixels.
+    width: u32,
+    height: u32,
+    min_width: u32 = 0,
+    min_height: u32 = 0,
+    /// Called when the window gains or loses the keyboard.
+    on_focus: ?*const fn (*anyopaque, bool) void = null,
+    /// Sees each press before the widgets do; true keeps it from them.
+    on_key: ?*const fn (*anyopaque, zui.event.Key) bool = null,
+    ctx: *anyopaque = undefined,
+};
+
+const Buffer = struct {
+    id: u32 = 0,
+    bytes: []align(4096) u8 = &.{},
+    surface: zr.Surface = undefined,
+    free: bool = true,
+    /// Where it differs from the picture in `App.shadow`.
+    stale: zr.Region = .{},
+};
+
+const window_id = 1;
+
+pub const App = struct {
+    allocator: std.mem.Allocator,
+    conn: zwp.Transport,
+    shm: Shm,
+    session: zwp.ClientSession,
+    opts: Options,
+    ui: *zui.Ui,
+    scale: u32 = 1,
+    serial: u32 = 0,
+    next_id: u32 = window_id + 1,
+    buffers: [2]Buffer = .{ .{}, .{} },
+    /// The window's picture; the damage of each frame is copied into the buffer sent.
+    shadow: ?zr.Surface = null,
+    configured: ?p.Configure = null,
+    frame_pending: bool = false,
+    px: f32 = 0,
+    py: f32 = 0,
+    /// Frames zcomp has shown.
+    shown: u64 = 0,
+    refused: ?u32 = null,
+
+    /// `ui` is initialised already, at scale 1; the scale zcomp gives replaces it.
+    pub fn init(allocator: std.mem.Allocator, conn: zwp.Transport, shm: Shm, ui: *zui.Ui, opts: Options) !App {
+        var a = App{
+            .allocator = allocator,
+            .conn = conn,
+            .shm = shm,
+            .session = try zwp.ClientSession.init(allocator, .{ .max_windows = 1, .max_buffers = 4 }),
+            .opts = opts,
+            .ui = ui,
+        };
+        errdefer a.session.deinit(allocator);
+        try a.request(0, .{ .hello = .{ .protocol_version = p.version_max, .client_name = opts.name } }, &.{});
+        return a;
+    }
+
+    pub fn deinit(a: *App) void {
+        for (&a.buffers) |*b| if (b.bytes.len > 0) a.shm.vtable.unmap(a.shm.ptr, b.bytes);
+        if (a.shadow) |*s| s.deinit(a.allocator);
+        a.session.deinit(a.allocator);
+    }
+
+    fn request(a: *App, object: u32, req: p.Request, fds: []const zwp.Fd) Error!void {
+        var buf: [zwp.wire.max_message_size]u8 = undefined;
+        a.serial +%= 1;
+        try a.session.sent(object, req);
+        zwp.transport.sendRequest(a.conn, &buf, object, a.serial, req, fds) catch |e| return if (e == error.Closed) error.Disconnected else e;
+    }
+
+    /// Handle every message waiting, then draw if there is something to draw and zcomp is
+    /// ready for it. Call when the connection is readable, and after changing the ui.
+    pub fn turn(a: *App) Error!void {
+        while (true) {
+            var buf: [zwp.wire.max_message_size]u8 = undefined;
+            var fds: [zwp.transport.max_fds_per_datagram]zwp.Fd = undefined;
+            const r = a.conn.recv(&buf, &fds) catch |e| switch (e) {
+                error.WouldBlock => break,
+                error.Closed => return error.Disconnected,
+            };
+            defer for (fds[0..r.fd_count]) |fd| a.shm.vtable.closeFd(a.shm.ptr, fd);
+            var scratch: zwp.Scratch = .{};
+            const m = try a.session.receive(buf[0..r.len], r.fd_count, &scratch);
+            if (!m.stale) try a.event(m.header.object_id, m.body);
+        }
+        try a.draw();
+    }
+
+    fn event(a: *App, object: u32, ev: p.Event) Error!void {
+        const ui = a.ui;
+        switch (ev) {
+            .welcome => |m| {
+                a.scale = @max(1, @min(m.scale, 8));
+                ui.scale = @intCast(a.scale);
+                ui.theme.scale = ui.scale;
+                try a.request(0, .{ .window_create = .{ .new_id = window_id } }, &.{});
+                try a.request(window_id, .{ .set_title = .{ .title = a.opts.title } }, &.{});
+                try a.request(window_id, .{ .set_min_size = .{ .width = a.opts.min_width * a.scale, .height = a.opts.min_height * a.scale } }, &.{});
+            },
+            // Acknowledged when drawn: only the newest matters.
+            .configure => |m| a.configured = m,
+            .frame_done => {
+                a.frame_pending = false;
+                a.shown += 1;
+            },
+            .buffer_release => for (&a.buffers) |*b| {
+                if (b.id == object) b.free = true;
+            },
+            .focus_in, .focus_out => if (a.opts.on_focus) |f| f(a.opts.ctx, ev == .focus_in),
+            .key => |m| if (m.state != .released) {
+                const k: zui.event.Key = .{
+                    .sym = m.keysym,
+                    .mods = .{ .shift = m.modifiers.shift, .ctrl = m.modifiers.ctrl, .alt = m.modifiers.alt, .super = m.modifiers.super },
+                    .text = m.utf8,
+                };
+                if (a.opts.on_key) |f| if (f(a.opts.ctx, k)) return;
+                ui.dispatch(.{ .key = k });
+            },
+            .pointer_enter => |m| a.motion(m.x, m.y),
+            .pointer_motion => |m| a.motion(m.x, m.y),
+            .pointer_leave => ui.dispatch(.leave),
+            .pointer_button => |m| ui.dispatch(.{ .button = .{ .x = a.px, .y = a.py, .button = @truncate(m.button), .pressed = m.state == .pressed } }),
+            .pointer_axis => |m| if (m.axis == .vertical) {
+                // zcomp sends 15 logical pixels a wheel click; zui scrolls in clicks.
+                const px = @as(f32, @floatFromInt(m.value)) / 256;
+                ui.dispatch(.{ .scroll = .{ .x = a.px, .y = a.py, .dy = px / @as(f32, @floatFromInt(15 * a.scale)) } });
+            },
+            .protocol_error => |m| {
+                a.refused = m.code;
+                return error.Disconnected;
+            },
+            .clipboard_send, .selection => {},
+        }
+    }
+
+    fn motion(a: *App, x: i32, y: i32) void {
+        const d = 256 * @as(f32, @floatFromInt(a.scale));
+        a.px = @as(f32, @floatFromInt(x)) / d;
+        a.py = @as(f32, @floatFromInt(y)) / d;
+        a.ui.dispatch(.{ .motion = .{ .x = a.px, .y = a.py } });
+    }
+
+    fn draw(a: *App) Error!void {
+        if (a.frame_pending) return;
+        if (a.configured) |c| {
+            const w = if (c.width == 0) a.opts.width * a.scale else c.width;
+            const h = if (c.height == 0) a.opts.height * a.scale else c.height;
+            const same = if (a.shadow) |s| s.width == w and s.height == h else false;
+            if (!same) try a.resize(w, h);
+        }
+        const shadow = a.shadow orelse return;
+        const b = for (&a.buffers) |*b| {
+            if (b.free) break b;
+        } else return;
+        if (a.configured == null and a.ui.dirty.isEmpty()) return;
+        const changed = a.ui.paint(shadow);
+        for (&a.buffers) |*o| o.stale.addRegion(&changed);
+        for (b.stale.slice()) |r| zr.ops.blit(.simd, b.surface, r.x, r.y, shadow, r, b.surface.bounds(), .src);
+        b.stale.clear();
+
+        if (a.configured) |c| try a.request(window_id, .{ .ack_configure = .{ .serial = c.serial } }, &.{});
+        a.configured = null;
+        try a.request(window_id, .{ .attach = .{ .buffer = b.id } }, &.{});
+        var rects: [zr.Region.capacity]p.Rect = undefined;
+        for (changed.slice(), 0..) |r, i| rects[i] = .{ .x = r.x, .y = r.y, .width = r.w, .height = r.h };
+        try a.request(window_id, .{ .damage = .{ .rects = rects[0..changed.len] } }, &.{});
+        try a.request(window_id, .commit, &.{});
+        b.free = false;
+        a.frame_pending = true;
+    }
+
+    /// New buffers at `w`×`h` device pixels. zcomp keeps showing its own mapping of the old
+    /// one until the next commit.
+    fn resize(a: *App, w: u32, h: u32) Error!void {
+        for (&a.buffers) |*b| {
+            if (b.id == 0) continue;
+            try a.request(b.id, .buffer_destroy, &.{});
+            a.shm.vtable.unmap(a.shm.ptr, b.bytes);
+            b.* = .{};
+        }
+        const len = @as(usize, w) * h * 4;
+        for (&a.buffers) |*b| {
+            const m = try a.shm.vtable.create(a.shm.ptr, len);
+            defer a.shm.vtable.closeFd(a.shm.ptr, m.fd);
+            const px: []zr.Pixel = @ptrCast(m.bytes[0..len]);
+            b.* = .{ .id = a.next_id, .bytes = m.bytes, .surface = try zr.Surface.fromSlice(px, w, h, w) };
+            a.next_id += 1;
+            b.stale.add(b.surface.bounds());
+            const req: p.Request = .{ .buffer_create = .{ .new_id = b.id, .format = .xrgb8888, .offset = 0, .width = w, .height = h, .stride = w * 4 } };
+            try a.request(0, req, &.{m.fd});
+        }
+        if (a.shadow) |*s| s.deinit(a.allocator);
+        a.shadow = null;
+        a.shadow = try zr.Surface.init(a.allocator, w, h);
+        a.ui.resize((w + a.scale - 1) / a.scale, (h + a.scale - 1) / a.scale);
+    }
+};

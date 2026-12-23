@@ -1,0 +1,75 @@
+# zcomp
+
+`zcomp` is the core of zigix's compositor (GUI_SPEC §3.2, §3.3 in zigix-os): it serves the zwp
+window protocol to clients, keeps the windows, decides focus and stacking, routes keyboard and
+pointer, holds the clipboard, and composes damage-only frames for a `memory` backend and for
+zigix's `/dev/gpu0`. It makes no system calls. The process that does (sockets, epoll, ioctls,
+memfds) is `userspace/zcomp` in zigix-os. Why it is split there: `DECISIONS.md`.
+
+The core, the client library and the demos are freestanding-safe; `zig build freestanding` (part
+of `zig build test`) generates their code for x86_64- and aarch64-freestanding.
+
+```sh
+zig build test                          # unit, rule, property and golden tests + freestanding check
+zig build test -Doptimize=ReleaseSafe   # the same; slower to build, much faster to run
+zig build test -Dupdate-goldens=true && python3 -I tools/pack_goldens.py   # then look at the PNGs
+python3 -I tools/mutate.py ~/.local/zig-0.17.0-p1/zig <empty dir>          # mutation tests
+```
+
+Builds and tests with Zig 0.16 and 0.17. Depends on `zraster`, `zfont`, `zwp` and `zui` (the
+theme; the demos' widgets) by path.
+
+## Modules
+
+| module | what |
+|---|---|
+| `compositor` | `Compositor`: clients, windows, configure and commit, focus, input routing, clipboard, limits, damage, frame pacing |
+| `platform` | what it needs for a client's memfd: seals and size, map read-only, close |
+| `backend` | the backend interface, and `Memory` |
+| `gpu` | the `/dev/gpu0` backend over a two-call `Device` (ioctl, sealed memory): two scanout buffers with ages, damage rectangles, flips, the hardware cursor |
+| `input` | evdev records to events: packets, `SYN_DROPPED` and key-state resync, absolute ranges |
+| `keymap` | the "us" layout: key code and modifiers to XKB keysym and text |
+| `access` | who may connect: the runtime directory's type, owner and mode; the peer's uid |
+| `chrome` | the ground, borders and title bars |
+
+Two more modules for clients: `zcomp_client` (`client.zig`: one zui window over zwp, with the
+configure, buffer and frame rules) and `zcomp_demo` (`demo.zig`: the exit test's two programs).
+
+## Driving it
+
+The process calls `addClient`, `clientReadable`, `clientWritable`, `input`, `flipDone` and
+`outputResized` as things happen, `tick` once per wake-up, and closes what `popClosed` names.
+`deadline` is when `tick` is next needed if nothing happens: null while idle.
+
+## Behaviour the protocol leaves to the compositor
+
+- A window's first `configure` is 0×0: the client picks its size. After that the size changes
+  only through a configure, one outstanding at a time; the edge opposite the dragged one stays.
+- A click focuses and raises. A new window takes the focus and the top only from nobody or from
+  its own client; otherwise it opens under the focused window. It is placed where it covers least.
+- Clipboard and raise requests need the focus and the serial of a key or button event the client
+  received in the last 5 seconds. Pointer enter and leave do not count. One without is ignored,
+  not an error: focus may have moved while it was on its way.
+- A release goes only to the window that saw the press. `focus_out` means every key is up.
+- Key repeat is zcomp's (500 ms, then every 40 ms); a device's own repeats are ignored.
+- Frames are at most 60 a second. `frame_done` comes when the flip has completed.
+- Defaults per client: 64 windows, 1024 buffers, 256 MiB mapped (whole pages, destroyed buffers
+  still on screen included), 4000 messages a second with bursts of 8000, 512 messages waiting
+  unread (pointer motion is merged). 64 clients.
+
+## Tests
+
+- **Rules** (`src/testing/rules.zig`): one or more tests per rule of §3.2, sent as encoded
+  messages, each checking what must not happen as well as what must. The fake platform fails a
+  test in which zcomp leaks or double-closes a descriptor or mapping.
+- **Anchor**: every key code below 128 under Shift, Lock, Control and Num Lock agrees with
+  libxkbcommon (`src/testdata/xkb-us.txt`, made by `tools/xkb_anchor.py`).
+- **Property**: damage-only frames on two alternating buffers equal a composition from scratch,
+  with random drawing, dragging, stacking and a resize (25 seeds × 60 frames, scales 1 and 2);
+  the same for what the *host* holds behind `/dev/gpu0`, with a busy device (12 × 80).
+- **Hostile**: 60 runs of random and mutated messages; the other client carries on.
+- **Goldens** (drift locks, not anchors: the hashes are of this code's own output): the script
+  `goldens/session.txt` played into the two demos at scales 1 and 2. zigix-os's
+  `tools/zcomp-exit-test.py` plays the same script into QEMU and requires the real display to
+  match the scale 1 goldens exactly.
+- **Mutation**: `MUTATIONS.md`.
