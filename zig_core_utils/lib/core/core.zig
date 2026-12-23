@@ -20,6 +20,15 @@ pub const size = @import("size.zig");
 pub const input = @import("input.zig");
 pub const remove = @import("remove.zig");
 pub const copy = @import("copy.zig");
+pub const glob = @import("glob.zig");
+pub const vercmp = @import("vercmp.zig");
+pub const ls = @import("ls.zig");
+pub const regex = @import("regex.zig");
+pub const procfs = @import("procfs.zig");
+pub const text = @import("text.zig");
+pub const scan = @import("scan.zig");
+pub const fs = @import("fs.zig");
+pub const digest = @import("digest.zig");
 pub const Out = @import("out.zig").Out;
 pub const Error = sys.Error;
 
@@ -238,6 +247,14 @@ test {
     _ = input;
     _ = remove;
     _ = copy;
+    _ = glob;
+    _ = vercmp;
+    _ = regex;
+    _ = text;
+    _ = scan;
+    _ = fs;
+    _ = digest;
+    _ = procfs;
     _ = @import("out.zig");
     _ = @import("tests.zig");
 }

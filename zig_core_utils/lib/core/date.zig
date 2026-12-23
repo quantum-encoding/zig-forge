@@ -515,6 +515,8 @@ fn run(p: *P, s: []const u8, now: Time) !?Time {
         days = try std.math.add(i64, days + ahead, try std.math.mul(i64, weeks, 7));
     }
     if (p.rel.year != 0 or p.rel.month != 0 or p.rel.day != 0) {
+        // GNU keeps these in 32 bits and calls anything larger invalid.
+        for ([_]i64{ p.rel.year, p.rel.month, p.rel.day }) |v| if (std.math.cast(i32, v) == null) return null;
         // Month arithmetic may overflow the day, which then runs into the next month.
         const d = time.civilFromDays(days);
         const m0 = try std.math.add(i64, try std.math.add(i64, try std.math.mul(i64, try std.math.add(i64, d.year, p.rel.year), 12), d.month - 1), p.rel.month);
@@ -528,4 +530,45 @@ fn run(p: *P, s: []const u8, now: Time) !?Time {
     t = try std.math.add(i64, t, p.rel.sec);
     const ns = p.nsec + p.rel.nsec;
     return .{ .sec = try std.math.add(i64, t, @divFloor(ns, 1000000000)), .nsec = @intCast(@mod(ns, 1000000000)) };
+}
+
+/// POSIX digit forms. `year_first` reads touch's [[CC]YY]MMDDhhmm[.ss], otherwise
+/// date's MMDDhhmm[[CC]YY][.ss]. Null when it is not such a stamp.
+pub fn parseDigits(s: []const u8, year_first: bool, now: Time, zone: time.Zone) ?Time {
+    var body = s;
+    var sec: i64 = 0;
+    if (std.mem.indexOfScalar(u8, s, '.')) |k| {
+        body = s[0..k];
+        if (s.len != k + 3) return null;
+        sec = pair(s[k + 1 ..]) orelse return null;
+        if (sec > 60) return null;
+    }
+    if (body.len < 8 or body.len > 12 or body.len % 2 != 0) return null;
+    var f: [6]i64 = undefined;
+    for (0..body.len / 2) |i| f[i] = pair(body[i * 2 ..]) orelse return null;
+    const extra = body.len / 2 - 4;
+    const y = if (year_first) f[0..extra] else f[4..][0..extra];
+    const d = if (year_first) f[extra..][0..4] else f[0..4];
+    const year = switch (extra) {
+        0 => zone.tm(now).year,
+        1 => y[0] + @as(i64, if (y[0] < 69) 2000 else 1900),
+        else => y[0] * 100 + y[1],
+    };
+    if (d[0] < 1 or d[0] > 12 or d[1] < 1 or d[1] > time.daysInMonth(year, @intCast(d[0])) or d[2] > 23 or d[3] > 59) return null;
+    const wall = time.daysFromCivil(year, @intCast(d[0]), d[1]) * 86400 + d[2] * 3600 + d[3] * 60;
+    return .{ .sec = (zone.toUnix(wall) orelse return null) + sec };
+}
+
+fn pair(s: []const u8) ?i64 {
+    if (s.len < 2 or !std.ascii.isDigit(s[0]) or !std.ascii.isDigit(s[1])) return null;
+    return @as(i64, s[0] - '0') * 10 + (s[1] - '0');
+}
+
+test "digit stamps" {
+    const now: Time = .{ .sec = 1700000000 };
+    try std.testing.expectEqual(1577934240, parseDigits("202001020304", true, now, .utc).?.sec);
+    try std.testing.expectEqual(1577934245, parseDigits("2001020304.05", true, now, .utc).?.sec);
+    try std.testing.expectEqual(1577934240, parseDigits("010203042020", false, now, .utc).?.sec);
+    try std.testing.expectEqual(null, parseDigits("13320000", true, now, .utc));
+    try std.testing.expectEqual(null, parseDigits("1", true, now, .utc));
 }

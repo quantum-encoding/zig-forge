@@ -13,6 +13,8 @@ pub const Out = struct {
     err: ?sys.Error = null,
     /// Send each completed line at once; for terminals and diagnostics.
     line_buffered: bool = false,
+    /// Bytes handed to the system so far.
+    sent: u64 = 0,
     w: std.Io.Writer,
 
     pub fn init(fd: sys.fd_t, buf: []u8) Out {
@@ -40,6 +42,12 @@ pub const Out = struct {
         sys.writeAll(o.fd, b) catch |e| {
             o.err = e;
         };
+        o.sent += b.len;
+    }
+
+    /// Bytes written since the start, counting those still buffered.
+    pub fn position(o: *const Out) u64 {
+        return o.sent + o.w.end;
     }
 
     pub fn write(o: *Out, b: []const u8) void {

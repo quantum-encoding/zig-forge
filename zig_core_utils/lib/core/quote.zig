@@ -24,6 +24,8 @@ pub const Opt = struct {
     utf8: bool = false,
     /// Show unprintable bytes as '?', as `ls -q` does.
     hide: bool = false,
+    /// Treat ':' as special, for names that are followed by one.
+    colon: bool = false,
 };
 
 /// Length of the printable UTF-8 character at `s[0]`, or 0.
@@ -47,8 +49,10 @@ fn special(c: u8, i: usize, len: usize) bool {
 }
 
 /// Whether the shell styles must quote this name.
-pub fn needsQuotes(s: []const u8, escape: bool, utf8: bool) bool {
+pub fn needsQuotes(s: []const u8, escape: bool, opt: Opt) bool {
+    const utf8 = opt.utf8;
     if (s.len == 0) return true;
+    if (opt.colon and std.mem.indexOfScalar(u8, s, ':') != null) return true;
     var i: usize = 0;
     while (i < s.len) {
         const n = printable(s[i..], utf8);
@@ -77,7 +81,7 @@ pub fn put(o: anytype, s: []const u8, style: Style, opt: Opt) void {
     switch (style) {
         .literal => raw(o, s, opt),
         .shell, .shell_always => {
-            if (style == .shell and !needsQuotes(s, false, opt.utf8)) return raw(o, s, opt);
+            if (style == .shell and !needsQuotes(s, false, opt)) return raw(o, s, opt);
             // One apostrophe and nothing special to double quotes: "it's".
             if (std.mem.indexOfScalar(u8, s, '\'') != null and std.mem.indexOfAny(u8, s, "\"$`\\!") == null) {
                 o.byte('"');
@@ -96,7 +100,7 @@ pub fn put(o: anytype, s: []const u8, style: Style, opt: Opt) void {
             o.byte('\'');
         },
         .shell_escape, .shell_escape_always => {
-            if (style == .shell_escape and !needsQuotes(s, true, opt.utf8)) return o.write(s);
+            if (style == .shell_escape and !needsQuotes(s, true, opt)) return o.write(s);
             var plain = true;
             var i: usize = 0;
             while (i < s.len) {
@@ -146,7 +150,7 @@ pub fn put(o: anytype, s: []const u8, style: Style, opt: Opt) void {
                     i += 1;
                     continue;
                 }
-                if (s[i] == '\\' or (style != .escape and s[i] == q) or (style == .escape and s[i] == ' ')) o.byte('\\');
+                if (s[i] == '\\' or (style != .escape and s[i] == q) or (style == .escape and s[i] == ' ') or (opt.colon and s[i] == ':')) o.byte('\\');
                 o.write(s[i..][0..n]);
                 i += n;
             }

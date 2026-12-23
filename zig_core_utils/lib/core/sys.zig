@@ -32,6 +32,8 @@ const C = struct {
     extern "c" fn __getdirentries64(fd: c_int, buf: [*]u8, len: usize, base: *i64) isize;
     extern "c" fn setitimer(which: c_int, new: *const anyopaque, old: ?*anyopaque) c_int;
     extern "c" fn setrlimit(which: c_int, lim: *const [2]u64) c_int;
+    extern "c" fn setlocale(category: c_int, name: [*:0]const u8) ?[*:0]const u8;
+    extern "c" fn strcoll(a: [*:0]const u8, b: [*:0]const u8) c_int;
     extern "c" fn sync() void;
     extern "c" fn getsid(pid: c_int) c_int;
     extern "c" fn getpgid(pid: c_int) c_int;
@@ -1016,6 +1018,13 @@ pub fn uname() Error!Uname {
     return r;
 }
 
+/// Size of a memory page, which the kernel passes as AT_PAGESZ (6).
+pub fn pageSize() u32 {
+    if (!is_linux) return if (arm) 16384 else 4096;
+    const n = L.getauxval(6);
+    return if (n == 0) 4096 else @intCast(n);
+}
+
 /// Number of processors this process may use.
 pub fn cpuCount() u32 {
     if (is_linux) {
@@ -1049,6 +1058,23 @@ pub fn isatty(fd: fd_t) bool {
     var t: [64]u32 = undefined;
     _ = lx(L.syscall3(.ioctl, u(fd), 0x5401, @intFromPtr(&t))) catch return false;
     return true;
+}
+
+/// Order of two names for people: the user's locale on macOS, which has the tables
+/// in its system library, and byte order on Linux, as in the C locale.
+pub fn collate(a: []const u8, b: []const u8) std.math.Order {
+    if (is_linux) return std.mem.order(u8, a, b);
+    const T = struct {
+        var ready = false;
+    };
+    if (!T.ready) _ = C.setlocale(0, "");
+    T.ready = true;
+    var x: PathBuf = undefined;
+    var y: PathBuf = undefined;
+    const p = z(&x, a) catch return std.mem.order(u8, a, b);
+    const q = z(&y, b) catch return std.mem.order(u8, a, b);
+    const r = C.strcoll(p, q);
+    return if (r == 0) std.mem.order(u8, a, b) else std.math.order(r, 0);
 }
 
 // ── Signals ─────────────────────────────────────────────────────────────────

@@ -366,6 +366,11 @@ pub const Zone = struct {
     }
 };
 
+/// Whether the year of this moment fits 32 bits, the most GNU tools handle.
+pub fn inRange(t: i64) bool {
+    return t >= -67768040609740800 and t <= 67768036191676799;
+}
+
 /// "1.5", "2m", "1e3h", "inf": a duration as sleep and timeout take it, rounded up
 /// to a nanosecond. Too large to represent, or infinite, gives the largest time.
 pub fn parseDuration(s: []const u8) ?sys.Time {
@@ -396,7 +401,8 @@ pub const month_names = [_][]const u8{ "January", "February", "March", "April", 
 /// ISO 8601 week number and the year it belongs to.
 fn isoWeek(t: Tm) struct { year: i64, week: u8 } {
     const wd: i32 = if (t.wday == 0) 7 else t.wday;
-    const w = @divFloor(@as(i32, t.yday) - wd + 10, 7);
+    // The day of the year counts from 1 in this formula.
+    const w = @divFloor(@as(i32, t.yday) + 1 - wd + 10, 7);
     if (w < 1) return .{ .year = t.year - 1, .week = weeksIn(t.year - 1) };
     if (w > weeksIn(t.year)) return .{ .year = t.year + 1, .week = 1 };
     return .{ .year = t.year, .week = @intCast(w) };
