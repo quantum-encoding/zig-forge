@@ -32,6 +32,11 @@ DECIDE = {
     "zcurl": "TLS: which trust store and TLS code; the present tool has its own HTTP path.",
 }
 GAPS = {
+    "zbackup": ["not converted yet: it is to replace system programs, so it waits for the shared helpers that replace files safely "
+                "and for their review; this one changes nothing"],
+    "zseq": ["same 80-bit numbers on every system; GNU on arm64 uses 128 bits, so long results differ there (deliberate)"],
+    "znumfmt": ["same 80-bit numbers on every system; GNU on arm64 uses 128 bits, so long results differ there (deliberate)"],
+    "zprintf": ["same 80-bit numbers on every system; GNU on arm64 uses 128 bits, so long results differ there (deliberate)"],
     "zawk": ["no arrays of arrays, |&, indirect calls, namespaces, @include or dynamic extensions", "rand() gives other numbers than gawk's",
              "cmd | getline counts in NR, as POSIX and gawk's manual say; gawk 5.2.1 leaves NR alone (deliberate)"],
     "zregex": ["no back-references, look-around or lazy repetition (deliberate: time stays proportional to the text)"],
@@ -92,7 +97,8 @@ GAPS = {
     "zsplit": ["--hex-suffixes=FROM counts in hexadecimal; GNU 9.7 does not, and overwrites pieces it has just written (deliberate)",
                "-n on endless input that cannot be sized is refused for devices and fills $TMPDIR for pipes, as GNU does"],
     "zfold": ["counts UTF-8 characters and has -c, as GNU 9.10 does; 9.7 counts bytes"],
-    "zod": ["after a file that cannot be read GNU 9.7 prints zeros in place of the next one; here its contents are shown (deliberate)",
+    "zod": ["same 80-bit numbers on every system; GNU on arm64 uses 128 bits, so long results differ there (deliberate)",
+            "after a file that cannot be read GNU 9.7 prints zeros in place of the next one; here its contents are shown (deliberate)",
             "-w0 is refused, where GNU 9.7 crashes; -S with -N shows the right offset"],
     "zfmt": ["breaks lines as GNU 9.7 does; 9.10 prefers other breaks in some paragraphs"],
     "ztail": ["looks for changes ten times a second instead of using inotify"],
