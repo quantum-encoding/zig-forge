@@ -43,9 +43,9 @@ pub const Moved = struct {
     pub fn check(m: *Moved, dir: sys.fd_t, name: []const u8, path: []const u8, st: Stat) Finding {
         const i = m.items.get(path) orelse return .new;
         if (st.kind() != i.st.kind()) return .changed;
-        // What is inside a directory is checked by itself. Another device means that
-        // something has been mounted there since.
-        if (st.isDir()) return if (st.dev() == i.st.dev()) .copied else .changed;
+        // What is inside a directory is checked by itself. Another number means that it
+        // was replaced, or is the copy; another device, that something is mounted there.
+        if (st.isDir()) return if (st.same(i.st) or (st.dev() == i.st.dev() and m.renumbered(path))) .copied else .changed;
         if (st.same(i.st)) {
             const quiet = st.ctime.order(i.st.ctime) == .eq or m.touched.contains(idOf(st));
             if (!quiet or !unchanged(i.st, st)) return .changed;
@@ -54,8 +54,12 @@ pub const Moved = struct {
         // FAT gives a file a new number when it is looked up again. Elsewhere this is
         // another file. It can be the copy itself, with the original's contents, if
         // both names lead to one place, as through an overlay.
+        return if (m.renumbered(path) and unchanged(i.st, st) and alike(dir, name, st, i.dst)) .copied else .changed;
+    }
+
+    fn renumbered(m: *Moved, path: []const u8) bool {
         if (m.renumbers == null) m.renumbers = renumbersAt(path);
-        return if (m.renumbers.? and unchanged(i.st, st) and alike(dir, name, st, i.dst)) .copied else .changed;
+        return m.renumbers.?;
     }
 
     pub fn removed(m: *Moved, st: Stat) void {
@@ -216,7 +220,16 @@ test "a move removes only what it copied" {
     // A new number means another file, whatever is in it, except on FAT.
     const st0 = try sys.statAt(dir, "renumbered", .nofollow);
     try std.testing.expectEqual(.changed, m.check(dir, "renumbered", core.join(src, "renumbered"), st0));
+    const sub = core.join(src, "sub");
+    try sys.mkdirAt(sys.cwd, sub, 0o700);
+    const folder = try sys.lstat(sub);
+    m.put(sub, .{ .st = folder, .dst = dst });
+    try std.testing.expectEqual(.copied, m.check(dir, "sub", sub, folder));
+    m.items.getPtr(sub).?.st.ino += 1 << 40;
+    try std.testing.expectEqual(.changed, m.check(dir, "sub", sub, folder));
     m.renumbers = true;
+    try std.testing.expectEqual(.copied, m.check(dir, "sub", sub, folder));
+    try sys.rmdirAt(sys.cwd, sub);
     const want = [_]struct { []const u8, Moved.Finding }{
         .{ "same", .copied },    .{ "renumbered", .copied }, .{ "one", .copied }, .{ "two", .copied },
         .{ "edited", .changed }, .{ "replaced", .changed },  .{ "third", .new },

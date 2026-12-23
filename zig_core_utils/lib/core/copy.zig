@@ -540,6 +540,14 @@ pub const Copier = struct {
             if ((st.isReg() or st.isDir()) and !c.carry(src, g.final, .rules)) return false;
         }
         sys.flushDir(dirPart(g.final)) catch |e| return c.failed(e, "error writing {f}", .{core.qa(dst)});
+        // Two mounts can lead to one place, as an overlay and its upper layer do. Then
+        // the name of the original leads to the copy that has just taken its place.
+        if (c.taken.items.get(src)) |i| {
+            const a = sys.lstat(src) catch |e| return c.failed(e, "cannot stat {f}", .{core.qa(src)});
+            const b = sys.lstat(g.final) catch |e| return c.failed(e, "cannot stat {f}", .{core.qa(dst)});
+            if (!a.same(i.st) and a.ino == b.ino and moved.unchanged(a, b))
+                return c.refuse("{f} and {f} are the same file; it stays", .{ core.qa(src), core.qa(dst) });
+        }
         return true;
     }
 
@@ -711,6 +719,11 @@ pub const Copier = struct {
                 }
             }.less);
             for (names.items) |n| {
+                if (c.stage) |g| if (std.mem.eql(u8, n.s, baseName(g.temp))) {
+                    // Another mount leads from the destination back into the source.
+                    c.into_self = true;
+                    return c.refuse("cannot move a directory, {f}, into itself, {f}", .{ core.qa(c.top_src), core.qa(g.final) });
+                };
                 if (!c.one(core.join(src, n.s), core.join(dst, n.s), false, dev, &here)) good = false;
                 if (c.into_self) return false;
             }
