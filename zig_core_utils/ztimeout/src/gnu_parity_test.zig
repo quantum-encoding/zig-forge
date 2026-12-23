@@ -76,7 +76,7 @@ fn run(bin: []const u8, extra: []const []const u8) !Outcome {
 fn ztimeoutBin() []const u8 {
     if (getenv("ZTIMEOUT_BIN")) |p| return std.mem.span(p);
     // Fallback: the build runs test steps with cwd at the project root.
-    return "zig-out/bin/ztimeout";
+    return @import("build_options").ztimeout_exe;
 }
 
 fn findGtimeout() ?[]const u8 {

@@ -18,8 +18,8 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-const zid_path = build_options.zid_path;
-const gid_path = build_options.gid_path;
+const zid_path = build_options.zid_exe;
+const gid_path = if (@import("builtin").os.tag == .linux) "/usr/bin/id" else "/opt/homebrew/opt/coreutils/libexec/gnubin/id";
 
 const RunOut = struct {
     stdout: []u8,

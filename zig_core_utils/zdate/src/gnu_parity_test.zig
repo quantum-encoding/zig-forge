@@ -17,7 +17,7 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-const ZDATE = build_options.zdate_bin;
+const ZDATE = build_options.zdate_exe;
 
 // Candidate locations for the GNU coreutils `date` binary on macOS/Homebrew.
 const GDATE_CANDIDATES = [_][]const u8{

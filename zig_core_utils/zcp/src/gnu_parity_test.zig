@@ -76,10 +76,10 @@ const Ctx = struct {
 
     fn init(gpa: std.mem.Allocator, io: Io) !Ctx {
         const gnu = findGnuCp() orelse return error.SkipZigTest;
-        // build_options.zcp_path may be relative to the build root (the cwd
+        // build_options.zcp_exe may be relative to the build root (the cwd
         // the test runner starts in); children run with cwd set to a
         // sandbox, so resolve it to an absolute path up front.
-        const zcp_rel = try std.fmt.allocPrintSentinel(gpa, "{s}", .{build_options.zcp_path}, 0);
+        const zcp_rel = try std.fmt.allocPrintSentinel(gpa, "{s}", .{build_options.zcp_exe}, 0);
         var resolved_buf: [4096]u8 = undefined;
         const zcp_abs = realpath(zcp_rel.ptr, &resolved_buf) orelse return error.ZcpBinaryNotFound;
         return .{

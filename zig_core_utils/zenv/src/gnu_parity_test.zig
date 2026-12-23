@@ -22,7 +22,7 @@ const std = @import("std");
 const build_options = @import("build_options");
 
 /// Absolute path to the freshly built zenv binary (threaded in by build.zig).
-const ZENV = build_options.zenv_bin;
+const ZENV = build_options.zenv_exe;
 /// Absolute path to the real GNU env binary (Homebrew coreutils).
 const GENV = "/opt/homebrew/bin/genv";
 

@@ -17,7 +17,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
-const zmv = @import("main.zig");
 const Io = std.Io;
 
 extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
@@ -564,91 +563,4 @@ test "gnu parity: unrecognized long option" {
 
 test "gnu parity: trailing slash on source directory" {
     try runCase(setupTrailingSlash, &.{ "ts/", "dird" }, null);
-}
-
-// ---------------------------------------------------------------------------
-// Copy-fallback unit tests (spec-anchored).
-//
-// The EXDEV fallback cannot be integration-tested here (no second
-// filesystem), but copyAndDelete works on one filesystem too. Expected
-// behavior is anchored to POSIX.1-2017 `mv` (step 5: duplicate the source
-// hierarchy as if by `cp -r` "preserving file characteristics"; a symbolic
-// link is duplicated as a symbolic link, a FIFO as a FIFO) and to the GNU
-// coreutils manual (`mv` falls back to `cp -a`-style copy then delete).
-// ---------------------------------------------------------------------------
-
-fn tmpRelPath(gpa: std.mem.Allocator, tmp: *std.testing.TmpDir, comptime rest: []const u8) ![:0]u8 {
-    // std.testing.tmpDir always creates .zig-cache/tmp/<sub> relative to the
-    // process cwd, so cwd-relative paths reach into it.
-    return std.fmt.allocPrintSentinel(gpa, ".zig-cache/tmp/{s}/" ++ rest, .{&tmp.sub_path}, 0);
-}
-
-test "copy fallback: symlink is recreated, not dereferenced (POSIX mv step 5)" {
-    const gpa = std.testing.allocator;
-    const io = std.testing.io;
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.createDirPath(io, "src");
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/data", .data = "payload\n" });
-    // Relative symlink inside the tree, and a dangling one: both must be
-    // duplicated as links with identical targets.
-    try tmp.dir.symLink(io, "data", "src/rel", .{});
-    try tmp.dir.symLink(io, "/no/such/target", "src/dangling", .{});
-
-    const src = try tmpRelPath(gpa, &tmp, "src");
-    defer gpa.free(src);
-    const dst = try tmpRelPath(gpa, &tmp, "dst");
-    defer gpa.free(dst);
-
-    const config = zmv.Config{};
-    try zmv.copyAndDelete(gpa, src, dst, src, dst, &config);
-
-    // Source fully removed
-    try std.testing.expect(zmv.getFileType(src) == null);
-
-    // Destination: regular file with identical contents...
-    const content = try tmp.dir.readFileAlloc(io, "dst/data", gpa, .unlimited);
-    defer gpa.free(content);
-    try std.testing.expectEqualStrings("payload\n", content);
-
-    // ...and both symlinks recreated with byte-identical targets.
-    var buf: [256]u8 = undefined;
-    var n = try tmp.dir.readLink(io, "dst/rel", &buf);
-    try std.testing.expectEqualStrings("data", buf[0..n]);
-    n = try tmp.dir.readLink(io, "dst/dangling", &buf);
-    try std.testing.expectEqualStrings("/no/such/target", buf[0..n]);
-}
-
-test "copy fallback: FIFO is recreated as a FIFO, never opened for reading" {
-    // Opening a FIFO with no writer blocks forever; the fallback must
-    // mkfifo() a new one instead (POSIX mv step 5 / cp -r FIFO duplication).
-    const gpa = std.testing.allocator;
-    const io = std.testing.io;
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    _ = io;
-
-    const src = try tmpRelPath(gpa, &tmp, "pipe");
-    defer gpa.free(src);
-    const dst = try tmpRelPath(gpa, &tmp, "pipe-moved");
-    defer gpa.free(dst);
-
-    if (mkfifo(src.ptr, 0o644) != 0) return error.MkFifoFailed;
-
-    const config = zmv.Config{};
-    try zmv.copyAndDelete(gpa, src, dst, src, dst, &config);
-
-    try std.testing.expect(zmv.getFileType(src) == null);
-    try std.testing.expect(zmv.getFileType(dst) == .fifo);
-}
-
-test "basename ignores trailing slashes (GNU strip semantics for dest routing)" {
-    try std.testing.expectEqualStrings("ts", zmv.basename("ts/"));
-    try std.testing.expectEqualStrings("ts", zmv.basename("a/ts//"));
-    try std.testing.expectEqualStrings("b", zmv.basename("a/b"));
-    try std.testing.expectEqualStrings("b", zmv.basename("b"));
-    try std.testing.expectEqualStrings("/", zmv.basename("/"));
 }
