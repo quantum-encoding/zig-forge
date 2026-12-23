@@ -447,7 +447,7 @@ pub const Grid = struct {
     }
 
     pub fn scrollUp(self: *Self, top: u16, bottom: u16, count: u16, template: Cell) void {
-        if (count == 0 or top >= bottom) return;
+        if (count == 0 or top > bottom) return;
         const region = bottom - top + 1;
         const n = @min(count, region);
 
@@ -479,7 +479,7 @@ pub const Grid = struct {
     }
 
     pub fn scrollDown(self: *Self, top: u16, bottom: u16, count: u16, template: Cell) void {
-        if (count == 0 or top >= bottom) return;
+        if (count == 0 or top > bottom) return;
         const region = bottom - top + 1;
         const n = @min(count, region);
 
@@ -1016,7 +1016,12 @@ pub const Terminal = struct {
     }
 
     /// Write a character at the current cursor position
+    ///
+    /// C1 controls (U+0080..U+009F) decoded from UTF-8 are ignored, as xterm
+    /// does in UTF-8 mode. A cell must never hold one: whatever shows the cell
+    /// may be a terminal that would act on it.
     pub fn putChar(self: *Self, raw: u21) void {
+        if (raw >= 0x80 and raw < 0xA0) return;
         // The character set in effect maps it first: GL's, or a single
         // shift's for this one character. Only ASCII is ever remapped.
         var char = raw;
@@ -1222,6 +1227,52 @@ pub const Terminal = struct {
 
         // Content moved down: grid row 0's absolute line index retreats.
         self.graphics.epoch -= n;
+    }
+
+    /// Insert blank lines at the cursor (IL): the cursor's line and those below
+    /// it move down inside the scroll region, and lines pushed past its bottom
+    /// are lost. Nothing happens with the cursor outside the region (DEC VT510
+    /// manual, "IL"). The cursor goes to the left margin and a pending wrap is
+    /// cancelled (xterm util.c InsertLine). Lines above the cursor do not move,
+    /// so neither do history and its line numbers.
+    pub fn insertLines(self: *Self, count: u16) void {
+        const row = self.cursor.row;
+        const bottom = self.scroll_region.bottom;
+        if (row < self.scroll_region.top or row > bottom or count == 0) return;
+        self.grid.scrollDown(row, bottom, count, self.eraseCell());
+        self.lineEditDone(row, bottom);
+    }
+
+    /// Delete lines from the cursor down (DL): the lines below move up inside
+    /// the scroll region and blanks fill its bottom. The rest is as for
+    /// `insertLines`, except that lines deleted from the top row of the primary
+    /// screen go to history, as in xterm (util.c DeleteLine).
+    pub fn deleteLines(self: *Self, count: u16) void {
+        const row = self.cursor.row;
+        const bottom = self.scroll_region.bottom;
+        if (row < self.scroll_region.top or row > bottom or count == 0) return;
+        const n = @min(count, bottom - row + 1);
+        if (row == 0) {
+            self.scrollUp(n);
+        } else {
+            self.grid.scrollUp(row, bottom, n, self.eraseCell());
+        }
+        self.lineEditDone(row, bottom);
+    }
+
+    /// The end of an IL or DL at `row`: neither edge of the moved lines
+    /// continues onto its neighbour any more, and the cursor is at column 0.
+    fn lineEditDone(self: *Self, row: u16, bottom: u16) void {
+        if (row > 0) self.grid.setRowWrapped(row - 1, false);
+        self.grid.setRowWrapped(bottom, false);
+        self.pending_wrap = false;
+        self.cursor.col = 0;
+        self.markAllDirty();
+    }
+
+    /// A blank cell in the current colours, as erasing leaves behind.
+    fn eraseCell(self: *const Self) Cell {
+        return .{ .char = ' ', .fg = self.current_fg, .bg = self.current_bg, .attrs = .{}, .width = 1 };
     }
 
     /// Erase display (ED)
@@ -1564,6 +1615,7 @@ pub const Terminal = struct {
             self.cursor.row -= excess;
             if (self.saved_cursor) |*sc| sc.row -|= excess;
         }
+        const old_cols = self.grid.cols;
         try self.grid.resize(rows, cols);
         if (self.alt_grid) |*g| {
             try g.resize(rows, cols);
@@ -1576,6 +1628,21 @@ pub const Terminal = struct {
         // Ensure cursor is in bounds
         if (self.cursor.row >= rows) self.cursor.row = rows - 1;
         if (self.cursor.col >= cols) self.cursor.col = cols - 1;
+
+        // A line that was full has room again: a deferred wrap no longer
+        // applies, and the next character follows the last one.
+        if (cols > old_cols) {
+            if (self.pending_wrap) {
+                self.pending_wrap = false;
+                self.cursor.col += 1;
+            }
+            for ([_]*?SavedCursor{ &self.saved_cursor, &self.saved_cursor_alt }) |slot| {
+                if (slot.*) |*sc| if (sc.pending_wrap) {
+                    sc.pending_wrap = false;
+                    sc.col += 1;
+                };
+            }
+        }
 
         // Resize dirty tracking
         self.dirty_rows.deinit();
@@ -1623,7 +1690,34 @@ pub const Terminal = struct {
         return &self.grid;
     }
 
-    /// Reset terminal to initial state
+    /// Set the window title (OSC 0/2). A title is text that hosts write into
+    /// title escapes of their own, so control characters (C0, DEL, C1) and
+    /// bytes that are not UTF-8 are dropped, and one that does not fit is cut
+    /// between characters.
+    pub fn setTitle(self: *Self, text: []const u8) void {
+        var n: usize = 0;
+        var i: usize = 0;
+        while (i < text.len) {
+            const len = std.unicode.utf8ByteSequenceLength(text[i]) catch {
+                i += 1;
+                continue;
+            };
+            const cp = if (i + len <= text.len) std.unicode.utf8Decode(text[i..][0..len]) catch null else null;
+            if (cp == null) {
+                i += 1;
+                continue;
+            }
+            const control = cp.? < 0x20 or (cp.? >= 0x7F and cp.? < 0xA0);
+            if (!control) {
+                if (n + len > self.title.len) break;
+                @memcpy(self.title[n..][0..len], text[i..][0..len]);
+                n += len;
+            }
+            i += len;
+        }
+        self.title_len = n;
+    }
+
     /// DECSCUSR (CSI Ps SP q): 0/1 blinking block, 2 steady block, 3/4 underline,
     /// 5/6 bar — odd numbers blink, even are steady.
     pub fn setCursorStyle(self: *Self, n: u16) void {
@@ -1801,6 +1895,7 @@ pub const Terminal = struct {
         self.exitAltScreen(.clear);
         self.dropKeptAlt();
         self.cursor = .{};
+        self.pending_wrap = false;
         self.resp_len = 0; // RIS: replies owed to the pre-reset app are void
         self.current_attrs = .{};
         self.current_fg = .{ .default = {} };

@@ -339,3 +339,96 @@ test "DEC 2026: sync flag tracks h/l and the REAL claude stream closes every blo
     feedFixture(sess, @embedFile("composer_fixture"));
     try std.testing.expect(!term.modes.synchronized);
 }
+
+// ── the ANSI renderer itself ────────────────────────────────────────────────
+// The expected bytes are the sequences ECMA-48 / xterm ctlseqs define (CUP,
+// SGR) for the cells fed in.
+
+const render = @import("render.zig");
+
+fn renderFrame(r: *render.Renderer, pane: *session.Pane) ![]const u8 {
+    r.beginFrame();
+    try r.renderPane(pane);
+    return r.getOutput();
+}
+
+fn expectHas(out: []const u8, want: []const u8) !void {
+    if (std.mem.indexOf(u8, out, want) == null) {
+        std.debug.print("\nmissing {any}\nin {any}\n", .{ want, out });
+        return error.Missing;
+    }
+}
+
+test "renderPane: position, colours and attributes reach the host as SGR and CUP" {
+    const sess = try session.Session.init(std.testing.allocator, "r", .{ .x = 0, .y = 0, .width = 10, .height = 2 }, 20);
+    defer sess.deinit();
+    const pane = sess.getActiveWindow().getActivePane();
+    var r = render.Renderer.init(std.testing.allocator);
+    defer r.deinit();
+    pane.processOutput("\x1b[2;3H\x1b[38;5;200;48;5;100;7mA\x1b[0;1;4;38;2;1;2;3mB\x1b[0;32;101mC");
+    const out = try renderFrame(&r, pane);
+    // Row 1 starts at its own CUP; the cells follow with no CUP between them.
+    try expectHas(out, "\x1b[2;1H  \x1b[0;7;38;5;200;48;5;100mA\x1b[0;1;4;38;2;1;2;3mB\x1b[0;32;101mC\x1b[0m     ");
+    // Unchanged: nothing but the cursor's position may follow.
+    try std.testing.expect(std.mem.indexOfScalar(u8, try renderFrame(&r, pane), 'A') == null);
+}
+
+test "renderPane: a wide glyph is written once and advances the host cursor by two" {
+    const sess = try session.Session.init(std.testing.allocator, "r", .{ .x = 0, .y = 0, .width = 6, .height = 1 }, 20);
+    defer sess.deinit();
+    const pane = sess.getActiveWindow().getActivePane();
+    var r = render.Renderer.init(std.testing.allocator);
+    defer r.deinit();
+    r.cursor_row = 9; // the host cursor is elsewhere
+    pane.processOutput("a\u{65E5}b");
+    // The continuation cell writes nothing, and the tracked column stays the
+    // host's, so the row is one run after one CUP and the cursor lands on col 5.
+    try std.testing.expectEqualStrings("\x1b[1;1Ha\u{65E5}b  \x1b[1;5H", try renderFrame(&r, pane));
+    // A continuation cell whose glyph was overwritten holds no character: it
+    // must not reach the host as a NUL.
+    pane.processOutput("\x1b[1;2Hx");
+    const out = try renderFrame(&r, pane);
+    try expectHas(out, "ax");
+    try std.testing.expect(std.mem.indexOfScalar(u8, out, 0) == null);
+}
+
+test "renderPane: scrolled back, the newest history lines sit above the live ones" {
+    const sess = try session.Session.init(std.testing.allocator, "r", .{ .x = 0, .y = 0, .width = 3, .height = 3 }, 20);
+    defer sess.deinit();
+    const pane = sess.getActiveWindow().getActivePane();
+    const term = &pane.terminal;
+    var r = render.Renderer.init(std.testing.allocator);
+    defer r.deinit();
+    r.cursor_row = 9; // the host cursor is elsewhere
+    pane.processOutput("1\r\n2\r\n3\r\n4\r\n5\r\n6");
+    term.scrollback_offset = 2;
+    var out = try renderFrame(&r, pane);
+    try expectHas(out, "\x1b[1;1H2  \x1b[2;1H3  \x1b[3;1H4  ");
+    // Output below does not drag the view off the lines it shows.
+    pane.processOutput("\r\n7");
+    try std.testing.expectEqual(@as(usize, 3), term.scrollback_offset);
+    out = try renderFrame(&r, pane);
+    try expectHas(out, "\x1b[1;1H2  \x1b[2;1H3  \x1b[3;1H4  ");
+}
+
+test "renderPane: no C1 control from an application reaches the host terminal" {
+    const sess = try session.Session.init(std.testing.allocator, "r", .{ .x = 0, .y = 0, .width = 40, .height = 2 }, 20);
+    defer sess.deinit();
+    const pane = sess.getActiveWindow().getActivePane();
+    var r = render.Renderer.init(std.testing.allocator);
+    defer r.deinit();
+    var c: u21 = 0x80;
+    while (c < 0xA0) : (c += 1) {
+        var b: [4]u8 = undefined;
+        pane.processOutput(b[0..try std.unicode.utf8Encode(c, &b)]);
+        pane.processOutput(&.{@intCast(c)}); // and as a bare 8-bit byte
+        pane.processOutput("\u{E9}");
+    }
+    var it = (try std.unicode.Utf8View.init(try renderFrame(&r, pane))).iterator();
+    var seen: usize = 0;
+    while (it.nextCodepoint()) |cp| {
+        try std.testing.expect(cp < 0x80 or cp >= 0xA0);
+        seen += @intFromBool(cp == 0xE9);
+    }
+    try std.testing.expectEqual(@as(usize, 32), seen);
+}

@@ -870,3 +870,195 @@ test "no control sequence, with any parameters, moves the cursor off the grid" {
         };
     }
 }
+
+// ── insert / delete line ────────────────────────────────────────────────────
+//
+// Sources: DEC VT510 Programmer Information, "IL" and "DL" (vt100.net); the
+// esctest cases named per test (ThomasDickey/esctest2, tests/il.py, tests/dl.py);
+// xterm util.c InsertLine/DeleteLine for the cursor column and history. tmux
+// 3.6a, fed the same bytes, moves the same cells. (It keeps the column and acts
+// outside the region; DEC, esctest and xterm agree against it there.)
+
+fn expectRows(h: *Harness, want: []const []const u8) !void {
+    var buf: [64]u8 = undefined;
+    for (want, 0..) |w, r| try std.testing.expectEqualStrings(w, h.rowText(@intCast(r), &buf));
+}
+
+const FIVE_LINES = "\x1b[Habcde\r\nfghij\r\nklmno\r\npqrst\r\nuvwxy";
+
+test "esctest IL: DefaultParam, ExplicitParam — only the cursor's line and below move" {
+    var h = try Harness.init(5, 10);
+    defer h.deinit();
+    h.feed("abcde\r\nfghij\r\nklmno\x1b[3;2H\x1b[L");
+    try expectRows(&h, &.{ "abcde", "fghij", "", "klmno", "" });
+    try std.testing.expectEqual(@as(u16, 2), h.cursor().row);
+    try std.testing.expectEqual(@as(u16, 0), h.cursor().col); // xterm: to the left margin
+    h.feed("\x1b[2J\x1b[Habcde\r\nfghij\r\nklmno\x1b[3;2H\x1b[2L");
+    try expectRows(&h, &.{ "abcde", "fghij", "", "", "klmno" });
+    // Nothing scrolled off the top: no history, and line numbers stand.
+    try std.testing.expectEqual(@as(usize, 0), h.term().terminal.scrollback.len);
+    try std.testing.expectEqual(@as(i64, 0), h.term().terminal.graphics.epoch);
+}
+
+test "esctest IL: ScrollsOffBottom, at the bottom row, and a count past the end" {
+    var h = try Harness.init(5, 10);
+    defer h.deinit();
+    h.feed("0001\x1b[2H0002\x1b[3H0003\x1b[4H0004\x1b[5H0005\x1b[2;1H\x1b[L");
+    try expectRows(&h, &.{ "0001", "", "0002", "0003", "0004" });
+    h.feed("\x1b[5;3H\x1b[L");
+    try expectRows(&h, &.{ "0001", "", "0002", "0003", "" });
+    h.feed("\x1b[2;1H\x1b[99L");
+    try expectRows(&h, &.{ "0001", "", "", "", "" });
+}
+
+test "esctest DL: inside a scroll region, and VT510 IL/DL outside it do nothing" {
+    var h = try Harness.init(5, 10);
+    defer h.deinit();
+    // test_DL_InScrollRegion
+    h.feed(FIVE_LINES ++ "\x1b[2;4r\x1b[2;3H\x1b[M");
+    try expectRows(&h, &.{ "abcde", "klmno", "pqrst", "", "uvwxy" });
+    // IL inside a region: lines pushed past its bottom are lost.
+    h.feed("\x1b[r" ++ FIVE_LINES ++ "\x1b[2;4r\x1b[3;2H\x1b[L");
+    try expectRows(&h, &.{ "abcde", "fghij", "", "klmno", "uvwxy" });
+    // test_DL_OutsideScrollRegion, above and below; and IL there.
+    h.feed("\x1b[r" ++ FIVE_LINES ++ "\x1b[2;4r\x1b[1;3H\x1b[M\x1b[L\x1b[5;3H\x1b[M\x1b[L");
+    try expectRows(&h, &.{ "abcde", "fghij", "klmno", "pqrst", "uvwxy" });
+    try std.testing.expectEqual(@as(usize, 0), h.term().terminal.scrollback.len);
+    try std.testing.expectEqual(@as(i64, 0), h.term().terminal.graphics.epoch);
+}
+
+test "xterm DeleteLine: only lines deleted from the primary's top row reach history" {
+    var h = try Harness.init(5, 10);
+    defer h.deinit();
+    const t = &h.term().terminal;
+    h.feed(FIVE_LINES ++ "\x1b[3;1H\x1b[M");
+    try expectRows(&h, &.{ "abcde", "fghij", "pqrst", "uvwxy", "" });
+    try std.testing.expectEqual(@as(usize, 0), t.scrollback.len);
+    h.feed("\x1b[1;1H\x1b[2M");
+    try expectRows(&h, &.{ "pqrst", "uvwxy", "", "", "" });
+    try std.testing.expectEqual(@as(usize, 2), t.scrollback.len);
+    try std.testing.expectEqual(@as(u21, 'a'), t.scrollback.line(0)[0].char);
+    // A count past the end deletes, and numbers, only the lines there are.
+    h.feed("\x1b[500M");
+    try std.testing.expectEqual(@as(usize, 7), t.scrollback.len);
+    try std.testing.expectEqual(@as(i64, 7), t.graphics.epoch);
+}
+
+test "IL and DL fill with the current background and end the soft wraps they cut" {
+    var h = try Harness.init(4, 5);
+    defer h.deinit();
+    const g = &h.term().terminal.grid;
+    h.feed("abcdefgh"); // row 0 soft-wraps onto row 1
+    try std.testing.expect(g.isRowWrapped(0));
+    h.feed("\x1b[44m\x1b[2;1H\x1b[L");
+    try std.testing.expect(!g.isRowWrapped(0));
+    try std.testing.expectEqual(@as(u8, 4), g.getCellConst(1, 3).bg.indexed);
+    h.feed("\x1b[41m\x1b[M");
+    try std.testing.expectEqual(@as(u8, 1), g.getCellConst(3, 0).bg.indexed);
+}
+
+// ── deferred wrap and the controls that end it ──────────────────────────────
+//
+// Sources: xterm cursor.c — CursorSet (CHA, VPA), CursorDown (IND) and CursorUp
+// (RI) each call ResetWrap — and util.c InsertLine/DeleteLine. Recorded from
+// tmux 3.6a: CHA, IND, RIS, and widening the window (0123456789X on one row).
+
+test "xterm ResetWrap: CHA, VPA, IND, RI, IL and DL end a pending wrap" {
+    const cases = [_]struct { seq: []const u8, row: u16, col: u16 }{
+        .{ .seq = "\x1b[G", .row = 1, .col = 0 },
+        .{ .seq = "\x1b[4G", .row = 1, .col = 3 },
+        .{ .seq = "\x1b[4d", .row = 3, .col = 9 },
+        .{ .seq = "\x1bD", .row = 2, .col = 9 },
+        .{ .seq = "\x1bM", .row = 0, .col = 9 },
+        .{ .seq = "\x1b[L", .row = 1, .col = 0 },
+        .{ .seq = "\x1b[M", .row = 1, .col = 0 },
+    };
+    for (cases) |c| {
+        var h = try Harness.init(5, 10);
+        defer h.deinit();
+        h.feed("\x1b[2;1H0123456789");
+        try std.testing.expect(h.term().terminal.pending_wrap);
+        h.feed(c.seq);
+        h.feed("X");
+        errdefer std.debug.print("after ESC{s}: cursor {any}\n", .{ c.seq[1..], h.cursor() });
+        try std.testing.expectEqual(@as(u21, 'X'), h.charAt(c.row, c.col));
+    }
+}
+
+test "RIS ends a pending wrap: the next character lands at the top left" {
+    var h = try Harness.init(5, 10);
+    defer h.deinit();
+    h.feed("0123456789\x1bcX");
+    try expectRows(&h, &.{ "X", "", "", "", "" });
+}
+
+test "widening the screen lets a full line continue on its own row" {
+    var h = try Harness.init(3, 10);
+    defer h.deinit();
+    const t = &h.term().terminal;
+    h.feed("0123456789\x1b7");
+    try t.resize(3, 20);
+    h.feed("X");
+    try expectRows(&h, &.{ "0123456789X", "", "" });
+    h.feed("\x1b8Y"); // the saved cursor had the same pending wrap
+    try expectRows(&h, &.{ "0123456789Y", "", "" });
+    // Narrowing keeps a wrap that is still due.
+    h.feed("\x1b[2;1H01234567890123456789");
+    try t.resize(3, 10);
+    h.feed("Z");
+    try std.testing.expectEqual(@as(u21, 'Z'), h.charAt(2, 0));
+}
+
+// ── C1 controls ─────────────────────────────────────────────────────────────
+
+test "xterm UTF-8 mode: C1 controls decoded from UTF-8 are ignored, text around them is not" {
+    // xterm charproc.c doparsing: in utf8_mode a code point 128..159 becomes
+    // CASE_IGNORE. ctlseqs, "Control Bytes": it is not reprocessed as a control.
+    var h = try Harness.init(2, 20);
+    defer h.deinit();
+    var c: u21 = 0x80;
+    while (c < 0xA0) : (c += 1) {
+        var b: [4]u8 = undefined;
+        h.feed(b[0..try std.unicode.utf8Encode(c, &b)]);
+    }
+    try std.testing.expectEqual(@as(u16, 0), h.cursor().col);
+    // U+00A0 up is text, and so are characters whose UTF-8 has bytes 80..9F.
+    h.feed("\u{A0}\u{E9}\u{DB}\u{2500}\u{1F600}");
+    for ([_]u21{ 0xA0, 0xE9, 0xDB, 0x2500, 0x1F600 }, 0..) |want, col| {
+        try std.testing.expectEqual(want, h.charAt(0, @intCast(col)));
+    }
+}
+
+test "titles hold text only: no C0, DEL or C1, and no cut or broken characters" {
+    var h = try Harness.init(2, 20);
+    defer h.deinit();
+    const t = &h.term().terminal;
+    h.feed("\x1b]2;a\nb\x01\x7fc\u{9D}d\u{9C}\u{80}\u{9F}\u{A0}caf\u{E9} \u{65E5}\x07");
+    try std.testing.expectEqualStrings("abcd\u{A0}caf\u{E9} \u{65E5}", t.title[0..t.title_len]);
+    h.feed("\x1b]2;x\x9by\xc3\x07"); // bytes that are not UTF-8
+    try std.testing.expectEqualStrings("xy", t.title[0..t.title_len]);
+    h.feed("\x1b]2;");
+    for (0..255) |_| h.feed("a");
+    h.feed("\u{E9}z\x07"); // 256 bytes hold 255 + half of the last character
+    try std.testing.expectEqual(@as(usize, 255), t.title_len);
+}
+
+test "VT510 RI, IND, NEL, SD, CPL: scroll at the margins, move otherwise" {
+    // DEC VT510 Programmer Information, one page per control: RI at the top
+    // margin scrolls down, IND/NEL at the bottom margin scroll up; NEL and CPL
+    // go to the first column; SD moves the region's lines down.
+    var h = try Harness.init(5, 10);
+    defer h.deinit();
+    h.feed(FIVE_LINES ++ "\x1b[2;4r\x1b[2;3H\x1bMX");
+    try expectRows(&h, &.{ "abcde", "  X", "fghij", "klmno", "uvwxy" });
+    h.feed("\x1b[3;3H\x1bMY"); // not at the margin: up one row, same column
+    try expectRows(&h, &.{ "abcde", "  Y", "fghij", "klmno", "uvwxy" });
+    h.feed("\x1b[4;3H\x1bDZ");
+    try expectRows(&h, &.{ "abcde", "fghij", "klmno", "  Z", "uvwxy" });
+    h.feed("\x1b[4;3H\x1bEW");
+    try expectRows(&h, &.{ "abcde", "klmno", "  Z", "W", "uvwxy" });
+    h.feed("\x1b[T");
+    try expectRows(&h, &.{ "abcde", "", "klmno", "  Z", "uvwxy" });
+    h.feed("\x1b[4;3H\x1b[2FV");
+    try expectRows(&h, &.{ "abcde", "V", "klmno", "  Z", "uvwxy" });
+}

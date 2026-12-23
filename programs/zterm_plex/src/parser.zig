@@ -943,6 +943,7 @@ fn handleCsi(term: *Terminal, seq: CsiSequence) void {
         'G' => {
             // CHA - Cursor Horizontal Absolute
             const col = seq.getParam(0, 1);
+            term.pending_wrap = false; // positioning ends a deferred wrap
             term.cursor.col = if (col > 0) col - 1 else 0;
             if (term.cursor.col >= term.grid.cols) {
                 term.cursor.col = term.grid.cols - 1;
@@ -974,12 +975,12 @@ fn handleCsi(term: *Terminal, seq: CsiSequence) void {
         'L' => {
             // IL - Insert Line
             const n = seq.getParam(0, 1);
-            term.scrollDown(n);
+            term.insertLines(n);
         },
         'M' => {
             // DL - Delete Line
             const n = seq.getParam(0, 1);
-            term.scrollUp(n);
+            term.deleteLines(n);
         },
         'S' => {
             // SU - Scroll Up
@@ -994,6 +995,7 @@ fn handleCsi(term: *Terminal, seq: CsiSequence) void {
         'd' => {
             // VPA - Vertical Position Absolute
             const row = seq.getParam(0, 1);
+            term.pending_wrap = false; // positioning ends a deferred wrap
             term.cursor.row = if (row > 0) row - 1 else 0;
             if (term.cursor.row >= term.grid.rows) {
                 term.cursor.row = term.grid.rows - 1;
@@ -1315,6 +1317,7 @@ fn handleEscape(term: *Terminal, seq: EscSequence) void {
         '8' => term.restoreCursor(),
         'D' => {
             // IND - Index (move down, scroll if at bottom)
+            term.pending_wrap = false;
             if (term.cursor.row == term.scroll_region.bottom) {
                 term.scrollUp(1);
             } else if (term.cursor.row < term.grid.rows - 1) {
@@ -1328,6 +1331,7 @@ fn handleEscape(term: *Terminal, seq: EscSequence) void {
         },
         'M' => {
             // RI - Reverse Index
+            term.pending_wrap = false;
             if (term.cursor.row == term.scroll_region.top) {
                 term.scrollDown(1);
             } else if (term.cursor.row > 0) {
@@ -1410,9 +1414,7 @@ fn handleOsc(term: *Terminal, seq: OscSequence) void {
         },
         0, 2 => {
             // Set window title
-            const len = @min(seq.data.len, term.title.len);
-            @memcpy(term.title[0..len], seq.data[0..len]);
-            term.title_len = len;
+            term.setTitle(seq.data);
         },
         1 => {
             // Set icon name (ignore)
