@@ -74,6 +74,9 @@ off (338 element boxes):
 in another typeface wraps elsewhere, and every line more or less moves what is below it. Judge
 overflow, alignment and spacing by zbrowse; judge exact line breaks in a real browser.
 
+Pages are not yet read in a process of their own; [SANDBOX.md](SANDBOX.md) is the plan. Until then,
+keep to sites you trust.
+
 ## Parts
 
 | path | what |

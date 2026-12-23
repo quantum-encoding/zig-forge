@@ -115,6 +115,7 @@ pub fn main(init: std.process.Init) !void {
     const loader = try Loader.init(gpa, init.io, .{ .ctx = &waker, .call = Waker.wake });
     const b = try Browser.init(gpa, fonts, loader);
     b.dark = args.dark;
+    b.shade_chosen = args.dark;
     b.zoom = args.zoom;
     var app: App = .{ .b = b, .waker = &waker, .address = args.address };
     try zwin.run(gpa, .{ .title = "zbrowse", .width = args.width, .height = args.height, .min_width = 360, .min_height = 240, .background = args.background }, .from(&app));

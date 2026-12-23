@@ -11,6 +11,8 @@ const sys = @import("sys.zig");
 const Reader = std.Io.Reader;
 const Writer = std.Io.Writer;
 const flate = std.compress.flate;
+/// That of Zig 0.16 reads past the end of a stream that is cut short.
+const Inflate = if (@import("builtin").zig_version.order(.{ .major = 0, .minor = 17, .patch = 0 }) == .lt) @import("inflate16.zig") else flate.Decompress;
 const lzma = std.compress.lzma;
 const lzma2 = @import("lzma2.zig");
 const Crc32 = @import("hash.zig").Crc32;
@@ -241,7 +243,7 @@ const Sum = struct { crc: u32, len: u64 };
 
 /// Decode one deflate stream and leave `r` at the byte after it.
 fn inflate(r: *Reader, out: *Sink, buf: []u8) Error!Sum {
-    var d: flate.Decompress = .init(r, .raw, buf);
+    var d: Inflate = .init(r, .raw, buf);
     var crc: Crc32 = .init();
     var len: u64 = 0;
     while (true) {
@@ -893,6 +895,38 @@ test "real files decode, and no damaged or shortened one passes" {
             const n = tryDecode(x[0], d, &out) catch continue;
             // Fields that say nothing of the data may differ: time, flags, name.
             try std.testing.expectEqualStrings(plain, out[0..n]);
+        }
+    }
+}
+
+test "a stream cut at every byte ends as one that is cut" {
+    core.arena = std.heap.page_allocator;
+    var plain: [6000]u8 = undefined;
+    var prng: std.Random.DefaultPrng = .init(1951);
+    // Text, numbers and noise, so that all kinds of codes occur near the end.
+    for (&plain, 0..) |*b, i| b.* = if (i % 1500 < 900) "the quick brown fox "[i % 20] else if (i % 3 == 0) prng.random().int(u8) else @intCast('0' + i % 10);
+    const p = try sys.pipe();
+    defer sys.close(p[0]);
+    var in: [64]u8 = undefined;
+    var none = Source.init(p[0], &in);
+    none.reader = .fixed(&plain);
+    var small: [8192]u8 = undefined;
+    const file = try sys.pipe();
+    defer sys.close(file[0]);
+    var sink: Sink = .{ .fd = file[1] };
+    for ([_]u4{ 1, 6, 9 }) |level| {
+        none.reader = .fixed(&plain);
+        sink = .{ .fd = file[1] };
+        try gzip(&none, &sink, level, .{});
+        const whole = small[0..try sys.read(file[0], &small)];
+        for (0..whole.len + 1) |n| {
+            var src = Source.init(p[0], &in);
+            src.reader = .fixed(whole[0..n]);
+            var nowhere: Sink = .{ .fd = null };
+            if (decode(.gzip, &src, &nowhere)) |_| {
+                try std.testing.expectEqual(whole.len, n);
+                try std.testing.expectEqual(plain.len, nowhere.total);
+            } else |e| try std.testing.expectEqual(error.Truncated, e);
         }
     }
 }

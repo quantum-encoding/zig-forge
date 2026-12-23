@@ -331,11 +331,15 @@ fn whole(c: u8, s: []const u8, i: *usize) Spec {
     };
 }
 
+/// C's long double, which is what 16 bytes hold: 128 bits on arm64 with Linux, else
+/// the 80 bits of x86.
+const quad = @import("builtin").cpu.arch == .aarch64 and sys.is_linux;
+
 fn real(s: []const u8, i: *usize) Spec {
     const half: Spec = .{ .kind = .half, .size = 2, .width = 15 };
     const single: Spec = .{ .kind = .single, .size = 4, .width = 15 };
     const double: Spec = .{ .kind = .double, .size = 8, .width = 24 };
-    const extended: Spec = .{ .kind = .extended, .size = 16, .width = 29 };
+    const extended: Spec = .{ .kind = .extended, .size = 16, .width = if (quad) 44 else 29 };
     if (i.* < s.len) {
         i.* += 1;
         switch (s[i.* - 1]) {
@@ -621,7 +625,7 @@ fn value(s: Spec, bytes: []const u8, width: usize) void {
         .bfloat => shortest(f32, @bitCast(@as(u32, load(u16, bytes)) << 16), width),
         .single => shortest(f32, @bitCast(load(u32, bytes)), width),
         .double => shortest(f64, @bitCast(load(u64, bytes)), width),
-        .extended => {
+        .extended => if (quad) showQuad(@bitCast(load(u128, bytes)), width) else {
             const b: u80 = @truncate(load(u128, bytes));
             const v: f80 = @bitCast(b);
             // An exponent without the leading bit of the mantissa is no number.
@@ -661,6 +665,44 @@ fn shortest(comptime T: type, v: T, width: usize) void {
         if (again == v) break;
     }
     core.out.right(shown.list.items, width);
+}
+
+/// The same for 128 bits, whose shortest text is at once the right one: it has either
+/// less than 34 digits, and more would only be zeros, or as many as it takes.
+fn showQuad(v: f128, width: usize) void {
+    if (!std.math.isFinite(v)) return shortest(f64, @floatCast(v), width);
+    var b: [64]u8 = undefined;
+    const s = std.fmt.bufPrint(&b, "{e}", .{@abs(v)}) catch unreachable;
+    const e = std.mem.indexOfScalar(u8, s, 'e').?;
+    const exponent = std.fmt.parseInt(i32, s[e + 1 ..], 10) catch unreachable;
+    var digits: [40]u8 = undefined;
+    var n: usize = 0;
+    for (s[0..e]) |c| if (c != '.') {
+        digits[n] = c;
+        n += 1;
+    };
+    const least: usize = if (@abs(v) < std.math.floatMin(f128)) 1 else 33;
+    var t: [64]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&t);
+    if (std.math.signbit(v)) w.writeByte('-') catch unreachable;
+    if (v == 0) {
+        w.writeByte('0') catch unreachable;
+    } else if (exponent < -4 or exponent >= @max(least, n)) {
+        w.writeByte(digits[0]) catch unreachable;
+        if (n > 1) w.print(".{s}", .{digits[1..n]}) catch unreachable;
+        w.print("e{c}{d:0>2}", .{ @as(u8, if (exponent < 0) '-' else '+'), @abs(exponent) }) catch unreachable;
+    } else if (exponent < 0) {
+        w.writeAll("0.") catch unreachable;
+        w.splatByteAll('0', @intCast(-exponent - 1)) catch unreachable;
+        w.writeAll(digits[0..n]) catch unreachable;
+    } else {
+        const point: usize = @intCast(exponent + 1);
+        for (0..@max(point, n)) |i| {
+            if (i == point) w.writeByte('.') catch unreachable;
+            w.writeByte(if (i < n) digits[i] else '0') catch unreachable;
+        }
+    }
+    core.out.right(w.buffered(), width);
 }
 
 fn fewestDigits(comptime T: type, v: T) usize {

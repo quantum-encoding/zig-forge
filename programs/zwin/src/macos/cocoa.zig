@@ -216,6 +216,7 @@ const Cocoa = struct {
         .setRenderScale = setRenderScale,
         .readClipboard = readClipboard,
         .writeClipboard = writeClipboard,
+        .isDark = isDark,
     };
 
     fn cast(p: *anyopaque) *Cocoa {
@@ -239,6 +240,15 @@ const Cocoa = struct {
         const pool = objc.Pool.begin();
         defer pool.end();
         msg(void, cast(p).window, "setTitle:", .{objc.string(title)});
+    }
+    fn isDark(p: *anyopaque) bool {
+        const pool = objc.Pool.begin();
+        defer pool.end();
+        const dark = objc.string("NSAppearanceNameDarkAqua");
+        const names = msg(Id, msg(Id, class("NSArray"), "arrayWithObject:", .{objc.string("NSAppearanceNameAqua")}), "arrayByAddingObject:", .{dark});
+        const shown = msg(?Id, cast(p).view, "effectiveAppearance", .{}) orelse return false;
+        const best = msg(?Id, shown, "bestMatchFromAppearancesWithNames:", .{names}) orelse return false;
+        return msg(Bool, best, "isEqualToString:", .{dark}) != no;
     }
     fn setCursor(p: *anyopaque, k: win.Cursor) void {
         const c = cast(p);
@@ -584,6 +594,9 @@ fn onResize(_: Id, _: Sel, _: Id) callconv(.c) void {
     c.measure();
     if (c.resized) c.drawNow();
 }
+fn onAppearance(_: Id, _: Sel) callconv(.c) void {
+    if (current) |c| c.want();
+}
 fn shouldClose(_: Id, _: Sel, _: Id) callconv(.c) Bool {
     if (current) |c| c.send(.close);
     return no;
@@ -639,6 +652,7 @@ fn viewClass() objc.Class {
         .{ "zwinWake:", @ptrCast(&onWake), "v@:@" },
         .{ "windowDidResize:", @ptrCast(&onResize), "v@:@" },
         .{ "windowDidChangeBackingProperties:", @ptrCast(&onResize), "v@:@" },
+        .{ "viewDidChangeEffectiveAppearance", @ptrCast(&onAppearance), "v@:" },
         .{ "windowShouldClose:", @ptrCast(&shouldClose), "c@:@" },
         .{ "windowDidBecomeKey:", @ptrCast(&onFocus), "v@:@" },
         .{ "windowDidResignKey:", @ptrCast(&onBlur), "v@:@" },

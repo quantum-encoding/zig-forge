@@ -23,6 +23,8 @@ pub const Script = struct {
     scale: f32 = 1,
     /// What the clipboard holds at the start.
     clipboard: ?[]const u8 = null,
+    /// What `Window.isDark` says.
+    dark: bool = false,
     /// Where the last frame goes; with `every`, each `every`th frame goes to `NAME-0042.png`.
     png: ?[]const u8 = null,
     every: u64 = 0,
@@ -38,6 +40,7 @@ const State = struct {
     resized: bool = true,
     woken: std.atomic.Value(bool) = .init(false),
     clipboard: ?[]u8 = null,
+    dark: bool = false,
 
     const vtable = win.Window.VTable{
         .requestFrame = requestFrame,
@@ -49,6 +52,7 @@ const State = struct {
         .setRenderScale = setRenderScale,
         .readClipboard = readClipboard,
         .writeClipboard = writeClipboard,
+        .isDark = isDark,
     };
 
     fn cast(p: *anyopaque) *State {
@@ -65,6 +69,9 @@ const State = struct {
         cast(p).woken.store(true, .release);
     }
     fn setTitle(_: *anyopaque, _: []const u8) void {}
+    fn isDark(p: *anyopaque) bool {
+        return cast(p).dark;
+    }
     fn setCursor(_: *anyopaque, _: win.Cursor) void {}
     fn setRenderScale(p: *anyopaque, v: f32) void {
         const s = cast(p);
@@ -88,6 +95,7 @@ const State = struct {
 /// A frame the program did not ask for is not drawn, though its time passes.
 pub fn run(gpa: std.mem.Allocator, options: win.Options, app: win.App, script: Script) !zr.Surface {
     var s = State{ .gpa = gpa, .options = options, .scale = script.scale, .render_scale = options.render_scale };
+    s.dark = script.dark;
     if (script.clipboard) |c| s.clipboard = try gpa.dupe(u8, c);
     defer if (s.clipboard) |c| gpa.free(c);
     const w = win.Window{ .ptr = &s, .vtable = &State.vtable };
