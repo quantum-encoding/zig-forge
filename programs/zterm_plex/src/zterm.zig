@@ -658,6 +658,10 @@ const Pane = struct {
     /// pane. A viewer whose last frame predates the latest one is owed an
     /// unpaced frame: someone is waiting to see the result.
     input_seq: u64 = 0,
+    /// When a runner's message was last submitted here (`nowNs`; 0 = never).
+    submitted_ns: u64 = 0,
+    /// The last focus report a viewer sent.
+    focused: bool = false,
 
     fn noteInput(self: *Pane) void {
         self.input_seq +%= 1;
@@ -773,7 +777,13 @@ const Submit = struct {
     payload: []u8,
     paste: bool,
     enter: bool,
-    state: enum { queued, pasted } = .queued,
+    /// Runner sends: the agent process the message was accepted for. It is
+    /// typed only while that process holds the terminal. 0 = a control
+    /// `send`, which types into whatever is there.
+    agent: sys.pid_t = 0,
+    state: enum { queued, probed, pasted } = .queued,
+    /// Agent messages: a bracketed paste has been opened and not closed.
+    bracket_open: bool = false,
     deadline: u64 = 0,
     next_check: u64 = 0,
     /// Normalized screen before the paste, and the normalized payload tail. Owned.
@@ -782,6 +792,21 @@ const Submit = struct {
     landed: bool = false,
     written: usize = 0,
 };
+
+/// Bracketed paste (DEC 2004).
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
+/// How often a message to an agent is moved on. Also the time a write has to
+/// reach the reader's side before `unread == 0` is taken to mean "read".
+const INPUT_CHECK_NS: u64 = 20 * std.time.ns_per_ms;
+/// How long an agent may take to read what is typed before the message is
+/// taken back: a busy TUI blocks for a second or two, not for this.
+const READ_LIMIT_NS: u64 = 5 * std.time.ns_per_s;
+/// The same for the text itself, past its settle ceiling. Shorter: the agent
+/// was reading a moment before, and unread text is what a shell would get.
+const TEXT_READ_LIMIT_NS: u64 = 1 * std.time.ns_per_s;
+/// The gap between one message's submit and the next message to that pane.
+const AFTER_SUBMIT_NS: u64 = 500 * std.time.ns_per_ms;
 
 /// A bound socket. `ident` is the (dev, inode) of the path as bound, so
 /// shutdown can tell whether the path is still OURS: the control path is
@@ -1172,6 +1197,9 @@ const Server = struct {
             // submit is watched for evidence every ~50ms; otherwise wake once
             // a second so a stop signal is noticed.
             var timeout: i32 = if (self.submits.items.len > 0) 50 else 1000;
+            for (self.submits.items) |s| if (s.agent != 0) {
+                timeout = INPUT_CHECK_NS / std.time.ns_per_ms;
+            };
             if (view_wake) |ms| timeout = @min(timeout, @as(i32, @intCast(std.math.clamp(ms, 1, 1000))));
             _ = sys.poll(pfds.items, timeout) catch continue;
 
@@ -1589,8 +1617,9 @@ const Server = struct {
                 return .close;
             }
             var cb: [64]u8 = undefined;
-            const fg = procComm(p.foregroundPgid(), &cb) orelse "";
-            if (!isAgentProc(p.foregroundPgid(), fg, self.agent_env)) {
+            const fg_pid = p.foregroundPgid();
+            const fg = procComm(fg_pid, &cb) orelse "";
+            if (!isAgentProc(fg_pid, fg, self.agent_env)) {
                 // The contract's hard rule: a failure never falls through to
                 // shell input. A pane at a prompt is not an agent.
                 const why = try std.fmt.allocPrint(self.alloc, "session '{s}' is not accepting input (no agent in the foreground; '{s}' is)", .{ desig, if (fg.len > 0) fg else "unknown" });
@@ -1609,6 +1638,7 @@ const Server = struct {
                 .payload = payload,
                 .paste = true,
                 .enter = true,
+                .agent = fg_pid,
             });
             self.advanceSubmits(nowNs());
             return .keep;
@@ -1973,6 +2003,7 @@ const Server = struct {
         if (p.hup) return; // input to a finished pane goes nowhere
         p.noteInput();
         if (jsonBool(m, "focus")) |focused| {
+            p.focused = focused;
             if (p.spane().terminal.modes.focus_events) {
                 const seq: []const u8 = if (focused) "\x1b[I" else "\x1b[O";
                 _ = capi.zterm_send(p.handle, seq.ptr, seq.len);
@@ -2153,6 +2184,10 @@ const Server = struct {
     /// (conn = -2); `dropFinishedSubmits` removes it.
     fn finishSubmit(self: *Server, s: *Submit, ok: bool, detail: []const u8) void {
         if (s.conn == -2) return;
+        // The sender is told below; the log keeps it for a sender that has
+        // already hung up. Never the text: it is not the log's to hold.
+        if (!ok and s.proto == .runner)
+            std.debug.print("zterm server: a message for pane {d} was not delivered: {s}\n", .{ s.pane_id, detail });
         if (s.conn >= 0) {
             switch (s.proto) {
                 .runner => if (ok) self.reply(s.conn, .{
@@ -2209,9 +2244,154 @@ const Server = struct {
         self.dropFinishedSubmits();
     }
 
+    /// Whether the process a runner send was accepted for still holds the
+    /// pane's terminal. Always true for a control `send`.
+    fn recipientPresent(self: *Server, s: *const Submit, p: *const Pane) bool {
+        if (s.agent == 0) return true;
+        if (p.foregroundPgid() != s.agent) return false;
+        var cb: [64]u8 = undefined;
+        return isAgentProc(s.agent, procComm(s.agent, &cb) orelse "", self.agent_env);
+    }
+
+    /// Take back what the agent has not read, and close the bracket for an
+    /// agent still there, then tell the sender. Input the terminal keeps
+    /// would be read by the shell once the agent exits.
+    fn takeBack(self: *Server, s: *Submit, p: *Pane, why: []const u8) void {
+        // Once the paste has shown, all of it was read: what is unread since
+        // is somebody else's typing.
+        if (s.state != .queued and !s.landed) if (p.spane().pty) |*pt| pt.discardInput();
+        if (s.bracket_open and self.recipientPresent(s, p)) p.spane().sendInput(PASTE_END) catch {};
+        self.finishSubmit(s, false, why);
+    }
+
+    const GONE = "the agent this message was for has left the terminal; NOT submitted";
+    const DEAF = "the agent is not reading its terminal; the message was taken back, NOT submitted";
+
+    /// Type a runner's message to an agent. Every byte written to a terminal
+    /// is read by whoever reads next, so an agent that exits first leaves its
+    /// message to the shell, where each newline runs a line. Each step is
+    /// therefore taken only on evidence that the agent itself is reading:
+    ///
+    ///   queued  the agent holds a raw terminal with nothing unread. A probe
+    ///           goes first: a focus report if it asked for those, which a
+    ///           shell's line editor ignores, else the paste's own opening.
+    ///   probed  the agent read the probe, so it is reading now: the text
+    ///           follows at once.
+    ///   pasted  the agent read all of it, and the paste shows or the settle
+    ///           ceiling passed: CR.
+    ///
+    /// Anything else ends with the unread part taken back and a `failed`
+    /// receipt. What stays possible is an agent dying in the instant between
+    /// reading the probe and reading the text.
+    fn stepAgentSubmit(self: *Server, s: *Submit, p: *Pane, now: u64) void {
+        if (now < s.next_check) return;
+        s.next_check = now + INPUT_CHECK_NS;
+        const pane = p.spane();
+        if (!self.recipientPresent(s, p)) {
+            if (s.state == .queued)
+                return self.finishSubmit(s, false, "the agent this message was for has left the terminal; nothing was typed");
+            return self.takeBack(s, p, GONE);
+        }
+        const pt = if (pane.pty) |*x| x else return self.finishSubmit(s, false, GONE);
+        const input = pt.inputState() orelse
+            return self.takeBack(s, p, "the pane's terminal cannot be examined; NOT submitted");
+        // An agent on its way out puts the terminal back in line mode, where
+        // `unread` no longer counts what it left behind.
+        if (!input.raw and s.state != .queued) return self.takeBack(s, p, GONE);
+        switch (s.state) {
+            .queued => {
+                // An agent told to quit by the message before this one is
+                // given time to be gone.
+                if (now < p.submitted_ns +| AFTER_SUBMIT_NS) return;
+                if (!input.raw)
+                    return self.finishSubmit(s, false, "the agent is not at its composer (the terminal is in line mode); nothing was typed");
+                if (s.deadline == 0) s.deadline = now + READ_LIMIT_NS;
+                if (input.unread > 0) {
+                    if (now < s.deadline) return;
+                    return self.finishSubmit(s, false, "the agent is not reading its terminal; nothing was typed");
+                }
+                s.before = self.screenNorm(p) catch &.{};
+                const norm = normalizeWs(self.alloc, s.payload) catch &.{};
+                defer if (norm.len > 0) self.alloc.free(norm);
+                s.tail = if (norm.len > 0) (self.alloc.dupe(u8, tailOf(norm)) catch &.{}) else &.{};
+                s.deadline = now + READ_LIMIT_NS;
+                s.state = .probed;
+                const modes = &pane.terminal.modes;
+                const probe: []const u8 = if (modes.focus_events)
+                    // What the application was last told, told again.
+                    (if (p.focused) "\x1b[I" else "\x1b[O")
+                else if (modes.bracketed_paste)
+                    PASTE_START
+                else
+                    return self.typeAgentText(s, p, now);
+                s.bracket_open = !modes.focus_events;
+                if ((pane.writeInput(probe) catch 0) != probe.len) self.takeBack(s, p, DEAF);
+            },
+            .probed => {
+                if (input.unread == 0) return self.typeAgentText(s, p, now);
+                if (now >= s.deadline) self.takeBack(s, p, DEAF);
+            },
+            .pasted => {
+                if (!s.landed) {
+                    if (self.screenNorm(p)) |screen| {
+                        defer self.alloc.free(screen);
+                        if (pasteLanded(s.before, screen, s.tail)) {
+                            s.landed = true;
+                            // A short grace for render-vs-state skew.
+                            s.deadline = @min(s.deadline, now + 50 * std.time.ns_per_ms);
+                        }
+                    } else |_| {}
+                }
+                if (now < s.deadline) return;
+                if (input.unread > 0) {
+                    if (now >= s.deadline + TEXT_READ_LIMIT_NS) self.takeBack(s, p, DEAF);
+                    return;
+                }
+                self.submitCr(s, p, now);
+            },
+        }
+    }
+
+    /// The message itself, for an agent just seen reading.
+    fn typeAgentText(self: *Server, s: *Submit, p: *Pane, now: u64) void {
+        const pane = p.spane();
+        const bracketed = s.bracket_open or pane.terminal.modes.bracketed_paste;
+        // Without brackets a newline IS Enter, to the agent as much as to a
+        // shell: the message goes as one line.
+        if (!bracketed) std.mem.replaceScalar(u8, s.payload, '\n', ' ');
+        // Text and brackets in ONE write, so one read takes them all: a
+        // closing bracket left behind would garble the shell's next line.
+        const head: []const u8 = if (bracketed and !s.bracket_open) PASTE_START else "";
+        const all = std.mem.concat(self.alloc, u8, &.{ head, s.payload, if (bracketed) PASTE_END else "" }) catch
+            return self.takeBack(s, p, "out of memory; NOT submitted");
+        defer self.alloc.free(all);
+        const n = pane.writeInput(all) catch 0;
+        s.written = @min(n -| head.len, s.payload.len);
+        s.bracket_open = bracketed and n < all.len;
+        if (n < all.len) {
+            var wb: [160]u8 = undefined;
+            const why = std.fmt.bufPrint(&wb, "the pane stopped reading after {d} of {d} bytes; NOT submitted", .{ s.written, s.payload.len }) catch "short write; not submitted";
+            return self.takeBack(s, p, why);
+        }
+        s.state = .pasted;
+        s.deadline = now + settleNs(s.payload.len);
+    }
+
+    fn submitCr(self: *Server, s: *Submit, p: *Pane, now: u64) void {
+        const n = capi.zterm_send(p.handle, "\r", 1);
+        if (n != 1) return self.finishSubmit(s, false, "the paste was written but the submitting CR was not");
+        p.submitted_ns = now;
+        const detail = if (s.landed or s.payload.len == 0)
+            "zterm hosts no transcript, so consumption is not observable here; submitted after the paste showed on screen"
+        else
+            "zterm hosts no transcript, so consumption is not observable here; submitted at the settle ceiling (no on-screen evidence of the paste)";
+        self.finishSubmit(s, true, detail);
+    }
+
     fn stepSubmit(self: *Server, s: *Submit, now: u64) void {
         const p = self.findPane(s.pane_id) orelse return self.finishSubmit(s, false, "the pane is gone");
         if (p.hup) return self.finishSubmit(s, false, "the pane's shell exited before the message was submitted");
+        if (s.agent != 0) return self.stepAgentSubmit(s, p, now);
         switch (s.state) {
             .queued => {
                 if (s.enter and s.payload.len > 0) {
@@ -2240,6 +2420,7 @@ const Server = struct {
                 s.deadline = now + settleNs(s.payload.len);
                 s.next_check = now + 50 * std.time.ns_per_ms;
             },
+            .probed => unreachable, // agent messages only
             .pasted => {
                 if (!s.landed and s.payload.len > 0 and now >= s.next_check) {
                     s.next_check = now + 100 * std.time.ns_per_ms;
@@ -2253,13 +2434,7 @@ const Server = struct {
                     } else |_| {}
                 }
                 if (now < s.deadline) return;
-                const n = capi.zterm_send(p.handle, "\r", 1);
-                if (n != 1) return self.finishSubmit(s, false, "the paste was written but the submitting CR was not");
-                const detail = if (s.landed or s.payload.len == 0)
-                    "zterm hosts no transcript, so consumption is not observable here; submitted after the paste showed on screen"
-                else
-                    "zterm hosts no transcript, so consumption is not observable here; submitted at the settle ceiling (no on-screen evidence of the paste)";
-                self.finishSubmit(s, true, detail);
+                self.submitCr(s, p, now);
             },
         }
     }

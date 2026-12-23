@@ -169,6 +169,50 @@ try:
     check("two concurrent sends: each pasted then submitted, never merged", all(r["receipt"] == "written" for r in res) and got.count(b"\x1b[201~\r") == 3, got[-120:])
     st = J(runner_sock, {"verb": "status"})
     check("status counts the busy agent", st["busy"] == 1 and st["sessions"] == 2, st)
+    # ── a message whose agent leaves must never reach the shell behind it.
+    # Each message holds a newline and a command that leaves a file: a shell
+    # that read it would run the command.
+    ap = J(ctl_sock, {"cmd": "spawn", "name": "leaver"})["pane"]
+    def fg(): return [r["foreground"] for r in J(ctl_sock, {"cmd": "list"}) if r["pane"] == ap][0]
+    def launch(kind="", n=[0]):
+        n[0] += 1; lg = f"{base}/leaver{n[0]}.log"
+        if fg() == "claude" and n[0] > 1: J(ctl_sock, {"cmd": "send", "pane": ap, "text": "AGENT-QUIT\r"})
+        wait_for(lambda: fg() != "claude", 10)
+        J(ctl_sock, {"cmd": "send", "pane": ap, "text": f"clear; claude {lg} {kind}", "enter": True})
+        wait_for(lambda: fg() == "claude" and "fake-claude ready" in capture(ap), 10); time.sleep(0.2)
+        return lg
+    def logged(lg):   # the CR is read a moment after the receipt
+        wait_for(lambda: open(lg, "rb").read().endswith(b"\r"), 5)
+        return open(lg, "rb").read()
+    def message(text): return J(runner_sock, {"verb": "send", "to": "leaver", "text": text, "from_node": "", "from_agent": "x"})
+    def left_alone(mark):
+        wait_for(lambda: fg() != "claude", 10); time.sleep(0.7)
+        return not os.path.exists(mark) and "command not found" not in capture(ap) and "not found" not in capture(ap)
+    for i, word in enumerate(("AGENT-QUIT", "AGENT-DEAF", "AGENT-GONE")):
+        launch(); mark = f"{base}/ran{i}"; res = {}
+        def one(k, text): res[k] = message(text)
+        a = threading.Thread(target=one, args=("a", word)); a.start(); time.sleep(0.03)
+        b = threading.Thread(target=one, args=("b", f"hello\ntouch {mark}\nbye")); b.start(); a.join(); b.join()
+        check(f"{word}: the message queued behind it is reported failed", res["b"]["receipt"] == "failed" and res["b"]["error"], res)
+        check(f"{word}: …and never reaches the shell", left_alone(mark), capture(ap)[-400:])
+    launch(); before = time.time(); rc = message("AGENT-MUTE")
+    check("an agent that leaves between the paste and the submit: failed, not written", rc["receipt"] == "failed" and "NOT submitted" in rc["error"], rc)
+    launch("line"); mark = f"{base}/ran-line"; rc = message(f"hello\ntouch {mark}\nbye")
+    check("an agent that reads line by line (a print-mode run) is refused", rc["receipt"] == "failed" and "line mode" in rc["error"], rc)
+    check("…and nothing reaches the shell after it", left_alone(mark), capture(ap)[-400:])
+    lg = launch("plain"); rc = message("one\ntwo"); got = logged(lg)
+    check("without bracketed paste the message arrives as one line, submitted once",
+          rc["receipt"] == "written" and got.endswith(b"one two\r") and got.count(b"\r") == 1 and b"\n" not in got, got)
+    lg = launch("stall"); rc = message("one\ntwo"); wait_for(lambda: False, 4)
+    got = open(lg, "rb").read()
+    check("text an agent stops reading is taken back: failed, and the agent never finds it later",
+          rc["receipt"] == "failed" and "taken back" in rc["error"] and b"one" not in got and b"two" not in got, (rc, got))
+    for kind in ("", "nofocus"):
+        lg = launch(kind); rc = message("still\nhere"); got = logged(lg)
+        check(f"an agent that stays gets a multi-line message whole, in one paste {kind}".strip(), rc["receipt"] == "written"
+              and got.startswith(b"\x1b[200~") and got.endswith(b"still\nhere\x1b[201~\r") and got.count(b"\x1b") == 2, (rc, got))
+    J(ctl_sock, {"cmd": "kill", "pane": ap})
+
     # ── a pane whose shell EXITS must not spin the server. The pre-fix loop
     # kept polling the dead master, got POLLHUP every time, and burned a full
     # core forever (measured 2.99s CPU per 3s wall). Measured, not assumed:

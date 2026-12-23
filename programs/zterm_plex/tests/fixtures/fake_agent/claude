@@ -6,19 +6,62 @@ Named `claude` so the zterm runner sees an agent in the pane's foreground
 an `env` shebang would re-exec and read as "python3". macOS names a process
 after its executable, so there the harness uses claude.c). Like a real TUI it turns
 on bracketed paste, then logs every byte it receives, raw, so the test can
-assert on the exact paste brackets and the submitting CR.
+assert on the exact paste brackets and the submitting CR. argv[2] and the
+AGENT-* words behave as described in claude.c.
 """
 import os
 import sys
+import termios
+import time
 import tty
 
 log = sys.argv[1]
+mode = sys.argv[2] if len(sys.argv) > 2 else ""
+if mode == "line":
+    os.write(1, b"fake-claude ready> ")
+    time.sleep(4)
+    os._exit(0)
+found = termios.tcgetattr(0)
 tty.setraw(0)
-os.write(1, b"\x1b[?2004hfake-claude ready> ")
+if mode in ("", "stall"):
+    os.write(1, b"\x1b[?1004h")
+os.write(1, (b"" if mode == "plain" else b"\x1b[?2004h") + b"fake-claude ready> ")
+quit = deaf = gone = False
+linger = 0
+stall = mode == "stall"
 with open(log, "ab", buffering=0) as f:
     while True:
         b = os.read(0, 65536)
         if not b:
             break
+        b = b.replace(b"\x1b[I", b"").replace(b"\x1b[O", b"")
         f.write(b)
+        if b"AGENT-MUTE" in b:
+            time.sleep(0.15)
+            break
         os.write(1, b.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").replace(b"\r", b"\r\n"))
+        if stall:
+            stall = False
+            time.sleep(4)
+        quit = quit or b"AGENT-QUIT" in b
+        deaf = deaf or b"AGENT-DEAF" in b
+        gone = gone or b"AGENT-GONE" in b
+        if (quit or deaf or gone) and b"\r" in b:
+            if deaf or gone:
+                time.sleep(1)
+                linger = 0.3 if deaf else 0
+                break
+            time.sleep(0.04)
+            os.set_blocking(0, False)
+            try:
+                os.read(0, 65536)
+            except BlockingIOError:
+                pass
+            os.set_blocking(0, True)
+            time.sleep(0.2)
+            break
+# Leave as a TUI does: bracketed paste off, the terminal as it was. Input
+# nobody read stays queued (TCSANOW), for whoever reads next.
+os.write(1, b"\x1b[?1004l\x1b[?2004l\r\n")
+termios.tcsetattr(0, termios.TCSANOW, found)
+time.sleep(linger)
