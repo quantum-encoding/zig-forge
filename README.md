@@ -166,6 +166,7 @@ zig-forge/
 | **zwp** | The zigix window protocol — message codec, every validation rule, sessions, transport interface with an in-memory fake. Freestanding core. | (library) | v1 |
 | **zui** | Pixel toolkit for zigix apps — widget tree, box layout, focus and capture, overlays, damage-driven redraw, zinc theme from TOML. Freestanding core. | (library) | v1 |
 | **zcomp** | The zigix compositor's core — serves zwp, focus and stacking, input routing, clipboard, damage-only frames on a memory backend and `/dev/gpu0`; a client library and two demos. Freestanding core; the process is in zigix-os. | (library) | v1 |
+| **zwin** | A window for a Zig program: ARGB frames, mouse, keys, text, clipboard and resize on macOS through the Objective-C runtime, a Metal compute layer, and a headless mode that plays scripted events and writes PNGs. | (library), `zwin-paint` | v1 |
 
 ### Cross-Platform Build Artifacts
 

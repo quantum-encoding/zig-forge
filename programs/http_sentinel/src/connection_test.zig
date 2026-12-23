@@ -10,6 +10,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const http_client = @import("http_client.zig");
 const script = @import("testing/script_server.zig");
+const fake_net = @import("testing/fake_net.zig");
 const HttpClient = http_client.HttpClient;
 
 const gpa = std.testing.allocator;
@@ -417,4 +418,176 @@ test "request: every method of RFC 9110 §9.3 the engine sends, and no content w
         try std.testing.expect(std.mem.startsWith(u8, line, @tagName(m)));
     }
     try std.testing.expectError(error.BodyNotAllowed, f.client.request(.GET, f.url(server, "/m"), &.{}, "x", .{}));
+}
+
+test "getFull: every field line in order, repeats kept, values readable after the body; 304 and 3xx as sent" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    // Longer than the client's read buffer, so the head's memory is reused.
+    const body: []const u8 = &@as([40_000]u8, @splat('x'));
+    const server = try script.Server.start(gpa, f.io(), &.{&.{
+        .{ .respond = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nSet-Cookie: a=1\r\nETag:  \"v1\" \r\nset-cookie: b=2\r\nX-Empty:\r\n" ++
+            std.fmt.comptimePrint("Content-Length: {d}\r\n\r\n", .{body.len}) ++ body },
+        .{ .respond = "HTTP/1.1 302 Found\r\nLocation: ../next?a=b#frag\r\nContent-Length: 4\r\n\r\nmove" },
+        .{ .respond = "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nContent-Length: 40000\r\n\r\n" },
+        .{ .respond = keep_alive_ok },
+    }});
+    defer server.finish();
+
+    var page = try f.client.getFull(f.url(server, "/"), &.{}, .{});
+    defer page.deinit();
+    try std.testing.expectEqual(std.http.Status.ok, page.status);
+    try std.testing.expectEqualStrings(body, page.body);
+    const want = [_]std.http.Header{
+        .{ .name = "Content-Type", .value = "text/html; charset=utf-8" },
+        .{ .name = "Set-Cookie", .value = "a=1" },
+        .{ .name = "ETag", .value = "\"v1\"" },
+        .{ .name = "set-cookie", .value = "b=2" },
+        .{ .name = "X-Empty", .value = "" },
+        .{ .name = "Content-Length", .value = "40000" },
+    };
+    try std.testing.expectEqual(want.len, page.headers.len);
+    for (want, page.headers) |w, h| {
+        try std.testing.expectEqualStrings(w.name, h.name);
+        try std.testing.expectEqualStrings(w.value, h.value);
+    }
+    try std.testing.expectEqualStrings("a=1", page.header("SET-COOKIE").?);
+    try std.testing.expectEqual(null, page.header("Location"));
+
+    var hop = try f.client.getFull(f.url(server, "/dir/old"), &.{}, .{ .max_redirects = 0 });
+    defer hop.deinit();
+    try std.testing.expectEqual(std.http.Status.found, hop.status);
+    try std.testing.expectEqualStrings("../next?a=b#frag", hop.header("location").?);
+    try std.testing.expectEqualStrings("move", hop.body);
+
+    var same = try f.client.getFull(f.url(server, "/"), &.{.{ .name = "If-None-Match", .value = "\"v1\"" }}, .{});
+    defer same.deinit();
+    try std.testing.expectEqual(std.http.Status.not_modified, same.status);
+    try std.testing.expectEqualStrings("\"v1\"", same.header("etag").?);
+    try std.testing.expectEqual(@as(usize, 0), same.body.len);
+
+    // All of it leaves the connection usable.
+    var last = try f.client.getFull(f.url(server, "/"), &.{}, .{});
+    defer last.deinit();
+    try std.testing.expectEqualStrings("ok", last.body);
+    try std.testing.expectEqual(@as(usize, 1), server.connectionCount());
+}
+
+test "getFull: nothing leaks when any allocation fails" {
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const server = try script.Server.startOptions(gpa, threaded.io(), &.{&.{.{ .respond = "HTTP/1.1 200 OK\r\nA: 1\r\nB: 2\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok" }}}, true);
+    defer server.finish();
+    try std.testing.checkAllAllocationFailures(gpa, struct {
+        fn run(allocator: std.mem.Allocator, io: std.Io, port: u16) !void {
+            var buffer: [64]u8 = undefined;
+            const url = try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/", .{port});
+            var client = HttpClient.initWithIo(allocator, io);
+            defer client.deinit();
+            var r = try client.getFull(url, &.{}, .{});
+            r.deinit();
+        }
+    }.run, .{ threaded.io(), server.port });
+}
+
+test "public_only: every hop is resolved, checked, and dialled at the checked address" {
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const server = try script.Server.start(gpa, threaded.io(), &.{
+        &.{.{ .respond = "HTTP/1.1 302 Found\r\nLocation: http://b.example/two\r\nConnection: close\r\nContent-Length: 0\r\n\r\n" }},
+        &.{.{ .respond = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok" }},
+        &.{.{ .respond = "HTTP/1.1 302 Found\r\nLocation: http://c.example/latest/meta-data\r\nConnection: close\r\nContent-Length: 0\r\n\r\n" }},
+    });
+    defer server.finish();
+    const site: [4]u8 = .{ 93, 184, 216, 34 };
+    const other: [4]u8 = .{ 8, 8, 4, 4 };
+    const inside: [4]u8 = .{ 169, 254, 169, 254 };
+    var answers = [_]fake_net.Answer{
+        .{ .host = "a.example", .answers = &.{&.{site}} },
+        // The answer changes after the check: a rebinding server.
+        .{ .host = "b.example", .answers = &.{ &.{other}, &.{inside} } },
+        .{ .host = "c.example", .answers = &.{&.{ site, inside }} },
+    };
+    var client = HttpClient.initWithIo(gpa, fake_net.init(threaded.io(), &answers, server.port));
+    defer client.deinit();
+    client.address_policy = .public_only;
+
+    var ok = try client.getFull("http://a.example/one", &.{}, .{});
+    defer ok.deinit();
+    try std.testing.expectEqualStrings("ok", ok.body);
+    // Looked up once a hop, and dialled at exactly that answer.
+    try std.testing.expectEqual(@as(usize, 1), answers[0].asked);
+    try std.testing.expectEqual(@as(usize, 1), answers[1].asked);
+    try std.testing.expectEqual(@as(usize, 2), fake_net.dialled().len);
+    try std.testing.expectEqual(site, fake_net.dialled()[0].ip4.bytes);
+    try std.testing.expectEqual(other, fake_net.dialled()[1].ip4.bytes);
+    // The server is still asked for the name.
+    try std.testing.expect(std.mem.indexOf(u8, server.request(1).bytes, "b.example") != null);
+
+    try std.testing.expectError(error.SsrfBlocked, client.getFull("http://b.example/", &.{}, .{}));
+    try std.testing.expectError(error.SsrfBlocked, client.getFull("https://b.example/", &.{}, .{}));
+    try std.testing.expectError(error.SsrfBlocked, client.getFull("https://c.example/", &.{}, .{}));
+    try std.testing.expectEqual(@as(usize, 2), fake_net.dialled().len);
+
+    // A public host that redirects to one with a private address: only the
+    // first is dialled.
+    try std.testing.expectError(error.SsrfBlocked, client.getFull("http://a.example/three", &.{}, .{}));
+    try std.testing.expectEqual(@as(usize, 3), fake_net.dialled().len);
+    try std.testing.expectEqual(site, fake_net.dialled()[2].ip4.bytes);
+}
+
+/// Accepts one connection and keeps the first TLS record it is sent.
+const HelloCatcher = struct {
+    io: std.Io,
+    listener: std.Io.net.Server,
+    record: [4096]u8 = undefined,
+    len: usize = 0,
+
+    fn run(self: *HelloCatcher) void {
+        const stream = self.listener.accept(self.io) catch return;
+        defer stream.close(self.io);
+        var reader = stream.reader(self.io, &self.record);
+        const head = reader.interface.peek(5) catch return;
+        const size = 5 + @as(usize, std.mem.readInt(u16, head[3..5], .big));
+        _ = reader.interface.peek(@min(size, self.record.len)) catch return;
+        self.len = size;
+    }
+};
+
+test "public_only over https: dialled at the checked address, TLS opened for the host in the URL" {
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const loopback = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
+    var catcher: HelloCatcher = .{ .io = threaded.io(), .listener = try loopback.listen(threaded.io(), .{}) };
+    defer catcher.listener.deinit(threaded.io());
+    const thread = try std.Thread.spawn(.{}, HelloCatcher.run, .{&catcher});
+
+    const address: [4]u8 = .{ 93, 184, 216, 34 };
+    var answers = [_]fake_net.Answer{.{ .host = "secure.example", .answers = &.{&.{address}} }};
+    var client = HttpClient.initWithIo(gpa, fake_net.init(threaded.io(), &answers, catcher.listener.socket.address.ip4.port));
+    defer client.deinit();
+    client.address_policy = .public_only;
+    // An empty trust store: no system scan, and nothing could be trusted.
+    client.setCaBundle(.empty);
+    client.setCertValidationTime(.{ .nanoseconds = 1_800_000_000 * std.time.ns_per_s });
+
+    const result = client.getFull("https://secure.example/", &.{}, .{});
+    // Ends the catcher's accept if no connection was made.
+    const own: std.Io.net.IpAddress = .{ .ip4 = .loopback(catcher.listener.socket.address.ip4.port) };
+    if (own.connect(threaded.io(), .{ .mode = .stream })) |s| s.close(threaded.io()) else |_| {}
+    thread.join();
+    if (result) |_| return error.TestUnexpectedResult else |_| {}
+
+    try std.testing.expectEqual(@as(usize, 1), answers[0].asked);
+    try std.testing.expectEqual(@as(usize, 1), fake_net.dialled().len);
+    try std.testing.expectEqual(address, fake_net.dialled()[0].ip4.bytes);
+    try std.testing.expectEqual(@as(u16, 443), fake_net.dialled()[0].ip4.port);
+    // RFC 6066 §3: server_name extension (0), one host_name (0) entry. std
+    // checks the certificate against the same name it sends here.
+    const name = "secure.example";
+    const sni = [_]u8{ 0, 0, 0, name.len + 5, 0, name.len + 3, 0, 0, name.len } ++ name;
+    const hello = catcher.record[0..catcher.len];
+    try std.testing.expect(std.mem.indexOf(u8, hello, sni) != null);
+    try std.testing.expect(std.mem.indexOf(u8, hello, "93.184.216.34") == null);
 }

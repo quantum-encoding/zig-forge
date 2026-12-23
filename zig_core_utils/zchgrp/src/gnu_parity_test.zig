@@ -27,7 +27,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
 
-const zchgrp_bin = build_options.zchgrp_bin;
+const zchgrp_bin = build_options.zchgrp_exe;
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/chgrp",

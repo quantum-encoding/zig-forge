@@ -47,7 +47,12 @@ GAPS = {
     "zvdir": ["as zls"],
     "zsort": ["compares bytes, as in the C locale", "--debug does not mark keys", "--compress-program is ignored"],
     "zps": ["needs /proc", "no thread listing and no signal format", "-H and --forest order trees by pid"],
+    "zsplit": ["--hex-suffixes=FROM counts in hexadecimal; GNU 9.7 does not, and overwrites pieces it has just written (deliberate)",
+               "-n on endless input that cannot be sized is refused for devices and fills $TMPDIR for pipes, as GNU does"],
     "zfind": ["-context is missing"],
+    "zchown": ["only /etc/passwd and /etc/group are consulted on Linux",
+               "-v on a dangling link leaves out the old owner, for which GNU prints random numbers"],
+    "zchgrp": ["as zchown"],
 }
 MARK = "Written by ../lib/convert-build.sh"
 

@@ -1,554 +1,252 @@
-//! zhead - Output the first part of files
-//!
-//! Compatible with GNU head:
-//! - -n, --lines=NUM: print first NUM lines (default 10)
-//! - -c, --bytes=NUM: print first NUM bytes
-//! - -q, --quiet: never print headers
-//! - -v, --verbose: always print headers
+//! zhead - print the first part of files, as GNU head does.
 
 const std = @import("std");
-const Io = std.Io;
-const Dir = Io.Dir;
-const maxU64 = std.math.maxInt(u64);
+const core = @import("core");
+const sys = core.sys;
+const text = core.text;
 
-const Config = struct {
-    lines: ?u64 = 10,
-    bytes: ?u64 = null,
-    quiet: bool = false,
-    verbose: bool = false,
-    negative_lines: bool = false, // -n -5 means all but last 5 lines
-    negative_bytes: bool = false, // -c -5 means all but last 5 bytes
-    files: std.ArrayListUnmanaged([]const u8) = .empty,
+pub const std_options = core.std_options;
 
-    fn deinit(self: *Config, allocator: std.mem.Allocator) void {
-        for (self.files.items) |item| {
-            allocator.free(item);
-        }
-        self.files.deinit(allocator);
+const help =
+    \\Usage: zhead [OPTION]... [FILE]...
+    \\Print the first 10 lines of each FILE to standard output.
+    \\With more than one FILE, precede each with a header giving the file name.
+    \\
+    \\With no FILE, or when FILE is -, read standard input.
+    \\
+    \\  -c, --bytes=[-]NUM       print the first NUM bytes of each file;
+    \\                             with '-', print all but the last NUM bytes
+    \\  -n, --lines=[-]NUM       print the first NUM lines instead of the first 10;
+    \\                             with '-', print all but the last NUM lines
+    \\  -q, --quiet, --silent    never print headers giving file names
+    \\  -v, --verbose            always print headers giving file names
+    \\  -z, --zero-terminated    lines end with NUL, not newline
+    \\      --help               display this help and exit
+    \\      --version            output version information and exit
+    \\
+    \\NUM may have a multiplier suffix: b 512, kB 1000, K 1024, MB 1000*1000,
+    \\M 1024*1024, and so on for G, T, P, E, Z, Y, R, Q. KiB=K, MiB=M, and so on.
+    \\
+;
+
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zhead", help, run);
+}
+
+const O = enum { bytes, lines, quiet, verbose, zero, digit, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .bytes, .s = 'c', .l = "bytes", .arg = .required },
+    .{ .id = .lines, .s = 'n', .l = "lines", .arg = .required },
+    .{ .id = .quiet, .s = 'q', .l = "quiet" },
+    .{ .id = .quiet, .l = "silent" },
+    .{ .id = .verbose, .s = 'v', .l = "verbose" },
+    .{ .id = .zero, .s = 'z', .l = "zero-terminated" },
+    .{ .id = .help, .l = "help" },
+    .{ .id = .version, .l = "version" },
+} ++ digits: {
+    var d: [10]P.Opt = undefined;
+    for (&d, "0123456789") |*o, c| o.* = .{ .id = .digit, .s = c };
+    break :digits d;
+};
+
+const Headers = enum { several, always, never };
+
+const What = struct {
+    unit: enum { lines, bytes } = .lines,
+    n: u64 = 10,
+    /// Print all but the last `n`.
+    but: bool = false,
+
+    fn set(w: *What, v: []const u8, in_bytes: bool) void {
+        w.but = v.len > 0 and v[0] == '-';
+        const s = if (w.but) v[1..] else v;
+        w.unit = if (in_bytes) .bytes else .lines;
+        w.n = if (in_bytes) text.amount(s, "bytes") else text.amount(s, "lines");
     }
 };
 
-/// Map a Zig error to GNU-style strerror text so diagnostics match the
-/// reference `head` output (e.g. `error.FileNotFound` -> "No such file or
-/// directory", `error.IsDir` -> "Is a directory").
-fn errString(err: anyerror) []const u8 {
-    return switch (err) {
-        error.FileNotFound => "No such file or directory",
-        error.IsDir => "Is a directory",
-        error.AccessDenied => "Permission denied",
-        error.InputOutput => "Input/output error",
-        error.NotDir => "Not a directory",
-        else => @errorName(err),
+var delim: u8 = '\n';
+var headers: Headers = .several;
+var buf: [131072]u8 = undefined;
+
+fn run(all: []const []const u8) u8 {
+    var what: What = .{};
+    var args = all;
+    if (args.len > 0 and args[0].len > 1 and args[0][0] == '-' and std.ascii.isDigit(args[0][1])) {
+        oldForm(&what, args[0][1..]);
+        args = args[1..];
+    }
+    var p: P = .init(args, &options);
+    while (p.next()) |o| switch (o.id) {
+        .bytes => what.set(o.value.?, true),
+        .lines => what.set(o.value.?, false),
+        .quiet => headers = .never,
+        .verbose => headers = .always,
+        .zero => delim = 0,
+        .digit => {
+            // A bare count is understood only as the first argument.
+            const a = args[p.i - 1];
+            core.usageErr(1, "invalid trailing option -- {c}", .{a[a.len - p.cluster.len - 1]});
+        },
+        .help => core.help(),
+        .version => core.version(),
     };
-}
-
-fn reportReadError(name: []const u8, err: anyerror) void {
-    std.debug.print("zhead: error reading '{s}': {s}\n", .{ name, errString(err) });
-}
-
-/// Read into `dst`, returning 0 at end-of-stream and propagating any real
-/// read error. `readStreaming` signals EOF via `error.EndOfStream`, so we must
-/// distinguish it from genuine I/O failures (e.g. reading a directory) instead
-/// of swallowing every error as the old `catch break` did.
-fn readSome(io: Io, file: Io.File, dst: []u8) !usize {
-    return file.readStreaming(io, &.{dst}) catch |err| switch (err) {
-        error.EndOfStream => 0,
-        else => err,
-    };
-}
-
-fn headFile(
-    io: Io,
-    w: *Io.File.Writer,
-    allocator: std.mem.Allocator,
-    path: []const u8,
-    config: *const Config,
-    print_header: bool,
-) !void {
-    const is_stdin = std.mem.eql(u8, path, "-");
-    // GNU labels the stdin header "standard input", not "-".
-    const display = if (is_stdin) "standard input" else path;
-
-    // Print header if needed
-    if (print_header) {
-        try w.interface.print("==> {s} <==\n", .{display});
-    }
-
-    // Handle stdin
-    if (is_stdin) {
-        return headStdin(io, w, allocator, config);
-    }
-
-    // Open file
-    const file = Dir.openFile(Dir.cwd(), io, path, .{}) catch |err| {
-        std.debug.print("zhead: cannot open '{s}' for reading: {s}\n", .{ path, errString(err) });
-        return err;
-    };
-    defer file.close(io);
-
-    try headReader(io, w, allocator, file, path, config);
-}
-
-fn headStdin(
-    io: Io,
-    w: *Io.File.Writer,
-    allocator: std.mem.Allocator,
-    config: *const Config,
-) !void {
-    const stdin = Io.File.stdin();
-    try headReader(io, w, allocator, stdin, "standard input", config);
-}
-
-/// Core read/emit loop shared by file and stdin sources. `name` is the display
-/// name used in read-error diagnostics.
-fn headReader(
-    io: Io,
-    w: *Io.File.Writer,
-    allocator: std.mem.Allocator,
-    file: Io.File,
-    name: []const u8,
-    config: *const Config,
-) !void {
-    if (config.bytes) |num_bytes| {
-        if (config.negative_bytes) {
-            // Read entire input, output all but last N bytes
-            var content: std.ArrayListUnmanaged(u8) = .empty;
-            defer content.deinit(allocator);
-
-            var buf: [8192]u8 = undefined;
-            while (true) {
-                const bytes_read = readSome(io, file, &buf) catch |err| {
-                    reportReadError(name, err);
-                    return err;
-                };
-                if (bytes_read == 0) break;
-                try content.appendSlice(allocator, buf[0..bytes_read]);
-            }
-
-            if (content.items.len > num_bytes) {
-                try w.interface.writeAll(content.items[0 .. content.items.len - @as(usize, @intCast(num_bytes))]);
-            }
-        } else {
-            // Positive byte mode - output first N bytes
-            var remaining = num_bytes;
-            var buf: [8192]u8 = undefined;
-            while (remaining > 0) {
-                const to_read = @min(remaining, buf.len);
-                const bytes_read = readSome(io, file, buf[0..to_read]) catch |err| {
-                    reportReadError(name, err);
-                    return err;
-                };
-                if (bytes_read == 0) break;
-                try w.interface.writeAll(buf[0..bytes_read]);
-                remaining -= bytes_read;
-            }
-        }
-    } else if (config.lines) |num_lines| {
-        if (config.negative_lines) {
-            // Read entire input, output all but last N lines
-            var content: std.ArrayListUnmanaged(u8) = .empty;
-            defer content.deinit(allocator);
-
-            var buf: [8192]u8 = undefined;
-            while (true) {
-                const bytes_read = readSome(io, file, &buf) catch |err| {
-                    reportReadError(name, err);
-                    return err;
-                };
-                if (bytes_read == 0) break;
-                try content.appendSlice(allocator, buf[0..bytes_read]);
-            }
-
-            var total_lines: u64 = 0;
-            for (content.items) |byte| {
-                if (byte == '\n') total_lines += 1;
-            }
-
-            if (total_lines > num_lines) {
-                const target_lines = total_lines - num_lines;
-                var lines_output: u64 = 0;
-                var pos: usize = 0;
-
-                for (content.items, 0..) |byte, idx| {
-                    if (byte == '\n') {
-                        lines_output += 1;
-                        if (lines_output >= target_lines) {
-                            pos = idx + 1;
-                            break;
-                        }
-                    }
-                }
-
-                try w.interface.writeAll(content.items[0..pos]);
-            }
-        } else {
-            // Positive line mode - output first N lines
-            var lines_printed: u64 = 0;
-            var buf: [8192]u8 = undefined;
-
-            while (lines_printed < num_lines) {
-                const bytes_read = readSome(io, file, &buf) catch |err| {
-                    reportReadError(name, err);
-                    return err;
-                };
-                if (bytes_read == 0) break;
-
-                var start: usize = 0;
-                for (buf[0..bytes_read], 0..) |byte, i| {
-                    if (byte == '\n') {
-                        try w.interface.writeAll(buf[start .. i + 1]);
-                        start = i + 1;
-                        lines_printed += 1;
-                        if (lines_printed >= num_lines) break;
-                    }
-                }
-
-                // Write remaining partial line if we haven't hit the limit
-                if (start < bytes_read and lines_printed < num_lines) {
-                    try w.interface.writeAll(buf[start..bytes_read]);
-                }
-            }
-        }
-    }
-}
-
-const ParsedNumber = struct {
-    value: u64,
-    negative: bool,
-};
-
-/// Multiply, clamping to u64 max on overflow (GNU clamps oversized counts and
-/// still exits 0 rather than aborting).
-fn clampMul(a: u64, b: u64) u64 {
-    const m = @mulWithOverflow(a, b);
-    return if (m[1] != 0) maxU64 else m[0];
-}
-
-/// base**power, clamped to u64 max on overflow.
-fn clampPow(base: u64, power: u6) u64 {
-    var r: u64 = 1;
-    var p = power;
-    while (p > 0) : (p -= 1) r = clampMul(r, base);
-    return r;
-}
-
-/// Return the GNU unit power for a suffix letter, or null if unrecognized.
-/// Uppercase letters cover K/M/G/T/P/E/Z/Y; lowercase k and m are also
-/// accepted (matching GNU coreutils 9.x observed behavior).
-fn unitPower(c: u8) ?u6 {
-    return switch (c) {
-        'k', 'K' => 1,
-        'm', 'M' => 2,
-        'G' => 3,
-        'T' => 4,
-        'P' => 5,
-        'E' => 6,
-        'Z' => 7,
-        'Y' => 8,
-        else => null,
-    };
-}
-
-/// Parse a GNU head numeric argument.
-///
-/// Returns null on an invalid number (caller must emit "invalid number of
-/// lines/bytes" and exit 1). On numeric overflow the value is clamped to u64
-/// max instead of aborting, matching GNU (which prints the whole file, exit 0).
-///
-/// Supported suffixes (GNU parity):
-///   b  = 512
-///   kB/MB/GB/... (decimal, 1000-based)
-///   K/M/G/T/P/E/Z/Y and KiB/MiB/... (binary, 1024-based)
-fn parseNumber(s: []const u8) ?ParsedNumber {
-    if (s.len == 0) return null;
-
-    var num_str = s;
-    var negative = false;
-
-    // Leading minus: -n -N means "all but the last N".
-    if (num_str[0] == '-') {
-        negative = true;
-        num_str = num_str[1..];
-        if (num_str.len == 0) return null;
-    }
-
-    // Suffix handling.
-    var multiplier: u64 = 1;
-    if (num_str.len > 0) {
-        if (num_str[num_str.len - 1] == 'b') {
-            // Plain 'b' == 512 bytes.
-            multiplier = 512;
-            num_str = num_str[0 .. num_str.len - 1];
-        } else {
-            var base: u64 = 1024;
-            // Trailing 'B' selects decimal (1000-based); 'iB' stays binary.
-            if (num_str.len >= 1 and num_str[num_str.len - 1] == 'B') {
-                if (num_str.len >= 2 and num_str[num_str.len - 2] == 'i') {
-                    num_str = num_str[0 .. num_str.len - 2]; // drop "iB"
-                } else {
-                    base = 1000;
-                    num_str = num_str[0 .. num_str.len - 1]; // drop "B"
-                }
-            }
-            // Trailing unit letter.
-            if (num_str.len > 0) {
-                if (unitPower(num_str[num_str.len - 1])) |power| {
-                    multiplier = clampPow(base, power);
-                    num_str = num_str[0 .. num_str.len - 1];
-                } else if (base == 1000) {
-                    // A stray 'B' with no unit letter (e.g. "10B") -> ignore
-                    // multiplier; nothing to do.
-                }
-            }
-        }
-    }
-
-    if (num_str.len == 0) return null;
-
-    var val: u64 = 0;
-    var overflow = false;
-    for (num_str) |c| {
-        if (c < '0' or c > '9') return null;
-        if (!overflow) {
-            const m = @mulWithOverflow(val, 10);
-            if (m[1] != 0) {
-                overflow = true;
-            } else {
-                const a = @addWithOverflow(m[0], @as(u64, c - '0'));
-                if (a[1] != 0) overflow = true else val = a[0];
-            }
-        }
-    }
-    if (overflow) val = maxU64;
-
-    return .{ .value = clampMul(val, multiplier), .negative = negative };
-}
-
-/// Emit the GNU "invalid number of lines/bytes" diagnostic and exit 1.
-fn invalidNumber(kind: []const u8, arg: []const u8) noreturn {
-    std.debug.print("zhead: invalid number of {s}: '{s}'\n", .{ kind, arg });
-    std.process.exit(1);
-}
-
-fn parseArgs(allocator: std.mem.Allocator, minimal_args: anytype) !Config {
-    // Collect args into a slice
-    var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer args_list.deinit(allocator);
-    var args_iter = std.process.Args.Iterator.init(minimal_args);
-    while (args_iter.next()) |arg| {
-        try args_list.append(allocator, arg);
-    }
-    const args = args_list.items;
-
-    var config = Config{};
-    var i: usize = 1;
-
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-
-        if (arg.len > 0 and arg[0] == '-' and arg.len > 1) {
-            if (arg[1] == '-') {
-                if (std.mem.eql(u8, arg, "--help")) {
-                    printHelp();
-                    std.process.exit(0);
-                } else if (std.mem.eql(u8, arg, "--version")) {
-                    printVersion();
-                    std.process.exit(0);
-                } else if (std.mem.startsWith(u8, arg, "--lines=")) {
-                    const parsed = parseNumber(arg[8..]) orelse invalidNumber("lines", arg[8..]);
-                    config.lines = parsed.value;
-                    config.negative_lines = parsed.negative;
-                    config.bytes = null;
-                } else if (std.mem.eql(u8, arg, "--lines")) {
-                    i += 1;
-                    if (i >= args.len) {
-                        std.debug.print("zhead: option '--lines' requires an argument\n", .{});
-                        std.process.exit(1);
-                    }
-                    const parsed = parseNumber(args[i]) orelse invalidNumber("lines", args[i]);
-                    config.lines = parsed.value;
-                    config.negative_lines = parsed.negative;
-                    config.bytes = null;
-                } else if (std.mem.startsWith(u8, arg, "--bytes=")) {
-                    const parsed = parseNumber(arg[8..]) orelse invalidNumber("bytes", arg[8..]);
-                    config.bytes = parsed.value;
-                    config.negative_bytes = parsed.negative;
-                    config.lines = null;
-                } else if (std.mem.eql(u8, arg, "--bytes")) {
-                    i += 1;
-                    if (i >= args.len) {
-                        std.debug.print("zhead: option '--bytes' requires an argument\n", .{});
-                        std.process.exit(1);
-                    }
-                    const parsed = parseNumber(args[i]) orelse invalidNumber("bytes", args[i]);
-                    config.bytes = parsed.value;
-                    config.negative_bytes = parsed.negative;
-                    config.lines = null;
-                } else if (std.mem.eql(u8, arg, "--quiet") or std.mem.eql(u8, arg, "--silent")) {
-                    // Last of -q/-v wins (GNU semantics).
-                    config.quiet = true;
-                    config.verbose = false;
-                } else if (std.mem.eql(u8, arg, "--verbose")) {
-                    config.verbose = true;
-                    config.quiet = false;
-                } else {
-                    std.debug.print("zhead: unrecognized option '{s}'\n", .{arg});
-                    std.process.exit(1);
-                }
-            } else {
-                // Short options
-                var j: usize = 1;
-                while (j < arg.len) : (j += 1) {
-                    switch (arg[j]) {
-                        'n' => {
-                            if (j + 1 < arg.len) {
-                                const parsed = parseNumber(arg[j + 1 ..]) orelse invalidNumber("lines", arg[j + 1 ..]);
-                                config.lines = parsed.value;
-                                config.negative_lines = parsed.negative;
-                                config.bytes = null;
-                                break;
-                            } else {
-                                i += 1;
-                                if (i >= args.len) {
-                                    std.debug.print("zhead: option requires an argument -- 'n'\n", .{});
-                                    std.process.exit(1);
-                                }
-                                const parsed = parseNumber(args[i]) orelse invalidNumber("lines", args[i]);
-                                config.lines = parsed.value;
-                                config.negative_lines = parsed.negative;
-                                config.bytes = null;
-                            }
-                        },
-                        'c' => {
-                            if (j + 1 < arg.len) {
-                                const parsed = parseNumber(arg[j + 1 ..]) orelse invalidNumber("bytes", arg[j + 1 ..]);
-                                config.bytes = parsed.value;
-                                config.negative_bytes = parsed.negative;
-                                config.lines = null;
-                                break;
-                            } else {
-                                i += 1;
-                                if (i >= args.len) {
-                                    std.debug.print("zhead: option requires an argument -- 'c'\n", .{});
-                                    std.process.exit(1);
-                                }
-                                const parsed = parseNumber(args[i]) orelse invalidNumber("bytes", args[i]);
-                                config.bytes = parsed.value;
-                                config.negative_bytes = parsed.negative;
-                                config.lines = null;
-                            }
-                        },
-                        'q' => {
-                            config.quiet = true;
-                            config.verbose = false;
-                        },
-                        'v' => {
-                            config.verbose = true;
-                            config.quiet = false;
-                        },
-                        '0'...'9' => {
-                            // -NUM format
-                            const parsed = parseNumber(arg[j..]) orelse invalidNumber("lines", arg[j..]);
-                            config.lines = parsed.value;
-                            config.negative_lines = parsed.negative;
-                            config.bytes = null;
-                            break;
-                        },
-                        else => {
-                            std.debug.print("zhead: invalid option -- '{c}'\n", .{arg[j]});
-                            std.process.exit(1);
-                        },
-                    }
-                }
-            }
-        } else {
-            try config.files.append(allocator, try allocator.dupe(u8, arg));
-        }
-    }
-
-    if (config.files.items.len == 0) {
-        try config.files.append(allocator, try allocator.dupe(u8, "-"));
-    }
-
-    return config;
-}
-
-fn printHelp() void {
-    const io = Io.Threaded.global_single_threaded.io();
-    var buf: [1024]u8 = undefined;
-    const stdout = Io.File.stdout();
-    var writer = stdout.writerStreaming(io, &buf);
-    writer.interface.writeAll(
-        \\Usage: zhead [OPTION]... [FILE]...
-        \\Print the first 10 lines of each FILE to standard output.
-        \\With more than one FILE, precede each with a header giving the file name.
-        \\
-        \\  -c, --bytes=NUM    print the first NUM bytes
-        \\  -n, --lines=NUM    print the first NUM lines (default 10)
-        \\  -q, --quiet        never print headers
-        \\  -v, --verbose      always print headers
-        \\      --help         display this help and exit
-        \\      --version      output version information and exit
-        \\
-        \\NUM may have a multiplier suffix: b (512), kB (1000), K (1024),
-        \\MB (1000*1000), M (1024*1024), and so on for G, T, P, E, Z, Y.
-        \\
-        \\zhead - High-performance head utility in Zig
-        \\
-    ) catch {};
-    writer.interface.flush() catch {};
-}
-
-fn printVersion() void {
-    const io = Io.Threaded.global_single_threaded.io();
-    var buf: [64]u8 = undefined;
-    const stdout = Io.File.stdout();
-    var writer = stdout.writerStreaming(io, &buf);
-    writer.interface.writeAll("zhead 0.1.0\n") catch {};
-    writer.interface.flush() catch {};
-}
-
-pub fn main(init: std.process.Init) void {
-    const allocator = init.gpa;
-
-    var config = parseArgs(allocator, init.minimal.args) catch {
-        std.debug.print("zhead: failed to parse arguments\n", .{});
-        std.process.exit(1);
-    };
-    defer config.deinit(allocator);
-
-    const multiple_files = config.files.items.len > 1;
-    var error_occurred = false;
-    var first = true;
-
-    // A single writer over stdout, shared across every file and separator.
-    // Constructing a fresh writer per call gave each its own offset tracking
-    // over a seekable (redirected) stdout, so the second file's separator
-    // clobbered the first byte at offset 0. One writer, flushed once, fixes it.
-    const io = Io.Threaded.global_single_threaded.io();
-    const stdout = Io.File.stdout();
-    var write_buf: [8192]u8 = undefined;
-    var writer = stdout.writerStreaming(io, &write_buf);
-
-    for (config.files.items) |file| {
-        const print_header = (config.verbose or (multiple_files and !config.quiet));
-
-        if (!first and print_header) {
-            writer.interface.writeAll("\n") catch {
-                error_occurred = true;
-            };
-        }
-        headFile(io, &writer, allocator, file, &config, print_header) catch {
-            error_occurred = true;
+    const names = text.files(p.operands.items);
+    const show = headers == .always or (headers == .several and names.len > 1);
+    var status: u8 = 0;
+    var shown = false;
+    for (names) |name| {
+        const std_in = std.mem.eql(u8, name, "-");
+        const title = if (std_in) "standard input" else name;
+        const fd = if (std_in) 0 else sys.open(name, .{}) catch |e| {
+            core.fail(e, "cannot open {f} for reading", .{core.qa(name)});
+            status = 1;
+            continue;
         };
-        first = false;
+        defer if (!std_in) sys.close(fd);
+        if (show) {
+            core.out.print("{s}==> ", .{if (shown) "\n" else ""});
+            core.out.write(title);
+            core.out.write(" <==\n");
+            shown = true;
+        }
+        print(fd, what) catch |e| {
+            core.fail(e, "error reading {f}", .{core.qa(title)});
+            status = 1;
+        };
+        text.checkOut();
+        if (core.out.failed()) break;
     }
+    return status;
+}
 
-    writer.interface.flush() catch {
-        error_occurred = true;
+/// "-5", "-5c", "-2kqv": a count, then letters for the unit and for other options.
+fn oldForm(what: *What, a: []const u8) void {
+    const letters = std.mem.trimStart(u8, a, "0123456789");
+    const digits = a[0 .. a.len - letters.len];
+    var unit: []const u8 = "";
+    for (letters) |c| switch (c) {
+        'c' => {
+            what.unit = .bytes;
+            unit = "";
+        },
+        'b', 'k', 'm' => {
+            what.unit = .bytes;
+            unit = switch (c) {
+                'b' => "b",
+                'k' => "k",
+                else => "m",
+            };
+        },
+        'l' => what.unit = .lines,
+        'q' => headers = .never,
+        'v' => headers = .always,
+        'z' => delim = 0,
+        else => core.usageErr(1, "invalid trailing option -- {c}", .{c}),
     };
+    what.set(std.mem.concat(core.arena, u8, &.{ digits, unit }) catch core.oom(), what.unit == .bytes);
+}
 
-    if (error_occurred) {
-        std.process.exit(1);
+fn print(fd: sys.fd_t, what: What) sys.Error!void {
+    if (what.but) return if (what.unit == .bytes) butBytes(fd, what.n) else butLines(fd, what.n);
+    return if (what.unit == .bytes) bytes(fd, what.n) else lines(fd, what.n);
+}
+
+/// Reads no more than it prints.
+fn bytes(fd: sys.fd_t, n: u64) sys.Error!void {
+    var left = n;
+    while (left > 0) {
+        const got = try text.read(fd, buf[0..@min(left, buf.len)]);
+        if (got == 0) return;
+        core.out.write(buf[0..got]);
+        left -= got;
     }
+}
+
+fn lines(fd: sys.fd_t, n: u64) sys.Error!void {
+    var left = n;
+    while (left > 0) {
+        const got = try text.read(fd, &buf);
+        if (got == 0) return;
+        const k = text.count(buf[0..got], delim);
+        if (k < left) {
+            core.out.write(buf[0..got]);
+            left -= k;
+            continue;
+        }
+        const end = text.afterNth(buf[0..got], delim, @intCast(left));
+        core.out.write(buf[0..end]);
+        // Leave the rest for whoever reads this file next.
+        if (end < got) _ = sys.seek(fd, @as(i64, @intCast(end)) - @as(i64, @intCast(got)), .cur) catch 0;
+        return;
+    }
+}
+
+/// Input that something else may go on reading after the part printed here.
+const Rest = struct {
+    fd: sys.fd_t,
+    at: ?u64 = null,
+    size: u64 = 0,
+    before: u64,
+
+    fn init(fd: sys.fd_t) Rest {
+        var r: Rest = .{ .fd = fd, .before = core.out.position() };
+        const st = sys.fstat(fd) catch return r;
+        if (!st.isReg()) return r;
+        r.at = sys.seek(fd, 0, .cur) catch return r;
+        r.size = @intCast(st.size);
+        return r;
+    }
+
+    /// Move back to the end of what has been printed.
+    fn leave(r: Rest) void {
+        const at = r.at orelse return;
+        _ = sys.seek(r.fd, @intCast(at + core.out.position() - r.before), .set) catch 0;
+    }
+};
+
+fn butBytes(fd: sys.fd_t, n: u64) sys.Error!void {
+    const rest: Rest = .init(fd);
+    // A small size may be that of a file the kernel makes up while it is read.
+    if (rest.at) |at| if (rest.size > 4096) return bytes(fd, rest.size -| at -| n);
+    var t: text.Tail = .{};
+    while (try t.fill(fd, null)) {
+        while (t.bytes - t.first.?.n >= n) {
+            const b = t.first.?;
+            if (b == t.last) break;
+            core.out.write(b.data[0..b.n]);
+            t.drop();
+        }
+    }
+    var left = t.bytes -| n;
+    var p = t.first;
+    while (p) |b| : (p = b.next) {
+        const k: usize = @intCast(@min(left, b.n));
+        core.out.write(b.data[0..k]);
+        left -= k;
+        if (left == 0) break;
+    }
+    rest.leave();
+}
+
+fn butLines(fd: sys.fd_t, n: u64) sys.Error!void {
+    const rest: Rest = .init(fd);
+    var t: text.Tail = .{};
+    while (try t.fill(fd, delim)) {
+        while (t.first != t.last and t.ends - t.first.?.ends > n) {
+            const b = t.first.?;
+            core.out.write(b.data[0..b.n]);
+            t.drop();
+        }
+    }
+    var left = (t.ends + @intFromBool(t.unended(delim))) -| n;
+    var p = t.first;
+    while (p) |b| : (p = b.next) {
+        if (left == 0) break;
+        const whole = b.ends < left;
+        core.out.write(b.data[0..if (whole) b.n else text.afterNth(b.data[0..b.n], delim, @intCast(left))]);
+        left -= @min(left, b.ends);
+    }
+    rest.leave();
 }

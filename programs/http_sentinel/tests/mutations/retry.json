@@ -622,5 +622,53 @@
     "find": "        if (in_quotes) return ParseError.UnterminatedQuote;\n",
     "replace": "",
     "expect": "an unclosed quote fails the file"
+  },
+  {
+    "id": "PIN-tls-name",
+    "finding": "additive",
+    "file": "src/http_client.zig",
+    "find": "            .proxied_host = proxied_host,\n",
+    "replace": "            .proxied_host = .{ .bytes = ip_text },\n",
+    "expect": "public_only over https: dialled at the checked address"
+  },
+  {
+    "id": "PIN-resolve-again",
+    "finding": "additive",
+    "file": "src/http_client.zig",
+    "find": ".host = .{ .bytes = ip_text },",
+    "replace": ".host = proxied_host,",
+    "expect": "public_only: every hop is resolved, checked, and dialled"
+  },
+  {
+    "id": "PIN-first-hop-only",
+    "finding": "additive",
+    "file": "src/http_client.zig",
+    "find": "                .public_only => true,",
+    "replace": "                .public_only => hops == 0,",
+    "expect": "public_only: every hop is resolved, checked, and dialled"
+  },
+  {
+    "id": "FULL-borrowed",
+    "finding": "additive",
+    "file": "src/http_client.zig",
+    "find": "const header_bytes = try self.allocator.dupe(u8, response.head.bytes);\n        errdefer self.allocator.free(header_bytes);\n        var list: std.ArrayList(http.Header) = .empty;\n        defer list.deinit(self.allocator);\n        var it: http.HeaderIterator = .init(header_bytes);",
+    "replace": "const header_bytes = try self.allocator.dupe(u8, response.head.bytes);\n        errdefer self.allocator.free(header_bytes);\n        var list: std.ArrayList(http.Header) = .empty;\n        defer list.deinit(self.allocator);\n        var it: http.HeaderIterator = .init(response.head.bytes);",
+    "expect": "getFull: every field line in order"
+  },
+  {
+    "id": "FULL-case",
+    "finding": "additive",
+    "file": "src/http_client.zig",
+    "find": "if (std.ascii.eqlIgnoreCase(h.name, name)) return h.value;",
+    "replace": "if (std.mem.eql(u8, h.name, name)) return h.value;",
+    "expect": "getFull: every field line in order"
+  },
+  {
+    "id": "FULL-leak",
+    "finding": "additive",
+    "file": "src/http_client.zig",
+    "find": "        const kept = try list.toOwnedSlice(self.allocator);\n        errdefer self.allocator.free(kept);\n",
+    "replace": "        const kept = try list.toOwnedSlice(self.allocator);\n",
+    "expect": "getFull: nothing leaks"
   }
 ]

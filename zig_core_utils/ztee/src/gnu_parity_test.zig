@@ -23,8 +23,21 @@ const build_options = @import("build_options");
 const Io = std.Io;
 const Dir = std.Io.Dir;
 
-const ZTEE = build_options.ztee_bin;
-const GTEE = build_options.gtee_bin; // "" when no GNU tee was found
+const ZTEE = build_options.ztee_exe;
+
+/// The GNU tee to compare with, or null when there is none.
+fn gnuTee() ?[]const u8 {
+    for ([_][]const u8{
+        "/opt/homebrew/bin/gtee",
+        "/opt/homebrew/opt/coreutils/libexec/gnubin/tee",
+        "/usr/local/bin/gtee",
+        "/usr/bin/gtee",
+    }) |path| {
+        Dir.cwd().access(io(), path, .{}) catch continue;
+        return path;
+    }
+    return null;
+}
 
 // The global single-threaded Io uses a *failing* allocator, which cannot spawn
 // child processes (spawn needs to allocate the argv vector). Build our own
@@ -36,10 +49,6 @@ fn io() Io {
         g_threaded = std.Io.Threaded.init(std.heap.page_allocator, .{});
     }
     return g_threaded.?.io();
-}
-
-fn haveGnu() bool {
-    return GTEE.len != 0;
 }
 
 const RunOut = struct {
@@ -120,7 +129,7 @@ fn expectParity(
     input: []const u8,
     output_files: []const []const u8,
 ) !void {
-    if (!haveGnu()) return error.SkipZigTest;
+    const gtee = gnuTee() orelse return error.SkipZigTest;
 
     var zbuf: [256]u8 = undefined;
     var gbuf: [256]u8 = undefined;
@@ -134,7 +143,7 @@ fn expectParity(
 
     var zr = try runTool(gpa, zdir, ZTEE, extra, input);
     defer zr.deinit(gpa);
-    var gr = try runTool(gpa, gdir, GTEE, extra, input);
+    var gr = try runTool(gpa, gdir, gtee, extra, input);
     defer gr.deinit(gpa);
 
     try std.testing.expectEqualStrings(gr.stdout, zr.stdout);
@@ -161,7 +170,7 @@ test "parity: default mode truncates an existing longer file" {
     // Regression for the Darwin O_TRUNC bug: writing short content over a
     // pre-existing longer file must leave ONLY the new bytes, no stale tail.
     const gpa = std.testing.allocator;
-    if (!haveGnu()) return error.SkipZigTest;
+    const gtee = gnuTee() orelse return error.SkipZigTest;
     const i = io();
 
     var zdir = try freshDir(".zig-cache/ztee-parity/trunc_z");
@@ -176,7 +185,7 @@ test "parity: default mode truncates an existing longer file" {
 
     var zr = try runTool(gpa, zdir, ZTEE, &.{"out.txt"}, "BBB\n");
     defer zr.deinit(gpa);
-    var gr = try runTool(gpa, gdir, GTEE, &.{"out.txt"}, "BBB\n");
+    var gr = try runTool(gpa, gdir, gtee, &.{"out.txt"}, "BBB\n");
     defer gr.deinit(gpa);
 
     const zc = try readCase(gpa, zdir, "out.txt");
@@ -191,7 +200,7 @@ test "parity: default mode truncates an existing longer file" {
 test "parity: -a appends to an existing file (no truncation)" {
     // Regression for the Darwin O_APPEND bug: -a must extend, not clobber.
     const gpa = std.testing.allocator;
-    if (!haveGnu()) return error.SkipZigTest;
+    const gtee = gnuTee() orelse return error.SkipZigTest;
     const i = io();
 
     var zdir = try freshDir(".zig-cache/ztee-parity/append_z");
@@ -204,7 +213,7 @@ test "parity: -a appends to an existing file (no truncation)" {
 
     var zr = try runTool(gpa, zdir, ZTEE, &.{ "-a", "log.txt" }, "second\n");
     defer zr.deinit(gpa);
-    var gr = try runTool(gpa, gdir, GTEE, &.{ "-a", "log.txt" }, "second\n");
+    var gr = try runTool(gpa, gdir, gtee, &.{ "-a", "log.txt" }, "second\n");
     defer gr.deinit(gpa);
 
     const zc = try readCase(gpa, zdir, "log.txt");
@@ -260,7 +269,7 @@ test "parity: no file operands just copies stdin to stdout" {
 
 // ---------------------------------------------------------------------------
 // Documented-byte cases (anchor: GNU tee's own documented output shape).
-// These do not diff against GTEE because GNU embeds argv[0] (a full path) in
+// These do not diff against GNU tee because GNU embeds argv[0] (a full path) in
 // the message, which differs from "ztee"; instead we assert the exact bytes
 // GNU tee produces with the program name substituted, quoted from a live run.
 // ---------------------------------------------------------------------------

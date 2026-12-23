@@ -1,1 +1,675 @@
 //! Helpers shared by the file utilities (ln, mkdir, touch, chmod, chown, install, stat, ...).
+
+const std = @import("std");
+const core = @import("core.zig");
+const sys = @import("sys.zig");
+const users = @import("users.zig");
+const Stat = sys.Stat;
+
+// ── Walking trees ───────────────────────────────────────────────────────────
+
+/// Which symbolic links a walk looks through.
+pub const Follow = enum { never, operands, always };
+
+/// Visits operands and, with `recurse`, everything below them, in directory order.
+///
+/// Every step goes through the handle of the directory above, and a directory is
+/// entered only if it is still the one that was examined, so a name swapped for a
+/// link meanwhile cannot lead the walk elsewhere. Any depth works: the innermost 32
+/// directories stay open and the ones above are reopened on the way back.
+pub const Walk = struct {
+    operands: []const []const u8,
+    recurse: bool = false,
+    follow: Follow = .never,
+
+    i: usize = 0,
+    path: std.ArrayListUnmanaged(u8) = .empty,
+    /// The names still to visit in every open directory, each ending in 0.
+    names: std.ArrayListUnmanaged(u8) = .empty,
+    stack: std.ArrayListUnmanaged(Level) = .empty,
+    pending: ?Pending = null,
+
+    const max_open = 32;
+
+    const Pending = struct { dir: sys.fd_t, name_at: usize, st: Stat, followed: bool };
+    const Level = struct {
+        /// Negative while closed.
+        fd: sys.fd_t,
+        st: Stat,
+        /// The unvisited part of `names` that belongs to this directory.
+        next: usize,
+        start: usize,
+        end: usize,
+        path_len: usize,
+        name_at: usize,
+        followed: bool,
+    };
+
+    pub const Kind = enum {
+        /// Anything but a directory.
+        node,
+        /// A directory, before its contents. The only visit without `recurse`.
+        pre,
+        /// The same directory after its contents; `st` is from the first visit.
+        post,
+        /// A directory that contains itself, through a link or a mount. Not entered.
+        cycle,
+        /// Its metadata cannot be read: see `err`; `st` is not set.
+        no_stat,
+        /// A directory whose names cannot be read. Follows `pre` in place of `post`.
+        unreadable,
+    };
+
+    pub const Entry = struct {
+        kind: Kind,
+        /// `name` is relative to `dir`; `path` is for messages.
+        dir: sys.fd_t,
+        name: []const u8,
+        path: []const u8,
+        st: Stat = undefined,
+        err: sys.Error = error.EUNKNOWN,
+        /// 0 for operands.
+        level: usize,
+        /// Links are looked through here, so `st` describes a link only if it dangles.
+        followed: bool,
+    };
+
+    /// The next visit. Its slices are valid until the following call.
+    pub fn next(w: *Walk) ?Entry {
+        if (w.pending) |p| {
+            w.pending = null;
+            if (w.enter(p)) |e| return e;
+        }
+        const top = w.stack.items.len;
+        if (top == 0) {
+            if (w.i == w.operands.len) return null;
+            const op = w.operands[w.i];
+            w.i += 1;
+            w.path.clearRetainingCapacity();
+            w.push(op);
+            // One slash at the end is kept, as it asks for a directory.
+            while (w.path.items.len > 1 and std.mem.endsWith(u8, w.path.items, "//")) w.path.items.len -= 1;
+            return w.visit(sys.cwd, 0);
+        }
+        const l = &w.stack.items[top - 1];
+        w.path.items.len = l.path_len;
+        if (l.next < l.end) {
+            const name = std.mem.sliceTo(w.names.items[l.next..l.end], 0);
+            l.next += name.len + 1;
+            if (l.path_len > 0 and w.path.items[l.path_len - 1] != '/') w.push("/");
+            const at = w.path.items.len;
+            w.push(name);
+            return w.visit(l.fd, at);
+        }
+        return w.leave();
+    }
+
+    /// Do not enter the directory just returned as `pre`.
+    pub fn skip(w: *Walk) void {
+        w.pending = null;
+    }
+
+    fn push(w: *Walk, s: []const u8) void {
+        w.path.appendSlice(core.arena, s) catch core.oom();
+    }
+
+    fn entry(w: *Walk, kind: Kind, dir: sys.fd_t, name_at: usize, followed: bool) Entry {
+        const p = w.path.items;
+        return .{ .kind = kind, .dir = dir, .name = p[name_at..], .path = p, .level = w.stack.items.len, .followed = followed };
+    }
+
+    fn visit(w: *Walk, dir: sys.fd_t, name_at: usize) Entry {
+        const followed = w.follow == .always or (w.follow == .operands and w.stack.items.len == 0);
+        var e = w.entry(.node, dir, name_at, followed);
+        e.st = sys.statAt(dir, e.name, if (followed) .follow else .nofollow) catch |err| s: {
+            if (followed and err == error.ENOENT) {
+                if (sys.statAt(dir, e.name, .nofollow)) |x| break :s x else |_| {}
+            }
+            e.kind = .no_stat;
+            e.err = err;
+            return e;
+        };
+        if (!e.st.isDir()) return e;
+        e.kind = .pre;
+        if (!w.recurse) return e;
+        for (w.stack.items) |l| if (l.st.same(e.st)) {
+            e.kind = .cycle;
+            return e;
+        };
+        w.pending = .{ .dir = dir, .name_at = name_at, .st = e.st, .followed = followed };
+        return e;
+    }
+
+    /// Open a directory and read its names. Returns an entry only on failure.
+    fn enter(w: *Walk, p: Pending) ?Entry {
+        const start = w.names.items.len;
+        const fd = w.load(p) catch |err| {
+            w.names.items.len = start;
+            var e = w.entry(.unreadable, p.dir, p.name_at, p.followed);
+            e.st = p.st;
+            e.err = err;
+            return e;
+        };
+        const n = w.stack.items.len;
+        if (n >= max_open) {
+            const old = &w.stack.items[n - max_open];
+            if (old.fd >= 0) sys.close(old.fd);
+            old.fd = -1;
+        }
+        w.stack.append(core.arena, .{
+            .fd = fd,
+            .st = p.st,
+            .next = start,
+            .start = start,
+            .end = w.names.items.len,
+            .path_len = w.path.items.len,
+            .name_at = p.name_at,
+            .followed = p.followed,
+        }) catch core.oom();
+        return null;
+    }
+
+    fn load(w: *Walk, p: Pending) sys.Error!sys.fd_t {
+        var d = try sys.Dir.open(p.dir, w.path.items[p.name_at..], if (p.followed) .follow else .nofollow);
+        errdefer d.deinit();
+        if (!(try sys.fstat(d.fd)).same(p.st)) return error.ESTALE;
+        while (try d.nextChild()) |x| {
+            w.names.appendSlice(core.arena, x.name) catch core.oom();
+            w.names.append(core.arena, 0) catch core.oom();
+        }
+        return d.fd;
+    }
+
+    fn leave(w: *Walk) Entry {
+        const l = w.stack.pop().?;
+        w.names.items.len = l.start;
+        defer sys.close(l.fd);
+        var dir = sys.cwd;
+        if (w.stack.items.len > 0) {
+            const up = &w.stack.items[w.stack.items.len - 1];
+            if (up.fd < 0) up.fd = w.reopen(l.fd) catch |err| {
+                // The way back is lost: give up on this operand.
+                w.path.items.len = up.path_len;
+                for (w.stack.items) |x| if (x.fd >= 0) sys.close(x.fd);
+                w.stack.items.len = 0;
+                w.names.items.len = 0;
+                var e = w.entry(.unreadable, sys.cwd, 0, false);
+                e.err = err;
+                return e;
+            };
+            dir = up.fd;
+        }
+        var e = w.entry(.post, dir, l.name_at, l.followed);
+        e.st = l.st;
+        return e;
+    }
+
+    /// Open the innermost directory of the stack again, given a handle on its child.
+    fn reopen(w: *Walk, child: sys.fd_t) sys.Error!sys.fd_t {
+        const s = w.stack.items;
+        if (sys.openAt(child, "..", .{ .directory = true, .nofollow = true })) |fd| {
+            if (sys.fstat(fd)) |st| {
+                if (st.same(s[s.len - 1].st)) return fd;
+            } else |_| {}
+            sys.close(fd);
+        } else |_| {}
+        // ".." of a directory reached through a link is elsewhere: come from the top.
+        var fd = sys.cwd;
+        for (s) |l| {
+            const up = fd;
+            defer if (up != sys.cwd) sys.close(up);
+            fd = try sys.openAt(up, w.path.items[l.name_at..l.path_len], .{ .directory = true, .nofollow = !l.followed, .nonblock = true });
+            errdefer sys.close(fd);
+            if (!(try sys.fstat(fd)).same(l.st)) return error.ESTALE;
+        }
+        return fd;
+    }
+};
+
+/// Refusal to work through "/" as --preserve-root asks.
+pub fn warnRoot(path: []const u8) void {
+    if (std.mem.eql(u8, path, "/"))
+        core.warn("it is dangerous to operate recursively on '/'", .{})
+    else
+        core.warn("it is dangerous to operate recursively on {f} (same as '/')", .{core.qa(path)});
+    core.warn("use --no-preserve-root to override this failsafe", .{});
+}
+
+/// What GNU says about a directory loop that no symbolic link explains.
+pub fn warnCycle(path: []const u8) void {
+    core.warn("WARNING: Circular directory structure.\n" ++
+        "This almost certainly means that you have a corrupted file system.\n" ++
+        "NOTIFY YOUR SYSTEM MANAGER.\n" ++
+        "The following directory is part of the cycle:\n  {f}\n", .{core.qf(path)});
+}
+
+// ── Owners ──────────────────────────────────────────────────────────────────
+
+/// Owner and group to set or to require; null means either will do. The names are
+/// as given, for messages.
+pub const Owner = struct {
+    uid: ?u32 = null,
+    gid: ?u32 = null,
+    user: ?[]const u8 = null,
+    group: ?[]const u8 = null,
+
+    pub const ParseError = error{ InvalidUser, InvalidGroup, InvalidSpec };
+
+    /// "user", "user:group", "user:" (the user's login group) and ":group".
+    /// `dotted` is set when "user.group" was accepted as the old spelling.
+    pub fn parse(s: []const u8, dotted: *bool) ParseError!Owner {
+        const colon = std.mem.indexOfScalar(u8, s, ':');
+        return split(s, colon) catch |e| {
+            // A dot separates only when the whole is not a user name.
+            if (colon == null) if (std.mem.indexOfScalar(u8, s, '.')) |dot| {
+                const r = split(s, dot) catch return e;
+                dotted.* = true;
+                return r;
+            };
+            return e;
+        };
+    }
+
+    fn split(s: []const u8, sep: ?usize) ParseError!Owner {
+        const u = s[0 .. sep orelse s.len];
+        const g = if (sep) |k| s[k + 1 ..] else "";
+        const login = sep != null and g.len == 0;
+        var r: Owner = .{};
+        if (u.len > 0) {
+            r.user = std.mem.trimStart(u8, u, "+");
+            if (login) {
+                const x = (if (u[0] == '+') null else users.byName(u)) orelse return error.InvalidSpec;
+                r.uid = x.uid;
+                r.gid = x.gid;
+                r.group = groupLabel(x.gid);
+            } else r.uid = users.uidOf(u) orelse spaced(u) orelse return error.InvalidUser;
+        }
+        if (g.len > 0) {
+            r.gid = users.gidOf(g) orelse spaced(g) orelse return error.InvalidGroup;
+            r.group = std.mem.trimStart(u8, g, "+");
+        }
+        return r;
+    }
+
+    /// GNU reads numbers with strtoul, which passes over space in front.
+    fn spaced(s: []const u8) ?u32 {
+        return users.number(std.mem.trimStart(u8, s, " \t\n\r\x0b\x0c"));
+    }
+
+    /// Parse an argument, or report it and exit.
+    pub fn parseOrDie(s: []const u8) Owner {
+        var dotted = false;
+        const r = parse(s, &dotted) catch |e| core.die(1, "{s}: {f}", .{ switch (e) {
+            error.InvalidUser => "invalid user",
+            error.InvalidGroup => "invalid group",
+            error.InvalidSpec => "invalid spec",
+        }, core.q(s) });
+        if (dotted) core.warn("warning: '.' should be ':': {f}", .{core.q(s)});
+        return r;
+    }
+
+    fn matches(o: Owner, st: Stat) bool {
+        return (o.uid orelse st.uid) == st.uid and (o.gid orelse st.gid) == st.gid;
+    }
+};
+
+fn number(n: u32) []const u8 {
+    return std.fmt.allocPrint(core.arena, "{d}", .{n}) catch core.oom();
+}
+pub fn userLabel(uid: u32) []const u8 {
+    return if (users.byUid(uid)) |x| x.name else number(uid);
+}
+pub fn groupLabel(gid: u32) []const u8 {
+    return if (users.groupByGid(gid)) |x| x.name else number(gid);
+}
+
+pub const Report = enum { off, changes, all };
+
+/// The whole of chown and chgrp once their arguments are understood.
+pub const Chown = struct {
+    to: Owner = .{},
+    from: Owner = .{},
+    recurse: bool = false,
+    follow: Follow = .never,
+    /// Change what a symbolic link names, not the link.
+    referent: bool = true,
+    quiet: bool = false,
+    report: Report = .off,
+    root: ?Stat = null,
+    names: users.Names = .{},
+    ok: bool = true,
+
+    pub fn run(c: *Chown, files: []const []const u8) bool {
+        var w: Walk = .{ .operands = files, .recurse = c.recurse, .follow = c.follow };
+        while (w.next()) |e| if (!c.one(&w, e)) {
+            c.ok = false;
+        };
+        return c.ok;
+    }
+
+    fn failed(c: *Chown, e: sys.Error, comptime fmt: []const u8, args: anytype) void {
+        if (!c.quiet) core.fail(e, fmt, args);
+    }
+
+    fn one(c: *Chown, w: *Walk, e: Walk.Entry) bool {
+        const path = core.qa(e.path);
+        var st: ?Stat = null;
+        switch (e.kind) {
+            .no_stat => c.failed(e.err, "cannot access {f}", .{path}),
+            .unreadable => c.failed(e.err, "cannot read directory {f}", .{path}),
+            .cycle => if (c.follow != .always) {
+                warnCycle(e.path);
+                return false;
+            } else {
+                st = e.st;
+            },
+            .node, .pre, .post => st = e.st,
+        }
+        if (st) |s| if (c.referent and s.isLink()) {
+            st = sys.statAt(e.dir, e.name, .follow) catch |err| n: {
+                c.failed(err, "cannot dereference {f}", .{path});
+                break :n null;
+            };
+        };
+        if (st) |s| if (c.root) |r| if (e.kind != .node and s.same(r)) {
+            warnRoot(e.path);
+            w.skip();
+            return false;
+        };
+        // A directory is changed last, as its new owner may shut this process out.
+        if (e.kind == .pre and c.recurse) return true;
+
+        const s = st orelse {
+            c.say(e.path, null, .failed);
+            return false;
+        };
+        if (!c.from.matches(s)) {
+            c.say(e.path, s, .kept);
+            return true;
+        }
+        const done = c.change(e, s) catch |err| {
+            if (c.to.uid != null)
+                c.failed(err, "changing ownership of {f}", .{path})
+            else
+                c.failed(err, "changing group of {f}", .{path});
+            c.say(e.path, s, .failed);
+            return false;
+        };
+        const same = c.to.matches(s);
+        c.say(e.path, s, switch (done) {
+            .yes => if (same) .kept else .changed,
+            .link => .link,
+            .swapped => .failed,
+        });
+        return done != .swapped;
+    }
+
+    const Done = enum { yes, link, swapped };
+
+    fn change(c: *Chown, e: Walk.Entry, st: Stat) sys.Error!Done {
+        const uid = c.to.uid orelse sys.keep;
+        const gid = c.to.gid orelse sys.keep;
+        if (!c.referent) {
+            sys.chownAt(e.dir, e.name, uid, gid, .nofollow) catch |err| {
+                if (err == error.EOPNOTSUPP) return .link;
+                return err;
+            };
+            return .yes;
+        }
+        // With --from, hold the file and look again, or a name swapped for a link
+        // could hand over a file whose owner was never checked.
+        if ((c.from.uid != null or c.from.gid != null) and (st.isReg() or st.isDir())) held: {
+            const fd = sys.openAt(e.dir, e.name, .{ .nonblock = true, .noctty = true, .directory = st.isDir() }) catch |r|
+                (if (r == error.EACCES and st.isReg())
+                    sys.openAt(e.dir, e.name, .{ .mode = .w, .nonblock = true, .noctty = true }) catch |x| x
+                else
+                    r) catch |err| {
+                    if (err == error.EACCES) break :held;
+                    return err;
+                };
+            defer sys.close(fd);
+            const now = try sys.fstat(fd);
+            if (!now.same(st) or !c.from.matches(now)) return .swapped;
+            try sys.fchown(fd, uid, gid);
+            return .yes;
+        }
+        try sys.chownAt(e.dir, e.name, uid, gid, .follow);
+        return .yes;
+    }
+
+    fn say(c: *Chown, path: []const u8, st: ?Stat, what: enum { changed, kept, failed, link }) void {
+        if (c.report == .off or (c.report == .changes and what != .changed)) return;
+        const o = core.out;
+        const p = core.qa(path);
+        if (what == .link) return o.print("neither symbolic link {f} nor referent has been changed\n", .{p});
+        const user = c.to.user != null;
+        const group = c.to.group != null;
+        const noun: []const u8 = if (!user and group) "group" else "ownership";
+        switch (what) {
+            .changed => o.print("changed {s} of {f}", .{ noun, p }),
+            .kept => o.print("{s} of {f} retained", .{ noun, p }),
+            .failed => o.print("failed to change {s} of {f}", .{ noun, p }),
+            .link => unreachable,
+        }
+        if (user or group) {
+            if (st) |s| {
+                o.write(if (what == .kept) " as " else " from ");
+                c.spec(
+                    if (user) c.names.user(s.uid) orelse number(s.uid) else null,
+                    if (group) c.names.groupName(s.gid) orelse number(s.gid) else null,
+                );
+            }
+            if (what != .kept) {
+                o.write(" to ");
+                c.spec(c.to.user, c.to.group);
+            }
+        }
+        o.write("\n");
+    }
+
+    fn spec(_: *Chown, user: ?[]const u8, group: ?[]const u8) void {
+        if (user) |u| core.out.write(u);
+        if (user != null and group != null) core.out.write(":");
+        if (group) |g| core.out.write(g);
+    }
+};
+
+/// Read the options and operands chown and chgrp share, and do the work.
+pub fn chownMain(args: []const []const u8, comptime group_only: bool) u8 {
+    const O = enum { changes, quiet, verbose, deref, no_deref, from, root, no_root, reference, recurse, H, L, P, help, version };
+    const Parser = core.opts.Parser(O);
+    var p: Parser = .init(args, &.{
+        .{ .id = .changes, .s = 'c', .l = "changes" },
+        .{ .id = .quiet, .s = 'f', .l = "silent" },
+        .{ .id = .quiet, .l = "quiet" },
+        .{ .id = .verbose, .s = 'v', .l = "verbose" },
+        .{ .id = .deref, .l = "dereference" },
+        .{ .id = .no_deref, .s = 'h', .l = "no-dereference" },
+        .{ .id = .from, .l = "from", .arg = .required },
+        .{ .id = .no_root, .l = "no-preserve-root" },
+        .{ .id = .root, .l = "preserve-root" },
+        .{ .id = .reference, .l = "reference", .arg = .required },
+        .{ .id = .recurse, .s = 'R', .l = "recursive" },
+        .{ .id = .H, .s = 'H' },
+        .{ .id = .L, .s = 'L' },
+        .{ .id = .P, .s = 'P' },
+        .{ .id = .help, .l = "help" },
+        .{ .id = .version, .l = "version" },
+    });
+    var c: Chown = .{};
+    var deref: ?bool = null;
+    var follow: Follow = .never;
+    var reference: ?[]const u8 = null;
+    var keep_root = false;
+    while (p.next()) |x| switch (x.id) {
+        .changes => c.report = .changes,
+        .quiet => c.quiet = true,
+        .verbose => c.report = .all,
+        .deref => deref = true,
+        .no_deref => deref = false,
+        .from => c.from = .parseOrDie(x.value.?),
+        .root => keep_root = true,
+        .no_root => keep_root = false,
+        .reference => reference = x.value,
+        .recurse => c.recurse = true,
+        .H => follow = .operands,
+        .L => follow = .always,
+        .P => follow = .never,
+        .help => core.help(),
+        .version => core.version(),
+    };
+    if (c.recurse) {
+        if (follow == .never) {
+            if (deref == true) core.die(1, "-R --dereference requires either -H or -L", .{});
+            deref = false;
+        }
+        c.follow = follow;
+    }
+    c.referent = deref orelse true;
+    var files: []const []const u8 = p.operands.items;
+    if (files.len < @as(usize, if (reference == null) 2 else 1)) {
+        if (files.len == 0) core.usageErr(1, "missing operand", .{});
+        core.usageErr(1, "missing operand after {f}", .{core.q(files[files.len - 1])});
+    }
+    if (reference) |r| {
+        const st = sys.stat(r) catch |e| core.dieErr(1, e, "failed to get attributes of {f}", .{core.qa(r)});
+        c.to = .{ .gid = st.gid, .group = groupLabel(st.gid) };
+        if (!group_only) {
+            c.to.uid = st.uid;
+            c.to.user = userLabel(st.uid);
+        }
+    } else {
+        if (group_only) {
+            // An empty name asks for no change, as in GNU's.
+            if (files[0].len > 0) c.to = .{
+                .group = std.mem.trimStart(u8, files[0], "+"),
+                .gid = users.gidOf(files[0]) orelse Owner.spaced(files[0]) orelse core.die(1, "invalid group: {f}", .{core.q(files[0])}),
+            };
+        } else c.to = .parseOrDie(files[0]);
+        files = files[1..];
+    }
+    if (c.recurse and keep_root) c.root = sys.lstat("/") catch |e|
+        core.dieErr(1, e, "failed to get attributes of '/'", .{});
+    return if (c.run(files)) 0 else 1;
+}
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+const testing = std.testing;
+
+/// A new directory for one test under $TMPDIR, as the process's working directory.
+const Scratch = struct {
+    old: sys.fd_t,
+    path: []const u8,
+
+    fn init() !Scratch {
+        core.arena = std.heap.page_allocator;
+        const base = core.getenvTest("TMPDIR") orelse "/tmp";
+        const path = core.join(base, try std.fmt.allocPrint(core.arena, "zcu-fs-{d}-{d}", .{ sys.getpid(), sys.now(.mono).nsec }));
+        try sys.mkdirAt(sys.cwd, path, 0o700);
+        const old = try sys.open(".", .{ .directory = true });
+        try sys.chdir(path);
+        return .{ .old = old, .path = path };
+    }
+    fn deinit(s: Scratch) void {
+        sys.fchdir(s.old) catch {};
+        sys.close(s.old);
+        var r: core.remove.Remover = .{ .o = .{ .recursive = true, .force = true } };
+        r.remove(s.path);
+    }
+};
+
+fn touch(path: []const u8) !void {
+    sys.close(try sys.open(path, .{ .mode = .w, .create = true, .perm = 0o644 }));
+}
+
+fn trace(w: *Walk) ![]const u8 {
+    var r: std.ArrayListUnmanaged(u8) = .empty;
+    while (w.next()) |e| {
+        try r.appendSlice(core.arena, @tagName(e.kind));
+        try r.append(core.arena, ' ');
+        try r.appendSlice(core.arena, e.path);
+        try r.append(core.arena, '\n');
+    }
+    return r.items;
+}
+
+test "a walk visits directories before and after their contents and stops at links" {
+    const s: Scratch = try .init();
+    defer s.deinit();
+    try sys.mkdirAt(sys.cwd, "out", 0o755);
+    try touch("out/f");
+    try sys.mkdirAt(sys.cwd, "d", 0o755);
+    try sys.symlinkAt("../out", sys.cwd, "d/l");
+    try sys.symlinkAt("d", sys.cwd, "top");
+    var w: Walk = .{ .operands = &.{ "d//", "top", "none" }, .recurse = true };
+    try testing.expectEqualStrings("pre d/\nnode d/l\npost d/\nnode top\nno_stat none\n", try trace(&w));
+    w = .{ .operands = &.{"top"}, .recurse = true, .follow = .operands };
+    try testing.expectEqualStrings("pre top\nnode top/l\npost top\n", try trace(&w));
+    w = .{ .operands = &.{"top"}, .recurse = true, .follow = .always };
+    try testing.expectEqualStrings("pre top\npre top/l\nnode top/l/f\npost top/l\npost top\n", try trace(&w));
+    try sys.symlinkAt("../d", sys.cwd, "out/up");
+    w = .{ .operands = &.{"out/up"}, .recurse = true, .follow = .always };
+    try testing.expect(std.mem.indexOf(u8, try trace(&w), "cycle out/up/l/up\n") != null);
+}
+
+test "a directory swapped for a link after it was examined is not entered" {
+    const s: Scratch = try .init();
+    defer s.deinit();
+    try sys.mkdirAt(sys.cwd, "out", 0o755);
+    try touch("out/secret");
+    try sys.mkdirAt(sys.cwd, "d", 0o755);
+    var w: Walk = .{ .operands = &.{"d"}, .recurse = true };
+    try testing.expectEqual(.pre, w.next().?.kind);
+    try sys.rmdirAt(sys.cwd, "d");
+    try sys.symlinkAt("out", sys.cwd, "d");
+    try testing.expectEqual(.unreadable, w.next().?.kind);
+    try testing.expectEqual(null, w.next());
+}
+
+test "a walk returns from any depth, also through links" {
+    const s: Scratch = try .init();
+    defer s.deinit();
+    // r/0 links to t0, t0/1 to t1 and so on, so ".." never leads back.
+    const n = 100;
+    var b: [32]u8 = undefined;
+    for (0..n) |i| {
+        const d = try std.fmt.bufPrint(&b, "t{d}", .{i});
+        try sys.mkdirAt(sys.cwd, d, 0o755);
+        if (i + 1 < n) {
+            var t: [32]u8 = undefined;
+            const fd = try sys.open(d, .{ .directory = true });
+            defer sys.close(fd);
+            try sys.symlinkAt(try std.fmt.bufPrint(&t, "../t{d}", .{i + 1}), fd, "n");
+        }
+    }
+    var w: Walk = .{ .operands = &.{"t0"}, .recurse = true, .follow = .always };
+    var pre: usize = 0;
+    var post: usize = 0;
+    while (w.next()) |e| switch (e.kind) {
+        .pre => pre += 1,
+        .post => post += 1,
+        else => return error.Unexpected,
+    };
+    try testing.expectEqual(n, pre);
+    try testing.expectEqual(n, post);
+}
+
+test "owner specifications" {
+    core.arena = std.heap.page_allocator;
+    var dotted = false;
+    const a = try Owner.parse("5:6", &dotted);
+    try testing.expectEqual(5, a.uid);
+    try testing.expectEqual(6, a.gid);
+    try testing.expectEqual(null, (try Owner.parse(":6", &dotted)).uid);
+    try testing.expectEqual(0, (try Owner.parse("root:", &dotted)).uid);
+    try testing.expect(!dotted);
+    try testing.expectEqual(7, (try Owner.parse("root.7", &dotted)).gid);
+    try testing.expect(dotted);
+    // The highest id means "leave it" to the kernel, so it cannot be asked for.
+    try testing.expectError(error.InvalidUser, Owner.parse("4294967295", &dotted));
+    try testing.expectError(error.InvalidGroup, Owner.parse(":4294967295", &dotted));
+    try testing.expectError(error.InvalidUser, Owner.parse("99999999999", &dotted));
+    try testing.expectError(error.InvalidUser, Owner.parse("-1", &dotted));
+    try testing.expectError(error.InvalidSpec, Owner.parse("5:", &dotted));
+}

@@ -12,14 +12,14 @@ Listed in the forge's "Promoted libraries" table for exactly this, with external
 
 | Part | Source | Anchored to |
 |---|---|---|
-| `HttpClient`: GET, POST, PUT, PATCH, DELETE, HEAD, buffered / `*StreamToWriter` / `postSseStream` / `postStreaming` / `postExtractHeader` / `getNoRedirect` / `downloadLargeFile` | `src/http_client.zig` | RFC 9112 §3, §6.2, §7.1 and RFC 9110 §5, §8.4, §9.3.2, §15 over a loopback server (`src/wire_test.zig`, `src/head_status_test.zig`); gzip bytes from the gzip tool, zlib bytes from CPython |
+| `HttpClient`: GET, POST, PUT, PATCH, DELETE, HEAD, buffered / `*StreamToWriter` / `postSseStream` / `postStreaming` / `postExtractHeader` / `getFull` / `getNoRedirect` / `downloadLargeFile` | `src/http_client.zig` | RFC 9112 §3, §6.2, §7.1 and RFC 9110 §5, §8.4, §9.3.2, §15 over a loopback server (`src/wire_test.zig`, `src/head_status_test.zig`); gzip bytes from the gzip tool, zlib bytes from CPython |
 | Redirects | `src/http_client.zig` | RFC 9110 §15.4; curl CVE-2018-1000007 / CVE-2022-27776 credential rules |
 | Persistent connections, deadlines, cancellation, `request`, `last_outcome` | `src/http_client.zig`, `src/runtime.zig` | RFC 9112 §6.3, §8, §9.2, §9.3 and RFC 9110 §9.2.2, §15.2 over a scripted keep-alive server (`src/connection_test.zig`) |
 | Retry-After and HTTP-date | `src/http_date.zig` | RFC 9110 §5.6.7 and §10.2.3 examples; epoch values from BSD `date` |
 | Retry policy, backoff, circuit breaker, rate limit | `src/retry/retry.zig` (`retry`) | RFC 9110 §9.2.2, §15.5.9, §15.6.4, RFC 6585 §4, RFC 8470 §5.2; the AWS Architecture Blog backoff formulas; requests counted on the wire, delays checked in virtual time (`src/retry_test.zig`) |
 | Client pool | `src/pool/client_pool.zig` (`ClientPool`) | connections and borrowers counted on the wire (`src/engine_test.zig`) |
 | Manifest engine | `src/engine/*.zig` (`engine`) | JSON Lines and RFC 8259 §8.1 for the output, RFC 9110 field syntax for the input, the retry rules above on the wire (`src/engine_test.zig`) |
-| Destination policy (SSRF) | `src/net_policy.zig` | IANA IPv4/IPv6 special-purpose registries (RFC 6890), CPython `ipaddress.is_global`, WHATWG URL IPv4 parser examples (`src/security_test.zig`) |
+| Destination policy (SSRF) | `src/net_policy.zig` | IANA IPv4/IPv6 special-purpose registries (RFC 6890), CPython `ipaddress.is_global`, WHATWG URL IPv4 parser examples (`src/security_test.zig`); addresses dialled and the TLS server name (RFC 6066 §3) recorded behind a fake resolver (`src/connection_test.zig`) |
 | Server-sent events | `src/sse.zig` | WHATWG HTML §9.2.6 example streams (`src/tier1_anchors.zig`) |
 | Trust anchors from memory | `src/ca.zig`, `HttpClient.setCaBundlePem` | ISRG Root X1 and its crt.sh SHA-256; a filesystem-refusing `std.Io` proves no trust-store scan |
 | Base64 | `src/encoding/base64.zig` | RFC 4648 §10 vectors, §4/§5 alphabets, §3.3 rejection |

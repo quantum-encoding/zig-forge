@@ -452,6 +452,7 @@ test "H4: public_only refuses a special-purpose target on every entry point, bef
     try t.expectError(E, f.client.get(target, &.{}));
     try t.expectError(E, f.client.getWithOptions(target, &.{}, .{}));
     try t.expectError(E, f.client.getNoRedirect(target, &.{}));
+    try t.expectError(E, f.client.getFull(target, &.{}, .{}));
     try t.expectError(E, f.client.head(target, &.{}));
     try t.expectError(E, f.client.post(target, &.{}, "x"));
     try t.expectError(E, f.client.postWithOptions(target, &.{}, "x", .{}));

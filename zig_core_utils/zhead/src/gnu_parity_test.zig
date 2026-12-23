@@ -20,7 +20,7 @@ const Io = std.Io;
 const Dir = Io.Dir;
 const File = Io.File;
 
-const zhead_bin: []const u8 = build_options.zhead_bin;
+const zhead_exe: []const u8 = build_options.zhead_exe;
 
 // A process-wide Threaded io with a real allocator. `global_single_threaded`
 // uses a `.failing` allocator, so it cannot spawn child processes. We back this
@@ -141,7 +141,7 @@ fn buildArgv(gpa: std.mem.Allocator, bin: []const u8, flags: []const []const u8,
 /// Run both binaries with the same flags/files and assert identical stdout and
 /// exit code. The GNU binary is the external anchor.
 fn expectParity(gpa: std.mem.Allocator, gnu: []const u8, flags: []const []const u8, files: []const []const u8, stdin_path: ?[]const u8) !void {
-    const z_argv = try buildArgv(gpa, zhead_bin, flags, files);
+    const z_argv = try buildArgv(gpa, zhead_exe, flags, files);
     defer gpa.free(z_argv);
     const g_argv = try buildArgv(gpa, gnu, flags, files);
     defer gpa.free(g_argv);
@@ -208,10 +208,10 @@ test "parity: default 10 lines, -n variants, negative, byte counts" {
     try expectParity(gpa, gnu, &.{ "-n", "100" }, &one, null); // more than file has
     try expectParity(gpa, gnu, &.{"-3"}, &one, null); // -NUM form
     try expectParity(gpa, gnu, &.{ "-n", "-4" }, &one, null); // all but last 4
-    try expectParity(gpa, gnu, &.{ "--lines=5" }, &one, null);
+    try expectParity(gpa, gnu, &.{"--lines=5"}, &one, null);
     try expectParity(gpa, gnu, &.{ "-c", "7" }, &one, null);
     try expectParity(gpa, gnu, &.{ "-c", "-5" }, &one, null); // all but last 5 bytes
-    try expectParity(gpa, gnu, &.{ "--bytes=3" }, &one, null);
+    try expectParity(gpa, gnu, &.{"--bytes=3"}, &one, null);
 }
 
 test "parity: no trailing newline, empty file, binary content" {
@@ -268,7 +268,7 @@ test "parity: invalid numeric args error with exit 1 (audit finding #3)" {
     const one = [_][]const u8{fx.twelve};
     try expectParity(gpa, gnu, &.{ "-n", "abc" }, &one, null);
     try expectParity(gpa, gnu, &.{ "-c", "xyz" }, &one, null);
-    try expectParity(gpa, gnu, &.{ "--lines=notanumber" }, &one, null);
+    try expectParity(gpa, gnu, &.{"--lines=notanumber"}, &one, null);
     try expectParity(gpa, gnu, &.{ "-c", "12 q" }, &one, null);
 }
 
@@ -328,7 +328,7 @@ test "anchor: -n 2 emits exactly the first two lines" {
         Dir.deleteFileAbsolute(io(), path) catch {};
         gpa.free(path);
     }
-    const argv = [_][]const u8{ zhead_bin, "-n", "2", path };
+    const argv = [_][]const u8{ zhead_exe, "-n", "2", path };
     const r = try runProc(gpa, &argv, null);
     defer r.deinit(gpa);
     try std.testing.expectEqualStrings("one\ntwo\n", r.stdout);
@@ -342,7 +342,7 @@ test "anchor: -c 3 emits exactly the first three bytes" {
         Dir.deleteFileAbsolute(io(), path) catch {};
         gpa.free(path);
     }
-    const argv = [_][]const u8{ zhead_bin, "-c", "3", path };
+    const argv = [_][]const u8{ zhead_exe, "-c", "3", path };
     const r = try runProc(gpa, &argv, null);
     defer r.deinit(gpa);
     try std.testing.expectEqualStrings("abc", r.stdout);
@@ -357,7 +357,7 @@ test "anchor: huge numeric argument does NOT abort (exit 0, whole file)" {
         gpa.free(path);
     }
     // Pre-fix this panicked with integer overflow (SIGABRT, exit 134).
-    const argv = [_][]const u8{ zhead_bin, "-n", "99999999999999999999999999", path };
+    const argv = [_][]const u8{ zhead_exe, "-n", "99999999999999999999999999", path };
     const r = try runProc(gpa, &argv, null);
     defer r.deinit(gpa);
     try std.testing.expectEqual(@as(i32, 0), r.code);
@@ -371,7 +371,7 @@ test "anchor: invalid -n errors with exit 1 and 'invalid number of lines'" {
         Dir.deleteFileAbsolute(io(), path) catch {};
         gpa.free(path);
     }
-    const argv = [_][]const u8{ zhead_bin, "-n", "abc", path };
+    const argv = [_][]const u8{ zhead_exe, "-n", "abc", path };
     const r = try runProc(gpa, &argv, null);
     defer r.deinit(gpa);
     try std.testing.expectEqual(@as(i32, 1), r.code);
@@ -389,7 +389,7 @@ test "anchor: multi-file header starts with '==> ' on regular-file stdout" {
         gpa.free(a);
         gpa.free(b);
     }
-    const argv = [_][]const u8{ zhead_bin, a, b };
+    const argv = [_][]const u8{ zhead_exe, a, b };
     const r = try runProc(gpa, &argv, null);
     defer r.deinit(gpa);
     // Pre-fix this began with "\n=> " (dropped first byte + stray newline).

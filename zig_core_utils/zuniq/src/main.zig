@@ -181,7 +181,7 @@ fn run(args: []const []const u8) u8 {
         .help => core.help(),
         .version => core.version(),
     };
-    const names = p.operands.items;
+    const names = withoutOldSkips(args, p.operands.items);
     if (names.len > 2) core.usageErr(1, "extra operand {f}", .{core.q(names[2])});
     if (group != .none and chosen) core.usageErr(1, "--group is mutually exclusive with -c/-d/-D/-u", .{});
     if (show_count and others) core.usageErr(1, "printing all duplicated lines and repeat counts is meaningless", .{});
@@ -199,6 +199,28 @@ fn run(args: []const []const u8) u8 {
         return 1;
     };
     return 0;
+}
+
+/// Take out operands of the old form +N, which mean -s N. After "--" they are names.
+fn withoutOldSkips(args: []const []const u8, operands: []const []const u8) []const []const u8 {
+    var names: std.ArrayListUnmanaged([]const u8) = .empty;
+    const end = for (args, 0..) |a, i| {
+        if (std.mem.eql(u8, a, "--")) break i;
+    } else args.len;
+    for (operands) |o| {
+        const early = for (args[0..end]) |a| {
+            if (a.ptr == o.ptr) break true;
+        } else false;
+        if (early and o.len > 1 and o[0] == '+') switch (text.number(o)) {
+            .value => |n| {
+                key.chars = n;
+                continue;
+            },
+            else => {},
+        };
+        names.append(core.arena, o) catch core.oom();
+    }
+    return names.items;
 }
 
 /// A copy of the last distinct line, in memory that is used again.
