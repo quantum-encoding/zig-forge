@@ -33,9 +33,9 @@
     },
     "aarch64": {
      "cases": 8,
-     "pass": 6,
+     "pass": 8,
      "stderr_only": 0,
-     "fail": 2,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -270,8 +270,8 @@
     },
     "aarch64": {
      "cases": 924,
-     "pass": 918,
-     "stderr_only": 0,
+     "pass": 917,
+     "stderr_only": 1,
      "fail": 6,
      "unrepeatable": 0,
      "status": "run"
@@ -1556,9 +1556,9 @@
     },
     "aarch64": {
      "cases": 8,
-     "pass": 6,
+     "pass": 8,
      "stderr_only": 0,
-     "fail": 2,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -1593,9 +1593,9 @@
     },
     "aarch64": {
      "cases": 25,
-     "pass": 18,
+     "pass": 19,
      "stderr_only": 2,
-     "fail": 5,
+     "fail": 4,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -1777,9 +1777,9 @@
     },
     "aarch64": {
      "cases": 64,
-     "pass": 46,
+     "pass": 48,
      "stderr_only": 7,
-     "fail": 11,
+     "fail": 9,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -2496,9 +2496,9 @@
     },
     "aarch64": {
      "cases": 71,
-     "pass": 58,
+     "pass": 59,
      "stderr_only": 12,
-     "fail": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -2534,10 +2534,10 @@
     },
     "aarch64": {
      "cases": 312,
-     "pass": 286,
-     "stderr_only": 7,
-     "fail": 19,
-     "unrepeatable": 0,
+     "pass": 287,
+     "stderr_only": 6,
+     "fail": 18,
+     "unrepeatable": 1,
      "status": "run"
     }
    },
@@ -3531,9 +3531,9 @@
     },
     "aarch64": {
      "cases": 95,
-     "pass": 82,
+     "pass": 90,
      "stderr_only": 0,
-     "fail": 13,
+     "fail": 5,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -3884,8 +3884,8 @@
     },
     "aarch64": {
      "cases": 47,
-     "pass": 40,
-     "stderr_only": 2,
+     "pass": 41,
+     "stderr_only": 1,
      "fail": 1,
      "unrepeatable": 4,
      "status": "run"
@@ -4201,9 +4201,9 @@
     },
     "aarch64": {
      "cases": 32,
-     "pass": 25,
+     "pass": 32,
      "stderr_only": 0,
-     "fail": 7,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -4341,9 +4341,9 @@
     },
     "aarch64": {
      "cases": 64,
-     "pass": 58,
+     "pass": 60,
      "stderr_only": 4,
-     "fail": 2,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -4595,10 +4595,10 @@
     },
     "aarch64": {
      "cases": 82,
-     "pass": 65,
+     "pass": 66,
      "stderr_only": 5,
-     "fail": 10,
-     "unrepeatable": 2,
+     "fail": 11,
+     "unrepeatable": 0,
      "status": "run"
     }
    },
