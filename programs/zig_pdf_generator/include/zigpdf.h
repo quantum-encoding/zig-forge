@@ -162,6 +162,20 @@ void zigpdf_free(uint8_t* ptr, size_t len);
 const char* zigpdf_get_error(void);
 
 /**
+ * @brief What the last PDF made on this thread was made without
+ *
+ * An image that cannot be read (a damaged logo, say) does not stop a document:
+ * the PDF is made without it. This names what was left out, one warning per
+ * line. Empty when nothing was, and after a call that failed. Valid until the
+ * next zigpdf function call on the same thread.
+ *
+ * To get no PDF instead, put "logo_required": true in the document's JSON.
+ *
+ * @return Null-terminated text, never NULL
+ */
+const char* zigpdf_get_warnings(void);
+
+/**
  * @brief Refuse local files named in a document's JSON, for this process.
  *
  * Several fields take an image as base64, a data: URL or a file path. A server

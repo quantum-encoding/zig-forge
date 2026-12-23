@@ -52,7 +52,9 @@ const help =
     \\      --help                   display this help and exit
     \\      --version                output version information and exit
     \\
-    \\Extended attributes and access control lists are not copied.
+    \\On macOS extended attributes, resource forks and tags are copied, and with -p
+    \\access control lists and flags, as by the cp there; --no-preserve=xattr leaves
+    \\attributes out. On Linux neither is copied.
     \\
 ;
 
@@ -107,7 +109,7 @@ const options = [_]P.Opt{
 var deref: ?copy.Deref = null;
 
 fn run(args: []const []const u8) u8 {
-    var o: copy.Options = .{ .contents = true };
+    var o: copy.Options = .{ .contents = true, .attrs = true };
     var backup: ?copy.Backup = null;
     var suffix: ?[]const u8 = null;
     var target: ?[]const u8 = null;
@@ -215,14 +217,18 @@ fn preserve(o: *copy.Options, list: []const u8, on: bool) void {
         }, 1)) {
             .mode => {
                 o.mode = on;
+                o.rules = on;
                 o.default_mode = !on;
             },
             .times => o.times = on,
             .owner => o.owner = on,
             .links => o.links = on,
-            .context, .xattr => {},
+            .context => {},
+            .xattr => o.attrs = on,
             .all => {
                 o.mode = on;
+                o.rules = on;
+                o.attrs = on;
                 o.default_mode = !on;
                 o.times = on;
                 o.owner = on;

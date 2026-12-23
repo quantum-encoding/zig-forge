@@ -20,6 +20,7 @@
 //! ```
 
 const std = @import("std");
+const warnings = @import("warnings.zig");
 const jv = @import("jv.zig");
 const local_files = @import("local_files.zig");
 const types = @import("types.zig");
@@ -320,6 +321,8 @@ pub const ShareCertificateData = struct {
     signatories: []const Signatory,
     /// Optional text overrides for non-share certificate use (warranty, completion, etc.)
     custom: CustomText = .{},
+    /// Fail instead of drawing the certificate without `company.logo`.
+    logo_required: bool = false,
 };
 
 // =============================================================================
@@ -438,8 +441,8 @@ pub const ShareCertificateRenderer = struct {
     /// Resolve an Image (base64 data URL or file path), decode it into the
     /// raw-pixel form the PDF writer expects, register it with the document,
     /// and return its XObject id. The decoded bytes are tracked in image_bufs
-    /// and freed in deinit(). Returns null (logs nothing) on any failure so a
-    /// bad image degrades to "no image" rather than failing the whole document.
+    /// and freed in deinit(). Null on any failure: the caller draws the document
+    /// without the image and says so through `warnings`.
     fn addImageSource(self: *ShareCertificateRenderer, img: Image) !?[]const u8 {
         switch (img.source) {
             .base64 => |b64| {
@@ -549,6 +552,7 @@ pub const ShareCertificateRenderer = struct {
                 return img_id;
             }
         }
+        try warnings.noLogo(self.data.company.logo != null, self.data.logo_required);
         return null;
     }
 
@@ -767,7 +771,7 @@ pub const ShareCertificateRenderer = struct {
                 if (try self.addImageSource(sig_img)) |img_id| {
                     // Position signature image above the line, centered.
                     content.drawImage(img_id, col_x - sig_w / 2, y - sig_h + 5, sig_w, sig_h) catch {};
-                }
+                } else warnings.leftOut(.signature);
             }
 
             // Signature line
@@ -964,6 +968,8 @@ fn parseShareCertificateJson(allocator: std.mem.Allocator, json_str: []const u8)
         .shares = .{ .quantity = 0, .nominal_value = 0.01 },
         .signatories = &[_]Signatory{},
     };
+
+    data.logo_required = try jv.logoRequired(root);
 
     // A share certificate is not issued with one of its four parts missing.
     // One with "custom" text (a warranty, a completion certificate) may leave

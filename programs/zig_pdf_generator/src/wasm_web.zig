@@ -25,6 +25,7 @@
 //! On failure the generate fns return 0; read zigpdf_get_error() for the reason.
 
 const std = @import("std");
+const warnings = @import("warnings.zig");
 const jv = @import("jv.zig");
 
 const invoice = @import("invoice.zig");
@@ -66,6 +67,7 @@ export fn zigpdf_free(ptr: usize, size: usize) void {
 var last_error: [256]u8 = @splat(0);
 
 fn setLastError(msg: []const u8) void {
+    warnings.clear();
     const copy_len = @min(msg.len, last_error.len - 1);
     @memcpy(last_error[0..copy_len], msg[0..copy_len]);
     last_error[copy_len] = 0;
@@ -73,6 +75,13 @@ fn setLastError(msg: []const u8) void {
 
 export fn zigpdf_get_error() [*:0]const u8 {
     return @ptrCast(&last_error);
+}
+
+/// What the last PDF made on this thread was made without: one warning per
+/// line, for images that were given but could not be read. Empty when nothing
+/// was left out, and after a call that failed. Read it before the next call.
+export fn zigpdf_get_warnings() [*:0]const u8 {
+    return warnings.text().ptr;
 }
 
 export fn zigpdf_version() [*:0]const u8 {

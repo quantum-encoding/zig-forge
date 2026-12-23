@@ -18,6 +18,7 @@
 //! %%EOF
 
 const std = @import("std");
+const warnings = @import("warnings.zig");
 const DeflateState = @import("deflate_state.zig").DeflateState;
 const pdf_crypt = @import("pdf_crypt.zig");
 
@@ -1336,6 +1337,7 @@ pub const PdfDocument = struct {
     output: std.ArrayListUnmanaged(u8),
 
     pub fn init(allocator: std.mem.Allocator) PdfDocument {
+        warnings.clear();
         return .{
             .allocator = allocator,
             .page_size = PageSize.a4,

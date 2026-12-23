@@ -31,6 +31,7 @@
 //! }
 
 const std = @import("std");
+const warnings = @import("warnings.zig");
 const jv = @import("jv.zig");
 const document = @import("document.zig");
 const image_mod = @import("image.zig");
@@ -806,7 +807,7 @@ pub const PresentationRenderer = struct {
         if (img.base64.len == 0) return;
 
         // Decode base64 and load image
-        const result = image_mod.loadImageFromBase64(self.allocator, img.base64) catch return;
+        const result = image_mod.loadImageFromBase64(self.allocator, img.base64) catch return warnings.leftOut(.picture);
 
         // addImage stores a slice aliasing result.decoded_bytes without copying,
         // so the buffer must live until doc.build(). Retain it (freed in deinit);
@@ -817,7 +818,7 @@ pub const PresentationRenderer = struct {
         };
 
         // Add image to document and get ID
-        const image_id = self.doc.addImage(result.image) catch return;
+        const image_id = self.doc.addImage(result.image) catch return warnings.leftOut(.picture);
 
         const pdf_y = self.toPdfY(img.y) - img.height;
         try stream.drawImage(image_id, img.x, pdf_y, img.width, img.height);

@@ -519,6 +519,7 @@ Images are passed **inside the JSON** — there is no separate `--image` flag. E
 > [!NOTE]
 > Two ways images reach a slot, both supporting a file path:
 > - The `--certificate` family takes an **object** — `{ "data": "<base64>", "mime_type": ... }` or `{ "path": "logo.png" }`.
+> - An image that cannot be read (damaged, not PNG/JPEG) is left out and the PDF is still made. `pdf-gen` then prints `Warning: the company logo could not be read; the PDF was made without it` on standard error and exits 0; an app gets the same text from `zigpdf_get_warnings()`. With `"logo_required": true` in the JSON (invoice, proposal, clean quote, share certificate) there is no PDF, and `pdf-gen` exits 1 or `zigpdf_get_error()` gives the reason.
 > - The invoice/proposal string slots (`*_base64`) accept raw base64, a `data:` URL, **or a file path** — resolved automatically (a `data:` prefix is base64; otherwise the value is tried as a file, falling back to base64). So `"company_logo_base64": "assets/logo.png"` just works, despite the field name.
 >
 > (`--presentation` image elements remain base64-string only for now.) `templates/legal/share-certificate.json` ships with a working `company.logo` example pointing at `templates/legal/assets/logo.png`.

@@ -52,8 +52,18 @@ pub fn describe(err: anyerror) []const u8 {
     return switch (err) {
         error.UnreadableAmount => note_buf[0..note_len],
         error.LocalFileRefused => "an image is not base64 or a data: URL, and this process refuses local files",
+        error.LogoUnreadable => "the company logo could not be read, and \"logo_required\" is true",
+        error.LogoMissing => "no company logo was given, and \"logo_required\" is true",
+        error.LogoNotDrawn => "\"logo_required\" is true, and contracts do not draw a logo",
         else => @errorName(err),
     };
+}
+
+/// "logo_required" of a document: false when absent. The text "true" is refused
+/// rather than read as false, which would drop the caller's safeguard.
+pub fn logoRequired(root: std.json.ObjectMap) Error!bool {
+    const v = root.get("logo_required") orelse return false;
+    return try boolean(v) orelse false;
 }
 
 /// Largest amount or quantity accepted; past it a double no longer holds whole

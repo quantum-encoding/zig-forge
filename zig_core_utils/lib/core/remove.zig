@@ -92,11 +92,16 @@ pub const Remover = struct {
         };
         if (!st.isDir()) {
             if (!r.agree(dir, name, st, .remove)) return false;
-            sys.unlinkAt(dir, name) catch |e| {
+            const gone = if (r.o.moved != null) core.moved.takeAway(dir, name, st) else if (sys.unlinkAt(dir, name)) |_| true else |e| e;
+            if (!(gone catch |e| {
                 if (r.o.force and e == error.ENOENT) return true;
                 r.failed(e);
                 return false;
-            };
+            })) {
+                core.warn("{f} was replaced after it was copied; it stays", .{core.qa(r.path.items)});
+                r.ok = false;
+                return false;
+            }
             if (r.o.moved) |m| m.removed(st);
             r.say("removed ");
             return true;
