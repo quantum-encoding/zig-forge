@@ -109,6 +109,10 @@ pub const CLIPBOARD_CAP: usize = 128 * 1024;
 /// of several queries between host drains without ever reallocating.
 pub const RESP_CAPACITY = 64;
 
+/// Largest APC buffer a pane keeps between strings; a bigger one, grown for
+/// one large image, is freed when that string ends.
+const APC_KEEP_BYTES: usize = 256 * 1024;
+
 /// Saved cursor state (for ESC 7 / ESC 8)
 pub const SavedCursor = struct {
     row: u16,
@@ -786,6 +790,10 @@ pub const Terminal = struct {
     apc_accum: std.ArrayListUnmanaged(u8) = .empty,
     /// Set when the current APC payload exceeded the cap; the string is dropped.
     apc_overflow: bool = false,
+    /// Most image bytes the pane's two screens hold together, and most bytes
+    /// of one APC string or one chunked transmission.
+    image_cap: usize = gfx.STORE_CAP_BYTES,
+    apc_cap: usize = gfx.APC_ACCUM_CAP,
     /// In-flight chunked transmission (Kitty m=1 continuation).
     graphics_pending: ?GfxPending = null,
 
@@ -1858,7 +1866,7 @@ pub const Terminal = struct {
     /// APC payload byte: append to the streaming accumulator (size-bounded).
     pub fn graphicsApcPut(self: *Self, byte: u8) void {
         if (self.apc_overflow) return;
-        if (self.apc_accum.items.len >= gfx.APC_ACCUM_CAP) {
+        if (self.apc_accum.items.len >= self.apc_cap) {
             self.apc_overflow = true;
             return;
         }
@@ -1869,7 +1877,10 @@ pub const Terminal = struct {
 
     /// APC terminated (ST): parse + dispatch the Kitty graphics command.
     pub fn graphicsApcEnd(self: *Self) void {
-        defer self.apc_accum.clearRetainingCapacity();
+        defer if (self.apc_accum.capacity > APC_KEEP_BYTES)
+            self.apc_accum.clearAndFree(self.allocator)
+        else
+            self.apc_accum.clearRetainingCapacity();
         if (self.apc_overflow) {
             self.abandonGraphicsTransmission();
             return;
@@ -1930,7 +1941,7 @@ pub const Terminal = struct {
 
     fn graphicsAppendChunk(self: *Self, data_s: []const u8) void {
         const p = &self.graphics_pending.?;
-        if (p.data.items.len + data_s.len > gfx.APC_ACCUM_CAP) {
+        if (p.data.items.len + data_s.len > self.apc_cap) {
             // Over cap — abandon this transmission.
             p.data.deinit(self.allocator);
             self.graphics_pending = null;
@@ -1965,6 +1976,10 @@ pub const Terminal = struct {
         b64: []const u8,
     ) void {
         const decoded = decodeBase64(self.allocator, b64) orelse return;
+        if (!gfx.validImage(fmt, width, height, decoded.len)) {
+            self.allocator.free(decoded);
+            return;
+        }
         const img = gfx.Image{
             .id = id,
             .width = width,
@@ -1972,9 +1987,11 @@ pub const Terminal = struct {
             .format = fmt,
             .bytes = decoded,
         };
-        if (!self.graphics.putImage(self.allocator, img, &self.graphics_freed)) {
-            // Over the per-pane cap — drop.
+        const other_screen = if (self.alt_graphics) |g| g.total_bytes else 0;
+        if (!self.graphics.putImage(self.allocator, img, self.image_cap -| other_screen, &self.graphics_freed)) {
+            // Over a per-pane cap — drop. An old image with this id is gone.
             self.allocator.free(decoded);
+            self.graphics_gen +%= 1;
             return;
         }
         self.graphics_gen +%= 1;
@@ -1989,16 +2006,15 @@ pub const Terminal = struct {
     }
 
     fn graphicsPlaceAt(self: *Self, id: u32, cols: u16, rows: u16, col: u16, row: u16) void {
-        if (self.graphics.findImage(id) == null) return; // no such image
-        self.graphics.placements.append(self.allocator, .{
+        const placed = self.graphics.place(self.allocator, .{
             .image_id = id,
             .anchor_line = self.graphics.epoch + @as(i64, row),
             .col = col,
             .cell_w = cols,
             .cell_h = rows,
             .z = 0,
-        }) catch return;
-        self.graphics_gen +%= 1;
+        }, &self.graphics_freed);
+        if (placed) self.graphics_gen +%= 1;
     }
 
     /// Delete (a=d). d='i'/'I' → by image id; d='a'/'A' → all.

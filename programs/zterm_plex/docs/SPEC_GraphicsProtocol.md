@@ -99,6 +99,11 @@ distinct from the 2 KiB control buffer.
 - `ImageStore`: `id → { width, height, pixels: []RGBA }`, decoded once. Bounded
   total bytes (evict LRU or refuse past a cap — a DoS guard, same spirit as the
   OSC length bound).
+- Limits (`src/graphics.zig`): 64 MiB of image data per pane, both screens
+  together; 1024 images and 1024 placements per screen. An image over a limit is
+  refused; a placement over it drops the oldest quarter. Re-transmitting an id
+  deletes the old image and its placements first. RGB/RGBA data shorter than
+  width x height says is refused, so a host may size its copy from them.
 - `Placement`: `{ image_id, src_crop, anchor_line, col, cell_w, cell_h, z, gen }`.
   This is the part that decides whether the feature works or is a toy — images
   that don't scroll with content are useless for the real use cases (a plot in a

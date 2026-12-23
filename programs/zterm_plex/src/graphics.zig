@@ -23,9 +23,22 @@
 
 const std = @import("std");
 
-/// Per-pane image store cap. Past this a new image is refused (DoS guard, same
-/// spirit as the OSC length bound). Chosen per SPEC "Risks": ~64 MiB/pane.
+/// Per-pane image store cap, over both screens together. Past this a new image
+/// is refused (DoS guard, same spirit as the OSC length bound). Chosen per SPEC
+/// "Risks": ~64 MiB/pane.
 pub const STORE_CAP_BYTES: usize = 64 * 1024 * 1024;
+
+/// Most images one screen keeps; a further one is refused. Lookups by id are a
+/// scan, so this bounds the work of a command as well as memory.
+pub const MAX_IMAGES: usize = 1024;
+
+/// Most placements one screen keeps. Placing past it drops the oldest quarter:
+/// an application that repaints without deleting still shows its newest images.
+pub const MAX_PLACEMENTS: usize = 1024;
+
+/// Most freed ids held for a host to collect. Ids are held once each; past the
+/// cap the newest is not reported (a host that never collects draws no images).
+pub const MAX_FREED: usize = 4096;
 
 /// Hard cap on the streaming APC payload accumulator (base64 text across
 /// continuation chunks). Base64 inflates ~4/3, so allow a little over the store
@@ -55,7 +68,32 @@ pub const Image = struct {
     height: u32,
     format: ImageFormat,
     bytes: []u8,
+    /// Placements showing this image; kept by GraphicsState.
+    refs: u32 = 0,
 };
+
+/// Whether `bytes` can be the image its header describes. A host sizes its
+/// texture copy from width and height, so raw pixels must cover them. PNG data
+/// is opaque here: the host's decoder checks it.
+pub fn validImage(format: ImageFormat, width: u32, height: u32, bytes: usize) bool {
+    if (bytes == 0) return false;
+    const channels: u64 = switch (format) {
+        .rgba => 4,
+        .rgb => 3,
+        .png, .iterm => return true,
+    };
+    if (width == 0 or height == 0) return false;
+    const pixels = @as(u64, width) * height; // u32 * u32 fits u64
+    const need = std.math.mul(u64, pixels, channels) catch return false;
+    return bytes >= need;
+}
+
+/// Queue a freed image id for the host (see MAX_FREED).
+pub fn noteFreed(freed: *std.ArrayListUnmanaged(u32), allocator: std.mem.Allocator, id: u32) void {
+    if (freed.items.len >= MAX_FREED) return;
+    if (std.mem.indexOfScalar(u32, freed.items, id) != null) return;
+    freed.append(allocator, id) catch {};
+}
 
 /// A placement of an image on the grid, anchored to an absolute line index.
 pub const Placement = struct {
@@ -93,6 +131,9 @@ pub const GraphicsState = struct {
     /// Absolute line index of grid logical row 0 for THIS screen. Advanced on
     /// scroll-up, retreated on scroll-down. Placements anchor to `epoch + row`.
     epoch: i64 = 0,
+    /// At or below the smallest end line (anchor_line + cell_h) of any
+    /// placement: `prune` has nothing to do until history moves past it.
+    next_expiry: i64 = std.math.maxInt(i64),
 
     pub const empty: GraphicsState = .{};
 
@@ -100,7 +141,7 @@ pub const GraphicsState = struct {
     /// can release the matching GPU texture), then free the containers.
     pub fn deinit(self: *GraphicsState, allocator: std.mem.Allocator, freed: ?*std.ArrayListUnmanaged(u32)) void {
         for (self.images.items) |img| {
-            if (freed) |q| q.append(allocator, img.id) catch {};
+            if (freed) |q| noteFreed(q, allocator, img.id);
             allocator.free(img.bytes);
         }
         self.images.deinit(allocator);
@@ -122,38 +163,46 @@ pub const GraphicsState = struct {
         return null;
     }
 
-    /// Whether any placement still references `id`.
-    fn referenced(self: *const GraphicsState, id: u32) bool {
-        for (self.placements.items) |p| {
-            if (p.image_id == id) return true;
-        }
-        return false;
-    }
-
-    /// Store (or replace) an image. Enforces the byte cap: an image that would
-    /// push total over the cap is refused (bytes freed by the caller path).
-    /// Returns true on success. `freed` collects the id of a replaced image.
+    /// Store an image, replacing any with the same id: the old image and all
+    /// its placements go first (Kitty graphics protocol, "Display images on
+    /// screen": re-transmitting an id deletes both). `cap` is the most
+    /// bytes this screen may hold. False when refused, and then `img.bytes`
+    /// stays the caller's.
     pub fn putImage(
         self: *GraphicsState,
         allocator: std.mem.Allocator,
         img: Image,
+        cap: usize,
         freed: *std.ArrayListUnmanaged(u32),
     ) bool {
-        // Replace an existing image with the same id.
-        if (self.imageIndex(img.id)) |idx| {
-            const old = self.images.items[idx];
-            self.total_bytes -= old.bytes.len;
-            allocator.free(old.bytes);
-            freed.append(allocator, img.id) catch {};
-            self.images.items[idx] = img;
-            self.total_bytes += img.bytes.len;
-            return true;
-        }
-        if (self.total_bytes + img.bytes.len > STORE_CAP_BYTES) {
-            return false; // caller frees img.bytes and drops
-        }
-        self.images.append(allocator, img) catch return false;
+        self.freeImage(allocator, img.id, freed);
+        if (self.images.items.len >= MAX_IMAGES) return false;
+        if (img.bytes.len > cap -| self.total_bytes) return false;
+        var stored = img;
+        stored.refs = 0;
+        self.images.append(allocator, stored) catch return false;
         self.total_bytes += img.bytes.len;
+        return true;
+    }
+
+    /// Show an image. False when there is no such image.
+    pub fn place(
+        self: *GraphicsState,
+        allocator: std.mem.Allocator,
+        p: Placement,
+        freed: *std.ArrayListUnmanaged(u32),
+    ) bool {
+        if (self.imageIndex(p.image_id) == null) return false;
+        if (self.placements.items.len >= MAX_PLACEMENTS) {
+            // Hold the image while older placements, perhaps its last, go.
+            const id = p.image_id;
+            self.images.items[self.imageIndex(id).?].refs += 1;
+            self.dropOldest(allocator, MAX_PLACEMENTS / 4, freed);
+            self.images.items[self.imageIndex(id).?].refs -= 1;
+        }
+        self.placements.append(allocator, p) catch return false;
+        self.images.items[self.imageIndex(p.image_id).?].refs += 1;
+        self.next_expiry = @min(self.next_expiry, endLine(p));
         return true;
     }
 
@@ -164,62 +213,84 @@ pub const GraphicsState = struct {
         id: u32,
         freed: *std.ArrayListUnmanaged(u32),
     ) void {
-        // Drop placements first.
-        var i: usize = 0;
-        while (i < self.placements.items.len) {
-            if (self.placements.items[i].image_id == id) {
-                _ = self.placements.orderedRemove(i);
-            } else i += 1;
+        const idx = self.imageIndex(id) orelse return; // no image, no placements
+        if (self.images.items[idx].refs > 0) {
+            var kept: usize = 0;
+            for (self.placements.items) |p| {
+                if (p.image_id == id) continue;
+                self.placements.items[kept] = p;
+                kept += 1;
+            }
+            self.placements.items.len = kept;
         }
-        if (self.imageIndex(id)) |idx| {
-            const img = self.images.items[idx];
-            self.total_bytes -= img.bytes.len;
-            allocator.free(img.bytes);
-            _ = self.images.orderedRemove(idx);
-            freed.append(allocator, id) catch {};
-        }
+        self.removeImageAt(allocator, idx, freed);
+    }
+
+    fn removeImageAt(self: *GraphicsState, allocator: std.mem.Allocator, idx: usize, freed: *std.ArrayListUnmanaged(u32)) void {
+        const img = self.images.orderedRemove(idx);
+        self.total_bytes -= img.bytes.len;
+        allocator.free(img.bytes);
+        noteFreed(freed, allocator, img.id);
+    }
+
+    /// A placement of `id` is gone; its image goes with the last one.
+    fn release(self: *GraphicsState, allocator: std.mem.Allocator, id: u32, freed: *std.ArrayListUnmanaged(u32)) void {
+        const idx = self.imageIndex(id) orelse return;
+        const img = &self.images.items[idx];
+        img.refs -= 1;
+        if (img.refs == 0) self.removeImageAt(allocator, idx, freed);
+    }
+
+    fn dropOldest(self: *GraphicsState, allocator: std.mem.Allocator, count: usize, freed: *std.ArrayListUnmanaged(u32)) void {
+        const items = self.placements.items;
+        const n = @min(count, items.len);
+        for (items[0..n]) |p| self.release(allocator, p.image_id, freed);
+        std.mem.copyForwards(Placement, items[0 .. items.len - n], items[n..]);
+        self.placements.items.len -= n;
+    }
+
+    fn endLine(p: Placement) i64 {
+        return p.anchor_line + @as(i64, p.cell_h);
     }
 
     /// Delete everything: all placements and all images (each id signalled).
     pub fn clearAll(self: *GraphicsState, allocator: std.mem.Allocator, freed: *std.ArrayListUnmanaged(u32)) void {
         self.placements.clearRetainingCapacity();
         for (self.images.items) |img| {
-            freed.append(allocator, img.id) catch {};
+            noteFreed(freed, allocator, img.id);
             allocator.free(img.bytes);
         }
         self.images.clearRetainingCapacity();
         self.total_bytes = 0;
+        self.next_expiry = std.math.maxInt(i64);
     }
 
     /// Evict placements whose ENTIRE rect has scrolled above `min_retained_abs`
     /// (their content is gone from history). Frees an image once no placement
-    /// references it. Returns true if anything was evicted.
+    /// references it. Returns true if anything was evicted. Runs on every
+    /// scrolled line: one comparison until a placement is due, then one pass.
     pub fn prune(
         self: *GraphicsState,
         allocator: std.mem.Allocator,
         min_retained_abs: i64,
         freed: *std.ArrayListUnmanaged(u32),
     ) bool {
-        var changed = false;
-        var i: usize = 0;
-        while (i < self.placements.items.len) {
-            const p = self.placements.items[i];
-            if (p.anchor_line + @as(i64, p.cell_h) <= min_retained_abs) {
-                _ = self.placements.orderedRemove(i);
-                changed = true;
-                // If no other placement references the image, free it.
-                if (!self.referenced(p.image_id)) {
-                    if (self.imageIndex(p.image_id)) |idx| {
-                        const img = self.images.items[idx];
-                        self.total_bytes -= img.bytes.len;
-                        allocator.free(img.bytes);
-                        _ = self.images.orderedRemove(idx);
-                        freed.append(allocator, p.image_id) catch {};
-                    }
-                }
-            } else i += 1;
+        if (self.next_expiry > min_retained_abs) return false;
+        var next: i64 = std.math.maxInt(i64);
+        var kept: usize = 0;
+        const before = self.placements.items.len;
+        for (self.placements.items) |p| {
+            if (endLine(p) <= min_retained_abs) {
+                self.release(allocator, p.image_id, freed);
+                continue;
+            }
+            next = @min(next, endLine(p));
+            self.placements.items[kept] = p;
+            kept += 1;
         }
-        return changed;
+        self.placements.items.len = kept;
+        self.next_expiry = next;
+        return kept != before;
     }
 };
 
