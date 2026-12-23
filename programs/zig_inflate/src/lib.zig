@@ -14,6 +14,16 @@ const Writer = std.Io.Writer;
 
 pub const Container = flate.Container;
 
+/// The decoder without the checks, with the interface of
+/// `std.compress.flate.Decompress`, for a caller that accepts a wrong checksum
+/// or has none. In Zig 0.16 std's own takes more than there is from a stream
+/// that is cut short, which crashes or reads outside the input.
+pub const Decoder = if (@import("builtin").zig_version.order(.{ .major = 0, .minor = 17, .patch = 0 }) == .lt)
+    @import("inflate16.zig")
+else
+    flate.Decompress;
+pub const max_window_len = flate.max_window_len;
+
 /// Streams the decoded bytes through `reader`. The end of the stream is only
 /// reported once the checksum has been compared: until `reader` returns
 /// `EndOfStream`, what it delivered is unverified. After `ReadFailed`, `err`
@@ -25,7 +35,7 @@ pub const Container = flate.Container;
 pub const Inflate = struct {
     reader: Reader,
     err: ?Error = null,
-    decoder: flate.Decompress,
+    decoder: Decoder,
     container: Container,
     trailing: Trailing,
     crc: std.hash.Crc32 = .init(),
