@@ -39,8 +39,9 @@ pub fn isDir(mode: u32) bool {
     return mode & sys.S.IFMT == sys.S.IFDIR;
 }
 
-/// A device number as Linux packs it for user programs.
+/// A device number as the system packs it for user programs.
 fn pack(major: u32, minor: u32) u64 {
+    if (!sys.is_linux) return @as(u64, major) << 24 | minor;
     return (@as(u64, major & 0xfffff000) << 32) | (@as(u64, major & 0xfff) << 8) | (@as(u64, minor & 0xffffff00) << 12) | (minor & 0xff);
 }
 

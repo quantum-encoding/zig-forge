@@ -40,14 +40,9 @@ fn isDarwin() bool {
     };
 }
 
-/// Return the raw device number as an unsigned value, sign-safe on macOS where
-/// st_dev / st_rdev are declared i32.
-fn rawDev(dev: anytype) u64 {
-    if (comptime isDarwin()) {
-        return @as(u32, @bitCast(dev)); // i32 -> u32 -> u64
-    } else {
-        return @intCast(dev); // u64
-    }
+/// Device numbers arrive from cstat already packed as the system packs them.
+fn rawDev(dev: u64) u64 {
+    return dev;
 }
 
 fn devMajor(raw: u64) u64 {
