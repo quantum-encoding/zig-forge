@@ -554,24 +554,22 @@ pub fn gaps(a: Allocator, v: *const View, s: *const Session) ![]const Gap {
     if (p.uses_has) try out.append(a, .{ .what = "css :has()", .effect = "rules that use it never apply", .count = 1 });
     if (p.uses_container) try out.append(a, .{ .what = "css @container", .effect = "size queries are answered with the window's size", .count = 1 });
     if (p.font_faces.len > 0) try out.append(a, .{ .what = "web fonts", .effect = "text is set in Inter, Liberation Serif or JetBrains Mono, so widths and line breaks differ a little", .count = p.font_faces.len, .page_text = p.font_faces[0].family });
-    var svgs: usize = 0;
-    var first = dom.none;
+    // Parts of pictures that are left out, by element name.
+    var parts: std.StringArrayHashMapUnmanaged(struct { n: usize, first: dom.NodeId }) = .empty;
     for (p.doc.nodes.items, 0..) |*n, i| {
-        if (n.kind != .element) continue;
-        const r = v.rects[i];
-        if (n.ns == .svg and std.mem.eql(u8, n.data, "svg") and r.w > 0 and r.h > 0) {
-            svgs += 1;
-            first = @min(first, @as(dom.NodeId, @intCast(i)));
-        }
+        if (n.kind != .element or n.ns != .svg or core.svg.isKnown(n.data)) continue;
+        const g = try parts.getOrPut(a, n.data);
+        if (!g.found_existing) g.value_ptr.* = .{ .n = 0, .first = @intCast(i) };
+        g.value_ptr.n += 1;
     }
-    if (svgs > 0) try out.append(a, .{ .what = "inline svg", .effect = "left blank, at the right size", .count = svgs, .selector = try v.selector(first) });
+    for (parts.keys()[0..@min(parts.count(), 8)], parts.values()[0..@min(parts.count(), 8)]) |name, x| try out.append(a, .{ .what = "svg element", .effect = "left out of the picture", .count = x.n, .selector = try v.selector(x.first), .page_text = name });
     var undrawn: usize = 0;
     var example: []const u8 = "";
     for (s.outcomes.items) |o| if (o.undrawn) {
         undrawn += 1;
         if (example.len == 0) example = o.url;
     };
-    if (undrawn > 0) try out.append(a, .{ .what = "picture format", .effect = "loaded but not drawn; only PNG, JPEG and GIF are, not SVG, WebP or AVIF", .count = undrawn, .page_text = example });
+    if (undrawn > 0) try out.append(a, .{ .what = "picture format", .effect = "loaded but not drawn; only PNG, JPEG, GIF and SVG are, not WebP or AVIF", .count = undrawn, .page_text = example });
     var boxes: usize = 0;
     var sample: []const u8 = "";
     for (p.display.items) |*i| if (i.kind == .text) {

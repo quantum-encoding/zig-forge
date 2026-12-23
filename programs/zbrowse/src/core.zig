@@ -23,6 +23,8 @@ pub const gradient = @import("paint/gradient.zig");
 pub const layer = @import("paint/layer.zig");
 pub const list = @import("paint/list.zig");
 pub const render = @import("paint/render.zig");
+pub const data_url = @import("data_url.zig");
+pub const svg = @import("svg.zig");
 pub const page = @import("page.zig");
 
 test {
@@ -50,6 +52,8 @@ test {
     _ = layer;
     _ = list;
     _ = render;
+    _ = data_url;
+    _ = svg;
     _ = page;
     _ = unicode;
     _ = @import("layout/tests.zig");

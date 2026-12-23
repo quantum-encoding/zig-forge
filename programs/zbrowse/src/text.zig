@@ -149,6 +149,11 @@ pub const Fonts = struct {
         return .{ .font = id, .gid = 0 };
     }
 
+    /// The outlines of one of the fonts, for drawing letters at any size and angle.
+    pub fn outlines(f: *const Fonts, id: FontId) ?*const Font {
+        return if (f.list[id]) |l| &l.font else null;
+    }
+
     pub fn has(f: *const Fonts, id: FontId, cp: u21) bool {
         return f.glyphFor(id, cp).gid != 0;
     }

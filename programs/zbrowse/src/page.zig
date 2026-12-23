@@ -9,12 +9,15 @@ const charset = @import("charset.zig");
 const url_mod = @import("url.zig");
 const sheet = @import("css/sheet.zig");
 const css = @import("css/style.zig");
+const props = @import("css/props.zig");
 const box = @import("layout/box.zig");
 const flow = @import("layout/flow.zig");
 const list = @import("paint/list.zig");
 const render = @import("paint/render.zig");
 const text = @import("text.zig");
 const image = @import("image/image.zig");
+const decode = @import("image/decode.zig");
+const data_url = @import("data_url.zig");
 const Url = url_mod.Url;
 
 pub const limits = struct {
@@ -239,11 +242,30 @@ pub const Page = struct {
         // `srcset` is passed over: `src` is the picture every browser can fall back to. Pages
         // that load pictures by script keep the address in `data-src`.
         var src = d.attr(id, "src") orelse "";
-        if (src.len == 0 or std.ascii.startsWithIgnoreCase(src, "data:")) src = d.attr(id, "data-src") orelse firstOfSrcset(d.attr(id, "srcset") orelse d.attr(id, "data-srcset") orelse "");
+        // Pages that load pictures by script put a stand-in here: a clear or grey dot.
+        const other = d.attr(id, "data-src") orelse d.attr(id, "data-srcset");
+        if (src.len == 0 or data_url.is(src) and other != null) src = d.attr(id, "data-src") orelse firstOfSrcset(d.attr(id, "srcset") orelse d.attr(id, "data-srcset") orelse "");
         if (src.len == 0) return;
+        if (data_url.is(src)) {
+            if (try p.dataPicture(src)) try p.node_images.put(p.arena.allocator(), id, src);
+            return;
+        }
         const u = try p.resolve(src, &p.base) orelse return;
         const key = try p.wantImage(&u) orelse return;
         try p.node_images.put(p.arena.allocator(), id, key);
+    }
+
+    /// Take in a picture written into the page. False when there is no room for it.
+    fn dataPicture(p: *Page, src: []const u8) !bool {
+        if (p.images.contains(src)) return true;
+        if (p.images.count() >= limits.max_images) return false;
+        const key = try p.arena.allocator().dupe(u8, src);
+        try p.images.put(p.arena.allocator(), key, null);
+        const bytes = try data_url.read(p.gpa, src) orelse return true;
+        defer p.gpa.free(bytes);
+        const img = decode.decode(p.gpa, bytes) catch return true;
+        p.images.getPtr(src).?.* = img;
+        return true;
     }
 
     fn firstOfSrcset(s: []const u8) []const u8 {
@@ -294,7 +316,7 @@ pub const Page = struct {
     fn imageSize(ctx: *const anyopaque, node: dom.NodeId) ?[2]f32 {
         const p: *const Page = @ptrCast(@alignCast(ctx));
         const i = p.imageOf(node) orelse return null;
-        return .{ @floatFromInt(i.width()), @floatFromInt(i.height()) };
+        return i.size();
     }
 
     fn pictureByNode(ctx: *anyopaque, node: dom.NodeId) ?*const image.Image {
@@ -303,8 +325,14 @@ pub const Page = struct {
     }
 
     fn pictureByUrl(ctx: *anyopaque, u: []const u8) ?*const image.Image {
-        const p: *const Page = @ptrCast(@alignCast(ctx));
-        const slot = p.images.getPtr(u) orelse return null;
+        const p: *Page = @ptrCast(@alignCast(ctx));
+        const slot = p.images.getPtr(u) orelse blk: {
+            // Named in a `style` attribute, as written there.
+            var buf: [8192]u8 = undefined;
+            var fba = std.heap.FixedBufferAllocator.init(&buf);
+            const full = (p.resolve(u, &p.base) catch return null) orelse return null;
+            break :blk p.images.getPtr(full.requestString(fba.allocator()) catch return null) orelse return null;
+        };
         return if (slot.*) |*x| x else null;
     }
 
@@ -351,11 +379,20 @@ pub const Page = struct {
         };
         // Pictures named in the sheet are relative to the sheet.
         for (rules.list.items[first..]) |*r| for (r.decls) |*d| {
-            // Only whether there is a mask counts, not where it is.
-            if (d.kind != .value or d.prop == .mask_image or d.value != .image or d.value.image != .url) continue;
-            const abs = try p.absolute(d.value.image.url, s.base);
-            @constCast(d).value = .{ .image = if (abs) |x| .{ .url = x } else .none };
+            if (d.kind != .value) continue;
+            switch (d.value) {
+                .image => |x| @constCast(d).value = .{ .image = try p.absoluteImage(x, s.base) },
+                .list => |l| for (l) |*x| if (x.* == .image) {
+                    @constCast(x).* = .{ .image = try p.absoluteImage(x.image, s.base) };
+                },
+                else => {},
+            }
         };
+    }
+
+    fn absoluteImage(p: *Page, x: props.Image, base: *const Url) !props.Image {
+        if (x != .url or data_url.is(x.url)) return x;
+        return if (try p.absolute(x.url, base)) |u| .{ .url = u } else .none;
     }
 
     fn absolute(p: *Page, href: []const u8, base: *const Url) !?[]const u8 {
@@ -389,6 +426,8 @@ pub const Page = struct {
         p.tree = try box.build(v, &p.doc, &styles, .{ .ctx = p, .size = imageSize });
         _ = try flow.run(&p.tree, p.gpa, &p.doc, p.fonts, .{ .width = o.width, .height = o.height, .images = .{ .ctx = p, .size = imageSize } });
         p.display = try list.build(v, p.gpa, &p.tree, &p.doc, p.fonts, o.width);
+        p.display.doc = &p.doc;
+        p.display.styles = &p.styles;
     }
 
     /// Ask for the background pictures of the elements on the page, not of every rule.
@@ -396,6 +435,10 @@ pub const Page = struct {
         for (styles.of) |s_| if (s_) |s| {
             for ([_][]const css.Layer{ s.background_layers, s.masks }) |layers| for (layers) |l| {
                 if (l.image != .url or p.images.contains(l.image.url)) continue;
+                if (data_url.is(l.image.url)) {
+                    _ = try p.dataPicture(l.image.url);
+                    continue;
+                }
                 const u = try p.resolve(l.image.url, &p.base) orelse continue;
                 _ = try p.wantImage(&u);
             };

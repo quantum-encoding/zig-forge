@@ -70,6 +70,17 @@ pub fn point(m: Matrix, x: f32, y: f32) [2]f32 {
 
 pub const Op = union(enum) { move: [2]Length, matrix: Matrix };
 
+/// How a layer's colours mix with those below (Compositing 1).
+pub const Blend = enum {
+    normal, multiply, screen, overlay, darken, lighten, @"color-dodge", @"color-burn", @"hard-light", @"soft-light",
+    difference, exclusion, hue, saturation, color, luminosity, @"plus-lighter",
+
+    pub fn of(name: []const u8) ?Blend {
+        inline for (comptime std.enums.values(Blend)) |b| if (std.ascii.eqlIgnoreCase(name, @tagName(b))) return b;
+        return null;
+    }
+};
+
 pub const Filter = union(enum) {
     blur: f32,
     /// Three rows of red, green, blue and offset weights on straight colours from 0 to 1.

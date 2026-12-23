@@ -10,6 +10,7 @@ const effects = @import("effects.zig");
 const selector = @import("selector.zig");
 const sheet = @import("sheet.zig");
 const typefaces = @import("../text.zig");
+const path = @import("../paint/path.zig");
 const Color = values.Color;
 const Length = values.Length;
 const Kw = props.Kw;
@@ -42,6 +43,45 @@ pub const Layer = struct {
     origin: Kw = .padding_box,
     /// How a mask combines with the ones below it.
     composite: Kw = .add,
+};
+
+/// How SVG shapes and text are painted. Inherited, except the last five.
+pub const Ink = struct {
+    pub const Paint = union(enum) {
+        none,
+        context_fill,
+        context_stroke,
+        /// Null means the element's own `color`.
+        color: ?Color,
+        server: struct { id: []const u8, fallback: *const Paint },
+    };
+
+    fill: Paint = .{ .color = Color.black },
+    stroke: Paint = .none,
+    width: Length = .{ .px = 1 },
+    cap: path.Cap = .butt,
+    join: path.Join = .miter,
+    miter_limit: f32 = 4,
+    dash: []const Length = &.{},
+    dash_offset: Length = .zero,
+    fill_rule: path.Rule = .non_zero,
+    clip_rule: path.Rule = .non_zero,
+    fill_opacity: f32 = 1,
+    stroke_opacity: f32 = 1,
+    anchor: Kw = .start,
+    baseline: Kw = .auto,
+    fixed_width: bool = false,
+    /// Ids of the markers at the start, the corners between and the end.
+    markers: [3]?[]const u8 = @splat(null),
+    stroke_first: bool = false,
+    stop_color: ?Color = Color.black,
+    stop_opacity: f32 = 1,
+
+    pub const initial: Ink = .{};
+
+    fn isDefaultHere(i: *const Ink) bool {
+        return i.baseline == .auto and !i.fixed_width and i.stop_opacity == 1 and i.stop_color != null and i.stop_color.?.eql(Color.black);
+    }
 };
 
 /// A transform that does more than move the box.
@@ -95,6 +135,7 @@ pub const Style = struct {
     decoration_color: ?Color = null,
     vars: ?*const Vars = null,
     text_shadows: []const Shadow = &.{},
+    ink: *const Ink = &Ink.initial,
 
     // Not inherited.
     display: Kw = .@"inline",
@@ -159,6 +200,11 @@ pub const Style = struct {
     filters: []const effects.Filter = &.{},
     backdrop: []const effects.Filter = &.{},
     shape: ?effects.Shape = null,
+    blend: effects.Blend = .normal,
+    /// Blending inside stays inside.
+    isolated: bool = false,
+    /// `transform-origin`, when set.
+    origin: ?[2]Length = null,
     /// Show at most this many lines; 0 for all.
     clamp: u16 = 0,
     ellipsis: bool = false,
@@ -178,7 +224,7 @@ pub const Style = struct {
 
     /// Everything inside is painted together, then put on the page through some effect.
     pub fn isolates(s: *const Style) bool {
-        return s.opacity < 1 or s.transform != null or s.filters.len > 0 or s.backdrop.len > 0 or s.masks.len > 0 or s.shape != null;
+        return s.opacity < 1 or s.transform != null or s.filters.len > 0 or s.backdrop.len > 0 or s.masks.len > 0 or s.shape != null or s.blend != .normal or s.isolated;
     }
 
     pub fn outOfFlow(s: *const Style) bool {
@@ -198,7 +244,7 @@ const inherited_fields = .{
     "font_size",      "color",       "line_height",   "visibility",  "families",     "weight",         "italic",
     "small_caps",     "text_align",  "text_transform", "text_indent", "letter_spacing", "word_spacing", "white_space",
     "break_words",    "break_all",   "list_type",     "list_string", "list_inside",  "collapse",       "spacing_x",
-    "spacing_y",      "caption_bottom", "quotes",     "decoration",  "decoration_color", "vars", "text_shadows",
+    "spacing_y",      "caption_bottom", "quotes",     "decoration",  "decoration_color", "vars", "text_shadows", "ink",
 };
 
 /// Custom properties an element sets, on top of those it inherits.
@@ -219,8 +265,17 @@ pub const Styles = struct {
     before: std.AutoHashMapUnmanaged(NodeId, *const Style) = .empty,
     after: std.AutoHashMapUnmanaged(NodeId, *const Style) = .empty,
     marker: std.AutoHashMapUnmanaged(NodeId, *const Style) = .empty,
+    /// Elements inside pictures, by the `use` that shows them; instance 0 is where they stand.
+    svg: std.AutoHashMapUnmanaged(SvgKey, *const Style) = .empty,
+    /// What each `use` shows, as an instance of its own with its styles inherited from there.
+    uses: std.AutoHashMapUnmanaged(SvgKey, Shown) = .empty,
+    /// Elements by id, the first of each. Filled in when the document has pictures.
+    ids: std.StringHashMapUnmanaged(NodeId) = .empty,
     /// Declarations that applied to something here and that this engine does not act on.
     gaps: std.StringArrayHashMapUnmanaged(Gap) = .empty,
+
+    pub const SvgKey = struct { instance: u32, node: NodeId };
+    pub const Shown = struct { instance: u32, node: NodeId };
 
     pub const Gap = struct { value: []const u8, node: NodeId, count: u32 = 0 };
 
@@ -236,6 +291,10 @@ pub const limits = struct {
     pub const max_var_depth = 32;
     /// Elements nested deeper than this are not styled or shown.
     pub const max_depth = 1024;
+    /// Elements of pictures, each showing by a `use` counted, and how deep they may nest.
+    pub const max_svg = 100_000;
+    pub const max_svg_depth = 100;
+    pub const max_uses = 5_000;
 };
 
 const ua_text = @embedFile("ua.css");
@@ -340,6 +399,9 @@ const Engine = struct {
     /// Custom properties set on the element itself.
     own: ?*const Vars = null,
     substituted: usize = 0,
+    /// What the `use` elements being expanded show, outermost first.
+    using: [32]NodeId = undefined,
+    using_depth: usize = 0,
     /// The element being styled.
     node: NodeId = 0,
 
@@ -386,7 +448,7 @@ const Engine = struct {
         const n = e.doc.get(id);
 
         var hints: std.ArrayList(Decl) = .empty;
-        if (n.ns == .html and n.attrs.len > 0 or n.tag == .table or n.tag == .td or n.tag == .th) try addHints(e.arena, e.doc, id, &hints);
+        if (n.ns != .math and n.attrs.len > 0 or n.tag == .table or n.tag == .td or n.tag == .th) try addHints(e.arena, e.doc, id, &hints);
         const inline_decls: []const Decl = if (e.doc.attr(id, "style")) |s|
             try sheet.parseInline(e.arena, s, e.env, e.doc.quirks == .quirks)
         else
@@ -409,10 +471,45 @@ const Engine = struct {
         }
         const s = try e.arena.create(Style);
         s.* = try e.compute(id, parent, list, hints.items, inline_decls);
-        fixDisplay(s, n);
+        fixDisplay(s);
         if (can_share) try e.shared.put(e.gpa, key, s);
         try e.pseudos(id, s);
         return s;
+    }
+
+    /// Style everything inside a picture. Parts shown by `use` are styled again for each, as
+    /// they inherit from it: an icon in a sprite takes the colour of the place it is used.
+    fn svgTree(e: *Engine, top: NodeId, parent: *const Style, instance: u32, depth: usize) Allocator.Error!void {
+        var c = e.doc.get(top).first;
+        while (c != dom.none) : (c = e.doc.get(c).next) {
+            const n = e.doc.get(c);
+            if (n.kind == .element and n.ns == .svg) try e.svgNode(c, parent, instance, depth);
+        }
+    }
+
+    fn svgNode(e: *Engine, node: NodeId, parent: *const Style, instance: u32, depth: usize) Allocator.Error!void {
+        if (depth > limits.max_svg_depth or e.out.svg.count() >= limits.max_svg) return;
+        const s = try e.element(node, parent);
+        try e.out.svg.put(e.arena, .{ .instance = instance, .node = node }, s);
+        // Things that only others refer to are there whatever their display.
+        const referred = for ([_][]const u8{ "defs", "linearGradient", "radialGradient", "pattern", "clipPath", "mask", "marker" }) |n| {
+            if (std.mem.eql(u8, n, e.doc.get(node).data)) break true;
+        } else false;
+        if (s.display == .none and !referred) return;
+        if (!std.mem.eql(u8, e.doc.get(node).data, "use")) return e.svgTree(node, s, instance, depth + 1);
+        if (e.out.uses.count() >= limits.max_uses or e.using_depth == e.using.len) return;
+        const to = e.out.ids.get(localHref(e.doc, node) orelse return) orelse return;
+        if (e.doc.get(to).ns != .svg) return;
+        // Something that would show itself shows nothing.
+        var up = node;
+        while (up != dom.none) : (up = e.doc.get(up).parent) if (up == to) return;
+        for (e.using[0..e.using_depth]) |u| if (u == to) return;
+        const shown: Styles.Shown = .{ .instance = @intCast(e.out.uses.count() + 1), .node = to };
+        try e.out.uses.put(e.arena, .{ .instance = instance, .node = node }, shown);
+        e.using[e.using_depth] = to;
+        e.using_depth += 1;
+        defer e.using_depth -= 1;
+        try e.svgNode(to, s, shown.instance, depth + 1);
     }
 
     fn pseudos(e: *Engine, id: NodeId, s: *const Style) Allocator.Error!void {
@@ -435,11 +532,9 @@ const Engine = struct {
         }
     }
 
-    fn fixDisplay(s: *Style, n: *const dom.Node) void {
+    fn fixDisplay(s: *Style) void {
         if (s.position == .absolute or s.position == .fixed) s.float = .none;
         if (s.float != .none or s.outOfFlow()) s.display = blockOf(s.display);
-        // An `svg` or `math` child is part of its picture or formula, not a box of its own.
-        if (n.ns == .svg and !std.mem.eql(u8, n.data, "svg")) s.display = .none;
     }
 
     fn compute(e: *Engine, id: NodeId, parent: *const Style, list: []Matched, hints: []const Decl, inline_decls: []const Decl) Allocator.Error!Style {
@@ -504,6 +599,7 @@ const Engine = struct {
         }
         try e.layers(&w, &s, parent, ctx);
         try e.transforms(&w, &s, parent);
+        try e.inks(&w, &s, parent, ctx);
         // Decorations reach through inline descendants but not into boxes of their own.
         const own = if (w.of[@intFromEnum(Prop.text_decoration_line)]) |v| (if (v.* == .decoration) v.decoration else 0) else 0;
         const cut = s.display == .inline_block or s.display == .inline_table or s.display == .inline_flex or s.display == .inline_grid or s.float != .none or s.outOfFlow();
@@ -589,8 +685,107 @@ const Engine = struct {
         return if (v.* == .list) v.list[i % v.list.len] else v.*;
     }
 
+    fn inks(e: *Engine, w: *const Winners, s: *Style, parent: *const Style, ctx: values.LengthContext) Allocator.Error!void {
+        const first = @intFromEnum(Prop.fill);
+        const last = @intFromEnum(Prop.vector_effect);
+        const any = for (w.of[first .. last + 1]) |v| {
+            if (v != null) break true;
+        } else false;
+        if (!any and parent.ink.isDefaultHere()) return;
+        const o = try e.arena.create(Ink);
+        o.* = parent.ink.*;
+        inline for (.{ "baseline", "fixed_width", "stop_color", "stop_opacity" }) |n| @field(o, n) = @field(Ink.initial, n);
+        s.ink = o;
+        for (first..last + 1) |i| {
+            const v = w.of[i] orelse continue;
+            const p: Prop = @enumFromInt(i);
+            if (v.* == .global) {
+                const from = if (v.global == .initial or v.global == .unset and !inkInherits(p)) &Ink.initial else parent.ink;
+                switch (p) {
+                    .fill => o.fill = from.fill,
+                    .stroke => o.stroke = from.stroke,
+                    .stroke_width => o.width = from.width,
+                    .stroke_dasharray => o.dash = from.dash,
+                    .fill_opacity => o.fill_opacity = from.fill_opacity,
+                    .stroke_opacity => o.stroke_opacity = from.stroke_opacity,
+                    .stop_color => o.stop_color = from.stop_color,
+                    else => {},
+                }
+                continue;
+            }
+            const n: f32 = if (v.* == .num) v.num else 1;
+            switch (p) {
+                .fill => o.fill = try e.inkPaint(v),
+                .stroke => o.stroke = try e.inkPaint(v),
+                .stroke_width => o.width = lengthOf(v, ctx) orelse .zero,
+                .marker_start, .marker_mid, .marker_end => o.markers[i - @intFromEnum(Prop.marker_start)] = if (v.* == .paint and v.paint == .server) v.paint.server.id else null,
+                .paint_order => o.stroke_first = n == 1,
+                .stroke_dashoffset => o.dash_offset = lengthOf(v, ctx) orelse .zero,
+                .stroke_linecap => o.cap = switch (kwOf(v, .butt)) {
+                    .round => .round,
+                    .square => .square,
+                    else => .butt,
+                },
+                .stroke_linejoin => o.join = switch (kwOf(v, .miter)) {
+                    .round => .round,
+                    .bevel => .bevel,
+                    else => .miter,
+                },
+                .stroke_miterlimit => o.miter_limit = n,
+                .stroke_dasharray => if (v.* == .dims) {
+                    const d = try e.arena.alloc(Length, v.dims.len);
+                    for (d, v.dims) |*x, y| x.* = values.dimToLength(y, ctx);
+                    o.dash = d;
+                },
+                .fill_rule => o.fill_rule = if (kwOf(v, .nonzero) == .evenodd) .even_odd else .non_zero,
+                .clip_rule => o.clip_rule = if (kwOf(v, .nonzero) == .evenodd) .even_odd else .non_zero,
+                .fill_opacity => o.fill_opacity = std.math.clamp(n, 0, 1),
+                .stroke_opacity => o.stroke_opacity = std.math.clamp(n, 0, 1),
+                .stop_color => o.stop_color = colorOf(v),
+                .stop_opacity => o.stop_opacity = std.math.clamp(n, 0, 1),
+                .text_anchor => o.anchor = kwOf(v, .start),
+                .dominant_baseline => o.baseline = kwOf(v, .auto),
+                .vector_effect => o.fixed_width = kwOf(v, .none) == .non_scaling_stroke,
+                else => {},
+            }
+        }
+    }
+
+    fn inkInherits(p: Prop) bool {
+        return switch (p) {
+            .stop_color, .stop_opacity, .dominant_baseline, .vector_effect => false,
+            else => true,
+        };
+    }
+
+    fn inkPaint(e: *Engine, v: *const props.Value) Allocator.Error!Ink.Paint {
+        if (v.* != .paint) return .none;
+        return e.inkOf(v.paint);
+    }
+
+    fn inkOf(e: *Engine, p: props.Paint) Allocator.Error!Ink.Paint {
+        switch (p) {
+            .none => return .none,
+            .context_fill => return .context_fill,
+            .context_stroke => return .context_stroke,
+            .color => |c| return .{ .color = switch (c) {
+                .rgba => |x| x,
+                .current => null,
+            } },
+            .server => |x| {
+                const other = try e.arena.create(Ink.Paint);
+                other.* = if (x.fallback.* == .server) .none else try e.inkOf(x.fallback.*);
+                return .{ .server = .{ .id = x.id, .fallback = other } };
+            },
+        }
+    }
+
     /// `translate`, `rotate`, `scale` and `transform` apply in that order.
     fn transforms(e: *Engine, w: *const Winners, s: *Style, parent: *const Style) Allocator.Error!void {
+        const at = w.of[@intFromEnum(Prop.transform_origin)];
+        if (at) |v| if (v.* == .place) {
+            s.origin = v.place;
+        };
         var ops: std.ArrayList(effects.Op) = .empty;
         var only_moves = true;
         for ([_]Prop{ .translate, .rotate, .scale, .transform }) |p| {
@@ -618,8 +813,7 @@ const Engine = struct {
             return;
         }
         const t = try e.arena.create(Transform);
-        const at = w.of[@intFromEnum(Prop.transform_origin)];
-        t.* = .{ .ops = ops.items, .origin = if (at != null and at.?.* == .place) at.?.place else .{ .{ .pct = 0.5 }, .{ .pct = 0.5 } } };
+        t.* = .{ .ops = ops.items, .origin = s.origin orelse .{ .{ .pct = 0.5 }, .{ .pct = 0.5 } } };
         s.transform = t;
     }
 
@@ -770,6 +964,17 @@ const Engine = struct {
     }
 };
 
+/// The `#name` an element's `href` gives, in either spelling.
+pub fn localHref(doc: *const Document, node: NodeId) ?[]const u8 {
+    for (doc.get(node).attrs) |a| {
+        if (a.ns != .none and a.ns != .xlink) continue;
+        if (!std.mem.eql(u8, a.name, "href") and !std.mem.eql(u8, a.name, "xlink:href")) continue;
+        const v = std.mem.trim(u8, a.value, " \t\n");
+        return if (v.len > 1 and v[0] == '#') v[1..] else null;
+    }
+    return null;
+}
+
 fn justMonospace(f: []const []const u8) bool {
     return f.len == 1 and std.mem.eql(u8, f[0], "monospace");
 }
@@ -836,6 +1041,15 @@ pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *c
             if (id == root) e.root = s;
             // Nothing inside a hidden element is shown, so nothing inside it needs a style.
             descend = s.display != .none and depth < limits.max_depth;
+            if (n.ns == .svg and descend) {
+                if (e.out.ids.count() == 0) for (doc.nodes.items, 0..) |*x, i| if (x.kind == .element) {
+                    const name = doc.attr(@intCast(i), "id") orelse continue;
+                    const g = try e.out.ids.getOrPut(arena, name);
+                    if (!g.found_existing) g.value_ptr.* = @intCast(i);
+                };
+                try e.svgTree(id, s, 0, 0);
+                descend = false;
+            }
         }
         if (descend and n.first != dom.none) {
             id = n.first;
@@ -975,6 +1189,9 @@ fn copyFrom(s: *Style, from: *const Style, p: Prop) void {
         .background_image, .background_repeat, .background_size, .background_position_x, .background_position_y, .background_clip, .background_origin => {},
         .mask_image, .mask_repeat, .mask_size, .mask_position_x, .mask_position_y, .mask_clip, .mask_origin, .mask_composite => {},
         .translate, .rotate, .scale, .transform, .transform_origin => {},
+        .fill, .stroke, .stroke_width, .stroke_linecap, .stroke_linejoin, .stroke_miterlimit, .stroke_dasharray, .stroke_dashoffset => {},
+        .fill_rule, .clip_rule, .fill_opacity, .stroke_opacity, .stop_color, .stop_opacity, .text_anchor, .dominant_baseline, .vector_effect => {},
+        .marker_start, .marker_mid, .marker_end, .paint_order => {},
         .font_family => s.families = from.families,
         .font_weight => s.weight = from.weight,
         .font_style => s.italic = from.italic,
@@ -1038,6 +1255,8 @@ fn copyFrom(s: *Style, from: *const Style, p: Prop) void {
         .filter => s.filters = from.filters,
         .backdrop_filter => s.backdrop = from.backdrop,
         .clip_path => s.shape = from.shape,
+        .mix_blend_mode => s.blend = from.blend,
+        .isolation => s.isolated = from.isolated,
         .line_clamp => s.clamp = from.clamp,
         .text_overflow => s.ellipsis = from.ellipsis,
     }
@@ -1094,6 +1313,9 @@ fn apply(s: *Style, parent: *const Style, p: Prop, v: *const props.Value, ctx: v
         .background_image, .background_repeat, .background_size, .background_position_x, .background_position_y, .background_clip, .background_origin => {},
         .mask_image, .mask_repeat, .mask_size, .mask_position_x, .mask_position_y, .mask_clip, .mask_origin, .mask_composite => {},
         .translate, .rotate, .scale, .transform, .transform_origin => {},
+        .fill, .stroke, .stroke_width, .stroke_linecap, .stroke_linejoin, .stroke_miterlimit, .stroke_dasharray, .stroke_dashoffset => {},
+        .fill_rule, .clip_rule, .fill_opacity, .stroke_opacity, .stop_color, .stop_opacity, .text_anchor, .dominant_baseline, .vector_effect => {},
+        .marker_start, .marker_mid, .marker_end, .paint_order => {},
         .font_family => s.families = if (v.* == .families) v.families else parent.families,
         .font_weight => s.weight = weightOf(v, parent.weight),
         .font_style => s.italic = kwOf(v, .normal) != .normal,
@@ -1170,6 +1392,8 @@ fn apply(s: *Style, parent: *const Style, p: Prop, v: *const props.Value, ctx: v
         .box_shadow, .text_shadow => {},
         .filter => s.filters = if (v.* == .filters) v.filters else &.{},
         .backdrop_filter => s.backdrop = if (v.* == .filters) v.filters else &.{},
+        .isolation => s.isolated = kwOf(v, .auto) == .isolate,
+        .mix_blend_mode => s.blend = if (v.* == .blend) v.blend else .normal,
         .clip_path => s.shape = if (v.* == .shape) v.shape else null,
         .line_clamp => s.clamp = if (v.* == .num) @intFromFloat(@min(v.num, 10000)) else 0,
         .text_overflow => s.ellipsis = kwOf(v, .clip) == .ellipsis,
@@ -1197,8 +1421,30 @@ fn colorAttr(s_in: []const u8) ?props.Value {
     return .{ .color = .{ .rgba = c } };
 }
 
+/// SVG attributes that are CSS properties by another way of writing them.
+fn addInkHints(a: Allocator, doc: *const Document, id: NodeId, out: *std.ArrayList(Decl)) Allocator.Error!void {
+    const known = std.StaticStringMap(void).initComptime(.{
+        .{"fill"},          .{"stroke"},       .{"stroke-width"},   .{"stroke-linecap"},   .{"stroke-linejoin"}, .{"stroke-miterlimit"},
+        .{"stroke-dasharray"}, .{"stroke-dashoffset"}, .{"fill-rule"}, .{"clip-rule"},     .{"fill-opacity"},    .{"stroke-opacity"},
+        .{"stop-color"},    .{"stop-opacity"}, .{"text-anchor"},    .{"dominant-baseline"}, .{"vector-effect"},  .{"opacity"},
+        .{"color"},         .{"display"},      .{"visibility"},     .{"font-size"},        .{"font-family"},     .{"font-weight"},
+        .{"font-style"},    .{"letter-spacing"}, .{"overflow"},      .{"marker-start"},     .{"marker-mid"},      .{"marker-end"},
+        .{"paint-order"},   .{"transform-origin"},
+    });
+    const outer = std.mem.eql(u8, doc.get(id).data, "svg");
+    for (doc.get(id).attrs) |x| {
+        const sized = outer and (std.mem.eql(u8, x.name, "width") or std.mem.eql(u8, x.name, "height"));
+        if (x.ns != .none or !(sized or known.has(x.name)) or x.value.len > 4096) continue;
+        const toks = try tk.tokenize(a, x.value);
+        for (toks) |t| {
+            if (t.kind == .function and std.ascii.eqlIgnoreCase(t.text, "var")) break;
+        } else _ = try props.parse(.{ .arena = a, .unitless = true }, x.name, toks, false, out);
+    }
+}
+
 fn addHints(a: Allocator, doc: *const Document, id: NodeId, out: *std.ArrayList(Decl)) Allocator.Error!void {
     const n = doc.get(id);
+    if (n.ns == .svg) return addInkHints(a, doc, id, out);
     if (n.ns != .html) return;
     const put = struct {
         fn f(al: Allocator, o: *std.ArrayList(Decl), p: Prop, v: ?props.Value) Allocator.Error!void {

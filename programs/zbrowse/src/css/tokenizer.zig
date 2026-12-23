@@ -52,6 +52,10 @@ pub const Token = struct {
         return t.kind == .delim and t.text.len == 1 and t.text[0] == c;
     }
 
+    pub fn isFunction(t: Token, name: []const u8) bool {
+        return t.kind == .function and std.ascii.eqlIgnoreCase(t.text, name);
+    }
+
     pub fn isIdent(t: Token, name: []const u8) bool {
         return t.kind == .ident and std.ascii.eqlIgnoreCase(t.text, name);
     }

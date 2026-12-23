@@ -234,6 +234,103 @@ pub fn lay(dst: Surface, clip: Rect, x: i32, y: i32, src: Surface, meet: Meet) v
     }
 }
 
+/// Lay `src` on `dst`, mixing the colours where both have paint.
+pub fn layBlended(dst: Surface, clip: Rect, x: i32, y: i32, src: Surface, how: effects.Blend) void {
+    if (how == .normal) return lay(dst, clip, x, y, src, .over);
+    const r = clip.intersect(dst.bounds()).intersect(Rect.init(x, y, @intCast(src.width), @intCast(src.height)));
+    if (r.isEmpty()) return;
+    for (0..@intCast(r.h)) |j| {
+        const yy = r.y + @as(i32, @intCast(j));
+        const row = dst.row(@intCast(yy))[@intCast(r.x)..][0..@intCast(r.w)];
+        const from = src.row(@intCast(yy - y))[@intCast(r.x - x)..][0..row.len];
+        for (row, from) |*t, f| if (f != 0) {
+            t.* = blended(t.*, f, how);
+        };
+    }
+}
+
+const V3 = @Vector(3, f32);
+
+fn blended(back: zr.Pixel, front: zr.Pixel, how: effects.Blend) zr.Pixel {
+    const as = @as(f32, @floatFromInt(color.alpha(front))) / 255;
+    const ab = @as(f32, @floatFromInt(color.alpha(back))) / 255;
+    if (ab == 0) return front;
+    const open = struct {
+        fn f(p: zr.Pixel, a: f32) V3 {
+            const v: V3 = .{ @floatFromInt(color.red(p)), @floatFromInt(color.green(p)), @floatFromInt(color.blue(p)) };
+            return @min(v / @as(V3, @splat(255 * a)), @as(V3, @splat(1)));
+        }
+    }.f;
+    const s = open(front, as);
+    const b = open(back, ab);
+    var m: V3 = undefined;
+    switch (how) {
+        .hue => m = setLum(setSat(s, satOf(b)), lumOf(b)),
+        .saturation => m = setLum(setSat(b, satOf(s)), lumOf(b)),
+        .color => m = setLum(s, lumOf(b)),
+        .luminosity => m = setLum(b, lumOf(s)),
+        else => {
+            const sv: [3]f32 = s;
+            const bv: [3]f32 = b;
+            var out: [3]f32 = undefined;
+            for (&out, sv, bv) |*o, p, q| o.* = mixOne(q, p, how);
+            m = out;
+        },
+    }
+    const one = struct {
+        fn f(v: f32) V3 {
+            return @splat(v);
+        }
+    }.f;
+    const add = how == .@"plus-lighter";
+    const a = if (add) @min(1, as + ab) else as + ab - as * ab;
+    const c = if (add) @min(s * one(as) + b * one(ab), one(1)) else s * one(as * (1 - ab)) + b * one(ab * (1 - as)) + m * one(as * ab);
+    const q: @Vector(3, u32) = @intFromFloat(@min(@max(c, one(0)), one(a)) * one(255) + one(0.5));
+    return color.pack(@intFromFloat(a * 255 + 0.5), @intCast(q[0]), @intCast(q[1]), @intCast(q[2]));
+}
+
+/// One channel, `b` below and `s` on top (Compositing 1, section 9.1).
+fn mixOne(b: f32, s: f32, how: effects.Blend) f32 {
+    return switch (how) {
+        .multiply => b * s,
+        .screen => b + s - b * s,
+        .overlay => mixOne(s, b, .@"hard-light"),
+        .darken => @min(b, s),
+        .lighten => @max(b, s),
+        .@"color-dodge" => if (b == 0) 0 else if (s >= 1) 1 else @min(1, b / (1 - s)),
+        .@"color-burn" => if (b >= 1) 1 else if (s <= 0) 0 else 1 - @min(1, (1 - b) / s),
+        .@"hard-light" => if (s <= 0.5) b * 2 * s else b + (2 * s - 1) - b * (2 * s - 1),
+        .@"soft-light" => if (s <= 0.5) b - (1 - 2 * s) * b * (1 - b) else b + (2 * s - 1) * ((if (b <= 0.25) ((16 * b - 12) * b + 4) * b else @sqrt(b)) - b),
+        .difference => @abs(b - s),
+        .exclusion => b + s - 2 * b * s,
+        else => s,
+    };
+}
+
+fn lumOf(c: V3) f32 {
+    return @reduce(.Add, c * V3{ 0.3, 0.59, 0.11 });
+}
+
+fn satOf(c: V3) f32 {
+    return @reduce(.Max, c) - @reduce(.Min, c);
+}
+
+fn setSat(c: V3, s: f32) V3 {
+    const lo = @reduce(.Min, c);
+    const span = @reduce(.Max, c) - lo;
+    return if (span <= 0) @splat(0) else (c - @as(V3, @splat(lo))) * @as(V3, @splat(s / span));
+}
+
+fn setLum(c_in: V3, l: f32) V3 {
+    var c = c_in + @as(V3, @splat(l - lumOf(c_in)));
+    const at: V3 = @splat(lumOf(c));
+    const lo = @reduce(.Min, c);
+    const hi = @reduce(.Max, c);
+    if (lo < 0) c = at + (c - at) * at / @as(V3, @splat(@max(1e-6, at[0] - lo)));
+    if (hi > 1) c = at + (c - at) * (@as(V3, @splat(1)) - at) / @as(V3, @splat(@max(1e-6, hi - at[0])));
+    return c;
+}
+
 /// Lay `src` on `dst` through `m`, which takes a place on `src` to one on `dst`.
 pub fn layThrough(dst: Surface, clip: Rect, m: effects.Matrix, src: Surface, meet: Meet) void {
     const back = effects.invert(m) orelse return;
