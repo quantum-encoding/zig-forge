@@ -146,8 +146,8 @@ expect_rc "GNU: unterminated quote is fatal -> 1"  1  echo
 # Ref: xargs(1) "-x ... Exit if the command line ... exceeds the ... size".
 STDIN='aaaaaaaaaaaaaaaa\n'
 expect_rc "GNU: -x + oversized item -> 1"          1    -s 8 -x echo
-# Without -x, an item that alone exceeds -s is still run (cannot be split).
-expect_out "GNU: no -x, oversized item still runs" "aaaaaaaaaaaaaaaa"  -s 8 echo
+# An item that alone exceeds -s is an error without -x too (findutils 4.10).
+expect_rc "GNU: no -x + oversized item -> 1"       1    -s 8 echo
 
 # ---- summary ---------------------------------------------------------------
 

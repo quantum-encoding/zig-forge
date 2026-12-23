@@ -45,3 +45,6 @@ $T /dev/null c
 echo x | $T /dev/stdin c
 ln b hb; $T a b; cat hb
 $T -m 755 a /dev/full/x
+$T a ./a; cat a
+ln a h; $T a h; cat a
+$T a sl; cat a

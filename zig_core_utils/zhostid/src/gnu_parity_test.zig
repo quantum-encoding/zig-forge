@@ -19,8 +19,8 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-const zhostid_bin = build_options.zhostid_bin;
-const gnu_hostid = build_options.gnu_hostid;
+const zhostid_bin = build_options.zhostid_exe;
+const gnu_hostid = @as([]const u8, if (@import("builtin").os.tag == .linux) "/usr/bin/hostid" else "/opt/homebrew/opt/coreutils/libexec/gnubin/hostid");
 
 const Result = struct {
     stdout: []u8,
@@ -55,12 +55,12 @@ fn run(allocator: std.mem.Allocator, bin: []const u8, args: []const []const u8) 
     return .{ .stdout = res.stdout, .stderr = res.stderr, .code = code };
 }
 
-/// Replace every occurrence of the binary's full invocation path (with "@P")
-/// and its basename (with "@N"). Path first, since the basename is a substring
+/// Replace every occurrence of the binary's full invocation path and of its
+/// basename with "@N": GNU prints the path where zhostid prints the name. Path first, since the basename is a substring
 /// of the path.
 fn normalize(allocator: std.mem.Allocator, s: []const u8, bin: []const u8) ![]u8 {
     const base = std.fs.path.basename(bin);
-    const step1 = try std.mem.replaceOwned(u8, allocator, s, bin, "@P");
+    const step1 = try std.mem.replaceOwned(u8, allocator, s, bin, "@N");
     defer allocator.free(step1);
     const step2 = try std.mem.replaceOwned(u8, allocator, step1, base, "@N");
     defer allocator.free(step2);

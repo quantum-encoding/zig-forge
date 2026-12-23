@@ -18,7 +18,7 @@ const testing = std.testing;
 const io = testing.io;
 const Io = std.Io;
 
-const zlink_bin = build_options.zlink_bin;
+const zlink_bin = build_options.zlink_exe;
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/link",

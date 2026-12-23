@@ -39,7 +39,7 @@ pub const Marks = struct {
     at: usize = 0,
     bits: u64 = 0,
 
-    const width = 64;
+    const block = 64;
 
     pub fn init(s: []const u8, a: u8, b: u8) Marks {
         return .{ .s = s, .a = a, .b = b };
@@ -47,7 +47,7 @@ pub const Marks = struct {
 
     pub inline fn next(m: *Marks) ?usize {
         while (m.bits == 0) if (!m.load()) return null;
-        const i = m.at - width + @ctz(m.bits);
+        const i = m.at - block + @ctz(m.bits);
         m.bits &= m.bits - 1;
         return i;
     }
@@ -57,26 +57,26 @@ pub const Marks = struct {
         if (i >= m.at) {
             m.at = i;
             m.bits = 0;
-        } else m.bits &= @as(u64, std.math.maxInt(u64)) << @intCast(i - (m.at - width));
+        } else m.bits &= @as(u64, std.math.maxInt(u64)) << @intCast(i - (m.at - block));
     }
 
     fn load(m: *Marks) bool {
         if (m.at >= m.s.len) return false;
-        const V = @Vector(width, u8);
+        const V = @Vector(block, u8);
         const left = m.s.len - m.at;
         var v: V = undefined;
-        if (left >= width) {
-            v = m.s[m.at..][0..width].*;
+        if (left >= block) {
+            v = m.s[m.at..][0..block].*;
         } else {
-            var last: [width]u8 = @splat(0);
+            var last: [block]u8 = @splat(0);
             @memcpy(last[0..left], m.s[m.at..]);
             v = last;
         }
         const hit_a: u64 = @bitCast(v == @as(V, @splat(m.a)));
         const hit_b: u64 = @bitCast(v == @as(V, @splat(m.b)));
         m.bits = hit_a | hit_b;
-        if (left < width) m.bits &= (@as(u64, 1) << @intCast(left)) - 1;
-        m.at += width;
+        if (left < block) m.bits &= (@as(u64, 1) << @intCast(left)) - 1;
+        m.at += block;
         return true;
     }
 };
@@ -348,3 +348,156 @@ test "a temporary file keeps what is written" {
     var b: [9]u8 = undefined;
     try std.testing.expectEqualStrings("abc", b[0..try sys.readFull(fd, &b)]);
 }
+
+/// Terminal columns of characters.
+pub const width = @import("width.zig");
+
+test {
+    _ = width;
+}
+
+/// Whether `s` is the start of a character that needs more bytes than there are.
+pub fn unfinished(s: []const u8) bool {
+    const need = std.unicode.utf8ByteSequenceLength(s[0]) catch return false;
+    if (need <= s.len) return false;
+    // Fill up with the lowest and highest continuation bytes; one of them is valid
+    // if any continuation is.
+    for ([_]u8{ 0x80, 0xbf }) |fill| {
+        var b: [4]u8 = @splat(fill);
+        @memcpy(b[0..s.len], s);
+        if (std.unicode.utf8Decode(b[0..need])) |_| return true else |_| {}
+    }
+    return false;
+}
+
+test "unfinished characters" {
+    for ([_][]const u8{ "\xc3", "\xe4\xb8", "\xe0", "\xed", "\xf0\x9f\x98", "\xf4\x8f", "\xf0" }) |s| try std.testing.expect(unfinished(s));
+    for ([_][]const u8{ "a", "\xff", "\xc0", "\xe4b", "\xed\xa0", "\xe0\x80", "\xf4\x90", "\xc3\xa9" }) |s| try std.testing.expect(!unfinished(s));
+}
+
+/// Tab stops as `expand -t` and `unexpand -t` take them.
+pub const Tabs = struct {
+    stops: std.ArrayListUnmanaged(u64) = .empty,
+    /// After the last stop: one at every multiple of this ("/N").
+    multiple: u64 = 0,
+    /// After the last stop: one every so many columns from it ("+N").
+    step: u64 = 0,
+
+    pub fn add(t: *Tabs, n: u64) void {
+        t.stops.append(core.arena, n) catch core.oom();
+    }
+
+    /// Read a list of numbers. Problems are reported and end the program.
+    pub fn parse(t: *Tabs, list: []const u8) void {
+        var ok = true;
+        var value: ?u64 = null;
+        var kind: enum { plain, multiple, step } = .plain;
+        var i: usize = 0;
+        while (i <= list.len) : (i += 1) {
+            const c = if (i < list.len) list[i] else ',';
+            switch (c) {
+                ',', ' ', '\t' => {
+                    const v = value orelse continue;
+                    value = null;
+                    const slot = switch (kind) {
+                        .plain => {
+                            t.add(v);
+                            continue;
+                        },
+                        .multiple => &t.multiple,
+                        .step => &t.step,
+                    };
+                    if (slot.* != 0) core.die(1, "'{c}' specifier only allowed with the last value", .{@as(u8, if (kind == .multiple) '/' else '+')});
+                    slot.* = v;
+                },
+                '/', '+' => {
+                    if (value != null) {
+                        core.warn("'{c}' specifier not at start of number: {f}", .{ c, core.q(list[i..]) });
+                        ok = false;
+                    }
+                    kind = if (c == '/') .multiple else .step;
+                },
+                '0'...'9' => {
+                    const from = i;
+                    while (i + 1 < list.len and std.ascii.isDigit(list[i + 1])) i += 1;
+                    const digits = list[from .. i + 1];
+                    value = std.fmt.parseInt(u64, digits, 10) catch blk: {
+                        core.warn("tab stop is too large {f}", .{core.q(digits)});
+                        ok = false;
+                        break :blk 0;
+                    };
+                },
+                else => {
+                    core.warn("tab size contains invalid character(s): {f}", .{core.q(list[i..])});
+                    core.exit(1);
+                },
+            }
+        }
+        if (!ok) core.exit(1);
+    }
+
+    /// Check the stops once all are known.
+    pub fn finish(t: *Tabs) void {
+        var last: u64 = 0;
+        for (t.stops.items) |s| {
+            if (s == 0) core.die(1, "tab size cannot be 0", .{});
+            if (s <= last) core.die(1, "tab sizes must be ascending", .{});
+            last = s;
+        }
+        if (t.multiple != 0 and t.step != 0) core.die(1, "'/' specifier is mutually exclusive with '+'", .{});
+        if (t.multiple != 0 or t.step != 0) {
+            // With no stop before it, "+N" is the same as "/N".
+            if (last == 0 and t.step != 0) {
+                t.multiple = t.step;
+                t.step = 0;
+            }
+        } else if (t.stops.items.len <= 1) {
+            t.multiple = if (last == 0) 8 else last;
+            t.stops.clearRetainingCapacity();
+        }
+    }
+
+    /// The first stop past `column`, or null after the last one. `index` is where to
+    /// start looking in the list and is moved along.
+    pub fn next(t: *const Tabs, column: u64, index: *usize) ?u64 {
+        while (index.* < t.stops.items.len) : (index.* += 1) {
+            if (t.stops.items[index.*] > column) return t.stops.items[index.*];
+        }
+        if (t.multiple != 0) return column +| (t.multiple - column % t.multiple);
+        if (t.step != 0) return column +| (t.step - (column - t.stops.items[t.stops.items.len - 1]) % t.step);
+        return null;
+    }
+};
+
+/// All operands as one stream of bytes. Files that cannot be opened or read are
+/// reported and passed over.
+pub const Joined = struct {
+    names: []const []const u8,
+    status: u8 = 0,
+    fd: ?sys.fd_t = null,
+    name: []const u8 = "",
+
+    /// Read the next block; 0 at the end of the last file.
+    pub fn read(j: *Joined, buf: []u8) usize {
+        while (true) {
+            const fd = j.fd orelse {
+                if (j.names.len == 0) return 0;
+                j.name = j.names[0];
+                j.names = j.names[1..];
+                j.fd = open(j.name);
+                if (j.fd == null) j.status = 1;
+                continue;
+            };
+            core.out.flush();
+            if (core.out.failed()) return 0;
+            const n = sys.read(fd, buf) catch |e| blk: {
+                core.fail(e, "{f}", .{core.qf(j.name)});
+                j.status = 1;
+                break :blk 0;
+            };
+            if (n > 0) return n;
+            close(fd);
+            j.fd = null;
+        }
+    }
+};

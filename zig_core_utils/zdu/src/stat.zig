@@ -9,6 +9,7 @@
 //! the native host it is actually built for.
 
 const std = @import("std");
+const cstat = @import("cstat");
 
 pub const StatInfo = struct {
     dev: u64,
@@ -58,8 +59,8 @@ pub fn statPath(path: []const u8, follow_symlinks: bool) !StatInfo {
     path_buf[path.len] = 0;
     const path_z: [*:0]const u8 = @ptrCast(&path_buf);
 
-    var stat_buf: std.c.Stat = undefined;
-    const rc = std.c.fstatat(std.c.AT.FDCWD, path_z, &stat_buf, flags);
+    var stat_buf: cstat.Stat = undefined;
+    const rc = cstat.fstatat(std.c.AT.FDCWD, path_z, &stat_buf, flags);
     if (rc != 0) {
         return switch (std.c.errno(rc)) {
             .ACCES => error.AccessDenied,

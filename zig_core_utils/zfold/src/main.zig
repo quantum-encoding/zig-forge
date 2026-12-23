@@ -1,349 +1,232 @@
-//! zfold - line folding utility (GNU `fold` reimplementation)
-//!
-//! Wrap input lines to fit in a specified width.
-//!
-//! Usage: zfold [OPTION]... [FILE]...
+//! zfold - break long lines, as GNU fold does.
 
 const std = @import("std");
-const posix = std.posix;
-const libc = std.c;
+const core = @import("core");
+const text = core.text;
 
-const VERSION = "1.0.0";
+pub const std_options = core.std_options;
 
-// GNU fold hardcodes the tab stop at 8 columns (see coreutils fold.c TAB_WIDTH).
-// It is NOT configurable; GNU rejects any -T/--tab-width option.
-const TAB_WIDTH: usize = 8;
+const help =
+    \\Usage: zfold [OPTION]... [FILE]...
+    \\Wrap input lines in each FILE, writing to standard output.
+    \\
+    \\With no FILE, or when FILE is -, read standard input.
+    \\
+    \\  -b, --bytes         count bytes rather than columns
+    \\  -c, --characters    count characters rather than columns
+    \\  -s, --spaces        break at spaces
+    \\  -w, --width=WIDTH   use WIDTH columns instead of 80
+    \\      --help          display this help and exit
+    \\      --version       output version information and exit
+    \\
+    \\-WIDTH is an old form of -w WIDTH.
+    \\
+;
 
-extern "c" fn strerror(errnum: c_int) [*:0]const u8;
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zfold", help, run);
+}
 
-const Config = struct {
-    width: usize = 80,
-    break_at_spaces: bool = false,
-    count_bytes: bool = false,
-    files: std.ArrayListUnmanaged([]const u8) = .empty,
+const O = enum { bytes, characters, spaces, width, digits, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .bytes, .s = 'b', .l = "bytes" },
+    .{ .id = .characters, .s = 'c', .l = "characters" },
+    .{ .id = .spaces, .s = 's', .l = "spaces" },
+    .{ .id = .width, .s = 'w', .l = "width", .arg = .required },
+    .{ .id = .help, .l = "help" },
+    .{ .id = .version, .l = "version" },
+} ++ digits: {
+    var d: [10]P.Opt = undefined;
+    for (&d, "0123456789") |*o, c| o.* = .{ .id = .digits, .s = c, .arg = .optional };
+    break :digits d;
 };
 
-const ArgError = error{InvalidArg};
+const Unit = enum { columns, characters, bytes };
 
-fn writeAll(fd: c_int, msg: []const u8) void {
-    var off: usize = 0;
-    while (off < msg.len) {
-        const r = libc.write(fd, msg.ptr + off, msg.len - off);
-        if (r < 0) {
-            // Retry on EINTR; give up on any other error.
-            if (libc._errno().* == @intFromEnum(libc.E.INTR)) continue;
-            return;
-        }
-        if (r == 0) return;
-        off += @intCast(r);
-    }
-}
+var unit: Unit = .columns;
+var width: u64 = 80;
+var buf: [65536]u8 = undefined;
 
-fn writeStdout(msg: []const u8) void {
-    writeAll(libc.STDOUT_FILENO, msg);
-}
-
-fn writeStderr(msg: []const u8) void {
-    writeAll(libc.STDERR_FILENO, msg);
-}
-
-fn printUsage(fd: c_int) void {
-    const usage =
-        \\Usage: zfold [OPTION]... [FILE]...
-        \\Wrap input lines in each FILE (or standard input), writing to
-        \\standard output.
-        \\
-        \\With no FILE, or when FILE is -, read standard input.
-        \\
-        \\  -b, --bytes            count bytes rather than columns
-        \\  -c, --characters       count characters rather than columns
-        \\  -s, --spaces           break at spaces
-        \\  -w, --width=WIDTH      use WIDTH columns instead of 80
-        \\      --help             display this help and exit
-        \\      --version          output version information and exit
-        \\
-    ;
-    writeAll(fd, usage);
-}
-
-fn printVersion(fd: c_int) void {
-    writeAll(fd, "zfold " ++ VERSION ++ "\n");
-}
-
-fn printTryHelp() void {
-    writeStderr("Try 'zfold --help' for more information.\n");
-}
-
-// GNU fold rejects width 0, non-numeric widths, and values that do not fit in
-// uintmax_t; it exits 1 with "invalid number of columns" in every case.
-fn parseWidth(s: []const u8) ArgError!usize {
-    const v = std.fmt.parseInt(usize, s, 10) catch {
-        widthError(s);
-        return error.InvalidArg;
+fn run(args: []const []const u8) u8 {
+    var spaces = false;
+    var p: P = .init(args, &options);
+    while (p.next()) |o| switch (o.id) {
+        .bytes => unit = .bytes,
+        .characters => unit = .characters,
+        .spaces => spaces = true,
+        .width => width = parseWidth(o.value.?),
+        .digits => {
+            const a = args[p.i - 1];
+            width = parseWidth(a[a.len - 1 - (if (o.value) |v| v.len else 0) ..]);
+        },
+        .help => core.help(),
+        .version => core.version(),
     };
-    if (v == 0) {
-        widthError(s);
-        return error.InvalidArg;
-    }
-    return v;
-}
-
-fn widthError(s: []const u8) void {
-    var buf: [256]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, "zfold: invalid number of columns: '{s}'\n", .{s}) catch "zfold: invalid number of columns\n";
-    writeStderr(msg);
-}
-
-fn badOption(arg: []const u8) void {
-    var buf: [256]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, "zfold: invalid option -- '{s}'\n", .{arg}) catch "zfold: invalid option\n";
-    writeStderr(msg);
-    printTryHelp();
-}
-
-fn parseArgs(args: []const []const u8, allocator: std.mem.Allocator) !Config {
-    var config = Config{};
-    var i: usize = 0;
-
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-
-        if (arg.len > 1 and arg[0] == '-') {
-            if (arg[1] != '-') {
-                // Short options (possibly clustered).
-                var j: usize = 1;
-                while (j < arg.len) : (j += 1) {
-                    switch (arg[j]) {
-                        'b' => config.count_bytes = true,
-                        'c' => config.count_bytes = false,
-                        's' => config.break_at_spaces = true,
-                        'w' => {
-                            if (j + 1 < arg.len) {
-                                config.width = try parseWidth(arg[j + 1 ..]);
-                                break;
-                            } else if (i + 1 < args.len) {
-                                i += 1;
-                                config.width = try parseWidth(args[i]);
-                            } else {
-                                badOption(arg[j .. j + 1]);
-                                return error.InvalidArg;
-                            }
-                        },
-                        '0'...'9' => {
-                            // Obsolete -WIDTH shorthand for -w WIDTH.
-                            config.width = try parseWidth(arg[j..]);
-                            break;
-                        },
-                        else => {
-                            badOption(arg[j .. j + 1]);
-                            return error.InvalidArg;
-                        },
-                    }
-                }
-            } else {
-                // Long options.
-                if (std.mem.eql(u8, arg, "--help")) {
-                    printUsage(libc.STDOUT_FILENO);
-                    std.process.exit(0);
-                } else if (std.mem.eql(u8, arg, "--version")) {
-                    printVersion(libc.STDOUT_FILENO);
-                    std.process.exit(0);
-                } else if (std.mem.eql(u8, arg, "--bytes")) {
-                    config.count_bytes = true;
-                } else if (std.mem.eql(u8, arg, "--characters")) {
-                    config.count_bytes = false;
-                } else if (std.mem.eql(u8, arg, "--spaces")) {
-                    config.break_at_spaces = true;
-                } else if (std.mem.startsWith(u8, arg, "--width=")) {
-                    config.width = try parseWidth(arg[8..]);
-                } else if (std.mem.eql(u8, arg, "--width")) {
-                    if (i + 1 < args.len) {
-                        i += 1;
-                        config.width = try parseWidth(args[i]);
-                    } else {
-                        badOption(arg[2..]);
-                        return error.InvalidArg;
-                    }
-                } else if (std.mem.eql(u8, arg, "--")) {
-                    // End of options: everything after is a file.
-                    i += 1;
-                    while (i < args.len) : (i += 1) {
-                        try config.files.append(allocator, args[i]);
-                    }
-                    break;
-                } else {
-                    badOption(arg[2..]);
-                    return error.InvalidArg;
-                }
-            }
-        } else {
-            try config.files.append(allocator, arg);
-        }
-    }
-
-    // Default to stdin if no files given.
-    if (config.files.items.len == 0) {
-        try config.files.append(allocator, "-");
-    }
-
-    return config;
-}
-
-// Mirrors GNU fold's adjust_column(): advance the screen column for one byte.
-// In column mode, backspace decrements, carriage return resets to 0, tab jumps
-// to the next tab stop. In byte/char mode every byte counts as one column.
-fn adjustColumn(column: usize, c: u8, count_bytes: bool) usize {
-    if (!count_bytes) {
-        if (c == 0x08) { // backspace
-            return if (column > 0) column - 1 else 0;
-        } else if (c == '\r') {
-            return 0;
-        } else if (c == '\t') {
-            return column + (TAB_WIDTH - column % TAB_WIDTH);
-        } else {
-            return column + 1;
-        }
-    }
-    return column + 1;
-}
-
-fn isBlank(c: u8) bool {
-    return c == ' ' or c == '\t';
-}
-
-fn processFile(path: []const u8, config: *const Config, allocator: std.mem.Allocator) !void {
-    const is_stdin = std.mem.eql(u8, path, "-");
-
-    var fd: c_int = 0; // stdin
-    if (!is_stdin) {
-        var path_buf: [4096]u8 = undefined;
-        const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch {
-            writeStderr("zfold: path too long\n");
-            return error.PathTooLong;
+    var status: u8 = 0;
+    for (text.files(p.operands.items)) |name| {
+        const fd = text.open(name) orelse {
+            status = 1;
+            continue;
         };
-        const fd_ret = libc.open(path_z.ptr, .{ .ACCMODE = .RDONLY }, @as(libc.mode_t, 0));
-        if (fd_ret < 0) {
-            const e = libc._errno().*;
-            var err_buf: [512]u8 = undefined;
-            const err_msg = std.fmt.bufPrint(&err_buf, "zfold: {s}: {s}\n", .{ path, std.mem.span(strerror(e)) }) catch "zfold: cannot open file\n";
-            writeStderr(err_msg);
-            return error.OpenFailed;
-        }
-        fd = fd_ret;
-    }
-    defer {
-        if (!is_stdin) _ = libc.close(fd);
-    }
-
-    var read_buf: [8192]u8 = undefined;
-    var line_buf = std.ArrayListUnmanaged(u8).empty;
-    defer line_buf.deinit(allocator);
-
-    const width = config.width;
-    const count_bytes = config.count_bytes;
-    var column: usize = 0;
-
-    while (true) {
-        const bytes_ret = libc.read(fd, &read_buf, read_buf.len);
-        if (bytes_ret < 0) {
-            const e = libc._errno().*;
-            if (e == @intFromEnum(libc.E.INTR)) continue;
-            var err_buf: [512]u8 = undefined;
-            const err_msg = std.fmt.bufPrint(&err_buf, "zfold: {s}: {s}\n", .{ path, std.mem.span(strerror(e)) }) catch "zfold: read error\n";
-            writeStderr(err_msg);
-            return error.ReadFailed;
-        }
-        if (bytes_ret == 0) break;
-        const bytes_read: usize = @intCast(bytes_ret);
-
-        for (read_buf[0..bytes_read]) |c| {
-            if (c == '\n') {
-                try line_buf.append(allocator, c);
-                writeStdout(line_buf.items);
-                line_buf.clearRetainingCapacity();
-                column = 0;
-                continue;
-            }
-
-            // rescan loop: after a wrap, GNU re-processes the same byte against
-            // the newly-started line (goto rescan in fold.c).
-            while (true) {
-                column = adjustColumn(column, c, count_bytes);
-
-                if (column > width) {
-                    if (config.break_at_spaces) {
-                        // Look for the last blank in the buffered line.
-                        var logical_end = line_buf.items.len;
-                        var found = false;
-                        while (logical_end > 0) {
-                            logical_end -= 1;
-                            if (isBlank(line_buf.items[logical_end])) {
-                                found = true;
-                                break;
-                            }
-                        }
-                        if (found) {
-                            logical_end += 1;
-                            writeStdout(line_buf.items[0..logical_end]);
-                            writeStdout("\n");
-                            const rem = line_buf.items.len - logical_end;
-                            std.mem.copyForwards(u8, line_buf.items[0..rem], line_buf.items[logical_end..]);
-                            line_buf.shrinkRetainingCapacity(rem);
-                            // Recompute column for the moved remainder.
-                            column = 0;
-                            for (line_buf.items) |bc| column = adjustColumn(column, bc, count_bytes);
-                            continue; // rescan c
-                        }
-                    }
-
-                    if (line_buf.items.len == 0) {
-                        // A single char wider than width: emit it as-is.
-                        try line_buf.append(allocator, c);
-                        break;
-                    }
-
-                    // Hard wrap: flush buffered line + newline, restart on c.
-                    try line_buf.append(allocator, '\n');
-                    writeStdout(line_buf.items);
-                    line_buf.clearRetainingCapacity();
-                    column = 0;
-                    continue; // rescan c
-                }
-
-                try line_buf.append(allocator, c);
+        defer text.close(fd);
+        var l: Line = .{ .hold = spaces };
+        var have: usize = 0; // start of a character whose rest is still to be read
+        while (true) {
+            const n = text.read(fd, buf[have..]) catch |e| {
+                core.fail(e, "{f}", .{core.qf(name)});
+                status = 1;
+                break;
+            };
+            const data = buf[0 .. have + n];
+            if (n == 0) {
+                l.put(data);
                 break;
             }
+            have = if (core.utf8) cut(data) else 0;
+            l.put(data[0 .. data.len - have]);
+            std.mem.copyForwards(u8, buf[0..have], data[data.len - have ..]);
+        }
+        core.out.write(l.held.items);
+        if (core.out.failed()) break;
+    }
+    return status;
+}
+
+/// How many bytes at the end of `s` begin a character that is not complete.
+fn cut(s: []const u8) usize {
+    for (1..@min(4, s.len + 1)) |n| {
+        const c = s[s.len - n];
+        if (c < 0x80) return 0;
+        if (c >= 0xc0) return if (text.unfinished(s[s.len - n ..])) n else 0;
+    }
+    return 0;
+}
+
+fn parseWidth(s: []const u8) u64 {
+    const v = text.number(s);
+    if (v == .value and v.value > 0 and v.value < std.math.maxInt(u64) - 9) return v.value;
+    if (v == .invalid) core.die(1, "invalid number of columns: {f}", .{core.q(s)});
+    core.dieErr(1, error.ERANGE, "invalid number of columns: {f}", .{core.q(s)});
+}
+
+const Line = struct {
+    column: u64 = 0,
+    /// Columns of the last character.
+    wide: u64 = 1,
+    /// The output line has something on it.
+    begun: bool = false,
+    /// Keep the output line in `held` until it is known where to break it.
+    hold: bool,
+    held: std.ArrayListUnmanaged(u8) = .empty,
+
+    const Step = struct { len: usize = 1, column: u64, wide: u64 };
+
+    /// The first character of `s`, the column after it, and the width that a
+    /// backspace after it takes back.
+    fn step(l: *const Line, s: []const u8) Step {
+        if (unit != .bytes) switch (s[0]) {
+            0x08 => return .{ .column = l.column -| l.wide, .wide = l.wide },
+            '\r' => return .{ .column = 0, .wide = l.wide },
+            '\t' => return .{ .column = l.column + 8 - l.column % 8, .wide = l.wide },
+            else => {},
+        };
+        if (s[0] >= 0x80 and core.utf8) if (text.decode(s)) |c| {
+            const wide: u64 = switch (unit) {
+                .columns => text.width.of(c.cp),
+                .characters => 1,
+                .bytes => c.len,
+            };
+            return .{ .len = c.len, .column = l.column + wide, .wide = wide };
+        };
+        return .{ .column = l.column + 1, .wide = 1 };
+    }
+
+    fn out(l: *Line, s: []const u8) void {
+        if (l.hold) l.held.appendSlice(core.arena, s) catch core.oom() else core.out.write(s);
+        l.begun = true;
+    }
+
+    fn end(l: *Line) void {
+        if (l.hold) {
+            core.out.write(l.held.items);
+            l.held.clearRetainingCapacity();
+        }
+        core.out.byte('\n');
+        l.column = 0;
+        l.begun = false;
+    }
+
+    fn put(l: *Line, data: []const u8) void {
+        var i: usize = 0;
+        while (i < data.len) {
+            const c = data[i];
+            if (c == '\n') {
+                l.end();
+                i += 1;
+                continue;
+            }
+            // Text without control characters is taken as far as the line has room.
+            if (plain(c) and l.column < width) {
+                const most = data[i..][0..@intCast(@min(width - l.column, data.len - i))];
+                var n: usize = 1;
+                while (n < most.len and plain(most[n])) n += 1;
+                l.out(most[0..n]);
+                l.column += n;
+                l.wide = 1;
+                i += n;
+                continue;
+            }
+            const next = l.step(data[i..]);
+            if (next.column > width and l.begun) {
+                if (!l.hold or !l.breakAtBlank()) l.end();
+                continue;
+            }
+            // A character too wide for any line still goes on one.
+            l.out(data[i..][0..next.len]);
+            l.column = next.column;
+            l.wide = next.wide;
+            i += next.len;
         }
     }
 
-    // Flush any trailing content that never ended with a newline.
-    if (line_buf.items.len > 0) {
-        writeStdout(line_buf.items);
+    /// Print up to the last blank and keep the rest as the start of the next line.
+    fn breakAtBlank(l: *Line) bool {
+        const n = afterBlank(l.held.items);
+        if (n == 0) return false;
+        core.out.write(l.held.items[0..n]);
+        core.out.byte('\n');
+        const left = l.held.items.len - n;
+        std.mem.copyForwards(u8, l.held.items[0..left], l.held.items[n..]);
+        l.held.shrinkRetainingCapacity(left);
+        l.column = 0;
+        var i: usize = 0;
+        while (i < left) {
+            const next = l.step(l.held.items[i..]);
+            l.column = next.column;
+            l.wide = next.wide;
+            i += next.len;
+        }
+        l.begun = left > 0;
+        return true;
     }
+};
+
+/// Whether this byte is a character that takes one column.
+inline fn plain(c: u8) bool {
+    return c >= ' ' and (c < 0x80 or !core.utf8);
 }
 
-pub fn main(init: std.process.Init) !void {
-    const allocator = init.gpa;
-
-    var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer args_list.deinit(allocator);
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
-    while (args_iter.next()) |arg| {
-        try args_list.append(allocator, arg);
+/// The index just after the last blank in `s`, or 0.
+fn afterBlank(s: []const u8) usize {
+    var i = s.len;
+    while (i > 0) {
+        i -= 1;
+        if (s[i] == ' ' or s[i] == '\t') return i + 1;
+        if (s[i] >= 0xc0 and core.utf8) {
+            const n = text.blankLen(s[i..]);
+            if (n > 0) return i + n;
+        }
     }
-    const args = args_list.items;
-
-    var config = parseArgs(args[1..], allocator) catch {
-        std.process.exit(1);
-    };
-    defer config.files.deinit(allocator);
-
-    var any_failed = false;
-    for (config.files.items) |path| {
-        processFile(path, &config, allocator) catch {
-            any_failed = true;
-        };
-    }
-
-    if (any_failed) std.process.exit(1);
+    return 0;
 }

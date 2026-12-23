@@ -62,6 +62,7 @@ pub var write_error_status: u8 = 1;
 pub var utf8: bool = false;
 
 pub fn start(i: Init, comptime default_name: []const u8, comptime help_msg: []const u8, comptime run: fn ([]const []const u8) u8) u8 {
+    if (sys.is_linux and builtin.link_libc) @compileError("a converted utility must not link libc on Linux");
     out_state = .init(1, &out_buf);
     err_state = .init(2, &err_buf);
     arena = arena_state.allocator();

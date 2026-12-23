@@ -1,0 +1,19 @@
+.{
+    .name = .graphics_lab,
+    .version = "0.1.0",
+    .fingerprint = 0x6f1c26b0dfa5f9d8,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "goldens",
+        "shots",
+        "README.md",
+    },
+    .dependencies = .{
+        .zraster = .{ .path = "../zraster" },
+        .zplay = .{ .path = "../zplay" },
+        .zwin = .{ .path = "../zwin" },
+    },
+}

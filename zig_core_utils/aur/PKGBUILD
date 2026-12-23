@@ -19,7 +19,7 @@ _utilities=(
     zpaste zpathchk zpgrep zping zpinky zpkill zpr zprintenv zprintf
     zps zptx zpwd zreadlink zrealpath zregex zrm zrmdir zruncon zsed
     zseq zsha1sum zsha256sum zsha512sum zshred zshuf zsleep zsort
-    zsplit zstat zstdbuf zstty zsudo zsum zsync zsys ztac ztail ztar
+    zsplit zstat zstdbuf zstty zsum zsync zsys ztac ztail ztar
     ztee ztest ztime ztimeout ztouch ztr ztree ztrue ztruncate ztsort
     ztty zuname zunexpand zuniq zunlink zuptime zusers zvdir zwc zwho
     zwhoami zxargs zxz zyes zzstd

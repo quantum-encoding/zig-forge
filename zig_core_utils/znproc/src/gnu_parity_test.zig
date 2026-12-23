@@ -22,7 +22,7 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-const ZNPROC = build_options.znproc_bin;
+const ZNPROC = build_options.znproc_exe;
 
 const io = std.testing.io;
 const gpa = std.testing.allocator;

@@ -141,7 +141,7 @@ test "zkill signal name<->number mapping matches the OS signal table" {
     var threaded = Io.Threaded.init(allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const zpath = build_options.zkill_path;
+    const zpath = build_options.zkill_exe;
     const bash = findBash(allocator, io);
 
     var failures: usize = 0;
@@ -161,7 +161,9 @@ test "zkill signal name<->number mapping matches the OS signal table" {
             const zn = try runBinary(allocator, io, zpath, &.{ "-l", nums });
             defer zn.deinit(allocator);
             const zn_out = std.mem.trim(u8, zn.stdout, " \t\r\n");
-            if (!std.mem.eql(u8, zn_out, ref_name)) {
+            // Linux has two names for this one: procps prints POLL, bash IO.
+            const poll = std.mem.eql(u8, zn_out, "POLL") and std.mem.eql(u8, ref_name, "IO");
+            if (!poll and !std.mem.eql(u8, zn_out, ref_name)) {
                 std.debug.print("MISMATCH num->name {d}: zkill='{s}' bash='{s}'\n", .{ n, zn_out, ref_name });
                 failures += 1;
             }
@@ -212,7 +214,7 @@ test "zkill -l decodes wait(2) exit status (128+signum)" {
     var threaded = Io.Threaded.init(allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const zpath = build_options.zkill_path;
+    const zpath = build_options.zkill_exe;
     const bash = findBash(allocator, io);
 
     // status -> expected name. Anchored to `bash -c 'kill -l N'`:
@@ -255,7 +257,7 @@ test "zkill -l with an empty argument does not crash (was OOB panic)" {
     var threaded = Io.Threaded.init(allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const zpath = build_options.zkill_path;
+    const zpath = build_options.zkill_exe;
 
     const z = try runBinary(allocator, io, zpath, &.{ "-l", "" });
     defer z.deinit(allocator);
@@ -271,7 +273,7 @@ test "negative PID after a signal or -- reaches kill(2) as a process group" {
     var threaded = Io.Threaded.init(allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const zpath = build_options.zkill_path;
+    const zpath = build_options.zkill_exe;
 
     // A huge, certainly-nonexistent process group. Signal 0 delivers nothing;
     // it only probes existence, so this is safe. Both forms must route the
@@ -297,7 +299,7 @@ test "zkill -0 on the running test process succeeds (POSIX null-signal probe)" {
     var threaded = Io.Threaded.init(allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const zpath = build_options.zkill_path;
+    const zpath = build_options.zkill_exe;
 
     const self = std.c.getpid();
     var buf: [16]u8 = undefined;

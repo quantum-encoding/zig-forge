@@ -13,6 +13,12 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         }),
     });
+    exe.root_module.addAnonymousImport("cstat", .{
+        .root_source_file = b.path("../lib/core/cstat.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
 
     b.installArtifact(exe);
 

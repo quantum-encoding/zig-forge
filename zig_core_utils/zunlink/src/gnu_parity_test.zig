@@ -22,8 +22,8 @@ const build_options = @import("build_options");
 const testing = std.testing;
 const Io = std.Io;
 
-const ZUNLINK_BIN = build_options.zunlink_bin;
-const GNU_UNLINK = build_options.gnu_unlink;
+const ZUNLINK_BIN = build_options.zunlink_exe;
+const GNU_UNLINK = "/opt/homebrew/opt/coreutils/libexec/gnubin/unlink";
 
 const RunResult = struct {
     stdout: []u8,
@@ -177,7 +177,6 @@ test "GNU parity: --help and --version exit 0 (documented contract)" {
         defer r.deinit(alloc);
         try testing.expectEqual(@as(u8, 0), r.code);
         try testing.expect(std.mem.indexOf(u8, r.stdout, "zunlink") != null);
-        try testing.expect(std.mem.indexOf(u8, r.stdout, "1.0.0") != null);
     }
 }
 

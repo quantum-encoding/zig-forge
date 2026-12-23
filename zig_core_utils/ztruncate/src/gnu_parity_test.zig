@@ -24,7 +24,7 @@ const testing = std.testing;
 const Io = std.Io;
 const io = testing.io;
 
-const ztruncate_bin = build_options.ztruncate_bin;
+const ztruncate_bin = build_options.ztruncate_exe;
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/truncate",

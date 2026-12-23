@@ -13,7 +13,7 @@
 //! --version anchor to stdout==non-empty, stderr==empty, exit==0. Each such
 //! case still checks the reference binary produces the same contract.
 //!
-//! The `zseq` path and the GNU binary path are injected by build.zig via the
+//! The `zseq` path is injected by build.zig via the
 //! generated `build_options` module.
 
 const std = @import("std");
@@ -28,9 +28,6 @@ const gnu_candidates = [_][]const u8{
 };
 
 fn findGnu() ?[]const u8 {
-    if (build_options.gnu_path.len > 0) {
-        if (fileExists(build_options.gnu_path)) return build_options.gnu_path;
-    }
     for (gnu_candidates) |c| {
         if (fileExists(c)) return c;
     }
@@ -77,7 +74,7 @@ fn expectParity(args: []const []const u8) !void {
         return error.NoGnuReference;
     };
 
-    const z = try runCapture(allocator, build_options.zseq_path, args);
+    const z = try runCapture(allocator, build_options.zseq_exe, args);
     defer allocator.free(z.stdout);
     defer allocator.free(z.stderr);
     const g = try runCapture(allocator, gnu, args);
@@ -237,7 +234,7 @@ fn expectFileParity(args: []const []const u8) !void {
     const path = "zseq_parity_redirect.tmp";
     defer deleteTemp(allocator, path);
 
-    const zbytes = try runToFile(allocator, build_options.zseq_path, args, path);
+    const zbytes = try runToFile(allocator, build_options.zseq_exe, args, path);
     defer allocator.free(zbytes);
 
     const g = try runCapture(allocator, gnu, args);
@@ -276,7 +273,7 @@ test "HIGH: 1e19 (beyond i64) formats instead of panicking; first line matches G
     const gnu = findGnu() orelse return error.NoGnuReference;
 
     const args = [_][]const u8{ "-f", "%.0f", "1e19", "1e19" };
-    const z = try runCapture(allocator, build_options.zseq_path, &args);
+    const z = try runCapture(allocator, build_options.zseq_exe, &args);
     defer allocator.free(z.stdout);
     defer allocator.free(z.stderr);
     const g = try runCapture(allocator, gnu, &args);
@@ -299,7 +296,7 @@ test "MEDIUM: NaN operand rejected (exit 1, empty stdout) like GNU" {
 
     for ([_][]const u8{ "nan", "NaN", "-nan" }) |bad| {
         const args = [_][]const u8{bad};
-        const z = try runCapture(allocator, build_options.zseq_path, &args);
+        const z = try runCapture(allocator, build_options.zseq_exe, &args);
         defer allocator.free(z.stdout);
         defer allocator.free(z.stderr);
         const g = try runCapture(allocator, gnu, &args);
@@ -319,7 +316,7 @@ test "invalid float operand rejected (exit 1) like GNU" {
     const allocator = std.testing.allocator;
     const gnu = findGnu() orelse return error.NoGnuReference;
     const args = [_][]const u8{"abc"};
-    const z = try runCapture(allocator, build_options.zseq_path, &args);
+    const z = try runCapture(allocator, build_options.zseq_exe, &args);
     defer allocator.free(z.stdout);
     defer allocator.free(z.stderr);
     const g = try runCapture(allocator, gnu, &args);
@@ -349,7 +346,7 @@ test "MEDIUM: --help writes to stdout, exit 0 (GNU contract)" {
         try std.testing.expect(g.stdout.len > 0);
         try std.testing.expectEqual(@as(usize, 0), g.stderr.len);
 
-        const z = try runCapture(allocator, build_options.zseq_path, &args);
+        const z = try runCapture(allocator, build_options.zseq_exe, &args);
         defer allocator.free(z.stdout);
         defer allocator.free(z.stderr);
         try std.testing.expectEqual(@as(u8, 0), z.exit_code);
@@ -368,7 +365,7 @@ test "MEDIUM: --help writes to stdout, exit 0 (GNU contract)" {
 test "LOW: pathological format width does not overflow/panic" {
     const allocator = std.testing.allocator;
     const args = [_][]const u8{ "-f", "%99999999999999999999f", "1", "1" };
-    const z = try runCapture(allocator, build_options.zseq_path, &args);
+    const z = try runCapture(allocator, build_options.zseq_exe, &args);
     defer allocator.free(z.stdout);
     defer allocator.free(z.stderr);
     try std.testing.expectEqual(@as(u8, 0), z.exit_code); // not 134 (SIGABRT)

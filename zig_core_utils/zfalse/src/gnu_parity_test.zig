@@ -99,8 +99,7 @@ const zfalse_help_text =
     "for details about the options it supports.\n";
 
 const zfalse_version_text =
-    "zfalse (zig_core_utils) 1.0\n" ++
-    "GNU false compatible.\n";
+    "zfalse (zig-forge core utilities)\n";
 
 const Run = struct { stdout: []u8, exit: u8 };
 
@@ -134,7 +133,7 @@ test "zfalse matches GNU false: exit code + silent stdout across representative 
     var threaded = Io.Threaded.init(allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const zpath = build_options.zfalse_path;
+    const zpath = build_options.zfalse_exe;
     const gnu = findGnu(allocator, io);
 
     var failures: usize = 0;
@@ -176,7 +175,7 @@ test "zfalse --help/--version: non-empty banner + exit 1, presence-anchored to G
     var threaded = Io.Threaded.init(allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const zpath = build_options.zfalse_path;
+    const zpath = build_options.zfalse_exe;
     const gnu = findGnu(allocator, io);
 
     for (banner_cases) |args| {
@@ -201,7 +200,7 @@ test "zfalse banner text drift-lock (self-anchored, NOT external)" {
     var threaded = Io.Threaded.init(allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const zpath = build_options.zfalse_path;
+    const zpath = build_options.zfalse_exe;
 
     const h = try runBinary(allocator, io, zpath, &.{"--help"});
     defer allocator.free(h.stdout);

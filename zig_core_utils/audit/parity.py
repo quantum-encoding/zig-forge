@@ -199,7 +199,7 @@ def main():
             s["status"] = "reference not installed"
         else:
             s["status"] = "run"
-            jobs += [(tool, exe, os.path.realpath(refexe) if ref != "[" else refexe, c) for c in cases]
+            jobs += [(tool, exe, refexe if ref in ("[", "pkill") else os.path.realpath(refexe), c) for c in cases]
 
     import queue
     slots = queue.Queue()

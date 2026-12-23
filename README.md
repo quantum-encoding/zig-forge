@@ -155,6 +155,7 @@ zig-forge/
 |---------|-------------|--------|--------|
 | **variable_tester** | Distributed variable tester — Queen-Worker swarm, lockfree SPSC, dlopen test plugins. | `queen`, `worker`, `forge` | Complete |
 | **hydra** | GPU parallel search — CPU Queen + GPU executor (CUDA/TPU via dlopen), SIMD batch preparation. | `hydra` | WIP |
+| **graphics_lab** | Four interactive graphics pieces: a path tracer (CPU and Metal), a fluid, a software 3D rasterizer, a million-agent slime mould; each also runs headless, tested and benchmarked. | `marbles`, `ink`, `island`, `mycelium` | v1 |
 
 ### Zigix OS Integration
 
@@ -168,6 +169,7 @@ zig-forge/
 | **zui** | Pixel toolkit for zigix apps — widget tree, box layout, focus and capture, overlays, damage-driven redraw, zinc theme from TOML. Freestanding core. | (library) | v1 |
 | **zcomp** | The zigix compositor's core — serves zwp, focus and stacking, input routing, clipboard, damage-only frames on a memory backend and `/dev/gpu0`; a client library and two demos. Freestanding core; the process is in zigix-os. | (library) | v1 |
 | **zwin** | A window for a Zig program: ARGB frames, mouse, keys, text, clipboard and resize on macOS through the Objective-C runtime, a Metal compute layer, and a headless mode that plays scripted events and writes PNGs. | (library), `zwin-paint` | v1 |
+| **zplay** | A small game engine — scenes of meshes built in code, drawn by Metal (shadows, ambient occlusion, bloom) or a software reference renderer; board overlays, rigid-part animation, particles, UI quads, synthesised sound. | (library), `zplay-demo` | Begun |
 
 ### Cross-Platform Build Artifacts
 

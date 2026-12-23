@@ -12,12 +12,13 @@
 //! (verified: `gtest --help` exits 0 and prints nothing), so ztest does too.
 
 const std = @import("std");
+const cstat = @import("cstat");
 const builtin = @import("builtin");
 const libc = std.c;
 
 extern "c" fn access(path: [*:0]const u8, mode: c_int) c_int;
-extern "c" fn stat(path: [*:0]const u8, buf: *Stat) c_int;
-extern "c" fn lstat(path: [*:0]const u8, buf: *Stat) c_int;
+const stat = cstat.stat;
+const lstat = cstat.lstat;
 extern "c" fn geteuid() u32;
 extern "c" fn getegid() u32;
 
@@ -26,52 +27,7 @@ extern "c" fn getegid() u32;
 // zig_base58 / audit line-item flagged (Linux-x86_64 layout read on macOS
 // arm64 lands st_mode/st_size/st_mtime on the wrong bytes). Mirror the layout
 // per-target exactly as the promoted sibling util `zstat` does.
-const Stat = switch (builtin.os.tag) {
-    .linux => extern struct {
-        dev: u64,
-        ino: u64,
-        nlink: u64,
-        mode: u32,
-        uid: u32,
-        gid: u32,
-        __pad0: u32 = 0,
-        rdev: u64,
-        size: i64,
-        blksize: i64,
-        blocks: i64,
-        atim: libc.timespec,
-        mtim: libc.timespec,
-        ctim: libc.timespec,
-        __unused: [3]i64 = .{ 0, 0, 0 },
-        pub fn mtime(self: @This()) libc.timespec {
-            return self.mtim;
-        }
-    },
-    .macos, .ios, .tvos, .watchos => extern struct {
-        dev: i32,
-        mode: u16,
-        nlink: u16,
-        ino: u64,
-        uid: u32,
-        gid: u32,
-        rdev: i32,
-        atim: libc.timespec,
-        mtim: libc.timespec,
-        ctim: libc.timespec,
-        birthtim: libc.timespec,
-        size: i64,
-        blocks: i64,
-        blksize: i32,
-        flags: u32,
-        gen: u32,
-        lspare: i32,
-        qspare: [2]i64,
-        pub fn mtime(self: @This()) libc.timespec {
-            return self.mtim;
-        }
-    },
-    else => libc.Stat,
-};
+const Stat = cstat.Stat;
 
 // File mode bits
 const S_IFMT: u32 = 0o170000;

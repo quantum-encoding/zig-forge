@@ -20,7 +20,7 @@ const Io = std.Io;
 const File = std.Io.File;
 const build_options = @import("build_options");
 
-const ZMD5SUM = build_options.zmd5sum_bin;
+const ZMD5SUM = build_options.zmd5sum_exe;
 
 // build.zig injects zmd5sum_bin as a path relative to the build root, but the
 // test children run with cwd set to a scratch dir. Resolve it to absolute once.

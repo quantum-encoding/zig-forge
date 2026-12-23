@@ -16,10 +16,10 @@
 //! without coreutils still passes rather than silently proving nothing.
 
 const std = @import("std");
-const build_opts = @import("build_opts");
+const build_opts = @import("build_options");
 const Io = std.Io;
 
-const zcsplit_bin = build_opts.zcsplit_bin;
+const zcsplit_bin = build_opts.zcsplit_exe;
 const io = std.testing.io;
 
 /// Candidate paths for the GNU reference binary, in priority order.

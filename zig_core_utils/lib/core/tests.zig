@@ -274,4 +274,22 @@ test "chmod without following refuses a link and leaves its target alone" {
     try std.testing.expectError(error.EOPNOTSUPP, sys.chmodByHandle(d, "l", 0o777));
     try sys.chmodByHandle(d, "f", 0o604);
     try std.testing.expectEqual(0o604, (try sys.statAt(d, "f", .follow)).perm());
+    try sys.chmodByHandle(d, "f", 0);
+    try sys.chmodByHandle(d, "f", 0o600);
+    try std.testing.expectEqual(0o600, (try sys.statAt(d, "f", .follow)).perm());
+}
+
+test "flags of an open file change without touching its access mode" {
+    const p = try sys.pipe();
+    defer sys.close(p[0]);
+    defer sys.close(p[1]);
+    try sys.setFlags(p[0], .{ .nonblock = true }, true);
+    var b: [1]u8 = undefined;
+    try std.testing.expectError(error.EAGAIN, sys.read(p[0], &b));
+    try sys.setFlags(p[1], .{ .append = true }, true);
+    try std.testing.expect(sys.isAppend(p[1]));
+    try sys.setFlags(p[1], .{ .append = true }, false);
+    try std.testing.expect(!sys.isAppend(p[1]));
+    try sys.writeAll(p[1], "x");
+    try std.testing.expectEqual(1, try sys.read(p[0], &b));
 }

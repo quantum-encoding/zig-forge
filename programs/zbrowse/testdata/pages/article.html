@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>The Harbour Light</title>
+<style>
+body { max-width: 44em; margin: 2em auto; padding: 0 1em; font-family: Georgia, serif; line-height: 1.5; color: #222 }
+h1 { font-size: 2.2em; line-height: 1.15; margin-bottom: .2em }
+.by { color: #666; font-style: italic; margin-top: 0 }
+aside { float: right; width: 14em; margin: 0 0 1em 1.5em; padding: .8em 1em; background: #f4efe6; border-left: 4px solid #b5762a; font: 14px/1.4 sans-serif }
+pre { background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; padding: 12px; overflow: auto }
+table { border-collapse: collapse; margin: 1em 0 }
+th, td { border: 1px solid #ccc; padding: 6px 12px }
+th { background: #eee }
+blockquote { border-left: 3px solid #ccc; margin-left: 0; padding-left: 1em; color: #555 }
+</style></head><body>
+<h1>The Harbour Light</h1>
+<p class="by">A made-up story, saved for testing — 12 March</p>
+<aside><strong>At a glance</strong><ul style="padding-left:1.2em;margin:.5em 0"><li>Built 1874</li><li>Height: 31&nbsp;m</li><li>Range: 18 nautical miles</li></ul></aside>
+<p>The light at <a href="/morrow">Morrow Point</a> has been lit every night since the <em>winter gales</em> of 1874, when three
+boats were lost within sight of the quay. AVAST, says the sign; <strong>Take care on the steps</strong>. “It’s only a lamp,” the
+keeper used to say, “but it is <strong><em>our</em></strong> lamp.”</p>
+<h2>What the keeper’s log says</h2>
+<p>Entries are short. The one for 4&nbsp;November reads, in full: H<sub>2</sub>O in the oil again<sup><a href="#n1">[1]</a></sup>. Another line is
+<del>crossed out</del> <ins>and written again</ins>, with <code>wind = NW, 9</code> beside it.</p>
+<blockquote><p>We keep the light, and the light keeps us.</p></blockquote>
+<ol><li>Trim the wick.</li><li>Wind the clockwork:<ul><li>fully, at dusk</li><li>again at two</li></ul></li><li>Write it down.</li></ol>
+<table><tr><th>Year</th><th>Ships</th><th>Notes</th></tr><tr><td>1874</td><td>212</td><td>First season</td></tr><tr><td>1901</td><td>1,034</td><td>Fog signal added</td></tr></table>
+<pre>fn keepLight(hours: u32) void {
+    while (hours > 0) : (hours -= 1) wind();
+}</pre>
+<hr><p id="n1"><small>1. Condensation, as it turned out.</small></p>
+</body></html>

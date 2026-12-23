@@ -30,7 +30,7 @@ fn repeat(comptime s: []const u8, comptime n: usize) *const [s.len * n:0]u8 {
 }
 const build_options = @import("build_options");
 
-const znl_bin = build_options.znl_bin;
+const znl_bin = build_options.znl_exe;
 const io = std.testing.io;
 
 // Candidate paths for a real GNU `nl` (Homebrew coreutils / Linux). Used only

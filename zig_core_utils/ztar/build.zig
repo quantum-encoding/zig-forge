@@ -13,6 +13,12 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         }),
     });
+    exe.root_module.addAnonymousImport("cstat", .{
+        .root_source_file = b.path("../lib/core/cstat.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
 
     b.installArtifact(exe);
 
@@ -46,4 +52,11 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests and the GNU/bsdtar parity harness");
     test_step.dependOn(&run_unit_tests.step);
     test_step.dependOn(&parity.step);
+    // The tests compile parts of the program and need the same module.
+    for ([_]*std.Build.Module{ unit_tests.root_module }) |m| m.addAnonymousImport("cstat", .{
+        .root_source_file = b.path("../lib/core/cstat.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
 }

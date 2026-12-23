@@ -60,6 +60,7 @@ Rules that prevent bugs found in the audit:
 
 - Call the kernel only through `sys`. Never declare a libc function or a kernel struct in a tool:
   hand-written `struct stat` made several tools read the wrong fields on arm64.
+- Utilities that still link libc get file metadata from `lib/core/cstat.zig`, for the same reason.
 - Print through `core.out`. It writes at the shared file offset; Zig's default file writer writes
   at offset 0 and destroys what is already in a redirected file.
 - Return a status from `run`; `core.start` flushes and turns a failed write into an error. A
@@ -80,10 +81,12 @@ exists: use a throw-away Linux virtual machine with GNU's tools, never a machine
 
 ## Building the set
 
-    ./dist.py --arch x86_64 --out DIR      # or aarch64
+    ./build-all.sh --arch x86_64 --out DIR      # or aarch64
 
-Puts all converted utilities in `DIR/bin`, with `manifest.json` and `SHA256SUMS`, and fails if
-one does not build, is not static, or contains libc.
+Builds every utility named in `ship.txt`, converted or not, into `DIR/bin`, with `DIR/MANIFEST`
+and `DIR/SHA256SUMS`. It fails, naming the utility and the error, if any of them does not build.
+The manifest says which still contain libc. zsudo stays off the list until it has had a security
+review.
 
 ## Groups
 

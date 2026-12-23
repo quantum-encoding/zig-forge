@@ -23,7 +23,7 @@ const std = @import("std");
 const build_options = @import("build_options");
 const Io = std.Io;
 
-const zb_exe: []const u8 = build_options.zb_exe;
+const zb_exe: []const u8 = build_options.zb2sum_exe;
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/b2sum",

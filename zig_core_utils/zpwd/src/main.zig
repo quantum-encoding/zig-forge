@@ -13,11 +13,12 @@
 //!     with a diagnostic
 
 const std = @import("std");
+const cstat = @import("cstat");
 const libc = std.c;
 
 extern "c" fn getcwd(buf: [*]u8, size: usize) ?[*:0]u8;
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
-extern "c" fn stat(path: [*:0]const u8, buf: *std.c.Stat) c_int;
+const stat = cstat.stat;
 
 const VERSION = "1.0.0";
 const PATH_MAX = 4096;
@@ -43,7 +44,9 @@ fn writeAll(fd: c_int, data: []const u8) bool {
 }
 
 fn writeStdout(data: []const u8) void {
-    _ = writeAll(libc.STDOUT_FILENO, data);
+    if (writeAll(libc.STDOUT_FILENO, data)) return;
+    _ = writeAll(libc.STDERR_FILENO, "zpwd: write error\n");
+    std.process.exit(1);
 }
 
 fn writeStderr(data: []const u8) void {
@@ -111,8 +114,8 @@ fn isCleanAbsolute(path: []const u8) bool {
 
 /// Stat `path` and ".", return true when both name the same inode.
 fn namesCurrentDir(path: [:0]const u8) bool {
-    var st_pwd: std.c.Stat = undefined;
-    var st_dot: std.c.Stat = undefined;
+    var st_pwd: cstat.Stat = undefined;
+    var st_dot: cstat.Stat = undefined;
     if (stat(path.ptr, &st_pwd) != 0) return false;
     if (stat(".", &st_dot) != 0) return false;
     return st_pwd.dev == st_dot.dev and st_pwd.ino == st_dot.ino;

@@ -1,0 +1,14 @@
+# Test data
+
+| folder | what | source | licence |
+|---|---|---|---|
+| `html5lib/tokenizer` | HTML tokenizer tests | https://github.com/html5lib/html5lib-tests, commit `c5495c539ca8a79c3c5107f5f14010bcff9a35d5` | MIT, `html5lib/LICENSE` |
+| `wpt-html` | HTML tree construction tests (html5lib-tests moved them here) | https://github.com/web-platform-tests/wpt, `html/syntax/parsing/resources`, commit `c829875e8ef57f93ff946726a51b410bc942be0d` | BSD 3-Clause, `wpt-html/LICENSE.md` |
+| `urltestdata.json` | URL parsing tests | the same commit, `url/resources` | BSD 3-Clause, `wpt-html/LICENSE.md` |
+| `css-parsing-tests` | CSS tokenizer, colour and An+B tests | https://github.com/SimonSapin/css-parsing-tests, commit `203ce36bffd617db7f118c551e32794561fb273d` | CC0, `css-parsing-tests/LICENSE` |
+| `images/pngsuite` | PNG files, valid and damaged | http://www.schaik.com/pngsuite/ (2017jul19) | free use, `images/pngsuite/LICENSE` |
+| `images` | JPEG and GIF files, and what Pillow decodes from all of them | `tools/gen_image_anchors.py` | ours |
+| `pages` | made-up pages for the golden pictures | written for these tests | ours |
+
+Not run: tokenizer cases with lone surrogates (UTF-8 cannot carry them), tree cases with
+scripting on, and four that mirror the chosen `option` into `selectedcontent`.
