@@ -171,7 +171,7 @@ pub fn nameOf(a: *const Address) ?[]const u8 {
 
 const Ifreq = extern struct { name: [16]u8 = @splat(0), index: i32 = 0, rest: [20]u8 = @splat(0) };
 
-fn interfaceIndex(name: []const u8) ?u32 {
+pub fn interfaceIndex(name: []const u8) ?u32 {
     var r: Ifreq = .{};
     if (name.len == 0 or name.len >= r.name.len) return null;
     @memcpy(r.name[0..name.len], name);
@@ -331,7 +331,7 @@ pub const Setting = enum {
             .ttl => .{ level, if (v6) (if (lin) 16 else 4) else if (lin) 2 else 4 },
             .multicast_ttl => .{ level, if (v6) (if (lin) 18 else 10) else if (lin) 33 else 10 },
             .multicast_loop => .{ level, if (v6) (if (lin) 19 else 11) else if (lin) 34 else 11 },
-            .discover => .{ level, if (!lin) 0 else if (v6) 23 else 10 },
+            .discover => .{ level, if (v6) (if (lin) 23 else 62) else if (lin) 10 else 28 },
         };
     }
 };
@@ -368,19 +368,16 @@ pub const Socket = struct {
         }
     }
 
-    /// Have the kernel drop what is neither a reply nor an error, to be woken less.
+    /// Have the kernel drop what is not a reply, to be woken less. Errors still come,
+    /// by the error queue.
     fn filter(s: *Socket) void {
         if (!sys.is_linux) return;
+        // Set bits are dropped.
         if (s.v6) {
-            // Set bits are dropped: all but 1 to 4 and 129.
             var f: [8]u32 = @splat(0xffffffff);
-            f[0] &= ~@as(u32, 0b11110);
-            f[129 / 32] &= ~(@as(u32, 1) << (129 % 32));
+            f[129 / 32] = ~(@as(u32, 1) << (129 % 32));
             setOption(s.fd, 58, 1, std.mem.asBytes(&f)) catch {};
-        } else {
-            const f = ~@as(u32, 1 << 0 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 11 | 1 << 12);
-            setOption(s.fd, 255, 1, std.mem.asBytes(&f)) catch {};
-        }
+        } else setOption(s.fd, 255, 1, std.mem.asBytes(&~@as(u32, 1))) catch {};
     }
 
     /// Take the source address, or any if null, and the number for requests.
@@ -406,8 +403,10 @@ pub const Socket = struct {
 
     pub fn set(s: *Socket, what: Setting, value: i32) sys.Error!void {
         const n = what.numbers(s.v6);
-        if (n[1] == 0) return error.ENOTSUP;
-        return setOption(s.fd, n[0], n[1], std.mem.asBytes(&value));
+        if (n[1] == 0) return error.EOPNOTSUPP;
+        // Linux has four ways to treat the size of the path, macOS only a flag not to split.
+        const v = if (what == .discover and !sys.is_linux) @intFromBool(value >= 2) else value;
+        return setOption(s.fd, n[0], n[1], std.mem.asBytes(&v));
     }
 
     pub fn setInterface(s: *Socket, name: []const u8) sys.Error!void {
@@ -555,7 +554,8 @@ pub fn request(packet: []u8, v6: bool, ident: u16, seq: u16) void {
 }
 
 pub const Message = union(enum) {
-    reply: struct { ident: u16, seq: u16, data: []const u8, ttl: ?u8 },
+    /// `intact` is whether its checksum is right.
+    reply: struct { ident: u16, seq: u16, data: []const u8, ttl: ?u8, intact: bool },
     /// An error about a request; `to` is where that went.
     fault: struct { kind: u8, code: u8, info: u32, ident: u16, seq: u16, to: Address },
     /// Anything else, and what is damaged.
@@ -574,13 +574,15 @@ pub fn parse(packet: []const u8, v6: bool, header: bool) Message {
         b = b[h.len..];
     }
     if (b.len < header_len) return .other;
-    if (!v6 and checksum(b) != 0) return .other;
+    // The kernel has looked at that of ICMPv6.
+    const intact = v6 or checksum(b) == 0;
     const ident = std.mem.readInt(u16, b[4..6], .big);
     const seq = std.mem.readInt(u16, b[6..8], .big);
     if (b[0] == @as(u8, if (v6) 129 else 0)) {
         if (b[1] != 0) return .other;
-        return .{ .reply = .{ .ident = ident, .seq = seq, .data = b[header_len..], .ttl = ttl } };
+        return .{ .reply = .{ .ident = ident, .seq = seq, .data = b[header_len..], .ttl = ttl, .intact = intact } };
     }
+    if (!intact) return .other;
     switch (b[0]) {
         1, 2 => if (!v6) return .other,
         3, 4 => {},
@@ -632,6 +634,8 @@ pub fn describe(b: []u8, v6: bool, kind: u8, code: u8, info: u32) []const u8 {
             2 => "Destination unreachable: Beyond scope of source address",
             3 => "Destination unreachable: Address unreachable",
             4 => "Destination unreachable: Port unreachable",
+            5 => "Destination unreachable: Source address failed ingress/egress policy",
+            6 => "Destination unreachable: Reject route to destination",
             else => std.fmt.bufPrint(b, "Destination unreachable: Unknown code {d}", .{code}) catch unreachable,
         },
         2 => return std.fmt.bufPrint(b, "Packet too big: mtu={d}", .{info}) catch unreachable,
@@ -640,12 +644,12 @@ pub fn describe(b: []u8, v6: bool, kind: u8, code: u8, info: u32) []const u8 {
             1 => "Time exceeded: Defragmentation failure",
             else => std.fmt.bufPrint(b, "Time exceeded: code {d}", .{code}) catch unreachable,
         },
-        4 => return std.fmt.bufPrint(b, "Parameter problem: {s} at {d}", .{ switch (code) {
-            0 => "Wrong header field",
-            1 => "Unknown header",
-            2 => "Unknown option",
-            else => "code unknown",
-        }, info }) catch unreachable,
+        4 => return switch (code) {
+            0 => std.fmt.bufPrint(b, "Parameter problem: Wrong header field at {d}", .{info}),
+            1 => std.fmt.bufPrint(b, "Parameter problem: Unknown header at {d}", .{info}),
+            2 => std.fmt.bufPrint(b, "Parameter problem: Unknown option at {d}", .{info}),
+            else => std.fmt.bufPrint(b, "Parameter problem: code {d} at {d}", .{ code, info }),
+        } catch unreachable,
         else => {},
     } else switch (kind) {
         3 => return switch (code) {
@@ -723,11 +727,15 @@ test "a reply, and what is refused" {
     try std.testing.expectEqual(64, m.ttl.?);
     try std.testing.expectEqualStrings("aaaa", m.data);
     // Every shorter one, and every one with a bit changed in the message.
-    for (0..reply_packet.len) |n| try std.testing.expect(isOther(reply_packet[0..n]));
+    for (0..reply_packet.len) |n| {
+        const y = parse(reply_packet[0..n], false, true);
+        try std.testing.expect(y == .other or !y.reply.intact);
+    }
     for (20 * 8..reply_packet.len * 8) |i| {
         var x = reply_packet;
         x[i / 8] ^= @as(u8, 1) << @intCast(i % 8);
-        try std.testing.expect(isOther(&x));
+        const y = parse(&x, false, true);
+        try std.testing.expect(y == .other or !y.reply.intact);
     }
 }
 
