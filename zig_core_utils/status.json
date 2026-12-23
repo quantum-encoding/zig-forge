@@ -2,11 +2,11 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 82,
+  "converted": 83,
   "text": 9,
   "pattern": 14,
   "files": 17,
-  "system": 1,
+  "system": 0,
   "decide": 9
  },
  "utilities": [
@@ -3052,9 +3052,7 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": [
-    "as zsha256sum, about 3 times"
-   ]
+   "gaps": []
   },
   {
    "tool": "zsha256sum",
@@ -3089,9 +3087,7 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": [
-    "does not use the processor's SHA instructions on Linux: about 5 times slower than GNU where it has them"
-   ]
+   "gaps": []
   },
   {
    "tool": "zsha512sum",
@@ -3371,16 +3367,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "8/12 tests passed",
+   "tests_macos": "3/3 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 16,
-     "pass": 13,
-     "stderr_only": 2,
-     "fail": 1,
+     "cases": 29,
+     "pass": 21,
+     "stderr_only": 8,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -3393,10 +3389,12 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "works only for the utilities here; warns about other commands, which GNU's affects if they use C streams (deliberate)"
+   ]
   },
   {
    "tool": "zstty",

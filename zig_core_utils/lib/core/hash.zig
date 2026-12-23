@@ -1,8 +1,10 @@
-//! Checksum algorithms behind one streaming interface. The hashes are Zig's own;
-//! here are only SM3 and the CRCs, which it lacks or does one byte at a time.
+//! Checksum algorithms behind one streaming interface. Most hashes are Zig's own;
+//! here are only SM3 and the CRCs, which it lacks or does one byte at a time, and in
+//! sha.zig those that processors have instructions for.
 
 const std = @import("std");
 const h = std.crypto.hash;
+const sha = @import("sha.zig");
 
 pub const Alg = enum {
     bsd,
@@ -76,9 +78,9 @@ pub const Hasher = struct {
         crc: u32,
         crc32b: Crc32,
         md5: h.Md5,
-        sha1: h.Sha1,
-        sha224: h.sha2.Sha224,
-        sha256: h.sha2.Sha256,
+        sha1: sha.Sha1,
+        sha224: sha.Sha224,
+        sha256: sha.Sha256,
         sha384: h.sha2.Sha384,
         sha512: h.sha2.Sha512,
         blake2b: h.blake2.Blake2b512,
@@ -323,6 +325,10 @@ fn expect(a: Alg, size: usize, input: []const u8, hex: []const u8) !void {
         var want: [max_bytes]u8 = undefined;
         try std.testing.expectEqualSlices(u8, try std.fmt.hexToBytes(&want, hex), out[0..size]);
     }
+}
+
+test {
+    _ = sha;
 }
 
 test "published vectors" {

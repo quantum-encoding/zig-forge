@@ -37,6 +37,7 @@ DECIDE = {
     "zpinky": "Login records, as zwho.",
 }
 GAPS = {
+    "zstdbuf": ["works only for the utilities here; warns about other commands, which GNU's affects if they use C streams (deliberate)"],
     "zfree": ["needs /proc"],
     "zsys": ["memory, processor and load need /proc"],
     "zstty": ["a number that is too large is an error; GNU 9.7 cuts it", "speeds outside the classic list are shown as 0 on Linux"],
@@ -44,8 +45,6 @@ GAPS = {
               "-l of an unknown signal fails, and -l 137 names the signal of an exit status, as shells do (deliberate)"],
     "zpgrep": ["needs /proc", "an empty item in a list such as -P 1, is an error (deliberate)"],
     "zpkill": ["as zpgrep", "an empty pattern is refused, where procps signals every process it may (deliberate)"],
-    "zsha256sum": ["does not use the processor's SHA instructions on Linux: about 5 times slower than GNU where it has them"],
-    "zsha1sum": ["as zsha256sum, about 3 times"],
     "zcksum": ["-l above 512 is an error; GNU 9.7 quietly uses 512", "untagged base64 BLAKE2b lines verify; GNU 9.7 refuses them",
                "no sha2 and sha3 names, which GNU has since 9.8"],
     "zb2sum": ["-l above 512 is an error; GNU 9.7 quietly uses 512"],
