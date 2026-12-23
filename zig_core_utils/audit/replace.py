@@ -100,5 +100,47 @@ for k in KINDS:
     ok(k + ": no place for attributes", r.returncode != 0 and read(T + "/" + KINDS[k][1]) == IN[k] and whole(k, T) and b"not removed" in r.stderr, r.stderr)
     # With -k nothing is removed, so nothing has to wait for the disk.
     make(T, k); a = KINDS[k][0]; S.run([B + "/" + a[0], *[x for x in a[1:] if x != "--rm"], "-k", KINDS[k][1]], cwd=T); ok(k + " -k", read(T + "/" + KINDS[k][1]) == IN[k] and whole(k, T))
+# Many files in one call go through the steps in groups.
+def many(k, d, m, size=0):
+    os.makedirs(d, exist_ok=True)
+    for f in os.listdir(d): os.unlink(d + "/" + f)
+    body = IN[k][:300] if k == "zgzip" else S.run(KINDS[k][3], input=DATA[:300], stdout=S.PIPE).stdout
+    names = ["%d%s" % (i, KINDS[k][1]) for i in range(m)]
+    for f in names: open(d + "/" + f, "wb").write(body)
+    return names, body
+def kept(k, d, names, body):
+    """Every file is there as it was, or in full in its new form."""
+    r = []
+    for f in names:
+        t = f[:-len(KINDS[k][1])] + KINDS[k][2]; b = read(d + "/" + t)
+        if read(d + "/" + f) != body and (b is None or S.run(KINDS[k][4], input=b, stdout=S.PIPE, stderr=S.DEVNULL).stdout != DATA[:300]): r.append(f)
+    return r
+def call(k, d, names, pre=()): return S.run([*pre, B + "/" + KINDS[k][0][0], *KINDS[k][0][1:], *names], cwd=d, stdout=S.PIPE, stderr=S.PIPE)
+for k in KINDS:
+    names, body = many(k, T, 150); r = call(k, T, names, ["strace", "-f", "-o", W + "/trace"])
+    ok(k + " 150 files", r.returncode == 0 and not any(os.path.exists(T + "/" + f) for f in names) and not kept(k, T, names, body) and len(os.listdir(T)) == 150, r.stderr)
+    seen = {}; order = ""
+    for m in re.finditer(r"^\d+ +([a-z0-9_]+)\(", open(W + "/trace").read(), re.M):
+        seen[m[1]] = seen.get(m[1], 0) + 1; order += {"fsync": "s", "renameat2": "r", "unlinkat": "u"}.get(m[1], "")
+    ok(k + " 150 files: order", re.fullmatch(r"(s+r+su+)+", order), order[:300])
+    for c, m in seen.items():
+        if c in ("execve", "exit_group", "brk", "mmap", "munmap", "rt_sigaction", "rt_sigprocmask", "arch_prctl", "getrandom", "mremap"): continue
+        for i in sorted({1, 2, 30, 63, 64, 65, 66, 100, m // 2, m - 1, m} & set(range(1, m + 1))):
+            for e in ("signal=KILL", "error=EIO", "error=ENOSPC"):
+                names, body = many(k, T, 150); r = call(k, T, names, ["strace", "-f", "-o", "/dev/null", "-e", f"inject={c}:{e}:when={i}"]); lost = kept(k, T, names, body)
+                ok(f"{k} group {c} {i} {e}", not lost and (e == "signal=KILL" or not [f for f in os.listdir(T) if f.startswith(".z")] or c == "unlinkat"), (lost[:5], r.returncode, r.stderr[:200]))
+                if c == "fsync" and e != "signal=KILL": ok(f"{k} group {c} {i} {e}: says so", r.returncode != 0 and r.stderr)
+    names, body = many(k, T, 100); q = S.Popen([B + "/" + KINDS[k][0][0], *KINDS[k][0][1:], *names], cwd=T, stderr=S.PIPE); time.sleep(.01); q.terminate(); q.wait()
+    ok(k + " group terminated", not kept(k, T, names, body) and not [f for f in os.listdir(T) if f.startswith(".z")], os.listdir(T)[:9])
+make(T, "zgzip"); r = S.run([B + "/zgzip", "f", "f"], cwd=T, stderr=S.PIPE); ok("one file twice", whole("zgzip", T) and os.listdir(T) == ["f.gz"] and b"No such file" in r.stderr, r.stderr)
+make(T, "zgzip"); os.link(T + "/f", T + "/g"); r = S.run([B + "/zgzip", "-f", "f", "g"], cwd=T, stderr=S.PIPE); ok("one file under two names", sorted(os.listdir(T)) == ["f.gz", "g.gz"] and whole("zgzip", T), (os.listdir(T), r.stderr))
+make(T, "zgzip -d"); open(T + "/x.gz", "wb").write(S.run(["gzip", "-nc"], input=IN["zgzip -d"], stdout=S.PIPE).stdout); r = S.run([B + "/zgzip", "-d", "x.gz", "./x"], cwd=T, stderr=S.PIPE); ok("what the call itself makes", read(T + "/x") == IN["zgzip -d"], (os.listdir(T), r.stderr))
+make(T, "zgzip"); os.makedirs(T + "/sub"); open(T + "/sub/h", "wb").write(DATA); r = S.run([B + "/zgzip", "-r", "f", ".", "sub"], cwd=T, stderr=S.PIPE); ok("a folder after a file in it", sorted(os.listdir(T)) == ["f.gz", "sub"] and os.listdir(T + "/sub") == ["h.gz"], (os.listdir(T), os.listdir(T + "/sub"), r.stderr)); S.run(["rm", "-r", T + "/sub"])
+# A disk with room for one more file, not for all at once.
+for f in os.listdir(full): os.unlink(full + "/" + f)
+big = os.urandom(3 << 20)
+for i in range(8): open(f"{full}/{i}", "wb").write(big)
+r = S.run([B + "/zgzip", *map(str, range(8))], cwd=full, stderr=S.PIPE); ok("a disk too small for the group", r.returncode == 0 and sorted(os.listdir(full)) == [f"{i}.gz" for i in range(8)], (r.returncode, r.stderr, os.listdir(full)))
+r = S.run(["bash", "-c", "ulimit -n 20; for i in $(seq 60); do echo $i > n$i; done; exec " + B + "/zgzip n*"], cwd=T, stderr=S.PIPE); ok("few open files allowed", r.returncode == 0 and all(os.path.exists(f"{T}/n{i}.gz") and not os.path.exists(f"{T}/n{i}") for i in range(1, 61)), r.stderr[:200])
 for m in (fat, full): S.run(["umount", os.path.dirname(m)])
 print(n, "checks,", bad, "bad; files in", W); sys.exit(bad > 0)

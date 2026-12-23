@@ -6,6 +6,9 @@
 //! disk does it get its name. The original is removed last, and only if the name is on
 //! the disk too, if nothing it carries would go with it, and if it is still the file
 //! that was read. After any failure the original is untouched.
+//!
+//! Waiting for the disk takes longer than all the rest for a small file. So files go
+//! through these steps in groups, each step for the whole group before the next.
 
 const std = @import("std");
 const core = @import("core.zig");
@@ -44,6 +47,8 @@ pub const Job = struct {
     suffix: ?[]const u8 = null,
 
     status: u8 = 0,
+    /// The disk was full while originals that are done with still took up room.
+    crowded: bool = false,
 
     fn fail(j: *Job) void {
         if (j.status != 70) j.status = 1;
@@ -62,11 +67,12 @@ pub const Job = struct {
 
 var in_buf: [128 * 1024]u8 = undefined;
 
-/// The temporary file, which a signal that ends the program has to remove.
-var temporary: ?[]const u8 = null;
+/// The temporary files, which a signal that ends the program has to remove: those of
+/// the group, and last the one being written.
+var temporary: [group_max + 1]?[]const u8 = @splat(null);
 
 fn onSignal(n: c_int) callconv(.c) void {
-    if (temporary) |t| sys.unlinkAt(sys.cwd, t) catch {};
+    for (temporary) |x| if (x) |t| sys.unlinkAt(sys.cwd, t) catch {};
     // The default action again, so that whoever waits learns of the signal.
     const s: u8 = @intCast(n);
     sys.onSignal(s, .default) catch {};
@@ -85,6 +91,7 @@ pub fn run(j: *Job, files: []const []const u8) u8 {
     for (files) |f| {
         if (std.mem.eql(u8, f, "-")) stream(j, 0, j.tool.stdin) else file(j, f);
     }
+    finishGroup(j);
     if (j.to_stdout or files.len == 0) sys.closeChecked(1) catch |e| {
         core.fail(e, "stdout", .{});
         j.fail();
@@ -162,6 +169,11 @@ fn apart(j: *const Job) void {
     if (j.tool.format == .gzip) core.errOut().byte('\n');
 }
 
+/// What finishing the group can cure: it frees room on the disk and open files.
+fn isCrowded(e: sys.Error) bool {
+    return e == error.ENOSPC or e == error.EDQUOT or e == error.EMFILE or e == error.ENFILE;
+}
+
 fn cannotWrite(j: *const Job, e: sys.Error, target: []const u8) void {
     apart(j);
     const std_out = std.mem.eql(u8, target, "stdout");
@@ -173,6 +185,10 @@ fn cannotWrite(j: *const Job, e: sys.Error, target: []const u8) void {
 }
 
 fn explain(j: *Job, e: codec.Error, src: *const codec.Source, sink: *const codec.Sink, name: []const u8, target: []const u8) bool {
+    if (e == error.WriteFailed and group_len > 0 and isCrowded(sink.err.?)) {
+        j.crowded = true;
+        return false;
+    }
     j.fail();
     const n = shown(j, name);
     if (e != error.WriteFailed) apart(j);
@@ -225,7 +241,13 @@ fn file(j: *Job, given: []const u8) void {
     // Following a link would replace the link by a file and leave its target.
     const follow = j.force or j.to_stdout or j.@"test";
     const open: sys.Open = .{ .nonblock = true, .noctty = true, .nofollow = !follow };
-    const fd = sys.open(path, open) catch |first| again: {
+    const fd = sys.open(path, open) catch |missing| again: {
+        // It may be what an earlier operand is turned into.
+        var first = missing;
+        if (group_len > 0 and (first == error.ENOENT or isCrowded(first))) {
+            finishGroup(j);
+            if (sys.open(path, open)) |x| break :again x else |e| first = e;
+        }
         // "gzip -d name" also finds name.gz.
         if (j.tool.format == .gzip and j.decompress and first == error.ENOENT and original(j, path) == null) {
             path = std.mem.concat(core.arena, u8, &.{ given, j.suffix orelse usual(j) }) catch core.oom();
@@ -236,7 +258,8 @@ fn file(j: *Job, given: []const u8) void {
         } else core.fail(first, "{f}", .{core.qf(path)});
         return j.fail();
     };
-    defer sys.close(fd);
+    var mine = true;
+    defer if (mine) sys.close(fd);
     const st = sys.fstat(fd) catch |e| {
         core.fail(e, "{f}", .{core.qf(path)});
         return j.fail();
@@ -281,7 +304,7 @@ fn file(j: *Job, given: []const u8) void {
     if (j.tool.format == .gzip and !j.force and st.mode & (sys.S.ISUID | sys.S.ISGID) != 0) {
         return j.skip("{f} is set-{s}-ID on execution - ignored", .{ core.qf(path), if (st.mode & sys.S.ISUID != 0) "user" else "group" });
     }
-    replace(j, fd, path, target, st);
+    if (replace(j, fd, path, target, st)) mine = false;
 }
 
 fn unknownSuffix(j: *Job, fd: sys.fd_t, path: []const u8) void {
@@ -335,67 +358,230 @@ fn exists(path: []const u8) bool {
     return true;
 }
 
-fn replace(j: *Job, fd: sys.fd_t, path: []const u8, target: []const u8, st: sys.Stat) void {
+/// Make the new file and add it to the group. True if the group now has charge of `fd`.
+fn replace(j: *Job, fd: sys.fd_t, path: []const u8, target: []const u8, first: sys.Stat) bool {
+    var st = first;
+    // One file under two names, or two for one new name, take turns.
+    for (group[0..group_len]) |*i| if (i.st.same(st) or std.mem.eql(u8, i.target, target)) {
+        finishGroup(j);
+        const now = sys.lstat(path) catch |e| {
+            core.fail(e, "{f}", .{core.qf(path)});
+            j.fail();
+            return false;
+        };
+        if (now.isReg() and !now.same(st)) {
+            core.warn("{f}: changed or replaced meanwhile", .{core.qf(path)});
+            j.fail();
+            return false;
+        }
+        // It has one link less, which changes its status time.
+        st = sys.fstat(fd) catch |e| {
+            core.fail(e, "{f}", .{core.qf(path)});
+            j.fail();
+            return false;
+        };
+        break;
+    };
+    if (group_len > 0 and exists(target)) finishGroup(j);
     if (!j.force and exists(target)) {
         if (j.tool.format == .gzip) {
             core.warn("{f} already exists;\tnot overwritten", .{core.qf(target)});
-            return j.skipped();
+            j.skipped();
+            return false;
         }
         if (j.tool.format == .zstd) {
             core.warn("{f} already exists; not overwritten  ", .{core.qf(target)});
         } else core.fail(error.EEXIST, "{f}", .{core.qf(target)});
-        return j.fail();
+        j.fail();
+        return false;
     }
+    var src: codec.Source = .init(fd, &in_buf);
+    var sink: codec.Sink = .{ .fd = undefined };
+    var i = make(j, fd, path, target, st, &src, &sink) orelse again: {
+        if (!j.crowded) return false;
+        // Once the originals of the group are gone there may be room.
+        finishGroup(j);
+        j.crowded = false;
+        _ = sys.seek(fd, 0, .set) catch return false;
+        src = .init(fd, &in_buf);
+        break :again make(j, fd, path, target, st, &src, &sink) orelse return false;
+    };
+    if (j.keep) {
+        // Nothing is removed, so nothing has to wait for the disk.
+        if (place(j, &i, group_max) and j.verbose > 0) report(j, path, target, &src, &sink);
+        return false;
+    }
+    group[group_len] = i;
+    temporary[group_len] = i.temp;
+    temporary[group_max] = null;
+    group_len += 1;
+    group_bytes += src.total + sink.total;
+    // With -v each file is reported when it is done, in the order of the operands.
+    if (j.verbose > 0) {
+        const before = j.status;
+        j.status = 0;
+        finishGroup(j);
+        if (j.status == 0) report(j, path, target, &src, &sink);
+        j.status = if (j.status == 0) before else j.status;
+    } else if (group_len == group_max or group_bytes >= group_size) finishGroup(j);
+    return true;
+}
+
+/// Write the new file under its temporary name, with all that the original carries.
+fn make(j: *Job, fd: sys.fd_t, path: []const u8, target: []const u8, st: sys.Stat, src: *codec.Source, sink: *codec.Sink) ?Item {
     const temp = temporaryName(target);
     const new = sys.open(temp, .{ .mode = .rw, .create = true, .excl = true, .nofollow = true, .perm = 0o600 }) catch |e| {
+        if (group_len > 0 and isCrowded(e)) {
+            j.crowded = true;
+            return null;
+        }
         apart(j);
         core.fail(e, "{f}", .{core.qf(target)});
-        return j.fail();
+        j.fail();
+        return null;
     };
-    temporary = temp;
-    var open_new = true;
+    temporary[group_max] = temp;
     var done = false;
     defer if (!done) {
-        if (open_new) sys.close(new);
+        sys.close(new);
         sys.unlinkAt(sys.cwd, temp) catch {};
-        temporary = null;
-        j.fail();
+        temporary[group_max] = null;
+        if (!j.crowded) j.fail();
     };
 
-    var src: codec.Source = .init(fd, &in_buf);
-    var sink: codec.Sink = .{ .fd = new };
-    if (!transform(j, &src, &sink, path, target, stamp(j, path, st))) return;
+    sink.* = .{ .fd = new };
+    if (!transform(j, src, sink, path, target, stamp(j, path, st))) return null;
 
     // A file still being written to would lose what came after it was read.
-    const after = sys.fstat(fd) catch |e| return core.fail(e, "{f}", .{core.qf(path)});
+    const after = sys.fstat(fd) catch |e| {
+        core.fail(e, "{f}", .{core.qf(path)});
+        return null;
+    };
     if (after.size != st.size or after.mtime.order(st.mtime) != .eq) {
-        return core.warn("{f}: file changed while it was read", .{core.qf(path)});
+        core.warn("{f}: file changed while it was read", .{core.qf(path)});
+        return null;
     }
     if (!j.decompress and !j.keep) {
         // The original is about to go, so prove that it can be had back.
-        verify(new, sink.total, src.total) catch
-            return core.warn("{f}: the compressed file does not decompress; not replaced", .{core.qf(path)});
+        verify(new, sink.total, src.total) catch {
+            core.warn("{f}: the compressed file does not decompress; not replaced", .{core.qf(path)});
+            return null;
+        };
     }
     const lost = carry(fd, new, target, st);
-    // A crash must not find the original gone and the new one still in memory.
-    if (!j.keep) sys.flushDrive(new) catch |e| return core.fail(e, "{f}", .{core.qf(target)});
-    open_new = false;
-    sys.closeChecked(new) catch |e| return core.fail(e, "{f}", .{core.qf(target)});
-
-    sys.renameAt(sys.cwd, temp, sys.cwd, target, if (j.force) .replace else .noreplace) catch |e| switch (e) {
-        error.ENOSYS, error.EINVAL => {
-            // Without a kernel that can refuse, look once more and then rename.
-            if (exists(target)) return core.fail(error.EEXIST, "{f}", .{core.qf(target)});
-            sys.renameAt(sys.cwd, temp, sys.cwd, target, .replace) catch |x| return core.fail(x, "{f}", .{core.qf(target)});
-        },
-        else => return core.fail(e, "{f}", .{core.qf(target)}),
-    };
     done = true;
-    temporary = null;
-    if (!j.keep) {
-        remove(fd, path, target, st, lost) catch return j.fail();
+    return .{ .old = fd, .new = new, .path = path, .temp = temp, .target = target, .st = st, .lost = lost };
+}
+
+// ── Groups ──────────────────────────────────────────────────────────────────
+
+/// A file whose new version is written and has yet to take its place.
+const Item = struct {
+    old: sys.fd_t,
+    new: sys.fd_t,
+    path: []const u8,
+    temp: []const u8,
+    target: []const u8,
+    st: sys.Stat,
+    lost: ?Loss,
+    ok: bool = true,
+    /// The file system that the new file is on.
+    dev: u64 = 0,
+};
+
+/// Each has two files open, and until the group is finished both take up room.
+const group_max = 64;
+const group_size = 32 << 20;
+var group: [group_max]Item = undefined;
+var group_len: usize = 0;
+var group_bytes: u64 = 0;
+
+/// Put the files of the group in place and remove their originals.
+fn finishGroup(j: *Job) void {
+    const g = group[0..group_len];
+    if (g.len == 0) return;
+    syncGroup(j, g);
+    for (g, 0..) |*i, n| if (i.ok) {
+        i.ok = place(j, i, n);
+    };
+    syncNames(j, g);
+    for (g) |*i| {
+        if (i.ok) remove(i.old, i.path, i.target, i.st, i.lost) catch j.fail();
+        sys.close(i.old);
     }
-    if (j.verbose > 0) report(j, path, target, &src, &sink);
+    @memset(temporary[0..g.len], null);
+    group_len = 0;
+    group_bytes = 0;
+}
+
+/// Have the contents of all new files written to the disk. The drive's own memory is
+/// emptied as a whole, so once for each file system is enough, after the last file.
+fn syncGroup(j: *Job, g: []Item) void {
+    for (g) |*i| if (sys.fstat(i.new)) |st| {
+        i.dev = st.dev();
+    } else |_| {};
+    if (g.len > 1) for (g) |i| sys.startWriting(i.new);
+    for (g, 0..) |*i, n| {
+        const last = for (g[n + 1 ..]) |k| {
+            if (k.dev == i.dev) break false;
+        } else true;
+        (if (last) sys.flushDrive(i.new) else sys.fsync(i.new)) catch |e| {
+            // Nobody knows then what of the others is only in the drive's memory.
+            for (g[0 .. n + 1]) |*k| if (k.ok and (k == i or (last and k.dev == i.dev))) {
+                core.fail(e, "{f}", .{core.qf(k.target)});
+                giveUp(j, k);
+            };
+        };
+    }
+}
+
+fn giveUp(j: *Job, i: *Item) void {
+    i.ok = false;
+    j.fail();
+    sys.close(i.new);
+    sys.unlinkAt(sys.cwd, i.temp) catch {};
+}
+
+/// Close a new file and give it its name; its temporary one is number `n`.
+fn place(j: *Job, i: *Item, n: usize) bool {
+    defer temporary[n] = null;
+    const wrong: sys.Error = wrong: {
+        sys.closeChecked(i.new) catch |e| break :wrong e;
+        sys.renameAt(sys.cwd, i.temp, sys.cwd, i.target, if (j.force) .replace else .noreplace) catch |e| switch (e) {
+            error.ENOSYS, error.EINVAL => {
+                // Without a kernel that can refuse, look once more and then rename.
+                if (exists(i.target)) break :wrong error.EEXIST;
+                sys.renameAt(sys.cwd, i.temp, sys.cwd, i.target, .replace) catch |x| break :wrong x;
+            },
+            else => break :wrong e,
+        };
+        return true;
+    };
+    core.fail(wrong, "{f}", .{core.qf(i.target)});
+    sys.unlinkAt(sys.cwd, i.temp) catch {};
+    j.fail();
+    return false;
+}
+
+/// Have the new names written to the disk, for each directory once.
+fn syncNames(j: *Job, g: []Item) void {
+    for (g, 0..) |*i, n| {
+        if (!i.ok) continue;
+        const seen = for (g[0..n]) |k| {
+            if (k.ok and std.mem.eql(u8, directoryOf(k.target), directoryOf(i.target))) break true;
+        } else false;
+        if (seen) continue;
+        syncDirectory(i.target) catch |e| for (g[n..]) |*k| {
+            if (!k.ok or !std.mem.eql(u8, directoryOf(k.target), directoryOf(i.target))) continue;
+            core.fail(e, "{f}: not removed, as {f} may not be on the disk yet", .{ core.qf(k.path), core.qf(k.target) });
+            k.ok = false;
+            j.fail();
+        };
+    }
+}
+
+fn directoryOf(path: []const u8) []const u8 {
+    return if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| path[0 .. i + 1] else ".";
 }
 
 /// Remove the original, now that the new file has its name. Says why if it stays.
@@ -404,10 +590,6 @@ fn remove(fd: sys.fd_t, path: []const u8, target: []const u8, st: sys.Stat, lost
         if (l.why) |e| core.fail(e, "{f}: {s} cannot be kept in {f}; not removed", .{ core.qf(path), l.what, core.qf(target) }) else core.warn("{f}: {f} has no place for its {s}; not removed", .{ core.qf(path), core.qf(target), l.what });
         return error.Kept;
     }
-    syncDirectory(target) catch |e| {
-        core.fail(e, "{f}: not removed, as {f} may not be on the disk yet", .{ core.qf(path), core.qf(target) });
-        return error.Kept;
-    };
     // The name may lead elsewhere by now, or the file have been written to.
     const same = same: {
         const name = sys.statAt(sys.cwd, path, .nofollow) catch break :same false;
@@ -427,8 +609,7 @@ fn remove(fd: sys.fd_t, path: []const u8, target: []const u8, st: sys.Stat, lost
 
 /// Have the name of a new file written to the disk.
 fn syncDirectory(path: []const u8) sys.Error!void {
-    const dir = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| path[0 .. i + 1] else ".";
-    const fd = try sys.open(dir, .{ .directory = true });
+    const fd = try sys.open(directoryOf(path), .{ .directory = true });
     defer sys.close(fd);
     sys.flushDrive(fd) catch |e| switch (e) {
         // Some file systems have no such thing for directories.
@@ -491,6 +672,8 @@ fn temporaryName(target: []const u8) []const u8 {
 
 fn directory(j: *Job, fd: sys.fd_t, path: []const u8) void {
     _ = fd;
+    // Its temporary files are not to be found here.
+    finishGroup(j);
     var names: std.ArrayListUnmanaged([]const u8) = .empty;
     // The whole list first: files appear and vanish here as they are replaced.
     var d = sys.Dir.open(sys.cwd, path, .follow) catch |e| {

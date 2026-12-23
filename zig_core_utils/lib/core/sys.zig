@@ -352,6 +352,14 @@ pub fn flushDir(path: []const u8) Error!void {
     };
 }
 
+/// Have the contents on their way to the disk, without the promise that `fsync` gives.
+/// Where several files are synced after this, the first of them does most for all.
+pub fn startWriting(fd: fd_t) void {
+    if (isHeld(fd) or !is_linux) return;
+    // Wait for what is under way, write, and wait for that: by then all has its place.
+    _ = L.syscall4(.sync_file_range, u(fd), 0, 0, 7);
+}
+
 pub fn fdatasync(fd: fd_t) Error!void {
     if (isHeld(fd)) return error.EBADF;
     _ = try if (is_linux) lx(L.syscall1(.fdatasync, u(fd))) else cx(std.c.fsync(fd));
