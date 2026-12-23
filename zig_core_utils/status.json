@@ -8,9 +8,9 @@
   "files": 0,
   "system": 0,
   "decide": 3,
-  "aarch64_real": 111,
+  "aarch64_real": 117,
   "aarch64_emulated": 1,
-  "aarch64_unknown": 12
+  "aarch64_unknown": 6
  },
  "utilities": [
   {
@@ -396,7 +396,8 @@
      "stderr_only": 1,
      "fail": 0,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     }
    },
    "converted": true,
@@ -550,7 +551,8 @@
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     }
    },
    "converted": true,
@@ -682,12 +684,13 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 122,
-     "pass": 122,
+     "cases": 128,
+     "pass": 128,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     }
    },
    "converted": true,
@@ -1779,12 +1782,13 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 117,
-     "pass": 114,
+     "cases": 121,
+     "pass": 118,
      "stderr_only": 2,
      "fail": 1,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     }
    },
    "converted": true,
@@ -2312,12 +2316,13 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 78,
-     "pass": 78,
+     "cases": 87,
+     "pass": 87,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     }
    },
    "converted": true,
@@ -3242,7 +3247,8 @@
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     }
    },
    "converted": true,
@@ -3700,6 +3706,7 @@
    "decision": null,
    "gaps": [
     "QUOTING_STYLE is ignored",
+    "%m names the mount a file is under, also when that shows part of the same file system; GNU's names the root of the file system then (deliberate)",
     "--cached has no effect",
     "%U and %G consult only /etc/passwd and /etc/group on Linux"
    ]

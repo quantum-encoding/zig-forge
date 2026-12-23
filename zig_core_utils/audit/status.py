@@ -128,7 +128,7 @@ GAPS = {
             "the name staying present while -f replaces it"],
     "zsync": ["not compared with GNU: a file that can only be written, a symbolic link that leads nowhere, closed "
               "standard output"],
-    "zstat": ["QUOTING_STYLE is ignored", "--cached has no effect", "%U and %G consult only /etc/passwd and /etc/group "
+    "zstat": ["QUOTING_STYLE is ignored", "%m names the mount a file is under, also when that shows part of the same file system; GNU's names the root of the file system then (deliberate)", "--cached has no effect", "%U and %G consult only /etc/passwd and /etc/group "
               "on Linux"],
     "zchroot": ["names are looked up only in /etc/passwd and /etc/group"],
     "zchcon": ["not tried on a kernel with SELinux", "contexts are not checked before use"],
