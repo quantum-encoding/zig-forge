@@ -188,7 +188,7 @@ pub fn main(init: std.process.Init) !void {
         return error.CFound;
     }
     var out_buf: [256]u8 = undefined;
-    var out = std.Io.File.stdout().writer(io, &out_buf);
+    var out = std.Io.File.stdout().writerStreaming(io, &out_buf);
     try out.interface.print("no-c-gate: ok ({d} Zig files scanned, {d} ELF files static with no interpreter)\n", .{ scanned, args.items.len - 2 });
     try out.interface.flush();
 }
