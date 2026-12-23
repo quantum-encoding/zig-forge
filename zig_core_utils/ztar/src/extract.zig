@@ -204,9 +204,15 @@ fn goTo(path: []const u8, base: *usize) (sys.Error || error{Told})!sys.fd_t {
             break :made try sys.statAt(dir, here.name, .nofollow);
         };
         if (!isDots(here.name)) {
+            var made_link = false;
             if (clashes(here, path[0..at], st)) return error.Told;
-            if (st.isLink() and usedAsDirectory(here)) return error.ELOOP;
-            use(here, path[0..at], st);
+            if (st.isLink()) if (spelled.get(spelling(here) orelse "")) |was| {
+                if (was == .directory) return error.ELOOP;
+                // Existing files are written there, so no link of the archive's leads to them.
+                if (was == .link_made and c.old == .overwrite) return error.ELOOP;
+                if (was == .link_made) made_link = true;
+            };
+            use(here, path[0..at], st, made_link);
         }
         const how: sys.Open = .{ .directory = true, .nonblock = true, .nofollow = !st.isLink() };
         const next = sys.openAt(dir, here.name, how) catch |e| {
@@ -237,8 +243,9 @@ fn idOf(st: sys.Stat) Id {
 /// where case or the form of accents does not matter, another member can arrive at one
 /// of them by another name, and would destroy it.
 var used: std.AutoHashMapUnmanaged(Id, void) = .empty;
-/// Whether a name, after the number of the directory it is in, was a directory.
-var spelled: std.StringHashMapUnmanaged(bool) = .empty;
+/// What names, each after the number of the directory it is in, stood for.
+const Kind = enum { directory, link_made, other };
+var spelled: std.StringHashMapUnmanaged(Kind) = .empty;
 /// Paths by `folded`, for file systems whose file numbers do not last, such as FAT.
 var similar: std.StringHashMapUnmanaged(std.ArrayListUnmanaged([]const u8)) = .empty;
 
@@ -259,7 +266,7 @@ fn folded(path: []const u8) []const u8 {
 }
 
 /// Remember what is at a name now.
-fn use(at: At, path: []const u8, st: sys.Stat) void {
+fn use(at: At, path: []const u8, st: sys.Stat, made: bool) void {
     if (isDots(at.name)) return;
     used.put(core.arena, idOf(st), {}) catch core.oom();
     const k = spelling(at) orelse return;
@@ -270,15 +277,11 @@ fn use(at: At, path: []const u8, st: sys.Stat) void {
         if (!s.found_existing) s.value_ptr.* = .empty;
         s.value_ptr.append(core.arena, core.dupe(std.mem.trimEnd(u8, path, "/"))) catch core.oom();
     }
-    e.value_ptr.* = st.isDir();
+    e.value_ptr.* = if (st.isDir()) .directory else if (st.isLink() and made) .link_made else .other;
 }
 
 fn useNow(at: At, path: []const u8) void {
-    use(at, path, statOf(at) orelse return);
-}
-
-fn usedAsDirectory(at: At) bool {
-    return spelled.get(spelling(at) orelse return false) orelse false;
+    use(at, path, statOf(at) orelse return, true);
 }
 
 /// Whether what is at a name was made or used by this run under another name only.

@@ -50,6 +50,25 @@ mkdir hx; "$T" -xf h.tar -C hx; is "and whole again" "$(cksum < hx/h)" "$(cksum 
 mkdir m; for i in 1 2 3; do echo "p$i" > m/$i; done; ln m/1 m/4; ln -s 1 m/5; "$T" -cf m.tar --remove-files m; is "originals removed" "$? $([ -e m ] && echo there) $("$T" -tf m.tar | wc -l | tr -d ' ')" "0  6"
 mkdir k; echo p1 > k/1; "$T" -cf k.tar -I false --remove-files k 2>/dev/null; is "kept when the compressor fails" "$? $(cat k/1)" "2 p1"
 
+# What the archive does not hold.
+mark() { if [ "$(uname)" = Darwin ]; then xattr -w user.note text "$1"; else python3 -c 'import os,sys; os.setxattr(sys.argv[1],"user.note",b"text")' "$1" 2>/dev/null; fi; }
+mkdir -p at/tagged; echo 1 > at/plain; echo 2 > at/marked; echo 3 > at/tagged/in
+if mark at/marked && mark at/tagged; then
+  "$T" -cf at.tar --remove-files at 2> at.err; is "files with attributes stay" "$? $(find at | sort | tr '\n' ' ')" "2 at at/marked at/tagged "
+  is "and are named" "$(grep -c 'user.note' at.err)" 2
+else echo "SKIP attributes"; fi
+echo 1 > acl; if { [ "$(uname)" = Darwin ] && chmod +a 'everyone deny execute' acl; } 2>/dev/null || setfacl -m u:12345:r acl 2>/dev/null; then
+  "$T" -cf acl.tar --remove-files acl 2>/dev/null; is "a file with an access list stays" "$? $(cat acl)" "2 1"
+else echo "SKIP access lists"; fi
+if [ "$(uname)" = Darwin ]; then
+  : > fork; xattr -wx com.apple.ResourceFork 5253 fork; "$T" -cf fork.tar --remove-files fork 2>/dev/null; is "a resource fork stays" "$? $(xattr -px com.apple.ResourceFork fork | tr -d ' ')" "2 5253"
+fi
+
+# --overwrite writes into files, but not by way of a link from the archive.
+mkdir ow ow/real owl owl2 owl2/l; echo KEEP > ow/real/f; ln -s real owl/l; echo EVIL > owl2/l/f; echo EVIL > owl2/k; ln -s real/f owl/k
+"$T" -cf ow.tar -C owl l k; "$T" -rf ow.tar -C owl2 l/f k
+"$T" -xf ow.tar --overwrite -C ow 2>/dev/null; is "--overwrite through the archive's link" "$? $(cat ow/real/f)" "2 KEEP"
+
 if [ -n "${CI:-}" ]; then
   D=$(mktemp -d "$CI/ci-XXXXXX"); mkdir up lo; echo ONE > up/Name; echo two > lo/name; "$T" -cf ci.tar -C up Name -C ../lo name
   mkdir "$D/1"; "$T" -xf ci.tar -C "$D/1" 2>/dev/null; is "names that differ by case" "$? $(cat "$D"/1/*)" "2 ONE"

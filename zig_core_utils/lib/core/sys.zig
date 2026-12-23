@@ -63,7 +63,8 @@ const C = struct {
     extern "c" fn ioctl(fd: c_int, req: c_ulong, ...) c_int;
     extern "c" fn fcntl(fd: c_int, cmd: c_int, ...) c_int;
     extern "c" fn fcopyfile(in: c_int, out: c_int, state: ?*anyopaque, flags: u32) c_int;
-    extern "c" fn copyfile(a: [*:0]const u8, b: [*:0]const u8, state: ?*anyopaque, flags: u32) c_int;
+    extern "c" fn copyfile(a: [*:0]const u8, b: ?[*:0]const u8, state: ?*anyopaque, flags: u32) c_int;
+    extern "c" fn listxattr(path: [*:0]const u8, list: [*]u8, len: usize, options: c_int) isize;
     extern "c" fn flistxattr(fd: c_int, list: [*]u8, len: usize, options: c_int) isize;
     extern "c" fn fgetxattr(fd: c_int, name: [*:0]const u8, value: ?[*]u8, len: usize, pos: u32, options: c_int) isize;
     extern "c" fn fsetattrlist(fd: c_int, list: *const AttrList, buf: *const anyopaque, len: usize, options: u32) c_int;
@@ -75,12 +76,12 @@ const C = struct {
 
 fn lx(r: usize) Error!usize {
     const s: isize = @bitCast(r);
-    if (s < 0 and s > -4096) return errno.from(@enumFromInt(@as(u16, @intCast(-s))));
+    if (s < 0 and s > -4096) return errno.from(@fromBackingInt(@intCast(@as(u16, @intCast(-s)))));
     return r;
 }
 
 fn cx(r: anytype) Error!usize {
-    if (r < 0) return errno.from(@enumFromInt(std.c._errno().*));
+    if (r < 0) return errno.from(@fromBackingInt(@intCast(std.c._errno().*)));
     return @intCast(r);
 }
 
@@ -144,7 +145,7 @@ pub const Open = struct {
     perm: u32 = 0o666,
 
     fn bits(o: Open) u32 {
-        var f: u32 = @intFromEnum(o.mode);
+        var f: u32 = @backingInt(o.mode);
         if (is_linux) {
             f |= 0o2000000;
             if (o.create) f |= 0o100;
@@ -305,12 +306,12 @@ pub const Whence = enum(u32) { set = 0, cur = 1, end = 2, data = 3, hole = 4 };
 
 pub fn seek(fd: fd_t, off: i64, whence: Whence) Error!u64 {
     if (isHeld(fd)) return error.EBADF;
-    if (is_linux) return lx(L.syscall3(.lseek, u(fd), @bitCast(off), @intFromEnum(whence)));
+    if (is_linux) return lx(L.syscall3(.lseek, u(fd), @bitCast(off), @backingInt(whence)));
     // Darwin numbers SEEK_HOLE 3 and SEEK_DATA 4.
     const w: c_int = switch (whence) {
         .data => 4,
         .hole => 3,
-        else => |x| @intCast(@intFromEnum(x)),
+        else => |x| @intCast(@backingInt(x)),
     };
     return cx(std.c.lseek(fd, off, w));
 }
@@ -581,7 +582,7 @@ pub fn chmodNoFollowAt(dir: fd_t, path: []const u8, mode: u32) Error!void {
     };
     if (!T.no_fchmodat2) {
         // fchmodat2, Linux 6.6.
-        if (lx(L.syscall4(@enumFromInt(452), u(dir), @intFromPtr(p), mode, AT_NOFOLLOW))) |_| return else |e| {
+        if (lx(L.syscall4(@fromBackingInt(@intCast(452)), u(dir), @intFromPtr(p), mode, AT_NOFOLLOW))) |_| return else |e| {
             // Sandboxes older than the call answer EPERM, but so does the kernel to
             // anyone but the owner: then only the file itself is worth another try.
             if (e == error.EPERM) return chmodByHandle(dir, path, mode, false) catch |x| if (x == error.EOPNOTSUPP) x else e;
@@ -813,6 +814,22 @@ pub fn listAttrs(fd: fd_t, buf: []u8) Error![]u8 {
     return buf[0..n];
 }
 
+/// Like `listAttrs`, by path, of a link itself.
+pub fn listAttrsOf(path: []const u8, buf: []u8) Error![]u8 {
+    var b: PathBuf = undefined;
+    const p = try z(&b, path);
+    const n = try if (is_linux) lx(L.syscall3(.llistxattr, @intFromPtr(p), @intFromPtr(buf.ptr), buf.len)) else cx(C.listxattr(p, buf.ptr, buf.len, 1));
+    return buf[0..n];
+}
+
+/// macOS: whether a file, or a link itself, has an access control list.
+pub fn darwinHasRules(path: []const u8) Error!bool {
+    if (is_linux) return error.ENOSYS;
+    var b: PathBuf = undefined;
+    // Only a report of what would be copied is asked for.
+    return try cx(C.copyfile(try z(&b, path), null, null, 1 << 16 | 1 << 18 | 1)) & 1 != 0;
+}
+
 /// Attributes by handle: Linux only. `darwinAttrs` does the work on macOS.
 pub fn getAttrFd(fd: fd_t, name: [*:0]const u8, buf: []u8) Error![]u8 {
     if (isHeld(fd)) return error.EBADF;
@@ -1027,7 +1044,7 @@ pub fn getcwd(buf: []u8) Error![]u8 {
         return buf[0 .. n - 1];
     }
     const p = std.c.getcwd(buf.ptr, buf.len) orelse
-        return errno.from(@enumFromInt(std.c._errno().*));
+        return errno.from(@fromBackingInt(@intCast(std.c._errno().*)));
     return std.mem.sliceTo(buf, 0)[0..std.mem.len(@as([*:0]u8, @ptrCast(p)))];
 }
 
@@ -1211,7 +1228,7 @@ pub fn kill(pid: pid_t, sig: u32) Error!void {
     _ = try if (is_linux)
         lx(L.syscall2(.kill, u(pid), sig))
     else
-        cx(std.c.kill(pid, @enumFromInt(sig)));
+        cx(std.c.kill(pid, @fromBackingInt(@intCast(sig))));
 }
 
 pub fn getpid() pid_t {
@@ -1370,7 +1387,7 @@ pub const Clock = enum { real, mono };
 pub fn now(clock: Clock) Time {
     var t: KTimespec = undefined;
     if (is_linux) {
-        _ = L.syscall2(.clock_gettime, @intFromEnum(clock), @intFromPtr(&t));
+        _ = L.syscall2(.clock_gettime, @backingInt(clock), @intFromPtr(&t));
     } else {
         var x: std.c.timespec = undefined;
         _ = std.c.clock_gettime(if (clock == .real) .REALTIME else .MONOTONIC, &x);
@@ -1553,7 +1570,7 @@ pub fn onSignal(sig: u32, a: Action) Error!void {
         .mask = std.posix.sigemptyset(),
         .flags = 0,
     };
-    _ = try cx(std.c.sigaction(@enumFromInt(sig), &act, null));
+    _ = try cx(std.c.sigaction(@fromBackingInt(@intCast(sig)), &act, null));
 }
 
 /// Whether the signal was ignored when this program started.
@@ -1564,7 +1581,7 @@ pub fn isIgnored(sig: u32) bool {
         return k.handler == 1;
     }
     var old: std.posix.Sigaction = undefined;
-    _ = cx(std.c.sigaction(@enumFromInt(sig), null, &old)) catch return false;
+    _ = cx(std.c.sigaction(@fromBackingInt(@intCast(sig)), null, &old)) catch return false;
     return @intFromPtr(old.handler.handler) == 1;
 }
 

@@ -290,6 +290,15 @@ fn removeOriginals(least: u64) void {
             c.failure(d.path, "Cannot stat", e);
             continue;
         };
+        var names: [65536]u8 = undefined;
+        const extra = core.attrs.extra(d.path, &names) catch |e| {
+            c.failure(d.path, "Cannot read the attributes", e);
+            continue;
+        };
+        if (extra) |x| {
+            c.problem("{f}: not removed, as the archive does not hold all of it: {s}", .{ c.sh(d.path), x });
+            continue;
+        }
         if (d.st.isDir()) {
             if (!now.isDir() or !now.same(d.st)) {
                 c.problem("{f}: replaced while we read it; not removed", .{c.sh(d.path)});
@@ -340,10 +349,7 @@ fn settle(name: []const u8, least: u64) sys.Error!void {
     const st = try sys.fstat(fd);
     if (archive.self == null or !st.same(archive.self.?) or st.size < @max(least, 1)) return error.EIO;
     if (fd == 1) return;
-    const dir = try sys.open(core.fs.dirName(name), .{ .directory = true });
-    defer sys.close(dir);
-    // Some file systems cannot flush a directory; the file itself is safe by now.
-    sys.flushDrive(dir) catch {};
+    try sys.flushDir(core.fs.dirName(name));
 }
 
 /// Dump a regular file. False when it is not in the archive.

@@ -52,7 +52,8 @@ const help =
     \\      --newer-mtime=DATE         only files whose contents changed since DATE
     \\  -K, --starting-file=MEMBER     begin at MEMBER in the archive
     \\      --occurrence[=1]           only the first member with each name
-    \\      --remove-files             remove files once they are safely in the archive
+    \\      --remove-files             remove files once they are safely in the archive;
+    \\                                   those with attributes it cannot hold stay
     \\      --ignore-failed-read       files that cannot be read are no error
     \\
     \\Compression, found out by itself when reading:
@@ -77,7 +78,8 @@ const help =
     \\  -k, --keep-old-files           an existing file is an error
     \\      --skip-old-files           leave existing files alone
     \\      --keep-newer-files         leave files that are newer than their copy
-    \\      --overwrite                write into existing files
+    \\      --overwrite                write into existing files; if the archive is cut short,
+    \\                                   the file then being written stays damaged
     \\  -U, --unlink-first             remove each file before extracting over it
     \\      --recursive-unlink         directories may be emptied to be replaced
     \\      --no-overwrite-dir         keep the attributes of existing directories
