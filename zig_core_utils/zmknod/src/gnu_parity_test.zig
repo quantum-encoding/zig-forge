@@ -18,7 +18,7 @@ const testing = std.testing;
 const io = testing.io;
 const Io = std.Io;
 
-const zmknod_bin = build_options.zmknod_bin;
+const zmknod_bin = build_options.zmknod_exe;
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/mknod",

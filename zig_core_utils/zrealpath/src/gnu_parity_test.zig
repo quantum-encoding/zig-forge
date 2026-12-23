@@ -17,7 +17,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-const zrealpath_bin = "zig-out/bin/zrealpath";
+const zrealpath_bin = @import("build_options").zrealpath_exe;
 
 // Raw libc bindings — this Zig's std.fs/std.Io.Dir API requires threading an
 // `Io` through every call, which is heavy for a test fixture. libc is simpler
@@ -177,7 +177,7 @@ fn runParity(allocator: std.mem.Allocator, io: std.Io, gnu: []const u8, root: []
     var cwd_buf: [4096]u8 = undefined;
     const cwd_ptr = getcwd(&cwd_buf, cwd_buf.len) orelse return error.NoCwd;
     const cwd = std.mem.span(cwd_ptr);
-    const zbin = try std.fs.path.join(allocator, &.{ cwd, zrealpath_bin });
+    const zbin = try std.fs.path.resolve(allocator, &.{ cwd, zrealpath_bin });
     defer allocator.free(zbin);
 
     var failures: usize = 0;

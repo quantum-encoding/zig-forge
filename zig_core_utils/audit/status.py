@@ -81,6 +81,9 @@ GAPS = {
             "the name staying present while -f replaces it"],
     "zsync": ["not compared with GNU: a file that can only be written, a symbolic link that leads nowhere, closed "
               "standard output"],
+    "zinstall": ["extended attributes and ACLs are not copied", "-o and -g refuse 4294967295, which GNU's takes and "
+                 "ignores (deliberate)", "only /etc/passwd and /etc/group are consulted on Linux"],
+    "zpathchk": ["uses the limits 4096 and 255 for every file system"],
     "zchown": ["only /etc/passwd and /etc/group are consulted on Linux",
                "-v on a dangling link leaves out the old owner, for which GNU prints random numbers"],
     "zchgrp": ["as zchown"],

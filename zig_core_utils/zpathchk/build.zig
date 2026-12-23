@@ -1,42 +1,58 @@
+//! Written by ../lib/convert-build.sh. Links no libc on Linux; see ../GUIDE.md.
 const std = @import("std");
+
+const tool = "zpathchk";
+/// A shell script with the comparison tests, for tools that have no Zig ones.
+const script: ?[]const u8 = null;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // macOS has no stable system call interface, so only there libSystem is used.
+    const libc = target.result.os.tag != .linux;
+    const strip = b.option(bool, "strip", "Leave out symbols and debug information") orelse false;
 
+    const core = b.createModule(.{
+        .root_source_file = b.path("../lib/core/core.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = libc,
+        .strip = strip,
+    });
     const exe = b.addExecutable(.{
-        .name = "zpathchk",
+        .name = tool,
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
-            .link_libc = true,
+            .link_libc = libc,
+            .strip = strip,
+            .imports = &.{.{ .name = "core", .module = core }},
         }),
     });
-
     b.installArtifact(exe);
 
-    // --- tests: externally anchored against GNU coreutils `pathchk` ---
-    const test_mod = b.createModule(.{
+    const run = b.addRunArtifact(exe);
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
+    b.step("run", "Run " ++ tool).dependOn(&run.step);
+
+    // The tests run the built program next to the GNU one and compare results.
+    const step = b.step("test", "Run the GNU comparison tests");
+    if (script) |s| {
+        const c = b.addSystemCommand(&.{"bash"});
+        c.addFileArg(b.path(s));
+        c.addArtifactArg(exe);
+        step.dependOn(&c.step);
+        return;
+    }
+    const options = b.addOptions();
+    options.addOptionPath(tool ++ "_exe", exe.getEmittedBin());
+    const tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/gnu_parity_test.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-    });
-    // Zig 0.17 cannot spell the install path at configure time, so the binary path is
-    // also baked in via build_options (the test falls back to it when ZPATHCHK_BIN is unset).
-    const test_opts = b.addOptions();
-    test_opts.addOptionPath("zpathchk_bin", exe.getEmittedBin());
-    test_mod.addOptions("build_options", test_opts);
-    const tests = b.addTest(.{ .root_module = test_mod });
-    const run_tests = b.addRunArtifact(tests);
-
-    // The test shells out to the freshly-built zpathchk binary. Install it
-    // first and hand the test its absolute path via ZPATHCHK_BIN.
-    const install_exe = b.addInstallArtifact(exe, .{});
-    run_tests.step.dependOn(&install_exe.step);
-    if (@hasDecl(std.Build, "getInstallPath")) run_tests.setEnvironmentVariable("ZPATHCHK_BIN", b.getInstallPath(.bin, "zpathchk"));
-
-    const test_step = b.step("test", "Run GNU-parity tests");
-    test_step.dependOn(&run_tests.step);
+    }) });
+    tests.root_module.addOptions("build_options", options);
+    step.dependOn(&b.addRunArtifact(tests).step);
 }

@@ -243,6 +243,16 @@ pub fn warnCycle(path: []const u8) void {
         "The following directory is part of the cycle:\n  {f}\n", .{core.qf(path)});
 }
 
+/// The -m option of mkfifo and mknod, or null without one. Reports and exits when
+/// it is not a mode or has more than permission bits.
+pub fn nodeMode(text: ?[]const u8) ?u32 {
+    const t = text orelse return null;
+    const m = core.mode.Mode.parse(t) orelse core.die(1, "invalid mode", .{});
+    const r = m.apply(0o666, false, sys.getUmask());
+    if (r & ~@as(u32, 0o777) != 0) core.die(1, "mode must specify only file permission bits", .{});
+    return r;
+}
+
 // ── Owners ──────────────────────────────────────────────────────────────────
 
 /// Owner and group to set or to require; null means either will do. The names are
@@ -569,6 +579,11 @@ pub fn onlyOperands(args: []const []const u8) []const []const u8 {
     return p.operands.items;
 }
 
+/// --context and -Z, on systems without security contexts.
+pub fn context(value: ?[]const u8) void {
+    if (value != null) core.warn("warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel", .{});
+}
+
 /// Append to a file name where the letters X stood: unpredictable, so that no one
 /// can wait at the name.
 pub fn randomName(x: []u8) sys.Error!void {
@@ -685,6 +700,62 @@ pub fn dirName(p: []const u8) []const u8 {
     const k = std.mem.lastIndexOfScalar(u8, t, '/') orelse return ".";
     const d = std.mem.trimEnd(u8, t[0..k], "/");
     return if (d.len == 0) "/" else d;
+}
+
+// ── Making directories ──────────────────────────────────────────────────────
+
+/// The directory a name is in, held open, and the name.
+pub const Place = struct {
+    dir: sys.fd_t,
+    name: []const u8,
+
+    pub fn close(p: Place) void {
+        if (p.dir != sys.cwd) sys.close(p.dir);
+    }
+};
+
+/// Open the directory `path` is in, first making those of its components that are
+/// missing with mode `perm`. `made` hears of each. On failure `bad` is the part of
+/// the path at fault. Links to directories are followed, except for what was just
+/// made here.
+pub fn enter(path: []const u8, perm: u32, made: ?*const fn ([]const u8) void, bad: *[]const u8) sys.Error!Place {
+    const p = std.mem.trimEnd(u8, path, "/");
+    var at = p.len - std.mem.trimStart(u8, p, "/").len;
+    var dir = sys.cwd;
+    bad.* = path;
+    if (at > 0 or path.len > 0 and path[0] == '/') dir = try sys.open("/", .{ .directory = true });
+    if (p.len == 0) return .{ .dir = dir, .name = "." };
+    errdefer if (dir != sys.cwd) sys.close(dir);
+    // `at` is the component being looked at, `base` where the name relative to `dir`
+    // starts: the two part at a directory that may be used but not read.
+    var base = at;
+    while (std.mem.indexOfScalarPos(u8, p, at, '/')) |end| {
+        const name = p[base..end];
+        bad.* = p[0..end];
+        const how: sys.Open = .{ .directory = true, .nonblock = true };
+        const next: sys.Error!sys.fd_t = sys.openAt(dir, name, how) catch |e| next: {
+            if (e != error.ENOENT) break :next e;
+            sys.mkdirAt(dir, name, perm) catch |m| {
+                // Someone else may have made it by now; a link to nowhere has not.
+                if (m == error.EEXIST) break :next sys.openAt(dir, name, how) catch return m;
+                return m;
+            };
+            if (made) |f| f(p[0..end]);
+            var own = how;
+            own.nofollow = true;
+            break :next sys.openAt(dir, name, own);
+        };
+        at = end + (p.len - end) - std.mem.trimStart(u8, p[end..], "/").len;
+        if (next) |fd| {
+            if (dir != sys.cwd) sys.close(dir);
+            dir = fd;
+            base = at;
+        } else |e| {
+            if (e != error.EACCES or !(sys.statAt(dir, name, .follow) catch return e).isDir()) return e;
+        }
+    }
+    bad.* = path;
+    return .{ .dir = dir, .name = p[base..] };
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────────
@@ -830,4 +901,23 @@ test "canonical names and the way between them" {
     try testing.expectEqualStrings(".", relative("/a/b", "/a/b"));
     try testing.expectEqualStrings("../..", relative("/a/b", "/"));
     try testing.expectEqualStrings("a", relative("/", "/a"));
+}
+
+test "missing directories above a name are made, and links among them followed" {
+    const s: Scratch = try .init();
+    defer s.deinit();
+    try sys.mkdirAt(sys.cwd, "d", 0o755);
+    try sys.symlinkAt("d", sys.cwd, "l");
+    try sys.symlinkAt("nowhere", sys.cwd, "dang");
+    try touch("f");
+    var bad: []const u8 = "";
+    const p = try enter("l//x/y/", 0o700, null, &bad);
+    defer p.close();
+    try testing.expectEqualStrings("y", p.name);
+    try sys.mkdirAt(p.dir, p.name, 0o700);
+    try testing.expect((try sys.lstat("d/x/y")).isDir());
+    try testing.expectError(error.ENOTDIR, enter("f/x/y", 0o700, null, &bad));
+    try testing.expectEqualStrings("f", bad);
+    try testing.expectError(error.EEXIST, enter("d/../dang/x", 0o700, null, &bad));
+    try testing.expectEqualStrings("d/../dang", bad);
 }

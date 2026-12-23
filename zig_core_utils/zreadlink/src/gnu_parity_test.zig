@@ -31,7 +31,7 @@ const Io = std.Io;
 // `std.testing.io` is the ready-to-use threaded instance.
 const io = std.testing.io;
 
-const zreadlink_path: []const u8 = build_options.zreadlink_path;
+const zreadlink_path: []const u8 = build_options.zreadlink_exe;
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/readlink",

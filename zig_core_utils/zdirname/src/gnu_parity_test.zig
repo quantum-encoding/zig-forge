@@ -18,7 +18,7 @@ const Io = std.Io;
 const Dir = Io.Dir;
 const File = Io.File;
 
-const zdirname_bin: []const u8 = build_options.zdirname_bin;
+const zdirname_bin: []const u8 = build_options.zdirname_exe;
 
 // A process-wide Threaded io backed by the page allocator so spawn's internal
 // bookkeeping is not mis-reported as a test-owned leak.

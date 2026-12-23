@@ -106,7 +106,7 @@ test "zbasename matches GNU basename across representative inputs" {
     var threaded = Io.Threaded.init(allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const zpath = build_options.zbasename_path;
+    const zpath = build_options.zbasename_exe;
     const gnu = findGnu(allocator, io);
 
     var failures: usize = 0;

@@ -1,74 +1,58 @@
+//! Written by ../lib/convert-build.sh. Links no libc on Linux; see ../GUIDE.md.
 const std = @import("std");
+
+const tool = "zmkdir";
+/// A shell script with the comparison tests, for tools that have no Zig ones.
+const script: ?[]const u8 = null;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // macOS has no stable system call interface, so only there libSystem is used.
+    const libc = target.result.os.tag != .linux;
+    const strip = b.option(bool, "strip", "Leave out symbols and debug information") orelse false;
 
-    // Main zmkdir executable
+    const core = b.createModule(.{
+        .root_source_file = b.path("../lib/core/core.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = libc,
+        .strip = strip,
+    });
     const exe = b.addExecutable(.{
-        .name = "zmkdir",
+        .name = tool,
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
-            .link_libc = true,
+            .link_libc = libc,
+            .strip = strip,
+            .imports = &.{.{ .name = "core", .module = core }},
         }),
     });
-    exe.root_module.addAnonymousImport("cstat", .{
-        .root_source_file = b.path("../lib/core/cstat.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-    });
-
     b.installArtifact(exe);
 
-    // Run command
-    const run_cmd = b.addRunArtifact(exe);
-    run_cmd.step.dependOn(b.getInstallStep());
-    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run_cmd.addPassthruArgs() else if (b.args) |args| run_cmd.addArgs(args);
+    const run = b.addRunArtifact(exe);
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
+    b.step("run", "Run " ++ tool).dependOn(&run.step);
 
-    const run_step = b.step("run", "Run zmkdir");
-    run_step.dependOn(&run_cmd.step);
-
-    // Unit tests
-    const unit_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-
-    const run_unit_tests = b.addRunArtifact(unit_tests);
-    const test_step = b.step("test", "Run unit tests");
-    test_step.dependOn(&run_unit_tests.step);
-
-    // GNU-parity tests: diff zmkdir's live output against the real GNU
-    // coreutils `mkdir` binary. These need the built executable's path,
-    // exposed via a build_options module (`zmkdir_bin`). The LazyPath
-    // dependency also guarantees the exe is built before the tests run.
-    const parity_opts = b.addOptions();
-    parity_opts.addOptionPath("zmkdir_bin", exe.getEmittedBin());
-
-    const parity_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/gnu_parity_test.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    parity_tests.root_module.addImport("build_options", parity_opts.createModule());
-
-    const run_parity_tests = b.addRunArtifact(parity_tests);
-    test_step.dependOn(&run_parity_tests.step);
-    // The tests compile parts of the program and need the same module.
-    for ([_]*std.Build.Module{ unit_tests.root_module, parity_tests.root_module }) |m| m.addAnonymousImport("cstat", .{
-        .root_source_file = b.path("../lib/core/cstat.zig"),
+    // The tests run the built program next to the GNU one and compare results.
+    const step = b.step("test", "Run the GNU comparison tests");
+    if (script) |s| {
+        const c = b.addSystemCommand(&.{"bash"});
+        c.addFileArg(b.path(s));
+        c.addArtifactArg(exe);
+        step.dependOn(&c.step);
+        return;
+    }
+    const options = b.addOptions();
+    options.addOptionPath(tool ++ "_exe", exe.getEmittedBin());
+    const tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/gnu_parity_test.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-    });
+    }) });
+    tests.root_module.addOptions("build_options", options);
+    step.dependOn(&b.addRunArtifact(tests).step);
 }
