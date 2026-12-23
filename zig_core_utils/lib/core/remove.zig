@@ -167,6 +167,13 @@ pub const Remover = struct {
             d.deinit();
             return false;
         }) |x| names.append(a, a.dupe(u8, x.name) catch core.oom()) catch core.oom();
+        // These go by themselves with the file they belong to, and that one would seem
+        // changed without them.
+        if (r.o.moved != null) std.mem.sort([]const u8, names.items, {}, struct {
+            fn less(_: void, x: []const u8, y: []const u8) bool {
+                return core.moved.companionOf(x) == null and core.moved.companionOf(y) != null;
+            }
+        }.less);
         l.names = names.items;
         if (l.names.len > 0 and !r.agree(dir, name, st, .descend)) {
             l.mem.deinit();

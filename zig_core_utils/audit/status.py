@@ -90,7 +90,6 @@ GAPS = {
             "attributes that the other file system cannot hold are left out with a warning", "kill -9 during a copy leaves a file named .zmv-*",
             "network disks have not been tried",
             "from FAT, a file whose number changes in the moment it is looked at stays although its copy arrived; the status is 1",
-            "on macOS, a folder on exFAT with files named ._* beside those they belong to is refused and stays",
             "on macOS, not tried with iCloud files whose contents are not on the disk"],
     "zrm": ["rm -r LINK/ is refused where GNU empties the directory the link names (deliberate)"],
     "zid": ["only /etc/passwd and /etc/group are consulted on Linux"],

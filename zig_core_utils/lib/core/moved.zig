@@ -20,6 +20,8 @@ pub const Item = struct {
     /// It had changed so shortly before that one more change could carry the same
     /// time: clocks of file systems tick every few milliseconds, FAT's every 2 seconds.
     recent: bool = false,
+    /// It holds the attributes of the file beside it, which went with that file.
+    companion: bool = false,
 };
 
 pub const Moved = struct {
@@ -46,6 +48,7 @@ pub const Moved = struct {
         // What is inside a directory is checked by itself. Another number means that it
         // was replaced, or is the copy; another device, that something is mounted there.
         if (st.isDir()) return if (st.same(i.st) or (st.dev() == i.st.dev() and m.renumbered(path))) .copied else .changed;
+        if (i.companion) return if (unchanged(i.st, st)) .copied else .changed;
         if (st.same(i.st)) {
             const quiet = st.ctime.order(i.st.ctime) == .eq or m.touched.contains(idOf(st));
             if (!quiet or !unchanged(i.st, st)) return .changed;
@@ -89,7 +92,7 @@ pub fn takeAway(dir: sys.fd_t, name: []const u8, st: Stat) sys.Error!bool {
     // In the same directory, as `name` can be a path.
     const folder = name[0..if (std.mem.lastIndexOfScalar(u8, name, '/')) |k| k + 1 else 0];
     var b: [4096]u8 = undefined;
-    const aside = std.fmt.bufPrint(&b, "{s}.zmv-old-{x}", .{ folder, std.mem.readInt(u64, &r, .little) }) catch return error.ENAMETOOLONG;
+    const aside = std.fmt.bufPrint(&b, "{s}.{s}-old-{x}", .{ folder, core.name, std.mem.readInt(u64, &r, .little) }) catch return error.ENAMETOOLONG;
     try sys.renameAt(dir, name, dir, aside, .replace);
     const same = if (sys.statAt(dir, aside, .nofollow)) |now| now.same(st) and unchanged(now, st) else |_| false;
     const e: ?sys.Error = if (same) (if (sys.unlinkAt(dir, aside)) |_| return true else |x| x) else null;
@@ -107,6 +110,131 @@ fn putBack(dir: sys.fd_t, from: []const u8, to: []const u8) sys.Error!void {
         if (sys.statAt(dir, to, .nofollow)) |_| return error.EEXIST else |x| if (x != error.ENOENT) return x;
         return sys.renameAt(dir, from, dir, to, .replace);
     };
+}
+
+/// Where a file system has no place for extended attributes, macOS keeps those of
+/// "f", with its resource fork, in a file "._f" beside it, and shows them as f's own.
+pub fn companionOf(name: []const u8) ?[]const u8 {
+    if (sys.is_linux or name.len < 3 or !std.mem.startsWith(u8, name, "._")) return null;
+    return name[2..];
+}
+
+/// Whether all that is in `path` shows as attributes of the file `owner` it belongs
+/// to, and so travels with that. macOS hides what it does not understand, and others
+/// may write such files too; those are files like any other.
+pub fn holdsAttributes(path: []const u8, owner: []const u8) bool {
+    const fd = sys.open(path, .{ .nofollow = true, .nonblock = true }) catch return false;
+    defer sys.close(fd);
+    const st = sys.fstat(fd) catch return false;
+    if (!st.isReg() or st.size > 64 << 20) return false;
+    const b = std.heap.page_allocator.alloc(u8, @intCast(st.size)) catch return false;
+    defer std.heap.page_allocator.free(b);
+    if ((sys.readFull(fd, b) catch return false) != b.len) return false;
+    const f = sys.open(owner, .{ .nofollow = true, .nonblock = true }) catch return false;
+    defer sys.close(f);
+    var list: [65536]u8 = undefined;
+    const names = sys.listAttrs(f, &list) catch return false;
+    return allShown(b, names, struct {
+        file: sys.fd_t,
+        fn size(x: @This(), name: [*:0]const u8) ?usize {
+            return sys.attrSize(x.file, name) catch null;
+        }
+    }{ .file = f });
+}
+
+/// `b` is an AppleDouble file: entries for Finder information, with the attributes
+/// behind it, and for a resource fork. `names` are those shown, each ending in a zero.
+fn allShown(b: []const u8, names: []const u8, shown: anytype) bool {
+    const S = struct {
+        fn int(comptime T: type, x: []const u8, at: usize) ?T {
+            if (at > x.len or x.len - at < @sizeOf(T)) return null;
+            return std.mem.readInt(T, x[at..][0..@sizeOf(T)], .big);
+        }
+        fn has(all: []const u8, name: []const u8) bool {
+            var it = std.mem.splitScalar(u8, all, 0);
+            while (it.next()) |n| if (std.mem.eql(u8, n, name)) return true;
+            return false;
+        }
+    };
+    if (S.int(u32, b, 0) != 0x00051607 or S.int(u32, b, 4) != 0x00020000) return false;
+    const n = S.int(u16, b, 24) orelse return false;
+    for (0..n) |i| {
+        const e = 26 + 12 * i;
+        const id = S.int(u32, b, e) orelse return false;
+        const at = S.int(u32, b, e + 4) orelse return false;
+        const len = S.int(u32, b, e + 8) orelse return false;
+        if (at > b.len or b.len - at < len) return false;
+        const data = b[at..][0..len];
+        switch (id) {
+            2 => {
+                // macOS puts a fork that says it is blank where there is none.
+                const blank = len == 0 or (len == 286 and std.mem.startsWith(u8, data[16..], "This resource fork intentionally left blank"));
+                if (!blank and shown.size("com.apple.ResourceFork") != len) return false;
+            },
+            9 => {
+                if (len < 32) return false;
+                if (!std.mem.allEqual(u8, data[0..32], 0) and !S.has(names, "com.apple.FinderInfo")) return false;
+                if (len == 32) continue;
+                // Two bytes of padding, then the list of attributes.
+                if (S.int(u32, data, 34) != 0x41545452) return false;
+                const count = S.int(u16, data, 68) orelse return false;
+                var p: usize = 70;
+                for (0..count) |_| {
+                    const size = S.int(u32, data, p + 4) orelse return false;
+                    const l = S.int(u8, data, p + 10) orelse return false;
+                    if (l < 2 or data.len - (p + 11) < l) return false;
+                    const name = data[p + 11 ..][0 .. l - 1];
+                    if (data[p + 11 + l - 1] != 0 or !S.has(names, name)) return false;
+                    if (shown.size(@ptrCast(name.ptr)) != size) return false;
+                    p = std.mem.alignForward(usize, p + 11 + l + at, 4) - at;
+                }
+            },
+            else => return false,
+        }
+    }
+    return true;
+}
+
+test "a ._ file travels with its file only if that shows all it holds" {
+    const Shown = struct {
+        sizes: []const struct { []const u8, usize },
+        fn size(x: @This(), name: [*:0]const u8) ?usize {
+            for (x.sizes) |s| if (std.mem.eql(u8, s[0], std.mem.span(name))) return s[1];
+            return null;
+        }
+    };
+    // As macOS writes it: entry 9 at 50, entry 2 behind it, one attribute of 5 bytes.
+    var b: [400]u8 = @splat(0);
+    const w = struct {
+        fn put(x: []u8, at: usize, v: anytype) void {
+            std.mem.writeInt(@TypeOf(v), x[at..][0..@sizeOf(@TypeOf(v))], v, .big);
+        }
+    }.put;
+    w(&b, 0, @as(u32, 0x00051607));
+    w(&b, 4, @as(u32, 0x00020000));
+    w(&b, 24, @as(u16, 2));
+    for ([_]u32{ 9, 50, 330, 2, 380, 0 }, 0..) |v, i| w(&b, 26 + 4 * i, v);
+    @memcpy(b[84..88], "ATTR");
+    w(&b, 118, @as(u16, 1));
+    w(&b, 124, @as(u32, 5));
+    w(&b, 130, @as(u8, 9));
+    @memcpy(b[131..139], "user.tag");
+    const all: Shown = .{ .sizes = &.{.{ "user.tag", 5 }} };
+    try std.testing.expect(allShown(&b, "user.tag\x00", all));
+    try std.testing.expect(!allShown(&b, "", all));
+    try std.testing.expect(!allShown(&b, "user.tag\x00", Shown{ .sizes = &.{.{ "user.tag", 4 }} }));
+    // Finder information, then a fork, that nobody is told of.
+    b[50] = 'T';
+    try std.testing.expect(!allShown(&b, "user.tag\x00", all));
+    b[50] = 0;
+    w(&b, 46, @as(u32, 7));
+    try std.testing.expect(!allShown(&b, "user.tag\x00", all));
+    w(&b, 46, @as(u32, 0));
+    // An unknown entry, a cut file, and something else.
+    w(&b, 38, @as(u32, 5));
+    try std.testing.expect(!allShown(&b, "user.tag\x00", all));
+    try std.testing.expect(!allShown(b[0..100], "user.tag\x00", all));
+    try std.testing.expect(!allShown("text", "", all));
 }
 
 /// Whether two looks at a file agree on everything that a change would show in,

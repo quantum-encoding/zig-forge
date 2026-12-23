@@ -813,6 +813,13 @@ pub fn listAttrs(fd: fd_t, buf: []u8) Error![]u8 {
     return buf[0..n];
 }
 
+/// How long the value of an attribute is: macOS only.
+pub fn attrSize(fd: fd_t, name: [*:0]const u8) Error!usize {
+    if (isHeld(fd)) return error.EBADF;
+    if (is_linux) return error.ENOSYS;
+    return cx(C.fgetxattr(fd, name, null, 0, 0, 0));
+}
+
 /// Attributes by handle: Linux only. `darwinAttrs` does the work on macOS.
 pub fn getAttrFd(fd: fd_t, name: [*:0]const u8, buf: []u8) Error![]u8 {
     if (isHeld(fd)) return error.EBADF;
@@ -832,13 +839,21 @@ pub fn dropAttrFd(fd: fd_t, name: [*:0]const u8) Error!void {
     _ = try lx(L.syscall2(.fremovexattr, u(fd), @intFromPtr(name)));
 }
 
+var nothing: [65536]u8 = undefined;
+
 /// macOS: copy extended attributes, or with `rules` the access control list, the
 /// flags a user may set and with `date` the creation date. False when `out` cannot have them.
 pub fn darwinAttrs(in: fd_t, out: fd_t, rules: bool, date: bool) Error!bool {
     if (is_linux) return error.ENOSYS;
     if (isHeld(in) or isHeld(out)) return error.EBADF;
     if (!rules) {
-        _ = cx(C.fcopyfile(in, out, null, 4)) catch |e| if (e == error.EOPNOTSUPP) return false else return e;
+        _ = cx(C.fcopyfile(in, out, null, 4)) catch |e| switch (e) {
+            error.EOPNOTSUPP => return false,
+            // On exFAT, for a file beside which something else has the name under
+            // which its attributes would be.
+            error.ENODATA => if (listAttrs(in, &nothing)) |_| return e else |x| return if (x == error.ENODATA) true else e,
+            else => return e,
+        };
         // Not every attribute that is left out makes the call above fail.
         var list: [65536]u8 = undefined;
         var it = std.mem.splitScalar(u8, try listAttrs(in, &list), 0);

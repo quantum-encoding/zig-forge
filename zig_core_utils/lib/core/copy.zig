@@ -95,7 +95,7 @@ pub const Copier = struct {
     const Linked = struct { path: []const u8, op: u32, st: Stat };
     const Made = struct { op: u32, src: Id };
     const Stage = struct { temp: []const u8, final: []const u8 };
-    const Took = struct { src: []const u8, dst: []const u8, st: Stat };
+    const Took = struct { src: []const u8, dst: []const u8, st: Stat, companion: bool = false };
 
     pub fn init(o: Options) Copier {
         return .{ .o = o, .umask = sys.getUmask() };
@@ -471,7 +471,7 @@ pub const Copier = struct {
             var now = t.st;
             if (t.st.isDir()) {
                 sys.flushDir(t.dst) catch |e| return c.failed(e, "error writing {f}", .{core.qa(final)});
-            } else if (!t.st.isReg()) {
+            } else if (!t.st.isReg() or t.companion) {
                 now = sys.lstat(t.src) catch |e| return c.failed(e, "cannot stat {f}", .{core.qa(t.src)});
                 if (!c.quiet(t.src, now, t.st)) return c.changed(t.src);
             } else if (if (t.st.nlink > 1) checked.get(idOf(t.st)) else null) |x| {
@@ -494,7 +494,7 @@ pub const Copier = struct {
                 if (!equal) return c.refuse("copy of {f} differs from it; the original is kept", .{core.qa(t.src)});
                 checked.put(core.arena, idOf(now), now) catch core.oom();
             }
-            c.taken.put(t.src, .{ .st = now, .dst = final });
+            c.taken.put(t.src, .{ .st = now, .dst = final, .companion = t.companion });
         }
         return true;
     }
@@ -610,7 +610,10 @@ pub const Copier = struct {
     }
 
     fn carryFd(c: *Copier, src: []const u8, in: sys.fd_t, out: sys.fd_t, part: attrs.Part) bool {
-        const all = attrs.copy(in, out, part) catch |e|
+        const all = attrs.copy(in, out, part) catch |e| if (e == error.EPERM and moved.companionOf(baseName(src)) != null)
+            // macOS gives a file with such a name no attributes of its own.
+            true
+        else
             return c.failed(e, "cannot copy the attributes of {f}{s}", .{ core.qa(src), if (c.o.move) "; the original is kept" else "" });
         if (!all) c.lost = c.lost orelse src;
         return true;
@@ -730,6 +733,21 @@ pub const Copier = struct {
                     // Another mount leads from the destination back into the source.
                     c.into_self = true;
                     return c.refuse("cannot move a directory, {f}, into itself, {f}", .{ core.qa(c.top_src), core.qa(g.final) });
+                };
+                if (moved.companionOf(n.s)) |of| if (c.stage != null) {
+                    const p = core.join(src, n.s);
+                    const beside = for (names.items) |o| {
+                        if (std.mem.eql(u8, o.s, of)) break true;
+                    } else false;
+                    if (beside and c.taken.renumbered(p) and moved.holdsAttributes(p, core.join(src, of))) {
+                        // The file it belongs to takes along what it holds.
+                        const x = sys.lstat(p) catch |e| {
+                            good = c.failed(e, "cannot stat {f}", .{core.qa(p)});
+                            continue;
+                        };
+                        c.list.append(core.arena, .{ .src = p, .dst = core.join(dst, n.s), .st = x, .companion = true }) catch core.oom();
+                        continue;
+                    }
                 };
                 if (!c.one(core.join(src, n.s), core.join(dst, n.s), false, dev, &here)) good = false;
                 if (c.into_self) return false;
