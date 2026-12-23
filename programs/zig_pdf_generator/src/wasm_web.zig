@@ -25,6 +25,7 @@
 //! On failure the generate fns return 0; read zigpdf_get_error() for the reason.
 
 const std = @import("std");
+const jv = @import("jv.zig");
 
 const invoice = @import("invoice.zig");
 const json_parser = @import("json.zig");
@@ -88,8 +89,8 @@ const pdf_form_reader = @import("pdf_form_reader.zig");
 /// error with zigpdf_get_error() saying why.
 export fn zigpdf_read_form_fields(pdf_ptr: [*]const u8, pdf_len: usize, output_len: *usize) ?[*]u8 {
     const json = pdf_form_reader.readFormFieldsJson(wasm_allocator, pdf_ptr[0..pdf_len]) catch |err| {
-        var buf: [128]u8 = undefined;
-        setLastError(std.fmt.bufPrint(&buf, "Form field read error: {s}", .{@errorName(err)}) catch "Form field read error");
+        var buf: [256]u8 = undefined;
+        setLastError(std.fmt.bufPrint(&buf, "Form field read error: {s}", .{jv.describe(err)}) catch "Form field read error");
         return null;
     };
     output_len.* = json.len;
@@ -111,8 +112,8 @@ export fn zigpdf_generate_presentation(json_ptr: [*]const u8, json_len: usize, o
     const json_slice = json_ptr[0..json_len];
     if (!validateUtf8(json_slice)) return null;
     const pdf_bytes = presentation.generatePresentationFromJson(wasm_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        setLastError(std.fmt.bufPrint(&buf, "Presentation error: {s}", .{@errorName(err)}) catch "Presentation error");
+        var buf: [256]u8 = undefined;
+        setLastError(std.fmt.bufPrint(&buf, "Presentation error: {s}", .{jv.describe(err)}) catch "Presentation error");
         return null;
     };
     output_len.* = pdf_bytes.len;
@@ -126,8 +127,8 @@ export fn zigpdf_generate_beacon_solar_report(json_ptr: [*]const u8, json_len: u
     const json_slice = json_ptr[0..json_len];
     if (!validateUtf8(json_slice)) return null;
     const pdf_bytes = beacon_solar_report.generateCrgSolarReportFromJson(wasm_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        setLastError(std.fmt.bufPrint(&buf, "Beacon report error: {s}", .{@errorName(err)}) catch "Beacon report error");
+        var buf: [256]u8 = undefined;
+        setLastError(std.fmt.bufPrint(&buf, "Beacon report error: {s}", .{jv.describe(err)}) catch "Beacon report error");
         return null;
     };
     output_len.* = pdf_bytes.len;
@@ -140,8 +141,8 @@ export fn zigpdf_generate_health_report(json_ptr: [*]const u8, json_len: usize, 
     const json_slice = json_ptr[0..json_len];
     if (!validateUtf8(json_slice)) return null;
     const pdf_bytes = website_health_report.generateWebsiteHealthReportFromJson(wasm_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        setLastError(std.fmt.bufPrint(&buf, "Health report error: {s}", .{@errorName(err)}) catch "Health report error");
+        var buf: [256]u8 = undefined;
+        setLastError(std.fmt.bufPrint(&buf, "Health report error: {s}", .{jv.describe(err)}) catch "Health report error");
         return null;
     };
     output_len.* = pdf_bytes.len;
@@ -153,15 +154,15 @@ export fn zigpdf_generate_invoice(json_ptr: [*]const u8, json_len: usize, output
     const json_slice = json_ptr[0..json_len];
     if (!validateUtf8(json_slice)) return null;
     const data = json_parser.parseInvoiceJson(wasm_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const detail = json_parser.describeInvoiceError(err) orelse @errorName(err);
+        var buf: [256]u8 = undefined;
+        const detail = json_parser.describeInvoiceError(err) orelse jv.describe(err);
         setLastError(std.fmt.bufPrint(&buf, "JSON parse error: {s}", .{detail}) catch "JSON parse error");
         return null;
     };
     defer json_parser.freeInvoiceData(wasm_allocator, &data);
     const pdf_bytes = invoice.generateInvoice(wasm_allocator, data) catch |err| {
-        var buf: [128]u8 = undefined;
-        setLastError(std.fmt.bufPrint(&buf, "PDF generation error: {s}", .{@errorName(err)}) catch "PDF generation error");
+        var buf: [256]u8 = undefined;
+        setLastError(std.fmt.bufPrint(&buf, "PDF generation error: {s}", .{jv.describe(err)}) catch "PDF generation error");
         return null;
     };
     output_len.* = pdf_bytes.len;
@@ -173,8 +174,8 @@ export fn zigpdf_generate_proposal(json_ptr: [*]const u8, json_len: usize, outpu
     const json_slice = json_ptr[0..json_len];
     if (!validateUtf8(json_slice)) return null;
     const pdf_bytes = proposal.generateProposalFromJson(wasm_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        setLastError(std.fmt.bufPrint(&buf, "Proposal error: {s}", .{@errorName(err)}) catch "Proposal error");
+        var buf: [256]u8 = undefined;
+        setLastError(std.fmt.bufPrint(&buf, "Proposal error: {s}", .{jv.describe(err)}) catch "Proposal error");
         return null;
     };
     output_len.* = pdf_bytes.len;
@@ -186,8 +187,8 @@ export fn zigpdf_generate_clean_quote(json_ptr: [*]const u8, json_len: usize, ou
     const json_slice = json_ptr[0..json_len];
     if (!validateUtf8(json_slice)) return null;
     const pdf_bytes = clean_quote.generateCleanQuoteFromJson(wasm_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        setLastError(std.fmt.bufPrint(&buf, "Clean quote error: {s}", .{@errorName(err)}) catch "Clean quote error");
+        var buf: [256]u8 = undefined;
+        setLastError(std.fmt.bufPrint(&buf, "Clean quote error: {s}", .{jv.describe(err)}) catch "Clean quote error");
         return null;
     };
     output_len.* = pdf_bytes.len;
@@ -199,8 +200,8 @@ export fn zigpdf_generate_letter(json_ptr: [*]const u8, json_len: usize, output_
     const json_slice = json_ptr[0..json_len];
     if (!validateUtf8(json_slice)) return null;
     const pdf_bytes = letter.generateLetterFromJson(wasm_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        setLastError(std.fmt.bufPrint(&buf, "Letter error: {s}", .{@errorName(err)}) catch "Letter error");
+        var buf: [256]u8 = undefined;
+        setLastError(std.fmt.bufPrint(&buf, "Letter error: {s}", .{jv.describe(err)}) catch "Letter error");
         return null;
     };
     output_len.* = pdf_bytes.len;
@@ -214,13 +215,13 @@ export fn zigpdf_generate_letter(json_ptr: [*]const u8, json_len: usize, output_
 
 fn setLegendError(err: legend_letter.Error, diag: *const legend_letter.Diagnostic) void {
     var buf: [256]u8 = undefined;
-    const detail = if (diag.len > 0) diag.text() else @errorName(err);
+    const detail = if (diag.len > 0) diag.text() else jv.describe(err);
     setLastError(std.fmt.bufPrint(&buf, "Legend letter: {s}", .{detail}) catch "Legend letter error");
 }
 
 fn setSolarLetterError(err: solar_letter.Error, diag: *const solar_letter.Diagnostic) void {
     var buf: [256]u8 = undefined;
-    const detail = if (diag.len > 0) diag.text() else @errorName(err);
+    const detail = if (diag.len > 0) diag.text() else jv.describe(err);
     setLastError(std.fmt.bufPrint(&buf, "Solar letter: {s}", .{detail}) catch "Solar letter error");
 }
 
@@ -289,7 +290,7 @@ comptime {
 
 fn setDocxError(err: docx_bridge.Error, diag: *const docx_bridge.Diagnostic) void {
     var buf: [256]u8 = undefined;
-    const detail = if (diag.len > 0) diag.text() else @errorName(err);
+    const detail = if (diag.len > 0) diag.text() else jv.describe(err);
     setLastError(std.fmt.bufPrint(&buf, "DOCX: {s}", .{detail}) catch "DOCX error");
 }
 
@@ -332,8 +333,8 @@ export fn zigpdf_generate_order_email(json_ptr: [*]const u8, json_len: usize, ou
     const json_slice = json_ptr[0..json_len];
     if (!validateUtf8(json_slice)) return null;
     const envelope = order_email.generateFromJson(wasm_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        setLastError(std.fmt.bufPrint(&buf, "Order email error: {s}", .{@errorName(err)}) catch "Order email error");
+        var buf: [256]u8 = undefined;
+        setLastError(std.fmt.bufPrint(&buf, "Order email error: {s}", .{jv.describe(err)}) catch "Order email error");
         return null;
     };
     output_len.* = envelope.len;

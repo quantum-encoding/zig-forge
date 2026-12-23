@@ -162,6 +162,18 @@ void zigpdf_free(uint8_t* ptr, size_t len);
 const char* zigpdf_get_error(void);
 
 /**
+ * @brief Refuse local files named in a document's JSON, for this process.
+ *
+ * Several fields take an image as base64, a data: URL or a file path. A server
+ * that renders JSON it was sent should call this once at start: from then on no
+ * such field, however deeply nested, opens a file or reveals whether one
+ * exists. A document naming a file fails, and zigpdf_get_error() says so.
+ * Base64 and data: URLs still work. It cannot be undone. The *_to_file
+ * functions, whose path comes from the caller, are unaffected.
+ */
+void zigpdf_refuse_local_files(void);
+
+/**
  * @brief Get library version string
  *
  * @return Null-terminated version string (e.g., "1.0.0")

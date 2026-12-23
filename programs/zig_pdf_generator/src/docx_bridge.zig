@@ -24,6 +24,7 @@
 //! accepts full-width braces. Text outside tags is left as written.
 
 const std = @import("std");
+const jv = @import("jv.zig");
 const zdocx = @import("zig_docx");
 const zl = @import("zig_legend");
 const markdown = @import("markdown.zig");
@@ -642,7 +643,7 @@ pub fn docxToLetter(allocator: std.mem.Allocator, bytes: []const u8, letter_json
     return markdown.generateLetter(allocator, in) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => {
-            diag.set("letter layout failed: {s}", .{@errorName(err)});
+            diag.set("letter layout failed: {s}", .{jv.describe(err)});
             return error.PdfFailed;
         },
     };

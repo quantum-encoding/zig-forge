@@ -26,6 +26,8 @@
 //! ```
 
 const std = @import("std");
+const jv = @import("jv.zig");
+const local_files = @import("local_files.zig");
 const json_parser = @import("json.zig");
 const invoice = @import("invoice.zig");
 const document = @import("document.zig");
@@ -119,8 +121,8 @@ export fn zigpdf_generate_invoice(json_input: [*:0]const u8, output_len: *usize)
 
     // Parse JSON to InvoiceData
     const data = json_parser.parseInvoiceJson(ffi_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const detail = json_parser.describeInvoiceError(err) orelse @errorName(err);
+        var buf: [256]u8 = undefined;
+        const detail = json_parser.describeInvoiceError(err) orelse jv.describe(err);
         const msg = std.fmt.bufPrint(&buf, "JSON parse error: {s}", .{detail}) catch "JSON parse error";
         setLastError(msg);
         return null;
@@ -129,8 +131,8 @@ export fn zigpdf_generate_invoice(json_input: [*:0]const u8, output_len: *usize)
 
     // Generate PDF
     const pdf_bytes = invoice.generateInvoice(ffi_allocator, data) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "PDF generation error: {s}", .{@errorName(err)}) catch "PDF generation error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "PDF generation error: {s}", .{jv.describe(err)}) catch "PDF generation error";
         setLastError(msg);
         return null;
     };
@@ -208,6 +210,15 @@ pub export fn zigpdf_free(ptr: ?[*]u8, len: usize) void {
     }
 }
 
+/// Refuse every local file named in a document's JSON (image paths, however
+/// deeply nested) for the rest of this process. A server rendering JSON it was
+/// sent calls this once at start. It cannot be undone. A document that names a
+/// file then fails with an error saying so; base64 and data: URLs still work.
+/// The *_to_file functions, whose path comes from the caller, are unaffected.
+pub export fn zigpdf_refuse_local_files() void {
+    local_files.refuse();
+}
+
 /// Get the last error message
 ///
 /// Returns: Null-terminated error string (valid until next zigpdf call)
@@ -256,8 +267,8 @@ fn freeLastImages() void {
 fn runExtract(pdf: []const u8, opts: pdf_extract.ExtractOptions, out_len: *usize) ?[*]u8 {
     freeLastImages();
     const result = pdf_extract.extractToMdx(ffi_allocator, pdf, opts) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "PDF extraction error: {s}", .{@errorName(err)}) catch "PDF extraction error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "PDF extraction error: {s}", .{jv.describe(err)}) catch "PDF extraction error";
         setLastError(msg);
         return null;
     };
@@ -321,8 +332,8 @@ export fn zigpdf_extract_mdx_opts(
 /// extract family; only the error message is shared.
 export fn zigpdf_read_form_fields(pdf_ptr: [*]const u8, pdf_len: usize, out_len: *usize) ?[*]u8 {
     const json = pdf_form_reader.readFormFieldsJson(ffi_allocator, pdf_ptr[0..pdf_len]) catch |err| {
-        var buf: [128]u8 = undefined;
-        setLastError(std.fmt.bufPrint(&buf, "Form field read error: {s}", .{@errorName(err)}) catch "Form field read error");
+        var buf: [256]u8 = undefined;
+        setLastError(std.fmt.bufPrint(&buf, "Form field read error: {s}", .{jv.describe(err)}) catch "Form field read error");
         return null;
     };
     out_len.* = json.len;
@@ -514,8 +525,8 @@ export fn zigpdf_generate_crypto_receipt(json_input: [*:0]const u8, output_len: 
 
     // Parse JSON to CryptoReceiptData
     const data = json_parser.parseCryptoReceiptJson(ffi_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "JSON parse error: {s}", .{@errorName(err)}) catch "JSON parse error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "JSON parse error: {s}", .{jv.describe(err)}) catch "JSON parse error";
         setLastError(msg);
         return null;
     };
@@ -523,8 +534,8 @@ export fn zigpdf_generate_crypto_receipt(json_input: [*:0]const u8, output_len: 
 
     // Generate PDF
     const pdf_bytes = crypto_receipt.generateReceipt(ffi_allocator, data) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "PDF generation error: {s}", .{@errorName(err)}) catch "PDF generation error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "PDF generation error: {s}", .{jv.describe(err)}) catch "PDF generation error";
         setLastError(msg);
         return null;
     };
@@ -548,8 +559,8 @@ export fn zigpdf_generate_qrcode(data: [*:0]const u8, module_size: c_int, output
     const mod_size: u8 = if (module_size > 0 and module_size <= 16) @intCast(module_size) else 4;
 
     const qr_img = qrcode.encodeAndRender(ffi_allocator, data_slice, mod_size, .{ .ec_level = .M, .quiet_zone = 2 }) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "QR generation error: {s}", .{@errorName(err)}) catch "QR generation error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "QR generation error: {s}", .{jv.describe(err)}) catch "QR generation error";
         setLastError(msg);
         return null;
     };
@@ -593,8 +604,8 @@ export fn zigpdf_generate_qrcode_svg(data: [*:0]const u8, output_len: *usize) ?[
     const data_slice = std.mem.span(data);
 
     var svg = qrcode.encodeAndRenderSvg(ffi_allocator, data_slice, .{ .ec_level = .M }, .{}) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "QR SVG error: {s}", .{@errorName(err)}) catch "QR SVG error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "QR SVG error: {s}", .{jv.describe(err)}) catch "QR SVG error";
         setLastError(msg);
         return null;
     };
@@ -621,8 +632,8 @@ export fn zigpdf_generate_identicon(address: [*:0]const u8, scale: c_int, output
     const scale_val: u8 = if (scale > 0 and scale <= 16) @intCast(scale) else 8;
 
     var icon = identicon.generate(ffi_allocator, address_slice, .{ .scale = scale_val }) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Identicon generation error: {s}", .{@errorName(err)}) catch "Identicon generation error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Identicon generation error: {s}", .{jv.describe(err)}) catch "Identicon generation error";
         setLastError(msg);
         return null;
     };
@@ -727,8 +738,8 @@ export fn zigpdf_generate_contract(json_input: [*:0]const u8, output_len: *usize
 
     // Generate PDF from JSON
     const pdf_bytes = contract.generateContractFromJson(ffi_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Contract generation error: {s}", .{@errorName(err)}) catch "Contract generation error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Contract generation error: {s}", .{jv.describe(err)}) catch "Contract generation error";
         setLastError(msg);
         return null;
     };
@@ -794,8 +805,8 @@ export fn zigpdf_generate_share_certificate(json_input: [*:0]const u8, output_le
     const json_slice = std.mem.span(json_input);
 
     const pdf_bytes = share_certificate.generateShareCertificateFromJson(ffi_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Share certificate error: {s}", .{@errorName(err)}) catch "Share certificate error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Share certificate error: {s}", .{jv.describe(err)}) catch "Share certificate error";
         setLastError(msg);
         return null;
     };
@@ -861,8 +872,8 @@ export fn zigpdf_generate_dividend_voucher(json_input: [*:0]const u8, output_len
     const json_slice = std.mem.span(json_input);
 
     const pdf_bytes = dividend_voucher.generateDividendVoucherFromJson(ffi_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Dividend voucher error: {s}", .{@errorName(err)}) catch "Dividend voucher error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Dividend voucher error: {s}", .{jv.describe(err)}) catch "Dividend voucher error";
         setLastError(msg);
         return null;
     };
@@ -920,8 +931,8 @@ export fn zigpdf_generate_stock_transfer(json_input: [*:0]const u8, output_len: 
     const json_slice = std.mem.span(json_input);
 
     const pdf_bytes = stock_transfer.generateStockTransferFromJson(ffi_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Stock transfer error: {s}", .{@errorName(err)}) catch "Stock transfer error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Stock transfer error: {s}", .{jv.describe(err)}) catch "Stock transfer error";
         setLastError(msg);
         return null;
     };
@@ -977,8 +988,8 @@ export fn zigpdf_generate_board_resolution(json_input: [*:0]const u8, output_len
     const json_slice = std.mem.span(json_input);
 
     const pdf_bytes = board_resolution.generateBoardResolutionFromJson(ffi_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Board resolution error: {s}", .{@errorName(err)}) catch "Board resolution error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Board resolution error: {s}", .{jv.describe(err)}) catch "Board resolution error";
         setLastError(msg);
         return null;
     };
@@ -1034,8 +1045,8 @@ export fn zigpdf_generate_director_consent(json_input: [*:0]const u8, output_len
     const json_slice = std.mem.span(json_input);
 
     const pdf_bytes = director_consent.generateDirectorConsentFromJson(ffi_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Director consent error: {s}", .{@errorName(err)}) catch "Director consent error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Director consent error: {s}", .{jv.describe(err)}) catch "Director consent error";
         setLastError(msg);
         return null;
     };
@@ -1091,8 +1102,8 @@ export fn zigpdf_generate_director_appointment(json_input: [*:0]const u8, output
     const json_slice = std.mem.span(json_input);
 
     const pdf_bytes = director_appointment.generateDirectorAppointmentFromJson(ffi_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Director appointment error: {s}", .{@errorName(err)}) catch "Director appointment error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Director appointment error: {s}", .{jv.describe(err)}) catch "Director appointment error";
         setLastError(msg);
         return null;
     };
@@ -1148,8 +1159,8 @@ export fn zigpdf_generate_director_resignation(json_input: [*:0]const u8, output
     const json_slice = std.mem.span(json_input);
 
     const pdf_bytes = director_resignation.generateDirectorResignationFromJson(ffi_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Director resignation error: {s}", .{@errorName(err)}) catch "Director resignation error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Director resignation error: {s}", .{jv.describe(err)}) catch "Director resignation error";
         setLastError(msg);
         return null;
     };
@@ -1205,8 +1216,8 @@ export fn zigpdf_generate_written_resolution(json_input: [*:0]const u8, output_l
     const json_slice = std.mem.span(json_input);
 
     const pdf_bytes = written_resolution.generateWrittenResolutionFromJson(ffi_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Written resolution error: {s}", .{@errorName(err)}) catch "Written resolution error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Written resolution error: {s}", .{jv.describe(err)}) catch "Written resolution error";
         setLastError(msg);
         return null;
     };
@@ -1262,8 +1273,8 @@ export fn zigpdf_generate_proposal(json_input: [*:0]const u8, output_len: *usize
     const json_slice = std.mem.span(json_input);
 
     const pdf_bytes = proposal.generateProposalFromJson(ffi_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Proposal generation error: {s}", .{@errorName(err)}) catch "Proposal generation error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Proposal generation error: {s}", .{jv.describe(err)}) catch "Proposal generation error";
         setLastError(msg);
         return null;
     };
@@ -1322,8 +1333,8 @@ export fn zigpdf_generate_clean_quote(json_input: [*:0]const u8, output_len: *us
     const json_slice = std.mem.span(json_input);
 
     const pdf_bytes = clean_quote.generateCleanQuoteFromJson(ffi_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Clean quote error: {s}", .{@errorName(err)}) catch "Clean quote error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Clean quote error: {s}", .{jv.describe(err)}) catch "Clean quote error";
         setLastError(msg);
         return null;
     };
@@ -1377,8 +1388,8 @@ export fn zigpdf_generate_letter_quote(json_input: [*:0]const u8, output_len: *u
     const json_slice = std.mem.span(json_input);
 
     const pdf_bytes = letter_quote.generateLetterQuoteFromJson(ffi_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Letter quote error: {s}", .{@errorName(err)}) catch "Letter quote error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Letter quote error: {s}", .{jv.describe(err)}) catch "Letter quote error";
         setLastError(msg);
         return null;
     };
@@ -1431,8 +1442,8 @@ export fn zigpdf_generate_letter_quote_to_file(
 /// Caller frees the result with zigpdf_free.
 pub export fn zigpdf_generate_letter(json_input: [*:0]const u8, output_len: *usize) ?[*]u8 {
     const pdf_bytes = letter.generateLetterFromJson(ffi_allocator, std.mem.span(json_input)) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Letter error: {s}", .{@errorName(err)}) catch "Letter error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Letter error: {s}", .{jv.describe(err)}) catch "Letter error";
         setLastError(msg);
         return null;
     };
@@ -1507,7 +1518,7 @@ pub export fn zigpdf_legend_describe(json_input: [*:0]const u8, output_len: *usi
 
 fn setSolarLetterError(err: solar_letter.Error, diag: *const solar_letter.Diagnostic) void {
     var buf: [256]u8 = undefined;
-    const detail = if (diag.len > 0) diag.text() else @errorName(err);
+    const detail = if (diag.len > 0) diag.text() else jv.describe(err);
     setLastError(std.fmt.bufPrint(&buf, "Solar letter: {s}", .{detail}) catch "Solar letter error");
 }
 
@@ -1535,7 +1546,7 @@ pub export fn zigpdf_generate_solar_letter_to_file(json_input: [*:0]const u8, ou
 
 fn setLegendError(err: legend_letter.Error, diag: *const legend_letter.Diagnostic) void {
     var buf: [256]u8 = undefined;
-    const detail = if (diag.len > 0) diag.text() else @errorName(err);
+    const detail = if (diag.len > 0) diag.text() else jv.describe(err);
     const msg = std.fmt.bufPrint(&buf, "Legend letter: {s}", .{detail}) catch "Legend letter error";
     setLastError(msg);
 }
@@ -1596,7 +1607,7 @@ pub export fn zigpdf_legend_letter_to_docx(json_input: [*:0]const u8, output_len
 
 fn setDocxError(err: docx_bridge.Error, diag: *const docx_bridge.Diagnostic) void {
     var buf: [256]u8 = undefined;
-    const detail = if (diag.len > 0) diag.text() else @errorName(err);
+    const detail = if (diag.len > 0) diag.text() else jv.describe(err);
     setLastError(std.fmt.bufPrint(&buf, "DOCX: {s}", .{detail}) catch "DOCX error");
 }
 
@@ -1629,8 +1640,8 @@ export fn zigpdf_generate_markdown(md_input: [*:0]const u8, output_len: *usize) 
     const md_slice = std.mem.span(md_input);
 
     const pdf_bytes = markdown.generateFromMarkdown(ffi_allocator, md_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Markdown render error: {s}", .{@errorName(err)}) catch "Markdown render error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Markdown render error: {s}", .{jv.describe(err)}) catch "Markdown render error";
         setLastError(msg);
         return null;
     };
@@ -1682,8 +1693,8 @@ export fn zigpdf_generate_template_card(json_input: [*:0]const u8, output_len: *
     const json_slice = std.mem.span(json_input);
 
     const pdf_bytes = template_card.generateTemplateCardFromJson(ffi_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Template card error: {s}", .{@errorName(err)}) catch "Template card error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Template card error: {s}", .{jv.describe(err)}) catch "Template card error";
         setLastError(msg);
         return null;
     };
@@ -1746,8 +1757,8 @@ export fn zigpdf_generate_presentation(json_input: [*:0]const u8, output_len: *u
     const json_slice = std.mem.span(json_input);
 
     const pdf_bytes = presentation.generatePresentationFromJson(ffi_allocator, json_slice) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Presentation generation error: {s}", .{@errorName(err)}) catch "Presentation generation error";
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "Presentation generation error: {s}", .{jv.describe(err)}) catch "Presentation generation error";
         setLastError(msg);
         return null;
     };

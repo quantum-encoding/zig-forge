@@ -220,6 +220,10 @@ fn parseInvoiceFromValue(allocator: std.mem.Allocator, root: std.json.Value) !in
         }
     }
     try checkPaymentSummary(obj);
+    try jv.checkAmounts(obj, "", null, &.{ "subtotal", "tax_rate", "tax_amount", "total", "irpf_rate", "irpf_amount", "amount_paid", "crypto_amount" });
+    try jv.checkListAmounts(obj, "items", &.{ "quantity", "unit_price", "discount", "total" });
+    try jv.checkListAmounts(obj, "adjustments", &.{"amount"});
+    try jv.checkCryptoAmount(obj);
 
     var data = invoice.InvoiceData{};
 
@@ -297,7 +301,7 @@ fn parseInvoiceFromValue(allocator: std.mem.Allocator, root: std.json.Value) !in
 
     // Parse numeric fields
     data.subtotal = getJsonAmount(obj, "subtotal") orelse 0;
-    data.tax_rate = getJsonFloat(obj, "tax_rate") orelse 0.21;
+    data.tax_rate = getJsonAmount(obj, "tax_rate") orelse 0.21;
     data.tax_amount = getJsonAmount(obj, "tax_amount") orelse 0;
     data.total = getJsonAmount(obj, "total") orelse 0;
 
@@ -358,7 +362,7 @@ fn parseInvoiceFromValue(allocator: std.mem.Allocator, root: std.json.Value) !in
     }
 
     // IRPF retention (Spanish freelancer invoices)
-    data.irpf_rate = getJsonFloat(obj, "irpf_rate") orelse 0;
+    data.irpf_rate = getJsonAmount(obj, "irpf_rate") orelse 0;
     data.irpf_amount = getJsonAmount(obj, "irpf_amount") orelse 0;
 
     // Parse QR code mode
@@ -676,7 +680,8 @@ fn getJsonFloat(obj: std.json.ObjectMap, key: []const u8) ?f64 {
 }
 
 /// As getJsonFloat, for amounts and quantities: form builders often send them
-/// as strings, and "12.50" is that amount, not a missing one.
+/// as strings, and "12.50" is that amount, not a missing one. The ones that
+/// cannot be read were refused before parsing began (jv.checkAmounts).
 fn getJsonAmount(obj: std.json.ObjectMap, key: []const u8) ?f64 {
     return jv.number(obj.get(key) orelse return null) catch null;
 }
@@ -827,6 +832,7 @@ fn parseCryptoReceiptFromValue(allocator: std.mem.Allocator, root: std.json.Valu
     if (root != .object) return error.InvalidJson;
 
     const obj = root.object;
+    try jv.checkAmounts(obj, "", null, &.{ "fiat_value", "exchange_rate" });
 
     // Required fields
     const tx_hash = try dupeJsonString(allocator, obj, "tx_hash") orelse return error.MissingField;
@@ -891,8 +897,8 @@ fn parseCryptoReceiptFromValue(allocator: std.mem.Allocator, root: std.json.Valu
         data.block_height = @intCast(h);
     }
 
-    data.fiat_value = getJsonFloat(obj, "fiat_value");
-    data.exchange_rate = getJsonFloat(obj, "exchange_rate");
+    data.fiat_value = getJsonAmount(obj, "fiat_value");
+    data.exchange_rate = getJsonAmount(obj, "exchange_rate");
 
     // Boolean fields
     if (getJsonBool(obj, "show_identicons")) |b| {

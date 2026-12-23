@@ -543,7 +543,11 @@ const Renderer = struct {
     }
 
     fn loadImage(self: *Renderer, src: []const u8, what: []const u8) !struct { id: []const u8, w: f32, h: f32 } {
-        const loaded = image.loadImageFlexible(self.a, src) catch {
+        const loaded = image.loadImageFlexible(self.a, src) catch |err| {
+            if (err == error.LocalFileRefused) {
+                self.diag.set("{s} is a local file, which this process refuses; send base64 or a data: URL", .{what});
+                return error.ImageInvalid;
+            }
             self.diag.set("{s} is not a readable PNG or JPEG", .{what});
             return error.ImageInvalid;
         };

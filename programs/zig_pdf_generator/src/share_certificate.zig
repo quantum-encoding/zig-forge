@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const jv = @import("jv.zig");
+const local_files = @import("local_files.zig");
 const types = @import("types.zig");
 const document = @import("document.zig");
 const image_mod = @import("image.zig");
@@ -449,10 +450,10 @@ pub const ShareCertificateRenderer = struct {
                 return self.doc.addImage(result.image) catch null;
             },
             .path => |path| {
-                // Read the file via the shared single-threaded IO handle (works
-                // identically from CLI and FFI), then decode like base64.
-                const io = std.Io.Threaded.global_single_threaded.io();
-                const raw = std.Io.Dir.cwd().readFileAlloc(io, path, self.allocator, .limited(32 * 1024 * 1024)) catch return null;
+                const raw = local_files.read(self.allocator, path) catch |err| switch (err) {
+                    error.LocalFileRefused => return error.LocalFileRefused,
+                    else => return null,
+                };
                 const doc_img = image_mod.loadImage(self.allocator, raw) catch {
                     self.allocator.free(raw);
                     return null;
@@ -763,7 +764,7 @@ pub const ShareCertificateRenderer = struct {
                 const sig_h: f32 = if (sig_img.height_mm) |h| h * 2.83465 else 30;
 
                 // Both base64 and file-path signatures go through one decode path.
-                if (self.addImageSource(sig_img) catch null) |img_id| {
+                if (try self.addImageSource(sig_img)) |img_id| {
                     // Position signature image above the line, centered.
                     content.drawImage(img_id, col_x - sig_w / 2, y - sig_h + 5, sig_w, sig_h) catch {};
                 }
@@ -1018,7 +1019,7 @@ fn parseShareCertificateJson(allocator: std.mem.Allocator, json_str: []const u8)
             .quantity = if ((try jv.obj(s)).get("quantity")) |v| (try jv.int(u32, v)) orelse 0 else 0,
             .quantity_words = if ((try jv.obj(s)).get("quantity_words")) |v| try allocator.dupe(u8, try jv.str(v)) else null,
             .class = if ((try jv.obj(s)).get("class")) |v| try allocator.dupe(u8, try jv.str(v)) else "Ordinary",
-            .nominal_value = if ((try jv.obj(s)).get("nominal_value")) |v| try getJsonFloatValue(v) else 0.01,
+            .nominal_value = (try jv.amount(try jv.obj(s), "shares", null, "nominal_value")) orelse 0.01,
             .currency = if ((try jv.obj(s)).get("currency")) |v| Currency.fromString(try jv.str(v)) else .GBP,
             .paid_status = if ((try jv.obj(s)).get("paid_status")) |v| PaidStatus.fromString(try jv.str(v)) else .fully_paid,
         };

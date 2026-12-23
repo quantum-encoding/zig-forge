@@ -744,11 +744,6 @@ pub const ParsedResult = struct {
     tracking: ParsedDataTracking,
 };
 
-/// The number, or 0 for JSON null.
-fn getJsonFloatValue(v: std.json.Value) jv.Error!f64 {
-    return (try jv.number(v)) orelse 0;
-}
-
 fn parseStockTransferJson(allocator: std.mem.Allocator, json_str: []const u8) !ParsedResult {
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, json_str, .{});
     defer parsed.deinit();
@@ -890,7 +885,7 @@ fn parseStockTransferJson(allocator: std.mem.Allocator, json_str: []const u8) !P
         } else {
             data.shares.class = "Ordinary";
         }
-        data.shares.nominal_value = if ((try jv.obj(s)).get("nominal_value")) |v| try getJsonFloatValue(v) else 0.01;
+        data.shares.nominal_value = (try jv.amount(try jv.obj(s), "shares", null, "nominal_value")) orelse 0.01;
         if ((try jv.obj(s)).get("currency")) |v| {
             data.shares.currency = try allocator.dupe(u8, try jv.str(v));
             tracking.shares_currency = true;
@@ -906,7 +901,7 @@ fn parseStockTransferJson(allocator: std.mem.Allocator, json_str: []const u8) !P
     // Parse consideration
     if (root.get("consideration")) |c| {
         data.consideration.type = if ((try jv.obj(c)).get("type")) |v| ConsiderationType.fromString(try jv.str(v)) else .Cash;
-        data.consideration.amount = if ((try jv.obj(c)).get("amount")) |v| try getJsonFloatValue(v) else 0.0;
+        data.consideration.amount = (try jv.amount(try jv.obj(c), "consideration", null, "amount")) orelse 0.0;
         if ((try jv.obj(c)).get("currency")) |v| {
             data.consideration.currency = try allocator.dupe(u8, try jv.str(v));
             tracking.consideration_currency = true;

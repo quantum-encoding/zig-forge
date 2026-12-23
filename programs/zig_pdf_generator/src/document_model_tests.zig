@@ -279,17 +279,6 @@ test "base64 with a stray character or padding in the middle is refused" {
     }
 }
 
-test "an invoice reads amounts sent as strings; null and unreadable totals are derived" {
-    const data = try json.parseInvoiceJson(testing.allocator,
-        \\{"items":[{"description":"a","quantity":"2","unit_price":"12.50"}],"tax_rate":0.2,"subtotal":null,"tax_amount":"","total":"n/a"}
-    );
-    defer json.freeInvoiceData(testing.allocator, &data);
-    try testing.expectEqual(@as(f64, 25), data.items[0].total);
-    try testing.expectEqual(@as(f64, 25), data.subtotal);
-    try testing.expectEqual(@as(f64, 5), data.tax_amount);
-    try testing.expectEqual(@as(f64, 30), data.total);
-}
-
 fn certificate(nominal: []const u8, holder: []const u8) ![]u8 {
     const text = try std.fmt.allocPrint(testing.allocator,
         \\{{"certificate":{{"number":"1","issue_date":"2026-01-01"}},"company":{{"name":"Example Ltd","registration_number":"00000000"}},

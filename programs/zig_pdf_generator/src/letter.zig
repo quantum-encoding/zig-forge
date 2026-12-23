@@ -31,7 +31,7 @@
 const std = @import("std");
 const markdown = @import("markdown.zig");
 
-pub const Error = error{ InvalidJson, OutOfMemory };
+pub const Error = error{ InvalidJson, OutOfMemory, LocalFileRefused };
 
 /// Parse the letter JSON and render a PDF. Caller owns the returned bytes.
 /// String fields are borrowed from the parsed document, which is kept alive
@@ -56,6 +56,7 @@ pub fn generateLetterFromJsonSeeded(allocator: std.mem.Allocator, json_str: []co
 
     return markdown.generateLetter(allocator, in) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
+        error.LocalFileRefused => error.LocalFileRefused,
         else => error.InvalidJson,
     };
 }

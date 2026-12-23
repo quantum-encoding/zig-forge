@@ -94,6 +94,11 @@ pub fn main(init: std.process.Init) !void {
 
     var args_iter = std.process.Args.Iterator.init(init.minimal.args);
     while (args_iter.next()) |arg| {
+        // Takes effect before any input is read, wherever it stands.
+        if (std.mem.eql(u8, arg, "--no-local-files")) {
+            lib.local_files.refuse();
+            continue;
+        }
         try args_list.append(allocator, arg);
     }
     const args = args_list.items;
@@ -526,6 +531,8 @@ fn printUsage(stderr: *std.Io.Writer) void {
         \\      its placeholder names, a draft legend and its images (JSON).
         \\
         \\Other Flags:
+        \\  --no-local-files  Refuse files named inside the JSON (image paths,
+        \\                    legend_file, ...): for input from someone else
         \\  -h, --help        Show this help message and exit
         \\  -v, --version     Show version information and exit
         \\
@@ -655,7 +662,7 @@ fn reportGenerationError(stderr: *std.Io.Writer, mode: TemplateMode, err: anyerr
             .{ t, detail },
         ) catch {} else stderr.print(
             "Error: PDF generation failed for mode --{s}: {s}\n",
-            .{ t, @errorName(err) },
+            .{ t, lib.jv.describe(err) },
         ) catch {},
     }
     stderr.flush() catch {};
@@ -754,6 +761,10 @@ fn expandLegendFiles(allocator: std.mem.Allocator, json_data: []const u8, input_
     };
     for (pairs) |pair| {
         const v = root.object.get(pair[0]) orelse continue;
+        if (lib.local_files.areRefused()) {
+            try stderr.print("Error: '{s}' names a local file, refused by --no-local-files\n", .{pair[0]});
+            return error.LocalFileRefused;
+        }
         if (v != .string) {
             try stderr.print("Error: '{s}' must be a path string\n", .{pair[0]});
             return error.InvalidInput;

@@ -801,7 +801,7 @@ pub const CleanQuoteRenderer = struct {
         // data aliases decoded_bytes, PNG data is a fresh buffer we own.
         if (self.data.company_logo_base64) |logo_b64| {
             if (logo_b64.len > 0) {
-                const result = image.loadImageFlexible(self.allocator, logo_b64) catch null;
+                const result = try image.loadOptionalImage(self.allocator, logo_b64);
                 if (result) |r| {
                     self.logo_decoded = r.decoded_bytes;
                     if (r.image.format != .jpeg) {
@@ -909,6 +909,8 @@ fn parseProposalJsonLocal(allocator: std.mem.Allocator, json_str: []const u8) !P
         const secs = root.get("sections") orelse return error.MissingSections;
         if (secs != .array or secs.array.items.len == 0) return error.MissingSections;
     }
+
+    try proposal.checkSectionAmounts(root);
 
     var data = ProposalData{};
 

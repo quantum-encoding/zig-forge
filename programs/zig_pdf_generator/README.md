@@ -523,6 +523,9 @@ Images are passed **inside the JSON** — there is no separate `--image` flag. E
 >
 > (`--presentation` image elements remain base64-string only for now.) `templates/legal/share-certificate.json` ships with a working `company.logo` example pointing at `templates/legal/assets/logo.png`.
 
+> [!WARNING]
+> A native server that renders JSON it was sent must call `zigpdf_refuse_local_files()` once at start (CLI: `--no-local-files`). Otherwise the sender can put any image the server can read into the document. See "Local files" in [ZIG_PDF_SCHEMA.md](ZIG_PDF_SCHEMA.md).
+
 Example — a share certificate with a logo and a scanned signature, straight from the backend:
 ```bash
 pdf-gen --certificate share-certificate cert.json out.pdf

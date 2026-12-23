@@ -911,11 +911,6 @@ fn parseAddressWithTracking(allocator: std.mem.Allocator, addr_val: ?std.json.Va
     return result;
 }
 
-/// The number, or 0 for JSON null.
-fn getJsonFloatValue(v: std.json.Value) jv.Error!f64 {
-    return (try jv.number(v)) orelse 0;
-}
-
 /// Track which strings were allocated during JSON parsing
 pub const ParsedDataTracking = struct {
     template_primary_color: bool = false,
@@ -1116,13 +1111,13 @@ fn parseDividendVoucherJson(allocator: std.mem.Allocator, json_str: []const u8) 
         } else {
             data.dividend.share_class = "Ordinary";
         }
-        data.dividend.rate_per_share = if ((try jv.obj(d)).get("rate_per_share")) |v| try getJsonFloatValue(v) else 0.0;
-        data.dividend.gross_amount = if ((try jv.obj(d)).get("gross_amount")) |v| try getJsonFloatValue(v) else 0.0;
-        data.dividend.tax_credit = if ((try jv.obj(d)).get("tax_credit")) |v| try getJsonFloatValue(v) else 0.0;
+        data.dividend.rate_per_share = (try jv.amount(try jv.obj(d), "dividend", null, "rate_per_share")) orelse 0.0;
+        data.dividend.gross_amount = (try jv.amount(try jv.obj(d), "dividend", null, "gross_amount")) orelse 0.0;
+        data.dividend.tax_credit = (try jv.amount(try jv.obj(d), "dividend", null, "tax_credit")) orelse 0.0;
 
         // Irish DWT fields
-        data.dividend.dwt_rate = if ((try jv.obj(d)).get("dwt_rate")) |v| try getJsonFloatValue(v) else 0.0;
-        data.dividend.dwt_withheld = if ((try jv.obj(d)).get("dwt_withheld")) |v| try getJsonFloatValue(v) else 0.0;
+        data.dividend.dwt_rate = (try jv.amount(try jv.obj(d), "dividend", null, "dwt_rate")) orelse 0.0;
+        data.dividend.dwt_withheld = (try jv.amount(try jv.obj(d), "dividend", null, "dwt_withheld")) orelse 0.0;
 
         // Parse DWT exemption
         if ((try jv.obj(d)).get("dwt_exemption")) |ex| {
@@ -1140,7 +1135,7 @@ fn parseDividendVoucherJson(allocator: std.mem.Allocator, json_str: []const u8) 
             }
         }
 
-        data.dividend.net_payable = if ((try jv.obj(d)).get("net_payable")) |v| try getJsonFloatValue(v) else 0.0;
+        data.dividend.net_payable = (try jv.amount(try jv.obj(d), "dividend", null, "net_payable")) orelse 0.0;
         data.dividend.currency = if ((try jv.obj(d)).get("currency")) |v| Currency.fromString(try jv.str(v)) else .GBP;
     }
 

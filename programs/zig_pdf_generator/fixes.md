@@ -107,3 +107,16 @@ Not done: ticks and other symbols outside WinAnsi print `?` in Markdown (the
 proposal template draws ticks); Markdown column alignment (`---:`) is ignored;
 a rotated phone photo (EXIF) is not turned; `presentation` shapes ignore
 `opacity` and draw `ellipse` as a rectangle.
+
+## Wave 6 — 2026-12-23 — unreadable amounts refused; local files can be
+
+| Files | Was | Is |
+|-------|-----|----|
+| src/jv.zig, every template with amounts | An amount that is not a number ("£12", "1,234", "TBC", a placeholder left in, a list) printed 0.00, or was derived without a word; `tax_rate: "20%"` was charged at the 21% default | `UnreadableAmount`, naming the field and the value (the rule is in ZIG_PDF_SCHEMA.md, "Amounts") |
+| src/proposal.zig | A chart value sent as text drew 0 | Read as the number |
+| src/local_files.zig, ffi, wasm, CLI | A server could not stop a document's JSON from naming files to read | `zigpdf_refuse_local_files()`, `--no-local-files` |
+| src/local_files.zig | An image path naming a pipe or a device could block the process | Only regular files are read |
+
+Paths stay allowed by default: apps rely on them. The default is not safe for a
+native server that renders JSON from others (any image the process can read can
+be put in a document); such a server must call the switch.

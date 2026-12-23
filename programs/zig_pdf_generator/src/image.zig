@@ -10,8 +10,8 @@
 //! interlacing. 16-bit samples are reduced to their high byte.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const document = @import("document.zig");
+const local_files = @import("local_files.zig");
 
 pub const ImageError = error{
     InvalidFormat,
@@ -638,10 +638,14 @@ pub fn loadImageFromBase64(allocator: std.mem.Allocator, base64_data: []const u8
 /// for `loadImageFromBase64` — same return shape — so a slot can accept either
 /// an inline image or a file path with no schema change.
 ///
-/// Disambiguation is content-free: a `data:` URL is decoded as base64;
-/// otherwise the string is *tried as a file path*, and only if that open fails
-/// (NotFound, or NameTooLong for a long base64 blob) does it fall back to raw
+/// A `data:` URL is decoded as base64; otherwise the string is *tried as a
+/// file path*, and only if there is no such file does it fall back to raw
 /// base64. A real path opens; a base64 string never names a real file.
+///
+/// Where the process refuses local files (local_files.refuse) the string is
+/// only ever decoded, and one that is not an image that way is
+/// `error.LocalFileRefused`: callers pass that error on instead of leaving the
+/// image out, so the sender learns why.
 pub fn loadImageFlexible(
     allocator: std.mem.Allocator,
     src: []const u8,
@@ -651,32 +655,35 @@ pub fn loadImageFlexible(
         return loadImageFromBase64(allocator, src);
     }
 
-    // Try the string as a filesystem path (relative to cwd). Uses the shared
-    // single-threaded IO handle so it behaves identically from CLI and FFI.
-    //
-    // Skipped on freestanding (the browser WASM build): there is no filesystem,
-    // and referencing std.Io.Threaded there fails to compile (posix getrandom /
-    // IOV_MAX are absent). Browser callers must pass base64 / data: URLs, which
-    // is handled by the fall-through below.
-    if (builtin.target.os.tag != .freestanding) {
-        const io = std.Io.Threaded.global_single_threaded.io();
-        if (std.Io.Dir.cwd().readFileAlloc(io, src, allocator, .limited(32 * 1024 * 1024))) |raw| {
-            const img = loadImage(allocator, raw) catch |err| {
-                allocator.free(raw);
-                return err;
-            };
-            if (img.format == .jpeg) {
-                // JPEG image references the raw file bytes — keep them.
-                return .{ .image = img, .decoded_bytes = raw };
-            }
-            // PNG decoded to a fresh pixel buffer; the raw file bytes are done.
+    if (local_files.read(allocator, src)) |raw| {
+        const img = loadImage(allocator, raw) catch |err| {
             allocator.free(raw);
-            return .{ .image = img, .decoded_bytes = ownedPixels(img) };
-        } else |_| {}
+            return err;
+        };
+        if (img.format == .jpeg) {
+            // JPEG image references the raw file bytes — keep them.
+            return .{ .image = img, .decoded_bytes = raw };
+        }
+        // PNG decoded to a fresh pixel buffer; the raw file bytes are done.
+        allocator.free(raw);
+        return .{ .image = img, .decoded_bytes = ownedPixels(img) };
+    } else |err| switch (err) {
+        error.NotAFile => return loadImageFromBase64(allocator, src),
+        error.OutOfMemory => return error.OutOfMemory,
+        error.LocalFileRefused => return loadImageFromBase64(allocator, src) catch |why| switch (why) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.LocalFileRefused,
+        },
     }
+}
 
-    // Not a file (or freestanding) — treat as raw base64.
-    return loadImageFromBase64(allocator, src);
+/// For a slot whose image is optional: null for one that cannot be read, so
+/// the document is drawn without it, but still an error for a refused file.
+pub fn loadOptionalImage(allocator: std.mem.Allocator, src: []const u8) error{LocalFileRefused}!?LoadedImage {
+    return loadImageFlexible(allocator, src) catch |err| switch (err) {
+        error.LocalFileRefused => error.LocalFileRefused,
+        else => null,
+    };
 }
 
 // =============================================================================

@@ -598,6 +598,25 @@ composites over coloured regions. No Svelte UI yet — author via JSON / CLI / W
 - A word wider than its line, a table row or code block taller than a page:
   all wrap or continue on the next page.
 
+**Amounts**, in every template that prints one (prices, quantities, totals, tax
+rates, chart values): a finite number up to 10^13, or text holding one plain
+number (`"12.50"`, `" -3 "`, `"1e3"`). Absent, `null` and `""` mean the amount is
+not given, and take the field's fallback. Anything else is refused with
+`UnreadableAmount` and a message naming the field, such as `items[1].unit_price
+is "£12"`: currency and percent signs, words, a `{{placeholder}}` left in, and
+any comma, because `"1,234"` is a thousand in one country and a fraction in
+another. A letter quote's `subtotal` or `total` may be anything when its `*_text`
+replaces it. `crypto_payment.amount` is digits with at most one point.
+
+**Local files.** Image fields that take a file path read any regular file the
+process can. That is for an app rendering its own data. A server rendering JSON
+it was sent calls `zigpdf_refuse_local_files()` once at start (Zig:
+`local_files.refuse()`, CLI: `--no-local-files`): then no field reads a file or
+shows whether one exists, a document naming one fails with an error, and base64
+and `data:` URLs still work. It holds for the whole process and cannot be undone.
+`zigpdf_web.wasm` has no filesystem, so it has no such call; `zigpdf.wasm` only
+reaches files its host opens to it.
+
 **Characters outside WinAnsi**, in every template: the fonts cannot draw them,
 so the nearest character stands in (`−` as `-`, narrow spaces as spaces, `Ł` as
 `L`), a decomposed accent is recombined, zero-width characters are skipped, and

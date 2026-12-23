@@ -36,6 +36,8 @@ interface WasmExports {
   zigpdf_generate_order_email: (jsonPtr: number, jsonLen: number, outLenPtr: number) => number;
   zigpdf_free: (ptr: number, len: number) => void;
   zigpdf_get_error: () => number;
+  /** Refuse files named in the JSON, for good. Only zigpdf.wasm has it. */
+  zigpdf_refuse_local_files?: () => void;
   zigpdf_version: () => number;
   wasm_alloc: (size: number) => number;
   wasm_free: (ptr: number, size: number) => void;

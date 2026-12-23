@@ -344,3 +344,31 @@ test('zigpdf.wasm: legal templates refuse fields of the wrong type without leaki
 	for (let i = 0; i < 200; i++) run();
 	assert.equal(wasiEx.memory.buffer.byteLength, before);
 });
+
+/** The module's last error, a NUL-terminated string. */
+function lastError(ex) {
+	const mem = new Uint8Array(ex.memory.buffer);
+	const start = ex.zigpdf_get_error();
+	return dec.decode(mem.slice(start, mem.indexOf(0, start)));
+}
+
+for (const [name, ex] of [
+	['zigpdf.wasm (WASI)', wasiEx],
+	['zigpdf_web.wasm (freestanding)', webEx],
+]) {
+	test(`${name}: an unreadable amount is refused, naming the field`, () => {
+		const bad = enc.encode(JSON.stringify({ items: [{ unit_price: 1 }, { unit_price: '£12' }] }));
+		assert.equal(call(ex, 'zigpdf_generate_invoice', bad), null);
+		assert.match(lastError(ex), /items\[1\]\.unit_price is "£12"; send a plain number/);
+	});
+}
+
+test('zigpdf.wasm: once local files are refused a path is an error, and inline images still work', () => {
+	const ex = instantiateWasi(wasiPath); // its own instance: the switch is permanent
+	const letter = (image) => enc.encode(JSON.stringify({ body_markdown: 'x', background_image: image }));
+	ex.zigpdf_refuse_local_files();
+	assert.equal(call(ex, 'zigpdf_generate_letter', letter('/etc/hosts')), null);
+	assert.match(lastError(ex), /refuses local files/);
+	const pdf = call(ex, 'zigpdf_generate_letter', letter(png(16, 16, false).toString('base64')));
+	assert.equal(count(pdf, '/Subtype /Image'), 1);
+});

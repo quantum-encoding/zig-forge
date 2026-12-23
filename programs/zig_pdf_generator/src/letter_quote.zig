@@ -51,6 +51,7 @@
 
 const std = @import("std");
 const jv = @import("jv.zig");
+const local_files = @import("local_files.zig");
 const invoice = @import("invoice.zig");
 const document = @import("document.zig");
 const image_lib = @import("image.zig");
@@ -801,10 +802,7 @@ fn loadWatermarkBytes(a: std.mem.Allocator, src: []const u8) ![]u8 {
         }
         return try image_lib.decodeBase64(a, payload);
     }
-    // Filesystem path. Use the shared single-threaded IO handle so this
-    // works identically from the CLI and FFI entry points.
-    const io = std.Io.Threaded.global_single_threaded.io();
-    return try std.Io.Dir.cwd().readFileAlloc(io, src, a, .limited(32 * 1024 * 1024));
+    return try local_files.read(a, src);
 }
 
 fn dupeStr(a: std.mem.Allocator, obj: std.json.ObjectMap, key: []const u8, def: []const u8) ![]const u8 {
@@ -859,6 +857,21 @@ fn parseDescriptionPage(a: std.mem.Allocator, obj: std.json.ObjectMap) !Descript
     return page;
 }
 
+/// Refuse a page figure that cannot be read, unless the page never prints it:
+/// `subtotal_text`, `tax_text` and `total_text` replace what is worked out
+/// from the numbers.
+fn checkPageAmounts(page: std.json.ObjectMap, index: usize) error{UnreadableAmount}!void {
+    const given = struct {
+        fn given(o: std.json.ObjectMap, key: []const u8) bool {
+            const v = o.get(key) orelse return false;
+            return v == .string and v.string.len > 0;
+        }
+    }.given;
+    _ = try jv.amount(page, "pages", index, "tax_rate");
+    if (!given(page, "subtotal_text") or !given(page, "tax_text")) _ = try jv.amount(page, "pages", index, "subtotal");
+    if (!given(page, "total_text")) _ = try jv.amount(page, "pages", index, "total");
+}
+
 fn parseItemizedPage(a: std.mem.Allocator, obj: std.json.ObjectMap) !ItemizedPage {
     var page = ItemizedPage{
         .subtitle            = try dupeStr(a, obj, "subtitle", ""),
@@ -908,7 +921,11 @@ fn parseLetterQuoteJson(a: std.mem.Allocator, json_str: []const u8) !LetterQuote
         if (company != .object) return error.MissingCompany;
         const pages = root.get("pages") orelse return error.MissingPages;
         if (pages != .array or pages.array.items.len == 0) return error.MissingPages;
+        for (pages.array.items, 0..) |page, i| {
+            if (page == .object) try checkPageAmounts(page.object, i);
+        }
     }
+    try jv.checkCryptoAmount(root);
 
     var data = LetterQuoteData{};
 

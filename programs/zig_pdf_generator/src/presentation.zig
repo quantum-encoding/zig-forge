@@ -889,6 +889,8 @@ pub fn generatePresentationFromJson(gpa: std.mem.Allocator, json_str: []const u8
     const root = parsed.value;
     const obj = try jv.obj(root);
 
+    try jv.checkCryptoAmount(obj);
+
     // Parse page size
     const page_size = if (obj.get("page_size")) |ps| try parsePageSize(ps, .{}) else PageSize{};
 

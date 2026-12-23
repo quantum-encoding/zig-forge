@@ -43,6 +43,7 @@
 //!   - the rendered body is empty.
 
 const std = @import("std");
+const jv = @import("jv.zig");
 const zl = @import("zig_legend");
 const letter = @import("letter.zig");
 const markdown = @import("markdown.zig");
@@ -202,7 +203,7 @@ pub fn generateSeeded(allocator: std.mem.Allocator, json_str: []const u8, seed: 
     return markdown.generateLetter(allocator, r.input) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
-            diag.set("letter layout failed: {s}", .{@errorName(err)});
+            diag.set("letter layout failed: {s}", .{jv.describe(err)});
             return error.PdfFailed;
         },
     };

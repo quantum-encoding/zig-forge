@@ -1564,7 +1564,7 @@ pub const InvoiceRenderer = struct {
 
         if (self.data.company_logo_base64) |logo_b64| {
             if (logo_b64.len > 0) {
-                const result = image.loadImageFlexible(self.allocator, logo_b64) catch null;
+                const result = try image.loadOptionalImage(self.allocator, logo_b64);
                 if (result) |r| {
                     self.logo_decoded = r.decoded_bytes;
                     if (r.image.format != .jpeg) {
@@ -1592,7 +1592,7 @@ pub const InvoiceRenderer = struct {
 
         if (qr_b64_data) |qr_b64| {
             if (qr_b64.len > 0 and a.effective_qr_mode != .none) {
-                const result = image.loadImageFlexible(self.allocator, qr_b64) catch null;
+                const result = try image.loadOptionalImage(self.allocator, qr_b64);
                 if (result) |r| {
                     self.qr_decoded = r.decoded_bytes;
                     if (r.image.format != .jpeg) {
@@ -1664,7 +1664,7 @@ pub const InvoiceRenderer = struct {
         if (self.data.show_signature) {
             if (self.data.signature_image_base64) |sig_b64| {
                 if (sig_b64.len > 0) {
-                    const result = image.loadImageFlexible(self.allocator, sig_b64) catch null;
+                    const result = try image.loadOptionalImage(self.allocator, sig_b64);
                     if (result) |r| {
                         self.sig_decoded = r.decoded_bytes;
                         self.sig_px_w = r.image.width;

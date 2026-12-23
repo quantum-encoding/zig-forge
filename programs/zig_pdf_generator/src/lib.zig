@@ -70,6 +70,9 @@ pub const solar_letter = @import("solar_letter.zig");
 pub const docx_bridge = @import("docx_bridge.zig");
 pub const pdf_crypt = @import("pdf_crypt.zig");
 pub const types = @import("types.zig");
+pub const jv = @import("jv.zig");
+/// `local_files.refuse()`: no file named in a document's JSON is read.
+pub const local_files = @import("local_files.zig");
 pub const CryptoPaymentBlock = types.CryptoPaymentBlock;
 
 // Re-export key types
@@ -605,6 +608,8 @@ test "markdown links render as clickable link annotations" {
 test {
     _ = @import("sample_tests.zig");
     _ = @import("document_model_tests.zig");
+    _ = @import("amount_tests.zig");
+    _ = @import("local_files_tests.zig");
     _ = @import("markdown_layout_tests.zig");
     _ = @import("jv.zig");
     _ = @import("pdf_extract.zig");

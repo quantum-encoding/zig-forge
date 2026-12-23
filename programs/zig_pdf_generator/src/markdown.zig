@@ -1202,9 +1202,9 @@ const Renderer = struct {
     // Decode + register the background image and pre-compute its draw rect.
     // No-op (and silently tolerant) if the source is empty or undecodable, so a
     // bad image never fails the whole document.
-    fn resolveBackground(self: *Renderer, src: []const u8, opacity: f32, fit: BackgroundFit) void {
+    fn resolveBackground(self: *Renderer, src: []const u8, opacity: f32, fit: BackgroundFit) !void {
         if (src.len == 0) return;
-        const loaded = image_lib.loadImageFlexible(self.allocator, src) catch return;
+        const loaded = try image_lib.loadOptionalImage(self.allocator, src) orelse return;
         self.bg_image_id = self.doc.addImage(loaded.image) catch return;
         if (opacity > 0 and opacity < 1) {
             self.bg_gs_id = self.doc.getOpacityExtGStateId(opacity);
@@ -1235,9 +1235,9 @@ const Renderer = struct {
     // Decode + register the signature image at natural aspect: 40pt tall,
     // capped at 180pt wide. Silently tolerant like resolveBackground — a bad
     // image just leaves the wet-signature gap.
-    fn resolveSignatureImage(self: *Renderer, src: []const u8) void {
+    fn resolveSignatureImage(self: *Renderer, src: []const u8) !void {
         if (src.len == 0) return;
-        const loaded = image_lib.loadImageFlexible(self.allocator, src) catch return;
+        const loaded = try image_lib.loadOptionalImage(self.allocator, src) orelse return;
         const iw: f32 = @floatFromInt(loaded.image.width);
         const ih: f32 = @floatFromInt(loaded.image.height);
         if (iw <= 0 or ih <= 0) return;
@@ -2215,8 +2215,8 @@ pub fn generateLetter(allocator: std.mem.Allocator, in: LetterInput) ![]u8 {
     renderer.usable_width = renderer.page_width - in.margin - in.margin;
     renderer.current_y = renderer.page_height - in.margin;
 
-    renderer.resolveBackground(in.background_image, in.background_opacity, in.background_fit);
-    renderer.resolveSignatureImage(in.signature_image);
+    try renderer.resolveBackground(in.background_image, in.background_opacity, in.background_fit);
+    try renderer.resolveSignatureImage(in.signature_image);
     renderer.letter = in;
     renderer.justify = in.justify;
 

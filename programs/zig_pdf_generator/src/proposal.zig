@@ -1119,7 +1119,7 @@ pub const ProposalRenderer = struct {
         // Load logo if provided
         if (self.data.company_logo_base64) |logo_b64| {
             if (logo_b64.len > 0) {
-                const result = image.loadImageFlexible(self.allocator, logo_b64) catch null;
+                const result = try image.loadOptionalImage(self.allocator, logo_b64);
                 if (result) |r| {
                     self.logo_decoded = r.decoded_bytes;
                     if (r.image.format != .jpeg) {
@@ -1133,7 +1133,7 @@ pub const ProposalRenderer = struct {
         // Load property image if provided
         if (self.data.property_image_base64) |prop_b64| {
             if (prop_b64.len > 0) {
-                const result = image.loadImageFlexible(self.allocator, prop_b64) catch null;
+                const result = try image.loadOptionalImage(self.allocator, prop_b64);
                 if (result) |r| {
                     self.property_decoded = r.decoded_bytes;
                     if (r.image.format != .jpeg) {
@@ -1394,6 +1394,29 @@ fn dupeJsonStringDefault(allocator: std.mem.Allocator, obj: std.json.ObjectMap, 
     return try dupeJsonString(allocator, obj, key) orelse try allocator.dupe(u8, default);
 }
 
+/// Refuse a proposal or clean quote holding a figure that cannot be read, in
+/// its pricing tables or its charts.
+pub fn checkSectionAmounts(root: std.json.ObjectMap) error{UnreadableAmount}!void {
+    try jv.checkListAmounts(root, "sections", &.{ "subtotal", "tax_rate", "total" });
+    const sections = root.get("sections") orelse return;
+    if (sections != .array) return;
+    for (sections.array.items) |section| {
+        if (section != .object) continue;
+        try jv.checkListAmounts(section.object, "table_items", &.{ "quantity", "unit_price", "total" });
+        const chart = section.object.get("chart_spec") orelse continue;
+        if (chart != .object) continue;
+        try jv.checkListAmounts(chart.object, "segments", &.{"value"});
+        const series = chart.object.get("series") orelse continue;
+        if (series != .array) continue;
+        for (series.array.items) |one| {
+            if (one != .object) continue;
+            const values = one.object.get("values") orelse continue;
+            if (values != .array) continue;
+            for (values.array.items) |v| _ = jv.number(v) catch return jv.refuseValue("values", v);
+        }
+    }
+}
+
 fn getJsonFloat(v: std.json.Value) f64 {
     return switch (v) {
         .float => v.float,
@@ -1436,6 +1459,9 @@ fn parseProposalJson(allocator: std.mem.Allocator, json_str: []const u8) !Parsed
     }
 
     var data = ProposalData{};
+
+    try checkSectionAmounts(root);
+    try jv.checkCryptoAmount(root);
 
     data.company_name = try dupeJsonStringDefault(allocator, root, "company_name", "");
     data.company_address = try dupeJsonStringDefault(allocator, root, "company_address", "");
@@ -1635,7 +1661,7 @@ fn parseProposalJson(allocator: std.mem.Allocator, json_str: []const u8) !Parsed
                                                     floats[fi] = switch (fv) {
                                                         .integer => |n| @floatFromInt(n),
                                                         .float => |f| f,
-                                                        else => 0,
+                                                        else => (jv.number(fv) catch null) orelse 0,
                                                     };
                                                 }
                                                 chart_series[si].values = floats;
