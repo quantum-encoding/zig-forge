@@ -33,8 +33,9 @@ DECIDE = {
     "zclip": "Talks to the desktop clipboard; also installs a program named zpaste, which clashes with paste.",
 }
 GAPS = {
-    "zsed": ["-E counts wherever it stands; GNU applies it only to the scripts after it", "in-place editing does not keep ACLs or extended attributes",
-             "matching text beyond ASCII in UTF-8 is slower than GNU's"],
+    "zgrep": ["no -P yet", "no warnings about odd patterns such as a stray backslash", "-w with a pattern that also matches nothing selects a few lines more",
+              "stops with an error when a back-reference needs too many steps, where GNU's goes on for minutes or crashes (deliberate)"],
+    "zsed": ["-E counts wherever it stands; GNU applies it only to the scripts after it", "in-place editing does not keep ACLs or extended attributes"],
     "zwho": ["a FILE that is missing or a directory is an error; GNU's then shows nobody and succeeds (deliberate)",
              "control characters in records are shown as ? (deliberate)",
              "without systemd it reads /run/utmp, which Debian 13's no longer does (deliberate)", "--lookup does not ask the name server"],

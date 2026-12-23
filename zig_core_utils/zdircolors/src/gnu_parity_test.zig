@@ -24,7 +24,7 @@ const std = @import("std");
 const build_options = @import("build_options");
 
 /// Absolute path to the freshly built zdircolors binary.
-const ZDC = build_options.zdircolors_bin;
+const ZDC = build_options.zdircolors_exe;
 
 const gnu_candidates = [_][:0]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/dircolors",

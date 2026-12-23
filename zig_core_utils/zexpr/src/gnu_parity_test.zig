@@ -112,7 +112,7 @@ const parity_cases = [_]Case{
 test "zexpr matches GNU expr byte-for-byte" {
     const alloc = std.testing.allocator;
 
-    const zexpr: []const u8 = if (std.c.getenv("ZEXPR_BIN")) |p| std.mem.span(p) else @import("build_options").zexpr_bin;
+    const zexpr: []const u8 = if (std.c.getenv("ZEXPR_BIN")) |p| std.mem.span(p) else @import("build_options").zexpr_exe;
 
     const gnu = findGnuExpr() orelse {
         std.debug.print("no GNU expr found; skipping live parity block\n", .{});
@@ -175,7 +175,7 @@ const documented_cases = [_]Documented{
 
 test "zexpr matches documented GNU/POSIX bytes" {
     const alloc = std.testing.allocator;
-    const zexpr: []const u8 = if (std.c.getenv("ZEXPR_BIN")) |p| std.mem.span(p) else @import("build_options").zexpr_bin;
+    const zexpr: []const u8 = if (std.c.getenv("ZEXPR_BIN")) |p| std.mem.span(p) else @import("build_options").zexpr_exe;
 
     var threaded = std.Io.Threaded.init(alloc, .{});
     defer threaded.deinit();
