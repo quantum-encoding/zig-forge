@@ -2,11 +2,11 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 68,
+  "converted": 71,
   "text": 16,
   "pattern": 14,
   "files": 17,
-  "system": 8,
+  "system": 5,
   "decide": 9
  },
  "utilities": [
@@ -1732,16 +1732,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "5/5 tests passed",
+   "tests_macos": null,
    "parity": {
     "x86_64": {
-     "cases": 22,
-     "pass": 12,
-     "stderr_only": 8,
-     "fail": 2,
+     "cases": 64,
+     "pass": 48,
+     "stderr_only": 7,
+     "fail": 9,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -1754,10 +1754,13 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "kill -123 is refused: write -- before a process group; procps 4.0.4 reads only its first digit, so that means process -1 (deliberate)",
+    "-l of an unknown signal fails, and -l 137 names the signal of an exit status, as shells do (deliberate)"
+   ]
   },
   {
    "tool": "zlink",
@@ -2433,16 +2436,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "11/11 tests passed",
+   "tests_macos": null,
    "parity": {
     "x86_64": {
-     "cases": 20,
-     "pass": 4,
-     "stderr_only": 3,
-     "fail": 13,
+     "cases": 71,
+     "pass": 59,
+     "stderr_only": 12,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -2455,10 +2458,13 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "needs /proc",
+    "an empty item in a list such as -P 1, is an error (deliberate)"
+   ]
   },
   {
    "tool": "zping",
@@ -2528,17 +2534,17 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "11/11 tests passed",
+   "tests_macos": null,
    "parity": {
     "x86_64": {
-     "cases": 10,
-     "pass": 2,
-     "stderr_only": 3,
-     "fail": 3,
-     "unrepeatable": 2,
+     "cases": 34,
+     "pass": 29,
+     "stderr_only": 5,
+     "fail": 0,
+     "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
@@ -2550,10 +2556,13 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "as zpgrep",
+    "an empty pattern is refused, where procps signals every process it may (deliberate)"
+   ]
   },
   {
    "tool": "zpr",
@@ -4017,7 +4026,7 @@
     "x86_64": true,
     "aarch64": true
    },
-   "tests_macos": "9/12 tests passed (3 failed)",
+   "tests_macos": "12/12 tests passed",
    "parity": {
     "x86_64": {
      "cases": 32,
