@@ -125,9 +125,9 @@ pub const DirectorResignationRenderer = struct {
         // Director's name (top right or left depending on format)
         var name_buf: [128]u8 = undefined;
         const full_name = if (self.data.director.title) |title|
-            std.fmt.bufPrint(&name_buf, "{s} {s} {s}", .{ title, self.data.director.forenames, self.data.director.surname }) catch ""
+            std.fmt.bufPrint(&name_buf, "{s} {s} {s}", .{ title, self.data.director.forenames, self.data.director.surname }) catch return error.TextTooLong
         else
-            std.fmt.bufPrint(&name_buf, "{s} {s}", .{ self.data.director.forenames, self.data.director.surname }) catch "";
+            std.fmt.bufPrint(&name_buf, "{s} {s}", .{ self.data.director.forenames, self.data.director.surname }) catch return error.TextTooLong;
 
         try content.drawText(full_name, left_x, y, self.font_bold, 11, text_color);
         y -= 14;
@@ -175,7 +175,7 @@ pub const DirectorResignationRenderer = struct {
                 y -= 12;
             }
             var addr_buf: [128]u8 = undefined;
-            const addr = std.fmt.bufPrint(&addr_buf, "{s}, {s}", .{ office.city, office.postcode }) catch "";
+            const addr = std.fmt.bufPrint(&addr_buf, "{s}, {s}", .{ office.city, office.postcode }) catch return error.TextTooLong;
             try content.drawText(addr, left_x, y, self.font_regular, 10, gray);
             y -= 12;
         }
@@ -205,7 +205,7 @@ pub const DirectorResignationRenderer = struct {
         // Opening paragraph with resignation notice
         var para1_buf: [512]u8 = undefined;
         const para1 = std.fmt.bufPrint(&para1_buf, "I hereby give notice of my resignation as a director of {s} " ++
-            "with effect from {s}.", .{ self.data.company.name, self.data.effective_date }) catch "";
+            "with effect from {s}.", .{ self.data.company.name, self.data.effective_date }) catch return error.TextTooLong;
 
         var wrapper = try document.wrapText(self.allocator, para1, document.Font.helvetica, 10, content_width);
         defer wrapper.deinit();
@@ -350,9 +350,9 @@ pub const DirectorResignationRenderer = struct {
         // Director name
         var name_buf: [128]u8 = undefined;
         const full_name = if (self.data.director.title) |title|
-            std.fmt.bufPrint(&name_buf, "{s} {s} {s}", .{ title, self.data.director.forenames, self.data.director.surname }) catch ""
+            std.fmt.bufPrint(&name_buf, "{s} {s} {s}", .{ title, self.data.director.forenames, self.data.director.surname }) catch return error.TextTooLong
         else
-            std.fmt.bufPrint(&name_buf, "{s} {s}", .{ self.data.director.forenames, self.data.director.surname }) catch "";
+            std.fmt.bufPrint(&name_buf, "{s} {s}", .{ self.data.director.forenames, self.data.director.surname }) catch return error.TextTooLong;
         try content.drawText(full_name, left_x, y, self.font_bold, 10, text_color);
         y -= 14;
         try content.drawText("Director", left_x, y, self.font_regular, 10, gray);

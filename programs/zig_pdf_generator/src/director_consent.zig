@@ -139,7 +139,7 @@ pub const DirectorConsentRenderer = struct {
         // Company number if provided
         if (self.data.company.registration_number) |reg| {
             var buf: [64]u8 = undefined;
-            const reg_text = std.fmt.bufPrint(&buf, "(Company No. {s})", .{reg}) catch "";
+            const reg_text = std.fmt.bufPrint(&buf, "(Company No. {s})", .{reg}) catch return error.TextTooLong;
             const reg_width = document.Font.helvetica.measureText(reg_text, 9);
             const gray = document.Color{ .r = 0.4, .g = 0.4, .b = 0.4 };
             try content.drawText(reg_text, center_x - reg_width / 2, y, self.font_regular, 9, gray);
@@ -191,9 +191,9 @@ pub const DirectorConsentRenderer = struct {
         try content.drawText("Full Name:", label_x, y, self.font_regular, 10, label_color);
         var name_buf: [128]u8 = undefined;
         const full_name = if (self.data.director.title) |title|
-            std.fmt.bufPrint(&name_buf, "{s} {s} {s}", .{ title, self.data.director.forenames, self.data.director.surname }) catch ""
+            std.fmt.bufPrint(&name_buf, "{s} {s} {s}", .{ title, self.data.director.forenames, self.data.director.surname }) catch return error.TextTooLong
         else
-            std.fmt.bufPrint(&name_buf, "{s} {s}", .{ self.data.director.forenames, self.data.director.surname }) catch "";
+            std.fmt.bufPrint(&name_buf, "{s} {s}", .{ self.data.director.forenames, self.data.director.surname }) catch return error.TextTooLong;
         try content.drawText(full_name, value_x, y, self.font_bold, 10, text_color);
         y -= 14;
 
@@ -230,7 +230,7 @@ pub const DirectorConsentRenderer = struct {
         }
         var city_buf: [128]u8 = undefined;
         const city_line = if (addr.county) |county|
-            std.fmt.bufPrint(&city_buf, "{s}, {s}", .{ addr.city, county }) catch ""
+            std.fmt.bufPrint(&city_buf, "{s}, {s}", .{ addr.city, county }) catch return error.TextTooLong
         else
             addr.city;
         try content.drawText(city_line, value_x, y, self.font_regular, 10, text_color);
@@ -251,7 +251,7 @@ pub const DirectorConsentRenderer = struct {
             }
             var svc_buf: [128]u8 = undefined;
             const svc_city = if (service.county) |county|
-                std.fmt.bufPrint(&svc_buf, "{s}, {s}", .{ service.city, county }) catch ""
+                std.fmt.bufPrint(&svc_buf, "{s}, {s}", .{ service.city, county }) catch return error.TextTooLong
             else
                 service.city;
             try content.drawText(svc_city, value_x, y, self.font_regular, 10, text_color);
@@ -288,7 +288,7 @@ pub const DirectorConsentRenderer = struct {
 
         for (declarations, 0..) |decl, i| {
             var num_buf: [8]u8 = undefined;
-            const num_text = std.fmt.bufPrint(&num_buf, "{d}.", .{i + 1}) catch "";
+            const num_text = std.fmt.bufPrint(&num_buf, "{d}.", .{i + 1}) catch return error.TextTooLong;
             try content.drawText(num_text, left_x, y, self.font_regular, 10, text_color);
 
             // Wrap declaration text
@@ -306,7 +306,7 @@ pub const DirectorConsentRenderer = struct {
         if (self.data.additional_declarations) |additional| {
             for (additional, declarations.len..) |decl, i| {
                 var num_buf: [8]u8 = undefined;
-                const num_text = std.fmt.bufPrint(&num_buf, "{d}.", .{i + 1}) catch "";
+                const num_text = std.fmt.bufPrint(&num_buf, "{d}.", .{i + 1}) catch return error.TextTooLong;
                 try content.drawText(num_text, left_x, y, self.font_regular, 10, text_color);
 
                 var wrapper = try document.wrapText(self.allocator, decl, document.Font.helvetica, 10, content_width - 25);
@@ -361,7 +361,7 @@ pub const DirectorConsentRenderer = struct {
         const printed_name = std.fmt.bufPrint(&name_buf, "{s} {s}", .{
             self.data.director.forenames,
             self.data.director.surname,
-        }) catch "";
+        }) catch return error.TextTooLong;
         try content.drawText("Print Name:", left_x, y, self.font_regular, 10, gray);
         try content.drawText(printed_name, left_x + 80, y, self.font_bold, 10, text_color);
         y -= 20;

@@ -18,6 +18,7 @@
 //! ```
 
 const std = @import("std");
+const jv = @import("jv.zig");
 const document = @import("document.zig");
 
 // =============================================================================
@@ -192,7 +193,7 @@ pub const BoardResolutionRenderer = struct {
         // Company number if provided
         if (self.data.company.registration_number) |reg| {
             var buf: [64]u8 = undefined;
-            const reg_text = std.fmt.bufPrint(&buf, "(Company No. {s})", .{reg}) catch "";
+            const reg_text = std.fmt.bufPrint(&buf, "(Company No. {s})", .{reg}) catch return error.TextTooLong;
             const reg_width = document.Font.helvetica.measureText(reg_text, 9);
             const gray = document.Color{ .r = 0.4, .g = 0.4, .b = 0.4 };
             try content.drawText(reg_text, center_x - reg_width / 2, y, self.font_regular, 9, gray);
@@ -309,7 +310,7 @@ pub const BoardResolutionRenderer = struct {
         for (self.data.resolutions) |resolution| {
             // Resolution number and title
             var num_buf: [32]u8 = undefined;
-            const num_text = std.fmt.bufPrint(&num_buf, "{d}.", .{resolution.number}) catch "";
+            const num_text = std.fmt.bufPrint(&num_buf, "{d}.", .{resolution.number}) catch return error.TextTooLong;
             try content.drawText(num_text, left_x, y, self.font_bold, 10, primary);
             try content.drawText(resolution.title, left_x + 25, y, self.font_bold, 10, text_color);
 
@@ -338,14 +339,14 @@ pub const BoardResolutionRenderer = struct {
             // Proposer/Seconder if provided
             if (resolution.proposer) |proposer| {
                 var prop_buf: [128]u8 = undefined;
-                const prop_text = std.fmt.bufPrint(&prop_buf, "Proposed by: {s}", .{proposer}) catch "";
+                const prop_text = std.fmt.bufPrint(&prop_buf, "Proposed by: {s}", .{proposer}) catch return error.TextTooLong;
                 try content.drawText(prop_text, left_x + 25, y, self.font_regular, 9, gray);
                 y -= 12;
             }
 
             if (resolution.seconder) |seconder| {
                 var sec_buf: [128]u8 = undefined;
-                const sec_text = std.fmt.bufPrint(&sec_buf, "Seconded by: {s}", .{seconder}) catch "";
+                const sec_text = std.fmt.bufPrint(&sec_buf, "Seconded by: {s}", .{seconder}) catch return error.TextTooLong;
                 try content.drawText(sec_text, left_x + 25, y, self.font_regular, 9, gray);
                 y -= 12;
             }
@@ -484,8 +485,10 @@ pub fn generateBoardResolution(allocator: std.mem.Allocator, data: BoardResoluti
 
 /// Generate board resolution from JSON string
 pub fn generateBoardResolutionFromJson(allocator: std.mem.Allocator, json_str: []const u8) ![]u8 {
-    const result = try parseBoardResolutionJson(allocator, json_str);
-    defer freeBoardResolutionData(allocator, &result.data, &result.tracking);
+    // The arena frees whatever was parsed when a later field is refused.
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const result = try parseBoardResolutionJson(arena.allocator(), json_str);
     return generateBoardResolution(allocator, result.data);
 }
 
@@ -622,7 +625,7 @@ fn parseBoardResolutionJson(allocator: std.mem.Allocator, json_str: []const u8) 
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, json_str, .{});
     defer parsed.deinit();
 
-    const root = parsed.value.object;
+    const root = try jv.obj(parsed.value);
 
     var tracking = ParsedDataTracking{};
     var data = BoardResolutionData{
@@ -633,13 +636,13 @@ fn parseBoardResolutionJson(allocator: std.mem.Allocator, json_str: []const u8) 
 
     // Parse template
     if (root.get("template")) |t| {
-        if (t.object.get("style")) |s| {
-            if (s.object.get("primary_color")) |v| {
-                data.template.style.primary_color = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(t)).get("style")) |s| {
+            if ((try jv.obj(s)).get("primary_color")) |v| {
+                data.template.style.primary_color = try allocator.dupe(u8, try jv.str(v));
                 tracking.template_primary_color = true;
             }
-            if (s.object.get("accent_color")) |v| {
-                data.template.style.accent_color = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(s)).get("accent_color")) |v| {
+                data.template.style.accent_color = try allocator.dupe(u8, try jv.str(v));
                 tracking.template_accent_color = true;
             }
         }
@@ -647,61 +650,61 @@ fn parseBoardResolutionJson(allocator: std.mem.Allocator, json_str: []const u8) 
 
     // Parse company
     if (root.get("company")) |c| {
-        if (c.object.get("name")) |v| {
-            data.company.name = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(c)).get("name")) |v| {
+            data.company.name = try allocator.dupe(u8, try jv.str(v));
             tracking.company_name = true;
         } else {
             data.company.name = "";
         }
-        if (c.object.get("registration_number")) |v| {
-            data.company.registration_number = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(c)).get("registration_number")) |v| {
+            data.company.registration_number = try allocator.dupe(u8, try jv.str(v));
             tracking.company_reg_number = true;
         }
     }
 
     // Parse meeting
     if (root.get("meeting")) |m| {
-        data.meeting.type = if (m.object.get("type")) |v| MeetingType.fromString(v.string) else .Board;
-        if (m.object.get("date")) |v| {
-            data.meeting.date = try allocator.dupe(u8, v.string);
+        data.meeting.type = if ((try jv.obj(m)).get("type")) |v| MeetingType.fromString(try jv.str(v)) else .Board;
+        if ((try jv.obj(m)).get("date")) |v| {
+            data.meeting.date = try allocator.dupe(u8, try jv.str(v));
             tracking.meeting_date = true;
         } else {
             data.meeting.date = "";
         }
-        if (m.object.get("time")) |v| {
-            data.meeting.time = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(m)).get("time")) |v| {
+            data.meeting.time = try allocator.dupe(u8, try jv.str(v));
             tracking.meeting_time = true;
         }
-        if (m.object.get("location")) |v| {
-            data.meeting.location = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(m)).get("location")) |v| {
+            data.meeting.location = try allocator.dupe(u8, try jv.str(v));
             tracking.meeting_location = true;
         }
-        if (m.object.get("reference")) |v| {
-            data.meeting.reference = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(m)).get("reference")) |v| {
+            data.meeting.reference = try allocator.dupe(u8, try jv.str(v));
             tracking.meeting_reference = true;
         }
     }
 
     // Parse notes
     if (root.get("notes")) |v| {
-        data.notes = try allocator.dupe(u8, v.string);
+        data.notes = try allocator.dupe(u8, try jv.str(v));
         tracking.notes = true;
     }
 
     // Parse directors array
     if (root.get("directors")) |d| {
         if (d == .array) {
-            const directors_arr = d.array;
-            var directors = try allocator.alloc(Director, directors_arr.items.len);
-            for (directors_arr.items, 0..) |dir_val, i| {
+            const directors_arr = try jv.items(d);
+            var directors = try allocator.alloc(Director, directors_arr.len);
+            for (directors_arr, 0..) |dir_val, i| {
                 if (dir_val == .object) {
-                    const dir_obj = dir_val.object;
+                    const dir_obj = try jv.obj(dir_val);
                     directors[i] = Director{
-                        .name = if (dir_obj.get("name")) |v| try allocator.dupe(u8, v.string) else "",
-                        .present = if (dir_obj.get("present")) |v| v.bool else true,
-                        .role = if (dir_obj.get("role")) |v| try allocator.dupe(u8, v.string) else null,
+                        .name = if (dir_obj.get("name")) |v| try allocator.dupe(u8, try jv.str(v)) else "",
+                        .present = if (dir_obj.get("present")) |v| (try jv.boolean(v)) orelse true else true,
+                        .role = if (dir_obj.get("role")) |v| try allocator.dupe(u8, try jv.str(v)) else null,
                     };
-                }
+                } else return error.WrongJsonType;
             }
             data.directors = directors;
             tracking.directors_allocated = true;
@@ -711,20 +714,20 @@ fn parseBoardResolutionJson(allocator: std.mem.Allocator, json_str: []const u8) 
     // Parse resolutions array
     if (root.get("resolutions")) |r| {
         if (r == .array) {
-            const res_arr = r.array;
-            var resolutions = try allocator.alloc(Resolution, res_arr.items.len);
-            for (res_arr.items, 0..) |res_val, i| {
+            const res_arr = try jv.items(r);
+            var resolutions = try allocator.alloc(Resolution, res_arr.len);
+            for (res_arr, 0..) |res_val, i| {
                 if (res_val == .object) {
-                    const res_obj = res_val.object;
+                    const res_obj = try jv.obj(res_val);
                     resolutions[i] = Resolution{
-                        .number = if (res_obj.get("number")) |v| @intCast(v.integer) else @as(u32, @intCast(i + 1)),
-                        .title = if (res_obj.get("title")) |v| try allocator.dupe(u8, v.string) else "",
-                        .text = if (res_obj.get("text")) |v| try allocator.dupe(u8, v.string) else "",
-                        .status = if (res_obj.get("status")) |v| ResolutionStatus.fromString(v.string) else .Passed,
-                        .proposer = if (res_obj.get("proposer")) |v| try allocator.dupe(u8, v.string) else null,
-                        .seconder = if (res_obj.get("seconder")) |v| try allocator.dupe(u8, v.string) else null,
+                        .number = if (res_obj.get("number")) |v| (try jv.int(u32, v)) orelse @as(u32, @intCast(i + 1)) else @as(u32, @intCast(i + 1)),
+                        .title = if (res_obj.get("title")) |v| try allocator.dupe(u8, try jv.str(v)) else "",
+                        .text = if (res_obj.get("text")) |v| try allocator.dupe(u8, try jv.str(v)) else "",
+                        .status = if (res_obj.get("status")) |v| ResolutionStatus.fromString(try jv.str(v)) else .Passed,
+                        .proposer = if (res_obj.get("proposer")) |v| try allocator.dupe(u8, try jv.str(v)) else null,
+                        .seconder = if (res_obj.get("seconder")) |v| try allocator.dupe(u8, try jv.str(v)) else null,
                     };
-                }
+                } else return error.WrongJsonType;
             }
             data.resolutions = resolutions;
             tracking.resolutions_allocated = true;
@@ -734,17 +737,17 @@ fn parseBoardResolutionJson(allocator: std.mem.Allocator, json_str: []const u8) 
     // Parse signatories array
     if (root.get("signatories")) |s| {
         if (s == .array) {
-            const sig_arr = s.array;
-            var signatories = try allocator.alloc(Signatory, sig_arr.items.len);
-            for (sig_arr.items, 0..) |sig_val, i| {
+            const sig_arr = try jv.items(s);
+            var signatories = try allocator.alloc(Signatory, sig_arr.len);
+            for (sig_arr, 0..) |sig_val, i| {
                 if (sig_val == .object) {
-                    const sig_obj = sig_val.object;
+                    const sig_obj = try jv.obj(sig_val);
                     signatories[i] = Signatory{
-                        .role = if (sig_obj.get("role")) |v| try allocator.dupe(u8, v.string) else "",
-                        .name = if (sig_obj.get("name")) |v| try allocator.dupe(u8, v.string) else "",
-                        .date = if (sig_obj.get("date")) |v| try allocator.dupe(u8, v.string) else "",
+                        .role = if (sig_obj.get("role")) |v| try allocator.dupe(u8, try jv.str(v)) else "",
+                        .name = if (sig_obj.get("name")) |v| try allocator.dupe(u8, try jv.str(v)) else "",
+                        .date = if (sig_obj.get("date")) |v| try allocator.dupe(u8, try jv.str(v)) else "",
                     };
-                }
+                } else return error.WrongJsonType;
             }
             data.signatories = signatories;
             tracking.signatories_allocated = true;

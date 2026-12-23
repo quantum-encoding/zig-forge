@@ -7,8 +7,10 @@
 //!   legendLetterToDocx      legend-letter input → editable .docx
 //!
 //! A Word body is converted to the Markdown dialect `markdown.zig` renders:
-//! headings, paragraphs with bold/italic/links, bullet items, pipe tables, and
-//! images on their own line (carried as in-memory body images, never files).
+//! headings, paragraphs with bold/italic/strike-through/links, bulleted and
+//! numbered items nested as in Word, pipe tables, and images on their own line
+//! or in a table cell (carried as in-memory body images, never files). An item
+//! Word labels "(a)" or "2.1" becomes a paragraph starting with that label.
 //!
 //! Word stores a paragraph as a sequence of runs and splits text between runs
 //! wherever an edit, a spelling mark or a formatting change happened, so a
@@ -99,7 +101,7 @@ pub fn docxToMarkdown(arena: std.mem.Allocator, bytes: []const u8, mode: Mode, d
     };
 }
 
-const Fmt = packed struct { bold: bool = false, italic: bool = false };
+const Fmt = packed struct { bold: bool = false, italic: bool = false, strike: bool = false };
 
 const Converter = struct {
     arena: std.mem.Allocator,
@@ -121,7 +123,7 @@ const Converter = struct {
             const visible = try dropInvisible(self.arena, run.text);
             for (visible) |ch| {
                 try text.append(self.arena, ch);
-                try fmts.append(self.arena, .{ .bold = run.bold, .italic = run.italic });
+                try fmts.append(self.arena, .{ .bold = run.bold, .italic = run.italic, .strike = run.strike });
                 try links.append(self.arena, link);
             }
         }
@@ -139,9 +141,13 @@ const Converter = struct {
                     .heading2, .subtitle => "## ",
                     .heading3 => "### ",
                     .heading4, .heading5, .heading6 => "#### ",
-                    else => if (p.is_list_item or p.style == .list_paragraph) "- " else "",
+                    else => "",
                 };
-                try self.out.appendSlice(self.arena, prefix);
+                if (prefix.len > 0) {
+                    try self.out.appendSlice(self.arena, prefix);
+                } else if (start == 0) {
+                    try self.listMarker(p);
+                }
                 try self.inline_(line, fmts.items[start..nl], links.items[start..nl], false);
                 try self.out.appendSlice(self.arena, "\n\n");
             }
@@ -157,26 +163,40 @@ const Converter = struct {
                 try self.out.append(self.arena, ' ');
                 for (cell.paragraphs, 0..) |*cp, pi| {
                     if (pi > 0) try self.out.append(self.arena, ' ');
+                    if (cp.list_label) |l| {
+                        try self.out.print(self.arena, "{s} ", .{l});
+                    } else if (cp.list_number) |n| {
+                        try self.out.print(self.arena, "{d}. ", .{n});
+                    }
+                    for (cp.runs) |run| if (run.image_rel_id) |rid| {
+                        if (try self.imageRef(rid)) try self.out.append(self.arena, ' ');
+                    };
                     var text: std.ArrayList(u8) = .empty;
                     var fmts: std.ArrayList(Fmt) = .empty;
                     var links: std.ArrayList(?[]const u8) = .empty;
                     for (cp.runs) |run| {
                         if (run.image_rel_id != null) continue;
+                        const link: ?[]const u8 = if (run.hyperlink_url) |u| (if (zdocx.mdx.isSafeLinkUrl(u)) u else null) else null;
                         for (try dropInvisible(self.arena, run.text)) |ch| {
                             try text.append(self.arena, if (ch == '\n' or ch == '\t') ' ' else ch);
-                            try fmts.append(self.arena, .{ .bold = run.bold, .italic = run.italic });
-                            try links.append(self.arena, null);
+                            try fmts.append(self.arena, .{ .bold = run.bold, .italic = run.italic, .strike = run.strike });
+                            try links.append(self.arena, link);
                         }
                     }
                     if (self.mode == .template) try repairTags(self.arena, &text, &fmts, &links);
                     try self.inline_(text.items, fmts.items, links.items, true);
                 }
                 try self.out.appendSlice(self.arena, " |");
+                // A merged cell leaves the other columns it spans empty, so
+                // the cells after it stay in their own columns.
+                for (1..@max(1, cell.col_span)) |_| try self.out.appendSlice(self.arena, "  |");
             }
             try self.out.append(self.arena, '\n');
             if (ri == 0) {
                 try self.out.append(self.arena, '|');
-                for (row.cells) |_| try self.out.appendSlice(self.arena, "---|");
+                for (row.cells) |cell| {
+                    for (0..@max(1, cell.col_span)) |_| try self.out.appendSlice(self.arena, "---|");
+                }
                 try self.out.append(self.arena, '\n');
             }
         }
@@ -185,8 +205,10 @@ const Converter = struct {
 
     /// Emit text grouped by formatting and link. Whitespace at the edges of
     /// a formatted group goes outside its markers, where Markdown needs it.
-    /// In a table cell, a `|` outside a tag would end the cell, so it
-    /// becomes `/`.
+    /// In a table cell, a `|` outside a tag would end the cell: it is
+    /// escaped in a letter and becomes `/` in a template. In a letter,
+    /// characters the author typed that Markdown would read as marks
+    /// ("5*3*2", "[x](y)") are escaped too, so they print as typed.
     fn inline_(self: *Converter, text: []const u8, fmts: []const Fmt, links: []const ?[]const u8, in_cell: bool) !void {
         var tag_depth: usize = 0;
         var i: usize = 0;
@@ -202,14 +224,20 @@ const Converter = struct {
             try self.spaces(seg[0..lead]);
             if (core.len > 0) {
                 if (links[i] != null) try self.out.append(self.arena, '[');
+                if (f.strike) try self.out.appendSlice(self.arena, "~~");
                 try self.out.appendSlice(self.arena, marker);
-                for (core) |ch| {
+                for (core, 0..) |ch, k| {
+                    if (self.mode == .letter and (readsAsMark(core, k) or (in_cell and ch == '|'))) {
+                        try self.out.appendSlice(self.arena, &.{ '\\', ch });
+                        continue;
+                    }
                     if (ch == '{') tag_depth += 1;
                     if (ch == '}' and tag_depth > 0) tag_depth -= 1;
                     const out_ch: u8 = if (ch == '\t') ' ' else if (in_cell and ch == '|' and tag_depth == 0) '/' else ch;
                     try self.out.append(self.arena, out_ch);
                 }
                 try self.out.appendSlice(self.arena, marker);
+                if (f.strike) try self.out.appendSlice(self.arena, "~~");
                 if (links[i]) |url| {
                     try self.out.appendSlice(self.arena, "](");
                     for (url) |ch| switch (ch) {
@@ -230,8 +258,28 @@ const Converter = struct {
         for (ws) |_| try self.out.append(self.arena, ' ');
     }
 
+    /// The Markdown marker of a list item, indented to its level.
+    fn listMarker(self: *Converter, p: *const zdocx.Paragraph) !void {
+        if (p.list_label) |l| return self.out.print(self.arena, "{s} ", .{l});
+        if (!p.is_list_item and p.style != .list_paragraph) return;
+        const level = @min(p.numbering_level, markdown.MAX_LIST_DEPTH - 1);
+        // Three spaces a level: past the marker of either kind of list.
+        try self.out.appendNTimes(self.arena, ' ', @as(usize, level) * 3);
+        if (p.list_number) |n| {
+            try self.out.print(self.arena, "{d}. ", .{n});
+        } else {
+            try self.out.appendSlice(self.arena, "- ");
+        }
+    }
+
     fn image(self: *Converter, rid: []const u8) !void {
-        const rel = zdocx.rels.findRelById(self.doc.relationships, rid) orelse return;
+        if (try self.imageRef(rid)) try self.out.appendSlice(self.arena, "\n\n");
+    }
+
+    /// Write `![Image n](name)` for a picture and carry its bytes along; false
+    /// when the document does not hold it.
+    fn imageRef(self: *Converter, rid: []const u8) !bool {
+        const rel = zdocx.rels.findRelById(self.doc.relationships, rid) orelse return false;
         var bytes: ?[]const u8 = null;
         for (self.doc.media) |m| {
             if (zdocx.mediaNameMatches(m.name, rel.target)) {
@@ -239,13 +287,26 @@ const Converter = struct {
                 break;
             }
         }
-        const data = bytes orelse return;
+        const data = bytes orelse return false;
         const base = zdocx.mediaBasename(rel.target);
         const name = try std.fmt.allocPrint(self.arena, "{d}-{s}", .{ self.images.items.len + 1, base });
         try self.images.append(self.arena, .{ .name = name, .bytes = data });
-        try self.out.print(self.arena, "![Image {d}]({s})\n\n", .{ self.images.items.len, name });
+        try self.out.print(self.arena, "![Image {d}]({s})", .{ self.images.items.len, name });
+        return true;
     }
 };
+
+/// Whether `text[k]` starts something Markdown would read as a mark.
+fn readsAsMark(text: []const u8, k: usize) bool {
+    const next: u8 = if (k + 1 < text.len) text[k + 1] else 0;
+    return switch (text[k]) {
+        '*', '`', '[' => true,
+        '~', '=' => next == text[k],
+        '{' => next == '-' or next == '+' or next == '=' or next == '~',
+        '\\' => std.mem.indexOfScalar(u8, "\\`*~=[]{}|!", next) != null and next != 0,
+        else => false,
+    };
+}
 
 /// Text without zero-width characters (U+200B-U+200D, U+2060, U+FEFF),
 /// which Word inserts invisibly and the PDF fonts cannot draw.

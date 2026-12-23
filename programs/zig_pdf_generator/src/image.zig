@@ -114,37 +114,27 @@ pub fn decodeBase64(allocator: std.mem.Allocator, encoded: []const u8) ![]u8 {
 
     // Calculate output size
     var padding: usize = 0;
-    if (input[input.len - 1] == '=') padding += 1;
-    if (input[input.len - 2] == '=') padding += 1;
+    if (input[input.len - 1] == '=') {
+        padding = if (input[input.len - 2] == '=') 2 else 1;
+    }
 
     const output_len = (input.len / 4) * 3 - padding;
     var output = try allocator.alloc(u8, output_len);
     errdefer allocator.free(output);
 
-    var i: usize = 0;
+    // `=` stands only at the very end, so every group of four but the last
+    // carries three bytes and the output is filled exactly.
+    const digits = input[0 .. input.len - padding];
     var o: usize = 0;
-
-    while (i + 4 <= input.len) : (i += 4) {
-        const c0 = base64CharIndex(input[i]) orelse 0;
-        const c1 = base64CharIndex(input[i + 1]) orelse 0;
-        const c2 = if (input[i + 2] == '=') @as(u8, 0) else (base64CharIndex(input[i + 2]) orelse 0);
-        const c3 = if (input[i + 3] == '=') @as(u8, 0) else (base64CharIndex(input[i + 3]) orelse 0);
-
-        const combined: u32 = (@as(u32, c0) << 18) | (@as(u32, c1) << 12) | (@as(u32, c2) << 6) | @as(u32, c3);
-
-        if (o < output_len) {
-            output[o] = @truncate(combined >> 16);
-            o += 1;
-        }
-        if (o < output_len and input[i + 2] != '=') {
-            output[o] = @truncate(combined >> 8);
-            o += 1;
-        }
-        if (o < output_len and input[i + 3] != '=') {
-            output[o] = @truncate(combined);
+    var acc: u32 = 0;
+    for (digits, 0..) |c, i| {
+        acc = (acc << 6) | (base64CharIndex(c) orelse return error.InvalidBase64);
+        if (i % 4 != 0) {
+            output[o] = @truncate(acc >> @intCast(6 - 2 * (i % 4)));
             o += 1;
         }
     }
+    std.debug.assert(o == output_len);
 
     return output;
 }
@@ -475,32 +465,62 @@ pub fn rgbaToRgb(allocator: std.mem.Allocator, rgba: []const u8, width: u32, hei
 // JPEG Handling
 // =============================================================================
 
-/// Extract JPEG dimensions from header
-pub fn getJpegDimensions(jpeg_data: []const u8) !struct { width: u32, height: u32 } {
-    if (jpeg_data.len < 4) return error.InvalidFormat;
+pub const JpegInfo = struct {
+    width: u32,
+    height: u32,
+    /// Colour components: 1 grey, 3 colour, 4 CMYK.
+    components: u8,
+    /// The file carries Adobe's APP14 marker, whose CMYK inks are inverted.
+    adobe: bool,
+};
 
-    // Find SOF0 marker (0xFF 0xC0) for baseline JPEG
-    var i: usize = 0;
-    while (i + 1 < jpeg_data.len) : (i += 1) {
-        if (jpeg_data[i] == 0xFF) {
-            const marker = jpeg_data[i + 1];
-            // SOF0, SOF1, SOF2 markers contain dimensions
-            if (marker == 0xC0 or marker == 0xC1 or marker == 0xC2) {
-                if (i + 9 >= jpeg_data.len) return error.InvalidFormat;
-                // Skip marker (2 bytes) and length (2 bytes) and precision (1 byte)
-                const height = (@as(u32, jpeg_data[i + 5]) << 8) | @as(u32, jpeg_data[i + 6]);
-                const width = (@as(u32, jpeg_data[i + 7]) << 8) | @as(u32, jpeg_data[i + 8]);
-                return .{ .width = width, .height = height };
-            }
-            // Skip APP and other markers
-            if (marker >= 0xE0 and marker <= 0xEF) {
-                if (i + 4 >= jpeg_data.len) return error.InvalidFormat;
-                const seg_len = (@as(usize, jpeg_data[i + 2]) << 8) | @as(usize, jpeg_data[i + 3]);
-                i += seg_len + 1;
-            }
+/// Read a JPEG's size and colour layout from its frame header, stepping from
+/// segment to segment so that bytes inside a comment, a table or an embedded
+/// thumbnail are never read as the header. PDF's DCTDecode takes baseline and
+/// progressive files of 8 bits per sample; others are `UnsupportedFormat`.
+pub fn getJpegDimensions(jpeg_data: []const u8) !JpegInfo {
+    if (jpeg_data.len < 4 or jpeg_data[0] != 0xFF or jpeg_data[1] != 0xD8) return error.InvalidFormat;
+    var adobe = false;
+    var i: usize = 2;
+    while (i + 1 < jpeg_data.len) {
+        if (jpeg_data[i] != 0xFF) { // stray bytes between segments
+            i += 1;
+            continue;
         }
+        const marker = jpeg_data[i + 1];
+        switch (marker) {
+            0xFF => { // fill byte
+                i += 1;
+                continue;
+            },
+            0x00, 0x01, 0xD0...0xD8 => { // no payload
+                i += 2;
+                continue;
+            },
+            0xD9, 0xDA => return error.InvalidFormat, // image data before a frame header
+            else => {},
+        }
+        if (jpeg_data.len - i < 4) return error.InvalidFormat;
+        const seg_len = (@as(usize, jpeg_data[i + 2]) << 8) | jpeg_data[i + 3];
+        if (seg_len < 2 or jpeg_data.len - i - 2 < seg_len) return error.InvalidFormat;
+        const seg = jpeg_data[i + 4 ..][0 .. seg_len - 2];
+        switch (marker) {
+            0xC0, 0xC1, 0xC2 => {
+                if (seg.len < 6) return error.InvalidFormat;
+                if (seg[0] != 8) return error.UnsupportedFormat;
+                const components = seg[5];
+                if (components != 1 and components != 3 and components != 4) return error.UnsupportedFormat;
+                const height = (@as(u32, seg[1]) << 8) | seg[2];
+                const width = (@as(u32, seg[3]) << 8) | seg[4];
+                if (width == 0 or height == 0) return error.InvalidFormat;
+                return .{ .width = width, .height = height, .components = components, .adobe = adobe };
+            },
+            0xC3, 0xC5...0xC7, 0xC9...0xCB, 0xCD...0xCF => return error.UnsupportedFormat, // lossless, arithmetic
+            0xEE => adobe = adobe or std.mem.startsWith(u8, seg, "Adobe"),
+            else => {},
+        }
+        i += 2 + seg_len;
     }
-
     return error.InvalidFormat;
 }
 
@@ -520,6 +540,8 @@ pub fn loadImage(allocator: std.mem.Allocator, data: []const u8) !document.Image
                 .height = dims.height,
                 .format = .jpeg,
                 .data = data, // JPEG is embedded as-is
+                .jpeg_components = dims.components,
+                .jpeg_inverted = dims.adobe and dims.components == 4,
             };
         },
         .png_rgb, .png_rgba => {

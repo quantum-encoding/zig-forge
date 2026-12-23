@@ -8,7 +8,7 @@
 ## Wave 2 — 2026-09-04 — HIGH tier (integer-overflow chain) + #6
 
 | ID | Status | Commit | Files | Description |
-| 1 | OPEN | — | src/document.zig | PDF action injection via unescaped `/URI` — untouched this wave |
+| 1 | FIXED (wave 5) | — | src/document.zig | PDF action injection via unescaped `/URI` |
 | 2 | FIXED | e9e12206 | src/image.zig | PNG width/height overflow: pixel count capped at 50 MP; scanline/pixel sizing moved to u64 and range-checked before narrowing to usize (wasm32 `usize` is u32, where the products wrapped and under-sized the buffers the filter loop then walked in full) |
 | 3 | FIXED | e9e12206 | src/image.zig | Chunk length bounded by subtraction (`data.len - offset - 12 < length`) instead of a sum that wraps on wasm32, plus a 16 MiB per-chunk cap |
 | 4 | FIXED | e9e12206 | src/image.zig | `decodeBase64` requires a canonical length; `"="` no longer underflows `output_len` to ~0 |
@@ -62,3 +62,48 @@ and `letter_quote.zig` print money with a bare `{d:.2}` (no grouping, `£`
 hard-coded in clean_quote). `proposal.zig`'s `formatCurrency` groups thousands
 but computes pence by truncation plus 0.5, so an amount like 0.999 prints
 `£0.100`.
+
+## Wave 5 — 2026-12-23 — every audit finding checked against the code; content that went missing or came out wrong
+
+Status of `findings.md`, checked in the code rather than from this log:
+
+| # | Status |
+|---|--------|
+| 1 | FIXED. The URL was already escaped; now `javascript:`, `vbscript:`, `data:` and `file:` are refused (`UnsafeLinkUrl`), read past control characters as a browser would, and non-ASCII bytes are percent-encoded. |
+| 2-5, 19 | FIXED earlier (waves 2 and 4). #4 also: a stray character or `=` in the middle of base64 decoded as zeros or left the end of the buffer uninitialised; it is `InvalidBase64`. |
+| 6 | Line items capped earlier. Other arrays cost memory in proportion to the input. |
+| 7 | The scanner is gone from the CLI; `getJpegDimensions` steps from segment to segment, so bytes in a comment or table are never read as the frame header. |
+| 8 | FIXED. `/Info` values that are not ASCII are UTF-16BE (a title "Sánchez" read back as mojibake); a custom key is written as a proper name; CR is escaped. |
+| 9, 10 | FIXED. The offset table grows; an object past the bound, an object never written and a file past 4 GB are errors. |
+| 11 | FIXED earlier in `ffi.zig` (thread-local). |
+| 12 | Open: the QR tables are still filled on first use without a lock. |
+| 13, 14 | FIXED. The document copies link URLs; resource names are compile-time strings. |
+| 15, 16, 17, 20 | As described there; no change needed. |
+| 18 | `#abc` is read as a short colour (it was black). Other bad colours are still black. |
+
+Found on the way and fixed. "Was" is what a reader of the document saw:
+
+| Files | Was | Is |
+|-------|-----|----|
+| src/jv.zig, six templates | A JSON field of the wrong type in the contract, dividend voucher, stock transfer, share certificate, board resolution and presentation templates was read as another type: a crash or garbage in release builds (1,145 of 5,950 type-swapped inputs crashed the checked build) | `WrongJsonType`; the same 5,950 and 350 more crash nothing. Parse memory is freed on every error |
+| src/presentation.zig | A table of more than 32 columns wrote past a stack array; a column without a width used an undefined one | Any number of columns; 150 points by default |
+| src/share_certificate.zig | Nominal value £0.29 printed £0.28 and £0.001 printed £0.00; a long holder name or address replaced the certifying sentence with a stock phrase | The exact value; the full sentence |
+| src/stock_transfer.zig, src/dividend_voucher.zig | Nominal value and dividend rate cut to 2 and 4 decimals | Every decimal given |
+| src/types.zig, four templates | The ETH/POL/BNB payment QR overflowed above 18.44 coins, was off by some wei for amounts like 1.1, and asked for 0 when the amount was not a number | Exact wei for any amount; no amount in the URI when it is not a number |
+| src/json.zig and quotes, proposals | An amount sent as the string "12.50" printed as 0; `"total": null` printed 0.00 | Read as the number; null and unreadable totals are derived |
+| src/proposal.zig, clean_quote, letter_quote, invoice IRPF | Quantity 2.5 printed 2; 17.5% printed 18% | Up to two decimals |
+| most templates | Text too long for its buffer printed blank, or `...:error` in a payment QR | `TextTooLong` |
+| src/image.zig, src/document.zig | Greyscale and CMYK JPEGs were labelled RGB and rendered as noise | Their own colour space |
+| src/document.zig | `Łukasz` printed `?ukasz`, `−5` printed `?5`, decomposed `é` printed `e?` | Nearest character (see ZIG_PDF_SCHEMA.md) |
+| src/document.zig, src/presentation.zig | A presentation without `pages` (another template's JSON, say) "succeeded" with a PDF of no pages that no viewer opens | `NoPages` |
+| src/document.zig | A ninth font drew in the first one; a 17th opacity or 33rd gradient reused the first | Each has its own; past 128 opacities or 1,024 gradients is an error |
+| src/markdown.zig | Links past the 64th were not clickable; nested lists were flat; `2.` after a blank line printed `1.`; `2 * 3 * 4` lost its signs; `[**x**](u)` printed the asterisks; long URLs, tall rows, tall code blocks and extra cells ran off the page; tabs vanished; a quote's bar crossed the next page | All as written |
+| src/docx_bridge.zig | Numbered items became bullets; cells after a merged one shifted a column; a pipe became `/`; struck text looked live; typed `*` and `[x](y)` were read as marks; pictures and links in tables were dropped | Kept |
+
+Documents that use none of this are unchanged: every PDF with at least one page
+that the repository's own inputs produce is byte-identical before and after.
+
+Not done: ticks and other symbols outside WinAnsi print `?` in Markdown (the
+proposal template draws ticks); Markdown column alignment (`---:`) is ignored;
+a rotated phone photo (EXIF) is not turned; `presentation` shapes ignore
+`opacity` and draw `ellipse` as a rectangle.

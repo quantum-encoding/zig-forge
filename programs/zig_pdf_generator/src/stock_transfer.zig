@@ -22,6 +22,8 @@
 //! ```
 
 const std = @import("std");
+const jv = @import("jv.zig");
+const types = @import("types.zig");
 const document = @import("document.zig");
 
 // =============================================================================
@@ -328,7 +330,7 @@ pub const StockTransferRenderer = struct {
 
         if (self.data.company.registration_number) |reg| {
             var buf: [64]u8 = undefined;
-            const reg_text = std.fmt.bufPrint(&buf, "(Company No. {s})", .{reg}) catch "";
+            const reg_text = std.fmt.bufPrint(&buf, "(Company No. {s})", .{reg}) catch return error.TextTooLong;
             try content.drawText(reg_text, left_x + 10, y - 14, self.font_regular, 9, label_color);
         }
     }
@@ -346,14 +348,15 @@ pub const StockTransferRenderer = struct {
 
         // Number of shares
         var qty_buf: [64]u8 = undefined;
-        const qty_text = std.fmt.bufPrint(&qty_buf, "{d} {s} shares", .{ self.data.shares.quantity, self.data.shares.class }) catch "";
+        const qty_text = std.fmt.bufPrint(&qty_buf, "{d} {s} shares", .{ self.data.shares.quantity, self.data.shares.class }) catch return error.TextTooLong;
         try content.drawText(qty_text, left_x + 10, y, self.font_regular, 10, text_color);
 
         y -= 14;
 
         // Nominal value
         var val_buf: [64]u8 = undefined;
-        const val_text = std.fmt.bufPrint(&val_buf, "Nominal value: {s} {d:.2} each", .{ self.data.shares.currency, self.data.shares.nominal_value }) catch "";
+        var nominal_buf: [400]u8 = undefined;
+        const val_text = std.fmt.bufPrint(&val_buf, "Nominal value: {s} {s} each", .{ self.data.shares.currency, try types.exactDecimals(&nominal_buf, self.data.shares.nominal_value, 2) }) catch return error.TextTooLong;
         try content.drawText(val_text, left_x + 10, y, self.font_regular, 10, text_color);
 
         if (self.data.shares.description) |desc| {
@@ -378,7 +381,7 @@ pub const StockTransferRenderer = struct {
             try content.drawText("Gift - Nil consideration", left_x + 10, y, self.font_regular, 10, text_color);
         } else {
             var amount_buf: [64]u8 = undefined;
-            const amount_text = std.fmt.bufPrint(&amount_buf, "{s} {d:.2}", .{ self.data.consideration.currency, self.data.consideration.amount }) catch "";
+            const amount_text = std.fmt.bufPrint(&amount_buf, "{s} {d:.2}", .{ self.data.consideration.currency, self.data.consideration.amount }) catch return error.TextTooLong;
             try content.drawText(amount_text, left_x + 10, y, self.font_bold, 11, text_color);
 
             y -= 14;
@@ -544,7 +547,7 @@ pub const StockTransferRenderer = struct {
 
         // Transfer date
         var date_buf: [64]u8 = undefined;
-        const date_text = std.fmt.bufPrint(&date_buf, "Transfer Date: {s}", .{self.data.transfer.date}) catch "";
+        const date_text = std.fmt.bufPrint(&date_buf, "Transfer Date: {s}", .{self.data.transfer.date}) catch return error.TextTooLong;
         const date_width = document.Font.helvetica.measureText(date_text, 9);
         try content.drawText(date_text, center_x - date_width / 2, y, self.font_regular, 9, gray);
 
@@ -553,7 +556,7 @@ pub const StockTransferRenderer = struct {
         // Reference if provided
         if (self.data.transfer.reference) |ref| {
             var ref_buf: [64]u8 = undefined;
-            const ref_text = std.fmt.bufPrint(&ref_buf, "Reference: {s}", .{ref}) catch "";
+            const ref_text = std.fmt.bufPrint(&ref_buf, "Reference: {s}", .{ref}) catch return error.TextTooLong;
             const ref_width = document.Font.helvetica.measureText(ref_text, 8);
             try content.drawText(ref_text, center_x - ref_width / 2, y, self.font_regular, 8, gray);
         }
@@ -600,8 +603,10 @@ pub fn generateStockTransfer(allocator: std.mem.Allocator, data: StockTransferDa
 
 /// Generate stock transfer form from JSON string
 pub fn generateStockTransferFromJson(allocator: std.mem.Allocator, json_str: []const u8) ![]u8 {
-    const result = try parseStockTransferJson(allocator, json_str);
-    defer freeStockTransferData(allocator, &result.data, &result.tracking);
+    // The arena frees whatever was parsed when a later field is refused.
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const result = try parseStockTransferJson(arena.allocator(), json_str);
     return generateStockTransfer(allocator, result.data);
 }
 
@@ -739,19 +744,16 @@ pub const ParsedResult = struct {
     tracking: ParsedDataTracking,
 };
 
-fn getJsonFloatValue(v: std.json.Value) f64 {
-    return switch (v) {
-        .float => v.float,
-        .integer => @floatFromInt(v.integer),
-        else => 0.0,
-    };
+/// The number, or 0 for JSON null.
+fn getJsonFloatValue(v: std.json.Value) jv.Error!f64 {
+    return (try jv.number(v)) orelse 0;
 }
 
 fn parseStockTransferJson(allocator: std.mem.Allocator, json_str: []const u8) !ParsedResult {
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, json_str, .{});
     defer parsed.deinit();
 
-    const root = parsed.value.object;
+    const root = try jv.obj(parsed.value);
 
     var tracking = ParsedDataTracking{};
     var data = StockTransferData{
@@ -765,13 +767,13 @@ fn parseStockTransferJson(allocator: std.mem.Allocator, json_str: []const u8) !P
 
     // Parse template
     if (root.get("template")) |t| {
-        if (t.object.get("style")) |s| {
-            if (s.object.get("primary_color")) |v| {
-                data.template.style.primary_color = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(t)).get("style")) |s| {
+            if ((try jv.obj(s)).get("primary_color")) |v| {
+                data.template.style.primary_color = try allocator.dupe(u8, try jv.str(v));
                 tracking.template_primary_color = true;
             }
-            if (s.object.get("accent_color")) |v| {
-                data.template.style.accent_color = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(s)).get("accent_color")) |v| {
+                data.template.style.accent_color = try allocator.dupe(u8, try jv.str(v));
                 tracking.template_accent_color = true;
             }
         }
@@ -779,12 +781,12 @@ fn parseStockTransferJson(allocator: std.mem.Allocator, json_str: []const u8) !P
 
     // Parse transfer
     if (root.get("transfer")) |t| {
-        if (t.object.get("reference")) |v| {
-            data.transfer.reference = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(t)).get("reference")) |v| {
+            data.transfer.reference = try allocator.dupe(u8, try jv.str(v));
             tracking.transfer_reference = true;
         }
-        if (t.object.get("date")) |v| {
-            data.transfer.date = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(t)).get("date")) |v| {
+            data.transfer.date = try allocator.dupe(u8, try jv.str(v));
             tracking.transfer_date = true;
         } else {
             data.transfer.date = "";
@@ -793,50 +795,50 @@ fn parseStockTransferJson(allocator: std.mem.Allocator, json_str: []const u8) !P
 
     // Parse company
     if (root.get("company")) |c| {
-        if (c.object.get("name")) |v| {
-            data.company.name = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(c)).get("name")) |v| {
+            data.company.name = try allocator.dupe(u8, try jv.str(v));
             tracking.company_name = true;
         } else {
             data.company.name = "";
         }
-        if (c.object.get("registration_number")) |v| {
-            data.company.registration_number = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(c)).get("registration_number")) |v| {
+            data.company.registration_number = try allocator.dupe(u8, try jv.str(v));
             tracking.company_reg_number = true;
         }
     }
 
     // Parse transferor
     if (root.get("transferor")) |t| {
-        if (t.object.get("name")) |v| {
-            data.transferor.name = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(t)).get("name")) |v| {
+            data.transferor.name = try allocator.dupe(u8, try jv.str(v));
             tracking.transferor_name = true;
         } else {
             data.transferor.name = "";
         }
-        data.transferor.party_type = if (t.object.get("party_type")) |v| PartyType.fromString(v.string) else .Individual;
-        if (t.object.get("address")) |a| {
-            if (a.object.get("line1")) |v| {
-                data.transferor.address.line1 = try allocator.dupe(u8, v.string);
+        data.transferor.party_type = if ((try jv.obj(t)).get("party_type")) |v| PartyType.fromString(try jv.str(v)) else .Individual;
+        if ((try jv.obj(t)).get("address")) |a| {
+            if ((try jv.obj(a)).get("line1")) |v| {
+                data.transferor.address.line1 = try allocator.dupe(u8, try jv.str(v));
                 tracking.transferor_addr_line1 = true;
             }
-            if (a.object.get("line2")) |v| {
-                data.transferor.address.line2 = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(a)).get("line2")) |v| {
+                data.transferor.address.line2 = try allocator.dupe(u8, try jv.str(v));
                 tracking.transferor_addr_line2 = true;
             }
-            if (a.object.get("city")) |v| {
-                data.transferor.address.city = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(a)).get("city")) |v| {
+                data.transferor.address.city = try allocator.dupe(u8, try jv.str(v));
                 tracking.transferor_addr_city = true;
             }
-            if (a.object.get("county")) |v| {
-                data.transferor.address.county = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(a)).get("county")) |v| {
+                data.transferor.address.county = try allocator.dupe(u8, try jv.str(v));
                 tracking.transferor_addr_county = true;
             }
-            if (a.object.get("postcode")) |v| {
-                data.transferor.address.postcode = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(a)).get("postcode")) |v| {
+                data.transferor.address.postcode = try allocator.dupe(u8, try jv.str(v));
                 tracking.transferor_addr_postcode = true;
             }
-            if (a.object.get("country")) |v| {
-                data.transferor.address.country = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(a)).get("country")) |v| {
+                data.transferor.address.country = try allocator.dupe(u8, try jv.str(v));
                 tracking.transferor_addr_country = true;
             }
         }
@@ -844,36 +846,36 @@ fn parseStockTransferJson(allocator: std.mem.Allocator, json_str: []const u8) !P
 
     // Parse transferee
     if (root.get("transferee")) |t| {
-        if (t.object.get("name")) |v| {
-            data.transferee.name = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(t)).get("name")) |v| {
+            data.transferee.name = try allocator.dupe(u8, try jv.str(v));
             tracking.transferee_name = true;
         } else {
             data.transferee.name = "";
         }
-        data.transferee.party_type = if (t.object.get("party_type")) |v| PartyType.fromString(v.string) else .Individual;
-        if (t.object.get("address")) |a| {
-            if (a.object.get("line1")) |v| {
-                data.transferee.address.line1 = try allocator.dupe(u8, v.string);
+        data.transferee.party_type = if ((try jv.obj(t)).get("party_type")) |v| PartyType.fromString(try jv.str(v)) else .Individual;
+        if ((try jv.obj(t)).get("address")) |a| {
+            if ((try jv.obj(a)).get("line1")) |v| {
+                data.transferee.address.line1 = try allocator.dupe(u8, try jv.str(v));
                 tracking.transferee_addr_line1 = true;
             }
-            if (a.object.get("line2")) |v| {
-                data.transferee.address.line2 = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(a)).get("line2")) |v| {
+                data.transferee.address.line2 = try allocator.dupe(u8, try jv.str(v));
                 tracking.transferee_addr_line2 = true;
             }
-            if (a.object.get("city")) |v| {
-                data.transferee.address.city = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(a)).get("city")) |v| {
+                data.transferee.address.city = try allocator.dupe(u8, try jv.str(v));
                 tracking.transferee_addr_city = true;
             }
-            if (a.object.get("county")) |v| {
-                data.transferee.address.county = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(a)).get("county")) |v| {
+                data.transferee.address.county = try allocator.dupe(u8, try jv.str(v));
                 tracking.transferee_addr_county = true;
             }
-            if (a.object.get("postcode")) |v| {
-                data.transferee.address.postcode = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(a)).get("postcode")) |v| {
+                data.transferee.address.postcode = try allocator.dupe(u8, try jv.str(v));
                 tracking.transferee_addr_postcode = true;
             }
-            if (a.object.get("country")) |v| {
-                data.transferee.address.country = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(a)).get("country")) |v| {
+                data.transferee.address.country = try allocator.dupe(u8, try jv.str(v));
                 tracking.transferee_addr_country = true;
             }
         }
@@ -881,48 +883,48 @@ fn parseStockTransferJson(allocator: std.mem.Allocator, json_str: []const u8) !P
 
     // Parse shares
     if (root.get("shares")) |s| {
-        data.shares.quantity = if (s.object.get("quantity")) |v| @intCast(v.integer) else 0;
-        if (s.object.get("class")) |v| {
-            data.shares.class = try allocator.dupe(u8, v.string);
+        data.shares.quantity = if ((try jv.obj(s)).get("quantity")) |v| (try jv.int(u32, v)) orelse 0 else 0;
+        if ((try jv.obj(s)).get("class")) |v| {
+            data.shares.class = try allocator.dupe(u8, try jv.str(v));
             tracking.shares_class = true;
         } else {
             data.shares.class = "Ordinary";
         }
-        data.shares.nominal_value = if (s.object.get("nominal_value")) |v| getJsonFloatValue(v) else 0.01;
-        if (s.object.get("currency")) |v| {
-            data.shares.currency = try allocator.dupe(u8, v.string);
+        data.shares.nominal_value = if ((try jv.obj(s)).get("nominal_value")) |v| try getJsonFloatValue(v) else 0.01;
+        if ((try jv.obj(s)).get("currency")) |v| {
+            data.shares.currency = try allocator.dupe(u8, try jv.str(v));
             tracking.shares_currency = true;
         } else {
             data.shares.currency = "GBP";
         }
-        if (s.object.get("description")) |v| {
-            data.shares.description = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(s)).get("description")) |v| {
+            data.shares.description = try allocator.dupe(u8, try jv.str(v));
             tracking.shares_description = true;
         }
     }
 
     // Parse consideration
     if (root.get("consideration")) |c| {
-        data.consideration.type = if (c.object.get("type")) |v| ConsiderationType.fromString(v.string) else .Cash;
-        data.consideration.amount = if (c.object.get("amount")) |v| getJsonFloatValue(v) else 0.0;
-        if (c.object.get("currency")) |v| {
-            data.consideration.currency = try allocator.dupe(u8, v.string);
+        data.consideration.type = if ((try jv.obj(c)).get("type")) |v| ConsiderationType.fromString(try jv.str(v)) else .Cash;
+        data.consideration.amount = if ((try jv.obj(c)).get("amount")) |v| try getJsonFloatValue(v) else 0.0;
+        if ((try jv.obj(c)).get("currency")) |v| {
+            data.consideration.currency = try allocator.dupe(u8, try jv.str(v));
             tracking.consideration_currency = true;
         } else {
             data.consideration.currency = "GBP";
         }
-        if (c.object.get("description")) |v| {
-            data.consideration.description = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(c)).get("description")) |v| {
+            data.consideration.description = try allocator.dupe(u8, try jv.str(v));
             tracking.consideration_description = true;
         }
     }
 
     // Parse certification
     if (root.get("certification")) |c| {
-        data.certification.exempt = if (c.object.get("exempt")) |v| v.bool else false;
-        data.certification.exemption_category = if (c.object.get("exemption_category")) |v| ExemptionCategory.fromString(v.string) else .None;
-        if (c.object.get("exemption_details")) |v| {
-            data.certification.exemption_details = try allocator.dupe(u8, v.string);
+        data.certification.exempt = if ((try jv.obj(c)).get("exempt")) |v| (try jv.boolean(v)) orelse false else false;
+        data.certification.exemption_category = if ((try jv.obj(c)).get("exemption_category")) |v| ExemptionCategory.fromString(try jv.str(v)) else .None;
+        if ((try jv.obj(c)).get("exemption_details")) |v| {
+            data.certification.exemption_details = try allocator.dupe(u8, try jv.str(v));
             tracking.cert_exemption_details = true;
         }
     }

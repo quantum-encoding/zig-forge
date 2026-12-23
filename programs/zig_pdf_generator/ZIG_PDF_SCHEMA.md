@@ -570,7 +570,7 @@ static/shared, iOS, Android); WASM export `zigpdf_generate_letter` (both
 | `closing` | string | No | `""` | e.g. `"Yours sincerely,"` |
 | `signature_name` | string | No | `""` | Bold name under signature space |
 | `signature_title` | string | No | `""` | Grey title under the name |
-| `images` | array | No | `[]` | `[{"name", "data"}]`: PNG/JPEG (base64 or `data:` URL) shown by `![alt](name)` lines in the body; matched by whole reference or file name; never read from disk |
+| `images` | array | No | `[]` | `[{"name", "data"}]`: PNG/JPEG (base64 or `data:` URL) shown by `![alt](name)` in the body, on a line of its own or inside text, a list item or a table cell; matched by whole reference or file name; never read from disk. At most 1,024 images and 100 million decoded pixels |
 | `signature_image` | string | No | `""` | Drawn/scanned signature (path, `data:` URL or raw base64; PNG with transparency recommended), 40pt tall, in place of the blank signature gap |
 | `accent_hex` | hex_color | No | `#1a1a1a` | Letterhead title + accents |
 | `margin` | number | No | `64` | Uniform page margin (points) |
@@ -579,8 +579,29 @@ static/shared, iOS, Android); WASM export `zigpdf_generate_letter` (both
 | `owner_password` | string | No | `password` | Permissions password (full access); defaults to `password` when blank |
 
 Caveats: PNG transparency is embedded as a soft mask, so a transparent image
-composites over coloured regions. No Svelte UI yet — author via JSON / CLI / WASM. (Clickable links inside
-a multi-page letter now register on the correct page.)
+composites over coloured regions. No Svelte UI yet — author via JSON / CLI / WASM.
+
+**Markdown the body understands** (also `zigpdf_generate_markdown`; the header of
+`src/markdown.zig` is the full list):
+
+- Lists nest by indentation: two spaces or more, or a tab, up to 6 deep. An
+  indented line under an item continues it. An item prints the number typed on
+  it, except that a repeated number counts on: `1. 1. 1.` prints 1, 2, 3;
+  `4. 5. 7.` prints 4, 5, 7.
+- An image inside text stands on the baseline at its natural size (96 dpi), no
+  wider than the line or cell. One that is missing or unreadable prints its alt
+  text; an image on a line of its own that is missing is left out.
+- `\|` is a pipe inside a table cell. A row with more cells than the header
+  widens the table.
+- Every link is clickable, up to 20,000 a document (`TooManyAnnotations` past
+  that). `javascript:`, `vbscript:`, `data:` and `file:` targets stay plain text.
+- A word wider than its line, a table row or code block taller than a page:
+  all wrap or continue on the next page.
+
+**Characters outside WinAnsi**, in every template: the fonts cannot draw them,
+so the nearest character stands in (`−` as `-`, narrow spaces as spaces, `Ł` as
+`L`), a decomposed accent is recombined, zero-width characters are skipped, and
+anything else prints `?`.
 
 ---
 
@@ -779,13 +800,19 @@ CLI: `pdf-gen docx-letter in.docx [frame.json] [-o out.pdf]`,
 
 **What comes across from Word.** Headings (Title/Heading 1 → `#`, Heading 2 →
 `##`, …), paragraphs, bold/italic, hyperlinks (http/https/mailto/relative
-only), bulleted and numbered list items (as bullets), tables (first row as the
-header; merged cells are not merged), line breaks (as new paragraphs) and
-inline pictures (PNG or JPEG, each on its own line at natural size, capped to
-the text width and half a page; PNG transparency is kept as a PDF soft mask).
-Not carried: headers and footers, text boxes, footnotes, fonts, colours,
-alignment, page layout. Tracked deletions and field codes are not text; only
-the visible text of `w:t` elements is.
+only), strike-through, bulleted and numbered list items with their nesting and
+numbers (an item Word labels `(a)` or `2.1` is a paragraph starting with that
+label; a numbered heading keeps its number), tables (first row as the header; a
+merged cell's text stays in its first column and the others are empty; a table
+inside a cell becomes that cell's text), line breaks (as new paragraphs) and
+pictures (PNG or JPEG at natural size, capped to the text width and half a
+page, each on its own line or in its table cell; PNG transparency is kept as a
+PDF soft mask). Text boxes follow the paragraph they are anchored in; a
+footnote or endnote prints `[1]` where it is referred to and its text at the
+end. In a letter, characters Markdown would read as marks (`5*3*2`) print as
+typed. Not carried: headers and footers, fonts, colours, underline, alignment,
+page layout. Tracked deletions, the old place of moved text and field codes are
+left out.
 
 **`zigpdf_docx_to_legend_template` output**
 
@@ -841,8 +868,8 @@ variant; the CLI uses `--presentation <in> <out>`).
 
 | Field                 | Type            | Required? | Fallback                          | Notes                                   |
 |-----------------------|-----------------|-----------|-----------------------------------|-----------------------------------------|
-| `page_size`           | object          | No        | `{ width: 1920, height: 1080 }`   | Canvas dimensions                       |
-| `pages`               | array<Page>     | No        | `[]`                              | Each page has a background + elements   |
+| `page_size`           | object          | No        | `{ width: 1920, height: 1080 }`   | Canvas dimensions of every page without its own |
+| `pages`               | array<Page>     | Yes       | —                                 | Each page has a background + elements. Without one (and without `crypto_payment`) the call fails with `NoPages` |
 | `default_font_size`   | number          | No        | `24`                              | Fallback for text elements without their own value |
 | `default_text_color`  | hex_color       | No        | `#000000`                         | Fallback for text elements              |
 | `default_background`  | hex_color       | No        | `#ffffff`                         | Fallback for pages without `background_color` |
@@ -851,13 +878,14 @@ variant; the CLI uses `--presentation <in> <out>`).
 
 | Field    | Type   | Required? | Fallback | Notes                    |
 |----------|--------|-----------|----------|--------------------------|
-| `width`  | number | No        | `1920`   | Points                   |
-| `height` | number | No        | `1080`   | Points                   |
+| `width`  | number | No        | `1920`   | Points, up to 14,400     |
+| `height` | number | No        | `1080`   | Points, up to 14,400     |
 
 #### `Page` (pages[])
 
 | Field              | Type              | Required? | Fallback | Notes                                        |
 |--------------------|-------------------|-----------|----------|----------------------------------------------|
+| `page_size`        | PageSize          | No        | the document's | This page's own size, so one document can mix portrait, landscape and other sizes. A side left out takes the document's. `y` is measured from this page's top |
 | `background_color` | hex_color         | No        | white    | Inherits `default_background` when absent    |
 | `elements`         | array<Element>    | No        | `[]`     | See **Element** variants below               |
 

@@ -13,20 +13,24 @@
 //!     and CriticMarkup for a redline:
 //!       {--deleted--}  {++inserted++}  {~~old~>new~~}  {==highlighted==}
 //!     A backslash before one of ``\ ` * ~ = [ ] { }`` prints that character.
-//!   - Bullet lists (`- ` or `* `)
-//!   - Ordered lists (`1. `)
+//!   - Bullet lists (`- ` or `* `) and ordered lists (`1. `), nested by
+//!     indentation (two spaces or more, or a tab) up to MAX_LIST_DEPTH deep;
+//!     an indented line after an item continues it. An item prints the number
+//!     typed on it, except that a repeated number counts on: `1. 1. 1.` prints
+//!     1, 2, 3 while `4. 5. 7.` prints 4, 5, 7 and `1. 2. 1.` starts again
 //!   - Horizontal rules (`---`)
 //!   - Fenced code blocks (``` ... ```)
 //!   - Blockquotes (`> `)
 //!   - Optional YAML frontmatter at top (`---\nkey: value\n---`) — extracts
 //!     title/author/date for the PDF metadata
 //!
-//!   - Pipe tables
-//!   - Images on a line of their own (`![alt](name)`), resolved only against
-//!     the in-memory images a letter supplies (`LetterInput.images`), never
-//!     the filesystem; an unresolved or undecodable image is left out
-//!
-//! Not supported (yet): nested lists, inline images.
+//!   - Pipe tables; `\|` is a pipe inside a cell
+//!   - Images, `![alt](name)`: on a line of their own as a block, or inside a
+//!     paragraph, heading, list item or table cell on the text's baseline.
+//!     They are resolved only against the in-memory images a letter supplies
+//!     (`LetterInput.images`), never the filesystem or the network. A block
+//!     image that is missing or undecodable is left out; an inline one prints
+//!     its alt text
 
 const std = @import("std");
 const document = @import("document.zig");
@@ -93,12 +97,14 @@ const osSeed = @import("pdf_crypt.zig").osSeed;
 // Data Model
 // =============================================================================
 
-pub const SpanKind = enum { text, bold, italic, bold_italic, code, link };
+pub const SpanKind = enum { text, bold, italic, bold_italic, code, link, image };
 
 pub const Span = struct {
     kind: SpanKind,
     text: []const u8,
-    url: []const u8 = "", // link target, unused for other kinds
+    /// Link target: set on `.link`, and on a styled span inside a link. On
+    /// `.image`, the image's reference (`text` is its alt text).
+    url: []const u8 = "",
     strike: bool = false, // line through the middle of the text
     underline: bool = false,
     color: ?document.Color = null, // text colour; null = the block's own
@@ -107,7 +113,17 @@ pub const Span = struct {
 
 pub const ListItem = struct {
     spans: []const Span,
+    /// Nesting level: 0 for the list itself, 1 for a list inside an item, …
+    depth: u8 = 0,
+    ordered: bool = false,
+    /// The number an ordered item prints.
+    number: u32 = 0,
+    /// A blank line follows it before the next item: paragraph spacing.
+    loose: bool = false,
 };
+
+/// Lists nest this deep; an item indented further stays at the last level.
+pub const MAX_LIST_DEPTH = 6;
 
 pub const BlockKind = enum {
     heading,
@@ -217,8 +233,8 @@ pub fn parse(allocator: std.mem.Allocator, md: []const u8) !ParsedDocument {
     while (lines.next()) |line| {
         const trimmed = std.mem.trim(u8, line, " \t\r");
 
-        // Skip blank lines
-        if (trimmed.len == 0) continue;
+        // Skip blank lines, and the blank lines of a blockquote
+        if (trimmed.len == 0 or std.mem.eql(u8, trimmed, ">")) continue;
 
         // Horizontal rule
         if (isHorizontalRule(trimmed)) {
@@ -296,15 +312,9 @@ pub fn parse(allocator: std.mem.Allocator, md: []const u8) !ParsedDocument {
             continue;
         }
 
-        // Bullet list
-        if (isBulletStart(trimmed)) {
-            try parseList(allocator, &blocks, &lines, trimmed, .bullet_list);
-            continue;
-        }
-
-        // Ordered list
-        if (isOrderedStart(trimmed)) {
-            try parseList(allocator, &blocks, &lines, trimmed, .ordered_list);
+        // Bullet or ordered list
+        if (listMarker(trimmed) != null) {
+            try parseList(allocator, &blocks, &lines, line);
             continue;
         }
 
@@ -317,14 +327,7 @@ pub fn parse(allocator: std.mem.Allocator, md: []const u8) !ParsedDocument {
         while (true) {
             const next_line = lines.peek() orelse break;
             const next_trim = std.mem.trim(u8, next_line, " \t\r");
-            if (next_trim.len == 0) break;
-            if (next_trim[0] == '#') break;
-            if (std.mem.startsWith(u8, next_trim, "```")) break;
-            if (std.mem.startsWith(u8, next_trim, "> ")) break;
-            if (isBulletStart(next_trim)) break;
-            if (isOrderedStart(next_trim)) break;
-            if (isHorizontalRule(next_trim)) break;
-            if (looksLikeTableRow(next_trim)) break;
+            if (startsNewBlock(next_trim)) break;
             _ = lines.next();
             try para_buf.append(allocator, ' ');
             try para_buf.appendSlice(allocator, next_trim);
@@ -339,6 +342,16 @@ pub fn parse(allocator: std.mem.Allocator, md: []const u8) !ParsedDocument {
     return result;
 }
 
+/// Whether a trimmed line ends the paragraph or list item above it.
+fn startsNewBlock(trimmed: []const u8) bool {
+    return trimmed.len == 0 or trimmed[0] == '#' or
+        std.mem.startsWith(u8, trimmed, "```") or
+        std.mem.startsWith(u8, trimmed, "> ") or std.mem.eql(u8, trimmed, ">") or
+        listMarker(trimmed) != null or
+        isHorizontalRule(trimmed) or
+        looksLikeTableRow(trimmed);
+}
+
 fn isHorizontalRule(line: []const u8) bool {
     if (line.len < 3) return false;
     const c = line[0];
@@ -350,10 +363,6 @@ fn isHorizontalRule(line: []const u8) bool {
         if (b == c) count += 1;
     }
     return count >= 3;
-}
-
-fn isBulletStart(line: []const u8) bool {
-    return (std.mem.startsWith(u8, line, "- ") or std.mem.startsWith(u8, line, "* "));
 }
 
 fn looksLikeTableRow(line: []const u8) bool {
@@ -384,72 +393,128 @@ fn parseTableRow(allocator: std.mem.Allocator, line: []const u8) !TableRow {
     // Strip leading/trailing pipe and split on |
     var trimmed = line;
     if (trimmed.len > 0 and trimmed[0] == '|') trimmed = trimmed[1..];
-    if (trimmed.len > 0 and trimmed[trimmed.len - 1] == '|') trimmed = trimmed[0 .. trimmed.len - 1];
+    if (trimmed.len > 0 and trimmed[trimmed.len - 1] == '|' and !isEscapedAt(trimmed, trimmed.len - 1)) trimmed = trimmed[0 .. trimmed.len - 1];
 
     var cells: std.ArrayListUnmanaged(TableCell) = .empty;
-    var it = std.mem.splitScalar(u8, trimmed, '|');
-    while (it.next()) |raw| {
-        const cell_text = std.mem.trim(u8, raw, " \t");
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= trimmed.len) : (i += 1) {
+        if (i < trimmed.len and (trimmed[i] != '|' or isEscapedAt(trimmed, i))) continue;
+        const cell_text = std.mem.trim(u8, trimmed[start..i], " \t");
         const spans = try parseInlineSpans(allocator, cell_text);
         try cells.append(allocator, .{ .spans = spans });
+        start = i + 1;
     }
     return .{ .cells = try cells.toOwnedSlice(allocator) };
 }
 
-fn isOrderedStart(line: []const u8) bool {
-    if (line.len < 3) return false;
+/// Whether an odd number of backslashes stands before `text[at]`.
+fn isEscapedAt(text: []const u8, at: usize) bool {
+    var n: usize = 0;
+    while (n < at and text[at - 1 - n] == '\\') n += 1;
+    return n % 2 == 1;
+}
+
+const ListMarker = struct { ordered: bool, number: u32 = 0, text: []const u8 };
+
+/// The marker a trimmed line opens with (`- `, `* `, or up to nine digits and
+/// `. `) and the text after it, or null when the line is not a list item.
+fn listMarker(line: []const u8) ?ListMarker {
+    if (std.mem.startsWith(u8, line, "- ") or std.mem.startsWith(u8, line, "* ")) {
+        return .{ .ordered = false, .text = line[2..] };
+    }
     var i: usize = 0;
     while (i < line.len and std.ascii.isDigit(line[i])) i += 1;
-    if (i == 0) return false;
-    if (i >= line.len) return false;
-    if (line[i] != '.') return false;
-    if (i + 1 >= line.len or line[i + 1] != ' ') return false;
-    return true;
+    if (i == 0 or i > 9 or !std.mem.startsWith(u8, line[i..], ". ")) return null;
+    const number = std.fmt.parseInt(u32, line[0..i], 10) catch return null;
+    return .{ .ordered = true, .number = number, .text = line[i + 2 ..] };
 }
 
-fn stripBulletPrefix(line: []const u8) []const u8 {
-    if (std.mem.startsWith(u8, line, "- ")) return line[2..];
-    if (std.mem.startsWith(u8, line, "* ")) return line[2..];
-    return line;
+/// Column of a line's first character past its indentation; a tab goes to the
+/// next multiple of four.
+fn indentOf(line: []const u8) usize {
+    var col: usize = 0;
+    for (line) |c| switch (c) {
+        ' ' => col += 1,
+        '\t' => col += 4 - col % 4,
+        else => break,
+    };
+    return col;
 }
 
-fn stripOrderedPrefix(line: []const u8) []const u8 {
-    var i: usize = 0;
-    while (i < line.len and std.ascii.isDigit(line[i])) i += 1;
-    if (i < line.len and line[i] == '.') i += 1;
-    if (i < line.len and line[i] == ' ') i += 1;
-    return line[i..];
-}
-
+/// Read a list from `first_line`, its first item, to the last item that
+/// belongs to it. Items indented under another become nested items; blank
+/// lines between items keep the list going; a marker of the other kind at the
+/// outermost level starts a new list.
 fn parseList(
     allocator: std.mem.Allocator,
     blocks: *std.ArrayListUnmanaged(Block),
     lines: *LineIterator,
     first_line: []const u8,
-    kind: BlockKind,
 ) !void {
+    const Level = struct { indent: usize, ordered: bool, number: u32, typed: u32 };
+    var levels: [MAX_LIST_DEPTH]Level = undefined;
+    var depth: usize = 0;
     var items: std.ArrayListUnmanaged(ListItem) = .empty;
 
-    const first_text = if (kind == .bullet_list) stripBulletPrefix(first_line) else stripOrderedPrefix(first_line);
-    try items.append(allocator, .{ .spans = try parseInlineSpans(allocator, first_text) });
-
+    var raw = first_line;
     while (true) {
-        const peek = lines.peek() orelse break;
-        const trimmed = std.mem.trim(u8, peek, " \t\r");
-        if (trimmed.len == 0) break;
-        const is_match = switch (kind) {
-            .bullet_list => isBulletStart(trimmed),
-            .ordered_list => isOrderedStart(trimmed),
-            else => false,
-        };
-        if (!is_match) break;
-        _ = lines.next();
-        const item_text = if (kind == .bullet_list) stripBulletPrefix(trimmed) else stripOrderedPrefix(trimmed);
-        try items.append(allocator, .{ .spans = try parseInlineSpans(allocator, item_text) });
+        const marker = listMarker(std.mem.trim(u8, raw, " \t\r")).?;
+        const indent = indentOf(raw);
+        const opens = Level{ .indent = indent, .ordered = marker.ordered, .number = marker.number, .typed = marker.number };
+        if (items.items.len == 0) {
+            levels[0] = opens;
+        } else {
+            while (depth > 0 and indent < levels[depth].indent) depth -= 1;
+            const level = &levels[depth];
+            if (indent >= level.indent + 2 and depth + 1 < MAX_LIST_DEPTH) {
+                depth += 1;
+                levels[depth] = opens;
+            } else {
+                const repeated = level.ordered and marker.ordered and marker.number == level.typed;
+                level.number = if (repeated) level.number +| 1 else marker.number;
+                level.typed = marker.number;
+                level.ordered = marker.ordered;
+            }
+        }
+
+        // The item's text, joined with any indented lines that continue it.
+        var text: []const u8 = marker.text;
+        var joined: std.ArrayListUnmanaged(u8) = .empty;
+        while (lines.peek()) |next| {
+            const next_trim = std.mem.trim(u8, next, " \t\r");
+            if (startsNewBlock(next_trim) or indentOf(next) < 2 or parseImageLine(next_trim) != null) break;
+            _ = lines.next();
+            if (joined.items.len == 0) try joined.appendSlice(allocator, text);
+            try joined.append(allocator, ' ');
+            try joined.appendSlice(allocator, next_trim);
+            text = joined.items;
+        }
+        try items.append(allocator, .{
+            .spans = try parseInlineSpans(allocator, text),
+            .depth = @intCast(depth),
+            .ordered = levels[depth].ordered,
+            .number = levels[depth].number,
+        });
+
+        // The next item, past any blank lines, if it belongs to this list.
+        var ahead = lines.*;
+        var blank = false;
+        const next = while (ahead.next()) |line| {
+            if (std.mem.trim(u8, line, " \t\r").len > 0) break line;
+            blank = true;
+        } else break;
+        const next_trim = std.mem.trim(u8, next, " \t\r");
+        const next_marker = listMarker(next_trim) orelse break;
+        if (isHorizontalRule(next_trim)) break;
+        if (next_marker.ordered != levels[0].ordered and indentOf(next) < levels[0].indent + 2) break;
+        items.items[items.items.len - 1].loose = blank;
+        lines.* = ahead;
+        raw = next;
     }
 
     try blocks.append(allocator, .{
-        .kind = kind,
+        .kind = if (levels[0].ordered) .ordered_list else .bullet_list,
         .items = try items.toOwnedSlice(allocator),
     });
 }
@@ -474,20 +539,24 @@ const InlineStyle = struct {
     underline: bool = false,
     color: ?document.Color = null,
     bg: ?document.Color = null,
+    /// Target of the link this text is inside; "" outside one.
+    url: []const u8 = "",
 
-    fn span(self: InlineStyle, kind: ?SpanKind, text: []const u8, url: []const u8) Span {
+    fn span(self: InlineStyle, kind: ?SpanKind, text: []const u8) Span {
         const k: SpanKind = kind orelse if (self.bold and self.italic)
             SpanKind.bold_italic
         else if (self.bold)
             SpanKind.bold
         else if (self.italic)
             SpanKind.italic
+        else if (self.url.len > 0)
+            SpanKind.link
         else
             SpanKind.text;
         return .{
             .kind = k,
             .text = text,
-            .url = url,
+            .url = self.url,
             .strike = self.strike,
             .underline = self.underline,
             .color = self.color,
@@ -586,6 +655,8 @@ const StyledSpanMatch = struct {
 /// Longest bracketed text `[…]` a link or marked span may hold. Bounds the
 /// work per `[`, so a long run of unclosed brackets costs linear time.
 const MAX_BRACKET_TEXT: usize = 4096;
+/// Longest link target, for the same reason.
+const MAX_URL: usize = 8192;
 
 /// Index of the `]` matching the `[` at `start`, counting nested pairs.
 fn findBracketClose(text: []const u8, start: usize) ?usize {
@@ -624,7 +695,7 @@ fn findCloser(text: []const u8, from: usize, delim: []const u8) ?usize {
 
 fn isEscapable(c: u8) bool {
     return switch (c) {
-        '\\', '`', '*', '~', '=', '[', ']', '{', '}' => true,
+        '\\', '`', '*', '~', '=', '[', ']', '{', '}', '|', '!' => true,
         else => false,
     };
 }
@@ -645,7 +716,7 @@ fn parseInlineInto(
     depth: u8,
 ) error{OutOfMemory}!void {
     if (depth >= MAX_INLINE_DEPTH) {
-        if (text.len > 0) try spans.append(allocator, style.span(null, text, ""));
+        if (text.len > 0) try spans.append(allocator, style.span(null, text));
         return;
     }
 
@@ -662,7 +733,7 @@ fn parseInlineInto(
 
         // Backslash escape: the next character is printed, not interpreted.
         if (c == '\\' and i + 1 < text.len and isEscapable(text[i + 1])) {
-            if (i > plain_start) try spans.append(allocator, style.span(null, text[plain_start..i], ""));
+            if (i > plain_start) try spans.append(allocator, style.span(null, text[plain_start..i]));
             plain_start = i + 1;
             i += 2;
             continue;
@@ -671,8 +742,8 @@ fn parseInlineInto(
         // Inline code
         if (c == '`') {
             if (std.mem.indexOfScalarPos(u8, text, i + 1, '`')) |end| {
-                if (i > plain_start) try spans.append(allocator, style.span(null, text[plain_start..i], ""));
-                try spans.append(allocator, style.span(.code, text[i + 1 .. end], ""));
+                if (i > plain_start) try spans.append(allocator, style.span(null, text[plain_start..i]));
+                try spans.append(allocator, style.span(.code, text[i + 1 .. end]));
                 i = end + 1;
                 plain_start = i;
                 continue;
@@ -688,7 +759,7 @@ fn parseInlineInto(
                     const inner = text[i + 3 .. close];
                     const arrow = if (m == '~') std.mem.indexOf(u8, inner, "~>") else null;
                     if (m != '~' or arrow != null) {
-                        if (i > plain_start) try spans.append(allocator, style.span(null, text[plain_start..i], ""));
+                        if (i > plain_start) try spans.append(allocator, style.span(null, text[plain_start..i]));
                         switch (m) {
                             '-' => try parseInlineInto(allocator, spans, inner, style.deleted(), depth + 1),
                             '+' => try parseInlineInto(allocator, spans, inner, style.inserted(), depth + 1),
@@ -714,7 +785,7 @@ fn parseInlineInto(
             if (!gave_up.*) {
                 const delim = [2]u8{ c, c };
                 if (findCloser(text, i + 2, &delim)) |close| {
-                    if (i > plain_start) try spans.append(allocator, style.span(null, text[plain_start..i], ""));
+                    if (i > plain_start) try spans.append(allocator, style.span(null, text[plain_start..i]));
                     var inner_style = style;
                     if (c == '~') inner_style.strike = true else inner_style.bg = HIGHLIGHT_BG;
                     try parseInlineInto(allocator, spans, text[i + 2 .. close], inner_style, depth + 1);
@@ -726,17 +797,42 @@ fn parseInlineInto(
             }
         }
 
+        // Image ![alt](ref), or ![alt](ref "title")
+        if (c == '!' and i + 1 < text.len and text[i + 1] == '[') {
+            if (findLink(text, i + 1)) |found| {
+                const target = std.mem.trim(u8, text[found.url_start..found.url_end], " \t");
+                const ref = target[0 .. std.mem.indexOfAny(u8, target, " \t") orelse target.len];
+                if (ref.len > 0) {
+                    if (i > plain_start) try spans.append(allocator, style.span(null, text[plain_start..i]));
+                    var img = style.span(.image, text[found.text_start..found.text_end]);
+                    img.url = ref;
+                    try spans.append(allocator, img);
+                    i = found.end;
+                    plain_start = i;
+                    continue;
+                }
+            }
+        }
+
         // Link [text](url), or a marked span [text]{color=… bg=… strike underline}
         if (c == '[') {
-            if (findLink(text, i)) |found| {
-                if (i > plain_start) try spans.append(allocator, style.span(null, text[plain_start..i], ""));
-                try spans.append(allocator, style.span(.link, text[found.text_start..found.text_end], text[found.url_start..found.url_end]));
+            if (if (style.url.len == 0) findLink(text, i) else null) |found| {
+                if (i > plain_start) try spans.append(allocator, style.span(null, text[plain_start..i]));
+                const inner = text[found.text_start..found.text_end];
+                const url = text[found.url_start..found.url_end];
+                if (url.len == 0) {
+                    try spans.append(allocator, style.span(.link, inner));
+                } else {
+                    var link_style = style;
+                    link_style.url = url;
+                    try parseInlineInto(allocator, spans, inner, link_style, depth + 1);
+                }
                 i = found.end;
                 plain_start = i;
                 continue;
             }
             if (findStyledSpan(text, i, style)) |found| {
-                if (i > plain_start) try spans.append(allocator, style.span(null, text[plain_start..i], ""));
+                if (i > plain_start) try spans.append(allocator, style.span(null, text[plain_start..i]));
                 try parseInlineInto(allocator, spans, text[found.text_start..found.text_end], found.style, depth + 1);
                 i = found.end;
                 plain_start = i;
@@ -748,6 +844,11 @@ fn parseInlineInto(
         if (c == '*') {
             var star_count: usize = 0;
             while (i + star_count < text.len and text[i + star_count] == '*' and star_count < 3) star_count += 1;
+            // Asterisks standing alone between spaces ("2 * 3 * 4") are text.
+            if (standsAlone(text, i, star_count)) {
+                i += star_count;
+                continue;
+            }
             // Find a closing run of at least as many asterisks. A longer run
             // closes with its last ones; the rest belong to marks opened inside.
             var search_from = i + star_count;
@@ -756,8 +857,8 @@ fn parseInlineInto(
                 const maybe_close = std.mem.indexOfScalarPos(u8, text, search_from, '*') orelse break;
                 var close_count: usize = 0;
                 while (maybe_close + close_count < text.len and text[maybe_close + close_count] == '*' and close_count < 3) close_count += 1;
-                if (close_count >= star_count) {
-                    if (i > plain_start) try spans.append(allocator, style.span(null, text[plain_start..i], ""));
+                if (close_count >= star_count and !standsAlone(text, maybe_close, close_count)) {
+                    if (i > plain_start) try spans.append(allocator, style.span(null, text[plain_start..i]));
                     var inner_style = style;
                     if (star_count != 1) inner_style.bold = true;
                     if (star_count != 2) inner_style.italic = true;
@@ -777,8 +878,16 @@ fn parseInlineInto(
     }
 
     if (plain_start < text.len) {
-        try spans.append(allocator, style.span(null, text[plain_start..], ""));
+        try spans.append(allocator, style.span(null, text[plain_start..]));
     }
+}
+
+/// Whether the run of `n` characters at `at` has a space, or the end of the
+/// text, on both sides.
+fn standsAlone(text: []const u8, at: usize, n: usize) bool {
+    const before = at == 0 or text[at - 1] == ' ' or text[at - 1] == '\t';
+    const after = at + n >= text.len or text[at + n] == ' ' or text[at + n] == '\t';
+    return before and after;
 }
 
 const LinkMatch = struct {
@@ -794,7 +903,8 @@ fn findLink(text: []const u8, start: usize) ?LinkMatch {
     const text_close = findBracketClose(text, start) orelse return null;
     if (text_close + 1 >= text.len or text[text_close + 1] != '(') return null;
     const url_open = text_close + 2;
-    const url_close = std.mem.indexOfScalarPos(u8, text, url_open, ')') orelse return null;
+    const limit = @min(text.len, url_open + MAX_URL);
+    const url_close = std.mem.indexOfScalarPos(u8, text[0..limit], url_open, ')') orelse return null;
     return .{
         .text_start = start + 1,
         .text_end = text_close,
@@ -883,6 +993,60 @@ const HEADING_GAPS_AFTER = [_]f32{ 10, 8, 6, 4, 4, 4 };
 
 const BULLET_INDENT: f32 = 18;
 const BULLET_TEXT_INDENT: f32 = 32;
+/// How far each nested list sits to the right of the one around it.
+const LIST_NEST_INDENT: f32 = 18;
+
+/// Images a body may supply, and the pixels they may decode to in total
+/// (four bytes each while the document is built).
+pub const MAX_BODY_IMAGES = 1024;
+const MAX_BODY_IMAGE_PIXELS: u64 = 100_000_000;
+
+/// An image registered with the document, and its size in points.
+const PlacedImage = struct { id: []const u8, w: f32, h: f32 };
+
+/// One word, one space, or one inline image, measured.
+const WordDraw = struct {
+    kind: SpanKind,
+    text: []const u8,
+    width: f32,
+    url: []const u8,
+    is_space: bool,
+    strike: bool,
+    underline: bool,
+    color: ?document.Color,
+    bg: ?document.Color,
+    image: ?PlacedImage = null,
+};
+
+/// The words of one line, `words[begin..end]` without the spaces at its ends,
+/// and where the next line starts. `wrapped` is false on a paragraph's last.
+const LineBreak = struct { begin: usize, end: usize, next: usize, wrapped: bool };
+
+/// Fill a line greedily from `words[start..]`; null when only spaces are left.
+fn breakLine(words: []const WordDraw, start: usize, max_width: f32) ?LineBreak {
+    var begin = start;
+    while (begin < words.len and words[begin].is_space) begin += 1;
+    if (begin == words.len) return null;
+    var width: f32 = 0;
+    var i = begin;
+    while (i < words.len) : (i += 1) {
+        if (width + words[i].width > max_width and i > begin) break;
+        width += words[i].width;
+    }
+    var end = i;
+    while (words[end - 1].is_space) end -= 1;
+    return .{ .begin = begin, .end = end, .next = i, .wrapped = i < words.len };
+}
+
+/// How much further below the line above a line's baseline sits, to clear an
+/// inline image taller than the text (images stand on the baseline).
+fn imageRise(words: []const WordDraw, size_px: f32) f32 {
+    var rise: f32 = 0;
+    for (words) |w| if (w.image) |img| {
+        rise = @max(rise, img.h - size_px * 0.8);
+    };
+    return rise;
+}
 
 const Renderer = struct {
     allocator: std.mem.Allocator,
@@ -930,6 +1094,14 @@ const Renderer = struct {
     // When true, body paragraphs are justified to both margins.
     justify: bool = false,
 
+    // Body images already placed in the document, by index into the letter's
+    // `images` (null = could not be decoded), so each is decoded once.
+    placed_images: std.AutoHashMapUnmanaged(usize, ?PlacedImage) = .empty,
+    body_image_pixels: u64 = 0,
+
+    // Top of the open blockquote's bar on the current page.
+    quote_bar_top: ?f32 = null,
+
     fn init(allocator: std.mem.Allocator, parsed: ParsedDocument) Renderer {
         var r = Renderer{
             .allocator = allocator,
@@ -957,12 +1129,13 @@ const Renderer = struct {
     fn deinit(self: *Renderer) void {
         for (self.pages.items) |*page| page.deinit();
         self.pages.deinit(self.allocator);
+        self.placed_images.deinit(self.allocator);
         self.doc.deinit();
     }
 
     fn fontForSpan(self: *const Renderer, kind: SpanKind) []const u8 {
         return switch (kind) {
-            .text, .link => self.font_regular,
+            .text, .link, .image => self.font_regular,
             .bold => self.font_bold,
             .italic => self.font_oblique,
             .bold_italic => self.font_bold_oblique,
@@ -972,7 +1145,7 @@ const Renderer = struct {
 
     fn fontEnumForSpan(kind: SpanKind) document.Font {
         return switch (kind) {
-            .text, .link => .helvetica,
+            .text, .link, .image => .helvetica,
             .bold => .helvetica_bold,
             .italic => .helvetica_oblique,
             .bold_italic => .helvetica_bold_oblique,
@@ -982,12 +1155,27 @@ const Renderer = struct {
 
     fn checkPageBreak(self: *Renderer, content: *document.ContentStream, needed: f32) !void {
         if (self.current_y - needed >= self.margin_bottom) return;
+        try self.newPage(content);
+    }
+
+    fn newPage(self: *Renderer, content: *document.ContentStream) !void {
+        if (self.quote_bar_top) |top| try self.drawQuoteBar(content, top);
         try self.pages.append(self.allocator, content.*);
         content.* = document.ContentStream.init(self.allocator);
         self.current_y = self.page_height - self.margin_top;
         try self.drawPageBackground(content); // first op on the new page → behind text
         if (self.letter != null) try self.drawRunningHeader(content);
+        if (self.quote_bar_top != null) self.quote_bar_top = self.current_y + 4;
     }
+
+    /// Height between the first baseline of a continuation page and the
+    /// bottom margin: the most `checkPageBreak` can ever make room for.
+    fn freshPageSpace(self: *const Renderer) f32 {
+        const header: f32 = if (self.letter) |L| (if (L.company_name.len > 0) RUNNING_HEADER_HEIGHT else 0) else 0;
+        return self.page_height - self.margin_top - self.margin_bottom - header;
+    }
+
+    const RUNNING_HEADER_HEIGHT: f32 = 24;
 
     // Compact running header for letter continuation pages (page 2+). The full
     // letterhead/recipient block stays on page 1; here we repeat just the
@@ -1153,102 +1341,116 @@ const Renderer = struct {
         color: document.Color,
         justify: bool,
     ) !void {
-        // Flatten each span into word-sized drawables; then greedy fill lines.
-        const WordDraw = struct {
-            kind: SpanKind,
-            text: []const u8,
-            width: f32,
-            url: []const u8,
-            is_space: bool,
-            strike: bool,
-            underline: bool,
-            color: ?document.Color,
-            bg: ?document.Color,
-        };
+        const words = try self.layoutWords(spans, size_px, max_width);
+        defer self.allocator.free(words);
+        var at: usize = 0;
+        while (breakLine(words, at, max_width)) |line| {
+            // A paragraph's last line is always ragged, never justified.
+            try self.emitLine(content, words[line.begin..line.end], x_start, max_width, size_px, line_h, color, justify and line.wrapped);
+            at = line.next;
+        }
+    }
 
+    /// The spans as measured words. A tab counts as a space. A word wider than
+    /// `max_width` (a long URL) is cut into pieces that fit, so it wraps
+    /// instead of running off the page or into the next column.
+    fn layoutWords(self: *Renderer, spans: []const Span, size_px: f32, max_width: f32) ![]WordDraw {
         var words: std.ArrayListUnmanaged(WordDraw) = .empty;
-        defer words.deinit(self.allocator);
+        errdefer words.deinit(self.allocator);
 
         for (spans) |span| {
-            const font_enum = fontEnumForSpan(span.kind);
-            const effective_size = if (span.kind == .code) size_px - 1 else size_px;
-            // Split span text on whitespace, preserving single-space tokens
+            var word = WordDraw{
+                .kind = span.kind,
+                .text = "",
+                .width = 0,
+                .url = span.url,
+                .is_space = false,
+                .strike = span.strike,
+                .underline = span.underline,
+                .color = span.color,
+                .bg = span.bg,
+            };
+            if (span.kind == .image) {
+                word.url = "";
+                if (try self.placeBodyImage(span.url)) |placed| {
+                    var img = placed;
+                    if (img.w > max_width and max_width > 0) {
+                        img.h *= max_width / img.w;
+                        img.w = max_width;
+                    }
+                    word.image = img;
+                    word.width = img.w;
+                    try words.append(self.allocator, word);
+                    continue;
+                }
+                word.kind = .text; // the alt text stands in
+            }
+            const font = fontEnumForSpan(word.kind);
+            const size = if (span.kind == .code) size_px - 1 else size_px;
             var i: usize = 0;
             while (i < span.text.len) {
-                if (span.text[i] == ' ') {
-                    const space_w = font_enum.measureText(" ", effective_size);
-                    try words.append(self.allocator, .{
-                        .kind = span.kind,
-                        .text = " ",
-                        .width = space_w,
-                        .url = span.url,
-                        .is_space = true,
-                        .strike = span.strike,
-                        .underline = span.underline,
-                        .color = span.color,
-                        .bg = span.bg,
-                    });
+                if (span.text[i] == ' ' or span.text[i] == '\t') {
+                    word.text = " ";
+                    word.is_space = true;
+                    word.width = font.measureText(" ", size);
+                    try words.append(self.allocator, word);
                     i += 1;
                     continue;
                 }
-                const word_start = i;
-                while (i < span.text.len and span.text[i] != ' ') i += 1;
-                const word = span.text[word_start..i];
-                const w = font_enum.measureText(word, effective_size);
-                try words.append(self.allocator, .{
-                    .kind = span.kind,
-                    .text = word,
-                    .width = w,
-                    .url = span.url,
-                    .is_space = false,
-                    .strike = span.strike,
-                    .underline = span.underline,
-                    .color = span.color,
-                    .bg = span.bg,
-                });
+                const start = i;
+                while (i < span.text.len and span.text[i] != ' ' and span.text[i] != '\t') i += 1;
+                word.is_space = false;
+                var rest = span.text[start..i];
+                word.width = font.measureText(rest, size);
+                if (word.width > max_width and max_width >= size) {
+                    while (true) {
+                        const n = fittingPrefix(rest, font, size, max_width);
+                        if (n == rest.len) break;
+                        word.text = rest[0..n];
+                        word.width = font.measureText(word.text, size);
+                        try words.append(self.allocator, word);
+                        rest = rest[n..];
+                    }
+                    word.width = font.measureText(rest, size);
+                }
+                word.text = rest;
+                try words.append(self.allocator, word);
             }
         }
+        return words.toOwnedSlice(self.allocator);
+    }
 
-        // Greedy line fill
-        var line_words: std.ArrayListUnmanaged(WordDraw) = .empty;
-        defer line_words.deinit(self.allocator);
-        var line_width: f32 = 0;
+    /// Bytes of the longest prefix of `text` that fits `max_width`: whole
+    /// characters, and at least one.
+    fn fittingPrefix(text: []const u8, font: document.Font, size: f32, max_width: f32) usize {
+        var width: f32 = 0;
+        var i: usize = 0;
+        while (i < text.len) {
+            const at = i;
+            const c = document.utf8ToWinAnsi(text, &i);
+            width += @as(f32, @floatFromInt(font.charWidth(c))) * size / 1000.0;
+            if (width > max_width and at > 0) return at;
+        }
+        return text.len;
+    }
 
-        var idx: usize = 0;
-        while (idx < words.items.len) {
-            const w = words.items[idx];
-            // Collapse leading space on a new line
-            if (line_words.items.len == 0 and w.is_space) {
-                idx += 1;
-                continue;
-            }
-            if (line_width + w.width > max_width and line_words.items.len > 0) {
-                // Emit a WRAPPED line (justified when requested — it's not the
-                // last line of the paragraph). Strip the trailing space first.
-                var emit = line_words.items;
-                while (emit.len > 0 and emit[emit.len - 1].is_space) emit.len -= 1;
-                try self.emitLine(content, emit, x_start, max_width, size_px, line_h, color, justify);
-                line_words.clearRetainingCapacity();
-                line_width = 0;
-                continue; // retry this word on fresh line
-            }
-            try line_words.append(self.allocator, w);
-            line_width += w.width;
-            idx += 1;
+    /// Height the spans take when wrapped to `max_width`: at least one line.
+    fn measureSpansHeight(self: *Renderer, spans: []const Span, max_width: f32, size_px: f32, line_h: f32) !f32 {
+        const words = try self.layoutWords(spans, size_px, max_width);
+        defer self.allocator.free(words);
+        var height: f32 = 0;
+        var at: usize = 0;
+        while (breakLine(words, at, max_width)) |line| {
+            height += line_h + imageRise(words[line.begin..line.end], size_px);
+            at = line.next;
         }
-        if (line_words.items.len > 0) {
-            // The final line of the paragraph is always left-aligned (ragged),
-            // never justified — standard typesetting.
-            var emit = line_words.items;
-            while (emit.len > 0 and emit[emit.len - 1].is_space) emit.len -= 1;
-            try self.emitLine(content, emit, x_start, max_width, size_px, line_h, color, false);
-        }
+        return @max(line_h, height);
     }
 
     fn emitLine(
         self: *Renderer,
         content: *document.ContentStream,
-        words: anytype,
+        words: []const WordDraw,
         x_start: f32,
         max_width: f32,
         size_px: f32,
@@ -1256,7 +1458,24 @@ const Renderer = struct {
         color: document.Color,
         justify: bool,
     ) !void {
-        try self.checkPageBreak(content, line_h);
+        try self.checkPageBreak(content, line_h + imageRise(words, size_px));
+        try self.drawLineAt(content, words, x_start, max_width, size_px, line_h, color, justify);
+    }
+
+    /// Draw one line of words at current_y, whatever room is left, and move
+    /// current_y to the next baseline.
+    fn drawLineAt(
+        self: *Renderer,
+        content: *document.ContentStream,
+        words: []const WordDraw,
+        x_start: f32,
+        max_width: f32,
+        size_px: f32,
+        line_h: f32,
+        color: document.Color,
+        justify: bool,
+    ) !void {
+        self.current_y -= imageRise(words, size_px);
 
         // Justification: spread the slack (max_width − natural width) evenly
         // across the inter-word gaps so the line fills to both margins.
@@ -1312,9 +1531,13 @@ const Renderer = struct {
             const effective_color = w.color orelse switch (w.kind) {
                 .link => LINK_COLOR,
                 .code => INK_BLACK,
-                else => color,
+                else => if (w.url.len > 0) LINK_COLOR else color,
             };
-            try content.drawText(w.text, x, self.current_y, font_id, effective_size, effective_color);
+            if (w.image) |img| {
+                try content.drawImage(img.id, x, self.current_y, img.w, img.h);
+            } else {
+                try content.drawText(w.text, x, self.current_y, font_id, effective_size, effective_color);
+            }
 
             const strike_same = if (strike_run) |r| w.strike and sameColor(r, effective_color) else false;
             if (!strike_same) {
@@ -1329,11 +1552,11 @@ const Renderer = struct {
                 under_x0 = x;
             }
 
-            const is_link = w.kind == .link and w.url.len > 0;
+            const is_link = w.url.len > 0;
             if (is_link and link_active and std.mem.eql(u8, link_url, w.url)) {
                 link_x1 = x + w.width; // extend the current run
             } else {
-                if (link_active) self.flushLinkRun(link_url, link_x0, link_x1, size_px);
+                if (link_active) try self.flushLinkRun(link_url, link_x0, link_x1, size_px);
                 if (is_link) {
                     link_active = true;
                     link_url = w.url;
@@ -1347,7 +1570,7 @@ const Renderer = struct {
             // natural width; the extra is pure advance).
             x += w.width + (if (w.is_space) extra_per_gap else 0);
         }
-        if (link_active) self.flushLinkRun(link_url, link_x0, link_x1, size_px);
+        if (link_active) try self.flushLinkRun(link_url, link_x0, link_x1, size_px);
         if (strike_run) |r| try drawTextRule(content, r, strike_x0, x, self.current_y + size_px * STRIKE_RISE, size_px);
         if (under_run) |r| try drawTextRule(content, r, under_x0, x, self.current_y - size_px * UNDERLINE_DROP, size_px);
 
@@ -1377,14 +1600,17 @@ const Renderer = struct {
     }
 
     // Record a clickable link annotation for a run drawn on the current line,
-    // tagged with the page currently being assembled. Silently ignores overflow
-    // (too many links) — the text is still drawn, just not all clickable.
-    fn flushLinkRun(self: *Renderer, url: []const u8, x0: f32, x1: f32, size_px: f32) void {
+    // tagged with the page currently being assembled. A URL the document
+    // refuses as unsafe (javascript:, file:, …) stays plain text.
+    fn flushLinkRun(self: *Renderer, url: []const u8, x0: f32, x1: f32, size_px: f32) !void {
         if (x1 <= x0 or url.len == 0) return;
         const y1 = self.current_y - size_px * 0.18;
         const y2 = self.current_y + size_px * 0.78;
         self.doc.setAnnotationPage(@intCast(self.pages.items.len));
-        self.doc.addLinkAnnotation(x0, y1, x1, y2, url) catch {};
+        self.doc.addLinkAnnotation(x0, y1, x1, y2, url) catch |err| switch (err) {
+            error.UnsafeLinkUrl => {},
+            else => return err,
+        };
     }
 
     fn drawHeading(self: *Renderer, content: *document.ContentStream, block: Block) !void {
@@ -1428,40 +1654,50 @@ const Renderer = struct {
     fn drawBlockquote(self: *Renderer, content: *document.ContentStream, block: Block) !void {
         // Grey left bar + indented prose
         try self.checkPageBreak(content, LINE_HEIGHT * 2);
-        const bar_x = self.margin_left;
-        const bar_top = self.current_y + 4;
         const text_x = self.margin_left + 14;
         const text_w = self.usable_width - 14;
-        const y_before = self.current_y;
+        self.quote_bar_top = self.current_y + 4;
         try self.drawSpans(content, block.spans, text_x, text_w, BODY_SIZE, LINE_HEIGHT, MUTED_GREY, false);
-        // Draw the bar spanning the prose block
-        try content.drawLine(bar_x, bar_top, bar_x, self.current_y + 3, BORDER_GREY, 3);
-        _ = y_before;
+        // The bar beside the prose, from its top on this page
+        try self.drawQuoteBar(content, self.quote_bar_top.?);
+        self.quote_bar_top = null;
         self.current_y -= PARAGRAPH_GAP;
     }
 
+    fn drawQuoteBar(self: *Renderer, content: *document.ContentStream, top: f32) !void {
+        if (top <= self.current_y + 3) return;
+        try content.drawLine(self.margin_left, top, self.margin_left, self.current_y + 3, BORDER_GREY, 3);
+    }
+
     fn drawList(self: *Renderer, content: *document.ContentStream, block: Block) !void {
-        const is_ordered = block.kind == .ordered_list;
-        for (block.items, 0..) |item, i| {
+        for (block.items) |item| {
             try self.checkPageBreak(content, LINE_HEIGHT + 4);
 
-            // Bullet marker
-            if (is_ordered) {
+            const nest = @as(f32, @floatFromInt(item.depth)) * LIST_NEST_INDENT;
+            const left = self.margin_left + nest;
+            const text_x = left + BULLET_TEXT_INDENT;
+            const text_w = self.usable_width - nest - BULLET_TEXT_INDENT;
+            if (item.ordered) {
                 var num_buf: [16]u8 = undefined;
-                const num_str = try std.fmt.bufPrint(&num_buf, "{d}.", .{i + 1});
-                try content.drawText(num_str, self.margin_left + BULLET_INDENT - 4, self.current_y, self.font_regular, BODY_SIZE, MUTED_GREY);
+                const num_str = try std.fmt.bufPrint(&num_buf, "{d}.", .{item.number});
+                // A number too wide for the gutter grows to the left of it.
+                const num_w = document.Font.helvetica.measureText(num_str, BODY_SIZE);
+                const num_x = @min(left + BULLET_INDENT - 4, text_x - 2 - num_w);
+                try content.drawText(num_str, num_x, self.current_y, self.font_regular, BODY_SIZE, MUTED_GREY);
             } else {
-                // Red 3px dot
-                const cx = self.margin_left + BULLET_INDENT;
+                // Red 3px dot; a ring for a nested item
+                const cx = left + BULLET_INDENT;
                 const cy = self.current_y + 4;
-                try content.drawCircle(cx, cy, 1.7, ACCENT_RED, null);
+                if (item.depth % 2 == 0) {
+                    try content.drawCircle(cx, cy, 1.7, ACCENT_RED, null);
+                } else {
+                    try content.drawCircle(cx, cy, 1.5, null, ACCENT_RED);
+                }
             }
 
-            // Text
-            const text_x = self.margin_left + BULLET_TEXT_INDENT;
-            const text_w = self.usable_width - BULLET_TEXT_INDENT;
             try self.drawSpans(content, item.spans, text_x, text_w, BODY_SIZE, LINE_HEIGHT, INK_BLACK, false);
             self.current_y -= 2; // small gap between items
+            if (item.loose) self.current_y -= PARAGRAPH_GAP - 2;
         }
         self.current_y -= PARAGRAPH_GAP - 2;
     }
@@ -1475,7 +1711,21 @@ const Renderer = struct {
         defer all_visual_lines.deinit(self.allocator);
 
         var source_iter = std.mem.splitScalar(u8, block.code, '\n');
-        while (source_iter.next()) |src_line| {
+        var expanded: std.ArrayListUnmanaged([]u8) = .empty;
+        defer {
+            for (expanded.items) |e| self.allocator.free(e);
+            expanded.deinit(self.allocator);
+        }
+        while (source_iter.next()) |source_line| {
+            var src_line = source_line;
+            if (std.mem.indexOfScalar(u8, source_line, '\t') != null) {
+                const spaced = try std.mem.replaceOwned(u8, self.allocator, source_line, "\t", "    ");
+                expanded.append(self.allocator, spaced) catch |err| {
+                    self.allocator.free(spaced);
+                    return err;
+                };
+                src_line = spaced;
+            }
             if (src_line.len == 0) {
                 try all_visual_lines.append(self.allocator, "");
                 continue;
@@ -1489,10 +1739,28 @@ const Renderer = struct {
             }
         }
 
-        const line_count = all_visual_lines.items.len;
-        const code_height = @as(f32, @floatFromInt(line_count)) * CODE_LINE_HEIGHT + pad * 2;
-        try self.checkPageBreak(content, code_height + 6);
+        const all = all_visual_lines.items;
+        const whole = @as(f32, @floatFromInt(all.len)) * CODE_LINE_HEIGHT + pad * 2;
+        if (whole + 6 <= self.freshPageSpace()) {
+            try self.checkPageBreak(content, whole + 6);
+            return self.drawCodeBox(content, all, pad);
+        }
+        // Longer than a page: fill what is left of this one, then the next.
+        const min_lines: f32 = 3;
+        try self.checkPageBreak(content, min_lines * CODE_LINE_HEIGHT + pad * 2 + 6);
+        var rest: []const []const u8 = all;
+        while (rest.len > 0) {
+            const room = self.current_y - self.margin_bottom - pad * 2 - 6;
+            const n: usize = if (room >= CODE_LINE_HEIGHT) @intFromFloat(@min(room / CODE_LINE_HEIGHT, 10_000)) else 1;
+            const take = @min(n, rest.len);
+            try self.drawCodeBox(content, rest[0..take], pad);
+            rest = rest[take..];
+            if (rest.len > 0) try self.newPage(content);
+        }
+    }
 
+    fn drawCodeBox(self: *Renderer, content: *document.ContentStream, lines: []const []const u8, pad: f32) !void {
+        const code_height = @as(f32, @floatFromInt(lines.len)) * CODE_LINE_HEIGHT + pad * 2;
         const x = self.margin_left;
         const w = self.usable_width;
         const top_y = self.current_y + 2;
@@ -1501,7 +1769,7 @@ const Renderer = struct {
         try content.drawRoundedRect(x, bottom_y, w, code_height, 4, CODE_BG);
 
         var text_y = top_y - pad - CODE_SIZE;
-        for (all_visual_lines.items) |line| {
+        for (lines) |line| {
             try content.drawText(line, x + pad, text_y, self.font_code, CODE_SIZE, INK_BLACK);
             text_y -= CODE_LINE_HEIGHT;
         }
@@ -1521,81 +1789,20 @@ const Renderer = struct {
         below_pad: f32,
         line_h: f32,
     ) !f32 {
-        var max_lines: usize = 1;
+        var text_height: f32 = line_h;
         const inner_w = col_w - col_pad * 2;
         for (row.cells) |cell| {
-            const lines = try self.countWrappedLines(cell.spans, inner_w, BODY_SIZE);
-            if (lines > max_lines) max_lines = lines;
+            text_height = @max(text_height, try self.measureSpansHeight(cell.spans, inner_w, BODY_SIZE, line_h));
         }
-        const text_height = @as(f32, @floatFromInt(max_lines)) * line_h;
         return above_pad + text_height + below_pad;
-    }
-
-    /// Count the number of visual lines a set of spans will produce when
-    /// wrapped to max_width at the given size. Mirrors the greedy word-packing
-    /// logic in drawSpans so the measurement stays in sync with rendering.
-    fn countWrappedLines(
-        self: *Renderer,
-        spans: []const Span,
-        max_width: f32,
-        size: f32,
-    ) !usize {
-        // Flatten spans into words (same shape drawSpans builds internally)
-        var words: std.ArrayListUnmanaged(struct {
-            text: []const u8,
-            width: f32,
-            is_space: bool,
-        }) = .empty;
-        defer words.deinit(self.allocator);
-
-        for (spans) |span| {
-            const font_enum = fontEnumForSpan(span.kind);
-            const eff_size = if (span.kind == .code) size - 1 else size;
-            var i: usize = 0;
-            while (i < span.text.len) {
-                if (span.text[i] == ' ') {
-                    try words.append(self.allocator, .{
-                        .text = " ",
-                        .width = font_enum.measureText(" ", eff_size),
-                        .is_space = true,
-                    });
-                    i += 1;
-                    continue;
-                }
-                const start = i;
-                while (i < span.text.len and span.text[i] != ' ') i += 1;
-                const word = span.text[start..i];
-                try words.append(self.allocator, .{
-                    .text = word,
-                    .width = font_enum.measureText(word, eff_size),
-                    .is_space = false,
-                });
-            }
-        }
-
-        // Greedy line fill — count line emissions
-        var line_count: usize = 0;
-        var line_width: f32 = 0;
-        var has_words_on_line: bool = false;
-
-        for (words.items) |w| {
-            if (!has_words_on_line and w.is_space) continue;
-            if (line_width + w.width > max_width and has_words_on_line) {
-                line_count += 1;
-                line_width = if (w.is_space) 0 else w.width;
-                has_words_on_line = !w.is_space;
-                continue;
-            }
-            line_width += w.width;
-            if (!w.is_space) has_words_on_line = true;
-        }
-        if (has_words_on_line) line_count += 1;
-        return @max(1, line_count);
     }
 
     fn drawTable(self: *Renderer, content: *document.ContentStream, block: Block) !void {
         const tbl = block.table orelse return;
-        const ncols = tbl.header.cells.len;
+        // A row with more cells than the header widens the table: its last
+        // cells would otherwise be drawn past the page's right edge.
+        var ncols = tbl.header.cells.len;
+        for (tbl.rows) |row| ncols = @max(ncols, row.cells.len);
         if (ncols == 0) return;
 
         // Tight table layout: top/bottom padding sized to ascender/descender
@@ -1618,10 +1825,16 @@ const Renderer = struct {
             try self.measureRowHeight(tbl.rows[0], col_w, col_pad, above_text_pad, below_text_pad, table_line_h)
         else
             row_height_min;
-        try self.checkPageBreak(content, header_h + first_row_h + 8);
+        const page_room = self.freshPageSpace();
+        const with_first = header_h + first_row_h + 8;
+        try self.checkPageBreak(content, if (with_first <= page_room) with_first else @min(header_h, page_room) + 8);
 
         // Draw the header row (borders + text)
-        try self.drawTableRowWithBorders(content, tbl.header, col_w, col_pad, above_text_pad, below_text_pad, table_line_h, true, cell_border, true);
+        if (header_h > page_room) {
+            try self.drawTallRow(content, tbl.header, ncols, col_w, col_pad, above_text_pad, below_text_pad, table_line_h, true, cell_border, true);
+        } else {
+            try self.drawTableRowWithBorders(content, tbl.header, ncols, col_w, col_pad, above_text_pad, below_text_pad, table_line_h, true, cell_border, true);
+        }
 
         // Data rows — pre-measure each row's height so multi-line cells don't get
         // split across pages mid-cell (which previously left a huge blank gap
@@ -1630,10 +1843,14 @@ const Renderer = struct {
         // own top border (the previous row's bottom border is on the prior page).
         for (tbl.rows) |row| {
             const row_h = try self.measureRowHeight(row, col_w, col_pad, above_text_pad, below_text_pad, table_line_h);
+            if (row_h > page_room) {
+                try self.drawTallRow(content, row, ncols, col_w, col_pad, above_text_pad, below_text_pad, table_line_h, false, cell_border, false);
+                continue;
+            }
             const y_before = self.current_y;
             try self.checkPageBreak(content, row_h);
             const page_broke = self.current_y > y_before; // y jumps upward on break
-            try self.drawTableRowWithBorders(content, row, col_w, col_pad, above_text_pad, below_text_pad, table_line_h, false, cell_border, page_broke);
+            try self.drawTableRowWithBorders(content, row, ncols, col_w, col_pad, above_text_pad, below_text_pad, table_line_h, false, cell_border, page_broke);
         }
 
         // current_y is the table's bottom border; the next block draws its
@@ -1649,6 +1866,7 @@ const Renderer = struct {
         self: *Renderer,
         content: *document.ContentStream,
         row: TableRow,
+        ncols: usize,
         col_w: f32,
         col_pad: f32,
         above_pad: f32,
@@ -1658,7 +1876,6 @@ const Renderer = struct {
         cell_border: document.Color,
         is_first_row: bool,
     ) !void {
-        const ncols = row.cells.len;
         const table_left = self.margin_left;
         const table_right = self.page_width - self.margin_right;
 
@@ -1683,17 +1900,94 @@ const Renderer = struct {
 
         const row_bottom = self.current_y;
 
+        try self.drawRowEdges(content, ncols, col_w, row_top, row_bottom, is_header, cell_border);
+    }
+
+    /// The bottom and vertical borders of a row, or of the part of a row that
+    /// is on this page.
+    fn drawRowEdges(self: *Renderer, content: *document.ContentStream, ncols: usize, col_w: f32, row_top: f32, row_bottom: f32, is_header: bool, cell_border: document.Color) !void {
+        const table_left = self.margin_left;
+        const table_right = self.page_width - self.margin_right;
         const bottom_weight: f32 = if (is_header) 0.9 else 0.5;
         try content.drawLine(table_left, row_bottom, table_right, row_bottom, cell_border, bottom_weight);
 
-        // Vertical borders scoped to this row only (so a page-spanning table
-        // doesn't draw phantom verticals across empty regions).
         try content.drawLine(table_left, row_top, table_left, row_bottom, cell_border, 0.6);
         try content.drawLine(table_right, row_top, table_right, row_bottom, cell_border, 0.6);
         var ci: usize = 1;
         while (ci < ncols) : (ci += 1) {
             const vx = table_left + @as(f32, @floatFromInt(ci)) * col_w;
             try content.drawLine(vx, row_top, vx, row_bottom, cell_border, 0.4);
+        }
+    }
+
+    /// A row taller than a page, laid out across as many as it needs: each
+    /// page takes the next lines of every cell and closes with a border.
+    fn drawTallRow(
+        self: *Renderer,
+        content: *document.ContentStream,
+        row: TableRow,
+        ncols: usize,
+        col_w: f32,
+        col_pad: f32,
+        above_pad: f32,
+        below_pad: f32,
+        line_h: f32,
+        is_header: bool,
+        cell_border: document.Color,
+        is_first_row: bool,
+    ) !void {
+        const inner_w = col_w - col_pad * 2;
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const cells = try arena.alloc([]const WordDraw, row.cells.len);
+        const next = try arena.alloc(usize, row.cells.len);
+        @memset(next, 0);
+        for (cells, row.cells) |*words, cell| {
+            const spans = if (is_header) try self.promoteTextToBold(cell.spans) else cell.spans;
+            defer if (is_header) self.allocator.free(spans);
+            const laid = try self.layoutWords(spans, BODY_SIZE, inner_w);
+            defer self.allocator.free(laid);
+            words.* = try arena.dupe(WordDraw, laid);
+        }
+
+        var top_border = is_first_row;
+        if (self.current_y - above_pad - below_pad - line_h * 3 < self.margin_bottom) {
+            try self.newPage(content);
+            top_border = true;
+        }
+        while (true) {
+            const row_top = self.current_y;
+            const first_baseline = row_top - above_pad;
+            // Lines are drawn while their baseline stays above this.
+            const floor = self.margin_bottom + below_pad;
+            var lowest = first_baseline;
+            var more = false;
+            for (cells, next, 0..) |words, *at, c| {
+                const x = self.margin_left + @as(f32, @floatFromInt(c)) * col_w + col_pad;
+                self.current_y = first_baseline;
+                var drawn: usize = 0;
+                while (breakLine(words, at.*, inner_w)) |line| : (drawn += 1) {
+                    const line_words = words[line.begin..line.end];
+                    // One line always goes down, so every page makes progress.
+                    if (drawn > 0 and self.current_y - imageRise(line_words, BODY_SIZE) < floor) {
+                        more = true;
+                        break;
+                    }
+                    lowest = @min(lowest, self.current_y - imageRise(line_words, BODY_SIZE));
+                    try self.drawLineAt(content, line_words, x, inner_w, BODY_SIZE, line_h, INK_BLACK, false);
+                    at.* = line.next;
+                }
+            }
+            const row_bottom = lowest - 2 - below_pad;
+            if (top_border) {
+                try content.drawLine(self.margin_left, row_top, self.page_width - self.margin_right, row_top, cell_border, 0.6);
+            }
+            try self.drawRowEdges(content, ncols, col_w, row_top, row_bottom, is_header, cell_border);
+            self.current_y = row_bottom;
+            if (!more) return;
+            try self.newPage(content);
+            top_border = true;
         }
     }
 
@@ -1727,32 +2021,47 @@ const Renderer = struct {
         self.current_y = start_y - max_consumed;
     }
 
-    /// The body image a reference names: whole reference first, then by
-    /// final path component (`./images/1-logo.png` finds `1-logo.png`).
-    fn findBodyImage(self: *const Renderer, ref: []const u8) ?BodyImage {
+    /// Index of the body image a reference names: whole reference first, then
+    /// by final path component (`./images/1-logo.png` finds `1-logo.png`).
+    fn findBodyImage(self: *const Renderer, ref: []const u8) ?usize {
         const L = self.letter orelse return null;
-        for (L.images) |img| if (std.mem.eql(u8, img.name, ref)) return img;
+        for (L.images, 0..) |img, i| if (std.mem.eql(u8, img.name, ref)) return i;
         const base = if (std.mem.lastIndexOfAny(u8, ref, "/\\")) |i| ref[i + 1 ..] else ref;
-        for (L.images) |img| {
-            const ib = if (std.mem.lastIndexOfAny(u8, img.name, "/\\")) |i| img.name[i + 1 ..] else img.name;
-            if (std.mem.eql(u8, ib, base)) return img;
+        for (L.images, 0..) |img, i| {
+            const ib = if (std.mem.lastIndexOfAny(u8, img.name, "/\\")) |k| img.name[k + 1 ..] else img.name;
+            if (std.mem.eql(u8, ib, base)) return i;
         }
         return null;
     }
 
-    /// A body image at its natural size (96 dpi), scaled down to the text
-    /// width and to half the page height, kept whole on one page. Images the
-    /// letter did not supply, or that are not PNG/JPEG, are left out.
-    fn drawImageBlock(self: *Renderer, content: *document.ContentStream, block: Block) !void {
-        const found = self.findBodyImage(block.image_ref) orelse return;
-        const img: document.Image = if (found.bytes.len > 0)
-            image_lib.loadImage(self.allocator, found.bytes) catch return
-        else if (found.base64.len > 0)
-            (image_lib.loadImageFromBase64(self.allocator, found.base64) catch return).image
+    /// The body image a reference names, registered with the document, at its
+    /// natural size (96 dpi) scaled down to the text width and to half the
+    /// page height. Null when the letter supplies no such image, or it is not
+    /// a PNG or JPEG this engine reads.
+    fn placeBodyImage(self: *Renderer, ref: []const u8) !?PlacedImage {
+        const index = self.findBodyImage(ref) orelse return null;
+        if (self.placed_images.get(index)) |known| return known;
+        const placed = self.loadBodyImage(self.letter.?.images[index]) catch |err| switch (err) {
+            error.OutOfMemory, error.TooManyImages, error.BodyImagesTooLarge => return err,
+            else => null,
+        };
+        try self.placed_images.put(self.allocator, index, placed);
+        return placed;
+    }
+
+    fn loadBodyImage(self: *Renderer, source: BodyImage) !?PlacedImage {
+        const img: document.Image = if (source.bytes.len > 0)
+            try image_lib.loadImage(self.allocator, source.bytes)
+        else if (source.base64.len > 0)
+            (try image_lib.loadImageFromBase64(self.allocator, source.base64)).image
         else
-            return;
-        if (img.width == 0 or img.height == 0) return;
-        const id = self.doc.addImage(img) catch return;
+            return null;
+        if (img.width == 0 or img.height == 0) return null;
+        if (img.format != .jpeg) {
+            self.body_image_pixels += @as(u64, img.width) * img.height;
+            if (self.body_image_pixels > MAX_BODY_IMAGE_PIXELS) return error.BodyImagesTooLarge;
+        }
+        const id = try self.doc.addImage(img);
 
         const px_to_pt: f32 = 0.75;
         var w: f32 = @as(f32, @floatFromInt(img.width)) * px_to_pt;
@@ -1766,9 +2075,16 @@ const Renderer = struct {
             w *= max_h / h;
             h = max_h;
         }
-        try self.checkPageBreak(content, h + PARAGRAPH_GAP);
-        self.current_y -= h;
-        try content.drawImage(id, self.margin_left, self.current_y, w, h);
+        return .{ .id = id, .w = w, .h = h };
+    }
+
+    /// An image on a line of its own, kept whole on one page. One that
+    /// `placeBodyImage` cannot find or read is left out.
+    fn drawImageBlock(self: *Renderer, content: *document.ContentStream, block: Block) !void {
+        const img = (try self.placeBodyImage(block.image_ref)) orelse return;
+        try self.checkPageBreak(content, img.h + PARAGRAPH_GAP);
+        self.current_y -= img.h;
+        try content.drawImage(img.id, self.margin_left, self.current_y, img.w, img.h);
         self.current_y -= PARAGRAPH_GAP + BODY_SIZE;
     }
 
@@ -1882,6 +2198,7 @@ pub fn generateFromMarkdown(allocator: std.mem.Allocator, md: []const u8) ![]u8 
 /// framed by an optional letterhead + signature, on top of an optional full-page
 /// background image. Returned slice is owned by caller.
 pub fn generateLetter(allocator: std.mem.Allocator, in: LetterInput) ![]u8 {
+    if (in.images.len > MAX_BODY_IMAGES) return error.TooManyImages;
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const arena_alloc = arena.allocator();

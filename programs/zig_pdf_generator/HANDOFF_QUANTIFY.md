@@ -112,7 +112,7 @@ Full field table: `ZIG_PDF_SCHEMA.md` → "Template: `letter`".
 - subject + closing + signature name/title,
 - an accent-colour picker.
 
-For the background image, send a **JPEG or a flat (non-transparent) PNG** — see limits.
+The background image may be a JPEG or a PNG, transparent or not.
 
 ---
 
@@ -165,22 +165,22 @@ with the signature + public key. Any later edit to the body breaks verification.
 
 ## Known limits (engine-side; don't design UI that assumes otherwise)
 
-1. **Transparent PNGs composite onto white** — a PNG with a transparent
-   background now blends cleanly into the (white) page; no more white/black box.
-   Note this is a flatten-onto-white, not true alpha, so a transparent image
-   placed over a *coloured* region would show white there (pages are white by
-   default, so this is rarely an issue). JPEG/flat PNG also fine.
-2. **Links are clickable, on the correct page.** Markdown/letter inline links
-   (`[text](url)`) now render as real clickable PDF annotations, attached to the
-   page they're drawn on (verified on a 3-page letter). Pay-button links on
-   invoices also use this. Cap is 64 link annotations per document — extra links
-   beyond that still render as text, just not clickable.
+1. **Transparent PNGs keep their transparency**: the alpha channel is embedded
+   as a soft mask, so a logo over a coloured or tinted area shows that area
+   through it. Adam7-interlaced PNGs are refused. JPEGs may be colour, greyscale
+   or CMYK.
+2. **Links are clickable, on the correct page**, up to 20,000 a document; past
+   that the document is refused (`TooManyAnnotations`), never quietly short of
+   links. `javascript:`, `vbscript:`, `data:` and `file:` URLs are not made
+   clickable: in Markdown the text stays plain, and a pay button with one is
+   refused (`UnsafeLinkUrl`).
 3. **Invoices now paginate** — a long item list flows across pages, the table
    header is redrawn on each page, and the totals block is kept together on the
    last page (moved to a fresh page if it wouldn't fit). The page-1 header
    (company / bill-to / meta) is not repeated; continuation pages show just the
    table header. Notes/QR/pay-buttons render on the last page.
-4. **Mixed page sizes in one document** aren't persisted (single MediaBox).
+4. **Mixed page sizes**: a presentation page may carry its own `page_size`.
+   Invoices, letters and the other templates use one size throughout.
 
 ## What changed in the engine (commits on `main`)
 

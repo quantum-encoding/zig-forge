@@ -33,6 +33,8 @@
 //! the content. Without a theme the output is unchanged.
 
 const std = @import("std");
+const jv = @import("jv.zig");
+const invoice = @import("invoice.zig");
 const document = @import("document.zig");
 const glass = @import("glass.zig");
 const proposal = @import("proposal.zig");
@@ -721,7 +723,8 @@ pub const CleanQuoteRenderer = struct {
             if (section.tax_rate > 0) {
                 var vat_lbl_buf: [64]u8 = undefined;
                 const vat_pct = section.tax_rate * 100.0;
-                const vat_lbl = std.fmt.bufPrint(&vat_lbl_buf, "{s} ({d:.0}%)", .{ self.data.labels.vat_prefix, vat_pct }) catch self.data.labels.vat_prefix;
+                var pct_buf: [32]u8 = undefined;
+                const vat_lbl = std.fmt.bufPrint(&vat_lbl_buf, "{s} ({s}%)", .{ self.data.labels.vat_prefix, invoice.fmtQty(&pct_buf, vat_pct) }) catch return error.TextTooLong;
                 try self.drawTextConverted(content, vat_lbl, label_x, self.current_y, self.font_regular, 11, MUTED_GREY);
                 const vat_amount = section.subtotal * section.tax_rate;
                 var vat_buf: [32]u8 = undefined;
@@ -1057,7 +1060,8 @@ fn getFloat(obj: std.json.ObjectMap, key: []const u8) f64 {
         return switch (v) {
             .float => v.float,
             .integer => @floatFromInt(v.integer),
-            else => 0,
+            // An amount sent as "12.50" is that amount, not zero.
+            else => (jv.number(v) catch null) orelse 0,
         };
     }
     return 0;

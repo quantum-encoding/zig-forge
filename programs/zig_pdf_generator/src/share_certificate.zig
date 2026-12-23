@@ -20,6 +20,8 @@
 //! ```
 
 const std = @import("std");
+const jv = @import("jv.zig");
+const types = @import("types.zig");
 const document = @import("document.zig");
 const image_mod = @import("image.zig");
 
@@ -515,7 +517,7 @@ pub const ShareCertificateRenderer = struct {
             try content.drawText(custom_left, left_x, y, self.font_regular, 10, gray_dark);
         } else {
             var cert_text_buf: [64]u8 = undefined;
-            const cert_text = std.fmt.bufPrint(&cert_text_buf, "Share Certificate Number: {s}", .{self.data.certificate.number}) catch "Share Certificate Number:";
+            const cert_text = std.fmt.bufPrint(&cert_text_buf, "Share Certificate Number: {s}", .{self.data.certificate.number}) catch return error.TextTooLong;
             try content.drawText(cert_text, left_x, y, self.font_regular, 10, gray_dark);
         }
 
@@ -525,7 +527,7 @@ pub const ShareCertificateRenderer = struct {
             try content.drawText(custom_right, right_x - text_width, y, self.font_regular, 10, gray_dark);
         } else {
             var shares_text_buf: [64]u8 = undefined;
-            const shares_text = std.fmt.bufPrint(&shares_text_buf, "Number of Shares: {d}", .{self.data.shares.quantity}) catch "Number of Shares:";
+            const shares_text = std.fmt.bufPrint(&shares_text_buf, "Number of Shares: {d}", .{self.data.shares.quantity}) catch return error.TextTooLong;
             const text_width = document.Font.helvetica.measureText(shares_text, 10);
             try content.drawText(shares_text, right_x - text_width, y, self.font_regular, 10, gray_dark);
         }
@@ -620,6 +622,8 @@ pub const ShareCertificateRenderer = struct {
         }
 
         // Certification body text
+        var cert_owned: ?[]u8 = null;
+        defer if (cert_owned) |c| self.allocator.free(c);
         const cert_text = if (self.data.custom.certification_text) |custom| custom else blk: {
             // Default share certificate text
             const holder_addr = try self.data.holder.address.formatSingleLine(self.allocator);
@@ -634,22 +638,20 @@ pub const ShareCertificateRenderer = struct {
             // Currency symbol as UTF-8 (showText converts it to the right WinAnsi
             // byte). Honours the share class's currency instead of hard-coding £.
             const cur = self.data.shares.currency.symbol();
-            var value_buf: [40]u8 = undefined;
-            const value_str = if (self.data.shares.nominal_value < 1.0)
-                std.fmt.bufPrint(&value_buf, "{s}0.{d:0>2}", .{ cur, @as(u32, @intFromFloat(self.data.shares.nominal_value * 100)) }) catch "£0.01"
-            else
-                std.fmt.bufPrint(&value_buf, "{s}{d:.2}", .{ cur, self.data.shares.nominal_value }) catch "£1.00";
+            var value_buf: [400]u8 = undefined;
+            const value_str = try types.exactDecimals(&value_buf, self.data.shares.nominal_value, 2);
 
-            var cert_buf: [1024]u8 = undefined;
-            break :blk std.fmt.bufPrint(&cert_buf, "This is to certify that {s}, of {s} is the registered holder of {d} ({s}) [{s}] shares of {s} each [{s}] in the Company.", .{
+            cert_owned = try std.fmt.allocPrint(self.allocator, "This is to certify that {s}, of {s} is the registered holder of {d} ({s}) [{s}] shares of {s}{s} each [{s}] in the Company.", .{
                 self.data.holder.name,
                 holder_addr,
                 self.data.shares.quantity,
                 qty_words,
                 self.data.shares.class,
+                cur,
                 value_str,
                 self.data.shares.paid_status.toString(),
-            }) catch "This is to certify that the holder is the registered holder of shares in the Company.";
+            });
+            break :blk cert_owned.?;
         };
 
         // Word wrap and draw centered
@@ -952,79 +954,88 @@ fn parseShareCertificateJson(allocator: std.mem.Allocator, json_str: []const u8)
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, json_str, .{});
     defer parsed.deinit();
 
-    const root = parsed.value.object;
+    const root = try jv.obj(parsed.value);
 
     var data = ShareCertificateData{
-        .certificate = undefined,
-        .company = undefined,
-        .holder = undefined,
-        .shares = undefined,
+        .certificate = .{ .number = "", .issue_date = "" },
+        .company = .{ .name = "", .registration_number = "", .registered_address = .{} },
+        .holder = .{ .name = "", .address = .{} },
+        .shares = .{ .quantity = 0, .nominal_value = 0.01 },
         .signatories = &[_]Signatory{},
     };
 
+    // A share certificate is not issued with one of its four parts missing.
+    // One with "custom" text (a warranty, a completion certificate) may leave
+    // parts out; they read as empty.
+    if (root.get("custom") == null) {
+        for ([_][]const u8{ "certificate", "company", "holder", "shares" }) |part| {
+            if (root.get(part) == null) return error.MissingRequiredSection;
+        }
+    }
+
     // Parse template
     if (root.get("template")) |t| {
-        if (t.object.get("id")) |v| data.template.id = try allocator.dupe(u8, v.string);
-        if (t.object.get("version")) |v| data.template.version = try allocator.dupe(u8, v.string);
-        if (t.object.get("style")) |s| {
-            if (s.object.get("border_color")) |v| data.template.style.border_color = try allocator.dupe(u8, v.string);
-            if (s.object.get("accent_color")) |v| data.template.style.accent_color = try allocator.dupe(u8, v.string);
-            if (s.object.get("font_family")) |v| data.template.style.font_family = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(t)).get("id")) |v| data.template.id = try allocator.dupe(u8, try jv.str(v));
+        if ((try jv.obj(t)).get("version")) |v| data.template.version = try allocator.dupe(u8, try jv.str(v));
+        if ((try jv.obj(t)).get("style")) |s| {
+            if ((try jv.obj(s)).get("border_color")) |v| data.template.style.border_color = try allocator.dupe(u8, try jv.str(v));
+            if ((try jv.obj(s)).get("accent_color")) |v| data.template.style.accent_color = try allocator.dupe(u8, try jv.str(v));
+            if ((try jv.obj(s)).get("font_family")) |v| data.template.style.font_family = try allocator.dupe(u8, try jv.str(v));
         }
     }
 
     // Parse certificate
     if (root.get("certificate")) |c| {
         data.certificate = .{
-            .number = if (c.object.get("number")) |v| try allocator.dupe(u8, v.string) else "",
-            .issue_date = if (c.object.get("issue_date")) |v| try allocator.dupe(u8, v.string) else "",
+            .number = if ((try jv.obj(c)).get("number")) |v| try allocator.dupe(u8, try jv.str(v)) else "",
+            .issue_date = if ((try jv.obj(c)).get("issue_date")) |v| try allocator.dupe(u8, try jv.str(v)) else "",
         };
     }
 
     // Parse company
     if (root.get("company")) |c| {
         data.company = .{
-            .name = if (c.object.get("name")) |v| try allocator.dupe(u8, v.string) else "",
-            .registration_number = if (c.object.get("registration_number")) |v| try allocator.dupe(u8, v.string) else "",
-            .registered_address = try parseAddress(allocator, c.object.get("registered_address")),
+            .name = if ((try jv.obj(c)).get("name")) |v| try allocator.dupe(u8, try jv.str(v)) else "",
+            .registration_number = if ((try jv.obj(c)).get("registration_number")) |v| try allocator.dupe(u8, try jv.str(v)) else "",
+            .registered_address = try parseAddress(allocator, (try jv.obj(c)).get("registered_address")),
             // Optional company logo, as { "data": "<base64>", "mime_type": ... }
             // or { "path": "logo.png" }, with optional width_mm / height_mm.
-            .logo = try parseImage(allocator, c.object.get("logo")),
+            .logo = try parseImage(allocator, (try jv.obj(c)).get("logo")),
         };
     }
 
     // Parse holder
     if (root.get("holder")) |h| {
         data.holder = .{
-            .name = if (h.object.get("name")) |v| try allocator.dupe(u8, v.string) else "",
-            .address = try parseAddress(allocator, h.object.get("address")),
+            .name = if ((try jv.obj(h)).get("name")) |v| try allocator.dupe(u8, try jv.str(v)) else "",
+            .address = try parseAddress(allocator, (try jv.obj(h)).get("address")),
         };
     }
 
     // Parse shares
     if (root.get("shares")) |s| {
         data.shares = .{
-            .quantity = if (s.object.get("quantity")) |v| @intCast(v.integer) else 0,
-            .quantity_words = if (s.object.get("quantity_words")) |v| try allocator.dupe(u8, v.string) else null,
-            .class = if (s.object.get("class")) |v| try allocator.dupe(u8, v.string) else "Ordinary",
-            .nominal_value = if (s.object.get("nominal_value")) |v| getJsonFloatValue(v) else 0.01,
-            .currency = if (s.object.get("currency")) |v| Currency.fromString(v.string) else .GBP,
-            .paid_status = if (s.object.get("paid_status")) |v| PaidStatus.fromString(v.string) else .fully_paid,
+            .quantity = if ((try jv.obj(s)).get("quantity")) |v| (try jv.int(u32, v)) orelse 0 else 0,
+            .quantity_words = if ((try jv.obj(s)).get("quantity_words")) |v| try allocator.dupe(u8, try jv.str(v)) else null,
+            .class = if ((try jv.obj(s)).get("class")) |v| try allocator.dupe(u8, try jv.str(v)) else "Ordinary",
+            .nominal_value = if ((try jv.obj(s)).get("nominal_value")) |v| try getJsonFloatValue(v) else 0.01,
+            .currency = if ((try jv.obj(s)).get("currency")) |v| Currency.fromString(try jv.str(v)) else .GBP,
+            .paid_status = if ((try jv.obj(s)).get("paid_status")) |v| PaidStatus.fromString(try jv.str(v)) else .fully_paid,
         };
     }
 
     // Parse signatories
     if (root.get("signatories")) |sigs| {
-        const sigs_arr = sigs.array.items;
+        const sigs_arr = try jv.items(sigs);
         var signatories = try allocator.alloc(Signatory, sigs_arr.len);
         for (sigs_arr, 0..) |sig_val, i| {
             signatories[i] = .{
-                .role = if (sig_val.object.get("role")) |v| SignatoryRole.fromString(v.string) else .Director,
-                .name = if (sig_val.object.get("name")) |v| try allocator.dupe(u8, v.string) else "",
-                .date = if (sig_val.object.get("date")) |v| try allocator.dupe(u8, v.string) else "",
+                .role = if ((try jv.obj(sig_val)).get("role")) |v| SignatoryRole.fromString(try jv.str(v)) else .Director,
+                .name = if ((try jv.obj(sig_val)).get("name")) |v| try allocator.dupe(u8, try jv.str(v)) else "",
+                .date = if ((try jv.obj(sig_val)).get("date")) |v| try allocator.dupe(u8, try jv.str(v)) else "",
                 // No "address" key: no address block (not a lone default country).
-                .address = if (sig_val.object.get("address")) |a| try parseAddress(allocator, a) else null,
-                .signature = try parseImage(allocator, sig_val.object.get("signature")),
+                .address = if ((try jv.obj(sig_val)).get("address")) |a| try parseAddress(allocator, a) else null,
+                .signature = try parseImage(allocator, (try jv.obj(sig_val)).get("signature")),
             };
         }
         data.signatories = signatories;
@@ -1032,21 +1043,21 @@ fn parseShareCertificateJson(allocator: std.mem.Allocator, json_str: []const u8)
 
     // Parse custom text overrides (for warranty certs, completion certs, etc.)
     if (root.get("custom")) |c| {
-        if (c.object.get("title")) |v| data.custom.title = try allocator.dupe(u8, v.string);
-        if (c.object.get("subtitle")) |v| data.custom.subtitle = try allocator.dupe(u8, v.string);
-        if (c.object.get("header_left")) |v| data.custom.header_left = try allocator.dupe(u8, v.string);
-        if (c.object.get("header_right")) |v| data.custom.header_right = try allocator.dupe(u8, v.string);
-        if (c.object.get("certification_text")) |v| data.custom.certification_text = try allocator.dupe(u8, v.string);
-        if (c.object.get("signing_statement")) |v| data.custom.signing_statement = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(c)).get("title")) |v| data.custom.title = try allocator.dupe(u8, try jv.str(v));
+        if ((try jv.obj(c)).get("subtitle")) |v| data.custom.subtitle = try allocator.dupe(u8, try jv.str(v));
+        if ((try jv.obj(c)).get("header_left")) |v| data.custom.header_left = try allocator.dupe(u8, try jv.str(v));
+        if ((try jv.obj(c)).get("header_right")) |v| data.custom.header_right = try allocator.dupe(u8, try jv.str(v));
+        if ((try jv.obj(c)).get("certification_text")) |v| data.custom.certification_text = try allocator.dupe(u8, try jv.str(v));
+        if ((try jv.obj(c)).get("signing_statement")) |v| data.custom.signing_statement = try allocator.dupe(u8, try jv.str(v));
 
-        if (c.object.get("detail_rows")) |rows_val| {
-            const arr = rows_val.array.items;
+        if ((try jv.obj(c)).get("detail_rows")) |rows_val| {
+            const arr = try jv.items(rows_val);
             var rows = try allocator.alloc([2][]const u8, arr.len);
             for (arr, 0..) |row, i| {
-                const row_arr = row.array.items;
+                const row_arr = try jv.items(row);
                 rows[i] = .{
-                    if (row_arr.len > 0) try allocator.dupe(u8, row_arr[0].string) else "",
-                    if (row_arr.len > 1) try allocator.dupe(u8, row_arr[1].string) else "",
+                    if (row_arr.len > 0) try allocator.dupe(u8, try jv.str(row_arr[0])) else "",
+                    if (row_arr.len > 1) try allocator.dupe(u8, try jv.str(row_arr[1])) else "",
                 };
             }
             data.custom.detail_rows = rows;
@@ -1061,25 +1072,25 @@ fn parseImage(allocator: std.mem.Allocator, img_val: ?std.json.Value) !?Image {
     if (img_val) |img| {
         if (img == .object) {
             // Check for base64 data
-            if (img.object.get("data")) |data_val| {
-                const mime_type = if (img.object.get("mime_type")) |m| try allocator.dupe(u8, m.string) else "image/png";
+            if ((try jv.obj(img)).get("data")) |data_val| {
+                const mime_type = if ((try jv.obj(img)).get("mime_type")) |m| try allocator.dupe(u8, try jv.str(m)) else "image/png";
                 return Image{
                     .source = .{
                         .base64 = .{
-                            .data = try allocator.dupe(u8, data_val.string),
+                            .data = try allocator.dupe(u8, try jv.str(data_val)),
                             .mime_type = mime_type,
                         },
                     },
-                    .width_mm = if (img.object.get("width_mm")) |w| @as(f32, @floatCast(getJsonFloatValue(w))) else null,
-                    .height_mm = if (img.object.get("height_mm")) |h| @as(f32, @floatCast(getJsonFloatValue(h))) else null,
+                    .width_mm = if ((try jv.obj(img)).get("width_mm")) |w| @as(f32, @floatCast(try getJsonFloatValue(w))) else null,
+                    .height_mm = if ((try jv.obj(img)).get("height_mm")) |h| @as(f32, @floatCast(try getJsonFloatValue(h))) else null,
                 };
             }
             // Check for file path
-            if (img.object.get("path")) |path_val| {
+            if ((try jv.obj(img)).get("path")) |path_val| {
                 return Image{
-                    .source = .{ .path = try allocator.dupe(u8, path_val.string) },
-                    .width_mm = if (img.object.get("width_mm")) |w| @as(f32, @floatCast(getJsonFloatValue(w))) else null,
-                    .height_mm = if (img.object.get("height_mm")) |h| @as(f32, @floatCast(getJsonFloatValue(h))) else null,
+                    .source = .{ .path = try allocator.dupe(u8, try jv.str(path_val)) },
+                    .width_mm = if ((try jv.obj(img)).get("width_mm")) |w| @as(f32, @floatCast(try getJsonFloatValue(w))) else null,
+                    .height_mm = if ((try jv.obj(img)).get("height_mm")) |h| @as(f32, @floatCast(try getJsonFloatValue(h))) else null,
                 };
             }
         }
@@ -1091,25 +1102,22 @@ fn parseAddress(allocator: std.mem.Allocator, addr_val: ?std.json.Value) !Addres
     if (addr_val) |a| {
         if (a == .object) {
             return .{
-                .line1 = if (a.object.get("line1")) |v| if (v == .string) try allocator.dupe(u8, v.string) else "" else "",
-                .line2 = if (a.object.get("line2")) |v| if (v == .string) try allocator.dupe(u8, v.string) else null else null,
-                .line3 = if (a.object.get("line3")) |v| if (v == .string) try allocator.dupe(u8, v.string) else null else null,
-                .city = if (a.object.get("city")) |v| if (v == .string) try allocator.dupe(u8, v.string) else null else null,
-                .county = if (a.object.get("county")) |v| if (v == .string) try allocator.dupe(u8, v.string) else null else null,
-                .postcode = if (a.object.get("postcode")) |v| if (v == .string) try allocator.dupe(u8, v.string) else "" else "",
-                .country = if (a.object.get("country")) |v| if (v == .string) try allocator.dupe(u8, v.string) else "United Kingdom" else "United Kingdom",
+                .line1 = if ((try jv.obj(a)).get("line1")) |v| if (v == .string) try allocator.dupe(u8, try jv.str(v)) else "" else "",
+                .line2 = if ((try jv.obj(a)).get("line2")) |v| if (v == .string) try allocator.dupe(u8, try jv.str(v)) else null else null,
+                .line3 = if ((try jv.obj(a)).get("line3")) |v| if (v == .string) try allocator.dupe(u8, try jv.str(v)) else null else null,
+                .city = if ((try jv.obj(a)).get("city")) |v| if (v == .string) try allocator.dupe(u8, try jv.str(v)) else null else null,
+                .county = if ((try jv.obj(a)).get("county")) |v| if (v == .string) try allocator.dupe(u8, try jv.str(v)) else null else null,
+                .postcode = if ((try jv.obj(a)).get("postcode")) |v| if (v == .string) try allocator.dupe(u8, try jv.str(v)) else "" else "",
+                .country = if ((try jv.obj(a)).get("country")) |v| if (v == .string) try allocator.dupe(u8, try jv.str(v)) else "United Kingdom" else "United Kingdom",
             };
         }
     }
     return .{};
 }
 
-fn getJsonFloatValue(v: std.json.Value) f64 {
-    return switch (v) {
-        .float => v.float,
-        .integer => @floatFromInt(v.integer),
-        else => 0,
-    };
+/// The number, or 0 for JSON null.
+fn getJsonFloatValue(v: std.json.Value) jv.Error!f64 {
+    return (try jv.number(v)) orelse 0;
 }
 
 // =============================================================================

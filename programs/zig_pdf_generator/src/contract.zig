@@ -13,6 +13,7 @@
 //! - Template mode (highlighted placeholders when variables empty)
 
 const std = @import("std");
+const jv = @import("jv.zig");
 const document = @import("document.zig");
 const image = @import("image.zig");
 
@@ -193,11 +194,11 @@ pub const ContractRenderer = struct {
                     // Check for special variables
                     if (std.mem.eql(u8, var_name, "page_number")) {
                         var buf: [16]u8 = undefined;
-                        const num_str = std.fmt.bufPrint(&buf, "{d}", .{self.page_number}) catch "1";
+                        const num_str = std.fmt.bufPrint(&buf, "{d}", .{self.page_number}) catch return error.TextTooLong;
                         try result.appendSlice(self.allocator, num_str);
                     } else if (std.mem.eql(u8, var_name, "total_pages")) {
                         var buf: [16]u8 = undefined;
-                        const num_str = std.fmt.bufPrint(&buf, "{d}", .{self.total_pages}) catch "1";
+                        const num_str = std.fmt.bufPrint(&buf, "{d}", .{self.total_pages}) catch return error.TextTooLong;
                         try result.appendSlice(self.allocator, num_str);
                     } else if (self.variables.get(var_name)) |value| {
                         try result.appendSlice(self.allocator, value);
@@ -655,8 +656,10 @@ pub fn generateContract(allocator: std.mem.Allocator, data: ContractData) ![]u8 
 
 /// Generate contract from JSON string
 pub fn generateContractFromJson(allocator: std.mem.Allocator, json_str: []const u8) ![]u8 {
-    const parsed = try parseContractJson(allocator, json_str);
-    defer parsed.deinit(allocator);
+    // The arena frees whatever was parsed when a later field is refused.
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const parsed = try parseContractJson(arena.allocator(), json_str);
 
     var renderer = try ContractRenderer.init(allocator, parsed.data);
     defer renderer.deinit();
@@ -721,12 +724,9 @@ const ParsedContract = struct {
 };
 
 /// Helper to extract a number as f32 from JSON Value (handles both int and float)
-fn getJsonFloat(v: std.json.Value) f32 {
-    return switch (v) {
-        .float => @floatCast(v.float),
-        .integer => @floatFromInt(v.integer),
-        else => 0,
-    };
+/// The number, or 0 for JSON null.
+fn getJsonFloat(v: std.json.Value) jv.Error!f32 {
+    return std.math.lossyCast(f32, (try jv.number(v)) orelse 0);
 }
 
 /// Helper to duplicate a JSON string (returns null if field is null or missing)
@@ -751,7 +751,7 @@ fn parseContractJson(allocator: std.mem.Allocator, json_str: []const u8) !Parsed
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, json_str, .{});
     defer parsed.deinit();
 
-    const root = parsed.value.object;
+    const root = try jv.obj(parsed.value);
 
     var data = ContractData{};
 
@@ -764,9 +764,9 @@ fn parseContractJson(allocator: std.mem.Allocator, json_str: []const u8) !Parsed
 
     // Parse header
     if (root.get("header")) |h| {
-        data.header.logo_base64 = try dupeJsonString(allocator, h.object, "logo_base64");
-        data.header.company_name = try dupeJsonStringDefault(allocator, h.object, "company_name", "");
-        if (h.object.get("show_on_all_pages")) |v| {
+        data.header.logo_base64 = try dupeJsonString(allocator, try jv.obj(h), "logo_base64");
+        data.header.company_name = try dupeJsonStringDefault(allocator, try jv.obj(h), "company_name", "");
+        if ((try jv.obj(h)).get("show_on_all_pages")) |v| {
             if (v == .bool) data.header.show_on_all_pages = v.bool;
         }
     } else {
@@ -775,18 +775,18 @@ fn parseContractJson(allocator: std.mem.Allocator, json_str: []const u8) !Parsed
 
     // Parse styling
     if (root.get("styling")) |s| {
-        data.styling.primary_color = try dupeJsonStringDefault(allocator, s.object, "primary_color", "#1a365d");
-        data.styling.secondary_color = try dupeJsonStringDefault(allocator, s.object, "secondary_color", "#2c5282");
-        data.styling.font_family = try dupeJsonStringDefault(allocator, s.object, "font_family", "Helvetica");
-        if (s.object.get("heading_size")) |v| data.styling.heading_size = getJsonFloat(v);
-        if (s.object.get("body_size")) |v| data.styling.body_size = getJsonFloat(v);
-        if (s.object.get("line_height")) |v| data.styling.line_height = getJsonFloat(v);
+        data.styling.primary_color = try dupeJsonStringDefault(allocator, try jv.obj(s), "primary_color", "#1a365d");
+        data.styling.secondary_color = try dupeJsonStringDefault(allocator, try jv.obj(s), "secondary_color", "#2c5282");
+        data.styling.font_family = try dupeJsonStringDefault(allocator, try jv.obj(s), "font_family", "Helvetica");
+        if ((try jv.obj(s)).get("heading_size")) |v| data.styling.heading_size = try getJsonFloat(v);
+        if ((try jv.obj(s)).get("body_size")) |v| data.styling.body_size = try getJsonFloat(v);
+        if ((try jv.obj(s)).get("line_height")) |v| data.styling.line_height = try getJsonFloat(v);
 
-        if (s.object.get("page_margins")) |m| {
-            if (m.object.get("top")) |v| data.styling.page_margins.top = getJsonFloat(v);
-            if (m.object.get("right")) |v| data.styling.page_margins.right = getJsonFloat(v);
-            if (m.object.get("bottom")) |v| data.styling.page_margins.bottom = getJsonFloat(v);
-            if (m.object.get("left")) |v| data.styling.page_margins.left = getJsonFloat(v);
+        if ((try jv.obj(s)).get("page_margins")) |m| {
+            if ((try jv.obj(m)).get("top")) |v| data.styling.page_margins.top = try getJsonFloat(v);
+            if ((try jv.obj(m)).get("right")) |v| data.styling.page_margins.right = try getJsonFloat(v);
+            if ((try jv.obj(m)).get("bottom")) |v| data.styling.page_margins.bottom = try getJsonFloat(v);
+            if ((try jv.obj(m)).get("left")) |v| data.styling.page_margins.left = try getJsonFloat(v);
         }
     } else {
         data.styling.primary_color = try allocator.dupe(u8, "#1a365d");
@@ -798,17 +798,17 @@ fn parseContractJson(allocator: std.mem.Allocator, json_str: []const u8) !Parsed
     var parties_buf: []Party = &[_]Party{};
     if (root.get("parties")) |p| {
         if (p == .array) {
-            const parties_arr = p.array.items;
+            const parties_arr = try jv.items(p);
             parties_buf = try allocator.alloc(Party, parties_arr.len);
             for (parties_arr, 0..) |party_val, i| {
                 if (party_val == .object) {
                     parties_buf[i] = .{
-                        .role = try dupeJsonStringDefault(allocator, party_val.object, "role", ""),
-                        .name = try dupeJsonStringDefault(allocator, party_val.object, "name", ""),
-                        .address = try dupeJsonStringDefault(allocator, party_val.object, "address", ""),
-                        .identifier = try dupeJsonStringDefault(allocator, party_val.object, "identifier", ""),
+                        .role = try dupeJsonStringDefault(allocator, try jv.obj(party_val), "role", ""),
+                        .name = try dupeJsonStringDefault(allocator, try jv.obj(party_val), "name", ""),
+                        .address = try dupeJsonStringDefault(allocator, try jv.obj(party_val), "address", ""),
+                        .identifier = try dupeJsonStringDefault(allocator, try jv.obj(party_val), "identifier", ""),
                     };
-                }
+                } else return error.WrongJsonType;
             }
             data.parties = parties_buf;
         }
@@ -818,15 +818,15 @@ fn parseContractJson(allocator: std.mem.Allocator, json_str: []const u8) !Parsed
     var sections_buf: []Section = &[_]Section{};
     if (root.get("sections")) |s| {
         if (s == .array) {
-            const sections_arr = s.array.items;
+            const sections_arr = try jv.items(s);
             sections_buf = try allocator.alloc(Section, sections_arr.len);
             for (sections_arr, 0..) |section_val, i| {
                 if (section_val == .object) {
                     sections_buf[i] = .{
-                        .heading = try dupeJsonStringDefault(allocator, section_val.object, "heading", ""),
-                        .content = try dupeJsonStringDefault(allocator, section_val.object, "content", ""),
+                        .heading = try dupeJsonStringDefault(allocator, try jv.obj(section_val), "heading", ""),
+                        .content = try dupeJsonStringDefault(allocator, try jv.obj(section_val), "content", ""),
                     };
-                }
+                } else return error.WrongJsonType;
             }
             data.sections = sections_buf;
         }
@@ -836,16 +836,16 @@ fn parseContractJson(allocator: std.mem.Allocator, json_str: []const u8) !Parsed
     var signatures_buf: []Signature = &[_]Signature{};
     if (root.get("signatures")) |s| {
         if (s == .array) {
-            const sigs_arr = s.array.items;
+            const sigs_arr = try jv.items(s);
             signatures_buf = try allocator.alloc(Signature, sigs_arr.len);
             for (sigs_arr, 0..) |sig_val, i| {
                 if (sig_val == .object) {
                     signatures_buf[i] = .{
-                        .role = try dupeJsonStringDefault(allocator, sig_val.object, "role", ""),
-                        .name_line = try dupeJsonStringDefault(allocator, sig_val.object, "name_line", ""),
-                        .date_line = try dupeJsonStringDefault(allocator, sig_val.object, "date_line", "Date: _____________"),
+                        .role = try dupeJsonStringDefault(allocator, try jv.obj(sig_val), "role", ""),
+                        .name_line = try dupeJsonStringDefault(allocator, try jv.obj(sig_val), "name_line", ""),
+                        .date_line = try dupeJsonStringDefault(allocator, try jv.obj(sig_val), "date_line", "Date: _____________"),
                     };
-                }
+                } else return error.WrongJsonType;
             }
             data.signatures = signatures_buf;
         }

@@ -446,7 +446,7 @@ pub const CryptoReceiptRenderer = struct {
         // Fiat value (if available)
         if (self.data.fiat_value) |fiat| {
             var fiat_buf: [64]u8 = undefined;
-            const fiat_str = std.fmt.bufPrint(&fiat_buf, "{s} {d:.2}", .{ self.data.fiat_symbol, fiat }) catch "";
+            const fiat_str = std.fmt.bufPrint(&fiat_buf, "{s} {d:.2}", .{ self.data.fiat_symbol, fiat }) catch return error.TextTooLong;
             try self.content.drawText(fiat_str, MARGIN + 250, y - 45, self.font_regular, 14, document.Color.fromHex("#666666"));
         }
 
@@ -487,7 +487,7 @@ pub const CryptoReceiptRenderer = struct {
             try self.content.drawText("Confirmations:", MARGIN, y, self.font_regular, 10, document.Color.fromHex("#666666"));
             y -= 15;
             var conf_buf: [32]u8 = undefined;
-            const conf_str = std.fmt.bufPrint(&conf_buf, "{d}", .{conf}) catch "?";
+            const conf_str = std.fmt.bufPrint(&conf_buf, "{d}", .{conf}) catch return error.TextTooLong;
             const status = if (conf >= 6) " (confirmed)" else if (conf >= 1) " (pending)" else " (unconfirmed)";
             var status_buf: [64]u8 = undefined;
             const full_status = std.fmt.bufPrint(&status_buf, "{s}{s}", .{ conf_str, status }) catch conf_str;
@@ -500,7 +500,7 @@ pub const CryptoReceiptRenderer = struct {
             try self.content.drawText("Block Height:", MARGIN, y, self.font_regular, 10, document.Color.fromHex("#666666"));
             y -= 15;
             var height_buf: [32]u8 = undefined;
-            const height_str = std.fmt.bufPrint(&height_buf, "{d}", .{height}) catch "?";
+            const height_str = std.fmt.bufPrint(&height_buf, "{d}", .{height}) catch return error.TextTooLong;
             try self.content.drawText(height_str, MARGIN, y, self.font_regular, 10, document.Color.black);
             y -= 20;
         }
