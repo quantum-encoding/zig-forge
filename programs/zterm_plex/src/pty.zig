@@ -237,6 +237,10 @@ const posix_reaper = struct {
 /// Platform-dependent ioctl request numbers. The winsize + controlling-terminal
 /// requests have different encodings on Linux vs Darwin.
 const tioc = struct {
+    /// Bytes waiting to be read (FIONREAD).
+    pub const NREAD: c_ulong = if (is_darwin) 0x4004667F else 0x541B;
+    /// Discard queued terminal data: TIOCFLUSH on Darwin, TCFLSH on Linux.
+    pub const FLUSH: c_ulong = if (is_darwin) 0x80047410 else 0x540B;
     pub const GWINSZ: c_ulong = if (is_darwin) 0x40087468 else 0x5413;
     pub const SWINSZ: c_ulong = if (is_darwin) 0x80087467 else 0x5414;
     pub const SCTTY: c_ulong = if (is_darwin) 0x20007461 else 0x540E;
@@ -587,6 +591,60 @@ const PosixPty = struct {
         return off;
     }
 
+    /// What the terminal's reader has asked for and not yet taken.
+    pub const InputState = struct {
+        /// The program reads keys itself (not line by line).
+        raw: bool,
+        /// Bytes written to the master that nothing has read; meaningless
+        /// unless `raw`. On Linux the
+        /// kernel moves a write to the reader's side a moment later, so 0
+        /// right after a write proves nothing.
+        unread: usize,
+    };
+
+    /// The terminal's input side, or null when it cannot be examined.
+    pub fn inputState(self: *const Self) ?InputState {
+        const fd = self.openSlave() orelse return null;
+        defer _ = c.close(fd);
+        // The count before the mode: in line mode the kernel counts finished
+        // lines only, so a count is worth having if raw mode still held
+        // after it was taken.
+        var n: c_int = 0;
+        doIoctl(fd, tioc.NREAD, &n) catch return null;
+        var t: posix.termios = undefined;
+        readTermios(fd, &t) catch return null;
+        return .{ .raw = !t.lflag.ICANON, .unread = @intCast(@max(n, 0)) };
+    }
+
+    /// Drop input written to the master that no program has read yet. The
+    /// terminal keeps such input when the program it was meant for exits, and
+    /// hands it to whoever reads next.
+    pub fn discardInput(self: *Self) void {
+        if (!is_darwin and self.master_fd >= 0) {
+            // What is still on its way to the reader's side counts as the
+            // master's output (TCOFLUSH = 1).
+            _ = ioctl(self.master_fd, tioc.FLUSH, @as(c_ulong, 1));
+        }
+        const fd = self.openSlave() orelse return;
+        defer _ = c.close(fd);
+        if (is_darwin) {
+            var which: c_int = 1; // FREAD: the terminal's input
+            _ = ioctl(fd, tioc.FLUSH, &which);
+        } else {
+            _ = ioctl(fd, tioc.FLUSH, @as(c_ulong, 0)); // TCIFLUSH
+        }
+    }
+
+    /// The reader's side of the terminal, opened for a moment by path.
+    fn openSlave(self: *const Self) ?c_int {
+        if (self.slave_path_len == 0) return null;
+        var path: [33]u8 = undefined;
+        @memcpy(path[0..self.slave_path_len], self.getSlavePath());
+        path[self.slave_path_len] = 0;
+        const fd = c.open(@ptrCast(&path), .{ .ACCMODE = .RDWR, .NOCTTY = true, .NONBLOCK = true, .CLOEXEC = true });
+        return if (fd < 0) null else fd;
+    }
+
     /// How the child ended, once reaped. `signal` is 0 for a normal exit;
     /// `code` is 0 when a signal killed it (POSIX wait status has one or the
     /// other, never both).
@@ -696,6 +754,39 @@ fn doIoctl(fd: posix.fd_t, request: c_ulong, arg: anytype) !void {
     if (ioctl(@intCast(fd), request, arg) == -1) return error.IoctlFailed;
 }
 
+/// Read a terminal's settings into `out`.
+///
+/// Linux: the kernel's own ioctl, not libc's tcgetattr. `posix.termios` there
+/// is the kernel's layout (NCCS 19, 44 bytes), while libc's struct has NCCS 32
+/// and is 60 bytes: glibc's tcgetattr writes all 60, past the end of `out`.
+fn readTermios(fd: posix.fd_t, out: *posix.termios) !void {
+    if (builtin.os.tag != .linux) {
+        out.* = try posix.tcgetattr(fd);
+        return;
+    }
+    const linux = std.os.linux;
+    while (true) switch (linux.errno(linux.tcgetattr(fd, out))) {
+        .SUCCESS => return,
+        .INTR => continue,
+        .NOTTY => return error.NotATerminal,
+        else => return error.Unexpected,
+    };
+}
+
+/// Apply terminal settings; the kernel's ioctl on Linux, as `readTermios`
+/// (libc's tcsetattr would read past the end of the struct).
+fn writeTermios(fd: posix.fd_t, action: posix.TCSA, t: *const posix.termios) !void {
+    if (builtin.os.tag != .linux) return posix.tcsetattr(fd, action, t.*);
+    const linux = std.os.linux;
+    while (true) switch (linux.errno(linux.tcsetattr(fd, action, t))) {
+        .SUCCESS => return,
+        .INTR => continue,
+        .NOTTY => return error.NotATerminal,
+        .IO => return error.ProcessOrphaned,
+        else => return error.Unexpected,
+    };
+}
+
 /// Raw terminal mode utilities (console modes on Windows).
 pub const RawMode = if (is_windows) windows_pty.RawMode else PosixRawMode;
 
@@ -707,7 +798,8 @@ const PosixRawMode = struct {
 
     /// Enter raw mode on a terminal
     pub fn enter(fd: posix.fd_t) !Self {
-        const original = try posix.tcgetattr(fd);
+        var original: posix.termios = undefined;
+        try readTermios(fd, &original);
 
         var raw = original;
 
@@ -736,7 +828,7 @@ const PosixRawMode = struct {
         raw.cc[@intFromEnum(posix.V.MIN)] = 0;
         raw.cc[@intFromEnum(posix.V.TIME)] = 1; // 100ms timeout
 
-        try posix.tcsetattr(fd, .FLUSH, raw);
+        try writeTermios(fd, .FLUSH, &raw);
 
         return Self{
             .original = original,
@@ -746,7 +838,7 @@ const PosixRawMode = struct {
 
     /// Exit raw mode, restoring original terminal settings
     pub fn exit(self: *Self) void {
-        posix.tcsetattr(self.fd, .FLUSH, self.original) catch {};
+        writeTermios(self.fd, .FLUSH, &self.original) catch {};
     }
 };
 
@@ -789,12 +881,68 @@ test "pty create and close" {
 /// canonical buffer overflows with no newline (measured: 2.6 MB written, 0
 /// bytes readable), so a canonical slave never produces the stall under test.
 fn makeSlaveRaw(p: *Pty) !void {
-    var t = try posix.tcgetattr(p.slave_fd);
+    var t: posix.termios = undefined;
+    try readTermios(p.slave_fd, &t);
     t.lflag.ICANON = false;
     t.lflag.ECHO = false;
     t.lflag.ISIG = false;
     t.iflag.IXON = false;
-    try posix.tcsetattr(p.slave_fd, .NOW, t);
+    try writeTermios(p.slave_fd, .NOW, &t);
+}
+
+test "reading a terminal's settings writes only the struct it is given" {
+    if (is_windows) return error.SkipZigTest;
+    try skipIfUnavailable();
+    var p = try Pty.create();
+    defer p.close();
+    var box: extern struct { t: posix.termios, guard: [64]u8 } = undefined;
+    @memset(&box.guard, 0xA5);
+    try readTermios(p.slave_fd, &box.t);
+    for (box.guard) |b| try std.testing.expectEqual(@as(u8, 0xA5), b);
+    // A fresh terminal: canonical, echoing, Ctrl-D (4) as end-of-file.
+    try std.testing.expect(box.t.lflag.ICANON and box.t.lflag.ECHO);
+    try std.testing.expectEqual(@as(u8, 4), box.t.cc[@intFromEnum(posix.V.EOF)]);
+}
+
+test "raw mode is entered and undone on a real terminal" {
+    if (is_windows) return error.SkipZigTest;
+    try skipIfUnavailable();
+    var p = try Pty.create();
+    defer p.close();
+    var before: posix.termios = undefined;
+    try readTermios(p.slave_fd, &before);
+    var raw = try RawMode.enter(p.slave_fd);
+    var t: posix.termios = undefined;
+    try readTermios(p.slave_fd, &t);
+    try std.testing.expect(!t.lflag.ICANON and !t.lflag.ECHO and !t.lflag.ISIG and !t.oflag.OPOST);
+    try std.testing.expectEqual(@as(u8, 0), t.cc[@intFromEnum(posix.V.MIN)]);
+    try std.testing.expectEqual(@as(u8, 1), t.cc[@intFromEnum(posix.V.TIME)]);
+    raw.exit();
+    try readTermios(p.slave_fd, &t);
+    try std.testing.expect(t.lflag.ICANON and t.lflag.ECHO and t.lflag.ISIG and t.oflag.OPOST);
+    try std.testing.expectEqualSlices(u8, &before.cc, &t.cc);
+}
+
+test "discardInput drops what no program has read, and nothing after it" {
+    if (is_windows) return error.SkipZigTest;
+    try skipIfUnavailable();
+    var p = try Pty.create();
+    defer p.close();
+    try makeSlaveRaw(&p);
+    try std.testing.expect(!p.inputState().?.raw or p.inputState().?.unread == 0);
+    try std.testing.expectEqual(@as(usize, 5), try p.write("stale"));
+    var tries: usize = 0;
+    while (p.inputState().?.unread != 5) : (tries += 1) {
+        try std.testing.expect(tries < 400);
+        var none = [_]posix.pollfd{};
+        _ = try posix.poll(&none, 5);
+    }
+    try std.testing.expect(p.inputState().?.raw);
+    p.discardInput();
+    try std.testing.expectEqual(@as(usize, 5), try p.write("fresh"));
+    var buf: [32]u8 = undefined;
+    const n = try posix.read(p.slave_fd, &buf);
+    try std.testing.expectEqualStrings("fresh", buf[0..n]);
 }
 
 test "write is bounded when the child stops reading" {

@@ -382,6 +382,17 @@ pub const Pty = struct {
         return off;
     }
 
+    pub const InputState = struct { raw: bool, unread: usize };
+
+    /// A pseudoconsole does not say what its program has read: input counts
+    /// as read once written.
+    pub fn inputState(_: *const Self) ?InputState {
+        return .{ .raw = true, .unread = 0 };
+    }
+
+    /// Input already in the relay cannot be recalled from the pseudoconsole.
+    pub fn discardInput(_: *Self) void {}
+
     /// Whether the program is still running. Records `exit_status` and clears
     /// `child_pid` once it has exited.
     pub fn isAlive(self: *Self) bool {
