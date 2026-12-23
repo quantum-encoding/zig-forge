@@ -85,6 +85,8 @@ GAPS = {
             "an operand with another file system mounted inside is refused; GNU's copies and then empties it (deliberate)",
             "names that are one at the destination, as where case does not matter, are refused; GNU's keeps only one of them (deliberate)",
             "attributes that the other file system cannot hold are left out with a warning", "kill -9 during a copy leaves a file named .zmv-*",
+            "network disks have not been tried",
+            "on macOS, a folder on exFAT with files named ._* beside those they belong to is refused and stays",
             "on macOS, not tried with iCloud files whose contents are not on the disk"],
     "zrm": ["rm -r LINK/ is refused where GNU empties the directory the link names (deliberate)"],
     "zid": ["only /etc/passwd and /etc/group are consulted on Linux"],

@@ -57,7 +57,8 @@ pub const Moved = struct {
         return if (m.renumbered(path) and unchanged(i.st, st) and alike(dir, name, st, i.dst)) .copied else .changed;
     }
 
-    fn renumbered(m: *Moved, path: []const u8) bool {
+    /// Whether files where `path` is may get new numbers while nothing happens to them.
+    pub fn renumbered(m: *Moved, path: []const u8) bool {
         if (m.renumbers == null) m.renumbers = renumbersAt(path);
         return m.renumbers.?;
     }

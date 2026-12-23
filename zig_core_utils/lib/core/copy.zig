@@ -209,7 +209,7 @@ pub const Copier = struct {
                 c.say("renamed ", src, dst, null);
                 return true;
             }
-            if (!c.mayMeet(src, dst, st, d, old_link.?, top, on_link)) return false;
+            if (!c.mayMeet(src, dst, st, d, old_link.?, top, on_link, parents)) return false;
             if (o.overwrite == .skip and !st.isDir()) return true;
             switch (c.sameFile(src, dst, st, d, old_link.?, follow)) {
                 .different => {},
@@ -278,18 +278,22 @@ pub const Copier = struct {
     /// Whether `src` may go where `d` is, given what this command has made. Names that
     /// differ in case or in how letters are composed can be one name at the
     /// destination, where the second would destroy the first or be written through it.
-    fn mayMeet(c: *Copier, src: []const u8, dst: []const u8, st: Stat, d: Stat, dl: Stat, top: bool, on_link: bool) bool {
+    fn mayMeet(c: *Copier, src: []const u8, dst: []const u8, st: Stat, d: Stat, dl: Stat, top: bool, on_link: bool, parents: ?*const Parent) bool {
         const by_name = c.made.get(idOf(dl));
         if (dl.isLink() and by_name != null and (st.isDir() or !on_link))
             return c.refuse("will not copy {f} through just-created symlink {f}", .{ core.qa(src), core.qa(c.shown(dst)) });
         if (top) return true;
+        const clash = "will not overwrite just-created {f} with {f}";
+        // Whatever is in a directory made a moment ago was made from another name in
+        // the same source. This needs no file numbers, which FAT changes.
+        if (parents) |p| if (p.fresh) return c.refuse(clash, .{ core.qa(c.shown(dst)), core.qa(src) });
         const m = by_name orelse c.made.get(idOf(d)) orelse return true;
         // Trees named one after the other may be merged, as GNU's cp does.
         if (m.op != c.op) return true;
         // Two names at the destination that were linked before may both be written
         // from names that are linked too.
         if (!d.isDir() and d.nlink > 1 and std.meta.eql(m.src, idOf(st))) return true;
-        return c.refuse("will not overwrite just-created {f} with {f}", .{ core.qa(c.shown(dst)), core.qa(src) });
+        return c.refuse(clash, .{ core.qa(c.shown(dst)), core.qa(src) });
     }
 
     fn say(c: *Copier, prefix: []const u8, src: []const u8, dst: []const u8, backup: ?[]const u8) void {
@@ -469,8 +473,9 @@ pub const Copier = struct {
                 sys.flushDir(t.dst) catch |e| return c.failed(e, "error writing {f}", .{core.qa(final)});
             } else if (!t.st.isReg()) {
                 now = sys.lstat(t.src) catch |e| return c.failed(e, "cannot stat {f}", .{core.qa(t.src)});
-                if (!quiet(now, t.st)) return c.changed(t.src);
-            } else if (checked.get(idOf(t.st))) |x| {
+                if (!c.quiet(t.src, now, t.st)) return c.changed(t.src);
+            } else if (if (t.st.nlink > 1) checked.get(idOf(t.st)) else null) |x| {
+                // Another name of a file that has been compared.
                 now = x;
             } else {
                 const in = sys.open(t.src, .{ .nofollow = true, .nonblock = true }) catch |e|
@@ -485,7 +490,7 @@ pub const Copier = struct {
                 const equal = moved.sameContents(in, out) catch |e|
                     return c.failed(e, "cannot check the copy of {f}", .{core.qa(t.src)});
                 now = sys.fstat(in) catch |e| return c.failed(e, "cannot fstat {f}", .{core.qa(t.src)});
-                if (!quiet(now, t.st)) return c.changed(t.src);
+                if (!c.quiet(t.src, now, t.st)) return c.changed(t.src);
                 if (!equal) return c.refuse("copy of {f} differs from it; the original is kept", .{core.qa(t.src)});
                 checked.put(core.arena, idOf(now), now) catch core.oom();
             }
@@ -495,9 +500,10 @@ pub const Copier = struct {
     }
 
     /// Whether nothing at all has happened to a file. Attributes are not compared
-    /// again, but a change of one shows in the status time.
-    fn quiet(a: Stat, b: Stat) bool {
-        return a.same(b) and moved.unchanged(a, b) and a.ctime.order(b.ctime) == .eq;
+    /// again, but a change of one shows in the status time. Only FAT may have given
+    /// the file another number.
+    fn quiet(c: *Copier, path: []const u8, a: Stat, b: Stat) bool {
+        return (a.same(b) or c.taken.renumbered(path)) and moved.unchanged(a, b) and a.ctime.order(b.ctime) == .eq;
     }
 
     fn changed(c: *Copier, src: []const u8) bool {
@@ -545,7 +551,7 @@ pub const Copier = struct {
         if (c.taken.items.get(src)) |i| {
             const a = sys.lstat(src) catch |e| return c.failed(e, "cannot stat {f}", .{core.qa(src)});
             const b = sys.lstat(g.final) catch |e| return c.failed(e, "cannot stat {f}", .{core.qa(dst)});
-            if (!a.same(i.st) and a.ino == b.ino and moved.unchanged(a, b))
+            if (!a.same(i.st) and !c.taken.renumbered(src) and a.ino == b.ino and moved.unchanged(a, b))
                 return c.refuse("{f} and {f} are the same file; it stays", .{ core.qa(src), core.qa(dst) });
         }
         return true;
@@ -666,7 +672,8 @@ pub const Copier = struct {
 
     // ── Directories ─────────────────────────────────────────────────────────
 
-    const Parent = struct { id: Id, up: ?*const Parent };
+    /// A source directory being copied. `fresh`: its copy was made for it.
+    const Parent = struct { id: Id, up: ?*const Parent, fresh: bool };
 
     fn directory(c: *Copier, src: []const u8, dst: []const u8, st: Stat, old: ?Stat, dev: u64, parents: ?*const Parent) bool {
         var up = parents;
@@ -699,7 +706,7 @@ pub const Copier = struct {
         }
         var good = true;
         if (!(c.o.one_fs and st.dev() != dev)) {
-            const here: Parent = .{ .id = idOf(st), .up = parents };
+            const here: Parent = .{ .id = idOf(st), .up = parents, .fresh = fresh };
             const Name = struct { ino: u64, s: []const u8 };
             var names: std.ArrayListUnmanaged(Name) = .empty;
             var d = sys.Dir.open(sys.cwd, src, .follow) catch |e| {
@@ -750,7 +757,7 @@ pub const Copier = struct {
             return c.failed(e, "cannot open {f} for reading", .{core.qa(src)});
         defer sys.close(in);
         const st = sys.fstat(in) catch |e| return c.failed(e, "cannot fstat {f}", .{core.qa(src)});
-        if (!st.same(st0))
+        if (!st.same(st0) and !(c.stage != null and c.quiet(src, st, st0)))
             return c.refuse("skipping file {f}, as it was replaced while being copied", .{core.qa(src)});
 
         var fresh = old == null;
