@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const http = std.http;
+const zig_inflate = @import("zig_inflate");
 const c = std.c;
 
 // Default total request timeout (connect + send + receive) in milliseconds.
@@ -531,8 +532,10 @@ fn runHttp(ctx: *ReqCtx) void {
 
     ctx.response.status_code = @intFromEnum(http_response.head.status);
 
-    // Read response body (if not HEAD request and buffer provided)
-    if (ctx.method != .HEAD and ctx.response_body_size > 0 and @intFromPtr(ctx.response_body) != 0) {
+    // Read response body (if the response has one and a buffer was provided).
+    // RFC 9112 §6.3: a 204 or 304 has none, whatever its headers say.
+    const status = http_response.head.status;
+    if (ctx.method != .HEAD and status != .no_content and status != .not_modified and ctx.response_body_size > 0 and @intFromPtr(ctx.response_body) != 0) {
         var transfer_buffer: [8192]u8 = undefined;
         const body_reader = http_response.reader(&transfer_buffer);
         const ce = http_response.head.content_encoding;
@@ -555,14 +558,15 @@ fn runHttp(ctx: *ReqCtx) void {
                         return ctx.failStage(err, .request_failed);
                     },
                 };
+                if (!truncated and !zig_inflate.httpBodyComplete(&http_response.request.reader))
+                    return ctx.fail(.request_failed, "connection closed before the end of the body");
                 copyBody(ctx, list.items, truncated);
             },
             .gzip, .deflate => {
                 // Read the full *compressed* body under an absolute cap, then
                 // decompress bounded by the caller's buffer. A corrupt/truncated
                 // compressed stream is a hard failure — it is NEVER surfaced as a
-                // partial body with a success code (the previous behavior fed
-                // wrong data into the trading path).
+                // partial body with a success code.
                 const compressed = body_reader.allocRemaining(allocator, std.Io.Limit.limited(MAX_COMPRESSED_BODY)) catch |err| switch (err) {
                     error.StreamTooLong => return ctx.fail(.response_too_large, "compressed body exceeds cap"),
                     error.OutOfMemory => return ctx.fail(.internal_error, "out of memory"),
@@ -574,8 +578,10 @@ fn runHttp(ctx: *ReqCtx) void {
                     },
                 };
                 defer allocator.free(compressed);
+                if (!zig_inflate.httpBodyComplete(&http_response.request.reader))
+                    return ctx.fail(.request_failed, "connection closed before the end of the body");
 
-                const container: std.compress.flate.Container = if (ce == .gzip) .gzip else .zlib;
+                const container: zig_inflate.Container = if (ce == .gzip) .gzip else .zlib;
                 const res = inflateBody(allocator, compressed, container, size + 1) catch |err| switch (err) {
                     error.OutOfMemory => return ctx.fail(.internal_error, "out of memory"),
                     error.DecompressFailed => return ctx.fail(.request_failed, "response body decompression failed"),
@@ -611,34 +617,30 @@ const InflateError = error{ DecompressFailed, OutOfMemory };
 /// `.zlib` for Content-Encoding: deflate) into a fresh, caller-owned slice,
 /// bounded to `max_output` *decompressed* bytes.
 ///
-/// - On a corrupt or truncated compressed stream: returns
-///   `error.DecompressFailed`. It never returns a silently partial body.
+/// - On a corrupt or truncated compressed stream, a checksum mismatch
+///   included: returns `error.DecompressFailed`. It never returns a silently partial body.
 /// - If the decompressed output would exceed `max_output`: returns the first
-///   `max_output` bytes with `truncated = true` (the caller decides how to
+///   `max_output` bytes, unchecked, with `truncated = true` (the caller decides how to
 ///   surface truncation), rather than erroring.
 fn inflateBody(
     allocator: std.mem.Allocator,
     compressed: []const u8,
-    container: std.compress.flate.Container,
+    container: zig_inflate.Container,
     max_output: usize,
 ) InflateError!DecompressResult {
-    // A full-size history window is required for correct back-reference
-    // resolution across DEFLATE blocks.
-    const window = allocator.alloc(u8, std.compress.flate.max_window_len) catch
-        return error.OutOfMemory;
-    defer allocator.free(window);
+    const buffer = allocator.alloc(u8, zig_inflate.Inflate.buffer_len) catch return error.OutOfMemory;
+    defer allocator.free(buffer);
 
     var in: std.Io.Reader = .fixed(compressed);
-    var decompress: std.compress.flate.Decompress = .init(&in, container, window);
+    var inflate: zig_inflate.Inflate = .init(&in, container, .reject, buffer);
 
     var list: std.ArrayList(u8) = .empty;
     errdefer list.deinit(allocator);
     var truncated = false;
-    decompress.reader.appendRemaining(allocator, &list, std.Io.Limit.limited(max_output)) catch |err| switch (err) {
+    inflate.reader.appendRemaining(allocator, &list, std.Io.Limit.limited(max_output)) catch |err| switch (err) {
         error.StreamTooLong => truncated = true,
         error.OutOfMemory => return error.OutOfMemory,
-        // ReadFailed (corrupt/truncated stream) and any other error: fail hard.
-        else => return error.DecompressFailed,
+        error.ReadFailed => return error.DecompressFailed,
     };
 
     const data = list.toOwnedSlice(allocator) catch return error.OutOfMemory;
@@ -866,6 +868,12 @@ test "inflateBody rejects a truncated gzip stream instead of returning partial d
     );
 }
 
+test "inflateBody refuses a flipped checksum bit" {
+    var bad = gz_vector;
+    bad[bad.len - 8] ^= 0x01;
+    try std.testing.expectError(error.DecompressFailed, inflateBody(std.testing.allocator, &bad, .gzip, 1 << 20));
+}
+
 test "inflateBody rejects non-gzip garbage" {
     const alloc = std.testing.allocator;
     const garbage = [_]u8{ 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07 };
@@ -1062,6 +1070,22 @@ test "loopback: gzip response is decoded to exact plaintext through the FFI" {
     try std.testing.expectEqual(@as(u16, 200), response.status_code);
     try std.testing.expect(!response.truncated);
     try std.testing.expectEqualStrings(gz_plaintext, response_body[0..response.body_len]);
+}
+
+test "loopback: a damaged or truncated body is request_failed with no body" {
+    const canned = zig_inflate.testing;
+    var srv: canned.Server = undefined;
+    try srv.start(std.testing.io, &.{ canned.good, canned.damaged, canned.truncated_gzip, canned.truncated_plain });
+    defer srv.finish();
+    var url_buf: [64]u8 = undefined;
+    const url = try std.fmt.bufPrintSentinel(&url_buf, "http://127.0.0.1:{d}/", .{srv.port}, 0);
+    for ([_]HttpSentinelError{ .success, .request_failed, .request_failed, .request_failed }) |want| {
+        var body: [256]u8 = undefined;
+        var response: HttpResponse = undefined;
+        const code = http_sentinel_get(url.ptr, null, 0, &body, body.len, &response);
+        try std.testing.expectEqual(@intFromEnum(want), code);
+        try std.testing.expectEqualStrings(if (want == .success) canned.plaintext else "", body[0..response.body_len]);
+    }
 }
 
 test "loopback: an oversized body is truncated and flagged, not errored" {

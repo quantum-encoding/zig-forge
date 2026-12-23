@@ -3,6 +3,8 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // Checked gzip/zlib decoding and HTTP body reading.
+    const inflate = b.createModule(.{ .root_source_file = b.path("../zig_inflate/src/lib.zig") });
 
     const build_lib = b.option(bool, "lib", "Build as shared/static library instead of executable") orelse false;
     const build_static = b.option(bool, "static", "Build static library (use with -Dlib)") orelse false;
@@ -18,6 +20,7 @@ pub fn build(b: *std.Build) void {
                 .target = target,
                 .optimize = optimize,
                 .link_libc = true,
+                .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
             }),
         });
         b.installArtifact(lib_artifact);
@@ -33,6 +36,7 @@ pub fn build(b: *std.Build) void {
                 .target = target,
                 .optimize = optimize,
                 .link_libc = true,
+                .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
             }),
         });
 
@@ -56,6 +60,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .link_libc = true,
+            .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
         }),
     });
 

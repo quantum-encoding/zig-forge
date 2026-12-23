@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const http = std.http;
+const zig_inflate = @import("zig_inflate");
 const types = @import("types.zig");
 const Config = types.Config;
 
@@ -16,6 +17,9 @@ pub const SurrealError = error{
     OutOfMemory,
     InvalidResponse,
 };
+
+/// Most decoded bytes a query may return.
+const max_response = 10 * 1024 * 1024;
 
 const HttpClient = struct {
     allocator: std.mem.Allocator,
@@ -43,19 +47,6 @@ const HttpClient = struct {
         self.allocator.destroy(self.io_threaded);
     }
 
-    fn decompressGzip(self: *HttpClient, compressed_data: []const u8) ![]u8 {
-        var in: std.Io.Reader = .fixed(compressed_data);
-        var aw: std.Io.Writer.Allocating = .init(self.allocator);
-        defer aw.deinit();
-
-        var decompress: std.compress.flate.Decompress = .init(&in, .gzip, &.{});
-        _ = decompress.reader.streamRemaining(&aw.writer) catch {
-            return try self.allocator.dupe(u8, compressed_data);
-        };
-
-        return try self.allocator.dupe(u8, aw.written());
-    }
-
     fn post(self: *HttpClient, url: []const u8, headers: []const http.Header, body: []const u8) ![]u8 {
         const uri = try std.Uri.parse(url);
 
@@ -72,20 +63,7 @@ const HttpClient = struct {
 
         var response = try req.receiveHead(&.{});
 
-        var transfer_buffer: [8192]u8 = undefined;
-        const response_reader = response.reader(&transfer_buffer);
-
-        const body_data = try response_reader.allocRemaining(
-            self.allocator,
-            std.Io.Limit.limited(10 * 1024 * 1024),
-        );
-        defer self.allocator.free(body_data);
-
-        if (response.head.content_encoding == .gzip) {
-            return try self.decompressGzip(body_data);
-        }
-
-        return try self.allocator.dupe(u8, body_data);
+        return zig_inflate.readHttpBody(self.allocator, &response, max_response);
     }
 };
 
@@ -307,6 +285,23 @@ pub fn validRecordId(s: []const u8) bool {
 // =============================================================================
 
 const testing = std.testing;
+
+test "a damaged or truncated reply is an error, never handed to the parser" {
+    const canned = zig_inflate.testing;
+    var client = try HttpClient.init(testing.allocator, .empty);
+    defer client.deinit();
+    var server: canned.Server = undefined;
+    try server.start(client.io_threaded.io(), &.{ canned.good, canned.damaged, canned.truncated_gzip, canned.truncated_plain });
+    defer server.finish();
+    var buf: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&buf, "http://127.0.0.1:{d}/sql", .{server.port});
+    const good = try client.post(url, &.{}, "INFO FOR DB");
+    defer testing.allocator.free(good);
+    try testing.expectEqualStrings(canned.plaintext, good);
+    try testing.expectError(error.ChecksumMismatch, client.post(url, &.{}, "INFO FOR DB"));
+    try testing.expectError(error.Truncated, client.post(url, &.{}, "INFO FOR DB"));
+    try testing.expectError(error.IncompleteBody, client.post(url, &.{}, "INFO FOR DB"));
+}
 
 test "escapeSql: no special characters is identity" {
     const out = try escapeSql(testing.allocator, "plain_name123");

@@ -5,6 +5,8 @@ const Optimize = std.builtin.OptimizeMode;
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // Checked gzip/zlib decoding and HTTP body reading.
+    const inflate = b.createModule(.{ .root_source_file = b.path("../zig_inflate/src/lib.zig") });
 
     // WebSocket dependency commented out - implementing without external deps for now
     // const websocket_dep = b.dependency("websocket", .{
@@ -20,6 +22,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/financial_core.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
     });
 
     const core_lib = b.addLibrary(.{
@@ -51,6 +54,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/financial_core.zig"),
         .target = android_target,
         .optimize = Optimize.ReleaseFast,
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
     });
 
     const android_core_lib = b.addLibrary(.{
@@ -79,6 +83,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/ffi.zig"),
         .target = android_target,
         .optimize = Optimize.ReleaseFast,
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
     });
 
     const android_ffi_lib = b.addLibrary(.{
@@ -110,6 +115,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/ffi.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
     });
 
     const ffi_lib = b.addLibrary(.{
@@ -135,6 +141,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
+            .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
         }),
     });
 
@@ -153,6 +160,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/hft_system.zig"),
             .target = target,
             .optimize = optimize,
+            .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
         }),
     });
 
@@ -184,6 +192,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/live_trading.zig"),
             .target = target,
             .optimize = optimize,
+            .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
         }),
     });
 
@@ -204,6 +213,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/hft_alpaca_real.zig"),
             .target = target,
             .optimize = real_hft_optimize,
+            .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
         }),
     });
 
@@ -221,6 +231,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/alpaca_trading_api.zig"),
             .target = target,
             .optimize = optimize,
+            .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
         }),
     });
     trading_api_exe.root_module.link_libc = true;
@@ -444,6 +455,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/praetorian_guard.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
     });
     hft_tenant_test_module.link_libc = true;
     const hft_tenant_tests = b.addTest(.{
@@ -451,7 +463,19 @@ pub fn build(b: *std.Build) void {
     });
     const run_hft_tenant_tests = b.addRunArtifact(hft_tenant_tests);
 
+    const http_client_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/http_client.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
+        }),
+    });
+    const run_http_client_tests = b.addRunArtifact(http_client_tests);
+    b.step("test-http", "Run the HTTP client tests only").dependOn(&run_http_client_tests.step);
+
     const test_step = b.step("test", "Run unit tests");
+    test_step.dependOn(&run_http_client_tests.step);
     test_step.dependOn(&b.addRunArtifact(signal_tests).step);
     test_step.dependOn(&b.addRunArtifact(order_sender_tests).step);
     test_step.dependOn(&run_hft_tenant_tests.step);

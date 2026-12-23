@@ -4,6 +4,8 @@ const Optimize = std.builtin.OptimizeMode;
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // Checked gzip/zlib decoding and HTTP body reading.
+    const inflate = b.createModule(.{ .root_source_file = b.path("../zig_inflate/src/lib.zig") });
 
     // =============================================================================
     // Static Library (for FFI integration with Rust/C/etc.)
@@ -13,6 +15,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/ffi.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
     });
 
     const lib = b.addLibrary(.{
@@ -44,6 +47,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/ffi.zig"),
         .target = android_target,
         .optimize = Optimize.ReleaseFast,
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
     });
 
     const android_lib = b.addLibrary(.{
@@ -70,6 +74,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/ffi.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
     });
 
     const ffi_tests = b.addTest(.{

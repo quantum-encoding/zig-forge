@@ -10,6 +10,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .link_libc = true,
+        .imports = &.{.{ .name = "zig_inflate", .module = b.createModule(.{ .root_source_file = b.path("../zig_inflate/src/lib.zig") }) }},
     });
 
     // Tests

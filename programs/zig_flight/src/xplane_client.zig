@@ -7,6 +7,7 @@
 //! for raw WebSocket frame I/O after the upgrade handshake.
 
 const std = @import("std");
+const zig_inflate = @import("zig_inflate");
 const protocol = @import("protocol.zig");
 const Io = std.Io;
 const http = std.http;
@@ -117,12 +118,8 @@ pub const XPlaneClient = struct {
         if (response.head.status != .ok)
             return Error.ApiError;
 
-        var transfer_buf: [8192]u8 = undefined;
-        const reader = response.reader(&transfer_buf);
-        const body = reader.allocRemaining(self.allocator, std.Io.Limit.limited(1024 * 1024)) catch
+        return zig_inflate.readHttpBody(self.allocator, &response, 1024 * 1024) catch
             return Error.InvalidResponse;
-
-        return body;
     }
 
     /// Chars allowed verbatim in a dataref-name query value: RFC 3986

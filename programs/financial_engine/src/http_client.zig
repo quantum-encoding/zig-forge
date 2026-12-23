@@ -1,5 +1,9 @@
 const std = @import("std");
 const http = std.http;
+const zig_inflate = @import("zig_inflate");
+
+/// Most decoded bytes a reply may hold.
+const max_response = 10 * 1024 * 1024;
 
 pub const HttpClient = struct {
     allocator: std.mem.Allocator,
@@ -7,15 +11,17 @@ pub const HttpClient = struct {
     threaded: std.Io.Threaded,
 
     pub fn init(allocator: std.mem.Allocator) HttpClient {
-        var threaded: std.Io.Threaded = .init_single_threaded;
         return .{
             .allocator = allocator,
-            .client = http.Client{ .allocator = allocator, .io = threaded.io() },
-            .threaded = threaded,
+            // An Io points at its `Threaded`, and this struct is returned by
+            // value: each call sets `io` from where the struct lives then.
+            .client = http.Client{ .allocator = allocator, .io = undefined },
+            .threaded = .init_single_threaded,
         };
     }
 
     pub fn deinit(self: *HttpClient) void {
+        self.client.io = self.threaded.io();
         self.client.deinit();
     }
 
@@ -35,6 +41,7 @@ pub const HttpClient = struct {
         headers: []const http.Header,
         body: []const u8,
     ) !Response {
+        self.client.io = self.threaded.io();
         const uri = try std.Uri.parse(url);
 
         var req = try self.client.request(.POST, uri, .{
@@ -50,18 +57,7 @@ pub const HttpClient = struct {
 
         var response = try req.receiveHead(&.{});
 
-        // Read response body
-        var body_list: std.ArrayList(u8) = .empty;
-        defer body_list.deinit(self.allocator);
-
-        var transfer_buffer: [8192]u8 = undefined;
-        const response_reader = response.reader(&transfer_buffer);
-        
-        // Read all the response data using allocRemaining
-        const body_data = try response_reader.allocRemaining(self.allocator, std.Io.Limit.limited(10 * 1024 * 1024));
-        defer self.allocator.free(body_data);
-
-        const body_slice = try self.allocator.dupe(u8, body_data);
+        const body_slice = try zig_inflate.readHttpBody(self.allocator, &response, max_response);
 
         return Response{
             .status = response.head.status,
@@ -75,6 +71,7 @@ pub const HttpClient = struct {
         url: []const u8,
         headers: []const http.Header,
     ) !Response {
+        self.client.io = self.threaded.io();
         const uri = try std.Uri.parse(url);
 
         var req = try self.client.request(.GET, uri, .{
@@ -86,18 +83,7 @@ pub const HttpClient = struct {
 
         var response = try req.receiveHead(&.{});
 
-        // Read response body
-        var body_list: std.ArrayList(u8) = .empty;
-        defer body_list.deinit(self.allocator);
-
-        var transfer_buffer: [8192]u8 = undefined;
-        const response_reader = response.reader(&transfer_buffer);
-        
-        // Read all the response data using allocRemaining
-        const body_data = try response_reader.allocRemaining(self.allocator, std.Io.Limit.limited(10 * 1024 * 1024));
-        defer self.allocator.free(body_data);
-
-        const body_slice = try self.allocator.dupe(u8, body_data);
+        const body_slice = try zig_inflate.readHttpBody(self.allocator, &response, max_response);
 
         return Response{
             .status = response.head.status,
@@ -111,6 +97,7 @@ pub const HttpClient = struct {
         url: []const u8,
         headers: []const http.Header,
     ) !Response {
+        self.client.io = self.threaded.io();
         const uri = try std.Uri.parse(url);
 
         var req = try self.client.request(.DELETE, uri, .{
@@ -122,18 +109,7 @@ pub const HttpClient = struct {
 
         var response = try req.receiveHead(&.{});
 
-        // Read response body with proper Reader API
-        var transfer_buffer: [8192]u8 = undefined;
-        const response_reader = response.reader(&transfer_buffer);
-
-        // Read up to 10MB
-        const body_data = try response_reader.allocRemaining(
-            self.allocator,
-            std.Io.Limit.limited(10 * 1024 * 1024)
-        );
-        defer self.allocator.free(body_data);
-
-        const body_slice = try self.allocator.dupe(u8, body_data);
+        const body_slice = try zig_inflate.readHttpBody(self.allocator, &response, max_response);
 
         return Response{
             .status = response.head.status,
@@ -142,3 +118,22 @@ pub const HttpClient = struct {
         };
     }
 };
+
+test "a damaged or truncated reply is an error, never a result" {
+    const canned = zig_inflate.testing;
+    const gpa = std.testing.allocator;
+    var client: HttpClient = .init(gpa);
+    defer client.deinit();
+    var server: canned.Server = undefined;
+    try server.start(std.testing.io, &.{ canned.good, canned.damaged, canned.truncated_gzip, canned.truncated_plain, canned.damaged });
+    defer server.finish();
+    var buf: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&buf, "http://127.0.0.1:{d}/v2/orders", .{server.port});
+    var good = try client.get(url, &.{});
+    defer good.deinit();
+    try std.testing.expectEqualStrings(canned.plaintext, good.body);
+    try std.testing.expectError(error.ChecksumMismatch, client.post(url, &.{}, "{}"));
+    try std.testing.expectError(error.Truncated, client.get(url, &.{}));
+    try std.testing.expectError(error.IncompleteBody, client.get(url, &.{}));
+    try std.testing.expectError(error.ChecksumMismatch, client.delete(url, &.{}));
+}

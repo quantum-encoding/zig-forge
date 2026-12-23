@@ -14,6 +14,7 @@
 //!   --db <name>       Database (default: telemetry)
 
 const std = @import("std");
+const zig_inflate = @import("zig_inflate");
 const http = std.http;
 const Allocator = std.mem.Allocator;
 
@@ -94,15 +95,7 @@ fn httpPost(allocator: Allocator, url: []const u8, headers: []const http.Header,
 
     var response = try req.receiveHead(&.{});
 
-    var transfer_buffer: [8192]u8 = undefined;
-    const response_reader = response.reader(&transfer_buffer);
-
-    const body_data = try response_reader.allocRemaining(
-        allocator,
-        std.Io.Limit.limited(10 * 1024 * 1024),
-    );
-
-    return body_data;
+    return zig_inflate.readHttpBody(allocator, &response, 10 * 1024 * 1024);
 }
 
 // =============================================================================
@@ -403,4 +396,20 @@ test "buildInsertSql: benign state serialises cleanly" {
         "CREATE cognitive_state CONTENT {\"state\":\"Thinking\",\"pid\":7,\"timestamp\":42}",
         sql,
     );
+}
+
+test "httpPost: a damaged or truncated reply is an error" {
+    const canned = zig_inflate.testing;
+    const gpa = std.testing.allocator;
+    global_io = std.testing.io;
+    var server: canned.Server = undefined;
+    try server.start(std.testing.io, &.{ canned.good, canned.damaged, canned.truncated_plain });
+    defer server.finish();
+    var buf: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&buf, "http://127.0.0.1:{d}/sql", .{server.port});
+    const good = try httpPost(gpa, url, &.{}, "q");
+    defer gpa.free(good);
+    try std.testing.expectEqualStrings(canned.plaintext, good);
+    try std.testing.expectError(error.ChecksumMismatch, httpPost(gpa, url, &.{}, "q"));
+    try std.testing.expectError(error.IncompleteBody, httpPost(gpa, url, &.{}, "q"));
 }
