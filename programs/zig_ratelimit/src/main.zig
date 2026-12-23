@@ -14,7 +14,7 @@ const FixedWindowCounter = lib.FixedWindowCounter;
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     var stdout_buffer: [4096]u8 = undefined;
-    var stdout_writer = std.Io.File.stdout().writer(io, &stdout_buffer);
+    var stdout_writer = std.Io.File.stdout().writerStreaming(io, &stdout_buffer);
 
     const allocator = init.gpa;
 
