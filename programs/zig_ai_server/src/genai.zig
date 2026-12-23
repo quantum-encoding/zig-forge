@@ -35,8 +35,7 @@ pub const GenaiRequest = struct {
 
 pub const GenaiResponse = struct {
     json: []u8,
-    input_tokens: u32,
-    output_tokens: u32,
+    tokens: billing.Tokens,
 };
 
 /// Handle a GenAI request with pre-read body (called from chat.zig routing).
@@ -74,6 +73,8 @@ pub fn handleParsed(
         \\{"error":"invalid_model","message":"Model name required"}
     };
 
+    if (@import("models.zig").rejection(req.model, io)) |refused| return refused;
+
     // Dynamic output capping
     var max_tokens: u32 = if (req.max_tokens) |mt|
         if (mt > 0 and mt <= 1_000_000) @intCast(mt) else 8192
@@ -86,35 +87,30 @@ pub fn handleParsed(
         const result = billing.reserveWithCap(
             s, io_handle, a, req.model,
             max_tokens, input_estimate, "/qai/v1/chat",
-        ) catch {
-            return .{ .status = .payment_required, .body =
-                \\{"error":"insufficient_balance","message":"Not enough balance for this request"}
-            };
-        };
+        ) catch |err| return billing.reserveError(err);
         reservation_id = result.reservation_id;
         max_tokens = result.capped_max_tokens;
     };
 
     // Call Google AI Studio
+    const sent_ms: ?i64 = if (io) |io_handle| types.nowMs(io_handle) else null;
     const result = callGenai(allocator, api_key, req, max_tokens);
 
     if (result) |resp| {
         // Commit billing
         if (reservation_id) |rid| if (store) |s| if (io) |io_handle| {
             const tier = if (auth) |a| a.account.tier else types.DevTier.free;
-            billing.commit(s, io_handle, rid, req.model, resp.input_tokens, resp.output_tokens, tier);
-
-            if (ledger) |l| {
-                // H10: skip the row rather than ledger a guessed
-                // price if the model isn't in the pricing registry.
-                if (billing.actualCost(req.model, resp.input_tokens, resp.output_tokens, tier)) |bill| {
-                    l.recordBilling(io_handle, if (auth) |a| a.account.id.slice() else "anonymous",
-                        if (auth) |a| a.key.prefix.slice() else "none", bill.cost, bill.margin,
-                        if (auth) |a| a.account.balance_ticks else 0,
-                        "/qai/v1/chat", req.model, resp.input_tokens, resp.output_tokens, 0);
-                } else |_| {}
-            }
+            const tokens = resp.tokens.orEstimate(body.len, resp.json.len);
+            const charge: ?billing.Charge = billing.actualCost(req.model, tokens, tier, sent_ms) catch null;
+            billing.commit(s, io_handle, rid, charge);
+            if (ledger) |l| if (charge) |bill| {
+                l.recordBilling(io_handle, if (auth) |a| a.account.id.slice() else "anonymous",
+                    if (auth) |a| a.key.prefix.slice() else "none", bill.cost, bill.margin,
+                    if (auth) |a| a.account.balance_ticks else 0,
+                    "/qai/v1/chat", req.model, tokens.input, tokens.output, 0);
+            };
         };
+
         return .{ .body = resp.json };
     } else |_| {
         if (reservation_id) |rid| if (store) |s| if (io) |io_handle| billing.rollback(s, io_handle, rid);
@@ -204,27 +200,7 @@ fn parseGenaiResponse(allocator: std.mem.Allocator, body: []u8, model: []const u
     const obj = parsed.value.object;
 
     // Extract token counts
-    var input_tokens: u32 = 0;
-    var output_tokens: u32 = 0;
-    if (obj.get("usageMetadata")) |usage| {
-        if (usage == .object) {
-            if (usage.object.get("promptTokenCount")) |pt| {
-                if (pt == .integer) input_tokens = @intCast(pt.integer);
-            }
-            if (usage.object.get("candidatesTokenCount")) |ct| {
-                if (ct == .integer) output_tokens = @intCast(ct.integer);
-            }
-            if (input_tokens == 0 and output_tokens == 0) {
-                if (usage.object.get("totalTokenCount")) |tc| {
-                    if (tc == .integer) {
-                        const total: u32 = @intCast(tc.integer);
-                        output_tokens = @divFloor(total, 3);
-                        input_tokens = total - output_tokens;
-                    }
-                }
-            }
-        }
-    }
+    const tokens = billing.Tokens.fromGemini(obj);
 
     // Extract text from candidates[0].content.parts — take last text part
     var text: []const u8 = "";
@@ -265,13 +241,12 @@ fn parseGenaiResponse(allocator: std.mem.Allocator, body: []u8, model: []const u
     defer allocator.free(model_escaped);
 
     const json = std.fmt.allocPrint(allocator,
-        \\{{"id":"genai-0","object":"chat.completion","model":"{s}","choices":[{{"index":0,"message":{{"role":"assistant","content":"{s}"}},"finish_reason":"stop"}}],"usage":{{"prompt_tokens":{d},"completion_tokens":{d},"total_tokens":{d}}}}}
-    , .{ model_escaped, escaped, input_tokens, output_tokens, input_tokens + output_tokens }) catch
+        \\{{"id":"genai-0","object":"chat.completion","model":"{s}","choices":[{{"index":0,"message":{{"role":"assistant","content":"{s}"}},"finish_reason":"stop"}}],"usage":{{"prompt_tokens":{d},"completion_tokens":{d},"prompt_tokens_details":{{"cached_tokens":{d}}},"total_tokens":{d}}}}}
+    , .{ model_escaped, escaped, tokens.input, tokens.output, tokens.cache_read, tokens.input +| tokens.output }) catch
         return error.InvalidResponse;
 
     return .{
         .json = json,
-        .input_tokens = input_tokens,
-        .output_tokens = output_tokens,
+        .tokens = tokens,
     };
 }

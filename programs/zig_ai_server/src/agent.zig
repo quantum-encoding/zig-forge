@@ -119,6 +119,8 @@ pub fn handle(
         \\{"error":"invalid_request","message":"model is required"}
     };
 
+    if (@import("models.zig").rejection(req.model, io)) |refused| return refused;
+
     // Resolve provider
     const provider_info = chat_mod.resolveProvider(req.model) orelse {
         return .{ .status = .bad_request, .body =
@@ -193,11 +195,7 @@ pub fn handle(
         const result = billing.reserveWithCap(
             store, io, auth, req.model,
             config.max_tokens, input_estimate, "/qai/v1/agent",
-        ) catch {
-            return .{ .status = .payment_required, .body =
-                \\{"error":"insufficient_balance","message":"Not enough balance for this request"}
-            };
-        };
+        ) catch |err| return billing.reserveError(err);
         reservation_id = result.reservation_id;
         config.max_tokens = result.capped_max_tokens;
     }
@@ -243,6 +241,8 @@ pub fn handle(
     };
     defer client.deinit();
 
+    const sent_ms = types.nowMs(io);
+
     // Call provider (non-streaming for now — the response includes tool_use)
     var response = if (context_messages.items.len > 0)
         client.sendMessageWithContext(prompt, context_messages.items, config) catch {
@@ -265,29 +265,18 @@ pub fn handle(
     // and has been removed so a future regression that drops the
     // auth-required dispatch surfaces as a type error instead of an
     // anonymous ledger row.
+    const tokens = billing.Tokens.fromUsage(response.usage).orEstimate(body.len, response.message.content.len);
     if (reservation_id) |rid| {
-        const tier = auth.account.tier;
-        billing.commit(store, io, rid, req.model,
-            response.usage.input_tokens, response.usage.output_tokens, tier);
-
-        if (ledger) |l| {
-            // H10: skip the ledger row when actualCost can't price the
-            // model. The reserveWithCap upstream already failed for
-            // unknown models, so reaching this branch with an unknown
-            // model implies an upstream regression — we'd rather miss
-            // a ledger row than write one with a guessed price.
-            if (billing.actualCost(req.model, response.usage.input_tokens,
-                response.usage.output_tokens, tier)) |bill|
-            {
-                l.recordBilling(io,
-                    auth.account.id.slice(),
-                    auth.key.prefix.slice(),
-                    bill.cost, bill.margin,
-                    auth.account.balance_ticks,
-                    "/qai/v1/agent", req.model, response.usage.input_tokens,
-                    response.usage.output_tokens, 0);
-            } else |_| {}
-        }
+        const charge: ?billing.Charge = billing.actualCost(req.model, tokens, auth.account.tier, sent_ms) catch null;
+        billing.commit(store, io, rid, charge);
+        if (ledger) |l| if (charge) |bill| {
+            l.recordBilling(io,
+                auth.account.id.slice(),
+                auth.key.prefix.slice(),
+                bill.cost, bill.margin,
+                auth.account.balance_ticks,
+                "/qai/v1/agent", req.model, tokens.input, tokens.output, 0);
+        };
     }
 
     // Build response — includes tool_use if the model wants to call tools
@@ -336,8 +325,8 @@ pub fn handle(
 
     // Usage
     const usage_part = std.fmt.allocPrint(allocator,
-        \\"usage":{{"input_tokens":{d},"output_tokens":{d}}}}}
-    , .{ response.usage.input_tokens, response.usage.output_tokens }) catch "";
+        \\"usage":{{"input_tokens":{d},"output_tokens":{d},"cache_read_tokens":{d},"cache_write_tokens":{d}}}}}
+    , .{ tokens.input, tokens.output, tokens.cache_read, tokens.cache_write }) catch "";
     defer if (usage_part.len > 0) allocator.free(usage_part);
     resp_buf.appendSlice(allocator, usage_part) catch {};
 

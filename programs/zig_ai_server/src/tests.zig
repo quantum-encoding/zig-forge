@@ -410,14 +410,14 @@ test "DevTier: margin basis points" {
 const billing = @import("billing.zig");
 
 test "billing: cost estimation is positive" {
-    const est = billing.estimateCost("deepseek-chat", 4096);
+    const est = billing.estimateCost("deepseek-flash", 4096);
     try testing.expect(est > 0);
 }
 
 test "billing: actual cost integer arithmetic" {
-    // DeepSeek: $0.28 input, $0.42 output per 1M tokens
+    // DeepSeek Flash at peak: $0.30 input, $1.20 output per 1M tokens
     // 1000 input + 1000 output
-    const cost = try billing.actualCost("deepseek-chat", 1000, 1000, .free);
+    const cost = try billing.actualCost("deepseek-flash", .{ .input = 1000, .output = 1000 }, .free, null);
     try testing.expect(cost.cost > 0);
     try testing.expect(cost.margin > 0);
     // Free tier: 30% margin
@@ -427,8 +427,8 @@ test "billing: actual cost integer arithmetic" {
 }
 
 test "billing: enterprise margin is lower than free" {
-    const free_cost = try billing.actualCost("deepseek-chat", 10000, 10000, .free);
-    const ent_cost = try billing.actualCost("deepseek-chat", 10000, 10000, .enterprise);
+    const free_cost = try billing.actualCost("deepseek-flash", .{ .input = 10000, .output = 10000 }, .free, null);
+    const ent_cost = try billing.actualCost("deepseek-flash", .{ .input = 10000, .output = 10000 }, .enterprise, null);
     // Same base cost
     try testing.expectEqual(free_cost.cost, ent_cost.cost);
     // Enterprise margin should be lower
@@ -436,14 +436,14 @@ test "billing: enterprise margin is lower than free" {
 }
 
 test "billing: zero tokens = zero cost" {
-    const cost = try billing.actualCost("deepseek-chat", 0, 0, .free);
+    const cost = try billing.actualCost("deepseek-flash", .{ .input = 0, .output = 0 }, .free, null);
     try testing.expectEqual(@as(i64, 0), cost.cost);
     try testing.expectEqual(@as(i64, 0), cost.margin);
 }
 
 test "billing: expensive model costs more" {
-    const cheap = try billing.actualCost("deepseek-chat", 1000, 1000, .free);
-    const expensive = try billing.actualCost("claude-opus-4-6", 1000, 1000, .free);
+    const cheap = try billing.actualCost("deepseek-flash", .{ .input = 1000, .output = 1000 }, .free, null);
+    const expensive = try billing.actualCost("claude-opus-4-6", .{ .input = 1000, .output = 1000 }, .free, null);
     try testing.expect(expensive.cost > cheap.cost);
 }
 
@@ -452,7 +452,7 @@ test "billing: actualCost rejects unknown models (H10)" {
     // ($3 / $15 per million), wildly mispricing every cheap-provider
     // call against the same model name. Now it must error.
     try testing.expectError(error.UnknownModel,
-        billing.actualCost("nonexistent-model-xyz", 1000, 1000, .free));
+        billing.actualCost("nonexistent-model-xyz", .{ .input = 1000, .output = 1000 }, .free, null));
 }
 
 // ── 4. Models Tests ─────────────────────────────────────────
@@ -464,7 +464,7 @@ test "models: count is reasonable" {
 }
 
 test "models: pricing lookup for known model" {
-    const pricing = try models.getPricing("deepseek-chat");
+    const pricing = try models.getPricing("deepseek-flash");
     try testing.expect(pricing.input_ticks_per_million > 0);
     try testing.expect(pricing.output_ticks_per_million > 0);
 }
@@ -659,7 +659,7 @@ test "OIDC: JwksCache empty is stale" {
 
 test "billing: large token counts don't overflow" {
     // 1M tokens — should produce a valid positive result without overflow
-    const cost = try billing.actualCost("claude-opus-4-6", 1_000_000, 1_000_000, .free);
+    const cost = try billing.actualCost("claude-opus-4-6", .{ .input = 1_000_000, .output = 1_000_000 }, .free, null);
     try testing.expect(cost.cost > 0);
     try testing.expect(cost.margin > 0);
     try testing.expect(cost.margin < cost.cost); // margin < base cost
@@ -668,8 +668,8 @@ test "billing: large token counts don't overflow" {
 test "billing: estimation is always >= actual for same model" {
     // Estimate with max_tokens should be >= actual cost at max_tokens
     const max_tokens: u32 = 4096;
-    const est = billing.estimateCost("deepseek-chat", max_tokens);
-    const actual = try billing.actualCost("deepseek-chat", max_tokens / 2, max_tokens, .free);
+    const est = billing.estimateCost("deepseek-flash", max_tokens);
+    const actual = try billing.actualCost("deepseek-flash", .{ .input = max_tokens / 2, .output = max_tokens }, .free, null);
     // Estimation includes margin-like buffer, should be >= raw cost
     try testing.expect(est >= actual.cost);
 }
@@ -678,7 +678,7 @@ test "billing: all tiers produce valid margins" {
     const tiers = [_]types.DevTier{ .free, .hobby, .pro, .enterprise };
     var prev_margin: i64 = std.math.maxInt(i64);
     for (tiers) |tier| {
-        const cost = try billing.actualCost("deepseek-chat", 10000, 10000, tier);
+        const cost = try billing.actualCost("deepseek-flash", .{ .input = 10000, .output = 10000 }, tier, null);
         try testing.expect(cost.cost > 0);
         try testing.expect(cost.margin >= 0);
         try testing.expect(cost.margin <= prev_margin); // higher tier = lower margin
@@ -692,13 +692,13 @@ test "billing: unknown model returns error (H10 regression)" {
     // wildly overcharging some callers and undercharging others.
     // The contract is now exact-match-or-error.
     try testing.expectError(error.UnknownModel,
-        billing.actualCost("nonexistent-model", 1000, 1000, .free));
+        billing.actualCost("nonexistent-model", .{ .input = 1000, .output = 1000 }, .free, null));
 }
 
 test "billing: minimum reservation is 1000 ticks" {
     // Very cheap model with few tokens should still get minimum estimate
-    const est = billing.estimateCost("deepseek-chat", 1);
-    // At $0.28/1M, 1 token ≈ 0 ticks, but reservation floor is enforced in reserve()
+    const est = billing.estimateCost("deepseek-flash", 1);
+    // At $0.30/1M, 1 token ≈ 0 ticks, but reservation floor is enforced in reserve()
     try testing.expect(est >= 0); // estimateCost itself may return 0
 }
 
@@ -847,4 +847,10 @@ test "writeSignInResponse: negative balance keeps the minus sign and padding" {
     defer a.free(body);
     // Raw substring check: the exact zero-padded decimal the Go backend emitted.
     try testing.expect(std.mem.indexOf(u8, body, "\"credit_usd\":-0.0005,") != null);
+}
+
+test {
+    _ = @import("billing_tests.zig");
+    _ = @import("audio.zig");
+    _ = @import("vision.zig");
 }

@@ -37,7 +37,7 @@ pub fn handleSession(
     const req: SessionRequest = if (body.len == 0) .{} else (std.json.parseFromSlice(SessionRequest, allocator, body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return err(.bad_request)).value;
 
     const out_body = std.json.Stringify.valueAlloc(allocator, .{
-        .model = req.model orelse "gpt-realtime",
+        .model = req.model orelse "gpt-realtime-2.1",
         .voice = req.voice orelse "alloy",
     }, .{ .emit_null_optional_fields = false }) catch return err(.internal_server_error);
     defer allocator.free(out_body);

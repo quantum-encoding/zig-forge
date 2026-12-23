@@ -104,6 +104,7 @@ pub fn handleCore(
     }
 
     // Look up the model in the registry to find provider + pricing.
+    if (models_mod.rejection(req.model, io)) |refused| return refused;
     const model = models_mod.getModel(req.model) orelse {
         return errResp(.bad_request, "Model not found in registry; check /qai/v1/models");
     };
@@ -271,7 +272,7 @@ fn embedOpenAI(
 /// per-unit price, so cost is `input_ticks_per_million × tokens / 1M` plus
 /// the configured margin. All integer math (Batch 31 FLOAT-OBSESSION).
 fn costFromTokens(model: models_mod.Model, input_tokens: i64) struct { cost: i64, margin: i64 } {
-    const cost = @divTrunc(model.input_ticks_per_million * input_tokens, 1_000_000);
+    const cost = @import("billing.zig").tokenTicks(models_mod.ratesFor(model, 0, null), .{ .input = @intCast(std.math.clamp(input_tokens, 0, std.math.maxInt(u32))) });
     const margin = @divFloor(cost * model.margin_bps, 10000);
     return .{ .cost = cost, .margin = margin };
 }

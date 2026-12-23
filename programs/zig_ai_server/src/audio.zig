@@ -1,14 +1,15 @@
 // Audio endpoints — text-to-speech
 //
-//   POST /qai/v1/audio/tts   (OpenAI /v1/audio/speech)
+//   POST /qai/v1/audio/tts   (xAI /v1/tts, OpenAI /v1/audio/speech)
 //
 // Wire-compatible with the Go /qai/v1/audio/tts handler:
 //   request:  { model, text, voice?, format? }
 //   response: { audio_base64, format, size_bytes, model, cost_ticks, balance_after }
 //
-// OpenAI TTS is a clean JSON-in / audio-bytes-out call, so it's implemented
-// here directly (same staged-provider pattern as images.zig). ElevenLabs and
-// other speech providers return 501. STT, voice-clone, dub, and the other
+// Both are JSON-in / audio-bytes-out calls, implemented here directly (same
+// staged-provider pattern as images.zig). OpenAI's speech models stop on
+// 2027-01-06 with no successor on that endpoint; `grok-tts` costs the same per
+// character as tts-1. ElevenLabs and other speech providers return 501. STT, voice-clone, dub, and the other
 // ElevenLabs media endpoints need multipart/form-data uploads, which the
 // in-tree HTTP client doesn't support yet — they remain stubs.
 //
@@ -85,17 +86,44 @@ pub fn ttsCore(
     if (req.text.len == 0) return errResp(.bad_request, "text is required");
     if (req.text.len > MAX_TTS_TEXT) return errResp(.bad_request, "text too long");
 
+    if (models_mod.rejection(req.model, io)) |refused| return refused;
     const model = models_mod.getModel(req.model) orelse {
         return errResp(.bad_request, "Model not found in registry; check /qai/v1/models");
     };
-    if (!std.mem.eql(u8, model.provider, "OpenAI")) {
-        return errResp(.not_implemented, "TTS for this provider isn't wired up on the Zig server yet. Live: OpenAI (tts-1, tts-1-hd, gpt-4o-mini-tts). Use the Go gateway for ElevenLabs.");
-    }
+    if (!std.mem.eql(u8, model.category, "TTS")) return errResp(.bad_request, "not a speech model");
+    const provider: SpeechProvider = if (std.mem.eql(u8, model.provider, "OpenAI"))
+        .openai
+    else if (std.mem.eql(u8, model.provider, "xAI"))
+        .xai
+    else
+        return errResp(.not_implemented, "TTS for this provider isn't wired up on the Zig server yet.");
 
-    return speakOpenAI(allocator, environ_map, io, store, auth, ledger, req, model);
+    return speak(allocator, environ_map, io, store, auth, ledger, req, model, provider);
 }
 
-fn speakOpenAI(
+const SpeechProvider = enum { openai, xai };
+
+/// The provider's request body (caller frees). Caller-controlled strings go
+/// through std.json.Stringify.
+fn speechBody(allocator: std.mem.Allocator, provider: SpeechProvider, req: TtsRequest, format: []const u8) ![]u8 {
+    return switch (provider) {
+        .openai => std.json.Stringify.valueAlloc(allocator, .{
+            .model = req.model,
+            .input = req.text,
+            .voice = req.voice orelse "alloy",
+            .response_format = format,
+        }, .{}),
+        // https://docs.grok.com/developers/model-capabilities/audio/text-to-speech
+        .xai => std.json.Stringify.valueAlloc(allocator, .{
+            .text = req.text,
+            .voice_id = req.voice orelse "eve",
+            .language = "auto",
+            .output_format = .{ .codec = format },
+        }, .{}),
+    };
+}
+
+fn speak(
     allocator: std.mem.Allocator,
     environ_map: *const std.process.Environ.Map,
     io: ?std.Io,
@@ -104,13 +132,15 @@ fn speakOpenAI(
     ledger: ?*ledger_mod.Ledger,
     req: TtsRequest,
     model: models_mod.Model,
+    provider: SpeechProvider,
 ) Response {
-    const api_key = hs.ai.getApiKeyFromEnv(environ_map, "OPENAI_API_KEY") catch {
-        return errResp(.internal_server_error, "Server missing OPENAI_API_KEY");
-    };
+    const api_key = hs.ai.getApiKeyFromEnv(environ_map, switch (provider) {
+        .openai => "OPENAI_API_KEY",
+        .xai => "XAI_API_KEY",
+    }) catch return errResp(.internal_server_error, "Server missing the speech provider's API key");
 
     // Cost is known up-front from the character count.
-    const cost = ttsCost(model, req.text.len);
+    const cost = ttsCost(model, std.unicode.utf8CountCodepoints(req.text) catch req.text.len);
     const reserve_ticks = cost.cost + cost.margin;
 
     var reservation_id: ?u64 = null;
@@ -131,16 +161,7 @@ fn speakOpenAI(
     };
 
     const format = req.format orelse "mp3";
-    const voice = req.voice orelse "alloy";
-
-    // OpenAI /v1/audio/speech body. All caller-controlled strings escaped by
-    // std.json.Stringify (JSON-IN-FMT).
-    const request_body = std.json.Stringify.valueAlloc(allocator, .{
-        .model = req.model,
-        .input = req.text,
-        .voice = voice,
-        .response_format = format,
-    }, .{}) catch {
+    const request_body = speechBody(allocator, provider, req, format) catch {
         rollback(store, io, reservation_id);
         return errResp(.internal_server_error, "Failed to build provider request");
     };
@@ -163,15 +184,18 @@ fn speakOpenAI(
         .{ .name = "Authorization", .value = auth_header },
     };
 
-    var resp = http_client.post("https://api.openai.com/v1/audio/speech", &headers, request_body) catch {
+    var resp = http_client.post(switch (provider) {
+        .openai => "https://api.openai.com/v1/audio/speech",
+        .xai => "https://api.grok.com/v1/tts",
+    }, &headers, request_body) catch {
         rollback(store, io, reservation_id);
-        return errResp(.bad_gateway, "OpenAI TTS request failed");
+        return errResp(.bad_gateway, "Speech request failed");
     };
     defer resp.deinit();
 
     if (resp.status != .ok) {
         rollback(store, io, reservation_id);
-        return errResp(if (resp.status == .too_many_requests) .too_many_requests else .bad_gateway, "OpenAI rejected the TTS request");
+        return errResp(if (resp.status == .too_many_requests) .too_many_requests else .bad_gateway, "The provider rejected the speech request");
     }
 
     // Response body is the raw audio. Base64-encode for JSON transport.
@@ -1380,11 +1404,12 @@ pub fn sttCore(
     }
     if (req.audio_base64.len == 0) return errResp(.bad_request, "audio_base64 is required");
 
+    if (models_mod.rejection(req.model, io_handle)) |refused| return refused;
     const model = models_mod.getModel(req.model) orelse {
         return errResp(.bad_request, "Model not found in registry; check /qai/v1/models");
     };
     if (!std.mem.eql(u8, model.provider, "OpenAI")) {
-        return errResp(.not_implemented, "STT for this provider isn't wired up on the Zig server yet. Live: OpenAI (whisper-1, gpt-4o-transcribe, gpt-4o-mini-transcribe).");
+        return errResp(.not_implemented, "STT for this provider isn't wired up on the Zig server yet. Live: OpenAI (gpt-transcribe).");
     }
 
     // Decode the base64 audio.
@@ -1422,7 +1447,7 @@ fn transcribeOpenAI(
     // ~960 KB/min) and reserve at 2× for safety. Settled from the actual
     // reported duration / token usage after the call.
     const est_minutes: i64 = @max(1, @divTrunc(@as(i64, @intCast(audio.len)), 960_000));
-    const est = sttCost(model, est_minutes * 60, 0, 0);
+    const est = sttCost(model, est_minutes * 60_000, 0, 0);
     const reserve_ticks = (est.cost + est.margin) * 2;
 
     var reservation_id: ?u64 = null;
@@ -1445,7 +1470,9 @@ fn transcribeOpenAI(
     defer mp.deinit();
     mp.addField("model", req.model) catch return reserveFail(store, io, reservation_id);
     mp.addField("response_format", response_format) catch return reserveFail(store, io, reservation_id);
-    if (req.language) |lang| mp.addField("language", lang) catch return reserveFail(store, io, reservation_id);
+    // gpt-transcribe takes a list of languages and refuses the single field.
+    const language_field = if (std.mem.eql(u8, req.model, "gpt-transcribe")) "languages[]" else "language";
+    if (req.language) |lang| mp.addField(language_field, lang) catch return reserveFail(store, io, reservation_id);
     mp.addFile("file", filename, "application/octet-stream", audio) catch return reserveFail(store, io, reservation_id);
     const request_body = mp.finish() catch return reserveFail(store, io, reservation_id);
     defer allocator.free(request_body);
@@ -1484,7 +1511,10 @@ fn transcribeOpenAI(
         allocator.free(decoded.language);
     }
 
-    const cost = sttCost(model, decoded.duration_seconds_x1000, decoded.input_tokens, decoded.output_tokens);
+    // A reply that reports neither tokens nor a duration is billed by the
+    // estimate, not as free.
+    const duration_ms = if (decoded.duration_seconds_x1000 > 0) decoded.duration_seconds_x1000 else est_minutes * 60_000;
+    const cost = sttCost(model, duration_ms, decoded.input_tokens, decoded.output_tokens);
 
     var balance_after: i64 = 0;
     if (reservation_id) |rid| if (store) |s| {
@@ -1532,6 +1562,8 @@ fn decodeSttResponse(allocator: std.mem.Allocator, body: []const u8) !DecodedStt
             output_tokens: u32 = 0,
             prompt_tokens: u32 = 0,
             completion_tokens: u32 = 0,
+            /// Models billed by duration report it here.
+            seconds: f64 = 0,
         } = null,
     };
     const parsed = try std.json.parseFromSlice(Parsed, allocator, body, .{
@@ -1542,14 +1574,16 @@ fn decodeSttResponse(allocator: std.mem.Allocator, body: []const u8) !DecodedStt
 
     var in_t: u32 = 0;
     var out_t: u32 = 0;
+    var seconds = parsed.value.duration;
     if (parsed.value.usage) |u| {
+        if (u.seconds > 0) seconds = u.seconds;
         in_t = if (u.input_tokens > 0) u.input_tokens else u.prompt_tokens;
         out_t = if (u.output_tokens > 0) u.output_tokens else u.completion_tokens;
     }
     return .{
         .text = try allocator.dupe(u8, parsed.value.text),
         .language = try allocator.dupe(u8, parsed.value.language),
-        .duration_seconds_x1000 = @intFromFloat(parsed.value.duration * 1000.0),
+        .duration_seconds_x1000 = @intFromFloat(@ceil(std.math.clamp(seconds, 0, 1_000_000) * 1000.0)),
         .input_tokens = in_t,
         .output_tokens = out_t,
     };
@@ -1607,9 +1641,48 @@ fn errResp(status: http.Status, message: []const u8) Response {
     return switch (status) {
         .bad_request => .{ .status = .bad_request, .body = "{\"error\":\"invalid_request\",\"message\":\"TTS request rejected\"}" },
         .payment_required => .{ .status = .payment_required, .body = "{\"error\":\"insufficient_balance\",\"message\":\"Account balance is too low for this TTS request\"}" },
-        .not_implemented => .{ .status = .not_implemented, .body = "{\"error\":\"provider_not_implemented\",\"message\":\"TTS for this provider isn't wired up on the Zig server yet. Live: OpenAI tts-1/tts-1-hd/gpt-4o-mini-tts.\"}" },
+        .not_implemented => .{ .status = .not_implemented, .body = "{\"error\":\"provider_not_implemented\",\"message\":\"TTS for this provider isn't wired up on the Zig server yet. Live: grok-tts, and OpenAI tts-1/tts-1-hd/gpt-4o-mini-tts until 2027-01-06.\"}" },
         .too_many_requests => .{ .status = .too_many_requests, .body = "{\"error\":\"rate_limited\",\"message\":\"Provider rate limit exceeded\"}" },
         .bad_gateway => .{ .status = .bad_gateway, .body = "{\"error\":\"provider_error\",\"message\":\"TTS provider request failed\"}" },
         else => .{ .status = .internal_server_error, .body = "{\"error\":\"internal\",\"message\":\"TTS request failed\"}" },
     };
+}
+
+test "speech request bodies: OpenAI's and xAI's field names" {
+    const a = std.testing.allocator;
+    const req: TtsRequest = .{ .model = "grok-tts", .text = "Say \"hi\"" };
+    const xai = try speechBody(a, .xai, req, "mp3");
+    defer a.free(xai);
+    // https://docs.grok.com/developers/model-capabilities/audio/text-to-speech
+    try std.testing.expectEqualStrings(
+        \\{"text":"Say \"hi\"","voice_id":"eve","language":"auto","output_format":{"codec":"mp3"}}
+    , xai);
+    const openai = try speechBody(a, .openai, .{ .model = "tts-1", .text = "hi", .voice = "nova" }, "wav");
+    defer a.free(openai);
+    try std.testing.expectEqualStrings(
+        \\{"model":"tts-1","input":"hi","voice":"nova","response_format":"wav"}
+    , openai);
+}
+
+test "speech cost: $15 per million characters on grok-tts, as on tts-1" {
+    const grok = ttsCost(models_mod.getModel("grok-tts").?, 2_000);
+    try std.testing.expectEqual(300_000_000, grok.cost); // $0.03
+    try std.testing.expectEqual(grok.cost, ttsCost(models_mod.getModel("tts-1").?, 2_000).cost);
+}
+
+test "transcription cost: by the duration the reply reports, in its usage or beside the text" {
+    const a = std.testing.allocator;
+    // The Duration Usage variant of https://github.com/openai/openai-openapi
+    for ([_][]const u8{
+        "{\"text\":\"hello\",\"usage\":{\"type\":\"duration\",\"seconds\":90}}",
+        "{\"text\":\"hello\",\"duration\":90}",
+    }) |body| {
+        const decoded = try decodeSttResponse(a, body);
+        defer a.free(decoded.text);
+        defer a.free(decoded.language);
+        try std.testing.expectEqual(90_000, decoded.duration_seconds_x1000);
+        // 1.5 minutes at $0.0045.
+        const cost = sttCost(models_mod.getModel("gpt-transcribe").?, decoded.duration_seconds_x1000, decoded.input_tokens, decoded.output_tokens);
+        try std.testing.expectEqual(67_500_000, cost.cost);
+    }
 }

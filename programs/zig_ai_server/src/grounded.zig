@@ -10,7 +10,8 @@
 //               supports[], cost_ticks, balance_after }
 //
 // Cost model (premium search): billed per EXECUTED query —
-// googleGroundedCostPerQueryUSD ($0.035) × len(web_search_queries). A single
+// $0.014 (Google: "$14 per 1,000 requests" on Gemini 3 and newer,
+// https://ai.google.dev/gemini-api/docs/pricing) × len(web_search_queries). A single
 // prompt may fire 0 (no grounding needed → free), 1, or several queries; we
 // bill the actual count, matching how Google bills us. We reserve a
 // pessimistic 3-query ceiling up-front and settle to the actual count after
@@ -31,10 +32,10 @@ const ledger_mod = @import("ledger.zig");
 const Response = router.Response;
 
 const TICKS_PER_USD: i64 = 10_000_000_000;
-// $0.035 per executed query.
-const COST_PER_QUERY_TICKS: i64 = 350_000_000;
-const GROUNDED_MODEL = "gemini-2.5-flash";
-const GROUNDED_MODEL_BILLING = "gemini-2.5-flash-grounded";
+// $0.014 per executed query.
+const COST_PER_QUERY_TICKS: i64 = 140_000_000;
+const GROUNDED_MODEL = "gemini-3.5-flash-lite";
+const GROUNDED_MODEL_BILLING = "gemini-3.5-flash-lite-grounded";
 const MAX_OUTPUT_TOKENS: u32 = 2048;
 
 const GoogleRequest = struct {

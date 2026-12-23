@@ -65,16 +65,16 @@ pub fn generateCore(
 
     const model = p.model orelse DEFAULT_MODEL;
     const duration = p.duration_seconds orelse 8;
+    if (models_mod.rejection(model, io)) |refused| return refused;
 
     const api_key = hs.ai.getApiKeyFromEnv(env, "GEMINI_API_KEY") catch
         return errStatus(.service_unavailable, "video generation not configured (GEMINI_API_KEY unset)");
 
     // Cost: per-second from the registry × duration.
-    const reg = models_mod.getModel(model);
-    const per_sec: i64 = if (reg) |m| m.per_unit_ticks else 4_000_000_000; // $0.40/s default
-    const margin_bps: i64 = if (reg) |m| m.margin_bps else 2500;
-    const cost = per_sec * @as(i64, duration);
-    const margin = @divFloor(cost * margin_bps, 10000);
+    const reg = models_mod.getModel(model) orelse return errStatus(.bad_request, "unknown model");
+    if (reg.per_unit_ticks <= 0) return errStatus(.bad_request, "not a video model");
+    const cost = reg.per_unit_ticks * @as(i64, duration);
+    const margin = @divFloor(cost * reg.margin_bps, 10000);
 
     var reservation_id: ?u64 = null;
     if (st) |s| if (au) |auth| {

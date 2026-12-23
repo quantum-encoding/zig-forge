@@ -32,7 +32,7 @@ test "billing: overflow safety — expensive model at max tokens" {
     // Claude Opus 4.6 is in the registry. The arithmetic chain
     // we're guarding against is independent of which expensive
     // model we pick.
-    const cost = try billing.actualCost("claude-opus-4-6", 1_000_000, 1_000_000, .free);
+    const cost = try billing.actualCost("claude-opus-4-6", .{ .input = 1_000_000, .output = 1_000_000 }, .free, null);
     try testing.expect(cost.cost > 0); // Must not overflow to negative
     try testing.expect(cost.margin > 0);
     try testing.expect(cost.margin < cost.cost); // Margin < base cost
@@ -44,23 +44,23 @@ test "billing: estimateCost doesn't overflow at max_tokens_cap" {
 }
 
 test "billing: zero tokens produces zero cost" {
-    const cost = try billing.actualCost("claude-sonnet-4-6", 0, 0, .free);
+    const cost = try billing.actualCost("claude-sonnet-4-6", .{ .input = 0, .output = 0 }, .free, null);
     try testing.expectEqual(@as(i64, 0), cost.cost);
     try testing.expectEqual(@as(i64, 0), cost.margin);
 }
 
 test "billing: single token produces non-zero cost for expensive models" {
-    const cost = try billing.actualCost("claude-opus-4-6", 1, 1, .free);
+    const cost = try billing.actualCost("claude-opus-4-6", .{ .input = 1, .output = 1 }, .free, null);
     try testing.expect(cost.cost > 0);
 }
 
 test "billing: calculateCap with zero balance returns null" {
-    const cap = try billing.calculateCap("deepseek-chat", 4096, 10, 0, .free);
+    const cap = try billing.calculateCap("deepseek-flash", 4096, 10, 0, .free);
     try testing.expect(cap == null);
 }
 
 test "billing: calculateCap with negative balance returns null" {
-    const cap = try billing.calculateCap("deepseek-chat", 4096, 10, -1000, .free);
+    const cap = try billing.calculateCap("deepseek-flash", 4096, 10, -1000, .free);
     try testing.expect(cap == null);
 }
 
@@ -93,7 +93,7 @@ test "billing: margin decreases with better tier" {
     const tiers = [_]types.DevTier{ .free, .hobby, .pro, .enterprise };
     var prev_total: i64 = std.math.maxInt(i64);
     for (tiers) |tier| {
-        const cost = try billing.actualCost("deepseek-chat", 10000, 10000, tier);
+        const cost = try billing.actualCost("deepseek-flash", .{ .input = 10000, .output = 10000 }, tier, null);
         const total = cost.cost + cost.margin;
         try testing.expect(total <= prev_total); // Better tier = lower total
         prev_total = total;
@@ -323,7 +323,7 @@ test "billing: reserveWithCap produces valid reservation" {
     const auth = fx.authContext();
     const result = try billing.reserveWithCap(
         &fx.store, fx.io(), &auth,
-        "deepseek-chat", 8192, 100, "/qai/v1/chat",
+        "deepseek-flash", 8192, 100, "/qai/v1/chat",
     );
 
     try testing.expect(result.reservation_id > 0);

@@ -120,15 +120,14 @@ const Tool = struct {
 pub const ProviderInfo = struct {
     provider: hs.ai.Provider,
     env_var: []const u8,
-    default_model: []const u8,
 };
 
 const providers = [_]ProviderInfo{
-    .{ .provider = .claude, .env_var = "ANTHROPIC_API_KEY", .default_model = "claude-sonnet-4-6-20250929" },
-    .{ .provider = .deepseek, .env_var = "DEEPSEEK_API_KEY", .default_model = "deepseek-chat" },
-    .{ .provider = .gemini, .env_var = "GEMINI_API_KEY", .default_model = "gemini-2.5-flash" },
-    .{ .provider = .grok, .env_var = "XAI_API_KEY", .default_model = "grok-3-mini" },
-    .{ .provider = .openai, .env_var = "OPENAI_API_KEY", .default_model = "gpt-4.1-mini" },
+    .{ .provider = .claude, .env_var = "ANTHROPIC_API_KEY" },
+    .{ .provider = .deepseek, .env_var = "DEEPSEEK_API_KEY" },
+    .{ .provider = .gemini, .env_var = "GEMINI_API_KEY" },
+    .{ .provider = .grok, .env_var = "XAI_API_KEY" },
+    .{ .provider = .openai, .env_var = "OPENAI_API_KEY" },
 };
 
 /// Resolve the route for a model: explicit provider override → models.csv registry → prefix match.
@@ -244,6 +243,8 @@ fn handleCore(
             ,
         };
     }
+
+    if (models_mod.rejection(chat_req.model, io)) |refused| return refused;
 
     // ── Provider Routing ──────────────────────────────────
     // 1. If request has explicit "provider" field → route by provider name
@@ -424,19 +425,15 @@ fn handleCore(
                 const result = billing.reserveWithCap(
                     s, io_handle, a, chat_req.model,
                     config.max_tokens, input_estimate, "/qai/v1/chat",
-                ) catch {
-                    return .{
-                        .status = .payment_required,
-                        .body =
-                        \\{"error":"insufficient_balance","message":"Not enough balance for this request"}
-                        ,
-                    };
-                };
+                ) catch |err| return billing.reserveError(err);
                 reservation_id = result.reservation_id;
                 config.max_tokens = result.capped_max_tokens;
             }
         }
     }
+
+    // The hour a request is sent can decide its price.
+    const sent_ms: ?i64 = if (io) |io_handle| types.nowMs(io_handle) else null;
 
     // Call the AI provider
     var response = if (context_messages.items.len > 0)
@@ -452,32 +449,21 @@ fn handleCore(
         };
     defer response.deinit();
 
-    // COMMIT billing with actual token usage. H10: actualCost can
-    // return error.UnknownModel — we treat that as "skip the ledger
-    // row" rather than guess a price for the permanent financial
-    // record. The upstream handler should already have rejected the
-    // request via getPricing; the catch is defense-in-depth.
+    // One charge for the balance, the ledger and the response.
     const tier = if (auth) |a| a.account.tier else types.DevTier.free;
-    if (reservation_id) |rid| if (store) |s| if (io) |io_handle| {
-        billing.commit(s, io_handle, rid, chat_req.model, response.usage.input_tokens, response.usage.output_tokens, tier);
+    const tokens = billing.Tokens.fromUsage(response.usage).orEstimate(body.len, response.message.content.len);
+    const charge: ?billing.Charge = billing.actualCost(chat_req.model, tokens, tier, sent_ms) catch null;
+    if (reservation_id) |rid| if (store) |s| if (io) |io_handle| billing.commit(s, io_handle, rid, charge);
+
+    if (ledger) |l| if (io) |io_handle| if (charge) |bill| {
+        const acct_id = if (auth) |a| a.account.id.slice() else "anonymous";
+        const key_pfx = if (auth) |a| a.key.prefix.slice() else "none";
+        const bal = if (auth) |a| a.account.balance_ticks else 0;
+        l.recordBilling(io_handle, acct_id, key_pfx, bill.cost, bill.margin, bal, "/qai/v1/chat", chat_req.model, tokens.input, tokens.output, 0);
     };
 
-    if (ledger) |l| if (io) |io_handle| {
-        if (billing.actualCost(chat_req.model, response.usage.input_tokens, response.usage.output_tokens, tier)) |bill| {
-            const acct_id = if (auth) |a| a.account.id.slice() else "anonymous";
-            const key_pfx = if (auth) |a| a.key.prefix.slice() else "none";
-            const bal = if (auth) |a| a.account.balance_ticks else 0;
-            l.recordBilling(io_handle, acct_id, key_pfx, bill.cost, bill.margin, bal, "/qai/v1/chat", chat_req.model, response.usage.input_tokens, response.usage.output_tokens, 0);
-        } else |_| {}
-    };
-
-    // Build JSON response (matches quantum-sdk ChatResponse). Audit
-    // M5: the response advertises `cost_ticks` to the client and the
-    // previous implementation always computed it at the .free tier
-    // margin, which disagreed with the actual amount we billed for
-    // any paying caller. Pass the caller's tier so the dashboard
-    // number matches the ledger row.
-    const response_json = buildResponse(allocator, &response, chat_req.model, tier) catch {
+    // Matches quantum-sdk ChatResponse.
+    const response_json = buildResponse(allocator, &response, chat_req.model, tokens, if (charge) |bill| bill.total() else 0) catch {
         return .{
             .status = .internal_server_error,
             .body =
@@ -496,13 +482,13 @@ fn buildResponse(
     allocator: std.mem.Allocator,
     response: *hs.ai.AIResponse,
     model: []const u8,
-    tier: types.DevTier,
+    tokens: billing.Tokens,
+    ticks: i64,
 ) ![]u8 {
     const escaped_content = try jsonEscape(allocator, response.message.content);
     defer allocator.free(escaped_content);
 
     const stop_reason = response.metadata.stop_reason orelse "end_turn";
-    const ticks = costTicks(response, model, tier);
 
     // Build tool_calls array if present
     var tool_calls_json: []u8 = "";
@@ -530,32 +516,20 @@ fn buildResponse(
     defer if (tool_calls_alloc) allocator.free(tool_calls_json);
 
     return std.fmt.allocPrint(allocator,
-        \\{{"id":"{s}","model":"{s}","content":[{{"type":"text","text":"{s}"}}],"usage":{{"input_tokens":{d},"output_tokens":{d},"cost_ticks":{d}}},"stop_reason":"{s}","cost_ticks":{d}{s}}}
+        \\{{"id":"{s}","model":"{s}","content":[{{"type":"text","text":"{s}"}}],"usage":{{"input_tokens":{d},"output_tokens":{d},"cache_read_tokens":{d},"cache_write_tokens":{d},"cost_ticks":{d}}},"stop_reason":"{s}","cost_ticks":{d}{s}}}
     , .{
         response.message.id,
         model,
         escaped_content,
-        response.usage.input_tokens,
-        response.usage.output_tokens,
+        tokens.input,
+        tokens.output,
+        tokens.cache_read,
+        tokens.cache_write,
         ticks,
         stop_reason,
         ticks,
         tool_calls_json,
     });
-}
-
-fn costTicks(response: *hs.ai.AIResponse, model: []const u8, tier: types.DevTier) i64 {
-    // Audit M5: the response echoes cost_ticks back to the client.
-    // The internal billing path uses the caller's tier; the previous
-    // implementation hard-coded `.free` here so the response advertised
-    // the wrong margin for any paying tier. Now takes the same tier as
-    // the billing.commit / ledger row above so the numbers agree.
-    //
-    // H10 display-only fallback: if the model isn't in the pricing
-    // registry (which should be impossible — getPricing already
-    // rejected the request upstream) return 0 instead of guessing.
-    const cost = billing.actualCost(model, response.usage.input_tokens, response.usage.output_tokens, tier) catch return 0;
-    return cost.cost + cost.margin;
 }
 
 pub fn jsonEscape(allocator: std.mem.Allocator, input: []const u8) ![]u8 {

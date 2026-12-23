@@ -151,7 +151,7 @@ test "integration: reserve deducts balance, commit finalizes" {
         &fx.store,
         fx.io(),
         &auth,
-        "deepseek-chat",
+        "deepseek-flash",
         1000, // requested max_tokens
         50, // estimated input tokens
         "/qai/v1/chat",
@@ -165,7 +165,7 @@ test "integration: reserve deducts balance, commit finalizes" {
 
     // Commit with actual usage (lower than reserved)
     billing.commit(&fx.store, fx.io(), result.reservation_id,
-        "deepseek-chat", 50, 100, .free);
+        try billing.actualCost("deepseek-flash", .{ .input = 50, .output = 100 }, .free, null));
 
     // Balance should be refunded for the unused portion
     const after_commit = fx.store.accounts.getPtr(fx.account_id).?.balance_ticks;
@@ -222,7 +222,7 @@ test "integration: dynamic capping reduces max_tokens when balance is low" {
     const auth = fx.authContext();
     const result = try billing.reserveWithCap(
         &fx.store, fx.io(), &auth,
-        "deepseek-chat", 64000, 10, "/qai/v1/chat", // request huge max_tokens
+        "deepseek-flash", 64000, 10, "/qai/v1/chat", // request huge max_tokens
     );
 
     // Capped to what the balance can afford, not the requested 64000

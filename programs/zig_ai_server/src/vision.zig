@@ -31,6 +31,7 @@ const hs = @import("http-sentinel");
 const json_util = @import("json.zig");
 const router = @import("router.zig");
 const models_mod = @import("models.zig");
+const billing = @import("billing.zig");
 const store_mod = @import("store/store.zig");
 const types = @import("store/types.zig");
 const ledger_mod = @import("ledger.zig");
@@ -114,6 +115,7 @@ fn handle(
     const profile = parseProfile(req.profile) orelse default_profile;
     const model = if (req.model) |m| (if (m.len > 0) m else DEFAULT_MODEL) else DEFAULT_MODEL;
 
+    if (models_mod.rejection(model, io)) |refused| return refused;
     const registry_model = models_mod.getModel(model) orelse {
         return errResp(.bad_request, "Model not found in registry; check /qai/v1/models");
     };
@@ -156,9 +158,9 @@ fn callOpenAI(
     // Pre-flight: an image is worth a lot of input tokens; estimate high so
     // under-funded callers are rejected before we burn provider quota. The
     // reservation absorbs the delta; exact cost settled from reported usage.
-    const est_input_tokens: i64 = 2000 + @as(i64, @intCast(prompt.len / 4));
-    const est_output_tokens: i64 = 1500; // structured JSON reply
-    const est = costFromTokens(registry_model, est_input_tokens, est_output_tokens);
+    const est_input_tokens: u32 = 2000 +| billing.estimateInputTokens(prompt.len);
+    const est_output_tokens: u32 = 1500; // structured JSON reply
+    const est = costFromTokens(registry_model, .{ .input = est_input_tokens, .output = est_output_tokens });
     const estimate_ticks = est.cost + est.margin;
 
     var reservation_id: ?u64 = null;
@@ -218,7 +220,7 @@ fn callOpenAI(
     };
     defer allocator.free(decoded.content);
 
-    const cost = costFromTokens(registry_model, @intCast(decoded.input_tokens), @intCast(decoded.output_tokens));
+    const cost = costFromTokens(registry_model, decoded.tokens);
 
     var balance_after: i64 = 0;
     if (reservation_id) |rid| if (store) |s| if (io) |io_handle| {
@@ -231,7 +233,7 @@ fn callOpenAI(
     if (ledger) |l| if (io) |io_handle| {
         const acct_id = if (auth) |a| a.account.id.slice() else "anonymous";
         const key_pfx = if (auth) |a| a.key.prefix.slice() else "none";
-        l.recordBilling(io_handle, acct_id, key_pfx, cost.cost, cost.margin, balance_after, endpointPath(profile), model, decoded.input_tokens, decoded.output_tokens, 0);
+        l.recordBilling(io_handle, acct_id, key_pfx, cost.cost, cost.margin, balance_after, endpointPath(profile), model, decoded.tokens.input, decoded.tokens.output, 0);
     };
 
     const out = buildResponseJson(allocator, decoded.content, model, cost.cost + cost.margin, balance_after) catch {
@@ -242,10 +244,8 @@ fn callOpenAI(
 
 // ── Billing ──────────────────────────────────────────────────────────
 
-fn costFromTokens(model: models_mod.Model, input_tokens: i64, output_tokens: i64) struct { cost: i64, margin: i64 } {
-    const in_ticks = @divTrunc(model.input_ticks_per_million * input_tokens, 1_000_000);
-    const out_ticks = @divTrunc(model.output_ticks_per_million * output_tokens, 1_000_000);
-    const cost = in_ticks + out_ticks;
+fn costFromTokens(model: models_mod.Model, tokens: billing.Tokens) struct { cost: i64, margin: i64 } {
+    const cost = billing.tokenTicks(models_mod.ratesFor(model, tokens.input, null), tokens);
     const margin = @divFloor(cost * model.margin_bps, 10000);
     return .{ .cost = cost, .margin = margin };
 }
@@ -344,39 +344,23 @@ fn buildOpenAIBody(allocator: std.mem.Allocator, model: []const u8, prompt: []co
 
 const DecodedChat = struct {
     content: []u8, // owned
-    input_tokens: u32,
-    output_tokens: u32,
+    tokens: billing.Tokens,
 };
 
 fn decodeChatResponse(allocator: std.mem.Allocator, body: []const u8) !DecodedChat {
-    const Parsed = struct {
-        choices: []const struct {
-            message: struct {
-                content: ?[]const u8 = null,
-            },
-        },
-        usage: ?struct {
-            prompt_tokens: u32 = 0,
-            completion_tokens: u32 = 0,
-        } = null,
-    };
-    const parsed = try std.json.parseFromSlice(Parsed, allocator, body, .{
-        .ignore_unknown_fields = true,
-        .allocate = .alloc_always,
-    });
+    const common = hs.ai.common;
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{});
     defer parsed.deinit();
-
-    if (parsed.value.choices.len == 0) return error.NoChoices;
-    const raw = parsed.value.choices[0].message.content orelse "";
-    const content = try allocator.dupe(u8, raw);
-
-    var in_t: u32 = 0;
-    var out_t: u32 = 0;
-    if (parsed.value.usage) |u| {
-        in_t = u.prompt_tokens;
-        out_t = u.completion_tokens;
-    }
-    return .{ .content = content, .input_tokens = in_t, .output_tokens = out_t };
+    const root = common.jsonObject(parsed.value) orelse return error.InvalidResponse;
+    const choices = common.jsonGetArray(root, "choices") orelse return error.NoChoices;
+    if (choices.len == 0) return error.NoChoices;
+    const choice = common.jsonObject(choices[0]) orelse return error.InvalidResponse;
+    const message = common.jsonGetObject(choice, "message") orelse return error.InvalidResponse;
+    const text = common.jsonGetString(message, "content") orelse "";
+    return .{
+        .content = try allocator.dupe(u8, text),
+        .tokens = billing.Tokens.fromChatCompletion(root).orEstimate(0, text.len),
+    };
 }
 
 // ── Response assembly ────────────────────────────────────────────────
@@ -605,4 +589,18 @@ fn errResp(status: http.Status, message: []const u8) Response {
         .bad_gateway => .{ .status = .bad_gateway, .body = "{\"error\":\"provider_error\",\"message\":\"Vision provider request failed\"}" },
         else => .{ .status = .internal_server_error, .body = "{\"error\":\"internal\",\"message\":\"Vision request failed\"}" },
     };
+}
+
+test "vision cost: cached input at its own rate, and no usage is not free" {
+    const a = std.testing.allocator;
+    const reply = try decodeChatResponse(a,
+        \\{"choices":[{"message":{"content":"{}"}}],"usage":{"prompt_tokens":2000,"completion_tokens":100,"total_tokens":2100,"prompt_tokens_details":{"cached_tokens":1024}}}
+    );
+    defer a.free(reply.content);
+    // GPT-5.4 mini: 976 x $0.75 + 1024 x $0.075 + 100 x $4.50 = 1258.8 millionths.
+    const mini = models_mod.getModel(DEFAULT_MODEL).?;
+    try std.testing.expectEqual(12_588_000, costFromTokens(mini, reply.tokens).cost);
+    const silent = try decodeChatResponse(a, "{\"choices\":[{\"message\":{\"content\":\"{}\"}}]}");
+    defer a.free(silent.content);
+    try std.testing.expect(costFromTokens(mini, silent.tokens).cost > 0);
 }

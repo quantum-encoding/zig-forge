@@ -25,7 +25,7 @@ const ledger_mod = @import("ledger.zig");
 const router = @import("router.zig");
 const Response = router.Response;
 
-const DEFAULT_MODEL = "gpt-4.1-mini";
+const DEFAULT_MODEL = "gpt-6-luna";
 const MAX_STEPS: usize = 50;
 const STEP_MAX_TOKENS: u32 = 2048;
 
@@ -70,6 +70,11 @@ pub fn executeCore(
         if (step.prompt.len == 0) continue;
         const model = step.model orelse DEFAULT_MODEL;
 
+        if (@import("models.zig").rejection(model, io) != null) {
+            outputs.append(a, .{ .index = @intCast(i), .model = model, .text = "[skipped: unknown or retired model]", .input_tokens = 0, .output_tokens = 0 }) catch break;
+            continue;
+        }
+
         const provider_info = chat.resolveProvider(model) orelse {
             outputs.append(a, .{ .index = @intCast(i), .model = model, .text = "[skipped: unknown provider]", .input_tokens = 0, .output_tokens = 0 }) catch break;
             continue;
@@ -102,26 +107,24 @@ pub fn executeCore(
         var config = hs.ai.RequestConfig{ .model = model, .max_tokens = STEP_MAX_TOKENS };
         if (step.system_prompt) |sp| config.system_prompt = sp;
 
+        const sent_ms = types.nowMs(io);
         const response = client.sendMessage(step.prompt, config) catch {
             if (reservation_id) |rid| if (st) |s| s.rollbackReservation(io, rid);
             outputs.append(a, .{ .index = @intCast(i), .model = model, .text = "[error: provider call failed]", .input_tokens = 0, .output_tokens = 0 }) catch break;
             continue;
         };
 
-        const in_t = response.usage.input_tokens;
-        const out_t = response.usage.output_tokens;
-        if (reservation_id) |rid| if (st) |s| if (au) |auth| {
-            billing.commit(s, io, rid, model, in_t, out_t, auth.account.tier);
-        };
+        const tokens = billing.Tokens.fromUsage(response.usage).orEstimate(step.prompt.len, response.message.content.len);
+        const charge: ?billing.Charge = if (au) |auth| billing.actualCost(model, tokens, auth.account.tier, sent_ms) catch null else null;
+        if (reservation_id) |rid| if (st) |s| billing.commit(s, io, rid, charge);
         if (lg) |l| if (au) |auth| {
             var bal: i64 = 0;
             if (st) |s| if (s.getAccount(auth.account.id.slice())) |acct| {
                 bal = acct.balance_ticks;
             };
-            const cost = billing.actualCost(model, in_t, out_t, auth.account.tier) catch null;
-            if (cost) |c| {
+            if (charge) |c| {
                 total_cost += c.cost + c.margin;
-                l.recordBilling(io, auth.account.id.slice(), auth.key.prefix.slice(), c.cost, c.margin, bal, "workflow/execute", model, in_t, out_t, 0);
+                l.recordBilling(io, auth.account.id.slice(), auth.key.prefix.slice(), c.cost, c.margin, bal, "workflow/execute", model, tokens.input, tokens.output, 0);
             }
         };
 
@@ -129,8 +132,8 @@ pub fn executeCore(
             .index = @intCast(i),
             .model = model,
             .text = a.dupe(u8, response.message.content) catch "",
-            .input_tokens = in_t,
-            .output_tokens = out_t,
+            .input_tokens = tokens.input,
+            .output_tokens = tokens.output,
         }) catch break;
     }
 

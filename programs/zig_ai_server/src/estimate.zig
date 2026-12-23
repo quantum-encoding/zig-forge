@@ -76,7 +76,7 @@ pub fn handle(
     // Price via the registry with the account tier's margin. Unknown model →
     // fail-closed pessimistic ceiling.
     const ticks: i64 = blk: {
-        const c = billing.actualCost(req.model, input_tokens, output_tokens, auth.account.tier) catch
+        const c = billing.actualCost(req.model, .{ .input = input_tokens, .output = output_tokens }, auth.account.tier, null) catch
             break :blk UNKNOWN_MODEL_PESSIMISTIC_TICKS;
         break :blk c.cost + c.margin;
     };

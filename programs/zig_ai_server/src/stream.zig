@@ -45,8 +45,7 @@ const StreamCtx = struct {
     total_text_bytes: usize = 0,
     /// Token counts reported by the provider on the `message_stop`
     /// event. Zero if the provider didn't report.
-    reported_input_tokens: u32 = 0,
-    reported_output_tokens: u32 = 0,
+    reported: billing.Tokens = .{},
     errored: bool = false,
 };
 
@@ -96,8 +95,7 @@ fn streamEventCallback(event: hs.ai.common.StreamEvent, context: ?*anyopaque) bo
             // Capture authoritative token counts for the post-stream
             // billing commit. Zero means the provider didn't report
             // on this event; we'll fall back to byte estimation.
-            if (ms.input_tokens > 0) ctx.reported_input_tokens = ms.input_tokens;
-            if (ms.output_tokens > 0) ctx.reported_output_tokens = ms.output_tokens;
+            ctx.reported = .fromUsage(ms.usage);
         },
         // Tool-call events are not surfaced on the legacy
         // `/qai/v1/chat/stream` contract; the agent endpoint owns
@@ -164,6 +162,11 @@ fn handleStreamCore(
     };
     defer parsed.deinit();
     const chat_req = parsed.value;
+
+    if (@import("models.zig").refusal(chat_req.model, io)) |reason| {
+        sendSseError(request, reason);
+        return;
+    }
 
     // Resolve provider
     const provider_info = chat_mod.resolveProvider(chat_req.model) orelse {
@@ -243,8 +246,8 @@ fn handleStreamCore(
         const result = billing.reserveWithCap(
             s, io_handle, a, chat_req.model,
             config.max_tokens, input_estimate, "/qai/v1/chat/stream",
-        ) catch {
-            sendSseError(request, "insufficient balance");
+        ) catch |err| {
+            sendSseError(request, if (err == error.UnknownModel) "model has no price here" else "insufficient balance");
             return;
         };
         reservation_id = result.reservation_id;
@@ -292,6 +295,7 @@ fn handleStreamCore(
         .allocator = allocator,
     };
 
+    const sent_ms: ?i64 = if (io) |io_handle| types.nowMs(io_handle) else null;
     const stream_failed = blk: {
         client.sendMessageStreamingWithEventsAndContext(
             prompt,
@@ -303,20 +307,9 @@ fn handleStreamCore(
         break :blk false;
     };
 
-    // Reconcile the final token counts. Prefer provider-reported,
-    // fall back to byte-count estimation. The input estimate from
-    // the request body is used only if the provider didn't report
-    // one (some providers only emit usage on the very last SSE
-    // event which our event-stream parser may miss).
-    const body_input_estimate = billing.estimateInputTokens(body.len);
-    const final_input_tokens: u32 = if (stream_ctx.reported_input_tokens > 0)
-        stream_ctx.reported_input_tokens
-    else
-        body_input_estimate;
-    const final_output_tokens: u32 = if (stream_ctx.reported_output_tokens > 0)
-        stream_ctx.reported_output_tokens
-    else
-        @intCast(@max(stream_ctx.total_text_bytes / 4, 1));
+    // What the provider reported; a count it left out is estimated from the
+    // size of the text.
+    const tokens = stream_ctx.reported.orEstimate(body.len, @max(stream_ctx.total_text_bytes, 4));
 
     if (stream_failed) {
         // Provider call errored out — refund the reservation and
@@ -334,19 +327,14 @@ fn handleStreamCore(
     // Commit billing exactly once for the whole stream lifecycle.
     if (reservation_id) |rid| if (store) |s| if (io) |io_handle| {
         const tier = if (auth) |a| a.account.tier else types.DevTier.free;
-        billing.commit(s, io_handle, rid, chat_req.model, final_input_tokens, final_output_tokens, tier);
-        if (ledger) |l| {
-            // H10: actualCost can fail for unknown models. We skip
-            // the ledger row rather than guessing a price — the
-            // upstream handler should have rejected the request, but
-            // this branch is defense-in-depth.
-            if (billing.actualCost(chat_req.model, final_input_tokens, final_output_tokens, tier)) |bill| {
-                l.recordBilling(io_handle, if (auth) |a| a.account.id.slice() else "anonymous",
-                    if (auth) |a| a.key.prefix.slice() else "none", bill.cost, bill.margin,
-                    if (auth) |a| a.account.balance_ticks else 0,
-                    "/qai/v1/chat/stream", chat_req.model, final_input_tokens, final_output_tokens, 0);
-            } else |_| {}
-        }
+        const charge: ?billing.Charge = billing.actualCost(chat_req.model, tokens, tier, sent_ms) catch null;
+        billing.commit(s, io_handle, rid, charge);
+        if (ledger) |l| if (charge) |bill| {
+            l.recordBilling(io_handle, if (auth) |a| a.account.id.slice() else "anonymous",
+                if (auth) |a| a.key.prefix.slice() else "none", bill.cost, bill.margin,
+                if (auth) |a| a.account.balance_ticks else 0,
+                "/qai/v1/chat/stream", chat_req.model, tokens.input, tokens.output, 0);
+        };
     };
 
     // Emit usage event. Stream directly through Stringify — both
@@ -354,8 +342,10 @@ fn handleStreamCore(
     // hand-formatted JSON pattern is the one we're clearing.
     writeSseDataEvent(&body_writer.writer, .{
         .type = "usage",
-        .input_tokens = final_input_tokens,
-        .output_tokens = final_output_tokens,
+        .input_tokens = tokens.input,
+        .output_tokens = tokens.output,
+        .cache_read_tokens = tokens.cache_read,
+        .cache_write_tokens = tokens.cache_write,
     }) catch {};
 
     // Done

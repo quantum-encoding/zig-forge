@@ -104,6 +104,7 @@ pub fn handleCore(
     }
 
     // Look up the model in the registry to find provider + pricing.
+    if (models_mod.rejection(req.model, io)) |refused| return refused;
     const model = models_mod.getModel(req.model) orelse {
         return errResp(.bad_request, "unknown_model", "Model not found in registry; check /qai/v1/models");
     };
@@ -120,7 +121,7 @@ pub fn handleCore(
     return errResp(
         .not_implemented,
         "provider_not_implemented",
-        "Image generation for this provider isn't wired up yet on the Zig server. Currently live: OpenAI (gpt-image-1/1-mini/1.5/2, dall-e-3). Use the Go gateway at api.quantumencoding.ai for other providers.",
+        "Image generation for this provider isn't wired up yet on the Zig server. Currently live: OpenAI gpt-image-*. Use the Go gateway at api.quantumencoding.ai for other providers.",
     );
 }
 
@@ -331,6 +332,7 @@ pub fn editCore(
     const count = req.count orelse 1;
     if (count == 0 or count > 10) return errResp(.bad_request, "invalid_request", "count must be between 1 and 10");
 
+    if (models_mod.rejection(req.model, io_handle)) |refused| return refused;
     const model = models_mod.getModel(req.model) orelse {
         return errResp(.bad_request, "unknown_model", "Model not found in registry; check /qai/v1/models");
     };
@@ -476,9 +478,7 @@ fn preflightTicks(model: models_mod.Model) i64 {
     // Token-based defaults sized to HQ tier so preflight catches under-funded
     // requests reliably; exact cost is settled post-call. Values are dollars
     // × TICKS_PER_USD: $0.10 → 10^9, $0.17 → 1.7×10^9, $0.25 → 2.5×10^9.
-    if (std.mem.eql(u8, model.api_model_id, "gpt-image-1-mini")) return 1_000_000_000;
-    if (std.mem.eql(u8, model.api_model_id, "gpt-image-1")) return 1_700_000_000;
-    return 2_500_000_000; // gpt-image-1.5, gpt-image-2, chatgpt-image-latest
+    return 2_500_000_000;
 }
 
 /// Token-aware exact-cost calculation. Mirrors the imageCostUSD helper in

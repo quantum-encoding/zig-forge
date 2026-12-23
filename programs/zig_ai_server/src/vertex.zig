@@ -11,6 +11,7 @@ const std = @import("std");
 const gcp = @import("gcp.zig");
 const chat_mod = @import("chat.zig");
 const billing = @import("billing.zig");
+const hs = @import("http-sentinel");
 const store_mod = @import("store/store.zig");
 const types = @import("store/types.zig");
 const security = @import("security.zig");
@@ -424,6 +425,8 @@ fn handleBody(
         };
     }
 
+    if (@import("models.zig").rejection(req.model, io)) |refused| return refused;
+
     // Dynamic output capping
     var max_tokens: u32 = if (req.max_tokens) |mt|
         if (mt > 0 and mt <= @as(i32, @intCast(security.Limits.max_tokens_cap))) @intCast(mt) else 8192
@@ -436,14 +439,12 @@ fn handleBody(
         const result = billing.reserveWithCap(
             s, io_handle, a, req.model,
             max_tokens, input_estimate, "/qai/v1/vertex/chat",
-        ) catch {
-            return .{ .status = .payment_required, .body =
-                \\{"error":"insufficient_balance","message":"Not enough balance for this request"}
-            };
-        };
+        ) catch |err| return billing.reserveError(err);
         reservation_id = result.reservation_id;
         max_tokens = result.capped_max_tokens;
     };
+
+    const sent_ms: ?i64 = if (io) |io_handle| types.nowMs(io_handle) else null;
 
     // Route and build request
     const route = routeModel(req.model);
@@ -458,18 +459,15 @@ fn handleBody(
         // Commit billing
         if (reservation_id) |rid| if (store) |s| if (io) |io_handle| {
             const tier = if (auth) |a| a.account.tier else types.DevTier.free;
-            billing.commit(s, io_handle, rid, req.model, resp.input_tokens, resp.output_tokens, tier);
-
-            if (ledger) |l| {
-                // H10: skip the row rather than ledger a guessed
-                // price if the model isn't in the pricing registry.
-                if (billing.actualCost(req.model, resp.input_tokens, resp.output_tokens, tier)) |bill| {
-                    l.recordBilling(io_handle, if (auth) |a| a.account.id.slice() else "anonymous",
-                        if (auth) |a| a.key.prefix.slice() else "none", bill.cost, bill.margin,
-                        if (auth) |a| a.account.balance_ticks else 0,
-                        "/qai/v1/vertex/chat", req.model, resp.input_tokens, resp.output_tokens, 0);
-                } else |_| {}
-            }
+            const tokens = resp.tokens.orEstimate(body.len, resp.json.len);
+            const charge: ?billing.Charge = billing.actualCost(req.model, tokens, tier, sent_ms) catch null;
+            billing.commit(s, io_handle, rid, charge);
+            if (ledger) |l| if (charge) |bill| {
+                l.recordBilling(io_handle, if (auth) |a| a.account.id.slice() else "anonymous",
+                    if (auth) |a| a.key.prefix.slice() else "none", bill.cost, bill.margin,
+                    if (auth) |a| a.account.balance_ticks else 0,
+                    "/qai/v1/vertex/chat", req.model, tokens.input, tokens.output, 0);
+            };
         };
 
         return .{ .body = resp.json };
@@ -484,8 +482,7 @@ fn handleBody(
 
 const VertexResponse = struct {
     json: []u8,
-    input_tokens: u32,
-    output_tokens: u32,
+    tokens: billing.Tokens,
 };
 
 // ── Gemini Native (generateContent) ─────────────────────────
@@ -555,28 +552,7 @@ fn parseGeminiResponse(allocator: std.mem.Allocator, body: []u8, model: []const 
     const obj = parsed.value.object;
 
     // Extract token counts (Gemini provides separate prompt/candidate counts)
-    var input_tokens: u32 = 0;
-    var output_tokens: u32 = 0;
-    if (obj.get("usageMetadata")) |usage| {
-        if (usage == .object) {
-            if (usage.object.get("promptTokenCount")) |pt| {
-                if (pt == .integer) input_tokens = @intCast(pt.integer);
-            }
-            if (usage.object.get("candidatesTokenCount")) |ct| {
-                if (ct == .integer) output_tokens = @intCast(ct.integer);
-            }
-            // Fallback to total if split not available
-            if (input_tokens == 0 and output_tokens == 0) {
-                if (usage.object.get("totalTokenCount")) |tc| {
-                    if (tc == .integer) {
-                        const total: u32 = @intCast(tc.integer);
-                        output_tokens = @divFloor(total, 3);
-                        input_tokens = total - output_tokens;
-                    }
-                }
-            }
-        }
-    }
+    const tokens = billing.Tokens.fromGemini(obj);
 
     // Extract text from candidates[0].content.parts[*].text
     // Concatenate ALL text parts — thinking models put thoughts in early parts,
@@ -616,10 +592,10 @@ fn parseGeminiResponse(allocator: std.mem.Allocator, body: []u8, model: []const 
     defer allocator.free(escaped);
 
     const json = try std.fmt.allocPrint(allocator,
-        \\{{"model":"{s}","provider":"google","content":[{{"type":"text","text":"{s}"}}],"usage":{{"input_tokens":{d},"output_tokens":{d}}},"stop_reason":"end_turn"}}
-    , .{ model, escaped, input_tokens, output_tokens });
+        \\{{"model":"{s}","provider":"google","content":[{{"type":"text","text":"{s}"}}],"usage":{{"input_tokens":{d},"output_tokens":{d},"cache_read_tokens":{d}}},"stop_reason":"end_turn"}}
+    , .{ model, escaped, tokens.input, tokens.output, tokens.cache_read });
 
-    return .{ .json = json, .input_tokens = input_tokens, .output_tokens = output_tokens };
+    return .{ .json = json, .tokens = tokens };
 }
 
 // ── MaaS (OpenAI chat/completions + Mistral rawPredict) ─────
@@ -724,19 +700,7 @@ fn parseMaasResponse(allocator: std.mem.Allocator, body: []u8, model: []const u8
         }
     }
 
-    // Extract usage
-    var input_tokens: u32 = 0;
-    var output_tokens: u32 = 0;
-    if (obj.get("usage")) |usage| {
-        if (usage == .object) {
-            if (usage.object.get("prompt_tokens")) |pt| {
-                if (pt == .integer) input_tokens = @intCast(pt.integer);
-            }
-            if (usage.object.get("completion_tokens")) |ct| {
-                if (ct == .integer) output_tokens = @intCast(ct.integer);
-            }
-        }
-    }
+    const tokens = billing.Tokens.fromChatCompletion(obj);
 
     // Extract tool_calls from choices[0].message.tool_calls
     var tool_calls_json: []u8 = "";
@@ -791,10 +755,10 @@ fn parseMaasResponse(allocator: std.mem.Allocator, body: []u8, model: []const u8
     const provider = providerName(model);
     const stop = if (tc_alloc) "tool_use" else "end_turn";
     const json = try std.fmt.allocPrint(allocator,
-        \\{{"model":"{s}","provider":"{s}","content":[{{"type":"text","text":"{s}"}}],"usage":{{"input_tokens":{d},"output_tokens":{d}}},"stop_reason":"{s}"{s}}}
-    , .{ model, provider, escaped, input_tokens, output_tokens, stop, tool_calls_json });
+        \\{{"model":"{s}","provider":"{s}","content":[{{"type":"text","text":"{s}"}}],"usage":{{"input_tokens":{d},"output_tokens":{d},"cache_read_tokens":{d}}},"stop_reason":"{s}"{s}}}
+    , .{ model, provider, escaped, tokens.input, tokens.output, tokens.cache_read, stop, tool_calls_json });
 
-    return .{ .json = json, .input_tokens = input_tokens, .output_tokens = output_tokens };
+    return .{ .json = json, .tokens = tokens };
 }
 
 // ── Dedicated Endpoint (self-hosted on Vertex GPU cluster) ───
@@ -1005,6 +969,11 @@ fn handleStreamCore(
         if (mt > 0 and mt <= @as(i32, @intCast(security.Limits.max_tokens_cap))) @intCast(mt) else 8192
     else 8192;
 
+    if (@import("models.zig").refusal(req.model, io)) |reason| {
+        sendSseError(request, reason);
+        return;
+    }
+
     // Dynamic output capping
     var reservation_id: ?u64 = null;
     if (store) |s| if (auth) |a| if (io) |io_handle| {
@@ -1012,8 +981,8 @@ fn handleStreamCore(
         const result = billing.reserveWithCap(
             s, io_handle, a, req.model,
             max_tokens, input_estimate, "/qai/v1/vertex/chat/stream",
-        ) catch {
-            sendSseError(request, "insufficient balance");
+        ) catch |err| {
+            sendSseError(request, if (err == error.UnknownModel) "model has no price here" else "insufficient balance");
             return;
         };
         reservation_id = result.reservation_id;
@@ -1038,6 +1007,7 @@ fn handleStreamCore(
     };
 
     const route = routeModel(req.model);
+    const sent_ms: ?i64 = if (io) |io_handle| types.nowMs(io_handle) else null;
 
     // MaaS uses real SSE (data: prefix) → use postStreaming for token-by-token.
     // MaaS/Dedicated use real SSE. Gemini/GenAI use JSON array → blocking + SSE output.
@@ -1057,8 +1027,10 @@ fn handleStreamCore(
                 defer stream.deinit();
 
                 var chunk_count: u32 = 0;
+                var reported: billing.Tokens = .{};
                 while (stream.next()) |event| {
                     if (event.done) break;
+                    if (streamUsage(allocator, event.data)) |tokens| reported = tokens;
                     if (extractDelta(allocator, event.data, route)) |delta| {
                         defer allocator.free(delta);
                         if (delta.len > 0) {
@@ -1081,8 +1053,9 @@ fn handleStreamCore(
 
                 if (reservation_id) |rid| if (store) |s| if (io) |io_handle| {
                     const tier = if (auth) |a| a.account.tier else types.DevTier.free;
-                    const est_in: u32 = @intCast(@min(@divFloor(body.len, 4) + 10, 100000));
-                    billing.commit(s, io_handle, rid, req.model, est_in, @max(chunk_count * 2, 1), tier);
+                    // Without a usage chunk: two tokens for each chunk of text.
+                    const tokens = reported.orEstimate(body.len, @max(@as(usize, chunk_count) * 8, 4));
+                    billing.commit(s, io_handle, rid, billing.actualCost(req.model, tokens, tier, sent_ms) catch null);
                 };
             } else |_| {
                 if (reservation_id) |rid| if (store) |s| if (io) |io_handle| billing.rollback(s, io_handle, rid);
@@ -1106,7 +1079,7 @@ fn handleStreamCore(
                 }
                 if (reservation_id) |rid| if (store) |s| if (io) |io_handle| {
                     const tier = if (auth) |a| a.account.tier else types.DevTier.free;
-                    billing.commit(s, io_handle, rid, req.model, resp.input_tokens, resp.output_tokens, tier);
+                    billing.commit(s, io_handle, rid, billing.actualCost(req.model, resp.tokens.orEstimate(body.len, resp.json.len), tier, sent_ms) catch null);
                 };
             } else |_| {
                 if (reservation_id) |rid| if (store) |s| if (io) |io_handle| billing.rollback(s, io_handle, rid);
@@ -1286,6 +1259,16 @@ fn buildMaasPayload(allocator: std.mem.Allocator, req: VertexChatRequest, max_to
 /// Extract text delta from a streaming SSE JSON event.
 /// Handles Gemini format (candidates[0].content.parts[*].text)
 /// and OpenAI format (choices[0].delta.content).
+/// The usage of a chat-completions stream comes in a chunk of its own.
+fn streamUsage(allocator: std.mem.Allocator, data: []const u8) ?billing.Tokens {
+    if (std.mem.indexOf(u8, data, "\"usage\"") == null) return null;
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, data, .{}) catch return null;
+    defer parsed.deinit();
+    const root = hs.ai.common.jsonObject(parsed.value) orelse return null;
+    if (hs.ai.common.jsonGetObject(root, "usage") == null) return null;
+    return .fromChatCompletion(root);
+}
+
 fn extractDelta(allocator: std.mem.Allocator, data: []const u8, route: ModelRoute) ?[]u8 {
     const parsed = std.json.parseFromSlice(std.json.Value, allocator, data, .{}) catch return null;
     defer parsed.deinit();
