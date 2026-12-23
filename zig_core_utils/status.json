@@ -2,8 +2,8 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 113,
-  "text": 1,
+  "converted": 114,
+  "text": 0,
   "pattern": 13,
   "files": 0,
   "system": 0,
@@ -2776,16 +2776,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "8/8 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 20,
-     "pass": 1,
-     "stderr_only": 0,
-     "fail": 19,
+     "cases": 108,
+     "pass": 107,
+     "stderr_only": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -2798,10 +2798,13 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "with -r or -S '\\n' GNU 9.7 stops at an empty line, and -W with an expression that can be empty never ends; neither happens here (deliberate)",
+    "equal words from several files are listed in the order of the files; in GNU that order is arbitrary"
+   ]
   },
   {
    "tool": "zpwd",

@@ -22,7 +22,7 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-const ZPTX = build_options.zptx_path;
+const ZPTX = build_options.zptx_exe;
 const GPTX = "/opt/homebrew/bin/gptx";
 
 const RunOut = struct {
