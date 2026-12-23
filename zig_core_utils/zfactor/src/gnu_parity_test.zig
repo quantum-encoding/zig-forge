@@ -16,12 +16,12 @@
 //!     we assert routing to stdout + our own literal text.
 
 const std = @import("std");
-const build_opts = @import("build_opts");
+const build_opts = @import("build_options");
 const testing = std.testing;
 const File = std.Io.File;
 
-const ZFACTOR = build_opts.zfactor_path;
-const GFACTOR = build_opts.gfactor_path;
+const ZFACTOR = build_opts.zfactor_exe;
+const GFACTOR = "/opt/homebrew/bin/gfactor";
 
 const RunResult = struct {
     stdout: []u8,
@@ -190,16 +190,14 @@ test "gnu parity: stdin mixed valid/invalid (stdout + exit)" {
 
 // --- DOCUMENTED divergences from GNU ------------------------------------
 
-test "over-u128 input errors instead of silently wrapping (critical fix)" {
-    // GNU factors this correctly via GMP arbitrary precision. zfactor is u128
-    // and CANNOT, so it must error (exit 1) rather than clamp to 2^128-1 and
-    // print a confidently-wrong factorization with exit 0 (the original bug).
+test "numbers above 128 bits are factored, not cut off" {
     const a = testing.allocator;
     const r = try run(a, ZFACTOR, &.{"999999999999999999999999999999999999999999"}, null);
     defer r.deinit(a);
-    try testing.expectEqual(@as(u8, 1), r.code);
-    try testing.expectEqualStrings("", r.stdout); // no wrong answer emitted
-    try testing.expect(r.stderr.len > 0); // an error was reported
+    try testing.expectEqual(@as(u8, 0), r.code);
+    // Printed by GNU factor 9.10.
+    try testing.expectEqualStrings("999999999999999999999999999999999999999999: 3 3 3 7 7 11 13 37 43 127 239 1933 2689 4649 459691 909091 10838689\n", r.stdout);
+    try testing.expectEqualStrings("", r.stderr);
 }
 
 test "--version goes to stdout, exit 0 (literal anchor)" {
@@ -209,7 +207,7 @@ test "--version goes to stdout, exit 0 (literal anchor)" {
     const r = try run(a, ZFACTOR, &.{"--version"}, null);
     defer r.deinit(a);
     try testing.expectEqual(@as(u8, 0), r.code);
-    try testing.expectEqualStrings("zfactor 1.0.0\n", r.stdout);
+    try testing.expectEqualStrings("zfactor (zig-forge core utilities)\n", r.stdout);
     try testing.expectEqualStrings("", r.stderr);
 }
 

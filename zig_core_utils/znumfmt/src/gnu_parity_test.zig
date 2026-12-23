@@ -28,7 +28,7 @@ const Result = struct {
 };
 
 fn znumfmtBin() []const u8 {
-    return build_options.znumfmt_bin;
+    return build_options.znumfmt_exe;
 }
 
 const gnu_candidates = [_][]const u8{
@@ -165,7 +165,7 @@ const literal_cases = [_]LiteralCase{
     .{ .args = &.{ "--suffix=B", "--to=si", "1000" }, .want_stdout = "1.0kB\n" },
 
     // --- Attached short option -d, plus space-form --field. ---
-    .{ .args = &.{ "-d,", "--field", "2", "--to=si" }, .stdin = "a,1000", .want_stdout = "a,1.0k\n" },
+    .{ .args = &.{ "-d,", "--field", "2", "--to=si" }, .stdin = "a,1000\n", .want_stdout = "a,1.0k\n" },
     .{ .args = &.{ "--field", "2", "--to=si" }, .stdin = "a 1000\n", .want_stdout = "a 1.0k\n" },
 
     // --- Invalid input is echoed through (no silent data loss). ---
@@ -182,7 +182,9 @@ const literal_cases = [_]LiteralCase{
     .{ .args = &.{ "--from=si", "1Z" }, .want_stdout = "", .want_exit = 2 },
     // Unchecked @intFromFloat used to panic; now a clean too-large error.
     .{ .args = &.{ "--to=none", "99999999999999999999" }, .want_stdout = "", .want_exit = 2 },
-    .{ .args = &.{ "--to=none", "9999999999999999" }, .want_stdout = "", .want_exit = 2 },
+    // 18 digits fit the 64-bit mantissa of x86_64 Linux; macOS stops at 15.
+    .{ .args = &.{ "--to=none", "999999999999999999" }, .want_stdout = "999999999999999999\n" },
+    .{ .args = &.{ "--to=none", "1000000000000000000" }, .want_stdout = "1000000000000000000\n" },
     // Zero unit size rejected at parse time (was div-by-zero -> panic).
     .{ .args = &.{ "--to-unit=0", "1000" }, .want_stdout = "", .want_exit = 1 },
     .{ .args = &.{ "--from-unit=0", "1000" }, .want_stdout = "", .want_exit = 1 },

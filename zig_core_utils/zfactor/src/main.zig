@@ -1,371 +1,515 @@
-//! zfactor - Print prime factors
-//!
-//! High-performance prime factorization in Zig.
-//!
-//! Algorithm mirrors GNU factor: small trial division to strip tiny factors,
-//! then a Miller-Rabin primality test plus Pollard's rho (Brent variant) for
-//! the large cofactors, so large primes and semiprimes factor in milliseconds
-//! instead of the O(sqrt(n)) trial-division blowup.
+//! zfactor - print prime factors, as GNU factor does.
 
 const std = @import("std");
-const posix = std.posix;
-const libc = std.c;
+const core = @import("core");
+const sys = core.sys;
 
-const VERSION = "1.0.0";
+pub const std_options = core.std_options;
 
-// Process-wide error flag: any invalid/too-large input makes the whole run
-// exit non-zero, matching GNU factor's behaviour.
-var any_error: bool = false;
+const help =
+    \\Usage: zfactor [OPTION] [NUMBER]...
+    \\Print the prime factors of each specified integer NUMBER. If none are specified
+    \\on the command line, read them from standard input.
+    \\
+    \\  -h, --exponents  print repeated factors in form p^e unless e is 1
+    \\      --help       display this help and exit
+    \\      --version    output version information and exit
+    \\
+    \\Numbers may have up to 4096 bits, but a number with two large prime factors takes
+    \\very long. Factors above 64 bits are tested for being prime with 40 rounds of
+    \\Miller and Rabin's test, which could in theory be wrong.
+    \\
+;
 
-fn writeStdout(data: []const u8) void {
-    putStdout(data);
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zfactor", help, run);
 }
 
-fn writeStderr(data: []const u8) void {
-    _ = libc.write(libc.STDERR_FILENO, data.ptr, data.len);
-}
+const O = enum { exponents, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .exponents, .s = 'h', .l = "exponents" },
+    .{ .id = .help, .l = "help" },
+    .{ .id = .version, .l = "version" },
+};
 
-fn printUsage() void {
-    const usage =
-        \\Usage: zfactor [OPTION] [NUMBER]...
-        \\Print the prime factors of each specified integer NUMBER.  If none
-        \\are specified on the command line, read them from standard input.
-        \\
-        \\  -h, --exponents  print repeated factors in form p^e unless e is 1
-        \\      --help       display this help and exit
-        \\      --version    output version information and exit
-        \\
-    ;
-    writeStdout(usage);
-}
+var exponents = false;
 
-fn printVersion() void {
-    writeStdout("zfactor " ++ VERSION ++ "\n");
-}
-
-// ---------------------------------------------------------------------------
-// Modular arithmetic (u256 intermediates avoid u128 multiplication overflow)
-// ---------------------------------------------------------------------------
-
-fn mulmod(a: u128, b: u128, m: u128) u128 {
-    const prod = (@as(u256, a) * @as(u256, b)) % @as(u256, m);
-    return @intCast(prod);
-}
-
-fn powmod(base_in: u128, exp_in: u128, m: u128) u128 {
-    var result: u128 = 1 % m;
-    var base = base_in % m;
-    var exp = exp_in;
-    while (exp > 0) {
-        if (exp & 1 == 1) result = mulmod(result, base, m);
-        exp >>= 1;
-        if (exp > 0) base = mulmod(base, base, m);
+fn run(args: []const []const u8) u8 {
+    var p: P = .init(args, &options);
+    while (p.next()) |o| switch (o.id) {
+        .exponents => exponents = true,
+        .help => core.help(),
+        .version => core.version(),
+    };
+    var ok = true;
+    if (p.operands.items.len > 0) {
+        for (p.operands.items) |a| ok = one(a) and ok;
+        return @intFromBool(!ok);
     }
-    return result;
-}
-
-// Deterministic-enough Miller-Rabin. The first 12 primes are a proven
-// deterministic witness set for all n < 3.317e24; we extend to the first
-// primes below for extra safety on larger 128-bit cofactors.
-const MR_BASES = [_]u128{ 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71 };
-
-fn isPrime(n: u128) bool {
-    if (n < 2) return false;
-    for (MR_BASES) |p| {
-        if (n == p) return true;
-        if (n % p == 0) return false;
-    }
-
-    // n - 1 = d * 2^s
-    var d = n - 1;
-    var s: u32 = 0;
-    while (d & 1 == 0) {
-        d >>= 1;
-        s += 1;
-    }
-
-    witness: for (MR_BASES) |a| {
-        if (a % n == 0) continue;
-        var x = powmod(a, d, n);
-        if (x == 1 or x == n - 1) continue;
-        var i: u32 = 1;
-        while (i < s) : (i += 1) {
-            x = mulmod(x, x, n);
-            if (x == n - 1) continue :witness;
+    const buf = core.alloc(u8, 65536);
+    var word: std.ArrayListUnmanaged(u8) = .empty;
+    while (!core.out.failed()) {
+        const n = core.text.read(0, buf) catch |e| {
+            core.fail(e, "error reading input", .{});
+            return 1;
+        };
+        // The end of the input ends the last word.
+        for (if (n == 0) "\n" else buf[0..n]) |c| {
+            if (c != ' ' and c != '\t' and c != '\n') {
+                word.append(core.arena, c) catch core.oom();
+            } else if (word.items.len > 0) {
+                // As in GNU, a NUL ends the number.
+                ok = one(std.mem.sliceTo(word.items, 0)) and ok;
+                word.clearRetainingCapacity();
+            }
         }
+        if (n == 0) break;
+    }
+    return @intFromBool(!ok);
+}
+
+const max_limbs = 64;
+/// A number of any size that is supported, lowest part first.
+const Big = [max_limbs]u64;
+
+/// The factors found so far.
+var small: [4096]u64 = undefined;
+var small_n: usize = 0;
+var large: [64]Big = undefined;
+var large_n: usize = 0;
+
+fn one(arg: []const u8) bool {
+    var s = std.mem.trimStart(u8, arg, " ");
+    if (s.len > 0 and s[0] == '+') s = s[1..];
+    if (s.len == 0 or std.mem.indexOfNone(u8, s, "0123456789") != null) {
+        core.warn("{f} is not a valid positive integer", .{core.q(arg)});
         return false;
     }
+    s = std.mem.trimStart(u8, s, "0");
+    if (s.len == 0) s = "0";
+    small_n = 0;
+    large_n = 0;
+    if (s.len <= 19) {
+        const n = std.fmt.parseInt(u64, s, 10) catch unreachable;
+        if (n > 1) factor64(n);
+    } else {
+        var n: Big = @splat(0);
+        for (s) |c| if (!mulAdd(&n, 10, c - '0')) {
+            core.warn("{f} is too large", .{core.q(arg)});
+            return false;
+        };
+        factorBig(n);
+    }
+    print(s);
     return true;
 }
 
-fn gcd(a_in: u128, b_in: u128) u128 {
-    var a = a_in;
-    var b = b_in;
-    while (b != 0) {
-        const t = a % b;
-        a = b;
-        b = t;
-    }
-    return a;
-}
-
-// Pollard's rho (Brent's variant). Precondition: n is composite and odd.
-fn pollardRho(n: u128) u128 {
-    if (n % 2 == 0) return 2;
-
-    var c: u128 = 1;
-    while (true) : (c += 1) {
-        var x: u128 = 2;
-        var y: u128 = 2;
-        var d: u128 = 1;
-        while (d == 1) {
-            x = (mulmod(x, x, n) + c) % n;
-            y = (mulmod(y, y, n) + c) % n;
-            y = (mulmod(y, y, n) + c) % n;
-            const diff = if (x > y) x - y else y - x;
-            if (diff == 0) {
-                d = n; // cycle without a factor; retry with next c
-                break;
-            }
-            d = gcd(diff, n);
+fn print(s: []const u8) void {
+    const out = core.out;
+    std.sort.insertion(u64, small[0..small_n], {}, std.sort.asc(u64));
+    std.sort.insertion(Big, large[0..large_n], {}, struct {
+        fn less(_: void, a: Big, b: Big) bool {
+            return order(&a, &b) == .lt;
         }
-        if (d != n) return d;
+    }.less);
+    out.write(s);
+    out.byte(':');
+    var i: usize = 0;
+    while (i < small_n) {
+        var k: usize = 1;
+        if (exponents) while (i + k < small_n and small[i + k] == small[i]) : (k += 1) {};
+        out.print(" {d}", .{small[i]});
+        if (k > 1) out.print("^{d}", .{k});
+        i += k;
+    }
+    i = 0;
+    while (i < large_n) {
+        var k: usize = 1;
+        if (exponents) while (i + k < large_n and order(&large[i + k], &large[i]) == .eq) : (k += 1) {};
+        out.byte(' ');
+        printBig(large[i]);
+        if (k > 1) out.print("^{d}", .{k});
+        i += k;
+    }
+    out.byte('\n');
+}
+
+noinline fn printBig(v: Big) void {
+    var n = v;
+    var parts: [max_limbs * 2]u64 = undefined;
+    var k: usize = 0;
+    while (true) : (k += 1) {
+        parts[k] = divSmall(&n, 1000000000000000000);
+        if (isZero(&n)) break;
+    }
+    core.out.print("{d}", .{parts[k]});
+    while (k > 0) {
+        k -= 1;
+        core.out.print("{d:0>18}", .{parts[k]});
     }
 }
 
-// Recursively collect prime factors of an odd n >= 3 into `list`.
-fn factorRec(n: u128, list: *std.ArrayList(u128), gpa: std.mem.Allocator) void {
-    if (n == 1) return;
-    if (isPrime(n)) {
-        list.append(gpa, n) catch {};
+// ── Numbers of several parts ────────────────────────────────────────────────
+
+fn mulAdd(n: *Big, m: u64, a: u64) bool {
+    var carry: u64 = a;
+    for (n) |*l| {
+        const x = @as(u128, l.*) * m + carry;
+        l.* = @truncate(x);
+        carry = @intCast(x >> 64);
+    }
+    return carry == 0;
+}
+
+/// Divide by a single part and return the remainder.
+fn divSmall(n: *Big, d: u64) u64 {
+    var r: u64 = 0;
+    var i: usize = n.len;
+    while (i > 0) {
+        i -= 1;
+        const x = @as(u128, r) << 64 | n[i];
+        if (x == 0) continue;
+        n[i] = @intCast(x / d);
+        r = @intCast(x % d);
+    }
+    return r;
+}
+
+fn isZero(n: []const u64) bool {
+    return std.mem.allEqual(u64, n, 0);
+}
+
+fn order(a: []const u64, b: []const u64) std.math.Order {
+    var i = a.len;
+    while (i > 0) {
+        i -= 1;
+        if (a[i] != b[i]) return std.math.order(a[i], b[i]);
+    }
+    return .eq;
+}
+
+/// a -= b, and whether that went below zero.
+fn sub(a: []u64, b: []const u64) bool {
+    var borrow: u1 = 0;
+    for (a, b) |*x, y| {
+        const d = @subWithOverflow(x.*, y);
+        const e = @subWithOverflow(d[0], borrow);
+        x.* = e[0];
+        borrow = d[1] | e[1];
+    }
+    return borrow == 1;
+}
+
+fn shiftRight(a: []u64) void {
+    for (0..a.len) |i| a[i] = a[i] >> 1 | if (i + 1 < a.len) a[i + 1] << 63 else 0;
+}
+
+// ── Small primes ────────────────────────────────────────────────────────────
+
+const limit = 5000;
+/// Odd primes below `limit`, with what makes a test for divisibility cheap: `n` is
+/// a multiple of `p` when n * inverse, taken modulo 2^64, is at most `most`.
+const Small = struct { p: u64, inverse: u64, most: u64 };
+const primes = blk: {
+    @setEvalBranchQuota(200000);
+    var composite: [limit]bool = @splat(false);
+    var list: [668]Small = undefined;
+    var n: usize = 0;
+    var i: usize = 3;
+    while (i < limit) : (i += 2) {
+        if (composite[i]) continue;
+        list[n] = .{ .p = i, .inverse = inverse64(i), .most = std.math.maxInt(u64) / i };
+        n += 1;
+        var k = i * i;
+        while (k < limit) : (k += 2 * i) composite[k] = true;
+    }
+    if (n != list.len) @compileError("the number of primes is wrong");
+    break :blk list;
+};
+
+/// The inverse of an odd number modulo 2^64.
+fn inverse64(n: u64) u64 {
+    var x: u64 = n *% 3 ^ 2;
+    for (0..4) |_| x *%= 2 -% n *% x;
+    return x;
+}
+
+fn add(p: u64) void {
+    small[small_n] = p;
+    small_n += 1;
+}
+
+fn factor64(v: u64) void {
+    var n = v;
+    while (n & 1 == 0) : (n >>= 1) add(2);
+    for (&primes) |q| {
+        if (q.p * q.p > n) break;
+        while (true) {
+            const x = n *% q.inverse;
+            if (x > q.most) break;
+            add(q.p);
+            n = x;
+        }
+    } else return split(1, .{n});
+    if (n > 1) add(n);
+}
+
+/// Kept out of the way of small numbers, which need none of this stack.
+noinline fn factorBig(v: Big) void {
+    var n = v;
+    while (n[0] & 1 == 0) {
+        add(2);
+        shiftRight(&n);
+    }
+    for (&primes) |q| {
+        while (true) {
+            if (isZero(n[1..])) return if (n[0] > 1) factor64(n[0]);
+            var x = n;
+            if (divSmall(&x, q.p) != 0) break;
+            add(q.p);
+            n = x;
+        }
+    }
+    dispatch(n);
+}
+
+/// Go on with the least number of parts that `n` fits in.
+fn dispatch(n: Big) void {
+    inline for ([_]usize{ 1, 2, 4, 8, 16, 32, 64 }) |k| {
+        if (isZero(n[k..])) return split(k, n[0..k].*);
+    }
+}
+
+/// Split a number without small factors.
+noinline fn split(comptime k: usize, n: [k]u64) void {
+    if (isZero(n[1..]) and n[0] == 1) return;
+    const M = Mod(k);
+    const m: M = .init(n);
+    if (m.isPrime()) {
+        if (k == 1) return add(n[0]);
+        large[large_n] = @splat(0);
+        large[large_n][0..k].* = n;
+        large_n += 1;
         return;
     }
-    const d = pollardRho(n);
-    factorRec(d, list, gpa);
-    factorRec(n / d, list, gpa);
+    const f = m.findFactor();
+    for ([_][k]u64{ f, quotient(k, n, f) }) |x| {
+        var b: Big = @splat(0);
+        b[0..k].* = x;
+        dispatch(b);
+    }
 }
 
-// Fill `list` with the ascending prime factors (with multiplicity) of n.
-fn collectFactors(n: u128, list: *std.ArrayList(u128), gpa: std.mem.Allocator) void {
-    var num = n;
-    while (num & 1 == 0) {
-        list.append(gpa, 2) catch {};
-        num >>= 1;
-    }
-    // Strip small odd factors cheaply and in order.
-    var f: u128 = 3;
-    while (f <= 1000 and f * f <= num) : (f += 2) {
-        while (num % f == 0) {
-            list.append(gpa, f) catch {};
-            num /= f;
+/// n / d for a `d` that divides `n`.
+fn quotient(comptime k: usize, n: [k]u64, d: [k]u64) [k]u64 {
+    if (k == 1) return .{n[0] / d[0]};
+    var q: [k]u64 = @splat(0);
+    var r: [k + 1]u64 = @splat(0);
+    var wide: [k + 1]u64 = @splat(0);
+    wide[0..k].* = d;
+    var i: usize = k * 64;
+    while (i > 0) {
+        i -= 1;
+        var j: usize = k;
+        while (j > 0) : (j -= 1) r[j] = r[j] << 1 | r[j - 1] >> 63;
+        r[0] = r[0] << 1 | (n[i / 64] >> @intCast(i % 64) & 1);
+        if (order(&r, &wide) != .lt) {
+            _ = sub(&r, &wide);
+            q[i / 64] |= @as(u64, 1) << @intCast(i % 64);
         }
     }
-    if (num > 1) factorRec(num, list, gpa);
-    std.mem.sort(u128, list.items, {}, std.sort.asc(u128));
+    return q;
 }
 
-// ---------------------------------------------------------------------------
-// Output
-// ---------------------------------------------------------------------------
+/// Arithmetic modulo an odd number, on numbers in Montgomery's form.
+fn Mod(comptime k: usize) type {
+    return struct {
+        const Self = @This();
+        const Num = [k]u64;
 
-fn appendNum(buf: []u8, idx: *usize, n: u128) void {
-    const s = std.fmt.bufPrint(buf[idx.*..], "{d}", .{n}) catch return;
-    idx.* += s.len;
-}
+        n: Num,
+        inverse: u64,
+        one: Num,
 
-fn appendStr(buf: []u8, idx: *usize, s: []const u8) void {
-    if (idx.* + s.len > buf.len) return;
-    @memcpy(buf[idx.*..][0..s.len], s);
-    idx.* += s.len;
-}
+        fn init(n: Num) Self {
+            var m: Self = .{ .n = n, .inverse = 0 -% inverse64(n[0]), .one = undefined };
+            // 2^(64k) mod n, by doubling 1.
+            var x: Num = @splat(0);
+            x[0] = 1;
+            for (0..64 * k) |_| x = m.sum(x, x);
+            m.one = x;
+            return m;
+        }
 
-fn factorize(n: u128, exponents: bool, gpa: std.mem.Allocator) void {
-    var list: std.ArrayList(u128) = .empty;
-    defer list.deinit(gpa);
-
-    if (n >= 2) collectFactors(n, &list, gpa);
-
-    var buf: [4096]u8 = undefined;
-    var idx: usize = 0;
-    appendNum(&buf, &idx, n);
-    appendStr(&buf, &idx, ":");
-
-    if (exponents) {
-        var i: usize = 0;
-        while (i < list.items.len) {
-            const p = list.items[i];
-            var e: usize = 1;
-            while (i + e < list.items.len and list.items[i + e] == p) e += 1;
-            appendStr(&buf, &idx, " ");
-            appendNum(&buf, &idx, p);
-            if (e > 1) {
-                appendStr(&buf, &idx, "^");
-                appendNum(&buf, &idx, @intCast(e));
+        inline fn sum(m: *const Self, a: Num, b: Num) Num {
+            var r: Num = undefined;
+            var carry: u1 = 0;
+            for (&r, a, b) |*x, y, z| {
+                const s = @addWithOverflow(y, z);
+                const t = @addWithOverflow(s[0], carry);
+                x.* = t[0];
+                carry = s[1] | t[1];
             }
-            i += e;
-        }
-    } else {
-        for (list.items) |p| {
-            appendStr(&buf, &idx, " ");
-            appendNum(&buf, &idx, p);
-        }
-    }
-
-    appendStr(&buf, &idx, "\n");
-    writeStdout(buf[0..idx]);
-}
-
-// ---------------------------------------------------------------------------
-// Parsing
-// ---------------------------------------------------------------------------
-
-const ParseError = error{ Invalid, TooLarge };
-
-/// Parse a strictly-formed non-negative decimal integer. Accepts an optional
-/// leading '+' (GNU factor does). Rejects empty input, embedded whitespace,
-/// and any non-digit. Overflow past u128 yields error.TooLarge.
-fn parseNumber(s: []const u8) ParseError!u128 {
-    if (s.len == 0) return error.Invalid;
-    var digits = s;
-    if (digits[0] == '+') digits = digits[1..];
-    if (digits.len == 0) return error.Invalid;
-
-    var result: u128 = 0;
-    for (digits) |c| {
-        if (c < '0' or c > '9') return error.Invalid;
-        result = std.math.mul(u128, result, 10) catch return error.TooLarge;
-        result = std.math.add(u128, result, c - '0') catch return error.TooLarge;
-    }
-    return result;
-}
-
-fn reportInvalid(token: []const u8) void {
-    var buf: [512]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, "zfactor: \u{2018}{s}\u{2019} is not a valid positive integer\n", .{token}) catch "zfactor: invalid input\n";
-    writeStderr(msg);
-    any_error = true;
-}
-
-fn reportTooLarge(token: []const u8) void {
-    var buf: [512]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, "zfactor: \u{2018}{s}\u{2019} is too large\n", .{token}) catch "zfactor: number too large\n";
-    writeStderr(msg);
-    any_error = true;
-}
-
-fn handleToken(token: []const u8, exponents: bool, gpa: std.mem.Allocator) void {
-    if (parseNumber(token)) |n| {
-        factorize(n, exponents, gpa);
-    } else |err| switch (err) {
-        error.Invalid => reportInvalid(token),
-        error.TooLarge => reportTooLarge(token),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// stdin (whitespace-tokenised, like GNU)
-// ---------------------------------------------------------------------------
-
-fn isSpace(c: u8) bool {
-    return c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0b or c == 0x0c;
-}
-
-fn processLine(line: []const u8, exponents: bool, gpa: std.mem.Allocator) void {
-    var i: usize = 0;
-    while (i < line.len) {
-        while (i < line.len and isSpace(line[i])) i += 1;
-        const start = i;
-        while (i < line.len and !isSpace(line[i])) i += 1;
-        if (i > start) handleToken(line[start..i], exponents, gpa);
-    }
-}
-
-fn readStdin(exponents: bool, gpa: std.mem.Allocator) void {
-    var buf: [65536]u8 = undefined;
-    var line_buf: [4096]u8 = undefined;
-    var line_len: usize = 0;
-
-    while (true) {
-        const n = posix.read(0, &buf) catch break;
-        if (n == 0) {
-            if (line_len > 0) processLine(line_buf[0..line_len], exponents, gpa);
-            break;
+            if (carry == 1 or order(&r, &m.n) != .lt) _ = sub(&r, &m.n);
+            return r;
         }
 
-        for (buf[0..n]) |c| {
-            if (c == '\n') {
-                processLine(line_buf[0..line_len], exponents, gpa);
-                line_len = 0;
-            } else if (line_len < line_buf.len) {
-                line_buf[line_len] = c;
-                line_len += 1;
+        inline fn difference(m: *const Self, a: Num, b: Num) Num {
+            return if (order(&a, &b) == .lt) blk: {
+                var r = b;
+                _ = sub(&r, &a);
+                var s = m.n;
+                _ = sub(&s, &r);
+                break :blk s;
+            } else blk: {
+                var r = a;
+                _ = sub(&r, &b);
+                break :blk r;
+            };
+        }
+
+        inline fn product(m: *const Self, a: Num, b: Num) Num {
+            if (k == 1) {
+                const x = @as(u128, a[0]) * b[0];
+                const q = @as(u64, @truncate(x)) *% m.inverse;
+                const y = @as(u128, q) * m.n[0];
+                // The low halves add up to 0 or 2^64.
+                const carry: u64 = @intFromBool(@as(u64, @truncate(x)) != 0);
+                const hi = @as(u128, @as(u64, @intCast(x >> 64))) + @as(u64, @intCast(y >> 64)) + carry;
+                return .{@intCast(if (hi >= m.n[0]) hi - m.n[0] else hi)};
+            }
+            var t: [k + 2]u64 = @splat(0);
+            for (0..k) |i| {
+                var c: u64 = 0;
+                for (0..k) |j| {
+                    const x = @as(u128, a[j]) * b[i] + t[j] + c;
+                    t[j] = @truncate(x);
+                    c = @intCast(x >> 64);
+                }
+                var top = @as(u128, t[k]) + c;
+                t[k] = @truncate(top);
+                t[k + 1] = @intCast(top >> 64);
+                const q = t[0] *% m.inverse;
+                c = @intCast((@as(u128, q) * m.n[0] + t[0]) >> 64);
+                for (1..k) |j| {
+                    const x = @as(u128, q) * m.n[j] + t[j] + c;
+                    t[j - 1] = @truncate(x);
+                    c = @intCast(x >> 64);
+                }
+                top = @as(u128, t[k]) + c;
+                t[k - 1] = @truncate(top);
+                t[k] = t[k + 1] + @as(u64, @intCast(top >> 64));
+            }
+            var r = t[0..k].*;
+            if (t[k] != 0 or order(&r, &m.n) != .lt) _ = sub(&r, &m.n);
+            return r;
+        }
+
+        fn number(m: *const Self, v: u64) Num {
+            var r: Num = @splat(0);
+            var i: u7 = 64;
+            while (i > 0) {
+                i -= 1;
+                r = m.sum(r, r);
+                if (v >> @intCast(i) & 1 == 1) r = m.sum(r, m.one);
+            }
+            return r;
+        }
+
+        /// Miller and Rabin's test. For 64 bits these bases leave no doubt; see
+        /// "Strong pseudoprimes to the first 12 prime bases" (OEIS A014233).
+        fn isPrime(m: *const Self) bool {
+            var d = m.n;
+            d[0] -= 1;
+            var minus_one = m.n;
+            _ = sub(&minus_one, &m.one);
+            var twos: usize = 0;
+            while (d[0] & 1 == 0) : (twos += 1) shiftRight(&d);
+            var bases: usize = 1;
+            if (!m.passes(2, d, twos, minus_one)) return false;
+            for (&primes) |q| {
+                if (bases == if (k == 1) 12 else 40) break;
+                bases += 1;
+                if (!m.passes(q.p, d, twos, minus_one)) return false;
+            }
+            return true;
+        }
+
+        fn passes(m: *const Self, base: u64, d: Num, twos: usize, minus_one: Num) bool {
+            const b = m.number(base);
+            var x = m.one;
+            var i: usize = 64 * k;
+            while (i > 0) {
+                i -= 1;
+                x = m.product(x, x);
+                if (d[i / 64] >> @intCast(i % 64) & 1 == 1) x = m.product(x, b);
+            }
+            if (std.mem.eql(u64, &x, &m.one) or std.mem.eql(u64, &x, &minus_one)) return true;
+            for (1..twos) |_| {
+                x = m.product(x, x);
+                if (std.mem.eql(u64, &x, &minus_one)) return true;
+            }
+            return false;
+        }
+
+        /// Pollard's rho method with Brent's way of finding the cycle.
+        fn findFactor(m: *const Self) Num {
+            var c: u64 = 1;
+            while (true) : (c += 1) {
+                const add_c = m.number(c);
+                var y = m.number(2);
+                var x = y;
+                var saved = y;
+                var q = m.one;
+                var g: Num = @splat(0);
+                g[0] = 1;
+                var r: usize = 1;
+                while (isOne(g)) : (r *= 2) {
+                    x = y;
+                    for (0..r) |_| y = m.sum(m.product(y, y), add_c);
+                    var done: usize = 0;
+                    while (done < r and isOne(g)) {
+                        saved = y;
+                        const batch = @min(@as(usize, 128), r - done);
+                        for (0..batch) |_| {
+                            y = m.sum(m.product(y, y), add_c);
+                            q = m.product(q, m.difference(x, y));
+                        }
+                        g = gcd(q, m.n);
+                        done += batch;
+                    }
+                }
+                if (std.mem.eql(u64, &g, &m.n)) {
+                    // Several factors were met in one batch; go through it singly.
+                    while (true) {
+                        saved = m.sum(m.product(saved, saved), add_c);
+                        g = gcd(m.difference(x, saved), m.n);
+                        if (!isOne(g)) break;
+                    }
+                }
+                if (!std.mem.eql(u64, &g, &m.n)) return g;
             }
         }
-    }
-}
 
-fn invalidOption(arg: []const u8) void {
-    var buf: [512]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, "zfactor: invalid option \u{2018}{s}\u{2019}\nTry 'zfactor --help' for more information.\n", .{arg}) catch "zfactor: invalid option\n";
-    writeStderr(msg);
-}
-
-pub fn main(init: std.process.Init) !void {
-    const gpa = std.heap.c_allocator;
-
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
-    _ = args_iter.next(); // skip program name
-
-    var numbers_found = false;
-    var exponents = false;
-
-    while (args_iter.next()) |arg| {
-        if (std.mem.eql(u8, arg, "--help")) {
-            printUsage();
-            return;
-        } else if (std.mem.eql(u8, arg, "--version")) {
-            printVersion();
-            return;
-        } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--exponents")) {
-            exponents = true;
-        } else if (arg.len > 1 and arg[0] == '-') {
-            // A leading dash that is not a recognised option is an option
-            // error; GNU's getopt does the same (even for "-5") and exits 1.
-            invalidOption(arg);
-            std.process.exit(1);
-        } else {
-            numbers_found = true;
-            handleToken(arg, exponents, gpa);
+        fn isOne(a: Num) bool {
+            return a[0] == 1 and isZero(a[1..]);
         }
-    }
 
-    if (!numbers_found) {
-        readStdin(exponents, gpa);
-    }
-
-    if (any_error) std.process.exit(1);
-}
-
-/// Write all of `data` to standard output. A failure ends the program with an error,
-/// so that lost output is never taken for success.
-fn putStdout(data: []const u8) void {
-    var rest = data;
-    while (rest.len > 0) {
-        const n = std.c.write(1, rest.ptr, rest.len);
-        if (n > 0) {
-            rest = rest[@intCast(n)..];
-        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
-    }
-}
-
-/// Report lost output, with the system's reason when there is one, and leave.
-fn writeFailed() noreturn {
-    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
-    const code = std.c._errno().*;
-    // A reader that has gone away ends a filter quietly.
-    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
-    const why = if (code != 0) std.mem.span(reason(code)) else "";
-    const parts = [_][]const u8{ "zfactor: write error", if (code != 0) ": " else "", why, "\n" };
-    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
-    std.c._exit(1);
+        /// The greatest common divisor with an odd number.
+        fn gcd(a0: Num, odd: Num) Num {
+            var a = a0;
+            var b = odd;
+            if (isZero(&a)) return b;
+            while (true) {
+                while (a[0] & 1 == 0) shiftRight(&a);
+                switch (order(&a, &b)) {
+                    .eq => return a,
+                    .lt => std.mem.swap(Num, &a, &b),
+                    .gt => {},
+                }
+                _ = sub(&a, &b);
+            }
+        }
+    };
 }

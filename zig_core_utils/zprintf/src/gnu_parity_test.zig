@@ -20,96 +20,37 @@
 const std = @import("std");
 const testing = std.testing;
 const build_options = @import("build_options");
-const main = @import("main.zig");
 
 // ===========================================================================
-// 1. LITERAL ANCHORS — pure functions vs documented GNU/POSIX values
+// 1. LITERAL ANCHORS: documented GNU and POSIX values
 // ===========================================================================
 
-test "parseSigned: leading-quote char code (POSIX: 'A -> 65)" {
-    // POSIX printf / GNU: a numeric arg beginning with ' or " has the value of
-    // the numeric code of the next byte. `printf '%d' "'A"` -> 65.
-    try testing.expectEqual(@as(i64, 65), main.parseSigned("'A"));
-    try testing.expectEqual(@as(i64, 90), main.parseSigned("\"Z"));
-    try testing.expectEqual(@as(i64, 48), main.parseSigned("'0"));
+fn expectOut(args: []const []const u8, want: []const u8) !void {
+    var argv: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer argv.deinit(testing.allocator);
+    try argv.append(testing.allocator, build_options.zprintf_exe);
+    try argv.appendSlice(testing.allocator, args);
+    const r = try std.process.run(testing.allocator, testing.io, .{ .argv = argv.items });
+    defer testing.allocator.free(r.stdout);
+    defer testing.allocator.free(r.stderr);
+    try testing.expectEqualStrings(want, r.stdout);
 }
 
-test "parseSigned: overflow clamps to INT64 range (GNU strtoimax)" {
-    // GNU: out-of-range -> clamp to INTMAX_MAX/MIN + "Result too large".
-    try testing.expectEqual(std.math.maxInt(i64), main.parseSigned("99999999999999999999"));
-    try testing.expectEqual(std.math.minInt(i64), main.parseSigned("-99999999999999999999"));
-    // Exact boundaries must round-trip, not clamp.
-    try testing.expectEqual(std.math.maxInt(i64), main.parseSigned("9223372036854775807"));
-    try testing.expectEqual(std.math.minInt(i64), main.parseSigned("-9223372036854775808"));
+test "integers: character codes, bases, limits" {
+    try expectOut(&.{ "%d ", "'A", "\"Z", "'0" }, "65 90 48 ");
+    try expectOut(&.{ "%d ", "99999999999999999999", "-99999999999999999999" }, "9223372036854775807 -9223372036854775808 ");
+    try expectOut(&.{ "%d ", "9223372036854775807", "-9223372036854775808" }, "9223372036854775807 -9223372036854775808 ");
+    try expectOut(&.{ "%d ", "0x1F", "010", "0", "-42", "0xff", "" }, "31 8 0 -42 255 0 ");
+    try expectOut(&.{ "%u ", "-1", "255", "'A", "999999999999999999999999" }, "18446744073709551615 255 65 18446744073709551615 ");
 }
 
-test "parseSigned: base detection (hex 0x, octal 0)" {
-    // GNU: `printf '%d' 0x1F` -> 31 ; `printf '%d' 010` -> 8.
-    try testing.expectEqual(@as(i64, 31), main.parseSigned("0x1F"));
-    try testing.expectEqual(@as(i64, 8), main.parseSigned("010"));
-    try testing.expectEqual(@as(i64, 0), main.parseSigned("0"));
-    try testing.expectEqual(@as(i64, -42), main.parseSigned("-42"));
-    try testing.expectEqual(@as(i64, 255), main.parseSigned("0xff"));
+test "flags, width and precision" {
+    try expectOut(&.{ "%05d|%+05d|%-10.5f|%#x|%.0d|", "42", "42", "1.5", "255", "0" }, "00042|+0042|1.50000   |0xff||");
 }
 
-test "parseSigned: empty arg is zero, no error" {
-    // GNU: a missing argument formats as 0 with exit 0.
-    try testing.expectEqual(@as(i64, 0), main.parseSigned(""));
-}
-
-test "parseUnsigned: negative wraps two's complement (GNU strtoumax)" {
-    // GNU: `printf '%u' -1` -> 18446744073709551615.
-    try testing.expectEqual(std.math.maxInt(u64), main.parseUnsigned("-1"));
-    try testing.expectEqual(@as(u64, 255), main.parseUnsigned("255"));
-    try testing.expectEqual(@as(u64, 65), main.parseUnsigned("'A"));
-    // Overflow clamps to UINT64_MAX.
-    try testing.expectEqual(std.math.maxInt(u64), main.parseUnsigned("999999999999999999999999"));
-}
-
-test "digitVal: base-limited digit values" {
-    try testing.expectEqual(@as(?u8, 9), main.digitVal('9', 10));
-    try testing.expectEqual(@as(?u8, null), main.digitVal('8', 8)); // 8 invalid in octal
-    try testing.expectEqual(@as(?u8, 15), main.digitVal('f', 16));
-    try testing.expectEqual(@as(?u8, 15), main.digitVal('F', 16));
-    try testing.expectEqual(@as(?u8, null), main.digitVal('g', 16));
-}
-
-test "buildCFmt: reconstructs C conversion specs (sign/zero/width/precision)" {
-    var buf: [64]u8 = undefined;
-
-    // %05d  -> zero flag + width 5
-    {
-        const spec = main.FormatSpec{ .zero_pad = true, .width = 5, .specifier = 'd' };
-        try testing.expectEqualStrings("%05lld", main.buildCFmt(&buf, &spec, "ll", 'd'));
-    }
-    // %+05d -> plus + zero + width
-    {
-        const spec = main.FormatSpec{ .show_sign = true, .zero_pad = true, .width = 5, .specifier = 'd' };
-        try testing.expectEqualStrings("%+05lld", main.buildCFmt(&buf, &spec, "ll", 'd'));
-    }
-    // %-10.5s style, but for a float: %-10.5f
-    {
-        const spec = main.FormatSpec{ .left_align = true, .width = 10, .precision = 5, .specifier = 'f' };
-        try testing.expectEqualStrings("%-10.5f", main.buildCFmt(&buf, &spec, "", 'f'));
-    }
-    // %#x
-    {
-        const spec = main.FormatSpec{ .alternate = true, .specifier = 'x' };
-        try testing.expectEqualStrings("%#llx", main.buildCFmt(&buf, &spec, "ll", 'x'));
-    }
-    // %.0d (precision zero must emit ".0", not be dropped)
-    {
-        const spec = main.FormatSpec{ .precision = 0, .specifier = 'd' };
-        try testing.expectEqualStrings("%.0lld", main.buildCFmt(&buf, &spec, "ll", 'd'));
-    }
-}
-
-test "writeUintDec: decimal rendering" {
-    var buf: [24]u8 = undefined;
-    try testing.expectEqual(@as(usize, 1), main.writeUintDec(&buf, 0));
-    try testing.expectEqualStrings("0", buf[0..1]);
-    const n = main.writeUintDec(&buf, 12345);
-    try testing.expectEqualStrings("12345", buf[0..n]);
+test "hexadecimal floats have the 64-bit mantissa of x86_64 Linux" {
+    // Printed by GNU coreutils 9.7 on x86_64; GNU on macOS has only 53 bits.
+    try expectOut(&.{ "%a %a %.2a", "1", "0.1", "3.14" }, "0x8p-3 0xc.ccccccccccccccdp-7 0xc.8fp-2");
 }
 
 // ===========================================================================
@@ -275,7 +216,7 @@ test "live diff: zprintf byte-for-byte vs GNU coreutils printf" {
         );
         return error.SkipZigTest;
     };
-    const zbin = build_options.zprintf_bin;
+    const zbin = build_options.zprintf_exe;
 
     var failures: usize = 0;
     for (cases) |c| {
