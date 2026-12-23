@@ -1,18 +1,12 @@
 //! Externally-anchored parity tests for ztree.
 //!
-//! The external anchor is the real GNU `tree` binary (tree 2.2.1, path injected
-//! via build_options.gnu_tree, default /opt/homebrew/bin/tree). Each parity test
+//! The external anchor is the real GNU `tree` binary (tree 2.2.1, at
+//! /opt/homebrew/bin/tree). Each parity test
 //! builds a fixture directory tree, runs BOTH the real `tree` and our freshly
 //! built `ztree` against it with identical arguments, and asserts byte-for-byte
 //! equal stdout. This is a true external anchor: the expected output is produced
 //! by a third-party implementation this repo did not write (see zig-forge
 //! CLAUDE.md "golden rule" §1). None of these are roundtrip tests.
-//!
-//! Cosmetic normalization: GNU tree 2.x pads its indentation with U+00A0
-//! (non-breaking space, bytes C2 A0); ztree deliberately uses ASCII spaces
-//! (friendlier to grep/awk on downstream output). `normalizeNbsp` collapses the
-//! two-byte NBSP in GNU's output to one ASCII space before comparison. This is
-//! the ONLY documented divergence and it is purely visual.
 //!
 //! A second group of tests ("documented-behavior") hard-codes the exact bytes
 //! GNU tree 2.2.1 emits for known inputs, so the suite still has an external
@@ -35,24 +29,6 @@ fn io() Io {
         threaded_ready = true;
     }
     return threaded_storage.io();
-}
-
-/// Collapse GNU tree's U+00A0 (C2 A0) indentation padding to a single ASCII
-/// space so it can be compared against ztree's ASCII-space output.
-fn normalizeNbsp(a: std.mem.Allocator, input: []const u8) ![]u8 {
-    var out: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer out.deinit(a);
-    var i: usize = 0;
-    while (i < input.len) {
-        if (i + 1 < input.len and input[i] == 0xC2 and input[i + 1] == 0xA0) {
-            try out.append(a, ' ');
-            i += 2;
-        } else {
-            try out.append(a, input[i]);
-            i += 1;
-        }
-    }
-    return out.toOwnedSlice(a);
 }
 
 const CaptureResult = struct {
@@ -109,7 +85,7 @@ fn rmrf(name: []const u8) void {
 }
 
 fn gnuAvailable() bool {
-    Dir.cwd().access(io(), build_options.gnu_tree, .{}) catch return false;
+    Dir.cwd().access(io(), "/opt/homebrew/bin/tree", .{}) catch return false;
     return true;
 }
 
@@ -146,26 +122,24 @@ fn makeBase(a: std.mem.Allocator, name: []const u8) ![:0]u8 {
     return cwd.realPathFileAlloc(io(), name, a);
 }
 
-/// Core anchor: run GNU tree and ztree with the same args, assert equal stdout
-/// (after NBSP normalization of the GNU side). Skips if the GNU binary is
-/// missing.
+/// Core anchor: run GNU tree and ztree with the same args, assert equal stdout.
+/// Skips if the GNU binary is missing.
 fn expectParity(a: std.mem.Allocator, base_abs: []const u8, tail: []const []const u8) !void {
     if (!gnuAvailable()) return error.SkipZigTest;
 
-    const gnu = try capture(a, build_options.gnu_tree, tail, base_abs);
+    const gnu = try capture(a, "/opt/homebrew/bin/tree", tail, base_abs);
     defer a.free(gnu.stdout);
     defer a.free(gnu.stderr);
     const zt = try capture(a, build_options.ztree_exe, tail, base_abs);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
 
-    const gnu_norm = try normalizeNbsp(a, gnu.stdout);
-    defer a.free(gnu_norm);
+    const wanted = gnu.stdout;
 
-    if (!std.mem.eql(u8, gnu_norm, zt.stdout)) {
+    if (!std.mem.eql(u8, wanted, zt.stdout)) {
         std.debug.print(
-            "\n--- args: {any} ---\n=== GNU (normalized) ===\n{s}\n=== ztree ===\n{s}\n",
-            .{ tail, gnu_norm, zt.stdout },
+            "\n--- args: {any} ---\n=== tree ===\n{s}\n=== ztree ===\n{s}\n",
+            .{ tail, wanted, zt.stdout },
         );
         return error.OutputMismatch;
     }
@@ -276,13 +250,12 @@ test "parity: nonexistent directory prints inline error and exits 2" {
     try std.testing.expect(std.mem.indexOf(u8, zt.stdout, "[error opening dir]") != null);
 
     if (gnuAvailable()) {
-        const gnu = try capture(a, build_options.gnu_tree, &.{ "-n", "does_not_exist" }, base);
+        const gnu = try capture(a, "/opt/homebrew/bin/tree", &.{ "-n", "does_not_exist" }, base);
         defer a.free(gnu.stdout);
         defer a.free(gnu.stderr);
-        const gnu_norm = try normalizeNbsp(a, gnu.stdout);
-        defer a.free(gnu_norm);
+        const wanted = gnu.stdout;
         try std.testing.expectEqual(@as(u8, 2), gnu.exit_code);
-        try std.testing.expectEqualStrings(gnu_norm, zt.stdout);
+        try std.testing.expectEqualStrings(wanted, zt.stdout);
     }
 }
 
@@ -322,12 +295,11 @@ test "parity: unreadable subdirectory annotated and exits 2" {
     try std.testing.expect(std.mem.indexOf(u8, zt.stdout, "[error opening dir]") != null);
 
     if (gnuAvailable()) {
-        const gnu = try capture(a, build_options.gnu_tree, &.{ "-n", "perm" }, base);
+        const gnu = try capture(a, "/opt/homebrew/bin/tree", &.{ "-n", "perm" }, base);
         defer a.free(gnu.stdout);
         defer a.free(gnu.stderr);
-        const gnu_norm = try normalizeNbsp(a, gnu.stdout);
-        defer a.free(gnu_norm);
-        try std.testing.expectEqualStrings(gnu_norm, zt.stdout);
+        const wanted = gnu.stdout;
+        try std.testing.expectEqualStrings(wanted, zt.stdout);
         try std.testing.expectEqual(@as(u8, 2), gnu.exit_code);
     }
 }
@@ -345,7 +317,7 @@ test "parity: -L 0 is rejected with exit 1" {
     try std.testing.expectEqual(@as(u8, 1), zt.exit_code);
 
     if (gnuAvailable()) {
-        const gnu = try capture(a, build_options.gnu_tree, &.{ "-n", "-L", "0", "nt" }, base);
+        const gnu = try capture(a, "/opt/homebrew/bin/tree", &.{ "-n", "-L", "0", "nt" }, base);
         defer a.free(gnu.stdout);
         defer a.free(gnu.stderr);
         try std.testing.expectEqual(@as(u8, 1), gnu.exit_code);
@@ -427,8 +399,7 @@ test "documented: exact bytes for a minimal one-dir-one-file tree" {
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
 
-    // GNU tree 2.2.1 `tree -n m` for {m/sub (dir), m/file.txt} prints (with NBSP
-    // padding normalized to ASCII spaces):
+    // GNU tree 2.2.1 `tree -n m` for {m/sub (dir), m/file.txt} prints:
     //   m
     //   ├── file.txt
     //   └── sub
@@ -457,10 +428,16 @@ test "documented: singular vs plural in summary" {
 
     const base = try Dir.cwd().realPathFileAlloc(io(), name, a);
     defer a.free(base);
-    // A single empty directory argument: GNU prints "1 directory, 0 files".
+    // tree counts the top once it finds something in it: "0 directories, 0 files" for
+    // an empty one, "1 directory, 1 file" here.
+    try b.writeFile(io(), .{ .sub_path = "solo/f", .data = "" });
     const zt = try capture(a, build_options.ztree_exe, &.{ "-n", "solo" }, base);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
-    try std.testing.expect(std.mem.indexOf(u8, zt.stdout, "1 directory, 0 files") != null);
-    try std.testing.expect(std.mem.indexOf(u8, zt.stdout, "1 directories") == null);
+    try std.testing.expect(std.mem.indexOf(u8, zt.stdout, "1 directory, 1 file\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, zt.stdout, "directories") == null);
+}
+
+test {
+    _ = @import("pattern.zig");
 }

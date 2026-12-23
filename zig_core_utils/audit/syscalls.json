@@ -355,6 +355,57 @@
   ],
   "cases": 194
  },
+ "zdf": {
+  "syscalls": {
+   "arch_prctl": [],
+   "close": [],
+   "exit_group": [],
+   "getcwd": [],
+   "mmap": [],
+   "openat": [],
+   "prlimit64": [],
+   "read": [],
+   "readlinkat": [
+    "EINVAL"
+   ],
+   "statfs": [],
+   "statx": [
+    "EACCES",
+    "ENOENT"
+   ],
+   "sync": [],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/dev",
+   "/dev/hugepages",
+   "/dev/mqueue",
+   "/dev/null",
+   "/dev/pts",
+   "/dev/shm",
+   "/dev/vda1",
+   "/dev/vda15",
+   "/dev/zero",
+   "/etc",
+   "/etc/passwd",
+   "/proc",
+   "/proc/[pid]/cwd",
+   "/proc/self/mountinfo",
+   "/proc/sys/fs/binfmt_misc",
+   "/sys",
+   "/sys/fs/bpf",
+   "/sys/fs/cgroup",
+   "/sys/fs/fuse/connections",
+   "/sys/fs/pstore",
+   "/sys/kernel/config",
+   "/sys/kernel/debug",
+   "/sys/kernel/security",
+   "/sys/kernel/tracing"
+  ],
+  "cases": 77
+ },
  "zdir": {
   "syscalls": {
    "clock_gettime": [],
@@ -404,6 +455,53 @@
   },
   "files": [],
   "cases": 16
+ },
+ "zdu": {
+  "syscalls": {
+   "arch_prctl": [],
+   "close": [],
+   "exit_group": [],
+   "getdents64": [],
+   "ioctl": [
+    "ENOTTY"
+   ],
+   "mmap": [],
+   "openat": [
+    "EACCES",
+    "ENOENT"
+   ],
+   "prlimit64": [],
+   "read": [],
+   "statx": [
+    "EACCES",
+    "ENOENT"
+   ],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/dev",
+   "/dev/hugepages",
+   "/dev/mqueue",
+   "/dev/null",
+   "/dev/pts",
+   "/dev/shm",
+   "/proc",
+   "/proc/self/mountinfo",
+   "/proc/sys/fs/binfmt_misc",
+   "/sys",
+   "/sys/fs/bpf",
+   "/sys/fs/cgroup",
+   "/sys/fs/fuse/connections",
+   "/sys/fs/pstore",
+   "/sys/kernel/config",
+   "/sys/kernel/debug",
+   "/sys/kernel/security",
+   "/sys/kernel/tracing",
+   "/usr/share/zoneinfo/*"
+  ],
+  "cases": 113
  },
  "zenv": {
   "syscalls": {
@@ -1226,6 +1324,40 @@
    "/usr/share/zoneinfo/*"
   ],
   "cases": 80
+ },
+ "ztree": {
+  "syscalls": {
+   "arch_prctl": [],
+   "clock_gettime": [],
+   "close": [],
+   "exit_group": [],
+   "getcwd": [],
+   "getdents64": [],
+   "ioctl": [
+    "ENOTTY"
+   ],
+   "mmap": [],
+   "munmap": [],
+   "openat": [
+    "EACCES",
+    "ENOENT"
+   ],
+   "prlimit64": [],
+   "read": [],
+   "readlinkat": [
+    "EINVAL"
+   ],
+   "statx": [
+    "ENOENT"
+   ],
+   "write": []
+  },
+  "files": [
+   "/etc/group",
+   "/etc/passwd",
+   "/usr/share/zoneinfo/*"
+  ],
+  "cases": 107
  },
  "ztruncate": {
   "syscalls": {

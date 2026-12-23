@@ -57,6 +57,8 @@ const C = struct {
     extern "c" fn setxattr(path: [*:0]const u8, name: [*:0]const u8, value: [*]const u8, len: usize, pos: u32, options: c_int) c_int;
     extern "c" fn getxattr(path: [*:0]const u8, name: [*:0]const u8, value: [*]u8, len: usize, pos: u32, options: c_int) isize;
     extern "c" fn @"statfs$INODE64"(path: [*:0]const u8, buf: *DarwinStatfs) c_int;
+    extern "c" fn getmntinfo(list: *[*]DarwinStatfs, flags: c_int) c_int;
+    extern "c" fn @"getmntinfo$INODE64"(list: *[*]DarwinStatfs, flags: c_int) c_int;
     extern "c" fn statfs(path: [*:0]const u8, buf: *DarwinStatfs) c_int;
     extern "c" fn ioctl(fd: c_int, req: c_ulong, ...) c_int;
 };
@@ -625,7 +627,7 @@ const LinuxStatfs = extern struct {
         std.debug.assert(@sizeOf(LinuxStatfs) == 120);
     }
 };
-const DarwinStatfs = extern struct {
+pub const DarwinStatfs = extern struct {
     bsize: u32,
     iosize: i32,
     blocks: u64,
@@ -683,6 +685,15 @@ pub fn fsInfo(path: []const u8) Error!FsInfo {
         .fsid = s.fsid,
         .namelen = 255,
     };
+}
+
+/// The mounted file systems, where a call lists them: macOS. Linux has a file.
+pub fn mounted() Error![]const DarwinStatfs {
+    if (is_linux) return error.ENOSYS;
+    var list: [*]DarwinStatfs = undefined;
+    // 2: what is known already, without asking file systems that may not answer.
+    const n = if (arm) C.getmntinfo(&list, 2) else C.@"getmntinfo$INODE64"(&list, 2);
+    return list[0..if (n > 0) @intCast(n) else return error.EIO];
 }
 
 /// Read or set an extended attribute.

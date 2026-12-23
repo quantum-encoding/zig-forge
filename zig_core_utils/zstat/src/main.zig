@@ -339,33 +339,14 @@ fn mountPoint(name: []const u8, st: sys.Stat) ?[]const u8 {
 /// kernel's list that covers it.
 fn bound(path: []const u8) ?[]const u8 {
     if (!sys.is_linux) return null;
-    const list = core.input.readFile("/proc/self/mountinfo") catch return null;
     var best: ?[]const u8 = null;
-    var it = std.mem.splitScalar(u8, list, '\n');
-    while (it.next()) |l| {
-        var f = std.mem.splitScalar(u8, l, ' ');
-        for (0..4) |_| _ = f.next();
-        const on = unescape(f.next() orelse continue);
-        if (!std.mem.startsWith(u8, path, on)) continue;
-        if (on.len > 1 and path.len > on.len and path[on.len] != '/') continue;
+    for (core.fs.mounts() catch return null) |m| {
+        if (!std.mem.startsWith(u8, path, m.on)) continue;
+        if (m.on.len > 1 and path.len > m.on.len and path[m.on.len] != '/') continue;
         // A later entry for the same place lies on top of the earlier one.
-        if (best == null or on.len >= best.?.len) best = on;
+        if (best == null or m.on.len >= best.?.len) best = m.on;
     }
     return best;
-}
-
-/// The list writes a space as \040 and so on.
-fn unescape(s: []const u8) []const u8 {
-    if (std.mem.indexOfScalar(u8, s, '\\') == null) return s;
-    const b = core.alloc(u8, s.len);
-    var n: usize = 0;
-    var i: usize = 0;
-    while (i < s.len) : (n += 1) {
-        const code = if (s[i] == '\\' and i + 4 <= s.len) std.fmt.parseInt(u8, s[i + 1 .. i + 4], 8) catch null else null;
-        b[n] = code orelse s[i];
-        i += if (code != null) 4 else 1;
-    }
-    return b[0..n];
 }
 
 // ── Formats ─────────────────────────────────────────────────────────────────

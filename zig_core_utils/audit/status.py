@@ -95,6 +95,11 @@ GAPS = {
     "zpaste": ["-d takes whole UTF-8 characters, as GNU 9.10 does; 9.7 takes bytes"],
     "ztac": ["GNU 9.7 sometimes misses a separator that overlaps another at a buffer edge; here none is missed (deliberate)"],
     "zfind": ["-context is missing"],
+    "zdu": ["-A is accepted as in GNU's 9.8 and later", "a name with control characters is quoted on a terminal"],
+    "ztree": ["no HTML (-H), -R, --info, --fromfile, --fromtabfile, --fflinks or --opt-toggle", "names that are not text "
+              "become U+FFFD in JSON and XML, where tree's output is broken", "JSON stays valid when a directory cannot be "
+              "read (deliberate)", "in UTF-8, -Q escapes quotes and backslashes and -q hides stray bytes (deliberate)",
+              "** in -P and -I means *", "the exit status is 2 for an unreadable directory with --du and --prune too"],
     "zdd": ["seek= by less than one block keeps the bytes it passes over; GNU's empties the file first and loses them "
             "(deliberate)", "conv=noerror stops at a directory, where GNU's reports the same error for ever (deliberate)",
             "nocache drops the whole file from the cache, and only at the end"],
