@@ -495,6 +495,16 @@ pub const Copier = struct {
                 return c.failed(e, "error writing {f}", .{core.qa(dst)});
             },
         };
+        if (!o.attributes_only) if (whole(in, out, st, o.move)) |ok| {
+            if (!ok) {
+                sys.close(out);
+                const kept: []const u8 = if (o.move) " or out of date; the original is kept" else "";
+                return c.refuse("copy of {f} is incomplete{s}", .{ core.qa(src), kept });
+            }
+        } else |e| {
+            sys.close(out);
+            return c.failed(e, "cannot check the copy of {f}", .{core.qa(src)});
+        };
         var good = c.finish(dst, st, fresh, out);
         if (o.install) |a| if (!c.dress(dst, out, a)) {
             good = false;
@@ -529,6 +539,22 @@ pub const Copier = struct {
         return plain(in, out);
     }
 
+    /// Whether `out` has all of `in`. When the source is to be removed, it must not
+    /// have changed since it was `st` either.
+    fn whole(in: sys.fd_t, out: sys.fd_t, st: Stat, removing: bool) sys.Error!bool {
+        // Files in /proc and /sys give less than their size says; none can be moved.
+        if (sys.is_linux and !removing) return true;
+        const a = try sys.fstat(in);
+        const b = try sys.fstat(out);
+        if (!a.isReg() or !b.isReg()) return true;
+        if (!removing) return b.size >= @min(a.size, st.size);
+        if (a.size != st.size or a.mtime.order(st.mtime) != .eq or b.size < a.size) return false;
+        // Nothing may follow what was copied.
+        _ = try sys.seek(in, @intCast(b.size), .set);
+        var byte: [1]u8 = undefined;
+        return try sys.read(in, &byte) == 0;
+    }
+
     fn plain(in: sys.fd_t, out: sys.fd_t) Result {
         while (true) {
             const n = sys.read(in, &buf) catch |e| return .{ .read = e };
@@ -542,9 +568,11 @@ pub const Copier = struct {
     fn sparse(c: *Copier, in: sys.fd_t, out: sys.fd_t, st: Stat) Result {
         var pos: u64 = 0;
         var end: u64 = 0;
-        // ENXIO says that nothing but a hole follows. macOS says it as well of files its
-        // file system keeps compressed, whose data only reading shows.
-        const extents = if (sys.seek(in, 0, .data)) |_| true else |e| e == error.ENXIO and sys.is_linux;
+        // macOS does not say reliably where data is: of files its file system keeps
+        // compressed, and of others it has not written out, it says there is none.
+        // There, and where a file with blocks claims to have no data, all is read.
+        const extents = sys.is_linux and if (sys.seek(in, 0, .data)) |_| true else |e| e == error.ENXIO and st.blocks == 0;
+        if (!extents) _ = sys.seek(in, 0, .set) catch |e| return .{ .read = e };
         const zeros = c.o.sparse == .always or !extents;
         while (true) {
             var stop: u64 = std.math.maxInt(u64);
@@ -795,4 +823,56 @@ test "a file that claims to be one hole is copied with what it holds" {
     try std.testing.expect(c.ok);
     const in = core.input;
     try std.testing.expect(std.mem.eql(u8, try in.readFile("/usr/bin/true"), try in.readFile(dst)));
+}
+
+test "a copy counts as whole only with all of the source, unchanged" {
+    core.arena = std.heap.page_allocator;
+    const base = core.getenvTest("TMPDIR") orelse "/tmp";
+    const dir = core.join(base, try std.fmt.allocPrint(core.arena, "zcu-whole-{d}-{d}", .{ sys.getpid(), sys.now(.mono).nsec }));
+    try sys.mkdirAt(sys.cwd, dir, 0o700);
+    defer {
+        var r: core.remove.Remover = .{ .o = .{ .recursive = true, .force = true } };
+        r.remove(dir);
+    }
+    const a = try sys.open(core.join(dir, "a"), .{ .mode = .rw, .create = true });
+    defer sys.close(a);
+    const b = try sys.open(core.join(dir, "b"), .{ .mode = .rw, .create = true });
+    defer sys.close(b);
+    try sys.writeAll(a, "0123456789");
+    const st = try sys.fstat(a);
+    try sys.writeAll(b, "01234");
+    try std.testing.expect(!try Copier.whole(a, b, st, true));
+    try sys.writeAll(b, "56789");
+    try std.testing.expect(try Copier.whole(a, b, st, true));
+    // Data that arrives after the copy must not be lost with the source.
+    _ = try sys.seek(a, 0, .end);
+    try sys.writeAll(a, "x");
+    try std.testing.expect(!try Copier.whole(a, b, st, true));
+}
+
+test "holes stay holes and data between them is copied" {
+    core.arena = std.heap.page_allocator;
+    const base = core.getenvTest("TMPDIR") orelse "/tmp";
+    const dir = core.join(base, try std.fmt.allocPrint(core.arena, "zcu-holes-{d}-{d}", .{ sys.getpid(), sys.now(.mono).nsec }));
+    try sys.mkdirAt(sys.cwd, dir, 0o700);
+    defer {
+        var r: core.remove.Remover = .{ .o = .{ .recursive = true, .force = true } };
+        r.remove(dir);
+    }
+    const src = core.join(dir, "a");
+    const a = try sys.open(src, .{ .mode = .rw, .create = true });
+    defer sys.close(a);
+    try sys.truncate(a, 8 << 20);
+    _ = try sys.seek(a, 3 << 20, .set);
+    // Still in memory when it is copied, not on the disk.
+    try sys.writeAll(a, "data");
+    var c: Copier = .init(.{ .contents = true });
+    c.operand(src, core.join(dir, "b"));
+    try std.testing.expect(c.ok);
+    const in = core.input;
+    try std.testing.expect(std.mem.eql(u8, try in.readFile(src), try in.readFile(core.join(dir, "b"))));
+    const s = try sys.stat(core.join(dir, "b"));
+    try std.testing.expectEqual(8 << 20, s.size);
+    // APFS fills holes of this size itself.
+    if (sys.is_linux) try std.testing.expect(s.blocks < 2048);
 }
