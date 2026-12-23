@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const hs = @import("http_sentinel");
+const zig_inflate = @import("zig_inflate");
 const host = @import("host.zig");
 const os = @import("agent_os");
 const Allocator = std.mem.Allocator;
@@ -239,7 +240,13 @@ pub const Transport = struct {
         const reader = response.reader(&tbuf);
         while (true) {
             const avail = reader.peekGreedy(1) catch |e| switch (e) {
-                error.EndOfStream => return,
+                error.EndOfStream => {
+                    // std ends a body whose connection closed before its
+                    // Content-Length the same way as a whole one.
+                    if (zig_inflate.httpBodyComplete(&hreq.reader)) return;
+                    setDetail(detail, "connection closed before the end of the reply", .{});
+                    return error.Transport;
+                },
                 error.ReadFailed => {
                     switch (self.pio.tripped) {
                         .cancelled => return error.Cancelled,
@@ -269,3 +276,46 @@ pub const Transport = struct {
         return error.SendFailed;
     }
 };
+
+test "a reply cut before its Content-Length is a transport error, a whole one is not" {
+    const testing = std.testing;
+    const canned = zig_inflate.testing;
+    const Clock = struct {
+        fn now(_: ?*anyopaque) u64 {
+            return @intCast(std.Io.Timestamp.now(testing.io, .awake).nanoseconds);
+        }
+    };
+    const Sink = struct {
+        len: usize = 0,
+        fn head(_: *anyopaque, _: u16, _: []const u8, _: ?u64, _: ?[]const u8) void {}
+        fn data(ctx: *anyopaque, bytes: []const u8) bool {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.len += bytes.len;
+            return true;
+        }
+        fn tick(_: *anyopaque) void {}
+    };
+    var server: canned.Server = undefined;
+    const whole = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+    try server.start(testing.io, &.{ whole, canned.truncated_plain });
+    defer server.finish();
+    var transport: Transport = undefined;
+    transport.init(testing.allocator, .{ .wall_ns = Clock.now, .mono_ns = Clock.now });
+    defer transport.deinit();
+    var url_buf: [64]u8 = undefined;
+    var cancelled: std.atomic.Value(bool) = .init(false);
+    const control: host.Control = .{ .cancelled = &cancelled };
+    const request: host.HttpRequest = .{
+        .url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/", .{server.port}),
+        .headers = &.{},
+        .body = "{}",
+        .control = &control,
+    };
+    var got: Sink = .{};
+    const sink: host.HttpSink = .{ .ctx = &got, .head = Sink.head, .data = Sink.data, .tick = Sink.tick };
+    var detail: [256]u8 = undefined;
+    const http_ = transport.http();
+    try http_.stream(http_.ctx, &request, &sink, &detail);
+    try testing.expectEqual(2, got.len);
+    try testing.expectError(error.Transport, http_.stream(http_.ctx, &request, &sink, &detail));
+}
