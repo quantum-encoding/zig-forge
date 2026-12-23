@@ -90,29 +90,29 @@ pub const Provider = enum {
 
     pub fn getDefaultModel(self: Provider) []const u8 {
         return switch (self) {
-            .claude => "claude-3-7-sonnet-20250219",
-            .deepseek => "deepseek-chat",
-            .gemini => "gemini-2.5-flash",
-            .grok => "grok-2-latest",
-            .vertex => "gemini-2.5-pro",
+            .claude => ai.ClaudeClient.defaultConfig().model,
+            .deepseek => ai.DeepSeekClient.defaultConfig().model,
+            .gemini => ai.GeminiClient.defaultConfig().model,
+            .grok => ai.GrokClient.defaultConfig().model,
+            .vertex => ai.VertexClient.defaultConfig().model,
         };
     }
 
-    /// Get provider name for cost lookup
-    pub fn getCostProviderName(self: Provider) []const u8 {
+    /// Name of the provider in the price table. Null for Vertex, whose
+    /// prices are Google Cloud's own and are not in it.
+    pub fn getCostProviderName(self: Provider) ?[]const u8 {
         return switch (self) {
             .claude => "anthropic",
             .deepseek => "deepseek",
             .gemini => "google",
             .grok => "xai",
-            .vertex => "google",
+            .vertex => null,
         };
     }
 
-    /// Calculate cost using actual model pricing from model_costs.csv
-    pub fn calculateCost(self: Provider, model: []const u8, input_tokens: u32, output_tokens: u32) f64 {
-        const provider_name = self.getCostProviderName();
-        return model_costs.calculateCost(provider_name, model, input_tokens, output_tokens);
+    /// Cost at the published standard price, or null when it is not known.
+    pub fn calculateCost(self: Provider, model: []const u8, usage: ai.UsageStats) ?model_costs.Cost {
+        return model_costs.calculateCost(self.getCostProviderName() orelse return null, model, usage);
     }
 };
 
@@ -245,7 +245,7 @@ pub const CLI = struct {
                 self.printUsage(response);
             }
 
-            // Add to conversation history
+            // The conversation takes the message over from the response.
             const user_msg = ai.AIMessage{
                 .id = try ai.common.generateId(self.allocator, io),
                 .role = .user,
@@ -255,6 +255,7 @@ pub const CLI = struct {
             };
             try conversation.addMessage(user_msg);
             try conversation.addMessage(response.message);
+            response.message = .{ .id = "", .role = .assistant, .content = "", .timestamp = 0, .allocator = self.allocator };
         }
     }
 
@@ -403,15 +404,11 @@ pub const CLI = struct {
     }
 
     fn printCost(self: *CLI, response: ai.AIResponse) void {
-        const cost = switch (self.config.provider) {
-            .deepseek => response.usage.estimateCost(0.14, 0.28),
-            .claude => response.usage.estimateCost(3.0, 15.0),
-            .gemini => response.usage.estimateCost(0.075, 0.30),
-            .grok => response.usage.estimateCost(2.0, 10.0),
-            .vertex => response.usage.estimateCost(1.25, 5.0),
-        };
-
-        std.debug.print("Estimated cost: ${d:.6}\n", .{cost});
+        if (self.config.provider.calculateCost(response.metadata.model, response.usage)) |cost| {
+            std.debug.print("Estimated cost: {s}${d:.6}\n", .{ if (cost.exact) "" else "at most ", cost.usd });
+        } else {
+            std.debug.print("Estimated cost: unknown (no published price for {s})\n", .{response.metadata.model});
+        }
     }
 };
 

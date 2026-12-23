@@ -15,40 +15,8 @@ defensible posture into a debugging session.
 
 ## File-scoped mutable caches
 
-### `pricing.entries` / `pricing.entries_arena`
-
-- **Location:** `src/pricing.zig:77-78` — file-scoped `?[]Entry` and
-  `?std.heap.ArenaAllocator`.
-- **Today:** populated lazily on first `lookup()` call, lives for
-  the process lifetime, reclaimed at exit. Single-allocator
-  ownership — whichever allocator first calls `lookup` owns the
-  arena forever.
-- **Under threads:** N concurrent agents each call `lookup()`. The
-  `if (entries) |e| return e;` fast-path is a race against any
-  other thread mid-`ensureLoaded`. Worse: each agent may be using a
-  per-agent allocator (per the per-agent partitioning principles
-  from fanout v1 §5), and `entries_arena` ends up tied to whichever
-  thread won the load race — a use-after-free waiting on a thread
-  that exits first.
-- **Fix before threads:** options in increasing aggressiveness —
-  (a) wrap the lazy init in a `std.once.Once`-style guard *and*
-  switch the cache allocator to a long-lived process allocator
-  passed in once at startup, not the per-call gpa;
-  (b) precompute the table eagerly at startup (10s of entries,
-  parsing is microseconds, cache the result in a comptime-friendly
-  static);
-  (c) eliminate the cache and reparse on every lookup (`csv_data` is
-  ~40 lines, parse cost is trivial vs. an LLM round-trip).
-  Recommendation: (b) — simplest, removes the mutable-state problem
-  entirely, makes `lookup` a pure function.
-- **Temporary mitigation in place:** `main.zig` calls
-  `defer agent.deinitPricingCache()` at the top of `main()` so
-  Debug builds don't print leak diagnostics on every exit. This is
-  a band-aid — it only fires on graceful exit and only matters
-  because Debug uses a leak-tracking allocator. The threaded PR
-  still needs the structural fix (b) above, because the band-aid
-  doesn't address the file-scoped-state-shared-across-threads
-  class.
+None known. Prices come from `http_sentinel`'s `model_costs`, which reads
+its embedded table on each lookup and holds no mutable state.
 
 ## State already flagged by other docs
 
@@ -128,9 +96,7 @@ PR description points at. Each item ships green or doesn't ship.
 ## Discovery procedure for the unknown ones
 
 The list above catalogs *known* file-scoped state. The dangerous
-one is the `var` nobody's flagged yet — `pricing.entries` itself
-was found by accident (wiring the test step lit up its leak under
-`std.testing.allocator`), not by audit. Don't rely on accidents.
+one is the `var` nobody's flagged yet.
 
 Before the threaded PR, run the mechanical sweep:
 

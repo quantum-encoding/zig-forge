@@ -94,6 +94,26 @@ Checked on 2026-12-22. Mutations are in `tests/mutations/retry.json`.
 | B1 | The CSV reader split records at line breaks inside quoted fields, numbered requests by valid rows rather than by row, and accepted `nan` as a temperature. | `RFC 4180 §2.6 …`, `parseContent: …` (2) | CSV-* |
 | B2 | A result that could not be stored, or whose text could not be copied, was dropped after it had been paid for. | `BatchExecutor: every request ends as one result …` | BATCH-queue |
 
+## Third pass: provider clients
+
+Checked on 2026-12-23 against the providers' documentation; no live API was
+called. Tests are in `src/ai_wire_test.zig` and `src/model_costs.zig`,
+mutations in `tests/mutations/dialects.json`.
+
+| ID | Defect | Test(s) | Mutation(s) |
+|---|---|---|---|
+| A1 | `temperature` was always sent. Current Claude and GPT-6 models refuse it. It and `top_p` are now sent only when the caller changes them. | `Messages request: …`, `Responses request: …` | AN-temperature, AN-top-p, RE-temperature |
+| A2 | Signed or encrypted reasoning was dropped, so the next request of a tool loop failed or lost it. `AIMessage.provider_content` carries the turn and goes back only to the provider that wrote it. | `Anthropic stream, published: the thinking block …`, `Gemini, published: a signed function call …`, `Responses stream: …`, `a turn is replayed only …` | AN-signature, AN-thinking-dropped, GE-signature, RE-reasoning-replay, X-replay-provider |
+| A3 | Usage lost cached input tokens (Anthropic) and reasoning tokens (Gemini, xAI). | `Anthropic usage, published: …`, `Gemini stream: …`, `xAI response, published: …` | AN-cached-input, GE-thought-bill, RE-xai-reasoning |
+| A4 | A stream that was cut, or that reported an error, ended as a success. It is now `StreamInterrupted` or the reported error. | `every provider: a stream that stops …`, `Anthropic stream, published error event …` | X-interrupted, X-stream-error, AN-interrupted, GE-interrupted, CF-interrupted |
+| A5 | Events larger than a fixed buffer (16 or 128 KB) were dropped without a word. | `every provider: an event larger …` | — |
+| A6 | A function call that came only as a finished item, with no deltas before it, was never delivered. The tests also hold each call and text to one delivery. | `OpenAI stream, published …` (2), `Responses stream: …` | RE-text-twice, RE-args-twice, RE-item-only-call |
+| A7 | Attachments, tool choice, effort and MCP fields had shapes the APIs do not take. | `Messages request: …`, `Responses request: …` | AN-effort-place, AN-choice-required, RE-attachment-shape, RE-strict, RE-container |
+| A8 | Most default models had been retired, and Vertex's `global` location had the wrong host. | `… config helpers name …`, `Vertex endpoints: …` | — |
+| A9 | A model with no known price cost 0, and similar names shared a price. The cost is now null, and names match exactly or as a dated snapshot. | `an unknown model has no price …`, `long prompts: …`, `a price that depends on the hour …` | CO-* |
+| A10 | HeyGen v1/v2 and Meshy v1 endpoints are past or near their end. The clients use v3 and v2. | `HeyGen v3: …`, `Meshy v2: …` | HG-*, ME-* |
+| A11 | Speech models near their end were the defaults; a WAV reply was wrapped in a second WAV header. | `OpenAI transcription: …`, `Gemini speech: …` | STT-languages, TTS-double-wav |
+
 ## Not finished, or limits that stay
 
 These are not open findings; they are the edges of what this branch
@@ -112,11 +132,10 @@ vouches for, and the README states them.
 - **`gcloud` / `gcp-token-refresh` are found through `PATH`** (M3 accepted
   part): the command is a fixed argv, but a writable directory early in
   `PATH` can still shadow it.
-- **Provider goldens exist for Anthropic Messages, OpenAI Responses,
-  Gemini and Vertex only.** DeepSeek, Grok, Cloudflare, ElevenLabs,
-  HeyGen, Meshy, OpenAI TTS/STT and Google TTS are tested against
-  hostile inputs but not against a published response; that is why the
-  AI adapters are outside the promoted scope.
+- **No provider client has met a live API here.** Published replies cover
+  Anthropic Messages, OpenAI and xAI Responses, Gemini and Vertex; the
+  others are tested against bodies written from field lists or against
+  hostile input. That is why the AI adapters are outside the promoted scope.
 - **Zigix kernel gaps #5 (socket options accepted but not applied) and
   #6 (small socket buffers)** are kernel-side and open; see
   `ZIGIX_INTEGRATION.md`. The client needs nothing further for HTTPS.

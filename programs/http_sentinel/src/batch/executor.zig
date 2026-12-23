@@ -128,7 +128,10 @@ pub const BatchExecutor = struct {
 
     fn executeRequest(self: *BatchExecutor, engine: *retry.RetryEngine, request: *const types.BatchRequest) std.Io.Cancelable!void {
         const start = std.Io.Timestamp.now(self.io, .awake);
-        const outcome = self.sendWithRetries(engine, request);
+        // Why the last attempt failed, in the provider's words.
+        var detail: ?[]u8 = null;
+        defer if (detail) |d| self.allocator.free(d);
+        const outcome = self.sendWithRetries(engine, request, &detail);
 
         var result: types.BatchResult = .{
             .id = request.id,
@@ -138,7 +141,7 @@ pub const BatchExecutor = struct {
             .response = null,
             .input_tokens = 0,
             .output_tokens = 0,
-            .cost = 0.0,
+            .cost = null,
             .execution_time_ms = @intCast(@max(0, start.untilNow(self.io, .awake).toMilliseconds())),
             .error_message = null,
             .allocator = self.allocator,
@@ -148,18 +151,17 @@ pub const BatchExecutor = struct {
             defer response.deinit();
             result.input_tokens = response.usage.input_tokens;
             result.output_tokens = response.usage.output_tokens;
-            result.cost = request.provider.calculateCost(
-                response.metadata.model,
-                response.usage.input_tokens,
-                response.usage.output_tokens,
-            );
+            if (request.provider.calculateCost(response.metadata.model, response.usage)) |cost| result.cost = cost.usd;
             if (self.allocator.dupe(u8, response.message.content)) |text| {
                 result.response = text;
             } else |err| {
                 result.error_message = self.allocator.dupe(u8, @errorName(err)) catch null;
             }
         } else |err| {
-            result.error_message = self.allocator.dupe(u8, @errorName(err)) catch null;
+            result.error_message = (if (detail) |d|
+                std.fmt.allocPrint(self.allocator, "{s}: {s}", .{ @errorName(err), d[0..@min(d.len, 500)] })
+            else
+                self.allocator.dupe(u8, @errorName(err))) catch null;
         }
         self.store(result);
         if (outcome) |_| {} else |err| if (err == error.Canceled) return error.Canceled;
@@ -176,11 +178,11 @@ pub const BatchExecutor = struct {
         };
     }
 
-    fn sendWithRetries(self: *BatchExecutor, engine: *retry.RetryEngine, request: *const types.BatchRequest) !ai_common.AIResponse {
+    fn sendWithRetries(self: *BatchExecutor, engine: *retry.RetryEngine, request: *const types.BatchRequest, detail: *?[]u8) !ai_common.AIResponse {
         var retries: u32 = 0;
         while (true) : (retries += 1) {
             var outcome: retry.Outcome = .{};
-            return self.sendOnce(request, &outcome) catch |err| {
+            return self.sendOnce(request, &outcome, detail) catch |err| {
                 if (retries >= self.config.retry_count or !mayRepeat(outcome, err)) return err;
                 const wait_ms = engine.delayFor(retries, outcome) orelse return err;
                 try self.io.sleep(.fromMilliseconds(@intCast(wait_ms)), .awake);
@@ -203,7 +205,7 @@ pub const BatchExecutor = struct {
         return self.environ_map.get(name) orelse ai_common.AIError.AuthenticationFailed;
     }
 
-    fn sendOnce(self: *BatchExecutor, request: *const types.BatchRequest, outcome: *retry.Outcome) !ai_common.AIResponse {
+    fn sendOnce(self: *BatchExecutor, request: *const types.BatchRequest, outcome: *retry.Outcome, detail: *?[]u8) !ai_common.AIResponse {
         const gpa = self.allocator;
         const override = self.config.base_url;
         switch (request.provider) {
@@ -213,7 +215,7 @@ pub const BatchExecutor = struct {
                     .base_url = override orelse claude.ClaudeClient.DEFAULT_BASE_URL,
                 });
                 defer client.deinit();
-                return self.run(&client, &client.client.http_client, request, outcome);
+                return self.run(&client, &client.client.http_client, request, outcome, detail);
             },
             .deepseek => {
                 var client = try deepseek.DeepSeekClient.initWithConfig(gpa, .{
@@ -221,7 +223,7 @@ pub const BatchExecutor = struct {
                     .base_url = override orelse deepseek.DeepSeekClient.DEFAULT_BASE_URL,
                 });
                 defer client.deinit();
-                return self.run(&client, &client.client.http_client, request, outcome);
+                return self.run(&client, &client.client.http_client, request, outcome, detail);
             },
             .gemini => {
                 var client = try gemini.GeminiClient.initWithConfig(gpa, .{
@@ -229,7 +231,7 @@ pub const BatchExecutor = struct {
                     .base_url = override orelse gemini.GeminiClient.DEFAULT_BASE_URL,
                 });
                 defer client.deinit();
-                return self.run(&client, &client.http_client, request, outcome);
+                return self.run(&client, &client.http_client, request, outcome, detail);
             },
             .grok => {
                 var client = try grok.GrokClient.initWithConfig(gpa, .{
@@ -237,20 +239,24 @@ pub const BatchExecutor = struct {
                     .base_url = override orelse grok.GrokClient.DEFAULT_BASE_URL,
                 });
                 defer client.deinit();
-                return self.run(&client, &client.http_client, request, outcome);
+                return self.run(&client, &client.http_client, request, outcome, detail);
             },
             .vertex => {
                 if (override != null) return ai_common.AIError.InvalidRequest;
                 var client = try vertex.VertexClient.init(gpa, .{ .project_id = try self.key("VERTEX_PROJECT_ID") });
                 defer client.deinit();
-                return self.run(&client, &client.http_client, request, outcome);
+                return self.run(&client, &client.http_client, request, outcome, detail);
             },
         }
     }
 
-    fn run(self: *BatchExecutor, client: anytype, http_client: *HttpClient, request: *const types.BatchRequest, outcome: *retry.Outcome) !ai_common.AIResponse {
+    fn run(self: *BatchExecutor, client: anytype, http_client: *HttpClient, request: *const types.BatchRequest, outcome: *retry.Outcome, detail: *?[]u8) !ai_common.AIResponse {
         http_client.request_timeout_ns = self.config.timeout_ms *| std.time.ns_per_ms;
         defer outcome.* = http_client.last_outcome;
+        errdefer if (http_client.last_sse_error_body) |body| {
+            if (detail.*) |old| self.allocator.free(old);
+            detail.* = self.allocator.dupe(u8, body) catch null;
+        };
         return client.sendMessage(request.prompt, .{
             .model = request.provider.getDefaultModel(),
             .temperature = request.temperature,

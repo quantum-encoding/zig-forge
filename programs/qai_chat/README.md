@@ -7,7 +7,7 @@ saves a markdown transcript of every conversation grouped by project.
 
 ```
 $ qai "What is Zig in one sentence?"
-qai · provider=anthropic · model=claude-sonnet-4-6 · base_url=https://api.anthropic.com
+qai · provider=anthropic · model=claude-sonnet-5-6 · base_url=https://api.anthropic.com
 Zig is a low-level, statically-typed systems language designed as a
 modern replacement for C — no hidden control flow, manual memory, and
 compile-time metaprogramming.
@@ -57,11 +57,11 @@ All six accept a `--provider=NAME` override and per-provider config in
 
 | Name         | Default model                  | Default endpoint                                   |
 |--------------|--------------------------------|----------------------------------------------------|
-| `anthropic`  | `claude-sonnet-4-6`            | `https://api.anthropic.com`                        |
-| `openai`     | `gpt-5.4`                      | `https://api.openai.com/v1`                        |
-| `grok`       | `grok-4-1-fast-non-reasoning`  | `https://api.x.ai/v1`                              |
-| `gemini`     | `gemini-2.5-flash`             | `https://generativelanguage.googleapis.com/v1beta` |
-| `deepseek`   | `deepseek-chat`                | `https://api.deepseek.com/anthropic`               |
+| `anthropic`  | `claude-sonnet-5-6`            | `https://api.anthropic.com`                        |
+| `openai`     | `gpt-6.2-sol`                  | `https://api.openai.com/v1`                        |
+| `grok`       | `grok-4.7`                     | `https://api.x.ai/v1`                              |
+| `gemini`     | `gemini-helium`                | `https://generativelanguage.googleapis.com/v1beta` |
+| `deepseek`   | `deepseek-flash`               | `https://api.deepseek.com/anthropic`               |
 | `cloudflare` | `@cf/google/gemma-4-26b-a4b-it`| `https://api.cloudflare.com/client/v4`             |
 
 `cloudflare` (alias `cf`) is Cloudflare Workers AI; it needs both
@@ -181,9 +181,9 @@ TOTAL                                          90        12646         3029  $  
 $ qai usage --by-provider
 PROVIDER/MODEL                    TURNS   IN_TOKENS  OUT_TOKENS         COST
 ────────────────────────────────  ─────  ──────────  ──────────   ──────────
-anthropic/claude-sonnet-4-6           70         9800         2200  $   1.1200
-openai/gpt-5.4                        15         2200          700  $   0.1100
-grok/grok-4-1-fast-non-reasoning       5          646          129  $   0.0101
+anthropic/claude-sonnet-5-6           70         9800         2200  $   1.1200
+openai/gpt-6.2-sol                    15         2200          700  $   0.1100
+grok/grok-4.7                          5          646          129  $   0.0101
 ────────────────────────────────  ─────  ──────────  ──────────   ──────────
 TOTAL                                 90        12646         3029  $   1.2401
 ```
@@ -285,7 +285,6 @@ src/
                  # + UsageStats (per-provider cost buckets)
   tools.zig     # 6 tools (read_file, ls, grep, write_file, edit_file, exec)
                  # + danger heuristics + glob matcher
-  pricing.zig   # inlined model price table for cost estimation
 ```
 
 ## Roadmap

@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! OpenAI Speech-to-Text client
-//! Supports whisper-1, gpt-4o-transcribe, gpt-4o-mini-transcribe
+//! Model of choice: gpt-transcribe
 //!
 //! API Documentation: https://platform.openai.com/docs/guides/speech-to-text
 
@@ -121,7 +121,7 @@ pub const OpenAISTTClient = struct {
         return try self.allocator.dupe(u8, response.body);
     }
 
-    fn buildMultipartBody(self: *OpenAISTTClient, request: types.STTRequest) !multipart.Body {
+    pub fn buildMultipartBody(self: *OpenAISTTClient, request: types.STTRequest) !multipart.Body {
         var temp_buf: [32]u8 = undefined;
         var parts: [6]multipart.Part = undefined;
         var n: usize = 0;
@@ -138,7 +138,11 @@ pub const OpenAISTTClient = struct {
         parts[n] = .{ .name = "response_format", .data = request.response_format.toString() };
         n += 1;
         if (request.language) |lang| {
-            parts[n] = .{ .name = "language", .data = lang };
+            parts[n] = .{
+                // gpt-transcribe takes a list instead and refuses the other field.
+                .name = if (request.model == .gpt_transcribe) "languages[]" else "language",
+                .data = lang,
+            };
             n += 1;
         }
         if (request.prompt) |prompt| {
@@ -222,17 +226,9 @@ pub const OpenAISTTClient = struct {
     // Helper configurations
     // ============================================================
 
-    /// Default STT request (gpt-4o-mini-transcribe, text format)
+    /// Default STT request (gpt-transcribe, text format)
     pub fn defaultRequest(audio_data: []const u8) types.STTRequest {
         return .{ .audio_data = audio_data };
-    }
-
-    /// High quality STT request (gpt-4o-transcribe)
-    pub fn hqRequest(audio_data: []const u8) types.STTRequest {
-        return .{
-            .audio_data = audio_data,
-            .model = .gpt_4o_transcribe,
-        };
     }
 
     /// Whisper request with timestamps
@@ -256,7 +252,7 @@ test "OpenAISTTClient initialization" {
 
 test "STTRequest defaults" {
     const req = OpenAISTTClient.defaultRequest("test");
-    try std.testing.expectEqual(types.STTModel.gpt_4o_mini_transcribe, req.model);
+    try std.testing.expectEqual(types.STTModel.gpt_transcribe, req.model);
     try std.testing.expectEqual(types.STTResponseFormat.text, req.response_format);
 }
 

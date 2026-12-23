@@ -36,7 +36,8 @@ pub const BatchResult = struct {
     response: ?[]const u8,
     input_tokens: u32,
     output_tokens: u32,
-    cost: f64,
+    /// USD, or null when the model has no known price.
+    cost: ?f64,
     execution_time_ms: u64,
     error_message: ?[]const u8,
 
@@ -87,14 +88,17 @@ pub const BatchResult = struct {
         defer allocator.free(cell_error);
 
         const provider_name = @tagName(self.provider);
-        return try std.fmt.allocPrint(allocator, "{},{s},{s},{s},{},{},{d:.6},{},{s}\n", .{
+        // An unknown cost is an empty cell, never a zero.
+        var cost_buffer: [64]u8 = undefined;
+        const cost = if (self.cost) |usd| try std.fmt.bufPrint(&cost_buffer, "{d:.6}", .{usd}) else "";
+        return try std.fmt.allocPrint(allocator, "{},{s},{s},{s},{},{},{s},{},{s}\n", .{
             self.id,
             provider_name,
             cell_prompt,
             cell_response,
             self.input_tokens,
             self.output_tokens,
-            self.cost,
+            cost,
             self.execution_time_ms,
             cell_error,
         });

@@ -8,8 +8,9 @@
 //!
 //! Run from programs/http_sentinel. For every entry in tests/mutations/*.json
 //! the tool applies the recorded edit (each `find` must occur exactly once),
-//! runs `<zig> build unit -Dtest-filter=<expect>` (or the entry's `step`, whole),
-//! and restores the file. A mutation counts only when
+//! runs `<zig> build unit -Dtest-filter=<expect>` on the test root that holds
+//! the test (or the entry's `step`, whole), and restores the file. A test that
+//! hangs is stopped after two minutes and counts as failed. A mutation counts only when
 //! the build fails AND its output names the expected test; a compile error or
 //! an unrelated failure does not. Finally the clean tree must pass. The result
 //! table is written to `record.md` (default MUTATIONS.md).
@@ -45,10 +46,42 @@ fn edits(gpa: std.mem.Allocator, e: Entry) ![]const Edit {
     return one;
 }
 
+/// Test roots that lib.zig does not reach.
+const separate_roots = [_][]const u8{
+    "src/engine/manifest.zig",
+    "src/security_test.zig",
+    "src/head_status_test.zig",
+    "src/tier1_anchors.zig",
+    "src/wire_test.zig",
+    "src/connection_test.zig",
+    "src/retry_test.zig",
+    "src/engine_test.zig",
+    "src/batch_test.zig",
+    "src/ai_wire_test.zig",
+};
+
+/// The root whose file declares the test. A wrong answer runs no test, and the
+/// mutation is then reported as survived.
+fn testRoot(gpa: std.mem.Allocator, io: std.Io, name: []const u8) ![]const u8 {
+    for (separate_roots) |root| {
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, root, gpa, .limited(16 * 1024 * 1024));
+        var it = std.mem.splitSequence(u8, text, "\ntest \"");
+        _ = it.next();
+        while (it.next()) |rest| {
+            const line = rest[0 .. std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len];
+            if (std.mem.indexOf(u8, line, name) != null) return root;
+        }
+    }
+    return "src/lib.zig";
+}
+
 fn runTests(gpa: std.mem.Allocator, io: std.Io, zig: []const u8, cache: []const u8, step: []const u8, filter: ?[]const u8) !struct { ok: bool, output: []u8 } {
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(gpa, &.{ zig, "build", step, "-j3", "--cache-dir", cache });
-    if (filter) |f| try argv.append(gpa, try std.fmt.allocPrint(gpa, "-Dtest-filter={s}", .{f}));
+    try argv.appendSlice(gpa, &.{ zig, "build", step, "-j3", "--test-timeout", "120s", "--cache-dir", cache });
+    if (filter) |f| {
+        try argv.append(gpa, try std.fmt.allocPrint(gpa, "-Dtest-filter={s}", .{f}));
+        try argv.append(gpa, try std.fmt.allocPrint(gpa, "-Dtest-root={s}", .{try testRoot(gpa, io, f)}));
+    }
     const result = try std.process.run(gpa, io, .{ .argv = argv.items });
     defer gpa.free(result.stdout);
     defer gpa.free(result.stderr);

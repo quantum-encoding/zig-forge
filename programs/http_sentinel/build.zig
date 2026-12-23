@@ -6,6 +6,7 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const test_filter = b.option([]const u8, "test-filter", "Compile and run only the tests whose name contains this, without the attack suite");
     const filters: []const []const u8 = if (test_filter) |f| b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM") else &.{};
+    const test_root = b.option([]const u8, "test-root", "With -Dtest-filter: the only test root to build, such as src/retry_test.zig");
 
     // Core HTTP Sentinel library module
     const http_sentinel_module = b.addModule("http-sentinel", .{
@@ -15,123 +16,33 @@ pub fn build(b: *std.Build) void {
         .link_libc = false,
     });
 
-    // Tests
-    const lib_unit_tests = b.addTest(.{
-        .filters = filters,
-        .root_module = http_sentinel_module,
-    });
-
-    // Manifest tests — engine/manifest.zig isn't pulled into lib.zig's
-    // public surface (the engine module is consumed by quantum_curl as
-    // a binary, not re-exported as a library), so its hostile-input
-    // tests need their own test target to participate in `zig build test`.
-    const manifest_test_module = b.createModule(.{
-        .root_source_file = b.path("src/engine/manifest.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = false,
-    });
-    const manifest_unit_tests = b.addTest(.{
-        .filters = filters,
-        .root_module = manifest_test_module,
-    });
-
-    // Externally-anchored SSRF regression tests (src/security_test.zig).
-    // Rooted directly on the http_client source so it can call the internal
-    // `isPrivateRedirect` guard that engine/core.zig's block_private_urls
-    // flag delegates to.
-    const security_test_module = b.createModule(.{
-        .root_source_file = b.path("src/security_test.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = false,
-    });
-    const security_unit_tests = b.addTest(.{
-        .filters = filters,
-        .root_module = security_test_module,
-    });
-
-    // Externally-anchored HEAD status regression tests (src/head_status_test.zig).
-    // Replays RFC 9110 status lines off a loopback listener, so it needs its own
-    // root: the vectors exercise HttpClient end-to-end over a real socket rather
-    // than calling into the library surface lib.zig re-exports.
-    const head_status_test_module = b.createModule(.{
-        .root_source_file = b.path("src/head_status_test.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = false,
-    });
-    const head_status_unit_tests = b.addTest(.{
-        .filters = filters,
-        .root_module = head_status_test_module,
-    });
-
-    // Tier-1 external anchors that need no socket (src/tier1_anchors.zig) and
-    // the loopback wire tests (src/wire_test.zig). Own roots so they can reach
-    // internal functions the lib surface does not export.
-    const tier1_unit_tests = b.addTest(.{ .filters = filters, .root_module = b.createModule(.{
-        .root_source_file = b.path("src/tier1_anchors.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = false,
-    }) });
-    const wire_unit_tests = b.addTest(.{ .filters = filters, .root_module = b.createModule(.{
-        .root_source_file = b.path("src/wire_test.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = false,
-    }) });
-
-    // Persistent connections, framing, deadlines and cancellation against a
-    // scripted keep-alive server (src/connection_test.zig).
-    const connection_unit_tests = b.addTest(.{ .filters = filters, .root_module = b.createModule(.{
-        .root_source_file = b.path("src/connection_test.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = false,
-    }) });
-
-    // Retry policy, backoff, circuit breaker and rate limit (src/retry_test.zig).
-    const retry_unit_tests = b.addTest(.{ .filters = filters, .root_module = b.createModule(.{
-        .root_source_file = b.path("src/retry_test.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = false,
-    }) });
-
-    // Client pool and manifest engine (src/engine_test.zig).
-    const engine_unit_tests = b.addTest(.{ .filters = filters, .root_module = b.createModule(.{
-        .root_source_file = b.path("src/engine_test.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = false,
-    }) });
-
-    // CSV batch executor (src/batch_test.zig).
-    const batch_unit_tests = b.addTest(.{ .filters = filters, .root_module = b.createModule(.{
-        .root_source_file = b.path("src/batch_test.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = false,
-    }) });
-
-    const run_lib_unit_tests = b.addRunArtifact(lib_unit_tests);
-    const run_manifest_unit_tests = b.addRunArtifact(manifest_unit_tests);
-    const run_security_unit_tests = b.addRunArtifact(security_unit_tests);
-    const run_head_status_unit_tests = b.addRunArtifact(head_status_unit_tests);
     // `unit` is every test root and the attack suite; `test` adds the no-C
     // gate, which cross-compiles the release Zigix and recon ELFs.
+    // The library's own tests are reached from lib.zig;
+    // the others drive the clients over loopback or hold external vectors.
     const unit_step = b.step("unit", "Run every test root without the no-C gate");
-    unit_step.dependOn(&run_lib_unit_tests.step);
-    unit_step.dependOn(&run_manifest_unit_tests.step);
-    unit_step.dependOn(&run_security_unit_tests.step);
-    unit_step.dependOn(&run_head_status_unit_tests.step);
-    unit_step.dependOn(&b.addRunArtifact(tier1_unit_tests).step);
-    unit_step.dependOn(&b.addRunArtifact(wire_unit_tests).step);
-    unit_step.dependOn(&b.addRunArtifact(connection_unit_tests).step);
-    unit_step.dependOn(&b.addRunArtifact(retry_unit_tests).step);
-    unit_step.dependOn(&b.addRunArtifact(engine_unit_tests).step);
-    unit_step.dependOn(&b.addRunArtifact(batch_unit_tests).step);
+    for ([_][]const u8{
+        "src/lib.zig",
+        "src/engine/manifest.zig",
+        "src/security_test.zig",
+        "src/head_status_test.zig",
+        "src/tier1_anchors.zig",
+        "src/wire_test.zig",
+        "src/connection_test.zig",
+        "src/retry_test.zig",
+        "src/engine_test.zig",
+        "src/batch_test.zig",
+        "src/ai_wire_test.zig",
+    }) |root| {
+        if (test_root) |only| if (!std.mem.eql(u8, root, only)) continue;
+        const tests = b.addTest(.{ .filters = filters, .root_module = b.createModule(.{
+            .root_source_file = b.path(root),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = false,
+        }) });
+        unit_step.dependOn(&b.addRunArtifact(tests).step);
+    }
     const test_step = b.step("test", "Run every test root, the attack suite and the no-C gate");
     test_step.dependOn(unit_step);
 

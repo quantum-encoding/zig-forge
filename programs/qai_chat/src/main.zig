@@ -173,11 +173,6 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const env = init.environ_map;
 
-    // Pricing table is lazily cached in a file-scoped arena (pricing.zig).
-    // Without this defer, Debug builds report N pricing entries leaked on
-    // every exit — noisy. Proper fix (comptime table or no-cache) tracked
-    // in docs/before_threads.md.
-    defer agent.deinitPricingCache();
 
     const stdout_file = std.Io.File.stdout();
     var stdout_buf: [1024]u8 = undefined;
@@ -1530,7 +1525,6 @@ fn runTurn(
         .max_tokens = cfg.max_tokens,
         .temperature = cfg.temperature,
         .system_prompt = cfg.effectiveSystemPrompt(),
-        .stream = true,
     };
 
     const settings = cfg.active();
@@ -1618,7 +1612,7 @@ fn runTurn(
         try out.flush();
     }
 
-    try agent.emitUsage(gpa, err_writer, cfg.provider.name(), cfg.model, state.input_tokens, state.output_tokens, 0, usage_total);
+    try agent.emitUsage(err_writer, cfg.provider.name(), cfg.model, state.usage, 0, usage_total);
 
     try appendMsg(gpa, io, history, .user, prompt);
     try appendMsg(gpa, io, history, .assistant, state.text.items);

@@ -19,7 +19,7 @@ A CLI for multiple AI providers from the terminal, built on the http_sentinel HT
 
 📊 **Rich Output**
 - Token usage tracking
-- **Accurate cost calculation** using real-time pricing from `model_costs.csv`
+- **Cost estimate** from the list prices in `src/model_costs.csv`; unknown models have no price
 - Per-model pricing for precise cost estimation
 - Formatted, readable responses
 
@@ -358,23 +358,19 @@ zig-ai --no-usage --no-cost deepseek "What is Zig?" 2>/dev/null
 
 ## Provider Comparison
 
-| Provider | Model | Speed | Quality | Cost per 1M Tokens (Input/Output) | Best For |
-|----------|-------|-------|---------|-----------------------------------|----------|
-| DeepSeek | deepseek-chat | ⚡⚡⚡ | ⭐⭐⭐⭐ | $0.28 / $0.42 | **Most use cases** (ultra-affordable) |
-| Claude | claude-sonnet-4-5-20250929 | ⚡⚡ | ⭐⭐⭐⭐⭐ | $3.00 / $15.00 | Complex reasoning, coding |
-| Gemini | gemini-2.5-flash | ⚡⚡⚡ | ⭐⭐⭐⭐ | $0.30 / $2.50 | Fast responses, good balance |
-| Grok | grok-4-fast-non-reasoning | ⚡⚡ | ⭐⭐⭐⭐ | $0.20 / $0.50 | Code-focused, X.AI integration |
-| Vertex | gemini-2.5-pro | ⚡⚡ | ⭐⭐⭐⭐⭐ | $2.50 / $15.00 | Enterprise, OAuth2 auth |
+| Provider | Default model | USD per 1M tokens (input / output) |
+|----------|---------------|------------------------------------|
+| Claude | `claude-opus-5-6` | 4.00 / 20.00 |
+| DeepSeek | `deepseek-flash` | 0.30 / 1.20 at peak hours |
+| Gemini | `gemini-helium` | 1.50 / 7.50 |
+| Grok | `grok-4.7` | 2.00 / 6.00 |
+| OpenAI | `gpt-6.2-sol` | 2.00 / 10.00 |
+| Vertex | `gemini-helium` | not in the price table |
 
-**Cost Examples** (per 1K tokens):
-- DeepSeek: ($0.28/1000) input + ($0.42/1000) output = **$0.0007** (cheapest!)
-- Grok: ($0.20/1000) input + ($0.50/1000) output = **$0.0007** (tied for cheapest!)
-- Gemini Flash: ($0.30/1000) input + ($2.50/1000) output = **$0.0028**
-- Claude: ($3.00/1000) input + ($15.00/1000) output = **$0.018**
-
-**Recommendation**: Start with **DeepSeek** or **Grok** for cost-effectiveness, use **Claude** or **Vertex** for complex tasks.
-
-*Note: All costs are automatically calculated from `model_costs.csv` using actual provider pricing.*
+Prices are list prices from `src/model_costs.csv`, taken in December 2026. They
+cover cached input and long prompts. For a model that is not in the table the
+cost is shown as unknown. DeepSeek charges less off peak, so its cost is an
+upper bound.
 
 ## Troubleshooting
 

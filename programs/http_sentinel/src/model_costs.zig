@@ -4,83 +4,162 @@
 //
 // Licensed under the MIT License. See LICENSE file for details.
 
-//! Model costs database - Parsed from model_costs.csv
+//! What a request cost, from the providers' published standard prices in
+//! `model_costs.csv` (USD per million tokens, read 2026-12-22):
+//!
+//! - https://platform.claude.com/docs/en/about-claude/pricing
+//! - https://developers.openai.com/api/docs/pricing
+//! - https://ai.google.dev/gemini-api/docs/pricing
+//! - https://docs.grok.com/developers/pricing
+//! - https://api-docs.deepseek.com/quick_start/pricing
+//!
+//! A model that is not in the table has no price: null, never zero. Batch,
+//! priority, regional and tool-call charges are not modelled.
 
 const std = @import("std");
+const UsageStats = @import("ai/common.zig").UsageStats;
+
+const table = @embedFile("model_costs.csv");
+
+pub const Rates = struct {
+    input: f64,
+    output: f64,
+    cache_write: f64,
+    cache_read: f64,
+};
 
 pub const ModelCost = struct {
     provider: []const u8,
     model: []const u8,
-    input_cost_per_1m: f64,
-    output_cost_per_1m: f64,
-    cache_write_cost_per_1m: f64,
-    cache_read_cost_per_1m: f64,
+    rates: Rates,
+    /// The rates of a request whose whole prompt is longer than `above`.
+    long: ?struct { above: u32, rates: Rates } = null,
+    /// The table has the peak price; the provider halves it off peak.
+    peak: bool = false,
 };
 
-/// Model costs embedded at compile time from model_costs.csv
-pub const MODEL_COSTS = [_]ModelCost{
-    // Anthropic
-    .{ .provider = "anthropic", .model = "claude-sonnet-4-5-20250929", .input_cost_per_1m = 3.0, .output_cost_per_1m = 15.0, .cache_write_cost_per_1m = 3.75, .cache_read_cost_per_1m = 0.3 },
-    .{ .provider = "anthropic", .model = "claude-sonnet-4-20250514", .input_cost_per_1m = 3.0, .output_cost_per_1m = 15.0, .cache_write_cost_per_1m = 3.75, .cache_read_cost_per_1m = 0.3 },
-    .{ .provider = "anthropic", .model = "claude-opus-4-1-20250805", .input_cost_per_1m = 15.0, .output_cost_per_1m = 75.0, .cache_write_cost_per_1m = 18.75, .cache_read_cost_per_1m = 1.5 },
-    .{ .provider = "anthropic", .model = "claude-3-7-sonnet-20250219", .input_cost_per_1m = 3.0, .output_cost_per_1m = 15.0, .cache_write_cost_per_1m = 3.75, .cache_read_cost_per_1m = 0.3 },
-
-    // DeepSeek
-    .{ .provider = "deepseek", .model = "deepseek-chat", .input_cost_per_1m = 0.28, .output_cost_per_1m = 0.42, .cache_write_cost_per_1m = 0.028, .cache_read_cost_per_1m = 0.014 },
-    .{ .provider = "deepseek", .model = "deepseek-reasoner", .input_cost_per_1m = 0.28, .output_cost_per_1m = 0.42, .cache_write_cost_per_1m = 0.028, .cache_read_cost_per_1m = 0.014 },
-
-    // Google (Gemini)
-    .{ .provider = "google", .model = "gemini-2.5-pro", .input_cost_per_1m = 2.5, .output_cost_per_1m = 15.0, .cache_write_cost_per_1m = 0.3125, .cache_read_cost_per_1m = 0.025 },
-    .{ .provider = "google", .model = "gemini-2.5-flash", .input_cost_per_1m = 0.3, .output_cost_per_1m = 2.5, .cache_write_cost_per_1m = 0.01875, .cache_read_cost_per_1m = 0.0015 },
-    .{ .provider = "google", .model = "gemini-2.5-flash-lite", .input_cost_per_1m = 0.1, .output_cost_per_1m = 0.4, .cache_write_cost_per_1m = 0.009375, .cache_read_cost_per_1m = 0.00075 },
-
-    // XAI (Grok)
-    .{ .provider = "xai", .model = "grok-code-fast-1", .input_cost_per_1m = 0.2, .output_cost_per_1m = 1.5, .cache_write_cost_per_1m = 0.0, .cache_read_cost_per_1m = 0.05 },
-    .{ .provider = "xai", .model = "grok-4-fast-non-reasoning", .input_cost_per_1m = 0.2, .output_cost_per_1m = 0.5, .cache_write_cost_per_1m = 0.0, .cache_read_cost_per_1m = 0.05 },
-    .{ .provider = "xai", .model = "grok-4-fast-reasoning", .input_cost_per_1m = 0.2, .output_cost_per_1m = 0.5, .cache_write_cost_per_1m = 0.0, .cache_read_cost_per_1m = 0.05 },
-    .{ .provider = "xai", .model = "grok-2-latest", .input_cost_per_1m = 0.2, .output_cost_per_1m = 0.5, .cache_write_cost_per_1m = 0.0, .cache_read_cost_per_1m = 0.05 },
+pub const Cost = struct {
+    usd: f64,
+    /// False when `usd` is the most it can have been, because the price
+    /// depends on the hour and only the peak one is in the table.
+    exact: bool,
 };
 
-/// Find cost for a specific model
+/// The price of `model`, matched exactly, or as a dated snapshot of a listed
+/// one (`claude-haiku-4-5-20251001`). Nothing looser: a model with a similar
+/// name can cost ten times as much.
 pub fn getCostForModel(provider: []const u8, model: []const u8) ?ModelCost {
-    for (MODEL_COSTS) |cost| {
-        if (std.mem.eql(u8, cost.provider, provider) and std.mem.eql(u8, cost.model, model)) {
-            return cost;
-        }
+    var lines = std.mem.tokenizeScalar(u8, table, '\n');
+    _ = lines.next();
+    while (lines.next()) |line| {
+        const row = parseRow(line) orelse continue;
+        if (std.mem.eql(u8, row.provider, provider) and isSnapshotOf(model, row.model)) return row;
     }
     return null;
 }
 
-/// Calculate cost for token usage
-pub fn calculateCost(provider: []const u8, model: []const u8, input_tokens: u32, output_tokens: u32) f64 {
-    const cost_info = getCostForModel(provider, model) orelse {
-        // Fallback to basic estimation if model not found
-        return 0.0;
+/// `name`, `name-YYYYMMDD` or `name-YYYY-MM-DD`.
+fn isSnapshotOf(model: []const u8, name: []const u8) bool {
+    if (!std.mem.startsWith(u8, model, name)) return false;
+    const rest = model[name.len..];
+    if (rest.len == 0) return true;
+    if (rest[0] != '-') return false;
+    var digits: usize = 0;
+    for (rest[1..], 0..) |c, i| {
+        if (std.ascii.isDigit(c)) {
+            digits += 1;
+        } else if (c != '-' or rest.len != 11 or (i != 4 and i != 7)) return false;
+    }
+    return digits == 8;
+}
+
+fn parseRow(line: []const u8) ?ModelCost {
+    var columns: [12][]const u8 = undefined;
+    var it = std.mem.splitScalar(u8, line, ',');
+    for (&columns) |*c| c.* = it.next() orelse return null;
+    if (it.next() != null) return null;
+    var row: ModelCost = .{
+        .provider = columns[0],
+        .model = columns[1],
+        .rates = parseRates(columns[2..6]) orelse return null,
+        .peak = std.mem.eql(u8, columns[11], "peak"),
     };
-
-    const input_cost = @as(f64, @floatFromInt(input_tokens)) / 1_000_000.0 * cost_info.input_cost_per_1m;
-    const output_cost = @as(f64, @floatFromInt(output_tokens)) / 1_000_000.0 * cost_info.output_cost_per_1m;
-
-    return input_cost + output_cost;
+    if (columns[6].len > 0) row.long = .{
+        .above = std.fmt.parseInt(u32, columns[6], 10) catch return null,
+        .rates = parseRates(columns[7..11]) orelse return null,
+    };
+    return row;
 }
 
-test "getCostForModel" {
-    const cost = getCostForModel("deepseek", "deepseek-chat");
-    try std.testing.expect(cost != null);
-    try std.testing.expectEqual(@as(f64, 0.28), cost.?.input_cost_per_1m);
-    try std.testing.expectEqual(@as(f64, 0.42), cost.?.output_cost_per_1m);
+fn parseRates(columns: []const []const u8) ?Rates {
+    var n: [4]f64 = undefined;
+    for (&n, columns) |*out, text| out.* = std.fmt.parseFloat(f64, text) catch return null;
+    return .{ .input = n[0], .output = n[1], .cache_write = n[2], .cache_read = n[3] };
 }
 
-test "calculateCost" {
-    // DeepSeek: 1000 input tokens, 1000 output tokens
-    // (1000/1M * 0.28) + (1000/1M * 0.42) = 0.00028 + 0.00042 = 0.0007
-    const cost = calculateCost("deepseek", "deepseek-chat", 1000, 1000);
-    try std.testing.expectApproxEqAbs(@as(f64, 0.0007), cost, 0.000001);
+/// Cost of one request, or null when the model has no known price.
+pub fn calculateCost(provider: []const u8, model: []const u8, usage: UsageStats) ?Cost {
+    const cost = getCostForModel(provider, model) orelse return null;
+    const rates = if (cost.long) |long| (if (usage.input_tokens > long.above) long.rates else cost.rates) else cost.rates;
+    const uncached = usage.input_tokens -| usage.cache_read_tokens -| usage.cache_creation_tokens;
+    const micro_usd = @as(f64, @floatFromInt(uncached)) * rates.input +
+        @as(f64, @floatFromInt(usage.cache_read_tokens)) * rates.cache_read +
+        @as(f64, @floatFromInt(usage.cache_creation_tokens)) * rates.cache_write +
+        @as(f64, @floatFromInt(usage.output_tokens)) * rates.output;
+    return .{ .usd = micro_usd / 1_000_000, .exact = !cost.peak };
 }
 
-test "calculateCost claude" {
-    // Claude: 1M input tokens, 1M output tokens
-    // (1M/1M * 3.0) + (1M/1M * 15.0) = 3.0 + 15.0 = 18.0
-    const cost = calculateCost("anthropic", "claude-sonnet-4-5-20250929", 1_000_000, 1_000_000);
-    try std.testing.expectApproxEqAbs(@as(f64, 18.0), cost, 0.01);
+test "every row of the table parses, once per model" {
+    var lines = std.mem.tokenizeScalar(u8, table, '\n');
+    _ = lines.next();
+    var row_key: [128]u8 = undefined;
+    var count: usize = 0;
+    while (lines.next()) |line| : (count += 1) {
+        const row = parseRow(line) orelse {
+            std.debug.print("bad row: {s}\n", .{line});
+            return error.BadRow;
+        };
+        try std.testing.expectEqual(1, std.mem.count(u8, table, try std.fmt.bufPrint(&row_key, "\n{s},{s},", .{ row.provider, row.model })));
+        try std.testing.expect(row.rates.cache_read <= row.rates.input and row.rates.input <= row.rates.output);
+    }
+    try std.testing.expect(count > 30);
+}
+
+test "Anthropic's worked example: 50,000 in, 15,000 out on Opus 5.6, without and with cache reads" {
+    // https://platform.claude.com/docs/en/about-claude/pricing#worked-example,
+    // less its session-runtime line: $0.20 + $0.30, and $0.04 + $0.008 + $0.30.
+    const plain = calculateCost("anthropic", "claude-opus-5-6", .{ .input_tokens = 50_000, .output_tokens = 15_000 }).?;
+    try std.testing.expectApproxEqAbs(@as(f64, 0.50), plain.usd, 1e-9);
+    try std.testing.expect(plain.exact);
+    const cached = calculateCost("anthropic", "claude-opus-5-6", .{ .input_tokens = 50_000, .cache_read_tokens = 40_000, .output_tokens = 15_000 }).?;
+    try std.testing.expectApproxEqAbs(@as(f64, 0.348), cached.usd, 1e-9);
+}
+
+test "long prompts: the higher price covers the whole request, past the published threshold" {
+    // OpenAI, gpt-6.3-astra: "Above 272,000 input tokens, long-context rates
+    // apply to the entire request": $16 in, $60 out.
+    const at = calculateCost("openai", "gpt-6.3-astra", .{ .input_tokens = 272_000, .output_tokens = 1_000 }).?;
+    try std.testing.expectApproxEqAbs(@as(f64, 2.176 + 0.04), at.usd, 1e-9);
+    const over = calculateCost("openai", "gpt-6.3-astra", .{ .input_tokens = 272_001, .output_tokens = 1_000 }).?;
+    try std.testing.expectApproxEqAbs(@as(f64, 4.352016 + 0.06), over.usd, 1e-9);
+    // xAI, grok-4.7: from 200k prompt tokens on, $4 in, $12 out.
+    try std.testing.expectApproxEqAbs(@as(f64, 0.399998), calculateCost("xai", "grok-4.7", .{ .input_tokens = 199_999 }).?.usd, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.8), calculateCost("xai", "grok-4.7", .{ .input_tokens = 200_000 }).?.usd, 1e-9);
+    // Claude Haiku 5.5: "over 100,000 tokens".
+    try std.testing.expectApproxEqAbs(@as(f64, 0.01), calculateCost("anthropic", "claude-haiku-5-5", .{ .input_tokens = 100_000 }).?.usd, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.0500005), calculateCost("anthropic", "claude-haiku-5-5", .{ .input_tokens = 100_001 }).?.usd, 1e-9);
+}
+
+test "a price that depends on the hour is an upper bound and says so" {
+    const c = calculateCost("deepseek", "deepseek-flash", .{ .input_tokens = 1_000_000, .output_tokens = 1_000_000 }).?;
+    try std.testing.expectApproxEqAbs(@as(f64, 1.5), c.usd, 1e-9);
+    try std.testing.expect(!c.exact);
+}
+
+test "an unknown model has no price; a dated snapshot has its model's" {
+    for ([_][]const u8{ "claude-opus-5-7", "claude-opus-5-6-fast", "claude-opus", "claude-opus-5-6-2026", "", "gpt-6.3-astra" }) |model|
+        try std.testing.expectEqual(null, calculateCost("anthropic", model, .{ .input_tokens = 1 }));
+    try std.testing.expectEqual(null, calculateCost("nobody", "claude-opus-5-6", .{ .input_tokens = 1 }));
+    try std.testing.expectEqualStrings("claude-haiku-4-5", getCostForModel("anthropic", "claude-haiku-4-5-20251001").?.model);
+    try std.testing.expectEqualStrings("gpt-6-luna", getCostForModel("openai", "gpt-6-luna-2026-11-02").?.model);
 }

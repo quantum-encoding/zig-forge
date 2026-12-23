@@ -281,7 +281,6 @@ test "FakeProvider hello_world: streamEventCb populates TurnState" {
         .temperature = 0.0,
         .system_prompt = null,
         .tools = &tool_defs,
-        .stream = true,
     };
 
     try provider.sendMessageStreamingWithEvents(
@@ -294,8 +293,8 @@ test "FakeProvider hello_world: streamEventCb populates TurnState" {
 
     try std.testing.expectEqualStrings("Hello! How can I help?", state.text.items);
     try std.testing.expectEqualStrings("end_turn", state.stop_reason.items);
-    try std.testing.expectEqual(@as(u32, 8), state.input_tokens);
-    try std.testing.expectEqual(@as(u32, 6), state.output_tokens);
+    try std.testing.expectEqual(@as(u32, 8), state.usage.input_tokens);
+    try std.testing.expectEqual(@as(u32, 6), state.usage.output_tokens);
     try std.testing.expect(state.done);
     try std.testing.expect(!state.saw_tool_use);
     try std.testing.expectEqual(@as(usize, 0), state.tools.items.len);
@@ -334,7 +333,6 @@ test "FakeProvider: callback returning false aborts the stream" {
         .temperature = 0.0,
         .system_prompt = null,
         .tools = &tool_defs,
-        .stream = true,
     };
 
     try provider.sendMessageStreamingWithEvents(

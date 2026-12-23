@@ -25,7 +25,7 @@ Listed in the forge's "Promoted libraries" table for exactly this, with external
 | Base64 | `src/encoding/base64.zig` | RFC 4648 §10 vectors, §4/§5 alphabets, §3.3 rejection |
 | multipart/form-data | `src/multipart.zig` | RFC 7578, RFC 2046 boundary grammar, WHATWG HTML escaping, curl 8.7.1 request captures |
 
-Not promoted: `src/ai/*`, `src/audio/*`, `src/batch/*`, `src/model_costs.zig` and the `zig-ai` executable. Every red-team finding in them is fixed and has a regression test (`fixes.md`), but provider coverage is partial: published response goldens exist for Anthropic Messages, OpenAI Responses, Gemini and Vertex only.
+Not promoted: `src/ai/*`, `src/audio/*`, `src/batch/*`, `src/model_costs.zig` and the `zig-ai` executable. Every red-team finding in them is fixed and has a regression test (`fixes.md`), and the request shapes, streams and usage accounting follow the providers' documentation of December 2026. They stay out because no test here has met a live API: published examples cover replies and streams of Anthropic Messages, OpenAI and xAI Responses, Gemini and Vertex, and nothing published covers what a provider refuses.
 
 ## Behaviour that matters for security
 
@@ -86,9 +86,12 @@ library still does not do:
 - Under the `.default` policy the first request resolves through std without
   pinning; only `.public_only` and redirect hops are resolved, checked and pinned.
 - Vertex finds `gcloud` / `gcp-token-refresh` through `PATH`.
-- Published-response goldens cover Anthropic Messages, OpenAI Responses, Gemini
-  and Vertex only; the other provider clients are tested against hostile input
-  but not against a published response.
+- Published replies cover Anthropic Messages, OpenAI and xAI Responses, Gemini
+  and Vertex. The clients for HeyGen, Meshy, ElevenLabs, Cloudflare and speech
+  are tested against bodies written from the providers' field lists, or against
+  hostile input only. No provider client is tested against a live API.
+- `model_costs` is a table of list prices taken in December 2026. A model that
+  is not in it has no price (null), never a guess.
 - Zigix kernel gaps #5 and #6 (socket options not applied, small socket buffers)
   are kernel-side; see `ZIGIX_INTEGRATION.md`.
 

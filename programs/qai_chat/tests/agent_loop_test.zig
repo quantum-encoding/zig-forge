@@ -37,11 +37,6 @@ test "agent.run with Provider.fake: drives one turn end-to-end" {
     var usage = agent.UsageStats.init(gpa);
     defer usage.deinit();
 
-    // pricing cache populates lazily on the first lookup inside
-    // printTurnUsage; release it explicitly so testing.allocator stays
-    // clean. See docs/before_threads.md.
-    defer agent.deinitPricingCache();
-
     var recorder = agent.FakeCallRecord.init(gpa);
     defer recorder.deinit();
 

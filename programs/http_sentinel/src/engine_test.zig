@@ -174,7 +174,8 @@ test "timeout_ms bounds a request, and a slow one does not hold up the others" {
     // In waves of two, all but one of the fast ones would come after it.
     try std.testing.expectEqualStrings("slow", results[8].get("id").?.string);
     try expectError("timeout: Timeout", results[8]);
-    try std.testing.expect(results[8].get("latency_ms").?.integer >= 1500);
+    const latency = results[8].get("latency_ms").?.integer;
+    try std.testing.expect(latency >= 1500 and latency < 9_000);
 }
 
 test "canceling the batch interrupts requests in flight, reports them, and starts no more" {

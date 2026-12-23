@@ -37,6 +37,9 @@ pub const AIError = error{
     ProviderUnavailable,
     ServiceUnavailable,
 
+    /// The event stream ended before the message did.
+    StreamInterrupted,
+
     // Tool calling
     ToolExecutionFailed,
     MaxTurnsReached,
@@ -173,6 +176,22 @@ pub const ImageInput = struct {
     }
 };
 
+/// An assistant turn in its provider's own format: the JSON array of content
+/// blocks (Claude, DeepSeek), output items (OpenAI, Grok) or parts (Gemini,
+/// Vertex). It carries what the portable fields cannot, such as signed or
+/// encrypted reasoning, and only its own provider can read it.
+pub const ProviderContent = struct {
+    provider: []const u8,
+    json: []const u8,
+
+    /// An owned copy, as `AIMessage.provider_content` needs.
+    pub fn dupe(self: ProviderContent, allocator: std.mem.Allocator) !ProviderContent {
+        const provider = try allocator.dupe(u8, self.provider);
+        errdefer allocator.free(provider);
+        return .{ .provider = provider, .json = try allocator.dupe(u8, self.json) };
+    }
+};
+
 /// A single message in a conversation
 pub const AIMessage = struct {
     id: []const u8,
@@ -184,11 +203,26 @@ pub const AIMessage = struct {
     tool_calls: ?[]ToolCall = null,
     tool_results: ?[]ToolResult = null,
 
+    /// The assistant turn exactly as its provider sent it. Keep it on the
+    /// message when a conversation continues: current models refuse or
+    /// degrade a tool loop whose reasoning blocks were dropped.
+    provider_content: ?ProviderContent = null,
+
     allocator: std.mem.Allocator,
+
+    /// The provider's own JSON for this turn, if `provider` wrote it.
+    pub fn replay(self: *const AIMessage, provider: []const u8) ?[]const u8 {
+        const c = self.provider_content orelse return null;
+        return if (std.mem.eql(u8, c.provider, provider)) c.json else null;
+    }
 
     pub fn deinit(self: *AIMessage) void {
         self.allocator.free(self.id);
         self.allocator.free(self.content);
+        if (self.provider_content) |c| {
+            self.allocator.free(c.provider);
+            self.allocator.free(c.json);
+        }
 
         if (self.tool_calls) |calls| {
             for (calls) |*call| {
@@ -407,6 +441,9 @@ pub const StopReason = enum {
         if (std.mem.eql(u8, s, "stop")) return .end_turn;
         if (std.mem.eql(u8, s, "tool_calls")) return .tool_use;
         if (std.mem.eql(u8, s, "length")) return .max_tokens;
+        // Responses API (OpenAI, xAI): `status`, or why it is `incomplete`
+        if (std.mem.eql(u8, s, "completed")) return .end_turn;
+        if (std.mem.eql(u8, s, "max_output_tokens")) return .max_tokens;
         // Gemini variants
         if (std.mem.eql(u8, s, "STOP")) return .end_turn;
         if (std.mem.eql(u8, s, "MAX_TOKENS")) return .max_tokens;
@@ -414,18 +451,25 @@ pub const StopReason = enum {
     }
 };
 
-/// Token usage statistics
+/// Token usage, counted the same way for every provider.
 pub const UsageStats = struct {
+    /// Every prompt token, cached ones included.
     input_tokens: u32 = 0,
+    /// Every generated token, reasoning included: what is billed as output.
     output_tokens: u32 = 0,
+    /// The part of `input_tokens` read from a prompt cache.
     cache_read_tokens: u32 = 0,
+    /// The part of `input_tokens` written to a prompt cache.
     cache_creation_tokens: u32 = 0,
+    /// The part of `output_tokens` spent on reasoning, where reported.
+    reasoning_tokens: u32 = 0,
 
     pub fn total(self: UsageStats) u32 {
-        return self.input_tokens + self.output_tokens;
+        return self.input_tokens +| self.output_tokens;
     }
 
-    /// Estimate cost in USD (varies by provider and model)
+    /// Cost in USD at two flat prices, with no cache discount. For a model's
+    /// real price see `model_costs`.
     pub fn estimateCost(self: UsageStats, input_price_per_mtok: f64, output_price_per_mtok: f64) f64 {
         const input_cost = (@as(f64, @floatFromInt(self.input_tokens)) / 1_000_000.0) * input_price_per_mtok;
         const output_cost = (@as(f64, @floatFromInt(self.output_tokens)) / 1_000_000.0) * output_price_per_mtok;
@@ -488,37 +532,30 @@ pub const AIResponse = struct {
     }
 };
 
-/// GPT-5.2 Reasoning Effort levels
-/// Controls how many reasoning tokens the model generates before producing a response
+/// How much a model reasons before it answers. Which levels a model accepts
+/// differs; one it does not know is refused by its provider, or here when the
+/// provider has no such level at all.
 pub const ReasoningEffort = enum {
-    /// No reasoning tokens - lowest latency (GPT-5.2 default)
+    /// No reasoning. OpenAI and xAI only, on the models that allow it.
     none,
-    /// Minimal reasoning
+    minimal,
     low,
-    /// Balanced reasoning (GPT-5/5.1 default)
     medium,
-    /// Thorough reasoning
     high,
-    /// Maximum reasoning (GPT-5.2 only)
     xhigh,
+    max,
 
     pub fn toString(self: ReasoningEffort) []const u8 {
-        return switch (self) {
-            .none => "none",
-            .low => "low",
-            .medium => "medium",
-            .high => "high",
-            .xhigh => "xhigh",
-        };
+        return @tagName(self);
     }
 };
 
-/// GPT-5.2 Verbosity levels
+/// OpenAI verbosity levels
 /// Controls output token count - lower verbosity = more concise answers
 pub const Verbosity = enum {
     /// Concise answers, minimal commentary
     low,
-    /// Balanced (GPT-5.2 default)
+    /// Balanced (the API default)
     medium,
     /// Thorough explanations
     high,
@@ -566,12 +603,12 @@ pub const RequestConfig = struct {
     /// Maximum tokens to generate
     max_tokens: u32 = 64000,
 
-    /// Sampling temperature (0.0 - 2.0)
-    /// Note: Only supported with reasoning_effort = none for GPT-5.2
+    /// Sampling temperature. 1.0 is every provider's default and is not sent:
+    /// current reasoning models (Claude 4.7 and later, GPT-6) refuse a
+    /// request that carries any other value.
     temperature: f32 = 1.0,
 
-    /// Top-p sampling
-    /// Note: Only supported with reasoning_effort = none for GPT-5.2
+    /// Top-p sampling. 1.0 means unset; otherwise as for `temperature`.
     top_p: f32 = 1.0,
 
     /// Stop sequences
@@ -580,11 +617,10 @@ pub const RequestConfig = struct {
     /// Maximum number of turns for agentic loops
     max_turns: u32 = 100,
 
-    /// Request timeout in milliseconds
-    timeout_ms: u64 = 300_000, // 5 minutes default
-
-    /// Enable SSE streaming response (provider sends events incrementally)
-    stream: bool = false,
+    /// Deadline for the whole call in milliseconds. 0: the HTTP client's own
+    /// `request_timeout_ns`, which is none unless set. Long reasoning can
+    /// take many minutes.
+    timeout_ms: u64 = 0,
 
     /// System prompt (if supported)
     system_prompt: ?[]const u8 = null,
@@ -650,15 +686,13 @@ pub const RequestConfig = struct {
     include: ?[]const []const u8 = null,
 
     // ===========================================
-    // GPT-5.2 specific options (OpenAI only)
+    // Reasoning and verbosity
     // ===========================================
 
-    /// Reasoning effort level (GPT-5.2: none, low, medium, high, xhigh)
-    /// Controls reasoning token generation. Default: none (lowest latency)
-    reasoning_effort: ReasoningEffort = .none,
+    /// Reasoning effort. Null leaves the model's own default in place.
+    reasoning_effort: ?ReasoningEffort = null,
 
-    /// Verbosity level (GPT-5.2: low, medium, high)
-    /// Controls output conciseness. Default: medium
+    /// Verbosity (OpenAI only)
     verbosity: Verbosity = .medium,
 
     /// Previous response ID for multi-turn conversations
@@ -793,7 +827,7 @@ pub const StreamEvent = union(enum) {
     /// For tool_use blocks the accumulated input_delta JSON is now complete.
     block_stop: BlockStop,
     /// The model has finished its turn. `stop_reason` mirrors the API field
-    /// (`end_turn`, `tool_use`, `max_tokens`, …).
+    /// (`end_turn`, `tool_use`, `max_tokens`, …). Sent once, last.
     message_stop: MessageStop,
 
     pub const TextDelta = struct {
@@ -820,6 +854,13 @@ pub const StreamEvent = union(enum) {
         /// report only on the final SSE event).
         input_tokens: u32 = 0,
         output_tokens: u32 = 0,
+        /// The full usage, of which the two fields above are a part.
+        usage: UsageStats = .{},
+        /// Who sent the turn, and the turn in that provider's own format.
+        /// Copy both into `AIMessage.provider_content` to continue a tool
+        /// loop. Null when plain text carries everything.
+        provider: []const u8 = "",
+        provider_content: ?[]const u8 = null,
     };
 };
 
@@ -864,6 +905,8 @@ pub fn generateId(allocator: std.mem.Allocator, io: std.Io) ![]u8 {
 /// them; do not relax the membership check.
 pub const ALLOWED_GCP_REGIONS = [_][]const u8{
     "global",
+    // Multi-regions (served by the `rep.googleapis.com` hosts)
+    "us",                "eu",
     // Americas
     "us-central1",       "us-east1",          "us-east4",
     "us-east5",          "us-south1",         "us-west1",
@@ -1077,7 +1120,7 @@ pub fn buildAuthHeader(allocator: std.mem.Allocator, api_key: []const u8, scheme
 
 /// Utility: Parse error from API response
 pub fn parseApiError(response_body: []const u8) AIError {
-    // Try to parse JSON error response
+    if (std.mem.indexOf(u8, response_body, "model_not_found") != null) return AIError.InvalidModel;
     if (std.mem.indexOf(u8, response_body, "rate_limit")) |_| {
         return AIError.RateLimitExceeded;
     }
@@ -1245,6 +1288,20 @@ test "UsageStats.estimateCost" {
     // Claude Sonnet pricing example: $3/MTok input, $15/MTok output
     const cost = stats.estimateCost(3.0, 15.0);
     try std.testing.expectApproxEqAbs(@as(f64, 10.5), cost, 0.01);
+}
+
+/// Emit `raw`, JSON text that must be exactly one array, as elements of the
+/// array `jw` is inside.
+pub fn writeJsonElements(allocator: std.mem.Allocator, jw: *std.json.Stringify, raw: []const u8) !void {
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, raw, .{
+        .parse_numbers = false,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return AIError.InvalidRequest,
+    };
+    defer parsed.deinit();
+    if (parsed.value != .array) return AIError.InvalidRequest;
+    for (parsed.value.array.items) |item| try jw.write(item);
 }
 
 fn writeObjectForTest(raw: []const u8) ![]u8 {

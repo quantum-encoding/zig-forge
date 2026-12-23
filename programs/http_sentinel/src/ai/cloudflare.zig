@@ -30,6 +30,7 @@
 const std = @import("std");
 const HttpClient = @import("../http_client.zig").HttpClient;
 const common = @import("common.zig");
+const exchange = @import("exchange.zig");
 
 pub const CloudflareClient = struct {
     http_client: HttpClient,
@@ -103,6 +104,9 @@ pub const CloudflareClient = struct {
         };
         defer ctx.deinit();
 
+        const saved = self.http_client.request_timeout_ns;
+        defer self.http_client.request_timeout_ns = saved;
+        if (config.timeout_ms != 0) self.http_client.request_timeout_ns = config.timeout_ms *| std.time.ns_per_ms;
         const status = try self.http_client.postSseStream(
             endpoint,
             &headers,
@@ -112,8 +116,12 @@ pub const CloudflareClient = struct {
         );
 
         if (@intFromEnum(status) >= 400) {
-            return common.AIError.ApiRequestFailed;
+            return exchange.errorFromResponse(status, self.http_client.last_sse_error_body orelse "");
         }
+        if (ctx.failed) |err| return err;
+        // A finish reason, or the [DONE] sentinel, is what says the reply is
+        // whole.
+        if (!ctx.aborted and !ctx.done and ctx.finish_reason.items.len == 0) return common.AIError.StreamInterrupted;
 
         // CF Chat Completions doesn't emit per-block-stop events. After
         // the stream ends, synthesize block_stops for any tracked tool
@@ -162,7 +170,7 @@ fn buildPayload(
     // CF Chat Completions uses max_completion_tokens.
     try jw.objectField("max_completion_tokens");
     try jw.write(config.max_tokens);
-    if (config.temperature != 0.0) {
+    if (config.temperature != 1.0) {
         try jw.objectField("temperature");
         try jw.write(config.temperature);
     }
@@ -290,8 +298,7 @@ const EventCtx = struct {
     tool_count: u32 = 0,
 
     /// Captured from the trailing event when stream_options.include_usage=true.
-    input_tokens: u32 = 0,
-    output_tokens: u32 = 0,
+    usage: common.UsageStats = .{},
 
     /// Captured from any choice's finish_reason. Mapped to the StreamEvent's
     /// stop_reason string at flushTerminal time.
@@ -300,6 +307,9 @@ const EventCtx = struct {
     /// Set if a callback returned false (abort). flushTerminal becomes a
     /// no-op so we don't keep dispatching after the agent loop bailed.
     aborted: bool = false,
+    /// The [DONE] sentinel arrived.
+    done: bool = false,
+    failed: ?common.AIError = null,
 
     const MAX_TOOL_SLOTS = 16;
 
@@ -355,29 +365,26 @@ const EventCtx = struct {
 
         _ = self.user_callback(.{ .message_stop = .{
             .stop_reason = sr,
-            .input_tokens = self.input_tokens,
-            .output_tokens = self.output_tokens,
+            .input_tokens = self.usage.input_tokens,
+            .output_tokens = self.usage.output_tokens,
+            .usage = self.usage,
         } }, self.user_context);
     }
 };
 
 fn eventStreamHandler(event: HttpClient.SseEvent, raw_ctx: ?*anyopaque) bool {
     const ctx: *EventCtx = @alignCast(@ptrCast(raw_ctx orelse return false));
-    if (event.done) return true;
+    if (event.done) {
+        ctx.done = true;
+        return true;
+    }
     if (ctx.aborted) return false;
 
-    // OpenAI streams a sentinel "[DONE]" event we should stop on without
-    // trying to parse as JSON.
-    const trimmed = std.mem.trim(u8, event.data, " \t\r\n");
-    if (std.mem.eql(u8, trimmed, "[DONE]")) return true;
-
-    // Per-event scratch arena. Stays under 16 KB for normal events; one
-    // alloc, dropped at function exit. Same pattern as anthropic.zig.
-    var arena_buf: [16 * 1024]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&arena_buf);
-    const a = fba.allocator();
-
-    const parsed = std.json.parseFromSlice(std.json.Value, a, event.data, .{}) catch return true;
+    const parsed = std.json.parseFromSlice(std.json.Value, ctx.gpa, event.data, .{}) catch |err| {
+        if (err != error.OutOfMemory) return true;
+        ctx.failed = common.AIError.OutOfMemory;
+        return false;
+    };
     defer parsed.deinit();
 
     if (parsed.value != .object) return true;
@@ -388,8 +395,11 @@ fn eventStreamHandler(event: HttpClient.SseEvent, raw_ctx: ?*anyopaque) bool {
     // cache it and flushTerminal emits message_stop after the stream ends.
     if (obj.get("usage")) |usage_v| {
         if (usage_v == .object) {
-            if (readU32(usage_v.object, "prompt_tokens")) |t| ctx.input_tokens = t;
-            if (readU32(usage_v.object, "completion_tokens")) |t| ctx.output_tokens = t;
+            if (readU32(usage_v.object, "prompt_tokens")) |t| ctx.usage.input_tokens = t;
+            if (readU32(usage_v.object, "completion_tokens")) |t| ctx.usage.output_tokens = t;
+            if (common.jsonGetObject(usage_v.object, "prompt_tokens_details")) |d| {
+                if (readU32(d, "cached_tokens")) |t| ctx.usage.cache_read_tokens = t;
+            }
         }
     }
 
@@ -579,7 +589,7 @@ test "Cloudflare N11: hostile chat-completions stream chunks are skipped, never 
         try std.testing.expect(eventStreamHandler(.{ .data = data, .done = false }, &ctx));
     }
     try std.testing.expectEqual(@as(usize, 0), log.content());
-    try std.testing.expectEqual(@as(u32, 0), ctx.input_tokens);
-    try std.testing.expectEqual(@as(u32, 0), ctx.output_tokens);
+    try std.testing.expectEqual(@as(u32, 0), ctx.usage.input_tokens);
+    try std.testing.expectEqual(@as(u32, 0), ctx.usage.output_tokens);
     try std.testing.expectEqual(@as(usize, 0), ctx.finish_reason.items.len);
 }

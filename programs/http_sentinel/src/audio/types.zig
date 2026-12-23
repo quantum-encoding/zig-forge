@@ -117,6 +117,8 @@ pub const AudioFormat = enum {
 
 /// TTS models
 pub const TTSModel = enum {
+    // All three stop on 6 January 2027. OpenAI names no successor on this
+    // endpoint, only the Realtime API.
     gpt_4o_mini_tts, // Controllable with instructions
     tts_1, // Standard quality
     tts_1_hd, // High definition
@@ -197,6 +199,9 @@ test "TTSModel supportsInstructions" {
 
 /// STT models
 pub const STTModel = enum {
+    /// The current file-transcription model. The others stop on 26 February
+    /// 2027.
+    gpt_transcribe,
     whisper_1, // Original Whisper model
     gpt_4o_transcribe, // Higher quality
     gpt_4o_mini_transcribe, // Faster
@@ -204,6 +209,7 @@ pub const STTModel = enum {
 
     pub fn toString(self: STTModel) []const u8 {
         return switch (self) {
+            .gpt_transcribe => "gpt-transcribe",
             .whisper_1 => "whisper-1",
             .gpt_4o_transcribe => "gpt-4o-transcribe",
             .gpt_4o_mini_transcribe => "gpt-4o-mini-transcribe",
@@ -212,6 +218,7 @@ pub const STTModel = enum {
     }
 
     pub fn fromString(s: []const u8) ?STTModel {
+        if (std.mem.eql(u8, s, "gpt-transcribe")) return .gpt_transcribe;
         if (std.mem.eql(u8, s, "whisper-1") or std.mem.eql(u8, s, "whisper")) return .whisper_1;
         if (std.mem.eql(u8, s, "gpt-4o-transcribe")) return .gpt_4o_transcribe;
         if (std.mem.eql(u8, s, "gpt-4o-mini-transcribe")) return .gpt_4o_mini_transcribe;
@@ -299,7 +306,7 @@ pub const AudioInputFormat = enum {
 pub const STTRequest = struct {
     audio_data: []const u8,
     filename: []const u8 = "audio.mp3",
-    model: STTModel = .gpt_4o_mini_transcribe,
+    model: STTModel = .gpt_transcribe,
     response_format: STTResponseFormat = .text,
     language: ?[]const u8 = null, // ISO-639-1 code
     prompt: ?[]const u8 = null, // Context hint
@@ -498,17 +505,27 @@ pub const GoogleVoice = enum {
 
 /// Google TTS models
 pub const GoogleTTSModel = enum {
-    gemini_2_5_flash_tts, // Faster
-    gemini_2_5_pro_tts, // Higher quality
+    /// Studio quality. Unlike the 2.5 models it speaks everything in the
+    /// text, a leading "Say cheerfully:" included.
+    gemini_3_8_flash_tts,
+    /// The same for high volume.
+    gemini_3_8_flash_lite_tts,
+    // These two stop on 30 January 2027.
+    gemini_2_5_flash_tts,
+    gemini_2_5_pro_tts,
 
     pub fn toString(self: GoogleTTSModel) []const u8 {
         return switch (self) {
+            .gemini_3_8_flash_tts => "gemini-3.8-flash-tts",
+            .gemini_3_8_flash_lite_tts => "gemini-3.8-flash-lite-tts",
             .gemini_2_5_flash_tts => "gemini-2.5-flash-preview-tts",
             .gemini_2_5_pro_tts => "gemini-2.5-pro-preview-tts",
         };
     }
 
     pub fn fromString(s: []const u8) ?GoogleTTSModel {
+        if (std.mem.eql(u8, s, "gemini-3.8-flash-tts") or std.mem.eql(u8, s, "3.8-flash")) return .gemini_3_8_flash_tts;
+        if (std.mem.eql(u8, s, "gemini-3.8-flash-lite-tts") or std.mem.eql(u8, s, "3.8-flash-lite")) return .gemini_3_8_flash_lite_tts;
         if (std.mem.eql(u8, s, "gemini-2.5-flash-preview-tts") or
             std.mem.eql(u8, s, "flash") or
             std.mem.eql(u8, s, "2.5-flash"))
@@ -542,7 +559,8 @@ pub const GoogleTTSRequest = struct {
 
 /// Google TTS response (PCM audio data)
 pub const GoogleTTSResponse = struct {
-    audio_data: []u8, // Raw PCM: 24kHz, 16-bit LE, mono
+    /// 16-bit little-endian PCM, or a whole WAV file if the model sent one.
+    audio_data: []u8,
     sample_rate: u32 = 24000,
     channels: u8 = 1,
     bits_per_sample: u8 = 16,
@@ -552,8 +570,10 @@ pub const GoogleTTSResponse = struct {
         self.allocator.free(self.audio_data);
     }
 
-    /// Convert PCM to WAV format
+    /// The audio as a WAV file (caller frees).
     pub fn toWav(self: *const GoogleTTSResponse, allocator: std.mem.Allocator) ![]u8 {
+        if (self.audio_data.len >= 12 and std.mem.startsWith(u8, self.audio_data, "RIFF") and std.mem.eql(u8, self.audio_data[8..12], "WAVE"))
+            return allocator.dupe(u8, self.audio_data);
         // RIFF sizes are u32 (RIFF/WAVE): longer audio cannot be a WAV file.
         const data_size = std.math.cast(u32, self.audio_data.len) orelse return error.AudioTooLargeForWav;
         const file_size = std.math.add(u32, 36, data_size) catch return error.AudioTooLargeForWav;

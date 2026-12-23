@@ -42,6 +42,9 @@ pub const encoding = struct {
 // AI provider clients (Claude, DeepSeek, Gemini, Grok, Vertex)
 pub const ai = @import("ai.zig");
 
+// Published model prices
+pub const model_costs = @import("model_costs.zig");
+
 // Audio/TTS clients (OpenAI, Google)
 pub const audio = @import("audio/mod.zig");
 
@@ -89,6 +92,9 @@ test {
     _ = @import("ai/claude.zig");
     _ = @import("ai/cloudflare.zig");
     _ = @import("ai/common.zig");
+    _ = @import("ai/exchange.zig");
+    _ = @import("ai/generate_content.zig");
+    _ = @import("ai/responses.zig");
     _ = @import("ai/deepseek.zig");
     _ = @import("ai/elevenlabs.zig");
     _ = @import("ai/gemini.zig");

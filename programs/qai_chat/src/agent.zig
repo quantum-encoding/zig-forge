@@ -13,13 +13,8 @@ const std = @import("std");
 const hs = @import("http-sentinel");
 const tools = @import("tools.zig");
 const cfg_mod = @import("config.zig");
-const pricing = @import("pricing.zig");
 const fake_provider = @import("fake_provider.zig");
 
-/// Re-exported for integration tests that need to release the pricing
-/// cache under `std.testing.allocator`. Production callers don't need it.
-/// See `docs/before_threads.md` and `src/pricing.zig`.
-pub const deinitPricingCache = pricing.deinitCache;
 
 /// Re-exported so integration tests can construct fake-provider state
 /// through the `agent` module alone, avoiding Zig 0.16 module-overlap
@@ -445,8 +440,10 @@ pub const TurnState = struct {
     stop_reason: std.ArrayList(u8) = .empty,
     /// Token usage reported on message_stop. 0 if the provider didn't
     /// surface usage on this turn.
-    input_tokens: u32 = 0,
-    output_tokens: u32 = 0,
+    usage: hs.ai.common.UsageStats = .{},
+    /// The turn in the provider's own format, when it has parts (signed or
+    /// encrypted reasoning) that must go back with the history. Owned.
+    provider_content: ?hs.ai.common.ProviderContent = null,
     /// True once message_stop has fired.
     done: bool = false,
     /// True if any tool_use opened in this turn (cheap shortcut).
@@ -457,6 +454,16 @@ pub const TurnState = struct {
         for (self.tools.items) |*t| t.deinit(self.gpa);
         self.tools.deinit(self.gpa);
         self.stop_reason.deinit(self.gpa);
+        if (self.provider_content) |c| {
+            self.gpa.free(c.provider);
+            self.gpa.free(c.json);
+        }
+    }
+
+    /// Move the provider's own turn out, for the history entry.
+    fn takeProviderContent(self: *TurnState) ?hs.ai.common.ProviderContent {
+        defer self.provider_content = null;
+        return self.provider_content;
     }
 
     fn currentToolByIndex(self: *TurnState, idx: u32) ?*ToolBlock {
@@ -514,11 +521,14 @@ pub fn streamEventCb(event: hs.ai.common.StreamEvent, ctx_ptr: ?*anyopaque) bool
             if (m.stop_reason) |sr| {
                 s.stop_reason.appendSlice(s.gpa, sr) catch return false;
             }
-            // Take the larger of the running counter and the new value —
-            // some providers fire message_stop twice (e.g. Anthropic emits
-            // both message_delta with usage and a separate message_stop).
-            if (m.input_tokens > s.input_tokens) s.input_tokens = m.input_tokens;
-            if (m.output_tokens > s.output_tokens) s.output_tokens = m.output_tokens;
+            s.usage = m.usage;
+            // A provider that reports only the two totals.
+            s.usage.input_tokens = m.input_tokens;
+            s.usage.output_tokens = m.output_tokens;
+            if (m.provider_content) |json| if (s.provider_content == null) {
+                const content: hs.ai.common.ProviderContent = .{ .provider = m.provider, .json = json };
+                s.provider_content = content.dupe(s.gpa) catch return false;
+            };
             s.done = true;
         },
     }
@@ -564,7 +574,6 @@ fn runAnthropicStream(args: RunArgs) !void {
         .temperature = args.temperature,
         .system_prompt = args.system_prompt orelse DEFAULT_AGENT_SYSTEM_PROMPT,
         .tools = &tool_defs,
-        .stream = true,
     };
 
     // First turn: send user_prompt; subsequent turns send empty prompt
@@ -634,6 +643,7 @@ fn runAnthropicStream(args: RunArgs) !void {
             .content = text_owned,
             .timestamp = std.Io.Timestamp.now(args.io, .real).toSeconds(),
             .tool_calls = assistant_calls,
+            .provider_content = state.takeProviderContent(),
             .allocator = args.gpa,
         });
 
@@ -698,7 +708,6 @@ fn runCloudflareStream(args: RunArgs) !void {
         .temperature = args.temperature,
         .system_prompt = args.system_prompt orelse DEFAULT_AGENT_SYSTEM_PROMPT,
         .tools = &tool_defs,
-        .stream = true,
     };
 
     var pending_prompt: []const u8 = args.user_prompt;
@@ -760,6 +769,7 @@ fn runCloudflareStream(args: RunArgs) !void {
             .content = text_owned,
             .timestamp = std.Io.Timestamp.now(args.io, .real).toSeconds(),
             .tool_calls = assistant_calls,
+            .provider_content = state.takeProviderContent(),
             .allocator = args.gpa,
         });
 
@@ -818,7 +828,6 @@ fn runFakeStream(args: RunArgs) !void {
         .temperature = args.temperature,
         .system_prompt = args.system_prompt orelse DEFAULT_AGENT_SYSTEM_PROMPT,
         .tools = &tool_defs,
-        .stream = true,
     };
 
     var pending_prompt: []const u8 = args.user_prompt;
@@ -877,6 +886,7 @@ fn runFakeStream(args: RunArgs) !void {
             .content = text_owned,
             .timestamp = std.Io.Timestamp.now(args.io, .real).toSeconds(),
             .tool_calls = assistant_calls,
+            .provider_content = state.takeProviderContent(),
             .allocator = args.gpa,
         });
 
@@ -1442,43 +1452,45 @@ fn jsonString(v: std.json.Value, key: []const u8) ?[]const u8 {
 
 fn printTurnUsage(args: RunArgs, state: *const TurnState, turn: u32) !void {
     try emitUsage(
-        args.gpa,
         args.err,
         args.provider_name,
         args.model,
-        state.input_tokens,
-        state.output_tokens,
+        state.usage,
         turn,
         args.usage,
     );
+}
+
+/// The provider's name in http_sentinel's price table.
+fn priceTableName(provider: []const u8) []const u8 {
+    if (std.mem.eql(u8, provider, "gemini")) return "google";
+    if (std.mem.eql(u8, provider, "grok")) return "xai";
+    return provider;
 }
 
 /// Print "[turn N: in/out · $cost]" to err and accumulate into the session
 /// totals (bucketed by provider+model). Caller is anyone that owns a
 /// TurnState — both agent.zig and plain-chat in main.zig.
 pub fn emitUsage(
-    gpa: std.mem.Allocator,
     err_writer: *std.Io.Writer,
     provider: []const u8,
     model: []const u8,
-    input_tokens: u32,
-    output_tokens: u32,
+    usage: hs.ai.common.UsageStats,
     turn: u32,
     usage_total: *UsageStats,
 ) !void {
-    if (input_tokens == 0 and output_tokens == 0) return;
-    if (pricing.lookup(gpa, model)) |p| {
-        const cost = pricing.estimate(p, input_tokens, output_tokens);
-        try usage_total.add(provider, model, input_tokens, output_tokens, cost);
+    if (usage.total() == 0) return;
+    if (hs.model_costs.calculateCost(priceTableName(provider), model, usage)) |cost| {
+        try usage_total.add(provider, model, usage.input_tokens, usage.output_tokens, cost.usd);
         try err_writer.print(
-            "[turn {d}: {d} in / {d} out · ${d:.4}]\n",
-            .{ turn + 1, input_tokens, output_tokens, cost },
+            "[turn {d}: {d} in / {d} out · {s}${d:.4}]\n",
+            .{ turn + 1, usage.input_tokens, usage.output_tokens, if (cost.exact) "" else "at most ", cost.usd },
         );
     } else {
-        try usage_total.add(provider, model, input_tokens, output_tokens, 0.0);
+        try usage_total.add(provider, model, usage.input_tokens, usage.output_tokens, 0.0);
         try err_writer.print(
-            "[turn {d}: {d} in / {d} out]\n",
-            .{ turn + 1, input_tokens, output_tokens },
+            "[turn {d}: {d} in / {d} out · no known price]\n",
+            .{ turn + 1, usage.input_tokens, usage.output_tokens },
         );
     }
     try err_writer.flush();
@@ -1523,7 +1535,6 @@ fn runGeminiStream(args: RunArgs) !void {
         .temperature = args.temperature,
         .system_prompt = args.system_prompt orelse DEFAULT_AGENT_SYSTEM_PROMPT,
         .tools = &tool_defs,
-        .stream = true,
     };
 
     var pending_prompt: []const u8 = args.user_prompt;
@@ -1590,6 +1601,7 @@ fn runGeminiStream(args: RunArgs) !void {
             .content = text_owned,
             .timestamp = std.Io.Timestamp.now(args.io, .real).toSeconds(),
             .tool_calls = assistant_calls,
+            .provider_content = state.takeProviderContent(),
             .allocator = args.gpa,
         });
 
@@ -1642,7 +1654,6 @@ fn runResponsesApiStream(args: RunArgs, provider: ResponsesApiProvider) !void {
         .system_prompt = args.system_prompt orelse DEFAULT_AGENT_SYSTEM_PROMPT,
         .tools = &tool_defs,
         .reasoning_effort = effort,
-        .stream = true,
     };
 
     var pending_prompt: []const u8 = args.user_prompt;
@@ -1730,6 +1741,7 @@ fn runResponsesApiStream(args: RunArgs, provider: ResponsesApiProvider) !void {
             .content = text_owned,
             .timestamp = std.Io.Timestamp.now(args.io, .real).toSeconds(),
             .tool_calls = assistant_calls,
+            .provider_content = state.takeProviderContent(),
             .allocator = args.gpa,
         });
 
@@ -1758,4 +1770,18 @@ fn runResponsesApiStream(args: RunArgs, provider: ResponsesApiProvider) !void {
 
     try args.err.print("[agent] reached MAX_AGENT_TURNS ({d}) — stopping\n", .{MAX_AGENT_TURNS});
     try args.err.flush();
+}
+
+test "emitUsage prices by provider and says when it cannot" {
+    var buffer: [256]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    var total = UsageStats.init(std.testing.allocator);
+    defer total.deinit();
+    try emitUsage(&out, "grok", "grok-4.7", .{ .input_tokens = 100_000, .output_tokens = 10_000 }, 0, &total);
+    try emitUsage(&out, "openai", "some-model", .{ .input_tokens = 5, .output_tokens = 5 }, 1, &total);
+    // $2 in and $6 out per million: $0.20 + $0.06.
+    try std.testing.expectEqualStrings(
+        "[turn 1: 100000 in / 10000 out · $0.2600]\n[turn 2: 5 in / 5 out · no known price]\n",
+        out.buffered(),
+    );
 }

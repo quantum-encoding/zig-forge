@@ -42,7 +42,6 @@ pub fn build(b: *std.Build) void {
         "src/agent.zig",
         "src/config.zig",
         "src/tools.zig",
-        "src/pricing.zig",
         "src/fake_provider.zig",
     };
 
@@ -64,7 +63,7 @@ pub fn build(b: *std.Build) void {
     // Integration test lives outside src/ and references agent.zig as
     // a named module. Zig 0.16 forbids the same file from belonging to
     // two modules, so we declare ONLY the agent module here — anything
-    // the test needs from fake_provider/config/pricing is re-exported
+    // the test needs from fake_provider/config is re-exported
     // through `agent`.
     const agent_module = b.createModule(.{
         .root_source_file = b.path("src/agent.zig"),

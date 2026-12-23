@@ -110,3 +110,23 @@ test "BatchExecutor: timeout_ms bounds a request" {
     try std.testing.expectEqualStrings("Timeout", (try ex.getResults())[0].error_message.?);
     try std.testing.expectEqual(@as(usize, 1), server.requestCount());
 }
+
+test "BatchExecutor: a failed row carries the provider's explanation, and an unpriced model no cost" {
+    var run: Run = undefined;
+    try run.init();
+    defer run.deinit();
+    const body = "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"max_tokens: too large\"}}";
+    const refused = std.fmt.comptimePrint("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: {d}\r\n\r\n{s}", .{ body.len, body });
+    const server = try script.Server.start(gpa, run.threaded.io(), &.{&.{.{ .respond = refused }}});
+    defer server.finish();
+    var ex = try run.executor(server, 1, 1);
+    defer ex.deinit();
+    try ex.execute();
+    const result = &(try ex.getResults())[0];
+    try std.testing.expectStringStartsWith(result.error_message.?, "InvalidRequest: ");
+    try std.testing.expect(std.mem.indexOf(u8, result.error_message.?, "max_tokens: too large") != null);
+    try std.testing.expectEqual(null, result.cost);
+    const row = try result.toCsv(gpa);
+    defer gpa.free(row);
+    try std.testing.expect(std.mem.indexOf(u8, row, ",0,0,,") != null);
+}

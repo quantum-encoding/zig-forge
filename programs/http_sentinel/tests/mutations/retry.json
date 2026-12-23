@@ -156,7 +156,7 @@
     "finding": "K11",
     "file": "src/runtime.zig",
     "find": "    if (references == 0) threaded.deinit();",
-    "replace": "    threaded.deinit();",
+    "replace": "    if (references <= 1) threaded.deinit();",
     "expect": "clients made by init share one runtime"
   },
   {

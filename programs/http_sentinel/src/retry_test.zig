@@ -275,7 +275,7 @@ test "cancellation during a backoff ends the call instead of being swallowed" {
             return engine.execute(void, count, fail, null);
         }
     };
-    var engine: RetryEngine = .init(gpa, .{ .base_delay_ms = 60_000, .max_delay_ms = 60_000 }, io);
+    var engine: RetryEngine = .init(gpa, .{ .max_attempts = 2, .base_delay_ms = 3_000 }, io);
     var count: std.atomic.Value(u32) = .init(0);
     var task = try io.concurrent(Task.run, .{ &engine, &count });
     while (count.load(.acquire) == 0) try io.sleep(.fromMilliseconds(1), .awake);
@@ -411,6 +411,13 @@ test "rate limiter: the burst passes, then callers are spaced at the refill rate
     // 2 per minute is one every 30 s, however long the queue.
     for (0..5) |_| try rl.acquire();
     try std.testing.expectEqualSlices(u64, &.{ 30_000, 30_000, 30_000 }, virtual_time.sleeps());
+    // Three tokens promised to callers still waiting: the next is the fourth
+    // in line.
+    virtual_time.forgetSleeps();
+    rl.tokens = -3;
+    rl.last_refill = .now(rl.io, .awake);
+    try rl.acquire();
+    try std.testing.expectEqualSlices(u64, &.{120_000}, virtual_time.sleeps());
     try std.testing.expect(!rl.tryAcquire());
     virtual_time.advanceMs(30_000);
     try std.testing.expect(rl.tryAcquire());
@@ -432,7 +439,7 @@ test "rate limiter and breaker: concurrent use loses no token and admits one pro
     var threaded: std.Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    var engine: RetryEngine = .init(gpa, .{ .max_requests_per_minute = 4000, .circuit_failure_threshold = 1, .circuit_recovery_timeout_ms = 0 }, io);
+    var engine: RetryEngine = .init(gpa, .{ .max_requests_per_minute = 200_000, .circuit_failure_threshold = 1, .circuit_recovery_timeout_ms = 0 }, io);
     engine.rate_limiter.refill_rate = 0;
     const cb = &engine.circuit_breaker.?;
     _ = cb.admit();
@@ -441,9 +448,13 @@ test "rate limiter and breaker: concurrent use loses no token and admits one pro
         engine: *RetryEngine,
         taken: std.atomic.Value(u32) = .init(0),
         probes: std.atomic.Value(u32) = .init(0),
+        ready: std.atomic.Value(u32) = .init(0),
         fn run(s: *@This()) void {
+            // Start together, so that the calls really overlap.
+            _ = s.ready.fetchAdd(1, .acq_rel);
+            while (s.ready.load(.acquire) < 8) std.atomic.spinLoopHint();
             if (s.engine.circuit_breaker.?.admit()) _ = s.probes.fetchAdd(1, .monotonic);
-            for (0..1000) |_| if (s.engine.rate_limiter.tryAcquire()) {
+            for (0..50_000) |_| if (s.engine.rate_limiter.tryAcquire()) {
                 _ = s.taken.fetchAdd(1, .monotonic);
             };
         }
@@ -452,6 +463,6 @@ test "rate limiter and breaker: concurrent use loses no token and admits one pro
     var threads: [8]std.Thread = undefined;
     for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Shared.run, .{&shared});
     for (threads) |t| t.join();
-    try std.testing.expectEqual(@as(u32, 4000), shared.taken.load(.monotonic));
+    try std.testing.expectEqual(@as(u32, 200_000), shared.taken.load(.monotonic));
     try std.testing.expectEqual(@as(u32, 1), shared.probes.load(.monotonic));
 }

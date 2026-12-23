@@ -64,11 +64,11 @@ pub const Provider = enum {
 
     pub fn defaultModel(self: Provider) []const u8 {
         return switch (self) {
-            .anthropic => "claude-sonnet-4-6",
-            .openai => "gpt-5.4",
-            .gemini => "gemini-2.5-flash",
-            .grok => "grok-4-1-fast-non-reasoning",
-            .deepseek => "deepseek-chat",
+            .anthropic => "claude-sonnet-5-6",
+            .openai => "gpt-6.2-sol",
+            .gemini => "gemini-helium",
+            .grok => "grok-4.7",
+            .deepseek => "deepseek-flash",
             .cloudflare => "@cf/google/gemma-4-26b-a4b-it",
             .fake => "fake-model",
         };
@@ -91,7 +91,7 @@ pub const Config = struct {
     temperature: f32,
     /// Reasoning effort for OpenAI/Grok GPT-5 family (ignored elsewhere).
     /// Valid values: "minimal", "low", "medium", "high", "xhigh".
-    /// "low" is fastest while still valid across gpt-5-mini and gpt-5.4.
+    /// "low" is fastest while still valid on every current OpenAI and Grok model.
     reasoning_effort: []const u8,
     system_prompt: ?[]const u8,
     /// One entry per Provider enum variant. Indexed by @intFromEnum(Provider).

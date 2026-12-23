@@ -7,17 +7,26 @@
 const std = @import("std");
 const HttpClient = @import("../http_client.zig").HttpClient;
 const common = @import("common.zig");
+const exchange = @import("exchange.zig");
 
 const API_BASE = "https://api.elevenlabs.io";
 
+/// https://elevenlabs.io/docs/overview/models
 pub const Models = struct {
-    pub const MULTILINGUAL_V2 = "eleven_multilingual_v2";
-    pub const TURBO_V2_5 = "eleven_turbo_v2_5";
-    pub const FLASH_V2_5 = "eleven_flash_v2_5";
+    // Text to speech
+    pub const V4 = "eleven_v4";
+    pub const V4_TURBO = "eleven_v4_turbo";
     pub const V3 = "eleven_v3";
-    pub const SCRIBE_V2 = "scribe_v2"; // STT
-    pub const MUSIC_V1 = "eleven_music_v1";
-    pub const SFX_V2 = "eleven_sfx_v2";
+    pub const FLASH_V2_5 = "eleven_flash_v2_5";
+    pub const MULTILINGUAL_V2 = "eleven_multilingual_v2";
+    // Speech to text
+    pub const SCRIBE_V3 = "scribe_v3";
+    // Music
+    pub const MUSIC_V2_5 = "music_v2_5";
+    // Sound effects
+    pub const SFX_V3 = "eleven_text_to_sound_v3";
+    // Voice design
+    pub const VOICE_DESIGN_V4 = "eleven_ttv_v4";
 };
 
 /// Well-known voice IDs (friendly name → UUID)
@@ -110,7 +119,7 @@ pub const ElevenLabsClient = struct {
         var response = try self.http_client.post(endpoint, &headers, payload);
         defer response.deinit();
 
-        if (response.status != .ok) return common.AIError.ApiRequestFailed;
+        if (response.status != .ok) return exchange.failure(&self.http_client, response.status, response.body);
         return try self.allocator.dupe(u8, response.body);
     }
 
@@ -121,15 +130,17 @@ pub const ElevenLabsClient = struct {
         };
         var response = try self.http_client.get(API_BASE ++ "/v1/voices", &headers);
         defer response.deinit();
-        if (response.status != .ok) return common.AIError.ApiRequestFailed;
+        if (response.status != .ok) return exchange.failure(&self.http_client, response.status, response.body);
         return try self.allocator.dupe(u8, response.body);
     }
 
-    /// Voice design: generate 3 preview voices from a text description.
+    /// Voice design: preview voices from a description. `sample_text` is
+    /// 100 to 1000 characters.
     pub fn designVoice(self: *ElevenLabsClient, description: []const u8, sample_text: []const u8) ![]u8 {
         const payload = try std.json.Stringify.valueAlloc(self.allocator, .{
             .voice_description = description,
             .text = sample_text,
+            .model_id = Models.VOICE_DESIGN_V4,
         }, .{});
         defer self.allocator.free(payload);
 
@@ -138,9 +149,9 @@ pub const ElevenLabsClient = struct {
             .{ .name = "xi-api-key", .value = self.api_key },
         };
 
-        var response = try self.http_client.post(API_BASE ++ "/v1/text-to-voice/create-previews", &headers, payload);
+        var response = try self.http_client.post(API_BASE ++ "/v1/text-to-voice/design", &headers, payload);
         defer response.deinit();
-        if (response.status != .ok) return common.AIError.ApiRequestFailed;
+        if (response.status != .ok) return exchange.failure(&self.http_client, response.status, response.body);
         return try self.allocator.dupe(u8, response.body);
     }
 
@@ -149,6 +160,8 @@ pub const ElevenLabsClient = struct {
         const payload = try std.json.Stringify.valueAlloc(self.allocator, .{
             .text = text,
             .duration_seconds = duration_seconds,
+            // Left out, it is a model that stops on 1 March 2027.
+            .model_id = Models.SFX_V3,
         }, .{});
         defer self.allocator.free(payload);
 
@@ -159,7 +172,7 @@ pub const ElevenLabsClient = struct {
 
         var response = try self.http_client.post(API_BASE ++ "/v1/sound-generation", &headers, payload);
         defer response.deinit();
-        if (response.status != .ok) return common.AIError.ApiRequestFailed;
+        if (response.status != .ok) return exchange.failure(&self.http_client, response.status, response.body);
         return try self.allocator.dupe(u8, response.body);
     }
 };

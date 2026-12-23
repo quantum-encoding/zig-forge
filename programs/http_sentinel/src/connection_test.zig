@@ -193,6 +193,8 @@ test "a connection that failed mid-exchange is not reused" {
     f.init();
     defer f.deinit();
     const server = try script.Server.start(gpa, f.io(), &.{
+        // No response at all.
+        &.{.drop},
         // The body stops short of its Content-Length.
         &.{.{ .respond = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc" }},
         // An unparsable head, with a valid response queued behind it.
@@ -202,7 +204,7 @@ test "a connection that failed mid-exchange is not reused" {
         &.{.{ .respond = keep_alive_ok }},
     });
     defer server.finish();
-    for ([_][]const u8{ "/short", "/garbled", "/big" }) |path| {
+    for ([_][]const u8{ "/dropped", "/short", "/garbled", "/big" }) |path| {
         if (f.client.postWithOptions(f.url(server, path), &.{}, "x", .{ .max_body_size = 4 })) |r| {
             var resp = r;
             resp.deinit();
@@ -213,7 +215,7 @@ test "a connection that failed mid-exchange is not reused" {
     var ok = try f.client.post(f.url(server, "/ok"), &.{}, "x");
     defer ok.deinit();
     try std.testing.expectEqualStrings("ok", ok.body);
-    try std.testing.expectEqual(@as(usize, 4), server.connectionCount());
+    try std.testing.expectEqual(@as(usize, 5), server.connectionCount());
 }
 
 test "RFC 9112 §8: a body shorter than its Content-Length is incomplete, not a result" {

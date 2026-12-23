@@ -1,0 +1,20 @@
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"type":"function_call","id":"fc_1234xyz","call_id":"call_1234xyz","name":"get_weather","arguments":""}}
+
+data: {"type":"response.function_call_arguments.delta","sequence_number":3,"item_id":"fc_1234xyz","output_index":0,"delta":"{\""}
+
+data: {"type":"response.function_call_arguments.delta","sequence_number":4,"item_id":"fc_1234xyz","output_index":0,"delta":"location"}
+
+data: {"type":"response.function_call_arguments.delta","sequence_number":5,"item_id":"fc_1234xyz","output_index":0,"delta":"\":\""}
+
+data: {"type":"response.function_call_arguments.delta","sequence_number":6,"item_id":"fc_1234xyz","output_index":0,"delta":"Paris"}
+
+data: {"type":"response.function_call_arguments.delta","sequence_number":7,"item_id":"fc_1234xyz","output_index":0,"delta":","}
+
+data: {"type":"response.function_call_arguments.delta","sequence_number":8,"item_id":"fc_1234xyz","output_index":0,"delta":" France"}
+
+data: {"type":"response.function_call_arguments.delta","sequence_number":9,"item_id":"fc_1234xyz","output_index":0,"delta":"\"}"}
+
+data: {"type":"response.function_call_arguments.done","sequence_number":10,"item_id":"fc_1234xyz","output_index":0,"arguments":"{\"location\":\"Paris, France\"}"}
+
+data: {"type":"response.output_item.done","sequence_number":11,"output_index":0,"item":{"type":"function_call","id":"fc_1234xyz","call_id":"call_1234xyz","name":"get_weather","arguments":"{\"location\":\"Paris, France\"}"}}
+

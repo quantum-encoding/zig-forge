@@ -26,10 +26,10 @@ pub const DeepSeekClient = struct {
         base_url: []const u8 = DEFAULT_BASE_URL,
     };
 
-    /// Available DeepSeek models
+    /// DeepSeek models. Both think before answering unless told not to.
     pub const Models = struct {
-        pub const CHAT = "deepseek-chat";
-        pub const REASONER = "deepseek-reasoner";
+        pub const FLASH = "deepseek-flash";
+        pub const V4_PRO = "deepseek-v4-pro";
     };
 
     /// Initialize DeepSeek client with API key
@@ -70,35 +70,15 @@ pub const DeepSeekClient = struct {
         return self.client.sendMessageWithContext(prompt, context, config);
     }
 
-    /// Helper: Create default config for DeepSeek Chat
+    /// Everyday work.
     pub fn defaultConfig() common.RequestConfig {
-        return .{
-            .model = Models.CHAT,
-            .max_tokens = 65536,
-            .temperature = 1.0,
-        };
+        return .{ .model = Models.FLASH, .max_tokens = 65536 };
     }
 
-    /// Helper: Create config for reasoning tasks
+    /// Hard problems.
     pub fn reasoningConfig() common.RequestConfig {
-        return .{
-            .model = Models.REASONER,
-            .max_tokens = 65536,
-            .temperature = 1.0,
-        };
+        return .{ .model = Models.V4_PRO, .max_tokens = 65536, .reasoning_effort = .high };
     }
-
-    /// Pricing information for cost estimation
-    pub const Pricing = struct {
-        // DeepSeek is extremely affordable
-        pub const INPUT_PRICE_PER_MTOK = 0.14; // $0.14 per 1M input tokens
-        pub const OUTPUT_PRICE_PER_MTOK = 0.28; // $0.28 per 1M output tokens
-
-        /// Calculate cost for a response
-        pub fn calculateCost(usage: common.UsageStats) f64 {
-            return usage.estimateCost(INPUT_PRICE_PER_MTOK, OUTPUT_PRICE_PER_MTOK);
-        }
-    };
 };
 
 test "DeepSeekClient initialization" {
@@ -114,22 +94,9 @@ test "DeepSeekClient initialization" {
     );
 }
 
-test "DeepSeekClient config helpers" {
-    const default_cfg = DeepSeekClient.defaultConfig();
-    try std.testing.expectEqualStrings(DeepSeekClient.Models.CHAT, default_cfg.model);
-
-    const reasoning_cfg = DeepSeekClient.reasoningConfig();
-    try std.testing.expectEqualStrings(DeepSeekClient.Models.REASONER, reasoning_cfg.model);
-}
-
-test "DeepSeekClient pricing" {
-    const usage = common.UsageStats{
-        .input_tokens = 1_000_000,
-        .output_tokens = 500_000,
-    };
-
-    const cost = DeepSeekClient.Pricing.calculateCost(usage);
-
-    // $0.14 * 1 (input) + $0.28 * 0.5 (output) = $0.28
-    try std.testing.expectApproxEqAbs(@as(f64, 0.28), cost, 0.01);
+test "DeepSeek config helpers name the served models" {
+    // https://api-docs.deepseek.com/quick_start/pricing. Its Anthropic endpoint
+    // answers 400 to an unknown name that does not start with "claude".
+    try std.testing.expectEqualStrings("deepseek-flash", DeepSeekClient.defaultConfig().model);
+    try std.testing.expectEqualStrings("deepseek-v4-pro", DeepSeekClient.reasoningConfig().model);
 }

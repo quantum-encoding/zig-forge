@@ -95,24 +95,24 @@ pub const AIClient = struct {
 
         switch (provider) {
             .claude => {
-                client.claude = try ClaudeClient.init(allocator, config.api_key.?);
+                client.claude = try ClaudeClient.init(allocator, config.api_key orelse return AIError.AuthenticationFailed);
             },
             .deepseek => {
-                client.deepseek = try DeepSeekClient.init(allocator, config.api_key.?);
+                client.deepseek = try DeepSeekClient.init(allocator, config.api_key orelse return AIError.AuthenticationFailed);
             },
             .gemini => {
-                client.gemini = try GeminiClient.init(allocator, config.api_key.?);
+                client.gemini = try GeminiClient.init(allocator, config.api_key orelse return AIError.AuthenticationFailed);
             },
             .grok => {
-                client.grok = try GrokClient.init(allocator, config.api_key.?);
+                client.grok = try GrokClient.init(allocator, config.api_key orelse return AIError.AuthenticationFailed);
             },
             .openai => {
-                client.openai = try OpenAIClient.init(allocator, config.api_key.?);
+                client.openai = try OpenAIClient.init(allocator, config.api_key orelse return AIError.AuthenticationFailed);
             },
             .vertex => {
                 client.vertex = try VertexClient.init(allocator, .{
-                    .project_id = config.project_id.?,
-                    .location = config.location orelse "us-central1",
+                    .project_id = config.project_id orelse return AIError.AuthenticationFailed,
+                    .location = config.location orelse VertexClient.DEFAULT_LOCATION,
                 });
             },
         }
@@ -161,7 +161,7 @@ pub const AIClient = struct {
             .gemini => self.gemini.?.sendMessageStreaming(prompt, config, callback, context),
             .grok => self.grok.?.sendMessageStreaming(prompt, config, callback, context),
             .openai => self.openai.?.sendMessageStreaming(prompt, config, callback, context),
-            .vertex => return error.ProviderUnavailable, // Vertex streaming TBD
+            .vertex => self.vertex.?.sendMessageStreaming(prompt, config, callback, context),
         };
     }
 
@@ -177,11 +177,11 @@ pub const AIClient = struct {
         return switch (self.provider) {
             .claude => self.claude.?.client.sendMessageStreamingWithContext(prompt, chat_context, config, callback, cb_context),
             // Other providers: fall back to single-prompt streaming for now
-            .deepseek => self.deepseek.?.client.sendMessageStreaming(prompt, config, callback, cb_context),
-            .gemini => self.gemini.?.sendMessageStreaming(prompt, config, callback, cb_context),
-            .grok => self.grok.?.sendMessageStreaming(prompt, config, callback, cb_context),
-            .openai => self.openai.?.sendMessageStreaming(prompt, config, callback, cb_context),
-            .vertex => return error.ProviderUnavailable,
+            .deepseek => self.deepseek.?.client.sendMessageStreamingWithContext(prompt, chat_context, config, callback, cb_context),
+            .gemini => self.gemini.?.sendMessageStreamingWithContext(prompt, chat_context, config, callback, cb_context),
+            .grok => self.grok.?.sendMessageStreamingWithContext(prompt, chat_context, config, callback, cb_context),
+            .openai => self.openai.?.sendMessageStreamingWithContext(prompt, chat_context, config, callback, cb_context),
+            .vertex => self.vertex.?.sendMessageStreamingWithContext(prompt, chat_context, config, callback, cb_context),
         };
     }
 
@@ -211,7 +211,8 @@ pub const AIClient = struct {
             .openai => self.openai.?.sendMessageStreamingWithEvents(prompt, chat_context, config, callback, cb_context),
             .grok => self.grok.?.sendMessageStreamingWithEvents(prompt, chat_context, config, callback, cb_context),
             .gemini => self.gemini.?.sendMessageStreamingWithEvents(prompt, chat_context, config, callback, cb_context),
-            .deepseek, .vertex => return error.ProviderUnavailable,
+            .deepseek => self.deepseek.?.client.sendMessageStreamingWithEvents(prompt, chat_context, config, callback, cb_context),
+            .vertex => self.vertex.?.sendMessageStreamingWithEvents(prompt, chat_context, config, callback, cb_context),
         };
     }
 
@@ -241,7 +242,7 @@ pub const ProviderConfig = struct {
     /// Project ID (required for Vertex AI)
     project_id: ?[]const u8 = null,
 
-    /// Location (optional, for Vertex AI, defaults to us-central1)
+    /// Location (optional, for Vertex AI, defaults to the global endpoint)
     location: ?[]const u8 = null,
 };
 
@@ -252,38 +253,6 @@ pub fn getApiKeyFromEnv(environ_map: *const std.process.Environ.Map, var_name: [
         return error.EnvironmentVariableNotFound;
     };
 }
-
-/// Pricing information for all providers (as of 2026-03)
-pub const Pricing = struct {
-    /// Claude Sonnet 4.6 pricing (per 1M tokens)
-    pub const CLAUDE_SONNET_INPUT = 3.0;
-    pub const CLAUDE_SONNET_OUTPUT = 15.0;
-
-    /// Claude Opus 4.6 pricing (per 1M tokens)
-    pub const CLAUDE_OPUS_INPUT = 5.0;
-    pub const CLAUDE_OPUS_OUTPUT = 25.0;
-
-    /// Claude Haiku pricing (per 1M tokens)
-    pub const CLAUDE_HAIKU_INPUT = 0.25;
-    pub const CLAUDE_HAIKU_OUTPUT = 1.25;
-
-    /// DeepSeek pricing (per 1M tokens) - Ultra affordable!
-    pub const DEEPSEEK_INPUT = 0.14;
-    pub const DEEPSEEK_OUTPUT = 0.28;
-
-    /// Gemini pricing varies by region and model
-    /// These are approximate US prices (per 1M tokens)
-    pub const GEMINI_PRO_INPUT = 1.25;
-    pub const GEMINI_PRO_OUTPUT = 5.0;
-    pub const GEMINI_FLASH_INPUT = 0.075;
-    pub const GEMINI_FLASH_OUTPUT = 0.30;
-
-    /// Grok pricing (per 1M tokens)
-    pub const GROK_INPUT = 5.0;
-    pub const GROK_OUTPUT = 15.0;
-
-    // Note: Vertex AI uses same Gemini pricing but with enterprise support
-};
 
 test "AIClient initialization" {
     const allocator = std.testing.allocator;

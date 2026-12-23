@@ -418,6 +418,8 @@ pub const AgentExecutor = struct {
                     .content = try self.allocator.dupe(u8, response.message.content),
                     .timestamp = getRealtimeSeconds(),
                     .tool_calls = copied_tool_calls,
+                    // Signed reasoning has to go back with the history.
+                    .provider_content = if (response.message.provider_content) |c| try c.dupe(self.allocator) else null,
                     .allocator = self.allocator,
                 };
                 try messages_list.append(self.allocator, assistant_msg);

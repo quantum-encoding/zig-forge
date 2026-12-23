@@ -187,7 +187,6 @@ fn handleStreamCore(
     // Build config — max_tokens dynamically capped by billing
     var config = hs.ai.RequestConfig{
         .model = chat_req.model,
-        .stream = true,
     };
     if (chat_req.max_tokens) |mt| {
         if (mt > 0 and mt <= @as(i32, @intCast(security.Limits.max_tokens_cap))) {

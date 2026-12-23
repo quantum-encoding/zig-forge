@@ -21,13 +21,20 @@ pub const ClaudeClient = struct {
         base_url: []const u8 = DEFAULT_BASE_URL,
     };
 
-    /// Available Claude models
+    /// Claude models. Any other id can be passed in `RequestConfig.model`.
+    /// Retirement dates:
+    /// https://platform.claude.com/docs/en/about-claude/model-deprecations
     pub const Models = struct {
-        pub const SONNET_4_5 = "claude-sonnet-4-5-20250929";
-        pub const SONNET_4 = "claude-sonnet-4-20250514";
-        pub const OPUS_4_1 = "claude-opus-4-1-20250805";
-        pub const HAIKU = "claude-3-haiku-20240307";
-        pub const SONNET_3_5 = "claude-3-5-sonnet-20240620";
+        /// The most capable widely released model.
+        pub const FABLE_5_2 = "claude-fable-5-2";
+        /// The default for most work. Needs 30-day data retention;
+        /// `OPUS_5_5` does not.
+        pub const OPUS_5_6 = "claude-opus-5-6";
+        pub const OPUS_5_5 = "claude-opus-5-5";
+        pub const SONNET_5_6 = "claude-sonnet-5-6";
+        pub const SONNET_5_5 = "claude-sonnet-5-5";
+        /// The fastest and cheapest.
+        pub const HAIKU_5_5 = "claude-haiku-5-5";
     };
 
     /// Initialize Claude client with API key
@@ -68,31 +75,19 @@ pub const ClaudeClient = struct {
         return self.client.sendMessageWithContext(prompt, context, config);
     }
 
-    /// Helper: Create default config for Claude Sonnet 4.5
+    /// Most work, at the model's own reasoning effort.
     pub fn defaultConfig() common.RequestConfig {
-        return .{
-            .model = Models.SONNET_4_5,
-            .max_tokens = 65536,
-            .temperature = 1.0,
-        };
+        return .{ .model = Models.OPUS_5_6, .max_tokens = 65536 };
     }
 
-    /// Helper: Create config for fast responses (Haiku)
+    /// Quick answers at the lowest cost.
     pub fn fastConfig() common.RequestConfig {
-        return .{
-            .model = Models.HAIKU,
-            .max_tokens = 65536,
-            .temperature = 1.0,
-        };
+        return .{ .model = Models.HAIKU_5_5, .max_tokens = 65536 };
     }
 
-    /// Helper: Create config for deep thinking (Opus)
+    /// The most demanding work.
     pub fn deepConfig() common.RequestConfig {
-        return .{
-            .model = Models.OPUS_4_1,
-            .max_tokens = 65536,
-            .temperature = 1.0,
-        };
+        return .{ .model = Models.FABLE_5_2, .max_tokens = 128000, .reasoning_effort = .high };
     }
 };
 
@@ -105,20 +100,10 @@ test "ClaudeClient initialization" {
     try std.testing.expectEqualStrings("claude", client.client.provider_name);
 }
 
-test "ClaudeClient config helpers" {
-    // The three config helpers each set max_tokens to 65536 (see
-    // defaultConfig/fastConfig/deepConfig above); assert against the
-    // authoritative source values, not the stale 8000/16000 the earlier
-    // test hard-coded before the ceiling was raised.
-    const default_cfg = ClaudeClient.defaultConfig();
-    try std.testing.expectEqualStrings(ClaudeClient.Models.SONNET_4_5, default_cfg.model);
-    try std.testing.expectEqual(@as(u32, 65536), default_cfg.max_tokens);
-
-    const fast_cfg = ClaudeClient.fastConfig();
-    try std.testing.expectEqualStrings(ClaudeClient.Models.HAIKU, fast_cfg.model);
-    try std.testing.expectEqual(@as(u32, 65536), fast_cfg.max_tokens);
-
-    const deep_cfg = ClaudeClient.deepConfig();
-    try std.testing.expectEqualStrings(ClaudeClient.Models.OPUS_4_1, deep_cfg.model);
-    try std.testing.expectEqual(@as(u32, 65536), deep_cfg.max_tokens);
+test "Claude config helpers name active models" {
+    // Active on https://platform.claude.com/docs/en/about-claude/model-deprecations
+    // (read 2026-12-22), none to retire before October 2027.
+    try std.testing.expectEqualStrings("claude-opus-5-6", ClaudeClient.defaultConfig().model);
+    try std.testing.expectEqualStrings("claude-haiku-5-5", ClaudeClient.fastConfig().model);
+    try std.testing.expectEqualStrings("claude-fable-5-2", ClaudeClient.deepConfig().model);
 }

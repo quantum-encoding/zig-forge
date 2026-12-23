@@ -1,0 +1,490 @@
+[
+  {
+    "id": "AN-cached-input",
+    "finding": "wire",
+    "file": "src/ai/anthropic.zig",
+    "find": "        usage.input_tokens = uncached +| read +| created;",
+    "replace": "        usage.input_tokens = uncached;",
+    "expect": "Anthropic usage, published: cached tokens"
+  },
+  {
+    "id": "AN-two-stops",
+    "finding": "wire",
+    "file": "src/ai/anthropic.zig",
+    "find": "                if (common.jsonGetString(delta, \"stop_reason\")) |reason| self.stop_reason = reason;\n                return true;",
+    "replace": "                if (common.jsonGetString(delta, \"stop_reason\")) |reason| self.stop_reason = reason;\n                try self.end();\n                return true;",
+    "expect": "Anthropic stream, published: text, one tool call"
+  },
+  {
+    "id": "AN-delta-usage",
+    "finding": "wire",
+    "file": "src/ai/anthropic.zig",
+    "find": "                // Counts here are cumulative.\n                if (common.jsonGetObject(obj, \"usage\")) |usage| addUsage(&self.usage, usage);\n",
+    "replace": "",
+    "expect": "Anthropic stream, published: text, one tool call"
+  },
+  {
+    "id": "AN-signature",
+    "finding": "wire",
+    "file": "src/ai/anthropic.zig",
+    "find": "                if (b.signature.items.len > 0) try b.start.put(a, \"signature\", .{ .string = b.signature.items });\n",
+    "replace": "",
+    "expect": "Anthropic stream, published: the thinking block"
+  },
+  {
+    "id": "AN-thinking-dropped",
+    "finding": "wire",
+    "file": "src/ai/anthropic.zig",
+    "find": "        if (replay) reply.provider_content = try exchange.jsonText(allocator, root.get(\"content\").?);\n",
+    "replace": "",
+    "expect": "a buffered reply with reasoning keeps the whole turn"
+  },
+  {
+    "id": "AN-error-event",
+    "finding": "wire",
+    "file": "src/ai/anthropic.zig",
+    "find": "                return self.state.fail(if (std.mem.eql(u8, kind, \"overloaded_error\"))\n                    common.AIError.ServiceUnavailable",
+    "replace": "                return self.state.fail(if (std.mem.eql(u8, kind, \"overloaded_error\"))\n                    common.AIError.ApiRequestFailed",
+    "expect": "Anthropic stream, published error event"
+  },
+  {
+    "id": "AN-temperature",
+    "finding": "wire",
+    "file": "src/ai/anthropic.zig",
+    "find": "        if (config.temperature != 1.0) {",
+    "replace": "        if (config.temperature != 0.0) {",
+    "expect": "Messages request: tool choice, effort"
+  },
+  {
+    "id": "AN-top-p",
+    "finding": "wire",
+    "file": "src/ai/anthropic.zig",
+    "find": "        if (config.top_p != 1.0) {",
+    "replace": "        if (config.top_p != 0.0) {",
+    "expect": "Messages request: tool choice, effort"
+  },
+  {
+    "id": "AN-effort-place",
+    "finding": "wire",
+    "file": "src/ai/anthropic.zig",
+    "find": "            try jw.objectField(\"output_config\");\n            try jw.write(.{ .effort = effort.toString() });",
+    "replace": "            try jw.objectField(\"effort\");\n            try jw.write(effort.toString());",
+    "expect": "Messages request: tool choice, effort"
+  },
+  {
+    "id": "AN-effort-none",
+    "finding": "wire",
+    "file": "src/ai/anthropic.zig",
+    "find": "            if (effort == .none or effort == .minimal) return common.AIError.InvalidRequest;\n",
+    "replace": "",
+    "expect": "Messages request: tool choice, effort"
+  },
+  {
+    "id": "AN-is-error",
+    "finding": "wire",
+    "file": "src/ai/anthropic.zig",
+    "find": "                if (result.is_error) {",
+    "replace": "                if (false) {",
+    "expect": "Messages request: tool choice, effort"
+  },
+  {
+    "id": "AN-choice-required",
+    "finding": "wire",
+    "file": "src/ai/anthropic.zig",
+    "find": "            .required, .validated => \"any\",",
+    "replace": "            .required, .validated => \"required\",",
+    "expect": "Messages request: tool choice, effort"
+  },
+  {
+    "id": "AN-interrupted",
+    "finding": "wire",
+    "file": "src/ai/anthropic.zig",
+    "find": "            if (self.stop_reason == null) return;\n",
+    "replace": "",
+    "expect": "every provider: a stream that stops before its message ended"
+  },
+  {
+    "id": "X-replay-provider",
+    "finding": "wire",
+    "file": "src/ai/common.zig",
+    "find": "        return if (std.mem.eql(u8, c.provider, provider)) c.json else null;",
+    "replace": "        return if (c.provider.len > 0 or provider.len > 0) c.json else null;",
+    "expect": "a turn is replayed only to the provider that wrote it"
+  },
+  {
+    "id": "X-interrupted",
+    "finding": "wire",
+    "file": "src/ai/exchange.zig",
+    "find": "    if (!state.aborted and !state.ended) return common.AIError.StreamInterrupted;\n",
+    "replace": "",
+    "expect": "every provider: a stream that stops before its message ended"
+  },
+  {
+    "id": "X-stream-error",
+    "finding": "wire",
+    "file": "src/ai/exchange.zig",
+    "find": "    if (state.failed) |err| {\n        if (reader.error_body) |body| http.captureError(body);\n        return err;\n    }\n",
+    "replace": "",
+    "expect": "Anthropic stream, published error event"
+  },
+  {
+    "id": "X-error-body",
+    "finding": "wire",
+    "file": "src/ai/exchange.zig",
+    "find": "        if (reader.error_body) |body| http.captureError(body);\n",
+    "replace": "",
+    "expect": "Anthropic stream, published error event"
+  },
+  {
+    "id": "X-failure-body",
+    "finding": "wire",
+    "file": "src/ai/exchange.zig",
+    "find": "    http.captureError(body);\n    return errorFromResponse(status, body);",
+    "replace": "    _ = http;\n    return errorFromResponse(status, body);",
+    "expect": "every provider: an unknown model"
+  },
+  {
+    "id": "X-404-model",
+    "finding": "wire",
+    "file": "src/ai/exchange.zig",
+    "find": "        404 => if (std.mem.indexOf(u8, body, \"model\") != null) common.AIError.InvalidModel else common.AIError.ApiRequestFailed,",
+    "replace": "        404 => common.AIError.ApiRequestFailed,",
+    "expect": "every provider: an unknown model"
+  },
+  {
+    "id": "X-status-402",
+    "finding": "wire",
+    "file": "src/ai/exchange.zig",
+    "find": "        402 => common.AIError.QuotaExceeded,\n",
+    "replace": "",
+    "expect": "errorFromResponse: every status"
+  },
+  {
+    "id": "X-status-529",
+    "finding": "wire",
+    "file": "src/ai/exchange.zig",
+    "find": "        503, 529 =>",
+    "replace": "        503 =>",
+    "expect": "errorFromResponse: every status"
+  },
+  {
+    "id": "X-timeout-stream",
+    "finding": "wire",
+    "file": "src/ai/exchange.zig",
+    "find": "    if (config.timeout_ms != 0) http.request_timeout_ns = config.timeout_ms *| std.time.ns_per_ms;\n",
+    "replace": "",
+    "expect": "timeout_ms bounds one call"
+  },
+  {
+    "id": "X-timeout-restore",
+    "finding": "wire",
+    "file": "src/ai/exchange.zig",
+    "find": "    defer http.request_timeout_ns = saved;\n",
+    "replace": "    if (false) http.request_timeout_ns = saved;\n",
+    "expect": "timeout_ms bounds one call"
+  },
+  {
+    "id": "X-abort-is-error",
+    "finding": "wire",
+    "file": "src/ai/exchange.zig",
+    "find": "    if (!state.aborted and !state.ended) return",
+    "replace": "    if (!state.ended) return",
+    "expect": "every provider: stopping from the callback"
+  },
+  {
+    "id": "RE-text-twice",
+    "finding": "wire",
+    "file": "src/ai/responses.zig",
+    "find": "            try self.streamed.put(a, index, {});\n            return self.state.emit(.{ .text_delta",
+    "replace": "            return self.state.emit(.{ .text_delta",
+    "expect": "OpenAI stream, published: text arrives once"
+  },
+  {
+    "id": "RE-args-twice",
+    "finding": "wire",
+    "file": "src/ai/responses.zig",
+    "find": "            try self.streamed.put(a, index, {});\n            return self.state.emit(.{ .tool_input_delta",
+    "replace": "            return self.state.emit(.{ .tool_input_delta",
+    "expect": "OpenAI stream, published function call: the arguments arrive once"
+  },
+  {
+    "id": "RE-start-twice",
+    "finding": "wire",
+    "file": "src/ai/responses.zig",
+    "find": " or self.calls.contains(index)) return true;",
+    "replace": ") return true;",
+    "expect": "OpenAI stream, published function call: the arguments arrive once"
+  },
+  {
+    "id": "RE-item-only-call",
+    "finding": "wire",
+    "file": "src/ai/responses.zig",
+    "find": "                    if (!self.state.emit(.{ .tool_input_delta = .{ .index = index, .partial_json = arguments } })) return false;",
+    "replace": "                    _ = arguments;",
+    "expect": "Responses stream: a call that comes only as a finished item"
+  },
+  {
+    "id": "RE-reasoning-replay",
+    "finding": "wire",
+    "file": "src/ai/responses.zig",
+    "find": "            .provider_content = if (replay) try exchange.jsonText(self.arena.allocator(), self.items.items) else null,",
+    "replace": "            .provider_content = null,",
+    "expect": "Responses stream: a call that comes only as a finished item"
+  },
+  {
+    "id": "RE-buffered-replay",
+    "finding": "wire",
+    "file": "src/ai/responses.zig",
+    "find": "    if (replay) reply.provider_content = try exchange.jsonText(allocator, root.get(\"output\").?);\n",
+    "replace": "",
+    "expect": "a buffered reply with reasoning keeps the whole turn"
+  },
+  {
+    "id": "RE-call-id",
+    "finding": "wire",
+    "file": "src/ai/responses.zig",
+    "find": "            const call_id = common.jsonGetString(item, \"call_id\") orelse continue;",
+    "replace": "            const call_id = common.jsonGetString(item, \"id\") orelse continue;",
+    "expect": "OpenAI function call, published"
+  },
+  {
+    "id": "RE-xai-reasoning",
+    "finding": "wire",
+    "file": "src/ai/responses.zig",
+    "find": "    if (common.jsonGetU32(usage, \"total_tokens\")) |total| out.output_tokens = @max(out.output_tokens, total -| out.input_tokens);\n",
+    "replace": "",
+    "expect": "xAI response, published"
+  },
+  {
+    "id": "RE-incomplete",
+    "finding": "wire",
+    "file": "src/ai/responses.zig",
+    "find": "            if (common.jsonGetString(details, \"reason\")) |reason| return reason;",
+    "replace": "            if (common.jsonGetString(details, \"reason\")) |_| {}",
+    "expect": "Responses: an incomplete reply"
+  },
+  {
+    "id": "RE-refusal",
+    "finding": "wire",
+    "file": "src/ai/responses.zig",
+    "find": "            try out.appendSlice(allocator, common.jsonGetString(part, \"refusal\") orelse continue);\n            refused = true;",
+    "replace": "            refused = true;",
+    "expect": "Responses: an incomplete reply"
+  },
+  {
+    "id": "RE-failed",
+    "finding": "wire",
+    "file": "src/ai/responses.zig",
+    "find": "        if (std.mem.eql(u8, status, \"failed\") or std.mem.eql(u8, status, \"cancelled\")) return common.AIError.ApiRequestFailed;",
+    "replace": "        if (std.mem.eql(u8, status, \"cancelled\")) return common.AIError.ApiRequestFailed;",
+    "expect": "Responses: an incomplete reply"
+  },
+  {
+    "id": "RE-attachment-shape",
+    "finding": "wire",
+    "file": "src/ai/responses.zig",
+    "find": "                try jw.write(.{ .type = \"input_image\", .image_url = url });",
+    "replace": "                try jw.write(.{ .type = \"image_url\", .image_url = url });",
+    "expect": "Responses request: attachments"
+  },
+  {
+    "id": "RE-strict",
+    "finding": "wire",
+    "file": "src/ai/responses.zig",
+    "find": "            try jw.objectField(\"strict\");\n            try jw.write(false);\n",
+    "replace": "",
+    "expect": "Responses request: attachments"
+  },
+  {
+    "id": "RE-xai-instructions",
+    "finding": "wire",
+    "file": "src/ai/responses.zig",
+    "find": "    const system_in_input = flavour == .xai;",
+    "replace": "    const system_in_input = flavour == .openai;",
+    "expect": "Responses request: attachments"
+  },
+  {
+    "id": "RE-temperature",
+    "finding": "wire",
+    "file": "src/ai/responses.zig",
+    "find": "    if (config.temperature != 1.0) {",
+    "replace": "    if (config.temperature != 0.0) {",
+    "expect": "Responses request: attachments"
+  },
+  {
+    "id": "RE-container",
+    "finding": "wire",
+    "file": "src/ai/responses.zig",
+    "find": "            .openai => try jw.write(.{ .type = \"code_interpreter\", .container = .{ .type = \"auto\" } }),",
+    "replace": "            .openai => try jw.write(.{ .type = \"code_interpreter\" }),",
+    "expect": "Responses request: attachments"
+  },
+  {
+    "id": "GE-signature",
+    "finding": "wire",
+    "file": "src/ai/generate_content.zig",
+    "find": "    return part.get(\"thoughtSignature\") != null or part.get(\"thought_signature\") != null or\n        (Part.read(part) == .other);",
+    "replace": "    return Part.read(part) == .other;",
+    "expect": "Gemini, published: a signed function call"
+  },
+  {
+    "id": "GE-result-name",
+    "finding": "wire",
+    "file": "src/ai/generate_content.zig",
+    "find": "try jw.write(functionName(earlier, result) orelse result.tool_call_id);",
+    "replace": "try jw.write(result.tool_call_id);",
+    "expect": "Gemini, published: a signed function call"
+  },
+  {
+    "id": "GE-thought-text",
+    "finding": "wire",
+    "file": "src/ai/generate_content.zig",
+    "find": "        if (part.get(\"thought\")) |t| if (t == .bool and t.bool) return .other;\n",
+    "replace": "",
+    "expect": "Gemini stream: thoughts stay out of the text"
+  },
+  {
+    "id": "GE-thought-bill",
+    "finding": "wire",
+    "file": "src/ai/generate_content.zig",
+    "find": "        .output_tokens = (candidates orelse 0) +| thoughts,",
+    "replace": "        .output_tokens = (candidates orelse 0),",
+    "expect": "Gemini stream: thoughts stay out of the text"
+  },
+  {
+    "id": "GE-call-id",
+    "finding": "wire",
+    "file": "src/ai/generate_content.zig",
+    "find": "                    const id = call.id orelse localId(&id_buffer, self.calls);",
+    "replace": "                    const id = localId(&id_buffer, self.calls);",
+    "expect": "Gemini stream: thoughts stay out of the text"
+  },
+  {
+    "id": "GE-no-content",
+    "finding": "wire",
+    "file": "src/ai/generate_content.zig",
+    "find": "        if (finish_reason != null) @as([]const std.json.Value, &.{}) else return common.AIError.InvalidResponse;",
+    "replace": "        return common.AIError.InvalidResponse;",
+    "expect": "Gemini: a reply stopped before any content"
+  },
+  {
+    "id": "GE-interrupted",
+    "finding": "wire",
+    "file": "src/ai/generate_content.zig",
+    "find": "        const reason = self.finish_reason orelse return;",
+    "replace": "        const reason = self.finish_reason orelse \"\";",
+    "expect": "every provider: a stream that stops before its message ended"
+  },
+  {
+    "id": "GE-mid-stream-error",
+    "finding": "wire",
+    "file": "src/ai/generate_content.zig",
+    "find": "        if (common.jsonGetObject(root, \"error\")) |details| {",
+    "replace": "        if (common.jsonGetObject(root, \"never\")) |details| {",
+    "expect": "every provider: a stream that stops before its message ended"
+  },
+  {
+    "id": "CF-interrupted",
+    "finding": "wire",
+    "file": "src/ai/cloudflare.zig",
+    "find": "        if (!ctx.aborted and !ctx.done and ctx.finish_reason.items.len == 0) return common.AIError.StreamInterrupted;\n",
+    "replace": "",
+    "expect": "every provider: a stream that stops before its message ended"
+  },
+  {
+    "id": "CO-loose-prefix",
+    "finding": "wire",
+    "file": "src/model_costs.zig",
+    "find": "    return digits == 8;",
+    "replace": "    return digits <= 8;",
+    "expect": "an unknown model has no price"
+  },
+  {
+    "id": "CO-provider",
+    "finding": "wire",
+    "file": "src/model_costs.zig",
+    "find": "        if (std.mem.eql(u8, row.provider, provider) and isSnapshotOf(model, row.model)) return row;",
+    "replace": "        if (provider.len > 0 and isSnapshotOf(model, row.model)) return row;",
+    "expect": "an unknown model has no price"
+  },
+  {
+    "id": "CO-cache-read",
+    "finding": "wire",
+    "file": "src/model_costs.zig",
+    "find": "        @as(f64, @floatFromInt(usage.cache_read_tokens)) * rates.cache_read +",
+    "replace": "        @as(f64, @floatFromInt(usage.cache_read_tokens)) * rates.input +",
+    "expect": "Anthropic's worked example"
+  },
+  {
+    "id": "CO-long",
+    "finding": "wire",
+    "file": "src/model_costs.zig",
+    "find": "if (usage.input_tokens > long.above) long.rates else cost.rates",
+    "replace": "if (usage.input_tokens > long.above *| 9) long.rates else cost.rates",
+    "expect": "long prompts: the higher price"
+  },
+  {
+    "id": "CO-long-edge",
+    "finding": "wire",
+    "file": "src/model_costs.zig",
+    "find": "usage.input_tokens > long.above",
+    "replace": "usage.input_tokens >= long.above",
+    "expect": "long prompts: the higher price"
+  },
+  {
+    "id": "CO-peak",
+    "finding": "wire",
+    "file": "src/model_costs.zig",
+    "find": ".exact = !cost.peak };",
+    "replace": ".exact = true };",
+    "expect": "a price that depends on the hour"
+  },
+  {
+    "id": "HG-path",
+    "finding": "wire",
+    "file": "src/ai/heygen.zig",
+    "find": "            .video => \"/v3/videos\",",
+    "replace": "            .video => \"/v3/video\",",
+    "expect": "HeyGen v3: agent session"
+  },
+  {
+    "id": "HG-null-voice",
+    "finding": "wire",
+    "file": "src/ai/heygen.zig",
+    "find": "            .resolution = video.resolution,\n        }, .{ .emit_null_optional_fields = false });",
+    "replace": "            .resolution = video.resolution,\n        }, .{});",
+    "expect": "HeyGen v3: agent session"
+  },
+  {
+    "id": "ME-created",
+    "finding": "wire",
+    "file": "src/ai/meshy.zig",
+    "find": "        if (response.status.class() == .success) return response.body;",
+    "replace": "        if (response.status == .ok) return response.body;",
+    "expect": "Meshy v2: create gives the task id"
+  },
+  {
+    "id": "ME-texture-model",
+    "finding": "wire",
+    "file": "src/ai/meshy.zig",
+    "find": "            .prompt = prompt,\n            .ai_model = options.ai_model,\n            .should_texture = options.texture_model != null,\n            .texture_model = options.texture_model,",
+    "replace": "            .prompt = prompt,\n            .ai_model = options.ai_model,\n            .should_texture = options.texture_model != null,",
+    "expect": "Meshy v2: create gives the task id"
+  },
+  {
+    "id": "STT-languages",
+    "finding": "wire",
+    "file": "src/audio/openai_stt.zig",
+    "find": "if (request.model == .gpt_transcribe) \"languages[]\" else \"language\"",
+    "replace": "if (request.model == .gpt_transcribe) \"language\" else \"language\"",
+    "expect": "OpenAI transcription: gpt-transcribe takes"
+  },
+  {
+    "id": "TTS-double-wav",
+    "finding": "wire",
+    "file": "src/audio/types.zig",
+    "find": "            return allocator.dupe(u8, self.audio_data);\n",
+    "replace": "            {}\n",
+    "expect": "Gemini speech: a WAV file"
+  }
+]

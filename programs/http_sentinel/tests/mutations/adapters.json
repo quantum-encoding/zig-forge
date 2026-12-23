@@ -107,40 +107,32 @@
     "id": "adapters-m5-anthropic-args",
     "finding": "M5",
     "file": "src/ai/anthropic.zig",
-    "find": "try common.writeJsonObject(self.allocator, &jw, call.arguments);",
-    "replace": "try jw.beginWriteRaw();\n                try jw.writer.writeAll(call.arguments);\n                jw.endWriteRaw();",
+    "find": "                try common.writeJsonObject(self.allocator, jw, call.arguments);",
+    "replace": "                try jw.write(call.arguments);",
     "expect": "Anthropic M5: hostile tool schema or prior-turn arguments are refused before sending"
   },
   {
     "id": "adapters-m5-openai-schema",
     "finding": "M5",
-    "file": "src/ai/openai.zig",
-    "find": "    try common.writeJsonObject(allocator, jw, tool.input_schema);",
-    "replace": "    _ = allocator;\n    try jw.beginWriteRaw();\n    try jw.writer.writeAll(tool.input_schema);\n    jw.endWriteRaw();",
+    "file": "src/ai/responses.zig",
+    "find": "        try common.writeJsonObject(allocator, jw, tool.input_schema);",
+    "replace": "        try jw.write(tool.input_schema);",
     "expect": "OpenAI M5: hostile tool schema is refused on the tools and streaming paths"
-  },
-  {
-    "id": "adapters-m5-grok-schema",
-    "finding": "M5",
-    "file": "src/ai/grok.zig",
-    "find": "    try common.writeJsonObject(allocator, jw, tool.input_schema);",
-    "replace": "    _ = allocator;\n    try jw.beginWriteRaw();\n    try jw.writer.writeAll(tool.input_schema);\n    jw.endWriteRaw();",
-    "expect": "Grok M5: hostile tool schema is refused on the tools and streaming paths"
   },
   {
     "id": "adapters-m5-gemini-schema",
     "finding": "M5",
-    "file": "src/ai/gemini.zig",
-    "find": "    try common.writeJsonObject(allocator, jw, tool.input_schema);",
-    "replace": "    _ = allocator;\n    try jw.beginWriteRaw();\n    try jw.writer.writeAll(tool.input_schema);\n    jw.endWriteRaw();",
+    "file": "src/ai/generate_content.zig",
+    "find": "                try common.writeJsonObject(allocator, jw, tool.input_schema);",
+    "replace": "                try jw.write(tool.input_schema);",
     "expect": "Gemini M5: hostile tool schema or prior-turn args are refused before sending"
   },
   {
     "id": "adapters-m5-gemini-args",
     "finding": "M5",
-    "file": "src/ai/gemini.zig",
-    "find": "try common.writeJsonObject(self.allocator, jw, call.arguments);",
-    "replace": "_ = self;\n                try jw.beginWriteRaw();\n                try jw.writer.writeAll(call.arguments);\n                jw.endWriteRaw();",
+    "file": "src/ai/generate_content.zig",
+    "find": "            try common.writeJsonObject(allocator, jw, call.arguments);",
+    "replace": "            try jw.write(call.arguments);",
     "expect": "Gemini M5: hostile tool schema or prior-turn args are refused before sending"
   },
   {
@@ -203,25 +195,17 @@
     "id": "adapters-h2-heygen-video-id",
     "finding": "H2",
     "file": "src/ai/heygen.zig",
-    "find": "    try common.validateIdentifier(video_id);\n",
+    "find": "        try common.validateIdentifier(id);\n",
     "replace": "",
-    "expect": "HeyGen H2: video_id cannot add query parameters or change the path"
+    "expect": "HeyGen H2: an id cannot change the path or add a query"
   },
   {
     "id": "adapters-h2-meshy-task-id",
     "finding": "H2",
     "file": "src/ai/meshy.zig",
-    "find": "    try common.validateIdentifier(task_id);\n",
+    "find": "        try common.validateIdentifier(task_id);\n",
     "replace": "",
-    "expect": "Meshy H2: pollTask URL is limited to known endpoints and one task-id segment"
-  },
-  {
-    "id": "adapters-h2-meshy-endpoint",
-    "finding": "H2",
-    "file": "src/ai/meshy.zig",
-    "find": "    } else return common.AIError.InvalidRequest;\n",
-    "replace": "    } else {}\n",
-    "expect": "Meshy H2: pollTask URL is limited to known endpoints and one task-id segment"
+    "expect": "Meshy H2: a task id is one path segment"
   },
   {
     "id": "adapters-h2-elevenlabs-voice",
@@ -243,8 +227,8 @@
     "id": "adapters-h2-gemini-model",
     "finding": "H2",
     "file": "src/ai/gemini.zig",
-    "find": "    fn makeRequest(self: *GeminiClient, model: []const u8, payload: []const u8) ![]u8 {\n        try common.validateModelName(model);\n",
-    "replace": "    fn makeRequest(self: *GeminiClient, model: []const u8, payload: []const u8) ![]u8 {\n",
+    "find": "        try common.validateModelName(config.model);\n        const payload = try gen",
+    "replace": "",
     "expect": "Gemini H2: a model name that would restructure the URL never reaches the wire"
   },
   {
@@ -275,8 +259,8 @@
     "id": "adapters-h1-gemini-key-in-url",
     "finding": "H1",
     "file": "src/ai/gemini.zig",
-    "find": "            \"{s}/models/{s}:generateContent\",\n            .{ self.base_url, model },",
-    "replace": "            \"{s}/models/{s}:generateContent?key={s}\",\n            .{ self.base_url, model, self.api_key },",
+    "find": "\"{s}/models/{s}:generateContent\", .{ self.base_url, config.model }",
+    "replace": "\"{s}/models/{s}:generateContent?key={s}\", .{ self.base_url, config.model, self.api_key }",
     "expect": "Gemini golden: Google-published GenerateContentResponse (text, finishReason, usageMetadata)"
   },
   {
@@ -331,16 +315,16 @@
     "id": "adapters-golden-anthropic-usage",
     "finding": "anchor",
     "file": "src/ai/anthropic.zig",
-    "find": "if (common.jsonGetU32(usage_obj, \"input_tokens\")) |n| total_input_tokens = n;",
-    "replace": "if (common.jsonGetU32(usage_obj, \"output_tokens\")) |n| total_input_tokens = n;",
+    "find": "if (common.jsonGetU32(obj, \"output_tokens\")) |n| usage.output_tokens = n;",
+    "replace": "if (common.jsonGetU32(obj, \"input_tokens\")) |n| usage.output_tokens = n;",
     "expect": "Anthropic golden: documented basic response (msg_01XFDUDYJgAACzvnptvVoYEL)"
   },
   {
     "id": "adapters-golden-anthropic-stop",
     "finding": "anchor",
     "file": "src/ai/anthropic.zig",
-    "find": "            const stop_reason_str = if (common.jsonGetString(root, \"stop_reason\")) |sr|",
-    "replace": "            const stop_reason_str = if (common.jsonGetString(root, \"type\")) |sr|",
+    "find": "        if (common.jsonGetString(root, \"stop_reason\")) |reason| try reply.setStopReason(reason);\n",
+    "replace": "",
     "expect": "Anthropic golden: documented max_tokens response (msg_01Q8Faay6S7QPTvEUUQARt7h)"
   },
   {
@@ -354,33 +338,33 @@
   {
     "id": "adapters-golden-openai-usage",
     "finding": "anchor",
-    "file": "src/ai/openai.zig",
-    "find": "                if (common.jsonGetU32(usage, \"output_tokens\")) |n| total_output_tokens = n;",
-    "replace": "                if (common.jsonGetU32(usage, \"total_tokens\")) |n| total_output_tokens = n;",
+    "file": "src/ai/responses.zig",
+    "find": ".input_tokens = common.jsonGetU32(usage, \"input_tokens\") orelse 0,",
+    "replace": ".input_tokens = common.jsonGetU32(usage, \"output_tokens\") orelse 0,",
     "expect": "OpenAI golden: documented text-input response"
   },
   {
     "id": "adapters-golden-openai-item-type",
     "finding": "anchor",
-    "file": "src/ai/openai.zig",
-    "find": "                const parts = common.jsonGetArray(item, \"content\") orelse continue;\n                for (parts) |part_value| {",
-    "replace": "                const parts = common.jsonGetArray(item, \"content\") orelse continue;\n                if (parts.len > 0) try text_content.appendSlice(self.allocator, \"[item]\");\n                for (parts) |part_value| {",
+    "file": "src/ai/responses.zig",
+    "find": "        const kind = common.jsonGetString(item, \"type\") orelse continue;\n        if (needsReplay(item)) replay = true;\n        if (std.mem.eql(u8, kind, \"message\")) {",
+    "replace": "        const kind = common.jsonGetString(item, \"type\") orelse continue;\n        if (needsReplay(item)) replay = true;\n        if (!std.mem.eql(u8, kind, \"message\")) return common.AIError.InvalidResponse;\n        if (std.mem.eql(u8, kind, \"message\")) {",
     "expect": "OpenAI golden: documented web-search response skips the web_search_call item"
   },
   {
     "id": "adapters-golden-gemini-usage",
     "finding": "anchor",
-    "file": "src/ai/gemini.zig",
-    "find": "const candidate_tokens = common.jsonGetU32(usage, \"candidatesTokenCount\");",
-    "replace": "const candidate_tokens = common.jsonGetU32(usage, \"totalTokenCount\");",
+    "file": "src/ai/generate_content.zig",
+    "find": "        .output_tokens = (candidates orelse 0) +| thoughts,",
+    "replace": "        .output_tokens = thoughts,",
     "expect": "Gemini golden: Google-published GenerateContentResponse (text, finishReason, usageMetadata)"
   },
   {
     "id": "adapters-golden-gemini-prompt-tokens",
     "finding": "anchor",
-    "file": "src/ai/gemini.zig",
-    "find": "                    input_tokens = prompt_tokens orelse 0;",
-    "replace": "                    input_tokens = 0;\n                    _ = &prompt_tokens;",
+    "file": "src/ai/generate_content.zig",
+    "find": "        .input_tokens = (prompt orelse 0) +|",
+    "replace": "        .input_tokens = 0 +|",
     "expect": "Gemini golden: Google-published GenerateContentResponse (text, finishReason, usageMetadata)"
   },
   {
@@ -394,17 +378,17 @@
   {
     "id": "adapters-golden-vertex-usage",
     "finding": "anchor",
-    "file": "src/ai/vertex.zig",
-    "find": "const candidate_tokens = common.jsonGetU32(usage, \"candidatesTokenCount\");",
-    "replace": "const candidate_tokens = common.jsonGetU32(usage, \"totalTokenCount\");",
+    "file": "src/ai/generate_content.zig",
+    "find": "        .output_tokens = (candidates orelse 0) +| thoughts,",
+    "replace": "        .output_tokens = thoughts,",
     "expect": "Vertex golden: Google-published GenerateContentResponse through the Gemini route"
   },
   {
     "id": "adapters-golden-vertex-text",
     "finding": "anchor",
-    "file": "src/ai/vertex.zig",
-    "find": "                if (common.jsonGetString(part, \"text\")) |text| {\n                    if (text_content.items.len > 0) {",
-    "replace": "                if (common.jsonGetString(part, \"thought\")) |text| {\n                    if (text_content.items.len > 0) {",
+    "file": "src/ai/generate_content.zig",
+    "find": "            .text => |text| try reply.text.appendSlice(allocator, text),",
+    "replace": "            .text => |text| _ = text,",
     "expect": "Vertex golden: Google-published GenerateContentResponse through the Gemini route"
   }
 ]
