@@ -1,0 +1,250 @@
+//! Tests that need more than one module.
+
+const std = @import("std");
+const core = @import("core.zig");
+const time = core.time;
+const sys = core.sys;
+
+fn fmt(f: []const u8, sec: i64, z: time.Zone) [200]u8 {
+    var b: core.quote.Buf = .{};
+    time.strftime(&b, f, z.tm(.{ .sec = sec, .nsec = 123456789 }));
+    var r: [200]u8 = @splat(0);
+    @memcpy(r[0..b.len], b.text());
+    return r;
+}
+
+fn expectTime(want: []const u8, f: []const u8, sec: i64, tz: []const u8) !void {
+    const r = fmt(f, sec, .named(tz));
+    try std.testing.expectEqualStrings(want, std.mem.sliceTo(&r, 0));
+}
+
+fn setup() void {
+    core.arena = std.heap.page_allocator;
+}
+
+test "calendar round trip" {
+    var d: i64 = -800000;
+    while (d < 800000) : (d += 37) {
+        const c = time.civilFromDays(d);
+        try std.testing.expectEqual(d, time.daysFromCivil(c.year, c.month, c.day));
+    }
+    try std.testing.expectEqual(19782, time.daysFromCivil(2024, 2, 29));
+}
+
+// The expected text of the next three tests is GNU date 9.7's output.
+test "strftime" {
+    setup();
+    try expectTime("Tue Nov 14 22:13:20 UTC 2023", "%a %b %e %H:%M:%S %Z %Y", 1700000000, "UTC0");
+    try expectTime("14|14|00014|TUE|0000002023|22|22|        14|2023", "%-d|%_d|%05d|%^a|%10Y|%-H|%_H|%_10d|%+4Y", 1700000000, "UTC0");
+    try expectTime("123456789 123 123456 1700000000.123", "%N %3N %6N %s.%3N", 1700000000, "UTC0");
+    try expectTime("46 2 46 46 318 2023 23 20", "%V %w %U %W %j %G %g %C", 1700000000, "UTC0");
+    try expectTime("1969-12-31T23:59:59+00:00", "%FT%T%:z", -1, "UTC0");
+    try expectTime("%Q%", "%Q%", 0, "UTC0");
+}
+
+test "POSIX zones" {
+    setup();
+    try expectTime("EDT -0400 02:00", "%Z %z %H:%M", 1690005600, "EST5EDT,M3.2.0,M11.1.0");
+    try expectTime("EST -0500", "%Z %z", 1700000000, "EST5EDT,M3.2.0,M11.1.0");
+    try expectTime("XYZ +0300", "%Z %z", 0, "XYZ-3");
+    // Southern hemisphere: daylight time spans the new year.
+    try expectTime("AEDT +1100", "%Z %z", 1704067200, "AEST-10AEDT,M10.1.0,M4.1.0/3");
+    try expectTime("<-03>"[1..4] ++ " -0300", "%Z %z", 0, "<-03>3");
+}
+
+test "wall clock to moment" {
+    setup();
+    const z: time.Zone = .named("EST5EDT,M3.2.0,M11.1.0");
+    const day = time.daysFromCivil(2024, 3, 10) * 86400;
+    // 02:30 was skipped that night; 01:30 and 03:30 were not.
+    try std.testing.expectEqual(null, z.toUnix(day + 9000));
+    try std.testing.expectEqual(day + 5400 + 18000, z.toUnix(day + 5400).?);
+    try std.testing.expectEqual(day + 12600 + 14400, z.toUnix(day + 12600).?);
+}
+
+test "damaged zone files are refused" {
+    setup();
+    try std.testing.expect(time.Zone.parse("TZif") == null);
+    var h: [60]u8 = @splat(0xff);
+    @memcpy(h[0..4], "TZif");
+    try std.testing.expect(time.Zone.parse(&h) == null);
+    h[4] = 0;
+    try std.testing.expect(time.Zone.parse(&h) == null);
+}
+
+/// A new private directory outside the source tree.
+fn scratch() ![]const u8 {
+    var id: [8]u8 = undefined;
+    try sys.random(&id);
+    const root = core.getenvTest("TMPDIR") orelse "/tmp";
+    const d = try std.fmt.allocPrint(core.arena, "{s}/zcu-test-{x}", .{ root, std.mem.readInt(u64, &id, .little) });
+    try sys.mkdirAt(sys.cwd, d, 0o700);
+    return d;
+}
+
+fn put(path: []const u8, text: []const u8, perm: u32) !void {
+    const f = try sys.open(path, .{ .mode = .w, .create = true, .excl = true, .perm = perm });
+    defer sys.close(f);
+    try sys.writeAll(f, text);
+}
+
+test "a tree is copied whole and removed, links and FIFOs as themselves" {
+    setup();
+    const d = try scratch();
+    defer {
+        var r: core.remove.Remover = .{ .o = .{ .recursive = true } };
+        r.remove(d);
+    }
+    const src = core.join(d, "src");
+    try sys.mkdirAt(sys.cwd, src, 0o750);
+    try put(core.join(src, "data"), "payload\n", 0o600);
+    try sys.linkAt(sys.cwd, core.join(src, "data"), sys.cwd, core.join(src, "twin"), .nofollow);
+    try sys.symlinkAt("data", sys.cwd, core.join(src, "rel"));
+    try sys.symlinkAt("/no/such/target", sys.cwd, core.join(src, "dangling"));
+    try sys.mknodAt(sys.cwd, core.join(src, "pipe"), sys.S.IFIFO | 0o640, 0, 0);
+    try sys.mkdirAt(sys.cwd, core.join(src, "sub"), 0o700);
+    // Something outside that the tree only links to must survive its removal.
+    try put(core.join(d, "outside"), "keep", 0o644);
+    try sys.symlinkAt("../../src", sys.cwd, core.join(src, "sub/up"));
+
+    const dst = core.join(d, "dst");
+    var c: core.copy.Copier = .init(.{ .recursive = true, .deref = .never, .mode = true, .owner = true, .times = true, .links = true });
+    c.operand(src, dst);
+    try std.testing.expect(c.ok);
+    var b: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("data", try sys.readlinkAt(sys.cwd, core.join(dst, "rel"), &b));
+    try std.testing.expectEqualStrings("/no/such/target", try sys.readlinkAt(sys.cwd, core.join(dst, "dangling"), &b));
+    try std.testing.expectEqualStrings("payload\n", try core.input.readFile(core.join(dst, "data")));
+    try std.testing.expect((try sys.lstat(core.join(dst, "data"))).same(try sys.lstat(core.join(dst, "twin"))));
+    try std.testing.expectEqual(sys.S.IFIFO | 0o640, (try sys.lstat(core.join(dst, "pipe"))).mode);
+    const was = try sys.lstat(core.join(src, "data"));
+    const is = try sys.lstat(core.join(dst, "data"));
+    try std.testing.expectEqual(was.mode, is.mode);
+    try std.testing.expectEqual(was.mtime, is.mtime);
+    try std.testing.expectEqual(0o750, (try sys.lstat(dst)).perm());
+
+    var r: core.remove.Remover = .{ .o = .{ .recursive = true } };
+    r.remove(src);
+    try std.testing.expect(r.ok);
+    try std.testing.expectError(error.ENOENT, sys.lstat(src));
+    try std.testing.expectEqual(4, (try sys.stat(core.join(d, "outside"))).size);
+    try std.testing.expect((try sys.stat(dst)).isDir());
+}
+
+test "base names" {
+    for ([_][2][]const u8{ .{ "ts/", "ts" }, .{ "a/ts//", "ts" }, .{ "a/b", "b" }, .{ "b", "b" }, .{ "/", "/" }, .{ "//", "/" } }) |x|
+        try std.testing.expectEqualStrings(x[1], core.copy.baseName(x[0]));
+}
+
+test "file calls: create, stat, link, rename, times, directory listing" {
+    var b: [64]u8 = undefined;
+    setup();
+    const d = try scratch();
+    defer sys.rmdirAt(sys.cwd, d) catch {};
+    const dir = try sys.open(d, .{ .directory = true });
+    defer sys.close(dir);
+
+    const f = try sys.openAt(dir, "a", .{ .mode = .w, .create = true, .excl = true, .perm = 0o640 });
+    try sys.writeAll(f, "hello");
+    try sys.futimens(f, .{ .at = .{ .sec = 1 } }, .{ .at = .{ .sec = 1000000000, .nsec = 5 } });
+    sys.close(f);
+    try std.testing.expectError(error.EEXIST, sys.openAt(dir, "a", .{ .mode = .w, .create = true, .excl = true }));
+    const s = try sys.statAt(dir, "a", .nofollow);
+    try std.testing.expect(s.isReg());
+    try std.testing.expectEqual(5, s.size);
+    try std.testing.expectEqual(0o640, s.perm());
+    try std.testing.expectEqual(sys.getuid(), s.uid);
+    try std.testing.expectEqual(1000000000, s.mtime.sec);
+    try std.testing.expectEqual(5, s.mtime.nsec);
+
+    try sys.linkAt(dir, "a", dir, "b", .nofollow);
+    try std.testing.expectEqual(2, (try sys.statAt(dir, "a", .follow)).nlink);
+    try sys.symlinkAt("a", dir, "l");
+    try std.testing.expectEqualStrings("a", try sys.readlinkAt(dir, "l", &b));
+    try std.testing.expect((try sys.statAt(dir, "l", .nofollow)).isLink());
+    try std.testing.expect((try sys.statAt(dir, "l", .follow)).isReg());
+    try sys.mkdirAt(dir, "sub", 0o755);
+    try sys.mknodAt(dir, "p", sys.S.IFIFO | 0o600, 0, 0);
+    try std.testing.expectError(error.EEXIST, sys.renameAt(dir, "a", dir, "b", .noreplace));
+    try sys.renameAt(dir, "a", dir, "c", .replace);
+    try std.testing.expectError(error.ENOENT, sys.statAt(dir, "a", .nofollow));
+
+    var it: sys.Dir = try .open(dir, ".", .nofollow);
+    defer it.deinit();
+    var n: usize = 0;
+    while (try it.nextChild()) |e| {
+        n += 1;
+        const want: sys.Kind = switch (e.name[0]) {
+            'l' => .link,
+            's' => .dir,
+            'p' => .fifo,
+            else => .file,
+        };
+        if (e.kind != .unknown) try std.testing.expectEqual(want, e.kind);
+    }
+    try std.testing.expectEqual(5, n);
+    try std.testing.expectError(error.ENOTEMPTY, sys.rmdirAt(sys.cwd, d));
+    for ([_][]const u8{ "b", "c", "l", "p" }) |x| try sys.unlinkAt(dir, x);
+    try sys.rmdirAt(dir, "sub");
+    try std.testing.expectError(error.ENAMETOOLONG, sys.stat(&@as([5000]u8, @splat('a'))));
+}
+
+test "running commands" {
+    setup();
+    core.environ = &.{"PATH=/usr/bin:/bin"};
+    defer core.environ = &.{};
+    try std.testing.expectEqual(sys.Exit{ .exited = 7 }, try core.proc.run(&.{ "sh", "-c", "exit 7" }));
+    try std.testing.expectEqual(sys.Exit{ .signaled = 9 }, try core.proc.run(&.{ "sh", "-c", "kill -9 $$" }));
+    try std.testing.expectError(error.ENOENT, core.proc.run(&.{"no-such-command"}));
+    try std.testing.expectError(error.EACCES, core.proc.run(&.{"/etc/passwd"}));
+}
+
+var got: u32 = 0;
+fn onUsr1(_: c_int) callconv(.c) void {
+    got += 1;
+}
+
+test "signal handlers run and return" {
+    const s = core.proc.sig("USR1");
+    try sys.onSignal(s, .{ .call = onUsr1 });
+    try sys.kill(sys.getpid(), s);
+    try sys.kill(sys.getpid(), s);
+    try std.testing.expectEqual(2, got);
+    try sys.onSignal(s, .ignore);
+    try std.testing.expect(sys.isIgnored(s));
+    try sys.onSignal(s, .default);
+    try std.testing.expectEqual(core.proc.sig("KILL"), core.proc.parseSignal("sigkill").?);
+}
+
+test "dates" {
+    setup();
+    const T = struct {
+        const now: sys.Time = .{ .sec = 1700000000 }; // Tue 2023-11-14 22:13:20 UTC
+        fn eq(want: ?i64, s: []const u8) !void {
+            const r = core.date.parse(s, now, .utc);
+            errdefer std.debug.print("input: {s}\n", .{s});
+            try std.testing.expectEqual(want, if (r) |x| x.sec else null);
+        }
+    };
+    // Expected values are GNU date 9.7's for the same input with TZ=UTC0.
+    try T.eq(1577934245, "2020-01-02 03:04:05");
+    try T.eq(1577934245, "2020-01-02T03:04:05Z");
+    try T.eq(1577927045, "2020-01-02T03:04:05+02:00");
+    try T.eq(1577952245, "2020-01-02 03:04:05 EST");
+    try T.eq(1577934245, "Thu, 02 Jan 2020 03:04:05 +0000");
+    try T.eq(1578009600, "2020-01-02 +1 day");
+    try T.eq(1583107200, "2020-01-31 +1 month");
+    try T.eq(1575244800, "2020-01-02 1 month ago");
+    try T.eq(1577977200, "Jan 2 2020 3pm");
+    try T.eq(1577923200, "1/2/2020");
+    try T.eq(1577923200, "20200102");
+    try T.eq(1577979000, "20200102 1530");
+    try T.eq(1577923200, "2020-01-02 monday");
+    try T.eq(1699920000, "today 00:00");
+    try T.eq(1699913600, "yesterday");
+    try T.eq(-1, "@-1");
+    try T.eq(null, "2020-02-30");
+    try T.eq(null, "25:00");
+    try T.eq(null, "bogus");
+    try T.eq(null, "@1e3");
+}
