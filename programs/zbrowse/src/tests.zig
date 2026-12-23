@@ -17,6 +17,36 @@ test {
     _ = @import("ui/field.zig");
     _ = @import("ui/pages.zig");
     _ = fetch;
+    _ = agent;
+    _ = @import("agent/describe.zig");
+    _ = @import("agent/compare.zig");
+}
+
+const agent = @import("agent/tests.zig");
+
+test "headless: only the origin named may be local" {
+    const s = try Server.start(testing.io);
+    defer s.stop();
+    var buf: [200]u8 = undefined;
+    // The address given is fine.
+    {
+        const r = try agent.run(&.{ "tree", try std.fmt.bufPrintSentinel(&buf, "http://127.0.0.1:{d}/ok", .{s.port}, 0) });
+        defer r.deinit();
+        try testing.expect(r.exit == .ok and r.has("Hello"));
+    }
+    // The same machine under another name is another origin, and a redirect may not go there.
+    {
+        const r = try agent.run(&.{ "tree", try std.fmt.bufPrintSentinel(&buf, "http://127.0.0.1:{d}/cross", .{s.port}, 0) });
+        defer r.deinit();
+        try testing.expect(r.exit == .not_loaded and r.has("NOT LOADED") and !r.has("Hello"));
+    }
+    // Neither may anything embedded.
+    {
+        const r = try agent.run(&.{ "check", try std.fmt.bufPrintSentinel(&buf, "http://127.0.0.1:{d}/embeds", .{s.port}, 0) });
+        defer r.deinit();
+        try testing.expect(r.has("missing-image") and r.has("private_address"));
+        try testing.expect(!s.reached.load(.acquire));
+    }
 }
 
 const page_files = [_][]const u8{ "article", "tables", "broken" };
@@ -57,6 +87,7 @@ const scraps = [_][]const u8{
     "<style>*{display:grid;grid-template-columns:repeat(200,1fr)}</style>", "<style>*{position:absolute}</style>", "<style>*{width:1e9em;margin:-1e9px}</style>",
     "<style>a b c d e *{color:red}</style>", "<style>:not(:is(*)){}</style>", "<style>*{display:inline-block;padding:9%}</style>",
     "<td colspan=99999 rowspan=99999>", "&#x110000;", "\x00", "\xff\xfe", "{", "}", "calc(((((", "var(--x)", "<br clear=all>", "<h1 style=--x:var(--x)>",
+    "<style>*{transform:translate(-50%,1e9px);box-shadow:0 0 99px 9px red;border-radius:50%}</style>", "<img src=x width=30 height=30 style='border-radius:9px'>",
     "<style>*{display:table-cell;border:3px double;overflow:auto}</style>", "<img width=99999 height=99999 alt=x>", "<style>*::before{content:counters(x,'.') open-quote}</style>",
 };
 
@@ -105,6 +136,20 @@ test "damaged pages go through every stage" {
                 var painter: core.render.Renderer = .{ .gpa = testing.allocator, .fonts = fonts, .pictures = p.pictures() };
                 defer painter.deinit();
                 painter.draw(s, &p.display, .{ .scale = 0.5 + r.float(f32) * 2, .y = r.float(f32) * 500, .area = s.bounds(), .invert = p.invert }, &.empty, &.{});
+                {
+                    // The checker reads the same damaged page.
+                    const describe = @import("agent/describe.zig");
+                    const check = @import("agent/check.zig");
+                    var notes = std.heap.ArenaAllocator.init(testing.allocator);
+                    defer notes.deinit();
+                    const view = try describe.View.init(notes.allocator(), p);
+                    var found: std.ArrayList(check.Finding) = .empty;
+                    var c: check.Checker = .{ .a = notes.allocator(), .v = &view, .width = p.options.width, .bit = 1, .out = &found };
+                    try c.layout();
+                    try c.document();
+                    for (found.items) |x| _ = try describe.quoted(notes.allocator(), x.page_text, 80);
+                    _ = describe.judge(p);
+                }
                 const took = start.durationTo(std.Io.Timestamp.now(testing.io, .awake)).nanoseconds;
                 slowest = @max(slowest, took);
                 if (took > 20 * std.time.ns_per_s) {
@@ -129,6 +174,8 @@ const Server = struct {
     port: u16,
     thread: std.Thread = undefined,
     stopping: std.atomic.Value(bool) = .init(false),
+    /// Something asked for `/reached.png`, which no test should let happen.
+    reached: std.atomic.Value(bool) = .init(false),
 
     fn start(io: std.Io) !*Server {
         const s = try testing.allocator.create(Server);
@@ -213,6 +260,15 @@ const Server = struct {
             try o.writeAll(z);
         } else if (eql(u8, path, "/file")) {
             try o.writeAll("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=run.sh\r\nConnection: close\r\nContent-Length: 4\r\n\r\nrm x");
+        } else if (eql(u8, path, "/cross")) {
+            var b: [80]u8 = undefined;
+            try redirect(o, try std.fmt.bufPrint(&b, "http://localhost:{d}/ok", .{s.port}));
+        } else if (eql(u8, path, "/reached.png")) {
+            s.reached.store(true, .release);
+        } else if (eql(u8, path, "/embeds")) {
+            var b: [200]u8 = undefined;
+            const body = try std.fmt.bufPrint(&b, "<p>Words on a page.</p><img alt=x src=http://localhost:{d}/reached.png>", .{s.port});
+            try o.print("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {d}\r\n\r\n{s}", .{ body.len, body });
         } else if (eql(u8, path, "/links")) {
             const body = "<a href=javascript:alert(1)>j</a> <a href=file:///etc/passwd>f</a> <a href=data:text/html,x>d</a><img src=file:///etc/hosts><link rel=stylesheet href=file:///x.css>";
             try o.print("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {d}\r\n\r\n{s}", .{ body.len, body });

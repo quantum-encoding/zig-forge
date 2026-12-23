@@ -8,6 +8,7 @@ const values = @import("values.zig");
 const props = @import("props.zig");
 const selector = @import("selector.zig");
 const sheet = @import("sheet.zig");
+const typefaces = @import("../text.zig");
 const Color = values.Color;
 const Length = values.Length;
 const Kw = props.Kw;
@@ -24,6 +25,8 @@ pub const Side = struct {
     /// Null means the element's own `color`.
     color: ?Color = null,
 };
+
+pub const Shadow = struct { x: f32, y: f32, blur: f32, spread: f32, color: ?Color };
 
 pub const Style = struct {
     // Inherited.
@@ -117,6 +120,10 @@ pub const Style = struct {
     object_fit: Kw = .fill,
     /// The background shows only through a mask, which is not drawn.
     masked: bool = false,
+    shadows: []const Shadow = &.{},
+    /// `transform: translate()`, in the box's own size where it is a percentage.
+    move: ?[2]Length = null,
+    ellipsis: bool = false,
 
     pub const initial: Style = .{};
 
@@ -128,7 +135,7 @@ pub const Style = struct {
     }
 
     pub fn isPositioned(s: *const Style) bool {
-        return s.position != .static;
+        return s.position != .static or s.move != null;
     }
 
     pub fn outOfFlow(s: *const Style) bool {
@@ -168,6 +175,10 @@ pub const Styles = struct {
     of: []?*const Style,
     before: std.AutoHashMapUnmanaged(NodeId, *const Style) = .empty,
     after: std.AutoHashMapUnmanaged(NodeId, *const Style) = .empty,
+    /// Declarations that applied to something here and that this engine does not act on.
+    gaps: std.StringArrayHashMapUnmanaged(Gap) = .empty,
+
+    pub const Gap = struct { value: []const u8, node: NodeId, count: u32 = 0 };
 
     pub fn get(s: *const Styles, id: NodeId) ?*const Style {
         return s.of[id];
@@ -282,6 +293,8 @@ const Engine = struct {
     shared: std.HashMapUnmanaged(ShareKey, *const Style, ShareContext, 80) = .empty,
     matched: [3]std.ArrayList(Matched) = .{ .empty, .empty, .empty },
     substituted: usize = 0,
+    /// The element being styled.
+    node: NodeId = 0,
 
     fn deinit(e: *Engine) void {
         for (&e.matched) |*l| l.deinit(e.gpa);
@@ -319,6 +332,7 @@ const Engine = struct {
 
     fn element(e: *Engine, id: NodeId, parent: *const Style) Allocator.Error!*const Style {
         for (&e.matched) |*l| l.clearRetainingCapacity();
+        e.node = id;
         try e.collect(&e.ua, .ua, id);
         try e.collect(&e.author, .author, id);
         const n = e.doc.get(id);
@@ -417,12 +431,29 @@ const Engine = struct {
             if (mono and !was) s.font_size *= 13.0 / 16.0;
             if (was and !mono) s.font_size *= 16.0 / 13.0;
         }
+        const fam = typefaces.unitsOf(typefaces.familyOf(if (w.of[@intFromEnum(Prop.font_family)]) |v| (if (v.* == .families) v.families else parent.families) else parent.families));
+        ctx.zero = fam.zero;
+        ctx.x_height = fam.x;
         for (std.enums.values(Prop)) |p| {
             const v = w.of[@intFromEnum(p)] orelse {
                 if (p == .color or p == .font_size) after(&ctx, p, &s);
                 continue;
             };
             apply(&s, parent, p, v, ctx);
+            if (p == .box_shadow and v.* == .shadows) {
+                const out = try e.arena.alloc(Shadow, v.shadows.len);
+                for (v.shadows, out) |x, *o| o.* = .{
+                    .x = values.dimToPx(x.x, ctx),
+                    .y = values.dimToPx(x.y, ctx),
+                    .blur = values.dimToPx(x.blur, ctx),
+                    .spread = values.dimToPx(x.spread, ctx),
+                    .color = switch (x.color) {
+                        .rgba => |c| c,
+                        .current => null,
+                    },
+                };
+                s.shadows = out;
+            }
             after(&ctx, p, &s);
         }
         // Decorations reach through inline descendants but not into boxes of their own.
@@ -451,6 +482,7 @@ const Engine = struct {
     fn offer(e: *Engine, w: *Winners, d: *const Decl, vars: ?*const Vars) Allocator.Error!void {
         switch (d.kind) {
             .custom => {},
+            .gap => try e.gap(d),
             .value => w.of[@intFromEnum(d.prop)] = &d.value,
             .unresolved => {
                 var out: std.ArrayList(Decl) = .empty;
@@ -463,6 +495,7 @@ const Engine = struct {
                     for (out.items) |*x| w.of[@intFromEnum(x.prop)] = &x.value;
                     return;
                 }
+                try e.gap(d);
                 // Invalid once substituted: the property is unset, not left to a weaker rule.
                 const dummy = try tk.tokenize(e.arena, "unset");
                 if (try props.parse(.{ .arena = e.arena }, d.name, dummy, d.important, &out)) {
@@ -470,6 +503,12 @@ const Engine = struct {
                 }
             },
         }
+    }
+
+    fn gap(e: *Engine, d: *const Decl) Allocator.Error!void {
+        const g = try e.out.gaps.getOrPut(e.arena, d.name);
+        if (!g.found_existing) g.value_ptr.* = .{ .value = d.raw, .node = e.node };
+        g.value_ptr.count += 1;
     }
 
     // ---- custom properties --------------------------------------------------------------------
@@ -817,6 +856,9 @@ fn copyFrom(s: *Style, from: *const Style, p: Prop) void {
         .object_fit => s.object_fit = from.object_fit,
         .outline_style => {},
         .mask_image => s.masked = from.masked,
+        .box_shadow => s.shadows = from.shadows,
+        .translate => s.move = from.move,
+        .text_overflow => s.ellipsis = from.ellipsis,
     }
 }
 
@@ -948,6 +990,13 @@ fn apply(s: *Style, parent: *const Style, p: Prop, v: *const props.Value, ctx: v
         .object_fit => s.object_fit = kwOf(v, .fill),
         .outline_style => {},
         .mask_image => s.masked = v.* == .image and v.image != .none,
+        // Needs memory of its own; `Engine.compute` fills it in.
+        .box_shadow => {},
+        .translate => if (v.* == .move) {
+            const m = [2]Length{ lengthOf(v.move[0], ctx) orelse .zero, lengthOf(v.move[1], ctx) orelse .zero };
+            s.move = if (m[0].px == 0 and m[0].pct == 0 and m[1].px == 0 and m[1].pct == 0) null else m;
+        },
+        .text_overflow => s.ellipsis = kwOf(v, .clip) == .ellipsis,
     }
 }
 

@@ -1,0 +1,284 @@
+//! Loading for the headless commands: one target, named on the command line, and what it
+//! embeds.
+//!
+//! The target's own origin may be on this machine or its network, because the caller named it.
+//! Nothing else there may be reached: not another port, not through a redirect, not from a page
+//! on the public web. A folder is served inside the program, without a listening port; nothing
+//! outside it can be read, and neither can hidden files in it.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const core = @import("zbrowse_core");
+const fetch = @import("../net/fetch.zig");
+const onBigStack = @import("../bigstack.zig").run;
+const Url = core.url.Url;
+const Page = core.page.Page;
+
+/// Where a folder's pages appear to live. `.localhost` names never leave the machine.
+const folder_origin = "http://folder.localhost";
+
+pub const Outcome = struct {
+    url: []const u8,
+    kind: fetch.Kind,
+    /// 0 when there was no answer.
+    status: u16 = 0,
+    failure: ?fetch.Failure = null,
+    /// A picture in a format that is not drawn here.
+    undrawn: bool = false,
+    /// A web page came back where a picture was asked for, as many servers do for a missing one.
+    page_instead: bool = false,
+
+    pub fn ok(o: Outcome) bool {
+        return o.failure == null and !o.page_instead and o.status >= 200 and o.status < 400;
+    }
+
+    /// What went wrong, in the tool's own words.
+    pub fn why(o: Outcome, a: Allocator) ![]const u8 {
+        if (o.page_instead) return "a web page was sent, not a picture";
+        if (o.failure) |f| return std.fmt.allocPrint(a, "{t}", .{f});
+        return std.fmt.allocPrint(a, "HTTP {d}", .{o.status});
+    }
+};
+
+pub const Loaded = struct {
+    page: *Page,
+    status: u16,
+};
+
+pub const Session = struct {
+    gpa: Allocator,
+    io: std.Io,
+    arena: std.heap.ArenaAllocator,
+    fonts: *core.text.Fonts,
+    strict: fetch.Strict = .{},
+    fetchers: [workers]?fetch.Fetcher = @splat(null),
+    /// Canonical path of the folder served, when the target is a folder or a file.
+    root: ?[]const u8 = null,
+    origin: Url,
+    address: []const u8,
+    outcomes: std.ArrayList(Outcome) = .empty,
+
+    const workers = 6;
+
+    /// Take a target as written: a folder, a file or an address.
+    pub fn open(gpa: Allocator, io: std.Io, fonts: *core.text.Fonts, target: []const u8) !*Session {
+        const s = try gpa.create(Session);
+        errdefer gpa.destroy(s);
+        s.* = .{ .gpa = gpa, .io = io, .arena = .init(gpa), .fonts = fonts, .origin = undefined, .address = undefined };
+        errdefer s.arena.deinit();
+        const a = s.arena.allocator();
+        const web = std.ascii.startsWithIgnoreCase(target, "http://") or std.ascii.startsWithIgnoreCase(target, "https://");
+        if (web) {
+            s.address = target;
+        } else if (std.Io.Dir.cwd().statFile(io, target, .{})) |st| {
+            const full = try std.Io.Dir.cwd().realPathFileAlloc(io, target, a);
+            if (st.kind == .directory) {
+                s.root = full;
+                s.address = folder_origin ++ "/";
+            } else {
+                s.root = std.fs.path.dirname(full) orelse return error.BadTarget;
+                var out: std.ArrayList(u8) = .empty;
+                try out.appendSlice(a, folder_origin ++ "/");
+                for (std.fs.path.basename(full)) |c| {
+                    if (std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.') try out.append(a, c) else try out.print(a, "%{X:0>2}", .{c});
+                }
+                s.address = out.items;
+            }
+        } else |_| {
+            // Not on disk, so an address without its scheme. A port or a bare name is a
+            // development server, which speaks http.
+            const host = target[0 .. std.mem.indexOfAny(u8, target, "/?#") orelse target.len];
+            const dev = std.mem.indexOfScalar(u8, host, ':') != null or std.mem.eql(u8, host, "localhost");
+            if (!dev and (std.mem.indexOfScalar(u8, host, '.') == null or std.mem.startsWith(u8, target, ".") or std.mem.startsWith(u8, target, "/") or std.ascii.endsWithIgnoreCase(target, ".html"))) return error.NoSuchTarget;
+            s.address = try std.fmt.allocPrint(a, "{s}{s}", .{ if (dev) "http://" else "https://", target });
+        }
+        s.origin = core.url.parse(a, s.address, null) catch return error.BadTarget;
+        return s;
+    }
+
+    pub fn deinit(s: *Session) void {
+        for (&s.fetchers) |*f| if (f.*) |*x| x.deinit();
+        s.strict.deinit(s.gpa);
+        s.arena.deinit();
+        const gpa = s.gpa;
+        gpa.destroy(s);
+    }
+
+    fn get(s: *Session, worker: usize, a: Allocator, address: []const u8, kind: fetch.Kind) fetch.Result {
+        const u = core.url.parse(a, address, null) catch return .{ .failed = .bad_address };
+        if (s.root) |root| if (u.sameOrigin(&s.origin)) return s.file(a, root, &u, kind) catch .{ .failed = .out_of_memory };
+        if (s.fetchers[worker] == null) s.fetchers[worker] = fetch.Fetcher.init(s.gpa, s.io, &s.strict);
+        const own = s.root == null;
+        return s.fetchers[worker].?.fetch(a, .{
+            .url = address,
+            .kind = kind,
+            .trusted = own,
+            .origin = if (own) &s.origin else null,
+            .secure_parent = own and std.mem.eql(u8, s.origin.scheme, "https"),
+        });
+    }
+
+    // ---- folders ----------------------------------------------------------------------------------
+
+    fn file(s: *Session, a: Allocator, root: []const u8, u: *const Url, kind: fetch.Kind) !fetch.Result {
+        const missing: fetch.Result = .{ .ok = .{ .status = 404, .url = try u.toString(a), .body = "" } };
+        const path = try core.url.percentDecode(a, u.path);
+        if (std.mem.indexOfScalar(u8, path, 0) != null or std.mem.indexOfScalar(u8, path, '\\') != null) return missing;
+        var it = std.mem.tokenizeScalar(u8, path, '/');
+        // Hidden files (`.env`, `.git`) are not part of a site.
+        while (it.next()) |part| if (part[0] == '.' and !std.mem.eql(u8, part, ".well-known")) return missing;
+        const rel = std.mem.trim(u8, path, "/");
+        const slash = path.len == 0 or path[path.len - 1] == '/';
+        // Clean addresses, as static hosts serve them: /about is about.html or about/index.html.
+        const tries = [_][]const u8{
+            if (slash) "" else rel,
+            if (rel.len == 0) "" else if (slash) "" else try std.mem.concat(a, u8, &.{ rel, ".html" }),
+            if (rel.len == 0) "index.html" else try std.mem.concat(a, u8, &.{ rel, "/index.html" }),
+        };
+        for (tries) |t| {
+            if (t.len == 0) continue;
+            const bytes = s.read(a, root, t, limitOf(kind)) catch |e| switch (e) {
+                error.OutOfMemory => return e,
+                error.StreamTooLong => return .{ .failed = .too_large },
+                else => continue,
+            };
+            return .{ .ok = .{ .status = 200, .url = try u.toString(a), .body = bytes, .content_type = typeOf(t), .local = true } };
+        }
+        return missing;
+    }
+
+    fn limitOf(kind: fetch.Kind) usize {
+        return switch (kind) {
+            .document => fetch.limits.document_bytes,
+            .sheet => fetch.limits.sheet_bytes,
+            .image => fetch.limits.image_bytes,
+        };
+    }
+
+    /// Read a file whose canonical path, links followed, is inside `root`.
+    fn read(s: *Session, a: Allocator, root: []const u8, rel: []const u8, max: usize) ![]u8 {
+        var dir = try std.Io.Dir.openDirAbsolute(s.io, root, .{});
+        defer dir.close(s.io);
+        const real = try dir.realPathFileAlloc(s.io, rel, a);
+        if (!std.mem.startsWith(u8, real, root) or (root.len > 1 and (real.len <= root.len or real[root.len] != '/'))) return error.AccessDenied;
+        const st = try dir.statFile(s.io, real[@min(real.len, root.len + @intFromBool(root.len > 1))..], .{ .follow_symlinks = false });
+        if (st.kind != .file) return error.AccessDenied;
+        return dir.readFileAlloc(s.io, real[root.len + @intFromBool(root.len > 1) ..], a, .limited(max));
+    }
+
+    fn typeOf(path: []const u8) []const u8 {
+        const map = .{
+            .{ ".html", "text/html; charset=utf-8" }, .{ ".htm", "text/html; charset=utf-8" }, .{ ".css", "text/css; charset=utf-8" },
+            .{ ".js", "text/javascript" },            .{ ".mjs", "text/javascript" },          .{ ".svg", "image/svg+xml" },
+            .{ ".png", "image/png" },                 .{ ".jpg", "image/jpeg" },               .{ ".jpeg", "image/jpeg" },
+            .{ ".gif", "image/gif" },                 .{ ".webp", "image/webp" },              .{ ".avif", "image/avif" },
+            .{ ".woff2", "font/woff2" },              .{ ".woff", "font/woff" },               .{ ".txt", "text/plain; charset=utf-8" },
+        };
+        inline for (map) |m| if (std.ascii.endsWithIgnoreCase(path, m[0])) return m[1];
+        return "application/octet-stream";
+    }
+
+    // ---- pages ----------------------------------------------------------------------------------------
+
+    pub const LoadError = error{ NotLoaded, NotAPage, OutOfMemory };
+
+    /// Load the page at `address`. What went wrong is the last entry of `outcomes`.
+    pub fn load(s: *Session, address: []const u8) LoadError!Loaded {
+        var arena = std.heap.ArenaAllocator.init(s.gpa);
+        defer arena.deinit();
+        const a = s.arena.allocator();
+        const r = s.get(0, arena.allocator(), address, .document);
+        var o: Outcome = .{ .url = try a.dupe(u8, address), .kind = .document };
+        switch (r) {
+            .failed => |f| {
+                o.failure = f;
+                try s.outcomes.append(a, o);
+                return error.NotLoaded;
+            },
+            .ok => |d| {
+                o.status = d.status;
+                o.url = try a.dupe(u8, d.url);
+                try s.outcomes.append(a, o);
+                if (d.body.len == 0) return error.NotLoaded;
+                const t = d.content_type;
+                if (t.len > 0 and std.ascii.findIgnoreCase(t, "html") == null) return error.NotAPage;
+                const p = onBigStack(Page.init, .{ s.gpa, s.fonts, d.url, d.body, @as(?[]const u8, d.content_type) }) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.NotAPage;
+                return .{ .page = p, .status = d.status };
+            },
+        }
+    }
+
+    /// Lay the page out, fetching what it wants until it wants nothing more.
+    pub fn layout(s: *Session, p: *Page, o: core.page.Options) !void {
+        for (0..8) |_| {
+            try onBigStack(Page.layout, .{ p, o });
+            const wants = p.takeWants();
+            if (wants.len == 0) return;
+            const urls = try s.gpa.alloc(Ask, wants.len);
+            defer s.gpa.free(urls);
+            for (wants, urls) |w, *q| q.* = .{ .url = w.url, .kind = if (w.kind == .sheet) .sheet else .image };
+            var arena = std.heap.ArenaAllocator.init(s.gpa);
+            defer arena.deinit();
+            const got = try s.all(arena.allocator(), urls);
+            for (wants, got) |w, *g| {
+                var out: Outcome = .{ .url = w.url, .kind = if (w.kind == .sheet) .sheet else .image };
+                switch (g.result) {
+                    .failed => |f| out.failure = f,
+                    .ok => |d| out.status = d.status,
+                }
+                if (w.kind == .sheet) {
+                    const good = g.result == .ok and g.result.ok.status == 200;
+                    try p.giveSheet(w.slot, if (good) g.result.ok.body else null, if (good) g.result.ok.content_type else null);
+                } else {
+                    if (g.result == .ok) out.page_instead = std.ascii.findIgnoreCase(g.result.ok.content_type, "text/html") != null;
+                    out.undrawn = out.ok() and g.picture == null;
+                    p.giveImage(w.url, g.picture);
+                }
+                try s.outcomes.append(s.arena.allocator(), out);
+            }
+        }
+    }
+
+    pub const Ask = struct { url: []const u8, kind: fetch.Kind };
+    pub const Answer = struct { result: fetch.Result = .{ .failed = .canceled }, picture: ?core.image.Image = null };
+
+    const Work = struct {
+        s: *Session,
+        asks: []const Ask,
+        answers: []Answer,
+        arenas: []std.heap.ArenaAllocator,
+        next: std.atomic.Value(usize) = .init(0),
+
+        fn run(w: *Work, worker: usize) void {
+            while (true) {
+                const i = w.next.fetchAdd(1, .monotonic);
+                if (i >= w.asks.len) return;
+                w.answers[i].result = w.s.get(worker, w.arenas[worker].allocator(), w.asks[i].url, w.asks[i].kind);
+                if (w.asks[i].kind == .image and w.answers[i].result == .ok and w.answers[i].result.ok.status == 200)
+                    w.answers[i].picture = core.decode.decode(w.s.gpa, w.answers[i].result.ok.body) catch null;
+            }
+        }
+    };
+
+    /// Fetch several addresses, a few at a time. Answers come in the order asked.
+    pub fn all(s: *Session, a: Allocator, asks: []const Ask) ![]Answer {
+        const answers = try a.alloc(Answer, asks.len);
+        @memset(answers, .{});
+        if (asks.len == 0) return answers;
+        const arenas = try a.alloc(std.heap.ArenaAllocator, workers);
+        var w: Work = .{ .s = s, .asks = asks, .answers = answers, .arenas = arenas };
+        // The caller's arena is not for sharing, so each worker's pages come from the heap and
+        // are copied over at the end.
+        for (arenas) |*x| x.* = .init(s.gpa);
+        defer for (arenas) |*x| x.deinit();
+        var threads: [workers]?std.Thread = @splat(null);
+        for (1..@min(workers, asks.len)) |i| threads[i] = std.Thread.spawn(.{}, Work.run, .{ &w, i }) catch null;
+        w.run(0);
+        for (threads) |t| if (t) |x| x.join();
+        for (answers) |*x| if (x.result == .ok) {
+            const d = &x.result.ok;
+            inline for (.{ "url", "body", "content_type", "disposition", "etag", "last_modified" }) |n| @field(d, n) = try a.dupe(u8, @field(d, n));
+        };
+        return answers;
+    }
+};

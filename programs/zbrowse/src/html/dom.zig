@@ -200,6 +200,21 @@ pub const Node = struct {
     /// Doctype system identifier.
     extra2: []const u8 = "",
     attrs: []Attr = &.{},
+    /// Byte offset of the start tag in the source; `no_pos` for elements the parser made up.
+    pos: u32 = no_pos,
+};
+
+pub const no_pos: u32 = std.math.maxInt(u32);
+
+/// A mistake in the markup that the parser repaired.
+pub const Problem = struct {
+    pub const What = enum { no_doctype, repeated_attribute, stray_end_tag, unclosed, misnested, nested_link, nested_form, text_in_table, end_p_without_p };
+    kind: What,
+    /// Element or attribute name.
+    name: []const u8 = "",
+    /// The other element involved, for `misnested`.
+    other: []const u8 = "",
+    pos: u32 = 0,
 };
 
 pub const Quirks = enum { no, limited, quirks };
@@ -211,6 +226,14 @@ pub const Document = struct {
     nodes: std.ArrayList(Node) = .empty,
     quirks: Quirks = .no,
     max_nodes: u32 = 1_000_000,
+    /// The first of the mistakes found, at most `max_problems`.
+    problems: std.ArrayList(Problem) = .empty,
+
+    pub const max_problems = 200;
+
+    pub fn problem(d: *Document, x: Problem) Error!void {
+        if (d.problems.items.len < max_problems) try d.problems.append(d.arena, x);
+    }
 
     /// Node 0 is the document itself.
     pub const root: NodeId = 0;

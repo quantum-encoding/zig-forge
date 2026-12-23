@@ -77,6 +77,13 @@ pub const Page = struct {
     wants: std.ArrayList(Want) = .empty,
     css_bytes: usize = 0,
     has_script: bool = false,
+    /// Offsets of the line breaks in the source, to turn positions into line numbers.
+    breaks: []const u32 = &.{},
+    styles: css.Styles = .{ .of = &.{} },
+    /// Fonts the sheets name, with the address resolved.
+    font_faces: []const sheet.Rules.FontFace = &.{},
+    uses_has: bool = false,
+    uses_container: bool = false,
     /// The page says it has a dark style.
     declares_dark: bool = false,
     options: Options = .{},
@@ -99,9 +106,24 @@ pub const Page = struct {
         p.unsupported_encoding = decoded.unsupported;
         // Tags and attributes are copied into the arena; the text itself is let go.
         p.doc = try parser.parse(a, gpa, decoded.text, .{ .max_nodes = limits.max_nodes });
+        var breaks: std.ArrayList(u32) = .empty;
+        for (decoded.text, 0..) |c, i| if (c == '\n') try breaks.append(a, @intCast(i));
+        p.breaks = breaks.items;
         p.base = p.url;
         try p.scan();
         return p;
+    }
+
+    /// Line of the source an offset is on, from 1; 0 when it has none.
+    pub fn lineOf(p: *const Page, pos: u32) usize {
+        if (pos == dom.no_pos) return 0;
+        var lo: usize = 0;
+        var hi: usize = p.breaks.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (p.breaks[mid] < pos) lo = mid + 1 else hi = mid;
+        }
+        return lo + 1;
     }
 
     pub fn deinit(p: *Page) void {
@@ -322,7 +344,11 @@ pub const Page = struct {
             }
         }
         const first = rules.list.items.len;
+        const first_face = rules.font_faces.items.len;
         try rules.add(body, layer, p.doc.quirks == .quirks);
+        for (rules.font_faces.items[first_face..]) |*x| if (x.url) |u| {
+            x.url = try p.absolute(u, s.base);
+        };
         // Pictures named in the sheet are relative to the sheet.
         for (rules.list.items[first..]) |*r| for (r.decls) |*d| {
             // Only whether there is a mask counts, not where it is.
@@ -355,6 +381,10 @@ pub const Page = struct {
         defer rules.deinit();
         for (p.order.items) |slot| try p.addRules(&rules, slot, sheet.unlayered);
         const styles = try css.compute(v, p.gpa, &p.doc, &rules, ua_dark or (o.dark and rules.dark_scheme));
+        p.styles = styles;
+        p.font_faces = rules.font_faces.items;
+        p.uses_has = rules.uses_has;
+        p.uses_container = rules.uses_container;
         try p.backgroundImages(&styles);
         p.tree = try box.build(v, &p.doc, &styles, .{ .ctx = p, .size = imageSize });
         _ = try flow.run(&p.tree, p.gpa, &p.doc, p.fonts, .{ .width = o.width, .height = o.height, .images = .{ .ctx = p, .size = imageSize } });

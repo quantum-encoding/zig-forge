@@ -496,6 +496,12 @@ pub const Flow = struct {
         const grown = kind == .table and set_h != null and content_h + f.frameY(id) > set_h.?;
         const h = if (set_h != null and !grown) set_h.? else content_h + f.frameY(id);
         n.h = if (force_h != null) h else f.clampHeight(id, h, base_h);
+        if (kind == .flex and set_h == null and n.h > h) {
+            // `min-height` gives the items room to centre and stretch in.
+            const tall = n.h;
+            n.h = h;
+            flex.stretchTo(f, id, tall);
+        }
         // Buttons and one-line fields centre what is in them.
         if (n.node != dom.none and kind == .block and f.doc.get(n.node).ns == .html) switch (f.doc.get(n.node).tag) {
             .button, .input, .select => f.shiftContent(id, (n.h - content_h - f.frameY(id)) / 2),

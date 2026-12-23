@@ -71,11 +71,14 @@ pub const Background = struct {
 
 pub const Item = struct {
     pub const Kind = union(enum) {
+        /// Blurred outline of the box behind it, already moved and spread.
+        /// `hole` is the box itself when it is see-through: a shadow shows only outside its box.
+        shadow: struct { color: Color, radius: f32, blur: f32, hole: ?Rect },
         fill: struct { color: Color, radius: [4]f32 },
         border: *const Border,
         background: *const Background,
         text: Text,
-        image: struct { node: dom.NodeId, fit: props.Kw },
+        image: struct { node: dom.NodeId, fit: props.Kw, radius: [4]f32 },
         checkbox: struct { round: bool, checked: bool },
         /// Nothing to draw; a link's box, for the mouse.
         hit,
@@ -91,6 +94,8 @@ pub const Item = struct {
 
 pub const Clip = struct {
     parent: u32 = 0,
+    /// The element that clips.
+    node: dom.NodeId = dom.none,
     rect: Rect,
     /// The element whose content scrolls inside this clip, and the content's size.
     scroller: dom.NodeId = dom.none,
@@ -136,7 +141,7 @@ const Builder = struct {
         if (c.scroller != dom.none) {
             c.content_w = @max(c.content_w, r.x + r.w - c.rect.x);
             c.content_h = @max(c.content_h, r.y + r.h - c.rect.y);
-        } else if (!c.fixed) {
+        } else if (!c.fixed and k != .shadow) {
             const v = r.intersect(c.rect);
             if (v.w > 0 and v.h > 0) {
                 b.right = @max(b.right, v.x + v.w);
@@ -151,13 +156,9 @@ const Builder = struct {
         return !x.anonymous and x.kind != .@"inline" and x.kind != .text and x.style.isPositioned();
     }
 
-    /// How far `position: relative` moves a box. Sticky boxes stay where they are.
+    /// How far `position: relative` and `translate()` move a box. Sticky boxes stay where they are.
     fn relative(x: *const box.Box, parent: *const box.Box) [2]f32 {
-        if (x.anonymous or x.kind == .text or x.style.position != .relative) return .{ 0, 0 };
-        const s = x.style;
-        const dx = if (s.inset[3].get(parent.w)) |l| l else if (s.inset[1].get(parent.w)) |r| -r else 0;
-        const dy = if (s.inset[0].get(parent.h)) |tp| tp else if (s.inset[2].get(parent.h)) |bt| -bt else 0;
-        return .{ dx, dy };
+        return offsetOf(x, parent);
     }
 
     // ---- one box's own decorations -------------------------------------------------------------
@@ -190,6 +191,15 @@ const Builder = struct {
     fn boxPaint(b: *Builder, s: *const Style, r: Rect, node: dom.NodeId) Allocator.Error!void {
         // Without its mask an icon would be a solid block, so it is left out.
         if (r.w <= 0 or r.h <= 0 or s.masked) return;
+        var i = s.shadows.len;
+        while (i > 0) {
+            i -= 1;
+            const q = s.shadows[i];
+            const c = q.color orelse s.color;
+            if (c.a == 0 or r.w + 2 * q.spread <= 0 or r.h + 2 * q.spread <= 0) continue;
+            const radius = radii(s, r.w, r.h);
+            try b.add(.{ .x = r.x + q.x - q.spread, .y = r.y + q.y - q.spread, .w = r.w + 2 * q.spread, .h = r.h + 2 * q.spread }, .{ .shadow = .{ .color = c, .radius = @max(@max(radius[0], radius[1]), @max(radius[2], radius[3])), .blur = q.blur, .hole = if (s.background_color.a < 255) r else null } }, node);
+        }
         if (s.background_color.a != 0) try b.add(r, .{ .fill = .{ .color = s.background_color, .radius = radii(s, r.w, r.h) } }, node);
         if (s.background_image != .none) try b.add(r, .{ .background = try b.backgroundOf(s) }, node);
     }
@@ -282,6 +292,7 @@ const Builder = struct {
         const sy = scrolls(s.overflow_y);
         try b.clips.append(b.gpa, .{
             .parent = b.clip,
+            .node = n.node,
             .rect = if (cuts_x and cuts_y or sx or sy) r else if (cuts_x) .{ .x = r.x, .y = -far, .w = r.w, .h = 2 * far } else .{ .x = -far, .y = r.y, .w = 2 * far, .h = r.h },
             .scroller = if (sx or sy) n.node else dom.none,
             .scroll_x = sx,
@@ -493,9 +504,20 @@ const Builder = struct {
             defer b.clip = saved;
             return b.add(r, .{ .text = .{ .s = n.text, .font = font, .size = size, .color = s.color, .baseline = r.y + m.ascent, .generated = true } }, n.node);
         }
-        try b.add(r, .{ .image = .{ .node = n.node, .fit = n.style.object_fit } }, n.node);
+        try b.add(r, .{ .image = .{ .node = n.node, .fit = n.style.object_fit, .radius = radii(n.style, r.w, r.h) } }, n.node);
     }
 };
+
+/// How far `position: relative` and `translate()` move a box from where layout put it.
+pub fn offsetOf(x: *const box.Box, parent: *const box.Box) [2]f32 {
+    if (x.anonymous or x.kind == .text) return .{ 0, 0 };
+    const s = x.style;
+    const move: [2]f32 = if (s.move) |m| .{ m[0].resolve(x.w), m[1].resolve(x.h) } else .{ 0, 0 };
+    if (s.position != .relative) return move;
+    const dx = if (s.inset[3].get(parent.w)) |l| l else if (s.inset[1].get(parent.w)) |r| -r else 0;
+    const dy = if (s.inset[0].get(parent.h)) |tp| tp else if (s.inset[2].get(parent.h)) |bt| -bt else 0;
+    return .{ dx + move[0], dy + move[1] };
+}
 
 /// Build the display list of a laid-out page. Its memory comes from `arena`.
 pub fn build(arena: Allocator, gpa: Allocator, t: *const box.Tree, doc: *const dom.Document, fonts: *const text.Fonts, width: f32) Allocator.Error!List {

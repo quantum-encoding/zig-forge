@@ -79,7 +79,7 @@ input, select, textarea, button {
   text-transform: none; font-weight: normal; white-space: pre; box-sizing: border-box; font-style: normal;
 }
 button, input[type=submit], input[type=reset], input[type=button], input[type=file] {
-  background-color: ButtonFace; color: ButtonText; text-align: center; padding: 2px 8px;
+  background-color: ButtonFace; color: ButtonText; text-align: center; padding: 1px 6px;
 }
 input[type=checkbox], input[type=radio] { width: 13px; height: 13px; margin: 3px 4px 3px 4px; padding: 0 }
 input[type=radio] { border-radius: 7px }

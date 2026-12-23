@@ -20,6 +20,10 @@ pub const TagToken = struct {
     tag: dom.Tag = .other,
     attrs: []Attr = &.{},
     self_closing: bool = false,
+    /// Where the tag starts in the input.
+    pos: u32 = dom.no_pos,
+    /// An attribute given twice; the second was dropped.
+    repeated: ?[]const u8 = null,
 
     pub fn attr(t: *const TagToken, name: []const u8) ?[]const u8 {
         for (t.attrs) |a| if (std.mem.eql(u8, a.name, name)) return a.value;
@@ -148,6 +152,8 @@ pub const Tokenizer = struct {
     attr_drop: bool = false,
     tag: TagToken = .{ .name = "" },
     is_end: bool = false,
+    /// Position of the last `<` in text.
+    lt: usize = 0,
     dt: Doctype = .{},
     pi_target: []const u8 = "",
     done: bool = false,
@@ -235,7 +241,7 @@ pub const Tokenizer = struct {
 
     fn startTag(t: *Tokenizer, is_end: bool) void {
         t.is_end = is_end;
-        t.tag = .{ .name = "" };
+        t.tag = .{ .name = "", .pos = @intCast(@min(t.lt, dom.no_pos - 1)) };
         t.buf.clearRetainingCapacity();
         t.attrs.clearRetainingCapacity();
         t.attr_name = "";
@@ -258,6 +264,7 @@ pub const Tokenizer = struct {
         t.attr_name = "";
         for (t.attrs.items) |a| if (std.mem.eql(u8, a.name, t.buf.items)) {
             t.attr_drop = true;
+            t.tag.repeated = a.name;
         };
         if (t.attrs.items.len >= limits.max_attrs) t.attr_drop = true;
         if (!t.attr_drop) t.attr_name = try t.keep(t.buf.items);
@@ -365,21 +372,30 @@ pub const Tokenizer = struct {
                 try t.copyUntil(&t.text, "<&");
                 switch (t.take() orelse return t.emitEof()) {
                     '&' => try t.charRef(&t.text, false),
-                    else => t.state = .tag_open,
+                    else => {
+                        t.lt = t.i - 1;
+                        t.state = .tag_open;
+                    },
                 }
             },
             .rcdata => {
                 try t.copyUntil(&t.text, "<&\x00");
                 switch (t.take() orelse return t.emitEof()) {
                     '&' => try t.charRef(&t.text, false),
-                    '<' => t.state = .text_less_than,
+                    '<' => {
+                        t.lt = t.i - 1;
+                        t.state = .text_less_than;
+                    },
                     else => try t.emitText("\u{FFFD}"),
                 }
             },
             .rawtext, .script_data => {
                 try t.copyUntil(&t.text, "<\x00");
                 switch (t.take() orelse return t.emitEof()) {
-                    '<' => t.state = .text_less_than,
+                    '<' => {
+                        t.lt = t.i - 1;
+                        t.state = .text_less_than;
+                    },
                     else => try t.emitText("\u{FFFD}"),
                 }
             },

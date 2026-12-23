@@ -490,6 +490,7 @@ const Builder = struct {
     fn labelled(b: *Builder, s: *const Style, box_in: Box, parent: BoxId, label: []const u8) Allocator.Error!void {
         var box = box_in;
         box.kind = .block;
+        box.style = s;
         const self = try b.t.append(parent, box);
         if (label.len > 0) _ = try b.t.append(self, .{ .kind = .text, .style = s, .text = label, .inline_level = true });
     }

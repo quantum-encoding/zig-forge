@@ -83,9 +83,11 @@ pub const Renderer = struct {
     fonts: *text.Fonts,
     pictures: ?Pictures = null,
     scaled: ScaledCache = .{},
+    shadows: zr.shape.ShadowCache = .{},
 
     pub fn deinit(r: *Renderer) void {
         r.scaled.deinit(r.gpa);
+        r.shadows.deinit(r.gpa);
     }
 
     pub fn draw(r: *Renderer, target: zr.Surface, l: *const list.List, v: View, offsets: *const ScrollOffsets, marks: []const Mark) void {
@@ -154,6 +156,7 @@ const Painter = struct {
     /// Page position of the screen's corner for items under that clip.
     ox: f32 = 0,
     oy: f32 = 0,
+    shadow_work: u64 = 0,
 
     fn colorOf(p: *const Painter, c: Color, role: Role, alpha: f32) zr.Pixel {
         return pixel(if (p.v.invert) darken(c, role) else c, alpha);
@@ -196,20 +199,113 @@ const Painter = struct {
         p.useClip(i.clip);
         const d = p.device(i.rect);
         // Glyphs may reach a little past their line.
-        const slack: i32 = if (i.kind == .text) d.h else 1;
+        const slack: i32 = switch (i.kind) {
+            .text => d.h,
+            .shadow => |q| @intFromFloat(@min(q.blur, 400) * 2 * p.v.scale + 2),
+            else => 1,
+        };
         const near = Rect.fromEdges(@as(i64, d.x) - slack, @as(i64, d.y) - slack, d.right() + slack, d.bottom() + slack);
         if (near.intersect(p.clip).isEmpty()) return;
         const saved = p.canvas;
         defer p.canvas = saved;
         p.canvas = p.canvas.clipped(p.clip);
         switch (i.kind) {
+            .shadow => |q| if (p.affords(d, q.blur)) {
+                const c = pixel(q.color, i.alpha);
+                const h = p.device(q.hole orelse return p.shadow(d, q.radius, q.blur, c));
+                // Four strips around the box.
+                const all = p.canvas;
+                const far = 1 << 24;
+                for ([4]Rect{
+                    Rect.fromEdges(-far, -far, far, h.y),
+                    Rect.fromEdges(-far, h.bottom(), far, far),
+                    Rect.fromEdges(-far, h.y, h.x, h.bottom()),
+                    Rect.fromEdges(h.right(), h.y, far, h.bottom()),
+                }) |strip| {
+                    p.canvas = all.clipped(strip);
+                    p.shadow(d, q.radius, q.blur, c);
+                }
+            },
             .fill => |f| p.fill(d, f.radius, p.colorOf(f.color, .back, i.alpha)),
             .border => |b| p.border(d, b, i.alpha),
             .background => |g| p.background(g, i.rect, i.alpha),
             .text => |*t| p.glyphs(i.rect, t, i.alpha, marks),
-            .image => |m| p.picture(i.rect, m.node, m.fit, i.alpha),
+            .image => |m| p.rounded(i.rect, m.node, m.fit, m.radius, i.alpha),
             .checkbox => |c| p.checkbox(d, c.round, c.checked),
             .hit => {},
+        }
+    }
+
+    /// Blurring costs the shadow's area times its reach. A page of large soft shadows gets only
+    /// the first of them, so that no page can hold up a frame for long.
+    fn affords(p: *Painter, d: Rect, blur: f32) bool {
+        const k = shrinkFor(p.sigmaOf(blur));
+        const reach: u64 = @divFloor(p.sigmaOf(blur), k) + 1;
+        const w: u64 = @intCast(@divFloor(std.math.clamp(d.w, 0, 6000), k));
+        const h: u64 = @intCast(@divFloor(std.math.clamp(d.h, 0, 6000), k));
+        const area = (w + 6 * reach) * (h + 6 * reach);
+        // The second part is laying it on the page at full size.
+        p.shadow_work += area * reach * 12 + area * k * k * 4;
+        return p.shadow_work < 600_000_000;
+    }
+
+    /// CSS blurs by a Gaussian whose deviation is half the blur length.
+    fn sigmaOf(p: *const Painter, blur: f32) u16 {
+        return @intFromFloat(std.math.clamp(blur * p.v.scale / 2 + 0.5, 0, 200));
+    }
+
+    /// Wide blurs are worked out this many times smaller; nothing that soft shows it.
+    fn shrinkFor(sigma: u16) u16 {
+        return @max(1, sigma / 6);
+    }
+
+    fn shadow(p: *Painter, d: Rect, radius: f32, blur: f32, c: zr.Pixel) void {
+        const sigma = p.sigmaOf(blur);
+        const r = std.math.clamp(radius * p.v.scale, 0, 2000);
+        if (d.w <= 0 or d.h <= 0) return;
+        // The blurred mask is as large as the box, so an enormous box goes without.
+        if (sigma == 0 or d.w > 6000 or d.h > 6000) {
+            if (sigma == 0) p.canvas.roundedRect(zr.RectF.fromRect(d), r, c);
+            return;
+        }
+        const k = shrinkFor(sigma);
+        if (k == 1) return p.canvas.shadow(&p.r.shadows, p.r.gpa, d, @intFromFloat(r), sigma, 0, 0, c) catch {};
+        const key: zr.shape.ShadowKey = .{
+            .w = @intCast(@max(1, @divFloor(d.w + k / 2, k))),
+            .h = @intCast(@max(1, @divFloor(d.h + k / 2, k))),
+            .radius = @intFromFloat(r / @as(f32, @floatFromInt(k))),
+            .sigma = @divFloor(sigma + k / 2, k),
+        };
+        const m = p.r.shadows.get(p.r.gpa, key) catch return;
+        const pad: f32 = @floatFromInt(key.pad());
+        const vis = p.canvas.clip.intersect(p.canvas.surface.bounds());
+        const sx = @as(f32, @floatFromInt(key.w)) / @as(f32, @floatFromInt(d.w));
+        const sy = @as(f32, @floatFromInt(key.h)) / @as(f32, @floatFromInt(d.h));
+        const out_x: i32 = @intFromFloat(@ceil(pad / sx));
+        const out_y: i32 = @intFromFloat(@ceil(pad / sy));
+        const all = Rect.fromEdges(@as(i64, d.x) - out_x, @as(i64, d.y) - out_y, d.right() + out_x, d.bottom() + out_y).intersect(vis);
+        if (all.isEmpty()) return;
+        for (0..@intCast(all.h)) |j| {
+            const y: i32 = all.y + @as(i32, @intCast(j));
+            const fy = std.math.clamp((@as(f32, @floatFromInt(y - d.y)) + 0.5) * sy + pad - 0.5, 0, @as(f32, @floatFromInt(m.height - 1)));
+            const y0: u32 = @intFromFloat(fy);
+            const ty = fy - @as(f32, @floatFromInt(y0));
+            const upper = m.row(y0);
+            const lower = m.row(@min(y0 + 1, m.height - 1));
+            const to = p.canvas.surface.row(@intCast(y));
+            for (0..@intCast(all.w)) |i| {
+                const x: i32 = all.x + @as(i32, @intCast(i));
+                const fx = std.math.clamp((@as(f32, @floatFromInt(x - d.x)) + 0.5) * sx + pad - 0.5, 0, @as(f32, @floatFromInt(m.width - 1)));
+                const x0: u32 = @intFromFloat(fx);
+                const tx = fx - @as(f32, @floatFromInt(x0));
+                const x1 = @min(x0 + 1, m.width - 1);
+                const a = @as(f32, @floatFromInt(upper[x0])) * (1 - tx) + @as(f32, @floatFromInt(upper[x1])) * tx;
+                const b = @as(f32, @floatFromInt(lower[x0])) * (1 - tx) + @as(f32, @floatFromInt(lower[x1])) * tx;
+                const cover: u8 = @intFromFloat(a + (b - a) * ty + 0.5);
+                if (cover == 0) continue;
+                const at: usize = @intCast(x);
+                to[at] = zr.color.over(zr.color.scale(c, cover), to[at]);
+            }
         }
     }
 
@@ -368,6 +464,37 @@ const Painter = struct {
     }
 
     // ---- pictures ------------------------------------------------------------------------------
+
+    /// A picture with its corners cut round: drawn aside, cut, then laid on the page.
+    fn rounded(p: *Painter, r: list.Rect, node: dom.NodeId, fit: props.Kw, radius: [4]f32, alpha: f32) void {
+        const d = p.device(r);
+        const most = @max(@max(radius[0], radius[1]), @max(radius[2], radius[3])) * p.v.scale;
+        if (most < 0.5 or d.w <= 0 or d.h <= 0 or d.w > 8000 or d.h > 8000) return p.picture(r, node, fit, alpha);
+        var side = zr.Surface.init(p.r.gpa, @intCast(d.w), @intCast(d.h)) catch return p.picture(r, node, fit, alpha);
+        defer side.deinit(p.r.gpa);
+        const page = .{ p.canvas, p.v.area, p.ox, p.oy };
+        p.canvas = zr.Canvas.init(side);
+        p.v.area = side.bounds();
+        p.ox = r.x;
+        p.oy = r.y;
+        p.picture(r, node, fit, alpha);
+        p.canvas, p.v.area, p.ox, p.oy = page;
+        for (radius, 0..) |css_r, k| {
+            const q = @min(css_r * p.v.scale, @as(f32, @floatFromInt(@min(d.w, d.h))) / 2);
+            const n: usize = @intFromFloat(@ceil(q));
+            for (0..n) |y| for (0..n) |x| {
+                // Distance from the centre of the corner's circle.
+                const fx = q - @as(f32, @floatFromInt(x)) - 0.5;
+                const fy = q - @as(f32, @floatFromInt(y)) - 0.5;
+                const cover = std.math.clamp(q - @sqrt(fx * fx + fy * fy) + 0.5, 0, 1);
+                if (cover >= 1) continue;
+                const px: u32 = @intCast(if (k == 0 or k == 3) x else side.width - 1 - x);
+                const py: u32 = @intCast(if (k < 2) y else side.height - 1 - y);
+                side.set(px, py, zr.color.scale(side.get(px, py), @intFromFloat(cover * 255)));
+            };
+        }
+        p.canvas.blit(d.x, d.y, side, side.bounds());
+    }
 
     fn picture(p: *Painter, r: list.Rect, node: dom.NodeId, fit: props.Kw, alpha: f32) void {
         const pics = p.r.pictures orelse return;

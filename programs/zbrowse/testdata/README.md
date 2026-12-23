@@ -8,6 +8,7 @@
 | `css-parsing-tests` | CSS tokenizer, colour and An+B tests | https://github.com/SimonSapin/css-parsing-tests, commit `203ce36bffd617db7f118c551e32794561fb273d` | CC0, `css-parsing-tests/LICENSE` |
 | `images/pngsuite` | PNG files, valid and damaged | http://www.schaik.com/pngsuite/ (2017jul19) | free use, `images/pngsuite/LICENSE` |
 | `images` | JPEG and GIF files, and what Pillow decodes from all of them | `tools/gen_image_anchors.py` | ours |
+| `agent` | small made-up sites for the headless commands: planted faults, their repaired twin, a script-built page, hostile text | written for these tests | ours |
 | `pages` | made-up pages for the golden pictures | written for these tests | ours |
 
 Not run: tokenizer cases with lone surrogates (UTF-8 cannot carry them), tree cases with

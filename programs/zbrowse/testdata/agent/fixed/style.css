@@ -1,0 +1,6 @@
+*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,sans-serif;color:#24292f;background:#fff}
+header{position:fixed;top:0;left:0;right:0;background:#0b3d5c;color:#fff;padding:12px 20px;height:56px}header a{color:#fff;margin-right:16px}
+main{max-width:960px;margin:0 auto;padding:80px 20px 40px}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
+.card{border:1px solid #d0d7de;border-radius:8px;padding:16px;box-shadow:0 2px 6px rgba(0,0,0,.12)}
+.note{color:#57606a}.fine{font-size:14px}.cut{height:auto;overflow:hidden}img{max-width:100%;height:auto}
+footer{padding:20px;background:#f6f8fa}

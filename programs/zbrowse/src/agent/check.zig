@@ -1,0 +1,576 @@
+//! `zbrowse check`: faults in a laid-out page, each tied to an element. Every rule leans towards
+//! silence: what cannot be decided, such as text over a picture, is counted and not guessed.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const core = @import("zbrowse_core");
+const describe = @import("describe.zig");
+const Session = @import("session.zig").Session;
+const dom = core.dom;
+const Rect = core.list.Rect;
+const Color = core.values.Color;
+const View = describe.View;
+const Page = core.page.Page;
+
+pub const Level = enum { @"error", warning };
+
+pub const Finding = struct {
+    rule: []const u8,
+    level: Level,
+    /// The tool's own words, never the page's.
+    message: []const u8,
+    /// From the page.
+    selector: []const u8 = "",
+    page_text: []const u8 = "",
+    box: Rect = .{},
+    line: usize = 0,
+    /// Widths it was seen at, as bits.
+    widths: u32 = 0,
+};
+
+pub const Gap = struct { what: []const u8, effect: []const u8, count: usize, selector: []const u8 = "", page_text: []const u8 = "" };
+
+pub const limits = struct {
+    pub const max_per_rule = 25;
+    pub const max_links = 150;
+};
+
+pub const Checker = struct {
+    a: Allocator,
+    v: *const View,
+    width: f32,
+    bit: u32,
+    out: *std.ArrayList(Finding),
+    /// Text whose background is a picture or gradient, so its contrast is unknown.
+    unjudged: usize = 0,
+
+    fn add(c: *Checker, f_in: Finding) !void {
+        var f = f_in;
+        f.widths = c.bit;
+        var n: usize = 0;
+        for (c.out.items) |*o| {
+            if (!std.mem.eql(u8, o.rule, f.rule)) continue;
+            // One line for an element, whichever piece of its text showed the fault first.
+            if (std.mem.eql(u8, o.selector, f.selector) and (f.selector.len > 0 or std.mem.eql(u8, o.page_text, f.page_text)) and (!std.mem.eql(u8, f.rule, "html") or std.mem.eql(u8, o.message, f.message))) {
+                o.widths |= c.bit;
+                return;
+            }
+            n += 1;
+        }
+        if (n < limits.max_per_rule) try c.out.append(c.a, f);
+    }
+
+    fn at(c: *Checker, node: dom.NodeId, rule: []const u8, level: Level, message: []const u8, text: []const u8) !void {
+        try c.add(.{ .rule = rule, .level = level, .message = message, .selector = try c.v.selector(node), .page_text = text, .box = c.v.rect(node), .line = c.v.line(node) });
+    }
+
+    fn say(c: *Checker, comptime fmt: []const u8, args: anytype) ![]const u8 {
+        return std.fmt.allocPrint(c.a, fmt, args);
+    }
+
+    fn tidy(c: *Checker, s: []const u8) ![]const u8 {
+        return c.a.dupe(u8, s[0..@min(s.len, 400)]);
+    }
+
+    /// Faults that depend on the width.
+    pub fn layout(c: *Checker) !void {
+        try c.overflow();
+        try c.clipped();
+        try c.overlap();
+        try c.reading();
+    }
+
+    fn clipOf(c: *const Checker, i: *const core.list.Item) Rect {
+        const l = &c.v.p.display;
+        var r = i.rect;
+        var k = i.clip;
+        while (k != 0) : (k = l.clips[k].parent) if (!l.clips[k].fixed) {
+            r = r.intersect(l.clips[k].rect);
+        };
+        return r;
+    }
+
+    fn cut(c: *const Checker, node: dom.NodeId) bool {
+        const d = &c.v.p.doc;
+        var n = d.get(node).parent;
+        while (n != dom.none) : (n = d.get(n).parent) {
+            if (d.isHtml(n, .body) or d.isHtml(n, .html)) return false;
+            const s = c.v.p.styles.of[n] orelse continue;
+            if (s.clips() or s.clip_hidden or s.position == .fixed) return true;
+        }
+        return false;
+    }
+
+    fn overflow(c: *Checker) !void {
+        const d = &c.v.p.doc;
+        const edge = c.width + 1;
+        const body = d.find(.body);
+        const hides = for ([_]dom.NodeId{ body, d.find(.html) }) |n| {
+            if (n != dom.none) if (c.v.p.styles.of[n]) |s| if (s.overflow_x == .hidden or s.overflow_x == .clip) break true;
+        } else false;
+        const tail = if (hides) "and is cut off there" else "so the page scrolls sideways";
+        for (d.nodes.items, 0..) |*n, i| {
+            const id: dom.NodeId = @intCast(i);
+            if (n.kind != .element) continue;
+            const r = c.v.rects[i];
+            const s = c.v.p.styles.of[i] orelse continue;
+            if (r.w <= 0 or r.x + r.w <= edge or s.visibility != .visible or s.position == .fixed) continue;
+            // The outermost element that sticks out is the one to fix.
+            const up = n.parent;
+            if (up != dom.none and d.get(up).kind == .element) {
+                const q = c.v.rects[up];
+                if (q.w > 0 and q.x + q.w > edge) continue;
+            }
+            if (c.cut(id)) continue;
+            try c.at(id, "overflow", .@"error", try c.say("runs {d:.0} px past the right edge of a {d:.0} px wide page, {s}", .{ r.x + r.w - c.width, c.width, tail }), "");
+        }
+        for (c.v.p.display.items) |*i| {
+            if (i.kind != .text or i.clip != 0 or i.rect.x + i.rect.w <= edge) continue;
+            const e = c.v.element(i.node);
+            const r = c.v.rects[e];
+            if (r.x + r.w > edge or c.cut(e)) continue;
+            try c.at(e, "overflow", .@"error", try c.say("holds text that does not wrap and runs {d:.0} px past the right edge of a {d:.0} px wide page", .{ i.rect.x + i.rect.w - c.width, c.width }), try c.tidy(i.kind.text.s));
+        }
+    }
+
+    fn clipped(c: *Checker) !void {
+        const l = &c.v.p.display;
+        for (l.clips, 0..) |*k, n| {
+            if (k.node == dom.none or k.scroller != dom.none) continue;
+            const s = c.v.p.styles.get(k.node) orelse continue;
+            if (s.ellipsis) continue;
+            switch (c.v.p.doc.get(k.node).tag) {
+                .input, .select, .textarea, .button => continue,
+                else => {},
+            }
+            var shown = false;
+            var lost: ?*const core.list.Item = null;
+            for (l.items) |*i| {
+                if (i.clip != n or i.kind != .text or i.kind.text.generated or i.rect.w <= 0) continue;
+                const r = i.rect.intersect(k.rect);
+                // Descenders and line spacing may cross the edge unseen.
+                const down = i.rect.y + i.rect.h * 0.82 > k.rect.y + k.rect.h;
+                const side = r.w > 0 and i.rect.x + i.rect.w > k.rect.x + k.rect.w + 3;
+                if (r.w > 0 and r.h > i.rect.h * 0.8 and !side) shown = true;
+                if ((down or side) and lost == null) lost = i;
+            }
+            if (lost) |i| if (shown) {
+                try c.at(k.node, "clipped-text", .@"error", "hides part of its text: the box is too small for it and overflow is hidden", try c.tidy(i.kind.text.s));
+            };
+        }
+    }
+
+    fn overlap(c: *Checker) !void {
+        const l = &c.v.p.display;
+        const Spot = struct { i: usize, r: Rect, fixed: bool };
+        var spots: std.ArrayList(Spot) = .empty;
+        var covers: std.ArrayList(Spot) = .empty;
+        for (l.items, 0..) |*i, n| {
+            if (i.alpha < 0.1) continue;
+            const r = c.clipOf(i);
+            if (r.w < 2 or r.h < 4) continue;
+            const fixed = l.clips[i.clip].fixed;
+            switch (i.kind) {
+                .text => |*t| if (!t.generated and std.mem.indexOfNone(u8, t.s, " \t\n\u{A0}") != null) {
+                    // The letters, without the room above and below them.
+                    try spots.append(c.a, .{ .i = n, .fixed = fixed, .r = .{ .x = r.x, .y = r.y + r.h * 0.2, .w = r.w, .h = r.h * 0.6 } });
+                },
+                .fill => |*f| if (f.color.a > 240 and i.alpha > 0.9) try covers.append(c.a, .{ .i = n, .r = r, .fixed = fixed }),
+                .image => if (i.alpha > 0.9) try covers.append(c.a, .{ .i = n, .r = r, .fixed = fixed }),
+                else => {},
+            }
+        }
+        const screen = c.v.p.options.height;
+        for (covers.items) |k| for (spots.items) |t| {
+            if (t.i >= k.i) break;
+            const x = t.r.intersect(k.r);
+            if (x.w * x.h < 0.5 * t.r.w * t.r.h) continue;
+            // Something fixed low on the screen covers only what scrolls past it.
+            if (k.fixed and !t.fixed and k.r.y > screen / 2) continue;
+            const e = c.v.element(l.items[t.i].node);
+            const top = c.v.element(l.items[k.i].node);
+            if (inside(&c.v.p.doc, e, top)) continue;
+            try c.add(.{ .rule = "covered-text", .level = .@"error", .message = try c.say("is hidden behind the element at {d:.0},{d:.0} {d:.0}x{d:.0} (line {d}), which is drawn on top", .{ k.r.x, k.r.y, k.r.w, k.r.h, c.v.line(top) }), .selector = try c.v.selector(e), .page_text = try c.tidy(l.items[t.i].kind.text.s), .box = c.v.rect(e), .line = c.v.line(e) });
+        };
+        std.mem.sort(Spot, spots.items, {}, struct {
+            fn less(_: void, a: Spot, b: Spot) bool {
+                return a.r.y < b.r.y;
+            }
+        }.less);
+        for (spots.items, 0..) |p, n| for (spots.items[n + 1 ..]) |q| {
+            if (q.r.y > p.r.y + p.r.h) break;
+            if (p.fixed != q.fixed) continue;
+            const x = p.r.intersect(q.r);
+            if (x.w < 4 or x.h < 0.35 * @min(p.r.h, q.r.h)) continue;
+            const a = c.v.element(l.items[p.i].node);
+            const b = c.v.element(l.items[q.i].node);
+            if (a == b) continue;
+            // Covered text is reported above, once.
+            const buried = for (covers.items) |k| {
+                const m = @min(p.i, q.i);
+                if (k.i > m and k.i < @max(p.i, q.i) and k.r.intersect(x).w >= x.w * 0.9) break true;
+            } else false;
+            if (buried) continue;
+            const late = if (p.i > q.i) a else b;
+            const early = if (p.i > q.i) b else a;
+            try c.add(.{ .rule = "overlapping-text", .level = .@"error", .message = try c.say("is drawn over other text, on line {d} of the source", .{c.v.line(early)}), .selector = try c.v.selector(late), .page_text = try c.tidy(l.items[@max(p.i, q.i)].kind.text.s), .box = c.v.rect(late), .line = c.v.line(late) });
+        };
+    }
+
+    fn inside(d: *const dom.Document, node: dom.NodeId, top: dom.NodeId) bool {
+        var n = node;
+        while (n != dom.none) : (n = d.get(n).parent) if (n == top) return true;
+        return false;
+    }
+
+    /// Size and contrast of the text.
+    fn reading(c: *Checker) !void {
+        const l = &c.v.p.display;
+        const paper = if (l.canvas.a == 255) l.canvas else Color.white;
+        for (l.items, 0..) |*i, n| {
+            if (i.kind != .text) continue;
+            const t = &i.kind.text;
+            const seen = c.clipOf(i);
+            if (t.generated or i.alpha < 0.05 or seen.w < 1 or seen.h < 1 or std.mem.indexOfNone(u8, t.s, " \t\n\u{A0}") == null) continue;
+            const e = c.v.element(i.node);
+            const d = &c.v.p.doc;
+            const raised = d.isHtml(e, .sup) or d.isHtml(e, .sub) or (d.get(e).parent != dom.none and (d.isHtml(d.get(e).parent, .sup) or d.isHtml(d.get(e).parent, .sub)));
+            if (t.size < 11.5 and !raised) {
+                // Name the element that set the size, not every link inside it.
+                var top = e;
+                while (d.get(top).parent != dom.none) {
+                    const up = d.get(top).parent;
+                    const s = c.v.p.styles.of[up] orelse break;
+                    if (s.font_size != t.size) break;
+                    top = up;
+                }
+                try c.at(top, "small-text", if (t.size < 9.5) .@"error" else .warning, try c.say("has text {d:.1} px high; 12 px is about the least that reads well", .{t.size}), try c.tidy(t.s));
+            }
+            const x = seen.x + seen.w / 2;
+            const y = seen.y + seen.h / 2;
+            var under = paper;
+            var known = l.canvas_image == null;
+            for (l.items[0..n]) |*b| {
+                if (b.kind == .text or b.kind == .hit or b.kind == .border or b.kind == .shadow or !c.clipOf(b).contains(x, y)) continue;
+                switch (b.kind) {
+                    .fill => |f| {
+                        under = mix(f.color, under, b.alpha);
+                        if (f.color.a == 255 and b.alpha > 0.99) known = true;
+                    },
+                    else => known = false,
+                }
+            }
+            if (!known) {
+                c.unjudged += 1;
+                continue;
+            }
+            // Disabled controls are exempt.
+            if (disabled(d, e)) continue;
+            const bold = t.font % 2 == 1;
+            const large = t.size >= 24 or (bold and t.size >= 18.66);
+            const want: f32 = if (large) 3 else 4.5;
+            const front = mix(t.color, under, i.alpha);
+            const have = contrast(front, under);
+            if (have >= want - 0.005) continue;
+            try c.at(e, "low-contrast", if (have < 3) .@"error" else .warning, try c.say("has a contrast of {d:.2}:1 (#{x:0>2}{x:0>2}{x:0>2} on #{x:0>2}{x:0>2}{x:0>2}); WCAG AA asks for {d:.1}:1", .{ have, front.r, front.g, front.b, under.r, under.g, under.b, want }), try c.tidy(t.s));
+        }
+    }
+
+    fn disabled(d: *const dom.Document, node: dom.NodeId) bool {
+        var n = node;
+        while (n != dom.none) : (n = d.get(n).parent) if (d.get(n).kind == .element and d.attr(n, "disabled") != null) return true;
+        return false;
+    }
+
+    // ---- faults in the document itself -----------------------------------------------------------------
+
+    pub fn document(c: *Checker) !void {
+        const d = &c.v.p.doc;
+        const html = d.find(.html);
+        if (html != dom.none and std.mem.trim(u8, d.attr(html, "lang") orelse "", " ").len == 0) try c.at(html, "no-language", .warning, "has no lang attribute, so screen readers must guess how to pronounce the page", "");
+        if (c.v.p.title.len == 0) try c.add(.{ .rule = "no-title", .level = .@"error", .message = "the page has no title", .line = 1 });
+        var viewport = false;
+        var seen: std.StringHashMapUnmanaged(dom.NodeId) = .empty;
+        for (d.nodes.items, 0..) |*n, i| {
+            if (n.kind != .element or n.ns != .html) continue;
+            const id: dom.NodeId = @intCast(i);
+            if (!attached(d, id)) continue;
+            if (d.attr(id, "id")) |name| if (name.len > 0) {
+                const e = try seen.getOrPut(c.a, name);
+                if (e.found_existing) try c.at(id, "repeated-id", .@"error", try c.say("uses an id already used on line {d}; links and labels reach only the first", .{c.v.line(e.value_ptr.*)}), try c.tidy(name)) else e.value_ptr.* = id;
+            };
+            switch (n.tag) {
+                .meta => if (std.ascii.eqlIgnoreCase(d.attr(id, "name") orelse "", "viewport")) {
+                    viewport = true;
+                },
+                .img => if (d.attr(id, "alt") == null and d.attr(id, "aria-label") == null and !hidden(d, id)) try c.at(id, "no-alt", .@"error", "is a picture without an alt attribute; use alt=\"\" if it only decorates", try c.tidy(d.attr(id, "src") orelse "")),
+                .input, .select, .textarea => try c.label(id),
+                .button => if (!try c.named(id)) try c.at(id, "no-name", .@"error", "is a button with no text or label", ""),
+                .a => if (d.attr(id, "href") != null and !hidden(d, id) and !try c.named(id)) try c.at(id, "no-name", .@"error", "is a link with no text or label", try c.tidy(d.attr(id, "href").?)),
+                else => {},
+            }
+        }
+        if (!viewport) try c.add(.{ .rule = "no-viewport", .level = .@"error", .message = "there is no <meta name=\"viewport\">, so phones lay the page out about 980 px wide and shrink it", .line = 1 });
+        for (d.problems.items) |p| {
+            const words = switch (p.kind) {
+                .no_doctype => "there is no <!doctype html>, so browsers use quirks mode",
+                .repeated_attribute => "gives an attribute twice; the second is ignored",
+                .stray_end_tag => "is an end tag that closes nothing",
+                .unclosed => "is never closed",
+                .misnested => "is still open when an element around it is closed",
+                .nested_link => "is a link inside a link; the outer one ends here",
+                .nested_form => "is a form inside a form and is ignored",
+                .text_in_table => "has text directly inside it, which browsers move out in front of the table",
+                .end_p_without_p => "is a </p> with no open paragraph; often a block element inside a <p> closed it",
+            };
+            try c.add(.{ .rule = "html", .level = if (p.kind == .no_doctype) .@"error" else .warning, .message = words, .page_text = if (p.name.len > 0) try c.say("{s}", .{p.name}) else "", .line = c.v.p.lineOf(p.pos), .selector = try c.say("line {d}", .{c.v.p.lineOf(p.pos)}) });
+        }
+    }
+
+    fn attached(d: *const dom.Document, node: dom.NodeId) bool {
+        var n = node;
+        while (d.get(n).parent != dom.none) n = d.get(n).parent;
+        return n == dom.Document.root;
+    }
+
+    fn hidden(d: *const dom.Document, node: dom.NodeId) bool {
+        var n = node;
+        while (n != dom.none) : (n = d.get(n).parent) if (d.get(n).kind == .element) {
+            if (d.attr(n, "hidden") != null or std.mem.eql(u8, d.attr(n, "aria-hidden") orelse "", "true") or std.mem.eql(u8, d.attr(n, "role") orelse "", "presentation")) return true;
+        };
+        return false;
+    }
+
+    fn has(d: *const dom.Document, n: dom.NodeId, name: []const u8) bool {
+        return std.mem.trim(u8, d.attr(n, name) orelse "", " \t\n").len > 0;
+    }
+
+    /// Whether an element has a name a screen reader can say.
+    fn named(c: *Checker, id: dom.NodeId) !bool {
+        const d = &c.v.p.doc;
+        if (has(d, id, "aria-label") or has(d, id, "aria-labelledby") or has(d, id, "title")) return true;
+        if (std.mem.indexOfNone(u8, try d.textContent(id, c.a), " \t\n\r") != null) return true;
+        var n = d.nextInTree(id, id);
+        while (n != dom.none) : (n = d.nextInTree(n, id)) if (d.get(n).kind == .element) {
+            if (has(d, n, "alt") or has(d, n, "aria-label") or has(d, n, "title")) return true;
+        };
+        return false;
+    }
+
+    fn label(c: *Checker, id: dom.NodeId) !void {
+        const d = &c.v.p.doc;
+        const kind = d.attr(id, "type") orelse "";
+        inline for (.{ "hidden", "submit", "reset", "button", "image" }) |k| if (std.ascii.eqlIgnoreCase(kind, k)) return;
+        if (hidden(d, id) or has(d, id, "aria-label") or has(d, id, "aria-labelledby") or has(d, id, "title")) return;
+        var n = d.get(id).parent;
+        while (n != dom.none) : (n = d.get(n).parent) if (d.isHtml(n, .label)) return;
+        if (d.attr(id, "id")) |name| for (d.nodes.items, 0..) |*x, i| {
+            if (x.kind == .element and x.tag == .label and std.mem.eql(u8, d.attr(@intCast(i), "for") orelse "", name)) return;
+        };
+        try c.at(id, "no-label", .@"error", "has no label; a placeholder is not one", "");
+    }
+
+    // ---- what the page asks for -------------------------------------------------------------------------
+
+    pub fn resources(c: *Checker, s: *Session, external: bool) !void {
+        const p = c.v.p;
+        const d = &p.doc;
+        for (s.outcomes.items) |o| {
+            if (o.kind == .document or o.ok()) continue;
+            const node = c.user(o);
+            try c.add(.{ .rule = if (o.kind == .sheet) "missing-stylesheet" else "missing-image", .level = .@"error", .message = try c.say("could not be loaded: {s}", .{try o.why(c.a)}), .selector = if (node != dom.none) try c.v.selector(node) else "", .page_text = try c.tidy(o.url), .box = c.v.rect(node), .line = c.v.line(node) });
+        }
+        var asks: std.ArrayList(Session.Ask) = .empty;
+        const For = struct { node: dom.NodeId, rule: []const u8 };
+        var why: std.ArrayList(For) = .empty;
+        var known: std.StringHashMapUnmanaged(void) = .empty;
+        for (p.font_faces) |f| if (f.url) |u| if ((try known.getOrPut(c.a, u)).found_existing == false) {
+            try asks.append(c.a, .{ .url = u, .kind = .image });
+            try why.append(c.a, .{ .node = dom.none, .rule = "missing-font" });
+        };
+        for (d.nodes.items, 0..) |*n, i| {
+            if (n.kind != .element or n.ns != .html or !attached(d, @intCast(i))) continue;
+            const id: dom.NodeId = @intCast(i);
+            const script = n.tag == .script and d.attr(id, "src") != null;
+            if (n.tag != .a and !script) continue;
+            const written = std.mem.trim(u8, d.attr(id, if (script) "src" else "href") orelse continue, " \t\n");
+            if (std.ascii.startsWithIgnoreCase(written, "javascript:")) {
+                try c.at(id, "script-link", .warning, "is a link that works only with JavaScript", "");
+                continue;
+            }
+            const u = core.url.parse(c.a, written, &p.base) catch {
+                try c.at(id, "broken-link", .@"error", "is not a valid address", try c.tidy(written));
+                continue;
+            };
+            if (!u.isHttp()) continue;
+            if (!script and u.sameDocument(&p.url)) {
+                const f = u.fragment orelse continue;
+                if (f.len == 0 or std.ascii.eqlIgnoreCase(f, "top") or p.anchor(f) != null) continue;
+                // Text fragments and script routes are not ids.
+                if (std.mem.startsWith(u8, f, ":~:") or std.mem.indexOfScalar(u8, f, '/') != null) continue;
+                try c.at(id, "broken-link", .@"error", "points at an id that is not on the page", try c.tidy(written));
+                continue;
+            }
+            if (!external and !u.sameOrigin(&p.url)) continue;
+            if (asks.items.len >= limits.max_links) continue;
+            const full = try u.requestString(c.a);
+            if ((try known.getOrPut(c.a, full)).found_existing) continue;
+            try asks.append(c.a, .{ .url = full, .kind = .document });
+            try why.append(c.a, .{ .node = id, .rule = if (script) "missing-script" else "broken-link" });
+        }
+        const got = try s.all(c.a, asks.items);
+        for (asks.items, got, why.items) |q, *g, w| {
+            if (g.picture) |*x| x.deinit(s.gpa);
+            const reason = switch (g.result) {
+                .ok => |o| if (o.status < 400) continue else try c.say("HTTP {d}", .{o.status}),
+                // A page too large to load is there all the same.
+                .failed => |f| if (f == .too_large) continue else try c.say("{t}", .{f}),
+            };
+            try c.add(.{ .rule = w.rule, .level = .@"error", .message = try c.say("could not be loaded: {s}", .{reason}), .selector = if (w.node != dom.none) try c.v.selector(w.node) else "", .page_text = try c.tidy(q.url), .box = c.v.rect(w.node), .line = c.v.line(w.node) });
+        }
+    }
+
+    /// The element a sheet or picture was loaded for.
+    fn user(c: *Checker, o: @import("session.zig").Outcome) dom.NodeId {
+        const p = c.v.p;
+        if (o.kind == .image) {
+            var it = p.node_images.iterator();
+            var first = dom.none;
+            while (it.next()) |e| if (std.mem.eql(u8, e.value_ptr.*, o.url)) {
+                first = @min(first, e.key_ptr.*);
+            };
+            return first;
+        }
+        for (p.doc.nodes.items, 0..) |*n, i| if (n.kind == .element and n.tag == .link) {
+            const u = core.url.parse(c.a, p.doc.attr(@intCast(i), "href") orelse continue, &p.base) catch continue;
+            if (std.mem.eql(u8, u.requestString(c.a) catch continue, o.url)) return @intCast(i);
+        };
+        return dom.none;
+    }
+};
+
+fn mix(top: Color, under: Color, alpha: f32) Color {
+    const k = @as(f32, @floatFromInt(top.a)) / 255 * alpha;
+    const f = struct {
+        fn f(a: u8, b: u8, t: f32) u8 {
+            return @intFromFloat(@as(f32, @floatFromInt(a)) * t + @as(f32, @floatFromInt(b)) * (1 - t) + 0.5);
+        }
+    }.f;
+    return .{ .r = f(top.r, under.r, k), .g = f(top.g, under.g, k), .b = f(top.b, under.b, k) };
+}
+
+pub fn contrast(a: Color, b: Color) f32 {
+    const x = a.luminance();
+    const y = b.luminance();
+    return (@max(x, y) + 0.05) / (@min(x, y) + 0.05);
+}
+
+// ---- what zbrowse itself leaves out -----------------------------------------------------------------------
+
+/// Properties with nothing to show in a still picture, or only for people using the page.
+const silent = [_][]const u8{
+    "transition",       "transition-duration", "transition-property", "transition-timing-function", "transition-delay",   "transition-behavior", "cursor",        "pointer-events",
+    "user-select",      "will-change",         "scroll-behavior",     "scroll-margin",              "scroll-margin-top",  "scroll-padding",      "scroll-padding-top", "scroll-snap-type",
+    "scroll-snap-align", "scrollbar-width",    "scrollbar-color",     "scrollbar-gutter",           "overscroll-behavior", "overscroll-behavior-y", "overscroll-behavior-x", "touch-action",
+    "appearance",       "accent-color",        "caret-color",         "text-rendering",             "font-synthesis",     "font-optical-sizing", "font-feature-settings", "font-variant-ligatures",
+    "font-variant-numeric", "font-kerning",    "print-color-adjust",  "color-adjust",               "page-break-inside",  "page-break-after",    "page-break-before", "break-inside",
+    "break-after",      "break-before",        "contain",             "content-visibility",         "isolation",          "resize",              "outline-offset",  "outline-width",
+    "outline-color",    "orphans",             "widows",              "speak",                      "size-adjust",        "text-size-adjust",    "hanging-punctuation", "container-type",
+    "container-name",   "container",           "contain-intrinsic-size", "view-transition-name",    "forced-color-adjust", "field-sizing",       "interpolate-size", "text-underline-position",
+    "animation-delay",  "animation-duration",  "animation-iteration-count", "animation-timing-function", "animation-direction", "animation-play-state", "backface-visibility", "perspective",
+    "transform-origin", "transform-style",     "unicode-bidi",        "overflow-anchor",            "zoom",               "tab-size",            "font-display",    "text-wrap-style",
+};
+
+const effects = [_]struct { []const u8, []const u8 }{
+    .{ "transform", "not turned, scaled or skewed" },          .{ "filter", "no blur, brightness or other filter" },
+    .{ "backdrop-filter", "what is behind is not blurred" },   .{ "animation", "drawn as before the animation starts" },
+    .{ "animation-name", "drawn as before the animation starts" }, .{ "clip-path", "not cut to shape" },
+    .{ "columns", "drawn in one column" },                     .{ "column-count", "drawn in one column" },
+    .{ "column-width", "drawn in one column" },                .{ "text-shadow", "no shadow" },
+    .{ "box-shadow", "inner shadows are not drawn" },          .{ "mix-blend-mode", "drawn without blending" },
+    .{ "background-clip", "the background is not cut to the text or box" }, .{ "background-attachment", "the background scrolls" },
+    .{ "background", "the background was not understood" },    .{ "object-position", "pictures are centred" },
+    .{ "writing-mode", "text runs left to right" },            .{ "direction", "text runs left to right" },
+    .{ "hyphens", "words are not hyphenated" },                .{ "translate", "not moved" },
+    .{ "rotate", "not turned" },                               .{ "scale", "not scaled" },
+    .{ "-webkit-line-clamp", "all lines are shown" },          .{ "line-clamp", "all lines are shown" },
+    .{ "text-decoration-style", "lines are straight" },        .{ "text-decoration-thickness", "lines have the usual thickness" },
+    .{ "text-underline-offset", "underlines sit at the usual height" }, .{ "font-stretch", "normal width" },
+    .{ "font-variation-settings", "not applied" },             .{ "border-image", "drawn as a plain border" },
+    .{ "shape-outside", "text runs around the box, not the shape" }, .{ "background-blend-mode", "drawn without blending" },
+    .{ "background-origin", "placed from the padding box" },   .{ "mask-size", "masks are not drawn" },
+};
+
+pub fn gaps(a: Allocator, v: *const View, s: *const Session) ![]const Gap {
+    const p = v.p;
+    var out: std.ArrayList(Gap) = .empty;
+    var it = p.styles.gaps.iterator();
+    outer: while (it.next()) |e| {
+        const name = e.key_ptr.*;
+        const g = e.value_ptr;
+        for (silent) |x| if (std.mem.eql(u8, x, name)) continue :outer;
+        // A value that changes nothing leaves no gap.
+        const raw = std.mem.trim(u8, g.value, " ");
+        inline for (.{ "none", "normal", "auto", "initial", "inherit", "unset", "0", "running" }) |n| if (std.ascii.eqlIgnoreCase(raw, n)) continue :outer;
+        const effect: ?[]const u8 = for (effects) |x| {
+            if (std.mem.eql(u8, x[0], name)) break x[1];
+        } else null;
+        if (effect == null and name[0] == '-') continue;
+        const known = effect != null or core.props.isKnown(name);
+        try out.append(a, .{
+            .what = if (known) try std.fmt.allocPrint(a, "css {s}", .{name}) else "css property zbrowse does not know",
+            .effect = effect orelse if (known) "this value is not supported, so it was ignored" else "ignored; if no browser knows it either, it is a typing error",
+            .count = g.count,
+            .selector = try v.selector(g.node),
+            .page_text = if (known) g.value else try std.fmt.allocPrint(a, "{s}: {s}", .{ name, g.value }),
+        });
+    }
+    if (p.uses_has) try out.append(a, .{ .what = "css :has()", .effect = "rules that use it never apply", .count = 1 });
+    if (p.uses_container) try out.append(a, .{ .what = "css @container", .effect = "size queries are answered with the window's size", .count = 1 });
+    if (p.font_faces.len > 0) try out.append(a, .{ .what = "web fonts", .effect = "text is set in Inter, Liberation Serif or JetBrains Mono, so widths and line breaks differ a little", .count = p.font_faces.len, .page_text = p.font_faces[0].family });
+    var svgs: usize = 0;
+    var first = dom.none;
+    var masked: usize = 0;
+    var masked_first = dom.none;
+    for (p.doc.nodes.items, 0..) |*n, i| {
+        if (n.kind != .element) continue;
+        const r = v.rects[i];
+        if (n.ns == .svg and std.mem.eql(u8, n.data, "svg") and r.w > 0 and r.h > 0) {
+            svgs += 1;
+            first = @min(first, @as(dom.NodeId, @intCast(i)));
+        }
+        if (p.styles.of[i]) |x| if (x.masked and r.w > 0 and r.h > 0) {
+            masked += 1;
+            masked_first = @min(masked_first, @as(dom.NodeId, @intCast(i)));
+        };
+    }
+    if (svgs > 0) try out.append(a, .{ .what = "inline svg", .effect = "left blank, at the right size", .count = svgs, .selector = try v.selector(first) });
+    if (masked > 0) try out.append(a, .{ .what = "css mask", .effect = "elements drawn through a mask are left out, usually icons", .count = masked, .selector = try v.selector(masked_first) });
+    var undrawn: usize = 0;
+    var example: []const u8 = "";
+    for (s.outcomes.items) |o| if (o.undrawn) {
+        undrawn += 1;
+        if (example.len == 0) example = o.url;
+    };
+    if (undrawn > 0) try out.append(a, .{ .what = "picture format", .effect = "loaded but not drawn; only PNG, JPEG and GIF are, not SVG, WebP or AVIF", .count = undrawn, .page_text = example });
+    var boxes: usize = 0;
+    var sample: []const u8 = "";
+    for (p.display.items) |*i| if (i.kind == .text) {
+        var t = core.text.Iterator.init(p.fonts, i.kind.text.font, 16, i.kind.text.s, 0);
+        while (t.next()) |g| if (g.g.gid == 0) {
+            boxes += 1;
+            if (sample.len == 0) sample = i.kind.text.s;
+        };
+    };
+    if (boxes > 0) try out.append(a, .{ .what = "characters without a glyph", .effect = "drawn as empty boxes; emoji and most non-European scripts", .count = boxes, .page_text = sample });
+    if (p.unsupported_encoding) |e| try out.append(a, .{ .what = "text encoding", .effect = "read as windows-1252, so letters are wrong", .count = 1, .page_text = e });
+    // Content that waits for a script or an animation to fade it in.
+    var faded: usize = 0;
+    var faded_first = dom.none;
+    for (p.doc.nodes.items, 0..) |*n, i| if (n.kind == .element) if (p.styles.of[i]) |x| if (x.opacity <= 0.05 and v.rects[i].w > 50 and v.rects[i].h > 10) {
+        faded += 1;
+        faded_first = @min(faded_first, @as(dom.NodeId, @intCast(i)));
+    };
+    if (faded > 0) try out.append(a, .{ .what = "content at opacity 0", .effect = "not visible in the picture; usually faded in by an animation or script", .count = faded, .selector = try v.selector(faded_first) });
+    return out.items;
+}

@@ -12,6 +12,7 @@ const fetch = @import("../net/fetch.zig");
 const pages = @import("pages.zig");
 const Field = @import("field.zig").Field;
 const textindex = @import("textindex.zig");
+const onBigStack = @import("../bigstack.zig").run;
 const Loader = loader_mod.Loader;
 const Page = core.page.Page;
 const Color = core.values.Color;
@@ -1283,19 +1284,3 @@ pub const Browser = struct {
         _ = p.text(b.findButton(2).x + 36, base, words, 13, false, if (b.matches.len == 0) t.danger else t.dim);
     }
 };
-
-/// Run `f` on a thread with room for the deepest page the parser lets through.
-fn onBigStack(comptime f: anytype, args: anytype) @TypeOf(@call(.auto, f, args)) {
-    const R = @TypeOf(@call(.auto, f, args));
-    const Job = struct {
-        args: @TypeOf(args),
-        result: R = undefined,
-        fn run(j: *@This()) void {
-            j.result = @call(.auto, f, j.args);
-        }
-    };
-    var j: Job = .{ .args = args };
-    const t = std.Thread.spawn(.{ .stack_size = 64 << 20 }, Job.run, .{&j}) catch return error.OutOfMemory;
-    t.join();
-    return j.result;
-}

@@ -35,7 +35,7 @@ pub const Kw = enum(u8) {
     // flex and grid
     row, row_reverse, column, column_reverse, wrap_reverse, dense,
     // backgrounds and images
-    repeat, repeat_x, repeat_y, no_repeat, cover, contain, fill, scale_down,
+    ellipsis, repeat, repeat_x, repeat_y, no_repeat, cover, contain, fill, scale_down,
 
     const by_name = blk: {
         @setEvalBranchQuota(60000);
@@ -81,7 +81,7 @@ pub const Prop = enum(u8) {
     justify_content, align_items, align_self, align_content, justify_items, justify_self, order, row_gap, column_gap,
     grid_template_columns, grid_template_rows, grid_template_areas, grid_auto_flow, grid_auto_rows,
     grid_row_start, grid_row_end, grid_column_start, grid_column_end,
-    object_fit, outline_style, mask_image,
+    object_fit, outline_style, mask_image, box_shadow, translate, text_overflow,
 
     pub fn inherited(p: Prop) bool {
         return switch (p) {
@@ -119,6 +119,9 @@ pub const ContentItem = union(enum) {
     url: []const u8,
 };
 
+/// An outer `box-shadow`.
+pub const Shadow = struct { x: values.Dim, y: values.Dim, blur: values.Dim = .{ .v = 0 }, spread: values.Dim = .{ .v = 0 }, color: values.ColorValue = .current };
+
 pub const CounterOp = struct { name: []const u8, value: i32 };
 
 pub const Track = struct {
@@ -152,6 +155,9 @@ pub const Value = union(enum) {
     /// Bits of `Decoration`.
     decoration: u8,
     string: []const u8,
+    shadows: []const Shadow,
+    /// How far `transform: translate()` moves the box.
+    move: [2]*const Value,
 };
 
 pub const decoration = struct {
@@ -161,7 +167,8 @@ pub const decoration = struct {
 };
 
 pub const Decl = struct {
-    pub const Kind = enum { value, custom, unresolved };
+    /// `gap`: a declaration this engine does not act on, kept so that it can be reported.
+    pub const Kind = enum { value, custom, unresolved, gap };
 
     kind: Kind = .value,
     important: bool = false,
@@ -255,7 +262,8 @@ const singles = std.StaticStringMap(Prop).initComptime(.{
     .{ "word-wrap", .overflow_wrap },                    .{ "grid-row-gap", .row_gap },
     .{ "grid-column-gap", .column_gap },                 .{ "font-variant-caps", .font_variant },
     .{ "text-wrap", .white_space },                      .{ "text-wrap-mode", .white_space },
-    .{ "-webkit-mask-image", .mask_image }, .{ "-webkit-box-sizing", .box_sizing },              .{ "-moz-box-sizing", .box_sizing },
+    .{ "transform", .translate },                        .{ "-webkit-transform", .translate },
+    .{ "-webkit-box-shadow", .box_shadow },              .{ "-webkit-mask-image", .mask_image }, .{ "-webkit-box-sizing", .box_sizing },              .{ "-moz-box-sizing", .box_sizing },
 });
 
 const own_names = blk: {
@@ -277,7 +285,7 @@ fn propOf(name: []const u8) ?Prop {
     const p = own_names.get(name) orelse return singles.get(name);
     return switch (p) {
         // Internal names, set only through `clip`, `overflow` and friends.
-        .clip_hidden, .background_position_x, .background_position_y, .border_spacing_x, .border_spacing_y => null,
+        .clip_hidden, .translate, .background_position_x, .background_position_y, .border_spacing_x, .border_spacing_y => null,
         else => p,
     };
 }
@@ -299,6 +307,13 @@ fn parseInner(o: *Out, name_in: []const u8, toks: []const Token) Allocator.Error
         return true;
     }
     return shorthand(o, name, toks);
+}
+
+/// Whether some value of this property is acted on.
+pub fn isKnown(name: []const u8) bool {
+    if (propOf(name) != null) return true;
+    inline for (.{ "margin", "padding", "inset", "border", "border-width", "border-style", "border-color", "border-radius", "overflow", "background-position", "font", "list-style", "text-decoration", "flex", "flex-flow", "gap", "grid-template", "grid", "grid-area", "grid-row", "grid-column", "clip", "mask", "place-items", "place-content", "place-self" }) |n| if (std.mem.eql(u8, name, n)) return true;
+    return false;
 }
 
 /// Keywords a property accepts, beside what its type allows.
@@ -339,6 +354,7 @@ fn keywords(p: Prop) []const Kw {
         .justify_content, .align_content => &.{ .normal, .start, .end, .flex_start, .flex_end, .left, .right, .center, .space_between, .space_around, .space_evenly, .stretch, .baseline },
         .align_items, .justify_items => &.{ .normal, .start, .end, .flex_start, .flex_end, .self_start, .self_end, .left, .right, .center, .baseline, .stretch },
         .align_self, .justify_self => &.{ .auto, .normal, .start, .end, .flex_start, .flex_end, .self_start, .self_end, .left, .right, .center, .baseline, .stretch },
+        .text_overflow => &.{ .clip, .ellipsis },
         .object_fit => &.{ .fill, .contain, .cover, .none, .scale_down },
         else => &.{},
     };
@@ -503,6 +519,8 @@ fn longhand(c: Context, p: Prop, r: *Reader) Allocator.Error!?Value {
             return v;
         },
         .content => return content(c, r),
+        .box_shadow => return shadows(c, r),
+        .translate => return translation(c, r),
         .counter_reset, .counter_increment => {
             var ops: std.ArrayList(CounterOp) = .empty;
             if (keyword(r, &.{.none}) != null) return .{ .counters = &.{} };
@@ -724,6 +742,72 @@ fn content(c: Context, r: *Reader) Allocator.Error!?Value {
         }
     }
     return .{ .content = out.items };
+}
+
+fn shadows(c: Context, r: *Reader) Allocator.Error!?Value {
+    if (keyword(r, &.{.none}) != null) return .{ .shadows = &.{} };
+    var out: std.ArrayList(Shadow) = .empty;
+    while (r.untilComma()) |piece| {
+        if (out.items.len >= 8) return null;
+        var p: Reader = .{ .toks = piece };
+        var d: [4]values.Dim = @splat(.{ .v = 0 });
+        var n: usize = 0;
+        var s: Shadow = undefined;
+        s.color = .current;
+        var inner = false;
+        while (p.peek()) |t| {
+            if (t.isIdent("inset")) {
+                inner = true;
+                p.i += 1;
+            } else if (n < 4) {
+                if (try length(c, &p, .{ .neg = true, .pct = false })) |v| {
+                    if (v != .dim) return null;
+                    d[n] = v.dim;
+                    n += 1;
+                } else s.color = values.parseColor(&p, c.dark, 0) orelse return null;
+            } else s.color = values.parseColor(&p, c.dark, 0) orelse return null;
+        }
+        if (n < 2 or d[2].v < 0) return null;
+        // Shadows inside a box are not drawn; saying so is better than a wrong picture.
+        if (inner) return null;
+        s.x = d[0];
+        s.y = d[1];
+        s.blur = d[2];
+        s.spread = d[3];
+        try out.append(c.arena, s);
+    }
+    return .{ .shadows = out.items };
+}
+
+/// `transform` when it only moves the box. Turning and scaling are not supported.
+fn translation(c: Context, r: *Reader) Allocator.Error!?Value {
+    const zero = try c.arena.create(Value);
+    zero.* = .{ .dim = .{ .v = 0 } };
+    var out: [2]*const Value = .{ zero, zero };
+    if (keyword(r, &.{.none}) != null) return .{ .move = out };
+    var moved = false;
+    while (r.next()) |t| {
+        if (t.kind != .function) return null;
+        var in: Reader = .{ .toks = r.args() };
+        const x_only = eq(t.text, "translatex");
+        const y_only = eq(t.text, "translatey");
+        if (eq(t.text, "translate") or eq(t.text, "translate3d") or x_only or y_only) {
+            if (moved) return null;
+            moved = true;
+            for (0..2) |i| {
+                const v = try length(c, &in, .{ .neg = true }) orelse break;
+                const keep = try c.arena.create(Value);
+                keep.* = v;
+                out[if (y_only) 1 else i] = keep;
+                if (!in.eat(.comma)) break;
+            }
+        } else if (std.ascii.startsWithIgnoreCase(t.text, "scale") or std.ascii.startsWithIgnoreCase(t.text, "rotate")) {
+            // Written out in full by some tools: `scale(1)`, `rotate(0deg)`.
+            const same: f64 = if (std.ascii.startsWithIgnoreCase(t.text, "scale")) 1 else 0;
+            while (in.next()) |x| if (x.kind != .comma and x.num != same) return null;
+        } else if (!eq(t.text, "translatez")) return null;
+    }
+    return .{ .move = out };
 }
 
 fn trackSize(c: Context, r: *Reader) Allocator.Error!?Track.Size {
@@ -1094,6 +1178,7 @@ fn shorthand(o: *Out, name: []const u8, toks: []const Token) Allocator.Error!boo
             // Only the forms pages use to hide text from sight: an empty rectangle or an inset
             // of half the box or more.
             const hides = clipsAway(toks);
+            if (!hides and g == null and !(toks.len == 1 and (toks[0].isIdent("none") or toks[0].isIdent("auto")))) return false;
             try o.put(.clip_hidden, .{ .num = if (hides) 1 else 0 });
             return true;
         },

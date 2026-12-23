@@ -250,6 +250,12 @@ test "flex columns, and a stretched row centring what is in it" {
     });
 }
 
+test "a flex container's min-height counts when its items are centred" {
+    try check("<div id=f><div id=a>a</div><div id=b>b</div></div>", "#f { display: flex; align-items: center; min-height: 60px } #b { align-self: stretch }", 60, .{
+        .{ "f", .{ 0, 0, 60, 60 } }, .{ "a", .{ 0, 20, 6, 20 } }, .{ "b", .{ 6, 0, 6, 60 } },
+    });
+}
+
 test "grid: tracks, areas, spans, automatic placement" {
     try check("<div id=g><div id=a>a</div><div id=b>b</div><div id=c>c</div><div id=d>d</div></div>",
         \\#g { display: grid; grid-template-columns: 50px 1fr 2fr; column-gap: 10px; row-gap: 5px } #c { grid-column: span 2 }

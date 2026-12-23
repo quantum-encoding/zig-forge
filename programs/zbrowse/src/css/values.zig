@@ -29,6 +29,9 @@ pub const LengthContext = struct {
     em: f32 = 16,
     rem: f32 = 16,
     line_height: f32 = 19.2,
+    /// Width of a zero and height of an x, in ems.
+    zero: f32 = 0.5,
+    x_height: f32 = 0.5,
     vw: f32 = 1000,
     vh: f32 = 800,
 };
@@ -126,7 +129,8 @@ pub fn dimToPx(d: Dim, c: LengthContext) f32 {
         .pct => 0,
         .em => d.v * c.em,
         .rem => d.v * c.rem,
-        .ex, .ch => d.v * c.em * 0.5,
+        .ex => d.v * c.em * c.x_height,
+        .ch => d.v * c.em * c.zero,
         .lh, .rlh => d.v * c.line_height,
         .vw => d.v * c.vw / 100,
         .vh => d.v * c.vh / 100,

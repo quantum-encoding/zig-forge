@@ -65,6 +65,8 @@ pub const Request = struct {
     kind: Kind = .document,
     /// The user typed or chose this address, so it may be on the local network.
     trusted: bool = false,
+    /// With `trusted`: only this origin may be on the local network, whatever a redirect says.
+    origin: ?*const Url = null,
     /// The page asking was loaded over https; what it embeds must be too.
     secure_parent: bool = false,
     /// Ask the server again, whatever the cache holds.
@@ -186,7 +188,7 @@ pub const Fetcher = struct {
             f.client.address_policy = .public_only;
             var res = f.once(address, r, left, hops == 0) catch |e| blk: {
                 if (e != error.SsrfBlocked) return e;
-                if (!trusted) return .{ .failed = .private_address };
+                if (!trusted or (r.origin != null and !u.sameOrigin(r.origin.?))) return .{ .failed = .private_address };
                 f.client.address_policy = .default;
                 local = true;
                 break :blk try f.once(address, r, left, hops == 0);

@@ -166,8 +166,20 @@ const Parser = struct {
                     continue;
                 }
             }
+            if (t == .start_tag) if (t.start_tag.repeated) |name| try p.doc.problem(.{ .kind = .repeated_attribute, .name = name, .pos = t.start_tag.pos });
             try p.dispatch(t);
         }
+    }
+
+    fn stray(p: *Parser, s: *const TagToken) Error!void {
+        try p.doc.problem(.{ .kind = .stray_end_tag, .name = s.name, .pos = s.pos });
+    }
+
+    /// Note when `</s>` closes elements still open inside it.
+    fn closing(p: *Parser, s: *const TagToken) Error!void {
+        const n = p.node(p.current());
+        if (sameName(n, s) or (isHeading(s.tag) and n.ns == .html and isHeading(n.tag))) return;
+        try p.doc.problem(.{ .kind = .misnested, .name = n.data, .other = s.name, .pos = n.pos });
     }
 
     // ---- small helpers -----------------------------------------------------------------------
@@ -367,7 +379,7 @@ const Parser = struct {
 
     fn createElement(p: *Parser, ns: Ns, t: *const TagToken) Error!NodeId {
         const content: NodeId = if (ns == .html and t.tag == .template) try p.doc.create(.{ .kind = .fragment }) else none;
-        return p.doc.create(.{ .kind = .element, .ns = ns, .tag = t.tag, .data = t.name, .attrs = t.attrs, .content = content });
+        return p.doc.create(.{ .kind = .element, .ns = ns, .tag = t.tag, .data = t.name, .attrs = t.attrs, .content = content, .pos = t.pos });
     }
 
     fn insertElement(p: *Parser, ns: Ns, t: *const TagToken) Error!NodeId {
@@ -476,7 +488,7 @@ const Parser = struct {
 
     fn cloneOf(p: *Parser, id: NodeId) Error!NodeId {
         const n = p.node(id).*;
-        return p.createElement(.html, &.{ .name = n.data, .tag = n.tag, .attrs = n.attrs });
+        return p.createElement(.html, &.{ .name = n.data, .tag = n.tag, .attrs = n.attrs, .pos = n.pos });
     }
 
     fn reconstruct(p: *Parser) Error!void {
@@ -675,6 +687,7 @@ const Parser = struct {
             else => {},
         }
         p.doc.quirks = .quirks;
+        if (p.context == none) try p.doc.problem(.{ .kind = .no_doctype });
         try p.switchAndReprocess(.before_html, t);
     }
 
@@ -870,6 +883,13 @@ const Parser = struct {
             .doctype => {},
             .eof => {
                 if (p.template_modes.items.len > 0) return p.modeInTemplate(t);
+                for (p.stack.items) |id| {
+                    const n = p.node(id);
+                    switch (n.tag) {
+                        .dd, .dt, .li, .optgroup, .option, .p, .rb, .rp, .rt, .rtc, .tbody, .td, .tfoot, .th, .thead, .tr, .body, .html => {},
+                        else => try p.doc.problem(.{ .kind = .unclosed, .name = n.data, .pos = n.pos }),
+                    }
+                }
                 p.stopped = true;
             },
             .start_tag => |*s| try p.bodyStart(t, s),
@@ -911,7 +931,7 @@ const Parser = struct {
             },
             .form => {
                 const in_template = p.inTemplate();
-                if (p.form != none and !in_template) return;
+                if (p.form != none and !in_template) return p.doc.problem(.{ .kind = .nested_form, .name = "form", .pos = s.pos });
                 p.closePInButtonScope();
                 const id = try p.insertHtml(s);
                 if (!in_template) p.form = id;
@@ -954,6 +974,7 @@ const Parser = struct {
                     const e = p.formatting.items[i];
                     if (e == none) break;
                     if (p.node(e).tag != .a) continue;
+                    try p.doc.problem(.{ .kind = .nested_link, .name = "a", .pos = s.pos });
                     try p.adoptionAgency(s);
                     if (p.formattingIndex(e)) |k| _ = p.formatting.orderedRemove(k);
                     p.removeFromStack(e);
@@ -1082,8 +1103,9 @@ const Parser = struct {
                 if (s.tag == .html) try p.process(t);
             },
             .address, .article, .aside, .blockquote, .button, .center, .details, .dialog, .dir, .div, .dl, .fieldset, .figcaption, .figure, .footer, .header, .hgroup, .listing, .main, .menu, .nav, .ol, .pre, .search, .section, .select, .summary, .ul => {
-                if (!p.inScope(s.tag, .default)) return;
+                if (!p.inScope(s.tag, .default)) return p.stray(s);
                 p.generateImplied(.other);
+                try p.closing(s);
                 p.popUntil(s.tag);
             },
             .form => if (!p.inTemplate()) {
@@ -1098,25 +1120,31 @@ const Parser = struct {
                 p.popUntil(.form);
             },
             .p => {
-                if (!p.inScope(.p, .button)) _ = try p.insertNamed(.p);
+                if (!p.inScope(.p, .button)) {
+                    try p.doc.problem(.{ .kind = .end_p_without_p, .name = "p", .pos = s.pos });
+                    _ = try p.insertNamed(.p);
+                }
                 p.closeP();
             },
             .li => {
-                if (!p.inScope(.li, .list_item)) return;
+                if (!p.inScope(.li, .list_item)) return p.stray(s);
                 p.generateImplied(.li);
+                try p.closing(s);
                 p.popUntil(.li);
             },
             .dd, .dt => {
-                if (!p.inScope(s.tag, .default)) return;
+                if (!p.inScope(s.tag, .default)) return p.stray(s);
                 p.generateImplied(s.tag);
+                try p.closing(s);
                 p.popUntil(s.tag);
             },
             .h1, .h2, .h3, .h4, .h5, .h6 => {
                 const any = inline for (.{ .h1, .h2, .h3, .h4, .h5, .h6 }) |h| {
                     if (p.inScope(h, .default)) break true;
                 } else false;
-                if (!any) return;
+                if (!any) return p.stray(s);
                 p.generateImplied(.other);
+                try p.closing(s);
                 while (p.stack.items.len > 1) {
                     const n = p.node(p.current());
                     const hit = n.ns == .html and isHeading(n.tag);
@@ -1135,11 +1163,11 @@ const Parser = struct {
                 const br: TagToken = .{ .name = "br", .tag = .br };
                 try p.bodyStart(.{ .start_tag = br }, &br);
             },
-            else => p.anyOtherEndTag(s),
+            else => try p.anyOtherEndTag(s),
         }
     }
 
-    fn anyOtherEndTag(p: *Parser, s: *const TagToken) void {
+    fn anyOtherEndTag(p: *Parser, s: *const TagToken) Error!void {
         var i = p.stack.items.len;
         while (i > 0) {
             i -= 1;
@@ -1148,9 +1176,10 @@ const Parser = struct {
             if (sameName(n, s)) {
                 // An element outside the `Tag` list never has an implied end tag.
                 p.generateImplied(if (s.tag == .other) .html else s.tag);
+                try p.closing(s);
                 return p.popUntilNode(id);
             }
-            if (isSpecial(n)) return;
+            if (isSpecial(n)) return p.stray(s);
         }
     }
 
@@ -1271,6 +1300,7 @@ const Parser = struct {
         if (allSpace(p.table_text.items)) {
             try p.insertText(p.table_text.items);
         } else {
+            try p.doc.problem(.{ .kind = .text_in_table, .name = p.node(p.current()).data, .pos = p.node(p.current()).pos });
             try p.fostered(.{ .chars = p.table_text.items });
         }
         p.table_text.clearRetainingCapacity();

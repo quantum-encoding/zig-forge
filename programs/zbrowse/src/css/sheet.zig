@@ -56,6 +56,11 @@ pub const Rules = struct {
     order: u32 = 0,
     /// A rule set `color-scheme` to something with `dark` in it.
     dark_scheme: bool = false,
+    font_faces: std.ArrayList(FontFace) = .empty,
+    uses_has: bool = false,
+    uses_container: bool = false,
+
+    pub const FontFace = struct { family: []const u8, url: ?[]const u8 };
 
     pub fn init(arena: Allocator, gpa: Allocator, env: Env) Rules {
         return .{ .arena = arena, .gpa = gpa, .env = env };
@@ -184,6 +189,9 @@ const Parser = struct {
     fn styleRule(p: *Parser, prelude: []const Token, body: []const Token, scope: Scope, depth: usize) Allocator.Error!void {
         if (depth > limits.max_nesting) return;
         const sp: selector.Parser = .{ .arena = p.rules.arena, .parent = scope.parent };
+        for (prelude) |t| if (t.kind == .function and eq(t.text, "has")) {
+            p.rules.uses_has = true;
+        };
         const sels = try sp.list(prelude, scope.parent != null, 0) orelse return;
         var inner = scope;
         inner.parent = sels;
@@ -279,7 +287,8 @@ const Parser = struct {
         }
         var c = p.ctx();
         c.unitless = p.quirks and quirkyLength(name);
-        _ = try props.parse(c, name, v, important, out);
+        if (!try props.parse(c, name, v, important, out))
+            try out.append(a, .{ .kind = .gap, .name = try std.ascii.allocLowerString(a, name), .raw = raw, .important = important });
     }
 
     fn atRule(p: *Parser, toks: []const Token, start: usize, scope: Scope, depth: usize, decls: ?*std.ArrayList(props.Decl)) Allocator.Error!usize {
@@ -300,7 +309,11 @@ const Parser = struct {
             if (!has_block or !mediaList(prelude, p.rules.env)) return next;
         } else if (eq(name, "supports")) {
             if (!has_block or !try p.supports(prelude, 0)) return next;
+        } else if (eq(name, "font-face")) {
+            if (has_block) try p.fontFace(body);
+            return next;
         } else if (eq(name, "container")) {
+            p.rules.uses_container = true;
             // Size queries are answered with the viewport, the nearest thing known here.
             if (!has_block or !containerQuery(prelude, p.rules.env)) return next;
         } else if (eq(name, "layer")) {
@@ -334,6 +347,22 @@ const Parser = struct {
             } else try p.block(body, out, inner, depth + 1);
         } else if (scope.parent == null) try p.rules_(body, inner, depth + 1);
         return next;
+    }
+
+    fn fontFace(p: *Parser, body: []const Token) Allocator.Error!void {
+        if (p.rules.font_faces.items.len >= 64) return;
+        var face: Rules.FontFace = .{ .family = "", .url = null };
+        for (body, 0..) |t, i| {
+            if (t.isIdent("font-family")) {
+                for (body[i + 1 ..]) |x| if (x.kind == .string or x.kind == .ident) {
+                    face.family = x.text;
+                    break;
+                };
+            }
+            if (face.url == null and t.kind == .url) face.url = t.text;
+            if (face.url == null and t.kind == .function and eq(t.text, "url") and i + 1 < body.len and body[i + 1].kind == .string) face.url = body[i + 1].text;
+        }
+        try p.rules.font_faces.append(p.rules.arena, face);
     }
 
     fn import(p: *Parser, prelude: []const Token) Allocator.Error!void {
@@ -673,7 +702,9 @@ test "rules survive broken neighbours" {
     try testing.expectEqualStrings("more.css", r.imports.items[0].url);
     // p, b, i, u, em
     try testing.expectEqual(@as(usize, 5), r.list.items.len);
-    try testing.expectEqual(@as(usize, 5), r.list.items[0].decls.len);
+    // Color and four margins, and the two that are kept only to be reported.
+    try testing.expectEqual(@as(usize, 7), r.list.items[0].decls.len);
+    try testing.expectEqual(props.Decl.Kind.gap, r.list.items[0].decls[1].kind);
     try testing.expect(r.list.items[1].decls[0].important);
     try testing.expectEqual(@as(u8, 3), r.list.items[4].decls[0].value.color.rgba.b);
 }

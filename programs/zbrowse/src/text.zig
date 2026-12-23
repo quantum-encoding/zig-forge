@@ -28,6 +28,16 @@ pub fn familyOf(names: []const []const u8) Family {
     return .serif;
 }
 
+/// Width of `0` and height of `x` in the regular font of a family, in ems, for the units `ch`
+/// and `ex`.
+pub fn unitsOf(f: Family) struct { zero: f32, x: f32 } {
+    return switch (f) {
+        .serif => .{ .zero = 0.5, .x = 0.459 },
+        .sans => .{ .zero = 0.6303, .x = 0.546 },
+        .mono => .{ .zero = 0.6, .x = 0.55 },
+    };
+}
+
 fn known(n: []const u8) ?Family {
     const exact = .{
         .{ "serif", .serif },                .{ "ui-serif", .serif },         .{ "times", .serif },                 .{ "times new roman", .serif },
@@ -441,6 +451,9 @@ test "widths, kerning and fallback" {
     // Monospace never kerns.
     const mono = fontId(.mono, false, false);
     try testing.expectApproxEqAbs(4 * f.width(mono, 10, "A", 0), f.width(mono, 10, "AVA.", 0), 0.001);
+    inline for (.{ Family.serif, Family.sans, Family.mono }) |k| {
+        try testing.expectApproxEqAbs(unitsOf(k).zero * 1000, f.width(fontId(k, false, false), 1000, "0", 0), 1);
+    }
     // A zero-width space and a soft hyphen take no room.
     try testing.expectApproxEqAbs(f.width(mono, 10, "ab", 0), f.width(mono, 10, "a\u{200B}\u{AD}b", 0), 0.001);
     // The command-key sign is not in the serif font.
