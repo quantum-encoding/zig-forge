@@ -16,11 +16,11 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
 
     var stdout_buffer: [4096]u8 = undefined;
-    var stdout_writer = Io.File.stdout().writer(io, &stdout_buffer);
+    var stdout_writer = Io.File.stdout().writerStreaming(io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
 
     var stderr_buffer: [1024]u8 = undefined;
-    var stderr_writer = Io.File.stderr().writer(io, &stderr_buffer);
+    var stderr_writer = Io.File.stderr().writerStreaming(io, &stderr_buffer);
     const stderr = &stderr_writer.interface;
 
     const args = try init.minimal.args.toSlice(arena);
