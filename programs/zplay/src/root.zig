@@ -21,6 +21,8 @@ pub const audio = @import("audio.zig");
 pub const Soft = @import("soft.zig").Soft;
 pub const Renderer = @import("metal.zig").Renderer;
 
+/// A picture in memory, as `Soft` draws one.
+pub const Surface = @import("zraster").Surface;
 pub const V = math.V;
 pub const Placement = math.Placement;
 pub const Scene = scene.Scene;
@@ -33,6 +35,7 @@ pub const Pose = model.Pose;
 pub const Grid = grid.Grid;
 pub const Ui = ui.Ui;
 pub const Fonts = ui.Fonts;
+pub const Sheet = ui.Sheet;
 
 /// Whichever renderer this run has: Metal if the frame offers it, else the software one.
 pub const Stage = struct {

@@ -429,7 +429,8 @@ vertex Flat flat_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], consta
     float2 c = float2(vid & 1, vid >> 1), p = mix(q.box.xy, q.box.zw, c);
     return { float4(p.x / float(v.size.x) * 2 - 1, 1 - p.y / float(v.size.y) * 2, 0, 1), p, iid };
 }
-fragment float4 flat_fragment(Flat in [[stage_in]], constant Quad *quads [[buffer(0)]], texture2d_array<float> glyphs [[texture(0)]]) {
+fragment float4 flat_fragment(Flat in [[stage_in]], constant Quad *quads [[buffer(0)]], texture2d_array<float> glyphs [[texture(0)]],
+                              texture2d<float> sheet [[texture(1)]]) {
     constant Quad &q = quads[in.id];
     float2 size = q.box.zw - q.box.xy, p = in.p - q.box.xy;
     float4 a = float4(unpack(q.top), float(q.top >> 24) / 255.0), b = float4(unpack(q.bottom), float(q.bottom >> 24) / 255.0);
@@ -446,6 +447,11 @@ fragment float4 flat_fragment(Flat in [[stage_in]], constant Quad *quads [[buffe
         else {
             cover = saturate(0.5 - dist);
             if (q.ring > 0) cover -= saturate(0.5 - (dist + q.ring));
+        }
+        if (q.kind == 2) {
+            constexpr sampler s(coord::pixel, filter::linear, address::clamp_to_edge);
+            // Half a pixel inside, so that neighbours on the sheet stay out.
+            c *= sheet.sample(s, clamp(mix(q.uv.xy, q.uv.zw, p / size), q.uv.xy + 0.5, q.uv.zw - 0.5));
         }
     }
     return float4(c.xyz, c.w * cover);

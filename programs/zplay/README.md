@@ -24,7 +24,7 @@ zig build test                        # units, and the two renderers against eac
 | `glb`, `model` | Models from glTF 2.0 binary files: textured triangles, skins, clips that can be mixed. See below. |
 | `rig` | Characters of rigid parts: clips, cross-fades, short clips on top, and springs. |
 | `motion` | A clock of equal steps, timed cues, particles, camera shake. |
-| `ui` | Panels, rings, soft shadows and text as one list of quads. |
+| `ui` | Panels, rings, soft shadows, text, and pictures from a sheet of your own, as one list of quads. |
 | `synth`, `audio` | Sounds made while loading, and a mixer that CoreAudio pulls from without locks or allocation. |
 | `zwin.pad` | Controllers: sticks, buttons, presses and held steps, read once a frame. |
 | `cpu` (module `zplay_cpu`) | Thread pool, vector lanes and rasterizer, for programs that want no more. |

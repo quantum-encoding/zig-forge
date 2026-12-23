@@ -311,12 +311,35 @@ pub const Soft = struct {
                 const cover = if (q.kind == 1) glyph(u, q, px, py) else shape(q, px, py, w, h);
                 if (cover <= 0) continue;
                 const t = py / h;
-                const a = m.lerp(@floatFromInt(q.top >> 24), @floatFromInt(q.bottom >> 24), t) / 255 * cover;
-                const c = m.mix(color.bytes(@truncate(q.top)), color.bytes(@truncate(q.bottom)), t);
+                var a = m.lerp(@floatFromInt(q.top >> 24), @floatFromInt(q.bottom >> 24), t) / 255 * cover;
+                var c = m.mix(color.bytes(@truncate(q.top)), color.bytes(@truncate(q.bottom)), t);
+                if (q.kind == 2) {
+                    const s = stamp(u.sheet orelse continue, q, px / w, t);
+                    a *= s[3];
+                    c *= s;
+                }
                 const old = color.bytes(@truncate(out.get(@intCast(x), @intCast(y))));
                 out.set(@intCast(x), @intCast(y), pack(m.mix(old, c, a)));
             };
         }
+    }
+    /// The sheet's colour and strength at a part of the way across and down a quad.
+    fn stamp(s: *const ui.Sheet, q: *const ui.Quad, fx: f32, fy: f32) V {
+        const x = std.math.clamp(m.lerp(q.uv[0], q.uv[2], fx), q.uv[0] + 0.5, q.uv[2] - 0.5) - 0.5;
+        const y = std.math.clamp(m.lerp(q.uv[1], q.uv[3], fy), q.uv[1] + 0.5, q.uv[3] - 0.5) - 0.5;
+        const at = struct {
+            fn f(k: *const ui.Sheet, a: f32, b: f32) V {
+                const i: usize = @intFromFloat(std.math.clamp(a, 0, @as(f32, @floatFromInt(k.w - 1))));
+                const j: usize = @intFromFloat(std.math.clamp(b, 0, @as(f32, @floatFromInt(k.h - 1))));
+                const p = k.pixels[j * k.w + i];
+                var o = color.bytes(@truncate(p));
+                o[3] = @as(f32, @floatFromInt(p >> 24)) / 255;
+                return o;
+            }
+        }.f;
+        const i = @floor(x);
+        const j = @floor(y);
+        return m.mix(m.mix(at(s, i, j), at(s, i + 1, j), x - i), m.mix(at(s, i, j + 1), at(s, i + 1, j + 1), x - i), y - j);
     }
     fn glyph(u: *const ui.Ui, q: *const ui.Quad, px: f32, py: f32) f32 {
         const tx: usize = @intFromFloat(q.uv[0] + px);

@@ -85,6 +85,10 @@ pub const Renderer = struct {
     shadow_map: Id,
     glyphs: Id,
     glyphs_drawn: u64 = 0,
+    /// The flat layer's own pictures, and which version of them.
+    sheet: ?Id = null,
+    sheet_size: [2]u32 = .{ 0, 0 },
+    sheet_version: u32 = 0,
     verts: ?mt.Buffer(mesh.Vertex) = null,
     index: ?mt.Buffer(u32) = null,
     extras: ?mt.Buffer(glb.Extra) = null,
@@ -171,6 +175,7 @@ pub const Renderer = struct {
         if (r.verts) |b| b.deinit();
         if (r.index) |b| b.deinit();
         if (r.extras) |b| b.deinit();
+        if (r.sheet) |t| objc.release(t);
         for (r.maps[0..r.n_maps]) |t| objc.release(t);
         for (r.samplers) |row| for (row) |q| objc.release(q);
         inline for (.{ "solid", "glass", "light", "depth_only", "shadow" }) |n| @field(r, n).release();
@@ -330,12 +335,24 @@ pub const Renderer = struct {
                 for (u.fonts.cache.atlas.pages.items, 0..) |q, k| gpu.upload(r.glyphs, k, q.data, ui.atlas_size, ui.atlas_size);
                 r.glyphs_drawn = drawn;
             }
+            if (u.sheet) |q| if (q.version != r.sheet_version or r.sheet == null) {
+                if (r.sheet == null or r.sheet_size[0] != q.w or r.sheet_size[1] != q.h) {
+                    for (&r.slot) |*k| if (k != s) r.settle(k);
+                    if (r.sheet) |t| objc.release(t);
+                    r.sheet = null;
+                    r.sheet = try gpu.texture(r.device, .{ .format = .bgra8, .w = q.w, .h = q.h, .shared = true });
+                    r.sheet_size = .{ q.w, q.h };
+                }
+                gpu.uploadLevel(r.sheet.?, 0, q.pixels, q.w, q.h);
+                r.sheet_version = q.version;
+            };
             @memcpy(s.quads.items[0..u.n], u.quads[0..u.n]);
             pass.use(r.flat);
             pass.vertexBuffer(s.quads.id, 0, 0);
             pass.vertexBuffer(s.view.id, 0, 1);
             pass.fragmentBuffer(s.quads.id, 0, 0);
             pass.fragmentTexture(r.glyphs, 0);
+            pass.fragmentTexture(r.sheet orelse r.white, 1);
             pass.quads(u.n);
         };
         pass.end();
