@@ -4071,6 +4071,7 @@
     "JSON stays valid when a directory cannot be read (deliberate)",
     "in UTF-8, -Q escapes quotes and backslashes and -q hides stray bytes (deliberate)",
     "** in -P and -I means *",
+    "with -l --prune the first of several links to a directory shows it; in tree the order on disk decides",
     "the exit status is 2 for an unreadable directory with --du and --prune too"
    ]
   },

@@ -99,7 +99,7 @@ GAPS = {
     "ztree": ["no HTML (-H), -R, --info, --fromfile, --fromtabfile, --fflinks or --opt-toggle", "names that are not text "
               "become U+FFFD in JSON and XML, where tree's output is broken", "JSON stays valid when a directory cannot be "
               "read (deliberate)", "in UTF-8, -Q escapes quotes and backslashes and -q hides stray bytes (deliberate)",
-              "** in -P and -I means *", "the exit status is 2 for an unreadable directory with --du and --prune too"],
+              "** in -P and -I means *", "with -l --prune the first of several links to a directory shows it; in tree the order on disk decides", "the exit status is 2 for an unreadable directory with --du and --prune too"],
     "zdd": ["seek= by less than one block keeps the bytes it passes over; GNU's empties the file first and loses them "
             "(deliberate)", "conv=noerror stops at a directory, where GNU's reports the same error for ever (deliberate)",
             "nocache drops the whole file from the cache, and only at the end"],

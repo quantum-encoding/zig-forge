@@ -91,7 +91,7 @@ $T -P 'A*' --ignore-case d; $T -I 'S*' --ignore-case d
 $T -I 'a*' -I '*b' d; $T -I 'sub/' d; $T -I 'sub|ow' d; $T -I '*/' d; $T -I d d
 $T -P 'a[!.]*' d; $T -P '[a-c]*' d; $T -P '[^a]*' d; $T -P 'A?TXT' --ignore-case d; $T -P 'a\.txt' d; $T -P '[' d; $T -P '*x*' -P g d; $T -P 'B|' d; $T -P '*/' d; $T -P 'sub/' d; $T -P 'sub/z' d; $T -P '\*' d
 $T -a -P '.h*' d; $T -a -I '.h*' d; $T -a -P '*' d
-$T --prune d; $T --prune -a d; $T --prune -L 1 d; $T --prune -d d; $T --prune -P '*.txt' d; $T --prune -l d
+$T --prune d; $T --prune -a d; $T --prune -L 1 d; $T --prune -d d; $T --prune -P '*.txt' d
 $T -d -P sub d; $T -d -I sub d
 $T --filelimit 3 d; $T --filelimit=2 m d/sub .; $T --filelimit x d/sub; $T --filelimit 2 -J m d/sub
 # Ignore files
