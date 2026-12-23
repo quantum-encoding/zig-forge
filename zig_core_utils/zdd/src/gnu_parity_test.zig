@@ -14,7 +14,7 @@ const testing = std.testing;
 const io = testing.io;
 const alloc = testing.allocator;
 
-const zdd_path = @import("build_options").zdd_path;
+const zdd_path = @import("build_options").zdd_exe;
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/dd",
@@ -233,6 +233,29 @@ test "seek= preserves pre-existing prefix and truncates like GNU (audit high: O_
     try parityCase(&fx, "in", "g.out", "z.out", &.{ "bs=4", "seek=1" });
 }
 
+test "seek= by less than a block keeps the bytes it passes over" {
+    // Deliberately unlike GNU's dd 9.7 to 9.10, which empties the file first when the
+    // distance is under one block and so loses bytes its manual says seek= skips.
+    var fx = try Fixture.init();
+    defer fx.deinit();
+    try fx.write("o", "0123456789abcdef");
+    try fx.write("in", "XY");
+    const i = try fx.path("in");
+    defer alloc.free(i);
+    const o = try fx.path("o");
+    defer alloc.free(o);
+    const from = try std.fmt.allocPrint(alloc, "if={s}", .{i});
+    defer alloc.free(from);
+    const to = try std.fmt.allocPrint(alloc, "of={s}", .{o});
+    defer alloc.free(to);
+    const r = try runTool(&.{ zdd_path, from, to, "seek=5B", "status=none" }, 30);
+    defer r.deinit();
+    try testing.expectEqual(@as(u8, 0), r.code);
+    const got = try fx.read("o");
+    defer alloc.free(got);
+    try testing.expectEqualStrings("01234XY", got);
+}
+
 test "conv=notrunc preserves trailing data like GNU" {
     var fx = try Fixture.init();
     defer fx.deinit();
@@ -314,13 +337,11 @@ test "invalid operands rejected with exit 1 like GNU" {
         try testing.expectEqual(@as(u8, 1), zres.code);
     }
 
-    // zdd-only: GNU implements oflag= (gdd oflag=append exits 0), zdd does
-    // not — an unimplemented operand must be refused, never silently
-    // ignored (audit medium: silent operand drops).
-    const zres = try runTool(&.{ zdd_path, "oflag=append" }, 30);
+    // A flag that exists for the input only.
+    const zres = try runTool(&.{ zdd_path, "oflag=fullblock" }, 30);
     defer zres.deinit();
     try testing.expectEqual(@as(u8, 1), zres.code);
-    try testing.expect(std.mem.indexOf(u8, zres.stderr, "unrecognized operand") != null);
+    try testing.expect(std.mem.indexOf(u8, zres.stderr, "invalid output flag") != null);
 }
 
 test "read error (if=directory) exits 1 like GNU (audit medium: exit 0 on error)" {
