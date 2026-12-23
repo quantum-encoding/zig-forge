@@ -1,42 +1,58 @@
+//! Written by ../lib/convert-build.sh. Links no libc on Linux; see ../GUIDE.md.
 const std = @import("std");
+
+const tool = "zgrep";
+/// A shell script with the comparison tests, for tools that have no Zig ones.
+const script: ?[]const u8 = null;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // macOS has no stable system call interface, so only there libSystem is used.
+    const libc = target.result.os.tag != .linux;
+    const strip = b.option(bool, "strip", "Leave out symbols and debug information") orelse false;
 
+    const core = b.createModule(.{
+        .root_source_file = b.path("../lib/core/core.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = libc,
+        .strip = strip,
+    });
     const exe = b.addExecutable(.{
-        .name = "zgrep",
+        .name = tool,
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
-            .link_libc = true,
+            .link_libc = libc,
+            .strip = strip,
+            .imports = &.{.{ .name = "core", .module = core }},
         }),
     });
-
     b.installArtifact(exe);
 
-    // GNU-parity tests: shell out to the freshly-built zgrep binary and compare
-    // its output against documented GNU/POSIX bytes and the independent BSD grep.
-    const parity_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/gnu_parity_test.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    const run_parity = b.addRunArtifact(parity_tests);
-    // The tests spawn the installed binary (zig-out/bin/zgrep) and read fixtures
-    // relative to the build root, so ensure it is installed first and pass its
-    // resolved path explicitly via ZGREP_BIN.
-    run_parity.step.dependOn(b.getInstallStep());
-    // The binary path reaches the test through build_options (b.getInstallPath is gone in
-    // Zig 0.17); ZGREP_BIN in the environment still overrides it.
-    const parity_opts = b.addOptions();
-    parity_opts.addOptionPath("zgrep_bin", exe.getEmittedBin());
-    parity_tests.root_module.addOptions("build_options", parity_opts);
+    const run = b.addRunArtifact(exe);
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
+    b.step("run", "Run " ++ tool).dependOn(&run.step);
 
-    const test_step = b.step("test", "Run GNU-parity tests");
-    test_step.dependOn(&run_parity.step);
+    // The tests run the built program next to the GNU one and compare results.
+    const step = b.step("test", "Run the GNU comparison tests");
+    if (script) |s| {
+        const c = b.addSystemCommand(&.{"bash"});
+        c.addFileArg(b.path(s));
+        c.addArtifactArg(exe);
+        step.dependOn(&c.step);
+        return;
+    }
+    const options = b.addOptions();
+    options.addOptionPath(tool ++ "_exe", exe.getEmittedBin());
+    const tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/gnu_parity_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    }) });
+    tests.root_module.addOptions("build_options", options);
+    step.dependOn(&b.addRunArtifact(tests).step);
 }

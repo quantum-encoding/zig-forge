@@ -1,6 +1,7 @@
 !ref grep
 !setup
 printf 'hello world\nfoo bar\nHello again\n\nabc123\nfoo.bar\n' > f; printf 'nothing\nfoo\n' > g; mkdir -p d/s; echo foo > d/x; echo foo > d/s/y; echo bar > d/z.c; printf 'bin\0foo\n' > b; : > e; printf 'foo' > n; printf 'foo\nabc\n' > pats
+mkdir q; (cd q; printf 'hello world\nfoo bar\nHello again\n\nabc123\nfoo.bar\n' > f; printf 'nothing\nfoo\n' > g; mkdir -p d/s; echo foo > d/x; echo foo > d/s/y; echo bar > d/z.c; printf 'bin\0foo\n' > b; : > e; printf 'foo' > n; printf 'foo\nabc\n' > pats; printf 'x\377foo\nfoo\nbar\n' > i; printf 'l1\nfoo1\nl3\nl4\nfoo2\nfoo3\nl7\nl8\nl9\nfoo4\nl11\n' > c; printf 'a\0b\nfoo\nzfoo\0foo\nend\n' > b2; ln -s f sl; ln -s nowhere dl; ln -s d ds; printf 'a\nb\0c\nd\0' > z; printf 'foobar barfoo foo\nfoo_x foo-x xfoo\n' > w; printf 'caf\303\251 na\303\257ve\n\303\211t\303\251\nplain\n' > u)
 !end
 $T foo f
 $T foo f g
@@ -124,3 +125,318 @@ $T -i '[A-C]' f
 $T -xv foo g
 $T -lv foo f g e
 $T -R foo d | sort
+# Recorded situations, in q.
+cd q; $T foo b < /dev/null
+cd q; $T -c foo b < /dev/null
+cd q; $T -v foo b < /dev/null
+cd q; $T -vc foo b < /dev/null
+cd q; $T -n foo b2 < /dev/null
+cd q; $T -a -n foo b2 < /dev/null
+cd q; $T -c foo b2 < /dev/null
+cd q; $T -vc foo b2 < /dev/null
+cd q; $T -o foo b2 < /dev/null
+cd q; $T -l foo b < /dev/null
+cd q; $T -L foo b < /dev/null
+cd q; $T -q foo b < /dev/null
+cd q; $T -I foo b < /dev/null
+cd q; $T -Iv foo b < /dev/null
+cd q; $T -L -I foo b < /dev/null
+cd q; $T foo i < /dev/null
+cd q; $T -c foo i < /dev/null
+cd q; $T -n o i < /dev/null
+cd q; $T . i < /dev/null
+cd q; $T -a . i < /dev/null
+cd q; LC_ALL=C.UTF-8 $T foo i
+cd q; LC_ALL=C.UTF-8 $T -n . i
+cd q; LC_ALL=C.UTF-8 $T -c . i
+cd q; LC_ALL=C.UTF-8 $T -v bar i
+cd q; LC_ALL=C.UTF-8 $T bar i
+cd q; LC_ALL=C.UTF-8 $T -o "x." i
+cd q; LC_ALL=C.UTF-8 $T -a . i
+cd q; $T --binary-files=foo x f < /dev/null
+cd q; $T --binary-files=without-match foo b < /dev/null
+cd q; $T -U foo b < /dev/null
+cd q; $T foo b f < /dev/null
+cd q; $T -h foo b f < /dev/null
+cd q; $T -u foo f < /dev/null
+cd q; $T -s foo d nofile < /dev/null
+cd q; $T -C1 foo c < /dev/null
+cd q; $T -A1 foo c < /dev/null
+cd q; $T -B1 foo c < /dev/null
+cd q; $T -n -C1 foo c < /dev/null
+cd q; $T -Hn -C1 foo c < /dev/null
+cd q; $T -b -C1 foo c < /dev/null
+cd q; $T -m2 -A1 foo c < /dev/null
+cd q; $T -m2 -A5 foo c < /dev/null
+cd q; $T -m1 foo c < /dev/null
+cd q; $T -m2 -v foo c < /dev/null
+cd q; $T -c -m2 foo c < /dev/null
+cd q; $T -o -A1 foo c < /dev/null
+cd q; $T -on -C1 foo c < /dev/null
+cd q; $T --group-separator=XX -A0 foo c < /dev/null
+cd q; $T --no-group-separator -A0 foo c < /dev/null
+cd q; $T --group-separator= -A0 foo c < /dev/null
+cd q; $T -1 foo1 c < /dev/null
+cd q; $T -10 foo1 c < /dev/null
+cd q; $T -C1 foo c g < /dev/null
+cd q; $T -c -A1 foo c < /dev/null
+cd q; $T -l -A1 foo c < /dev/null
+cd q; $T -v -A1 l c < /dev/null
+cd q; $T -vA1 foo c < /dev/null
+cd q; $T -m0 foo c < /dev/null
+cd q; $T -m-1 foo c < /dev/null
+cd q; $T -m x foo c < /dev/null
+cd q; $T -A -1 foo c < /dev/null
+cd q; $T -A 99999999999999999999 foo1 c < /dev/null
+cd q; $T -m 99999999999999999999 foo1 c < /dev/null
+cd q; $T -vo foo c < /dev/null
+cd q; $T -L foo c g e < /dev/null
+cd q; $T -lv foo f g e < /dev/null
+cd q; $T -lc foo f < /dev/null
+cd q; $T -lq foo f < /dev/null
+cd q; $T -Lv foo f g < /dev/null
+cd q; $T -cv foo f g e < /dev/null
+cd q; $T -co foo c < /dev/null
+cd q; $T -zo foo z < /dev/null
+cd q; $T -zc . z < /dev/null
+cd q; $T -z \^c z < /dev/null
+cd q; $T -z b\$ z < /dev/null
+cd q; $T -z a z < /dev/null
+cd q; $T -zx a z < /dev/null
+cd q; $T -z a.b z < /dev/null
+cd q; $T -zP x z < /dev/null
+cd q; $T -zv a z < /dev/null
+cd q; $T -w foo w < /dev/null
+cd q; $T -ow foo w < /dev/null
+cd q; $T -wn foo\* w < /dev/null
+cd q; $T -w '' w < /dev/null
+cd q; $T -w x\* w < /dev/null
+cd q; $T -c -w '' f < /dev/null
+cd q; $T -wo foo\\\|foobar w < /dev/null
+cd q; $T -x foo\ bar f < /dev/null
+cd q; $T -x foo\\\|foo\ bar f < /dev/null
+cd q; $T -xF foo\ bar f < /dev/null
+cd q; $T -wF foo w < /dev/null
+cd q; $T -w foo_ w < /dev/null
+cd q; $T -xw foo g < /dev/null
+cd q; $T -x '' f < /dev/null
+cd q; $T -xv '' f < /dev/null
+cd q; $T -F '' f < /dev/null
+cd q; $T -F o\ b f < /dev/null
+cd q; $T -Fi HELLO f < /dev/null
+cd q; $T -oF -e foo -e foo\ b f < /dev/null
+cd q; $T -o -e fo -e foo f < /dev/null
+cd q; $T -Ff e f < /dev/null
+cd q; $T -vf e f < /dev/null
+cd q; $T -cf e f < /dev/null
+cd q; $T -xf e f < /dev/null
+cd q; $T -f - f < /dev/null
+cd q; $T -E foo\| f < /dev/null
+cd q; $T -on '' f < /dev/null
+cd q; $T -o b\* f < /dev/null
+cd q; $T -ob b f < /dev/null
+cd q; $T -bn foo f < /dev/null
+cd q; $T -bv foo f < /dev/null
+cd q; $T -b o c g < /dev/null
+cd q; $T -T foo f < /dev/null
+cd q; $T -Tn foo f < /dev/null
+cd q; $T -THnb foo f < /dev/null
+cd q; $T -THZ foo f < /dev/null
+cd q; $T -Tl foo f < /dev/null
+cd q; $T -Z foo f g < /dev/null
+cd q; $T -cZ foo f g < /dev/null
+cd q; $T -lZ foo f g < /dev/null
+cd q; $T -HZn foo f < /dev/null
+cd q; $T -nZ foo f < /dev/null
+cd q; $T --color=always foo f < /dev/null
+cd q; $T --color=always -n foo f g < /dev/null
+cd q; $T --color=always -v foo f < /dev/null
+cd q; $T --color=always -o foo f < /dev/null
+cd q; $T --color=always -C1 -n foo c < /dev/null
+cd q; $T --color=always -c foo f g < /dev/null
+cd q; $T --color=always -l foo f < /dev/null
+cd q; $T --color=always '' f < /dev/null
+cd q; $T --color=always -i h f < /dev/null
+cd q; $T --color=always o\* g < /dev/null
+cd q; $T --color=always -b foo f < /dev/null
+cd q; $T --color=always -T -n foo f < /dev/null
+cd q; $T --color=always -Z -H foo f < /dev/null
+cd q; $T --color=always -vn -A1 l c < /dev/null
+cd q; $T --color=always foo b < /dev/null
+cd q; $T --color=always -x foo g < /dev/null
+cd q; $T --color=bad foo f < /dev/null
+cd q; $T --color foo f < /dev/null
+cd q; $T --colour=never foo f < /dev/null
+cd q; $T --color=always -m1 foo c < /dev/null
+cd q; $T --color=always foo\$ g < /dev/null
+cd q; GREP_COLORS="mt=01;34" $T --color=always foo f
+cd q; GREP_COLORS="ms=01;34:mc=01;35:sl=1:cx=2:fn=3:ln=4:bn=5:se=6" $T --color=always -nHb -C1 foo c
+cd q; GREP_COLORS="rv:sl=1:cx=2" $T --color=always -v foo g
+cd q; GREP_COLORS="ne" $T --color=always foo g
+cd q; GREP_COLOR=7 $T --color=always foo g
+cd q; GREP_COLORS="sl=1" $T --color=always bar f
+cd q; $T foo d < /dev/null
+[sorted] cd q; $T -r foo d ds < /dev/null
+[sorted] cd q; $T -r foo d/ < /dev/null
+[sorted] cd q; $T -r foo ds < /dev/null
+[sorted] cd q; $T -r foo ds/ < /dev/null
+[sorted] cd q; $T -R foo ds < /dev/null
+[sorted] cd q; $T -rh foo d < /dev/null
+[sorted] cd q; $T -rl foo d < /dev/null
+[sorted] cd q; $T -rc foo d < /dev/null
+[sorted] cd q; $T -r foo d f < /dev/null
+cd q; $T -d skip foo d f < /dev/null
+[sorted] cd q; $T -d recurse foo d < /dev/null
+cd q; $T -d read foo d < /dev/null
+cd q; $T -d x foo d < /dev/null
+cd q; $T --devices=read foo f < /dev/null
+[sorted] cd q; $T --include=x -r foo d < /dev/null
+cd q; $T --include=\*.c foo f g < /dev/null
+cd q; $T --exclude=f foo f g < /dev/null
+[sorted] cd q; $T --exclude-dir=s -r foo d < /dev/null
+[sorted] cd q; $T --exclude-dir=d -r foo d < /dev/null
+[sorted] cd q; $T --exclude-dir=s/ -r foo d < /dev/null
+[sorted] cd q; $T --exclude=d/x -r foo d < /dev/null
+[sorted] cd q; $T --exclude=\*x --include=x -r foo d < /dev/null
+[sorted] cd q; $T --include=x --exclude=x -r foo d < /dev/null
+[sorted] cd q; $T --exclude=\*/x -r foo d < /dev/null
+[sorted] cd q; $T -r foo dl < /dev/null
+cd q; $T foo dl < /dev/null
+cd q; $T foo sl < /dev/null
+[sorted] cd q; $T -r foo sl < /dev/null
+cd q; $T -s foo nofile < /dev/null
+cd q; $T -q foo nofile f < /dev/null
+cd q; $T -q foo f nofile < /dev/null
+[sorted] cd q; $T -r --exclude-from=pats foo d < /dev/null
+cd q; $T --exclude-from=nofile foo f < /dev/null
+cd q; $T foo '' < /dev/null
+[sorted] cd q; $T -r nomatch d < /dev/null
+cd q; $T -L nomatch d f < /dev/null
+[sorted] cd q; $T -r bar --include=\*.c < /dev/null
+cd q; $T < /dev/null
+cd q; $T -E < /dev/null
+cd q; $T -e < /dev/null
+cd q; $T -f < /dev/null
+cd q; $T -A < /dev/null
+cd q; $T --bogus < /dev/null
+cd q; $T --colo foo f < /dev/null
+cd q; $T --in foo f < /dev/null
+cd q; $T --context foo f < /dev/null
+cd q; $T --context=1 foo1 c < /dev/null
+cd q; $T -E -F foo f < /dev/null
+cd q; $T -F -E a\|b f < /dev/null
+cd q; $T -G -E foo\|x f < /dev/null
+cd q; $T foo f -i < /dev/null
+cd q; POSIXLY_CORRECT=1 $T foo f -i
+cd q; $T -ei hello f < /dev/null
+cd q; $T -hc foo f g < /dev/null
+cd q; $T --null -l foo f < /dev/null
+cd q; $T --only-matching foo f < /dev/null
+cd q; $T --line-buffered foo f < /dev/null
+cd q; $T --no-messages foo f < /dev/null
+[sorted] cd q; $T -nr --line-number foo d < /dev/null
+cd q; $T -y FOO f < /dev/null
+cd q; $T -i --no-ignore-case FOO f < /dev/null
+cd q; $T --no-ignore-case -i FOO f < /dev/null
+cd q; $T --initial-tab foo f < /dev/null
+cd q; $T -E \\d f < /dev/null
+cd q; $T \\d f < /dev/null
+cd q; $T a\\ f < /dev/null
+cd q; $T a\\c f < /dev/null
+cd q; $T -E a\{1 f < /dev/null
+cd q; $T -E a\{1\,2 f < /dev/null
+cd q; $T -E a\{2\,1\} f < /dev/null
+cd q; $T -E \{1\}a f < /dev/null
+cd q; $T -E a\{\,\} f < /dev/null
+cd q; $T -E \( f < /dev/null
+cd q; $T -E \) f < /dev/null
+cd q; $T \\\( f < /dev/null
+cd q; $T \\\) f < /dev/null
+cd q; $T -E \(\) g < /dev/null
+cd q; $T -E \|foo g < /dev/null
+cd q; $T -E foo\*\* g < /dev/null
+cd q; $T -E +foo g < /dev/null
+cd q; $T foo\\\{1\,99999\\\} g < /dev/null
+cd q; $T \[ f < /dev/null
+cd q; $T \[\] f < /dev/null
+cd q; $T \[\[:foo:\]\] f < /dev/null
+cd q; $T \[:space:\] f < /dev/null
+cd q; $T \[\[:space:\] f < /dev/null
+cd q; $T \[z-a\] f < /dev/null
+cd q; $T \[\[.a.\]\] f < /dev/null
+cd q; $T \[\[=a=\]\] f < /dev/null
+cd q; $T x\\\{1 f < /dev/null
+cd q; $T \\1 f < /dev/null
+cd q; $T -E \(a\)\\2 f < /dev/null
+cd q; $T \\\(o\\\)\\1 f < /dev/null
+cd q; $T -c \\s f < /dev/null
+cd q; $T -c \[\[:space:\]\] f < /dev/null
+cd q; $T -c \\S f < /dev/null
+cd q; $T -c \\W f < /dev/null
+cd q; $T o\\\?b f < /dev/null
+cd q; $T o\\+\  f < /dev/null
+cd q; $T \*foo f < /dev/null
+cd q; $T foo\* g < /dev/null
+cd q; $T \^\* f < /dev/null
+cd q; $T -E a\^b f < /dev/null
+cd q; $T a\^b f < /dev/null
+cd q; $T a\$b f < /dev/null
+cd q; $T -E \(\^foo\|3\$\) f < /dev/null
+cd q; $T \\\(\^foo\\\) f < /dev/null
+cd q; $T \\\`h f < /dev/null
+cd q; $T n\\\' f < /dev/null
+cd q; $T . e < /dev/null
+cd q; $T -v . e < /dev/null
+cd q; $T -c x e < /dev/null
+cd q; $T -E x\{0\} e < /dev/null
+cd q; $T foo - < /dev/null
+cd q; $T - f < /dev/null
+cd q; $T foo < f
+cd q; $T -c foo - f < f
+[sorted] cd q; $T -r foo - < f
+cd q; $T -H foo - < f
+cd q; $T -L foo < f
+cd q; $T -l foo < f
+cd q; $T --label=LL -c foo - f < f
+cd q; cat f | $T -l foo -
+cd q; $T -q foo < f; echo $?
+cd q; ($T -m1 foo; cat) < f
+cd q; ($T -m1 -A1 foo; cat) < f
+cd q; ($T -q foo; cat) < f
+cd q; cat f | ($T -m1 foo; cat)
+cd q; $T foo n; echo $?; $T -c foo n; $T -z foo n
+cd q; printf "foo" | $T -n foo; printf "a\nfoo" | $T -v a
+[utf8] cd q; $T caf. u < /dev/null
+[utf8] cd q; $T -o . u < /dev/null
+[utf8] cd q; $T -i É u < /dev/null
+[utf8] cd q; $T -i ÉTÉ u < /dev/null
+[utf8] cd q; $T -o é u < /dev/null
+[utf8] cd q; $T -w caf u < /dev/null
+[utf8] cd q; $T -w café u < /dev/null
+[utf8] cd q; $T -o \\w\* u < /dev/null
+[utf8] cd q; $T \[é-ï\] u < /dev/null
+[utf8] cd q; $T -o \[\^a-z\ \] u < /dev/null
+[utf8] cd q; $T --color=always na.ve u < /dev/null
+[utf8] cd q; $T -F é u < /dev/null
+[utf8] cd q; $T -Fi É u < /dev/null
+[utf8] cd q; $T -Fw caf u < /dev/null
+[utf8] cd q; $T -x é.. u < /dev/null
+[utf8] cd q; $T -ob ve u < /dev/null
+[utf8] cd q; $T -E é\{1\}t\|É u < /dev/null
+[utf8] cd q; $T \[\[:alpha:\]\]\* -o u < /dev/null
+[utf8] cd q; $T \[\[:upper:\]\] u < /dev/null
+[utf8] cd q; $T -c \\W u < /dev/null
+[utf8] cd q; $T -oE .\{3\}\$ u < /dev/null
+# The pieces that searching by the buffer could get wrong.
+seq 1 200000 > n; $T -c 9 n; $T -n -B2 -A1 '^1[0-9]*99$' n | md5sum; $T -vc 1 n; $T -m 3 -A 2 99999 n; rm n
+seq 1 200000 > n; $T -b '7777$' n | tail -3; $T -o -b '7[0-9]*7' n | md5sum; $T -B100000 -c 150000 n; $T -B70000 150000 n | md5sum; rm n
+awk 'BEGIN{for(i=0;i<200000;i++)printf "x"; print ""; print "foo"; for(i=0;i<200000;i++)printf "y"; print "foo"}' > n; $T -c foo n; $T -n '^foo' n; $T -b '^foo' n; $T -A1 '^foo' n | wc -c; rm n
+seq 1 100000 > n; $T -Ff f n; seq 5 7 100 > w; $T -wFf w n; $T -xFf w n | wc -l; rm n w
+printf '%s\n' one two three | $T -e tw -e '\(e\)\1' -n
+printf 'aa bb\nab\ncc\n' | $T -o -e '\(.\)\1' -e ab
+{ seq 1 30000; printf 'bin\0'; seq 1 10; } | $T 29999
+{ seq 1 30000; printf 'bin\0'; seq 1 10; } | $T bin
+cd q; $T foo f nofile > /dev/null; echo $?
+cd q; $T foo nofile f > /dev/null; echo $?
+cd q; cp f f2; $T foo f2 >> f2; echo $?; cat f2
+cd q; printf 'x y\n' | $T -T -n y; $T -Tn 1 c; $T -Tb 1 c

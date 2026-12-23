@@ -6,17 +6,20 @@
 //! the next byte too, so they are settled on the way out of a state: a transition
 //! says both where to go and whether a match ended before the byte it takes.
 //!
-//! Text beyond ASCII in UTF-8 is left to the general matcher, as are patterns whose
-//! states do not fit the memory given to them.
+//! Characters beyond ASCII in UTF-8 are looked up in a small table by state and
+//! character. Patterns whose states do not fit the memory given to them are left to
+//! the general matcher.
 
 const std = @import("std");
 const regex = @import("regex.zig");
 const Regex = regex.Regex;
 
 const max_states = 1024;
-/// The end of the text as an input symbol.
+/// The end of the text as an input symbol. Below it are bytes; characters beyond
+/// ASCII are numbers from `wide` on.
 const text_end = 256;
 const symbols = 257;
+const wide = 512;
 
 const unknown: u32 = 0xffff_ffff;
 const matched_bit: u32 = 0x8000_0000;
@@ -50,6 +53,10 @@ pub const Dfa = struct {
     /// Bytes matched since then.
     used: usize = 0,
     off: bool = false,
+    /// Transitions on wide characters, the last one found in each place.
+    other: []Wide = &.{},
+
+    const Wide = struct { from: u32 = unknown, c: u32 = 0, to: u32 = 0 };
 
     pub fn init(a: std.mem.Allocator) Dfa {
         return .{ .arena = .init(a) };
@@ -70,6 +77,7 @@ pub const Dfa = struct {
             .text_end, .line_end => {},
             else => d.cares.word = true,
         };
+        if (r.o.utf8) d.other = try r.a.alloc(Wide, 1024);
         try d.clear(r);
     }
 
@@ -77,6 +85,7 @@ pub const Dfa = struct {
         d.next.clearRetainingCapacity();
         d.keys.clearRetainingCapacity();
         d.ids.clearRetainingCapacity();
+        @memset(d.other, .{});
         _ = d.arena.reset(.retain_capacity);
         d.used = 0;
         // State 0 is the dead one.
@@ -104,16 +113,23 @@ pub const Dfa = struct {
     fn startState(d: *Dfa, r: *const Regex, text: []const u8, at: usize, search: bool) error{ OutOfMemory, Full }!u32 {
         var b: Before = .{ .search = search };
         if (at == 0) b.start = d.cares.start else {
-            const c = text[at - 1];
-            if (d.cares.eol) b.eol = c == r.o.eol;
-            if (d.cares.word) b.word = regex.isWordByte(c);
+            if (d.cares.eol) b.eol = text[at - 1] == r.o.eol;
+            if (d.cares.word) b.word = r.wordBefore(text, at);
         }
         return d.intern(r, &.{ @as(u8, @bitCast(b)), 0 });
     }
 
+    fn isWord(r: *const Regex, sym: usize) bool {
+        if (sym >= wide) return regex.isWord(@intCast(sym - wide));
+        _ = r;
+        return sym < 128 and regex.isWord(@intCast(sym));
+    }
+
     fn holds(k: regex.Assert, b: Before, r: *const Regex, sym: usize) bool {
-        const after = sym < 128 and regex.isWordByte(@intCast(sym));
+        const after = isWord(r, sym);
         return switch (k) {
+            .no_word_before => !b.word,
+            .no_word_after => !after,
             .text_start => b.start,
             .line_start => b.start or b.eol,
             .text_end => sym == text_end,
@@ -164,7 +180,7 @@ pub const Dfa = struct {
                     depth += 1;
                 },
                 .backref => unreachable,
-                else => |in| if (sym != text_end and r.takes(in, @intCast(sym))) {
+                else => |in| if (sym != text_end and r.takes(in, @intCast(if (sym >= wide) sym - wide else sym))) {
                     d.list[n] = pc + 1;
                     n += 1;
                 },
@@ -172,10 +188,9 @@ pub const Dfa = struct {
         }
         var to: u32 = dead;
         if (sym != text_end) {
-            const c: u8 = @intCast(sym);
             var after: Before = .{ .search = b.search };
-            if (d.cares.eol) after.eol = c == r.o.eol;
-            if (d.cares.word) after.word = regex.isWordByte(c);
+            if (d.cares.eol) after.eol = sym == r.o.eol;
+            if (d.cares.word) after.word = isWord(r, sym);
             // Position 0 opens a new attempt; it is never the target of a byte.
             if (b.search) {
                 d.list[n] = 0;
@@ -186,7 +201,7 @@ pub const Dfa = struct {
             to = try d.intern(r, d.list[0..n]);
         }
         const x = to | if (match) matched_bit else 0;
-        d.next.items[id][sym] = x;
+        if (sym < symbols) d.next.items[id][sym] = x;
         return x;
     }
 
@@ -206,20 +221,28 @@ pub const Dfa = struct {
                     if (i == text.len) break;
                 }
                 if (i == text.len) return end;
-                if (d.cares.word and i > at and r.o.utf8 and text[i - 1] >= 128) return error.Unfit;
                 if (d.cares.word or d.cares.eol or d.cares.start) s = try d.startState(r, text, i, true);
             };
             const c = text[i];
-            if (c >= 128 and r.o.utf8) return error.Unfit;
-            var x = d.next.items[s][c];
-            if (x == unknown) x = try d.step(r, s, c);
+            var len: usize = 1;
+            var x: u32 = undefined;
+            if (c < 128 or !r.o.utf8) {
+                x = d.next.items[s][c];
+                if (x == unknown) x = try d.step(r, s, c);
+            } else {
+                const ch = regex.decode(text, i, true);
+                len = ch.len;
+                const e = &d.other[(ch.c *% 31 +% s *% 0x9e3779b1 >> 7) % d.other.len];
+                if (e.from != s or e.c != ch.c) e.* = .{ .to = try d.step(r, s, wide + @as(usize, ch.c)), .c = ch.c, .from = s };
+                x = e.to;
+            }
             if (x & matched_bit != 0) {
                 end = i;
                 if (search) return end;
             }
             s = x & ~matched_bit;
             if (s == dead) return end;
-            i += 1;
+            i += len;
         }
         var x = d.next.items[s][text_end];
         if (x == unknown) x = try d.step(r, s, text_end);
@@ -229,8 +252,6 @@ pub const Dfa = struct {
 
     fn attempt(d: *Dfa, r: *const Regex, text: []const u8, from: usize, exists: bool) error{ OutOfMemory, Full, Unfit }!?regex.Span {
         if (d.list.len == 0) try d.prepare(r);
-        // What stands before the start may be a character beyond ASCII.
-        if (d.cares.word and from > 0 and r.o.utf8 and text[from - 1] >= 128) return error.Unfit;
         var steps: usize = 0;
         defer d.used += steps;
         const first_end = try d.follow(r, text, from, true, &steps) orelse return null;
@@ -238,7 +259,7 @@ pub const Dfa = struct {
         // Some match ends there; the leftmost begins no later.
         const budget = 16 * (text.len - from) + 256;
         var i = from;
-        while (i <= first_end) : (i += 1) {
+        while (i <= first_end) : (i += if (i < text.len) regex.decode(text, i, r.o.utf8).len else 1) {
             if (r.first) |*f| if (i < text.len and !f[text[i]]) continue;
             if (try d.follow(r, text, i, false, &steps)) |e| return .{ .start = i, .end = e };
             if (steps > budget) return error.Unfit;

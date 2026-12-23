@@ -1,69 +1,27 @@
-//! zdircolors - Color setup for ls
-//!
-//! A Zig implementation of GNU dircolors.
-//! Output shell commands to set the LS_COLORS environment variable.
-//!
-//! Usage: zdircolors [OPTION]... [FILE]
-//!
-//! Behavior is anchored to GNU coreutils 9.10 `dircolors`. In particular the
-//! database is parsed by the same single-pass TERM/COLORTERM state machine, so
-//! terminal gating, `COLORTERM` support, extension globbing (`*.ext`) and
-//! `unrecognized keyword` rejection all match the reference implementation.
+//! zdircolors - commands that set LS_COLORS, as GNU dircolors prints them.
 
 const std = @import("std");
+const core = @import("core");
 
-const VERSION = "1.0.0";
+pub const std_options = core.std_options;
 
-// C functions
-extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
-extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
-extern "c" fn open(path: [*:0]const u8, flags: c_int, mode: c_int) c_int;
-extern "c" fn close(fd: c_int) c_int;
+const help =
+    \\Usage: zdircolors [OPTION]... [FILE]
+    \\Print commands that set the LS_COLORS environment variable, from the colours in
+    \\FILE, or from built-in ones.
+    \\
+    \\  -b, --sh, --bourne-shell  commands for the Bourne shell
+    \\  -c, --csh, --c-shell      commands for the C shell
+    \\  -p, --print-database      print the built-in colours, in the form of a FILE
+    \\      --print-ls-colors     print the colours, each shown in itself
+    \\      --help                display this help and exit
+    \\      --version             output version information and exit
+    \\
+    \\Without -b or -c the SHELL environment variable decides.
+    \\
+;
 
-const c_read = @extern(*const fn (c_int, [*]u8, usize) callconv(.c) isize, .{ .name = "read" });
-
-const O_RDONLY: c_int = 0;
-
-const Shell = enum {
-    sh,
-    csh,
-};
-
-fn writeStderr(comptime fmt: []const u8, args: anytype) void {
-    var buf: [4096]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch {
-        // Message too long for the fixed buffer: emit a truncated marker
-        // rather than silently dropping it.
-        const trunc = "zdircolors: (message truncated)\n";
-        _ = write(2, trunc.ptr, trunc.len);
-        return;
-    };
-    _ = write(2, msg.ptr, msg.len);
-}
-
-fn writeStdout(comptime fmt: []const u8, args: anytype) void {
-    var buf: [4096]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch {
-        const trunc = "zdircolors: (output truncated)\n";
-        putStdout(trunc);
-        return;
-    };
-    putStdout(msg);
-}
-
-fn writeStdoutRaw(data: []const u8) void {
-    var written: usize = 0;
-    while (written < data.len) {
-        const result = write(1, data.ptr + written, data.len - written);
-        if (result <= 0) break;
-        written += @intCast(result);
-    }
-}
-
-// Default color database. Entries mirror GNU coreutils 9.10 `dircolors -p`
-// so the generated LS_COLORS is byte-identical to the reference tool.
-// NORMAL/FILE are intentionally absent (GNU's modern default omits them);
-// CAPABILITY defaults to 00.
+/// The colours of GNU coreutils 9.7 and 9.10.
 const default_database =
     \\# Configuration file for zdircolors, a utility to help you set the
     \\# LS_COLORS environment variable used by GNU ls with the --color option.
@@ -272,464 +230,183 @@ const default_database =
     \\
 ;
 
-pub fn main(init: std.process.Init) !void {
-    const allocator = init.gpa;
-
-    // Collect args into a slice
-    var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer args_list.deinit(allocator);
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
-    while (args_iter.next()) |arg| {
-        try args_list.append(allocator, arg);
-    }
-    const args = args_list.items;
-
-    // Options
-    var shell: Shell = .sh;
-    var shell_explicit = false;
-    var print_database = false;
-    var input_file: ?[]const u8 = null;
-    var seen_operand = false;
-    var no_more_options = false;
-
-    var i: usize = 1;
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-
-        if (!no_more_options and std.mem.eql(u8, arg, "--")) {
-            no_more_options = true;
-        } else if (!no_more_options and std.mem.eql(u8, arg, "--help")) {
-            printHelp();
-            return;
-        } else if (!no_more_options and std.mem.eql(u8, arg, "--version")) {
-            printVersion();
-            return;
-        } else if (!no_more_options and (std.mem.eql(u8, arg, "-b") or std.mem.eql(u8, arg, "--sh") or std.mem.eql(u8, arg, "--bourne-shell"))) {
-            shell = .sh;
-            shell_explicit = true;
-        } else if (!no_more_options and (std.mem.eql(u8, arg, "-c") or std.mem.eql(u8, arg, "--csh") or std.mem.eql(u8, arg, "--c-shell"))) {
-            shell = .csh;
-            shell_explicit = true;
-        } else if (!no_more_options and (std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--print-database"))) {
-            print_database = true;
-        } else if (!no_more_options and arg.len > 1 and arg[0] == '-') {
-            writeStderr("zdircolors: invalid option '{s}'\n", .{arg});
-            writeStderr("Try 'zdircolors --help' for more information.\n", .{});
-            std.process.exit(1);
-        } else {
-            // Operand (FILE). GNU accepts exactly one; a second is an error.
-            if (seen_operand) {
-                writeStderr("zdircolors: extra operand '{s}'\n", .{arg});
-                writeStderr("Try 'zdircolors --help' for more information.\n", .{});
-                std.process.exit(1);
-            }
-            input_file = arg;
-            seen_operand = true;
-        }
-    }
-
-    // Print database mode
-    if (print_database) {
-        writeStdoutRaw(default_database);
-        return;
-    }
-
-    // Shell auto-detection when neither -b nor -c was given (matches GNU:
-    // guess from $SHELL, error if it is unset).
-    if (!shell_explicit) {
-        if (getenv("SHELL")) |shell_env| {
-            const sh = std.mem.span(shell_env);
-            shell = if (shellBasenameIsCsh(sh)) .csh else .sh;
-        } else {
-            writeStderr("zdircolors: no SHELL environment variable, and no shell type option given\n", .{});
-            std.process.exit(1);
-        }
-    }
-
-    // Read database
-    var database: []const u8 = default_database;
-    var owned_database: ?[]u8 = null;
-    defer if (owned_database) |d| allocator.free(d);
-    // Filename used in diagnostics (GNU prints "<internal>" for the built-in DB).
-    var db_name: []const u8 = "<internal>";
-
-    if (input_file) |file| {
-        if (std.mem.eql(u8, file, "-")) {
-            db_name = "<standard input>";
-            var buf: [65536]u8 = undefined;
-            var content: std.ArrayListUnmanaged(u8) = .empty;
-            defer content.deinit(allocator);
-
-            while (true) {
-                const n = c_read(0, &buf, buf.len);
-                if (n <= 0) break;
-                try content.appendSlice(allocator, buf[0..@intCast(n)]);
-            }
-
-            owned_database = try allocator.dupe(u8, content.items);
-            database = owned_database.?;
-        } else {
-            db_name = file;
-            var file_z: [4097]u8 = undefined;
-            if (file.len >= file_z.len) {
-                writeStderr("zdircolors: path too long\n", .{});
-                std.process.exit(1);
-            }
-            @memcpy(file_z[0..file.len], file);
-            file_z[file.len] = 0;
-
-            const fd = open(@ptrCast(&file_z), O_RDONLY, 0);
-            if (fd < 0) {
-                writeStderr("zdircolors: {s}: No such file or directory\n", .{file});
-                std.process.exit(1);
-            }
-            defer _ = close(fd);
-
-            var buf: [65536]u8 = undefined;
-            var content: std.ArrayListUnmanaged(u8) = .empty;
-            defer content.deinit(allocator);
-
-            while (true) {
-                const n = c_read(fd, &buf, buf.len);
-                if (n <= 0) break;
-                try content.appendSlice(allocator, buf[0..@intCast(n)]);
-            }
-
-            owned_database = try allocator.dupe(u8, content.items);
-            database = owned_database.?;
-        }
-    }
-
-    // Read the terminal environment (GNU falls back to "none").
-    const term_env = getenv("TERM");
-    const term = if (term_env) |t| blk: {
-        const s = std.mem.span(t);
-        break :blk if (s.len == 0) "none" else s;
-    } else "none";
-
-    const colorterm_env = getenv("COLORTERM");
-    const colorterm = if (colorterm_env) |c| std.mem.span(c) else "";
-
-    // Parse database and generate LS_COLORS via the GNU state machine.
-    var ls_colors: std.ArrayListUnmanaged(u8) = .empty;
-    defer ls_colors.deinit(allocator);
-
-    const ok = try generateLsColors(allocator, database, db_name, term, colorterm, &ls_colors);
-    if (!ok) {
-        // Unrecognized keyword(s): errors already reported; no LS_COLORS emitted.
-        std.process.exit(1);
-    }
-
-    // Output
-    switch (shell) {
-        .sh => {
-            writeStdout("LS_COLORS='", .{});
-            writeStdoutRaw(ls_colors.items);
-            writeStdout("';\nexport LS_COLORS\n", .{});
-        },
-        .csh => {
-            writeStdout("setenv LS_COLORS '", .{});
-            writeStdoutRaw(ls_colors.items);
-            writeStdout("'\n", .{});
-        },
-    }
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zdircolors", help, run);
 }
 
-fn shellBasenameIsCsh(path: []const u8) bool {
-    // Basename after the last '/', matching GNU's "ends with csh" heuristic.
-    var base = path;
-    if (std.mem.lastIndexOfScalar(u8, path, '/')) |idx| {
-        base = path[idx + 1 ..];
+const O = enum { sh, csh, database, colors, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .sh, .s = 'b', .l = "sh" },
+    .{ .id = .sh, .l = "bourne-shell" },
+    .{ .id = .csh, .s = 'c', .l = "csh" },
+    .{ .id = .csh, .l = "c-shell" },
+    .{ .id = .database, .s = 'p', .l = "print-database" },
+    .{ .id = .colors, .l = "print-ls-colors" },
+    .{ .id = .help, .l = "help" },
+    .{ .id = .version, .l = "version" },
+};
+
+var csh: ?bool = null;
+var show = false;
+var result: std.ArrayListUnmanaged(u8) = .empty;
+
+fn run(args: []const []const u8) u8 {
+    var database = false;
+    var p: P = .init(args, &options);
+    while (p.next()) |o| switch (o.id) {
+        .sh => csh = false,
+        .csh => csh = true,
+        .database => database = true,
+        .colors => show = true,
+        .help => core.help(),
+        .version => core.version(),
+    };
+    const files = p.operands.items;
+    if ((database or show) and csh != null)
+        core.usageErr(1, "the options to output non shell syntax,\nand to select a shell syntax are mutually exclusive", .{});
+    if (database and show)
+        core.usageErr(1, "options --print-database and --print-ls-colors are mutually exclusive", .{});
+    if (files.len > @intFromBool(!database)) {
+        core.warn("extra operand {f}", .{core.q(files[@intFromBool(!database)])});
+        if (database) core.errOut().write("file operands cannot be combined with --print-database (-p)\n");
+        core.usage(1);
     }
-    return std.mem.endsWith(u8, base, "csh");
+    if (database) {
+        core.out.write(default_database);
+        return 0;
+    }
+    if (csh == null and !show) {
+        const shell = core.getenv("SHELL") orelse "";
+        if (shell.len == 0) core.die(1, "no SHELL environment variable, and no shell type option given", .{});
+        const base = if (std.mem.lastIndexOfScalar(u8, shell, '/')) |k| shell[k + 1 ..] else shell;
+        csh = std.mem.eql(u8, base, "csh") or std.mem.eql(u8, base, "tcsh");
+    }
+    const ok = if (files.len == 0) parse(default_database, "<internal>") else ok: {
+        const stdin = std.mem.eql(u8, files[0], "-");
+        const text = (if (stdin) core.input.readAll(0) else core.input.readFile(files[0])) catch |e| {
+            core.fail(e, "{f}", .{core.qf(files[0])});
+            return 1;
+        };
+        break :ok parse(text, files[0]);
+    };
+    if (!ok) return 1;
+    if (show) {
+        core.out.write(result.items);
+    } else if (csh.?) {
+        core.out.print("setenv LS_COLORS '{s}'\n", .{result.items});
+    } else core.out.print("LS_COLORS='{s}';\nexport LS_COLORS\n", .{result.items});
+    return 0;
 }
 
-const ParseState = enum { termno, termyes, termsure, global };
+const Code = struct { []const u8, []const u8 };
+const codes = [_]Code{
+    .{ "NORMAL", "no" }, .{ "NORM", "no" }, .{ "FILE", "fi" }, .{ "RESET", "rs" }, .{ "DIR", "di" }, .{ "LNK", "ln" }, .{ "LINK", "ln" },
+    .{ "SYMLINK", "ln" }, .{ "ORPHAN", "or" }, .{ "MISSING", "mi" }, .{ "FIFO", "pi" }, .{ "PIPE", "pi" }, .{ "SOCK", "so" }, .{ "BLK", "bd" },
+    .{ "BLOCK", "bd" }, .{ "CHR", "cd" }, .{ "CHAR", "cd" }, .{ "DOOR", "do" }, .{ "EXEC", "ex" }, .{ "LEFT", "lc" }, .{ "LEFTCODE", "lc" },
+    .{ "RIGHT", "rc" }, .{ "RIGHTCODE", "rc" }, .{ "END", "ec" }, .{ "ENDCODE", "ec" }, .{ "SUID", "su" }, .{ "SETUID", "su" }, .{ "SGID", "sg" },
+    .{ "SETGID", "sg" }, .{ "STICKY", "st" }, .{ "OTHER_WRITABLE", "ow" }, .{ "OWR", "ow" }, .{ "STICKY_OTHER_WRITABLE", "tw" }, .{ "OWT", "tw" },
+    .{ "CAPABILITY", "ca" }, .{ "MULTIHARDLINK", "mh" }, .{ "CLRTOEOL", "cl" },
+};
 
-/// Single-pass parse of the dircolors database. Returns true on success, false
-/// if any unrecognized keyword was found in an active (TERM-matched) section —
-/// in which case diagnostics have been printed and the caller must exit 1.
-fn generateLsColors(
-    allocator: std.mem.Allocator,
-    database: []const u8,
-    filename: []const u8,
-    term: []const u8,
-    colorterm: []const u8,
-    ls_colors: *std.ArrayListUnmanaged(u8),
-) !bool {
-    var state: ParseState = .global;
-    var line_number: usize = 0;
+/// Turn a colour file into the value of LS_COLORS. TERM and COLORTERM lines say for
+/// which terminals the lines that follow them hold. False if any line is wrong.
+fn parse(text: []const u8, name: []const u8) bool {
+    const term = env("TERM");
+    const colorterm = env("COLORTERM");
+    // Terminal lines that follow each other belong together: any of them will do. The
+    // first definition after them closes the block.
+    var state: enum { global, no, matched, defining } = .global;
     var ok = true;
-
-    var lines = std.mem.splitScalar(u8, database, '\n');
-    while (lines.next()) |raw| {
-        line_number += 1;
-
-        // Strip a trailing CR (CRLF files) and surrounding whitespace.
-        const line = std.mem.trim(u8, raw, " \t\r");
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |raw| {
+        n += 1;
+        const line = std.mem.trimStart(u8, raw, " \t\r\x0b\x0c");
         if (line.len == 0 or line[0] == '#') continue;
-
-        var it = std.mem.tokenizeAny(u8, line, " \t\r");
-        const keyword = it.next() orelse continue;
-        const arg = it.next() orelse "";
-
-        if (eqlIgnoreCase(keyword, "TERM")) {
-            if (state != .termsure) {
-                if (fnmatch(arg, term)) {
-                    state = .termyes;
-                } else if (state != .termyes) {
-                    state = .termno;
-                }
-            }
+        const e = std.mem.indexOfAny(u8, line, " \t\r\x0b\x0c") orelse line.len;
+        const key = line[0..e];
+        var arg = std.mem.trimStart(u8, line[e..], " \t\r\x0b\x0c");
+        if (std.mem.indexOfScalar(u8, arg, '#')) |k| arg = arg[0..k];
+        arg = std.mem.trimEnd(u8, arg, " \t\r\x0b\x0c");
+        if (arg.len == 0) {
+            core.warn("{f}:{d}: invalid line;  missing second token", .{ core.qf(name), n });
+            ok = false;
             continue;
         }
-        if (eqlIgnoreCase(keyword, "COLORTERM")) {
-            if (state != .termsure) {
-                if (fnmatch(arg, colorterm)) {
-                    state = .termsure;
-                } else if (state != .termyes) {
-                    state = .termno;
-                }
-            }
+        if (is(key, "TERM") or is(key, "COLORTERM")) {
+            if (state != .matched) state = if (core.glob.match(arg, if (is(key, "TERM")) term else colorterm, .{})) .matched else .no;
             continue;
         }
-
-        // A definition line. Skip entirely if this section is disabled.
-        if (state == .termno) continue;
-
-        if (keyword[0] == '.') {
-            // Extension: LS_COLORS patterns must be shell globs "*.ext".
-            if (arg.len == 0) continue;
-            try ls_colors.append(allocator, '*');
-            try ls_colors.appendSlice(allocator, keyword);
-            try ls_colors.append(allocator, '=');
-            try ls_colors.appendSlice(allocator, arg);
-            try ls_colors.append(allocator, ':');
-        } else if (keyword[0] == '*') {
-            // Already a glob (e.g. "*~", "*.tar"): emit verbatim.
-            if (arg.len == 0) continue;
-            try ls_colors.appendSlice(allocator, keyword);
-            try ls_colors.append(allocator, '=');
-            try ls_colors.appendSlice(allocator, arg);
-            try ls_colors.append(allocator, ':');
-        } else if (isObsoleteKeyword(keyword)) {
-            // COLOR / OPTIONS / EIGHTBIT: recognized but ignored (Slackware compat).
-            continue;
-        } else if (mapKeyToCode(keyword)) |code| {
-            if (arg.len == 0) continue;
-            try ls_colors.appendSlice(allocator, code);
-            try ls_colors.append(allocator, '=');
-            try ls_colors.appendSlice(allocator, arg);
-            try ls_colors.append(allocator, ':');
-        } else {
-            // Unrecognized keyword. GNU only errors inside a matched section
-            // (ST_TERMYES / ST_TERMSURE); in the global preamble it is ignored.
-            if (state == .termyes or state == .termsure) {
-                writeStderr("zdircolors: {s}:{d}: unrecognized keyword {s}\n", .{ filename, line_number, keyword });
-                ok = false;
-            }
+        if (state == .matched) state = .defining;
+        if (state == .no) continue;
+        if (key[0] == '.') {
+            add("*", key, arg);
+        } else if (key[0] == '*') {
+            add("", key, arg);
+        } else if (is(key, "OPTIONS") or is(key, "COLOR") or is(key, "EIGHTBIT")) {
+            // Kept for old files.
+        } else if (for (codes) |c| {
+            if (is(key, c[0])) break c[1];
+        } else null) |code| {
+            add("", code, arg);
+        } else if (state != .global) {
+            core.warn("{f}:{d}: unrecognized keyword {s}", .{ core.qf(name), n, key });
+            ok = false;
         }
     }
-
     return ok;
 }
 
-fn eqlIgnoreCase(a: []const u8, b: []const u8) bool {
-    if (a.len != b.len) return false;
-    for (a, b) |ca, cb| {
-        if (std.ascii.toUpper(ca) != std.ascii.toUpper(cb)) return false;
+fn env(name: []const u8) []const u8 {
+    const v = core.getenv(name) orelse "";
+    return if (v.len > 0) v else if (std.mem.eql(u8, name, "TERM")) "none" else "";
+}
+
+fn is(a: []const u8, b: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(a, b);
+}
+
+fn put(s: []const u8) void {
+    result.appendSlice(core.arena, s) catch core.oom();
+}
+
+fn add(before: []const u8, key: []const u8, color: []const u8) void {
+    if (show) {
+        put("\x1b[");
+        put(color);
+        put("m");
+        put(before);
+        put(key);
+        put("\t");
+        put(color);
+        put("\x1b[0m\n");
+        return;
     }
-    return true;
+    put(before);
+    quoted(key);
+    put("=");
+    quoted(color);
+    put(":");
 }
 
-fn isObsoleteKeyword(key: []const u8) bool {
-    return eqlIgnoreCase(key, "OPTIONS") or
-        eqlIgnoreCase(key, "COLOR") or
-        eqlIgnoreCase(key, "EIGHTBIT");
-}
-
-/// fnmatch-style glob match supporting '*', '?', '[...]' classes and '\' escapes,
-/// matching the semantics GNU dircolors uses for TERM / COLORTERM patterns.
-fn fnmatch(pattern: []const u8, str: []const u8) bool {
-    var pi: usize = 0;
-    var si: usize = 0;
-
-    while (pi < pattern.len) {
-        const c = pattern[pi];
+/// Text inside the single quotes of a shell command, where it also must not end the
+/// entry of LS_COLORS that it is in.
+fn quoted(s: []const u8) void {
+    var plain = true;
+    for (s) |c| {
         switch (c) {
-            '*' => {
-                // Collapse consecutive stars.
-                pi += 1;
-                while (pi < pattern.len and pattern[pi] == '*') pi += 1;
-                if (pi >= pattern.len) return true;
-                var k = si;
-                while (k <= str.len) : (k += 1) {
-                    if (fnmatch(pattern[pi..], str[k..])) return true;
-                }
-                return false;
+            '\'' => {
+                put("'\\'");
+                plain = true;
             },
-            '?' => {
-                if (si >= str.len) return false;
-                pi += 1;
-                si += 1;
+            '\\', '^' => plain = !plain,
+            ':', '=' => {
+                if (plain) put("\\");
+                plain = true;
             },
-            '[' => {
-                if (si >= str.len) return false;
-                if (matchClass(pattern[pi..], str[si])) |res| {
-                    if (!res.matched) return false;
-                    pi += res.consumed;
-                    si += 1;
-                } else {
-                    // No closing ']': treat '[' as a literal character.
-                    if (str[si] != '[') return false;
-                    pi += 1;
-                    si += 1;
-                }
-            },
-            '\\' => {
-                pi += 1;
-                const lit = if (pi < pattern.len) pattern[pi] else '\\';
-                if (si >= str.len or str[si] != lit) return false;
-                pi += 1;
-                si += 1;
-            },
-            else => {
-                if (si >= str.len or str[si] != c) return false;
-                pi += 1;
-                si += 1;
-            },
+            else => plain = true,
         }
+        put(&.{c});
     }
-
-    return si >= str.len;
-}
-
-const ClassResult = struct { matched: bool, consumed: usize };
-
-/// Match a single char against a bracket expression beginning at pattern[0]=='['.
-/// Returns whether `ch` is in the class and how many pattern bytes it spans
-/// (through the closing ']'), or null if the class is unterminated.
-fn matchClass(pattern: []const u8, ch: u8) ?ClassResult {
-    std.debug.assert(pattern[0] == '[');
-    var i: usize = 1;
-    var negate = false;
-    if (i < pattern.len and (pattern[i] == '!' or pattern[i] == '^')) {
-        negate = true;
-        i += 1;
-    }
-    var matched = false;
-    var first = true;
-    while (i < pattern.len) {
-        // A ']' closes the class unless it is the very first class member.
-        if (pattern[i] == ']' and !first) {
-            i += 1;
-            return .{ .matched = matched != negate, .consumed = i };
-        }
-        first = false;
-
-        // Range: a-z (a trailing '-' before ']' is a literal).
-        if (i + 2 < pattern.len and pattern[i + 1] == '-' and pattern[i + 2] != ']') {
-            const lo = pattern[i];
-            const hi = pattern[i + 2];
-            if (ch >= lo and ch <= hi) matched = true;
-            i += 3;
-        } else {
-            if (pattern[i] == ch) matched = true;
-            i += 1;
-        }
-    }
-    // Unterminated class.
-    return null;
-}
-
-fn mapKeyToCode(key: []const u8) ?[]const u8 {
-    // File type codes (case-insensitive keywords, matching GNU's ls_codes table).
-    if (eqlIgnoreCase(key, "NORMAL") or eqlIgnoreCase(key, "NORM")) return "no";
-    if (eqlIgnoreCase(key, "FILE")) return "fi";
-    if (eqlIgnoreCase(key, "RESET") or eqlIgnoreCase(key, "RS")) return "rs";
-    if (eqlIgnoreCase(key, "DIR")) return "di";
-    if (eqlIgnoreCase(key, "LINK") or eqlIgnoreCase(key, "LNK") or eqlIgnoreCase(key, "SYMLINK")) return "ln";
-    if (eqlIgnoreCase(key, "MULTIHARDLINK")) return "mh";
-    if (eqlIgnoreCase(key, "FIFO") or eqlIgnoreCase(key, "PIPE")) return "pi";
-    if (eqlIgnoreCase(key, "SOCK")) return "so";
-    if (eqlIgnoreCase(key, "DOOR")) return "do";
-    if (eqlIgnoreCase(key, "BLK") or eqlIgnoreCase(key, "BLOCK")) return "bd";
-    if (eqlIgnoreCase(key, "CHR") or eqlIgnoreCase(key, "CHAR")) return "cd";
-    if (eqlIgnoreCase(key, "ORPHAN")) return "or";
-    if (eqlIgnoreCase(key, "MISSING")) return "mi";
-    if (eqlIgnoreCase(key, "SETUID") or eqlIgnoreCase(key, "SUID")) return "su";
-    if (eqlIgnoreCase(key, "SETGID") or eqlIgnoreCase(key, "SGID")) return "sg";
-    if (eqlIgnoreCase(key, "CAPABILITY")) return "ca";
-    if (eqlIgnoreCase(key, "STICKY_OTHER_WRITABLE") or eqlIgnoreCase(key, "OWT")) return "tw";
-    if (eqlIgnoreCase(key, "OTHER_WRITABLE") or eqlIgnoreCase(key, "OWR")) return "ow";
-    if (eqlIgnoreCase(key, "STICKY")) return "st";
-    if (eqlIgnoreCase(key, "EXEC")) return "ex";
-    if (eqlIgnoreCase(key, "LEFT") or eqlIgnoreCase(key, "LEFTCODE")) return "lc";
-    if (eqlIgnoreCase(key, "RIGHT") or eqlIgnoreCase(key, "RIGHTCODE")) return "rc";
-    if (eqlIgnoreCase(key, "END") or eqlIgnoreCase(key, "ENDCODE")) return "ec";
-    if (eqlIgnoreCase(key, "CLRTOEOL")) return "cl";
-
-    // Not a known keyword.
-    return null;
-}
-
-fn printVersion() void {
-    writeStdout(
-        \\zdircolors (zig-forge coreutils) {s}
-        \\A Zig reimplementation of GNU dircolors, anchored to coreutils 9.10.
-        \\License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
-        \\This is free software: you are free to change and redistribute it.
-        \\There is NO WARRANTY, to the extent permitted by law.
-        \\
-    , .{VERSION});
-}
-
-fn printHelp() void {
-    writeStdout(
-        \\Usage: zdircolors [OPTION]... [FILE]
-        \\Output commands to set the LS_COLORS environment variable.
-        \\
-        \\Determine format of output:
-        \\  -b, --sh, --bourne-shell    output Bourne shell code to set LS_COLORS
-        \\  -c, --csh, --c-shell        output C shell code to set LS_COLORS
-        \\  -p, --print-database        output defaults
-        \\      --help                  display this help and exit
-        \\      --version               output version information and exit
-        \\
-        \\If FILE is specified, read it to determine which colors to use for which
-        \\file types and extensions.  Otherwise, a precompiled database is used.
-        \\For details on the format of these files, run 'zdircolors --print-database'.
-        \\
-        \\Examples:
-        \\  zdircolors                  Output LS_COLORS for the current shell
-        \\  zdircolors -c               Output for C shell
-        \\  zdircolors -p               Print default database
-        \\  zdircolors ~/.dircolors     Use custom color file
-        \\  eval "$(zdircolors)"        Set colors in current shell
-        \\
-    , .{});
-}
-
-/// Write all of `data` to standard output. A failure ends the program with an error,
-/// so that lost output is never taken for success.
-fn putStdout(data: []const u8) void {
-    var rest = data;
-    while (rest.len > 0) {
-        const n = std.c.write(1, rest.ptr, rest.len);
-        if (n > 0) {
-            rest = rest[@intCast(n)..];
-        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
-    }
-}
-
-/// Report lost output, with the system's reason when there is one, and leave.
-fn writeFailed() noreturn {
-    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
-    const code = std.c._errno().*;
-    // A reader that has gone away ends a filter quietly.
-    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
-    const why = if (code != 0) std.mem.span(reason(code)) else "";
-    const parts = [_][]const u8{ "zdircolors: write error", if (code != 0) ": " else "", why, "\n" };
-    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
-    std.c._exit(1);
 }

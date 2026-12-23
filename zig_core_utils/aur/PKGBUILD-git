@@ -10,10 +10,6 @@ depends=('glibc')
 makedepends=('zig>=0.14.0' 'git')
 provides=('zig-coreutils')
 conflicts=('zig-coreutils')
-optdepends=(
-    'wl-clipboard: Wayland clipboard support for zclip'
-    'xclip: X11 clipboard support for zclip'
-)
 install=zig-coreutils.install
 source=("${pkgname}::git+${url}.git")
 sha256sums=('SKIP')
