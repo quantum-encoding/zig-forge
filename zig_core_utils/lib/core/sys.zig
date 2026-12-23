@@ -455,6 +455,54 @@ pub fn chmodAt(dir: fd_t, path: []const u8, mode: u32) Error!void {
         cx(C.fchmodat(dir, p, @intCast(mode), 0));
 }
 
+/// Change the mode of `path` itself: a symbolic link there is EOPNOTSUPP on Linux,
+/// never followed. A kernel offering no way to do that safely gives ENOSYS.
+pub fn chmodNoFollowAt(dir: fd_t, path: []const u8, mode: u32) Error!void {
+    var b: PathBuf = undefined;
+    const p = try z(&b, path);
+    if (!is_linux) {
+        _ = try cx(C.fchmodat(dir, p, @intCast(mode), AT_NOFOLLOW));
+        return;
+    }
+    const T = struct {
+        var no_fchmodat2 = false;
+    };
+    if (!T.no_fchmodat2) {
+        // fchmodat2, Linux 6.6.
+        if (lx(L.syscall4(@enumFromInt(452), u(dir), @intFromPtr(p), mode, AT_NOFOLLOW))) |_| return else |e| {
+            // Seccomp filters older than the call answer EPERM, so that is not final.
+            if (e != error.ENOSYS and e != error.EPERM) return e;
+            if (e == error.ENOSYS) T.no_fchmodat2 = true;
+        }
+    }
+    return chmodByHandle(dir, path, mode);
+}
+
+/// chmodNoFollowAt for kernels before 6.6: hold the file, look at what was opened,
+/// and change it through the handle.
+pub fn chmodByHandle(dir: fd_t, path: []const u8, mode: u32) Error!void {
+    var b: PathBuf = undefined;
+    const p = try z(&b, path);
+    const nofollow: u32 = if (arm) 0o100000 else 0o400000;
+    const O_PATH = 0o10000000;
+    // An O_PATH handle needs no permission on the file and does not wake a device.
+    const fd: fd_t = @intCast(try lx(L.syscall4(.openat, u(dir), @intFromPtr(p), O_PATH | 0o2000000 | nofollow, 0)));
+    defer close(fd);
+    const st = try fstat(fd);
+    if (st.isLink()) return error.EOPNOTSUPP;
+    var nb: [32]u8 = undefined;
+    const link = std.fmt.bufPrint(&nb, "/proc/self/fd/{d}", .{fd}) catch unreachable;
+    chmodAt(cwd, link, mode) catch |e| {
+        if (e != error.ENOENT and e != error.ENOTDIR) return e;
+        // Without /proc only what can be opened for reading can be changed.
+        if (!st.isReg() and !st.isDir()) return error.ENOSYS;
+        const f = try openAt(dir, path, .{ .nofollow = true, .nonblock = true, .noctty = true });
+        defer close(f);
+        if (!(try fstat(f)).same(st)) return error.ESTALE;
+        return fchmod(f, mode);
+    };
+}
+
 pub fn fchmod(fd: fd_t, mode: u32) Error!void {
     _ = try if (is_linux) lx(L.syscall2(.fchmod, u(fd), mode)) else cx(std.c.fchmod(fd, @intCast(mode)));
 }
