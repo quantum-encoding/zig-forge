@@ -2,11 +2,11 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 39,
+  "converted": 68,
   "text": 16,
   "pattern": 14,
   "files": 17,
-  "system": 37,
+  "system": 8,
   "decide": 9
  },
  "utilities": [
@@ -18,16 +18,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "8/8 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 3,
-     "pass": 2,
+     "cases": 8,
+     "pass": 8,
      "stderr_only": 0,
-     "fail": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -40,8 +40,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -88,16 +88,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "10/10 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 41,
-     "pass": 19,
-     "stderr_only": 11,
-     "fail": 11,
+     "cases": 191,
+     "pass": 184,
+     "stderr_only": 3,
+     "fail": 4,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -110,10 +110,12 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "-l above 512 is an error; GNU 9.7 quietly uses 512"
+   ]
   },
   {
    "tool": "zbackup",
@@ -148,16 +150,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "6/6 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 27,
-     "pass": 26,
+     "cases": 130,
+     "pass": 130,
      "stderr_only": 0,
-     "fail": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -170,8 +172,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -183,16 +185,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "12/12 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 27,
-     "pass": 22,
-     "stderr_only": 3,
-     "fail": 2,
+     "cases": 142,
+     "pass": 142,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -205,8 +207,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -253,17 +255,17 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "13/13 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 218,
-     "pass": 158,
-     "stderr_only": 14,
-     "fail": 46,
-     "unrepeatable": 0,
+     "cases": 924,
+     "pass": 917,
+     "stderr_only": 0,
+     "fail": 6,
+     "unrepeatable": 1,
      "status": "run"
     },
     "aarch64": {
@@ -275,10 +277,12 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "an invalid base32hex group prints one byte less before the error"
+   ]
   },
   {
    "tool": "zbench",
@@ -528,16 +532,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "10/10 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 24,
-     "pass": 6,
-     "stderr_only": 1,
-     "fail": 17,
+     "cases": 98,
+     "pass": 91,
+     "stderr_only": 3,
+     "fail": 4,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -550,10 +554,14 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "-l above 512 is an error; GNU 9.7 quietly uses 512",
+    "untagged base64 BLAKE2b lines verify; GNU 9.7 refuses them",
+    "no sha2 and sha3 names, which GNU has since 9.8"
+   ]
   },
   {
    "tool": "zclip",
@@ -1183,8 +1191,8 @@
    "tests_macos": "3/3 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 3,
-     "pass": 3,
+     "cases": 8,
+     "pass": 8,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -1199,8 +1207,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -1389,16 +1397,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "9/9 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 8,
-     "pass": 7,
+     "cases": 18,
+     "pass": 18,
      "stderr_only": 0,
-     "fail": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -1411,8 +1419,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -1420,26 +1428,34 @@
    "tool": "zgzip",
    "builds": {
     "macos": true,
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "9/9 tests passed",
    "parity": {
     "x86_64": {
-     "status": "not built"
+     "cases": 123,
+     "pass": 109,
+     "stderr_only": 10,
+     "fail": 4,
+     "unrepeatable": 0,
+     "status": "run"
     },
     "aarch64": {
      "status": "not built"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "a damaged file does not stop work on the files after it",
+    "no separate zgunzip program: link that name to zgzip"
+   ]
   },
   {
    "tool": "zhashsum",
@@ -1449,8 +1465,8 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "4/4 tests passed",
    "parity": {
@@ -1461,8 +1477,8 @@
      "status": "no reference: forge-only"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -1509,14 +1525,14 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "12/12 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 4,
-     "pass": 2,
+     "cases": 8,
+     "pass": 6,
      "stderr_only": 0,
      "fail": 2,
      "unrepeatable": 0,
@@ -1531,10 +1547,12 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "finds the address in /etc/hosts only, else prints 0"
+   ]
   },
   {
    "tool": "zhostname",
@@ -1544,16 +1562,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "8/8 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 6,
-     "pass": 3,
-     "stderr_only": 1,
-     "fail": 2,
+     "cases": 25,
+     "pass": 18,
+     "stderr_only": 2,
+     "fail": 5,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -1566,10 +1584,13 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "finds names and addresses in /etc/hosts only",
+    "-a, -A, -I, -y and -b are missing"
+   ]
   },
   {
    "tool": "zid",
@@ -1818,14 +1839,14 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "11/11 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 4,
-     "pass": 4,
+     "cases": 7,
+     "pass": 7,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -1840,8 +1861,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -1891,16 +1912,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "16/16 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 37,
-     "pass": 32,
-     "stderr_only": 2,
-     "fail": 3,
+     "cases": 158,
+     "pass": 155,
+     "stderr_only": 3,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -1913,8 +1934,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -2130,17 +2151,17 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "2/2 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 18,
-     "pass": 17,
-     "stderr_only": 1,
+     "cases": 50,
+     "pass": 49,
+     "stderr_only": 0,
      "fail": 0,
-     "unrepeatable": 0,
+     "unrepeatable": 1,
      "status": "run"
     },
     "aarch64": {
@@ -2152,8 +2173,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -2200,14 +2221,14 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "4/4 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 13,
-     "pass": 12,
+     "cases": 33,
+     "pass": 32,
      "stderr_only": 0,
      "fail": 1,
      "unrepeatable": 0,
@@ -2222,8 +2243,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -2235,16 +2256,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "27/27 tests passed",
+   "tests_macos": "26/26 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 11,
-     "pass": 9,
+     "cases": 38,
+     "pass": 38,
      "stderr_only": 0,
-     "fail": 2,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -2257,8 +2278,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -2577,16 +2598,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "19/19 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 9,
-     "pass": 8,
+     "cases": 27,
+     "pass": 27,
      "stderr_only": 0,
-     "fail": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -2599,8 +2620,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -2984,26 +3005,33 @@
    "tool": "zsha1sum",
    "builds": {
     "macos": true,
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "20/20 tests passed",
    "parity": {
     "x86_64": {
-     "status": "not built"
+     "cases": 158,
+     "pass": 155,
+     "stderr_only": 3,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     },
     "aarch64": {
      "status": "not built"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "as zsha256sum, about 3 times"
+   ]
   },
   {
    "tool": "zsha256sum",
@@ -3013,16 +3041,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "18/18 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 37,
-     "pass": 24,
-     "stderr_only": 2,
-     "fail": 11,
+     "cases": 158,
+     "pass": 155,
+     "stderr_only": 3,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -3035,33 +3063,40 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "does not use the processor's SHA instructions on Linux: about 5 times slower than GNU where it has them"
+   ]
   },
   {
    "tool": "zsha512sum",
    "builds": {
     "macos": true,
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "14/14 tests passed",
    "parity": {
     "x86_64": {
-     "status": "not built"
+     "cases": 158,
+     "pass": 155,
+     "stderr_only": 3,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     },
     "aarch64": {
      "status": "not built"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -3136,14 +3171,14 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "13/13 tests passed",
+   "tests_macos": "5/5 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 15,
-     "pass": 15,
+     "cases": 33,
+     "pass": 33,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -3158,8 +3193,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -3398,15 +3433,15 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "13/13 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 12,
-     "pass": 12,
-     "stderr_only": 0,
+     "cases": 32,
+     "pass": 30,
+     "stderr_only": 2,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -3420,8 +3455,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -3843,8 +3878,8 @@
    "tests_macos": "3/3 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 3,
-     "pass": 3,
+     "cases": 8,
+     "pass": 8,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -3859,8 +3894,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -3944,16 +3979,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "6/6 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 7,
-     "pass": 6,
+     "cases": 16,
+     "pass": 16,
      "stderr_only": 0,
-     "fail": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -3966,8 +4001,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -3979,16 +4014,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "12/12 tests passed",
+   "tests_macos": "9/12 tests passed (3 failed)",
    "parity": {
     "x86_64": {
-     "cases": 16,
-     "pass": 12,
+     "cases": 32,
+     "pass": 32,
      "stderr_only": 0,
-     "fail": 4,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -4001,8 +4036,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -4276,15 +4311,15 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "13/13 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 6,
-     "pass": 5,
-     "stderr_only": 1,
+     "cases": 9,
+     "pass": 9,
+     "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -4298,8 +4333,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -4346,16 +4381,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "2/9 tests passed",
+   "tests_macos": "8/9 tests passed (1 skipped)",
    "parity": {
     "x86_64": {
-     "cases": 32,
-     "pass": 7,
-     "stderr_only": 13,
-     "fail": 12,
+     "cases": 82,
+     "pass": 66,
+     "stderr_only": 5,
+     "fail": 11,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -4368,10 +4403,13 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "decompresses only; no --list",
+    "filters other than LZMA2 (BCJ, delta) are refused"
+   ]
   },
   {
    "tool": "zyes",
@@ -4412,26 +4450,35 @@
    "tool": "zzstd",
    "builds": {
     "macos": true,
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "10/10 tests passed",
    "parity": {
     "x86_64": {
-     "status": "not built"
+     "cases": 80,
+     "pass": 51,
+     "stderr_only": 16,
+     "fail": 13,
+     "unrepeatable": 0,
+     "status": "run"
     },
     "aarch64": {
      "status": "not built"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "decompresses only; no --list",
+    "no dictionaries",
+    "about nine times slower than zstd"
+   ]
   }
  ]
 }
