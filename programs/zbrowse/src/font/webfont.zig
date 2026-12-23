@@ -5,6 +5,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const brotli = @import("brotli.zig");
+const Inflate = @import("zig_inflate").Inflate;
 const variable = @import("variable.zig");
 
 pub const Error = error{ OutOfMemory, BadFont, TooLarge, Unsupported };
@@ -159,9 +160,11 @@ fn readWoff(a: Allocator, file: []const u8) Error!Tables {
         }
         const out = try a.alloc(u8, len);
         var source: std.Io.Reader = .fixed(in);
-        var window: [std.compress.flate.max_window_len]u8 = undefined;
-        var z: std.compress.flate.Decompress = .init(&source, .zlib, &window);
+        var window: [Inflate.buffer_len]u8 = undefined;
+        var z: Inflate = .init(&source, .zlib, .leave, &window);
         z.reader.readSliceAll(out) catch return error.BadFont;
+        // The checksum is compared at the end, which must be here.
+        if (z.reader.takeByte()) |_| return error.BadFont else |e| if (e != error.EndOfStream) return error.BadFont;
         try t.put(tag, out);
     }
     return t;
