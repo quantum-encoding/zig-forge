@@ -24,6 +24,8 @@ var table: []Answer = &.{};
 var loopback_port: u16 = 0;
 var dialled_buffer: [32]net.IpAddress = undefined;
 var dialled_len: usize = 0;
+/// This many connections, from the next one on, fail with `error.Unexpected`.
+pub var lost_connects: usize = 0;
 
 pub fn init(base: std.Io, answers: []Answer, port: u16) std.Io {
     real = base;
@@ -33,6 +35,7 @@ pub fn init(base: std.Io, answers: []Answer, port: u16) std.Io {
     table = answers;
     loopback_port = port;
     dialled_len = 0;
+    lost_connects = 0;
     return .{ .userdata = base.userdata, .vtable = &vtable };
 }
 
@@ -62,6 +65,10 @@ fn netConnectIp(userdata: ?*anyopaque, address: *const net.IpAddress, options: n
     if (dialled_len == dialled_buffer.len) return error.ConnectionRefused;
     dialled_buffer[dialled_len] = address.*;
     dialled_len += 1;
+    if (lost_connects > 0) {
+        lost_connects -= 1;
+        return error.Unexpected;
+    }
     const target: net.IpAddress = .{ .ip4 = .loopback(loopback_port) };
     return real.vtable.netConnectIp(userdata, &target, options);
 }

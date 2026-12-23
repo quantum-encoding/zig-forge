@@ -903,3 +903,30 @@ test "a refused certificate says why: wrong name, expired, not yet valid, untrus
         try expectTlsError(error.TlsInitializationFailed, testCertificate("good"), policy);
     }
 }
+
+test "a connection lost to a signal during connect is opened again, a bounded number of times" {
+    for ([_]http_client.AddressPolicy{ .default, .public_only }) |policy| {
+        var threaded: std.Io.Threaded = .init(gpa, .{});
+        defer threaded.deinit();
+        const server = try script.Server.startOptions(gpa, threaded.io(), &.{&.{.{ .respond = keep_alive_ok }}}, true);
+        defer server.finish();
+        var answers = [_]fake_net.Answer{.{ .host = "api.example", .answers = &.{&.{.{ 93, 184, 216, 34 }}} }};
+        var client = HttpClient.initWithIo(gpa, fake_net.init(threaded.io(), &answers, server.port));
+        defer client.deinit();
+        client.address_policy = policy;
+
+        // A POST: nothing was sent, so this is not a resend.
+        fake_net.lost_connects = 3;
+        var ok = try client.post("http://api.example/", &.{}, "x");
+        defer ok.deinit();
+        try std.testing.expectEqualStrings("ok", ok.body);
+        try std.testing.expectEqual(@as(usize, 1), server.requestCount());
+        try std.testing.expectEqual(@as(usize, 4), fake_net.dialled().len);
+
+        client.closeIdleConnections();
+        fake_net.lost_connects = 4;
+        try std.testing.expectError(error.Unexpected, client.post("http://api.example/", &.{}, "x"));
+        try std.testing.expect(!client.last_outcome.sent);
+        try std.testing.expectEqual(@as(usize, 1), server.requestCount());
+    }
+}

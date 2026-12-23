@@ -63,7 +63,11 @@ test "BatchExecutor: every request ends as one result, under concurrency" {
     try std.testing.expectEqual(run.requests.len, results.len);
     for (results, 1..) |r, id| {
         try std.testing.expectEqual(@as(u32, @intCast(id)), r.id);
-        try std.testing.expectEqualStrings("Hi! My name is Claude.", r.response.?);
+        const response = r.response orelse {
+            std.debug.print("request {d} failed: {s}\n", .{ id, r.error_message orelse "no reason given" });
+            return error.RequestFailed;
+        };
+        try std.testing.expectEqualStrings("Hi! My name is Claude.", response);
         try std.testing.expectEqual(@as(u32, 2095), r.input_tokens);
         try std.testing.expectEqual(@as(u32, 503), r.output_tokens);
     }
