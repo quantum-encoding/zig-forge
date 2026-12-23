@@ -32,8 +32,10 @@ theme; the demos' widgets) by path.
 | `access` | who may connect: the runtime directory's type, owner and mode; the peer's uid |
 | `chrome` | the ground, borders and title bars |
 
-Two more modules for clients: `zcomp_client` (`client.zig`: one zui window over zwp, with the
-configure, buffer and frame rules) and `zcomp_demo` (`demo.zig`: the exit test's two programs).
+Three more modules for clients: `zcomp_client` (`client.zig`: one zui window over zwp, with the
+configure, buffer and frame rules) `zcomp_demo` (`demo.zig`: the exit test's two
+programs) and `zcomp_login` (`login.zig`: the login screen and the window a session starts with;
+they show and ask, and the system decides).
 
 ## Driving it
 
@@ -51,6 +53,13 @@ The process calls `addClient`, `clientReadable`, `clientWritable`, `input`, `fli
   received in the last 5 seconds. Pointer enter and leave do not count. One without is ignored,
   not an error: focus may have moved while it was on its way.
 - A release goes only to the window that saw the press. `focus_out` means every key is up.
+- The close button sends `close` to the window's own client, which answers `ack_close` and then
+  closes, saves or asks as it likes. Unanswered for 5 seconds (or the client speaks version 1),
+  the window says "not responding" and its button ends that client at the next click; a late
+  answer takes that back. Nothing is ever ended by time alone. Holding the button for 3 seconds
+  ends any client, answered or not, with a warning after the first. Ending a client closes its
+  connection, so all its windows go.
+- `kiosk`, for the login screen: one client with one window, centred, without a title bar.
 - Key repeat is zcomp's (500 ms, then every 40 ms); a device's own repeats are ignored.
 - Frames are at most 60 a second. `frame_done` comes when the flip has completed.
 - Defaults per client: 64 windows, 1024 buffers, 256 MiB mapped (whole pages, destroyed buffers
@@ -69,7 +78,7 @@ The process calls `addClient`, `clientReadable`, `clientWritable`, `input`, `fli
   the same for what the *host* holds behind `/dev/gpu0`, with a busy device (12 × 80).
 - **Hostile**: 60 runs of random and mutated messages; the other client carries on.
 - **Goldens** (drift locks, not anchors: the hashes are of this code's own output): the script
-  `goldens/session.txt` played into the two demos at scales 1 and 2. zigix-os's
-  `tools/zcomp-exit-test.py` plays the same script into QEMU and requires the real display to
-  match the scale 1 goldens exactly.
+  `goldens/session.txt` played into the two demos, and `goldens/login.txt` into the login
+  screen, at scales 1 and 2. zigix-os's `tools/zcomp-exit-test.py` and its login test play
+  the same scripts into QEMU and require the real display to match the scale 1 goldens exactly.
 - **Mutation**: `MUTATIONS.md`.

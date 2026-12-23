@@ -42,6 +42,8 @@ pub const Options = struct {
     on_focus: ?*const fn (*anyopaque, bool) void = null,
     /// Sees each press before the widgets do; true keeps it from them.
     on_key: ?*const fn (*anyopaque, zui.event.Key) bool = null,
+    /// The user asked for the window to close. Without this, `App.closing` is set.
+    on_close: ?*const fn (*anyopaque) void = null,
     ctx: *anyopaque = undefined,
 };
 
@@ -76,6 +78,8 @@ pub const App = struct {
     /// Frames zcomp has shown.
     shown: u64 = 0,
     refused: ?u32 = null,
+    /// The program should end: the user closed the window and nobody objected.
+    closing: bool = false,
 
     /// `ui` is initialised already, at scale 1; the scale zcomp gives replaces it.
     pub fn init(allocator: std.mem.Allocator, conn: zwp.Transport, shm: Shm, ui: *zui.Ui, opts: Options) !App {
@@ -110,6 +114,8 @@ pub const App = struct {
     pub fn turn(a: *App) Error!void {
         while (true) {
             var buf: [zwp.wire.max_message_size]u8 = undefined;
+            // A key's text may be part of a password.
+            defer std.crypto.secureZero(u8, &buf);
             var fds: [zwp.transport.max_fds_per_datagram]zwp.Fd = undefined;
             const r = a.conn.recv(&buf, &fds) catch |e| switch (e) {
                 error.WouldBlock => break,
@@ -165,6 +171,11 @@ pub const App = struct {
             .protocol_error => |m| {
                 a.refused = m.code;
                 return error.Disconnected;
+            },
+            .close => |m| {
+                // The answer says the message arrived, whatever the program then decides.
+                try a.request(window_id, .{ .ack_close = .{ .serial = m.serial } }, &.{});
+                if (a.opts.on_close) |f| f(a.opts.ctx) else a.closing = true;
             },
             .clipboard_send, .selection => {},
         }

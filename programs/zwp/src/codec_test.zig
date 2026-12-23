@@ -175,7 +175,7 @@ test "reject: fd count that is not the opcode's" {
 test "reject: unknown opcode, and an event opcode sent as a request" {
     var buf: [64]u8 = undefined;
     try testing.expectError(error.UnknownOpcode, decodeReq(raw(&buf, 0x0000, 0, 0, "", null), 0));
-    try testing.expectError(error.UnknownOpcode, decodeReq(raw(&buf, 0x0011, 0, 0, "", null), 0));
+    try testing.expectError(error.UnknownOpcode, decodeReq(raw(&buf, 0x0012, 0, 0, "", null), 0));
     try testing.expectError(error.UnknownOpcode, decodeReq(raw(&buf, @intFromEnum(p.EventOp.focus_in), 0, 1, "", null), 0));
     var s: codec.Scratch = .{};
     try testing.expectError(error.UnknownOpcode, codec.decodeEvent(raw(&buf, commit_op, 0, 1, "", null), 0, &s));

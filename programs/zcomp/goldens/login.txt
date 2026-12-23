@@ -1,0 +1,47 @@
+# The login, as one script, like session.txt: the host tests play it with a pretend broker that
+# knows one account, zigix-os's login test plays it into the real one. The name
+# and password are for tests alone; no image but the test's has them.
+shot login
+type tester
+enter
+type not-the-password
+shot typed
+enter
+shot refused
+type test-only-password
+enter
+shot session
+# Notes, then the session window's Log out.
+to 91 135
+down
+up
+shot app
+to 154 178
+down
+up
+shot login
+type nobody
+enter
+type test-only-password
+enter
+shot unknown
+# root, with root's own password (the test image's), and an account that is locked. That the
+# screen shows the name proves what was asked.
+to 640 354
+down
+up
+clear
+type root
+enter
+type test-only-root-93ab
+enter
+shot root
+to 640 354
+down
+up
+clear
+type user
+enter
+type test-only-password
+enter
+shot locked

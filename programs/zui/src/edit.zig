@@ -1,12 +1,13 @@
 //! A single-line UTF-8 edit buffer: the editing logic of zig_tui's `text_input` (insert,
 //! backspace, delete, Left/Right, Home/End, Ctrl+A/E/U), moved from bytes to code points. The
 //! cursor is a byte offset that always sits on a code point boundary; control characters and
-//! ill-formed UTF-8 never enter the buffer.
+//! ill-formed UTF-8 never enter the buffer. Text taken out is overwritten with zeros, so a
+//! password field holds what it shows and nothing it held before.
 
 const std = @import("std");
 
 pub const Edit = struct {
-    buf: [capacity]u8 = undefined,
+    buf: [capacity]u8 = @splat(0),
     len: usize = 0,
     cursor: usize = 0,
 
@@ -58,6 +59,7 @@ pub const Edit = struct {
     fn remove(self: *Edit, at: usize, n: usize) void {
         std.mem.copyForwards(u8, self.buf[at .. self.len - n], self.buf[at + n .. self.len]);
         self.len -= n;
+        std.crypto.secureZero(u8, self.buf[self.len..][0..n]);
     }
 
     pub fn backspace(self: *Edit) bool {
@@ -100,6 +102,7 @@ pub const Edit = struct {
 
     pub fn clear(self: *Edit) bool {
         const changed = self.len != 0;
+        std.crypto.secureZero(u8, &self.buf);
         self.len = 0;
         self.cursor = 0;
         return changed;
@@ -122,6 +125,18 @@ pub fn isControl(cp: u21) bool {
 }
 
 const testing = std.testing;
+
+test "text taken out leaves no copy in the buffer" {
+    var e: Edit = .{};
+    _ = e.insert("secret");
+    _ = e.backspace();
+    _ = e.home();
+    _ = e.delete();
+    try testing.expectEqualStrings("ecre", e.text());
+    for (e.buf[e.len..]) |b| try testing.expectEqual(@as(u8, 0), b);
+    _ = e.clear();
+    for (e.buf) |b| try testing.expectEqual(@as(u8, 0), b);
+}
 
 test "insert and move by code points, never inside one" {
     var e: Edit = .{};

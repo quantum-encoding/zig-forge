@@ -150,7 +150,7 @@ pub const Peer = struct {
     }
 
     pub fn hello(c: *Peer) !void {
-        try c.send(0, .{ .hello = .{ .protocol_version = 1, .client_name = "peer" } });
+        try c.send(0, .{ .hello = .{ .protocol_version = p.version_max, .client_name = "peer" } });
     }
 
     pub fn count(c: *const Peer, op: zwp.EventOp) usize {
@@ -249,6 +249,7 @@ pub const Setup = struct {
     limits: zcomp.Limits = .{},
     /// In place of the memory backend, which then only gives `point` the output's size.
     backend: ?zcomp.Backend = null,
+    kiosk: bool = false,
 };
 
 /// A program using the client library, over the same in-memory socket.
@@ -257,6 +258,10 @@ pub const Program = struct {
     pair: zwp.FakePair,
     app: zcomp_client.App,
     client: *zcomp.Client,
+    /// The program's own wish to end; then it exits, and the kernel closes its connection.
+    quit: *const bool,
+    exited: bool = false,
+    gone: bool = false,
 
     /// Sending a descriptor gives the receiver one of its own, as SCM_RIGHTS does.
     fn transport(g: *Program) zwp.Transport {
@@ -297,7 +302,7 @@ pub const World = struct {
         w.* = .{ .mem = try zcomp.backend.Memory.init(alloc, s.w, s.h), .comp = undefined };
         var theme = try zcomp.Theme.zinc(alloc);
         theme.scale = s.scale;
-        w.comp = try zcomp.Compositor.init(alloc, w.plat.platform(), s.backend orelse w.mem.backend(), .{ .session_uid = uid, .theme = theme, .limits = s.limits });
+        w.comp = try zcomp.Compositor.init(alloc, w.plat.platform(), s.backend orelse w.mem.backend(), .{ .session_uid = uid, .theme = theme, .limits = s.limits, .kiosk = s.kiosk });
     }
 
     pub fn deinit(w: *World) void {
@@ -340,9 +345,9 @@ pub const World = struct {
     }
 
     /// Start a program with a window; it runs until it has nothing to do.
-    pub fn launch(w: *World, ui: *@import("zui").Ui, opts: zcomp_client.Options) !*Program {
+    pub fn launch(w: *World, ui: *@import("zui").Ui, opts: zcomp_client.Options, quit: *const bool) !*Program {
         const g = try alloc.create(Program);
-        g.* = .{ .plat = &w.plat, .pair = undefined, .app = undefined, .client = undefined };
+        g.* = .{ .plat = &w.plat, .pair = undefined, .app = undefined, .client = undefined, .quit = quit };
         g.pair.init(alloc);
         g.app = try zcomp_client.App.init(alloc, g.transport(), Program.shm(&w.plat), ui, opts);
         g.client = try w.comp.addClient(g.pair.transport(1), 1000 + w.programs.items.len, uid, w.now);
@@ -358,7 +363,13 @@ pub const World = struct {
             const before = .{ w.comp.frames, w.comp.serial };
             var messages: usize = 0;
             for (w.programs.items) |g| {
-                try g.app.turn();
+                if (g.gone) continue;
+                if (!g.exited) try g.app.turn();
+                if (!g.exited and g.quit.*) {
+                    g.exited = true;
+                    g.pair.close(0);
+                    messages += 1;
+                }
                 messages += g.pair.ends[1].inbox.items.len;
                 w.comp.clientReadable(g.client, w.now);
             }
@@ -373,7 +384,12 @@ pub const World = struct {
     /// Close what zcomp closed and collect what it sent.
     pub fn settle(w: *World) !void {
         while (w.comp.popClosed()) |cookie| {
-            if (cookie >= 1000) return error.ProgramRefused;
+            if (cookie >= 1000) {
+                const g = w.programs.items[cookie - 1000];
+                if (!g.exited) return error.ProgramRefused;
+                g.gone = true;
+                continue;
+            }
             w.peers.items[cookie].closed = true;
             w.peers.items[cookie].pair.close(1);
         }

@@ -8,6 +8,7 @@ const zcomp = @import("zcomp");
 const zr = @import("zraster");
 const harness = @import("zraster_testing");
 const demo = @import("zcomp_demo");
+const login = @import("zcomp_login");
 const goldens = @import("goldens");
 const build_options = @import("build_options");
 const world = @import("world.zig");
@@ -15,37 +16,25 @@ const World = world.World;
 const input = zcomp.input;
 const testing = std.testing;
 
-const script = goldens.session;
 /// At scale 1. Everything, the script's positions included, doubles at scale 2.
 const out_w = 1280;
 const out_h = 800;
 
-const Session = struct {
+/// The user's hands: a script's lines as evdev records from a tablet and a keyboard.
+const Player = struct {
     w: World,
-    notes: demo.Notes,
-    counter: demo.Counter,
     tablet: input.Decoder = .{ .range_x = .{ .max = 32767 }, .range_y = .{ .max = 32767 } },
     keyboard: input.Decoder = .{},
     scale: u32,
 
-    fn init(s: *Session, scale: u16) !void {
-        try s.w.init(.{ .w = out_w * @as(u32, scale), .h = out_h * @as(u32, scale), .scale = scale });
+    fn init(s: *Player, scale: u16, kiosk: bool) !void {
+        try s.w.init(.{ .w = out_w * @as(u32, scale), .h = out_h * @as(u32, scale), .scale = scale, .kiosk = kiosk });
         s.scale = scale;
         s.tablet = .{ .range_x = .{ .max = 32767 }, .range_y = .{ .max = 32767 } };
         s.keyboard = .{};
-        try s.notes.init(testing.allocator);
-        try s.counter.init(testing.allocator);
-        _ = try s.w.launch(&s.notes.ui, s.notes.options());
-        _ = try s.w.launch(&s.counter.ui, s.counter.options());
     }
 
-    fn deinit(s: *Session) void {
-        s.w.deinit();
-        s.notes.deinit();
-        s.counter.deinit();
-    }
-
-    fn send(s: *Session, d: *input.Decoder, typ: u16, code: u16, value: i32) !void {
+    fn send(s: *Player, d: *input.Decoder, typ: u16, code: u16, value: i32) !void {
         var out: [input.Decoder.max_out]input.Event = undefined;
         for ([_][24]u8{ input.record(typ, code, value), input.record(input.ev_syn, 0, 0) }) |rec| {
             for (d.feed(&rec, &out)) |e| s.w.comp.input(e, s.w.now);
@@ -53,7 +42,7 @@ const Session = struct {
         try s.w.run();
     }
 
-    fn tap(s: *Session, code: u16) !void {
+    fn tap(s: *Player, code: u16) !void {
         try s.send(&s.keyboard, input.ev_key, code, 1);
         try s.send(&s.keyboard, input.ev_key, code, 0);
     }
@@ -72,7 +61,7 @@ const Session = struct {
         return error.NoSuchKey;
     }
 
-    fn typeText(s: *Session, text: []const u8) !void {
+    fn typeText(s: *Player, text: []const u8) !void {
         for (text) |ch| {
             const k = try strokeFor(ch);
             if (k.shift) try s.send(&s.keyboard, input.ev_key, zcomp.keymap.key.left_shift, 1);
@@ -86,14 +75,13 @@ const Session = struct {
         return @intCast((px * 32768 + extent - 1) / extent);
     }
 
-    /// Play the script, giving each `shot` to `onShot`.
-    fn play(s: *Session, ctx: anytype, onShot: fn (@TypeOf(ctx), []const u8, zr.Surface) anyerror!void) !void {
-        var lines = std.mem.tokenizeScalar(u8, script, '\n');
-        while (lines.next()) |line| {
-            if (line[0] == '#') continue;
-            const sp = std.mem.indexOfScalar(u8, line, ' ') orelse line.len;
-            const arg = if (sp < line.len) line[sp + 1 ..] else "";
-            const cmd = std.meta.stringToEnum(enum { to, down, up, type, enter, output, shot }, line[0..sp]) orelse return error.BadScript;
+    /// Do one line of a script; a `shot`'s settled frame goes to `onShot`.
+    fn line(s: *Player, text: []const u8, ctx: anytype, onShot: fn (@TypeOf(ctx), []const u8, zr.Surface) anyerror!void) !void {
+        {
+            if (text[0] == '#') return;
+            const sp = std.mem.indexOfScalar(u8, text, ' ') orelse text.len;
+            const arg = if (sp < text.len) text[sp + 1 ..] else "";
+            const cmd = std.meta.stringToEnum(enum { to, down, up, type, enter, escape, clear, output, shot }, text[0..sp]) orelse return error.BadScript;
             switch (cmd) {
                 .to => {
                     const c = std.mem.indexOfScalar(u8, arg, ' ') orelse return error.BadScript;
@@ -107,6 +95,12 @@ const Session = struct {
                 .down, .up => try s.send(&s.tablet, input.ev_key, input.btn_left, @intFromBool(cmd == .down)),
                 .type => try s.typeText(arg),
                 .enter => try s.tap(28),
+                .escape => try s.tap(1),
+                .clear => {
+                    try s.send(&s.keyboard, input.ev_key, zcomp.keymap.key.left_ctrl, 1);
+                    try s.tap((try strokeFor('u')).code);
+                    try s.send(&s.keyboard, input.ev_key, zcomp.keymap.key.left_ctrl, 0);
+                },
                 .output => {
                     const c = std.mem.indexOfScalar(u8, arg, ' ') orelse return error.BadScript;
                     const w = try std.fmt.parseInt(u32, arg[0..c], 10) * s.scale;
@@ -124,16 +118,124 @@ const Session = struct {
     }
 };
 
-const shots = 7;
+/// The two demos on one desktop.
+const Session = struct {
+    p: Player,
+    notes: demo.Notes,
+    counter: demo.Counter,
+
+    fn init(s: *Session, scale: u16) !void {
+        try s.p.init(scale, false);
+        try s.notes.init(testing.allocator);
+        try s.counter.init(testing.allocator);
+        _ = try s.p.w.launch(&s.notes.ui, s.notes.options(), &s.notes.quit);
+        _ = try s.p.w.launch(&s.counter.ui, s.counter.options(), &s.counter.quit);
+    }
+
+    fn deinit(s: *Session) void {
+        s.p.w.deinit();
+        s.notes.deinit();
+        s.counter.deinit();
+    }
+
+    fn play(s: *Session, ctx: anytype, onShot: fn (@TypeOf(ctx), []const u8, zr.Surface) anyerror!void) !void {
+        var lines = std.mem.tokenizeScalar(u8, goldens.session, '\n');
+        while (lines.next()) |l| try s.p.line(l, ctx, onShot);
+    }
+};
+
+/// The login: a kiosk with the greeter, or a desktop with the session's window, as a pretend
+/// broker that knows one account decides.
+const Login = struct {
+    p: Player = undefined,
+    greeter: login.Greeter = undefined,
+    welcome: login.Welcome = undefined,
+    notes: demo.Notes = undefined,
+    has_notes: bool = false,
+    in_session: bool = false,
+    scale: u16,
+    asked: usize = 0,
+    ok: bool = false,
+    never: bool = false,
+    done: bool = false,
+
+    fn toGreeter(l: *Login) !void {
+        try l.p.init(l.scale, true);
+        try l.greeter.init(testing.allocator, l, submitted);
+        _ = try l.p.w.launch(&l.greeter.ui, l.greeter.options(), &l.never);
+        l.in_session = false;
+    }
+
+    fn toSession(l: *Login) !void {
+        try l.p.init(l.scale, false);
+        try l.welcome.init(testing.allocator, "tester");
+        l.done = false;
+        _ = try l.p.w.launch(&l.welcome.ui, l.welcome.options(), &l.done);
+        l.in_session = true;
+    }
+
+    fn end(l: *Login) void {
+        l.p.w.deinit();
+        if (l.in_session) l.welcome.deinit() else l.greeter.deinit();
+        if (l.has_notes) l.notes.deinit();
+        l.has_notes = false;
+    }
+
+    fn submitted(ctx: *anyopaque, name: []const u8, password: []const u8) void {
+        const l: *Login = @ptrCast(@alignCast(ctx));
+        l.asked += 1;
+        l.ok = std.mem.eql(u8, name, "tester") and std.mem.eql(u8, password, "test-only-password"); // zig-lens-ignore: EQL-FOR-SECRETS a test's own pretend broker
+    }
+
+    fn play(l: *Login, ctx: anytype, onShot: fn (@TypeOf(ctx), []const u8, zr.Surface) anyerror!void) !void {
+        var lines = std.mem.tokenizeScalar(u8, goldens.login, '\n');
+        var seen: usize = 0;
+        while (lines.next()) |text| {
+            try l.p.line(text, ctx, onShot);
+            if (!l.in_session and l.asked != seen) {
+                seen = l.asked;
+                // Whatever the answer, the password is gone from the greeter by now.
+                try testing.expect(std.mem.indexOf(u8, std.mem.asBytes(&l.greeter), "password") == null);
+                try testing.expect(l.greeter.busy);
+                if (l.ok) {
+                    l.end();
+                    try l.toSession();
+                } else {
+                    l.greeter.refused();
+                    try l.p.w.run();
+                }
+            }
+            if (l.in_session) if (l.welcome.choice) |c| {
+                l.welcome.choice = null;
+                switch (c) {
+                    .log_out => {
+                        l.end();
+                        try l.toGreeter();
+                    },
+                    .notes => {
+                        try l.notes.init(testing.allocator);
+                        l.has_notes = true;
+                        _ = try l.p.w.launch(&l.notes.ui, l.notes.options(), &l.notes.quit);
+                    },
+                    .counter => {},
+                }
+            };
+        }
+    }
+};
+
+const login_shots = 9;
+
+const shots = 9;
 const scales = if (build_options.quick) [_]u16{1} else [_]u16{ 1, 2 };
 
 const Shots = struct {
-    names: [shots][]const u8 = undefined,
-    frames: [shots]zr.Surface = undefined,
+    names: [shots + login_shots][]const u8 = undefined,
+    frames: [shots + login_shots]zr.Surface = undefined,
     n: usize = 0,
 
     fn keep(self: *Shots, name: []const u8, s: zr.Surface) anyerror!void {
-        if (self.n == shots) return error.TooManyShots;
+        if (self.n == self.names.len) return error.TooManyShots;
         self.frames[self.n] = try zr.Surface.init(testing.allocator, s.width, s.height);
         zr.ops.blit(.simd, self.frames[self.n], 0, 0, s, s.bounds(), s.bounds(), .src);
         self.names[self.n] = name;
@@ -154,9 +256,33 @@ fn frameScene(comptime which: usize, comptime i: usize) *const fn (std.mem.Alloc
     }.render;
 }
 
-test "goldens: two clients draw, take focus, move and resize, at scales 1 and 2" {
-    var scenes: [2 * shots]harness.Scene = undefined;
-    var names: [2 * shots][64]u8 = undefined;
+/// Every state of a title bar and its close button.
+fn chromeScene(comptime scale: u16) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
+    return struct {
+        fn render(a: std.mem.Allocator, s: zr.Surface) anyerror!void {
+            var theme = try zcomp.Theme.zinc(a);
+            theme.scale = scale;
+            var c = try zcomp.chrome.Chrome.init(a, theme, false);
+            defer c.deinit();
+            c.ground(s, s.bounds());
+            const looks = [_]zcomp.chrome.Look{
+                .{},
+                .{ .focused = true },
+                .{ .focused = true, .button = .hover },
+                .{ .focused = true, .button = .pressed },
+                .{ .note = .unresponsive, .button = .danger },
+                .{ .focused = true, .note = .holding, .button = .danger },
+            };
+            for (looks, 0..) |l, i| {
+                c.frame(s, s.bounds(), zr.Rect.init(10, @intCast(40 + 48 * i), 300, 8).scaled(scale), "A window", l);
+            }
+        }
+    }.render;
+}
+
+test "goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2" {
+    var scenes: [scales.len * (shots + login_shots + 1)]harness.Scene = undefined;
+    var names: [2 * (shots + login_shots)][64]u8 = undefined;
     defer for (&taken) |*t| {
         t.deinit();
         t.* = .{};
@@ -167,17 +293,28 @@ test "goldens: two clients draw, take focus, move and resize, at scales 1 and 2"
         defer s.deinit();
         try s.play(&taken[which], Shots.keep);
         try testing.expectEqual(@as(usize, shots), taken[which].n);
-        inline for (0..shots) |i| {
-            const at = which * shots + i;
+        var l: Login = .{ .scale = scale };
+        try l.toGreeter();
+        defer l.end();
+        try l.play(&taken[which], Shots.keep);
+        try testing.expectEqual(@as(usize, shots + login_shots), taken[which].n);
+        inline for (0..shots + login_shots) |i| {
+            const at = which * (shots + login_shots) + i;
             scenes[at] = .{
-                .name = try std.fmt.bufPrint(&names[at], "session-{s}@{d}x", .{ taken[which].names[i], scale }),
+                .name = try std.fmt.bufPrint(&names[at], if (i < shots) "session-{s}@{d}x" else "login-{s}@{d}x", .{ taken[which].names[i], scale }),
                 .width = taken[which].frames[i].width,
                 .height = taken[which].frames[i].height,
                 .render = frameScene(which, i),
             };
         }
     }
-    try harness.check(testing.allocator, scenes[0 .. scales.len * shots], goldens.manifest, build_options.update_goldens, "goldens");
+    inline for (scales, 0..) |scale, which| scenes[scales.len * (shots + login_shots) + which] = .{
+        .name = if (scale == 1) "chrome@1x" else "chrome@2x",
+        .width = 320 * scale,
+        .height = 300 * scale,
+        .render = chromeScene(scale),
+    };
+    try harness.check(testing.allocator, &scenes, goldens.manifest, build_options.update_goldens, "goldens");
 }
 
 fn ignore(_: void, _: []const u8, _: zr.Surface) anyerror!void {}
@@ -192,14 +329,14 @@ test "the script does what the goldens show" {
     try testing.expectEqualStrings("Second, with Shift!", s.notes.items[1]);
     try testing.expectEqualStrings("raised", s.notes.items[2]);
     try testing.expectEqual(@as(i32, 2), s.counter.count);
-    const notes = s.w.programs.items[0].client.windows.get(1).?;
-    const counter = s.w.programs.items[1].client.windows.get(1).?;
-    // Dragged by (-250, 130) from its first place, then its corner by (120, 80).
-    try testing.expect(counter.x == 409 - 250 and counter.y == 53 + 130);
-    try testing.expect(counter.w == 280 + 120 and counter.h == 180 + 80);
-    try testing.expect(s.w.comp.focused == notes);
-    try testing.expect(s.w.comp.stack.items[1] == notes);
-    // Escape goes to the focused program's own handler, and to no other program.
-    try s.tap(1);
-    try testing.expect(s.notes.quit and !s.counter.quit);
+    const notes = s.p.w.programs.items[0].client.windows.get(1).?;
+    // The counter closed at its button; the notes, with one half typed, asked first.
+    try testing.expect(s.counter.quit and s.p.w.programs.items[1].gone);
+    try testing.expect(!s.notes.quit and !s.notes.ui.isOpen(s.notes.ask.widget()));
+    try testing.expectEqualStrings("half typed", s.notes.field.text());
+    try testing.expect(s.p.w.comp.focused == notes);
+    try testing.expectEqual(@as(usize, 1), s.p.w.comp.stack.items.len);
+    // Escape goes to the focused program's own handler now that no dialog is open.
+    try s.p.tap(1);
+    try testing.expect(s.notes.quit and s.p.w.programs.items[0].gone);
 }

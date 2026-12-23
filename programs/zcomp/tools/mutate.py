@@ -17,7 +17,7 @@ import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEPS = ["zcomp", "zwp", "zraster", "zfont", "zui", "zig_toml", "zig_tui", "zig-qrcode"]
-C, G, I, A, K = ("src/%s.zig" % n for n in ("compositor", "gpu", "input", "access", "keymap"))
+C, G, I, A, K, L = ("src/%s.zig" % n for n in ("compositor", "gpu", "input", "access", "keymap", "login"))
 
 
 def m(id, what, file, find, replace=""):
@@ -103,6 +103,32 @@ MUTATIONS = [
     m("click-through", "a click reaches a covered window", C,
       "            if (r.contains(x, y)) return .{ .win = w, .part = .content };\n",
       "            if (r.contains(x, y) and (i == 0 or c.focused != w)) return .{ .win = w, .part = .content };\n"),
+    # ---- closing ----
+    m("close-anyone", "any client may answer another's close", C,
+      "                if (w.close_serial == 0 or w.close_serial != m.serial) return fail(cl, .bad_close_serial);\n", "                _ = m;\n"),
+    m("close-kills", "one click ends the client", C,
+      "        if (w.unresponsive) return fail(w.client, .closed_by_user);\n", "        if (w.mapped()) return fail(w.client, .closed_by_user);\n"),
+    m("close-timer-kills", "a client that does not answer is ended by the timer", C,
+      "            w.unresponsive = true;\n            c.damageTitle(w);\n        }\n        if (c.grab",
+      "            w.unresponsive = true;\n            fail(w.client, .closed_by_user);\n        }\n        if (c.grab"),
+    m("close-no-timer", "a client that does not answer is never marked", C,
+      "now -| w.close_at < c.opts.close_answer_ns) continue;", "now >= 0) continue;"),
+    m("close-late", "a late answer does not clear the mark", C,
+      "                    w.unresponsive = false;\n", ""),
+    m("close-repeat", "each click asks again before the answer", C, "        if (w.close_serial != 0) return;\n"),
+    m("close-v1", "version 1 clients are sent a message they do not know", C,
+      "        if (w.client.session.version < p.eventSince(.close)) {", "        if (w.client.session.version < 1) {"),
+    m("close-slide", "releasing off the button closes", C, "                if (g.since != null) c.closeClicked(g.win, now);\n",
+      "                c.closeClicked(g.win, now);\n"),
+    m("close-hold", "holding the button never ends the client", C,
+      "            if (now -| since >= c.opts.hold_end_ns) return fail(g.win.client, .closed_by_user);\n"),
+    m("close-hold-slide", "time off the button counts as held", C, "                g.since = if (over) now else null;\n",
+      "                g.since = if (over) now -| 2 * std.time.ns_per_s else null;\n"),
+    m("close-hold-gone", "a held button outlives its window", C,
+      "            .close => |g| if (g.win == w) {\n                c.grab = .none;\n            },\n",
+      "            .close => {},\n"),
+    m("close-hover-damage", "the button stays lit after the pointer leaves", C,
+      "        if (c.close_hover) |o| c.damageTitle(o);\n"),
     # ---- clipboard and cursor ----
     m("clip-read", "a background client may read the clipboard", C,
       "                if (!c.mayAct(cl, m.serial, now)) return;\n                const owner",
@@ -116,6 +142,20 @@ MUTATIONS = [
       "                if (h.client != cl) return;\n", "                _ = h;\n"),
     m("cursor-stays", "a client's cursor stays after the pointer leaves", C,
       "        if (!c.cursor_custom) return;\n", "        if (c.cursor_custom) return;\n"),
+    # ---- the login screen ----
+    m("kiosk-bar", "the login screen has a title bar to drag and close", C,
+      "Chrome.init(allocator, opts.theme, opts.kiosk)", "Chrome.init(allocator, opts.theme, false)"),
+    m("kiosk-clients", "a second program may connect to the login screen's compositor", C,
+      "            c.opts.limits.max_clients = 1;\n"),
+    m("kiosk-windows", "a second window may cover the login screen", C,
+      "            c.opts.limits.objects.max_windows = 1;\n"),
+    m("login-keeps", "the password stays in the field after it is sent", L,
+      "        self.on_submit(self.ctx, self.name.text(), self.password.text());\n        self.password.setText(\"\");\n",
+      "        self.on_submit(self.ctx, self.name.text(), self.password.text());\n"),
+    m("login-shows", "the password is shown as typed", L,
+      '.placeholder = "Password", .password = true', '.placeholder = "Password", .password = false'),
+    m("login-tells", "a refusal says which part was wrong", L,
+      "That name and password do not match.", "That password is wrong."),
     # ---- limits ----
     m("limit-bytes", "mapped bytes are not limited", C,
       "        if (len > c.opts.limits.mapped_bytes - cl.mapped_bytes) return fail(cl, .mapped_bytes_exceeded);\n"),

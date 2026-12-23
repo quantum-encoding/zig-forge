@@ -7,6 +7,9 @@ const zcomp = @import("zcomp");
 const zwp = @import("zwp");
 const client = @import("zcomp_client");
 const demo = @import("zcomp_demo");
+const login = @import("zcomp_login");
+
+fn submitted(_: *anyopaque, _: []const u8, _: []const u8) void {}
 
 const Args = struct {
     alloc: std.mem.Allocator,
@@ -48,6 +51,13 @@ export fn zcomp_freestanding_check(ptr: *anyopaque) void {
     var counter: demo.Counter = undefined;
     counter.init(a.alloc) catch return;
     defer counter.deinit();
+    var greeter: login.Greeter = undefined;
+    greeter.init(a.alloc, a.conn.ptr, submitted) catch return;
+    defer greeter.deinit();
+    greeter.wait(a.uid);
+    var welcome: login.Welcome = undefined;
+    welcome.init(a.alloc, "u") catch return;
+    defer welcome.deinit();
     var app = client.App.init(a.alloc, a.conn, a.shm, &notes.ui, notes.options()) catch return;
     defer app.deinit();
     app.turn() catch return;

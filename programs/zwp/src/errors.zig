@@ -98,6 +98,10 @@ pub const ErrorCode = enum(u32) {
     message_rate_exceeded,
     /// zcomp ran out of a resource serving the client.
     no_resources,
+    /// The user ended the client, which had not closed a window when asked.
+    closed_by_user,
+    /// `ack_close` names no `close` that is waiting for one.
+    bad_close_serial,
 };
 
 pub fn code(err: ProtocolError) ErrorCode {
