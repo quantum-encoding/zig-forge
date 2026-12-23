@@ -37,6 +37,17 @@ DECIDE = {
     "zpinky": "Login records, as zwho.",
 }
 GAPS = {
+    "zsha256sum": ["does not use the processor's SHA instructions on Linux: about 5 times slower than GNU where it has them"],
+    "zsha1sum": ["as zsha256sum, about 3 times"],
+    "zcksum": ["-l above 512 is an error; GNU 9.7 quietly uses 512", "untagged base64 BLAKE2b lines verify; GNU 9.7 refuses them",
+               "no sha2 and sha3 names, which GNU has since 9.8"],
+    "zb2sum": ["-l above 512 is an error; GNU 9.7 quietly uses 512"],
+    "zbasenc": ["an invalid base32hex group prints one byte less before the error"],
+    "zgzip": ["a damaged file does not stop work on the files after it", "no separate zgunzip program: link that name to zgzip"],
+    "zxz": ["decompresses only; no --list", "filters other than LZMA2 (BCJ, delta) are refused"],
+    "zzstd": ["decompresses only; no --list", "no dictionaries", "about nine times slower than zstd"],
+    "zhostid": ["finds the address in /etc/hosts only, else prints 0"],
+    "zhostname": ["finds names and addresses in /etc/hosts only", "-a, -A, -I, -y and -b are missing"],
     "zcp": ["extended attributes and ACLs are not copied", "--debug prints what --verbose does"],
     "zmv": ["between file systems, extended attributes and ACLs are lost"],
     "zrm": ["rm -r LINK/ is refused where GNU empties the directory the link names (deliberate)"],

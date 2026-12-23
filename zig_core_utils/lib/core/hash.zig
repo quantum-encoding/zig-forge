@@ -74,7 +74,7 @@ pub const Hasher = struct {
         bsd: u16,
         sysv: u32,
         crc: u32,
-        crc32b: std.hash.Crc32,
+        crc32b: Crc32,
         md5: h.Md5,
         sha1: h.Sha1,
         sha224: h.sha2.Sha224,
@@ -172,6 +172,66 @@ fn crcUpdate(start: u32, b: []const u8) u32 {
     }
     for (b[i..]) |v| c = (c << 8) ^ t[0][(c >> 24) ^ v];
     return c;
+}
+
+// ── Reflected CRCs, of gzip and xz ──────────────────────────────────────────
+
+/// CRC-32/ISO-HDLC, as in gzip, zip and PNG.
+pub const Crc32 = Reflected(u32, 0xedb88320);
+/// CRC-64/XZ.
+pub const Crc64 = Reflected(u64, 0xc96c5795d7870f42);
+
+/// A CRC with the lowest bit first, initial value and final inversion all ones.
+/// Takes eight bytes at a time.
+fn Reflected(comptime T: type, comptime poly: T) type {
+    return struct {
+        const Self = @This();
+        c: T = ~@as(T, 0),
+
+        /// tables[k][b] is the CRC of byte b followed by k zero bytes.
+        const tables: [8][256]T = blk: {
+            @setEvalBranchQuota(40000);
+            var t: [8][256]T = undefined;
+            for (0..256) |i| {
+                var c: T = i;
+                for (0..8) |_| c = if (c & 1 != 0) (c >> 1) ^ poly else c >> 1;
+                t[0][i] = c;
+            }
+            for (1..8) |k| for (0..256) |i| {
+                t[k][i] = (t[k - 1][i] >> 8) ^ t[0][t[k - 1][i] & 255];
+            };
+            break :blk t;
+        };
+
+        pub fn init() Self {
+            return .{};
+        }
+
+        pub fn update(x: *Self, b: []const u8) void {
+            const t = &tables;
+            var c = x.c;
+            var i: usize = 0;
+            while (b.len - i >= 8) : (i += 8) {
+                const v = std.mem.readInt(u64, b[i..][0..8], .little) ^ c;
+                c = t[7][@intCast(v & 255)] ^ t[6][@intCast(v >> 8 & 255)] ^
+                    t[5][@intCast(v >> 16 & 255)] ^ t[4][@intCast(v >> 24 & 255)] ^
+                    t[3][@intCast(v >> 32 & 255)] ^ t[2][@intCast(v >> 40 & 255)] ^
+                    t[1][@intCast(v >> 48 & 255)] ^ t[0][@intCast(v >> 56)];
+            }
+            for (b[i..]) |v| c = (c >> 8) ^ t[0][@intCast((c ^ v) & 255)];
+            x.c = c;
+        }
+
+        pub fn final(x: Self) T {
+            return ~x.c;
+        }
+
+        pub fn hash(b: []const u8) T {
+            var x: Self = .{};
+            x.update(b);
+            return x.final();
+        }
+    };
 }
 
 // ── SM3, GB/T 32905-2016 ────────────────────────────────────────────────────
@@ -296,6 +356,8 @@ test "published vectors" {
     // The check values of CRC-32/CKSUM (without its length bytes) and CRC-32/ISO-HDLC
     try std.testing.expectEqual(0x765e7680, ~crcUpdate(0, "123456789"));
     try expect(.crc32b, 4, "123456789", "cbf43926");
+    // Check value of CRC-64/XZ, from the xz file format's own code and the CRC catalogue
+    try std.testing.expectEqual(0x995dc9bbdf1939fa, Crc64.hash("123456789"));
     // POSIX cksum of nothing
     try expect(.crc, 4, "", "ffffffff");
 }

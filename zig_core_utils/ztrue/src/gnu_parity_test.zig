@@ -101,8 +101,7 @@ const ztrue_help_text =
     "for details about the options it supports.\n";
 
 const ztrue_version_text =
-    "ztrue (zig_core_utils) 1.0\n" ++
-    "GNU true compatible.\n";
+    "ztrue (zig-forge core utilities)\n";
 
 const Run = struct { stdout: []u8, exit: u8 };
 
@@ -136,7 +135,7 @@ test "ztrue matches GNU true: exit code + silent stdout across representative in
     var threaded = Io.Threaded.init(allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const zpath = build_options.ztrue_path;
+    const zpath = build_options.ztrue_exe;
     const gnu = findGnu(allocator, io);
 
     var failures: usize = 0;
@@ -178,7 +177,7 @@ test "ztrue --help/--version: non-empty banner + exit 0, presence-anchored to GN
     var threaded = Io.Threaded.init(allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const zpath = build_options.ztrue_path;
+    const zpath = build_options.ztrue_exe;
     const gnu = findGnu(allocator, io);
 
     for (banner_cases) |args| {
@@ -203,7 +202,7 @@ test "ztrue banner text drift-lock (self-anchored, NOT external)" {
     var threaded = Io.Threaded.init(allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const zpath = build_options.ztrue_path;
+    const zpath = build_options.ztrue_exe;
 
     const h = try runBinary(allocator, io, zpath, &.{"--help"});
     defer allocator.free(h.stdout);

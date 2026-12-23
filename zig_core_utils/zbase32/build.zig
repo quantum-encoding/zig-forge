@@ -2,6 +2,8 @@
 const std = @import("std");
 
 const tool = "zbase32";
+/// A shell script with the comparison tests, for tools that have no Zig ones.
+const script: ?[]const u8 = null;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -36,6 +38,13 @@ pub fn build(b: *std.Build) void {
 
     // The tests run the built program next to the GNU one and compare results.
     const step = b.step("test", "Run the GNU comparison tests");
+    if (script) |s| {
+        const c = b.addSystemCommand(&.{"bash"});
+        c.addFileArg(b.path(s));
+        c.addArtifactArg(exe);
+        step.dependOn(&c.step);
+        return;
+    }
     const options = b.addOptions();
     options.addOptionPath(tool ++ "_exe", exe.getEmittedBin());
     const tests = b.addTest(.{ .root_module = b.createModule(.{

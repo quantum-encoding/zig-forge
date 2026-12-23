@@ -138,7 +138,7 @@ test "unknown option -> exit 1" {
 
     try std.testing.expectEqual(@as(u8, 1), got.code);
     try std.testing.expectEqualStrings("", got.stdout);
-    try std.testing.expect(std.mem.indexOf(u8, got.stderr, "unrecognized option") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got.stderr, "invalid option -- 'x'") != null);
 }
 
 // --version prints an identifying line on stdout and exits 0.

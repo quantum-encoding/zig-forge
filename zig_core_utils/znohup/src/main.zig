@@ -1,177 +1,110 @@
-const std = @import("std");
-const posix = std.posix;
-const libc = std.c;
+//! znohup - run a command that outlives its terminal, as GNU nohup does.
 
-const SIGHUP: c_int = 1;
+const core = @import("core");
+const sys = core.sys;
+const host = core.digest.host;
 
-const SigHandler = ?*align(1) const fn (c_int) callconv(.c) void;
-extern "c" fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
-extern "c" fn signal(sig: c_int, handler: SigHandler) SigHandler;
-extern "c" fn isatty(fd: c_int) c_int;
-extern "c" fn dup2(oldfd: c_int, newfd: c_int) c_int;
-extern "c" fn strerror(errnum: c_int) [*:0]const u8;
+pub const std_options = core.std_options;
 
-fn writeErr(msg: []const u8) void {
-    _ = libc.write(libc.STDERR_FILENO, msg.ptr, msg.len);
+const help =
+    \\Usage: znohup COMMAND [ARG]...
+    \\  or:  znohup OPTION
+    \\Run COMMAND, ignoring hangup signals.
+    \\
+    \\      --help     display this help and exit
+    \\      --version  output version information and exit
+    \\
+    \\If standard input is a terminal, redirect it from an unreadable file.
+    \\If standard output is a terminal, append output to 'nohup.out' if possible,
+    \\'$HOME/nohup.out' otherwise.
+    \\If standard error is a terminal, redirect it to standard output.
+    \\To save output to FILE, use 'znohup COMMAND > FILE'.
+    \\
+    \\Exit status: 125 if nohup itself fails, 126 if COMMAND cannot be run, 127 if
+    \\COMMAND cannot be found, otherwise the exit status of COMMAND.
+    \\
+;
+
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "znohup", help, run);
 }
 
-fn writeOut(msg: []const u8) void {
-    _ = libc.write(libc.STDOUT_FILENO, msg.ptr, msg.len);
+const O = enum { help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{ .{ .id = .help, .l = "help" }, .{ .id = .version, .l = "version" } };
+
+var failed: u8 = 125;
+
+fn run(args: []const []const u8) u8 {
+    if (core.getenv("POSIXLY_CORRECT") != null) failed = 127;
+    core.write_error_status = failed;
+    var p: P = .init(args, &options);
+    p.posix = true;
+    p.usage_status = failed;
+    while (p.next()) |o| switch (o.id) {
+        .help => core.help(),
+        .version => core.version(),
+    };
+    const command = p.operands.items;
+    if (command.len == 0) core.usageErr(failed, "missing operand", .{});
+
+    const in_tty = sys.isatty(0);
+    const out_tty = sys.isatty(1);
+    const err_tty = sys.isatty(2);
+    if (in_tty) {
+        // Open for writing only, so that a command that reads learns of its mistake.
+        const fd = sys.open("/dev/null", .{ .mode = .w }) catch |e|
+            core.dieErr(failed, e, "failed to render standard input unusable", .{});
+        move(fd, 0) catch |e| core.dieErr(failed, e, "failed to render standard input unusable", .{});
+        if (!out_tty and !err_tty) core.warn("ignoring input", .{});
+    }
+    // With standard output closed, standard error needs the file.
+    var target: sys.fd_t = 1;
+    if (out_tty or (err_tty and !sys.isOpen(1))) {
+        const file = openLog();
+        target = file.fd;
+        core.warn("{s}appending output to {f}", .{ if (in_tty) "ignoring input and " else "", core.qa(file.name) });
+        if (out_tty) {
+            move(file.fd, 1) catch |e| core.dieErr(failed, e, "failed to redirect standard output", .{});
+            target = 1;
+        }
+    }
+    // Where to complain if the command cannot start.
+    var saved: ?sys.fd_t = null;
+    if (err_tty) {
+        saved = host.dupHigh(2) catch null;
+        if (!out_tty) core.warn("{s}redirecting stderr to stdout", .{if (in_tty) "ignoring input and " else ""});
+        sys.dup2(target, 2) catch |e| core.dieErr(failed, e, "failed to redirect standard error", .{});
+    }
+    sys.onSignal(core.proc.sig("HUP"), .ignore) catch |e| core.dieErr(failed, e, "failed to ignore the hangup signal", .{});
+    const e = core.proc.exec(command, core.environ);
+    if (saved) |fd| sys.dup2(fd, 2) catch {};
+    core.fail(e, "failed to run command {f}", .{core.qa(command[0])});
+    return core.proc.execStatus(e);
 }
 
-pub fn main(init: std.process.Init) !void {
-    const allocator = init.gpa;
+fn move(from: sys.fd_t, to: sys.fd_t) sys.Error!void {
+    if (from == to) return;
+    try sys.dup2(from, to);
+    sys.close(from);
+}
 
-    var args = std.process.Args.Iterator.init(init.minimal.args);
-    _ = args.skip();
+const Log = struct { fd: sys.fd_t, name: []const u8 };
 
-    var cmd_args = std.ArrayListUnmanaged([]const u8).empty;
-    defer cmd_args.deinit(allocator);
-
-    // Options are only recognized before the command; a leading `--` ends
-    // option processing (GNU getopt "+" / POSIXLY_CORRECT semantics).
-    var end_of_options = false;
-    while (args.next()) |arg| {
-        if (cmd_args.items.len == 0 and !end_of_options) {
-            if (std.mem.eql(u8, arg, "--help")) {
-                const help =
-                    \\Usage: znohup COMMAND [ARG]...
-                    \\  or:  znohup OPTION
-                    \\Run COMMAND, ignoring hangup signals.
-                    \\
-                    \\      --help     display this help and exit
-                    \\      --version  output version information and exit
-                    \\
-                    \\If standard input is a terminal, redirect it from an unreadable file.
-                    \\If standard output is a terminal, append output to 'nohup.out' if possible,
-                    \\'$HOME/nohup.out' otherwise.
-                    \\If standard error is a terminal, redirect it to standard output.
-                    \\
-                ;
-                writeOut(help);
-                return;
-            }
-            if (std.mem.eql(u8, arg, "--version")) {
-                writeOut("znohup (zig-forge coreutils) 0.1.0\n");
-                return;
-            }
-            if (std.mem.eql(u8, arg, "--")) {
-                end_of_options = true;
-                continue;
-            }
-        }
-        try cmd_args.append(allocator, arg);
+/// nohup.out here or in the home directory, readable by its owner alone.
+fn openLog() Log {
+    const how: sys.Open = .{ .mode = .w, .create = true, .append = true, .perm = 0o600 };
+    const old = sys.umask(0o177);
+    defer _ = sys.umask(old);
+    const here = "nohup.out";
+    const first: sys.Error = if (sys.open(here, how)) |fd| return .{ .fd = fd, .name = here } else |e| e;
+    var second: ?sys.Error = null;
+    var there: []const u8 = "";
+    if (core.getenv("HOME")) |home| {
+        there = core.join(home, here);
+        if (sys.open(there, how)) |fd| return .{ .fd = fd, .name = there } else |e| second = e;
     }
-
-    if (cmd_args.items.len == 0) {
-        writeErr("znohup: missing operand\n");
-        writeErr("Try 'znohup --help' for more information.\n");
-        std.process.exit(125);
-    }
-
-    // Ignore SIGHUP using signal(SIGHUP, SIG_IGN)
-    const SIG_IGN: SigHandler = @ptrFromInt(1);
-    _ = signal(SIGHUP, SIG_IGN);
-
-    // Handle stdin - redirect from /dev/null if it's a terminal
-    var stdin_was_tty = false;
-    if (isatty(posix.STDIN_FILENO) != 0) {
-        stdin_was_tty = true;
-        const fd = libc.open("/dev/null", .{}, @as(libc.mode_t, 0));
-        if (fd >= 0) {
-            _ = dup2(fd, posix.STDIN_FILENO);
-            _ = libc.close(fd);
-        }
-    }
-
-    // Handle stdout - redirect to nohup.out if it's a terminal
-    var stdout_redirected = false;
-    if (isatty(posix.STDOUT_FILENO) != 0) {
-        // Try nohup.out in current directory first
-        var used_home = false;
-        var home_span: []const u8 = &.{};
-        var path_buf: [4096]u8 = undefined;
-
-        var fd = libc.open("nohup.out", .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, @as(libc.mode_t, 0o600));
-        if (fd < 0) {
-            // Try $HOME/nohup.out - get HOME from environment
-            const home = std.c.getenv("HOME");
-            if (home) |h| {
-                home_span = std.mem.span(h);
-                if (home_span.len + 11 < path_buf.len) {
-                    @memcpy(path_buf[0..home_span.len], home_span);
-                    @memcpy(path_buf[home_span.len..][0..11], "/nohup.out\x00");
-                    fd = libc.open(@ptrCast(&path_buf), .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, @as(libc.mode_t, 0o600));
-                    if (fd >= 0) used_home = true;
-                }
-            }
-        }
-
-        if (fd >= 0) {
-            // GNU nohup diagnostic: "ignoring input and " prefix only when
-            // stdin was also a terminal (coreutils src/nohup.c).
-            writeErr("znohup: ");
-            if (stdin_was_tty) {
-                writeErr("ignoring input and appending output to '");
-            } else {
-                writeErr("appending output to '");
-            }
-            if (used_home) {
-                writeErr(home_span);
-                writeErr("/nohup.out'\n");
-            } else {
-                writeErr("nohup.out'\n");
-            }
-            _ = dup2(fd, posix.STDOUT_FILENO);
-            _ = libc.close(fd);
-            stdout_redirected = true;
-        } else {
-            writeErr("znohup: failed to open nohup.out\n");
-            std.process.exit(125);
-        }
-    } else if (stdin_was_tty) {
-        // stdin redirected but stdout is not a terminal: GNU still reports it.
-        writeErr("znohup: ignoring input\n");
-    }
-
-    // Handle stderr - redirect to stdout if it's a terminal
-    if (isatty(posix.STDERR_FILENO) != 0) {
-        _ = dup2(posix.STDOUT_FILENO, posix.STDERR_FILENO);
-        if (stdout_redirected) {
-            // Message already shown
-        }
-    }
-
-    // Build argv for execvp
-    var argv_buf = std.ArrayListUnmanaged(?[*:0]const u8).empty;
-    defer argv_buf.deinit(allocator);
-
-    for (cmd_args.items) |arg| {
-        const z = try allocator.dupeSentinel(u8, arg, 0);
-        try argv_buf.append(allocator, z.ptr);
-    }
-    try argv_buf.append(allocator, null);
-
-    const argv: [*:null]const ?[*:0]const u8 = @ptrCast(argv_buf.items.ptr);
-    const cmd_z = try allocator.dupeSentinel(u8, cmd_args.items[0], 0);
-
-    _ = execvp(cmd_z.ptr, argv);
-
-    // exec failed: capture errno immediately so nothing below clobbers it.
-    const err = libc._errno().*;
-
-    // GNU emits: "nohup: failed to run command 'X': <strerror>\n"
-    writeErr("znohup: failed to run command '");
-    writeErr(cmd_args.items[0]);
-    writeErr("': ");
-    writeErr(std.mem.span(strerror(err)));
-    writeErr("\n");
-
-    // Exit status keys off the execvp errno exactly like GNU nohup:
-    // ENOENT -> 127 (not found), anything else -> 126 (found, not invocable).
-    if (err == @intFromEnum(std.c.E.NOENT)) {
-        std.process.exit(127);
-    } else {
-        std.process.exit(126);
-    }
+    core.fail(first, "failed to open {f}", .{core.qa(here)});
+    if (second) |e| core.fail(e, "failed to open {f}", .{core.qa(there)});
+    core.exit(failed);
 }

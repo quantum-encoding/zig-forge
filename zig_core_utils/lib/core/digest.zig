@@ -5,9 +5,15 @@ const std = @import("std");
 pub const hash = @import("hash.zig");
 pub const sums = @import("sums.zig");
 pub const encode = @import("encode.zig");
+pub const codec = @import("codec.zig");
+pub const pack = @import("pack.zig");
+pub const host = @import("host.zig");
 
 test {
     _ = hash;
     _ = sums;
     _ = encode;
+    _ = codec;
+    _ = pack;
+    _ = host;
 }

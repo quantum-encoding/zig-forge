@@ -13,7 +13,7 @@
 //! discovered at runtime from the usual Homebrew locations.
 
 const std = @import("std");
-const build_opts = @import("build_opts");
+const build_opts = @import("build_options");
 
 const gnice_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/nice",
@@ -131,7 +131,7 @@ test "znice matches GNU nice across representative inputs" {
         std.debug.print("SKIP: no GNU nice binary found in known locations\n", .{});
         return error.SkipZigTest;
     };
-    const znice = build_opts.znice_path;
+    const znice = build_opts.znice_exe;
 
     var failures: usize = 0;
     for (cases) |c| {
@@ -172,7 +172,7 @@ test "long command name does not overflow the path buffer (OOB regression)" {
     defer threaded.deinit();
     const io = threaded.io();
 
-    const znice = build_opts.znice_path;
+    const znice = build_opts.znice_exe;
 
     const long_name = try a.alloc(u8, 5000);
     defer a.free(long_name);

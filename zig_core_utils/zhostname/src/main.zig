@@ -1,118 +1,119 @@
+//! zhostname - print or set the name of this host.
+
 const std = @import("std");
-const libc = std.c;
+const core = @import("core");
+const host = core.digest.host;
 
-extern "c" fn gethostname(name: [*]u8, len: usize) c_int;
-extern "c" fn sethostname(name: [*]const u8, len: usize) c_int;
+pub const std_options = core.std_options;
 
-fn writeErr(s: []const u8) void {
-    _ = libc.write(libc.STDERR_FILENO, s.ptr, s.len);
+const help =
+    \\Usage: zhostname [-s|-f|-d|-i] [-F FILE | NAME]
+    \\Print or set the system's host name.
+    \\
+    \\  -s, --short        print the name up to the first dot
+    \\  -f, --fqdn, --long print the full name, with the domain, from /etc/hosts
+    \\  -d, --domain       print the domain of the full name
+    \\  -i, --ip-address   print the addresses that /etc/hosts gives the name
+    \\  -F, --file=FILE    set the name to the first line of FILE that is no comment
+    \\  -h, --help         display this help and exit
+    \\  -V, --version      output version information and exit
+    \\
+    \\Only the superuser can set the name, and it lasts until the system restarts.
+    \\
+;
+
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zhostname", help, run);
 }
 
-fn writeOut(s: []const u8) void {
-    putStdout(s);
+const O = enum { short, long, domain, address, file, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .short, .s = 's', .l = "short" },
+    .{ .id = .long, .s = 'f', .l = "fqdn" },
+    .{ .id = .long, .l = "long" },
+    .{ .id = .domain, .s = 'd', .l = "domain" },
+    .{ .id = .address, .s = 'i', .l = "ip-address" },
+    .{ .id = .file, .s = 'F', .l = "file", .arg = .required },
+    .{ .id = .help, .s = 'h', .l = "help" },
+    .{ .id = .version, .s = 'V', .l = "version" },
+};
+
+fn run(args: []const []const u8) u8 {
+    var show: ?O = null;
+    var file: ?[]const u8 = null;
+    var p: P = .init(args, &options);
+    while (p.next()) |o| switch (o.id) {
+        .file => file = o.value,
+        .help => core.help(),
+        .version => core.version(),
+        else => |x| show = x,
+    };
+    const names = p.operands.items;
+    if (names.len > 1) core.usageErr(1, "extra operand {f}", .{core.q(names[1])});
+    if (file) |f| return set(fromFile(f));
+    if (names.len == 1) return set(names[0]);
+
+    const u = core.sys.uname() catch |e| core.dieErr(1, e, "cannot get the host name", .{});
+    const name = u.nodename();
+    const dot = std.mem.indexOfScalar(u8, name, '.') orelse name.len;
+    switch (show orelse .file) {
+        .short => core.out.print("{s}\n", .{name[0..dot]}),
+        .address => {
+            for (entries(name), 0..) |h, i| core.out.print("{s}{s}", .{ if (i > 0) " " else "", h.address });
+            core.out.byte('\n');
+        },
+        .long => core.out.print("{s}\n", .{fullName(name)}),
+        .domain => {
+            const full = fullName(name);
+            if (std.mem.indexOfScalar(u8, full, '.')) |k| core.out.print("{s}\n", .{full[k + 1 ..]});
+        },
+        else => core.out.print("{s}\n", .{name}),
+    }
+    return 0;
 }
 
-pub fn main(init: std.process.Init) !void {
-    var args = std.process.Args.Iterator.init(init.minimal.args);
-    _ = args.next(); // skip program name
-
-    var short_name = false;
-    var new_hostname: ?[]const u8 = null;
-
-    while (args.next()) |arg| {
-        if (std.mem.eql(u8, arg, "--help")) {
-            const help =
-                \\Usage: zhostname [OPTION]... [NAME]
-                \\Print or set the system hostname.
-                \\
-                \\  -s, --short    short hostname (up to first dot)
-                \\      --help     display this help and exit
-                \\      --version  output version information and exit
-                \\
-            ;
-            writeOut(help);
-            return;
-        } else if (std.mem.eql(u8, arg, "--version")) {
-            const version = "zhostname (zig_core_utils) 1.0\n";
-            writeOut(version);
-            return;
-        } else if (std.mem.eql(u8, arg, "-s") or std.mem.eql(u8, arg, "--short")) {
-            short_name = true;
-        } else if (arg.len > 0 and arg[0] == '-' and !std.mem.eql(u8, arg, "-")) {
-            // Unknown option: GNU hostname rejects it and exits 1 rather than
-            // silently ignoring it. A bare "-" is not an option (treated below
-            // as a positional, matching getopt convention).
-            writeErr("zhostname: unrecognized option '");
-            writeErr(arg);
-            writeErr("'\nTry 'zhostname --help' for more information.\n");
-            std.process.exit(1);
-        } else {
-            // Positional NAME operand. GNU hostname accepts at most one; extra
-            // operands are an error (it does NOT silently use the last).
-            if (new_hostname != null) {
-                writeErr("zhostname: too many arguments\n");
-                std.process.exit(1);
-            }
-            new_hostname = arg;
-        }
-    }
-
-    if (new_hostname) |name| {
-        // Set hostname (requires root)
-        if (sethostname(name.ptr, name.len) != 0) {
-            const msg = "zhostname: cannot set hostname (permission denied?)\n";
-            writeErr(msg);
-            std.process.exit(1);
-        }
-        return;
-    }
-
-    // Get hostname.
-    //
-    // POSIX/BSD gethostname may silently truncate and NOT NUL-terminate when
-    // the hostname is >= len. Zero-initialize the buffer and reserve the final
-    // byte as a guaranteed terminator (pass buf.len - 1), so std.mem.sliceTo
-    // can never scan past the buffer into adjacent stack memory.
-    var buf: [257]u8 = @splat(0);
-    if (gethostname(&buf, buf.len - 1) != 0) {
-        const msg = "zhostname: cannot get hostname\n";
-        writeErr(msg);
-        std.process.exit(1);
-    }
-    buf[buf.len - 1] = 0; // belt-and-braces terminator
-
-    const name = std.mem.sliceTo(&buf, 0);
-    var output = name;
-    if (short_name) {
-        if (std.mem.indexOfScalar(u8, name, '.')) |dot| {
-            output = name[0..dot];
-        }
-    }
-
-    writeOut(output);
-    writeOut("\n");
+/// The official name, or the plain one when /etc/hosts does not list it.
+fn fullName(name: []const u8) []const u8 {
+    const h = host.hostLines(name);
+    return if (h.len == 0) name else h[0].name;
 }
 
-/// Write all of `data` to standard output. A failure ends the program with an error,
-/// so that lost output is never taken for success.
-fn putStdout(data: []const u8) void {
-    var rest = data;
-    while (rest.len > 0) {
-        const n = std.c.write(1, rest.ptr, rest.len);
-        if (n > 0) {
-            rest = rest[@intCast(n)..];
-        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
-    }
+fn entries(name: []const u8) []const host.HostLine {
+    const h = host.hostLines(name);
+    if (h.len == 0) core.die(1, "Name or service not known", .{});
+    return h;
 }
 
-/// Report lost output, with the system's reason when there is one, and leave.
-fn writeFailed() noreturn {
-    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
-    const code = std.c._errno().*;
-    // A reader that has gone away ends a filter quietly.
-    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
-    const why = if (code != 0) std.mem.span(reason(code)) else "";
-    const parts = [_][]const u8{ "zhostname: write error", if (code != 0) ": " else "", why, "\n" };
-    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
-    std.c._exit(1);
+fn fromFile(path: []const u8) []const u8 {
+    const text = core.input.readFile(path) catch |e| core.dieErr(1, e, "{f}", .{core.qf(path)});
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |l| {
+        const s = std.mem.trim(u8, l, " \t\r");
+        if (s.len > 0 and s[0] != '#') return s;
+    }
+    core.die(1, "{f}: no host name", .{core.qf(path)});
+}
+
+fn set(name: []const u8) u8 {
+    if (!valid(name)) core.die(1, "the specified hostname is invalid", .{});
+    host.setHostname(name) catch |e| switch (e) {
+        error.EPERM => core.die(1, "you must be root to change the host name", .{}),
+        error.EINVAL => core.die(1, "name too long", .{}),
+        else => core.dieErr(1, e, "sethostname", .{}),
+    };
+    return 0;
+}
+
+/// Letters, digits, dots and inner hyphens.
+fn valid(name: []const u8) bool {
+    if (name.len == 0 or !std.ascii.isAlphanumeric(name[0]) or !std.ascii.isAlphanumeric(name[name.len - 1])) return false;
+    for (name, 0..) |c, i| {
+        if (c == '.') {
+            if (!std.ascii.isAlphanumeric(name[i - 1])) return false;
+        } else if (c == '-') {
+            if (name[i - 1] == '.') return false;
+        } else if (!std.ascii.isAlphanumeric(c)) return false;
+    }
+    return true;
 }

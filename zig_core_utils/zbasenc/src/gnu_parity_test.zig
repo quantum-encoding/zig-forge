@@ -77,7 +77,8 @@ fn run(
     errdefer child.kill(io);
 
     // Write stdin then close it so the child observes EOF.
-    try child.stdin.?.writeStreamingAll(io, stdin);
+    // A command line that is refused ends the program before it reads anything.
+    child.stdin.?.writeStreamingAll(io, stdin) catch |e| if (e != error.BrokenPipe) return e;
     child.stdin.?.close(io);
     child.stdin = null;
 

@@ -19,8 +19,7 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-const zgzip_bin: []const u8 = build_options.zgzip_bin;
-const zgunzip_bin: []const u8 = build_options.zgunzip_bin;
+const zgzip_bin: []const u8 = build_options.zgzip_exe;
 const system_gzip = "/usr/bin/gzip";
 const system_gunzip = "/usr/bin/gunzip";
 
@@ -76,11 +75,11 @@ const c = struct {
 };
 
 var tmp_counter: u32 = 0;
-// Darwin open(2) flags.
+// open(2) flags of Linux and Darwin.
 const O_RDONLY: c_int = 0x0000;
 const O_WRONLY: c_int = 0x0001;
-const O_CREAT: c_int = 0x0200;
-const O_TRUNC: c_int = 0x0400;
+const O_CREAT: c_int = if (@import("builtin").os.tag == .linux) 0o100 else 0x0200;
+const O_TRUNC: c_int = if (@import("builtin").os.tag == .linux) 0o1000 else 0x0400;
 
 var io_threaded: std.Io.Threaded = undefined;
 var io_inited = false;
@@ -133,7 +132,7 @@ fn rmTmpDir(dir: []const u8) void {
     var zb: [4096]u8 = undefined;
     if (std.c.opendir(zbuf(&zb, dir))) |dp| {
         while (std.c.readdir(dp)) |ent| {
-            const name = ent.name[0..ent.namlen];
+            const name = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&ent.name)), 0);
             if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
             const full = joinZ(dir, name) catch continue;
             defer std.testing.allocator.free(full);
@@ -288,7 +287,7 @@ test "zgunzip decodes embedded GNU gzip vector (external encoder)" {
     defer std.testing.allocator.free(gzfile);
     try writeAbs(gzfile, &FOX_GZ);
 
-    const dec = try run(&.{ zgunzip_bin, "-c", gzfile });
+    const dec = try run(&.{ zgzip_bin, "-dc", gzfile });
     defer std.testing.allocator.free(dec.stdout);
     defer std.testing.allocator.free(dec.stderr);
     try std.testing.expectEqual(@as(?u8, 0), exitCode(dec.term));
@@ -310,7 +309,7 @@ test "zgunzip decodes all members of a concatenated gzip stream" {
     defer std.testing.allocator.free(gzfile);
     try writeAbs(gzfile, &MULTI_GZ);
 
-    const dec = try run(&.{ zgunzip_bin, "-c", gzfile });
+    const dec = try run(&.{ zgzip_bin, "-dc", gzfile });
     defer std.testing.allocator.free(dec.stdout);
     defer std.testing.allocator.free(dec.stderr);
     try std.testing.expectEqual(@as(?u8, 0), exitCode(dec.term));
@@ -331,7 +330,7 @@ test "zgunzip exits non-zero on non-gzip input (GNU parity)" {
     defer std.testing.allocator.free(bad);
     try writeAbs(bad, "this is definitely not a gzip stream at all, no magic here");
 
-    const dec = try run(&.{ zgunzip_bin, "-c", bad });
+    const dec = try run(&.{ zgzip_bin, "-dc", bad });
     defer std.testing.allocator.free(dec.stdout);
     defer std.testing.allocator.free(dec.stderr);
     try std.testing.expect(exitCode(dec.term) != @as(?u8, 0));
