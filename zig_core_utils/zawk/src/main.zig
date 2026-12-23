@@ -1597,13 +1597,14 @@ fn assignTo(op: u8, to: *Expr, from: *Expr) Leave!Value {
 
 fn grown(s: *Str, more: []const u8) *Str {
     const len = s.len + more.len;
-    if (s.room() >= len) {
+    if (s.room >= len) {
         const from = s.len;
         s.len = len;
         @memcpy(s.bytes()[from..], more);
         return s;
     }
-    const r: *Str = .alloc(len);
+    // Room for half as much again, so that growing piece by piece stays cheap.
+    const r: *Str = .withRoom(len, len + len / 2);
     @memcpy(r.bytes()[0..s.len], s.bytes());
     @memcpy(r.bytes()[s.len..], more);
     s.drop();

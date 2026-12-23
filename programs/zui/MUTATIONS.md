@@ -47,9 +47,11 @@ second run; a test added later can only turn more mutants red, so the other rows
 | `menu-disabled-reachable`: arrows stop on disabled menu items | `src/widgets.zig` | red | none | 1: menu: arrows skip disabled items, Enter activates, Escape and outside clicks close |
 | `menu-outside-stays`: a click outside leaves the menu open | `src/widgets.zig` | red | none | 1: menu: arrows skip disabled items, Enter activates, Escape and outside clicks close |
 | `dialog-escape-first`: Escape answers with the first button | `src/widgets.zig` | red | none | 1: dialog: modal; Tab moves between buttons; Enter answers; Escape answers with the last |
+| `dialog-fills-first`: the first button is filled, whichever Enter presses | `src/widgets.zig` | red | none | 1: dialog: the filled button is the one Enter presses, from the one it opens with on |
+| `dialog-default-ignored`: a dialog opens on its first button | `src/widgets.zig` | red | none | 1: dialog: the filled button is the one Enter presses, from the one it opens with on |
 | `baseline-off-pixel`: text baselines move a device pixel | `src/painter.zig` | red | dialog@1x, dialog@2x, menu@1x, menu@2x, window@1x, window@2x | 1: golden: the demo window, an open menu and a dialog at scales 1 and 2 |
 | `box-no-padding`: a box ignores its padding | `src/widgets.zig` | red | dialog@1x, dialog@2x, menu@1x, menu@2x, window@1x, window@2x | 3: at scale 2 a 1-px border covers exactly two device columns; golden: the demo window, an open menu and a dialog at scales 1 and 2; box lays its children out with layout.distribute, inside its padding |
 | `edit-wipe-removed`: text taken out stays in the buffer | `src/edit.zig` | red | none | 1: text taken out leaves no copy in the buffer |
 | `edit-wipe-cleared`: a cleared field keeps its text in the buffer | `src/edit.zig` | red | none | 1: text taken out leaves no copy in the buffer |
 
-The last two rows were added and run on 23 Dec 2026.
+The last two rows and the two `dialog-` rows on the default button were added and run on 23 Dec 2026.
