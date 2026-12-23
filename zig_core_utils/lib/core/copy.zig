@@ -1,12 +1,19 @@
 //! Copying and moving files and trees, for cp, mv and install.
 //!
 //! A failed copy is always reported and never followed by removal of its source.
-//! Extended attributes and ACLs are not copied.
+//!
+//! A move to another file system copies to a private name beside the destination,
+//! flushes that to the disk, compares it with the original and only then renames it
+//! into place; until that moment whatever was at the destination stays. `taken` then
+//! says what may be removed. Such a move keeps extended attributes and ACLs; cp and
+//! install do not copy them.
 
 const std = @import("std");
 const core = @import("core.zig");
 const sys = @import("sys.zig");
 const quote = @import("quote.zig");
+const moved = @import("moved.zig");
+const attrs = @import("attrs.zig");
 const Stat = sys.Stat;
 
 pub const Deref = enum { never, args, always };
@@ -50,19 +57,19 @@ pub const Options = struct {
 /// `uid` and `gid` may be `sys.keep`.
 pub const Install = struct { uid: u32, gid: u32, mode: u32 };
 
-const Id = struct { dev: u64, ino: u64 };
-fn idOf(s: Stat) Id {
-    return .{ .dev = s.dev(), .ino = s.ino };
-}
+const Id = moved.Id;
+const idOf = moved.idOf;
 
 pub const Copier = struct {
     o: Options,
     ok: bool = true,
     umask: u32,
     /// Where each multiply linked source file went, to link its other names to.
-    linked: std.AutoHashMapUnmanaged(Id, []const u8) = .empty,
+    linked: std.AutoHashMapUnmanaged(Id, Linked) = .empty,
     /// Files made for this command line, which it must not overwrite again.
-    made: std.AutoHashMapUnmanaged(Id, void) = .empty,
+    made: std.AutoHashMapUnmanaged(Id, Made) = .empty,
+    /// Counts the operands.
+    op: u32 = 0,
     /// Sources already named on the command line.
     seen: std.AutoHashMapUnmanaged(Id, []const u8) = .empty,
     /// Source directories being copied, to notice a copy into itself.
@@ -70,15 +77,35 @@ pub const Copier = struct {
     top_src: []const u8 = "",
     top_dst: []const u8 = "",
     into_self: bool = false,
-    /// The operand could not be renamed and is being copied to another file system.
+    /// The operand could not be renamed and was copied to another file system.
     crossed: bool = false,
+    /// While that copy is being made, its private name and the one it will get.
+    stage: ?Stage = null,
+    /// What has been copied under the private name.
+    list: std.ArrayListUnmanaged(Took) = .empty,
+    /// The originals of this operand that may go, for `remove`.
+    taken: moved.Moved = .{},
+    /// The first file with an attribute that the other file system cannot hold.
+    lost: ?[]const u8 = null,
+
+    const Linked = struct { path: []const u8, op: u32, st: Stat };
+    const Made = struct { op: u32, src: Id };
+    const Stage = struct { temp: []const u8, final: []const u8 };
+    const Took = struct { src: []const u8, dst: []const u8, st: Stat };
 
     pub fn init(o: Options) Copier {
         return .{ .o = o, .umask = sys.getUmask() };
     }
 
+    /// The name a path under the private name will have.
+    fn shown(c: *const Copier, p: []const u8) []const u8 {
+        const g = c.stage orelse return p;
+        if (!std.mem.startsWith(u8, p, g.temp)) return p;
+        return if (p.len == g.temp.len) g.final else std.mem.concat(core.arena, u8, &.{ g.final, p[g.temp.len..] }) catch core.oom();
+    }
+
     fn failed(c: *Copier, e: anyerror, comptime fmt: []const u8, args: anytype) bool {
-        core.fail(e, fmt, args);
+        if (c.stage == null or !moved.interrupted()) core.fail(e, fmt, args);
         c.ok = false;
         return false;
     }
@@ -91,17 +118,31 @@ pub const Copier = struct {
 
     /// Copy or move one command line operand to the exact path `dst`.
     pub fn operand(c: *Copier, src: []const u8, dst: []const u8) void {
+        c.op += 1;
         c.root_dst = null;
         c.into_self = false;
         if (c.onlyBackup(src, dst)) return;
         _ = c.one(src, dst, true, null, null);
     }
 
-    /// Move one operand. True when a copy was made and the source must now go.
+    /// Move one operand. True when a copy was made and what `taken` lists must now go.
     pub fn move(c: *Copier, src: []const u8, dst: []const u8) bool {
+        c.op += 1;
         c.root_dst = null;
+        c.into_self = false;
         c.crossed = false;
-        return c.one(src, dst, true, null, null) and c.crossed;
+        const done = c.one(src, dst, true, null, null);
+        if (c.crossed) moved.releaseSignals();
+        return done and c.crossed;
+    }
+
+    /// Forget files that have been removed: others may get their numbers.
+    pub fn settled(c: *Copier) void {
+        for (c.taken.gone.items) |id| {
+            _ = c.linked.remove(id);
+            _ = c.seen.remove(id);
+        }
+        c.taken = .{};
     }
 
     /// `cp -bf file file` asks for a backup copy of the file and nothing else.
@@ -120,6 +161,7 @@ pub const Copier = struct {
     /// the operand, for `one_fs`; `parents` lists the source directories above.
     fn one(c: *Copier, src: []const u8, dst: []const u8, top: bool, dev: ?u64, parents: ?*const Parent) bool {
         const o = c.o;
+        if (c.stage != null and moved.interrupted()) return c.failed(error.EINTR, "{f}", .{core.qa(src)});
         const follow = !o.move and (o.deref == .always or (o.deref == .args and top));
         const st = sys.statAt(sys.cwd, src, if (follow) .follow else .nofollow) catch |e|
             return c.failed(e, "cannot stat {f}", .{core.qa(src)});
@@ -141,24 +183,32 @@ pub const Copier = struct {
             st.isDir() or st.isLink() or (!st.isReg() and !o.contents);
         var old: ?Stat = sys.lstat(dst) catch |e| switch (e) {
             error.ENOENT => null,
-            else => return c.failed(e, "cannot stat {f}", .{core.qa(dst)}),
+            else => return c.failed(e, "cannot stat {f}", .{core.qa(c.shown(dst))}),
         };
         const old_link = old;
         if (old != null and old.?.isLink() and !on_link) {
             old = sys.stat(dst) catch |e| blk: {
                 if (e == error.ENOENT and core.getenv("POSIXLY_CORRECT") == null)
-                    return c.refuse("not writing through dangling symlink {f}", .{core.qa(dst)});
-                if (e != error.ENOENT) return c.failed(e, "cannot stat {f}", .{core.qa(dst)});
+                    return c.refuse("not writing through dangling symlink {f}", .{core.qa(c.shown(dst))});
+                if (e != error.ENOENT) return c.failed(e, "cannot stat {f}", .{core.qa(c.shown(dst))});
                 break :blk null;
             };
         }
 
         var backup: ?[]const u8 = null;
         if (old) |d| {
+            if (o.move and !o.exchange and st.same(d) and !std.mem.eql(u8, baseName(src), baseName(dst)) and samePath(src, dst)) {
+                // Another spelling of the same name, where case does not matter.
+                sys.renameAt(sys.cwd, src, sys.cwd, dst, .replace) catch |e|
+                    return c.failed(e, "cannot move {f} to {f}", .{ core.qa(src), core.qa(c.shown(dst)) });
+                c.say("renamed ", src, dst, null);
+                return true;
+            }
+            if (!c.mayMeet(src, dst, st, d, old_link.?, top, on_link)) return false;
             if (o.overwrite == .skip and !st.isDir()) return true;
             switch (c.sameFile(src, dst, st, d, old_link.?, follow)) {
                 .different => {},
-                .same => return c.refuse("{f} and {f} are the same file", .{ core.qa(src), core.qa(dst) }),
+                .same => return c.refuse("{f} and {f} are the same file", .{ core.qa(src), core.qa(c.shown(dst)) }),
                 .nothing => return true,
             }
             const merge = st.isDir() and d.isDir() and !o.move;
@@ -166,23 +216,23 @@ pub const Copier = struct {
             if (!o.exchange) {
                 if (!st.isDir() and d.isDir()) {
                     if (o.backup == .none or !o.move)
-                        return c.refuse("cannot overwrite directory {f} with non-directory {f}", .{ core.qa(dst), core.qa(src) });
+                        return c.refuse("cannot overwrite directory {f} with non-directory {f}", .{ core.qa(c.shown(dst)), core.qa(src) });
                 }
                 if (st.isDir() and !d.isDir() and !(old_link.?.isLink() and d.isDir())) {
                     // `cp -r dir link-to-dir` keeps the link and fills its target.
                     const through = if (sys.stat(dst)) |t| t.isDir() else |_| false;
                     if (!(through and !o.move and old_link.?.isLink()) and (o.backup == .none or !o.move))
-                        return c.refuse("cannot overwrite non-directory {f} with directory {f}", .{ core.qa(dst), core.qa(src) });
+                        return c.refuse("cannot overwrite non-directory {f} with directory {f}", .{ core.qa(c.shown(dst)), core.qa(src) });
                 }
                 if (!st.isDir() and c.made.contains(idOf(old_link.?)) and o.backup != .numbered)
-                    return c.refuse("will not overwrite just-created {f} with {f}", .{ core.qa(dst), core.qa(src) });
+                    return c.refuse("will not overwrite just-created {f} with {f}", .{ core.qa(c.shown(dst)), core.qa(src) });
             }
             if (o.backup != .none and !merge and !isDots(dst)) {
                 const b = backupName(dst, o.backup, o.suffix);
                 const clash = if (sys.lstat(b)) |x| x.same(st) else |_| false;
-                if (clash) return c.refuse("backing up {f} might destroy source;  {f} not {s}", .{ core.qa(dst), core.qa(src), if (o.move) "moved" else "copied" });
+                if (clash) return c.refuse("backing up {f} might destroy source;  {f} not {s}", .{ core.qa(c.shown(dst)), core.qa(src), if (o.move) "moved" else "copied" });
                 sys.renameAt(sys.cwd, dst, sys.cwd, b, .replace) catch |e|
-                    return c.failed(e, "cannot backup {f}", .{core.qa(dst)});
+                    return c.failed(e, "cannot backup {f}", .{core.qa(c.shown(dst))});
                 backup = b;
                 old = null;
             } else if (!merge and !d.isDir() and !o.move and !o.attributes_only and
@@ -190,78 +240,108 @@ pub const Copier = struct {
             {
                 if (!(st.isDir())) {
                     sys.unlinkAt(sys.cwd, dst) catch |e| if (e != error.ENOENT)
-                        return c.failed(e, "cannot remove {f}", .{core.qa(dst)});
-                    if (o.verbose) core.out.print("removed {f}\n", .{core.qa(dst)});
+                        return c.failed(e, "cannot remove {f}", .{core.qa(c.shown(dst))});
+                    if (o.verbose) core.out.print("removed {f}\n", .{core.qa(c.shown(dst))});
                     old = null;
                 }
             }
         }
 
-        const done = c.make(src, dst, st, old, backup, top, dev, parents);
+        const done = c.make(src, dst, st, old, on_link, backup, top, dev, parents);
         if (!done) if (backup) |b| {
             // Put the original back when its replacement could not be made.
             // For install that goes even when part of the new file is there.
             sys.renameAt(sys.cwd, b, sys.cwd, dst, if (o.install != null) .replace else .noreplace) catch |e| switch (e) {
                 error.EEXIST => {},
                 error.ENOSYS, error.EINVAL => if (sys.lstat(dst)) |_| {} else |_| {
-                    sys.renameAt(sys.cwd, b, sys.cwd, dst, .replace) catch |x| core.fail(x, "cannot un-backup {f}", .{core.qa(dst)});
+                    sys.renameAt(sys.cwd, b, sys.cwd, dst, .replace) catch |x| core.fail(x, "cannot un-backup {f}", .{core.qa(c.shown(dst))});
                 },
-                else => core.fail(e, "cannot un-backup {f}", .{core.qa(dst)}),
+                else => core.fail(e, "cannot un-backup {f}", .{core.qa(c.shown(dst))}),
             };
         };
-        if (done and top) if (sys.lstat(dst)) |d| {
-            c.made.put(core.arena, idOf(d), {}) catch core.oom();
+        if (done) if (sys.lstat(dst)) |d| {
+            const m: Made = .{ .op = c.op, .src = idOf(st) };
+            c.made.put(core.arena, idOf(d), m) catch core.oom();
+            // Written through a link that was there.
+            if (d.isLink() and !st.isLink()) if (sys.stat(dst)) |t|
+                c.made.put(core.arena, idOf(t), m) catch core.oom()
+            else |_| {};
         } else |_| {};
         return done;
     }
 
+    /// Whether `src` may go where `d` is, given what this command has made. Names that
+    /// differ in case or in how letters are composed can be one name at the
+    /// destination, where the second would destroy the first or be written through it.
+    fn mayMeet(c: *Copier, src: []const u8, dst: []const u8, st: Stat, d: Stat, dl: Stat, top: bool, on_link: bool) bool {
+        const by_name = c.made.get(idOf(dl));
+        if (dl.isLink() and by_name != null and (st.isDir() or !on_link))
+            return c.refuse("will not copy {f} through just-created symlink {f}", .{ core.qa(src), core.qa(c.shown(dst)) });
+        if (top) return true;
+        const m = by_name orelse c.made.get(idOf(d)) orelse return true;
+        // Trees named one after the other may be merged, as GNU's cp does.
+        if (m.op != c.op) return true;
+        // Two names at the destination that were linked before may both be written
+        // from names that are linked too.
+        if (!d.isDir() and d.nlink > 1 and std.meta.eql(m.src, idOf(st))) return true;
+        return c.refuse("will not overwrite just-created {f} with {f}", .{ core.qa(c.shown(dst)), core.qa(src) });
+    }
+
     fn say(c: *Copier, prefix: []const u8, src: []const u8, dst: []const u8, backup: ?[]const u8) void {
         if (!c.o.verbose) return;
-        core.out.print("{s}{f} -> {f}", .{ prefix, core.qa(src), core.qa(dst) });
+        core.out.print("{s}{f} -> {f}", .{ prefix, core.qa(src), core.qa(c.shown(dst)) });
         if (backup) |b| core.out.print(" (backup: {f})", .{core.qa(b)});
         core.out.byte('\n');
     }
 
     /// Create `dst` from `src`. `old` is what is at `dst` and will be written over.
-    fn make(c: *Copier, src: []const u8, dst: []const u8, st: Stat, old0: ?Stat, backup: ?[]const u8, top: bool, dev: ?u64, parents: ?*const Parent) bool {
+    fn make(c: *Copier, src: []const u8, dst: []const u8, st: Stat, old: ?Stat, on_link: bool, backup: ?[]const u8, top: bool, dev: ?u64, parents: ?*const Parent) bool {
+        if (c.o.move and top) switch (c.rename(src, dst, st, old, backup)) {
+            .done => return true,
+            .failed => return false,
+            .copy => return c.cross(src, dst, st, old, backup),
+        };
+        return c.create(src, dst, st, old, on_link, backup, top, dev, parents);
+    }
+
+    fn create(c: *Copier, src: []const u8, dst: []const u8, st: Stat, old: ?Stat, on_link: bool, backup: ?[]const u8, top: bool, dev: ?u64, parents: ?*const Parent) bool {
         const o = c.o;
-        var old = old0;
-        if (o.move and top) {
-            switch (c.rename(src, dst, st, old, backup)) {
-                .done => return true,
-                .failed => return false,
-                .copy => {
-                    // Whatever was at the destination has been removed.
-                    c.crossed = true;
-                    old = null;
-                },
-            }
-        }
-        if ((o.links or o.move) and !st.isDir() and st.nlink > 1 or (o.links and top and !st.isDir())) {
-            const e = c.linked.getOrPut(core.arena, idOf(st)) catch core.oom();
-            if (e.found_existing) {
-                if (sys.linkAt(sys.cwd, e.value_ptr.*, sys.cwd, dst, .nofollow)) |_| {
-                    c.say("", src, dst, backup);
-                    return true;
-                } else |err| {
-                    if (err == error.EEXIST) {
-                        sys.unlinkAt(sys.cwd, dst) catch {};
-                        if (sys.linkAt(sys.cwd, e.value_ptr.*, sys.cwd, dst, .nofollow)) |_| {
-                            c.say("", src, dst, backup);
-                            return true;
-                        } else |_| {}
-                    }
-                    return c.failed(err, "cannot create hard link {f} to {f}", .{ core.qa(dst), core.qa(e.value_ptr.*) });
-                }
-            }
-            e.value_ptr.* = core.dupe(dst);
-        }
+        const linking = (o.links or o.move) and !st.isDir() and st.nlink > 1 or (o.links and top and !st.isDir());
+        if (linking) if (c.linked.get(idOf(st))) |l| if (l.st.size == st.size and l.st.mtime.order(st.mtime) == .eq) {
+            const first = if (c.stage != null and l.op == c.op)
+                std.mem.concat(core.arena, u8, &.{ c.stage.?.temp, l.path[c.stage.?.final.len..] }) catch core.oom()
+            else
+                l.path;
+            sys.linkAt(sys.cwd, first, sys.cwd, dst, .nofollow) catch |err| {
+                const again = err == error.EEXIST and blk: {
+                    const x = sys.lstat(first) catch break :blk false;
+                    const y = sys.lstat(dst) catch break :blk false;
+                    if (x.same(y)) break :blk true;
+                    sys.unlinkAt(sys.cwd, dst) catch {};
+                    sys.linkAt(sys.cwd, first, sys.cwd, dst, .nofollow) catch break :blk false;
+                    break :blk true;
+                };
+                if (!again) return c.failed(err, "cannot create hard link {f} to {f}", .{ core.qa(c.shown(dst)), core.qa(l.path) });
+            };
+            c.say("", src, dst, backup);
+            c.took(src, dst, st);
+            return true;
+        };
+        if (!c.build(src, dst, st, old, on_link, backup, dev, parents)) return false;
+        // Only a file that is all there may be linked to.
+        if (linking) c.linked.put(core.arena, idOf(st), .{ .path = core.dupe(c.shown(dst)), .op = c.op, .st = st }) catch core.oom();
+        if (!st.isDir()) c.took(src, dst, st);
+        return true;
+    }
+
+    fn build(c: *Copier, src: []const u8, dst: []const u8, st: Stat, old: ?Stat, on_link: bool, backup: ?[]const u8, dev: ?u64, parents: ?*const Parent) bool {
+        const o = c.o;
         if (st.isDir()) return c.directory(src, dst, st, old, dev orelse st.dev(), parents);
         c.say(if (o.move) "copied " else "", src, dst, backup);
         if (o.symbolic) {
             // A relative target only works from the directory it is relative to.
             if (src[0] != '/' and !inCurrentDir(dst))
-                return c.refuse("{f}: can make relative symbolic links only in current directory", .{core.qf(dst)});
+                return c.refuse("{f}: can make relative symbolic links only in current directory", .{core.qf(c.shown(dst))});
             return c.link(src, dst, .symbolic);
         }
         if (o.hard) return c.link(src, dst, .hard);
@@ -270,13 +350,16 @@ pub const Copier = struct {
             const t = sys.readlinkAt(sys.cwd, src, &b) catch |e|
                 return c.failed(e, "cannot read symbolic link {f}", .{core.qa(src)});
             sys.symlinkAt(t, sys.cwd, dst) catch |e|
-                return c.failed(e, "cannot create symbolic link {f}", .{core.qa(dst)});
+                return c.failed(e, "cannot create symbolic link {f}", .{core.qa(c.shown(dst))});
+            if (c.stage != null) sys.linkAttrs(src, dst) catch {
+                c.lost = c.lost orelse src;
+            };
             return c.finish(dst, st, true, null);
         }
-        if (st.isReg() or o.contents) return c.regular(src, dst, st, old != null);
+        if (st.isReg() or o.contents) return c.regular(src, dst, st, old, on_link);
         const m = st.mode & (sys.S.IFMT | 0o777);
         sys.mknodAt(sys.cwd, dst, if (c.needsLateMode()) st.mode & (sys.S.IFMT | 0o700) else m, st.rdev_major, st.rdev_minor) catch |e|
-            return c.failed(e, "cannot create {s} {f}", .{ if (st.kind() == sys.S.IFIFO) "fifo" else "special file", core.qa(dst) });
+            return c.failed(e, "cannot create {s} {f}", .{ if (st.kind() == sys.S.IFIFO) "fifo" else "special file", core.qa(c.shown(dst)) });
         return c.finish(dst, st, true, null);
     }
 
@@ -289,10 +372,10 @@ pub const Copier = struct {
         const f: sys.Follow = if (c.o.deref == .always) .follow else .nofollow;
         S.go(src, dst, kind, f) catch |e| {
             if (e == error.EEXIST and (c.o.force or c.o.remove_dest or c.o.overwrite == .ask)) {
-                sys.unlinkAt(sys.cwd, dst) catch |x| return c.failed(x, "cannot remove {f}", .{core.qa(dst)});
+                sys.unlinkAt(sys.cwd, dst) catch |x| return c.failed(x, "cannot remove {f}", .{core.qa(c.shown(dst))});
                 if (S.go(src, dst, kind, f)) |_| return true else |_| {}
             }
-            return c.failed(e, "cannot create {s} link {f} to {f}", .{ if (kind == .hard) "hard" else "symbolic", core.qa(dst), core.qa(src) });
+            return c.failed(e, "cannot create {s} link {f} to {f}", .{ if (kind == .hard) "hard" else "symbolic", core.qa(c.shown(dst)), core.qa(src) });
         };
         return true;
     }
@@ -308,27 +391,193 @@ pub const Copier = struct {
             else => {},
         };
         r catch |e| {
-            if (e == error.EXDEV and !c.o.no_copy and !c.o.exchange) {
-                if (old) |d| {
-                    const x = if (d.isDir()) sys.rmdirAt(sys.cwd, dst) else sys.unlinkAt(sys.cwd, dst);
-                    x catch |u| {
-                        _ = c.failed(u, "inter-device move failed: {f} to {f}; unable to remove target", .{ core.qa(src), core.qa(dst) });
-                        return .failed;
-                    };
-                }
-                return .copy;
-            }
+            if (e == error.EXDEV and !c.o.no_copy and !c.o.exchange) return .copy;
             if (e == error.EINVAL and st.isDir() and !c.o.exchange) {
-                _ = c.refuse("cannot move {f} to a subdirectory of itself, {f}", .{ core.qa(src), core.qa(dst) });
+                _ = c.refuse("cannot move {f} to a subdirectory of itself, {f}", .{ core.qa(src), core.qa(c.shown(dst)) });
             } else if (c.o.exchange) {
-                _ = c.failed(e, "cannot exchange {f} and {f}", .{ core.qa(src), core.qa(dst) });
+                _ = c.failed(e, "cannot exchange {f} and {f}", .{ core.qa(src), core.qa(c.shown(dst)) });
             } else if ((e == error.ENOTEMPTY or e == error.EEXIST) and old != null) {
-                _ = c.failed(e, "cannot overwrite {f}", .{core.qa(dst)});
-            } else _ = c.failed(e, "cannot move {f} to {f}", .{ core.qa(src), core.qa(dst) });
+                _ = c.failed(e, "cannot overwrite {f}", .{core.qa(c.shown(dst))});
+            } else _ = c.failed(e, "cannot move {f} to {f}", .{ core.qa(src), core.qa(c.shown(dst)) });
             return .failed;
         };
         c.say(if (c.o.exchange) "exchanged " else "renamed ", src, dst, backup);
         return .done;
+    }
+
+    const blocked = "inter-device move failed: {f} to {f}; unable to remove target";
+
+    /// Copy an operand that is on another file system and put the copy in place.
+    fn cross(c: *Copier, src: []const u8, dst: []const u8, st: Stat, old: ?Stat, backup: ?[]const u8) bool {
+        if (!st.isDir() and dst.len > 0 and dst[dst.len - 1] == '/')
+            return c.failed(error.ENOTDIR, "cannot create regular file {f}", .{core.qa(dst)});
+        const parent = dirPart(dst);
+        if (old) |d| {
+            const no: ?sys.Error = if (d.isDir() and !isEmpty(dst)) error.ENOTEMPTY else if (sys.access(sys.cwd, parent, .{ .w = true, .x = true })) |_| null else |e| e;
+            if (no) |e| return c.failed(e, blocked, .{ core.qa(src), core.qa(dst) });
+        }
+        var r: [8]u8 = undefined;
+        sys.random(&r) catch |e| return c.failed(e, "cannot choose a temporary name", .{});
+        const temp = core.join(parent, std.fmt.allocPrint(core.arena, ".{s}-{x}", .{ core.name, std.mem.readInt(u64, &r, .little) }) catch core.oom());
+
+        c.crossed = true;
+        c.list.clearRetainingCapacity();
+        c.taken = .{};
+        c.lost = null;
+        moved.holdSignals();
+        c.stage = .{ .temp = temp, .final = std.mem.trimEnd(u8, dst, "/") };
+        const good = c.create(src, temp, st, null, true, backup, true, null, null) and c.verify() and c.commit(src, dst, old);
+        if (!good) c.discard();
+        c.stage = null;
+        if (good) if (c.lost) |f|
+            core.warn("warning: attributes or access rules of {f} have no place on the other file system and are not kept", .{core.qa(f)});
+        return good;
+    }
+
+    /// Note a copy for `verify`.
+    fn took(c: *Copier, src: []const u8, dst: []const u8, st: Stat) void {
+        if (c.stage != null) c.list.append(core.arena, .{ .src = src, .dst = dst, .st = st }) catch core.oom();
+    }
+
+    /// Flush the copies to the disk and compare them with the originals, which must
+    /// not have changed since they were read. Fills `taken`.
+    fn verify(c: *Copier) bool {
+        // Starting to write everything at once makes the flushes one by one cheap.
+        if (sys.is_linux) if (sys.open(dirPart(c.stage.?.temp), .{ .directory = true })) |d| {
+            sys.syncfs(d) catch {};
+            sys.close(d);
+        } else |_| {};
+        var checked: std.AutoHashMapUnmanaged(Id, Stat) = .empty;
+        for (c.list.items) |t| {
+            if (moved.interrupted()) return c.failed(error.EINTR, "{f}", .{core.qa(t.src)});
+            const final = core.dupe(c.shown(t.dst));
+            var now = t.st;
+            if (t.st.isDir()) {
+                if (sys.open(t.dst, .{ .directory = true, .nofollow = true })) |d| {
+                    defer sys.close(d);
+                    sys.fsync(d) catch |e| switch (e) {
+                        error.EINVAL, error.EOPNOTSUPP, error.EBADF, error.ENOSYS => {},
+                        else => return c.failed(e, "error writing {f}", .{core.qa(final)}),
+                    };
+                } else |_| {}
+            } else if (!t.st.isReg()) {
+                now = sys.lstat(t.src) catch |e| return c.failed(e, "cannot stat {f}", .{core.qa(t.src)});
+                if (!now.same(t.st) or !moved.unchanged(now, t.st)) return c.changed(t.src);
+            } else if (checked.get(idOf(t.st))) |x| {
+                now = x;
+            } else {
+                const in = sys.open(t.src, .{ .nofollow = true, .nonblock = true }) catch |e|
+                    return c.failed(e, "cannot open {f} for reading", .{core.qa(t.src)});
+                defer sys.close(in);
+                const out = sys.open(t.dst, .{ .nofollow = true, .nonblock = true }) catch |e|
+                    return c.failed(e, "cannot check the copy of {f}", .{core.qa(t.src)});
+                defer sys.close(out);
+                sys.fsync(out) catch |e| return c.failed(e, "error writing {f}", .{core.qa(final)});
+                // What is compared should come from the disk.
+                sys.dropCache(out, 0, 0);
+                const equal = moved.sameContents(in, out) catch |e|
+                    return c.failed(e, "cannot check the copy of {f}", .{core.qa(t.src)});
+                now = sys.fstat(in) catch |e| return c.failed(e, "cannot fstat {f}", .{core.qa(t.src)});
+                if (!now.same(t.st) or !moved.unchanged(now, t.st)) return c.changed(t.src);
+                if (!equal) return c.refuse("copy of {f} differs from it; the original is kept", .{core.qa(t.src)});
+                checked.put(core.arena, idOf(now), now) catch core.oom();
+            }
+            c.taken.put(t.src, .{ .st = now, .dst = final });
+        }
+        return true;
+    }
+
+    fn changed(c: *Copier, src: []const u8) bool {
+        return c.refuse("{f} changed while it was being copied; the original is kept", .{core.qa(src)});
+    }
+
+    /// Give the finished copy its name, replacing what is there only now.
+    fn commit(c: *Copier, src: []const u8, dst: []const u8, old: ?Stat) bool {
+        const g = c.stage.?;
+        const dir = sys.open(dirPart(g.temp), .{ .directory = true }) catch null;
+        defer if (dir) |d| sys.close(d);
+        // The old contents must not go before the new ones are safe.
+        if (old != null) if (dir) |d| sys.flushDrive(d) catch {};
+        const how: sys.Rename = if (old == null) .noreplace else .replace;
+        sys.renameAt(sys.cwd, g.temp, sys.cwd, g.final, how) catch |e| {
+            const plain_rename = how == .noreplace and (e == error.ENOSYS or e == error.EINVAL);
+            const x: sys.Error = if (!plain_rename)
+                e
+            else if (sys.lstat(g.final)) |_|
+                error.EEXIST
+            else |_| if (sys.renameAt(sys.cwd, g.temp, sys.cwd, g.final, .replace)) |_| return c.placed(src, dst, dir) else |y| y;
+            return if (old != null)
+                c.failed(x, blocked, .{ core.qa(src), core.qa(dst) })
+            else
+                c.failed(x, "cannot move {f} to {f}", .{ core.qa(src), core.qa(dst) });
+        };
+        return c.placed(src, dst, dir);
+    }
+
+    fn placed(c: *Copier, src: []const u8, dst: []const u8, dir: ?sys.fd_t) bool {
+        const g = c.stage.?;
+        // From here on there is nothing left to discard.
+        c.stage = null;
+        if (!sys.is_linux) {
+            // A list may forbid renaming, so the outermost one comes last.
+            const st = sys.lstat(g.final) catch |e| return c.failed(e, "cannot stat {f}", .{core.qa(dst)});
+            if ((st.isReg() or st.isDir()) and !c.carry(src, g.final, .rules)) return false;
+        }
+        if (dir) |d| sys.flushDrive(d) catch |e| switch (e) {
+            error.EINVAL, error.EOPNOTSUPP, error.EBADF, error.ENOSYS => {},
+            else => return c.failed(e, "error writing {f}", .{core.qa(dst)}),
+        };
+        return true;
+    }
+
+    /// Remove an unfinished copy and forget what was made for it.
+    fn discard(c: *Copier) void {
+        const g = c.stage orelse return;
+        for (c.list.items) |t| if (t.st.isDir()) sys.chmodNoFollowAt(sys.cwd, t.dst, 0o700) catch {};
+        var r: core.remove.Remover = .{ .o = .{ .recursive = true, .force = true } };
+        r.remove(g.temp);
+        // The maps are small next to the copy that failed.
+        var again = true;
+        while (again) {
+            again = false;
+            var l = c.linked.iterator();
+            while (l.next()) |e| if (e.value_ptr.op == c.op) {
+                _ = c.linked.remove(e.key_ptr.*);
+                again = true;
+                break;
+            };
+        }
+        again = true;
+        while (again) {
+            again = false;
+            var m = c.made.iterator();
+            while (m.next()) |e| if (e.value_ptr.op == c.op) {
+                _ = c.made.remove(e.key_ptr.*);
+                again = true;
+                break;
+            };
+        }
+    }
+
+    /// Copy attributes between two files or directories by name.
+    fn carry(c: *Copier, src: []const u8, dst: []const u8, part: attrs.Part) bool {
+        const in = sys.open(src, .{ .nofollow = true, .nonblock = true }) catch |e| return c.failed(e, "cannot open {f} for reading", .{core.qa(src)});
+        defer sys.close(in);
+        const out = sys.open(dst, .{ .nofollow = true, .nonblock = true }) catch |e| return c.failed(e, "cannot open {f}", .{core.qa(c.shown(dst))});
+        defer sys.close(out);
+        return c.carryFd(src, in, out, part);
+    }
+
+    fn carryFd(c: *Copier, src: []const u8, in: sys.fd_t, out: sys.fd_t, part: attrs.Part) bool {
+        const all = attrs.copy(in, out, part) catch |e|
+            return c.failed(e, "cannot copy the attributes of {f}; the original is kept", .{core.qa(src)});
+        if (!all) c.lost = c.lost orelse src;
+        return true;
+    }
+
+    /// Whether the outermost copy gets its rules only once it is in place.
+    fn rulesLater(c: *Copier, dst: []const u8) bool {
+        return !sys.is_linux and std.mem.eql(u8, dst, c.stage.?.temp);
     }
 
     // ── Overwriting ─────────────────────────────────────────────────────────
@@ -368,7 +617,7 @@ pub const Copier = struct {
     fn mayReplace(c: *Copier, dst: []const u8, st: Stat, d: Stat) bool {
         switch (c.o.overwrite) {
             .skip => return false,
-            .skip_fail => return c.refuse("not replacing {f}", .{core.qa(dst)}),
+            .skip_fail => return c.refuse("not replacing {f}", .{core.qa(c.shown(dst))}),
             .older => {
                 if (!st.isDir() and d.mtime.order(st.mtime) != .lt) return false;
             },
@@ -380,7 +629,7 @@ pub const Copier = struct {
             break :blk false;
         };
         if (c.o.overwrite != .ask and !(c.o.ask_protected and protected)) return true;
-        const yes = if (protected) core.remove.ask("replace {f}, overriding mode {o:0>4} ({s})? ", .{ core.qa(dst), d.perm(), core.mode.text(d.perm()) }) else core.remove.ask("overwrite {f}? ", .{core.qa(dst)});
+        const yes = if (protected) core.remove.ask("replace {f}, overriding mode {o:0>4} ({s})? ", .{ core.qa(c.shown(dst)), d.perm(), core.mode.text(d.perm()) }) else core.remove.ask("overwrite {f}? ", .{core.qa(c.shown(dst))});
         if (!yes) c.ok = false;
         return yes;
     }
@@ -397,18 +646,22 @@ pub const Copier = struct {
             // The destination has turned up inside the source: stop here, or the copy
             // would never end.
             c.into_self = true;
-            return c.refuse("cannot copy a directory, {f}, into itself, {f}", .{ core.qa(c.top_src), core.qa(c.top_dst) });
+            return c.refuse("cannot copy a directory, {f}, into itself, {f}", .{ core.qa(c.top_src), core.qa(c.shown(c.top_dst)) });
         }
+        // Removing the original would empty whatever is mounted there.
+        if (c.stage != null and st.dev() != dev)
+            return c.refuse("cannot move {f}: another file system is mounted there", .{core.qa(src)});
         const fresh = old == null;
         if (fresh) {
             // The owner needs full access while the contents arrive.
             sys.mkdirAt(sys.cwd, dst, if (c.needsLateMode()) 0o700 else (st.mode & 0o777) | 0o700) catch |e|
-                return c.failed(e, "cannot create directory {f}", .{core.qa(dst)});
+                return c.failed(e, "cannot create directory {f}", .{core.qa(c.shown(dst))});
             if (c.o.move) {
-                if (c.o.verbose) core.out.print("created directory {f}\n", .{core.qa(dst)});
+                if (c.o.verbose) core.out.print("created directory {f}\n", .{core.qa(c.shown(dst))});
             } else c.say("", src, dst, null);
         }
-        const made = sys.stat(dst) catch |e| return c.failed(e, "cannot stat {f}", .{core.qa(dst)});
+        c.took(src, dst, st);
+        const made = sys.stat(dst) catch |e| return c.failed(e, "cannot stat {f}", .{core.qa(c.shown(dst))});
         if (parents == null) {
             c.root_dst = idOf(made);
             c.top_src = src;
@@ -440,7 +693,10 @@ pub const Copier = struct {
                 if (c.into_self) return false;
             }
         }
+        if (!good and c.stage != null) return false;
+        if (c.stage != null and !c.carry(src, dst, .contents)) return false;
         if (!c.finish(dst, st, fresh, null)) good = false;
+        if (c.stage != null and !c.rulesLater(dst) and !c.carry(src, dst, .rules)) return false;
         return good;
     }
 
@@ -451,7 +707,7 @@ pub const Copier = struct {
 
     // ── Regular files ───────────────────────────────────────────────────────
 
-    fn regular(c: *Copier, src: []const u8, dst: []const u8, st0: Stat, exists: bool) bool {
+    fn regular(c: *Copier, src: []const u8, dst: []const u8, st0: Stat, old: ?Stat, on_link: bool) bool {
         const o = c.o;
         const in = sys.open(src, .{ .nofollow = !o.contents and o.deref == .never }) catch |e|
             return c.failed(e, "cannot open {f} for reading", .{core.qa(src)});
@@ -460,28 +716,41 @@ pub const Copier = struct {
         if (!st.same(st0))
             return c.refuse("skipping file {f}, as it was replaced while being copied", .{core.qa(src)});
 
-        var fresh = !exists;
+        var fresh = old == null;
         var out: sys.fd_t = -1;
-        if (exists) {
-            out = sys.open(dst, .{ .mode = .w, .trunc = !o.attributes_only }) catch |e| blk: {
-                if (!o.force) return c.failed(e, "cannot create regular file {f}", .{core.qa(dst)});
-                sys.unlinkAt(sys.cwd, dst) catch |x| return c.failed(x, "cannot remove {f}", .{core.qa(dst)});
-                if (o.verbose) core.out.print("removed {f}\n", .{core.qa(dst)});
+        if (old) |was| {
+            // Emptied only once it is known to be the file that was looked at.
+            out = sys.open(dst, .{ .mode = .w, .nofollow = on_link }) catch |e| blk: {
+                if (!o.force) return c.failed(e, "cannot create regular file {f}", .{core.qa(c.shown(dst))});
+                sys.unlinkAt(sys.cwd, dst) catch |x| return c.failed(x, "cannot remove {f}", .{core.qa(c.shown(dst))});
+                if (o.verbose) core.out.print("removed {f}\n", .{core.qa(c.shown(dst))});
                 fresh = true;
                 break :blk -1;
             };
+            if (!fresh) if (sys.fstat(out)) |now| {
+                if (now.isReg() or was.isReg()) {
+                    if (!now.same(was)) {
+                        sys.close(out);
+                        return c.refuse("not writing to {f}, as it was replaced in the meantime", .{core.qa(c.shown(dst))});
+                    }
+                    if (!o.attributes_only) sys.truncate(out, 0) catch |e| {
+                        sys.close(out);
+                        return c.failed(e, "cannot create regular file {f}", .{core.qa(c.shown(dst))});
+                    };
+                }
+            } else |_| {};
         }
         if (fresh) {
             const perm: u32 = if (o.install != null) 0o600 else if (o.default_mode) 0o666 else if (c.needsLateMode()) st.mode & 0o700 else st.mode & 0o777;
             out = sys.open(dst, .{ .mode = .w, .create = true, .excl = true, .perm = perm }) catch |e| {
                 const why: sys.Error = if (e == error.EISDIR and dst.len > 0 and dst[dst.len - 1] == '/') error.ENOTDIR else e;
-                return c.failed(why, "cannot create regular file {f}", .{core.qa(dst)});
+                return c.failed(why, "cannot create regular file {f}", .{core.qa(c.shown(dst))});
             };
         }
         if (!o.attributes_only) switch (c.data(in, out, st)) {
             .ok => {},
             .clone => |e| {
-                _ = c.failed(e, "failed to clone {f} from {f}", .{ core.qa(dst), core.qa(src) });
+                _ = c.failed(e, "failed to clone {f} from {f}", .{ core.qa(c.shown(dst)), core.qa(src) });
                 sys.close(out);
                 if (fresh) sys.unlinkAt(sys.cwd, dst) catch {};
                 return false;
@@ -492,7 +761,7 @@ pub const Copier = struct {
             },
             .write => |e| {
                 sys.close(out);
-                return c.failed(e, "error writing {f}", .{core.qa(dst)});
+                return c.failed(e, "error writing {f}", .{core.qa(c.shown(dst))});
             },
         };
         if (!o.attributes_only) if (whole(in, out, st, o.move)) |ok| {
@@ -505,11 +774,16 @@ pub const Copier = struct {
             sys.close(out);
             return c.failed(e, "cannot check the copy of {f}", .{core.qa(src)});
         };
+        if (c.stage != null and !c.carryFd(src, in, out, .contents)) {
+            sys.close(out);
+            return false;
+        }
         var good = c.finish(dst, st, fresh, out);
+        if (c.stage != null and !c.rulesLater(dst) and !c.carryFd(src, in, out, .rules)) good = false;
         if (o.install) |a| if (!c.dress(dst, out, a)) {
             good = false;
         };
-        sys.closeChecked(out) catch |e| return c.failed(e, "failed to close {f}", .{core.qa(dst)});
+        sys.closeChecked(out) catch |e| return c.failed(e, "failed to close {f}", .{core.qa(c.shown(dst))});
         return good;
     }
 
@@ -529,14 +803,15 @@ pub const Copier = struct {
             (o.sparse == .always or st.blocks < st.size / 512);
         if (holes) return c.sparse(in, out, st);
         if (st.isReg() and out_reg) while (true) {
-            const n = sys.copyRange(in, out, 1 << 30) catch |e| switch (e) {
+            if (c.stage != null and moved.interrupted()) return .{ .read = error.EINTR };
+            const n = sys.copyRange(in, out, if (o.move) 64 << 20 else 1 << 30) catch |e| switch (e) {
                 error.ENOSPC, error.EDQUOT, error.EFBIG, error.EIO => return .{ .write = e },
                 else => break,
             };
             // Files such as those in /proc have contents but report none here.
             if (n == 0) break;
         };
-        return plain(in, out);
+        return c.plain(in, out);
     }
 
     /// Whether `out` has all of `in`. When the source is to be removed, it must not
@@ -555,8 +830,9 @@ pub const Copier = struct {
         return try sys.read(in, &byte) == 0;
     }
 
-    fn plain(in: sys.fd_t, out: sys.fd_t) Result {
+    fn plain(c: *Copier, in: sys.fd_t, out: sys.fd_t) Result {
         while (true) {
+            if (c.stage != null and moved.interrupted()) return .{ .read = error.EINTR };
             const n = sys.read(in, &buf) catch |e| return .{ .read = e };
             if (n == 0) return .ok;
             sys.writeAll(out, buf[0..n]) catch |e| return .{ .write = e };
@@ -571,7 +847,8 @@ pub const Copier = struct {
         // macOS does not say reliably where data is: of files its file system keeps
         // compressed, and of others it has not written out, it says there is none.
         // There, and where a file with blocks claims to have no data, all is read.
-        const extents = sys.is_linux and if (sys.seek(in, 0, .data)) |_| true else |e| e == error.ENXIO and st.blocks == 0;
+        // A move reads all in any case: some systems have been wrong about holes.
+        const extents = sys.is_linux and !c.o.move and if (sys.seek(in, 0, .data)) |_| true else |e| e == error.ENXIO and st.blocks == 0;
         if (!extents) _ = sys.seek(in, 0, .set) catch |e| return .{ .read = e };
         const zeros = c.o.sparse == .always or !extents;
         while (true) {
@@ -586,6 +863,7 @@ pub const Copier = struct {
             }
             _ = sys.seek(out, @intCast(pos), .set) catch |e| return .{ .write = e };
             while (pos < stop) {
+                if (c.stage != null and moved.interrupted()) return .{ .read = error.EINTR };
                 const n = sys.read(in, buf[0..@min(buf.len, stop - pos)]) catch |e| return .{ .read = e };
                 if (n == 0) break;
                 var i: usize = 0;
@@ -623,11 +901,11 @@ pub const Copier = struct {
             r catch |e| {
                 // Only root can give files away; others keep them, minus set-id bits.
                 if (e != error.EPERM and e != error.EINVAL)
-                    good = c.failed(e, "failed to preserve ownership for {f}", .{core.qa(dst)});
+                    good = c.failed(e, "failed to preserve ownership for {f}", .{core.qa(c.shown(dst))});
                 (if (fd) |f| sys.fchown(f, sys.keep, st.gid) else sys.chownAt(sys.cwd, dst, sys.keep, st.gid, .nofollow)) catch {};
                 if (o.mode and st.mode & 0o6000 != 0 and !st.isLink()) {
                     c.setMode(dst, fd, st.mode & 0o1777) catch |x| {
-                        good = c.failed(x, "preserving permissions for {f}", .{core.qa(dst)});
+                        good = c.failed(x, "preserving permissions for {f}", .{core.qa(c.shown(dst))});
                     };
                     return c.setTimes(dst, st, fd) and good;
                 }
@@ -647,7 +925,7 @@ pub const Copier = struct {
             if (m) |x| {
                 const keep_gid: u32 = if (st.isDir() and !o.mode) (if (sys.stat(dst)) |s| s.mode & sys.S.ISGID else |_| 0) else 0;
                 c.setMode(dst, fd, x | keep_gid) catch |e| {
-                    good = c.failed(e, "setting permissions for {f}", .{core.qa(dst)});
+                    good = c.failed(e, "setting permissions for {f}", .{core.qa(c.shown(dst))});
                 };
             }
         }
@@ -657,9 +935,9 @@ pub const Copier = struct {
     /// Owner before mode: a change of owner clears the set-id bits.
     fn dress(c: *Copier, dst: []const u8, fd: sys.fd_t, a: Install) bool {
         if (a.uid != sys.keep or a.gid != sys.keep) sys.fchown(fd, a.uid, a.gid) catch |e|
-            return c.failed(e, "cannot change ownership of {f}", .{core.qa(dst)});
+            return c.failed(e, "cannot change ownership of {f}", .{core.qa(c.shown(dst))});
         sys.fchmod(fd, a.mode) catch |e|
-            return c.failed(e, "cannot change permissions of {f}", .{core.qa(dst)});
+            return c.failed(e, "cannot change permissions of {f}", .{core.qa(c.shown(dst))});
         return true;
     }
 
@@ -672,7 +950,7 @@ pub const Copier = struct {
         const a: sys.SetTime = .{ .at = st.atime };
         const m: sys.SetTime = .{ .at = st.mtime };
         (if (fd) |f| sys.futimens(f, a, m) else sys.utimensAt(sys.cwd, dst, a, m, .nofollow)) catch |e|
-            return c.failed(e, "preserving times for {f}", .{core.qa(dst)});
+            return c.failed(e, "preserving times for {f}", .{core.qa(c.shown(dst))});
         return true;
     }
 };
@@ -708,10 +986,29 @@ fn isDots(p: []const u8) bool {
 
 /// Whether two paths are the same directory entry, however they are spelled.
 fn samePath(a: []const u8, b: []const u8) bool {
-    if (!std.mem.eql(u8, baseName(a), baseName(b))) return false;
     const x = sys.stat(dirPart(a)) catch return false;
     const y = sys.stat(dirPart(b)) catch return false;
-    return x.same(y);
+    if (!x.same(y)) return false;
+    if (std.mem.eql(u8, baseName(a), baseName(b))) return true;
+    // Where case does not matter, one entry answers to several names. Two entries
+    // that are links to one file are both listed.
+    const s = sys.lstat(a) catch return false;
+    const t = sys.lstat(b) catch return false;
+    return s.same(t) and !(isListed(a) and isListed(b));
+}
+
+/// Whether the directory has exactly this name.
+fn isListed(p: []const u8) bool {
+    var d = sys.Dir.open(sys.cwd, dirPart(p), .follow) catch return false;
+    defer d.deinit();
+    while (d.nextChild() catch null) |e| if (std.mem.eql(u8, e.name, baseName(p))) return true;
+    return false;
+}
+
+fn isEmpty(p: []const u8) bool {
+    var d = sys.Dir.open(sys.cwd, p, .nofollow) catch return false;
+    defer d.deinit();
+    return (d.nextChild() catch return false) == null;
 }
 
 /// The name a backup of `dst` gets.

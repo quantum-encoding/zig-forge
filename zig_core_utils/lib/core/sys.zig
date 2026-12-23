@@ -61,6 +61,14 @@ const C = struct {
     extern "c" fn @"getmntinfo$INODE64"(list: *[*]DarwinStatfs, flags: c_int) c_int;
     extern "c" fn statfs(path: [*:0]const u8, buf: *DarwinStatfs) c_int;
     extern "c" fn ioctl(fd: c_int, req: c_ulong, ...) c_int;
+    extern "c" fn fcntl(fd: c_int, cmd: c_int, ...) c_int;
+    extern "c" fn fcopyfile(in: c_int, out: c_int, state: ?*anyopaque, flags: u32) c_int;
+    extern "c" fn copyfile(a: [*:0]const u8, b: [*:0]const u8, state: ?*anyopaque, flags: u32) c_int;
+    extern "c" fn flistxattr(fd: c_int, list: [*]u8, len: usize, options: c_int) isize;
+    extern "c" fn fgetxattr(fd: c_int, name: [*:0]const u8, value: ?[*]u8, len: usize, pos: u32, options: c_int) isize;
+    extern "c" fn fsetattrlist(fd: c_int, list: *const AttrList, buf: *const anyopaque, len: usize, options: u32) c_int;
+    extern "c" fn fchflags(fd: c_int, flags: u32) c_int;
+    const AttrList = extern struct { count: u16 = 5, reserved: u16 = 0, common: u32, vol: u32 = 0, dir: u32 = 0, file: u32 = 0, fork: u32 = 0 };
 };
 
 // ── Result handling ─────────────────────────────────────────────────────────
@@ -316,6 +324,12 @@ pub fn truncate(fd: fd_t, len: u64) Error!void {
 pub fn fsync(fd: fd_t) Error!void {
     if (isHeld(fd)) return error.EBADF;
     _ = try if (is_linux) lx(L.syscall1(.fsync, u(fd))) else cx(std.c.fsync(fd));
+}
+
+/// Like `fsync`, and past the drive's own memory, where macOS's fsync stops.
+pub fn flushDrive(fd: fd_t) Error!void {
+    if (!is_linux) if (C.fcntl(fd, 51, @as(c_int, 0)) >= 0) return;
+    return fsync(fd);
 }
 
 pub fn fdatasync(fd: fd_t) Error!void {
@@ -773,6 +787,64 @@ pub fn setAttr(path: []const u8, name: [*:0]const u8, value: []const u8, f: Foll
         cx(C.setxattr(p, name, value.ptr, value.len, 0, if (f == .follow) 0 else 1));
 }
 
+/// The names of a file's extended attributes, each ending in a zero byte.
+pub fn listAttrs(fd: fd_t, buf: []u8) Error![]u8 {
+    const n = try if (is_linux) lx(L.syscall3(.flistxattr, u(fd), @intFromPtr(buf.ptr), buf.len)) else cx(C.flistxattr(fd, buf.ptr, buf.len, 0));
+    return buf[0..n];
+}
+
+/// Attributes by handle: Linux only. `darwinAttrs` does the work on macOS.
+pub fn getAttrFd(fd: fd_t, name: [*:0]const u8, buf: []u8) Error![]u8 {
+    if (!is_linux) return error.ENOSYS;
+    return buf[0..try lx(L.syscall4(.fgetxattr, u(fd), @intFromPtr(name), @intFromPtr(buf.ptr), buf.len))];
+}
+
+pub fn setAttrFd(fd: fd_t, name: [*:0]const u8, value: []const u8) Error!void {
+    if (!is_linux) return error.ENOSYS;
+    _ = try lx(L.syscall5(.fsetxattr, u(fd), @intFromPtr(name), @intFromPtr(value.ptr), value.len, 0));
+}
+
+pub fn dropAttrFd(fd: fd_t, name: [*:0]const u8) Error!void {
+    if (!is_linux) return error.ENOSYS;
+    _ = try lx(L.syscall2(.fremovexattr, u(fd), @intFromPtr(name)));
+}
+
+/// macOS: copy extended attributes, or with `rules` the access control list, the
+/// creation date and the flags a user may set. False when `out` cannot have them.
+pub fn darwinAttrs(in: fd_t, out: fd_t, rules: bool) Error!bool {
+    if (is_linux) return error.ENOSYS;
+    if (!rules) {
+        _ = cx(C.fcopyfile(in, out, null, 4)) catch |e| if (e == error.EOPNOTSUPP) return false else return e;
+        // Not every attribute that is left out makes the call above fail.
+        var list: [16384]u8 = undefined;
+        var it = std.mem.splitScalar(u8, try listAttrs(in, &list), 0);
+        while (it.next()) |n| {
+            const own = !std.mem.startsWith(u8, n, "com.apple.");
+            if (n.len == 0 or !(own or std.mem.eql(u8, n, "com.apple.ResourceFork") or std.mem.eql(u8, n, "com.apple.FinderInfo"))) continue;
+            const name: [*:0]const u8 = @ptrCast(n.ptr);
+            const a = try cx(C.fgetxattr(in, name, null, 0, 0, 0));
+            if (try cx(C.fgetxattr(out, name, null, 0, 0, 0)) != a) return error.EIO;
+        }
+        return true;
+    }
+    var s: std.c.Stat = undefined;
+    _ = try cx(std.c.fstat(in, &s));
+    const born: C.Timespec = .{ .sec = s.birthtimespec.sec, .nsec = s.birthtimespec.nsec };
+    _ = C.fsetattrlist(out, &.{ .common = 0x200 }, &born, @sizeOf(C.Timespec), 0);
+    // "Do not dump" and "hidden". The lock would stop the copy from being put in place.
+    if (s.flags & 0x8001 != 0) _ = C.fchflags(out, s.flags & 0x8001);
+    _ = cx(C.fcopyfile(in, out, null, 1)) catch |e| if (e == error.EOPNOTSUPP) return false else return e;
+    return true;
+}
+
+/// Extended attributes of a symbolic link, which only macOS lets users have.
+pub fn linkAttrs(a: []const u8, b: []const u8) Error!void {
+    if (is_linux) return;
+    var ab: PathBuf = undefined;
+    var bb: PathBuf = undefined;
+    _ = try cx(C.copyfile(try z(&ab, a), try z(&bb, b), null, 4 | 3 << 18));
+}
+
 pub const Access = struct { r: bool = false, w: bool = false, x: bool = false };
 
 /// Whether the effective user may do this. With no field set: whether it exists.
@@ -844,7 +916,8 @@ pub fn renameAt(ad: fd_t, a: []const u8, bd: fd_t, b: []const u8, how: Rename) E
             .exchange => 2,
             .noreplace => 4,
         };
-        _ = try cx(C.renameatx_np(ad, ap, bd, bp, fl));
+        _ = cx(C.renameatx_np(ad, ap, bd, bp, fl)) catch |e|
+            return if (how != .replace and e == error.EOPNOTSUPP) error.ENOSYS else e;
     }
 }
 

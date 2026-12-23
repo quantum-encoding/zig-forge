@@ -33,8 +33,9 @@ const help =
     \\      --help                   display this help and exit
     \\      --version                output version information and exit
     \\
-    \\Between file systems, files are copied and then removed; extended attributes
-    \\and access control lists are not kept.
+    \\Between file systems, files are copied to a temporary name, compared with the
+    \\originals and put in place; only then are the originals removed. A file that
+    \\changes in the meantime, or is new, stays where it is.
     \\
 ;
 
@@ -111,7 +112,7 @@ fn run(args: []const []const u8) u8 {
 
     const t = copy.target(p.operands.items, target, no_target);
     var c: copy.Copier = .init(o);
-    var gone: core.remove.Remover = .{ .o = .{ .recursive = true, .force = true, .verbose = o.verbose } };
+    var gone: core.remove.Remover = .{ .o = .{ .recursive = true, .force = true, .verbose = o.verbose, .moved = &c.taken } };
     for (t.files) |f0| {
         const f = if (strip) blk: {
             const s = std.mem.trimEnd(u8, f0, "/");
@@ -119,7 +120,10 @@ fn run(args: []const []const u8) u8 {
         } else f0;
         const dst = if (t.dir) |d| copy.into(d, f) else t.last;
         // The source goes only after a complete copy to another file system.
-        if (c.move(f, dst)) gone.remove(f);
+        if (c.move(f, dst)) {
+            gone.remove(f);
+            c.settled();
+        }
     }
     return if (c.ok and gone.ok) 0 else 1;
 }

@@ -19,6 +19,8 @@ pub const mode = @import("mode.zig");
 pub const size = @import("size.zig");
 pub const input = @import("input.zig");
 pub const remove = @import("remove.zig");
+pub const moved = @import("moved.zig");
+pub const attrs = @import("attrs.zig");
 pub const copy = @import("copy.zig");
 pub const glob = @import("glob.zig");
 pub const vercmp = @import("vercmp.zig");
@@ -259,6 +261,8 @@ test {
     _ = input;
     _ = remove;
     _ = copy;
+    _ = moved;
+    _ = attrs;
     _ = glob;
     _ = vercmp;
     _ = regex;
