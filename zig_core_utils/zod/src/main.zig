@@ -621,7 +621,13 @@ fn value(s: Spec, bytes: []const u8, width: usize) void {
         .bfloat => shortest(f32, @bitCast(@as(u32, load(u16, bytes)) << 16), width),
         .single => shortest(f32, @bitCast(load(u32, bytes)), width),
         .double => shortest(f64, @bitCast(load(u64, bytes)), width),
-        .extended => shortest(f80, @bitCast(@as(u80, @truncate(load(u128, bytes)))), width),
+        .extended => {
+            const b: u80 = @truncate(load(u128, bytes));
+            const v: f80 = @bitCast(b);
+            // An exponent without the leading bit of the mantissa is no number.
+            const broken = b >> 64 & 0x7fff != 0 and b >> 63 & 1 == 0;
+            shortest(f80, if (!broken) v else if (b >> 79 == 1) -std.math.nan(f80) else std.math.nan(f80), width);
+        },
     }
 }
 

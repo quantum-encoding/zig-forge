@@ -608,10 +608,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 22,
-     "pass": 15,
-     "stderr_only": 6,
-     "fail": 1,
+     "cases": 64,
+     "pass": 64,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -673,18 +673,18 @@
    "tests_macos": "1/1 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 186,
-     "pass": 184,
+     "cases": 187,
+     "pass": 185,
      "stderr_only": 2,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 33,
-     "pass": 14,
-     "stderr_only": 9,
-     "fail": 10,
+     "cases": 187,
+     "pass": 185,
+     "stderr_only": 2,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -751,10 +751,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 48,
-     "pass": 8,
-     "stderr_only": 12,
-     "fail": 28,
+     "cases": 147,
+     "pass": 147,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -1029,10 +1029,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 30,
-     "pass": 27,
+     "cases": 65,
+     "pass": 65,
      "stderr_only": 0,
-     "fail": 3,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -1099,10 +1099,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 19,
-     "pass": 13,
-     "stderr_only": 3,
-     "fail": 3,
+     "cases": 57,
+     "pass": 57,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -1169,10 +1169,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 23,
-     "pass": 13,
-     "stderr_only": 6,
-     "fail": 4,
+     "cases": 64,
+     "pass": 64,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -1276,10 +1276,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 23,
-     "pass": 12,
-     "stderr_only": 3,
-     "fail": 8,
+     "cases": 101,
+     "pass": 99,
+     "stderr_only": 2,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -1313,9 +1313,9 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 22,
-     "pass": 19,
-     "stderr_only": 2,
+     "cases": 55,
+     "pass": 54,
+     "stderr_only": 0,
      "fail": 1,
      "unrepeatable": 0,
      "status": "run"
@@ -1520,10 +1520,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 45,
-     "pass": 34,
-     "stderr_only": 2,
-     "fail": 9,
+     "cases": 144,
+     "pass": 143,
+     "stderr_only": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -1706,10 +1706,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 35,
-     "pass": 31,
-     "stderr_only": 2,
-     "fail": 2,
+     "cases": 114,
+     "pass": 114,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -2243,10 +2243,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 34,
-     "pass": 26,
-     "stderr_only": 2,
-     "fail": 6,
+     "cases": 81,
+     "pass": 80,
+     "stderr_only": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -2348,10 +2348,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 43,
-     "pass": 33,
-     "stderr_only": 6,
-     "fail": 4,
+     "cases": 221,
+     "pass": 221,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -2383,10 +2383,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 63,
-     "pass": 40,
-     "stderr_only": 6,
-     "fail": 17,
+     "cases": 213,
+     "pass": 211,
+     "stderr_only": 1,
+     "fail": 1,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -2421,9 +2421,9 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 24,
-     "pass": 19,
-     "stderr_only": 3,
+     "cases": 71,
+     "pass": 68,
+     "stderr_only": 1,
      "fail": 2,
      "unrepeatable": 0,
      "status": "run"
@@ -2651,10 +2651,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 33,
-     "pass": 2,
-     "stderr_only": 4,
-     "fail": 27,
+     "cases": 227,
+     "pass": 226,
+     "stderr_only": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -2723,10 +2723,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 46,
-     "pass": 28,
-     "stderr_only": 5,
-     "fail": 13,
+     "cases": 153,
+     "pass": 153,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -2797,10 +2797,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 20,
-     "pass": 1,
-     "stderr_only": 0,
-     "fail": 19,
+     "cases": 109,
+     "pass": 108,
+     "stderr_only": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -3114,10 +3114,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 48,
-     "pass": 36,
-     "stderr_only": 6,
-     "fail": 6,
+     "cases": 136,
+     "pass": 136,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -3292,7 +3292,12 @@
      "status": "run"
     },
     "aarch64": {
-     "status": "not built"
+     "cases": 92,
+     "pass": 92,
+     "stderr_only": 0,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     }
    },
    "converted": true,
@@ -3396,7 +3401,12 @@
      "status": "run"
     },
     "aarch64": {
-     "status": "not built"
+     "cases": 198,
+     "pass": 194,
+     "stderr_only": 2,
+     "fail": 2,
+     "unrepeatable": 0,
+     "status": "run"
     }
    },
    "converted": true,
@@ -3692,9 +3702,9 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 25,
-     "pass": 22,
-     "stderr_only": 3,
+     "cases": 76,
+     "pass": 71,
+     "stderr_only": 5,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -3729,10 +3739,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 44,
-     "pass": 35,
-     "stderr_only": 3,
-     "fail": 6,
+     "cases": 175,
+     "pass": 171,
+     "stderr_only": 4,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -3811,10 +3821,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 20,
-     "pass": 11,
-     "stderr_only": 7,
-     "fail": 2,
+     "cases": 62,
+     "pass": 60,
+     "stderr_only": 2,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -3988,10 +3998,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 46,
-     "pass": 33,
-     "stderr_only": 8,
-     "fail": 5,
+     "cases": 163,
+     "pass": 163,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -4130,10 +4140,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 16,
-     "pass": 12,
-     "stderr_only": 1,
-     "fail": 3,
+     "cases": 39,
+     "pass": 39,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -4235,10 +4245,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 14,
-     "pass": 12,
-     "stderr_only": 1,
-     "fail": 1,
+     "cases": 52,
+     "pass": 52,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -4270,10 +4280,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 40,
-     "pass": 30,
-     "stderr_only": 6,
-     "fail": 4,
+     "cases": 133,
+     "pass": 131,
+     "stderr_only": 2,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -4438,7 +4448,7 @@
     "x86_64": true,
     "aarch64": true
    },
-   "tests_macos": "2/3 tests passed (1 failed)",
+   "tests_macos": "3/3 tests passed",
    "parity": {
     "x86_64": {
      "cases": 137,
@@ -4449,10 +4459,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 43,
-     "pass": 29,
-     "stderr_only": 2,
-     "fail": 12,
+     "cases": 137,
+     "pass": 132,
+     "stderr_only": 5,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -4460,7 +4470,9 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "on macOS a locale given only as LC_CTYPE=UTF-8 is not seen as UTF-8, so characters are counted as bytes"
+   ]
   },
   {
    "tool": "zwho",
@@ -4632,9 +4644,9 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 9,
-     "pass": 8,
-     "stderr_only": 1,
+     "cases": 23,
+     "pass": 23,
+     "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"

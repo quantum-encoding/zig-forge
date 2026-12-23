@@ -292,12 +292,15 @@ const Input = struct {
     eof: bool = false,
     /// Number of the first line not taken.
     first: u64 = 1,
-    /// Lengths of the lines looked at; those before `head` have been taken.
-    lengths: std.ArrayListUnmanaged(usize) = .empty,
+    /// Where each line that was looked at ends, counted from the start of the input;
+    /// those before `head` have been taken.
+    ends: std.ArrayListUnmanaged(u64) = .empty,
+    /// How much has been taken.
+    taken: u64 = 0,
     head: usize = 0,
 
     fn waiting(x: *const Input) usize {
-        return x.lengths.items.len - x.head;
+        return x.ends.items.len - x.head;
     }
 
     /// Look at one more line.
@@ -308,7 +311,7 @@ const Input = struct {
             if (nl != null or (x.eof and x.end > x.seen)) {
                 const to = if (nl) |i| i + 1 else x.end;
                 const line = x.buf[x.seen..to];
-                x.lengths.append(core.arena, line.len) catch core.oom();
+                x.ends.append(core.arena, x.taken + (to - x.start)) catch core.oom();
                 x.seen = to;
                 return line;
             }
@@ -338,19 +341,20 @@ const Input = struct {
     /// Take the first line.
     fn take(x: *Input) ?[]const u8 {
         if (x.waiting() == 0) _ = x.more() orelse return null;
-        const len = x.lengths.items[x.head];
+        const len: usize = @intCast(x.ends.items[x.head] - x.taken);
         x.head += 1;
-        if (x.head == x.lengths.items.len) {
-            x.lengths.clearRetainingCapacity();
+        if (x.head == x.ends.items.len) {
+            x.ends.clearRetainingCapacity();
             x.head = 0;
-        } else if (x.head >= 65536 and x.head * 2 > x.lengths.items.len) {
+        } else if (x.head >= 65536 and x.head * 2 > x.ends.items.len) {
             const left = x.waiting();
-            std.mem.copyForwards(usize, x.lengths.items[0..left], x.lengths.items[x.head..]);
-            x.lengths.shrinkRetainingCapacity(left);
+            std.mem.copyForwards(u64, x.ends.items[0..left], x.ends.items[x.head..]);
+            x.ends.shrinkRetainingCapacity(left);
             x.head = 0;
         }
         const line = x.buf[x.start..][0..len];
         x.start += len;
+        x.taken += len;
         x.first += 1;
         return line;
     }
@@ -421,11 +425,10 @@ fn toMatch(x: Point, r: *core.regex.Regex, n: u64) bool {
 
 /// Look at a line by number, which is not before the first one left.
 fn lineAt(n: u64) ?[]const u8 {
-    var at = in.start;
-    for (0..in.waiting()) |i| {
-        const len = in.lengths.items[in.head + i];
-        if (in.first + i == n) return in.buf[at..][0..len];
-        at += len;
+    if (n < in.first + in.waiting()) {
+        const i = in.head + @as(usize, @intCast(n - in.first));
+        const from = if (i == in.head) in.taken else in.ends.items[i - 1];
+        return in.buf[in.start..][@intCast(from - in.taken)..@intCast(in.ends.items[i] - in.taken)];
     }
     while (in.more()) |l| if (in.first + in.waiting() - 1 == n) return l;
     return null;

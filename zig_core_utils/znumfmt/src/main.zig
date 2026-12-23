@@ -329,7 +329,7 @@ fn parse(whole: []const u8, n: u64) ?Input {
         const part = digits(t, &i);
         if (part.found == 0) return bad(t);
         if (part.count > most_digits) return tooLarge(t);
-        v += part.value / power(10, part.found);
+        v += float.divide(part.value, power(10, part.found));
         after_point = part.found;
     }
     if (negative) v = -v;
@@ -365,7 +365,7 @@ fn parse(whole: []const u8, n: u64) ?Input {
             return null;
         }
     }
-    if (from_unit != 1 or to_unit != 1) v = v * from_unit / to_unit;
+    if (from_unit != 1 or to_unit != 1) v = float.divide(v * from_unit, to_unit);
     return .{ .value = v, .digits = after_point };
 }
 
@@ -406,7 +406,7 @@ const Scaled = struct { value: f80, power: usize };
 /// Divide by `base` until the number is below it.
 fn scale(v: f80, base: f80) Scaled {
     var r: Scaled = .{ .value = v, .power = 0 };
-    while (@abs(r.value) >= base and std.math.isFinite(r.value)) : (r.power += 1) r.value /= base;
+    while (@abs(r.value) >= base and std.math.isFinite(r.value)) : (r.power += 1) r.value = float.divide(r.value, base);
     return r;
 }
 
@@ -443,16 +443,16 @@ fn convert(x: Input) bool {
     if (to == .none) {
         const p = power(10, n);
         spec.precision = n;
-        float.print(&num, spec, roundWhole(x.value * p) / p);
+        float.print(&num, spec, float.divide(roundWhole(x.value * p), p));
     } else {
         const base: f80 = if (to == .si) 1000 else 1024;
         var s = scale(x.value, base);
         // One digit after the point for numbers below ten, unless told otherwise.
         const keep = if (precision) |w| @min(s.power * 3, w) else @as(usize, @intFromBool(@abs(s.value) < 10));
         const p = power(10, keep);
-        s.value = roundWhole(s.value * p) / p;
+        s.value = float.divide(roundWhole(s.value * p), p);
         if (@abs(s.value) >= base) {
-            s.value /= base;
+            s.value = float.divide(s.value, base);
             s.power += 1;
         }
         const point = s.value != 0 and @abs(s.value) < 10 and s.power > 0;

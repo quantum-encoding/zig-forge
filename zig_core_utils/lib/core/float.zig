@@ -80,6 +80,42 @@ fn parts(v: f80) Parts {
     return .{ .mantissa = @truncate(bits), .exponent = @as(i32, @max(e, 1)) - 16383 - 63 };
 }
 
+/// a / b, rounded to the nearest number, half to even. The compiler's own division
+/// of f80 is off by one in the last place for about one pair in five on arm64, where it
+/// is done in software (Zig 0.16 and 0.17.0).
+pub fn divide(a: f80, b: f80) f80 {
+    // x86_64 divides in hardware, which is exact.
+    if (@import("builtin").cpu.arch == .x86_64 or !std.math.isNormal(a) or !std.math.isNormal(b)) return a / b;
+    const x = parts(a);
+    const y = parts(b);
+    // The quotient of the mantissas has 64 bits either way.
+    const shift: u7 = if (x.mantissa >= y.mantissa) 63 else 64;
+    const n = @as(u128, x.mantissa) << shift;
+    var q: u128 = n / y.mantissa;
+    const twice = (n % y.mantissa) * 2;
+    if (twice > y.mantissa or (twice == y.mantissa and q & 1 == 1)) q += 1;
+    const r = std.math.ldexp(@as(f80, @floatFromInt(q)), x.exponent - y.exponent - shift);
+    return if (std.math.signbit(a) != std.math.signbit(b)) -r else r;
+}
+
+test "division is exact to the last place" {
+    var random = std.Random.DefaultPrng.init(5);
+    const r = random.random();
+    for (0..20000) |_| {
+        const a = r.int(u64) | 1 << 63;
+        const b = r.int(u64) | 1 << 63;
+        // Half a step around the quotient encloses the true value: |a - q b| <= b ulp / 2,
+        // checked in whole numbers.
+        const p = parts(divide(@floatFromInt(a), @floatFromInt(b)));
+        const scale: u7 = @intCast(-p.exponent);
+        const left = @as(i256, a) << scale;
+        const right = @as(i256, p.mantissa) * b;
+        try std.testing.expect(@abs(left - right) * 2 <= b);
+    }
+    try std.testing.expectEqual(0.5, divide(1, 2));
+    try std.testing.expectEqual(-0.1, divide(-1, 10));
+}
+
 /// Decimal digits of a finite number: 0.D1D2D3... times ten to the `point`. Every
 /// digit is there, so rounding them is exact.
 pub const Decimal = struct {
