@@ -2,12 +2,12 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 115,
+  "converted": 116,
   "text": 0,
   "pattern": 12,
   "files": 0,
   "system": 0,
-  "decide": 5
+  "decide": 4
  },
  "utilities": [
   {
@@ -2519,32 +2519,39 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "8/8 tests passed",
+   "tests_macos": "3/3 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 5,
-     "pass": 3,
-     "stderr_only": 0,
-     "fail": 2,
-     "unrepeatable": 0,
+     "cases": 312,
+     "pass": 286,
+     "stderr_only": 6,
+     "fail": 18,
+     "unrepeatable": 2,
      "status": "run"
     },
     "aarch64": {
-     "cases": 5,
-     "pass": 3,
-     "stderr_only": 0,
-     "fail": 1,
-     "unrepeatable": 1,
+     "cases": 312,
+     "pass": 286,
+     "stderr_only": 7,
+     "fail": 19,
+     "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "decide",
-   "decision": "Raw sockets: privileges, and which ICMP socket type to use.",
-   "gaps": []
+   "converted": true,
+   "group": "done",
+   "decision": null,
+   "gaps": [
+    "replies must carry the random bytes, the sequence and at most the length that were sent, and errors must quote a request that waits; ping takes others too (deliberate)",
+    "-F, -N, -R and -T are not supported",
+    "source quench and redirects are not shown",
+    "a link-local address needs an interface (deliberate)",
+    "names of addresses come only from /etc/hosts",
+    "-v does not describe the sockets"
+   ]
   },
   {
    "tool": "zpinky",
