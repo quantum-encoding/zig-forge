@@ -25,7 +25,7 @@ const build_options = @import("build_options");
 // `std.testing.io` is the ready-to-use threaded instance.
 const io = std.testing.io;
 
-const zbasenc_path: []const u8 = build_options.zbasenc_path;
+const zbasenc_path: []const u8 = build_options.zbasenc_exe;
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/basenc",

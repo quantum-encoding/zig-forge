@@ -23,7 +23,7 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-const zsum_bin = build_options.zsum_bin;
+const zsum_bin = build_options.zsum_exe;
 
 // Candidate paths for the GNU reference binary (Homebrew coreutils). Note that
 // macOS /usr/bin/sum is BSD sum with a different format, so it is NOT listed.

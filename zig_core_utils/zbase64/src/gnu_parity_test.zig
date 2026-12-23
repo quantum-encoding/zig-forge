@@ -215,13 +215,13 @@ test "unknown option exits 1" {
     try testing.expectEqual(@as(u8, 1), r.exit);
 }
 
-// Out-of-range --wrap must not crash (GNU saturates, exit 0).
+// A --wrap too big to count means no wrapping, so no final newline either (GNU, exit 0).
 test "huge --wrap does not crash" {
     const bin = zbase64Abs();
     const r = try runOnInput(bin, &.{ "-w", "999999999999999999999999" }, "x");
     defer r.free();
     try testing.expectEqual(@as(u8, 0), r.exit);
-    try testing.expectEqualStrings("eA==\n", r.stdout);
+    try testing.expectEqualStrings("eA==", r.stdout);
 }
 
 // ---------------------------------------------------------------------------

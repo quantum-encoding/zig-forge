@@ -27,7 +27,7 @@ const std = @import("std");
 const build_options = @import("build_options");
 const Io = std.Io;
 
-const z_exe: []const u8 = build_options.z_exe;
+const z_exe: []const u8 = build_options.zsha512sum_exe;
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/sha512sum",
