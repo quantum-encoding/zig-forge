@@ -52,7 +52,7 @@ const help =
     \\      --newer-mtime=DATE         only files whose contents changed since DATE
     \\  -K, --starting-file=MEMBER     begin at MEMBER in the archive
     \\      --occurrence[=1]           only the first member with each name
-    \\      --remove-files             remove files once they are in the archive
+    \\      --remove-files             refused: not yet proven safe
     \\      --ignore-failed-read       files that cannot be read are no error
     \\
     \\Compression, found out by itself when reading:
@@ -66,7 +66,8 @@ const help =
     \\  -H, --format=FORMAT            gnu (default), oldgnu, ustar, pax (posix) or v7
     \\  -h, --dereference              save the files that symbolic links point to
     \\      --hard-dereference         save a file with several names every time
-    \\  -S, --sparse                   save files with holes without the holes
+    \\  -S, --sparse                   save files with holes without the holes; not yet
+    \\                                   proven safe on macOS, so do not use it there
     \\      --sort=ORDER               none or name (inode counts as none)
     \\      --owner=NAME[:UID], --group=NAME[:GID], --mode=CHANGES, --mtime=DATE,
     \\      --clamp-mtime              attributes to give; clamp only makes older
@@ -431,7 +432,8 @@ fn run(raw: []const []const u8) u8 {
                 c.occurrence = if (v.len == 0) 1 else count(v, "occurrence");
                 if (c.occurrence != 1) core.usageErr(2, "only the first occurrence can be asked for", .{});
             },
-            .remove_files => c.remove_files = true,
+            // Until others have checked that no file can be lost.
+            .remove_files => core.die(2, "--remove-files is not safe yet and does nothing; check the archive, then remove the files yourself", .{}),
             .ignore_failed => c.ignore_failed_read = true,
             .auto => auto = true,
             .no_auto => auto = false,

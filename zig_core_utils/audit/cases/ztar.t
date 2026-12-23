@@ -131,7 +131,6 @@ cd g; $T tf r.tar d/a d/a; echo $?
 cd g; $T tf r.tar --occurrence d/a; echo $?
 cd g; $T cvhf o.tar d --sort=name; tar tvf o.tar | cut -c1-10
 cd g; $T cvf o.tar d --hard-dereference --sort=name; tar tvf o.tar | cut -c1-10
-cd g; $T cvf o.tar d --remove-files --sort=name; ls; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
 cd g; python3 -c "import socket;s=socket.socket(socket.AF_UNIX);s.bind(\"d/k\")"; $T cf o.tar d; echo $?; rm -f *.tar
 cd g; $T cvf o.tar o.tar d/a; echo $?; rm -f *.tar
 cd g; $T cvf d/o.tar d --sort=name; echo $?; rm -f *.tar
@@ -210,7 +209,6 @@ cd g; printf 'Signature: 8a477f597d28d172789f06886806bc55' > d/sub/CACHEDIR.TAG;
 cd g; $T cf o.tar --sort=name --xform 's/a/\U&/;s,^d/,,' d; tar tvf o.tar | cut -c1-10,48-
 cd g; $T cf o.tar --sort=name --xform 's/a/Z/S;s/d/D/H' d; tar tvf o.tar | cut -c1-10,48-
 cd g; $T xf r.tar --xform 's/d/D/' --strip-components=1 -C e; find e | sort
-cd g; $T cf o.tar --remove-files d; echo $?; ls; rm o.tar
 [nofs] cd g; $T xf r.tar --no-overwrite-dir -C e; mkdir -p x/d; chmod 700 x/d; $T xf r.tar --no-overwrite-dir -C x; stat -c %a x/d
 cd g; mkdir e/q; ln -s q e/d; $T xf r.tar --keep-directory-symlink -C e; ls -l e | cut -c1; ls e/q
 cd g; mkdir -p e/d/a/q; $T xf r.tar --recursive-unlink -C e; ls -l e/d | cut -c1
@@ -237,11 +235,3 @@ cd g; echo safe > v; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i
 cd g; echo safe > v; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i=tarfile.TarInfo('f');i.type=tarfile.SYMTYPE;i.linkname='v2';t.addfile(i);i=tarfile.TarInfo('f');i.size=2;t.addfile(i,io.BytesIO(b'x\n'));t.close()"; $T xf h.tar -C e; echo $?; ls -A e; cat e/f
 [nostderr] cd g; echo safe > v; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i=tarfile.TarInfo('s');i.type=tarfile.SYMTYPE;i.linkname='..';t.addfile(i);i=tarfile.TarInfo('s/v');i.size=2;t.addfile(i,io.BytesIO(b'x\n'));t.close()"; $T xf h.tar --overwrite -C e; echo $?; cat v; readlink e/s
 [nostderr] cd g; echo safe > v; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i=tarfile.TarInfo('s');i.type=tarfile.SYMTYPE;i.linkname='..';t.addfile(i);i=tarfile.TarInfo('s/v');i.size=2;t.addfile(i,io.BytesIO(b'x\n'));t.close()"; $T xf h.tar --unlink-first --recursive-unlink -C e; echo $?; cat v
-# --remove-files: originals go only once the archive is safe.
-cd g; $T czf o.tgz --remove-files d; echo $?; ls; tar tzf o.tgz | wc -l; rm o.tgz; ls -A
-cd g; $T cf o.tar --remove-files -C d a -C sub b; echo $?; find d; tar tf o.tar; mv o.tar ..
-[nofs] cd g; $T rf r.tar --remove-files e d/sub; echo $?; ls; ls d; tar tf r.tar | tail -3
-[root,nostderr,nofs] cd g; mkdir m; mount -t tmpfs -o size=16k tmpfs m; head -c 100000 /dev/zero > d/big; $T cf m/o.tar --remove-files d; echo $?; ls d; umount m
-[root,nostderr,nofs] cd g; mkdir m; mount -t tmpfs -o size=16k tmpfs m; head -c 100000 /dev/urandom > d/big; $T czf m/o.tgz --remove-files d; echo $?; ls d; umount m
-[nostderr,nofs] cd g; $T -I false -cf o.x --remove-files d; echo $?; ls d
-[nostderr,nofs] cd g; $T cf /dev/full --remove-files d; echo $?; ls d
