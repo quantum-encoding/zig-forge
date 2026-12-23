@@ -28,6 +28,8 @@ pub const Moved = struct {
     touched: std.AutoHashMapUnmanaged(Id, void) = .empty,
     /// Files whose last name went. Their numbers may come back for others.
     gone: std.ArrayListUnmanaged(Id) = .empty,
+    /// Whether the originals are on a file system that numbers files afresh.
+    renumbers: ?bool = null,
 
     pub const Finding = enum { copied, new, changed };
 
@@ -41,15 +43,24 @@ pub const Moved = struct {
     pub fn check(m: *Moved, dir: sys.fd_t, name: []const u8, path: []const u8, st: Stat) Finding {
         const i = m.items.get(path) orelse return .new;
         if (st.kind() != i.st.kind()) return .changed;
-        // What is inside a directory is checked by itself.
-        if (st.isDir()) return .copied;
+        // What is inside a directory is checked by itself. Another number means that it
+        // was replaced, or is the copy; another device, that something is mounted there.
+        if (st.isDir()) return if (st.same(i.st) or (st.dev() == i.st.dev() and m.renumbered(path))) .copied else .changed;
         if (st.same(i.st)) {
             const quiet = st.ctime.order(i.st.ctime) == .eq or m.touched.contains(idOf(st));
             if (!quiet or !unchanged(i.st, st)) return .changed;
             return if (!i.recent or alike(dir, name, st, i.dst)) .copied else .changed;
         }
-        // Some file systems, such as FAT, number a file afresh when it is looked up.
-        return if (unchanged(i.st, st) and alike(dir, name, st, i.dst)) .copied else .changed;
+        // FAT gives a file a new number when it is looked up again. Elsewhere this is
+        // another file. It can be the copy itself, with the original's contents, if
+        // both names lead to one place, as through an overlay.
+        return if (m.renumbered(path) and unchanged(i.st, st) and alike(dir, name, st, i.dst)) .copied else .changed;
+    }
+
+    /// Whether files where `path` is may get new numbers while nothing happens to them.
+    pub fn renumbered(m: *Moved, path: []const u8) bool {
+        if (m.renumbers == null) m.renumbers = renumbersAt(path);
+        return m.renumbers.?;
     }
 
     pub fn removed(m: *Moved, st: Stat) void {
@@ -59,6 +70,44 @@ pub const Moved = struct {
             m.touched.put(core.arena, idOf(st), {}) catch core.oom();
     }
 };
+
+fn renumbersAt(path: []const u8) bool {
+    const t = std.mem.trimEnd(u8, path, "/");
+    const k = std.mem.lastIndexOfScalar(u8, t, '/');
+    const i = sys.fsInfo(if (k) |x| t[0 .. x + 1] else ".") catch return false;
+    if (sys.is_linux) return i.type == 0x4d44 or i.type == 0x2011bab0;
+    const name = std.mem.sliceTo(&i.type_name, 0);
+    return std.mem.eql(u8, name, "msdos") or std.mem.eql(u8, name, "exfat");
+}
+
+/// Remove `name`, which `check` has just found to be what was copied. Between a look
+/// and a removal others may put a new file there, so it first gets a name nobody
+/// knows and is looked at again. False when it was not the same file and stays.
+pub fn takeAway(dir: sys.fd_t, name: []const u8, st: Stat) sys.Error!bool {
+    var r: [8]u8 = undefined;
+    try sys.random(&r);
+    // In the same directory, as `name` can be a path.
+    const folder = name[0..if (std.mem.lastIndexOfScalar(u8, name, '/')) |k| k + 1 else 0];
+    var b: [4096]u8 = undefined;
+    const aside = std.fmt.bufPrint(&b, "{s}.zmv-old-{x}", .{ folder, std.mem.readInt(u64, &r, .little) }) catch return error.ENAMETOOLONG;
+    try sys.renameAt(dir, name, dir, aside, .replace);
+    const same = if (sys.statAt(dir, aside, .nofollow)) |now| now.same(st) and unchanged(now, st) else |_| false;
+    const e: ?sys.Error = if (same) (if (sys.unlinkAt(dir, aside)) |_| return true else |x| x) else null;
+    putBack(dir, aside, name) catch |x| {
+        core.fail(x, "cannot give {f} its name {f} back", .{ core.qa(aside), core.qa(name) });
+        return false;
+    };
+    return if (e) |x| x else false;
+}
+
+/// Rename without replacing anything, as far as the file system can.
+fn putBack(dir: sys.fd_t, from: []const u8, to: []const u8) sys.Error!void {
+    sys.renameAt(dir, from, dir, to, .noreplace) catch |e| {
+        if (e != error.ENOSYS and e != error.EINVAL) return e;
+        if (sys.statAt(dir, to, .nofollow)) |_| return error.EEXIST else |x| if (x != error.ENOENT) return x;
+        return sys.renameAt(dir, from, dir, to, .replace);
+    };
+}
 
 /// Whether two looks at a file agree on everything that a change would show in,
 /// except its status time and its number.
@@ -169,6 +218,19 @@ test "a move removes only what it copied" {
 
     const dir = try sys.openAt(sys.cwd, src, .{ .directory = true });
     defer sys.close(dir);
+    // A new number means another file, whatever is in it, except on FAT.
+    const st0 = try sys.statAt(dir, "renumbered", .nofollow);
+    try std.testing.expectEqual(.changed, m.check(dir, "renumbered", core.join(src, "renumbered"), st0));
+    const sub = core.join(src, "sub");
+    try sys.mkdirAt(sys.cwd, sub, 0o700);
+    const folder = try sys.lstat(sub);
+    m.put(sub, .{ .st = folder, .dst = dst });
+    try std.testing.expectEqual(.copied, m.check(dir, "sub", sub, folder));
+    m.items.getPtr(sub).?.st.ino += 1 << 40;
+    try std.testing.expectEqual(.changed, m.check(dir, "sub", sub, folder));
+    m.renumbers = true;
+    try std.testing.expectEqual(.copied, m.check(dir, "sub", sub, folder));
+    try sys.rmdirAt(sys.cwd, sub);
     const want = [_]struct { []const u8, Moved.Finding }{
         .{ "same", .copied },    .{ "renumbered", .copied }, .{ "one", .copied }, .{ "two", .copied },
         .{ "edited", .changed }, .{ "replaced", .changed },  .{ "third", .new },
@@ -182,4 +244,24 @@ test "a move removes only what it copied" {
     }
     // The number of a file may be used again only when its last name went.
     try std.testing.expectEqual(3, m.gone.items.len);
+}
+
+test "a file is set aside in its own directory, and one that is not the same comes back" {
+    core.arena = std.heap.page_allocator;
+    const base = core.getenvTest("TMPDIR") orelse "/tmp";
+    const top = core.join(base, try std.fmt.allocPrint(core.arena, "zcu-aside-{d}-{d}", .{ sys.getpid(), sys.now(.mono).nsec }));
+    try sys.mkdirAt(sys.cwd, top, 0o700);
+    defer {
+        var r: core.remove.Remover = .{ .o = .{ .recursive = true, .force = true } };
+        r.remove(top);
+    }
+    const f = core.join(top, "f");
+    for ([_][]const u8{ "f", "g" }) |n| sys.close(try sys.open(core.join(top, n), .{ .mode = .w, .create = true }));
+    const other = try sys.lstat(core.join(top, "g"));
+    try std.testing.expect(!try takeAway(sys.cwd, f, other));
+    var d = try sys.Dir.open(sys.cwd, top, .nofollow);
+    defer d.deinit();
+    while (try d.nextChild()) |e| try std.testing.expectEqual(1, e.name.len);
+    try std.testing.expect(try takeAway(sys.cwd, f, try sys.lstat(f)));
+    try std.testing.expectError(error.ENOENT, sys.lstat(f));
 }
