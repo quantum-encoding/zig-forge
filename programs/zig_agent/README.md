@@ -15,9 +15,9 @@ No C source, no `@cImport`; HTTP is `http_sentinel`'s promoted `HttpClient`.
 zig build                       # zig-agent, zig-agent-selftest, the replayer, libzig_agent.a
 zig build test                  # unit tests
 zig build conformance           # replay all 37 scenarios on 127.0.0.1:0; prints 37/37
-zig build -Dtarget=x86_64-linux-none -Doptimize=ReleaseSmall    # static, no libc
-zig build -Dtarget=aarch64-linux-none -Doptimize=ReleaseSmall   # static, no libc
-zig build -Dtarget=aarch64-macos.26.0 -Doptimize=ReleaseSmall   # links libSystem
+zig build -Dtarget=x86_64-linux-none -Doptimize=ReleaseSafe    # static, no libc
+zig build -Dtarget=aarch64-linux-none -Doptimize=ReleaseSafe   # static, no libc
+zig build -Dtarget=aarch64-macos.26.0 -Doptimize=ReleaseSafe   # links libSystem
 ```
 
 Builds with Zig 0.17.0 (patched, `scripts/patch-zig-0.17.sh`) and 0.16.0.

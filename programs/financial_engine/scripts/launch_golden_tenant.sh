@@ -11,7 +11,7 @@ export LD_LIBRARY_PATH="/home/rich/productions/zig-financial-engine/go-bridge:$L
 
 # Build if needed
 echo "⚙️ Building the Nanosecond Predator..."
-zig build-exe src/multi_tenant_engine.zig -O ReleaseFast
+zig build-exe src/multi_tenant_engine.zig -O ReleaseSafe
 
 # Launch the Golden Tenant
 echo "💰 Activating Market Maker Strategy..."

@@ -26,7 +26,7 @@ COPY build.zig ./
 
 # Build the engine with optimizations
 RUN zig build-exe src/multi_tenant_engine.zig \
-    -O ReleaseFast \
+    -O ReleaseSafe \
     -femit-bin=quantum-synapse-engine
 
 # Stage 2: Runtime (distroless for security)

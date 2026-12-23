@@ -91,7 +91,7 @@ build_benchmarks() {
     fi
 
     cd "$QUANTUM_CURL_DIR"
-    zig build -Doptimize=ReleaseFast 2>/dev/null
+    zig build -Doptimize=ReleaseSafe 2>/dev/null
 
     if [[ ! -f "$BUILD_DIR/quantum-curl" ]]; then
         echo -e "${RED}ERROR: quantum-curl binary not found${NC}" >&2

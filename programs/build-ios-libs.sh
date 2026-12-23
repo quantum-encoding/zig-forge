@@ -90,6 +90,10 @@ build_lib() {
     local source=$3
     local full_dir="$SCRIPT_DIR/$dir"
 
+    # A library that talks to servers keeps its safety checks.
+    local mode=ReleaseSmall
+    [ "$lib_name" = http_sentinel ] && mode=ReleaseSafe
+
     # `dir` may need modules its build.zig would supply: "name=path from programs/".
     local root_args=("$full_dir/$source")
     if [ -n "${4:-}" ]; then
@@ -118,7 +122,7 @@ build_lib() {
     echo -e "  → iOS Device ($IOS_TARGET)"
     if "$ZIG" build-lib \
         -target $IOS_TARGET \
-        -OReleaseSmall \
+        "-O$mode" \
         --name "$lib_name" \
         -static \
         -lc \
@@ -140,7 +144,7 @@ build_lib() {
     echo -e "  → iOS Simulator ($IOS_SIM_TARGET)"
     if "$ZIG" build-lib \
         -target $IOS_SIM_TARGET \
-        -OReleaseSmall \
+        "-O$mode" \
         --name "$lib_name" \
         -static \
         -lc \

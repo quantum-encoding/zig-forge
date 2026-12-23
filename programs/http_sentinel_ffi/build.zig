@@ -46,7 +46,8 @@ pub fn build(b: *std.Build) void {
     const android_module = b.createModule(.{
         .root_source_file = b.path("src/ffi.zig"),
         .target = android_target,
-        .optimize = Optimize.ReleaseFast,
+        // It reads whatever a server sends, so the safety checks stay on.
+        .optimize = Optimize.ReleaseSafe,
         .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
     });
 

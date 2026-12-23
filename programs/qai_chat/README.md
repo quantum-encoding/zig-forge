@@ -22,7 +22,7 @@ runtime around. Concrete numbers from the same machine:
 | Tool                  | Binary | RSS during streaming agent loop |
 |-----------------------|--------|-----|
 | Claude Code (Node/Ink)| n/a    | ~400 MB / worker (10 workers ≈ 4 GB) |
-| **qai**               | **1.4 MB ReleaseFast** | **~10 MB** |
+| **qai**               | **1.6 MB ReleaseSafe** | **~10 MB** |
 
 Same UX, ~40× lighter per process. All six providers, six tools, and
 the agent loop go through one streaming event surface.
@@ -34,7 +34,7 @@ Requires Zig 0.16.0.
 ```sh
 # build
 cd programs/qai_chat
-zig build -Doptimize=ReleaseFast
+zig build -Doptimize=ReleaseSafe
 
 # point an API key at the matching env var
 export ANTHROPIC_API_KEY=sk-ant-...

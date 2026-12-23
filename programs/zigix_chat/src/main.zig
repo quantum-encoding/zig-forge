@@ -3,7 +3,7 @@
 /// Serves an HTML chat UI on port 80 and proxies requests to Claude API
 /// over HTTPS. Uses POSIX socket APIs for maximum Zigix compatibility.
 ///
-/// Cross-compile: zig build -Dtarget=aarch64-linux-musl -Doptimize=ReleaseSmall
+/// Cross-compile: zig build -Dtarget=aarch64-linux-musl -Doptimize=ReleaseSafe
 
 const std = @import("std");
 const tls_client = @import("tls_client.zig");

@@ -84,6 +84,10 @@ build_lib() {
     local full_dir="$SCRIPT_DIR/$dir"
     local output_dir="$full_dir/zig-out/lib/android-arm64"
 
+    # A library that talks to servers keeps its safety checks.
+    local mode=ReleaseSmall
+    [ "$lib_name" = http_sentinel ] && mode=ReleaseSafe
+
     # `dir` may need modules its build.zig would supply: "name=path from programs/".
     local root_args=("$full_dir/$source")
     if [ -n "${4:-}" ]; then
@@ -123,7 +127,7 @@ build_lib() {
     # breaking the Android build.
     if "$ZIG" build-lib \
         -target $ANDROID_TARGET \
-        -OReleaseSmall \
+        "-O$mode" \
         --name "$lib_name" \
         -static \
         -lc \

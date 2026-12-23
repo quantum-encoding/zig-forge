@@ -199,8 +199,8 @@ pub fn build(b: *std.Build) void {
     const zigix_optimize = b.option(
         std.builtin.OptimizeMode,
         "zigix-optimize",
-        "Zigix optimize mode (default ReleaseSmall)",
-    ) orelse Optimize.ReleaseSmall;
+        "Zigix optimize mode (default ReleaseSafe)",
+    ) orelse Optimize.ReleaseSafe;
 
     const zigix_url = b.option(
         []const u8,
