@@ -127,6 +127,10 @@ pub const Paragraph = struct {
     /// document's word/numbering.xml says so); null for a bullet, a list of
     /// unknown kind, or a paragraph that is not a list item.
     list_number: ?u32 = null,
+    /// What Word prints in front of the item when that is not just its number
+    /// and a full stop: "(a)", "2.1", "iv)". Set by the reader, on numbered
+    /// list items only. Owned.
+    list_label: ?[]const u8 = null,
     /// Keep on the same page as the next paragraph (a heading row, a title).
     keep_next: bool = false,
     /// Space after the paragraph in twentieths of a point; null keeps the style's.
@@ -272,6 +276,7 @@ pub const Document = struct {
         if (self.relationships.len > 0) self.allocator.free(self.relationships);
         for (self.style_map) |s| {
             self.allocator.free(s.id);
+            if (s.based_on.len > 0) self.allocator.free(s.based_on);
         }
         if (self.style_map.len > 0) self.allocator.free(self.style_map);
     }
@@ -283,6 +288,7 @@ pub const Document = struct {
             if (run.image_rel_id) |rel| allocator.free(rel);
         }
         allocator.free(p.runs);
+        if (p.list_label) |l| allocator.free(l);
     }
 };
 
@@ -298,6 +304,26 @@ const ListCount = struct {
     num_id: u32,
     counts: [max_list_level + 1]u32 = @splat(0),
 };
+
+/// Tables are at most this many columns wide in Word; a span or offset past
+/// it is a mistake or an attack.
+const max_table_columns: u16 = 63;
+
+/// What a text box interrupts: the paragraph its shape is anchored in.
+const Interrupted = struct {
+    runs: std.ArrayListUnmanaged(Run),
+    text: std.ArrayListUnmanaged(u8),
+    style: StyleType,
+    style_info: ?*const styles.StyleInfo,
+    is_list: bool,
+    num_level: ?u8,
+    num_id: ?u32,
+    hyperlink_url: ?[]const u8,
+    in_drawing: bool,
+};
+
+/// A footnote or endnote reference, in document order; the n-th prints [n].
+const NoteRef = struct { endnote: bool, id: i64 };
 
 const ParserState = struct {
     allocator: std.mem.Allocator,
@@ -328,7 +354,32 @@ const ParserState = struct {
     current_runs: std.ArrayListUnmanaged(Run),
     current_style: StyleType = .normal,
     current_is_list: bool = false,
-    current_num_level: u8 = 0,
+    current_num_level: ?u8 = null,
+    /// The paragraph's style, when styles.xml defines it.
+    current_style_info: ?*const styles.StyleInfo = null,
+
+    /// Inside an element whose content is not part of the document as it
+    /// reads: a tracked deletion, the old place of moved text, or the
+    /// fallback copy of a drawing. Counts nested elements of that name.
+    skip_name: []const u8 = "",
+    skip_depth: usize = 0,
+    /// Text, images and text boxes read so far, and that count at the start of
+    /// each open mc:AlternateContent: a fallback is read only when the content
+    /// it stands in for gave nothing.
+    produced: usize = 0,
+    alternates: [16]usize = undefined,
+    alternate_depth: usize = 0,
+
+    /// Text boxes: how many are open, what the outermost interrupted, and
+    /// their paragraphs, which follow the paragraph that anchors them.
+    box_depth: usize = 0,
+    interrupted: ?Interrupted = null,
+    box_paragraphs: std.ArrayListUnmanaged(Paragraph) = .empty,
+    /// Tables inside a table cell or a text box: their cells' paragraphs join
+    /// the enclosing cell or box, in reading order.
+    flat_tables: usize = 0,
+
+    note_refs: std.ArrayListUnmanaged(NoteRef) = .empty,
     /// The paragraph's `w:numId`; null when its numPr names none.
     current_num_id: ?u32 = null,
     /// The document's numbering definitions (borrowed for the parse).
@@ -368,7 +419,29 @@ const ParserState = struct {
         };
     }
 
+    fn deinit(self: *ParserState) void {
+        if (self.interrupted) |*held| {
+            held.runs.deinit(self.allocator);
+            held.text.deinit(self.allocator);
+        }
+        self.box_paragraphs.deinit(self.allocator);
+        self.note_refs.deinit(self.allocator);
+        self.list_counts.deinit(self.allocator);
+        self.current_text.deinit(self.allocator);
+        self.current_runs.deinit(self.allocator);
+        self.cell_paragraphs.deinit(self.allocator);
+        self.row_cells.deinit(self.allocator);
+        self.table_rows.deinit(self.allocator);
+    }
+
     fn finishRun(self: *ParserState) !void {
+        try self.emitRun();
+        self.resetRunProps();
+    }
+
+    /// Add the text or image read so far as a run in the current formatting,
+    /// which stays in force: one w:r can hold text, a picture and more text.
+    fn emitRun(self: *ParserState) !void {
         if (self.current_text.items.len == 0 and self.current_image_rel == null) return;
 
         const text = if (self.current_text.items.len > 0)
@@ -400,7 +473,6 @@ const ParserState = struct {
         });
 
         self.current_text.items.len = 0;
-        self.resetRunProps();
         // Don't clear hyperlink_url here — it persists across runs within a hyperlink
         self.current_image_rel = null;
     }
@@ -435,38 +507,139 @@ const ParserState = struct {
         try self.finishRun();
 
         // numId 0 switches numbering off (ECMA-376 Part 1, 17.9.18).
-        const numbered_off = if (self.current_num_id) |id| id == 0 else false;
-        const is_list = self.current_is_list and !numbered_off;
+        // A paragraph without numbering of its own takes its style's.
+        var num_id = self.current_num_id;
+        var level: u8 = self.current_num_level orelse 0;
+        const from_style = if (num_id == null) (if (self.current_style_info) |info| styles.styleNumbering(self.style_map, info) else null) else null;
+        if (from_style) |sn| {
+            num_id = sn.num_id;
+            level = self.current_num_level orelse sn.level;
+        }
+        const numbered_off = if (num_id) |id| id == 0 else false;
+        var is_list = (self.current_is_list or from_style != null) and !numbered_off;
         var list_number: ?u32 = null;
+        var label: ?[]u8 = null;
+        errdefer if (label) |l| self.allocator.free(l);
         if (is_list) {
-            if (self.current_num_id) |id| {
-                if (self.numbering.level(id, self.current_num_level)) |lvl| {
+            if (num_id) |id| {
+                if (self.numbering.level(id, level)) |lvl| {
                     if (lvl.format == .ordered) {
-                        list_number = try self.nextListNumber(id, self.current_num_level, lvl.start);
+                        list_number = try self.nextListNumber(id, level, lvl.start);
+                        for (self.list_counts.items) |*c| {
+                            if (c.num_id == id) label = try self.numbering.label(self.allocator, id, level, &c.counts);
+                        }
                     }
                 }
             }
         }
+        // An empty paragraph holds no item a reader would see numbered.
+        if (from_style != null and self.current_runs.items.len == 0) is_list = false;
+        if (isHeading(self.current_style)) {
+            // A numbered heading is a heading: its number is part of its text.
+            if (list_number != null and self.current_runs.items.len > 0) {
+                const text = if (label) |l|
+                    try std.fmt.allocPrint(self.allocator, "{s} ", .{l})
+                else
+                    try std.fmt.allocPrint(self.allocator, "{d}. ", .{list_number.?});
+                errdefer self.allocator.free(text);
+                try self.current_runs.insert(self.allocator, 0, .{ .text = text });
+            }
+            is_list = false;
+        }
+        if (label) |l| {
+            var plain_buf: [16]u8 = undefined;
+            const plain = try std.fmt.bufPrint(&plain_buf, "{d}.", .{list_number.?});
+            if (!is_list or std.mem.eql(u8, l, plain) or std.mem.trim(u8, l, " ").len == 0) {
+                self.allocator.free(l);
+                label = null;
+            }
+        }
+        if (!is_list) list_number = null;
 
         const para = Paragraph{
             .style = self.current_style,
             .runs = try self.current_runs.toOwnedSlice(self.allocator),
             .is_list_item = is_list,
             .is_ordered = list_number != null,
-            .numbering_level = self.current_num_level,
+            .numbering_level = level,
             .list_number = list_number,
+            .list_label = label,
         };
 
+        if (self.box_depth > 0) {
+            try self.box_paragraphs.append(self.allocator, para);
+        } else {
+            try self.placeParagraph(para);
+            for (self.box_paragraphs.items) |boxed| try self.placeParagraph(boxed);
+            self.box_paragraphs.clearRetainingCapacity();
+        }
+
+        self.current_style = .normal;
+        self.current_style_info = null;
+        self.current_is_list = false;
+        self.current_num_level = null;
+        self.current_num_id = null;
+    }
+
+    fn placeParagraph(self: *ParserState, para: Paragraph) !void {
         if (self.in_table_cell) {
             try self.cell_paragraphs.append(self.allocator, para);
         } else {
             try self.elements.append(self.allocator, .{ .paragraph = para });
         }
+    }
 
+    /// Set aside the paragraph a text box sits in and read the box's own.
+    fn openBox(self: *ParserState) void {
+        self.box_depth += 1;
+        if (self.box_depth > 1) return;
+        self.interrupted = .{
+            .runs = self.current_runs,
+            .text = self.current_text,
+            .style = self.current_style,
+            .style_info = self.current_style_info,
+            .is_list = self.current_is_list,
+            .num_level = self.current_num_level,
+            .num_id = self.current_num_id,
+            .hyperlink_url = self.current_hyperlink_url,
+            .in_drawing = self.in_drawing,
+        };
+        self.current_runs = .empty;
+        self.current_text = .empty;
         self.current_style = .normal;
+        self.current_style_info = null;
         self.current_is_list = false;
-        self.current_num_level = 0;
+        self.current_num_level = null;
         self.current_num_id = null;
+        self.current_hyperlink_url = null;
+        self.in_drawing = false;
+        self.in_run = false;
+    }
+
+    fn closeBox(self: *ParserState) void {
+        if (self.box_depth == 0) return;
+        self.box_depth -= 1;
+        if (self.box_depth > 0) return;
+        const held = self.interrupted orelse return;
+        self.interrupted = null;
+        self.current_runs.deinit(self.allocator);
+        self.current_text.deinit(self.allocator);
+        self.current_runs = held.runs;
+        self.current_text = held.text;
+        self.current_style = held.style;
+        self.current_style_info = held.style_info;
+        self.current_is_list = held.is_list;
+        self.current_num_level = held.num_level;
+        self.current_num_id = held.num_id;
+        self.current_hyperlink_url = held.hyperlink_url;
+        self.in_drawing = held.in_drawing;
+        self.in_run = true;
+        self.produced += 1;
+    }
+
+    fn appendChar(self: *ParserState, text: []const u8) !void {
+        try self.current_text.appendSlice(self.allocator, text);
+        self.produced += 1;
     }
 
     fn finishCell(self: *ParserState) !void {
@@ -494,23 +667,60 @@ const ParserState = struct {
     fn handleElementStart(self: *ParserState, es: xml.Event.ElementStart) !void {
         const name = es.name;
 
+        if (self.skip_depth > 0) {
+            if (std.mem.eql(u8, name, self.skip_name)) self.skip_depth += 1;
+            return;
+        }
+        if (skippedElement(name)) |skipped| {
+            self.skip_name = skipped;
+            self.skip_depth = 1;
+            return;
+        }
+
         if (std.mem.eql(u8, name, "body")) {
             self.in_body = true;
+        } else if (std.mem.eql(u8, name, "AlternateContent")) {
+            if (self.alternate_depth < self.alternates.len) self.alternates[self.alternate_depth] = self.produced;
+            self.alternate_depth += 1;
+        } else if (std.mem.eql(u8, name, "Fallback")) {
+            const depth = self.alternate_depth;
+            const stands_in = depth > 0 and depth <= self.alternates.len and self.alternates[depth - 1] == self.produced;
+            if (!stands_in) {
+                self.skip_name = "Fallback";
+                self.skip_depth = 1;
+            }
+        } else if (std.mem.eql(u8, name, "txbxContent")) {
+            self.openBox();
         } else if (std.mem.eql(u8, name, "tbl")) {
-            self.in_table = true;
+            if (self.in_table_cell or self.box_depth > 0) {
+                self.flat_tables += 1;
+            } else {
+                self.in_table = true;
+            }
+        } else if (self.flat_tables > 0 and (std.mem.eql(u8, name, "tr") or std.mem.eql(u8, name, "tc") or
+            std.mem.eql(u8, name, "gridSpan") or std.mem.eql(u8, name, "gridBefore")))
+        {
+            // The shape of a table inside a cell is not kept, its text is.
         } else if (std.mem.eql(u8, name, "tr")) {
             self.in_table_row = true;
+        } else if (std.mem.eql(u8, name, "gridBefore")) {
+            // The row starts this many columns in: an empty cell holds them.
+            const skipped = std.fmt.parseInt(u16, xml.getAttr(es.attrs, "val") orelse "", 10) catch 0;
+            if (self.in_table_row and !self.in_table_cell and skipped > 0) {
+                try self.row_cells.append(self.allocator, .{ .col_span = @min(skipped, max_table_columns) });
+            }
         } else if (std.mem.eql(u8, name, "tc")) {
             self.in_table_cell = true;
             self.current_col_span = 1;
         } else if (std.mem.eql(u8, name, "gridSpan")) {
             // Column span for merged cells
             if (xml.getAttr(es.attrs, "val")) |val| {
-                self.current_col_span = std.fmt.parseInt(u16, val, 10) catch 1;
+                self.current_col_span = std.math.clamp(std.fmt.parseInt(u16, val, 10) catch 1, 1, max_table_columns);
             }
         } else if (std.mem.eql(u8, name, "p")) {
             self.in_paragraph = true;
             self.current_style = .normal;
+            self.current_style_info = null;
         } else if (std.mem.eql(u8, name, "pPr")) {
             self.in_para_props = true;
         } else if (self.in_para_props and std.mem.eql(u8, name, "pStyle")) {
@@ -518,6 +728,7 @@ const ParserState = struct {
             if (xml.getAttr(es.attrs, "val")) |style_id| {
                 if (styles.findStyleById(self.style_map, style_id)) |info| {
                     self.current_style = info.style_type;
+                    self.current_style_info = info;
                 } else {
                     // Try classifying the ID directly
                     self.current_style = styles.classifyStyleId(style_id);
@@ -569,21 +780,48 @@ const ParserState = struct {
         } else if (self.in_drawing and std.mem.eql(u8, name, "blip")) {
             // Image reference: r:embed="rId4"
             if (xml.getAttr(es.attrs, "embed")) |rid| {
+                try self.emitRun(); // the text in front of the picture
                 self.current_image_rel = rid;
+                try self.emitRun();
+                self.produced += 1;
             }
         } else if (self.in_run and std.mem.eql(u8, name, "t")) {
             self.in_text = true;
         } else if (self.in_run and std.mem.eql(u8, name, "tab")) {
-            try self.current_text.append(self.allocator, '\t');
-        } else if (self.in_run and std.mem.eql(u8, name, "br")) {
+            try self.appendChar("\t");
+        } else if (self.in_run and std.mem.eql(u8, name, "ptab")) {
+            try self.appendChar("\t");
+        } else if (self.in_run and (std.mem.eql(u8, name, "br") or std.mem.eql(u8, name, "cr"))) {
             // Line break within a run
-            try self.current_text.append(self.allocator, '\n');
+            try self.appendChar("\n");
+        } else if (self.in_run and std.mem.eql(u8, name, "noBreakHyphen")) {
+            try self.appendChar("\u{2011}");
+        } else if (self.in_run and std.mem.eql(u8, name, "sym")) {
+            var utf8: [4]u8 = undefined;
+            try self.appendChar(symbolText(&utf8, xml.getAttr(es.attrs, "font") orelse "", xml.getAttr(es.attrs, "char") orelse ""));
+        } else if (self.in_run and (std.mem.eql(u8, name, "footnoteReference") or std.mem.eql(u8, name, "endnoteReference"))) {
+            const id = std.fmt.parseInt(i64, xml.getAttr(es.attrs, "id") orelse "", 10) catch return;
+            try self.note_refs.append(self.allocator, .{ .endnote = name[0] == 'e', .id = id });
+            var mark: [24]u8 = undefined;
+            try self.appendChar(try std.fmt.bufPrint(&mark, "[{d}]", .{self.note_refs.items.len}));
         }
     }
 
     fn handleElementEnd(self: *ParserState, name: []const u8) !void {
+        if (self.skip_depth > 0) {
+            if (std.mem.eql(u8, name, self.skip_name)) self.skip_depth -= 1;
+            return;
+        }
         if (std.mem.eql(u8, name, "body")) {
             self.in_body = false;
+        } else if (std.mem.eql(u8, name, "AlternateContent")) {
+            self.alternate_depth -|= 1;
+        } else if (std.mem.eql(u8, name, "txbxContent")) {
+            self.closeBox();
+        } else if (self.flat_tables > 0 and (std.mem.eql(u8, name, "tr") or std.mem.eql(u8, name, "tc"))) {
+            // A row or cell of a table inside a cell.
+        } else if (self.flat_tables > 0 and std.mem.eql(u8, name, "tbl")) {
+            self.flat_tables -= 1;
         } else if (std.mem.eql(u8, name, "tbl")) {
             try self.finishTable();
             self.in_table = false;
@@ -617,11 +855,164 @@ const ParserState = struct {
     }
 
     fn handleText(self: *ParserState, text: []const u8) !void {
+        if (self.skip_depth > 0) return;
         if (self.in_run and self.in_text and !self.in_run_props and !self.in_drawing) {
-            try self.current_text.appendSlice(self.allocator, text);
+            try self.appendChar(text);
         }
     }
 };
+
+/// Elements whose content is left out: a tracked deletion, and the place a
+/// tracked move took text from (it is read where it was moved to).
+fn skippedElement(name: []const u8) ?[]const u8 {
+    for ([_][]const u8{ "del", "moveFrom" }) |n| if (std.mem.eql(u8, name, n)) return n;
+    return null;
+}
+
+fn isHeading(style: StyleType) bool {
+    return switch (style) {
+        .heading1, .heading2, .heading3, .heading4, .heading5, .heading6, .title, .subtitle => true,
+        else => false,
+    };
+}
+
+/// A `w:sym` character as text. Its code is a position in a symbol font
+/// (often moved up to U+F000), so the common marks are named here; one that is
+/// not known prints U+FFFD, so the reader sees that something stood there.
+fn symbolText(buf: *[4]u8, font: []const u8, char: []const u8) []const u8 {
+    const code = std.fmt.parseInt(u21, char, 16) catch return "\u{FFFD}";
+    const low = if (code >= 0xF000 and code <= 0xF0FF) code - 0xF000 else code;
+    if (std.ascii.startsWithIgnoreCase(font, "Wingdings") and font.len == "Wingdings".len) return switch (low) {
+        0xFC => "\u{2713}", // check mark
+        0xFB => "\u{2717}", // cross
+        0xFE => "\u{2611}", // ticked box
+        0xFD => "\u{2612}", // crossed box
+        0xA8, 0x6F, 0x71, 0x72 => "\u{2610}", // empty box
+        0xA7, 0x6E => "\u{25AA}", // small square
+        0x6C, 0x9F => "\u{2022}", // disc
+        0xE0, 0xF0 => "\u{2192}", // right arrow
+        0xDF, 0xEF => "\u{2190}", // left arrow
+        0x28, 0x29 => "\u{260E}", // telephone
+        0x2A => "\u{2709}", // envelope
+        0x4A => "\u{263A}", // smiling face
+        else => "\u{FFFD}",
+    };
+    if (std.ascii.eqlIgnoreCase(font, "Symbol")) return switch (low) {
+        0xB7 => "\u{2022}",
+        0xB0 => "\u{00B0}",
+        0xB1 => "\u{00B1}",
+        0xB4 => "\u{00D7}",
+        0xB8 => "\u{00F7}",
+        0xA3 => "\u{2264}",
+        0xB3 => "\u{2265}",
+        0xB9 => "\u{2260}",
+        0xBB => "\u{2248}",
+        0xAE => "\u{2192}",
+        0xAC => "\u{2190}",
+        0xD6 => "\u{221A}",
+        0xE5 => "\u{2211}",
+        0x61 => "\u{03B1}",
+        0x62 => "\u{03B2}",
+        0x6D => "\u{03BC}",
+        0x70 => "\u{03C0}",
+        0x57 => "\u{03A9}",
+        0x44 => "\u{0394}",
+        0xD2, 0xE2 => "\u{00AE}",
+        0xD3, 0xE3 => "\u{00A9}",
+        0xD4, 0xE4 => "\u{2122}",
+        else => "\u{FFFD}",
+    };
+    if (code >= 0xE000 and code <= 0xF8FF) return "\u{FFFD}";
+    const n = std.unicode.utf8Encode(code, buf) catch return "\u{FFFD}";
+    return buf[0..n];
+}
+
+const Note = struct { id: i64, text: []u8 };
+
+fn freeNotes(allocator: std.mem.Allocator, notes: []Note) void {
+    for (notes) |n| allocator.free(n.text);
+    allocator.free(notes);
+}
+
+/// word/footnotes.xml or word/endnotes.xml as plain text per note, its
+/// paragraphs joined with a space. The separator lines Word keeps there have
+/// no text and are left out.
+fn parseNotes(allocator: std.mem.Allocator, data: []const u8) ![]Note {
+    var notes: std.ArrayListUnmanaged(Note) = .empty;
+    errdefer {
+        for (notes.items) |n| allocator.free(n.text);
+        notes.deinit(allocator);
+    }
+    var text: std.ArrayListUnmanaged(u8) = .empty;
+    defer text.deinit(allocator);
+    var id: ?i64 = null;
+    var in_text = false;
+    var skip: usize = 0;
+
+    var parser = xml.XmlParser.init(data);
+    parser.keep_whitespace = true;
+    while (parser.next()) |event| switch (event) {
+        .element_start => |e| {
+            if (skippedElement(e.name) != null) {
+                skip += 1;
+            } else if (std.mem.eql(u8, e.name, "footnote") or std.mem.eql(u8, e.name, "endnote")) {
+                id = std.fmt.parseInt(i64, xml.getAttr(e.attrs, "id") orelse "", 10) catch null;
+                text.clearRetainingCapacity();
+            } else if (std.mem.eql(u8, e.name, "t")) {
+                in_text = true;
+            } else if (std.mem.eql(u8, e.name, "tab") or std.mem.eql(u8, e.name, "br") or std.mem.eql(u8, e.name, "p")) {
+                if (id != null and skip == 0) try text.append(allocator, ' ');
+            } else if (std.mem.eql(u8, e.name, "noBreakHyphen")) {
+                if (id != null and skip == 0) try text.appendSlice(allocator, "\u{2011}");
+            }
+        },
+        .element_end => |name| {
+            if (skippedElement(name) != null) {
+                skip -|= 1;
+            } else if (std.mem.eql(u8, name, "t")) {
+                in_text = false;
+            } else if (std.mem.eql(u8, name, "footnote") or std.mem.eql(u8, name, "endnote")) {
+                const trimmed = std.mem.trim(u8, text.items, " ");
+                if (id != null and trimmed.len > 0) {
+                    const owned = try allocator.dupe(u8, trimmed);
+                    errdefer allocator.free(owned);
+                    try notes.append(allocator, .{ .id = id.?, .text = owned });
+                }
+                id = null;
+            }
+        },
+        .text => |t| if (in_text and id != null and skip == 0) try text.appendSlice(allocator, t),
+    };
+    return notes.toOwnedSlice(allocator);
+}
+
+/// Add each note the body refers to after the last element, as a paragraph
+/// "[n] text" under the number its reference prints.
+fn appendNotes(allocator: std.mem.Allocator, archive: *zip.ZipArchive, state: *ParserState) !void {
+    if (state.note_refs.items.len == 0) return;
+    var parts: [2][]Note = .{ &.{}, &.{} };
+    defer for (parts) |notes| freeNotes(allocator, notes);
+    for ([_][]const u8{ "word/footnotes.xml", "word/endnotes.xml" }, &parts) |path, *notes| {
+        const entry = archive.findEntry(path) orelse continue;
+        const data = try archive.extract(entry);
+        defer allocator.free(data);
+        notes.* = try parseNotes(allocator, data);
+    }
+    // Every reference looks its note up by id.
+    var by_id: [2]std.AutoHashMapUnmanaged(i64, []const u8) = .{ .empty, .empty };
+    defer for (&by_id) |*m| m.deinit(allocator);
+    for (parts, &by_id) |notes, *m| for (notes) |n| try m.put(allocator, n.id, n.text);
+
+    for (state.note_refs.items, 1..) |ref, n| {
+        const text = by_id[@intFromBool(ref.endnote)].get(ref.id) orelse continue;
+        const runs = try allocator.alloc(Run, 1);
+        errdefer allocator.free(runs);
+        const line = try std.fmt.allocPrint(allocator, "[{d}] {s}", .{ n, text });
+        errdefer allocator.free(line);
+        runs[0] = .{ .text = line };
+        try state.elements.append(allocator, .{ .paragraph = .{ .runs = runs } });
+    }
+}
 
 /// An ST_OnOff attribute: absent means on; "0", "false" and "off" mean off.
 fn onOffValue(val: ?[]const u8) bool {
@@ -670,12 +1061,7 @@ pub fn parseDocument(allocator: std.mem.Allocator, archive: *zip.ZipArchive) !Do
 
     var state = ParserState.init(allocator, relationships, style_map);
     state.numbering = list_numbering;
-    defer state.list_counts.deinit(allocator);
-    defer state.current_text.deinit(allocator);
-    defer state.current_runs.deinit(allocator);
-    defer state.cell_paragraphs.deinit(allocator);
-    defer state.row_cells.deinit(allocator);
-    defer state.table_rows.deinit(allocator);
+    defer state.deinit();
     var parser = xml.XmlParser.init(doc_xml);
     // A run holding only a space (`<w:t xml:space="preserve"> </w:t>`) is
     // common in Word output; skipping it would glue the words either side.
@@ -688,6 +1074,8 @@ pub fn parseDocument(allocator: std.mem.Allocator, archive: *zip.ZipArchive) !Do
             .text => |text| try state.handleText(text),
         }
     }
+
+    try appendNotes(allocator, archive, &state);
 
     // 5. Extract media files
     var media: std.ArrayListUnmanaged(MediaFile) = .empty;
@@ -1310,4 +1698,62 @@ test "strike, highlight, colour and shading are read from a run" {
     try std.testing.expect(runs[1].highlight and runs[1].fg == null and !runs[1].strike);
     try std.testing.expect(!runs[2].bold and runs[2].strike and !runs[2].highlight);
     try std.testing.expect(!runs[3].strike and !runs[3].highlight and runs[3].fg == null and runs[3].bg == null);
+}
+
+/// Parse a w:body fragment with no styles, numbering or relationships and
+/// return its Markdown without the frontmatter. Caller frees.
+fn bodyToMdx(allocator: std.mem.Allocator, body: []const u8) ![]u8 {
+    var state = ParserState.init(allocator, &.{}, &.{});
+    defer state.deinit();
+    var parser = xml.XmlParser.init(body);
+    parser.keep_whitespace = true;
+    while (parser.next()) |event| switch (event) {
+        .element_start => |es| try state.handleElementStart(es),
+        .element_end => |name| try state.handleElementEnd(name),
+        .text => |text| try state.handleText(text),
+    };
+    var doc = Document{
+        .elements = try state.elements.toOwnedSlice(allocator),
+        .media = &.{},
+        .allocator = allocator,
+    };
+    defer doc.deinit();
+    var out = try mdx.generateMdx(allocator, &doc, .{ .image_mode = .placeholder });
+    defer out.deinit();
+    const start = std.mem.indexOf(u8, out.mdx, "---\n\n").? + 5;
+    return allocator.dupe(u8, std.mem.trim(u8, out.mdx[start..], "\n"));
+}
+
+test "alternate content is read once: the fallback only when the choice gave nothing" {
+    const cases = [_][2][]const u8{
+        .{ "<w:p><w:r><mc:AlternateContent><mc:Choice><w:t>new</w:t></mc:Choice><mc:Fallback><w:t>old</w:t></mc:Fallback></mc:AlternateContent></w:r></w:p>", "new" },
+        .{ "<w:p><w:r><mc:AlternateContent><mc:Choice><w:drawing><c:chart/></w:drawing></mc:Choice><mc:Fallback><w:drawing><a:blip r:embed=\"r1\"/></w:drawing></mc:Fallback></mc:AlternateContent></w:r></w:p>", "![Image 1]()" },
+        .{ "<w:p><w:del><w:r><w:del/><w:t>x</w:t></w:r></w:del><w:r><w:t>kept</w:t></w:r></w:p>", "kept" },
+    };
+    for (cases) |c| {
+        const got = try bodyToMdx(std.testing.allocator, c[0]);
+        defer std.testing.allocator.free(got);
+        try std.testing.expectEqualStrings(c[1], got);
+    }
+}
+
+test "formatting stays in force across a picture in the middle of a run" {
+    const got = try bodyToMdx(std.testing.allocator, "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>one</w:t><w:drawing><a:blip r:embed=\"r1\"/></w:drawing><w:t>two</w:t></w:r><w:r><w:t>three</w:t></w:r></w:p>");
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualStrings("**one**![Image 1]()**two**three", got);
+}
+
+test "hostile spans and nesting stay bounded" {
+    const a = std.testing.allocator;
+    const got = try bodyToMdx(a, "<w:tbl><w:tr><w:trPr><w:gridBefore w:val=\"65535\"/></w:trPr><w:tc><w:tcPr><w:gridSpan w:val=\"65535\"/></w:tcPr><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc></w:tr></w:tbl>");
+    defer a.free(got);
+    try std.testing.expectEqual(@as(usize, 2 * max_table_columns + 1), std.mem.count(u8, got[0..std.mem.indexOfScalar(u8, got, '\n').?], "|"));
+    var deep: std.ArrayList(u8) = .empty;
+    defer deep.deinit(a);
+    for (0..300) |_| try deep.appendSlice(a, "<w:tbl><w:tr><w:tc><mc:AlternateContent><w:p><w:r><w:txbxContent>");
+    try deep.appendSlice(a, "<w:p><w:r><w:t>core</w:t></w:r></w:p>");
+    for (0..300) |_| try deep.appendSlice(a, "</w:txbxContent></w:r></w:p></mc:AlternateContent></w:tc></w:tr></w:tbl>");
+    const core = try bodyToMdx(a, deep.items);
+    defer a.free(core);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, core, "core"));
 }

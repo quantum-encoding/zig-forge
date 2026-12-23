@@ -47,7 +47,8 @@ pub fn parseRelationships(allocator: std.mem.Allocator, xml_data: []const u8) ![
 
                     try rels.append(allocator, .{
                         .id = try allocator.dupe(u8, id),
-                        .target = try allocator.dupe(u8, target),
+                        // An attribute value: "?a=1&amp;b=2" means "?a=1&b=2".
+                        .target = try xml.decodeAlloc(allocator, target),
                         .rel_type = rel_type,
                         .external = std.mem.eql(u8, target_mode, "External"),
                     });
