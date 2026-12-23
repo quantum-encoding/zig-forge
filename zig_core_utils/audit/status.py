@@ -67,6 +67,8 @@ GAPS = {
     "zsplit": ["--hex-suffixes=FROM counts in hexadecimal; GNU 9.7 does not, and overwrites pieces it has just written (deliberate)",
                "-n on endless input that cannot be sized is refused for devices and fills $TMPDIR for pipes, as GNU does"],
     "zfold": ["counts UTF-8 characters and has -c, as GNU 9.10 does; 9.7 counts bytes"],
+    "zod": ["after a file that cannot be read GNU 9.7 prints zeros in place of the next one; here its contents are shown (deliberate)",
+            "-w0 is refused, where GNU 9.7 crashes; -S with -N shows the right offset"],
     "zpaste": ["-d takes whole UTF-8 characters, as GNU 9.10 does; 9.7 takes bytes"],
     "ztac": ["GNU 9.7 sometimes misses a separator that overlaps another at a buffer edge; here none is missed (deliberate)"],
     "zfind": ["-context is missing"],

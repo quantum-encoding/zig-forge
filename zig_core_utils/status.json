@@ -2,8 +2,8 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 98,
-  "text": 5,
+  "converted": 100,
+  "text": 3,
   "pattern": 14,
   "files": 6,
   "system": 0,
@@ -1257,16 +1257,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
+    "x86_64": true,
     "aarch64": false
    },
    "tests_macos": "3/3 tests passed",
    "parity": {
     "x86_64": {
      "cases": 23,
-     "pass": 12,
-     "stderr_only": 3,
-     "fail": 8,
+     "pass": 22,
+     "stderr_only": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -1279,8 +1279,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -2362,16 +2362,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "6/6 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 63,
-     "pass": 40,
-     "stderr_only": 6,
-     "fail": 17,
+     "cases": 213,
+     "pass": 211,
+     "stderr_only": 1,
+     "fail": 1,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -2384,10 +2384,13 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "after a file that cannot be read GNU 9.7 prints zeros in place of the next one; here its contents are shown (deliberate)",
+    "-w0 is refused, where GNU 9.7 crashes; -S with -N shows the right offset"
+   ]
   },
   {
    "tool": "zpaste",
