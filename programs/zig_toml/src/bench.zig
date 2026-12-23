@@ -38,10 +38,14 @@ pub fn main(init: std.process.Init) !void {
     const allocator = init.arena.allocator();
 
     var stdout_buffer: [4096]u8 = undefined;
-    var stdout_writer = std.Io.File.stdout().writer(init.io, &stdout_buffer);
-    defer stdout_writer.flush() catch {};
-    const stdout = &stdout_writer.interface;
+    var stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &stdout_buffer);
+    const result = run(allocator, &stdout_writer.interface);
+    const flushed = stdout_writer.flush();
+    try result;
+    try flushed;
+}
 
+fn run(allocator: Allocator, stdout: *std.Io.Writer) !void {
     try stdout.print("=== TOML Parser Benchmarks ===\n\n", .{});
 
     var results: [10]?BenchResult = @splat(null);
