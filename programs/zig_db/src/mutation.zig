@@ -50,6 +50,8 @@ pub const Mutation = enum {
     truncate_after_unlock,
     /// compact() ends the file one page too early.
     truncate_short,
+    /// Recovery overwrites the older metapage before the commit it adopted is durable.
+    burn_before_sync,
 };
 
 pub const active: Mutation = std.meta.stringToEnum(Mutation, options.mutation) orelse

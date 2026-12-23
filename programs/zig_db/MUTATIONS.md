@@ -16,7 +16,7 @@ the workload gained `compact`.
 |---|---|---|---|
 | `skip_fsync` | `commit()` never syncs | 1, 119 | recovered state is neither the last commit nor the in-flight one |
 | `meta_after_fsync` | metapage written after the sync: `commit()` returns before it is durable | 1, 119 | recovered state is neither the last commit nor the in-flight one |
-| `skip_checksum` | pages accepted without their CRC32C | 1, 6201 | bit flip in an overflow page returned wrong data instead of `error.Corrupt` |
+| `skip_checksum` | pages accepted without their CRC32C | 1, 6201 | a bit flip in a page returned wrong data instead of `error.Corrupt` |
 | `reuse_reader_pages` | the writer ignores open readers when reusing freed pages | 1, 249 | a reader's snapshot read a reused page (`error.Corrupt` with no power loss) |
 | `same_meta_slot` | every commit overwrites the current metapage | 1, 305 | a torn metapage left no valid meta: reopen failed |
 | `no_txn_burn` | writable open does not burn a txn id, so a crashed attempt's id is reused | 16, 301 | a stale page from the crashed attempt passed validation: wrong state recovered |
@@ -52,14 +52,19 @@ passes both.
 | `trim_pending_pages` | `compact` cuts off pages a snapshot still uses | 1, 399: snapshot reads `Corrupt` | not run |
 | `truncate_after_unlock` | `compact` truncates after giving up the writer lock | 11, 2847: `Corrupt`, another writer's pages were cut off | not run |
 | `truncate_short` | `compact` ends the file one page early | 1, 36: `Corrupt` | not run |
+| `burn_before_sync` | recovery overwrites the older metapage before the commit it adopted is durable | 724, 2857: reopen reports `Corrupt` (caught in 4 of 8 runs of 400 seeds; the unit test "a commit whose writer was killed before its sync" is the reliable guard) | needs a power loss |
 | `trust_stale_lock_file` | open trusts a lock file nobody holds | not modelled | red: opened through a hard link |
 | `skip_fork_check` | a forked child may use its parent's handle | not modelled | red |
 | `skip_lock_probe` | open does not test that locks exclude | unit test "a filesystem whose locks exclude nobody is refused" | needs such a filesystem |
 
-A defect the real processes found and the simulator then had not: the last other process
-leaving while one opens made the open fail with `LockFileMismatch`. The simulator now closes
-and kills processes in the middle of another's call and fails on the old code at seed 2, step
-1237.
+Two defects this harness found in the code itself:
+
+- Version 0.1.0 and the first multi-process version could lose the database when a writer was
+  killed before its `sync`, the next open adopted its commit from the cache, and power failed
+  during that open (seed 1044, step 1977, `Corrupt`). `burn_before_sync` brings it back.
+- The last other process leaving while one opens made the open fail with `LockFileMismatch`.
+  The real processes found this one; the simulator now closes and kills processes in the
+  middle of another's call and fails on the old code at seed 2, step 1237.
 
 ## Task 0: the harness fails broken toy stores
 

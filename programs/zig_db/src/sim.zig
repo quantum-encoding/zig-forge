@@ -40,6 +40,9 @@ pub const SimBlockDevice = struct {
     /// Power is lost on the call that brings `ops` to this value.
     power_loss_at: ?u64 = null,
     dead: bool = false,
+    /// `sync` succeeds without making anything durable: how the medium looks when a
+    /// process was killed before its sync, though the cache holds everything it wrote.
+    lose_syncs: bool = false,
     writes: u64 = 0,
     syncs: u64 = 0,
     bytes_written: u64 = 0,
@@ -130,6 +133,7 @@ pub const SimBlockDevice = struct {
         const self = cast(ctx);
         if (self.dead) return error.Io;
         if (self.tick()) return error.Io;
+        if (self.lose_syncs) return;
         for (self.pending.items) |op| switch (op.kind) {
             .write => applyWrite(self.allocator, &self.durable, op.data, op.offset) catch return error.NoSpace,
             .truncate => applyTruncate(self.allocator, &self.durable, op.offset) catch return error.NoSpace,

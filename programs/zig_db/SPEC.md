@@ -115,6 +115,11 @@ write could resurrect a page of the crashed attempt that passes every check. The
 at writable open takes id *W* durably before any data page is written; the first real transaction
 is *W+1*.
 
+Before that commit is written, one more `sync` makes the adopted commit itself durable. A writer
+that was killed (with the power still on) before its `sync` returned leaves a commit that reads
+back whole from the operating system's cache; the id-burning commit overwrites the metapage of the
+one before it, the last one the medium certainly has.
+
 If no slot is a valid candidate and the file is at most 2 pages long, no commit ever completed: the
 file is initialised as an empty database. If no slot is valid and the file is longer,
 `error.Corrupt`.

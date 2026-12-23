@@ -518,6 +518,8 @@ pub const Db = struct {
         if (m.txn >= page.max_txn - 2) return error.Corrupt;
         m.txn += 1;
         db.meta_slot = found.slot;
+        // Published by a read-only first process, it may never have been synced.
+        try db.syncAdopted();
         if (mutation.is(.no_takeover_burn)) {
             db.meta = found.meta;
         } else db.writeMetaAndSync(m) catch |e| {
@@ -665,7 +667,15 @@ pub const Db = struct {
         var m = db.meta;
         if (m.txn >= page.max_txn - 2) return error.Corrupt;
         m.txn += 1;
+        // The adopted commit may be one whose writer died before its sync, readable only
+        // from the OS cache. The burn overwrites the commit before it, so this one has to
+        // reach the medium first.
+        if (!db.recovery.created) try db.syncAdopted();
         try db.writeMetaAndSync(m);
+    }
+
+    fn syncAdopted(db: *Db) Error!void {
+        if (!mutation.is(.burn_before_sync)) try db.storage.sync();
     }
 
     fn ptrInBounds(m: Meta, p: Ptr, span: u64) bool {

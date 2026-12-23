@@ -156,7 +156,13 @@ fn round(t: *Txn, kind: Mover.Kind, max_pages: u32) Error!u64 {
     t.low = &low;
     defer {
         // What was not used goes back; the list held all of it before, so it fits.
-        for (low.runs) |r| for (0..@intCast(r.len)) |i| db.free_ready.appendAssumeCapacity(r.at + i);
+        const back = db.free_ready.allocatedSlice();
+        var n: usize = 0;
+        for (low.runs) |r| for (0..@intCast(r.len)) |i| {
+            back[n] = r.at + i;
+            n += 1;
+        };
+        db.free_ready.items.len = n;
         t.low = null;
     }
     if (!m.fits(1, 0)) return 0;
@@ -219,10 +225,9 @@ const Mover = struct {
         if (span == 0 or from.pgno + span <= m.cut or !m.fits(span, depth)) return null;
         const i = m.low.peek(span, from.pgno) orelse return null;
         const bytes = try m.t.readOverflow(from, len, &m.value, false);
-        const a = m.t.alloc();
-        try m.t.taken.ensureUnusedCapacity(a, @intCast(span));
+        const taken = try m.t.taken.addManyAsSlice(m.t.alloc(), @intCast(span));
         const first = m.low.take(i, span);
-        for (0..@intCast(span)) |j| m.t.taken.appendAssumeCapacity(first + j);
+        for (taken, 0..) |*p, j| p.* = first + j;
         try m.t.fillOverflow(first, bytes);
         try m.t.freeOverflow(from, len);
         m.moved += span;

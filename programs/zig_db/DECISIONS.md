@@ -8,7 +8,7 @@ One line each: the question, the choice, why.
   pointer carries the writer's txn id, and recovery walks only the pages the newest meta's
   transaction wrote; a torn or missing one sends recovery to the other meta (SPEC §4, §5).
 - **Stale pages from a crashed attempt with the same txn id?** Every writable open burns one txn id
-  with a meta-only commit (one extra `fsync` per open, none per commit).
+  with a meta-only commit (two `fsync`s per open, the first for the adopted commit, none per commit).
 - **File size on Linux without `fstat`?** `lseek(SEEK_END)`. Zig's `std.os.linux` has no kernel
   `struct stat` any more, hand-rolling one is anti-pattern 7, and the brief allows `lseek`.
 - **Named sub-databases?** No: a one-byte key prefix per namespace (user, vector, text) in one

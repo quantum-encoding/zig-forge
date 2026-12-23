@@ -120,6 +120,14 @@ pub fn build(b: *std.Build) void {
         run.expectExitCode(1);
         mutants_step.dependOn(&run.step);
     }
+    {
+        // Rare: needs a kill before a sync, then a power loss inside the next open. The unit
+        // test "a commit whose writer was killed before its sync" goes straight for it.
+        const run = b.addRunArtifact(mutant_exe);
+        run.addArgs(&.{ "--mutation", "burn_before_sync", "--multi", "1", "--seed", "701", "--seeds", "200", "--ops", "3000" });
+        run.expectExitCode(1);
+        mutants_step.dependOn(&run.step);
+    }
     // Faults only real files, links and forks can show (0 s: without the random stress).
     const mutant_proc = procExe(b, target, mutant_options);
     for ([_][]const u8{ "ignore_foreign_pins", "trust_stale_lock_file", "skip_fork_check" }) |m| {

@@ -442,3 +442,44 @@ test "hostile file: metapages with ids or sizes near the integer limits are refu
     try mem.storage().write(&buf, 0);
     try std.testing.expectError(error.Corrupt, Db.open(a, mem.storage(), .{}));
 }
+
+test "recovery: a commit whose writer was killed before its sync is made durable first" {
+    const a = std.testing.allocator;
+    const SimBlockDevice = @import("sim.zig").SimBlockDevice;
+    var seed: u64 = 0;
+    while (seed < 300) : (seed += 1) {
+        var dev = SimBlockDevice.init(a, seed);
+        defer dev.deinit();
+        {
+            const db = try Db.open(a, dev.storage(), .{});
+            defer db.close();
+            for ([_][]const u8{ "one", "two" }) |v| {
+                var w = try db.beginWrite();
+                for (0..60) |i| {
+                    var kb: [8]u8 = undefined;
+                    try w.put(try std.fmt.bufPrint(&kb, "k{d}", .{i}), v);
+                }
+                // The second commit reaches the cache but not the medium.
+                if (v[0] == 't') dev.lose_syncs = true;
+                try w.commit();
+            }
+            dev.lose_syncs = false;
+        }
+        // The next process adopts it, and power fails somewhere in its open.
+        dev.armPowerLoss(1 + seed % 3);
+        if (Db.open(a, dev.storage(), .{})) |db| db.close() else |e| try std.testing.expectEqual(error.Io, e);
+        const image = try dev.crashImage(.random);
+        defer a.free(image);
+        var after = try SimBlockDevice.initFromImage(a, seed, image);
+        defer after.deinit();
+        const db = try Db.open(a, after.storage(), .{});
+        defer db.close();
+        var r = try db.beginRead();
+        defer r.end();
+        const first = (try r.get("k0")).?[0];
+        for (1..60) |i| {
+            var kb: [8]u8 = undefined;
+            try std.testing.expectEqual(first, (try r.get(try std.fmt.bufPrint(&kb, "k{d}", .{i}))).?[0]);
+        }
+    }
+}
