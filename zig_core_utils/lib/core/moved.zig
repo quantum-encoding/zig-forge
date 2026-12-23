@@ -41,8 +41,9 @@ pub const Moved = struct {
     pub fn check(m: *Moved, dir: sys.fd_t, name: []const u8, path: []const u8, st: Stat) Finding {
         const i = m.items.get(path) orelse return .new;
         if (st.kind() != i.st.kind()) return .changed;
-        // What is inside a directory is checked by itself.
-        if (st.isDir()) return .copied;
+        // What is inside a directory is checked by itself. Another device means that
+        // something has been mounted there since.
+        if (st.isDir()) return if (st.dev() == i.st.dev()) .copied else .changed;
         if (st.same(i.st)) {
             const quiet = st.ctime.order(i.st.ctime) == .eq or m.touched.contains(idOf(st));
             if (!quiet or !unchanged(i.st, st)) return .changed;
@@ -59,6 +60,35 @@ pub const Moved = struct {
             m.touched.put(core.arena, idOf(st), {}) catch core.oom();
     }
 };
+
+/// Remove `name`, which `check` has just found to be what was copied. Between a look
+/// and a removal others may put a new file there, so it first gets a name nobody
+/// knows and is looked at again. False when it was not the same file and stays.
+pub fn takeAway(dir: sys.fd_t, name: []const u8, st: Stat) sys.Error!bool {
+    var r: [8]u8 = undefined;
+    try sys.random(&r);
+    // In the same directory, as `name` can be a path.
+    const folder = name[0..if (std.mem.lastIndexOfScalar(u8, name, '/')) |k| k + 1 else 0];
+    var b: [4096]u8 = undefined;
+    const aside = std.fmt.bufPrint(&b, "{s}.zmv-old-{x}", .{ folder, std.mem.readInt(u64, &r, .little) }) catch return error.ENAMETOOLONG;
+    try sys.renameAt(dir, name, dir, aside, .replace);
+    const same = if (sys.statAt(dir, aside, .nofollow)) |now| now.same(st) and unchanged(now, st) else |_| false;
+    const e: ?sys.Error = if (same) (if (sys.unlinkAt(dir, aside)) |_| return true else |x| x) else null;
+    putBack(dir, aside, name) catch |x| {
+        core.fail(x, "cannot give {f} its name {f} back", .{ core.qa(aside), core.qa(name) });
+        return false;
+    };
+    return if (e) |x| x else false;
+}
+
+/// Rename without replacing anything, as far as the file system can.
+fn putBack(dir: sys.fd_t, from: []const u8, to: []const u8) sys.Error!void {
+    sys.renameAt(dir, from, dir, to, .noreplace) catch |e| {
+        if (e != error.ENOSYS and e != error.EINVAL) return e;
+        if (sys.statAt(dir, to, .nofollow)) |_| return error.EEXIST else |x| if (x != error.ENOENT) return x;
+        return sys.renameAt(dir, from, dir, to, .replace);
+    };
+}
 
 /// Whether two looks at a file agree on everything that a change would show in,
 /// except its status time and its number.
@@ -182,4 +212,24 @@ test "a move removes only what it copied" {
     }
     // The number of a file may be used again only when its last name went.
     try std.testing.expectEqual(3, m.gone.items.len);
+}
+
+test "a file is set aside in its own directory, and one that is not the same comes back" {
+    core.arena = std.heap.page_allocator;
+    const base = core.getenvTest("TMPDIR") orelse "/tmp";
+    const top = core.join(base, try std.fmt.allocPrint(core.arena, "zcu-aside-{d}-{d}", .{ sys.getpid(), sys.now(.mono).nsec }));
+    try sys.mkdirAt(sys.cwd, top, 0o700);
+    defer {
+        var r: core.remove.Remover = .{ .o = .{ .recursive = true, .force = true } };
+        r.remove(top);
+    }
+    const f = core.join(top, "f");
+    for ([_][]const u8{ "f", "g" }) |n| sys.close(try sys.open(core.join(top, n), .{ .mode = .w, .create = true }));
+    const other = try sys.lstat(core.join(top, "g"));
+    try std.testing.expect(!try takeAway(sys.cwd, f, other));
+    var d = try sys.Dir.open(sys.cwd, top, .nofollow);
+    defer d.deinit();
+    while (try d.nextChild()) |e| try std.testing.expectEqual(1, e.name.len);
+    try std.testing.expect(try takeAway(sys.cwd, f, try sys.lstat(f)));
+    try std.testing.expectError(error.ENOENT, sys.lstat(f));
 }

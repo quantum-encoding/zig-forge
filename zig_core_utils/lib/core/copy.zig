@@ -442,7 +442,8 @@ pub const Copier = struct {
     /// Flush the copies to the disk and compare them with the originals, which must
     /// not have changed since they were read. Fills `taken`.
     fn verify(c: *Copier) bool {
-        // Starting to write everything at once makes the flushes one by one cheap.
+        // Writing everything at once first makes the flushes one by one cheap. They
+        // report errors on every kernel, which this does not.
         if (sys.is_linux) if (sys.open(dirPart(c.stage.?.temp), .{ .directory = true })) |d| {
             sys.syncfs(d) catch {};
             sys.close(d);
@@ -453,16 +454,10 @@ pub const Copier = struct {
             const final = core.dupe(c.shown(t.dst));
             var now = t.st;
             if (t.st.isDir()) {
-                if (sys.open(t.dst, .{ .directory = true, .nofollow = true })) |d| {
-                    defer sys.close(d);
-                    sys.fsync(d) catch |e| switch (e) {
-                        error.EINVAL, error.EOPNOTSUPP, error.EBADF, error.ENOSYS => {},
-                        else => return c.failed(e, "error writing {f}", .{core.qa(final)}),
-                    };
-                } else |_| {}
+                sys.flushDir(t.dst) catch |e| return c.failed(e, "error writing {f}", .{core.qa(final)});
             } else if (!t.st.isReg()) {
                 now = sys.lstat(t.src) catch |e| return c.failed(e, "cannot stat {f}", .{core.qa(t.src)});
-                if (!now.same(t.st) or !moved.unchanged(now, t.st)) return c.changed(t.src);
+                if (!quiet(now, t.st)) return c.changed(t.src);
             } else if (checked.get(idOf(t.st))) |x| {
                 now = x;
             } else {
@@ -478,13 +473,19 @@ pub const Copier = struct {
                 const equal = moved.sameContents(in, out) catch |e|
                     return c.failed(e, "cannot check the copy of {f}", .{core.qa(t.src)});
                 now = sys.fstat(in) catch |e| return c.failed(e, "cannot fstat {f}", .{core.qa(t.src)});
-                if (!now.same(t.st) or !moved.unchanged(now, t.st)) return c.changed(t.src);
+                if (!quiet(now, t.st)) return c.changed(t.src);
                 if (!equal) return c.refuse("copy of {f} differs from it; the original is kept", .{core.qa(t.src)});
                 checked.put(core.arena, idOf(now), now) catch core.oom();
             }
             c.taken.put(t.src, .{ .st = now, .dst = final });
         }
         return true;
+    }
+
+    /// Whether nothing at all has happened to a file. Attributes are not compared
+    /// again, but a change of one shows in the status time.
+    fn quiet(a: Stat, b: Stat) bool {
+        return a.same(b) and moved.unchanged(a, b) and a.ctime.order(b.ctime) == .eq;
     }
 
     fn changed(c: *Copier, src: []const u8) bool {
@@ -494,10 +495,13 @@ pub const Copier = struct {
     /// Give the finished copy its name, replacing what is there only now.
     fn commit(c: *Copier, src: []const u8, dst: []const u8, old: ?Stat) bool {
         const g = c.stage.?;
-        const dir = sys.open(dirPart(g.temp), .{ .directory = true }) catch null;
-        defer if (dir) |d| sys.close(d);
-        // The old contents must not go before the new ones are safe.
-        if (old != null) if (dir) |d| sys.flushDrive(d) catch {};
+        const unsure = "error writing {f}";
+        if (old) |was| {
+            // The old contents must not go before the new ones are safe.
+            sys.flushDir(dirPart(g.temp)) catch |e| return c.failed(e, unsure, .{core.qa(dst)});
+            const now = sys.lstat(g.final) catch |e| return c.failed(e, "cannot stat {f}", .{core.qa(dst)});
+            if (!now.same(was)) return c.refuse("{f} was replaced in the meantime; {f} is kept", .{ core.qa(dst), core.qa(src) });
+        }
         const how: sys.Rename = if (old == null) .noreplace else .replace;
         sys.renameAt(sys.cwd, g.temp, sys.cwd, g.final, how) catch |e| {
             const plain_rename = how == .noreplace and (e == error.ENOSYS or e == error.EINVAL);
@@ -505,16 +509,16 @@ pub const Copier = struct {
                 e
             else if (sys.lstat(g.final)) |_|
                 error.EEXIST
-            else |_| if (sys.renameAt(sys.cwd, g.temp, sys.cwd, g.final, .replace)) |_| return c.placed(src, dst, dir) else |y| y;
+            else |_| if (sys.renameAt(sys.cwd, g.temp, sys.cwd, g.final, .replace)) |_| return c.placed(src, dst) else |y| y;
             return if (old != null)
                 c.failed(x, blocked, .{ core.qa(src), core.qa(dst) })
             else
                 c.failed(x, "cannot move {f} to {f}", .{ core.qa(src), core.qa(dst) });
         };
-        return c.placed(src, dst, dir);
+        return c.placed(src, dst);
     }
 
-    fn placed(c: *Copier, src: []const u8, dst: []const u8, dir: ?sys.fd_t) bool {
+    fn placed(c: *Copier, src: []const u8, dst: []const u8) bool {
         const g = c.stage.?;
         // From here on there is nothing left to discard.
         c.stage = null;
@@ -523,10 +527,7 @@ pub const Copier = struct {
             const st = sys.lstat(g.final) catch |e| return c.failed(e, "cannot stat {f}", .{core.qa(dst)});
             if ((st.isReg() or st.isDir()) and !c.carry(src, g.final, .rules)) return false;
         }
-        if (dir) |d| sys.flushDrive(d) catch |e| switch (e) {
-            error.EINVAL, error.EOPNOTSUPP, error.EBADF, error.ENOSYS => {},
-            else => return c.failed(e, "error writing {f}", .{core.qa(dst)}),
-        };
+        sys.flushDir(dirPart(g.final)) catch |e| return c.failed(e, "error writing {f}", .{core.qa(dst)});
         return true;
     }
 

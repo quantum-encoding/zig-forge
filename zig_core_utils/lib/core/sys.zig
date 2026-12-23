@@ -328,8 +328,27 @@ pub fn fsync(fd: fd_t) Error!void {
 
 /// Like `fsync`, and past the drive's own memory, where macOS's fsync stops.
 pub fn flushDrive(fd: fd_t) Error!void {
-    if (!is_linux) if (C.fcntl(fd, 51, @as(c_int, 0)) >= 0) return;
+    if (isHeld(fd)) return error.EBADF;
+    if (!is_linux) {
+        // Only a refusal of the call itself allows the lesser one. After a write
+        // error that one could succeed, as the error has been reported once.
+        if (cx(C.fcntl(fd, 51, @as(c_int, 0)))) |_| return else |e| switch (e) {
+            error.EOPNOTSUPP, error.EINVAL, error.ENOTTY, error.ENOSYS => {},
+            else => return e,
+        }
+    }
     return fsync(fd);
+}
+
+/// Make names given or taken away in a directory survive a loss of power.
+pub fn flushDir(path: []const u8) Error!void {
+    const fd = try open(path, .{ .directory = true });
+    defer close(fd);
+    // Some file systems have no such call for directories, or give a wrong reason.
+    flushDrive(fd) catch |e| switch (e) {
+        error.EINVAL, error.EOPNOTSUPP, error.EBADF, error.ENOSYS => if (is_linux) syncfs(fd) catch |x| if (x != error.ENOSYS) return x,
+        else => return e,
+    };
 }
 
 pub fn fdatasync(fd: fd_t) Error!void {
@@ -789,22 +808,26 @@ pub fn setAttr(path: []const u8, name: [*:0]const u8, value: []const u8, f: Foll
 
 /// The names of a file's extended attributes, each ending in a zero byte.
 pub fn listAttrs(fd: fd_t, buf: []u8) Error![]u8 {
+    if (isHeld(fd)) return error.EBADF;
     const n = try if (is_linux) lx(L.syscall3(.flistxattr, u(fd), @intFromPtr(buf.ptr), buf.len)) else cx(C.flistxattr(fd, buf.ptr, buf.len, 0));
     return buf[0..n];
 }
 
 /// Attributes by handle: Linux only. `darwinAttrs` does the work on macOS.
 pub fn getAttrFd(fd: fd_t, name: [*:0]const u8, buf: []u8) Error![]u8 {
+    if (isHeld(fd)) return error.EBADF;
     if (!is_linux) return error.ENOSYS;
     return buf[0..try lx(L.syscall4(.fgetxattr, u(fd), @intFromPtr(name), @intFromPtr(buf.ptr), buf.len))];
 }
 
 pub fn setAttrFd(fd: fd_t, name: [*:0]const u8, value: []const u8) Error!void {
+    if (isHeld(fd)) return error.EBADF;
     if (!is_linux) return error.ENOSYS;
     _ = try lx(L.syscall5(.fsetxattr, u(fd), @intFromPtr(name), @intFromPtr(value.ptr), value.len, 0));
 }
 
 pub fn dropAttrFd(fd: fd_t, name: [*:0]const u8) Error!void {
+    if (isHeld(fd)) return error.EBADF;
     if (!is_linux) return error.ENOSYS;
     _ = try lx(L.syscall2(.fremovexattr, u(fd), @intFromPtr(name)));
 }
@@ -813,17 +836,22 @@ pub fn dropAttrFd(fd: fd_t, name: [*:0]const u8) Error!void {
 /// creation date and the flags a user may set. False when `out` cannot have them.
 pub fn darwinAttrs(in: fd_t, out: fd_t, rules: bool) Error!bool {
     if (is_linux) return error.ENOSYS;
+    if (isHeld(in) or isHeld(out)) return error.EBADF;
     if (!rules) {
         _ = cx(C.fcopyfile(in, out, null, 4)) catch |e| if (e == error.EOPNOTSUPP) return false else return e;
         // Not every attribute that is left out makes the call above fail.
-        var list: [16384]u8 = undefined;
+        var list: [65536]u8 = undefined;
         var it = std.mem.splitScalar(u8, try listAttrs(in, &list), 0);
         while (it.next()) |n| {
-            const own = !std.mem.startsWith(u8, n, "com.apple.");
-            if (n.len == 0 or !(own or std.mem.eql(u8, n, "com.apple.ResourceFork") or std.mem.eql(u8, n, "com.apple.FinderInfo"))) continue;
+            if (n.len == 0) continue;
             const name: [*:0]const u8 = @ptrCast(n.ptr);
-            const a = try cx(C.fgetxattr(in, name, null, 0, 0, 0));
-            if (try cx(C.fgetxattr(out, name, null, 0, 0, 0)) != a) return error.EIO;
+            // The system keeps these itself: the first two stay behind, and it may
+            // write the third anew.
+            const T = std.mem.eql;
+            if (T(u8, n, "com.apple.provenance") or T(u8, n, "com.apple.macl")) continue;
+            if (T(u8, n, "com.apple.quarantine")) {
+                _ = try cx(C.fgetxattr(out, name, null, 0, 0, 0));
+            } else if (!try sameAttr(in, out, name, T(u8, n, "com.apple.ResourceFork"))) return error.EIO;
         }
         return true;
     }
@@ -834,6 +862,26 @@ pub fn darwinAttrs(in: fd_t, out: fd_t, rules: bool) Error!bool {
     // "Do not dump" and "hidden". The lock would stop the copy from being put in place.
     if (s.flags & 0x8001 != 0) _ = C.fchflags(out, s.flags & 0x8001);
     _ = cx(C.fcopyfile(in, out, null, 1)) catch |e| if (e == error.EOPNOTSUPP) return false else return e;
+    return true;
+}
+
+/// Compare one attribute. Only a resource fork can be read in parts, and it can be
+/// as long as a file.
+fn sameAttr(a: fd_t, b: fd_t, name: [*:0]const u8, in_parts: bool) Error!bool {
+    const len = try cx(C.fgetxattr(a, name, null, 0, 0, 0));
+    if ((cx(C.fgetxattr(b, name, null, 0, 0, 0)) catch return false) != len) return false;
+    const part = if (in_parts) @min(len, 1 << 20) else len;
+    if (len == 0) return true;
+    const x = std.heap.page_allocator.alloc(u8, part * 2) catch return error.ENOMEM;
+    defer std.heap.page_allocator.free(x);
+    var at: usize = 0;
+    while (at < len) {
+        const pos = std.math.cast(u32, at) orelse return error.EFBIG;
+        const n = try cx(C.fgetxattr(a, name, x.ptr, part, pos, 0));
+        const m = try cx(C.fgetxattr(b, name, x[part..].ptr, part, pos, 0));
+        if (n == 0 or !std.mem.eql(u8, x[0..n], x[part..][0..m])) return false;
+        at += n;
+    }
     return true;
 }
 
