@@ -7,6 +7,7 @@ const window = @import("window.zig");
 pub const event = @import("event.zig");
 pub const headless = @import("headless.zig");
 pub const png = @import("png.zig");
+pub const pad = @import("pad.zig");
 pub const metal = @import("macos/metal.zig");
 pub const objc = @import("macos/objc.zig");
 
@@ -33,6 +34,7 @@ test {
     _ = event;
     _ = headless;
     _ = png;
+    _ = pad;
     if (builtin.os.tag == .macos) {
         _ = objc;
         _ = metal;
