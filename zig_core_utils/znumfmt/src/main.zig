@@ -1,743 +1,474 @@
-//! znumfmt - Convert numbers to/from human-readable format
-//!
-//! A Zig implementation of numfmt.
-//! Reformat numbers with unit suffixes (K, M, G, T, P, E, Z, Y).
-//!
-//! Usage: znumfmt [OPTIONS] [NUMBER]...
+//! znumfmt - convert numbers to and from short forms like 1.5K, as GNU numfmt does.
 
 const std = @import("std");
+const core = @import("core");
+const text = core.text;
+const float = text.float;
 
-const VERSION = "1.0.0";
+pub const std_options = core.std_options;
 
-const Format = enum {
-    none,
-    auto,
-    si,
-    iec,
-    iec_i,
-};
+const help =
+    \\Usage: znumfmt [OPTION]... [NUMBER]...
+    \\Reformat NUMBER(s), or the numbers from standard input if none are specified.
+    \\
+    \\      --debug          print warnings about invalid input
+    \\  -d, --delimiter=X    use X instead of whitespace for field delimiter
+    \\      --field=FIELDS   replace the numbers in these input fields (default=1);
+    \\                         FIELDS is N, N-, N-M, -M or - and lists of them
+    \\      --format=FORMAT  use printf style floating-point FORMAT, which has one
+    \\                         %f with optional ', 0, width and precision
+    \\      --from=UNIT      auto-scale input numbers to UNITs; default is 'none'
+    \\      --from-unit=N    specify the input unit size (instead of the default 1)
+    \\      --grouping       use locale-defined grouping of digits (has no effect)
+    \\      --header[=N]     print (without converting) the first N header lines
+    \\      --invalid=MODE   failure mode for invalid numbers: abort (default), fail,
+    \\                         warn or ignore
+    \\      --padding=N      pad the output to N characters; positive N will
+    \\                         right-align, negative N will left-align
+    \\      --round=METHOD   use METHOD for rounding when scaling: up, down,
+    \\                         from-zero (default), towards-zero or nearest
+    \\      --suffix=SUFFIX  add SUFFIX to output numbers, and accept optional
+    \\                         SUFFIX in input numbers
+    \\      --to=UNIT        auto-scale output numbers to UNITs
+    \\      --to-unit=N      the output unit size (instead of the default 1)
+    \\  -z, --zero-terminated  lines end with NUL, not newline
+    \\      --help           display this help and exit
+    \\      --version        output version information and exit
+    \\
+    \\UNIT is none (no scaling; suffixes are an error), auto (1K = 1000, 1Ki = 1024),
+    \\si (1K = 1000), iec (1K = 1024) or iec-i (1Ki = 1024). Letters are K, M, G, T,
+    \\P, E, Z, Y, R and Q.
+    \\
+    \\Exit status is 0 if all numbers were converted, or with --invalid=warn or
+    \\ignore. With abort the first bad number ends the program with status 2; with
+    \\fail the status is 2 at the end.
+    \\
+;
 
-const Round = enum {
-    up,
-    down,
-    from_zero,
-    towards_zero,
-    nearest,
-};
-
-const InvalidMode = enum {
-    abort,
-    fail,
-    warn,
-    ignore,
-};
-
-// C functions
-extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
-
-const c_read = @extern(*const fn (c_int, [*]u8, usize) callconv(.c) isize, .{ .name = "read" });
-
-fn writeStderr(comptime fmt: []const u8, args: anytype) void {
-    var buf: [4096]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-    _ = write(2, msg.ptr, msg.len);
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "znumfmt", help, run);
 }
 
-fn writeStdout(comptime fmt: []const u8, args: anytype) void {
-    var buf: [4096]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-    putStdout(msg);
-}
+const O = enum { debug, delimiter, field, format, from, from_unit, grouping, header, invalid, padding, round, suffix, to, to_unit, zero, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .from, .l = "from", .arg = .required },
+    .{ .id = .from_unit, .l = "from-unit", .arg = .required },
+    .{ .id = .to, .l = "to", .arg = .required },
+    .{ .id = .to_unit, .l = "to-unit", .arg = .required },
+    .{ .id = .round, .l = "round", .arg = .required },
+    .{ .id = .padding, .l = "padding", .arg = .required },
+    .{ .id = .suffix, .l = "suffix", .arg = .required },
+    .{ .id = .grouping, .l = "grouping" },
+    .{ .id = .delimiter, .s = 'd', .l = "delimiter", .arg = .required },
+    .{ .id = .field, .l = "field", .arg = .required },
+    .{ .id = .debug, .l = "debug" },
+    .{ .id = .header, .l = "header", .arg = .optional },
+    .{ .id = .format, .l = "format", .arg = .required },
+    .{ .id = .invalid, .l = "invalid", .arg = .required },
+    .{ .id = .zero, .s = 'z', .l = "zero-terminated" },
+    .{ .id = .help, .l = "help" },
+    .{ .id = .version, .l = "version" },
+};
 
-fn writeStdoutRaw(data: []const u8) void {
-    var written: usize = 0;
-    while (written < data.len) {
-        const result = write(1, data.ptr + written, data.len - written);
-        if (result <= 0) break;
-        written += @intCast(result);
+const Scale = enum { none, auto, si, iec, iec_i };
+const Round = enum { up, down, from_zero, towards_zero, nearest };
+const Invalid = enum { abort, fail, warn, ignore };
+
+const letters = "KMGTPEZYRQ";
+/// Digits a long double holds exactly, and the most that are accepted.
+const exact_digits = 18;
+const most_digits = 33;
+
+var from: Scale = .none;
+var to: Scale = .none;
+var from_unit: f80 = 1;
+var to_unit: f80 = 1;
+var rounding: Round = .from_zero;
+var invalid: Invalid = .abort;
+var suffix: ?[]const u8 = null;
+var delimiter: ?u8 = null;
+var eol: u8 = '\n';
+var debug = false;
+var width: usize = 0;
+var left = false;
+/// Without --padding a number keeps the width it had with the blanks before it.
+var auto_width = false;
+var zero_width: usize = 0;
+var precision: ?usize = null;
+var before: []const u8 = "";
+var after: []const u8 = "";
+var ranges: []const text.Range = &.{.{ .lo = 1, .hi = 1 }};
+
+fn run(args: []const []const u8) u8 {
+    var grouping = false;
+    var format: ?[]const u8 = null;
+    var fields: ?[]const u8 = null;
+    var header: u64 = 0;
+    var p: P = .init(args, &options);
+    while (p.next()) |o| switch (o.id) {
+        .from => from = core.opts.choice(Scale, "--from", o.value.?, &.{
+            .{ "none", .none }, .{ "auto", .auto }, .{ "si", .si }, .{ "iec", .iec }, .{ "iec-i", .iec_i },
+        }, 1),
+        .to => to = core.opts.choice(Scale, "--to", o.value.?, &.{
+            .{ "none", .none }, .{ "si", .si }, .{ "iec", .iec }, .{ "iec-i", .iec_i },
+        }, 1),
+        .round => rounding = core.opts.choice(Round, "--round", o.value.?, &.{
+            .{ "up", .up }, .{ "down", .down }, .{ "from-zero", .from_zero }, .{ "towards-zero", .towards_zero }, .{ "nearest", .nearest },
+        }, 1),
+        .invalid => invalid = core.opts.choice(Invalid, "--invalid", o.value.?, &.{
+            .{ "abort", .abort }, .{ "fail", .fail }, .{ "warn", .warn }, .{ "ignore", .ignore },
+        }, 1),
+        .from_unit => from_unit = unitSize(o.value.?),
+        .to_unit => to_unit = unitSize(o.value.?),
+        .grouping => grouping = true,
+        .padding => {
+            const v = o.value.?;
+            const n = std.fmt.parseInt(i64, v, 10) catch 0;
+            if (n == 0 or n == std.math.minInt(i64)) core.die(1, "invalid padding value {f}", .{core.q(v)});
+            left = n < 0;
+            width = @abs(n);
+        },
+        .field => {
+            if (fields != null) core.die(1, "multiple field specifications", .{});
+            fields = o.value.?;
+            ranges = if (std.mem.eql(u8, o.value.?, "-")) &.{.{ .lo = 1, .hi = std.math.maxInt(u64) }} else text.parseRanges(o.value.?, true);
+        },
+        .delimiter => {
+            if (o.value.?.len > 1) core.die(1, "the delimiter must be a single character", .{});
+            delimiter = if (o.value.?.len > 0) o.value.?[0] else 0;
+        },
+        .suffix => suffix = o.value.?,
+        .debug => debug = true,
+        .header => header = if (o.value) |v| switch (text.number(v)) {
+            .value => |n| if (n > 0) n else badHeader(v),
+            else => badHeader(v),
+        } else 1,
+        .format => format = o.value.?,
+        .zero => eol = 0,
+        .help => core.help(),
+        .version => core.version(),
+    };
+    if (format != null and grouping) core.die(1, "--grouping cannot be combined with --format", .{});
+    if (debug and from == .none and to == .none and !grouping and width == 0 and format == null)
+        core.warn("no conversion option specified", .{});
+    if (format) |f| parseFormat(f, &grouping);
+    if (grouping) {
+        if (to != .none) core.die(1, "grouping cannot be combined with --to", .{});
+        if (debug) core.warn("grouping has no effect in this locale", .{});
     }
-}
+    auto_width = width == 0 and delimiter == null;
 
-/// Extract the value of a long option that takes a required argument, accepting
-/// both `--opt=VALUE` and `--opt VALUE` (space-separated) forms. Advances `i`
-/// past the consumed value for the space form. Returns null when `arg` is not
-/// this option. Exits with GNU's status 1 when the space form has no value.
-fn optValue(args: []const []const u8, i: *usize, name: []const u8) ?[]const u8 {
-    const arg = args[i.*];
-    if (!std.mem.startsWith(u8, arg, name)) return null;
-    if (arg.len == name.len) {
-        // `--opt VALUE`
-        if (i.* + 1 >= args.len) {
-            writeStderr("znumfmt: option '{s}' requires an argument\n", .{name});
-            std.process.exit(1);
+    var ok = true;
+    if (p.operands.items.len > 0) {
+        if (debug and header > 0) core.warn("--header ignored with command-line input", .{});
+        for (p.operands.items) |a| {
+            ok = line(a) and ok;
+            core.out.byte(eol);
         }
-        i.* += 1;
-        return args[i.*];
+    } else {
+        var lines: core.input.Lines = .init(0, eol);
+        while (!core.out.failed()) {
+            const l = lines.next() catch |e| {
+                core.fail(e, "error reading input", .{});
+                return 1;
+            } orelse break;
+            if (header > 0) {
+                header -= 1;
+                core.out.write(l.text);
+            } else ok = line(l.text) and ok;
+            if (l.ended) core.out.byte(eol);
+        }
     }
-    if (arg[name.len] == '=') return arg[name.len + 1 ..];
+    if (debug and !ok) core.warn("failed to convert some of the input numbers", .{});
+    return if (!ok and invalid == .fail) 2 else 0;
+}
+
+fn badHeader(v: []const u8) noreturn {
+    core.die(1, "invalid header value {f}", .{core.q(v)});
+}
+
+/// "1000", "1K" (1000) or "1Ki" (1024).
+fn unitSize(v: []const u8) f80 {
+    const n_digits = v.len - std.mem.trimStart(u8, v, "0123456789").len;
+    const n = std.fmt.parseInt(u64, v[0..n_digits], 10) catch badUnit(v);
+    const t = v[n_digits..];
+    var r: u128 = n;
+    if (t.len > 0) {
+        const place = std.mem.indexOfScalar(u8, letters, t[0]) orelse badUnit(v);
+        const base: u64 = if (t.len == 1) 1000 else if (t.len == 2 and t[1] == 'i') 1024 else badUnit(v);
+        for (0..place + 1) |_| r = std.math.mul(u128, r, base) catch badUnit(v);
+    }
+    if (r == 0 or r > std.math.maxInt(u64)) badUnit(v);
+    return @floatFromInt(r);
+}
+
+fn badUnit(v: []const u8) noreturn {
+    core.die(1, "invalid unit size: {f}", .{core.q(v)});
+}
+
+fn parseFormat(f: []const u8, grouping: *bool) void {
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        if (i == f.len) core.die(1, "format {f} has no % directive", .{core.q(f)});
+        if (f[i] == '%') {
+            if (i + 1 >= f.len or f[i + 1] != '%') break;
+            i += 1;
+        }
+    }
+    before = unescape(f[0..i]);
+    i += 1;
+    var zeros = false;
+    while (i < f.len) : (i += 1) switch (f[i]) {
+        ' ' => {},
+        '\'' => grouping.* = true,
+        '0' => zeros = true,
+        else => break,
+    };
+    const negative = i < f.len and f[i] == '-';
+    if (negative) i += 1;
+    var from_digit = i;
+    while (i < f.len and std.ascii.isDigit(f[i])) i += 1;
+    const n: usize = if (i == from_digit) 0 else std.fmt.parseInt(u31, f[from_digit..i], 10) catch
+        core.die(1, "invalid format {f} (width overflow)", .{core.q(f)});
+    if (n != 0) {
+        if (debug and width != 0 and (negative or !zeros)) core.warn("--format padding overriding --padding", .{});
+        if (negative) {
+            left = true;
+            width = n;
+        } else if (zeros) zero_width = n else width = n;
+    }
+    if (i == f.len) core.die(1, "format {f} ends in %", .{core.q(f)});
+    if (f[i] == '.') {
+        i += 1;
+        from_digit = i;
+        while (i < f.len and std.ascii.isDigit(f[i])) i += 1;
+        const wrong = i < f.len and i == from_digit and std.mem.indexOfScalar(u8, "-+ \t", f[i]) != null;
+        const v = if (i == from_digit) 0 else std.fmt.parseInt(u31, f[from_digit..i], 10) catch null;
+        if (wrong or v == null) core.die(1, "invalid precision in format {f}", .{core.q(f)});
+        precision = v.?;
+    }
+    if (i == f.len or f[i] != 'f') core.die(1, "invalid format {f}, directive must be %[0]['][-][N][.][N]f", .{core.q(f)});
+    after = f[i + 1 ..];
+    i += 1;
+    while (i < f.len) : (i += 1) if (f[i] == '%') {
+        if (i + 1 >= f.len or f[i + 1] != '%') core.die(1, "format {f} has too many % directives", .{core.q(f)});
+        i += 1;
+    };
+    after = unescape(after);
+}
+
+fn unescape(s: []const u8) []const u8 {
+    return std.mem.replaceOwned(u8, core.arena, s, "%%", "%") catch core.oom();
+}
+
+// ── Lines and fields ────────────────────────────────────────────────────────
+
+fn isBlank(c: u8) bool {
+    return c == ' ' or c == '\t' or c == '\n';
+}
+
+/// Convert the chosen fields of a line and print it. Says whether all were valid.
+fn line(s: []const u8) bool {
+    var ok = true;
+    var i: usize = 0;
+    var n: u64 = 1;
+    while (true) : (n += 1) {
+        const start = i;
+        if (delimiter) |d| {
+            i = std.mem.indexOfScalarPos(u8, s, i, d) orelse s.len;
+        } else {
+            // Blanks before a field belong to it.
+            while (i < s.len and isBlank(s[i])) i += 1;
+            while (i < s.len and !isBlank(s[i])) i += 1;
+        }
+        ok = field(s[start..i], n) and ok;
+        if (i == s.len) return ok;
+        core.out.byte(delimiter orelse ' ');
+        i += 1;
+    }
+}
+
+fn chosen(n: u64) bool {
+    for (ranges) |r| if (r.lo <= n and n <= r.hi) return true;
+    return false;
+}
+
+fn field(s: []const u8, n: u64) bool {
+    if (chosen(n)) if (parse(s, n)) |x| if (convert(x)) return true;
+    core.out.write(s);
+    return !chosen(n);
+}
+
+const Input = struct { value: f80, digits: usize };
+
+fn complain(comptime fmt: []const u8, args: anytype) void {
+    if (invalid != .ignore) core.warn(fmt, args);
+    if (invalid == .abort) core.exit(2);
+}
+
+/// Read the number in a field.
+fn parse(whole: []const u8, n: u64) ?Input {
+    var s = whole;
+    if (suffix) |x| if (s.len > x.len and std.mem.endsWith(u8, s, x)) {
+        s = s[0 .. s.len - x.len];
+    };
+    const t = std.mem.trimStart(u8, s, " \t");
+    if (auto_width) width = if (t.len < s.len or n > 1) s.len else 0;
+
+    var i: usize = 0;
+    const negative = t.len > 0 and t[0] == '-';
+    if (negative) i = 1;
+    const int = digits(t, &i);
+    if (int.found == 0 and !(i < t.len and t[i] == '.')) return bad(t);
+    if (int.count > most_digits) return tooLarge(t);
+    var v = int.value;
+    var after_point: usize = 0;
+    if (i < t.len and t[i] == '.') {
+        i += 1;
+        const part = digits(t, &i);
+        if (part.found == 0) return bad(t);
+        if (part.count > most_digits) return tooLarge(t);
+        v += part.value / power(10, part.found);
+        after_point = part.found;
+    }
+    if (negative) v = -v;
+    if (i < t.len) {
+        while (i < t.len and (t[i] == ' ' or t[i] == '\t')) i += 1;
+        // Blanks alone count as a suffix that changes nothing.
+        const letter = if (i == t.len) 0 else if (t[i] == 'k') 'K' else t[i];
+        const k = if (letter == 0) 0 else 1 + (std.mem.indexOfScalar(u8, letters, letter) orelse {
+            complain("invalid suffix in input: {f}", .{core.q(t)});
+            return null;
+        });
+        if (from == .none) {
+            complain("rejecting suffix in input: {f} (consider using --from)", .{core.q(t)});
+            return null;
+        }
+        i += @intFromBool(letter != 0);
+        var base: f80 = if (from == .iec or from == .iec_i) 1024 else 1000;
+        const has_i = i < t.len and t[i] == 'i';
+        if (from == .auto and has_i) {
+            base = 1024;
+            i += 1;
+        } else if (from == .iec_i) {
+            if (!has_i) {
+                complain("missing 'i' suffix in input: {f} (e.g Ki/Mi/Gi)", .{core.q(t)});
+                return null;
+            }
+            i += 1;
+        }
+        v *= power(base, k);
+        after_point = 0;
+        if (i < t.len) {
+            complain("invalid suffix in input {f}: {f}", .{ core.q(t), core.q(t[i..]) });
+            return null;
+        }
+    }
+    if (from_unit != 1 or to_unit != 1) v = v * from_unit / to_unit;
+    return .{ .value = v, .digits = after_point };
+}
+
+fn bad(t: []const u8) ?Input {
+    complain("invalid number: {f}", .{core.q(t)});
     return null;
 }
 
-fn parseFormat(v: []const u8, opt: []const u8) Format {
-    if (std.mem.eql(u8, v, "none")) return .none;
-    if (std.mem.eql(u8, v, "auto")) return .auto;
-    if (std.mem.eql(u8, v, "si")) return .si;
-    if (std.mem.eql(u8, v, "iec")) return .iec;
-    if (std.mem.eql(u8, v, "iec-i")) return .iec_i;
-    writeStderr("znumfmt: invalid {s} format: '{s}'\n", .{ opt, v });
-    std.process.exit(1);
+fn tooLarge(t: []const u8) ?Input {
+    complain("value too large to be converted: {f}", .{core.q(t)});
+    return null;
 }
 
-fn parseUnit(v: []const u8, opt: []const u8) u64 {
-    return std.fmt.parseInt(u64, v, 10) catch {
-        writeStderr("znumfmt: invalid {s}: '{s}'\n", .{ opt, v });
-        std.process.exit(1);
+/// `found` counts all digits, `count` those after leading zeros.
+fn digits(s: []const u8, i: *usize) struct { value: f80, found: usize, count: usize } {
+    var v: f80 = 0;
+    var found: usize = 0;
+    var count: usize = 0;
+    while (i.* < s.len and std.ascii.isDigit(s[i.*])) : (i.* += 1) {
+        const d = s[i.*] - '0';
+        found += 1;
+        if (count > 0 or d > 0) count += 1;
+        v = v * 10 + @as(f80, @floatFromInt(d));
+    }
+    return .{ .value = v, .found = found, .count = count };
+}
+
+fn power(base: f80, n: usize) f80 {
+    var r: f80 = 1;
+    for (0..n) |_| r *= base;
+    return r;
+}
+
+// ── Output ──────────────────────────────────────────────────────────────────
+
+const Scaled = struct { value: f80, power: usize };
+
+/// Divide by `base` until the number is below it.
+fn scale(v: f80, base: f80) Scaled {
+    var r: Scaled = .{ .value = v, .power = 0 };
+    while (@abs(r.value) >= base and std.math.isFinite(r.value)) : (r.power += 1) r.value /= base;
+    return r;
+}
+
+fn roundWhole(v: f80) f80 {
+    return switch (rounding) {
+        .up => @ceil(v),
+        .down => @floor(v),
+        .towards_zero => @trunc(v),
+        .from_zero => if (v < 0) @floor(v) else @ceil(v),
+        .nearest => if (v < 0) @trunc(v - 0.5) else @trunc(v + 0.5),
     };
 }
 
-fn parseRound(v: []const u8) Round {
-    if (std.mem.eql(u8, v, "up")) return .up;
-    if (std.mem.eql(u8, v, "down")) return .down;
-    if (std.mem.eql(u8, v, "from-zero")) return .from_zero;
-    if (std.mem.eql(u8, v, "towards-zero")) return .towards_zero;
-    if (std.mem.eql(u8, v, "nearest")) return .nearest;
-    writeStderr("znumfmt: invalid rounding method: '{s}'\n", .{v});
-    std.process.exit(1);
-}
-
-fn parseInvalid(v: []const u8) InvalidMode {
-    if (std.mem.eql(u8, v, "abort")) return .abort;
-    if (std.mem.eql(u8, v, "fail")) return .fail;
-    if (std.mem.eql(u8, v, "warn")) return .warn;
-    if (std.mem.eql(u8, v, "ignore")) return .ignore;
-    writeStderr("znumfmt: invalid --invalid mode: '{s}'\n", .{v});
-    std.process.exit(1);
-}
-
-/// Round `x` per the selected mode. `@round` matches C `round()` (ties away
-/// from zero), which is GNU numfmt's `nearest`.
-fn applyRound(x: f64, mode: Round) f64 {
-    return switch (mode) {
-        .up => @ceil(x),
-        .down => @floor(x),
-        .towards_zero => @trunc(x),
-        .nearest => @round(x),
-        .from_zero => if (x < 0) @floor(x) else @ceil(x),
-    };
-}
-
-pub fn main(init: std.process.Init) !void {
-    const allocator = init.gpa;
-
-    // Collect args into a slice
-    var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer args_list.deinit(allocator);
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
-    while (args_iter.next()) |arg| {
-        try args_list.append(allocator, arg);
-    }
-    const args = args_list.items;
-
-    // Options
-    var from_format: Format = .none;
-    var to_format: Format = .none;
-    var from_unit: u64 = 1;
-    var to_unit: u64 = 1;
-    var padding: i32 = 0;
-    var grouping = false;
-    var round_mode: Round = .from_zero;
-    var suffix: ?[]const u8 = null;
-    var delimiter: ?u8 = null;
-    var field: usize = 1;
-    var header_lines: usize = 0;
-    var invalid_mode: InvalidMode = .abort;
-    var numbers: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer numbers.deinit(allocator);
-
-    var i: usize = 1;
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-
-        if (std.mem.eql(u8, arg, "--help")) {
-            printHelp();
-            return;
-        } else if (std.mem.eql(u8, arg, "--version")) {
-            writeStdout("znumfmt {s}\n", .{VERSION});
-            return;
-        } else if (optValue(args, &i, "--from")) |v| {
-            from_format = parseFormat(v, "--from");
-        } else if (optValue(args, &i, "--to")) |v| {
-            to_format = parseFormat(v, "--to");
-        } else if (optValue(args, &i, "--from-unit")) |v| {
-            from_unit = parseUnit(v, "--from-unit");
-        } else if (optValue(args, &i, "--to-unit")) |v| {
-            to_unit = parseUnit(v, "--to-unit");
-        } else if (optValue(args, &i, "--padding")) |v| {
-            padding = std.fmt.parseInt(i32, v, 10) catch {
-                writeStderr("znumfmt: invalid padding value '{s}'\n", .{v});
-                std.process.exit(1);
-            };
-        } else if (std.mem.eql(u8, arg, "--grouping")) {
-            grouping = true;
-        } else if (optValue(args, &i, "--round")) |v| {
-            round_mode = parseRound(v);
-        } else if (optValue(args, &i, "--suffix")) |v| {
-            suffix = v;
-        } else if (std.mem.eql(u8, arg, "-d")) {
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("znumfmt: option requires an argument -- 'd'\n", .{});
-                std.process.exit(1);
-            }
-            if (args[i].len > 0) delimiter = args[i][0];
-        } else if (arg.len > 2 and arg[0] == '-' and arg[1] == 'd') {
-            // Attached short-option value, e.g. -d,
-            delimiter = arg[2];
-        } else if (optValue(args, &i, "--delimiter")) |v| {
-            if (v.len > 0) delimiter = v[0];
-        } else if (optValue(args, &i, "--field")) |v| {
-            field = std.fmt.parseInt(usize, v, 10) catch {
-                writeStderr("znumfmt: invalid field value '{s}'\n", .{v});
-                std.process.exit(1);
-            };
-            if (field == 0) field = 1;
-        } else if (std.mem.startsWith(u8, arg, "--header")) {
-            // Optional-argument option: only the `--header` / `--header=N` forms
-            // (GNU getopt does not accept a space-separated value here).
-            if (std.mem.eql(u8, arg, "--header")) {
-                header_lines = 1;
-            } else if (std.mem.startsWith(u8, arg, "--header=")) {
-                header_lines = std.fmt.parseInt(usize, arg[9..], 10) catch {
-                    writeStderr("znumfmt: invalid header value '{s}'\n", .{arg[9..]});
-                    std.process.exit(1);
-                };
-            } else {
-                writeStderr("znumfmt: unrecognized option '{s}'\n", .{arg});
-                std.process.exit(1);
-            }
-        } else if (optValue(args, &i, "--invalid")) |v| {
-            invalid_mode = parseInvalid(v);
-        } else if (std.mem.eql(u8, arg, "--")) {
-            i += 1;
-            while (i < args.len) : (i += 1) {
-                try numbers.append(allocator, args[i]);
-            }
-        } else if (std.mem.startsWith(u8, arg, "--")) {
-            writeStderr("znumfmt: unrecognized option '{s}'\n", .{arg});
-            std.process.exit(1);
-        } else if (arg.len > 1 and arg[0] == '-') {
-            // Short options (bundled). Anything unknown is an invalid option;
-            // this is also how GNU rejects a bare negative like `-1000`.
-            var j: usize = 1;
-            while (j < arg.len) : (j += 1) {
-                writeStderr("znumfmt: invalid option -- '{c}'\n", .{arg[j]});
-                std.process.exit(1);
-            }
-        } else {
-            try numbers.append(allocator, arg);
-        }
-    }
-
-    // --grouping cannot be combined with --to (GNU parity).
-    if (grouping and to_format != .none) {
-        writeStderr("znumfmt: grouping cannot be combined with --to\n", .{});
-        std.process.exit(1);
-    }
-    // Reject a zero unit size before it can divide-by-zero (GNU parity).
-    if (from_unit == 0 or to_unit == 0) {
-        writeStderr("znumfmt: invalid unit size: '0'\n", .{});
-        std.process.exit(1);
-    }
-
-    var exit_code: u8 = 0;
-
-    if (numbers.items.len > 0) {
-        // Process command line arguments
-        for (numbers.items) |num| {
-            processNumber(allocator, num, from_format, to_format, from_unit, to_unit, padding, grouping, round_mode, suffix, invalid_mode, &exit_code) catch |err| {
-                if (err == error.InvalidNumber) {
-                    // In abort mode we stop immediately with no output; every
-                    // other mode passes the original token through to stdout
-                    // (GNU parity — avoids silent data loss in pipelines).
-                    if (invalid_mode == .abort) std.process.exit(2);
-                    writeStdoutRaw(num);
-                }
-            };
-            writeStdout("\n", .{});
-        }
-    } else {
-        // Process stdin
-        var buf: [65536]u8 = undefined;
-        var line_buf: std.ArrayListUnmanaged(u8) = .empty;
-        defer line_buf.deinit(allocator);
-        var line_num: usize = 0;
-
-        while (true) {
-            const n = c_read(0, &buf, buf.len);
-            if (n <= 0) break;
-
-            const data = buf[0..@intCast(n)];
-            for (data) |byte| {
-                if (byte == '\n') {
-                    line_num += 1;
-
-                    // Pass through header lines
-                    if (line_num <= header_lines) {
-                        writeStdoutRaw(line_buf.items);
-                        writeStdout("\n", .{});
-                        line_buf.clearRetainingCapacity();
-                        continue;
-                    }
-
-                    // Process the line
-                    processLine(allocator, line_buf.items, from_format, to_format, from_unit, to_unit, padding, grouping, round_mode, suffix, delimiter, field, invalid_mode, &exit_code) catch |err| {
-                        if (err == error.InvalidNumber) {
-                            if (invalid_mode == .abort) std.process.exit(2);
-                        }
-                    };
-                    line_buf.clearRetainingCapacity();
-                } else {
-                    line_buf.append(allocator, byte) catch continue;
-                }
-            }
-        }
-
-        // Handle last line without newline
-        if (line_buf.items.len > 0) {
-            line_num += 1;
-            if (line_num <= header_lines) {
-                writeStdoutRaw(line_buf.items);
-                writeStdout("\n", .{});
-            } else {
-                processLine(allocator, line_buf.items, from_format, to_format, from_unit, to_unit, padding, grouping, round_mode, suffix, delimiter, field, invalid_mode, &exit_code) catch {};
-            }
-        }
-    }
-
-    if (exit_code != 0) std.process.exit(exit_code);
-}
-
-fn processLine(
-    allocator: std.mem.Allocator,
-    line: []const u8,
-    from_format: Format,
-    to_format: Format,
-    from_unit: u64,
-    to_unit: u64,
-    padding: i32,
-    grouping: bool,
-    round_mode: Round,
-    suffix: ?[]const u8,
-    delimiter: ?u8,
-    field_num: usize,
-    invalid_mode: InvalidMode,
-    exit_code: *u8,
-) !void {
-    const delim = delimiter orelse ' ';
-    var field_idx: usize = 0;
-    var in_field = false;
-    var field_start: usize = 0;
-    var field_end: usize = 0;
-
-    // Find the specified field
-    var idx: usize = 0;
-    while (idx <= line.len) : (idx += 1) {
-        const is_delim = idx == line.len or line[idx] == delim;
-
-        if (!in_field and !is_delim) {
-            in_field = true;
-            field_idx += 1;
-            field_start = idx;
-        } else if (in_field and is_delim) {
-            in_field = false;
-            field_end = idx;
-
-            if (field_idx == field_num) {
-                // Output before the field
-                writeStdoutRaw(line[0..field_start]);
-
-                // Process and output the field
-                const field_text = line[field_start..field_end];
-                processNumber(allocator, field_text, from_format, to_format, from_unit, to_unit, padding, grouping, round_mode, suffix, invalid_mode, exit_code) catch |err| {
-                    if (err == error.InvalidNumber) {
-                        // abort: stop with no further output; other modes pass
-                        // the original field text through unchanged.
-                        if (invalid_mode == .abort) return err;
-                        writeStdoutRaw(field_text);
-                    }
-                    // Output after the field
-                    writeStdoutRaw(line[field_end..]);
-                    writeStdout("\n", .{});
-                    return err;
-                };
-
-                // Output after the field
-                writeStdoutRaw(line[field_end..]);
-                writeStdout("\n", .{});
-                return;
-            }
-        }
-    }
-
-    // Field not found, output line as-is
-    writeStdoutRaw(line);
-    writeStdout("\n", .{});
-}
-
-fn processNumber(
-    allocator: std.mem.Allocator,
-    input: []const u8,
-    from_format: Format,
-    to_format: Format,
-    from_unit: u64,
-    to_unit: u64,
-    padding: i32,
-    grouping: bool,
-    round_mode: Round,
-    suffix: ?[]const u8,
-    invalid_mode: InvalidMode,
-    exit_code: *u8,
-) !void {
-    _ = grouping; // C-locale grouping inserts no separators (GNU parity)
-
-    // Parse the input number
-    const trimmed = std.mem.trim(u8, input, " \t");
-    if (trimmed.len == 0) {
-        handleInvalid(invalid_mode, input, exit_code);
-        return error.InvalidNumber;
-    }
-
-    // Check for negative
-    var is_negative = false;
-    var num_start: usize = 0;
-    if (trimmed[0] == '-') {
-        is_negative = true;
-        num_start = 1;
-    } else if (trimmed[0] == '+') {
-        num_start = 1;
-    }
-
-    // Parse number and suffix
-    var num_end = num_start;
-
-    while (num_end < trimmed.len) : (num_end += 1) {
-        const c = trimmed[num_end];
-        if (c >= '0' and c <= '9') continue;
-        if (c == '.') continue;
-        break;
-    }
-
-    if (num_end == num_start) {
-        handleInvalid(invalid_mode, input, exit_code);
-        return error.InvalidNumber;
-    }
-
-    // Parse the numeric part
-    const num_str = trimmed[num_start..num_end];
-    var value: f64 = std.fmt.parseFloat(f64, num_str) catch {
-        handleInvalid(invalid_mode, input, exit_code);
-        return error.InvalidNumber;
-    };
-
-    if (is_negative) value = -value;
-
-    // Parse suffix and apply from_format multiplier
-    const suffix_str = trimmed[num_end..];
-    const multiplier = getSuffixMultiplier(suffix_str, from_format) catch {
-        handleInvalid(invalid_mode, input, exit_code);
-        return error.InvalidNumber;
-    };
-
-    value *= multiplier;
-    value *= @as(f64, @floatFromInt(from_unit));
-    value /= @as(f64, @floatFromInt(to_unit));
-
-    // Format output
-    const output = formatNumber(allocator, value, to_format, round_mode, suffix) catch |err| {
-        if (err == error.ValueTooLarge) {
-            handleValueTooLarge(invalid_mode, value, exit_code);
-        } else {
-            handleInvalid(invalid_mode, input, exit_code);
-        }
-        return error.InvalidNumber;
-    };
-    defer allocator.free(output);
-
-    const final_output: []const u8 = output;
-
-    // Apply padding
-    if (padding != 0) {
-        const pad_width: usize = @intCast(if (padding < 0) -padding else padding);
-        if (final_output.len < pad_width) {
-            const pad_count = pad_width - final_output.len;
-            if (padding < 0) {
-                // Left align
-                writeStdoutRaw(final_output);
-                var p: usize = 0;
-                while (p < pad_count) : (p += 1) {
-                    writeStdout(" ", .{});
-                }
-            } else {
-                // Right align
-                var p: usize = 0;
-                while (p < pad_count) : (p += 1) {
-                    writeStdout(" ", .{});
-                }
-                writeStdoutRaw(final_output);
-            }
-            return;
-        }
-    }
-
-    writeStdoutRaw(final_output);
-}
-
-fn getSuffixMultiplier(suffix_str: []const u8, format: Format) !f64 {
-    if (suffix_str.len == 0) return 1;
-
-    const power: u32 = switch (suffix_str[0]) {
-        'K', 'k' => 1,
-        'M' => 2,
-        'G' => 3,
-        'T' => 4,
-        'P' => 5,
-        'E' => 6,
-        'Z' => 7,
-        'Y' => 8,
-        else => return error.InvalidSuffix,
-    };
-
-    // Validate the trailing characters and pick the base. The `i` marker is
-    // required for iec-i, forbidden for si/iec, and optional for auto.
-    const trailing = suffix_str[1..];
-    const has_i = trailing.len == 1 and trailing[0] == 'i';
-    const base: f64 = switch (format) {
-        .none => return error.InvalidSuffix,
-        .si => blk: {
-            if (trailing.len != 0) return error.InvalidSuffix;
-            break :blk 1000.0;
-        },
-        .iec => blk: {
-            if (trailing.len != 0) return error.InvalidSuffix;
-            break :blk 1024.0;
-        },
-        .iec_i => blk: {
-            if (!has_i) return error.InvalidSuffix;
-            break :blk 1024.0;
-        },
-        .auto => blk: {
-            if (trailing.len != 0 and !has_i) return error.InvalidSuffix;
-            break :blk if (has_i) 1024.0 else 1000.0;
-        },
-    };
-
-    // base^power computed in f64 — never overflows (Z/Y are representable).
-    var mult: f64 = 1;
-    var p: u32 = 0;
-    while (p < power) : (p += 1) mult *= base;
-    return mult;
-}
-
-fn formatNumber(allocator: std.mem.Allocator, value: f64, format: Format, round_mode: Round, extra_suffix: ?[]const u8) ![]u8 {
-    // SI uses a lowercase kilo suffix; M/G/T… stay uppercase.
-    const suffixes_si = [_][]const u8{ "", "k", "M", "G", "T", "P", "E", "Z", "Y" };
-    const suffixes_iec = [_][]const u8{ "", "K", "M", "G", "T", "P", "E", "Z", "Y" };
-    const suffixes_iec_i = [_][]const u8{ "", "Ki", "Mi", "Gi", "Ti", "Pi", "Ei", "Zi", "Yi" };
-
-    var abs_value = @abs(value);
-    const is_negative = value < 0;
-
-    if (!std.math.isFinite(value)) return error.ValueTooLarge;
-
-    if (format == .none) {
-        // No scaling: print the value as-is. GNU rejects values >= 10^16
-        // (they exceed printable long-double integer precision).
-        if (abs_value >= 1e16) return error.ValueTooLarge;
-
-        // Snap values that are within rounding noise of an integer (e.g. a
-        // from-scaled 1.1K -> 1100.0000000000002) back to the integer, so the
-        // shortest-float printer emits "1100" like GNU rather than the noise.
-        const rounded = @round(value);
-        const print_val: f64 = if (@abs(value - rounded) < 1e-6 * @max(@as(f64, 1), abs_value)) rounded else value;
-
-        var buf: [64]u8 = undefined;
-        const result = std.fmt.bufPrint(&buf, "{d}", .{print_val}) catch return error.FormatError;
-        const extra_len = if (extra_suffix) |s| s.len else 0;
-        const output = try allocator.alloc(u8, result.len + extra_len);
-        @memcpy(output[0..result.len], result);
-        if (extra_suffix) |s| @memcpy(output[result.len..], s);
-        return output;
-    }
-
-    const base: f64 = switch (format) {
-        .si => 1000.0,
-        .iec, .iec_i, .auto => 1024.0,
-        .none => unreachable,
-    };
-
-    const suffixes: []const []const u8 = switch (format) {
-        .si => &suffixes_si,
-        .iec, .auto => &suffixes_iec,
-        .iec_i => &suffixes_iec_i,
-        .none => unreachable,
-    };
-
-    // Scale down until the mantissa is below the base (capped at the largest
-    // suffix), tracking the power. This mirrors GNU's double_to_human.
-    var power: usize = 0;
-    while (power < suffixes.len - 1 and abs_value >= base) {
-        abs_value /= base;
-        power += 1;
-    }
-
-    // GNU keeps one fraction digit only when scaled and the mantissa is < 10.
-    const scaled_prec: f64 = if (abs_value < 10 and power != 0) 10 else 1;
-    abs_value = applyRound(abs_value * scaled_prec, round_mode) / scaled_prec;
-
-    // Rounding may have pushed the mantissa back up to the base (e.g. 999.6k
-    // -> 1000 -> 1.0M); rescale once more.
-    if (abs_value >= base and power < suffixes.len - 1) {
-        abs_value /= base;
-        power += 1;
-    }
-
-    // Final display precision is recomputed from the rounded mantissa, so that
-    // e.g. 9.95k rounds to 10 (integer) and prints "10k", not "10.0k".
-    const one_decimal = abs_value < 10 and power != 0;
-
-    var buf: [64]u8 = undefined;
-    var result: []const u8 = undefined;
-    if (one_decimal) {
-        result = std.fmt.bufPrint(&buf, "{d:.1}", .{abs_value}) catch return error.FormatError;
-    } else {
-        const int_val: i64 = @intFromFloat(abs_value);
-        result = std.fmt.bufPrint(&buf, "{d}", .{int_val}) catch return error.FormatError;
-    }
-
-    const unit_suffix = suffixes[power];
-    const extra_len = if (extra_suffix) |s| s.len else 0;
-    const neg_len: usize = if (is_negative) 1 else 0;
-
-    const output = try allocator.alloc(u8, neg_len + result.len + unit_suffix.len + extra_len);
-    var pos: usize = 0;
-
-    if (is_negative) {
-        output[pos] = '-';
-        pos += 1;
-    }
-    @memcpy(output[pos .. pos + result.len], result);
-    pos += result.len;
-    @memcpy(output[pos .. pos + unit_suffix.len], unit_suffix);
-    pos += unit_suffix.len;
-    if (extra_suffix) |s| {
-        @memcpy(output[pos .. pos + s.len], s);
-    }
-
-    return output;
-}
-
-
-fn handleInvalid(invalid_mode: InvalidMode, input: []const u8, exit_code: *u8) void {
-    switch (invalid_mode) {
-        // abort: caller stops with exit 2 right after this.
-        .abort => writeStderr("znumfmt: invalid number: '{s}'\n", .{input}),
-        // fail: diagnose and set a non-zero final exit.
-        .fail => {
-            writeStderr("znumfmt: invalid number: '{s}'\n", .{input});
-            exit_code.* = 2;
-        },
-        // warn: diagnose but exit 0 (GNU parity).
-        .warn => writeStderr("znumfmt: invalid number: '{s}'\n", .{input}),
-        // ignore: silent.
-        .ignore => {},
-    }
-}
-
-fn handleValueTooLarge(invalid_mode: InvalidMode, value: f64, exit_code: *u8) void {
-    switch (invalid_mode) {
-        .abort => writeStderr("znumfmt: value too large to be printed: '{e}' (consider using --to)\n", .{value}),
-        .fail => {
-            writeStderr("znumfmt: value too large to be printed: '{e}' (consider using --to)\n", .{value});
-            exit_code.* = 2;
-        },
-        .warn => writeStderr("znumfmt: value too large to be printed: '{e}' (consider using --to)\n", .{value}),
-        .ignore => {},
-    }
-}
-
-fn printHelp() void {
-    writeStdout(
-        \\Usage: znumfmt [OPTION]... [NUMBER]...
-        \\Reformat NUMBER(s), or numbers from stdin.
-        \\
-        \\Options:
-        \\  -d, --delimiter=X    use X as field delimiter
-        \\      --field=N        process Nth field (default 1)
-        \\      --from=UNIT      auto-scale input UNITs
-        \\      --from-unit=N    specify input unit size (default 1)
-        \\      --to=UNIT        auto-scale output UNITs
-        \\      --to-unit=N      specify output unit size (default 1)
-        \\      --grouping       use locale-defined digit grouping
-        \\      --header[=N]     print first N header lines without conversion
-        \\      --padding=N      pad output to N characters
-        \\      --round=METHOD   use METHOD for rounding
-        \\      --suffix=SUFFIX  add SUFFIX to output numbers
-        \\      --invalid=MODE   failure mode for invalid numbers
-        \\      --help           display this help and exit
-        \\      --version        output version information and exit
-        \\
-        \\UNIT options:
-        \\  none     no auto-scaling (default)
-        \\  auto     accept SI or IEC suffixes
-        \\  si       accept SI suffixes:  K=1000, M=1000^2, ...
-        \\  iec      accept IEC suffixes: K=1024, M=1024^2, ...
-        \\  iec-i    accept IEC suffixes: Ki=1024, Mi=1024^2, ...
-        \\
-        \\ROUND options:
-        \\  up         round towards +infinity
-        \\  down       round towards -infinity
-        \\  from-zero  round away from zero (default)
-        \\  towards-zero  round towards zero
-        \\  nearest    round to nearest
-        \\
-        \\INVALID options:
-        \\  abort   stop on first invalid number (default)
-        \\  fail    continue, exit with error
-        \\  warn    warn on invalid, exit with error
-        \\  ignore  silently ignore invalid
-        \\
-        \\Examples:
-        \\  znumfmt --to=si 1000              Output: 1.0K
-        \\  znumfmt --to=iec 1024             Output: 1.0K
-        \\  znumfmt --to=iec-i 1048576        Output: 1.0Mi
-        \\  znumfmt --from=si 1K              Output: 1000
-        \\  znumfmt --from=iec --to=si 1K     Output: 1.0K (1024 -> 1.0K)
-        \\  echo 1K | znumfmt --from=si       Output: 1000
-        \\  df -B1 | znumfmt --header --field 2 --to=iec
-        \\
-    , .{});
-}
-
-/// Write all of `data` to standard output. A failure ends the program with an error,
-/// so that lost output is never taken for success.
-fn putStdout(data: []const u8) void {
-    var rest = data;
-    while (rest.len > 0) {
-        const n = std.c.write(1, rest.ptr, rest.len);
+/// Print a number, or say why it cannot be printed.
+fn convert(x: Input) bool {
+    const n = precision orelse x.digits;
+    const size = scale(x.value, 10).power;
+    var shown: float.Text = .{};
+    if (to == .none and size + n > exact_digits) {
+        float.print(&shown, .{ .letter = 'g' }, x.value);
         if (n > 0) {
-            rest = rest[@intCast(n)..];
-        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
+            complain("value/precision too large to be printed: '{s}/{d}' (consider using --to)", .{ shown.list.items, n });
+        } else complain("value too large to be printed: '{s}' (consider using --to)", .{shown.list.items});
+        return false;
     }
+    if (size > most_digits - 1) {
+        float.print(&shown, .{ .letter = 'g' }, x.value);
+        complain("value too large to be printed: '{s}' (cannot handle values > 999Q)", .{shown.list.items});
+        return false;
+    }
+    const out = core.out;
+    num.list.clearRetainingCapacity();
+    var spec: float.Spec = .{ .letter = 'f', .zeros = zero_width > 0, .width = zero_width };
+    if (to == .none) {
+        const p = power(10, n);
+        spec.precision = n;
+        float.print(&num, spec, roundWhole(x.value * p) / p);
+    } else {
+        const base: f80 = if (to == .si) 1000 else 1024;
+        var s = scale(x.value, base);
+        // One digit after the point for numbers below ten, unless told otherwise.
+        const keep = if (precision) |w| @min(s.power * 3, w) else @as(usize, @intFromBool(@abs(s.value) < 10));
+        const p = power(10, keep);
+        s.value = roundWhole(s.value * p) / p;
+        if (@abs(s.value) >= base) {
+            s.value /= base;
+            s.power += 1;
+        }
+        const point = s.value != 0 and @abs(s.value) < 10 and s.power > 0;
+        spec.precision = precision orelse @intFromBool(point);
+        float.print(&num, spec, s.value);
+        if (s.power > 0) {
+            num.byte(if (s.power > letters.len) '?' else if (s.power == 1 and to == .si) 'k' else letters[s.power - 1]);
+            if (to == .iec_i) num.byte('i');
+        }
+    }
+    if (suffix) |t| num.write(t);
+    out.write(before);
+    if (left) out.left(num.list.items, width) else out.right(num.list.items, width);
+    out.write(after);
+    return true;
 }
 
-/// Report lost output, with the system's reason when there is one, and leave.
-fn writeFailed() noreturn {
-    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
-    const code = std.c._errno().*;
-    // A reader that has gone away ends a filter quietly.
-    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
-    const why = if (code != 0) std.mem.span(reason(code)) else "";
-    const parts = [_][]const u8{ "znumfmt: write error", if (code != 0) ": " else "", why, "\n" };
-    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
-    std.c._exit(1);
-}
+/// The number being printed; its memory is used again.
+var num: float.Text = .{};

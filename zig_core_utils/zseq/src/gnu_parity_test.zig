@@ -176,11 +176,19 @@ test "%g / %G significant-digit semantics (bug fix)" {
 }
 
 test "%a / %A hex-float (bug fix: was raw bit pattern)" {
-    // Default precision: GNU emits e.g. 0x1p+0, 0x1.fep+7.
-    try expectParity(&.{ "-f", "%a", "1", "2" });
-    try expectParity(&.{ "-f", "%a", "0.5", "0.5" });
-    try expectParity(&.{ "-f", "%a", "255", "255" });
-    try expectParity(&.{ "-f", "%A", "1", "2" });
+    // Printed by GNU coreutils 9.7 on x86_64 Linux, whose numbers have a 64-bit
+    // mantissa. GNU on macOS has only 53 bits and prints 0x1p+0.
+    for ([_]struct { []const []const u8, []const u8 }{
+        .{ &.{ "-f", "%a", "1", "2" }, "0x8p-3\n0x8p-2\n" },
+        .{ &.{ "-f", "%a", "0.5", "0.5" }, "0x8p-4\n" },
+        .{ &.{ "-f", "%a", "255", "255" }, "0xf.fp+4\n" },
+        .{ &.{ "-f", "%A", "1", "2" }, "0X8P-3\n0X8P-2\n" },
+    }) |c| {
+        const z = try runCapture(std.testing.allocator, build_options.zseq_exe, c[0]);
+        defer std.testing.allocator.free(z.stdout);
+        defer std.testing.allocator.free(z.stderr);
+        try std.testing.expectEqualStrings(c[1], z.stdout);
+    }
 }
 
 test "literal text and %% in format" {

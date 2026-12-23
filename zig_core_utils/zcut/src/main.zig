@@ -52,11 +52,8 @@ const options = [_]P.Opt{
     .{ .id = .version, .l = "version" },
 };
 
-const Range = struct { lo: u64, hi: u64 };
-const end_of_line = std.math.maxInt(u64);
-
 /// Selected positions, ascending and without overlap.
-var ranges: []const Range = &.{};
+var ranges: []const text.Range = &.{};
 var eol: u8 = '\n';
 var delim: u8 = '\t';
 var only_delimited = false;
@@ -95,7 +92,8 @@ fn run(args: []const []const u8) u8 {
         if (delim_given) core.usageErr(1, "an input delimiter may be specified only when operating on fields", .{});
         if (only_delimited) core.usageErr(1, "suppressing non-delimited lines makes sense\n\tonly when operating on fields", .{});
     }
-    ranges = parseList(l, by_field, complement);
+    ranges = text.parseRanges(l, by_field);
+    if (complement) ranges = text.invertRanges(ranges);
     if (by_field and separator == null) separator = core.dupe(&.{delim});
 
     var status: u8 = 0;
@@ -112,83 +110,6 @@ fn run(args: []const []const u8) u8 {
         if (core.out.failed()) break;
     }
     return status;
-}
-
-fn parseList(l: []const u8, by_field: bool, complement: bool) []const Range {
-    var r: std.ArrayListUnmanaged(Range) = .empty;
-    var i: usize = 0;
-    while (true) {
-        // One range: up to two numbers around a dash.
-        var n: [2]?u64 = .{ null, null };
-        var dash = false;
-        while (i < l.len and l[i] != ',' and l[i] != ' ' and l[i] != '\t') {
-            const c = l[i];
-            if (c == '-') {
-                if (dash) core.usageErr(1, "{s}", .{if (by_field) "invalid field range" else "invalid byte or character range"});
-                if (n[0] == 0) fromOne(by_field);
-                dash = true;
-                i += 1;
-            } else if (std.ascii.isDigit(c)) {
-                const from = i;
-                while (i < l.len and std.ascii.isDigit(l[i])) i += 1;
-                const v = std.fmt.parseInt(u64, l[from..i], 10) catch end_of_line;
-                if (v == end_of_line) core.usageErr(1, "{s} {f} is too large", .{
-                    if (by_field) "field number" else "byte/character offset", core.q(l[from..i]),
-                });
-                n[@intFromBool(dash)] = v;
-            } else core.usageErr(1, "{s} {f}", .{
-                if (by_field) "invalid field value" else "invalid byte/character position", core.q(l[i..]),
-            });
-        }
-        if (dash) {
-            if (n[0] == null and n[1] == null) core.usageErr(1, "invalid range with no endpoint: -", .{});
-            const lo = n[0] orelse 1;
-            const hi = n[1] orelse end_of_line;
-            if (hi < lo) core.usageErr(1, "invalid decreasing range", .{});
-            r.append(core.arena, .{ .lo = lo, .hi = hi }) catch core.oom();
-        } else {
-            const v = n[0] orelse 0;
-            if (v == 0) fromOne(by_field);
-            r.append(core.arena, .{ .lo = v, .hi = v }) catch core.oom();
-        }
-        if (i == l.len) break;
-        i += 1;
-    }
-    std.mem.sort(Range, r.items, {}, struct {
-        fn less(_: void, a: Range, b: Range) bool {
-            return a.lo < b.lo;
-        }
-    }.less);
-    // Overlapping ranges are joined. Adjacent ones stay apart, because
-    // --output-delimiter goes between them.
-    var n: usize = 1;
-    for (r.items[1..]) |x| {
-        const last = &r.items[n - 1];
-        if (x.lo <= last.hi) {
-            last.hi = @max(last.hi, x.hi);
-        } else {
-            r.items[n] = x;
-            n += 1;
-        }
-    }
-    const used = r.items[0..n];
-    return if (complement) invert(used) else used;
-}
-
-fn fromOne(by_field: bool) noreturn {
-    core.usageErr(1, "{s} are numbered from 1", .{if (by_field) "fields" else "byte/character positions"});
-}
-
-fn invert(r: []const Range) []const Range {
-    var o: std.ArrayListUnmanaged(Range) = .empty;
-    var from: u64 = 1;
-    for (r) |x| {
-        if (x.lo > from) o.append(core.arena, .{ .lo = from, .hi = x.lo - 1 }) catch core.oom();
-        if (x.hi == end_of_line) return o.items;
-        from = x.hi + 1;
-    }
-    o.append(core.arena, .{ .lo = from, .hi = end_of_line }) catch core.oom();
-    return o.items;
 }
 
 /// Bytes are handled block by block, so a line may have any length.

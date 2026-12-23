@@ -2,8 +2,8 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 94,
-  "text": 9,
+  "converted": 98,
+  "text": 5,
   "pattern": 14,
   "files": 6,
   "system": 0,
@@ -1150,16 +1150,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "16/16 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 23,
-     "pass": 13,
-     "stderr_only": 6,
-     "fail": 4,
+     "cases": 64,
+     "pass": 64,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -1172,8 +1172,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -2327,16 +2327,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "3/3 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 43,
-     "pass": 33,
-     "stderr_only": 6,
-     "fail": 4,
+     "cases": 221,
+     "pass": 221,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -2349,8 +2349,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -2677,16 +2677,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "9/9 tests passed",
+   "tests_macos": "4/4 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 46,
-     "pass": 28,
-     "stderr_only": 5,
-     "fail": 13,
+     "cases": 153,
+     "pass": 153,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -2699,8 +2699,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -3048,16 +3048,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "17/17 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 48,
-     "pass": 36,
-     "stderr_only": 6,
-     "fail": 6,
+     "cases": 136,
+     "pass": 136,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -3070,8 +3070,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
