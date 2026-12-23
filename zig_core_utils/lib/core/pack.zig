@@ -2,10 +2,10 @@
 //! by the other without ever being able to lose the data.
 //!
 //! The new file is written under a temporary name in the same directory. Only when
-//! it is complete, checked, given its owner, mode and times, and closed without an
-//! error does it get its name; only then, and only if the original is still the
-//! file that was read, is the original removed. After any failure the temporary
-//! file is gone and the original untouched.
+//! it is complete, checked, given what else the original carries, and safely on the
+//! disk does it get its name. The original is removed last, and only if the name is on
+//! the disk too, if nothing it carries would go with it, and if it is still the file
+//! that was read. After any failure the original is untouched.
 
 const std = @import("std");
 const core = @import("core.zig");
@@ -376,7 +376,9 @@ fn replace(j: *Job, fd: sys.fd_t, path: []const u8, target: []const u8, st: sys.
         verify(new, sink.total, src.total) catch
             return core.warn("{f}: the compressed file does not decompress; not replaced", .{core.qf(path)});
     }
-    attributes(new, target, st);
+    const lost = carry(fd, new, target, st);
+    // A crash must not find the original gone and the new one still in memory.
+    if (!j.keep) sys.flushDrive(new) catch |e| return core.fail(e, "{f}", .{core.qf(target)});
     open_new = false;
     sys.closeChecked(new) catch |e| return core.fail(e, "{f}", .{core.qf(target)});
 
@@ -391,18 +393,67 @@ fn replace(j: *Job, fd: sys.fd_t, path: []const u8, target: []const u8, st: sys.
     done = true;
     temporary = null;
     if (!j.keep) {
-        const now = sys.statAt(sys.cwd, path, .nofollow) catch null;
-        const follow_ok = if (now) |n| n.same(st) or (j.force and n.isLink()) else false;
-        if (!follow_ok) {
-            core.warn("{f}: replaced by another file meanwhile; not removed", .{core.qf(path)});
-            return j.fail();
-        }
-        sys.unlinkAt(sys.cwd, path) catch |e| {
-            core.fail(e, "{f}", .{core.qf(path)});
-            return j.fail();
-        };
+        remove(fd, path, target, st, lost) catch return j.fail();
     }
     if (j.verbose > 0) report(j, path, target, &src, &sink);
+}
+
+/// Remove the original, now that the new file has its name. Says why if it stays.
+fn remove(fd: sys.fd_t, path: []const u8, target: []const u8, st: sys.Stat, lost: ?Loss) error{Kept}!void {
+    if (lost) |l| {
+        if (l.why) |e| core.fail(e, "{f}: {s} cannot be kept in {f}; not removed", .{ core.qf(path), l.what, core.qf(target) }) else core.warn("{f}: {f} has no place for its {s}; not removed", .{ core.qf(path), core.qf(target), l.what });
+        return error.Kept;
+    }
+    syncDirectory(target) catch |e| {
+        core.fail(e, "{f}: not removed, as {f} may not be on the disk yet", .{ core.qf(path), core.qf(target) });
+        return error.Kept;
+    };
+    // The name may lead elsewhere by now, or the file have been written to.
+    const same = same: {
+        const name = sys.statAt(sys.cwd, path, .nofollow) catch break :same false;
+        const there = if (name.isLink()) sys.stat(path) catch break :same false else name;
+        const read = sys.fstat(fd) catch break :same false;
+        break :same there.same(read) and core.moved.unchanged(st, there) and there.ctime.order(st.ctime) == .eq;
+    };
+    if (!same) {
+        core.warn("{f}: changed or replaced meanwhile; not removed", .{core.qf(path)});
+        return error.Kept;
+    }
+    sys.unlinkAt(sys.cwd, path) catch |e| {
+        core.fail(e, "{f}", .{core.qf(path)});
+        return error.Kept;
+    };
+}
+
+/// Have the name of a new file written to the disk.
+fn syncDirectory(path: []const u8) sys.Error!void {
+    const dir = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| path[0 .. i + 1] else ".";
+    const fd = try sys.open(dir, .{ .directory = true });
+    defer sys.close(fd);
+    sys.flushDrive(fd) catch |e| switch (e) {
+        // Some file systems have no such thing for directories.
+        error.EINVAL, error.EOPNOTSUPP => {},
+        else => return e,
+    };
+}
+
+/// Something of the original that the new file does not have.
+const Loss = struct { what: []const u8, why: ?sys.Error };
+
+/// Give the new file what the original carries besides its contents.
+fn carry(old: sys.fd_t, new: sys.fd_t, name: []const u8, st: sys.Stat) ?Loss {
+    var lost: ?Loss = null;
+    const what = [2][]const u8{ if (sys.is_linux) "extended attributes" else "resource fork, tags or other attributes", "access rules" };
+    if (core.attrs.copy(old, new, .contents)) |all| {
+        if (!all) lost = .{ .what = what[0], .why = null };
+    } else |e| lost = .{ .what = what[0], .why = e };
+    attributes(new, name, st);
+    if (core.attrs.copy(old, new, .rules)) |all| {
+        if (!all and lost == null) lost = .{ .what = what[1], .why = null };
+    } else |e| if (lost == null) {
+        lost = .{ .what = what[1], .why = e };
+    }
+    return lost;
 }
 
 /// Decompress what was written and compare the lengths; the checks are in the data.
@@ -496,4 +547,38 @@ test "saved space" {
     try std.testing.expectEqualStrings("  0.0%", &ratio(0, 20));
     try std.testing.expectEqualStrings("-20.0%", &ratio(100, 120));
     try std.testing.expectEqualStrings("100.0%", &ratio(1 << 40, 10));
+}
+
+// What `tool` leaves of a file with extended attributes, in a new directory.
+fn testKeeps(tool: Tool, decompress: bool, name: []const u8, bytes: []const u8, target: []const u8) !void {
+    core.arena = std.heap.page_allocator;
+    const base = core.getenvTest("TMPDIR") orelse "/tmp";
+    const dir = core.join(base, try std.fmt.allocPrint(core.arena, "zcu-pack-{d}-{d}", .{ sys.getpid(), sys.now(.mono).nsec }));
+    try sys.mkdirAt(sys.cwd, dir, 0o700);
+    const path = core.join(dir, name);
+    const made = core.join(dir, target);
+    defer {
+        sys.unlinkAt(sys.cwd, path) catch {};
+        sys.unlinkAt(sys.cwd, made) catch {};
+        sys.rmdirAt(sys.cwd, dir) catch {};
+    }
+    const fd = try sys.open(path, .{ .mode = .w, .create = true, .excl = true });
+    try sys.writeAll(fd, bytes);
+    sys.close(fd);
+    const names: []const [*:0]const u8 = if (sys.is_linux) &.{"user.zcu"} else &.{ "com.apple.ResourceFork", "com.apple.metadata:_kMDItemUserTags", "user.zcu" };
+    for (names) |n| sys.setAttr(path, n, "value", .nofollow) catch |e| return if (sys.is_linux and e == error.EOPNOTSUPP) error.SkipZigTest else e;
+    var j: Job = .{ .tool = &tool, .decompress = decompress };
+    try std.testing.expectEqual(0, run(&j, &.{path}));
+    try std.testing.expectError(error.ENOENT, sys.lstat(path));
+    var v: [16]u8 = undefined;
+    for (names) |n| try std.testing.expectEqualStrings("value", try sys.getAttr(made, n, &v, .nofollow));
+}
+
+test "attributes of the original go with it" {
+    const gz: Tool = .{ .format = .gzip, .suffixes = &.{.{ ".gz", "" }}, .accepts = &.{.gzip} };
+    try testKeeps(gz, false, "a", "data\n", "a.gz");
+    // Written by gzip, xz and zstd themselves: "data" and a newline.
+    try testKeeps(gz, true, "b.gz", "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\x4b\x49\x2c\x49\xe4\x02\x00\x82\xc5\xc1\xe6\x05\x00\x00\x00", "b");
+    try testKeeps(.{ .format = .xz, .suffixes = &.{.{ ".xz", "" }}, .accepts = &.{.xz} }, true, "c.xz", "\xfd\x37\x7a\x58\x5a\x00\x00\x04\xe6\xd6\xb4\x46\x04\xc0\x09\x05\x21\x01\x16\x00\x00\x00\x00\x00\x00\x00\x00\x00\xbf\x79\x25\x67\x01\x00\x04\x64\x61\x74\x61\x0a\x00\x00\x00\x00\x10\x55\x44\x12\x54\xcf\x8a\x35\x00\x01\x25\x05\x43\x91\x1f\xb8\x1f\xb6\xf3\x7d\x01\x00\x00\x00\x00\x04\x59\x5a", "c");
+    try testKeeps(.{ .format = .zstd, .suffixes = &.{.{ ".zst", "" }}, .accepts = &.{.zstd} }, true, "d.zst", "\x28\xb5\x2f\xfd\x04\x58\x29\x00\x00\x64\x61\x74\x61\x0a\xa3\x83\x5c\x7a", "d");
 }
