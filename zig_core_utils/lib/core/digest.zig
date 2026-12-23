@@ -10,6 +10,9 @@ pub const pack = @import("pack.zig");
 pub const host = @import("host.zig");
 pub const login = @import("login.zig");
 pub const icmp = @import("icmp.zig");
+pub const local = @import("local.zig");
+pub const x11 = @import("x11.zig");
+pub const wayland = @import("wayland.zig");
 pub const float = @import("float.zig");
 pub const sysinfo = @import("sysinfo.zig");
 pub const pgrep = @import("pgrep.zig");
@@ -25,6 +28,9 @@ test {
     _ = host;
     _ = login;
     _ = icmp;
+    _ = local;
+    _ = x11;
+    _ = wayland;
     _ = sysinfo;
     _ = pgrep;
 }

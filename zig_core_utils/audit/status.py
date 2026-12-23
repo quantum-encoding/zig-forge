@@ -24,13 +24,12 @@ GROUPS = {
     "system": "zb2sum zmd5sum zsha1sum zsha256sum zsha512sum zcksum zsum zhashsum zbase32 zbase64 zbasenc zgzip zxz zzstd "
               "zpgrep zpkill zkill znice znohup zsleep ztime zstdbuf zstty ztty zuname zarch zhostid zhostname znproc "
               "zfree zgroups zwhoami zlogname zprintenv ztrue zfalse zsys "
-              "zwho zusers zuptime zpinky zping",
+              "zwho zusers zuptime zpinky zping zclip",
 }
 DECIDE = {
     "zsudo": "Security boundary: set-id program that authenticates through PAM. Needs a design decision, not a conversion.",
     "zsss": "Secret-sharing work with its own tests; leave alone.",
     "zcurl": "TLS: which trust store and TLS code; the present tool has its own HTTP path.",
-    "zclip": "Talks to the desktop clipboard; also installs a program named zpaste, which clashes with paste.",
 }
 GAPS = {
     "zgrep": ["no -P yet", "no warnings about odd patterns such as a stray backslash", "-w with a pattern that also matches nothing selects a few lines more",
@@ -46,6 +45,8 @@ GAPS = {
              "a last block that is cut short is an error, where GNU's stops without a word (deliberate)",
              "a date that cannot be understood is an error, where GNU's takes the beginning of time (deliberate)",
              "-A adds every archive named; GNU 1.35 buries all but the first behind an end mark (deliberate)"],
+    "zclip": ["text only", "Wayland needs a compositor with ext-data-control or wlr-data-control, which GNOME's lacks; X11 "
+              "serves there", "X11 only on this host or through ssh"],
     "zping": ["replies must carry the random bytes, the sequence and at most the length that were sent, and errors must quote "
               "a request that waits; ping takes others too (deliberate)", "-F, -N, -R and -T are not supported",
               "source quench and redirects are not shown", "a link-local address needs an interface (deliberate)",

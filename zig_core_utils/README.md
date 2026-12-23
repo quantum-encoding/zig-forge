@@ -251,8 +251,7 @@ Benchmarked on Samsung 990 EVO Pro NVMe (7400 MB/s), Intel Core i9, 17,854 files
 
 | Utility | Description | GNU Equivalent | Parity |
 |---------|-------------|----------------|--------|
-| `zcopy` | Copy stdin to clipboard | `xclip`/`wl-copy` | Full |
-| `zpaste` | Paste clipboard to stdout | `xclip`/`wl-paste` | Full |
+| `zclip` | Copy standard input to the clipboard, or print it (`-o`) | `xclip`/`wl-copy`/`wl-paste` | Text |
 
 ## Building
 
@@ -549,32 +548,28 @@ zid -r -u
 zid root
 ```
 
-### zcopy/zpaste - Clipboard Operations (1.09x faster, 7x more consistent)
+### zclip - The Clipboard
 
 ```bash
-# Copy to clipboard
-echo "hello" | zcopy
-cat file.txt | zcopy
-pwd | zcopy -n              # Strip trailing newline
+# Copy to the clipboard
+echo "hello" | zclip
+pwd | zclip -n              # Without the newline at the end
 
-# Paste from clipboard
-zpaste                      # To stdout
-zpaste > file.txt           # To file
-zpaste | grep pattern       # In pipeline
+# Paste from it
+zclip -o
+zclip -o > file.txt
 
-# Primary selection (X11)
-echo "text" | zcopy -p      # Copy to PRIMARY
-zpaste -p                   # Paste from PRIMARY
+# The primary selection of X11 and Wayland, which the middle button pastes
+echo "text" | zclip -p
+zclip -o -p
 
-# Verbose mode
-echo "test" | zcopy -v      # Show what's copied
+zclip -c                    # Leave it empty
 ```
 
-**Features:**
-- Auto-detects Wayland vs X11
-- Supports CLIPBOARD and PRIMARY selection
-- Strip trailing newline option (`-n`)
-- Works with pipes and redirects
+- Speaks to the Wayland compositor or the X11 server itself; needs no `wl-copy` or `xclip`
+- Wayland compositors without a data-control protocol, such as GNOME's, are reached through X11
+- Runs Apple's `pbcopy` and `pbpaste` on macOS
+- Text only
 
 ### zenv - Environment Variables
 
@@ -1281,7 +1276,7 @@ zig_core_utils/
 ├── zchown/                # Change file owner
 ├── zchroot/               # Run command with different root
 ├── zcksum/                # CRC checksums
-├── zclip/                 # Clipboard operations (zcopy + zpaste)
+├── zclip/                 # Clipboard: copy and paste
 ├── zcomm/                 # Compare sorted files
 ├── zcp/                   # Copy files
 ├── zcsplit/               # Split by context
