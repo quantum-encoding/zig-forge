@@ -37,6 +37,8 @@ pub const Kw = enum(u8) {
     row, row_reverse, column, column_reverse, wrap_reverse, dense,
     // backgrounds and images
     ellipsis, repeat, repeat_x, repeat_y, no_repeat, cover, contain, fill, scale_down,
+    nonzero, evenodd, isolate, butt, miter, bevel, central, hanging, alphabetic, mathematical, ideographic,
+    text_before_edge, text_after_edge, non_scaling_stroke,
     round, space, local, text, padding_box, add, subtract, intersect, exclude, @"source_in", source_over, xor,
 
     const by_name = blk: {
@@ -86,7 +88,10 @@ pub const Prop = enum(u8) {
     grid_row_start, grid_row_end, grid_column_start, grid_column_end,
     object_fit, outline_style, box_shadow, text_shadow, text_overflow, line_clamp,
     mask_image, mask_repeat, mask_size, mask_position_x, mask_position_y, mask_clip, mask_origin, mask_composite,
-    translate, rotate, scale, transform, transform_origin, filter, backdrop_filter, clip_path,
+    fill, stroke, stroke_width, stroke_linecap, stroke_linejoin, stroke_miterlimit, stroke_dasharray, stroke_dashoffset,
+    fill_rule, clip_rule, fill_opacity, stroke_opacity, stop_color, stop_opacity, text_anchor, dominant_baseline,
+    marker_start, marker_mid, marker_end, paint_order, vector_effect,
+    translate, rotate, scale, transform, transform_origin, filter, backdrop_filter, clip_path, mix_blend_mode, isolation,
 
     pub fn inherited(p: Prop) bool {
         return switch (p) {
@@ -105,6 +110,17 @@ pub const Image = union(enum) {
     none,
     url: []const u8,
     gradient: *const effects.Gradient,
+};
+
+/// What an SVG shape is painted with.
+pub const Paint = union(enum) {
+    none,
+    /// The fill, or the stroke, of what a marker or `use` belongs to.
+    context_fill,
+    context_stroke,
+    color: values.ColorValue,
+    /// A gradient or pattern in the document, and what to use when it is missing.
+    server: struct { id: []const u8, fallback: *const Paint },
 };
 
 pub const ContentItem = union(enum) {
@@ -158,6 +174,9 @@ pub const Value = union(enum) {
     filters: []const effects.Filter,
     place: [2]values.Length,
     shape: ?effects.Shape,
+    paint: Paint,
+    blend: effects.Blend,
+    dims: []const values.Dim,
     /// One value for each layer of a background or mask.
     list: []const Value,
 };
@@ -347,6 +366,13 @@ fn keywords(p: Prop) []const Kw {
         .background_origin, .mask_origin => &.{ .border_box, .padding_box, .content_box },
         .mask_composite => &.{ .add, .subtract, .intersect, .exclude, .source_over, .source_in, .xor },
         .line_clamp => &.{.none},
+        .isolation => &.{ .auto, .isolate },
+        .stroke_linecap => &.{ .butt, .round, .square },
+        .stroke_linejoin => &.{ .miter, .round, .bevel },
+        .fill_rule, .clip_rule => &.{ .nonzero, .evenodd },
+        .text_anchor => &.{ .start, .middle, .end },
+        .dominant_baseline => &.{ .auto, .middle, .central, .hanging, .alphabetic, .mathematical, .ideographic, .text_before_edge, .text_after_edge },
+        .vector_effect => &.{ .none, .non_scaling_stroke },
         .font_size => &.{ .xx_small, .x_small, .small, .medium, .large, .x_large, .xx_large, .xxx_large, .smaller, .larger },
         .font_weight => &.{ .normal, .bold, .bolder, .lighter },
         .font_style => &.{ .normal, .italic, .oblique },
@@ -552,6 +578,53 @@ fn longhand(c: Context, p: Prop, r: *Reader) Allocator.Error!?Value {
             return .{ .place = out };
         },
         .filter, .backdrop_filter => return .{ .filters = try effects.filters(c, r) orelse return null },
+        .mix_blend_mode => {
+            const t = r.next() orelse return null;
+            return if (t.kind == .ident) .{ .blend = effects.Blend.of(t.text) orelse return null } else null;
+        },
+        .marker_start, .marker_mid, .marker_end => {
+            const v = try paint(c, r) orelse return null;
+            return if (v == .color) null else .{ .paint = v };
+        },
+        .paint_order => {
+            // Only which of fill and stroke comes first matters here.
+            var first: ?f32 = null;
+            while (r.next()) |t| {
+                if (t.isIdent("normal") or t.isIdent("fill")) first = first orelse 0 else if (t.isIdent("stroke")) first = first orelse 1 else if (!t.isIdent("markers")) return null;
+            }
+            return .{ .num = first orelse 0 };
+        },
+        .fill, .stroke => return .{ .paint = try paint(c, r) orelse return null },
+        .stop_color => return .{ .color = values.parseColor(r, c.dark, 0) orelse return null },
+        .stroke_width, .stroke_dashoffset => {
+            var free = c;
+            free.unitless = true;
+            return length(free, r, .{ .neg = p == .stroke_dashoffset });
+        },
+        .stroke_dasharray => {
+            if (keyword(r, &.{.none}) != null) return .{ .dims = &.{} };
+            var free = c;
+            free.unitless = true;
+            var out: std.ArrayList(values.Dim) = .empty;
+            while (!r.done()) {
+                if (out.items.len >= 32) return null;
+                const v = try length(free, r, .{}) orelse return null;
+                try out.append(c.arena, if (v == .dim) v.dim else return null);
+                _ = r.eat(.comma);
+            }
+            return .{ .dims = out.items };
+        },
+        .stroke_miterlimit => {
+            const n = try numberValue(c, r) orelse return null;
+            return if (n >= 1) .{ .num = n } else null;
+        },
+        .fill_opacity, .stroke_opacity, .stop_opacity => {
+            if (r.peek()) |t| if (t.kind == .percentage) {
+                r.i += 1;
+                return .{ .num = @floatCast(t.num / 100) };
+            };
+            return .{ .num = try numberValue(c, r) orelse return null };
+        },
         .line_clamp => {
             if (keyword(r, &.{.none})) |k| return .{ .kw = k };
             const n = try numberValue(c, r) orelse return null;
@@ -615,6 +688,30 @@ fn longhand(c: Context, p: Prop, r: *Reader) Allocator.Error!?Value {
     if (keyword(r, keywords(p))) |k| return .{ .kw = k };
     if (lengthRule(p)) |rule| return length(c, r, rule);
     return null;
+}
+
+fn paint(c: Context, r: *Reader) Allocator.Error!?Paint {
+    const t = r.peek() orelse return null;
+    if (t.isIdent("none")) {
+        r.i += 1;
+        return .none;
+    }
+    if (t.isIdent("context-fill") or t.isIdent("context-stroke")) {
+        r.i += 1;
+        return if (t.isIdent("context-fill")) .context_fill else .context_stroke;
+    }
+    const at = r.i;
+    const found = if (t.kind == .url or t.isFunction("url")) try image(c, r) else null;
+    if (found == null) r.i = at;
+    const url = switch (found orelse Image{ .none = {} }) {
+        .url => |u| u,
+        else => return .{ .color = values.parseColor(r, c.dark, 0) orelse return null },
+    };
+    const hash = std.mem.indexOfScalar(u8, url, '#') orelse return null;
+    const other = try c.arena.create(Paint);
+    other.* = if (r.done()) .none else try paint(c, r) orelse return null;
+    if (other.* == .server) return null;
+    return .{ .server = .{ .id = url[hash + 1 ..], .fallback = other } };
 }
 
 /// A comma-separated value with one entry for each layer. A single entry stands alone.
@@ -967,7 +1064,7 @@ fn resetTo(o: *Out, props: []const Prop, g: Global) Allocator.Error!bool {
 }
 
 fn shorthand(o: *Out, name: []const u8, toks: []const Token) Allocator.Error!bool {
-    const Short = enum { margin, padding, inset, border, @"border-width", @"border-style", @"border-color", @"border-radius", @"border-top", @"border-right", @"border-bottom", @"border-left", @"border-inline", @"border-block", @"border-inline-start", @"border-inline-end", @"border-block-start", @"border-block-end", @"margin-inline", @"margin-block", @"padding-inline", @"padding-block", @"inset-inline", @"inset-block", @"border-spacing", overflow, background, @"background-position", @"mask-position", @"-webkit-mask-position", font, @"list-style", @"text-decoration", flex, @"flex-flow", gap, @"grid-gap", @"place-items", @"place-content", @"place-self", @"grid-template", grid, @"grid-area", @"grid-row", @"grid-column", clip, @"clip-path", mask, @"-webkit-mask", outline, all, @"white-space-collapse" };
+    const Short = enum { margin, padding, inset, border, @"border-width", @"border-style", @"border-color", @"border-radius", @"border-top", @"border-right", @"border-bottom", @"border-left", @"border-inline", @"border-block", @"border-inline-start", @"border-inline-end", @"border-block-start", @"border-block-end", @"margin-inline", @"margin-block", @"padding-inline", @"padding-block", @"inset-inline", @"inset-block", @"border-spacing", overflow, background, @"background-position", @"mask-position", @"-webkit-mask-position", font, @"list-style", @"text-decoration", flex, @"flex-flow", gap, @"grid-gap", @"place-items", @"place-content", @"place-self", @"grid-template", grid, @"grid-area", @"grid-row", @"grid-column", clip, @"clip-path", mask, @"-webkit-mask", marker, outline, all, @"white-space-collapse" };
     const s = std.meta.stringToEnum(Short, name) orelse return false;
     var r: Reader = .{ .toks = toks };
     const g = globalOf(toks);
@@ -1187,6 +1284,13 @@ fn shorthand(o: *Out, name: []const u8, toks: []const Token) Allocator.Error!boo
             try o.put(.clip_hidden, .{ .num = if (hides) 1 else 0 });
             try o.put(.clip_path, .{ .shape = found });
             return true;
+        },
+        .marker => {
+            for ([_]Prop{ .marker_start, .marker_mid, .marker_end }) |p| {
+                r.i = 0;
+                try o.put(p, if (g) |x| .{ .global = x } else try longhand(o.c, p, &r) orelse return false);
+            }
+            return g != null or r.done();
         },
         .mask, .@"-webkit-mask" => return background(o, toks, true),
         .outline, .@"white-space-collapse" => return true,

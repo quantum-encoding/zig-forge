@@ -3,6 +3,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const zr = @import("zraster");
+const Vector = @import("vector.zig").Vector;
 
 pub const limits = struct {
     /// Most pixels one picture may have, whatever its header claims: 40 megapixels.
@@ -14,22 +15,27 @@ pub const Error = error{ OutOfMemory, BadImage, TooLarge, Unsupported };
 
 /// Premultiplied pixels, ready to composite.
 pub const Image = struct {
+    /// The pixels; a single clear one for a drawing.
     surface: zr.Surface,
+    /// An SVG drawing, which has no pixels until its size on screen is known.
+    vector: ?*Vector = null,
 
     pub fn deinit(i: *Image, gpa: Allocator) void {
         i.surface.deinit(gpa);
+        if (i.vector) |v| v.destroy(gpa);
     }
 
     /// Natural size in CSS pixels.
     pub fn size(i: *const Image) [2]f32 {
+        if (i.vector) |v| return v.size;
         return .{ @floatFromInt(i.surface.width), @floatFromInt(i.surface.height) };
     }
 
     pub fn width(i: *const Image) u32 {
-        return i.surface.width;
+        return if (i.vector) |v| @intFromFloat(@ceil(v.size[0])) else i.surface.width;
     }
     pub fn height(i: *const Image) u32 {
-        return i.surface.height;
+        return if (i.vector) |v| @intFromFloat(@ceil(v.size[1])) else i.surface.height;
     }
 };
 

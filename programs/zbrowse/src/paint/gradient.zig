@@ -19,6 +19,8 @@ pub const Ramp = struct {
     n: usize = 0,
     repeating: bool = false,
     oklab: bool = false,
+    /// Colours are mixed apart from their alpha, as SVG has it, and joined after.
+    apart: bool = false,
     last: Color = .{},
 
     /// Add the next stop; places never run backwards.
@@ -39,7 +41,8 @@ pub const Ramp = struct {
     fn put(r: *Ramp, at: f32, c: [4]f32) void {
         if (r.n == max) return;
         r.at[r.n] = at;
-        r.color[r.n] = .{ c[3] * 255, c[0] * c[3] * 255, c[1] * c[3] * 255, c[2] * c[3] * 255 };
+        const k = if (r.apart) 1 else c[3];
+        r.color[r.n] = .{ c[3] * 255, c[0] * k * 255, c[1] * k * 255, c[2] * k * 255 };
         r.n += 1;
     }
 
@@ -83,6 +86,10 @@ pub const Ramp = struct {
         if (k + 1 < r.n and t > r.at[k]) {
             const f = (t - r.at[k]) / @max(1e-9, r.at[k + 1] - r.at[k]);
             c += (r.color[k + 1] - c) * @as(@Vector(4, f32), @splat(@min(f, 1)));
+        }
+        if (r.apart) {
+            const alpha = c[0] / 255;
+            c *= .{ 1, alpha, alpha, alpha };
         }
         const i: @Vector(4, u32) = @intFromFloat(@min(c + @as(@Vector(4, f32), @splat(0.5)), @as(@Vector(4, f32), @splat(255))));
         return zr.color.pack(@intCast(i[0]), @intCast(i[1]), @intCast(i[2]), @intCast(i[3]));
@@ -216,6 +223,12 @@ test "gradients at places worked out by hand" {
     // Fading to transparent keeps the hue: premultiplied half red.
     const fade = [_]Gradient.Stop{ .{ .color = red }, .{ .color = clear } };
     try testing.expectEqual([4]u8{ 128, 0, 0, 128 }, seen(&.{ .stops = &fade }, 10, 100, 5, 50));
+    // SVG mixes colour and alpha apart: half way from clear white to solid black is grey at half.
+    var apart: Ramp = .{ .apart = true };
+    apart.add(0, .{ .r = 255, .g = 255, .b = 255, .a = 0 });
+    apart.add(1, Color.black);
+    var h: usize = 0;
+    try testing.expectEqual(@as(u32, 0x80404040), apart.look(0.5, &h));
     // Red to blue in Oklab: the middle by CSS Color 4 is about rgb(140 83 162).
     const mid = seen(&.{ .oklab = true, .stops = &two }, 10, 100, 5, 50);
     for ([3]u8{ 140, 83, 162 }, mid[0..3]) |want, got| try testing.expect(@abs(@as(i32, want) - got) <= 2);

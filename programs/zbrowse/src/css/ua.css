@@ -91,3 +91,5 @@ details[open] > summary { list-style-type: disclosure-open }
 details:not([open]) > :not(summary) { display: none }
 progress, meter { display: inline-block; width: 10em; height: 1em; vertical-align: -0.2em; border: 1px solid GrayText }
 frameset, frame { display: block }
+
+svg, symbol, marker, pattern { overflow: hidden; }

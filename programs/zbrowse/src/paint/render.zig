@@ -9,12 +9,14 @@ const list = @import("list.zig");
 const text = @import("../text.zig");
 const values = @import("../css/values.zig");
 const props = @import("../css/props.zig");
+const css = @import("../css/style.zig");
 const dom = @import("../html/dom.zig");
 const image = @import("../image/image.zig");
 const effects = @import("../css/effects.zig");
 const path = @import("path.zig");
 const gradients = @import("gradient.zig");
 const layer = @import("layer.zig");
+const svg = @import("../svg.zig");
 const Matrix = effects.Matrix;
 const Color = values.Color;
 const Rect = zr.Rect;
@@ -55,25 +57,31 @@ pub const ScaledCache = struct {
     const Key = struct { src: usize, w: u32, h: u32 };
     map: std.AutoArrayHashMapUnmanaged(Key, zr.Surface) = .empty,
     pixels: u64 = 0,
+    /// Pictures written into SVG as `data:`.
+    embedded: svg.Embedded = .{},
     const max_pixels = 32_000_000;
 
     pub fn deinit(c: *ScaledCache, gpa: Allocator) void {
         c.clear(gpa);
         c.map.deinit(gpa);
+        c.embedded.deinit(gpa);
     }
 
     pub fn clear(c: *ScaledCache, gpa: Allocator) void {
         for (c.map.values()) |*s| s.deinit(gpa);
         c.map.clearRetainingCapacity();
+        c.embedded.clear(gpa);
         c.pixels = 0;
     }
 
-    fn get(c: *ScaledCache, gpa: Allocator, src: *const image.Image, w: u32, h: u32) ?zr.Surface {
-        const key: Key = .{ .src = @intFromPtr(src), .w = w, .h = h };
+    fn get(c: *ScaledCache, r: *Renderer, src: *const image.Image, w: u32, h: u32) ?zr.Surface {
+        const gpa = r.gpa;
+        const key: Key = .{ // The pixels stay put while the table that holds the pictures may move.
+            .src = @intFromPtr(src.surface.pixels.ptr), .w = w, .h = h };
         if (c.map.get(key)) |s| return s;
         const n = @as(u64, w) * h;
         if (c.pixels + n > max_pixels) c.clear(gpa);
-        var s = image.shrink(gpa, src.surface, w, h) catch return null;
+        var s = (if (src.vector) |v| v.draw(gpa, r.fonts, &r.raster, &c.embedded, w, h) else image.shrink(gpa, src.surface, w, h)) catch return null;
         c.map.put(gpa, key, s) catch {
             s.deinit(gpa);
             return null;
@@ -330,7 +338,7 @@ const Painter = struct {
             } else bends = m;
         }
         const flat = bends == null;
-        const effect = g.cut or g.round or g.shape != null or g.opacity < 1 or g.filters.len > 0 or g.meet != .over;
+        const effect = g.blend != .normal or g.cut or g.round or g.shape != null or g.opacity < 1 or g.filters.len > 0 or g.meet != .over;
         if (g.backdrop.len > 0 and flat) p.behind(g, space, under);
         if (flat and !effect) return p.enter(saved, space);
 
@@ -422,7 +430,7 @@ const Painter = struct {
             .drop => .drop,
         };
         const clip = top.under.intersect(top.canvas.clip);
-        if (top.through) |m| layer.layThrough(top.canvas.surface, clip, m, s, meet) else layer.lay(top.canvas.surface, clip, top.at[0], top.at[1], s, meet);
+        if (top.through) |m| layer.layThrough(top.canvas.surface, clip, m, s, meet) else if (g.blend != .normal) layer.layBlended(top.canvas.surface, clip, top.at[0], top.at[1], s, g.blend) else layer.lay(top.canvas.surface, clip, top.at[0], top.at[1], s, meet);
     }
 
     fn filter(p: *Painter, s: *zr.Surface, f: effects.Filter, current: Color) void {
@@ -599,6 +607,7 @@ const Painter = struct {
             .text => |*t| p.glyphs(i.rect, t, i.alpha, marks),
             .image => |m| p.rounded(i.rect, m.node, m.fit, m.radius, i.alpha),
             .checkbox => |c| p.checkbox(d, c.round, c.checked),
+            .svg => |x| p.svgPicture(i, x.node, x.style),
             .stencil => |*t| p.glyphs(i.rect, t, i.alpha, &.{}),
             .ring => |q| p.ring(d, q.hole, q.radius, pixel(q.color, i.alpha)),
             .hit, .push, .pop => {},
@@ -935,8 +944,9 @@ const Painter = struct {
     fn picture(p: *Painter, r: list.Rect, node: dom.NodeId, fit: props.Kw, alpha: f32) void {
         const pics = p.r.pictures orelse return;
         const img = pics.by_node(pics.ctx, node) orelse return;
-        const iw: f32 = @floatFromInt(img.width());
-        const ih: f32 = @floatFromInt(img.height());
+        const natural = img.size();
+        const iw = @max(1e-3, natural[0]);
+        const ih = @max(1e-3, natural[1]);
         var at = r;
         const k: f32 = switch (fit) {
             .contain => @min(r.w / iw, r.h / ih),
@@ -952,13 +962,51 @@ const Painter = struct {
         p.drawImage(img, p.device(at), alpha);
     }
 
+    fn svgPicture(p: *Painter, i: *const list.Item, node: dom.NodeId, style: *const css.Style) void {
+        const doc = p.l.doc orelse return;
+        const styles = p.l.styles orelse return;
+        const k = p.space.scale;
+        const x = (i.rect.x - p.ox) * k + p.space.corner[0];
+        const y = (i.rect.y - p.oy) * k + p.space.corner[1];
+        var clip = p.canvas.clip;
+        if (style.overflow_x != .visible) clip = clip.intersect(p.device(i.rect));
+        const src: svg.Source = .{ .doc = doc, .styles = styles };
+        const size = [2]f32{ i.rect.w, i.rect.h };
+        if (!p.v.invert) return svg.draw(p.r.gpa, src, p.r.fonts, &p.r.raster, &p.r.scaled.embedded, node, style, p.canvas.surface, clip, .{ k, 0, 0, k, x, y }, size);
+        // Turned dark like the page around it.
+        const a = p.aside(i.rect) orelse return;
+        svg.draw(p.r.gpa, src, p.r.fonts, &p.r.raster, &p.r.scaled.embedded, node, style, a.surface, a.surface.bounds(), .{ k, 0, 0, k, x - @as(f32, @floatFromInt(a.at.x)), y - @as(f32, @floatFromInt(a.at.y)) }, size);
+        darkenLayer(a.surface);
+        p.settle(a);
+    }
+
+    fn darkenLayer(s: zr.Surface) void {
+        var last: zr.Pixel = 0;
+        var out: zr.Pixel = 0;
+        for (s.pixels) |*q| {
+            if (q.* == 0) continue;
+            if (q.* != last) {
+                last = q.*;
+                const c = zr.color.unpremultiply(last);
+                out = pixel(darken(.{ .r = c[0], .g = c[1], .b = c[2], .a = zr.color.alpha(last) }, .line), 1);
+            }
+            q.* = out;
+        }
+    }
+
     fn drawImage(p: *Painter, img: *const image.Image, d: Rect, alpha: f32) void {
         if (d.isEmpty() or d.intersect(p.canvas.clip).isEmpty()) return;
         var src = img.surface;
         const w: u32 = @intCast(d.w);
         const h: u32 = @intCast(d.h);
-        if (w <= src.width and h <= src.height and (w < src.width or h < src.height)) {
-            if (p.r.scaled.get(p.r.gpa, img, w, h)) |s| src = s;
+        if (img.vector != null) {
+            // Past any screen's size a drawing is stretched rather than drawn in full.
+            const k = @min(1, 4096 / @as(f32, @floatFromInt(@max(w, h))));
+            const dw: u32 = @max(1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(w)) * k)));
+            const dh: u32 = @max(1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(h)) * k)));
+            src = p.r.scaled.get(p.r, img, dw, dh) orelse return;
+        } else if (w <= src.width and h <= src.height and (w < src.width or h < src.height)) {
+            if (p.r.scaled.get(p.r, img, w, h)) |s| src = s;
         }
         if (alpha < 0.999) return p.faded(src, d, alpha);
         if (src.width == w and src.height == h) return p.canvas.blit(d.x, d.y, src, src.bounds());

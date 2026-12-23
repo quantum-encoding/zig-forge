@@ -98,6 +98,7 @@ pub const Group = struct {
     /// `currentcolor` in a drop shadow.
     current: Color = .{},
     meet: Meet = .over,
+    blend: effects.Blend = .normal,
 
     pub const Meet = enum { over, keep, drop };
 };
@@ -119,6 +120,8 @@ pub const Item = struct {
         /// Letters that are a shape, not words of the page: a text shadow, or a cut-out.
         stencil: Text,
         image: struct { node: dom.NodeId, fit: props.Kw, radius: Radii },
+        /// An `svg` element of the page.
+        svg: struct { node: dom.NodeId, style: *const Style },
         checkbox: struct { round: bool, checked: bool },
         /// Nothing to draw; a link's box, for the mouse.
         hit,
@@ -184,6 +187,9 @@ pub const List = struct {
     height: f32 = 0,
     /// The page's background, behind everything.
     canvas: Color = Color.transparent,
+    /// The page itself, for the pictures written into it.
+    doc: ?*const dom.Document = null,
+    styles: ?*const css.Styles = null,
     canvas_images: []const *const Background = &.{},
 
     /// An item's opacity with that of the groups around it.
@@ -249,7 +255,7 @@ const Builder = struct {
     fn pop(b: *Builder, o: Opened) Allocator.Error!void {
         const g = &b.groups.items[o.group];
         b.group = g.parent;
-        const plain = g.matrix == null and !g.cut and !g.round and g.shape == null and g.filters.len == 0 and g.backdrop.len == 0 and g.meet == .over;
+        const plain = g.matrix == null and g.blend == .normal and !g.cut and !g.round and g.shape == null and g.filters.len == 0 and g.backdrop.len == 0 and g.meet == .over;
         const inside = b.items.items.len - o.item - 1;
         if (plain and inside <= 1) {
             // One thing alone fades without a layer. The group stays, holding nothing.
@@ -564,6 +570,7 @@ const Builder = struct {
             .matrix = if (s.transform) |t| t.matrix(x, y, r.w, r.h) else null,
             .opacity = s.opacity,
             .cut = s.masks.len > 0,
+            .blend = s.blend,
             .filters = s.filters,
             .backdrop = s.backdrop,
             .current = s.color,
@@ -933,6 +940,7 @@ const Builder = struct {
         };
         if (r.w <= 0 or r.h <= 0) return;
         const e = b.doc.get(n.node);
+        if (e.ns == .svg) return b.add(r, .{ .svg = .{ .node = n.node, .style = n.style } }, n.node);
         if (e.ns != .html) return;
         if (e.tag == .input) {
             const kind = b.doc.attr(n.node, "type") orelse "";

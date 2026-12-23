@@ -8,6 +8,7 @@
 | `css-parsing-tests` | CSS tokenizer, colour and An+B tests | https://github.com/SimonSapin/css-parsing-tests, commit `203ce36bffd617db7f118c551e32794561fb273d` | CC0, `css-parsing-tests/LICENSE` |
 | `images/pngsuite` | PNG files, valid and damaged | http://www.schaik.com/pngsuite/ (2017jul19) | free use, `images/pngsuite/LICENSE` |
 | `images` | JPEG and GIF files, and what Pillow decodes from all of them | `tools/gen_image_anchors.py` | ours |
+| `resvg` | SVG files and what they should look like; `known.txt` lists those we draw differently and why | https://github.com/linebender/resvg, tag `v0.45.1`, `crates/resvg/tests/tests` | MIT, `resvg/LICENSE-MIT` |
 | `agent` | small made-up sites for the headless commands: planted faults, their repaired twin, a script-built page, hostile text | written for these tests | ours |
 | `pages` | made-up pages for the golden pictures | written for these tests | ours |
 | `pages/tailwind.html` | a made-up page with the style sheet Tailwind CSS 4.3.5 and its typography plugin generate for it | `npx @tailwindcss/cli` | page ours; sheet MIT, https://tailwindcss.com |

@@ -21,6 +21,9 @@ pub const Rule = enum { non_zero, even_odd };
 pub const Cap = enum { butt, round, square };
 pub const Join = enum { miter, round, bevel };
 
+/// A corner of the outline as written, with the ways the line comes in and goes out.
+pub const Knot = struct { at: Point, in: ?Point = null, out: ?Point = null };
+
 pub const Pen = struct {
     width: f32 = 1,
     cap: Cap = .butt,
@@ -39,17 +42,23 @@ pub const Path = struct {
     start: Point = .{ 0, 0 },
     at: Point = .{ 0, 0 },
     open: bool = false,
+    /// Corners, kept only when `track` is set.
+    knots: std.ArrayList(Knot) = .empty,
+    track: bool = false,
+    first_knot: usize = 0,
 
     pub const End = struct { at: u32, closed: bool };
 
     pub fn deinit(p: *Path, gpa: Allocator) void {
         p.points.deinit(gpa);
         p.ends.deinit(gpa);
+        p.knots.deinit(gpa);
     }
 
     pub fn clear(p: *Path) void {
         p.points.clearRetainingCapacity();
         p.ends.clearRetainingCapacity();
+        p.knots.clearRetainingCapacity();
         p.open = false;
         p.start = .{ 0, 0 };
         p.at = .{ 0, 0 };
@@ -70,6 +79,33 @@ pub const Path = struct {
         try p.finish(gpa, false);
         p.start = sane(q);
         p.at = p.start;
+        if (p.track) {
+            p.first_knot = p.knots.items.len;
+            try p.knots.append(gpa, .{ .at = p.start });
+        }
+    }
+
+    /// Note the corner at the end of a piece whose points start at `from`.
+    fn corner(p: *Path, gpa: Allocator, from: usize) Allocator.Error!void {
+        if (!p.track or from == 0 or from >= p.points.items.len) return;
+        const q = p.points.items[from - 1 ..];
+        var out: ?Point = null;
+        for (q[1..]) |x| if (!near(x, q[0])) {
+            out = .{ x[0] - q[0][0], x[1] - q[0][1] };
+            break;
+        };
+        const last = q[q.len - 1];
+        var in: ?Point = null;
+        var i = q.len - 1;
+        while (i > 0) {
+            i -= 1;
+            if (!near(q[i], last)) {
+                in = .{ last[0] - q[i][0], last[1] - q[i][1] };
+                break;
+            }
+        }
+        if (p.knots.items.len > 0) p.knots.items[p.knots.items.len - 1].out = out;
+        try p.knots.append(gpa, .{ .at = last, .in = in });
     }
 
     fn begin(p: *Path, gpa: Allocator) Allocator.Error!void {
@@ -80,8 +116,10 @@ pub const Path = struct {
 
     pub fn lineTo(p: *Path, gpa: Allocator, q: Point) Allocator.Error!void {
         try p.begin(gpa);
+        const from = p.points.items.len;
         p.at = sane(q);
         try p.push(gpa, p.at);
+        try p.corner(gpa, from);
     }
 
     pub fn quadTo(p: *Path, gpa: Allocator, c: Point, q: Point) Allocator.Error!void {
@@ -92,6 +130,7 @@ pub const Path = struct {
 
     pub fn cubicTo(p: *Path, gpa: Allocator, c1_in: Point, c2_in: Point, q_in: Point) Allocator.Error!void {
         try p.begin(gpa);
+        const from = p.points.items.len;
         const a = p.at;
         const c1 = sane(c1_in);
         const c2 = sane(c2_in);
@@ -108,6 +147,7 @@ pub const Path = struct {
         }
         p.at = q;
         try p.push(gpa, q);
+        try p.corner(gpa, from);
     }
 
     /// An elliptical arc as SVG paths write it (SVG 2, appendix B.2).
@@ -137,24 +177,36 @@ pub const Path = struct {
         const cy1 = -k * ry * x / rx;
         const cx = cs * cx1 - sn * cy1 + (a[0] + q[0]) / 2;
         const cy = sn * cx1 + cs * cy1 + (a[1] + q[1]) / 2;
-        const from = std.math.atan2((y - cy1) / ry, (x - cx1) / rx);
-        var sweep_angle = std.math.atan2((-y - cy1) / ry, (-x - cx1) / rx) - from;
+        const turn_from = std.math.atan2((y - cy1) / ry, (x - cx1) / rx);
+        var sweep_angle = std.math.atan2((-y - cy1) / ry, (-x - cx1) / rx) - turn_from;
         if (sweep and sweep_angle < 0) sweep_angle += 2 * std.math.pi;
         if (!sweep and sweep_angle > 0) sweep_angle -= 2 * std.math.pi;
         try p.begin(gpa);
+        const from = p.points.items.len;
         const n = steps(@max(rx, ry), @abs(sweep_angle), p.tolerance);
         for (1..n) |i| {
-            const t = from + sweep_angle * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(n));
+            const t = turn_from + sweep_angle * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(n));
             const ex = rx * @cos(t);
             const ey = ry * @sin(t);
             try p.push(gpa, .{ cx + cs * ex - sn * ey, cy + sn * ex + cs * ey });
         }
         p.at = q;
         try p.push(gpa, q);
+        try p.corner(gpa, from);
     }
 
     pub fn close(p: *Path, gpa: Allocator) Allocator.Error!void {
         try p.begin(gpa);
+        if (p.track and p.knots.items.len > p.first_knot) {
+            const k = p.knots.items;
+            const last = &k[k.len - 1];
+            const first = &k[p.first_knot];
+            // The closing line, or the way the last piece came in when it is already there.
+            const way: ?Point = if (near(p.at, p.start)) last.in else .{ p.start[0] - p.at[0], p.start[1] - p.at[1] };
+            if (!near(p.at, p.start)) last.out = way;
+            first.in = way;
+            try p.knots.append(gpa, .{ .at = p.start, .in = way, .out = k[p.first_knot].out });
+        }
         try p.finish(gpa, true);
         p.at = p.start;
     }
@@ -184,8 +236,7 @@ pub const Path = struct {
     pub fn ellipse(p: *Path, gpa: Allocator, cx: f32, cy: f32, rx: f32, ry: f32) Allocator.Error!void {
         if (!(rx > 0) or !(ry > 0)) return;
         try p.moveTo(gpa, .{ cx + rx, cy });
-        try p.arcTo(gpa, rx, ry, 0, false, true, .{ cx - rx, cy });
-        try p.arcTo(gpa, rx, ry, 0, false, true, .{ cx + rx, cy });
+        for ([4]Point{ .{ cx, cy + ry }, .{ cx - rx, cy }, .{ cx, cy - ry }, .{ cx + rx, cy } }) |q| try p.arcTo(gpa, rx, ry, 0, false, true, q);
         try p.close(gpa);
     }
 
@@ -348,7 +399,8 @@ const Stroker = struct {
         var left = @mod(s.pen.dash_offset, round_);
         if (!std.math.isFinite(left)) left = 0;
         var i: usize = 0;
-        while (left >= s.pen.dash[i % n]) : (i += 1) {
+        // A dash of no length still shows its caps, so one at the very start is kept.
+        while (left > 0 and left >= s.pen.dash[i % n]) : (i += 1) {
             left -= s.pen.dash[i % n];
             if (i > 4 * n) break;
         }

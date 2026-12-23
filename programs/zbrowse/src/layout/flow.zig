@@ -359,6 +359,10 @@ pub const Flow = struct {
         } else if (sh != null and ratio > 0) {
             w = inner(sh.?, fy, s.border_box) * ratio;
             w_auto = true;
+        } else if (base > fx and natural != null and f.isUnsized(b.node)) {
+            // A picture that knows its shape but not its size takes the room there is.
+            w = base - fx;
+            w_auto = true;
         } else {
             w = if (natural) |n| n[0] else 0;
             w_auto = true;
@@ -397,6 +401,10 @@ pub const Flow = struct {
         const w = attrNumber(f.doc.attr(node, "width")) orelse return null;
         const h = attrNumber(f.doc.attr(node, "height")) orelse return null;
         return .{ w, h };
+    }
+
+    fn isUnsized(f: *const Flow, node: dom.NodeId) bool {
+        return node != dom.none and f.doc.get(node).ns == .svg and attrNumber(f.doc.attr(node, "width")) == null and attrNumber(f.doc.attr(node, "height")) == null;
     }
 
     fn svgSize(doc: *const dom.Document, node: dom.NodeId) ?[2]f32 {

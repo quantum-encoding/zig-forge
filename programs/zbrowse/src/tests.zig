@@ -17,6 +17,7 @@ test {
     _ = @import("ui/field.zig");
     _ = @import("ui/pages.zig");
     _ = fetch;
+    _ = @import("svg_tests.zig");
     _ = agent;
     _ = @import("agent/describe.zig");
     _ = @import("agent/compare.zig");
@@ -49,7 +50,7 @@ test "headless: only the origin named may be local" {
     }
 }
 
-const page_files = [_][]const u8{ "article", "tables", "broken", "effects", "tailwind" };
+const page_files = [_][]const u8{ "article", "tables", "broken", "effects", "tailwind", "svg" };
 
 fn readPage(a: std.mem.Allocator, name: []const u8) ![]u8 {
     var b: [100]u8 = undefined;
@@ -75,7 +76,7 @@ fn scene(comptime name: []const u8, comptime scale: f32, comptime dark: bool) ha
 }
 
 test "golden pictures" {
-    const scenes = [_]harness.Scene{ scene("article", 1, false), scene("article", 2, false), scene("article", 1, true), scene("tables", 1, false), scene("broken", 1, false), scene("effects", 1, false), scene("effects", 2, false), scene("tailwind", 1, false) };
+    const scenes = [_]harness.Scene{ scene("article", 1, false), scene("article", 2, false), scene("article", 1, true), scene("tables", 1, false), scene("broken", 1, false), scene("effects", 1, false), scene("effects", 2, false), scene("tailwind", 1, false), scene("svg", 1, false), scene("svg", 1, true) };
     try harness.check(testing.allocator, &scenes, @import("goldens").manifest, options.update_goldens, "goldens");
 }
 
