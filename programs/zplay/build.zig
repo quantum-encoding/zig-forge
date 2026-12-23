@@ -41,8 +41,11 @@ fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: Optimize, p
     const m = if (public) b.addModule("zplay", o) else b.createModule(o);
     const zraster = b.dependency("zraster", .{ .target = target, .optimize = optimize }).module("zraster");
     m.addImport("zraster", zraster);
-    // The browser's picture decoders, by themselves: they need only zraster.
-    const picture = b.createModule(.{ .root_source_file = b.path("../zbrowse/src/image/decode.zig"), .target = target, .optimize = optimize });
+    // The browser's PNG and JPEG decoders, which need only zraster, without its other formats.
+    const files = b.addWriteFiles();
+    _ = files.addCopyFile(b.path("src/picture/image.zig"), "image.zig");
+    inline for (.{ "png.zig", "jpeg.zig" }) |f| _ = files.addCopyFile(b.path("../zbrowse/src/image/" ++ f), f);
+    const picture = b.createModule(.{ .root_source_file = files.addCopyFile(b.path("src/picture/picture.zig"), "picture.zig"), .target = target, .optimize = optimize });
     picture.addImport("zraster", zraster);
     m.addImport("picture", picture);
     const zfont = b.dependency("zfont", .{ .target = target, .optimize = optimize });
