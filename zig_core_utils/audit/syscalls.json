@@ -37,6 +37,113 @@
   ],
   "cases": 43
  },
+ "zchgrp": {
+  "syscalls": {
+   "arch_prctl": [],
+   "close": [],
+   "exit_group": [],
+   "fchown": [
+    "EPERM"
+   ],
+   "fchownat": [
+    "ENOENT",
+    "EPERM"
+   ],
+   "getdents64": [
+    "ENOENT"
+   ],
+   "mmap": [],
+   "openat": [
+    "EACCES"
+   ],
+   "prlimit64": [],
+   "read": [],
+   "statx": [
+    "ENOENT",
+    "ENOTDIR"
+   ],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/etc/group",
+   "/etc/passwd"
+  ],
+  "cases": 89
+ },
+ "zchmod": {
+  "syscalls": {
+   "arch_prctl": [],
+   "close": [],
+   "exit_group": [],
+   "fchmodat": [
+    "EPERM"
+   ],
+   "fchmodat2": [
+    "ENOENT",
+    "EOPNOTSUPP"
+   ],
+   "getdents64": [
+    "ENOENT"
+   ],
+   "mmap": [],
+   "openat": [
+    "EACCES",
+    "ENOENT"
+   ],
+   "prlimit64": [],
+   "statx": [
+    "EACCES",
+    "ENOENT",
+    "ENOTDIR"
+   ],
+   "umask": [],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/etc/group",
+   "/etc/passwd"
+  ],
+  "cases": 156
+ },
+ "zchown": {
+  "syscalls": {
+   "arch_prctl": [],
+   "close": [],
+   "exit_group": [],
+   "fchown": [
+    "EPERM"
+   ],
+   "fchownat": [
+    "ENOENT",
+    "EPERM"
+   ],
+   "getdents64": [
+    "ENOENT"
+   ],
+   "mmap": [],
+   "openat": [
+    "EACCES"
+   ],
+   "prlimit64": [],
+   "read": [],
+   "statx": [
+    "ENOENT",
+    "ENOTDIR"
+   ],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/etc/group",
+   "/etc/passwd"
+  ],
+  "cases": 130
+ },
  "zcp": {
   "syscalls": {
    "close": [],

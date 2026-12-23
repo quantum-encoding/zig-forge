@@ -2,10 +2,10 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 17,
+  "converted": 20,
   "text": 26,
   "pattern": 15,
-  "files": 28,
+  "files": 25,
   "system": 37,
   "decide": 9
  },
@@ -383,32 +383,34 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "15/15 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 37,
-     "pass": 33,
-     "stderr_only": 1,
-     "fail": 3,
+     "cases": 89,
+     "pass": 89,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 37,
-     "pass": 22,
-     "stderr_only": 1,
-     "fail": 14,
+     "cases": 89,
+     "pass": 89,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "as zchown"
+   ]
   },
   {
    "tool": "zchmod",
@@ -418,30 +420,30 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "5/5 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 70,
-     "pass": 47,
-     "stderr_only": 4,
-     "fail": 19,
+     "cases": 156,
+     "pass": 156,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 70,
-     "pass": 21,
-     "stderr_only": 4,
-     "fail": 45,
+     "cases": 156,
+     "pass": 156,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -453,32 +455,35 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "9/9 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 52,
-     "pass": 29,
-     "stderr_only": 7,
-     "fail": 16,
+     "cases": 130,
+     "pass": 130,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 52,
-     "pass": 25,
-     "stderr_only": 7,
-     "fail": 20,
+     "cases": 130,
+     "pass": 130,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "only /etc/passwd and /etc/group are consulted on Linux",
+    "-v on a dangling link leaves out the old owner, for which GNU prints random numbers"
+   ]
   },
   {
    "tool": "zchroot",

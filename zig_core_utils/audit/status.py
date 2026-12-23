@@ -48,6 +48,9 @@ GAPS = {
     "zsort": ["compares bytes, as in the C locale", "--debug does not mark keys", "--compress-program is ignored"],
     "zps": ["needs /proc", "no thread listing and no signal format", "-H and --forest order trees by pid"],
     "zfind": ["-context is missing"],
+    "zchown": ["only /etc/passwd and /etc/group are consulted on Linux",
+               "-v on a dangling link leaves out the old owner, for which GNU prints random numbers"],
+    "zchgrp": ["as zchown"],
 }
 MARK = "Written by ../lib/convert-build.sh"
 
