@@ -421,6 +421,9 @@ pub const Copier = struct {
             const no: ?sys.Error = if (d.isDir() and !isEmpty(dst)) error.ENOTEMPTY else if (sys.access(sys.cwd, parent, .{ .w = true, .x = true })) |_| null else |e| e;
             if (no) |e| return c.failed(e, blocked, .{ core.qa(src), core.qa(dst) });
         }
+        // A folder that cannot be opened cannot be flushed, so better know it now.
+        if (sys.open(parent, .{ .directory = true })) |d| sys.close(d) else |e|
+            return c.failed(e, "cannot open {f}, which a move from another file system needs", .{core.qa(parent)});
         var r: [8]u8 = undefined;
         sys.random(&r) catch |e| return c.failed(e, "cannot choose a temporary name", .{});
         const temp = core.join(parent, std.fmt.allocPrint(core.arena, ".{s}-{x}", .{ core.name, std.mem.readInt(u64, &r, .little) }) catch core.oom());

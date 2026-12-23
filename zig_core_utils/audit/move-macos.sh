@@ -3,19 +3,21 @@
 #
 # DIR has zmv, zcp and zinstall. Each check moves files made for it between small disk
 # images, all in a new folder under WORK (by default the temporary folder), which is
-# left there with 2 to 3 GB in it, so remove old ones. The status is the number of failed checks.
+# left there with 3 to 5 GB in it, so remove old ones. The status is the number of failed checks.
 P=$(cd "$1" && pwd -P) || exit 99
 R=$(mktemp -d "${2:-${TMPDIR:-/tmp}}/zmv-check-XXXXXX") && R=$(cd "$R" && pwd -P) || exit 99
 mkdir -p "$R"/m/{ap,cs,sm,ex,hf} && cd "$R" || exit 99
 bad=0
 mk() { hdiutil create -quiet -size $2 -fs "$3" -volname zt$1 $R/$1.dmg && hdiutil attach -quiet -nobrowse -mountpoint $R/m/$1 $R/$1.dmg; }
-mk ap 1500m APFS; mk cs 100m "Case-sensitive APFS"; mk sm 60m APFS; mk ex 60m ExFAT; mk hf 60m HFS+
+mk ap 2500m APFS; mk cs 100m "Case-sensitive APFS"; mk sm 60m APFS; mk ex 60m ExFAT; mk hf 60m HFS+
 trap 'cd /; for i in ap cs sm ex hf; do hdiutil detach -quiet $R/m/$i || hdiutil detach -quiet -force $R/m/$i; done' EXIT
 ok() { if eval "$2"; then echo "ok   $1"; else echo "BAD  $1"; bad=$((bad + 1)); fi; }
 # 1 changes during the move
 mkdir s; echo old > s/edited; echo old > s/replaced; mkfile 700m s/zbig; $P/zmv s m/ap/ 2>e1 & p=$!; sleep 0.4; echo new >> s/edited; echo new > s/r2; mv -f s/r2 s/replaced; echo new > s/third; wait $p; r=$?
 ok "1 edited, replaced and new files survive (exit $r)" '[ $r != 0 ] && grep -q new s/edited s/replaced && grep -q new s/third && [ "$(cat s/replaced)" = new ]'
 sed 's/^/     /' e1 | head -5
+for k in tag acl; do mkdir s$k; echo a > s$k/a; mkfile 500m s$k/z; $P/zmv s$k m/ap/ 2>/dev/null & p=$!; sleep 0.3; [ $k = tag ] && xattr -w user.late 1 s$k/a || chmod +a "guest deny read" s$k/a; kill -0 $p || echo "     too late"; wait $p; r=$?; ok "1 $k added during a move (exit $r)" '[ $r != 0 -a -e s$k/a ]'; done
+mkdir m/ap/nolist; chmod 300 m/ap/nolist; echo a > nl; $P/zmv nl m/ap/nolist/ 2>/dev/null; r=$?; chmod 700 m/ap/nolist; ok "a folder that cannot be flushed (exit $r)" '[ $r != 0 -a -e nl -a -z "$(ls -A m/ap/nolist)" ]'
 # 2 names differing in case, 3 through a link
 mkdir m/cs/t; echo A > m/cs/t/Makefile; echo B > m/cs/t/makefile; $P/zmv m/cs/t m/hf/t 2>e2; r=$?
 ok "2 zmv keeps both case variants (exit $r)" '[ $r != 0 ] && [ "$(cat m/cs/t/Makefile m/cs/t/makefile | sort | tr -d "\n")" = AB ]'

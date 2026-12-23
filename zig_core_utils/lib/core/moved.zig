@@ -28,6 +28,8 @@ pub const Moved = struct {
     touched: std.AutoHashMapUnmanaged(Id, void) = .empty,
     /// Files whose last name went. Their numbers may come back for others.
     gone: std.ArrayListUnmanaged(Id) = .empty,
+    /// Whether the originals are on a file system that numbers files afresh.
+    renumbers: ?bool = null,
 
     pub const Finding = enum { copied, new, changed };
 
@@ -49,8 +51,11 @@ pub const Moved = struct {
             if (!quiet or !unchanged(i.st, st)) return .changed;
             return if (!i.recent or alike(dir, name, st, i.dst)) .copied else .changed;
         }
-        // Some file systems, such as FAT, number a file afresh when it is looked up.
-        return if (unchanged(i.st, st) and alike(dir, name, st, i.dst)) .copied else .changed;
+        // FAT gives a file a new number when it is looked up again. Elsewhere this is
+        // another file. It can be the copy itself, with the original's contents, if
+        // both names lead to one place, as through an overlay.
+        if (m.renumbers == null) m.renumbers = renumbersAt(path);
+        return if (m.renumbers.? and unchanged(i.st, st) and alike(dir, name, st, i.dst)) .copied else .changed;
     }
 
     pub fn removed(m: *Moved, st: Stat) void {
@@ -60,6 +65,15 @@ pub const Moved = struct {
             m.touched.put(core.arena, idOf(st), {}) catch core.oom();
     }
 };
+
+fn renumbersAt(path: []const u8) bool {
+    const t = std.mem.trimEnd(u8, path, "/");
+    const k = std.mem.lastIndexOfScalar(u8, t, '/');
+    const i = sys.fsInfo(if (k) |x| t[0 .. x + 1] else ".") catch return false;
+    if (sys.is_linux) return i.type == 0x4d44 or i.type == 0x2011bab0;
+    const name = std.mem.sliceTo(&i.type_name, 0);
+    return std.mem.eql(u8, name, "msdos") or std.mem.eql(u8, name, "exfat");
+}
 
 /// Remove `name`, which `check` has just found to be what was copied. Between a look
 /// and a removal others may put a new file there, so it first gets a name nobody
@@ -199,6 +213,10 @@ test "a move removes only what it copied" {
 
     const dir = try sys.openAt(sys.cwd, src, .{ .directory = true });
     defer sys.close(dir);
+    // A new number means another file, whatever is in it, except on FAT.
+    const st0 = try sys.statAt(dir, "renumbered", .nofollow);
+    try std.testing.expectEqual(.changed, m.check(dir, "renumbered", core.join(src, "renumbered"), st0));
+    m.renumbers = true;
     const want = [_]struct { []const u8, Moved.Finding }{
         .{ "same", .copied },    .{ "renumbered", .copied }, .{ "one", .copied }, .{ "two", .copied },
         .{ "edited", .changed }, .{ "replaced", .changed },  .{ "third", .new },
