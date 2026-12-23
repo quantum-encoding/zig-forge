@@ -54,6 +54,8 @@ pub const Rules = struct {
     imports: std.ArrayList(Import) = .empty,
     layers: std.ArrayList([]const u8) = .empty,
     order: u32 = 0,
+    /// A rule set `color-scheme` to something with `dark` in it.
+    dark_scheme: bool = false,
 
     pub fn init(arena: Allocator, gpa: Allocator, env: Env) Rules {
         return .{ .arena = arena, .gpa = gpa, .env = env };
@@ -269,6 +271,12 @@ const Parser = struct {
             .bad_string, .bad_url => return,
             else => {},
         };
+        if (eq(name, "color-scheme")) {
+            for (v) |t| if (t.isIdent("dark")) {
+                p.rules.dark_scheme = true;
+            };
+            return;
+        }
         var c = p.ctx();
         c.unitless = p.quirks and quirkyLength(name);
         _ = try props.parse(c, name, v, important, out);

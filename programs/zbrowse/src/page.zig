@@ -1,0 +1,441 @@
+//! A page: bytes in, a display list out. It never fetches anything itself; it says which
+//! style sheets and pictures it wants, and is laid out again as they arrive.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const dom = @import("html/dom.zig");
+const parser = @import("html/parser.zig");
+const charset = @import("charset.zig");
+const url_mod = @import("url.zig");
+const sheet = @import("css/sheet.zig");
+const css = @import("css/style.zig");
+const box = @import("layout/box.zig");
+const flow = @import("layout/flow.zig");
+const list = @import("paint/list.zig");
+const render = @import("paint/render.zig");
+const text = @import("text.zig");
+const image = @import("image/image.zig");
+const Url = url_mod.Url;
+
+pub const limits = struct {
+    pub const max_nodes = 400_000;
+    pub const max_sheets = 64;
+    pub const max_images = 400;
+    /// Bytes of style sheets, all told.
+    pub const max_css = 12 << 20;
+};
+
+pub const Want = struct {
+    pub const Kind = enum { sheet, image };
+    kind: Kind,
+    /// Resolved address, without fragment.
+    url: []const u8,
+    /// Which sheet slot the text goes into.
+    slot: usize = 0,
+};
+
+const Sheet = struct {
+    /// Text of the sheet, once here; empty when it failed.
+    text: ?[]const u8 = null,
+    base: *const Url,
+    media: []const u8 = "",
+    /// Sheets this one imports, already given slots; filled in as it is parsed.
+    imports_known: bool = false,
+    imports: []const Import = &.{},
+    depth: u8 = 0,
+
+    const Import = struct { slot: usize, layer_anon: bool };
+};
+
+pub const Options = struct {
+    width: f32 = 1000,
+    height: f32 = 700,
+    density: f32 = 1,
+    dark: bool = false,
+};
+
+pub const Page = struct {
+    gpa: Allocator,
+    /// The document and what never changes.
+    arena: std.heap.ArenaAllocator,
+    /// Styles, boxes and the display list: replaced by each layout.
+    view: std.heap.ArenaAllocator,
+    fonts: *text.Fonts,
+    url: Url,
+    /// `<base href>`, or the page's own address.
+    base: Url,
+    doc: dom.Document,
+    title: []const u8 = "",
+    encoding: []const u8,
+    unsupported_encoding: ?[]const u8 = null,
+    sheets: std.ArrayList(Sheet) = .empty,
+    /// Sheets in document order.
+    order: std.ArrayList(usize) = .empty,
+    /// Pictures by address; null while (or because) there is none.
+    images: std.StringArrayHashMapUnmanaged(?image.Image) = .empty,
+    node_images: std.AutoHashMapUnmanaged(dom.NodeId, []const u8) = .empty,
+    wants: std.ArrayList(Want) = .empty,
+    css_bytes: usize = 0,
+    has_script: bool = false,
+    /// The page says it has a dark style.
+    declares_dark: bool = false,
+    options: Options = .{},
+    tree: box.Tree = undefined,
+    display: list.List = .{},
+    /// The page came out light in dark mode, so its colours are turned dark when drawn.
+    invert: bool = false,
+
+    /// Parse a page. `url` is where it came from, after redirects.
+    pub fn init(gpa: Allocator, fonts: *text.Fonts, url: []const u8, bytes: []const u8, content_type: ?[]const u8) !*Page {
+        const p = try gpa.create(Page);
+        errdefer gpa.destroy(p);
+        p.* = .{ .gpa = gpa, .arena = .init(gpa), .view = .init(gpa), .fonts = fonts, .url = undefined, .base = undefined, .doc = undefined, .encoding = "utf-8" };
+        errdefer p.arena.deinit();
+        const a = p.arena.allocator();
+        p.url = try url_mod.parse(a, url, null);
+        const decoded = try charset.decodeHtml(gpa, bytes, content_type);
+        defer gpa.free(decoded.text);
+        p.encoding = decoded.encoding;
+        p.unsupported_encoding = decoded.unsupported;
+        // Tags and attributes are copied into the arena; the text itself is let go.
+        p.doc = try parser.parse(a, gpa, decoded.text, .{ .max_nodes = limits.max_nodes });
+        p.base = p.url;
+        try p.scan();
+        return p;
+    }
+
+    pub fn deinit(p: *Page) void {
+        for (p.images.values()) |*i| if (i.*) |*x| x.deinit(p.gpa);
+        p.view.deinit();
+        p.arena.deinit();
+        const gpa = p.gpa;
+        gpa.destroy(p);
+    }
+
+    /// Whether page text may name `u` as something to load or open.
+    pub fn allowed(p: *const Page, u: *const Url) bool {
+        _ = p;
+        return u.isHttp() and u.host != null and u.host.?.len > 0;
+    }
+
+    /// Resolve an address written in the page. Null when it is not one the web may use here:
+    /// only http and https are, so never `file:`, `javascript:` or `data:`.
+    pub fn resolve(p: *Page, href: []const u8, base: *const Url) !?Url {
+        const u = url_mod.parse(p.arena.allocator(), href, base) catch |e| switch (e) {
+            error.InvalidUrl => return null,
+            error.OutOfMemory => return error.OutOfMemory,
+        };
+        return if (p.allowed(&u)) u else null;
+    }
+
+    fn want(p: *Page, kind: Want.Kind, u: *const Url, slot: usize) ![]const u8 {
+        const s = try u.requestString(p.arena.allocator());
+        try p.wants.append(p.arena.allocator(), .{ .kind = kind, .url = s, .slot = slot });
+        return s;
+    }
+
+    /// Requests not yet handed out.
+    pub fn takeWants(p: *Page) []const Want {
+        const w = p.wants.items;
+        p.wants = .empty;
+        return w;
+    }
+
+    fn scan(p: *Page) !void {
+        const a = p.arena.allocator();
+        const d = &p.doc;
+        const base = d.find(.base);
+        if (base != dom.none) if (d.attr(base, "href")) |h| if (try p.resolve(h, &p.url)) |u| {
+            p.base = u;
+        };
+        const t = d.find(.title);
+        if (t != dom.none) p.title = try collapseSpace(a, try d.textContent(t, a));
+        var id = d.nextInTree(dom.Document.root, dom.Document.root);
+        while (id != dom.none) : (id = d.nextInTree(id, dom.Document.root)) {
+            const n = d.get(id);
+            if (n.kind != .element) continue;
+            if (n.ns != .html) {
+                if (n.ns == .svg and std.mem.eql(u8, n.data, "script")) p.has_script = true;
+                continue;
+            }
+            switch (n.tag) {
+                .script => p.has_script = p.has_script or isScript(d.attr(id, "type")),
+                .style => {
+                    if (p.sheets.items.len >= limits.max_sheets) continue;
+                    const css_text = try d.textContent(id, a);
+                    p.css_bytes += css_text.len;
+                    if (p.css_bytes > limits.max_css) continue;
+                    try p.order.append(a, p.sheets.items.len);
+                    try p.sheets.append(a, .{ .text = css_text, .base = &p.base, .media = d.attr(id, "media") orelse "" });
+                },
+                .link => try p.link(id),
+                .meta => if (d.attr(id, "name")) |name| if (std.ascii.eqlIgnoreCase(name, "color-scheme")) {
+                    if (std.ascii.findIgnoreCase(d.attr(id, "content") orelse "", "dark") != null) p.declares_dark = true;
+                },
+                .img, .input => try p.picture(id),
+                else => {},
+            }
+        }
+    }
+
+    fn isScript(kind: ?[]const u8) bool {
+        const k = kind orelse return true;
+        return k.len == 0 or std.ascii.eqlIgnoreCase(k, "module") or std.ascii.findIgnoreCase(k, "javascript") != null or std.ascii.findIgnoreCase(k, "ecmascript") != null;
+    }
+
+    fn link(p: *Page, id: dom.NodeId) !void {
+        const d = &p.doc;
+        const rel = d.attr(id, "rel") orelse return;
+        var style = false;
+        var alternate = false;
+        var it = std.mem.tokenizeAny(u8, rel, " \t\n\x0c\r");
+        while (it.next()) |r| {
+            if (std.ascii.eqlIgnoreCase(r, "stylesheet")) style = true;
+            if (std.ascii.eqlIgnoreCase(r, "alternate")) alternate = true;
+        }
+        if (!style or alternate or d.attr(id, "disabled") != null) return;
+        const href = d.attr(id, "href") orelse return;
+        const u = try p.resolve(href, &p.base) orelse return;
+        const slot = try p.addSheet(&u, d.attr(id, "media") orelse "", 0) orelse return;
+        try p.order.append(p.arena.allocator(), slot);
+    }
+
+    fn addSheet(p: *Page, u: *const Url, media: []const u8, depth: u8) !?usize {
+        if (p.sheets.items.len >= limits.max_sheets) return null;
+        const a = p.arena.allocator();
+        const slot = p.sheets.items.len;
+        const at = try a.create(Url);
+        at.* = u.*;
+        try p.sheets.append(a, .{ .base = at, .media = media, .depth = depth });
+        _ = try p.want(.sheet, u, slot);
+        return slot;
+    }
+
+    fn picture(p: *Page, id: dom.NodeId) !void {
+        const d = &p.doc;
+        if (d.get(id).tag == .input and !std.ascii.eqlIgnoreCase(d.attr(id, "type") orelse "", "image")) return;
+        // `srcset` is passed over: `src` is the picture every browser can fall back to. Pages
+        // that load pictures by script keep the address in `data-src`.
+        var src = d.attr(id, "src") orelse "";
+        if (src.len == 0 or std.ascii.startsWithIgnoreCase(src, "data:")) src = d.attr(id, "data-src") orelse firstOfSrcset(d.attr(id, "srcset") orelse d.attr(id, "data-srcset") orelse "");
+        if (src.len == 0) return;
+        const u = try p.resolve(src, &p.base) orelse return;
+        const key = try p.wantImage(&u) orelse return;
+        try p.node_images.put(p.arena.allocator(), id, key);
+    }
+
+    fn firstOfSrcset(s: []const u8) []const u8 {
+        var it = std.mem.tokenizeAny(u8, s, " \t\n,");
+        return it.next() orelse "";
+    }
+
+    fn wantImage(p: *Page, u: *const Url) !?[]const u8 {
+        const a = p.arena.allocator();
+        const s = try u.requestString(a);
+        if (p.images.getKey(s)) |k| return k;
+        if (p.images.count() >= limits.max_images) return null;
+        try p.images.put(a, s, null);
+        try p.wants.append(a, .{ .kind = .image, .url = s });
+        return s;
+    }
+
+    /// Hand over a style sheet, or null when it could not be had.
+    pub fn giveSheet(p: *Page, slot: usize, bytes: ?[]const u8, content_type: ?[]const u8) !void {
+        const s = &p.sheets.items[slot];
+        s.text = "";
+        const b = bytes orelse return;
+        // As every browser does, refuse a sheet the server says is something else.
+        if (content_type) |c| if (c.len > 0 and std.ascii.findIgnoreCase(c, "text/css") == null) return;
+        p.css_bytes += b.len;
+        if (p.css_bytes > limits.max_css) return;
+        const d = try charset.decodeText(p.gpa, b, content_type, p.encoding);
+        defer p.gpa.free(d.text);
+        s.text = try p.arena.allocator().dupe(u8, d.text);
+    }
+
+    /// Hand over a decoded picture, which the page now owns.
+    pub fn giveImage(p: *Page, url: []const u8, img: ?image.Image) void {
+        var x = img orelse return;
+        if (p.images.getPtr(url)) |slot| if (slot.* == null) {
+            slot.* = x;
+            return;
+        };
+        x.deinit(p.gpa);
+    }
+
+    fn imageOf(p: *const Page, node: dom.NodeId) ?*const image.Image {
+        const key = p.node_images.get(node) orelse return null;
+        const slot = p.images.getPtr(key) orelse return null;
+        return if (slot.*) |*x| x else null;
+    }
+
+    fn imageSize(ctx: *const anyopaque, node: dom.NodeId) ?[2]f32 {
+        const p: *const Page = @ptrCast(@alignCast(ctx));
+        const i = p.imageOf(node) orelse return null;
+        return .{ @floatFromInt(i.width()), @floatFromInt(i.height()) };
+    }
+
+    fn pictureByNode(ctx: *anyopaque, node: dom.NodeId) ?*const image.Image {
+        const p: *const Page = @ptrCast(@alignCast(ctx));
+        return p.imageOf(node);
+    }
+
+    fn pictureByUrl(ctx: *anyopaque, u: []const u8) ?*const image.Image {
+        const p: *const Page = @ptrCast(@alignCast(ctx));
+        const slot = p.images.getPtr(u) orelse return null;
+        return if (slot.*) |*x| x else null;
+    }
+
+    pub fn pictures(p: *Page) render.Pictures {
+        return .{ .ctx = p, .by_node = pictureByNode, .by_url = pictureByUrl };
+    }
+
+    // ---- style and layout ------------------------------------------------------------------------
+
+    fn addRules(p: *Page, rules: *sheet.Rules, slot: usize, layer: u16) !void {
+        const a = p.arena.allocator();
+        const s = p.sheets.items[slot];
+        const body = s.text orelse return;
+        if (s.media.len > 0 and !try sheet.mediaText(p.view.allocator(), s.media, rules.env)) return;
+        // Imports go before the sheet's own rules, so find them first, in a pass of their own.
+        if (std.ascii.findIgnoreCase(body, "@import") != null and s.depth < 5) {
+            var probe = sheet.Rules.init(p.view.allocator(), p.gpa, rules.env);
+            defer probe.deinit();
+            try probe.add(body, sheet.unlayered, false);
+            if (!s.imports_known) {
+                var found: std.ArrayList(Sheet.Import) = .empty;
+                for (probe.imports.items) |i| {
+                    const u = try p.resolve(i.url, s.base) orelse continue;
+                    const n = try p.addSheet(&u, "", s.depth + 1) orelse break;
+                    try found.append(a, .{ .slot = n, .layer_anon = i.layer != sheet.unlayered });
+                }
+                p.sheets.items[slot].imports = found.items;
+                p.sheets.items[slot].imports_known = true;
+            }
+            for (p.sheets.items[slot].imports) |i| {
+                var under = layer;
+                if (i.layer_anon) {
+                    under = @intCast(@min(rules.layers.items.len, 999));
+                    try rules.layers.append(rules.arena, try std.fmt.allocPrint(rules.arena, "(import {d})", .{i.slot}));
+                }
+                try p.addRules(rules, i.slot, under);
+            }
+        }
+        const first = rules.list.items.len;
+        try rules.add(body, layer, p.doc.quirks == .quirks);
+        // Pictures named in the sheet are relative to the sheet.
+        for (rules.list.items[first..]) |*r| for (r.decls) |*d| {
+            if (d.kind != .value or d.value != .image or d.value.image != .url) continue;
+            const abs = try p.absolute(d.value.image.url, s.base);
+            @constCast(d).value = .{ .image = if (abs) |x| .{ .url = x } else .none };
+        };
+    }
+
+    fn absolute(p: *Page, href: []const u8, base: *const Url) !?[]const u8 {
+        const u = try p.resolve(href, base) orelse return null;
+        return try u.requestString(p.view.allocator());
+    }
+
+    /// Style and lay out the page for a window, with whatever sheets and pictures are here.
+    pub fn layout(p: *Page, o: Options) !void {
+        p.options = o;
+        p.display = .{};
+        try p.layoutOnce(o.dark and p.declares_dark);
+        p.invert = false;
+        if (!o.dark or p.isDark()) return;
+        p.invert = true;
+    }
+
+    fn layoutOnce(p: *Page, ua_dark: bool) !void {
+        _ = p.view.reset(.retain_capacity);
+        const v = p.view.allocator();
+        const o = p.options;
+        var rules = sheet.Rules.init(v, p.gpa, .{ .width = o.width, .height = o.height, .dark = o.dark, .density = o.density });
+        defer rules.deinit();
+        for (p.order.items) |slot| try p.addRules(&rules, slot, sheet.unlayered);
+        const styles = try css.compute(v, p.gpa, &p.doc, &rules, ua_dark or (o.dark and rules.dark_scheme));
+        try p.backgroundImages(&styles);
+        p.tree = try box.build(v, &p.doc, &styles, .{ .ctx = p, .size = imageSize });
+        _ = try flow.run(&p.tree, p.gpa, &p.doc, p.fonts, .{ .width = o.width, .height = o.height, .images = .{ .ctx = p, .size = imageSize } });
+        p.display = try list.build(v, p.gpa, &p.tree, &p.doc, p.fonts, o.width);
+    }
+
+    /// Ask for the background pictures of the elements on the page, not of every rule.
+    fn backgroundImages(p: *Page, styles: *const css.Styles) !void {
+        for (styles.of) |s_| if (s_) |s| {
+            if (s.background_image != .url) continue;
+            if (p.images.contains(s.background_image.url)) continue;
+            const u = try p.resolve(s.background_image.url, &p.base) orelse continue;
+            _ = try p.wantImage(&u);
+        };
+    }
+
+    /// Whether what the page painted is dark already: its background, or its text when it
+    /// painted none.
+    fn isDark(p: *const Page) bool {
+        if (p.display.canvas.a > 128) return p.display.canvas.luminance() < 0.2;
+        const root = p.tree.get(p.tree.root).first;
+        if (root == box.none) return false;
+        return p.tree.get(root).style.color.luminance() > 0.4;
+    }
+
+    /// The nearest link around `node`, resolved; null when there is none or it is refused.
+    pub fn linkAt(p: *Page, node: dom.NodeId) !?Link {
+        var n = node;
+        while (n != dom.none) : (n = p.doc.get(n).parent) {
+            if (!p.doc.isHtml(n, .a) and !p.doc.isHtml(n, .area)) continue;
+            const href = p.doc.attr(n, "href") orelse continue;
+            const u = url_mod.parse(p.arena.allocator(), href, &p.base) catch return .{ .node = n, .url = null, .written = href };
+            return .{ .node = n, .url = if (p.allowed(&u)) u else null, .written = href };
+        }
+        return null;
+    }
+
+    pub const Link = struct { node: dom.NodeId, url: ?Url, written: []const u8 };
+
+    /// Vertical place of the element a fragment names, in CSS pixels.
+    pub fn anchor(p: *Page, fragment: []const u8) ?f32 {
+        const a = p.view.allocator();
+        const name = url_mod.percentDecode(a, fragment) catch return null;
+        const id = for (p.doc.nodes.items, 0..) |*n, i| {
+            if (n.kind != .element) continue;
+            if (p.doc.attr(@intCast(i), "id")) |v| if (std.mem.eql(u8, v, name)) break i;
+            if (n.tag == .a) if (p.doc.attr(@intCast(i), "name")) |v| if (std.mem.eql(u8, v, name)) break i;
+        } else return if (name.len == 0 or std.ascii.eqlIgnoreCase(name, "top")) 0 else null;
+        return p.topOf(@intCast(id));
+    }
+
+    fn topOf(p: *Page, node: dom.NodeId) ?f32 {
+        // The first thing drawn for the element or anything after it.
+        var n = node;
+        var steps: usize = 0;
+        while (n != dom.none and steps < 2000) : (steps += 1) {
+            for (p.tree.boxes.items, 0..) |*b, i| if (b.node == n and b.kind != .text and b.kind != .@"inline" and b.laid_out) return p.pageTop(@intCast(i));
+            for (p.display.items) |*i| if (i.node == n and i.kind == .text) return i.rect.y;
+            n = p.doc.nextInTree(n, dom.Document.root);
+        }
+        return null;
+    }
+
+    fn pageTop(p: *const Page, id: box.BoxId) f32 {
+        var y: f32 = 0;
+        var at = id;
+        while (at != box.none) {
+            y += p.tree.get(at).y;
+            at = p.tree.get(at).parent;
+            while (at != box.none and p.tree.get(at).kind == .@"inline") at = p.tree.get(at).parent;
+        }
+        return y;
+    }
+};
+
+fn collapseSpace(a: Allocator, s: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var it = std.mem.tokenizeAny(u8, s, " \t\n\x0c\r");
+    while (it.next()) |w| {
+        if (out.items.len > 0) try out.append(a, ' ');
+        try out.appendSlice(a, w);
+        if (out.items.len > 1000) break;
+    }
+    return out.items;
+}

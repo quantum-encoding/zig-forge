@@ -14,6 +14,10 @@ pub const style = @import("css/style.zig");
 pub const text = @import("text.zig");
 pub const box = @import("layout/box.zig");
 pub const flow = @import("layout/flow.zig");
+pub const image = @import("image/image.zig");
+pub const list = @import("paint/list.zig");
+pub const render = @import("paint/render.zig");
+pub const page = @import("page.zig");
 
 test {
     _ = dom;
@@ -31,6 +35,10 @@ test {
     _ = text;
     _ = box;
     _ = flow;
+    _ = image;
+    _ = list;
+    _ = render;
+    _ = page;
     _ = @import("layout/unicode.zig");
     _ = @import("layout/tests.zig");
     _ = @import("html/conformance_tests.zig");
