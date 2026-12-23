@@ -25,3 +25,20 @@ $T r /bin/sh -c 'echo x'
 [root] echo 'echo $0' | $T r
 [root] $T / false
 [root] $T / id -u
+[root] $T --userspec=nosuch:1 / /bin/true
+[root] $T --userspec=1:nosuch / /bin/true
+[root] $T --userspec=t: / /usr/bin/id
+[root] $T --userspec=54321 / /usr/bin/id
+[root] $T --userspec=54321:5 / /usr/bin/id
+[root] $T --userspec=t --groups=nosuch / /usr/bin/id
+[root] $T --groups=, / /usr/bin/id
+[root] $T --groups=4,nosuch,x / /usr/bin/id
+[root] $T --groups=+4 / /usr/bin/id
+[root] $T --userspec=4294967295 / /usr/bin/id
+[root] $T --userspec=t r /bin/sh
+[root] $T a /bin/sh
+[root] $T --userspec=t.t / /usr/bin/id
+[root] $T / env -i /usr/bin/id -u
+[root] SHELL=/bin/echo $T /
+[root] $T / /bin/true >&-
+[root] $T --groups=4 --userspec=1000:1000 / /bin/sh -c 'id; cat /proc/self/status | grep ^Cap[PE]'

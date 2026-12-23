@@ -135,7 +135,7 @@ const Harness = struct {
     root_path: []u8,
 
     fn init(allocator: std.mem.Allocator) !Harness {
-        const ztouch = getBin("ZTOUCH_BIN", "zig-out/bin/ztouch");
+        const ztouch = getBin("ZTOUCH_BIN", @import("build_options").ztouch_exe);
         const gtouch = getBin("GTOUCH_BIN", "/opt/homebrew/bin/gtouch");
         if (!haveGnu(gtouch)) return error.SkipZigTest;
 

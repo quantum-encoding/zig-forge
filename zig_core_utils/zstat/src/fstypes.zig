@@ -1,0 +1,51 @@
+//! Names GNU stat gives to Linux file system types, by the number statfs reports.
+
+const table = [_]struct { u32, []const u8 }{
+    .{ 0x61636673, "acfs" },       .{ 0xadf5, "adfs" },          .{ 0xadff, "affs" },
+    .{ 0x5346414f, "afs" },        .{ 0x09041934, "anon-inode FS" }, .{ 0x61756673, "aufs" },
+    .{ 0x0187, "autofs" },         .{ 0xca451a4e, "bcachefs" },  .{ 0x42465331, "befs" },
+    .{ 0x62646576, "bdevfs" },     .{ 0x1badface, "bfs" },       .{ 0xcafe4a11, "bpf_fs" },
+    .{ 0x42494e4d, "binfmt_misc" }, .{ 0x9123683e, "btrfs" },    .{ 0x73727279, "btrfs_test" },
+    .{ 0x00c36400, "ceph" },       .{ 0x0027e0eb, "cgroupfs" },  .{ 0x63677270, "cgroup2fs" },
+    .{ 0xff534d42, "cifs" },       .{ 0x73757245, "coda" },      .{ 0x012ff7b7, "coh" },
+    .{ 0x62656570, "configfs" },   .{ 0x28cd3d45, "cramfs" },    .{ 0x453dcd28, "cramfs-wend" },
+    .{ 0x64626720, "debugfs" },    .{ 0x1373, "devfs" },         .{ 0x1cd1, "devpts" },
+    .{ 0x444d4142, "dma-buf-fs" }, .{ 0xf15f, "ecryptfs" },      .{ 0xde5e81e4, "efivarfs" },
+    .{ 0x00414a53, "efs" },        .{ 0xe0f5e1e2, "erofs" },     .{ 0x2011bab0, "exfat" },
+    .{ 0x45584653, "exofs" },      .{ 0x137d, "ext" },           .{ 0xef53, "ext2/ext3" },
+    .{ 0xef51, "ext2" },           .{ 0xf2f52010, "f2fs" },      .{ 0x4006, "fat" },
+    .{ 0x19830326, "fhgfs" },      .{ 0x65735546, "fuseblk" },   .{ 0x65735543, "fusectl" },
+    .{ 0x0bad1dea, "futexfs" },    .{ 0x01161970, "gfs/gfs2" },  .{ 0x47504653, "gpfs" },
+    .{ 0x4244, "hfs" },            .{ 0x482b, "hfs+" },          .{ 0x4858, "hfsx" },
+    .{ 0x00c0ffee, "hostfs" },     .{ 0xf995e849, "hpfs" },      .{ 0x958458f6, "hugetlbfs" },
+    .{ 0x11307854, "inodefs" },    .{ 0x013111a8, "ibrix" },     .{ 0x2bad1dea, "inotifyfs" },
+    .{ 0x9660, "isofs" },          .{ 0x4004, "isofs" },         .{ 0x4000, "isofs" },
+    .{ 0x07c0, "jffs" },           .{ 0x72b6, "jffs2" },         .{ 0x3153464a, "jfs" },
+    .{ 0x6b414653, "k-afs" },      .{ 0xc97e8168, "logfs" },     .{ 0x0bd00bd0, "lustre" },
+    .{ 0x5346314d, "m1fs" },       .{ 0x137f, "minix" },         .{ 0x138f, "minix (30 char.)" },
+    .{ 0x2468, "minix v2" },       .{ 0x2478, "minix v2 (30 char.)" }, .{ 0x4d5a, "minix3" },
+    .{ 0x19800202, "mqueue" },     .{ 0x4d44, "msdos" },         .{ 0x564c, "novell" },
+    .{ 0x6969, "nfs" },            .{ 0x6e667364, "nfsd" },      .{ 0x3434, "nilfs" },
+    .{ 0x6e736673, "nsfs" },       .{ 0x5346544e, "ntfs" },      .{ 0x9fa1, "openprom" },
+    .{ 0x7461636f, "ocfs2" },      .{ 0x794c7630, "overlayfs" }, .{ 0xaad7aaea, "panfs" },
+    .{ 0x50494446, "pidfs" },      .{ 0x50495045, "pipefs" },    .{ 0xc7571590, "ppc-cmm-fs" },
+    .{ 0x7c7c6673, "prl_fs" },     .{ 0x9fa0, "proc" },          .{ 0x6165676c, "pstorefs" },
+    .{ 0x002f, "qnx4" },           .{ 0x68191122, "qnx6" },      .{ 0x858458f6, "ramfs" },
+    .{ 0x07655821, "rdt" },        .{ 0x52654973, "reiserfs" },  .{ 0x7275, "romfs" },
+    .{ 0x67596969, "rpc_pipefs" }, .{ 0x5dca2df5, "sdcardfs" },  .{ 0x5345434d, "secretmem" },
+    .{ 0x73636673, "securityfs" }, .{ 0xf97cff8c, "selinux" },   .{ 0x43415d53, "smackfs" },
+    .{ 0x517b, "smb" },            .{ 0xfe534d42, "smb2" },      .{ 0xbeefdead, "snfs" },
+    .{ 0x534f434b, "sockfs" },     .{ 0x73717368, "squashfs" },  .{ 0x62656572, "sysfs" },
+    .{ 0x012ff7b6, "sysv2" },      .{ 0x012ff7b5, "sysv4" },     .{ 0x01021994, "tmpfs" },
+    .{ 0x74726163, "tracefs" },    .{ 0x24051905, "ubifs" },     .{ 0x15013346, "udf" },
+    .{ 0x00011954, "ufs" },        .{ 0x54190100, "ufs" },       .{ 0x9fa2, "usbdevfs" },
+    .{ 0x01021997, "v9fs" },       .{ 0x786f4256, "vboxsf" },    .{ 0xa501fcf5, "vxfs" },
+    .{ 0x565a4653, "vzfs" },       .{ 0x53464846, "wslfs" },     .{ 0xabba1974, "xenfs" },
+    .{ 0x012ff7b4, "xenix" },      .{ 0x58465342, "xfs" },       .{ 0x012fd16d, "xia" },
+    .{ 0x2fc12fc1, "zfs" },        .{ 0x5a4f4653, "zonefs" },
+};
+
+pub fn name(kind: u64) ?[]const u8 {
+    for (table) |t| if (t[0] == kind) return t[1];
+    return null;
+}

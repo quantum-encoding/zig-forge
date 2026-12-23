@@ -1,354 +1,150 @@
+//! zchroot - run a command with another root directory, as GNU chroot does.
+
 const std = @import("std");
-const posix = std.posix;
-const libc = std.c;
+const core = @import("core");
+const sys = core.sys;
+const users = core.users;
 
-extern "c" fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
-extern "c" fn lstat(path: [*:0]const u8, buf: *anyopaque) c_int;
-extern "c" fn chroot(path: [*:0]const u8) c_int;
-extern "c" fn chdir(path: [*:0]const u8) c_int;
-extern "c" fn setgroups(size: c_uint, list: [*]const u32) c_int;
-extern "c" fn strerror(errnum: c_int) [*:0]const u8;
-extern "c" fn getpwnam(name: [*:0]const u8) ?*anyopaque;
-extern "c" fn getgrnam(name: [*:0]const u8) ?*anyopaque;
+pub const std_options = core.std_options;
 
-fn writeOut(msg: []const u8) void {
-    _ = libc.write(libc.STDOUT_FILENO, msg.ptr, msg.len);
+const help =
+    \\Usage: zchroot [OPTION]... NEWROOT [COMMAND [ARG]...]
+    \\Run COMMAND with root directory set to NEWROOT.
+    \\
+    \\      --groups=G_LIST        specify supplementary groups as g1,g2,..,gN
+    \\      --userspec=USER:GROUP  specify user and group (ID or name) to use
+    \\      --skip-chdir           do not change working directory to '/'
+    \\      --help                 display this help and exit
+    \\      --version              output version information and exit
+    \\
+    \\If no command is given, run '"$SHELL" -i' (default: '/bin/sh -i').
+    \\
+    \\Exit status:
+    \\  125  if the chroot command itself fails
+    \\  126  if COMMAND is found but cannot be invoked
+    \\  127  if COMMAND cannot be found
+    \\  -    the exit status of COMMAND otherwise
+    \\
+;
+
+const failed = 125;
+
+pub fn main(i: core.Init) u8 {
+    core.write_error_status = failed;
+    return core.start(i, "zchroot", help, run);
 }
 
-fn writeErr(msg: []const u8) void {
-    _ = libc.write(libc.STDERR_FILENO, msg.ptr, msg.len);
-}
+/// Who the command is to run as.
+const Who = struct {
+    uid: ?u32 = null,
+    gid: ?u32 = null,
+    groups: ?[]const u32 = null,
 
-/// GNU coreutils appends this line after most usage/option errors.
-fn tryHelp() void {
-    writeErr("Try 'zchroot --help' for more information.\n");
-}
+    /// Fill in from the user and group files of the present root. Names that mean
+    /// nothing there leave what is known, unless `last`, when they are fatal.
+    fn look(w: *Who, spec: ?[]const u8, list: ?[]const u8, last: bool) void {
+        if (spec) |s| {
+            var dotted = false;
+            if (core.fs.Owner.parse(s, &dotted)) |o| {
+                if (dotted and last) core.warn("warning: '.' should be ':'", .{});
+                if (o.uid) |x| w.uid = x;
+                if (o.gid) |x| w.gid = x;
+            } else |e| if (last) core.die(failed, "{s}", .{switch (e) {
+                error.InvalidUser => "invalid user",
+                error.InvalidGroup => "invalid group",
+                error.InvalidSpec => "invalid spec",
+            }});
+        }
+        var name: ?[]const u8 = null;
+        if (w.uid) |u| if (list == null or w.gid == null) {
+            if (users.byUid(u)) |x| {
+                name = x.name;
+                if (w.gid == null) w.gid = x.gid;
+            } else if (w.gid == null and last) core.die(failed, "no group specified for unknown uid: {d}", .{u});
+        };
+        if (list) |l| {
+            if (l.len == 0) {
+                w.groups = &.{};
+            } else if (named(l, last and w.groups == null)) |g| {
+                w.groups = g;
+            } else if (last and w.groups == null) core.exit(failed);
+        } else if (name) |n| if (w.gid) |g| {
+            w.groups = users.groupsOf(n, g);
+        };
+    }
 
-fn errnoValue() c_int {
-    return std.c._errno().*;
-}
-
-fn strerrorSlice(e: c_int) []const u8 {
-    return std.mem.span(strerror(e));
-}
-
-// struct passwd / struct group share the same first-fields layout across
-// macOS and glibc: two `char *` pointers (16 bytes on LP64) precede the id.
-//   passwd: pw_name(0) pw_passwd(8) pw_uid(16) pw_gid(20)
-//   group : gr_name(0) gr_passwd(8) gr_gid(16)
-fn pwUid(pw: *anyopaque) u32 {
-    const base: [*]const u8 = @ptrCast(pw);
-    return @as(*align(1) const u32, @ptrCast(base + 16)).*;
-}
-fn pwGid(pw: *anyopaque) u32 {
-    const base: [*]const u8 = @ptrCast(pw);
-    return @as(*align(1) const u32, @ptrCast(base + 20)).*;
-}
-fn grGid(gr: *anyopaque) u32 {
-    const base: [*]const u8 = @ptrCast(gr);
-    return @as(*align(1) const u32, @ptrCast(base + 16)).*;
-}
-
-const Resolved = union(enum) {
-    id: u32,
-    /// numeric parse failed AND the name is unknown to the host database.
-    not_found,
+    fn named(list: []const u8, loud: bool) ?[]const u32 {
+        var r: std.ArrayListUnmanaged(u32) = .empty;
+        var good = true;
+        var it = std.mem.tokenizeScalar(u8, list, ',');
+        while (it.next()) |s| {
+            const g = users.gidOf(std.mem.trimStart(u8, s, " \t")) orelse {
+                good = false;
+                if (!loud) return null;
+                core.warn("invalid group {f}", .{core.q(s)});
+                continue;
+            };
+            r.append(core.arena, g) catch core.oom();
+        }
+        if (good and r.items.len == 0) {
+            if (loud) core.warn("invalid group list {f}", .{core.q(list)});
+            return null;
+        }
+        return if (good) r.items else null;
+    }
 };
 
-/// Resolve a user spec token to a uid: numeric first, then getpwnam.
-/// Also yields the user's primary gid when the token was a name (for the
-/// GNU default-group behavior).
-const UserResult = struct { res: Resolved, primary_gid: ?u32 = null };
+fn run(args: []const []const u8) u8 {
+    const O = enum { groups, userspec, skip, help, version };
+    var p: core.opts.Parser(O) = .init(args, &.{
+        .{ .id = .groups, .l = "groups", .arg = .required },
+        .{ .id = .userspec, .l = "userspec", .arg = .required },
+        .{ .id = .skip, .l = "skip-chdir" },
+        .{ .id = .help, .l = "help" },
+        .{ .id = .version, .l = "version" },
+    });
+    p.posix = true;
+    p.usage_status = failed;
+    var list: ?[]const u8 = null;
+    var spec: ?[]const u8 = null;
+    var skip = false;
+    while (p.next()) |x| switch (x.id) {
+        .groups => list = x.value,
+        // A colon at the end asks for nothing more.
+        .userspec => spec = if (std.mem.endsWith(u8, x.value.?, ":")) x.value.?[0 .. x.value.?.len - 1] else x.value,
+        .skip => skip = true,
+        .help => core.help(),
+        .version => core.version(),
+    };
+    const a = p.operands.items;
+    if (a.len == 0) core.usageErr(failed, "missing operand", .{});
+    const root = a[0];
+    const same = if (core.fs.canonical(root, .all, false)) |c| std.mem.eql(u8, c, "/") else |_| false;
+    if (skip and !same)
+        core.usageErr(failed, "option --skip-chdir only permitted if NEWROOT is old {f}", .{core.qa("/")});
 
-fn resolveUser(allocator: std.mem.Allocator, s: []const u8) UserResult {
-    if (std.fmt.parseInt(u32, s, 10)) |uid| {
-        return .{ .res = .{ .id = uid } };
-    } else |_| {}
-    const z = allocator.dupeSentinel(u8, s, 0) catch return .{ .res = .not_found };
-    if (getpwnam(z.ptr)) |pw| {
-        return .{ .res = .{ .id = pwUid(pw) }, .primary_gid = pwGid(pw) };
-    }
-    return .{ .res = .not_found };
-}
+    var who: Who = .{};
+    if (!same) who.look(spec, list, false);
+    sys.chroot(root) catch |e| core.dieErr(failed, e, "cannot change root directory to {f}", .{core.qa(root)});
+    // Until this a name like "../.." still leads out.
+    if (!skip) sys.chdir("/") catch |e| core.dieErr(failed, e, "cannot chdir to root directory", .{});
+    // The new root's own names come first; ids found outside serve where it has none.
+    users.forget();
+    who.look(spec, list, true);
 
-fn resolveGroup(allocator: std.mem.Allocator, s: []const u8) Resolved {
-    if (std.fmt.parseInt(u32, s, 10)) |gid| {
-        return .{ .id = gid };
-    } else |_| {}
-    const z = allocator.dupeSentinel(u8, s, 0) catch return .not_found;
-    if (getgrnam(z.ptr)) |gr| {
-        return .{ .id = grGid(gr) };
-    }
-    return .not_found;
-}
+    if (who.uid != null or list != null) sys.setgroups(who.groups orelse &.{}) catch |e|
+        core.dieErr(failed, e, "failed to set supplemental groups", .{});
+    if (who.gid) |g| sys.setgid(g) catch |e| core.dieErr(failed, e, "failed to set group-ID", .{});
+    if (who.uid) |u| sys.setuid(u) catch |e| core.dieErr(failed, e, "failed to set user-ID", .{});
 
-pub fn main(init: std.process.Init) !void {
-    const allocator = init.gpa;
-
-    var args = std.process.Args.Iterator.init(init.minimal.args);
-    _ = args.skip();
-
-    var newroot: ?[]const u8 = null;
-    var userspec: ?[]const u8 = null;
-    var groups: ?[]const u8 = null;
-    var skip_chdir = false;
-    var cmd_args = std.ArrayListUnmanaged([]const u8).empty;
-    defer cmd_args.deinit(allocator);
-    var parsing_opts = true;
-
-    while (args.next()) |arg| {
-        if (parsing_opts) {
-            if (std.mem.eql(u8, arg, "--help")) {
-                const help =
-                    \\Usage: zchroot [OPTION]... NEWROOT [COMMAND [ARG]...]
-                    \\Run COMMAND with root directory set to NEWROOT.
-                    \\
-                    \\      --groups=G_LIST        specify supplementary groups as g1,g2,..,gN
-                    \\      --userspec=USER:GROUP  specify user and group (ID or name) to use
-                    \\      --skip-chdir           do not change working directory to '/'
-                    \\      --help                 display this help and exit
-                    \\      --version              output version information and exit
-                    \\
-                    \\If no command is given, run '"$SHELL" -i' (default: '/bin/sh -i').
-                    \\
-                ;
-                writeOut(help);
-                return;
-            } else if (std.mem.eql(u8, arg, "--version")) {
-                // GNU parity: --version prints version info and exits 0.
-                writeOut("zchroot (zig_core_utils) 1.0\n");
-                return;
-            } else if (std.mem.eql(u8, arg, "--skip-chdir")) {
-                skip_chdir = true;
-            } else if (std.mem.startsWith(u8, arg, "--userspec=")) {
-                userspec = arg[11..];
-            } else if (std.mem.startsWith(u8, arg, "--groups=")) {
-                groups = arg[9..];
-            } else if (std.mem.eql(u8, arg, "--")) {
-                // End of options. The NEXT operand is still NEWROOT — do not
-                // let `--` swallow it (GNU treats `chroot -- NEWROOT CMD` as
-                // valid). Fall through to operand handling below.
-                parsing_opts = false;
-                continue;
-            } else if (std.mem.startsWith(u8, arg, "--")) {
-                writeErr("zchroot: unrecognized option '");
-                writeErr(arg);
-                writeErr("'\n");
-                tryHelp();
-                std.process.exit(125);
-            } else if (arg.len > 1 and arg[0] == '-') {
-                // GNU getopt reports the first offending short-option char.
-                writeErr("zchroot: invalid option -- '");
-                writeErr(arg[1..2]);
-                writeErr("'\n");
-                tryHelp();
-                std.process.exit(125);
-            } else {
-                if (newroot == null) {
-                    newroot = arg;
-                } else {
-                    try cmd_args.append(allocator, arg);
-                }
-                parsing_opts = false;
-            }
-        } else {
-            if (newroot == null) {
-                newroot = arg;
-            } else {
-                try cmd_args.append(allocator, arg);
-            }
-        }
-    }
-
-    if (newroot == null) {
-        writeErr("zchroot: missing operand\n");
-        tryHelp();
-        std.process.exit(125);
-    }
-
-    const root = newroot.?;
-
-    // Null-terminate the path
-    var root_buf: [4096]u8 = undefined;
-    if (root.len >= root_buf.len) {
-        writeErr("zchroot: path too long\n");
-        std.process.exit(125);
-    }
-    @memcpy(root_buf[0..root.len], root);
-    root_buf[root.len] = 0;
-
-    // Perform chroot. On failure print the REAL errno (GNU uses strerror),
-    // matching GNU wording "cannot change root directory to '...'".
-    if (chroot(@ptrCast(&root_buf)) != 0) {
-        const e = errnoValue();
-        writeErr("zchroot: cannot change root directory to '");
-        writeErr(root);
-        writeErr("': ");
-        writeErr(strerrorSlice(e));
-        writeErr("\n");
-        std.process.exit(125);
-    }
-
-    // Change to / unless --skip-chdir
-    if (!skip_chdir) {
-        if (chdir("/") != 0) {
-            const e = errnoValue();
-            writeErr("zchroot: cannot chdir to root directory: ");
-            writeErr(strerrorSlice(e));
-            writeErr("\n");
-            std.process.exit(125);
-        }
-    }
-
-    // --- Drop privileges (after chroot, before exec) ---------------------
-    // GNU applies, in order: supplementary groups, then gid, then uid, and
-    // ABORTS (exit 125) if any of the three syscalls fails. A silently
-    // ignored failure would leave the command running as root.
-    var empty_groups: [1]u32 = undefined; // valid pointer for setgroups(0, .)
-    var have_explicit_groups = false;
-
-    if (groups) |g| {
-        have_explicit_groups = true;
-        var gids = std.ArrayListUnmanaged(u32).empty;
-        defer gids.deinit(allocator);
-
-        if (g.len > 0) {
-            var iter = std.mem.splitScalar(u8, g, ',');
-            while (iter.next()) |gid_str| {
-                switch (resolveGroup(allocator, gid_str)) {
-                    .id => |gid| try gids.append(allocator, gid),
-                    .not_found => {
-                        writeErr("zchroot: invalid group '");
-                        writeErr(gid_str);
-                        writeErr("'\n");
-                        std.process.exit(125);
-                    },
-                }
-            }
-        }
-
-        const list_ptr: [*]const u32 = if (gids.items.len > 0) gids.items.ptr else &empty_groups;
-        if (setgroups(@intCast(gids.items.len), list_ptr) != 0) {
-            const e = errnoValue();
-            writeErr("zchroot: failed to set supplemental groups: ");
-            writeErr(strerrorSlice(e));
-            writeErr("\n");
-            std.process.exit(125);
-        }
-    }
-
-    if (userspec) |spec| {
-        if (spec.len > 0) {
-            var uid: ?u32 = null;
-            var gid: ?u32 = null;
-
-            const colon = std.mem.indexOfScalar(u8, spec, ':');
-            const user_part = if (colon) |c| spec[0..c] else spec;
-            const group_part: ?[]const u8 = if (colon) |c| spec[c + 1 ..] else null;
-
-            if (user_part.len > 0) {
-                const ur = resolveUser(allocator, user_part);
-                switch (ur.res) {
-                    .id => |u| uid = u,
-                    .not_found => {
-                        writeErr("zchroot: invalid user '");
-                        writeErr(user_part);
-                        writeErr("'\n");
-                        std.process.exit(125);
-                    },
-                }
-                // A username with no explicit group defaults to its primary gid.
-                if (group_part == null or group_part.?.len == 0) {
-                    gid = ur.primary_gid;
-                }
-            }
-
-            if (group_part) |gp| {
-                if (gp.len > 0) {
-                    switch (resolveGroup(allocator, gp)) {
-                        .id => |gval| gid = gval,
-                        .not_found => {
-                            writeErr("zchroot: invalid group '");
-                            writeErr(gp);
-                            writeErr("'\n");
-                            std.process.exit(125);
-                        },
-                    }
-                }
-            }
-
-            // Clear root's inherited supplementary groups when dropping the
-            // uid without an explicit --groups list (GNU never leaves root's
-            // groups on the target process). setgroups MUST run before setuid.
-            if (!have_explicit_groups) {
-                const rc = if (gid) |gg| blk: {
-                    var one = [_]u32{gg};
-                    break :blk setgroups(1, &one);
-                } else setgroups(0, &empty_groups);
-                if (rc != 0) {
-                    const e = errnoValue();
-                    writeErr("zchroot: failed to set supplemental groups: ");
-                    writeErr(strerrorSlice(e));
-                    writeErr("\n");
-                    std.process.exit(125);
-                }
-            }
-
-            if (gid) |gg| {
-                if (libc.setgid(gg) != 0) {
-                    const e = errnoValue();
-                    writeErr("zchroot: failed to set group-ID: ");
-                    writeErr(strerrorSlice(e));
-                    writeErr("\n");
-                    std.process.exit(125);
-                }
-            }
-            if (uid) |uu| {
-                if (libc.setuid(uu) != 0) {
-                    const e = errnoValue();
-                    writeErr("zchroot: failed to set user-ID: ");
-                    writeErr(strerrorSlice(e));
-                    writeErr("\n");
-                    std.process.exit(125);
-                }
-            }
-        }
-    }
-
-    // Default command: honor $SHELL, falling back to /bin/sh (GNU parity).
-    if (cmd_args.items.len == 0) {
-        const shell: []const u8 = if (libc.getenv("SHELL")) |s| std.mem.span(s) else "/bin/sh";
-        try cmd_args.append(allocator, shell);
-        try cmd_args.append(allocator, "-i");
-    }
-
-    // Build argv for exec
-    var argv_buf = std.ArrayListUnmanaged(?[*:0]const u8).empty;
-    defer argv_buf.deinit(allocator);
-
-    for (cmd_args.items) |arg| {
-        const z = try allocator.dupeSentinel(u8, arg, 0);
-        try argv_buf.append(allocator, z.ptr);
-    }
-    try argv_buf.append(allocator, null);
-
-    const argv: [*:null]const ?[*:0]const u8 = @ptrCast(argv_buf.items.ptr);
-    const cmd_z = try allocator.dupeSentinel(u8, cmd_args.items[0], 0);
-
-    _ = execvp(cmd_z.ptr, argv);
-
-    // exec failed
-    writeErr("zchroot: failed to run command '");
-    writeErr(cmd_args.items[0]);
-    writeErr("'\n");
-
-    // Use the already-NUL-terminated heap copy (cmd_z) for the stat probe —
-    // no fixed stack buffer, so an oversized argv[0] can't overflow.
-    var stat_buf: [256]u8 align(8) = undefined;
-    const rc = lstat(cmd_z.ptr, &stat_buf);
-    if (rc != 0) {
-        std.process.exit(127);
-    } else {
-        std.process.exit(126);
-    }
+    const command: []const []const u8 = if (a.len > 1) a[1..] else blk: {
+        const shell = core.getenv("SHELL") orelse "/bin/sh";
+        const c = core.alloc([]const u8, 2);
+        c[0] = shell;
+        c[1] = "-i";
+        break :blk c;
+    };
+    const e = core.proc.exec(command, core.environ);
+    core.fail(e, "failed to run command {f}", .{core.q(command[0])});
+    return core.proc.execStatus(e);
 }

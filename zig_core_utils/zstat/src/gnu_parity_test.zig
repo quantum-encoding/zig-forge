@@ -25,7 +25,7 @@ const alloc = std.testing.allocator;
 
 // build.zig runs the test with cwd = project root and depends on the install
 // step, so the freshly built binary is here.
-const zstat_bin = "zig-out/bin/zstat";
+const zstat_bin = @import("build_options").zstat_exe;
 
 const gnu_stat_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/stat",

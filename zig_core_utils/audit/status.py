@@ -84,6 +84,11 @@ GAPS = {
             "the name staying present while -f replaces it"],
     "zsync": ["not compared with GNU: a file that can only be written, a symbolic link that leads nowhere, closed "
               "standard output"],
+    "zstat": ["QUOTING_STYLE is ignored", "--cached has no effect", "%U and %G consult only /etc/passwd and /etc/group "
+              "on Linux"],
+    "zchroot": ["names are looked up only in /etc/passwd and /etc/group"],
+    "zchcon": ["not tried on a kernel with SELinux", "contexts are not checked before use"],
+    "zruncon": ["not tried on a kernel with SELinux", "--compute is not supported"],
     "zinstall": ["extended attributes and ACLs are not copied", "-o and -g refuse 4294967295, which GNU's takes and "
                  "ignores (deliberate)", "only /etc/passwd and /etc/group are consulted on Linux"],
     "zpathchk": ["uses the limits 4096 and 255 for every file system"],
