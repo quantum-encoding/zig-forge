@@ -89,3 +89,5 @@ printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 /dev/shm/zmv-${PWD##*/} 
 printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 /dev/shm/zmv-${PWD##*/} >&-; cat /dev/shm/zmv-${PWD##*/}; rm -f /dev/shm/zmv-${PWD##*/}; ls in1 2>&1 | wc -l
 printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 /dev/shm/zmv-${PWD##*/} 2>&-; cat /dev/shm/zmv-${PWD##*/}; rm -f /dev/shm/zmv-${PWD##*/}; ls in1 2>&1 | wc -l
 printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 /dev/shm/zmv-${PWD##*/} <&- >&- 2>&-; cat /dev/shm/zmv-${PWD##*/}; rm -f /dev/shm/zmv-${PWD##*/}; ls in1 2>&1 | wc -l
+# With standard streams closed, no file takes their place.
+echo data > in1; $T -v in1 out1 >&-; cat out1

@@ -369,6 +369,7 @@ fn run(args: []const []const u8) u8 {
 var unseen = false;
 
 fn nullDevice() bool {
+    if (!sys.isOpen(1)) return false;
     const a = sys.fstat(1) catch return false;
     if (a.kind() != sys.S.IFCHR) return false;
     const b = sys.stat("/dev/null") catch return false;

@@ -132,3 +132,5 @@ printf 'b\na\n' > in1; $T -o in1 in1 >&-; cat in1
 printf 'b\na\n' > in1; $T -o in1 in1 2>&-; cat in1
 printf 'b\na\n' > in1; $T -o in1 in1 <&- >&- 2>&-; cat in1
 seq 60000 -1 1 > in1; $T -S 100k -T . -n in1 -o out1 <&- >&- 2>&-; md5sum out1
+# With standard streams closed, no file takes their place.
+printf 'b\na\n' > in1; $T -o out1 in1 >&-; cat out1; $T -o out2 in1 <&- >&- 2>&-; cat out2

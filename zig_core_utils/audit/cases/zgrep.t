@@ -440,3 +440,5 @@ cd q; $T foo f nofile > /dev/null; echo $?
 cd q; $T foo nofile f > /dev/null; echo $?
 cd q; cp f f2; $T foo f2 >> f2; echo $?; cat f2
 cd q; printf 'x y\n' | $T -T -n y; $T -Tn 1 c; $T -Tb 1 c
+# With standard streams closed, no file takes their place.
+[nostderr] cd q; $T foo f >&-; echo $?; cat f
