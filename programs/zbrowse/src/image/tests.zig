@@ -11,7 +11,7 @@ fn readFile(a: std.mem.Allocator, path: []const u8) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .limited(8 << 20));
 }
 
-test "PNG, JPEG and GIF agree with Pillow" {
+test "PNG, JPEG, GIF and WebP agree with Pillow" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -95,10 +95,11 @@ test "damaged pictures never crash the decoders" {
     const a = arena_state.allocator();
     var prng = std.Random.DefaultPrng.init(0x1337);
     const r = prng.random();
-    inline for (.{ "base420.jpg", "prog420.jpg", "restart.jpg", "cmyk.jpg", "plain.gif", "interlaced.gif", "pngsuite/basi6a08.png", "pngsuite/basn3p04.png", "pngsuite/tbbn2c16.png" }) |n| {
+    inline for (.{ "base420.jpg", "prog420.jpg", "restart.jpg", "cmyk.jpg", "plain.gif", "interlaced.gif", "pngsuite/basi6a08.png", "pngsuite/basn3p04.png", "pngsuite/tbbn2c16.png", "lossless-200.webp", "lossless-16.webp", "lossless-fast.webp", "lossy-segments.webp", "lossy-sharp.webp", "lossy-alpha-best.webp", "lossy-alpha.webp", "moving.webp" }) |n| {
         const good = try readFile(a, "testdata/images/" ++ n);
         const bad = try a.dupe(u8, good);
-        for (0..400) |round| {
+        // WebP decodes quickly enough here for more.
+        for (0..if (std.mem.endsWith(u8, n, ".webp")) 2500 else 400) |round| {
             @memcpy(bad, good);
             for (0..r.uintLessThan(usize, 8) + 1) |_| bad[r.uintLessThan(usize, bad.len)] = r.int(u8);
             const len = if (round % 3 == 0) r.uintLessThan(usize, bad.len) else bad.len;

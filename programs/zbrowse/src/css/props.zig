@@ -86,7 +86,7 @@ pub const Prop = enum(u8) {
     justify_content, align_items, align_self, align_content, justify_items, justify_self, order, row_gap, column_gap,
     grid_template_columns, grid_template_rows, grid_template_areas, grid_auto_flow, grid_auto_rows,
     grid_row_start, grid_row_end, grid_column_start, grid_column_end,
-    object_fit, outline_style, box_shadow, text_shadow, text_overflow, line_clamp,
+    object_fit, object_position, outline_style, box_shadow, text_shadow, text_overflow, line_clamp,
     mask_image, mask_repeat, mask_size, mask_position_x, mask_position_y, mask_clip, mask_origin, mask_composite,
     fill, stroke, stroke_width, stroke_linecap, stroke_linejoin, stroke_miterlimit, stroke_dasharray, stroke_dashoffset,
     fill_rule, clip_rule, fill_opacity, stroke_opacity, stop_color, stop_opacity, text_anchor, dominant_baseline,
@@ -565,7 +565,7 @@ fn longhand(c: Context, p: Prop, r: *Reader) Allocator.Error!?Value {
         .rotate => return .{ .ops = try effects.rotateProperty(c, r) orelse return null },
         .scale => return .{ .ops = try effects.scaleProperty(c, r) orelse return null },
         .transform => return .{ .ops = try effects.transform(c, r) orelse return null },
-        .transform_origin => {
+        .transform_origin, .object_position => {
             const v = try position(c, r) orelse return null;
             // The depth is of no use in two dimensions.
             if (!r.done()) _ = try length(c, r, .{ .neg = true });

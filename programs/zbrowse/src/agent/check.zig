@@ -523,7 +523,6 @@ const effects = [_]struct { []const u8, []const u8 }{
     .{ "column-width", "drawn in one column" },
     .{ "mix-blend-mode", "drawn without blending" },
     .{ "background-attachment", "the background scrolls" },
-    .{ "object-position", "pictures are centred" },
     .{ "writing-mode", "text runs left to right" },            .{ "direction", "text runs left to right" },
     .{ "hyphens", "words are not hyphenated" },
     .{ "text-decoration-style", "lines are straight" },        .{ "text-decoration-thickness", "lines have the usual thickness" },
@@ -543,6 +542,8 @@ pub fn gaps(a: Allocator, v: *const View, s: *const Session) ![]const Gap {
         // A value that changes nothing leaves no gap.
         const raw = std.mem.trim(u8, g.value, " ");
         inline for (.{ "none", "normal", "auto", "initial", "inherit", "unset", "0", "running" }) |n| if (std.ascii.eqlIgnoreCase(raw, n)) continue :outer;
+        // `var(--x, normal)` with nothing set is `normal` too.
+        if (std.mem.startsWith(u8, raw, "var(") and std.mem.endsWith(u8, raw, ", normal)")) continue;
         const effect: ?[]const u8 = for (effects) |x| {
             if (std.mem.eql(u8, x[0], name)) break x[1];
         } else null;
@@ -582,7 +583,7 @@ pub fn gaps(a: Allocator, v: *const View, s: *const Session) ![]const Gap {
         undrawn += 1;
         if (example.len == 0) example = o.url;
     };
-    if (undrawn > 0) try out.append(a, .{ .what = "picture format", .effect = "loaded but not drawn; only PNG, JPEG, GIF and SVG are, not WebP or AVIF", .count = undrawn, .page_text = example });
+    if (undrawn > 0) try out.append(a, .{ .what = "picture format", .effect = "loaded but not drawn; only PNG, JPEG, GIF, WebP and SVG are, not AVIF", .count = undrawn, .page_text = example });
     var boxes: usize = 0;
     var sample: []const u8 = "";
     for (p.display.items) |*i| if (i.kind == .text) {

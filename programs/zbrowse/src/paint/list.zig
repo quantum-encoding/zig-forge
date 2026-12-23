@@ -119,7 +119,7 @@ pub const Item = struct {
         text: Text,
         /// Letters that are a shape, not words of the page: a text shadow, or a cut-out.
         stencil: Text,
-        image: struct { node: dom.NodeId, fit: props.Kw, radius: Radii },
+        image: struct { node: dom.NodeId, fit: props.Kw, radius: Radii, pos: [2]values.Length = .{ .{ .pct = 0.5 }, .{ .pct = 0.5 } } },
         /// An `svg` element of the page.
         svg: struct { node: dom.NodeId, style: *const Style },
         checkbox: struct { round: bool, checked: bool },
@@ -963,7 +963,7 @@ const Builder = struct {
             defer b.clip = saved;
             return b.add(r, .{ .text = .{ .s = n.text, .font = font, .size = size, .color = s.color, .baseline = r.y + m.ascent, .generated = true } }, n.node);
         }
-        try b.add(r, .{ .image = .{ .node = n.node, .fit = n.style.object_fit, .radius = inner(radii(n.style, n.w, n.h), .{ n.border[0] + n.padding[0], n.border[1] + n.padding[1], n.border[2] + n.padding[2], n.border[3] + n.padding[3] }) } }, n.node);
+        try b.add(r, .{ .image = .{ .node = n.node, .fit = n.style.object_fit, .pos = n.style.object_pos, .radius = inner(radii(n.style, n.w, n.h), .{ n.border[0] + n.padding[0], n.border[1] + n.padding[1], n.border[2] + n.padding[2], n.border[3] + n.padding[3] }) } }, n.node);
     }
 };
 

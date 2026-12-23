@@ -194,6 +194,7 @@ pub const Style = struct {
     grid_row: [2]props.Line = .{ .auto, .auto },
     grid_column: [2]props.Line = .{ .auto, .auto },
     object_fit: Kw = .fill,
+    object_pos: [2]Length = .{ .{ .pct = 0.5 }, .{ .pct = 0.5 } },
     masks: []const Layer = &.{},
     shadows: []const Shadow = &.{},
     /// A transform that only moves the box, in the box's own size where it is a percentage.
@@ -1268,6 +1269,7 @@ fn copyFrom(s: *Style, from: *const Style, p: Prop) void {
         .grid_column_start => s.grid_column[0] = from.grid_column[0],
         .grid_column_end => s.grid_column[1] = from.grid_column[1],
         .object_fit => s.object_fit = from.object_fit,
+        .object_position => s.object_pos = from.object_pos,
         .outline_style => {},
         .box_shadow => s.shadows = from.shadows,
         .text_shadow => s.text_shadows = from.text_shadows,
@@ -1406,6 +1408,9 @@ fn apply(s: *Style, parent: *const Style, p: Prop, v: *const props.Value, ctx: v
         .grid_column_start => s.grid_column[0] = if (v.* == .line) v.line else .auto,
         .grid_column_end => s.grid_column[1] = if (v.* == .line) v.line else .auto,
         .object_fit => s.object_fit = kwOf(v, .fill),
+        .object_position => if (v.* == .place) {
+            s.object_pos = v.place;
+        },
         .outline_style => {},
         // Need memory of their own; `Engine.compute` fills them in.
         .box_shadow, .text_shadow => {},

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Writes the picture test data: JPEG and GIF files made by Pillow (libjpeg-turbo), and what
+"""Writes the picture test data: JPEG and GIF files made by Pillow (libjpeg-turbo), WebP
+by cwebp, and what
 Pillow decodes from them and from PngSuite.
 
 usage: python3 -I tools/gen_image_anchors.py testdata/images
@@ -7,7 +8,7 @@ usage: python3 -I tools/gen_image_anchors.py testdata/images
 expected.zz is zlib-compressed: for each file, sorted by name, a line "name width height\n"
 followed by straight-alpha RGBA bytes.
 """
-import glob, io, math, os, sys, zlib
+import glob, io, math, os, subprocess, sys, tempfile, zlib
 from PIL import Image
 
 root = sys.argv[1]
@@ -45,8 +46,41 @@ pal.save(os.path.join(root, "interlaced.gif"), interlace=1)
 two = scene(20, 20).quantize(4)
 two.save(os.path.join(root, "clear.gif"), transparency=1, interlace=0)
 
+
+def seen_through(w, h):
+    im = scene(w, h).convert("RGBA")
+    im.putalpha(Image.radial_gradient("L").resize((w, h)))
+    return im
+
+
+webp = {
+    "lossy": (scene(67, 45), "-q 60"),
+    "lossy-low": (scene(90, 70), "-q 5 -m 6"),
+    "lossy-high": (scene(40, 33), "-q 98"),
+    "lossy-simple": (scene(61, 50), "-q 20 -nostrong -f 80"),
+    "lossy-sharp": (scene(61, 50), "-q 30 -strong -f 60 -sharpness 6"),
+    "lossy-segments": (scene(70, 90), "-q 50 -segments 4 -sns 100"),
+    "lossy-fast": (scene(50, 40), "-q 40 -m 0"),
+    "lossy-tiny": (scene(1, 1), "-q 80"),
+    "lossy-alpha": (seen_through(66, 47), "-q 60"),
+    "lossy-alpha-raw": (seen_through(33, 20), "-q 60 -alpha_method 0 -alpha_filter none"),
+    "lossy-alpha-best": (seen_through(50, 60), "-q 60 -alpha_filter best -alpha_q 60"),
+    "lossless": (scene(67, 45), "-lossless -z 9"),
+    "lossless-fast": (scene(64, 40), "-lossless -z 0"),
+    "lossless-alpha": (seen_through(45, 52), "-lossless -exact"),
+    "lossless-2": (scene(41, 30).quantize(2).convert("RGB"), "-lossless"),
+    "lossless-4": (scene(41, 30).quantize(4).convert("RGB"), "-lossless"),
+    "lossless-16": (scene(41, 30).quantize(16).convert("RGB"), "-lossless"),
+    "lossless-200": (scene(90, 60).quantize(200).convert("RGB"), "-lossless -z 9"),
+}
+with tempfile.TemporaryDirectory() as tmp:
+    for name, (im, how) in webp.items():
+        im.save(os.path.join(tmp, "in.png"))
+        subprocess.run(["cwebp", "-quiet", *how.split(), os.path.join(tmp, "in.png"), "-o", os.path.join(root, name + ".webp")], check=True)
+seen_through(40, 30).save(os.path.join(root, "moving.webp"), save_all=True, append_images=[seen_through(40, 30).rotate(90)], duration=50, lossless=True)
+
 out = io.BytesIO()
-files = sorted(glob.glob(os.path.join(root, "*.jpg")) + glob.glob(os.path.join(root, "*.gif")) + glob.glob(os.path.join(root, "pngsuite", "*.png")))
+files = sorted(glob.glob(os.path.join(root, "*.webp")) + glob.glob(os.path.join(root, "*.jpg")) + glob.glob(os.path.join(root, "*.gif")) + glob.glob(os.path.join(root, "pngsuite", "*.png")))
 for f in files:
     name = os.path.relpath(f, root)
     if os.path.basename(f).startswith("x"):

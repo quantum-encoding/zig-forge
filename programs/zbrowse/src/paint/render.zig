@@ -605,7 +605,7 @@ const Painter = struct {
             .border => |b| p.border(d, b, i.alpha),
             .background => |g| p.background(g, i.rect, i.alpha),
             .text => |*t| p.glyphs(i.rect, t, i.alpha, marks),
-            .image => |m| p.rounded(i.rect, m.node, m.fit, m.radius, i.alpha),
+            .image => |m| p.rounded(i.rect, m.node, m.fit, m.pos, m.radius, i.alpha),
             .checkbox => |c| p.checkbox(d, c.round, c.checked),
             .svg => |x| p.svgPicture(i, x.node, x.style),
             .stencil => |*t| p.glyphs(i.rect, t, i.alpha, &.{}),
@@ -903,13 +903,13 @@ const Painter = struct {
     // ---- pictures ------------------------------------------------------------------------------
 
     /// A picture with its corners cut round: drawn aside, cut, then laid on the page.
-    fn rounded(p: *Painter, r: list.Rect, node: dom.NodeId, fit: props.Kw, radius: list.Radii, alpha: f32) void {
+    fn rounded(p: *Painter, r: list.Rect, node: dom.NodeId, fit: props.Kw, pos: [2]values.Length, radius: list.Radii, alpha: f32) void {
         const most = for (radius) |c| {
             if (c[0] * p.space.scale >= 0.5 and c[1] * p.space.scale >= 0.5) break true;
         } else false;
-        if (!most) return p.picture(r, node, fit, alpha);
-        const a = p.aside(r) orelse return p.picture(r, node, fit, alpha);
-        p.picture(r, node, fit, alpha);
+        if (!most) return p.picture(r, node, fit, pos, alpha);
+        const a = p.aside(r) orelse return p.picture(r, node, fit, pos, alpha);
+        p.picture(r, node, fit, pos, alpha);
         p.finish(a, r, radius);
     }
 
@@ -941,7 +941,7 @@ const Painter = struct {
         layer.lay(p.canvas.surface, p.canvas.clip, a.at.x, a.at.y, s, .over);
     }
 
-    fn picture(p: *Painter, r: list.Rect, node: dom.NodeId, fit: props.Kw, alpha: f32) void {
+    fn picture(p: *Painter, r: list.Rect, node: dom.NodeId, fit: props.Kw, pos: [2]values.Length, alpha: f32) void {
         const pics = p.r.pictures orelse return;
         const img = pics.by_node(pics.ctx, node) orelse return;
         const natural = img.size();
@@ -955,7 +955,7 @@ const Painter = struct {
             .scale_down => @min(1, @min(r.w / iw, r.h / ih)),
             else => 0,
         };
-        if (k > 0) at = .{ .x = r.x + (r.w - iw * k) / 2, .y = r.y + (r.h - ih * k) / 2, .w = iw * k, .h = ih * k };
+        if (k > 0) at = .{ .x = r.x + pos[0].resolve(r.w - iw * k), .y = r.y + pos[1].resolve(r.h - ih * k), .w = iw * k, .h = ih * k };
         const saved = p.canvas;
         defer p.canvas = saved;
         p.canvas = p.canvas.clipped(p.device(r));

@@ -241,7 +241,7 @@ pub const Fetcher = struct {
         put(&headers, &n, "Accept", switch (r.kind) {
             .document => "text/html,application/xhtml+xml,text/plain;q=0.9,image/png,image/jpeg,image/gif;q=0.8,*/*;q=0.5",
             .sheet => "text/css,*/*;q=0.1",
-            .image => "image/png,image/jpeg,image/svg+xml,image/gif;q=0.9,*/*;q=0.1",
+            .image => "image/webp,image/png,image/jpeg,image/svg+xml,image/gif;q=0.9,*/*;q=0.1",
             .font => "font/woff2,font/woff,font/ttf,*/*;q=0.1",
         });
         put(&headers, &n, "Accept-Language", "en");

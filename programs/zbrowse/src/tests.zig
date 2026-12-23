@@ -131,6 +131,35 @@ test "web fonts: the files a page needs, the nearest weight, and a stand-in unti
     try testing.expect(fontAt(p) and words[1] > words[0]);
 }
 
+test "a sticky header stays in sight while its section scrolls past, and leaves with it" {
+    const gpa = testing.allocator;
+    const fonts = try core.text.Fonts.init(gpa);
+    defer fonts.deinit();
+    const p = try Page.init(gpa, fonts, "https://page.test/",
+        \\<!doctype html><style>body{margin:0}section{height:1000px}header{position:sticky;top:10px;height:40px;background:#f00}
+        \\footer{position:sticky;bottom:0;height:20px;background:#00f}</style>
+        \\<div style="height:100px"></div><section><header></header></section><section>x</section><footer></footer>
+    , null);
+    defer p.deinit();
+    try p.layout(.{ .width = 100, .height = 300 });
+    var s = try zr.Surface.init(gpa, 100, 300);
+    defer s.deinit(gpa);
+    var r: core.render.Renderer = .{ .gpa = gpa, .fonts = fonts };
+    defer r.deinit();
+    // Scrolled by, and the row the red header then starts on: where it is, held 10 px from the
+    // top, then pushed out with its section, which ends at 1100.
+    for ([_][2]i32{ .{ 0, 100 }, .{ 60, 40 }, .{ 200, 10 }, .{ 1040, 10 }, .{ 1055, 5 }, .{ 1080, -20 } }) |c| {
+        r.draw(s, &p.display, .{ .y = @floatFromInt(c[0]), .area = s.bounds() }, &.empty, &.{});
+        for (0..280) |y| {
+            const at: i32 = @intCast(y);
+            try testing.expectEqual(at >= c[1] and at < c[1] + 40, s.get(50, @intCast(y)) == 0xffff0000);
+        }
+        // The footer is 2100 px down and stays at the foot of the window.
+        try testing.expectEqual(@as(u32, 0xff0000ff), s.get(50, 290));
+        try testing.expect(s.get(50, 279) != 0xff0000ff);
+    }
+}
+
 // ---- damaged pages ---------------------------------------------------------------------------------
 
 const scraps = [_][]const u8{
