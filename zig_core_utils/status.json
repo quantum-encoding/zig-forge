@@ -2,8 +2,8 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 106,
-  "text": 3,
+  "converted": 107,
+  "text": 2,
   "pattern": 14,
   "files": 0,
   "system": 0,
@@ -3676,17 +3676,17 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "32/32 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 44,
-     "pass": 36,
+     "cases": 175,
+     "pass": 171,
      "stderr_only": 3,
-     "fail": 5,
-     "unrepeatable": 0,
+     "fail": 0,
+     "unrepeatable": 1,
      "status": "run"
     },
     "aarch64": {
@@ -3698,10 +3698,14 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "looks for changes ten times a second instead of using inotify",
+    "-f notices that nobody reads its output only when it next writes",
+    "-f on a pipe among several files can hold up the others"
+   ]
   },
   {
    "tool": "ztar",
@@ -3761,7 +3765,9 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "-p notices that a pipe has no reader only when it next writes"
+   ]
   },
   {
    "tool": "ztest",
