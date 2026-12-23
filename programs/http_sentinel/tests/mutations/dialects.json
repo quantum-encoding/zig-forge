@@ -301,7 +301,7 @@
     "file": "src/ai/responses.zig",
     "find": "    const system_in_input = flavour == .xai;",
     "replace": "    const system_in_input = flavour == .openai;",
-    "expect": "Responses request: attachments"
+    "expect": "Responses stream: a call that comes only as a finished item"
   },
   {
     "id": "RE-temperature",
@@ -381,7 +381,7 @@
     "file": "src/ai/generate_content.zig",
     "find": "        if (common.jsonGetObject(root, \"error\")) |details| {",
     "replace": "        if (common.jsonGetObject(root, \"never\")) |details| {",
-    "expect": "every provider: a stream that stops before its message ended"
+    "expect": "Gemini stream: an error object in the middle"
   },
   {
     "id": "CF-interrupted",
@@ -389,7 +389,7 @@
     "file": "src/ai/cloudflare.zig",
     "find": "        if (!ctx.aborted and !ctx.done and ctx.finish_reason.items.len == 0) return common.AIError.StreamInterrupted;\n",
     "replace": "",
-    "expect": "every provider: a stream that stops before its message ended"
+    "expect": "Cloudflare: a cut stream is StreamInterrupted"
   },
   {
     "id": "CO-loose-prefix",

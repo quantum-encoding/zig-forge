@@ -77,7 +77,7 @@ fn testRoot(gpa: std.mem.Allocator, io: std.Io, name: []const u8) ![]const u8 {
 
 fn runTests(gpa: std.mem.Allocator, io: std.Io, zig: []const u8, cache: []const u8, step: []const u8, filter: ?[]const u8) !struct { ok: bool, output: []u8 } {
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(gpa, &.{ zig, "build", step, "-j3", "--test-timeout", "120s", "--cache-dir", cache });
+    try argv.appendSlice(gpa, &.{ zig, "build", step, "-j1", "--test-timeout", "120s", "--cache-dir", cache });
     if (filter) |f| {
         try argv.append(gpa, try std.fmt.allocPrint(gpa, "-Dtest-filter={s}", .{f}));
         try argv.append(gpa, try std.fmt.allocPrint(gpa, "-Dtest-root={s}", .{try testRoot(gpa, io, f)}));

@@ -645,6 +645,40 @@ test "every provider: a stream that stops before its message ended is StreamInte
     }
 }
 
+test "Cloudflare: a cut stream is StreamInterrupted, a finished one is not" {
+    const half = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"half\"}}]}\n\n";
+    const end = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+    var p: Provider = undefined;
+    try p.init(.events, &.{ half, half ++ end });
+    defer p.deinit();
+    var client = try @import("ai/cloudflare.zig").CloudflareClient.init(gpa, .{ .api_key = "k", .account_id = "acc", .base_url = p.url() });
+    defer client.deinit();
+    var cut: Recorder = .{};
+    defer cut.deinit();
+    try std.testing.expectError(error.StreamInterrupted, client.sendMessageStreamingWithEvents("hi", &.{}, .{ .model = "m" }, Recorder.onEvent, &cut));
+    try std.testing.expectEqual(@as(usize, 0), cut.stops);
+    var whole: Recorder = .{};
+    defer whole.deinit();
+    try client.sendMessageStreamingWithEvents("hi", &.{}, .{ .model = "m" }, Recorder.onEvent, &whole);
+    try std.testing.expectEqualStrings("half", whole.text.items);
+    try whole.expectStop("end_turn");
+}
+
+test "Gemini stream: an error object in the middle fails the call and is kept" {
+    // The google.rpc.Status form: https://ai.google.dev/gemini-api/docs/troubleshooting
+    const events = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"half\"}]}}]}\n\n" ++
+        "data: {\"error\":{\"code\":503,\"message\":\"The model is overloaded.\",\"status\":\"UNAVAILABLE\"}}\n\n";
+    var p: Provider = undefined;
+    try p.init(.events, &.{events});
+    defer p.deinit();
+    var client = try ai.GeminiClient.initWithConfig(gpa, .{ .api_key = "k", .base_url = p.url() });
+    defer client.deinit();
+    var r: Recorder = .{};
+    defer r.deinit();
+    try std.testing.expectError(error.ServiceUnavailable, client.sendMessageStreamingWithEvents("hi", &.{}, .{ .model = "gemini-helium" }, Recorder.onEvent, &r));
+    try std.testing.expect(std.mem.indexOf(u8, client.http_client.last_sse_error_body.?, "overloaded") != null);
+}
+
 test "every provider: an event larger than any fixed buffer is delivered whole" {
     const big = comptime blk: {
         const run: [200 * 1024]u8 = @splat('x');
@@ -703,7 +737,18 @@ test "every provider: an unknown model is InvalidModel or InvalidRequest, with t
         var client = try clientFor(provider, try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}", .{server.port}));
         defer client.deinit();
         try std.testing.expectError(error.InvalidModel, client.sendMessage("hi", .{ .model = "no-such-model-xx" }));
+        const http = switch (provider) {
+            .claude => &client.claude.?.client.http_client,
+            .deepseek => &client.deepseek.?.client.http_client,
+            .gemini => &client.gemini.?.http_client,
+            .grok => &client.grok.?.http_client,
+            .openai => &client.openai.?.http_client,
+            .vertex => &client.vertex.?.http_client,
+        };
+        try std.testing.expect(std.mem.indexOf(u8, http.last_sse_error_body.?, "no-such-model-xx") != null);
+        http.clearCapturedError();
         try std.testing.expectError(error.InvalidModel, client.sendMessageStreaming("hi", .{ .model = "no-such-model-xx" }, ignoreText, null));
+        try std.testing.expect(std.mem.indexOf(u8, http.last_sse_error_body.?, "no-such-model-xx") != null);
     }
 }
 
