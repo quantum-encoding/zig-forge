@@ -13,10 +13,11 @@
 //! ranges of `default_range_size` that any worker may take, so a single very large
 //! file is read by every core rather than one.
 //!
-//! This is also the check behind a permanent folder delete
-//! (`session.foldersIdentical`), so "identical" must hold for the files as they
-//! are while they are read: every range checks that both files still have the
-//! size the walk saw, and any error reading either counts as a difference.
+//! "Identical" holds for the files as they are while they are read: every range
+//! checks that both files still have the size the walk saw, and any error
+//! reading either counts as a difference. A delete does not go by this but by
+//! its own comparison (samecontent.zig), which also refuses what could not be
+//! listed.
 
 const std = @import("std");
 const types = @import("types.zig");

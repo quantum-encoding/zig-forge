@@ -140,6 +140,7 @@ pub fn build(b: *std.Build) void {
         "src/chunked.zig",
         "src/blake3_tree.zig",
         "src/filehash.zig",
+        "src/samecontent.zig",
         "src/fast_walker.zig",
         "src/parallel.zig",
         "src/dedupe.zig",

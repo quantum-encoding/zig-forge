@@ -715,7 +715,7 @@ fn sh(arena: Allocator, dir: []const u8, args: []const []const u8) !void {
     const r = try std.process.run(testing.allocator, testing.io, .{ .argv = argv.items });
     defer testing.allocator.free(r.stdout);
     defer testing.allocator.free(r.stderr);
-    if (!r.term.success()) {
+    if (r.term != .exited or r.term.exited != 0) {
         std.debug.print("git {s} failed: {s}\n", .{ args[0], r.stderr });
         return error.GitFixtureFailed;
     }

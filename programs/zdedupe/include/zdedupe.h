@@ -235,9 +235,8 @@ int zdedupe_add_exclude_path(zdedupe_ctx* ctx, const char* path);
  *   4 full hashing, 5 analyzing, 6 writing results, 7 done
  * `done`/`total` count work items of the current phase (meaningful for the
  * hashing phases); `files_found` grows during the walk. `bytes_done` /
- * `bytes_total` are the hashing phases' reads in bytes: allocated bytes, so
- * a sparse disk image counts what is on disk. A progress bar should follow
- * bytes - one big file can hold a phase up while the file count barely moves.
+ * `bytes_total` are the hashing phases' reads in bytes; a
+ * sparse file counts its whole size. A progress bar should follow bytes - one big file can hold a phase up while the file count barely moves.
  * `stalled_ms` is how long the item zdedupe_get_current_path names has been
  * in progress. While finding files, several seconds on one folder usually
  * means macOS is waiting for the user to answer a permission dialog for it:
@@ -717,19 +716,24 @@ typedef int (*zdedupe_trash_fn)(void* user, const char* const* paths, size_t cou
  *               "keep": KeepSpec } | null,
  *     "extra": ["/hand/picked", ...] }
  *
- * use_trash = false deletes PERMANENTLY (unlink) and verifies by content;
- * use_trash = true calls trash_fn (required, or the call fails) and verifies
- * by metadata.
+ * use_trash = false deletes PERMANENTLY (unlink); use_trash = true calls
+ * trash_fn (required, or the call fails).
  *
- * NOTHING IS DELETED ON THE STRENGTH OF A STALE HASH. Results describe the
+ * NOTHING IS DELETED ON THE STRENGTH OF A HASH. Results describe the
  * disk as it was, which may be hours ago, and a rule deletes files nobody
  * looked at one by one. Every target is lstat'ed on its exact bytes and must
  * still be a REGULAR file (a symlink standing where a file was is not a
- * copy) of the group's recorded size; then its modification time must match
- * (Trash) or its content must re-hash to the group's hash (permanent). A
- * group only loses copies while some file OUTSIDE the targets verifies
- * first, so ticking every copy of a group - the easiest mistake to make -
- * deletes none of them. Whatever fails is skipped and counted.
+ * copy) of the group's recorded size and, for the Trash, modification time.
+ * Then it is read from start to end and compared byte for byte with a copy
+ * OUTSIDE the targets, to the Trash and permanently alike, so ticking every
+ * copy of a group - the easiest mistake to make - deletes none of them. A
+ * target goes only while both files are still the ones that were compared.
+ * Whatever fails is skipped and counted; a target that was compared and
+ * differs, or that cannot be read (a cloud file that is not on this disk
+ * included), or whose copy cannot be, is in "failed" too, with the reason.
+ *
+ * So a delete reads every file it removes and the copy it leaves, on every
+ * core; a cancel stops it in the middle of a file.
  *
  * Plan: for each group in the rule's order, the targets are the alive copies
  * its KeepSpec does not keep (see zdedupe_results_groups; omitted, every
@@ -774,13 +778,14 @@ const char* zdedupe_results_delete(zdedupe_results* r, const char* selection_jso
  * THREAD-SAFE, like zdedupe_get_progress: this and
  * zdedupe_results_cancel_delete touch nothing but atomics, so a UI can poll
  * from a timer. "total" is the whole plan and is set before anything is
- * deleted; "done" advances per group.
+ * deleted; "done" advances per file, as each is compared.
  */
 void zdedupe_results_delete_progress(const zdedupe_results* r, zdedupe_delete_progress* out);
 
 /**
- * Ask the running delete to stop. It stops before the next group, so what
- * was already deleted stays deleted and the report says "cancelled": true.
+ * Ask the running delete to stop. It stops reading at once, and what was
+ * compared but not yet removed stays. What was already deleted stays
+ * deleted, and the report says "cancelled": true.
  * A cancel asked for before a delete begins cancels that delete; afterwards
  * the session is reusable (as with zdedupe_cancel).
  */
@@ -922,10 +927,15 @@ const char* zdedupe_results_facets(zdedupe_results* r, const char* query_json);
  * where "keepers" are folders holding the same content that are NOT being
  * removed, and "bytes" is the size the UI showed, for "freed_bytes".
  *
- * use_trash = true moves each one with trash_fn (required). That is
- * recoverable, so the selection rules in the UI are the safeguard and no
- * comparison is made - but a symlink or a file is still refused, because
- * removing "it" is not what the user picked.
+ * Either way each folder is first compared with a keeper byte for byte, right
+ * then, and stays when it does not pass; the reason names the file.
+ *
+ * use_trash = true moves each one with trash_fn (required), and only while
+ * every file in it is also in the keeper, at the same relative path or
+ * elsewhere in it. The keeper may hold more. What a scan leaves out by
+ * default (zdedupe_use_default_excludes: dependency folders, tagged caches,
+ * .DS_Store) is not compared and goes with the folder; "skipped_entries"
+ * tells the user so.
  *
  * use_trash = false removes it FOR GOOD, and only after the folder has been
  * compared with a surviving copy byte for byte, right then: the same relative
@@ -1260,8 +1270,8 @@ int zdedupe_move_file(const char* src, const char* dst);
  * Hash one file with the algorithm a scan uses, into out[32].
  *
  * For hosts about to delete a duplicate PERMANENTLY: scan results describe
- * the disk as it was. Re-hash the file and the copy being kept and compare
- * both with the group's recorded hash before unlinking. Non-regular files are
+ * the disk as it was. zdedupe_results_delete compares the bytes of the file
+ * and of the copy being kept, which no hash replaces. Non-regular files are
  * refused and a read error is a failure, exactly as during a scan.
  *
  * @param use_sha256 must match the scan (result store flag bit 1)
