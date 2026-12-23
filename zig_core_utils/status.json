@@ -2,10 +2,10 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 100,
+  "converted": 106,
   "text": 3,
   "pattern": 14,
-  "files": 6,
+  "files": 0,
   "system": 0,
   "decide": 9
  },
@@ -352,32 +352,35 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "10/10 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 5,
-     "pass": 2,
-     "stderr_only": 3,
+     "cases": 23,
+     "pass": 22,
+     "stderr_only": 1,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 5,
-     "pass": 2,
-     "stderr_only": 3,
+     "cases": 23,
+     "pass": 22,
+     "stderr_only": 1,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "not tried on a kernel with SELinux",
+    "contexts are not checked before use"
+   ]
   },
   {
    "tool": "zchgrp",
@@ -497,32 +500,34 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "3/3 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 24,
-     "pass": 18,
-     "stderr_only": 3,
-     "fail": 3,
+     "cases": 41,
+     "pass": 41,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 24,
-     "pass": 18,
-     "stderr_only": 3,
-     "fail": 3,
+     "cases": 41,
+     "pass": 41,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "names are looked up only in /etc/passwd and /etc/group"
+   ]
   },
   {
    "tool": "zcksum",
@@ -2993,32 +2998,35 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "19/19 tests passed",
+   "tests_macos": "4/4 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 3,
-     "pass": 0,
+     "cases": 10,
+     "pass": 10,
      "stderr_only": 0,
-     "fail": 3,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 3,
-     "pass": 0,
+     "cases": 10,
+     "pass": 10,
      "stderr_only": 0,
-     "fail": 3,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "not tried on a kernel with SELinux",
+    "--compute is not supported"
+   ]
   },
   {
    "tool": "zsed",
@@ -3393,32 +3401,36 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "0/5 tests passed",
+   "tests_macos": "5/5 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 36,
-     "pass": 17,
-     "stderr_only": 4,
-     "fail": 15,
+     "cases": 74,
+     "pass": 74,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 36,
-     "pass": 11,
-     "stderr_only": 4,
-     "fail": 21,
+     "cases": 74,
+     "pass": 74,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "QUOTING_STYLE is ignored",
+    "--cached has no effect",
+    "%U and %G consult only /etc/passwd and /etc/group on Linux"
+   ]
   },
   {
    "tool": "zstdbuf",
@@ -3759,30 +3771,30 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "4/4 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 86,
-     "pass": 69,
-     "stderr_only": 8,
-     "fail": 9,
+     "cases": 129,
+     "pass": 129,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 86,
-     "pass": 61,
-     "stderr_only": 8,
-     "fail": 17,
+     "cases": 129,
+     "pass": 129,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -3864,30 +3876,30 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "1/11 tests passed",
+   "tests_macos": "11/11 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 46,
-     "pass": 28,
-     "stderr_only": 8,
-     "fail": 10,
+     "cases": 80,
+     "pass": 80,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 46,
-     "pass": 28,
-     "stderr_only": 8,
-     "fail": 10,
+     "cases": 80,
+     "pass": 80,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
