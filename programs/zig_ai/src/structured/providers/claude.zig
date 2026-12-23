@@ -123,6 +123,10 @@ fn parseResponse(allocator: std.mem.Allocator, body: []const u8) !types.Structur
         if (stop == .string and std.mem.eql(u8, stop.string, "refusal")) {
             return types.StructuredError.RefusalError;
         }
+        // The reply did not match the schema; its text must not be used.
+        if (stop == .string and std.mem.eql(u8, stop.string, "schema_enforcement_failed")) {
+            return types.StructuredError.InvalidResponse;
+        }
         if (stop == .string and std.mem.eql(u8, stop.string, "model_context_window_exceeded")) {
             return types.StructuredError.MaxTokensExceeded;
         }
@@ -131,17 +135,17 @@ fn parseResponse(allocator: std.mem.Allocator, body: []const u8) !types.Structur
         }
     }
 
-    // Extract content[0].text
+    // The first text block; thinking blocks can come before it.
     const content = root.object.get("content") orelse
         return types.StructuredError.InvalidResponse;
     if (content != .array or content.array.items.len == 0)
         return types.StructuredError.InvalidResponse;
 
-    const first_content = content.array.items[0];
-    if (first_content != .object) return types.StructuredError.InvalidResponse;
-
-    const text = first_content.object.get("text") orelse
-        return types.StructuredError.InvalidResponse;
+    const text = for (content.array.items) |block| {
+        if (block != .object) continue;
+        const kind = block.object.get("type") orelse continue;
+        if (kind == .string and std.mem.eql(u8, kind.string, "text")) break block.object.get("text") orelse continue;
+    } else return types.StructuredError.InvalidResponse;
     if (text != .string) return types.StructuredError.InvalidResponse;
 
     // Extract usage stats
@@ -181,4 +185,16 @@ fn handleErrorResponse(status: std.http.Status) types.StructuredError {
         .bad_request => types.StructuredError.InvalidRequest,
         else => types.StructuredError.ServerError,
     };
+}
+
+test "the text block is found after a thinking block, and a reply that broke the schema is refused" {
+    const a = std.testing.allocator;
+    var ok = try parseResponse(a,
+        \\{"content":[{"type":"thinking","thinking":"","signature":"s"},{"type":"text","text":"{\"n\":1}"}],"stop_reason":"end_turn"}
+    );
+    defer ok.deinit();
+    try std.testing.expectEqualStrings("{\"n\":1}", ok.json_output);
+    try std.testing.expectError(types.StructuredError.InvalidResponse, parseResponse(a,
+        \\{"content":[{"type":"text","text":"{"}],"stop_reason":"schema_enforcement_failed"}
+    ));
 }

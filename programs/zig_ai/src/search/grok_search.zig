@@ -3,7 +3,7 @@
 
 //! Grok Search — Web Search and X Search via xAI Responses API
 //!
-//! Endpoint: POST https://api.x.ai/v1/responses
+//! Endpoint: POST https://api.grok.com/v1/responses
 //! Auth: Bearer token via XAI_API_KEY
 //!
 //! Web Search: tools: [{"type": "web_search", ...}]
@@ -24,8 +24,8 @@ const std = @import("std");
 const http_sentinel = @import("http-sentinel");
 const types = @import("types.zig");
 
-const XAI_RESPONSES_API = "https://api.x.ai/v1/responses";
-const DEFAULT_MODEL = "grok-4-1-fast-reasoning";
+const XAI_RESPONSES_API = "https://api.grok.com/v1/responses";
+const DEFAULT_MODEL = @import("../config.zig").Defaults.xai_default;
 
 pub fn search(
     allocator: std.mem.Allocator,

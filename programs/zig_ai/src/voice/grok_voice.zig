@@ -1,6 +1,6 @@
 // Grok Voice Agent — Core session logic
 // Real-time WebSocket voice agent for xAI's Realtime API
-// Text input -> audio + text response via wss://api.x.ai/v1/realtime
+// Text input -> audio + text response via wss://api.grok.com/v1/realtime
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -734,7 +734,7 @@ pub const CTTSResponse = extern struct {
 pub const CSTTRequest = extern struct {
     audio_data: CBuffer, // Raw audio file bytes
     filename: CString, // Original filename (for MIME type detection)
-    model: CString, // "whisper-1", "gpt-4o-transcribe", "gpt-4o-mini-transcribe"
+    model: CString, // "gpt-transcribe" (default); until 2027-02-26 "whisper-1", "gpt-4o-transcribe", "gpt-4o-mini-transcribe"
     response_format: CString, // "json", "text", "srt", "verbose_json", "vtt"
     language: CString, // ISO 639-1 code (e.g. "en", "es")
     prompt: CString, // Context hint

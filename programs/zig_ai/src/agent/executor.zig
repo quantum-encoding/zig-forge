@@ -594,12 +594,4 @@ fn getEnvVarForProvider(provider: []const u8) [:0]const u8 {
     return "API_KEY";
 }
 
-/// Get default model name for a provider (matches defaultConfig() in each client)
-fn getDefaultModel(provider: []const u8) []const u8 {
-    if (std.mem.eql(u8, provider, "claude")) return "claude-sonnet-4-5-20250929";
-    if (std.mem.eql(u8, provider, "gemini")) return "gemini-2.5-pro";
-    if (std.mem.eql(u8, provider, "openai") or std.mem.eql(u8, provider, "gpt")) return "gpt-5.2";
-    if (std.mem.eql(u8, provider, "grok")) return "grok-4-1-fast-non-reasoning";
-    if (std.mem.eql(u8, provider, "deepseek")) return "deepseek-chat";
-    return "unknown";
-}
+const getDefaultModel = @import("../config.zig").defaultModel;

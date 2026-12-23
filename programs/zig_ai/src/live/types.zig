@@ -145,9 +145,9 @@ pub const LiveConfig = struct {
 
 /// Available Live API models
 pub const Models = struct {
-    /// Text + VAD (non-native audio)
-    pub const FLASH_LIVE = "gemini-live-2.5-flash-preview";
-    /// Native audio output (affective dialog, proactive audio, thinking)
+    pub const FLASH_LIVE = @import("../config.zig").Defaults.gemini_live;
+    /// Native audio output (affective dialog, proactive audio, thinking).
+    /// Stops on 2027-03-31.
     pub const FLASH_NATIVE_AUDIO = "gemini-2.5-flash-native-audio-preview-12-2025";
 };
 

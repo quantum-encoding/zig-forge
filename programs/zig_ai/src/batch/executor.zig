@@ -138,7 +138,7 @@ pub const BatchExecutor = struct {
             .response = null,
             .input_tokens = 0,
             .output_tokens = 0,
-            .cost = 0.0,
+            .cost = null,
             .execution_time_ms = 0,
             .error_message = null,
             .allocator = self.allocator,
@@ -189,8 +189,7 @@ pub const BatchExecutor = struct {
                 result.output_tokens = ai_response.usage.output_tokens;
                 result.cost = request.provider.calculateCost(
                     ai_response.metadata.model,
-                    ai_response.usage.input_tokens,
-                    ai_response.usage.output_tokens,
+                    ai_response.usage,
                 );
 
                 const elapsed_ns = timer.read();

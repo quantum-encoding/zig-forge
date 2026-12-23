@@ -430,7 +430,7 @@ pub const LogoOptions = struct {
 /// - Scalability across sizes
 /// - Flat design, no gradients unless essential
 pub fn buildLogoPrompt(allocator: Allocator, opts: LogoOptions) ![]u8 {
-    // Core template follows OpenAI's recommended structure for gpt-image-1/1.5
+    // Core template follows OpenAI's recommended structure for GPT-Image
     if (opts.extra.len > 0) {
         return std.fmt.allocPrint(allocator,
             "Create an original, non-infringing logo for {s}. " ++

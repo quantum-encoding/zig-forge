@@ -1,5 +1,5 @@
 // xAI Realtime WebSocket Client
-// TLS + WebSocket connection to wss://api.x.ai/v1/realtime
+// TLS + WebSocket connection to wss://api.grok.com/v1/realtime
 // Adapted from lyria_ws.zig for xAI's auth model (Bearer token in HTTP header)
 
 const std = @import("std");
@@ -9,9 +9,9 @@ const net = std.Io.net;
 const tls = std.crypto.tls;
 const Allocator = std.mem.Allocator;
 
-const XAI_WS_HOST = "api.x.ai";
+const XAI_WS_HOST = "api.grok.com";
 const XAI_WS_PORT: u16 = 443;
-const XAI_WS_PATH = "/v1/realtime";
+const XAI_WS_PATH = "/v1/realtime?model=" ++ @import("../config.zig").Defaults.grok_voice;
 
 /// WebSocket opcodes (RFC 6455)
 const OpCode = enum(u8) {

@@ -244,7 +244,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
                 std.debug.print("Cached: {d} tokens\n", .{result.cached_tokens});
             }
 
-            const model_name = config.model orelse "grok-4-1-fast-reasoning";
+            const model_name = config.model orelse @import("../config.zig").Defaults.xai_default;
             if (pricing.calculateCost(model_name, result.input_tokens, result.output_tokens)) |cost| {
                 var cost_buf: [64]u8 = undefined;
                 const cost_str = pricing.formatCost(&cost_buf, cost);

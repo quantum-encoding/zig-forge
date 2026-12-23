@@ -246,7 +246,7 @@ pub fn main() !void {
 
     // OpenAI (Chat Completions path with tools)
     if (test_all or test_openai) {
-        const model = cfg.getModelOr("openai", "default", "gpt-5.2");
+        const model = cfg.getModelOr("openai", "default", "gpt-6.2-sol");
         if (getEnvVar(allocator, "OPENAI_API_KEY")) |key| {
             defer allocator.free(key);
             const r = testProviderToolCalling(ai.OpenAIClient, allocator, key, model, "openai");

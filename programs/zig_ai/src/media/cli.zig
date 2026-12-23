@@ -378,7 +378,7 @@ fn runMusic(allocator: Allocator, args: []const []const u8, provider: MusicProvi
     return true;
 }
 
-/// Run logo generation (preset template for gpt-image-1/1.5)
+/// Run logo generation (preset template for GPT-Image)
 fn runLogo(allocator: Allocator, args: []const []const u8) !bool {
     var description: ?[]const u8 = null;
     var count: u8 = 4; // Default: 4 variations for logos
@@ -471,7 +471,7 @@ fn runLogo(allocator: Allocator, args: []const []const u8) !bool {
     defer allocator.free(logo_prompt);
 
     const provider: types.ImageProvider = if (use_v1) .gpt_image else .gpt_image_15;
-    const model_name = if (use_v1) "GPT-Image 1" else "GPT-Image 1.5";
+    const model_name = if (use_v1) "GPT-Image 2.6 Flare" else "GPT-Image 2.6 Sunburst";
 
     // Build request
     const request = ImageRequest{
@@ -796,10 +796,10 @@ fn printEditHelp() void {
         \\
         \\Usage: zig-ai edit <image1> [image2...] "prompt" [options]
         \\
-        \\Edit images using GPT-Image 1.5 or Grok Imagine Image
+        \\Edit images using GPT-Image 2.6 or Grok Imagine Image
         \\
         \\Providers:
-        \\  openai (default)        GPT-Image 1.5 — supports 1-16 input images
+        \\  openai (default)        GPT-Image 2.6 — supports 1-16 input images
         \\  grok                    Grok Imagine Image — single input image
         \\
         \\Options:
@@ -842,7 +842,7 @@ fn printLogoHelp() void {
         \\
         \\Usage: zig-ai logo "Brand Name, a brief description" [options]
         \\
-        \\Generate professional logo variations using AI (GPT-Image 1.5)
+        \\Generate professional logo variations using AI (GPT-Image 2.6)
         \\
         \\The logo template automatically applies best practices:
         \\  - Clean, vector-like shapes with strong silhouette
@@ -883,7 +883,7 @@ fn printVideoHelp(command: []const u8) void {
         \\  -s, --size <SIZE>       Video size (e.g., 1280x720, 1920x1080)
         \\  -a, --aspect-ratio <AR> Aspect ratio (16:9, 9:16)
         \\  -r, --resolution <RES>  Resolution (720p, 1080p)
-        \\  -m, --model <MODEL>     Model variant (e.g., sora-2, sora-2-pro)
+        \\  -m, --model <MODEL>     Model variant
         \\  -o, --output <PATH>     Custom output path
         \\  -h, --help              Show this help
         \\
@@ -929,10 +929,10 @@ pub fn printHelp() void {
         \\
         \\Image Generation Commands:
         \\
-        \\  dalle3 <prompt>         OpenAI DALL-E 3 (requires OPENAI_API_KEY)
-        \\  dalle2 <prompt>         OpenAI DALL-E 2 (requires OPENAI_API_KEY)
-        \\  gpt-image <prompt>      OpenAI GPT-Image 1 (requires OPENAI_API_KEY)
-        \\  gpt-image-15 <prompt>   OpenAI GPT-Image 1.5 (requires OPENAI_API_KEY)
+        \\  dalle3 <prompt>         (shut down by OpenAI; use gpt-image)
+        \\  dalle2 <prompt>         (shut down by OpenAI; use gpt-image)
+        \\  gpt-image <prompt>      OpenAI GPT-Image 2.6 Flare (requires OPENAI_API_KEY)
+        \\  gpt-image-15 <prompt>   OpenAI GPT-Image 2.6 Sunburst (requires OPENAI_API_KEY)
         \\  grok-image <prompt>     xAI Grok-2-Image (requires XAI_API_KEY)
         \\  imagen <prompt>         Google Imagen via GenAI (requires GEMINI_API_KEY)
         \\  vertex-image <prompt>   Google Imagen via Vertex (requires VERTEX_PROJECT_ID)
@@ -941,8 +941,8 @@ pub fn printHelp() void {
         \\
         \\Preset Templates & Editing:
         \\
-        \\  logo <description>      Generate logo variations (GPT-Image 1.5, 4 variants)
-        \\  edit <imgs> <prompt>    Edit images (GPT-Image 1.5 or Grok, use -p to select)
+        \\  logo <description>      Generate logo variations (GPT-Image 2.6, 4 variants)
+        \\  edit <imgs> <prompt>    Edit images (GPT-Image 2.6 or Grok, use -p to select)
         \\  --templates             List all prompt templates (photo, cyberpunk, product...)
         \\
         \\Batch Generation:
@@ -951,7 +951,7 @@ pub fn printHelp() void {
         \\
         \\Video Generation Commands:
         \\
-        \\  sora <prompt>           OpenAI Sora 2 (requires OPENAI_API_KEY)
+        \\  sora <prompt>           (shut down by OpenAI; use veo or grok-video)
         \\  veo <prompt>            Google Veo 3.1 (requires GEMINI_API_KEY)
         \\  grok-video <prompt>     xAI Grok Imagine Video (requires XAI_API_KEY)
         \\
@@ -973,7 +973,7 @@ pub fn printHelp() void {
         \\Video Options:
         \\  -d, --duration <SEC>    Video duration in seconds
         \\  -r, --resolution <RES>  Resolution (720p, 1080p)
-        \\  -m, --model <MODEL>     Model variant (e.g., sora-2, sora-2-pro)
+        \\  -m, --model <MODEL>     Model variant
         \\  -a, --aspect-ratio <AR> Aspect ratio (16:9, 9:16)
         \\  -o, --output <PATH>     Custom output path
         \\
@@ -985,11 +985,11 @@ pub fn printHelp() void {
         \\  -o, --output <PATH>     Custom output path
         \\
         \\Examples:
-        \\  zig-ai dalle3 "a cosmic duck floating in space"
+        \\  zig-ai gpt-image "a cosmic duck floating in space"
         \\  zig-ai grok-image "quantum computer visualization" -n 2
         \\  zig-ai logo "Field & Flour, a local bakery"
         \\  zig-ai logo "TechCorp, a startup" --feel "modern and bold" -n 8
-        \\  zig-ai sora "a cat playing piano" -d 10 -r 1080p
+        \\  zig-ai veo "a cat playing piano" -d 8 -r 1080p
         \\  zig-ai edit photo.png "make it winter" -t weather-change
         \\  zig-ai edit photo.png "add snow" -p grok
         \\  zig-ai edit person.png shirt.png "dress in outfit" -t try-on

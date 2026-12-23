@@ -35,7 +35,7 @@ pub const TTSConfig = struct {
 
 pub const STTConfig = struct {
     input_file: ?[]const u8 = null,
-    model: http_sentinel.audio.STTModel = .gpt_4o_mini_transcribe,
+    model: http_sentinel.audio.STTModel = .gpt_transcribe,
     response_format: http_sentinel.audio.STTResponseFormat = .text,
     language: ?[]const u8 = null,
     prompt: ?[]const u8 = null,
@@ -46,7 +46,7 @@ pub const STTConfig = struct {
 pub const GoogleTTSConfig = struct {
     text: ?[]const u8 = null,
     voice: http_sentinel.audio.GoogleVoice = .kore,
-    model: http_sentinel.audio.GoogleTTSModel = .gemini_2_5_flash_tts,
+    model: http_sentinel.audio.GoogleTTSModel = .gemini_3_8_flash_tts,
     output: ?[]const u8 = null,
     // Multi-speaker mode
     speaker2_name: ?[]const u8 = null,
@@ -100,6 +100,17 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !bool {
     }
 
     return false;
+}
+
+/// tts-1, tts-1-hd and gpt-4o-mini-tts stop on 2027-01-06.
+/// https://developers.openai.com/api/docs/deprecations
+fn openaiSpeechRetired(unix_seconds: i64) bool {
+    return unix_seconds >= 1_799_193_600;
+}
+
+test "OpenAI speech is refused from 2027-01-06 00:00 UTC" {
+    try std.testing.expect(!openaiSpeechRetired(1_799_193_600 - 1));
+    try std.testing.expect(openaiSpeechRetired(1_799_193_600));
 }
 
 fn runTTSOpenAI(allocator: std.mem.Allocator, args: []const []const u8) !void {
@@ -193,6 +204,12 @@ fn runTTSOpenAI(allocator: std.mem.Allocator, args: []const []const u8) !void {
         return error.MissingText;
     };
 
+    var clock: std.c.timespec = undefined;
+    if (std.c.clock_gettime(.REALTIME, &clock) == 0 and openaiSpeechRetired(clock.sec)) {
+        std.debug.print("OpenAI shut down its text-to-speech models on 2027-01-06. Use: zig-ai tts-google \"your text\"\n", .{});
+        return error.ModelRetired;
+    }
+
     // Check API key
     const api_key_ptr = std.c.getenv("OPENAI_API_KEY") orelse {
         std.debug.print("Error: OPENAI_API_KEY environment variable not set\n", .{});
@@ -257,6 +274,9 @@ pub fn printTTSOpenAIHelp() void {
     std.debug.print(
         \\OpenAI Text-to-Speech
         \\
+        \\OpenAI shuts these models down on 2027-01-06 and names no successor on
+        \\this endpoint. Use `zig-ai tts-google` from then on.
+        \\
         \\USAGE:
         \\  zig-ai tts-openai "your text here" [options]
         \\
@@ -280,7 +300,7 @@ pub fn printTTSOpenAIHelp() void {
         \\  zig-ai tts-openai "Calm meditation" -v sage -i "Speak slowly and calmly" -s 0.8
         \\
         \\PRICING (per 1M characters):
-        \\  gpt-4o-mini-tts: $12.00
+        \\  gpt-4o-mini-tts: about $0.015 a minute
         \\  tts-1:          $15.00
         \\  tts-1-hd:       $30.00
         \\
@@ -342,7 +362,7 @@ fn runTTSGoogle(allocator: std.mem.Allocator, args: []const []const u8) !void {
             }
             config.model = http_sentinel.audio.GoogleTTSModel.fromString(args[i]) orelse {
                 std.debug.print("Error: Unknown model '{s}'\n", .{args[i]});
-                std.debug.print("Valid models: flash, pro (or gemini-2.5-flash-preview-tts, gemini-2.5-pro-preview-tts)\n", .{});
+                std.debug.print("Valid models: gemini-3.8-flash-tts, gemini-3.8-flash-lite-tts, or until 2027-01-30 flash, pro (Gemini 2.5)\n", .{});
                 return error.InvalidModel;
             };
         } else if (std.mem.eql(u8, arg, "--output") or std.mem.eql(u8, arg, "-o")) {
@@ -390,7 +410,7 @@ fn runTTSGoogle(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const output_path = config.output orelse "speech.wav";
 
     std.debug.print("\x1b[36m🔊\x1b[0m Generating speech with Google Gemini TTS ({s})...\n", .{
-        if (config.model == .gemini_2_5_pro_tts) "Pro" else "Flash",
+        config.model.toString(),
     });
     std.debug.print("   Voice: {s} ({s})\n", .{
         config.voice.toString(),
@@ -450,19 +470,21 @@ pub fn printTTSGoogleHelp() void {
         \\OPTIONS:
         \\  -v, --voice <voice>         Voice to use (default: kore)
         \\                              Use --voices to see all 30 available voices
-        \\  -m, --model <model>         TTS model (default: flash)
-        \\                              Models: flash (faster), pro (higher quality)
+        \\  -m, --model <model>         TTS model (default: gemini-3.8-flash-tts)
+        \\                              Also: gemini-3.8-flash-lite-tts, and until
+        \\                              2027-01-30 flash and pro (Gemini 2.5)
         \\  -o, --output <path>         Output file path (default: speech.wav)
         \\  --voices                    List all available voices with descriptions
         \\  -h, --help                  Show this help
         \\
         \\FEATURES:
         \\  - 30 unique voices with different styles
-        \\  - Style controllable via natural language in text
+        \\  - Gemini 2.5 models take style directions in the text
         \\  - Output format: WAV (24kHz, 16-bit, mono)
         \\
         \\STYLE CONTROL:
-        \\  Control style, tone, accent, and pace using natural language:
+        \\  Only with -m flash or -m pro. Gemini 3.8 speaks everything in the text,
+        \\  a leading "Say cheerfully:" included:
         \\  "Say cheerfully: Have a wonderful day!"
         \\  "In a whisper: The secret is safe with me."
         \\  "Speak slowly and calmly: Take a deep breath."
@@ -470,8 +492,8 @@ pub fn printTTSGoogleHelp() void {
         \\EXAMPLES:
         \\  zig-ai tts-google "Hello world"
         \\  zig-ai tts-google "Welcome to our app" -v puck -o welcome.wav
-        \\  zig-ai tts-google "Say excitedly: This is amazing!" -v fenrir
-        \\  zig-ai tts-google "Speak with a British accent: Good morning" -v charon
+        \\  zig-ai tts-google "Say excitedly: This is amazing!" -v fenrir -m flash
+        \\  zig-ai tts-google "Speak with a British accent: Good morning" -v charon -m flash
         \\
         \\PRICING (estimate):
         \\  Flash: ~$0.002/1K characters
@@ -531,7 +553,7 @@ fn runSTTOpenAI(allocator: std.mem.Allocator, args: []const []const u8) !void {
             }
             config.model = http_sentinel.audio.STTModel.fromString(args[i]) orelse {
                 std.debug.print("Error: Unknown model '{s}'\n", .{args[i]});
-                std.debug.print("Valid models: whisper-1, gpt-4o-transcribe, gpt-4o-mini-transcribe\n", .{});
+                std.debug.print("Valid models: gpt-transcribe, whisper-1, gpt-4o-transcribe, gpt-4o-mini-transcribe\n", .{});
                 return error.InvalidModel;
             };
         } else if (std.mem.eql(u8, arg, "--format") or std.mem.eql(u8, arg, "-f")) {
@@ -729,15 +751,15 @@ pub fn printSTTOpenAIHelp() void {
         \\  zig-ai stt-openai <audio-file> [options]
         \\
         \\OPTIONS:
-        \\  -m, --model <model>         STT model (default: gpt-4o-mini-transcribe)
-        \\                              Models: whisper-1, gpt-4o-transcribe,
-        \\                                      gpt-4o-mini-transcribe
+        \\  -m, --model <model>         STT model (default: gpt-transcribe)
+        \\                              Until 2027-02-26 also: whisper-1,
+        \\                              gpt-4o-transcribe, gpt-4o-mini-transcribe
         \\  -f, --format <format>       Response format (default: text)
         \\                              Formats: json, text, srt, verbose_json, vtt
         \\  -l, --language <code>       Language code (ISO 639-1, e.g., en, es, fr)
         \\  -p, --prompt <text>         Context hint to improve accuracy
         \\  -o, --output <path>         Save transcript to file
-        \\  --translate                 Translate to English (whisper-1 only)
+        \\  --translate                 Translate to English (whisper-1, until 2027-02-26)
         \\  -h, --help                  Show this help
         \\
         \\SUPPORTED FORMATS:
@@ -745,12 +767,13 @@ pub fn printSTTOpenAIHelp() void {
         \\
         \\EXAMPLES:
         \\  zig-ai stt-openai meeting.mp3
-        \\  zig-ai stt-openai lecture.wav -m gpt-4o-transcribe
+        \\  zig-ai stt-openai lecture.wav -m gpt-transcribe
         \\  zig-ai stt-openai interview.mp3 -o transcript.txt
         \\  zig-ai stt-openai german.mp3 --translate
         \\  zig-ai stt-openai podcast.mp3 -p "Technical discussion about AI and ML"
         \\
         \\PRICING (per minute of audio):
+        \\  gpt-transcribe:         $0.0045
         \\  whisper-1:              $0.006
         \\  gpt-4o-transcribe:      $0.006
         \\  gpt-4o-mini-transcribe: $0.003

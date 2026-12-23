@@ -175,10 +175,9 @@ pub const Provider = enum {
         };
     }
 
-    /// Calculate cost using actual model pricing from model_costs.csv
-    pub fn calculateCost(self: Provider, model: []const u8, input_tokens: u32, output_tokens: u32) f64 {
-        const provider_name = self.getCostProviderName();
-        return model_costs.calculateCost(provider_name, model, input_tokens, output_tokens);
+    /// Cost in USD, or null when the model has no known price.
+    pub fn calculateCost(self: Provider, model: []const u8, usage: model_costs.UsageStats) ?f64 {
+        return model_costs.calculateCost(self.getCostProviderName(), model, usage);
     }
 };
 
@@ -628,14 +627,9 @@ pub const CLI = struct {
     }
 
     fn printCost(self: *CLI, response: ai.AIResponse) void {
-        // Use actual model-aware pricing from model_costs database
         const model = self.config.model orelse self.getCurrentModel();
-        const cost = self.config.provider.calculateCost(
-            model,
-            response.usage.input_tokens,
-            response.usage.output_tokens,
-        );
-        std.debug.print("Estimated cost: ${d:.6}\n", .{cost});
+        var buffer: [32]u8 = undefined;
+        std.debug.print("Estimated cost: {s}\n", .{model_costs.format(&buffer, self.config.provider.calculateCost(model, response.usage))});
     }
 };
 

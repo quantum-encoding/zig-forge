@@ -614,10 +614,5 @@ fn createDefaultConfig(allocator: std.mem.Allocator, sandbox_root: []const u8) !
 
 fn getEffectiveModel(provider: config.ProviderConfig) []const u8 {
     if (provider.model) |m| return m;
-    if (std.mem.eql(u8, provider.name, "claude")) return "claude-sonnet-4-5-20250929";
-    if (std.mem.eql(u8, provider.name, "gemini")) return "gemini-2.5-pro";
-    if (std.mem.eql(u8, provider.name, "openai") or std.mem.eql(u8, provider.name, "gpt")) return "gpt-5.2";
-    if (std.mem.eql(u8, provider.name, "grok")) return "grok-4-1-fast-non-reasoning";
-    if (std.mem.eql(u8, provider.name, "deepseek")) return "deepseek-chat";
-    return "unknown";
+    return @import("../config.zig").defaultModel(provider.name);
 }

@@ -191,7 +191,7 @@ pub const ModelConfig = struct {
     }
 
     /// Get a model name from config
-    /// Example: getModel("anthropic", "default") returns "claude-3-7-sonnet-20250219"
+    /// Example: getModel("anthropic", "default") returns the `default` key of `[anthropic]`
     pub fn getModel(self: *const Self, section: []const u8, key: []const u8) ?[]const u8 {
         const data = self.data orelse return null;
         const section_value = data.get(section) orelse return null;
@@ -260,43 +260,53 @@ pub const Providers = struct {
 /// Hardcoded defaults (fallback when no config loaded)
 /// Tiered: main = best quality, small = cheapest/fastest
 pub const Defaults = struct {
-    // Text models — main tier (updated 2026-03)
-    pub const anthropic_default = "claude-sonnet-4-6";
-    pub const deepseek_default = "deepseek-chat";
-    pub const google_default = "gemini-2.5-flash";
-    pub const vertex_default = "gemini-2.5-pro";
-    pub const xai_default = "grok-4-1-fast-non-reasoning";
-    pub const openai_default = "gpt-5.2";
+    // Text models — main tier
+    pub const anthropic_default = "claude-sonnet-5-6";
+    pub const deepseek_default = "deepseek-flash";
+    pub const google_default = "gemini-helium";
+    pub const vertex_default = "gemini-helium";
+    pub const xai_default = "grok-4.7";
+    pub const openai_default = "gpt-6.2-sol";
 
     // Text models — small tier
-    pub const anthropic_small = "claude-haiku-4-5-20251001";
-    pub const deepseek_small = "deepseek-chat";
-    pub const google_small = "gemini-2.5-flash-lite";
-    pub const vertex_small = "gemini-2.5-flash";
-    pub const xai_small = "grok-4-1-fast-non-reasoning";
-    pub const openai_small = "gpt-5-mini";
-
-    // Codex models
-    pub const openai_codex = "gpt-5.2-codex";
-    pub const openai_codex_v5 = "gpt-5-codex";
+    pub const anthropic_small = "claude-haiku-5-5";
+    pub const deepseek_small = "deepseek-flash";
+    pub const google_small = "gemini-3.5-flash-lite";
+    pub const vertex_small = "gemini-3.5-flash-lite";
+    pub const xai_small = "grok-4.3";
+    pub const openai_small = "gpt-6-luna";
 
     // Image models
-    pub const dalle3 = "dall-e-3";
-    pub const dalle2 = "dall-e-2";
-    pub const gpt_image = "gpt-image-1";
-    pub const grok_image = "grok-2-image";
-    pub const imagen_genai = "imagen-4.0-generate-001";
-    pub const imagen_vertex = "imagegeneration@006";
-    pub const gemini_flash_image = "gemini-2.5-flash-image";
+    pub const gpt_image = "gpt-image-2.6-flare";
+    pub const gpt_image_quality = "gpt-image-2.6-sunburst";
+    pub const grok_image = "grok-imagine-image-2.0";
+    pub const gemini_flash_image = "gemini-nano-banana-3";
+    pub const gemini_pro_image = "gemini-3-pro-image";
 
     // Video models
-    pub const sora = "sora-2-2025-12-08";
     pub const veo = "veo-3.1-generate-001";
+    pub const grok_video = "grok-imagine-video";
 
     // Music models
     pub const lyria = "lyria-002";
-    pub const lyria_realtime = "lyria-realtime-exp";
+
+    // Speech, realtime and embeddings
+    pub const google_tts = "gemini-3.8-flash-tts";
+    pub const openai_stt = "gpt-transcribe";
+    pub const gemini_live = "gemini-4-live";
+    pub const grok_voice = "grok-voice-latest";
+    pub const embedding = "gemini-embedding-001";
 };
+
+/// The default model of a text provider, by the name the agent commands use.
+pub fn defaultModel(provider: []const u8) []const u8 {
+    if (std.mem.eql(u8, provider, "claude")) return Defaults.anthropic_default;
+    if (std.mem.eql(u8, provider, "gemini")) return Defaults.google_default;
+    if (std.mem.eql(u8, provider, "openai") or std.mem.eql(u8, provider, "gpt")) return Defaults.openai_default;
+    if (std.mem.eql(u8, provider, "grok")) return Defaults.xai_default;
+    if (std.mem.eql(u8, provider, "deepseek")) return Defaults.deepseek_default;
+    return "unknown";
+}
 
 /// Global config instance (lazy initialized)
 var global_config: ?ModelConfig = null;
@@ -348,9 +358,16 @@ test "ModelConfig.init parses and frees whatever config is on disk" {
 }
 
 test "Defaults constants" {
-    try std.testing.expectEqualStrings("claude-sonnet-4-6", Defaults.anthropic_default);
-    try std.testing.expectEqualStrings("dall-e-3", Defaults.dalle3);
-    try std.testing.expectEqualStrings("lyria-002", Defaults.lyria);
+    // Every text default is a model with a known price.
+    const costs = @import("model_costs.zig");
+    for ([_][2][]const u8{
+        .{ "anthropic", Defaults.anthropic_default }, .{ "anthropic", Defaults.anthropic_small },
+        .{ "deepseek", Defaults.deepseek_default },   .{ "deepseek", Defaults.deepseek_small },
+        .{ "google", Defaults.google_default },       .{ "google", Defaults.google_small },
+        .{ "google", Defaults.vertex_default },       .{ "google", Defaults.vertex_small },
+        .{ "xai", Defaults.xai_default },             .{ "xai", Defaults.xai_small },
+        .{ "openai", Defaults.openai_default },       .{ "openai", Defaults.openai_small },
+    }) |pair| try std.testing.expect(costs.calculateCost(pair[0], pair[1], .{ .input_tokens = 1 }) != null);
 }
 
 test "user config overrides one model without dropping the rest of the section" {

@@ -190,7 +190,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
             });
 
             // Estimate cost using the model name
-            const model_name = config.model orelse "gemini-2.5-flash";
+            const model_name = config.model orelse @import("../config.zig").Defaults.google_default;
             if (pricing.calculateCost(model_name, result.input_tokens, result.output_tokens)) |cost| {
                 var cost_buf: [64]u8 = undefined;
                 const cost_str = pricing.formatCost(&cost_buf, cost);
@@ -291,8 +291,8 @@ fn printHelp() void {
         \\  --system, -s <prompt>  System instruction
         \\  --max-tokens <n>       Maximum output tokens (default: 64000)
         \\  --thinking, -T <level> Thinking level: off, low, medium, high (default: low)
-        \\                         Gemini 3: maps to thinkingLevel
-        \\                         Gemini 2.5: maps to thinkingBudget (0/1K/8K/dynamic)
+        \\                         Sets thinkingLevel
+        \\                         (thinkingBudget on gemini-2.5-flash-lite)
         \\  --no-sources           Hide source URLs
         \\  --json                 Output as JSON (content + sources + usage)
         \\  --help, -h             Show this help

@@ -6,7 +6,7 @@
 
 //! Batch API module (Anthropic + Gemini + OpenAI + xAI)
 //!
-//! Submit up to 100,000 requests asynchronously at 50% cost.
+//! Submit up to 100,000 requests asynchronously at half price (xAI: 20% off).
 //! Batches typically complete within 1-24 hours.
 //!
 //! CLI: zig-ai batch-api <create|status|results|cancel|list|submit>

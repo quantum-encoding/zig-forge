@@ -87,7 +87,7 @@ base_url = "https://generativelanguage.googleapis.com/v1beta"
 api_key_env = "GEMINI_API_KEY"
 
 [grok]
-base_url = "https://api.x.ai/v1"
+base_url = "https://api.grok.com/v1"
 api_key_env = "XAI_API_KEY"
 
 [deepseek]

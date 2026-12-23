@@ -8,7 +8,7 @@
 //! https://docs.anthropic.com/en/api/creating-message-batches
 //! https://ai.google.dev/api/generate-content#method:-models.batchgeneratecontent
 //! https://platform.openai.com/docs/guides/batch
-//! https://docs.x.ai/docs/guides/batch
+//! https://docs.grok.com/developers/advanced-api-usage/batch-api
 
 const std = @import("std");
 
@@ -39,10 +39,10 @@ pub const BatchProvider = enum {
 
     pub fn getDefaultModel(self: BatchProvider) []const u8 {
         return switch (self) {
-            .anthropic => "claude-sonnet-4-5-20250929",
-            .gemini => "gemini-2.5-flash",
-            .openai => "gpt-4.1-mini",
-            .xai => "grok-4-1-fast-non-reasoning",
+            .anthropic => @import("../config.zig").Defaults.anthropic_default,
+            .gemini => @import("../config.zig").Defaults.google_default,
+            .openai => @import("../config.zig").Defaults.openai_small,
+            .xai => @import("../config.zig").Defaults.xai_default,
         };
     }
 
@@ -158,7 +158,7 @@ pub const BatchResultItem = struct {
 
 /// Shared configuration for batch request creation
 pub const BatchCreateConfig = struct {
-    model: []const u8 = "claude-sonnet-4-5-20250929",
+    model: []const u8 = @import("../config.zig").Defaults.anthropic_default,
     max_tokens: u32 = 64000,
     temperature: ?f32 = null,
     system_prompt: ?[]const u8 = null,

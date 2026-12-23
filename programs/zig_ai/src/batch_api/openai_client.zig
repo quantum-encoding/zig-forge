@@ -27,7 +27,7 @@ const client = @import("client.zig");
 const OPENAI_API = "https://api.openai.com/v1";
 const FILES_API = OPENAI_API ++ "/files";
 const BATCHES_API = OPENAI_API ++ "/batches";
-pub const DEFAULT_MODEL = "gpt-4.1-mini";
+pub const DEFAULT_MODEL = @import("../config.zig").Defaults.openai_small;
 
 const MULTIPART_BOUNDARY = "----ZigBatchUpload9X2kR7mN";
 
@@ -270,8 +270,6 @@ pub fn buildJsonlPayload(
         if (is_image) {
             try jw.objectField("prompt");
             try jw.write(row.prompt);
-            try jw.objectField("response_format");
-            try jw.write("b64_json");
 
             const n = row.n orelse config.image_count;
             if (n != 1) {
@@ -733,14 +731,11 @@ fn makeJsonHeaders(allocator: std.mem.Allocator, api_key: []const u8) !JsonHeade
 pub fn detectEndpoint(model: []const u8) []const u8 {
     // Image models
     if (std.mem.startsWith(u8, model, "gpt-image")) return "/v1/images/generations";
-    if (std.mem.startsWith(u8, model, "chatgpt-image")) return "/v1/images/generations";
-    if (std.mem.startsWith(u8, model, "dall-e")) return "/v1/images/generations";
 
-    // Responses API for GPT-5.2+ (uses different format)
-    if (std.mem.startsWith(u8, model, "gpt-5.2")) return "/v1/responses";
+    // GPT-4 takes `max_tokens` on Chat Completions; later models refuse it.
+    if (std.mem.startsWith(u8, model, "gpt-4")) return "/v1/chat/completions";
 
-    // Default: Chat Completions
-    return "/v1/chat/completions";
+    return "/v1/responses";
 }
 
 fn isImageEndpoint(endpoint: []const u8) bool {
@@ -789,4 +784,10 @@ fn handleOpenAIError(status: std.http.Status, body: []const u8) types.BatchApiEr
         .bad_request => types.BatchApiError.InvalidRequest,
         else => types.BatchApiError.ServerError,
     };
+}
+
+test "batch endpoint: images, Chat Completions only for GPT-4, Responses for the rest" {
+    try std.testing.expectEqualStrings("/v1/images/generations", detectEndpoint("gpt-image-2.6-flare"));
+    try std.testing.expectEqualStrings("/v1/chat/completions", detectEndpoint("gpt-4.1-mini"));
+    for ([_][]const u8{ "gpt-6-luna", "gpt-6.2-sol", "gpt-5.4", "gpt-5.2" }) |m| try std.testing.expectEqualStrings("/v1/responses", detectEndpoint(m));
 }

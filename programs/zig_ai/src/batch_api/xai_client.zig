@@ -5,7 +5,7 @@
 // Licensed under the MIT License. See LICENSE file for details.
 
 //! xAI Batch API client (Grok models)
-//! https://docs.x.ai/docs/guides/batch
+//! https://docs.grok.com/developers/advanced-api-usage/batch-api
 //!
 //! Workflow (two-step REST creation):
 //!   1. Create batch: POST /v1/batches with {"name":"..."}
@@ -20,9 +20,9 @@ const http_sentinel = @import("http-sentinel");
 const types = @import("types.zig");
 const client = @import("client.zig");
 
-const XAI_API = "https://api.x.ai/v1";
+const XAI_API = "https://api.grok.com/v1";
 const BATCHES_API = XAI_API ++ "/batches";
-pub const DEFAULT_MODEL = "grok-4-1-fast-non-reasoning";
+pub const DEFAULT_MODEL = @import("../config.zig").Defaults.xai_default;
 
 // ---------------------------------------------------------------------------
 // Public API

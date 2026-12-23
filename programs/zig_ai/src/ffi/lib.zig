@@ -296,10 +296,10 @@ export fn zig_ai_text_calculate_cost(
         .gemini => "google",
         .grok => "xai",
         .vertex => "google",
-        .unknown => return 0,
+        .unknown => return std.math.nan(f64),
     };
 
-    return model_costs.calculateCost(
+    return model_costs.costOrNan(
         provider_name,
         model.toSlice(),
         input_tokens,

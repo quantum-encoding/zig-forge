@@ -310,7 +310,7 @@ The seller comes from the backend, never from the model id.
 | OpenAI chat, OpenAI Responses, Gemini Interactions, Anthropic with a base URL | from the URL, below |
 
 URL rule: lowercase the whole URL, then the first substring match wins: `dashscope` or
-`maas.aliyuncs.com` → `dashscope`; `api.deepseek.com` → `deepseek`; `api.x.ai` → `xai`;
+`maas.aliyuncs.com` → `dashscope`; `api.deepseek.com` → `deepseek`; `api.grok.com` or `api.x.ai` → `xai`;
 `anthropic.com` → `anthropic`; `api.openai.com` → `openai`; `aiplatform.googleapis.com` →
 `vertex`; `generativelanguage.googleapis.com` → `gemini`; `api.z.ai` → `zai`; `moonshot` →
 `moonshot`; `cloudflare.com` → `cloudflare`; `ollama.com` or a local host → `ollama`; else none.

@@ -1,0 +1,308 @@
+[
+  {
+    "id": "BILL-cached-at-full",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/billing.zig",
+    "find": "@as(i128, read) * rates.cached +",
+    "replace": "@as(i128, read) * rates.input +",
+    "expect": "Anthropic's worked example: 50,000 in"
+  },
+  {
+    "id": "BILL-cached-on-top",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/billing.zig",
+    "find": "const plain = tokens.input - read - written;",
+    "replace": "const plain = tokens.input;",
+    "expect": "Anthropic's worked example: 50,000 in"
+  },
+  {
+    "id": "BILL-write-at-input",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/billing.zig",
+    "find": "@as(i128, written) * rates.cache_write +",
+    "replace": "@as(i128, written) * rates.input +",
+    "expect": "a cache write costs 1.25 times plain input"
+  },
+  {
+    "id": "BILL-read-unclamped",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/billing.zig",
+    "find": "const read = @min(tokens.cache_read, tokens.input);",
+    "replace": "const read = tokens.cache_read;",
+    "expect": "impossible counts"
+  },
+  {
+    "id": "BILL-write-unclamped",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/billing.zig",
+    "find": "const written = @min(tokens.cache_write, tokens.input - read);",
+    "replace": "const written = @min(tokens.cache_write, tokens.input);",
+    "expect": "impossible counts"
+  },
+  {
+    "id": "BILL-round-down",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/billing.zig",
+    "find": "@divFloor(scaled + 999_999, 1_000_000)",
+    "replace": "@divFloor(scaled, 1_000_000)",
+    "expect": "a fraction of a tick"
+  },
+  {
+    "id": "BILL-unknown-free",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/billing.zig",
+    "find": "const entry = try models_mod.getPricing(model);\n    const cost",
+    "replace": "const entry = models_mod.getPricing(model) catch return .{ .cost = 0, .margin = 0 };\n    const cost",
+    "expect": "a model without token prices is an error"
+  },
+  {
+    "id": "BILL-image-model-free",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/models.zig",
+    "find": "if (m.input_ticks_per_million <= 0 or m.output_ticks_per_million <= 0) return PricingError.UnknownModel;",
+    "replace": "",
+    "expect": "a model without token prices is an error"
+  },
+  {
+    "id": "BILL-missing-charge-refunds",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/billing.zig",
+    "find": ".cost = (store.getReservation(reservation_id) orelse return).amount_ticks,",
+    "replace": ".cost = 0,",
+    "expect": "settling: the charge comes off"
+  },
+  {
+    "id": "BILL-reserve-plain",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/billing.zig",
+    "find": ".cache_write = if (rates.cache_write > rates.input) estimated_input_tokens else 0,",
+    "replace": ".cache_write = 0,",
+    "expect": "the reservation covers a prompt"
+  },
+  {
+    "id": "BILL-no-usage-free",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/billing.zig",
+    "find": "if (out.input == 0) out.input = estimateInputTokens(request_bytes);",
+    "replace": "",
+    "expect": "a reply without usage is estimated"
+  },
+  {
+    "id": "BILL-output-no-usage",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/billing.zig",
+    "find": "if (out.output == 0 and reply_bytes > 0) out.output = estimateInputTokens(reply_bytes);",
+    "replace": "",
+    "expect": "a reply without usage is estimated"
+  },
+  {
+    "id": "BILL-gemini-thoughts",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/billing.zig",
+    "find": "(candidates orelse 0) +| (common.jsonGetU32(usage, \"thoughtsTokenCount\") orelse 0)",
+    "replace": "(candidates orelse 0)",
+    "expect": "Gemini: the prompt count includes"
+  },
+  {
+    "id": "BILL-gemini-cached",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/billing.zig",
+    "find": ".cache_read = common.jsonGetU32(usage, \"cachedContentTokenCount\") orelse 0,",
+    "replace": "",
+    "expect": "Gemini: the prompt count includes"
+  },
+  {
+    "id": "BILL-chat-cached",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/billing.zig",
+    "find": "out.cache_read = common.jsonGetU32(details, \"cached_tokens\") orelse 0;",
+    "replace": "",
+    "expect": "xAI's usage example"
+  },
+  {
+    "id": "BILL-chat-reasoning",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/billing.zig",
+    "find": "out.output = @max(out.output, total -| input);",
+    "replace": "out.output = @max(out.output, @min(total, 0));",
+    "expect": "chat completions: reasoning found only"
+  },
+  {
+    "id": "BILL-reserve-error",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/billing.zig",
+    "find": "error.UnknownModel => .{ .status = .bad_request",
+    "replace": "error.UnknownModel => .{ .status = .payment_required",
+    "expect": "a model without token prices is an error"
+  },
+  {
+    "id": "RATE-no-cached-rate",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/models.zig",
+    "find": ".cached = if (cached > 0) cached else input,",
+    "replace": ".cached = cached,",
+    "expect": "a provider without a cached rate"
+  },
+  {
+    "id": "RATE-no-write-rate",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/models.zig",
+    "find": ".cache_write = if (cache_write > 0) cache_write else input,",
+    "replace": ".cache_write = cache_write,",
+    "expect": "a provider without a cached rate"
+  },
+  {
+    "id": "RATE-long-ignored",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/models.zig",
+    "find": "(if (prompt_tokens > long.above) long.rates else base)",
+    "replace": "(if (prompt_tokens > long.above and prompt_tokens == 0) long.rates else base)",
+    "expect": "long prompts: the higher rates"
+  },
+  {
+    "id": "RATE-long-edge",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/models.zig",
+    "find": "prompt_tokens > long.above",
+    "replace": "prompt_tokens >= long.above",
+    "expect": "long prompts: the higher rates"
+  },
+  {
+    "id": "RATE-discount-off",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/models.zig",
+    "find": "return if (m.discount.applies(at)) rates.half() else rates;",
+    "replace": "return if (m.discount.applies(at) and at == 0) rates.half() else rates;",
+    "expect": "DeepSeek's usage example"
+  },
+  {
+    "id": "RATE-peak-hours",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/models.zig",
+    "find": "(hour >= 1 and hour < 4)",
+    "replace": "(hour >= 1 and hour <= 4)",
+    "expect": "DeepSeek's peak hours"
+  },
+  {
+    "id": "RATE-peak-weekday",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/models.zig",
+    "find": "const peak = weekday < 5 and",
+    "replace": "const peak = weekday < 6 and",
+    "expect": "DeepSeek's peak hours"
+  },
+  {
+    "id": "RATE-2027",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/models.zig",
+    "find": "at_ms < 1_798_790_400_000",
+    "replace": "at_ms <= 1_798_790_400_000",
+    "expect": "Gemini 3.8 Flash is half price"
+  },
+  {
+    "id": "RETIRED-ignored",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/models.zig",
+    "find": "    if (retiredAt(model_id, at_ms)) |r| return .{ .status = .bad_request, .body = r.body };\n",
+    "replace": "",
+    "expect": "retired names: refused from their date"
+  },
+  {
+    "id": "RETIRED-early",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/models.zig",
+    "find": "if (at_ms >= r.stopped_ms and",
+    "replace": "if (at_ms >= r.stopped_ms - 1 and",
+    "expect": "retired names: refused from their date"
+  },
+  {
+    "id": "RETIRED-unknown-ok",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/models.zig",
+    "find": "    if (getModel(model_id) != null) return null;\n    return .{ .status",
+    "replace": "    if (getModel(model_id) != null or model_id.len > 0) return null;\n    return .{ .status",
+    "expect": "retired names: refused from their date"
+  },
+  {
+    "id": "TABLE-alias-price",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/models.csv",
+    "find": "$1.25,$2.50,$0.20,—,199999,$2.50,$5.00,$0.40,—,—,—,—,—,1.30,direct,Alias: xAI serves this name with grok-4.3 at grok-4.3 prices since 2026-05-15\nxAI,Text,—,grok-4-1-fast-non",
+    "replace": "$0.20,$0.50,$0.05,—,199999,$2.50,$5.00,$0.40,—,—,—,—,—,1.30,direct,Alias: xAI serves this name with grok-4.3 at grok-4.3 prices since 2026-05-15\nxAI,Text,—,grok-4-1-fast-non",
+    "expect": "an alias the provider still serves"
+  },
+  {
+    "id": "TABLE-duplicate",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/models.csv",
+    "find": "xAI,Text,—,grok-4.6,",
+    "replace": "xAI,Text,—,grok-4.7,",
+    "expect": "the tables: rates in order"
+  },
+  {
+    "id": "TTS-xai-body",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/audio.zig",
+    "find": ".voice_id = req.voice orelse \"eve\",",
+    "replace": ".voice = req.voice orelse \"eve\",",
+    "expect": "speech request bodies"
+  },
+  {
+    "id": "STT-usage-seconds",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/audio.zig",
+    "find": "if (u.seconds > 0) seconds = u.seconds;",
+    "replace": "",
+    "expect": "transcription cost: by the duration"
+  },
+  {
+    "id": "VISION-cached",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/vision.zig",
+    "find": "const cost = billing.tokenTicks(models_mod.ratesFor(model, tokens.input, null), tokens);",
+    "replace": "const cost = billing.tokenTicks(models_mod.ratesFor(model, tokens.input, null), .{ .input = tokens.input, .output = tokens.output });",
+    "expect": "vision cost: cached input"
+  },
+  {
+    "id": "VISION-no-usage",
+    "finding": "billing",
+    "step": "test",
+    "file": "src/vision.zig",
+    "find": ".orEstimate(0, text.len)",
+    "replace": "",
+    "expect": "vision cost: cached input"
+  }
+]

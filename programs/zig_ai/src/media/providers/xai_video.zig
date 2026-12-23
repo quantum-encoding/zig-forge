@@ -19,9 +19,9 @@ const HttpClient = http_sentinel.HttpClient;
 // API Constants
 // ============================================================================
 
-const XAI_VIDEO_API = "https://api.x.ai/v1/videos/generations";
-const XAI_VIDEO_EDIT_API = "https://api.x.ai/v1/videos/edits";
-const XAI_VIDEO_STATUS_API = "https://api.x.ai/v1/videos";
+const XAI_VIDEO_API = "https://api.grok.com/v1/videos/generations";
+const XAI_VIDEO_EDIT_API = "https://api.grok.com/v1/videos/edits";
+const XAI_VIDEO_STATUS_API = "https://api.grok.com/v1/videos";
 
 // ============================================================================
 // Grok Imagine Video Generation
@@ -35,7 +35,7 @@ pub fn generateGrokVideo(
     const api_key = config.xai_api_key orelse return error.MissingApiKey;
     var timer = try Timer.start();
 
-    const model = request.model orelse "grok-imagine-video";
+    const model = request.model orelse @import("../../config.zig").Defaults.grok_video;
     const duration: u8 = request.duration orelse 6;
 
     // Build JSON payload

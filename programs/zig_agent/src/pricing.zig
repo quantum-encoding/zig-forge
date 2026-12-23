@@ -145,7 +145,7 @@ pub fn sellerForUrl(url: []const u8) Seller {
     }.f;
     if (has(low, "dashscope") or has(low, "maas.aliyuncs.com")) return .dashscope;
     if (has(low, "api.deepseek.com")) return .deepseek;
-    if (has(low, "api.x.ai")) return .xai;
+    if (has(low, "api.x.ai") or has(low, "api.grok.com")) return .xai;
     if (has(low, "anthropic.com")) return .anthropic;
     if (has(low, "api.openai.com")) return .openai;
     if (has(low, "aiplatform.googleapis.com")) return .vertex;

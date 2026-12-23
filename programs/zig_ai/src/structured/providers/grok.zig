@@ -7,13 +7,13 @@
 //! - response_format.type: "json_schema"
 //! - response_format.json_schema: { name, schema, strict }
 //!
-//! API: POST https://api.x.ai/v1/chat/completions
+//! API: POST https://api.grok.com/v1/chat/completions
 
 const std = @import("std");
 const http_sentinel = @import("http-sentinel");
 const types = @import("../types.zig");
 
-const GROK_API_BASE = "https://api.x.ai/v1/chat/completions";
+const GROK_API_BASE = "https://api.grok.com/v1/chat/completions";
 
 pub fn generate(
     allocator: std.mem.Allocator,

@@ -20,7 +20,7 @@ Universal AI command-line tool and library written in Zig. Supports text generat
 - **Image Editing**: GPT-Image 1.5 and Grok Imagine Image — style transfer, virtual try-on, sketch rendering, background removal
 - **Image Batch**: CSV-driven batch generation with retry, resume, and result export
 - **Video Generation**: OpenAI Sora 2, Google Veo 3.1, xAI Grok Imagine Video
-- **Batch API**: Multi-provider async batch processing (Anthropic, Gemini, OpenAI, xAI) — 50% cost discount, up to 100K requests
+- **Batch API**: Multi-provider async batch processing (Anthropic, Gemini, OpenAI, xAI) — 50% off (xAI: 20%), up to 100K requests
 - **Music Generation**: Google Lyria 2 (batch and realtime streaming)
 - **Gemini Live**: Real-time WebSocket streaming with Gemini (text + audio, tool calling, context compression)
 - **Voice Agent**: xAI Grok Realtime voice conversations (text-to-audio, tool calling)
@@ -957,7 +957,7 @@ zig-ai live "Hello" --model gemini-2.5-flash-native-audio-preview-12-2025
 
 ### Batch API
 
-Multi-provider async batch processing for text and image generation. Submit up to 100,000 requests at 50% cost discount via provider-native batch APIs.
+Multi-provider async batch processing for text and image generation. Submit up to 100,000 requests at 50% off (xAI: 20%) via provider-native batch APIs.
 
 **Supported providers:** Anthropic, Gemini, OpenAI, xAI
 
@@ -1024,14 +1024,14 @@ prompt,size,quality,n,custom_id
 | `-o, --output` | Output file path for results |
 | `--format` | Output format: `jsonl` (default) or `csv` |
 
-**Batch pricing (50% discount applied automatically):**
+**Batch prices (USD per million tokens, in/out, December 2026):**
 
-| Provider | Models | Batch Price (per MTok in/out) |
-|----------|--------|-------------------------------|
-| Anthropic | Haiku 4.5, Sonnet 4.5, Opus 4.6 | $0.50/$2.50, $1.50/$7.50, $2.50/$12.50 |
-| Gemini | Flash 2.5/3, Pro 2.5/3 | $0.15/$1.25, $1.25/$7.50 |
-| OpenAI | GPT-4.1 Mini, GPT-4.1 | $0.20/$0.40, $1.00/$2.00 |
-| xAI | Grok 4.1 Fast | $2.50/$5.00 |
+| Provider | Discount | Examples |
+|----------|----------|----------|
+| Anthropic | 50% | Haiku 5.5 0.05/0.25, Sonnet 5.6 1.00/5.00, Opus 5.6 2.00/10.00 |
+| Gemini | 50% | 3.5 Flash-Lite 0.15/1.25, Helium 0.75/3.75 |
+| OpenAI | 50% | GPT-6 Luna 0.05/0.25, GPT-6.2 Sol 1.00/5.00 |
+| xAI | 20% | Grok 4.7 1.60/4.80, Grok 4.3 1.00/2.00 |
 
 ## Writing Schemas for Structured Output
 
@@ -1582,7 +1582,7 @@ Each job includes:
 
 ### Batch API Pricing
 
-The xAI Batch API provides **50% off** all token costs (input, output, cached, reasoning). Requests are processed asynchronously, typically within 24 hours. Use `zig-ai batch` for batch operations. Image and video models are not supported in batch mode.
+The xAI Batch API provides **20% off** all token costs (input, output, cached, reasoning). Requests are processed asynchronously, typically within 24 hours. Use `zig-ai batch` for batch operations. Image and video models are not supported in batch mode.
 
 ## Dependencies
 

@@ -440,7 +440,7 @@ pub fn testGrok(allocator: std.mem.Allocator, log: *TestLog, cfg: *model_config.
 }
 
 pub fn testOpenAI(allocator: std.mem.Allocator, log: *TestLog, cfg: *model_config.ModelConfig) !void {
-    const model = cfg.getModelOr("openai", "default", "gpt-5.2");
+    const model = cfg.getModelOr("openai", "default", "gpt-6.2-sol");
     std.debug.print("Testing OpenAI ({s})...\n", .{model});
 
     const start = time(null) * 1000;

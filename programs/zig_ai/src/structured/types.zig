@@ -61,11 +61,11 @@ pub const Provider = enum {
 
     pub fn getDefaultModel(self: Provider) []const u8 {
         return switch (self) {
-            .openai => "gpt-5.2",
-            .claude => "claude-opus-4-6",
-            .gemini => "gemini-3-flash-preview",
-            .grok => "grok-4-1-fast-non-reasoning",
-            .deepseek => "deepseek-chat",
+            .openai => @import("../config.zig").Defaults.openai_default,
+            .claude => @import("../config.zig").Defaults.anthropic_default,
+            .gemini => @import("../config.zig").Defaults.google_default,
+            .grok => @import("../config.zig").Defaults.xai_default,
+            .deepseek => @import("../config.zig").Defaults.deepseek_default,
         };
     }
 

@@ -1,5 +1,5 @@
 // xAI Grok Image Generation and Editing Provider
-// Supports: Grok-2-Image (generate), Grok-Imagine-Image (edit)
+// Grok Imagine
 
 const std = @import("std");
 const http = std.http;
@@ -27,11 +27,12 @@ extern "c" fn ftell(stream: *FILE) c_long;
 // API Constants
 // ============================================================================
 
-const XAI_API_URL = "https://api.x.ai/v1/images/generations";
-const XAI_EDIT_API_URL = "https://api.x.ai/v1/images/edits";
+const grok_image = @import("../../config.zig").Defaults.grok_image;
+const XAI_API_URL = "https://api.grok.com/v1/images/generations";
+const XAI_EDIT_API_URL = "https://api.grok.com/v1/images/edits";
 
 // ============================================================================
-// Grok-2-Image
+// Generation
 // ============================================================================
 
 pub fn generateGrokImage(
@@ -49,8 +50,8 @@ pub fn generateGrokImage(
     const count = @min(request.count, 10);
 
     const payload = try std.fmt.allocPrint(allocator,
-        \\{{"model":"grok-2-image","prompt":"{s}","n":{d},"response_format":"b64_json"}}
-    , .{ escaped_prompt, count });
+        \\{{"model":"{s}","prompt":"{s}","n":{d},"response_format":"b64_json"}}
+    , .{ grok_image, escaped_prompt, count });
     defer allocator.free(payload);
 
 
@@ -122,7 +123,7 @@ pub fn generateGrokImage(
         .revised_prompt = revised_prompt,
         .images = &.{},
         .processing_time_ms = @intCast(elapsed_ns / std.time.ns_per_ms),
-        .model_used = try allocator.dupe(u8, "grok-2-image"),
+        .model_used = try allocator.dupe(u8, grok_image),
         .allocator = allocator,
     };
 

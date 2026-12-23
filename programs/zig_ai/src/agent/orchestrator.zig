@@ -270,8 +270,8 @@ pub const Orchestrator = struct {
             \\- Each task should be self-contained and achievable by a single agent
             \\- Use dependencies to express ordering constraints
             \\- Choose the right provider/model for each task:
-            \\  - Simple tasks (create files, copy): use "claude" with model "claude-haiku-4-5-20251001"
-            \\  - Complex tasks (implement logic, refactor): use "claude" with model "claude-sonnet-4-5-20250929"
+            \\  - Simple tasks (create files, copy): use "claude" with model "claude-haiku-5-5"
+            \\  - Complex tasks (implement logic, refactor): use "claude" with model "claude-sonnet-5-6"
             \\  - Tasks needing web info: use "grok" for web search capability
             \\- Assign appropriate tools to each task (read_file, write_file, execute_command, etc.)
             \\- Keep tasks focused — one task per logical unit of work
@@ -393,6 +393,10 @@ pub const Orchestrator = struct {
             const effective_model = task.model orelse getDefaultModel(task.provider);
             if (pricing.calculateCost(effective_model, task.input_tokens, task.output_tokens)) |cost| {
                 total_cost += cost;
+            } else if (self.orch_config.max_cost_usd > 0) {
+                // Spending cannot be held to a limit that cannot be measured.
+                std.debug.print("[orchestrator] {s} has no known price, so the cost limit cannot be kept; stopping\n", .{effective_model});
+                total_cost = @max(total_cost, self.orch_config.max_cost_usd);
             }
 
             if (task.status == .completed) {
@@ -538,11 +542,4 @@ fn defaultArchitectEventHandler(event: executor.ToolEvent) void {
     }
 }
 
-fn getDefaultModel(provider: []const u8) []const u8 {
-    if (std.mem.eql(u8, provider, "claude")) return "claude-sonnet-4-5-20250929";
-    if (std.mem.eql(u8, provider, "gemini")) return "gemini-2.5-pro";
-    if (std.mem.eql(u8, provider, "openai") or std.mem.eql(u8, provider, "gpt")) return "gpt-5.2";
-    if (std.mem.eql(u8, provider, "grok")) return "grok-4-1-fast-non-reasoning";
-    if (std.mem.eql(u8, provider, "deepseek")) return "deepseek-chat";
-    return "unknown";
-}
+const getDefaultModel = @import("../config.zig").defaultModel;

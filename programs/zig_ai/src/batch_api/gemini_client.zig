@@ -19,7 +19,7 @@ const types = @import("types.zig");
 const client = @import("client.zig");
 
 const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta";
-pub const DEFAULT_MODEL = "gemini-2.5-flash";
+pub const DEFAULT_MODEL = @import("../config.zig").Defaults.google_default;
 
 // ---------------------------------------------------------------------------
 // Public API

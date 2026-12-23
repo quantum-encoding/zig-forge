@@ -14,7 +14,7 @@ const http_sentinel = @import("http-sentinel");
 const types = @import("types.zig");
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
-const DEFAULT_MODEL = "gemini-2.5-flash";
+const DEFAULT_MODEL = @import("../config.zig").Defaults.google_default;
 
 pub fn search(
     allocator: std.mem.Allocator,
@@ -70,45 +70,28 @@ fn buildPayload(allocator: std.mem.Allocator, model: []const u8, request: types.
     }
     defer if (system_part_owned) |s| allocator.free(s);
 
-    // Thinking config — model-family dependent:
-    //   Gemini 3 Pro:   thinkingLevel — only "low" and "high" supported
-    //   Gemini 3 Flash: thinkingLevel — "minimal", "low", "medium", "high" all supported
-    //   Gemini 2.5:     thinkingBudget (0=off, -1=dynamic, 128..32768)
-    //   Other models:   omit entirely
-    var thinking_part: []const u8 = "";
-    var thinking_part_owned: ?[]u8 = null;
-    if (std.mem.startsWith(u8, model, "gemini-3")) {
-        // Gemini 3 — use thinkingLevel
-        // Pro only supports "low" and "high"; Flash supports all four
-        const is_pro = std.mem.indexOf(u8, model, "pro") != null;
-        const level_str = if (is_pro) switch (request.thinking) {
-            .off => "low", // Pro doesn't support "minimal", lowest is "low"
-            .low => "low",
-            .medium => "low", // Pro doesn't support "medium", fall back to "low"
-            .high => "high",
-        } else switch (request.thinking) {
-            .off => "minimal", // Flash: "minimal" ≈ off (may still think on complex tasks)
-            .low => "low",
-            .medium => "medium",
-            .high => "high",
-        };
-        thinking_part_owned = try std.fmt.allocPrint(allocator,
-            \\,"thinkingConfig":{{"thinkingLevel":"{s}"}}
-        , .{level_str});
-        thinking_part = thinking_part_owned.?;
-    } else if (std.mem.startsWith(u8, model, "gemini-2.5")) {
-        // Gemini 2.5 — use thinkingBudget
-        const budget: i32 = switch (request.thinking) {
+    // gemini-2.5-flash-lite takes a token budget; every later model a level.
+    // https://ai.google.dev/gemini-api/docs/thinking
+    const thinking_part_owned: ?[]u8 = if (std.mem.startsWith(u8, model, "gemini-2.5-flash-lite"))
+        try std.fmt.allocPrint(allocator,
+            \\,"thinkingConfig":{{"thinkingBudget":{d}}}
+        , .{@as(i32, switch (request.thinking) {
             .off => 0,
             .low => 1024,
             .medium => 8192,
             .high => -1, // dynamic
-        };
-        thinking_part_owned = try std.fmt.allocPrint(allocator,
-            \\,"thinkingConfig":{{"thinkingBudget":{d}}}
-        , .{budget});
-        thinking_part = thinking_part_owned.?;
-    }
+        })})
+    else
+        try std.fmt.allocPrint(allocator,
+            \\,"thinkingConfig":{{"thinkingLevel":"{s}"}}
+        , .{switch (request.thinking) {
+            // The Pro, Carbon and Neon models have no "minimal".
+            .off => if (std.mem.indexOf(u8, model, "helium") != null or std.mem.indexOf(u8, model, "flash") != null) "minimal" else "low",
+            .low => "low",
+            .medium => "medium",
+            .high => "high",
+        }});
+    const thinking_part: []const u8 = thinking_part_owned orelse "";
     defer if (thinking_part_owned) |s| allocator.free(s);
 
     const full_payload = try std.fmt.allocPrint(allocator,
@@ -273,5 +256,20 @@ fn escapeJsonString(allocator: std.mem.Allocator, list: *std.ArrayListUnmanaged(
                 }
             },
         }
+    }
+}
+
+test "thinking: a level for current models, a budget for gemini-2.5-flash-lite" {
+    const a = std.testing.allocator;
+    const Case = struct { model: []const u8, thinking: types.ThinkingLevel, want: []const u8 };
+    for ([_]Case{
+        .{ .model = "gemini-helium", .thinking = .off, .want = "{\"thinkingLevel\":\"minimal\"}" },
+        .{ .model = "gemini-4-carbon", .thinking = .off, .want = "{\"thinkingLevel\":\"low\"}" },
+        .{ .model = "gemini-4-carbon", .thinking = .medium, .want = "{\"thinkingLevel\":\"medium\"}" },
+        .{ .model = "gemini-2.5-flash-lite", .thinking = .low, .want = "{\"thinkingBudget\":1024}" },
+    }) |c| {
+        const payload = try buildPayload(a, c.model, .{ .query = "q", .thinking = c.thinking });
+        defer a.free(payload);
+        try std.testing.expect(std.mem.indexOf(u8, payload, c.want) != null);
     }
 }

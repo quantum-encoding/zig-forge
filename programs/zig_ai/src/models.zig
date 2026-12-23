@@ -91,39 +91,34 @@ const text_providers = [_]ProviderRow{
 };
 
 const image_providers = [_]ProviderRow{
-    .{ .command = "dalle3", .provider_name = "OpenAI", .default_model = "dall-e-3", .small_model = "-", .env_var = "OPENAI_API_KEY", .category = "image" },
-    .{ .command = "gpt-image", .provider_name = "OpenAI", .default_model = "gpt-image-1", .small_model = "-", .env_var = "OPENAI_API_KEY", .category = "image" },
-    .{ .command = "gpt-image-15", .provider_name = "OpenAI", .default_model = "gpt-image-1.5", .small_model = "-", .env_var = "OPENAI_API_KEY", .category = "image" },
-    .{ .command = "grok-image", .provider_name = "xAI", .default_model = "grok-2-image", .small_model = "-", .env_var = "XAI_API_KEY", .category = "image" },
-    .{ .command = "imagen", .provider_name = "Google GenAI", .default_model = "imagen-4.0-generate-001", .small_model = "-", .env_var = "GEMINI_API_KEY", .category = "image" },
+    .{ .command = "gpt-image", .provider_name = "OpenAI", .default_model = config.Defaults.gpt_image, .small_model = "-", .env_var = "OPENAI_API_KEY", .category = "image" },
+    .{ .command = "gpt-image-15", .provider_name = "OpenAI", .default_model = config.Defaults.gpt_image_quality, .small_model = "-", .env_var = "OPENAI_API_KEY", .category = "image" },
+    .{ .command = "grok-image", .provider_name = "xAI", .default_model = config.Defaults.grok_image, .small_model = "-", .env_var = "XAI_API_KEY", .category = "image" },
     .{ .command = "gemini-image", .provider_name = "Google", .default_model = config.Defaults.gemini_flash_image, .small_model = "-", .env_var = "GEMINI_API_KEY", .category = "image" },
-    .{ .command = "gemini-image-pro", .provider_name = "Google", .default_model = "gemini-3-pro-image-preview", .small_model = "-", .env_var = "GEMINI_API_KEY", .category = "image" },
-    .{ .command = "vertex-image", .provider_name = "Google Vertex", .default_model = "imagegeneration@006", .small_model = "-", .env_var = "VERTEX_PROJECT_ID", .category = "image" },
+    .{ .command = "gemini-image-pro", .provider_name = "Google", .default_model = config.Defaults.gemini_pro_image, .small_model = "-", .env_var = "GEMINI_API_KEY", .category = "image" },
 };
 
 const video_providers = [_]ProviderRow{
     .{ .command = "veo", .provider_name = "Google", .default_model = config.Defaults.veo, .small_model = "-", .env_var = "GEMINI_API_KEY", .category = "video" },
-    .{ .command = "sora", .provider_name = "OpenAI", .default_model = config.Defaults.sora, .small_model = "-", .env_var = "OPENAI_API_KEY", .category = "video" },
-    .{ .command = "grok-video", .provider_name = "xAI", .default_model = "grok-imagine-video", .small_model = "-", .env_var = "XAI_API_KEY", .category = "video" },
+    .{ .command = "grok-video", .provider_name = "xAI", .default_model = config.Defaults.grok_video, .small_model = "-", .env_var = "XAI_API_KEY", .category = "video" },
 };
 
 const music_providers = [_]ProviderRow{
     .{ .command = "lyria", .provider_name = "Google Vertex", .default_model = config.Defaults.lyria, .small_model = "-", .env_var = "VERTEX_PROJECT_ID", .category = "music" },
-    .{ .command = "lyria-realtime", .provider_name = "Google Vertex", .default_model = config.Defaults.lyria_realtime, .small_model = "-", .env_var = "VERTEX_PROJECT_ID", .category = "music" },
 };
 
 const other_capabilities = [_]ProviderRow{
-    .{ .command = "tts-openai", .provider_name = "OpenAI", .default_model = "gpt-4o-mini-tts", .small_model = "-", .env_var = "OPENAI_API_KEY", .category = "speech" },
-    .{ .command = "tts-google", .provider_name = "Google", .default_model = "gemini-2.5-flash-tts", .small_model = "-", .env_var = "GEMINI_API_KEY", .category = "speech" },
-    .{ .command = "stt-openai", .provider_name = "OpenAI", .default_model = "whisper-1", .small_model = "-", .env_var = "OPENAI_API_KEY", .category = "transcription" },
+    .{ .command = "tts-openai", .provider_name = "OpenAI", .default_model = "gpt-4o-mini-tts (stops 2027-01-06)", .small_model = "-", .env_var = "OPENAI_API_KEY", .category = "speech" },
+    .{ .command = "tts-google", .provider_name = "Google", .default_model = config.Defaults.google_tts, .small_model = "-", .env_var = "GEMINI_API_KEY", .category = "speech" },
+    .{ .command = "stt-openai", .provider_name = "OpenAI", .default_model = config.Defaults.openai_stt, .small_model = "-", .env_var = "OPENAI_API_KEY", .category = "transcription" },
     .{ .command = "research", .provider_name = "Google Gemini", .default_model = config.Defaults.google_default, .small_model = "-", .env_var = "GEMINI_API_KEY", .category = "research" },
     .{ .command = "search", .provider_name = "xAI Grok", .default_model = config.Defaults.xai_default, .small_model = "-", .env_var = "XAI_API_KEY", .category = "web search" },
-    .{ .command = "live", .provider_name = "Google Gemini", .default_model = "gemini-2.0-flash-live-001", .small_model = "-", .env_var = "GEMINI_API_KEY", .category = "realtime" },
-    .{ .command = "voice", .provider_name = "xAI Grok", .default_model = "grok-2-public", .small_model = "-", .env_var = "XAI_API_KEY", .category = "voice agent" },
+    .{ .command = "live", .provider_name = "Google Gemini", .default_model = config.Defaults.gemini_live, .small_model = "-", .env_var = "GEMINI_API_KEY", .category = "realtime" },
+    .{ .command = "voice", .provider_name = "xAI Grok", .default_model = config.Defaults.grok_voice, .small_model = "-", .env_var = "XAI_API_KEY", .category = "voice agent" },
     .{ .command = "agent", .provider_name = "Any", .default_model = "(per provider)", .small_model = "-", .env_var = "(per provider)", .category = "agent" },
     .{ .command = "batch-api", .provider_name = "Claude/Gemini/OpenAI/xAI", .default_model = "(per provider)", .small_model = "-", .env_var = "(per provider)", .category = "batch" },
     .{ .command = "structured", .provider_name = "Any", .default_model = "(per provider)", .small_model = "-", .env_var = "(per provider)", .category = "structured output" },
-    .{ .command = "embed", .provider_name = "Google Gemini", .default_model = "text-embedding-004", .small_model = "-", .env_var = "GEMINI_API_KEY", .category = "embeddings" },
+    .{ .command = "embed", .provider_name = "Google Gemini", .default_model = config.Defaults.embedding, .small_model = "-", .env_var = "GEMINI_API_KEY", .category = "embeddings" },
 };
 
 fn printSection(title: []const u8, filter: ?[]const u8, rows: []const ProviderRow) void {
@@ -225,7 +220,8 @@ fn printDetailed(filter: ?[]const u8) void {
         print("  {s:<36} {s:>12} {s:>12} {s:>14} {s:>14}\n", .{ D34, D10, D10, D12, D12 });
 
         var count: usize = 0;
-        for (model_costs.MODEL_COSTS) |cost| {
+        var rows = model_costs.rows();
+        while (rows.next()) |cost| {
             if (!std.mem.eql(u8, cost.provider, prov)) continue;
             if (filter) |f| {
                 if (!containsIgnoreCase(prov, f) and !containsIgnoreCase(provider_labels[idx], f) and !containsIgnoreCase(cost.model, f)) continue;
@@ -244,14 +240,13 @@ fn printDetailed(filter: ?[]const u8) void {
         print("  {s}\n", .{D60});
         print("  {s:<36} {s}\n", .{ "Model", "Price" });
         print("  {s:<36} {s}\n", .{ D34, D24 });
-        print("  {s:<36} {s}\n", .{ "grok-imagine-image-pro", "$0.07/image" });
+        print("  {s:<36} {s}\n", .{ "grok-imagine-image-2.0", "$0.04/image" });
         print("  {s:<36} {s}\n", .{ "grok-imagine-image", "$0.02/image" });
+        print("  {s:<36} {s}\n", .{ "grok-imagine-video-1.5", "$0.08/second" });
         print("  {s:<36} {s}\n", .{ "grok-imagine-video", "$0.05/second" });
-        print("  {s:<36} {s}\n", .{ "dall-e-3 (1024x1024)", "$0.04/image" });
-        print("  {s:<36} {s}\n", .{ "dall-e-3 (1792x1024)", "$0.08/image" });
-        print("  {s:<36} {s}\n", .{ "gpt-image-1 (1024x1024)", "$0.04/image" });
-        print("  {s:<36} {s}\n", .{ "gpt-image-1.5 (1024x1024, low)", "$0.02/image" });
-        print("  {s:<36} {s}\n", .{ "gpt-image-1.5 (1024x1024, high)", "$0.07/image" });
+        print("  {s:<36} {s}\n", .{ "gemini-nano-banana-3", "$0.0336/1K image" });
+        print("  {s:<36} {s}\n", .{ "gemini-3-pro-image", "$0.134/1K or 2K image" });
+        print("  {s:<36} {s}\n", .{ "gpt-image-2.6-*", "$30 per 1M image tokens" });
         print("\n", .{});
     }
 
@@ -261,31 +256,27 @@ fn printDetailed(filter: ?[]const u8) void {
         print("  {s}\n", .{D60});
         print("  {s:<36} {s}\n", .{ "Provider / Model", "Context Window" });
         print("  {s:<36} {s}\n", .{ D34, D24 });
-        print("  {s:<36} {s}\n", .{ "Claude Opus 4.6 / Sonnet 4.6", "200K (1M available)" });
-        print("  {s:<36} {s}\n", .{ "DeepSeek Chat/Reasoner", "64K tokens" });
-        print("  {s:<36} {s}\n", .{ "Gemini 2.5 Pro", "1M tokens" });
-        print("  {s:<36} {s}\n", .{ "Gemini 2.5 Flash", "1M tokens" });
-        print("  {s:<36} {s}\n", .{ "Gemini 3 Pro/Flash Preview", "1M tokens" });
-        print("  {s:<36} {s}\n", .{ "Grok 4.1 Fast", "131K tokens" });
-        print("  {s:<36} {s}\n", .{ "GPT-5.2 / GPT-5.1 / GPT-5", "128K tokens" });
-        print("  {s:<36} {s}\n", .{ "GPT-4.1", "1M tokens" });
-        print("  {s:<36} {s}\n", .{ "o3 / o3-pro / o4-mini", "200K tokens" });
+        print("  {s:<36} {s}\n", .{ "Claude 5 models", "1M tokens" });
+        print("  {s:<36} {s}\n", .{ "Claude Haiku 4.5", "200K tokens" });
+        print("  {s:<36} {s}\n", .{ "DeepSeek Flash / V4 Pro", "1M tokens" });
+        print("  {s:<36} {s}\n", .{ "Gemini 4 and 3.x models", "1M tokens" });
+        print("  {s:<36} {s}\n", .{ "Grok 4.7 / 4.6 / 4.5", "500K tokens" });
+        print("  {s:<36} {s}\n", .{ "Grok 4.3 / 4.20", "1M tokens" });
+        print("  {s:<36} {s}\n", .{ "GPT-6 / GPT-5.6 / 5.5 / 5.4", "1.05M tokens" });
+        print("  {s:<36} {s}\n", .{ "GPT-5.4 mini / 5.2 / 5.1", "400K tokens" });
         print("\n", .{});
     }
 
     // Default max output tokens
     if (filter == null or matchesAny(filter.?, &.{ "output", "token", "limit", "max" })) {
-        print("  Default Max Output Tokens\n", .{});
+        print("  Max Output Tokens (model limit)\n", .{});
         print("  {s}\n", .{D60});
         print("  {s:<36} {s}\n", .{ "Provider / Model", "Max Output" });
         print("  {s:<36} {s}\n", .{ D34, D24 });
-        print("  {s:<36} {s}\n", .{ "Claude Opus/Sonnet/Haiku", "8,192 (up to 128K)" });
-        print("  {s:<36} {s}\n", .{ "DeepSeek Chat", "8,192" });
-        print("  {s:<36} {s}\n", .{ "Gemini 2.5 Flash", "65,536" });
-        print("  {s:<36} {s}\n", .{ "Gemini 2.5 Pro", "65,536" });
-        print("  {s:<36} {s}\n", .{ "Grok 4.1 Fast", "131,072" });
-        print("  {s:<36} {s}\n", .{ "GPT-5.2", "32,768" });
-        print("  {s:<36} {s}\n", .{ "o3 / o4-mini", "100,000" });
+        print("  {s:<36} {s}\n", .{ "Claude 5 models", "128K tokens" });
+        print("  {s:<36} {s}\n", .{ "DeepSeek Flash / V4 Pro", "384K tokens" });
+        print("  {s:<36} {s}\n", .{ "Gemini 3.5 Flash-Lite", "65,536 tokens" });
+        print("  {s:<36} {s}\n", .{ "GPT-6 / GPT-5 models", "128K tokens" });
         print("\n", .{});
     }
 }
@@ -296,10 +287,10 @@ fn printCostRow(cost: model_costs.ModelCost) void {
     var cw_buf: [16]u8 = undefined;
     var cr_buf: [16]u8 = undefined;
 
-    const input_str = formatPrice(&input_buf, cost.input_cost_per_1m);
-    const output_str = formatPrice(&output_buf, cost.output_cost_per_1m);
-    const cw_str = formatPrice(&cw_buf, cost.cache_write_cost_per_1m);
-    const cr_str = formatPrice(&cr_buf, cost.cache_read_cost_per_1m);
+    const input_str = formatPrice(&input_buf, cost.rates.input);
+    const output_str = formatPrice(&output_buf, cost.rates.output);
+    const cw_str = formatPrice(&cw_buf, cost.rates.cache_write);
+    const cr_str = formatPrice(&cr_buf, cost.rates.cache_read);
 
     print("  {s:<36} {s:>12} {s:>12} {s:>14} {s:>14}\n", .{ cost.model, input_str, output_str, cw_str, cr_str });
 }

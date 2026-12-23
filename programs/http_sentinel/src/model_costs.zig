@@ -5,7 +5,7 @@
 // Licensed under the MIT License. See LICENSE file for details.
 
 //! What a request cost, from the providers' published standard prices in
-//! `model_costs.csv` (USD per million tokens, read 2026-12-22):
+//! `model_costs.csv` (USD per million tokens, read 2026-12-23):
 //!
 //! - https://platform.claude.com/docs/en/about-claude/pricing
 //! - https://developers.openai.com/api/docs/pricing
@@ -34,14 +34,15 @@ pub const ModelCost = struct {
     rates: Rates,
     /// The rates of a request whose whole prompt is longer than `above`.
     long: ?struct { above: u32, rates: Rates } = null,
-    /// The table has the peak price; the provider halves it off peak.
+    /// The table has the highest price: DeepSeek halves it off peak, and
+    /// Google halves Gemini 3.8 and 3.6 Flash through 2026-12-31.
     peak: bool = false,
 };
 
 pub const Cost = struct {
     usd: f64,
     /// False when `usd` is the most it can have been, because the price
-    /// depends on the hour and only the peak one is in the table.
+    /// depends on the time and only the highest one is in the table.
     exact: bool,
 };
 
@@ -49,14 +50,30 @@ pub const Cost = struct {
 /// one (`claude-haiku-4-5-20251001`). Nothing looser: a model with a similar
 /// name can cost ten times as much.
 pub fn getCostForModel(provider: []const u8, model: []const u8) ?ModelCost {
-    var lines = std.mem.tokenizeScalar(u8, table, '\n');
-    _ = lines.next();
-    while (lines.next()) |line| {
-        const row = parseRow(line) orelse continue;
+    var it = rows();
+    while (it.next()) |row| {
         if (std.mem.eql(u8, row.provider, provider) and isSnapshotOf(model, row.model)) return row;
     }
     return null;
 }
+
+/// Every model in the table, grouped by provider.
+pub fn rows() Rows {
+    var lines = std.mem.tokenizeScalar(u8, table, '\n');
+    _ = lines.next();
+    return .{ .lines = lines };
+}
+
+pub const Rows = struct {
+    lines: std.mem.TokenIterator(u8, .scalar),
+
+    pub fn next(self: *Rows) ?ModelCost {
+        while (self.lines.next()) |line| {
+            if (parseRow(line)) |row| return row;
+        }
+        return null;
+    }
+};
 
 /// `name`, `name-YYYYMMDD` or `name-YYYY-MM-DD`.
 fn isSnapshotOf(model: []const u8, name: []const u8) bool {
@@ -162,4 +179,13 @@ test "an unknown model has no price; a dated snapshot has its model's" {
     try std.testing.expectEqual(null, calculateCost("nobody", "claude-opus-5-6", .{ .input_tokens = 1 }));
     try std.testing.expectEqualStrings("claude-haiku-4-5", getCostForModel("anthropic", "claude-haiku-4-5-20251001").?.model);
     try std.testing.expectEqualStrings("gpt-6-luna", getCostForModel("openai", "gpt-6-luna-2026-11-02").?.model);
+}
+
+test "rows: the whole table, each found again by name" {
+    var it = rows();
+    var count: usize = 0;
+    while (it.next()) |row| : (count += 1) {
+        try std.testing.expectEqualStrings(row.model, getCostForModel(row.provider, row.model).?.model);
+    }
+    try std.testing.expectEqual(std.mem.count(u8, table, "\n") - 1, count);
 }

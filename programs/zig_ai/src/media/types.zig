@@ -35,9 +35,9 @@ pub const ImageProvider = enum {
         return switch (self) {
             .dalle3 => "DALL-E 3",
             .dalle2 => "DALL-E 2",
-            .gpt_image => "GPT-Image 1",
-            .gpt_image_15 => "GPT-Image 1.5",
-            .grok => "Grok-2-Image",
+            .gpt_image => "GPT-Image 2.6 Flare",
+            .gpt_image_15 => "GPT-Image 2.6 Sunburst",
+            .grok => "Grok Imagine Image 2.0",
             .imagen_genai => "Imagen (GenAI)",
             .imagen_vertex => "Imagen (Vertex)",
             .gemini_flash => "Gemini Flash",
@@ -137,7 +137,7 @@ pub const EditProvider = enum {
 
     pub fn getName(self: EditProvider) []const u8 {
         return switch (self) {
-            .gpt_image => "GPT-Image 1.5",
+            .gpt_image => "GPT-Image 2.6 Sunburst",
             .grok => "Grok Imagine Image",
             .gemini_flash => "Gemini Flash",
             .gemini_pro => "Gemini Pro",
@@ -276,7 +276,7 @@ pub const ImageRequest = struct {
 pub const VideoRequest = struct {
     prompt: []const u8,
     provider: VideoProvider,
-    model: ?[]const u8 = null, // e.g., "sora-2", "sora-2-pro"
+    model: ?[]const u8 = null, // null uses the provider's default
     duration: ?u8 = null, // seconds (default: 5-8)
     size: ?[]const u8 = null, // e.g., "1280x720", "1920x1080"
     aspect_ratio: ?[]const u8 = null, // e.g., "16:9", "9:16"
@@ -290,7 +290,7 @@ pub const EditRequest = struct {
     prompt: []const u8,
     image_paths: []const []const u8, // 1-16 input image file paths
     provider: EditProvider = .gpt_image,
-    model: []const u8 = "gpt-image-1.5",
+    model: []const u8 = @import("../config.zig").Defaults.gpt_image,
     quality: ?Quality = null,
     size: ?[]const u8 = null,
     count: u8 = 1,

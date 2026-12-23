@@ -35,16 +35,22 @@ pub fn generateImage(
     config: MediaConfig,
 ) !ImageResponse {
     return switch (request.provider) {
-        .dalle3 => openai.generateDalle3(allocator, request, config),
-        .dalle2 => openai.generateDalle2(allocator, request, config),
+        .dalle3 => retired("DALL-E 3", "gpt-image"),
+        .dalle2 => retired("DALL-E 2", "gpt-image"),
         .gpt_image => openai.generateGptImage(allocator, request, config),
         .gpt_image_15 => openai.generateGptImage15(allocator, request, config),
         .grok => xai.generateGrokImage(allocator, request, config),
-        .imagen_genai => google.generateImagenGenAI(allocator, request, config),
-        .imagen_vertex => google.generateImagenVertex(allocator, request, config),
+        .imagen_genai => retired("Imagen 4", "gemini-image"),
+        .imagen_vertex => retired("Imagen on Vertex", "gemini-image"),
         .gemini_flash => google.generateGeminiFlash(allocator, request, config),
         .gemini_pro => google.generateGeminiPro(allocator, request, config),
     };
+}
+
+/// The provider has shut the model down: say what to use, and send nothing.
+fn retired(name: []const u8, replacement: []const u8) error{ModelRetired} {
+    if (!@import("builtin").is_test) std.debug.print("{s} has been shut down by its provider. Use: zig-ai {s}\n", .{ name, replacement });
+    return error.ModelRetired;
 }
 
 /// Edit image using the appropriate provider
@@ -67,7 +73,7 @@ pub fn generateVideo(
     config: MediaConfig,
 ) !VideoResponse {
     return switch (request.provider) {
-        .sora => sora.generateSora(allocator, request, config),
+        .sora => retired("Sora 2", "veo or grok-video"),
         .veo => veo.generateVeo(allocator, request, config),
         .grok_video => xai_video.generateGrokVideo(allocator, request, config),
     };
@@ -81,7 +87,7 @@ pub fn generateMusic(
 ) !MusicResponse {
     return switch (request.provider) {
         .lyria => lyria.generateLyria(allocator, request, config),
-        .lyria_realtime => lyria.generateLyriaRealtime(allocator, request, config),
+        .lyria_realtime => retired("Lyria RealTime", "lyria"),
     };
 }
 
@@ -112,4 +118,15 @@ pub fn getAvailableProviders(config: MediaConfig) []const ImageProvider {
 
 test {
     std.testing.refAllDecls(@This());
+}
+
+test "a model its provider has shut down is refused before anything is sent" {
+    const a = std.testing.allocator;
+    const no_keys: MediaConfig = .{};
+    for ([_]ImageProvider{ .dalle3, .dalle2, .imagen_genai, .imagen_vertex }) |provider| {
+        try std.testing.expectError(error.ModelRetired, generateImage(a, .{ .prompt = "x", .provider = provider }, no_keys));
+    }
+    try std.testing.expectError(error.ModelRetired, generateVideo(a, .{ .prompt = "x", .provider = .sora }, no_keys));
+    try std.testing.expectError(error.ModelRetired, generateMusic(a, .{ .prompt = "x", .provider = .lyria_realtime }, no_keys));
+    try std.testing.expectError(error.MissingApiKey, generateImage(a, .{ .prompt = "x", .provider = .gpt_image }, no_keys));
 }

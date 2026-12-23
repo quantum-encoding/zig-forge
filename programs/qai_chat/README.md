@@ -59,7 +59,7 @@ All six accept a `--provider=NAME` override and per-provider config in
 |--------------|--------------------------------|----------------------------------------------------|
 | `anthropic`  | `claude-sonnet-5-6`            | `https://api.anthropic.com`                        |
 | `openai`     | `gpt-6.2-sol`                  | `https://api.openai.com/v1`                        |
-| `grok`       | `grok-4.7`                     | `https://api.x.ai/v1`                              |
+| `grok`       | `grok-4.7`                     | `https://api.grok.com/v1                             |
 | `gemini`     | `gemini-helium`                | `https://generativelanguage.googleapis.com/v1beta` |
 | `deepseek`   | `deepseek-flash`               | `https://api.deepseek.com/anthropic`               |
 | `cloudflare` | `@cf/google/gemma-4-26b-a4b-it`| `https://api.cloudflare.com/client/v4`             |

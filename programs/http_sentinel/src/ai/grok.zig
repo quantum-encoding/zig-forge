@@ -28,7 +28,7 @@ pub const GrokClient = struct {
     base_url: []const u8,
     allocator: std.mem.Allocator,
 
-    pub const DEFAULT_BASE_URL = "https://api.x.ai/v1";
+    pub const DEFAULT_BASE_URL = "https://api.grok.com/v1";
 
     pub const Config = struct {
         api_key: []const u8,

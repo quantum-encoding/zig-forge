@@ -160,10 +160,10 @@ pub const ToolsConfig = struct {
 /// Configuration for the architect/worker orchestration system
 pub const OrchestratorConfig = struct {
     architect_provider: []const u8 = "claude",
-    architect_model: ?[]const u8 = null, // null = "claude-opus-4-6"
+    architect_model: ?[]const u8 = null, // null: the provider's default
     architect_max_turns: u32 = 30,
     worker_provider: []const u8 = "claude",
-    worker_model: ?[]const u8 = null, // null = "claude-haiku-4-5-20251001"
+    worker_model: ?[]const u8 = null, // null: the provider's default
     worker_max_turns: u32 = 25,
     save_plan: bool = true,
     plan_path: ?[]const u8 = null,

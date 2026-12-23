@@ -344,13 +344,13 @@ fn runResults(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const default_model = effective_provider.getDefaultModel();
     const model_name = if (results.len > 0 and results[0].model != null) results[0].model.? else default_model;
     const cost_provider = effective_provider.getCostProvider();
-    const cost = model_costs.calculateCost(cost_provider, model_name, total_input, total_output) * 0.5;
+    const cost = batchCost(effective_provider, model_costs.calculateTotal(cost_provider, model_name, total_input, total_output));
 
     std.debug.print("\nResults summary:\n", .{});
     std.debug.print("  Succeeded: {d}\n", .{succeeded});
     std.debug.print("  Errored:   {d}\n", .{errored});
     std.debug.print("  Tokens:    {d} input / {d} output\n", .{ total_input, total_output });
-    std.debug.print("  Est. cost: ${d:.4} (50%% batch discount applied)\n", .{cost});
+    printCost(cost);
 }
 
 // ---------------------------------------------------------------------------
@@ -670,9 +670,9 @@ fn runSubmit(allocator: std.mem.Allocator, args: []const []const u8) !void {
                 total_output += r.output_tokens;
             }
             const cost_provider = provider.getCostProvider();
-            const cost = model_costs.calculateCost(cost_provider, config.model, total_input, total_output) * 0.5;
+            const cost = batchCost(provider, model_costs.calculateTotal(cost_provider, config.model, total_input, total_output));
             std.debug.print("  Tokens: {d} input / {d} output\n", .{ total_input, total_output });
-            std.debug.print("  Est. cost: ${d:.4} (50%% batch discount)\n", .{cost});
+            printCost(cost);
 
             return;
         }
@@ -680,6 +680,27 @@ fn runSubmit(allocator: std.mem.Allocator, args: []const []const u8) !void {
 
     std.debug.print("\n\nTimeout: batch did not complete within {d} minutes.\n", .{POLL_INTERVAL_S * MAX_POLL_ATTEMPTS / 60});
     std.debug.print("Check status later: zig-ai batch-api status {s}\n", .{batch_id});
+}
+
+/// The batch price: half the standard one, except 20% off at xAI
+/// (https://docs.grok.com/developers/pricing).
+fn batchCost(provider: types.BatchProvider, standard: ?f64) ?f64 {
+    const usd = standard orelse return null;
+    return switch (provider) {
+        .anthropic, .gemini, .openai => usd * 0.5,
+        .xai => usd * 0.8,
+    };
+}
+
+fn printCost(cost: ?f64) void {
+    var buffer: [32]u8 = undefined;
+    std.debug.print("  Est. cost: {s} (batch price)\n", .{model_costs.format(&buffer, cost)});
+}
+
+test "batch prices: half, and 20% off at xAI" {
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), batchCost(.openai, 2.0).?, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.6), batchCost(.xai, 2.0).?, 1e-9);
+    try std.testing.expectEqual(null, batchCost(.gemini, null));
 }
 
 // ---------------------------------------------------------------------------
@@ -1028,7 +1049,7 @@ fn missingValue(opt: []const u8) error{MissingArgument} {
 
 pub fn printHelp() void {
     std.debug.print(
-        \\Batch API — 50%% cost reduction for async processing (Anthropic + Gemini + OpenAI + xAI)
+        \\Batch API — async processing at 50%% off (xAI: 20%%)
         \\
         \\Usage: zig-ai batch-api <command> [options]
         \\
@@ -1069,7 +1090,7 @@ pub fn printHelp() void {
         \\    "What is quantum computing?"
         \\    "Explain the Zig programming language"
         \\
-        \\CSV Format (OpenAI images — use --model gpt-image-1):
+        \\CSV Format (OpenAI images — use --model gpt-image-2.6-flare):
         \\  Required column: prompt
         \\  Optional columns: size, quality, n, custom_id
         \\
@@ -1084,24 +1105,11 @@ pub fn printHelp() void {
         \\  OPENAI_API_KEY       Required for --provider openai
         \\  XAI_API_KEY          Required for --provider xai
         \\
-        \\Pricing (50%% batch discount applied):
-        \\  Anthropic:
-        \\    Haiku 4.5:  $0.50/$2.50 per MTok
-        \\    Sonnet 4.5: $1.50/$7.50 per MTok
-        \\    Opus 4.6:   $2.50/$12.50 per MTok
-        \\  Gemini:
-        \\    Flash 2.5:  $0.15/$1.25 per MTok
-        \\    Pro 2.5:    $1.25/$7.50 per MTok
-        \\    Flash 3:    $0.15/$1.25 per MTok
-        \\    Pro 3:      $1.25/$7.50 per MTok
-        \\  OpenAI:
-        \\    GPT-4.1 Mini: $0.20/$0.40 per MTok
-        \\    GPT-4.1:      $1.00/$2.00 per MTok
-        \\    GPT-5.2:      (uses Responses API)
-        \\    GPT-Image-*:  (image batches, 24h window)
-        \\  xAI:
-        \\    Grok 4.1 Fast: $2.50/$5.00 per MTok
-        \\    Grok 4:        (check xAI pricing page)
+        \\Batch prices, USD per million tokens in / out:
+        \\  Anthropic (50%% off):  Haiku 5.5 0.05/0.25, Sonnet 5.6 1.00/5.00, Opus 5.6 2.00/10.00
+        \\  Gemini (50%% off):     3.5 Flash-Lite 0.15/1.25, Helium 0.75/3.75, Neon 1.50/7.50
+        \\  OpenAI (50%% off):     GPT-6 Luna 0.05/0.25, GPT-6.2 Sol 1.00/5.00
+        \\  xAI (20%% off):        Grok 4.7 1.60/4.80, Grok 4.3 1.00/2.00
         \\
     , .{});
 }

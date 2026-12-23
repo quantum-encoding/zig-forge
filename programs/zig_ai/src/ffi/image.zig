@@ -313,7 +313,7 @@ export fn zig_ai_image_edit(
     const zig_request = media_types.EditRequest{
         .prompt = prompt,
         .image_paths = path_buf[0..count],
-        .model = if (request.model.len > 0) request.model.toSlice() else "gpt-image-1.5",
+        .model = if (request.model.len > 0) request.model.toSlice() else @import("../config.zig").Defaults.gpt_image,
         .quality = mapQuality(request.quality),
         .size = if (request.size.len > 0) request.size.toSlice() else null,
         .count = if (request.count > 0) request.count else 1,

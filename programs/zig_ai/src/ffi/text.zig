@@ -140,18 +140,7 @@ export fn zig_ai_text_send(
         .input_tokens = result.usage.input_tokens,
         .output_tokens = result.usage.output_tokens,
         .total_tokens = result.usage.input_tokens + result.usage.output_tokens,
-        .cost_usd = blk: {
-            // Get actual costs based on provider
-            const costs = switch (s.provider) {
-                .deepseek => .{ @as(f64, 0.14), @as(f64, 0.28) },
-                .claude => .{ @as(f64, 3.0), @as(f64, 15.0) },
-                .gemini => .{ @as(f64, 0.075), @as(f64, 0.30) },
-                .grok => .{ @as(f64, 2.0), @as(f64, 10.0) },
-                .openai => .{ @as(f64, 2.50), @as(f64, 10.0) },
-                .vertex => .{ @as(f64, 1.25), @as(f64, 5.0) },
-            };
-            break :blk result.usage.estimateCost(costs[0], costs[1]);
-        },
+        .cost_usd = model_costs.calculateCost(s.provider.getCostProviderName(), result.metadata.model, result.usage) orelse std.math.nan(f64),
     };
     response_out.provider = s.config_provider;
 }
@@ -274,17 +263,7 @@ export fn zig_ai_text_send_ex(
         .input_tokens = result.usage.input_tokens,
         .output_tokens = result.usage.output_tokens,
         .total_tokens = result.usage.input_tokens + result.usage.output_tokens,
-        .cost_usd = blk: {
-            const costs = switch (s.provider) {
-                .deepseek => .{ @as(f64, 0.14), @as(f64, 0.28) },
-                .claude => .{ @as(f64, 3.0), @as(f64, 15.0) },
-                .gemini => .{ @as(f64, 0.075), @as(f64, 0.30) },
-                .grok => .{ @as(f64, 2.0), @as(f64, 10.0) },
-                .openai => .{ @as(f64, 2.50), @as(f64, 10.0) },
-                .vertex => .{ @as(f64, 1.25), @as(f64, 5.0) },
-            };
-            break :blk result.usage.estimateCost(costs[0], costs[1]);
-        },
+        .cost_usd = model_costs.calculateCost(s.provider.getCostProviderName(), result.metadata.model, result.usage) orelse std.math.nan(f64),
     };
     response_out.provider = s.config_provider;
 }
@@ -369,10 +348,10 @@ export fn zig_ai_text_calculate_cost(
         .grok => "xai",
         .openai => "openai",
         .vertex => "google",
-        .unknown => return 0,
+        .unknown => return std.math.nan(f64),
     };
 
-    return model_costs.calculateCost(
+    return model_costs.costOrNan(
         provider_name,
         model.toSlice(),
         input_tokens,

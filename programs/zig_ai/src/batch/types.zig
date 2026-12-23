@@ -36,7 +36,8 @@ pub const BatchResult = struct {
     response: ?[]const u8,
     input_tokens: u32,
     output_tokens: u32,
-    cost: f64,
+    /// USD; null when the model has no known price.
+    cost: ?f64,
     execution_time_ms: u64,
     error_message: ?[]const u8,
 
@@ -84,10 +85,13 @@ pub const BatchResult = struct {
         const escaped_error = try escapeCsvField(allocator, error_str);
         defer allocator.free(escaped_error);
 
+        var cost_buffer: [32]u8 = undefined;
+        const cost_text = if (self.cost) |usd| try std.fmt.bufPrint(&cost_buffer, "{d:.6}", .{usd}) else "";
+
         const provider_name = @tagName(self.provider);
         // zig-lens-ignore: JSON-IN-FMT CSV row construction — fields pre-escaped via escapeCsvField; the `,"` markers are CSV not JSON.
         return try std.fmt.allocPrint(allocator,
-            "{},{s},\"{s}\",\"{s}\",{},{},{d:.6},{},\"{s}\"\n",
+            "{},{s},\"{s}\",\"{s}\",{},{},{s},{},\"{s}\"\n",
             .{
                 self.id,
                 provider_name,
@@ -95,7 +99,7 @@ pub const BatchResult = struct {
                 escaped_response,
                 self.input_tokens,
                 self.output_tokens,
-                self.cost,
+                cost_text,
                 self.execution_time_ms,
                 escaped_error,
             },

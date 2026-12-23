@@ -49,6 +49,11 @@ const structured_schema_loader = @import("structured/schema_loader.zig");
 const structured_templates = @import("structured/templates.zig");
 const structured_types = @import("structured/types.zig");
 const text_templates = @import("text/templates.zig");
+const structured_claude = @import("structured/providers/claude.zig");
+const audio_cli = @import("audio/cli.zig");
+const batch_api_cli = @import("batch_api/cli.zig");
+const batch_api_openai = @import("batch_api/openai_client.zig");
+const research_web_search = @import("research/web_search.zig");
 
 // Force full body analysis of the executor (refAllDecls is non-recursive and
 // would only reference the tools namespace, not analyze these function
@@ -84,6 +89,11 @@ test {
     std.testing.refAllDecls(structured_schema_loader);
     std.testing.refAllDecls(structured_templates);
     std.testing.refAllDecls(structured_types);
+    std.testing.refAllDecls(structured_claude);
+    std.testing.refAllDecls(audio_cli);
+    std.testing.refAllDecls(batch_api_cli);
+    std.testing.refAllDecls(batch_api_openai);
+    std.testing.refAllDecls(research_web_search);
     std.testing.refAllDecls(text_templates);
 
     // Compile the executor's public entrypoints (and, transitively, the

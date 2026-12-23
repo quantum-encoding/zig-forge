@@ -183,7 +183,7 @@ export fn zig_ai_batch_get_results(
                 .{ .ptr = null, .len = 0 },
             .input_tokens = res.input_tokens,
             .output_tokens = res.output_tokens,
-            .cost_usd = res.cost,
+            .cost_usd = res.cost orelse std.math.nan(f64),
             .execution_time_ms = res.execution_time_ms,
             .error_message = if (res.error_message) |e|
                 CString.fromSlice(allocator.dupe(u8, e) catch "")
@@ -192,7 +192,7 @@ export fn zig_ai_batch_get_results(
             .success = res.error_message == null,
         };
 
-        total_cost += res.cost;
+        if (res.cost) |usd| total_cost += usd;
         total_time += res.execution_time_ms;
     }
 
@@ -232,7 +232,7 @@ export fn zig_ai_batch_write_results(
             .response = if (r.response.ptr != null) r.response.toSlice() else null,
             .input_tokens = r.input_tokens,
             .output_tokens = r.output_tokens,
-            .cost = r.cost_usd,
+            .cost = if (std.math.isNan(r.cost_usd)) null else r.cost_usd,
             .execution_time_ms = r.execution_time_ms,
             .error_message = if (r.error_message.ptr != null) r.error_message.toSlice() else null,
             .allocator = allocator,

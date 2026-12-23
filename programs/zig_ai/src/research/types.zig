@@ -30,9 +30,7 @@ pub const ResearchMode = enum {
 
 /// Thinking level for Gemini models.
 ///
-/// Gemini 3 Pro:   thinkingLevel — only "low" and "high" (default) supported
-/// Gemini 3 Flash: thinkingLevel — "minimal", "low", "medium", "high" (default)
-/// Gemini 2.5:     thinkingBudget (0=off, -1=dynamic, 128..32768)
+/// Sent as `thinkingLevel`, or as a `thinkingBudget` to gemini-2.5-flash-lite.
 ///
 /// The web_search module maps these to the correct API parameter based on model.
 pub const ThinkingLevel = enum {

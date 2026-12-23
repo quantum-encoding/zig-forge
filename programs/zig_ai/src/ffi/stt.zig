@@ -48,11 +48,11 @@ export fn zig_ai_stt_openai(
         return;
     };
 
-    // Parse model (default: gpt-4o-mini-transcribe)
+    // Parse model (default: gpt-transcribe)
     const model = if (request.model.len > 0)
-        http_sentinel.audio.STTModel.fromString(request.model.toSlice()) orelse .gpt_4o_mini_transcribe
+        http_sentinel.audio.STTModel.fromString(request.model.toSlice()) orelse .gpt_transcribe
     else
-        .gpt_4o_mini_transcribe;
+        .gpt_transcribe;
 
     // Parse response format (default: text)
     const response_format = if (request.response_format.len > 0)

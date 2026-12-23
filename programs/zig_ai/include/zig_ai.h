@@ -245,7 +245,7 @@ typedef struct {
     uint32_t input_tokens;
     uint32_t output_tokens;
     uint32_t total_tokens;
-    double cost_usd;
+    double cost_usd; /* NaN when the model has no known price */
 } ZigAiTokenUsage;
 
 typedef struct {
@@ -381,7 +381,7 @@ typedef struct {
     ZigAiString response;
     uint32_t input_tokens;
     uint32_t output_tokens;
-    double cost_usd;
+    double cost_usd; /* NaN when the model has no known price */
     uint64_t execution_time_ms;
     ZigAiString error_message;
     bool success;
@@ -496,7 +496,7 @@ void zig_ai_text_clear_history(ZigAiTextSession* session);
 /** One-shot query (no session needed) */
 void zig_ai_text_query(ZigAiTextProvider provider, ZigAiString prompt, ZigAiString api_key, ZigAiTextResponse* response_out);
 
-/** Calculate cost for a model */
+/** Cost in USD, or NaN when the model has no known price (test with isnan) */
 double zig_ai_text_calculate_cost(ZigAiTextProvider provider, ZigAiString model, uint32_t input_tokens, uint32_t output_tokens);
 
 /** Get default model for a provider */

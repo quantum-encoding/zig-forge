@@ -139,9 +139,9 @@ export fn zig_ai_tts_google(
 
     // Parse model (default: flash)
     const model = if (request.model.len > 0)
-        http_sentinel.audio.GoogleTTSModel.fromString(request.model.toSlice()) orelse .gemini_2_5_flash_tts
+        http_sentinel.audio.GoogleTTSModel.fromString(request.model.toSlice()) orelse .gemini_3_8_flash_tts
     else
-        .gemini_2_5_flash_tts;
+        .gemini_3_8_flash_tts;
 
     // Create client and generate speech
     var client = http_sentinel.audio.GoogleTTSClient.init(allocator, api_key) catch |err| {
