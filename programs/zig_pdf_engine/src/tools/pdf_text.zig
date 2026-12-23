@@ -13,9 +13,8 @@ pub fn main(init: std.process.Init) void {
     // file and no error — downstream that is indistinguishable from a PDF with
     // no text layer, and it is enough to route a whole corpus into OCR.
     var stdout_buffer: [4096]u8 = undefined;
-    var stdout_writer = std.Io.File.stdout().writer(init.io, &stdout_buffer);
+    var stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
-    defer stdout.flush() catch {};
 
     // Collect args
     var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
@@ -114,7 +113,7 @@ pub fn main(init: std.process.Init) void {
         // writes to stderr, which made `pdf-text x.pdf > out.txt` yield an empty
         // file and no error — indistinguishable downstream from a PDF that has no
         // text layer, and enough to route a whole corpus into OCR.
-        stdout.print("{s}\n", .{text}) catch return;
+        writeText(stdout, text);
     } else {
         // Extract all pages
         const text = doc.extractAllText() catch |err| {
@@ -127,8 +126,20 @@ pub fn main(init: std.process.Init) void {
         // writes to stderr, which made `pdf-text x.pdf > out.txt` yield an empty
         // file and no error — indistinguishable downstream from a PDF that has no
         // text layer, and enough to route a whole corpus into OCR.
-        stdout.print("{s}\n", .{text}) catch return;
+        writeText(stdout, text);
     }
+}
+
+fn writeText(stdout: *std.Io.Writer, text: []const u8) void {
+    const written = stdout.print("{s}\n", .{text});
+    const flushed = stdout.flush();
+    written catch writeFailed();
+    flushed catch writeFailed();
+}
+
+fn writeFailed() noreturn {
+    std.debug.print("Error: cannot write to standard output\n", .{});
+    std.process.exit(1);
 }
 
 fn printUsage(prog_name: []const u8) void {
