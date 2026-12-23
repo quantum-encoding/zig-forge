@@ -2,17 +2,18 @@
 
 Every regression test and external anchor was checked by breaking the thing it
 guards: `tools/mutate.zig` applied each recorded edit from `tests/mutations/*.json`
-to a clean copy of commit `72f94338`, ran `zig build unit` (every test root and the
-attack suite; the no-C gate's own mutations run `zig build test`), and counted the
-mutation only when the build failed **and** its output named the expected test.
-Exceptions, noted in their rows: `N1-redirect-limit` was replayed on `52e4d780`
-after its test was fixed, and the six `API-*` rows (added with their tests)
-on `a0641e43`. A
-mutation that merely stopped the code compiling does not count; such entries were
-rewritten until they compiled. After each file's run the unmutated tree passed
-`zig build test`. Toolchain: Zig 0.17.0-p1 (`~/.local/zig-0.17.0-p1/zig`).
+to a clean copy, built and ran the test root that holds the expected test (the no-C
+gate's own mutations run `zig build test`), and counted the mutation only when the
+build failed **and** its output named that test. A mutation that merely stopped the
+code compiling does not count. After each group the unmutated tree passed
+`zig build test`. Toolchain: Zig 0.17.0-p1, 2026-12-23.
 
-**Result: 175 of 175 mutations went red as expected.**
+The replay ran in groups by id prefix. The first pass caught 299 of 307. The eight
+others showed two missing tests, three missing assertions or inputs, and three entries
+aimed at the wrong test or at unused code. Those were corrected and their seven
+groups (`CF-`, `GE-`, `RE-`, `N11-`, `X-`, `BATCH-`, `ENG-`) replayed in full.
+
+**Result: 306 of 307 mutations went red as expected.**
 
 Replay: `zig run tools/mutate.zig -- <zig> <cache-dir> [record.md] [file.json | id-prefix]`
 from `programs/http_sentinel`.
@@ -47,7 +48,7 @@ from `programs/http_sentinel`.
 | N1-redirect-303 | N1 | `src/http_client.zig` | unit | 303 turns POST into GET | red |
 | N1-redirect-307 | N1 | `src/http_client.zig` | unit | 307 and 308 keep the method and the body | red |
 | N1-content-fields | N1 | `src/http_client.zig` | unit | 303 turns POST into GET | red |
-| N1-redirect-limit | N1 | `src/http_client.zig` | unit | redirect limit | red on 52e4d780 (on 72f94338 the mutated client waited forever for a fifth connection; the test now scripts one) |
+| N1-redirect-limit | N1 | `src/http_client.zig` | unit | redirect limit | red |
 | N1-no-redirect | N1 | `src/http_client.zig` | unit | redirect limit | red |
 | N1-downgrade | N1 | `src/http_client.zig` | unit | https may not fall back to http | red |
 | N2-duplicate-std-headers | N2 | `src/http_client.zig` | unit | a caller header std also emits is sent once | red |
@@ -78,74 +79,101 @@ from `programs/http_sentinel`.
 | NOC-extern-c | NOC | `src/sse.zig` | test | no-c-gate: FAIL | red |
 | NOC-link-libc | NOC | `build.zig` | test | no-c-gate: FAIL | red |
 | NOC-elf-interp | NOC | `build.zig` | test | PT_INTERP=true | red |
-| API-with-options-method | API | `src/http_client.zig` | unit | every *WithOptions and *StreamToWriter entry point | red on a0641e43 |
-| API-stream-method | API | `src/http_client.zig` | unit | every *WithOptions and *StreamToWriter entry point | red on a0641e43 |
-| API-postStreaming-status | API | `src/http_client.zig` | unit | postStreaming buffers an event stream | red on a0641e43 |
-| API-download-hops | API | `src/http_client.zig` | unit | downloadLargeFile follows more redirects than the default three | red on a0641e43 |
-| API-cert-time | API | `src/http_client.zig` | unit | setCertValidationTime pins the validation clock | red on a0641e43 |
-| API-captureError | API | `src/http_client.zig` | unit | captureError keeps one copy | red on a0641e43 |
+| API-with-options-method | API | `src/http_client.zig` | unit | every *WithOptions and *StreamToWriter entry point | red |
+| API-stream-method | API | `src/http_client.zig` | unit | every *WithOptions and *StreamToWriter entry point | red |
+| API-postStreaming-status | API | `src/http_client.zig` | unit | postStreaming buffers an event stream | red |
+| API-download-hops | API | `src/http_client.zig` | unit | downloadLargeFile follows more redirects than the default three | red |
+| API-cert-time | API | `src/http_client.zig` | unit | setCertValidationTime pins the validation clock | red |
+| API-captureError | API | `src/http_client.zig` | unit | captureError keeps one copy | red |
 
-## `tests/mutations/adapters.json` — provider adapters and multipart
+## `tests/mutations/retry.json` — connections, deadlines, retry, pool, engine, batch runner
 
-51 of 51 red; clean tree green.
+77 of 78 red; clean tree green.
 
 | id | finding | mutated file | step | expected failure | result |
 |---|---|---|---|---|---|
-| adapters-mp-quote | C4 | `src/multipart.zig` | unit | multipart anchor: curl 8.7.1 bytes for a filename containing a double quote | red |
-| adapters-mp-cr | C4 | `src/multipart.zig` | unit | multipart anchor: curl 8.7.1 bytes for CR, LF and quote in name and filename | red |
-| adapters-mp-lf | C4 | `src/multipart.zig` | unit | multipart anchor: WHATWG escapes only LF, CR and double quote | red |
-| adapters-mp-overescape | C4 | `src/multipart.zig` | unit | multipart anchor: WHATWG escapes only LF, CR and double quote | red |
-| adapters-mp-delimiter | C4/L2 | `src/multipart.zig` | unit | multipart RFC 2046: delimiter inside content is refused | red |
-| adapters-mp-fixed-boundary | L2 | `src/multipart.zig` | unit | multipart L2: build draws a fresh RFC 2046 boundary per body | red |
-| adapters-mp-grammar | L2 | `src/multipart.zig` | unit | multipart RFC 2046 boundary grammar | red |
-| adapters-mp-ctype | C4 | `src/multipart.zig` | unit | multipart: part content type must be a header value | red |
-| adapters-stt-static-boundary | C4/L2 | `src/audio/openai_stt.zig` | unit | OpenAISTTClient C4/L2: hostile filename stays inside its part, boundary is per-request | red |
-| adapters-grok-static-boundary | C4/L2 | `src/ai/grok.zig` | unit | GrokClient C4/L2: upload filename is escaped and the boundary is per-request | red |
-| adapters-m5-object-check | M5 | `src/ai/common.zig` | unit | writeJsonObject M5: text that is not exactly one JSON object is refused | red |
-| adapters-m5-raw-splice | M5 | `src/ai/common.zig` | unit | writeJsonObject M5: text that is not exactly one JSON object is refused | red |
-| adapters-m5-anthropic-schema | M5 | `src/ai/anthropic.zig` | unit | Anthropic M5: hostile tool schema or prior-turn arguments are refused before sending | red |
-| adapters-m5-anthropic-args | M5 | `src/ai/anthropic.zig` | unit | Anthropic M5: hostile tool schema or prior-turn arguments are refused before sending | red |
-| adapters-m5-openai-schema | M5 | `src/ai/openai.zig` | unit | OpenAI M5: hostile tool schema is refused on the tools and streaming paths | red |
-| adapters-m5-grok-schema | M5 | `src/ai/grok.zig` | unit | Grok M5: hostile tool schema is refused on the tools and streaming paths | red |
-| adapters-m5-gemini-schema | M5 | `src/ai/gemini.zig` | unit | Gemini M5: hostile tool schema or prior-turn args are refused before sending | red |
-| adapters-m5-gemini-args | M5 | `src/ai/gemini.zig` | unit | Gemini M5: hostile tool schema or prior-turn args are refused before sending | red |
-| adapters-m5-cloudflare-schema | M5 | `src/ai/cloudflare.zig` | unit | Cloudflare payload M5/H5: hostile strings stay values, input_schema must be an object | red |
-| adapters-m7-wiring | M7 | `src/ai/gemini.zig` | unit | Gemini M7: uploadFile refuses a non-Google upload URL before sending the file | red |
-| adapters-m7-label-boundary | M7 | `src/ai/gemini.zig` | unit | Gemini M7: resumable upload URL must be https on googleapis.com | red |
-| adapters-m7-scheme | M7 | `src/ai/gemini.zig` | unit | Gemini M7: resumable upload URL must be https on googleapis.com | red |
-| adapters-m7-userinfo | M7 | `src/ai/gemini.zig` | unit | Gemini M7: resumable upload URL must be https on googleapis.com | red |
-| adapters-h2-identifier-slash | H2 | `src/ai/common.zig` | unit | validateIdentifier H2: ids that would restructure a URL are refused | red |
-| adapters-h2-grok-file-id | H2 | `src/ai/grok.zig` | unit | GrokClient H2: deleteFile refuses a file id that would restructure the URL | red |
-| adapters-h2-heygen-video-id | H2 | `src/ai/heygen.zig` | unit | HeyGen H2: video_id cannot add query parameters or change the path | red |
-| adapters-h2-meshy-task-id | H2 | `src/ai/meshy.zig` | unit | Meshy H2: pollTask URL is limited to known endpoints and one task-id segment | red |
-| adapters-h2-meshy-endpoint | H2 | `src/ai/meshy.zig` | unit | Meshy H2: pollTask URL is limited to known endpoints and one task-id segment | red |
-| adapters-h2-elevenlabs-voice | H2 | `src/ai/elevenlabs.zig` | unit | ElevenLabs H2: voice id cannot override output_format or leave its segment | red |
-| adapters-h2-cloudflare-account | H2 | `src/ai/cloudflare.zig` | unit | Cloudflare H2: account_id must be a single path segment | red |
-| adapters-h2-gemini-model | H2 | `src/ai/gemini.zig` | unit | Gemini H2: a model name that would restructure the URL never reaches the wire | red |
-| adapters-h2-dot-segments | H2 | `src/ai/common.zig` | unit | validateModelName: URL-injection attempts rejected | red |
-| adapters-c1-location | C1 | `src/ai/vertex.zig` | unit | VertexClient C1: init refuses a location or project that would change the token's host | red |
-| adapters-c1-project | C1 | `src/ai/vertex.zig` | unit | VertexClient C1: init refuses a location or project that would change the token's host | red |
-| adapters-h1-gemini-key-in-url | H1 | `src/ai/gemini.zig` | unit | Gemini golden: Google-published GenerateContentResponse (text, finishReason, usageMetadata) | red |
-| adapters-h1-google-tts-key-in-url | H1 | `src/audio/google_tts.zig` | unit | GoogleTTS H1: API key travels in x-goog-api-key, never the URL | red |
-| adapters-h5-google-tts-speaker | H5 | `src/audio/google_tts.zig` | unit | GoogleTTS H5: a speaker name cannot inject JSON into the request | red |
-| adapters-h5-openai-tts-instructions | H5 | `src/audio/openai_tts.zig` | unit | OpenAITTS H5: instructions with control characters stay one valid JSON string | red |
-| adapters-h5-response-manager-export | H5 | `src/ai/response_manager.zig` | unit | ResponseManager: getConversation, getAllConversationIds, exportConversationJson | red |
-| adapters-l4-relative-path | L4 | `src/ai/common.zig` | unit | loadImageFromFile L4: relative and absolute paths both load | red |
-| adapters-m3-argv | M3 | `src/ai/vertex.zig` | unit | VertexClient M3: the token command is an argv, never shell text | red |
-| adapters-golden-anthropic-usage | anchor | `src/ai/anthropic.zig` | unit | Anthropic golden: documented basic response (msg_01XFDUDYJgAACzvnptvVoYEL) | red |
-| adapters-golden-anthropic-stop | anchor | `src/ai/anthropic.zig` | unit | Anthropic golden: documented max_tokens response (msg_01Q8Faay6S7QPTvEUUQARt7h) | red |
-| adapters-golden-anthropic-types | anchor | `src/ai/common.zig` | unit | Anthropic response with wrong JSON types is InvalidResponse, not a panic | red |
-| adapters-golden-openai-usage | anchor | `src/ai/openai.zig` | unit | OpenAI golden: documented text-input response | red |
-| adapters-golden-openai-item-type | anchor | `src/ai/openai.zig` | unit | OpenAI golden: documented web-search response skips the web_search_call item | red |
-| adapters-golden-gemini-usage | anchor | `src/ai/gemini.zig` | unit | Gemini golden: Google-published GenerateContentResponse (text, finishReason, usageMetadata) | red |
-| adapters-golden-gemini-prompt-tokens | anchor | `src/ai/gemini.zig` | unit | Gemini golden: Google-published GenerateContentResponse (text, finishReason, usageMetadata) | red |
-| adapters-rm-getconversation | anchor | `src/ai/response_manager.zig` | unit | ResponseManager: getConversation, getAllConversationIds, exportConversationJson | red |
-| adapters-golden-vertex-usage | anchor | `src/ai/vertex.zig` | unit | Vertex golden: Google-published GenerateContentResponse through the Gemini route | red |
-| adapters-golden-vertex-text | anchor | `src/ai/vertex.zig` | unit | Vertex golden: Google-published GenerateContentResponse through the Gemini route | red |
+| CONN-bodyless-status | K1 | `src/http_client.zig` | unit | 204 and 304 end at the header section | red |
+| CONN-204 | K1 | `src/http_client.zig` | unit | 204 and 304 end at the header section | red |
+| CONN-interim | K2 | `src/http_client.zig` | unit | interim 1xx responses are skipped | red |
+| CONN-interim-cap | K2 | `src/http_client.zig` | unit | an endless run of 1xx responses | red |
+| CONN-resend | K3 | `src/http_client.zig` | unit | is resent once on a new one | red |
+| CONN-resend-post | K3 | `src/http_client.zig` | unit | a POST that may have reached the server is never resent | red |
+| CONN-resend-twice | K3 | `src/http_client.zig` | unit | an automatic resend that fails is not itself resent | red |
+| CONN-poisoned | K4 | `src/http_client.zig` | unit | a connection that failed mid-exchange is not reused | red |
+| CONN-excess-bytes | K5 | `src/http_client.zig` | unit | bytes after a complete response are never read | red |
+| CONN-redirect-drain | K6 | `src/http_client.zig` | unit | a redirect whose body never ends | red |
+| CONN-incomplete-buffered | K7 | `src/http_client.zig` | unit | a body shorter than its Content-Length | red |
+| CONN-incomplete-stream | K7 | `src/http_client.zig` | unit | a body shorter than its Content-Length | red |
+| CONN-incomplete-sse | K7 | `src/http_client.zig` | unit | a body shorter than its Content-Length | red |
+| TIME-client-default | K8 | `src/http_client.zig` | unit | a silent server ends the call with error.Timeout | red |
+| TIME-cancel-lost | K9 | `src/http_client.zig` | unit | canceling the task that runs a request | red |
+| OUT-sent-before-connect | K10 | `src/http_client.zig` | unit | a refused connection sent nothing | red |
+| OUT-sent-reset-per-hop | K10 | `src/http_client.zig` | unit | a POST answered 303 counts as sent | red |
+| OUT-date-clock | K10 | `src/http_client.zig` | unit | status and Retry-After of the final response | red |
+| OUT-retry-after | K10 | `src/http_client.zig` | unit | status and Retry-After of the final response | red |
+| RUN-refcount | K11 | `src/runtime.zig` | unit | clients made by init share one runtime | red |
+| API-request-body | K12 | `src/http_client.zig` | unit | every method of RFC 9110 §9.3 the engine sends | red |
+| DATE-two-digit-year | D | `src/http_date.zig` | unit | an rfc850 year over 50 years ahead | red |
+| DATE-asctime | D | `src/http_date.zig` | unit | the three example dates name the same instant | red |
+| DATE-leap | D | `src/http_date.zig` | unit | HTTP-date: calendar edges | red |
+| DATE-month-length | D | `src/http_date.zig` | unit | HTTP-date: anything else is refused | red |
+| RA-overflow | D | `src/http_date.zig` | unit | Retry-After: hostile values | red |
+| RA-past-date | D | `src/http_date.zig` | unit | both Retry-After examples | red |
+| RETRY-idempotent-put | R1 | `src/http_client.zig` | unit | the idempotent methods are the safe ones | red |
+| RETRY-idempotent-patch | R1 | `src/http_client.zig` | unit | the idempotent methods are the safe ones | red |
+| RETRY-post-after-error | R1 | `src/retry/retry.zig` | unit | a POST is sent once when its fate is unknown | red |
+| RETRY-post-after-5xx | R1 | `src/retry/retry.zig` | unit | a POST is sent once when its fate is unknown | red |
+| RETRY-post-503 | R1 | `src/retry/retry.zig` | unit | a POST is sent once when its fate is unknown | red |
+| RETRY-429 | R1 | `src/retry/retry.zig` | unit | a POST is repeated when refused unprocessed | red |
+| RETRY-idempotency-key | R1 | `src/retry/retry.zig` | unit | a POST is repeated when refused unprocessed | red |
+| RETRY-permanent-error | R1 | `src/retry/retry.zig` | unit | a non-idempotent request is repeated only if nothing was sent | red |
+| RETRY-attempts | R2 | `src/retry/retry.zig` | unit | when attempts run out the last response is returned | red |
+| RETRY-execute-attempts | R2 | `src/retry/retry.zig` | unit | execute: attempts are bounded | red |
+| RETRY-backoff-cap | R3 | `src/retry/retry.zig` | unit | AWS backoff formula | red |
+| RETRY-backoff-nan | R3 | `src/retry/retry.zig` | unit | extreme settings give the cap | red |
+| RETRY-backoff-exponent | R3 | `src/retry/retry.zig` | unit | request sleeps the jittered backoff | red |
+| RETRY-jitter | R3 | `src/retry/retry.zig` | unit | AWS backoff formula | red |
+| RETRY-after-ignored | R4 | `src/retry/retry.zig` | unit | Retry-After is a lower bound | red |
+| RETRY-after-limit | R4 | `src/retry/retry.zig` | unit | Retry-After is a lower bound | red |
+| RETRY-cancel-swallowed | R5 | `src/retry/retry.zig` | unit | cancellation during a backoff | red |
+| CB-threshold | R6 | `src/retry/retry.zig` | unit | opens at the threshold | red |
+| CB-single-probe | R6 | `src/retry/retry.zig` | unit | opens at the threshold | red |
+| CB-status-pure | R6 | `src/retry/retry.zig` | unit | opens at the threshold | red |
+| CB-neutral | R6 | `src/retry/retry.zig` | unit | a probe that says nothing about the service | red |
+| CB-client-errors | R6 | `src/retry/retry.zig` | unit | client errors do not | red |
+| CB-mid-loop | R6 | `src/retry/retry.zig` | unit | an open circuit sends nothing | red |
+| RL-spacing | R7 | `src/retry/retry.zig` | unit | rate limiter: the burst passes | red |
+| RL-burst | R7 | `src/retry/retry.zig` | unit | rate limiter: the burst passes | red |
+| RL-zero | R7 | `src/retry/retry.zig` | unit | rate limiter: 0 disables it | red |
+| RL-lock | R7 | `src/retry/retry.zig` | unit | concurrent use loses no token | red |
+| POOL-reuse | P | `src/pool/client_pool.zig` | unit | a released client comes back | red |
+| POOL-cap | P | `src/pool/client_pool.zig` | unit | idle ones are capped | red |
+| POOL-exclusive | P | `src/pool/client_pool.zig` | unit | ClientPool: concurrent borrowers | red |
+| POOL-policy-reset | P | `src/pool/client_pool.zig` | unit | settings, errors and unchecked connections | red |
+| POOL-policy-connections | P | `src/pool/client_pool.zig` | unit | settings, errors and unchecked connections | red |
+| POOL-error-kept | P | `src/pool/client_pool.zig` | unit | settings, errors and unchecked connections | red |
+| POOL-anchors | P | `src/pool/client_pool.zig` | unit | trust anchors apply to every client | red |
+| ENG-shared-queue | E | `src/engine/core.zig` | unit | every request gets one line | red |
+| ENG-timeout | E | `src/engine/core.zig` | unit | timeout_ms bounds a request, and a slow one | red |
+| ENG-cancel | E | `src/engine/core.zig` | unit | canceling the batch interrupts requests | red |
+| ENG-short-write | E | `src/engine/core.zig` | unit | a writer that takes a few bytes | red |
+| ENG-output-error | E | `src/engine/core.zig` | unit | a writer that takes a few bytes | red |
+| ENG-retry-count | E | `src/engine/core.zig` | unit | retries: a GET survives a 503 | red |
+| MAN-utf8 | E | `src/engine/manifest.zig` | unit | a body that is not UTF-8 | red |
+| MAN-cut | E | `src/engine/manifest.zig` | unit | a long body is cut at a character boundary | red |
+| MAN-truncated-flag | E | `src/engine/manifest.zig` | unit | a long body is cut at a character boundary | red |
+| BATCH-billed | B | `src/batch/executor.zig` | unit | repeats a request the provider refused | red |
+| BATCH-5xx | B | `src/batch/executor.zig` | unit | repeats a request the provider refused | red |
+| BATCH-timeout | B | `src/batch/executor.zig` | unit | BatchExecutor: timeout_ms bounds a request | red |
+| BATCH-queue | B | `src/batch/executor.zig` | unit | every request ends as one result | survived |
+| CSV-quoted-newline | B | `src/batch/csv_parser.zig` | unit | quoted line breaks stay in the field | red |
+| CSV-row-id | B | `src/batch/csv_parser.zig` | unit | ids are record positions | red |
+| CSV-nan | B | `src/batch/csv_parser.zig` | unit | ids are record positions | red |
+| CSV-unclosed | B | `src/batch/csv_parser.zig` | unit | an unclosed quote fails the file | red |
 
-## `tests/mutations/batch.json` — batch, engine, CLI, retry
+## `tests/mutations/batch.json` — request engine input and output
 
-31 of 31 red; clean tree green.
+27 of 27 red; clean tree green.
 
 | id | finding | mutated file | step | expected failure | result |
 |---|---|---|---|---|---|
@@ -176,39 +204,90 @@ from `programs/http_sentinel`.
 | M1-control-leads | M1 | `src/batch/types.zig` | unit | quoteCsvField: every OWASP formula-initiating character is neutralised | red |
 | M1-full-width | M1 | `src/batch/types.zig` | unit | quoteCsvField: every OWASP formula-initiating character is neutralised | red |
 | M1-rfc4180-dquote | M1 | `src/batch/types.zig` | unit | quoteCsvField: RFC 4180 | red |
-| H6-exponent-clamp | H6 | `src/retry/retry.zig` | unit | safeBackoffMs: hostile huge attempt doesn't overflow | red |
-| H6-saturating-mul | H6 | `src/retry/retry.zig` | unit | safeBackoffMs: large base_ms saturates without wrap | red |
-| I4-config-rpm | I4 | `src/retry/retry.zig` | unit | rate limit comes from RetryConfig.max_requests_per_minute | red |
-| I4-zero-rpm | I4 | `src/retry/retry.zig` | unit | max_requests_per_minute = 0 disables the limiter instead of dividing by zero | red |
 
-## `tests/mutations/streams.json` — provider response parsing (N11)
+## `tests/mutations/adapters.json` — provider clients: injection, credentials, published replies
 
-32 of 32 red; clean tree green.
+49 of 49 red; clean tree green.
 
 | id | finding | mutated file | step | expected failure | result |
 |---|---|---|---|---|---|
-| N11-grok-handler-root | N11 | `src/ai/grok.zig` | unit | Grok N11: hostile Responses API stream events | red |
-| N11-grok-completed-usage | N11 | `src/ai/grok.zig` | unit | Grok N11: hostile Responses API stream events | red |
-| N11-grok-text-loop | N11 | `src/ai/grok.zig` | unit | Grok N11: hostile upload and stream bodies | red |
-| N11-grok-output-array | N11 | `src/ai/grok.zig` | unit | Grok N11: hostile response bodies | red |
-| N11-grok-usage-intcast | N11 | `src/ai/grok.zig` | unit | Grok N11: hostile response bodies | red |
+| adapters-mp-quote | C4 | `src/multipart.zig` | unit | multipart anchor: curl 8.7.1 bytes for a filename containing a double quote | red |
+| adapters-mp-cr | C4 | `src/multipart.zig` | unit | multipart anchor: curl 8.7.1 bytes for CR, LF and quote in name and filename | red |
+| adapters-mp-lf | C4 | `src/multipart.zig` | unit | multipart anchor: WHATWG escapes only LF, CR and double quote | red |
+| adapters-mp-overescape | C4 | `src/multipart.zig` | unit | multipart anchor: WHATWG escapes only LF, CR and double quote | red |
+| adapters-mp-delimiter | C4/L2 | `src/multipart.zig` | unit | multipart RFC 2046: delimiter inside content is refused | red |
+| adapters-mp-fixed-boundary | L2 | `src/multipart.zig` | unit | multipart L2: build draws a fresh RFC 2046 boundary per body | red |
+| adapters-mp-grammar | L2 | `src/multipart.zig` | unit | multipart RFC 2046 boundary grammar | red |
+| adapters-mp-ctype | C4 | `src/multipart.zig` | unit | multipart: part content type must be a header value | red |
+| adapters-stt-static-boundary | C4/L2 | `src/audio/openai_stt.zig` | unit | OpenAISTTClient C4/L2: hostile filename stays inside its part, boundary is per-request | red |
+| adapters-grok-static-boundary | C4/L2 | `src/ai/grok.zig` | unit | GrokClient C4/L2: upload filename is escaped and the boundary is per-request | red |
+| adapters-m5-object-check | M5 | `src/ai/common.zig` | unit | writeJsonObject M5: text that is not exactly one JSON object is refused | red |
+| adapters-m5-raw-splice | M5 | `src/ai/common.zig` | unit | writeJsonObject M5: text that is not exactly one JSON object is refused | red |
+| adapters-m5-anthropic-schema | M5 | `src/ai/anthropic.zig` | unit | Anthropic M5: hostile tool schema or prior-turn arguments are refused before sending | red |
+| adapters-m5-anthropic-args | M5 | `src/ai/anthropic.zig` | unit | Anthropic M5: hostile tool schema or prior-turn arguments are refused before sending | red |
+| adapters-m5-openai-schema | M5 | `src/ai/responses.zig` | unit | OpenAI M5: hostile tool schema is refused on the tools and streaming paths | red |
+| adapters-m5-gemini-schema | M5 | `src/ai/generate_content.zig` | unit | Gemini M5: hostile tool schema or prior-turn args are refused before sending | red |
+| adapters-m5-gemini-args | M5 | `src/ai/generate_content.zig` | unit | Gemini M5: hostile tool schema or prior-turn args are refused before sending | red |
+| adapters-m5-cloudflare-schema | M5 | `src/ai/cloudflare.zig` | unit | Cloudflare payload M5/H5: hostile strings stay values, input_schema must be an object | red |
+| adapters-m7-wiring | M7 | `src/ai/gemini.zig` | unit | Gemini M7: uploadFile refuses a non-Google upload URL before sending the file | red |
+| adapters-m7-label-boundary | M7 | `src/ai/gemini.zig` | unit | Gemini M7: resumable upload URL must be https on googleapis.com | red |
+| adapters-m7-scheme | M7 | `src/ai/gemini.zig` | unit | Gemini M7: resumable upload URL must be https on googleapis.com | red |
+| adapters-m7-userinfo | M7 | `src/ai/gemini.zig` | unit | Gemini M7: resumable upload URL must be https on googleapis.com | red |
+| adapters-h2-identifier-slash | H2 | `src/ai/common.zig` | unit | validateIdentifier H2: ids that would restructure a URL are refused | red |
+| adapters-h2-grok-file-id | H2 | `src/ai/grok.zig` | unit | GrokClient H2: deleteFile refuses a file id that would restructure the URL | red |
+| adapters-h2-heygen-video-id | H2 | `src/ai/heygen.zig` | unit | HeyGen H2: an id cannot change the path or add a query | red |
+| adapters-h2-meshy-task-id | H2 | `src/ai/meshy.zig` | unit | Meshy H2: a task id is one path segment | red |
+| adapters-h2-elevenlabs-voice | H2 | `src/ai/elevenlabs.zig` | unit | ElevenLabs H2: voice id cannot override output_format or leave its segment | red |
+| adapters-h2-cloudflare-account | H2 | `src/ai/cloudflare.zig` | unit | Cloudflare H2: account_id must be a single path segment | red |
+| adapters-h2-gemini-model | H2 | `src/ai/gemini.zig` | unit | Gemini H2: a model name that would restructure the URL never reaches the wire | red |
+| adapters-h2-dot-segments | H2 | `src/ai/common.zig` | unit | validateModelName: URL-injection attempts rejected | red |
+| adapters-c1-location | C1 | `src/ai/vertex.zig` | unit | VertexClient C1: init refuses a location or project that would change the token's host | red |
+| adapters-c1-project | C1 | `src/ai/vertex.zig` | unit | VertexClient C1: init refuses a location or project that would change the token's host | red |
+| adapters-h1-gemini-key-in-url | H1 | `src/ai/gemini.zig` | unit | Gemini golden: Google-published GenerateContentResponse (text, finishReason, usageMetadata) | red |
+| adapters-h1-google-tts-key-in-url | H1 | `src/audio/google_tts.zig` | unit | GoogleTTS H1: API key travels in x-goog-api-key, never the URL | red |
+| adapters-h5-google-tts-speaker | H5 | `src/audio/google_tts.zig` | unit | GoogleTTS H5: a speaker name cannot inject JSON into the request | red |
+| adapters-h5-openai-tts-instructions | H5 | `src/audio/openai_tts.zig` | unit | OpenAITTS H5: instructions with control characters stay one valid JSON string | red |
+| adapters-h5-response-manager-export | H5 | `src/ai/response_manager.zig` | unit | ResponseManager: getConversation, getAllConversationIds, exportConversationJson | red |
+| adapters-l4-relative-path | L4 | `src/ai/common.zig` | unit | loadImageFromFile L4: relative and absolute paths both load | red |
+| adapters-m3-argv | M3 | `src/ai/vertex.zig` | unit | VertexClient M3: the token command is an argv, never shell text | red |
+| adapters-golden-anthropic-usage | anchor | `src/ai/anthropic.zig` | unit | Anthropic golden: documented basic response (msg_01XFDUDYJgAACzvnptvVoYEL) | red |
+| adapters-golden-anthropic-stop | anchor | `src/ai/anthropic.zig` | unit | Anthropic golden: documented max_tokens response (msg_01Q8Faay6S7QPTvEUUQARt7h) | red |
+| adapters-golden-anthropic-types | anchor | `src/ai/common.zig` | unit | Anthropic response with wrong JSON types is InvalidResponse, not a panic | red |
+| adapters-golden-openai-usage | anchor | `src/ai/responses.zig` | unit | OpenAI golden: documented text-input response | red |
+| adapters-golden-openai-item-type | anchor | `src/ai/responses.zig` | unit | OpenAI golden: documented web-search response skips the web_search_call item | red |
+| adapters-golden-gemini-usage | anchor | `src/ai/generate_content.zig` | unit | Gemini golden: Google-published GenerateContentResponse (text, finishReason, usageMetadata) | red |
+| adapters-golden-gemini-prompt-tokens | anchor | `src/ai/generate_content.zig` | unit | Gemini golden: Google-published GenerateContentResponse (text, finishReason, usageMetadata) | red |
+| adapters-rm-getconversation | anchor | `src/ai/response_manager.zig` | unit | ResponseManager: getConversation, getAllConversationIds, exportConversationJson | red |
+| adapters-golden-vertex-usage | anchor | `src/ai/generate_content.zig` | unit | Vertex golden: Google-published GenerateContentResponse through the Gemini route | red |
+| adapters-golden-vertex-text | anchor | `src/ai/generate_content.zig` | unit | Vertex golden: Google-published GenerateContentResponse through the Gemini route | red |
+
+## `tests/mutations/streams.json` — provider clients: hostile replies
+
+31 of 31 red; clean tree green.
+
+| id | finding | mutated file | step | expected failure | result |
+|---|---|---|---|---|---|
+| N11-grok-handler-root | N11 | `src/ai/responses.zig` | unit | Grok N11: hostile Responses API stream events | red |
+| N11-grok-completed-usage | N11 | `src/ai/common.zig` | unit | Grok N11: hostile Responses API stream events | red |
+| N11-grok-text-loop | N11 | `src/ai/responses.zig` | unit | Grok N11: hostile upload and stream bodies | red |
+| N11-grok-output-array | N11 | `src/ai/responses.zig` | unit | Grok N11: hostile response bodies | red |
+| N11-grok-usage-intcast | N11 | `src/ai/common.zig` | unit | Grok N11: hostile response bodies | red |
 | N11-grok-inline-index | N11 | `src/ai/grok.zig` | unit | Grok N11: hostile response bodies | red |
 | N11-grok-citations | N11 | `src/ai/grok.zig` | unit | Grok N11: hostile response bodies | red |
-| N11-grok-tool-call | N11 | `src/ai/grok.zig` | unit | Grok N11: hostile tool calls | red |
+| N11-grok-tool-call | N11 | `src/ai/responses.zig` | unit | Grok N11: hostile tool calls | red |
 | N11-grok-upload | N11 | `src/ai/grok.zig` | unit | Grok N11: hostile upload and stream bodies | red |
-| N11-openai-handler-root | N11 | `src/ai/openai.zig` | unit | OpenAI N11: hostile Responses API stream events | red |
-| N11-openai-completed-usage | N11 | `src/ai/openai.zig` | unit | OpenAI N11: hostile Responses API stream events | red |
-| N11-openai-text-loop | N11 | `src/ai/openai.zig` | unit | OpenAI N11: a hostile text stream | red |
-| N11-openai-tools-root | N11 | `src/ai/openai.zig` | unit | OpenAI N11: hostile tool-call bodies | red |
-| N11-openai-tool-call | N11 | `src/ai/openai.zig` | unit | OpenAI N11: hostile tool-call bodies | red |
-| N11-output-text-part | N11 | `src/ai/common.zig` | unit | Grok N11: hostile response bodies | red |
+| N11-openai-handler-root | N11 | `src/ai/responses.zig` | unit | OpenAI N11: hostile Responses API stream events | red |
+| N11-openai-completed-usage | N11 | `src/ai/common.zig` | unit | OpenAI N11: hostile Responses API stream events | red |
+| N11-openai-text-loop | N11 | `src/ai/responses.zig` | unit | OpenAI N11: a hostile text stream | red |
+| N11-openai-tools-root | N11 | `src/ai/exchange.zig` | unit | OpenAI N11: hostile tool-call bodies | red |
+| N11-openai-tool-call | N11 | `src/ai/responses.zig` | unit | OpenAI N11: hostile tool-call bodies | red |
+| N11-output-text-part | N11 | `src/ai/responses.zig` | unit | Grok N11: hostile response bodies | red |
 | N11-anthropic-event-root | N11 | `src/ai/anthropic.zig` | unit | Anthropic N11: hostile Messages stream events | red |
-| N11-anthropic-sse-root | N11 | `src/ai/anthropic.zig` | unit | Anthropic N11: the text-only stream handler | red |
-| N11-anthropic-usage-range | N11 | `src/ai/anthropic.zig` | unit | Anthropic N11: hostile Messages stream events | red |
-| N11-gemini-first-candidate | N11 | `src/ai/gemini.zig` | unit | Gemini N11: hostile streamGenerateContent | red |
-| N11-gemini-parts | N11 | `src/ai/gemini.zig` | unit | Gemini N11: hostile streamGenerateContent | red |
-| N11-gemini-usage-range | N11 | `src/ai/gemini.zig` | unit | Gemini N11: hostile streamGenerateContent | red |
-| N11-gemini-text-loop | N11 | `src/ai/gemini.zig` | unit | Gemini N11: a hostile text stream | red |
+| N11-anthropic-usage-range | N11 | `src/ai/common.zig` | unit | Anthropic N11: hostile Messages stream events | red |
+| N11-gemini-first-candidate | N11 | `src/ai/generate_content.zig` | unit | Gemini N11: hostile streamGenerateContent | red |
+| N11-gemini-parts | N11 | `src/ai/generate_content.zig` | unit | Gemini N11: hostile streamGenerateContent | red |
+| N11-gemini-usage-range | N11 | `src/ai/common.zig` | unit | Gemini N11: hostile streamGenerateContent | red |
+| N11-gemini-text-loop | N11 | `src/ai/generate_content.zig` | unit | Gemini N11: a hostile text stream | red |
 | N11-gemini-embed-partial | N11 | `src/ai/gemini.zig` | unit | Gemini N11: hostile embeddings | red |
 | N11-gemini-embed-values | N11 | `src/ai/gemini.zig` | unit | Gemini N11: hostile embeddings | red |
 | N11-gemini-embed-item | N11 | `src/ai/gemini.zig` | unit | Gemini N11: hostile embeddings | red |
@@ -219,3 +298,71 @@ from `programs/http_sentinel`.
 | N11-towav-cast | N11 | `src/audio/types.zig` | unit | toWav N11 | red |
 | N11-towav-add | N11 | `src/audio/types.zig` | unit | toWav N11 | red |
 | N11-total-tokens | N11 | `src/ai/common.zig` | unit | totalTokens N11 | red |
+
+## `tests/mutations/dialects.json` — provider clients: request shapes, streams, usage, prices, media
+
+61 of 61 red; clean tree green.
+
+| id | finding | mutated file | step | expected failure | result |
+|---|---|---|---|---|---|
+| AN-cached-input | wire | `src/ai/anthropic.zig` | unit | Anthropic usage, published: cached tokens | red |
+| AN-two-stops | wire | `src/ai/anthropic.zig` | unit | Anthropic stream, published: text, one tool call | red |
+| AN-delta-usage | wire | `src/ai/anthropic.zig` | unit | Anthropic stream, published: text, one tool call | red |
+| AN-signature | wire | `src/ai/anthropic.zig` | unit | Anthropic stream, published: the thinking block | red |
+| AN-thinking-dropped | wire | `src/ai/anthropic.zig` | unit | a buffered reply with reasoning keeps the whole turn | red |
+| AN-error-event | wire | `src/ai/anthropic.zig` | unit | Anthropic stream, published error event | red |
+| AN-temperature | wire | `src/ai/anthropic.zig` | unit | Messages request: tool choice, effort | red |
+| AN-top-p | wire | `src/ai/anthropic.zig` | unit | Messages request: tool choice, effort | red |
+| AN-effort-place | wire | `src/ai/anthropic.zig` | unit | Messages request: tool choice, effort | red |
+| AN-effort-none | wire | `src/ai/anthropic.zig` | unit | Messages request: tool choice, effort | red |
+| AN-is-error | wire | `src/ai/anthropic.zig` | unit | Messages request: tool choice, effort | red |
+| AN-choice-required | wire | `src/ai/anthropic.zig` | unit | Messages request: tool choice, effort | red |
+| AN-interrupted | wire | `src/ai/anthropic.zig` | unit | every provider: a stream that stops before its message ended | red |
+| X-replay-provider | wire | `src/ai/common.zig` | unit | a turn is replayed only to the provider that wrote it | red |
+| X-interrupted | wire | `src/ai/exchange.zig` | unit | every provider: a stream that stops before its message ended | red |
+| X-stream-error | wire | `src/ai/exchange.zig` | unit | Anthropic stream, published error event | red |
+| X-error-body | wire | `src/ai/exchange.zig` | unit | Anthropic stream, published error event | red |
+| X-failure-body | wire | `src/ai/exchange.zig` | unit | every provider: an unknown model | red |
+| X-404-model | wire | `src/ai/exchange.zig` | unit | every provider: an unknown model | red |
+| X-status-402 | wire | `src/ai/exchange.zig` | unit | errorFromResponse: every status | red |
+| X-status-529 | wire | `src/ai/exchange.zig` | unit | errorFromResponse: every status | red |
+| X-timeout-stream | wire | `src/ai/exchange.zig` | unit | timeout_ms bounds one call | red |
+| X-timeout-restore | wire | `src/ai/exchange.zig` | unit | timeout_ms bounds one call | red |
+| X-abort-is-error | wire | `src/ai/exchange.zig` | unit | every provider: stopping from the callback | red |
+| RE-text-twice | wire | `src/ai/responses.zig` | unit | OpenAI stream, published: text arrives once | red |
+| RE-args-twice | wire | `src/ai/responses.zig` | unit | OpenAI stream, published function call: the arguments arrive once | red |
+| RE-start-twice | wire | `src/ai/responses.zig` | unit | OpenAI stream, published function call: the arguments arrive once | red |
+| RE-item-only-call | wire | `src/ai/responses.zig` | unit | Responses stream: a call that comes only as a finished item | red |
+| RE-reasoning-replay | wire | `src/ai/responses.zig` | unit | Responses stream: a call that comes only as a finished item | red |
+| RE-buffered-replay | wire | `src/ai/responses.zig` | unit | a buffered reply with reasoning keeps the whole turn | red |
+| RE-call-id | wire | `src/ai/responses.zig` | unit | OpenAI function call, published | red |
+| RE-xai-reasoning | wire | `src/ai/responses.zig` | unit | xAI response, published | red |
+| RE-incomplete | wire | `src/ai/responses.zig` | unit | Responses: an incomplete reply | red |
+| RE-refusal | wire | `src/ai/responses.zig` | unit | Responses: an incomplete reply | red |
+| RE-failed | wire | `src/ai/responses.zig` | unit | Responses: an incomplete reply | red |
+| RE-attachment-shape | wire | `src/ai/responses.zig` | unit | Responses request: attachments | red |
+| RE-strict | wire | `src/ai/responses.zig` | unit | Responses request: attachments | red |
+| RE-xai-instructions | wire | `src/ai/responses.zig` | unit | Responses stream: a call that comes only as a finished item | red |
+| RE-temperature | wire | `src/ai/responses.zig` | unit | Responses request: attachments | red |
+| RE-container | wire | `src/ai/responses.zig` | unit | Responses request: attachments | red |
+| GE-signature | wire | `src/ai/generate_content.zig` | unit | Gemini, published: a signed function call | red |
+| GE-result-name | wire | `src/ai/generate_content.zig` | unit | Gemini, published: a signed function call | red |
+| GE-thought-text | wire | `src/ai/generate_content.zig` | unit | Gemini stream: thoughts stay out of the text | red |
+| GE-thought-bill | wire | `src/ai/generate_content.zig` | unit | Gemini stream: thoughts stay out of the text | red |
+| GE-call-id | wire | `src/ai/generate_content.zig` | unit | Gemini stream: thoughts stay out of the text | red |
+| GE-no-content | wire | `src/ai/generate_content.zig` | unit | Gemini: a reply stopped before any content | red |
+| GE-interrupted | wire | `src/ai/generate_content.zig` | unit | every provider: a stream that stops before its message ended | red |
+| GE-mid-stream-error | wire | `src/ai/generate_content.zig` | unit | Gemini stream: an error object in the middle | red |
+| CF-interrupted | wire | `src/ai/cloudflare.zig` | unit | Cloudflare: a cut stream is StreamInterrupted | red |
+| CO-loose-prefix | wire | `src/model_costs.zig` | unit | an unknown model has no price | red |
+| CO-provider | wire | `src/model_costs.zig` | unit | an unknown model has no price | red |
+| CO-cache-read | wire | `src/model_costs.zig` | unit | Anthropic's worked example | red |
+| CO-long | wire | `src/model_costs.zig` | unit | long prompts: the higher price | red |
+| CO-long-edge | wire | `src/model_costs.zig` | unit | long prompts: the higher price | red |
+| CO-peak | wire | `src/model_costs.zig` | unit | a price that depends on the hour | red |
+| HG-path | wire | `src/ai/heygen.zig` | unit | HeyGen v3: agent session | red |
+| HG-null-voice | wire | `src/ai/heygen.zig` | unit | HeyGen v3: agent session | red |
+| ME-created | wire | `src/ai/meshy.zig` | unit | Meshy v2: create gives the task id | red |
+| ME-texture-model | wire | `src/ai/meshy.zig` | unit | Meshy v2: create gives the task id | red |
+| STT-languages | wire | `src/audio/openai_stt.zig` | unit | OpenAI transcription: gpt-transcribe takes | red |
+| TTS-double-wav | wire | `src/audio/types.zig` | unit | Gemini speech: a WAV file | red |

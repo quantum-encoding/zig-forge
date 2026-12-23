@@ -106,7 +106,9 @@ test "BatchExecutor: timeout_ms bounds a request" {
     var ex = try run.executor(server, 1, 1);
     defer ex.deinit();
     ex.config.timeout_ms = 80;
+    const started = std.Io.Timestamp.now(run.threaded.io(), .awake);
     try ex.execute();
+    try std.testing.expect(started.untilNow(run.threaded.io(), .awake).toMilliseconds() < 9_000);
     try std.testing.expectEqualStrings("Timeout", (try ex.getResults())[0].error_message.?);
     try std.testing.expectEqual(@as(usize, 1), server.requestCount());
 }
