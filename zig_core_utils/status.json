@@ -2,10 +2,10 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 83,
+  "converted": 94,
   "text": 9,
   "pattern": 14,
-  "files": 17,
+  "files": 6,
   "system": 0,
   "decide": 9
  },
@@ -220,30 +220,30 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "1/1 tests passed",
    "parity": {
     "x86_64": {
      "cases": 20,
-     "pass": 18,
-     "stderr_only": 1,
-     "fail": 1,
+     "pass": 20,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
      "cases": 20,
-     "pass": 3,
-     "stderr_only": 1,
-     "fail": 16,
+     "pass": 20,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -950,30 +950,30 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "11/11 tests passed",
    "parity": {
     "x86_64": {
      "cases": 16,
-     "pass": 15,
-     "stderr_only": 1,
+     "pass": 16,
+     "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
      "cases": 16,
-     "pass": 15,
-     "stderr_only": 1,
+     "pass": 16,
+     "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -1642,26 +1642,40 @@
    "tool": "zinstall",
    "builds": {
     "macos": true,
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "12/12 tests passed",
    "parity": {
     "x86_64": {
-     "status": "not built"
+     "cases": 117,
+     "pass": 114,
+     "stderr_only": 2,
+     "fail": 1,
+     "unrepeatable": 0,
+     "status": "run"
     },
     "aarch64": {
-     "status": "not built"
+     "cases": 117,
+     "pass": 114,
+     "stderr_only": 2,
+     "fail": 1,
+     "unrepeatable": 0,
+     "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "extended attributes and ACLs are not copied",
+    "-o and -g refuse 4294967295, which GNU's takes and ignores (deliberate)",
+    "only /etc/passwd and /etc/group are consulted on Linux"
+   ]
   },
   {
    "tool": "zjoin",
@@ -1955,24 +1969,34 @@
    "tool": "zmkdir",
    "builds": {
     "macos": true,
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "87/87 tests passed",
+   "tests_macos": "83/83 tests passed",
    "parity": {
     "x86_64": {
-     "status": "not built"
+     "cases": 41,
+     "pass": 41,
+     "stderr_only": 0,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     },
     "aarch64": {
-     "status": "not built"
+     "cases": 41,
+     "pass": 41,
+     "stderr_only": 0,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -1984,10 +2008,10 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "57/57 tests passed",
+   "tests_macos": "52/52 tests passed",
    "parity": {
     "x86_64": {
      "cases": 13,
@@ -2006,8 +2030,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -2019,10 +2043,10 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "52/52 tests passed",
+   "tests_macos": "45/45 tests passed",
    "parity": {
     "x86_64": {
      "cases": 16,
@@ -2041,8 +2065,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -2410,32 +2434,34 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "11/11 tests passed",
    "parity": {
     "x86_64": {
      "cases": 17,
-     "pass": 16,
+     "pass": 17,
      "stderr_only": 0,
-     "fail": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
      "cases": 17,
-     "pass": 16,
+     "pass": 17,
      "stderr_only": 0,
-     "fail": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "uses the limits 4096 and 255 for every file system"
+   ]
   },
   {
    "tool": "zpgrep",
@@ -2756,24 +2782,34 @@
    "tool": "zpwd",
    "builds": {
     "macos": true,
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "no test count",
    "parity": {
     "x86_64": {
-     "status": "not built"
+     "cases": 12,
+     "pass": 12,
+     "stderr_only": 0,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     },
     "aarch64": {
-     "status": "not built"
+     "cases": 12,
+     "pass": 12,
+     "stderr_only": 0,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -2781,24 +2817,34 @@
    "tool": "zreadlink",
    "builds": {
     "macos": true,
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "6/6 tests passed",
    "parity": {
     "x86_64": {
-     "status": "not built"
+     "cases": 34,
+     "pass": 34,
+     "stderr_only": 0,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     },
     "aarch64": {
-     "status": "not built"
+     "cases": 34,
+     "pass": 34,
+     "stderr_only": 0,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -2806,24 +2852,34 @@
    "tool": "zrealpath",
    "builds": {
     "macos": true,
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "0/1 tests passed",
+   "tests_macos": "1/1 tests passed",
    "parity": {
     "x86_64": {
-     "status": "not built"
+     "cases": 29,
+     "pass": 29,
+     "stderr_only": 0,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     },
     "aarch64": {
-     "status": "not built"
+     "cases": 29,
+     "pass": 29,
+     "stderr_only": 0,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -2897,30 +2953,30 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "20/20 tests passed",
+   "tests_macos": "17/17 tests passed",
    "parity": {
     "x86_64": {
      "cases": 20,
-     "pass": 19,
-     "stderr_only": 1,
+     "pass": 20,
+     "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
      "cases": 20,
-     "pass": 19,
-     "stderr_only": 1,
+     "pass": 20,
+     "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },

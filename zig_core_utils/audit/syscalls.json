@@ -1,4 +1,17 @@
 {
+ "zbasename": {
+  "syscalls": {
+   "arch_prctl": [],
+   "exit_group": [],
+   "mmap": [],
+   "prlimit64": [],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [],
+  "cases": 20
+ },
  "zcat": {
   "syscalls": {
    "close": [],
@@ -313,6 +326,19 @@
   ],
   "cases": 170
  },
+ "zdirname": {
+  "syscalls": {
+   "arch_prctl": [],
+   "exit_group": [],
+   "mmap": [],
+   "prlimit64": [],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [],
+  "cases": 16
+ },
  "zenv": {
   "syscalls": {
    "chdir": [
@@ -408,6 +434,73 @@
   ],
   "cases": 37
  },
+ "zinstall": {
+  "syscalls": {
+   "arch_prctl": [],
+   "close": [],
+   "copy_file_range": [
+    "EXDEV"
+   ],
+   "execve": [
+    "ENOENT"
+   ],
+   "exit_group": [],
+   "faccessat2": [
+    "EACCES"
+   ],
+   "fadvise64": [
+    "ESPIPE"
+   ],
+   "fchmod": [],
+   "fchown": [
+    "EPERM"
+   ],
+   "fork": [],
+   "getdents64": [],
+   "geteuid": [],
+   "getgid": [],
+   "getuid": [],
+   "ioctl": [
+    "EOPNOTSUPP",
+    "EXDEV"
+   ],
+   "mkdirat": [
+    "EACCES",
+    "EEXIST"
+   ],
+   "mmap": [],
+   "openat": [
+    "EACCES",
+    "EISDIR",
+    "ENOENT",
+    "ENOTDIR"
+   ],
+   "pipe2": [],
+   "prlimit64": [],
+   "read": [],
+   "renameat": [],
+   "rt_sigprocmask": [],
+   "statx": [
+    "ENOENT",
+    "ENOTDIR"
+   ],
+   "umask": [],
+   "unlinkat": [],
+   "utimensat": [],
+   "wait4": [],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/dev/full/x",
+   "/dev/null",
+   "/dev/stdin",
+   "/etc/group",
+   "/etc/passwd"
+  ],
+  "cases": 117
+ },
  "zlink": {
   "syscalls": {
    "arch_prctl": [],
@@ -500,6 +593,68 @@
   ],
   "cases": 170
  },
+ "zmkdir": {
+  "syscalls": {
+   "arch_prctl": [],
+   "close": [],
+   "exit_group": [],
+   "fchmodat2": [],
+   "mkdirat": [
+    "EACCES",
+    "EEXIST",
+    "ENOENT",
+    "ENOTDIR"
+   ],
+   "mmap": [],
+   "openat": [
+    "EACCES",
+    "ENOENT",
+    "ENOTDIR"
+   ],
+   "prlimit64": [],
+   "statx": [
+    "ENOENT"
+   ],
+   "umask": [],
+   "write": []
+  },
+  "files": [],
+  "cases": 41
+ },
+ "zmkfifo": {
+  "syscalls": {
+   "arch_prctl": [],
+   "exit_group": [],
+   "fchmodat2": [],
+   "mknodat": [
+    "EEXIST",
+    "ENOENT"
+   ],
+   "mmap": [],
+   "prlimit64": [],
+   "umask": [],
+   "write": []
+  },
+  "files": [],
+  "cases": 13
+ },
+ "zmknod": {
+  "syscalls": {
+   "arch_prctl": [],
+   "exit_group": [],
+   "fchmodat2": [],
+   "mknodat": [
+    "EEXIST",
+    "EPERM"
+   ],
+   "mmap": [],
+   "prlimit64": [],
+   "umask": [],
+   "write": []
+  },
+  "files": [],
+  "cases": 16
+ },
  "zmktemp": {
   "syscalls": {
    "arch_prctl": [],
@@ -583,6 +738,24 @@
   ],
   "cases": 78
  },
+ "zpathchk": {
+  "syscalls": {
+   "arch_prctl": [],
+   "exit_group": [],
+   "mmap": [],
+   "prlimit64": [],
+   "statx": [
+    "ENAMETOOLONG",
+    "ENOENT",
+    "ENOTDIR"
+   ],
+   "write": []
+  },
+  "files": [
+   "/etc/passwd/x"
+  ],
+  "cases": 17
+ },
  "zps": {
   "syscalls": {
    "clock_gettime": [],
@@ -623,6 +796,71 @@
   ],
   "cases": 69
  },
+ "zpwd": {
+  "syscalls": {
+   "arch_prctl": [],
+   "exit_group": [],
+   "getcwd": [
+    "ENOENT"
+   ],
+   "mmap": [],
+   "prlimit64": [],
+   "statx": [],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [],
+  "cases": 12
+ },
+ "zreadlink": {
+  "syscalls": {
+   "arch_prctl": [],
+   "exit_group": [],
+   "faccessat2": [
+    "ENOTDIR"
+   ],
+   "getcwd": [],
+   "mmap": [],
+   "prlimit64": [],
+   "readlinkat": [
+    "EINVAL",
+    "ENOENT",
+    "ENOTDIR"
+   ],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/etc",
+   "/etc/passwd"
+  ],
+  "cases": 34
+ },
+ "zrealpath": {
+  "syscalls": {
+   "arch_prctl": [],
+   "exit_group": [],
+   "faccessat2": [
+    "ENOTDIR"
+   ],
+   "getcwd": [],
+   "mmap": [],
+   "prlimit64": [],
+   "readlinkat": [
+    "EINVAL",
+    "ENOENT",
+    "ENOTDIR"
+   ],
+   "write": []
+  },
+  "files": [
+   "/etc",
+   "/etc/passwd"
+  ],
+  "cases": 29
+ },
  "zrm": {
   "syscalls": {
    "close": [],
@@ -652,6 +890,24 @@
   },
   "files": [],
   "cases": 72
+ },
+ "zrmdir": {
+  "syscalls": {
+   "arch_prctl": [],
+   "exit_group": [],
+   "mmap": [],
+   "prlimit64": [],
+   "statx": [],
+   "unlinkat": [
+    "EINVAL",
+    "ENOENT",
+    "ENOTDIR",
+    "ENOTEMPTY"
+   ],
+   "write": []
+  },
+  "files": [],
+  "cases": 20
  },
  "zshred": {
   "syscalls": {
