@@ -121,6 +121,11 @@ pub const Open = struct {
     directory: bool = false,
     nonblock: bool = false,
     noctty: bool = false,
+    sync: bool = false,
+    dsync: bool = false,
+    /// Bypass the page cache, and leave the access time alone: Linux only.
+    direct: bool = false,
+    noatime: bool = false,
     /// Permission bits for a created file, before the umask.
     perm: u32 = 0o666,
 
@@ -136,6 +141,10 @@ pub const Open = struct {
             if (o.nonblock) f |= 0o4000;
             if (o.directory) f |= if (arm) 0o40000 else 0o200000;
             if (o.nofollow) f |= if (arm) 0o100000 else 0o400000;
+            if (o.sync) f |= 0o4010000;
+            if (o.dsync) f |= 0o10000;
+            if (o.direct) f |= if (arm) 0o200000 else 0o40000;
+            if (o.noatime) f |= 0o1000000;
             // Without this flag a kernel may refuse files past 2 GiB.
             f |= if (arm) 0o400000 else 0o100000;
         } else {
@@ -148,8 +157,16 @@ pub const Open = struct {
             if (o.nonblock) f |= 0x4;
             if (o.directory) f |= 0x100000;
             if (o.nofollow) f |= 0x100;
+            if (o.sync) f |= 0x80;
+            if (o.dsync) f |= 0x400000;
         }
         return f;
+    }
+
+    /// The flags that can change while a file is open.
+    fn later(o: Open) u32 {
+        const x: Open = .{ .append = o.append, .nonblock = o.nonblock, .sync = o.sync, .dsync = o.dsync, .direct = o.direct, .noatime = o.noatime };
+        return x.bits() & ~(Open{}).bits();
     }
 };
 
@@ -273,6 +290,12 @@ pub fn cloneFile(in: fd_t, out: fd_t) Error!void {
 /// Tell the kernel the file will be read from start to end. Only a hint.
 pub fn adviseSequential(fd: fd_t) void {
     if (is_linux) _ = L.syscall4(.fadvise64, u(fd), 0, 0, 2);
+}
+
+/// Tell the kernel that cached pages of `len` bytes at `off` (0: to the end) are no
+/// longer needed. Only a hint.
+pub fn dropCache(fd: fd_t, off: u64, len: u64) void {
+    if (is_linux) _ = L.syscall4(.fadvise64, u(fd), off, len, 4);
 }
 
 // ── Metadata ────────────────────────────────────────────────────────────────
@@ -923,6 +946,15 @@ pub fn isOpen(fd: fd_t) bool {
 pub fn isAppend(fd: fd_t) bool {
     const f = (if (is_linux) lx(L.syscall3(.fcntl, u(fd), 3, 0)) else cx(std.c.fcntl(fd, std.c.F.GETFL))) catch return false;
     return f & @as(usize, if (is_linux) 0o2000 else 8) != 0;
+}
+
+/// Turn on (or off) flags of an open file: append, nonblock, sync, dsync, direct and
+/// noatime. The others in `o` are ignored. Kernels ignore some of these too.
+pub fn setFlags(fd: fd_t, o: Open, on: bool) Error!void {
+    const old: u32 = @intCast(try if (is_linux) lx(L.syscall3(.fcntl, u(fd), 3, 0)) else cx(std.c.fcntl(fd, std.c.F.GETFL)));
+    const new = if (on) old | o.later() else old & ~o.later();
+    if (new == old) return;
+    _ = try if (is_linux) lx(L.syscall3(.fcntl, u(fd), 4, new)) else cx(std.c.fcntl(fd, std.c.F.SETFL, @as(c_int, @bitCast(new))));
 }
 
 pub fn getPriority() Error!i32 {
