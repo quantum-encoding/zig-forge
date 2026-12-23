@@ -595,12 +595,24 @@ fn regexOf(re: *script.Re) *regex.Regex {
     return &l.r.?;
 }
 
+/// Going on as if nothing had matched could ruin a file.
+fn checkSteps(re: *const regex.Regex) void {
+    if (!re.gave_up) return;
+    core.warn("a back-reference needed too many steps at line {d}", .{line_number});
+    stop(panic);
+}
+
 fn matches(a: script.Addr) bool {
     return switch (a) {
         .line => |n| line_number == n,
         .step => |s| if (s.step == 0) line_number == s.first else line_number >= s.first and (line_number - s.first) % s.step == 0,
         .last => isLast(),
-        .re => |r| regexOf(r).matches(pattern.text.items),
+        .re => |r| found: {
+            const x = regexOf(r);
+            const hit = x.matches(pattern.text.items);
+            checkSteps(x);
+            break :found hit;
+        },
         .plus, .multiple => false,
     };
 }
@@ -783,6 +795,7 @@ fn substitute(c: *Command) void {
             pos += regex.decode(s, m.end, core.utf8).len;
         }
     }
+    checkSteps(re);
     if (count < nth) return;
     put(&scratch, s[done..]);
     std.mem.swap(List, &scratch, &pattern.text);

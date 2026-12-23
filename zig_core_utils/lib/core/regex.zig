@@ -13,6 +13,17 @@ pub const Syntax = enum {
     extended,
     /// Emacs: + and ? are operators, groups and | take a backslash, no intervals.
     emacs,
+    /// No operators: the pattern is the text to find.
+    fixed,
+};
+
+/// What must surround a match.
+pub const Wrap = enum {
+    none,
+    /// No word character right before or after, as grep -w.
+    word,
+    /// The match is the whole line, as grep -x.
+    line,
 };
 
 pub const Options = struct {
@@ -28,6 +39,10 @@ pub const Options = struct {
     /// Characters are UTF-8 sequences; bytes that are not valid match nothing but
     /// themselves.
     utf8: bool = false,
+    /// The text is many lines, and no match crosses from one to the next: the end of
+    /// a line matches no part of a pattern, and \` and \' hold at its ends.
+    confined: bool = false,
+    wrap: Wrap = .none,
 };
 
 pub const CompileError = error{
@@ -65,7 +80,7 @@ pub fn message(e: CompileError) []const u8 {
 
 pub const Span = struct { start: usize, end: usize };
 
-pub const Assert = enum(u8) { line_start, line_end, text_start, text_end, word_edge, not_word_edge, word_start, word_end };
+pub const Assert = enum(u8) { line_start, line_end, text_start, text_end, word_edge, not_word_edge, word_start, word_end, no_word_before, no_word_after };
 
 pub const Inst = union(enum) {
     char: u32,
@@ -138,13 +153,46 @@ pub fn lowerOf(c: u32) u32 {
     };
 }
 
-pub fn isWordByte(c: u8) bool {
-    return c < 128 and isWord(c);
-}
-
-fn isWord(c: u32) bool {
+pub fn isWord(c: u32) bool {
     return c == '_' or (c < 128 and std.ascii.isAlphanumeric(@intCast(c))) or
         (c >= 0xaa and c != 0xd7 and c != 0xf7 and (c < 0x2000 or c > 0x2bff) and c < 0x110000 and !(c >= 0xab and c <= 0xb4) and !(c >= 0xb6 and c <= 0xb9) and !(c >= 0xbb and c <= 0xbf));
+}
+
+/// How common a byte is in text and programs, roughly: rarer ones are better to
+/// look for.
+fn commonness(c: u8) u8 {
+    return switch (c) {
+        ' ', 'e' => 9,
+        't', 'a', 'o', 'i', 'n', 's', 'r' => 8,
+        'h', 'l', 'd', 'c', 'u', 'm' => 7,
+        'f', 'p', 'g', '0', '1', '.', '\n', '/', '_' => 6,
+        'w', 'y', 'b', 'v', '2'...'9', ',', '-', '=', ':', '"' => 5,
+        'k', 'x', 'S', 'T', 'A', 'C', 'E', 'I', '(', ')' => 4,
+        'A' + 1, 'D', 'F'...'H', 'J'...'R', 'U'...'Z' => 3,
+        else => if (c < 128) 2 else 6,
+    };
+}
+
+/// The first `needle`, which is not empty, in `text` from `from` on. Jumps from one
+/// of its rarest byte to the next.
+pub fn find(text: []const u8, from: usize, needle: []const u8) ?usize {
+    var k: usize = 0;
+    for (needle, 0..) |c, i| if (commonness(c) < commonness(needle[k])) {
+        k = i;
+    };
+    var i = from;
+    var misses: usize = 0;
+    while (i + needle.len <= text.len) {
+        const at = std.mem.indexOfScalarPos(u8, text, i + k, needle[k]) orelse return null;
+        const start = at - k;
+        if (start + needle.len > text.len) return null;
+        if (std.mem.eql(u8, text[start..][0..needle.len], needle)) return start;
+        i = start + 1;
+        misses += 1;
+        // The byte is common here after all, or the text is built to be slow.
+        if (misses > 64 and misses * 8 > i - from) return std.mem.indexOfPos(u8, text, i, needle);
+    }
+    return null;
 }
 
 fn s8(c: u32) u8 {
@@ -201,13 +249,90 @@ const Parser = struct {
     }
 
     fn alternation(p: *Parser) CompileError!*Node {
+        const before = p.closed;
         var l = try p.sequence();
+        if (!p.atBar()) return l;
+        var after = p.closed;
         while (p.atBar()) {
             p.i += if (p.ere()) 1 else 2;
+            // A group in one alternative means nothing in another.
+            p.closed = before;
             const r = try p.sequence();
+            for (&after, p.closed) |*x, y| x.* = x.* or y;
             l = try p.node(.{ .alt = .{ .a = l, .b = r } });
         }
+        p.closed = after;
         return l;
+    }
+
+    /// Any of these, as a balanced tree so that many do not nest deeply.
+    fn anyOf(p: *Parser, list: []const *Node) CompileError!*Node {
+        if (list.len == 0) return p.newSet(.{});
+        if (list.len == 1) return list[0];
+        const h = list.len / 2;
+        return p.node(.{ .alt = .{ .a = try p.anyOf(list[0..h]), .b = try p.anyOf(list[h..]) } });
+    }
+
+    /// Any of these texts. Common beginnings are shared, so that thousands of words
+    /// leave few paths to follow.
+    fn anyText(p: *Parser, patterns: []const []const u8) CompileError!*Node {
+        const list = try p.a.dupe([]const u8, patterns);
+        std.mem.sort([]const u8, list, {}, struct {
+            fn less(_: void, x: []const u8, y: []const u8) bool {
+                return std.mem.lessThan(u8, x, y);
+            }
+        }.less);
+        return p.texts(list, 0, 0);
+    }
+
+    fn chars(p: *Parser, s: []const u8, all: *std.ArrayListUnmanaged(*Node)) CompileError!void {
+        var i: usize = 0;
+        while (i < s.len) {
+            const ch = decode(s, i, p.o.utf8);
+            try all.append(p.a, try p.node(.{ .char = ch.c }));
+            i += ch.len;
+        }
+    }
+
+    /// `list` is sorted and its texts agree up to `from`.
+    fn texts(p: *Parser, list: []const []const u8, from: usize, depth: usize) CompileError!*Node {
+        if (list.len == 0) return p.newSet(.{});
+        // What the first and the last agree on, all do.
+        const a = list[0];
+        const b = list[list.len - 1];
+        var end = from;
+        while (end < a.len and end < b.len) {
+            const x = decode(a, end, p.o.utf8);
+            const y = decode(b, end, p.o.utf8);
+            if (x.c != y.c) break;
+            end += x.len;
+        }
+        var all: std.ArrayListUnmanaged(*Node) = .empty;
+        try p.chars(a[from..end], &all);
+        var rest = list;
+        const ends = a.len == end;
+        while (rest.len > 0 and rest[0].len == end) rest = rest[1..];
+        if (rest.len > 0) {
+            var branches: std.ArrayListUnmanaged(*Node) = .empty;
+            if (ends) try branches.append(p.a, try p.node(.empty));
+            while (rest.len > 0) {
+                const c = decode(rest[0], end, p.o.utf8).c;
+                var n: usize = 1;
+                while (n < rest.len and decode(rest[n], end, p.o.utf8).c == c) n += 1;
+                if (depth < 200) {
+                    try branches.append(p.a, try p.texts(rest[0..n], end, depth + 1));
+                } else for (rest[0..n]) |s| {
+                    var one: std.ArrayListUnmanaged(*Node) = .empty;
+                    try p.chars(s[end..], &one);
+                    try branches.append(p.a, try p.node(.{ .cat = one.items }));
+                }
+                rest = rest[n..];
+            }
+            try all.append(p.a, try p.anyOf(branches.items));
+        }
+        if (all.items.len == 0) return p.node(.empty);
+        if (all.items.len == 1) return all.items[0];
+        return p.node(.{ .cat = all.items });
     }
 
     fn sequence(p: *Parser) CompileError!*Node {
@@ -249,7 +374,7 @@ const Parser = struct {
         const brace = switch (p.o.syntax) {
             .basic => esc,
             .extended => !esc,
-            .emacs => return null,
+            .emacs, .fixed => return null,
         };
         if (c != '{' or !brace) return null;
         const save = p.i;
@@ -306,6 +431,12 @@ const Parser = struct {
                 if (p.ere()) return p.node(.empty);
             },
             '(' => if (p.ere()) return p.group(),
+            // An interval with nothing before it applies to nothing.
+            '{' => if (p.ere() and first) {
+                p.i -= 1;
+                if (try p.repeatOf(try p.node(.empty))) |_| return p.node(.empty);
+                p.i += 1;
+            },
             ')' => if (p.ere() and p.o.strict) return error.BadParenClose,
             else => {},
         }
@@ -352,8 +483,8 @@ const Parser = struct {
             'B' => return p.node(.{ .assert = .not_word_edge }),
             '<' => return p.node(.{ .assert = .word_start }),
             '>' => return p.node(.{ .assert = .word_end }),
-            '`' => return p.node(.{ .assert = .text_start }),
-            '\'' => return p.node(.{ .assert = .text_end }),
+            '`' => return p.node(.{ .assert = if (p.o.confined) .line_start else .text_start }),
+            '\'' => return p.node(.{ .assert = if (p.o.confined) .line_end else .text_end }),
             else => {},
         }
         return p.node(.{ .char = ch.c });
@@ -485,11 +616,16 @@ pub const Regex = struct {
     has_backref: bool,
     /// The whole pattern when it is plain text, for a direct search.
     literal: ?[]const u8 = null,
+    /// Text that every match contains, when that is known.
+    must: ?[]const u8 = null,
     /// Bytes a match can start with, when that is known.
     first: ?[256]bool = null,
     a: std.mem.Allocator,
     work: Work = .{},
     dfa: Dfa,
+    /// Set when a pattern with back-references needed too many steps for some text,
+    /// so that "no match" may be wrong. Programs should say so.
+    gave_up: bool = false,
 
     const Thread = struct { pc: u32, caps: u32 };
     const List = struct { t: []Thread = &.{}, n: usize = 0 };
@@ -517,12 +653,39 @@ pub const Regex = struct {
 
     /// Compile a pattern. Memory comes from `a` and lives as long as it does.
     pub fn compile(a: std.mem.Allocator, pattern: []const u8, o: Options) CompileError!Regex {
-        var p: Parser = .{ .a = a, .s = pattern, .o = o };
-        const root = try p.alternation();
-        if (p.i < p.s.len) return error.BadParenClose;
+        return compileAny(a, &.{pattern}, o);
+    }
+
+    /// Compile several patterns into one that matches where any of them does. With
+    /// more than one, groups cannot be told apart and back-references are an error.
+    pub fn compileAny(a: std.mem.Allocator, patterns: []const []const u8, o: Options) CompileError!Regex {
+        var p: Parser = .{ .a = a, .s = "", .o = o };
+        const parts = try a.alloc(*Node, patterns.len);
+        const root = if (o.syntax == .fixed) try p.anyText(patterns) else root: {
+            for (patterns, parts) |s, *n| {
+                p.s = s;
+                p.i = 0;
+                n.* = try p.alternation();
+                if (p.i < p.s.len) return error.BadParenClose;
+                if (p.refs and patterns.len > 1) return error.BadBackref;
+            }
+            break :root try p.anyOf(parts);
+        };
         var c: Coder = .{ .a = a, .o = o };
         try c.emit(.{ .save = 0 });
-        try c.gen(root);
+        switch (o.wrap) {
+            .none => try c.gen(root),
+            .word => {
+                try c.emit(.{ .assert = .no_word_before });
+                try c.gen(root);
+                try c.emit(.{ .assert = .no_word_after });
+            },
+            .line => {
+                try c.emit(.{ .assert = .line_start });
+                try c.gen(root);
+                try c.emit(.{ .assert = .line_end });
+            },
+        }
         try c.emit(.{ .save = 1 });
         try c.emit(.match);
         var r: Regex = .{
@@ -534,7 +697,8 @@ pub const Regex = struct {
             .a = a,
             .dfa = .init(a),
         };
-        r.literal = try literalOf(a, root, o);
+        r.literal = if (o.wrap == .none) try literalOf(a, root, o) else null;
+        r.must = r.literal orelse try mustOf(a, root, o);
         r.first = r.firstBytes();
         return r;
     }
@@ -597,7 +761,52 @@ pub const Regex = struct {
                 },
             }
         }
+        if (r.o.confined) out[r.o.eol] = false;
         return out;
+    }
+
+    /// The longest text that every match has to contain, from the parts that stand
+    /// one after the other.
+    fn mustOf(a: std.mem.Allocator, n: *const Node, o: Options) CompileError!?[]const u8 {
+        if (o.icase) return null;
+        var best: []const u8 = "";
+        var run: std.ArrayListUnmanaged(u8) = .empty;
+        try gather(a, n, o, &run, &best);
+        if (run.items.len > best.len) best = run.items;
+        if (best.len == 0 or (o.utf8 and !std.unicode.utf8ValidateSlice(best))) return null;
+        return best;
+    }
+
+    fn gather(a: std.mem.Allocator, n: *const Node, o: Options, run: *std.ArrayListUnmanaged(u8), best: *[]const u8) CompileError!void {
+        switch (n.*) {
+            .char => |c| {
+                var t: [4]u8 = undefined;
+                if (c >= invalid_base) {
+                    t[0] = @intCast(c - invalid_base);
+                    try run.append(a, t[0]);
+                } else if (!o.utf8) {
+                    try run.append(a, @intCast(c));
+                } else {
+                    const k = std.unicode.utf8Encode(@intCast(c), &t) catch return error.BadRange;
+                    try run.appendSlice(a, t[0..k]);
+                }
+            },
+            .cat => |l| for (l) |x| try gather(a, x, o, run, best),
+            .group => |g| try gather(a, g.sub, o, run, best),
+            .empty, .assert => {},
+            .repeat => |r| {
+                // At least one copy is there, but what is next to it is not known.
+                try cut(a, run, best);
+                if (r.min > 0) try gather(a, r.sub, o, run, best);
+                try cut(a, run, best);
+            },
+            else => try cut(a, run, best),
+        }
+    }
+
+    fn cut(a: std.mem.Allocator, run: *std.ArrayListUnmanaged(u8), best: *[]const u8) CompileError!void {
+        if (run.items.len > best.len) best.* = try a.dupe(u8, run.items);
+        run.clearRetainingCapacity();
     }
 
     /// Search `text` from `from` for the leftmost match and report its extent and
@@ -605,14 +814,14 @@ pub const Regex = struct {
     /// no part. Text before `from` still counts for ^ and word edges.
     pub fn search(r: *Regex, text: []const u8, from: usize, caps: []?Span) bool {
         if (r.literal) |l| {
-            const i = std.mem.indexOfPos(u8, text, from, l) orelse return false;
+            const i = find(text, from, l) orelse return false;
             if (caps.len > 0) {
                 @memset(caps, null);
                 caps[0] = .{ .start = i, .end = i + l.len };
             }
             return true;
         }
-        if (r.has_backref) return r.backtrack(text, from, caps, false);
+        if (r.has_backref) return r.backtrack(text, from, caps, .anywhere);
         switch (r.dfa.find(r, text, from, caps.len == 0)) {
             .none => return false,
             .give_up => return r.simulate(text, from, caps, .anywhere),
@@ -632,10 +841,30 @@ pub const Regex = struct {
         return r.search(text, 0, &.{});
     }
 
+    /// Whether a match begins exactly at `at`; its extent and that of its groups, as
+    /// `search` gives them. The rest of the text may go on after it.
+    pub fn matchAt(r: *Regex, text: []const u8, at: usize, caps: []?Span) bool {
+        if (r.has_backref) return r.backtrack(text, at, caps, .here);
+        return r.simulate(text, at, caps, .here);
+    }
+
+    /// Where some match in `text` ends, found without looking for its start: enough
+    /// to tell which line it is in.
+    pub fn firstEnd(r: *Regex, text: []const u8, from: usize) ?usize {
+        if (r.literal) |l| return (find(text, from, l) orelse return null) + l.len;
+        if (!r.has_backref) switch (r.dfa.find(r, text, from, true)) {
+            .none => return null,
+            .found => |m| return m.end,
+            .give_up => {},
+        };
+        var one: [1]?Span = undefined;
+        return if (r.search(text, from, &one)) one[0].?.end else null;
+    }
+
     /// Whether the pattern matches the whole of `text`.
     pub fn matchesAll(r: *Regex, text: []const u8) bool {
         if (r.literal) |l| return std.mem.eql(u8, l, text);
-        if (r.has_backref) return r.backtrack(text, 0, &.{}, true);
+        if (r.has_backref) return r.backtrack(text, 0, &.{}, .whole);
         return r.simulate(text, 0, &.{}, .whole);
     }
 
@@ -650,6 +879,8 @@ pub const Regex = struct {
         const before = i > 0 and r.wordBefore(text, i);
         const after = i < text.len and isWord(r.wordChar(text, i));
         return switch (k) {
+            .no_word_before => !before,
+            .no_word_after => !after,
             .word_edge => before != after,
             .not_word_edge => before == after,
             .word_start => !before and after,
@@ -663,7 +894,7 @@ pub const Regex = struct {
         return if (!r.o.utf8 and c >= 128) ' ' else c;
     }
 
-    fn wordBefore(r: *const Regex, text: []const u8, i: usize) bool {
+    pub fn wordBefore(r: *const Regex, text: []const u8, i: usize) bool {
         var b = i - 1;
         if (r.o.utf8) {
             while (b > 0 and i - b < 4 and text[b] & 0xc0 == 0x80) b -= 1;
@@ -676,8 +907,8 @@ pub const Regex = struct {
     pub fn takes(r: *const Regex, in: Inst, c: u32) bool {
         return switch (in) {
             .char => |x| x == c or (r.o.icase and upper(x) == upper(c)),
-            .any => c < invalid_base and !(r.o.newline and c == r.o.eol),
-            .set => |s| c < invalid_base and r.sets[s].has(c, r.o),
+            .any => c < invalid_base and !((r.o.newline or r.o.confined) and c == r.o.eol),
+            .set => |s| c < invalid_base and !(r.o.confined and c == r.o.eol) and r.sets[s].has(c, r.o),
             else => false,
         };
     }
@@ -903,7 +1134,8 @@ pub const Regex = struct {
         }
     };
 
-    fn backtrack(r: *Regex, text: []const u8, from: usize, caps: []?Span, whole: bool) bool {
+    fn backtrack(r: *Regex, text: []const u8, from: usize, caps: []?Span, where: Where) bool {
+        const whole = where == .whole;
         const w = &r.work;
         if (w.seen.len != r.prog.len) {
             w.seen = r.a.alloc(usize, r.prog.len) catch return false;
@@ -913,12 +1145,13 @@ pub const Regex = struct {
         var t: Try = .{ .r = r, .text = text, .whole = whole, .exists = caps.len == 0 and !whole, .caps = w.groups, .best = w.best };
         var i = from;
         while (true) {
-            if (r.first) |*f| if (!whole) {
+            if (r.first) |*f| if (where == .anywhere) {
                 while (i < text.len and !f[text[i]]) i += 1;
                 if (i == text.len) return false;
             };
             if (t.run(i)) break;
-            if (whole or i >= text.len or t.steps > max_steps) return false;
+            if (t.steps > max_steps) r.gave_up = true;
+            if (where != .anywhere or i >= text.len or r.gave_up and t.steps > max_steps) return false;
             i += decode(text, i, r.o.utf8).len;
         }
         @memset(caps, null);
@@ -1102,6 +1335,64 @@ test "the fast matcher agrees with the general one" {
     }
 }
 
+test "searching many lines at once finds the first line that matches" {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng: std.Random.DefaultPrng = .init(11);
+    const rnd = prng.random();
+    const atoms = [_][]const u8{ "a", "b", "ab", ".", "[^a]", "\\b", "^", "$", "(a|bc)", "\\s", "\\W", "\\`", "\\'", "[[:space:]]", "\xc3\xa9", "[\xc3\xa0-\xc3\xbf]", "" };
+    const repeats = [_][]const u8{ "", "", "", "*", "+", "?", "{2}", "|" };
+    for (0..3000) |_| {
+        var list: [3][]const u8 = undefined;
+        const n = rnd.intRangeAtMost(usize, 1, 3);
+        for (list[0..n]) |*p| {
+            var b: std.ArrayListUnmanaged(u8) = .empty;
+            for (0..rnd.intRangeAtMost(usize, 1, 3)) |_| {
+                try b.appendSlice(a, atoms[rnd.uintLessThan(usize, atoms.len)]);
+                if (b.items.len > 0) try b.appendSlice(a, repeats[rnd.uintLessThan(usize, repeats.len)]);
+            }
+            p.* = b.items;
+        }
+        var o: Options = .{ .syntax = .extended, .icase = rnd.boolean(), .utf8 = rnd.boolean(), .wrap = rnd.enumValue(Wrap) };
+        if (rnd.uintLessThan(u8, 4) == 0) o.syntax = .fixed;
+        var whole = o;
+        whole.newline = true;
+        whole.confined = true;
+        var r = try Regex.compileAny(a, list[0..n], whole);
+        var one = try Regex.compileAny(a, list[0..n], o);
+        var each: [3]Regex = undefined;
+        for (list[0..n], each[0..n]) |p, *e| e.* = try Regex.compile(a, p, o);
+        for (0..6) |_| {
+            var text: [24]u8 = undefined;
+            const t = text[0..rnd.uintAtMost(usize, text.len)];
+            var i: usize = 0;
+            while (i < t.len) : (i += 1) {
+                t[i] = "aabbc \n\n-\xc3\xff"[rnd.uintLessThan(usize, 11)];
+                if (t[i] == 0xc3 and i + 1 < t.len) {
+                    t[i + 1] = 0xa9;
+                    i += 1;
+                }
+            }
+            errdefer std.debug.print("patterns {any} text {any} {any}\n", .{ list[0..n], t, o });
+            var want: ?usize = null;
+            var at: usize = 0;
+            var it = std.mem.splitScalar(u8, t, '\n');
+            while (it.next()) |l| {
+                var any = false;
+                for (each[0..n]) |*e| any = any or e.simulate(l, 0, &.{}, .anywhere);
+                try std.testing.expectEqual(any, one.matches(l));
+                if (any and one.must != null) try std.testing.expect(std.mem.indexOf(u8, l, one.must.?) != null);
+                if (any and want == null) want = at;
+                at += l.len + 1;
+            }
+            const end = r.firstEnd(t, 0);
+            try std.testing.expectEqual(want != null, end != null);
+            if (end) |e| try std.testing.expectEqual(want.?, if (std.mem.lastIndexOfScalar(u8, t[0..e], '\n')) |k| k + 1 else 0);
+        }
+    }
+}
+
 test "patterns that are refused" {
     var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer arena.deinit();
@@ -1111,6 +1402,7 @@ test "patterns that are refused" {
     try std.testing.expectError(error.BadParenClose, Regex.compile(a, "a\\)", .{}));
     try std.testing.expectError(error.BadParen, Regex.compile(a, "(a", .{ .syntax = .extended }));
     try std.testing.expectError(error.BadBackref, Regex.compile(a, "a\\1", .{}));
+    try std.testing.expectError(error.BadBackref, Regex.compile(a, "\\(a\\)\\|b\\1", .{}));
     try std.testing.expectError(error.BadClass, Regex.compile(a, "[[:bogus:]]", .{}));
     try std.testing.expectError(error.BadRange, Regex.compile(a, "[z-a]", .{}));
     try std.testing.expectError(error.BadBrace, Regex.compile(a, "a\\{1", .{}));
