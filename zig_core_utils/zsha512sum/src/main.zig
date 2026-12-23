@@ -1,6 +1,7 @@
 //! zsha512sum - High-performance SHA-512 checksum utility
 
 const std = @import("std");
+const cstat = @import("cstat");
 const Sha512 = std.crypto.hash.sha2.Sha512;
 const libc = std.c;
 
@@ -30,7 +31,14 @@ fn writeAll(fd: libc.fd_t, data: []const u8) void {
     var off: usize = 0;
     while (off < data.len) {
         const n = libc.write(fd, data.ptr + off, data.len - off);
-        if (n <= 0) break; // EPIPE / hard error: nothing more we can do
+        if (n < 0 and libc._errno().* == @as(c_int, @intFromEnum(libc.E.INTR))) continue;
+        if (n <= 0) {
+            if (fd != libc.STDOUT_FILENO) return;
+            // Lost output must not pass for success.
+            const m = "zsha512sum: write error\n";
+            _ = libc.write(2, m, m.len);
+            std.process.exit(1);
+        }
         off += @intCast(n);
     }
 }
@@ -73,8 +81,8 @@ fn hashFile(allocator: std.mem.Allocator, path: []const u8, is_stdin: bool, prin
 
         // A directory opens fine but read() returns EISDIR; GNU reports
         // "Is a directory" and fails rather than hashing empty input.
-        var st: libc.Stat = undefined;
-        if (libc.fstat(fd, &st) == 0 and libc.S.ISDIR(@as(u32, st.mode))) {
+        var st: cstat.Stat = undefined;
+        if (cstat.fstat(fd, &st) == 0 and cstat.isDir(st.mode)) {
             if (print_errors) {
                 writeStderr("zsha512sum: ");
                 writeStderr(path);

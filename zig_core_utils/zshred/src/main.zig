@@ -4,6 +4,7 @@
 //! Uses multiple passes with random data.
 
 const std = @import("std");
+const cstat = @import("cstat");
 const builtin = @import("builtin");
 const libc = std.c;
 
@@ -21,52 +22,10 @@ const SEEK_SET: c_int = 0;
 const O_WRONLY: c_int = 1;
 
 // Cross-platform stat structure
-const Stat = switch (builtin.os.tag) {
-    .linux => extern struct {
-        st_dev: u64,
-        st_ino: u64,
-        st_nlink: u64,
-        st_mode: u32,
-        st_uid: u32,
-        st_gid: u32,
-        __pad0: u32,
-        st_rdev: u64,
-        size: i64,
-        st_blksize: i64,
-        st_blocks: i64,
-        st_atime: i64,
-        st_atime_nsec: i64,
-        st_mtime: i64,
-        st_mtime_nsec: i64,
-        st_ctime: i64,
-        st_ctime_nsec: i64,
-        __unused: [3]i64,
-    },
-    .macos => extern struct {
-        st_dev: i32,
-        st_mode: u16,
-        st_nlink: u16,
-        st_ino: u64,
-        st_uid: u32,
-        st_gid: u32,
-        st_rdev: i32,
-        st_atime: std.c.timespec,
-        st_mtime: std.c.timespec,
-        st_ctime: std.c.timespec,
-        st_birthtim: std.c.timespec,
-        size: i64,
-        st_blocks: i64,
-        st_blksize: i32,
-        st_flags: u32,
-        st_gen: u32,
-        st_lspare: i32,
-        st_qspare: [2]i64,
-    },
-    else => libc.Stat,
-};
+const Stat = cstat.Stat;
 
-extern "c" fn stat(path: [*:0]const u8, buf: *Stat) c_int;
-extern "c" fn fstat(fd: c_int, buf: *Stat) c_int;
+const stat = cstat.stat;
+const fstat = cstat.fstat;
 
 const Config = struct {
     iterations: u32 = 3,
@@ -211,7 +170,7 @@ fn shredFile(path: []const u8, cfg: *const Config) !void {
     const file_size: u64 = @intCast(stat_buf.size);
     // GNU shred overwrites up to the next filesystem-block boundary by default
     // to scrub tail slack; -x/--exact disables that and writes only file_size.
-    const blksize: u64 = if (stat_buf.st_blksize > 0) @intCast(stat_buf.st_blksize) else 0;
+    const blksize: u64 = if (stat_buf.blksize > 0) @intCast(stat_buf.blksize) else 0;
     const write_size: u64 = if (cfg.exact) file_size else roundUpToBlock(file_size, blksize);
     if (file_size == 0) {
         if (cfg.verbose) {

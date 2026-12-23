@@ -188,13 +188,13 @@ pub fn main(init: std.process.Init) void {
     // and POSIXLY_CORRECT is unset (coreutils echo.c: argc == 2 guard).
     if (args.len == 2 and !posixlyCorrect(init)) {
         if (std.mem.eql(u8, args[1], "--help")) {
-            writer.interface.writeAll(help_text) catch {};
-            writer.interface.flush() catch {};
+            writer.interface.writeAll(help_text) catch writeFailed();
+            writer.interface.flush() catch writeFailed();
             std.process.exit(0);
         }
         if (std.mem.eql(u8, args[1], "--version")) {
-            writer.interface.writeAll(version_text) catch {};
-            writer.interface.flush() catch {};
+            writer.interface.writeAll(version_text) catch writeFailed();
+            writer.interface.flush() catch writeFailed();
             std.process.exit(0);
         }
     }
@@ -236,36 +236,48 @@ pub fn main(init: std.process.Init) void {
     var stopped = false;
     for (args[start_idx..]) |arg| {
         if (!first) {
-            writer.interface.writeAll(" ") catch {};
+            writer.interface.writeAll(" ") catch writeFailed();
         }
         first = false;
 
         if (config.interpret_escapes) {
             const res = processEscapes(allocator, arg) catch {
-                writer.interface.writeAll(arg) catch {};
+                writer.interface.writeAll(arg) catch writeFailed();
                 continue;
             };
             defer allocator.free(res.bytes);
-            writer.interface.writeAll(res.bytes) catch {};
+            writer.interface.writeAll(res.bytes) catch writeFailed();
             if (res.stop) {
                 // \c: stop all further output and suppress the newline.
                 stopped = true;
                 break;
             }
         } else {
-            writer.interface.writeAll(arg) catch {};
+            writer.interface.writeAll(arg) catch writeFailed();
         }
     }
 
     if (config.newline and !stopped) {
-        writer.interface.writeAll("\n") catch {};
+        writer.interface.writeAll("\n") catch writeFailed();
     }
 
-    writer.interface.flush() catch {};
+    writer.interface.flush() catch writeFailed();
 }
 
 fn posixlyCorrect(init: std.process.Init) bool {
     // GNU echo suppresses --help/--version handling when POSIXLY_CORRECT is
     // set (to any value); it checks presence via getenv, not the value.
     return init.minimal.environ.containsConstant("POSIXLY_CORRECT");
+}
+
+/// Report lost output, with the system's reason when there is one, and leave.
+fn writeFailed() noreturn {
+    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
+    const code = std.c._errno().*;
+    // A reader that has gone away ends a filter quietly.
+    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
+    const why = if (code != 0) std.mem.span(reason(code)) else "";
+    const parts = [_][]const u8{ "zecho: write error", if (code != 0) ": " else "", why, "\n" };
+    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
+    std.c._exit(1);
 }

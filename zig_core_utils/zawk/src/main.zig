@@ -593,7 +593,7 @@ const OutputBuffer = struct {
             self.flush();
         }
         if (data.len > self.buf.len) {
-            _ = libc.write(libc.STDOUT_FILENO, data.ptr, data.len);
+            putStdout(data);
             return;
         }
         @memcpy(self.buf[self.len..][0..data.len], data);
@@ -602,7 +602,7 @@ const OutputBuffer = struct {
 
     fn flush(self: *OutputBuffer) void {
         if (self.len > 0) {
-            _ = libc.write(libc.STDOUT_FILENO, &self.buf, self.len);
+            putStdout(self.buf[0..self.len]);
             self.len = 0;
         }
     }
@@ -2966,7 +2966,7 @@ fn printHelp() void {
         \\zawk - High-performance AWK in Zig
         \\
     ;
-    _ = libc.write(libc.STDOUT_FILENO, help.ptr, help.len);
+    putStdout(help);
 }
 
 fn printVersion() void {
@@ -3036,4 +3036,28 @@ pub fn main(init: std.process.Init) void {
 
     output.flush();
     std.process.exit(state.exit_code);
+}
+
+/// Write all of `data` to standard output. A failure ends the program with an error,
+/// so that lost output is never taken for success.
+fn putStdout(data: []const u8) void {
+    var rest = data;
+    while (rest.len > 0) {
+        const n = std.c.write(1, rest.ptr, rest.len);
+        if (n > 0) {
+            rest = rest[@intCast(n)..];
+        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
+    }
+}
+
+/// Report lost output, with the system's reason when there is one, and leave.
+fn writeFailed() noreturn {
+    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
+    const code = std.c._errno().*;
+    // A reader that has gone away ends a filter quietly.
+    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
+    const why = if (code != 0) std.mem.span(reason(code)) else "";
+    const parts = [_][]const u8{ "zawk: write error", if (code != 0) ": " else "", why, "\n" };
+    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
+    std.c._exit(2);
 }

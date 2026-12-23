@@ -587,41 +587,41 @@ fn printStats(writer: anytype, result: *const WordCount, config: *const Config, 
     var first = true;
 
     if (config.show_lines) {
-        if (!first) writer.interface.writeAll(" ") catch {};
+        if (!first) writer.interface.writeAll(" ") catch writeFailed();
         printNumber(writer, result.lines, width);
         first = false;
     }
 
     if (config.show_words) {
-        if (!first) writer.interface.writeAll(" ") catch {};
+        if (!first) writer.interface.writeAll(" ") catch writeFailed();
         printNumber(writer, result.words, width);
         first = false;
     }
 
     if (config.show_chars) {
-        if (!first) writer.interface.writeAll(" ") catch {};
+        if (!first) writer.interface.writeAll(" ") catch writeFailed();
         printNumber(writer, result.chars, width);
         first = false;
     }
 
     if (config.show_bytes) {
-        if (!first) writer.interface.writeAll(" ") catch {};
+        if (!first) writer.interface.writeAll(" ") catch writeFailed();
         printNumber(writer, result.bytes, width);
         first = false;
     }
 
     if (config.show_max_line_length) {
-        if (!first) writer.interface.writeAll(" ") catch {};
+        if (!first) writer.interface.writeAll(" ") catch writeFailed();
         printNumber(writer, result.max_line_length, width);
         first = false;
     }
 
     if (title) |t| {
-        writer.interface.writeAll(" ") catch {};
-        writer.interface.writeAll(t) catch {};
+        writer.interface.writeAll(" ") catch writeFailed();
+        writer.interface.writeAll(t) catch writeFailed();
     }
 
-    writer.interface.writeAll("\n") catch {};
+    writer.interface.writeAll("\n") catch writeFailed();
 }
 
 fn printNumber(writer: anytype, num: u64, width: usize) void {
@@ -632,10 +632,10 @@ fn printNumber(writer: anytype, num: u64, width: usize) void {
     if (num_str.len < width) {
         var spaces: usize = width - num_str.len;
         while (spaces > 0) : (spaces -= 1) {
-            writer.interface.writeAll(" ") catch {};
+            writer.interface.writeAll(" ") catch writeFailed();
         }
     }
-    writer.interface.writeAll(num_str) catch {};
+    writer.interface.writeAll(num_str) catch writeFailed();
 }
 
 fn computeWidth(total: *const WordCount, config: *const Config) usize {
@@ -745,8 +745,8 @@ fn printHelp() void {
         \\
         \\zwc - High-performance word count utility in Zig
         \\
-    ) catch {};
-    writer.interface.flush() catch {};
+    ) catch writeFailed();
+    writer.interface.flush() catch writeFailed();
 }
 
 fn printVersion() void {
@@ -755,8 +755,8 @@ fn printVersion() void {
     var buf: [256]u8 = undefined;
     const stdout_file = Io.File.stdout();
     var writer = stdout_file.writerStreaming(io, &buf);
-    writer.interface.writeAll("zwc 0.1.0\n") catch {};
-    writer.interface.flush() catch {};
+    writer.interface.writeAll("zwc 0.1.0\n") catch writeFailed();
+    writer.interface.flush() catch writeFailed();
 }
 
 // ============================================================================
@@ -854,7 +854,7 @@ pub fn main(init: std.process.Init) void {
         }
     }
 
-    writer.interface.flush() catch {};
+    writer.interface.flush() catch writeFailed();
 
     if (error_occurred) {
         std.process.exit(1);
@@ -916,4 +916,16 @@ test "max line length" {
     try testing.expectEqual(@as(u64, 5), countMaxLineLength("hello"));
     try testing.expectEqual(@as(u64, 5), countMaxLineLength("hello\nhi"));
     try testing.expectEqual(@as(u64, 8), countMaxLineLength("\t")); // Tab at pos 0 goes to 8
+}
+
+/// Report lost output, with the system's reason when there is one, and leave.
+fn writeFailed() noreturn {
+    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
+    const code = std.c._errno().*;
+    // A reader that has gone away ends a filter quietly.
+    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
+    const why = if (code != 0) std.mem.span(reason(code)) else "";
+    const parts = [_][]const u8{ "zwc: write error", if (code != 0) ": " else "", why, "\n" };
+    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
+    std.c._exit(1);
 }

@@ -31,7 +31,7 @@ DECIDE = {
     "zping": "Raw sockets: privileges, and which ICMP socket type to use.",
     "zcurl": "TLS: which trust store and TLS code; the present tool has its own HTTP path.",
     "zclip": "Talks to the desktop clipboard; also installs a program named zpaste, which clashes with paste.",
-    "zwho": "Login records: utmp is going away; decide what records these are.",
+    "zwho": "Login records: read from /var/run/utmp, which many systems no longer keep; decide what replaces it.",
     "zusers": "Login records, as zwho.",
     "zuptime": "Login records for the user count, as zwho.",
     "zpinky": "Login records, as zwho.",

@@ -166,7 +166,7 @@ fn currentOverridable() usize {
 fn writeNum(n: usize) void {
     var buf: [32]u8 = undefined;
     const s = std.fmt.bufPrint(&buf, "{d}\n", .{n}) catch return;
-    _ = libc.write(libc.STDOUT_FILENO, s.ptr, s.len);
+    putStdout(s);
 }
 
 fn writeStr(fd: c_int, s: []const u8) void {
@@ -263,4 +263,28 @@ pub fn main(init: std.process.Init) !void {
 
 test {
     _ = @import("gnu_parity_test.zig");
+}
+
+/// Write all of `data` to standard output. A failure ends the program with an error,
+/// so that lost output is never taken for success.
+fn putStdout(data: []const u8) void {
+    var rest = data;
+    while (rest.len > 0) {
+        const n = std.c.write(1, rest.ptr, rest.len);
+        if (n > 0) {
+            rest = rest[@intCast(n)..];
+        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
+    }
+}
+
+/// Report lost output, with the system's reason when there is one, and leave.
+fn writeFailed() noreturn {
+    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
+    const code = std.c._errno().*;
+    // A reader that has gone away ends a filter quietly.
+    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
+    const why = if (code != 0) std.mem.span(reason(code)) else "";
+    const parts = [_][]const u8{ "znproc: write error", if (code != 0) ": " else "", why, "\n" };
+    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
+    std.c._exit(1);
 }

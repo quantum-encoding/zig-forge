@@ -20,54 +20,16 @@
 //!     remaining FILEs are still processed.
 
 const std = @import("std");
+const cstat = @import("cstat");
 const builtin = @import("builtin");
 const libc = std.c;
 
 const VERSION = "2.0.0";
 
 // Cross-platform Stat structure
-const Stat = switch (builtin.os.tag) {
-    .linux => extern struct {
-        dev: u64,
-        ino: u64,
-        nlink: u64,
-        mode: u32,
-        uid: u32,
-        gid: u32,
-        __pad0: u32 = 0,
-        rdev: u64,
-        size: i64,
-        blksize: i64,
-        blocks: i64,
-        atim: libc.timespec,
-        mtim: libc.timespec,
-        ctim: libc.timespec,
-        __unused: [3]i64 = .{ 0, 0, 0 },
-    },
-    .macos, .ios, .tvos, .watchos => extern struct {
-        dev: i32,
-        mode: u16,
-        nlink: u16,
-        ino: u64,
-        uid: u32,
-        gid: u32,
-        rdev: i32,
-        atim: libc.timespec,
-        mtim: libc.timespec,
-        ctim: libc.timespec,
-        birthtim: libc.timespec,
-        size: i64,
-        blocks: i64,
-        blksize: i32,
-        flags: u32,
-        gen: u32,
-        lspare: i32,
-        qspare: [2]i64,
-    },
-    else => libc.Stat,
-};
+const Stat = cstat.Stat;
 
-extern "c" fn fstat(fd: c_int, buf: *Stat) c_int;
+const fstat = cstat.fstat;
 extern "c" fn ftruncate(fd: c_int, length: i64) c_int;
 
 fn errno() i32 {

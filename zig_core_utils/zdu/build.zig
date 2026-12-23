@@ -14,6 +14,12 @@ pub fn build(b: *std.Build) void {
             .link_libc = if (target.result.abi == .android) false else true,
         }),
     });
+    exe.root_module.addAnonymousImport("cstat", .{
+        .root_source_file = b.path("../lib/core/cstat.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
 
     b.installArtifact(exe);
 
@@ -77,4 +83,11 @@ pub fn build(b: *std.Build) void {
     const bench_install = b.addInstallArtifact(bench_exe, .{});
     const bench_step = b.step("bench", "Build optimized benchmark binary");
     bench_step.dependOn(&bench_install.step);
+    // The tests compile parts of the program and need the same module.
+    for ([_]*std.Build.Module{ unit_tests.root_module, parity_tests.root_module, bench_exe.root_module }) |m| m.addAnonymousImport("cstat", .{
+        .root_source_file = b.path("../lib/core/cstat.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
 }

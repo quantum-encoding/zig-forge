@@ -114,15 +114,15 @@ fn printHash(allocator: std.mem.Allocator, path: []const u8, hex: []const u8, co
 
     if (config.bsd_tag) {
         if (config.digest_bits != 512) {
-            writer.interface.print("BLAKE2b-{d} ({s}) = {s}\n", .{ config.digest_bits, path, hex }) catch {};
+            writer.interface.print("BLAKE2b-{d} ({s}) = {s}\n", .{ config.digest_bits, path, hex }) catch writeFailed();
         } else {
-            writer.interface.print("BLAKE2b ({s}) = {s}\n", .{ path, hex }) catch {};
+            writer.interface.print("BLAKE2b ({s}) = {s}\n", .{ path, hex }) catch writeFailed();
         }
     } else {
         const mode_char: u8 = if (config.binary_mode) '*' else ' ';
-        writer.interface.print("{s} {c}{s}\n", .{ hex, mode_char, path }) catch {};
+        writer.interface.print("{s} {c}{s}\n", .{ hex, mode_char, path }) catch writeFailed();
     }
-    writer.interface.flush() catch {};
+    writer.interface.flush() catch writeFailed();
 }
 
 const ParsedLine = struct {
@@ -230,8 +230,8 @@ fn checkFile(allocator: std.mem.Allocator, checksum_file: []const u8, config: *c
 
             const computed = hashFile(alloc, parsed.filename, false, &line_cfg) catch {
                 if (!cfg.status_only) {
-                    writer.interface.print("{s}: FAILED open or read\n", .{parsed.filename}) catch {};
-                    writer.interface.flush() catch {};
+                    writer.interface.print("{s}: FAILED open or read\n", .{parsed.filename}) catch writeFailed();
+                    writer.interface.flush() catch writeFailed();
                 }
                 failed_ptr.* += 1;
                 ok_ptr.* = false;
@@ -241,13 +241,13 @@ fn checkFile(allocator: std.mem.Allocator, checksum_file: []const u8, config: *c
 
             if (hexEqlIgnoreCase(computed, parsed.hash)) {
                 if (!cfg.quiet and !cfg.status_only) {
-                    writer.interface.print("{s}: OK\n", .{parsed.filename}) catch {};
-                    writer.interface.flush() catch {};
+                    writer.interface.print("{s}: OK\n", .{parsed.filename}) catch writeFailed();
+                    writer.interface.flush() catch writeFailed();
                 }
             } else {
                 if (!cfg.status_only) {
-                    writer.interface.print("{s}: FAILED\n", .{parsed.filename}) catch {};
-                    writer.interface.flush() catch {};
+                    writer.interface.print("{s}: FAILED\n", .{parsed.filename}) catch writeFailed();
+                    writer.interface.flush() catch writeFailed();
                 }
                 failed_ptr.* += 1;
                 ok_ptr.* = false;
@@ -448,8 +448,8 @@ fn printHelp() void {
         \\
         \\zb2sum - High-performance BLAKE2b checksum utility in Zig
         \\
-    ) catch {};
-    writer.interface.flush() catch {};
+    ) catch writeFailed();
+    writer.interface.flush() catch writeFailed();
 }
 
 fn printVersion() void {
@@ -457,8 +457,8 @@ fn printVersion() void {
     const stdout = Io.File.stdout();
     var buf: [64]u8 = undefined;
     var writer = stdout.writerStreaming(io_ctx, &buf);
-    writer.interface.writeAll("zb2sum 0.1.0\n") catch {};
-    writer.interface.flush() catch {};
+    writer.interface.writeAll("zb2sum 0.1.0\n") catch writeFailed();
+    writer.interface.flush() catch writeFailed();
 }
 
 pub fn main(init: std.process.Init) void {
@@ -492,4 +492,16 @@ pub fn main(init: std.process.Init) void {
     }
 
     std.process.exit(exit_code);
+}
+
+/// Report lost output, with the system's reason when there is one, and leave.
+fn writeFailed() noreturn {
+    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
+    const code = std.c._errno().*;
+    // A reader that has gone away ends a filter quietly.
+    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
+    const why = if (code != 0) std.mem.span(reason(code)) else "";
+    const parts = [_][]const u8{ "zb2sum: write error", if (code != 0) ": " else "", why, "\n" };
+    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
+    std.c._exit(1);
 }

@@ -111,8 +111,8 @@ fn printHelp() void {
         \\      --help display this help and exit
         \\      --version output version information and exit
         \\
-    ) catch {};
-    writer.interface.flush() catch {};
+    ) catch writeFailed();
+    writer.interface.flush() catch writeFailed();
 }
 
 fn printVersion() void {
@@ -120,8 +120,8 @@ fn printVersion() void {
     var buf: [64]u8 = undefined;
     const stdout = Io.File.stdout();
     var writer = stdout.writerStreaming(io, &buf);
-    writer.interface.writeAll("zsum 1.0.0\n") catch {};
-    writer.interface.flush() catch {};
+    writer.interface.writeAll("zsum 1.0.0\n") catch writeFailed();
+    writer.interface.flush() catch writeFailed();
 }
 
 fn invalidShortOption(c: u8) noreturn {
@@ -204,7 +204,19 @@ pub fn main(init: std.process.Init) void {
         }
     }
 
-    writer.interface.flush() catch {};
+    writer.interface.flush() catch writeFailed();
 
     if (any_error) std.process.exit(1);
+}
+
+/// Report lost output, with the system's reason when there is one, and leave.
+fn writeFailed() noreturn {
+    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
+    const code = std.c._errno().*;
+    // A reader that has gone away ends a filter quietly.
+    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
+    const why = if (code != 0) std.mem.span(reason(code)) else "";
+    const parts = [_][]const u8{ "zsum: write error", if (code != 0) ": " else "", why, "\n" };
+    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
+    std.c._exit(1);
 }

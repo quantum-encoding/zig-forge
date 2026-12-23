@@ -23,7 +23,7 @@ extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
 extern "c" fn unlink(path: [*:0]const u8) c_int;
 extern "c" fn fsync(fd: c_int) c_int;
 // Darwin errno location.
-extern "c" fn __error() *c_int;
+const __error = std.c._errno;
 
 // Darwin (macOS) open(2) flag values. These differ from Linux — using the
 // Linux numbers (as the original code did) silently maps O_TRUNC onto O_SHLOCK

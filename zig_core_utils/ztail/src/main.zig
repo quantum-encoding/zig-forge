@@ -11,28 +11,16 @@
 //! - -v, --verbose: always print headers
 
 const std = @import("std");
+const cstat = @import("cstat");
 const builtin = @import("builtin");
 const libc = std.c;
 
 // Cross-platform Stat structure
-const Stat = switch (builtin.os.tag) {
-    .linux => extern struct {
-        dev: u64, ino: u64, nlink: u64, mode: u32, uid: u32, gid: u32,
-        __pad0: u32 = 0, rdev: u64, size: i64, blksize: i64, blocks: i64,
-        atim: libc.timespec, mtim: libc.timespec, ctim: libc.timespec,
-        __unused: [3]i64 = .{ 0, 0, 0 },
-    },
-    .macos, .ios, .tvos, .watchos => extern struct {
-        dev: i32, mode: u16, nlink: u16, ino: u64, uid: u32, gid: u32, rdev: i32,
-        atim: libc.timespec, mtim: libc.timespec, ctim: libc.timespec, birthtim: libc.timespec,
-        size: i64, blocks: i64, blksize: i32, flags: u32, gen: u32, lspare: i32, qspare: [2]i64,
-    },
-    else => libc.Stat,
-};
+const Stat = cstat.Stat;
 
 // External libc declarations
-extern "c" fn stat(path: [*:0]const u8, buf: *Stat) c_int;
-extern "c" fn fstat(fd: c_int, buf: *Stat) c_int;
+const stat = cstat.stat;
+const fstat = cstat.fstat;
 extern "c" fn pread(fd: c_int, buf: [*]u8, count: usize, offset: i64) isize;
 extern "c" fn kill(pid: c_int, sig: c_int) c_int;
 extern "c" fn nanosleep(req: *const libc.timespec, rem: ?*libc.timespec) c_int;
@@ -86,7 +74,7 @@ const Config = struct {
 };
 
 fn writeStdout(data: []const u8) void {
-    _ = libc.write(libc.STDOUT_FILENO, data.ptr, data.len);
+    putStdout(data);
 }
 
 fn writeStderr(data: []const u8) void {
@@ -929,4 +917,28 @@ pub fn main(init: std.process.Init) void {
     if (error_occurred and config.follow == .none) {
         std.process.exit(1);
     }
+}
+
+/// Write all of `data` to standard output. A failure ends the program with an error,
+/// so that lost output is never taken for success.
+fn putStdout(data: []const u8) void {
+    var rest = data;
+    while (rest.len > 0) {
+        const n = std.c.write(1, rest.ptr, rest.len);
+        if (n > 0) {
+            rest = rest[@intCast(n)..];
+        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
+    }
+}
+
+/// Report lost output, with the system's reason when there is one, and leave.
+fn writeFailed() noreturn {
+    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
+    const code = std.c._errno().*;
+    // A reader that has gone away ends a filter quietly.
+    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
+    const why = if (code != 0) std.mem.span(reason(code)) else "";
+    const parts = [_][]const u8{ "ztail: write error", if (code != 0) ": " else "", why, "\n" };
+    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
+    std.c._exit(1);
 }

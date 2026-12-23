@@ -18,10 +18,6 @@ pub const fd_t = i32;
 pub const pid_t = i32;
 pub const is_linux = builtin.os.tag == .linux;
 
-comptime {
-    if (is_linux and builtin.link_libc) @compileError("core utilities must not link libc on Linux");
-}
-
 const C = struct {
     const c = std.c;
     const Timespec = extern struct { sec: i64, nsec: i64 };

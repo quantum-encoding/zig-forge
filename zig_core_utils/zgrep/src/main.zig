@@ -1040,23 +1040,23 @@ fn writeColorizedLine(writer: anytype, line: []const u8, config: *const Config) 
         const remaining = line[offset..];
         const mr = findFirstMatch(remaining, config) orelse {
             // No more matches, write the rest
-            writer.interface.writeAll(remaining) catch {};
+            writer.interface.writeAll(remaining) catch writeFailed();
             break;
         };
 
         // Write text before match
         if (mr.start > 0) {
-            writer.interface.writeAll(remaining[0..mr.start]) catch {};
+            writer.interface.writeAll(remaining[0..mr.start]) catch writeFailed();
         }
         // Write colored match
-        writer.interface.writeAll(COLOR_MATCH_START) catch {};
-        writer.interface.writeAll(remaining[mr.start..mr.end]) catch {};
-        writer.interface.writeAll(COLOR_MATCH_END) catch {};
+        writer.interface.writeAll(COLOR_MATCH_START) catch writeFailed();
+        writer.interface.writeAll(remaining[mr.start..mr.end]) catch writeFailed();
+        writer.interface.writeAll(COLOR_MATCH_END) catch writeFailed();
         offset += mr.end;
         if (mr.start == mr.end) {
             // Zero-length match; output one char to avoid infinite loop
             if (offset < line.len) {
-                writer.interface.writeAll(line[offset..][0..1]) catch {};
+                writer.interface.writeAll(line[offset..][0..1]) catch writeFailed();
                 offset += 1;
             } else {
                 break;
@@ -1076,28 +1076,28 @@ fn printMatch(
     // Print filename if needed
     if (config.with_filename or (multiple_files and !config.no_filename)) {
         if (config.use_color) {
-            writer.interface.writeAll(COLOR_FILENAME) catch {};
-            writer.interface.writeAll(filename) catch {};
-            writer.interface.writeAll(COLOR_MATCH_END) catch {};
-            writer.interface.writeAll(COLOR_SEP) catch {};
-            writer.interface.writeAll(":") catch {};
-            writer.interface.writeAll(COLOR_MATCH_END) catch {};
+            writer.interface.writeAll(COLOR_FILENAME) catch writeFailed();
+            writer.interface.writeAll(filename) catch writeFailed();
+            writer.interface.writeAll(COLOR_MATCH_END) catch writeFailed();
+            writer.interface.writeAll(COLOR_SEP) catch writeFailed();
+            writer.interface.writeAll(":") catch writeFailed();
+            writer.interface.writeAll(COLOR_MATCH_END) catch writeFailed();
         } else {
-            writer.interface.print("{s}:", .{filename}) catch {};
+            writer.interface.print("{s}:", .{filename}) catch writeFailed();
         }
     }
 
     // Print line number if requested
     if (config.line_numbers) {
         if (config.use_color) {
-            writer.interface.writeAll(COLOR_LINE_NUM) catch {};
-            writer.interface.print("{d}", .{line_num}) catch {};
-            writer.interface.writeAll(COLOR_MATCH_END) catch {};
-            writer.interface.writeAll(COLOR_SEP) catch {};
-            writer.interface.writeAll(":") catch {};
-            writer.interface.writeAll(COLOR_MATCH_END) catch {};
+            writer.interface.writeAll(COLOR_LINE_NUM) catch writeFailed();
+            writer.interface.print("{d}", .{line_num}) catch writeFailed();
+            writer.interface.writeAll(COLOR_MATCH_END) catch writeFailed();
+            writer.interface.writeAll(COLOR_SEP) catch writeFailed();
+            writer.interface.writeAll(":") catch writeFailed();
+            writer.interface.writeAll(COLOR_MATCH_END) catch writeFailed();
         } else {
-            writer.interface.print("{d}:", .{line_num}) catch {};
+            writer.interface.print("{d}:", .{line_num}) catch writeFailed();
         }
     }
 
@@ -1117,13 +1117,13 @@ fn printMatch(
                 }
 
                 if (config.use_color) {
-                    writer.interface.writeAll(COLOR_MATCH_START) catch {};
+                    writer.interface.writeAll(COLOR_MATCH_START) catch writeFailed();
                 }
-                writer.interface.writeAll(remaining[result.start..result.end]) catch {};
+                writer.interface.writeAll(remaining[result.start..result.end]) catch writeFailed();
                 if (config.use_color) {
-                    writer.interface.writeAll(COLOR_MATCH_END) catch {};
+                    writer.interface.writeAll(COLOR_MATCH_END) catch writeFailed();
                 }
-                writer.interface.writeAll("\n") catch {};
+                writer.interface.writeAll("\n") catch writeFailed();
                 offset += result.end;
                 if (result.start == result.end) offset += 1;
             }
@@ -1139,13 +1139,13 @@ fn printMatch(
                 }
 
                 if (config.use_color) {
-                    writer.interface.writeAll(COLOR_MATCH_START) catch {};
+                    writer.interface.writeAll(COLOR_MATCH_START) catch writeFailed();
                 }
-                writer.interface.writeAll(remaining[result.start..result.end]) catch {};
+                writer.interface.writeAll(remaining[result.start..result.end]) catch writeFailed();
                 if (config.use_color) {
-                    writer.interface.writeAll(COLOR_MATCH_END) catch {};
+                    writer.interface.writeAll(COLOR_MATCH_END) catch writeFailed();
                 }
-                writer.interface.writeAll("\n") catch {};
+                writer.interface.writeAll("\n") catch writeFailed();
                 offset += result.end;
                 if (result.start == result.end) offset += 1; // avoid infinite loop on zero-length match
             }
@@ -1160,13 +1160,13 @@ fn printMatch(
                 }
 
                 if (config.use_color) {
-                    writer.interface.writeAll(COLOR_MATCH_START) catch {};
+                    writer.interface.writeAll(COLOR_MATCH_START) catch writeFailed();
                 }
-                writer.interface.writeAll(remaining[pos..][0..config.pattern.len]) catch {};
+                writer.interface.writeAll(remaining[pos..][0..config.pattern.len]) catch writeFailed();
                 if (config.use_color) {
-                    writer.interface.writeAll(COLOR_MATCH_END) catch {};
+                    writer.interface.writeAll(COLOR_MATCH_END) catch writeFailed();
                 }
-                writer.interface.writeAll("\n") catch {};
+                writer.interface.writeAll("\n") catch writeFailed();
                 offset += pos + config.pattern.len;
             }
         }
@@ -1174,9 +1174,9 @@ fn printMatch(
         if (config.use_color) {
             writeColorizedLine(writer, line, config);
         } else {
-            writer.interface.writeAll(line) catch {};
+            writer.interface.writeAll(line) catch writeFailed();
         }
-        writer.interface.writeAll("\n") catch {};
+        writer.interface.writeAll("\n") catch writeFailed();
     }
 }
 
@@ -1194,30 +1194,30 @@ fn printContextLine(
     // Print filename if needed
     if (config.with_filename or (multiple_files and !config.no_filename)) {
         if (config.use_color) {
-            writer.interface.writeAll(COLOR_FILENAME) catch {};
-            writer.interface.writeAll(filename) catch {};
-            writer.interface.writeAll(COLOR_MATCH_END) catch {};
-            writer.interface.writeAll(COLOR_SEP) catch {};
-            writer.interface.writeAll(sep_char) catch {};
-            writer.interface.writeAll(COLOR_MATCH_END) catch {};
+            writer.interface.writeAll(COLOR_FILENAME) catch writeFailed();
+            writer.interface.writeAll(filename) catch writeFailed();
+            writer.interface.writeAll(COLOR_MATCH_END) catch writeFailed();
+            writer.interface.writeAll(COLOR_SEP) catch writeFailed();
+            writer.interface.writeAll(sep_char) catch writeFailed();
+            writer.interface.writeAll(COLOR_MATCH_END) catch writeFailed();
         } else {
-            writer.interface.print("{s}", .{filename}) catch {};
-            writer.interface.writeAll(sep_char) catch {};
+            writer.interface.print("{s}", .{filename}) catch writeFailed();
+            writer.interface.writeAll(sep_char) catch writeFailed();
         }
     }
 
     // Print line number if requested
     if (config.line_numbers) {
         if (config.use_color) {
-            writer.interface.writeAll(COLOR_LINE_NUM) catch {};
-            writer.interface.print("{d}", .{line_num}) catch {};
-            writer.interface.writeAll(COLOR_MATCH_END) catch {};
-            writer.interface.writeAll(COLOR_SEP) catch {};
-            writer.interface.writeAll(sep_char) catch {};
-            writer.interface.writeAll(COLOR_MATCH_END) catch {};
+            writer.interface.writeAll(COLOR_LINE_NUM) catch writeFailed();
+            writer.interface.print("{d}", .{line_num}) catch writeFailed();
+            writer.interface.writeAll(COLOR_MATCH_END) catch writeFailed();
+            writer.interface.writeAll(COLOR_SEP) catch writeFailed();
+            writer.interface.writeAll(sep_char) catch writeFailed();
+            writer.interface.writeAll(COLOR_MATCH_END) catch writeFailed();
         } else {
-            writer.interface.print("{d}", .{line_num}) catch {};
-            writer.interface.writeAll(sep_char) catch {};
+            writer.interface.print("{d}", .{line_num}) catch writeFailed();
+            writer.interface.writeAll(sep_char) catch writeFailed();
         }
     }
 
@@ -1225,9 +1225,9 @@ fn printContextLine(
     if (is_match and config.use_color) {
         writeColorizedLine(writer, line, config);
     } else {
-        writer.interface.writeAll(line) catch {};
+        writer.interface.writeAll(line) catch writeFailed();
     }
-    writer.interface.writeAll("\n") catch {};
+    writer.interface.writeAll("\n") catch writeFailed();
 }
 
 fn grepFile(allocator: std.mem.Allocator, path: []const u8, config: *const Config, multiple_files: bool) !GrepResult {
@@ -1311,13 +1311,13 @@ fn grepFile(allocator: std.mem.Allocator, path: []const u8, config: *const Confi
                     }
 
                     if (config.quiet) {
-                        writer.interface.flush() catch {};
+                        writer.interface.flush() catch writeFailed();
                         return .{ .matches = matches, .had_match = true };
                     }
 
                     if (config.files_with_matches) {
-                        writer.interface.print("{s}\n", .{display_name}) catch {};
-                        writer.interface.flush() catch {};
+                        writer.interface.print("{s}\n", .{display_name}) catch writeFailed();
+                        writer.interface.flush() catch writeFailed();
                         return .{ .matches = matches, .had_match = true };
                     }
 
@@ -1326,7 +1326,7 @@ fn grepFile(allocator: std.mem.Allocator, path: []const u8, config: *const Confi
                         if (has_context and need_separator and last_printed_line > 0 and
                             line_num > last_printed_line + 1)
                         {
-                            writer.interface.writeAll("--\n") catch {};
+                            writer.interface.writeAll("--\n") catch writeFailed();
                         }
                         need_separator = true;
 
@@ -1401,8 +1401,8 @@ fn grepFile(allocator: std.mem.Allocator, path: []const u8, config: *const Confi
             matches += 1;
 
             if (config.files_with_matches) {
-                writer.interface.print("{s}\n", .{display_name}) catch {};
-                writer.interface.flush() catch {};
+                writer.interface.print("{s}\n", .{display_name}) catch writeFailed();
+                writer.interface.flush() catch writeFailed();
                 return .{ .matches = matches, .had_match = true };
             }
 
@@ -1412,7 +1412,7 @@ fn grepFile(allocator: std.mem.Allocator, path: []const u8, config: *const Confi
                     if (has_context and need_separator and last_printed_line > 0 and
                         line_num > last_printed_line + 1)
                     {
-                        writer.interface.writeAll("--\n") catch {};
+                        writer.interface.writeAll("--\n") catch writeFailed();
                     }
 
                     // Print before context
@@ -1442,18 +1442,18 @@ fn grepFile(allocator: std.mem.Allocator, path: []const u8, config: *const Confi
     if (config.count_only and !config.quiet) {
         const shown = if (config.max_count > 0 and matches > config.max_count) config.max_count else matches;
         if (config.with_filename or (multiple_files and !config.no_filename)) {
-            writer.interface.print("{s}:{d}\n", .{ display_name, shown }) catch {};
+            writer.interface.print("{s}:{d}\n", .{ display_name, shown }) catch writeFailed();
         } else {
-            writer.interface.print("{d}\n", .{shown}) catch {};
+            writer.interface.print("{d}\n", .{shown}) catch writeFailed();
         }
     }
 
     // Print filename for -L
     if (config.files_without_match and !had_match and !config.quiet) {
-        writer.interface.print("{s}\n", .{display_name}) catch {};
+        writer.interface.print("{s}\n", .{display_name}) catch writeFailed();
     }
 
-    writer.interface.flush() catch {};
+    writer.interface.flush() catch writeFailed();
     return .{ .matches = matches, .had_match = had_match };
 }
 
@@ -1929,8 +1929,8 @@ fn printHelp() void {
         \\
         \\zgrep - High-performance grep with SIMD string search
         \\
-    ) catch {};
-    writer.interface.flush() catch {};
+    ) catch writeFailed();
+    writer.interface.flush() catch writeFailed();
 }
 
 fn printVersion() void {
@@ -1938,8 +1938,8 @@ fn printVersion() void {
     const stdout = Io.File.stdout();
     var buf: [64]u8 = undefined;
     var writer = stdout.writerStreaming(io_ctx, &buf);
-    writer.interface.writeAll("zgrep 0.1.0\n") catch {};
-    writer.interface.flush() catch {};
+    writer.interface.writeAll("zgrep 0.1.0\n") catch writeFailed();
+    writer.interface.flush() catch writeFailed();
 }
 
 pub fn main(init: std.process.Init) void {
@@ -1998,4 +1998,16 @@ pub fn main(init: std.process.Init) void {
     } else {
         std.process.exit(1);
     }
+}
+
+/// Report lost output, with the system's reason when there is one, and leave.
+fn writeFailed() noreturn {
+    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
+    const code = std.c._errno().*;
+    // A reader that has gone away ends a filter quietly.
+    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
+    const why = if (code != 0) std.mem.span(reason(code)) else "";
+    const parts = [_][]const u8{ "zgrep: write error", if (code != 0) ": " else "", why, "\n" };
+    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
+    std.c._exit(2);
 }

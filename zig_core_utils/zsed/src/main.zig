@@ -22,6 +22,7 @@
 //! Uses a simple but fast pattern matching engine.
 
 const std = @import("std");
+const cstat = @import("cstat");
 const libc = std.c;
 
 // mkstemp: atomically create a uniquely-named temp file with O_EXCL semantics
@@ -1306,11 +1307,29 @@ const OutputBuffer = struct {
         }
         if (data.len > self.buf.len) {
             // Data too large, write directly
-            _ = libc.write(self.fd, data.ptr, data.len);
+            self.emit(data);
             return;
         }
         @memcpy(self.buf[self.len..][0..data.len], data);
         self.len += data.len;
+    }
+
+    /// A failed write ends the program: for -i that is before the original file is
+    /// replaced, so it stays whole.
+    fn emit(self: *OutputBuffer, data: []const u8) void {
+        var rest = data;
+        while (rest.len > 0) {
+            const n = libc.write(self.fd, rest.ptr, rest.len);
+            if (n > 0) {
+                rest = rest[@intCast(n)..];
+            } else if (n == 0 or libc._errno().* != @as(c_int, @intFromEnum(libc.E.INTR))) {
+                if (libc._errno().* != @as(c_int, @intFromEnum(libc.E.PIPE))) {
+                    const m = "zsed: couldn't write output\n";
+                    _ = libc.write(libc.STDERR_FILENO, m, m.len);
+                }
+                std.process.exit(4);
+            }
+        }
     }
 
     fn writeLine(self: *OutputBuffer, data: []const u8) void {
@@ -1344,7 +1363,7 @@ const OutputBuffer = struct {
 
     fn flush(self: *OutputBuffer) void {
         if (self.len > 0) {
-            _ = libc.write(self.fd, &self.buf, self.len);
+            self.emit(self.buf[0..self.len]);
             self.len = 0;
         }
     }
@@ -1561,8 +1580,8 @@ fn processFile(
         tmp_path = try allocator.dupe(u8, std.mem.sliceTo(template, 0));
         // Preserve the original file's permission bits on the replacement, but
         // never copy the setuid/setgid/sticky bits onto a fresh file we own.
-        var st: libc.Stat = undefined;
-        if (libc.fstat(fd, &st) == 0) {
+        var st: cstat.Stat = undefined;
+        if (cstat.fstat(fd, &st) == 0) {
             _ = libc.fchmod(tmp_fd, @intCast(st.mode & 0o0777));
         }
         out.fd = tmp_fd;

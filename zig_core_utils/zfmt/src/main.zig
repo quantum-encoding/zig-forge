@@ -596,15 +596,15 @@ fn printHelp(io: Io) void {
         \\      --help                display this help and exit
         \\      --version             output version information and exit
         \\
-    ) catch {};
-    w.interface.flush() catch {};
+    ) catch writeFailed();
+    w.interface.flush() catch writeFailed();
 }
 
 fn printVersion(io: Io) void {
     var buf: [64]u8 = undefined;
     var w = Io.File.stdout().writerStreaming(io, &buf);
-    w.interface.writeAll("zfmt (zig-forge coreutils)\n") catch {};
-    w.interface.flush() catch {};
+    w.interface.writeAll("zfmt (zig-forge coreutils)\n") catch writeFailed();
+    w.interface.flush() catch writeFailed();
 }
 
 const Options = struct {
@@ -822,4 +822,16 @@ pub fn main(init: std.process.Init) void {
         std.process.exit(1);
     }
     if (!ok) std.process.exit(1);
+}
+
+/// Report lost output, with the system's reason when there is one, and leave.
+fn writeFailed() noreturn {
+    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
+    const code = std.c._errno().*;
+    // A reader that has gone away ends a filter quietly.
+    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
+    const why = if (code != 0) std.mem.span(reason(code)) else "";
+    const parts = [_][]const u8{ "zfmt: write error", if (code != 0) ": " else "", why, "\n" };
+    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
+    std.c._exit(1);
 }

@@ -13,6 +13,12 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         }),
     });
+    exe.root_module.addAnonymousImport("utmp", .{
+        .root_source_file = b.path("../lib/core/utmp.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
 
     b.installArtifact(exe);
 
@@ -43,4 +49,11 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run GNU-parity tests against the real gwho");
     test_step.dependOn(&run_tests.step);
+    // The tests compile parts of the program and need the same module.
+    for ([_]*std.Build.Module{ tests.root_module }) |m| m.addAnonymousImport("utmp", .{
+        .root_source_file = b.path("../lib/core/utmp.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
 }

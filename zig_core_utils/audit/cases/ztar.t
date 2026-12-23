@@ -1,6 +1,6 @@
 !setup
 mkdir -p d/sub e; printf 'hello\n' > d/a; printf 'bbb' > d/sub/b; ln -s a d/l; ln d/a d/h; chmod 600 d/sub/b; touch -d '2001-02-03 04:05:06' d/a d/sub/b d/sub d
-tar cf ref.tar d; tar czf ref.tgz d; tar cJf ref.txz d; tar --format=pax -cf pax.tar d; tar --format=ustar -cf us.tar d
+M='--mtime=2001-02-03 --sort=name'; tar $M -cf ref.tar d; tar $M -czf ref.tgz d; tar $M -cJf ref.txz d; tar $M --format=pax --pax-option=exthdr.name=%d/p/%f,delete=atime,delete=ctime -cf pax.tar d; tar $M --format=ustar -cf us.tar d
 !end
 $T cf o.tar d; tar tvf o.tar | sort; rm o.tar
 $T -cf o.tar d; mkdir x; tar xpf o.tar -C x; rm o.tar
@@ -60,3 +60,5 @@ $T cf o.tar d ./d/a; tar tf o.tar | sort; rm o.tar
 $T cf o.tar /etc/hostname; tar tf o.tar; rm o.tar
 cp d/a 'sp ace'; $T cf o.tar 'sp ace'; tar tf o.tar; rm o.tar
 $T df ref.tar
+[nostderr] chmod 000 d/a; $T cf o.tar d; echo $?; tar tf o.tar | sort; rm -f o.tar
+[root] mkdir m; mount -t tmpfs -o size=16k tmpfs m; head -c 100000 /dev/zero > d/big; $T cf m/o.tar d 2>/dev/null; echo $?; umount m

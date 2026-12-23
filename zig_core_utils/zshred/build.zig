@@ -13,6 +13,12 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         }),
     });
+    exe.root_module.addAnonymousImport("cstat", .{
+        .root_source_file = b.path("../lib/core/cstat.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
 
     b.installArtifact(exe);
 
@@ -35,4 +41,11 @@ pub fn build(b: *std.Build) void {
     const run_parity_tests = b.addRunArtifact(parity_tests);
     const test_step = b.step("test", "Run GNU-parity tests");
     test_step.dependOn(&run_parity_tests.step);
+    // The tests compile parts of the program and need the same module.
+    for ([_]*std.Build.Module{ parity_tests.root_module }) |m| m.addAnonymousImport("cstat", .{
+        .root_source_file = b.path("../lib/core/cstat.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
 }

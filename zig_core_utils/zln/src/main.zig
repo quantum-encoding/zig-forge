@@ -15,6 +15,7 @@
 //! - One-operand form `zln TARGET` creates ./TARGET_BASENAME like GNU ln.
 
 const std = @import("std");
+const cstat = @import("cstat");
 const builtin = @import("builtin");
 const libc = std.c;
 const Io = std.Io;
@@ -42,20 +43,20 @@ const Config = struct {
 };
 
 /// stat() following symlinks; null if the path cannot be resolved.
-fn statPath(path: [:0]const u8) ?libc.Stat {
-    var st: libc.Stat = undefined;
-    if (libc.fstatat(libc.AT.FDCWD, path.ptr, &st, 0) != 0) return null;
+fn statPath(path: [:0]const u8) ?cstat.Stat {
+    var st: cstat.Stat = undefined;
+    if (cstat.fstatat(libc.AT.FDCWD, path.ptr, &st, 0) != 0) return null;
     return st;
 }
 
 /// lstat(): stat of the path itself, never following a trailing symlink.
-fn lstatPath(path: [:0]const u8) ?libc.Stat {
-    var st: libc.Stat = undefined;
-    if (libc.fstatat(libc.AT.FDCWD, path.ptr, &st, libc.AT.SYMLINK_NOFOLLOW) != 0) return null;
+fn lstatPath(path: [:0]const u8) ?cstat.Stat {
+    var st: cstat.Stat = undefined;
+    if (cstat.fstatat(libc.AT.FDCWD, path.ptr, &st, libc.AT.SYMLINK_NOFOLLOW) != 0) return null;
     return st;
 }
 
-fn isDirStat(st: libc.Stat) bool {
+fn isDirStat(st: cstat.Stat) bool {
     return std.posix.S.ISDIR(st.mode);
 }
 

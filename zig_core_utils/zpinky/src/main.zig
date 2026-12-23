@@ -3,6 +3,7 @@
 //! Show user information for logged in users. Mirrors GNU coreutils `pinky`.
 
 const std = @import("std");
+const cstat = @import("cstat");
 const builtin = @import("builtin");
 const libc = std.c;
 
@@ -66,8 +67,8 @@ extern "c" fn localtime_r(timep: *const i64, result: *Tm) ?*Tm;
 extern "c" fn strftime(buf: [*]u8, maxsize: usize, format: [*:0]const u8, timeptr: *const Tm) usize;
 
 // fstatat(2) for terminal idle time (matches how GNU pinky stats /dev/<line>).
-const AT_FDCWD: c_int = -2;
-extern "c" fn fstatat(dirfd: c_int, path: [*:0]const u8, buf: *libc.Stat, flag: u32) c_int;
+const AT_FDCWD = std.c.AT.FDCWD;
+const fstatat = cstat.fstatat;
 
 // getpwnam(3) — the account database lookup GNU pinky uses (consults Directory
 // Services on macOS, not just /etc/passwd). macOS/BSD struct passwd layout.
@@ -334,9 +335,9 @@ fn getIdleSeconds(line: []const u8) i64 {
     if (line.len == 0) return 0;
     var path_buf: [64]u8 = undefined;
     const path = std.fmt.bufPrintSentinel(&path_buf, "/dev/{s}", .{line}, 0) catch return 0;
-    var st: libc.Stat = undefined;
+    var st: cstat.Stat = undefined;
     if (fstatat(AT_FDCWD, path.ptr, &st, 0) != 0) return 0;
-    const atime_s: i64 = @intCast(st.atimespec.sec);
+    const atime_s: i64 = @intCast(st.atim.sec);
     const now = time(null);
     const idle = now - atime_s;
     return if (idle < 0) 0 else idle;

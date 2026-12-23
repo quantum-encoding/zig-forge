@@ -119,3 +119,4 @@ ln -s f sl; $T -i s/foo/X/ sl; test -L sl; echo $?
 ln -s f sl; $T -i --follow-symlinks s/foo/X/ sl; test -L sl; echo $?
 chmod 444 f; $T -i s/foo/X/ f
 chmod 555 .; $T -i s/foo/X/ f; chmod 755 .
+[root] mkdir m; mount -t tmpfs -o size=64k tmpfs m; head -c 40000 /dev/zero | tr '\0' a > m/f; $T -i 's/a/aa/g' m/f 2>/dev/null; echo $?; tr -d a < m/f | wc -c; wc -c < m/f; umount m

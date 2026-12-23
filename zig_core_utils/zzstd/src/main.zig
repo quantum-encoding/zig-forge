@@ -22,7 +22,7 @@ extern "c" fn close(fd: c_int) c_int;
 const c_read = @extern(*const fn (c_int, [*]u8, usize) callconv(.c) isize, .{ .name = "read" });
 extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
 extern "c" fn unlink(path: [*:0]const u8) c_int;
-extern "c" fn __error() *c_int;
+const __error = std.c._errno;
 
 // Darwin (macOS) fcntl.h open(2) flag values.
 const O_RDONLY = 0x0000;

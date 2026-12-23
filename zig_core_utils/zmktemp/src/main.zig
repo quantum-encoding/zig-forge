@@ -9,7 +9,15 @@ const libc = std.c;
 
 const VERSION = "1.0.0";
 
-extern "c" fn arc4random_buf(buf: [*]u8, nbytes: usize) void;
+/// Fill from the kernel. A name that can be guessed is a security hole, so there is
+/// no falling back to anything weaker.
+fn arc4random_buf(buf: [*]u8, nbytes: usize) void {
+    if (@import("builtin").os.tag != .linux) return std.c.arc4random_buf(buf, nbytes);
+    if (std.c.getrandom(buf, nbytes, 0) == nbytes) return;
+    const m = "zmktemp: cannot get random bytes\n";
+    _ = std.c.write(2, m.ptr, m.len);
+    std.c._exit(1);
+}
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 
 const Config = struct {

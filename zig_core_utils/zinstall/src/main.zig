@@ -8,15 +8,16 @@
 //!        zinstall -d [OPTION]... DIRECTORY...
 
 const std = @import("std");
+const cstat = @import("cstat");
 const builtin = @import("builtin");
 
 const VERSION = "1.0.0";
 
 // Use the platform-correct `struct stat` layout from std, rather than a
 // hand-rolled Linux/x86_64 layout that reads garbage bytes on macOS/BSD.
-// std.c.Stat switches on the target OS and exposes .mode/.size/.uid/.gid
+// cstat.Stat switches on the target OS and exposes .mode/.size/.uid/.gid
 // plus .atime()/.mtime() helpers returning a timespec.
-const Stat = std.c.Stat;
+const Stat = cstat.Stat;
 
 // C functions
 extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
@@ -31,7 +32,7 @@ extern "c" fn unlink(path: [*:0]const u8) c_int;
 extern "c" fn rename(old: [*:0]const u8, new: [*:0]const u8) c_int;
 extern "c" fn getpwnam(name: [*:0]const u8) ?*const Passwd;
 extern "c" fn getgrnam(name: [*:0]const u8) ?*const Group;
-extern "c" fn stat(path: [*:0]const u8, buf: *Stat) c_int;
+const stat = cstat.stat;
 extern "c" fn getuid() c_uint;
 extern "c" fn getgid() c_uint;
 extern "c" fn utimensat(dirfd: c_int, pathname: [*:0]const u8, times: *const TimeSpec, flags: c_int) c_int;
@@ -635,6 +636,23 @@ fn copyFile(src: []const u8, dest: []const u8, mode: c_uint, owner: ?c_uint, gro
         writeStderr("zinstall: destination path too long\n", .{});
         return false;
     };
+
+    // The destination is removed before it is written, which must never happen to
+    // the source itself, whatever names lead to it.
+    {
+        var from: Stat = undefined;
+        var to: Stat = undefined;
+        if (stat(src_ptr, &from) == 0) {
+            if (cstat.isDir(from.mode)) {
+                writeStderr("zinstall: omitting directory '{s}'\n", .{src});
+                return false;
+            }
+            if (stat(dest_ptr, &to) == 0 and from.ino == to.ino and from.dev == to.dev) {
+                writeStderr("zinstall: '{s}' and '{s}' are the same file\n", .{ src, dest });
+                return false;
+            }
+        }
+    }
 
     // Check if compare flag is set
     if (compare) {
