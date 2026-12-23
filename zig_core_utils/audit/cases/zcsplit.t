@@ -191,3 +191,4 @@ $T f /5/-2 3 /5/; cat xx02
 $T f /5/-2 3 /4/; cat xx02
 $T --suppress-matched f 5 /6/; cat xx01
 $T --suppress-matched f 5 /5/; cat xx01
+$T f 5 >&- 2>&-; cat xx00

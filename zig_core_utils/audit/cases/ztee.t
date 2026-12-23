@@ -62,3 +62,4 @@ yes | head -c 1000000 | $T -p a | true; wc -c a; rm a
 (printf 'one\n'; sleep 0.3; printf 'two\n') | $T a
 yes | $T >(head -1 > h) > /dev/null; sleep 0.2; cat h
 yes | head -c 1000000 | $T -p >(true) | md5sum
+$T a < f >&- 2>&-; cat a

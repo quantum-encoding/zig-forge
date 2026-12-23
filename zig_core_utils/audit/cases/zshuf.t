@@ -92,3 +92,4 @@ yes | head -c 1000000 | $T > /dev/full
 $T -r -e a > /dev/full
 $T <&-
 $T f >&-
+$T -o out e >&-; cat out

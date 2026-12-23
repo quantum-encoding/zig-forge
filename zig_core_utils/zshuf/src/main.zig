@@ -66,6 +66,7 @@ const Lines = union(enum) {
 };
 
 fn run(args: []const []const u8) u8 {
+    core.text.guardStandard();
     var echo = false;
     var range: ?struct { lo: u64, n: u64 } = null;
     var count: u64 = max;

@@ -74,6 +74,7 @@ var quiet = false;
 var elide = false;
 
 fn run(args: []const []const u8) u8 {
+    core.text.guardStandard();
     var p: P = .init(args, &options);
     while (p.next()) |o| switch (o.id) {
         .format => format = .parse(o.value.?),

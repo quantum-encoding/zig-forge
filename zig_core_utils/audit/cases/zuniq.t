@@ -138,3 +138,4 @@ $T < d
 $T g +2
 $T -- +2 g
 $T +2x g
+$T f out >&-; cat out

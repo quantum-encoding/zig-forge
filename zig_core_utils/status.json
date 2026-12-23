@@ -673,8 +673,8 @@
    "tests_macos": "1/1 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 185,
-     "pass": 183,
+     "cases": 186,
+     "pass": 184,
      "stderr_only": 2,
      "fail": 0,
      "unrepeatable": 0,
@@ -2789,8 +2789,8 @@
    "tests_macos": "8/8 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 108,
-     "pass": 107,
+     "cases": 109,
+     "pass": 108,
      "stderr_only": 1,
      "fail": 0,
      "unrepeatable": 0,
@@ -3284,8 +3284,8 @@
    "tests_macos": "16/16 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 91,
-     "pass": 91,
+     "cases": 92,
+     "pass": 92,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -3388,8 +3388,8 @@
    "tests_macos": "1/1 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 197,
-     "pass": 193,
+     "cases": 198,
+     "pass": 194,
      "stderr_only": 2,
      "fail": 2,
      "unrepeatable": 0,
@@ -3684,9 +3684,9 @@
    "tests_macos": "2/2 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 75,
+     "cases": 76,
      "pass": 71,
-     "stderr_only": 4,
+     "stderr_only": 5,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -3723,9 +3723,9 @@
     "x86_64": {
      "cases": 175,
      "pass": 171,
-     "stderr_only": 3,
+     "stderr_only": 4,
      "fail": 0,
-     "unrepeatable": 1,
+     "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
@@ -3803,10 +3803,10 @@
    "tests_macos": "15/15 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 61,
-     "pass": 58,
+     "cases": 62,
+     "pass": 60,
      "stderr_only": 2,
-     "fail": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -4262,8 +4262,8 @@
    "tests_macos": "5/5 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 132,
-     "pass": 130,
+     "cases": 133,
+     "pass": 131,
      "stderr_only": 2,
      "fail": 0,
      "unrepeatable": 0,
