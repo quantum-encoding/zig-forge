@@ -12,8 +12,10 @@ The replay ran in groups by id prefix. The first pass caught 299 of 307. The eig
 others showed two missing tests, three missing assertions or inputs, and three entries
 aimed at the wrong test or at unused code. Those were corrected and their seven
 groups (`CF-`, `GE-`, `RE-`, `N11-`, `X-`, `BATCH-`, `ENG-`) replayed in full.
+`BATCH-queue` then depended on thread timing, so its edit now sleeps between the read
+and the write.
 
-**Result: 306 of 307 mutations went red as expected.**
+**Result: 307 of 307 mutations went red as expected.**
 
 Replay: `zig run tools/mutate.zig -- <zig> <cache-dir> [record.md] [file.json | id-prefix]`
 from `programs/http_sentinel`.
@@ -88,7 +90,7 @@ from `programs/http_sentinel`.
 
 ## `tests/mutations/retry.json` — connections, deadlines, retry, pool, engine, batch runner
 
-77 of 78 red; clean tree green.
+78 of 78 red; clean tree green.
 
 | id | finding | mutated file | step | expected failure | result |
 |---|---|---|---|---|---|
@@ -165,7 +167,7 @@ from `programs/http_sentinel`.
 | BATCH-billed | B | `src/batch/executor.zig` | unit | repeats a request the provider refused | red |
 | BATCH-5xx | B | `src/batch/executor.zig` | unit | repeats a request the provider refused | red |
 | BATCH-timeout | B | `src/batch/executor.zig` | unit | BatchExecutor: timeout_ms bounds a request | red |
-| BATCH-queue | B | `src/batch/executor.zig` | unit | every request ends as one result | survived |
+| BATCH-queue | B | `src/batch/executor.zig` | unit | every request ends as one result | red |
 | CSV-quoted-newline | B | `src/batch/csv_parser.zig` | unit | quoted line breaks stay in the field | red |
 | CSV-row-id | B | `src/batch/csv_parser.zig` | unit | ids are record positions | red |
 | CSV-nan | B | `src/batch/csv_parser.zig` | unit | ids are record positions | red |

@@ -588,7 +588,7 @@
     "finding": "B",
     "file": "src/batch/executor.zig",
     "find": "const i = self.next.fetchAdd(1, .monotonic);",
-    "replace": "const i = self.next.load(.monotonic);\n            std.Thread.yield() catch {};\n            self.next.store(i + 1, .monotonic);",
+    "replace": "const i = self.next.load(.monotonic);\n            try self.io.sleep(.fromMilliseconds(50), .awake);\n            self.next.store(i + 1, .monotonic);",
     "expect": "every request ends as one result"
   },
   {
