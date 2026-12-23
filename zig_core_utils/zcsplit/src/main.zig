@@ -1,481 +1,510 @@
+//! zcsplit - split a file at line numbers and patterns, as GNU csplit does.
+
 const std = @import("std");
-const libc = std.c;
+const core = @import("core");
+const sys = core.sys;
+const text = core.text;
+const proc = core.proc;
 
-const Pattern = struct {
-    kind: enum { line_number, regex, skip_regex, repeat },
-    value: union {
-        line_num: usize,
-        regex: struct { pattern: []const u8, offset: i32 },
-        repeat_count: ?usize, // null means infinite
-    },
-    arg: []const u8 = "", // original CLI token, for GNU-style diagnostics
+pub const std_options = core.std_options;
+
+const help =
+    \\Usage: zcsplit [OPTION]... FILE PATTERN...
+    \\Output pieces of FILE separated by PATTERN(s) to files 'xx00', 'xx01', ...,
+    \\and output byte counts of each piece to standard output.
+    \\
+    \\Read standard input if FILE is -
+    \\
+    \\  -b, --suffix-format=FORMAT  use sprintf FORMAT instead of %02d
+    \\  -f, --prefix=PREFIX        use PREFIX instead of 'xx'
+    \\  -k, --keep-files           do not remove output files on errors
+    \\      --suppress-matched     suppress the lines matching PATTERN
+    \\  -n, --digits=DIGITS        use specified number of digits instead of 2
+    \\  -s, -q, --quiet, --silent  do not print counts of output file sizes
+    \\  -z, --elide-empty-files    suppress empty output files
+    \\      --help                 display this help and exit
+    \\      --version              output version information and exit
+    \\
+    \\Each PATTERN may be:
+    \\  INTEGER            copy up to but not including specified line number
+    \\  /REGEXP/[OFFSET]   copy up to but not including a matching line
+    \\  %REGEXP%[OFFSET]   skip to, but not including a matching line
+    \\  {INTEGER}          repeat the previous pattern specified number of times
+    \\  {*}                repeat the previous pattern as many times as possible
+    \\
+    \\A line OFFSET is an integer optionally preceded by '+' or '-'
+    \\
+;
+
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zcsplit", help, run);
+}
+
+const O = enum { format, prefix, keep, suppress, digits, quiet, elide, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .format, .s = 'b', .l = "suffix-format", .arg = .required },
+    .{ .id = .prefix, .s = 'f', .l = "prefix", .arg = .required },
+    .{ .id = .keep, .s = 'k', .l = "keep-files" },
+    .{ .id = .suppress, .l = "suppress-matched" },
+    .{ .id = .digits, .s = 'n', .l = "digits", .arg = .required },
+    .{ .id = .quiet, .s = 's', .l = "silent" },
+    .{ .id = .quiet, .s = 'q', .l = "quiet" },
+    .{ .id = .elide, .s = 'z', .l = "elide-empty-files" },
+    .{ .id = .help, .l = "help" },
+    .{ .id = .version, .l = "version" },
 };
 
-const OutputBuffer = struct {
-    buf: [4096]u8 = undefined,
-    pos: usize = 0,
-
-    fn write(self: *OutputBuffer, data: []const u8) void {
-        for (data) |c| self.writeByte(c);
-    }
-
-    fn writeByte(self: *OutputBuffer, c: u8) void {
-        self.buf[self.pos] = c;
-        self.pos += 1;
-        if (self.pos == self.buf.len) self.flush();
-    }
-
-    fn flush(self: *OutputBuffer) void {
-        if (self.pos > 0) {
-            writeAll(libc.STDOUT_FILENO, self.buf[0..self.pos]) catch {};
-            self.pos = 0;
-        }
-    }
-
-    fn print(self: *OutputBuffer, comptime fmt: []const u8, args: anytype) void {
-        var tmp: [64]u8 = undefined;
-        const s = std.fmt.bufPrint(&tmp, fmt, args) catch return;
-        self.write(s);
-    }
+const Point = struct {
+    arg: []const u8,
+    at: union(enum) { line: u64, regex: *core.regex.Regex },
+    /// Drop the lines before the match.
+    skip: bool = false,
+    offset: i64 = 0,
+    repeat: u64 = 0,
+    for_ever: bool = false,
 };
 
-fn simpleMatch(line: []const u8, pattern: []const u8) bool {
-    // Simple substring match (not full regex)
-    if (pattern.len == 0) return true;
-    if (pattern.len > line.len) return false;
+var prefix: []const u8 = "xx";
+var format: ?Format = null;
+var digits: u64 = 2;
+var keep = false;
+var suppress = false;
+var quiet = false;
+var elide = false;
 
-    // Check for anchors
-    var pat = pattern;
-    var must_start = false;
-    var must_end = false;
-
-    if (pat.len > 0 and pat[0] == '^') {
-        must_start = true;
-        pat = pat[1..];
-    }
-    if (pat.len > 0 and pat[pat.len - 1] == '$') {
-        must_end = true;
-        pat = pat[0 .. pat.len - 1];
-    }
-
-    if (must_start and must_end) {
-        return std.mem.eql(u8, line, pat);
-    } else if (must_start) {
-        return std.mem.startsWith(u8, line, pat);
-    } else if (must_end) {
-        return std.mem.endsWith(u8, line, pat);
-    } else {
-        return std.mem.indexOf(u8, line, pat) != null;
-    }
-}
-
-// Write the whole slice, retrying on short writes; error on failure. Fixes
-// silent truncation / wrong byte counts on ENOSPC or interrupted writes.
-fn writeAll(fd: c_int, data: []const u8) !void {
-    var off: usize = 0;
-    while (off < data.len) {
-        const n = libc.write(fd, data.ptr + off, data.len - off);
-        if (n < 0) return error.WriteFailed;
-        if (n == 0) return error.WriteFailed;
-        off += @intCast(n);
-    }
-}
-
-// Build the sentinel-terminated output filename on the heap. No fixed buffer,
-// so large -n/--digits values or long -f/--prefix strings cannot overflow.
-fn makeFilename(allocator: std.mem.Allocator, prefix: []const u8, file_num: usize, digits: usize) ![:0]u8 {
-    var num_buf: [20]u8 = undefined;
-    const num_str = std.fmt.bufPrint(&num_buf, "{d}", .{file_num}) catch "0";
-    const width = @max(digits, num_str.len);
-    const name = try allocator.allocSentinel(u8, prefix.len + width, 0);
-    @memcpy(name[0..prefix.len], prefix);
-    const pad = width - num_str.len;
-    for (0..pad) |i| name[prefix.len + i] = '0';
-    @memcpy(name[prefix.len + pad ..][0..num_str.len], num_str);
-    return name;
-}
-
-fn writeFile(
-    allocator: std.mem.Allocator,
-    prefix: []const u8,
-    file_num: usize,
-    digits: usize,
-    lines: []const []const u8,
-    silent: bool,
-    out: *OutputBuffer,
-    created: *std.ArrayListUnmanaged([:0]u8),
-) !usize {
-    const name = try makeFilename(allocator, prefix, file_num, digits);
-    try created.append(allocator, name);
-
-    // Open file for writing. On failure the caller (writeOrFail) reports and
-    // aborts; the just-appended name stays in `created` so it gets cleaned up.
-    const fd = libc.open(name.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, @as(libc.mode_t, 0o644));
-    if (fd < 0) return error.OpenFailed;
-    defer _ = libc.close(fd);
-
-    var total_bytes: usize = 0;
-    for (lines) |line| {
-        try writeAll(fd, line);
-        try writeAll(fd, "\n");
-        total_bytes += line.len + 1;
-    }
-
-    if (!silent) {
-        out.print("{d}\n", .{total_bytes});
-    }
-
-    return total_bytes;
-}
-
-fn readFile(path: []const u8, allocator: std.mem.Allocator) ![]const u8 {
-    const is_stdin = std.mem.eql(u8, path, "-");
-
-    var fd: c_int = undefined;
-    if (is_stdin) {
-        fd = libc.STDIN_FILENO;
-    } else {
-        var path_buf: [4096]u8 = undefined;
-        if (path.len >= path_buf.len) return error.NameTooLong;
-        @memcpy(path_buf[0..path.len], path);
-        path_buf[path.len] = 0;
-        const path_z: [*:0]const u8 = @ptrCast(&path_buf);
-
-        fd = libc.open(path_z, .{ .ACCMODE = .RDONLY }, @as(libc.mode_t, 0));
-        if (fd < 0) return error.OpenFailed;
-    }
-    defer if (!is_stdin) {
-        _ = libc.close(fd);
+fn run(args: []const []const u8) u8 {
+    var p: P = .init(args, &options);
+    while (p.next()) |o| switch (o.id) {
+        .format => format = .parse(o.value.?),
+        .prefix => prefix = o.value.?,
+        .keep => keep = true,
+        .suppress => suppress = true,
+        .digits => digits = switch (text.number(o.value.?)) {
+            .value => |v| if (v <= std.math.maxInt(i32)) v else badNumber(o.value.?),
+            else => badNumber(o.value.?),
+        },
+        .quiet => quiet = true,
+        .elide => elide = true,
+        .help => core.help(),
+        .version => core.version(),
     };
+    const operands = p.operands.items;
+    if (operands.len == 0) core.usageErr(1, "missing operand", .{});
+    if (operands.len == 1) core.usageErr(1, "missing operand after {f}", .{core.q(args[args.len - 1])});
+    const fd = if (std.mem.eql(u8, operands[0], "-")) 0 else sys.open(operands[0], .{}) catch |e|
+        core.dieErr(1, e, "cannot open {f} for reading", .{core.qa(operands[0])});
+    const points = parsePoints(operands[1..]);
 
-    var content = std.ArrayListUnmanaged(u8).empty;
-    var buf: [4096]u8 = undefined;
-
-    while (true) {
-        const n = libc.read(fd, &buf, buf.len);
-        if (n <= 0) break;
-        try content.appendSlice(allocator, buf[0..@intCast(n)]);
+    for ([_]u8{ proc.sig("HUP"), proc.sig("INT"), proc.sig("QUIT"), proc.sig("TERM") }) |s| {
+        if (!sys.isIgnored(s)) sys.onSignal(s, .{ .call = interrupted }) catch {};
     }
-
-    return content.toOwnedSlice(allocator);
+    in = .{ .fd = fd };
+    for (points) |x| {
+        var n: u64 = 0;
+        while (x.for_ever or n <= x.repeat) : (n += 1) {
+            const more = switch (x.at) {
+                .line => |l| toLine(x, l, n),
+                .regex => |r| toMatch(x, r, n),
+            };
+            if (!more) return 0;
+        }
+    }
+    create();
+    rest();
+    finish();
+    return 0;
 }
 
-fn parsePattern(arg: []const u8) ?Pattern {
-    if (arg.len == 0) return null;
+fn badNumber(v: []const u8) noreturn {
+    core.die(1, "invalid number: {f}", .{core.q(v)});
+}
 
-    // {N} or {*} repeat pattern
-    if (arg[0] == '{' and arg[arg.len - 1] == '}') {
-        const inner = arg[1 .. arg.len - 1];
-        if (std.mem.eql(u8, inner, "*")) {
-            return Pattern{ .kind = .repeat, .value = .{ .repeat_count = null }, .arg = arg };
+// ── Patterns ────────────────────────────────────────────────────────────────
+
+fn parsePoints(args: []const []const u8) []const Point {
+    var o: std.ArrayListUnmanaged(Point) = .empty;
+    var last: u64 = 0;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        var x: Point = undefined;
+        if (a.len > 0 and (a[0] == '/' or a[0] == '%')) {
+            x = parseRegex(a);
+        } else {
+            const n = switch (text.number(a)) {
+                .value => |v| v,
+                else => core.die(1, "{f}: invalid pattern", .{core.q(a)}),
+            };
+            if (n == 0) core.die(1, "{s}: line number must be greater than zero", .{a});
+            if (n < last) core.die(1, "line number {f} is smaller than preceding line number, {d}", .{ core.q(a), last });
+            if (n == last) core.warn("warning: line number {f} is the same as preceding line number", .{core.q(a)});
+            last = n;
+            x = .{ .arg = a, .at = .{ .line = n } };
         }
-        if (std.fmt.parseInt(usize, inner, 10)) |n| {
-            return Pattern{ .kind = .repeat, .value = .{ .repeat_count = n }, .arg = arg };
-        } else |_| {}
-        return null;
+        if (i + 1 < args.len and args[i + 1].len > 0 and args[i + 1][0] == '{') {
+            i += 1;
+            parseRepeat(&x, args[i]);
+        }
+        o.append(core.arena, x) catch core.oom();
     }
+    return o.items;
+}
 
-    // /REGEXP/[OFFSET] - split at match
-    if (arg[0] == '/') {
-        if (std.mem.lastIndexOf(u8, arg[1..], "/")) |end| {
-            const pattern = arg[1 .. end + 1];
-            var offset: i32 = 0;
-            if (end + 2 < arg.len) {
-                const offset_str = arg[end + 2 ..];
-                offset = std.fmt.parseInt(i32, offset_str, 10) catch 0;
+fn parseRegex(a: []const u8) Point {
+    const end = std.mem.lastIndexOfScalar(u8, a, a[0]).?;
+    if (end == 0) core.die(1, "{s}: closing delimiter '{c}' missing", .{ a, a[0] });
+    const r = &core.alloc(core.regex.Regex, 1)[0];
+    r.* = core.regex.Regex.compile(core.arena, a[1..end], .{ .utf8 = core.utf8 }) catch |e|
+        core.die(1, "{f}: invalid regular expression: {s}", .{ core.q(a), core.regex.message(e) });
+    var x: Point = .{ .arg = a, .at = .{ .regex = r }, .skip = a[0] == '%' };
+    const t = a[end + 1 ..];
+    if (t.len > 0) x.offset = std.fmt.parseInt(i64, t, 10) catch core.die(1, "{f}: integer expected after delimiter", .{core.q(a)});
+    return x;
+}
+
+fn parseRepeat(x: *Point, a: []const u8) void {
+    if (a[a.len - 1] != '}') core.die(1, "{f}: '}}' is required in repeat count", .{core.q(a)});
+    const v = a[1 .. a.len - 1];
+    if (std.mem.eql(u8, v, "*")) {
+        x.for_ever = true;
+        return;
+    }
+    x.repeat = switch (text.number(v)) {
+        .value => |n| n,
+        else => core.die(1, "{f}}}: integer required between '{{' and '}}'", .{core.q(a[0 .. a.len - 1])}),
+    };
+}
+
+/// One printf conversion for an unsigned number, with text around it.
+const Format = struct {
+    before: []const u8 = "",
+    after: []const u8 = "",
+    left: bool = false,
+    zeros: bool = false,
+    alt: bool = false,
+    width: usize = 0,
+    precision: ?usize = null,
+    letter: u8 = 'd',
+
+    fn parse(s: []const u8) Format {
+        var f: Format = .{};
+        var found = false;
+        var t: std.ArrayListUnmanaged(u8) = .empty;
+        var i: usize = 0;
+        while (i < s.len) : (i += 1) {
+            if (s[i] != '%') {
+                t.append(core.arena, s[i]) catch core.oom();
+                continue;
             }
-            return Pattern{ .kind = .regex, .value = .{ .regex = .{ .pattern = pattern, .offset = offset } }, .arg = arg };
-        }
-    }
-
-    // %REGEXP%[OFFSET] - skip to match
-    if (arg[0] == '%') {
-        if (std.mem.lastIndexOf(u8, arg[1..], "%")) |end| {
-            const pattern = arg[1 .. end + 1];
-            var offset: i32 = 0;
-            if (end + 2 < arg.len) {
-                const offset_str = arg[end + 2 ..];
-                offset = std.fmt.parseInt(i32, offset_str, 10) catch 0;
+            if (i + 1 < s.len and s[i + 1] == '%') {
+                i += 1;
+                t.append(core.arena, '%') catch core.oom();
+                continue;
             }
-            return Pattern{ .kind = .skip_regex, .value = .{ .regex = .{ .pattern = pattern, .offset = offset } }, .arg = arg };
+            if (found) core.die(1, "too many % conversion specifications in suffix", .{});
+            found = true;
+            i += 1;
+            var grouped = false;
+            while (i < s.len) : (i += 1) switch (s[i]) {
+                '-' => f.left = true,
+                '0' => f.zeros = true,
+                '\'' => grouped = true,
+                '#' => f.alt = true,
+                else => break,
+            };
+            f.width = number(s, &i);
+            if (i < s.len and s[i] == '.') {
+                i += 1;
+                f.precision = number(s, &i);
+            }
+            if (i == s.len) core.die(1, "missing conversion specifier in suffix", .{});
+            f.letter = s[i];
+            switch (s[i]) {
+                'd', 'i', 'u' => if (f.alt) badFlag('#', s[i]),
+                'o', 'x', 'X' => if (grouped) badFlag('\'', s[i]),
+                else => |c| if (c >= ' ' and c < 0x7f)
+                    core.die(1, "invalid conversion specifier in suffix: {c}", .{c})
+                else
+                    core.die(1, "invalid conversion specifier in suffix: \\{o:0>3}", .{c}),
+            }
+            f.before = t.items;
+            t = .empty;
+        }
+        if (!found) core.die(1, "missing % conversion specification in suffix", .{});
+        f.after = t.items;
+        return f;
+    }
+
+    fn number(s: []const u8, i: *usize) usize {
+        var n: usize = 0;
+        while (i.* < s.len and std.ascii.isDigit(s[i.*])) : (i.* += 1) n = @min(n * 10 + (s[i.*] - '0'), 1 << 20);
+        return n;
+    }
+
+    fn badFlag(flag: u8, letter: u8) noreturn {
+        core.die(1, "invalid flags in conversion specification: %{c}{c}", .{ flag, letter });
+    }
+
+    fn put(f: Format, o: *std.ArrayListUnmanaged(u8), n: u64) void {
+        var b: [32]u8 = undefined;
+        const s = switch (f.letter) {
+            'o' => std.fmt.bufPrint(&b, "{o}", .{n}),
+            'x' => std.fmt.bufPrint(&b, "{x}", .{n}),
+            'X' => std.fmt.bufPrint(&b, "{X}", .{n}),
+            else => std.fmt.bufPrint(&b, "{d}", .{n}),
+        } catch unreachable;
+        const num = if (f.precision == 0 and n == 0) "" else s;
+        const head: []const u8 = if (!f.alt or n == 0) "" else switch (f.letter) {
+            'x' => "0x",
+            'X' => "0X",
+            else => "",
+        };
+        var zeros = (f.precision orelse 0) -| num.len;
+        if (f.alt and f.letter == 'o' and zeros == 0 and (num.len == 0 or num[0] != '0')) zeros = 1;
+        var pad = f.width -| (head.len + zeros + num.len);
+        if (f.zeros and !f.left and f.precision == null) {
+            zeros += pad;
+            pad = 0;
+        }
+        const a = core.arena;
+        o.appendSlice(a, f.before) catch core.oom();
+        if (!f.left) o.appendNTimes(a, ' ', pad) catch core.oom();
+        o.appendSlice(a, head) catch core.oom();
+        o.appendNTimes(a, '0', zeros) catch core.oom();
+        o.appendSlice(a, num) catch core.oom();
+        if (f.left) o.appendNTimes(a, ' ', pad) catch core.oom();
+        o.appendSlice(a, f.after) catch core.oom();
+    }
+};
+
+// ── Input ───────────────────────────────────────────────────────────────────
+
+/// The input as numbered lines. Lines that have been looked at stay until taken.
+const Input = struct {
+    fd: sys.fd_t,
+    buf: []u8 = &.{},
+    /// Bytes start..end are in `buf`; the lines in `ends` cover start..seen.
+    start: usize = 0,
+    seen: usize = 0,
+    end: usize = 0,
+    eof: bool = false,
+    /// Number of the first line not taken.
+    first: u64 = 1,
+    /// Lengths of the lines looked at; those before `head` have been taken.
+    lengths: std.ArrayListUnmanaged(usize) = .empty,
+    head: usize = 0,
+
+    fn waiting(x: *const Input) usize {
+        return x.lengths.items.len - x.head;
+    }
+
+    /// Look at one more line.
+    fn more(x: *Input) ?[]const u8 {
+        var scanned = x.seen;
+        while (true) {
+            const nl = std.mem.indexOfScalarPos(u8, x.buf[0..x.end], scanned, '\n');
+            if (nl != null or (x.eof and x.end > x.seen)) {
+                const to = if (nl) |i| i + 1 else x.end;
+                const line = x.buf[x.seen..to];
+                x.lengths.append(core.arena, line.len) catch core.oom();
+                x.seen = to;
+                return line;
+            }
+            if (x.eof) return null;
+            const seen = x.seen - x.start;
+            if (x.start > 0) {
+                std.mem.copyForwards(u8, x.buf[0 .. x.end - x.start], x.buf[x.start..x.end]);
+                x.end -= x.start;
+                x.start = 0;
+                x.seen = seen;
+            }
+            scanned = x.end;
+            if (x.end == x.buf.len) {
+                const bigger = core.alloc(u8, @max(131072, x.buf.len * 2));
+                @memcpy(bigger[0..x.end], x.buf[0..x.end]);
+                x.buf = bigger;
+            }
+            const n = sys.read(x.fd, x.buf[x.end..]) catch |e| {
+                core.fail(e, "read error", .{});
+                fatal();
+            };
+            x.eof = n == 0;
+            x.end += n;
         }
     }
 
-    // Line number
-    if (std.fmt.parseInt(usize, arg, 10)) |n| {
-        return Pattern{ .kind = .line_number, .value = .{ .line_num = n }, .arg = arg };
-    } else |_| {}
+    /// Take the first line.
+    fn take(x: *Input) ?[]const u8 {
+        if (x.waiting() == 0) _ = x.more() orelse return null;
+        const len = x.lengths.items[x.head];
+        x.head += 1;
+        if (x.head == x.lengths.items.len) {
+            x.lengths.clearRetainingCapacity();
+            x.head = 0;
+        } else if (x.head >= 65536 and x.head * 2 > x.lengths.items.len) {
+            const left = x.waiting();
+            std.mem.copyForwards(usize, x.lengths.items[0..left], x.lengths.items[x.head..]);
+            x.lengths.shrinkRetainingCapacity(left);
+            x.head = 0;
+        }
+        const line = x.buf[x.start..][0..len];
+        x.start += len;
+        x.first += 1;
+        return line;
+    }
 
+    fn atEnd(x: *Input) bool {
+        return x.waiting() == 0 and x.more() == null;
+    }
+};
+
+var in: Input = undefined;
+/// The last line a pattern was compared with, or that was passed by number.
+var current: u64 = 0;
+
+/// Copy up to a line number. False ends the program with success.
+fn toLine(x: Point, line: u64, n: u64) bool {
+    create();
+    const to = std.math.mul(u64, line, n + 1) catch std.math.maxInt(u64);
+    if (suppress and in.atEnd()) outOfRange(x, n);
+    while (in.first < to) save(in.take() orelse outOfRange(x, n));
+    finish();
+    if (suppress) _ = in.take();
+    current = @max(current, in.first - 1);
+    if (!suppress and in.atEnd()) outOfRange(x, n);
+    return true;
+}
+
+fn outOfRange(x: Point, n: u64) noreturn {
+    if (n == 0) core.warn("{f}: line number out of range", .{core.q(x.arg)}) else core.warn("{f}: line number out of range on repetition {d}", .{ core.q(x.arg), n });
+    fatal();
+}
+
+/// Copy or skip up to a match. False ends the program with success.
+fn toMatch(x: Point, r: *core.regex.Regex, n: u64) bool {
+    if (!x.skip) create();
+    // Lines that a negative offset may still put in the next piece are held back.
+    const back: u64 = if (x.offset < 0) @abs(x.offset) else 0;
+    while (true) {
+        current += 1;
+        const line = lineAt(current);
+        const l = line orelse {
+            if (!x.for_ever) {
+                if (n == 0) core.warn("{f}: match not found", .{core.q(x.arg)}) else core.warn("{f}: match not found on repetition {d}", .{ core.q(x.arg), n });
+            }
+            if (!x.skip) {
+                rest();
+                finish();
+            }
+            if (x.for_ever) return false;
+            fatal();
+        };
+        if (r.matches(if (l.len > 0 and l[l.len - 1] == '\n') l[0 .. l.len - 1] else l)) break;
+        while (in.first + back <= current) pass(x, in.take().?);
+    }
+    const to = @as(i128, current) + x.offset;
+    if (in.first > to) {
+        core.warn("{f}: line number out of range", .{core.q(x.arg)});
+        fatal();
+    }
+    while (in.first < to) pass(x, in.take() orelse {
+        core.warn("{f}: line number out of range", .{core.q(x.arg)});
+        fatal();
+    });
+    if (!x.skip) finish();
+    if (x.offset > 0) current = @intCast(to);
+    if (suppress) _ = in.take();
+    return true;
+}
+
+/// Look at a line by number, which is not before the first one left.
+fn lineAt(n: u64) ?[]const u8 {
+    var at = in.start;
+    for (0..in.waiting()) |i| {
+        const len = in.lengths.items[in.head + i];
+        if (in.first + i == n) return in.buf[at..][0..len];
+        at += len;
+    }
+    while (in.more()) |l| if (in.first + in.waiting() - 1 == n) return l;
     return null;
 }
 
-// Remove output files created so far (GNU deletes them on error unless -k).
-fn cleanup(created: []const [:0]u8, keep: bool) void {
+fn pass(x: Point, line: []const u8) void {
+    if (!x.skip) save(line);
+}
+
+fn rest() void {
+    while (in.take()) |l| save(l);
+}
+
+// ── Output ──────────────────────────────────────────────────────────────────
+
+var out: ?core.Out = null;
+var out_buf: [65536]u8 = undefined;
+/// Files made so far, for removing them. Read by the signal handler.
+var made: std.ArrayListUnmanaged([:0]const u8) = .empty;
+
+fn create() void {
+    var name: std.ArrayListUnmanaged(u8) = .empty;
+    name.appendSlice(core.arena, prefix) catch core.oom();
+    const f: Format = format orelse .{ .zeros = true, .width = @intCast(digits) };
+    f.put(&name, made.items.len);
+    const z = core.dupeZ(name.items);
+    const fd = sys.open(z, .{ .mode = .w, .create = true, .trunc = true }) catch |e| {
+        core.fail(e, "{f}", .{core.qf(z)});
+        fatal();
+    };
+    made.append(core.arena, z) catch core.oom();
+    out = .init(fd, &out_buf);
+}
+
+fn save(line: []const u8) void {
+    const o = &out.?;
+    o.write(line);
+    if (o.failed()) writeFailed(o.err.?);
+}
+
+fn writeFailed(e: sys.Error) noreturn {
+    core.fail(e, "write error for {f}", .{core.qa(made.items[made.items.len - 1])});
+    out = null;
+    fatal();
+}
+
+/// Close the file being written and print its size.
+fn finish() void {
+    if (out == null) return;
+    const o = &out.?;
+    o.flush();
+    const size = o.sent;
+    const failed: ?sys.Error = o.err orelse if (sys.closeChecked(o.fd)) null else |e| e;
+    if (failed) |e| {
+        core.fail(e, "{f}", .{core.qf(made.items[made.items.len - 1])});
+        out = null;
+        fatal();
+    }
+    out = null;
+    if (size == 0 and elide) {
+        const name = made.pop().?;
+        sys.unlinkAt(sys.cwd, name) catch |e| if (e != error.ENOENT) core.fail(e, "{f}", .{core.qf(name)});
+    } else if (!quiet) core.out.print("{d}\n", .{size});
+}
+
+/// Leave after an error, without the files made unless they are wanted.
+fn fatal() noreturn {
+    finish();
+    removeAll();
+    core.exit(1);
+}
+
+fn removeAll() void {
     if (keep) return;
-    for (created) |name| _ = libc.unlink(name.ptr);
+    for (made.items) |n| sys.unlinkAt(sys.cwd, n) catch {};
 }
 
-// Emit a GNU-style diagnostic naming the offending argument, delete created
-// output files, and exit 1 — matching `csplit` on match-not-found / range errors.
-fn fail(created: []const [:0]u8, keep: bool, arg: []const u8, reason: []const u8) noreturn {
-    cleanup(created, keep);
-    var b: [1024]u8 = undefined;
-    const m = std.fmt.bufPrint(&b, "zcsplit: '{s}': {s}\n", .{ arg, reason }) catch "zcsplit: error\n";
-    _ = libc.write(libc.STDERR_FILENO, m.ptr, m.len);
-    std.process.exit(1);
-}
-
-// writeFile wrapper: a write/open failure (e.g. ENOSPC) aborts with exit 1 and
-// deletes partial output, instead of silently truncating with a wrong byte count.
-fn writeOrFail(
-    allocator: std.mem.Allocator,
-    prefix: []const u8,
-    file_num: usize,
-    digits: usize,
-    lines: []const []const u8,
-    silent: bool,
-    out: *OutputBuffer,
-    created: *std.ArrayListUnmanaged([:0]u8),
-    keep_files: bool,
-) void {
-    _ = writeFile(allocator, prefix, file_num, digits, lines, silent, out, created) catch {
-        out.flush();
-        cleanup(created.items, keep_files);
-        const msg = "zcsplit: cannot create output file\n";
-        _ = libc.write(libc.STDERR_FILENO, msg.ptr, msg.len);
-        std.process.exit(1);
-    };
-}
-
-pub fn main(init: std.process.Init) !void {
-    const allocator = init.gpa;
-
-    var args = std.process.Args.Iterator.init(init.minimal.args);
-    _ = args.next();
-
-    var prefix: []const u8 = "xx";
-    var digits: usize = 2;
-    var silent = false;
-    var elide_empty = false;
-    var keep_files = false;
-    var input_file: ?[]const u8 = null;
-    var patterns = std.ArrayListUnmanaged(Pattern).empty;
-    defer patterns.deinit(allocator);
-
-    while (args.next()) |arg| {
-        if (std.mem.eql(u8, arg, "--help")) {
-            const help =
-                \\Usage: zcsplit [OPTION]... FILE PATTERN...
-                \\Output pieces of FILE separated by PATTERN(s) to files 'xx00', 'xx01', ...
-                \\
-                \\  -f, --prefix=PREFIX   use PREFIX instead of 'xx'
-                \\  -k, --keep-files      do not remove output files on errors
-                \\  -n, --digits=DIGITS   use specified number of digits instead of 2
-                \\  -s, --quiet, --silent do not print counts of output file sizes
-                \\  -z, --elide-empty-files suppress empty output files
-                \\      --help            display this help and exit
-                \\      --version         output version information and exit
-                \\
-                \\Each PATTERN may be:
-                \\  INTEGER            copy up to but not including specified line number
-                \\  /REGEXP/[OFFSET]   copy up to but not including a matching line
-                \\  %REGEXP%[OFFSET]   skip to, but not including a matching line
-                \\  {INTEGER}          repeat the previous pattern specified number of times
-                \\  {*}                repeat the previous pattern as many times as possible
-                \\
-                \\Note: REGEXP is matched as a literal substring with optional ^/$
-                \\anchors, NOT as a POSIX basic regular expression (unlike GNU csplit).
-                \\
-            ;
-            _ = libc.write(libc.STDOUT_FILENO, help.ptr, help.len);
-            return;
-        } else if (std.mem.eql(u8, arg, "--version")) {
-            const ver = "zcsplit (zig_core_utils) csplit-compatible\n";
-            _ = libc.write(libc.STDOUT_FILENO, ver.ptr, ver.len);
-            return;
-        } else if (std.mem.eql(u8, arg, "-s") or std.mem.eql(u8, arg, "--quiet") or std.mem.eql(u8, arg, "--silent")) {
-            silent = true;
-        } else if (std.mem.eql(u8, arg, "-z") or std.mem.eql(u8, arg, "--elide-empty-files")) {
-            elide_empty = true;
-        } else if (std.mem.eql(u8, arg, "-k") or std.mem.eql(u8, arg, "--keep-files")) {
-            keep_files = true;
-        } else if (std.mem.startsWith(u8, arg, "-f")) {
-            prefix = if (arg.len > 2) arg[2..] else args.next() orelse "xx";
-        } else if (std.mem.startsWith(u8, arg, "--prefix=")) {
-            prefix = arg[9..];
-        } else if (std.mem.startsWith(u8, arg, "-n")) {
-            const val = if (arg.len > 2) arg[2..] else args.next() orelse "2";
-            digits = std.fmt.parseInt(usize, val, 10) catch 2;
-        } else if (std.mem.startsWith(u8, arg, "--digits=")) {
-            digits = std.fmt.parseInt(usize, arg[9..], 10) catch 2;
-        } else if (input_file == null and (arg.len == 0 or arg[0] != '-' or std.mem.eql(u8, arg, "-"))) {
-            input_file = arg;
-        } else if (parsePattern(arg)) |pat| {
-            // GNU rejects a zero line number up front, before any output.
-            if (pat.kind == .line_number and pat.value.line_num == 0) {
-                fail(&.{}, keep_files, arg, "line number must be greater than zero");
-            }
-            try patterns.append(allocator, pat);
-        } else {
-            // GNU names the specific offending argument instead of silently dropping it.
-            fail(&.{}, keep_files, arg, "invalid pattern");
-        }
-    }
-
-    if (input_file == null) {
-        _ = libc.write(libc.STDERR_FILENO, "zcsplit: missing operand\n", 25);
-        std.process.exit(1);
-    }
-
-    if (patterns.items.len == 0) {
-        _ = libc.write(libc.STDERR_FILENO, "zcsplit: missing pattern\n", 25);
-        std.process.exit(1);
-    }
-
-    // Read input file
-    const content = readFile(input_file.?, allocator) catch {
-        _ = libc.write(libc.STDERR_FILENO, "zcsplit: cannot open input file\n", 33);
-        std.process.exit(1);
-    };
-    // The `lines` slices point into `content`; free after the split loop.
-    defer allocator.free(content);
-
-    // Split into lines
-    var lines = std.ArrayListUnmanaged([]const u8).empty;
-    defer lines.deinit(allocator);
-
-    var line_iter = std.mem.splitScalar(u8, content, '\n');
-    while (line_iter.next()) |line| {
-        // Don't add trailing empty line
-        if (line.len > 0 or line_iter.peek() != null) {
-            try lines.append(allocator, line);
-        }
-    }
-
-    var out = OutputBuffer{};
-    var file_num: usize = 0;
-    var current_line: usize = 0;
-    var pattern_idx: usize = 0;
-
-    // Output filenames created so far, deleted on error unless -k/--keep-files.
-    var created = std.ArrayListUnmanaged([:0]u8).empty;
-    defer {
-        for (created.items) |name| allocator.free(name);
-        created.deinit(allocator);
-    }
-
-    while (pattern_idx < patterns.items.len and current_line < lines.items.len) {
-        const pat = patterns.items[pattern_idx];
-        var split_line: usize = lines.items.len;
-
-        switch (pat.kind) {
-            .line_number => {
-                // GNU: a line number past EOF is an error (exit 1), not a whole-file dump.
-                if (pat.value.line_num > lines.items.len) {
-                    out.flush();
-                    fail(created.items, keep_files, pat.arg, "line number out of range");
-                }
-                // Split before this line number (1-indexed)
-                if (pat.value.line_num > current_line) {
-                    split_line = pat.value.line_num - 1;
-                }
-            },
-            .regex => {
-                // Find matching line
-                var matched = false;
-                for (current_line..lines.items.len) |i| {
-                    if (simpleMatch(lines.items[i], pat.value.regex.pattern)) {
-                        matched = true;
-                        const target: i64 = @as(i64, @intCast(i)) + pat.value.regex.offset;
-                        if (target >= @as(i64, @intCast(current_line))) {
-                            split_line = @intCast(target);
-                        }
-                        break;
-                    }
-                }
-                // GNU: a regex that never matches is an error (exit 1), not a whole-file dump.
-                if (!matched) {
-                    out.flush();
-                    fail(created.items, keep_files, pat.arg, "match not found");
-                }
-            },
-            .skip_regex => {
-                // Skip to matching line (don't output)
-                for (current_line..lines.items.len) |i| {
-                    if (simpleMatch(lines.items[i], pat.value.regex.pattern)) {
-                        const target: i64 = @as(i64, @intCast(i)) + pat.value.regex.offset;
-                        if (target >= @as(i64, @intCast(current_line))) {
-                            current_line = @intCast(target);
-                        }
-                        break;
-                    }
-                }
-                pattern_idx += 1;
-                continue;
-            },
-            .repeat => {
-                // Repeat previous pattern
-                if (pattern_idx > 0) {
-                    const repeat_count = pat.value.repeat_count;
-                    const prev_pat = patterns.items[pattern_idx - 1];
-                    var repeats: usize = 0;
-
-                    while (repeat_count == null or repeats < repeat_count.?) {
-                        var found = false;
-                        var next_split: usize = lines.items.len;
-
-                        if (prev_pat.kind == .line_number) {
-                            // For line numbers, advance by same amount
-                            const advance = prev_pat.value.line_num - 1;
-                            if (current_line + advance < lines.items.len) {
-                                next_split = current_line + advance;
-                                found = true;
-                            }
-                        } else if (prev_pat.kind == .regex) {
-                            // Search from current_line+1 to find NEXT match (skip current split point)
-                            const search_start = if (current_line + 1 < lines.items.len) current_line + 1 else lines.items.len;
-                            for (search_start..lines.items.len) |i| {
-                                if (simpleMatch(lines.items[i], prev_pat.value.regex.pattern)) {
-                                    const target: i64 = @as(i64, @intCast(i)) + prev_pat.value.regex.offset;
-                                    if (target >= @as(i64, @intCast(current_line))) {
-                                        next_split = @intCast(target);
-                                        found = true;
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-
-                        if (!found or next_split >= lines.items.len) break;
-                        if (next_split <= current_line) break; // No progress, avoid infinite loop
-
-                        if (next_split > current_line or !elide_empty) {
-                            _ = writeFile(allocator, prefix, file_num, digits, lines.items[current_line..next_split], silent, &out, &created) catch {};
-                            file_num += 1;
-                        }
-                        current_line = next_split;
-                        repeats += 1;
-                    }
-                }
-                pattern_idx += 1;
-                continue;
-            },
-        }
-
-        // Write output file
-        if (split_line > current_line or !elide_empty) {
-            const end = @min(split_line, lines.items.len);
-            writeOrFail(allocator, prefix, file_num, digits, lines.items[current_line..end], silent, &out, &created, keep_files);
-            file_num += 1;
-        }
-        current_line = split_line;
-        pattern_idx += 1;
-    }
-
-    // Write remaining lines
-    if (current_line < lines.items.len) {
-        writeOrFail(allocator, prefix, file_num, digits, lines.items[current_line..], silent, &out, &created, keep_files);
-    }
-
-    out.flush();
+fn interrupted(sig: c_int) callconv(.c) void {
+    removeAll();
+    const s: u32 = @intCast(sig);
+    sys.onSignal(s, .default) catch {};
+    sys.kill(sys.getpid(), s) catch {};
 }

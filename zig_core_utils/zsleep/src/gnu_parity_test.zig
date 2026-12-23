@@ -22,7 +22,7 @@ fn envOr(name: [*:0]const u8, default: []const u8) []const u8 {
 }
 
 fn zsleepBin() []const u8 {
-    return envOr("ZSLEEP_BIN", "zig-out/bin/zsleep");
+    return @import("build_options").zsleep_exe;
 }
 
 fn fileExists(p: []const u8) bool {

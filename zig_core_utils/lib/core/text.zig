@@ -39,7 +39,7 @@ pub const Marks = struct {
     at: usize = 0,
     bits: u64 = 0,
 
-    const width = 64;
+    const block = 64;
 
     pub fn init(s: []const u8, a: u8, b: u8) Marks {
         return .{ .s = s, .a = a, .b = b };
@@ -47,7 +47,7 @@ pub const Marks = struct {
 
     pub inline fn next(m: *Marks) ?usize {
         while (m.bits == 0) if (!m.load()) return null;
-        const i = m.at - width + @ctz(m.bits);
+        const i = m.at - block + @ctz(m.bits);
         m.bits &= m.bits - 1;
         return i;
     }
@@ -57,26 +57,26 @@ pub const Marks = struct {
         if (i >= m.at) {
             m.at = i;
             m.bits = 0;
-        } else m.bits &= @as(u64, std.math.maxInt(u64)) << @intCast(i - (m.at - width));
+        } else m.bits &= @as(u64, std.math.maxInt(u64)) << @intCast(i - (m.at - block));
     }
 
     fn load(m: *Marks) bool {
         if (m.at >= m.s.len) return false;
-        const V = @Vector(width, u8);
+        const V = @Vector(block, u8);
         const left = m.s.len - m.at;
         var v: V = undefined;
-        if (left >= width) {
-            v = m.s[m.at..][0..width].*;
+        if (left >= block) {
+            v = m.s[m.at..][0..block].*;
         } else {
-            var last: [width]u8 = @splat(0);
+            var last: [block]u8 = @splat(0);
             @memcpy(last[0..left], m.s[m.at..]);
             v = last;
         }
         const hit_a: u64 = @bitCast(v == @as(V, @splat(m.a)));
         const hit_b: u64 = @bitCast(v == @as(V, @splat(m.b)));
         m.bits = hit_a | hit_b;
-        if (left < width) m.bits &= (@as(u64, 1) << @intCast(left)) - 1;
-        m.at += width;
+        if (left < block) m.bits &= (@as(u64, 1) << @intCast(left)) - 1;
+        m.at += block;
         return true;
     }
 };
@@ -347,4 +347,30 @@ test "a temporary file keeps what is written" {
     _ = try sys.seek(fd, 0, .set);
     var b: [9]u8 = undefined;
     try std.testing.expectEqualStrings("abc", b[0..try sys.readFull(fd, &b)]);
+}
+
+/// Terminal columns of characters.
+pub const width = @import("width.zig");
+
+test {
+    _ = width;
+}
+
+/// Whether `s` is the start of a character that needs more bytes than there are.
+pub fn unfinished(s: []const u8) bool {
+    const need = std.unicode.utf8ByteSequenceLength(s[0]) catch return false;
+    if (need <= s.len) return false;
+    // Fill up with the lowest and highest continuation bytes; one of them is valid
+    // if any continuation is.
+    for ([_]u8{ 0x80, 0xbf }) |fill| {
+        var b: [4]u8 = @splat(fill);
+        @memcpy(b[0..s.len], s);
+        if (std.unicode.utf8Decode(b[0..need])) |_| return true else |_| {}
+    }
+    return false;
+}
+
+test "unfinished characters" {
+    for ([_][]const u8{ "\xc3", "\xe4\xb8", "\xe0", "\xed", "\xf0\x9f\x98", "\xf4\x8f", "\xf0" }) |s| try std.testing.expect(unfinished(s));
+    for ([_][]const u8{ "a", "\xff", "\xc0", "\xe4b", "\xed\xa0", "\xe0\x80", "\xf4\x90", "\xc3\xa9" }) |s| try std.testing.expect(!unfinished(s));
 }

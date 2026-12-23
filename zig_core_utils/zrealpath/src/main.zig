@@ -17,13 +17,14 @@
 //! -m / -E / -s all behave like GNU, which libc realpath() cannot express.
 
 const std = @import("std");
+const cstat = @import("cstat");
 const libc = std.c;
 
 // Direct libc bindings. std.posix in this Zig has no getcwd/lstat/readlink,
 // and the new Io-based std.Io.Dir API would require threading an Io through
 // every helper; these three raw calls are simpler and fully portable.
 extern "c" fn getcwd(buf: [*]u8, size: usize) ?[*:0]u8;
-extern "c" fn lstat(path: [*:0]const u8, buf: *libc.Stat) c_int;
+const lstat = cstat.lstat;
 extern "c" fn readlink(path: [*:0]const u8, buf: [*]u8, bufsize: usize) isize;
 
 // Universal Unix file-type bits (identical on Linux, macOS and the BSDs).
@@ -34,7 +35,7 @@ const S_IFDIR: u16 = 0o040000;
 const MAX_PATH = 4096; // PATH_MAX on Linux; macOS is 1024, so this is a safe cap.
 
 fn writeStdout(data: []const u8) void {
-    _ = libc.write(libc.STDOUT_FILENO, data.ptr, data.len);
+    putStdout(data);
 }
 
 fn writeStderr(data: []const u8) void {
@@ -234,7 +235,7 @@ fn canonicalize(
         const path_z: [*:0]const u8 = @ptrCast(rname.items.ptr);
         rname.items.len -= 1;
 
-        var st: libc.Stat = undefined;
+        var st: cstat.Stat = undefined;
         if (lstat(path_z, &st) != 0) {
             const ce = currentErrno();
             switch (mode) {
@@ -582,4 +583,28 @@ pub fn main(init: std.process.Init) void {
     if (error_occurred) {
         std.process.exit(1);
     }
+}
+
+/// Write all of `data` to standard output. A failure ends the program with an error,
+/// so that lost output is never taken for success.
+fn putStdout(data: []const u8) void {
+    var rest = data;
+    while (rest.len > 0) {
+        const n = std.c.write(1, rest.ptr, rest.len);
+        if (n > 0) {
+            rest = rest[@intCast(n)..];
+        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
+    }
+}
+
+/// Report lost output, with the system's reason when there is one, and leave.
+fn writeFailed() noreturn {
+    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
+    const code = std.c._errno().*;
+    // A reader that has gone away ends a filter quietly.
+    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
+    const why = if (code != 0) std.mem.span(reason(code)) else "";
+    const parts = [_][]const u8{ "zrealpath: write error", if (code != 0) ": " else "", why, "\n" };
+    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
+    std.c._exit(1);
 }

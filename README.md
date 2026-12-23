@@ -154,6 +154,7 @@ zig-forge/
 |---------|-------------|--------|--------|
 | **variable_tester** | Distributed variable tester — Queen-Worker swarm, lockfree SPSC, dlopen test plugins. | `queen`, `worker`, `forge` | Complete |
 | **hydra** | GPU parallel search — CPU Queen + GPU executor (CUDA/TPU via dlopen), SIMD batch preparation. | `hydra` | WIP |
+| **graphics_lab** | Four interactive graphics pieces: a path tracer (CPU and Metal), a fluid, a software 3D rasterizer, a million-agent slime mould; each also runs headless, tested and benchmarked. | `marbles`, `ink`, `island`, `mycelium` | v1 |
 
 ### Zigix OS Integration
 

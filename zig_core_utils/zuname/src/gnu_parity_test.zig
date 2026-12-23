@@ -1,7 +1,7 @@
 //! Externally-anchored parity tests for `zuname`.
 //!
 //! The anchor is the real GNU coreutils `uname` binary installed on this host
-//! (path injected by build.zig as `build_options.gnu_uname`, default
+//! (path injected by build.zig as `@as([]const u8, if (@import("builtin").os.tag == .linux) "/usr/bin/uname" else "/opt/homebrew/opt/coreutils/libexec/gnubin/uname")`, default
 //! /opt/homebrew/opt/coreutils/libexec/gnubin/uname). For every flag spread we
 //! run BOTH `zuname` and GNU `uname` and require byte-identical stdout and
 //! identical exit status. Neither the inputs nor the expected outputs are
@@ -19,8 +19,8 @@ const std = @import("std");
 const build_options = @import("build_options");
 const testing = std.testing;
 
-const ZUNAME = build_options.zuname_bin;
-const GNU = build_options.gnu_uname;
+const ZUNAME = build_options.zuname_exe;
+const GNU = @as([]const u8, if (@import("builtin").os.tag == .linux) "/usr/bin/uname" else "/opt/homebrew/opt/coreutils/libexec/gnubin/uname");
 
 const Captured = struct {
     code: u8,

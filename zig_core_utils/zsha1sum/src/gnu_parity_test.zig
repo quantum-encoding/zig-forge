@@ -30,7 +30,7 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-const ZSHA1: []const u8 = build_options.zsha1sum_path;
+const ZSHA1: []const u8 = build_options.zsha1sum_exe;
 
 const GNU_CANDIDATES = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/sha1sum",

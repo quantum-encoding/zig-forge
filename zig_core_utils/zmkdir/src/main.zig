@@ -24,6 +24,7 @@
 //!     but remaining operands are still attempted.
 
 const std = @import("std");
+const cstat = @import("cstat");
 
 const VERSION = "2.0.0";
 
@@ -32,7 +33,7 @@ extern "c" fn chmod(path: [*:0]const u8, mode: c_uint) c_int;
 extern "c" fn umask(mask: c_uint) c_uint;
 extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
 extern "c" fn strerror(errnum: c_int) [*:0]const u8;
-extern "c" fn stat(path: [*:0]const u8, buf: *std.c.Stat) c_int;
+const stat = cstat.stat;
 
 /// Write the whole slice, retrying on partial writes and EINTR.
 fn writeFull(fd: c_int, bytes: []const u8) void {
@@ -220,7 +221,7 @@ fn mkdirOne(path: []const u8, mode: u32) c_int {
 fn isDirectory(path: []const u8) bool {
     var path_buf: [4096]u8 = undefined;
     const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch return false;
-    var st: std.c.Stat = undefined;
+    var st: cstat.Stat = undefined;
     if (stat(path_z, &st) != 0) return false;
     return st.mode & std.c.S.IFMT == std.c.S.IFDIR;
 }

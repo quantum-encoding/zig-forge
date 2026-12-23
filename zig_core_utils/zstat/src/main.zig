@@ -3,33 +3,15 @@
 //! High-performance stat implementation in Zig.
 
 const std = @import("std");
+const cstat = @import("cstat");
 const builtin = @import("builtin");
 const libc = std.c;
 
 // Cross-platform Stat structure
-const Stat = switch (builtin.os.tag) {
-    .linux => extern struct {
-        dev: u64, ino: u64, nlink: u64, mode: u32, uid: u32, gid: u32,
-        __pad0: u32 = 0, rdev: u64, size: i64, blksize: i64, blocks: i64,
-        atim: libc.timespec, mtim: libc.timespec, ctim: libc.timespec,
-        __unused: [3]i64 = .{ 0, 0, 0 },
-        pub fn atime(self: @This()) libc.timespec { return self.atim; }
-        pub fn mtime(self: @This()) libc.timespec { return self.mtim; }
-        pub fn ctime(self: @This()) libc.timespec { return self.ctim; }
-    },
-    .macos, .ios, .tvos, .watchos => extern struct {
-        dev: i32, mode: u16, nlink: u16, ino: u64, uid: u32, gid: u32, rdev: i32,
-        atim: libc.timespec, mtim: libc.timespec, ctim: libc.timespec, birthtim: libc.timespec,
-        size: i64, blocks: i64, blksize: i32, flags: u32, gen: u32, lspare: i32, qspare: [2]i64,
-        pub fn atime(self: @This()) libc.timespec { return self.atim; }
-        pub fn mtime(self: @This()) libc.timespec { return self.mtim; }
-        pub fn ctime(self: @This()) libc.timespec { return self.ctim; }
-    },
-    else => libc.Stat,
-};
+const Stat = cstat.Stat;
 
-extern "c" fn stat(path: [*:0]const u8, buf: *Stat) c_int;
-extern "c" fn lstat(path: [*:0]const u8, buf: *Stat) c_int;
+const stat = cstat.stat;
+const lstat = cstat.lstat;
 extern "c" fn readlink(path: [*:0]const u8, buf: [*]u8, bufsiz: usize) isize;
 extern "c" fn strerror(errnum: c_int) [*:0]const u8;
 
@@ -58,14 +40,9 @@ fn isDarwin() bool {
     };
 }
 
-/// Return the raw device number as an unsigned value, sign-safe on macOS where
-/// st_dev / st_rdev are declared i32.
-fn rawDev(dev: anytype) u64 {
-    if (comptime isDarwin()) {
-        return @as(u32, @bitCast(dev)); // i32 -> u32 -> u64
-    } else {
-        return @intCast(dev); // u64
-    }
+/// Device numbers arrive from cstat already packed as the system packs them.
+fn rawDev(dev: u64) u64 {
+    return dev;
 }
 
 fn devMajor(raw: u64) u64 {
@@ -145,7 +122,7 @@ const OutputBuffer = struct {
 
     fn flush(self: *OutputBuffer) void {
         if (self.pos > 0) {
-            _ = libc.write(libc.STDOUT_FILENO, &self.buf, self.pos);
+            putStdout(self.buf[0..self.pos]);
             self.pos = 0;
         }
     }
@@ -501,7 +478,7 @@ fn writeStderr(data: []const u8) void {
 }
 
 fn writeStdout(data: []const u8) void {
-    _ = libc.write(libc.STDOUT_FILENO, data.ptr, data.len);
+    putStdout(data);
 }
 
 pub fn main(init: std.process.Init) void {
@@ -635,4 +612,28 @@ pub fn main(init: std.process.Init) void {
     if (had_error) {
         std.process.exit(1);
     }
+}
+
+/// Write all of `data` to standard output. A failure ends the program with an error,
+/// so that lost output is never taken for success.
+fn putStdout(data: []const u8) void {
+    var rest = data;
+    while (rest.len > 0) {
+        const n = std.c.write(1, rest.ptr, rest.len);
+        if (n > 0) {
+            rest = rest[@intCast(n)..];
+        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
+    }
+}
+
+/// Report lost output, with the system's reason when there is one, and leave.
+fn writeFailed() noreturn {
+    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
+    const code = std.c._errno().*;
+    // A reader that has gone away ends a filter quietly.
+    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
+    const why = if (code != 0) std.mem.span(reason(code)) else "";
+    const parts = [_][]const u8{ "zstat: write error", if (code != 0) ": " else "", why, "\n" };
+    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
+    std.c._exit(1);
 }

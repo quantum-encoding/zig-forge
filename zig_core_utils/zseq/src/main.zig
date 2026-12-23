@@ -35,11 +35,11 @@ const Writer = struct {
 
     pub fn print(self: *Writer, comptime fmt: []const u8, args: anytype) void {
         self.w.print(fmt, args) catch return;
-        if (self.flush_each) self.w.flush() catch {};
+        if (self.flush_each) self.w.flush() catch writeFailed();
     }
 
     pub fn flush(self: *Writer) void {
-        self.w.flush() catch {};
+        self.w.flush() catch writeFailed();
     }
 };
 
@@ -667,4 +667,16 @@ fn printHelp(writer: *Writer) void {
         \\  zseq 5 -1 1     Print 5 4 3 2 1 (descending)
         \\
     , .{});
+}
+
+/// Report lost output, with the system's reason when there is one, and leave.
+fn writeFailed() noreturn {
+    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
+    const code = std.c._errno().*;
+    // A reader that has gone away ends a filter quietly.
+    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
+    const why = if (code != 0) std.mem.span(reason(code)) else "";
+    const parts = [_][]const u8{ "zseq: write error", if (code != 0) ": " else "", why, "\n" };
+    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
+    std.c._exit(1);
 }

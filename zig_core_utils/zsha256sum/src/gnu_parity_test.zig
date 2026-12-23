@@ -33,11 +33,11 @@ const RunResult = struct {
 };
 
 fn zshaBin() []const u8 {
-    return build_options.zsha_bin;
+    return build_options.zsha256sum_exe;
 }
 
 fn gnuBin() ?[]const u8 {
-    const p = build_options.gnu_bin;
+    const p = @as([]const u8, if (@import("builtin").os.tag == .linux) "/usr/bin/sha256sum" else "/opt/homebrew/bin/gsha256sum");
     Io.Dir.cwd().access(io, p, .{}) catch return null;
     return p;
 }

@@ -42,7 +42,6 @@ const c_read = @extern(*const fn (c_int, [*]u8, usize) callconv(.c) isize, .{ .n
 extern "c" fn unlink(path: [*:0]const u8) c_int;
 extern "c" fn access(path: [*:0]const u8, mode: c_int) c_int;
 extern "c" fn mkdir(path: [*:0]const u8, mode: c_uint) c_int;
-extern "c" fn getcwd(buf: [*]u8, size: usize) ?[*:0]u8;
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 
 fn envVar(name: [*:0]const u8) ?[]const u8 {
@@ -57,13 +56,10 @@ const O_CREAT: c_int = if (is_darwin) 0x0200 else 0o100;
 const O_TRUNC: c_int = if (is_darwin) 0x0400 else 0o1000;
 const F_OK: c_int = 0;
 
-var cwd_buf: [4096]u8 = undefined;
 var base_buf: [4096]u8 = undefined;
 
 fn baseDir() []const u8 {
-    const cwd = getcwd(&cwd_buf, cwd_buf.len) orelse @panic("getcwd failed");
-    const cwd_slice = std.mem.span(cwd);
-    const dir = std.fmt.bufPrint(&base_buf, "{s}/zig-out/zxz-parity-tmp", .{cwd_slice}) catch @panic("path too long");
+    const dir = std.fmt.bufPrint(&base_buf, "{s}/zxz-parity-tmp-{d}", .{ envVar("TMPDIR") orelse "/tmp", std.c.getpid() }) catch @panic("path too long");
     // best-effort create (ignore EEXIST)
     var zbuf: [4096]u8 = undefined;
     const z = std.fmt.bufPrintSentinel(&zbuf, "{s}", .{dir}, 0) catch @panic("path too long");
@@ -113,7 +109,7 @@ fn rm(pathZ: [:0]const u8) void {
 
 // ---------------------------------------------------------------------------
 fn zxzBin() []const u8 {
-    return envVar("ZXZ_BIN") orelse "zig-out/bin/zxz";
+    return @import("build_options").zxz_exe;
 }
 
 fn xzBin() ?[]const u8 {
@@ -277,7 +273,7 @@ test "overwrite protection without -f; -f overwrites" {
 }
 
 // 7. Legacy .lzma is refused without deleting the source (doc-drift fix).
-test "lzma input refused, source kept" {
+test "a false .lzma file is refused, source kept" {
     const a = testing.allocator;
     const dir = baseDir();
     var pb: [4096]u8 = undefined;

@@ -44,3 +44,17 @@ seq 1 4 | $T -n1 sh -c 'exit $(($0==2))'; echo $?
 seq 1 4 | $T -n1 sh -c 'echo $0; test $0 != 2 || exit 255'; echo $?
 $T --max-args=1 echo < f
 $T --show-limits < /dev/null 2>&1 | wc -l
+printf 'a b\nc\n' > l; touch 'a b' a b c; $T -I {} rm {} < l; ls
+printf ' a  b \n\nc\\ d "e f"\n' > i; $T -I {} echo '[{}]' < i; $T -L 1 echo < i; $T -L 1 -I {} echo {} < i; $T -n 1 -I {} echo {} < i; $T -I {} -n 1 echo {} < i
+printf 'a\nb c \nd\n' > i; $T -L 1 echo < i; $T -L 1 -t echo < i; $T -d x echo < i; $T -d '\x41' echo < i; $T -E '' echo < i; $T -n 2 -L 1 echo < i; $T -L 1 -n 2 echo < i
+$T -a nofile echo
+$T -d ab echo < f
+$T -P 0 -n 1 true < f
+printf 'a b' | $T --process-slot-var=S -n1 sh -c 'echo $S'
+printf '1\n2\n3\n' | $T -P 2 -I N sh -c 'exit N'; echo $?
+printf 'x\n' | $T -I {} echo {} {}{} '{ }'
+printf 'q\n' | $T -I {} {} hi
+printf "a\\\nb\n" | $T -n1 echo
+printf '%s\n' "it's" | $T
+printf 'a b' | $T -n1 sh -c 'kill -TERM $$'
+$T -r -I {} echo {} < /dev/null

@@ -137,14 +137,14 @@ test "unknown option -> diagnostic, exit 1" {
     try std.testing.expectEqual(@as(u8, 1), got.code);
     try std.testing.expectEqualStrings("", got.stdout);
     try std.testing.expect(got.stderr.len > 0);
-    try std.testing.expect(std.mem.indexOf(u8, got.stderr, "-z") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got.stderr, "invalid option -- 'z'") != null);
 }
 
 // A long-form unknown option (e.g. a flag zhostname does not implement) must
 // also be rejected, not treated as a positional.
 test "unknown long option -> diagnostic, exit 1" {
     const alloc = std.testing.allocator;
-    const got = try run(alloc, &.{ ZHOSTNAME, "--fqdn" });
+    const got = try run(alloc, &.{ ZHOSTNAME, "--nosuch" });
     defer got.free(alloc);
 
     try std.testing.expectEqual(@as(u8, 1), got.code);
@@ -165,11 +165,11 @@ test "extra operands -> diagnostic, exit 1" {
     try std.testing.expect(!got.crashed);
     try std.testing.expectEqual(@as(u8, 1), got.code);
     try std.testing.expectEqualStrings("", got.stdout);
-    // Must be rejected during ARG PARSING ("too many arguments"), before any
+    // Must be rejected during ARG PARSING ("extra operand"), before any
     // sethostname() attempt. If the extra operand were silently coalesced to
     // the last (the pre-fix bug), zhostname would instead try sethostname()
     // and fail with a permission diagnostic — a distinguishable stderr.
-    try std.testing.expect(std.mem.indexOf(u8, got.stderr, "too many arguments") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got.stderr, "extra operand") != null);
 }
 
 // --version prints an identifying line on stdout and exits 0 (documented GNU

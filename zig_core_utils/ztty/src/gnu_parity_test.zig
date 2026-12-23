@@ -18,8 +18,8 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-const ztty_bin = build_options.ztty_bin;
-const gnu_tty = build_options.gnu_tty;
+const ztty_bin = build_options.ztty_exe;
+const gnu_tty = @as([]const u8, if (@import("builtin").os.tag == .linux) "/usr/bin/tty" else "/opt/homebrew/opt/coreutils/libexec/gnubin/tty");
 
 const ProcResult = struct {
     exit_code: u8,

@@ -24,7 +24,7 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-const ZCKSUM: []const u8 = build_options.zcksum_path;
+const ZCKSUM: []const u8 = build_options.zcksum_exe;
 
 const GNU_CANDIDATES = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/cksum",

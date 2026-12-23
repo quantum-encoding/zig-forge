@@ -14,7 +14,22 @@ const VERSION = "1.0.0";
 // C functions
 extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
 extern "c" fn close(fd: c_int) c_int;
-extern "c" fn arc4random() u32;
+/// A random number from the kernel. Without one a shuffle must not go ahead as if
+/// it were random.
+fn arc4random() u32 {
+    var v: u32 = undefined;
+    const b = std.mem.asBytes(&v);
+    const ok = if (@import("builtin").os.tag == .linux) std.c.getrandom(b, b.len, 0) == b.len else blk: {
+        std.c.arc4random_buf(b, b.len);
+        break :blk true;
+    };
+    if (!ok) {
+        const m = "zshuf: cannot get random bytes\n";
+        _ = std.c.write(2, m.ptr, m.len);
+        std.c._exit(1);
+    }
+    return v;
+}
 
 const Range = struct { lo: i64, hi: i64 };
 
@@ -27,10 +42,11 @@ fn writeStderr(comptime fmt: []const u8, args: anytype) void {
 fn writeStdout(comptime fmt: []const u8, args: anytype) void {
     var buf: [4096]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-    _ = write(1, msg.ptr, msg.len);
+    putStdout(msg);
 }
 
 fn writeFd(fd: c_int, data: []const u8) void {
+    if (fd == 1) return putStdout(data);
     var written: usize = 0;
     while (written < data.len) {
         const result = write(fd, data.ptr + written, data.len - written);
@@ -425,4 +441,28 @@ fn printHelp() void {
         \\  zshuf -rn 10 -e yes no   Pick 10 random yes/no
         \\
     , .{});
+}
+
+/// Write all of `data` to standard output. A failure ends the program with an error,
+/// so that lost output is never taken for success.
+fn putStdout(data: []const u8) void {
+    var rest = data;
+    while (rest.len > 0) {
+        const n = std.c.write(1, rest.ptr, rest.len);
+        if (n > 0) {
+            rest = rest[@intCast(n)..];
+        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
+    }
+}
+
+/// Report lost output, with the system's reason when there is one, and leave.
+fn writeFailed() noreturn {
+    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
+    const code = std.c._errno().*;
+    // A reader that has gone away ends a filter quietly.
+    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
+    const why = if (code != 0) std.mem.span(reason(code)) else "";
+    const parts = [_][]const u8{ "zshuf: write error", if (code != 0) ": " else "", why, "\n" };
+    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
+    std.c._exit(1);
 }

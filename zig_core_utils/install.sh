@@ -63,8 +63,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# Find all built binaries
-mapfile -t binaries < <(find "$SCRIPT_DIR" -path "*/zig-out/bin/*" -type f -executable 2>/dev/null | sort)
+# Find all built binaries. zsudo is never installed: it needs a security review first.
+mapfile -t binaries < <(find "$SCRIPT_DIR" -path "*/zig-out/bin/*" -type f -executable ! -name zsudo 2>/dev/null | sort)
 
 if [[ ${#binaries[@]} -eq 0 ]]; then
     echo "No binaries found. Run ./build-all.sh first."

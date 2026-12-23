@@ -16,3 +16,35 @@ $T --bogus
 [root] $T -n -5 $T
 $T -n 3 $T -n 4 $T
 $T echo -n x
+$T -n5 $T
+$T -n +5 $T
+$T -+5 $T
+$T -n " 5" $T
+$T -n 5x $T
+$T -n "" $T
+$T -n 99999999999999999999 $T
+$T -n -99999999999999999999 $T 2>&1
+$T -5
+$T -n 1 -n 2 $T
+$T -n 1 -3 $T
+$T -3 -n 1 $T
+$T -5 -- $T
+$T -- $T
+$T --
+$T -n 5 -- echo -n x
+$T -5x $T
+$T -x
+$T --adj 3 $T
+$T --adjustment $T
+$T -n 0 $T
+$T "" x
+$T ./f
+$T .
+$T > /dev/full
+$T -n -1 echo x 2>&-
+[root] $T -n -100 $T
+[root] $T --5 $T
+[root] $T -n -5 $T -n 10 $T
+$T sh -c "kill -9 \$\$"; echo $?
+PATH= $T ls
+printf "echo script\n" > s; chmod +x s; $T ./s

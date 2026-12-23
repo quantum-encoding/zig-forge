@@ -163,8 +163,8 @@ fn printHelp() void {
         \\
         \\zbasename - High-performance basename utility in Zig
         \\
-    ) catch {};
-    writer.interface.flush() catch {};
+    ) catch writeFailed();
+    writer.interface.flush() catch writeFailed();
 }
 
 fn printVersion() void {
@@ -172,8 +172,8 @@ fn printVersion() void {
     var buf: [64]u8 = undefined;
     const stdout = Io.File.stdout();
     var writer = stdout.writerStreaming(io, &buf);
-    writer.interface.writeAll("zbasename 0.1.0\n") catch {};
-    writer.interface.flush() catch {};
+    writer.interface.writeAll("zbasename 0.1.0\n") catch writeFailed();
+    writer.interface.flush() catch writeFailed();
 }
 
 pub fn main(init: std.process.Init) void {
@@ -197,9 +197,21 @@ pub fn main(init: std.process.Init) void {
         if (config.suffix) |suffix| {
             result = removeSuffix(result, suffix);
         }
-        writer.interface.writeAll(result) catch {};
-        writer.interface.writeAll(terminator) catch {};
+        writer.interface.writeAll(result) catch writeFailed();
+        writer.interface.writeAll(terminator) catch writeFailed();
     }
 
-    writer.interface.flush() catch {};
+    writer.interface.flush() catch writeFailed();
+}
+
+/// Report lost output, with the system's reason when there is one, and leave.
+fn writeFailed() noreturn {
+    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
+    const code = std.c._errno().*;
+    // A reader that has gone away ends a filter quietly.
+    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
+    const why = if (code != 0) std.mem.span(reason(code)) else "";
+    const parts = [_][]const u8{ "zbasename: write error", if (code != 0) ": " else "", why, "\n" };
+    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
+    std.c._exit(1);
 }

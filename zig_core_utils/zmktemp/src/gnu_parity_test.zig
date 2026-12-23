@@ -29,7 +29,7 @@ fn repeat(comptime s: []const u8, comptime n: usize) *const [s.len * n:0]u8 {
 }
 const build_options = @import("build_options");
 
-const ZMKTEMP = build_options.zmktemp_path;
+const ZMKTEMP = build_options.zmktemp_exe;
 
 const FILE = opaque {};
 extern "c" fn popen(command: [*:0]const u8, mode: [*:0]const u8) ?*FILE;

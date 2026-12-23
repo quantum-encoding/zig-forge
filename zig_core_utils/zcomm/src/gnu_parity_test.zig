@@ -28,8 +28,8 @@ const RunResult = struct {
 
 fn zcommBin(_: std.mem.Allocator) ![]const u8 {
     // Absolute path of the installed zcomm artifact, injected by build.zig.
-    if (build_options.zcomm_bin.len == 0) return error.SkipZigTest;
-    return build_options.zcomm_bin;
+    if (build_options.zcomm_exe.len == 0) return error.SkipZigTest;
+    return build_options.zcomm_exe;
 }
 
 fn gcommPath() ?[]const u8 {

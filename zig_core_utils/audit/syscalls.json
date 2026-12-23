@@ -228,6 +228,54 @@
   ],
   "cases": 92
  },
+ "zdd": {
+  "syscalls": {
+   "arch_prctl": [],
+   "clock_gettime": [],
+   "close": [
+    "EBADF"
+   ],
+   "dup3": [],
+   "exit_group": [],
+   "fadvise64": [],
+   "fcntl": [],
+   "fdatasync": [],
+   "fsync": [],
+   "ftruncate": [],
+   "lseek": [
+    "EBADF",
+    "ESPIPE"
+   ],
+   "mmap": [],
+   "openat": [
+    "EACCES",
+    "EEXIST",
+    "EISDIR",
+    "ELOOP",
+    "ENOENT",
+    "ENOTDIR",
+    "ENXIO"
+   ],
+   "prlimit64": [],
+   "read": [
+    "EBADF",
+    "EISDIR"
+   ],
+   "rt_sigaction": [],
+   "statx": [],
+   "write": [
+    "EBADF",
+    "ENOSPC",
+    "EPIPE"
+   ]
+  },
+  "files": [
+   "/dev/full",
+   "/dev/null",
+   "/dev/zero"
+  ],
+  "cases": 194
+ },
  "zdir": {
   "syscalls": {
    "clock_gettime": [],
@@ -360,6 +408,61 @@
   ],
   "cases": 37
  },
+ "zlink": {
+  "syscalls": {
+   "arch_prctl": [],
+   "exit_group": [],
+   "linkat": [
+    "EEXIST",
+    "ENOENT",
+    "EPERM"
+   ],
+   "mmap": [],
+   "prlimit64": [],
+   "write": []
+  },
+  "files": [],
+  "cases": 12
+ },
+ "zln": {
+  "syscalls": {
+   "arch_prctl": [],
+   "close": [],
+   "exit_group": [],
+   "getcwd": [],
+   "getdents64": [],
+   "getrandom": [],
+   "linkat": [
+    "EEXIST",
+    "ENOENT",
+    "EPERM"
+   ],
+   "mmap": [],
+   "openat": [
+    "ENOENT",
+    "ENOTDIR"
+   ],
+   "prlimit64": [],
+   "read": [],
+   "readlinkat": [
+    "EINVAL"
+   ],
+   "renameat": [],
+   "statx": [
+    "ENOENT"
+   ],
+   "symlinkat": [
+    "EEXIST",
+    "ENOENT"
+   ],
+   "unlinkat": [
+    "ENOENT"
+   ],
+   "write": []
+  },
+  "files": [],
+  "cases": 45
+ },
  "zls": {
   "syscalls": {
    "clock_gettime": [],
@@ -396,6 +499,27 @@
    "/usr/share/zoneinfo/*"
   ],
   "cases": 170
+ },
+ "zmktemp": {
+  "syscalls": {
+   "arch_prctl": [],
+   "close": [],
+   "exit_group": [],
+   "getrandom": [],
+   "mkdirat": [],
+   "mmap": [],
+   "openat": [
+    "EACCES",
+    "ENOENT"
+   ],
+   "prlimit64": [],
+   "statx": [
+    "ENOENT"
+   ],
+   "write": []
+  },
+  "files": [],
+  "cases": 30
  },
  "zmv": {
   "syscalls": {
@@ -529,6 +653,51 @@
   "files": [],
   "cases": 72
  },
+ "zshred": {
+  "syscalls": {
+   "arch_prctl": [],
+   "clock_gettime": [],
+   "close": [],
+   "exit_group": [],
+   "fchmodat": [],
+   "fcntl": [
+    "EINVAL"
+   ],
+   "fdatasync": [
+    "EINVAL"
+   ],
+   "fsync": [
+    "EINVAL"
+   ],
+   "ftruncate": [],
+   "getrandom": [],
+   "ioctl": [
+    "ENOTTY"
+   ],
+   "lseek": [],
+   "mmap": [],
+   "openat": [
+    "EACCES",
+    "EISDIR",
+    "ENOENT"
+   ],
+   "prlimit64": [],
+   "read": [],
+   "renameat2": [],
+   "statx": [],
+   "sync": [],
+   "unlinkat": [],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/dev/full",
+   "/dev/null",
+   "/dev/zero"
+  ],
+  "cases": 35
+ },
  "zsort": {
   "syscalls": {
    "clone": [],
@@ -568,6 +737,28 @@
   ],
   "cases": 125
  },
+ "zsync": {
+  "syscalls": {
+   "arch_prctl": [],
+   "close": [],
+   "exit_group": [],
+   "fcntl": [],
+   "fdatasync": [],
+   "fsync": [
+    "EINVAL"
+   ],
+   "mmap": [],
+   "openat": [
+    "ENOENT"
+   ],
+   "prlimit64": [],
+   "sync": [],
+   "syncfs": [],
+   "write": []
+  },
+  "files": [],
+  "cases": 11
+ },
  "ztimeout": {
   "syscalls": {
    "clone": [],
@@ -595,6 +786,48 @@
   },
   "files": [],
   "cases": 37
+ },
+ "ztruncate": {
+  "syscalls": {
+   "arch_prctl": [],
+   "close": [],
+   "exit_group": [],
+   "ftruncate": [
+    "EINVAL"
+   ],
+   "mmap": [],
+   "openat": [
+    "EACCES",
+    "EISDIR",
+    "ENOENT",
+    "ENXIO"
+   ],
+   "prlimit64": [],
+   "statx": [
+    "ENOENT"
+   ],
+   "write": []
+  },
+  "files": [
+   "/dev/null"
+  ],
+  "cases": 48
+ },
+ "zunlink": {
+  "syscalls": {
+   "arch_prctl": [],
+   "exit_group": [],
+   "mmap": [],
+   "prlimit64": [],
+   "unlinkat": [
+    "EISDIR",
+    "ENOENT",
+    "ENOTDIR"
+   ],
+   "write": []
+  },
+  "files": [],
+  "cases": 9
  },
  "zvdir": {
   "syscalls": {

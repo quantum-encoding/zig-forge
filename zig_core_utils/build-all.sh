@@ -1,12 +1,19 @@
 #!/bin/bash
 # Build every utility for this machine, with bounds checks (ReleaseSafe).
 # Usage: [ZIG=path/to/zig] ./build-all.sh [--parallel N]
+#    or: [ZIG=path/to/zig] ./build-all.sh --arch x86_64|aarch64 --out DIR [-j N]
+# The second form builds the static Linux programs named in ship.txt into DIR/bin,
+# with DIR/MANIFEST and DIR/SHA256SUMS; see dist.py.
 # Exits with an error, and says why, when any utility fails to build.
 
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
+
+for arg in "$@"; do
+    case "$arg" in --arch|--arch=*) exec python3 "$SCRIPT_DIR/dist.py" "$@" ;; esac
+done
 
 PARALLEL=4
 if [[ "$1" == "--parallel" ]] && [[ -n "$2" ]]; then

@@ -111,7 +111,10 @@ pub fn main(init: std.process.Init) !void {
     const stdout_file = std.Io.File.stdout();
     var stdout_writer = stdout_file.writerStreaming(io, &out_buf);
     const w = &stdout_writer.interface;
-    defer w.flush() catch {};
+    defer w.flush() catch {
+            std.debug.print("zdu: write error\n", .{});
+            std.process.exit(1);
+        };
 
     for (targets) |path| {
         // Use parallel walker for large directories, sequential for small ones
@@ -208,7 +211,10 @@ pub fn main(init: std.process.Init) !void {
             .total_files = total_files,
         };
         const json = std.json.Stringify.valueAlloc(allocator, stats, .{}) catch {
-            w.flush() catch {};
+            w.flush() catch {
+            std.debug.print("zdu: write error\n", .{});
+            std.process.exit(1);
+        };
             std.process.exit(if (had_errors) 1 else 0);
         };
         defer allocator.free(json);
@@ -218,7 +224,10 @@ pub fn main(init: std.process.Init) !void {
     // Exit with code 1 if any errors occurred (like GNU du). process.exit does
     // not run defers, so flush the buffered stdout first or the output is lost.
     if (had_errors) {
-        w.flush() catch {};
+        w.flush() catch {
+            std.debug.print("zdu: write error\n", .{});
+            std.process.exit(1);
+        };
         std.process.exit(1);
     }
 }

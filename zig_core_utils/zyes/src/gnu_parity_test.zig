@@ -21,7 +21,7 @@ const Io = std.Io;
 const testing = std.testing;
 const build_options = @import("build_options");
 
-const ZYES = build_options.zyes_path;
+const ZYES = build_options.zyes_exe;
 const GYES = "/opt/homebrew/bin/gyes";
 const HEAD = "/usr/bin/head";
 const TR = "/usr/bin/tr";

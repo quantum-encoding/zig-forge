@@ -15,10 +15,10 @@
 
 const std = @import("std");
 const testing = std.testing;
-const opts = @import("build_opts");
+const opts = @import("build_options");
 
 const ZGROUPS = opts.zgroups_exe;
-const GGROUPS = opts.ggroups_exe;
+const GGROUPS = @as([]const u8, if (@import("builtin").os.tag == .linux) "/usr/bin/groups" else "/opt/homebrew/bin/ggroups");
 
 const Result = struct {
     stdout: []u8,

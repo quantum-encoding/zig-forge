@@ -19,8 +19,8 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-const zzstd_bin: []const u8 = build_options.zzstd_bin;
-const system_zstd = "/opt/homebrew/bin/zstd";
+const zzstd_bin: []const u8 = build_options.zzstd_exe;
+const system_zstd = if (@import("builtin").os.tag == .linux) "/usr/bin/zstd" else "/opt/homebrew/bin/zstd";
 
 // ---------------------------------------------------------------------------
 // Embedded external vector: `zstd -19` of FOX_PLAIN, captured offline from the
@@ -56,11 +56,11 @@ const c = struct {
 };
 
 var tmp_counter: u32 = 0;
-// Darwin open(2) flags.
+// open(2) flags of Linux and Darwin.
 const O_RDONLY: c_int = 0x0000;
 const O_WRONLY: c_int = 0x0001;
-const O_CREAT: c_int = 0x0200;
-const O_TRUNC: c_int = 0x0400;
+const O_CREAT: c_int = if (@import("builtin").os.tag == .linux) 0o100 else 0x0200;
+const O_TRUNC: c_int = if (@import("builtin").os.tag == .linux) 0o1000 else 0x0400;
 
 var io_threaded: std.Io.Threaded = undefined;
 var io_inited = false;
@@ -111,7 +111,7 @@ fn rmTmpDir(dir: []const u8) void {
     var zb: [4096]u8 = undefined;
     if (std.c.opendir(zbuf(&zb, dir))) |dp| {
         while (std.c.readdir(dp)) |ent| {
-            const name = ent.name[0..ent.namlen];
+            const name = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&ent.name)), 0);
             if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
             const full = joinZ(dir, name) catch continue;
             defer std.testing.allocator.free(full);
@@ -470,7 +470,7 @@ test "binary payload: system-compressed frame decompresses byte-exact to file" {
     defer std.testing.allocator.free(zst);
     try sysCompress(&payload, zst);
 
-    const r = try run(&.{ zzstd_bin, "-d", zst }); // to file, remove source on success
+    const r = try run(&.{ zzstd_bin, "-d", zst }); // to file
     defer std.testing.allocator.free(r.stdout);
     defer std.testing.allocator.free(r.stderr);
     try std.testing.expectEqual(@as(?u8, 0), exitCode(r.term));
@@ -480,7 +480,8 @@ test "binary payload: system-compressed frame decompresses byte-exact to file" {
     const got = try readAbs(out);
     defer std.testing.allocator.free(got);
     try std.testing.expectEqualSlices(u8, &payload, got);
-    try std.testing.expect(!existsAbs(zst)); // default: source removed after success
+    // Unlike gzip, zstd keeps the source unless given --rm (zstd(1), -k).
+    try std.testing.expect(existsAbs(zst));
 }
 
 /// Comptime string repeat (Zig 0.17 removed the `**` operator).

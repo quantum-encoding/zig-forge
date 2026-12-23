@@ -25,7 +25,7 @@ const build_options = @import("build_options");
 // `std.testing.io` is the ready-to-use threaded instance.
 const io = std.testing.io;
 
-const zbasenc_path: []const u8 = build_options.zbasenc_path;
+const zbasenc_path: []const u8 = build_options.zbasenc_exe;
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/basenc",
@@ -77,7 +77,8 @@ fn run(
     errdefer child.kill(io);
 
     // Write stdin then close it so the child observes EOF.
-    try child.stdin.?.writeStreamingAll(io, stdin);
+    // A command line that is refused ends the program before it reads anything.
+    child.stdin.?.writeStreamingAll(io, stdin) catch |e| if (e != error.BrokenPipe) return e;
     child.stdin.?.close(io);
     child.stdin = null;
 

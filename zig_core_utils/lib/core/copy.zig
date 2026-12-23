@@ -42,7 +42,13 @@ pub const Options = struct {
     verbose: bool = false,
     no_copy: bool = false,
     exchange: bool = false,
+    /// For install: a new file is private to its maker until the copy is complete,
+    /// then gets this owner and mode through its open handle.
+    install: ?Install = null,
 };
+
+/// `uid` and `gid` may be `sys.keep`.
+pub const Install = struct { uid: u32, gid: u32, mode: u32 };
 
 const Id = struct { dev: u64, ino: u64 };
 fn idOf(s: Stat) Id {
@@ -465,7 +471,7 @@ pub const Copier = struct {
             };
         }
         if (fresh) {
-            const perm: u32 = if (o.default_mode) 0o666 else if (c.needsLateMode()) st.mode & 0o700 else st.mode & 0o777;
+            const perm: u32 = if (o.install != null) 0o600 else if (o.default_mode) 0o666 else if (c.needsLateMode()) st.mode & 0o700 else st.mode & 0o777;
             out = sys.open(dst, .{ .mode = .w, .create = true, .excl = true, .perm = perm }) catch |e| {
                 const why: sys.Error = if (e == error.EISDIR and dst.len > 0 and dst[dst.len - 1] == '/') error.ENOTDIR else e;
                 return c.failed(why, "cannot create regular file {f}", .{core.qa(dst)});
@@ -488,7 +494,10 @@ pub const Copier = struct {
                 return c.failed(e, "error writing {f}", .{core.qa(dst)});
             },
         };
-        const good = c.finish(dst, st, fresh, out);
+        var good = c.finish(dst, st, fresh, out);
+        if (o.install) |a| if (!c.dress(dst, out, a)) {
+            good = false;
+        };
         sys.closeChecked(out) catch |e| return c.failed(e, "failed to close {f}", .{core.qa(dst)});
         return good;
     }
@@ -612,6 +621,15 @@ pub const Copier = struct {
             }
         }
         return c.setTimes(dst, st, fd) and good;
+    }
+
+    /// Owner before mode: a change of owner clears the set-id bits.
+    fn dress(c: *Copier, dst: []const u8, fd: sys.fd_t, a: Install) bool {
+        if (a.uid != sys.keep or a.gid != sys.keep) sys.fchown(fd, a.uid, a.gid) catch |e|
+            return c.failed(e, "cannot change ownership of {f}", .{core.qa(dst)});
+        sys.fchmod(fd, a.mode) catch |e|
+            return c.failed(e, "cannot change permissions of {f}", .{core.qa(dst)});
+        return true;
     }
 
     fn setMode(_: *Copier, dst: []const u8, fd: ?sys.fd_t, m: u32) sys.Error!void {
@@ -740,4 +758,24 @@ pub fn into(dir: []const u8, src: []const u8) []const u8 {
     const b = baseName(src);
     if (std.mem.eql(u8, b, ".") or std.mem.eql(u8, b, "..")) return dir;
     return core.join(dir, b);
+}
+
+test "an installed file gets the mode asked for, not its source's" {
+    core.arena = std.heap.page_allocator;
+    const base = core.getenvTest("TMPDIR") orelse "/tmp";
+    const dir = core.join(base, try std.fmt.allocPrint(core.arena, "zcu-inst-{d}-{d}", .{ sys.getpid(), sys.now(.mono).nsec }));
+    try sys.mkdirAt(sys.cwd, dir, 0o700);
+    defer {
+        var r: core.remove.Remover = .{ .o = .{ .recursive = true, .force = true } };
+        r.remove(dir);
+    }
+    const src = core.join(dir, "a");
+    const fd = try sys.open(src, .{ .mode = .w, .create = true, .perm = 0o644 });
+    try sys.writeAll(fd, "data");
+    try sys.fchmod(fd, 0o644);
+    sys.close(fd);
+    var c: Copier = .init(.{ .contents = true, .install = .{ .uid = sys.keep, .gid = sys.keep, .mode = 0o711 } });
+    c.operand(src, core.join(dir, "b"));
+    try std.testing.expect(c.ok);
+    try std.testing.expectEqual(0o711, (try sys.stat(core.join(dir, "b"))).perm());
 }

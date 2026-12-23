@@ -5,6 +5,7 @@
 //! Usage: ztar [OPTION]... [FILE]...
 
 const std = @import("std");
+const cstat = @import("cstat");
 const libc = std.c;
 const flate = std.compress.flate;
 
@@ -52,6 +53,13 @@ const TarHeader = extern struct {
         @memcpy(header.magic[0..6], MAGIC);
         @memcpy(header.version[0..2], VERSION_STR);
         return header;
+    }
+
+    /// Whether a name can be stored whole.
+    fn fits(path: []const u8) bool {
+        if (path.len <= 100) return true;
+        for (path, 0..) |c, i| if (c == '/' and path.len - i - 1 > 0 and path.len - i - 1 <= 100 and i <= 155) return true;
+        return false;
     }
 
     fn setName(self: *TarHeader, path: []const u8) void {
@@ -422,7 +430,7 @@ extern "c" fn close(fd: c_int) c_int;
 extern "c" fn read(fd: c_int, buf: [*]u8, count: usize) isize;
 extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
 extern "c" fn lseek(fd: c_int, offset: i64, whence: c_int) i64;
-extern "c" fn lstat(path: [*:0]const u8, buf: *Stat) c_int;
+const lstat = cstat.lstat;
 extern "c" fn unlink(path: [*:0]const u8) c_int;
 extern "c" fn opendir(path: [*:0]const u8) ?*anyopaque;
 extern "c" fn closedir(dir: *anyopaque) c_int;
@@ -452,9 +460,9 @@ const SEEK_CUR: c_int = 1;
 
 // Per-target `struct stat`. The previous hand-declared Linux x86-64 layout put
 // every field at the wrong offset on macOS, so size/mode/uid/mtime came out
-// garbage and every created archive was corrupt. std.c.Stat is the correct
+// garbage and every created archive was corrupt. cstat.Stat is the correct
 // layout for the compilation target.
-const Stat = std.c.Stat;
+const Stat = cstat.Stat;
 
 // Per-target `struct dirent`. The previous hand-declared Linux layout put the
 // d_name field at the wrong offset on macOS (macOS interposes a 2-byte
@@ -721,15 +729,12 @@ fn createArchive(config: *const Config, allocator: std.mem.Allocator) !void {
 
     if (rejectUnsupportedCompression(config.compression)) return error.UnsupportedCompression;
 
-    // Change directory if specified
-    if (config.directory) |dir| {
-        var dir_buf: [4096]u8 = undefined;
-        const dir_z = std.fmt.bufPrintSentinel(&dir_buf, "{s}", .{dir}, 0) catch return error.PathTooLong;
-        if (chdir(dir_z) != 0) {
-            writeStderr("ztar: cannot change to directory\n");
-            return error.ChdirFailed;
-        }
-    }
+    const fd = try openArchive(archive_file, true);
+    defer if (fd != 1) {
+        _ = close(fd);
+    };
+    listing_fd = if (fd == 1) 2 else 1;
+    try enterDirectory(config);
 
     // For gzip compression, we need to collect tar data in memory first
     if (config.compression == .gzip) {
@@ -739,7 +744,7 @@ fn createArchive(config: *const Config, allocator: std.mem.Allocator) !void {
 
         // Add each file/directory to memory buffer
         for (config.files.items) |path| {
-            addToArchiveMem(&tar_data, allocator, path, config);
+            addToArchive(.{ .mem = &tar_data, .allocator = allocator }, path, config);
         }
 
         // Write two zero blocks to end archive
@@ -756,17 +761,7 @@ fn createArchive(config: *const Config, allocator: std.mem.Allocator) !void {
         defer allocator.free(compressed);
 
         // Write compressed data to file
-        var path_buf: [4096]u8 = undefined;
-        const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{archive_file}, 0) catch return error.PathTooLong;
-
-        const fd = open(path_z.ptr, O_WRONLY_CREAT_TRUNC, @as(c_int, 0o644));
-        if (fd < 0) {
-            writeStderr("ztar: cannot create archive file\n");
-            return error.CreateFailed;
-        }
-        defer _ = close(fd);
-
-        _ = write(fd, compressed.ptr, compressed.len);
+        if (!writeFully(fd, compressed)) Sink.lost();
 
         if (config.verbose) {
             var msg_buf: [256]u8 = undefined;
@@ -779,251 +774,182 @@ fn createArchive(config: *const Config, allocator: std.mem.Allocator) !void {
         }
     } else {
         // No compression - write directly to file
-        var path_buf: [4096]u8 = undefined;
-        const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{archive_file}, 0) catch return error.PathTooLong;
-
-        const fd = open(path_z.ptr, O_WRONLY_CREAT_TRUNC, @as(c_int, 0o644));
-        if (fd < 0) {
-            writeStderr("ztar: cannot create archive file\n");
-            return error.CreateFailed;
-        }
-        defer _ = close(fd);
-
-        // Add each file/directory
+        const sink: Sink = .{ .fd = fd, .allocator = allocator };
         for (config.files.items) |path| {
-            addToArchiveFd(fd, path, config, allocator);
+            addToArchive(sink, path, config);
         }
 
         // Write two zero blocks to end archive
-        var zero_block: [512]u8 = undefined;
-        @memset(&zero_block, 0);
-        _ = write(fd, &zero_block, 512);
-        _ = write(fd, &zero_block, 512);
+        sink.put(&@as([1024]u8, @splat(0)));
     }
 }
 
-fn addToArchiveFd(fd: c_int, path: []const u8, config: *const Config, allocator: std.mem.Allocator) void {
-    var path_buf: [4096]u8 = undefined;
-    const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch return;
-    // allocator used in recursive call
+/// Set when something could not be archived; the exit status is then 2.
+var create_failed = false;
+/// Where -v lists names: standard error when the archive itself is on standard output.
+var listing_fd: c_int = 1;
 
-    // Get file info using lstat
-    var stat_buf: Stat = undefined;
-    if (lstat(path_z.ptr, &stat_buf) != 0) {
-        var err_buf: [256]u8 = undefined;
-        const err_msg = std.fmt.bufPrint(&err_buf, "ztar: {s}: Cannot stat\n", .{path}) catch "ztar: Cannot stat file\n";
-        writeStderr(err_msg);
-        return;
+/// Where an archive goes: straight to a file, or to memory for compression.
+const Sink = struct {
+    fd: c_int = -1,
+    mem: ?*std.ArrayListUnmanaged(u8) = null,
+    allocator: std.mem.Allocator,
+
+    /// An archive missing any part is worthless, so a failed write ends the program.
+    fn put(s: Sink, data: []const u8) void {
+        if (s.mem) |m| return m.appendSlice(s.allocator, data) catch lost();
+        if (!writeFully(s.fd, data)) lost();
     }
 
-    // Create header
+    fn lost() noreturn {
+        writeStderr("ztar: cannot write the archive; it is incomplete\n");
+        std.process.exit(2);
+    }
+};
+
+fn writeFully(fd: c_int, data: []const u8) bool {
+    var rest = data;
+    while (rest.len > 0) {
+        const n = write(fd, rest.ptr, rest.len);
+        if (n > 0) {
+            rest = rest[@intCast(n)..];
+        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) return false;
+    }
+    return true;
+}
+
+fn skip(path: []const u8, why: []const u8) void {
+    create_failed = true;
+    writeStderr("ztar: ");
+    writeStderr(path);
+    writeStderr(": ");
+    writeStderr(why);
+    writeStderr("\n");
+}
+
+/// Add a file or a directory tree. What cannot be archived faithfully is reported
+/// and left out; a header is only written once its contents can be read.
+fn addToArchive(sink: Sink, path: []const u8, config: *const Config) void {
+    var path_buf: [4096]u8 = undefined;
+    const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch return skip(path, "File name too long");
+
+    var stat_buf: Stat = undefined;
+    if (lstat(path_z.ptr, &stat_buf) != 0) return skip(path, "Cannot stat");
+    const kind = stat_buf.mode & 0o170000;
+    const is_dir = kind == 0o040000;
+    const is_symlink = kind == 0o120000;
+    if (!is_dir and !is_symlink and kind != 0o100000) return skip(path, "Special files are not supported; not archived");
+    if (!TarHeader.fits(path)) return skip(path, "File name does not fit this archive format; not archived");
+    const size: u64 = if (kind == 0o100000) @intCast(stat_buf.size) else 0;
+    if (size >= 1 << 33) return skip(path, "File of 8 GiB or more does not fit this archive format; not archived");
+
     var header = TarHeader.init();
     header.setName(path);
     header.setMode(stat_buf.mode & 0o7777);
     header.setUid(stat_buf.uid);
     header.setGid(stat_buf.gid);
     header.setMtime(stat_buf.mtime().sec);
+    if (getpwuid(stat_buf.uid)) |pw| if (pw.pw_name) |name| header.setUname(std.mem.span(name));
+    if (getgrgid(stat_buf.gid)) |gr| if (gr.gr_name) |name| header.setGname(std.mem.span(name));
 
-    // Set user/group names
-    if (getpwuid(stat_buf.uid)) |pw| {
-        if (pw.pw_name) |name| {
-            header.setUname(std.mem.span(name));
-        }
-    }
-    if (getgrgid(stat_buf.gid)) |gr| {
-        if (gr.gr_name) |name| {
-            header.setGname(std.mem.span(name));
-        }
-    }
-
-    // Determine type
-    const is_dir = (stat_buf.mode & 0o170000) == 0o040000;
-    const is_symlink = (stat_buf.mode & 0o170000) == 0o120000;
-
+    var src_fd: c_int = -1;
+    defer if (src_fd >= 0) {
+        _ = close(src_fd);
+    };
     if (is_dir) {
         header.typeflag = TarHeader.TYPE_DIRECTORY;
-        header.setSize(0);
     } else if (is_symlink) {
         header.typeflag = TarHeader.TYPE_SYMLINK;
-        header.setSize(0);
-        // Read symlink target
-        var link_buf: [100]u8 = undefined;
-        const link_len = readlink(path_z.ptr, &link_buf, 100);
-        if (link_len > 0) {
-            @memcpy(header.linkname[0..@intCast(link_len)], link_buf[0..@intCast(link_len)]);
-        }
+        var link_buf: [101]u8 = undefined;
+        const n = readlink(path_z.ptr, &link_buf, link_buf.len);
+        if (n <= 0) return skip(path, "Cannot read link");
+        if (n > 100) return skip(path, "Link target does not fit this archive format; not archived");
+        @memcpy(header.linkname[0..@intCast(n)], link_buf[0..@intCast(n)]);
     } else {
         header.typeflag = TarHeader.TYPE_REGULAR;
-        header.setSize(@intCast(stat_buf.size));
+        src_fd = open(path_z.ptr, O_RDONLY);
+        if (src_fd < 0) return skip(path, "Cannot open");
     }
-
+    header.setSize(size);
     header.computeChecksum();
-
-    // Write header
-    const header_bytes = @as([*]const u8, @ptrCast(&header))[0..512];
-    _ = write(fd, header_bytes.ptr, 512);
-
+    sink.put(@as([*]const u8, @ptrCast(&header))[0..512]);
     if (config.verbose) {
-        writeStdout(path);
-        writeStdout("\n");
+        _ = writeFully(listing_fd, path);
+        _ = writeFully(listing_fd, "\n");
     }
 
-    // Write file contents (if regular file)
-    if (!is_dir and !is_symlink and stat_buf.size > 0) {
-        const src_fd = open(path_z.ptr, O_RDONLY);
-        if (src_fd < 0) return;
-        defer _ = close(src_fd);
-
-        var buf: [8192]u8 = undefined;
-        var remaining: u64 = @intCast(stat_buf.size);
-
+    if (src_fd >= 0) {
+        var buf: [65536]u8 = undefined;
+        var remaining = size;
         while (remaining > 0) {
-            const to_read = @min(remaining, buf.len);
-            const bytes_read = read(src_fd, &buf, to_read);
-            if (bytes_read <= 0) break;
-            _ = write(fd, &buf, @intCast(bytes_read));
-            remaining -= @intCast(bytes_read);
+            const n = read(src_fd, &buf, @min(remaining, buf.len));
+            if (n < 0 and std.c._errno().* == @as(c_int, @intFromEnum(std.c.E.INTR))) continue;
+            if (n <= 0) {
+                // The header promised this many bytes: make them up, so that the
+                // files after this one stay readable.
+                skip(path, if (n < 0) "Read error; padded with zeros" else "File shrank; padded with zeros");
+                @memset(&buf, 0);
+                while (remaining > 0) {
+                    const k = @min(remaining, buf.len);
+                    sink.put(buf[0..k]);
+                    remaining -= k;
+                }
+                break;
+            }
+            sink.put(buf[0..@intCast(n)]);
+            remaining -= @intCast(n);
         }
-
-        // Pad to 512-byte boundary
-        const file_size: u64 = @intCast(stat_buf.size);
-        const padding = (512 - (file_size % 512)) % 512;
-        if (padding > 0) {
-            var pad_buf: [512]u8 = undefined;
-            @memset(&pad_buf, 0);
-            _ = write(fd, &pad_buf, padding);
-        }
+        const pad = (512 - size % 512) % 512;
+        sink.put((&@as([512]u8, @splat(0)))[0..pad]);
     }
 
-    // Recurse into directories
     if (is_dir) {
-        const dir = opendir(path_z.ptr);
-        if (dir == null) return;
-        defer _ = closedir(dir.?);
-
-        while (readdir(dir.?)) |entry| {
-            // Skip . and ..
-            const name_ptr: [*:0]const u8 = @ptrCast(&entry.name);
-            const name = std.mem.span(name_ptr);
+        const dir = opendir(path_z.ptr) orelse return skip(path, "Cannot open");
+        defer _ = closedir(dir);
+        while (readdir(dir)) |entry| {
+            const name = std.mem.span(@as([*:0]const u8, @ptrCast(&entry.name)));
             if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
-
             var full_path_buf: [4096]u8 = undefined;
-            const full_path = std.fmt.bufPrint(&full_path_buf, "{s}/{s}", .{ path, name }) catch continue;
-            addToArchiveFd(fd, full_path, config, allocator);
+            const full_path = std.fmt.bufPrint(&full_path_buf, "{s}/{s}", .{ path, name }) catch {
+                skip(path, "File name too long");
+                continue;
+            };
+            addToArchive(sink, full_path, config);
         }
     }
 }
 
-/// Add file/directory to archive in memory (for compression)
-fn addToArchiveMem(tar_data: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, path: []const u8, config: *const Config) void {
+fn reportEntry(name: []const u8, why: []const u8) void {
+    writeStderr("ztar: ");
+    writeStderr(name);
+    writeStderr(": ");
+    writeStderr(why);
+    writeStderr("\n");
+}
+
+/// Change to the -C directory. Called once the archive is open, whose name is
+/// relative to where the program was started.
+fn enterDirectory(config: *const Config) !void {
+    const dir = config.directory orelse return;
+    var dir_buf: [4096]u8 = undefined;
+    const dir_z = std.fmt.bufPrintSentinel(&dir_buf, "{s}", .{dir}, 0) catch return error.PathTooLong;
+    if (chdir(dir_z) != 0) {
+        writeStderr("ztar: cannot change to directory\n");
+        return error.ChdirFailed;
+    }
+}
+
+/// Open the archive to read or write; "-" stands for the standard streams.
+fn openArchive(name: []const u8, writing: bool) !c_int {
+    if (std.mem.eql(u8, name, "-")) return if (writing) 1 else 0;
     var path_buf: [4096]u8 = undefined;
-    const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch return;
-
-    // Get file info using lstat
-    var stat_buf: Stat = undefined;
-    if (lstat(path_z.ptr, &stat_buf) != 0) {
-        var err_buf: [256]u8 = undefined;
-        const err_msg = std.fmt.bufPrint(&err_buf, "ztar: {s}: Cannot stat\n", .{path}) catch "ztar: Cannot stat file\n";
-        writeStderr(err_msg);
-        return;
+    const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{name}, 0) catch return error.PathTooLong;
+    const fd = if (writing) open(path_z.ptr, O_WRONLY_CREAT_TRUNC, @as(c_int, 0o644)) else open(path_z.ptr, O_RDONLY);
+    if (fd < 0) {
+        writeStderr(if (writing) "ztar: cannot create archive file\n" else "ztar: cannot open archive file\n");
+        return if (writing) error.CreateFailed else error.OpenFailed;
     }
-
-    // Create header
-    var header = TarHeader.init();
-    header.setName(path);
-    header.setMode(stat_buf.mode & 0o7777);
-    header.setUid(stat_buf.uid);
-    header.setGid(stat_buf.gid);
-    header.setMtime(stat_buf.mtime().sec);
-
-    // Set user/group names
-    if (getpwuid(stat_buf.uid)) |pw| {
-        if (pw.pw_name) |name| {
-            header.setUname(std.mem.span(name));
-        }
-    }
-    if (getgrgid(stat_buf.gid)) |gr| {
-        if (gr.gr_name) |name| {
-            header.setGname(std.mem.span(name));
-        }
-    }
-
-    // Determine type
-    const is_dir = (stat_buf.mode & 0o170000) == 0o040000;
-    const is_symlink = (stat_buf.mode & 0o170000) == 0o120000;
-
-    if (is_dir) {
-        header.typeflag = TarHeader.TYPE_DIRECTORY;
-        header.setSize(0);
-    } else if (is_symlink) {
-        header.typeflag = TarHeader.TYPE_SYMLINK;
-        header.setSize(0);
-        // Read symlink target
-        var link_buf: [100]u8 = undefined;
-        const link_len = readlink(path_z.ptr, &link_buf, 100);
-        if (link_len > 0) {
-            @memcpy(header.linkname[0..@intCast(link_len)], link_buf[0..@intCast(link_len)]);
-        }
-    } else {
-        header.typeflag = TarHeader.TYPE_REGULAR;
-        header.setSize(@intCast(stat_buf.size));
-    }
-
-    header.computeChecksum();
-
-    // Write header to memory
-    const header_bytes = @as([*]const u8, @ptrCast(&header))[0..512];
-    tar_data.appendSlice(allocator, header_bytes) catch return;
-
-    if (config.verbose) {
-        writeStdout(path);
-        writeStdout("\n");
-    }
-
-    // Write file contents (if regular file)
-    if (!is_dir and !is_symlink and stat_buf.size > 0) {
-        const src_fd = open(path_z.ptr, O_RDONLY);
-        if (src_fd < 0) return;
-        defer _ = close(src_fd);
-
-        var buf: [8192]u8 = undefined;
-        var remaining: u64 = @intCast(stat_buf.size);
-
-        while (remaining > 0) {
-            const to_read = @min(remaining, buf.len);
-            const bytes_read = read(src_fd, &buf, to_read);
-            if (bytes_read <= 0) break;
-            tar_data.appendSlice(allocator, buf[0..@intCast(bytes_read)]) catch return;
-            remaining -= @intCast(bytes_read);
-        }
-
-        // Pad to 512-byte boundary
-        const file_size: u64 = @intCast(stat_buf.size);
-        const padding = (512 - (file_size % 512)) % 512;
-        if (padding > 0) {
-            var pad_buf: [512]u8 = undefined;
-            @memset(&pad_buf, 0);
-            tar_data.appendSlice(allocator, pad_buf[0..padding]) catch return;
-        }
-    }
-
-    // Recurse into directories
-    if (is_dir) {
-        const dir = opendir(path_z.ptr);
-        if (dir == null) return;
-        defer _ = closedir(dir.?);
-
-        while (readdir(dir.?)) |entry| {
-            // Skip . and ..
-            const name_ptr: [*:0]const u8 = @ptrCast(&entry.name);
-            const name = std.mem.span(name_ptr);
-            if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
-
-            var full_path_buf: [4096]u8 = undefined;
-            const full_path = std.fmt.bufPrint(&full_path_buf, "{s}/{s}", .{ path, name }) catch continue;
-            addToArchiveMem(tar_data, allocator, full_path, config);
-        }
-    }
+    return fd;
 }
 
 fn extractArchive(config: *const Config, allocator: std.mem.Allocator) !void {
@@ -1034,25 +960,8 @@ fn extractArchive(config: *const Config, allocator: std.mem.Allocator) !void {
 
     if (rejectUnsupportedCompression(config.compression)) return error.UnsupportedCompression;
 
-    // Change directory if specified
-    if (config.directory) |dir| {
-        var dir_buf: [4096]u8 = undefined;
-        const dir_z = std.fmt.bufPrintSentinel(&dir_buf, "{s}", .{dir}, 0) catch return error.PathTooLong;
-        if (chdir(dir_z) != 0) {
-            writeStderr("ztar: cannot change to directory\n");
-            return error.ChdirFailed;
-        }
-    }
-
     // Read entire archive file into memory
-    var path_buf: [4096]u8 = undefined;
-    const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{archive_file}, 0) catch return error.PathTooLong;
-
-    const fd = open(path_z.ptr, O_RDONLY);
-    if (fd < 0) {
-        writeStderr("ztar: cannot open archive file\n");
-        return error.OpenFailed;
-    }
+    const fd = try openArchive(archive_file, false);
 
     var file_data: std.ArrayListUnmanaged(u8) = .empty;
     defer file_data.deinit(allocator);
@@ -1060,7 +969,11 @@ fn extractArchive(config: *const Config, allocator: std.mem.Allocator) !void {
     var buf: [65536]u8 = undefined;
     while (true) {
         const bytes_read = read(fd, &buf, buf.len);
-        if (bytes_read <= 0) break;
+        if (bytes_read < 0) {
+            writeStderr("ztar: read error in the archive\n");
+            return error.ReadFailed;
+        }
+        if (bytes_read == 0) break;
         file_data.appendSlice(allocator, buf[0..@intCast(bytes_read)]) catch {
             _ = close(fd);
             writeStderr("ztar: memory allocation error\n");
@@ -1068,6 +981,7 @@ fn extractArchive(config: *const Config, allocator: std.mem.Allocator) !void {
         };
     }
     _ = close(fd);
+    try enterDirectory(config);
 
     // Check for gzip and decompress if needed
     var tar_data: []const u8 = file_data.items;
@@ -1193,7 +1107,10 @@ fn extractArchive(config: *const Config, allocator: std.mem.Allocator) !void {
 
                 // Copy contents from memory
                 if (pos + size <= tar_data.len) {
-                    _ = write(out_fd, tar_data.ptr + pos, size);
+                    if (!writeFully(out_fd, tar_data[pos..][0..size])) {
+                        writeStderr("ztar: cannot write an extracted file\n");
+                        had_error = true;
+                    }
                 }
 
                 // Advance past content and padding
@@ -1228,10 +1145,41 @@ fn extractArchive(config: *const Config, allocator: std.mem.Allocator) !void {
                 // EEXIST on re-extract.
                 _ = unlink(name_z.ptr);
                 const linkname_z: [*:0]const u8 = @ptrCast(&linkname_buf);
-                _ = symlink(linkname_z, name_z.ptr);
+                if (symlink(linkname_z, name_z.ptr) != 0) {
+                    reportEntry(name, "cannot create symbolic link");
+                    had_error = true;
+                }
             },
-            else => {
-                // Skip unknown types
+            TarHeader.TYPE_HARDLINK => {
+                var target_buf: [101]u8 = @splat(0);
+                @memcpy(target_buf[0..100], &header.linkname);
+                const target = std.mem.sliceTo(&target_buf, 0);
+                const target_z: [*:0]const u8 = @ptrCast(&target_buf);
+                var st: Stat = undefined;
+                // The other name must be inside the destination, reached by no link.
+                if (linkTargetUnsafe(target) or lstat(target_z, &st) != 0 or st.mode & 0o170000 != 0o100000) {
+                    reportEntry(name, "refusing or cannot find hard link target");
+                    had_error = true;
+                    continue;
+                }
+                _ = unlink(name_z.ptr);
+                if (std.c.link(target_z, name_z.ptr) != 0) {
+                    reportEntry(name, "cannot create hard link");
+                    had_error = true;
+                }
+            },
+            else => |kind| {
+                // Extended headers may only add detail; anything that changes what
+                // is extracted, or is left out, is an error.
+                const body = tar_data[@min(pos, tar_data.len)..@min(pos +| size, tar_data.len)];
+                const harmless = kind == 'g' or (kind == 'x' and std.mem.indexOf(u8, body, "path=") == null);
+                if (!harmless) {
+                    reportEntry(name, switch (kind) {
+                        'L', 'K', 'x' => "long names are not supported; the next file's name is wrong",
+                        else => "unsupported kind of entry, not extracted",
+                    });
+                    had_error = true;
+                }
                 const blocks = (size + 511) / 512;
                 pos += blocks * 512;
             },
@@ -1272,14 +1220,7 @@ fn listArchive(config: *const Config, allocator: std.mem.Allocator) !void {
     if (rejectUnsupportedCompression(config.compression)) return error.UnsupportedCompression;
 
     // Read entire archive file into memory
-    var path_buf: [4096]u8 = undefined;
-    const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{archive_file}, 0) catch return error.PathTooLong;
-
-    const fd = open(path_z.ptr, O_RDONLY);
-    if (fd < 0) {
-        writeStderr("ztar: cannot open archive file\n");
-        return error.OpenFailed;
-    }
+    const fd = try openArchive(archive_file, false);
 
     var file_data: std.ArrayListUnmanaged(u8) = .empty;
     defer file_data.deinit(allocator);
@@ -1287,7 +1228,11 @@ fn listArchive(config: *const Config, allocator: std.mem.Allocator) !void {
     var buf: [65536]u8 = undefined;
     while (true) {
         const bytes_read = read(fd, &buf, buf.len);
-        if (bytes_read <= 0) break;
+        if (bytes_read < 0) {
+            writeStderr("ztar: read error in the archive\n");
+            return error.ReadFailed;
+        }
+        if (bytes_read == 0) break;
         file_data.appendSlice(allocator, buf[0..@intCast(bytes_read)]) catch {
             _ = close(fd);
             writeStderr("ztar: memory allocation error\n");
@@ -1406,8 +1351,9 @@ pub fn main(init: std.process.Init) !void {
     }
 
     switch (config.mode) {
-        .create => createArchive(&config, allocator) catch {
-            std.process.exit(2);
+        .create => {
+            createArchive(&config, allocator) catch std.process.exit(2);
+            if (create_failed) std.process.exit(2);
         },
         .extract => extractArchive(&config, allocator) catch {
             std.process.exit(2);

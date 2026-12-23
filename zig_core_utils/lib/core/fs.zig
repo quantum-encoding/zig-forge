@@ -553,6 +553,140 @@ pub fn chownMain(args: []const []const u8, comptime group_only: bool) u8 {
     return if (c.run(files)) 0 else 1;
 }
 
+// ── Command lines and names ─────────────────────────────────────────────────
+
+/// Operands of a program whose only options are --help and --version.
+pub fn onlyOperands(args: []const []const u8) []const []const u8 {
+    const O = enum { help, version };
+    var p: core.opts.Parser(O) = .init(args, &.{
+        .{ .id = .help, .l = "help" },
+        .{ .id = .version, .l = "version" },
+    });
+    while (p.next()) |x| switch (x.id) {
+        .help => core.help(),
+        .version => core.version(),
+    };
+    return p.operands.items;
+}
+
+/// Append to a file name where the letters X stood: unpredictable, so that no one
+/// can wait at the name.
+pub fn randomName(x: []u8) sys.Error!void {
+    const set = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    var i: usize = 0;
+    while (i < x.len) {
+        var b: [64]u8 = undefined;
+        try sys.random(&b);
+        for (b) |r| {
+            // The bytes past the last whole multiple would favour some letters.
+            if (r >= 256 - 256 % set.len) continue;
+            if (i == x.len) break;
+            x[i] = set[r % set.len];
+            i += 1;
+        }
+    }
+}
+
+/// How much of a name must exist for `canonical`.
+pub const Exist = enum { all, all_but_last, none };
+
+/// The absolute name without links, "." and "..", as realpath gives. With `logical`
+/// links are left alone and ".." drops the name before it.
+pub fn canonical(path: []const u8, need: Exist, logical: bool) sys.Error![]const u8 {
+    if (path.len == 0) return error.ENOENT;
+    var done: std.ArrayListUnmanaged(u8) = .empty;
+    if (path[0] != '/') {
+        const buf = core.alloc(u8, 65536);
+        add(&done, try sys.getcwd(buf));
+    } else add(&done, "/");
+    var todo = path;
+    var links: usize = 0;
+    while (true) {
+        todo = std.mem.trimStart(u8, todo, "/");
+        if (todo.len == 0) break;
+        const n = std.mem.indexOfScalar(u8, todo, '/') orelse todo.len;
+        const name = todo[0..n];
+        todo = todo[n..];
+        if (std.mem.eql(u8, name, ".")) continue;
+        if (std.mem.eql(u8, name, "..")) {
+            dropLast(&done);
+            continue;
+        }
+        if (done.items[done.items.len - 1] != '/') add(&done, "/");
+        add(&done, name);
+        var why: sys.Error = error.EINVAL;
+        if (!logical) {
+            var b: [4096]u8 = undefined;
+            // Past this many links it is a loop.
+            if (links < 2000) {
+                if (sys.readlinkAt(sys.cwd, done.items, &b)) |t| {
+                    links += 1;
+                    if (t.len > 0 and t[0] == '/') done.items.len = 1 else dropLast(&done);
+                    todo = std.mem.concat(core.arena, u8, &.{ t, todo }) catch core.oom();
+                    continue;
+                } else |e| why = e;
+            } else why = error.ELOOP;
+        }
+        if (need == .none) continue;
+        const last = std.mem.trimStart(u8, todo, "/").len == 0;
+        // EINVAL means it is there and is no link.
+        if (why == error.EINVAL) {
+            if (!logical and !asDirectory(todo)) continue;
+            const probe = if (asDirectory(todo)) core.join(done.items, "") else done.items;
+            if (sys.access(sys.cwd, probe, .{})) |_| continue else |e| why = e;
+        }
+        if (need == .all_but_last and last and why == error.ENOENT) continue;
+        return why;
+    }
+    return done.items;
+}
+
+fn add(l: *std.ArrayListUnmanaged(u8), s: []const u8) void {
+    l.appendSlice(core.arena, s) catch core.oom();
+}
+
+fn dropLast(l: *std.ArrayListUnmanaged(u8)) void {
+    const k = std.mem.lastIndexOfScalar(u8, l.items, '/') orelse 0;
+    l.items.len = @max(k, 1);
+}
+
+/// What follows a component is a slash, "." or "..": it must be a directory.
+fn asDirectory(rest: []const u8) bool {
+    if (rest.len == 0) return false;
+    const r = std.mem.trimStart(u8, rest, "/");
+    const n = std.mem.indexOfScalar(u8, r, '/') orelse r.len;
+    return n == 0 or std.mem.eql(u8, r[0..n], ".") or std.mem.eql(u8, r[0..n], "..");
+}
+
+/// The way from the directory `dir` to `to`, both canonical.
+pub fn relative(dir: []const u8, to: []const u8) []const u8 {
+    var common: usize = 0;
+    var i: usize = 0;
+    while (i < dir.len and i < to.len and dir[i] == to[i]) : (i += 1) {
+        if (dir[i] == '/') common = i + 1;
+    }
+    if ((i == dir.len or dir[i] == '/') and (i == to.len or to[i] == '/')) common = i;
+    const d = std.mem.trimStart(u8, dir[common..], "/");
+    const t = std.mem.trimStart(u8, to[common..], "/");
+    var r: std.ArrayListUnmanaged(u8) = .empty;
+    if (d.len > 0) {
+        add(&r, "..");
+        for (d) |c| if (c == '/') add(&r, "/..");
+        if (t.len > 0) add(&r, "/");
+    }
+    add(&r, t);
+    return if (r.items.len == 0) "." else r.items;
+}
+
+/// The directory part of a name, as dirname prints it.
+pub fn dirName(p: []const u8) []const u8 {
+    const t = std.mem.trimEnd(u8, p, "/");
+    if (t.len == 0) return if (p.len > 0) "/" else ".";
+    const k = std.mem.lastIndexOfScalar(u8, t, '/') orelse return ".";
+    const d = std.mem.trimEnd(u8, t[0..k], "/");
+    return if (d.len == 0) "/" else d;
+}
+
 // ── Tests ───────────────────────────────────────────────────────────────────
 
 const testing = std.testing;
@@ -672,4 +806,28 @@ test "owner specifications" {
     try testing.expectError(error.InvalidUser, Owner.parse("99999999999", &dotted));
     try testing.expectError(error.InvalidUser, Owner.parse("-1", &dotted));
     try testing.expectError(error.InvalidSpec, Owner.parse("5:", &dotted));
+}
+
+test "canonical names and the way between them" {
+    const s: Scratch = try .init();
+    defer s.deinit();
+    const here = try canonical(".", .all, false);
+    try sys.mkdirAt(sys.cwd, "d", 0o755);
+    try touch("f");
+    try sys.symlinkAt("d", sys.cwd, "l");
+    try sys.symlinkAt("loop", sys.cwd, "loop");
+    try testing.expectEqualStrings(core.join(here, "f"), try canonical("l/.././f", .all, false));
+    try testing.expectEqualStrings(core.join(here, "d/x"), try canonical("l/x", .all_but_last, false));
+    try testing.expectEqualStrings(core.join(here, "no/x"), try canonical("no/x", .none, false));
+    try testing.expectEqualStrings(core.join(here, "l"), try canonical("l", .all, true));
+    try testing.expectError(error.ENOENT, canonical("no/x", .all_but_last, false));
+    try testing.expectError(error.ENOENT, canonical("no", .all, false));
+    try testing.expectError(error.ENOTDIR, canonical("f/", .all, false));
+    try testing.expectError(error.ELOOP, canonical("loop", .all, false));
+    try testing.expectError(error.ENOENT, canonical("", .none, false));
+    try testing.expectEqualStrings("../b/c", relative("/a/x", "/a/b/c"));
+    try testing.expectEqualStrings("../ab", relative("/a", "/ab"));
+    try testing.expectEqualStrings(".", relative("/a/b", "/a/b"));
+    try testing.expectEqualStrings("../..", relative("/a/b", "/"));
+    try testing.expectEqualStrings("a", relative("/", "/a"));
 }
