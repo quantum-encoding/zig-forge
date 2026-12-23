@@ -113,6 +113,6 @@ every stage. `goldens/` locks drift only; it does not say the picture is right.
 
 ## What it does not do
 
-JavaScript, forms, cookies, downloads, SVG and WebP pictures, web fonts, CSS transforms other than
-`translate`, animations, inner and text shadows, masks, columns, `:has()`, sticky positioning, right-to-left and shaped scripts (Arabic,
+JavaScript, forms, cookies, downloads, SVG and WebP pictures, web fonts,
+animations (drawn as they start), columns, `:has()`, blend modes, 3D perspective, right-to-left and shaped scripts (Arabic,
 Hindi), colour emoji, and the multi-byte Asian encodings other than Unicode.

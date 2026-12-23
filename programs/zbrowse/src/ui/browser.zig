@@ -706,6 +706,16 @@ pub const Browser = struct {
         b.clampScroll();
     }
 
+    /// The part of the window the page shows in, in device pixels.
+    fn pageArea(b: *const Browser) zr.Rect {
+        const top = snapped(b.topEdge() * b.scale);
+        return zr.Rect.fromEdges(0, top, snapped(b.width * b.scale), snapped(b.height * b.scale));
+    }
+
+    fn snapped(v: f32) i64 {
+        return @intFromFloat(@min(v, 1e6) + 0.5);
+    }
+
     fn view(b: *const Browser, area: zr.Rect) render.View {
         return .{ .scale = b.scale * b.zoom, .x = b.scroll_x, .y = b.scroll_y, .area = area, .invert = if (b.page) |p| p.invert else false, .paper = Color.hex(if (b.dark) 0x1c1b22 else 0xffffff) };
     }
@@ -714,7 +724,7 @@ pub const Browser = struct {
     fn itemAt(b: *Browser, x: f32, y: f32, only_text: bool) ?u32 {
         const p = b.page orelse return null;
         const l = &p.display;
-        const v = b.view(.{});
+        const v = b.view(b.pageArea());
         const px = x / b.zoom;
         const py = (y - b.topEdge()) / b.zoom;
         var best: ?u32 = null;
@@ -724,13 +734,7 @@ pub const Browser = struct {
             n -= 1;
             const i = &l.items[n];
             if (only_text and (i.kind != .text or i.kind.text.generated)) continue;
-            const o = render.clipOrigin(l, i.clip, v, &b.offsets);
-            const at = [2]f32{ px + o[0], py + o[1] };
-            if (i.clip != 0) {
-                const c = &l.clips[i.clip];
-                const q = render.clipOrigin(l, c.parent, v, &b.offsets);
-                if (!c.fixed and !c.rect.contains(px + q[0], py + q[1])) continue;
-            }
+            const at = render.fromView(l, i, v, &b.offsets, px, py) orelse continue;
             if (i.rect.contains(at[0], at[1])) return @intCast(n);
             if (!only_text) continue;
             const dy = @max(0, @max(i.rect.y - at[1], at[1] - i.rect.y - i.rect.h));
@@ -748,8 +752,8 @@ pub const Browser = struct {
         const n = b.itemAt(x, y, true) orelse return null;
         const p = b.page.?;
         const i = &p.display.items[n];
-        const o = render.clipOrigin(&p.display, i.clip, b.view(.{}), &b.offsets);
-        const local = x / b.zoom + o[0] - i.rect.x;
+        const at = render.fromView(&p.display, i, b.view(b.pageArea()), &b.offsets, x / b.zoom, (y - b.topEdge()) / b.zoom) orelse return null;
+        const local = at[0] - i.rect.x;
         const index = try b.textIndex();
         return index.offset(.{ .item = n, .at = render.textIndex(b.fonts, &i.kind.text, local) });
     }

@@ -10,6 +10,7 @@
 | `images` | JPEG and GIF files, and what Pillow decodes from all of them | `tools/gen_image_anchors.py` | ours |
 | `agent` | small made-up sites for the headless commands: planted faults, their repaired twin, a script-built page, hostile text | written for these tests | ours |
 | `pages` | made-up pages for the golden pictures | written for these tests | ours |
+| `pages/tailwind.html` | a made-up page with the style sheet Tailwind CSS 4.3.5 and its typography plugin generate for it | `npx @tailwindcss/cli` | page ours; sheet MIT, https://tailwindcss.com |
 
 Not run: tokenizer cases with lone surrogates (UTF-8 cannot carry them), tree cases with
 scripting on, and four that mirror the chosen `option` into `selectedcontent`.

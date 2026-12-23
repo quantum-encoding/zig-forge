@@ -52,6 +52,8 @@ pub const Box = struct {
     text: []const u8 = "",
     /// The list marker is drawn outside, left of the first line.
     has_marker: bool = false,
+    /// What `::marker` rules give it.
+    marker_style: ?*const Style = null,
     /// Column and row span of a cell; span of a column.
     colspan: u16 = 1,
     rowspan: u16 = 1,
@@ -140,6 +142,8 @@ pub const Line = struct {
     count: u32 = 0,
     /// The line ends in a forced break.
     hard: bool = false,
+    /// More lines follow that are not shown.
+    cut: bool = false,
 };
 
 pub const Tree = struct {
@@ -325,11 +329,13 @@ const Builder = struct {
         }
         const self = try b.t.append(parent, box);
         if (s.display == .list_item) {
-            const text = try b.marker(s);
+            const own = b.styles.marker.get(id);
+            const text = if (own != null and own.?.content != null and own.?.content.?.len > 0 and own.?.content.?[0] == .text) own.?.content.?[0].text else try b.marker(s);
             if (text.len > 0) {
                 if (s.list_inside) {
-                    _ = try b.t.append(self, .{ .kind = .text, .style = s, .text = text, .inline_level = true });
+                    _ = try b.t.append(self, .{ .kind = .text, .style = own orelse s, .text = text, .inline_level = true });
                 } else {
+                    b.t.get(self).marker_style = own;
                     b.t.get(self).text = text;
                     b.t.get(self).has_marker = true;
                 }

@@ -20,6 +20,11 @@ pub const Image = struct {
         i.surface.deinit(gpa);
     }
 
+    /// Natural size in CSS pixels.
+    pub fn size(i: *const Image) [2]f32 {
+        return .{ @floatFromInt(i.surface.width), @floatFromInt(i.surface.height) };
+    }
+
     pub fn width(i: *const Image) u32 {
         return i.surface.width;
     }

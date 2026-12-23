@@ -43,6 +43,7 @@ pub const limits = struct {
     pub const max_rules = 200_000;
     pub const max_nesting = 32;
     pub const max_imports = 32;
+    pub const max_registered = 4096;
 };
 
 /// Rules of all of a page's sheets, in cascade order.
@@ -57,8 +58,12 @@ pub const Rules = struct {
     /// A rule set `color-scheme` to something with `dark` in it.
     dark_scheme: bool = false,
     font_faces: std.ArrayList(FontFace) = .empty,
+    /// `@property` registrations by name.
+    registered: std.StringHashMapUnmanaged(Registered) = .empty,
     uses_has: bool = false,
     uses_container: bool = false,
+
+    pub const Registered = struct { initial: ?[]const u8 = null, inherits: bool = true };
 
     pub const FontFace = struct { family: []const u8, url: ?[]const u8 };
 
@@ -123,7 +128,7 @@ const Parser = struct {
     quirks: bool,
 
     fn ctx(p: *Parser) props.Context {
-        return .{ .arena = p.rules.arena, .dark = p.rules.env.dark, .unitless = false };
+        return .{ .arena = p.rules.arena, .dark = p.rules.env.dark, .lengths = .{ .vw = p.rules.env.width, .vh = p.rules.env.height } };
     }
 
     /// Index just past the block that opens at `toks[open]`.
@@ -206,7 +211,7 @@ const Parser = struct {
 
     fn emit(p: *Parser, sels: []const selector.Complex, decls: []const props.Decl, order: u32, layer: u16) Allocator.Error!void {
         for (sels) |s| {
-            if (s.pseudo == .other or s.pseudo == .marker) continue;
+            if (s.pseudo == .other) continue;
             if (p.rules.list.items.len >= limits.max_rules) return;
             try p.rules.list.append(p.rules.gpa, .{ .selector = s, .decls = decls, .order = order, .layer = layer });
         }
@@ -312,6 +317,9 @@ const Parser = struct {
         } else if (eq(name, "font-face")) {
             if (has_block) try p.fontFace(body);
             return next;
+        } else if (eq(name, "property")) {
+            if (has_block) try p.property(prelude, body);
+            return next;
         } else if (eq(name, "container")) {
             p.rules.uses_container = true;
             // Size queries are answered with the viewport, the nearest thing known here.
@@ -347,6 +355,28 @@ const Parser = struct {
             } else try p.block(body, out, inner, depth + 1);
         } else if (scope.parent == null) try p.rules_(body, inner, depth + 1);
         return next;
+    }
+
+    fn property(p: *Parser, prelude: []const Token, body: []const Token) Allocator.Error!void {
+        var r: Reader = .{ .toks = prelude };
+        const name = r.next() orelse return;
+        if (name.kind != .ident or !std.mem.startsWith(u8, name.text, "--") or !r.done()) return;
+        if (p.rules.registered.count() >= limits.max_registered) return;
+        var out: Rules.Registered = .{};
+        var i: usize = 0;
+        while (i < body.len) {
+            const end = preludeEnd(body, i);
+            const colon = afterSpace(body, i + 1);
+            if (body[i].kind == .ident and colon < end and body[colon].kind == .colon) {
+                const b = afterSpace(body, colon + 1);
+                var e = end;
+                while (e > b and body[e - 1].kind == .whitespace) e -= 1;
+                if (body[i].isIdent("inherits")) out.inherits = b < e and body[b].isIdent("true");
+                if (body[i].isIdent("initial-value")) out.initial = if (b < e) p.text[body[b].start..body[e - 1].end] else "";
+                i = end;
+            } else i += 1;
+        }
+        try p.rules.registered.put(p.rules.arena, name.text, out);
     }
 
     fn fontFace(p: *Parser, body: []const Token) Allocator.Error!void {

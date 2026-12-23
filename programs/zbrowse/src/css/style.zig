@@ -6,6 +6,7 @@ const dom = @import("../html/dom.zig");
 const tk = @import("tokenizer.zig");
 const values = @import("values.zig");
 const props = @import("props.zig");
+const effects = @import("effects.zig");
 const selector = @import("selector.zig");
 const sheet = @import("sheet.zig");
 const typefaces = @import("../text.zig");
@@ -26,7 +27,40 @@ pub const Side = struct {
     color: ?Color = null,
 };
 
-pub const Shadow = struct { x: f32, y: f32, blur: f32, spread: f32, color: ?Color };
+pub const Shadow = struct { x: f32, y: f32, blur: f32, spread: f32, color: ?Color, inset: bool = false };
+
+/// One picture of a background or a mask; the first of a list is on top.
+pub const Layer = struct {
+    image: props.Image,
+    repeat: Kw = .repeat,
+    /// `cover`, `contain`, or `auto` when `size` says.
+    fit: Kw = .auto,
+    size: [2]Length = @splat(Length.auto),
+    pos: [2]Length = @splat(Length.zero),
+    /// The box it is painted within, and the box it is placed in.
+    clip: Kw = .border_box,
+    origin: Kw = .padding_box,
+    /// How a mask combines with the ones below it.
+    composite: Kw = .add,
+};
+
+/// A transform that does more than move the box.
+pub const Transform = struct {
+    ops: []const effects.Op,
+    origin: [2]Length,
+
+    /// The matrix for a border box at `x`, `y` on the page.
+    pub fn matrix(t: *const Transform, x: f32, y: f32, w: f32, h: f32) effects.Matrix {
+        const ox = x + t.origin[0].resolve(w);
+        const oy = y + t.origin[1].resolve(h);
+        var m: effects.Matrix = .{ 1, 0, 0, 1, ox, oy };
+        for (t.ops) |op| m = effects.multiply(m, switch (op) {
+            .move => |v| .{ 1, 0, 0, 1, v[0].resolve(w), v[1].resolve(h) },
+            .matrix => |k| k,
+        });
+        return effects.multiply(m, .{ 1, 0, 0, 1, -ox, -oy });
+    }
+};
 
 pub const Style = struct {
     // Inherited.
@@ -60,6 +94,7 @@ pub const Style = struct {
     decoration: u8 = 0,
     decoration_color: ?Color = null,
     vars: ?*const Vars = null,
+    text_shadows: []const Shadow = &.{},
 
     // Not inherited.
     display: Kw = .@"inline",
@@ -85,11 +120,9 @@ pub const Style = struct {
     border: [4]Side = @splat(.{}),
     radius: [4]Length = @splat(Length.zero),
     background_color: Color = Color.transparent,
-    background_image: props.Image = .none,
-    background_repeat: Kw = .repeat,
-    background_size: Length = .auto,
-    background_fit: Kw = .auto,
-    background_pos: [2]Length = @splat(Length.zero),
+    background_layers: []const Layer = &.{},
+    /// The box the background colour fills; `text` cuts the whole background to the text.
+    background_clip: Kw = .border_box,
     vertical_align: Kw = .baseline,
     vertical_shift: Length = .zero,
     content: ?[]const props.ContentItem = null,
@@ -118,11 +151,16 @@ pub const Style = struct {
     grid_row: [2]props.Line = .{ .auto, .auto },
     grid_column: [2]props.Line = .{ .auto, .auto },
     object_fit: Kw = .fill,
-    /// The background shows only through a mask, which is not drawn.
-    masked: bool = false,
+    masks: []const Layer = &.{},
     shadows: []const Shadow = &.{},
-    /// `transform: translate()`, in the box's own size where it is a percentage.
+    /// A transform that only moves the box, in the box's own size where it is a percentage.
     move: ?[2]Length = null,
+    transform: ?*const Transform = null,
+    filters: []const effects.Filter = &.{},
+    backdrop: []const effects.Filter = &.{},
+    shape: ?effects.Shape = null,
+    /// Show at most this many lines; 0 for all.
+    clamp: u16 = 0,
     ellipsis: bool = false,
 
     pub const initial: Style = .{};
@@ -135,7 +173,12 @@ pub const Style = struct {
     }
 
     pub fn isPositioned(s: *const Style) bool {
-        return s.position != .static or s.move != null;
+        return s.position != .static or s.move != null or s.transform != null;
+    }
+
+    /// Everything inside is painted together, then put on the page through some effect.
+    pub fn isolates(s: *const Style) bool {
+        return s.opacity < 1 or s.transform != null or s.filters.len > 0 or s.backdrop.len > 0 or s.masks.len > 0 or s.shape != null;
     }
 
     pub fn outOfFlow(s: *const Style) bool {
@@ -155,7 +198,7 @@ const inherited_fields = .{
     "font_size",      "color",       "line_height",   "visibility",  "families",     "weight",         "italic",
     "small_caps",     "text_align",  "text_transform", "text_indent", "letter_spacing", "word_spacing", "white_space",
     "break_words",    "break_all",   "list_type",     "list_string", "list_inside",  "collapse",       "spacing_x",
-    "spacing_y",      "caption_bottom", "quotes",     "decoration",  "decoration_color", "vars",
+    "spacing_y",      "caption_bottom", "quotes",     "decoration",  "decoration_color", "vars", "text_shadows",
 };
 
 /// Custom properties an element sets, on top of those it inherits.
@@ -175,6 +218,7 @@ pub const Styles = struct {
     of: []?*const Style,
     before: std.AutoHashMapUnmanaged(NodeId, *const Style) = .empty,
     after: std.AutoHashMapUnmanaged(NodeId, *const Style) = .empty,
+    marker: std.AutoHashMapUnmanaged(NodeId, *const Style) = .empty,
     /// Declarations that applied to something here and that this engine does not act on.
     gaps: std.StringArrayHashMapUnmanaged(Gap) = .empty,
 
@@ -291,7 +335,10 @@ const Engine = struct {
     out: Styles,
     root: *const Style,
     shared: std.HashMapUnmanaged(ShareKey, *const Style, ShareContext, 80) = .empty,
-    matched: [3]std.ArrayList(Matched) = .{ .empty, .empty, .empty },
+    matched: [4]std.ArrayList(Matched) = @splat(.empty),
+    registered: *const std.StringHashMapUnmanaged(sheet.Rules.Registered),
+    /// Custom properties set on the element itself.
+    own: ?*const Vars = null,
     substituted: usize = 0,
     /// The element being styled.
     node: NodeId = 0,
@@ -324,6 +371,7 @@ const Engine = struct {
                 .none => 0,
                 .before => 1,
                 .after => 2,
+                .marker => 3,
                 else => continue,
             };
             try e.matched[which].append(e.gpa, .{ .rule = r, .origin = origin });
@@ -368,6 +416,13 @@ const Engine = struct {
     }
 
     fn pseudos(e: *Engine, id: NodeId, s: *const Style) Allocator.Error!void {
+        if (s.display == .list_item and e.matched[3].items.len > 0) {
+            const list = e.matched[3].items;
+            std.mem.sort(Matched, list, {}, Matched.before);
+            const p = try e.arena.create(Style);
+            p.* = try e.compute(id, s, list, &.{}, &.{});
+            try e.out.marker.put(e.arena, id, p);
+        }
         for ([_]usize{ 1, 2 }) |k| {
             const list = e.matched[k].items;
             if (list.len == 0) continue;
@@ -404,6 +459,7 @@ const Engine = struct {
         // important ones in their own order.
         var w: Winners = .{};
         if (customs) s.vars = try e.customProperties(parent.vars, list, inline_decls, important);
+        e.own = if (customs) s.vars else null;
         var ua_done = false;
         for (list) |x| {
             if (x.origin == .author and !ua_done) {
@@ -440,22 +496,14 @@ const Engine = struct {
                 continue;
             };
             apply(&s, parent, p, v, ctx);
-            if (p == .box_shadow and v.* == .shadows) {
-                const out = try e.arena.alloc(Shadow, v.shadows.len);
-                for (v.shadows, out) |x, *o| o.* = .{
-                    .x = values.dimToPx(x.x, ctx),
-                    .y = values.dimToPx(x.y, ctx),
-                    .blur = values.dimToPx(x.blur, ctx),
-                    .spread = values.dimToPx(x.spread, ctx),
-                    .color = switch (x.color) {
-                        .rgba => |c| c,
-                        .current => null,
-                    },
-                };
-                s.shadows = out;
+            if (v.* == .shadows) {
+                const out = try e.shadowsOf(v.shadows, ctx);
+                if (p == .box_shadow) s.shadows = out else s.text_shadows = out;
             }
             after(&ctx, p, &s);
         }
+        try e.layers(&w, &s, parent, ctx);
+        try e.transforms(&w, &s, parent);
         // Decorations reach through inline descendants but not into boxes of their own.
         const own = if (w.of[@intFromEnum(Prop.text_decoration_line)]) |v| (if (v.* == .decoration) v.decoration else 0) else 0;
         const cut = s.display == .inline_block or s.display == .inline_table or s.display == .inline_flex or s.display == .inline_grid or s.float != .none or s.outOfFlow();
@@ -463,6 +511,116 @@ const Engine = struct {
         if (own != 0 and w.of[@intFromEnum(Prop.text_decoration_color)] == null) s.decoration_color = s.color;
         if (own != 0 and s.decoration_color == null) s.decoration_color = s.color;
         return s;
+    }
+
+    fn shadowsOf(e: *Engine, from: []const props.Shadow, ctx: values.LengthContext) Allocator.Error![]const Shadow {
+        const out = try e.arena.alloc(Shadow, from.len);
+        for (from, out) |x, *o| o.* = .{
+            .x = values.dimToPx(x.x, ctx),
+            .y = values.dimToPx(x.y, ctx),
+            .blur = values.dimToPx(x.blur, ctx),
+            .spread = values.dimToPx(x.spread, ctx),
+            .inset = x.inset,
+            .color = switch (x.color) {
+                .rgba => |c| c,
+                .current => null,
+            },
+        };
+        return out;
+    }
+
+    /// Put the separate background and mask properties together, layer by layer.
+    fn layers(e: *Engine, w: *const Winners, s: *Style, parent: *const Style, ctx: values.LengthContext) Allocator.Error!void {
+        const of = struct {
+            fn f(v: *const Winners, p: Prop) ?*const props.Value {
+                return v.of[@intFromEnum(p)];
+            }
+        }.f;
+        const groups = [2][8]?Prop{
+            .{ .background_image, .background_repeat, .background_size, .background_position_x, .background_position_y, .background_clip, .background_origin, null },
+            .{ .mask_image, .mask_repeat, .mask_size, .mask_position_x, .mask_position_y, .mask_clip, .mask_origin, .mask_composite },
+        };
+        for (groups, 0..) |g, k| {
+            if (of(w, g[5].?)) |v| if (k == 0) {
+                // A colour is painted in the bottom layer's box.
+                const last = if (v.* == .list) v.list[v.list.len - 1] else v.*;
+                s.background_clip = if (last == .kw) last.kw else .border_box;
+            };
+            const images = of(w, g[0].?) orelse continue;
+            const to = if (k == 0) &s.background_layers else &s.masks;
+            if (images.* == .global) {
+                if (images.global == .inherit) to.* = if (k == 0) parent.background_layers else parent.masks;
+                continue;
+            }
+            const n = if (images.* == .list) images.list.len else 1;
+            const out = try e.arena.alloc(Layer, n);
+            var drawn: usize = 0;
+            for (0..n) |i| {
+                const img = layerAt(images, i);
+                if (img != .image or img.image == .none) continue;
+                var l: Layer = .{ .image = img.image, .origin = if (k == 0) .padding_box else .border_box };
+                if (of(w, g[1].?)) |v| l.repeat = kwOf(&layerAt(v, i), .repeat);
+                if (of(w, g[2].?)) |v| switch (layerAt(v, i)) {
+                    .kw => |x| l.fit = x,
+                    .place => |x| l.size = x,
+                    else => {},
+                };
+                if (of(w, g[3].?)) |v| l.pos[0] = lengthOf(&layerAt(v, i), ctx) orelse .zero;
+                if (of(w, g[4].?)) |v| l.pos[1] = lengthOf(&layerAt(v, i), ctx) orelse .zero;
+                if (of(w, g[5].?)) |v| l.clip = kwOf(&layerAt(v, i), .border_box);
+                if (of(w, g[6].?)) |v| l.origin = kwOf(&layerAt(v, i), l.origin);
+                if (g[7]) |p| if (of(w, p)) |v| {
+                    l.composite = switch (kwOf(&layerAt(v, i), .add)) {
+                        .source_in => .intersect,
+                        .xor => .exclude,
+                        .source_over => .add,
+                        else => |x| x,
+                    };
+                };
+                out[drawn] = l;
+                drawn += 1;
+            }
+            to.* = out[0..drawn];
+        }
+    }
+
+    /// Lists shorter than the pictures start again from their first entry.
+    fn layerAt(v: *const props.Value, i: usize) props.Value {
+        return if (v.* == .list) v.list[i % v.list.len] else v.*;
+    }
+
+    /// `translate`, `rotate`, `scale` and `transform` apply in that order.
+    fn transforms(e: *Engine, w: *const Winners, s: *Style, parent: *const Style) Allocator.Error!void {
+        var ops: std.ArrayList(effects.Op) = .empty;
+        var only_moves = true;
+        for ([_]Prop{ .translate, .rotate, .scale, .transform }) |p| {
+            const v = w.of[@intFromEnum(p)] orelse continue;
+            if (v.* == .global and v.global == .inherit) {
+                s.move = parent.move;
+                s.transform = parent.transform;
+                return;
+            }
+            if (v.* != .ops) continue;
+            for (v.ops) |op| {
+                switch (op) {
+                    .move => |m| if (m[0].px == 0 and m[0].pct == 0 and m[1].px == 0 and m[1].pct == 0) continue,
+                    .matrix => |m| {
+                        if (std.meta.eql(m, effects.identity)) continue;
+                        only_moves = false;
+                    },
+                }
+                try ops.append(e.arena, op);
+            }
+        }
+        if (ops.items.len == 0) return;
+        if (only_moves and ops.items.len == 1) {
+            s.move = ops.items[0].move;
+            return;
+        }
+        const t = try e.arena.create(Transform);
+        const at = w.of[@intFromEnum(Prop.transform_origin)];
+        t.* = .{ .ops = ops.items, .origin = if (at != null and at.?.* == .place) at.?.place else .{ .{ .pct = 0.5 }, .{ .pct = 0.5 } } };
+        s.transform = t;
     }
 
     /// Later properties measure in this element's own font size and line height.
@@ -489,7 +647,12 @@ const Engine = struct {
                 const ok = blk: {
                     const text = try e.substitute(d.raw, vars, null, 0) orelse break :blk false;
                     const toks = try tk.tokenize(e.arena, text);
-                    break :blk try props.parse(.{ .arena = e.arena, .dark = e.env.dark }, d.name, toks, d.important, &out);
+                    // Every part turned out empty: the property is unset, and nothing is lost.
+                    const empty = for (toks) |t| {
+                        if (t.kind != .whitespace) break false;
+                    } else true;
+                    if (empty) return e.unsetAll(w, d, &out);
+                    break :blk try props.parse(.{ .arena = e.arena, .dark = e.env.dark, .lengths = .{ .rem = e.root.font_size, .vw = e.env.width, .vh = e.env.height } }, d.name, toks, d.important, &out);
                 };
                 if (ok) {
                     for (out.items) |*x| w.of[@intFromEnum(x.prop)] = &x.value;
@@ -497,11 +660,15 @@ const Engine = struct {
                 }
                 try e.gap(d);
                 // Invalid once substituted: the property is unset, not left to a weaker rule.
-                const dummy = try tk.tokenize(e.arena, "unset");
-                if (try props.parse(.{ .arena = e.arena }, d.name, dummy, d.important, &out)) {
-                    for (out.items) |x| w.of[@intFromEnum(x.prop)] = &unset;
-                }
+                try e.unsetAll(w, d, &out);
             },
+        }
+    }
+
+    fn unsetAll(e: *Engine, w: *Winners, d: *const Decl, out: *std.ArrayList(Decl)) Allocator.Error!void {
+        const word = try tk.tokenize(e.arena, "unset");
+        if (try props.parse(.{ .arena = e.arena }, d.name, word, d.important, out)) {
+            for (out.items) |x| w.of[@intFromEnum(x.prop)] = &unset;
         }
     }
 
@@ -533,16 +700,30 @@ const Engine = struct {
         return v;
     }
 
+    /// What a custom property is on an element that does not set it.
+    fn inherited(e: *const Engine, parent: ?*const Vars, name: []const u8) ?[]const u8 {
+        const x = e.registered.get(name) orelse return Vars.get(parent, name);
+        return if (x.inherits) Vars.get(parent, name) orelse x.initial else x.initial;
+    }
+
+    /// The value of a custom property on the element being styled.
+    fn lookup(e: *const Engine, vars: ?*const Vars, name: []const u8) ?[]const u8 {
+        if (e.own) |o| if (o.map.get(name)) |v| return v orelse if (e.registered.get(name)) |x| x.initial else null;
+        return e.inherited(vars, name);
+    }
+
     fn resolveVar(e: *Engine, name: []const u8, p: *Pending, depth: usize) Allocator.Error!?[]const u8 {
         if (p.vars.map.get(name)) |done| return done;
-        const raw = p.raw.get(name) orelse return Vars.get(p.vars.parent, name);
+        const raw = p.raw.get(name) orelse return e.inherited(p.vars.parent, name);
         // Marked before it is resolved, so a cycle finds it invalid.
         try p.vars.map.put(e.arena, name, null);
         const global = std.mem.trim(u8, raw, " \t\n");
         const text: ?[]const u8 = if (std.ascii.eqlIgnoreCase(global, "initial"))
-            null
-        else if (std.ascii.eqlIgnoreCase(global, "inherit") or std.ascii.eqlIgnoreCase(global, "unset"))
+            (if (e.registered.get(name)) |x| x.initial else null)
+        else if (std.ascii.eqlIgnoreCase(global, "inherit"))
             Vars.get(p.vars.parent, name)
+        else if (std.ascii.eqlIgnoreCase(global, "unset"))
+            e.inherited(p.vars.parent, name)
         else
             try e.substitute(raw, null, p, depth + 1);
         try p.vars.map.put(e.arena, name, text);
@@ -570,7 +751,7 @@ const Engine = struct {
                 if (n.kind != .ident) return null;
                 const has_fallback = in.eat(.comma);
                 var v: ?[]const u8 = null;
-                if (is_var) v = if (pending) |p| try e.resolveVar(n.text, p, depth) else Vars.get(vars, n.text);
+                if (is_var) v = if (pending) |p| try e.resolveVar(n.text, p, depth) else e.lookup(vars, n.text);
                 if (v == null and has_fallback) {
                     const rest = in.toks[in.i..];
                     const text = if (rest.len > 0) raw[rest[0].start..rest[rest.len - 1].end] else "";
@@ -635,6 +816,7 @@ pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *c
         .ua = try Index.build(arena, ua_rules, false),
         .author = try Index.build(arena, author, quirks),
         .m = try selector.Matcher.init(arena, doc),
+        .registered = &rules.registered,
         .out = .{ .of = of },
         .root = &Style.initial,
     };
@@ -789,14 +971,10 @@ fn copyFrom(s: *Style, from: *const Style, p: Prop) void {
         .border_top_left_radius, .border_top_right_radius, .border_bottom_right_radius, .border_bottom_left_radius => s.radius[side(p, .border_top_left_radius)] = from.radius[side(p, .border_top_left_radius)],
         .top, .right, .bottom, .left => s.inset[side(p, .top)] = from.inset[side(p, .top)],
         .background_color => s.background_color = from.background_color,
-        .background_image => s.background_image = from.background_image,
-        .background_repeat => s.background_repeat = from.background_repeat,
-        .background_size => {
-            s.background_size = from.background_size;
-            s.background_fit = from.background_fit;
-        },
-        .background_position_x => s.background_pos[0] = from.background_pos[0],
-        .background_position_y => s.background_pos[1] = from.background_pos[1],
+        // Read together by `Engine.layers` and `Engine.transforms`.
+        .background_image, .background_repeat, .background_size, .background_position_x, .background_position_y, .background_clip, .background_origin => {},
+        .mask_image, .mask_repeat, .mask_size, .mask_position_x, .mask_position_y, .mask_clip, .mask_origin, .mask_composite => {},
+        .translate, .rotate, .scale, .transform, .transform_origin => {},
         .font_family => s.families = from.families,
         .font_weight => s.weight = from.weight,
         .font_style => s.italic = from.italic,
@@ -855,9 +1033,12 @@ fn copyFrom(s: *Style, from: *const Style, p: Prop) void {
         .grid_column_end => s.grid_column[1] = from.grid_column[1],
         .object_fit => s.object_fit = from.object_fit,
         .outline_style => {},
-        .mask_image => s.masked = from.masked,
         .box_shadow => s.shadows = from.shadows,
-        .translate => s.move = from.move,
+        .text_shadow => s.text_shadows = from.text_shadows,
+        .filter => s.filters = from.filters,
+        .backdrop_filter => s.backdrop = from.backdrop,
+        .clip_path => s.shape = from.shape,
+        .line_clamp => s.clamp = from.clamp,
         .text_overflow => s.ellipsis = from.ellipsis,
     }
 }
@@ -909,14 +1090,10 @@ fn apply(s: *Style, parent: *const Style, p: Prop, v: *const props.Value, ctx: v
         .border_top_left_radius, .border_top_right_radius, .border_bottom_right_radius, .border_bottom_left_radius => s.radius[side(p, .border_top_left_radius)] = lengthOf(v, ctx) orelse .zero,
         .top, .right, .bottom, .left => s.inset[side(p, .top)] = lengthOf(v, ctx) orelse .auto,
         .background_color => s.background_color = colorOf(v) orelse s.color,
-        .background_image => s.background_image = if (v.* == .image) v.image else .none,
-        .background_repeat => s.background_repeat = kwOf(v, .repeat),
-        .background_size => {
-            s.background_fit = kwOf(v, .auto);
-            s.background_size = if (v.* == .kw) .auto else lengthOf(v, ctx) orelse .auto;
-        },
-        .background_position_x => s.background_pos[0] = lengthOf(v, ctx) orelse .zero,
-        .background_position_y => s.background_pos[1] = lengthOf(v, ctx) orelse .zero,
+        // Read together by `Engine.layers` and `Engine.transforms`.
+        .background_image, .background_repeat, .background_size, .background_position_x, .background_position_y, .background_clip, .background_origin => {},
+        .mask_image, .mask_repeat, .mask_size, .mask_position_x, .mask_position_y, .mask_clip, .mask_origin, .mask_composite => {},
+        .translate, .rotate, .scale, .transform, .transform_origin => {},
         .font_family => s.families = if (v.* == .families) v.families else parent.families,
         .font_weight => s.weight = weightOf(v, parent.weight),
         .font_style => s.italic = kwOf(v, .normal) != .normal,
@@ -989,13 +1166,12 @@ fn apply(s: *Style, parent: *const Style, p: Prop, v: *const props.Value, ctx: v
         .grid_column_end => s.grid_column[1] = if (v.* == .line) v.line else .auto,
         .object_fit => s.object_fit = kwOf(v, .fill),
         .outline_style => {},
-        .mask_image => s.masked = v.* == .image and v.image != .none,
-        // Needs memory of its own; `Engine.compute` fills it in.
-        .box_shadow => {},
-        .translate => if (v.* == .move) {
-            const m = [2]Length{ lengthOf(v.move[0], ctx) orelse .zero, lengthOf(v.move[1], ctx) orelse .zero };
-            s.move = if (m[0].px == 0 and m[0].pct == 0 and m[1].px == 0 and m[1].pct == 0) null else m;
-        },
+        // Need memory of their own; `Engine.compute` fills them in.
+        .box_shadow, .text_shadow => {},
+        .filter => s.filters = if (v.* == .filters) v.filters else &.{},
+        .backdrop_filter => s.backdrop = if (v.* == .filters) v.filters else &.{},
+        .clip_path => s.shape = if (v.* == .shape) v.shape else null,
+        .line_clamp => s.clamp = if (v.* == .num) @intFromFloat(@min(v.num, 10000)) else 0,
         .text_overflow => s.ellipsis = kwOf(v, .clip) == .ellipsis,
     }
 }

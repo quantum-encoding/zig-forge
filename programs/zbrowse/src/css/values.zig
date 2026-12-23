@@ -160,6 +160,14 @@ pub fn evalNumber(e: *const Expr) f32 {
     };
 }
 
+/// The value of an expression made of plain numbers; null for one that is a length.
+pub fn numberOf(e: *const Expr) ?f32 {
+    return switch (eval(e, .{})) {
+        .num => |n| if (std.math.isNan(n)) 0 else n,
+        .len => null,
+    };
+}
+
 fn eval(e: *const Expr, c: LengthContext) Evaluated {
     switch (e.*) {
         .dim => |d| return .{ .len = dimToLength(d, c) },
@@ -376,6 +384,11 @@ fn term(a: Allocator, r: *Reader, depth: usize) Allocator.Error!?*const Expr {
         .dimension => {
             const u = unitOf(t.text) orelse return null;
             return try make(a, .{ .dim = .{ .v = @as(f32, @floatCast(t.num)) * u[1], .unit = u[0] } });
+        },
+        .ident => {
+            // Large, not infinite, so that zero times it is still zero.
+            const v: f32 = if (t.isIdent("infinity")) 1e9 else if (t.isIdent("-infinity")) -1e9 else if (t.isIdent("pi")) std.math.pi else if (t.isIdent("e")) std.math.e else return null;
+            return try make(a, .{ .num = v });
         },
         .open_paren => {
             if (depth > max_calc_depth) return null;
@@ -671,7 +684,7 @@ fn cube(x: f64) f64 {
     return x * x * x;
 }
 
-fn oklabToRgb(l: f64, a: f64, b: f64) [3]f64 {
+pub fn oklabToRgb(l: f64, a: f64, b: f64) [3]f64 {
     const x = cube(l + 0.3963377774 * a + 0.2158037573 * b);
     const y = cube(l - 0.1055613458 * a - 0.0638541728 * b);
     const z = cube(l - 0.0894841775 * a - 1.2914855480 * b);
@@ -682,7 +695,7 @@ fn oklabToRgb(l: f64, a: f64, b: f64) [3]f64 {
     };
 }
 
-fn rgbToOklab(c: Color) [3]f64 {
+pub fn rgbToOklab(c: Color) [3]f64 {
     const r = srgbToLinear64(@as(f64, @floatFromInt(c.r)) / 255);
     const g = srgbToLinear64(@as(f64, @floatFromInt(c.g)) / 255);
     const b = srgbToLinear64(@as(f64, @floatFromInt(c.b)) / 255);
@@ -849,6 +862,8 @@ test "calc, min, max and clamp" {
         .{ "clamp(50px, 10%, 80px)", 200.0, 50.0 },
         .{ "calc(100% - min(10px, 5px))", 100.0, 95.0 },
         .{ "max(10px, 5vh)", 0.0, 25.0 },
+        .{ "calc(infinity * 1px)", 0.0, 1.6e7 },
+        .{ "calc(0px * infinity)", 0.0, 0.0 },
     };
     inline for (cases) |c| {
         const toks = try tk.tokenize(a, c[0]);

@@ -10,6 +10,8 @@ let c = WKWebViewConfiguration()
 c.websiteDataStore = .nonPersistent()
 c.defaultWebpagePreferences.allowsContentJavaScript = false
 let v = WKWebView(frame: NSRect(x: 0, y: 0, width: Double(a[2])!, height: Double(a[3])!), configuration: c)
+// The same light scheme whatever this Mac is set to.
+v.appearance = NSAppearance(named: .aqua)
 let boxes = """
 JSON.stringify([...document.querySelectorAll('body *')].map(e=>{let r=e.getBoundingClientRect();
 let p=[];for(let n=e;n&&n!==document.body;n=n.parentElement)p.unshift([...n.parentElement.children].indexOf(n));

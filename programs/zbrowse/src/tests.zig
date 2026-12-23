@@ -49,7 +49,7 @@ test "headless: only the origin named may be local" {
     }
 }
 
-const page_files = [_][]const u8{ "article", "tables", "broken" };
+const page_files = [_][]const u8{ "article", "tables", "broken", "effects", "tailwind" };
 
 fn readPage(a: std.mem.Allocator, name: []const u8) ![]u8 {
     var b: [100]u8 = undefined;
@@ -75,7 +75,7 @@ fn scene(comptime name: []const u8, comptime scale: f32, comptime dark: bool) ha
 }
 
 test "golden pictures" {
-    const scenes = [_]harness.Scene{ scene("article", 1, false), scene("article", 2, false), scene("article", 1, true), scene("tables", 1, false), scene("broken", 1, false) };
+    const scenes = [_]harness.Scene{ scene("article", 1, false), scene("article", 2, false), scene("article", 1, true), scene("tables", 1, false), scene("broken", 1, false), scene("effects", 1, false), scene("effects", 2, false), scene("tailwind", 1, false) };
     try harness.check(testing.allocator, &scenes, @import("goldens").manifest, options.update_goldens, "goldens");
 }
 
@@ -88,6 +88,10 @@ const scraps = [_][]const u8{
     "<style>a b c d e *{color:red}</style>", "<style>:not(:is(*)){}</style>", "<style>*{display:inline-block;padding:9%}</style>",
     "<td colspan=99999 rowspan=99999>", "&#x110000;", "\x00", "\xff\xfe", "{", "}", "calc(((((", "var(--x)", "<br clear=all>", "<h1 style=--x:var(--x)>",
     "<style>*{transform:translate(-50%,1e9px);box-shadow:0 0 99px 9px red;border-radius:50%}</style>", "<img src=x width=30 height=30 style='border-radius:9px'>",
+    "<style>*{transform:rotate(9deg) scale(1.2)}</style>", "<style>*{filter:blur(30px)}</style>", "<style>*{mask:linear-gradient(red,#0000);opacity:.9}</style>",
+    "<style>*{backdrop-filter:blur(9px);border-radius:9px;overflow:hidden}</style>", "<style>*{position:sticky;top:1px;bottom:1px}</style>", "<style>*{clip-path:circle(1e9px at 1e9% 0)}</style>",
+    "<style>*{text-shadow:0 0 50px red,1px 1px,0 0 9px}</style>", "<style>*{background:repeating-conic-gradient(red 0 1px,blue 2px) 0 0/1px 1px}</style>", "<style>*{transform:matrix(1e9,1,1,1e-9,1e9,0)}</style>",
+    "<style>*{background-clip:text;-webkit-line-clamp:1;text-overflow:ellipsis;overflow:hidden}</style>", "<style>*{scale:0}</style>", "@property --x{initial-value:var(--x)}",
     "<style>*{display:table-cell;border:3px double;overflow:auto}</style>", "<img width=99999 height=99999 alt=x>", "<style>*::before{content:counters(x,'.') open-quote}</style>",
 };
 
