@@ -1260,7 +1260,7 @@
     "x86_64": true,
     "aarch64": true
    },
-   "tests_macos": "2/3 tests passed (1 failed)",
+   "tests_macos": "3/3 tests passed",
    "parity": {
     "x86_64": {
      "cases": 101,
