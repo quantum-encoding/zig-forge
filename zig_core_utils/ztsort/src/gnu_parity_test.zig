@@ -36,8 +36,7 @@ fn gnuBin() ?[]const u8 {
 }
 
 fn ztsortBin() []const u8 {
-    if (std.c.getenv("ZTSORT_BIN")) |p| return std.mem.span(p);
-    return "zig-out/bin/ztsort";
+    return @import("build_options").ztsort_exe;
 }
 
 const RunResult = struct {

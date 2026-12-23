@@ -22,7 +22,7 @@ const build_options = @import("build_options");
 extern "c" fn fork() c.pid_t;
 extern "c" fn execv(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
 
-const zexpand_bin = build_options.zexpand_bin;
+const zexpand_bin = build_options.zexpand_exe;
 
 // Resolve the real GNU `expand` binary (external oracle). First existing wins.
 const gnu_candidates = [_][:0]const u8{

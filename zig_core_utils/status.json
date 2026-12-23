@@ -2,8 +2,8 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 71,
-  "text": 16,
+  "converted": 76,
+  "text": 11,
   "pattern": 14,
   "files": 17,
   "system": 5,
@@ -1080,16 +1080,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "26/26 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 19,
-     "pass": 13,
-     "stderr_only": 3,
-     "fail": 3,
+     "cases": 57,
+     "pass": 57,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -1102,8 +1102,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -1292,15 +1292,15 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "23/23 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 22,
-     "pass": 19,
-     "stderr_only": 2,
+     "cases": 55,
+     "pass": 54,
+     "stderr_only": 0,
      "fail": 1,
      "unrepeatable": 0,
      "status": "run"
@@ -1314,10 +1314,12 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "counts UTF-8 characters and has -c, as GNU 9.10 does; 9.7 counts bytes"
+   ]
   },
   {
    "tool": "zfree",
@@ -2189,16 +2191,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "18/18 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 34,
-     "pass": 26,
-     "stderr_only": 2,
-     "fail": 6,
+     "cases": 81,
+     "pass": 80,
+     "stderr_only": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -2211,8 +2213,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -3953,16 +3955,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "15/15 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 16,
-     "pass": 12,
-     "stderr_only": 1,
-     "fail": 3,
+     "cases": 39,
+     "pass": 39,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -3975,8 +3977,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -4058,16 +4060,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "8/8 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 14,
-     "pass": 12,
-     "stderr_only": 1,
-     "fail": 1,
+     "cases": 52,
+     "pass": 52,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -4080,8 +4082,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
