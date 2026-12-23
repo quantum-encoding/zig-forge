@@ -4,7 +4,7 @@ Each row applied one edit from `tests/mutations/billing.json` to a clean copy, r
 `zig build test`, and counts only because the build failed with the named test in
 its output. The unmutated tree passes. Zig 0.17.0-p1, 2026-12-23.
 
-**Result: 34 of 34 mutations went red as expected.**
+**Result: 36 of 36 mutations went red as expected.**
 
 Replay, from `programs/zig_ai_server`:
 `zig run ../http_sentinel/tools/mutate.zig -- <zig> <cache-dir> [record.md] [id-prefix]`
@@ -45,3 +45,5 @@ Replay, from `programs/zig_ai_server`:
 | STT-usage-seconds | billing | `src/audio.zig` | test | transcription cost: by the duration | red |
 | VISION-cached | billing | `src/vision.zig` | test | vision cost: cached input | red |
 | VISION-no-usage | billing | `src/vision.zig` | test | vision cost: cached input | red |
+| LIST-invalid-json | models | `src/models.zig` | test | the model list gives a deprecated model's | red |
+| LIST-no-date | models | `src/models.zig` | test | the model list gives a deprecated model's | red |

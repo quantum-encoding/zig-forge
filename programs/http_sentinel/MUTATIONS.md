@@ -15,7 +15,10 @@ groups (`CF-`, `GE-`, `RE-`, `N11-`, `X-`, `BATCH-`, `ENG-`) replayed in full.
 `BATCH-queue` then depended on thread timing, so its edit now sleeps between the read
 and the write.
 
-**Result: 307 of 307 mutations went red as expected.**
+Entries for speech models and prices were added, and the ones whose code changed
+replayed, on the same day.
+
+**Result: 316 of 316 mutations went red as expected.**
 
 Replay: `zig run tools/mutate.zig -- <zig> <cache-dir> [record.md] [file.json | id-prefix]`
 from `programs/http_sentinel`.
@@ -303,7 +306,7 @@ from `programs/http_sentinel`.
 
 ## `tests/mutations/dialects.json` — provider clients: request shapes, streams, usage, prices, media
 
-61 of 61 red; clean tree green.
+70 of 70 red; clean tree green.
 
 | id | finding | mutated file | step | expected failure | result |
 |---|---|---|---|---|---|
@@ -368,3 +371,12 @@ from `programs/http_sentinel`.
 | ME-texture-model | wire | `src/ai/meshy.zig` | unit | Meshy v2: create gives the task id | red |
 | STT-languages | wire | `src/audio/openai_stt.zig` | unit | OpenAI transcription: gpt-transcribe takes | red |
 | TTS-double-wav | wire | `src/audio/types.zig` | unit | Gemini speech: a WAV file | red |
+| TTS-openai-clock | speech | `src/audio/openai_tts.zig` | unit | OpenAI speech after the shutdown | red |
+| TTS-google-clock | speech | `src/audio/google_tts.zig` | unit | Gemini 2.5 speech after the shutdown | red |
+| STT-transcribe-clock | speech | `src/audio/openai_stt.zig` | unit | OpenAI transcription after the shutdown | red |
+| STT-translate-clock | speech | `src/audio/openai_stt.zig` | unit | OpenAI transcription after the shutdown | red |
+| TTS-no-reason | speech | `src/audio/openai_tts.zig` | unit | OpenAI speech after the shutdown | red |
+| TTS-early | speech | `src/audio/types.zig` | unit | shutdown dates: usable until | red |
+| TTS-default-old | speech | `src/audio/types.zig` | unit | shutdown dates: usable until | red |
+| TTS-style-spoken | speech | `src/audio/google_tts.zig` | unit | Gemini 3.8 speech: style and speaker | red |
+| TTS-speaker-spoken | speech | `src/audio/google_tts.zig` | unit | Gemini 3.8 speech: style and speaker | red |

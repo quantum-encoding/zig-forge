@@ -113,6 +113,8 @@ mutations in `tests/mutations/dialects.json`.
 | A9 | A model with no known price cost 0, and similar names shared a price. The cost is now null, and names match exactly or as a dated snapshot. | `an unknown model has no price …`, `long prompts: …`, `a price that depends on the hour …` | CO-* |
 | A10 | HeyGen v1/v2 and Meshy v1 endpoints are past or near their end. The clients use v3 and v2. | `HeyGen v3: …`, `Meshy v2: …` | HG-*, ME-* |
 | A11 | Speech models near their end were the defaults; a WAV reply was wrapped in a second WAV header. | `OpenAI transcription: …`, `Gemini speech: …` | STT-languages, TTS-double-wav |
+| A12 | A speech or transcription model that its provider has shut down would have failed with a vague upstream error. Each now carries its shutdown date and is refused from that day with the replacement named. | `shutdown dates: …`, `OpenAI speech after the shutdown …`, `Gemini 2.5 speech after …`, `OpenAI transcription after …` | TTS-*-clock, STT-*-clock, TTS-early, TTS-default-old |
+| A13 | Gemini 3.8 reads out speaker names and directions left in the text. They go in `speechMetadata`. | `Gemini 3.8 speech: …` | TTS-style-spoken, TTS-speaker-spoken |
 
 ## Not finished, or limits that stay
 
