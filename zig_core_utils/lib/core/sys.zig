@@ -1,6 +1,6 @@
 //! The platform layer: every system call the utilities make goes through here.
 //!
-//! On Linux (and Zigix) each function is a raw system call and nothing links
+//! On Linux each function is a raw system call and nothing links
 //! libc. macOS has no stable system call interface, so there the same functions
 //! call libSystem; those declarations live in `C` and are never analysed on Linux.
 //!
