@@ -37,6 +37,8 @@ DECIDE = {
     "zpinky": "Login records, as zwho.",
 }
 GAPS = {
+    "zsed": ["-E counts wherever it stands; GNU applies it only to the scripts after it", "in-place editing does not keep ACLs or extended attributes",
+             "matching text beyond ASCII in UTF-8 is slower than GNU's"],
     "zstdbuf": ["works only for the utilities here; warns about other commands, which GNU's affects if they use C streams (deliberate)"],
     "zfree": ["needs /proc"],
     "zsys": ["memory, processor and load need /proc"],
@@ -74,6 +76,7 @@ GAPS = {
               "-f notices that nobody reads its output only when it next writes",
               "-f on a pipe among several files can hold up the others"],
     "ztee": ["-p notices that a pipe has no reader only when it next writes"],
+    "zpr": ["a file name with a colon is not quoted in messages"],
     "zpaste": ["-d takes whole UTF-8 characters, as GNU 9.10 does; 9.7 takes bytes"],
     "ztac": ["GNU 9.7 sometimes misses a separator that overlaps another at a buffer edge; here none is missed (deliberate)"],
     "zfind": ["-context is missing"],

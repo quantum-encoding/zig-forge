@@ -2,9 +2,9 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 107,
-  "text": 2,
-  "pattern": 14,
+  "converted": 109,
+  "text": 1,
+  "pattern": 13,
   "files": 0,
   "system": 0,
   "decide": 9
@@ -2617,16 +2617,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "11/11 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 33,
-     "pass": 2,
-     "stderr_only": 4,
-     "fail": 27,
+     "cases": 227,
+     "pass": 226,
+     "stderr_only": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -2639,10 +2639,12 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "a file name with a colon is not quoted in messages"
+   ]
   },
   {
    "tool": "zprintenv",
@@ -3032,26 +3034,40 @@
    "tool": "zsed",
    "builds": {
     "macos": true,
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "45/45 tests passed",
    "parity": {
     "x86_64": {
-     "status": "not built"
+     "cases": 695,
+     "pass": 686,
+     "stderr_only": 8,
+     "fail": 0,
+     "unrepeatable": 1,
+     "status": "run"
     },
     "aarch64": {
-     "status": "not built"
+     "cases": 695,
+     "pass": 686,
+     "stderr_only": 8,
+     "fail": 0,
+     "unrepeatable": 1,
+     "status": "run"
     }
    },
-   "converted": false,
-   "group": "pattern",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "-E counts wherever it stands; GNU applies it only to the scripts after it",
+    "in-place editing does not keep ACLs or extended attributes",
+    "matching text beyond ASCII in UTF-8 is slower than GNU's"
+   ]
   },
   {
    "tool": "zseq",

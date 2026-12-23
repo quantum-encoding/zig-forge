@@ -13,6 +13,8 @@ pub const Lines = struct {
     end: usize = 0,
     eof: bool = false,
     delim: u8 = '\n',
+    /// Most to ask for at once; 1 leaves what follows a record unread.
+    chunk: usize = std.math.maxInt(usize),
 
     pub fn init(fd: sys.fd_t, delim: u8) Lines {
         return .{ .fd = fd, .buf = core.alloc(u8, 65536), .delim = delim };
@@ -23,6 +25,27 @@ pub const Lines = struct {
         /// False only for a last record without a delimiter.
         ended: bool,
     };
+
+    /// Start on another descriptor, keeping the buffer.
+    pub fn reopen(l: *Lines, fd: sys.fd_t) void {
+        l.fd = fd;
+        l.start = 0;
+        l.end = 0;
+        l.eof = false;
+    }
+
+    /// Whether no record is left. Reads ahead, so earlier records become invalid.
+    pub fn atEnd(l: *Lines) sys.Error!bool {
+        if (l.start < l.end) return false;
+        if (!l.eof) {
+            l.start = 0;
+            l.end = 0;
+            const n = try sys.read(l.fd, l.buf[0..@min(l.chunk, l.buf.len)]);
+            if (n == 0) l.eof = true;
+            l.end = n;
+        }
+        return l.start == l.end;
+    }
 
     /// The next record without its delimiter, valid until the following call.
     pub fn next(l: *Lines) sys.Error!?Line {
@@ -49,7 +72,7 @@ pub const Lines = struct {
                 @memcpy(bigger[0..l.end], l.buf[0..l.end]);
                 l.buf = bigger;
             }
-            const n = try sys.read(l.fd, l.buf[l.end..]);
+            const n = try sys.read(l.fd, l.buf[l.end..][0..@min(l.chunk, l.buf.len - l.end)]);
             if (n == 0) l.eof = true;
             l.end += n;
         }
