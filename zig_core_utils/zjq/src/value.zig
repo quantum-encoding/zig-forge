@@ -185,7 +185,9 @@ pub const Str = struct {
     pub fn make(from: []const u8) *Str {
         const x = create(Str);
         x.* = .{};
-        x.b.appendSlice(gpa, from) catch core.oom();
+        // Most strings never grow, so there is no room to spare.
+        x.b.ensureTotalCapacityPrecise(gpa, from.len) catch core.oom();
+        x.b.appendSliceAssumeCapacity(from);
         return x;
     }
 
@@ -311,7 +313,10 @@ pub const Obj = struct {
 
     fn find(x: *const Obj, key: []const u8, hash: ?u32) ?usize {
         if (x.index.len == 0) {
-            for (x.entries.items, 0..) |e, i| if (e.key) |k| if (std.mem.eql(u8, k.s(), key)) return i;
+            for (x.entries.items, 0..) |e, i| if (e.key) |k| {
+                const s = k.s();
+                if (s.len == key.len and (s.ptr == key.ptr or std.mem.eql(u8, s, key))) return i;
+            };
             return null;
         }
         const h = hash orelse hashOf(key);
@@ -594,9 +599,15 @@ pub fn parseNumber(s: []const u8) ?Value {
     }
     const d = decimal(s) orelse return null;
     const f = std.fmt.parseFloat(f64, std.mem.trimStart(u8, s, "+")) catch return null;
-    var b: std.ArrayListUnmanaged(u8) = .empty;
     const n = d.count();
     const adjusted = d.exponent + @as(i64, @intCast(n)) - 1;
+    // Up to 15 digits an f64 gives back what was written, if it was in the shortest
+    // form. Longer numbers are kept as text, also so that they compare digit by digit
+    // with others that were written out.
+    if (n <= 15 and d.exponent <= 0 and adjusted >= -4 and (d.exponent == 0 or d.digit(n - 1) != '0') and
+        !(d.negative and f == 0)) return .{ .num = f };
+    var b: std.ArrayListUnmanaged(u8) = .empty;
+    b.ensureTotalCapacityPrecise(gpa, n + 3) catch core.oom();
     const add = struct {
         fn add(l: *std.ArrayListUnmanaged(u8), t: []const u8) void {
             l.appendSlice(gpa, t) catch core.oom();
@@ -619,13 +630,6 @@ pub fn parseNumber(s: []const u8) ?Value {
             add(&b, &.{d.digit(i)});
         }
         b.print(gpa, "E{c}{d}", .{ @as(u8, if (adjusted < 0) '-' else '+'), @abs(adjusted) }) catch core.oom();
-    }
-    var plain: [40]u8 = undefined;
-    // Numbers of up to 15 digits are the same either way. Longer ones are kept, so that
-    // they compare digit by digit with others that were written out.
-    if (n <= 15 and std.mem.eql(u8, b.items, formatNumber(&plain, f))) {
-        b.deinit(gpa);
-        return .{ .num = f };
     }
     const l = create(Lit);
     l.* = .{ .value = f, .text = b.toOwnedSlice(gpa) catch core.oom() };
