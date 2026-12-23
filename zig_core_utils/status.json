@@ -2,9 +2,9 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 114,
+  "converted": 115,
   "text": 0,
-  "pattern": 13,
+  "pattern": 12,
   "files": 0,
   "system": 0,
   "decide": 5
@@ -3743,26 +3743,44 @@
    "tool": "ztar",
    "builds": {
     "macos": true,
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "8/8 tests passed",
    "parity": {
     "x86_64": {
-     "status": "not built"
+     "cases": 206,
+     "pass": 181,
+     "stderr_only": 15,
+     "fail": 5,
+     "unrepeatable": 5,
+     "status": "run"
     },
     "aarch64": {
-     "status": "not built"
+     "cases": 206,
+     "pass": 182,
+     "stderr_only": 15,
+     "fail": 5,
+     "unrepeatable": 4,
+     "status": "run"
     }
    },
-   "converted": false,
-   "group": "pattern",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "bzip2, and creating xz, lzma and zstd archives, need the program of that name",
+    "no multi-volume (-M), incremental (-g) or remote archives, and no --to-command",
+    "extended attributes, ACLs and SELinux contexts are not kept",
+    "-S saves holes only in the gnu format",
+    "a last block that is cut short is an error, where GNU's stops without a word (deliberate)",
+    "a date that cannot be understood is an error, where GNU's takes the beginning of time (deliberate)",
+    "-A adds every archive named; GNU 1.35 buries all but the first behind an end mark (deliberate)"
+   ]
   },
   {
    "tool": "ztee",
