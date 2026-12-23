@@ -23,7 +23,7 @@ const Io = std.Io;
 const Dir = Io.Dir;
 const File = Io.File;
 
-const zpaste_bin: []const u8 = build_options.zpaste_bin;
+const zpaste_bin: []const u8 = build_options.zpaste_exe;
 
 // A process-wide Threaded io backed by the page allocator so spawn bookkeeping
 // isn't mis-reported as a test-owned leak. (Same pattern as the zhead suite.)

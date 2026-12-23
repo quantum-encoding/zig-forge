@@ -49,6 +49,8 @@ GAPS = {
     "zps": ["needs /proc", "no thread listing and no signal format", "-H and --forest order trees by pid"],
     "zsplit": ["--hex-suffixes=FROM counts in hexadecimal; GNU 9.7 does not, and overwrites pieces it has just written (deliberate)",
                "-n on endless input that cannot be sized is refused for devices and fills $TMPDIR for pipes, as GNU does"],
+    "zpaste": ["-d takes whole UTF-8 characters, as GNU 9.10 does; 9.7 takes bytes"],
+    "ztac": ["GNU 9.7 sometimes misses a separator that overlaps another at a buffer edge; here none is missed (deliberate)"],
     "zfind": ["-context is missing"],
     "zdd": ["seek= by less than one block keeps the bytes it passes over; GNU's empties the file first and loses them "
             "(deliberate)", "conv=noerror stops at a directory, where GNU's reports the same error for ever (deliberate)",

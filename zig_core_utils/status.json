@@ -2,8 +2,8 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 33,
-  "text": 22,
+  "converted": 39,
+  "text": 16,
   "pattern": 14,
   "files": 17,
   "system": 37,
@@ -581,16 +581,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "5/5 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 22,
-     "pass": 15,
-     "stderr_only": 6,
-     "fail": 1,
+     "cases": 64,
+     "pass": 64,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -603,8 +603,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -1002,16 +1002,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "9/9 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 30,
-     "pass": 27,
+     "cases": 65,
+     "pass": 65,
      "stderr_only": 0,
-     "fail": 3,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -1024,8 +1024,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -2340,15 +2340,15 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "19/19 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 24,
-     "pass": 19,
-     "stderr_only": 3,
+     "cases": 71,
+     "pass": 68,
+     "stderr_only": 1,
      "fail": 2,
      "unrepeatable": 0,
      "status": "run"
@@ -2362,10 +2362,12 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "-d takes whole UTF-8 characters, as GNU 9.10 does; 9.7 takes bytes"
+   ]
   },
   {
    "tool": "zpathchk",
@@ -3493,15 +3495,15 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "3/3 tests passed",
+   "tests_macos": "2/2 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 25,
-     "pass": 22,
-     "stderr_only": 3,
+     "cases": 75,
+     "pass": 71,
+     "stderr_only": 4,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -3515,10 +3517,12 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "GNU 9.7 sometimes misses a separator that overlaps another at a buffer edge; here none is missed (deliberate)"
+   ]
   },
   {
    "tool": "ztail",
@@ -4212,16 +4216,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "7/7 tests passed",
+   "tests_macos": "2/3 tests passed (1 failed)",
    "parity": {
     "x86_64": {
-     "cases": 43,
-     "pass": 29,
-     "stderr_only": 2,
-     "fail": 12,
+     "cases": 137,
+     "pass": 132,
+     "stderr_only": 5,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -4234,8 +4238,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -4377,15 +4381,15 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "10/10 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 9,
-     "pass": 8,
-     "stderr_only": 1,
+     "cases": 23,
+     "pass": 23,
+     "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -4399,8 +4403,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },

@@ -6,8 +6,7 @@
 //! exit status. GNU tac is the external oracle — the anchor is a different
 //! implementation's observed behavior, per zig-forge/CLAUDE.md's golden rule.
 //!
-//! The ztac binary path comes from the ZTAC_BIN env var, set by build.zig's test
-//! step (which also depends on the install step so the binary exists first).
+//! The ztac binary path comes from build.zig.
 //! If no GNU tac binary is found on the system the tests SkipZigTest rather than
 //! asserting against self-produced output.
 //!
@@ -33,8 +32,7 @@ fn findGtac() ?[]const u8 {
 }
 
 fn ztacPath() ?[]const u8 {
-    const p = getenv("ZTAC_BIN") orelse return null;
-    return std.mem.span(p);
+    return @import("build_options").ztac_exe;
 }
 
 /// Write `data` to `path` using libc (avoids the Io file API entirely).

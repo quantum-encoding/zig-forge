@@ -10,7 +10,7 @@
 //! asserts their stdout is byte-identical. If no GNU echo binary is present
 //! the test errors (we refuse to silently pass with no anchor).
 //!
-//! The `zecho` path and the GNU binary path are injected by build.zig via
+//! The `zecho` path is injected by build.zig via
 //! the generated `build_options` module.
 
 const std = @import("std");
@@ -25,9 +25,6 @@ const gnu_candidates = [_][]const u8{
 };
 
 fn findGnu() ?[]const u8 {
-    if (build_options.gnu_path.len > 0) {
-        if (fileExists(build_options.gnu_path)) return build_options.gnu_path;
-    }
     for (gnu_candidates) |c| {
         if (fileExists(c)) return c;
     }
@@ -66,7 +63,7 @@ fn expectParity(args: []const []const u8) !void {
         return error.NoGnuReference;
     };
 
-    const zout = try runCapture(allocator, build_options.zecho_path, args);
+    const zout = try runCapture(allocator, build_options.zecho_exe, args);
     defer allocator.free(zout);
     const gout = try runCapture(allocator, gnu, args);
     defer allocator.free(gout);
