@@ -70,7 +70,8 @@ pub fn extra(path: []const u8, buf: []u8) Error!?[]const u8 {
     while (it.next()) |n| {
         if (n.len == 0) continue;
         const own = if (!sys.is_linux)
-            std.mem.eql(u8, n, "com.apple.provenance") or std.mem.eql(u8, n, "com.apple.macl")
+            // The last only tells when the file was opened.
+            std.mem.eql(u8, n, "com.apple.provenance") or std.mem.eql(u8, n, "com.apple.macl") or std.mem.startsWith(u8, n, "com.apple.lastuseddate")
         else if (std.mem.startsWith(u8, n, "system."))
             !std.mem.eql(u8, n, acl_access) and !std.mem.eql(u8, n, acl_default)
         else

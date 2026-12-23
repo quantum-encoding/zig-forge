@@ -62,6 +62,7 @@ echo 1 > acl; if { [ "$(uname)" = Darwin ] && chmod +a 'everyone deny execute' a
 else echo "SKIP access lists"; fi
 if [ "$(uname)" = Darwin ]; then
   : > fork; xattr -wx com.apple.ResourceFork 5253 fork; "$T" -cf fork.tar --remove-files fork 2>/dev/null; is "a resource fork stays" "$? $(xattr -px com.apple.ResourceFork fork | tr -d ' ')" "2 5253"
+  echo 1 > opened; xattr -w 'com.apple.lastuseddate#PS' x opened; "$T" -cf op.tar --remove-files opened; is "the date of opening does not count" "$? $([ -e opened ] && echo there)" "0 "
 fi
 
 # --overwrite writes into files, but not by way of a link from the archive.
