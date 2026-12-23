@@ -44,6 +44,13 @@ int main(void) {
     if (zdb_vec_add(w, "emb", 30, v1, 2) != ZDB_EMISMATCH) return 3;
     const char *doc = "Swift apps embed zig_db through the C ABI";
     CHECK(zdb_text_add(w, "notes", 7, doc, strlen(doc)));
+    zdb_hit near[2];
+    size_t got;
+    if (zdb_vec_search_ann(w, "emb", v2, 3, 10, near, 2, &got) != ZDB_ENOINDEX) return 24;
+    CHECK(zdb_vec_ann_enable(w, "emb", 0, 0));
+    if (zdb_vec_ann_enable(w, "emb", 99, 0) != ZDB_EINVAL) return 25;
+    CHECK(zdb_vec_search_ann(w, "emb", v2, 3, 10, near, 2, &got));
+    if (got != 2 || near[0].id != 20) return 26;
     CHECK(zdb_commit(w));
 
     zdb_txn *r;

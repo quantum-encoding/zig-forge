@@ -189,7 +189,7 @@ on the same transaction or cursor.
 
 ## 11. Not supported
 
-Approximate nearest-neighbour indexes, encryption, secondary indexes beyond the vector and text indexes,
+Encryption, secondary indexes beyond the vector and text indexes,
 SQL, `mmap` reads, dirty-page spilling, nested transactions, named sub-databases (namespaces are
 key prefixes, §9).
 
@@ -200,7 +200,7 @@ key prefixes, §9).
 | access | meaning |
 |---|---|
 | `.shared` (default) | any number of processes; one write transaction at a time among them |
-| `.exclusive` | this `Db` is the only one; others fail with `error.Locked`. No lock file, and no system call per transaction |
+| `.exclusive` | this `Db` is the only one; others fail with `error.Locked`. No lock file, and no lock taken per transaction |
 | `.unlocked` | no locks at all: the caller guarantees one `Db` per file (the only mode for `Db.open`) |
 
 ### 12.1 Where the state lives
@@ -361,3 +361,32 @@ Why this is safe:
 - Truncating after releasing the writer lock could cut off pages another process has just written, so
   a process that dies between commit and truncation leaves a longer file, which is harmless; the next
   `compact` cuts it.
+
+## 14. Approximate vector search
+
+`vector.Index.enableAnn` adds an HNSW graph (Malkov and Yashunin, arXiv:1603.09320) to a vector
+index; the exact scan stays and is unaffected. The graph is ordinary records in the tree, changed in
+the same transaction as the vectors, so §4 to §7 and §12 cover it with no rules of its own.
+
+- **Config record** `01 | len | name | 00`: the 13 bytes it had, then, only when a graph exists,
+  `version u8 = 1 | M u8 | ef_construction u16 | entry layer u8 (0xff: empty) | entry id u64`. Versions
+  before 0.2.0 require exactly 13 bytes and report `error.Corrupt` for an index that has a graph:
+  they would change the vectors and leave the graph behind. Other data in the file is unaffected.
+- **Node record** `01 | len | name | 02 | id u64 BE`: `top layer u8`, then per layer from 0 up
+  `count u8 | count x id u64`. At most `2M` links on layer 0 and `M` above, 2 <= `M` <= 32.
+- The layer a vector reaches is computed from its id (geometric, ratio 1/M, at most 15), so equal
+  histories build equal graphs.
+- **Insert** searches with `ef_construction` candidates, links to `M` chosen by the paper's Algorithm
+  4 (with pruned candidates filling the rest), and links back; a neighbour over its limit chooses
+  again.
+- **Remove** takes the id out of every neighbour it links to and lets each choose again among its own
+  links and the removed node's. Links that point only *to* the removed node stay behind; a search
+  skips ids whose vector is gone, and an id that comes back makes them valid again. Replacing a
+  vector removes and inserts.
+- **Search** is cosine only, starts at the entry point, and keeps max(`ef`, k) candidates on layer 0. It
+  returns true scores, equal to the exact scan's for the same ids, best first, ties by smaller id. It
+  can miss vectors; the README has measured recall.
+- A failure part way through an insert, removal or build marks the transaction failed: it can only be
+  aborted.
+- **Hostile records**: counts, layers and lengths are checked against the parameters; a search expands
+  each node at most once, so cycles end; a NaN score sorts last.

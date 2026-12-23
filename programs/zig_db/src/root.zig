@@ -24,8 +24,11 @@ pub const SimBlockDevice = @import("sim.zig").SimBlockDevice;
 pub const FileStorage = @import("file.zig").FileStorage;
 pub const SyncMode = @import("file.zig").SyncMode;
 pub const unlink = @import("file.zig").unlink;
+/// Monotonic time for the benchmarks.
+pub const clock = @import("clock.zig");
 pub const crc32c = @import("crc32c.zig");
 pub const vector = @import("vector.zig");
+pub const AnnParams = @import("ann.zig").Params;
 pub const text = @import("text.zig");
 
 test {
@@ -42,6 +45,9 @@ test {
     _ = @import("fuzz_db.zig");
     _ = @import("fuzz_multi.zig");
     _ = @import("vector.zig");
+    _ = @import("ann.zig");
+    _ = @import("ann_test.zig");
+    _ = @import("compat_test.zig");
     _ = @import("text.zig");
     _ = @import("sort.zig");
 }

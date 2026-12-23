@@ -50,6 +50,7 @@ fn code(e: anyerror) c_int {
         error.TooManyReaders => E_READERS,
         error.Poisoned => E_POISONED,
         error.TxnClosed, error.TxnFailed => E_TXN,
+        error.NoAnnIndex => E_NOINDEX,
         error.IndexMismatch, error.DimensionMismatch => E_MISMATCH,
         error.FileNotFound, error.AccessDenied => E_ACCESS,
         error.Locked => E_LOCKED,
@@ -269,6 +270,40 @@ export fn zdb_vec_search(txn: ?*TxnBox, name: ?[*:0]const u8, query: ?[*]const f
     return OK;
 }
 
+export fn zdb_vec_ann_enable(txn: ?*TxnBox, name: ?[*:0]const u8, m: u32, ef_construction: u32) c_int {
+    const t = txn orelse return E_INVAL;
+    const ix = vecIndex(t, name) catch |e| return vcode(e);
+    var p: zdb.AnnParams = .{};
+    if (m != 0) p.m = std.math.cast(u8, m) orelse return E_INVAL;
+    if (ef_construction != 0) p.ef_construction = std.math.cast(u16, ef_construction) orelse return E_INVAL;
+    if (!p.valid()) return E_INVAL;
+    ix.enableAnn(&t.txn, p) catch |e| return code(e);
+    return OK;
+}
+
+export fn zdb_vec_ann_disable(txn: ?*TxnBox, name: ?[*:0]const u8) c_int {
+    const t = txn orelse return E_INVAL;
+    const ix = vecIndex(t, name) catch |e| return vcode(e);
+    ix.disableAnn(&t.txn) catch |e| return code(e);
+    return OK;
+}
+
+export fn zdb_vec_search_ann(txn: ?*TxnBox, name: ?[*:0]const u8, query: ?[*]const f32, dim: u32, ef: u32, hits: ?[*]Hit, cap: usize, found: ?*usize) c_int {
+    const t = txn orelse return E_INVAL;
+    const q = query orelse return E_INVAL;
+    const f = found orelse return E_INVAL;
+    f.* = 0;
+    if (cap == 0) return OK;
+    const h = hits orelse return E_INVAL;
+    const ix = vecIndex(t, name) catch |e| return vcode(e);
+    const tmp = gpa.alloc(zdb.vector.Hit, cap) catch return E_NOMEM;
+    defer gpa.free(tmp);
+    const n = ix.searchAnn(&t.txn, q[0..dim], ef, tmp) catch |e| return code(e);
+    for (tmp[0..n], h[0..n]) |src, *dst| dst.* = .{ .id = src.id, .score = src.score };
+    f.* = n;
+    return OK;
+}
+
 fn textIndex(name: ?[*:0]const u8) !zdb.text.Index {
     const n = name orelse return error.InvalidName;
     return zdb.text.Index.init(std.mem.span(n));
@@ -322,7 +357,7 @@ export fn zdb_strerror(c: c_int) [*:0]const u8 {
         E_READERS => "too many concurrent readers",
         E_POISONED => "an earlier commit failed; reopen the database",
         E_TXN => "transaction already finished or failed",
-        E_NOINDEX => "no such index",
+        E_NOINDEX => "no such index, or no approximate index on it",
         E_MISMATCH => "index exists with another dimension or kind, or vector length differs",
         E_ACCESS => "file not found or permission denied",
         E_LOCKED => "database is open exclusively, or open elsewhere when exclusive access was asked for",

@@ -62,6 +62,17 @@ pub fn build(b: *std.Build) void {
     bench_mod.addImport("zig_db", bench_lib);
     const bench_exe = b.addExecutable(.{ .name = "zig-db-bench", .root_module = bench_mod, .use_llvm = true });
     b.step("bench", "Run the benchmark (real file in $TMPDIR, deleted after)").dependOn(&b.addRunArtifact(bench_exe).step);
+    const ann_mod = b.createModule(.{
+        .root_source_file = b.path("src/ann_bench.zig"),
+        .target = target,
+        .optimize = Optimize.ReleaseFast,
+        .link_libc = if (is_linux) false else null,
+    });
+    ann_mod.addImport("zig_db", bench_lib);
+    const ann_exe = b.addExecutable(.{ .name = "zig-db-ann-bench", .root_module = ann_mod, .use_llvm = true });
+    const ann_run = b.addRunArtifact(ann_exe);
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) ann_run.addPassthruArgs() else if (b.args) |x| ann_run.addArgs(x);
+    b.step("ann-bench", "Measure approximate vector search against the exact scan (args: vectors dimensions)").dependOn(&ann_run.step);
 
     // Self-test for Linux and Zigix: static, no libc, no arguments (`zig build selftest`
     // builds x86_64 and aarch64; `-Dtarget=native` runs it here).
@@ -133,6 +144,25 @@ pub fn build(b: *std.Build) void {
     for ([_][]const u8{ "ignore_foreign_pins", "trust_stale_lock_file", "skip_fork_check" }) |m| {
         const run = b.addRunArtifact(mutant_proc);
         run.addArgs(&.{ "0", "1", b.graph.environ_map.get("TMPDIR") orelse "/tmp", m });
+        run.expectExitCode(1);
+        mutants_step.dependOn(&run.step);
+    }
+
+    // Faults in the approximate index, against its unit tests.
+    for ([_][]const u8{ "ann_no_backlinks", "ann_keep_links" }) |m| {
+        const fo = b.addOptions();
+        fo.addOption([]const u8, "mutation", m);
+        const fm = b.createModule(.{
+            .root_source_file = b.path("src/root.zig"),
+            .target = target,
+            .optimize = Optimize.ReleaseSafe,
+            .link_libc = if (is_linux) false else null,
+        });
+        fm.addImport("zig_db_options", fo.createModule());
+        const exe = b.addTest(.{ .name = b.fmt("zig-db-{s}", .{m}), .root_module = fm, .use_llvm = true, .filters = &.{"ann: re"} });
+        // Run as a plain program: a failing test is then an exit code.
+        const run = std.Build.Step.Run.create(b, b.fmt("run {s}", .{m}));
+        run.addArtifactArg(exe);
         run.expectExitCode(1);
         mutants_step.dependOn(&run.step);
     }

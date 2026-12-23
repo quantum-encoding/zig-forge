@@ -98,3 +98,19 @@ One line each: the question, the choice, why.
   failed commit has changed nothing.
 - **A failed truncation?** Reported in the result, not as an error: the commit is durable and the
   database correct, only longer.
+
+## Approximate vector search (SPEC §14)
+
+- **HNSW or clustering (IVF)?** HNSW: no training pass, no rebuild as data drifts, and single inserts
+  and deletes fit a transaction. It costs more per insert and one record per vector.
+- **Where do the vectors live?** Only in the exact index. The graph holds ids, so the two cannot
+  disagree about a vector, scores are the same, and the graph can be dropped at any time.
+- **Off by default?** Yes. Up to tens of thousands of vectors the exact scan is fast enough and is
+  exact.
+- **Cosine only?** Yes. The graph rests on the nearest neighbours of a point being near each other,
+  which the dot product of unnormalised vectors does not give. Normalise for a dot-product ranking.
+- **Random layers?** Derived from the id: reproducible, no state. Someone choosing ids can force tall
+  nodes; the layer limit bounds what that costs.
+- **Find and clear every link to a removed vector?** No, that needs a full scan or reverse links.
+  Dangling links cost one failed lookup each and go when the list is next rewritten.
+- **An older version writing to an index with a graph?** Made impossible by the longer config record.

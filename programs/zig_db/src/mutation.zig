@@ -52,6 +52,10 @@ pub const Mutation = enum {
     truncate_short,
     /// Recovery overwrites the older metapage before the commit it adopted is durable.
     burn_before_sync,
+    /// A new vector links to its neighbours, but they do not link back.
+    ann_no_backlinks,
+    /// Removing a vector leaves the links to it in its neighbours.
+    ann_keep_links,
 };
 
 pub const active: Mutation = std.meta.stringToEnum(Mutation, options.mutation) orelse

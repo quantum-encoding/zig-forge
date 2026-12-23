@@ -4,7 +4,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const zdb = @import("zig_db");
-const clock = @import("clock.zig");
+const clock = zdb.clock;
 
 const Db = zdb.Db;
 

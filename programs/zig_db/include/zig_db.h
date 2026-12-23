@@ -59,7 +59,7 @@ enum {
     ZDB_EREADERS = -11,  /* too many concurrent read transactions */
     ZDB_EPOISONED = -12, /* an earlier commit failed; close and reopen */
     ZDB_ETXN = -13,      /* transaction finished, or failed and must be aborted */
-    ZDB_ENOINDEX = -14,  /* no vector index of that name */
+    ZDB_ENOINDEX = -14,  /* no vector index of that name, or no approximate index on it */
     ZDB_EMISMATCH = -15, /* index dimension or kind differs from the call */
     ZDB_EACCESS = -16,   /* file not found or permission denied */
     ZDB_ELOCKED = -17,   /* open exclusively elsewhere, or open when exclusive was asked for */
@@ -134,6 +134,16 @@ int zdb_vec_remove(zdb_txn *txn, const char *name, uint64_t id);
 /* Best `cap` hits, best first; `*found` = how many were written. */
 int zdb_vec_search(zdb_txn *txn, const char *name, const float *query, uint32_t dim, int metric,
                    zdb_hit *hits, size_t cap, size_t *found);
+
+/* Approximate search beside the exact one, for cosine similarity. Enable builds a graph over
+ * the vectors present and keeps it current from then on, inside the transaction like any
+ * other change; m and ef_construction 0 mean the defaults (16, 128). Search looks at part of
+ * the index and may miss some of the best hits: a larger ef finds more and takes longer. The
+ * scores it returns are exact. ZDB_ENOINDEX without zdb_vec_ann_enable. */
+int zdb_vec_ann_enable(zdb_txn *txn, const char *name, uint32_t m, uint32_t ef_construction);
+int zdb_vec_ann_disable(zdb_txn *txn, const char *name);
+int zdb_vec_search_ann(zdb_txn *txn, const char *name, const float *query, uint32_t dim,
+                       uint32_t ef, zdb_hit *hits, size_t cap, size_t *found);
 
 /* Full-text index with BM25 ranking; adding a doc id again replaces it. */
 int zdb_text_add(zdb_txn *txn, const char *name, uint64_t doc, const char *text, size_t len);

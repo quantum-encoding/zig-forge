@@ -66,6 +66,18 @@ Two defects this harness found in the code itself:
   The real processes found this one; the simulator now closes and kills processes in the
   middle of another's call and fails on the old code at seed 2, step 1237.
 
+## Approximate vector index
+
+`zig build mutants` runs the unit tests named "ann: re..." with each fault.
+
+| Mutation | What it breaks | Test that turns red |
+|---|---|---|
+| `ann_no_backlinks` | neighbours do not link back to a new vector | "recall@10 over 3000 clustered vectors" and both removal tests |
+| `ann_keep_links` | removal leaves the links to the removed vector | "removal takes the links to the removed vectors with it": 50% stale links instead of 0.7% |
+
+`ann_keep_links` first survived: the only test then also re-added vectors, which cleaned the
+lists up before they were checked. The removal test was written for it.
+
 ## Task 0: the harness fails broken toy stores
 
 `src/toy.zig` test "task 0: the harness fails every broken toy store" (part of
