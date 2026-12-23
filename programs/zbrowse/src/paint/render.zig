@@ -871,17 +871,59 @@ const Painter = struct {
 
         if (t.decoration != 0) {
             const m = p.r.fonts.metrics(t.font, px);
-            const thick: i32 = @max(1, @as(i32, @intFromFloat(px / 16 + 0.5)));
+            const thick: i32 = @max(1, @as(i32, @intFromFloat(std.math.clamp(if (t.decoration_thick) |v| v * s else px / 16, 0, 1000) + 0.5)));
             const c = p.colorOf(t.decoration_color, .text, alpha);
             const w = snap(x0 + it.x + extra) - d.x;
-            const line = struct {
-                fn f(q: *Painter, x: i32, y: i64, len: i64, h: i32, col: zr.Pixel) void {
-                    q.canvas.fill(Rect.fromEdges(x, y, x + len, y + h), col);
+            const under = if (t.underline_offset) |v| snap(v * s) else @max(1, snap(px * 0.1));
+            if (t.decoration & props.decoration.underline != 0) p.textLine(d.x, base + under, w, thick, t.decoration_style, c);
+            if (t.decoration & props.decoration.line_through != 0) p.textLine(d.x, base - snap(px * 0.28), w, thick, t.decoration_style, c);
+            if (t.decoration & props.decoration.overline != 0) p.textLine(d.x, base - snap(m.ascent * 0.92), w, thick, t.decoration_style, c);
+        }
+    }
+
+    /// A line under, over or through text.
+    fn textLine(p: *Painter, x: i32, y: i64, len: i64, thick: i32, style: props.Kw, c: zr.Pixel) void {
+        const whole = Rect.fromEdges(x, y, x + len, y + thick);
+        switch (style) {
+            .double => {
+                p.canvas.fill(whole, c);
+                p.canvas.fill(Rect.fromEdges(x, y + 2 * thick, x + len, y + 3 * thick), c);
+            },
+            .dotted, .dashed => {
+                const on: i64 = if (style == .dotted) thick else thick * 3;
+                const step = on + if (style == .dotted) thick else thick * 2;
+                // Counted from the start of the line, but only what shows is drawn.
+                const from: i64 = @divFloor(@max(0, @as(i64, p.clip.x) - x), step) * step;
+                const to = @min(len, p.clip.right() - x);
+                var at = from;
+                while (at < to) : (at += step) p.canvas.fill(Rect.fromEdges(x + at, y, x + @min(at + on, len), y + thick), c);
+            },
+            .wavy => {
+                const t: f32 = @floatFromInt(thick);
+                const half = t * 3;
+                const mid = @as(f32, @floatFromInt(y)) + t;
+                const from = @divFloor(@as(f32, @floatFromInt(@max(0, @as(i64, p.clip.x) - x))), 2 * half) * 2 * half;
+                const to: f32 = @floatFromInt(@min(len, p.clip.right() - x));
+                const gpa = p.r.gpa;
+                var wave: path.Path = .{};
+                defer wave.deinit(gpa);
+                var at = from;
+                const left: f32 = @floatFromInt(x);
+                wave.moveTo(gpa, .{ left + at, mid }) catch return;
+                var up = true;
+                while (at < to) : (at += half) {
+                    const peak = mid + if (up) -half * 0.6 else half * 0.6;
+                    wave.quadTo(gpa, .{ left + at + half / 2, peak }, .{ left + at + half, mid }) catch return;
+                    up = !up;
                 }
-            }.f;
-            if (t.decoration & props.decoration.underline != 0) line(p, d.x, base + @max(1, snap(px * 0.1)), w, thick, c);
-            if (t.decoration & props.decoration.line_through != 0) line(p, d.x, base - snap(px * 0.28), w, thick, c);
-            if (t.decoration & props.decoration.overline != 0) line(p, d.x, base - snap(m.ascent * 0.92), w, thick, c);
+                p.r.outline.clear();
+                wave.stroke(gpa, .{ .width = t }, &p.r.outline) catch return;
+                const saved = p.canvas;
+                defer p.canvas = saved;
+                p.canvas = p.canvas.clipped(Rect.fromEdges(x, y - thick * 4, x + len, y + thick * 6));
+                p.paintOutline(.non_zero, c);
+            },
+            else => p.canvas.fill(whole, c),
         }
     }
 

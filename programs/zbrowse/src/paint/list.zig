@@ -48,6 +48,9 @@ pub const Text = struct {
     space_extra: f32 = 0,
     decoration: u8 = 0,
     decoration_color: Color = .{},
+    decoration_thick: ?f32 = null,
+    decoration_style: props.Kw = .solid,
+    underline_offset: ?f32 = null,
     /// Copying puts a space, or a line break, after this run.
     space_after: bool = false,
     ends_line: bool = false,
@@ -905,6 +908,9 @@ const Builder = struct {
                         .space_extra = f.space_extra + s.word_spacing,
                         .decoration = s.decoration,
                         .decoration_color = s.decoration_color orelse s.color,
+                        .decoration_thick = s.decoration_thick,
+                        .decoration_style = s.decoration_style,
+                        .underline_offset = s.underline_offset,
                         .space_after = f.space_after,
                         .generated = n.node == dom.none,
                     } }, if (n.node != dom.none) n.node else p.node);

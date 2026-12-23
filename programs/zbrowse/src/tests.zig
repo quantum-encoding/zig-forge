@@ -163,6 +163,10 @@ test "a sticky header stays in sight while its section scrolls past, and leaves 
 // ---- damaged pages ---------------------------------------------------------------------------------
 
 const scraps = [_][]const u8{
+    "<style>*:has(* *:not(:has(~ b))){text-decoration:wavy underline 1e9px;text-underline-offset:-1e9px}</style>", "<style>*{text-decoration:dotted underline .0001px;border-inline:9px solid;grid-auto-columns:1fr 1e9px}</style>",
+    "<style>@font-face{font-family:x;src:url(data:font/woff2;base64,d09GMgABAAAAAA==);unicode-range:U+??????-1,U+0-10FFFF,U+Z}*{font-family:x}</style>",
+    "<svg viewBox='0 0 9 9'><use href='#bell'/></svg>", "<style>*{fill:url(#a) red;stroke:context-fill;stroke-width:9%;marker:url(#arrow)}</style>", "<img src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22><circle r=%229%22/></svg>'>",
+    "<style>*{mix-blend-mode:luminosity;isolation:isolate}</style>", "<style>*{mask:url(data:image/svg+xml,%3Csvg/%3E) 0 0/3px}</style>",
     "<table>",      "</table>",     "<div style='float:left;width:50%'>", "<b>",           "</p>",         "<li>",
     "<svg><g>",     "<select>",     "<template>",                         "<!--",          "]]>",          "<style>*{display:flex}</style>",
     "<style>*{display:grid;grid-template-columns:repeat(200,1fr)}</style>", "<style>*{position:absolute}</style>", "<style>*{width:1e9em;margin:-1e9px}</style>",

@@ -116,5 +116,5 @@ every stage. `goldens/` locks drift only; it does not say the picture is right.
 
 JavaScript, forms, cookies, downloads, AVIF pictures, web fonts with CFF
 outlines (`.otf`) and font axes other than weight, SVG filters and text on a path,
-animations (drawn as they start), columns, `:has()`, blend modes, 3D perspective, right-to-left and shaped scripts (Arabic,
+animations (drawn as they start), columns, subgrid, 3D perspective, right-to-left and shaped scripts (Arabic,
 Hindi), colour emoji, and the multi-byte Asian encodings other than Unicode.

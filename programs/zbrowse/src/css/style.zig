@@ -135,6 +135,10 @@ pub const Style = struct {
     /// around it.
     decoration: u8 = 0,
     decoration_color: ?Color = null,
+    /// Null for the usual thickness and distance below the baseline.
+    decoration_thick: ?f32 = null,
+    decoration_style: Kw = .solid,
+    underline_offset: ?f32 = null,
     vars: ?*const Vars = null,
     text_shadows: []const Shadow = &.{},
     ink: *const Ink = &Ink.initial,
@@ -189,6 +193,7 @@ pub const Style = struct {
     grid_columns: []const props.Track = &.{},
     grid_rows: []const props.Track = &.{},
     grid_auto_rows: []const props.Track = &.{},
+    grid_auto_columns: []const props.Track = &.{},
     grid_areas: props.Areas = .{ .cols = 0, .cells = &.{} },
     grid_column_flow: bool = false,
     grid_row: [2]props.Line = .{ .auto, .auto },
@@ -247,7 +252,7 @@ const inherited_fields = .{
     "font_size",      "color",       "line_height",   "visibility",  "families",     "weight",         "italic",      "face",
     "small_caps",     "text_align",  "text_transform", "text_indent", "letter_spacing", "word_spacing", "white_space",
     "break_words",    "break_all",   "list_type",     "list_string", "list_inside",  "collapse",       "spacing_x",
-    "spacing_y",      "caption_bottom", "quotes",     "decoration",  "decoration_color", "vars", "text_shadows", "ink",
+    "spacing_y",      "caption_bottom", "quotes",     "decoration",  "decoration_color", "decoration_thick", "decoration_style", "underline_offset", "vars", "text_shadows", "ink",
 };
 
 /// Custom properties an element sets, on top of those it inherits.
@@ -625,6 +630,16 @@ const Engine = struct {
         s.decoration = lines | (if (cut) 0 else parent.decoration);
         if (lines != 0 and w.of[@intFromEnum(Prop.text_decoration_color)] == null) s.decoration_color = s.color;
         if (lines != 0 and s.decoration_color == null) s.decoration_color = s.color;
+        if (lines != 0) {
+            // The rest belongs to whoever draws the line.
+            const get = struct {
+                fn f(v: *const Winners, p: Prop) ?*const props.Value {
+                    return v.of[@intFromEnum(p)];
+                }
+            }.f;
+            s.decoration_style = if (get(&w, .text_decoration_style)) |v| kwOf(v, .solid) else .solid;
+            s.decoration_thick = if (get(&w, .text_decoration_thickness)) |v| (if (v.* == .kw or v.* == .global) null else pxOf(v, ctx, s.font_size)) else null;
+        }
         return s;
     }
 
@@ -1219,6 +1234,8 @@ fn copyFrom(s: *Style, from: *const Style, p: Prop) void {
         .text_align => s.text_align = from.text_align,
         .text_decoration_line => {},
         .text_decoration_color => s.decoration_color = null,
+        .text_decoration_style, .text_decoration_thickness => {},
+        .text_underline_offset => s.underline_offset = from.underline_offset,
         .text_transform => s.text_transform = from.text_transform,
         .text_indent => s.text_indent = from.text_indent,
         .letter_spacing => s.letter_spacing = from.letter_spacing,
@@ -1262,6 +1279,7 @@ fn copyFrom(s: *Style, from: *const Style, p: Prop) void {
         .grid_template_columns => s.grid_columns = from.grid_columns,
         .grid_template_rows => s.grid_rows = from.grid_rows,
         .grid_auto_rows => s.grid_auto_rows = from.grid_auto_rows,
+        .grid_auto_columns => s.grid_auto_columns = from.grid_auto_columns,
         .grid_template_areas => s.grid_areas = from.grid_areas,
         .grid_auto_flow => s.grid_column_flow = from.grid_column_flow,
         .grid_row_start => s.grid_row[0] = from.grid_row[0],
@@ -1344,6 +1362,8 @@ fn apply(s: *Style, parent: *const Style, p: Prop, v: *const props.Value, ctx: v
         .text_align => s.text_align = kwOf(v, .start),
         .text_decoration_line => {},
         .text_decoration_color => s.decoration_color = colorOf(v) orelse s.color,
+        .text_decoration_style, .text_decoration_thickness => {},
+        .text_underline_offset => s.underline_offset = if (v.* == .kw) null else pxOf(v, ctx, s.font_size),
         .text_transform => s.text_transform = kwOf(v, .none),
         .text_indent => s.text_indent = lengthOf(v, ctx) orelse .zero,
         .letter_spacing => s.letter_spacing = pxOf(v, ctx, 0),
@@ -1400,6 +1420,7 @@ fn apply(s: *Style, parent: *const Style, p: Prop, v: *const props.Value, ctx: v
         .column_gap => s.column_gap = lengthOf(v, ctx) orelse .zero,
         .grid_template_columns => s.grid_columns = if (v.* == .tracks) v.tracks else &.{},
         .grid_template_rows => s.grid_rows = if (v.* == .tracks) v.tracks else &.{},
+        .grid_auto_columns => s.grid_auto_columns = if (v.* == .tracks) v.tracks else &.{},
         .grid_auto_rows => s.grid_auto_rows = if (v.* == .tracks) v.tracks else &.{},
         .grid_template_areas => s.grid_areas = if (v.* == .areas) v.areas else .{ .cols = 0, .cells = &.{} },
         .grid_auto_flow => s.grid_column_flow = kwOf(v, .row) == .column,
