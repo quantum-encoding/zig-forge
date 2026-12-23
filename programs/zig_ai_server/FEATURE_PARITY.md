@@ -42,7 +42,7 @@ built and the blockers that were resolved; all are now implemented.)
 | `POST /qai/v1/agent` | provider passthrough, client-executed tools | `agent.zig` |
 | `POST /qai/v1/chat/estimate` | pure compute (registry pricing) | `estimate.zig` ⬅ new |
 | `POST /qai/v1/embeddings` | OpenAI `text-embedding-3-*`, `ada-002` | `embeddings.zig` ⬅ new |
-| `POST /qai/v1/images/generate` | OpenAI gpt-image-*, dall-e-3 | `images.zig` |
+| `POST /qai/v1/images/generate` | OpenAI gpt-image-* | `images.zig` |
 | `POST /qai/v1/vision/{analyze,describe,detect,ocr,quality}` | OpenAI vision (multimodal) | `vision.zig` ⬅ new |
 | `POST /qai/v1/audio/tts` | OpenAI `/v1/audio/speech` | `audio.zig` ⬅ new |
 | `POST /qai/v1/audio/stt` | OpenAI `/v1/audio/transcriptions` (multipart) | `audio.zig` ⬅ new |

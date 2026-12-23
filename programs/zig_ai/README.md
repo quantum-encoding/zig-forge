@@ -16,10 +16,10 @@ Universal AI command-line tool and library written in Zig. Supports text generat
 - **Collections Search (Grok)**: Search uploaded document collections (PDFs, CSVs, text) via file_search tool
 - **File Attachments (Grok)**: Upload and attach files to chat for automatic document search via attachment_search tool
 - **Citations (Grok)**: Automatic source URLs from server-side tools, optional inline citations with positional data
-- **Image Generation**: DALL-E 2/3, GPT-Image, Grok-2-Image, Imagen, Gemini + 40 prompt templates
-- **Image Editing**: GPT-Image 1.5 and Grok Imagine Image — style transfer, virtual try-on, sketch rendering, background removal
+- **Image Generation**: GPT-Image, Grok Imagine, Gemini + 40 prompt templates
+- **Image Editing**: GPT-Image 2.6 and Grok Imagine Image — style transfer, virtual try-on, sketch rendering, background removal
 - **Image Batch**: CSV-driven batch generation with retry, resume, and result export
-- **Video Generation**: OpenAI Sora 2, Google Veo 3.1, xAI Grok Imagine Video
+- **Video Generation**: Google Veo 3.1, xAI Grok Imagine Video
 - **Batch API**: Multi-provider async batch processing (Anthropic, Gemini, OpenAI, xAI) — 50% off (xAI: 20%), up to 100K requests
 - **Music Generation**: Google Lyria 2 (batch and realtime streaming)
 - **Gemini Live**: Real-time WebSocket streaming with Gemini (text + audio, tool calling, context compression)
@@ -45,7 +45,7 @@ export DEEPSEEK_API_KEY=...       # DeepSeek
 export GEMINI_API_KEY=...         # Gemini (also used for Research, Imagen, Veo, TTS)
 export GOOGLE_GENAI_API_KEY=...   # Fallback for GEMINI_API_KEY
 export XAI_API_KEY=...            # Grok
-export OPENAI_API_KEY=...         # OpenAI (GPT-5.2, DALL-E, TTS, STT, Sora)
+export OPENAI_API_KEY=...         # OpenAI (GPT-6, GPT-Image, STT; TTS until 2027-01-06)
 export VERTEX_PROJECT_ID=...      # Vertex AI
 
 # Music (requires gcloud auth)
@@ -348,7 +348,7 @@ zig-ai research "topic" --system "Focus on performance benchmarks"
 | Flag | Description |
 |------|-------------|
 | `--deep`, `-D` | Use deep research mode (default: web search) |
-| `--model`, `-m` | Model override (default: gemini-2.5-flash) |
+| `--model`, `-m` | Model override (default: gemini-helium) |
 | `--agent`, `-A` | Deep research agent name override |
 | `--output`, `-o` | Save report to file |
 | `--thinking`, `-T` | Thinking level: off, low, medium, high |
@@ -380,7 +380,7 @@ zig-ai search "topic" -o report.md
 zig-ai search "topic" --json
 
 # Model override and system prompt
-zig-ai search "topic" -m grok-4-1-fast-non-reasoning -s "Be concise"
+zig-ai search "topic" -m grok-4.3 -s "Be concise"
 
 # Limit server-side agentic loop turns
 zig-ai search "complex research topic" --max-turns 5
@@ -395,7 +395,7 @@ zig-ai search -X "viral video" --video-understanding
 | Flag | Description |
 |------|-------------|
 | `--x, -X` | X/Twitter search mode (default: web search) |
-| `--model, -m` | Model override (default: grok-4-1-fast-reasoning) |
+| `--model, -m` | Model override (default: grok-4.7) |
 | `--system, -s` | System instruction |
 | `--output, -o` | Save result to file |
 | `--max-tokens` | Maximum output tokens (default: 65536) |
@@ -581,7 +581,7 @@ Agent configs are stored in `~/.config/zig_ai/agents/` as JSON files:
   "description": "AI coding assistant with sandbox access",
   "provider": {
     "name": "claude",
-    "model": "claude-sonnet-4-5-20250929",
+    "model": "claude-sonnet-5-6",
     "max_tokens": 32768,
     "max_turns": 50
   },
@@ -674,25 +674,21 @@ zig-ai stt-openai foreign_audio.mp3 --translate
 ### Image Generation
 
 ```bash
-# DALL-E 3
-zig-ai dalle3 "a cosmic duck floating in space"
+# GPT-Image
+zig-ai gpt-image "a cosmic duck floating in space"
 
-# Grok-2-Image
+# Grok Imagine
 zig-ai grok-image "quantum computer visualization" -n 2
-
-# Imagen (Google)
-zig-ai imagen "photorealistic sunset over mountains"
 
 # Gemini Flash
 zig-ai gemini-image "abstract art in neon colors"
 
 # With prompt template
-zig-ai dalle3 -t cyberpunk "a neon city street"
-zig-ai imagen -t product "a luxury watch on marble"
+zig-ai gpt-image -t cyberpunk "a neon city street"
 zig-ai gemini-image -t anime "a warrior princess"
 
 # Options
-zig-ai dalle3 "prompt" -n 4 -s 1024x1024 -q hd
+zig-ai gpt-image "prompt" -n 4 -s 1024x1024 -q hd
 ```
 
 **Image prompt templates (40+):**
@@ -709,10 +705,10 @@ zig-ai dalle3 "prompt" -n 4 -s 1024x1024 -q hd
 
 ### Image Editing
 
-Edit existing images using GPT-Image 1.5 (OpenAI) or Grok Imagine Image (xAI). Supports templates for common workflows.
+Edit existing images using GPT-Image 2.6 (OpenAI) or Grok Imagine Image (xAI). Supports templates for common workflows.
 
 ```bash
-# Basic edit (default: OpenAI GPT-Image 1.5)
+# Basic edit (default: OpenAI GPT-Image 2.6)
 zig-ai edit photo.png "make the sky dramatic and stormy"
 
 # Use Grok provider
@@ -742,7 +738,7 @@ zig-ai edit room.png "remove the plant" -t object-remove
 **Edit templates:** `style-transfer`, `try-on`, `sketch-render`, `bg-remove`, `weather-change`, `object-remove`
 
 **Provider notes:**
-- **OpenAI GPT-Image 1.5**: Supports 1-16 input images, multipart upload, all templates and quality/fidelity options. Requires `OPENAI_API_KEY`.
+- **OpenAI GPT-Image 2.6**: Supports 1-16 input images, multipart upload, all templates and quality/fidelity options. Requires `OPENAI_API_KEY`.
 - **Grok Imagine Image**: Single input image, JSON API with base64 data URI encoding. Requires `XAI_API_KEY`.
 
 ### Image Batch Processing
@@ -751,7 +747,7 @@ Process CSV files of image generation prompts with retry logic, rate limiting, a
 
 ```bash
 # Basic batch
-zig-ai image-batch prompts.csv -p dalle3
+zig-ai image-batch prompts.csv -p gpt-image
 
 # With options
 zig-ai image-batch prompts.csv -p gpt-image -s 1024x1024 -q hd --fast --transparent
@@ -760,13 +756,13 @@ zig-ai image-batch prompts.csv -p gpt-image -s 1024x1024 -q hd --fast --transpar
 zig-ai image-batch prompts.csv --template cyberpunk -p gemini-image
 
 # Rate limiting and retry
-zig-ai image-batch prompts.csv -p dalle3 --delay 2000 --retry 3
+zig-ai image-batch prompts.csv -p gpt-image --delay 2000 --retry 3
 
 # Output control
-zig-ai image-batch prompts.csv -p imagen -o ./output/ --results results.csv
+zig-ai image-batch prompts.csv -p gemini-image -o ./output/ --results results.csv
 
 # Resume from row 50
-zig-ai image-batch prompts.csv -p dalle3 --start-from 50
+zig-ai image-batch prompts.csv -p gpt-image --start-from 50
 
 # Dry run (validate CSV without generating)
 zig-ai image-batch prompts.csv --dry-run
@@ -778,7 +774,7 @@ zig-ai image-batch prompts.csv --dry-run
 
 | Flag | Description |
 |------|-------------|
-| `-p, --provider` | Image provider (dalle3, gpt-image, grok-image, imagen, gemini-image) |
+| `-p, --provider` | Image provider (gpt-image, gpt-image-15, grok-image, gemini-image, gemini-image-pro) |
 | `-s, --size` | Default image size (e.g., 1024x1024) |
 | `-q, --quality` | Quality (auto/standard/hd/high/medium/low) |
 | `-t, --template` | Apply media template to all rows |
@@ -794,12 +790,9 @@ zig-ai image-batch prompts.csv --dry-run
 
 ### Video Generation
 
-Generate videos using OpenAI Sora 2, Google Veo 3.1, or xAI Grok Imagine Video. Video providers use async APIs — the CLI submits a render job and polls until completion.
+Generate videos using Google Veo 3.1 or xAI Grok Imagine Video. Video providers use async APIs — the CLI submits a render job and polls until completion.
 
 ```bash
-# OpenAI Sora 2
-zig-ai sora "a cat playing piano" -d 10
-
 # Google Veo 3.1
 zig-ai veo "drone flying over mountains" -d 8 -r 1080p
 
@@ -814,14 +807,13 @@ zig-ai grok-video "a sunset over the ocean with gentle waves" -d 6
 | `-d, --duration` | Duration in seconds (default varies by provider) |
 | `-r, --resolution` | Resolution: 720p, 1080p |
 | `-a, --aspect-ratio` | Aspect ratio: 16:9, 9:16 |
-| `-m, --model` | Model variant (e.g., sora-2, sora-2-pro, grok-imagine-video) |
+| `-m, --model` | Model variant (e.g., grok-imagine-video-1.5) |
 | `-o, --output` | Custom output path |
 
 **Provider details:**
 
 | Provider | Command | Model | Duration | Requires |
 |----------|---------|-------|----------|----------|
-| OpenAI Sora 2 | `sora` | sora-2 | 4-20s | OPENAI_API_KEY |
 | Google Veo 3.1 | `veo` | veo-3.1 | 4-8s | GEMINI_API_KEY |
 | xAI Grok Imagine Video | `grok-video` | grok-imagine-video | 4-6s | XAI_API_KEY |
 
@@ -830,9 +822,6 @@ zig-ai grok-video "a sunset over the ocean with gentle waves" -d 6
 ```bash
 # Google Lyria 2
 zig-ai lyria "ambient space soundscape with gentle pads"
-
-# Lyria realtime (instant clips)
-zig-ai lyria-realtime "short jazzy piano riff"
 
 # Options
 -d, --duration    Duration in seconds (default: 30)
@@ -963,9 +952,9 @@ Multi-provider async batch processing for text and image generation. Submit up t
 
 ```bash
 # Submit a text batch (all-in-one: create + poll + download)
-zig-ai batch-api submit prompts.csv --provider anthropic --model claude-opus-4-6
+zig-ai batch-api submit prompts.csv --provider anthropic --model claude-opus-5-6
 zig-ai batch-api submit prompts.csv -p gemini -o results.jsonl
-zig-ai batch-api submit prompts.csv -p openai --model gpt-4.1
+zig-ai batch-api submit prompts.csv -p openai --model gpt-6-luna
 zig-ai batch-api submit prompts.csv -p xai
 
 # Image batch (OpenAI only)
@@ -990,7 +979,7 @@ zig-ai batch-api status msgbatch_xyz     # → Anthropic
 
 ```csv
 prompt,model,max_tokens,temperature,system_prompt,custom_id
-"What is AI?",claude-opus-4-6,1000,0.7,"You are helpful",id-1
+"What is AI?",claude-opus-5-6,1000,0.7,"You are helpful",id-1
 "Explain Zig",,2000,,,id-2
 ```
 
@@ -1291,7 +1280,7 @@ Deep research FFI is split into `start`/`poll` so the caller controls the pollin
 
 | Function | Description |
 |----------|-------------|
-| `zig_ai_tts_openai` | Generate speech with OpenAI TTS (gpt-4o-mini-tts) |
+| `zig_ai_tts_openai` | Generate speech with OpenAI TTS (stops 2027-01-06; then use `zig_ai_tts_google`) |
 | `zig_ai_tts_google` | Generate speech with Google Cloud TTS |
 | `zig_ai_tts_response_free` | Free TTS response (audio data + strings) |
 
@@ -1490,20 +1479,15 @@ Each job includes:
 | `grok` | xAI Grok | XAI_API_KEY | Text, Vision, Structured, Search, Image, Edit, Video |
 | `openai` | OpenAI | OPENAI_API_KEY | Text, Vision, Structured, TTS, STT |
 | `vertex` | Google Vertex | VERTEX_PROJECT_ID | Text, Vision |
-| `dalle3` | OpenAI DALL-E 3 | OPENAI_API_KEY | Image |
-| `dalle2` | OpenAI DALL-E 2 | OPENAI_API_KEY | Image |
 | `gpt-image` | OpenAI GPT-Image | OPENAI_API_KEY | Image, Edit |
 | `grok-image` | xAI Grok-2-Image | XAI_API_KEY | Image |
 | `edit` | OpenAI / xAI | OPENAI_API_KEY or XAI_API_KEY | Image Edit |
-| `imagen` | Google Imagen | GEMINI_API_KEY | Image |
 | `gemini-image` | Gemini Flash | GEMINI_API_KEY | Image |
 | `image-batch` | Any image provider | Provider-specific | Batch Image |
 | `batch-api` | Anthropic/Gemini/OpenAI/xAI | Provider-specific | Batch Text/Image |
-| `sora` | OpenAI Sora 2 | OPENAI_API_KEY | Video |
 | `veo` | Google Veo 3.1 | GEMINI_API_KEY | Video |
 | `grok-video` | xAI Grok Imagine Video | XAI_API_KEY | Video |
 | `lyria` | Google Lyria 2 | gcloud auth | Music |
-| `lyria-realtime` | Lyria instant | gcloud auth | Music (streaming) |
 | `live` | Google Gemini Live | GEMINI_API_KEY | Real-time streaming, Voice |
 | `voice` | xAI Grok Realtime | XAI_API_KEY | Voice Agent |
 | `tts-openai` | OpenAI TTS | OPENAI_API_KEY | Speech |
@@ -1516,11 +1500,11 @@ Each job includes:
 
 | Provider | Default Model |
 |----------|---------------|
-| OpenAI | gpt-5.2 |
-| Claude | claude-sonnet-4-5-20250929 |
-| Gemini | gemini-3-flash-preview |
-| Grok | grok-4-1-fast-non-reasoning (Responses API) |
-| DeepSeek | deepseek-chat |
+| OpenAI | gpt-6.2-sol |
+| Claude | claude-sonnet-5-6 |
+| Gemini | gemini-helium |
+| Grok | grok-4.7 (Responses API) |
+| DeepSeek | deepseek-flash |
 
 ### Available Grok Models
 
@@ -1528,57 +1512,36 @@ Each job includes:
 
 | Model | Input/Output | Context | Notes |
 |-------|-------------|---------|-------|
-| `grok-4-1-fast-non-reasoning` | $0.20/$0.50 | 2M | Default. Fast, no reasoning trace |
-| `grok-4-1-fast-reasoning` | $0.20/$0.50 | 2M | Reasoning trace in streaming mode |
-| `grok-code-fast-1` | $0.20/$1.50 | 256K | Agentic coding, native tool calling, interleaved reasoning |
-| `grok-4-fast-non-reasoning` | $0.20/$0.50 | 2M | Previous generation fast model |
-| `grok-4-fast-reasoning` | $0.20/$0.50 | 2M | Previous generation reasoning model |
-| `grok-4-0709` | $3.00/$15.00 | 256K | Full Grok 4. Reasoning-only (no non-reasoning mode) |
+| `grok-4.7` | $2.00/$6.00 | 500K | Default. Cached input $0.50 |
+| `grok-4.6` | $2.00/$6.00 | 500K | Cached input $0.50 |
+| `grok-4.3` | $1.25/$2.50 | 1M | Cached input $0.20 |
+
+Prompts of 200K tokens or more cost twice as much for the whole request.
 
 **Image generation models** (per image):
 
 | Model | Output Price | Notes |
 |-------|-------------|-------|
-| `grok-imagine-image-pro` | $0.07/image | High quality, 1K/2K resolution, $0.002/image input |
+| `grok-imagine-image-2.0` | $0.04/image | Default |
 | `grok-imagine-image` | $0.02/image | Standard quality, 300 rpm |
 
 **Video generation models** (per second):
 
 | Model | Output Price | Notes |
 |-------|-------------|-------|
-| `grok-imagine-video` | $0.05/sec | 60 rpm |
+| `grok-imagine-video` | $0.05/sec | Default |
+| `grok-imagine-video-1.5` | $0.08/sec | |
 
 **Server-side tool costs** (per 1K calls):
 
 | Tool | Cost | Tool name |
 |------|------|-----------|
 | Web Search | $5 | `web_search` |
-| X Search | $5 | `x_search` |
+| X Search | $5 per 1K posts, $10 per 1K profiles | `x_search` |
 | Code Execution | $5 | `code_execution` / `code_interpreter` |
-| File Attachments | $10 | `attachment_search` |
+| File Attachments | $5 | `attachment_search` |
 | Collections Search | $2.50 | `collections_search` / `file_search` |
 | Remote MCP Tools | Token-based | Set by MCP server |
-
-### grok-code-fast-1 Tips
-
-`grok-code-fast-1` is a lightweight reasoning model optimized for agentic coding with native tool calling. Designed for tool-heavy workflows, not one-shot Q&A (use Grok 4 models for that).
-
-**For CLI usage:**
-- Provide specific context: reference exact files and paths rather than vague descriptions
-- Set explicit goals: detailed prompts with concrete requirements outperform vague ones
-- Iterate rapidly: the model's speed and low cost make rapid refinement the best strategy
-- Use with agent mode: `zig-ai agent "task" --config grok-agent` — the model excels at multi-step tool-calling tasks
-
-**For API integration:**
-- Use native tool calling (not XML-based), which the model was specifically designed for
-- Give detailed system prompts describing tasks, expectations, and edge cases
-- Use XML tags or Markdown headings to structure context in the initial user prompt
-- Avoid modifying prompt history between turns to maximize cache hits (major speed contributor)
-- Reasoning traces are exposed via `reasoning_content` in streaming mode only
-
-### Grok 4 Notes
-
-`grok-4-0709` is a reasoning model with no non-reasoning mode. Unlike grok-4-1-fast, it does **not** support `presencePenalty`, `frequencyPenalty`, `stop`, or `reasoning_effort` parameters.
 
 ### Batch API Pricing
 

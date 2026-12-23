@@ -1,0 +1,47 @@
+# zig_ai_server billing: mutation record
+
+Each row applied one edit from `tests/mutations/billing.json` to a clean copy, ran
+`zig build test`, and counts only because the build failed with the named test in
+its output. The unmutated tree passes. Zig 0.17.0-p1, 2026-12-23.
+
+**Result: 34 of 34 mutations went red as expected.**
+
+Replay, from `programs/zig_ai_server`:
+`zig run ../http_sentinel/tools/mutate.zig -- <zig> <cache-dir> [record.md] [id-prefix]`
+
+| id | finding | mutated file | step | expected failure | result |
+|---|---|---|---|---|---|
+| BILL-cached-at-full | billing | `src/billing.zig` | test | Anthropic's worked example: 50,000 in | red |
+| BILL-cached-on-top | billing | `src/billing.zig` | test | Anthropic's worked example: 50,000 in | red |
+| BILL-write-at-input | billing | `src/billing.zig` | test | a cache write costs 1.25 times plain input | red |
+| BILL-read-unclamped | billing | `src/billing.zig` | test | impossible counts | red |
+| BILL-write-unclamped | billing | `src/billing.zig` | test | impossible counts | red |
+| BILL-round-down | billing | `src/billing.zig` | test | a fraction of a tick | red |
+| BILL-unknown-free | billing | `src/billing.zig` | test | a model without token prices is an error | red |
+| BILL-image-model-free | billing | `src/models.zig` | test | a model without token prices is an error | red |
+| BILL-missing-charge-refunds | billing | `src/billing.zig` | test | settling: the charge comes off | red |
+| BILL-reserve-plain | billing | `src/billing.zig` | test | the reservation covers a prompt | red |
+| BILL-no-usage-free | billing | `src/billing.zig` | test | a reply without usage is estimated | red |
+| BILL-output-no-usage | billing | `src/billing.zig` | test | a reply without usage is estimated | red |
+| BILL-gemini-thoughts | billing | `src/billing.zig` | test | Gemini: the prompt count includes | red |
+| BILL-gemini-cached | billing | `src/billing.zig` | test | Gemini: the prompt count includes | red |
+| BILL-chat-cached | billing | `src/billing.zig` | test | xAI's usage example | red |
+| BILL-chat-reasoning | billing | `src/billing.zig` | test | chat completions: reasoning found only | red |
+| BILL-reserve-error | billing | `src/billing.zig` | test | a model without token prices is an error | red |
+| RATE-no-cached-rate | billing | `src/models.zig` | test | a provider without a cached rate | red |
+| RATE-no-write-rate | billing | `src/models.zig` | test | a provider without a cached rate | red |
+| RATE-long-ignored | billing | `src/models.zig` | test | long prompts: the higher rates | red |
+| RATE-long-edge | billing | `src/models.zig` | test | long prompts: the higher rates | red |
+| RATE-discount-off | billing | `src/models.zig` | test | DeepSeek's usage example | red |
+| RATE-peak-hours | billing | `src/models.zig` | test | DeepSeek's peak hours | red |
+| RATE-peak-weekday | billing | `src/models.zig` | test | DeepSeek's peak hours | red |
+| RATE-2027 | billing | `src/models.zig` | test | Gemini 3.8 Flash is half price | red |
+| RETIRED-ignored | billing | `src/models.zig` | test | retired names: refused from their date | red |
+| RETIRED-early | billing | `src/models.zig` | test | retired names: refused from their date | red |
+| RETIRED-unknown-ok | billing | `src/models.zig` | test | retired names: refused from their date | red |
+| TABLE-alias-price | billing | `src/models.csv` | test | an alias the provider still serves | red |
+| TABLE-duplicate | billing | `src/models.csv` | test | the tables: rates in order | red |
+| TTS-xai-body | billing | `src/audio.zig` | test | speech request bodies | red |
+| STT-usage-seconds | billing | `src/audio.zig` | test | transcription cost: by the duration | red |
+| VISION-cached | billing | `src/vision.zig` | test | vision cost: cached input | red |
+| VISION-no-usage | billing | `src/vision.zig` | test | vision cost: cached input | red |

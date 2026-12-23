@@ -164,7 +164,7 @@ pub const ModelConfig = struct {
 
                 try new_arr.items.ensureTotalCapacityPrecise(self.allocator, arr.items.items.len);
                 for (arr.items.items) |item| {
-                    new_arr.items.appendAssumeCapacity(try self.cloneValue(item));
+                    try new_arr.items.append(self.allocator, try self.cloneValue(item));
                 }
                 return toml.Value{ .array = new_arr };
             },

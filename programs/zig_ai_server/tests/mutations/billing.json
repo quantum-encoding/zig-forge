@@ -95,7 +95,7 @@
     "step": "test",
     "file": "src/billing.zig",
     "find": "if (out.input == 0) out.input = estimateInputTokens(request_bytes);",
-    "replace": "",
+    "replace": "if (out.input == 0) out.input = estimateInputTokens(request_bytes) * 0;",
     "expect": "a reply without usage is estimated"
   },
   {
@@ -104,7 +104,7 @@
     "step": "test",
     "file": "src/billing.zig",
     "find": "if (out.output == 0 and reply_bytes > 0) out.output = estimateInputTokens(reply_bytes);",
-    "replace": "",
+    "replace": "if (out.output == 0 and reply_bytes > 0) out.output = estimateInputTokens(reply_bytes) * 0;",
     "expect": "a reply without usage is estimated"
   },
   {
@@ -230,7 +230,7 @@
     "step": "test",
     "file": "src/models.zig",
     "find": "    if (retiredAt(model_id, at_ms)) |r| return .{ .status = .bad_request, .body = r.body };\n",
-    "replace": "",
+    "replace": "    if (retiredAt(model_id, at_ms)) |r| if (at_ms < 0) return .{ .status = .bad_request, .body = r.body };\n",
     "expect": "retired names: refused from their date"
   },
   {
@@ -284,7 +284,7 @@
     "step": "test",
     "file": "src/audio.zig",
     "find": "if (u.seconds > 0) seconds = u.seconds;",
-    "replace": "",
+    "replace": "if (u.seconds < 0) seconds = u.seconds;",
     "expect": "transcription cost: by the duration"
   },
   {
