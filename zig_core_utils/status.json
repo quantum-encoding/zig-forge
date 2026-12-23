@@ -2,11 +2,11 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 76,
+  "converted": 80,
   "text": 11,
   "pattern": 14,
   "files": 17,
-  "system": 5,
+  "system": 1,
   "decide": 9
  },
  "utilities": [
@@ -32,10 +32,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 3,
-     "pass": 3,
+     "cases": 8,
+     "pass": 6,
      "stderr_only": 0,
-     "fail": 0,
+     "fail": 2,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -102,10 +102,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 41,
-     "pass": 4,
-     "stderr_only": 6,
-     "fail": 31,
+     "cases": 191,
+     "pass": 184,
+     "stderr_only": 3,
+     "fail": 4,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -164,10 +164,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 27,
-     "pass": 26,
+     "cases": 130,
+     "pass": 130,
      "stderr_only": 0,
-     "fail": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -199,10 +199,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 27,
-     "pass": 22,
-     "stderr_only": 3,
-     "fail": 2,
+     "cases": 142,
+     "pass": 142,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -269,10 +269,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 218,
-     "pass": 158,
-     "stderr_only": 14,
-     "fail": 46,
+     "cases": 924,
+     "pass": 918,
+     "stderr_only": 0,
+     "fail": 6,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -546,10 +546,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 24,
-     "pass": 6,
-     "stderr_only": 1,
-     "fail": 17,
+     "cases": 98,
+     "pass": 91,
+     "stderr_only": 3,
+     "fail": 4,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -1199,8 +1199,8 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 3,
-     "pass": 3,
+     "cases": 8,
+     "pass": 8,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -1329,32 +1329,34 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "24/24 tests passed",
+   "tests_macos": "3/3 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 12,
-     "pass": 9,
-     "stderr_only": 1,
-     "fail": 2,
+     "cases": 42,
+     "pass": 37,
+     "stderr_only": 5,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 12,
-     "pass": 9,
-     "stderr_only": 1,
-     "fail": 2,
+     "cases": 42,
+     "pass": 37,
+     "stderr_only": 5,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "needs /proc"
+   ]
   },
   {
    "tool": "zgrep",
@@ -1413,10 +1415,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 8,
-     "pass": 7,
+     "cases": 18,
+     "pass": 18,
      "stderr_only": 0,
-     "fail": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -1448,7 +1450,12 @@
      "status": "run"
     },
     "aarch64": {
-     "status": "not built"
+     "cases": 123,
+     "pass": 109,
+     "stderr_only": 10,
+     "fail": 4,
+     "unrepeatable": 0,
+     "status": "run"
     }
    },
    "converted": true,
@@ -1541,8 +1548,8 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 4,
-     "pass": 2,
+     "cases": 8,
+     "pass": 6,
      "stderr_only": 0,
      "fail": 2,
      "unrepeatable": 0,
@@ -1578,10 +1585,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 6,
-     "pass": 3,
-     "stderr_only": 1,
-     "fail": 2,
+     "cases": 25,
+     "pass": 18,
+     "stderr_only": 2,
+     "fail": 5,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -1748,10 +1755,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 22,
-     "pass": 12,
-     "stderr_only": 8,
-     "fail": 2,
+     "cases": 64,
+     "pass": 46,
+     "stderr_only": 7,
+     "fail": 11,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -1858,8 +1865,8 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 4,
-     "pass": 4,
+     "cases": 7,
+     "pass": 7,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -1931,10 +1938,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 37,
-     "pass": 32,
-     "stderr_only": 2,
-     "fail": 3,
+     "cases": 158,
+     "pass": 155,
+     "stderr_only": 3,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -2170,11 +2177,11 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 18,
-     "pass": 17,
-     "stderr_only": 1,
+     "cases": 50,
+     "pass": 49,
+     "stderr_only": 0,
      "fail": 0,
-     "unrepeatable": 0,
+     "unrepeatable": 1,
      "status": "run"
     }
    },
@@ -2240,8 +2247,8 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 13,
-     "pass": 12,
+     "cases": 33,
+     "pass": 32,
      "stderr_only": 0,
      "fail": 1,
      "unrepeatable": 0,
@@ -2275,10 +2282,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 11,
-     "pass": 9,
+     "cases": 38,
+     "pass": 38,
      "stderr_only": 0,
-     "fail": 2,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -2452,10 +2459,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 20,
-     "pass": 4,
-     "stderr_only": 3,
-     "fail": 13,
+     "cases": 71,
+     "pass": 58,
+     "stderr_only": 12,
+     "fail": 1,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -2550,11 +2557,11 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 10,
-     "pass": 2,
-     "stderr_only": 3,
-     "fail": 3,
-     "unrepeatable": 2,
+     "cases": 34,
+     "pass": 29,
+     "stderr_only": 5,
+     "fail": 0,
+     "unrepeatable": 0,
      "status": "run"
     }
    },
@@ -2623,10 +2630,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 9,
-     "pass": 8,
+     "cases": 27,
+     "pass": 27,
      "stderr_only": 0,
-     "fail": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -3034,7 +3041,12 @@
      "status": "run"
     },
     "aarch64": {
-     "status": "not built"
+     "cases": 158,
+     "pass": 155,
+     "stderr_only": 3,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     }
    },
    "converted": true,
@@ -3066,10 +3078,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 37,
-     "pass": 24,
-     "stderr_only": 2,
-     "fail": 11,
+     "cases": 158,
+     "pass": 155,
+     "stderr_only": 3,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -3103,7 +3115,12 @@
      "status": "run"
     },
     "aarch64": {
-     "status": "not built"
+     "cases": 158,
+     "pass": 155,
+     "stderr_only": 3,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     }
    },
    "converted": true,
@@ -3196,8 +3213,8 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 15,
-     "pass": 15,
+     "cases": 33,
+     "pass": 33,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -3384,32 +3401,35 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "7/7 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 22,
-     "pass": 4,
-     "stderr_only": 4,
-     "fail": 14,
+     "cases": 95,
+     "pass": 90,
+     "stderr_only": 0,
+     "fail": 5,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 22,
-     "pass": 4,
-     "stderr_only": 4,
-     "fail": 14,
+     "cases": 95,
+     "pass": 82,
+     "stderr_only": 0,
+     "fail": 13,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "a number that is too large is an error; GNU 9.7 cuts it",
+    "speeds outside the classic list are shown as 0 on Linux"
+   ]
   },
   {
    "tool": "zsudo",
@@ -3458,9 +3478,9 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 12,
-     "pass": 12,
-     "stderr_only": 0,
+     "cases": 32,
+     "pass": 30,
+     "stderr_only": 2,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -3516,10 +3536,10 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "16/16 tests passed",
+   "tests_macos": "no test count",
    "parity": {
     "x86_64": {
      "status": "no reference: forge-only tool"
@@ -3528,10 +3548,12 @@
      "status": "no reference: forge-only tool"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "memory, processor and load need /proc"
+   ]
   },
   {
    "tool": "ztac",
@@ -3708,30 +3730,30 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "8/8 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 15,
-     "pass": 4,
-     "stderr_only": 3,
-     "fail": 6,
-     "unrepeatable": 2,
+     "cases": 47,
+     "pass": 41,
+     "stderr_only": 1,
+     "fail": 1,
+     "unrepeatable": 4,
      "status": "run"
     },
     "aarch64": {
-     "cases": 15,
-     "pass": 4,
-     "stderr_only": 3,
-     "fail": 6,
-     "unrepeatable": 2,
+     "cases": 47,
+     "pass": 40,
+     "stderr_only": 2,
+     "fail": 1,
+     "unrepeatable": 4,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "system",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -3897,8 +3919,8 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 3,
-     "pass": 3,
+     "cases": 8,
+     "pass": 8,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -4004,10 +4026,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 7,
-     "pass": 6,
+     "cases": 16,
+     "pass": 16,
      "stderr_only": 0,
-     "fail": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -4039,10 +4061,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 16,
-     "pass": 15,
+     "cases": 32,
+     "pass": 25,
      "stderr_only": 0,
-     "fail": 1,
+     "fail": 7,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -4336,9 +4358,9 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 6,
-     "pass": 5,
-     "stderr_only": 1,
+     "cases": 9,
+     "pass": 9,
+     "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -4406,11 +4428,11 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 32,
-     "pass": 6,
-     "stderr_only": 13,
+     "cases": 82,
+     "pass": 66,
+     "stderr_only": 5,
      "fail": 11,
-     "unrepeatable": 2,
+     "unrepeatable": 0,
      "status": "run"
     }
    },
@@ -4479,7 +4501,12 @@
      "status": "run"
     },
     "aarch64": {
-     "status": "not built"
+     "cases": 80,
+     "pass": 51,
+     "stderr_only": 16,
+     "fail": 13,
+     "unrepeatable": 0,
+     "status": "run"
     }
    },
    "converted": true,
