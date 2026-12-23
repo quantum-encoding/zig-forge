@@ -3778,19 +3778,19 @@
    "tests_macos": "8/8 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 206,
-     "pass": 181,
+     "cases": 207,
+     "pass": 188,
      "stderr_only": 15,
-     "fail": 5,
-     "unrepeatable": 5,
+     "fail": 4,
+     "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 206,
-     "pass": 182,
+     "cases": 207,
+     "pass": 188,
      "stderr_only": 15,
-     "fail": 5,
-     "unrepeatable": 4,
+     "fail": 4,
+     "unrepeatable": 0,
      "status": "run"
     }
    },

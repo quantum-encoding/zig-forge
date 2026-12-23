@@ -193,6 +193,8 @@ pub fn inputFailed(in: *format.Input, e: format.Failure) noreturn {
 }
 
 fn writeFailed(e: sys.Error) noreturn {
+    // When the compressor has ended, why it did is what matters.
+    if (e == error.EPIPE) reap();
     c.fatal("{f}: Cannot write: {s}", .{ c.sh(c.archive orelse "-"), core.errno.message(e) });
 }
 
@@ -211,6 +213,8 @@ pub fn openOutput(name: []const u8) format.Output {
     sys.close(p[0]);
     if (fd != 1) sys.close(fd);
     child = pid;
+    // Its end must be reported, not end this program without a word.
+    sys.onSignal(core.proc.sig("PIPE"), .ignore) catch {};
     return output(p[1]);
 }
 

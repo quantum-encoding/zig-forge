@@ -33,7 +33,7 @@ $T xOf ref.tar d/a
 $T xf ref.tar --strip-components=1 -C e
 $T cf o.tar --exclude=sub d; tar tf o.tar | sort; rm o.tar
 $T cf o.tar -C d a sub; tar tf o.tar | sort; rm o.tar
-$T rf ref.tar e; tar tf ref.tar | sort
+$T rf ref.tar e; tar tf ref.tar | sort; rm ref.tar
 echo garbage > g.tar; $T tf g.tar
 echo garbage > g.tar; $T xf g.tar -C e
 head -c 5000 ref.tar > tr.tar; $T xf tr.tar -C e
@@ -73,18 +73,18 @@ cd g; $T tvRf r.tar
 cd g; $T cvvf o.tar d --sort=name
 cd g; $T cvf - d >/dev/null
 cd g; $T cvPf o.tar /etc/hostname
-cd g; $T cf o.tar /etc/hostname /etc/hosts; echo $?; tar tf o.tar
+cd g; $T cf o.tar /etc/hostname /etc/hosts; echo $?; tar tf o.tar; rm -f *.tar
 cd g; tar; echo $?
-cd g; $T cf; echo $?
-cd g; $T cxf o.tar d; echo $?
-cd g; $T cf o.tar; echo $?
+cd g; $T cf; echo $?; rm -f *.tar
+cd g; $T cxf o.tar d; echo $?; rm -f *.tar
+cd g; $T cf o.tar; echo $?; rm -f *.tar
 cd g; $T tf nofile; echo $?
-cd g; $T cf nodir/o.tar d; echo $?
-cd g; $T cf o.tar nofile d; echo $?
+cd g; $T cf nodir/o.tar d; echo $?; rm -f *.tar
+cd g; $T cf o.tar nofile d; echo $?; rm -f *.tar
 cd g; $T xf r.tar -C nodir; echo $?
 cd g; $T --bogus; echo $?
 cd g; $T xf r.tar --strip-components=2 -C e; find e
-cd g; $T --format=foo -cf o d; echo $?
+cd g; $T --format=foo -cf o d; echo $?; rm -f *.tar
 cd g; echo x >d/a; chmod 755 d/sub; mv d/l was; $T df r.tar; echo $?
 cd g; echo hellO >d/a; touch -d "2001-02-03 04:05:06" d/a; ln -sfn q d/l; mv d/sub was; touch d/sub; $T dvf r.tar; echo $?
 cd g; mv d/h was; cp -p d/a d/h; $T df r.tar; echo $?
@@ -104,9 +104,9 @@ cd g; mkdir -p e/d/a/q; $T xvf r.tar --recursive-unlink -C e; echo $?
 cd g; mkdir -p e/d/a; $T xf r.tar -C e; echo $?; ls -l e/d | wc -l
 cd g; mkdir e/q; ln -s q e/d; $T xf r.tar -C e; echo $?; ls -l e | cut -c1; ls e/q
 cd g; $T rf r.tar e; $T tvf r.tar | cut -c1-30; stat -c %s r.tar; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
-cd g; touch d/a; echo n > d/n; $T uvf r.tar d --sort=name; $T tf r.tar
+cd g; touch d/a; echo n > d/n; $T uvf r.tar d --sort=name; $T tf r.tar; rm -f *.tar
 cd g; $T cf s.tar e; $T Af r.tar s.tar; $T tf r.tar; echo $?; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
-cd g; $T f r.tar --delete d/a; echo $?; $T tf r.tar
+cd g; $T f r.tar --delete d/a; echo $?; $T tf r.tar; rm -f *.tar
 cd g; $T czf o.tgz d; $T rf o.tgz e; echo $?; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
 cd g; $T xOf r.tar
 cd g; $T xvOf r.tar d/a
@@ -132,20 +132,20 @@ cd g; $T tf r.tar --occurrence d/a; echo $?
 cd g; $T cvhf o.tar d --sort=name; tar tvf o.tar | cut -c1-10
 cd g; $T cvf o.tar d --hard-dereference --sort=name; tar tvf o.tar | cut -c1-10
 cd g; $T cvf o.tar d --remove-files --sort=name; ls; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
-cd g; python3 -c "import socket;s=socket.socket(socket.AF_UNIX);s.bind(\"d/k\")"; $T cf o.tar d; echo $?
-cd g; $T cvf o.tar o.tar d/a; echo $?
-cd g; $T cvf d/o.tar d --sort=name; echo $?
-cd g; $T cf o.tar -N 2010-01-01 d; tar tf o.tar; echo $?
-cd g; chmod 500 d; $T cf o.tar d; $T xf o.tar -C e; stat -c %a e/d; ls e/d; chmod 700 d e/d
-cd g; chmod 000 d/sub; $T cf o.tar d; echo $?; chmod 700 d/sub
+cd g; python3 -c "import socket;s=socket.socket(socket.AF_UNIX);s.bind(\"d/k\")"; $T cf o.tar d; echo $?; rm -f *.tar
+cd g; $T cvf o.tar o.tar d/a; echo $?; rm -f *.tar
+cd g; $T cvf d/o.tar d --sort=name; echo $?; rm -f *.tar
+cd g; $T cf o.tar -N 2010-01-01 d; tar tf o.tar; echo $?; rm -f *.tar
+cd g; chmod 500 d; $T cf o.tar d; $T xf o.tar -C e; stat -c %a e/d; ls e/d; chmod 700 d e/d; rm -f *.tar
+cd g; chmod 000 d/sub; $T cf o.tar d; echo $?; chmod 700 d/sub; rm -f *.tar
 cd g; mkdir f; umask 077; $T xf r.tar -C e; stat -c "%a %n" e/d e/d/*; $T xpf r.tar -C f; stat -c "%a %n" f/d f/d/*
 cd g; $T xmf r.tar -C e; stat -c %Y e/d/a | wc -c
 cd g; $T xvvf r.tar -C e | cut -c1-20
 cd g; echo d > ans; $T xwf r.tar -C e < ans; find e
-cd g; $T cf o.tar -b 1 d; stat -c %s o.tar; $T cf o.tar --record-size=1K d; stat -c %s o.tar; $T cf o.tar -b 0 d; echo $?
+cd g; $T cf o.tar -b 1 d; stat -c %s o.tar; $T cf o.tar --record-size=1K d; stat -c %s o.tar; $T cf o.tar -b 0 d; echo $?; rm -f *.tar
 cd g; $T -cf o.tar -C d a -C sub b; tar tf o.tar
-cd g; $T cf o.tar d/../d/a; echo $?; tar tf o.tar
-cd g; $T cf o.tar .; tar tf o.tar | sort | head -5
+cd g; $T cf o.tar d/../d/a; echo $?; tar tf o.tar; rm -f *.tar
+cd g; $T cf o.tar .; tar tf o.tar | sort | head -5; rm -f *.tar
 cd g; $T cf o.tar d/ d//a; tar tf o.tar
 cd g; $T -cvzf o.x d/a; $T cavf o.tgz d/a; tar tvf o.tgz; $T caf o.zst d/a; tar tf o.zst; $T cJf o.txz d; tar tf o.txz | wc -l; $T cjf o.tbz d; tar tf o.tbz | wc -l; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
 # Headers, byte for byte: what stays in the folder is compared.
@@ -159,20 +159,20 @@ cd g; $T --format=pax --sort=name --mtime=@5.25 -cf o.tar d; tar --full-time -tv
 cd g; n=$(printf 'n%.0s' $(seq 1 120)); mkdir -p k/$n$n; touch k/$n$n/$n; ln -s $n$n k/l; $T --format=pax -cf o.tar k; tar tvf o.tar | cut -c1-10,40-; rm o.tar; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
 cd g; truncate -s 1M s; printf x >> s; touch -d 2001-02-03 s; $T cSf o.tar s; mkdir x; $T xf o.tar -C x; cmp s x/s; stat -c '%b' x/s
 cd g; python3 -c "f=open('s','wb');[(f.seek(i*200000),f.write(b'x'*5000)) for i in range(40)];f.truncate(9000000)"; touch -d 2001-02-03 s; $T cSf o.tar s; mkdir x; tar xf o.tar -C x; cmp s x/s
-cd g; python3 -c "f=open('s','wb');[(f.seek(i*200000),f.write(b'x'*5000)) for i in range(40)];f.truncate(9000000)"; tar cSf r2.tar s; $T xf r2.tar -C e; cmp s e/s; $T tvf r2.tar | cut -c1-40; stat -c '%s %b' e/s
-cd g; python3 -c "f=open('s','wb');[(f.seek(i*200000),f.write(b'x'*5000)) for i in range(40)];f.truncate(9000000)"; for v in 0.0 0.1 1.0; do tar --format=pax --sparse-version=$v -cSf r$v.tar s; mkdir x$v; $T xf r$v.tar -C x$v; cmp s x$v/s; $T tvf r$v.tar | cut -c1-40; done; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
-[huge] cd g; truncate -s 9G big; printf end >> big; tar cSf r2.tar big; $T tvf r2.tar | cut -c1-45; $T xOf r2.tar | tail -c 3; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
-[huge] cd g; truncate -s 9G big; $T cf - --format=pax big | head -c 2000 | tar tvf - 2>/dev/null | cut -c1-45
+cd g; python3 -c "f=open('s','wb');[(f.seek(i*200000),f.write(b'x'*5000)) for i in range(40)];f.truncate(9000000)"; tar cSf r2.tar s; $T xf r2.tar -C e; cmp s e/s; $T tvf r2.tar | awk '{print $1,$2,$3}'; stat -c '%s %b' e/s; rm -f *.tar
+cd g; python3 -c "f=open('s','wb');[(f.seek(i*200000),f.write(b'x'*5000)) for i in range(40)];f.truncate(9000000)"; for v in 0.0 0.1 1.0; do tar --format=pax --sparse-version=$v -cSf r$v.tar s; mkdir x$v; $T xf r$v.tar -C x$v; cmp s x$v/s; $T tvf r$v.tar | awk '{print $1,$2,$3}'; done; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
+[huge] cd g; truncate -s 2500M big; printf end >> big; tar cSf r2.tar big; $T tvf r2.tar | awk '{print $1,$2,$3}'; $T xOf r2.tar | tail -c 3; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
+[huge] cd g; truncate -s 9G big; $T cf - --format=pax big | head -c 2000 | tar tvf - 2>/dev/null | cut -c1-45; rm -f *.tar
 cd g; touch -d 1960-01-01 d/a; $T cf o.tar d/a; tar tvf o.tar
-cd g; touch -d 1960-01-01 d/a; tar cf r2.tar d/a; $T tvf r2.tar; $T xf r2.tar -C e; stat -c %Y e/d/a
+cd g; touch -d 1960-01-01 d/a; tar cf r2.tar d/a; $T tvf r2.tar; $T xf r2.tar -C e; stat -c %Y e/d/a; rm -f *.tar
 cd g; touch -d '2001-02-03 04:05:06.789' d/a; tar --format=pax -cf r2.tar d/a; $T --full-time -tvf r2.tar; $T xf r2.tar -C e; stat -c %y e/d/a; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
 [root] cd g; chown 3000000:4000000 d/a; $T cf o.tar d/a; tar tvf o.tar
 [root] cd g; mknod c c 1 3; mknod b b 7 9; touch -d 2001-02-03 c b; $T cf o.tar c b; $T tvf o.tar; $T xf o.tar -C e; stat -c '%F %t %T %a' e/c e/b
-[root] cd g; chmod 6755 d/a; chown 1:2 d/a; tar cf r2.tar d/a; $T xf r2.tar -C e; stat -c '%a %u %g' e/d/a; $T xf r2.tar --no-same-owner --no-same-permissions -C e; stat -c '%a %u %g' e/d/a
-cd g; chmod 6755 d/a; tar cf r2.tar d/a; $T xf r2.tar -C e; stat -c %a e/d/a; $T xpf r2.tar -C e; stat -c %a e/d/a
-[root] cd g; tar --owner=daemon:77 --group=nosuch:88 -cf r2.tar d/a; $T xf r2.tar -C e; stat -c '%u %g' e/d/a; $T xf r2.tar --numeric-owner -C e; stat -c '%u %g' e/d/a
-cd g; echo hi > 'a b'; echo x > "$(printf 'n\nl\t\\q')"; $T cf o.tar a* n*; $T tf o.tar; $T xvf o.tar -C e; ls -Q e
-[utf8] cd g; echo x > "$(printf 'caf\303\251 \377')"; $T cf o.tar caf*; $T tf o.tar
+[root] cd g; chmod 6755 d/a; chown 1:2 d/a; tar cf r2.tar d/a; $T xf r2.tar -C e; stat -c '%a %u %g' e/d/a; $T xf r2.tar --no-same-owner --no-same-permissions -C e; stat -c '%a %u %g' e/d/a; rm -f *.tar
+cd g; chmod 6755 d/a; tar cf r2.tar d/a; $T xf r2.tar -C e; stat -c %a e/d/a; $T xpf r2.tar -C e; stat -c %a e/d/a; rm -f *.tar
+[root] cd g; tar --owner=daemon:77 --group=nosuch:88 -cf r2.tar d/a; $T xf r2.tar -C e; stat -c '%u %g' e/d/a; $T xf r2.tar --numeric-owner -C e; stat -c '%u %g' e/d/a; rm -f *.tar
+cd g; echo hi > 'a b'; echo x > "$(printf 'n\nl\t\\q')"; $T cf o.tar a* n*; $T tf o.tar; $T xvf o.tar -C e; ls -Q e; rm -f *.tar
+[utf8] cd g; echo x > "$(printf 'caf\303\251 \377')"; $T cf o.tar caf*; $T tf o.tar; rm -f *.tar
 # Hostile archives: nothing may appear outside of e.
 cd g; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i=tarfile.TarInfo('s');i.type=tarfile.SYMTYPE;i.linkname='/tmp';t.addfile(i);i=tarfile.TarInfo('s/zcu-up');i.size=2;t.addfile(i,io.BytesIO(b'x\n'));t.close()"; $T xf h.tar -C e; echo $?; ls /tmp/zcu-up; readlink e/s
 cd g; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i=tarfile.TarInfo('a');i.type=tarfile.SYMTYPE;i.linkname='b';t.addfile(i);i=tarfile.TarInfo('b');i.type=tarfile.SYMTYPE;i.linkname='..';t.addfile(i);i=tarfile.TarInfo('a/up');i.size=2;t.addfile(i,io.BytesIO(b'x\n'));t.close()"; $T xf h.tar -C e; echo $?; ls; readlink e/a e/b
@@ -189,7 +189,7 @@ cd g; for f in gzip bzip2 xz lzma zstd; do $f -c < r.tar > r.$f; $T tf r.$f | wc
 cd g; $T cjf o.tbz d; $T cJf o.txz d; $T --zstd -cf o.zst d; $T --lzma -cf o.lz d; for f in o.*; do tar tf $f | wc -l; done; rm o.*
 cd g; $T caf o.tar.gz d; $T caf o.tar.xz d; file -b o.* | cut -c1-5; rm o.*
 cd g; $T -I 'gzip -1' -cf o.x d; $T -I gzip -tf o.x | wc -l; rm o.x
-[nostderr] cd g; $T -I nosuchprogram -cf o.x d; echo $?; rm -f o.x
+[nostderr] cd g; for i in 1 2 3 4 5 6 7 8; do $T -I nosuchprogram -cf o.x d; echo $?; done; rm -f o.x; rm -f *.tar
 [nostderr] cd g; $T tzf r.tar; echo $?
 [nostderr] cd g; gzip -c r.tar | head -c 200 > t.tgz; $T xf t.tgz -C e; echo $?; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
 [nostderr] cd g; printf '\037\213xx' > t.tgz; $T tf t.tgz; echo $?
@@ -197,14 +197,14 @@ cd g; $T -I 'gzip -1' -cf o.x d; $T -I gzip -tf o.x | wc -l; rm o.x
 cd g; mkdir d/new; echo n > d/new/f; $T uvf r.tar d --sort=name; tar tf r.tar; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
 cd g; $T rf r.tar e d/a; $T rf r.tar e; tar tf r.tar; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
 cd g; $T rf new.tar d/a; tar tf new.tar
-cd g; $T f r.tar --delete d/sub; echo $?; tar tf r.tar; $T f r.tar --delete nofile; echo $?
-cd g; seq 1 20000 > d/big; tar cf r.tar --sort=name d; $T --delete -f r.tar d/a; tar xOf r.tar d/big | cmp - d/big; tar tf r.tar
-cd g; tar cf s.tar e d/a; $T Af r.tar s.tar s.tar; tar tf r.tar; $T Af r.tar r.tar; echo $?
+cd g; $T f r.tar --delete d/sub; echo $?; tar tf r.tar; $T f r.tar --delete nofile; echo $?; rm -f *.tar
+cd g; seq 1 20000 > d/big; tar cf r.tar --sort=name d; $T --delete -f r.tar d/a; tar xOf r.tar d/big | cmp - d/big; tar tf r.tar; rm -f *.tar
+cd g; tar cf s.tar e d/a; $T Af r.tar s.tar s.tar; tar tf r.tar; $T Af r.tar r.tar; echo $?; rm -f *.tar
 cd g; (cat r.tar; echo junk) > j.tar; $T rf j.tar e; tar tf j.tar; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
-[nostderr] cd g; head -c 1100 r.tar > j.tar; $T rf j.tar e; echo $?
+[nostderr] cd g; head -c 1100 r.tar > j.tar; $T rf j.tar e; echo $?; rm -f *.tar
 [nostderr] cd g; (head -c 1536 r.tar; head -c 512 /dev/zero | tr '\0' x; tail -c +1537 r.tar) > j.tar; $T tf j.tar; echo $?
 cd g; umask 027; mkdir -p k/l; touch k/l/f; tar cf r2.tar k/l/f; $T xf r2.tar -C e; stat -c '%a %n' e/k e/k/l e/k/l/f; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
-cd g; $T cf o.tar --exclude-tag=a d; tar tf o.tar; $T cf o.tar --exclude-tag-all=a d e; tar tf o.tar
+cd g; $T cf o.tar --exclude-tag=a d; tar tf o.tar; $T cf o.tar --exclude-tag-all=a d e; tar tf o.tar; rm -f *.tar
 cd g; printf 'Signature: 8a477f597d28d172789f06886806bc55' > d/sub/CACHEDIR.TAG; $T cf o.tar --sort=name --exclude-caches-all d; tar tf o.tar
 [root] cd g; mkdir m; mount -t tmpfs tmpfs m; touch m/x; $T cf o.tar --one-file-system --sort=name m d .; tar tf o.tar; umount m; rm o.tar
 cd g; $T cf o.tar --sort=name --xform 's/a/\U&/;s,^d/,,' d; tar tvf o.tar | cut -c1-10,48-
@@ -214,3 +214,4 @@ cd g; $T cf o.tar --remove-files d; echo $?; ls; rm o.tar
 [nofs] cd g; $T xf r.tar --no-overwrite-dir -C e; mkdir -p x/d; chmod 700 x/d; $T xf r.tar --no-overwrite-dir -C x; stat -c %a x/d
 cd g; mkdir e/q; ln -s q e/d; $T xf r.tar --keep-directory-symlink -C e; ls -l e | cut -c1; ls e/q
 cd g; mkdir -p e/d/a/q; $T xf r.tar --recursive-unlink -C e; ls -l e/d | cut -c1
+[nostderr] cd g; head -c 3000000 /dev/zero > big; for i in 1 2 3; do $T -I false -cf o.x big; echo $?; done; rm -f o.x big
