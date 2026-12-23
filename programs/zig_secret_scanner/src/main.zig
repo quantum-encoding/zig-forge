@@ -181,7 +181,7 @@ fn runScan(allocator: std.mem.Allocator, opts: *Options) !void {
     defer if (to_file) out_file.close(opts.io);
 
     var out_buf: [65536]u8 = undefined;
-    var out_writer = out_file.writer(opts.io, &out_buf);
+    var out_writer = out_file.writerStreaming(opts.io, &out_buf);
     const w = &out_writer.interface;
 
     switch (opts.format) {
