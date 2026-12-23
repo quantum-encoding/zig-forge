@@ -353,7 +353,7 @@ pub const Tokenizer = struct {
 
     fn appendCp(out: *std.ArrayList(u8), gpa: Allocator, cp: u21) !void {
         var b: [4]u8 = undefined;
-        const n = std.unicode.utf8Encode(cp, &b) catch unreachable; // tables and `numeric` hold scalar values only
+        const n = std.unicode.utf8Encode(cp, &b) catch return; // never: tables and `numeric` hold scalar values only
         try out.appendSlice(gpa, b[0..n]);
     }
 

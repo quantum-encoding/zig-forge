@@ -48,7 +48,7 @@ pub const Field = struct {
             const n = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
             const end = @min(i + n, s.len);
             defer i = end;
-            _ = std.unicode.utf8Decode(s[i..end]) catch continue;
+            if (!std.unicode.utf8ValidateSlice(s[i..end])) continue;
             if (n == 1 and (s[i] < 0x20 or s[i] == 0x7F)) continue;
             if (f.text.items.len + n > max_len) break;
             try f.text.insertSlice(gpa, at, s[i..end]);

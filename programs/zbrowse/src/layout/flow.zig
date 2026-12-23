@@ -496,6 +496,11 @@ pub const Flow = struct {
         const grown = kind == .table and set_h != null and content_h + f.frameY(id) > set_h.?;
         const h = if (set_h != null and !grown) set_h.? else content_h + f.frameY(id);
         n.h = if (force_h != null) h else f.clampHeight(id, h, base_h);
+        // Buttons and one-line fields centre what is in them.
+        if (n.node != dom.none and kind == .block and f.doc.get(n.node).ns == .html) switch (f.doc.get(n.node).tag) {
+            .button, .input, .select => f.shiftContent(id, (n.h - content_h - f.frameY(id)) / 2),
+            else => {},
+        };
 
         const margin_bottom: Margin = .of(n.margin[2]);
         const open_bottom = !isolated and n.border[2] + n.padding[2] == 0 and set_h == null and n.h == h;

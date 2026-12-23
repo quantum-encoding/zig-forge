@@ -51,7 +51,7 @@ pub const Index = struct {
             const end = @min(s.len, i + n);
             var b: [4]u8 = undefined;
             const low = lowerInto(s[i..end], &b);
-            x.lower.appendSliceAssumeCapacity(low);
+            try x.lower.appendSlice(gpa, low);
             i = end;
         }
         return x;

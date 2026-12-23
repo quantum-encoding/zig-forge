@@ -325,7 +325,8 @@ pub const Page = struct {
         try rules.add(body, layer, p.doc.quirks == .quirks);
         // Pictures named in the sheet are relative to the sheet.
         for (rules.list.items[first..]) |*r| for (r.decls) |*d| {
-            if (d.kind != .value or d.value != .image or d.value.image != .url) continue;
+            // Only whether there is a mask counts, not where it is.
+            if (d.kind != .value or d.prop == .mask_image or d.value != .image or d.value.image != .url) continue;
             const abs = try p.absolute(d.value.image.url, s.base);
             @constCast(d).value = .{ .image = if (abs) |x| .{ .url = x } else .none };
         };

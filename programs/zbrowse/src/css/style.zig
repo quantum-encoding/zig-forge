@@ -115,6 +115,8 @@ pub const Style = struct {
     grid_row: [2]props.Line = .{ .auto, .auto },
     grid_column: [2]props.Line = .{ .auto, .auto },
     object_fit: Kw = .fill,
+    /// The background shows only through a mask, which is not drawn.
+    masked: bool = false,
 
     pub const initial: Style = .{};
 
@@ -814,6 +816,7 @@ fn copyFrom(s: *Style, from: *const Style, p: Prop) void {
         .grid_column_end => s.grid_column[1] = from.grid_column[1],
         .object_fit => s.object_fit = from.object_fit,
         .outline_style => {},
+        .mask_image => s.masked = from.masked,
     }
 }
 
@@ -944,6 +947,7 @@ fn apply(s: *Style, parent: *const Style, p: Prop, v: *const props.Value, ctx: v
         .grid_column_end => s.grid_column[1] = if (v.* == .line) v.line else .auto,
         .object_fit => s.object_fit = kwOf(v, .fill),
         .outline_style => {},
+        .mask_image => s.masked = v.* == .image and v.image != .none,
     }
 }
 

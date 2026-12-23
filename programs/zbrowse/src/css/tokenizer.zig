@@ -188,7 +188,7 @@ pub const Tokenizer = struct {
         var cp: u32 = 0;
         var n: usize = 0;
         while (n < 6 and t.i < t.s.len and std.ascii.isHex(t.s[t.i])) : (n += 1) {
-            cp = cp * 16 + (std.fmt.charToDigit(t.s[t.i], 16) catch unreachable);
+            cp = cp * 16 + (std.fmt.charToDigit(t.s[t.i], 16) catch break);
             t.i += 1;
         }
         if (n == 0) {
@@ -199,7 +199,7 @@ pub const Tokenizer = struct {
         if (t.i < t.s.len and isSpace(t.s[t.i])) t.i += if (t.s[t.i] == '\r' and t.at(1) == '\n') 2 else 1;
         if (cp == 0 or cp > 0x10FFFF or (cp >= 0xD800 and cp <= 0xDFFF)) cp = 0xFFFD;
         var b: [4]u8 = undefined;
-        const len = std.unicode.utf8Encode(@intCast(cp), &b) catch unreachable;
+        const len = std.unicode.utf8Encode(@intCast(cp), &b) catch return;
         try out.appendSlice(t.arena, b[0..len]);
     }
 

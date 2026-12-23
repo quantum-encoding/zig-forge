@@ -772,17 +772,17 @@ pub fn formatCounter(a: Allocator, out: *std.ArrayList(u8), v: i32, style: Kw) A
             if (v < 1 or v > 24) break :blk decimal(&buf, v);
             // Final sigma is not used for counting.
             const cp: u21 = 0x3B1 + @as(u21, @intCast(v)) - 1 + @as(u21, if (v >= 18) 1 else 0);
-            const n = std.unicode.utf8Encode(cp, &buf) catch unreachable;
+            const n = std.unicode.utf8Encode(cp, &buf) catch break :blk decimal(&buf, v);
             break :blk buf[0..n];
         },
-        .decimal_leading_zero => std.fmt.bufPrint(&buf, "{s}{s}{d}", .{ if (v < 0) "-" else "", if (@abs(v) < 10) "0" else "", @abs(v) }) catch unreachable,
+        .decimal_leading_zero => std.fmt.bufPrint(&buf, "{s}{s}{d}", .{ if (v < 0) "-" else "", if (@abs(v) < 10) "0" else "", @abs(v) }) catch "",
         else => decimal(&buf, v),
     };
     try out.appendSlice(a, s);
 }
 
 fn decimal(buf: []u8, v: i32) []const u8 {
-    return std.fmt.bufPrint(buf, "{d}", .{v}) catch unreachable;
+    return std.fmt.bufPrint(buf, "{d}", .{v}) catch "";
 }
 
 fn alphabetic(buf: []u8, v: i32, first: u8, base: u32) []const u8 {

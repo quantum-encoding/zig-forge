@@ -164,7 +164,8 @@ const Builder = struct {
 
     fn radii(s: *const Style, w: f32, h: f32) [4]f32 {
         var out: [4]f32 = undefined;
-        for (&out, s.radius) |*o, r| o.* = std.math.clamp(r.resolve(@min(w, h)), 0, @min(w, h) / 2);
+        const side = @max(0, @min(w, h));
+        for (&out, s.radius) |*o, r| o.* = std.math.clamp(r.resolve(side), 0, side / 2);
         return out;
     }
 
@@ -187,7 +188,8 @@ const Builder = struct {
     }
 
     fn boxPaint(b: *Builder, s: *const Style, r: Rect, node: dom.NodeId) Allocator.Error!void {
-        if (r.w <= 0 or r.h <= 0) return;
+        // Without its mask an icon would be a solid block, so it is left out.
+        if (r.w <= 0 or r.h <= 0 or s.masked) return;
         if (s.background_color.a != 0) try b.add(r, .{ .fill = .{ .color = s.background_color, .radius = radii(s, r.w, r.h) } }, node);
         if (s.background_image != .none) try b.add(r, .{ .background = try b.backgroundOf(s) }, node);
     }
@@ -199,7 +201,8 @@ const Builder = struct {
             if (!s.collapse) return;
             for (&widths, s.border) |*w, e| w.* = if (e.style == .none or e.style == .hidden) 0 else e.width;
         }
-        if (widths[0] + widths[1] + widths[2] + widths[3] <= 0) return;
+        // A table held shorter than its captions has no room left for a border.
+        if (r.w <= 0 or r.h <= 0 or widths[0] + widths[1] + widths[2] + widths[3] <= 0) return;
         const e = try b.arena.create(Border);
         e.* = .{ .widths = widths, .colors = undefined, .styles = undefined, .radius = radii(s, r.w, r.h) };
         for (0..4) |i| {
@@ -480,12 +483,15 @@ const Builder = struct {
             // The picture is missing: its alternative text goes in the room kept for it.
             const s = n.style;
             const font = inline_.fontOf(s);
-            const m = b.fonts.metrics(font, s.font_size);
+            // Shrunk to fit, so a missing logo still reads as its name.
+            const wide = b.fonts.width(font, s.font_size, n.text, 0);
+            const size = @max(6, s.font_size * @min(1, @min(r.w / @max(1, wide), r.h / (s.font_size * 1.2))));
+            const m = b.fonts.metrics(font, size);
             try b.clips.append(b.gpa, .{ .parent = b.clip, .rect = r });
             const saved = b.clip;
             b.clip = @intCast(b.clips.items.len - 1);
             defer b.clip = saved;
-            return b.add(r, .{ .text = .{ .s = n.text, .font = font, .size = s.font_size, .color = s.color, .baseline = r.y + m.ascent, .generated = true } }, n.node);
+            return b.add(r, .{ .text = .{ .s = n.text, .font = font, .size = size, .color = s.color, .baseline = r.y + m.ascent, .generated = true } }, n.node);
         }
         try b.add(r, .{ .image = .{ .node = n.node, .fit = n.style.object_fit } }, n.node);
     }

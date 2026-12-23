@@ -310,7 +310,9 @@ pub const Browser = struct {
                 const https = std.mem.startsWith(u8, e.url, "https://");
                 var plain: ?[]u8 = null;
                 defer if (plain) |x| b.gpa.free(x);
-                if (https and e.trusted and (f == .refused_connection or f == .timeout or f == .tls)) plain = try std.fmt.allocPrint(b.gpa, "http://{s}", .{e.url[8..]});
+                // Only for a site that does not answer on https. After a failed certificate check
+                // the offer would lead into the arms of whoever caused it.
+                if (https and e.trusted and (f == .refused_connection or f == .timeout)) plain = try std.fmt.allocPrint(b.gpa, "http://{s}", .{e.url[8..]});
                 return b.showProblemHere("This page could not be opened", f.text(), e.url, plain);
             },
             .ok => |o| o,
@@ -419,7 +421,7 @@ pub const Browser = struct {
             if (b.window) |w| w.setTitle(if (copy.len > 0) copy else "zbrowse");
         }
         try b.layout();
-        // Say so when a page needs scripts to show anything much.
+        // A page with scripts and little text is likely to be missing something.
         b.script_notice = p.has_script and b.textLength() < 600;
     }
 
@@ -1169,7 +1171,7 @@ pub const Browser = struct {
         if (b.notice.items.len > 0 or b.script_notice) {
             const r: core.list.Rect = .{ .x = 0, .y = y, .w = b.width, .h = strip_height };
             p.fill(r, if (b.dark) 0x4a3f16 else 0xfff3cd);
-            const words = if (b.notice.items.len > 0) b.notice.items else "This page relies on JavaScript, which zbrowse does not run. Much of it may be missing.";
+            const words = if (b.notice.items.len > 0) b.notice.items else "This page has JavaScript, which zbrowse does not run. Parts of it may be missing.";
             _ = p.within(r).text(14, y + 20, words, 13, false, if (b.dark) 0xf5e6b3 else 0x574300);
             y += strip_height;
         }

@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const box = @import("box.zig");
 const flow = @import("flow.zig");
 const props = @import("../css/props.zig");
+const dom = @import("../html/dom.zig");
 const Kw = props.Kw;
 const BoxId = box.BoxId;
 const none = box.none;
@@ -336,6 +337,7 @@ pub fn stretchTo(f: *Flow, id: BoxId, h: f32) void {
     f.work += 1;
     if (extra <= 0 or f.over()) return;
     b.h = h;
+    if (b.kind == .block and b.node != dom.none and f.doc.isHtml(b.node, .button)) f.shiftContent(id, extra / 2);
     if (b.kind != .flex) return;
     const s = b.style;
     if (isRow(s.flex_direction)) {

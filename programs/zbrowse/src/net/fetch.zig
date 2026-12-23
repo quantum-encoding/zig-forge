@@ -141,6 +141,8 @@ pub const Fetcher = struct {
     io: std.Io,
     client: hs.HttpClient,
     strict: *Strict,
+    /// Stands in for the time limits, in tests.
+    time_limit: ?u64 = null,
 
     pub fn init(gpa: Allocator, io: std.Io, strict: *Strict) Fetcher {
         var c = hs.HttpClient.initWithIo(gpa, io);
@@ -159,7 +161,7 @@ pub const Fetcher = struct {
 
     fn follow(f: *Fetcher, arena: Allocator, r: Request) !Result {
         const started = std.Io.Timestamp.now(f.io, .awake);
-        const budget: u64 = if (r.kind == .document) limits.document_ns else limits.other_ns;
+        const budget: u64 = f.time_limit orelse if (r.kind == .document) limits.document_ns else limits.other_ns;
         var u = url_mod.parse(arena, r.url, null) catch |e| return switch (e) {
             error.InvalidUrl => .{ .failed = .bad_address },
             error.OutOfMemory => error.OutOfMemory,

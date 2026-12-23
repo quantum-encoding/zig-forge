@@ -260,7 +260,7 @@ fn parseIpv6(s: []const u8) Error![8]u16 {
         var v: u32 = 0;
         var len: usize = 0;
         while (len < 4 and i < s.len and std.ascii.isHex(s[i])) : (len += 1) {
-            v = v * 16 + (std.fmt.charToDigit(s[i], 16) catch unreachable);
+            v = v * 16 + (std.fmt.charToDigit(s[i], 16) catch return error.InvalidUrl);
             i += 1;
         }
         if (i < s.len and s[i] == '.') {
@@ -329,7 +329,7 @@ fn formatIpv6(a: Allocator, ip: [8]u16) ![]const u8 {
             continue;
         }
         var b: [8]u8 = undefined;
-        try out.appendSlice(a, std.fmt.bufPrint(&b, "{x}", .{ip[i]}) catch unreachable);
+        try out.appendSlice(a, std.fmt.bufPrint(&b, "{x}", .{ip[i]}) catch return error.OutOfMemory);
         i += 1;
         if (i < 8) try out.append(a, ':');
     }
@@ -876,4 +876,31 @@ test "look-alike hosts stay in their ASCII form" {
     const at = try parse(a, "https://bank.example@evil.example/login", null);
     try testing.expectEqualStrings("evil.example", at.host.?);
     try testing.expectEqualStrings("https://evil.example/login", try at.requestString(a));
+}
+
+test "random addresses parse or fail, and a parsed one parses to itself again" {
+    var prng = std.Random.DefaultPrng.init(0x751);
+    const r = prng.random();
+    const scraps = [_][]const u8{ "http://", "https:", "//", "@", ":", "[::1]", "xn--", "%2e%2e", "..", "?", "#", "\\", "file:", "a", "0x", "\u{0430}", "\u{FF0E}", "\xff", " ", "65536", "-", "/" };
+    var buf: [400]u8 = undefined;
+    for (0..60_000) |_| {
+        var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena_state.deinit();
+        const a = arena_state.allocator();
+        var n: usize = 0;
+        for (0..r.uintLessThan(usize, 12) + 1) |_| {
+            const s = scraps[r.uintLessThan(usize, scraps.len)];
+            @memcpy(buf[n..][0..s.len], s);
+            n += s.len;
+            if (r.uintLessThan(u8, 4) == 0) {
+                buf[n] = r.int(u8);
+                n += 1;
+            }
+        }
+        const base: Url = .{ .scheme = "https", .host = "h.test", .path = "/a/b" };
+        const u = parse(a, buf[0..n], &base) catch continue;
+        const once = try u.toString(a);
+        const again = try parse(a, once, null);
+        try testing.expectEqualStrings(once, try again.toString(a));
+    }
 }

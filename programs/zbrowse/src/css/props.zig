@@ -81,7 +81,7 @@ pub const Prop = enum(u8) {
     justify_content, align_items, align_self, align_content, justify_items, justify_self, order, row_gap, column_gap,
     grid_template_columns, grid_template_rows, grid_template_areas, grid_auto_flow, grid_auto_rows,
     grid_row_start, grid_row_end, grid_column_start, grid_column_end,
-    object_fit, outline_style,
+    object_fit, outline_style, mask_image,
 
     pub fn inherited(p: Prop) bool {
         return switch (p) {
@@ -255,7 +255,7 @@ const singles = std.StaticStringMap(Prop).initComptime(.{
     .{ "word-wrap", .overflow_wrap },                    .{ "grid-row-gap", .row_gap },
     .{ "grid-column-gap", .column_gap },                 .{ "font-variant-caps", .font_variant },
     .{ "text-wrap", .white_space },                      .{ "text-wrap-mode", .white_space },
-    .{ "-webkit-box-sizing", .box_sizing },              .{ "-moz-box-sizing", .box_sizing },
+    .{ "-webkit-mask-image", .mask_image }, .{ "-webkit-box-sizing", .box_sizing },              .{ "-moz-box-sizing", .box_sizing },
 });
 
 const own_names = blk: {
@@ -492,7 +492,7 @@ fn longhand(c: Context, p: Prop, r: *Reader) Allocator.Error!?Value {
             return if (bits != 0) .{ .decoration = bits } else null;
         },
         .background_image => return .{ .image = try image(c, r) orelse return null },
-        .list_style_image => return .{ .image = try image(c, r) orelse return null },
+        .mask_image, .list_style_image => return .{ .image = try image(c, r) orelse return null },
         .background_size => {
             if (keyword(r, &.{ .cover, .contain, .auto })) |k| {
                 _ = keyword(r, &.{.auto});
@@ -895,7 +895,7 @@ fn resetTo(o: *Out, props: []const Prop, g: Global) Allocator.Error!bool {
 }
 
 fn shorthand(o: *Out, name: []const u8, toks: []const Token) Allocator.Error!bool {
-    const Short = enum { margin, padding, inset, border, @"border-width", @"border-style", @"border-color", @"border-radius", @"border-top", @"border-right", @"border-bottom", @"border-left", @"border-inline", @"border-block", @"border-inline-start", @"border-inline-end", @"border-block-start", @"border-block-end", @"margin-inline", @"margin-block", @"padding-inline", @"padding-block", @"inset-inline", @"inset-block", @"border-spacing", overflow, background, @"background-position", font, @"list-style", @"text-decoration", flex, @"flex-flow", gap, @"grid-gap", @"place-items", @"place-content", @"place-self", @"grid-template", grid, @"grid-area", @"grid-row", @"grid-column", clip, @"clip-path", outline, all, @"white-space-collapse" };
+    const Short = enum { margin, padding, inset, border, @"border-width", @"border-style", @"border-color", @"border-radius", @"border-top", @"border-right", @"border-bottom", @"border-left", @"border-inline", @"border-block", @"border-inline-start", @"border-inline-end", @"border-block-start", @"border-block-end", @"margin-inline", @"margin-block", @"padding-inline", @"padding-block", @"inset-inline", @"inset-block", @"border-spacing", overflow, background, @"background-position", font, @"list-style", @"text-decoration", flex, @"flex-flow", gap, @"grid-gap", @"place-items", @"place-content", @"place-self", @"grid-template", grid, @"grid-area", @"grid-row", @"grid-column", clip, @"clip-path", mask, @"-webkit-mask", outline, all, @"white-space-collapse" };
     const s = std.meta.stringToEnum(Short, name) orelse return false;
     var r: Reader = .{ .toks = toks };
     const g = globalOf(toks);
@@ -1095,6 +1095,18 @@ fn shorthand(o: *Out, name: []const u8, toks: []const Token) Allocator.Error!boo
             // of half the box or more.
             const hides = clipsAway(toks);
             try o.put(.clip_hidden, .{ .num = if (hides) 1 else 0 });
+            return true;
+        },
+        .mask, .@"-webkit-mask" => {
+            if (g) |x| return resetTo(o, &.{.mask_image}, x);
+            // Only whether there is a mask matters here.
+            var found: Image = .none;
+            for (toks, 0..) |t, i| if (t.kind == .url or t.kind == .function) {
+                r.i = i;
+                if (try image(o.c, &r)) |v| found = v;
+                break;
+            };
+            try o.put(.mask_image, .{ .image = found });
             return true;
         },
         .outline, .@"white-space-collapse" => return true,
