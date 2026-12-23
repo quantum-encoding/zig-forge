@@ -215,3 +215,6 @@ seq 1 100000 | $T -c -w20 -Ad | md5sum
 head -c 3000000 /dev/zero | $T
 yes | $T -v > /dev/full
 $T -N 40 /dev/zero
+# long double, in the form that the machine has
+python3 -c 'import ctypes,os,sys; k=10 if os.uname().machine=="x86_64" else 16; [sys.stdout.buffer.write(bytes(ctypes.c_longdouble(x))[:k].ljust(16,b"\0")) for x in (0.0,-0.0,1.0,-1.5,0.1,1e-4,1e-5,123456789.0,1e17,1e33,1e34,1e300,5e-324,1/3,float("inf"),float("-inf"),2.0**-1022)]' > l; $T -tfL l; $T -An -tf16 -w32 -j16 l
+python3 -c 'import random,sys; random.seed(7); b=bytearray(random.randbytes(8000)); sys.stdout.buffer.write(b)' > r; $T -v -tfL r

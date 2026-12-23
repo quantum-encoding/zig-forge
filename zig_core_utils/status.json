@@ -8,9 +8,9 @@
   "files": 0,
   "system": 0,
   "decide": 3,
-  "aarch64_real": 87,
-  "aarch64_emulated": 2,
-  "aarch64_unknown": 35
+  "aarch64_real": 89,
+  "aarch64_emulated": 1,
+  "aarch64_unknown": 34
  },
  "utilities": [
   {
@@ -1843,7 +1843,7 @@
      "fail": 2,
      "unrepeatable": 0,
      "status": "run",
-     "machine": "emulated"
+     "machine": "real"
     }
    },
    "converted": true,
@@ -2515,27 +2515,28 @@
    "tests_macos": "6/6 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 213,
-     "pass": 211,
+     "cases": 215,
+     "pass": 213,
      "stderr_only": 1,
      "fail": 1,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     },
     "aarch64": {
-     "cases": 213,
-     "pass": 211,
+     "cases": 215,
+     "pass": 213,
      "stderr_only": 1,
      "fail": 1,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     }
    },
    "converted": true,
    "group": "done",
    "decision": null,
    "gaps": [
-    "same 80-bit numbers on every system; GNU on arm64 uses 128 bits, so long results differ there (deliberate)",
     "after a file that cannot be read GNU 9.7 prints zeros in place of the next one; here its contents are shown (deliberate)",
     "-w0 is refused, where GNU 9.7 crashes; -S with -N shows the right offset"
    ]
