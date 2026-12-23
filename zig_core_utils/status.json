@@ -2,9 +2,9 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 120,
+  "converted": 123,
   "text": 0,
-  "pattern": 9,
+  "pattern": 6,
   "files": 0,
   "system": 0,
   "decide": 3
@@ -852,30 +852,30 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "11/11 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 24,
-     "pass": 11,
-     "stderr_only": 2,
-     "fail": 11,
+     "cases": 77,
+     "pass": 77,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 24,
-     "pass": 11,
-     "stderr_only": 2,
-     "fail": 11,
+     "cases": 77,
+     "pass": 77,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "pattern",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -990,26 +990,39 @@
    "tool": "zdu",
    "builds": {
     "macos": true,
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "8/8 tests passed",
+   "tests_macos": "2/2 tests passed",
    "parity": {
     "x86_64": {
-     "status": "not built"
+     "cases": 113,
+     "pass": 110,
+     "stderr_only": 3,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     },
     "aarch64": {
-     "status": "not built"
+     "cases": 113,
+     "pass": 110,
+     "stderr_only": 3,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     }
    },
-   "converted": false,
-   "group": "pattern",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "-A is accepted as in GNU's 9.8 and later",
+    "a name with control characters is quoted on a terminal"
+   ]
   },
   {
    "tool": "zecho",
@@ -4027,32 +4040,39 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "17/17 tests passed",
+   "tests_macos": "19/19 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 35,
-     "pass": 3,
+     "cases": 107,
+     "pass": 103,
      "stderr_only": 1,
-     "fail": 31,
+     "fail": 3,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 35,
-     "pass": 3,
+     "cases": 107,
+     "pass": 103,
      "stderr_only": 1,
-     "fail": 31,
+     "fail": 3,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "pattern",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "no HTML (-H), -R, --info, --fromfile, --fromtabfile, --fflinks or --opt-toggle",
+    "names that are not text become U+FFFD in JSON and XML, where tree's output is broken",
+    "JSON stays valid when a directory cannot be read (deliberate)",
+    "in UTF-8, -Q escapes quotes and backslashes and -q hides stray bytes (deliberate)",
+    "** in -P and -I means *",
+    "the exit status is 2 for an unreadable directory with --du and --prune too"
+   ]
   },
   {
    "tool": "ztrue",
