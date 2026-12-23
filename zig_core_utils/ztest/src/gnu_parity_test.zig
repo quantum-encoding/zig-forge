@@ -2,7 +2,7 @@
 //!
 //! Anchor #1 (primary, live): every case in `parity_cases` and every generated
 //! file-test case is executed against BOTH the freshly built `ztest` binary
-//! (path in env ZTEST_BIN, set by build.zig) AND the real GNU coreutils `test`
+//! (its path comes from build.zig) AND the real GNU coreutils `test`
 //! binary discovered on this machine (`/opt/homebrew/bin/gtest`, coreutils
 //! 9.10). The exit code must match. GNU `test` is the external reference — its
 //! results are not written by this repo, and both binaries observe the same
@@ -19,6 +19,7 @@
 //! compares ztest against an authority the implementation author did not write.
 
 const std = @import("std");
+const build_options = @import("build_options");
 
 // libc bits used to build fixtures deterministically without the Io-threaded fs
 // API. symlink lives in std.c; the rest we declare here.
@@ -218,11 +219,8 @@ fn makeFixtures() ![]const u8 {
 test "ztest matches GNU test exit codes (path-independent cases)" {
     const alloc = std.testing.allocator;
 
-    const ztest_z = std.c.getenv("ZTEST_BIN") orelse {
-        std.debug.print("ZTEST_BIN not set; run via `zig build test`\n", .{});
-        return error.SkipZigTest;
-    };
-    const ztest = std.mem.span(ztest_z);
+    const ztest_z = build_options.ztest_exe;
+    const ztest: []const u8 = ztest_z;
 
     const gnu = findGnuTest() orelse {
         std.debug.print("no GNU test found; skipping live parity block\n", .{});
@@ -251,8 +249,8 @@ test "ztest matches GNU test exit codes (path-independent cases)" {
 test "ztest matches GNU test exit codes (live filesystem fixtures)" {
     const alloc = std.testing.allocator;
 
-    const ztest_z = std.c.getenv("ZTEST_BIN") orelse return error.SkipZigTest;
-    const ztest = std.mem.span(ztest_z);
+    const ztest_z = build_options.ztest_exe;
+    const ztest: []const u8 = ztest_z;
     const gnu = findGnuTest() orelse return error.SkipZigTest;
 
     _ = try makeFixtures();
@@ -346,8 +344,8 @@ const documented_cases = [_]Documented{
 
 test "ztest matches documented POSIX/GNU exit codes (offline anchor)" {
     const alloc = std.testing.allocator;
-    const ztest_z = std.c.getenv("ZTEST_BIN") orelse return error.SkipZigTest;
-    const ztest = std.mem.span(ztest_z);
+    const ztest_z = build_options.ztest_exe;
+    const ztest: []const u8 = ztest_z;
 
     var threaded = std.Io.Threaded.init(alloc, .{});
     defer threaded.deinit();
@@ -370,8 +368,8 @@ test "ztest matches documented POSIX/GNU exit codes (offline anchor)" {
 // any GNU binary being present.
 test "ztest -nt/-ot honor sub-second mtime (offline anchor)" {
     const alloc = std.testing.allocator;
-    const ztest_z = std.c.getenv("ZTEST_BIN") orelse return error.SkipZigTest;
-    const ztest = std.mem.span(ztest_z);
+    const ztest_z = build_options.ztest_exe;
+    const ztest: []const u8 = ztest_z;
 
     _ = try makeFixtures();
     const m_lo = fixPath("m_lo");

@@ -47,3 +47,37 @@ TZ=America/New_York $T -t 202007011200 a
 $T -d '' a; test $(($(date +%s)-$(stat -c %Y a))) -lt 100000 && echo today; touch -d 2000-01-01 a
 $T - > n
 [root] $T /etc/hostname
+$T -t 202001020304 -d now a
+$T -t 202001020304 -r r a
+$T -r r -d '2 days ago' a
+$T -r dang a
+$T -h -r sl n
+$T -am -d 2020-01-01 a; stat -c '%X %Y' a
+$T --time=a a
+$T --time=use -t 202001020304 a; stat -c %X a
+$T -d '2020-01-01 00:00:60' a
+$T -d '2020-13-01' a
+$T -d '1901-01-01' a
+$T -d '2400-01-01' a
+$T -d '@99999999999999999999' a
+$T -t 202013010101 a
+$T -t 202001010101.60 a
+$T -t 20200101010 a
+$T a/
+$T n/
+$T d/
+$T n >/dev/full
+$T -c a/x
+$T -h nodir/x
+mkfifo p; $T p; stat -c %F p
+[root] mkdir ro; mount -t tmpfs -o ro tmpfs ro; $T ro/x; $T ro; umount ro
+[root] $T a; chmod 666 a; chown 0 a
+chmod 444 a; $T a
+[root] $T -d now a; $T -d now sl
+$T -d now /etc/passwd
+$T -d 2020-01-01 /etc/passwd
+$T -c /nodir/x n
+$T - >&-
+$T -c - >&-
+$T -h -
+umask 077; $T n

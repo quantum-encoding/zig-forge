@@ -394,10 +394,11 @@ pub const Page = struct {
     /// Ask for the background pictures of the elements on the page, not of every rule.
     fn backgroundImages(p: *Page, styles: *const css.Styles) !void {
         for (styles.of) |s_| if (s_) |s| {
-            if (s.background_image != .url) continue;
-            if (p.images.contains(s.background_image.url)) continue;
-            const u = try p.resolve(s.background_image.url, &p.base) orelse continue;
-            _ = try p.wantImage(&u);
+            for ([_][]const css.Layer{ s.background_layers, s.masks }) |layers| for (layers) |l| {
+                if (l.image != .url or p.images.contains(l.image.url)) continue;
+                const u = try p.resolve(l.image.url, &p.base) orelse continue;
+                _ = try p.wantImage(&u);
+            };
         };
     }
 

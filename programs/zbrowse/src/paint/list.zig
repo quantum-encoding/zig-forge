@@ -10,6 +10,7 @@ const inline_ = @import("../layout/inline.zig");
 const css = @import("../css/style.zig");
 const props = @import("../css/props.zig");
 const values = @import("../css/values.zig");
+const effects = @import("../css/effects.zig");
 const text = @import("../text.zig");
 const BoxId = box.BoxId;
 const Color = values.Color;
@@ -32,6 +33,9 @@ pub const Rect = struct {
         return .{ .x = x, .y = y, .w = @max(0, @min(a.x + a.w, b.x + b.w) - x), .h = @max(0, @min(a.y + a.h, b.y + b.h) - y) };
     }
 };
+
+/// The horizontal and vertical radius of each corner, clockwise from the top left.
+pub const Radii = [4][2]f32;
 
 pub const Text = struct {
     s: []const u8,
@@ -56,32 +60,70 @@ pub const Border = struct {
     widths: [4]f32,
     colors: [4]Color,
     styles: [4]props.Kw,
-    radius: [4]f32,
+    radius: Radii,
 };
 
+/// One picture layer of a background or mask. The item's box is where it may be painted.
 pub const Background = struct {
-    image: props.Image,
-    repeat: props.Kw,
-    fit: props.Kw,
-    size: values.Length,
-    pos: [2]values.Length,
+    layer: css.Layer,
+    /// The box it is sized and placed in.
+    origin: Rect,
+    radius: Radii = @splat(.{ 0, 0 }),
     /// `currentcolor` in a gradient.
     current: Color,
 };
+
+/// Items painted together on a layer of their own, which then meets the page through some
+/// effect. The items stand between a `push` and a `pop`; groups nest.
+pub const Group = struct {
+    parent: u32 = 0,
+    /// The `pop` item that ends it.
+    end: u32 = 0,
+    /// The clip the finished layer is laid under.
+    clip: u32 = 0,
+    /// Where its contents reach on the page, before the transform.
+    bounds: Rect = .{},
+    /// The box the effects belong to.
+    box: Rect = .{},
+    radius: Radii = @splat(.{ 0, 0 }),
+    /// Cut to `box`, or to a shape within it.
+    round: bool = false,
+    /// Groups inside take parts of this one away, so it cannot do without its layer.
+    cut: bool = false,
+    shape: ?effects.Shape = null,
+    matrix: ?effects.Matrix = null,
+    opacity: f32 = 1,
+    filters: []const effects.Filter = &.{},
+    backdrop: []const effects.Filter = &.{},
+    /// `currentcolor` in a drop shadow.
+    current: Color = .{},
+    meet: Meet = .over,
+
+    pub const Meet = enum { over, keep, drop };
+};
+
+/// What a shadow must not show through.
+pub const Hole = struct { rect: Rect, radius: Radii };
 
 pub const Item = struct {
     pub const Kind = union(enum) {
         /// Blurred outline of the box behind it, already moved and spread.
         /// `hole` is the box itself when it is see-through: a shadow shows only outside its box.
-        shadow: struct { color: Color, radius: f32, blur: f32, hole: ?Rect },
-        fill: struct { color: Color, radius: [4]f32 },
+        shadow: struct { color: Color, radius: f32, blur: f32, hole: ?Hole },
+        /// The inside of the box except for a rounded hole: a shadow falling inwards.
+        ring: struct { color: Color, hole: Rect, radius: Radii },
+        fill: struct { color: Color, radius: Radii },
         border: *const Border,
         background: *const Background,
         text: Text,
-        image: struct { node: dom.NodeId, fit: props.Kw, radius: [4]f32 },
+        /// Letters that are a shape, not words of the page: a text shadow, or a cut-out.
+        stencil: Text,
+        image: struct { node: dom.NodeId, fit: props.Kw, radius: Radii },
         checkbox: struct { round: bool, checked: bool },
         /// Nothing to draw; a link's box, for the mouse.
         hit,
+        push: u32,
+        pop: u32,
     };
     rect: Rect,
     kind: Kind,
@@ -90,6 +132,30 @@ pub const Item = struct {
     /// Index of the clip it is drawn under.
     clip: u32 = 0,
     alpha: f32 = 1,
+    /// The group it is painted in.
+    group: u32 = 0,
+};
+
+/// A box that stays in sight while the box around it scrolls past.
+pub const Sticky = struct {
+    top: ?f32 = null,
+    bottom: ?f32 = null,
+    box: Rect,
+    /// It never leaves this.
+    within: Rect,
+
+    /// How far down it moves when `seen_top` to `seen_bottom` is in sight.
+    pub fn shift(s: Sticky, seen_top: f32, seen_bottom: f32) f32 {
+        var d: f32 = 0;
+        if (s.bottom) |b| d = @min(0, seen_bottom - b - (s.box.y + s.box.h));
+        if (s.top) |t| {
+            const down = seen_top + t - s.box.y;
+            if (down > d and (s.bottom == null or down > 0)) d = @max(down, 0);
+        }
+        const lowest = @max(0, s.within.y + s.within.h - s.box.y - s.box.h);
+        const highest = @min(0, s.within.y - s.box.y);
+        return std.math.clamp(d, highest, lowest);
+    }
 };
 
 pub const Clip = struct {
@@ -105,17 +171,28 @@ pub const Clip = struct {
     scroll_y: bool = false,
     /// Drawn at a fixed place on the screen.
     fixed: bool = false,
+    sticky: ?Sticky = null,
 };
 
 pub const List = struct {
     items: []const Item = &.{},
     /// Entry 0 is the whole page.
     clips: []const Clip = &.{},
+    /// Entry 0 is the page itself.
+    groups: []const Group = &.{},
     width: f32 = 0,
     height: f32 = 0,
     /// The page's background, behind everything.
     canvas: Color = Color.transparent,
-    canvas_image: ?*const Background = null,
+    canvas_images: []const *const Background = &.{},
+
+    /// An item's opacity with that of the groups around it.
+    pub fn alphaOf(l: *const List, i: *const Item) f32 {
+        var a = i.alpha;
+        var g = i.group;
+        while (g != 0) : (g = l.groups[g].parent) a *= l.groups[g].opacity;
+        return a;
+    }
 };
 
 const Positioned = struct { id: BoxId, z: i32, order: usize };
@@ -128,7 +205,9 @@ const Builder = struct {
     fonts: *const text.Fonts,
     items: std.ArrayList(Item) = .empty,
     clips: std.ArrayList(Clip) = .empty,
+    groups: std.ArrayList(Group) = .empty,
     clip: u32 = 0,
+    group: u32 = 0,
     alpha: f32 = 1,
     /// Element whose background became the canvas's.
     canvas_from: dom.NodeId = dom.none,
@@ -141,14 +220,117 @@ const Builder = struct {
         if (c.scroller != dom.none) {
             c.content_w = @max(c.content_w, r.x + r.w - c.rect.x);
             c.content_h = @max(c.content_h, r.y + r.h - c.rect.y);
-        } else if (!c.fixed and k != .shadow) {
+        } else if (!c.fixed and k != .shadow and k != .stencil) {
             const v = r.intersect(c.rect);
             if (v.w > 0 and v.h > 0) {
                 b.right = @max(b.right, v.x + v.w);
                 b.bottom = @max(b.bottom, v.y + v.h);
             }
         }
-        try b.items.append(b.gpa, .{ .rect = r, .kind = k, .node = node, .clip = b.clip, .alpha = b.alpha });
+        try b.items.append(b.gpa, .{ .rect = r, .kind = k, .node = node, .clip = b.clip, .alpha = b.alpha, .group = b.group });
+    }
+
+    // ---- groups --------------------------------------------------------------------------------
+
+    const Opened = struct { group: u32, right: f32, bottom: f32, item: usize };
+
+    fn push(b: *Builder, g_in: Group) Allocator.Error!Opened {
+        var g = g_in;
+        g.parent = b.group;
+        g.clip = b.clip;
+        const n: u32 = @intCast(b.groups.items.len);
+        try b.groups.append(b.gpa, g);
+        const at = b.items.items.len;
+        try b.items.append(b.gpa, .{ .rect = g.box, .kind = .{ .push = n }, .clip = b.clip, .group = b.group });
+        b.group = n;
+        return .{ .group = n, .right = b.right, .bottom = b.bottom, .item = at };
+    }
+
+    fn pop(b: *Builder, o: Opened) Allocator.Error!void {
+        const g = &b.groups.items[o.group];
+        b.group = g.parent;
+        const plain = g.matrix == null and !g.cut and !g.round and g.shape == null and g.filters.len == 0 and g.backdrop.len == 0 and g.meet == .over;
+        const inside = b.items.items.len - o.item - 1;
+        if (plain and inside <= 1) {
+            // One thing alone fades without a layer. The group stays, holding nothing.
+            if (inside == 1) {
+                const i = &b.items.items[o.item + 1];
+                if (i.kind != .pop and i.group == o.group) {
+                    i.alpha *= g.opacity;
+                    i.group = g.parent;
+                }
+            }
+            std.mem.copyForwards(Item, b.items.items[o.item .. b.items.items.len - 1], b.items.items[o.item + 1 ..]);
+            _ = b.items.pop();
+            return;
+        }
+        g.end = @intCast(b.items.items.len);
+        g.bounds = b.reachOf(o.item + 1, g.clip);
+        if (g.backdrop.len > 0) g.bounds = join(g.bounds, g.box);
+        if (g.matrix) |m| {
+            // What moved away no longer makes the page larger; where it went may.
+            b.right = o.right;
+            b.bottom = o.bottom;
+            const c = &b.clips.items[b.clip];
+            const v = mapped(m, g.bounds);
+            if (c.scroller != dom.none) {
+                c.content_w = @max(c.content_w, v.x + v.w - c.rect.x);
+                c.content_h = @max(c.content_h, v.y + v.h - c.rect.y);
+            } else if (!c.fixed) {
+                const x = v.intersect(c.rect);
+                if (x.w > 0 and x.h > 0) {
+                    b.right = @max(b.right, x.x + x.w);
+                    b.bottom = @max(b.bottom, x.y + x.h);
+                }
+            }
+        }
+        try b.items.append(b.gpa, .{ .rect = g.box, .kind = .{ .pop = o.group }, .clip = b.clip, .group = b.group });
+    }
+
+    /// The box around everything from item `from` on, soft edges included.
+    fn reachOf(b: *Builder, from: usize, clip: u32) Rect {
+        var out: Rect = .{};
+        var i = from;
+        while (i < b.items.items.len) : (i += 1) {
+            const x = &b.items.items[i];
+            var r = x.rect;
+            switch (x.kind) {
+                .push => |n| {
+                    const g = &b.groups.items[n];
+                    r = if (g.matrix) |m| mapped(m, g.bounds) else g.bounds;
+                    for (g.filters) |f| switch (f) {
+                        .blur => |q| r = grown(r, q * 3 + 2),
+                        .shadow => |q| r = join(r, grown(.{ .x = r.x + q.x, .y = r.y + q.y, .w = r.w, .h = r.h }, q.blur * 3 + 2)),
+                        else => {},
+                    };
+                    i = g.end;
+                },
+                .shadow => |q| r = grown(r, q.blur * 1.6 + 2),
+                .text, .stencil => |*t| r = grown(r, t.size * 0.5),
+                .hit => continue,
+                else => r = grown(r, 1),
+            }
+            var c = x.clip;
+            while (c != clip and c != 0) : (c = b.clips.items[c].parent) {
+                const k = &b.clips.items[c];
+                b.work += 1;
+                if (k.sticky) |s| r = join(r, s.within) else if (k.fixed) r = k.rect else if (k.scroller != dom.none) r = k.rect else r = r.intersect(k.rect);
+            }
+            out = join(out, r);
+        }
+        return out;
+    }
+
+    fn grown(r: Rect, d: f32) Rect {
+        return .{ .x = r.x - d, .y = r.y - d, .w = r.w + 2 * d, .h = r.h + 2 * d };
+    }
+
+    fn join(p: Rect, q: Rect) Rect {
+        if (p.w <= 0 or p.h <= 0) return q;
+        if (q.w <= 0 or q.h <= 0) return p;
+        const x = @min(p.x, q.x);
+        const y = @min(p.y, q.y);
+        return .{ .x = x, .y = y, .w = @max(p.x + p.w, q.x + q.w) - x, .h = @max(p.y + p.h, q.y + q.h) - y };
     }
 
     fn positioned(b: *const Builder, id: BoxId) bool {
@@ -163,17 +345,63 @@ const Builder = struct {
 
     // ---- one box's own decorations -------------------------------------------------------------
 
-    fn radii(s: *const Style, w: f32, h: f32) [4]f32 {
-        var out: [4]f32 = undefined;
-        const side = @max(0, @min(w, h));
-        for (&out, s.radius) |*o, r| o.* = std.math.clamp(r.resolve(side), 0, side / 2);
+    /// Corners as asked for, all shrunk alike when two would meet on a side.
+    fn radii(s: *const Style, w: f32, h: f32) Radii {
+        var out: Radii = undefined;
+        for (&out, s.radius) |*o, r| o.* = .{ @max(0, r.resolve(w)), @max(0, r.resolve(h)) };
+        var k: f32 = 1;
+        for ([4][3]f32{
+            .{ w, out[0][0], out[1][0] }, .{ h, out[1][1], out[2][1] },
+            .{ w, out[2][0], out[3][0] }, .{ h, out[3][1], out[0][1] },
+        }) |x| if (x[1] + x[2] > x[0]) {
+            k = @min(k, @max(0, x[0]) / (x[1] + x[2]));
+        };
+        for (&out) |*o| for (o) |*v| {
+            v.* *= k;
+        };
         return out;
     }
 
-    fn backgroundOf(b: *Builder, s: *const Style) Allocator.Error!*const Background {
+    fn isRound(r: Radii) bool {
+        for (r) |c| if (c[0] > 0.3 and c[1] > 0.3) return true;
+        return false;
+    }
+
+    /// The corners of a box `by` further in on each side.
+    fn inner(r: Radii, by: [4]f32) Radii {
+        const side = [4][2]usize{ .{ 3, 0 }, .{ 1, 0 }, .{ 1, 2 }, .{ 3, 2 } };
+        var out: Radii = undefined;
+        for (&out, r, side) |*o, c, e| o.* = .{ @max(0, c[0] - by[e[0]]), @max(0, c[1] - by[e[1]]) };
+        return out;
+    }
+
+    fn shrunk(r: Rect, by: [4]f32) Rect {
+        return .{ .x = r.x + by[3], .y = r.y + by[0], .w = @max(0, r.w - by[1] - by[3]), .h = @max(0, r.h - by[0] - by[2]) };
+    }
+
+    /// The boxes one box is made of.
+    const Frame = struct {
+        border: Rect,
+        widths: [4]f32 = @splat(0),
+        padding: [4]f32 = @splat(0),
+        radius: Radii,
+
+        fn at(f: *const Frame, k: props.Kw) struct { Rect, Radii } {
+            if (k != .padding_box and k != .content_box) return .{ f.border, f.radius };
+            var by = f.widths;
+            if (k == .content_box) for (&by, f.padding) |*o, p| {
+                o.* += p;
+            };
+            return .{ shrunk(f.border, by), inner(f.radius, by) };
+        }
+    };
+
+    fn picture(b: *Builder, l: *const css.Layer, f: *const Frame, current: Color, node: dom.NodeId) Allocator.Error!void {
+        const area = f.at(l.clip);
+        if (area[0].w <= 0 or area[0].h <= 0) return;
         const g = try b.arena.create(Background);
-        g.* = .{ .image = s.background_image, .repeat = s.background_repeat, .fit = s.background_fit, .size = s.background_size, .pos = s.background_pos, .current = s.color };
-        return g;
+        g.* = .{ .layer = l.*, .origin = f.at(l.origin)[0], .radius = area[1], .current = current };
+        try b.add(area[0], .{ .background = g }, node);
     }
 
     fn decorate(b: *Builder, id: BoxId, x: f32, y: f32) Allocator.Error!void {
@@ -182,26 +410,100 @@ const Builder = struct {
         if (n.anonymous or n.kind == .text or n.kind == .column) return;
         const r: Rect = .{ .x = x, .y = y + n.caption_top, .w = n.w, .h = n.h - n.caption_top - n.caption_bottom };
         const visible = s.visibility == .visible;
-        if (visible and n.node != b.canvas_from) try b.boxPaint(s, r, n.node);
+        if (visible and n.node != b.canvas_from) {
+            const f: Frame = .{ .border = r, .widths = n.border, .padding = n.padding, .radius = radii(s, r.w, r.h) };
+            if (s.background_clip == .text and (s.background_color.a != 0 or s.background_layers.len > 0)) {
+                const whole = try b.push(.{ .box = r, .cut = true });
+                try b.boxPaint(s, &f, n.node);
+                const shapes = try b.push(.{ .box = r, .meet = .keep });
+                try b.stencils(id, x, y, 0);
+                try b.pop(shapes);
+                try b.pop(whole);
+            } else try b.boxPaint(s, &f, n.node);
+        }
         if (visible) try b.borders(n, s, r);
         if (n.node != dom.none and b.doc.isHtml(n.node, .a) and b.doc.attr(n.node, "href") != null) try b.add(r, .hit, n.node);
         if (n.has_marker and visible) try b.marker(n, x, y);
     }
 
-    fn boxPaint(b: *Builder, s: *const Style, r: Rect, node: dom.NodeId) Allocator.Error!void {
-        // Without its mask an icon would be a solid block, so it is left out.
-        if (r.w <= 0 or r.h <= 0 or s.masked) return;
+    fn boxPaint(b: *Builder, s: *const Style, f: *const Frame, node: dom.NodeId) Allocator.Error!void {
+        const r = f.border;
+        if (r.w <= 0 or r.h <= 0) return;
         var i = s.shadows.len;
         while (i > 0) {
             i -= 1;
             const q = s.shadows[i];
             const c = q.color orelse s.color;
-            if (c.a == 0 or r.w + 2 * q.spread <= 0 or r.h + 2 * q.spread <= 0) continue;
-            const radius = radii(s, r.w, r.h);
-            try b.add(.{ .x = r.x + q.x - q.spread, .y = r.y + q.y - q.spread, .w = r.w + 2 * q.spread, .h = r.h + 2 * q.spread }, .{ .shadow = .{ .color = c, .radius = @max(@max(radius[0], radius[1]), @max(radius[2], radius[3])), .blur = q.blur, .hole = if (s.background_color.a < 255) r else null } }, node);
+            if (q.inset or c.a == 0 or r.w + 2 * q.spread <= 0 or r.h + 2 * q.spread <= 0) continue;
+            var most: f32 = 0;
+            for (f.radius) |x| most = @max(most, @max(x[0], x[1]));
+            if (most > 0) most = @max(0, most + q.spread);
+            try b.add(.{ .x = r.x + q.x - q.spread, .y = r.y + q.y - q.spread, .w = r.w + 2 * q.spread, .h = r.h + 2 * q.spread }, .{ .shadow = .{ .color = c, .radius = most, .blur = q.blur, .hole = if (s.background_color.a < 255) .{ .rect = r, .radius = f.radius } else null } }, node);
         }
-        if (s.background_color.a != 0) try b.add(r, .{ .fill = .{ .color = s.background_color, .radius = radii(s, r.w, r.h) } }, node);
-        if (s.background_image != .none) try b.add(r, .{ .background = try b.backgroundOf(s) }, node);
+        if (s.background_color.a != 0) {
+            const at = f.at(s.background_clip);
+            if (at[0].w > 0 and at[0].h > 0) try b.add(at[0], .{ .fill = .{ .color = s.background_color, .radius = at[1] } }, node);
+        }
+        i = s.background_layers.len;
+        while (i > 0) {
+            i -= 1;
+            try b.picture(&s.background_layers[i], f, s.color, node);
+        }
+        i = s.shadows.len;
+        while (i > 0) {
+            i -= 1;
+            const q = s.shadows[i];
+            const c = q.color orelse s.color;
+            if (!q.inset or c.a == 0) continue;
+            const in = f.at(.padding_box);
+            if (in[0].w <= 0 or in[0].h <= 0) continue;
+            const cut = try b.push(.{ .box = in[0], .radius = in[1], .round = true });
+            const blurs = [1]effects.Filter{.{ .blur = q.blur / 2 }};
+            const soft = if (q.blur > 0) try b.push(.{ .box = in[0], .filters = try b.arena.dupe(effects.Filter, &blurs) }) else null;
+            var hole = shrunk(in[0], @splat(q.spread));
+            hole.x += q.x;
+            hole.y += q.y;
+            // The blur needs paint to draw from beyond the box.
+            try b.add(grown(in[0], q.blur * 2), .{ .ring = .{ .color = c, .hole = hole, .radius = inner(in[1], @splat(q.spread)) } }, node);
+            if (soft) |o| try b.pop(o);
+            try b.pop(cut);
+        }
+    }
+
+    /// The letters inside a box, wherever they fall, as shapes.
+    fn stencils(b: *Builder, id: BoxId, x: f32, y: f32, depth: usize) Allocator.Error!void {
+        if (depth > 200) return;
+        const lines = b.t.linesOf(id);
+        for (lines) |*l| for (b.t.fragsOf(l)) |f| {
+            b.work += 1;
+            const n = b.t.get(f.box);
+            const o = b.inlineOffset(if (f.kind == .atomic) n.parent else f.box);
+            switch (f.kind) {
+                .text => if (n.style.visibility == .visible) try b.letters(n.style, f, x, y, o, Color.black, .{ 0, 0 }),
+                .atomic => try b.stencils(f.box, x + f.x + o[0], y + f.y + o[1], depth + 1),
+                .inline_box => {},
+            }
+        };
+        if (lines.len > 0) return;
+        var c = b.t.get(id).first;
+        while (c != none) : (c = b.t.get(c).next) {
+            const k = b.t.get(c);
+            if (k.kind == .text or k.kind == .column or k.inline_level) continue;
+            try b.stencils(c, x + k.x, y + k.y, depth + 1);
+        }
+    }
+
+    fn letters(b: *Builder, s: *const Style, f: box.Frag, x: f32, y: f32, o: [2]f32, c: Color, by: [2]f32) Allocator.Error!void {
+        try b.add(.{ .x = x + f.x + o[0] + by[0], .y = y + f.y + o[1] + by[1], .w = f.w, .h = f.h }, .{ .stencil = .{
+            .s = f.text,
+            .font = inline_.fontOf(s),
+            .size = s.font_size,
+            .color = c,
+            .baseline = y + f.baseline + o[1] + by[1],
+            .spacing = s.letter_spacing,
+            .space_extra = f.space_extra + s.word_spacing,
+            .generated = true,
+        } }, dom.none);
     }
 
     fn borders(b: *Builder, n: *const box.Box, s: *const Style, r: Rect) Allocator.Error!void {
@@ -223,14 +525,19 @@ const Builder = struct {
     }
 
     fn marker(b: *Builder, n: *const box.Box, x: f32, y: f32) Allocator.Error!void {
-        const s = n.style;
+        const s = n.marker_style orelse n.style;
         const f = b.fonts;
         const font = inline_.fontOf(s);
         const m = f.metrics(font, s.font_size);
         const w = f.width(font, s.font_size, n.text, 0);
         const base = y + if (n.first_baseline >= 0) n.first_baseline else m.ascent;
-        // Browsers leave about half an em between the marker and the item.
-        const at = x + n.border[3] + n.padding[3] - w - s.font_size * 0.45;
+        // Where browsers put them: a dot by the size of the font, a number a space away.
+        const symbol = switch (s.list_type) {
+            .disc, .circle, .square, .disclosure_open, .disclosure_closed => s.list_string == null,
+            else => false,
+        };
+        const gap = if (symbol) m.ascent / 2 + 7.75 + w / 2 else w + f.width(font, s.font_size, " ", 0);
+        const at = x + n.border[3] + n.padding[3] - gap;
         try b.add(.{ .x = at, .y = base - m.ascent, .w = w, .h = m.ascent + m.descent }, .{ .text = .{ .s = n.text, .font = font, .size = s.font_size, .color = s.color, .baseline = base, .generated = true } }, n.node);
     }
 
@@ -243,17 +550,71 @@ const Builder = struct {
         const n = b.t.get(id);
         if (!n.laid_out) return;
         const s = n.style;
-        const saved = .{ b.alpha, b.clip };
-        defer {
-            b.alpha = saved[0];
-            b.clip = saved[1];
+        const saved = b.clip;
+        defer b.clip = saved;
+        if (n.anonymous) return b.inOrder(id, x, y, depth);
+        if (s.opacity <= 0.001 or s.clip_hidden) return;
+        if (!s.isolates()) return b.inOrder(id, x, y, depth);
+        const r: Rect = .{ .x = x, .y = y, .w = n.w, .h = n.h };
+        const f: Frame = .{ .border = r, .widths = n.border, .padding = n.padding, .radius = radii(s, r.w, r.h) };
+        const whole = try b.push(.{
+            .box = r,
+            .radius = f.radius,
+            .shape = s.shape,
+            .matrix = if (s.transform) |t| t.matrix(x, y, r.w, r.h) else null,
+            .opacity = s.opacity,
+            .cut = s.masks.len > 0,
+            .filters = s.filters,
+            .backdrop = s.backdrop,
+            .current = s.color,
+        });
+        try b.inOrder(id, x, y, depth);
+        b.clip = saved;
+        try b.mask(s.masks, &f);
+        try b.pop(whole);
+    }
+
+    /// Cut what the current group holds so far down to its masks.
+    fn mask(b: *Builder, layers: []const css.Layer, f: *const Frame) Allocator.Error!void {
+        if (layers.len == 0) return;
+        const together = for (layers) |*l| {
+            if (l.composite != .add) break false;
+        } else true;
+        if (together) {
+            const o = try b.push(.{ .box = f.border, .meet = .keep });
+            var i = layers.len;
+            while (i > 0) {
+                i -= 1;
+                try b.picture(&layers[i], f, Color.black, dom.none);
+            }
+            return b.pop(o);
         }
-        if (!n.anonymous) {
-            if (s.opacity <= 0.001 or s.clip_hidden) return;
-            b.alpha *= s.opacity;
+        // Bottom to top, each says how it combines with those below.
+        var i = layers.len;
+        while (i > 0) {
+            i -= 1;
+            const drop = i + 1 < layers.len and (layers[i].composite == .exclude or layers[i].composite == .subtract);
+            const o = try b.push(.{ .box = f.border, .meet = if (drop) .drop else .keep });
+            try b.picture(&layers[i], f, Color.black, dom.none);
+            try b.pop(o);
         }
+    }
+
+    fn inOrder(b: *Builder, id: BoxId, x: f32, y: f32, depth: usize) Allocator.Error!void {
         try b.decorate(id, x, y);
+        const n = b.t.get(id);
+        const s = n.style;
+        const before = b.clip;
         if (!try b.enter(id, x, y)) return;
+        // Contents are cut to the curve of the corners, not only to the box.
+        const f: Frame = .{ .border = .{ .x = x, .y = y, .w = n.w, .h = n.h }, .widths = n.border, .radius = if (n.anonymous) @splat(.{ 0, 0 }) else radii(s, n.w, n.h) };
+        const in = f.at(.padding_box);
+        const cut = if (b.clip != before and n.first != none and isRound(in[1])) try b.push(.{ .box = in[0], .radius = in[1], .round = true }) else null;
+        try b.layered(id, x, y, depth);
+        if (cut) |o| try b.pop(o);
+    }
+
+    fn layered(b: *Builder, id: BoxId, x: f32, y: f32, depth: usize) Allocator.Error!void {
         var above: std.ArrayList(Positioned) = .empty;
         defer above.deinit(b.gpa);
         try b.gather(id, &above);
@@ -319,7 +680,7 @@ const Builder = struct {
     fn isUnit(b: *const Builder, id: BoxId) bool {
         const x = b.t.get(id);
         if (x.kind == .text or x.kind == .@"inline" or x.anonymous) return false;
-        return x.isFloat() or x.inline_level or x.style.clips() or x.style.opacity < 1 or x.style.clip_hidden;
+        return x.isFloat() or x.inline_level or x.style.clips() or x.style.isolates() or x.style.clip_hidden;
     }
 
     /// Paint a positioned descendant of `from`, whose corner is at (`x`, `y`).
@@ -344,6 +705,17 @@ const Builder = struct {
         const n = b.t.get(id);
         const saved = b.clip;
         defer b.clip = saved;
+        if (n.style.position == .sticky and n.parent != none) {
+            const p = b.t.get(n.parent);
+            const s = n.style;
+            const top = s.inset[0].get(p.h);
+            const bottom = s.inset[2].get(p.h);
+            if (top != null or bottom != null) {
+                const within: Rect = .{ .x = at[0] - n.x, .y = at[1] - n.y + p.border[0] + p.padding[0], .w = p.w, .h = p.h - p.border[0] - p.border[2] - p.padding[0] - p.padding[2] };
+                try b.clips.append(b.gpa, .{ .parent = b.clip, .rect = .{ .x = -1e7, .y = -1e7, .w = 2e7, .h = 2e7 }, .sticky = .{ .top = top, .bottom = bottom, .box = .{ .x = at[0], .y = at[1], .w = n.w, .h = n.h }, .within = within } });
+                b.clip = @intCast(b.clips.items.len - 1);
+            }
+        }
         if (n.style.position == .fixed) {
             try b.clips.append(b.gpa, .{ .parent = 0, .rect = .{ .x = -1e7, .y = -1e7, .w = 2e7, .h = 2e7 }, .fixed = true });
             b.clip = @intCast(b.clips.items.len - 1);
@@ -388,7 +760,13 @@ const Builder = struct {
         const n = b.t.get(id);
         if (n.kind == .replaced) return b.replaced(id, x, y);
         const lines = b.t.linesOf(id);
-        for (lines, 0..) |*l, i| try b.line(l, x, y, depth, i + 1 == lines.len);
+        const s = n.style;
+        const edge: ?f32 = if (!n.anonymous and s.ellipsis and s.overflow_x != .visible) n.w - n.border[1] - n.padding[1] else null;
+        for (lines, 0..) |*l, i| {
+            const right = l.x + l.w;
+            const short = if (edge) |e| right > e + 0.5 else false;
+            if (short or l.cut) try b.shortened(l, n, if (short) edge.? else n.w - n.border[1] - n.padding[1], x, y, depth, i + 1 == lines.len) else try b.line(l, b.t.fragsOf(l), x, y, depth, i + 1 == lines.len);
+        }
         if (lines.len > 0) return;
         var c = n.first;
         while (c != none) : (c = b.t.get(c).next) {
@@ -414,8 +792,47 @@ const Builder = struct {
         return out;
     }
 
-    fn line(b: *Builder, l: *const box.Line, x: f32, y: f32, depth: usize, last: bool) Allocator.Error!void {
-        const frags = b.t.fragsOf(l);
+    /// A line that ends in an ellipsis, cut to end before `edge`.
+    fn shortened(b: *Builder, l: *const box.Line, n: *const box.Box, edge: f32, x: f32, y: f32, depth: usize, last: bool) Allocator.Error!void {
+        const s = n.style;
+        const font = inline_.fontOf(s);
+        const dots = "\u{2026}";
+        const w = b.fonts.width(font, s.font_size, dots, 0);
+        const room = edge - w;
+        var kept: std.ArrayList(box.Frag) = .empty;
+        defer kept.deinit(b.gpa);
+        var end = l.x;
+        for (b.t.fragsOf(l)) |f_in| {
+            var f = f_in;
+            if (f.kind == .inline_box) {
+                f.w = @min(f.w, edge - f.x);
+                if (f.w > 0) try kept.append(b.gpa, f);
+                continue;
+            }
+            if (f.x + f.w > room) {
+                if (f.kind == .atomic or f.x >= room) continue;
+                const t = b.t.get(f.box).style;
+                var it = text.Iterator.init(b.fonts, inline_.fontOf(t), t.font_size, f.text, t.letter_spacing);
+                var fits: usize = 0;
+                var wide: f32 = 0;
+                while (it.next()) |g| {
+                    if (f.x + it.x > room) break;
+                    fits = it.utf8.i;
+                    if (g.cp != ' ') wide = it.x;
+                }
+                f.text = std.mem.trimEnd(u8, f.text[0..fits], " ");
+                f.w = wide;
+                if (f.text.len == 0) continue;
+            }
+            end = @max(end, f.x + f.w);
+            try kept.append(b.gpa, f);
+        }
+        try b.line(l, kept.items, x, y, depth, last);
+        const m = b.fonts.metrics(font, s.font_size);
+        if (s.visibility == .visible) try b.add(.{ .x = x + end, .y = y + l.baseline - m.ascent, .w = w, .h = m.ascent + m.descent }, .{ .text = .{ .s = dots, .font = font, .size = s.font_size, .color = s.color, .baseline = y + l.baseline, .generated = true } }, n.node);
+    }
+
+    fn line(b: *Builder, l: *const box.Line, frags: []const box.Frag, x: f32, y: f32, depth: usize, last: bool) Allocator.Error!void {
         var last_text: ?usize = null;
         for (frags) |f| {
             b.work += 1;
@@ -431,7 +848,19 @@ const Builder = struct {
                     if (s.visibility != .visible) continue;
                     const o = b.inlineOffset(f.box);
                     const r: Rect = .{ .x = x + f.x + o[0], .y = y + f.y + o[1], .w = f.w, .h = f.h };
-                    try b.boxPaint(s, r, n.node);
+                    const frame: Frame = .{ .border = r, .widths = n.border, .padding = n.padding, .radius = radii(s, r.w, r.h) };
+                    if (s.background_clip == .text and (s.background_color.a != 0 or s.background_layers.len > 0)) {
+                        const whole = try b.push(.{ .box = r, .cut = true });
+                        try b.boxPaint(s, &frame, n.node);
+                        const letters_ = try b.push(.{ .box = r, .meet = .keep });
+                        for (frags) |k| {
+                            if (k.kind != .text or !b.isWithin(k.box, f.box)) continue;
+                            const i = b.t.get(k.box);
+                            if (i.style.visibility == .visible) try b.letters(i.style, k, x, y, b.inlineOffset(k.box), Color.black, .{ 0, 0 });
+                        }
+                        try b.pop(letters_);
+                        try b.pop(whole);
+                    } else try b.boxPaint(s, &frame, n.node);
                     var edge = n.*;
                     if (!f.starts) edge.border[3] = 0;
                     if (!f.ends) edge.border[1] = 0;
@@ -447,6 +876,17 @@ const Builder = struct {
                     const p = b.t.get(n.parent);
                     if (p.kind == .@"inline") b.alpha *= p.style.opacity;
                     if (b.alpha <= 0.001 or (p.kind == .@"inline" and p.style.clip_hidden)) continue;
+                    var q = s.text_shadows.len;
+                    while (q > 0) {
+                        q -= 1;
+                        const d = s.text_shadows[q];
+                        const c = d.color orelse s.color;
+                        if (c.a == 0) continue;
+                        const blurs = [1]effects.Filter{.{ .blur = d.blur / 2 }};
+                        const soft = if (d.blur > 0) try b.push(.{ .box = .{ .x = x + f.x, .y = y + f.y, .w = f.w, .h = f.h }, .filters = try b.arena.dupe(effects.Filter, &blurs) }) else null;
+                        try b.letters(s, f, x, y, o, c, .{ d.x, d.y });
+                        if (soft) |g| try b.pop(g);
+                    }
                     last_text = b.items.items.len;
                     try b.add(.{ .x = x + f.x + o[0], .y = y + f.y + o[1], .w = f.w, .h = f.h }, .{ .text = .{
                         .s = f.text,
@@ -469,6 +909,17 @@ const Builder = struct {
             t.ends_line = l.hard;
             t.ends_block = last;
         }
+    }
+
+    fn isWithin(b: *Builder, id: BoxId, outer: BoxId) bool {
+        var p = id;
+        while (p != none) : (p = b.t.get(p).parent) {
+            b.work += 1;
+            if (p == outer) return true;
+            const k = b.t.get(p).kind;
+            if (k != .@"inline" and k != .text) return false;
+        }
+        return false;
     }
 
     fn replaced(b: *Builder, id: BoxId, x: f32, y: f32) Allocator.Error!void {
@@ -504,9 +955,24 @@ const Builder = struct {
             defer b.clip = saved;
             return b.add(r, .{ .text = .{ .s = n.text, .font = font, .size = size, .color = s.color, .baseline = r.y + m.ascent, .generated = true } }, n.node);
         }
-        try b.add(r, .{ .image = .{ .node = n.node, .fit = n.style.object_fit, .radius = radii(n.style, r.w, r.h) } }, n.node);
+        try b.add(r, .{ .image = .{ .node = n.node, .fit = n.style.object_fit, .radius = inner(radii(n.style, n.w, n.h), .{ n.border[0] + n.padding[0], n.border[1] + n.padding[1], n.border[2] + n.padding[2], n.border[3] + n.padding[3] }) } }, n.node);
     }
 };
+
+/// The upright box around `r` once `m` has moved it.
+pub fn mapped(m: effects.Matrix, r: Rect) Rect {
+    if (r.w <= 0 or r.h <= 0) return .{};
+    var lo: [2]f32 = @splat(std.math.inf(f32));
+    var hi: [2]f32 = @splat(-std.math.inf(f32));
+    for ([4][2]f32{ .{ r.x, r.y }, .{ r.x + r.w, r.y }, .{ r.x, r.y + r.h }, .{ r.x + r.w, r.y + r.h } }) |c| {
+        const p = effects.point(m, c[0], c[1]);
+        for (0..2) |i| {
+            lo[i] = @min(lo[i], values.limit(p[i]));
+            hi[i] = @max(hi[i], values.limit(p[i]));
+        }
+    }
+    return .{ .x = lo[0], .y = lo[1], .w = hi[0] - lo[0], .h = hi[1] - lo[1] };
+}
 
 /// How far `position: relative` and `translate()` move a box from where layout put it.
 pub fn offsetOf(x: *const box.Box, parent: *const box.Box) [2]f32 {
@@ -524,6 +990,8 @@ pub fn build(arena: Allocator, gpa: Allocator, t: *const box.Tree, doc: *const d
     var b: Builder = .{ .arena = arena, .gpa = gpa, .t = t, .doc = doc, .fonts = fonts };
     defer b.items.deinit(gpa);
     defer b.clips.deinit(gpa);
+    defer b.groups.deinit(gpa);
+    try b.groups.append(gpa, .{});
     try b.clips.append(gpa, .{ .rect = .{ .x = 0, .y = 0, .w = 1e7, .h = 1e7 } });
 
     // The background of `html`, or else of `body`, covers the whole page.
@@ -533,9 +1001,16 @@ pub fn build(arena: Allocator, gpa: Allocator, t: *const box.Tree, doc: *const d
             if (n.node != dom.none and !n.anonymous and n.kind != .text and doc.isHtml(n.node, tag)) break i;
         } else continue;
         const s = t.boxes.items[id].style;
-        if (s.background_color.a == 0 and s.background_image == .none) continue;
+        if (s.background_color.a == 0 and s.background_layers.len == 0) continue;
         list.canvas = s.background_color;
-        if (s.background_image != .none) list.canvas_image = try b.backgroundOf(s);
+        const images = try arena.alloc(*const Background, s.background_layers.len);
+        for (images, 0..) |*o, i| {
+            const g = try arena.create(Background);
+            // The renderer fits it to the page, whose size is not known yet.
+            g.* = .{ .layer = s.background_layers[images.len - 1 - i], .origin = .{}, .current = s.color };
+            o.* = g;
+        }
+        list.canvas_images = images;
         b.canvas_from = t.boxes.items[id].node;
         break;
     }
@@ -543,6 +1018,7 @@ pub fn build(arena: Allocator, gpa: Allocator, t: *const box.Tree, doc: *const d
     try b.context(t.root, 0, 0, 0);
     list.items = try arena.dupe(Item, b.items.items);
     list.clips = try arena.dupe(Clip, b.clips.items);
+    list.groups = try arena.dupe(Group, b.groups.items);
     list.width = @max(width, @ceil(b.right - 0.01));
     list.height = @max(t.get(t.root).h, @ceil(b.bottom - 0.01));
     return list;

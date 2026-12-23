@@ -14,8 +14,14 @@ compares pixels exactly. Neither side makes the picture the other is checked wit
 programs are therefore library code that both run.
 
 **Decorations are the compositor's.** The protocol gives a client no way to move or resize its
-window, and a client that drew its own title bar could draw a false one. There is no close
-button: zwp has no event to ask a client to close, and cutting its connection would lose its work.
+window, and a client that drew its own title bar could draw a false one.
+
+**Closing asks; ending is the user's act.** A client may have work to save, so the close button
+only asks. The answer separates a client that is asking about that work from one that hangs: only
+the latter is offered up to be ended by a click. A client that answers and then stays would
+otherwise be impossible to close, so holding the button ends it; three seconds, with a warning,
+is hard to do by accident. zcomp closes the connection and does not kill the process: it knows only
+a pid from connect time, which may name another process by now.
 
 **A new window does not take the focus from another client.** Otherwise a background program could
 open a window under someone's typing and read a password. Launching from a panel needs an explicit

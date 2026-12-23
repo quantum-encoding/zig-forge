@@ -1,944 +1,559 @@
-//! ztail - Output the last part of files
-//!
-//! Compatible with GNU tail:
-//! - -n, --lines=NUM: print last NUM lines (default 10)
-//! - -c, --bytes=NUM: print last NUM bytes
-//! - -f, --follow: output appended data as file grows
-//! - -F: like --follow=name --retry
-//! - -s, --sleep-interval=N: sleep N seconds between iterations (default 1.0)
-//! - --pid=PID: terminate after process PID dies
-//! - -q, --quiet: never print headers
-//! - -v, --verbose: always print headers
+//! ztail - print the last part of files, and what is added to them, as GNU tail does.
 
 const std = @import("std");
-const cstat = @import("cstat");
-const builtin = @import("builtin");
-const libc = std.c;
+const core = @import("core");
+const sys = core.sys;
+const text = core.text;
 
-// Cross-platform Stat structure
-const Stat = cstat.Stat;
+pub const std_options = core.std_options;
 
-// External libc declarations
-const stat = cstat.stat;
-const fstat = cstat.fstat;
-extern "c" fn pread(fd: c_int, buf: [*]u8, count: usize, offset: i64) isize;
-extern "c" fn kill(pid: c_int, sig: c_int) c_int;
-extern "c" fn nanosleep(req: *const libc.timespec, rem: ?*libc.timespec) c_int;
-extern "c" fn strerror(errnum: c_int) [*:0]const u8;
+const help =
+    \\Usage: ztail [OPTION]... [FILE]...
+    \\Print the last 10 lines of each FILE to standard output.
+    \\With more than one FILE, precede each with a header giving the file name.
+    \\
+    \\With no FILE, or when FILE is -, read standard input.
+    \\
+    \\  -c, --bytes=[+]NUM       output the last NUM bytes; or use -c +NUM to output
+    \\                             starting with byte NUM of each file
+    \\  -f, --follow[={name|descriptor}]  output appended data as the file grows;
+    \\                             an absent argument means 'descriptor'
+    \\  -F                       same as --follow=name --retry
+    \\  -n, --lines=[+]NUM       output the last NUM lines, instead of the last 10;
+    \\                             or use -n +NUM to skip NUM-1 lines at the start
+    \\      --max-unchanged-stats=N  with --follow=name, look for a new FILE of the
+    \\                             name after N (default 5) rounds without change
+    \\      --pid=PID            with -f, terminate after process PID dies; can be
+    \\                             repeated to watch several processes
+    \\  -q, --quiet, --silent    never output headers giving file names
+    \\      --retry              keep trying to open a file if it is inaccessible
+    \\  -s, --sleep-interval=N   with -f, look for changes every N seconds (0.1)
+    \\  -v, --verbose            always output headers giving file names
+    \\  -z, --zero-terminated    lines end with NUL, not newline
+    \\      --help               display this help and exit
+    \\      --version            output version information and exit
+    \\
+    \\NUM may have a multiplier suffix: b 512, kB 1000, K 1024, MB 1000*1000,
+    \\M 1024*1024, and so on for G, T, P, E, Z, Y, R, Q. KiB=K, MiB=M, and so on.
+    \\
+    \\With --follow (-f), tail follows the file itself, even if it is renamed. Use
+    \\--follow=name to follow whatever file has the name, as when logs are rotated.
+    \\
+;
 
-/// Current thread's errno value (set by the most recent failed libc call).
-fn currentErrno() c_int {
-    return std.c._errno().*;
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "ztail", help, run);
 }
 
-/// A NUL-terminated strerror string for the current errno.
-fn errnoString() []const u8 {
-    return std.mem.span(strerror(currentErrno()));
-}
-
-// File-type bits (portable subset of <sys/stat.h>).
-const S_IFMT: u32 = 0o170000;
-const S_IFDIR: u32 = 0o040000;
-
-fn isDirMode(mode: anytype) bool {
-    return (@as(u32, mode) & S_IFMT) == S_IFDIR;
-}
-
-const O_FLAGS = libc.O{ .ACCMODE = .RDONLY, .CLOEXEC = true };
-
-const FollowMode = enum {
-    none,
-    descriptor, // -f: follow by file descriptor (doesn't reopen on rename)
-    name, // --follow=name: follow by name (reopens on rename/rotation)
+const O = enum { bytes, follow, F, lines, unchanged, pid, quiet, retry, interval, verbose, zero, digit, ignored, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .bytes, .s = 'c', .l = "bytes", .arg = .required },
+    .{ .id = .follow, .s = 'f' },
+    .{ .id = .follow, .l = "follow", .arg = .optional },
+    .{ .id = .F, .s = 'F' },
+    .{ .id = .lines, .s = 'n', .l = "lines", .arg = .required },
+    .{ .id = .unchanged, .l = "max-unchanged-stats", .arg = .required },
+    .{ .id = .ignored, .l = "-disable-inotify" },
+    .{ .id = .pid, .l = "pid", .arg = .required },
+    .{ .id = .quiet, .s = 'q', .l = "quiet" },
+    .{ .id = .quiet, .l = "silent" },
+    .{ .id = .retry, .l = "retry" },
+    .{ .id = .interval, .s = 's', .l = "sleep-interval", .arg = .required },
+    .{ .id = .verbose, .s = 'v', .l = "verbose" },
+    .{ .id = .zero, .s = 'z', .l = "zero-terminated" },
+    .{ .id = .help, .l = "help" },
+    .{ .id = .version, .l = "version" },
+} ++ digits: {
+    var d: [10]P.Opt = undefined;
+    for (&d, "0123456789") |*o, c| o.* = .{ .id = .digit, .s = c };
+    break :digits d;
 };
 
-const Config = struct {
-    lines: ?u64 = 10,
-    bytes: ?u64 = null,
-    quiet: bool = false,
-    verbose: bool = false,
-    follow: FollowMode = .none,
-    retry: bool = false, // Keep trying to open if file doesn't exist
-    sleep_interval: f64 = 1.0, // Seconds between checks in follow mode
-    pid: ?i32 = null, // Terminate when this PID dies
-    from_start_lines: bool = false, // +N means start from line N
-    from_start_bytes: bool = false, // +N means start from byte N
-    files: std.ArrayListUnmanaged([]const u8) = .empty,
+const What = struct {
+    in_bytes: bool = false,
+    n: u64 = 10,
+    /// `n` counts from the start: print what comes after that many.
+    from_start: bool = false,
 
-    fn deinit(self: *Config, allocator: std.mem.Allocator) void {
-        for (self.files.items) |item| {
-            allocator.free(item);
-        }
-        self.files.deinit(allocator);
-    }
-};
-
-fn writeStdout(data: []const u8) void {
-    putStdout(data);
-}
-
-fn writeStderr(data: []const u8) void {
-    _ = libc.write(libc.STDERR_FILENO, data.ptr, data.len);
-}
-
-fn printFmt(comptime fmt: []const u8, args: anytype) void {
-    var buf: [1024]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-    writeStdout(msg);
-}
-
-fn printErrFmt(comptime fmt: []const u8, args: anytype) void {
-    var buf: [256]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-    writeStderr(msg);
-}
-
-/// Emit a `==> FILE <==` header. GNU prints a blank line before every header
-/// except the first one actually written, and labels stdin "standard input".
-fn emitHeader(path: []const u8, header_printed: *bool) void {
-    if (header_printed.*) writeStdout("\n");
-    if (std.mem.eql(u8, path, "-")) {
-        printFmt("==> standard input <==\n", .{});
-    } else {
-        printFmt("==> {s} <==\n", .{path});
-    }
-    header_printed.* = true;
-}
-
-fn tailFile(allocator: std.mem.Allocator, path: []const u8, config: *const Config, print_header: bool, header_printed: *bool) !void {
-    if (std.mem.eql(u8, path, "-")) {
-        // stdin always "opens" successfully, so its header is emitted up front.
-        if (print_header) emitHeader(path, header_printed);
-        try tailStdin(allocator, config);
-        return;
-    }
-
-    // Get file size
-    const path_z = try allocator.dupeSentinel(u8, path, 0);
-    defer allocator.free(path_z);
-
-    var stat_buf: Stat = undefined;
-    const stat_result = stat(path_z.ptr, &stat_buf);
-    if (stat_result != 0) {
-        // GNU prints no header for a file it cannot open, and reports the real
-        // errno string ("No such file or directory", "Permission denied", ...).
-        printErrFmt("ztail: cannot open '{s}' for reading: {s}\n", .{ path, errnoString() });
-        return error.FileNotFound;
-    }
-
-    // A directory stats fine but cannot be tailed. GNU still prints the header
-    // (the file "opened"), then an "Is a directory" error, and exits 1.
-    if (isDirMode(stat_buf.mode)) {
-        if (print_header) emitHeader(path, header_printed);
-        printErrFmt("ztail: error reading '{s}': Is a directory\n", .{path});
-        return error.IsDir;
-    }
-
-    const file_size: u64 = @intCast(stat_buf.size);
-
-    const fd = libc.open(path_z.ptr, O_FLAGS, @as(libc.mode_t, 0));
-    if (fd < 0) {
-        printErrFmt("ztail: cannot open '{s}' for reading: {s}\n", .{ path, errnoString() });
-        return error.OpenError;
-    }
-    defer _ = libc.close(fd);
-
-    // Header is emitted only after a successful open of a regular file.
-    if (print_header) emitHeader(path, header_printed);
-
-    if (config.bytes) |num_bytes| {
-        var start_pos: u64 = undefined;
-
-        if (config.from_start_bytes) {
-            // +N: start from byte N (1-indexed)
-            start_pos = if (num_bytes > 0) num_bytes - 1 else 0;
-            if (start_pos > file_size) start_pos = file_size;
-        } else {
-            // -N: last N bytes
-            start_pos = if (num_bytes >= file_size) 0 else file_size - num_bytes;
-        }
-
-        var buf: [8192]u8 = undefined;
-
-        // Read from start_pos using positional read
-        var pos: u64 = start_pos;
-        while (pos < file_size) {
-            const to_read = @min(file_size - pos, buf.len);
-            const bytes_read = pread(fd, &buf, to_read, @intCast(pos));
-            if (bytes_read <= 0) break;
-            writeStdout(buf[0..@intCast(bytes_read)]);
-            pos += @intCast(bytes_read);
-        }
-    } else if (config.lines) |num_lines| {
-        if (config.from_start_lines) {
-            // +N: start from line N (1-indexed)
-            // Read forward, skip first N-1 lines, output the rest
-            var buf: [8192]u8 = undefined;
-            var lines_skipped: u64 = 0;
-            const lines_to_skip = if (num_lines > 0) num_lines - 1 else 0;
-            var pos: u64 = 0;
-
-            // Skip first N-1 lines
-            while (lines_skipped < lines_to_skip and pos < file_size) {
-                const to_read = @min(file_size - pos, buf.len);
-                const bytes_read = pread(fd, &buf, to_read, @intCast(pos));
-                if (bytes_read <= 0) break;
-
-                const read_count: usize = @intCast(bytes_read);
-                for (buf[0..read_count], 0..) |byte, idx| {
-                    if (byte == '\n') {
-                        lines_skipped += 1;
-                        if (lines_skipped >= lines_to_skip) {
-                            pos += idx + 1;
-                            break;
-                        }
-                    }
-                } else {
-                    pos += read_count;
-                }
-            }
-
-            // Output from current position to end
-            while (pos < file_size) {
-                const to_read = @min(file_size - pos, buf.len);
-                const bytes_read = pread(fd, &buf, to_read, @intCast(pos));
-                if (bytes_read <= 0) break;
-                writeStdout(buf[0..@intCast(bytes_read)]);
-                pos += @intCast(bytes_read);
-            }
-        } else {
-            // -N: last N lines
-            // Strategy: read backwards in chunks to find line positions
-            const chunk_size: u64 = 8192;
-            var line_positions: std.ArrayListUnmanaged(u64) = .empty;
-            defer line_positions.deinit(allocator);
-
-            // Add end of file as implicit line ending
-            try line_positions.append(allocator, file_size);
-
-            var search_pos: u64 = file_size;
-            var buf: [8192]u8 = undefined;
-
-            // Search backwards for newlines
-            outer: while (search_pos > 0 and line_positions.items.len <= num_lines) {
-                const read_size = @min(search_pos, chunk_size);
-                const read_start = search_pos - read_size;
-
-                const bytes_read = pread(fd, &buf, read_size, @intCast(read_start));
-                if (bytes_read <= 0) break;
-
-                const read_count: usize = @intCast(bytes_read);
-
-                // Scan backwards through buffer
-                var i: usize = read_count;
-                while (i > 0) {
-                    i -= 1;
-                    if (buf[i] == '\n') {
-                        const line_pos = read_start + i + 1;
-                        if (line_pos < file_size) {
-                            try line_positions.append(allocator, line_pos);
-                            if (line_positions.items.len > num_lines) break :outer;
-                        }
-                    }
-                }
-
-                search_pos = read_start;
-            }
-
-            // Determine start position
-            // line_positions[0] = file_size, [1] = start of last line, [2] = start of 2nd-to-last, etc.
-            const start_pos = if (line_positions.items.len > num_lines)
-                line_positions.items[num_lines]
-            else if (search_pos == 0)
-                0
-            else
-                line_positions.items[line_positions.items.len - 1];
-
-            // Read and output from start_pos
-            var pos: u64 = start_pos;
-            while (pos < file_size) {
-                const to_read = @min(file_size - pos, buf.len);
-                const bytes_read = pread(fd, &buf, to_read, @intCast(pos));
-                if (bytes_read <= 0) break;
-                writeStdout(buf[0..@intCast(bytes_read)]);
-                pos += @intCast(bytes_read);
-            }
-        }
-    }
-}
-
-fn tailStdin(allocator: std.mem.Allocator, config: *const Config) !void {
-    // For stdin, we need to buffer everything since we can't seek
-    var content: std.ArrayListUnmanaged(u8) = .empty;
-    defer content.deinit(allocator);
-
-    var buf: [8192]u8 = undefined;
-    while (true) {
-        const bytes_read = libc.read(libc.STDIN_FILENO, &buf, buf.len);
-        if (bytes_read <= 0) break;
-        try content.appendSlice(allocator, buf[0..@intCast(bytes_read)]);
-    }
-
-    const data = content.items;
-
-    if (config.bytes) |num_bytes| {
-        if (config.from_start_bytes) {
-            // +N: start from byte N (1-indexed)
-            const start = if (num_bytes > 0) @min(num_bytes - 1, data.len) else 0;
-            writeStdout(data[@intCast(start)..]);
-        } else {
-            const start = if (num_bytes >= data.len) 0 else data.len - @as(usize, @intCast(num_bytes));
-            writeStdout(data[start..]);
-        }
-    } else if (config.lines) |num_lines| {
-        if (config.from_start_lines) {
-            // +N: start from line N (1-indexed), skip first N-1 lines
-            var lines_skipped: u64 = 0;
-            const lines_to_skip = if (num_lines > 0) num_lines - 1 else 0;
-            var pos: usize = 0;
-
-            while (pos < data.len and lines_skipped < lines_to_skip) {
-                if (data[pos] == '\n') {
-                    lines_skipped += 1;
-                }
-                pos += 1;
-            }
-            writeStdout(data[pos..]);
-        } else {
-            // Find last N newlines
-            var line_count: u64 = 0;
-            // Skip trailing newline (same as file-based path)
-            var pos: usize = data.len;
-            if (pos > 0 and data[pos - 1] == '\n') {
-                pos -= 1;
-            }
-
-            while (pos > 0 and line_count < num_lines) {
-                pos -= 1;
-                if (data[pos] == '\n') {
-                    line_count += 1;
-                }
-            }
-
-            // Adjust if we found enough lines
-            if (line_count >= num_lines and pos > 0) {
-                pos += 1; // Move past the newline
-            } else if (line_count < num_lines) {
-                pos = 0;
-            }
-
-            writeStdout(data[pos..]);
-        }
-    }
-}
-
-/// FileState tracks the state of a file being followed
-const FileState = struct {
-    path: []const u8,
-    fd: c_int = -1,
-    inode: u64 = 0,
-    dev: u64 = 0,
-    pos: i64 = 0, // i64 for pread offset
-    ignore: bool = false,
-
-    fn close(self: *FileState) void {
-        if (self.fd >= 0) {
-            _ = libc.close(self.fd);
-            self.fd = -1;
-        }
+    fn set(w: *What, v: []const u8, in_bytes: bool) void {
+        w.in_bytes = in_bytes;
+        w.from_start = v.len > 0 and v[0] == '+';
+        const s = if (v.len > 0 and v[0] == '-') v[1..] else v;
+        w.n = if (in_bytes) text.amount(s, "bytes") else text.amount(s, "lines");
     }
 };
 
-/// Check if a PID is still alive
-fn isPidAlive(pid: i32) bool {
-    // Signal 0 tests for PID existence without sending a real signal
-    const result = kill(@intCast(pid), 0);
-    if (result == 0) return true;
-    // Check if errno is ESRCH (no such process)
-    const err = std.c.errno(result);
-    return err != .SRCH;
-}
+var what: What = .{};
+var delim: u8 = '\n';
+var follow = false;
+var by_name = false;
+var retry = false;
+var headers = false;
+var buf: [131072]u8 = undefined;
 
-fn doSleep(sleep_ns: u64) void {
-    const secs: i64 = @intCast(sleep_ns / 1_000_000_000);
-    const nsecs: i64 = @intCast(sleep_ns % 1_000_000_000);
-    var ts = libc.timespec{ .sec = secs, .nsec = nsecs };
-    _ = nanosleep(&ts, null);
-}
-
-/// Follow files for new content using polling (cross-platform)
-fn followFiles(allocator: std.mem.Allocator, config: *const Config, file_states: []FileState) !void {
-    const sleep_ns: u64 = @intFromFloat(config.sleep_interval * 1_000_000_000);
-    var last_printed_idx: ?usize = null;
-
-    while (true) {
-        // Check if PID died
-        if (config.pid) |pid| {
-            if (!isPidAlive(pid)) {
-                break;
-            }
-        }
-
-        // Check each file for new content
-        for (file_states, 0..) |*state, idx| {
-            if (state.ignore or std.mem.eql(u8, state.path, "-")) continue;
-
-            // Try to reopen if needed (for follow by name or retry)
-            if (state.fd < 0) {
-                if (config.follow == .name or config.retry) {
-                    const path_z = allocator.dupeSentinel(u8, state.path, 0) catch continue;
-                    defer allocator.free(path_z);
-
-                    const fd = libc.open(path_z.ptr, O_FLAGS, @as(libc.mode_t, 0));
-                    if (fd >= 0) {
-                        state.fd = fd;
-                        state.pos = 0;
-
-                        // Get new inode. Only trust the buffer if stat
-                        // succeeded — if the file was unlinked between open()
-                        // and here (log rotation race), stat_buf2 is undefined
-                        // and reading it would corrupt inode-change detection.
-                        var stat_buf2: Stat = undefined;
-                        if (stat(path_z.ptr, &stat_buf2) == 0) {
-                            state.inode = stat_buf2.ino;
-                            state.dev = @intCast(stat_buf2.dev);
-                        }
-
-                        // Print header if multiple files
-                        if (file_states.len > 1 and !config.quiet) {
-                            if (last_printed_idx != idx) {
-                                printFmt("\n==> {s} <==\n", .{state.path});
-                                last_printed_idx = idx;
-                            }
-                        }
-                    }
-                }
-                continue;
-            }
-
-            // Check if file was replaced (different inode) for follow by name
-            if (config.follow == .name) {
-                const path_z = allocator.dupeSentinel(u8, state.path, 0) catch continue;
-                defer allocator.free(path_z);
-
-                var stat_buf: Stat = undefined;
-                const stat_result = stat(path_z.ptr, &stat_buf);
-                if (stat_result == 0) {
-                    if (stat_buf.ino != state.inode) {
-                        // File was replaced, reopen
-                        state.close();
-                        const fd = libc.open(path_z.ptr, O_FLAGS, @as(libc.mode_t, 0));
-                        if (fd >= 0) {
-                            state.fd = fd;
-                            state.pos = 0;
-                            state.inode = stat_buf.ino;
-                            state.dev = @intCast(stat_buf.dev);
-
-                            if (file_states.len > 1 and !config.quiet) {
-                                printFmt("\n==> {s} <==\n", .{state.path});
-                                last_printed_idx = idx;
-                            }
-                        }
-                    }
-                } else if (config.retry) {
-                    // File deleted, close and wait for it to reappear
-                    state.close();
-                    continue;
-                }
-            }
-
-            // Read new content
-            var buf: [8192]u8 = undefined;
-            while (true) {
-                const n = pread(state.fd, &buf, buf.len, state.pos);
-                if (n <= 0) break;
-
-                // Print header if switching files
-                if (file_states.len > 1 and !config.quiet and last_printed_idx != idx) {
-                    printFmt("\n==> {s} <==\n", .{state.path});
-                    last_printed_idx = idx;
-                }
-
-                writeStdout(buf[0..@intCast(n)]);
-                state.pos += n;
-            }
-        }
-
-        // Sleep before next iteration
-        doSleep(sleep_ns);
-    }
-}
-
-const ParsedNumber = struct {
-    value: u64,
-    from_start: bool, // +N means start from position N
-};
-
-fn parseNumber(s: []const u8) ?ParsedNumber {
-    if (s.len == 0) return null;
-
-    var val: u64 = 0;
-    var multiplier: u64 = 1;
-    var num_str = s;
-    var from_start = false;
-
-    // Check for leading + (from start) or - (from end, same as no prefix)
-    if (num_str[0] == '+') {
-        from_start = true;
-        num_str = num_str[1..];
-        if (num_str.len == 0) return null;
-    } else if (num_str[0] == '-') {
-        num_str = num_str[1..];
-        if (num_str.len == 0) return null;
-    }
-
-    if (num_str.len > 0) {
-        const last = num_str[num_str.len - 1];
-        switch (last) {
-            'k', 'K' => {
-                multiplier = 1024;
-                num_str = num_str[0 .. num_str.len - 1];
-            },
-            'm', 'M' => {
-                multiplier = 1024 * 1024;
-                num_str = num_str[0 .. num_str.len - 1];
-            },
-            'g', 'G' => {
-                multiplier = 1024 * 1024 * 1024;
-                num_str = num_str[0 .. num_str.len - 1];
-            },
-            else => {},
-        }
-    }
-
-    // A bare suffix ("k", "+M", ...) with no digits is not a valid number.
-    if (num_str.len == 0) return null;
-
-    // Accumulate with overflow detection. GNU tail clamps an out-of-range
-    // -n/-c count to the maximum (printing the whole file) rather than
-    // erroring, so we saturate to maxInt(u64) instead of returning null.
-    // Every character is still validated as a digit so trailing garbage
-    // ("999...9x") is correctly rejected.
-    var overflow = false;
-    for (num_str) |ch| {
-        if (ch < '0' or ch > '9') return null;
-        if (!overflow) {
-            const mul = @mulWithOverflow(val, 10);
-            const add = @addWithOverflow(mul[0], @as(u64, ch - '0'));
-            if (mul[1] != 0 or add[1] != 0) {
-                overflow = true;
-            } else {
-                val = add[0];
-            }
-        }
-    }
-
-    if (overflow) return .{ .value = std.math.maxInt(u64), .from_start = from_start };
-    const scaled = @mulWithOverflow(val, multiplier);
-    const final_val = if (scaled[1] != 0) std.math.maxInt(u64) else scaled[0];
-    return .{ .value = final_val, .from_start = from_start };
-}
-
-fn parseFloat(s: []const u8) ?f64 {
-    // GNU rejects an empty sleep interval and negative intervals; a leading
-    // '-' is caught below (it is neither a digit nor '.'). An empty string
-    // must not silently become 0.0 (which would busy-spin doSleep(0)).
-    if (s.len == 0) return null;
-
-    var result: f64 = 0;
-    var decimal_place: f64 = 0;
-    var seen_dot = false;
-
-    for (s) |ch| {
-        if (ch == '.') {
-            if (seen_dot) return null;
-            seen_dot = true;
-            decimal_place = 0.1;
-        } else if (ch >= '0' and ch <= '9') {
-            if (seen_dot) {
-                result += @as(f64, @floatFromInt(ch - '0')) * decimal_place;
-                decimal_place *= 0.1;
-            } else {
-                result = result * 10 + @as(f64, @floatFromInt(ch - '0'));
-            }
-        } else {
-            return null;
-        }
-    }
-    return result;
-}
-
-const PidResult = union(enum) {
-    ok: i32,
-    invalid, // non-numeric / negative / empty
-    overflow, // exceeds pid_t (i32) range
-};
-
-/// Parse a --pid value the way GNU tail does: reject non-numeric and negative
-/// values ("invalid PID: 'X'") and report out-of-range values distinctly
-/// ("... : Value too large to be stored in data type"). GNU stores the PID in
-/// a pid_t (i32 here), so anything above maxInt(i32) overflows.
-fn parsePid(s: []const u8) PidResult {
-    if (s.len == 0) return .invalid;
-
-    var start: usize = 0;
-    if (s[0] == '+') start = 1;
-    if (start >= s.len) return .invalid;
-
-    var val: i64 = 0;
-    for (s[start..]) |ch| {
-        if (ch < '0' or ch > '9') return .invalid;
-        val = val * 10 + @as(i64, ch - '0');
-        if (val > std.math.maxInt(i32)) return .overflow;
-    }
-    return .{ .ok = @intCast(val) };
-}
-
-/// Apply a --lines / -n value, matching GNU's error + exit(1) on garbage.
-fn applyLines(config: *Config, s: []const u8) void {
-    if (parseNumber(s)) |parsed| {
-        config.lines = parsed.value;
-        config.from_start_lines = parsed.from_start;
-        config.bytes = null;
-    } else {
-        printErrFmt("ztail: invalid number of lines: '{s}'\n", .{s});
-        std.process.exit(1);
-    }
-}
-
-/// Apply a --bytes / -c value, matching GNU's error + exit(1) on garbage.
-fn applyBytes(config: *Config, s: []const u8) void {
-    if (parseNumber(s)) |parsed| {
-        config.bytes = parsed.value;
-        config.from_start_bytes = parsed.from_start;
-        config.lines = null;
-    } else {
-        printErrFmt("ztail: invalid number of bytes: '{s}'\n", .{s});
-        std.process.exit(1);
-    }
-}
-
-/// Apply a --sleep-interval / -s value, matching GNU's error + exit(1).
-fn applySleep(config: *Config, s: []const u8) void {
-    if (parseFloat(s)) |val| {
-        config.sleep_interval = val;
-    } else {
-        printErrFmt("ztail: invalid number of seconds: '{s}'\n", .{s});
-        std.process.exit(1);
-    }
-}
-
-/// Apply a --pid value, matching GNU's two distinct error forms + exit(1).
-fn applyPid(config: *Config, s: []const u8) void {
-    switch (parsePid(s)) {
-        .ok => |v| config.pid = v,
-        .invalid => {
-            printErrFmt("ztail: invalid PID: '{s}'\n", .{s});
-            std.process.exit(1);
+fn run(all: []const []const u8) u8 {
+    var args = all;
+    if (oldForm(args)) args = args[1..];
+    var quiet = false;
+    var verbose = false;
+    var unchanged: u64 = 5;
+    var interval: sys.Time = .{ .sec = 0, .nsec = 100000000 };
+    var pids: std.ArrayListUnmanaged(sys.pid_t) = .empty;
+    var p: P = .init(args, &options);
+    while (p.next()) |o| switch (o.id) {
+        .bytes => what.set(o.value.?, true),
+        .lines => what.set(o.value.?, false),
+        .follow => {
+            follow = true;
+            by_name = if (o.value) |v| core.opts.choice(bool, "--follow", v, &.{ .{ "descriptor", false }, .{ "name", true } }, 1) else false;
         },
-        .overflow => {
-            printErrFmt("ztail: invalid PID: '{s}': Value too large to be stored in data type\n", .{s});
-            std.process.exit(1);
+        .F => {
+            follow = true;
+            by_name = true;
+            retry = true;
         },
-    }
-}
-
-fn parseArgs(allocator: std.mem.Allocator, minimal_args: anytype) !Config {
-    // Collect args into a slice
-    var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer args_list.deinit(allocator);
-    var args_iter = std.process.Args.Iterator.init(minimal_args);
-    while (args_iter.next()) |arg| {
-        try args_list.append(allocator, arg);
-    }
-    const args = args_list.items;
-
-    var config = Config{};
-    var i: usize = 1;
-
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-
-        if (arg.len > 0 and arg[0] == '-' and arg.len > 1) {
-            if (arg[1] == '-') {
-                if (std.mem.eql(u8, arg, "--help")) {
-                    printHelp();
-                    std.process.exit(0);
-                } else if (std.mem.eql(u8, arg, "--version")) {
-                    printVersion();
-                    std.process.exit(0);
-                } else if (std.mem.startsWith(u8, arg, "--lines=")) {
-                    applyLines(&config, arg[8..]);
-                } else if (std.mem.eql(u8, arg, "--lines")) {
-                    i += 1;
-                    if (i >= args.len) {
-                        printErrFmt("ztail: option '--lines' requires an argument\n", .{});
-                        std.process.exit(1);
-                    }
-                    applyLines(&config, args[i]);
-                } else if (std.mem.startsWith(u8, arg, "--bytes=")) {
-                    applyBytes(&config, arg[8..]);
-                } else if (std.mem.eql(u8, arg, "--bytes")) {
-                    i += 1;
-                    if (i >= args.len) {
-                        printErrFmt("ztail: option '--bytes' requires an argument\n", .{});
-                        std.process.exit(1);
-                    }
-                    applyBytes(&config, args[i]);
-                } else if (std.mem.eql(u8, arg, "--quiet") or std.mem.eql(u8, arg, "--silent")) {
-                    config.quiet = true;
-                } else if (std.mem.eql(u8, arg, "--verbose")) {
-                    config.verbose = true;
-                } else if (std.mem.eql(u8, arg, "--follow")) {
-                    config.follow = .descriptor;
-                } else if (std.mem.startsWith(u8, arg, "--follow=")) {
-                    const mode = arg[9..];
-                    if (std.mem.eql(u8, mode, "descriptor")) {
-                        config.follow = .descriptor;
-                    } else if (std.mem.eql(u8, mode, "name")) {
-                        config.follow = .name;
-                    } else {
-                        printErrFmt("ztail: invalid argument '{s}' for '--follow'\n", .{mode});
-                        std.process.exit(1);
-                    }
-                } else if (std.mem.eql(u8, arg, "--retry")) {
-                    config.retry = true;
-                } else if (std.mem.startsWith(u8, arg, "--sleep-interval=")) {
-                    applySleep(&config, arg[17..]);
-                } else if (std.mem.eql(u8, arg, "--sleep-interval")) {
-                    i += 1;
-                    if (i >= args.len) {
-                        printErrFmt("ztail: option '--sleep-interval' requires an argument\n", .{});
-                        std.process.exit(1);
-                    }
-                    applySleep(&config, args[i]);
-                } else if (std.mem.startsWith(u8, arg, "--pid=")) {
-                    applyPid(&config, arg[6..]);
-                } else if (std.mem.eql(u8, arg, "--pid")) {
-                    i += 1;
-                    if (i >= args.len) {
-                        printErrFmt("ztail: option '--pid' requires an argument\n", .{});
-                        std.process.exit(1);
-                    }
-                    applyPid(&config, args[i]);
-                } else {
-                    printErrFmt("ztail: unrecognized option '{s}'\n", .{arg});
-                    std.process.exit(1);
-                }
-            } else {
-                var j: usize = 1;
-                while (j < arg.len) : (j += 1) {
-                    switch (arg[j]) {
-                        'n' => {
-                            if (j + 1 < arg.len) {
-                                applyLines(&config, arg[j + 1 ..]);
-                                break;
-                            } else {
-                                i += 1;
-                                if (i >= args.len) {
-                                    printErrFmt("ztail: option requires an argument -- 'n'\n", .{});
-                                    std.process.exit(1);
-                                }
-                                applyLines(&config, args[i]);
-                            }
-                        },
-                        'c' => {
-                            if (j + 1 < arg.len) {
-                                applyBytes(&config, arg[j + 1 ..]);
-                                break;
-                            } else {
-                                i += 1;
-                                if (i >= args.len) {
-                                    printErrFmt("ztail: option requires an argument -- 'c'\n", .{});
-                                    std.process.exit(1);
-                                }
-                                applyBytes(&config, args[i]);
-                            }
-                        },
-                        'f' => config.follow = .descriptor,
-                        'F' => {
-                            config.follow = .name;
-                            config.retry = true;
-                        },
-                        's' => {
-                            if (j + 1 < arg.len) {
-                                applySleep(&config, arg[j + 1 ..]);
-                                break;
-                            } else {
-                                i += 1;
-                                if (i >= args.len) {
-                                    printErrFmt("ztail: option requires an argument -- 's'\n", .{});
-                                    std.process.exit(1);
-                                }
-                                applySleep(&config, args[i]);
-                            }
-                        },
-                        'q' => config.quiet = true,
-                        'v' => config.verbose = true,
-                        '0'...'9' => {
-                            applyLines(&config, arg[j..]);
-                            break;
-                        },
-                        else => {
-                            printErrFmt("ztail: invalid option -- '{c}'\n", .{arg[j]});
-                            std.process.exit(1);
-                        },
-                    }
-                }
-            }
-        } else {
-            try config.files.append(allocator, try allocator.dupe(u8, arg));
-        }
-    }
-
-    if (config.files.items.len == 0) {
-        try config.files.append(allocator, try allocator.dupe(u8, "-"));
-    }
-
-    return config;
-}
-
-fn printHelp() void {
-    writeStdout(
-        \\Usage: ztail [OPTION]... [FILE]...
-        \\Print the last 10 lines of each FILE to standard output.
-        \\With more than one FILE, precede each with a header giving the file name.
-        \\
-        \\  -c, --bytes=NUM         print the last NUM bytes
-        \\  -f, --follow[=HOW]      output appended data as file grows;
-        \\                          HOW is 'descriptor' (default) or 'name'
-        \\  -F                      same as --follow=name --retry
-        \\  -n, --lines=NUM         print the last NUM lines (default 10)
-        \\      --pid=PID           terminate after process PID dies (with -f)
-        \\  -q, --quiet, --silent   never print headers
-        \\      --retry             keep trying to open file if inaccessible
-        \\  -s, --sleep-interval=N  sleep N seconds between iterations (default 1.0)
-        \\  -v, --verbose           always print headers
-        \\      --help              display this help and exit
-        \\      --version           output version information and exit
-        \\
-        \\NUM may have a multiplier suffix: k (1024), M (1024*1024), G (1024^3)
-        \\
-        \\With --follow (-f), tail follows by file descriptor (doesn't reopen).
-        \\With --follow=name, tail reopens file by name (handles log rotation).
-        \\
-        \\ztail - High-performance tail utility in Zig
-        \\
-    );
-}
-
-fn printVersion() void {
-    writeStdout("ztail 0.1.0\n");
-}
-
-pub fn main(init: std.process.Init) void {
-    const allocator = init.gpa;
-
-    var config = parseArgs(allocator, init.minimal.args) catch {
-        printErrFmt("ztail: failed to parse arguments\n", .{});
-        std.process.exit(1);
+        .retry => retry = true,
+        .unchanged => unchanged = switch (text.number(o.value.?)) {
+            .value => |n| n,
+            .huge => std.math.maxInt(u64),
+            .invalid => core.die(1, "invalid maximum number of unchanged stats between opens: {f}", .{core.q(o.value.?)}),
+        },
+        .pid => {
+            const n = text.number(o.value.?);
+            if (n == .invalid) core.die(1, "invalid PID: {f}", .{core.q(o.value.?)});
+            const pid = if (n == .value) std.math.cast(sys.pid_t, n.value) else null;
+            pids.append(core.arena, pid orelse core.dieErr(1, error.EOVERFLOW, "invalid PID: {f}", .{core.q(o.value.?)})) catch core.oom();
+        },
+        .interval => {
+            const v = text.float.parse(o.value.?);
+            if (v.len == 0 or v.len != o.value.?.len or !(v.value >= 0)) core.die(1, "invalid number of seconds: {f}", .{core.q(o.value.?)});
+            const s = @min(v.value, 1e9);
+            interval = .{ .sec = @intFromFloat(s), .nsec = @intFromFloat((s - @floor(s)) * 1e9) };
+        },
+        .quiet => {
+            quiet = true;
+            verbose = false;
+        },
+        .verbose => {
+            verbose = true;
+            quiet = false;
+        },
+        .zero => delim = 0,
+        .ignored => {},
+        .digit => {
+            const a = args[p.i - 1];
+            core.die(1, "option used in invalid context -- {c}", .{a[a.len - p.cluster.len - 1]});
+        },
+        .help => core.help(),
+        .version => core.version(),
     };
-    defer config.deinit(allocator);
+    if (retry) {
+        if (!follow) {
+            core.warn("warning: --retry ignored; --retry is useful only when following", .{});
+            retry = false;
+        } else if (!by_name) core.warn("warning: --retry only effective for the initial open", .{});
+    }
+    if (pids.items.len > 0 and !follow) core.warn("warning: PID ignored; --pid=PID is useful only when following", .{});
+    // "+N" starts with item N, so it passes over one less.
+    if (what.from_start and what.n > 0) what.n -= 1;
 
-    const multiple_files = config.files.items.len > 1;
-    var error_occurred = false;
-    // Tracks whether any `==> FILE <==` header has been emitted yet, so the
-    // blank-line separator is printed before every header except the first.
-    var header_printed = false;
+    const names = text.files(p.operands.items);
+    if (by_name) for (names) |n| if (std.mem.eql(u8, n, "-")) core.die(1, "cannot follow {f} by name", .{core.q("-")});
+    if (what.n == 0 and !what.from_start and !follow) return 0;
+    headers = verbose or (names.len > 1 and !quiet);
 
-    // Create file states for follow mode
-    var file_states: []FileState = &.{};
-    defer {
-        for (file_states) |*state| {
-            state.close();
-        }
-        if (file_states.len > 0) allocator.free(file_states);
+    const files = core.alloc(File, names.len);
+    var ok = true;
+    for (files, names) |*f, n| {
+        f.* = .{ .name = n };
+        ok = f.start() and ok;
+        if (core.out.failed()) break;
+    }
+    text.checkOut();
+    if (follow and !core.out.failed()) ok = followAll(files, interval, unchanged, pids.items) and ok;
+    text.checkOut();
+    return @intFromBool(!ok);
+}
+
+/// "-5", "+5", "-5cf": a count, a letter for the unit and maybe an f, as the first
+/// argument and with at most one file after it.
+fn oldForm(args: []const []const u8) bool {
+    if (args.len == 0 or args[0].len == 0) return false;
+    if (args.len > 1) {
+        const second = args[1];
+        const file = args.len == 2 and !(second.len > 1 and second[0] == '-');
+        if (!file and !(args.len <= 3 and std.mem.eql(u8, second, "--"))) return false;
+    }
+    const a = args[0];
+    if (a[0] != '+' and a[0] != '-') return false;
+    // A lone "-" is a name, and "-c" an option that wants a value.
+    if (a[0] == '-' and (a.len == 1 or (a.len == 2 and a[1] == 'c'))) return false;
+    if (a[0] == '+') if (core.getenv("_POSIX2_VERSION")) |v| {
+        const n = std.fmt.parseInt(i64, v, 10) catch 200809;
+        if (n >= 200112 and n < 200809) return false;
+    };
+    const letters = std.mem.trimStart(u8, a[1..], "0123456789");
+    const digits = a[1 .. a.len - letters.len];
+    var times: u64 = 1;
+    var in_bytes = false;
+    var rest = letters;
+    if (rest.len > 0) switch (rest[0]) {
+        'b', 'c', 'l' => {
+            if (rest[0] == 'b') times = 512;
+            in_bytes = rest[0] != 'l';
+            rest = rest[1..];
+        },
+        else => {},
+    };
+    const grows = std.mem.eql(u8, rest, "f");
+    if (rest.len > 0 and !grows) return false;
+    const n = if (digits.len == 0) 10 else switch (text.number(digits)) {
+        .value => |v| v,
+        else => core.dieErr(1, error.ERANGE, "invalid number: {f}", .{core.q(a)}),
+    };
+    what = .{ .in_bytes = in_bytes, .n = n *| times, .from_start = a[0] == '+' };
+    follow = grows;
+    return true;
+}
+
+// ── The last part of a file ─────────────────────────────────────────────────
+
+var any_header = false;
+/// The file whose contents were printed last.
+var shown: ?*const File = null;
+
+const File = struct {
+    name: []const u8,
+    fd: ?sys.fd_t = null,
+    /// What was seen when the file was last looked at.
+    st: sys.Stat = undefined,
+    /// How far the file has been read.
+    at: u64 = 0,
+    /// Why it could not be opened; null when it could, or never was looked for.
+    failure: ?sys.Error = null,
+    /// It is of a kind that cannot be followed.
+    unfit: bool = false,
+    /// It has been given up.
+    ignore: bool = false,
+    /// Rounds without a change.
+    still: u64 = 0,
+
+    fn isStdin(f: *const File) bool {
+        return std.mem.eql(u8, f.name, "-");
     }
 
-    if (config.follow != .none) {
-        file_states = allocator.alloc(FileState, config.files.items.len) catch {
-            printErrFmt("ztail: memory allocation failed\n", .{});
-            std.process.exit(1);
+    fn title(f: *const File) []const u8 {
+        return if (f.isStdin()) "standard input" else f.name;
+    }
+
+    fn header(f: *const File) void {
+        shown = f;
+        if (!headers) return;
+        core.out.write(if (any_header) "\n==> " else "==> ");
+        core.out.write(f.title());
+        core.out.write(" <==\n");
+        any_header = true;
+    }
+
+    /// Print the part asked for, and keep the file open if it is to be followed.
+    fn start(f: *File) bool {
+        const fd = if (f.isStdin()) 0 else sys.open(f.name, .{}) catch |e| {
+            core.fail(e, "cannot open {f} for reading", .{core.qa(f.name)});
+            f.failure = e;
+            f.ignore = !retry;
+            return false;
         };
-        for (file_states, 0..) |*state, i| {
-            state.* = FileState{ .path = config.files.items[i] };
+        f.header();
+        var ok = true;
+        f.print(fd) catch |e| {
+            core.fail(e, "error reading {f}", .{core.qa(f.title())});
+            ok = false;
+        };
+        if (!follow) {
+            if (!f.isStdin()) sys.close(fd);
+            return ok;
         }
+        f.st = sys.fstat(fd) catch |e| {
+            core.fail(e, "error reading {f}", .{core.qa(f.title())});
+            f.ignore = !retry;
+            return false;
+        };
+        if (!fit(f.st)) {
+            core.warn("{f}: cannot follow end of this type of file{s}", .{ core.qf(f.title()), if (retry) "" else "; giving up on this name" });
+            f.unfit = true;
+            ok = false;
+        }
+        if (!ok) {
+            f.ignore = !retry;
+            f.failure = error.EISDIR;
+            if (!f.isStdin()) sys.close(fd);
+            return false;
+        }
+        f.fd = fd;
+        return true;
     }
 
-    // Print initial content
-    for (config.files.items, 0..) |file, idx| {
-        const print_header = (config.verbose or (multiple_files and !config.quiet));
+    fn print(f: *File, fd: sys.fd_t) sys.Error!void {
+        const st = try sys.fstat(fd);
+        // Small sizes may be those of files the kernel makes up while they are read.
+        const sized = st.isReg() and st.size > 4096;
+        var at: ?u64 = if (st.isReg()) sys.seek(fd, 0, .cur) catch null else null;
+        if (what.from_start) {
+            if (what.in_bytes) {
+                if (at != null and sized) {
+                    f.at = try sys.seek(fd, std.math.cast(i64, @min(at.? +| what.n, std.math.maxInt(i64))) orelse unreachable, .set);
+                } else f.at = (at orelse 0) + try passBytes(fd, what.n);
+            } else f.at = (at orelse 0) + try passLines(fd, what.n);
+            f.at += try copy(fd);
+            return;
+        }
+        if (sized and at != null) {
+            const end: u64 = @intCast(st.size);
+            if (at.? < end) at = if (what.in_bytes) @max(at.?, end -| what.n) else try lastLines(fd, at.?, end);
+            _ = try sys.seek(fd, @intCast(at.?), .set);
+            f.at = at.? + try copy(fd);
+            return;
+        }
+        f.at = (at orelse 0) + try keepLast(fd);
+    }
+};
 
-        // For follow mode, track file position after initial read
-        if (config.follow != .none and !std.mem.eql(u8, file, "-")) {
-            const path_z = allocator.dupeSentinel(u8, file, 0) catch {
-                error_occurred = true;
+/// Whether files of this kind can grow.
+fn fit(st: sys.Stat) bool {
+    return switch (st.kind()) {
+        sys.S.IFREG, sys.S.IFIFO, sys.S.IFSOCK, sys.S.IFCHR => true,
+        else => false,
+    };
+}
+
+/// Print everything up to the end and return how much it was.
+fn copy(fd: sys.fd_t) sys.Error!u64 {
+    var n: u64 = 0;
+    while (true) {
+        const got = try text.read(fd, &buf);
+        if (got == 0) return n;
+        core.out.write(buf[0..got]);
+        n += got;
+    }
+}
+
+fn passBytes(fd: sys.fd_t, count: u64) sys.Error!u64 {
+    var n: u64 = 0;
+    while (n < count) {
+        const got = try sys.read(fd, buf[0..@min(count - n, buf.len)]);
+        if (got == 0) break;
+        n += got;
+    }
+    return n;
+}
+
+/// Pass over lines, and print what was read after them.
+fn passLines(fd: sys.fd_t, count: u64) sys.Error!u64 {
+    var n: u64 = 0;
+    var left = count;
+    while (left > 0) {
+        const got = try sys.read(fd, &buf);
+        if (got == 0) break;
+        n += got;
+        const k = text.count(buf[0..got], delim);
+        if (k >= left) {
+            core.out.write(buf[text.afterNth(buf[0..got], delim, @intCast(left))..got]);
+            break;
+        }
+        left -= k;
+    }
+    return n;
+}
+
+/// Where the last lines of a file begin, found by reading it from its end.
+fn lastLines(fd: sys.fd_t, start: u64, end: u64) sys.Error!u64 {
+    if (what.n == 0) return end;
+    var left = what.n;
+    var at = end;
+    while (at > start) {
+        const n: usize = @intCast(@min(at - start, 65536));
+        at -= n;
+        _ = try sys.seek(fd, @intCast(at), .set);
+        const b = buf[0..try sys.readFull(fd, buf[0..n])];
+        // The file got shorter; what is left of it is printed.
+        if (b.len < n) return start;
+        // The end of the last line does not begin another one.
+        const last = at + n == end and b[n - 1] == delim;
+        const in = b[0 .. n - @intFromBool(last)];
+        const k = text.count(in, delim);
+        if (k >= left) return at + text.afterNth(in, delim, @intCast(k - left + 1));
+        left -= k;
+    }
+    return start;
+}
+
+/// Read to the end while keeping only what may be wanted, then print that.
+fn keepLast(fd: sys.fd_t) sys.Error!u64 {
+    var t: text.Tail = .{};
+    var total: u64 = 0;
+    while (true) {
+        const before = t.bytes;
+        if (!try t.fill(fd, if (what.in_bytes) null else delim)) break;
+        total += t.bytes - before;
+        while (t.first != t.last) {
+            const b = t.first.?;
+            // One line more is kept, because the last one may turn out not to end.
+            if (if (what.in_bytes) t.bytes - b.n < what.n else t.ends - b.ends <= what.n) break;
+            t.drop();
+        }
+    }
+    var skip = if (what.in_bytes) t.bytes -| what.n else (t.ends + @intFromBool(t.unended(delim))) -| what.n;
+    var p = t.first;
+    while (p) |b| : (p = b.next) {
+        var from: usize = 0;
+        if (skip > 0) {
+            const has: u64 = if (what.in_bytes) b.n else b.ends;
+            if (has < skip or (has == skip and what.in_bytes)) {
+                skip -= has;
                 continue;
-            };
-            defer allocator.free(path_z);
-
-            // Get initial file info
-            var stat_buf3: Stat = undefined;
-            const stat_result3 = stat(path_z.ptr, &stat_buf3);
-
-            if (stat_result3 == 0) {
-                file_states[idx].inode = stat_buf3.ino;
-                file_states[idx].dev = @intCast(stat_buf3.dev);
-                file_states[idx].pos = @intCast(stat_buf3.size); // Start from end after initial display
-
-                // Open file descriptor for follow mode
-                const fd = libc.open(path_z.ptr, O_FLAGS, @as(libc.mode_t, 0));
-                if (fd >= 0) {
-                    file_states[idx].fd = fd;
-                }
-            } else if (!config.retry) {
-                file_states[idx].ignore = true;
             }
+            from = if (what.in_bytes) @intCast(skip) else text.afterNth(b.data[0..b.n], delim, @intCast(skip));
+            skip = 0;
         }
+        core.out.write(b.data[from..b.n]);
+    }
+    return total;
+}
 
-        tailFile(allocator, file, &config, print_header, &header_printed) catch {
-            error_occurred = true;
-            if (config.follow != .none and idx < file_states.len) {
-                if (!config.retry) {
-                    file_states[idx].ignore = true;
-                }
+// ── Following ───────────────────────────────────────────────────────────────
+
+/// Follow until the watched processes end. False when no file was left to follow.
+fn followAll(files: []File, interval: sys.Time, unchanged: u64, pids: []const sys.pid_t) bool {
+    // A pipe on standard input ends when its writer does, so there is nothing to wait
+    // for.
+    var left = files.len;
+    for (files) |*f| if (f.fd != null and f.isStdin() and f.st.kind() == sys.S.IFIFO) {
+        f.ignore = true;
+        f.fd = null;
+        left -= 1;
+    };
+    if (left == 0) return true;
+    var last_round = false;
+    while (true) {
+        var any = false;
+        for (files) |*f| {
+            if (f.ignore) continue;
+            if (f.fd == null) {
+                look(f);
+                if (f.fd == null) continue;
             }
-        };
-    }
-
-    // Enter follow mode if requested
-    if (config.follow != .none) {
-        followFiles(allocator, &config, file_states) catch |err| {
-            printErrFmt("ztail: follow error: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-    }
-
-    if (error_occurred and config.follow == .none) {
-        std.process.exit(1);
-    }
-}
-
-/// Write all of `data` to standard output. A failure ends the program with an error,
-/// so that lost output is never taken for success.
-fn putStdout(data: []const u8) void {
-    var rest = data;
-    while (rest.len > 0) {
-        const n = std.c.write(1, rest.ptr, rest.len);
-        if (n > 0) {
-            rest = rest[@intCast(n)..];
-        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
+            any = check(f, unchanged) or any;
+            if (core.out.failed()) return true;
+        }
+        core.out.flush();
+        if (core.out.failed()) return true;
+        // With --retry a name that is missing may still come.
+        for (files) |f| {
+            if (!f.ignore and (f.fd != null or retry)) break;
+        } else {
+            core.warn("no files remaining", .{});
+            return false;
+        }
+        if (any) continue;
+        // After the watched processes have ended, look once more for their last words.
+        if (last_round) return true;
+        last_round = pids.len > 0 and for (pids) |pid| {
+            if (alive(pid)) break false;
+        } else true;
+        if (last_round) continue;
+        var t = interval;
+        while (!sys.sleep(&t)) {}
     }
 }
 
-/// Report lost output, with the system's reason when there is one, and leave.
-fn writeFailed() noreturn {
-    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
-    const code = std.c._errno().*;
-    // A reader that has gone away ends a filter quietly.
-    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
-    const why = if (code != 0) std.mem.span(reason(code)) else "";
-    const parts = [_][]const u8{ "ztail: write error", if (code != 0) ": " else "", why, "\n" };
-    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
-    std.c._exit(1);
+fn alive(pid: sys.pid_t) bool {
+    sys.kill(pid, 0) catch |e| return e == error.EPERM;
+    return true;
+}
+
+/// Print what was added to a file. Says whether there was anything.
+fn check(f: *File, unchanged: u64) bool {
+    const st = sys.fstat(f.fd.?) catch |e| {
+        core.fail(e, "{f}", .{core.qf(f.title())});
+        f.failure = e;
+        sys.close(f.fd.?);
+        f.fd = null;
+        return false;
+    };
+    const same = st.isReg() and st.size == f.st.size and st.mtime.order(f.st.mtime) == .eq and st.size == f.at;
+    if (same) {
+        f.still += 1;
+        if (by_name and f.still > unchanged) {
+            f.still = 0;
+            look(f);
+        }
+        return false;
+    }
+    f.still = 0;
+    if (st.isReg() and st.size < f.at) {
+        core.warn("{f}: file truncated", .{core.qf(f.title())});
+        _ = sys.seek(f.fd.?, 0, .set) catch 0;
+        f.at = 0;
+    }
+    f.st = st;
+    var any = false;
+    while (true) {
+        const n = sys.read(f.fd.?, &buf) catch |e| {
+            if (e != error.EAGAIN) core.dieErr(1, e, "error reading {f}", .{core.qa(f.title())});
+            return any;
+        };
+        if (n == 0) return any;
+        if (shown != f) f.header();
+        any = true;
+        f.at += n;
+        core.out.write(buf[0..n]);
+        core.out.flush();
+        if (core.out.failed()) return any;
+    }
+}
+
+/// See which file a name stands for now, and change to that one if it is another.
+fn look(f: *File) void {
+    const name = core.qa(f.title());
+    // A pipe without a writer must not stop everything.
+    const opened = sys.open(f.name, .{ .nonblock = true });
+    const st = if (opened) |fd| sys.fstat(fd) else |e| e;
+    if (st) |s| {
+        const fd = opened catch unreachable;
+        if (!fit(s)) {
+            if (!f.unfit) {
+                if (!(retry and by_name)) f.ignore = true;
+                core.warn("{f} has been replaced with an untailable file{s}", .{ name, if (f.ignore) "; giving up on this name" else "" });
+            }
+            f.unfit = true;
+            sys.close(fd);
+            drop(f);
+            f.failure = error.EISDIR;
+            return;
+        }
+        if (f.fd != null and s.same(f.st)) return sys.close(fd);
+        if (f.fd != null) {
+            core.warn("{f} has been replaced;  following new file", .{name});
+        } else if (f.failure != null and f.failure.? != error.ENOENT and !f.unfit) {
+            core.warn("{f} has become accessible", .{name});
+        } else core.warn("{f} has appeared;  following new file", .{name});
+        drop(f);
+        f.* = .{ .name = f.name, .fd = fd, .st = s };
+        // Everything in the new file is new.
+        f.st.size = 0;
+        f.st.mtime = .{ .sec = 0, .nsec = 0 };
+    } else |e| {
+        if (opened) |fd| sys.close(fd) else |_| {}
+        if (f.fd != null) core.fail(e, "{f} has become inaccessible", .{name}) else if ((f.failure == null or f.failure.? != e) and !f.unfit) core.fail(e, "{f}", .{name});
+        drop(f);
+        f.failure = e;
+        f.unfit = false;
+        if (!retry) f.ignore = true;
+    }
+}
+
+fn drop(f: *File) void {
+    if (f.fd) |fd| sys.close(fd);
+    f.fd = null;
 }

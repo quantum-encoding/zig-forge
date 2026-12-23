@@ -11,8 +11,8 @@
 //! duplicate of anything in the set, so it is dropped and never read again.
 //! A set that splits into two agreeing halves carries on as two. Members that
 //! reach the end together get the digest of their whole content - the same
-//! plain BLAKE3 / SHA-256 a full hash gives (holes fed as zeros, see
-//! `hasher.feedRange`) - so grouping, reports and verification are unchanged.
+//! plain BLAKE3 / SHA-256 a full hash gives (see `hasher.feedRange`)
+//! - so grouping, reports and verification are unchanged.
 //!
 //! With BLAKE3 (`compareSetsByRanges`) every range of `chunk_size` is a whole
 //! BLAKE3 subtree (blake3_tree.zig): a worker hashes one range of one member,
@@ -262,7 +262,7 @@ fn compareSetsByRanges(
                 .file = idx,
                 .values = try arena.alloc(blake3_tree.Cv, ranges),
                 .done = try arena.alloc(bool, ranges),
-                .budget_left = .init(files[idx].readBytes()),
+                .budget_left = .init(files[idx].size),
             };
             @memset(m.done, false);
         }
@@ -395,7 +395,7 @@ fn compareSet(comptime Hasher: type, shared: *Shared, set: []const usize, worker
 
     for (set, states, budgets, alive) |idx, *state, *budget, *live| {
         state.* = Hasher.init(.{});
-        budget.* = .{ .monitor = shared.monitor, .left = shared.files[idx].readBytes() };
+        budget.* = .{ .monitor = shared.monitor, .left = shared.files[idx].size };
         live.* = true;
     }
     // Every member's share of the phase's bytes is accounted for however it
@@ -516,7 +516,7 @@ fn expectChunkedCompare(algorithm: types.Config.HashAlgorithm) !void {
     try std.testing.expectEqual(@as(u64, 1), stats.dropped_early);
     // Every member's share was accounted for.
     var total: u64 = 0;
-    for (files) |f| total += f.readBytes();
+    for (files) |f| total += f.size;
     try std.testing.expectEqual(total, monitor.bytes_done.load(.acquire));
 }
 

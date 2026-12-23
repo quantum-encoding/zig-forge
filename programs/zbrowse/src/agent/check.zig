@@ -80,14 +80,32 @@ pub const Checker = struct {
         try c.reading();
     }
 
+    /// The part of an item that shows, where it ends up on the page.
     fn clipOf(c: *const Checker, i: *const core.list.Item) Rect {
         const l = &c.v.p.display;
         var r = i.rect;
         var k = i.clip;
-        while (k != 0) : (k = l.clips[k].parent) if (!l.clips[k].fixed) {
-            r = r.intersect(l.clips[k].rect);
-        };
-        return r;
+        var g = i.group;
+        while (true) {
+            const stop = l.groups[g].clip;
+            while (k != stop and k != 0) : (k = l.clips[k].parent) if (!l.clips[k].fixed) {
+                r = r.intersect(l.clips[k].rect);
+            };
+            if (g == 0) return r;
+            if (l.groups[g].matrix) |m| r = core.list.mapped(m, r);
+            g = l.groups[g].parent;
+        }
+    }
+
+    /// Painted as it stands, not cut away, blurred or recoloured by a group around it.
+    fn isPlain(c: *const Checker, i: *const core.list.Item) bool {
+        const l = &c.v.p.display;
+        var g = i.group;
+        while (g != 0) : (g = l.groups[g].parent) {
+            const x = &l.groups[g];
+            if (x.cut or x.shape != null or x.filters.len > 0 or x.meet != .over) return false;
+        }
+        return true;
     }
 
     fn cut(c: *const Checker, node: dom.NodeId) bool {
@@ -138,7 +156,7 @@ pub const Checker = struct {
         for (l.clips, 0..) |*k, n| {
             if (k.node == dom.none or k.scroller != dom.none) continue;
             const s = c.v.p.styles.get(k.node) orelse continue;
-            if (s.ellipsis) continue;
+            if (s.ellipsis or s.clamp > 0) continue;
             switch (c.v.p.doc.get(k.node).tag) {
                 .input, .select, .textarea, .button => continue,
                 else => {},
@@ -166,7 +184,8 @@ pub const Checker = struct {
         var spots: std.ArrayList(Spot) = .empty;
         var covers: std.ArrayList(Spot) = .empty;
         for (l.items, 0..) |*i, n| {
-            if (i.alpha < 0.1) continue;
+            const alpha = l.alphaOf(i);
+            if (alpha < 0.1) continue;
             const r = c.clipOf(i);
             if (r.w < 2 or r.h < 4) continue;
             const fixed = l.clips[i.clip].fixed;
@@ -175,8 +194,8 @@ pub const Checker = struct {
                     // The letters, without the room above and below them.
                     try spots.append(c.a, .{ .i = n, .fixed = fixed, .r = .{ .x = r.x, .y = r.y + r.h * 0.2, .w = r.w, .h = r.h * 0.6 } });
                 },
-                .fill => |*f| if (f.color.a > 240 and i.alpha > 0.9) try covers.append(c.a, .{ .i = n, .r = r, .fixed = fixed }),
-                .image => if (i.alpha > 0.9) try covers.append(c.a, .{ .i = n, .r = r, .fixed = fixed }),
+                .fill => |*f| if (f.color.a > 240 and alpha > 0.9 and c.isPlain(i)) try covers.append(c.a, .{ .i = n, .r = r, .fixed = fixed }),
+                .image => if (alpha > 0.9 and c.isPlain(i)) try covers.append(c.a, .{ .i = n, .r = r, .fixed = fixed }),
                 else => {},
             }
         }
@@ -231,7 +250,7 @@ pub const Checker = struct {
             if (i.kind != .text) continue;
             const t = &i.kind.text;
             const seen = c.clipOf(i);
-            if (t.generated or i.alpha < 0.05 or seen.w < 1 or seen.h < 1 or std.mem.indexOfNone(u8, t.s, " \t\n\u{A0}") == null) continue;
+            if (t.generated or l.alphaOf(i) < 0.05 or seen.w < 1 or seen.h < 1 or std.mem.indexOfNone(u8, t.s, " \t\n\u{A0}") == null) continue;
             const e = c.v.element(i.node);
             const d = &c.v.p.doc;
             const raised = d.isHtml(e, .sup) or d.isHtml(e, .sub) or (d.get(e).parent != dom.none and (d.isHtml(d.get(e).parent, .sup) or d.isHtml(d.get(e).parent, .sub)));
@@ -249,18 +268,28 @@ pub const Checker = struct {
             const x = seen.x + seen.w / 2;
             const y = seen.y + seen.h / 2;
             var under = paper;
-            var known = l.canvas_image == null;
+            var known = l.canvas_images.len == 0;
             for (l.items[0..n]) |*b| {
-                if (b.kind == .text or b.kind == .hit or b.kind == .border or b.kind == .shadow or !c.clipOf(b).contains(x, y)) continue;
+                switch (b.kind) {
+                    .fill, .background, .image, .checkbox => {},
+                    else => continue,
+                }
+                if (!c.clipOf(b).contains(x, y)) continue;
+                if (!c.isPlain(b)) {
+                    known = false;
+                    continue;
+                }
                 switch (b.kind) {
                     .fill => |f| {
-                        under = mix(f.color, under, b.alpha);
-                        if (f.color.a == 255 and b.alpha > 0.99) known = true;
+                        under = mix(f.color, under, l.alphaOf(b));
+                        if (f.color.a == 255 and l.alphaOf(b) > 0.99) known = true;
                     },
                     else => known = false,
                 }
             }
-            if (!known) {
+            // Letters cut out of a picture or a gradient have no one colour.
+            const see_through = t.color.a < 13 and if (c.v.p.styles.get(e)) |s| s.background_clip == .text else false;
+            if (!known or see_through) {
                 c.unjudged += 1;
                 continue;
             }
@@ -269,7 +298,7 @@ pub const Checker = struct {
             const bold = t.font % 2 == 1;
             const large = t.size >= 24 or (bold and t.size >= 18.66);
             const want: f32 = if (large) 3 else 4.5;
-            const front = mix(t.color, under, i.alpha);
+            const front = mix(t.color, under, l.alphaOf(i));
             const have = contrast(front, under);
             if (have >= want - 0.005) continue;
             try c.at(e, "low-contrast", if (have < 3) .@"error" else .warning, try c.say("has a contrast of {d:.2}:1 (#{x:0>2}{x:0>2}{x:0>2} on #{x:0>2}{x:0>2}{x:0>2}); WCAG AA asks for {d:.1}:1", .{ have, front.r, front.g, front.b, under.r, under.g, under.b, want }), try c.tidy(t.s));
@@ -478,27 +507,24 @@ const silent = [_][]const u8{
     "outline-color",    "orphans",             "widows",              "speak",                      "size-adjust",        "text-size-adjust",    "hanging-punctuation", "container-type",
     "container-name",   "container",           "contain-intrinsic-size", "view-transition-name",    "forced-color-adjust", "field-sizing",       "interpolate-size", "text-underline-position",
     "animation-delay",  "animation-duration",  "animation-iteration-count", "animation-timing-function", "animation-direction", "animation-play-state", "backface-visibility", "perspective",
-    "transform-origin", "transform-style",     "unicode-bidi",        "overflow-anchor",            "zoom",               "tab-size",            "font-display",    "text-wrap-style",
+    "transform-style",     "-webkit-box-orient",     "unicode-bidi",        "overflow-anchor",            "zoom",               "tab-size",            "font-display",    "text-wrap-style",
 };
 
 const effects = [_]struct { []const u8, []const u8 }{
-    .{ "transform", "not turned, scaled or skewed" },          .{ "filter", "no blur, brightness or other filter" },
-    .{ "backdrop-filter", "what is behind is not blurred" },   .{ "animation", "drawn as before the animation starts" },
-    .{ "animation-name", "drawn as before the animation starts" }, .{ "clip-path", "not cut to shape" },
+    .{ "clip-path", "not cut to shape; only inset, circle, ellipse and polygon are" },
+    .{ "animation", "drawn as before the animation starts" },
+    .{ "animation-name", "drawn as before the animation starts" },
     .{ "columns", "drawn in one column" },                     .{ "column-count", "drawn in one column" },
-    .{ "column-width", "drawn in one column" },                .{ "text-shadow", "no shadow" },
-    .{ "box-shadow", "inner shadows are not drawn" },          .{ "mix-blend-mode", "drawn without blending" },
-    .{ "background-clip", "the background is not cut to the text or box" }, .{ "background-attachment", "the background scrolls" },
-    .{ "background", "the background was not understood" },    .{ "object-position", "pictures are centred" },
+    .{ "column-width", "drawn in one column" },
+    .{ "mix-blend-mode", "drawn without blending" },
+    .{ "background-attachment", "the background scrolls" },
+    .{ "object-position", "pictures are centred" },
     .{ "writing-mode", "text runs left to right" },            .{ "direction", "text runs left to right" },
-    .{ "hyphens", "words are not hyphenated" },                .{ "translate", "not moved" },
-    .{ "rotate", "not turned" },                               .{ "scale", "not scaled" },
-    .{ "-webkit-line-clamp", "all lines are shown" },          .{ "line-clamp", "all lines are shown" },
+    .{ "hyphens", "words are not hyphenated" },
     .{ "text-decoration-style", "lines are straight" },        .{ "text-decoration-thickness", "lines have the usual thickness" },
     .{ "text-underline-offset", "underlines sit at the usual height" }, .{ "font-stretch", "normal width" },
     .{ "font-variation-settings", "not applied" },             .{ "border-image", "drawn as a plain border" },
     .{ "shape-outside", "text runs around the box, not the shape" }, .{ "background-blend-mode", "drawn without blending" },
-    .{ "background-origin", "placed from the padding box" },   .{ "mask-size", "masks are not drawn" },
 };
 
 pub fn gaps(a: Allocator, v: *const View, s: *const Session) ![]const Gap {
@@ -530,8 +556,6 @@ pub fn gaps(a: Allocator, v: *const View, s: *const Session) ![]const Gap {
     if (p.font_faces.len > 0) try out.append(a, .{ .what = "web fonts", .effect = "text is set in Inter, Liberation Serif or JetBrains Mono, so widths and line breaks differ a little", .count = p.font_faces.len, .page_text = p.font_faces[0].family });
     var svgs: usize = 0;
     var first = dom.none;
-    var masked: usize = 0;
-    var masked_first = dom.none;
     for (p.doc.nodes.items, 0..) |*n, i| {
         if (n.kind != .element) continue;
         const r = v.rects[i];
@@ -539,13 +563,8 @@ pub fn gaps(a: Allocator, v: *const View, s: *const Session) ![]const Gap {
             svgs += 1;
             first = @min(first, @as(dom.NodeId, @intCast(i)));
         }
-        if (p.styles.of[i]) |x| if (x.masked and r.w > 0 and r.h > 0) {
-            masked += 1;
-            masked_first = @min(masked_first, @as(dom.NodeId, @intCast(i)));
-        };
     }
     if (svgs > 0) try out.append(a, .{ .what = "inline svg", .effect = "left blank, at the right size", .count = svgs, .selector = try v.selector(first) });
-    if (masked > 0) try out.append(a, .{ .what = "css mask", .effect = "elements drawn through a mask are left out, usually icons", .count = masked, .selector = try v.selector(masked_first) });
     var undrawn: usize = 0;
     var example: []const u8 = "";
     for (s.outcomes.items) |o| if (o.undrawn) {

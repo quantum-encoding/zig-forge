@@ -59,6 +59,7 @@ Requests (client → zcomp), opcodes from `0x0001`:
 | `0x000E` | `clipboard_offer` | connection | 0 | `serial u32`, up to 16 MIME types |
 | `0x000F` | `clipboard_request` | connection | 1 (pipe write end) | `serial u32`, `mime` |
 | `0x0010` | `set_cursor` | connection | 0 | `buffer u32` (0 = hide), `hot_x i32`, `hot_y i32` |
+| `0x0011` | `ack_close` | window | 0 | `serial u32` (version 2) |
 
 Events (zcomp → client), opcodes from `0x8001`:
 
@@ -79,6 +80,7 @@ Events (zcomp → client), opcodes from `0x8001`:
 | `0x800D` | `clipboard_send` | connection | 1 (pipe write end) | `mime` |
 | `0x800E` | `selection` | connection | 0 | up to 16 MIME types on offer |
 | `0x800F` | `protocol_error` | connection | 0 | `code`, `object_id`, `message_serial` |
+| `0x8010` | `close` | window | 0 | `serial` (version 2) |
 
 A MIME type is 1..127 bytes of printable ASCII without spaces, quotes or backslashes, with a
 `/`. Reserved flag bits and out-of-range enumerations are refused.
@@ -143,6 +145,10 @@ These are choices the spec leaves open, recorded here and in zigix-os's GUI_SPEC
 - `clipboard_request` carries the requester's pipe write end, and `clipboard_send` is the
   event that forwards it to the owner; the spec names both but not their direction.
 - `protocol_error {code, object_id, message_serial}` (event): sent before disconnecting.
+- `close {serial}` (event) and `ack_close {serial}` (request), version 2: the user asked for a
+  window to close, and the client has the message. The client closes, saves or asks as it likes;
+  what the compositor does about one that never answers is its own rule (`programs/zcomp`). A
+  version 1 connection has neither: there each is an unknown opcode.
 - The header `serial` is the sender's message counter; the serials the spec puts in
   payloads (`configure`, `key`, clipboard) are separate.
 - Formats are DRM fourcc codes: `AR24` (B8G8R8A8 premultiplied) and `XR24` (B8G8R8X8).

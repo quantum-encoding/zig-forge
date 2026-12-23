@@ -600,6 +600,94 @@ test "a copy modified since the scan is not trashed either" {
     try testing.expectEqual(@as(usize, 2), trash.moved.items.len);
 }
 
+test "a file is compared with the copy that stays before it goes, to the Trash too" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    for ([_]bool{ true, false }) |use_trash| {
+        var fixture = try Fixture.init(gpa, "session-bytes", &bulk_tree);
+        defer fixture.deinit();
+        // b is another file of the size and time the scan recorded: exactly
+        // what a wrong hash in the results looks like.
+        const b_z = try a.dupeSentinel(u8, try treePath(a, &fixture, "b", "dup.bin"), 0);
+        const before = try @import("pstat.zig").lstat(b_z.ptr);
+        var other: [3000]u8 = @splat('X');
+        try fixture.tree.writeFile("b/dup.bin", &other);
+        try setMtime(b_z, before.mtime_sec);
+
+        var trash: FakeTrash = .{ .gpa = gpa };
+        defer trash.deinit();
+        var s = try fixture.open(null);
+        defer s.close();
+        const report = try parse(a, if (use_trash)
+            s.delete("{\"rule\":{\"filters\":{}}}", true, FakeTrash.callback, &trash)
+        else
+            s.delete("{\"rule\":{\"filters\":{}}}", false, null, null));
+
+        try testing.expect(fixture.exists("a/dup.bin") and fixture.exists("b/dup.bin"));
+        try testing.expect(!fixture.exists("c/dup.bin"));
+        try testing.expectEqual(@as(i64, 2), int(report, "deleted"));
+        try testing.expectEqual(@as(i64, 1), int(report, "skipped_changed"));
+        const failed = field(report, "failed").array.items;
+        try testing.expectEqual(@as(usize, 1), failed.len);
+        try testing.expectEqualStrings("is not the same as the copy that would stay", failed[0].array.items[1].string);
+        try testing.expectEqual(s.deleteProgress().total, s.deleteProgress().done);
+    }
+}
+
+test "a file goes when a copy that stays matches it, though the first one no longer does" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var fixture = try Fixture.init(gpa, "session-second-survivor", &bulk_tree);
+    defer fixture.deinit();
+    try fixture.tree.writeFile("a/dup.bin", &@as([3000]u8, @splat('X')));
+
+    var s = try fixture.open(null);
+    defer s.close();
+    const pick = try query(a, "{{\"extra\":[{s}]}}", .{try jsonString(a, try treePath(a, &fixture, "c", "dup.bin"))});
+    const report = try parse(a, s.delete(pick, false, null, null));
+    try testing.expectEqual(@as(i64, 1), int(report, "deleted"));
+    try testing.expect(fixture.exists("a/dup.bin") and fixture.exists("b/dup.bin") and !fixture.exists("c/dup.bin"));
+
+    // Only the changed one would stay now: b does not go.
+    const last = try query(a, "{{\"extra\":[{s}]}}", .{try jsonString(a, try treePath(a, &fixture, "b", "dup.bin"))});
+    const refused = try parse(a, s.delete(last, false, null, null));
+    try testing.expectEqual(@as(i64, 0), int(refused, "deleted"));
+    try testing.expect(fixture.exists("b/dup.bin"));
+}
+
+test "a file that cannot be read stays, and so does one whose surviving copy cannot be" {
+    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+    if (std.c.geteuid() == 0) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "a", "b" }, [_][]const u8{
+        "the copy that would stay cannot be read",
+        "cannot be read, so it cannot be compared with the copy that would stay",
+    }) |dir, reason| {
+        var fixture = try Fixture.init(gpa, "session-unreadable", &bulk_tree);
+        defer fixture.deinit();
+        const z = try a.dupeSentinel(u8, try treePath(a, &fixture, dir, "other.bin"), 0);
+        try testing.expectEqual(@as(c_int, 0), std.c.chmod(z.ptr, 0));
+        var trash: FakeTrash = .{ .gpa = gpa };
+        defer trash.deinit();
+        var s = try fixture.open(null);
+        defer s.close();
+        const pick = try query(a, "{{\"extra\":[{s}]}}", .{try jsonString(a, try treePath(a, &fixture, "b", "other.bin"))});
+        const report = try parse(a, s.delete(pick, true, FakeTrash.callback, &trash));
+        try testing.expectEqual(@as(i64, 0), int(report, "deleted"));
+        try testing.expectEqual(@as(usize, 0), trash.calls);
+        try testing.expect(fixture.exists("a/other.bin") and fixture.exists("b/other.bin"));
+        try testing.expectEqualStrings(reason, field(report, "failed").array.items[0].array.items[1].string);
+    }
+}
+
 test "nothing in a group goes if no copy would survive" {
     const gpa = testing.allocator;
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -2105,7 +2193,7 @@ fn linksAndRelativePaths(kind: LinkKind) !void {
     try testing.expectEqualStrings("cannot be read", reasons[4].array.items[1].string);
 }
 
-test "folders go to the Trash through the host, without a content check" {
+test "a folder goes to the Trash only while a surviving copy holds every file of it" {
     const gpa = testing.allocator;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -2115,10 +2203,20 @@ test "folders go to the Trash through the host, without a content check" {
     defer fixture.deinit();
     defer s.close();
 
-    // Drifted on purpose: the Trash is recoverable, so the UI's selection
-    // rules are the safeguard and no comparison is made.
-    try fixture.write(&projectTree("drifted"));
-    try fixture.tree.writeFile("drifted/extra-file.txt", "not in any other copy\n");
+    // `less` holds less than p and one file elsewhere; dependencies differ,
+    // which the results call ignored. All of it may go.
+    try fixture.write(&projectTree("less"));
+    try fixture.tree.writeFile("p/notes-in-p.txt", "written down\n");
+    try fixture.tree.writeFile("less/notes.txt", "written down\n");
+    try fixture.tree.makeDir("less/node_modules");
+    try fixture.tree.writeFile("less/node_modules/dep.js", "regenerable\n");
+    // One file no other copy has; one of the same size with other bytes.
+    try fixture.write(&projectTree("extra"));
+    try fixture.tree.writeFile("extra/only-here.txt", "not in any other copy\n");
+    try fixture.write(&projectTree("changed"));
+    try fixture.tree.writeFile("p/.env", "KEY=aaaa\n");
+    try fixture.tree.writeFile("changed/.env", "KEY=bbbb\n");
+    try fixture.write(&projectTree("alone"));
     try fixture.tree.symLink("p", "alias");
 
     const bin = try fixture.out.join("bin");
@@ -2127,24 +2225,29 @@ test "folders go to the Trash through the host, without a content check" {
     var trash: FakeTrash = .{ .gpa = gpa, .bin = bin };
     defer trash.deinit();
 
-    const items = try query(a, "[{{\"path\":{s},\"bytes\":1750}},{{\"path\":{s}}}]", .{
-        try jsonString(a, try treeJoin(a, &fixture, "drifted")),
-        try jsonString(a, try treeJoin(a, &fixture, "alias")),
+    const p = try jsonString(a, try treeJoin(a, &fixture, "p"));
+    const items = try query(a, "[{{\"path\":{s},\"keepers\":[{s}],\"bytes\":1750}},{{\"path\":{s},\"keepers\":[{s}]}}," ++
+        "{{\"path\":{s},\"keepers\":[{s}]}},{{\"path\":{s}}},{{\"path\":{s},\"keepers\":[{s}]}}]", .{
+        try jsonString(a, try treeJoin(a, &fixture, "less")),    p,
+        try jsonString(a, try treeJoin(a, &fixture, "extra")),   p,
+        try jsonString(a, try treeJoin(a, &fixture, "changed")), p,
+        try jsonString(a, try treeJoin(a, &fixture, "alone")),   try jsonString(a, try treeJoin(a, &fixture, "alias")),
+        p,
     });
     const report = try parse(a, s.deleteFolders(items, true, FakeTrash.callback, &trash));
 
-    try testing.expect(!fixture.exists("drifted"));
+    try testing.expect(!fixture.exists("less"));
     try testing.expectEqual(@as(i64, 1), int(report, "deleted"));
     try testing.expectEqual(@as(i64, 1750), int(report, "freed_bytes"));
-    // A symlink to a folder is still refused: removing "it" is not what the
-    // user picked.
-    try testing.expect(fixture.exists("alias"));
-    try testing.expectEqual(@as(i64, 1), int(report, "failed_count"));
-    try testing.expectEqualStrings(
-        "not a real folder (a link or a file)",
-        field(report, "failed").array.items[0].array.items[1].string,
-    );
     try testing.expectEqual(@as(usize, 1), trash.moved.items.len);
+    try testing.expect(fixture.exists("extra") and fixture.exists("changed") and fixture.exists("alone") and fixture.exists("alias"));
+    try testing.expectEqual(@as(i64, 4), int(report, "failed_count"));
+    const failed = field(report, "failed").array.items;
+    try testing.expect(std.mem.indexOf(u8, failed[0].array.items[1].string, "only-here.txt") != null);
+    try testing.expect(std.mem.indexOf(u8, failed[1].array.items[1].string, ".env") != null);
+    try testing.expectEqualStrings("no surviving copy was named", failed[2].array.items[1].string);
+    // A symlink to a folder: removing "it" is not what the user picked.
+    try testing.expectEqualStrings("not a real folder (a link or a file)", failed[3].array.items[1].string);
 }
 
 test "a folder delete reports progress, cancels, and refuses to overlap another" {

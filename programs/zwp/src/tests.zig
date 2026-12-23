@@ -114,6 +114,7 @@ fn randomRequest(rng: std.Random, st: *Store, op: p.RequestOp) p.Request {
         .clipboard_offer => .{ .clipboard_offer = .{ .serial = rng.int(u32), .mime_types = randomMimeList(rng, st) } },
         .clipboard_request => .{ .clipboard_request = .{ .serial = rng.int(u32), .mime = randomMime(rng, &st.strings[0]) } },
         .set_cursor => .{ .set_cursor = .{ .buffer = rng.int(u32), .hot_x = rng.int(i32), .hot_y = rng.int(i32) } },
+        .ack_close => .{ .ack_close = .{ .serial = rng.int(u32) } },
     };
 }
 
@@ -146,15 +147,16 @@ fn randomEvent(rng: std.Random, st: *Store, op: p.EventOp) p.Event {
         .clipboard_send => .{ .clipboard_send = .{ .mime = randomMime(rng, &st.strings[0]) } },
         .selection => .{ .selection = .{ .mime_types = randomMimeList(rng, st) } },
         .protocol_error => .{ .protocol_error = .{ .code = rng.int(u32), .object_id = rng.int(u32), .message_serial = rng.int(u32) } },
+        .close => .{ .close = .{ .serial = rng.int(u32) } },
     };
 }
 
 fn anyRequestOp(rng: std.Random) p.RequestOp {
-    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.RequestOp.hello), @intFromEnum(p.RequestOp.set_cursor)));
+    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.RequestOp.hello), @intFromEnum(p.RequestOp.ack_close)));
 }
 
 fn anyEventOp(rng: std.Random) p.EventOp {
-    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.EventOp.welcome), @intFromEnum(p.EventOp.protocol_error)));
+    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.EventOp.welcome), @intFromEnum(p.EventOp.close)));
 }
 
 // ---- property: round trip ----

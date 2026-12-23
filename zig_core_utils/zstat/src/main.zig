@@ -1,639 +1,561 @@
-//! zstat - Display file status
-//!
-//! High-performance stat implementation in Zig.
+//! zstat - show what the system knows of files and file systems, as GNU stat does.
 
 const std = @import("std");
-const cstat = @import("cstat");
-const builtin = @import("builtin");
-const libc = std.c;
+const core = @import("core");
+const sys = core.sys;
+const names = @import("fstypes.zig");
 
-// Cross-platform Stat structure
-const Stat = cstat.Stat;
+pub const std_options = core.std_options;
 
-const stat = cstat.stat;
-const lstat = cstat.lstat;
-extern "c" fn readlink(path: [*:0]const u8, buf: [*]u8, bufsiz: usize) isize;
-extern "c" fn strerror(errnum: c_int) [*:0]const u8;
+const help =
+    \\Usage: zstat [OPTION]... FILE...
+    \\Display file or file system status.
+    \\
+    \\  -L, --dereference     follow links
+    \\  -f, --file-system     display file system status instead of file status
+    \\      --cached=MODE     accepted (always, never, default); no effect here
+    \\  -c, --format=FORMAT   use the specified FORMAT instead of the default;
+    \\                          output a newline after each use of FORMAT
+    \\      --printf=FORMAT   like --format, but interpret backslash escapes,
+    \\                          and do not output a mandatory trailing newline
+    \\  -t, --terse           print the information in terse form
+    \\      --help            display this help and exit
+    \\      --version         output version information and exit
+    \\
+    \\The valid format sequences for files (without --file-system):
+    \\
+    \\  %a   permission bits in octal (see '#' and '0' printf flags)
+    \\  %A   permission bits and file type in human readable form
+    \\  %b   number of blocks allocated (see %B)
+    \\  %B   the size in bytes of each block reported by %b
+    \\  %C   SELinux security context string
+    \\  %d   device number in decimal (st_dev)
+    \\  %D   device number in hex (st_dev)
+    \\  %Hd  major device number in decimal
+    \\  %Ld  minor device number in decimal
+    \\  %f   raw mode in hex
+    \\  %F   file type
+    \\  %g   group ID of owner
+    \\  %G   group name of owner
+    \\  %h   number of hard links
+    \\  %i   inode number
+    \\  %m   mount point
+    \\  %n   file name
+    \\  %N   quoted file name with dereference if symbolic link
+    \\  %o   optimal I/O transfer size hint
+    \\  %s   total size, in bytes
+    \\  %r   device type in decimal (st_rdev)
+    \\  %R   device type in hex (st_rdev)
+    \\  %Hr  major device type in decimal, for character/block device special files
+    \\  %Lr  minor device type in decimal, for character/block device special files
+    \\  %t   major device type in hex, for character/block device special files
+    \\  %T   minor device type in hex, for character/block device special files
+    \\  %u   user ID of owner
+    \\  %U   user name of owner
+    \\  %w   time of file birth, human-readable; - if unknown
+    \\  %W   time of file birth, seconds since Epoch; 0 if unknown
+    \\  %x   time of last access, human-readable
+    \\  %X   time of last access, seconds since Epoch
+    \\  %y   time of last data modification, human-readable
+    \\  %Y   time of last data modification, seconds since Epoch
+    \\  %z   time of last status change, human-readable
+    \\  %Z   time of last status change, seconds since Epoch
+    \\
+    \\Valid format sequences for file systems:
+    \\
+    \\  %a   free blocks available to non-superuser
+    \\  %b   total data blocks in file system
+    \\  %c   total file nodes in file system
+    \\  %d   free file nodes in file system
+    \\  %f   free blocks in file system
+    \\  %i   file system ID in hex
+    \\  %l   maximum length of filenames
+    \\  %n   file name
+    \\  %s   block size (for faster transfers)
+    \\  %S   fundamental block size (for block counts)
+    \\  %t   file system type in hex
+    \\  %T   file system type in human readable form
+    \\
+    \\--terse is equivalent to the following FORMAT:
+    \\    %n %s %b %f %u %g %D %i %h %t %T %X %Y %Z %W %o
+    \\--terse --file-system is equivalent to the following FORMAT:
+    \\    %n %i %l %t %s %S %b %f %a %c %d
+    \\
+;
 
-// Broken-down local time (POSIX struct tm; tm_gmtoff/tm_zone are the BSD/GNU
-// extensions present on both macOS and glibc). Used to render timestamps in
-// local time with a UTC offset, matching GNU stat.
-const Tm = extern struct {
-    tm_sec: c_int,
-    tm_min: c_int,
-    tm_hour: c_int,
-    tm_mday: c_int,
-    tm_mon: c_int,
-    tm_year: c_int,
-    tm_wday: c_int,
-    tm_yday: c_int,
-    tm_isdst: c_int,
-    tm_gmtoff: c_long,
-    tm_zone: ?[*:0]const u8,
-};
-extern "c" fn localtime_r(timer: *const c_long, result: *Tm) ?*Tm;
-
-fn isDarwin() bool {
-    return switch (builtin.os.tag) {
-        .macos, .ios, .tvos, .watchos => true,
-        else => false,
-    };
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zstat", help, run);
 }
 
-/// Device numbers arrive from cstat already packed as the system packs them.
-fn rawDev(dev: u64) u64 {
-    return dev;
-}
+// ── Numbers and text in printf's way ────────────────────────────────────────
 
-fn devMajor(raw: u64) u64 {
-    return if (comptime isDarwin()) (raw >> 24) & 0xff else (raw >> 8) & 0xfff;
-}
+/// What stands between "%" and the letter.
+const Spec = struct {
+    minus: bool = false,
+    plus: bool = false,
+    space: bool = false,
+    alt: bool = false,
+    zero: bool = false,
+    width: usize = 0,
+    prec: ?usize = null,
 
-fn devMinor(raw: u64) u64 {
-    return if (comptime isDarwin()) raw & 0xffffff else raw & 0xff;
-}
+    fn pad(s: Spec, body: []const u8) void {
+        const n = s.width -| body.len;
+        if (!s.minus) core.out.splat(' ', n);
+        core.out.write(body);
+        if (s.minus) core.out.splat(' ', n);
+    }
 
-const Group = extern struct {
-    gr_name: ?[*:0]const u8,
-    gr_passwd: ?[*:0]const u8,
-    gr_gid: u32,
-    gr_mem: ?[*]?[*:0]const u8,
-};
+    fn text(s: Spec, t: []const u8) void {
+        s.pad(t[0..@min(t.len, s.prec orelse t.len)]);
+    }
 
-const Passwd = extern struct {
-    pw_name: ?[*:0]const u8,
-    pw_passwd: ?[*:0]const u8,
-    pw_uid: u32,
-    pw_gid: u32,
-    pw_gecos: ?[*:0]const u8,
-    pw_dir: ?[*:0]const u8,
-    pw_shell: ?[*:0]const u8,
-};
+    fn digits(s: Spec, sign: []const u8, d0: []const u8) void {
+        var d = d0;
+        if (s.prec == 0 and std.mem.eql(u8, d, "0")) d = "";
+        const zeros = if (s.prec) |p| p -| d.len else if (s.zero and !s.minus) s.width -| (sign.len + d.len) else 0;
+        const total = sign.len + zeros + d.len;
+        if (!s.minus) core.out.splat(' ', s.width -| total);
+        core.out.write(sign);
+        core.out.splat('0', zeros);
+        core.out.write(d);
+        if (s.minus) core.out.splat(' ', s.width -| total);
+    }
 
-extern "c" fn getgrgid(gid: u32) ?*Group;
-extern "c" fn getpwuid(uid: u32) ?*Passwd;
+    fn int(s: Spec, v: i64) void {
+        var b: [24]u8 = undefined;
+        const d = std.fmt.bufPrint(&b, "{d}", .{@abs(v)}) catch unreachable;
+        s.digits(if (v < 0) "-" else if (s.plus) "+" else if (s.space) " " else "", d);
+    }
 
-fn getGroupName(gid: u32, buf: *[64]u8) []const u8 {
-    if (getgrgid(gid)) |grp| {
-        if (grp.gr_name) |name| {
-            const name_slice = std.mem.sliceTo(name, 0);
-            return name_slice;
+    fn uint(s: Spec, v: u64) void {
+        var b: [24]u8 = undefined;
+        var x = s;
+        x.plus = false;
+        x.digits("", std.fmt.bufPrint(&b, "{d}", .{v}) catch unreachable);
+    }
+
+    fn octal(s: Spec, v: u64) void {
+        var b: [24]u8 = undefined;
+        // "#" makes sure of one leading zero.
+        s.digits("", std.fmt.bufPrint(&b, "{s}{o}", .{ if (s.alt and v != 0) "0" else "", v }) catch unreachable);
+    }
+
+    fn hex(s: Spec, v: u64) void {
+        var b: [24]u8 = undefined;
+        s.digits(if (s.alt and v != 0) "0x" else "", std.fmt.bufPrint(&b, "{x}", .{v}) catch unreachable);
+    }
+
+    /// Seconds since 1970, with as many decimals as the precision asks for.
+    fn epoch(s: Spec, t: sys.Time, dot: bool) void {
+        if (!dot) return s.int(t.sec);
+        const n = s.prec orelse 9;
+        var div: u64 = 1;
+        for (@min(n, 9)..9) |_| div *= 10;
+        const one = 1_000_000_000 / div;
+        var sec = t.sec;
+        var part = t.nsec / div;
+        const minus = sec < 0;
+        // Times before 1970 count down from the next second, unless what the
+        // precision keeps of that is nothing.
+        if (minus and t.nsec > 0) {
+            part = one - part - @intFromBool(t.nsec % div != 0);
+            if (part != 0) sec += 1;
         }
-    }
-    // Fall back to numeric GID
-    const s = std.fmt.bufPrint(buf, "{d}", .{gid}) catch return "?";
-    return s;
-}
-
-fn getUserName(uid: u32, buf: *[64]u8) []const u8 {
-    if (getpwuid(uid)) |pw| {
-        if (pw.pw_name) |name| {
-            const name_slice = std.mem.sliceTo(name, 0);
-            return name_slice;
+        var b: [48]u8 = undefined;
+        var f: [9]u8 = undefined;
+        _ = std.fmt.bufPrint(&f, "{d:0>9}", .{part * div}) catch unreachable;
+        const whole = std.fmt.bufPrint(&b, "{d}", .{@abs(sec)}) catch unreachable;
+        const sign = if (minus) "-" else if (s.plus) "+" else if (s.space) " " else "";
+        const tail = if (n == 0) 0 else n + 1;
+        const len = sign.len + whole.len + tail;
+        if (!s.minus and !s.zero) core.out.splat(' ', s.width -| len);
+        core.out.write(sign);
+        if (s.zero and !s.minus) core.out.splat('0', s.width -| len);
+        core.out.write(whole);
+        if (n > 0) {
+            core.out.byte('.');
+            core.out.write(f[0..@min(n, 9)]);
+            core.out.splat('0', n -| 9);
         }
-    }
-    // Fall back to numeric UID
-    const s = std.fmt.bufPrint(buf, "{d}", .{uid}) catch return "?";
-    return s;
-}
-
-const Config = struct {
-    format: ?[]const u8 = null,
-    is_printf: bool = false,
-    terse: bool = false,
-    dereference: bool = false,
-    files: [256][]const u8 = undefined,
-    file_count: usize = 0,
-};
-
-const OutputBuffer = struct {
-    buf: [8192]u8 = undefined,
-    pos: usize = 0,
-
-    fn write(self: *OutputBuffer, data: []const u8) void {
-        for (data) |c| self.writeByte(c);
-    }
-
-    fn writeByte(self: *OutputBuffer, c: u8) void {
-        self.buf[self.pos] = c;
-        self.pos += 1;
-        if (self.pos == self.buf.len) self.flush();
-    }
-
-    fn flush(self: *OutputBuffer) void {
-        if (self.pos > 0) {
-            putStdout(self.buf[0..self.pos]);
-            self.pos = 0;
-        }
-    }
-
-    fn print(self: *OutputBuffer, comptime fmt: []const u8, args: anytype) void {
-        var tmp: [512]u8 = undefined;
-        const s = std.fmt.bufPrint(&tmp, fmt, args) catch return;
-        self.write(s);
+        if (s.minus) core.out.splat(' ', s.width -| len);
     }
 };
 
-fn getFileType(mode: u32, size: i64) []const u8 {
-    const fmt = mode & 0o170000;
-    return switch (fmt) {
-        0o140000 => "socket",
-        0o120000 => "symbolic link",
-        0o100000 => if (size == 0) "regular empty file" else "regular file",
-        0o060000 => "block special file",
-        0o040000 => "directory",
-        0o020000 => "character special file",
-        0o010000 => "fifo",
-        else => "unknown",
-    };
+// ── What is shown ───────────────────────────────────────────────────────────
+
+const Subject = union(enum) { file: sys.Stat, system: sys.FsInfo };
+
+var zone: ?core.time.Zone = null;
+var follow = false;
+/// The long form shows names as they are.
+var quote = true;
+
+fn quoted(s: []const u8) []const u8 {
+    return if (quote) std.fmt.allocPrint(core.arena, "{f}", .{core.qa(s)}) catch core.oom() else s;
 }
 
-fn formatMode(mode: u32, buf: *[10]u8) void {
-    const fmt = mode & 0o170000;
-    buf[0] = switch (fmt) {
-        0o140000 => 's',
-        0o120000 => 'l',
-        0o100000 => '-',
-        0o060000 => 'b',
-        0o040000 => 'd',
-        0o020000 => 'c',
-        0o010000 => 'p',
-        else => '?',
-    };
-    buf[1] = if (mode & 0o400 != 0) 'r' else '-';
-    buf[2] = if (mode & 0o200 != 0) 'w' else '-';
-    buf[3] = if (mode & 0o100 != 0) (if (mode & 0o4000 != 0) 's' else 'x') else (if (mode & 0o4000 != 0) 'S' else '-');
-    buf[4] = if (mode & 0o040 != 0) 'r' else '-';
-    buf[5] = if (mode & 0o020 != 0) 'w' else '-';
-    buf[6] = if (mode & 0o010 != 0) (if (mode & 0o2000 != 0) 's' else 'x') else (if (mode & 0o2000 != 0) 'S' else '-');
-    buf[7] = if (mode & 0o004 != 0) 'r' else '-';
-    buf[8] = if (mode & 0o002 != 0) 'w' else '-';
-    buf[9] = if (mode & 0o001 != 0) (if (mode & 0o1000 != 0) 't' else 'x') else (if (mode & 0o1000 != 0) 'T' else '-');
+fn date(s: Spec, t: ?sys.Time) void {
+    const at = t orelse return s.text("-");
+    if (zone == null) zone = .local();
+    var b: core.quote.Buf = .{};
+    core.time.strftime(&b, "%Y-%m-%d %H:%M:%S.%N %z", zone.?.tm(at));
+    s.text(b.text());
 }
 
-// Render an epoch timestamp as GNU stat does: local time, nanosecond fraction,
-// and a trailing UTC offset (" +0200"). Uses libc localtime_r so DST and the
-// offset are correct, and so pre-1970 (negative) timestamps format correctly
-// instead of panicking on an @intCast of a negative day-of-month.
-fn formatTime(secs: i64, nsecs: i64, buf: *[64]u8) []const u8 {
-    const t: c_long = @intCast(secs);
-    var tm: Tm = undefined;
-    if (localtime_r(&t, &tm) == null) return "?";
-
-    const off = tm.tm_gmtoff;
-    const off_sign: u8 = if (off < 0) '-' else '+';
-    const off_abs: u64 = @intCast(if (off < 0) -off else off);
-    const off_h = off_abs / 3600;
-    const off_m = (off_abs % 3600) / 60;
-
-    const ns_norm: i64 = if (nsecs < 0) 0 else @mod(nsecs, 1_000_000_000);
-    const ns_u: u64 = @intCast(ns_norm);
-
-    // Cast the (always non-negative) broken-down fields to unsigned: with a
-    // signed integer the "{d:0>N}" fill specifier emits a leading '+'.
-    const s = std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2}.{d:0>9} {c}{d:0>2}{d:0>2}", .{
-        @as(u32, @intCast(@as(i64, tm.tm_year) + 1900)),
-        @as(u32, @intCast(tm.tm_mon + 1)),
-        @as(u32, @intCast(tm.tm_mday)),
-        @as(u32, @intCast(tm.tm_hour)),
-        @as(u32, @intCast(tm.tm_min)),
-        @as(u32, @intCast(tm.tm_sec)),
-        ns_u,
-        off_sign,
-        off_h,
-        off_m,
-    }) catch return "?";
-
-    return s;
+/// A device number as C's dev_t holds it.
+fn device(major: u32, minor: u32) u64 {
+    if (!sys.is_linux) return @as(u64, major) << 24 | minor;
+    return (@as(u64, major & 0xfffff000) << 32) | (@as(u64, major & 0xfff) << 8) |
+        (@as(u64, minor & 0xffffff00) << 12) | (minor & 0xff);
 }
 
-// Resolve a symlink target for %N / the default File: line. Returns null when
-// the path is not a symlink or readlink fails.
-fn readLinkTarget(path: []const u8, buf: []u8) ?[]const u8 {
-    var pbuf: [4096]u8 = undefined;
-    if (path.len >= pbuf.len) return null;
-    @memcpy(pbuf[0..path.len], path);
-    pbuf[path.len] = 0;
-    const pz: [*:0]const u8 = @ptrCast(&pbuf);
-    const n = readlink(pz, buf.ptr, buf.len);
-    if (n <= 0) return null;
-    return buf[0..@intCast(n)];
+/// Systems also say 1970 for "unknown".
+fn birth(st: sys.Stat) ?sys.Time {
+    const t = st.btime orelse return null;
+    return if (t.sec == 0 and t.nsec == 0) null else t;
 }
 
-fn isSymlink(mode: u32) bool {
-    return (mode & 0o170000) == 0o120000;
-}
-
-fn birthSec(st: *const Stat) ?i64 {
-    if (comptime @hasField(Stat, "birthtim")) {
-        if (st.birthtim.sec != 0) return st.birthtim.sec;
-    }
-    return null;
-}
-
-fn outputFormatted(path: []const u8, st: *const Stat, format: []const u8, is_printf: bool, out: *OutputBuffer) void {
-    const mode: u32 = st.mode;
-    const atime = st.atime();
-    const mtime = st.mtime();
-    const ctime = st.ctime();
-
-    var i: usize = 0;
-    while (i < format.len) {
-        if (format[i] == '%' and i + 1 < format.len) {
-            i += 1;
-            switch (format[i]) {
-                '%' => out.writeByte('%'),
-                'a' => out.print("{o}", .{mode & 0o7777}), // Access rights octal
-                'A' => { // Access rights human readable
-                    var mode_str: [10]u8 = undefined;
-                    formatMode(mode, &mode_str);
-                    out.write(&mode_str);
-                },
-                'b' => out.print("{d}", .{@as(u64, @intCast(st.blocks))}), // Blocks
-                'B' => out.print("{d}", .{@as(u64, 512)}), // Block size (always 512 for blocks)
-                'd' => out.print("{d}", .{rawDev(st.dev)}), // Device decimal
-                'D' => out.print("{x}", .{rawDev(st.dev)}), // Device hex
-                'f' => out.print("{x}", .{mode}), // Raw mode hex
-                'F' => out.write(getFileType(mode, st.size)), // File type
-                'g' => out.print("{d}", .{st.gid}), // Group ID
-                'G' => { // Group name
-                    var grp_buf: [64]u8 = undefined;
-                    out.write(getGroupName(st.gid, &grp_buf));
-                },
-                'h' => out.print("{d}", .{@as(u64, @intCast(st.nlink))}), // Hard links
-                'i' => out.print("{d}", .{st.ino}), // Inode
-                'm' => out.write("?"), // Mount point
-                'n' => out.write(path), // File name
-                'N' => { // Quoted file name (with symlink target)
-                    out.writeByte('\'');
-                    out.write(path);
-                    out.writeByte('\'');
-                    if (isSymlink(mode)) {
-                        var link_buf: [4096]u8 = undefined;
-                        if (readLinkTarget(path, &link_buf)) |tgt| {
-                            out.write(" -> '");
-                            out.write(tgt);
-                            out.writeByte('\'');
-                        }
-                    }
-                },
-                'o' => out.print("{d}", .{@as(u64, @intCast(st.blksize))}), // Optimal I/O size
-                's' => out.print("{d}", .{@as(u64, @intCast(st.size))}), // Size
-                't' => out.print("{x}", .{devMajor(rawDev(st.rdev))}), // Major device hex
-                'T' => out.print("{x}", .{devMinor(rawDev(st.rdev))}), // Minor device hex
-                'u' => out.print("{d}", .{st.uid}), // User ID
-                'U' => { // User name
-                    var usr_buf: [64]u8 = undefined;
-                    out.write(getUserName(st.uid, &usr_buf));
-                },
-                'w' => { // Birth time (human readable)
-                    if (comptime @hasField(Stat, "birthtim")) {
-                        if (birthSec(st)) |bsec| {
-                            var time_buf: [64]u8 = undefined;
-                            out.write(formatTime(bsec, st.birthtim.nsec, &time_buf));
-                        } else out.write("-");
-                    } else out.write("-");
-                },
-                'W' => out.print("{d}", .{birthSec(st) orelse 0}), // Birth time seconds
-                'x' => { // Access time
-                    var time_buf: [64]u8 = undefined;
-                    out.write(formatTime(atime.sec, atime.nsec, &time_buf));
-                },
-                'X' => out.print("{d}", .{atime.sec}), // Access time seconds
-                'y' => { // Modify time
-                    var time_buf: [64]u8 = undefined;
-                    out.write(formatTime(mtime.sec, mtime.nsec, &time_buf));
-                },
-                'Y' => out.print("{d}", .{mtime.sec}), // Modify time seconds
-                'z' => { // Change time
-                    var time_buf: [64]u8 = undefined;
-                    out.write(formatTime(ctime.sec, ctime.nsec, &time_buf));
-                },
-                'Z' => out.print("{d}", .{ctime.sec}), // Change time seconds
-                else => {
-                    out.writeByte('%');
-                    out.writeByte(format[i]);
-                },
+fn ofFile(s: Spec, part: u8, c: u8, st: sys.Stat, name: []const u8, dot: bool) bool {
+    const link = st.isLink();
+    switch (c) {
+        'n' => s.text(name),
+        'N' => {
+            var q = quoted(name);
+            if (link) {
+                var b: [65536]u8 = undefined;
+                const t = sys.readlinkAt(sys.cwd, name, &b) catch |e| {
+                    core.fail(e, "cannot read symbolic link {f}", .{core.qa(name)});
+                    return false;
+                };
+                q = std.fmt.allocPrint(core.arena, "{s} -> {s}", .{ q, quoted(t) }) catch core.oom();
             }
-        } else if (format[i] == '\\' and i + 1 < format.len) {
-            i += 1;
-            switch (format[i]) {
-                'n' => out.writeByte('\n'),
-                't' => out.writeByte('\t'),
-                '\\' => out.writeByte('\\'),
-                else => {
-                    out.writeByte('\\');
-                    out.writeByte(format[i]);
-                },
-            }
-        } else {
-            out.writeByte(format[i]);
-        }
-        i += 1;
+            s.text(q);
+        },
+        'd' => s.uint(switch (part) {
+            'H' => st.dev_major,
+            'L' => st.dev_minor,
+            else => device(st.dev_major, st.dev_minor),
+        }),
+        'D' => s.hex(device(st.dev_major, st.dev_minor)),
+        'i' => s.uint(st.ino),
+        'a' => s.octal(st.perm()),
+        'A' => s.text(&([1]u8{core.mode.letter(st.mode)} ++ core.mode.text(st.mode))),
+        'f' => s.hex(st.mode),
+        'F' => s.text(core.remove.kindName(st)),
+        'h' => s.uint(st.nlink),
+        'u' => s.uint(st.uid),
+        'U' => s.text(if (core.users.byUid(st.uid)) |x| x.name else "UNKNOWN"),
+        'g' => s.uint(st.gid),
+        'G' => s.text(if (core.users.groupByGid(st.gid)) |x| x.name else "UNKNOWN"),
+        'm' => s.text(mountPoint(name, st) orelse {
+            s.text("?");
+            return false;
+        }),
+        's' => s.uint(st.size),
+        'r' => s.uint(switch (part) {
+            'H' => st.rdev_major,
+            'L' => st.rdev_minor,
+            else => device(st.rdev_major, st.rdev_minor),
+        }),
+        'R' => s.hex(device(st.rdev_major, st.rdev_minor)),
+        't' => s.hex(st.rdev_major),
+        'T' => s.hex(st.rdev_minor),
+        'B' => s.uint(512),
+        'b' => s.uint(st.blocks),
+        'o' => s.uint(st.blksize),
+        'w' => date(s, birth(st)),
+        'W' => s.epoch(birth(st) orelse .{}, dot),
+        'x' => date(s, st.atime),
+        'X' => s.epoch(st.atime, dot),
+        'y' => date(s, st.mtime),
+        'Y' => s.epoch(st.mtime, dot),
+        'z' => date(s, st.ctime),
+        'Z' => s.epoch(st.ctime, dot),
+        'C' => {
+            var b: [4096]u8 = undefined;
+            const x = sys.getAttr(name, "security.selinux", &b, if (follow) .follow else .nofollow) catch |e| {
+                core.fail(e, "failed to get security context of {f}", .{core.qa(name)});
+                s.text("?");
+                return false;
+            };
+            s.text(std.mem.trimEnd(u8, x, "\x00"));
+        },
+        else => core.out.byte('?'),
     }
-    if (!is_printf) {
-        out.writeByte('\n');
-    }
-}
-
-fn outputTerse(path: []const u8, st: *const Stat, out: *OutputBuffer) void {
-    // Terse format: %n %s %b %f %u %g %D %i %h %t %T %X %Y %Z %W %o
-    const mode: u32 = st.mode;
-    const atime = st.atime();
-    const mtime = st.mtime();
-    const ctime = st.ctime();
-
-    const rdev_raw = rawDev(st.rdev);
-    out.write(path);
-    out.print(" {d} {d} {x} {d} {d} {x} {d} {d} {x} {x} {d} {d} {d} {d} {d}\n", .{
-        st.size,
-        st.blocks,
-        mode,
-        st.uid,
-        st.gid,
-        rawDev(st.dev),
-        st.ino,
-        @as(u64, st.nlink),
-        devMajor(rdev_raw),
-        devMinor(rdev_raw),
-        atime.sec,
-        mtime.sec,
-        ctime.sec,
-        birthSec(st) orelse 0,
-        st.blksize,
-    });
-}
-
-fn outputStat(path: []const u8, st: *const Stat, out: *OutputBuffer) bool {
-    const mode: u32 = st.mode;
-    const atime = st.atime();
-    const mtime = st.mtime();
-    const ctime = st.ctime();
-
-    var mode_str: [10]u8 = undefined;
-    formatMode(mode, &mode_str);
-
-    out.write("  File: ");
-    out.write(path);
-    if (isSymlink(mode)) {
-        var link_buf: [4096]u8 = undefined;
-        if (readLinkTarget(path, &link_buf)) |tgt| {
-            out.write(" -> ");
-            out.write(tgt);
-        }
-    }
-    out.writeByte('\n');
-
-    out.print("  Size: {d:<10}\tBlocks: {d:<10} IO Block: {d:<6} {s}\n", .{
-        @as(u64, @intCast(st.size)),
-        @as(u64, @intCast(st.blocks)),
-        @as(u64, @intCast(st.blksize)),
-        getFileType(mode, st.size),
-    });
-
-    // GNU 9.x prints "Device: <major>,<minor>" in decimal, and appends
-    // "Device type: <rmajor>,<rminor>" for character/block special files.
-    const dev_raw = rawDev(st.dev);
-    const fmt = mode & 0o170000;
-    const is_special = (fmt == 0o020000 or fmt == 0o060000);
-    if (is_special) {
-        const rdev_raw = rawDev(st.rdev);
-        out.print("Device: {d},{d}\tInode: {d:<11} Links: {d:<5} Device type: {d},{d}\n", .{
-            devMajor(dev_raw), devMinor(dev_raw), st.ino, @as(u64, st.nlink),
-            devMajor(rdev_raw), devMinor(rdev_raw),
-        });
-    } else {
-        out.print("Device: {d},{d}\tInode: {d:<11} Links: {d}\n", .{
-            devMajor(dev_raw), devMinor(dev_raw), st.ino, @as(u64, st.nlink),
-        });
-    }
-
-    var usr_buf: [64]u8 = undefined;
-    var grp_buf: [64]u8 = undefined;
-    const uname = getUserName(st.uid, &usr_buf);
-    const gname = getGroupName(st.gid, &grp_buf);
-    // GNU right-justifies the user/group name in an 8-wide field.
-    out.print("Access: ({o:0>4}/{s})  Uid: ({d:>5}/{s:>8})   Gid: ({d:>5}/{s:>8})\n", .{
-        mode & 0o7777, mode_str, st.uid, uname, st.gid, gname,
-    });
-
-    var time_buf: [64]u8 = undefined;
-    out.write("Access: ");
-    out.write(formatTime(atime.sec, atime.nsec, &time_buf));
-    out.writeByte('\n');
-
-    out.write("Modify: ");
-    out.write(formatTime(mtime.sec, mtime.nsec, &time_buf));
-    out.writeByte('\n');
-
-    out.write("Change: ");
-    out.write(formatTime(ctime.sec, ctime.nsec, &time_buf));
-    out.writeByte('\n');
-
-    if (comptime @hasField(Stat, "birthtim")) {
-        if (birthSec(st)) |bsec| {
-            out.write(" Birth: ");
-            out.write(formatTime(bsec, st.birthtim.nsec, &time_buf));
-            out.writeByte('\n');
-        } else out.write(" Birth: -\n");
-    } else out.write(" Birth: -\n");
-
     return true;
 }
 
-fn statFile(path: []const u8, config: *const Config, out: *OutputBuffer) bool {
-    var path_buf: [4096]u8 = undefined;
-    if (path.len >= path_buf.len) return false;
-    @memcpy(path_buf[0..path.len], path);
-    path_buf[path.len] = 0;
-    const path_z: [*:0]const u8 = @ptrCast(&path_buf);
-
-    var stat_buf: Stat = undefined;
-
-    // Use stat or lstat based on dereference option
-    const result = if (config.dereference) stat(path_z, &stat_buf) else lstat(path_z, &stat_buf);
-    if (result != 0) {
-        const err = std.c._errno().*; // capture before any other libc call clobbers errno
-        writeStderr("zstat: cannot stat '");
-        writeStderr(path);
-        writeStderr("': ");
-        writeStderr(std.mem.sliceTo(strerror(err), 0));
-        writeStderr("\n");
-        return false;
+fn ofSystem(s: Spec, c: u8, i: sys.FsInfo, name: []const u8) bool {
+    switch (c) {
+        'n' => s.text(name),
+        'i' => s.hex(@as(u64, i.fsid[0]) << 32 | i.fsid[1]),
+        'l' => s.uint(i.namelen),
+        't' => s.hex(i.type),
+        'T' => {
+            const given = std.mem.sliceTo(&i.type_name, 0);
+            var b: [40]u8 = undefined;
+            s.text(if (given.len > 0) given else names.name(i.type) orelse
+                std.fmt.bufPrint(&b, "UNKNOWN (0x{x})", .{i.type}) catch unreachable);
+        },
+        'b' => s.uint(i.blocks),
+        'f' => s.uint(i.bfree),
+        'a' => s.uint(i.bavail),
+        's' => s.uint(i.bsize),
+        'S' => s.uint(i.frsize),
+        'c' => s.uint(i.files),
+        'd' => s.uint(i.ffree),
+        else => core.out.byte('?'),
     }
+    return true;
+}
 
-    if (config.format) |fmt| {
-        outputFormatted(path, &stat_buf, fmt, config.is_printf, out);
-        return true;
-    } else if (config.terse) {
-        outputTerse(path, &stat_buf, out);
-        return true;
+/// Where the file system a file is on is attached: the highest directory above it
+/// that is still on the same device.
+fn mountPoint(name: []const u8, st: sys.Stat) ?[]const u8 {
+    const path = p: {
+        if (st.isLink() and !follow) {
+            const dir = core.fs.canonical(core.fs.dirName(name), .all, false) catch |e| break :p e;
+            break :p core.join(dir, core.copy.baseName(name));
+        }
+        break :p core.fs.canonical(name, .all, false);
+    } catch |e| {
+        core.fail(e, "failed to canonicalize {f}", .{core.qa(name)});
+        return null;
+    };
+    if (bound(path)) |m| return m;
+    var d: []const u8 = if (st.isDir()) path else core.fs.dirName(path);
+    const dev = st.dev();
+    while (d.len > 1) {
+        const up = core.fs.dirName(d);
+        const s = sys.stat(up) catch return d;
+        if (s.dev() != dev) return d;
+        d = up;
     }
-
-    return outputStat(path, &stat_buf, out);
+    return d;
 }
 
-fn writeStderr(data: []const u8) void {
-    _ = libc.write(libc.STDERR_FILENO, data.ptr, data.len);
+/// A file or directory that is itself a mount shows as the longest entry of the
+/// kernel's list that covers it.
+fn bound(path: []const u8) ?[]const u8 {
+    if (!sys.is_linux) return null;
+    const list = core.input.readFile("/proc/self/mountinfo") catch return null;
+    var best: ?[]const u8 = null;
+    var it = std.mem.splitScalar(u8, list, '\n');
+    while (it.next()) |l| {
+        var f = std.mem.splitScalar(u8, l, ' ');
+        for (0..4) |_| _ = f.next();
+        const on = unescape(f.next() orelse continue);
+        if (!std.mem.startsWith(u8, path, on)) continue;
+        if (on.len > 1 and path.len > on.len and path[on.len] != '/') continue;
+        // A later entry for the same place lies on top of the earlier one.
+        if (best == null or on.len >= best.?.len) best = on;
+    }
+    return best;
 }
 
-fn writeStdout(data: []const u8) void {
-    putStdout(data);
+/// The list writes a space as \040 and so on.
+fn unescape(s: []const u8) []const u8 {
+    if (std.mem.indexOfScalar(u8, s, '\\') == null) return s;
+    const b = core.alloc(u8, s.len);
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) : (n += 1) {
+        const code = if (s[i] == '\\' and i + 4 <= s.len) std.fmt.parseInt(u8, s[i + 1 .. i + 4], 8) catch null else null;
+        b[n] = code orelse s[i];
+        i += if (code != null) 4 else 1;
+    }
+    return b[0..n];
 }
 
-pub fn main(init: std.process.Init) void {
-    var args = std.process.Args.Iterator.init(init.minimal.args);
-    _ = args.next(); // skip program name
+// ── Formats ─────────────────────────────────────────────────────────────────
 
-    var config = Config{};
+/// Show `x` as `fmt` says. False when some part could not be had.
+fn show(fmt: []const u8, escapes: bool, name: []const u8, x: Subject) bool {
+    const out = core.out;
+    var ok = true;
+    var i: usize = 0;
+    while (i < fmt.len) {
+        const c = fmt[i];
+        i += 1;
+        if (c == '\\' and escapes) {
+            i = escape(fmt, i);
+            continue;
+        }
+        if (c != '%') {
+            out.byte(c);
+            continue;
+        }
+        const from = i - 1;
+        var s: Spec = .{};
+        while (i < fmt.len) : (i += 1) switch (fmt[i]) {
+            '-' => s.minus = true,
+            '+' => s.plus = true,
+            ' ' => s.space = true,
+            '#' => s.alt = true,
+            '0' => s.zero = true,
+            '\'', 'I' => {},
+            else => break,
+        };
+        while (i < fmt.len and std.ascii.isDigit(fmt[i])) : (i += 1)
+            s.width = @min(s.width *| 10 +| (fmt[i] - '0'), std.math.maxInt(i32));
+        const dot = i < fmt.len and fmt[i] == '.';
+        if (dot) {
+            i += 1;
+            var n: ?usize = null;
+            while (i < fmt.len and std.ascii.isDigit(fmt[i])) : (i += 1)
+                n = @min((n orelse 0) *| 10 +| (fmt[i] - '0'), std.math.maxInt(i32));
+            s.prec = n;
+        }
+        if (i == fmt.len or fmt[i] == '%') {
+            // Only a bare "%" stands for itself.
+            if (i - from > 1) core.die(1, "{f}: invalid directive", .{core.q(fmt[from..@min(i + 1, fmt.len)])});
+            out.byte('%');
+            i = @min(i + 1, fmt.len);
+            continue;
+        }
+        var letter = fmt[i];
+        var part: u8 = 0;
+        i += 1;
+        if ((letter == 'H' or letter == 'L') and x == .file and i < fmt.len and (fmt[i] == 'd' or fmt[i] == 'r')) {
+            part = letter;
+            letter = fmt[i];
+            i += 1;
+        }
+        const time = x == .file and std.mem.indexOfScalar(u8, "WXYZ", letter) != null;
+        // A lone dot is precision 0, except for times, where it means nine digits.
+        if (dot and s.prec == null and !time) s.prec = 0;
+        const good = switch (x) {
+            .file => |st| ofFile(s, part, letter, st, name, dot),
+            .system => |f| ofSystem(s, letter, f, name),
+        };
+        if (!good) ok = false;
+    }
+    return ok;
+}
 
-    while (args.next()) |arg| {
-        if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
-            const help =
-                \\Usage: zstat [OPTION]... FILE...
-                \\Display file status.
-                \\
-                \\  -L, --dereference     follow links
-                \\  -c, --format=FORMAT   use the specified FORMAT instead of the default
-                \\      --printf=FORMAT   like --format, but interpret backslash escapes,
-                \\                          and do not output a mandatory trailing newline
-                \\  -t, --terse           print information in terse form
-                \\      --help            display this help and exit
-                \\
-                \\FORMAT sequences:
-                \\  %a   access rights in octal
-                \\  %A   access rights in human readable form
-                \\  %b   number of blocks allocated
-                \\  %B   block size (512)
-                \\  %d   device number in decimal
-                \\  %D   device number in hex
-                \\  %f   raw mode in hex
-                \\  %F   file type
-                \\  %g   group ID
-                \\  %G   group name
-                \\  %h   number of hard links
-                \\  %i   inode number
-                \\  %n   file name
-                \\  %N   quoted file name
-                \\  %o   optimal I/O transfer size
-                \\  %s   total size in bytes
-                \\  %t   major device type in hex
-                \\  %T   minor device type in hex
-                \\  %u   user ID
-                \\  %U   user name
-                \\  %x   time of last access
-                \\  %X   time of last access as seconds
-                \\  %y   time of last modification
-                \\  %Y   time of last modification as seconds
-                \\  %z   time of last change
-                \\  %Z   time of last change as seconds
-                \\
-            ;
-            writeStdout(help);
-            return;
-        } else if (std.mem.eql(u8, arg, "--version")) {
-            writeStdout("zstat 1.0.0\n");
-            return;
-        } else if (std.mem.eql(u8, arg, "-L") or std.mem.eql(u8, arg, "--dereference")) {
-            config.dereference = true;
-        } else if (std.mem.eql(u8, arg, "-t") or std.mem.eql(u8, arg, "--terse")) {
-            config.terse = true;
-        } else if (std.mem.startsWith(u8, arg, "--printf=")) {
-            config.format = arg[9..];
-            config.is_printf = true;
-        } else if (std.mem.eql(u8, arg, "--printf")) {
-            if (args.next()) |fmt| {
-                config.format = fmt;
-                config.is_printf = true;
-            } else {
-                writeStderr("zstat: option '--printf' requires an argument\n");
-                std.process.exit(1);
+/// Write the escape whose text starts at `i`; returns where it ends.
+fn escape(fmt: []const u8, at: usize) usize {
+    const out = core.out;
+    var i = at;
+    if (i == fmt.len) {
+        core.warn("warning: backslash at end of format", .{});
+        out.byte('\\');
+        return i;
+    }
+    const c = fmt[i];
+    if (c >= '0' and c <= '7') {
+        var v: u32 = 0;
+        const end = @min(fmt.len, i + 3);
+        while (i < end and fmt[i] >= '0' and fmt[i] <= '7') : (i += 1) v = v * 8 + (fmt[i] - '0');
+        out.byte(@truncate(v));
+        return i;
+    }
+    if (c == 'x' and i + 1 < fmt.len and std.ascii.isHex(fmt[i + 1])) {
+        i += 1;
+        var v: u32 = 0;
+        const end = @min(fmt.len, i + 2);
+        while (i < end and std.ascii.isHex(fmt[i])) : (i += 1) v = v * 16 + (std.fmt.charToDigit(fmt[i], 16) catch unreachable);
+        out.byte(@truncate(v));
+        return i;
+    }
+    out.byte(switch (c) {
+        'a' => 7,
+        'b' => 8,
+        'e' => 27,
+        'f' => 12,
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        'v' => 11,
+        '"', '\\' => c,
+        else => other: {
+            core.warn("warning: unrecognized escape '\\{c}'", .{c});
+            break :other c;
+        },
+    });
+    return i + 1;
+}
+
+const terse_file = "%n %s %b %f %u %g %D %i %h %t %T %X %Y %Z %W %o\n";
+const terse_system = "%n %i %l %t %s %S %b %f %a %c %d\n";
+const long_system = "  File: \"%n\"\n    ID: %-8i Namelen: %-7l Type: %T\n" ++
+    "Block size: %-10s Fundamental block size: %S\n" ++
+    "Blocks: Total: %-10b Free: %-10f Available: %a\n" ++
+    "Inodes: Total: %-10c Free: %d\n";
+
+fn longFile(device_file: bool) []const u8 {
+    const head = "  File: %N\n  Size: %-10s\tBlocks: %-10b IO Block: %-6o %F\n";
+    const tail = "Access: (%04a/%10.10A)  Uid: (%5u/%8U)   Gid: (%5g/%8G)\n" ++
+        "Access: %x\nModify: %y\nChange: %z\n Birth: %w\n";
+    return if (device_file)
+        head ++ "Device: %Hd,%Ld\tInode: %-11i Links: %-5h Device type: %Hr,%Lr\n" ++ tail
+    else
+        head ++ "Device: %Hd,%Ld\tInode: %-11i Links: %h\n" ++ tail;
+}
+
+fn run(args: []const []const u8) u8 {
+    const O = enum { deref, system, cached, format, printf, terse, help, version };
+    var p: core.opts.Parser(O) = .init(args, &.{
+        .{ .id = .deref, .s = 'L', .l = "dereference" },
+        .{ .id = .system, .s = 'f', .l = "file-system" },
+        .{ .id = .format, .s = 'c', .l = "format", .arg = .required },
+        .{ .id = .printf, .l = "printf", .arg = .required },
+        .{ .id = .terse, .s = 't', .l = "terse" },
+        .{ .id = .cached, .l = "cached", .arg = .required },
+        .{ .id = .help, .l = "help" },
+        .{ .id = .version, .l = "version" },
+    });
+    var system = false;
+    var terse = false;
+    var format: ?[]const u8 = null;
+    var escapes = false;
+    while (p.next()) |x| switch (x.id) {
+        .deref => follow = true,
+        .system => system = true,
+        .format => {
+            format = x.value;
+            escapes = false;
+        },
+        .printf => {
+            format = x.value;
+            escapes = true;
+        },
+        .terse => terse = true,
+        .cached => {
+            const Mode = enum { default, never, always };
+            _ = core.opts.choice(Mode, "--cached", x.value.?, &.{ .{ "default", .default }, .{ "never", .never }, .{ "always", .always } }, 1);
+        },
+        .help => core.help(),
+        .version => core.version(),
+    };
+    if (p.operands.items.len == 0) core.usageErr(1, "missing operand", .{});
+    quote = format != null or terse;
+    var ok = true;
+    for (p.operands.items) |f| {
+        const input = std.mem.eql(u8, f, "-");
+        if (system) {
+            if (input) {
+                core.warn("using {f} to denote standard input does not work in file system mode", .{core.qa(f)});
+                ok = false;
+                continue;
             }
-        } else if (std.mem.startsWith(u8, arg, "--format=")) {
-            config.format = arg[9..];
-        } else if (std.mem.eql(u8, arg, "-c") or std.mem.eql(u8, arg, "--format")) {
-            if (args.next()) |fmt| {
-                config.format = fmt;
-            } else {
-                writeStderr("zstat: option '-c' requires an argument\n");
-                std.process.exit(1);
-            }
-        } else if (arg.len > 0 and arg[0] == '-') {
-            // Handle short combined options
-            var i: usize = 1;
-            while (i < arg.len) : (i += 1) {
-                switch (arg[i]) {
-                    'L' => config.dereference = true,
-                    't' => config.terse = true,
-                    'c' => {
-                        if (i + 1 < arg.len) {
-                            config.format = arg[i + 1 ..];
-                            break;
-                        } else if (args.next()) |fmt| {
-                            config.format = fmt;
-                        } else {
-                            writeStderr("zstat: option '-c' requires an argument\n");
-                            std.process.exit(1);
-                        }
-                    },
-                    else => {
-                        writeStderr("zstat: invalid option -- '");
-                        var char_buf = [_]u8{arg[i]};
-                        _ = libc.write(libc.STDERR_FILENO, &char_buf, 1);
-                        writeStderr("'\n");
-                        std.process.exit(1);
-                    },
-                }
-            }
+            const i = sys.fsInfo(f) catch |e| {
+                core.fail(e, "cannot read file system information for {f}", .{core.qa(f)});
+                ok = false;
+                continue;
+            };
+            if (!show(format orelse if (terse) terse_system else long_system, escapes, f, .{ .system = i })) ok = false;
+            if (format != null and !escapes) core.out.byte('\n');
         } else {
-            if (config.file_count < config.files.len) {
-                config.files[config.file_count] = arg;
-                config.file_count += 1;
-            }
+            const st = (if (input) sys.fstat(0) else sys.statAt(sys.cwd, f, if (follow) .follow else .nofollow)) catch |e| {
+                if (input) core.fail(e, "cannot stat standard input", .{}) else core.fail(e, if (sys.is_linux) "cannot statx {f}" else "cannot stat {f}", .{core.qa(f)});
+                ok = false;
+                continue;
+            };
+            if (!show(format orelse if (terse) terse_file else longFile(st.isDevice()), escapes, f, .{ .file = st })) ok = false;
+            if (format != null and !escapes) core.out.byte('\n');
         }
     }
-
-    if (config.file_count == 0) {
-        writeStderr("zstat: missing operand\n");
-        std.process.exit(1);
-    }
-
-    var out = OutputBuffer{};
-    var had_error = false;
-
-    for (config.files[0..config.file_count]) |path| {
-        if (!statFile(path, &config, &out)) {
-            had_error = true;
-        }
-    }
-
-    out.flush();
-
-    if (had_error) {
-        std.process.exit(1);
-    }
-}
-
-/// Write all of `data` to standard output. A failure ends the program with an error,
-/// so that lost output is never taken for success.
-fn putStdout(data: []const u8) void {
-    var rest = data;
-    while (rest.len > 0) {
-        const n = std.c.write(1, rest.ptr, rest.len);
-        if (n > 0) {
-            rest = rest[@intCast(n)..];
-        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
-    }
-}
-
-/// Report lost output, with the system's reason when there is one, and leave.
-fn writeFailed() noreturn {
-    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
-    const code = std.c._errno().*;
-    // A reader that has gone away ends a filter quietly.
-    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
-    const why = if (code != 0) std.mem.span(reason(code)) else "";
-    const parts = [_][]const u8{ "zstat: write error", if (code != 0) ": " else "", why, "\n" };
-    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
-    std.c._exit(1);
+    return if (ok) 0 else 1;
 }

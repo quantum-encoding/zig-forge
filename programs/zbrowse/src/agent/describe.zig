@@ -81,7 +81,7 @@ pub const View = struct {
             if (!e.found_existing) e.value_ptr.* = 0;
             e.value_ptr.* += 1;
         };
-        v.walk(p.tree.root, 0, 0, 0);
+        v.walk(p.tree.root, 0, 0, core.effects.identity, 0);
         return v;
     }
 
@@ -96,33 +96,38 @@ pub const View = struct {
         o.* = .{ .x = x, .y = y, .w = @max(o.x + o.w, r.x + r.w) - x, .h = @max(o.y + o.h, r.y + r.h) - y };
     }
 
-    fn walk(v: *View, id: box.BoxId, x: f32, y: f32, depth: usize) void {
+    fn walk(v: *View, id: box.BoxId, x: f32, y: f32, outer: core.effects.Matrix, depth: usize) void {
         const t = &v.p.tree;
         const b = t.get(id);
         if (depth > 1500) return;
-        if (b.kind != .@"inline" and b.laid_out and b.node != dom.none and !b.anonymous) v.join(b.node, .{ .x = x, .y = y, .w = b.w, .h = b.h });
+        const m = if (!b.anonymous and b.kind != .@"inline" and b.style.transform != null) core.effects.multiply(outer, b.style.transform.?.matrix(x, y, b.w, b.h)) else outer;
+        if (b.kind != .@"inline" and b.laid_out and b.node != dom.none and !b.anonymous) v.join(b.node, moved(m, .{ .x = x, .y = y, .w = b.w, .h = b.h }));
         for (t.linesOf(id)) |*l| for (t.fragsOf(l)) |f| if (f.kind != .atomic) {
             // Text counts towards the inline elements around it.
             var at = if (f.kind == .text) t.get(f.box).parent else f.box;
             while (at != box.none and t.get(at).kind == .@"inline") : (at = t.get(at).parent) {
-                if (t.get(at).node != dom.none) v.join(t.get(at).node, .{ .x = x + f.x, .y = y + f.y, .w = f.w, .h = f.h });
+                if (t.get(at).node != dom.none) v.join(t.get(at).node, moved(m, .{ .x = x + f.x, .y = y + f.y, .w = f.w, .h = f.h }));
             }
         };
-        v.children(b.first, id, x, y, depth);
+        v.children(b.first, id, x, y, m, depth);
     }
 
-    fn children(v: *View, first: box.BoxId, frame: box.BoxId, x: f32, y: f32, depth: usize) void {
+    fn moved(m: core.effects.Matrix, r: Rect) Rect {
+        return if (std.meta.eql(m, core.effects.identity)) r else core.list.mapped(m, r);
+    }
+
+    fn children(v: *View, first: box.BoxId, frame: box.BoxId, x: f32, y: f32, outer: core.effects.Matrix, depth: usize) void {
         const t = &v.p.tree;
         var c = first;
         while (c != box.none) : (c = t.get(c).next) {
             const n = t.get(c);
             if (n.kind == .text or n.kind == .br) continue;
             if (n.kind == .@"inline") {
-                if (depth < 1500) v.children(n.first, frame, x, y, depth + 1);
+                if (depth < 1500) v.children(n.first, frame, x, y, outer, depth + 1);
                 continue;
             }
             const m = core.list.offsetOf(n, t.get(frame));
-            v.walk(c, x + n.x + m[0], y + n.y + m[1], depth + 1);
+            v.walk(c, x + n.x + m[0], y + n.y + m[1], outer, depth + 1);
         }
     }
 

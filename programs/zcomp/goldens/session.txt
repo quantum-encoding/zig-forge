@@ -5,6 +5,7 @@
 #   to X Y          move the pointer
 #   down / up       the left button
 #   type TEXT       type text; enter: the Enter key
+#   escape          the Escape key; clear: Ctrl+U, which empties a text field
 #   output W H      the display changes size (no `to` after it: positions are for 1280x800)
 #   shot NAME       everything settled, the display must be goldens/session-NAME
 shot start
@@ -37,5 +38,16 @@ up
 type raised
 enter
 shot raised
+to 545 169
+down
+up
+shot closed
+type half typed
+to 371 39
+down
+up
+to 700 600
+shot asks
+escape
 output 900 700
 shot output

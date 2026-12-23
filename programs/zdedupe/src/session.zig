@@ -29,10 +29,11 @@
 //!
 //! **Verification.** Results describe the disk as it was, which may be hours
 //! ago, and a rule deletes files nobody looked at one by one. Nothing goes on
-//! the strength of a stale hash: to the Trash (recoverable) a target and a
-//! surviving copy must each still be a regular file of the recorded size and
-//! modification time; permanently, both are re-hashed now and must equal the
-//! group's hash.
+//! the strength of a hash, stale or fresh. A target and a surviving copy must
+//! each still be a regular file of the recorded size (and, to the Trash, of
+//! the recorded modification time), and then the two are read now and
+//! compared byte for byte (`samecontent.zig`), to the Trash and permanently
+//! alike. A folder is compared with its surviving copy the same way.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -42,8 +43,8 @@ const libc = sys.c;
 const store = @import("store.zig");
 const hasher = @import("hasher.zig");
 const pstat = @import("pstat.zig");
-const filehash = @import("filehash.zig");
-const compare = @import("compare.zig");
+const samecontent = @import("samecontent.zig");
+const types = @import("types.zig");
 const report_mod = @import("report.zig");
 const filters_mod = @import("filters.zig");
 const removed_mod = @import("removed.zig");
@@ -77,13 +78,15 @@ pub const max_facets: usize = 100;
 /// Progress and cancel are per group, not per batch.
 pub const trash_batch: usize = 200;
 
-/// A permanent delete reads its files on every core a window at a time, then
-/// deletes that window, so a file is deleted soon after it was verified.
+/// A delete compares its files with the copies that stay on every core, a
+/// window at a time, then removes that window, so a file goes soon after it
+/// was compared.
 const verify_window_bytes: u64 = 8 << 30;
 const verify_window_groups: usize = 256;
+/// Copies that could stay a target is compared with before it is refused: the
+/// first may have changed since the scan while the target did not.
+const max_survivors_tried: usize = 8;
 
-/// Digests read ahead for a window of a permanent delete, by path.
-const Prehashed = std.StringHashMapUnmanaged(filehash.Item);
 /// Failures reported back in detail. The count is always exact.
 pub const max_reported_failures: usize = 20;
 
@@ -231,16 +234,6 @@ const FolderItem = struct {
     keepers: []const []const u8 = &.{},
     /// Size shown in the results, for the report's `freed_bytes`.
     bytes: u64 = 0,
-};
-
-/// How a file is proven to still be the duplicate the scan found.
-const Verify = union(enum) {
-    /// Same size and modification time as scanned. Enough when the delete can
-    /// be undone from the Trash.
-    metadata,
-    /// Content re-hashed now and equal to the group's hash. Required when the
-    /// delete cannot be undone.
-    content: struct { sha256: bool },
 };
 
 const Report = struct {
@@ -442,7 +435,9 @@ const ScanDeletable = struct {
 
 const DeleteState = struct {
     running: std.atomic.Value(bool) = .init(false),
-    cancel: std.atomic.Value(bool) = .init(false),
+    /// Carries the request to cancel into walks and comparisons. Its counts
+    /// are theirs; the delete's own are `done` and `total`.
+    monitor: types.Monitor = .{},
     done: std.atomic.Value(u64) = .init(0),
     total: std.atomic.Value(u64) = .init(0),
 };
@@ -2124,9 +2119,10 @@ pub const Session = struct {
 
     // --- folder deletes ---------------------------------------------------
 
-    /// Remove whole folders: to the Trash, where the selection rules in the UI
-    /// are the safeguard, or for good, where each one is compared with a
-    /// surviving copy byte for byte immediately beforehand.
+    /// Remove whole folders, to the Trash or for good. Each is compared with a
+    /// surviving copy byte for byte immediately beforehand: for good it must
+    /// be identical to it, to the Trash every file of it must be in it
+    /// (`samecontent.FolderRule`).
     pub fn deleteFolders(
         self: *Session,
         items_json: []const u8,
@@ -2140,7 +2136,7 @@ pub const Session = struct {
             return null;
         }
         defer self.del.running.store(false, .release);
-        defer self.del.cancel.store(false, .release);
+        defer self.del.monitor.cancel_requested.store(false, .release);
         self.del.done.store(0, .release);
         self.del.total.store(0, .release);
 
@@ -2185,7 +2181,7 @@ pub const Session = struct {
         const guard = self.protection();
 
         for (items) |item| {
-            if (self.del.cancel.load(.acquire)) {
+            if (self.del.monitor.cancelled()) {
                 report.cancelled = true;
                 break;
             }
@@ -2214,13 +2210,44 @@ pub const Session = struct {
                 continue;
             }
 
-            if (use_trash) {
-                // Recoverable, so the UI's selection rules are the safeguard.
-                // But never follow a link, and never trash a non-folder.
-                if (folderKind(path_z)) |reason| {
-                    report.fail(arena, item.path, reason);
+            if (folderRefusal(item, path_z)) |reason| {
+                report.fail(arena, item.path, reason);
+                continue;
+            }
+            // Permissions before content: the comparison can read hundreds of
+            // gigabytes, and a removal that stops partway leaves the folder half
+            // gone.
+            if (!use_trash) if (removalRefusal(item.path, path_z)) |reason| {
+                report.fail(arena, item.path, reason);
+                continue;
+            };
+            // A keeper that is itself being removed vouches for nothing, and
+            // only a real folder named by its own path does: never a link,
+            // which could lead back to the folder being removed.
+            const rule: samecontent.FolderRule = if (use_trash) .contained else .identical;
+            var refusal: ?[]const u8 = "no surviving copy is left untouched to compare it with";
+            for (item.keepers) |keeper| {
+                if (touchedByAny(keeper, items) or !realpath.isReal(keeper)) continue;
+                const finding = samecontent.folder(self.gpa, arena, item.path, keeper, rule, &self.del.monitor) catch |err| {
+                    refusal = if (err == error.Cancelled) null else "could not be compared with its surviving copy";
+                    if (err == error.Cancelled) break;
                     continue;
-                }
+                } orelse {
+                    refusal = null;
+                    break;
+                };
+                refusal = folderReason(arena, finding);
+            }
+            if (self.del.monitor.cancelled()) {
+                report.cancelled = true;
+                break;
+            }
+            if (refusal) |reason| {
+                report.skipped_changed += 1;
+                report.fail(arena, item.path, reason);
+                continue;
+            }
+            if (use_trash) {
                 var err_buf: [512]u8 = undefined;
                 err_buf[0] = 0;
                 const paths = [_][*:0]const u8{path_z};
@@ -2229,38 +2256,7 @@ pub const Session = struct {
                 } else {
                     report.fail(arena, item.path, trashReason(arena, &err_buf));
                 }
-                continue;
-            }
-
-            if (folderRefusal(item, path_z)) |reason| {
-                report.fail(arena, item.path, reason);
-                continue;
-            }
-            // Permissions before content: the comparison can read hundreds of
-            // gigabytes, and a removal that stops partway leaves the folder half
-            // gone.
-            if (removalRefusal(item.path, path_z)) |reason| {
-                report.fail(arena, item.path, reason);
-                continue;
-            }
-            // Compared right now, in full: same relative paths, same bytes,
-            // and nothing extra on either side, hidden files included. A
-            // keeper that is itself being removed vouches for nothing.
-            const verified = for (item.keepers) |keeper| {
-                if (touchedByAny(keeper, items)) continue;
-                // Only a real folder named by its own path vouches: never a
-                // link, which could lead back to the folder being removed.
-                if (!realpath.isReal(keeper)) continue;
-                if (foldersIdentical(self.gpa, item.path, keeper)) break true;
-            } else false;
-            if (!verified) {
-                report.skipped_changed += 1;
-                report.fail(arena, item.path, "no longer identical to a surviving copy " ++
-                    "(or it differs in files the scan ignored, such as dependency folders). " ++
-                    "Use the Trash instead.");
-                continue;
-            }
-            if (remove_mod.tree(path_z)) |errno| {
+            } else if (remove_mod.tree(path_z)) |errno| {
                 report.fail(arena, item.path, remove_mod.reason(errno));
             } else {
                 // The overlay records the caller's spelling, which is the only
@@ -2282,11 +2278,12 @@ pub const Session = struct {
     }
 
     pub fn cancelDelete(self: *Session) void {
-        self.del.cancel.store(true, .release);
+        self.del.monitor.cancel();
     }
 
-    /// Blocks until done. `use_trash` false deletes permanently and verifies by
-    /// content; true calls `trash_fn` and verifies by metadata.
+    /// Blocks until done. `use_trash` false deletes permanently, true calls
+    /// `trash_fn`. Either way a file goes only after it was read and compared
+    /// with a copy that stays (`verifyWindow`).
     pub fn delete(
         self: *Session,
         selection_json: []const u8,
@@ -2306,7 +2303,7 @@ pub const Session = struct {
         // Whatever happens, the next delete on this session starts uncancelled;
         // a cancel asked for before this one began still counts, as it does for
         // a scan (`zdedupe_cancel`).
-        defer self.del.cancel.store(false, .release);
+        defer self.del.monitor.cancel_requested.store(false, .release);
         self.del.done.store(0, .release);
         self.del.total.store(0, .release);
 
@@ -2345,6 +2342,9 @@ pub const Session = struct {
         return self.finishJson(&out);
     }
 
+    /// The files of one group that are to go, by their index in it.
+    const Entry = struct { group: u32, targets: []const u32 };
+
     fn runDelete(
         self: *Session,
         arena: Allocator,
@@ -2355,11 +2355,6 @@ pub const Session = struct {
         trash_fn: ?TrashFn,
         user: ?*anyopaque,
     ) !void {
-        const verify: Verify = if (use_trash)
-            .metadata
-        else
-            .{ .content = .{ .sha256 = self.reader.isSha256() } };
-
         // Which group, and which file in it, each hand-ticked path is.
         var by_hand: std.AutoHashMapUnmanaged(u32, std.ArrayListUnmanaged(u32)) = .empty;
         var located: usize = 0;
@@ -2369,7 +2364,6 @@ pub const Session = struct {
         // keep, minus what was unticked) merged with the hand-ticked ones, so
         // "keep at least one copy" is judged once per group over everything
         // that is about to go.
-        const Entry = struct { group: u32, targets: []const u32 };
         var plan: std.ArrayListUnmanaged(Entry) = .empty;
         var planned: std.AutoHashMapUnmanaged(u32, void) = .empty;
 
@@ -2436,79 +2430,36 @@ pub const Session = struct {
 
         var batch: std.ArrayListUnmanaged(Target) = .empty;
         try batch.ensureTotalCapacity(arena, trash_batch);
-        // BLAKE3 content checks are read ahead on every core, a window at a
-        // time; SHA-256 has no tree to split a file by, and is read in turn.
-        const read_ahead = switch (verify) {
-            .content => |c| !c.sha256,
-            .metadata => false,
-        };
-        var prehashed: Prehashed = .empty;
-        defer prehashed.deinit(self.gpa);
+        var checked: std.ArrayListUnmanaged(samecontent.Check) = .empty;
+        defer checked.deinit(self.gpa);
         var start: usize = 0;
-        windows: while (start < plan.items.len) {
-            var end = plan.items.len;
-            if (read_ahead) {
-                end = start;
-                var bytes: u64 = 0;
-                while (end < plan.items.len and (end == start or
-                    (bytes < verify_window_bytes and end - start < verify_window_groups))) : (end += 1)
-                {
-                    const group = try self.reader.group(plan.items[end].group);
-                    bytes +|= group.size *| (plan.items[end].targets.len + 1);
-                }
-                try self.prehash(plan.items[start..end], &prehashed);
+        while (start < plan.items.len) {
+            var end = start;
+            var bytes: u64 = 0;
+            while (end < plan.items.len and (end == start or
+                (bytes < verify_window_bytes and end - start < verify_window_groups))) : (end += 1)
+            {
+                const group = try self.reader.group(plan.items[end].group);
+                bytes +|= group.size *| (plan.items[end].targets.len + 1);
             }
-            for (plan.items[start..end]) |entry| {
-                if (self.del.cancel.load(.acquire)) {
-                    report.cancelled = true;
-                    break :windows;
-                }
-                const group = try self.reader.group(entry.group);
-                var doomed: std.ArrayListUnmanaged([]const u8) = .empty;
-                try self.deletable(arena, &group, entry.targets, verify, if (read_ahead) &prehashed else null, report, &doomed);
-                for (doomed.items) |path| {
-                    batch.appendAssumeCapacity(.{ .path = path, .size = group.size });
-                    if (batch.items.len == trash_batch) {
-                        self.removeBatch(arena, batch.items, use_trash, trash_fn, user, report);
-                        batch.clearRetainingCapacity();
-                    }
-                }
-                _ = self.del.done.fetchAdd(entry.targets.len, .release);
+            checked.clearRetainingCapacity();
+            // Cancelled part-way, nothing of the window goes.
+            if (!try self.verifyWindow(arena, plan.items[start..end], use_trash, report, &checked)) {
+                report.cancelled = true;
+                return;
             }
-            // A window's verified files go before the next window is read.
+            for (checked.items) |*check| {
+                batch.appendAssumeCapacity(.{ .path = check.target, .size = check.size, .check = check });
+                if (batch.items.len == trash_batch) {
+                    self.removeBatch(arena, batch.items, use_trash, trash_fn, user, report);
+                    batch.clearRetainingCapacity();
+                }
+            }
+            // A window's files go before the next window is read.
             self.removeBatch(arena, batch.items, use_trash, trash_fn, user, report);
             batch.clearRetainingCapacity();
             start = end;
         }
-        self.removeBatch(arena, batch.items, use_trash, trash_fn, user, report);
-    }
-
-    /// Read, on every core, the files `deletable` will check by content for
-    /// `entries` (each with a `group` and its `targets`): the first copy of
-    /// each group that could survive, and every target not protected.
-    fn prehash(self: *Session, entries: anytype, out: *Prehashed) !void {
-        out.clearRetainingCapacity();
-        var items: std.ArrayListUnmanaged(filehash.Item) = .empty;
-        defer items.deinit(self.gpa);
-        const guard = self.protection();
-        for (entries) |entry| {
-            const group = try self.reader.group(entry.group);
-            for (0..group.file_count) |f| {
-                if (std.mem.indexOfScalar(u32, entry.targets, @intCast(f)) != null) continue;
-                const file = try self.reader.groupFile(&group, f);
-                if (!plausibleCopy(file.path, group.size)) continue;
-                try items.append(self.gpa, .{ .path = file.path, .size = group.size });
-                break;
-            }
-            for (entry.targets) |f| {
-                const file = try self.reader.groupFile(&group, f);
-                if (guard.protects(file.path)) continue;
-                try items.append(self.gpa, .{ .path = file.path, .size = group.size });
-            }
-        }
-        const threads: u32 = @intCast(std.Thread.getCpuCount() catch 4);
-        try filehash.hashAll(self.gpa, items.items, threads, &self.del.cancel);
-        for (items.items) |item| try out.put(self.gpa, item.path, item);
     }
 
     /// Locate each hand-picked path in the store, by the lossy spelling a UI
@@ -2555,59 +2506,125 @@ pub const Session = struct {
         return false;
     }
 
-    /// From `group`, the targets that may be deleted: only if some copy outside
-    /// `targets` verifies — so the group keeps at least one — and only those
-    /// targets that verify themselves.
-    fn deletable(
+    /// The copies of one group that may stay, found as they are asked for:
+    /// looking at each costs a stat per target, and the first nearly always
+    /// serves.
+    const Survivors = struct {
+        group: store.Group,
+        targets: []const u32,
+        by_mtime: bool,
+        /// Where in the group to look for the next one.
+        next: usize = 0,
+        found: std.ArrayListUnmanaged([]const u8) = .empty,
+
+        /// The `n`th copy outside the targets that is still a file of the
+        /// group's size; null when there is none.
+        fn at(self: *Survivors, session: *Session, arena: Allocator, n: usize) !?[]const u8 {
+            while (self.found.items.len <= n) {
+                if (self.next >= self.group.file_count) return null;
+                const f = self.next;
+                self.next += 1;
+                if (std.mem.indexOfScalar(u32, self.targets, @intCast(f)) != null) continue;
+                const file = try session.reader.groupFile(&self.group, f);
+                // A survivor reached through a link may be one of the targets.
+                if (!realpath.parentIsReal(file.path)) continue;
+                // So may one reached by another path with no link in it (macOS
+                // firmlinks, a bind mount): the same file, which goes with them.
+                if (try session.isATarget(&self.group, self.targets, file.path)) continue;
+                if (!plausibleCopy(file.path, self.group.size, if (self.by_mtime) file.mtime else null)) continue;
+                try self.found.append(arena, file.path);
+            }
+            return self.found.items[n];
+        }
+    };
+
+    /// From `entries`, the targets that may go, each read just now and found
+    /// the same, byte for byte, as a copy of its group outside the targets, so
+    /// every group keeps at least one. A target that is not is counted in
+    /// `report` with the reason. With `by_mtime` (a move to the Trash) both
+    /// must also have the modification time the scan saw. False when the
+    /// delete was cancelled; `out` then means nothing.
+    fn verifyWindow(
         self: *Session,
         arena: Allocator,
-        group: *const store.Group,
-        targets: []const u32,
-        verify: Verify,
-        prehashed: ?*const Prehashed,
+        entries: []const Entry,
+        by_mtime: bool,
         report: *Report,
-        out: *std.ArrayListUnmanaged([]const u8),
-    ) !void {
-        if (targets.len == 0) return;
+        out: *std.ArrayListUnmanaged(samecontent.Check),
+    ) !bool {
+        var window: std.heap.ArenaAllocator = .init(self.gpa);
+        defer window.deinit();
+        const scratch = window.allocator();
         const guard = self.protection();
 
-        var has_survivor = false;
-        for (0..group.file_count) |f| {
-            if (std.mem.indexOfScalar(u32, targets, @intCast(f)) != null) continue;
-            const file = try self.reader.groupFile(group, f);
-            // A survivor reached through a link may be one of the targets.
-            if (!realpath.parentIsReal(file.path)) continue;
-            // So may one reached by another path with no link in it (macOS
-            // firmlinks, a bind mount): the same file, which goes with them.
-            if (try self.isATarget(group, targets, file.path)) continue;
-            if (stillACopy(file.path, group.size, file.mtime, &group.hash, verify, prehashed)) {
-                has_survivor = true;
-                break;
+        const Open = struct { path: []const u8, survivors: *Survivors, tried: usize = 0, last: samecontent.Verdict = .differs };
+        var open_targets: std.ArrayListUnmanaged(Open) = .empty;
+        for (entries) |entry| {
+            if (self.del.monitor.cancelled()) return false;
+            if (entry.targets.len == 0) continue;
+            const survivors = try scratch.create(Survivors);
+            survivors.* = .{ .group = try self.reader.group(entry.group), .targets = entry.targets, .by_mtime = by_mtime };
+            const group = &survivors.group;
+            if (try survivors.at(self, scratch, 0) == null) {
+                report.skipped_changed +|= entry.targets.len;
+                _ = self.del.done.fetchAdd(entry.targets.len, .release);
+                continue;
             }
-        }
-        if (!has_survivor) {
-            report.skipped_changed +|= targets.len;
-            return;
+            for (entry.targets) |f| {
+                const file = try self.reader.groupFile(group, f);
+                // Whatever put it here — a hand-ticked file, a rule — a
+                // protected copy is never deleted.
+                if (!realpath.parentIsReal(file.path)) {
+                    report.fail(arena, file.path, through_link);
+                } else if (guard.protects(file.path)) {
+                    report.fail(arena, file.path, "is in a protected location");
+                } else if (!plausibleCopy(file.path, group.size, if (by_mtime) file.mtime else null)) {
+                    report.skipped_changed += 1;
+                } else {
+                    try open_targets.append(scratch, .{ .path = file.path, .survivors = survivors });
+                    continue;
+                }
+                _ = self.del.done.fetchAdd(1, .release);
+            }
         }
 
-        for (targets) |f| {
-            const file = try self.reader.groupFile(group, f);
-            // Whatever put it here — a hand-ticked file, a rule — a protected
-            // copy is never deleted.
-            if (!realpath.parentIsReal(file.path)) {
-                report.fail(arena, file.path, through_link);
-                continue;
+        // Each round compares every open target with the next copy it could be
+        // the same as.
+        var checks: std.ArrayListUnmanaged(samecontent.Check) = .empty;
+        while (open_targets.items.len > 0) {
+            checks.clearRetainingCapacity();
+            var kept: usize = 0;
+            for (open_targets.items) |target| {
+                const copy = if (target.tried < max_survivors_tried) try target.survivors.at(self, scratch, target.tried) else null;
+                if (copy) |c| {
+                    try checks.append(scratch, .{ .target = target.path, .copy = c, .size = target.survivors.group.size });
+                    open_targets.items[kept] = target;
+                    kept += 1;
+                } else {
+                    report.skipped_changed += 1;
+                    report.fail(arena, target.path, if (target.last == .copy_unreadable) "the copy that would stay cannot be read" else "is not the same as the copy that would stay");
+                    _ = self.del.done.fetchAdd(1, .release);
+                }
             }
-            if (guard.protects(file.path)) {
-                report.fail(arena, file.path, "is in a protected location");
-                continue;
-            }
-            if (stillACopy(file.path, group.size, file.mtime, &group.hash, verify, prehashed)) {
-                try out.append(arena, file.path);
-            } else {
-                report.skipped_changed += 1;
-            }
+            open_targets.shrinkRetainingCapacity(kept);
+            try samecontent.run(self.gpa, checks.items, &self.del.monitor.cancel_requested, &self.del.done);
+            if (self.del.monitor.cancelled()) return false;
+            kept = 0;
+            for (open_targets.items, checks.items) |target, check| switch (check.verdict) {
+                .same => try out.append(self.gpa, check),
+                .target_unreadable => {
+                    report.skipped_changed += 1;
+                    report.fail(arena, target.path, "cannot be read, so it cannot be compared with the copy that would stay");
+                },
+                .differs, .copy_unreadable => {
+                    open_targets.items[kept] = .{ .path = target.path, .survivors = target.survivors, .tried = target.tried + 1, .last = check.verdict };
+                    kept += 1;
+                },
+                .cancelled => return false,
+            };
+            open_targets.shrinkRetainingCapacity(kept);
         }
+        return true;
     }
 
     /// `path` is the same file as one of `group`'s `targets`.
@@ -2619,19 +2636,39 @@ pub const Session = struct {
         return false;
     }
 
-    const Target = struct { path: []const u8, size: u64 };
+    const Target = struct {
+        path: []const u8,
+        size: u64,
+        /// The comparison that lets it go; null in the disk-space view, where
+        /// nothing is a copy of anything.
+        check: ?*const samecontent.Check = null,
+    };
 
     /// Delete a batch, as one Trash call when that can be attributed on
-    /// failure, otherwise one file at a time.
+    /// failure, otherwise one file at a time. A target that is no longer the
+    /// file that was compared, or whose surviving copy is not, stays.
     fn removeBatch(
         self: *Session,
         arena: Allocator,
-        batch: []const Target,
+        given: []const Target,
         use_trash: bool,
         trash_fn: ?TrashFn,
         user: ?*anyopaque,
         report: *Report,
     ) void {
+        std.debug.assert(given.len <= trash_batch);
+        var ready: [trash_batch]Target = undefined;
+        var count: usize = 0;
+        for (given) |target| {
+            if (target.check) |check| if (!check.stillTrue()) {
+                report.skipped_changed += 1;
+                report.fail(arena, target.path, "it, or the copy that would stay, changed after they were compared");
+                continue;
+            };
+            ready[count] = target;
+            count += 1;
+        }
+        const batch = ready[0..count];
         if (batch.len == 0) return;
         var err_buf: [512]u8 = undefined;
 
@@ -3048,7 +3085,7 @@ pub const Session = struct {
             return null;
         }
         defer self.del.running.store(false, .release);
-        defer self.del.cancel.store(false, .release);
+        defer self.del.monitor.cancel_requested.store(false, .release);
         self.del.done.store(0, .release);
         self.del.total.store(0, .release);
 
@@ -3161,7 +3198,7 @@ pub const Session = struct {
         var next_dir: usize = 0;
 
         for (items) |item| {
-            if (self.del.cancel.load(.acquire)) {
+            if (self.del.monitor.cancelled()) {
                 report.cancelled = true;
                 break;
             }
@@ -3701,60 +3738,28 @@ fn touchedByAny(path: []const u8, items: []const FolderItem) bool {
     return false;
 }
 
-/// Are the two folders identical right now: the same regular files at the
-/// same relative paths with the same content, hidden and empty files
-/// included, nothing extra on either side? Any error counts as "no".
-///
-/// `min_size` is 0 deliberately. The scan's own size window may have skipped
-/// small files, and a folder must never pass for a copy of another because
-/// the file that differs was below it.
-fn foldersIdentical(gpa: Allocator, a: []const u8, b: []const u8) bool {
-    var comparator = compare.FolderComparator.init(gpa, .{
-        .min_size = 0,
-        .include_hidden = true,
-    });
-    var result = comparator.compare(a, b) catch return false;
-    defer result.deinit();
-    return result.isIdentical();
+/// Why a folder was not removed, naming the file that says so.
+fn folderReason(arena: Allocator, finding: samecontent.FolderFinding) []const u8 {
+    const rel = lossy(arena, finding.rel) catch return "no longer identical to a surviving copy";
+    // What only a permanent delete minds, the Trash may still take.
+    const instead = if (finding.why == .extra or samecontent.isIgnored(finding.rel)) ". Use the Trash instead." else "";
+    return (switch (finding.why) {
+        .differs => std.fmt.allocPrint(arena, "no longer identical to a surviving copy: \u{201c}{s}\u{201d} differs{s}", .{ rel, instead }),
+        .missing => std.fmt.allocPrint(arena, "no longer identical to a surviving copy: \u{201c}{s}\u{201d} is not in it{s}", .{ rel, instead }),
+        .extra => std.fmt.allocPrint(arena, "no longer identical to a surviving copy, which also holds \u{201c}{s}\u{201d}{s}", .{ rel, instead }),
+        .unreadable => std.fmt.allocPrint(arena, "\u{201c}{s}\u{201d} cannot be read, so it cannot be compared with a surviving copy", .{rel}),
+        .unlisted => arena.dupe(u8, "a folder in it or in its surviving copy cannot be read, so they cannot be compared"),
+    }) catch "no longer identical to a surviving copy";
 }
 
-/// A regular file of `size` at `path`, as a copy must be before it is read.
-fn plausibleCopy(path: []const u8, size: u64) bool {
+/// A regular file of `size` at `path`, with `mtime` when given: what a copy
+/// must be before it is worth reading. A symlink standing where a file was
+/// is not one.
+fn plausibleCopy(path: []const u8, size: u64, mtime: ?i64) bool {
     var buf: [4096]u8 = undefined;
     const path_z = pathZ(&buf, path) orelse return false;
     const st = pstat.lstat(path_z) catch return false;
-    return st.isFile() and st.size == size;
-}
-
-/// True if `path` is still the file the scan hashed. By content, a digest in
-/// `prehashed` stands for reading the file again, as long as the file's mtime
-/// is the one it had when that digest was read.
-fn stillACopy(path: []const u8, size: u64, mtime: i64, hash: *const [32]u8, verify: Verify, prehashed: ?*const Prehashed) bool {
-    var buf: [4096]u8 = undefined;
-    const path_z = pathZ(&buf, path) orelse return false;
-
-    // A regular file of the right size either way: a symlink standing where a
-    // file was must never be "verified" through its target.
-    const st = pstat.lstat(path_z) catch return false;
-    if (!st.isFile() or st.size != size) return false;
-
-    return switch (verify) {
-        .metadata => st.mtime_sec == mtime,
-        .content => |c| blk: {
-            if (prehashed) |p| if (p.get(path)) |read| {
-                const digest = read.digest orelse break :blk false;
-                if (read.mtime != st.mtime_sec) break :blk false;
-                // zig-lens-ignore: EQL-FOR-SECRETS content digest, as below.
-                break :blk std.mem.eql(u8, &digest, hash);
-            };
-            const file_hasher = hasher.FileHasher.init(if (c.sha256) .sha256 else .blake3);
-            const digest = file_hasher.hashFile(path) catch break :blk false;
-            // zig-lens-ignore: EQL-FOR-SECRETS content digest of the user's own
-            // file against the scan's record of it — nothing is authenticated
-            // here and there is no attacker to leak a timing signal to.
-            break :blk std.mem.eql(u8, &digest, hash);
-        },
-    };
+    return st.isFile() and st.size == size and (mtime == null or st.mtime_sec == mtime.?);
 }
 
 /// The host's message for a single failed Trash move, or a stand-in when it
@@ -3958,34 +3963,6 @@ test "CSV fields are quoted only when they have to be" {
     try testing.expectEqualStrings(
         \\/plain/path.txt|"/has,comma.txt"|"/has""quote.txt"
     , writer.buffered());
-}
-
-test "a digest read ahead stands for the file only while its mtime is the one it was read at" {
-    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
-    const gpa = std.testing.allocator;
-    var scratch = try @import("testing_scratch.zig").Scratch.init(gpa, "session-prehash");
-    defer scratch.deinit();
-    try scratch.writeFile("f", "the content the scan hashed");
-    const path = try scratch.join("f");
-    defer gpa.free(path);
-    const want = hasher.hashBytesBlake3("the content the scan hashed");
-    const verify: Verify = .{ .content = .{ .sha256 = false } };
-
-    var items = [_]filehash.Item{.{ .path = path, .size = 27 }};
-    try filehash.hashAll(gpa, &items, 2, null);
-    var prehashed: Prehashed = .empty;
-    defer prehashed.deinit(gpa);
-    try prehashed.put(gpa, path, items[0]);
-    try std.testing.expect(stillACopy(path, 27, 0, &want, verify, &prehashed));
-
-    // Changed since it was read (its mtime says so): the digest no longer counts.
-    prehashed.getPtr(path).?.mtime -= 10;
-    try std.testing.expect(!stillACopy(path, 27, 0, &want, verify, &prehashed));
-    // Unreadable when it was read: never verified.
-    prehashed.getPtr(path).?.digest = null;
-    try std.testing.expect(!stillACopy(path, 27, 0, &want, verify, &prehashed));
-    // Not read ahead: read now, as before.
-    try std.testing.expect(stillACopy(path, 27, 0, &want, verify, null));
 }
 
 test "clones hold one copy: savings and freed bytes count a clone class once, and only when it all goes" {

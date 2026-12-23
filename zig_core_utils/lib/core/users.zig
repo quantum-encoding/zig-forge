@@ -25,6 +25,12 @@ fn load(cache: *?[]const u8, path: []const u8) []const u8 {
     return cache.*.?;
 }
 
+/// Read the files again at the next question, as after a change of root directory.
+pub fn forget() void {
+    passwd_file = null;
+    group_file = null;
+}
+
 fn passwd() []const u8 {
     return load(&passwd_file, "/etc/passwd");
 }

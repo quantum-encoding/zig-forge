@@ -50,6 +50,34 @@
   ],
   "cases": 43
  },
+ "zchcon": {
+  "syscalls": {
+   "arch_prctl": [],
+   "close": [],
+   "exit_group": [],
+   "getdents64": [],
+   "getxattr": [
+    "ENODATA",
+    "ENOENT"
+   ],
+   "lsetxattr": [
+    "EPERM"
+   ],
+   "mmap": [],
+   "openat": [],
+   "prlimit64": [],
+   "setxattr": [
+    "ENOENT",
+    "EPERM"
+   ],
+   "statx": [
+    "ENOENT"
+   ],
+   "write": []
+  },
+  "files": [],
+  "cases": 23
+ },
  "zchgrp": {
   "syscalls": {
    "arch_prctl": [],
@@ -156,6 +184,44 @@
    "/etc/passwd"
   ],
   "cases": 130
+ },
+ "zchroot": {
+  "syscalls": {
+   "arch_prctl": [],
+   "chdir": [],
+   "chroot": [
+    "ENOENT",
+    "EPERM"
+   ],
+   "close": [],
+   "execve": [
+    "EACCES",
+    "ENOENT"
+   ],
+   "exit_group": [],
+   "getcwd": [],
+   "mmap": [],
+   "openat": [
+    "ENOENT"
+   ],
+   "prlimit64": [],
+   "read": [],
+   "readlinkat": [
+    "EINVAL",
+    "ENOENT"
+   ],
+   "rt_sigprocmask": [],
+   "setgroups": [],
+   "setresgid": [],
+   "setresuid": [],
+   "statx": [],
+   "write": []
+  },
+  "files": [
+   "/etc/group",
+   "/etc/passwd"
+  ],
+  "cases": 41
  },
  "zcp": {
   "syscalls": {
@@ -909,6 +975,23 @@
   "files": [],
   "cases": 20
  },
+ "zruncon": {
+  "syscalls": {
+   "arch_prctl": [],
+   "close": [],
+   "exit_group": [],
+   "mmap": [],
+   "openat": [],
+   "prlimit64": [],
+   "read": [],
+   "write": []
+  },
+  "files": [
+   "/proc/filesystems",
+   "/proc/thread-self/attr/current"
+  ],
+  "cases": 10
+ },
  "zshred": {
   "syscalls": {
    "arch_prctl": [],
@@ -993,6 +1076,46 @@
   ],
   "cases": 125
  },
+ "zstat": {
+  "syscalls": {
+   "arch_prctl": [],
+   "close": [],
+   "exit_group": [],
+   "getcwd": [],
+   "lgetxattr": [
+    "ENODATA"
+   ],
+   "mmap": [],
+   "openat": [],
+   "prlimit64": [],
+   "read": [],
+   "readlinkat": [
+    "EINVAL"
+   ],
+   "statfs": [
+    "ENOENT"
+   ],
+   "statx": [
+    "ENOENT",
+    "ENOTDIR"
+   ],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/dev",
+   "/dev/null",
+   "/etc",
+   "/etc/group",
+   "/etc/passwd",
+   "/proc",
+   "/proc/self/mountinfo",
+   "/proc/version",
+   "/usr/share/zoneinfo/*"
+  ],
+  "cases": 74
+ },
  "zsync": {
   "syscalls": {
    "arch_prctl": [],
@@ -1014,6 +1137,31 @@
   },
   "files": [],
   "cases": 11
+ },
+ "ztest": {
+  "syscalls": {
+   "arch_prctl": [],
+   "exit_group": [],
+   "faccessat2": [
+    "EACCES"
+   ],
+   "getegid": [],
+   "geteuid": [],
+   "ioctl": [
+    "EBADF",
+    "ENOTTY"
+   ],
+   "mmap": [],
+   "prlimit64": [],
+   "statx": [
+    "ENOENT"
+   ],
+   "write": []
+  },
+  "files": [
+   "/dev/null"
+  ],
+  "cases": 129
  },
  "ztimeout": {
   "syscalls": {
@@ -1042,6 +1190,42 @@
   },
   "files": [],
   "cases": 37
+ },
+ "ztouch": {
+  "syscalls": {
+   "arch_prctl": [],
+   "clock_gettime": [],
+   "close": [],
+   "exit_group": [],
+   "mmap": [],
+   "openat": [
+    "EACCES",
+    "EISDIR",
+    "ENOENT",
+    "ENXIO",
+    "EROFS"
+   ],
+   "prlimit64": [],
+   "read": [],
+   "statx": [
+    "ENOENT"
+   ],
+   "utimensat": [
+    "EACCES",
+    "EBADF",
+    "ENOENT",
+    "ENOTDIR",
+    "EPERM",
+    "EROFS"
+   ],
+   "write": []
+  },
+  "files": [
+   "/etc/hostname",
+   "/etc/passwd",
+   "/usr/share/zoneinfo/*"
+  ],
+  "cases": 80
  },
  "ztruncate": {
   "syscalls": {

@@ -451,7 +451,7 @@ const Builder = struct {
     }
 
     fn paints(s: *const Style) bool {
-        if (s.background_color.a != 0 or s.background_image != .none) return true;
+        if (s.background_color.a != 0 or s.background_layers.len > 0) return true;
         for (s.border) |x| if (x.style != .none and x.style != .hidden and x.width > 0) return true;
         return false;
     }
@@ -739,6 +739,14 @@ pub fn layout(f: *Flow, id: BoxId, left: f32, top: f32, width: f32, bfc: *flow.F
         n.last_baseline = f.lines.items[f.lines.items.len - 1].baseline;
     }
     f.lines = outer_lines;
+    const clamp = n.style.clamp;
+    if (clamp > 0 and !n.anonymous and n.line_count > clamp) {
+        n.line_count = clamp;
+        const last = &t.lines.items[n.lines + clamp - 1];
+        last.cut = true;
+        n.last_baseline = last.baseline;
+        return last.y + last.h - top;
+    }
     return b.y;
 }
 

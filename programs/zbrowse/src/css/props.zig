@@ -5,6 +5,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const tk = @import("tokenizer.zig");
 const values = @import("values.zig");
+const effects = @import("effects.zig");
 const Token = tk.Token;
 const Reader = values.Reader;
 const Color = values.Color;
@@ -36,6 +37,7 @@ pub const Kw = enum(u8) {
     row, row_reverse, column, column_reverse, wrap_reverse, dense,
     // backgrounds and images
     ellipsis, repeat, repeat_x, repeat_y, no_repeat, cover, contain, fill, scale_down,
+    round, space, local, text, padding_box, add, subtract, intersect, exclude, @"source_in", source_over, xor,
 
     const by_name = blk: {
         @setEvalBranchQuota(60000);
@@ -72,6 +74,7 @@ pub const Prop = enum(u8) {
     border_top_left_radius, border_top_right_radius, border_bottom_right_radius, border_bottom_left_radius,
     top, right, bottom, left,
     background_color, background_image, background_repeat, background_size, background_position_x, background_position_y,
+    background_clip, background_origin,
     font_family, font_weight, font_style, font_variant,
     text_align, text_decoration_line, text_decoration_color, text_transform, text_indent, letter_spacing, word_spacing,
     white_space, overflow_wrap, word_break, vertical_align,
@@ -81,11 +84,13 @@ pub const Prop = enum(u8) {
     justify_content, align_items, align_self, align_content, justify_items, justify_self, order, row_gap, column_gap,
     grid_template_columns, grid_template_rows, grid_template_areas, grid_auto_flow, grid_auto_rows,
     grid_row_start, grid_row_end, grid_column_start, grid_column_end,
-    object_fit, outline_style, mask_image, box_shadow, translate, text_overflow,
+    object_fit, outline_style, box_shadow, text_shadow, text_overflow, line_clamp,
+    mask_image, mask_repeat, mask_size, mask_position_x, mask_position_y, mask_clip, mask_origin, mask_composite,
+    translate, rotate, scale, transform, transform_origin, filter, backdrop_filter, clip_path,
 
     pub fn inherited(p: Prop) bool {
         return switch (p) {
-            .font_size, .color, .line_height, .visibility, .font_family, .font_weight, .font_style, .font_variant => true,
+            .font_size, .color, .line_height, .visibility, .font_family, .font_weight, .font_style, .font_variant, .text_shadow => true,
             .text_align, .text_transform, .text_indent, .letter_spacing, .word_spacing, .white_space, .overflow_wrap, .word_break => true,
             .list_style_type, .list_style_position, .list_style_image, .quotes => true,
             .border_collapse, .border_spacing_x, .border_spacing_y, .caption_side => true,
@@ -99,15 +104,7 @@ pub const Global = enum { inherit, initial, unset };
 pub const Image = union(enum) {
     none,
     url: []const u8,
-    /// A gradient: its angle in degrees (180 runs downwards) and evenly read stops.
-    gradient: *const Gradient,
-};
-
-pub const Gradient = struct {
-    pub const Stop = struct { color: values.ColorValue, at: ?f32 };
-    angle: f32 = 180,
-    radial: bool = false,
-    stops: []const Stop,
+    gradient: *const effects.Gradient,
 };
 
 pub const ContentItem = union(enum) {
@@ -119,8 +116,8 @@ pub const ContentItem = union(enum) {
     url: []const u8,
 };
 
-/// An outer `box-shadow`.
-pub const Shadow = struct { x: values.Dim, y: values.Dim, blur: values.Dim = .{ .v = 0 }, spread: values.Dim = .{ .v = 0 }, color: values.ColorValue = .current };
+/// One `box-shadow` or `text-shadow`.
+pub const Shadow = struct { inset: bool = false, x: values.Dim, y: values.Dim, blur: values.Dim = .{ .v = 0 }, spread: values.Dim = .{ .v = 0 }, color: values.ColorValue = .current };
 
 pub const CounterOp = struct { name: []const u8, value: i32 };
 
@@ -156,8 +153,13 @@ pub const Value = union(enum) {
     decoration: u8,
     string: []const u8,
     shadows: []const Shadow,
-    /// How far `transform: translate()` moves the box.
-    move: [2]*const Value,
+    /// Transform functions in the order written, and filters likewise.
+    ops: []const effects.Op,
+    filters: []const effects.Filter,
+    place: [2]values.Length,
+    shape: ?effects.Shape,
+    /// One value for each layer of a background or mask.
+    list: []const Value,
 };
 
 pub const decoration = struct {
@@ -185,11 +187,14 @@ pub const Context = struct {
     dark: bool = false,
     /// Numbers without a unit are pixels, as in quirks mode and HTML attributes.
     unitless: bool = false,
+    /// What the lengths inside gradients, transforms and filters resolve against.
+    lengths: values.LengthContext = .{},
 };
 
 pub const limits = struct {
     pub const max_tracks = 64;
     pub const max_list = 256;
+    pub const max_layers = 16;
 };
 
 fn eq(a: []const u8, b: []const u8) bool {
@@ -262,7 +267,12 @@ const singles = std.StaticStringMap(Prop).initComptime(.{
     .{ "word-wrap", .overflow_wrap },                    .{ "grid-row-gap", .row_gap },
     .{ "grid-column-gap", .column_gap },                 .{ "font-variant-caps", .font_variant },
     .{ "text-wrap", .white_space },                      .{ "text-wrap-mode", .white_space },
-    .{ "transform", .translate },                        .{ "-webkit-transform", .translate },
+    .{ "-webkit-transform", .transform },                .{ "-webkit-transform-origin", .transform_origin },
+    .{ "-webkit-filter", .filter },                      .{ "-webkit-backdrop-filter", .backdrop_filter },
+    .{ "-webkit-background-clip", .background_clip },    .{ "-webkit-background-size", .background_size },
+    .{ "-webkit-mask-size", .mask_size },                .{ "-webkit-mask-repeat", .mask_repeat },
+    .{ "-webkit-mask-clip", .mask_clip },                .{ "-webkit-mask-origin", .mask_origin },
+    .{ "-webkit-mask-composite", .mask_composite },      .{ "-webkit-line-clamp", .line_clamp },
     .{ "-webkit-box-shadow", .box_shadow },              .{ "-webkit-mask-image", .mask_image }, .{ "-webkit-box-sizing", .box_sizing },              .{ "-moz-box-sizing", .box_sizing },
 });
 
@@ -285,7 +295,7 @@ fn propOf(name: []const u8) ?Prop {
     const p = own_names.get(name) orelse return singles.get(name);
     return switch (p) {
         // Internal names, set only through `clip`, `overflow` and friends.
-        .clip_hidden, .translate, .background_position_x, .background_position_y, .border_spacing_x, .border_spacing_y => null,
+        .clip_hidden, .clip_path, .background_position_x, .background_position_y, .mask_position_x, .mask_position_y, .border_spacing_x, .border_spacing_y => null,
         else => p,
     };
 }
@@ -312,7 +322,7 @@ fn parseInner(o: *Out, name_in: []const u8, toks: []const Token) Allocator.Error
 /// Whether some value of this property is acted on.
 pub fn isKnown(name: []const u8) bool {
     if (propOf(name) != null) return true;
-    inline for (.{ "margin", "padding", "inset", "border", "border-width", "border-style", "border-color", "border-radius", "overflow", "background-position", "font", "list-style", "text-decoration", "flex", "flex-flow", "gap", "grid-template", "grid", "grid-area", "grid-row", "grid-column", "clip", "mask", "place-items", "place-content", "place-self" }) |n| if (std.mem.eql(u8, name, n)) return true;
+    inline for (.{ "margin", "padding", "inset", "border", "border-width", "border-style", "border-color", "border-radius", "overflow", "background-position", "mask-position", "clip-path", "font", "list-style", "text-decoration", "flex", "flex-flow", "gap", "grid-template", "grid", "grid-area", "grid-row", "grid-column", "clip", "mask", "place-items", "place-content", "place-self" }) |n| if (std.mem.eql(u8, name, n)) return true;
     return false;
 }
 
@@ -332,7 +342,11 @@ fn keywords(p: Prop) []const Kw {
         .margin_top, .margin_right, .margin_bottom, .margin_left, .top, .right, .bottom, .left => &.{.auto},
         .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => &.{ .thin, .medium, .thick },
         .border_top_style, .border_right_style, .border_bottom_style, .border_left_style, .outline_style => &.{ .none, .hidden, .solid, .dashed, .dotted, .double, .groove, .ridge, .inset, .outset },
-        .background_repeat => &.{ .repeat, .repeat_x, .repeat_y, .no_repeat },
+        .background_repeat, .mask_repeat => &.{ .repeat, .repeat_x, .repeat_y, .no_repeat, .round, .space },
+        .background_clip, .mask_clip => &.{ .border_box, .padding_box, .content_box, .text },
+        .background_origin, .mask_origin => &.{ .border_box, .padding_box, .content_box },
+        .mask_composite => &.{ .add, .subtract, .intersect, .exclude, .source_over, .source_in, .xor },
+        .line_clamp => &.{.none},
         .font_size => &.{ .xx_small, .x_small, .small, .medium, .large, .x_large, .xx_large, .xxx_large, .smaller, .larger },
         .font_weight => &.{ .normal, .bold, .bolder, .lighter },
         .font_style => &.{ .normal, .italic, .oblique },
@@ -360,12 +374,12 @@ fn keywords(p: Prop) []const Kw {
     };
 }
 
-const LenRule = struct { neg: bool = false, pct: bool = true };
+pub const LenRule = struct { neg: bool = false, pct: bool = true };
 
 fn lengthRule(p: Prop) ?LenRule {
     return switch (p) {
         .margin_top, .margin_right, .margin_bottom, .margin_left, .top, .right, .bottom, .left => .{ .neg = true },
-        .text_indent, .vertical_align, .background_position_x, .background_position_y => .{ .neg = true },
+        .text_indent, .vertical_align, .background_position_x, .background_position_y, .mask_position_x, .mask_position_y => .{ .neg = true },
         .letter_spacing, .word_spacing => .{ .neg = true, .pct = false },
         .width, .height, .min_width, .min_height, .max_width, .max_height, .flex_basis => .{},
         .padding_top, .padding_right, .padding_bottom, .padding_left, .font_size, .line_height, .row_gap, .column_gap => .{},
@@ -376,7 +390,7 @@ fn lengthRule(p: Prop) ?LenRule {
 }
 
 /// Read a length, a percentage or a math function.
-fn length(c: Context, r: *Reader, rule: LenRule) Allocator.Error!?Value {
+pub fn length(c: Context, r: *Reader, rule: LenRule) Allocator.Error!?Value {
     const start = r.i;
     const t = r.next() orelse return null;
     const v: ?Value = switch (t.kind) {
@@ -451,7 +465,12 @@ fn longhand(c: Context, p: Prop, r: *Reader) Allocator.Error!?Value {
                     else => .@"inline",
                 } };
             }
-            if (first.isIdent("-webkit-box") or first.isIdent("-ms-flexbox")) return null;
+            if (first.isIdent("-ms-flexbox")) return null;
+            // Used today only to hold a clamped block of lines.
+            if (first.isIdent("-webkit-box")) {
+                r.i += 1;
+                return .{ .kw = .flow_root };
+            }
         },
         .color, .background_color, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color, .text_decoration_color => {
             return .{ .color = values.parseColor(r, c.dark, 0) orelse return null };
@@ -488,7 +507,10 @@ fn longhand(c: Context, p: Prop, r: *Reader) Allocator.Error!?Value {
                 r.i += 1;
                 return if (t.num >= 0) .{ .num = @floatCast(t.num) } else null;
             };
-            return length(c, r, .{});
+            const v = try length(c, r, .{}) orelse return null;
+            // A calc() of plain numbers is a factor, as a plain number is.
+            if (v == .expr) if (values.numberOf(v.expr)) |n| return if (n >= 0) .{ .num = n } else null;
+            return v;
         },
         .aspect_ratio => {
             const auto = keyword(r, &.{.auto}) != null;
@@ -507,20 +529,34 @@ fn longhand(c: Context, p: Prop, r: *Reader) Allocator.Error!?Value {
             };
             return if (bits != 0) .{ .decoration = bits } else null;
         },
-        .background_image => return .{ .image = try image(c, r) orelse return null },
-        .mask_image, .list_style_image => return .{ .image = try image(c, r) orelse return null },
-        .background_size => {
-            if (keyword(r, &.{ .cover, .contain, .auto })) |k| {
-                _ = keyword(r, &.{.auto});
-                return .{ .kw = k };
-            }
-            const v = try length(c, r, .{}) orelse return null;
-            if (keyword(r, &.{.auto}) == null) _ = try length(c, r, .{});
-            return v;
-        },
+        .background_image, .mask_image => return listed(c, p, r),
+        .background_repeat, .background_size, .background_clip, .background_origin => return listed(c, p, r),
+        .mask_repeat, .mask_size, .mask_clip, .mask_origin, .mask_composite => return listed(c, p, r),
+        .list_style_image => return .{ .image = try image(c, r) orelse return null },
         .content => return content(c, r),
-        .box_shadow => return shadows(c, r),
-        .translate => return translation(c, r),
+        .box_shadow, .text_shadow => return shadows(c, r, p == .text_shadow),
+        .translate => return .{ .ops = try effects.moveProperty(c, r) orelse return null },
+        .rotate => return .{ .ops = try effects.rotateProperty(c, r) orelse return null },
+        .scale => return .{ .ops = try effects.scaleProperty(c, r) orelse return null },
+        .transform => return .{ .ops = try effects.transform(c, r) orelse return null },
+        .transform_origin => {
+            const v = try position(c, r) orelse return null;
+            // The depth is of no use in two dimensions.
+            if (!r.done()) _ = try length(c, r, .{ .neg = true });
+            var out: [2]values.Length = undefined;
+            for (&out, v) |*o, x| o.* = switch (x) {
+                .dim => |d| values.dimToLength(d, c.lengths),
+                .expr => |e| values.evalLength(e, c.lengths),
+                else => return null,
+            };
+            return .{ .place = out };
+        },
+        .filter, .backdrop_filter => return .{ .filters = try effects.filters(c, r) orelse return null },
+        .line_clamp => {
+            if (keyword(r, &.{.none})) |k| return .{ .kw = k };
+            const n = try numberValue(c, r) orelse return null;
+            return if (n >= 1) .{ .num = n } else null;
+        },
         .counter_reset, .counter_increment => {
             var ops: std.ArrayList(CounterOp) = .empty;
             if (keyword(r, &.{.none}) != null) return .{ .counters = &.{} };
@@ -581,6 +617,52 @@ fn longhand(c: Context, p: Prop, r: *Reader) Allocator.Error!?Value {
     return null;
 }
 
+/// A comma-separated value with one entry for each layer. A single entry stands alone.
+fn listed(c: Context, p: Prop, r: *Reader) Allocator.Error!?Value {
+    var out: std.ArrayList(Value) = .empty;
+    while (r.untilComma()) |piece| {
+        if (out.items.len >= limits.max_layers) return null;
+        var one: Reader = .{ .toks = piece };
+        try out.append(c.arena, try layerValue(c, p, &one) orelse return null);
+        if (!one.done()) return null;
+    }
+    return switch (out.items.len) {
+        0 => null,
+        1 => out.items[0],
+        else => .{ .list = out.items },
+    };
+}
+
+fn layerValue(c: Context, p: Prop, r: *Reader) Allocator.Error!?Value {
+    switch (p) {
+        .background_image, .mask_image => return .{ .image = try image(c, r) orelse return null },
+        .background_size, .mask_size => {
+            if (keyword(r, &.{ .cover, .contain })) |k| return .{ .kw = k };
+            const auto: Value = .{ .kw = .auto };
+            const w = if (keyword(r, &.{.auto}) != null) auto else try length(c, r, .{}) orelse return null;
+            const h = if (keyword(r, &.{.auto}) != null) auto else try length(c, r, .{}) orelse auto;
+            if (w == .kw and h == .kw) return auto;
+            return .{ .place = .{ sizeOf(c, w), sizeOf(c, h) } };
+        },
+        .background_repeat, .mask_repeat => {
+            const x = keyword(r, keywords(p)) orelse return null;
+            const y = keyword(r, keywords(p)) orelse return .{ .kw = x };
+            const across = x != .no_repeat;
+            const down = y != .no_repeat;
+            return .{ .kw = if (across and down) .repeat else if (across) .repeat_x else if (down) .repeat_y else .no_repeat };
+        },
+        else => return .{ .kw = keyword(r, keywords(p)) orelse return null },
+    }
+}
+
+fn sizeOf(c: Context, v: Value) values.Length {
+    return switch (v) {
+        .dim => |d| values.dimToLength(d, c.lengths),
+        .expr => |e| values.evalLength(e, c.lengths),
+        else => .auto,
+    };
+}
+
 fn families(c: Context, r: *Reader) Allocator.Error!?Value {
     var out: std.ArrayList([]const u8) = .empty;
     while (r.untilComma()) |piece| {
@@ -633,71 +715,11 @@ fn image(c: Context, r: *Reader) Allocator.Error!?Image {
                 const s = first.peek() orelse return null;
                 return if (s.kind == .string) .{ .url = s.text } else image(c, &first);
             }
-            if (std.ascii.endsWithIgnoreCase(t.text, "gradient")) return gradient(c, t.text, args);
+            if (std.ascii.endsWithIgnoreCase(t.text, "gradient")) return .{ .gradient = try effects.gradient(c, t.text, args) orelse return null };
             return null;
         },
         else => return null,
     }
-}
-
-fn gradient(c: Context, name: []const u8, args: []const Token) Allocator.Error!?Image {
-    var g: Gradient = .{ .stops = &.{}, .radial = std.ascii.findIgnoreCase(name, "linear") == null };
-    var stops: std.ArrayList(Gradient.Stop) = .empty;
-    var r: Reader = .{ .toks = args };
-    var first = true;
-    while (r.untilComma()) |piece| {
-        defer first = false;
-        if (stops.items.len >= 32) break;
-        var p: Reader = .{ .toks = piece };
-        if (first) {
-            const t = p.peek() orelse return null;
-            if (t.kind == .dimension or t.isIdent("to") or g.radial and t.kind == .ident and values.namedColor(t.text) == null) {
-                if (!g.radial) g.angle = gradientAngle(&p) orelse return null;
-                continue;
-            }
-        }
-        const color = values.parseColor(&p, c.dark, 0) orelse {
-            // A bare percentage is a transition hint.
-            if (p.toks.len > 0 and p.toks[0].kind == .percentage) continue;
-            return null;
-        };
-        var at: ?f32 = null;
-        if (p.next()) |t| if (t.kind == .percentage) {
-            at = @floatCast(t.num / 100);
-        };
-        try stops.append(c.arena, .{ .color = color, .at = at });
-    }
-    if (stops.items.len == 0) return null;
-    g.stops = stops.items;
-    const out = try c.arena.create(Gradient);
-    out.* = g;
-    return .{ .gradient = out };
-}
-
-fn gradientAngle(p: *Reader) ?f32 {
-    const t = p.next() orelse return null;
-    if (t.kind == .dimension) {
-        if (eq(t.text, "deg")) return @floatCast(t.num);
-        if (eq(t.text, "turn")) return @floatCast(t.num * 360);
-        if (eq(t.text, "rad")) return @floatCast(t.num * 180 / std.math.pi);
-        return null;
-    }
-    var x: i32 = 0;
-    var y: i32 = 0;
-    while (p.next()) |s| {
-        if (s.isIdent("left")) x = -1 else if (s.isIdent("right")) x = 1 else if (s.isIdent("top")) y = -1 else if (s.isIdent("bottom")) y = 1 else return null;
-    }
-    if (x == 0 and y == 0) return null;
-    return switch (x * 3 + y) {
-        -1 => 0,
-        2 => 45,
-        3 => 90,
-        4 => 135,
-        1 => 180,
-        -2 => 225,
-        -3 => 270,
-        else => 315,
-    };
 }
 
 fn content(c: Context, r: *Reader) Allocator.Error!?Value {
@@ -744,7 +766,7 @@ fn content(c: Context, r: *Reader) Allocator.Error!?Value {
     return .{ .content = out.items };
 }
 
-fn shadows(c: Context, r: *Reader) Allocator.Error!?Value {
+fn shadows(c: Context, r: *Reader, of_text: bool) Allocator.Error!?Value {
     if (keyword(r, &.{.none}) != null) return .{ .shadows = &.{} };
     var out: std.ArrayList(Shadow) = .empty;
     while (r.untilComma()) |piece| {
@@ -754,22 +776,19 @@ fn shadows(c: Context, r: *Reader) Allocator.Error!?Value {
         var n: usize = 0;
         var s: Shadow = undefined;
         s.color = .current;
-        var inner = false;
+        s.inset = false;
         while (p.peek()) |t| {
-            if (t.isIdent("inset")) {
-                inner = true;
+            if (t.isIdent("inset") and !of_text) {
+                s.inset = true;
                 p.i += 1;
             } else if (n < 4) {
                 if (try length(c, &p, .{ .neg = true, .pct = false })) |v| {
-                    if (v != .dim) return null;
-                    d[n] = v.dim;
+                    d[n] = if (v == .dim) v.dim else .{ .v = values.evalLength(v.expr, c.lengths).resolve(0) };
                     n += 1;
                 } else s.color = values.parseColor(&p, c.dark, 0) orelse return null;
             } else s.color = values.parseColor(&p, c.dark, 0) orelse return null;
         }
         if (n < 2 or d[2].v < 0) return null;
-        // Shadows inside a box are not drawn; saying so is better than a wrong picture.
-        if (inner) return null;
         s.x = d[0];
         s.y = d[1];
         s.blur = d[2];
@@ -777,37 +796,6 @@ fn shadows(c: Context, r: *Reader) Allocator.Error!?Value {
         try out.append(c.arena, s);
     }
     return .{ .shadows = out.items };
-}
-
-/// `transform` when it only moves the box. Turning and scaling are not supported.
-fn translation(c: Context, r: *Reader) Allocator.Error!?Value {
-    const zero = try c.arena.create(Value);
-    zero.* = .{ .dim = .{ .v = 0 } };
-    var out: [2]*const Value = .{ zero, zero };
-    if (keyword(r, &.{.none}) != null) return .{ .move = out };
-    var moved = false;
-    while (r.next()) |t| {
-        if (t.kind != .function) return null;
-        var in: Reader = .{ .toks = r.args() };
-        const x_only = eq(t.text, "translatex");
-        const y_only = eq(t.text, "translatey");
-        if (eq(t.text, "translate") or eq(t.text, "translate3d") or x_only or y_only) {
-            if (moved) return null;
-            moved = true;
-            for (0..2) |i| {
-                const v = try length(c, &in, .{ .neg = true }) orelse break;
-                const keep = try c.arena.create(Value);
-                keep.* = v;
-                out[if (y_only) 1 else i] = keep;
-                if (!in.eat(.comma)) break;
-            }
-        } else if (std.ascii.startsWithIgnoreCase(t.text, "scale") or std.ascii.startsWithIgnoreCase(t.text, "rotate")) {
-            // Written out in full by some tools: `scale(1)`, `rotate(0deg)`.
-            const same: f64 = if (std.ascii.startsWithIgnoreCase(t.text, "scale")) 1 else 0;
-            while (in.next()) |x| if (x.kind != .comma and x.num != same) return null;
-        } else if (!eq(t.text, "translatez")) return null;
-    }
-    return .{ .move = out };
 }
 
 fn trackSize(c: Context, r: *Reader) Allocator.Error!?Track.Size {
@@ -979,7 +967,7 @@ fn resetTo(o: *Out, props: []const Prop, g: Global) Allocator.Error!bool {
 }
 
 fn shorthand(o: *Out, name: []const u8, toks: []const Token) Allocator.Error!bool {
-    const Short = enum { margin, padding, inset, border, @"border-width", @"border-style", @"border-color", @"border-radius", @"border-top", @"border-right", @"border-bottom", @"border-left", @"border-inline", @"border-block", @"border-inline-start", @"border-inline-end", @"border-block-start", @"border-block-end", @"margin-inline", @"margin-block", @"padding-inline", @"padding-block", @"inset-inline", @"inset-block", @"border-spacing", overflow, background, @"background-position", font, @"list-style", @"text-decoration", flex, @"flex-flow", gap, @"grid-gap", @"place-items", @"place-content", @"place-self", @"grid-template", grid, @"grid-area", @"grid-row", @"grid-column", clip, @"clip-path", mask, @"-webkit-mask", outline, all, @"white-space-collapse" };
+    const Short = enum { margin, padding, inset, border, @"border-width", @"border-style", @"border-color", @"border-radius", @"border-top", @"border-right", @"border-bottom", @"border-left", @"border-inline", @"border-block", @"border-inline-start", @"border-inline-end", @"border-block-start", @"border-block-end", @"margin-inline", @"margin-block", @"padding-inline", @"padding-block", @"inset-inline", @"inset-block", @"border-spacing", overflow, background, @"background-position", @"mask-position", @"-webkit-mask-position", font, @"list-style", @"text-decoration", flex, @"flex-flow", gap, @"grid-gap", @"place-items", @"place-content", @"place-self", @"grid-template", grid, @"grid-area", @"grid-row", @"grid-column", clip, @"clip-path", mask, @"-webkit-mask", outline, all, @"white-space-collapse" };
     const s = std.meta.stringToEnum(Short, name) orelse return false;
     var r: Reader = .{ .toks = toks };
     const g = globalOf(toks);
@@ -1029,14 +1017,20 @@ fn shorthand(o: *Out, name: []const u8, toks: []const Token) Allocator.Error!boo
         .@"place-items" => return two(o, .align_items, .justify_items, toks),
         .@"place-content" => return two(o, .align_content, .justify_content, toks),
         .@"place-self" => return two(o, .align_self, .justify_self, toks),
-        .background => return background(o, toks),
-        .@"background-position" => {
-            if (g) |x| return resetTo(o, &.{ .background_position_x, .background_position_y }, x);
-            var in: Reader = .{ .toks = r.untilComma() orelse return false };
-            const p = try position(o.c, &in) orelse return false;
-            if (!in.done()) return false;
-            try o.put(.background_position_x, p[0]);
-            try o.put(.background_position_y, p[1]);
+        .background => return background(o, toks, false),
+        .@"background-position", .@"mask-position", .@"-webkit-mask-position" => {
+            const to: [2]Prop = if (s == .@"background-position") .{ .background_position_x, .background_position_y } else .{ .mask_position_x, .mask_position_y };
+            if (g) |x| return resetTo(o, &to, x);
+            var axes: [2]std.ArrayList(Value) = .{ .empty, .empty };
+            while (r.untilComma()) |piece| {
+                if (axes[0].items.len >= limits.max_layers) return false;
+                var in: Reader = .{ .toks = piece };
+                const p = try position(o.c, &in) orelse return false;
+                if (!in.done()) return false;
+                for (&axes, p) |*l, v| try l.append(o.c.arena, v);
+            }
+            if (axes[0].items.len == 0) return false;
+            for (to, axes) |p, l| try o.put(p, if (l.items.len == 1) l.items[0] else .{ .list = l.items });
             return true;
         },
         .font => return font(o, toks),
@@ -1174,26 +1168,27 @@ fn shorthand(o: *Out, name: []const u8, toks: []const Token) Allocator.Error!boo
             try o.put(if (s == .@"grid-row") .grid_row_end else .grid_column_end, .{ .line = parts[1] orelse follow(parts[0].?) });
             return true;
         },
-        .clip, .@"clip-path" => {
-            // Only the forms pages use to hide text from sight: an empty rectangle or an inset
-            // of half the box or more.
+        .clip => {
+            // Only an empty rectangle, the old way to hide text from sight.
             const hides = clipsAway(toks);
-            if (!hides and g == null and !(toks.len == 1 and (toks[0].isIdent("none") or toks[0].isIdent("auto")))) return false;
+            if (!hides and g == null and !(toks.len == 1 and toks[0].isIdent("auto"))) return false;
             try o.put(.clip_hidden, .{ .num = if (hides) 1 else 0 });
             return true;
         },
-        .mask, .@"-webkit-mask" => {
-            if (g) |x| return resetTo(o, &.{.mask_image}, x);
-            // Only whether there is a mask matters here.
-            var found: Image = .none;
-            for (toks, 0..) |t, i| if (t.kind == .url or t.kind == .function) {
-                r.i = i;
-                if (try image(o.c, &r)) |v| found = v;
-                break;
-            };
-            try o.put(.mask_image, .{ .image = found });
+        .@"clip-path" => {
+            if (g) |x| return resetTo(o, &.{ .clip_hidden, .clip_path }, x);
+            const hides = clipsAway(toks);
+            const none = toks.len == 1 and toks[0].isIdent("none");
+            var found: ?effects.Shape = null;
+            if (!hides and !none) {
+                found = try effects.shape(o.c, &r) orelse return false;
+                if (!r.done()) return false;
+            }
+            try o.put(.clip_hidden, .{ .num = if (hides) 1 else 0 });
+            try o.put(.clip_path, .{ .shape = found });
             return true;
         },
+        .mask, .@"-webkit-mask" => return background(o, toks, true),
         .outline, .@"white-space-collapse" => return true,
         .all => {
             const x = g orelse return false;
@@ -1218,7 +1213,7 @@ fn clipsAway(toks: []const Token) bool {
 }
 
 /// Two background-position values; keywords become percentages.
-fn position(c: Context, r: *Reader) Allocator.Error!?[2]Value {
+pub fn position(c: Context, r: *Reader) Allocator.Error!?[2]Value {
     var out: [2]?Value = .{ null, null };
     var n: usize = 0;
     while (n < 2) : (n += 1) {
@@ -1253,61 +1248,76 @@ fn position(c: Context, r: *Reader) Allocator.Error!?[2]Value {
     return .{ out[0] orelse middle, out[1] orelse middle };
 }
 
-fn background(o: *Out, toks: []const Token) Allocator.Error!bool {
-    const all = [_]Prop{ .background_color, .background_image, .background_repeat, .background_size, .background_position_x, .background_position_y };
-    if (globalOf(toks)) |g| return resetTo(o, &all, g);
+/// `background`, or `mask`, which is written the same way but has no colour.
+fn background(o: *Out, toks: []const Token, mask: bool) Allocator.Error!bool {
+    const all: []const Prop = if (mask)
+        &.{ .mask_image, .mask_repeat, .mask_size, .mask_position_x, .mask_position_y, .mask_clip, .mask_origin, .mask_composite }
+    else
+        &.{ .background_image, .background_repeat, .background_size, .background_position_x, .background_position_y, .background_clip, .background_origin };
+    if (globalOf(toks)) |g| {
+        if (!mask) try o.put(.background_color, .{ .global = g });
+        return resetTo(o, all, g);
+    }
     var layers: Reader = .{ .toks = toks };
     var color: values.ColorValue = .{ .rgba = Color.transparent };
-    var img: ?Image = null;
-    var repeat: Kw = .repeat;
-    var size: Value = .{ .kw = .auto };
-    var pos: [2]Value = .{ .{ .dim = .{ .v = 0 } }, .{ .dim = .{ .v = 0 } } };
-    var first = true;
+    var lists: [8]std.ArrayList(Value) = @splat(.empty);
     while (layers.untilComma()) |layer| {
+        if (lists[0].items.len >= limits.max_layers) return false;
+        const zero: Value = .{ .dim = .{ .v = 0 } };
+        const border: Value = .{ .kw = .border_box };
+        var v: [8]Value = .{ .{ .image = .none }, .{ .kw = .repeat }, .{ .kw = .auto }, zero, zero, border, if (mask) border else .{ .kw = .padding_box }, .{ .kw = .add } };
+        var boxes: usize = 0;
         var r: Reader = .{ .toks = layer };
         while (r.peek()) |t| {
             const at = r.i;
-            if (t.kind == .url or t.kind == .function) {
-                if (try image(o.c, &r)) |x| {
-                    // Only the top layer is painted.
-                    if (img == null) img = x;
-                    continue;
-                }
-                r.i = at;
-            }
             if (t.isIdent("none")) {
                 r.i += 1;
                 continue;
             }
-            if (keyword(&r, keywords(.background_repeat))) |k| {
-                if (first) repeat = k;
-                _ = keyword(&r, &.{ .repeat, .no_repeat });
-                continue;
+            if (t.kind == .url or t.kind == .function) {
+                if (try image(o.c, &r)) |x| {
+                    v[0] = .{ .image = x };
+                    continue;
+                }
+                r.i = at;
             }
-            if (keyword(&r, &.{ .scroll, .fixed, .border_box, .content_box }) != null) continue;
-            if (t.isIdent("local") or t.isIdent("padding-box") or t.isIdent("text") or t.isIdent("round") or t.isIdent("space")) {
-                r.i += 1;
-                continue;
+            if (t.kind == .ident) {
+                if (try layerValue(o.c, .background_repeat, &r)) |k| {
+                    v[1] = k;
+                    continue;
+                }
+                if (keyword(&r, &.{ .border_box, .padding_box, .content_box, .text })) |k| {
+                    // One box sets both; of two, the first is where the picture starts.
+                    if (boxes == 0 and k != .text) v[6] = .{ .kw = k };
+                    v[5] = .{ .kw = k };
+                    boxes += 1;
+                    continue;
+                }
+                if (mask) if (keyword(&r, &.{ .add, .subtract, .intersect, .exclude })) |k| {
+                    v[7] = .{ .kw = k };
+                    continue;
+                };
+                if (keyword(&r, &.{ .scroll, .fixed, .local }) != null) continue;
+                if (mask and (t.isIdent("alpha") or t.isIdent("luminance") or t.isIdent("match-source"))) {
+                    r.i += 1;
+                    continue;
+                }
             }
             if (try position(o.c, &r)) |p| {
-                if (first) pos = p;
-                if (r.eatDelim('/')) {
-                    const v = try longhand(o.c, .background_size, &r) orelse return false;
-                    if (first) size = v;
-                }
+                v[3] = p[0];
+                v[4] = p[1];
+                if (r.eatDelim('/')) v[2] = try layerValue(o.c, .background_size, &r) orelse return false;
                 continue;
             }
             r.i = at;
+            if (mask) return false;
             color = values.parseColor(&r, o.c.dark, 0) orelse return false;
         }
-        first = false;
+        for (&lists, v) |*l, x| try l.append(o.c.arena, x);
     }
-    try o.put(.background_color, .{ .color = color });
-    try o.put(.background_image, .{ .image = img orelse .none });
-    try o.put(.background_repeat, .{ .kw = repeat });
-    try o.put(.background_size, size);
-    try o.put(.background_position_x, pos[0]);
-    try o.put(.background_position_y, pos[1]);
+    if (lists[0].items.len == 0) return false;
+    if (!mask) try o.put(.background_color, .{ .color = color });
+    for (all, lists[0..all.len]) |p, l| try o.put(p, if (l.items.len == 1) l.items[0] else .{ .list = l.items });
     return true;
 }
 
@@ -1455,6 +1465,10 @@ test "shorthands expand; anything not understood is dropped whole" {
     try testing.expectEqual(@as(usize, 14), (try parseText(a, "grid-template-columns", "repeat(12, minmax(0, 1fr)) 10px auto")).?[0].value.tracks.len);
     const g = (try parseText(a, "grid-template", "'a b' 40px 'c c' 1fr / 200px 1fr")).?;
     try testing.expectEqual(@as(usize, 2), g[2].value.areas.cols);
+    const two_layers = (try parseText(a, "background", "url(a.png) left / 10px, linear-gradient(red, blue) #123")).?;
+    try testing.expectEqual(@as(usize, 2), two_layers[1].value.list.len);
+    try testing.expectEqual(@as(u8, 0x33), two_layers[0].value.color.rgba.b);
+    try testing.expectEqual(@as(f32, 1.25), (try parseText(a, "line-height", "calc(1.25)")).?[0].value.num);
     const bad = .{ .{ "margin", "1px 2" }, .{ "color", "12px" }, .{ "width", "-3px" }, .{ "display", "sideways" }, .{ "no-such", "1px" }, .{ "border", "solid solid" }, .{ "padding", "auto" }, .{ "font", "12px" }, .{ "clip-hidden", "1" } };
     inline for (bad) |c| try testing.expectEqual(@as(?[]const Decl, null), try parseText(a, c[0], c[1]));
 }

@@ -94,19 +94,19 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 4. Unsupported compression must HARD-ERROR, not silently write an
-#    uncompressed tar under a compressed name (documented degradation bug).
+# 4. Compression done by another program: either a sound file in that format or
+#    an error, never an uncompressed archive under a compressed name.
 # ---------------------------------------------------------------------------
 if "$ZTAR" -cjf t4.tar.bz2 src1 2>bzerr.txt; then
-    bad "ztar -cjf should have failed but exited 0"
+    if bzip2 -t t4.tar.bz2 2>/dev/null; then ok "ztar -cjf writes a sound bzip2 file"
+    else bad "ztar -cjf succeeded but the file is not bzip2"; fi
+elif command -v bzip2 >/dev/null; then
+    bad "ztar -cjf failed though bzip2 is there"; note "$(cat bzerr.txt)"
 else
-    # Must not have produced a readable/mislabeled archive that 'file' calls a plain tar.
-    if [ -f t4.tar.bz2 ] && file t4.tar.bz2 | grep -qi 'tar archive'; then
-        bad "ztar -cjf produced a mislabeled uncompressed tar"
-    else
-        ok "ztar refuses unsupported bzip2 compression (no mislabeled output)"
-    fi
+    ok "ztar -cjf fails without bzip2"
 fi
+if PATH=/nonexistent "$ZTAR" -cjf t5.tar.bz2 src1 2>/dev/null; then bad "ztar -cjf without bzip2 exited 0"
+else ok "ztar -cjf without bzip2 fails"; fi
 
 # ---------------------------------------------------------------------------
 # 5. Path traversal: a member named "../escaped" must be refused and MUST NOT

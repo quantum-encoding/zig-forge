@@ -13,7 +13,7 @@ pub fn build(b: *std.Build) void {
     });
     mod.addImport("zraster", zraster);
     if (target.result.os.tag == .macos) {
-        for ([_][]const u8{ "AppKit", "QuartzCore", "CoreGraphics", "CoreFoundation", "IOSurface", "Metal" }) |f| mod.linkFramework(f, .{});
+        for ([_][]const u8{ "AppKit", "QuartzCore", "CoreGraphics", "CoreFoundation", "IOSurface", "Metal", "GameController" }) |f| mod.linkFramework(f, .{});
         mod.linkSystemLibrary("objc", .{});
     }
 

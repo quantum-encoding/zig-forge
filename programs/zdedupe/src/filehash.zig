@@ -4,12 +4,12 @@
 //! (blake3_tree.zig) that any worker hashes; a file's digest is finished from
 //! its ranges' values when the last of them is done. So one huge file keeps
 //! every core busy, and so do many small ones. The digest is the plain BLAKE3
-//! of the file (holes read as zeros, see `hasher.feedRange`).
+//! of the file.
 //!
-//! A permanent delete verifies its files with this (session.zig): the digest
-//! must still be the scan's. Each file's size is checked when every range is
-//! opened, and its mtime is recorded, so the caller can tell whether the file
-//! changed between being read and being deleted.
+//! Before a folder goes to the Trash, this finds which file of the copy that
+//! stays to compare a moved file with (samecontent.zig); the comparison is by
+//! bytes. Each file's size is checked when every range is opened, and its
+//! mtime is recorded.
 
 const std = @import("std");
 const types = @import("types.zig");

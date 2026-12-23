@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Effects</title>
+<style>
+body{margin:0;font:14px/20px sans-serif;background:#fff}
+.g{display:grid;grid-template-columns:repeat(5,100px);gap:20px;padding:20px}
+.g>div{height:80px;background:#4a90d9;color:#fff}
+.none{background:none!important;color:#000!important}
+@property --deg{syntax:"<angle>";inherits:false;initial-value:20deg}
+</style>
+<div class="g">
+<div style="background:linear-gradient(to top right,red,blue)"></div>
+<div style="background:radial-gradient(circle at 20% 30%,#ff0,#f0f 60px,#0000 61px)"></div>
+<div style="background:conic-gradient(from 45deg,red,#ff0,lime,red)"></div>
+<div style="background:repeating-linear-gradient(45deg,#ccc 0 10px,#fff 10px 20px)"></div>
+<div style="background:radial-gradient(#888 1px,transparent 1px) 0 0/10px 10px,linear-gradient(90deg in oklab,#fde,#def)"></div>
+<div style="border-radius:40px 0 20px 10px"></div>
+<div style="border-radius:50%"></div>
+<div style="border-radius:20px;border:solid #222;border-width:2px 8px 2px 2px;box-sizing:border-box"></div>
+<div style="border-radius:20px;overflow:hidden"><p style="background:#f80;margin:0;height:40px">Cut to the curve</p></div>
+<div style="box-shadow:inset 0 4px 12px #0008,inset 0 0 0 2px #fff"></div>
+<div style="transform:rotate(var(--deg))">Turned</div>
+<div style="transform:scale(.5)">Half</div>
+<div style="transform:skewX(-15deg) translateY(10px)">Leaning</div>
+<div style="scale:1.1;rotate:-8deg;transform-origin:0 0">Corner</div>
+<div style="transform:rotate(30deg)"><p style="margin:0;transform:rotate(-30deg);background:#222">Back</p></div>
+<div style="filter:blur(4px)">Soft</div>
+<div style="filter:grayscale(1) contrast(1.5)">Grey</div>
+<div style="filter:hue-rotate(120deg) saturate(2)">Hue</div>
+<div class="none" style="filter:drop-shadow(4px 6px 3px #06c);font-size:28px;line-height:80px">Drop</div>
+<div style="opacity:.5"><p style="margin:10px;background:#fff;color:#000">One layer</p></div>
+<div style="clip-path:circle(35px at 50% 40px)"></div>
+<div style="clip-path:polygon(50% 0,100% 100%,0 60%)"></div>
+<div style="clip-path:inset(10px 20px round 12px)"></div>
+<div style="mask:linear-gradient(90deg,#000,transparent)">Fading away</div>
+<div style="mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);padding:6px;box-sizing:border-box">Only a frame</div>
+<div class="none" style="font:bold 34px/80px sans-serif;background:linear-gradient(90deg,#e11,#11e)!important;background-clip:text!important;color:transparent!important">Letters</div>
+<div class="none" style="font-size:26px;line-height:80px;text-shadow:3px 3px 4px #e00,0 -8px #0c02">Shadow</div>
+<div style="position:relative;background:linear-gradient(90deg,#000 0 10px,#fff 10px 20px) 0 0/20px"><p style="position:absolute;inset:20px;margin:0;backdrop-filter:blur(6px);background:#fff4;border-radius:10px"></p></div>
+<div class="none" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">A line much too long to fit</div>
+<div class="none" style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;height:auto">Several words that would fill four whole lines if they were let</div>
+</div>

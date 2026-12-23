@@ -21,6 +21,8 @@ pub const Walk = struct {
     operands: []const []const u8,
     recurse: bool = false,
     follow: Follow = .never,
+    /// Visit the names in a directory in byte order.
+    sorted: bool = false,
 
     i: usize = 0,
     path: std.ArrayListUnmanaged(u8) = .empty,
@@ -170,6 +172,7 @@ pub const Walk = struct {
     }
 
     fn load(w: *Walk, p: Pending) sys.Error!sys.fd_t {
+        const start = w.names.items.len;
         var d = try sys.Dir.open(p.dir, w.path.items[p.name_at..], if (p.followed) .follow else .nofollow);
         errdefer d.deinit();
         if (!(try sys.fstat(d.fd)).same(p.st)) return error.ESTALE;
@@ -177,7 +180,32 @@ pub const Walk = struct {
             w.names.appendSlice(core.arena, x.name) catch core.oom();
             w.names.append(core.arena, 0) catch core.oom();
         }
+        if (w.sorted) w.sort(start);
         return d.fd;
+    }
+
+    /// Put the names from `start` on in order.
+    fn sort(w: *Walk, start: usize) void {
+        const all = w.names.items[start..];
+        if (all.len == 0) return;
+        const a = std.heap.page_allocator;
+        const text = a.dupe(u8, all) catch core.oom();
+        defer a.free(text);
+        const list = a.alloc([]const u8, std.mem.count(u8, all, "\x00")) catch core.oom();
+        defer a.free(list);
+        var it = std.mem.splitScalar(u8, text[0 .. text.len - 1], 0);
+        for (list) |*n| n.* = it.next().?;
+        std.mem.sort([]const u8, list, {}, struct {
+            fn less(_: void, x: []const u8, y: []const u8) bool {
+                return std.mem.lessThan(u8, x, y);
+            }
+        }.less);
+        var at: usize = 0;
+        for (list) |n| {
+            @memcpy(all[at..][0..n.len], n);
+            all[at + n.len] = 0;
+            at += n.len + 1;
+        }
     }
 
     fn leave(w: *Walk) Entry {

@@ -1496,8 +1496,8 @@ fn groupOf(p: *const Project) ProjectGroup {
 fn writeProjects(report: *const Report, out: *Io.Writer) !void {
     var size_buf: [32]u8 = undefined;
     var counts: [std.meta.fieldNames(ProjectGroup).len]usize = @splat(0);
-    for (report.projects) |*p| counts[@backingInt(groupOf(p))] += 1;
-    const unique = counts[@backingInt(ProjectGroup.unique_in_git)] + counts[@backingInt(ProjectGroup.not_vouched)];
+    for (report.projects) |*p| counts[@intFromEnum(groupOf(p))] += 1;
+    const unique = counts[@intFromEnum(ProjectGroup.unique_in_git)] + counts[@intFromEnum(ProjectGroup.not_vouched)];
     try out.print("\nProjects: {d}, {d} with work found nowhere else\n", .{ report.projects.len, unique });
 
     const titles = [_][]const u8{
@@ -1510,7 +1510,7 @@ fn writeProjects(report: *const Report, out: *Io.Writer) !void {
         if (counts[g] == 0) continue;
         try out.print("\n  {s} ({d})\n", .{ title, counts[g] });
         for (report.projects) |*p| {
-            if (@backingInt(groupOf(p)) != g) continue;
+            if (@intFromEnum(groupOf(p)) != g) continue;
             try out.print("    {s}", .{p.path});
             if (p.build_dirs > 0) try out.print("  (build output {s})", .{types.formatBytes(p.build_bytes, &size_buf)});
             try out.writeAll("\n");
@@ -1525,7 +1525,7 @@ fn writeProjects(report: *const Report, out: *Io.Writer) !void {
                 if (c.linked_worktree) try out.print("        worktree of {s}\n", .{c.main_repository orelse "?"});
                 for (c.main_checkouts) |m| try out.print("        main checkout {s}\n", .{m});
             }
-            if (g == @backingInt(ProjectGroup.not_vouched)) {
+            if (g == @intFromEnum(ProjectGroup.not_vouched)) {
                 if (f.ignored_by) |by| try out.print("        ignored by the repository at {s}\n", .{by});
                 continue;
             }
@@ -2490,7 +2490,7 @@ test "clean with git: verdicts for each checkout and the project of each build f
             const r = try std.process.run(testing.allocator, testing.io, .{ .argv = argv.items });
             testing.allocator.free(r.stdout);
             testing.allocator.free(r.stderr);
-            if (!r.term.success()) return error.GitFixtureFailed;
+            if (r.term != .exited or r.term.exited != 0) return error.GitFixtureFailed;
         }
     }.call;
     try f.scratch.makeDir("scratch");

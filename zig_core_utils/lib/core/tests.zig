@@ -271,11 +271,11 @@ test "chmod without following refuses a link and leaves its target alone" {
     try std.testing.expectEqual(0o640, (try sys.statAt(d, "f", .follow)).perm());
     if (!sys.is_linux) return;
     // The way older kernels go must give the same results.
-    try std.testing.expectError(error.EOPNOTSUPP, sys.chmodByHandle(d, "l", 0o777));
-    try sys.chmodByHandle(d, "f", 0o604);
+    try std.testing.expectError(error.EOPNOTSUPP, sys.chmodByHandle(d, "l", 0o777, true));
+    try sys.chmodByHandle(d, "f", 0o604, true);
     try std.testing.expectEqual(0o604, (try sys.statAt(d, "f", .follow)).perm());
-    try sys.chmodByHandle(d, "f", 0);
-    try sys.chmodByHandle(d, "f", 0o600);
+    try sys.chmodByHandle(d, "f", 0, true);
+    try sys.chmodByHandle(d, "f", 0o600, true);
     try std.testing.expectEqual(0o600, (try sys.statAt(d, "f", .follow)).perm());
 }
 
@@ -292,4 +292,14 @@ test "flags of an open file change without touching its access mode" {
     try std.testing.expect(!sys.isAppend(p[1]));
     try sys.writeAll(p[1], "x");
     try std.testing.expectEqual(1, try sys.read(p[0], &b));
+}
+
+test "file system figures and extended attributes" {
+    setup();
+    const i = try sys.fsInfo("/");
+    try std.testing.expect(i.blocks > 0 and i.bfree <= i.blocks and i.bavail <= i.blocks);
+    try std.testing.expect(i.frsize >= 512 and i.namelen == 255);
+    var b: [64]u8 = undefined;
+    const r = sys.getAttr("/", "user.zcu-none", &b, .follow);
+    if (r) |_| return error.Unexpected else |e| try std.testing.expect(e == error.ENODATA or e == error.EUNKNOWN or e == error.EPERM or e == error.EOPNOTSUPP);
 }
