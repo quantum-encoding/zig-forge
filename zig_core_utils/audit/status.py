@@ -51,7 +51,7 @@ GAPS = {
     "zbasenc": ["an invalid base32hex group prints one byte less before the error"],
     "zgzip": ["a damaged file does not stop work on the files after it", "no separate zgunzip program: link that name to zgzip"],
     "zxz": ["decompresses only; no --list", "filters other than LZMA2 (BCJ, delta) are refused"],
-    "zzstd": ["decompresses only; no --list", "no dictionaries", "about nine times slower than zstd"],
+    "zzstd": ["decompresses only; no --list", "no dictionaries"],
     "zhostid": ["finds the address in /etc/hosts only, else prints 0"],
     "zhostname": ["finds names and addresses in /etc/hosts only", "-a, -A, -I, -y and -b are missing"],
     "zcp": ["extended attributes and ACLs are not copied", "--debug prints what --verbose does"],

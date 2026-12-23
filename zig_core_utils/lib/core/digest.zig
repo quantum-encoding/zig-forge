@@ -12,6 +12,8 @@ pub const sysinfo = @import("sysinfo.zig");
 pub const pgrep = @import("pgrep.zig");
 
 test {
+    _ = @import("zstd.zig");
+    _ = @import("lzma2.zig");
     _ = hash;
     _ = sums;
     _ = encode;

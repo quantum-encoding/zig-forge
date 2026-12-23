@@ -12,9 +12,10 @@ const Reader = std.Io.Reader;
 const Writer = std.Io.Writer;
 const flate = std.compress.flate;
 const lzma = std.compress.lzma;
+const lzma2 = @import("lzma2.zig");
 const Crc32 = @import("hash.zig").Crc32;
 const Crc64 = @import("hash.zig").Crc64;
-const zstd = std.compress.zstd;
+const zstd = @import("zstd.zig");
 
 pub const Error = error{
     /// The input ends too early.
@@ -382,7 +383,7 @@ const Ring = struct {
     out: *Sink,
     check: *Check,
 
-    fn flush(d: *Ring) error{WriteFailed}!void {
+    pub fn flush(d: *Ring) error{WriteFailed}!void {
         const b = d.buf[d.sent..d.pos];
         d.check.update(b);
         try d.out.write(b);
@@ -443,14 +444,12 @@ fn lzmaError(e: anyerror) Error {
     };
 }
 
+/// Too large for the stack.
+var lzma_state: lzma2.Decoder = .{};
+var chunk_buf: [lzma2.packed_max + lzma2.slack]u8 = undefined;
+
 /// LZMA2 data up to its end mark. Returns how many bytes it took.
 fn unlzma2(r: *Reader, d: *Ring) Error!u64 {
-    const gpa = std.heap.page_allocator;
-    // `process` takes its allocator from here; nothing is written to it.
-    var aux: Writer.Allocating = .init(gpa);
-    defer aux.deinit();
-    var dec = lzma.Decode.init(gpa, .{ .lc = 0, .lp = 0, .pb = 0 }) catch return error.OutOfMemory;
-    defer dec.deinit(gpa);
     var used: u64 = 0;
     // A stream has to start by clearing the dictionary and setting the properties.
     var need_dict = true;
@@ -481,30 +480,23 @@ fn unlzma2(r: *Reader, d: *Ring) Error!u64 {
             continue;
         }
         const h = (r.takeArray(4) catch |e| return short(e)).*;
-        const size = (@as(usize, control & 0x1f) << 16) + std.mem.readInt(u16, h[0..2], .big) + 1;
-        const packed_size = @as(u64, std.mem.readInt(u16, h[2..4], .big)) + 1;
-        used += 4;
+        const plain = (@as(usize, control & 0x1f) << 16) + std.mem.readInt(u16, h[0..2], .big) + 1;
+        const size = @as(usize, std.mem.readInt(u16, h[2..4], .big)) + 1;
+        used += 4 + size;
         if (control >= 0xc0) {
             const p = r.takeByte() catch |e| return short(e);
             used += 1;
-            const x = properties(p) orelse return error.Corrupt;
-            dec.resetState(gpa, x) catch return error.OutOfMemory;
+            if (!lzma_state.setProperties(p)) return error.Corrupt;
             need_props = false;
-        } else if (need_props) {
-            return error.Corrupt;
-        } else if (control >= 0xa0) {
-            dec.resetState(gpa, dec.properties) catch return error.OutOfMemory;
-        }
-        var n: u64 = 0;
-        var rc = lzma.RangeDecoder.initCounting(r, &n) catch |e| return lzmaError(e);
-        const end = d.total + size;
-        while (d.total < end) {
-            const status = dec.process(r, &aux, d, &rc, &n) catch |e| return lzmaError(e);
-            // LZMA2 has no end marker inside a chunk.
-            if (status == .finished) return error.Corrupt;
-        }
-        if (d.total != end or n != packed_size or !rc.isFinished()) return error.Corrupt;
-        used += n;
+        } else if (need_props) return error.Corrupt;
+        if (control >= 0xa0) lzma_state.reset();
+        const got = r.readSliceShort(chunk_buf[0..size]) catch return error.ReadFailed;
+        @memset(chunk_buf[got..][0..lzma2.slack], 0);
+        lzma_state.chunk(&chunk_buf, got, d, plain) catch |e| {
+            // Of a file cut short, the part that is there has been decoded.
+            return if (got < size and e == error.Corrupt) error.Truncated else e;
+        };
+        if (got < size) return error.Truncated;
     }
 }
 
@@ -750,42 +742,64 @@ fn zstdFrame(r: *Reader, out: *Sink, buf: *[]u8) Error!void {
     };
     if (win > zstd_window_max) return error.TooMuchMemory;
 
-    // The decoder needs room for a block beyond the window; more saves moving it.
-    const need = @as(usize, @intCast(win)) + @max(@as(usize, @intCast(win)), 4 * zstd.block_size_max);
+    r.toss(at + size_len);
+
+    // Room for a block beyond the window; more of it saves moving the window.
+    const w: usize = @intCast(win);
+    const limit = @min(zstd.block_max, @max(w, 1));
+    const need = w + @max(w, 8 * zstd.block_max) + zstd.block_max + zstd.slack;
     if (buf.len < need) {
         if (buf.len > 0) release(buf.*);
         buf.* = &.{};
         buf.* = try window(need);
     }
-    var d: zstd.Decompress = .init(r, buf.*, .{ .window_len = @intCast(@max(win, 1)) });
+    const o = buf.*;
+    blocks.reset();
     var hash: std.hash.XxHash64 = .init(0);
     var total: u64 = 0;
+    var end: usize = 0;
     while (true) {
-        // One call decodes one block, the first one also the header.
-        _ = d.reader.vtable.readVec(&d.reader, &.{}) catch |e| return switch (e) {
-            error.EndOfStream => error.Truncated,
-            error.ReadFailed => switch (d.err orelse return error.ReadFailed) {
-                error.EndOfStream => error.Truncated,
-                error.ReadFailed => error.ReadFailed,
-                error.WindowOversize => error.TooMuchMemory,
-                error.DictionaryIdFlagUnsupported => error.Unsupported,
-                else => error.Corrupt,
+        const h = (r.takeArray(3) catch |e| return short(e)).*;
+        const v = std.mem.readInt(u24, &h, .little);
+        const kind = v >> 1 & 3;
+        const len: usize = v >> 3;
+        if (kind == 3 or len > limit) return error.Corrupt;
+        if (o.len - end < limit + zstd.slack) {
+            const keep = @min(end, w);
+            std.mem.copyForwards(u8, o[0..keep], o[end - keep ..][0..keep]);
+            end = keep;
+        }
+        const n: usize = switch (kind) {
+            0 => raw: {
+                r.readSliceAll(o[end..][0..len]) catch |e| return short(e);
+                break :raw len;
+            },
+            1 => one: {
+                @memset(o[end..][0..len], r.takeByte() catch |e| return short(e));
+                break :one len;
+            },
+            else => packed_block: {
+                r.readSliceAll(block_buf[0..len]) catch |e| return short(e);
+                break :packed_block blocks.decode(block_buf[0..len], o, end, @min(end, w), limit) catch return error.Corrupt;
             },
         };
-        const got = d.reader.buffered();
+        const got = o[end..][0..n];
         hash.update(got);
-        total += got.len;
+        total += n;
         try out.write(got);
-        d.reader.toss(got.len);
-        if (d.state == .new_frame) break;
+        end += n;
+        if (v & 1 != 0) break;
     }
     if (size_len > 0 and total != size) return error.BadLength;
-    // The decoder has just taken the check value, so it is still in the buffer.
     if (has_check) {
-        const want = std.mem.readInt(u32, r.buffer[r.seek - 4 ..][0..4], .little);
+        const want = r.takeInt(u32, .little) catch |e| return short(e);
         if (@as(u32, @truncate(hash.final())) != want) return error.BadCheck;
     }
 }
+
+/// Too large for the stack.
+var blocks: zstd.Blocks = .{};
+var block_buf: [zstd.block_max + zstd.slack]u8 = undefined;
 
 // ── Tests ───────────────────────────────────────────────────────────────────
 
@@ -797,7 +811,7 @@ const samples = [_]struct { Format, []const u8 }{
     .{ .zstd, "28b52ffd24126d00003868656c6c6f200a0100314a11a3aa74ce" },
 };
 
-fn tryDecode(f: Format, data: []const u8, out: *[64]u8) !usize {
+fn tryDecode(f: Format, data: []const u8, out: []u8) !usize {
     const p = try sys.pipe();
     defer sys.close(p[0]);
     const q = try sys.pipe();
@@ -825,6 +839,36 @@ test "a copy from just ahead of the ring's write position" {
     // The oldest 14 bytes start at "2", which is where the next byte goes.
     try d.appendLz(std.testing.allocator, 8, 15, undefined);
     try std.testing.expectEqualStrings("XY3456789a", buf[0..10]);
+}
+
+test "longer files, with matches near and far, decode; damaged ones never wrongly" {
+    // The numbers from 1 on, one a line, cut at 30000 bytes: testdata/numbers.* are
+    // from zstd 1.5.7 -9, XZ Utils 5.8.4 -9 and Apple gzip 487 -9.
+    var plain: [30000]u8 = undefined;
+    var w: Writer = .fixed(&plain);
+    var i: u32 = 1;
+    while (w.end < plain.len) : (i += 1) w.print("{d}\n", .{i}) catch {};
+    const files = [_]struct { Format, []const u8 }{
+        .{ .gzip, @embedFile("testdata/numbers.gz") },
+        .{ .xz, @embedFile("testdata/numbers.xz") },
+        .{ .zstd, @embedFile("testdata/numbers.zst") },
+    };
+    var prng: std.Random.DefaultPrng = .init(30000);
+    var out: [30001]u8 = undefined;
+    for (files) |f| {
+        var b: [16384]u8 = undefined;
+        const d = b[0..f[1].len];
+        @memcpy(d, f[1]);
+        try std.testing.expectEqualSlices(u8, &plain, out[0..try tryDecode(f[0], d, &out)]);
+        for (0..400) |_| {
+            const at = prng.random().uintLessThan(usize, d.len);
+            const bit = @as(u8, 1) << prng.random().int(u3);
+            d[at] ^= bit;
+            defer d[at] ^= bit;
+            const n = tryDecode(f[0], d, &out) catch continue;
+            try std.testing.expectEqualSlices(u8, &plain, out[0..n]);
+        }
+    }
 }
 
 test "real files decode, and no damaged or shortened one passes" {
