@@ -345,7 +345,7 @@ fn printHelp() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [2048]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll(
         \\Usage: zcat [OPTION]... [FILE]...
         \\Concatenate FILE(s) to standard output.
@@ -375,7 +375,7 @@ fn printVersion() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [64]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll("zcat 0.2.0\n") catch {};
     writer.interface.flush() catch {};
 }

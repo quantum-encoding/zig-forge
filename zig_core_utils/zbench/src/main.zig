@@ -179,13 +179,13 @@ const Writer = struct {
     }
 
     pub fn print(self: *Writer, comptime fmt: []const u8, args: anytype) void {
-        var writer = self.file.writer(self.io, self.buffer);
+        var writer = self.file.writerStreaming(self.io, self.buffer);
         writer.interface.print(fmt, args) catch {};
         writer.interface.flush() catch {};
     }
 
     pub fn write(self: *Writer, data: []const u8) void {
-        var writer = self.file.writer(self.io, self.buffer);
+        var writer = self.file.writerStreaming(self.io, self.buffer);
         writer.interface.writeAll(data) catch {};
         writer.interface.flush() catch {};
     }

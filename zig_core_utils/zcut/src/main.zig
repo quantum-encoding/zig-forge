@@ -55,7 +55,7 @@ const Writer = struct {
     }
 
     pub fn print(self: *Writer, comptime fmt: []const u8, args: anytype) void {
-        var writer = self.file.writer(self.io, self.buffer);
+        var writer = self.file.writerStreaming(self.io, self.buffer);
         writer.interface.print(fmt, args) catch {};
         writer.interface.flush() catch {};
     }

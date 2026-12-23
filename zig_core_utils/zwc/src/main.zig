@@ -725,7 +725,7 @@ fn printHelp() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [4096]u8 = undefined;
     const stdout_file = Io.File.stdout();
-    var writer = stdout_file.writer(io, &buf);
+    var writer = stdout_file.writerStreaming(io, &buf);
     writer.interface.writeAll(
         \\Usage: zwc [OPTION]... [FILE]...
         \\Print newline, word, and byte counts for each FILE, and a total line if
@@ -754,7 +754,7 @@ fn printVersion() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [256]u8 = undefined;
     const stdout_file = Io.File.stdout();
-    var writer = stdout_file.writer(io, &buf);
+    var writer = stdout_file.writerStreaming(io, &buf);
     writer.interface.writeAll("zwc 0.1.0\n") catch {};
     writer.interface.flush() catch {};
 }
@@ -779,7 +779,7 @@ pub fn main(init: std.process.Init) void {
     const io = Io.Threaded.global_single_threaded.io();
     var out_buf: [4096]u8 = undefined;
     const stdout_file = Io.File.stdout();
-    var writer = stdout_file.writer(io, &out_buf);
+    var writer = stdout_file.writerStreaming(io, &out_buf);
 
     var total = WordCount{};
     var total_size: u64 = 0;

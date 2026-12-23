@@ -225,7 +225,7 @@ fn chgrpFile(allocator: std.mem.Allocator, path: []const u8, config: *const Conf
         const io = Io.Threaded.global_single_threaded.io();
         const stdout = Io.File.stdout();
         var buf: [512]u8 = undefined;
-        var writer = stdout.writer(io, &buf);
+        var writer = stdout.writerStreaming(io, &buf);
 
         if (changed) {
             // GNU echoes the group operand exactly as typed in the "to" field
@@ -454,7 +454,7 @@ fn printHelp() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [2048]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll(
         \\Usage: zchgrp [OPTION]... GROUP FILE...
         \\  or:  zchgrp [OPTION]... --reference=RFILE FILE...
@@ -491,7 +491,7 @@ fn printVersion() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [64]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll("zchgrp 0.1.0\n") catch {};
     writer.interface.flush() catch {};
 }

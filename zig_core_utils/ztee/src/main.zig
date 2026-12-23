@@ -27,7 +27,7 @@ const StreamWriter = struct {
 
     fn init(file: std.Io.File, buffer: []u8) StreamWriter {
         const io_instance = std.Io.Threaded.global_single_threaded.io();
-        return .{ .fw = file.writer(io_instance, buffer) };
+        return .{ .fw = file.writerStreaming(io_instance, buffer) };
     }
 
     pub fn print(self: *StreamWriter, comptime fmt: []const u8, args: anytype) void {

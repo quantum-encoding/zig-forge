@@ -540,7 +540,7 @@ fn printVerbose(src: []const u8, dst: []const u8) void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [512]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.print("'{s}' -> '{s}'\n", .{ src, dst }) catch {};
     writer.interface.flush() catch {};
 }
@@ -703,7 +703,7 @@ fn printHelp() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [2048]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll(
         \\Usage: zcp [OPTION]... SOURCE... DEST
         \\   or: zcp [OPTION]... -t DIRECTORY SOURCE...
@@ -733,7 +733,7 @@ fn printVersion() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [64]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll("zcp 0.1.0\n") catch {};
     writer.interface.flush() catch {};
 }

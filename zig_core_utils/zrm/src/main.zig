@@ -447,7 +447,7 @@ fn printHelp() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [2048]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll(
         \\Usage: zrm [OPTION]... [FILE]...
         \\Remove (unlink) the FILE(s).
@@ -475,7 +475,7 @@ fn printVersion() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [64]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll("zrm 0.1.0\n") catch {};
     writer.interface.flush() catch {};
 }

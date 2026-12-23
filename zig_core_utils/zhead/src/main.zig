@@ -477,7 +477,7 @@ fn printHelp() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [1024]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll(
         \\Usage: zhead [OPTION]... [FILE]...
         \\Print the first 10 lines of each FILE to standard output.
@@ -503,7 +503,7 @@ fn printVersion() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [64]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll("zhead 0.1.0\n") catch {};
     writer.interface.flush() catch {};
 }

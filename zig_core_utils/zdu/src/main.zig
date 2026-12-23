@@ -109,7 +109,7 @@ pub fn main(init: std.process.Init) !void {
     const io = std.Io.Threaded.global_single_threaded.io();
     var out_buf: [64 * 1024]u8 = undefined;
     const stdout_file = std.Io.File.stdout();
-    var stdout_writer = stdout_file.writer(io, &out_buf);
+    var stdout_writer = stdout_file.writerStreaming(io, &out_buf);
     const w = &stdout_writer.interface;
     defer w.flush() catch {};
 

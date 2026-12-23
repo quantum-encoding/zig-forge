@@ -1234,7 +1234,7 @@ fn grepFile(allocator: std.mem.Allocator, path: []const u8, config: *const Confi
     const io_ctx = Io.Threaded.global_single_threaded.io();
     const stdout = Io.File.stdout();
     var out_buf: [4096]u8 = undefined;
-    var writer = stdout.writer(io_ctx, &out_buf);
+    var writer = stdout.writerStreaming(io_ctx, &out_buf);
 
     var matches: usize = 0;
     var had_match = false;
@@ -1879,7 +1879,7 @@ fn printHelp() void {
     const io_ctx = Io.Threaded.global_single_threaded.io();
     const stdout = Io.File.stdout();
     var buf: [4096]u8 = undefined;
-    var writer = stdout.writer(io_ctx, &buf);
+    var writer = stdout.writerStreaming(io_ctx, &buf);
     writer.interface.writeAll(
         \\Usage: zgrep [OPTION]... PATTERN [FILE]...
         \\Search for PATTERN in each FILE.
@@ -1937,7 +1937,7 @@ fn printVersion() void {
     const io_ctx = Io.Threaded.global_single_threaded.io();
     const stdout = Io.File.stdout();
     var buf: [64]u8 = undefined;
-    var writer = stdout.writer(io_ctx, &buf);
+    var writer = stdout.writerStreaming(io_ctx, &buf);
     writer.interface.writeAll("zgrep 0.1.0\n") catch {};
     writer.interface.flush() catch {};
 }

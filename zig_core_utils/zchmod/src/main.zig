@@ -340,7 +340,7 @@ fn chmodFile(allocator: std.mem.Allocator, path: []const u8, config: *const Conf
         const io = Io.Threaded.global_single_threaded.io();
         const stdout = Io.File.stdout();
         var buf: [256]u8 = undefined;
-        var writer = stdout.writer(io, &buf);
+        var writer = stdout.writerStreaming(io, &buf);
 
         const new_bits = new_mode & 0o7777;
         if (new_bits != current_mode) {
@@ -505,7 +505,7 @@ fn printHelp() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [2048]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll(
         \\Usage: zchmod [OPTION]... MODE[,MODE]... FILE...
         \\   or: zchmod [OPTION]... --reference=RFILE FILE...
@@ -540,7 +540,7 @@ fn printVersion() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [64]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll("zchmod 0.1.0\n") catch {};
     writer.interface.flush() catch {};
 }

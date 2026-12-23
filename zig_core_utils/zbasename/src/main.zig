@@ -148,7 +148,7 @@ fn printHelp() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [1024]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll(
         \\Usage: zbasename NAME [SUFFIX]
         \\   or: zbasename OPTION... NAME...
@@ -171,7 +171,7 @@ fn printVersion() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [64]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll("zbasename 0.1.0\n") catch {};
     writer.interface.flush() catch {};
 }
@@ -188,7 +188,7 @@ pub fn main(init: std.process.Init) void {
     const io = Io.Threaded.global_single_threaded.io();
     const stdout = Io.File.stdout();
     var buf: [4096]u8 = undefined;
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
 
     const terminator: []const u8 = if (config.zero) "\x00" else "\n";
 

@@ -1091,7 +1091,7 @@ fn printHelp() void {
     const io_ctx = Io.Threaded.global_single_threaded.io();
     const stdout = Io.File.stdout();
     var buf: [2048]u8 = undefined;
-    var writer = stdout.writer(io_ctx, &buf);
+    var writer = stdout.writerStreaming(io_ctx, &buf);
     writer.interface.writeAll(
         \\Usage: zfind [path...] [expression]
         \\
@@ -1142,7 +1142,7 @@ fn printVersion() void {
     const io_ctx = Io.Threaded.global_single_threaded.io();
     const stdout = Io.File.stdout();
     var buf: [64]u8 = undefined;
-    var writer = stdout.writer(io_ctx, &buf);
+    var writer = stdout.writerStreaming(io_ctx, &buf);
     writer.interface.writeAll("zfind 0.2.0\n") catch {};
     writer.interface.flush() catch {};
 }
@@ -1163,7 +1163,7 @@ pub fn main(init: std.process.Init) void {
     const io_ctx = Io.Threaded.global_single_threaded.io();
     const stdout = Io.File.stdout();
     var out_buf: [16384]u8 = undefined;
-    var writer = stdout.writer(io_ctx, &out_buf);
+    var writer = stdout.writerStreaming(io_ctx, &out_buf);
 
     var ctx = WalkCtx{
         .allocator = allocator,

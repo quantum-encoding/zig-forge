@@ -577,7 +577,7 @@ fn parseWidth(s: []const u8, max: u64) ?i32 {
 
 fn printHelp(io: Io) void {
     var buf: [2048]u8 = undefined;
-    var w = Io.File.stdout().writer(io, &buf);
+    var w = Io.File.stdout().writerStreaming(io, &buf);
     w.interface.writeAll(
         \\Usage: zfmt [-WIDTH] [OPTION]... [FILE]...
         \\Reformat each paragraph in the FILE(s), writing to standard output.
@@ -602,7 +602,7 @@ fn printHelp(io: Io) void {
 
 fn printVersion(io: Io) void {
     var buf: [64]u8 = undefined;
-    var w = Io.File.stdout().writer(io, &buf);
+    var w = Io.File.stdout().writerStreaming(io, &buf);
     w.interface.writeAll("zfmt (zig-forge coreutils)\n") catch {};
     w.interface.flush() catch {};
 }

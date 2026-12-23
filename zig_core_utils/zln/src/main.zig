@@ -341,7 +341,7 @@ fn printVerbose(link_name: []const u8, target: []const u8, symbolic: bool) void 
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [512]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     if (symbolic) {
         writer.interface.print("'{s}' -> '{s}'\n", .{ link_name, target }) catch {};
     } else {
@@ -526,7 +526,7 @@ fn printHelp() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [2048]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll(
         \\Usage: zln [OPTION]... [-T] TARGET LINK_NAME
         \\   or: zln [OPTION]... TARGET
@@ -556,7 +556,7 @@ fn printVersion() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [64]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll("zln 0.2.0\n") catch {};
     writer.interface.flush() catch {};
 }

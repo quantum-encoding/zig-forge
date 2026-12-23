@@ -110,7 +110,7 @@ fn printHash(allocator: std.mem.Allocator, path: []const u8, hex: []const u8, co
     const io_ctx = Io.Threaded.global_single_threaded.io();
     const stdout = Io.File.stdout();
     var buf: [384]u8 = undefined;
-    var writer = stdout.writer(io_ctx, &buf);
+    var writer = stdout.writerStreaming(io_ctx, &buf);
 
     if (config.bsd_tag) {
         if (config.digest_bits != 512) {
@@ -210,7 +210,7 @@ fn checkFile(allocator: std.mem.Allocator, checksum_file: []const u8, config: *c
 
     const stdout_file = Io.File.stdout();
     var stdout_buf: [384]u8 = undefined;
-    var stdout_writer = stdout_file.writer(io_ctx, &stdout_buf);
+    var stdout_writer = stdout_file.writerStreaming(io_ctx, &stdout_buf);
 
     const processLine = struct {
         fn run(
@@ -427,7 +427,7 @@ fn printHelp() void {
     const io_ctx = Io.Threaded.global_single_threaded.io();
     const stdout = Io.File.stdout();
     var buf: [1536]u8 = undefined;
-    var writer = stdout.writer(io_ctx, &buf);
+    var writer = stdout.writerStreaming(io_ctx, &buf);
     writer.interface.writeAll(
         \\Usage: zb2sum [OPTION]... [FILE]...
         \\Print or check BLAKE2b checksums.
@@ -456,7 +456,7 @@ fn printVersion() void {
     const io_ctx = Io.Threaded.global_single_threaded.io();
     const stdout = Io.File.stdout();
     var buf: [64]u8 = undefined;
-    var writer = stdout.writer(io_ctx, &buf);
+    var writer = stdout.writerStreaming(io_ctx, &buf);
     writer.interface.writeAll("zb2sum 0.1.0\n") catch {};
     writer.interface.flush() catch {};
 }

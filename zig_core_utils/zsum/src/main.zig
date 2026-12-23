@@ -101,7 +101,7 @@ fn printHelp() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [512]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll(
         \\Usage: sum [OPTION]... [FILE]...
         \\Print checksum and block counts for each FILE.
@@ -119,7 +119,7 @@ fn printVersion() void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [64]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
+    var writer = stdout.writerStreaming(io, &buf);
     writer.interface.writeAll("zsum 1.0.0\n") catch {};
     writer.interface.flush() catch {};
 }
@@ -186,7 +186,7 @@ pub fn main(init: std.process.Init) void {
     const io = Io.Threaded.global_single_threaded.io();
     var out_buf: [4096]u8 = undefined;
     const stdout_file = Io.File.stdout();
-    var writer = stdout_file.writer(io, &out_buf);
+    var writer = stdout_file.writerStreaming(io, &out_buf);
 
     var any_error = false;
 
