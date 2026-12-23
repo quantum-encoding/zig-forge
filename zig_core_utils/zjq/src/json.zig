@@ -38,6 +38,8 @@ pub const Reader = struct {
     token: std.ArrayListUnmanaged(u8) = .empty,
     /// RS characters separate texts, as in application/json-seq.
     seq: bool = false,
+    /// Keys seen lately. Values of one kind have the same ones, which are kept once.
+    keys: [64]?*val.Str = @splat(null),
     /// Give paths and leaves instead of whole values.
     streaming: bool = false,
 
@@ -64,6 +66,7 @@ pub const Reader = struct {
             l.step.drop();
             if (l.key) |k| k.drop();
         }
+        for (r.keys) |k| if (k) |x| x.drop();
         r.stack.deinit(gpa);
         r.token.deinit(gpa);
     }
@@ -284,6 +287,10 @@ pub const Reader = struct {
     fn scalar(r: *Reader, c: u8) Error!Value {
         if (c == '"') {
             r.skip();
+            if (r.stack.items.len > 0) {
+                const t = &r.stack.items[r.stack.items.len - 1];
+                if (t.value == .obj and t.key == null and !t.full) return .{ .str = try r.keyString() };
+            }
             return .{ .str = try r.string() };
         }
         r.token.clearRetainingCapacity();
@@ -318,7 +325,38 @@ pub const Reader = struct {
         return r.badToken("Invalid numeric literal");
     }
 
+    fn keyString(r: *Reader) Error!*val.Str {
+        const rest = r.buf[r.pos..];
+        const n = special(rest[0..@min(rest.len, 32)]);
+        if (n == rest.len or n == 32 or rest[n] != '"') return r.string();
+        var h: u32 = @intCast(n);
+        for (rest[0..n]) |x| {
+            if (x >= 0x80) return r.string();
+            h = h *% 31 +% x;
+        }
+        const place = &r.keys[(h ^ h >> 6) % r.keys.len];
+        if (place.*) |k| if (std.mem.eql(u8, k.s(), rest[0..n])) {
+            r.pos += n + 1;
+            r.column += n + 1;
+            k.refs += 1;
+            return k;
+        };
+        const k = try r.string();
+        if (place.*) |old| old.drop();
+        k.refs += 1;
+        place.* = k;
+        return k;
+    }
+
     fn string(r: *Reader) Error!*val.Str {
+        // Mostly there is nothing special in it, and all of it is here.
+        const whole = r.buf[r.pos..];
+        const len = special(whole);
+        if (len < whole.len and whole[len] == '"' and std.unicode.utf8ValidateSlice(whole[0..len])) {
+            r.pos += len + 1;
+            r.column += len + 1;
+            return val.Str.make(whole[0..len]);
+        }
         var b: std.ArrayListUnmanaged(u8) = .empty;
         errdefer b.deinit(gpa);
         var plain = true;

@@ -1,4 +1,5 @@
 const std = @import("std");
+const zig_inflate = @import("zig_inflate");
 const lexer = @import("lexer.zig");
 const objects = @import("objects.zig");
 
@@ -73,7 +74,7 @@ pub const FlateDecode = struct {
         const window = try allocator.alloc(u8, std.compress.flate.max_window_len);
         defer allocator.free(window);
         var in: std.Io.Reader = .fixed(compressed);
-        var decompress: std.compress.flate.Decompress = .init(&in, container, window);
+        var decompress: zig_inflate.Decoder = .init(&in, container, window);
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
         decompress.reader.appendRemaining(allocator, &out, .limited(max + 1)) catch |err| return switch (err) {
@@ -428,4 +429,15 @@ test "a filter that cannot be applied is an error, never the raw bytes" {
     try std.testing.expectError(error.UnsupportedFilter, decodeStream(a, "/Filter/LZWDecode", &zlib_ends_cr));
     try std.testing.expectError(error.UnsupportedFilter, decodeStream(a, "/Filter[/FlateDecode/DCTDecode]", &zlib_ends_cr));
     try std.testing.expectError(error.UnsupportedFilter, decodeStream(a, "/Filter 12 0 R", &zlib_ends_cr));
+}
+
+test "a FlateDecode stream that lacks its last bytes is an error" {
+    const a = std.testing.allocator;
+    for (0..zig_inflate.testing.samples) |n| {
+        const whole = try zig_inflate.testing.sample(a, .zlib, n);
+        defer a.free(whole);
+        a.free(try FlateDecode.decode(a, whole));
+        // The last four bytes are the checksum, and without them it is cut short too.
+        for (1..41) |cut| try std.testing.expectError(error.ZlibDecompressFailed, FlateDecode.decode(a, whole[0 .. whole.len - cut]));
+    }
 }

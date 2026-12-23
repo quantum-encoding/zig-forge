@@ -1,4 +1,3 @@
-// TODO(zig-0.17): @cImport of bearssl/mbedtls (by-value TLS context structs) and sqlite3 not yet hand-bound; test step was already broken on 0.16.
 const std = @import("std");
 const Optimize = std.builtin.OptimizeMode;
 
@@ -206,7 +205,7 @@ pub fn build(b: *std.Build) void {
     }
 
     // Link SQLite3 for persistence
-    proxy_exe.root_module.linkSystemLibrary("sqlite3", .{});
+    linkSqlite3(proxy_exe.root_module, target);
     // Link mbedTLS for TLS pool connections
     linkMbedtls3(proxy_exe.root_module, target);
     proxy_exe.root_module.link_libc = true;
@@ -229,9 +228,14 @@ pub fn build(b: *std.Build) void {
     });
 
     // The aggregated modules need the same system libraries their non-test
-    // builds link: mbedTLS (crypto/tls*), SQLite3 (storage/sqlite), and libc.
+    // builds link: mbedTLS (crypto/tls_mbedtls), SQLite3 (storage/sqlite), and libc.
     linkMbedtls3(test_module, target);
-    test_module.linkSystemLibrary("sqlite3", .{});
+    linkSqlite3(test_module, target);
+    // crypto/tls.zig, whose tests run on Linux only.
+    if (is_linux) {
+        _ = addC(test_module, target, "bearssl_c");
+        test_module.linkSystemLibrary("bearssl", .{});
+    }
     test_module.link_libc = true;
 
     const tests = b.addTest(.{
@@ -242,12 +246,35 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(tests).step);
 }
 
+/// Translate include/<name>.h and give it to `mod` as the import `name`.
+fn addC(mod: *std.Build.Module, target: std.Build.ResolvedTarget, name: []const u8) *std.Build.Step.TranslateC {
+    const b = mod.owner;
+    const tc = b.addTranslateC(.{
+        .root_source_file = b.path(b.fmt("include/{s}.h", .{name})),
+        .target = target,
+        .optimize = mod.optimize orelse Optimize.ReleaseFast,
+        .link_libc = true,
+    });
+    // Zig 0.16 does not look here by itself. Searched last, behind Zig's own libc headers.
+    if (target.result.os.tag == .linux and target.query.isNativeOs())
+        tc.addAfterIncludePath(.{ .cwd_relative = "/usr/include" });
+    mod.addImport(name, tc.createModule());
+    return tc;
+}
+
+fn linkSqlite3(mod: *std.Build.Module, target: std.Build.ResolvedTarget) void {
+    _ = addC(mod, target, "sqlite3_c");
+    mod.linkSystemLibrary("sqlite3", .{});
+}
+
 /// Link against mbedtls 3.x. macOS Homebrew `mbedtls` is 4.x which removed
 /// the public entropy/ctr_drbg headers this codebase uses, so pin to
 /// `mbedtls@3` explicitly and bypass pkg-config.
 fn linkMbedtls3(mod: *std.Build.Module, target: std.Build.ResolvedTarget) void {
+    const tc = addC(mod, target, "mbedtls_c");
     if (target.result.os.tag == .macos) {
         const prefix = "/opt/homebrew/opt/mbedtls@3";
+        tc.addIncludePath(.{ .cwd_relative = prefix ++ "/include" });
         mod.addIncludePath(.{ .cwd_relative = prefix ++ "/include" });
         mod.addLibraryPath(.{ .cwd_relative = prefix ++ "/lib" });
         mod.linkSystemLibrary("mbedtls", .{ .use_pkg_config = .no });

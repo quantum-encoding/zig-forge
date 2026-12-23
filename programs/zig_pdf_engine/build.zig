@@ -4,11 +4,13 @@ const Optimize = std.builtin.OptimizeMode;
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const inflate = b.createModule(.{ .root_source_file = b.path("../zig_inflate/src/lib.zig") });
 
     // Core PDF Engine library module
     // Uses Zig's built-in std.compress for FlateDecode - no external zlib needed
     const pdf_engine_module = b.addModule("pdf-engine", .{
         .root_source_file = b.path("src/lib.zig"),
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
         .target = target,
         .optimize = optimize,
     });
@@ -24,6 +26,7 @@ pub fn build(b: *std.Build) void {
         .name = "pdf_engine_core",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/lib.zig"),
+            .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
             .target = target,
             .optimize = optimize,
         }),
@@ -48,6 +51,7 @@ pub fn build(b: *std.Build) void {
 
     const android_module = b.createModule(.{
         .root_source_file = b.path("src/lib.zig"),
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
         .target = android_target,
         .optimize = Optimize.ReleaseFast,
     });
@@ -73,6 +77,7 @@ pub fn build(b: *std.Build) void {
     // ========================================================================
     const android_shared_module = b.createModule(.{
         .root_source_file = b.path("src/lib.zig"),
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
         .target = android_target,
         .optimize = Optimize.ReleaseFast,
     });
@@ -98,6 +103,7 @@ pub fn build(b: *std.Build) void {
     // ========================================================================
     const native_shared_module = b.createModule(.{
         .root_source_file = b.path("src/lib.zig"),
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
         .target = target,
         .optimize = optimize,
     });
@@ -126,6 +132,7 @@ pub fn build(b: *std.Build) void {
 
     const android_arm32_module = b.createModule(.{
         .root_source_file = b.path("src/lib.zig"),
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
         .target = android_arm32_target,
         .optimize = Optimize.ReleaseFast,
     });
@@ -157,6 +164,7 @@ pub fn build(b: *std.Build) void {
 
     const android_x86_64_module = b.createModule(.{
         .root_source_file = b.path("src/lib.zig"),
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
         .target = android_x86_64_target,
         .optimize = Optimize.ReleaseFast,
     });

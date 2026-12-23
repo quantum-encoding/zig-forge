@@ -14,9 +14,7 @@ const server = @import("../proxy/server.zig");
 const miner_registry = @import("../proxy/miner_registry.zig");
 
 // SQLite3 C bindings
-const c = @cImport({
-    @cInclude("sqlite3.h");
-});
+const c = @import("sqlite3_c");
 
 pub const StorageError = error{
     OpenFailed,
