@@ -9,12 +9,14 @@ const Error = sys.Error;
 /// `contents` needs write permission, so it goes before the final owner and mode;
 /// `rules` can take that permission away, and a change of owner clears capabilities,
 /// so they go after.
-pub const Part = enum { contents, rules };
+///
+/// `rules_dateless` leaves the creation date of `out` alone.
+pub const Part = enum { contents, rules, rules_dateless };
 
 /// Copy one part from file or directory `in` to `out`. False when the file system
 /// of `out` has no place for something; any other trouble is an error.
 pub fn copy(in: sys.fd_t, out: sys.fd_t, part: Part) Error!bool {
-    if (!sys.is_linux) return sys.darwinAttrs(in, out, part == .rules);
+    if (!sys.is_linux) return sys.darwinAttrs(in, out, part != .contents, part == .rules);
     const s = struct {
         var list: [65536]u8 = undefined;
         var value: [65536]u8 = undefined;
@@ -30,7 +32,7 @@ pub fn copy(in: sys.fd_t, out: sys.fd_t, part: Part) Error!bool {
     while (it.next()) |n| {
         if (n.len == 0) continue;
         const rule = std.mem.startsWith(u8, n, "system.") or std.mem.startsWith(u8, n, "security.");
-        if (rule != (part == .rules)) continue;
+        if (rule == (part == .contents)) continue;
         const is_access = std.mem.eql(u8, n, acl_access);
         const is_default = std.mem.eql(u8, n, acl_default);
         // Policy labels new files, and other system attributes belong to one file system.
@@ -48,7 +50,7 @@ pub fn copy(in: sys.fd_t, out: sys.fd_t, part: Part) Error!bool {
             else => return e,
         };
     }
-    if (part == .rules) {
+    if (part != .contents) {
         // The directory may have handed down lists that the original does not have.
         if (!access) sys.dropAttrFd(out, acl_access) catch {};
         if (!default) sys.dropAttrFd(out, acl_default) catch {};

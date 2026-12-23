@@ -79,7 +79,7 @@ GAPS = {
     "zzstd": ["decompresses only; no --list", "no dictionaries"],
     "zhostid": ["finds the address in /etc/hosts only, else prints 0"],
     "zhostname": ["finds names and addresses in /etc/hosts only", "-a, -A, -I, -y and -b are missing"],
-    "zcp": ["extended attributes and ACLs are not copied", "on macOS, not tried with iCloud files whose contents are not on the disk", "--debug prints what --verbose does",
+    "zcp": ["extended attributes and ACLs are not copied on Linux", "on macOS, not tried with iCloud files whose contents are not on the disk", "--debug prints what --verbose does",
             "names in one tree that are one at the destination are refused; GNU's keeps only one of them (deliberate)"],
     "zmv": ["between file systems nothing is moved unless all of an operand could be copied, where GNU's leaves a partial copy (deliberate)",
             "an operand with another file system mounted inside is refused; GNU's copies and then empties it (deliberate)",
@@ -130,7 +130,7 @@ GAPS = {
     "zchroot": ["names are looked up only in /etc/passwd and /etc/group"],
     "zchcon": ["not tried on a kernel with SELinux", "contexts are not checked before use"],
     "zruncon": ["not tried on a kernel with SELinux", "--compute is not supported"],
-    "zinstall": ["extended attributes and ACLs are not copied", "on macOS, not tried with iCloud files whose contents are not on the disk", "-o and -g refuse 4294967295, which GNU's takes and "
+    "zinstall": ["extended attributes and ACLs are not copied on Linux", "on macOS, not tried with iCloud files whose contents are not on the disk", "-o and -g refuse 4294967295, which GNU's takes and "
                  "ignores (deliberate)", "only /etc/passwd and /etc/group are consulted on Linux"],
     "zpathchk": ["uses the limits 4096 and 255 for every file system"],
     "zchown": ["only /etc/passwd and /etc/group are consulted on Linux",

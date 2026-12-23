@@ -833,8 +833,8 @@ pub fn dropAttrFd(fd: fd_t, name: [*:0]const u8) Error!void {
 }
 
 /// macOS: copy extended attributes, or with `rules` the access control list, the
-/// creation date and the flags a user may set. False when `out` cannot have them.
-pub fn darwinAttrs(in: fd_t, out: fd_t, rules: bool) Error!bool {
+/// flags a user may set and with `date` the creation date. False when `out` cannot have them.
+pub fn darwinAttrs(in: fd_t, out: fd_t, rules: bool, date: bool) Error!bool {
     if (is_linux) return error.ENOSYS;
     if (isHeld(in) or isHeld(out)) return error.EBADF;
     if (!rules) {
@@ -858,7 +858,7 @@ pub fn darwinAttrs(in: fd_t, out: fd_t, rules: bool) Error!bool {
     var s: std.c.Stat = undefined;
     _ = try cx(std.c.fstat(in, &s));
     const born: C.Timespec = .{ .sec = s.birthtimespec.sec, .nsec = s.birthtimespec.nsec };
-    _ = C.fsetattrlist(out, &.{ .common = 0x200 }, &born, @sizeOf(C.Timespec), 0);
+    if (date) _ = C.fsetattrlist(out, &.{ .common = 0x200 }, &born, @sizeOf(C.Timespec), 0);
     // "Do not dump" and "hidden". The lock would stop the copy from being put in place.
     if (s.flags & 0x8001 != 0) _ = C.fchflags(out, s.flags & 0x8001);
     _ = cx(C.fcopyfile(in, out, null, 1)) catch |e| if (e == error.EOPNOTSUPP) return false else return e;

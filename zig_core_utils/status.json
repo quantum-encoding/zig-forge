@@ -667,7 +667,7 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "extended attributes and ACLs are not copied",
+    "extended attributes and ACLs are not copied on Linux",
     "on macOS, not tried with iCloud files whose contents are not on the disk",
     "--debug prints what --verbose does",
     "names in one tree that are one at the destination are refused; GNU's keeps only one of them (deliberate)"
@@ -1712,7 +1712,7 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "extended attributes and ACLs are not copied",
+    "extended attributes and ACLs are not copied on Linux",
     "on macOS, not tried with iCloud files whose contents are not on the disk",
     "-o and -g refuse 4294967295, which GNU's takes and ignores (deliberate)",
     "only /etc/passwd and /etc/group are consulted on Linux"

@@ -5,8 +5,8 @@
 //! A move to another file system copies to a private name beside the destination,
 //! flushes that to the disk, compares it with the original and only then renames it
 //! into place; until that moment whatever was at the destination stays. `taken` then
-//! says what may be removed. Such a move keeps extended attributes and ACLs; cp and
-//! install do not copy them.
+//! says what may be removed. Such a move keeps extended attributes and ACLs. So do cp
+//! and install on macOS, as Apple's do; on Linux they do not.
 
 const std = @import("std");
 const core = @import("core.zig");
@@ -49,6 +49,10 @@ pub const Options = struct {
     verbose: bool = false,
     no_copy: bool = false,
     exchange: bool = false,
+    /// macOS: extended attributes with resource forks and tags; access control lists
+    /// and flags, with the creation date if `times`.
+    attrs: bool = false,
+    rules: bool = false,
     /// For install: a new file is private to its maker until the copy is complete,
     /// then gets this owner and mode through its open handle.
     install: ?Install = null,
@@ -123,6 +127,7 @@ pub const Copier = struct {
         c.into_self = false;
         if (c.onlyBackup(src, dst)) return;
         _ = c.one(src, dst, true, null, null);
+        c.tellLost();
     }
 
     /// Move one operand. True when a copy was made and what `taken` lists must now go.
@@ -351,7 +356,7 @@ pub const Copier = struct {
                 return c.failed(e, "cannot read symbolic link {f}", .{core.qa(src)});
             sys.symlinkAt(t, sys.cwd, dst) catch |e|
                 return c.failed(e, "cannot create symbolic link {f}", .{core.qa(c.shown(dst))});
-            if (c.stage != null) sys.linkAttrs(src, dst) catch {
+            if (c.takesAttrs()) sys.linkAttrs(src, dst) catch {
                 c.lost = c.lost orelse src;
             };
             return c.finish(dst, st, true, null);
@@ -429,9 +434,13 @@ pub const Copier = struct {
         const good = c.create(src, temp, st, null, true, backup, true, null, null) and c.verify() and c.commit(src, dst, old);
         if (!good) c.discard();
         c.stage = null;
-        if (good) if (c.lost) |f|
-            core.warn("warning: attributes or access rules of {f} have no place on the other file system and are not kept", .{core.qa(f)});
+        if (good) c.tellLost();
         return good;
+    }
+
+    fn tellLost(c: *Copier) void {
+        if (c.lost) |f| core.warn("warning: attributes or access rules of {f} have no place on the other file system and are not kept", .{core.qa(f)});
+        c.lost = null;
     }
 
     /// Note a copy for `verify`.
@@ -560,25 +569,34 @@ pub const Copier = struct {
         }
     }
 
+    fn takesAttrs(c: *const Copier) bool {
+        return c.stage != null or (!sys.is_linux and c.o.attrs);
+    }
+
+    /// The rules that `dst` gets from its original at this point, if any.
+    fn takesRules(c: *const Copier, dst: []const u8) ?attrs.Part {
+        if (c.stage) |g| {
+            // The outermost copy gets them only once it is in place.
+            return if (!sys.is_linux and std.mem.eql(u8, dst, g.temp)) null else .rules;
+        }
+        if (sys.is_linux or !c.o.rules) return null;
+        return if (c.o.times) .rules else .rules_dateless;
+    }
+
     /// Copy attributes between two files or directories by name.
     fn carry(c: *Copier, src: []const u8, dst: []const u8, part: attrs.Part) bool {
-        const in = sys.open(src, .{ .nofollow = true, .nonblock = true }) catch |e| return c.failed(e, "cannot open {f} for reading", .{core.qa(src)});
+        const in = sys.open(src, .{ .nofollow = c.o.move, .nonblock = true }) catch |e| return c.failed(e, "cannot open {f} for reading", .{core.qa(src)});
         defer sys.close(in);
-        const out = sys.open(dst, .{ .nofollow = true, .nonblock = true }) catch |e| return c.failed(e, "cannot open {f}", .{core.qa(c.shown(dst))});
+        const out = sys.open(dst, .{ .nofollow = c.o.move, .nonblock = true }) catch |e| return c.failed(e, "cannot open {f}", .{core.qa(c.shown(dst))});
         defer sys.close(out);
         return c.carryFd(src, in, out, part);
     }
 
     fn carryFd(c: *Copier, src: []const u8, in: sys.fd_t, out: sys.fd_t, part: attrs.Part) bool {
         const all = attrs.copy(in, out, part) catch |e|
-            return c.failed(e, "cannot copy the attributes of {f}; the original is kept", .{core.qa(src)});
+            return c.failed(e, "cannot copy the attributes of {f}{s}", .{ core.qa(src), if (c.o.move) "; the original is kept" else "" });
         if (!all) c.lost = c.lost orelse src;
         return true;
-    }
-
-    /// Whether the outermost copy gets its rules only once it is in place.
-    fn rulesLater(c: *Copier, dst: []const u8) bool {
-        return !sys.is_linux and std.mem.eql(u8, dst, c.stage.?.temp);
     }
 
     // ── Overwriting ─────────────────────────────────────────────────────────
@@ -695,15 +713,17 @@ pub const Copier = struct {
             }
         }
         if (!good and c.stage != null) return false;
-        if (c.stage != null and !c.carry(src, dst, .contents)) return false;
+        if (c.takesAttrs() and !c.carry(src, dst, .contents)) good = false;
         if (!c.finish(dst, st, fresh, null)) good = false;
-        if (c.stage != null and !c.rulesLater(dst) and !c.carry(src, dst, .rules)) return false;
+        if (c.takesRules(dst)) |p| if (!c.carry(src, dst, p)) {
+            good = false;
+        };
         return good;
     }
 
     /// Whether a later step sets the mode, so that creation should be restrictive.
     fn needsLateMode(c: *Copier) bool {
-        return c.o.mode or c.o.owner;
+        return c.o.mode or c.o.owner or c.takesAttrs();
     }
 
     // ── Regular files ───────────────────────────────────────────────────────
@@ -742,7 +762,7 @@ pub const Copier = struct {
             } else |_| {};
         }
         if (fresh) {
-            const perm: u32 = if (o.install != null) 0o600 else if (o.default_mode) 0o666 else if (c.needsLateMode()) st.mode & 0o700 else st.mode & 0o777;
+            const perm: u32 = if (o.install != null) 0o600 else if (o.default_mode) 0o666 else if (c.takesAttrs()) st.mode & 0o700 | 0o600 else if (c.needsLateMode()) st.mode & 0o700 else st.mode & 0o777;
             out = sys.open(dst, .{ .mode = .w, .create = true, .excl = true, .perm = perm }) catch |e| {
                 const why: sys.Error = if (e == error.EISDIR and dst.len > 0 and dst[dst.len - 1] == '/') error.ENOTDIR else e;
                 return c.failed(why, "cannot create regular file {f}", .{core.qa(c.shown(dst))});
@@ -775,13 +795,13 @@ pub const Copier = struct {
             sys.close(out);
             return c.failed(e, "cannot check the copy of {f}", .{core.qa(src)});
         };
-        if (c.stage != null and !c.carryFd(src, in, out, .contents)) {
-            sys.close(out);
-            return false;
-        }
-        var good = c.finish(dst, st, fresh, out);
-        if (c.stage != null and !c.rulesLater(dst) and !c.carryFd(src, in, out, .rules)) good = false;
+        const file = st.isReg() and if (sys.fstat(out)) |x| x.isReg() else |_| false;
+        var good = !(file and c.takesAttrs()) or c.carryFd(src, in, out, .contents);
+        if (!c.finish(dst, st, fresh, out)) good = false;
         if (o.install) |a| if (!c.dress(dst, out, a)) {
+            good = false;
+        };
+        if (file) if (c.takesRules(dst)) |p| if (!c.carryFd(src, in, out, p)) {
             good = false;
         };
         sys.closeChecked(out) catch |e| return c.failed(e, "failed to close {f}", .{core.qa(c.shown(dst))});
