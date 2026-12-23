@@ -24,6 +24,7 @@ pub const glob = @import("glob.zig");
 pub const vercmp = @import("vercmp.zig");
 pub const ls = @import("ls.zig");
 pub const regex = @import("regex.zig");
+pub const perl = @import("perl.zig");
 pub const procfs = @import("procfs.zig");
 pub const text = @import("text.zig");
 pub const scan = @import("scan.zig");
@@ -261,6 +262,7 @@ test {
     _ = glob;
     _ = vercmp;
     _ = regex;
+    _ = perl;
     _ = text;
     _ = scan;
     _ = fs;

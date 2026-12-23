@@ -442,3 +442,52 @@ cd q; cp f f2; $T foo f2 >> f2; echo $?; cat f2
 cd q; printf 'x y\n' | $T -T -n y; $T -Tn 1 c; $T -Tb 1 c
 # With standard streams closed, no file takes their place.
 [nostderr] cd q; $T foo f >&-; echo $?; cat f
+# Perl-compatible patterns.
+cd q; $T -P 'foo(?=\.)' f
+cd q; $T -oP 'foo(?!\.).*' f
+cd q; $T -oP '(?<=l)o' f
+cd q; $T -oP '(?<!l)o' f
+cd q; $T -oP '\d+' f
+cd q; $T -oP '\w+?' f | head -4
+cd q; $T -noP '[a-z]+\K\d' c
+cd q; $T -P '^(?i)HELLO' f
+cd q; $T -iP 'HELLO\b' f
+cd q; $T -P '^\s*$' f
+cd q; $T -cP '' f
+cd q; $T -vP 'o' f
+cd q; $T -wP 'foo' w
+cd q; $T -owP 'foo|foobar' w
+cd q; $T -xP 'foo|foo bar' f
+cd q; $T -oP '(\w)\1' f
+cd q; $T -oP '(?<c>l)\k<c>' f
+cd q; $T -oP '(?:foo|bar)+' w
+cd q; $T -oP 'l{2}|o{1,}' f
+cd q; $T -oP '[^\W\d]+' f
+cd q; $T -oP '[[:alpha:]]+(?=\d)' f
+cd q; $T -P 'a|' f
+cd q; $T -P 'foo$' g
+cd q; $T -bP 'foo' f
+cd q; $T -A1 -P '1$' c
+cd q; $T --color=always -P 'o+' f
+cd q; $T -P '\x66oo' f
+cd q; $T -P '\Qfoo.b\E' f
+cd q; $T -P 'f(o)(?1)' f 2> /dev/null
+cd q; $T -P '(' f
+cd q; $T -P '*a' f
+cd q; $T -P '[z-a]' f
+cd q; $T -P 'a' -e b f
+cd q; $T -P 'foo
+abc' f
+cd q; $T -zP 'a\nb' z | od -c
+cd q; $T -P 'foo' b
+printf 'aaaa\n' | $T -oP 'a{2}'
+printf 'aaaa\n' | $T -oP 'a++a'
+printf '<a><b>\n' | $T -oP '<.+?>'
+printf 'x=1;y=22\n' | $T -oP '\w=\K\d+'
+printf '2024-01-05 x\n' | $T -oP '(?<y>\d{4})-(\d\d)-\d\d'
+printf 'password123\nabc\nlongenough1\n' | $T -P '^(?=.*\d)(?=.*[a-z]).{8,}$'
+[utf8] cd q; $T -oP '\w+' u
+[utf8] cd q; $T -oP 'caf.' u
+[utf8] cd q; $T -oiP 'É' u
+[utf8] cd q; $T -oP '(?<=f)é' u
+seq 1 20000 | $T -cP '^(\d)\d*\1$'
