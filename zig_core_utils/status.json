@@ -2,10 +2,10 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 24,
+  "converted": 32,
   "text": 22,
   "pattern": 15,
-  "files": 25,
+  "files": 17,
   "system": 37,
   "decide": 9
  },
@@ -796,32 +796,36 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "20/20 tests passed",
+   "tests_macos": "17/17 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 68,
-     "pass": 36,
-     "stderr_only": 10,
-     "fail": 20,
-     "unrepeatable": 2,
+     "cases": 194,
+     "pass": 191,
+     "stderr_only": 0,
+     "fail": 2,
+     "unrepeatable": 1,
      "status": "run"
     },
     "aarch64": {
-     "cases": 68,
-     "pass": 36,
-     "stderr_only": 10,
-     "fail": 20,
-     "unrepeatable": 2,
+     "cases": 194,
+     "pass": 191,
+     "stderr_only": 0,
+     "fail": 2,
+     "unrepeatable": 1,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "seek= by less than one block keeps the bytes it passes over; GNU's empties the file first and loses them (deliberate)",
+    "conv=noerror stops at a directory, where GNU's reports the same error for ever (deliberate)",
+    "nocache drops the whole file from the cache, and only at the end"
+   ]
   },
   {
    "tool": "zdf",
@@ -1742,8 +1746,8 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "22/22 tests passed",
    "parity": {
@@ -1764,8 +1768,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -1773,26 +1777,38 @@
    "tool": "zln",
    "builds": {
     "macos": true,
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "39/39 tests passed",
    "parity": {
     "x86_64": {
-     "status": "not built"
+     "cases": 45,
+     "pass": 45,
+     "stderr_only": 0,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     },
     "aarch64": {
-     "status": "not built"
+     "cases": 45,
+     "pass": 45,
+     "stderr_only": 0,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "not compared with GNU: a full disk, standard output closed or full, a directory that cannot be written, the name staying present while -f replaces it"
+   ]
   },
   {
    "tool": "zlogname",
@@ -2001,26 +2017,38 @@
    "tool": "zmktemp",
    "builds": {
     "macos": true,
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "17/17 tests passed",
    "parity": {
     "x86_64": {
-     "status": "not built"
+     "cases": 30,
+     "pass": 30,
+     "stderr_only": 0,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     },
     "aarch64": {
-     "status": "not built"
+     "cases": 30,
+     "pass": 30,
+     "stderr_only": 0,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "not compared with GNU: a full disk, standard output closed or full"
+   ]
   },
   {
    "tool": "zmore",
@@ -3043,32 +3071,35 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "6/6 tests passed",
    "parity": {
     "x86_64": {
      "cases": 35,
-     "pass": 14,
-     "stderr_only": 9,
-     "fail": 12,
+     "pass": 35,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
      "cases": 35,
-     "pass": 14,
-     "stderr_only": 9,
-     "fail": 12,
+     "pass": 35,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "not compared with GNU: an unreadable file with -u, a full disk, closed standard output, the choice and order of patterns",
+    "does not rewind tapes"
+   ]
   },
   {
    "tool": "zshuf",
@@ -3400,32 +3431,34 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "15/16 tests passed",
+   "tests_macos": "16/16 tests passed",
    "parity": {
     "x86_64": {
      "cases": 11,
-     "pass": 10,
+     "pass": 11,
      "stderr_only": 0,
-     "fail": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
      "cases": 11,
-     "pass": 10,
+     "pass": 11,
      "stderr_only": 0,
-     "fail": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "not compared with GNU: a file that can only be written, a symbolic link that leads nowhere, closed standard output"
+   ]
   },
   {
    "tool": "zsys",
@@ -3835,32 +3868,34 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "50/50 tests passed",
+   "tests_macos": "42/42 tests passed",
    "parity": {
     "x86_64": {
      "cases": 48,
-     "pass": 38,
-     "stderr_only": 8,
-     "fail": 2,
+     "pass": 48,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
      "cases": 48,
-     "pass": 38,
-     "stderr_only": 8,
-     "fail": 2,
+     "pass": 48,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "not compared with GNU: a full disk, closed standard output, an operand that is a symbolic link"
+   ]
   },
   {
    "tool": "ztsort",
@@ -4045,8 +4080,8 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "4/4 tests passed",
    "parity": {
@@ -4067,8 +4102,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "files",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
