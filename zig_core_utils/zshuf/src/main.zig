@@ -1,468 +1,289 @@
-//! zshuf - Shuffle lines of text
-//!
-//! A Zig implementation of shuf.
-//! Generate random permutations of input lines.
-//!
-//! Usage: zshuf [OPTIONS] [FILE]
-//!        zshuf -e [OPTIONS] [ARG]...
-//!        zshuf -i LO-HI [OPTIONS]
+//! zshuf - put lines in random order, as GNU shuf does.
 
 const std = @import("std");
+const core = @import("core");
+const sys = core.sys;
+const text = core.text;
 
-const VERSION = "1.0.0";
+pub const std_options = core.std_options;
 
-// C functions
-extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
-extern "c" fn close(fd: c_int) c_int;
-/// A random number from the kernel. Without one a shuffle must not go ahead as if
-/// it were random.
-fn arc4random() u32 {
-    var v: u32 = undefined;
-    const b = std.mem.asBytes(&v);
-    const ok = if (@import("builtin").os.tag == .linux) std.c.getrandom(b, b.len, 0) == b.len else blk: {
-        std.c.arc4random_buf(b, b.len);
-        break :blk true;
+const help =
+    \\Usage: zshuf [OPTION]... [FILE]
+    \\  or:  zshuf -e [OPTION]... [ARG]...
+    \\  or:  zshuf -i LO-HI [OPTION]...
+    \\Write a random permutation of the input lines to standard output.
+    \\
+    \\With no FILE, or when FILE is -, read standard input.
+    \\
+    \\  -e, --echo                treat each ARG as an input line
+    \\  -i, --input-range=LO-HI   treat each number LO through HI as an input line
+    \\  -n, --head-count=COUNT    output at most COUNT lines
+    \\  -o, --output=FILE         write result to FILE instead of standard output
+    \\      --random-source=FILE  get random bytes from FILE
+    \\  -r, --repeat              output lines can be repeated
+    \\  -z, --zero-terminated     lines end with NUL, not newline
+    \\      --help                display this help and exit
+    \\      --version             output version information and exit
+    \\
+;
+
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zshuf", help, run);
+}
+
+const O = enum { echo, range, count, output, source, repeat, zero, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .echo, .s = 'e', .l = "echo" },
+    .{ .id = .range, .s = 'i', .l = "input-range", .arg = .required },
+    .{ .id = .count, .s = 'n', .l = "head-count", .arg = .required },
+    .{ .id = .output, .s = 'o', .l = "output", .arg = .required },
+    .{ .id = .source, .l = "random-source", .arg = .required },
+    .{ .id = .repeat, .s = 'r', .l = "repeat" },
+    .{ .id = .zero, .s = 'z', .l = "zero-terminated" },
+    .{ .id = .help, .l = "help" },
+    .{ .id = .version, .l = "version" },
+};
+
+const max = std.math.maxInt(u64);
+
+/// The lines to choose from.
+const Lines = union(enum) {
+    list: []const []const u8,
+    /// Consecutive numbers.
+    from: u64,
+
+    fn write(l: Lines, i: u64, eol: u8) void {
+        switch (l) {
+            .list => |x| core.out.write(x[@intCast(i)]),
+            .from => |lo| {
+                var b: [20]u8 = undefined;
+                core.out.write(std.fmt.bufPrint(&b, "{d}", .{lo + i}) catch unreachable);
+            },
+        }
+        core.out.byte(eol);
+    }
+};
+
+fn run(args: []const []const u8) u8 {
+    var echo = false;
+    var range: ?struct { lo: u64, n: u64 } = null;
+    var count: u64 = max;
+    var output: ?[]const u8 = null;
+    var source: ?[]const u8 = null;
+    var repeat = false;
+    var eol: u8 = '\n';
+    var p: P = .init(args, &options);
+    while (p.next()) |o| switch (o.id) {
+        .echo => echo = true,
+        .range => {
+            if (range != null) core.die(1, "multiple -i options specified", .{});
+            const v = o.value.?;
+            const dash = std.mem.indexOfScalar(u8, v, '-') orelse badRange(v);
+            const lo = text.number(v[0..dash]);
+            const hi = text.number(v[dash + 1 ..]);
+            if (lo == .invalid or hi == .invalid) badRange(v);
+            if (lo == .huge or hi == .huge) core.dieErr(1, error.EOVERFLOW, "invalid input range: {f}", .{core.q(v)});
+            const n = hi.value -% lo.value +% 1;
+            // Empty only when written as "3-2"; all 64-bit numbers are too many.
+            if ((lo.value <= hi.value) == (n == 0)) badRange(v);
+            range = .{ .lo = lo.value, .n = n };
+        },
+        .count => switch (text.number(o.value.?)) {
+            .value => |n| count = @min(count, n),
+            .huge => {},
+            .invalid => core.die(1, "invalid line count: {f}", .{core.q(o.value.?)}),
+        },
+        .output => {
+            if (output) |x| if (!std.mem.eql(u8, x, o.value.?)) core.die(1, "multiple output files specified", .{});
+            output = o.value.?;
+        },
+        .source => {
+            if (source) |x| if (!std.mem.eql(u8, x, o.value.?)) core.die(1, "multiple random sources specified", .{});
+            source = o.value.?;
+        },
+        .repeat => repeat = true,
+        .zero => eol = 0,
+        .help => core.help(),
+        .version => core.version(),
     };
-    if (!ok) {
-        const m = "zshuf: cannot get random bytes\n";
-        _ = std.c.write(2, m.ptr, m.len);
-        std.c._exit(1);
+    const operands = p.operands.items;
+    if (echo and range != null) core.usageErr(1, "cannot combine -e and -i options", .{});
+    const most: usize = if (echo) std.math.maxInt(usize) else if (range != null) 0 else 1;
+    if (operands.len > most) core.usageErr(1, "extra operand {f}", .{core.q(operands[most])});
+
+    var lines: Lines = .{ .list = &.{} };
+    var n: u64 = 0;
+    var random: Random = undefined;
+    if (echo) {
+        lines = .{ .list = operands };
+        n = operands.len;
+    } else if (range) |r| {
+        lines = .{ .from = r.lo };
+        n = r.n;
     }
-    return v;
+    // A few lines of a large input are chosen while it is read, without keeping it.
+    var sampled = false;
+    if (!echo and range == null and count > 0) {
+        const name = if (operands.len > 0) operands[0] else "-";
+        const fd = if (std.mem.eql(u8, name, "-")) 0 else sys.open(name, .{}) catch |e| core.dieErr(1, e, "{f}", .{core.qf(name)});
+        const st = sys.fstat(fd) catch |e| core.dieErr(1, e, "read error", .{});
+        const large = !st.isReg() or st.size > 8 << 20;
+        sampled = !repeat and count != max and large;
+        if (sampled) random = .init(source);
+        const list = (if (sampled) sample(fd, eol, count, &random) else all(fd, eol)) catch |e| core.dieErr(1, e, "read error", .{});
+        lines = .{ .list = list };
+        n = list.len;
+    }
+    if (!repeat) count = @min(count, n);
+    if (!sampled) random = .init(source);
+
+    // The output is opened last, so that it can be the input.
+    if (output) |name| {
+        const fd = sys.open(name, .{ .mode = .w, .create = true, .trunc = true }) catch |e| core.dieErr(1, e, "{f}", .{core.qf(name)});
+        sys.dup2(fd, 1) catch |e| core.dieErr(1, e, "{f}", .{core.qf(name)});
+        sys.close(fd);
+    }
+    if (repeat) {
+        if (count == 0) return 0;
+        if (n == 0) core.die(1, "no lines to repeat", .{});
+        var i: u64 = 0;
+        while (i < count and !core.out.failed()) : (i += 1) lines.write(random.below(n), eol);
+        return 0;
+    }
+    permute(lines, n, count, &random, eol);
+    return 0;
 }
 
-const Range = struct { lo: i64, hi: i64 };
-
-fn writeStderr(comptime fmt: []const u8, args: anytype) void {
-    var buf: [4096]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-    _ = write(2, msg.ptr, msg.len);
+fn badRange(v: []const u8) noreturn {
+    core.die(1, "invalid input range: {f}", .{core.q(v)});
 }
 
-fn writeStdout(comptime fmt: []const u8, args: anytype) void {
-    var buf: [4096]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-    putStdout(msg);
-}
-
-fn writeFd(fd: c_int, data: []const u8) void {
-    if (fd == 1) return putStdout(data);
-    var written: usize = 0;
-    while (written < data.len) {
-        const result = write(fd, data.ptr + written, data.len - written);
-        if (result <= 0) break;
-        written += @intCast(result);
-    }
-}
-
-pub fn main(init: std.process.Init) !void {
-    const allocator = init.gpa;
-
-    // Collect args into a slice
-    var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer args_list.deinit(allocator);
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
-    while (args_iter.next()) |arg| {
-        try args_list.append(allocator, arg);
-    }
-    const args = args_list.items;
-
-    // Options
-    var echo_mode = false;
-    var input_range: ?Range = null;
-    var head_count: ?usize = null;
-    var repeat_mode = false;
-    var zero_terminated = false;
-    var output_file: ?[]const u8 = null;
-    var input_file: ?[]const u8 = null;
-    var extra_operand: ?[]const u8 = null;
-    var echo_args: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer echo_args.deinit(allocator);
-
-    var i: usize = 1;
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-
-        if (std.mem.eql(u8, arg, "--help")) {
-            printHelp();
-            return;
-        } else if (std.mem.eql(u8, arg, "--version")) {
-            writeStdout("zshuf {s}\n", .{VERSION});
-            return;
-        } else if (std.mem.eql(u8, arg, "-e") or std.mem.eql(u8, arg, "--echo")) {
-            echo_mode = true;
-        } else if (std.mem.eql(u8, arg, "-r") or std.mem.eql(u8, arg, "--repeat")) {
-            repeat_mode = true;
-        } else if (std.mem.eql(u8, arg, "-z") or std.mem.eql(u8, arg, "--zero-terminated")) {
-            zero_terminated = true;
-        } else if (std.mem.eql(u8, arg, "-n") or std.mem.eql(u8, arg, "--head-count")) {
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zshuf: option requires an argument -- 'n'\n", .{});
-                std.process.exit(1);
-            }
-            head_count = std.fmt.parseInt(usize, args[i], 10) catch {
-                writeStderr("zshuf: invalid line count: '{s}'\n", .{args[i]});
-                std.process.exit(1);
-            };
-        } else if (std.mem.startsWith(u8, arg, "--head-count=")) {
-            const val = arg[13..];
-            head_count = std.fmt.parseInt(usize, val, 10) catch {
-                writeStderr("zshuf: invalid line count: '{s}'\n", .{val});
-                std.process.exit(1);
-            };
-        } else if (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--output")) {
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zshuf: option requires an argument -- 'o'\n", .{});
-                std.process.exit(1);
-            }
-            output_file = args[i];
-        } else if (std.mem.startsWith(u8, arg, "--output=")) {
-            output_file = arg[9..];
-        } else if (std.mem.eql(u8, arg, "-i") or std.mem.eql(u8, arg, "--input-range")) {
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zshuf: option requires an argument -- 'i'\n", .{});
-                std.process.exit(1);
-            }
-            input_range = parseRange(args[i]) orelse {
-                writeStderr("zshuf: invalid input range: '{s}'\n", .{args[i]});
-                std.process.exit(1);
-            };
-        } else if (std.mem.startsWith(u8, arg, "--input-range=")) {
-            const val = arg[14..];
-            input_range = parseRange(val) orelse {
-                writeStderr("zshuf: invalid input range: '{s}'\n", .{val});
-                std.process.exit(1);
-            };
-        } else if (arg.len > 1 and arg[0] == '-' and arg[1] != '-') {
-            // Combined short options
-            var j: usize = 1;
-            while (j < arg.len) : (j += 1) {
-                const ch = arg[j];
-                switch (ch) {
-                    'e' => echo_mode = true,
-                    'r' => repeat_mode = true,
-                    'z' => zero_terminated = true,
-                    'n' => {
-                        if (j + 1 < arg.len) {
-                            const val = arg[j + 1 ..];
-                            head_count = std.fmt.parseInt(usize, val, 10) catch {
-                                writeStderr("zshuf: invalid line count: '{s}'\n", .{val});
-                                std.process.exit(1);
-                            };
-                            break;
-                        } else {
-                            i += 1;
-                            if (i >= args.len) {
-                                writeStderr("zshuf: option requires an argument -- 'n'\n", .{});
-                                std.process.exit(1);
-                            }
-                            head_count = std.fmt.parseInt(usize, args[i], 10) catch {
-                                writeStderr("zshuf: invalid line count: '{s}'\n", .{args[i]});
-                                std.process.exit(1);
-                            };
-                            break;
-                        }
-                    },
-                    'o' => {
-                        i += 1;
-                        if (i >= args.len) {
-                            writeStderr("zshuf: option requires an argument -- 'o'\n", .{});
-                            std.process.exit(1);
-                        }
-                        output_file = args[i];
-                        break;
-                    },
-                    'i' => {
-                        i += 1;
-                        if (i >= args.len) {
-                            writeStderr("zshuf: option requires an argument -- 'i'\n", .{});
-                            std.process.exit(1);
-                        }
-                        input_range = parseRange(args[i]) orelse {
-                            writeStderr("zshuf: invalid input range: '{s}'\n", .{args[i]});
-                            std.process.exit(1);
-                        };
-                        break;
-                    },
-                    else => {
-                        writeStderr("zshuf: invalid option -- '{c}'\n", .{ch});
-                        std.process.exit(1);
-                    },
-                }
-            }
-        } else if (std.mem.eql(u8, arg, "--")) {
-            i += 1;
-            while (i < args.len) : (i += 1) {
-                if (echo_mode) {
-                    try echo_args.append(allocator, args[i]);
-                } else if (input_file == null) {
-                    input_file = args[i];
-                } else {
-                    extra_operand = args[i];
-                }
-            }
-        } else if (arg.len > 0 and arg[0] != '-') {
-            if (echo_mode) {
-                try echo_args.append(allocator, arg);
-            } else if (input_file == null) {
-                input_file = arg;
-            } else {
-                extra_operand = arg;
-            }
-        } else if (std.mem.eql(u8, arg, "-")) {
-            // A bare `-` is a literal input line in echo mode; otherwise it is
-            // the stdin filename.
-            if (echo_mode) {
-                try echo_args.append(allocator, arg);
-            } else if (input_file == null) {
-                input_file = "-";
-            } else {
-                extra_operand = arg;
-            }
-        } else {
-            writeStderr("zshuf: unrecognized option '{s}'\n", .{arg});
-            std.process.exit(1);
+/// Print `count` of `n` lines in random order, by swapping a random later line into
+/// each place in turn.
+fn permute(lines: Lines, n: u64, count: u64, random: *Random, eol: u8) void {
+    const pages = std.heap.page_allocator;
+    if (count >= n / 16) {
+        const at = pages.alloc(u64, std.math.cast(usize, n) orelse core.oom()) catch core.oom();
+        for (at, 0..) |*x, i| x.* = i;
+        for (0..@intCast(count)) |i| {
+            const j = i + random.below(n - i);
+            std.mem.swap(u64, &at[i], &at[@intCast(j)]);
         }
-    }
-
-    // Validate options
-    if (echo_mode and input_range != null) {
-        writeStderr("zshuf: cannot combine -e and -i options\n", .{});
-        std.process.exit(1);
-    }
-
-    if (repeat_mode and head_count == null) {
-        writeStderr("zshuf: --repeat requires --head-count\n", .{});
-        std.process.exit(1);
-    }
-
-    // A file operand alongside -i is an extra operand (the range is the input,
-    // not the file). GNU: `shuf -i 1-3 somefile` → "extra operand", rc 1.
-    if (input_range != null and input_file != null) {
-        extra_operand = input_file;
-    }
-    if (extra_operand) |op| {
-        writeStderr("zshuf: extra operand '{s}'\n", .{op});
-        writeStderr("Try 'zshuf --help' for more information.\n", .{});
-        std.process.exit(1);
-    }
-
-    // Open output file if specified. std.posix.open computes the correct
-    // O_CREAT/O_TRUNC constants per-platform (Darwin and Linux differ), so the
-    // file is always truncated — otherwise a shorter new output leaves stale
-    // trailing bytes from the previous contents.
-    var out_fd: std.posix.fd_t = 1; // stdout
-    if (output_file) |of| {
-        out_fd = std.posix.openat(std.posix.AT.FDCWD, of, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o644) catch {
-            writeStderr("zshuf: cannot create '{s}'\n", .{of});
-            std.process.exit(1);
-        };
-    }
-    defer {
-        if (out_fd != 1) _ = close(out_fd);
-    }
-
-    const terminator: u8 = if (zero_terminated) 0 else '\n';
-
-    // Collect lines
-    var lines: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer {
-        for (lines.items) |line| {
-            allocator.free(line);
+        for (at[0..@intCast(count)]) |i| {
+            if (core.out.failed()) return;
+            lines.write(i, eol);
         }
-        lines.deinit(allocator);
-    }
-
-    if (input_range) |range| {
-        // Generate numbers in range. lo == hi + 1 is a valid empty range
-        // (produces no output, matching GNU), handled by the lo <= hi guard.
-        // The break-before-increment form avoids an i64 overflow panic when
-        // hi == maxInt(i64).
-        if (range.lo <= range.hi) {
-            var num = range.lo;
-            while (true) {
-                var buf: [32]u8 = undefined;
-                const str = std.fmt.bufPrint(&buf, "{d}", .{num}) catch break;
-                const copy = try allocator.dupe(u8, str);
-                try lines.append(allocator, copy);
-                if (num == range.hi) break;
-                num += 1;
-            }
-        }
-    } else if (echo_mode) {
-        // Use command line arguments
-        for (echo_args.items) |arg| {
-            const copy = try allocator.dupe(u8, arg);
-            try lines.append(allocator, copy);
-        }
-    } else {
-        // Read from file or stdin
-        try readLines(allocator, input_file, &lines, terminator);
-    }
-
-    if (lines.items.len == 0) {
         return;
     }
-
-    // Initialize RNG
-    var prng = std.Random.DefaultPrng.init(blk: {
-        // Use arc4random for seed
-        const low: u64 = arc4random();
-        const high: u64 = arc4random();
-        break :blk (high << 32) | low;
-    });
-    const random = prng.random();
-
-    if (repeat_mode) {
-        // Output with replacement
-        const count = head_count orelse lines.items.len;
-        var output_count: usize = 0;
-        while (output_count < count) : (output_count += 1) {
-            const idx = random.intRangeLessThan(usize, 0, lines.items.len);
-            writeFd(out_fd, lines.items[idx]);
-            writeFd(out_fd, &[_]u8{terminator});
-        }
-    } else {
-        // Fisher-Yates shuffle
-        var idx = lines.items.len;
-        while (idx > 1) {
-            idx -= 1;
-            const j = random.intRangeLessThan(usize, 0, idx + 1);
-            const tmp = lines.items[idx];
-            lines.items[idx] = lines.items[j];
-            lines.items[j] = tmp;
-        }
-
-        // Output shuffled lines
-        const count = if (head_count) |hc| @min(hc, lines.items.len) else lines.items.len;
-        for (lines.items[0..count]) |line| {
-            writeFd(out_fd, line);
-            writeFd(out_fd, &[_]u8{terminator});
-        }
+    // For a small part of many lines only the places that changed are kept.
+    var moved: std.AutoHashMapUnmanaged(u64, u64) = .empty;
+    const chosen = pages.alloc(u64, @intCast(count)) catch core.oom();
+    for (chosen, 0..) |*c, i| {
+        const j = i + random.below(n - i);
+        const here = moved.get(i) orelse i;
+        c.* = moved.get(j) orelse j;
+        moved.put(pages, j, here) catch core.oom();
     }
+    for (chosen) |i| lines.write(i, eol);
 }
 
-fn parseRange(s: []const u8) ?Range {
-    // GNU shuf -i takes non-negative integers only, so a leading '-' (negative
-    // LO) is an invalid input range, not a hidden second dash to skip past.
-    if (s.len == 0 or s[0] == '-') return null;
-
-    const dash_pos = std.mem.indexOf(u8, s, "-") orelse return null;
-
-    const lo_str = s[0..dash_pos];
-    const hi_str = s[dash_pos + 1 ..];
-
-    // Reject a negative HI ("5--3") too.
-    const lo = std.fmt.parseInt(i64, lo_str, 10) catch return null;
-    const hi = std.fmt.parseInt(i64, hi_str, 10) catch return null;
-    if (lo < 0 or hi < 0) return null;
-
-    // lo == hi + 1 is a valid empty range in GNU (`shuf -i 5-4` → no output,
-    // rc 0); only lo > hi + 1 is genuinely invalid. lo,hi >= 0 so lo - hi
-    // cannot overflow.
-    if (lo > hi and lo - hi > 1) return null;
-
-    return .{ .lo = lo, .hi = hi };
+fn all(fd: sys.fd_t, eol: u8) sys.Error![]const []const u8 {
+    const data = try core.input.readAll(fd);
+    var n = text.count(data, eol);
+    if (data.len > 0 and data[data.len - 1] != eol) n += 1;
+    const list = core.alloc([]const u8, n);
+    var at: usize = 0;
+    for (list) |*l| {
+        const end = std.mem.indexOfScalarPos(u8, data, at, eol) orelse data.len;
+        l.* = data[at..end];
+        at = end + 1;
+    }
+    return list;
 }
 
-fn readLines(allocator: std.mem.Allocator, path: ?[]const u8, lines: *std.ArrayListUnmanaged([]const u8), terminator: u8) !void {
-    var fd: std.posix.fd_t = 0; // stdin
-
-    if (path) |p| {
-        if (!std.mem.eql(u8, p, "-")) {
-            fd = std.posix.openat(std.posix.AT.FDCWD, p, .{ .ACCMODE = .RDONLY }, 0) catch {
-                writeStderr("zshuf: {s}: No such file or directory\n", .{p});
-                return error.FileNotFound;
-            };
-        }
-    }
-    defer {
-        if (fd != 0) _ = close(fd);
-    }
-
-    var buf: [65536]u8 = undefined;
-    var line_buf: std.ArrayListUnmanaged(u8) = .empty;
-    defer line_buf.deinit(allocator);
-
+/// Read everything but keep only `k` lines, each with the same chance.
+fn sample(fd: sys.fd_t, eol: u8, k: u64, random: *Random) sys.Error![]const []const u8 {
+    const Slot = std.ArrayListUnmanaged(u8);
+    var slots: std.ArrayListUnmanaged(Slot) = .empty;
+    var lines: core.input.Lines = .init(fd, eol);
+    var seen: u64 = 0;
     while (true) {
-        const n = std.posix.read(fd, &buf) catch break;
-        if (n == 0) break;
+        // The place is chosen before it is known whether there is another line.
+        const at = if (seen < k) seen else random.below(seen + 1);
+        const l = try lines.next() orelse break;
+        seen += 1;
+        if (at >= k) continue;
+        if (at == slots.items.len) slots.append(core.arena, .empty) catch core.oom();
+        const s = &slots.items[@intCast(at)];
+        s.clearRetainingCapacity();
+        s.appendSlice(core.arena, l.text) catch core.oom();
+    }
+    const list = core.alloc([]const u8, slots.items.len);
+    for (list, slots.items) |*l, s| l.* = s.items;
+    return list;
+}
 
-        const data = buf[0..n];
-        for (data) |byte| {
-            if (byte == terminator) {
-                // Emit the line on EVERY terminator, even an empty segment —
-                // blank lines are real input lines (GNU keeps them). The
-                // trailing-empty case (input ends with a terminator) leaves
-                // line_buf empty, so no phantom final line is emitted below.
-                const copy = try allocator.dupe(u8, line_buf.items);
-                try lines.append(allocator, copy);
-                line_buf.clearRetainingCapacity();
+/// Random numbers, from a file or the system.
+const Random = struct {
+    name: ?[]const u8,
+    fd: sys.fd_t = -1,
+    buf: [4096]u8 = undefined,
+    at: usize = 0,
+    end: usize = 0,
+    /// Randomness left over from numbers drawn before: `num` is one of 0..top.
+    num: u64 = 0,
+    top: u64 = 0,
+
+    fn init(source: ?[]const u8) Random {
+        var r: Random = .{ .name = source };
+        if (source) |s| r.fd = sys.open(s, .{}) catch |e| core.dieErr(1, e, "{f}", .{core.qf(s)});
+        return r;
+    }
+
+    fn byte(r: *Random) u8 {
+        if (r.at == r.end) {
+            r.at = 0;
+            if (r.name) |n| {
+                r.end = sys.read(r.fd, &r.buf) catch |e| core.dieErr(1, e, "{f}: read error", .{core.q(n)});
+                if (r.end == 0) core.die(1, "{f}: end of file", .{core.q(n)});
             } else {
-                try line_buf.append(allocator, byte);
+                sys.random(&r.buf) catch |e| core.dieErr(1, e, "cannot get random bytes", .{});
+                r.end = r.buf.len;
             }
         }
+        r.at += 1;
+        return r.buf[r.at - 1];
     }
 
-    // Handle a final line not followed by a terminator.
-    if (line_buf.items.len > 0) {
-        const copy = try allocator.dupe(u8, line_buf.items);
-        try lines.append(allocator, copy);
+    /// A number below `n`, which is not 0, each with the same chance. Takes no more
+    /// bytes than needed and in the order GNU does, so that a given source gives the
+    /// same result.
+    fn below(r: *Random, n: u64) u64 {
+        const last = n - 1;
+        while (true) {
+            while (r.top < last) {
+                r.num = r.num << 8 | r.byte();
+                r.top = r.top << 8 | 0xff;
+            }
+            if (r.top == last) {
+                const num = r.num;
+                r.num = 0;
+                r.top = 0;
+                return num;
+            }
+            // Numbers above the last whole multiple of `n` would favour small results.
+            const excess = r.top - last;
+            const unusable = excess % n;
+            const usable = r.top - unusable;
+            if (r.num <= usable) {
+                const num = r.num % n;
+                r.num /= n;
+                r.top = excess / n;
+                return num;
+            }
+            r.num -= usable + 1;
+            r.top = unusable - 1;
+        }
     }
-}
-
-fn printHelp() void {
-    writeStdout(
-        \\Usage: zshuf [OPTION]... [FILE]
-        \\   or: zshuf -e [OPTION]... [ARG]...
-        \\   or: zshuf -i LO-HI [OPTION]...
-        \\Write a random permutation of the input lines to standard output.
-        \\
-        \\With no FILE, or when FILE is -, read standard input.
-        \\
-        \\Options:
-        \\  -e, --echo             treat each ARG as an input line
-        \\  -i, --input-range=LO-HI  generate integers from LO to HI
-        \\  -n, --head-count=COUNT output at most COUNT lines
-        \\  -o, --output=FILE      write output to FILE instead of stdout
-        \\  -r, --repeat           output lines can be repeated (requires -n)
-        \\  -z, --zero-terminated  line delimiter is NUL, not newline
-        \\      --help             display this help and exit
-        \\      --version          output version information and exit
-        \\
-        \\Examples:
-        \\  zshuf file.txt           Shuffle lines of file
-        \\  zshuf -e a b c d         Shuffle arguments
-        \\  zshuf -i 1-100           Shuffle numbers 1-100
-        \\  zshuf -n 5 file.txt      Output 5 random lines
-        \\  zshuf -rn 10 -e yes no   Pick 10 random yes/no
-        \\
-    , .{});
-}
-
-/// Write all of `data` to standard output. A failure ends the program with an error,
-/// so that lost output is never taken for success.
-fn putStdout(data: []const u8) void {
-    var rest = data;
-    while (rest.len > 0) {
-        const n = std.c.write(1, rest.ptr, rest.len);
-        if (n > 0) {
-            rest = rest[@intCast(n)..];
-        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
-    }
-}
-
-/// Report lost output, with the system's reason when there is one, and leave.
-fn writeFailed() noreturn {
-    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
-    const code = std.c._errno().*;
-    // A reader that has gone away ends a filter quietly.
-    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
-    const why = if (code != 0) std.mem.span(reason(code)) else "";
-    const parts = [_][]const u8{ "zshuf: write error", if (code != 0) ": " else "", why, "\n" };
-    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
-    std.c._exit(1);
-}
+};

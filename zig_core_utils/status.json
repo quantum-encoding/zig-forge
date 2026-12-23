@@ -2,8 +2,8 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 80,
-  "text": 11,
+  "converted": 82,
+  "text": 9,
   "pattern": 14,
   "files": 17,
   "system": 1,
@@ -1671,16 +1671,16 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "4/4 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 35,
-     "pass": 31,
-     "stderr_only": 2,
-     "fail": 2,
+     "cases": 114,
+     "pass": 114,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -1693,8 +1693,8 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -3170,24 +3170,29 @@
    "tool": "zshuf",
    "builds": {
     "macos": true,
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "tests_macos": "16/16 tests passed",
    "parity": {
     "x86_64": {
-     "status": "not built"
+     "cases": 91,
+     "pass": 91,
+     "stderr_only": 0,
+     "fail": 0,
+     "unrepeatable": 0,
+     "status": "run"
     },
     "aarch64": {
      "status": "not built"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
