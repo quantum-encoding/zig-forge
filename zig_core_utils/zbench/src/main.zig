@@ -1,824 +1,369 @@
-// zbench - Command-line Benchmarking Tool
-// A pure Zig implementation inspired by hyperfine
-// Features: statistical analysis, warmup runs, multi-command comparison
+//! zbench - run commands many times and compare how long they take.
 
 const std = @import("std");
+const core = @import("core");
+const sys = core.sys;
+const out = core.out;
+const host = core.digest.host;
 
-// ============================================================================
-// Configuration
-// ============================================================================
+pub const std_options = core.std_options;
 
-const Config = struct {
-    warmup_count: u32 = 3,
-    run_count: u32 = 10,
-    shell: []const u8 = "/bin/sh",
-    shell_owned: bool = false, // true when `shell` is heap-duped (-S), false for the literal default
-    show_output: bool = false,
-    export_json: ?[]const u8 = null,
-    export_markdown: ?[]const u8 = null,
-    commands: std.ArrayListUnmanaged(Command) = .empty,
-    prepare_cmd: ?[]const u8 = null,
-    cleanup_cmd: ?[]const u8 = null,
-    time_unit: TimeUnit = .auto,
+const help =
+    \\Usage: zbench [OPTION]... COMMAND...
+    \\Run each COMMAND many times and show how long it takes.
+    \\
+    \\  -r, --runs=NUM              measured runs of each command (10)
+    \\  -w, --warmup=NUM            runs before those, not measured (3)
+    \\  -n, --name=NAME             show the next COMMAND as NAME
+    \\  -p, --prepare=CMD           run CMD before each run, not measured
+    \\  -c, --cleanup=CMD           run CMD after each run, not measured
+    \\  -S, --shell=SHELL           run commands with SHELL -c (/bin/sh)
+    \\  -i, --ignore-failure        go on when a command fails
+    \\  -u, --time-unit=UNIT        show times in s, ms, us or ns
+    \\      --show-output           do not discard what the commands write
+    \\      --export-json=FILE      also write the results, with every time, to FILE
+    \\      --export-markdown=FILE  also write a table of the results to FILE
+    \\  -h, --help                  display this help and exit
+    \\      --version               output version information and exit
+    \\
+    \\FILE can be - for standard output. Commands read from /dev/null. Times include
+    \\starting the shell, usually about a millisecond, which matters for very short
+    \\commands.
+    \\
+    \\Exit status is 1 if a command fails, unless -i is given.
+    \\
+;
 
-    pub fn deinit(self: *Config, allocator: std.mem.Allocator) void {
-        for (self.commands.items) |*cmd| {
-            allocator.free(cmd.raw);
-            if (cmd.name) |n| allocator.free(n);
-        }
-        self.commands.deinit(allocator);
-        if (self.export_json) |p| allocator.free(p);
-        if (self.export_markdown) |p| allocator.free(p);
-        if (self.prepare_cmd) |p| allocator.free(p);
-        if (self.cleanup_cmd) |c| allocator.free(c);
-        if (self.shell_owned) allocator.free(self.shell);
-    }
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zbench", help, run);
+}
+
+const O = enum { runs, warmup, name, prepare, cleanup, shell, ignore, unit, show, json, markdown, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .runs, .s = 'r', .l = "runs", .arg = .required },
+    .{ .id = .warmup, .s = 'w', .l = "warmup", .arg = .required },
+    .{ .id = .name, .s = 'n', .l = "name", .arg = .required },
+    .{ .id = .prepare, .s = 'p', .l = "prepare", .arg = .required },
+    .{ .id = .cleanup, .s = 'c', .l = "cleanup", .arg = .required },
+    .{ .id = .shell, .s = 'S', .l = "shell", .arg = .required },
+    .{ .id = .ignore, .s = 'i', .l = "ignore-failure" },
+    .{ .id = .unit, .s = 'u', .l = "time-unit", .arg = .required },
+    .{ .id = .show, .l = "show-output" },
+    .{ .id = .json, .l = "export-json", .arg = .required },
+    .{ .id = .markdown, .l = "export-markdown", .arg = .required },
+    .{ .id = .help, .s = 'h', .l = "help" },
+    .{ .id = .version, .l = "version" },
 };
+
+const Unit = enum { s, ms, us, ns };
+
+var shell: []const u8 = "/bin/sh";
+var show = false;
+var unit: ?Unit = null;
 
 const Command = struct {
-    raw: []const u8,
-    name: ?[]const u8,
+    text: []const u8,
+    name: []const u8,
+    /// Seconds, in the order of the runs.
+    times: []f64,
+    codes: []u8,
+    /// Seconds of processor time of all measured runs.
+    user: f64 = 0,
+    system: f64 = 0,
+    sum: Summary = undefined,
 };
 
-const TimeUnit = enum {
-    auto,
-    nanosecond,
-    microsecond,
-    millisecond,
-    second,
-};
+fn run(args: []const []const u8) u8 {
+    var runs: usize = 10;
+    var warmup: usize = 3;
+    var prepare: ?[]const u8 = null;
+    var cleanup: ?[]const u8 = null;
+    var ignore = false;
+    var json: ?[]const u8 = null;
+    var markdown: ?[]const u8 = null;
+    var names: std.AutoHashMapUnmanaged(usize, []const u8) = .empty;
+    var p: P = .init(args, &options);
+    while (p.next()) |o| switch (o.id) {
+        .runs => runs = number(o.value.?, 1),
+        .warmup => warmup = number(o.value.?, 0),
+        .name => names.put(core.arena, p.operands.items.len, o.value.?) catch core.oom(),
+        .prepare => prepare = o.value,
+        .cleanup => cleanup = o.value,
+        .shell => shell = o.value.?,
+        .ignore => ignore = true,
+        .unit => unit = std.meta.stringToEnum(Unit, o.value.?) orelse
+            core.usageErr(1, "invalid unit {f}", .{core.q(o.value.?)}),
+        .show => show = true,
+        .json => json = o.value,
+        .markdown => markdown = o.value,
+        .help => core.help(),
+        .version => core.version(),
+    };
+    const texts = p.operands.items;
+    if (texts.len == 0) core.usageErr(1, "missing command", .{});
+    if (names.contains(texts.len)) core.usageErr(1, "a name without a command after it", .{});
 
-// ============================================================================
-// Statistics
-// ============================================================================
+    // Opened first: results that cannot be kept are better known beforehand. What a
+    // file holds stays until there are results.
+    const json_fd = create(json);
+    const markdown_fd = create(markdown);
 
-const BenchmarkResult = struct {
-    command: []const u8,
-    name: ?[]const u8,
-    times_ns: []const u64,
-    mean_ns: f64,
-    stddev_ns: f64,
-    median_ns: f64,
-    min_ns: u64,
-    max_ns: u64,
-    user_ns: u64,
-    system_ns: u64,
-    runs: u32,
-    exit_codes: []const u8,
-};
-
-fn calculateStats(times: []u64) struct { mean: f64, stddev: f64, median: f64, min: u64, max: u64 } {
-    if (times.len == 0) {
-        return .{ .mean = 0, .stddev = 0, .median = 0, .min = 0, .max = 0 };
+    var ok = true;
+    const commands = core.alloc(Command, texts.len);
+    for (commands, texts, 0..) |*c, text, i| {
+        c.* = .{ .text = text, .name = names.get(i) orelse text, .times = core.alloc(f64, runs), .codes = core.alloc(u8, runs) };
+        if (i > 0) out.byte('\n');
+        out.print("{s}\n", .{c.name});
+        out.flush();
+        for (0..warmup + runs) |k| {
+            progress(k, warmup, runs);
+            if (prepare) |x| aside(x, "prepare");
+            const r = once(c.text, show);
+            if (cleanup) |x| aside(x, "cleanup");
+            if (r.code != 0 and !ignore) {
+                clearProgress();
+                core.warn("{f} failed with status {d}; use -i to go on", .{ core.q(c.text), r.code });
+                return 1;
+            }
+            if (k < warmup) continue;
+            c.times[k - warmup] = r.time;
+            c.codes[k - warmup] = r.code;
+            c.user += r.user;
+            c.system += r.system;
+        }
+        clearProgress();
+        c.sum = summary(c.times);
+        result(c);
+        out.flush();
     }
+    if (commands.len > 1) compare(commands);
 
-    // Sort for median
-    std.mem.sort(u64, times, {}, std.sort.asc(u64));
+    if (json_fd) |fd| ok = keep(fd, json.?, commands, writeJson) and ok;
+    if (markdown_fd) |fd| ok = keep(fd, markdown.?, commands, writeMarkdown) and ok;
+    return @intFromBool(!ok);
+}
 
-    var sum: u128 = 0;
-    var min_val: u64 = times[0];
-    var max_val: u64 = times[0];
+fn number(s: []const u8, min: usize) usize {
+    const n = std.fmt.parseInt(u31, s, 10) catch 0;
+    const digits = std.mem.indexOfNone(u8, s, "0123456789") == null and s.len > 0;
+    if (!digits or n < min or (n == 0 and std.mem.trim(u8, s, "0").len > 0)) core.usageErr(1, "invalid number of runs: {f}", .{core.q(s)});
+    return n;
+}
 
-    for (times) |t| {
-        sum += t;
-        if (t < min_val) min_val = t;
-        if (t > max_val) max_val = t;
+// ── Running ─────────────────────────────────────────────────────────────────
+
+const Run = struct { time: f64, user: f64, system: f64, code: u8 };
+
+fn once(text: []const u8, visible: bool) Run {
+    const start = sys.now(.mono);
+    const pid = sys.fork() catch |e| core.dieErr(1, e, "cannot fork", .{});
+    if (pid == 0) {
+        const in = sys.open("/dev/null", .{ .mode = .rw }) catch sys.exit(126);
+        sys.dup2(in, 0) catch sys.exit(126);
+        if (!visible) for ([_]sys.fd_t{ 1, 2 }) |fd| sys.dup2(in, fd) catch sys.exit(126);
+        sys.exit(core.proc.execStatus(core.proc.exec(&.{ shell, "-c", text }, core.environ)));
     }
-
-    const mean: f64 = @as(f64, @floatFromInt(sum)) / @as(f64, @floatFromInt(times.len));
-
-    // Calculate standard deviation
-    var variance_sum: f64 = 0;
-    for (times) |t| {
-        const diff = @as(f64, @floatFromInt(t)) - mean;
-        variance_sum += diff * diff;
+    const u = host.waitUsage(pid) catch |e| core.dieErr(1, e, "error waiting for child process", .{});
+    const end = sys.now(.mono);
+    const ns = (end.sec - start.sec) * 1000000000 + end.nsec - @as(i64, start.nsec);
+    const signal: u8 = @intCast(u.status & 0x7f);
+    // Stopping zbench from the keyboard reaches the command first.
+    if (signal == core.proc.sig("INT") or signal == core.proc.sig("QUIT")) {
+        clearProgress();
+        sys.exit(128 + signal);
     }
-    const stddev = @sqrt(variance_sum / @as(f64, @floatFromInt(times.len)));
+    return .{
+        .time = @as(f64, @floatFromInt(ns)) / 1e9,
+        .user = @as(f64, @floatFromInt(u.user)) / 1e6,
+        .system = @as(f64, @floatFromInt(u.system)) / 1e6,
+        .code = if (signal != 0) 128 + signal else @truncate(u.status >> 8),
+    };
+}
 
-    // Median
-    const median: f64 = if (times.len % 2 == 0)
-        (@as(f64, @floatFromInt(times[times.len / 2 - 1])) + @as(f64, @floatFromInt(times[times.len / 2]))) / 2.0
-    else
-        @as(f64, @floatFromInt(times[times.len / 2]));
+fn aside(text: []const u8, comptime what: []const u8) void {
+    const r = once(text, show);
+    if (r.code == 0) return;
+    clearProgress();
+    core.die(1, "the " ++ what ++ " command {f} failed with status {d}", .{ core.q(text), r.code });
+}
 
+fn progress(k: usize, warmup: usize, runs: usize) void {
+    if (show or !sys.isatty(2)) return;
+    const w = core.errOut();
+    if (k < warmup) w.print("\r\x1b[K  warming up {d}/{d}", .{ k + 1, warmup }) else w.print("\r\x1b[K  run {d}/{d}", .{ k - warmup + 1, runs });
+    w.flush();
+}
+
+fn clearProgress() void {
+    if (show or !sys.isatty(2)) return;
+    core.errOut().write("\r\x1b[K");
+    core.errOut().flush();
+}
+
+// ── Results ─────────────────────────────────────────────────────────────────
+
+const Summary = struct { mean: f64, deviation: f64, median: f64, min: f64, max: f64 };
+
+/// The deviation is that of a sample: divided by one less than the number of times.
+fn summary(times: []const f64) Summary {
+    const sorted = core.alloc(f64, times.len);
+    @memcpy(sorted, times);
+    std.mem.sort(f64, sorted, {}, std.sort.asc(f64));
+    const n: f64 = @floatFromInt(sorted.len);
+    var total: f64 = 0;
+    for (sorted) |x| total += x;
+    const mean = total / n;
+    var squares: f64 = 0;
+    for (sorted) |x| squares += (x - mean) * (x - mean);
+    const half = sorted.len / 2;
     return .{
         .mean = mean,
-        .stddev = stddev,
-        .median = median,
-        .min = min_val,
-        .max = max_val,
+        .deviation = if (sorted.len > 1) @sqrt(squares / (n - 1)) else 0,
+        .median = if (sorted.len % 2 == 1) sorted[half] else (sorted[half - 1] + sorted[half]) / 2,
+        .min = sorted[0],
+        .max = sorted[sorted.len - 1],
     };
 }
 
-// ============================================================================
-// Time Formatting
-// ============================================================================
+const Time = struct {
+    seconds: f64,
+    unit: Unit,
 
-fn formatTime(ns: f64, unit: TimeUnit, buf: []u8) []const u8 {
-    const actual_unit: TimeUnit = if (unit == .auto) blk: {
-        if (ns >= 1_000_000_000) break :blk .second;
-        if (ns >= 1_000_000) break :blk .millisecond;
-        if (ns >= 1_000) break :blk .microsecond;
-        break :blk .nanosecond;
-    } else unit;
-
-    const result = switch (actual_unit) {
-        .second => std.fmt.bufPrint(buf, "{d:.3} s", .{ns / 1_000_000_000}),
-        .millisecond => std.fmt.bufPrint(buf, "{d:.3} ms", .{ns / 1_000_000}),
-        .microsecond => std.fmt.bufPrint(buf, "{d:.1} µs", .{ns / 1_000}),
-        .nanosecond => std.fmt.bufPrint(buf, "{d:.0} ns", .{ns}),
-        .auto => unreachable,
-    };
-
-    return result catch "???";
-}
-
-fn formatTimeShort(ns: f64, buf: []u8) []const u8 {
-    if (ns >= 1_000_000_000) {
-        return std.fmt.bufPrint(buf, "{d:.2}s", .{ns / 1_000_000_000}) catch "???";
-    } else if (ns >= 1_000_000) {
-        return std.fmt.bufPrint(buf, "{d:.1}ms", .{ns / 1_000_000}) catch "???";
-    } else if (ns >= 1_000) {
-        return std.fmt.bufPrint(buf, "{d:.0}µs", .{ns / 1_000}) catch "???";
-    } else {
-        return std.fmt.bufPrint(buf, "{d:.0}ns", .{ns}) catch "???";
-    }
-}
-
-// ============================================================================
-// Writer for Zig 0.16 I/O API
-// ============================================================================
-
-const Writer = struct {
-    io: std.Io,
-    buffer: *[8192]u8,
-    file: std.Io.File,
-
-    pub fn stdout() Writer {
-        const io = std.Io.Threaded.global_single_threaded.io();
-        const static = struct {
-            var buffer: [8192]u8 = undefined;
-        };
-        return Writer{
-            .io = io,
-            .buffer = &static.buffer,
-            .file = std.Io.File.stdout(),
-        };
-    }
-
-    pub fn stderr() Writer {
-        const io = std.Io.Threaded.global_single_threaded.io();
-        const static = struct {
-            var buffer: [8192]u8 = undefined;
-        };
-        return Writer{
-            .io = io,
-            .buffer = &static.buffer,
-            .file = std.Io.File.stderr(),
-        };
-    }
-
-    pub fn print(self: *Writer, comptime fmt: []const u8, args: anytype) void {
-        var writer = self.file.writerStreaming(self.io, self.buffer);
-        writer.interface.print(fmt, args) catch {};
-        writer.interface.flush() catch {};
-    }
-
-    pub fn write(self: *Writer, data: []const u8) void {
-        var writer = self.file.writerStreaming(self.io, self.buffer);
-        writer.interface.writeAll(data) catch {};
-        writer.interface.flush() catch {};
+    pub fn format(t: Time, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        switch (t.unit) {
+            .s => try w.print("{d:.3} s", .{t.seconds}),
+            .ms => try w.print("{d:.3} ms", .{t.seconds * 1e3}),
+            .us => try w.print("{d:.1} us", .{t.seconds * 1e6}),
+            .ns => try w.print("{d:.0} ns", .{t.seconds * 1e9}),
+        }
     }
 };
 
-// ============================================================================
-// Command Execution
-// ============================================================================
+fn unitFor(seconds: f64) Unit {
+    return unit orelse if (seconds >= 1) .s else if (seconds >= 1e-3) .ms else .us;
+}
 
-const libc = std.c;
-const posix = std.posix;
+fn result(c: *const Command) void {
+    const s = c.sum;
+    const u = unitFor(s.mean);
+    const n: f64 = @floatFromInt(c.times.len);
+    out.print("  mean    {f} +- {f}\n", .{ Time{ .seconds = s.mean, .unit = u }, Time{ .seconds = s.deviation, .unit = u } });
+    out.print("  median  {f}\n", .{Time{ .seconds = s.median, .unit = u }});
+    out.print("  range   {f} to {f}\n", .{ Time{ .seconds = s.min, .unit = u }, Time{ .seconds = s.max, .unit = u } });
+    out.print("  cpu     {f} user, {f} system\n", .{ Time{ .seconds = c.user / n, .unit = u }, Time{ .seconds = c.system / n, .unit = u } });
+    out.print("  runs    {d}\n", .{c.times.len});
+    var bad: usize = 0;
+    for (c.codes) |x| bad += @intFromBool(x != 0);
+    if (bad > 0) out.print("  failed  {d}\n", .{bad});
+}
 
-extern "c" fn fork() posix.pid_t;
-extern "c" fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
-extern "c" fn waitpid(pid: posix.pid_t, status: *c_int, options: c_int) posix.pid_t;
-extern "c" fn _exit(status: c_int) noreturn;
-extern "c" fn dup2(oldfd: c_int, newfd: c_int) c_int;
-
-const RunResult = struct {
-    elapsed_ns: u64,
-    user_ns: u64,
-    system_ns: u64,
-    exit_code: u8,
-};
-
-fn runCommand(allocator: std.mem.Allocator, shell: []const u8, command: []const u8, show_output: bool) !RunResult {
-    _ = allocator;
-
-    // Prepare null-terminated strings for exec
-    var shell_buf: [256]u8 = undefined;
-    var cmd_buf: [4096]u8 = undefined;
-
-    if (shell.len >= shell_buf.len - 1) return error.ShellTooLong;
-    if (command.len >= cmd_buf.len - 1) return error.CommandTooLong;
-
-    @memcpy(shell_buf[0..shell.len], shell);
-    shell_buf[shell.len] = 0;
-    const shell_z: [*:0]const u8 = @ptrCast(&shell_buf);
-
-    @memcpy(cmd_buf[0..command.len], command);
-    cmd_buf[command.len] = 0;
-    const cmd_z: [*:0]const u8 = @ptrCast(&cmd_buf);
-
-    const c_flag: [*:0]const u8 = "-c";
-    const argv: [4:null]?[*:0]const u8 = .{ shell_z, c_flag, cmd_z, null };
-
-    // Start timing before fork for most accurate measurement
-    var ts_start: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(std.c.CLOCK.MONOTONIC, &ts_start);
-
-    const pid = fork();
-    if (pid < 0) {
-        return error.ForkFailed;
+fn fastest(commands: []const Command) usize {
+    var best: usize = 0;
+    for (commands, 0..) |c, i| {
+        if (c.sum.mean < commands[best].sum.mean) best = i;
     }
+    return best;
+}
 
-    if (pid == 0) {
-        // Child process
-        if (!show_output) {
-            // Redirect stdout/stderr to /dev/null
-            const devnull = libc.open("/dev/null", .{ .ACCMODE = .WRONLY }, @as(libc.mode_t, 0));
-            if (devnull >= 0) {
-                _ = dup2(devnull, 1);
-                _ = dup2(devnull, 2);
-                _ = libc.close(devnull);
-            }
-        }
-
-        _ = execvp(shell_z, &argv);
-        _exit(127); // exec failed
+fn compare(commands: []const Command) void {
+    const best = fastest(commands);
+    out.print("\n{s}\nis the fastest:\n", .{commands[best].name});
+    for (commands, 0..) |c, i| {
+        if (i != best) out.print("  {d:.2} times as fast as {s}\n", .{ c.sum.mean / commands[best].sum.mean, c.name });
     }
+}
 
-    // Parent: wait for child
-    var status: c_int = 0;
-    _ = waitpid(pid, &status, 0);
+// ── Files ───────────────────────────────────────────────────────────────────
 
-    // End timing
-    var ts_end: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(std.c.CLOCK.MONOTONIC, &ts_end);
-    const elapsed_ns: u64 = @intCast((@as(i128, ts_end.sec) - @as(i128, ts_start.sec)) * std.time.ns_per_s + (@as(i128, ts_end.nsec) - @as(i128, ts_start.nsec)));
+fn create(path: ?[]const u8) ?sys.fd_t {
+    const f = path orelse return null;
+    if (std.mem.eql(u8, f, "-")) return 1;
+    return sys.open(f, .{ .mode = .w, .create = true }) catch |e| core.dieErr(1, e, "{f}", .{core.qf(f)});
+}
 
-    // Extract exit code from status
-    const exit_code: u8 = if ((status & 0x7f) == 0)
-        // Normal exit: extract exit status
-        @truncate(@as(u32, @bitCast(status)) >> 8)
-    else if ((status & 0x7f) != 0x7f)
-        // Killed by signal
-        @as(u8, @truncate(@as(u32, @bitCast(status)) & 0x7f)) + 128
-    else
-        255;
-
-    return RunResult{
-        .elapsed_ns = elapsed_ns,
-        .user_ns = 0,
-        .system_ns = 0,
-        .exit_code = exit_code,
+fn keep(fd: sys.fd_t, path: []const u8, commands: []const Command, write: *const fn (*core.Out, []const Command) void) bool {
+    if (fd == 1) {
+        out.byte('\n');
+        write(out, commands);
+        return true;
+    }
+    var b: [4096]u8 = undefined;
+    var w: core.Out = .init(fd, &b);
+    if (sys.fstat(fd)) |st| {
+        if (st.isReg()) sys.truncate(fd, 0) catch |e| core.dieErr(1, e, "{f}", .{core.qf(path)});
+    } else |_| {}
+    write(&w, commands);
+    w.flush();
+    if (w.err) |e| {
+        sys.close(fd);
+        core.fail(e, "{f}", .{core.qf(path)});
+        return false;
+    }
+    sys.closeChecked(fd) catch |e| {
+        core.fail(e, "{f}", .{core.qf(path)});
+        return false;
     };
+    return true;
 }
 
-// ============================================================================
-// Progress Display
-// ============================================================================
-
-fn printProgress(w: *Writer, current: u32, total: u32, warmup: bool, cmd_name: []const u8) void {
-    const pct = @as(f64, @floatFromInt(current)) / @as(f64, @floatFromInt(total)) * 100.0;
-    const bar_width: u32 = 20;
-    const filled: u32 = @intFromFloat(@as(f64, @floatFromInt(bar_width)) * pct / 100.0);
-
-    var bar: [20]u8 = undefined;
-    for (0..bar_width) |i| {
-        bar[i] = if (i < filled) '#' else '-';
-    }
-
-    if (warmup) {
-        w.print("\r  Warming up: [{s}] {d}/{d}   ", .{ &bar, current, total });
-    } else {
-        w.print("\r  {s}: [{s}] {d}/{d} ({d:.0}%)   ", .{ cmd_name, &bar, current, total, pct });
-    }
-}
-
-fn clearProgress(w: *Writer) void {
-    w.write("\r                                                                     \r");
-}
-
-// ============================================================================
-// Benchmark Execution
-// ============================================================================
-
-fn runBenchmark(
-    allocator: std.mem.Allocator,
-    config: *const Config,
-    cmd: *const Command,
-    w: *Writer,
-) !BenchmarkResult {
-    const display_name = cmd.name orelse cmd.raw;
-
-    w.print("\nBenchmark: {s}\n", .{display_name});
-
-    // Warmup phase
-    if (config.warmup_count > 0) {
-        w.print("  Warming up ({d} runs)...\n", .{config.warmup_count});
-        for (0..config.warmup_count) |i| {
-            printProgress(w, @intCast(i + 1), config.warmup_count, true, display_name);
-
-            if (config.prepare_cmd) |prep| {
-                _ = runCommand(allocator, config.shell, prep, false) catch {};
-            }
-
-            _ = try runCommand(allocator, config.shell, cmd.raw, config.show_output);
-
-            if (config.cleanup_cmd) |cleanup| {
-                _ = runCommand(allocator, config.shell, cleanup, false) catch {};
-            }
-        }
-        clearProgress(w);
-    }
-
-    // Benchmark runs
-    var times = try allocator.alloc(u64, config.run_count);
-    defer allocator.free(times);
-    var exit_codes = try allocator.alloc(u8, config.run_count);
-    defer allocator.free(exit_codes);
-
-    var total_user: u64 = 0;
-    var total_system: u64 = 0;
-
-    for (0..config.run_count) |i| {
-        printProgress(w, @intCast(i + 1), config.run_count, false, display_name);
-
-        if (config.prepare_cmd) |prep| {
-            _ = runCommand(allocator, config.shell, prep, false) catch {};
-        }
-
-        const result = try runCommand(allocator, config.shell, cmd.raw, config.show_output);
-
-        times[i] = result.elapsed_ns;
-        exit_codes[i] = result.exit_code;
-        total_user += result.user_ns;
-        total_system += result.system_ns;
-
-        if (config.cleanup_cmd) |cleanup| {
-            _ = runCommand(allocator, config.shell, cleanup, false) catch {};
-        }
-    }
-    clearProgress(w);
-
-    // Dupe BEFORE calculateStats: it sorts `times` in place, which would otherwise
-    // emit times_ns sorted instead of in run order and desync it from exit_codes[i]
-    // (which stays chronological).
-    const times_copy = try allocator.dupe(u64, times);
-    const exit_codes_copy = try allocator.dupe(u8, exit_codes);
-
-    // Calculate statistics (sorts `times` in place for the median)
-    const stats = calculateStats(times);
-
-    return BenchmarkResult{
-        .command = cmd.raw,
-        .name = cmd.name,
-        .times_ns = times_copy,
-        .mean_ns = stats.mean,
-        .stddev_ns = stats.stddev,
-        .median_ns = stats.median,
-        .min_ns = stats.min,
-        .max_ns = stats.max,
-        .user_ns = total_user / config.run_count,
-        .system_ns = total_system / config.run_count,
-        .runs = config.run_count,
-        .exit_codes = exit_codes_copy,
-    };
-}
-
-// ============================================================================
-// Result Display
-// ============================================================================
-
-fn printResult(w: *Writer, result: *const BenchmarkResult, unit: TimeUnit) void {
-    var buf1: [32]u8 = undefined;
-    var buf2: [32]u8 = undefined;
-    var buf3: [32]u8 = undefined;
-    var buf4: [32]u8 = undefined;
-
-    const display_name = result.name orelse result.command;
-
-    w.print("  Time ({s}):\n", .{display_name});
-    w.print("    Mean:    {s} ± {s}\n", .{
-        formatTime(result.mean_ns, unit, &buf1),
-        formatTime(result.stddev_ns, unit, &buf2),
-    });
-    w.print("    Range:   {s} … {s}\n", .{
-        formatTime(@floatFromInt(result.min_ns), unit, &buf3),
-        formatTime(@floatFromInt(result.max_ns), unit, &buf4),
-    });
-    w.print("    Median:  {s}\n", .{formatTime(result.median_ns, unit, &buf1)});
-    w.print("    Runs:    {d}\n", .{result.runs});
-
-    // Check for non-zero exit codes
-    var non_zero: u32 = 0;
-    for (result.exit_codes) |code| {
-        if (code != 0) non_zero += 1;
-    }
-    if (non_zero > 0) {
-        w.print("    Warning: {d} run(s) had non-zero exit code\n", .{non_zero});
-    }
-}
-
-fn printComparison(w: *Writer, results: []const BenchmarkResult, unit: TimeUnit) void {
-    if (results.len < 2) return;
-
-    w.write("\n");
-    w.write("Summary\n");
-
-    // Find fastest
-    var fastest_idx: usize = 0;
-    var fastest_mean: f64 = results[0].mean_ns;
-    for (results, 0..) |r, i| {
-        if (r.mean_ns < fastest_mean) {
-            fastest_mean = r.mean_ns;
-            fastest_idx = i;
-        }
-    }
-
-    const fastest = &results[fastest_idx];
-    const fastest_name = fastest.name orelse fastest.command;
-
-    var buf: [32]u8 = undefined;
-    w.print("  '{s}' ran\n", .{fastest_name});
-
-    for (results, 0..) |r, i| {
-        if (i == fastest_idx) continue;
-
-        const name = r.name orelse r.command;
-        const ratio = r.mean_ns / fastest_mean;
-
-        w.print("    {d:.2}x faster than '{s}' ({s})\n", .{
-            ratio,
-            name,
-            formatTime(r.mean_ns, unit, &buf),
+/// The fields and units of hyperfine's file.
+fn writeJson(w: *core.Out, commands: []const Command) void {
+    w.write("{\n  \"results\": [");
+    for (commands, 0..) |c, i| {
+        const n: f64 = @floatFromInt(c.times.len);
+        w.write(if (i > 0) ",\n    {\n      \"command\": " else "\n    {\n      \"command\": ");
+        jsonString(w, c.name);
+        w.print(",\n      \"mean\": {d},\n      \"stddev\": ", .{c.sum.mean});
+        if (c.times.len > 1) w.print("{d}", .{c.sum.deviation}) else w.write("null");
+        w.print(",\n      \"median\": {d},\n      \"user\": {d},\n      \"system\": {d},\n      \"min\": {d},\n      \"max\": {d},\n      \"runs\": {d},\n      \"times\": [", .{
+            c.sum.median, c.user / n, c.system / n, c.sum.min, c.sum.max, c.times.len,
         });
+        for (c.times, 0..) |t, k| w.print("{s}{d}", .{ if (k > 0) ", " else "", t });
+        w.write("],\n      \"exit_codes\": [");
+        for (c.codes, 0..) |x, k| w.print("{s}{d}", .{ if (k > 0) ", " else "", x });
+        w.write("]\n    }");
     }
+    w.write("\n  ]\n}\n");
 }
 
-// ============================================================================
-// Export Functions
-// ============================================================================
-
-fn exportJson(_: std.mem.Allocator, results: []const BenchmarkResult, path: []const u8) !void {
-    const io = std.Io.Threaded.global_single_threaded.io();
-
-    const file = try std.Io.Dir.cwd().createFile(io, path, .{});
-    defer file.close(io);
-
-    var write_buf: [4096]u8 = undefined;
-    var writer = file.writer(io, &write_buf);
-
-    try writer.interface.writeAll("{\n  \"results\": [\n");
-
-    for (results, 0..) |r, i| {
-        if (i > 0) try writer.interface.writeAll(",\n");
-
-        try writer.interface.print("    {{\n", .{});
-        // Escape the caller-controlled command so quotes/backslashes/control
-        // chars can't break out of the JSON string (JSON-IN-FMT). encodeJsonString
-        // emits the surrounding quotes plus RFC 8259-compliant escaping.
-        try writer.interface.writeAll("      \"command\": ");
-        try std.json.Stringify.encodeJsonString(r.command, .{}, &writer.interface);
-        try writer.interface.writeAll(",\n");
-        try writer.interface.print("      \"mean\": {d:.6},\n", .{r.mean_ns / 1_000_000_000.0});
-        try writer.interface.print("      \"stddev\": {d:.6},\n", .{r.stddev_ns / 1_000_000_000.0});
-        try writer.interface.print("      \"median\": {d:.6},\n", .{r.median_ns / 1_000_000_000.0});
-        try writer.interface.print("      \"min\": {d:.6},\n", .{@as(f64, @floatFromInt(r.min_ns)) / 1_000_000_000.0});
-        try writer.interface.print("      \"max\": {d:.6},\n", .{@as(f64, @floatFromInt(r.max_ns)) / 1_000_000_000.0});
-        try writer.interface.print("      \"times\": [", .{});
-
-        for (r.times_ns, 0..) |t, j| {
-            if (j > 0) try writer.interface.writeAll(", ");
-            try writer.interface.print("{d:.9}", .{@as(f64, @floatFromInt(t)) / 1_000_000_000.0});
-        }
-
-        try writer.interface.print("],\n", .{});
-        try writer.interface.print("      \"runs\": {d}\n", .{r.runs});
-        try writer.interface.print("    }}", .{});
-    }
-
-    try writer.interface.writeAll("\n  ]\n}\n");
-    try writer.interface.flush();
-}
-
-fn exportMarkdown(allocator: std.mem.Allocator, results: []const BenchmarkResult, path: []const u8) !void {
-    _ = allocator;
-    // results[0] is read unconditionally below; when every benchmark errored the
-    // slice is empty and that indexing panics. Nothing to emit either way.
-    if (results.len == 0) return;
-    const io = std.Io.Threaded.global_single_threaded.io();
-
-    const file = try std.Io.Dir.cwd().createFile(io, path, .{});
-    defer file.close(io);
-
-    var write_buf: [4096]u8 = undefined;
-    var writer = file.writer(io, &write_buf);
-
-    try writer.interface.writeAll("# Benchmark Results\n\n");
-    try writer.interface.writeAll("| Command | Mean | Min | Max | Relative |\n");
-    try writer.interface.writeAll("|---------|------|-----|-----|----------|\n");
-
-    // Find fastest for relative comparison
-    var fastest_mean: f64 = results[0].mean_ns;
-    for (results) |r| {
-        if (r.mean_ns < fastest_mean) fastest_mean = r.mean_ns;
-    }
-
-    for (results) |r| {
-        const name = r.name orelse r.command;
-        const relative = r.mean_ns / fastest_mean;
-
-        var buf1: [32]u8 = undefined;
-        var buf2: [32]u8 = undefined;
-        var buf3: [32]u8 = undefined;
-
-        try writer.interface.print("| `{s}` | {s} ± {s} | {s} | {s} | {d:.2}x |\n", .{
-            name,
-            formatTime(r.mean_ns, .auto, &buf1),
-            formatTimeShort(r.stddev_ns, &buf2),
-            formatTimeShort(@floatFromInt(r.min_ns), &buf3),
-            formatTimeShort(@floatFromInt(r.max_ns), &buf1),
-            relative,
-        });
-    }
-
-    try writer.interface.flush();
-}
-
-// ============================================================================
-// Argument Parsing
-// ============================================================================
-
-fn parseArgs(allocator: std.mem.Allocator, minimal_args: anytype) !Config {
-    var config = Config{};
-
-    // Collect args into a slice
-    var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer args_list.deinit(allocator);
-    var args_iter = std.process.Args.Iterator.init(minimal_args);
-    while (args_iter.next()) |arg| {
-        try args_list.append(allocator, arg);
-    }
-    const args = args_list.items;
-
-    var i: usize = 1;
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-
-        if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            printHelp();
-            std.process.exit(0);
-        } else if (std.mem.eql(u8, arg, "-w") or std.mem.eql(u8, arg, "--warmup")) {
+fn jsonString(w: *core.Out, s: []const u8) void {
+    w.byte('"');
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = core.text.decode(s[i..]) orelse {
+            w.write("\u{fffd}");
             i += 1;
-            if (i >= args.len) return error.MissingArgument;
-            config.warmup_count = try std.fmt.parseInt(u32, args[i], 10);
-        } else if (std.mem.eql(u8, arg, "-r") or std.mem.eql(u8, arg, "--runs")) {
-            i += 1;
-            if (i >= args.len) return error.MissingArgument;
-            config.run_count = try std.fmt.parseInt(u32, args[i], 10);
-            // A benchmark needs at least one run; `-r 0` would divide by zero
-            // in runBenchmark (mean over run_count, user_ns/system_ns average).
-            if (config.run_count == 0) return error.ZeroRuns;
-        } else if (std.mem.eql(u8, arg, "-n") or std.mem.eql(u8, arg, "--name")) {
-            i += 1;
-            if (i >= args.len) return error.MissingArgument;
-            // Store name for next command
-            const name = try allocator.dupe(u8, args[i]);
-            i += 1;
-            if (i >= args.len) {
-                allocator.free(name);
-                return error.MissingCommand;
-            }
-            const cmd_str = try allocator.dupe(u8, args[i]);
-            try config.commands.append(allocator, .{ .raw = cmd_str, .name = name });
-        } else if (std.mem.eql(u8, arg, "-S") or std.mem.eql(u8, arg, "--shell")) {
-            i += 1;
-            if (i >= args.len) return error.MissingArgument;
-            config.shell = try allocator.dupe(u8, args[i]);
-            config.shell_owned = true;
-        } else if (std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--prepare")) {
-            i += 1;
-            if (i >= args.len) return error.MissingArgument;
-            config.prepare_cmd = try allocator.dupe(u8, args[i]);
-        } else if (std.mem.eql(u8, arg, "-c") or std.mem.eql(u8, arg, "--cleanup")) {
-            i += 1;
-            if (i >= args.len) return error.MissingArgument;
-            config.cleanup_cmd = try allocator.dupe(u8, args[i]);
-        } else if (std.mem.eql(u8, arg, "--export-json")) {
-            i += 1;
-            if (i >= args.len) return error.MissingArgument;
-            config.export_json = try allocator.dupe(u8, args[i]);
-        } else if (std.mem.eql(u8, arg, "--export-markdown")) {
-            i += 1;
-            if (i >= args.len) return error.MissingArgument;
-            config.export_markdown = try allocator.dupe(u8, args[i]);
-        } else if (std.mem.eql(u8, arg, "--show-output")) {
-            config.show_output = true;
-        } else if (std.mem.eql(u8, arg, "-u") or std.mem.eql(u8, arg, "--time-unit")) {
-            i += 1;
-            if (i >= args.len) return error.MissingArgument;
-            if (std.mem.eql(u8, args[i], "s") or std.mem.eql(u8, args[i], "second")) {
-                config.time_unit = .second;
-            } else if (std.mem.eql(u8, args[i], "ms") or std.mem.eql(u8, args[i], "millisecond")) {
-                config.time_unit = .millisecond;
-            } else if (std.mem.eql(u8, args[i], "us") or std.mem.eql(u8, args[i], "microsecond")) {
-                config.time_unit = .microsecond;
-            } else if (std.mem.eql(u8, args[i], "ns") or std.mem.eql(u8, args[i], "nanosecond")) {
-                config.time_unit = .nanosecond;
-            }
-        } else if (arg.len > 0 and arg[0] != '-') {
-            // Command to benchmark
-            const cmd_str = try allocator.dupe(u8, arg);
-            try config.commands.append(allocator, .{ .raw = cmd_str, .name = null });
-        } else {
-            var w = Writer.stderr();
-            w.print("Unknown option: {s}\n", .{arg});
-            return error.UnknownOption;
-        }
-    }
-
-    if (config.commands.items.len == 0) {
-        printHelp();
-        std.process.exit(1);
-    }
-
-    return config;
-}
-
-fn printHelp() void {
-    var w = Writer.stdout();
-    w.write(
-        \\zbench - Command-line Benchmarking Tool
-        \\
-        \\USAGE:
-        \\    zbench [OPTIONS] <COMMAND>...
-        \\    zbench [OPTIONS] -n <NAME> <COMMAND>...
-        \\
-        \\ARGUMENTS:
-        \\    <COMMAND>...    Commands to benchmark
-        \\
-        \\OPTIONS:
-        \\    -w, --warmup <NUM>         Number of warmup runs [default: 3]
-        \\    -r, --runs <NUM>           Number of benchmark runs [default: 10]
-        \\    -n, --name <NAME> <CMD>    Name a command for display
-        \\    -S, --shell <SHELL>        Shell to use [default: /bin/sh]
-        \\    -p, --prepare <CMD>        Command to run before each benchmark
-        \\    -c, --cleanup <CMD>        Command to run after each benchmark
-        \\    -u, --time-unit <UNIT>     Time unit (s, ms, us, ns, auto)
-        \\    --show-output              Show command output
-        \\    --export-json <FILE>       Export results as JSON
-        \\    --export-markdown <FILE>   Export results as Markdown
-        \\    -h, --help                 Show this help
-        \\
-        \\EXAMPLES:
-        \\    zbench 'sleep 0.1'
-        \\    zbench -r 20 'ls -la' 'find . -name "*.zig"'
-        \\    zbench -n fast 'cat file' -n slow 'grep pattern file'
-        \\    zbench -w 5 -r 50 'zig build' --export-json results.json
-        \\
-    );
-}
-
-// ============================================================================
-// Main Entry Point
-// ============================================================================
-
-pub fn main(init: std.process.Init) !void {
-    const allocator = init.gpa;
-
-    var config = parseArgs(allocator, init.minimal.args) catch |err| {
-        var w = Writer.stderr();
-        w.print("Error parsing arguments: {}\n", .{err});
-        std.process.exit(1);
-    };
-    defer config.deinit(allocator);
-
-    var w = Writer.stdout();
-
-    // Print header
-    w.write("zbench - Command-line Benchmarking Tool\n");
-    w.print("Running {d} benchmark(s) with {d} runs each ({d} warmup)\n", .{
-        config.commands.items.len,
-        config.run_count,
-        config.warmup_count,
-    });
-
-    // Run benchmarks
-    var results: std.ArrayListUnmanaged(BenchmarkResult) = .empty;
-    defer {
-        for (results.items) |r| {
-            allocator.free(r.times_ns);
-            allocator.free(r.exit_codes);
-        }
-        results.deinit(allocator);
-    }
-
-    // Track whether any benchmark failed to run or produced a non-zero exit,
-    // so we can mirror hyperfine's non-zero process exit on failure.
-    var any_failure = false;
-
-    for (config.commands.items) |*cmd| {
-        const result = runBenchmark(allocator, &config, cmd, &w) catch |err| {
-            w.print("Error running benchmark: {}\n", .{err});
-            any_failure = true;
             continue;
         };
-        for (result.exit_codes) |code| {
-            if (code != 0) {
-                any_failure = true;
-                break;
-            }
+        switch (s[i]) {
+            '"', '\\' => |x| {
+                w.byte('\\');
+                w.byte(x);
+            },
+            0...0x1f, 0x7f => |x| w.print("\\u{x:0>4}", .{x}),
+            else => w.write(s[i..][0..c.len]),
         }
-        results.append(allocator, result) catch continue;
+        i += c.len;
     }
+    w.byte('"');
+}
 
-    // Print results
-    w.write("\n");
-    w.write("═══════════════════════════════════════════════════════════════════\n");
-    w.write("Results\n");
-    w.write("═══════════════════════════════════════════════════════════════════\n");
-
-    for (results.items) |*r| {
-        printResult(&w, r, config.time_unit);
-        w.write("\n");
-    }
-
-    // Print comparison if multiple commands
-    if (results.items.len > 1) {
-        printComparison(&w, results.items, config.time_unit);
-    }
-
-    // Export if requested
-    if (config.export_json) |path| {
-        exportJson(allocator, results.items, path) catch |err| {
-            w.print("Error exporting JSON: {}\n", .{err});
+fn writeMarkdown(w: *core.Out, commands: []const Command) void {
+    const best = commands[fastest(commands)].sum.mean;
+    const u = unitFor(best);
+    w.write("| Command | Mean | Min | Max | Relative |\n|:---|---:|---:|---:|---:|\n");
+    for (commands) |c| {
+        w.write("| `");
+        for (c.name) |x| switch (x) {
+            '|' => w.write("\\|"),
+            '\n' => w.byte(' '),
+            else => w.byte(x),
         };
-        w.print("\nExported to: {s}\n", .{path});
+        w.print("` | {f} +- {f} | {f} | {f} | {d:.2} |\n", .{
+            Time{ .seconds = c.sum.mean, .unit = u }, Time{ .seconds = c.sum.deviation, .unit = u },
+            Time{ .seconds = c.sum.min, .unit = u },  Time{ .seconds = c.sum.max, .unit = u },
+            c.sum.mean / best,
+        });
     }
-
-    if (config.export_markdown) |path| {
-        exportMarkdown(allocator, results.items, path) catch |err| {
-            w.print("Error exporting Markdown: {}\n", .{err});
-        };
-        w.print("\nExported to: {s}\n", .{path});
-    }
-
-    // Mirror hyperfine: a benchmark that failed to run, or that produced a
-    // non-zero command exit, makes the whole tool exit non-zero.
-    if (any_failure) std.process.exit(1);
-}
-
-// ============================================================================
-// Tests
-// ============================================================================
-
-test "calculate statistics" {
-    var times = [_]u64{ 100, 200, 300, 400, 500 };
-    const stats = calculateStats(&times);
-
-    try std.testing.expectEqual(@as(f64, 300), stats.mean);
-    try std.testing.expectEqual(@as(u64, 100), stats.min);
-    try std.testing.expectEqual(@as(u64, 500), stats.max);
-    try std.testing.expectEqual(@as(f64, 300), stats.median);
-}
-
-test "calculate statistics: population stddev and even-count median" {
-    // Textbook dataset {2,4,4,4,5,5,7,9}: mean = 5, population variance = 4,
-    // population stddev = 2 (Wikipedia, "Standard deviation" worked example).
-    // Even count => median = (4th+5th)/2 of the sorted values = (4+5)/2 = 4.5.
-    var times = [_]u64{ 2, 4, 4, 4, 5, 5, 7, 9 };
-    const stats = calculateStats(&times);
-
-    try std.testing.expectEqual(@as(f64, 5), stats.mean);
-    try std.testing.expectEqual(@as(f64, 2), stats.stddev);
-    try std.testing.expectEqual(@as(f64, 4.5), stats.median);
-    try std.testing.expectEqual(@as(u64, 2), stats.min);
-    try std.testing.expectEqual(@as(u64, 9), stats.max);
-}
-
-test "format time" {
-    var buf: [32]u8 = undefined;
-
-    const ns = formatTime(500, .auto, &buf);
-    try std.testing.expect(std.mem.indexOf(u8, ns, "ns") != null);
-
-    const us = formatTime(5000, .auto, &buf);
-    try std.testing.expect(std.mem.indexOf(u8, us, "µs") != null);
-
-    const ms = formatTime(5_000_000, .auto, &buf);
-    try std.testing.expect(std.mem.indexOf(u8, ms, "ms") != null);
-
-    const s = formatTime(5_000_000_000, .auto, &buf);
-    try std.testing.expect(std.mem.indexOf(u8, s, "s") != null);
 }

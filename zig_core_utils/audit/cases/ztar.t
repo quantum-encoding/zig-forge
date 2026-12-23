@@ -215,3 +215,25 @@ cd g; $T cf o.tar --remove-files d; echo $?; ls; rm o.tar
 cd g; mkdir e/q; ln -s q e/d; $T xf r.tar --keep-directory-symlink -C e; ls -l e | cut -c1; ls e/q
 cd g; mkdir -p e/d/a/q; $T xf r.tar --recursive-unlink -C e; ls -l e/d | cut -c1
 [nostderr] cd g; head -c 3000000 /dev/zero > big; for i in 1 2 3; do $T -I false -cf o.x big; echo $?; done; rm -f o.x big
+# standard streams closed: nothing meant for one may land in a file
+[nofs] mkdir q1; echo 1 > q1/a; echo 2 > q1/b; $T -cvf o1.tar q1 <&-; tar -tf o1.tar | sort; tar -xOf o1.tar q1/a q1/b
+[nofs] mkdir q1; echo 1 > q1/a; echo 2 > q1/b; $T -cvf o1.tar q1 >&-; tar -tf o1.tar | sort; tar -xOf o1.tar q1/a q1/b
+[nofs] mkdir q1; echo 1 > q1/a; echo 2 > q1/b; $T -cvf o1.tar q1 2>&-; tar -tf o1.tar | sort; tar -xOf o1.tar q1/a q1/b
+[nofs] mkdir q1; echo 1 > q1/a; echo 2 > q1/b; $T -cvf o1.tar q1 <&- >&- 2>&-; tar -tf o1.tar | sort; tar -xOf o1.tar q1/a q1/b
+[nofs] mkdir q1 q2; echo 1 > q1/a; echo 2 > q1/b; tar -cf o1.tar q1; $T -xvf o1.tar -C q2 <&-; cat q2/q1/a q2/q1/b
+[nofs] mkdir q1 q2; echo 1 > q1/a; echo 2 > q1/b; tar -cf o1.tar q1; $T -xvf o1.tar -C q2 >&-; cat q2/q1/a q2/q1/b
+[nofs] mkdir q1 q2; echo 1 > q1/a; echo 2 > q1/b; tar -cf o1.tar q1; $T -xvf o1.tar -C q2 2>&-; cat q2/q1/a q2/q1/b
+[nofs] mkdir q1 q2; echo 1 > q1/a; echo 2 > q1/b; tar -cf o1.tar q1; $T -xvf o1.tar -C q2 <&- >&- 2>&-; cat q2/q1/a q2/q1/b
+# With standard streams closed, no file takes their place.
+cd g; $T cvf o.tar --sort=name d >&-; tar tf o.tar; rm o.tar
+cd g; $T xvf r.tar -C e >&-; cat e/d/a e/d/sub/b
+cd g; $T xf r.tar nofile d/a -C e 2>&-; cat d/a
+# A member that replaces a link from the same archive must not write through it.
+cd g; echo safe > v; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i=tarfile.TarInfo('f');i.type=tarfile.SYMTYPE;i.linkname='../v';t.addfile(i);i=tarfile.TarInfo('f');i.size=2;t.addfile(i,io.BytesIO(b'x\n'));t.close()"; $T xf h.tar  -C e; echo $?; cat v; stat -c "%F" e/f; cat e/f
+cd g; echo safe > v; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i=tarfile.TarInfo('f');i.type=tarfile.SYMTYPE;i.linkname='../v';t.addfile(i);i=tarfile.TarInfo('f');i.size=2;t.addfile(i,io.BytesIO(b'x\n'));t.close()"; $T xf h.tar --overwrite -C e; echo $?; cat v; stat -c "%F" e/f; cat e/f
+cd g; echo safe > v; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i=tarfile.TarInfo('f');i.type=tarfile.SYMTYPE;i.linkname='../v';t.addfile(i);i=tarfile.TarInfo('f');i.size=2;t.addfile(i,io.BytesIO(b'x\n'));t.close()"; $T xf h.tar -U -C e; echo $?; cat v; stat -c "%F" e/f; cat e/f
+cd g; echo safe > v; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i=tarfile.TarInfo('f');i.type=tarfile.SYMTYPE;i.linkname='../v';t.addfile(i);i=tarfile.TarInfo('f');i.size=2;t.addfile(i,io.BytesIO(b'x\n'));t.close()"; $T xf h.tar -P -C e; echo $?; cat v; stat -c "%F" e/f; cat e/f
+cd g; echo safe > v; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i=tarfile.TarInfo('f');i.type=tarfile.SYMTYPE;i.linkname='../v';t.addfile(i);i=tarfile.TarInfo('f');i.size=2;t.addfile(i,io.BytesIO(b'x\n'));t.close()"; $T xf h.tar --overwrite -P -C e; echo $?; cat v; stat -c "%F" e/f; cat e/f
+cd g; echo safe > v; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i=tarfile.TarInfo('f');i.type=tarfile.SYMTYPE;i.linkname='v2';t.addfile(i);i=tarfile.TarInfo('f');i.size=2;t.addfile(i,io.BytesIO(b'x\n'));t.close()"; $T xf h.tar -C e; echo $?; ls -A e; cat e/f
+[nostderr] cd g; echo safe > v; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i=tarfile.TarInfo('s');i.type=tarfile.SYMTYPE;i.linkname='..';t.addfile(i);i=tarfile.TarInfo('s/v');i.size=2;t.addfile(i,io.BytesIO(b'x\n'));t.close()"; $T xf h.tar --overwrite -C e; echo $?; cat v; readlink e/s
+[nostderr] cd g; echo safe > v; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i=tarfile.TarInfo('s');i.type=tarfile.SYMTYPE;i.linkname='..';t.addfile(i);i=tarfile.TarInfo('s/v');i.size=2;t.addfile(i,io.BytesIO(b'x\n'));t.close()"; $T xf h.tar --unlink-first --recursive-unlink -C e; echo $?; cat v

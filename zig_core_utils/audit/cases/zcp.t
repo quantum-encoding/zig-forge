@@ -125,3 +125,11 @@ $T --debug nofile c 2>/dev/null
 $T sl dl/
 $T -r dl c
 $T -r dl/ c
+# standard streams closed: nothing meant for one may land in a file
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 out1 <&-; cat out1
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 out1 >&-; cat out1
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 out1 2>&-; cat out1
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 out1 <&- >&- 2>&-; cat out1
+mkdir q1; echo 1 > q1/a; echo 2 > q1/b; $T -rv q1 q2 <&- >&- 2>&-; cat q2/a q2/b
+# With standard streams closed, no file takes their place.
+cd d 2>/dev/null; echo data > in1; $T -v in1 out1 >&-; cat out1; $T -v in1 out2 <&- >&- 2>&-; cat out2

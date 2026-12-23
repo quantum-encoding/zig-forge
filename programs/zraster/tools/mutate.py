@@ -12,6 +12,7 @@ mutation left the suite green.
 """
 import os
 import re
+import signal
 import subprocess
 import sys
 
@@ -89,14 +90,28 @@ MUTATIONS = [
 ]
 
 
+def limited(cmd, cwd, seconds):
+    """Run `cmd`: its exit status, its output, and whether it took too long. Then all of it is
+    stopped: `zig build` alone would leave the test it started running for ever."""
+    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         encoding="utf-8", errors="replace", start_new_session=True)
+    try:
+        out = p.communicate(timeout=seconds)[0]
+        return p.returncode, out, False
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        return -1, p.communicate()[0], True
+
+
 def run_suite(zig, cache):
     # A failing test may print the bytes a mutant corrupted: decode them leniently.
-    r = subprocess.run([zig, "build", "test", "--cache-dir", cache], cwd=HERE, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    out = r.stderr + r.stdout
+    rc, out, hung = limited([zig, "build", "test", "--cache-dir", cache], HERE, 600)
+    if hung:
+        return rc, [], ["(hangs)"], False, out
     goldens = sorted(set(re.findall(r"golden ([A-Za-z0-9_@.]+) differs", out)))
     tests = sorted(set(re.findall(r"error: '([^']+)' (?:failed|terminated)", out)))
     compile_err = "compilation error" in out
-    return r.returncode, goldens, tests, compile_err, out
+    return rc, goldens, tests, compile_err, out
 
 
 def check_snippets():

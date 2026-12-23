@@ -181,3 +181,7 @@ timeout 1 $T -n 1 -f f > /dev/full
 timeout 1 $T -n 0 -f f
 (sleep .3; echo x >> f; sleep 1) & timeout 1 $T -n 0 -f f
 $T --pid=99999999999999999 f
+# a reader or a writer that goes away while nothing happens
+timeout 5 $T -n 1 -f f | head -1; echo ${PIPESTATUS[0]}
+timeout 5 $T -n 1 -f f | true; echo ${PIPESTATUS[0]}
+mkfifo p; (exec 3> p; echo a >&3; sleep 3) & (sleep .7; echo new >> f) & timeout 2 $T -n 1 -f p f 2>&1 | head -c 60

@@ -63,3 +63,14 @@ yes | head -c 1000000 | $T -p a | true; wc -c a; rm a
 yes | $T >(head -1 > h) > /dev/null; sleep 0.2; cat h
 yes | head -c 1000000 | $T -p >(true) | md5sum
 $T a < f >&- 2>&-; cat a
+# standard streams closed: nothing meant for one may land in a file
+printf 'x\n' > in1; $T o1 o2 < in1 >&-; cat o1 o2
+printf 'x\n' > in1; $T o1 o2 < in1 2>&-; cat o1 o2
+printf 'x\n' > in1; $T o1 o2 < in1 >&- 2>&-; cat o1 o2
+# a reader that goes away while no input comes
+(echo a; sleep 5) | timeout 3 $T -p | head -1; echo ${PIPESTATUS[1]}
+(echo a; sleep 5) | timeout 3 $T -p o | head -1; echo ${PIPESTATUS[1]}; cat o
+(echo a; sleep 5) | timeout 3 $T --output-error=warn-nopipe >(head -1 >/dev/null) >(head -1 > /dev/null) | head -1; echo ${PIPESTATUS[1]}
+(echo a; sleep 1; echo b) | $T -p o p | cat; cat o p
+$T -p o < f; $T -p o < /dev/null; $T -p o <&-
+$T -p o < f > /dev/null; cat o

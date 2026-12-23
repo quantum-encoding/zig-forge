@@ -135,7 +135,6 @@ var firsts = true;
 var others = false;
 
 fn run(args: []const []const u8) u8 {
-    core.text.guardStandard();
     var group: Gap = .none;
     var gap: Gap = .none;
     var chosen = false;

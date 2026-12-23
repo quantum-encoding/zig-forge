@@ -707,6 +707,16 @@ pub const HttpClient = struct {
         return response;
     }
 
+    /// `std.Io.Threaded` cancels work by sending the thread a signal. One that
+    /// lands during connect() makes std call it again, and the answer, that
+    /// the socket is connected or connecting, comes back as one of these. The
+    /// socket is gone but nothing was sent on it, so another may be opened.
+    fn connectLost(err: anyerror) bool {
+        return err == error.Unexpected or err == error.ConnectionPending;
+    }
+
+    const max_connects_lost = 3;
+
     /// One request on one connection, resent at most once: when a pooled
     /// connection turns out to be dead and the method is idempotent (RFC 9112
     /// §9.3.1, RFC 9110 §9.2.2).
@@ -724,9 +734,14 @@ pub const HttpClient = struct {
         ex.extra = split.extra;
 
         var resent = false;
+        var connects_lost: u8 = 0;
         while (true) {
             const idle_before = self.client.connection_pool.free_len;
-            const checked: ?*http.Client.Connection = if (check_address) try self.connectChecked(uri) else null;
+            const checked: ?*http.Client.Connection = if (check_address) self.connectChecked(uri) catch |err| {
+                if (!connectLost(err) or connects_lost == max_connects_lost) return err;
+                connects_lost += 1;
+                continue;
+            } else null;
             ex.req = self.client.request(method, uri, .{
                 .headers = split.std_headers,
                 .extra_headers = split.extra,
@@ -734,6 +749,10 @@ pub const HttpClient = struct {
                 .connection = checked,
             }) catch |err| {
                 if (checked) |c| self.client.connection_pool.release(c, self.io_handle);
+                if (connectLost(err) and connects_lost < max_connects_lost) {
+                    connects_lost += 1;
+                    continue;
+                }
                 // Through a proxy, a direct connection would answer for
                 // another path.
                 if (err != error.TlsInitializationFailed or self.client.https_proxy != null) return err;

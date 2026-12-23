@@ -11,7 +11,7 @@ Open a new terminal and run:
 ```bash
 gcloud compute tpus tpu-vm ssh cerberus2 \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1 \
+  --project=YOUR_PROJECT_ID \
   -- -L 8888:localhost:8888
 ```
 
@@ -47,13 +47,13 @@ If Jupyter stops or you need to restart it:
 # SSH into TPU and start Jupyter
 gcloud compute tpus tpu-vm ssh cerberus2 \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1 \
+  --project=YOUR_PROJECT_ID \
   --command="nohup jupyter notebook --ip=0.0.0.0 --port=8888 --no-browser > jupyter.log 2>&1 &"
 
 # Wait a few seconds, then get the token
 gcloud compute tpus tpu-vm ssh cerberus2 \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1 \
+  --project=YOUR_PROJECT_ID \
   --command="sleep 5 && cat jupyter.log | grep token"
 ```
 
@@ -69,7 +69,7 @@ From your **local machine**:
 # Create TPU with ML runtime
 gcloud compute tpus tpu-vm create cerberus2 \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1 \
+  --project=YOUR_PROJECT_ID \
   --accelerator-type=v6e-1 \
   --version=v2-alpha-tpuv6e \
   --preemptible
@@ -86,7 +86,7 @@ SSH into the TPU:
 ```bash
 gcloud compute tpus tpu-vm ssh cerberus2 \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1
+  --project=YOUR_PROJECT_ID
 ```
 
 Verify JAX and TPU connectivity:
@@ -119,7 +119,7 @@ gcloud compute tpus tpu-vm scp \
   /home/founder/github_public/quantum-zig-forge/programs/cerberus/cerberus_tpu_training.ipynb \
   cerberus2: \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1
+  --project=YOUR_PROJECT_ID
 ```
 
 ---
@@ -142,7 +142,7 @@ Open a **new terminal** on your local machine:
 ```bash
 gcloud compute tpus tpu-vm ssh cerberus2 \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1 \
+  --project=YOUR_PROJECT_ID \
   -- -L 8888:localhost:8888
 ```
 
@@ -182,15 +182,15 @@ Before deleting the TPU, download the trained model:
 # Download all generated files
 gcloud compute tpus tpu-vm scp cerberus2:cerberus_predictor.keras . \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1
+  --project=YOUR_PROJECT_ID
 
 gcloud compute tpus tpu-vm scp cerberus2:cerberus_config.json . \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1
+  --project=YOUR_PROJECT_ID
 
 gcloud compute tpus tpu-vm scp cerberus2:training_history.json . \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1
+  --project=YOUR_PROJECT_ID
 ```
 
 ### Delete TPU
@@ -199,7 +199,7 @@ gcloud compute tpus tpu-vm scp cerberus2:training_history.json . \
 # Delete TPU VM (from local machine)
 gcloud compute tpus tpu-vm delete cerberus2 \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1
+  --project=YOUR_PROJECT_ID
 ```
 
 **IMPORTANT:** TPU v6e-1 costs ~$1.50/hour. Delete when done to avoid charges!

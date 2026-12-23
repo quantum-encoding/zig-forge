@@ -20,6 +20,17 @@ Utilities are being rewritten to need no libc on Linux; see [GUIDE.md](GUIDE.md)
 The parity words in the tables below and in [FEATURE_PARITY.md](FEATURE_PARITY.md) are older
 estimates that were not measured; where they disagree with status.json, status.json is right.
 
+## Warning: tools that remove originals
+
+- **`zmv` between file systems** (to another disk, a USB stick, a network share) is not yet safe
+  for files you have no other copy of. Builds from before commit 6abf5d18 can lose or damage files,
+  in some cases with exit status 0. That commit changes how such a move works, but nobody else has
+  tested it yet. Until this warning goes, copy, check the copy, and then remove the original.
+  A move within one file system only renames and is not affected.
+- **`ztar --remove-files`** can delete the originals although the archive was not written. Do not
+  use it.
+- **`ztar -c -S`** on macOS stores files that the system keeps compressed as zeros. Leave out `-S`.
+
 ## Performance Highlights
 
 Benchmarked on Samsung 990 EVO Pro NVMe (7400 MB/s), Intel Core i9, 17,854 files:
@@ -1120,6 +1131,11 @@ zpaste -d',:' f1.txt f2.txt f3.txt
 
 ### zgzip/zgunzip - Gzip Compression
 
+> **Warning:** `zgzip` and `zgunzip` remove the original once the new file is complete and checked, but
+> before the new file is sure to be on the disk. A power cut or crash soon after can lose both.
+> On macOS, resource forks, tags and other extended attributes are lost with the original.
+> Use `-k` for files that matter. A fix is being reviewed.
+
 ```bash
 # Compress file (removes original by default)
 zgzip file.txt
@@ -1153,6 +1169,11 @@ zgunzip -dkv file.txt.gz
 
 ### zxz - XZ Decompression
 
+> **Warning:** `zxz -d` removes the original once the new file is complete and checked, but
+> before the new file is sure to be on the disk. A power cut or crash soon after can lose both.
+> On macOS, resource forks, tags and other extended attributes are lost with the original.
+> Use `-k` for files that matter. A fix is being reviewed.
+
 ```bash
 # Decompress xz file
 zxz -d file.xz
@@ -1170,6 +1191,11 @@ zxz -dv file.xz
 **Note:** Compression requires external `xz` tool. Decompression of `.xz` files is fully supported using Zig's built-in LZMA2 decoder.
 
 ### zzstd - Zstandard Decompression
+
+> **Warning:** With `--rm`, `zzstd -d` removes the original once the new file is complete and checked, but
+> before the new file is sure to be on the disk. A power cut or crash soon after can lose both.
+> On macOS, resource forks, tags and other extended attributes are lost with the original.
+> Do without `--rm` for files that matter. A fix is being reviewed.
 
 ```bash
 # Decompress zstd file

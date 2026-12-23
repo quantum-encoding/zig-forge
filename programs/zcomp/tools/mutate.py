@@ -12,6 +12,7 @@ any mutation left the suite green or did not compile.
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -196,6 +197,19 @@ MUTATIONS = [
 ]
 
 
+def limited(cmd, cwd, seconds):
+    """Run `cmd`: its exit status, its output, and whether it took too long. Then all of it is
+    stopped: `zig build` alone would leave the test it started running for ever."""
+    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         encoding="utf-8", errors="replace", start_new_session=True)
+    try:
+        out = p.communicate(timeout=seconds)[0]
+        return p.returncode, out, False
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        return -1, p.communicate()[0], True
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -206,9 +220,10 @@ def main():
     root = os.path.join(work, "zcomp")
 
     def run():
-        r = subprocess.run([zig, "build", "test", "-j2", "-Dquick"], cwd=root, capture_output=True, text=True, timeout=1200)
-        out = r.stdout + r.stderr
-        return r.returncode, out, sorted(set(re.findall(r"error: '(?:[\w.]*\.)?test\.(.+?)' (?:failed|terminated|leaked|logged|timed)", out)))
+        code, out, hung = limited([zig, "build", "test", "-j2", "-Dquick"], root, 1200)
+        if hung:
+            return code, out, ["(hangs)"]
+        return code, out, sorted(set(re.findall(r"error: '(?:[\w.]*\.)?test\.(.+?)' (?:failed|terminated|leaked|logged|timed)", out)))
 
     code, out, _ = run()
     if code != 0:

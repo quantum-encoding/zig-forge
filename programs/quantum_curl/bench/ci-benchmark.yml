@@ -47,7 +47,7 @@ jobs:
       - name: Build quantum-curl (Release)
         run: |
           cd programs/quantum_curl
-          zig build -Doptimize=ReleaseFast
+          zig build -Doptimize=ReleaseSafe
 
       - name: Download baseline (if exists)
         uses: dawidd6/action-download-artifact@v3

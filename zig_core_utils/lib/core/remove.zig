@@ -20,6 +20,8 @@ pub const Options = struct {
     prompt: enum { never, protected, always } = .never,
     /// Device and inode of "/", when removing it is refused.
     root: ?sys.Stat = null,
+    /// Remove only what this says was copied elsewhere and has not changed since.
+    moved: ?*core.moved.Moved = null,
 };
 
 const max_open = 32;
@@ -77,6 +79,17 @@ pub const Remover = struct {
     /// Handle one name in `dir`; the path already ends with it. True when it is gone
     /// or has been entered.
     fn one(r: *Remover, dir: sys.fd_t, name: []const u8, st: sys.Stat) bool {
+        if (r.o.moved) |m| switch (m.check(dir, name, r.path.items, st)) {
+            .copied => {},
+            .new, .changed => |x| {
+                if (x == .new)
+                    core.warn("{f} appeared during the move; it stays where it is", .{core.qa(r.path.items)})
+                else
+                    core.warn("{f} changed after it was copied; it stays where it is", .{core.qa(r.path.items)});
+                r.ok = false;
+                return false;
+            },
+        };
         if (!st.isDir()) {
             if (!r.agree(dir, name, st, .remove)) return false;
             sys.unlinkAt(dir, name) catch |e| {
@@ -84,6 +97,7 @@ pub const Remover = struct {
                 r.failed(e);
                 return false;
             };
+            if (r.o.moved) |m| m.removed(st);
             r.say("removed ");
             return true;
         }
@@ -228,6 +242,7 @@ pub const Remover = struct {
             r.failed(e);
             return false;
         };
+        if (r.o.moved) |m| m.removed(st);
         r.say("removed directory ");
         return true;
     }

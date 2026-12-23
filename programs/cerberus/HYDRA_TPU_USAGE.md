@@ -17,12 +17,12 @@ Quick reference for running neural-guided exhaustive search on TPU.
 # Upload search script
 gcloud compute tpus tpu-vm scp hydra_tpu.py cerberus2: \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1
+  --project=YOUR_PROJECT_ID
 
 # Upload predictor model
 gcloud compute tpus tpu-vm scp cerberus_predictor_v1.keras cerberus2: \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1
+  --project=YOUR_PROJECT_ID
 ```
 
 ### Run Benchmark
@@ -30,7 +30,7 @@ gcloud compute tpus tpu-vm scp cerberus_predictor_v1.keras cerberus2: \
 ```bash
 gcloud compute tpus tpu-vm ssh cerberus2 \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1 \
+  --project=YOUR_PROJECT_ID \
   --command='python3 hydra_tpu.py --benchmark'
 ```
 
@@ -48,7 +48,7 @@ Output:
 ```bash
 gcloud compute tpus tpu-vm ssh cerberus2 \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1 \
+  --project=YOUR_PROJECT_ID \
   --command='python3 hydra_tpu.py \
     --start 0 \
     --end 100000000 \
@@ -61,7 +61,7 @@ gcloud compute tpus tpu-vm ssh cerberus2 \
 ```bash
 gcloud compute tpus tpu-vm ssh cerberus2 \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1 \
+  --project=YOUR_PROJECT_ID \
   --command='python3 hydra_tpu.py \
     --start 0 \
     --end 100000000 \
@@ -209,7 +209,7 @@ Running neural predictor...
 # Kill Jupyter if running
 gcloud compute tpus tpu-vm ssh cerberus2 \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1 \
+  --project=YOUR_PROJECT_ID \
   --command='pkill -f jupyter'
 ```
 
@@ -226,7 +226,7 @@ os.environ['KERAS_BACKEND'] = 'jax'
 Upload the model file:
 ```bash
 gcloud compute tpus tpu-vm scp cerberus_predictor_v1.keras cerberus2: \
-  --zone=europe-west4-a --project=metatron-cloud-prod-v1
+  --zone=europe-west4-a --project=YOUR_PROJECT_ID
 ```
 
 ### TensorFlow Import Error

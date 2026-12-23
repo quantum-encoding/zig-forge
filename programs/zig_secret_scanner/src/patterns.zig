@@ -53,12 +53,18 @@ pub const Pattern = struct {
     max_length: usize = 1024,
     // Character set for validation
     charset: ?Charset = null,
+    // Letters, digits and underscores before it make it part of another word
+    whole_word: bool = false,
+    // Digits that it has at least, which plain words do not
+    min_digits: usize = 0,
     // Should be enabled by default
     enabled: bool = true,
 };
 
 pub const PatternType = enum {
     prefix, // Matches strings starting with a prefix
+    numbered, // Matches 8 to 10 digits, a prefix, and a string after them
+    url_password, // Matches addresses that start with a prefix and hold a password
     keyword, // Matches lines containing keywords
     regex_like, // Matches a regex-like pattern
     entropy, // High-entropy string detection
@@ -69,6 +75,7 @@ pub const Charset = enum {
     alphanumeric, // a-zA-Z0-9
     alphanumeric_plus, // a-zA-Z0-9+/=
     hex, // a-fA-F0-9
+    upper_digits, // A-Z0-9
     base64, // a-zA-Z0-9+/=
     base64url, // a-zA-Z0-9-_
     jwt, // a-zA-Z0-9-_ plus '.' segment separators (header.payload.signature)
@@ -79,6 +86,7 @@ pub const Charset = enum {
             .alphanumeric => std.ascii.isAlphanumeric(c),
             .alphanumeric_plus => std.ascii.isAlphanumeric(c) or c == '+' or c == '/' or c == '=',
             .hex => std.ascii.isHex(c),
+            .upper_digits => std.ascii.isUpper(c) or std.ascii.isDigit(c),
             .base64 => std.ascii.isAlphanumeric(c) or c == '+' or c == '/' or c == '=',
             .base64url => std.ascii.isAlphanumeric(c) or c == '-' or c == '_',
             // JWTs are base64url segments joined by '.', so the dot must be a
@@ -243,7 +251,7 @@ pub const slack_patterns = [_]Pattern{
         .pattern_type = .prefix,
         .prefix = "xoxb-",
         .prefix_len = 5,
-        .min_length = 50,
+        .min_length = 40,
         .max_length = 255,
     },
     .{
@@ -254,7 +262,7 @@ pub const slack_patterns = [_]Pattern{
         .pattern_type = .prefix,
         .prefix = "xoxp-",
         .prefix_len = 5,
-        .min_length = 50,
+        .min_length = 40,
         .max_length = 255,
     },
     .{
@@ -265,7 +273,7 @@ pub const slack_patterns = [_]Pattern{
         .pattern_type = .prefix,
         .prefix = "xapp-",
         .prefix_len = 5,
-        .min_length = 50,
+        .min_length = 40,
         .max_length = 255,
     },
     .{
@@ -276,7 +284,7 @@ pub const slack_patterns = [_]Pattern{
         .pattern_type = .prefix,
         .prefix = "https://hooks.slack.com/",
         .prefix_len = 24,
-        .min_length = 80,
+        .min_length = 60,
         .max_length = 255,
     },
 };
@@ -404,6 +412,322 @@ pub const ai_patterns = [_]Pattern{
     },
 };
 
+/// Providers whose keys start with, or go with, something of their own
+pub const provider_patterns = [_]Pattern{
+    .{
+        .id = "qai-key",
+        .name = "QAI API Key",
+        .description = "Key of the qai gateway and server",
+        .severity = .high,
+        .pattern_type = .prefix,
+        .prefix = "qai_",
+        .prefix_len = 4,
+        .min_length = 27,
+        .max_length = 255,
+        .charset = .base64url,
+        .whole_word = true,
+        .min_digits = 3,
+    },
+    .{
+        .id = "xai-key",
+        .name = "xAI API Key",
+        .description = "xAI key starting with xai-",
+        .severity = .high,
+        .pattern_type = .prefix,
+        .prefix = "xai-",
+        .prefix_len = 4,
+        .min_length = 44,
+        .max_length = 255,
+        .charset = .base64url,
+        .whole_word = true,
+    },
+    .{
+        .id = "openai-project-key",
+        .name = "OpenAI Project Key",
+        .description = "OpenAI key starting with sk-proj-",
+        .severity = .high,
+        .pattern_type = .prefix,
+        .prefix = "sk-proj-",
+        .prefix_len = 8,
+        .min_length = 40,
+        .max_length = 300,
+        .charset = .base64url,
+        .whole_word = true,
+    },
+    .{
+        .id = "openai-service-key",
+        .name = "OpenAI Service Account Key",
+        .description = "OpenAI key starting with sk-svcacct-",
+        .severity = .high,
+        .pattern_type = .prefix,
+        .prefix = "sk-svcacct-",
+        .prefix_len = 11,
+        .min_length = 40,
+        .max_length = 300,
+        .charset = .base64url,
+        .whole_word = true,
+    },
+    .{
+        .id = "openai-admin-key",
+        .name = "OpenAI Admin Key",
+        .description = "OpenAI key starting with sk-admin-",
+        .severity = .critical,
+        .pattern_type = .prefix,
+        .prefix = "sk-admin-",
+        .prefix_len = 9,
+        .min_length = 40,
+        .max_length = 300,
+        .charset = .base64url,
+        .whole_word = true,
+    },
+    .{
+        .id = "openrouter-key",
+        .name = "OpenRouter API Key",
+        .description = "OpenRouter key starting with sk-or-v1-",
+        .severity = .high,
+        .pattern_type = .prefix,
+        .prefix = "sk-or-v1-",
+        .prefix_len = 9,
+        .min_length = 50,
+        .max_length = 100,
+        .charset = .hex,
+        .whole_word = true,
+    },
+    .{
+        .id = "deepseek-key",
+        .name = "DeepSeek API Key",
+        .description = "sk- and 32 hexadecimal digits, as DeepSeek and others use",
+        .severity = .high,
+        .pattern_type = .prefix,
+        .prefix = "sk-",
+        .prefix_len = 3,
+        .min_length = 35,
+        .max_length = 35,
+        .charset = .hex,
+        .whole_word = true,
+    },
+    .{
+        .id = "groq-key",
+        .name = "Groq API Key",
+        .description = "Groq key starting with gsk_",
+        .severity = .high,
+        .pattern_type = .prefix,
+        .prefix = "gsk_",
+        .prefix_len = 4,
+        .min_length = 44,
+        .max_length = 100,
+        .charset = .alphanumeric,
+        .whole_word = true,
+    },
+    .{
+        .id = "meshy-key",
+        .name = "Meshy API Key",
+        .description = "Meshy key starting with msy_",
+        .severity = .high,
+        .pattern_type = .prefix,
+        .prefix = "msy_",
+        .prefix_len = 4,
+        .min_length = 24,
+        .max_length = 100,
+        .charset = .alphanumeric,
+        .whole_word = true,
+    },
+    .{
+        .id = "elevenlabs-key",
+        .name = "ElevenLabs API Key",
+        .description = "ElevenLabs key: sk_ and hexadecimal digits",
+        .severity = .high,
+        .pattern_type = .prefix,
+        .prefix = "sk_",
+        .prefix_len = 3,
+        .min_length = 43,
+        .max_length = 70,
+        .charset = .hex,
+        .whole_word = true,
+    },
+    .{
+        .id = "alpaca-key-paper",
+        .name = "Alpaca Paper Trading Key",
+        .description = "Alpaca key ID starting with PK",
+        .severity = .medium,
+        .pattern_type = .prefix,
+        .prefix = "PK",
+        .prefix_len = 2,
+        .min_length = 20,
+        .max_length = 26,
+        .charset = .upper_digits,
+        .whole_word = true,
+        .min_digits = 2,
+    },
+    .{
+        .id = "alpaca-key-live",
+        .name = "Alpaca Live Trading Key",
+        .description = "Alpaca key ID starting with AK",
+        .severity = .high,
+        .pattern_type = .prefix,
+        .prefix = "AK",
+        .prefix_len = 2,
+        .min_length = 20,
+        .max_length = 26,
+        .charset = .upper_digits,
+        .whole_word = true,
+        .min_digits = 2,
+    },
+    .{
+        .id = "alpaca-secret",
+        .name = "Alpaca Secret Key",
+        .description = "Secret that goes with an Alpaca key",
+        .severity = .critical,
+        .pattern_type = .keyword,
+        .keywords = &.{ "APCA_API_SECRET_KEY", "APCA-API-SECRET-KEY", "ALPACA_API_SECRET", "ALPACA_SECRET_KEY", "ALPACA_SECRET", "alpaca_secret", "alpaca_api_secret" },
+        .min_length = 38,
+        .max_length = 50,
+        .charset = .alphanumeric_plus,
+    },
+    .{
+        .id = "telegram-bot-token",
+        .name = "Telegram Bot Token",
+        .description = "Number of a bot, a colon and its secret",
+        .severity = .high,
+        .pattern_type = .numbered,
+        .prefix = ":AA",
+        .min_length = 43,
+        .max_length = 50,
+    },
+    .{
+        .id = "google-oauth-secret",
+        .name = "Google OAuth Client Secret",
+        .description = "Client secret starting with GOCSPX-",
+        .severity = .high,
+        .pattern_type = .prefix,
+        .prefix = "GOCSPX-",
+        .prefix_len = 7,
+        .min_length = 30,
+        .max_length = 60,
+        .charset = .base64url,
+        .whole_word = true,
+    },
+    .{
+        .id = "google-access-token",
+        .name = "Google Access Token",
+        .description = "Google OAuth access token, short-lived",
+        .severity = .medium,
+        .pattern_type = .prefix,
+        .prefix = "ya29.",
+        .prefix_len = 5,
+        .min_length = 40,
+        .max_length = 2000,
+        .whole_word = true,
+    },
+    .{
+        .id = "google-refresh-token",
+        .name = "Google Refresh Token",
+        .description = "Google OAuth refresh token",
+        .severity = .critical,
+        .pattern_type = .prefix,
+        .prefix = "1//0",
+        .prefix_len = 4,
+        .min_length = 40,
+        .max_length = 300,
+        .whole_word = true,
+    },
+    .{
+        .id = "slack-refresh-token",
+        .name = "Slack Refresh Token",
+        .description = "Slack token starting with xoxe-",
+        .severity = .high,
+        .pattern_type = .prefix,
+        .prefix = "xoxe-",
+        .prefix_len = 5,
+        .min_length = 40,
+        .max_length = 300,
+        .charset = .base64url,
+        .whole_word = true,
+    },
+    .{
+        .id = "stripe-webhook-secret",
+        .name = "Stripe Webhook Secret",
+        .description = "Signing secret of a webhook",
+        .severity = .high,
+        .pattern_type = .prefix,
+        .prefix = "whsec_",
+        .prefix_len = 6,
+        .min_length = 30,
+        .max_length = 100,
+        .whole_word = true,
+    },
+    .{
+        .id = "aws-session-key",
+        .name = "AWS Temporary Access Key ID",
+        .description = "AWS access key starting with ASIA",
+        .severity = .medium,
+        .pattern_type = .prefix,
+        .prefix = "ASIA",
+        .prefix_len = 4,
+        .min_length = 20,
+        .max_length = 20,
+        .charset = .upper_digits,
+        .whole_word = true,
+        .min_digits = 1,
+    },
+    .{
+        .id = "alibaba-key",
+        .name = "Alibaba Cloud Access Key ID",
+        .description = "Alibaba Cloud key starting with LTAI",
+        .severity = .high,
+        .pattern_type = .prefix,
+        .prefix = "LTAI",
+        .prefix_len = 4,
+        .min_length = 16,
+        .max_length = 30,
+        .charset = .alphanumeric,
+        .whole_word = true,
+        .min_digits = 1,
+    },
+    .{
+        .id = "resend-key",
+        .name = "Resend API Key",
+        .description = "Resend key starting with re_",
+        .severity = .high,
+        .pattern_type = .prefix,
+        .prefix = "re_",
+        .prefix_len = 3,
+        .min_length = 30,
+        .max_length = 60,
+        .charset = .base64url,
+        .min_entropy = 0.5,
+        .whole_word = true,
+        .min_digits = 2,
+    },
+    .{
+        .id = "tavily-key",
+        .name = "Tavily API Key",
+        .description = "Tavily key starting with tvly-",
+        .severity = .medium,
+        .pattern_type = .prefix,
+        .prefix = "tvly-",
+        .prefix_len = 5,
+        .min_length = 25,
+        .max_length = 100,
+        .charset = .base64url,
+        .whole_word = true,
+    },
+    .{
+        .id = "crates-token",
+        .name = "crates.io Token",
+        .description = "crates.io token starting with cio",
+        .severity = .high,
+        .pattern_type = .prefix,
+        .prefix = "cio",
+        .prefix_len = 3,
+        .min_length = 35,
+        .max_length = 35,
+        .charset = .alphanumeric,
+        .whole_word = true,
+        .min_digits = 1,
+    },
+};
+
 /// Database patterns
 pub const database_patterns = [_]Pattern{
     .{
@@ -411,7 +735,7 @@ pub const database_patterns = [_]Pattern{
         .name = "PostgreSQL Connection URL",
         .description = "PostgreSQL connection string with credentials",
         .severity = .critical,
-        .pattern_type = .prefix,
+        .pattern_type = .url_password,
         .prefix = "postgres://",
         .prefix_len = 11,
         .min_length = 20,
@@ -422,7 +746,7 @@ pub const database_patterns = [_]Pattern{
         .name = "MySQL Connection URL",
         .description = "MySQL connection string with credentials",
         .severity = .critical,
-        .pattern_type = .prefix,
+        .pattern_type = .url_password,
         .prefix = "mysql://",
         .prefix_len = 8,
         .min_length = 20,
@@ -433,7 +757,7 @@ pub const database_patterns = [_]Pattern{
         .name = "MongoDB Connection URL",
         .description = "MongoDB connection string with credentials",
         .severity = .critical,
-        .pattern_type = .prefix,
+        .pattern_type = .url_password,
         .prefix = "mongodb://",
         .prefix_len = 10,
         .min_length = 20,
@@ -444,7 +768,7 @@ pub const database_patterns = [_]Pattern{
         .name = "MongoDB SRV Connection URL",
         .description = "MongoDB SRV connection string with credentials",
         .severity = .critical,
-        .pattern_type = .prefix,
+        .pattern_type = .url_password,
         .prefix = "mongodb+srv://",
         .prefix_len = 14,
         .min_length = 20,
@@ -455,7 +779,7 @@ pub const database_patterns = [_]Pattern{
         .name = "Redis Connection URL",
         .description = "Redis connection string with credentials",
         .severity = .high,
-        .pattern_type = .prefix,
+        .pattern_type = .url_password,
         .prefix = "redis://",
         .prefix_len = 8,
         .min_length = 15,
@@ -530,6 +854,14 @@ pub const key_patterns = [_]Pattern{
         .prefix_len = 37,
         .min_length = 100,
         .max_length = 10000,
+    },
+    .{
+        .id = "private-key",
+        .name = "Private Key",
+        .description = "Private key of any kind, in PKCS#8 form",
+        .severity = .critical,
+        .pattern_type = .pem_block,
+        .prefix = "-----BEGIN PRIVATE KEY-----",
     },
 };
 
@@ -742,7 +1074,7 @@ const total_pattern_count = aws_patterns.len + github_patterns.len + gitlab_patt
     ai_patterns.len + database_patterns.len + key_patterns.len +
     generic_patterns.len + jwt_patterns.len + package_patterns.len +
     discord_patterns.len + twilio_patterns.len + sendgrid_patterns.len +
-    mailchimp_patterns.len + azure_patterns.len;
+    mailchimp_patterns.len + azure_patterns.len + provider_patterns.len;
 
 const all_patterns: [total_pattern_count]Pattern = blk: {
     var all: [total_pattern_count]Pattern = undefined;
@@ -813,6 +1145,11 @@ const all_patterns: [total_pattern_count]Pattern = blk: {
         idx += 1;
     }
     for (azure_patterns) |p| {
+        all[idx] = p;
+        idx += 1;
+    }
+
+    for (provider_patterns) |p| {
         all[idx] = p;
         idx += 1;
     }

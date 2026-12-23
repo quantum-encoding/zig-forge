@@ -31,3 +31,8 @@ for i in $(seq 1 40); do $T fXXXX; done | sort -u | wc -l; rm f*
 $T XXXXaXXXbXX | cut -c1-4; rm -f XXXX*
 TMPDIR=/nonexistent $T
 $T ''
+# standard streams closed: nothing meant for one may land in a file
+[nofs] $T -p . zzXXXXXX <&- | wc -l; ls | grep -c '^zz......$'; cat zz??????
+[nofs] $T -p . zzXXXXXX >&-; ls | grep -c '^zz......$'; cat zz??????
+[nofs] $T -p . zzXXXXXX 2>&- | wc -l; ls | grep -c '^zz......$'; cat zz??????
+[nofs] $T -p . zzXXXXXX <&- >&- 2>&-; ls | grep -c '^zz......$'; cat zz??????

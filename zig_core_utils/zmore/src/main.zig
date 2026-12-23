@@ -1,446 +1,872 @@
-//! zmore - File perusal filter for viewing text one screenful at a time
-//!
-//! A Zig implementation of more.
-//! View file contents with paging support.
-//!
-//! Usage: zmore [OPTIONS] [FILE]...
+//! zmore - show files one screenful at a time.
 
 const std = @import("std");
-const builtin = @import("builtin");
-const posix = std.posix;
+const core = @import("core");
+const sys = core.sys;
+const out = core.out;
+const host = core.digest.host;
+const gpa = std.heap.page_allocator;
 
-const VERSION = "1.0.0";
+pub const std_options = core.std_options;
 
-// C functions
-extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
-extern "c" fn open(path: [*:0]const u8, flags: c_int, mode: c_int) c_int;
-extern "c" fn close(fd: c_int) c_int;
-extern "c" fn isatty(fd: c_int) c_int;
+const help =
+    \\Usage: zmore [OPTION]... [FILE]...
+    \\Show each FILE on the terminal, one screenful at a time.
+    \\
+    \\Standard input comes first if it is not a terminal. When the output does not go
+    \\to a terminal, everything is copied without stopping.
+    \\
+    \\  -c, --print-over     draw each page from the top instead of scrolling
+    \\  -p, --clean-print    clear the screen before each page
+    \\  -d, --silent         show a hint in the prompt
+    \\  -e, --exit-on-eof    end after the last page even if POSIXLY_CORRECT is set
+    \\  -f, --logical        count lines of the file, not lines of the screen
+    \\  -l, --no-pause       do not stop at a line with a form feed
+    \\  -n, --lines=NUM      show NUM lines at a time; also -NUM
+    \\  -s, --squeeze        show several empty lines as one
+    \\  -u, --plain          accepted and ignored
+    \\  +NUM                 start at line NUM
+    \\  +/REGEXP             start two lines before the first line matching REGEXP
+    \\  -h, --help           display this help and exit
+    \\  -V, --version        output version information and exit
+    \\
+    \\Options can also be set in the environment variable MORE. Press h at the prompt
+    \\for the keys.
+    \\
+;
 
-const c_read = @extern(*const fn (c_int, [*]u8, usize) callconv(.c) isize, .{ .name = "read" });
+const keys =
+    \\Keys, some with a number k typed before them; the usual k is in brackets.
+    \\With * the number becomes the usual one.
+    \\
+    \\space           next k lines [a page]
+    \\z               next k lines [a page]*
+    \\Enter           next k lines [1]
+    \\d, ctrl-D       next k lines [half a page]*
+    \\s               skip k lines [1]
+    \\f, ctrl-F       skip k pages [1]
+    \\b, ctrl-B       go back k pages [1]
+    \\/               go to the k-th line that matches a regular expression [1]
+    \\n               go to the k-th next match [1]
+    \\'               go back to where the last search started
+    \\=               show the line number
+    \\:f              show the file name and the line number
+    \\:n, :p          go to the k-th next or previous file [1]
+    \\!               run a shell command; % is the file name, ! the last command
+    \\v               edit the file with $VISUAL or $EDITOR
+    \\ctrl-L          draw the page again
+    \\.               do the last command again
+    \\h, ?            this help
+    \\q               quit
+    \\
+;
 
-const O_RDONLY: c_int = 0;
-
-// ANSI escape codes
-const CLEAR_SCREEN = "\x1b[2J\x1b[H";
-const CLEAR_LINE = "\x1b[2K\r";
-const REVERSE_VIDEO = "\x1b[7m";
-const NORMAL_VIDEO = "\x1b[0m";
-const CURSOR_UP = "\x1b[A";
-const HIDE_CURSOR = "\x1b[?25l";
-const SHOW_CURSOR = "\x1b[?25h";
-
-fn writeStderr(comptime fmt: []const u8, args: anytype) void {
-    var buf: [4096]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-    _ = write(2, msg.ptr, msg.len);
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zmore", help, run);
 }
 
-fn writeStdout(comptime fmt: []const u8, args: anytype) void {
-    var buf: [4096]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-    _ = write(1, msg.ptr, msg.len);
-}
+const O = enum { over, clean, silent, exit, logical, no_pause, lines, squeeze, plain, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .over, .s = 'c', .l = "print-over" },
+    .{ .id = .clean, .s = 'p', .l = "clean-print" },
+    .{ .id = .silent, .s = 'd', .l = "silent" },
+    .{ .id = .exit, .s = 'e', .l = "exit-on-eof" },
+    .{ .id = .logical, .s = 'f', .l = "logical" },
+    .{ .id = .no_pause, .s = 'l', .l = "no-pause" },
+    .{ .id = .lines, .s = 'n', .l = "lines", .arg = .required },
+    .{ .id = .squeeze, .s = 's', .l = "squeeze" },
+    .{ .id = .plain, .s = 'u', .l = "plain" },
+    .{ .id = .help, .s = 'h', .l = "help" },
+    .{ .id = .version, .s = 'V', .l = "version" },
+};
 
-fn writeStdoutRaw(data: []const u8) void {
-    var written: usize = 0;
-    while (written < data.len) {
-        const result = write(1, data.ptr + written, data.len - written);
-        if (result <= 0) break;
-        written += @intCast(result);
-    }
-}
+var over = false;
+var clean = false;
+var hint = false;
+var stay = false;
+var fold = true;
+var stop_at_feed = true;
+var squeeze = false;
 
-fn getTerminalSize() struct { rows: usize, cols: usize } {
-    // Try ioctl TIOCGWINSZ (request number is OS-specific)
-    const TIOCGWINSZ: u32 = switch (builtin.os.tag) {
-        .macos, .ios, .tvos, .watchos, .visionos, .freebsd, .netbsd, .openbsd, .dragonfly => 0x40087468,
-        else => 0x5413, // Linux
+/// Lines shown at a time, and by d.
+var page: usize = 0;
+var scroll: usize = 0;
+var size: sys.Size = .{ .rows = 24, .cols = 80 };
+/// The terminal understands the usual control sequences.
+var smart = true;
+
+const Item = struct {
+    name: []const u8,
+    /// Standard input that was not named on the command line.
+    implicit: bool = false,
+};
+var items: []const Item = &.{};
+var failed = false;
+
+fn run(args: []const []const u8) u8 {
+    var all: std.ArrayListUnmanaged([]const u8) = .empty;
+    var from_env = std.mem.tokenizeAny(u8, core.getenv("MORE") orelse "", " \t");
+    var starts: [2]?[]const u8 = .{ null, null };
+    var lines: usize = 0;
+    while (from_env.next()) |a| old(a, &all, &starts, &lines);
+    const dashes = for (args, 0..) |a, i| {
+        if (std.mem.eql(u8, a, "--")) break i;
+    } else args.len;
+    for (args[0..dashes]) |a| old(a, &all, &starts, &lines);
+    all.appendSlice(core.arena, args[dashes..]) catch core.oom();
+
+    stay = core.getenv("POSIXLY_CORRECT") != null;
+    var p: P = .init(all.items, &options);
+    while (p.next()) |o| switch (o.id) {
+        .over => over = true,
+        .clean => clean = true,
+        .silent => hint = true,
+        .exit => stay = false,
+        .logical => fold = false,
+        .no_pause => stop_at_feed = false,
+        .lines => lines = number(o.value.?) orelse core.usageErr(1, "invalid number of lines: {f}", .{core.q(o.value.?)}),
+        .squeeze => squeeze = true,
+        .plain => {},
+        .help => core.help(),
+        .version => core.version(),
     };
-    const Winsize = extern struct {
-        ws_row: u16,
-        ws_col: u16,
-        ws_xpixel: u16,
-        ws_ypixel: u16,
-    };
 
-    var ws: Winsize = undefined;
-    const ioctl = @extern(*const fn (c_int, u32, *Winsize) callconv(.c) c_int, .{ .name = "ioctl" });
+    var list: std.ArrayListUnmanaged(Item) = .empty;
+    var named = false;
+    for (p.operands.items) |f| named = named or std.mem.eql(u8, f, "-");
+    if (!named and !sys.isatty(0)) list.append(core.arena, .{ .name = "-", .implicit = true }) catch core.oom();
+    for (p.operands.items) |f| list.append(core.arena, .{ .name = f }) catch core.oom();
+    if (list.items.len == 0) core.usageErr(1, "missing file", .{});
+    items = list.items;
 
-    if (ioctl(1, TIOCGWINSZ, &ws) == 0 and ws.ws_row > 0 and ws.ws_col > 0) {
-        return .{ .rows = ws.ws_row, .cols = ws.ws_col };
-    }
-
-    // Default
-    return .{ .rows = 24, .cols = 80 };
+    if (!sys.isatty(1) or !terminalStart()) return copyAll();
+    look();
+    page = if (lines > 0) lines else @max(size.rows, 2) - 1;
+    scroll = @max(size.rows / 2, 2) - 1;
+    pageAll(starts);
+    terminalEnd();
+    return @intFromBool(failed);
 }
 
-pub fn main(init: std.process.Init) !void {
-    const allocator = init.gpa;
-
-    // Collect args into a slice
-    var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer args_list.deinit(allocator);
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
-    while (args_iter.next()) |arg| {
-        try args_list.append(allocator, arg);
+/// Take out what is no usual option: -NUM, +NUM and +/REGEXP.
+fn old(a: []const u8, rest: *std.ArrayListUnmanaged([]const u8), starts: *[2]?[]const u8, lines: *usize) void {
+    if (a.len > 1 and a[0] == '-') if (number(a[1..])) |n| {
+        lines.* = n;
+        return;
+    };
+    if (a.len > 1 and a[0] == '+') {
+        if (a[1] == '/') {
+            starts[1] = a[2..];
+            return;
+        }
+        if (number(a[1..]) != null) {
+            starts[0] = a[1..];
+            return;
+        }
     }
-    const args = args_list.items;
+    rest.append(core.arena, a) catch core.oom();
+}
 
-    // Options
-    var clear_screen = false;
-    var squeeze_blank = false;
-    var start_line: usize = 0;
-    var num_lines: usize = 0;
-    var files: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer files.deinit(allocator);
+fn number(s: []const u8) ?usize {
+    if (s.len == 0 or std.mem.indexOfNone(u8, s, "0123456789") != null) return null;
+    return std.fmt.parseInt(u32, s, 10) catch std.math.maxInt(u32);
+}
 
-    var i: usize = 1;
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
+// ── What is shown ───────────────────────────────────────────────────────────
 
-        if (std.mem.eql(u8, arg, "--help")) {
-            printHelp();
-            return;
-        } else if (std.mem.eql(u8, arg, "--version")) {
-            writeStdout("zmore {s}\n", .{VERSION});
-            return;
-        } else if (std.mem.eql(u8, arg, "-c") or std.mem.eql(u8, arg, "--clean")) {
-            clear_screen = true;
-        } else if (std.mem.eql(u8, arg, "-s") or std.mem.eql(u8, arg, "--squeeze")) {
-            squeeze_blank = true;
-        } else if (std.mem.startsWith(u8, arg, "+")) {
-            // +N starts at line N. GNU/POSIX more numbers lines from 1, so
-            // +1 shows the file from its first line. Convert to a 0-based
-            // index (saturating so +0 and +1 both map to index 0).
-            const n = std.fmt.parseInt(usize, arg[1..], 10) catch 1;
-            start_line = n -| 1;
-        } else if (std.mem.startsWith(u8, arg, "--lines=")) {
-            // Equals form advertised in --help.
-            num_lines = std.fmt.parseInt(usize, arg["--lines=".len..], 10) catch {
-                writeStderr("zmore: invalid number of lines: '{s}'\n", .{arg["--lines=".len..]});
-                std.process.exit(1);
-            };
-        } else if (std.mem.eql(u8, arg, "-n") or std.mem.eql(u8, arg, "--lines")) {
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zmore: option requires an argument -- 'n'\n", .{});
-                std.process.exit(1);
-            }
-            num_lines = std.fmt.parseInt(usize, args[i], 10) catch {
-                writeStderr("zmore: invalid number of lines: '{s}'\n", .{args[i]});
-                std.process.exit(1);
-            };
-        } else if (std.mem.startsWith(u8, arg, "-") and arg.len > 1) {
-            // Could be -N for lines
-            if (arg[1] >= '0' and arg[1] <= '9') {
-                num_lines = std.fmt.parseInt(usize, arg[1..], 10) catch 0;
-            } else {
-                // Combined short options
-                for (arg[1..]) |ch| {
-                    switch (ch) {
-                        'c' => clear_screen = true,
-                        's' => squeeze_blank = true,
-                        else => {
-                            writeStderr("zmore: invalid option -- '{c}'\n", .{ch});
-                            std.process.exit(1);
-                        },
-                    }
-                }
-            }
+const Place = struct { offset: u64 = 0, line: u64 = 0 };
+
+/// A file, of which only the part being shown is in memory, or input that cannot be
+/// read twice, which is kept from the start.
+const Source = struct {
+    name: []const u8,
+    fd: sys.fd_t,
+    /// Of a regular file; null for others.
+    length: ?u64,
+    data: std.ArrayListUnmanaged(u8) = .empty,
+    /// Where in the file `data` starts.
+    base: u64 = 0,
+    ended: bool = false,
+    /// Where every `apart`-th line starts, as far as has been read.
+    marks: std.ArrayListUnmanaged(u64) = .empty,
+    at: Place = .{},
+
+    const apart = 1024;
+
+    fn open(name: []const u8) ?Source {
+        const stdin = std.mem.eql(u8, name, "-");
+        const fd = if (stdin) 0 else sys.open(name, .{}) catch |e| {
+            core.fail(e, "cannot open {f}", .{core.qf(name)});
+            failed = true;
+            return null;
+        };
+        const st = sys.fstat(fd) catch |e| {
+            core.fail(e, "{f}", .{core.qf(name)});
+            failed = true;
+            return null;
+        };
+        var s: Source = .{ .name = name, .fd = fd, .length = if (!stdin and st.isReg()) st.size else null };
+        if (st.isDir()) {
+            out.print("\n*** {s}: directory ***\n\n", .{name});
+        } else if (std.mem.startsWith(u8, s.line(0, 4) orelse "", "\x7fELF")) {
+            out.print("\n******** {s}: Not a text file ********\n\n", .{name});
         } else {
-            try files.append(allocator, arg);
+            s.marks.append(gpa, 0) catch core.oom();
+            return s;
+        }
+        s.close();
+        return null;
+    }
+
+    fn close(s: *Source) void {
+        if (s.fd != 0) sys.close(s.fd);
+        s.data.deinit(gpa);
+        s.marks.deinit(gpa);
+    }
+
+    /// The text at `offset` up to and with the end of the line, but it can be cut off
+    /// anywhere after `enough` bytes. Null at the end.
+    fn line(s: *Source, offset: u64, enough: usize) ?[]const u8 {
+        if (offset < s.base or offset > s.base + s.data.items.len) {
+            s.data.clearRetainingCapacity();
+            s.base = offset;
+            s.ended = false;
+        }
+        var seen: usize = 0;
+        while (true) {
+            const from: usize = @intCast(offset - s.base);
+            const have = s.data.items[from..];
+            if (std.mem.indexOfScalarPos(u8, have, seen, '\n')) |i| return have[0 .. i + 1];
+            if (have.len >= enough) return have;
+            if (s.ended) return if (have.len > 0) have else null;
+            seen = have.len;
+            s.more(from);
         }
     }
 
-    // Get terminal size. Clamp to at least one line per page so a 1-row
-    // terminal (rows == 1) cannot produce page_lines == 0, which would
-    // livelock the pager and underflow `page_lines - 1` on ENTER.
-    const term = getTerminalSize();
-    const page_lines = @max(1, if (num_lines > 0) num_lines else term.rows -| 1);
-
-    // Check if output is a tty
-    const is_tty = isatty(1) != 0;
-
-    var any_error = false;
-
-    if (files.items.len == 0) {
-        // Read from stdin
-        _ = try displayFile(allocator, "-", page_lines, start_line, clear_screen, squeeze_blank, is_tty, false, &any_error);
-    } else {
-        const show_header = files.items.len > 1;
-        for (files.items, 0..) |file, idx| {
-            if (show_header) {
-                if (idx > 0) writeStdout("\n", .{});
-                // GNU more's file banner is a plain 14-colon rule. Reverse
-                // video is a TTY-only nicety; to a pipe/file it must be plain
-                // so downstream parsers/diffs aren't polluted with escapes.
-                if (is_tty) {
-                    writeStdout("{s}::::::::::::::{s}\n", .{ REVERSE_VIDEO, NORMAL_VIDEO });
-                    writeStdout("{s}{s}{s}\n", .{ REVERSE_VIDEO, file, NORMAL_VIDEO });
-                    writeStdout("{s}::::::::::::::{s}\n", .{ REVERSE_VIDEO, NORMAL_VIDEO });
-                } else {
-                    writeStdout("::::::::::::::\n", .{});
-                    writeStdout("{s}\n", .{file});
-                    writeStdout("::::::::::::::\n", .{});
-                }
-            }
-            const should_continue = try displayFile(allocator, file, page_lines, start_line, clear_screen, squeeze_blank, is_tty, idx + 1 < files.items.len, &any_error);
-            if (!should_continue) break;
+    /// Read on, forgetting the first `used` bytes if they can be read again.
+    fn more(s: *Source, used: usize) void {
+        if (s.length != null and used > 0) {
+            s.data.replaceRangeAssumeCapacity(0, used, "");
+            s.base += used;
         }
+        s.data.ensureUnusedCapacity(gpa, 65536) catch core.oom();
+        const free = s.data.unusedCapacitySlice();
+        const got = blk: {
+            if (s.length != null) _ = sys.seek(s.fd, @intCast(s.base + s.data.items.len), .set) catch |e| break :blk e;
+            break :blk sys.read(s.fd, free);
+        };
+        const n = got catch |e| blk: {
+            core.fail(e, "{f}", .{core.qf(s.name)});
+            failed = true;
+            break :blk 0;
+        };
+        s.data.items.len += n;
+        s.ended = n == 0;
     }
 
-    // GNU more exits non-zero when a named file could not be opened.
-    if (any_error) std.process.exit(1);
-}
-
-fn displayFile(
-    allocator: std.mem.Allocator,
-    path: []const u8,
-    page_lines: usize,
-    start_line: usize,
-    clear_screen: bool,
-    squeeze_blank: bool,
-    is_tty: bool,
-    has_more_files: bool,
-    any_error: *bool,
-) !bool {
-    // Open file
-    var fd: c_int = 0;
-    if (!std.mem.eql(u8, path, "-")) {
-        var path_z: [4097]u8 = undefined;
-        if (path.len >= path_z.len) {
-            writeStderr("zmore: path too long\n", .{});
-            any_error.* = true;
-            return true;
-        }
-        @memcpy(path_z[0..path.len], path);
-        path_z[path.len] = 0;
-
-        fd = open(@ptrCast(&path_z), O_RDONLY, 0);
-        if (fd < 0) {
-            writeStderr("zmore: cannot open '{s}'\n", .{path});
-            any_error.* = true;
-            return true;
-        }
-    }
-    defer {
-        if (fd != 0) _ = close(fd);
+    fn atEnd(s: *Source) bool {
+        return s.line(s.at.offset, 1) == null;
     }
 
-    // Read all lines
-    var lines: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer {
-        for (lines.items) |line| allocator.free(line);
-        lines.deinit(allocator);
+    /// Move over text that was shown or skipped.
+    fn pass(s: *Source, text: []const u8) void {
+        s.at.offset += text.len;
+        if (!std.mem.endsWith(u8, text, "\n")) return;
+        s.at.line += 1;
+        if (s.at.line == s.marks.items.len * apart) s.marks.append(gpa, s.at.offset) catch core.oom();
     }
 
-    var buf: [65536]u8 = undefined;
-    var line_buf: std.ArrayListUnmanaged(u8) = .empty;
-    defer line_buf.deinit(allocator);
-
-    var prev_blank = false;
-
-    while (true) {
-        const n = c_read(fd, &buf, buf.len);
-        if (n <= 0) break;
-
-        const data = buf[0..@intCast(n)];
-        for (data) |byte| {
-            if (byte == '\n') {
-                const is_blank = line_buf.items.len == 0;
-
-                // Squeeze blank lines
-                if (squeeze_blank and is_blank and prev_blank) {
-                    line_buf.clearRetainingCapacity();
-                    continue;
-                }
-                prev_blank = is_blank;
-
-                const line_copy = try allocator.dupe(u8, line_buf.items);
-                try lines.append(allocator, line_copy);
-                line_buf.clearRetainingCapacity();
-            } else {
-                try line_buf.append(allocator, byte);
-            }
-        }
+    fn skip(s: *Source, lines: u64) void {
+        const goal = s.at.line +| lines;
+        while (s.at.line < goal) s.pass(s.line(s.at.offset, 65536) orelse return);
     }
 
-    // Handle last line without newline
-    if (line_buf.items.len > 0) {
-        const line_copy = try allocator.dupe(u8, line_buf.items);
-        try lines.append(allocator, line_copy);
+    fn goTo(s: *Source, line_no: u64) void {
+        const k = @min(line_no / apart, s.marks.items.len - 1);
+        s.at = .{ .offset = s.marks.items[@intCast(k)], .line = k * apart };
+        s.skip(line_no - s.at.line);
     }
+};
 
-    // If not a tty, just output everything
-    if (!is_tty) {
-        var line_idx: usize = start_line;
-        while (line_idx < lines.items.len) : (line_idx += 1) {
-            writeStdoutRaw(lines.items[line_idx]);
-            writeStdout("\n", .{});
-        }
-        return true;
-    }
-
-    // Interactive paging.
-    // Use std.posix.tcgetattr/tcsetattr so the termios layout and the
-    // ICANON/ECHO flag bits are correct per-OS (the previous hand-rolled
-    // Linux-glibc extern struct + constants corrupted the stack and cleared
-    // the wrong bits on macOS/BSD, where struct termios is larger).
-    const tty_fd: posix.fd_t = 2; // Use stderr for tty input (stdin might be pipe)
-    var orig_termios: posix.termios = undefined;
-    var have_tty = false;
-    if (posix.tcgetattr(tty_fd)) |t| {
-        orig_termios = t;
-        have_tty = true;
-    } else |_| {}
-
-    if (have_tty) {
-        var raw = orig_termios;
-        raw.lflag.ICANON = false;
-        raw.lflag.ECHO = false;
-        posix.tcsetattr(tty_fd, .NOW, raw) catch {};
-    }
-
-    defer {
-        if (have_tty) {
-            posix.tcsetattr(tty_fd, .NOW, orig_termios) catch {};
-        }
-    }
-
-    if (clear_screen) {
-        writeStdoutRaw(CLEAR_SCREEN);
-    }
-
-    var line_idx: usize = start_line;
-    var lines_shown: usize = 0;
-
-    while (line_idx < lines.items.len) {
-        // Display lines
-        while (lines_shown < page_lines and line_idx < lines.items.len) {
-            writeStdoutRaw(lines.items[line_idx]);
-            writeStdout("\n", .{});
-            line_idx += 1;
-            lines_shown += 1;
-        }
-
-        // Check if we're at end
-        if (line_idx >= lines.items.len) {
-            if (has_more_files) {
-                // Show prompt for next file
-                const pct: usize = 100;
-                writeStdout("{s}--More--({d}%) [Next file]{s}", .{ REVERSE_VIDEO, pct, NORMAL_VIDEO });
-
-                var key_buf: [1]u8 = undefined;
-                _ = c_read(tty_fd, &key_buf, 1);
-                writeStdoutRaw(CLEAR_LINE);
-
-                if (key_buf[0] == 'q' or key_buf[0] == 'Q') {
-                    return false;
-                }
-            }
-            break;
-        }
-
-        // Show prompt
-        const pct = (line_idx * 100) / lines.items.len;
-        writeStdout("{s}--More--({d}%){s}", .{ REVERSE_VIDEO, pct, NORMAL_VIDEO });
-
-        // Wait for key
-        var key_buf: [1]u8 = undefined;
-        _ = c_read(tty_fd, &key_buf, 1);
-
-        // Clear the prompt
-        writeStdoutRaw(CLEAR_LINE);
-
-        switch (key_buf[0]) {
-            ' ' => {
-                // Next page
-                lines_shown = 0;
-                if (clear_screen) {
-                    writeStdoutRaw(CLEAR_SCREEN);
-                }
+/// One line of the screen. False at the end of the file.
+fn row(s: *Source) bool {
+    const text = s.line(s.at.offset, 65536) orelse return false;
+    if (over) out.write(erase());
+    const empty = text[0] == '\n';
+    var col: usize = 0;
+    var i: usize = 0;
+    // Where the text not yet written starts.
+    var from: usize = 0;
+    while (i < text.len) {
+        const c = text[i];
+        if (c == '\n') break;
+        var len: usize = 1;
+        var wide: usize = 0;
+        if (c >= 0x20 and c < 0x7f) {
+            wide = 1;
+        } else if (c >= 0x80) {
+            wide = 1;
+            if (core.utf8) if (core.text.decode(text[i..])) |x| {
+                len = x.len;
+                wide = core.text.width.of(x.cp);
+            };
+        } else switch (c) {
+            '\t' => wide = 8 - col % 8,
+            '\r' => col = 0,
+            8 => col -|= 1,
+            0x1b => len = sequence(text[i..]),
+            0x0c => if (stop_at_feed) {
+                out.write(text[from..i]);
+                out.write("^L");
+                from = i + 1;
+                col += 2;
+                paused = true;
             },
-            '\n', '\r' => {
-                // Next line
-                lines_shown = page_lines - 1;
-            },
-            'b', 'B' => {
-                // Back one page
-                if (line_idx > page_lines * 2) {
-                    line_idx -= page_lines * 2;
-                } else {
-                    line_idx = 0;
-                }
-                lines_shown = 0;
-                if (clear_screen) {
-                    writeStdoutRaw(CLEAR_SCREEN);
-                }
-            },
-            'q', 'Q' => {
-                return false;
-            },
-            '/' => {
-                // Search forward (simplified - just skip to next match)
-                writeStdout("/", .{});
-                // For now, just continue
-                lines_shown = 0;
-            },
-            'h', 'H', '?' => {
-                // Help
-                writeStdout("\n", .{});
-                writeStdout("Commands:\n", .{});
-                writeStdout("  SPACE     - next page\n", .{});
-                writeStdout("  ENTER     - next line\n", .{});
-                writeStdout("  b         - back one page\n", .{});
-                writeStdout("  q         - quit\n", .{});
-                writeStdout("  h         - this help\n", .{});
-                writeStdout("\nPress any key to continue...", .{});
-                _ = c_read(tty_fd, &key_buf, 1);
-                lines_shown = 0;
-                if (clear_screen) {
-                    writeStdoutRaw(CLEAR_SCREEN);
-                }
-            },
-            else => {
-                // Unknown key - show next page
-                lines_shown = 0;
-            },
+            else => {},
         }
+        if (fold and col + wide > size.cols and col > 0) break;
+        col += wide;
+        i += len;
     }
-
+    out.write(text[from..i]);
+    out.byte('\n');
+    // A line that just fits ends here, not in an empty line below.
+    if (i < text.len and text[i] == '\n') i += 1;
+    s.pass(text[0..i]);
+    if (squeeze and empty) while (s.line(s.at.offset, 1)) |t| {
+        if (t[0] != '\n') break;
+        s.pass(t[0..1]);
+    };
     return true;
 }
 
-fn printHelp() void {
-    writeStdout(
-        \\Usage: zmore [OPTION]... [FILE]...
-        \\View FILE(s) one screenful at a time.
-        \\
-        \\With no FILE, or when FILE is -, read standard input.
-        \\
-        \\Options:
-        \\  -c, --clean      do not scroll, clear screen before display
-        \\  -s, --squeeze    squeeze multiple blank lines into one
-        \\  -n, --lines=N    use N lines per screenful
-        \\  -NUM             same as --lines=NUM
-        \\  +NUM             start at line NUM
-        \\      --help       display this help and exit
-        \\      --version    output version information and exit
-        \\
-        \\Interactive commands:
-        \\  SPACE    display next page
-        \\  ENTER    display next line
-        \\  b        go back one page
-        \\  q        quit
-        \\  h        show help
-        \\
-        \\Examples:
-        \\  zmore file.txt           View file with paging
-        \\  zmore -c file.txt        Clear screen before each page
-        \\  zmore -s file.txt        Squeeze blank lines
-        \\  zmore +100 file.txt      Start at line 100
-        \\  cat file | zmore         Page piped input
-        \\
-    , .{});
+/// Bytes of the control sequence at the start of `s`, which takes no room.
+fn sequence(s: []const u8) usize {
+    if (s.len < 2 or s[1] != '[') return 1;
+    for (s[2..], 2..) |c, i| {
+        if (c >= 0x40 and c < 0x7f) return i + 1;
+        if (c < 0x20 or c >= 0x7f) break;
+    }
+    return 1;
 }
+
+var paused = false;
+/// Where the page on the screen starts.
+var top: Place = .{};
+
+/// Show `n` lines. False when the file has ended.
+fn show(s: *Source, n: usize) bool {
+    paused = false;
+    top = s.at;
+    var left = n;
+    while (left > 0 and !paused) : (left -= 1) {
+        if (!row(s)) return false;
+        if (out.failed()) return false;
+    }
+    if (over and smart) out.write("\x1b[J");
+    return !s.atEnd();
+}
+
+/// Start a page at the top of the screen, for the options that want this.
+fn fresh(n: usize) void {
+    if (n < page or !smart) return;
+    if (clean) out.write("\x1b[H\x1b[2J") else if (over) out.write("\x1b[H");
+}
+
+/// Copy everything when there is no terminal to stop at.
+fn copyAll() u8 {
+    for (items) |item| {
+        var s = Source.open(item.name) orelse continue;
+        defer s.close();
+        if (items.len > 1 and !item.implicit) header(item.name);
+        while (s.line(s.at.offset, 1) != null) {
+            // All that is in memory, not just that line.
+            const have = s.data.items[@intCast(s.at.offset - s.base)..];
+            out.write(have);
+            s.at.offset += have.len;
+            if (s.length == null) {
+                s.data.clearRetainingCapacity();
+                s.base = s.at.offset;
+            }
+            if (out.failed()) return 1;
+        }
+    }
+    return @intFromBool(failed);
+}
+
+fn header(name: []const u8) void {
+    out.print("::::::::::::::\n{s}\n::::::::::::::\n", .{name});
+}
+
+// ── One file after the other ────────────────────────────────────────────────
+
+/// What a command leads to.
+const Next = union(enum) {
+    lines: usize,
+    file: usize,
+    quit,
+};
+
+fn pageAll(starts: [2]?[]const u8) void {
+    var i: usize = 0;
+    var first = true;
+    while (i < items.len) {
+        const item = items[i];
+        var s = Source.open(item.name) orelse {
+            first = false;
+            i += 1;
+            continue;
+        };
+        defer s.close();
+        // Nothing on standard input is no reason to stop and ask.
+        if (item.implicit and items.len > 1 and s.atEnd()) {
+            i += 1;
+            continue;
+        }
+        current = i;
+        saved = .{};
+        top = .{};
+        var n: usize = page;
+        if (first) {
+            first = false;
+            if (starts[0]) |x| s.skip((number(x) orelse 1) -| 1);
+            if (starts[1]) |x| if (compile(x)) |_| {
+                _ = search(&s, 1);
+            } else |_| {};
+        } else switch (ask(&s, .file)) {
+            .lines => |x| n = x,
+            .file => |x| {
+                i = x;
+                continue;
+            },
+            .quit => return,
+        }
+        fresh(n);
+        if (items.len > 1 and !item.implicit) {
+            header(item.name);
+            n = @min(n, @max(size.rows, 4) - 4);
+        }
+        i = while (show(&s, n)) switch (ask(&s, .more)) {
+            .lines => |x| {
+                n = x;
+                fresh(n);
+            },
+            .file => |x| break x,
+            .quit => return,
+        } else i + 1;
+        if (out.failed()) return;
+        if (stay and i == items.len) {
+            var c = ask(&s, .end);
+            while (c == .lines and !s.atEnd()) {
+                fresh(c.lines);
+                _ = show(&s, c.lines);
+                c = ask(&s, .end);
+            }
+            switch (c) {
+                .file => |x| i = x,
+                else => return,
+            }
+        }
+    }
+}
+
+// ── The prompt ──────────────────────────────────────────────────────────────
+
+var current: usize = 0;
+/// Where the last search started.
+var saved: Place = .{};
+var pattern: ?core.regex.Regex = null;
+var last: struct { key: u8 = 0, count: ?usize = null } = .{};
+var last_shell: []const u8 = "";
+/// Bytes of the prompt on the screen, for terminals that cannot erase to the end.
+var prompt_len: usize = 0;
+
+fn erase() []const u8 {
+    if (smart) return "\r\x1b[K";
+    const n = @min(prompt_len, blanks.len - 2);
+    prompt_len = 0;
+    return if (n == 0) "\r" else blanks[blanks.len - 2 - n ..];
+}
+/// Enough blanks for a prompt between two returns, written from the second one on.
+const blanks = "\r" ++ @as([254]u8, @splat(' ')) ++ "\r";
+
+const What = enum { more, file, end };
+
+fn prompt(s: *Source, what: What) void {
+    var b: [600]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&b);
+    if (smart) w.writeAll("\x1b[7m") catch {};
+    w.writeAll("--More--") catch {};
+    switch (what) {
+        .file => w.print("(Next file: {s})", .{items[current].name[0..@min(items[current].name.len, 400)]}) catch {},
+        .end => w.writeAll("(END)") catch {},
+        .more => if (s.length) |n| if (n > 0)
+            w.print("({d}%)", .{@min(@as(u128, s.at.offset) * 100 / n, 100)}) catch {},
+    }
+    if (hint) w.writeAll("[Press space to continue, 'q' to quit.]") catch {};
+    if (smart) w.writeAll("\x1b[27m") catch {};
+    out.write(w.buffered());
+    prompt_len = w.end;
+}
+
+/// Replace the prompt with a message, which stays until the next key.
+fn say(comptime fmt: []const u8, args: anytype) void {
+    out.write(erase());
+    const before = out.position();
+    if (smart) out.write("\x1b[7m");
+    out.print(fmt, args);
+    if (smart) out.write("\x1b[27m");
+    prompt_len = @intCast(out.position() - before);
+}
+
+fn tell(comptime fmt: []const u8, args: anytype) void {
+    out.write(erase());
+    const before = out.position();
+    out.print(fmt, args);
+    prompt_len = @intCast(out.position() - before);
+}
+
+/// Ask for commands until one shows something.
+fn ask(s: *Source, what: What) Next {
+    look();
+    prompt(s, what);
+    while (true) {
+        var count: ?usize = null;
+        const key = while (true) {
+            const c = getKey() orelse return .quit;
+            if (c < '0' or c > '9') break c;
+            count = (count orelse 0) *| 10 +| (c - '0');
+        };
+        if (count == 0) count = null;
+        if (key == '.') {
+            if (last.key == 0) out.byte(7) else if (command(s, what, last.key, last.count, true)) |n| return n;
+        } else {
+            last = .{ .key = key, .count = count };
+            if (command(s, what, key, count, false)) |n| return n;
+        }
+        if (out.failed()) return .quit;
+    }
+}
+
+fn command(s: *Source, what: What, key: u8, count: ?usize, again: bool) ?Next {
+    const k = count orelse 1;
+    switch (key) {
+        ' ', 'z' => {
+            if (key == 'z') page = count orelse page;
+            out.write(erase());
+            return .{ .lines = count orelse page };
+        },
+        '\r', '\n' => {
+            page = count orelse page;
+            out.write(erase());
+            return .{ .lines = k };
+        },
+        'd', 4 => {
+            scroll = count orelse scroll;
+            out.write(erase());
+            return .{ .lines = scroll };
+        },
+        's', 'f', 6 => {
+            const n = if (key == 's') k else k *| page;
+            out.write(erase());
+            if (!clean and !over) out.print("\n...skipping {d} line{s}\n", .{ n, if (n == 1) "" else "s" });
+            s.skip(n);
+            return .{ .lines = page };
+        },
+        'b', 2 => {
+            out.write(erase());
+            if (!clean and !over) out.print("...back {d} page{s}\n", .{ k, if (k == 1) "" else "s" });
+            s.goTo(s.at.line -| (k +| 1) *| page -| 1);
+            return .{ .lines = page };
+        },
+        '\'' => {
+            out.write(erase());
+            if (!clean and !over) out.write("\n***Back***\n\n");
+            s.at = saved;
+            return .{ .lines = page };
+        },
+        0x0c => {
+            if (smart) out.write("\x1b[H\x1b[2J");
+            s.at = top;
+            return .{ .lines = page };
+        },
+        '=' => tell("{d}", .{s.at.line}),
+        '/' => {
+            if (!again) {
+                const text = getLine('/') orelse {
+                    out.write(erase());
+                    prompt(s, what);
+                    return null;
+                };
+                compile(text) catch return null;
+            } else if (pattern == null) return null;
+            if (search(s, k)) return .{ .lines = @max(page, 2) - 1 };
+        },
+        'n' => {
+            if (pattern == null) {
+                say("No previous regular expression", .{});
+                return null;
+            }
+            tell("/", .{});
+            if (search(s, k)) return .{ .lines = @max(page, 2) - 1 };
+        },
+        ':' => switch (getKey() orelse return .quit) {
+            'f' => if (s.fd == 0) tell("[Not a file] line {d}", .{s.at.line}) else tell("\"{s}\" line {d}", .{ s.name, s.at.line }),
+            'n' => {
+                const to = if (current + 1 == items.len) items.len else @min(current +| k, items.len - 1);
+                return jump(to, "");
+            },
+            'p' => return jump(current -| k, "back "),
+            'q', 'Q' => return quit(),
+            '!' => shell(s, what),
+            else => {},
+        },
+        '!' => shell(s, what),
+        'v' => edit(s, what),
+        'h', '?' => {
+            out.write(erase());
+            out.write(keys);
+            prompt(s, what);
+        },
+        'q', 'Q' => return quit(),
+        else => {
+            // Not worth repeating.
+            last = .{};
+            if (hint) say("[Press 'h' for instructions.]", .{});
+        },
+    }
+    return null;
+}
+
+fn quit() Next {
+    out.write(erase());
+    return .quit;
+}
+
+fn jump(to: usize, comptime way: []const u8) Next {
+    out.write(erase());
+    if (to < items.len) out.print("\n...Skipping \n...Skipping " ++ way ++ "to file {s}\n\n", .{items[to].name});
+    return .{ .file = to };
+}
+
+fn compile(text: []const u8) !void {
+    const mem = gpa.dupe(u8, text) catch core.oom();
+    pattern = core.regex.Regex.compile(gpa, mem, .{ .utf8 = core.utf8 }) catch |e| {
+        say("Invalid regular expression: {s}", .{core.regex.message(e)});
+        return e;
+    };
+}
+
+/// Go to two lines before the k-th line that matches, or say that there is none and
+/// stay.
+fn search(s: *Source, k: usize) bool {
+    const start = s.at;
+    var before = [3]Place{ start, start, start };
+    var left = k;
+    var n: u64 = 0;
+    while (s.line(s.at.offset, 1 << 28)) |text| {
+        before = .{ before[1], before[2], s.at };
+        n += 1;
+        const matched = pattern.?.matches(std.mem.trimEnd(u8, text, "\n"));
+        s.pass(text);
+        if (!matched) continue;
+        left -= 1;
+        if (left > 0) continue;
+        s.at = before[0];
+        saved = start;
+        if (n > 3 and !clean and !over) out.write("\n...skipping\n") else out.write(erase());
+        return true;
+    }
+    s.at = start;
+    say("Pattern not found", .{});
+    return false;
+}
+
+// ── Other programs ──────────────────────────────────────────────────────────
+
+fn shell(s: *Source, what: What) void {
+    const typed = getLine('!') orelse {
+        out.write(erase());
+        prompt(s, what);
+        return;
+    };
+    var text: std.ArrayListUnmanaged(u8) = .empty;
+    var i: usize = 0;
+    while (i < typed.len) : (i += 1) {
+        const c = typed[i];
+        const next = if (i + 1 < typed.len) typed[i + 1] else 0;
+        const add: []const u8 = if (c == '\\' and (next == '%' or next == '!')) blk: {
+            i += 1;
+            break :blk typed[i..][0..1];
+        } else if (c == '%' and s.fd != 0) quoted(s.name) else if (c == '!') last_shell else typed[i..][0..1];
+        text.appendSlice(gpa, add) catch core.oom();
+    }
+    last_shell = text.items;
+    out.byte('\n');
+    spawn(&.{ core.getenv("SHELL") orelse "/bin/sh", "-c", last_shell });
+    prompt(s, what);
+}
+
+/// A file name as one word of a shell command.
+fn quoted(name: []const u8) []const u8 {
+    for (name) |c| if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, "/._-+,:=@", c) == null) break else {} else return name;
+    var b: std.ArrayListUnmanaged(u8) = .empty;
+    b.append(core.arena, '\'') catch core.oom();
+    for (name) |c| b.appendSlice(core.arena, if (c == '\'') "'\\''" else &.{c}) catch core.oom();
+    b.append(core.arena, '\'') catch core.oom();
+    return b.items;
+}
+
+fn edit(s: *Source, what: What) void {
+    if (s.fd == 0) {
+        out.byte(7);
+        return;
+    }
+    const editor = core.getenv("VISUAL") orelse core.getenv("EDITOR") orelse "vi";
+    const half = (@max(size.rows, 2)) / 2;
+    const line = @max(s.at.line -| half, 1);
+    out.write(erase());
+    // The variable can hold options as well, so a shell takes it apart.
+    spawn(&.{
+        "/bin/sh",                                                           "-c",
+        std.mem.concat(core.arena, u8, &.{ editor, " \"$@\"" }) catch core.oom(), "sh",
+        std.fmt.allocPrint(core.arena, "+{d}", .{line}) catch core.oom(),    s.name,
+    });
+    prompt(s, what);
+}
+
+/// Run a program with the terminal as it was before.
+fn spawn(args: []const []const u8) void {
+    out.flush();
+    host.setTerminal(tty, &before_us, true) catch {};
+    if (sys.fork()) |pid| {
+        if (pid == 0) {
+            sys.dup2(tty, 0) catch sys.exit(126);
+            const e = core.proc.exec(args, core.environ);
+            core.fail(e, "cannot run {s}", .{args[0]});
+            sys.exit(core.proc.execStatus(e));
+        }
+        inline for (stopping) |g| sys.onSignal(core.proc.sig(g), .ignore) catch {};
+        _ = sys.wait(pid, .{}, false) catch {};
+    } else |e| core.fail(e, "cannot fork", .{});
+    signals();
+    host.setTerminal(tty, &ours, true) catch {};
+    out.write("------------------------\n");
+}
+
+// ── The terminal ────────────────────────────────────────────────────────────
+
+/// Where keys come from.
+var tty: sys.fd_t = 2;
+var before_us: host.Terminal = .{};
+var ours: host.Terminal = .{};
+var waiting = false;
+
+const icanon: u32 = if (sys.is_linux) 2 else 0x100;
+const echo: u32 = 8;
+const min_index = if (sys.is_linux) 6 else 16;
+const time_index = if (sys.is_linux) 5 else 17;
+
+const stopping = .{ "INT", "QUIT", "TSTP" };
+
+/// Prepare the terminal for single keys. False if there is none to read them from.
+fn terminalStart() bool {
+    tty = sys.open("/dev/tty", .{ .mode = .rw }) catch 2;
+    before_us = host.getTerminal(tty) catch return false;
+    const term = core.getenv("TERM") orelse "dumb";
+    smart = !std.mem.eql(u8, term, "dumb") and term.len > 0;
+    ours = before_us;
+    ours.local &= ~(icanon | echo);
+    ours.cc[min_index] = 1;
+    ours.cc[time_index] = 0;
+    signals();
+    host.setTerminal(tty, &ours, true) catch return false;
+    return true;
+}
+
+fn terminalEnd() void {
+    out.flush();
+    host.setTerminal(tty, &before_us, true) catch {};
+}
+
+fn look() void {
+    if (sys.winsize(1)) |x| {
+        if (x.rows > 0) size.rows = x.rows;
+        if (x.cols > 0) size.cols = x.cols;
+    }
+}
+
+fn signals() void {
+    sys.onSignal(core.proc.sig("INT"), .{ .call = &onEnd }) catch {};
+    sys.onSignal(core.proc.sig("TERM"), .{ .call = &onEnd }) catch {};
+    sys.onSignal(core.proc.sig("HUP"), .{ .call = &onEnd }) catch {};
+    sys.onSignal(core.proc.sig("QUIT"), .{ .call = &onQuit }) catch {};
+    sys.onSignal(core.proc.sig("TSTP"), .{ .call = &onStop }) catch {};
+    sys.onSignal(core.proc.sig("CONT"), .{ .call = &onContinue }) catch {};
+}
+
+// The handlers use system calls only: no buffer or memory that may be half changed.
+
+fn onEnd(sig: c_int) callconv(.c) void {
+    sys.writeAll(1, if (smart) "\r\x1b[K" else "\n") catch {};
+    host.setTerminal(tty, &before_us, false) catch {};
+    sys.exit(if (sig == core.proc.sig("INT")) 0 else @intCast(128 + sig));
+}
+
+fn onQuit(_: c_int) callconv(.c) void {
+    if (waiting) sys.writeAll(1, "[Use q or Q to quit]") catch {};
+}
+
+/// Give the terminal back, then stop as the signal wants once this returns.
+fn onStop(sig: c_int) callconv(.c) void {
+    host.setTerminal(tty, &before_us, false) catch {};
+    sys.onSignal(@intCast(sig), .default) catch {};
+    sys.kill(sys.getpid(), @intCast(sig)) catch {};
+}
+
+fn onContinue(_: c_int) callconv(.c) void {
+    sys.onSignal(core.proc.sig("TSTP"), .{ .call = &onStop }) catch {};
+    host.setTerminal(tty, &ours, false) catch {};
+    if (waiting) sys.writeAll(1, "--More--") catch {};
+}
+
+/// The next key, or null when there will be none.
+fn getKey() ?u8 {
+    out.flush();
+    var b: [1]u8 = undefined;
+    waiting = true;
+    defer waiting = false;
+    const n = sys.read(tty, &b) catch return null;
+    return if (n == 1) b[0] else null;
+}
+
+/// A line typed after `mark` in the place of the prompt. Null if it was given up.
+fn getLine(comptime mark: u8) ?[]const u8 {
+    tell(&.{mark}, .{});
+    var b: std.ArrayListUnmanaged(u8) = .empty;
+    while (true) {
+        const c = getKey() orelse return null;
+        if (c == '\r' or c == '\n') return b.items;
+        if (c == before_us.cc[erase_index] or c == 8 or c == 0x7f) {
+            if (b.items.len == 0) return null;
+            // A whole character.
+            var n = b.items.len - 1;
+            while (core.utf8 and n > 0 and b.items[n] & 0xc0 == 0x80) n -= 1;
+            b.items.len = n;
+        } else if (c == before_us.cc[kill_index]) {
+            b.items.len = 0;
+        } else if (c >= 0x20 or c == '\t') {
+            b.append(gpa, c) catch core.oom();
+            out.byte(c);
+            prompt_len += 1;
+            continue;
+        } else continue;
+        tell(&.{mark}, .{});
+        out.write(b.items);
+        prompt_len += b.items.len;
+    }
+}
+const erase_index = if (sys.is_linux) 2 else 3;
+const kill_index = if (sys.is_linux) 3 else 5;

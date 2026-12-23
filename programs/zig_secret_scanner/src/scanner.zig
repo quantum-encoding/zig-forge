@@ -14,6 +14,8 @@ const Severity = patterns.Severity;
 pub const Match = struct {
     text: []const u8,
     column: usize,
+    /// Where to go on looking.
+    end: usize = 0,
 };
 
 /// A detected secret finding
@@ -41,13 +43,12 @@ pub const Config = struct {
     include_extensions: ?[]const []const u8 = null,
     /// File extensions to skip
     exclude_extensions: []const []const u8 = &.{
-        ".png", ".jpg", ".jpeg", ".gif", ".ico", ".svg", ".webp",
-        ".pdf", ".doc", ".docx", ".xls", ".xlsx",
-        ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar",
-        ".exe", ".dll", ".so", ".dylib", ".bin", ".o", ".a",
-        ".wasm", ".pyc", ".class",
-        ".mp3", ".mp4", ".avi", ".mov", ".mkv", ".wav", ".flac",
-        ".ttf", ".otf", ".woff", ".woff2", ".eot",
+        ".png",   ".jpg",   ".jpeg", ".gif",  ".ico",   ".svg",  ".webp",
+        ".pdf",   ".doc",   ".docx", ".xls",  ".xlsx",  ".zip",  ".tar",
+        ".gz",    ".bz2",   ".xz",   ".7z",   ".rar",   ".exe",  ".dll",
+        ".so",    ".dylib", ".bin",  ".o",    ".a",     ".wasm", ".pyc",
+        ".class", ".mp3",   ".mp4",  ".avi",  ".mov",   ".mkv",  ".wav",
+        ".flac",  ".ttf",   ".otf",  ".woff", ".woff2", ".eot",
     },
     /// Directories to skip
     exclude_dirs: []const []const u8 = &.{
@@ -198,9 +199,9 @@ pub const Scanner = struct {
             if (!pattern.enabled) continue;
             if (!self.severityMeetsThreshold(pattern.severity)) continue;
 
-            const match = self.matchPattern(line, pattern);
-            if (match) |m| {
-                // Validate the match
+            var from: usize = 0;
+            while (nextMatch(line, pattern, from)) |m| {
+                from = m.end;
                 if (!self.validateMatch(m.text, pattern)) continue;
 
                 // Check entropy if required
@@ -217,82 +218,25 @@ pub const Scanner = struct {
         }
     }
 
+    /// The first match in a line.
     fn matchPattern(self: *Self, line: []const u8, pattern: Pattern) ?Match {
         _ = self;
-
-        switch (pattern.pattern_type) {
-            .prefix => {
-                if (pattern.prefix) |pfx| {
-                    if (std.mem.indexOf(u8, line, pfx)) |pos| {
-                        // Extract the token starting from prefix
-                        var end = pos + pfx.len;
-                        while (end < line.len and isTokenChar(line[end])) {
-                            end += 1;
-                        }
-                        const token = line[pos..end];
-                        if (token.len >= pattern.min_length and token.len <= pattern.max_length) {
-                            return .{ .text = token, .column = pos + 1 };
-                        }
-                    }
-                }
-            },
-            .keyword => {
-                if (pattern.keywords) |keywords| {
-                    for (keywords) |kw| {
-                        if (std.mem.indexOf(u8, line, kw)) |pos| {
-                            // Try to extract the secret value
-                            if (entropy.extractSecret(line, pos, kw.len)) |secret| {
-                                return .{ .text = secret, .column = pos + 1 };
-                            }
-                        }
-                    }
-                }
-            },
-            .pem_block => {
-                if (pattern.prefix) |pfx| {
-                    if (std.mem.indexOf(u8, line, pfx)) |pos| {
-                        // PEM blocks span multiple lines, just flag the header
-                        return .{ .text = pfx, .column = pos + 1 };
-                    }
-                }
-            },
-            .entropy => {
-                // For entropy-only patterns, scan for high-entropy segments
-                var i: usize = 0;
-                while (i < line.len) {
-                    // Skip non-token characters
-                    while (i < line.len and !isTokenChar(line[i])) : (i += 1) {}
-                    if (i >= line.len) break;
-
-                    // Find token end
-                    const start = i;
-                    while (i < line.len and isTokenChar(line[i])) : (i += 1) {}
-                    const token = line[start..i];
-
-                    // Check length and entropy
-                    if (token.len >= pattern.min_length and token.len <= pattern.max_length) {
-                        const ent = entropy.calculate(token);
-                        if (ent >= (pattern.min_entropy orelse 0.7)) {
-                            return .{ .text = token, .column = start + 1 };
-                        }
-                    }
-                }
-            },
-            .regex_like => {
-                // Simple regex-like pattern matching
-                if (pattern.prefix) |regex_pattern| {
-                    return matchRegexLike(line, regex_pattern);
-                }
-            },
-        }
-        return null;
+        return nextMatch(line, pattern, 0);
     }
 
     fn validateMatch(self: *Self, text: []const u8, pattern: Pattern) bool {
         _ = self;
 
+        // Of a private key only the first line is looked at, which says enough.
+        if (pattern.pattern_type == .pem_block) return true;
+
         // Check length
         if (text.len < pattern.min_length or text.len > pattern.max_length) return false;
+        if (pattern.min_digits > 0) {
+            var digits: usize = 0;
+            for (text) |c| digits += @intFromBool(std.ascii.isDigit(c));
+            if (digits < pattern.min_digits) return false;
+        }
 
         // Check charset if specified
         if (pattern.charset) |cs| {
@@ -347,8 +291,10 @@ pub const Scanner = struct {
         const visible = self.config.redact_visible_chars;
 
         if (secret.len <= visible * 2) {
-            // Too short to redact meaningfully
-            return try self.allocator.dupe(u8, secret);
+            // Both ends would show all of it.
+            const short = try self.allocator.dupe(u8, secret);
+            @memset(short[@min(2, short.len)..], '*');
+            return short;
         }
 
         var result = try self.allocator.alloc(u8, secret.len);
@@ -429,6 +375,89 @@ pub const Scanner = struct {
         return count;
     }
 };
+
+/// The next match at or after `from`. What starts like a secret and is not one, being
+/// too short perhaps, does not hide a real one further on in the line.
+fn nextMatch(line: []const u8, pattern: Pattern, from: usize) ?Match {
+    var at = from;
+    switch (pattern.pattern_type) {
+        .prefix => {
+            const pfx = pattern.prefix orelse return null;
+            while (std.mem.indexOfPos(u8, line, at, pfx)) |pos| {
+                var end = pos + pfx.len;
+                while (end < line.len and isTokenChar(line[end])) end += 1;
+                at = end;
+                if (pattern.whole_word and pos > 0 and isWordChar(line[pos - 1])) continue;
+                if (end - pos < pattern.min_length or end - pos > pattern.max_length) continue;
+                return .{ .text = line[pos..end], .column = pos + 1, .end = end };
+            }
+        },
+        .numbered => {
+            // Digits, then the prefix, then the rest, as in 123456789:AA...
+            const pfx = pattern.prefix orelse return null;
+            while (std.mem.indexOfPos(u8, line, at, pfx)) |pos| {
+                var start = pos;
+                while (start > from and std.ascii.isDigit(line[start - 1])) start -= 1;
+                var end = pos + pfx.len;
+                while (end < line.len and (std.ascii.isAlphanumeric(line[end]) or line[end] == '-' or line[end] == '_')) end += 1;
+                at = end;
+                if (pos - start < 8 or pos - start > 10) continue;
+                if (start > 0 and isWordChar(line[start - 1])) continue;
+                if (end - start < pattern.min_length or end - start > pattern.max_length) continue;
+                return .{ .text = line[start..end], .column = start + 1, .end = end };
+            }
+        },
+        .url_password => {
+            const pfx = pattern.prefix orelse return null;
+            while (std.mem.indexOfPos(u8, line, at, pfx)) |pos| {
+                var end = pos + pfx.len;
+                while (end < line.len and line[end] > ' ' and std.mem.indexOfScalar(u8, "\"'`<>\\,;", line[end]) == null) end += 1;
+                at = end;
+                const rest = line[pos + pfx.len .. end];
+                const host = std.mem.lastIndexOfScalar(u8, rest, '@') orelse continue;
+                const colon = std.mem.indexOfScalar(u8, rest[0..host], ':') orelse continue;
+                const password = rest[colon + 1 .. host];
+                // A variable or a word in brackets stands for a password that is elsewhere.
+                if (password.len == 0 or std.mem.indexOfAny(u8, password, "${}*[]") != null) continue;
+                return .{ .text = line[pos..end], .column = pos + 1, .end = end };
+            }
+        },
+        .keyword => {
+            const keywords = pattern.keywords orelse return null;
+            var best: ?Match = null;
+            for (keywords) |kw| {
+                const pos = std.mem.indexOfPos(u8, line, at, kw) orelse continue;
+                const secret = entropy.extractSecret(line, pos, kw.len) orelse continue;
+                if (best == null or pos + 1 < best.?.column) best = .{ .text = secret, .column = pos + 1, .end = pos + kw.len };
+            }
+            return best;
+        },
+        .pem_block => {
+            const pfx = pattern.prefix orelse return null;
+            const pos = std.mem.indexOfPos(u8, line, at, pfx) orelse return null;
+            return .{ .text = pfx, .column = pos + 1, .end = pos + pfx.len };
+        },
+        .entropy => {
+            while (at < line.len) {
+                while (at < line.len and !isTokenChar(line[at])) at += 1;
+                const start = at;
+                while (at < line.len and isTokenChar(line[at])) at += 1;
+                const token = line[start..at];
+                if (token.len < pattern.min_length or token.len > pattern.max_length) continue;
+                if (entropy.calculate(token) < pattern.min_entropy orelse 0.7) continue;
+                return .{ .text = token, .column = start + 1, .end = at };
+            }
+        },
+        .regex_like => if (from == 0) if (pattern.prefix) |r| if (matchRegexLike(line, r)) |m| {
+            return .{ .text = m.text, .column = m.column, .end = line.len };
+        },
+    }
+    return null;
+}
+
+fn isWordChar(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_';
+}
 
 /// Simple regex-like pattern matcher supporting:
 /// - Character classes: [A-Za-z0-9], [a-f0-9], etc.
@@ -783,9 +812,7 @@ test "Database URL detection" {
     var scanner = Scanner.init(allocator, .{}, undefined);
     defer scanner.deinit();
 
-    // Database URL - the token extraction stops at @ since it's not a token char
-    // So we test with a URL that will be properly extracted
-    const line = "DB_URL = postgres://db_value_here_longer_than_20_chars";
+    const line = "DB_URL = postgres://user:" ++ "not-a-real-one" ++ "@db.example/name";
     const pattern = patterns.database_patterns[0]; // postgres-url
 
     if (scanner.matchPattern(line, pattern)) |match| {
@@ -846,6 +873,14 @@ test "Redaction correctness" {
     }
 }
 
+test "a short secret is masked too" {
+    var scanner = Scanner.init(std.testing.allocator, .{}, undefined);
+    defer scanner.deinit();
+    const r = try scanner.redactSecret("hunter2");
+    defer std.testing.allocator.free(r);
+    try std.testing.expectEqualStrings("hu*****", r);
+}
+
 test "Regex-like character class matching" {
     const allocator = std.testing.allocator;
     var scanner = Scanner.init(allocator, .{}, undefined);
@@ -896,4 +931,81 @@ test "Severity threshold filtering" {
     // Medium should not pass
     try std.testing.expect(!scanner.severityMeetsThreshold(.medium));
     try std.testing.expect(!scanner.severityMeetsThreshold(.low));
+}
+
+/// Count what a scanner with the built-in patterns finds in a line, by pattern.
+fn testFind(line: []const u8, id: []const u8) !usize {
+    var s = Scanner.init(std.testing.allocator, .{ .min_severity = .info }, undefined);
+    defer s.deinit();
+    try s.scanLine("test", line, 1);
+    var n: usize = 0;
+    for (s.findings.items) |f| n += @intFromBool(std.mem.eql(u8, f.pattern_id, id));
+    return n;
+}
+
+test "a made-up secret of every kind is found by a whole scan" {
+    // The bodies are made here, so that nothing in this file looks like a secret.
+    const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const mixed = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    const hex = "0123456789abcdef";
+    const kinds = [_]struct { []const u8, []const u8, usize, []const u8, []const u8 }{
+        .{ "qai-key", "qai_k_name_", 32, hex, "" },                                 .{ "xai-key", "xai-", 80, mixed, "" },
+        .{ "openai-project-key", "sk-proj-", 100, mixed, "" },                      .{ "openai-service-key", "sk-svcacct-", 80, mixed, "" },
+        .{ "openai-admin-key", "sk-admin-", 80, mixed, "" },                        .{ "openrouter-key", "sk-or-v1-", 64, hex, "" },
+        .{ "deepseek-key", "sk-", 32, hex, "" },                                    .{ "groq-key", "gsk_", 52, mixed, "" },
+        .{ "meshy-key", "msy_", 36, mixed, "" },                                    .{ "elevenlabs-key", "sk_", 48, hex, "" },
+        .{ "alpaca-key-paper", "PK", 18, upper, "" },                               .{ "alpaca-key-live", "AK", 18, upper, "" },
+        .{ "alpaca-key-paper", "PK", 24, upper, "" },                               .{ "alpaca-secret", "APCA_API_SECRET_KEY=", 40, mixed, "" },
+        .{ "telegram-bot-token", "123456789:AA", 33, mixed, "" },                   .{ "slack-bot-token", "xoxb-", 40, mixed, "" },
+        .{ "slack-app-token", "xapp-1-", 60, mixed, "" },                           .{ "slack-refresh-token", "xoxe-", 60, mixed, "" },
+        .{ "slack-webhook", "https://hooks.slack.com/services/T", 50, upper, "" },  .{ "google-oauth-secret", "GOCSPX-", 28, mixed, "" },
+        .{ "google-access-token", "ya29.", 100, mixed, "" },                        .{ "google-refresh-token", "1//0", 60, mixed, "" },
+        .{ "google-api-key", "AIza", 35, mixed, "" },                               .{ "stripe-webhook-secret", "whsec_", 32, mixed, "" },
+        .{ "stripe-live-secret", "sk_live_", 24, mixed, "" },                       .{ "aws-session-key", "ASIA", 16, upper, "" },
+        .{ "aws-access-key", "AKIA", 16, upper, "" },                               .{ "alibaba-key", "LTAI", 20, mixed, "" },
+        .{ "resend-key", "re_", 32, mixed, "" },                                    .{ "tavily-key", "tvly-", 32, mixed, "" },
+        .{ "crates-token", "cio", 32, mixed, "" },                                  .{ "github-pat", "ghp_", 36, mixed, "" },
+        .{ "anthropic-api-key", "sk-ant-api03-", 95, mixed, "" },                   .{ "postgres-url", "postgres://user:", 16, mixed, "@db.example/name" },
+        .{ "redis-url", "redis://:", 16, mixed, "@db.example" },                    .{ "private-key", "-----BEGIN " ++ "PRIVATE KEY-----", 0, "", "" },
+        .{ "rsa-private-key", "-----BEGIN RSA " ++ "PRIVATE KEY-----", 0, "", "" }, .{ "openssh-private-key", "-----BEGIN OPENSSH " ++ "PRIVATE KEY-----", 0, "", "" },
+    };
+    var prng: std.Random.DefaultPrng = .init(21);
+    var b: [512]u8 = undefined;
+    for (kinds) |k| {
+        for ([_][2][]const u8{ .{ "", "" }, .{ "key = \"", "\"," }, .{ "a: ", " # b" } }) |around| {
+            var w: std.Io.Writer = .fixed(&b);
+            try w.writeAll(around[0]);
+            try w.writeAll(k[1]);
+            // Two digits at least, as chance could leave out all of them.
+            for (0..k[2]) |i| try w.writeByte(if (i == 5 or i == 9) '7' else k[3][prng.random().uintLessThan(usize, k[3].len)]);
+            try w.writeAll(k[4]);
+            try w.writeAll(around[1]);
+            const n = try testFind(w.buffered(), k[0]);
+            if (n != 1) {
+                std.debug.print("{s}: found {d} times after {s}\n", .{ k[0], n, around[0] });
+                return error.TestUnexpectedResult;
+            }
+        }
+    }
+}
+
+test "a false start does not hide a secret behind it, nor one secret another" {
+    var b: [256]u8 = undefined;
+    const body = "Zx9Lm4Rt8Vb3Nq6Wy1Hs5Jd2Fg7Kc0Pz4";
+    const one = try std.fmt.bufPrint(&b, "ghp_ is the start; ghp_{s}aBcD, ghp_{s}eFgH", .{ body, body });
+    try std.testing.expectEqual(2, try testFind(one, "github-pat"));
+}
+
+test "what is no secret" {
+    for ([_][2][]const u8{
+        .{ "postgres-url", "postgres://user:${PASSWORD}@db.example/name" },
+        .{ "postgres-url", "postgres://db.example:5432/name" },
+        .{ "alpaca-key-paper", "PKABCDEFGHIJKLMNOPQR" },
+        .{ "alpaca-key-paper", "THEPK12345678901234567" },
+        .{ "telegram-bot-token", "at 12:AA is the address of the host in question" },
+        .{ "deepseek-key", "sk-learn is a library, and task-0123456789abcdef0123456789abcdef a job" },
+        .{ "qai-key", "qai_chat_completion_request_handler_function" },
+        .{ "elevenlabs-key", "sk_buff_data_t and task_0123456789abcdef0123456789abcdef0123456789abcdef" },
+        .{ "private-key", "-----BEGIN PUBLIC KEY-----" },
+    }) |x| try std.testing.expectEqual(0, try testFind(x[1], x[0]));
 }

@@ -35,3 +35,8 @@ $T 5 -- echo x
 $T 5 echo -n x
 $T -p .2 sleep 5
 $T inf true
+# standard streams closed: nothing meant for one may land in a file
+printf 'q1\n' > in1; $T 5 tee q2 < in1 >&-; cat q1 q2 2>/dev/null
+printf 'q1\n' > in1; $T 5 tee q2 < in1 2>&-; cat q1 q2 2>/dev/null
+printf 'q1\n' > in1; $T 5 tee q2 <&- >&- 2>&-; cat q1 q2 2>/dev/null
+printf 'q1\n' > in1; $T 5 tee q2 <&-; cat q1 q2 2>/dev/null

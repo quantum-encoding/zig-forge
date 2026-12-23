@@ -20,6 +20,7 @@ const help =
     \\  -E, --extended-regexp     PATTERNS are extended regular expressions
     \\  -F, --fixed-strings       PATTERNS are plain text
     \\  -G, --basic-regexp        PATTERNS are basic regular expressions (default)
+    \\  -P, --perl-regexp         PATTERNS is one regular expression as in Perl
     \\  -e, --regexp=PATTERNS     use PATTERNS; may be given several times
     \\  -f, --file=FILE           take PATTERNS from FILE
     \\  -i, --ignore-case         ignore case; --no-ignore-case undoes this
@@ -175,6 +176,8 @@ var selected_any = false;
 /// back-reference.
 var joined: ?Regex = null;
 var single: std.ArrayListUnmanaged(Regex) = .empty;
+/// The pattern of -P.
+var perl_pattern: ?core.perl.Perl = null;
 
 const Glob = struct { text: []const u8, include: bool };
 var globs: std.ArrayListUnmanaged(Glob) = .empty;
@@ -343,8 +346,13 @@ fn run(args: []const []const u8) u8 {
         put(&patterns, files[0]);
         files = files[1..];
     }
-    if (perl) core.die(trouble, "Perl-compatible regular expressions (-P) are not supported", .{});
-    compile(patterns.items, syntax orelse .basic, icase, wrap);
+    if (perl) {
+        if (std.mem.indexOfScalar(u8, patterns.items, '\n') != null) core.die(trouble, "the -P option only supports a single pattern", .{});
+        if (!no_patterns) perl_pattern = core.perl.Perl.compile(core.arena, patterns.items, .{ .icase = icase, .utf8 = core.utf8, .wrap = wrap }) catch |e| switch (e) {
+            error.Bad => core.die(trouble, "{s}", .{core.perl.problem}),
+            error.OutOfMemory => core.oom(),
+        };
+    } else compile(patterns.items, syntax orelse .basic, icase, wrap);
     // Nothing can be selected: do not even open the files.
     if ((most == 0 or (no_patterns and !invert)) and out_mode != .without) return 1;
 
@@ -355,6 +363,10 @@ fn run(args: []const []const u8) u8 {
         if (std.mem.eql(u8, f, "-")) standardInput() else operand(f);
         if (core.out.failed()) break;
     }
+    if (perl_pattern) |*r| if (r.gave_up) {
+        core.warn("exceeded the limit on backtracking; matching lines may be missing", .{});
+        failed = true;
+    };
     for (single.items) |*r| if (r.gave_up) {
         core.warn("a back-reference needed too many steps; matching lines may be missing", .{});
         failed = true;
@@ -369,6 +381,7 @@ fn run(args: []const []const u8) u8 {
 var unseen = false;
 
 fn nullDevice() bool {
+    if (!sys.isOpen(1)) return false;
     const a = sys.fstat(1) catch return false;
     if (a.kind() != sys.S.IFCHR) return false;
     const b = sys.stat("/dev/null") catch return false;
@@ -467,6 +480,15 @@ fn checkClass(s: []const u8) void {
 /// The first line of `text` from `from` on that matches, where `from` is the start
 /// of a line. `text` holds whole lines, without the end of the last one.
 fn nextMatch(text: []const u8, from: usize) ?Line {
+    if (perl_pattern) |*r| {
+        var at = from;
+        while (at <= text.len) {
+            const l = lineAt(text, at);
+            if (r.search(text[l.start..l.end], 0) != null) return l;
+            at = l.end + 1;
+        }
+        return null;
+    }
     var best: ?Line = null;
     if (joined) |*r| {
         var at = from;
@@ -513,6 +535,7 @@ fn lineAt(text: []const u8, at: usize) Line {
 
 /// The leftmost longest match in a line, from `from` on.
 fn matchIn(line: []const u8, from: usize) ?regex.Span {
+    if (perl_pattern) |*r| return r.search(line, from);
     var best: ?regex.Span = null;
     var caps: [1]?regex.Span = undefined;
     if (joined) |*r| if (r.search(line, from, &caps)) {

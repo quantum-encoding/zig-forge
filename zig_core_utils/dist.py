@@ -92,7 +92,11 @@ def main():
             out[t] = (info, err)
             print(f"{t:12} {'ok' if info else 'FAILED'}", flush=True)
     git = lambda *x: subprocess.run(["git", *x], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-    commit = git("rev-parse", "HEAD") + ("-modified" if git("status", "--porcelain", ".") else "")
+    try:
+        commit = git("rev-parse", "HEAD")
+        commit = commit + ("-modified" if git("status", "--porcelain", ".") else "") if commit else "unknown"
+    except FileNotFoundError:
+        commit = "unknown"  # no git here, as when built from an archive
     ver = subprocess.run([a.zig, "version"], capture_output=True, text=True).stdout.strip()
     with open(os.path.join(a.out, "MANIFEST"), "w") as f:
         f.write(f"# commit {commit}\n# zig {ver}\n# target {a.arch}-linux-musl\n# optimize {a.optimize}\n")

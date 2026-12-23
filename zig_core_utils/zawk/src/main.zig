@@ -1,3063 +1,2282 @@
-//! zawk - High-performance AWK implementation
-//!
-//! Compatible with common AWK operations:
-//! - Field splitting: $0, $1, $2, ... $NF
-//! - Built-in variables: NF, NR, NR, FS, OFS, ORS, FILENAME
-//! - Pattern-action rules: pattern { action }
-//! - BEGIN/END blocks
-//! - print statement
-//! - Basic expressions and comparisons
-//! - -F fs: set field separator
-//! - -v var=val: set variable
-//!
-//! Implements a useful subset of AWK for common text processing tasks.
+//! zawk - run programs in the awk language, after POSIX and GNU awk.
 
 const std = @import("std");
-const posix = std.posix;
-const libc = std.c;
+const core = @import("core");
+const parse = @import("parse.zig");
+const values = @import("value.zig");
+const sys = core.sys;
+const regex = core.regex;
+const float = core.text.float;
+const Expr = parse.Expr;
+const Stmt = parse.Stmt;
+const Value = values.Value;
+const Str = values.Str;
+const Array = values.Array;
+const gpa = values.gpa;
 
-const MAX_FIELDS = 256;
-const MAX_LINE = 65536;
-const BUFFER_SIZE = 64 * 1024;
+pub const std_options = core.std_options;
 
-// Associative array type for AWK arrays
-const AwkArray = struct {
-    data: std.StringHashMapUnmanaged(Value),
+const help =
+    \\Usage: zawk [OPTION]... 'PROGRAM' [FILE | VAR=VALUE]...
+    \\  or:  zawk [OPTION]... -f PROGRAMFILE [FILE | VAR=VALUE]...
+    \\Run an awk program on each line of the FILEs, or of standard input.
+    \\
+    \\  -f, --file=PROGRAMFILE        read the program from a file; may be repeated
+    \\  -F, --field-separator=FS      separate fields by FS, a regular expression
+    \\  -v, --assign=VAR=VALUE        set a variable before the program starts
+    \\  -e, --source=PROGRAM          program text; may be mixed with -f
+    \\  -S, --sandbox                 no system(), no redirection, no input but the FILEs
+    \\      --help                    display this help and exit
+    \\  -V, --version                 output version information and exit
+    \\
+    \\Example: zawk -F: '{ print $1 }' /etc/passwd
+    \\
+;
 
-    fn init() AwkArray {
-        return .{ .data = .empty };
-    }
+const fatal_status = 2;
 
-    fn get(self: *const AwkArray, key: []const u8) Value {
-        return self.data.get(key) orelse .uninitialized;
-    }
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zawk", help, run);
+}
 
-    fn put(self: *AwkArray, allocator: std.mem.Allocator, key: []const u8, value: Value) !void {
-        // Duplicate the key if it's not already in the map
-        const owned_key = if (self.data.contains(key)) key else try allocator.dupe(u8, key);
-        try self.data.put(allocator, owned_key, value);
-    }
-
-    fn delete(self: *AwkArray, key: []const u8) void {
-        _ = self.data.remove(key);
-    }
-
-    fn contains(self: *const AwkArray, key: []const u8) bool {
-        return self.data.contains(key);
-    }
-
-    fn count(self: *const AwkArray) usize {
-        return self.data.count();
-    }
-
-    fn deinit(self: *AwkArray, allocator: std.mem.Allocator) void {
-        self.data.deinit(allocator);
-    }
+const O = enum { file, separator, assign, source, sandbox, ignored, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .file, .s = 'f', .l = "file", .arg = .required },
+    .{ .id = .separator, .s = 'F', .l = "field-separator", .arg = .required },
+    .{ .id = .assign, .s = 'v', .l = "assign", .arg = .required },
+    .{ .id = .source, .s = 'e', .l = "source", .arg = .required },
+    .{ .id = .sandbox, .s = 'S', .l = "sandbox" },
+    // GNU's switches for what is always on here, or without effect.
+    .{ .id = .ignored, .s = 'P', .l = "posix" },
+    .{ .id = .ignored, .s = 'r', .l = "re-interval" },
+    .{ .id = .ignored, .s = 'c', .l = "traditional" },
+    .{ .id = .ignored, .s = 'b', .l = "characters-as-bytes" },
+    .{ .id = .ignored, .s = 'O', .l = "optimize" },
+    .{ .id = .ignored, .s = 't', .l = "lint-old" },
+    .{ .id = .help, .s = 'h', .l = "help" },
+    .{ .id = .version, .s = 'V', .l = "version" },
 };
 
-const Value = union(enum) {
-    string: []const u8,
-    number: f64,
-    array: *AwkArray,
-    uninitialized,
+// ── Variables ───────────────────────────────────────────────────────────────
 
-    fn asString(self: Value, allocator: std.mem.Allocator) ![]const u8 {
-        return switch (self) {
-            .string => |s| s,
-            .number => |n| {
-                if (n == @trunc(n) and @abs(n) < 1e15) {
-                    var buf: [32]u8 = undefined;
-                    const len = formatInt(&buf, clampI64(n));
-                    return try allocator.dupe(u8, buf[0..len]);
-                } else {
-                    // AWK default OFMT/CONVFMT is "%.6g".
-                    var buf: [512]u8 = undefined;
-                    const s = formatFloatC(&buf, 'g', n, 6);
-                    return try allocator.dupe(u8, s);
-                }
-            },
-            .array => "", // Arrays can't be converted to string
-            .uninitialized => "",
-        };
-    }
+/// Variables with a meaning of their own come first, in this order.
+const Special = enum(u32) { NF, NR, FNR, FS, OFS, ORS, RS, SUBSEP, CONVFMT, OFMT, RSTART, RLENGTH, FILENAME, RT, IGNORECASE, FIELDWIDTHS, FPAT, ARGIND, ERRNO, ARGC, ARGV, ENVIRON, PROCINFO };
+const special_count = std.enums.values(Special).len;
 
-    fn asNumber(self: Value) f64 {
-        return switch (self) {
-            .string => |s| parseNumber(s),
-            .number => |n| n,
-            .array => 0, // Arrays are 0 in numeric context
-            .uninitialized => 0,
-        };
-    }
+var prog: parse.Program = .{};
+var scalars: []Value = &.{};
+var tables: []Array = &.{};
 
-    fn asBool(self: Value) bool {
-        return switch (self) {
-            .string => |s| s.len > 0,
-            .number => |n| n != 0,
-            .array => |a| a.count() > 0,
-            .uninitialized => false,
-        };
-    }
+const Slot = union(enum) {
+    scalar: Value,
+    /// The caller's.
+    array: *Array,
+    /// Made for this call.
+    own: *Array,
 };
+/// Slots of the function being run.
+var slots: []Slot = &.{};
+var result: Value = .{};
+var sandbox = false;
+var stack_base: usize = 0;
+/// What a program may use of the stack, which is 8 MB on most systems.
+const stack_limit = 6 << 20;
 
-// AWK numeric-string conversion: parse the longest numeric prefix of `s`,
-// including an optional exponent (e/E). Anchored to POSIX awk / std strtod
-// semantics. Uses std.fmt.parseFloat on the scanned prefix so 1e30, .5e-2,
-// etc. are honored instead of silently truncated.
-fn isIdentChar(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
+/// Ways out of an expression, as next and exit work inside functions too.
+const Leave = error{ Next, NextFile, Exit };
+const Flow = enum { on, break_, continue_, return_ };
+
+var exit_status: u8 = 0;
+
+fn at(s: Special) *Value {
+    return &scalars[@intFromEnum(s)];
 }
 
-fn parseNumber(s: []const u8) f64 {
-    if (s.len == 0) return 0;
-    var i: usize = 0;
-
-    // Skip leading whitespace
-    while (i < s.len and (s[i] == ' ' or s[i] == '\t')) i += 1;
-    const start = i;
-
-    // Optional sign
-    if (i < s.len and (s[i] == '-' or s[i] == '+')) i += 1;
-
-    var saw_digit = false;
-    // Integer part
-    while (i < s.len and s[i] >= '0' and s[i] <= '9') : (i += 1) saw_digit = true;
-    // Decimal part
-    if (i < s.len and s[i] == '.') {
-        i += 1;
-        while (i < s.len and s[i] >= '0' and s[i] <= '9') : (i += 1) saw_digit = true;
-    }
-    if (!saw_digit) return 0;
-    // Exponent part
-    if (i < s.len and (s[i] == 'e' or s[i] == 'E')) {
-        var j = i + 1;
-        if (j < s.len and (s[j] == '+' or s[j] == '-')) j += 1;
-        if (j < s.len and s[j] >= '0' and s[j] <= '9') {
-            while (j < s.len and s[j] >= '0' and s[j] <= '9') j += 1;
-            i = j;
-        }
-    }
-
-    const token = s[start..i];
-    return std.fmt.parseFloat(f64, token) catch 0;
+fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
+    core.warn("fatal: " ++ fmt, args);
+    core.exit(fatal_status);
 }
 
-// Clamp an f64 to the i64 range before @intFromFloat to avoid UB/panic on
-// out-of-range or non-finite values.
-fn clampI64(v: f64) i64 {
-    if (std.math.isNan(v)) return 0;
-    if (v >= 9.223372036854775e18) return std.math.maxInt(i64);
-    if (v <= -9.223372036854775e18) return std.math.minInt(i64);
-    return @intFromFloat(v);
+fn setText(s: Special, t: []const u8) void {
+    const v = at(s);
+    v.drop();
+    v.* = .text(t);
 }
 
-fn clampU64(v: f64) u64 {
-    if (std.math.isNan(v) or v <= 0) return 0;
-    if (v >= 1.8446744073709552e19) return std.math.maxInt(u64);
-    return @intFromFloat(v);
+fn setNumber(s: Special, n: f64) void {
+    const v = at(s);
+    v.drop();
+    v.* = .num(n);
 }
 
-fn formatInt(buf: []u8, val: i64) usize {
-    // Compute magnitude in u64 so i64_min negation cannot overflow.
-    const negative = val < 0;
-    var n: u64 = if (negative) @as(u64, @intCast(-(val + 1))) + 1 else @intCast(val);
-    var i: usize = buf.len;
-
-    if (n == 0) {
-        // Callers slice buf[0..len]; write to buf[0], not buf[buf.len-1],
-        // otherwise every integer 0 is rendered from an uninitialized byte.
-        buf[0] = '0';
-        return 1;
+/// A special variable's text. Valid until it changes; numbers are converted for good.
+fn textOf(s: Special) []const u8 {
+    const v = at(s);
+    if (v.s == null) {
+        const t = string(v.*);
+        v.s = t;
+        v.kind = .string;
     }
-
-    while (n > 0) {
-        i -= 1;
-        buf[i] = @intCast('0' + @as(u8, @intCast(n % 10)));
-        n /= 10;
-    }
-
-    if (negative) {
-        i -= 1;
-        buf[i] = '-';
-    }
-
-    const len = buf.len - i;
-    std.mem.copyForwards(u8, buf[0..len], buf[i..]);
-    return len;
+    return v.s.?.bytes();
 }
 
-// Format a float with C printf semantics for %f, %e, %g. `buf` must be at
-// least 512 bytes. Returns the formatted slice. Anchored to /usr/bin/awk
-// (libc printf) behavior; verified in gnu_parity_test.zig.
-fn formatFloatC(buf: []u8, spec: u8, val: f64, precision: usize) []const u8 {
-    const float = std.fmt.float;
-    if (std.math.isNan(val)) return if (spec == 'E' or spec == 'G' or spec == 'F') "NAN" else "nan";
-    if (std.math.isInf(val)) {
-        const neg = val < 0;
-        const s: []const u8 = if (spec == 'E' or spec == 'G' or spec == 'F') "INF" else "inf";
-        if (neg) {
-            buf[0] = '-';
-            @memcpy(buf[1 .. 1 + s.len], s);
-            return buf[0 .. 1 + s.len];
-        }
-        return s;
-    }
+fn table(v: parse.Var) *Array {
+    if (!v.local) return &tables[v.i];
+    return switch (slots[v.i]) {
+        .array, .own => |a| a,
+        .scalar => fatal("attempt to use a scalar parameter as an array", .{}),
+    };
+}
 
-    switch (spec) {
-        'f', 'F' => {
-            return float.render(buf, val, .{ .mode = .decimal, .precision = precision }) catch buf[0..0];
+/// After a special variable was assigned to.
+fn changed(i: u32) void {
+    switch (@as(Special, @enumFromInt(i))) {
+        .NF => {
+            const n = values.toInt(at(.NF).number());
+            if (n < 0) fatal("NF set to negative value", .{});
+            if (n > 50_000_000) fatal("NF set to {d}, which is too many fields", .{n});
+            setFieldCount(@intCast(n));
         },
-        'e', 'E' => {
-            const raw = float.render(buf[256..], val, .{ .mode = .scientific, .precision = precision }) catch return buf[0..0];
-            return fixupExponent(buf[0..256], raw, spec == 'E');
-        },
-        else => {
-            // %g: precision is number of significant digits (0 -> 1).
-            var p = precision;
-            if (p == 0) p = 1;
-            // Determine decimal exponent via a scientific rendering.
-            var tmp: [64]u8 = undefined;
-            const sci = float.render(&tmp, val, .{ .mode = .scientific, .precision = p - 1 }) catch return buf[0..0];
-            const exp = parseSciExponent(sci);
-            var out: []const u8 = undefined;
-            if (exp < -4 or exp >= @as(i64, @intCast(p))) {
-                // Use %e style with precision p-1, then trim trailing zeros.
-                out = fixupExponent(buf[0..256], sci, spec == 'G');
-                out = trimGZeros(buf[0..256], out, true);
-            } else {
-                // Use %f style with precision p-1-exp.
-                const fprec: usize = @intCast(@max(0, @as(i64, @intCast(p)) - 1 - exp));
-                const dec = float.render(buf[256..], val, .{ .mode = .decimal, .precision = fprec }) catch return buf[0..0];
-                @memcpy(buf[0..dec.len], dec);
-                out = trimGZeros(buf[0..256], buf[0..dec.len], false);
-            }
-            return out;
-        },
-    }
-}
-
-// Convert Zig scientific "1.235e4" / "1e-5" to C printf "1.235e+04".
-fn fixupExponent(buf: []u8, raw: []const u8, upper: bool) []const u8 {
-    const eidx = std.mem.indexOfScalar(u8, raw, 'e') orelse std.mem.indexOfScalar(u8, raw, 'E') orelse return raw;
-    const mant = raw[0..eidx];
-    var rest = raw[eidx + 1 ..];
-    var sign: u8 = '+';
-    if (rest.len > 0 and (rest[0] == '+' or rest[0] == '-')) {
-        sign = rest[0];
-        rest = rest[1..];
-    }
-    var w: usize = 0;
-    @memcpy(buf[w .. w + mant.len], mant);
-    w += mant.len;
-    buf[w] = if (upper) 'E' else 'e';
-    w += 1;
-    buf[w] = sign;
-    w += 1;
-    // Exponent digits, minimum 2.
-    if (rest.len < 2) {
-        var pad: usize = 2 - rest.len;
-        while (pad > 0) : (pad -= 1) {
-            buf[w] = '0';
-            w += 1;
-        }
-    }
-    @memcpy(buf[w .. w + rest.len], rest);
-    w += rest.len;
-    return buf[0..w];
-}
-
-fn parseSciExponent(sci: []const u8) i64 {
-    const eidx = std.mem.indexOfScalar(u8, sci, 'e') orelse std.mem.indexOfScalar(u8, sci, 'E') orelse return 0;
-    const rest = sci[eidx + 1 ..];
-    return std.fmt.parseInt(i64, rest, 10) catch 0;
-}
-
-// Trim trailing zeros for %g. If `is_exp` the mantissa is before 'e'/'E'.
-// `scratch` must not alias `s`.
-fn trimGZeros(scratch: []u8, s: []const u8, is_exp: bool) []const u8 {
-    if (is_exp) {
-        const eidx = std.mem.indexOfScalar(u8, s, 'e') orelse std.mem.indexOfScalar(u8, s, 'E') orelse return s;
-        var mant = s[0..eidx];
-        const exp = s[eidx..];
-        if (std.mem.indexOfScalar(u8, mant, '.') != null) {
-            while (mant.len > 0 and mant[mant.len - 1] == '0') mant = mant[0 .. mant.len - 1];
-            if (mant.len > 0 and mant[mant.len - 1] == '.') mant = mant[0 .. mant.len - 1];
-        }
-        var w: usize = 0;
-        std.mem.copyForwards(u8, scratch[w .. w + mant.len], mant);
-        w += mant.len;
-        std.mem.copyForwards(u8, scratch[w .. w + exp.len], exp);
-        w += exp.len;
-        return scratch[0..w];
-    } else {
-        var out = s;
-        if (std.mem.indexOfScalar(u8, out, '.') != null) {
-            while (out.len > 0 and out[out.len - 1] == '0') out = out[0 .. out.len - 1];
-            if (out.len > 0 and out[out.len - 1] == '.') out = out[0 .. out.len - 1];
-        }
-        return out;
-    }
-}
-
-const ExprType = enum {
-    field,        // $N
-    variable,     // identifier
-    string_lit,   // "..."
-    number_lit,   // 123
-    regex,        // /pattern/
-    binop,        // a + b, a ~ /re/
-    unop,         // !a, -a
-    concat,       // string concatenation
-    call,         // function call
-    array_access, // array[key]
-    in_array,     // key in array
-};
-
-const BinOp = enum {
-    add, sub, mul, div, mod,
-    eq, ne, lt, le, gt, ge,
-    match, not_match,
-    and_op, or_op,
-};
-
-const Expr = struct {
-    expr_type: ExprType,
-    // For field: field_num for simple $N, or field_expr for computed $expr
-    // For variable: name
-    // For literals: value
-    // For binop: left, right, op
-    // For array_access: name (array name), left (index expression)
-    // For in_array: left (key expr), name (array name)
-    field_num: usize = 0, // Simple field like $1, $2 (0 means use field_expr)
-    field_expr: ?*Expr = null, // For computed fields like $(NF-1)
-    name: []const u8 = "",
-    str_val: []const u8 = "",
-    num_val: f64 = 0,
-    left: ?*Expr = null,
-    right: ?*Expr = null,
-    op: BinOp = .add,
-    args: []Expr = &[_]Expr{},
-};
-
-const ActionType = enum {
-    print,
-    print_expr,
-    printf_stmt,
-    assign,
-    field_assign, // $N = value  (condition holds the field lvalue expr)
-    array_assign, // array[key] = value
-    delete_stmt,  // delete array[key]
-    if_stmt,
-    while_stmt,
-    for_stmt,
-    for_in_stmt,  // for (key in array)
-    next,
-    exit,
-    expr_stmt,
-};
-
-const Action = struct {
-    action_type: ActionType,
-    exprs: []Expr = &[_]Expr{},
-    var_name: []const u8 = "",
-    body: []Action = &[_]Action{},
-    else_body: []Action = &[_]Action{},
-    condition: ?*Expr = null,
-    init_action: ?*Action = null,
-    incr_action: ?*Action = null,
-};
-
-const Rule = struct {
-    pattern: ?*Expr = null, // null means match all
-    is_begin: bool = false,
-    is_end: bool = false,
-    actions: []Action = &[_]Action{},
-};
-
-const AwkState = struct {
-    allocator: std.mem.Allocator,
-    variables: std.StringHashMapUnmanaged(Value),
-    arrays: std.StringHashMapUnmanaged(*AwkArray),
-    fields: [MAX_FIELDS][]const u8,
-    nf: usize = 0,
-    nr: usize = 0,
-    fnr: usize = 0,
-    fs: []const u8 = " ",
-    ofs: []const u8 = " ",
-    ors: []const u8 = "\n",
-    filename: []const u8 = "",
-    line: []const u8 = "",
-    output: *OutputBuffer,
-    should_next: bool = false,
-    exit_code: u8 = 0,
-    should_exit: bool = false,
-
-    fn init(allocator: std.mem.Allocator, output: *OutputBuffer) AwkState {
-        return .{
-            .allocator = allocator,
-            .variables = .empty,
-            .arrays = .empty,
-            .fields = undefined,
-            .output = output,
-        };
-    }
-
-    fn deinit(self: *AwkState) void {
-        // Free all arrays
-        var it = self.arrays.iterator();
-        while (it.next()) |entry| {
-            entry.value_ptr.*.deinit(self.allocator);
-            self.allocator.destroy(entry.value_ptr.*);
-        }
-        self.arrays.deinit(self.allocator);
-        self.variables.deinit(self.allocator);
-    }
-
-    fn getOrCreateArray(self: *AwkState, name: []const u8) !*AwkArray {
-        if (self.arrays.get(name)) |arr| {
-            return arr;
-        }
-        // Create new array
-        const arr = try self.allocator.create(AwkArray);
-        arr.* = AwkArray.init();
-        const owned_name = try self.allocator.dupe(u8, name);
-        try self.arrays.put(self.allocator, owned_name, arr);
-        return arr;
-    }
-
-    fn getArrayElement(self: *AwkState, array_name: []const u8, key: []const u8) Value {
-        if (self.arrays.get(array_name)) |arr| {
-            return arr.get(key);
-        }
-        return .uninitialized;
-    }
-
-    fn setArrayElement(self: *AwkState, array_name: []const u8, key: []const u8, value: Value) !void {
-        const arr = try self.getOrCreateArray(array_name);
-        try arr.put(self.allocator, key, value);
-    }
-
-    fn deleteArrayElement(self: *AwkState, array_name: []const u8, key: []const u8) void {
-        if (self.arrays.get(array_name)) |arr| {
-            arr.delete(key);
-        }
-    }
-
-    fn arrayContains(self: *AwkState, array_name: []const u8, key: []const u8) bool {
-        if (self.arrays.get(array_name)) |arr| {
-            return arr.contains(key);
-        }
-        return false;
-    }
-
-    fn setLine(self: *AwkState, line: []const u8) void {
-        self.line = line;
-        self.fields[0] = line;
-        self.nf = 0;
-
-        // Split fields
-        if (self.fs.len == 1 and self.fs[0] == ' ') {
-            // Default: split on runs of whitespace
-            var i: usize = 0;
-            while (i < line.len) {
-                // Skip whitespace
-                while (i < line.len and (line[i] == ' ' or line[i] == '\t')) i += 1;
-                if (i >= line.len) break;
-
-                const start = i;
-                while (i < line.len and line[i] != ' ' and line[i] != '\t') i += 1;
-
-                if (self.nf < MAX_FIELDS - 1) {
-                    self.nf += 1;
-                    self.fields[self.nf] = line[start..i];
-                }
-            }
-        } else if (self.fs.len == 1) {
-            // Single character separator
-            const sep = self.fs[0];
-            var start: usize = 0;
-            var i: usize = 0;
-            while (i <= line.len) {
-                if (i == line.len or line[i] == sep) {
-                    if (self.nf < MAX_FIELDS - 1) {
-                        self.nf += 1;
-                        self.fields[self.nf] = line[start..i];
-                    }
-                    start = i + 1;
-                }
-                i += 1;
-            }
-        } else {
-            // Multi-char separator or regex (simplified: literal match)
-            var start: usize = 0;
-            var i: usize = 0;
-            while (i + self.fs.len <= line.len) {
-                if (std.mem.eql(u8, line[i..][0..self.fs.len], self.fs)) {
-                    if (self.nf < MAX_FIELDS - 1) {
-                        self.nf += 1;
-                        self.fields[self.nf] = line[start..i];
-                    }
-                    start = i + self.fs.len;
-                    i = start;
-                } else {
-                    i += 1;
-                }
-            }
-            if (self.nf < MAX_FIELDS - 1) {
-                self.nf += 1;
-                self.fields[self.nf] = line[start..];
-            }
-        }
-    }
-
-    fn getField(self: *AwkState, n: usize) []const u8 {
-        if (n == 0) return self.line;
-        if (n > self.nf) return "";
-        return self.fields[n];
-    }
-
-    // Assign field N (1-based). Copies `value`, extends NF with empty fields if
-    // needed, then rebuilds $0 by joining fields with OFS (awk semantics). The
-    // stored field/$0 strings are heap-owned; the arena is freed at process
-    // exit like the rest of the interpreter's allocations.
-    fn setField(self: *AwkState, n: usize, value: []const u8) void {
-        if (n == 0) {
-            const owned = self.allocator.dupe(u8, value) catch return;
-            self.setLine(owned);
-            return;
-        }
-        if (n >= MAX_FIELDS) return;
-        // Snapshot existing field slices into owned copies so the rebuild does
-        // not alias the old $0 buffer we are about to replace.
-        var owned_fields: [MAX_FIELDS][]const u8 = undefined;
-        const old_nf = self.nf;
-        var k: usize = 1;
-        while (k <= old_nf and k < MAX_FIELDS) : (k += 1) {
-            owned_fields[k] = self.allocator.dupe(u8, self.fields[k]) catch "";
-        }
-        while (k < MAX_FIELDS) : (k += 1) owned_fields[k] = "";
-        owned_fields[n] = self.allocator.dupe(u8, value) catch return;
-        const new_nf = @max(old_nf, n);
-        // Rebuild $0.
-        var joined: std.ArrayListUnmanaged(u8) = .empty;
-        var f: usize = 1;
-        while (f <= new_nf) : (f += 1) {
-            if (f > 1) joined.appendSlice(self.allocator, self.ofs) catch {};
-            joined.appendSlice(self.allocator, owned_fields[f]) catch {};
-        }
-        self.line = joined.items;
-        self.fields[0] = self.line;
-        self.nf = new_nf;
-        f = 1;
-        while (f <= new_nf) : (f += 1) self.fields[f] = owned_fields[f];
-    }
-
-    fn getVariable(self: *AwkState, name: []const u8) Value {
-        // Built-in variables
-        if (std.mem.eql(u8, name, "NF")) return .{ .number = @floatFromInt(self.nf) };
-        if (std.mem.eql(u8, name, "NR")) return .{ .number = @floatFromInt(self.nr) };
-        if (std.mem.eql(u8, name, "FNR")) return .{ .number = @floatFromInt(self.fnr) };
-        if (std.mem.eql(u8, name, "FS")) return .{ .string = self.fs };
-        if (std.mem.eql(u8, name, "OFS")) return .{ .string = self.ofs };
-        if (std.mem.eql(u8, name, "ORS")) return .{ .string = self.ors };
-        if (std.mem.eql(u8, name, "FILENAME")) return .{ .string = self.filename };
-
-        return self.variables.get(name) orelse .uninitialized;
-    }
-
-    fn setVariable(self: *AwkState, name: []const u8, value: Value) !void {
-        // Handle special variables
-        if (std.mem.eql(u8, name, "FS")) {
-            if (value == .string) self.fs = value.string;
-            return;
-        }
-        if (std.mem.eql(u8, name, "OFS")) {
-            if (value == .string) self.ofs = value.string;
-            return;
-        }
-        if (std.mem.eql(u8, name, "ORS")) {
-            if (value == .string) self.ors = value.string;
-            return;
-        }
-
-        try self.variables.put(self.allocator, name, value);
-    }
-};
-
-const OutputBuffer = struct {
-    buf: [65536]u8 = undefined,
-    len: usize = 0,
-
-    fn write(self: *OutputBuffer, data: []const u8) void {
-        if (self.len + data.len > self.buf.len) {
-            self.flush();
-        }
-        if (data.len > self.buf.len) {
-            putStdout(data);
-            return;
-        }
-        @memcpy(self.buf[self.len..][0..data.len], data);
-        self.len += data.len;
-    }
-
-    fn flush(self: *OutputBuffer) void {
-        if (self.len > 0) {
-            putStdout(self.buf[0..self.len]);
-            self.len = 0;
-        }
-    }
-};
-
-// Simple expression parser
-const Parser = struct {
-    allocator: std.mem.Allocator,
-    src: []const u8,
-    pos: usize = 0,
-    rules: std.ArrayListUnmanaged(Rule),
-    exprs: std.ArrayListUnmanaged(Expr),
-    actions: std.ArrayListUnmanaged(Action),
-    reserved_exprs: usize = 0,
-    reserved_actions: usize = 0,
-    had_error: bool = false,
-
-    fn init(allocator: std.mem.Allocator, src: []const u8) Parser {
-        // The AST stores raw *Expr pointers and []Expr / []Action slices into
-        // these backing lists. If a list reallocated mid-parse every stored
-        // pointer/slice would dangle (the original segfault). We reserve a
-        // capacity that scales with the program size and is a proven upper
-        // bound on the number of appends: every append in the parser is tied
-        // to consuming at least one source byte (binary operators append at
-        // most 2 nodes per operator character), so appends <= ~2*src.len. The
-        // 8x/4x margins below guarantee no realloc for any real program, and
-        // parseProgram asserts the capacity never grew as a safety net.
-        const cap_e = src.len * 8 + 4096;
-        const cap_a = src.len * 4 + 1024;
-        var rules: std.ArrayListUnmanaged(Rule) = .empty;
-        rules.ensureTotalCapacity(allocator, src.len + 64) catch {};
-        var exprs: std.ArrayListUnmanaged(Expr) = .empty;
-        exprs.ensureTotalCapacity(allocator, cap_e) catch {};
-        var actions: std.ArrayListUnmanaged(Action) = .empty;
-        actions.ensureTotalCapacity(allocator, cap_a) catch {};
-
-        return .{
-            .allocator = allocator,
-            .src = src,
-            .rules = rules,
-            .exprs = exprs,
-            .actions = actions,
-            .reserved_exprs = exprs.capacity,
-            .reserved_actions = actions.capacity,
-        };
-    }
-
-    fn deinit(self: *Parser) void {
-        self.rules.deinit(self.allocator);
-        self.exprs.deinit(self.allocator);
-        self.actions.deinit(self.allocator);
-    }
-
-    fn skipWhitespace(self: *Parser) void {
-        while (self.pos < self.src.len) {
-            if (self.src[self.pos] == ' ' or self.src[self.pos] == '\t' or self.src[self.pos] == '\n') {
-                self.pos += 1;
-            } else if (self.src[self.pos] == '#') {
-                // Skip comment
-                while (self.pos < self.src.len and self.src[self.pos] != '\n') self.pos += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn peek(self: *Parser) ?u8 {
-        self.skipWhitespace();
-        if (self.pos >= self.src.len) return null;
-        return self.src[self.pos];
-    }
-
-    fn parseProgram(self: *Parser) ![]Rule {
-        while (self.peek() != null) {
-            const before = self.pos;
-            try self.parseRule();
-            // Progress guard: if a rule consumed nothing we would spin forever
-            // on malformed input. Flag an error and skip one byte to terminate.
-            if (self.pos == before) {
-                self.had_error = true;
-                self.pos += 1;
-            }
-        }
-        // Safety net: if any backing list grew past its reservation, a realloc
-        // moved the buffer and every stored pointer/slice is now dangling.
-        // Refuse to execute a corrupt AST.
-        if (self.exprs.capacity != self.reserved_exprs or self.actions.capacity != self.reserved_actions) {
-            return error.ProgramTooComplex;
-        }
-        return self.rules.items;
-    }
-
-    fn parseRule(self: *Parser) !void {
-        self.skipWhitespace();
-        if (self.pos >= self.src.len) return;
-
-        var rule = Rule{};
-
-        // Check for BEGIN/END
-        if (self.matchKeyword("BEGIN")) {
-            rule.is_begin = true;
-        } else if (self.matchKeyword("END")) {
-            rule.is_end = true;
-        } else if (self.peek() != '{') {
-            // Parse pattern
-            const pattern = try self.parseExpr();
-            try self.exprs.append(self.allocator, pattern);
-            rule.pattern = &self.exprs.items[self.exprs.items.len - 1];
-        }
-
-        self.skipWhitespace();
-
-        // Parse action block
-        if (self.peek() == '{') {
-            self.pos += 1;
-            const actions_start = self.actions.items.len;
-
-            while (self.peek() != '}' and self.peek() != null) {
-                const before = self.pos;
-                try self.parseAction();
-                if (self.pos == before) {
-                    self.had_error = true;
-                    self.pos += 1;
-                }
-            }
-
-            if (self.peek() == '}') self.pos += 1;
-            rule.actions = self.actions.items[actions_start..];
-        } else {
-            // Default action: print $0
-            try self.actions.append(self.allocator, .{ .action_type = .print });
-            rule.actions = self.actions.items[self.actions.items.len - 1 ..];
-        }
-
-        try self.rules.append(self.allocator, rule);
-    }
-
-    fn matchKeyword(self: *Parser, keyword: []const u8) bool {
-        self.skipWhitespace();
-        if (self.pos + keyword.len > self.src.len) return false;
-        if (!std.mem.eql(u8, self.src[self.pos..][0..keyword.len], keyword)) return false;
-        if (self.pos + keyword.len < self.src.len) {
-            const next = self.src[self.pos + keyword.len];
-            if ((next >= 'a' and next <= 'z') or (next >= 'A' and next <= 'Z') or
-                (next >= '0' and next <= '9') or next == '_')
-            {
-                return false;
-            }
-        }
-        self.pos += keyword.len;
-        return true;
-    }
-
-    fn parseAction(self: *Parser) !void {
-        self.skipWhitespace();
-        if (self.pos >= self.src.len) return;
-
-        // Skip semicolons and newlines
-        while (self.peek() == ';' or self.peek() == '\n') {
-            self.pos += 1;
-            self.skipWhitespace();
-        }
-
-        if (self.peek() == '}' or self.peek() == null) return;
-
-        if (self.matchKeyword("printf")) {
-            // printf format, args...
-            var action = Action{ .action_type = .printf_stmt };
-            self.skipWhitespace();
-            action.exprs = try self.parseArgList('}');
-            try self.actions.append(self.allocator, action);
-        } else if (self.matchKeyword("print")) {
-            var action = Action{ .action_type = .print_expr };
-            self.skipWhitespace();
-            if (self.peek() != ';' and self.peek() != '\n' and self.peek() != '}' and self.peek() != null) {
-                action.exprs = try self.parseArgList('}');
-            }
-            if (action.exprs.len == 0) {
-                action.action_type = .print;
-            }
-            try self.actions.append(self.allocator, action);
-        } else if (self.matchKeyword("delete")) {
-            // delete array[key]
-            self.skipWhitespace();
-            const expr = try self.parseExpr();
-            // expr should be array_access type
-            try self.exprs.append(self.allocator, expr);
-            try self.actions.append(self.allocator, .{
-                .action_type = .delete_stmt,
-                .exprs = self.exprs.items[self.exprs.items.len - 1 ..],
-            });
-        } else if (self.matchKeyword("for")) {
-            // for (key in array) or for (init; cond; incr)
-            self.skipWhitespace();
-            if (self.peek() == '(') {
-                self.pos += 1;
-                self.skipWhitespace();
-
-                // Parse first part - could be "key in array" or an init expression
-                const init_start = self.pos;
-                var is_for_in = false;
-                var key_var: []const u8 = "";
-
-                // Try to parse identifier
-                if (self.pos < self.src.len) {
-                    const fc = self.src[self.pos];
-                    if ((fc >= 'a' and fc <= 'z') or (fc >= 'A' and fc <= 'Z') or fc == '_') {
-                        const kstart = self.pos;
-                        while (self.pos < self.src.len) {
-                            const kch = self.src[self.pos];
-                            if ((kch >= 'a' and kch <= 'z') or (kch >= 'A' and kch <= 'Z') or
-                                (kch >= '0' and kch <= '9') or kch == '_')
-                            {
-                                self.pos += 1;
-                            } else break;
-                        }
-                        key_var = self.src[kstart..self.pos];
-                        self.skipWhitespace();
-
-                        if (self.matchKeyword("in")) {
-                            is_for_in = true;
-                        } else {
-                            // Not for-in, reset position
-                            self.pos = init_start;
-                        }
-                    }
-                }
-
-                if (is_for_in) {
-                    // for (key in array) { body }
-                    self.skipWhitespace();
-                    // Parse array name
-                    const arr_start = self.pos;
-                    while (self.pos < self.src.len) {
-                        const ach = self.src[self.pos];
-                        if ((ach >= 'a' and ach <= 'z') or (ach >= 'A' and ach <= 'Z') or
-                            (ach >= '0' and ach <= '9') or ach == '_')
-                        {
-                            self.pos += 1;
-                        } else break;
-                    }
-                    const arr_name = self.src[arr_start..self.pos];
-                    self.skipWhitespace();
-                    if (self.peek() == ')') self.pos += 1;
-                    self.skipWhitespace();
-
-                    // Parse body
-                    const body_start = self.actions.items.len;
-                    if (self.peek() == '{') {
-                        self.pos += 1;
-                        while (self.peek() != '}' and self.peek() != null) {
-                            const before = self.pos;
-                            try self.parseAction();
-                            if (self.pos == before) {
-                                self.had_error = true;
-                                self.pos += 1;
-                            }
-                        }
-                        if (self.peek() == '}') self.pos += 1;
-                    } else {
-                        try self.parseAction();
-                    }
-                    const body_end = self.actions.items.len;
-
-                    // Store array name expression
-                    const arr_expr_start = self.exprs.items.len;
-                    try self.exprs.append(self.allocator, .{ .expr_type = .variable, .name = arr_name });
-                    const arr_expr_end = self.exprs.items.len;
-
-                    // Ensure capacity before adding the for_in action to prevent reallocation
-                    try self.actions.ensureTotalCapacity(self.allocator, self.actions.items.len + 1);
-
-                    self.actions.appendAssumeCapacity(.{
-                        .action_type = .for_in_stmt,
-                        .var_name = key_var,
-                        .body = self.actions.items[body_start..body_end],
-                        .exprs = self.exprs.items[arr_expr_start..arr_expr_end],
-                    });
-                } else {
-                    // Regular for loop - skip for now (complex)
-                    // Just skip until closing )
-                    var paren_depth: usize = 1;
-                    while (paren_depth > 0 and self.pos < self.src.len) {
-                        if (self.src[self.pos] == '(') paren_depth += 1;
-                        if (self.src[self.pos] == ')') paren_depth -= 1;
-                        self.pos += 1;
-                    }
-                    self.skipWhitespace();
-                    // Skip body
-                    if (self.peek() == '{') {
-                        var brace_depth: usize = 1;
-                        self.pos += 1;
-                        while (brace_depth > 0 and self.pos < self.src.len) {
-                            if (self.src[self.pos] == '{') brace_depth += 1;
-                            if (self.src[self.pos] == '}') brace_depth -= 1;
-                            self.pos += 1;
-                        }
-                    }
-                }
-            }
-        } else if (self.matchKeyword("next")) {
-            try self.actions.append(self.allocator, .{ .action_type = .next });
-        } else if (self.matchKeyword("exit")) {
-            // exit [expr] — capture the optional status expression.
-            var action = Action{ .action_type = .exit };
-            self.skipWhitespace();
-            const p = self.peek();
-            if (p != null and p.? != ';' and p.? != '}' and p.? != '\n') {
-                const e = try self.parseExpr();
-                try self.exprs.append(self.allocator, e);
-                action.condition = &self.exprs.items[self.exprs.items.len - 1];
-            }
-            try self.actions.append(self.allocator, action);
-        } else if (self.peek() == '$') {
-            // Field assignment: $N = expr / $N op= expr / $N++ / $N--
-            const stmt_start = self.pos;
-            const lhs = try self.parsePrimary();
-            try self.exprs.append(self.allocator, lhs);
-            const lhs_ptr = &self.exprs.items[self.exprs.items.len - 1];
-            self.skipWhitespace();
-
-            var op: ?BinOp = null;
-            var is_assign = false;
-            var is_incr = false;
-            var is_decr = false;
-            if (self.pos + 1 < self.src.len and self.src[self.pos] == '+' and self.src[self.pos + 1] == '+') {
-                is_incr = true;
-            } else if (self.pos + 1 < self.src.len and self.src[self.pos] == '-' and self.src[self.pos + 1] == '-') {
-                is_decr = true;
-            } else if (self.pos + 1 < self.src.len and self.src[self.pos + 1] == '=' and
-                (self.src[self.pos] == '+' or self.src[self.pos] == '-' or self.src[self.pos] == '*' or self.src[self.pos] == '/'))
-            {
-                op = switch (self.src[self.pos]) {
-                    '+' => .add,
-                    '-' => .sub,
-                    '*' => .mul,
-                    else => .div,
-                };
-            } else if (self.pos < self.src.len and self.src[self.pos] == '=' and
-                (self.pos + 1 >= self.src.len or self.src[self.pos + 1] != '='))
-            {
-                is_assign = true;
-            }
-
-            if (is_assign) {
-                self.pos += 1;
-                const value_expr = try self.parseExpr();
-                try self.exprs.append(self.allocator, value_expr);
-                try self.actions.append(self.allocator, .{
-                    .action_type = .field_assign,
-                    .condition = lhs_ptr,
-                    .exprs = self.exprs.items[self.exprs.items.len - 1 ..],
-                });
-            } else if (op != null or is_incr or is_decr) {
-                if (is_incr or is_decr) self.pos += 2 else self.pos += 2;
-                const rhs_expr = if (is_incr or is_decr) blk: {
-                    break :blk Expr{ .expr_type = .number_lit, .num_val = 1 };
-                } else try self.parseExpr();
-                try self.exprs.append(self.allocator, rhs_expr);
-                const combined = Expr{
-                    .expr_type = .binop,
-                    .op = if (is_decr) .sub else if (is_incr) .add else op.?,
-                    .left = lhs_ptr,
-                    .right = &self.exprs.items[self.exprs.items.len - 1],
-                };
-                try self.exprs.append(self.allocator, combined);
-                try self.actions.append(self.allocator, .{
-                    .action_type = .field_assign,
-                    .condition = lhs_ptr,
-                    .exprs = self.exprs.items[self.exprs.items.len - 1 ..],
-                });
-            } else {
-                // Not an assignment — parse the whole thing as an expression.
-                self.pos = stmt_start;
-                const expr = try self.parseExpr();
-                try self.exprs.append(self.allocator, expr);
-                try self.actions.append(self.allocator, .{
-                    .action_type = .expr_stmt,
-                    .exprs = self.exprs.items[self.exprs.items.len - 1 ..],
-                });
-            }
-        } else {
-            // Check for identifier followed by assignment, array access, or compound assignment
-            self.skipWhitespace();
-            const start_pos = self.pos;
-
-            // Try to parse simple identifier for potential assignment
-            var var_name: []const u8 = "";
-            var is_array_assign = false;
-            var array_index_expr: ?Expr = null;
-
-            if (self.pos < self.src.len) {
-                const c = self.src[self.pos];
-                if ((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_') {
-                    const name_start = self.pos;
-                    while (self.pos < self.src.len) {
-                        const ch = self.src[self.pos];
-                        if ((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or
-                            (ch >= '0' and ch <= '9') or ch == '_')
-                        {
-                            self.pos += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    var_name = self.src[name_start..self.pos];
-
-                    // Check for array subscript
-                    self.skipWhitespace();
-                    if (self.peek() == '[') {
-                        self.pos += 1;
-                        array_index_expr = try self.parseExpr();
-                        self.skipWhitespace();
-                        if (self.peek() == ']') self.pos += 1;
-                        is_array_assign = true;
-                    }
-                }
-            }
-
-            self.skipWhitespace();
-
-            // Check for ++, --, compound assignment (+=, -=, *=, /=) or simple assignment
-            var compound_op: ?BinOp = null;
-            var is_simple_assign = false;
-            var is_increment = false;
-            var is_decrement = false;
-
-            if (var_name.len > 0 and self.pos < self.src.len) {
-                // Check for ++ or --
-                if (self.pos + 1 < self.src.len) {
-                    if (self.src[self.pos] == '+' and self.src[self.pos + 1] == '+') {
-                        is_increment = true;
-                    } else if (self.src[self.pos] == '-' and self.src[self.pos + 1] == '-') {
-                        is_decrement = true;
-                    } else if (self.src[self.pos + 1] == '=') {
-                        switch (self.src[self.pos]) {
-                            '+' => compound_op = .add,
-                            '-' => compound_op = .sub,
-                            '*' => compound_op = .mul,
-                            '/' => compound_op = .div,
-                            else => {},
-                        }
-                    }
-                }
-                if (compound_op == null and !is_increment and !is_decrement and
-                    self.src[self.pos] == '=' and
-                    (self.pos + 1 >= self.src.len or self.src[self.pos + 1] != '='))
-                {
-                    is_simple_assign = true;
-                }
-            }
-
-            // Handle array increment/decrement: arr[key]++ or arr[key]--
-            if (is_array_assign and (is_increment or is_decrement)) {
-                self.pos += 2; // Skip ++ or --
-                // Store index expression
-                try self.exprs.append(self.allocator, array_index_expr.?);
-                // Create array access for current value
-                const arr_access = Expr{
-                    .expr_type = .array_access,
-                    .name = var_name,
-                    .left = &self.exprs.items[self.exprs.items.len - 1],
-                };
-                try self.exprs.append(self.allocator, arr_access);
-                // Create the number 1
-                const one_expr = Expr{ .expr_type = .number_lit, .num_val = 1 };
-                try self.exprs.append(self.allocator, one_expr);
-                // Create arr[key] + 1 or arr[key] - 1
-                const combined = Expr{
-                    .expr_type = .binop,
-                    .op = if (is_increment) .add else .sub,
-                    .left = &self.exprs.items[self.exprs.items.len - 2],
-                    .right = &self.exprs.items[self.exprs.items.len - 1],
-                };
-                try self.exprs.append(self.allocator, combined);
-                try self.actions.append(self.allocator, .{
-                    .action_type = .array_assign,
-                    .var_name = var_name,
-                    .exprs = self.exprs.items[self.exprs.items.len - 4 ..], // index, arr_access, one, combined
-                });
-            } else if (is_array_assign and (is_simple_assign or compound_op != null)) {
-                // Array assignment: array[key] = value or array[key] op= value
-                if (compound_op) |op| {
-                    self.pos += 2; // Skip op and =
-                    const value_expr = try self.parseExpr();
-                    // Store index expression
-                    try self.exprs.append(self.allocator, array_index_expr.?);
-                    // Create array access for current value
-                    const arr_access = Expr{
-                        .expr_type = .array_access,
-                        .name = var_name,
-                        .left = &self.exprs.items[self.exprs.items.len - 1],
-                    };
-                    try self.exprs.append(self.allocator, arr_access);
-                    try self.exprs.append(self.allocator, value_expr);
-                    const combined = Expr{
-                        .expr_type = .binop,
-                        .op = op,
-                        .left = &self.exprs.items[self.exprs.items.len - 2],
-                        .right = &self.exprs.items[self.exprs.items.len - 1],
-                    };
-                    try self.exprs.append(self.allocator, combined);
-                    try self.actions.append(self.allocator, .{
-                        .action_type = .array_assign,
-                        .var_name = var_name,
-                        .exprs = self.exprs.items[self.exprs.items.len - 4 ..], // index, arr_access, value, combined
-                    });
-                } else {
-                    self.pos += 1; // Skip =
-                    const value_expr = try self.parseExpr();
-                    try self.exprs.append(self.allocator, array_index_expr.?);
-                    try self.exprs.append(self.allocator, value_expr);
-                    try self.actions.append(self.allocator, .{
-                        .action_type = .array_assign,
-                        .var_name = var_name,
-                        .exprs = self.exprs.items[self.exprs.items.len - 2 ..], // index, value
-                    });
-                }
-            } else if (!is_array_assign and (is_increment or is_decrement)) {
-                // Simple variable increment/decrement: var++ or var--
-                self.pos += 2; // Skip ++ or --
-                const var_ref = Expr{ .expr_type = .variable, .name = var_name };
-                try self.exprs.append(self.allocator, var_ref);
-                const one_expr = Expr{ .expr_type = .number_lit, .num_val = 1 };
-                try self.exprs.append(self.allocator, one_expr);
-                const combined = Expr{
-                    .expr_type = .binop,
-                    .op = if (is_increment) .add else .sub,
-                    .left = &self.exprs.items[self.exprs.items.len - 2],
-                    .right = &self.exprs.items[self.exprs.items.len - 1],
-                };
-                try self.exprs.append(self.allocator, combined);
-                try self.actions.append(self.allocator, .{
-                    .action_type = .assign,
-                    .var_name = var_name,
-                    .exprs = self.exprs.items[self.exprs.items.len - 1 ..],
-                });
-            } else if (compound_op) |op| {
-                // Compound assignment: var op= value
-                self.pos += 2; // Skip op and =
-                const value_expr = try self.parseExpr();
-                // Create: var_ref op value_expr
-                const var_ref = Expr{ .expr_type = .variable, .name = var_name };
-                try self.exprs.append(self.allocator, var_ref);
-                try self.exprs.append(self.allocator, value_expr);
-                const combined = Expr{
-                    .expr_type = .binop,
-                    .op = op,
-                    .left = &self.exprs.items[self.exprs.items.len - 2],
-                    .right = &self.exprs.items[self.exprs.items.len - 1],
-                };
-                try self.exprs.append(self.allocator, combined);
-                try self.actions.append(self.allocator, .{
-                    .action_type = .assign,
-                    .var_name = var_name,
-                    .exprs = self.exprs.items[self.exprs.items.len - 1 ..],
-                });
-            } else if (is_simple_assign) {
-                // Simple assignment: var = value
-                self.pos += 1; // Skip =
-                const value_expr = try self.parseExpr();
-                try self.exprs.append(self.allocator, value_expr);
-                try self.actions.append(self.allocator, .{
-                    .action_type = .assign,
-                    .var_name = var_name,
-                    .exprs = self.exprs.items[self.exprs.items.len - 1 ..],
-                });
-            } else {
-                // Not an assignment, parse as expression
-                self.pos = start_pos; // Reset position
-                const expr = try self.parseExpr();
-                try self.exprs.append(self.allocator, expr);
-                try self.actions.append(self.allocator, .{
-                    .action_type = .expr_stmt,
-                    .exprs = self.exprs.items[self.exprs.items.len - 1 ..],
-                });
-            }
-        }
-
-        // Skip optional semicolon
-        self.skipWhitespace();
-        if (self.peek() == ';') self.pos += 1;
-    }
-
-    fn parseExpr(self: *Parser) error{OutOfMemory}!Expr {
-        return self.parseOr();
-    }
-
-    // Parse a comma-separated list of expressions into an independently-owned
-    // slice holding ONLY the top-level expressions. This avoids the arg-list
-    // pollution bug: parseExpr appends nested operand nodes into self.exprs, so
-    // slicing self.exprs directly would interleave sub-expressions into the
-    // argument vector (e.g. substr(s, i+1) would pass `i` instead of `i+1`).
-    fn parseArgList(self: *Parser, terminator: u8) error{OutOfMemory}![]Expr {
-        var list: std.ArrayListUnmanaged(Expr) = .empty;
-        errdefer list.deinit(self.allocator);
-        if (self.peek() != terminator and self.peek() != null) {
-            try list.append(self.allocator, try self.parseExpr());
-            while (self.peek() == ',') {
-                self.pos += 1;
-                try list.append(self.allocator, try self.parseExpr());
-            }
-        }
-        return list.toOwnedSlice(self.allocator);
-    }
-
-    fn parseOr(self: *Parser) !Expr {
-        var left = try self.parseAnd();
-
-        while (self.peek() == '|' and self.pos + 1 < self.src.len and self.src[self.pos + 1] == '|') {
-            self.pos += 2;
-            const right = try self.parseAnd();
-            try self.exprs.append(self.allocator, left);
-            try self.exprs.append(self.allocator, right);
-            left = .{
-                .expr_type = .binop,
-                .op = .or_op,
-                .left = &self.exprs.items[self.exprs.items.len - 2],
-                .right = &self.exprs.items[self.exprs.items.len - 1],
-            };
-        }
-
-        return left;
-    }
-
-    fn parseAnd(self: *Parser) !Expr {
-        var left = try self.parseComparison();
-
-        while (self.peek() == '&' and self.pos + 1 < self.src.len and self.src[self.pos + 1] == '&') {
-            self.pos += 2;
-            const right = try self.parseComparison();
-            try self.exprs.append(self.allocator, left);
-            try self.exprs.append(self.allocator, right);
-            left = .{
-                .expr_type = .binop,
-                .op = .and_op,
-                .left = &self.exprs.items[self.exprs.items.len - 2],
-                .right = &self.exprs.items[self.exprs.items.len - 1],
-            };
-        }
-
-        return left;
-    }
-
-    // String concatenation by juxtaposition. Precedence sits below comparison
-    // and above additive, matching POSIX awk. Conservative operand detection:
-    // only start a concat when the next token unambiguously begins a new
-    // operand ($, ", identifier, number) — never `(`, `/`, `+`, `-`, so
-    // arithmetic and regex parsing are unaffected.
-    fn parseConcat(self: *Parser) error{OutOfMemory}!Expr {
-        var left = try self.parseAddSub();
-        while (true) {
-            self.skipWhitespace();
-            if (self.pos >= self.src.len) break;
-            const c = self.src[self.pos];
-            const starts_operand = c == '$' or c == '"' or c == '_' or c == '.' or
-                (c >= '0' and c <= '9') or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z');
-            if (!starts_operand) break;
-            // Don't swallow the `in` membership keyword as a concat operand.
-            if (c == 'i' and self.pos + 1 < self.src.len and self.src[self.pos + 1] == 'n' and
-                (self.pos + 2 >= self.src.len or !isIdentChar(self.src[self.pos + 2]))) break;
-            const right = try self.parseAddSub();
-            try self.exprs.append(self.allocator, left);
-            try self.exprs.append(self.allocator, right);
-            left = .{
-                .expr_type = .concat,
-                .left = &self.exprs.items[self.exprs.items.len - 2],
-                .right = &self.exprs.items[self.exprs.items.len - 1],
-            };
-        }
-        return left;
-    }
-
-    fn parseComparison(self: *Parser) !Expr {
-        const left = try self.parseConcat();
-
-        self.skipWhitespace();
-        if (self.pos >= self.src.len) return left;
-
-        var op: ?BinOp = null;
-        if (self.src[self.pos] == '=' and self.pos + 1 < self.src.len and self.src[self.pos + 1] == '=') {
-            op = .eq;
-            self.pos += 2;
-        } else if (self.src[self.pos] == '!' and self.pos + 1 < self.src.len and self.src[self.pos + 1] == '=') {
-            op = .ne;
-            self.pos += 2;
-        } else if (self.src[self.pos] == '<' and self.pos + 1 < self.src.len and self.src[self.pos + 1] == '=') {
-            op = .le;
-            self.pos += 2;
-        } else if (self.src[self.pos] == '>' and self.pos + 1 < self.src.len and self.src[self.pos + 1] == '=') {
-            op = .ge;
-            self.pos += 2;
-        } else if (self.src[self.pos] == '<') {
-            op = .lt;
-            self.pos += 1;
-        } else if (self.src[self.pos] == '>') {
-            op = .gt;
-            self.pos += 1;
-        } else if (self.src[self.pos] == '~') {
-            op = .match;
-            self.pos += 1;
-        } else if (self.src[self.pos] == '!' and self.pos + 1 < self.src.len and self.src[self.pos + 1] == '~') {
-            op = .not_match;
-            self.pos += 2;
-        }
-
-        if (op) |o| {
-            const right = try self.parseConcat();
-            try self.exprs.append(self.allocator, left);
-            try self.exprs.append(self.allocator, right);
-            return .{
-                .expr_type = .binop,
-                .op = o,
-                .left = &self.exprs.items[self.exprs.items.len - 2],
-                .right = &self.exprs.items[self.exprs.items.len - 1],
-            };
-        }
-
-        return left;
-    }
-
-    fn parseAddSub(self: *Parser) !Expr {
-        var left = try self.parseMulDiv();
-
-        while (true) {
-            self.skipWhitespace();
-            if (self.pos >= self.src.len) break;
-
-            var op: ?BinOp = null;
-            if (self.src[self.pos] == '+') {
-                op = .add;
-            } else if (self.src[self.pos] == '-') {
-                op = .sub;
-            } else {
-                break;
-            }
-
-            self.pos += 1;
-            const right = try self.parseMulDiv();
-            try self.exprs.append(self.allocator, left);
-            try self.exprs.append(self.allocator, right);
-            left = .{
-                .expr_type = .binop,
-                .op = op.?,
-                .left = &self.exprs.items[self.exprs.items.len - 2],
-                .right = &self.exprs.items[self.exprs.items.len - 1],
-            };
-        }
-
-        return left;
-    }
-
-    fn parseMulDiv(self: *Parser) !Expr {
-        var left = try self.parseUnary();
-
-        while (true) {
-            self.skipWhitespace();
-            if (self.pos >= self.src.len) break;
-
-            var op: ?BinOp = null;
-            if (self.src[self.pos] == '*') {
-                op = .mul;
-            } else if (self.src[self.pos] == '/') {
-                op = .div;
-            } else if (self.src[self.pos] == '%') {
-                op = .mod;
-            } else {
-                break;
-            }
-
-            self.pos += 1;
-            const right = try self.parseUnary();
-            try self.exprs.append(self.allocator, left);
-            try self.exprs.append(self.allocator, right);
-            left = .{
-                .expr_type = .binop,
-                .op = op.?,
-                .left = &self.exprs.items[self.exprs.items.len - 2],
-                .right = &self.exprs.items[self.exprs.items.len - 1],
-            };
-        }
-
-        return left;
-    }
-
-    fn parseUnary(self: *Parser) !Expr {
-        self.skipWhitespace();
-        if (self.pos >= self.src.len) return .{ .expr_type = .number_lit, .num_val = 0 };
-
-        if (self.src[self.pos] == '-') {
-            self.pos += 1;
-            const operand = try self.parseUnary();
-            // Negation is 0 - operand. Synthesize a real 0 literal on the left;
-            // aliasing both sides to `operand` made -x evaluate to x-x == 0.
-            try self.exprs.append(self.allocator, .{ .expr_type = .number_lit, .num_val = 0 });
-            try self.exprs.append(self.allocator, operand);
-            return .{
-                .expr_type = .binop,
-                .op = .sub,
-                .left = &self.exprs.items[self.exprs.items.len - 2],
-                .right = &self.exprs.items[self.exprs.items.len - 1],
-            };
-        }
-
-        if (self.src[self.pos] == '+') {
-            // Unary plus forces numeric conversion: 0 + operand.
-            self.pos += 1;
-            const operand = try self.parseUnary();
-            try self.exprs.append(self.allocator, .{ .expr_type = .number_lit, .num_val = 0 });
-            try self.exprs.append(self.allocator, operand);
-            return .{
-                .expr_type = .binop,
-                .op = .add,
-                .left = &self.exprs.items[self.exprs.items.len - 2],
-                .right = &self.exprs.items[self.exprs.items.len - 1],
-            };
-        }
-
-        return self.parsePrimary();
-    }
-
-    fn parsePrimary(self: *Parser) !Expr {
-        self.skipWhitespace();
-        if (self.pos >= self.src.len) return .{ .expr_type = .number_lit, .num_val = 0 };
-
-        const c = self.src[self.pos];
-
-        // Field reference $N
-        if (c == '$') {
-            self.pos += 1;
-            self.skipWhitespace();
-
-            // Check for simple numeric field like $1, $2
-            if (self.pos < self.src.len and self.src[self.pos] >= '0' and self.src[self.pos] <= '9') {
-                var num: usize = 0;
-                while (self.pos < self.src.len and self.src[self.pos] >= '0' and self.src[self.pos] <= '9') {
-                    num = num * 10 + (self.src[self.pos] - '0');
-                    self.pos += 1;
-                }
-                return .{
-                    .expr_type = .field,
-                    .field_num = num,
-                };
-            }
-
-            // Complex field expression like $(NF-1)
-            const field_expr_val = try self.parsePrimary();
-            try self.exprs.append(self.allocator, field_expr_val);
-            return .{
-                .expr_type = .field,
-                .field_expr = &self.exprs.items[self.exprs.items.len - 1],
-            };
-        }
-
-        // String literal
-        if (c == '"') {
-            self.pos += 1;
-            const start = self.pos;
-            while (self.pos < self.src.len and self.src[self.pos] != '"') {
-                if (self.src[self.pos] == '\\' and self.pos + 1 < self.src.len) {
-                    self.pos += 2;
-                } else {
-                    self.pos += 1;
-                }
-            }
-            const str = self.src[start..self.pos];
-            if (self.pos < self.src.len) self.pos += 1;
-            return .{ .expr_type = .string_lit, .str_val = str };
-        }
-
-        // Regex literal
-        if (c == '/') {
-            self.pos += 1;
-            const start = self.pos;
-            while (self.pos < self.src.len and self.src[self.pos] != '/') {
-                if (self.src[self.pos] == '\\' and self.pos + 1 < self.src.len) {
-                    self.pos += 2;
-                } else {
-                    self.pos += 1;
-                }
-            }
-            const pattern = self.src[start..self.pos];
-            if (self.pos < self.src.len) self.pos += 1;
-            return .{ .expr_type = .regex, .str_val = pattern };
-        }
-
-        // Number literal (with optional exponent, e.g. 1e30, 2.5E-3)
-        if ((c >= '0' and c <= '9') or c == '.') {
-            const start = self.pos;
-            while (self.pos < self.src.len and
-                ((self.src[self.pos] >= '0' and self.src[self.pos] <= '9') or self.src[self.pos] == '.'))
-            {
-                self.pos += 1;
-            }
-            // Exponent
-            if (self.pos < self.src.len and (self.src[self.pos] == 'e' or self.src[self.pos] == 'E')) {
-                var j = self.pos + 1;
-                if (j < self.src.len and (self.src[j] == '+' or self.src[j] == '-')) j += 1;
-                if (j < self.src.len and self.src[j] >= '0' and self.src[j] <= '9') {
-                    while (j < self.src.len and self.src[j] >= '0' and self.src[j] <= '9') j += 1;
-                    self.pos = j;
-                }
-            }
-            return .{ .expr_type = .number_lit, .num_val = parseNumber(self.src[start..self.pos]) };
-        }
-
-        // Parenthesized expression
-        if (c == '(') {
-            self.pos += 1;
-            const expr = try self.parseExpr();
-            self.skipWhitespace();
-            if (self.peek() == ')') self.pos += 1;
-            return expr;
-        }
-
-        // Variable, function call, or array access
-        if ((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_') {
-            const start = self.pos;
-            while (self.pos < self.src.len) {
-                const ch = self.src[self.pos];
-                if ((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or
-                    (ch >= '0' and ch <= '9') or ch == '_')
-                {
-                    self.pos += 1;
-                } else {
-                    break;
-                }
-            }
-            const name = self.src[start..self.pos];
-
-            // Check for function call
-            self.skipWhitespace();
-            if (self.peek() == '(') {
-                self.pos += 1;
-                const args = try self.parseArgList(')');
-                if (self.peek() == ')') self.pos += 1;
-                return .{
-                    .expr_type = .call,
-                    .name = name,
-                    .args = args,
-                };
-            }
-
-            // Check for array access: array[key]
-            if (self.peek() == '[') {
-                self.pos += 1;
-                const index_expr = try self.parseExpr();
-                self.skipWhitespace();
-                if (self.peek() == ']') self.pos += 1;
-                try self.exprs.append(self.allocator, index_expr);
-                return .{
-                    .expr_type = .array_access,
-                    .name = name,
-                    .left = &self.exprs.items[self.exprs.items.len - 1],
-                };
-            }
-
-            return .{ .expr_type = .variable, .name = name };
-        }
-
-        // Unrecognized token. Advance past it so the caller's parse loops make
-        // progress (never spin forever on malformed input) and record a syntax
-        // error so we exit non-zero like GNU/POSIX awk instead of running a
-        // half-parsed program.
-        self.had_error = true;
-        self.pos += 1;
-        return .{ .expr_type = .number_lit, .num_val = 0 };
-    }
-};
-
-fn evalExpr(state: *AwkState, expr: *const Expr) Value {
-    switch (expr.expr_type) {
-        .field => {
-            // Simple numeric field $N
-            if (expr.field_num > 0 or expr.field_expr == null) {
-                return .{ .string = state.getField(expr.field_num) };
-            }
-            // Computed field $(expr)
-            if (expr.field_expr) |fe| {
-                const n = evalExpr(state, fe).asNumber();
-                // Clamp before @intFromFloat: a huge/non-finite index otherwise
-                // panics ("integer part out of bounds") and aborts the process.
-                const fnum: usize = @intCast(@min(clampU64(n), @as(u64, MAX_FIELDS)));
-                return .{ .string = state.getField(fnum) };
-            }
-            return .{ .string = state.line };
-        },
-        .variable => return state.getVariable(expr.name),
-        .string_lit => return .{ .string = expr.str_val },
-        .number_lit => return .{ .number = expr.num_val },
-        .concat => {
-            const l = if (expr.left) |x| evalExpr(state, x) else Value.uninitialized;
-            const r = if (expr.right) |x| evalExpr(state, x) else Value.uninitialized;
-            const ls = l.asString(state.allocator) catch "";
-            const rs = r.asString(state.allocator) catch "";
-            const buf = state.allocator.alloc(u8, ls.len + rs.len) catch return .{ .string = "" };
-            @memcpy(buf[0..ls.len], ls);
-            @memcpy(buf[ls.len..], rs);
-            return .{ .string = buf };
-        },
-        .regex => {
-            // Regex against $0
-            if (matchSimplePattern(expr.str_val, state.line)) {
-                return .{ .number = 1 };
-            }
-            return .{ .number = 0 };
-        },
-        .binop => {
-            const left_val = if (expr.left) |l| evalExpr(state, l) else Value.uninitialized;
-            const right_val = if (expr.right) |r| evalExpr(state, r) else Value.uninitialized;
-
-            switch (expr.op) {
-                .add => return .{ .number = left_val.asNumber() + right_val.asNumber() },
-                .sub => return .{ .number = left_val.asNumber() - right_val.asNumber() },
-                .mul => return .{ .number = left_val.asNumber() * right_val.asNumber() },
-                .div => {
-                    const r = right_val.asNumber();
-                    if (r == 0) return .{ .number = 0 };
-                    return .{ .number = left_val.asNumber() / r };
-                },
-                .mod => {
-                    const r = right_val.asNumber();
-                    if (r == 0) return .{ .number = 0 };
-                    return .{ .number = @mod(left_val.asNumber(), r) };
-                },
-                .eq => {
-                    if (left_val == .string or right_val == .string) {
-                        const ls = left_val.asString(state.allocator) catch "";
-                        const rs = right_val.asString(state.allocator) catch "";
-                        return .{ .number = if (std.mem.eql(u8, ls, rs)) 1 else 0 };
-                    }
-                    return .{ .number = if (left_val.asNumber() == right_val.asNumber()) 1 else 0 };
-                },
-                .ne => {
-                    if (left_val == .string or right_val == .string) {
-                        const ls = left_val.asString(state.allocator) catch "";
-                        const rs = right_val.asString(state.allocator) catch "";
-                        return .{ .number = if (!std.mem.eql(u8, ls, rs)) 1 else 0 };
-                    }
-                    return .{ .number = if (left_val.asNumber() != right_val.asNumber()) 1 else 0 };
-                },
-                .lt => return .{ .number = if (left_val.asNumber() < right_val.asNumber()) 1 else 0 },
-                .le => return .{ .number = if (left_val.asNumber() <= right_val.asNumber()) 1 else 0 },
-                .gt => return .{ .number = if (left_val.asNumber() > right_val.asNumber()) 1 else 0 },
-                .ge => return .{ .number = if (left_val.asNumber() >= right_val.asNumber()) 1 else 0 },
-                .match => {
-                    const text = left_val.asString(state.allocator) catch "";
-                    const pattern = if (expr.right) |r| r.str_val else "";
-                    return .{ .number = if (matchSimplePattern(pattern, text)) 1 else 0 };
-                },
-                .not_match => {
-                    const text = left_val.asString(state.allocator) catch "";
-                    const pattern = if (expr.right) |r| r.str_val else "";
-                    return .{ .number = if (!matchSimplePattern(pattern, text)) 1 else 0 };
-                },
-                .and_op => return .{ .number = if (left_val.asBool() and right_val.asBool()) 1 else 0 },
-                .or_op => return .{ .number = if (left_val.asBool() or right_val.asBool()) 1 else 0 },
-            }
-        },
-        .call => return evalCall(state, expr.name, expr.args),
-        .array_access => {
-            // array[key] - get value from associative array
-            if (expr.left) |key_expr| {
-                const key = evalExpr(state, key_expr).asString(state.allocator) catch "";
-                return state.getArrayElement(expr.name, key);
-            }
-            return .uninitialized;
-        },
-        .in_array => {
-            // key in array - check if key exists in array
-            if (expr.left) |key_expr| {
-                const key = evalExpr(state, key_expr).asString(state.allocator) catch "";
-                return .{ .number = if (state.arrayContains(expr.name, key)) 1 else 0 };
-            }
-            return .{ .number = 0 };
-        },
-        else => return .uninitialized,
-    }
-}
-
-// For a regex-position argument, use the literal pattern if it's a /re/ token;
-// otherwise evaluate it as a (dynamic) string pattern.
-fn regexArg(state: *AwkState, expr: *const Expr) []const u8 {
-    if (expr.expr_type == .regex) return expr.str_val;
-    return evalExpr(state, expr).asString(state.allocator) catch "";
-}
-
-// Expand an awk sub/gsub replacement string: `&` -> matched text,
-// `\&` -> literal '&', `\\` -> literal '\'.
-fn expandReplacement(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), repl: []const u8, matched: []const u8) void {
-    var i: usize = 0;
-    while (i < repl.len) : (i += 1) {
-        const c = repl[i];
-        if (c == '\\' and i + 1 < repl.len) {
-            const nxt = repl[i + 1];
-            if (nxt == '&' or nxt == '\\') {
-                out.append(allocator, nxt) catch {};
-                i += 1;
-                continue;
-            }
-            out.append(allocator, '\\') catch {};
-        } else if (c == '&') {
-            out.appendSlice(allocator, matched) catch {};
-        } else {
-            out.append(allocator, c) catch {};
-        }
-    }
-}
-
-// Write `value` back to an lvalue expression (used by sub/gsub target).
-fn assignStringToLvalue(state: *AwkState, target: *const Expr, value: []const u8) void {
-    switch (target.expr_type) {
-        .field => {
-            var n = target.field_num;
-            if (n == 0 and target.field_expr != null) {
-                const fv = evalExpr(state, target.field_expr.?).asNumber();
-                n = @intCast(@min(clampU64(fv), @as(u64, MAX_FIELDS)));
-            }
-            state.setField(n, value);
-        },
-        .variable => {
-            const owned = state.allocator.dupe(u8, value) catch return;
-            state.setVariable(target.name, .{ .string = owned }) catch {};
-        },
-        .array_access => {
-            if (target.left) |key_expr| {
-                const key = evalExpr(state, key_expr).asString(state.allocator) catch "";
-                const owned = state.allocator.dupe(u8, value) catch return;
-                state.setArrayElement(target.name, key, .{ .string = owned }) catch {};
-            }
+        .FS => separator.set(.fs),
+        .FIELDWIDTHS => separator.set(.widths),
+        .FPAT => separator.set(.pattern),
+        .RS => rs_known = false,
+        .IGNORECASE => {
+            icase = at(.IGNORECASE).truth();
+            forgetPatterns();
         },
         else => {},
     }
 }
 
-fn evalCall(state: *AwkState, name: []const u8, args: []Expr) Value {
-    if (std.mem.eql(u8, name, "length")) {
-        if (args.len > 0) {
-            const s = evalExpr(state, &args[0]).asString(state.allocator) catch "";
-            return .{ .number = @floatFromInt(s.len) };
-        }
-        return .{ .number = @floatFromInt(state.line.len) };
-    }
-    if (std.mem.eql(u8, name, "substr")) {
-        if (args.len >= 2) {
-            const s = evalExpr(state, &args[0]).asString(state.allocator) catch "";
-            const start_f = evalExpr(state, &args[1]).asNumber();
-            // Saturate to 0..s.len before @intFromFloat: a huge/non-finite arg
-            // otherwise panics and aborts. awk clamps such args to the string.
-            const start: usize = if (start_f < 1) 0 else @intCast(@min(clampU64(start_f - 1), @as(u64, s.len)));
-            if (start >= s.len) return .{ .string = "" };
+// ── Program start ───────────────────────────────────────────────────────────
 
-            if (args.len >= 3) {
-                const len_f = evalExpr(state, &args[2]).asNumber();
-                const len: usize = @intCast(@min(clampU64(len_f), @as(u64, s.len)));
-                const end = @min(start + len, s.len);
-                return .{ .string = s[start..end] };
-            }
-            return .{ .string = s[start..] };
-        }
-        return .{ .string = "" };
-    }
-    if (std.mem.eql(u8, name, "index")) {
-        if (args.len >= 2) {
-            const s = evalExpr(state, &args[0]).asString(state.allocator) catch "";
-            const needle = evalExpr(state, &args[1]).asString(state.allocator) catch "";
-            if (std.mem.indexOf(u8, s, needle)) |idx| {
-                return .{ .number = @floatFromInt(idx + 1) };
-            }
-            return .{ .number = 0 };
-        }
-        return .{ .number = 0 };
-    }
-    if (std.mem.eql(u8, name, "int")) {
-        if (args.len > 0) {
-            const n = evalExpr(state, &args[0]).asNumber();
-            return .{ .number = @trunc(n) };
-        }
-        return .{ .number = 0 };
-    }
-    if (std.mem.eql(u8, name, "sqrt")) {
-        if (args.len > 0) {
-            const n = evalExpr(state, &args[0]).asNumber();
-            return .{ .number = @sqrt(@max(0, n)) };
-        }
-        return .{ .number = 0 };
-    }
-    if (std.mem.eql(u8, name, "tolower") or std.mem.eql(u8, name, "toupper")) {
-        if (args.len > 0) {
-            const s = evalExpr(state, &args[0]).asString(state.allocator) catch "";
-            var result = state.allocator.alloc(u8, s.len) catch return .{ .string = s };
-            for (s, 0..) |c, i| {
-                result[i] = if (std.mem.eql(u8, name, "tolower"))
-                    std.ascii.toLower(c)
-                else
-                    std.ascii.toUpper(c);
-            }
-            return .{ .string = result };
-        }
-        return .{ .string = "" };
-    }
-    if (std.mem.eql(u8, name, "sprintf")) {
-        // sprintf(fmt, args...) — honor the format string, same engine as printf.
-        if (args.len == 0) return .{ .string = "" };
-        const fmt = evalExpr(state, &args[0]).asString(state.allocator) catch "";
-        return .{ .string = formatPrintf(state, fmt, args[1..]) };
-    }
-    if (std.mem.eql(u8, name, "split")) {
-        // split(string, array, [sep])
-        // Returns number of elements, fills array
-        if (args.len >= 2) {
-            const s = evalExpr(state, &args[0]).asString(state.allocator) catch "";
-            const arr_name = args[1].name;
-            const sep = if (args.len >= 3)
-                evalExpr(state, &args[2]).asString(state.allocator) catch " "
-            else
-                state.fs;
+fn run(args: []const []const u8) u8 {
+    stack_base = @frameAddress();
+    for (std.enums.values(Special)) |s| std.debug.assert(prog.global(@tagName(s)) == @intFromEnum(s));
 
-            // Get or create the array
-            const arr = state.getOrCreateArray(arr_name) catch return .{ .number = 0 };
-
-            // Clear existing array
-            arr.data.clearRetainingCapacity();
-
-            var field_count: usize = 0;
-            if (sep.len == 1 and sep[0] == ' ') {
-                // Default: split on runs of whitespace
-                var i: usize = 0;
-                while (i < s.len) {
-                    while (i < s.len and (s[i] == ' ' or s[i] == '\t')) i += 1;
-                    if (i >= s.len) break;
-                    const start = i;
-                    while (i < s.len and s[i] != ' ' and s[i] != '\t') i += 1;
-
-                    field_count += 1;
-                    var idx_buf: [16]u8 = undefined;
-                    const idx_len = formatInt(&idx_buf, @intCast(field_count));
-                    arr.put(state.allocator, idx_buf[0..idx_len], .{ .string = s[start..i] }) catch {};
-                }
-            } else if (sep.len == 1) {
-                const sep_char = sep[0];
-                var start: usize = 0;
-                var i: usize = 0;
-                while (i <= s.len) {
-                    if (i == s.len or s[i] == sep_char) {
-                        field_count += 1;
-                        var idx_buf: [16]u8 = undefined;
-                        const idx_len = formatInt(&idx_buf, @intCast(field_count));
-                        arr.put(state.allocator, idx_buf[0..idx_len], .{ .string = s[start..i] }) catch {};
-                        start = i + 1;
-                    }
-                    i += 1;
-                }
-            } else if (sep.len > 0) {
-                var start: usize = 0;
-                var i: usize = 0;
-                while (i + sep.len <= s.len) {
-                    if (std.mem.eql(u8, s[i..][0..sep.len], sep)) {
-                        field_count += 1;
-                        var idx_buf: [16]u8 = undefined;
-                        const idx_len = formatInt(&idx_buf, @intCast(field_count));
-                        arr.put(state.allocator, idx_buf[0..idx_len], .{ .string = s[start..i] }) catch {};
-                        start = i + sep.len;
-                        i = start;
-                    } else {
-                        i += 1;
-                    }
-                }
-                field_count += 1;
-                var idx_buf: [16]u8 = undefined;
-                const idx_len = formatInt(&idx_buf, @intCast(field_count));
-                arr.put(state.allocator, idx_buf[0..idx_len], .{ .string = s[start..] }) catch {};
-            }
-
-            return .{ .number = @floatFromInt(field_count) };
+    const Source = struct { text: []const u8, where: []const u8 };
+    var sources: std.ArrayListUnmanaged(Source) = .empty;
+    var assigns: std.ArrayListUnmanaged([]const u8) = .empty;
+    var fs: ?[]const u8 = null;
+    var p: P = .init(args, &options);
+    p.posix = true;
+    p.usage_status = 1;
+    while (p.next()) |o| switch (o.id) {
+        .file => {
+            const f = o.value.?;
+            const text = (if (std.mem.eql(u8, f, "-")) core.input.readAll(0) else core.input.readFile(f)) catch |e|
+                fatal("cannot open source file `{s}' for reading: {s}", .{ f, core.errno.message(e) });
+            sources.append(core.arena, .{ .text = text, .where = f }) catch core.oom();
+        },
+        .source => sources.append(core.arena, .{ .text = o.value.?, .where = "cmd. line" }) catch core.oom(),
+        .separator => fs = o.value.?,
+        .assign => assigns.append(core.arena, o.value.?) catch core.oom(),
+        .sandbox => sandbox = true,
+        .ignored => {},
+        .help => core.help(),
+        .version => core.version(),
+    };
+    var operands = p.operands.items;
+    if (sources.items.len == 0) {
+        if (operands.len == 0) {
+            core.errOut().write(help);
+            return 1;
         }
-        return .{ .number = 0 };
-    }
-    if (std.mem.eql(u8, name, "sub") or std.mem.eql(u8, name, "gsub")) {
-        // sub/gsub(regexp, replacement, [target]) — replace first / all ERE
-        // matches, WRITE THE RESULT BACK to the target lvalue (default $0),
-        // and return the replacement count.
-        const global = name[0] == 'g';
-        if (args.len < 2) return .{ .number = 0 };
-        const pattern = regexArg(state, &args[0]);
-        const repl = evalExpr(state, &args[1]).asString(state.allocator) catch "";
-        const target = if (args.len >= 3) blk: {
-            break :blk evalExpr(state, &args[2]).asString(state.allocator) catch "";
-        } else state.line;
-        // Own the target bytes: writeback replaces state.line and would
-        // otherwise alias while we read from it.
-        const src = state.allocator.dupe(u8, target) catch return .{ .number = 0 };
-
-        var result: std.ArrayListUnmanaged(u8) = .empty;
-        var count: f64 = 0;
-        var i: usize = 0;
-        while (i <= src.len) {
-            const m = regexFind(state.allocator, pattern, src, i) orelse {
-                result.appendSlice(state.allocator, src[i..]) catch {};
-                break;
-            };
-            result.appendSlice(state.allocator, src[i..m.begin]) catch {};
-            expandReplacement(state.allocator, &result, repl, src[m.begin..m.end]);
-            count += 1;
-            if (m.end == m.begin) {
-                // Empty match: emit one char and advance to avoid looping.
-                if (m.begin < src.len) result.append(state.allocator, src[m.begin]) catch {};
-                i = m.begin + 1;
-            } else {
-                i = m.end;
-            }
-            if (!global) {
-                result.appendSlice(state.allocator, src[i..]) catch {};
-                break;
-            }
-        }
-
-        if (count > 0) {
-            if (args.len >= 3) {
-                assignStringToLvalue(state, &args[2], result.items);
-            } else {
-                assignStringToLvalue(state, &.{ .expr_type = .field, .field_num = 0 }, result.items);
-            }
-        }
-        return .{ .number = count };
-    }
-    if (std.mem.eql(u8, name, "match")) {
-        // match(string, regexp) — leftmost-longest ERE match. Sets RSTART and
-        // RLENGTH; returns the 1-based start position (0 if no match).
-        if (args.len >= 2) {
-            const s = evalExpr(state, &args[0]).asString(state.allocator) catch "";
-            const pattern = regexArg(state, &args[1]);
-            if (regexFind(state.allocator, pattern, s, 0)) |m| {
-                state.setVariable("RSTART", .{ .number = @floatFromInt(m.begin + 1) }) catch {};
-                state.setVariable("RLENGTH", .{ .number = @floatFromInt(m.end - m.begin) }) catch {};
-                return .{ .number = @floatFromInt(m.begin + 1) };
-            }
-            state.setVariable("RSTART", .{ .number = 0 }) catch {};
-            state.setVariable("RLENGTH", .{ .number = -1 }) catch {};
-            return .{ .number = 0 };
-        }
-        return .{ .number = 0 };
-    }
-    if (std.mem.eql(u8, name, "sin")) {
-        if (args.len > 0) {
-            const n = evalExpr(state, &args[0]).asNumber();
-            return .{ .number = @sin(n) };
-        }
-        return .{ .number = 0 };
-    }
-    if (std.mem.eql(u8, name, "cos")) {
-        if (args.len > 0) {
-            const n = evalExpr(state, &args[0]).asNumber();
-            return .{ .number = @cos(n) };
-        }
-        return .{ .number = 0 };
-    }
-    if (std.mem.eql(u8, name, "exp")) {
-        if (args.len > 0) {
-            const n = evalExpr(state, &args[0]).asNumber();
-            return .{ .number = @exp(n) };
-        }
-        return .{ .number = 0 };
-    }
-    if (std.mem.eql(u8, name, "log")) {
-        if (args.len > 0) {
-            const n = evalExpr(state, &args[0]).asNumber();
-            if (n > 0) return .{ .number = @log(n) };
-        }
-        return .{ .number = 0 };
+        sources.append(core.arena, .{ .text = operands[0], .where = "cmd. line" }) catch core.oom();
+        operands = operands[1..];
     }
 
-    return .uninitialized;
+    var parser: parse.Parser = .{ .src = "", .where = "", .prog = &prog, .check = &checkPattern };
+    for (sources.items) |s| {
+        parser.src = s.text;
+        parser.where = s.where;
+        parser.i = 0;
+        parser.line = 1;
+        parser.program();
+    }
+    parser.resolve();
+    for (sources.items) |x| if (std.mem.indexOf(u8, x.text, "RT") != null) {
+        wants_rt = true;
+    };
+
+    // Assignments among the operands may name variables that the program does not.
+    for (assigns.items) |a| if (std.mem.indexOfScalar(u8, a, '=')) |k| {
+        _ = prog.global(a[0..k]);
+    };
+    for (operands) |a| if (assignment(a)) |k| {
+        _ = prog.global(a[0..k]);
+    };
+    for ([_]Special{ .ARGV, .ENVIRON, .PROCINFO }) |s| prog.globals.items[@intFromEnum(s)].array = true;
+    scalars = core.alloc(Value, prog.globals.items.len);
+    @memset(scalars, .{});
+    tables = core.alloc(Array, prog.globals.items.len);
+    @memset(tables, .{});
+
+    record = .of("");
+    setText(.FS, " ");
+    setText(.OFS, " ");
+    setText(.ORS, "\n");
+    setText(.RS, "\n");
+    setText(.SUBSEP, "\x1c");
+    setText(.CONVFMT, "%.6g");
+    setText(.OFMT, "%.6g");
+    for ([_]Special{ .NF, .NR, .FNR, .RSTART, .ARGIND, .IGNORECASE }) |s| setNumber(s, 0);
+    setNumber(.RLENGTH, -1);
+    setText(.FPAT, "[^[:space:]]+");
+    if (fs) |x| {
+        setText(.FS, parse.unescape(x));
+        separator.set(.fs);
+    }
+    const env = &tables[@intFromEnum(Special.ENVIRON)];
+    for (core.environ) |e| {
+        const x = std.mem.span(e.?);
+        const k = std.mem.indexOfScalar(u8, x, '=') orelse continue;
+        env.get(x[0..k]).* = .input(x[k + 1 ..]);
+    }
+    const argv = &tables[@intFromEnum(Special.ARGV)];
+    argv.get("0").* = .text(core.name);
+    var b: [24]u8 = undefined;
+    for (operands, 1..) |x, i| argv.get(std.fmt.bufPrint(&b, "{d}", .{i}) catch unreachable).* = .input(x);
+    setNumber(.ARGC, @floatFromInt(operands.len + 1));
+    for (assigns.items) |a| {
+        const k = assignment(a) orelse fatal("`{s}' argument to `-v' not in `var=value' form", .{a});
+        assign(a[0..k], a[k + 1 ..]);
+    }
+
+    exit_status = 0;
+    whole() catch {};
+    if (!in_end) {
+        in_end = true;
+        for (prog.end.items) |x| _ = block(x) catch break;
+    }
+    closeAll();
+    core.out.flush();
+    return exit_status;
 }
 
-// ---------------------------------------------------------------------------
-// POSIX ERE engine (Thompson NFA). Linear-time simulation — no catastrophic
-// backtracking, so untrusted patterns cannot wedge the process. Supports
-// ^ $ . * + ? [ ] ( ) | and backslash escapes. Anchored to /usr/bin/awk's
-// libc regex behavior (see gnu_parity_test.zig).
-// ---------------------------------------------------------------------------
-const RxKind = enum { consume, split, jmp, bol, eol, match };
-const RxState = struct {
-    kind: RxKind,
-    set: std.StaticBitSet(256) = std.StaticBitSet(256).empty,
-    out: u32 = 0,
-    out2: u32 = 0,
-};
-const RxPatch = struct { state: u32, slot: u1 };
+var in_end = false;
 
-const Regex = struct {
-    states: []RxState,
-    start: u32,
-    ok: bool,
-
-    fn matches(self: *const Regex, text: []const u8) bool {
-        return self.search(text, 0) != null;
+/// Everything up to END.
+fn whole() Leave!void {
+    for (prog.begin.items) |b| _ = try block(b);
+    if (prog.rules.items.len == 0 and prog.end.items.len == 0 and prog.beginfile.items.len == 0 and prog.endfile.items.len == 0) return error.Exit;
+    while (try nextMain()) {
+        rules() catch |e| switch (e) {
+            error.Next => {},
+            error.NextFile => try skipFile(),
+            error.Exit => return e,
+        };
+        if (core.out.failed()) return error.Exit;
     }
+}
 
-    // Leftmost-longest search at or after `from`. Returns {begin, end}.
-    fn search(self: *const Regex, text: []const u8, from: usize) ?struct { begin: usize, end: usize } {
-        if (!self.ok) return null;
-        var begin = from;
-        while (begin <= text.len) : (begin += 1) {
-            if (self.runAt(text, begin)) |end| {
-                return .{ .begin = begin, .end = end };
-            }
-        }
-        return null;
-    }
-
-    // Anchored NFA simulation from `begin`; returns the longest end position
-    // reachable in a match state, or null.
-    fn runAt(self: *const Regex, text: []const u8, begin: usize) ?usize {
-        var clist_buf: [1024]u32 = undefined;
-        var nlist_buf: [1024]u32 = undefined;
-        var seen = std.StaticBitSet(4096).empty;
-        var best: ?usize = null;
-
-        const n = self.closureAppend(clist_buf[0..], 0, &seen, self.start, text, begin);
-        var clist: []u32 = clist_buf[0..n];
-        if (self.listHasMatch(clist)) best = begin;
-
-        var pos = begin;
-        while (pos < text.len and clist.len > 0) {
-            const c = text[pos];
-            var cnt: usize = 0;
-            seen = std.StaticBitSet(4096).empty;
-            for (clist) |si| {
-                const st = self.states[si];
-                if (st.kind == .consume and st.set.isSet(c)) {
-                    cnt = self.closureAppend(nlist_buf[0..], cnt, &seen, st.out, text, pos + 1);
+fn rules() Leave!void {
+    for (prog.rules.items) |*r| {
+        if (r.pattern) |pattern| {
+            if (r.end) |end| {
+                if (!r.active) {
+                    if (!try truth(pattern)) continue;
+                    r.active = true;
                 }
-            }
-            pos += 1;
-            @memcpy(clist_buf[0..cnt], nlist_buf[0..cnt]);
-            clist = clist_buf[0..cnt];
-            if (self.listHasMatch(clist)) best = pos;
+                if (try truth(end)) r.active = false;
+            } else if (!try truth(pattern)) continue;
         }
-        return best;
-    }
-
-    fn listHasMatch(self: *const Regex, list: []const u32) bool {
-        for (list) |si| {
-            if (self.states[si].kind == .match) return true;
-        }
-        return false;
-    }
-
-    fn closure(self: *const Regex, out_buf: []u32, seen: *std.StaticBitSet(4096), start_state: u32, text: []const u8, pos: usize) usize {
-        return self.closureAppend(out_buf, 0, seen, start_state, text, pos);
-    }
-
-    // Epsilon-closure of `s` added to out_buf starting at index `count`.
-    fn closureAppend(self: *const Regex, out_buf: []u32, count_in: usize, seen: *std.StaticBitSet(4096), s: u32, text: []const u8, pos: usize) usize {
-        var count = count_in;
-        if (s >= self.states.len or seen.isSet(s)) return count;
-        seen.set(s);
-        const st = self.states[s];
-        switch (st.kind) {
-            .split => {
-                count = self.closureAppend(out_buf, count, seen, st.out, text, pos);
-                count = self.closureAppend(out_buf, count, seen, st.out2, text, pos);
-            },
-            .jmp => {
-                count = self.closureAppend(out_buf, count, seen, st.out, text, pos);
-            },
-            .bol => {
-                if (pos == 0) count = self.closureAppend(out_buf, count, seen, st.out, text, pos);
-            },
-            .eol => {
-                if (pos == text.len) count = self.closureAppend(out_buf, count, seen, st.out, text, pos);
-            },
-            .consume, .match => {
-                if (count < out_buf.len) {
-                    out_buf[count] = s;
-                    count += 1;
-                }
-            },
-        }
-        return count;
-    }
-};
-
-// Regex compiler: recursive descent building a Thompson NFA.
-const RxCompiler = struct {
-    pattern: []const u8,
-    pos: usize = 0,
-    states: std.ArrayListUnmanaged(RxState),
-    allocator: std.mem.Allocator,
-    failed: bool = false,
-
-    const Frag = struct { start: u32, outs: std.ArrayListUnmanaged(RxPatch) };
-
-    fn addState(self: *RxCompiler, st: RxState) u32 {
-        const idx: u32 = @intCast(self.states.items.len);
-        self.states.appendAssumeCapacity(st);
-        return idx;
-    }
-
-    fn patch(self: *RxCompiler, outs: []const RxPatch, target: u32) void {
-        for (outs) |p| {
-            if (p.slot == 0) self.states.items[p.state].out = target else self.states.items[p.state].out2 = target;
+        if (r.body) |b| {
+            _ = try block(b);
+        } else {
+            core.out.write(theRecord());
+            core.out.write(textOf(.ORS));
         }
     }
+}
 
-    fn parseAlt(self: *RxCompiler) error{OutOfMemory}!Frag {
-        var frag = try self.parseConcat();
-        while (self.pos < self.pattern.len and self.pattern[self.pos] == '|') {
-            self.pos += 1;
-            const rhs = try self.parseConcat();
-            const s = self.addState(.{ .kind = .split, .out = frag.start, .out2 = rhs.start });
-            var outs: std.ArrayListUnmanaged(RxPatch) = .empty;
-            try outs.appendSlice(self.allocator, frag.outs.items);
-            try outs.appendSlice(self.allocator, rhs.outs.items);
-            frag = .{ .start = s, .outs = outs };
-        }
-        return frag;
+/// Length of the name in "NAME=...", or null.
+fn assignment(s: []const u8) ?usize {
+    const k = std.mem.indexOfScalar(u8, s, '=') orelse return null;
+    if (k == 0 or std.ascii.isDigit(s[0])) return null;
+    for (s[0..k]) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') return null;
+    return k;
+}
+
+fn assign(name: []const u8, value: []const u8) void {
+    const i = prog.names.get(name) orelse return;
+    if (prog.globals.items[i].array) fatal("cannot use array `{s}' as a variable", .{name});
+    for (prog.functions.items) |f| if (std.mem.eql(u8, f.name, name)) fatal("cannot use function name `{s}' as variable name", .{name});
+    scalars[i].drop();
+    scalars[i] = .input(parse.unescape(value));
+    if (i < special_count) changed(i);
+}
+
+// ── Patterns ────────────────────────────────────────────────────────────────
+
+const Compiled = struct { re: regex.Regex, arena: std.heap.ArenaAllocator };
+/// Patterns written in the program, by where they stand.
+var fixed: std.AutoHashMapUnmanaged(usize, *regex.Regex) = .empty;
+/// Patterns made while running.
+var made: std.StringHashMapUnmanaged(*Compiled) = .empty;
+var icase = false;
+
+fn forgetPatterns() void {
+    fixed.clearRetainingCapacity();
+    forgetMade();
+    separator.known = false;
+    rs_known = false;
+}
+
+fn forgetMade() void {
+    var it = made.iterator();
+    while (it.next()) |e| e.value_ptr.*.arena.deinit();
+    made.clearRetainingCapacity();
+}
+
+fn compile(a: std.mem.Allocator, text: []const u8) regex.Regex {
+    const s = translate(a, text);
+    return regex.Regex.compile(a, s, .{ .syntax = .extended, .icase = icase, .utf8 = core.utf8 }) catch |e|
+        fatal("invalid regexp: {s}: /{s}/", .{ regex.message(e), text });
+}
+
+fn dynamic(text: []const u8) *regex.Regex {
+    if (made.get(text)) |c| return &c.re;
+    if (made.count() >= 500) forgetMade();
+    const c = core.arena.create(Compiled) catch core.oom();
+    c.arena = .init(std.heap.page_allocator);
+    const a = c.arena.allocator();
+    c.re = compile(a, text);
+    made.put(core.arena, a.dupe(u8, text) catch core.oom(), c) catch core.oom();
+    return &c.re;
+}
+
+fn written(text: []const u8) *regex.Regex {
+    const e = fixed.getOrPut(core.arena, @intFromPtr(text.ptr)) catch core.oom();
+    if (!e.found_existing) {
+        e.value_ptr.* = core.arena.create(regex.Regex) catch core.oom();
+        e.value_ptr.*.* = compile(core.arena, text);
     }
+    return e.value_ptr.*;
+}
 
-    fn parseConcat(self: *RxCompiler) error{OutOfMemory}!Frag {
-        var frag: ?Frag = null;
-        while (self.pos < self.pattern.len and self.pattern[self.pos] != '|' and self.pattern[self.pos] != ')') {
-            const r = try self.parseRepeat();
-            if (frag) |*f| {
-                self.patch(f.outs.items, r.start);
-                f.outs.deinit(self.allocator);
-                f.outs = r.outs;
-            } else {
-                frag = r;
-            }
+/// Write an awk pattern the way the shared engine reads it: awk's escapes work in
+/// brackets too, and stand for characters that are then ordinary.
+fn translate(a: std.mem.Allocator, s: []const u8) []const u8 {
+    var b: std.ArrayListUnmanaged(u8) = .empty;
+    const add = struct {
+        fn f(l: *std.ArrayListUnmanaged(u8), al: std.mem.Allocator, x: []const u8) void {
+            l.appendSlice(al, x) catch core.oom();
         }
-        if (frag) |f| return f;
-        // Empty: an epsilon jmp with a dangling out.
-        const s = self.addState(.{ .kind = .jmp });
-        var outs: std.ArrayListUnmanaged(RxPatch) = .empty;
-        try outs.append(self.allocator, .{ .state = s, .slot = 0 });
-        return .{ .start = s, .outs = outs };
-    }
-
-    fn parseRepeat(self: *RxCompiler) error{OutOfMemory}!Frag {
-        var atom = try self.parseAtom();
-        while (self.pos < self.pattern.len) {
-            const c = self.pattern[self.pos];
-            if (c == '*') {
-                self.pos += 1;
-                const s = self.addState(.{ .kind = .split, .out = atom.start });
-                self.patch(atom.outs.items, s);
-                atom.outs.deinit(self.allocator);
-                var outs: std.ArrayListUnmanaged(RxPatch) = .empty;
-                try outs.append(self.allocator, .{ .state = s, .slot = 1 });
-                atom = .{ .start = s, .outs = outs };
-            } else if (c == '+') {
-                self.pos += 1;
-                const s = self.addState(.{ .kind = .split, .out = atom.start });
-                self.patch(atom.outs.items, s);
-                atom.outs.deinit(self.allocator);
-                var outs: std.ArrayListUnmanaged(RxPatch) = .empty;
-                try outs.append(self.allocator, .{ .state = s, .slot = 1 });
-                atom = .{ .start = atom.start, .outs = outs };
-            } else if (c == '?') {
-                self.pos += 1;
-                const s = self.addState(.{ .kind = .split, .out = atom.start });
-                var outs: std.ArrayListUnmanaged(RxPatch) = .empty;
-                try outs.appendSlice(self.allocator, atom.outs.items);
-                try outs.append(self.allocator, .{ .state = s, .slot = 1 });
-                atom.outs.deinit(self.allocator);
-                atom = .{ .start = s, .outs = outs };
-            } else break;
-        }
-        return atom;
-    }
-
-    fn singleOut(self: *RxCompiler, st: RxState) error{OutOfMemory}!Frag {
-        const idx = self.addState(st);
-        var outs: std.ArrayListUnmanaged(RxPatch) = .empty;
-        try outs.append(self.allocator, .{ .state = idx, .slot = 0 });
-        return .{ .start = idx, .outs = outs };
-    }
-
-    fn parseAtom(self: *RxCompiler) error{OutOfMemory}!Frag {
-        const c = self.pattern[self.pos];
-        if (c == '(') {
-            self.pos += 1;
-            const inner = try self.parseAlt();
-            if (self.pos < self.pattern.len and self.pattern[self.pos] == ')') self.pos += 1 else self.failed = true;
-            return inner;
-        }
-        if (c == '[') {
-            return self.parseClass();
-        }
-        if (c == '.') {
-            self.pos += 1;
-            var set = std.StaticBitSet(256).empty;
-            set = set.complement(); // any byte
-            return self.singleOut(.{ .kind = .consume, .set = set });
-        }
-        if (c == '^') {
-            self.pos += 1;
-            return self.singleOut(.{ .kind = .bol });
-        }
-        if (c == '$') {
-            self.pos += 1;
-            return self.singleOut(.{ .kind = .eol });
-        }
-        var ch = c;
-        if (c == '\\' and self.pos + 1 < self.pattern.len) {
-            self.pos += 1;
-            ch = switch (self.pattern[self.pos]) {
-                't' => '\t',
+    }.f;
+    var i: usize = 0;
+    var bracket = false;
+    while (i < s.len) {
+        const c = s[i];
+        if (c == '\\' and i + 1 < s.len) {
+            const n = s[i + 1];
+            i += 2;
+            const x: u8 = switch (n) {
                 'n' => '\n',
+                't' => '\t',
                 'r' => '\r',
+                'a' => 7,
+                'b' => 8,
                 'f' => 12,
                 'v' => 11,
-                else => |x| x,
+                '0'...'7' => oct: {
+                    var v: u32 = n - '0';
+                    var k: usize = 1;
+                    while (k < 3 and i < s.len and s[i] >= '0' and s[i] <= '7') : (k += 1) {
+                        v = v * 8 + (s[i] - '0');
+                        i += 1;
+                    }
+                    break :oct @truncate(v);
+                },
+                'y', 'B', '<', '>', 'w', 'W', 's', 'S', '`', '\'' => {
+                    if (bracket) {
+                        add(&b, a, if (n == 'w') "[:alnum:]_" else if (n == 's') "[:space:]" else s[i - 1 ..][0..1]);
+                    } else {
+                        add(&b, a, &.{ '\\', if (n == 'y') 'b' else n });
+                    }
+                    continue;
+                },
+                else => n,
             };
+            literal(&b, a, x, bracket);
+            continue;
         }
-        self.pos += 1;
-        var set = std.StaticBitSet(256).empty;
-        set.set(ch);
-        return self.singleOut(.{ .kind = .consume, .set = set });
-    }
-
-    fn parseClass(self: *RxCompiler) error{OutOfMemory}!Frag {
-        self.pos += 1; // consume '['
-        var set = std.StaticBitSet(256).empty;
-        var negate = false;
-        if (self.pos < self.pattern.len and self.pattern[self.pos] == '^') {
-            negate = true;
-            self.pos += 1;
-        }
-        // A leading ']' is a literal.
-        var first = true;
-        while (self.pos < self.pattern.len and (self.pattern[self.pos] != ']' or first)) {
-            first = false;
-            var lo = self.pattern[self.pos];
-            if (lo == '\\' and self.pos + 1 < self.pattern.len) {
-                self.pos += 1;
-                lo = switch (self.pattern[self.pos]) {
-                    't' => '\t',
-                    'n' => '\n',
-                    'r' => '\r',
-                    else => |x| x,
-                };
-            }
-            self.pos += 1;
-            // Range a-z
-            if (self.pos + 1 < self.pattern.len and self.pattern[self.pos] == '-' and self.pattern[self.pos + 1] != ']') {
-                self.pos += 1;
-                var hi = self.pattern[self.pos];
-                if (hi == '\\' and self.pos + 1 < self.pattern.len) {
-                    self.pos += 1;
-                    hi = self.pattern[self.pos];
+        i += 1;
+        if (bracket) {
+            if (c == '[' and i < s.len and std.mem.indexOfScalar(u8, ":.=", s[i]) != null) {
+                if (std.mem.indexOfPos(u8, s, i + 1, &.{ s[i], ']' })) |e| {
+                    add(&b, a, s[i - 1 .. e + 2]);
+                    i = e + 2;
+                    continue;
                 }
-                self.pos += 1;
-                var x: usize = lo;
-                while (x <= hi) : (x += 1) set.set(x);
-            } else {
-                set.set(lo);
+            }
+            if (c == '[') {
+                literal(&b, a, c, true);
+                continue;
+            }
+            if (c == ']') bracket = false;
+            add(&b, a, &.{c});
+            continue;
+        }
+        add(&b, a, &.{c});
+        if (c == '[') {
+            bracket = true;
+            if (i < s.len and s[i] == '^') {
+                add(&b, a, "^");
+                i += 1;
+            }
+            if (i < s.len and s[i] == ']') {
+                add(&b, a, "[.].]");
+                i += 1;
             }
         }
-        if (self.pos < self.pattern.len and self.pattern[self.pos] == ']') self.pos += 1 else self.failed = true;
-        if (negate) set = set.complement();
-        return self.singleOut(.{ .kind = .consume, .set = set });
+    }
+    return b.items;
+}
+
+fn literal(b: *std.ArrayListUnmanaged(u8), a: std.mem.Allocator, c: u8, bracket: bool) void {
+    if (bracket) {
+        if (std.mem.indexOfScalar(u8, "]^[-\\", c) != null) {
+            b.appendSlice(a, &.{ '[', '.', c, '.', ']' }) catch core.oom();
+        } else b.append(a, c) catch core.oom();
+        return;
+    }
+    if (std.mem.indexOfScalar(u8, ".[]()*+?{}|^$\\", c) != null) b.append(a, '\\') catch core.oom();
+    b.append(a, c) catch core.oom();
+}
+
+fn checkPattern(text: []const u8) void {
+    _ = regex.Regex.compile(core.arena, translate(core.arena, text), .{ .syntax = .extended, .utf8 = core.utf8 }) catch |e|
+        core.die(1, "error: {s}: /{s}/", .{ regex.message(e), text });
+}
+
+/// The pattern an operand stands for.
+fn patternOf(e: *Expr) Leave!*regex.Regex {
+    if (e.* == .regex) return written(e.regex);
+    if (e.* == .group and e.group.* == .regex) return written(e.group.regex);
+    const t = string(try eval(e));
+    defer t.drop();
+    return dynamic(t.bytes());
+}
+
+fn found(re: *regex.Regex, s: []const u8) bool {
+    const hit = re.matches(s);
+    if (re.gave_up) fatal("a back-reference needed too many steps", .{});
+    return hit;
+}
+
+// ── The record and its fields ───────────────────────────────────────────────
+
+var record: *Str = undefined;
+/// Whether `record` agrees with the fields, and the fields with it.
+var record_known = true;
+var fields_known = true;
+var fields: std.ArrayListUnmanaged(Field) = .empty;
+/// The text that fields lie in which have not been looked at.
+var source: ?*Str = null;
+
+/// A field is a piece of the record until someone asks for its value.
+const Field = struct {
+    from: usize = 0,
+    len: usize = 0,
+    value: Value = .{},
+
+    fn get(f: *Field) *Value {
+        if (f.value.kind == .none) f.value = .input(source.?.bytes()[f.from..][0..f.len]);
+        return &f.value;
     }
 };
 
-// Compile a pattern into a Regex owned by `allocator`. On failure returns a
-// Regex with ok=false; callers fall back to literal substring matching.
-fn compileRegex(allocator: std.mem.Allocator, pattern: []const u8) Regex {
-    var states: std.ArrayListUnmanaged(RxState) = .empty;
-    // Each atom adds at most ~2 states; reserve generously (plus 1 for the
-    // final match state) so appends never realloc — state indices must stay
-    // stable during compilation.
-    states.ensureTotalCapacity(allocator, pattern.len * 4 + 16) catch {
-        return .{ .states = &[_]RxState{}, .start = 0, .ok = false };
-    };
-    const reserved = states.capacity;
-    var comp = RxCompiler{ .pattern = pattern, .states = states, .allocator = allocator };
-    var frag = comp.parseAlt() catch {
-        return .{ .states = comp.states.items, .start = 0, .ok = false };
-    };
-    if (comp.pos != pattern.len or comp.failed or comp.states.capacity != reserved or
-        comp.states.items.len >= reserved)
-    {
-        frag.outs.deinit(allocator);
-        return .{ .states = comp.states.items, .start = 0, .ok = false };
+const Separator = struct {
+    const Way = enum { fs, widths, pattern };
+    way: Way = .fs,
+    known: bool = false,
+    kind: enum { blank, tab_like, char, regex, each } = .blank,
+    char: u8 = 0,
+    re: *regex.Regex = undefined,
+
+    fn set(s: *Separator, w: Way) void {
+        // The record being worked on keeps the separator it was read with.
+        splitRecord();
+        s.way = w;
+        s.known = false;
     }
-    const match_state: u32 = @intCast(comp.states.items.len);
-    comp.states.appendAssumeCapacity(.{ .kind = .match });
-    comp.patch(frag.outs.items, match_state);
-    frag.outs.deinit(allocator);
-    return .{ .states = comp.states.items, .start = frag.start, .ok = true };
+
+    fn learn(s: *Separator, fs: []const u8) void {
+        if (fs.len == 1 and fs[0] == ' ') {
+            s.kind = .blank;
+        } else if (fs.len == 0) {
+            s.kind = .each;
+        } else if (fs.len == 1) {
+            s.kind = .char;
+            s.char = fs[0];
+        } else {
+            s.kind = .regex;
+            s.re = dynamic(fs);
+        }
+    }
+};
+var separator: Separator = .{};
+var paragraphs = false;
+
+fn setRecord(t: *Str) void {
+    record.drop();
+    record = t;
+    record_known = true;
+    fields_known = false;
 }
 
-// Match `pattern` (ERE) anywhere in `text`. Falls back to literal substring
-// search only if the pattern fails to compile.
-fn matchSimplePattern(pattern: []const u8, text: []const u8) bool {
-    if (pattern.len == 0) return true;
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer arena.deinit();
-    const re = compileRegex(arena.allocator(), pattern);
-    if (re.ok) return re.matches(text);
-    return std.mem.indexOf(u8, text, pattern) != null;
+fn dropFields() void {
+    for (fields.items) |f| f.value.drop();
+    fields.clearRetainingCapacity();
+    if (source) |x| x.drop();
+    source = null;
 }
 
-// Find the leftmost-longest ERE match of `pattern` in `text` at/after `from`.
-fn regexFind(allocator: std.mem.Allocator, pattern: []const u8, text: []const u8, from: usize) ?struct { begin: usize, end: usize } {
-    // Compile into a per-call arena freed on return; the result is just byte
-    // indices, so nothing outlives the arena. sub/gsub/match run per record —
-    // compiling into the long-lived gpa leaked the NFA on every call.
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const re = compileRegex(arena.allocator(), pattern);
-    if (re.ok) {
-        if (re.search(text, from)) |m| return .{ .begin = m.begin, .end = m.end };
-        return null;
+fn addField(s: []const u8) void {
+    fields.append(gpa, .{ .from = @intFromPtr(s.ptr) - @intFromPtr(source.?.bytes().ptr), .len = s.len }) catch core.oom();
+}
+
+fn splitRecord() void {
+    if (fields_known) return;
+    fields_known = true;
+    dropFields();
+    source = record.ref();
+    const s = record.bytes();
+    switch (separator.way) {
+        .fs => {
+            if (!separator.known) {
+                separator.learn(textOf(.FS));
+                separator.known = separator.kind != .regex;
+            }
+            splitBy(&separator, s, paragraphs, {}, onField);
+        },
+        .widths => {
+            var it = std.mem.tokenizeAny(u8, textOf(.FIELDWIDTHS), " \t\n,");
+            var i: usize = 0;
+            while (it.next()) |w| {
+                if (i >= s.len) break;
+                var n = w;
+                if (std.mem.indexOfScalar(u8, w, ':')) |k| {
+                    i = @min(s.len, i +| (std.fmt.parseInt(usize, w[0..k], 10) catch 0));
+                    n = w[k + 1 ..];
+                }
+                const len = if (std.mem.eql(u8, n, "*")) s.len else std.fmt.parseInt(usize, n, 10) catch
+                    fatal("invalid FIELDWIDTHS value, for field {d}, near `{s}'", .{ fields.items.len + 1, w });
+                const e = @min(s.len, i +| len);
+                addField(s[i..e]);
+                i = e;
+            }
+        },
+        .pattern => {
+            const re = dynamic(textOf(.FPAT));
+            var i: usize = 0;
+            var caps: [1]?regex.Span = undefined;
+            var last: ?usize = null;
+            while (i <= s.len and re.search(s, i, &caps)) {
+                const m = caps[0].?;
+                if (m.end > m.start or last == null or last.? != m.start) addField(s[m.start..m.end]);
+                last = m.end;
+                i = if (m.end > m.start) m.end else m.end + 1;
+            }
+        },
     }
-    // Literal fallback.
-    if (std.mem.indexOfPos(u8, text, from, pattern)) |idx| {
-        return .{ .begin = idx, .end = idx + pattern.len };
+    setNumber(.NF, @floatFromInt(fields.items.len));
+}
+
+fn onField(_: void, s: []const u8, _: []const u8) void {
+    addField(s);
+}
+
+/// Divide `s`, giving `each` every part with the separator that follows it.
+fn splitBy(sep: *const Separator, s: []const u8, lines: bool, context: anytype, each: fn (@TypeOf(context), []const u8, []const u8) void) void {
+    if (s.len == 0) return;
+    switch (sep.kind) {
+        .blank, .tab_like => {
+            var i: usize = 0;
+            while (i < s.len and blank(s[i])) i += 1;
+            while (i < s.len) {
+                const from = i;
+                while (i < s.len and !blank(s[i])) i += 1;
+                const end = i;
+                while (i < s.len and blank(s[i])) i += 1;
+                each(context, s[from..end], s[end..i]);
+            }
+        },
+        .char => {
+            var from: usize = 0;
+            for (s, 0..) |c, i| if (c == sep.char or (lines and c == '\n')) {
+                each(context, s[from..i], s[i..][0..1]);
+                from = i + 1;
+            };
+            each(context, s[from..], "");
+        },
+        .each => {
+            var i: usize = 0;
+            while (i < s.len) {
+                const n = regex.decode(s, i, core.utf8).len;
+                each(context, s[i..][0..n], "");
+                i += n;
+            }
+        },
+        .regex => {
+            var from: usize = 0;
+            var i: usize = 0;
+            var caps: [1]?regex.Span = undefined;
+            while (i < s.len) {
+                var m: ?regex.Span = if (sep.re.search(s, i, &caps)) caps[0].? else null;
+                if (lines) if (std.mem.indexOfScalarPos(u8, s, i, '\n')) |k| if (m == null or k < m.?.start) {
+                    m = .{ .start = k, .end = k + 1 };
+                };
+                const x = m orelse break;
+                if (x.end == x.start) {
+                    // Nothing separates nothing.
+                    i = x.end + 1;
+                    continue;
+                }
+                each(context, s[from..x.start], s[x.start..x.end]);
+                from = x.end;
+                i = x.end;
+            }
+            each(context, s[from..], "");
+        },
     }
+}
+
+fn blank(c: u8) bool {
+    return c == ' ' or c == '\t' or c == '\n';
+}
+
+fn setFieldCount(n: usize) void {
+    const given = at(.NF).number();
+    splitRecord();
+    while (fields.items.len > n) fields.pop().?.value.drop();
+    while (fields.items.len < n) fields.append(gpa, .{ .value = .text("") }) catch core.oom();
+    setNumber(.NF, given);
+    record_known = false;
+}
+
+/// $0, put together again if a field has changed.
+fn theRecord() []const u8 {
+    if (!record_known) {
+        record_known = true;
+        scratch.clearRetainingCapacity();
+        const sep = textOf(.OFS);
+        for (fields.items, 0..) |f, i| {
+            if (i > 0) put(sep);
+            if (f.value.kind == .none) put(source.?.bytes()[f.from..][0..f.len]) else putValue(f.value, .CONVFMT);
+        }
+        record.drop();
+        record = .of(scratch.items);
+    }
+    return record.bytes();
+}
+
+fn getField(n: i64) Value {
+    if (n < 0) fatal("attempt to access field {d}", .{n});
+    if (n == 0) {
+        _ = theRecord();
+        return .{ .kind = .input, .s = record.ref() };
+    }
+    splitRecord();
+    if (n > fields.items.len) return .{};
+    const f = fields.items[@intCast(n - 1)].get();
+    f.settle();
+    return f.copy();
+}
+
+/// Takes over `v`.
+fn setField(n: i64, v: Value) void {
+    if (n < 0) fatal("attempt to access field {d}", .{n});
+    if (n == 0) {
+        const t = string(v);
+        setRecord(t);
+        return;
+    }
+    if (n > 50_000_000) fatal("field {d} is too far out", .{n});
+    splitRecord();
+    if (n > fields.items.len) {
+        while (fields.items.len < n) fields.append(gpa, .{ .value = .text("") }) catch core.oom();
+        setNumber(.NF, @floatFromInt(fields.items.len));
+    }
+    const f = &fields.items[@intCast(n - 1)].value;
+    f.drop();
+    f.* = v;
+    // Never assigned is still an answer, not a question.
+    if (v.kind == .none) f.* = .{ .kind = .string, .s = .of("") };
+    record_known = false;
+}
+
+// ── Reading records ─────────────────────────────────────────────────────────
+
+const Reader = struct {
+    fd: sys.fd_t,
+    buf: []u8 = &.{},
+    start: usize = 0,
+    end: usize = 0,
+    eof: bool = false,
+    failed: bool = false,
+    pid: ?sys.pid_t = null,
+
+    /// Read more, moving what is left to the front. False at the end.
+    fn more(r: *Reader) bool {
+        if (r.eof) return false;
+        if (r.start > 0) {
+            std.mem.copyForwards(u8, r.buf[0 .. r.end - r.start], r.buf[r.start..r.end]);
+            r.end -= r.start;
+            r.start = 0;
+        }
+        if (r.end == r.buf.len) {
+            const b = gpa.alloc(u8, @max(65536, r.buf.len * 2)) catch core.oom();
+            @memcpy(b[0..r.end], r.buf[0..r.end]);
+            gpa.free(r.buf);
+            r.buf = b;
+        }
+        const n = sys.read(r.fd, r.buf[r.end..]) catch |e| {
+            r.failed = true;
+            r.eof = true;
+            setText(.ERRNO, core.errno.message(e));
+            return false;
+        };
+        if (n == 0) r.eof = true;
+        r.end += n;
+        return n > 0;
+    }
+
+    /// The next record, valid until the following call. Sets RT.
+    fn next(r: *Reader) ?[]const u8 {
+        learnRecords();
+        switch (rs_kind) {
+            .char => {
+                var seen: usize = 0;
+                while (true) {
+                    const have = r.buf[r.start..r.end];
+                    if (std.mem.indexOfScalarPos(u8, have, seen, rs_char)) |k| {
+                        r.start += k + 1;
+                        if (wants_rt) setText(.RT, have[k..][0..1]);
+                        return have[0..k];
+                    }
+                    seen = have.len;
+                    if (!r.more()) return r.last();
+                }
+            },
+            .paragraph => {
+                while (true) {
+                    while (r.start < r.end and r.buf[r.start] == '\n') r.start += 1;
+                    if (r.start < r.end or !r.more()) break;
+                }
+                var seen: usize = 0;
+                while (true) {
+                    const have = r.buf[r.start..r.end];
+                    if (std.mem.indexOfPos(u8, have, seen, "\n\n")) |k| {
+                        // All further newlines belong to the separator.
+                        var e = k + 2;
+                        while (e < have.len and have[e] == '\n') e += 1;
+                        if (e == have.len and r.more()) continue;
+                        const now = r.buf[r.start..r.end];
+                        r.start += e;
+                        if (wants_rt) setText(.RT, now[k..e]);
+                        return now[0..k];
+                    }
+                    seen = have.len -| 1;
+                    if (!r.more()) {
+                        const l = r.last() orelse return null;
+                        return if (std.mem.endsWith(u8, l, "\n")) l[0 .. l.len - 1] else l;
+                    }
+                }
+            },
+            .regex => {
+                while (true) {
+                    const have = r.buf[r.start..r.end];
+                    var caps: [1]?regex.Span = undefined;
+                    if (have.len > 0 and rs_re.search(have, 0, &caps)) {
+                        const m = caps[0].?;
+                        // A match at the end of what is here might go on.
+                        if (m.end < have.len or r.eof) {
+                            if (m.end > m.start) {
+                                r.start += m.end;
+                                if (wants_rt) setText(.RT, have[m.start..m.end]);
+                                return have[0..m.start];
+                            }
+                            if (r.eof) return r.last();
+                        }
+                    }
+                    if (!r.more() and r.start == r.end) return null;
+                    if (r.eof and r.start < r.end and !rs_re.matches(r.buf[r.start..r.end])) {
+                        const l = r.last() orelse return null;
+                        return l;
+                    }
+                }
+            },
+        }
+    }
+
+    fn last(r: *Reader) ?[]const u8 {
+        if (r.start == r.end) return null;
+        defer r.start = r.end;
+        if (wants_rt) setText(.RT, "");
+        return r.buf[r.start..r.end];
+    }
+};
+
+var rs_known = false;
+var rs_kind: enum { char, paragraph, regex } = .char;
+var rs_char: u8 = '\n';
+var rs_re: *regex.Regex = undefined;
+/// Whether the program names RT, which costs a little for every record.
+var wants_rt = false;
+
+fn learnRecords() void {
+    if (rs_known and rs_kind != .regex) return;
+    rs_known = true;
+    const rs = textOf(.RS);
+    paragraphs = rs.len == 0;
+    if (rs.len == 0) {
+        rs_kind = .paragraph;
+    } else if (rs.len == 1) {
+        rs_kind = .char;
+        rs_char = rs[0];
+    } else {
+        rs_kind = .regex;
+        rs_re = dynamic(rs);
+    }
+}
+
+var main_reader: ?Reader = null;
+var main_buffer: []u8 = &.{};
+var argument: usize = 0;
+var any_file = false;
+
+/// Go on to the next operand that is a file. False when there is none.
+fn openNext() Leave!bool {
+    var b: [24]u8 = undefined;
+    while (true) {
+        argument += 1;
+        if (argument >= values.toInt(at(.ARGC).number())) {
+            if (any_file) return false;
+            any_file = true;
+            main_reader = .{ .fd = 0, .buf = main_buffer };
+            setNumber(.FNR, 0);
+            for (prog.beginfile.items) |x| _ = try block(x);
+            return true;
+        }
+        const key = std.fmt.bufPrint(&b, "{d}", .{argument}) catch unreachable;
+        const v = tables[@intFromEnum(Special.ARGV)].find(key) orelse continue;
+        const name = string(v.*);
+        const s = name.bytes();
+        if (s.len == 0) continue;
+        if (assignment(s)) |k| {
+            assign(s[0..k], s[k + 1 ..]);
+            continue;
+        }
+        any_file = true;
+        setNumber(.ARGIND, @floatFromInt(argument));
+        const fd: sys.fd_t = if (std.mem.eql(u8, s, "-") or std.mem.eql(u8, s, "/dev/stdin")) 0 else sys.open(s, .{}) catch |e| {
+            fatal("cannot open file `{s}' for reading: {s}", .{ s, core.errno.message(e) });
+        };
+        if (sys.fstat(fd) catch null) |st| if (st.isDir()) {
+            core.warn("warning: command line argument `{s}' is a directory: skipped", .{s});
+            if (fd != 0) sys.close(fd);
+            continue;
+        };
+        setText(.FILENAME, s);
+        main_reader = .{ .fd = fd, .buf = main_buffer };
+        setNumber(.FNR, 0);
+        for (prog.beginfile.items) |x| _ = block(x) catch |e| switch (e) {
+            error.NextFile => {
+                closeMain();
+                break;
+            },
+            else => return e,
+        };
+        if (main_reader == null) continue;
+        return true;
+    }
+}
+
+fn closeMain() void {
+    const r = &(main_reader orelse return);
+    if (r.failed) {
+        core.warn("error reading input file `{s}': {s}", .{ textOf(.FILENAME), textOf(.ERRNO) });
+        exit_status = fatal_status;
+    }
+    if (r.fd != 0) sys.close(r.fd);
+    main_buffer = r.buf;
+    main_reader = null;
+}
+
+fn skipFile() Leave!void {
+    for (prog.endfile.items) |x| _ = try block(x);
+    closeMain();
+}
+
+/// The next record of the main input as text, or null at its end.
+fn mainRecord() Leave!?[]const u8 {
+    while (true) {
+        if (main_reader == null and !try openNext()) return null;
+        if (main_reader.?.next()) |t| {
+            setNumber(.NR, at(.NR).number() + 1);
+            setNumber(.FNR, at(.FNR).number() + 1);
+            return t;
+        }
+        try skipFile();
+    }
+}
+
+fn nextMain() Leave!bool {
+    const t = try mainRecord() orelse return false;
+    setRecord(.of(t));
+    return true;
+}
+
+// ── Other files and commands ────────────────────────────────────────────────
+
+const Sink = struct { out: *core.Out, pid: ?sys.pid_t, kind: parse.Redirect };
+var sinks: std.StringArrayHashMapUnmanaged(Sink) = .empty;
+var readers: std.StringHashMapUnmanaged(*Reader) = .empty;
+
+fn flushAll() void {
+    core.out.flush();
+    for (sinks.values()) |s| s.out.flush();
+}
+
+/// Start a shell command with one end of a pipe as its input or output.
+fn popen(command: []const u8, writes: bool) struct { sys.fd_t, sys.pid_t } {
+    flushAll();
+    const p = sys.pipe() catch |e| fatal("cannot open pipe `{s}': {s}", .{ command, core.errno.message(e) });
+    const pid = sys.fork() catch |e| fatal("cannot run `{s}': {s}", .{ command, core.errno.message(e) });
+    if (pid == 0) {
+        if (writes) sys.dup2(p[1], 1) catch sys.exit(127) else sys.dup2(p[0], 0) catch sys.exit(127);
+        shell(command);
+    }
+    sys.close(p[@intFromBool(writes)]);
+    return .{ p[@intFromBool(!writes)], pid };
+}
+
+fn shell(command: []const u8) noreturn {
+    const argv = core.arena.allocSentinel(?[*:0]const u8, 3, null) catch sys.exit(127);
+    argv[0] = "sh";
+    argv[1] = "-c";
+    argv[2] = core.dupeZ(command);
+    sys.exit(core.proc.execStatus(core.proc.execPath("/bin/sh", argv, core.environ, "")));
+}
+
+fn waitFor(pid: sys.pid_t) f64 {
+    const w = sys.wait(pid, .{}, false) catch return -1;
+    return switch (w.?.exit) {
+        .exited => |s| @floatFromInt(s),
+        .signaled => |s| 256 + @as(f64, @floatFromInt(s)),
+        .stopped => -1,
+    };
+}
+
+fn sinkFor(kind: parse.Redirect, name: []const u8) *core.Out {
+    if (sinks.getPtr(name)) |s| return s.out;
+    if (sandbox) fatal("redirection not allowed in sandbox mode", .{});
+    if (name.len == 0) fatal("expression for redirection has null string value", .{});
+    if (kind != .pipe and (std.mem.eql(u8, name, "/dev/stdout") or std.mem.eql(u8, name, "-"))) return core.out;
+    const o = core.arena.create(core.Out) catch core.oom();
+    var pid: ?sys.pid_t = null;
+    var fd: sys.fd_t = 2;
+    if (kind == .pipe) {
+        fd, pid = popen(name, false);
+    } else if (!std.mem.eql(u8, name, "/dev/stderr")) {
+        fd = sys.open(name, .{ .mode = .w, .create = true, .trunc = kind == .file, .append = kind == .append }) catch |e|
+            fatal("cannot redirect to `{s}': {s}", .{ name, core.errno.message(e) });
+    }
+    o.* = .init(fd, gpa.alloc(u8, 8192) catch core.oom());
+    if (fd == 2) o.limit = 1;
+    sinks.put(core.arena, core.dupe(name), .{ .out = o, .pid = pid, .kind = kind }) catch core.oom();
+    return o;
+}
+
+fn closeSink(name: []const u8, s: Sink) f64 {
+    s.out.flush();
+    var r: f64 = 0;
+    if (s.out.err) |e| {
+        core.warn("warning: writing to `{s}' failed: {s}", .{ name, core.errno.message(e) });
+        exit_status = fatal_status;
+        r = -1;
+    }
+    if (s.out.fd > 2) sys.close(s.out.fd);
+    gpa.free(s.out.w.buffer);
+    if (s.pid) |p| r = waitFor(p);
+    return r;
+}
+
+fn closeReader(r: *Reader) f64 {
+    if (r.fd > 2) sys.close(r.fd);
+    gpa.free(r.buf);
+    return if (r.pid) |p| waitFor(p) else 0;
+}
+
+fn close(name: []const u8) f64 {
+    var r: f64 = -1;
+    if (sinks.getIndex(name)) |i| {
+        const s = sinks.values()[i];
+        r = closeSink(name, s);
+        sinks.orderedRemoveAt(i);
+    }
+    if (readers.fetchRemove(name)) |e| r = closeReader(e.value);
+    return r;
+}
+
+fn closeAll() void {
+    core.out.flush();
+    var it = readers.iterator();
+    while (it.next()) |e| _ = closeReader(e.value_ptr.*);
+    for (sinks.keys(), sinks.values()) |k, s| _ = closeSink(k, s);
+}
+
+fn getline(e: *Expr) Leave!Value {
+    const g = e.getline;
+    if (g.from == .input) {
+        const t = try mainRecord() orelse return .num(0);
+        if (g.to) |to| try store(to, .input(t)) else setRecord(.of(t));
+        return .num(1);
+    }
+    const name = string(try eval(g.source.?));
+    defer name.drop();
+    const r = readers.get(name.bytes()) orelse open: {
+        if (sandbox) fatal("redirection not allowed in sandbox mode", .{});
+        const s = name.bytes();
+        const x = core.arena.create(Reader) catch core.oom();
+        if (g.from == .command) {
+            const fd, const pid = popen(s, true);
+            x.* = .{ .fd = fd, .pid = pid };
+        } else {
+            const fd: sys.fd_t = if (std.mem.eql(u8, s, "-") or std.mem.eql(u8, s, "/dev/stdin")) 0 else sys.open(s, .{}) catch |err| {
+                setText(.ERRNO, core.errno.message(err));
+                return .num(-1);
+            };
+            x.* = .{ .fd = fd };
+        }
+        readers.put(core.arena, core.dupe(s), x) catch core.oom();
+        break :open x;
+    };
+    const t = r.next() orelse return .num(if (r.failed) -1 else 0);
+    if (g.from == .command) setNumber(.NR, at(.NR).number() + 1);
+    if (g.to) |to| try store(to, .input(t)) else setRecord(.of(t));
+    return .num(1);
+}
+
+// ── Text from values ────────────────────────────────────────────────────────
+
+/// Where text is put together. Never held across evaluation.
+var scratch: std.ArrayListUnmanaged(u8) = .empty;
+
+fn put(s: []const u8) void {
+    scratch.appendSlice(gpa, s) catch core.oom();
+}
+
+const ToScratch = struct {
+    pub fn byte(_: *ToScratch, c: u8) void {
+        scratch.append(gpa, c) catch core.oom();
+    }
+    pub fn write(_: *ToScratch, s: []const u8) void {
+        put(s);
+    }
+    pub fn splat(_: *ToScratch, c: u8, n: usize) void {
+        if (n > 1 << 30) fatal("a printf width or precision is too large", .{});
+        scratch.appendNTimes(gpa, c, n) catch core.oom();
+    }
+};
+var to_scratch: ToScratch = .{};
+
+fn putInt(n: i64) void {
+    var b: [24]u8 = undefined;
+    put(std.fmt.bufPrint(&b, "{d}", .{n}) catch unreachable);
+}
+
+fn putNumber(n: f64, how: Special) void {
+    if (values.whole(n)) |i| return putInt(i);
+    if (!std.math.isFinite(n)) return putStrange(n);
+    if (n == @trunc(n)) return float.print(&to_scratch, .{ .letter = 'f', .precision = 0 }, n);
+    const f = textOf(how);
+    if (std.mem.eql(u8, f, "%.6g")) return float.print(&to_scratch, .{ .letter = 'g', .precision = 6 }, n);
+    var v: [1]Value = .{.num(n)};
+    format(f, &v);
+}
+
+fn putStrange(n: f64) void {
+    put(if (std.math.signbit(n)) "-" else "+");
+    put(if (std.math.isNan(n)) "nan" else "inf");
+}
+
+fn putValue(v: Value, how: Special) void {
+    switch (v.kind) {
+        .none => {},
+        .number => putNumber(v.n, how),
+        else => put(v.s.?.bytes()),
+    }
+}
+
+/// The text of `v`, which is taken over.
+fn string(v: Value) *Str {
+    switch (v.kind) {
+        .none => return .of(""),
+        .number => {
+            const from = scratch.items.len;
+            putNumber(v.n, .CONVFMT);
+            defer scratch.items.len = from;
+            return .of(scratch.items[from..]);
+        },
+        else => return v.s.?,
+    }
+}
+
+fn characters(s: []const u8) usize {
+    if (!core.utf8) return s.len;
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) : (n += 1) i += regex.decode(s, i, true).len;
+    return n;
+}
+
+/// The byte where character `n`, counted from 0, begins.
+fn offset(s: []const u8, n: usize) usize {
+    if (!core.utf8) return @min(n, s.len);
+    var i: usize = 0;
+    var k: usize = 0;
+    while (i < s.len and k < n) : (k += 1) i += regex.decode(s, i, true).len;
+    return i;
+}
+
+/// Add to `scratch` what printf makes of `f` and `args`.
+fn format(f: []const u8, args: []Value) void {
+    var i: usize = 0;
+    var used: usize = 0;
+    const need = struct {
+        fn next(a: []Value, u: *usize, all: []const u8) *Value {
+            if (u.* >= a.len) fatal("not enough arguments to satisfy format string\n\t`{s}'", .{all});
+            u.* += 1;
+            return &a[u.* - 1];
+        }
+    }.next;
+    while (i < f.len) {
+        const e = std.mem.indexOfScalarPos(u8, f, i, '%') orelse f.len;
+        put(f[i..e]);
+        if (e == f.len) return;
+        i = e + 1;
+        if (i < f.len and f[i] == '%') {
+            put("%");
+            i += 1;
+            continue;
+        }
+        var s: float.Spec = .{};
+        // "%2$s" names its argument.
+        var k = i;
+        while (k < f.len and std.ascii.isDigit(f[k])) k += 1;
+        var named: ?usize = null;
+        if (k > i and k < f.len and f[k] == '$') {
+            named = std.fmt.parseInt(usize, f[i..k], 10) catch 0;
+            if (named.? == 0 or named.? > args.len) fatal("argument index with `$' must be > 0 and no greater than the number of arguments", .{});
+            i = k + 1;
+        }
+        while (i < f.len) : (i += 1) switch (f[i]) {
+            '-' => s.left = true,
+            '+' => s.plus = true,
+            ' ' => s.space = true,
+            '#' => s.alt = true,
+            '0' => s.zeros = true,
+            '\'' => {},
+            else => break,
+        };
+        if (i < f.len and f[i] == '*') {
+            const w = values.toInt(need(args, &used, f).number());
+            if (w < 0) s.left = true;
+            s.width = @intCast(@min(@abs(w), 1 << 31));
+            i += 1;
+        } else while (i < f.len and std.ascii.isDigit(f[i])) : (i += 1) s.width = @min(s.width *| 10 +| (f[i] - '0'), 1 << 31);
+        if (i < f.len and f[i] == '.') {
+            i += 1;
+            if (i < f.len and f[i] == '*') {
+                const w = values.toInt(need(args, &used, f).number());
+                s.precision = if (w < 0) null else @intCast(@min(w, 1 << 31));
+                i += 1;
+            } else {
+                var n: usize = 0;
+                while (i < f.len and std.ascii.isDigit(f[i])) : (i += 1) n = @min(n *| 10 +| (f[i] - '0'), 1 << 31);
+                s.precision = n;
+            }
+        }
+        while (i < f.len and std.mem.indexOfScalar(u8, "hlLqjzt", f[i]) != null) i += 1;
+        if (i >= f.len) {
+            put(f[e..]);
+            return;
+        }
+        const c = f[i];
+        i += 1;
+        if (std.mem.indexOfScalar(u8, "diouxXeEfFgGaAcs", c) == null) {
+            put(f[e..i]);
+            continue;
+        }
+        const v = if (named) |n| &args[n - 1] else need(args, &used, f);
+        switch (c) {
+            's' => {
+                const t = string(v.copy());
+                defer t.drop();
+                var x: []const u8 = t.bytes();
+                if (s.precision) |n| x = x[0..offset(x, n)];
+                pad(x, s, characters(x));
+            },
+            'c' => {
+                v.settle();
+                var b: [4]u8 = undefined;
+                var x: []const u8 = "";
+                if (v.kind == .number or v.kind == .numeric) {
+                    const n = values.toInt(v.n);
+                    if (core.utf8 and n >= 0 and n < 0x110000 and !(n >= 0xd800 and n < 0xe000)) {
+                        x = b[0 .. std.unicode.utf8Encode(@intCast(n), &b) catch unreachable];
+                    } else {
+                        b[0] = @truncate(@as(u64, @bitCast(n)));
+                        x = b[0..1];
+                    }
+                } else if (v.s) |t| if (t.len > 0) {
+                    x = t.bytes()[0..regex.decode(t.bytes(), 0, core.utf8).len];
+                };
+                // Nothing gives a NUL.
+                if (x.len == 0) x = "\x00";
+                pad(x, s, @min(x.len, 1));
+            },
+            'd', 'i' => integer(v.number(), s, 10, false, true),
+            'o' => integer(v.number(), s, 8, false, false),
+            'u' => integer(v.number(), s, 10, false, false),
+            'x' => integer(v.number(), s, 16, false, false),
+            'X' => integer(v.number(), s, 16, true, false),
+            else => {
+                const n = v.number();
+                if (!std.math.isFinite(n)) {
+                    strange(n, s);
+                    continue;
+                }
+                s.letter = c;
+                float.print(&to_scratch, s, n);
+            },
+        }
+    }
+}
+
+fn pad(x: []const u8, s: float.Spec, shown: usize) void {
+    const n = s.width -| shown;
+    if (!s.left) to_scratch.splat(' ', n);
+    put(x);
+    if (s.left) to_scratch.splat(' ', n);
+}
+
+fn strange(n: f64, s: float.Spec) void {
+    const x: []const u8 = if (std.math.isNan(n)) (if (std.math.signbit(n)) "-nan" else "+nan") else if (n < 0) "-inf" else "+inf";
+    pad(x, s, x.len);
+}
+
+fn integer(n0: f64, s: float.Spec, base: u8, upper: bool, signed: bool) void {
+    if (!std.math.isFinite(n0)) return strange(n0, s);
+    const n = @trunc(n0);
+    if (@abs(n) >= 1.8e19) {
+        var x = s;
+        x.letter = 'f';
+        x.precision = 0;
+        return float.print(&to_scratch, x, n);
+    }
+    var b: [72]u8 = undefined;
+    // Without a sign a negative number shows as its two's complement.
+    const wraps = !signed and n < 0 and n >= -0x1p63;
+    const u: u64 = if (wraps) @bitCast(@as(i64, @intFromFloat(n))) else @intFromFloat(@abs(n));
+    const d = switch (base) {
+        8 => std.fmt.bufPrint(&b, "{o}", .{u}),
+        16 => if (upper) std.fmt.bufPrint(&b, "{X}", .{u}) else std.fmt.bufPrint(&b, "{x}", .{u}),
+        else => std.fmt.bufPrint(&b, "{d}", .{u}),
+    } catch unreachable;
+    var text: []const u8 = d;
+    if (s.precision == 0 and u == 0) text = "";
+    var front: []const u8 = if (n < 0 and !wraps) "-" else if (signed and s.plus) "+" else if (signed and s.space) " " else "";
+    if (s.alt and u != 0) {
+        if (base == 16) front = if (upper) "0X" else "0x";
+        if (base == 8 and (s.precision orelse 0) <= d.len) front = "0";
+    }
+    var zeros = (s.precision orelse 0) -| text.len;
+    const len = front.len + zeros + text.len;
+    if (s.zeros and !s.left and s.precision == null) zeros += s.width -| len;
+    const spaces = s.width -| (front.len + zeros + text.len);
+    if (!s.left) to_scratch.splat(' ', spaces);
+    put(front);
+    to_scratch.splat('0', zeros);
+    put(text);
+    if (s.left) to_scratch.splat(' ', spaces);
+}
+
+// ── Expressions ─────────────────────────────────────────────────────────────
+
+fn number(e: *Expr) Leave!f64 {
+    const v = try eval(e);
+    defer v.drop();
+    return v.number();
+}
+
+fn truth(e: *Expr) Leave!bool {
+    const v = try eval(e);
+    defer v.drop();
+    return v.truth();
+}
+
+/// The key of an array element. A single whole number needs no memory.
+const Key = struct {
+    small: [24]u8 = undefined,
+    s: ?*Str = null,
+    len: usize = 0,
+
+    fn of(k: *Key, sub: []const *Expr) Leave!void {
+        if (sub.len == 1) {
+            const v = try eval(sub[0]);
+            if (v.kind == .number) if (values.whole(v.n)) |i| {
+                k.len = (std.fmt.bufPrint(&k.small, "{d}", .{i}) catch unreachable).len;
+                return;
+            };
+            k.s = string(v);
+            return;
+        }
+        var parts: [8]*Str = undefined;
+        if (sub.len > parts.len) fatal("more than {d} subscripts are not supported", .{parts.len});
+        for (sub, parts[0..sub.len]) |e, *p| p.* = string(try eval(e));
+        const from = scratch.items.len;
+        for (parts[0..sub.len], 0..) |p, i| {
+            if (i > 0) put(textOf(.SUBSEP));
+            put(p.bytes());
+            p.drop();
+        }
+        k.s = .of(scratch.items[from..]);
+        scratch.items.len = from;
+    }
+    fn text(k: *const Key) []const u8 {
+        return if (k.s) |s| s.bytes() else k.small[0..k.len];
+    }
+    fn drop(k: *const Key) void {
+        if (k.s) |s| s.drop();
+    }
+};
+
+fn load(v: parse.Var) Value {
+    if (v.local) return switch (slots[v.i]) {
+        .scalar => |*x| settled(x),
+        else => fatal("attempt to use array in a scalar context", .{}),
+    };
+    if (v.i == @intFromEnum(Special.NF)) splitRecord();
+    if (prog.globals.items[v.i].array) fatal("attempt to use array `{s}' in a scalar context", .{prog.globals.items[v.i].name});
+    return settled(&scalars[v.i]);
+}
+
+fn settled(v: *Value) Value {
+    v.settle();
+    return v.copy();
+}
+
+/// Assign `v`, which is taken over.
+fn store(to: *Expr, v: Value) Leave!void {
+    switch (to.*) {
+        .name => |x| {
+            if (x.local) {
+                switch (slots[x.i]) {
+                    .scalar => |*s| {
+                        s.drop();
+                        s.* = v;
+                    },
+                    else => fatal("attempt to use array in a scalar context", .{}),
+                }
+                return;
+            }
+            if (prog.globals.items[x.i].array) fatal("attempt to use array `{s}' in a scalar context", .{prog.globals.items[x.i].name});
+            if (x.i == @intFromEnum(Special.FS) or x.i == @intFromEnum(Special.NF)) splitRecord();
+            scalars[x.i].drop();
+            scalars[x.i] = v;
+            if (x.i < special_count) changed(x.i);
+        },
+        .elem => |x| {
+            var k: Key = .{};
+            try k.of(x.sub);
+            defer k.drop();
+            const e = table(x.array).get(k.text());
+            e.drop();
+            e.* = v;
+        },
+        .field => |x| setField(values.toInt(try number(x)), v),
+        .group => |x| try store(x, v),
+        else => v.drop(),
+    }
+}
+
+fn arithmetic(op: u8, a: f64, b: f64) f64 {
+    return switch (op) {
+        '+' => a + b,
+        '-' => a - b,
+        '*' => a * b,
+        '/' => if (b == 0) fatal("division by zero attempted", .{}) else a / b,
+        '%' => if (b == 0) fatal("division by zero attempted in `%'", .{}) else @rem(a, b),
+        else => power(a, b),
+    };
+}
+
+fn power(a: f64, b: f64) f64 {
+    // Whole exponents by multiplying, which is exact as long as the result is.
+    if (values.whole(b)) |n| if (@abs(n) <= 1024) {
+        var r: f64 = 1;
+        var x = a;
+        var k = @abs(n);
+        while (k > 0) : (k >>= 1) {
+            if (k & 1 == 1) r *= x;
+            x *= x;
+        }
+        return if (n < 0) 1 / r else r;
+    };
+    return std.math.pow(f64, a, b);
+}
+
+/// Like C's strcmp, or as numbers if both are.
+fn compareValues(a0: Value, b0: Value) std.math.Order {
+    var a = a0;
+    var b = b0;
+    a.settle();
+    b.settle();
+    if (a.kind != .string and b.kind != .string) {
+        const x = a.number();
+        const y = b.number();
+        return if (x < y) .lt else if (x > y) .gt else .eq;
+    }
+    const s = string(a.copy());
+    defer s.drop();
+    const t = string(b.copy());
+    defer t.drop();
+    if (icase) return std.ascii.orderIgnoreCase(s.bytes(), t.bytes());
+    return std.mem.order(u8, s.bytes(), t.bytes());
+}
+
+/// The value of an expression; the caller owns it.
+fn eval(e: *Expr) Leave!Value {
+    switch (e.*) {
+        .num => |n| return .num(n),
+        .str => |s| return constant(s),
+        .regex => |r| return .boolean(found(written(r), theRecord())),
+        .name => |v| return load(v),
+        .field => |x| return getField(values.toInt(try number(x))),
+        .group => |x| return eval(x),
+        .elem => |x| {
+            var k: Key = .{};
+            try k.of(x.sub);
+            defer k.drop();
+            return settled(table(x.array).get(k.text()));
+        },
+        .assign => |x| return assignTo(x.op, x.to, x.value),
+        .cond => |x| return eval(if (try truth(x.test_)) x.yes else x.no),
+        .both => |x| return .boolean(try truth(x[0]) and try truth(x[1])),
+        .either => |x| return .boolean(try truth(x[0]) or try truth(x[1])),
+        .not => |x| return .boolean(!try truth(x)),
+        .neg => |x| return .num(-try number(x)),
+        .plus => |x| return .num(try number(x)),
+        .math => |x| {
+            const a = try number(x.a);
+            return .num(arithmetic(x.op, a, try number(x.b)));
+        },
+        .compare => |x| {
+            const a = try eval(x.a);
+            defer a.drop();
+            const b = try eval(x.b);
+            defer b.drop();
+            const o = compareValues(a, b);
+            return .boolean(switch (x.op) {
+                .lt => o == .lt,
+                .le => o != .gt,
+                .eq => o == .eq,
+                .ne => o != .eq,
+                .ge => o != .lt,
+                else => o == .gt,
+            });
+        },
+        .match => |x| {
+            const t = string(try eval(x.text));
+            defer t.drop();
+            const re = try patternOf(x.re);
+            return .boolean(found(re, t.bytes()) != x.not);
+        },
+        .in => |x| {
+            var k: Key = .{};
+            try k.of(x.sub);
+            defer k.drop();
+            return .boolean(table(x.array).find(k.text()) != null);
+        },
+        .concat => return concat(e),
+        .step => |x| {
+            const old = try number(x.of);
+            try store(x.of, .num(old + x.by));
+            return .num(if (x.before) old + x.by else old);
+        },
+        .call => |x| return call(x.func, x.args),
+        .builtin => |x| return builtin(x.id, x.args),
+        .getline => return getline(e),
+        .list => fatal("a list of expressions is no value", .{}),
+    }
+}
+
+/// Texts of the program are made into strings once.
+var constants: std.AutoHashMapUnmanaged(usize, *Str) = .empty;
+
+fn constant(s: []const u8) Value {
+    if (s.len == 0) return .text("");
+    const c = constants.getOrPut(core.arena, @intFromPtr(s.ptr)) catch core.oom();
+    if (!c.found_existing) c.value_ptr.* = .of(s);
+    return .str(c.value_ptr.*.ref());
+}
+
+/// "a b c d" is joined in one go.
+fn concat(e: *Expr) Leave!Value {
+    var parts: [16]*Expr = undefined;
+    var n: usize = 0;
+    var x = e;
+    while (x.* == .concat and n < parts.len - 1) : (n += 1) {
+        parts[n] = x.concat[1];
+        x = x.concat[0];
+    }
+    parts[n] = x;
+    n += 1;
+    var texts: [16]*Str = undefined;
+    var len: usize = 0;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        texts[i] = string(try eval(parts[n - 1 - i]));
+        len += texts[i].len;
+    }
+    const r: *Str = .alloc(len);
+    len = 0;
+    for (texts[0..n]) |t| {
+        @memcpy(r.bytes()[len..][0..t.len], t.bytes());
+        len += t.len;
+        t.drop();
+    }
+    return .str(r);
+}
+
+fn assignTo(op: u8, to: *Expr, from: *Expr) Leave!Value {
+    if (op != '=') {
+        // The right side first, as it may change the left.
+        const b = try number(from);
+        const a = try number(to);
+        const v: Value = .num(arithmetic(op, a, b));
+        try store(to, v);
+        return v;
+    }
+    // "s = s x" grows s in place when nothing else holds it.
+    if (from.* == .concat and to.* == .name and from.concat[0].* == .name and std.meta.eql(from.concat[0].name, to.name)) {
+        const spot: ?*Value = if (!to.name.local) (if (to.name.i >= special_count and !prog.globals.items[to.name.i].array) &scalars[to.name.i] else null) else switch (slots[to.name.i]) {
+            .scalar => |*x| x,
+            else => null,
+        };
+        if (spot) |v| if (v.kind == .string and v.s.?.refs == 1) {
+            const more = string(try eval(from.concat[1]));
+            defer more.drop();
+            if (v.kind == .string and v.s.?.refs == 1) {
+                v.s = grown(v.s.?, more.bytes());
+                return v.copy();
+            }
+            const t: *Str = .of(more.bytes());
+            defer t.drop();
+            const old = string(v.copy());
+            defer old.drop();
+            const r: *Str = .alloc(old.len + t.len);
+            @memcpy(r.bytes()[0..old.len], old.bytes());
+            @memcpy(r.bytes()[old.len..], t.bytes());
+            v.drop();
+            v.* = .str(r);
+            return v.copy();
+        };
+    }
+    var v = try eval(from);
+    v.settle();
+    try store(to, v.copy());
+    return v;
+}
+
+fn grown(s: *Str, more: []const u8) *Str {
+    const len = s.len + more.len;
+    if (s.room() >= len) {
+        const from = s.len;
+        s.len = len;
+        @memcpy(s.bytes()[from..], more);
+        return s;
+    }
+    const r: *Str = .alloc(len);
+    @memcpy(r.bytes()[0..s.len], s.bytes());
+    @memcpy(r.bytes()[s.len..], more);
+    s.drop();
+    return r;
+}
+
+fn call(i: u32, args: []const *Expr) Leave!Value {
+    const f = &prog.functions.items[i];
+    if (args.len > f.params) fatal("function `{s}' called with more arguments than declared", .{f.name});
+    if (stack_base -% @frameAddress() > stack_limit) fatal("function calls are nested too deeply", .{});
+    const mine = gpa.alloc(Slot, f.params) catch core.oom();
+    for (mine, f.arrays, 0..) |*s, is_array, k| {
+        if (is_array) {
+            if (k < args.len) {
+                if (args[k].* != .name) fatal("function `{s}': argument {d} is not an array", .{ f.name, k + 1 });
+                s.* = .{ .array = table(args[k].name) };
+            } else {
+                const a = gpa.create(Array) catch core.oom();
+                a.* = .{};
+                s.* = .{ .own = a };
+            }
+        } else s.* = .{ .scalar = if (k < args.len) try eval(args[k]) else .{} };
+    }
+    const saved = slots;
+    slots = mine;
+    const before = result;
+    result = .{};
+    defer {
+        for (mine) |s| switch (s) {
+            .scalar => |v| v.drop(),
+            .own => |a| {
+                a.deinit();
+                gpa.destroy(a);
+            },
+            .array => {},
+        };
+        gpa.free(mine);
+        slots = saved;
+        result = before;
+    }
+    _ = try block(f.body.?);
+    return result;
+}
+
+// ── Statements ──────────────────────────────────────────────────────────────
+
+fn block(list: []const Stmt) Leave!Flow {
+    for (list) |*s| {
+        const f = try exec(s);
+        if (f != .on) return f;
+    }
+    return .on;
+}
+
+fn exec(s: *const Stmt) Leave!Flow {
+    switch (s.*) {
+        .expr => |e| (try eval(e)).drop(),
+        .print => |x| try print(x),
+        .block => |b| return block(b),
+        .if_ => |x| {
+            if (try truth(x.test_)) return exec(x.yes);
+            if (x.no) |n| return exec(n);
+        },
+        .while_ => |x| while (try truth(x.test_)) switch (try exec(x.body)) {
+            .break_ => break,
+            .return_ => return .return_,
+            else => {},
+        },
+        .do => |x| while (true) {
+            switch (try exec(x.body)) {
+                .break_ => break,
+                .return_ => return .return_,
+                else => {},
+            }
+            if (!try truth(x.test_)) break;
+        },
+        .for_ => |x| {
+            if (x.init) |i| _ = try exec(i);
+            while (x.test_ == null or try truth(x.test_.?)) {
+                switch (try exec(x.body)) {
+                    .break_ => break,
+                    .return_ => return .return_,
+                    else => {},
+                }
+                if (x.step) |i| _ = try exec(i);
+            }
+        },
+        .for_in => |x| {
+            const a = table(x.array);
+            const keys = a.keys();
+            if (tables[@intFromEnum(Special.PROCINFO)].find("sorted_in")) |how| sortKeys(a, keys, how.*);
+            defer {
+                for (keys) |k| k.drop();
+                gpa.free(keys);
+            }
+            for (keys) |k| {
+                try store(x.key, .{ .kind = .input, .s = k.ref() });
+                switch (try exec(x.body)) {
+                    .break_ => break,
+                    .return_ => return .return_,
+                    else => {},
+                }
+            }
+        },
+        .switch_ => |x| {
+            const v = try eval(x.value);
+            defer v.drop();
+            var start: ?usize = null;
+            for (x.cases, 0..) |c, i| {
+                const e = c.value orelse continue;
+                const hit = if (e.* == .regex) hit: {
+                    const t = string(v.copy());
+                    defer t.drop();
+                    break :hit found(written(e.regex), t.bytes());
+                } else hit: {
+                    const w = try eval(e);
+                    defer w.drop();
+                    break :hit compareValues(v, w) == .eq;
+                };
+                if (hit) {
+                    start = i;
+                    break;
+                }
+            }
+            if (start == null) for (x.cases, 0..) |c, i| if (c.value == null) {
+                start = i;
+            };
+            if (start) |i| for (x.cases[i..]) |c| switch (try block(c.body)) {
+                .on => {},
+                .break_ => break,
+                else => |f| return f,
+            };
+        },
+        .delete => |x| {
+            const a = table(x.array);
+            if (x.sub) |sub| {
+                var k: Key = .{};
+                try k.of(sub);
+                defer k.drop();
+                a.delete(k.text());
+            } else a.clear();
+        },
+        .break_ => return .break_,
+        .continue_ => return .continue_,
+        .next => return if (in_end) fatal("`next' cannot be called from an END rule", .{}) else error.Next,
+        .nextfile => return if (in_end) fatal("`nextfile' cannot be called from an END rule", .{}) else error.NextFile,
+        .exit => |e| {
+            if (e) |x| exit_status = @truncate(@as(u64, @bitCast(values.toInt(try number(x)))));
+            return error.Exit;
+        },
+        .return_ => |e| {
+            if (e) |x| {
+                const v = try eval(x);
+                result.drop();
+                result = v;
+            }
+            return .return_;
+        },
+    }
+    return .on;
+}
+
+fn print(x: @FieldType(Stmt, "print")) Leave!void {
+    var few: [16]Value = undefined;
+    const args = if (x.args.len <= few.len) few[0..x.args.len] else gpa.alloc(Value, x.args.len) catch core.oom();
+    defer if (x.args.len > few.len) gpa.free(args);
+    for (x.args, args) |e, *v| v.* = try eval(e);
+    defer for (args) |v| v.drop();
+    var o = core.out;
+    var name: ?*Str = null;
+    if (x.target) |t| {
+        name = string(try eval(t));
+        o = sinkFor(x.to, name.?.bytes());
+    }
+    defer if (name) |n| n.drop();
+    if (x.format) {
+        const f = string(args[0].copy());
+        defer f.drop();
+        scratch.clearRetainingCapacity();
+        format(f.bytes(), args[1..]);
+        o.write(scratch.items);
+    } else {
+        if (args.len == 0) o.write(theRecord());
+        for (args, 0..) |v, i| {
+            if (i > 0) o.write(textOf(.OFS));
+            switch (v.kind) {
+                .none => {},
+                .number => {
+                    scratch.clearRetainingCapacity();
+                    putNumber(v.n, .OFMT);
+                    o.write(scratch.items);
+                },
+                else => o.write(v.s.?.bytes()),
+            }
+        }
+        o.write(textOf(.ORS));
+    }
+    if (core.out.failed()) return error.Exit;
+}
+
+// ── Built-in functions ──────────────────────────────────────────────────────
+
+var seed: f64 = 0;
+var random: std.Random.DefaultPrng = .init(0);
+
+fn textArg(args: []const *Expr, i: usize) Leave!*Str {
+    return string(try eval(args[i]));
+}
+
+fn builtin(id: parse.Builtin, args: []const *Expr) Leave!Value {
+    switch (id) {
+        .length => {
+            if (args.len == 0) return .num(@floatFromInt(characters(theRecord())));
+            if (args[0].* == .name) {
+                const v = args[0].name;
+                const is_array = if (v.local) slots[v.i] != .scalar else prog.globals.items[v.i].array;
+                if (is_array) return .num(@floatFromInt(table(v).count));
+            }
+            const s = try textArg(args, 0);
+            defer s.drop();
+            return .num(@floatFromInt(characters(s.bytes())));
+        },
+        .substr => {
+            const s = try textArg(args, 0);
+            defer s.drop();
+            const from = @trunc(try number(args[1]));
+            const len = if (args.len > 2) @trunc(try number(args[2])) else std.math.inf(f64);
+            if (std.math.isNan(from) or std.math.isNan(len)) return .text("");
+            const b = s.bytes();
+            const n: f64 = @floatFromInt(if (core.utf8) characters(b) else b.len);
+            const first = @max(from, 1);
+            // A start before the text counts as its start and does not cost any length.
+            const end = @min(first + len, n + 1);
+            if (!(first < end)) return .text("");
+            const x = offset(b, @intFromFloat(first - 1));
+            const y = x + offset(b[x..], @intFromFloat(end - first));
+            return .text(b[x..y]);
+        },
+        .index => {
+            const s = try textArg(args, 0);
+            defer s.drop();
+            const t = try textArg(args, 1);
+            defer t.drop();
+            const k = (if (icase) indexNoCase(s.bytes(), t.bytes()) else std.mem.indexOf(u8, s.bytes(), t.bytes())) orelse return .num(0);
+            return .num(@floatFromInt(characters(s.bytes()[0..k]) + 1));
+        },
+        .split, .patsplit => return split(id, args),
+        .sub, .gsub => return substitute(id == .gsub, args),
+        .gensub => return gensub(args),
+        .match => {
+            const s = try textArg(args, 0);
+            defer s.drop();
+            const re = try patternOf(args[1]);
+            var caps: [32]?regex.Span = undefined;
+            const want = caps[0..if (args.len > 2) @min(re.groups + 1, caps.len) else 1];
+            const b = s.bytes();
+            const hit = re.search(b, 0, want);
+            if (args.len > 2) {
+                const a = table(args[2].name);
+                a.clear();
+                if (hit) for (want, 0..) |c, i| if (c) |x| {
+                    var k: [40]u8 = undefined;
+                    a.get(std.fmt.bufPrint(&k, "{d}", .{i}) catch unreachable).* = .input(b[x.start..x.end]);
+                    const sep = textOf(.SUBSEP);
+                    if (sep.len <= 8) {
+                        a.get(std.fmt.bufPrint(&k, "{d}{s}start", .{ i, sep }) catch unreachable).* = .num(@floatFromInt(characters(b[0..x.start]) + 1));
+                        a.get(std.fmt.bufPrint(&k, "{d}{s}length", .{ i, sep }) catch unreachable).* = .num(@floatFromInt(characters(b[x.start..x.end])));
+                    }
+                };
+            }
+            const start: f64 = if (hit) @floatFromInt(characters(b[0..want[0].?.start]) + 1) else 0;
+            setNumber(.RSTART, start);
+            setNumber(.RLENGTH, if (hit) @floatFromInt(characters(b[want[0].?.start..want[0].?.end])) else -1);
+            return .num(start);
+        },
+        .sprintf => {
+            const l = gpa.alloc(Value, args.len) catch core.oom();
+            defer gpa.free(l);
+            for (args, l) |e, *v| v.* = try eval(e);
+            defer for (l) |v| v.drop();
+            const f = string(l[0].copy());
+            defer f.drop();
+            scratch.clearRetainingCapacity();
+            format(f.bytes(), l[1..]);
+            return .text(scratch.items);
+        },
+        .sin => return .num(@sin(try number(args[0]))),
+        .cos => return .num(@cos(try number(args[0]))),
+        .exp => return .num(@exp(try number(args[0]))),
+        .sqrt => {
+            const n = try number(args[0]);
+            return .num(if (n < 0) -std.math.nan(f64) else @sqrt(n));
+        },
+        .log => {
+            const n = try number(args[0]);
+            return .num(if (n < 0) -std.math.nan(f64) else @log(n));
+        },
+        .atan2 => {
+            const y = try number(args[0]);
+            return .num(std.math.atan2(y, try number(args[1])));
+        },
+        .int => return .num(@trunc(try number(args[0]))),
+        .rand => return .num(random.random().float(f64)),
+        .srand => {
+            const old = seed;
+            seed = if (args.len > 0) try number(args[0]) else @floatFromInt(sys.now(.real).sec);
+            random = .init(@bitCast(seed));
+            return .num(old);
+        },
+        .tolower, .toupper => {
+            const s = try textArg(args, 0);
+            defer s.drop();
+            const b = s.bytes();
+            const from = scratch.items.len;
+            defer scratch.items.len = from;
+            var i: usize = 0;
+            while (i < b.len) {
+                const c = regex.decode(b, i, core.utf8);
+                const n = if (id == .toupper) regex.upper(c.c) else regex.lowerOf(c.c);
+                if (n == c.c or (!core.utf8 and c.c >= 128)) {
+                    put(b[i..][0..c.len]);
+                } else {
+                    var x: [4]u8 = undefined;
+                    put(x[0 .. std.unicode.utf8Encode(@intCast(n), &x) catch unreachable]);
+                }
+                i += c.len;
+            }
+            return .text(scratch.items[from..]);
+        },
+        .system => {
+            if (sandbox) fatal("`system' function not allowed in sandbox mode", .{});
+            const s = try textArg(args, 0);
+            defer s.drop();
+            flushAll();
+            const pid = sys.fork() catch |e| fatal("system: {s}", .{core.errno.message(e)});
+            if (pid == 0) shell(s.bytes());
+            return .num(waitFor(pid));
+        },
+        .close => {
+            const s = try textArg(args, 0);
+            defer s.drop();
+            return .num(close(s.bytes()));
+        },
+        .fflush => {
+            if (args.len == 0) {
+                flushAll();
+                return .num(0);
+            }
+            const s = try textArg(args, 0);
+            defer s.drop();
+            if (s.len == 0) flushAll() else if (sinks.get(s.bytes())) |x| x.out.flush() else if (std.mem.eql(u8, s.bytes(), "/dev/stdout")) core.out.flush() else return .num(-1);
+            return .num(0);
+        },
+        .systime => return .num(@floatFromInt(sys.now(.real).sec)),
+        .strftime => {
+            const f: *Str = if (args.len > 0) try textArg(args, 0) else .of("%a %b %e %H:%M:%S %Z %Y");
+            defer f.drop();
+            const t: sys.Time = .{ .sec = if (args.len > 1) values.toInt(try number(args[1])) else sys.now(.real).sec, .nsec = 0 };
+            const utc = args.len > 2 and try truth(args[2]);
+            if (!core.time.inRange(t.sec)) return .text("");
+            const zone: core.time.Zone = if (utc) .utc else .local();
+            scratch.clearRetainingCapacity();
+            core.time.strftime(&to_scratch, f.bytes(), zone.tm(t));
+            return .text(scratch.items);
+        },
+        .mktime => {
+            const s = try textArg(args, 0);
+            defer s.drop();
+            const utc = args.len > 1 and try truth(args[1]);
+            var n: [7]i64 = .{ 0, 0, 0, 0, 0, 0, -1 };
+            var it = std.mem.tokenizeAny(u8, s.bytes(), " \t\n");
+            var k: usize = 0;
+            while (it.next()) |w| : (k += 1) {
+                if (k == n.len) break;
+                n[k] = std.fmt.parseInt(i32, w, 10) catch return .num(-1);
+            }
+            if (k < 6) return .num(-1);
+            // Months and all below may be out of range and carry over.
+            const month = n[1] - 1;
+            const year = n[0] + @divFloor(month, 12);
+            const days = core.time.daysFromCivil(year, @intCast(@mod(month, 12) + 1), 1) + n[2] - 1;
+            const wall = days * 86400 + n[3] * 3600 + n[4] * 60 + n[5];
+            const zone: core.time.Zone = if (utc) .utc else .local();
+            return .num(@floatFromInt(zone.toUnix(wall) orelse wall - zone.at(wall).off));
+        },
+        .@"and", .@"or", .xor => {
+            var r: u64 = 0;
+            for (args, 0..) |a, i| {
+                const x = bits(try number(a));
+                r = if (i == 0) x else switch (id) {
+                    .@"and" => r & x,
+                    .@"or" => r | x,
+                    else => r ^ x,
+                };
+            }
+            return .num(@floatFromInt(r));
+        },
+        .lshift, .rshift => {
+            const a = bits(try number(args[0]));
+            const n = bits(try number(args[1]));
+            if (n > 63) return .num(0);
+            return .num(@floatFromInt(if (id == .lshift) a << @intCast(n) else a >> @intCast(n)));
+        },
+        // As many bits as a number holds exactly.
+        .compl => return .num(@floatFromInt(~bits(try number(args[0])) & ((1 << 53) - 1))),
+        .strtonum => {
+            const v = try eval(args[0]);
+            defer v.drop();
+            if (v.kind == .number or v.kind == .numeric) return .num(v.n);
+            const s = if (v.s) |x| std.mem.trimStart(u8, x.bytes(), " \t\n") else "";
+            const neg = s.len > 0 and s[0] == '-';
+            const d = if (s.len > 0 and (s[0] == '-' or s[0] == '+')) s[1..] else s;
+            const base: u8 = if (d.len > 2 and d[0] == '0' and (d[1] | 0x20) == 'x') 16 else if (d.len > 1 and d[0] == '0' and std.mem.indexOfAny(u8, d, "89.eE") == null) 8 else 10;
+            if (base == 10) return .num(values.toNumber(s));
+            var n: f64 = 0;
+            for (d[if (base == 16) 2 else 1..]) |c| n = n * @as(f64, @floatFromInt(base)) + @as(f64, @floatFromInt(std.fmt.charToDigit(c, base) catch break));
+            return .num(if (neg) -n else n);
+        },
+        .asort, .asorti => return sortArray(id == .asorti, args),
+        .typeof => {
+            if (args[0].* == .name) {
+                const v = args[0].name;
+                if (if (v.local) slots[v.i] != .scalar else prog.globals.items[v.i].array) return .text("array");
+            }
+            var v = try eval(args[0]);
+            defer v.drop();
+            v.settle();
+            return .text(switch (v.kind) {
+                .none => if (args[0].* == .field) "unassigned" else "untyped",
+                .number => "number",
+                .numeric => "strnum",
+                else => "string",
+            });
+        },
+        .isarray => {
+            if (args[0].* != .name) return .num(0);
+            const v = args[0].name;
+            return .boolean(if (v.local) slots[v.i] != .scalar else prog.globals.items[v.i].array);
+        },
+    }
+}
+
+fn indexNoCase(s: []const u8, t: []const u8) ?usize {
+    if (t.len > s.len) return null;
+    for (0..s.len - t.len + 1) |i| if (std.ascii.eqlIgnoreCase(s[i..][0..t.len], t)) return i;
     return null;
 }
 
-fn execAction(state: *AwkState, action: *const Action) void {
-    switch (action.action_type) {
-        .print => {
-            state.output.write(state.line);
-            state.output.write(state.ors);
-        },
-        .print_expr => {
-            var first = true;
-            for (action.exprs) |*expr| {
-                if (!first) state.output.write(state.ofs);
-                first = false;
-                const val = evalExpr(state, expr);
-                const s = val.asString(state.allocator) catch "";
-                state.output.write(s);
-            }
-            state.output.write(state.ors);
-        },
-        .printf_stmt => {
-            // printf format, args...
-            if (action.exprs.len > 0) {
-                const format_val = evalExpr(state, &action.exprs[0]);
-                const format = format_val.asString(state.allocator) catch "";
-                const result = formatPrintf(state, format, action.exprs[1..]);
-                state.output.write(result);
-            }
-        },
-        .assign => {
-            if (action.exprs.len > 0) {
-                const val = evalExpr(state, &action.exprs[0]);
-                state.setVariable(action.var_name, val) catch {};
-            }
-        },
-        .field_assign => {
-            // $N = value — condition holds the field lvalue expr.
-            if (action.exprs.len > 0 and action.condition != null) {
-                const v = evalExpr(state, &action.exprs[0]);
-                const s = v.asString(state.allocator) catch "";
-                assignStringToLvalue(state, action.condition.?, s);
-            }
-        },
-        .array_assign => {
-            // array[key] = value
-            // exprs[0] = key, exprs[1] = value (or exprs[3] = combined value for compound)
-            if (action.exprs.len >= 2) {
-                const key = evalExpr(state, &action.exprs[0]).asString(state.allocator) catch "";
-                const val_idx: usize = if (action.exprs.len >= 4) 3 else 1;
-                const val = evalExpr(state, &action.exprs[val_idx]);
-                state.setArrayElement(action.var_name, key, val) catch {};
-            }
-        },
-        .delete_stmt => {
-            // delete array[key]
-            if (action.exprs.len > 0) {
-                const expr = &action.exprs[0];
-                if (expr.expr_type == .array_access) {
-                    if (expr.left) |key_expr| {
-                        const key = evalExpr(state, key_expr).asString(state.allocator) catch "";
-                        state.deleteArrayElement(expr.name, key);
-                    }
-                }
-            }
-        },
-        .for_in_stmt => {
-            // for (key in array) { body }
-            // var_name = key variable, exprs[0] = array name expr
-            if (action.exprs.len > 0) {
-                const arr_name = action.exprs[0].name;
-                if (state.arrays.get(arr_name)) |arr| {
-                    var it = arr.data.iterator();
-                    while (it.next()) |entry| {
-                        if (state.should_next or state.should_exit) break;
-                        // Set key variable
-                        state.setVariable(action.var_name, .{ .string = entry.key_ptr.* }) catch {};
-                        // Execute body
-                        execActions(state, action.body);
-                    }
-                }
-            }
-        },
-        .next => {
-            state.should_next = true;
-        },
-        .exit => {
-            if (action.condition) |code_expr| {
-                const n = evalExpr(state, code_expr).asNumber();
-                state.exit_code = @intCast(@mod(clampI64(n), 256));
-            }
-            state.should_exit = true;
-        },
-        .expr_stmt => {
-            // Just evaluate for side effects
-            if (action.exprs.len > 0) {
-                _ = evalExpr(state, &action.exprs[0]);
-            }
-        },
-        else => {},
-    }
+fn bits(n: f64) u64 {
+    if (n < 0) fatal("negative values are not allowed for bitwise functions", .{});
+    return std.math.lossyCast(u64, n);
 }
 
-// Printf format string implementation
-fn formatPrintf(state: *AwkState, format: []const u8, args: []const Expr) []const u8 {
-    var result: std.ArrayListUnmanaged(u8) = .empty;
-    var arg_idx: usize = 0;
+fn split(id: parse.Builtin, args: []const *Expr) Leave!Value {
+    const s = try textArg(args, 0);
+    defer s.drop();
+    const Into = struct {
+        a: *Array,
+        seps: ?*Array,
+        n: usize = 0,
+        fn add(x: *@This(), part: []const u8, sep: []const u8) void {
+            x.n += 1;
+            var b: [24]u8 = undefined;
+            const k = std.fmt.bufPrint(&b, "{d}", .{x.n}) catch unreachable;
+            x.a.get(k).* = .input(part);
+            if (x.seps) |t| if (sep.len > 0) {
+                t.get(k).* = .text(sep);
+            };
+        }
+    };
+    // The pattern is taken before the array is cleared: it may come from it.
+    var sep: Separator = .{};
+    var piece: ?*regex.Regex = null;
+    if (id == .patsplit) {
+        piece = if (args.len > 2) try patternOf(args[2]) else dynamic(textOf(.FPAT));
+    } else if (args.len > 2) {
+        if (args[2].* == .regex) {
+            sep.kind = .regex;
+            sep.re = written(args[2].regex);
+        } else {
+            const t = try textArg(args, 2);
+            defer t.drop();
+            sep.learn(t.bytes());
+        }
+    } else sep.learn(textOf(.FS));
+    var into: Into = .{ .a = table(args[1].name), .seps = if (args.len > 3) table(args[3].name) else null };
+    into.a.clear();
+    if (into.seps) |t| t.clear();
+    if (piece) |re| {
+        const b = s.bytes();
+        var i: usize = 0;
+        var caps: [1]?regex.Span = undefined;
+        while (i < b.len and re.search(b, i, &caps)) {
+            const m = caps[0].?;
+            if (m.end > m.start) into.add(b[m.start..m.end], "");
+            i = if (m.end > m.start) m.end else m.end + 1;
+        }
+    } else splitBy(&sep, s.bytes(), false, &into, Into.add);
+    return .num(@floatFromInt(into.n));
+}
+
+/// Where a sub or gsub without a third argument puts its result.
+var whole_record: Expr = .{ .num = 0 };
+var record_target: Expr = .{ .field = &whole_record };
+
+fn substitute(all: bool, args: []const *Expr) Leave!Value {
+    const re = try patternOf(args[0]);
+    const with = try textArg(args, 1);
+    defer with.drop();
+    const target = if (args.len > 2) args[2] else &record_target;
+    const s = string(try eval(target));
+    defer s.drop();
+    const b = s.bytes();
+    // Most lines do not match.
+    if (!found(re, b)) return .num(0);
+    scratch.clearRetainingCapacity();
+    const n = replace(re, b, with.bytes(), if (all) null else 1, false);
+    if (n > 0) try store(target, .text(scratch.items));
+    return .num(@floatFromInt(n));
+}
+
+/// Add `b` to `scratch` with matches replaced: match number `only`, or all. In gensub
+/// `\\1` stands for a group.
+fn replace(re: *regex.Regex, b: []const u8, with: []const u8, only: ?usize, groups: bool) usize {
+    const plain = std.mem.indexOfAny(u8, with, "\\&") == null;
+    var caps: [10]?regex.Span = undefined;
+    const want = caps[0..if (groups and !plain) @min(re.groups + 1, caps.len) else 1];
+    var seen: usize = 0;
+    var n: usize = 0;
+    var done: usize = 0;
     var i: usize = 0;
+    var last: ?usize = null;
+    while (i <= b.len and re.search(b, i, want)) {
+        const m = want[0].?;
+        const empty = m.end == m.start;
+        if (!(empty and last != null and last.? == m.start)) {
+            seen += 1;
+            if (only == null or only.? == seen) {
+                n += 1;
+                put(b[done..m.start]);
+                if (plain) put(with) else replacement(with, b, want, groups);
+                done = m.end;
+                if (only != null) break;
+            }
+        }
+        last = m.end;
+        i = m.end;
+        if (empty) {
+            if (i >= b.len) break;
+            i += regex.decode(b, i, core.utf8).len;
+        }
+    }
+    put(b[done..]);
+    return n;
+}
 
-    while (i < format.len) {
-        if (format[i] == '%' and i + 1 < format.len) {
-            i += 1;
-
-            // Handle %%
-            if (format[i] == '%') {
-                result.append(state.allocator, '%') catch {};
+fn replacement(with: []const u8, b: []const u8, caps: []const ?regex.Span, groups: bool) void {
+    var i: usize = 0;
+    while (i < with.len) : (i += 1) {
+        const c = with[i];
+        if (c == '&') {
+            put(b[caps[0].?.start..caps[0].?.end]);
+        } else if (c == '\\' and i + 1 < with.len) {
+            const x = with[i + 1];
+            if (groups and std.ascii.isDigit(x)) {
+                if (x - '0' < caps.len) if (caps[x - '0']) |g| put(b[g.start..g.end]);
                 i += 1;
-                continue;
-            }
-
-            // Parse flags
-            var left_align = false;
-            var zero_pad = false;
-            while (i < format.len) {
-                if (format[i] == '-') {
-                    left_align = true;
-                    i += 1;
-                } else if (format[i] == '0') {
-                    zero_pad = true;
-                    i += 1;
-                } else if (format[i] == '+' or format[i] == ' ' or format[i] == '#') {
-                    i += 1;
-                } else {
-                    break;
-                }
-            }
-
-            // Parse width
-            var width: usize = 0;
-            while (i < format.len and format[i] >= '0' and format[i] <= '9') {
-                width = width * 10 + (format[i] - '0');
+            } else if (x == '&' or x == '\\') {
+                // "\\&" is an ampersand, "\\\\&" a backslash and the match.
+                put(with[i + 1 ..][0..1]);
                 i += 1;
-            }
-
-            // Parse precision
-            var precision: usize = 6;
-            var has_precision = false;
-            if (i < format.len and format[i] == '.') {
-                i += 1;
-                has_precision = true;
-                precision = 0;
-                while (i < format.len and format[i] >= '0' and format[i] <= '9') {
-                    precision = precision * 10 + (format[i] - '0');
-                    i += 1;
-                }
-            }
-
-            // Parse specifier
-            if (i < format.len) {
-                const spec = format[i];
-                i += 1;
-
-                // Get argument value
-                const val = if (arg_idx < args.len) evalExpr(state, &args[arg_idx]) else Value.uninitialized;
-                arg_idx += 1;
-
-                var buf: [512]u8 = undefined;
-                var formatted: []const u8 = "";
-
-                switch (spec) {
-                    'd', 'i' => {
-                        const n: i64 = clampI64(val.asNumber());
-                        const len = formatInt(&buf, n);
-                        formatted = buf[0..len];
-                    },
-                    'u' => {
-                        const n: u64 = clampU64(val.asNumber());
-                        var tmp_len: usize = buf.len;
-                        if (n == 0) {
-                            buf[0] = '0';
-                            tmp_len = 1;
-                        } else {
-                            var m = n;
-                            var tmp_i: usize = buf.len;
-                            while (m > 0) {
-                                tmp_i -= 1;
-                                buf[tmp_i] = @intCast('0' + @as(u8, @intCast(m % 10)));
-                                m /= 10;
-                            }
-                            tmp_len = buf.len - tmp_i;
-                            std.mem.copyForwards(u8, buf[0..tmp_len], buf[tmp_i..]);
-                        }
-                        formatted = buf[0..tmp_len];
-                    },
-                    'x', 'X' => {
-                        const n: u64 = clampU64(val.asNumber());
-                        const hex_chars = if (spec == 'x') "0123456789abcdef" else "0123456789ABCDEF";
-                        if (n == 0) {
-                            buf[0] = '0';
-                            formatted = buf[0..1];
-                        } else {
-                            var m = n;
-                            var tmp_i: usize = buf.len;
-                            while (m > 0) {
-                                tmp_i -= 1;
-                                buf[tmp_i] = hex_chars[@intCast(m & 0xf)];
-                                m >>= 4;
-                            }
-                            const tmp_len = buf.len - tmp_i;
-                            std.mem.copyForwards(u8, buf[0..tmp_len], buf[tmp_i..]);
-                            formatted = buf[0..tmp_len];
-                        }
-                    },
-                    'o' => {
-                        const n: u64 = clampU64(val.asNumber());
-                        if (n == 0) {
-                            buf[0] = '0';
-                            formatted = buf[0..1];
-                        } else {
-                            var m = n;
-                            var tmp_i: usize = buf.len;
-                            while (m > 0) {
-                                tmp_i -= 1;
-                                buf[tmp_i] = @intCast('0' + @as(u8, @intCast(m & 0x7)));
-                                m >>= 3;
-                            }
-                            const tmp_len = buf.len - tmp_i;
-                            std.mem.copyForwards(u8, buf[0..tmp_len], buf[tmp_i..]);
-                            formatted = buf[0..tmp_len];
-                        }
-                    },
-                    'f', 'F', 'e', 'E', 'g', 'G' => {
-                        const n = val.asNumber();
-                        const prec: usize = if (has_precision) precision else 6;
-                        formatted = formatFloatC(&buf, spec, n, prec);
-                    },
-                    's' => {
-                        formatted = val.asString(state.allocator) catch "";
-                        if (has_precision and formatted.len > precision) {
-                            formatted = formatted[0..precision];
-                        }
-                    },
-                    'c' => {
-                        // A numeric arg prints the character with that code;
-                        // a string arg prints its first byte. (POSIX printf %c.)
-                        switch (val) {
-                            .number => |num| {
-                                buf[0] = @intCast(@mod(clampI64(num), 256));
-                                formatted = buf[0..1];
-                            },
-                            else => {
-                                const s = val.asString(state.allocator) catch "";
-                                if (s.len > 0) {
-                                    buf[0] = s[0];
-                                    formatted = buf[0..1];
-                                } else {
-                                    formatted = buf[0..0];
-                                }
-                            },
-                        }
-                    },
-                    else => {},
-                }
-
-                // Apply width and padding
-                if (width > 0 and formatted.len < width) {
-                    const pad_char: u8 = if (zero_pad and !left_align) '0' else ' ';
-                    const pad_len = width - formatted.len;
-                    if (left_align) {
-                        result.appendSlice(state.allocator, formatted) catch {};
-                        var p: usize = 0;
-                        while (p < pad_len) : (p += 1) {
-                            result.append(state.allocator, ' ') catch {};
-                        }
-                    } else {
-                        var p: usize = 0;
-                        while (p < pad_len) : (p += 1) {
-                            result.append(state.allocator, pad_char) catch {};
-                        }
-                        result.appendSlice(state.allocator, formatted) catch {};
-                    }
-                } else {
-                    result.appendSlice(state.allocator, formatted) catch {};
-                }
-            }
-        } else if (format[i] == '\\' and i + 1 < format.len) {
-            // Handle escape sequences
-            i += 1;
-            switch (format[i]) {
-                'n' => result.append(state.allocator, '\n') catch {},
-                't' => result.append(state.allocator, '\t') catch {},
-                'r' => result.append(state.allocator, '\r') catch {},
-                '\\' => result.append(state.allocator, '\\') catch {},
-                else => {
-                    result.append(state.allocator, '\\') catch {};
-                    result.append(state.allocator, format[i]) catch {};
-                },
-            }
-            i += 1;
-        } else {
-            result.append(state.allocator, format[i]) catch {};
-            i += 1;
-        }
-    }
-
-    return result.items;
-}
-
-fn execActions(state: *AwkState, actions: []const Action) void {
-    for (actions) |*action| {
-        if (state.should_next or state.should_exit) break;
-        execAction(state, action);
+            } else put("\\");
+        } else put(with[i..][0..1]);
     }
 }
 
-fn patternMatches(state: *AwkState, pattern: ?*const Expr) bool {
-    if (pattern == null) return true;
-    return evalExpr(state, pattern.?).asBool();
-}
-
-const Config = struct {
-    fs: []const u8 = " ",
-    program: []const u8 = "",
-    variables: std.ArrayListUnmanaged(struct { name: []const u8, value: []const u8 }) = .empty,
-    files: std.ArrayListUnmanaged([]const u8) = .empty,
-
-    fn deinit(self: *Config, allocator: std.mem.Allocator) void {
-        if (self.program.len > 0) allocator.free(self.program);
-        self.variables.deinit(allocator);
-        for (self.files.items) |item| {
-            allocator.free(item);
-        }
-        self.files.deinit(allocator);
-    }
-};
-
-fn readProgramFile(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
-    const path_z = try allocator.dupeSentinel(u8, path, 0);
-    defer allocator.free(path_z);
-    const fd = libc.open(path_z.ptr, .{ .ACCMODE = .RDONLY }, @as(libc.mode_t, 0));
-    if (fd < 0) return error.OpenError;
-    defer _ = libc.close(fd);
-
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer buf.deinit(allocator);
-    var chunk: [64 * 1024]u8 = undefined;
-    while (true) {
-        const n = libc.read(fd, &chunk, chunk.len);
-        if (n < 0) return error.ReadError;
-        if (n == 0) break;
-        try buf.appendSlice(allocator, chunk[0..@intCast(n)]);
-    }
-    return buf.toOwnedSlice(allocator);
-}
-
-fn parseArgs(allocator: std.mem.Allocator, minimal_args: anytype) !Config {
-    // Collect args into a slice
-    var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer args_list.deinit(allocator);
-    var args_iter = std.process.Args.Iterator.init(minimal_args);
-    while (args_iter.next()) |arg| {
-        try args_list.append(allocator, arg);
-    }
-    const args = args_list.items;
-
-    var config = Config{};
-    var i: usize = 1;
-    var positional_seen = false; // a positional program string was consumed
-    var program_from_file = false;
-    var no_more_flags = false;
-
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-
-        // Option parsing continues until a positional program string is seen.
-        // With -f the program comes from files, so options keep parsing.
-        if (!no_more_flags and arg.len > 1 and arg[0] == '-' and !positional_seen) {
-            if (std.mem.eql(u8, arg, "--")) {
-                no_more_flags = true;
-            } else if (std.mem.eql(u8, arg, "--help")) {
-                printHelp();
-                std.process.exit(0);
-            } else if (std.mem.eql(u8, arg, "--version")) {
-                printVersion();
-                std.process.exit(0);
-            } else if (arg[1] == 'F') {
-                if (arg.len > 2) {
-                    config.fs = arg[2..];
-                } else {
-                    i += 1;
-                    if (i < args.len) config.fs = args[i];
-                }
-            } else if (arg[1] == 'v') {
-                var var_arg: []const u8 = "";
-                if (arg.len > 2) {
-                    var_arg = arg[2..];
-                } else {
-                    i += 1;
-                    if (i < args.len) var_arg = args[i];
-                }
-                if (std.mem.indexOf(u8, var_arg, "=")) |eq_pos| {
-                    try config.variables.append(allocator, .{
-                        .name = var_arg[0..eq_pos],
-                        .value = var_arg[eq_pos + 1 ..],
-                    });
-                }
-            } else if (arg[1] == 'f') {
-                // -f progfile: read the program from a file. Repeated -f files
-                // are concatenated with newlines. Positional args become data.
-                var path: []const u8 = "";
-                if (arg.len > 2) {
-                    path = arg[2..];
-                } else {
-                    i += 1;
-                    if (i < args.len) path = args[i] else {
-                        std.debug.print("zawk: -f requires an argument\n", .{});
-                        std.process.exit(2);
-                    }
-                }
-                const contents = readProgramFile(allocator, path) catch {
-                    std.debug.print("zawk: can't open program file {s}\n", .{path});
-                    std.process.exit(2);
-                };
-                if (config.program.len == 0) {
-                    config.program = contents;
-                } else {
-                    const merged = try std.mem.concat(allocator, u8, &.{ config.program, "\n", contents });
-                    allocator.free(config.program);
-                    allocator.free(contents);
-                    config.program = merged;
-                }
-                program_from_file = true;
-            } else {
-                std.debug.print("zawk: unknown option {s}\n", .{arg});
-                std.process.exit(2);
-            }
-        } else if (!positional_seen and !program_from_file) {
-            config.program = try allocator.dupe(u8, arg);
-            positional_seen = true;
-        } else {
-            try config.files.append(allocator, try allocator.dupe(u8, arg));
-        }
-    }
-
-    if (config.files.items.len == 0) {
-        try config.files.append(allocator, try allocator.dupe(u8, "-"));
-    }
-
-    return config;
-}
-
-fn processFile(
-    allocator: std.mem.Allocator,
-    path: []const u8,
-    is_stdin: bool,
-    rules: []Rule,
-    state: *AwkState,
-) !void {
-    state.filename = path;
-    state.fnr = 0;
-
-    var line_buffer: [MAX_LINE]u8 = undefined;
-    var line_len: usize = 0;
-
-    if (is_stdin) {
-        const stdin_fd: c_int = 0;
-        var read_buf: [BUFFER_SIZE]u8 = undefined;
-
-        while (true) {
-            const bytes_ret = libc.read(stdin_fd, &read_buf, read_buf.len);
-            if (bytes_ret <= 0) break;
-            const bytes_read: usize = @intCast(bytes_ret);
-
-            for (read_buf[0..bytes_read]) |byte| {
-                if (byte == '\n') {
-                    state.nr += 1;
-                    state.fnr += 1;
-                    state.setLine(line_buffer[0..line_len]);
-                    state.should_next = false;
-
-                    for (rules) |*rule| {
-                        if (rule.is_begin or rule.is_end) continue;
-                        if (state.should_next or state.should_exit) break;
-                        if (patternMatches(state, rule.pattern)) {
-                            execActions(state, rule.actions);
-                        }
-                    }
-
-                    line_len = 0;
-                    if (state.should_exit) return;
-                } else if (line_len < line_buffer.len) {
-                    line_buffer[line_len] = byte;
-                    line_len += 1;
-                }
-            }
-        }
-
-        if (line_len > 0) {
-            state.nr += 1;
-            state.fnr += 1;
-            state.setLine(line_buffer[0..line_len]);
-            state.should_next = false;
-
-            for (rules) |*rule| {
-                if (rule.is_begin or rule.is_end) continue;
-                if (state.should_next or state.should_exit) break;
-                if (patternMatches(state, rule.pattern)) {
-                    execActions(state, rule.actions);
-                }
-            }
-        }
-    } else {
-        const path_z = try allocator.dupeSentinel(u8, path, 0);
-        defer allocator.free(path_z);
-
-        const fd_ret = libc.open(path_z.ptr, .{ .ACCMODE = .RDONLY }, @as(libc.mode_t, 0));
-        if (fd_ret < 0) {
-            std.debug.print("zawk: {s}: cannot open\n", .{path});
-            return error.OpenError;
-        }
-        const fd = fd_ret;
-        defer _ = libc.close(fd);
-
-        var read_buf: [BUFFER_SIZE]u8 = undefined;
-
-        while (true) {
-            const bytes_ret = libc.read(fd, &read_buf, read_buf.len);
-            if (bytes_ret <= 0) break;
-            const bytes_read: usize = @intCast(bytes_ret);
-
-            for (read_buf[0..bytes_read]) |byte| {
-                if (byte == '\n') {
-                    state.nr += 1;
-                    state.fnr += 1;
-                    state.setLine(line_buffer[0..line_len]);
-                    state.should_next = false;
-
-                    for (rules) |*rule| {
-                        if (rule.is_begin or rule.is_end) continue;
-                        if (state.should_next or state.should_exit) break;
-                        if (patternMatches(state, rule.pattern)) {
-                            execActions(state, rule.actions);
-                        }
-                    }
-
-                    line_len = 0;
-                    if (state.should_exit) return;
-                } else if (line_len < line_buffer.len) {
-                    line_buffer[line_len] = byte;
-                    line_len += 1;
-                }
-            }
-        }
-
-        if (line_len > 0) {
-            state.nr += 1;
-            state.fnr += 1;
-            state.setLine(line_buffer[0..line_len]);
-            state.should_next = false;
-
-            for (rules) |*rule| {
-                if (rule.is_begin or rule.is_end) continue;
-                if (state.should_next or state.should_exit) break;
-                if (patternMatches(state, rule.pattern)) {
-                    execActions(state, rule.actions);
-                }
-            }
-        }
-    }
-}
-
-fn printHelp() void {
-    const help =
-        \\Usage: zawk [OPTIONS] 'program' [file ...]
-        \\       zawk [OPTIONS] -f progfile [file ...]
-        \\
-        \\Options:
-        \\  -F fs        Set field separator (default: whitespace)
-        \\  -v var=val   Set variable before execution
-        \\  --help       Display this help
-        \\  --version    Display version
-        \\
-        \\Program Structure:
-        \\  pattern { action }
-        \\  BEGIN { action }     Execute before processing
-        \\  END { action }       Execute after processing
-        \\
-        \\Built-in Variables:
-        \\  $0           Entire line
-        \\  $1, $2, ...  Fields
-        \\  NF           Number of fields
-        \\  NR           Record number (total)
-        \\  FNR          Record number (per file)
-        \\  FS           Field separator
-        \\  OFS          Output field separator
-        \\  ORS          Output record separator
-        \\  FILENAME     Current filename
-        \\
-        \\String Functions:
-        \\  length(s)         String length
-        \\  substr(s,p,n)     Substring
-        \\  index(s,t)        Find t in s
-        \\  split(s,a,sep)    Split s into array a
-        \\  sub(re,r,t)       Replace first match
-        \\  gsub(re,r,t)      Replace all matches
-        \\  match(s,re)       Find pattern position
-        \\  tolower(s)        Convert to lowercase
-        \\  toupper(s)        Convert to uppercase
-        \\  sprintf(fmt,...)  Format string
-        \\
-        \\Math Functions:
-        \\  int(n)       Integer part
-        \\  sqrt(n)      Square root
-        \\  sin(n)       Sine
-        \\  cos(n)       Cosine
-        \\  exp(n)       Exponential
-        \\  log(n)       Natural logarithm
-        \\
-        \\Arrays:
-        \\  arr[key]          Access element
-        \\  arr[key] = val    Set element
-        \\  delete arr[key]   Delete element
-        \\  for (k in arr)    Iterate keys
-        \\  (k in arr)        Test membership
-        \\
-        \\Output:
-        \\  print             Print $0
-        \\  print expr,...    Print expressions
-        \\  printf fmt,...    Formatted print
-        \\
-        \\Examples:
-        \\  zawk '{print $1}'              Print first field
-        \\  zawk -F: '{print $1}' /etc/passwd
-        \\  zawk 'NR==1'                   Print first line
-        \\  zawk '/pattern/'               Print matching lines
-        \\  zawk '{sum+=$1} END{print sum}' Sum first column
-        \\  zawk '{a[$1]++} END{for(k in a) print k,a[k]}'
-        \\  zawk '{printf "%s: %d\n", $1, NR}'
-        \\
-        \\zawk - High-performance AWK in Zig
-        \\
-    ;
-    putStdout(help);
-}
-
-fn printVersion() void {
-    _ = libc.write(libc.STDOUT_FILENO, "zawk 0.1.0\n", 11);
-}
-
-pub fn main(init: std.process.Init) void {
-    const allocator = init.gpa;
-
-    var config = parseArgs(allocator, init.minimal.args) catch {
-        std.process.exit(1);
+fn gensub(args: []const *Expr) Leave!Value {
+    const re = try patternOf(args[0]);
+    const with = try textArg(args, 1);
+    defer with.drop();
+    var how = try eval(args[2]);
+    defer how.drop();
+    how.settle();
+    const all = how.kind == .string and how.s.?.len > 0 and (how.s.?.bytes()[0] | 0x20) == 'g';
+    const n = values.toInt(how.number());
+    const s = if (args.len > 3) try textArg(args, 3) else blk: {
+        _ = theRecord();
+        break :blk record.ref();
     };
-    defer config.deinit(allocator);
-
-    if (config.program.len == 0) {
-        std.debug.print("zawk: no program specified\n", .{});
-        std.process.exit(1);
-    }
-
-    // Parse program
-    var parser = Parser.init(allocator, config.program);
-    defer parser.deinit();
-
-    const rules = parser.parseProgram() catch {
-        std.debug.print("zawk: syntax error\n", .{});
-        std.process.exit(2);
-    };
-    if (parser.had_error) {
-        std.debug.print("zawk: syntax error in program\n", .{});
-        std.process.exit(2);
-    }
-
-    // Initialize state
-    var output = OutputBuffer{};
-    var state = AwkState.init(allocator, &output);
-    defer state.deinit();
-
-    state.fs = config.fs;
-
-    // Set -v variables
-    for (config.variables.items) |v| {
-        state.setVariable(v.name, .{ .string = v.value }) catch {};
-    }
-
-    // Execute BEGIN blocks
-    for (rules) |*rule| {
-        if (rule.is_begin) {
-            execActions(&state, rule.actions);
-        }
-    }
-
-    // Process files
-    if (!state.should_exit) {
-        for (config.files.items) |file| {
-            const is_stdin = std.mem.eql(u8, file, "-");
-            processFile(allocator, file, is_stdin, rules, &state) catch {};
-            if (state.should_exit) break;
-        }
-    }
-
-    // Execute END blocks
-    for (rules) |*rule| {
-        if (rule.is_end) {
-            execActions(&state, rule.actions);
-        }
-    }
-
-    output.flush();
-    std.process.exit(state.exit_code);
+    defer s.drop();
+    scratch.clearRetainingCapacity();
+    _ = replace(re, s.bytes(), with.bytes(), if (all) null else @intCast(@max(n, 1)), true);
+    return .text(scratch.items);
 }
 
-/// Write all of `data` to standard output. A failure ends the program with an error,
-/// so that lost output is never taken for success.
-fn putStdout(data: []const u8) void {
-    var rest = data;
-    while (rest.len > 0) {
-        const n = std.c.write(1, rest.ptr, rest.len);
-        if (n > 0) {
-            rest = rest[@intCast(n)..];
-        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
-    }
+// ── Sorting ─────────────────────────────────────────────────────────────────
+
+/// Numbers before text, numbers by value.
+fn valueOrder(a: Value, b: Value) std.math.Order {
+    var x = a;
+    var y = b;
+    x.settle();
+    y.settle();
+    const xs = x.kind == .string;
+    const ys = y.kind == .string;
+    if (xs != ys) return if (ys) .lt else .gt;
+    return compareValues(x, y);
 }
 
-/// Report lost output, with the system's reason when there is one, and leave.
-fn writeFailed() noreturn {
-    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
-    const code = std.c._errno().*;
-    // A reader that has gone away ends a filter quietly.
-    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
-    const why = if (code != 0) std.mem.span(reason(code)) else "";
-    const parts = [_][]const u8{ "zawk: write error", if (code != 0) ": " else "", why, "\n" };
-    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
-    std.c._exit(2);
+const Item = struct { key: *Str, value: Value };
+
+fn sortKeys(a: *Array, keys: []*Str, how: Value) void {
+    const t = string(how.copy());
+    defer t.drop();
+    const s = t.bytes();
+    const Order = struct { a: *Array, value: bool, numeric: bool, text: bool, down: bool };
+    if (!std.mem.startsWith(u8, s, "@") or std.mem.eql(u8, s, "@unsorted")) return;
+    const has = struct {
+        fn f(x: []const u8, y: []const u8) bool {
+            return std.mem.indexOf(u8, x, y) != null;
+        }
+    }.f;
+    const o: Order = .{ .a = a, .value = has(s, "@val"), .numeric = has(s, "_num"), .text = has(s, "_str"), .down = has(s, "_desc") };
+    std.mem.sort(*Str, keys, o, struct {
+        fn less(x: Order, p: *Str, q: *Str) bool {
+            const l = if (x.down) q else p;
+            const r = if (x.down) p else q;
+            const by_key = std.mem.order(u8, l.bytes(), r.bytes());
+            if (!x.value) {
+                if (x.text) return by_key == .lt;
+                const m = values.toNumber(l.bytes());
+                const n = values.toNumber(r.bytes());
+                return m < n or (m == n and by_key == .lt);
+            }
+            const v = x.a.find(l.bytes()).?.*;
+            const w = x.a.find(r.bytes()).?.*;
+            if (x.numeric) {
+                const m = v.number();
+                const n = w.number();
+                return m < n or (m == n and by_key == .lt);
+            }
+            const c = if (x.text) blk: {
+                const g = string(v.copy());
+                defer g.drop();
+                const h = string(w.copy());
+                defer h.drop();
+                break :blk std.mem.order(u8, g.bytes(), h.bytes());
+            } else valueOrder(v, w);
+            return c == .lt or (c == .eq and by_key == .lt);
+        }
+    }.less);
+}
+
+fn sortArray(by_key: bool, args: []const *Expr) Leave!Value {
+    const a = table(args[0].name);
+    const to = if (args.len > 1) table(args[1].name) else a;
+    const keys = a.keys();
+    defer gpa.free(keys);
+    if (args.len > 2) {
+        const how = try eval(args[2]);
+        defer how.drop();
+        sortKeys(a, keys, how);
+    } else if (by_key) {
+        sortKeys(a, keys, constant("@ind_str_asc"));
+    } else sortKeys(a, keys, constant("@val_type_asc"));
+    const items = gpa.alloc(Value, keys.len) catch core.oom();
+    defer gpa.free(items);
+    for (keys, items) |k, *v| {
+        v.* = if (by_key) .str(k.ref()) else a.find(k.bytes()).?.copy();
+        k.drop();
+    }
+    to.clear();
+    var b: [24]u8 = undefined;
+    for (items, 1..) |v, i| to.get(std.fmt.bufPrint(&b, "{d}", .{i}) catch unreachable).* = v;
+    return .num(@floatFromInt(items.len));
 }

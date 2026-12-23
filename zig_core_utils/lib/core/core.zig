@@ -19,11 +19,14 @@ pub const mode = @import("mode.zig");
 pub const size = @import("size.zig");
 pub const input = @import("input.zig");
 pub const remove = @import("remove.zig");
+pub const moved = @import("moved.zig");
+pub const attrs = @import("attrs.zig");
 pub const copy = @import("copy.zig");
 pub const glob = @import("glob.zig");
 pub const vercmp = @import("vercmp.zig");
 pub const ls = @import("ls.zig");
 pub const regex = @import("regex.zig");
+pub const perl = @import("perl.zig");
 pub const procfs = @import("procfs.zig");
 pub const text = @import("text.zig");
 pub const scan = @import("scan.zig");
@@ -66,6 +69,7 @@ pub var utf8: bool = false;
 
 pub fn start(i: Init, comptime default_name: []const u8, comptime help_msg: []const u8, comptime run: fn ([]const []const u8) u8) u8 {
     if (sys.is_linux and builtin.link_libc) @compileError("a converted utility must not link libc on Linux");
+    sys.holdStandard();
     out_state = .init(1, &out_buf);
     err_state = .init(2, &err_buf);
     arena = arena_state.allocator();
@@ -98,7 +102,9 @@ fn localeIsUtf8() bool {
     for ([_][]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |k| {
         const v = getenv(k) orelse continue;
         if (v.len == 0) continue;
-        const dot = std.mem.indexOfScalar(u8, v, '.') orelse return false;
+        // macOS takes the name of the character set alone.
+        const dot = std.mem.indexOfScalar(u8, v, '.') orelse
+            return !sys.is_linux and std.ascii.eqlIgnoreCase(v, "UTF-8");
         const cs = v[dot + 1 ..];
         return std.ascii.startsWithIgnoreCase(cs, "utf-8") or std.ascii.startsWithIgnoreCase(cs, "utf8");
     }
@@ -245,6 +251,7 @@ test {
     _ = errno;
     _ = sys;
     _ = quote;
+    _ = opts;
     _ = users;
     _ = time;
     _ = date;
@@ -254,9 +261,12 @@ test {
     _ = input;
     _ = remove;
     _ = copy;
+    _ = moved;
+    _ = attrs;
     _ = glob;
     _ = vercmp;
     _ = regex;
+    _ = perl;
     _ = text;
     _ = scan;
     _ = fs;

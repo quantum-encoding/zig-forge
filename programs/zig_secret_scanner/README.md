@@ -4,7 +4,7 @@ High-performance secret detection tool for preventing credential leaks. Built in
 
 ## Features
 
-- **50+ Detection Patterns**: AWS, GitHub, GitLab, Slack, Stripe, Google Cloud, OpenAI/Anthropic, databases, private keys, JWT, and more
+- **75+ Detection Patterns**: AWS, GitHub, GitLab, Slack, Telegram, Stripe, Google Cloud, OpenAI, Anthropic, xAI, DeepSeek, ElevenLabs, Meshy, Alpaca, databases, private keys, JWT, and more
 - **Entropy-Based Detection**: Uses Shannon entropy to detect high-randomness strings that might be secrets
 - **Git Hook Integration**: Pre-push hook to prevent secrets from being committed
 - **Multiple Output Formats**: Text (with colors), JSON, SARIF (for CI/CD integration)

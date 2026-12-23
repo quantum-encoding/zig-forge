@@ -25,6 +25,8 @@ Case files: audit/cases/<tool>.t
                        utf8: LC_ALL=C.UTF-8 instead of C;
                        huge: no limit on file size (for sparse files)
   $W                   the folder the case's own folder is in
+  $AUDIT               the folder of this program; $AUDIT/screen.py runs a tool on
+                       a terminal, sends keys and prints the screen after each
 """
 import argparse, concurrent.futures as cf, fcntl, hashlib, json, os, re, resource, shutil
 import signal, stat, subprocess, sys, tempfile, time
@@ -120,7 +122,7 @@ def once(slot, case, exe, name):
     root = "root" in case["flags"]
     if not root:
         os.chown(d, UID, GID)
-    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "W": WORK, "HOME": WORK + "/home", "TZ": "UTC0",
+    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "W": WORK, "AUDIT": HERE, "HOME": WORK + "/home", "TZ": "UTC0",
            "LC_ALL": "C.UTF-8" if "utf8" in case["flags"] else "C", "T": exe, "LOGNAME": "t", "USER": "t", "SHELL": "/bin/sh"}
 
     def pre():
@@ -197,6 +199,14 @@ def short(b):
     return b[:300].decode(errors="backslashreplace")
 
 
+def machine(exe):
+    """Whether this machine runs the program itself: "real", or "emulated"."""
+    with open(exe, "rb") as f:
+        head = f.read(20)
+    arch = {62: "x86_64", 183: "aarch64"}.get(int.from_bytes(head[18:20], "little")) if head[:4] == b"\x7fELF" else None
+    return "real" if arch in (None, os.uname().machine) else "emulated"
+
+
 def main():
     sys.setrecursionlimit(20000)
     p = argparse.ArgumentParser()
@@ -225,6 +235,7 @@ def main():
             s["status"] = "reference not installed"
         else:
             s["status"] = "run"
+            s["machine"] = machine(exe)
             jobs += [(tool, exe, refexe if ref in ("[", "pkill") else os.path.realpath(refexe), c) for c in cases]
 
     import queue

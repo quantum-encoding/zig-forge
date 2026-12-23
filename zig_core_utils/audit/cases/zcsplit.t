@@ -193,3 +193,8 @@ $T --suppress-matched f 5 /6/; cat xx01
 $T --suppress-matched f 5 /5/; cat xx01
 $T f 5 >&- 2>&-; cat xx00
 seq 1 200000 | $T - /199999/-199000 /5$/ '{3}'; md5sum xx*
+# standard streams closed: nothing meant for one may land in a file
+seq 9 > in1; $T -f cs in1 5 <&-; cat cs00; echo; cat cs01
+seq 9 > in1; $T -f cs in1 5 >&-; cat cs00; echo; cat cs01
+seq 9 > in1; $T -f cs in1 5 2>&-; cat cs00; echo; cat cs01
+seq 9 > in1; $T -f cs in1 5 <&- >&- 2>&-; cat cs00; echo; cat cs01

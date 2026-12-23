@@ -81,3 +81,10 @@ $T - >&-
 $T -c - >&-
 $T -h -
 umask 077; $T n
+# standard streams closed: nothing meant for one may land in a file
+$T -d 2001-01-01 new1 <&-; stat -c '%s %Y' new1
+$T -d 2001-01-01 new1 >&-; stat -c '%s %Y' new1
+$T -d 2001-01-01 new1 2>&-; stat -c '%s %Y' new1
+$T -d 2001-01-01 new1 <&- >&- 2>&-; stat -c '%s %Y' new1
+$T - >&-
+[root] stat -c %Y /dev/null > n1; $T - >&-; stat -c %Y /dev/null | cmp - n1

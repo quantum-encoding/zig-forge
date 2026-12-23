@@ -46,3 +46,5 @@ $T a b c
 $T a nodir/c
 $T -s '' c
 $T -- a c
+# standard streams closed: nothing meant for one may land in a file
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 l1 <&- >&- 2>&-; cat l1 in1

@@ -203,3 +203,11 @@ for n in 5 999999; do (head -c $n /dev/zero; sleep .1) | $T of=/dev/null 2>&1 | 
 ($T if=/dev/zero of=/dev/null bs=1 & p=$!; sleep .3; kill -INT $p; wait $p; echo $?) 2>&1 | grep -c 'records in\|records out\|copied'
 [nostderr] $T if=/dev/zero of=/dev/null & p=$!; sleep .3; kill -INT $p; wait $p; echo $?
 (mkfifo p; $T if=p of=o bs=1 & p=$!; exec 5>p; echo ab >&5; sleep .3; kill -USR1 $p; sleep .3; echo c >&5; exec 5>&-; wait $p; echo $?) 2>&1 | sed 's/, [0-9.e-]* s, .*//'
+# standard streams closed: nothing meant for one may land in a file
+[nostderr] printf 'data\n' > in1; printf 'old\n' > out1; $T if=in1 of=out1 <&-; cat out1
+[nostderr] printf 'data\n' > in1; printf 'old\n' > out1; $T if=in1 of=out1 >&-; cat out1
+[nostderr] printf 'data\n' > in1; printf 'old\n' > out1; $T if=in1 of=out1 2>&-; cat out1
+[nostderr] printf 'data\n' > in1; printf 'old\n' > out1; $T if=in1 of=out1 <&- >&- 2>&-; cat out1
+[nostderr] printf 'data\n' > in1; printf 'old\n' > out1; $T of=out1 < in1 >&-; cat out1
+[nostderr] printf 'data\n' > in1; printf 'old\n' > out1; $T of=out1 < in1 2>&-; cat out1
+[nostderr] printf 'data\n' > in1; printf 'old\n' > out1; $T if=in1 of=out1 bs=1 count=2 conv=notrunc <&- >&- 2>&-; cat out1

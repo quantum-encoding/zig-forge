@@ -1,54 +1,58 @@
+//! Written by ../lib/convert-build.sh. Links no libc on Linux; see ../GUIDE.md.
 const std = @import("std");
+
+const tool = "zregex";
+/// A shell script with the comparison tests, for tools that have no Zig ones.
+const script: ?[]const u8 = null;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // macOS has no stable system call interface, so only there libSystem is used.
+    const libc = target.result.os.tag != .linux;
+    const strip = b.option(bool, "strip", "Leave out symbols and debug information") orelse false;
 
+    const core = b.createModule(.{
+        .root_source_file = b.path("../lib/core/core.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = libc,
+        .strip = strip,
+    });
     const exe = b.addExecutable(.{
-        .name = "zregex",
+        .name = tool,
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
-            .link_libc = true,
+            .link_libc = libc,
+            .strip = strip,
+            .imports = &.{.{ .name = "core", .module = core }},
         }),
     });
-
     b.installArtifact(exe);
 
-    const test_step = b.step("test", "Run unit tests");
+    const run = b.addRunArtifact(exe);
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
+    b.step("run", "Run " ++ tool).dependOn(&run.step);
 
-    // Engine unit tests (in-source `test` blocks in regex.zig / sparse_set.zig).
-    const unit_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/regex.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    const run_unit_tests = b.addRunArtifact(unit_tests);
-    test_step.dependOn(&run_unit_tests.step);
-
-    // Externally-anchored GNU-parity tests: shell out to the built `zregex`
-    // binary and diff its output against the system `grep -E` (a different
-    // implementation) plus literal expected bytes taken from POSIX ERE / GNU
-    // grep documented behavior. Needs the installed exe path.
-    const parity_opts = b.addOptions();
-    if (@hasDecl(std.Build, "getInstallPath")) parity_opts.addOption([]const u8, "zregex_exe", b.getInstallPath(.bin, "zregex")) else parity_opts.addOptionPath("zregex_exe", exe.getEmittedBin());
-
-    const parity_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/gnu_parity_test.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    parity_tests.root_module.addOptions("build_options", parity_opts);
-
-    const run_parity_tests = b.addRunArtifact(parity_tests);
-    // The parity tests execute the installed binary, so it must exist first.
-    run_parity_tests.step.dependOn(b.getInstallStep());
-    test_step.dependOn(&run_parity_tests.step);
+    // The tests run the built program next to the GNU one and compare results.
+    const step = b.step("test", "Run the GNU comparison tests");
+    if (script) |s| {
+        const c = b.addSystemCommand(&.{"bash"});
+        c.addFileArg(b.path(s));
+        c.addArtifactArg(exe);
+        step.dependOn(&c.step);
+        return;
+    }
+    const options = b.addOptions();
+    options.addOptionPath(tool ++ "_exe", exe.getEmittedBin());
+    const tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/gnu_parity_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    }) });
+    tests.root_module.addOptions("build_options", options);
+    step.dependOn(&b.addRunArtifact(tests).step);
 }

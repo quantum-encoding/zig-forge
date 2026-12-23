@@ -2,12 +2,14 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 123,
+  "converted": 127,
   "text": 0,
-  "pattern": 6,
+  "pattern": 2,
   "files": 0,
   "system": 0,
-  "decide": 3
+  "decide": 3,
+  "aarch64_real": 0,
+  "aarch64_emulated": 124
  },
  "utilities": [
   {
@@ -75,10 +77,14 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "pattern",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "no arrays of arrays, |&, indirect calls, namespaces, @include or dynamic extensions",
+    "rand() gives other numbers than gawk's",
+    "cmd | getline counts in NR, as POSIX and gawk's manual say; gawk 5.2.1 leaves NR alone (deliberate)"
+   ]
   },
   {
    "tool": "zb2sum",
@@ -295,7 +301,7 @@
     "x86_64": false,
     "aarch64": false
    },
-   "tests_macos": "8/8 tests passed",
+   "tests_macos": "26/26 tests passed",
    "parity": {
     "x86_64": {
      "status": "no reference: forge-only tool"
@@ -304,8 +310,8 @@
      "status": "no reference: forge-only tool"
     }
    },
-   "converted": false,
-   "group": "pattern",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
@@ -639,8 +645,8 @@
    "tests_macos": "29/29 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 122,
-     "pass": 122,
+     "cases": 127,
+     "pass": 127,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -660,7 +666,9 @@
    "decision": null,
    "gaps": [
     "extended attributes and ACLs are not copied",
-    "--debug prints what --verbose does"
+    "on macOS, not tried with iCloud files whose contents are not on the disk",
+    "--debug prints what --verbose does",
+    "names in one tree that are one at the destination are refused; GNU's keeps only one of them (deliberate)"
    ]
   },
   {
@@ -677,8 +685,8 @@
    "tests_macos": "1/1 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 187,
-     "pass": 185,
+     "cases": 191,
+     "pass": 189,
      "stderr_only": 2,
      "fail": 0,
      "unrepeatable": 0,
@@ -819,11 +827,11 @@
    "tests_macos": "17/17 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 194,
-     "pass": 191,
+     "cases": 201,
+     "pass": 199,
      "stderr_only": 0,
      "fail": 2,
-     "unrepeatable": 1,
+     "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
@@ -841,7 +849,8 @@
    "gaps": [
     "seek= by less than one block keeps the bytes it passes over; GNU's empties the file first and loses them (deliberate)",
     "conv=noerror stops at a directory, where GNU's reports the same error for ever (deliberate)",
-    "nocache drops the whole file from the cache, and only at the end"
+    "nocache drops the whole file from the cache, and only at the end",
+    "on macOS, not tried with iCloud files whose contents are not on the disk"
    ]
   },
   {
@@ -1073,9 +1082,9 @@
    "tests_macos": "25/25 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 44,
-     "pass": 44,
-     "stderr_only": 0,
+     "cases": 48,
+     "pass": 47,
+     "stderr_only": 1,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -1248,9 +1257,9 @@
    "tests_macos": "9/9 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 181,
-     "pass": 179,
-     "stderr_only": 2,
+     "cases": 185,
+     "pass": 182,
+     "stderr_only": 3,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -1416,7 +1425,7 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "no -P yet",
+    "-P has no recursion, \\p{...} properties or (*VERBS): they are errors",
     "no warnings about odd patterns such as a stray backslash",
     "-w with a pattern that also matches nothing selects a few lines more",
     "stops with an error when a back-reference needs too many steps, where GNU's goes on for minutes or crashes (deliberate)"
@@ -1471,8 +1480,8 @@
    "tests_macos": "9/9 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 123,
-     "pass": 109,
+     "cases": 131,
+     "pass": 117,
      "stderr_only": 10,
      "fail": 4,
      "unrepeatable": 0,
@@ -1681,8 +1690,8 @@
    "tests_macos": "12/12 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 117,
-     "pass": 114,
+     "cases": 121,
+     "pass": 118,
      "stderr_only": 2,
      "fail": 1,
      "unrepeatable": 0,
@@ -1702,6 +1711,7 @@
    "decision": null,
    "gaps": [
     "extended attributes and ACLs are not copied",
+    "on macOS, not tried with iCloud files whose contents are not on the disk",
     "-o and -g refuse 4294967295, which GNU's takes and ignores (deliberate)",
     "only /etc/passwd and /etc/group are consulted on Linux"
    ]
@@ -1863,8 +1873,8 @@
    "tests_macos": "39/39 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 45,
-     "pass": 45,
+     "cases": 46,
+     "pass": 46,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -2113,8 +2123,8 @@
    "tests_macos": "17/17 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 30,
-     "pass": 30,
+     "cases": 34,
+     "pass": 34,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -2147,29 +2157,33 @@
     "x86_64": false,
     "aarch64": false
    },
-   "tests_macos": "5/5 tests passed",
+   "tests_macos": "14/19 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 9,
-     "pass": 3,
+     "cases": 102,
+     "pass": 95,
      "stderr_only": 1,
-     "fail": 5,
+     "fail": 6,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 9,
-     "pass": 3,
+     "cases": 102,
+     "pass": 95,
      "stderr_only": 1,
-     "fail": 5,
+     "fail": 6,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "pattern",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "fails when a file cannot be read or the output not written, where util-linux's succeeds (deliberate)",
+    "a search without a result stays where it is, where util-linux's shows the next lines without a prompt (deliberate)",
+    "can go back in piped input, which util-linux's cannot (deliberate)"
+   ]
   },
   {
    "tool": "zmv",
@@ -2185,8 +2199,8 @@
    "tests_macos": "44/44 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 78,
-     "pass": 78,
+     "cases": 86,
+     "pass": 86,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -2205,7 +2219,12 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "between file systems, extended attributes and ACLs are lost"
+    "between file systems nothing is moved unless all of an operand could be copied, where GNU's leaves a partial copy (deliberate)",
+    "an operand with another file system mounted inside is refused; GNU's copies and then empties it (deliberate)",
+    "names that are one at the destination, as where case does not matter, are refused; GNU's keeps only one of them (deliberate)",
+    "attributes that the other file system cannot hold are left out with a warning",
+    "kill -9 during a copy leaves a file named .zmv-*",
+    "on macOS, not tried with iCloud files whose contents are not on the disk"
    ]
   },
   {
@@ -2222,9 +2241,9 @@
    "tests_macos": "2/2 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 50,
-     "pass": 49,
-     "stderr_only": 0,
+     "cases": 54,
+     "pass": 52,
+     "stderr_only": 1,
      "fail": 0,
      "unrepeatable": 1,
      "status": "run"
@@ -2292,8 +2311,8 @@
    "tests_macos": "4/4 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 33,
-     "pass": 32,
+     "cases": 37,
+     "pass": 36,
      "stderr_only": 0,
      "fail": 1,
      "unrepeatable": 0,
@@ -2811,8 +2830,8 @@
    "tests_macos": "8/8 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 109,
-     "pass": 108,
+     "cases": 113,
+     "pass": 112,
      "stderr_only": 1,
      "fail": 0,
      "unrepeatable": 0,
@@ -2960,10 +2979,12 @@
      "status": "no reference: forge-only tool"
     }
    },
-   "converted": false,
-   "group": "pattern",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "no back-references, look-around or lazy repetition (deliberate: time stays proportional to the text)"
+   ]
   },
   {
    "tool": "zrm",
@@ -2979,8 +3000,8 @@
    "tests_macos": "10/10 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 72,
-     "pass": 71,
+     "cases": 73,
+     "pass": 72,
      "stderr_only": 0,
      "fail": 1,
      "unrepeatable": 0,
@@ -3089,9 +3110,9 @@
    "tests_macos": "45/45 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 695,
-     "pass": 686,
-     "stderr_only": 8,
+     "cases": 699,
+     "pass": 689,
+     "stderr_only": 9,
      "fail": 0,
      "unrepeatable": 1,
      "status": "run"
@@ -3267,8 +3288,8 @@
    "tests_macos": "6/6 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 35,
-     "pass": 35,
+     "cases": 39,
+     "pass": 39,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -3305,8 +3326,8 @@
    "tests_macos": "16/16 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 92,
-     "pass": 92,
+     "cases": 96,
+     "pass": 96,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -3375,8 +3396,8 @@
    "tests_macos": "6/6 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 125,
-     "pass": 122,
+     "cases": 130,
+     "pass": 127,
      "stderr_only": 2,
      "fail": 1,
      "unrepeatable": 0,
@@ -3414,8 +3435,8 @@
    "tests_macos": "1/1 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 198,
-     "pass": 194,
+     "cases": 202,
+     "pass": 198,
      "stderr_only": 2,
      "fail": 2,
      "unrepeatable": 0,
@@ -3516,10 +3537,10 @@
    "tests_macos": "3/3 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 29,
+     "cases": 33,
      "pass": 21,
-     "stderr_only": 8,
-     "fail": 0,
+     "stderr_only": 10,
+     "fail": 2,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -3651,8 +3672,8 @@
    "tests_macos": "16/16 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 11,
-     "pass": 11,
+     "cases": 12,
+     "pass": 12,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -3715,9 +3736,9 @@
    "tests_macos": "2/2 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 76,
-     "pass": 71,
-     "stderr_only": 5,
+     "cases": 80,
+     "pass": 74,
+     "stderr_only": 6,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -3752,8 +3773,8 @@
    "tests_macos": "32/32 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 175,
-     "pass": 171,
+     "cases": 178,
+     "pass": 174,
      "stderr_only": 4,
      "fail": 0,
      "unrepeatable": 0,
@@ -3772,9 +3793,7 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "looks for changes ten times a second instead of using inotify",
-    "-f notices that nobody reads its output only when it next writes",
-    "-f on a pipe among several files can hold up the others"
+    "looks for changes ten times a second instead of using inotify"
    ]
   },
   {
@@ -3834,8 +3853,8 @@
    "tests_macos": "15/15 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 62,
-     "pass": 60,
+     "cases": 71,
+     "pass": 69,
      "stderr_only": 2,
      "fail": 0,
      "unrepeatable": 0,
@@ -3853,9 +3872,7 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": [
-    "-p notices that a pipe has no reader only when it next writes"
-   ]
+   "gaps": []
   },
   {
    "tool": "ztest",
@@ -3906,8 +3923,8 @@
    "tests_macos": "8/8 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 47,
-     "pass": 41,
+     "cases": 48,
+     "pass": 42,
      "stderr_only": 1,
      "fail": 1,
      "unrepeatable": 4,
@@ -3941,9 +3958,9 @@
    "tests_macos": "2/2 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 37,
-     "pass": 37,
-     "stderr_only": 0,
+     "cases": 41,
+     "pass": 40,
+     "stderr_only": 1,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -3976,8 +3993,8 @@
    "tests_macos": "11/11 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 80,
-     "pass": 80,
+     "cases": 86,
+     "pass": 86,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -4071,6 +4088,7 @@
     "JSON stays valid when a directory cannot be read (deliberate)",
     "in UTF-8, -Q escapes quotes and backslashes and -q hides stray bytes (deliberate)",
     "** in -P and -I means *",
+    "with -l --prune the first of several links to a directory shows it; in tree the order on disk decides",
     "the exit status is 2 for an unreadable directory with --du and --prune too"
    ]
   },
@@ -4123,8 +4141,8 @@
    "tests_macos": "42/42 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 48,
-     "pass": 48,
+     "cases": 52,
+     "pass": 52,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
@@ -4300,9 +4318,9 @@
    "tests_macos": "5/5 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 133,
-     "pass": 131,
-     "stderr_only": 2,
+     "cases": 137,
+     "pass": 137,
+     "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
      "status": "run"
@@ -4498,9 +4516,7 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": [
-    "on macOS a locale given only as LC_CTYPE=UTF-8 is not seen as UTF-8, so characters are counted as bytes"
-   ]
+   "gaps": []
   },
   {
    "tool": "zwho",
@@ -4591,10 +4607,10 @@
    "tests_macos": "no test count",
    "parity": {
     "x86_64": {
-     "cases": 43,
-     "pass": 19,
-     "stderr_only": 10,
-     "fail": 14,
+     "cases": 61,
+     "pass": 60,
+     "stderr_only": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },

@@ -67,7 +67,6 @@ fn add(operands: []const []const u8) void {
     };
     var device: u64 = 0;
     while (w.next()) |e| {
-        if (core.out.failed()) return;
         switch (e.kind) {
             .no_stat => {
                 if (c.excluded(e.path)) continue;

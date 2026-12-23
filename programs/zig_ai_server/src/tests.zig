@@ -853,4 +853,6 @@ test {
     _ = @import("billing_tests.zig");
     _ = @import("audio.zig");
     _ = @import("vision.zig");
+    _ = @import("gcp.zig");
+    _ = @import("vertex.zig");
 }
