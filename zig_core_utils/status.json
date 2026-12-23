@@ -3437,10 +3437,10 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 16,
-     "pass": 13,
-     "stderr_only": 2,
-     "fail": 1,
+     "cases": 29,
+     "pass": 21,
+     "stderr_only": 8,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     }
@@ -4480,18 +4480,18 @@
    "parity": {
     "x86_64": {
      "cases": 82,
-     "pass": 66,
+     "pass": 65,
      "stderr_only": 5,
-     "fail": 11,
-     "unrepeatable": 0,
+     "fail": 10,
+     "unrepeatable": 2,
      "status": "run"
     },
     "aarch64": {
      "cases": 82,
-     "pass": 66,
+     "pass": 65,
      "stderr_only": 5,
-     "fail": 11,
-     "unrepeatable": 0,
+     "fail": 10,
+     "unrepeatable": 2,
      "status": "run"
     }
    },
@@ -4573,8 +4573,7 @@
    "decision": null,
    "gaps": [
     "decompresses only; no --list",
-    "no dictionaries",
-    "about nine times slower than zstd"
+    "no dictionaries"
    ]
   }
  ]
