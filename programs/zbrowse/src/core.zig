@@ -11,6 +11,9 @@ pub const props = @import("css/props.zig");
 pub const selector = @import("css/selector.zig");
 pub const sheet = @import("css/sheet.zig");
 pub const style = @import("css/style.zig");
+pub const text = @import("text.zig");
+pub const box = @import("layout/box.zig");
+pub const flow = @import("layout/flow.zig");
 
 test {
     _ = dom;
@@ -25,5 +28,10 @@ test {
     _ = selector;
     _ = sheet;
     _ = style;
+    _ = text;
+    _ = box;
+    _ = flow;
+    _ = @import("layout/unicode.zig");
+    _ = @import("layout/tests.zig");
     _ = @import("html/conformance_tests.zig");
 }
