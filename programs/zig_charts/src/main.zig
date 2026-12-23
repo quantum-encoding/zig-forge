@@ -117,7 +117,7 @@ fn renderFromJson(
 
     // Write to stdout strictly via standard I/O writer
     var stdout_buffer: [8192]u8 = undefined;
-    var stdout_writer = std.Io.File.stdout().writer(io, &stdout_buffer);
+    var stdout_writer = std.Io.File.stdout().writerStreaming(io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
 
     try stdout.writeAll(svg);
