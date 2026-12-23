@@ -1,783 +1,534 @@
-//! zdf - Report file system disk space usage
-//!
-//! A cross-platform `df` implementation in Zig (macOS + Linux).
-//!
-//! Portability note: the original implementation hardcoded the Linux x86_64
-//! `statvfs` ABI and read `/proc/mounts`, so it produced garbage (and panicked
-//! on integer overflow) on macOS. This version selects the native mount-table
-//! and stat mechanism per target: `getmntinfo(3)` + `statfs(2)` on Darwin,
-//! `/proc/mounts` + `statvfs(3)` on Linux. All kernel-supplied arithmetic is
-//! saturating so a thin/over-provisioned filesystem can never underflow-panic.
+//! zdf - show how full file systems are, as GNU df does.
 
 const std = @import("std");
-const builtin = @import("builtin");
-const libc = std.c;
+const core = @import("core");
+const sys = core.sys;
+const fs = core.fs;
+const Mount = fs.Mount;
 
-const VERSION = "1.0.0";
-const is_darwin = builtin.os.tag.isDarwin();
+pub const std_options = core.std_options;
 
-// ---------------------------------------------------------------------------
-// Platform stat bindings
-// ---------------------------------------------------------------------------
+const help =
+    \\Usage: zdf [OPTION]... [FILE]...
+    \\Show information about the file system on which each FILE resides,
+    \\or all file systems by default.
+    \\
+    \\  -a, --all             include pseudo, duplicate, inaccessible file systems
+    \\  -B, --block-size=SIZE  scale sizes by SIZE before printing them; e.g.,
+    \\                          '-BM' prints sizes in units of 1,048,576 bytes;
+    \\                          see SIZE format below
+    \\  -h, --human-readable  print sizes in powers of 1024 (e.g., 1023M)
+    \\  -H, --si              print sizes in powers of 1000 (e.g., 1.1G)
+    \\  -i, --inodes          list inode information instead of block usage
+    \\  -k                    like --block-size=1K
+    \\  -l, --local           limit listing to local file systems
+    \\      --no-sync         do not invoke sync before getting usage info (default)
+    \\      --output[=FIELD_LIST]  use the output format defined by FIELD_LIST,
+    \\                          or print all fields if FIELD_LIST is omitted
+    \\  -P, --portability     use the POSIX output format
+    \\      --sync            invoke sync before getting usage info
+    \\      --total           elide all entries insignificant to available space,
+    \\                          and produce a grand total
+    \\  -t, --type=TYPE       limit listing to file systems of type TYPE
+    \\  -T, --print-type      print file system type
+    \\  -x, --exclude-type=TYPE   limit listing to file systems not of type TYPE
+    \\  -v                    (ignored)
+    \\      --help            display this help and exit
+    \\      --version         output version information and exit
+    \\
+    \\Display values are in units of the first available SIZE from --block-size,
+    \\and the DF_BLOCK_SIZE, BLOCK_SIZE and BLOCKSIZE environment variables.
+    \\Otherwise, units default to 1024 bytes (or 512 if POSIXLY_CORRECT is set).
+    \\
+    \\The SIZE argument is an integer and optional unit (example: 10K is 10*1024).
+    \\Units are K,M,G,T,P,E,Z,Y,R,Q (powers of 1024) or KB,MB,... (powers of 1000).
+    \\Binary prefixes can be used, too: KiB=K, MiB=M, and so on.
+    \\
+    \\FIELD_LIST is a comma-separated list of columns to be included.  Valid
+    \\field names are: 'source', 'fstype', 'itotal', 'iused', 'iavail', 'ipcent',
+    \\'size', 'used', 'avail', 'pcent', 'file' and 'target'.
+    \\
+;
 
-// macOS `struct statfs` (the __DARWIN_64_BIT_INO_T / __DARWIN_STRUCT_STATFS64
-// layout, which is the only variant on arm64). MAXPATHLEN = 1024,
-// MFSTYPENAMELEN = 16.
-const DarwinStatfs = extern struct {
-    f_bsize: u32,
-    f_iosize: i32,
-    f_blocks: u64,
-    f_bfree: u64,
-    f_bavail: u64,
-    f_files: u64,
-    f_ffree: u64,
-    f_fsid: [2]i32,
-    f_owner: u32,
-    f_type: u32,
-    f_flags: u32,
-    f_fssubtype: u32,
-    f_fstypename: [16]u8,
-    f_mntonname: [1024]u8,
-    f_mntfromname: [1024]u8,
-    f_flags_ext: u32,
-    f_reserved: [7]u32,
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zdf", help, run);
+}
+
+const Field = enum { source, fstype, size, used, avail, pcent, itotal, iused, iavail, ipcent, file, target };
+
+const Look = enum { default, inodes, human, posix, output };
+
+/// Amounts of one kind; null where the system does not say.
+const Amounts = struct {
+    total: ?u128 = null,
+    used: ?i128 = null,
+    avail: ?i128 = null,
+
+    fn add(a: *Amounts, b: Amounts) void {
+        if (b.total) |x| a.total = (a.total orelse 0) + x;
+        if (b.used) |x| a.used = (a.used orelse 0) + x;
+        if (b.avail) |x| a.avail = (a.avail orelse 0) + x;
+    }
 };
 
-const MNT_NOWAIT: c_int = 2;
+const Usage = struct {
+    space: Amounts = .{},
+    inodes: Amounts = .{},
 
-// On arm64 macOS the plain symbols already resolve to the 64-bit-inode
-// variants (__DARWIN_ONLY_64_BIT_INO_T == 1), so no "$INODE64" suffix is
-// required.
-extern "c" fn getmntinfo(mntbufp: *[*]DarwinStatfs, flags: c_int) c_int;
-extern "c" fn statfs(path: [*:0]const u8, buf: *DarwinStatfs) c_int;
-
-// Linux `struct statvfs` (glibc, 64-bit). Only referenced when compiling for
-// Linux; kept as an extern struct so a non-Linux build never links it.
-const LinuxStatvfs = extern struct {
-    f_bsize: c_ulong,
-    f_frsize: c_ulong,
-    f_blocks: u64,
-    f_bfree: u64,
-    f_bavail: u64,
-    f_files: u64,
-    f_ffree: u64,
-    f_favail: u64,
-    f_fsid: c_ulong,
-    f_flag: c_ulong,
-    f_namemax: c_ulong,
-    __f_spare: [6]c_int,
-};
-extern "c" fn statvfs(path: [*:0]const u8, buf: *LinuxStatvfs) c_int;
-
-extern "c" fn strerror(errnum: c_int) [*:0]u8;
-
-// ---------------------------------------------------------------------------
-// Config / model
-// ---------------------------------------------------------------------------
-
-const Config = struct {
-    human_readable: bool = false,
-    human_base: u64 = 1024, // 1000 for --si / -H
-    show_inodes: bool = false,
-    show_type: bool = false,
-    show_total: bool = false,
-    block_size: u64 = 1024, // scale for non-human block mode
+    fn of(i: sys.FsInfo) Usage {
+        const unit: u128 = i.frsize;
+        // Space promised beyond what there is comes as a number below zero.
+        const avail: i128 = if (i.bavail >> 63 != 0) @as(i64, @bitCast(i.bavail)) else i.bavail;
+        return .{
+            .space = .{
+                .total = i.blocks * unit,
+                .used = (@as(i128, i.blocks) - i.bfree) * @as(i128, i.frsize),
+                .avail = avail * @as(i128, i.frsize),
+            },
+            .inodes = .{ .total = i.files, .used = @as(i128, i.files) - i.ffree, .avail = i.ffree },
+        };
+    }
 };
 
-/// A single filesystem's stats, normalized across platforms. Strings are
-/// owned (arena-allocated) so they outlive the transient kernel buffers.
-const Row = struct {
-    device: []const u8,
-    mount: []const u8,
-    fstype: []const u8,
-    frag_size: u64, // bytes per block for size math
-    blocks: u64,
-    bfree: u64,
-    bavail: u64,
-    files: u64,
-    ffree: u64,
-};
+const Df = struct {
+    all: bool = false,
+    local: bool = false,
+    total: bool = false,
+    /// Files were named, so whatever they are on is shown.
+    named: bool = false,
+    look: Look = .default,
+    units: fs.Units = undefined,
+    fields: []const Field = &.{},
+    only: std.ArrayListUnmanaged([]const u8) = .empty,
+    except: std.ArrayListUnmanaged([]const u8) = .empty,
+    mounts: []const Mount = &.{},
+    sum: Usage = .{},
+    rows: std.ArrayListUnmanaged([]const []const u8) = .empty,
+    any: bool = false,
+    ok: bool = true,
 
-// ---------------------------------------------------------------------------
-// Low-level IO (EINTR-safe, checks short writes)
-// ---------------------------------------------------------------------------
+    fn wanted(d: *const Df, kind: ?[]const u8) bool {
+        const k = kind orelse return d.only.items.len == 0;
+        for (d.except.items) |x| if (std.mem.eql(u8, x, k)) return false;
+        for (d.only.items) |x| if (std.mem.eql(u8, x, k)) return true;
+        return d.only.items.len == 0;
+    }
 
-fn writeFd(fd: c_int, data: []const u8) void {
-    if (fd == 1) return putStdout(data);
-    var off: usize = 0;
-    while (off < data.len) {
-        const n = libc.write(fd, data.ptr + off, data.len - off);
-        if (n < 0) {
-            if (std.c._errno().* == @intFromEnum(std.c.E.INTR)) continue;
+    fn row(d: *Df, source: []const u8, kind: ?[]const u8, u: Usage, file: []const u8, target: []const u8) void {
+        const r = core.alloc([]const u8, d.fields.len);
+        for (d.fields, r) |f, *c| c.* = safe(switch (f) {
+            .source => source,
+            .fstype => kind orelse "-",
+            .file => file,
+            .target => target,
+            .size => d.amount(u.space.total),
+            .used => d.amount(u.space.used),
+            .avail => d.amount(u.space.avail),
+            .pcent => percent(u.space),
+            .itotal => d.count(u.inodes.total),
+            .iused => d.count(u.inodes.used),
+            .iavail => d.count(u.inodes.avail),
+            .ipcent => percent(u.inodes),
+        });
+        d.rows.append(core.arena, r) catch core.oom();
+    }
+
+    fn amount(d: *const Df, n: anytype) []const u8 {
+        return d.signed(d.units, n);
+    }
+    fn count(d: *const Df, n: anytype) []const u8 {
+        return d.signed(if (d.units.scale) d.units else .{ .block = 1 }, n);
+    }
+    fn signed(_: *const Df, u: fs.Units, n: anytype) []const u8 {
+        const v = n orelse return "-";
+        var b: [64]u8 = undefined;
+        const t = u.show(&b, @abs(v));
+        return if (v < 0) std.mem.concat(core.arena, u8, &.{ "-", t }) catch core.oom() else core.dupe(t);
+    }
+
+    /// Show one file system. `list`: it comes from the list of all, not from a file.
+    fn system(d: *Df, m: ?Mount, look_at: []const u8, file: []const u8, target: []const u8, list: bool) void {
+        const kind: ?[]const u8 = if (m) |x| x.type else null;
+        if (m) |x| {
+            if (x.remote and d.local) return;
+            if (x.dummy and !d.all and !d.named) return;
+        }
+        if (!d.wanted(kind)) return;
+        var shown_kind = kind;
+        var u: Usage = .{};
+        if (sys.fsInfo(look_at)) |i| {
+            u = .of(i);
+            if (i.blocks == 0 and !d.all and !d.named) return;
+            if (list and d.all) if (d.covered(m.?)) {
+                // Something else is mounted on top, and those would be its figures.
+                u = .{};
+                shown_kind = "-";
+            };
+        } else |e| {
+            if (!list or (e != error.EACCES and e != error.ENOENT)) {
+                core.fail(e, "{f}", .{core.qf(look_at)});
+                d.ok = false;
+                return;
+            }
+            if (!d.all) return;
+            shown_kind = "-";
+        }
+        d.any = true;
+        if (d.total) {
+            d.sum.space.add(u.space);
+            d.sum.inodes.add(u.inodes);
+        }
+        var source: []const u8 = if (m) |x| x.source else "-";
+        if (list and uuid(source)) source = fs.canonical(source, .all, false) catch source;
+        d.row(source, shown_kind, u, file, target);
+    }
+
+    /// Whether a later mount hides this one.
+    fn covered(d: *const Df, m: Mount) bool {
+        const st = sys.stat(m.on) catch return false;
+        const top = for (d.mounts) |x| {
+            if ((x.dev orelse continue) == st.dev()) break x;
+        } else return false;
+        return !std.mem.eql(u8, top.source, m.source) and (!top.remote or !m.remote);
+    }
+
+    /// Everything in the list, each file system once unless all are asked for.
+    fn everything(d: *Df) void {
+        const Slot = struct { m: Mount, dev: ?u64 };
+        var slots: std.ArrayListUnmanaged(Slot) = .empty;
+        for (d.mounts) |m| {
+            const skip = (m.remote and d.local) or (m.dummy and !d.all) or !d.wanted(m.type);
+            var dev = m.dev;
+            const seen: ?*Slot = if (skip) null else if (sys.stat(m.on)) |st| old: {
+                dev = st.dev();
+                break :old for (slots.items) |*s| {
+                    if (s.dev != null and s.dev.? == dev.?) break s;
+                } else null;
+            } else |_| null;
+            const o = seen orelse {
+                slots.append(core.arena, .{ .m = m, .dev = dev }) catch core.oom();
+                continue;
+            };
+            if (d.all) {
+                slots.append(core.arena, .{ .m = m, .dev = dev }) catch core.oom();
+                continue;
+            }
+            const x = o.m;
+            const same_source = std.mem.eql(u8, x.source, m.source);
+            // Two places on one server may be meant as two, except in a total.
+            if (!d.total and m.remote and x.remote and !same_source) {
+                slots.append(core.arena, .{ .m = m, .dev = dev }) catch core.oom();
+                continue;
+            }
+            const device = std.mem.indexOfScalar(u8, m.source, '/') != null and std.mem.indexOfScalar(u8, x.source, '/') == null;
+            const nearer = x.on.len > m.on.len and x.root.len >= m.root.len;
+            const on_top = !same_source and std.mem.eql(u8, m.on, x.on);
+            if (device or nearer or on_top) o.m = m;
+        }
+        for (slots.items) |s| d.system(s.m, s.m.on, "-", s.m.on, true);
+    }
+
+    fn namedFile(d: *Df, f: []const u8) void {
+        const st = sys.stat(f) catch |e| {
+            core.fail(e, "{f}", .{core.qf(f)});
+            d.ok = false;
             return;
-        }
-        if (n == 0) return;
-        off += @intCast(n);
-    }
-}
-
-fn writeStdout(data: []const u8) void {
-    writeFd(libc.STDOUT_FILENO, data);
-}
-
-fn writeStderr(data: []const u8) void {
-    writeFd(libc.STDERR_FILENO, data);
-}
-
-// ---------------------------------------------------------------------------
-// Saturating arithmetic helpers
-// ---------------------------------------------------------------------------
-
-fn ceilDiv(num: u64, den: u64) u64 {
-    if (den == 0) return 0;
-    return (num +| (den - 1)) / den;
-}
-
-// ---------------------------------------------------------------------------
-// Number / size formatting
-// ---------------------------------------------------------------------------
-
-fn fmtU64(a: std.mem.Allocator, v: u64) []const u8 {
-    return std.fmt.allocPrint(a, "{d}", .{v}) catch "0";
-}
-
-/// GNU-style human-readable size: pick the largest unit whose value >= 1, then
-/// round UP to 1 decimal place when < 10, else round up to a whole number.
-/// `base` is 1024 for -h, 1000 for -H/--si.
-fn fmtHuman(a: std.mem.Allocator, bytes: u64, base: u64) []const u8 {
-    const units = "BKMGTPE";
-    if (bytes == 0) return "0";
-
-    var val: f64 = @floatFromInt(bytes);
-    const b: f64 = @floatFromInt(base);
-    var idx: usize = 0;
-    while (val >= b and idx + 1 < units.len) {
-        val /= b;
-        idx += 1;
-    }
-
-    if (idx == 0) {
-        // Sub-unit: whole bytes, no suffix (GNU shows the raw count here).
-        return fmtU64(a, bytes);
-    }
-
-    const unit = units[idx];
-    if (val < 10.0) {
-        // ceil to one decimal
-        const scaled = @ceil(val * 10.0) / 10.0;
-        if (scaled >= 10.0) {
-            return std.fmt.allocPrint(a, "{d:.0}{c}", .{ scaled, unit }) catch "0";
-        }
-        return std.fmt.allocPrint(a, "{d:.1}{c}", .{ scaled, unit }) catch "0";
-    } else {
-        const scaled = @ceil(val);
-        return std.fmt.allocPrint(a, "{d:.0}{c}", .{ scaled, unit }) catch "0";
-    }
-}
-
-/// "1K-blocks", "1M-blocks", "512B-blocks", ... matching GNU's header text.
-fn blockHeader(a: std.mem.Allocator, bs: u64) []const u8 {
-    const names = "KMGTPE";
-    var v = bs;
-    var k: usize = 0;
-    while (v >= 1024 and v % 1024 == 0 and k < names.len) {
-        v /= 1024;
-        k += 1;
-    }
-    if (k > 0 and v == 1) {
-        return std.fmt.allocPrint(a, "1{c}-blocks", .{names[k - 1]}) catch "1K-blocks";
-    }
-    return std.fmt.allocPrint(a, "{d}B-blocks", .{bs}) catch "1K-blocks";
-}
-
-// ---------------------------------------------------------------------------
-// -B/--block-size SIZE parsing (returns bytes, or null on parse error)
-// ---------------------------------------------------------------------------
-
-fn unitExponent(c: u8) ?u32 {
-    return switch (c) {
-        'K', 'k' => 1,
-        'M', 'm' => 2,
-        'G', 'g' => 3,
-        'T', 't' => 4,
-        'P', 'p' => 5,
-        'E', 'e' => 6,
-        else => null,
-    };
-}
-
-fn parseSize(s: []const u8) ?u64 {
-    if (s.len == 0) return null;
-    var i: usize = 0;
-    var num: u64 = 0;
-    var have_digits = false;
-    while (i < s.len and s[i] >= '0' and s[i] <= '9') : (i += 1) {
-        num = num *| 10 +| (s[i] - '0');
-        have_digits = true;
-    }
-    if (!have_digits) num = 1;
-
-    var mult: u64 = 1;
-    const rest = s[i..];
-    if (rest.len > 0) {
-        const exp = unitExponent(rest[0]) orelse return null;
-        // suffix forms: "K"/"KiB" => binary (1024), "KB" => decimal (1000)
-        var base: u64 = 1024;
-        if (rest.len == 2 and (rest[1] == 'B' or rest[1] == 'b')) {
-            base = 1000;
-        } else if (rest.len == 3 and (rest[1] == 'i' or rest[1] == 'I')) {
-            base = 1024;
-        } else if (rest.len != 1) {
-            return null;
-        }
-        var e: u32 = 0;
-        while (e < exp) : (e += 1) mult = mult *| base;
-    }
-    if (num == 0) return null;
-    return num *| mult;
-}
-
-// ---------------------------------------------------------------------------
-// Table rendering with GNU-compatible dynamic column widths
-// ---------------------------------------------------------------------------
-
-const MAX_COLS = 7;
-
-// GNU df reserves a minimum width of 5 columns for the numeric size/count
-// fields (Size/Used/Avail/<N>-blocks, Inodes/IUsed/IFree). The percent and
-// text columns are not padded to this minimum.
-const SIZE_COL_MIN: usize = 5;
-
-const Table = struct {
-    a: std.mem.Allocator,
-    headers: [MAX_COLS][]const u8 = undefined,
-    left: [MAX_COLS]bool = undefined,
-    min_w: [MAX_COLS]usize = undefined,
-    ncol: usize = 0,
-    rows: std.ArrayList([MAX_COLS][]const u8) = .empty,
-
-    fn addCol(self: *Table, header: []const u8, is_left: bool, min_width: usize) void {
-        self.headers[self.ncol] = header;
-        self.left[self.ncol] = is_left;
-        self.min_w[self.ncol] = min_width;
-        self.ncol += 1;
-    }
-
-    fn addRow(self: *Table, cells: [MAX_COLS][]const u8) void {
-        self.rows.append(self.a, cells) catch {};
-    }
-
-    fn pad(a: std.mem.Allocator, s: []const u8, width: usize, is_left: bool) []const u8 {
-        if (s.len >= width) return s;
-        const buf = a.alloc(u8, width) catch return s;
-        const gap = width - s.len;
-        if (is_left) {
-            @memcpy(buf[0..s.len], s);
-            @memset(buf[s.len..], ' ');
-        } else {
-            @memset(buf[0..gap], ' ');
-            @memcpy(buf[gap..], s);
-        }
-        return buf;
-    }
-
-    fn emit(self: *Table) void {
-        var widths: [MAX_COLS]usize = undefined;
-        for (0..self.ncol) |c| {
-            widths[c] = @max(self.headers[c].len, self.min_w[c]);
-            for (self.rows.items) |cells| {
-                widths[c] = @max(widths[c], cells[c].len);
+        };
+        if (st.isDevice() and d.mountedDevice(f)) return;
+        const path = fs.canonical(f, .all, false) catch null;
+        var best: ?Mount = null;
+        if (path) |p| {
+            var len: usize = 0;
+            for (d.mounts) |m| {
+                if (best != null and !best.?.dummy and m.dummy) continue;
+                if (m.on.len < len or !std.mem.startsWith(u8, p, m.on)) continue;
+                if (m.on.len > 1 and p.len > m.on.len and p[m.on.len] != '/') continue;
+                best = m;
+                len = m.on.len;
             }
         }
+        if (best) |b| if (!sits(b, st)) {
+            best = null;
+        };
+        if (best == null) for (d.mounts) |m| {
+            if (best != null and !best.?.dummy and m.dummy) continue;
+            if (sits(m, st)) best = m;
+        };
+        if (best) |b| return d.system(b, f, f, b.on, false);
+        // Not in the list, as inside some containers: find where it begins.
+        d.system(null, f, f, climb(path orelse f, st), false);
+    }
 
-        var out: std.ArrayList(u8) = .empty;
+    fn sits(m: Mount, st: sys.Stat) bool {
+        return if (sys.stat(m.on)) |s| s.dev() == st.dev() else |_| false;
+    }
 
-        // header
-        for (0..self.ncol) |c| {
-            if (c > 0) out.append(self.a, ' ') catch {};
-            if (c == self.ncol - 1) {
-                out.appendSlice(self.a, self.headers[c]) catch {};
-            } else {
-                out.appendSlice(self.a, pad(self.a, self.headers[c], widths[c], self.left[c])) catch {};
-            }
+    /// A device that is mounted stands for the file system on it.
+    fn mountedDevice(d: *Df, f: []const u8) bool {
+        const p = fs.canonical(f, .all, false) catch return false;
+        var best: ?Mount = null;
+        for (d.mounts) |m| {
+            if (m.source.len == 0 or m.source[0] != '/') continue;
+            const s = fs.canonical(m.source, .all, false) catch m.source;
+            if (!std.mem.eql(u8, s, p)) continue;
+            // The shortest place it is seen at.
+            if (best == null or m.on.len < best.?.on.len) best = m;
         }
-        out.append(self.a, '\n') catch {};
+        const b = best orelse return false;
+        d.system(b, b.on, f, b.on, false);
+        return true;
+    }
 
-        // data
-        for (self.rows.items) |cells| {
-            for (0..self.ncol) |c| {
-                if (c > 0) out.append(self.a, ' ') catch {};
-                if (c == self.ncol - 1) {
-                    out.appendSlice(self.a, cells[c]) catch {};
-                } else {
-                    out.appendSlice(self.a, pad(self.a, cells[c], widths[c], self.left[c])) catch {};
-                }
-            }
-            out.append(self.a, '\n') catch {};
+    fn print(d: *Df) void {
+        const o = core.out;
+        const widths = core.alloc(usize, d.fields.len);
+        const heads = core.alloc([]const u8, d.fields.len);
+        for (d.fields, widths, heads) |f, *w, *h| {
+            h.* = d.head(f);
+            w.* = @max(least(f), core.ls.columnsOf(h.*));
         }
+        for (d.rows.items) |r| for (r, widths) |c, *w| {
+            w.* = @max(w.*, core.ls.columnsOf(c));
+        };
+        d.line(heads, widths);
+        for (d.rows.items) |r| d.line(r, widths);
+        o.flush();
+    }
 
-        writeStdout(out.items);
+    fn line(d: *const Df, cells: []const []const u8, widths: []const usize) void {
+        const o = core.out;
+        for (cells, widths, d.fields, 0..) |c, w, f, i| {
+            if (i > 0) o.byte(' ');
+            const pad = w -| core.ls.columnsOf(c);
+            const left = f == .source or f == .fstype or f == .file or f == .target;
+            if (!left) o.splat(' ', pad);
+            o.write(c);
+            if (left and i + 1 < cells.len) o.splat(' ', pad);
+        }
+        o.byte('\n');
+    }
+
+    fn head(d: *const Df, f: Field) []const u8 {
+        return switch (f) {
+            .source => "Filesystem",
+            .fstype => "Type",
+            .size => if (d.units.scale) "Size" else if (d.look == .posix)
+                std.fmt.allocPrint(core.arena, "{d}-blocks", .{d.units.block}) catch core.oom()
+            else
+                std.fmt.allocPrint(core.arena, "{s}-blocks", .{blockName(d.units.block)}) catch core.oom(),
+            .used => "Used",
+            .avail => if ((d.units.scale and d.look != .posix) or d.look == .output) "Avail" else "Available",
+            .pcent => if (d.look == .posix) "Capacity" else "Use%",
+            .itotal => "Inodes",
+            .iused => "IUsed",
+            .iavail => "IFree",
+            .ipcent => "IUse%",
+            .file => "File",
+            .target => "Mounted on",
+        };
     }
 };
 
-fn usePercent(used: u64, avail: u64) u64 {
-    const usable = used +| avail;
-    if (usable == 0) return 0;
-    return ceilDiv(used *| 100, usable);
-}
-
-fn buildTable(a: std.mem.Allocator, cfg: *const Config, rows: []const Row) Table {
-    var t = Table{ .a = a };
-
-    // columns
-    t.addCol("Filesystem", true, 0);
-    if (cfg.show_type) t.addCol("Type", true, 0);
-    if (cfg.show_inodes) {
-        t.addCol("Inodes", false, SIZE_COL_MIN);
-        t.addCol("IUsed", false, SIZE_COL_MIN);
-        t.addCol("IFree", false, SIZE_COL_MIN);
-        t.addCol("IUse%", false, 0);
-    } else if (cfg.human_readable) {
-        t.addCol("Size", false, SIZE_COL_MIN);
-        t.addCol("Used", false, SIZE_COL_MIN);
-        t.addCol("Avail", false, SIZE_COL_MIN);
-        t.addCol("Use%", false, 0);
-    } else {
-        t.addCol(blockHeader(a, cfg.block_size), false, SIZE_COL_MIN);
-        t.addCol("Used", false, SIZE_COL_MIN);
-        t.addCol("Available", false, SIZE_COL_MIN);
-        t.addCol("Use%", false, 0);
-    }
-    t.addCol("Mounted on", true, 0);
-
-    for (rows) |r| {
-        var cells: [MAX_COLS][]const u8 = undefined;
-        var c: usize = 0;
-        cells[c] = r.device;
-        c += 1;
-        if (cfg.show_type) {
-            cells[c] = r.fstype;
-            c += 1;
-        }
-        if (cfg.show_inodes) {
-            const used = r.files -| r.ffree;
-            cells[c] = fmtU64(a, r.files);
-            c += 1;
-            cells[c] = fmtU64(a, used);
-            c += 1;
-            cells[c] = fmtU64(a, r.ffree);
-            c += 1;
-            cells[c] = std.fmt.allocPrint(a, "{d}%", .{usePercent(used, r.ffree)}) catch "0%";
-            c += 1;
-        } else {
-            const total_bytes = r.blocks *| r.frag_size;
-            const used_bytes = (r.blocks -| r.bfree) *| r.frag_size;
-            const avail_bytes = r.bavail *| r.frag_size;
-            const used_blocks = r.blocks -| r.bfree;
-            if (cfg.human_readable) {
-                cells[c] = fmtHuman(a, total_bytes, cfg.human_base);
-                c += 1;
-                cells[c] = fmtHuman(a, used_bytes, cfg.human_base);
-                c += 1;
-                cells[c] = fmtHuman(a, avail_bytes, cfg.human_base);
-                c += 1;
-            } else {
-                cells[c] = fmtU64(a, ceilDiv(total_bytes, cfg.block_size));
-                c += 1;
-                cells[c] = fmtU64(a, ceilDiv(used_bytes, cfg.block_size));
-                c += 1;
-                cells[c] = fmtU64(a, ceilDiv(avail_bytes, cfg.block_size));
-                c += 1;
-            }
-            cells[c] = std.fmt.allocPrint(a, "{d}%", .{usePercent(used_blocks, r.bavail)}) catch "0%";
-            c += 1;
-        }
-        cells[c] = r.mount;
-        t.addRow(cells);
-    }
-
-    return t;
-}
-
-fn appendTotalsRow(a: std.mem.Allocator, cfg: *const Config, rows: []const Row, out: *std.ArrayList(Row)) void {
-    var total_bytes: u64 = 0;
-    var used_bytes: u64 = 0;
-    var avail_bytes: u64 = 0;
-    var total_inodes: u64 = 0;
-    var free_inodes: u64 = 0;
-    for (rows) |r| {
-        total_bytes +|= r.blocks *| r.frag_size;
-        used_bytes +|= (r.blocks -| r.bfree) *| r.frag_size;
-        avail_bytes +|= r.bavail *| r.frag_size;
-        total_inodes +|= r.files;
-        free_inodes +|= r.ffree;
-    }
-    _ = cfg;
-    // Represent the aggregate with frag_size == 1 so downstream math is in bytes.
-    out.append(a, .{
-        .device = "total",
-        .mount = "-",
-        .fstype = "-",
-        .frag_size = 1,
-        .blocks = total_bytes,
-        .bfree = total_bytes -| used_bytes,
-        .bavail = avail_bytes,
-        .files = total_inodes,
-        .ffree = free_inodes,
-    }) catch {};
-}
-
-// ---------------------------------------------------------------------------
-// Platform mount enumeration / per-path stat
-// ---------------------------------------------------------------------------
-
-fn dupZ(a: std.mem.Allocator, s: []const u8) []const u8 {
-    return a.dupe(u8, s) catch "";
-}
-
-fn appendDarwin(a: std.mem.Allocator, out: *std.ArrayList(Row), s: *const DarwinStatfs) void {
-    out.append(a, .{
-        .device = dupZ(a, std.mem.sliceTo(&s.f_mntfromname, 0)),
-        .mount = dupZ(a, std.mem.sliceTo(&s.f_mntonname, 0)),
-        .fstype = dupZ(a, std.mem.sliceTo(&s.f_fstypename, 0)),
-        .frag_size = s.f_bsize,
-        .blocks = s.f_blocks,
-        .bfree = s.f_bfree,
-        .bavail = s.f_bavail,
-        .files = s.f_files,
-        .ffree = s.f_ffree,
-    }) catch {};
-}
-
-/// Enumerate every mounted filesystem. Returns false if the mount table could
-/// not be read.
-fn collectAll(a: std.mem.Allocator, out: *std.ArrayList(Row)) bool {
-    if (is_darwin) {
-        var mnt: [*]DarwinStatfs = undefined;
-        const n = getmntinfo(&mnt, MNT_NOWAIT);
-        if (n <= 0) return false;
-        var i: usize = 0;
-        while (i < @as(usize, @intCast(n))) : (i += 1) {
-            // Skip pseudo/empty filesystems (GNU hides these without -a).
-            if (mnt[i].f_blocks == 0) continue;
-            appendDarwin(a, out, &mnt[i]);
-        }
-        return true;
-    } else {
-        return collectAllLinux(a, out);
-    }
-}
-
-/// Stat a single path; appends one Row. Returns false on failure (missing
-/// path), in which case the caller emits an error and sets exit status 1.
-fn collectPath(a: std.mem.Allocator, out: *std.ArrayList(Row), path: []const u8) bool {
-    var path_buf: [4096]u8 = undefined;
-    const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch return false;
-    if (is_darwin) {
-        var s: DarwinStatfs = undefined;
-        if (statfs(path_z.ptr, &s) != 0) return false;
-        appendDarwin(a, out, &s);
-        return true;
-    } else {
-        return collectPathLinux(a, out, path, path_z);
-    }
-}
-
-// --- Linux backend ---------------------------------------------------------
-
-fn readAllFile(path: [*:0]const u8, buf: []u8) usize {
-    const fd = libc.open(path, .{ .ACCMODE = .RDONLY }, @as(libc.mode_t, 0));
-    if (fd < 0) return 0;
-    defer _ = libc.close(fd);
-    var total: usize = 0;
-    while (total < buf.len) {
-        const n = libc.read(fd, buf[total..].ptr, buf.len - total);
-        if (n <= 0) break;
-        total += @intCast(n);
-    }
-    return total;
-}
-
-fn collectAllLinux(a: std.mem.Allocator, out: *std.ArrayList(Row)) bool {
-    var buf: [65536]u8 = undefined;
-    var n = readAllFile("/etc/mtab", &buf);
-    if (n == 0) n = readAllFile("/proc/mounts", &buf);
-    if (n == 0) return false;
-
-    var lines = std.mem.splitScalar(u8, buf[0..n], '\n');
-    while (lines.next()) |line| {
-        if (line.len == 0) continue;
-        var fields = std.mem.splitScalar(u8, line, ' ');
-        const device = fields.next() orelse continue;
-        const mount_point = fields.next() orelse continue;
-        const fstype = fields.next() orelse continue;
-        if (isPseudoFs(fstype)) continue;
-        statvfsAppend(a, out, device, mount_point, fstype);
-    }
-    return true;
-}
-
-fn statvfsAppend(a: std.mem.Allocator, out: *std.ArrayList(Row), device: []const u8, mount_point: []const u8, fstype: []const u8) void {
-    var mbuf: [4096]u8 = undefined;
-    const mz = std.fmt.bufPrintSentinel(&mbuf, "{s}", .{mount_point}, 0) catch return;
-    var st: LinuxStatvfs = undefined;
-    if (statvfs(mz.ptr, &st) != 0) return;
-    if (st.f_blocks == 0) return;
-    out.append(a, .{
-        .device = dupZ(a, device),
-        .mount = dupZ(a, mount_point),
-        .fstype = dupZ(a, fstype),
-        .frag_size = st.f_frsize,
-        .blocks = st.f_blocks,
-        .bfree = st.f_bfree,
-        .bavail = st.f_bavail,
-        .files = st.f_files,
-        .ffree = st.f_ffree,
-    }) catch {};
-}
-
-fn collectPathLinux(a: std.mem.Allocator, out: *std.ArrayList(Row), path: []const u8, path_z: [:0]const u8) bool {
-    var st: LinuxStatvfs = undefined;
-    if (statvfs(path_z.ptr, &st) != 0) return false;
-
-    // Resolve device/mount/fstype from /proc/mounts (longest-prefix match).
-    var device: []const u8 = path;
-    var mount: []const u8 = path;
-    var fstype: []const u8 = "-";
-    var best_len: usize = 0;
-
-    var buf: [65536]u8 = undefined;
-    const n = readAllFile("/proc/mounts", &buf);
-    var lines = std.mem.splitScalar(u8, buf[0..n], '\n');
-    while (lines.next()) |line| {
-        if (line.len == 0) continue;
-        var fields = std.mem.splitScalar(u8, line, ' ');
-        const dev = fields.next() orelse continue;
-        const mp = fields.next() orelse continue;
-        const ft = fields.next() orelse continue;
-        const matches = std.mem.eql(u8, mp, "/") or
-            (std.mem.startsWith(u8, path, mp) and
-                (path.len == mp.len or path[mp.len] == '/'));
-        if (matches and mp.len > best_len) {
-            best_len = mp.len;
-            device = dupZ(a, dev);
-            mount = dupZ(a, mp);
-            fstype = dupZ(a, ft);
-        }
-    }
-
-    out.append(a, .{
-        .device = device,
-        .mount = mount,
-        .fstype = fstype,
-        .frag_size = st.f_frsize,
-        .blocks = st.f_blocks,
-        .bfree = st.f_bfree,
-        .bavail = st.f_bavail,
-        .files = st.f_files,
-        .ffree = st.f_ffree,
-    }) catch {};
-    return true;
-}
-
-fn isPseudoFs(fstype: []const u8) bool {
-    const skip = [_][]const u8{
-        "proc",        "sysfs",  "devpts",  "securityfs", "cgroup",
-        "cgroup2",     "pstore", "bpf",     "tracefs",    "debugfs",
-        "hugetlbfs",   "mqueue", "fusectl", "configfs",   "efivarfs",
-        "autofs",      "devtmpfs",
+fn least(f: Field) usize {
+    return switch (f) {
+        .source => 14,
+        .fstype, .pcent, .ipcent, .file, .target => if (f == .file or f == .target) 0 else 4,
+        else => 5,
     };
-    for (skip) |s| {
-        if (std.mem.eql(u8, fstype, s)) return true;
+}
+
+/// The block size for the heading: "1K", "1M", "1kB", in the base that suits.
+fn blockName(n: u64) []const u8 {
+    var a = n;
+    var b = n;
+    var by1000 = true;
+    var by1024 = true;
+    while (by1000 and by1024) {
+        by1000 = a % 1000 == 0;
+        a /= 1000;
+        by1024 = b % 1024 == 0;
+        b /= 1024;
     }
-    return false;
+    // Neither, or as good as the other: 1024 stays only where it was asked for.
+    const binary = by1024 and !by1000;
+    var t: [64]u8 = undefined;
+    if (binary) return core.dupe(trimZero(core.size.human(&t, n, false)));
+    return std.mem.concat(core.arena, u8, &.{ trimZero(core.size.human(&t, n, true)), "B" }) catch core.oom();
 }
 
-// ---------------------------------------------------------------------------
-// CLI
-// ---------------------------------------------------------------------------
-
-fn printHelp() void {
-    const usage =
-        \\Usage: zdf [OPTION]... [FILE]...
-        \\Show information about the file system on which each FILE resides,
-        \\or all file systems by default.
-        \\
-        \\Options:
-        \\  -h, --human-readable  Print sizes in human readable format (e.g., 1K 234M 2G)
-        \\  -H, --si              Like -h, but use powers of 1000 not 1024
-        \\  -i, --inodes          List inode information instead of block usage
-        \\  -T, --print-type      Print file system type
-        \\  -B, --block-size=SIZE Scale sizes by SIZE before printing
-        \\  -k                    Like --block-size=1K
-        \\      --total           Print a grand total line
-        \\      --help            Display this help and exit
-        \\      --version         Output version information and exit
-        \\
-    ;
-    writeStdout(usage);
+/// "1.0K" as "1K".
+fn trimZero(s: []const u8) []const u8 {
+    const k = std.mem.indexOf(u8, s, ".0") orelse return s;
+    return std.mem.concat(core.arena, u8, &.{ s[0..k], s[k + 2 ..] }) catch core.oom();
 }
 
-fn printVersion() void {
-    writeStdout("zdf " ++ VERSION ++ "\n");
+/// Used as a share of what is used or free to ordinary users, rounded up.
+fn percent(a: Amounts) []const u8 {
+    const used = a.used orelse return "-";
+    const avail = a.avail orelse return "-";
+    const whole = used + avail;
+    if (whole == 0) return "-";
+    const top = used * 100;
+    // Rounding is up, whichever side of zero.
+    const q = @divFloor(top, whole) + @intFromBool(@mod(top, whole) != 0);
+    if (q < 0) return "-";
+    return std.fmt.allocPrint(core.arena, "{d}%", .{q}) catch core.oom();
 }
 
-fn errInvalidShort(c: u8) noreturn {
-    var buf: [64]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, "zdf: invalid option -- '{c}'\n", .{c}) catch "zdf: invalid option\n";
-    writeStderr(msg);
-    writeStderr("Try 'zdf --help' for more information.\n");
-    std.process.exit(1);
+/// Control characters would break the table, and a terminal.
+fn safe(s: []const u8) []const u8 {
+    for (s) |c| if (c < 0x20 or c == 0x7f) break else continue else return s;
+    const b = core.alloc(u8, s.len);
+    for (s, b) |c, *x| x.* = if (c < 0x20 or c == 0x7f) '?' else c;
+    return b;
 }
 
-fn errInvalidLong(opt: []const u8) noreturn {
-    var buf: [256]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, "zdf: unrecognized option '{s}'\n", .{opt}) catch "zdf: unrecognized option\n";
-    writeStderr(msg);
-    writeStderr("Try 'zdf --help' for more information.\n");
-    std.process.exit(1);
-}
-
-pub fn main(init: std.process.Init) void {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-
-    var cfg = Config{};
-    var paths: std.ArrayList([]const u8) = .empty;
-    var status: u8 = 0;
-
-    var it = std.process.Args.Iterator.init(init.minimal.args);
-    _ = it.next(); // program name
-    var options_done = false;
-
-    while (it.next()) |arg| {
-        if (!options_done and arg.len >= 2 and arg[0] == '-' and arg[1] == '-') {
-            // long option
-            if (std.mem.eql(u8, arg, "--")) {
-                options_done = true;
-            } else if (std.mem.eql(u8, arg, "--help")) {
-                printHelp();
-                std.process.exit(0);
-            } else if (std.mem.eql(u8, arg, "--version")) {
-                printVersion();
-                std.process.exit(0);
-            } else if (std.mem.eql(u8, arg, "--human-readable")) {
-                cfg.human_readable = true;
-                cfg.human_base = 1024;
-            } else if (std.mem.eql(u8, arg, "--si")) {
-                cfg.human_readable = true;
-                cfg.human_base = 1000;
-            } else if (std.mem.eql(u8, arg, "--inodes")) {
-                cfg.show_inodes = true;
-            } else if (std.mem.eql(u8, arg, "--print-type")) {
-                cfg.show_type = true;
-            } else if (std.mem.eql(u8, arg, "--total")) {
-                cfg.show_total = true;
-            } else if (std.mem.startsWith(u8, arg, "--block-size=")) {
-                const val = arg["--block-size=".len..];
-                cfg.block_size = parseSize(val) orelse {
-                    writeStderr("zdf: invalid --block-size argument\n");
-                    std.process.exit(1);
-                };
-            } else if (std.mem.eql(u8, arg, "--block-size")) {
-                const val = it.next() orelse {
-                    writeStderr("zdf: option '--block-size' requires an argument\n");
-                    std.process.exit(1);
-                };
-                cfg.block_size = parseSize(val) orelse {
-                    writeStderr("zdf: invalid --block-size argument\n");
-                    std.process.exit(1);
-                };
-            } else {
-                errInvalidLong(arg);
-            }
-        } else if (!options_done and arg.len >= 2 and arg[0] == '-') {
-            // short-option cluster
-            var j: usize = 1;
-            while (j < arg.len) : (j += 1) {
-                switch (arg[j]) {
-                    'h' => {
-                        cfg.human_readable = true;
-                        cfg.human_base = 1024;
-                    },
-                    'H' => {
-                        cfg.human_readable = true;
-                        cfg.human_base = 1000;
-                    },
-                    'i' => cfg.show_inodes = true,
-                    'T' => cfg.show_type = true,
-                    'k' => cfg.block_size = 1024,
-                    'B' => {
-                        const rest = arg[j + 1 ..];
-                        const val = if (rest.len > 0) rest else (it.next() orelse {
-                            writeStderr("zdf: option requires an argument -- 'B'\n");
-                            std.process.exit(1);
-                        });
-                        cfg.block_size = parseSize(val) orelse {
-                            writeStderr("zdf: invalid -B argument\n");
-                            std.process.exit(1);
-                        };
-                        break; // rest of cluster consumed as the value
-                    },
-                    else => errInvalidShort(arg[j]),
-                }
-            }
-        } else {
-            paths.append(a, arg) catch {};
-        }
+/// The name ends as /dev/disk/by-uuid/... does.
+fn uuid(s: []const u8) bool {
+    if (s.len < 36) return false;
+    for (s[s.len - 36 ..], 0..) |c, i| {
+        const dash = i == 8 or i == 13 or i == 18 or i == 23;
+        if (dash != (c == '-')) return false;
+        if (!dash and !std.ascii.isHex(c)) return false;
     }
+    return true;
+}
 
-    var rows: std.ArrayList(Row) = .empty;
+fn climb(path: []const u8, st: sys.Stat) []const u8 {
+    var d: []const u8 = if (st.isDir()) path else fs.dirName(path);
+    while (d.len > 1) {
+        const up = fs.dirName(d);
+        const s = sys.stat(up) catch return d;
+        if (s.dev() != st.dev()) return d;
+        d = up;
+    }
+    return d;
+}
 
-    if (paths.items.len > 0) {
-        for (paths.items) |path| {
-            if (!collectPath(a, &rows, path)) {
-                var buf: [4200]u8 = undefined;
-                const errstr = std.mem.sliceTo(strerror(std.c._errno().*), 0);
-                const msg = std.fmt.bufPrint(&buf, "zdf: {s}: {s}\n", .{ path, errstr }) catch "zdf: cannot access path\n";
-                writeStderr(msg);
-                status = 1;
-            }
+fn fieldList(list: *std.ArrayListUnmanaged(Field), v: []const u8) void {
+    var it = std.mem.splitScalar(u8, v, ',');
+    while (it.next()) |n| {
+        const f = std.meta.stringToEnum(Field, n) orelse
+            core.usageErr(1, "option --output: field {f} unknown", .{core.q(n)});
+        for (list.items) |x| if (x == f)
+            core.usageErr(1, "option --output: field {f} used more than once", .{core.q(n)});
+        list.append(core.arena, f) catch core.oom();
+    }
+}
+
+fn run(args: []const []const u8) u8 {
+    const O = enum { all, block, inodes, human, si, k, local, no_sync, output, posix, sync, total, type, print_type, except, v, help, version };
+    var p: core.opts.Parser(O) = .init(args, &.{
+        .{ .id = .all, .s = 'a', .l = "all" },
+        .{ .id = .block, .s = 'B', .l = "block-size", .arg = .required },
+        .{ .id = .inodes, .s = 'i', .l = "inodes" },
+        .{ .id = .human, .s = 'h', .l = "human-readable" },
+        .{ .id = .si, .s = 'H', .l = "si" },
+        .{ .id = .k, .s = 'k' },
+        .{ .id = .local, .s = 'l', .l = "local" },
+        .{ .id = .output, .l = "output", .arg = .optional },
+        .{ .id = .posix, .s = 'P', .l = "portability" },
+        .{ .id = .print_type, .s = 'T', .l = "print-type" },
+        .{ .id = .sync, .l = "sync" },
+        .{ .id = .no_sync, .l = "no-sync" },
+        .{ .id = .total, .l = "total" },
+        .{ .id = .type, .s = 't', .l = "type", .arg = .required },
+        .{ .id = .except, .s = 'x', .l = "exclude-type", .arg = .required },
+        .{ .id = .v, .s = 'v' },
+        .{ .id = .help, .l = "help" },
+        .{ .id = .version, .l = "version" },
+    });
+    var d: Df = .{};
+    var units: ?fs.Units = null;
+    var sync = false;
+    var inodes = false;
+    var posix = false;
+    var kind = false;
+    var output = false;
+    var fields: std.ArrayListUnmanaged(Field) = .empty;
+    const clash = struct {
+        fn f(a: []const u8, b: []const u8) noreturn {
+            core.usageErr(1, "options {s} and {s} are mutually exclusive", .{ a, b });
         }
-        if (rows.items.len == 0) std.process.exit(status);
+    }.f;
+    while (p.next()) |x| switch (x.id) {
+        .all => d.all = true,
+        .block => units = .parseOrDie(x.value.?, if (x.short) "-B" else "--block-size"),
+        .inodes => {
+            if (output) clash("-i", "--output");
+            inodes = true;
+        },
+        .human => units = .human,
+        .si => units = .human_si,
+        .k => units = .{ .block = 1024 },
+        .local => d.local = true,
+        .output => {
+            if (inodes) clash("-i", "--output");
+            if (posix) clash("-P", "--output");
+            if (kind) clash("-T", "--output");
+            output = true;
+            if (x.value) |v| fieldList(&fields, v);
+        },
+        .posix => {
+            if (output) clash("-P", "--output");
+            posix = true;
+        },
+        .print_type => {
+            if (output) clash("-T", "--output");
+            kind = true;
+        },
+        .sync => sync = true,
+        .no_sync => sync = false,
+        .total => d.total = true,
+        .type => d.only.append(core.arena, x.value.?) catch core.oom(),
+        .except => d.except.append(core.arena, x.value.?) catch core.oom(),
+        .v => {},
+        .help => core.help(),
+        .version => core.version(),
+    };
+    d.units = units orelse if (posix) .default() else .fromEnv("DF_BLOCK_SIZE");
+    if (output) {
+        d.look = .output;
+        if (fields.items.len == 0) fields.appendSlice(core.arena, &.{
+            .source, .fstype, .itotal, .iused, .iavail, .ipcent, .size, .used, .avail, .pcent, .file, .target,
+        }) catch core.oom();
     } else {
-        if (!collectAll(a, &rows)) {
-            writeStderr("zdf: cannot read table of mounted file systems\n");
-            std.process.exit(1);
+        d.look = if (inodes) .inodes else if (d.units.scale) .human else if (posix) .posix else .default;
+        fields.append(core.arena, .source) catch core.oom();
+        if (kind) fields.append(core.arena, .fstype) catch core.oom();
+        fields.appendSlice(core.arena, if (inodes)
+            &.{ .itotal, .iused, .iavail, .ipcent, .target }
+        else
+            &.{ .size, .used, .avail, .pcent, .target }) catch core.oom();
+    }
+    d.fields = fields.items;
+    var both = false;
+    for (d.only.items) |a| for (d.except.items) |b| if (std.mem.eql(u8, a, b)) {
+        core.warn("file system type {f} both selected and excluded", .{core.q(a)});
+        both = true;
+    };
+    if (both) return 1;
+
+    const files = p.operands.items;
+    d.named = files.len > 0;
+    if (fs.mounts()) |m| {
+        d.mounts = m;
+    } else |e| {
+        // Files can be looked at without the list.
+        const needed = files.len == 0 or d.all or d.local or d.only.items.len > 0 or d.except.items.len > 0;
+        if (needed) core.dieErr(1, e, "cannot read table of mounted file systems", .{});
+        core.fail(e, "Warning: cannot read table of mounted file systems", .{});
+    }
+    if (sync) sys.syncAll();
+    if (files.len > 0) {
+        for (files) |f| d.namedFile(f);
+    } else d.everything();
+    if (d.any) {
+        if (d.total) {
+            const with_source = std.mem.indexOfScalar(Field, d.fields, .source) != null;
+            d.row("total", null, d.sum, "-", if (with_source) "-" else "total");
         }
-    }
-
-    if (cfg.show_total) {
-        appendTotalsRow(a, &cfg, rows.items, &rows);
-    }
-
-    var table = buildTable(a, &cfg, rows.items);
-    table.emit();
-
-    std.process.exit(status);
-}
-
-/// Write all of `data` to standard output. A failure ends the program with an error,
-/// so that lost output is never taken for success.
-fn putStdout(data: []const u8) void {
-    var rest = data;
-    while (rest.len > 0) {
-        const n = std.c.write(1, rest.ptr, rest.len);
-        if (n > 0) {
-            rest = rest[@intCast(n)..];
-        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
-    }
-}
-
-/// Report lost output, with the system's reason when there is one, and leave.
-fn writeFailed() noreturn {
-    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
-    const code = std.c._errno().*;
-    // A reader that has gone away ends a filter quietly.
-    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
-    const why = if (code != 0) std.mem.span(reason(code)) else "";
-    const parts = [_][]const u8{ "zdf: write error", if (code != 0) ": " else "", why, "\n" };
-    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
-    std.c._exit(1);
+        d.print();
+    } else if (d.ok) core.die(1, "no file systems processed", .{});
+    return if (d.ok) 0 else 1;
 }

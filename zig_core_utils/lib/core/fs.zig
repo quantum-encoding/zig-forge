@@ -23,6 +23,9 @@ pub const Walk = struct {
     follow: Follow = .never,
     /// Visit the names in a directory in byte order.
     sorted: bool = false,
+    /// Chooses and orders the names of a directory that has just been read, in place of
+    /// `sorted`.
+    arrange: ?Arrange = null,
 
     i: usize = 0,
     path: std.ArrayListUnmanaged(u8) = .empty,
@@ -30,6 +33,14 @@ pub const Walk = struct {
     names: std.ArrayListUnmanaged(u8) = .empty,
     stack: std.ArrayListUnmanaged(Level) = .empty,
     pending: ?Pending = null,
+
+    pub const Arrange = struct {
+        context: *anyopaque,
+        /// Given the open directory, its path and its names, returns the names to
+        /// visit: the front of the same list, reordered. They are valid only during
+        /// the call.
+        call: *const fn (context: *anyopaque, dir: sys.fd_t, path: []const u8, names: [][]const u8) [][]const u8,
+    };
 
     const max_open = 32;
 
@@ -180,12 +191,18 @@ pub const Walk = struct {
             w.names.appendSlice(core.arena, x.name) catch core.oom();
             w.names.append(core.arena, 0) catch core.oom();
         }
-        if (w.sorted) w.sort(start);
+        if (w.sorted or w.arrange != null) w.sort(d.fd, start);
         return d.fd;
     }
 
+    /// Whether more names follow in the directory of the entry just returned.
+    pub fn more(w: *const Walk) bool {
+        const s = w.stack.items;
+        return s.len > 0 and s[s.len - 1].next < s[s.len - 1].end;
+    }
+
     /// Put the names from `start` on in order.
-    fn sort(w: *Walk, start: usize) void {
+    fn sort(w: *Walk, dir: sys.fd_t, start: usize) void {
         const all = w.names.items[start..];
         if (all.len == 0) return;
         const a = std.heap.page_allocator;
@@ -195,6 +212,15 @@ pub const Walk = struct {
         defer a.free(list);
         var it = std.mem.splitScalar(u8, text[0 .. text.len - 1], 0);
         for (list) |*n| n.* = it.next().?;
+        if (w.arrange) |x| {
+            const chosen = x.call(x.context, dir, w.path.items, list);
+            w.names.items.len = start;
+            for (chosen) |n| {
+                w.names.appendSliceAssumeCapacity(n);
+                w.names.appendAssumeCapacity(0);
+            }
+            return;
+        }
         std.mem.sort([]const u8, list, {}, struct {
             fn less(_: void, x: []const u8, y: []const u8) bool {
                 return std.mem.lessThan(u8, x, y);
@@ -730,6 +756,183 @@ pub fn dirName(p: []const u8) []const u8 {
     return if (d.len == 0) "/" else d;
 }
 
+// ── Sizes in units, for du and df ───────────────────────────────────────────
+
+/// How amounts are shown: scaled to fit, or in blocks of a fixed size.
+pub const Units = struct {
+    /// -h or --si: the unit that suits each amount.
+    scale: bool = false,
+    si: bool = false,
+    block: u64 = 1024,
+    /// Written after every number when the size was given as a bare unit, "-BM".
+    suffix: []const u8 = "",
+
+    pub const human: Units = .{ .scale = true };
+    pub const human_si: Units = .{ .scale = true, .si = true };
+
+    pub fn default() Units {
+        return .{ .block = if (core.getenv("POSIXLY_CORRECT") != null) 512 else 1024 };
+    }
+
+    /// From the first of $`own`, $BLOCK_SIZE and $BLOCKSIZE that is set; one that
+    /// makes no sense counts for nothing.
+    pub fn fromEnv(own: []const u8) Units {
+        for ([_][]const u8{ own, "BLOCK_SIZE", "BLOCKSIZE" }) |k| if (core.getenv(k)) |v|
+            return parse(v) catch default();
+        return default();
+    }
+
+    /// The argument of -B or --block-size, or report it and exit. `option` is the
+    /// option as typed.
+    pub fn parseOrDie(v: []const u8, option: []const u8) Units {
+        return parse(v) catch |e| switch (e) {
+            error.Overflow => core.die(1, "{s} argument {f} too large", .{ option, core.q(v) }),
+            error.Suffix => core.die(1, "invalid suffix in {s} argument {f}", .{ option, core.q(v) }),
+            error.Invalid => core.die(1, "invalid {s} argument {f}", .{ option, core.q(v) }),
+        };
+    }
+
+    fn parse(v0: []const u8) core.size.ParseError!Units {
+        const v = if (v0.len > 0 and v0[0] == '\'') v0[1..] else v0;
+        if (v.len > 0) {
+            if (std.mem.startsWith(u8, "human-readable", v)) return .human;
+            if (std.mem.startsWith(u8, "si", v)) return .human_si;
+        }
+        const n = try core.size.parse(v, &.{});
+        if (n == 0) return error.Invalid;
+        var r: Units = .{ .block = n };
+        if (v.len > 0 and !std.ascii.isDigit(v[0])) {
+            const thousand = v[v.len - 1] == 'B' and v[v.len - 2] != 'i';
+            const letter = if (thousand and std.ascii.toUpper(v[0]) == 'K') 'k' else std.ascii.toUpper(v[0]);
+            r.suffix = if (v[v.len - 1] != 'B')
+                core.dupe(&.{letter})
+            else if (thousand)
+                core.dupe(&.{ letter, 'B' })
+            else
+                core.dupe(&.{ letter, 'i', 'B' });
+        }
+        return r;
+    }
+
+    /// `n` bytes, rounded up. The result is in `b` or in memory that stays.
+    pub fn show(u: Units, b: *[64]u8, n: u128) []const u8 {
+        if (u.scale) return core.size.human(b, n, u.si);
+        const blocks = n / u.block + @intFromBool(n % u.block != 0);
+        return std.fmt.bufPrint(b, "{d}{s}", .{ blocks, u.suffix }) catch unreachable;
+    }
+};
+
+/// A name for output that is mostly read by programs: as it is, except that on a
+/// terminal one with control characters is quoted, for they could give it orders.
+pub fn shown(name: []const u8) []const u8 {
+    const T = struct {
+        var tty: ?bool = null;
+    };
+    for (name) |c| {
+        if (c >= 0x20 and c != 0x7f and !(c >= 0x80 and c < 0xa0 and !core.utf8)) continue;
+        if (T.tty == null) T.tty = sys.isatty(1);
+        if (!T.tty.?) return name;
+        return std.fmt.allocPrint(core.arena, "{f}", .{core.qa(name)}) catch core.oom();
+    }
+    return name;
+}
+
+// ── Mounts ──────────────────────────────────────────────────────────────────
+
+pub const Mount = struct {
+    source: []const u8,
+    on: []const u8,
+    type: []const u8,
+    /// The part of the file system that is seen here; "/" unless bound.
+    root: []const u8 = "/",
+    /// major << 32 | minor, as `Stat.dev`; null where the list does not say.
+    dev: ?u64 = null,
+    remote: bool = false,
+    /// Kept by the system for itself, without room for files.
+    dummy: bool = false,
+};
+
+/// The mounted file systems, in the order the system lists them.
+pub fn mounts() sys.Error![]Mount {
+    var r: std.ArrayListUnmanaged(Mount) = .empty;
+    if (sys.is_linux) {
+        const text = try core.input.readFile("/proc/self/mountinfo");
+        var it = std.mem.splitScalar(u8, text, '\n');
+        while (it.next()) |l| if (mountLine(l)) |m| r.append(core.arena, m) catch core.oom();
+    } else for (try sys.mounted()) |*m| {
+        const S = struct {
+            fn text(b: []const u8) []const u8 {
+                return core.dupe(std.mem.sliceTo(b, 0));
+            }
+        };
+        // MNT_LOCAL is 0x1000.
+        r.append(core.arena, classify(.{ .source = S.text(&m.from), .on = S.text(&m.on), .type = S.text(&m.type_name), .remote = m.flags & 0x1000 == 0 })) catch core.oom();
+    }
+    return r.items;
+}
+
+/// "id parent major:minor root on options [tags] - type source options".
+fn mountLine(l: []const u8) ?Mount {
+    const dash = std.mem.indexOf(u8, l, " - ") orelse return null;
+    var a = std.mem.splitScalar(u8, l[0..dash], ' ');
+    var b = std.mem.splitScalar(u8, l[dash + 3 ..], ' ');
+    _ = a.next();
+    _ = a.next() orelse return null;
+    const dev = a.next() orelse return null;
+    const root = a.next() orelse return null;
+    const on = a.next() orelse return null;
+    const kind = b.next() orelse return null;
+    const source = b.next() orelse return null;
+    const colon = std.mem.indexOfScalar(u8, dev, ':') orelse return null;
+    const major = std.fmt.parseInt(u32, dev[0..colon], 10) catch return null;
+    const minor = std.fmt.parseInt(u32, dev[colon + 1 ..], 10) catch return null;
+    return classify(.{
+        .source = octal(source),
+        .on = octal(on),
+        .type = octal(kind),
+        .root = octal(root),
+        .dev = @as(u64, major) << 32 | minor,
+    });
+}
+
+/// The list writes a space in a name as \040, and so on.
+fn octal(s: []const u8) []const u8 {
+    if (std.mem.indexOfScalar(u8, s, '\\') == null) return core.dupe(s);
+    const b = core.alloc(u8, s.len);
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) : (n += 1) {
+        const code = if (s[i] == '\\' and i + 4 <= s.len) std.fmt.parseInt(u8, s[i + 1 .. i + 4], 8) catch null else null;
+        b[n] = code orelse s[i];
+        i += if (code != null) 4 else 1;
+    }
+    return b[0..n];
+}
+
+fn classify(m0: Mount) Mount {
+    var m = m0;
+    const is = struct {
+        fn in(s: []const u8, list: []const []const u8) bool {
+            for (list) |x| if (std.mem.eql(u8, s, x)) return true;
+            return false;
+        }
+    }.in;
+    m.dummy = is(m.type, &.{ "autofs", "proc", "subfs", "debugfs", "devpts", "fusectl", "fuse.portal", "mqueue", "rpc_pipefs", "sysfs", "devfs", "kernfs", "ignore", "none" });
+    m.remote = m.remote and !m.dummy or std.mem.indexOfScalar(u8, m.source, ':') != null or
+        (std.mem.startsWith(u8, m.source, "//") and is(m.type, &.{ "smbfs", "smb3", "cifs" })) or
+        is(m.type, &.{ "acfs", "afs", "coda", "fhgfs", "gpfs", "ibrix", "ocfs2", "vxfs" }) or std.mem.eql(u8, m.source, "-hosts");
+    return m;
+}
+
+/// Whether a directory is where something is mounted.
+pub fn isMounted(st: Stat) bool {
+    for (mounts() catch return false) |m| {
+        const x = sys.stat(m.on) catch continue;
+        if (x.same(st)) return true;
+    }
+    return false;
+}
+
 // ── Making directories ──────────────────────────────────────────────────────
 
 /// The directory a name is in, held open, and the name.
@@ -948,4 +1151,38 @@ test "missing directories above a name are made, and links among them followed" 
     try testing.expectEqualStrings("f", bad);
     try testing.expectError(error.EEXIST, enter("d/../dang/x", 0o700, null, &bad));
     try testing.expectEqualStrings("d/../dang", bad);
+}
+
+test "block sizes and what they look like" {
+    core.arena = std.heap.page_allocator;
+    var b: [64]u8 = undefined;
+    const Case = struct { []const u8, u64, []const u8 };
+    // Wanted: GNU du 9.7's output for that -B and that many bytes.
+    for ([_]Case{
+        .{ "1", 5000, "5000" },     .{ "1K", 5000, "5" },    .{ "K", 5000, "5K" },   .{ "KB", 5000, "5kB" },
+        .{ "KiB", 5000, "5KiB" },   .{ "M", 1, "1M" },       .{ "MB", 1000001, "2MB" }, .{ "human", 5000, "4.9K" },
+        .{ "si", 5000, "5.0k" },    .{ "3", 10, "4" },
+    }) |c| try testing.expectEqualStrings(c[2], (try Units.parse(c[0])).show(&b, c[1]));
+    try testing.expectError(error.Invalid, Units.parse("0"));
+    try testing.expectError(error.Invalid, Units.parse(""));
+    try testing.expectError(error.Suffix, Units.parse("1x"));
+}
+
+test "the kernel's list of mounts" {
+    core.arena = std.heap.page_allocator;
+    const m = mountLine("36 35 98:0 /mnt1 /mnt\\0402 rw,noatime master:1 - ext3 /dev/root rw,errors=continue").?;
+    try testing.expectEqualStrings("/mnt 2", m.on);
+    try testing.expectEqualStrings("/mnt1", m.root);
+    try testing.expectEqualStrings("ext3", m.type);
+    try testing.expectEqualStrings("/dev/root", m.source);
+    try testing.expectEqual(98 << 32, m.dev);
+    try testing.expect(!m.dummy and !m.remote);
+    try testing.expect(mountLine("1 2 0:5 / /p rw - proc proc rw").?.dummy);
+    try testing.expect(mountLine("1 2 0:5 / /n rw - nfs4 host:/x rw").?.remote);
+    try testing.expect(mountLine("nonsense") == null);
+    var root = false;
+    for (try mounts()) |x| if (std.mem.eql(u8, x.on, "/")) {
+        root = true;
+    };
+    try testing.expect(root);
 }
