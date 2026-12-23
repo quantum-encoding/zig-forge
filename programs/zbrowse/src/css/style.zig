@@ -102,6 +102,25 @@ pub const Transform = struct {
     }
 };
 
+pub const Container = enum {
+    none,
+    width,
+    both,
+
+    fn of(value: []const u8) Container {
+        var it = std.mem.tokenizeAny(u8, value, " \t\n");
+        while (it.next()) |w| {
+            if (std.ascii.eqlIgnoreCase(w, "inline-size")) return .width;
+            if (std.ascii.eqlIgnoreCase(w, "size")) return .both;
+        }
+        return .none;
+    }
+};
+
+/// Content boxes of the page's containers, by element.
+pub const Sizes = std.AutoHashMapUnmanaged(NodeId, [2]f32);
+pub const no_sizes: Sizes = .empty;
+
 pub const Style = struct {
     // Inherited.
     font_size: f32 = 16,
@@ -213,8 +232,11 @@ pub const Style = struct {
     isolated: bool = false,
     /// An animation moves, shows or cuts it in some way that is not worked out here.
     animated: bool = false,
-    /// `@container` and the `cqw` units go by its size.
-    container: bool = false,
+    /// What `@container` and the `cqw` units inside may go by: nothing, its width, or both
+    /// its sides.
+    container: Container = .none,
+    /// Its names, spaces between them.
+    container_names: []const u8 = "",
     /// `transform-origin`, when set.
     origin: ?[2]Length = null,
     /// Show at most this many lines; 0 for all.
@@ -285,6 +307,8 @@ pub const Styles = struct {
     ids: std.StringHashMapUnmanaged(NodeId) = .empty,
     /// Declarations that applied to something here and that this engine does not act on.
     gaps: std.StringArrayHashMapUnmanaged(Gap) = .empty,
+    /// A `style` attribute may use shares of a container, as `50cqw` is.
+    container_units: bool = false,
 
 
     pub const SvgKey = struct { instance: u32, node: NodeId };
@@ -394,16 +418,16 @@ const Index = struct {
     }
 };
 
-const ShareKey = struct { parent: *const Style, rules: []const *const sheet.Rule };
+const ShareKey = struct { parent: *const Style, around: NodeId, rules: []const *const sheet.Rule };
 
 const ShareContext = struct {
     pub fn hash(_: ShareContext, k: ShareKey) u64 {
-        var h = std.hash.Wyhash.init(@intFromPtr(k.parent));
+        var h = std.hash.Wyhash.init(@intFromPtr(k.parent) ^ (@as(u64, k.around) << 32));
         h.update(std.mem.sliceAsBytes(k.rules));
         return h.final();
     }
     pub fn eql(_: ShareContext, a: ShareKey, b: ShareKey) bool {
-        return a.parent == b.parent and std.mem.eql(*const sheet.Rule, a.rules, b.rules);
+        return a.parent == b.parent and a.around == b.around and std.mem.eql(*const sheet.Rule, a.rules, b.rules);
     }
 };
 
@@ -429,6 +453,11 @@ const Engine = struct {
     using_depth: usize = 0,
     /// The element being styled.
     node: NodeId = 0,
+    /// The nearest container around it, and around each element styled so far.
+    around: NodeId = dom.none,
+    within: []NodeId,
+    sizes: *const Sizes,
+    has_queries: bool,
 
     fn deinit(e: *Engine) void {
         for (&e.matched) |*l| l.deinit(e.gpa);
@@ -461,13 +490,72 @@ const Engine = struct {
                 .marker => 3,
                 else => continue,
             };
+            if (r.container) |q| {
+                // Whether an element is its own `::before`'s container is known once it has a
+                // style, so those rules wait.
+                if (which == 0 and !e.answers(q, e.around)) continue;
+            }
             try e.matched[which].append(e.gpa, .{ .rule = r, .origin = origin });
         }
+    }
+
+    // ---- containers ------------------------------------------------------------------------------
+
+    /// The nearest container around the children of `id`: itself or one further out.
+    fn containerFrom(e: *const Engine, id: NodeId) NodeId {
+        if (id == dom.none) return dom.none;
+        if (e.out.of[id]) |s| if (s.container != .none or s.container_names.len > 0) return id;
+        return e.within[id];
+    }
+
+    const Need = enum { width, both };
+
+    fn nearest(e: *const Engine, need: Need) ?NodeId {
+        var c = e.around;
+        while (c != dom.none) : (c = e.within[c]) {
+            const s = e.out.of[c] orelse continue;
+            if (s.container == .both or (need == .width and s.container == .width)) return c;
+        }
+        return null;
+    }
+
+    /// Its content box as last laid out. The first time round the window's size stands in.
+    fn sizeOf(e: *const Engine, c: NodeId) [2]f32 {
+        return e.sizes.get(c) orelse .{ e.env.width, e.env.height };
+    }
+
+    /// Whether the containers from `around` outwards satisfy `query` and those it stands in.
+    fn answers(e: *const Engine, query: *const sheet.Query, around: NodeId) bool {
+        var q: ?*const sheet.Query = query;
+        while (q) |x| : (q = x.outer) {
+            var c = around;
+            const found = while (c != dom.none) : (c = e.within[c]) {
+                const s = e.out.of[c] orelse continue;
+                if (x.toks.len > 0 and (s.container == .none or (x.tall and s.container != .both))) continue;
+                if (x.name.len > 0) {
+                    var it = std.mem.tokenizeAny(u8, s.container_names, " \t\n");
+                    const named = while (it.next()) |n| {
+                        if (std.mem.eql(u8, n, x.name)) break true;
+                    } else false;
+                    if (!named) continue;
+                }
+                break s;
+            } else return false;
+            var env = e.env;
+            const size = e.sizeOf(c);
+            env.width = size[0];
+            env.height = size[1];
+            env.em = found.font_size;
+            if (!x.holds(env)) return false;
+        }
+        return true;
     }
 
     fn element(e: *Engine, id: NodeId, parent: *const Style) Allocator.Error!*const Style {
         for (&e.matched) |*l| l.clearRetainingCapacity();
         e.node = id;
+        e.around = e.containerFrom(e.doc.get(id).parent);
+        e.within[id] = e.around;
         try e.collect(&e.ua, .ua, id);
         try e.collect(&e.author, .author, id);
         const n = e.doc.get(id);
@@ -478,6 +566,7 @@ const Engine = struct {
             try sheet.parseInline(e.arena, s, e.env, e.doc.quirks == .quirks)
         else
             &.{};
+        if (inline_decls.len > 0 and !e.out.container_units) e.out.container_units = std.mem.indexOf(u8, e.doc.attr(id, "style").?, "cq") != null or std.mem.indexOf(u8, e.doc.attr(id, "style").?, "CQ") != null;
 
         const list = e.matched[0].items;
         std.mem.sort(Matched, list, {}, Matched.before);
@@ -487,7 +576,7 @@ const Engine = struct {
             const ptrs = try e.gpa.alloc(*const sheet.Rule, list.len);
             defer e.gpa.free(ptrs);
             for (list, ptrs) |x, *p| p.* = x.rule;
-            key = .{ .parent = parent, .rules = ptrs };
+            key = .{ .parent = parent, .around = e.around, .rules = ptrs };
             if (e.shared.get(key)) |s| {
                 try e.pseudos(id, s);
                 return s;
@@ -538,6 +627,21 @@ const Engine = struct {
     }
 
     fn pseudos(e: *Engine, id: NodeId, s: *const Style) Allocator.Error!void {
+        // What an element generates lies in it, so it may be the container.
+        const outside = e.around;
+        if (s.container != .none or s.container_names.len > 0) {
+            e.out.of[id] = s;
+            e.around = id;
+        }
+        defer e.around = outside;
+        if (e.has_queries) for (e.matched[1..]) |*l| {
+            var n: usize = 0;
+            for (l.items) |x| if (x.rule.container == null or e.answers(x.rule.container.?, e.around)) {
+                l.items[n] = x;
+                n += 1;
+            };
+            l.shrinkRetainingCapacity(n);
+        };
         if (s.display == .list_item and e.matched[3].items.len > 0) {
             const list = e.matched[3].items;
             std.mem.sort(Matched, list, {}, Matched.before);
@@ -600,7 +704,10 @@ const Engine = struct {
 
         s.animated = w.animated;
         s.container = w.container;
+        s.container_names = w.container_names;
         var ctx: values.LengthContext = .{ .em = parent.font_size, .rem = e.root.font_size, .vw = e.env.width, .vh = e.env.height };
+        if (e.nearest(.width)) |c| ctx.cqw = e.sizeOf(c)[0];
+        if (e.nearest(.both)) |c| ctx.cqh = e.sizeOf(c)[1];
         if (id == rootElement(e.doc)) ctx.rem = Style.initial.font_size;
         if (w.of[@intFromEnum(Prop.font_size)] == null) {
             // Every browser's default for `font-family: monospace` alone is 13 px beside 16.
@@ -871,7 +978,8 @@ const Engine = struct {
     const Winners = struct {
         of: [std.enums.values(Prop).len]?*const props.Value = @splat(null),
         animated: bool = false,
-        container: bool = false,
+        container: Container = .none,
+        container_names: []const u8 = "",
     };
 
     const unset: props.Value = .{ .global = .unset };
@@ -918,8 +1026,15 @@ const Engine = struct {
         const raw = std.mem.trim(u8, d.raw, " \t\n");
         if (std.mem.eql(u8, d.name, "animation") or std.mem.eql(u8, d.name, "animation-name")) {
             w.animated = !std.ascii.eqlIgnoreCase(raw, "none");
-        } else if (std.mem.eql(u8, d.name, "container-type") or std.mem.eql(u8, d.name, "container")) {
-            w.container = !std.ascii.eqlIgnoreCase(raw, "normal");
+        } else if (std.mem.eql(u8, d.name, "container-type")) {
+            w.container = Container.of(raw);
+        } else if (std.mem.eql(u8, d.name, "container-name")) {
+            w.container_names = if (std.ascii.eqlIgnoreCase(raw, "none")) "" else raw;
+        } else if (std.mem.eql(u8, d.name, "container")) {
+            const slash = std.mem.indexOfScalar(u8, raw, '/');
+            const names = std.mem.trim(u8, raw[0 .. slash orelse raw.len], " \t\n");
+            w.container_names = if (std.ascii.eqlIgnoreCase(names, "none")) "" else names;
+            w.container = if (slash) |i| Container.of(raw[i + 1 ..]) else .none;
         }
     }
 
@@ -1058,7 +1173,7 @@ fn rootElement(doc: *const Document) NodeId {
 
 /// Compute the style of every element. `rules` are the page's own; `ua_dark` gives the
 /// browser's default colours their dark values.
-pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *const sheet.Rules, ua_dark: bool, chooser: ?Chooser) Allocator.Error!Styles {
+pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *const sheet.Rules, ua_dark: bool, chooser: ?Chooser, sizes: *const Sizes) Allocator.Error!Styles {
     var env = rules.env;
     env.dark = ua_dark;
     var ua = sheet.Rules.init(arena, gpa, env);
@@ -1073,6 +1188,8 @@ pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *c
 
     const of = try arena.alloc(?*const Style, doc.nodes.items.len);
     @memset(of, null);
+    const within = try arena.alloc(NodeId, doc.nodes.items.len);
+    @memset(within, dom.none);
     const quirks = doc.quirks == .quirks;
     var e: Engine = .{
         .arena = arena,
@@ -1084,6 +1201,9 @@ pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *c
         .m = try selector.Matcher.init(arena, doc),
         .registered = &rules.registered,
         .chooser = chooser,
+        .sizes = sizes,
+        .within = within,
+        .has_queries = rules.uses_container,
         .out = .{ .of = of },
         .root = &Style.initial,
     };
@@ -1508,9 +1628,10 @@ fn addInkHints(a: Allocator, doc: *const Document, id: NodeId, out: *std.ArrayLi
         const sized = outer and (std.mem.eql(u8, x.name, "width") or std.mem.eql(u8, x.name, "height"));
         if (x.ns != .none or !(sized or known.has(x.name)) or x.value.len > 4096) continue;
         const toks = try tk.tokenize(a, x.value);
-        for (toks) |t| {
-            if (t.kind == .function and std.ascii.eqlIgnoreCase(t.text, "var")) break;
-        } else _ = try props.parse(.{ .arena = a, .unitless = true }, x.name, toks, false, out);
+        const waits = for (toks) |t| {
+            if (t.kind == .function and std.ascii.eqlIgnoreCase(t.text, "var")) break true;
+        } else false;
+        if (waits) try out.append(a, .{ .kind = .unresolved, .name = x.name, .raw = x.value }) else _ = try props.parse(.{ .arena = a, .unitless = true }, x.name, toks, false, out);
     }
 }
 
@@ -1676,7 +1797,7 @@ const Tester = struct {
         var rules = sheet.Rules.init(a, testing.allocator, .{});
         defer rules.deinit();
         try rules.add(css, sheet.unlayered, false);
-        t.styles = try compute(a, testing.allocator, &t.doc, &rules, false, null);
+        t.styles = try compute(a, testing.allocator, &t.doc, &rules, false, null, &no_sizes);
         return t;
     }
 
@@ -1708,6 +1829,43 @@ test "cascade order: specificity, order, layers, importance, style attribute" {
     try testing.expectEqual(@as(f32, 32), i.font_size);
     try testing.expectEqual(@as(f32, 32), i.margin[0].px);
     try testing.expect(i.italic);
+}
+
+test "container queries go by the containers around each element" {
+    var sizes: Sizes = .empty;
+    defer sizes.deinit(testing.allocator);
+    const css =
+        \\body { container: page / inline-size } p { container-type: inline-size; font-size: 20px } b { container-name: tag; container-type: size }
+        \\@container (min-width: 300px) { p { width: 1px } b { width: 1px } i { width: 1px } }
+        \\@container page (width > 400px) { i { height: 2px } } @container none-such { i { height: 9px } }
+        \\@container tag { i { left: 3px } } @container (width >= 10em) { b { left: 4px } } @container (height < 60px) { i { top: 5px } }
+        \\@container page (width > 400px) { @container (height < 40px) { i { top: 9px } } }
+        \\b { right: 50cqw } i { right: 50cqw; bottom: 10cqh; @container (width < 200px) { margin-left: 6px } }
+    ;
+    const t = try Tester.init("<!doctype html><body><p><b><i>", css);
+    defer t.deinit();
+    const body = t.doc.find(.body);
+    const p = t.doc.nextInTree(body, dom.none);
+    const b = t.doc.nextInTree(p, dom.none);
+    try sizes.put(testing.allocator, body, .{ 500, 900 });
+    try sizes.put(testing.allocator, p, .{ 220, 0 });
+    try sizes.put(testing.allocator, b, .{ 100, 50 });
+    var rules = sheet.Rules.init(t.arena.allocator(), testing.allocator, .{});
+    defer rules.deinit();
+    try rules.add(css, sheet.unlayered, false);
+    t.styles = try compute(t.arena.allocator(), testing.allocator, &t.doc, &rules, false, null, &sizes);
+    // 500 px of body, 220 of p, 100 by 50 of b.
+    try testing.expectEqual(@as(f32, 1), t.get(.p).width.px);
+    try testing.expect(t.get(.b).width.isAuto() and t.get(.i).width.isAuto());
+    try testing.expectEqual(@as(f32, 2), t.get(.i).height.px);
+    try testing.expectEqual(@as(f32, 3), t.get(.i).inset[3].px);
+    // Ten of the container's own ems of 20 px are 200.
+    try testing.expectEqual(@as(f32, 4), t.get(.b).inset[3].px);
+    try testing.expectEqual(@as(f32, 5), t.get(.i).inset[0].px);
+    try testing.expectEqual(@as(f32, 110), t.get(.b).inset[1].px);
+    try testing.expectEqual(@as(f32, 50), t.get(.i).inset[1].px);
+    try testing.expectEqual(@as(f32, 5), t.get(.i).inset[2].px);
+    try testing.expectEqual(@as(f32, 6), t.get(.i).margin[3].px);
 }
 
 test "layers within layers rank below the rules around them" {

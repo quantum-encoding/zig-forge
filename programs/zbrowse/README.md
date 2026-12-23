@@ -41,7 +41,7 @@ zbrowse check dist                                        # 5. until exit 0
 - Errors fail the check and warnings do so with `--strict`. **Notes never do**: small labels, a
   deck of slides in one place, an address hidden by Cloudflare. Faults of one kind on elements made
   alike share a line, `x12` being how many.
-- Where an animation or the size of a container decides what shows, `check` says so in a note
+- Where an animation decides what shows, `check` says so in a note
   instead of guessing. Look at that spot in a browser.
 - On a site that is not yours, use `--no-links`, so that it is not asked for every link.
 - **Gaps are not faults.** `check` lists what zbrowse itself cannot draw on this page, such as

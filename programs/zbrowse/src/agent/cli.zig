@@ -604,7 +604,7 @@ const Run = struct {
         try out.append(r.a, .{ "background-color", try r.hex(s.background_color) });
         try out.append(r.a, .{ "font-size", try std.fmt.allocPrint(r.a, "{d:.1}px", .{s.font_size}) });
         try out.append(r.a, .{ "font-weight", try std.fmt.allocPrint(r.a, "{d}", .{s.weight}) });
-        try out.append(r.a, .{ "drawn-in", names[font / 4] });
+        try out.append(r.a, .{ "drawn-in", if (font / 4 < names.len) names[font / 4] else "a web font" });
         try out.append(r.a, .{ "text-align", try r.dashed(s.text_align) });
         if (id) |i| {
             const b = t.get(@intCast(i));

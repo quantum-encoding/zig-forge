@@ -366,16 +366,15 @@ pub const Checker = struct {
         };
     }
 
-    const unsure = "may overlap, be hidden or run out of the page, but an animation or a container's size decides it, which zbrowse does not work out; look in a browser";
+    const unsure = "may overlap, be hidden or run out of the page, but an animation decides it, which zbrowse does not work out; look in a browser";
 
     /// Whether where an element is, or what shows of it, hangs on something not worked out here.
     fn doubt(c: *const Checker, node: dom.NodeId) bool {
         const p = c.v.p;
-        const sized = p.uses_container or p.uses_container_units;
         var n = node;
         while (n != dom.none) : (n = p.doc.get(n).parent) {
             const s = p.styles.of[n] orelse continue;
-            if (s.animated or (sized and s.container)) return true;
+            if (s.animated or (p.unsettled and s.container != .none)) return true;
         }
         return false;
     }
@@ -423,7 +422,8 @@ pub const Checker = struct {
             const t = &i.kind.text;
             const seen = c.clipOf(i);
             if (seen.x + seen.w <= 0 or seen.y + seen.h <= 0 or hidden(&c.v.p.doc, c.v.element(i.node))) continue;
-            if (t.generated or l.alphaOf(i) < 0.05 or seen.w < 1 or seen.h < 1 or std.mem.indexOfNone(u8, t.s, " \t\n\u{A0}") == null) continue;
+            // Letters made transparent keep room for something else, or let a picture through.
+            if (t.generated or t.color.a < 13 or l.alphaOf(i) < 0.05 or seen.w < 1 or seen.h < 1 or std.mem.indexOfNone(u8, t.s, " \t\n\u{A0}") == null) continue;
             const e = c.v.element(i.node);
             const d = &c.v.p.doc;
             const raised = d.isHtml(e, .sup) or d.isHtml(e, .sub) or (d.get(e).parent != dom.none and (d.isHtml(d.get(e).parent, .sup) or d.isHtml(d.get(e).parent, .sub)));
@@ -466,9 +466,7 @@ pub const Checker = struct {
                     else => known = false,
                 }
             }
-            // Letters cut out of a picture or a gradient have no one colour.
-            const see_through = t.color.a < 13 and if (c.v.p.styles.get(e)) |s| s.background_clip == .text else false;
-            if (!known or see_through) {
+            if (!known) {
                 c.unjudged += 1;
                 continue;
             }
@@ -772,8 +770,8 @@ pub fn gaps(a: Allocator, v: *const View, s: *const Session) ![]const Gap {
             .page_text = if (known) g.value else try std.fmt.allocPrint(a, "{s}: {s}", .{ name, g.value }),
         });
     }
-    if (p.uses_container_units) try out.append(a, .{ .what = "css cqw and the like", .effect = "shares of a container are taken of the window, so sizes differ", .count = 1 });
-    if (p.uses_container) try out.append(a, .{ .what = "css @container", .effect = "size queries are answered with the window's size", .count = 1 });
+    if (p.odd_query) try out.append(a, .{ .what = "css @container style()", .effect = "only sizes are asked of a container, so these rules never apply", .count = 1 });
+    if (p.unsettled) try out.append(a, .{ .what = "css @container", .effect = "containers are nested too deeply, so the innermost sizes may be off", .count = 1 });
     var unread: usize = 0;
     var unread_name: []const u8 = "";
     for (p.font_faces) |*x| {

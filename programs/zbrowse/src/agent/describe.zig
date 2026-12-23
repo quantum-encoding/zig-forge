@@ -230,11 +230,13 @@ pub const Verdict = struct {
 pub fn judge(p: *const Page) Verdict {
     var v: Verdict = .{};
     var pictures: usize = 0;
+    var drawings: usize = 0;
     for (p.display.items) |*i| switch (i.kind) {
         .text => |*t| if (!t.generated and i.alpha > 0.05) {
             for (t.s) |c| v.text += @intFromBool(!std.ascii.isWhitespace(c));
         },
         .image => pictures += 1,
+        .svg => drawings += 1,
         else => {},
     };
     const d = &p.doc;
@@ -258,7 +260,7 @@ pub fn judge(p: *const Page) Verdict {
         if (std.mem.indexOfScalar(u8, n.data, '-') != null) v.islands += 1;
     }
     if (!p.has_script) {
-        if (v.text == 0 and pictures == 0) return .{ .ok = false, .reason = "nothing was drawn: the page has no visible text or pictures" };
+        if (v.text == 0 and pictures == 0 and drawings == 0) return .{ .ok = false, .reason = "nothing was drawn: the page has no visible text or pictures" };
         return v;
     }
     if (root) {

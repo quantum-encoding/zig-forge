@@ -244,6 +244,8 @@ pub const Flow = struct {
             .grid => try grid.intrinsic(f, id),
             else => if (f.isInline(id)) try inline_.intrinsic(f, id) else try f.blockIntrinsic(id),
         };
+        // A container's width is the same whatever it holds, or `@container` would chase itself.
+        if (!b.anonymous and b.style.container != .none and b.kind != .replaced) w = .{ 0, 0 };
         if (b.kind != .replaced and b.kind != .table) {
             const x = f.frameX(id);
             w = .{ w[0] + x, w[1] + x };
@@ -445,7 +447,7 @@ pub const Flow = struct {
         const p = f.t.get(b.parent);
         if (p.kind == .flex or p.kind == .grid) return true;
         if (b.anonymous) return false;
-        return b.inline_level or b.isFloat() or b.isAbsolute() or b.style.clips() or b.style.display == .flow_root;
+        return b.inline_level or b.isFloat() or b.isAbsolute() or b.style.clips() or b.style.display == .flow_root or b.style.container != .none;
     }
 
     /// Lay out a box whose edges are filled in, at border-box width `w`. `base_h` is the height
@@ -494,9 +496,10 @@ pub const Flow = struct {
         }
 
         const n = f.t.get(id);
+        if (!n.anonymous and n.style.container == .both and kind != .table) content_h = 0;
         if (isolated and kind != .table and kind != .flex and kind != .grid) {
             const floats_h = own_floats.bottom() - top;
-            if (floats_h > content_h) content_h = floats_h;
+            if (floats_h > content_h and (n.anonymous or n.style.container != .both)) content_h = floats_h;
         }
         n.scroll_h = content_h + f.frameY(id);
         n.scroll_w = w;

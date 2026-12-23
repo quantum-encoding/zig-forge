@@ -59,12 +59,12 @@ test "check finds each planted fault, and nothing on the repaired site" {
 
 test "what real sites do on purpose is no fault" {
     // Made-up pages, each after something a real one did that was once reported wrongly.
-    for ([_][:0]const u8{ "/", "/labels.html", "/panels.html", "/drawers.html", "/rows.html", "/layers.html" }) |path| {
+    for ([_][:0]const u8{ "/", "/labels.html", "/panels.html", "/drawers.html", "/rows.html", "/layers.html", "/cards.html" }) |path| {
         try expect(try run(&.{ "check", sites ++ "sound", "--path", path, "--strict", "--width", "360,390,768,1280" }), .ok, &.{"OK: 0 errors, 0 warnings, 0 gaps"});
     }
     try expect(try run(&.{ "check", sites ++ "sound", "--path", "/labels.html" }), .ok, &.{ "note    small-text x12 line", "note    small-text x2 line", "note    hidden-email x2 line", "email hidden by Cloudflare" });
-    // Here an animation and a container's size are left out, which is said, but not as a fault.
-    try expect(try run(&.{ "check", sites ++ "sound", "--path", "/decks.html", "--width", "360,390,768,1280" }), .ok, &.{ "OK: 0 errors, 0 warnings, 2 gaps", "note    stacked x2", "note    covered-text x", "css cqw" });
+    // Here an animation is left out, which is said, but not as a fault.
+    try expect(try run(&.{ "check", sites ++ "sound", "--path", "/decks.html", "--width", "360,390,768,1280" }), .ok, &.{ "OK: 0 errors, 0 warnings, 1 gaps", "note    stacked x2", "note    covered-text line" });
     // And the same rules still speak up.
     try expect(try run(&.{ "check", sites ++ "unsound" }), .found, &.{ "error   overflow line", "at 390", "warning small-text line", "reading text", "error   low-contrast x3 line", "error   covered-text line", "error   clipped-text line", "error   broken-link line" });
 }
@@ -128,6 +128,7 @@ test "exit codes for bad use and missing pages" {
     try expect(try run(&.{ "check", sites ++ "fixed", "--path", "/about" }), .ok, &.{});
     try expect(try run(&.{ "tree", sites ++ "fixed", "--element", "#gone" }), .found, &.{});
     try expect(try run(&.{ "tree", sites ++ "fixed", "--element", "a[" }), .usage, &.{});
+    try expect(try run(&.{ "tree", sites ++ "../webfonts/page.html", "--element", "p" }), .ok, &.{"drawn-in: a web font"});
 }
 
 test "a folder's pages cannot read outside it, through links or otherwise" {

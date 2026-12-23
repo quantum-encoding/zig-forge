@@ -146,6 +146,8 @@ fn rows(f: *Flow, id: BoxId, items: []Item, left: f32, top: f32, width: f32, hei
         // The automatic minimum keeps an item from shrinking below its content.
         if (!b.anonymous and st.min_width.kind == .len) {
             i.min = if (st.border_box) st.min_width.resolve(width) else st.min_width.resolve(width) + frame;
+        } else if (!b.anonymous and (st.min_width.kind == .min_content or st.min_width.kind == .max_content or st.min_width.kind == .fit_content)) {
+            i.min = (try f.widthOf(i.id, st.min_width, width)).?;
         } else if (st.clips() and !b.anonymous) {
             i.min = frame;
         } else {

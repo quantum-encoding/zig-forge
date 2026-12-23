@@ -126,7 +126,7 @@ pub const Vector = struct {
         for (v.doc.nodes.items, 0..) |*n, i| {
             if (n.kind == .element and n.ns == .svg and std.mem.eql(u8, n.data, "style")) try rules.add(try v.doc.textContent(@intCast(i), a), sheet.unlayered, false);
         }
-        v.styles = try css.compute(a, gpa, &v.doc, &rules, false, null);
+        v.styles = try css.compute(a, gpa, &v.doc, &rules, false, null, &css.no_sizes);
         if (v.styles.get(v.root) == null) return error.BadImage;
         return v;
     }

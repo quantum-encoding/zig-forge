@@ -18,6 +18,8 @@ pub const Env = struct {
     dark: bool = false,
     /// Device pixels per CSS pixel.
     density: f32 = 1,
+    /// Font size that `em` in a condition refers to.
+    em: f32 = 16,
 };
 
 pub const Rule = struct {
@@ -27,6 +29,24 @@ pub const Rule = struct {
     order: u32,
     /// Cascade layer; `unlayered` is above every named one.
     layer: u16,
+    /// The `@container` blocks it stands in, innermost first.
+    container: ?*const Query = null,
+};
+
+/// One `@container` condition, tested against the containers around each element.
+pub const Query = struct {
+    outer: ?*const Query,
+    /// The container's name; empty for the nearest that will do.
+    name: []const u8 = "",
+    toks: []const Token,
+    /// It asks about height, which only containers with `container-type: size` answer.
+    tall: bool = false,
+
+    /// `env` holds the container's content box for the window's size.
+    pub fn holds(q: *const Query, env: Env) bool {
+        var r: Reader = .{ .toks = q.toks };
+        return r.done() or (mediaCondition(&r, env, 0) orelse false);
+    }
 };
 
 pub const unlayered: u16 = std.math.maxInt(u16);
@@ -61,7 +81,10 @@ pub const Rules = struct {
     font_faces: std.ArrayList(FontFace) = .empty,
     /// `@property` registrations by name.
     registered: std.StringHashMapUnmanaged(Registered) = .empty,
+    /// Some rule waits for a container's size.
     uses_container: bool = false,
+    /// Some rule asks a container for something other than its size.
+    odd_query: bool = false,
     /// Lengths are given in shares of a container, as `50cqw` is.
     uses_container_units: bool = false,
 
@@ -159,6 +182,7 @@ const Scope = struct {
     layer: u16 = unlayered,
     layer_name: []const u8 = "",
     parent: ?[]const selector.Complex = null,
+    container: ?*const Query = null,
     /// Whether this block's rules can still be preceded by an `@import`.
     top: bool = true,
 };
@@ -244,14 +268,14 @@ const Parser = struct {
         p.rules.order += 1;
         var decls: std.ArrayList(props.Decl) = .empty;
         try p.block(body, &decls, inner, depth);
-        if (decls.items.len > 0) try p.emit(sels, decls.items, order, scope.layer);
+        if (decls.items.len > 0) try p.emit(sels, decls.items, order, scope);
     }
 
-    fn emit(p: *Parser, sels: []const selector.Complex, decls: []const props.Decl, order: u32, layer: u16) Allocator.Error!void {
+    fn emit(p: *Parser, sels: []const selector.Complex, decls: []const props.Decl, order: u32, scope: Scope) Allocator.Error!void {
         for (sels) |s| {
             if (s.pseudo == .other) continue;
             if (p.rules.list.items.len >= limits.max_rules) return;
-            try p.rules.list.append(p.rules.gpa, .{ .selector = s, .decls = decls, .order = order, .layer = layer });
+            try p.rules.list.append(p.rules.gpa, .{ .selector = s, .decls = decls, .order = order, .layer = scope.layer, .container = scope.container });
         }
     }
 
@@ -360,8 +384,8 @@ const Parser = struct {
             return next;
         } else if (eq(name, "container")) {
             p.rules.uses_container = true;
-            // Size queries are answered with the viewport, the nearest thing known here.
-            if (!has_block or !containerQuery(prelude, p.rules.env)) return next;
+            if (!has_block) return next;
+            inner.container = try p.query(prelude, scope.container);
         } else if (eq(name, "layer")) {
             var r: Reader = .{ .toks = prelude };
             var last: ?[]const u8 = null;
@@ -384,15 +408,36 @@ const Parser = struct {
         if (decls) |out| {
             // Inside a style rule, bare declarations belong to the enclosing selectors.
             if (depth >= limits.max_nesting) return next;
-            if (inner.layer != scope.layer) {
+            if (inner.layer != scope.layer or inner.container != scope.container) {
                 var own: std.ArrayList(props.Decl) = .empty;
                 const order = p.rules.order;
                 p.rules.order += 1;
                 try p.block(body, &own, inner, depth + 1);
-                if (own.items.len > 0) try p.emit(scope.parent.?, own.items, order, inner.layer);
+                if (own.items.len > 0) try p.emit(scope.parent.?, own.items, order, inner);
             } else try p.block(body, out, inner, depth + 1);
         } else if (scope.parent == null) try p.rules_(body, inner, depth + 1);
         return next;
+    }
+
+    fn query(p: *Parser, prelude: []const Token, outer: ?*const Query) Allocator.Error!*const Query {
+        const q = try p.rules.arena.create(Query);
+        q.* = .{ .outer = outer, .toks = prelude };
+        var r: Reader = .{ .toks = prelude };
+        if (r.peek()) |t| if (t.kind == .ident and !t.isIdent("not")) {
+            q.name = t.text;
+            r.i += 1;
+            q.toks = prelude[r.i..];
+        };
+        // The tokens of a sheet go once it is read.
+        q.toks = if (r.done()) &.{} else try p.rules.arena.dupe(Token, q.toks);
+        for (q.toks) |t| {
+            if (t.kind == .function and (eq(t.text, "style") or eq(t.text, "scroll-state"))) p.rules.odd_query = true;
+            if (t.kind != .ident) continue;
+            inline for (.{ "height", "min-height", "max-height", "block-size", "min-block-size", "max-block-size", "aspect-ratio", "min-aspect-ratio", "max-aspect-ratio", "orientation" }) |n| if (eq(t.text, n)) {
+                q.tall = true;
+            };
+        }
+        return q;
     }
 
     fn property(p: *Parser, prelude: []const Token, body: []const Token) Allocator.Error!void {
@@ -648,14 +693,6 @@ fn mediaOne(r: *Reader, env: Env, depth: usize) ?bool {
     return mediaFeature(args, env);
 }
 
-fn containerQuery(toks: []const Token, env: Env) bool {
-    var r: Reader = .{ .toks = toks };
-    if (r.peek()) |t| if (t.kind == .ident and !t.isIdent("not")) {
-        r.i += 1;
-    };
-    return mediaCondition(&r, env, 0) orelse false;
-}
-
 fn mediaFeature(toks: []const Token, env: Env) ?bool {
     var r: Reader = .{ .toks = toks };
     const first = r.next() orelse return null;
@@ -750,7 +787,7 @@ fn mediaValue(r: *Reader, env: Env) ?f32 {
             if (eq(t.text, "dpi")) return v / 96;
             if (eq(t.text, "dpcm")) return v * 2.54 / 96;
             const u = values.unitOf(t.text) orelse return null;
-            return values.dimToPx(.{ .v = v * u[1], .unit = u[0] }, .{ .vw = env.width, .vh = env.height });
+            return values.dimToPx(.{ .v = v * u[1], .unit = u[0] }, .{ .vw = env.width, .vh = env.height, .em = env.em });
         },
         .function => {
             if (!values.isMathFunction(t.text)) return null;

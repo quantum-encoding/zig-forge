@@ -30,7 +30,7 @@ const Page = struct {
         defer rules.deinit();
         try rules.add("body { margin: 0; font: 10px/20px 'x mono' }", sheet.unlayered, false);
         try rules.add(style, sheet.unlayered, false);
-        const styles = try css.compute(a, testing.allocator, &p.doc, &rules, false, null);
+        const styles = try css.compute(a, testing.allocator, &p.doc, &rules, false, null, &css.no_sizes);
         p.tree = try box.build(a, &p.doc, &styles, .empty);
         p.height = try flow.run(&p.tree, testing.allocator, &p.doc, p.fonts, .{ .width = width, .height = 600 });
         return p;
@@ -305,6 +305,13 @@ test "a positioned inline box holds the absolute boxes inside it" {
 test "a closed details shows its first summary only, whatever the page says" {
     try check("<details><summary id=a></summary><section id=x></section></details><details open><summary id=b></summary><section id=c></section></details>", "summary, section { display: flex; height: 10px }", 200, .{
         .{ "a", .{ 0, 0, 200, 10 } }, .{ "b", .{ 0, 10, 200, 10 } }, .{ "c", .{ 0, 20, 200, 10 } },
+    });
+}
+
+test "min-width: fit-content keeps a flex item as wide as its content" {
+    // Two items that hold 60 px each, in 100 px: they cannot both fit, so the second wraps.
+    try check("<div class=f><a id=a><i></i></a><a id=b><i></i></a></div>", ".f { display: flex; flex-wrap: wrap } a { flex: 1 1 0; min-width: fit-content; overflow: hidden } i { display: block; width: 60px; height: 10px }", 100, .{
+        .{ "a", .{ 0, 0, 100, 10 } }, .{ "b", .{ 0, 10, 100, 10 } },
     });
 }
 
