@@ -70,10 +70,10 @@ fn runMain(allocator: std.mem.Allocator, io: Io, minimal_args: anytype) !void {
 
         if (std.mem.startsWith(u8, arg, "-")) {
             if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-                printHelp();
+                try printHelp();
                 return;
             } else if (std.mem.eql(u8, arg, "-V") or std.mem.eql(u8, arg, "--version")) {
-                printVersion();
+                try printVersion();
                 return;
             } else if (std.mem.eql(u8, arg, "-f") or std.mem.eql(u8, arg, "--format")) {
                 i += 1;
@@ -172,7 +172,7 @@ fn runMain(allocator: std.mem.Allocator, io: Io, minimal_args: anytype) !void {
         }
         try runFastScan(allocator, paths.items[1], opts);
     } else if (paths.items.len == 0) {
-        printHelp();
+        try printHelp();
     } else {
         try runDedupe(allocator, paths.items, opts);
     }
@@ -280,8 +280,8 @@ fn runDedupe(allocator: std.mem.Allocator, paths: []const []const u8, opts: Opti
         var buf: [8192]u8 = undefined;
         var writer = stdout.writerStreaming(io, &buf);
 
-        writer.interface.writeAll(alloc_writer.writer.buffered()) catch {};
-        writer.interface.flush() catch {};
+        try writer.interface.writeAll(alloc_writer.writer.buffered());
+        try writer.interface.flush();
     }
 }
 
@@ -352,8 +352,8 @@ fn runCompare(allocator: std.mem.Allocator, folder_a: []const u8, folder_b: []co
         var buf: [8192]u8 = undefined;
         var writer = stdout.writerStreaming(io, &buf);
 
-        writer.interface.writeAll(alloc_writer.writer.buffered()) catch {};
-        writer.interface.flush() catch {};
+        try writer.interface.writeAll(alloc_writer.writer.buffered());
+        try writer.interface.flush();
     }
 }
 
@@ -424,7 +424,7 @@ fn runClean(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !voi
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            printCleanHelp();
+            try printCleanHelp();
             return;
         } else if (std.mem.eql(u8, arg, "--json")) {
             json = true;
@@ -456,7 +456,7 @@ fn runClean(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !voi
         }
     }
     if (roots.items.len == 0) {
-        printCleanHelp();
+        try printCleanHelp();
         std.process.exit(1);
     }
     if (move and delete) fatal("--trash and --delete: choose one");
@@ -474,7 +474,7 @@ fn runClean(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !voi
     var out: Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
     if (json) try clean.writeJson(allocator, &result, &out.writer) else try clean.writeText(&result, &out.writer);
-    writeStdout(out.writer.buffered());
+    try writeStdout(out.writer.buffered());
 
     var scanned: usize = 0;
     for (result.roots) |r| {
@@ -483,17 +483,17 @@ fn runClean(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !voi
     if (scanned == 0) std.process.exit(1);
 }
 
-fn writeStdout(bytes: []const u8) void {
+fn writeStdout(bytes: []const u8) !void {
     const io = Io.Threaded.global_single_threaded.io();
     const stdout = Io.File.stdout();
     var buf: [8192]u8 = undefined;
     var writer = stdout.writerStreaming(io, &buf);
-    writer.interface.writeAll(bytes) catch {};
-    writer.interface.flush() catch {};
+    try writer.interface.writeAll(bytes);
+    try writer.interface.flush();
 }
 
-fn printCleanHelp() void {
-    writeStdout(
+fn printCleanHelp() !void {
+    try writeStdout(
         \\zdedupe clean - build leftovers: where they are, whose they are, what can go
         \\
         \\USAGE:
@@ -558,12 +558,12 @@ fn parseFormat(s: []const u8) ?types.ReportFormat {
     return null;
 }
 
-fn printHelp() void {
+fn printHelp() !void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [4096]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
-    writer.interface.writeAll(
+    var writer = stdout.writerStreaming(io, &buf);
+    try writer.interface.writeAll(
         \\zdedupe - Fast duplicate file finder and folder comparator
         \\
         \\USAGE:
@@ -606,17 +606,17 @@ fn printHelp() void {
         \\SIZE FORMAT:
         \\  Supports: B, KB, MB, GB, TB (e.g., 100KB, 10MB, 1.5GB)
         \\
-    ) catch {};
-    writer.interface.flush() catch {};
+    );
+    try writer.interface.flush();
 }
 
-fn printVersion() void {
+fn printVersion() !void {
     const io = Io.Threaded.global_single_threaded.io();
     var buf: [64]u8 = undefined;
     const stdout = Io.File.stdout();
-    var writer = stdout.writer(io, &buf);
-    writer.interface.print("zdedupe {s}\n", .{VERSION}) catch {};
-    writer.interface.flush() catch {};
+    var writer = stdout.writerStreaming(io, &buf);
+    try writer.interface.print("zdedupe {s}\n", .{VERSION});
+    try writer.interface.flush();
 }
 
 fn fatal(msg: []const u8) noreturn {
