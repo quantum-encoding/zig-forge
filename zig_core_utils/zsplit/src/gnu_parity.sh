@@ -4,13 +4,13 @@
 # zig-forge golden rule -- expected outputs come from a different, authoritative
 # implementation, not from zsplit itself.
 #
-# Usage: gnu_parity_test.sh <zsplit-binary> [gnu-split-binary]
+# Usage: gnu_parity.sh <zsplit-binary> [gnu-split-binary]
 # Exits 0 on full parity, 1 on any divergence. If no GNU split is found the
 # harness prints a clear SKIP and exits 0 (build stays green on machines that
 # lack coreutils), so it never silently "passes" a broken binary.
 set -u
 
-ZS="${1:?usage: gnu_parity_test.sh <zsplit> [gsplit]}"
+ZS="${1:?usage: gnu_parity.sh <zsplit> [gsplit]}"
 # Resolve to an absolute path before we cd into a temp dir below.
 case "$ZS" in
   /*) : ;;

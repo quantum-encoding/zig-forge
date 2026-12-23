@@ -1,908 +1,772 @@
-//! zsplit - Split a file into pieces
-//!
-//! A Zig implementation of split.
-//! Output pieces of FILE to PREFIXaa, PREFIXab, ...
-//!
-//! Usage: zsplit [OPTIONS] [FILE [PREFIX]]
+//! zsplit - split a file into pieces, as GNU split does.
 
 const std = @import("std");
+const core = @import("core");
+const sys = core.sys;
+const text = core.text;
+const proc = core.proc;
 
-const VERSION = "1.0.0";
+pub const std_options = core.std_options;
 
-// C functions
-extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
-extern "c" fn close(fd: c_int) c_int;
+const help =
+    \\Usage: zsplit [OPTION]... [FILE [PREFIX]]
+    \\Output pieces of FILE to PREFIXaa, PREFIXab, ...;
+    \\default size is 1000 lines, and default PREFIX is 'x'.
+    \\
+    \\With no FILE, or when FILE is -, read standard input.
+    \\
+    \\  -a, --suffix-length=N   generate suffixes of length N (default 2)
+    \\      --additional-suffix=SUFFIX  append an additional SUFFIX to file names
+    \\  -b, --bytes=SIZE        put SIZE bytes per output file
+    \\  -C, --line-bytes=SIZE   put at most SIZE bytes of records per output file
+    \\  -d                      use numeric suffixes starting at 0, not alphabetic
+    \\      --numeric-suffixes[=FROM]  same as -d, but allow setting the start value
+    \\  -x                      use hex suffixes starting at 0, not alphabetic
+    \\      --hex-suffixes[=FROM]  same as -x, but allow setting the start value
+    \\  -e, --elide-empty-files  do not generate empty output files with '-n'
+    \\      --filter=COMMAND    write to shell COMMAND; file name is $FILE
+    \\  -l, --lines=NUMBER      put NUMBER lines/records per output file
+    \\  -n, --number=CHUNKS     generate CHUNKS output files; see below
+    \\  -t, --separator=SEP     use SEP instead of newline as the record separator;
+    \\                            '\0' (zero) specifies the NUL character
+    \\  -u, --unbuffered        immediately copy input to output with '-n r/...'
+    \\      --verbose           print a diagnostic just before each output file is
+    \\                            opened
+    \\      --help              display this help and exit
+    \\      --version           output version information and exit
+    \\
+    \\SIZE is an integer and optional unit: K, M, G, T, P, E, Z, Y, R, Q (powers of
+    \\1024) or KB, MB, ... (powers of 1000). KiB=K, MiB=M, and so on.
+    \\
+    \\CHUNKS may be:
+    \\  N       split into N files based on size of input
+    \\  K/N     output Kth of N to standard output
+    \\  l/N     split into N files without splitting lines/records
+    \\  l/K/N   output Kth of N to standard output without splitting lines/records
+    \\  r/N     like 'l' but use round robin distribution
+    \\  r/K/N   likewise but only output Kth of N to standard output
+    \\
+;
 
-const c_read = @extern(*const fn (c_int, [*]u8, usize) callconv(.c) isize, .{ .name = "read" });
-
-// Open helpers built on std.posix so the O_* flags and the file-creation mode
-// are target-correct. The previous hand-rolled `extern fn open(path,flags,mode)`
-// used Linux O_* bit values and a fixed `mode` parameter; on macOS arm64 the
-// flags meant the wrong thing (no O_TRUNC) and libc read `mode` from the
-// variadic slot, so every output file was created with mode 0o000.
-fn openRead(path: [*:0]const u8) c_int {
-    const fd = std.posix.openatZ(std.posix.AT.FDCWD, path, .{ .ACCMODE = .RDONLY }, 0) catch return -1;
-    return fd;
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zsplit", help, run);
 }
 
-fn openWriteCreateTrunc(path: [*:0]const u8) c_int {
-    // 0o666 modified by the process umask, matching GNU coreutils' split.
-    const fd = std.posix.openatZ(std.posix.AT.FDCWD, path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o666) catch return -1;
-    return fd;
-}
-
-// Max supported suffix length; also the size of the on-stack suffix buffers.
-// `-a N` above this is rejected rather than overflowing the buffer.
-const MAX_SUFFIX_LEN: usize = 128;
-
-fn writeStderr(comptime fmt: []const u8, args: anytype) void {
-    var buf: [4096]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-    _ = write(2, msg.ptr, msg.len);
-}
-
-fn writeStdout(comptime fmt: []const u8, args: anytype) void {
-    var buf: [4096]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-    _ = write(1, msg.ptr, msg.len);
-}
-
-fn writeFd(fd: c_int, data: []const u8) bool {
-    var written: usize = 0;
-    while (written < data.len) {
-        const result = write(fd, data.ptr + written, data.len - written);
-        if (result <= 0) return false;
-        written += @intCast(result);
-    }
-    return true;
-}
-
-const SplitMode = enum {
-    lines,
-    bytes,
-    chunks,
-    line_bytes,
+const O = enum { suffix_length, additional, bytes, line_bytes, digits, numeric, x, hex, elide, filter, lines, number, separator, unbuffered, verbose, count, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .suffix_length, .s = 'a', .l = "suffix-length", .arg = .required },
+    .{ .id = .additional, .l = "additional-suffix", .arg = .required },
+    .{ .id = .bytes, .s = 'b', .l = "bytes", .arg = .required },
+    .{ .id = .line_bytes, .s = 'C', .l = "line-bytes", .arg = .required },
+    .{ .id = .digits, .s = 'd' },
+    .{ .id = .numeric, .l = "numeric-suffixes", .arg = .optional },
+    .{ .id = .x, .s = 'x' },
+    .{ .id = .hex, .l = "hex-suffixes", .arg = .optional },
+    .{ .id = .elide, .s = 'e', .l = "elide-empty-files" },
+    .{ .id = .filter, .l = "filter", .arg = .required },
+    .{ .id = .lines, .s = 'l', .l = "lines", .arg = .required },
+    .{ .id = .number, .s = 'n', .l = "number", .arg = .required },
+    .{ .id = .separator, .s = 't', .l = "separator", .arg = .required },
+    .{ .id = .unbuffered, .s = 'u', .l = "unbuffered" },
+    .{ .id = .verbose, .l = "verbose" },
+    .{ .id = .help, .l = "help" },
+    .{ .id = .version, .l = "version" },
+} ++ digits: {
+    var d: [10]P.Opt = undefined;
+    for (&d, "0123456789") |*o, c| o.* = .{ .id = .count, .s = c };
+    break :digits d;
 };
 
-pub fn main(init: std.process.Init) !void {
-    const allocator = init.gpa;
+const Way = enum { lines, bytes, line_bytes, chunk_bytes, chunk_lines, chunk_robin };
 
-    // Collect args into a slice
-    var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer args_list.deinit(allocator);
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
-    while (args_iter.next()) |arg| {
-        try args_list.append(allocator, arg);
-    }
-    const args = args_list.items;
+const max = std.math.maxInt(u64);
 
-    // Options
-    var mode: SplitMode = .lines;
-    var lines_per_file: usize = 1000;
-    var bytes_per_file: usize = 0;
-    var num_chunks: usize = 0;
-    var line_bytes_per_file: usize = 0;
-    var numeric_suffixes = false;
-    var suffix_start: usize = 0;
-    var suffix_length: usize = 2;
-    var additional_suffix: []const u8 = "";
-    var elide_empty = false;
-    var verbose = false;
-    var input_file: []const u8 = "-";
-    var prefix: []const u8 = "x";
+var in_name: []const u8 = "-";
+var in_stat: sys.Stat = undefined;
+var elide = false;
+var verbose = false;
+var unbuffered = false;
+var filter: ?[]const u8 = null;
+var eol: u8 = '\n';
+var names: Names = .{};
+var buf: [131072]u8 = undefined;
 
-    var i: usize = 1;
-    var positional_count: usize = 0;
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-
-        if (std.mem.eql(u8, arg, "--help")) {
-            printHelp();
-            return;
-        } else if (std.mem.eql(u8, arg, "--version")) {
-            writeStdout("zsplit {s}\n", .{VERSION});
-            return;
-        } else if (std.mem.eql(u8, arg, "-l") or std.mem.eql(u8, arg, "--lines")) {
-            mode = .lines;
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zsplit: option requires an argument -- 'l'\n", .{});
-                std.process.exit(1);
-            }
-            lines_per_file = std.fmt.parseInt(usize, args[i], 10) catch {
-                writeStderr("zsplit: invalid number of lines: '{s}'\n", .{args[i]});
-                std.process.exit(1);
-            };
-        } else if (std.mem.startsWith(u8, arg, "--lines=")) {
-            mode = .lines;
-            const val = arg[8..];
-            lines_per_file = std.fmt.parseInt(usize, val, 10) catch {
-                writeStderr("zsplit: invalid number of lines: '{s}'\n", .{val});
-                std.process.exit(1);
-            };
-        } else if (std.mem.eql(u8, arg, "-b") or std.mem.eql(u8, arg, "--bytes")) {
-            mode = .bytes;
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zsplit: option requires an argument -- 'b'\n", .{});
-                std.process.exit(1);
-            }
-            bytes_per_file = parseSize(args[i]) orelse {
-                writeStderr("zsplit: invalid number of bytes: '{s}'\n", .{args[i]});
-                std.process.exit(1);
-            };
-        } else if (std.mem.startsWith(u8, arg, "--bytes=")) {
-            mode = .bytes;
-            const val = arg[8..];
-            bytes_per_file = parseSize(val) orelse {
-                writeStderr("zsplit: invalid number of bytes: '{s}'\n", .{val});
-                std.process.exit(1);
-            };
-        } else if (std.mem.eql(u8, arg, "-C") or std.mem.eql(u8, arg, "--line-bytes")) {
-            mode = .line_bytes;
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zsplit: option requires an argument -- 'C'\n", .{});
-                std.process.exit(1);
-            }
-            line_bytes_per_file = parseSize(args[i]) orelse {
-                writeStderr("zsplit: invalid number of bytes: '{s}'\n", .{args[i]});
-                std.process.exit(1);
-            };
-        } else if (std.mem.startsWith(u8, arg, "--line-bytes=")) {
-            mode = .line_bytes;
-            const val = arg["--line-bytes=".len..];
-            line_bytes_per_file = parseSize(val) orelse {
-                writeStderr("zsplit: invalid number of bytes: '{s}'\n", .{val});
-                std.process.exit(1);
-            };
-        } else if (std.mem.eql(u8, arg, "-e") or std.mem.eql(u8, arg, "--elide-empty-files")) {
-            elide_empty = true;
-        } else if (std.mem.eql(u8, arg, "-n") or std.mem.eql(u8, arg, "--number")) {
-            mode = .chunks;
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zsplit: option requires an argument -- 'n'\n", .{});
-                std.process.exit(1);
-            }
-            num_chunks = std.fmt.parseInt(usize, args[i], 10) catch {
-                writeStderr("zsplit: invalid number of chunks: '{s}'\n", .{args[i]});
-                std.process.exit(1);
-            };
-        } else if (std.mem.startsWith(u8, arg, "--number=")) {
-            mode = .chunks;
-            const val = arg[9..];
-            num_chunks = std.fmt.parseInt(usize, val, 10) catch {
-                writeStderr("zsplit: invalid number of chunks: '{s}'\n", .{val});
-                std.process.exit(1);
-            };
-        } else if (std.mem.eql(u8, arg, "-d") or std.mem.eql(u8, arg, "--numeric-suffixes")) {
-            numeric_suffixes = true;
-        } else if (std.mem.startsWith(u8, arg, "--numeric-suffixes=")) {
-            numeric_suffixes = true;
-            const val = arg["--numeric-suffixes=".len..];
-            suffix_start = std.fmt.parseInt(usize, val, 10) catch {
-                writeStderr("zsplit: invalid start value for numeric suffixes: '{s}'\n", .{val});
-                std.process.exit(1);
-            };
-        } else if (std.mem.eql(u8, arg, "-a") or std.mem.eql(u8, arg, "--suffix-length")) {
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zsplit: option requires an argument -- 'a'\n", .{});
-                std.process.exit(1);
-            }
-            suffix_length = std.fmt.parseInt(usize, args[i], 10) catch {
-                writeStderr("zsplit: invalid suffix length: '{s}'\n", .{args[i]});
-                std.process.exit(1);
-            };
-        } else if (std.mem.startsWith(u8, arg, "--suffix-length=")) {
-            const val = arg[16..];
-            suffix_length = std.fmt.parseInt(usize, val, 10) catch {
-                writeStderr("zsplit: invalid suffix length: '{s}'\n", .{val});
-                std.process.exit(1);
-            };
-        } else if (std.mem.eql(u8, arg, "--verbose")) {
-            verbose = true;
-        } else if (std.mem.startsWith(u8, arg, "--additional-suffix=")) {
-            additional_suffix = arg["--additional-suffix=".len..];
-        } else if (arg.len > 1 and arg[0] == '-' and arg[1] != '-') {
-            // Combined short options or -lN, -bN
-            var j: usize = 1;
-            while (j < arg.len) : (j += 1) {
-                const ch = arg[j];
-                switch (ch) {
-                    'd' => numeric_suffixes = true,
-                    'e' => elide_empty = true,
-                    'C' => {
-                        mode = .line_bytes;
-                        if (j + 1 < arg.len) {
-                            const val = arg[j + 1 ..];
-                            line_bytes_per_file = parseSize(val) orelse {
-                                writeStderr("zsplit: invalid number of bytes: '{s}'\n", .{val});
-                                std.process.exit(1);
-                            };
-                            break;
-                        } else {
-                            i += 1;
-                            if (i >= args.len) {
-                                writeStderr("zsplit: option requires an argument -- 'C'\n", .{});
-                                std.process.exit(1);
-                            }
-                            line_bytes_per_file = parseSize(args[i]) orelse {
-                                writeStderr("zsplit: invalid number of bytes: '{s}'\n", .{args[i]});
-                                std.process.exit(1);
-                            };
-                            break;
-                        }
-                    },
-                    'l' => {
-                        mode = .lines;
-                        if (j + 1 < arg.len) {
-                            const val = arg[j + 1 ..];
-                            lines_per_file = std.fmt.parseInt(usize, val, 10) catch {
-                                writeStderr("zsplit: invalid number of lines: '{s}'\n", .{val});
-                                std.process.exit(1);
-                            };
-                            break;
-                        } else {
-                            i += 1;
-                            if (i >= args.len) {
-                                writeStderr("zsplit: option requires an argument -- 'l'\n", .{});
-                                std.process.exit(1);
-                            }
-                            lines_per_file = std.fmt.parseInt(usize, args[i], 10) catch {
-                                writeStderr("zsplit: invalid number of lines: '{s}'\n", .{args[i]});
-                                std.process.exit(1);
-                            };
-                            break;
-                        }
-                    },
-                    'b' => {
-                        mode = .bytes;
-                        if (j + 1 < arg.len) {
-                            const val = arg[j + 1 ..];
-                            bytes_per_file = parseSize(val) orelse {
-                                writeStderr("zsplit: invalid number of bytes: '{s}'\n", .{val});
-                                std.process.exit(1);
-                            };
-                            break;
-                        } else {
-                            i += 1;
-                            if (i >= args.len) {
-                                writeStderr("zsplit: option requires an argument -- 'b'\n", .{});
-                                std.process.exit(1);
-                            }
-                            bytes_per_file = parseSize(args[i]) orelse {
-                                writeStderr("zsplit: invalid number of bytes: '{s}'\n", .{args[i]});
-                                std.process.exit(1);
-                            };
-                            break;
-                        }
-                    },
-                    'n' => {
-                        mode = .chunks;
-                        if (j + 1 < arg.len) {
-                            const val = arg[j + 1 ..];
-                            num_chunks = std.fmt.parseInt(usize, val, 10) catch {
-                                writeStderr("zsplit: invalid number of chunks: '{s}'\n", .{val});
-                                std.process.exit(1);
-                            };
-                            break;
-                        } else {
-                            i += 1;
-                            if (i >= args.len) {
-                                writeStderr("zsplit: option requires an argument -- 'n'\n", .{});
-                                std.process.exit(1);
-                            }
-                            num_chunks = std.fmt.parseInt(usize, args[i], 10) catch {
-                                writeStderr("zsplit: invalid number of chunks: '{s}'\n", .{args[i]});
-                                std.process.exit(1);
-                            };
-                            break;
-                        }
-                    },
-                    'a' => {
-                        if (j + 1 < arg.len) {
-                            const val = arg[j + 1 ..];
-                            suffix_length = std.fmt.parseInt(usize, val, 10) catch {
-                                writeStderr("zsplit: invalid suffix length: '{s}'\n", .{val});
-                                std.process.exit(1);
-                            };
-                            break;
-                        } else {
-                            i += 1;
-                            if (i >= args.len) {
-                                writeStderr("zsplit: option requires an argument -- 'a'\n", .{});
-                                std.process.exit(1);
-                            }
-                            suffix_length = std.fmt.parseInt(usize, args[i], 10) catch {
-                                writeStderr("zsplit: invalid suffix length: '{s}'\n", .{args[i]});
-                                std.process.exit(1);
-                            };
-                            break;
-                        }
-                    },
-                    else => {
-                        writeStderr("zsplit: invalid option -- '{c}'\n", .{ch});
-                        std.process.exit(1);
-                    },
-                }
-            }
-        } else if (std.mem.eql(u8, arg, "--")) {
-            i += 1;
-            while (i < args.len) : (i += 1) {
-                if (positional_count == 0) {
-                    input_file = args[i];
-                } else if (positional_count == 1) {
-                    prefix = args[i];
-                }
-                positional_count += 1;
-            }
-        } else if (arg.len > 0 and arg[0] != '-') {
-            if (positional_count == 0) {
-                input_file = arg;
-            } else if (positional_count == 1) {
-                prefix = arg;
-            }
-            positional_count += 1;
-        } else if (std.mem.eql(u8, arg, "-")) {
-            input_file = "-";
-            positional_count += 1;
-        } else {
-            writeStderr("zsplit: unrecognized option '{s}'\n", .{arg});
-            std.process.exit(1);
-        }
-    }
-
-    // Validate
-    if (mode == .chunks and num_chunks == 0) {
-        writeStderr("zsplit: number of chunks must be positive\n", .{});
-        std.process.exit(1);
-    }
-    // Reject degenerate counts (GNU exits 1). Zero counts otherwise make the
-    // split loops fail to advance, creating output files without progress.
-    if (mode == .bytes and bytes_per_file == 0) {
-        writeStderr("zsplit: invalid number of bytes: '0'\n", .{});
-        std.process.exit(1);
-    }
-    if (mode == .line_bytes and line_bytes_per_file == 0) {
-        writeStderr("zsplit: invalid number of bytes: '0'\n", .{});
-        std.process.exit(1);
-    }
-    if (mode == .lines and lines_per_file == 0) {
-        writeStderr("zsplit: invalid number of lines: '0'\n", .{});
-        std.process.exit(1);
-    }
-    // Bound the suffix length so the fixed-size on-stack suffix buffers cannot
-    // be overflowed by an attacker-supplied `-a N`.
-    if (suffix_length == 0) {
-        writeStderr("zsplit: invalid suffix length: '0'\n", .{});
-        std.process.exit(1);
-    }
-    if (suffix_length > MAX_SUFFIX_LEN) {
-        writeStderr("zsplit: invalid suffix length: '{d}'\n", .{suffix_length});
-        std.process.exit(1);
-    }
-
-    // Open input file
-    var in_fd: c_int = 0; // stdin
-    var file_size: ?usize = null;
-
-    if (!std.mem.eql(u8, input_file, "-")) {
-        var path_z: [4097]u8 = undefined;
-        if (input_file.len >= path_z.len) {
-            writeStderr("zsplit: path too long\n", .{});
-            std.process.exit(1);
-        }
-        @memcpy(path_z[0..input_file.len], input_file);
-        path_z[input_file.len] = 0;
-
-        in_fd = openRead(@ptrCast(&path_z));
-        if (in_fd < 0) {
-            writeStderr("zsplit: cannot open '{s}' for reading\n", .{input_file});
-            std.process.exit(1);
-        }
-
-        // Get file size for chunk mode
-        if (mode == .chunks) {
-            file_size = getFileSize(in_fd);
-        }
-    }
-    defer {
-        if (in_fd != 0) _ = close(in_fd);
-    }
-
-    // Split the file
-    switch (mode) {
-        .lines => splitByLines(allocator, in_fd, prefix, lines_per_file, suffix_length, numeric_suffixes, suffix_start, additional_suffix, verbose),
-        .bytes => splitByBytes(in_fd, prefix, bytes_per_file, suffix_length, numeric_suffixes, suffix_start, additional_suffix, verbose),
-        .line_bytes => splitByLineBytes(allocator, in_fd, prefix, line_bytes_per_file, suffix_length, numeric_suffixes, suffix_start, additional_suffix, elide_empty, verbose),
-        .chunks => {
-            const size = file_size orelse {
-                // GNU buffers stdin to satisfy -n; we require a regular file.
-                writeStderr("zsplit: cannot determine input size for chunk mode from stdin\n", .{});
-                std.process.exit(1);
-            };
-            splitByChunks(in_fd, prefix, num_chunks, size, suffix_length, numeric_suffixes, suffix_start, additional_suffix, verbose);
+fn run(args: []const []const u8) u8 {
+    var way: ?Way = null;
+    var n: u64 = 0;
+    var k: u64 = 0;
+    var by_digits = false;
+    var digits_arg: usize = 0;
+    var suffix_length: u64 = 0;
+    var from: ?[]const u8 = null;
+    var separator: ?u8 = null;
+    var p: P = .init(args, &options);
+    while (p.next()) |o| switch (o.id) {
+        .suffix_length => suffix_length = switch (text.number(o.value.?)) {
+            .value => |v| v,
+            .huge => max,
+            .invalid => core.die(1, "invalid suffix length: {f}", .{core.q(o.value.?)}),
         },
+        .additional => {
+            const v = o.value.?;
+            if (std.mem.indexOfScalar(u8, v, '/') != null)
+                core.usageErr(1, "invalid suffix {f}, contains directory separator", .{core.q(v)});
+            names.extra = v;
+        },
+        .bytes, .line_bytes => {
+            if (way != null) twoWays();
+            way = if (o.id == .bytes) .bytes else .line_bytes;
+            n = if (o.id == .bytes) text.amount(o.value.?, "bytes") else text.amount(o.value.?, "lines");
+        },
+        .lines => {
+            if (way != null) twoWays();
+            way = .lines;
+            n = whole(o.value.?, "lines");
+        },
+        .number => {
+            if (way != null) twoWays();
+            way = chunks(o.value.?, &k, &n);
+        },
+        .count => {
+            if (way != null and !by_digits) twoWays();
+            way = .lines;
+            // Digits of one argument make one number; a later argument starts again.
+            if (digits_arg != p.i) n = 0;
+            digits_arg = p.i;
+            by_digits = true;
+            const a = args[p.i - 1];
+            const all = std.math.mul(u64, n, 10) catch max;
+            n = std.math.add(u64, all, a[a.len - p.cluster.len - 1] - '0') catch max;
+            if (n == max) core.die(1, "line count option -{s} is too large", .{a[1 .. a.len - p.cluster.len]});
+        },
+        .digits, .numeric, .x, .hex => {
+            const hex = o.id == .x or o.id == .hex;
+            names.alphabet = if (hex) "0123456789abcdef" else "0123456789";
+            if (o.value) |v| {
+                if (std.mem.indexOfNone(u8, v, names.alphabet) != null)
+                    core.usageErr(1, "{f}: invalid start value for {s} suffix", .{ core.q(v), if (hex) "hexadecimal" else "numerical" });
+                const t = std.mem.trimStart(u8, v, "0");
+                from = if (t.len == 0 and v.len > 0) "0" else t;
+            }
+        },
+        .elide => elide = true,
+        .filter => filter = o.value.?,
+        .separator => {
+            const v = o.value.?;
+            if (v.len == 0) core.die(1, "empty record separator", .{});
+            const c = if (std.mem.eql(u8, v, "\\0")) 0 else if (v.len == 1) v[0] else core.die(1, "multi-character separator {f}", .{core.q(v)});
+            if (separator != null and separator != c) core.die(1, "multiple separator characters specified", .{});
+            separator = c;
+        },
+        .unbuffered => unbuffered = true,
+        .verbose => verbose = true,
+        .help => core.help(),
+        .version => core.version(),
+    };
+    if (k != 0 and filter != null) core.usageErr(1, "--filter does not process a chunk extracted to stdout", .{});
+    if (way == null) n = 1000;
+    if (n == 0) {
+        core.warn("invalid number of {s}: {f}", .{ if (way == .bytes) "bytes" else "lines", core.q("0") });
+        if (by_digits) core.usage(1) else core.exit(1);
     }
-}
+    const how = way orelse .lines;
+    if (separator) |c| eol = c;
+    const chunked = how == .chunk_bytes or how == .chunk_lines or how == .chunk_robin;
+    names.setLength(suffix_length, from, if (chunked) n else null);
 
-fn parseSize(s: []const u8) ?usize {
-    if (s.len == 0) return null;
-
-    var multiplier: usize = 1;
-    var num_end = s.len;
-
-    const last = s[s.len - 1];
-    if (last == 'K' or last == 'k') {
-        multiplier = 1024;
-        num_end -= 1;
-    } else if (last == 'M' or last == 'm') {
-        multiplier = 1024 * 1024;
-        num_end -= 1;
-    } else if (last == 'G' or last == 'g') {
-        multiplier = 1024 * 1024 * 1024;
-        num_end -= 1;
+    const operands = p.operands.items;
+    if (operands.len > 2) core.usageErr(1, "extra operand {f}", .{core.q(operands[2])});
+    if (operands.len > 0) in_name = operands[0];
+    if (operands.len > 1) names.setPrefix(operands[1]);
+    if (from) |f| {
+        if (f.len > names.places.len) core.usageErr(1, "numerical suffix start value is too large for the suffix length", .{});
+        names.startAt(f);
     }
 
-    const num = std.fmt.parseInt(usize, s[0..num_end], 10) catch return null;
-    return num * multiplier;
-}
-
-fn getFileSize(fd: c_int) ?usize {
-    // Use std.posix.fstat so the `struct stat` layout is target-correct; the
-    // previous hand-rolled glibc/x86_64 layout read st_size from the wrong
-    // offset on macOS.
-    var st: std.c.Stat = undefined;
-    if (std.c.fstat(fd, &st) != 0) return null;
-    return if (st.size >= 0) @intCast(st.size) else null;
-}
-
-// Returns true when `index` no longer fits in `length` digits of the given
-// radix (10 numeric / 26 alphabetic), i.e. the suffix space is exhausted.
-fn suffixExhausted(index: usize, length: usize, numeric: bool) bool {
-    const radix: usize = if (numeric) 10 else 26;
-    var max: usize = 1;
-    var k: usize = 0;
-    while (k < length) : (k += 1) {
-        max = std.math.mul(usize, max, radix) catch return false; // > usize => effectively unlimited
+    const fd = if (std.mem.eql(u8, in_name, "-")) 0 else sys.open(in_name, .{}) catch |e|
+        core.dieErr(1, e, "cannot open {f} for reading", .{core.qa(in_name)});
+    in_stat = sys.fstat(fd) catch |e| inputFailed(e);
+    // A filter that stops reading must not end this program.
+    if (filter != null) sys.onSignal(proc.sig("PIPE"), .ignore) catch |e| core.dieErr(1, e, "cannot ignore broken pipes", .{});
+    switch (how) {
+        .lines => byLines(fd, n),
+        .bytes => byBytes(fd, n),
+        .line_bytes => byLineBytes(fd, n),
+        .chunk_bytes, .chunk_lines => {
+            const in = sized(fd);
+            const c: Chunks = .{ .size = in.size, .n = n };
+            if (how == .chunk_bytes) {
+                if (k == 0) chunkBytes(in.fd, c) else oneChunkBytes(in, c, k);
+            } else {
+                if (k == 0) chunkLines(in.fd, c) else oneChunkLines(in, c, k);
+            }
+        },
+        .chunk_robin => if (k == 0) robin(fd, n) else oneRobin(fd, k, n),
     }
-    return index >= max;
+    return 0;
 }
 
-// Generate the suffix for `index`, exiting 1 (like GNU) if the suffix space is
-// exhausted rather than silently wrapping and overwriting earlier pieces.
-fn makeSuffix(buf: []u8, index: usize, length: usize, numeric: bool) []const u8 {
-    if (suffixExhausted(index, length, numeric)) {
-        writeStderr("zsplit: output file suffixes exhausted\n", .{});
-        std.process.exit(1);
+fn twoWays() noreturn {
+    core.usageErr(1, "cannot split in more than one way", .{});
+}
+
+fn inputFailed(e: sys.Error) noreturn {
+    core.dieErr(1, e, "{f}", .{core.qf(in_name)});
+}
+
+fn whole(v: []const u8, comptime what: []const u8) u64 {
+    return switch (text.number(v)) {
+        .value => |n| n,
+        .huge => max,
+        .invalid => core.die(1, "invalid number of " ++ what ++ ": {f}", .{core.q(v)}),
+    };
+}
+
+/// Read N, K/N and the same after "l/" or "r/".
+fn chunks(arg: []const u8, k: *u64, n: *u64) Way {
+    var v = std.mem.trimStart(u8, arg, " \t\n\r\x0b\x0c");
+    var way: Way = .chunk_bytes;
+    if (std.mem.startsWith(u8, v, "l/") or std.mem.startsWith(u8, v, "r/")) {
+        way = if (v[0] == 'l') .chunk_lines else .chunk_robin;
+        v = v[2..];
     }
-    return generateSuffix(buf, index, length, numeric);
-}
-
-fn generateSuffix(buf: []u8, index: usize, length: usize, numeric: bool) []const u8 {
-    if (numeric) {
-        // Numeric suffix: 00, 01, 02, ...
-        var num = index;
-        var pos = length;
-        while (pos > 0) {
-            pos -= 1;
-            buf[pos] = '0' + @as(u8, @intCast(num % 10));
-            num /= 10;
-        }
+    if (std.mem.indexOfScalar(u8, v, '/')) |slash| {
+        const first = text.number(v[0..slash]);
+        if (first == .invalid) _ = whole(v, "chunks");
+        n.* = whole(v[slash + 1 ..], "chunks");
+        if (n.* == 0) core.die(1, "invalid number of chunks: {f}", .{core.q(v[slash + 1 ..])});
+        k.* = if (first == .value) first.value else max;
+        if (k.* == 0 or k.* > n.*) core.die(1, "invalid chunk number: {f}", .{core.q(v[0..slash])});
     } else {
-        // Alphabetic suffix: aa, ab, ..., az, ba, ...
-        var num = index;
-        var pos = length;
-        while (pos > 0) {
-            pos -= 1;
-            buf[pos] = 'a' + @as(u8, @intCast(num % 26));
-            num /= 26;
+        n.* = whole(v, "chunks");
+        if (n.* == 0) core.die(1, "invalid number of chunks: {f}", .{core.q(v)});
+    }
+    return way;
+}
+
+// ── Names ───────────────────────────────────────────────────────────────────
+
+const Names = struct {
+    prefix: std.ArrayListUnmanaged(u8) = .empty,
+    alphabet: []const u8 = "abcdefghijklmnopqrstuvwxyz",
+    /// The suffix, as positions in the alphabet.
+    places: []usize = &.{},
+    extra: []const u8 = "",
+    /// Make suffixes longer when they run out, in a way that keeps names sorted.
+    grow: bool = true,
+    started: bool = false,
+
+    fn setPrefix(x: *Names, s: []const u8) void {
+        x.prefix.clearRetainingCapacity();
+        x.prefix.appendSlice(core.arena, s) catch core.oom();
+    }
+
+    fn setLength(x: *Names, asked: u64, from: ?[]const u8, files: ?u64) void {
+        x.setPrefix("x");
+        var need: u64 = 0;
+        if (files) |n| {
+            var last = n - 1;
+            if (from) |f| if (std.fmt.parseInt(u64, f, 10) catch null) |start| {
+                if (start < n) last +|= start;
+            };
+            need = 1;
+            while (last >= x.alphabet.len) : (last /= x.alphabet.len) need += 1;
+            x.grow = false;
+        }
+        if (from != null or asked != 0) x.grow = false;
+        if (asked != 0 and asked < need) core.die(1, "the suffix length needs to be at least {d}", .{need});
+        const len = if (asked != 0) asked else @max(2, need);
+        // No system has names nearly this long; opening the file will say so.
+        x.zero(@intCast(@min(len, 1 << 20)));
+    }
+
+    fn zero(x: *Names, len: usize) void {
+        x.places = core.alloc(usize, len);
+        @memset(x.places, 0);
+    }
+
+    fn startAt(x: *Names, from: []const u8) void {
+        for (from, x.places[x.places.len - from.len ..]) |c, *d| d.* = std.mem.indexOfScalar(u8, x.alphabet, c).?;
+    }
+
+    fn next(x: *Names) []const u8 {
+        if (x.started) x.advance();
+        x.started = true;
+        const s = core.alloc(u8, x.places.len);
+        for (x.places, s) |d, *c| c.* = x.alphabet[d];
+        return std.mem.concat(core.arena, u8, &.{ x.prefix.items, s, x.extra }) catch core.oom();
+    }
+
+    fn advance(x: *Names) void {
+        var i = x.places.len;
+        while (i > 0) {
+            i -= 1;
+            x.places[i] += 1;
+            if (i == 0 and x.grow and x.places[0] == x.alphabet.len - 1) {
+                // After "xyz" comes "xzaaa": the last letter becomes part of the prefix.
+                x.prefix.append(core.arena, x.alphabet[x.places[0]]) catch core.oom();
+                return x.zero(x.places.len + 1);
+            }
+            if (x.places[i] < x.alphabet.len) return;
+            x.places[i] = 0;
+        }
+        core.die(1, "output file suffixes exhausted", .{});
+    }
+};
+
+// ── Output files ────────────────────────────────────────────────────────────
+
+const Piece = struct {
+    name: []const u8 = "",
+    fd: ?sys.fd_t = null,
+    pid: ?sys.pid_t = null,
+    /// The filter has stopped reading; what is meant for it is dropped.
+    deaf: bool = false,
+
+    fn write(f: *Piece, b: []const u8) void {
+        if (f.deaf or b.len == 0) return;
+        sys.writeAll(f.fd.?, b) catch |e| {
+            if (f.pid == null or e != error.EPIPE) core.dieErr(1, e, "{f}", .{core.qf(f.name)});
+            f.deaf = true;
+        };
+    }
+
+    fn close(f: *Piece) void {
+        if (f.fd) |fd| sys.closeChecked(fd) catch |e| core.dieErr(1, e, "{f}", .{core.qf(f.name)});
+        f.fd = null;
+        const pid = f.pid orelse return;
+        f.pid = null;
+        const w = sys.wait(pid, .{}, false) catch |e| core.dieErr(1, e, "waiting for child process", .{});
+        switch (w.?.exit) {
+            .exited => |c| if (c != 0) core.die(c, "with FILE={s}, exit {d} from command: {s}", .{ f.name, c, filter.? }),
+            .signaled => |s| if (s != proc.sig("PIPE"))
+                core.die(@truncate(@as(u32, 128) + s), "with FILE={s}, signal {s} from command: {s}", .{ f.name, proc.signalName(@intCast(s)) orelse "?", filter.? }),
+            else => {},
         }
     }
-    return buf[0..length];
-}
+};
 
-fn openOutputFile(prefix: []const u8, suffix: []const u8, additional_suffix: []const u8) c_int {
-    var path_buf: [4097]u8 = undefined;
-    const total_len = prefix.len + suffix.len + additional_suffix.len;
-    if (total_len >= path_buf.len) return -1;
-
-    @memcpy(path_buf[0..prefix.len], prefix);
-    @memcpy(path_buf[prefix.len .. prefix.len + suffix.len], suffix);
-    @memcpy(path_buf[prefix.len + suffix.len .. total_len], additional_suffix);
-    path_buf[total_len] = 0;
-
-    return openWriteCreateTrunc(@ptrCast(&path_buf));
-}
-
-// -n N: split into exactly N files by byte size. GNU always emits N files.
-// The remainder (S mod N) is distributed to the LEADING files: the first
-// `S mod N` files get `ceil(S/N)` bytes and the rest get `floor(S/N)` (verified
-// against GNU coreutils `split`: e.g. 21 bytes -n 4 => 6,5,5,5; 2000 -n 3 =>
-// 667,667,666). Empty files are produced when S < N. The input is read
-// sequentially (chunk boundaries are contiguous), so no seeking is required.
-fn splitByChunks(in_fd: c_int, prefix: []const u8, num_chunks: usize, total_size: usize, suffix_length: usize, numeric: bool, suffix_start: usize, additional_suffix: []const u8, verbose: bool) void {
-    var buf: [65536]u8 = undefined;
-    var suffix_buf: [MAX_SUFFIX_LEN]u8 = undefined;
-
-    const base = total_size / num_chunks;
-    const rem = total_size % num_chunks;
-
-    var i: usize = 0;
-    while (i < num_chunks) : (i += 1) {
-        var to_write: usize = base + @as(usize, if (i < rem) 1 else 0);
-
-        const suffix = makeSuffix(&suffix_buf, suffix_start + i, suffix_length, numeric);
-        const out_fd = openOutputFile(prefix, suffix, additional_suffix);
-        if (out_fd < 0) {
-            writeStderr("zsplit: cannot create output file\n", .{});
-            return;
-        }
-        if (verbose) {
-            writeStdout("creating file '{s}{s}{s}'\n", .{ prefix, suffix, additional_suffix });
-        }
-
-        while (to_write > 0) {
-            const want = @min(to_write, buf.len);
-            const n = c_read(in_fd, &buf, want);
-            if (n <= 0) break;
-            _ = writeFd(out_fd, buf[0..@intCast(n)]);
-            to_write -= @intCast(n);
-        }
-        _ = close(out_fd);
+fn openPiece(name: []const u8) sys.Error!Piece {
+    if (filter) |command| return startFilter(name, command);
+    if (verbose) {
+        core.out.print("creating file {f}\n", .{core.qa(name)});
+        core.out.flush();
     }
+    const fd = try sys.open(name, .{ .mode = .w, .create = true });
+    const st = sys.fstat(fd) catch |e| core.dieErr(1, e, "failed to stat {f}", .{core.qa(name)});
+    if (st.same(in_stat)) core.die(1, "{f} would overwrite input; aborting", .{core.qa(name)});
+    // Emptied only now, when it is known not to be the input.
+    sys.truncate(fd, 0) catch |e| if (st.isReg()) core.dieErr(1, e, "{f}: error truncating", .{core.qf(name)});
+    return .{ .name = name, .fd = fd };
 }
 
-fn splitByLines(allocator: std.mem.Allocator, in_fd: c_int, prefix: []const u8, lines_per_file: usize, suffix_length: usize, numeric: bool, suffix_start: usize, additional_suffix: []const u8, verbose: bool) void {
-    var buf: [65536]u8 = undefined;
-    var line_buf: std.ArrayListUnmanaged(u8) = .empty;
-    defer line_buf.deinit(allocator);
+fn startFilter(name: []const u8, command: []const u8) sys.Error!Piece {
+    if (verbose) {
+        core.out.print("executing with FILE={f}\n", .{core.qf(name)});
+        core.out.flush();
+    }
+    const shell = core.getenv("SHELL") orelse "/bin/sh";
+    const base = shell[if (std.mem.lastIndexOfScalar(u8, shell, '/')) |i| i + 1 else 0..];
+    const argv = core.arena.allocSentinel(?[*:0]const u8, 3, null) catch core.oom();
+    argv[0] = core.dupeZ(base);
+    argv[1] = "-c";
+    argv[2] = core.dupeZ(command);
+    var env: std.ArrayListUnmanaged(?[*:0]const u8) = .empty;
+    for (core.environ) |e| if (!std.mem.startsWith(u8, std.mem.span(e.?), "FILE=")) env.append(core.arena, e) catch core.oom();
+    env.append(core.arena, core.dupeZ(std.mem.concat(core.arena, u8, &.{ "FILE=", name }) catch core.oom())) catch core.oom();
+    const envp = env.toOwnedSliceSentinel(core.arena, null) catch core.oom();
 
-    var file_index: usize = suffix_start;
-    var lines_in_current: usize = 0;
-    var out_fd: c_int = -1;
-    var suffix_buf: [MAX_SUFFIX_LEN]u8 = undefined;
+    const p = sys.pipe() catch |e| core.dieErr(1, e, "failed to create pipe", .{});
+    core.out.flush();
+    const pid = sys.fork() catch |e| core.dieErr(1, e, "fork system call failed", .{});
+    if (pid == 0) {
+        sys.dup2(p[0], 0) catch |e| core.dieErr(1, e, "moving input pipe", .{});
+        sys.onSignal(proc.sig("PIPE"), .default) catch {};
+        const e = sys.execve(shell, argv.ptr, envp.ptr);
+        core.dieErr(1, e, "failed to run command: \"{s} -c {s}\"", .{ shell, command });
+    }
+    sys.close(p[0]);
+    return .{ .name = name, .fd = p[1], .pid = pid };
+}
 
+/// The files made one after another.
+const Series = struct {
+    now: Piece = .{},
+    made: u64 = 0,
+
+    fn start(s: *Series) void {
+        s.now.close();
+        s.made += 1;
+        const name = names.next();
+        s.now = openPiece(name) catch |e| core.dieErr(1, e, "{f}", .{core.qf(name)});
+    }
+
+    /// Make the files still missing, empty, so that old ones do not survive.
+    fn finish(s: *Series, n: u64) void {
+        if (!elide) while (s.made < n) s.start();
+        s.now.close();
+    }
+};
+
+fn readIn(fd: sys.fd_t) []const u8 {
+    return buf[0 .. sys.read(fd, &buf) catch |e| inputFailed(e)];
+}
+
+// ── Pieces of a given size ──────────────────────────────────────────────────
+
+fn byBytes(fd: sys.fd_t, n: u64) void {
+    var s: Series = .{};
+    var left: u64 = 0;
     while (true) {
-        const n = c_read(in_fd, &buf, buf.len);
-        if (n <= 0) break;
-
-        const data = buf[0..@intCast(n)];
-        for (data) |byte| {
-            line_buf.append(allocator, byte) catch continue;
-
-            if (byte == '\n') {
-                // Open new file if needed
-                if (out_fd < 0) {
-                    const suffix = makeSuffix(&suffix_buf, file_index, suffix_length, numeric);
-                    out_fd = openOutputFile(prefix, suffix, additional_suffix);
-                    if (out_fd < 0) {
-                        writeStderr("zsplit: cannot create output file\n", .{});
-                        return;
-                    }
-                    if (verbose) {
-                        writeStdout("creating file '{s}{s}{s}'\n", .{ prefix, suffix, additional_suffix });
-                    }
-                }
-
-                // Write line
-                _ = writeFd(out_fd, line_buf.items);
-                line_buf.clearRetainingCapacity();
-                lines_in_current += 1;
-
-                // Check if we need a new file
-                if (lines_in_current >= lines_per_file) {
-                    _ = close(out_fd);
-                    out_fd = -1;
-                    file_index += 1;
-                    lines_in_current = 0;
-                }
+        var data = readIn(fd);
+        if (data.len == 0) break;
+        while (data.len > 0) {
+            if (left == 0) {
+                s.start();
+                left = n;
             }
+            const k: usize = @intCast(@min(left, data.len));
+            s.now.write(data[0..k]);
+            data = data[k..];
+            left -= k;
         }
     }
-
-    // Write remaining data
-    if (line_buf.items.len > 0) {
-        if (out_fd < 0) {
-            const suffix = makeSuffix(&suffix_buf, file_index, suffix_length, numeric);
-            out_fd = openOutputFile(prefix, suffix, additional_suffix);
-            if (verbose and out_fd >= 0) {
-                writeStdout("creating file '{s}{s}{s}'\n", .{ prefix, suffix, additional_suffix });
-            }
-        }
-        if (out_fd >= 0) {
-            _ = writeFd(out_fd, line_buf.items);
-        }
-    }
-
-    if (out_fd >= 0) {
-        _ = close(out_fd);
-    }
+    s.now.close();
 }
 
-fn splitByBytes(in_fd: c_int, prefix: []const u8, bytes_per_file: usize, suffix_length: usize, numeric: bool, suffix_start: usize, additional_suffix: []const u8, verbose: bool) void {
-    var buf: [65536]u8 = undefined;
-    var file_index: usize = suffix_start;
-    var bytes_in_current: usize = 0;
-    var out_fd: c_int = -1;
-    var suffix_buf: [MAX_SUFFIX_LEN]u8 = undefined;
-
+fn byLines(fd: sys.fd_t, n: u64) void {
+    var s: Series = .{};
+    var left: u64 = 0;
     while (true) {
-        const n = c_read(in_fd, &buf, buf.len);
-        if (n <= 0) break;
-
-        const data = buf[0..@intCast(n)];
-        var offset: usize = 0;
-
-        while (offset < data.len) {
-            // Open new file if needed
-            if (out_fd < 0) {
-                const suffix = makeSuffix(&suffix_buf, file_index, suffix_length, numeric);
-                out_fd = openOutputFile(prefix, suffix, additional_suffix);
-                if (out_fd < 0) {
-                    writeStderr("zsplit: cannot create output file\n", .{});
-                    return;
-                }
-                if (verbose) {
-                    writeStdout("creating file '{s}{s}{s}'\n", .{ prefix, suffix, additional_suffix });
-                }
-                bytes_in_current = 0;
+        var data = readIn(fd);
+        if (data.len == 0) break;
+        var have: u64 = text.count(data, eol);
+        while (data.len > 0) {
+            if (left == 0) {
+                s.start();
+                left = n;
             }
+            const full = have >= left;
+            const k = if (full) text.afterNth(data, eol, @intCast(left)) else data.len;
+            s.now.write(data[0..k]);
+            data = data[k..];
+            const lines = if (full) left else have;
+            left -= lines;
+            have -= lines;
+        }
+    }
+    s.now.close();
+}
 
-            // Calculate how much to write
-            const remaining_in_file = bytes_per_file - bytes_in_current;
-            const remaining_in_buf = data.len - offset;
-            const to_write = @min(remaining_in_file, remaining_in_buf);
-
-            // Write chunk
-            _ = writeFd(out_fd, data[offset .. offset + to_write]);
-            offset += to_write;
-            bytes_in_current += to_write;
-
-            // Check if we need a new file
-            if (bytes_in_current >= bytes_per_file) {
-                _ = close(out_fd);
-                out_fd = -1;
-                file_index += 1;
+/// Whole lines while they fit in `n` bytes; a line longer than that is broken up.
+fn byLineBytes(fd: sys.fd_t, n: u64) void {
+    var s: Series = .{};
+    var held: std.ArrayListUnmanaged(u8) = .empty; // start of a line that may not fit
+    var used: u64 = 0; // bytes written to this file
+    var whole_line = false; // this file has a line end
+    while (true) {
+        var data = readIn(fd);
+        if (data.len == 0) break;
+        while (data.len > 0) {
+            const room = n - used - held.items.len;
+            const part = data[0..@intCast(@min(room, data.len))];
+            data = data[part.len..];
+            const end = if (std.mem.lastIndexOfScalar(u8, part, eol)) |i| i + 1 else 0;
+            // Without a line end in this file there is nothing to keep together.
+            const k = if (end > 0) end else if (whole_line) 0 else part.len;
+            if (k > 0 or (held.items.len > 0 and !whole_line)) {
+                if (used == 0) s.start();
+                s.now.write(held.items);
+                s.now.write(part[0..k]);
+                used += held.items.len + k;
+                held.clearRetainingCapacity();
+                whole_line = whole_line or end > 0;
+            }
+            held.appendSlice(core.arena, part[k..]) catch core.oom();
+            if (part.len == room) {
+                used = 0;
+                whole_line = false;
+                // What was held back starts the next file, and fits in it.
             }
         }
     }
+    if (held.items.len > 0) {
+        if (used == 0) s.start();
+        s.now.write(held.items);
+    }
+    s.now.close();
+}
 
-    if (out_fd >= 0) {
-        _ = close(out_fd);
+// ── A given number of pieces ────────────────────────────────────────────────
+
+const Chunks = struct {
+    size: u64,
+    n: u64,
+
+    /// Where chunk `k` ends, counted from 1; the first ones take the remainder.
+    fn end(c: Chunks, k: u64) u64 {
+        return k * (c.size / c.n) + @min(k, c.size % c.n);
+    }
+};
+
+const Sized = struct { fd: sys.fd_t, start: u64, size: u64 };
+
+/// Find how much there is to read. Input that cannot tell is copied to a file.
+fn sized(fd: sys.fd_t) Sized {
+    if (in_stat.isReg()) if (sys.seek(fd, 0, .cur)) |at| {
+        // A small size may be that of a file the kernel makes up while it is read.
+        if (in_stat.size > 4096) return .{ .fd = fd, .start = at, .size = in_stat.size -| at };
+    } else |_| {};
+    if (in_stat.isDevice()) if (sys.seek(fd, 0, .end)) |end| {
+        if (end == 0) core.die(1, "{f}: cannot determine file size", .{core.qf(in_name)});
+        _ = sys.seek(fd, 0, .set) catch |e| inputFailed(e);
+        return .{ .fd = fd, .start = 0, .size = end };
+    } else |_| {};
+    if (in_stat.isDir()) core.dieErr(1, error.EISDIR, "{f}: cannot determine file size", .{core.qf(in_name)});
+    const t = text.tempFile() catch |e| core.dieErr(1, e, "cannot create temporary file", .{});
+    var size: u64 = 0;
+    while (true) {
+        const data = readIn(fd);
+        if (data.len == 0) break;
+        sys.writeAll(t, data) catch |e| core.dieErr(1, e, "temporary file", .{});
+        size += data.len;
+    }
+    _ = sys.seek(t, 0, .set) catch |e| core.dieErr(1, e, "temporary file", .{});
+    return .{ .fd = t, .start = 0, .size = size };
+}
+
+fn chunkBytes(fd: sys.fd_t, c: Chunks) void {
+    var s: Series = .{};
+    var at: u64 = 0;
+    while (true) {
+        var data = readIn(fd);
+        if (data.len == 0) break;
+        while (data.len > 0) {
+            if (s.made == 0 or (at == c.end(s.made) and s.made < c.n)) s.start();
+            // The last file also takes what was added to the input meanwhile.
+            const left = if (s.made == c.n) data.len else c.end(s.made) - at;
+            const k: usize = @intCast(@min(left, data.len));
+            s.now.write(data[0..k]);
+            data = data[k..];
+            at += k;
+        }
+    }
+    s.finish(c.n);
+}
+
+/// A line belongs to the chunk its first byte is in, so a long line can leave
+/// the chunks after it empty.
+fn chunkLines(fd: sys.fd_t, c: Chunks) void {
+    var s: Series = .{};
+    var at: u64 = 0;
+    var k: u64 = 1; // the chunk being filled
+    var fresh = true; // nothing written to it yet
+    while (true) {
+        var data = readIn(fd);
+        if (data.len == 0) break;
+        while (data.len > 0) {
+            if (fresh) {
+                // Skip chunks that ended inside the line before.
+                while (k < c.n and c.end(k) <= at) : (k += 1) if (!elide) s.start();
+                s.start();
+                fresh = false;
+            }
+            // This chunk goes on to the first line end at or after its last byte.
+            const look = if (k == c.n) data.len else (c.end(k) - 1) -| at;
+            const nl = if (look < data.len) std.mem.indexOfScalarPos(u8, data, @intCast(look), eol) else null;
+            const len = if (nl) |i| i + 1 else data.len;
+            s.now.write(data[0..len]);
+            data = data[len..];
+            at += len;
+            if (nl != null and k < c.n) {
+                k += 1;
+                fresh = true;
+            }
+        }
+    }
+    s.finish(c.n);
+}
+
+fn seekIn(in: Sized, at: u64) void {
+    _ = sys.seek(in.fd, @intCast(in.start + at), .set) catch |e| inputFailed(e);
+}
+
+fn show(data: []const u8) void {
+    core.out.write(data);
+    if (core.out.failed()) core.exit(1);
+}
+
+fn oneChunkBytes(in: Sized, c: Chunks, k: u64) void {
+    const start = c.end(k - 1);
+    seekIn(in, start);
+    var left = if (k == c.n) max else c.end(k) - start;
+    while (left > 0) {
+        const data = readIn(in.fd);
+        if (data.len == 0) return;
+        const n: usize = @intCast(@min(left, data.len));
+        show(data[0..n]);
+        left -= n;
     }
 }
 
-fn writeLineByteChunk(data: []const u8, out_fd_ptr: *c_int, bytes_in_current_ptr: *usize, file_index_ptr: *usize, max_bytes: usize, prefix: []const u8, suffix_length: usize, numeric: bool, additional_suffix: []const u8, verbose: bool) void {
-    var suffix_buf: [MAX_SUFFIX_LEN]u8 = undefined;
-    var remaining = data;
+fn oneChunkLines(in: Sized, c: Chunks, k: u64) void {
+    var at: u64 = 0;
+    var inside = k == 1;
+    if (k > 1) {
+        // Start with the line after the one that has the last byte of the chunk before.
+        at = c.end(k - 1) -| 1;
+        seekIn(in, at);
+        if (c.size == 0) inside = true;
+    }
+    const last = if (k == c.n) max else c.end(k);
+    while (true) {
+        var data = readIn(in.fd);
+        if (data.len == 0) return;
+        if (!inside) {
+            const i = std.mem.indexOfScalar(u8, data, eol) orelse {
+                at += data.len;
+                continue;
+            };
+            inside = true;
+            at += i + 1;
+            data = data[i + 1 ..];
+        }
+        if (at >= last) return;
+        const look = last - 1 - at;
+        const nl = if (look < data.len) std.mem.indexOfScalarPos(u8, data, @intCast(look), eol) else null;
+        show(data[0..if (nl) |i| i + 1 else data.len]);
+        if (nl != null) return;
+        at += data.len;
+        // A line that has passed the end is still finished.
+        if (at >= last) return finishLine(in.fd);
+    }
+}
 
-    while (remaining.len > 0) {
-        // Open new file if needed
-        if (out_fd_ptr.* < 0) {
-            const suffix = makeSuffix(&suffix_buf, file_index_ptr.*, suffix_length, numeric);
-            out_fd_ptr.* = openOutputFile(prefix, suffix, additional_suffix);
-            if (out_fd_ptr.* < 0) {
-                writeStderr("zsplit: cannot create output file\n", .{});
+fn finishLine(fd: sys.fd_t) void {
+    while (true) {
+        const data = readIn(fd);
+        if (data.len == 0) return;
+        const nl = std.mem.indexOfScalar(u8, data, eol);
+        show(data[0..if (nl) |i| i + 1 else data.len]);
+        if (nl != null) return;
+    }
+}
+
+// ── Lines dealt out in turn ─────────────────────────────────────────────────
+
+/// One of many files written at the same time. Its descriptor may be closed for
+/// a while when the system allows no more of them.
+const Hand = struct {
+    piece: Piece = .{},
+    made: bool = false,
+    pending: std.ArrayListUnmanaged(u8) = .empty,
+
+    const enough = 16384;
+};
+
+const Deal = struct {
+    hands: []Hand,
+    /// Next file to close when descriptors run out.
+    victim: usize = 0,
+
+    fn open(d: *Deal, h: *Hand) void {
+        if (h.piece.fd != null) return;
+        while (true) {
+            const r = if (h.made)
+                sys.open(h.piece.name, .{ .mode = .w, .append = true })
+            else if (openPiece(h.piece.name)) |f| {
+                h.piece = f;
+                h.made = true;
                 return;
+            } else |e| @as(sys.Error!sys.fd_t, e);
+            if (r) |fd| {
+                h.piece.fd = fd;
+                return;
+            } else |e| {
+                if ((e != error.EMFILE and e != error.ENFILE) or filter != null or !d.closeOne())
+                    core.dieErr(1, e, "{f}", .{core.qf(h.piece.name)});
             }
-            if (verbose) {
-                writeStdout("creating file '{s}{s}{s}'\n", .{ prefix, suffix, additional_suffix });
-            }
-            bytes_in_current_ptr.* = 0;
-        }
-
-        const space_left = max_bytes - bytes_in_current_ptr.*;
-        const to_write = @min(remaining.len, space_left);
-
-        _ = writeFd(out_fd_ptr.*, remaining[0..to_write]);
-        bytes_in_current_ptr.* += to_write;
-        remaining = remaining[to_write..];
-
-        if (bytes_in_current_ptr.* >= max_bytes) {
-            _ = close(out_fd_ptr.*);
-            out_fd_ptr.* = -1;
-            file_index_ptr.* += 1;
-            bytes_in_current_ptr.* = 0;
         }
     }
-}
 
-fn splitByLineBytes(allocator: std.mem.Allocator, in_fd: c_int, prefix: []const u8, max_bytes: usize, suffix_length: usize, numeric: bool, suffix_start: usize, additional_suffix: []const u8, elide_empty: bool, verbose: bool) void {
-    _ = elide_empty; // line_bytes mode never produces empty files naturally
-    var buf: [65536]u8 = undefined;
-    var line_buf: std.ArrayListUnmanaged(u8) = .empty;
-    defer line_buf.deinit(allocator);
+    fn closeOne(d: *Deal) bool {
+        for (0..d.hands.len) |_| {
+            const h = &d.hands[d.victim];
+            d.victim = (d.victim + 1) % d.hands.len;
+            if (h.piece.fd != null) {
+                h.piece.close();
+                return true;
+            }
+        }
+        return false;
+    }
 
-    var file_index: usize = suffix_start;
-    var bytes_in_current: usize = 0;
-    var out_fd: c_int = -1;
-    var suffix_buf: [MAX_SUFFIX_LEN]u8 = undefined;
+    fn send(d: *Deal, h: *Hand) void {
+        if (h.pending.items.len == 0) return;
+        d.open(h);
+        h.piece.write(h.pending.items);
+        h.pending.clearRetainingCapacity();
+    }
 
+    fn add(d: *Deal, h: *Hand, data: []const u8) void {
+        if (h.piece.deaf) return;
+        if (h.pending.items.len + data.len > Hand.enough) {
+            d.send(h);
+            if (data.len > Hand.enough) {
+                d.open(h);
+                return h.piece.write(data);
+            }
+        }
+        h.pending.appendSlice(core.arena, data) catch core.oom();
+        if (unbuffered) d.send(h);
+    }
+
+    fn allDeaf(d: *const Deal) bool {
+        for (d.hands) |h| if (!h.piece.deaf) return false;
+        return true;
+    }
+};
+
+fn robin(fd: sys.fd_t, n: u64) void {
+    if (n > 1 << 32) core.oom();
+    var d: Deal = .{ .hands = core.alloc(Hand, @intCast(n)) };
+    for (d.hands) |*h| h.* = .{ .piece = .{ .name = names.next() } };
+    var i: usize = 0;
     while (true) {
-        const n = c_read(in_fd, &buf, buf.len);
-        if (n <= 0) break;
+        var data = readIn(fd);
+        if (data.len == 0) break;
+        while (data.len > 0) {
+            const nl = std.mem.indexOfScalar(u8, data, eol);
+            const len = if (nl) |k| k + 1 else data.len;
+            d.add(&d.hands[i], data[0..len]);
+            data = data[len..];
+            if (nl != null) i = (i + 1) % d.hands.len;
+        }
+        if (filter != null and d.allDeaf()) break;
+    }
+    for (d.hands) |*h| {
+        d.send(h);
+        if (!h.made and !elide) d.open(h);
+        h.piece.close();
+    }
+}
 
-        const data = buf[0..@intCast(n)];
-        for (data) |byte| {
-            line_buf.append(allocator, byte) catch continue;
-
-            if (byte == '\n') {
-                const line_data = line_buf.items;
-                const line_len = line_data.len;
-
-                if (line_len <= max_bytes) {
-                    // Line fits within max_bytes
-                    // Check if adding this line would exceed the limit in current file
-                    if (out_fd >= 0 and bytes_in_current > 0 and bytes_in_current + line_len > max_bytes) {
-                        // Close current file, start new one
-                        _ = close(out_fd);
-                        out_fd = -1;
-                        file_index += 1;
-                        bytes_in_current = 0;
-                    }
-
-                    // Open new file if needed
-                    if (out_fd < 0) {
-                        const suffix = makeSuffix(&suffix_buf, file_index, suffix_length, numeric);
-                        out_fd = openOutputFile(prefix, suffix, additional_suffix);
-                        if (out_fd < 0) {
-                            writeStderr("zsplit: cannot create output file\n", .{});
-                            return;
-                        }
-                        if (verbose) {
-                            writeStdout("creating file '{s}{s}{s}'\n", .{ prefix, suffix, additional_suffix });
-                        }
-                        bytes_in_current = 0;
-                    }
-
-                    // Write the line
-                    _ = writeFd(out_fd, line_data);
-                    bytes_in_current += line_len;
-
-                    // If this fills the file exactly, close it
-                    if (bytes_in_current >= max_bytes) {
-                        _ = close(out_fd);
-                        out_fd = -1;
-                        file_index += 1;
-                        bytes_in_current = 0;
-                    }
-                } else {
-                    // Line exceeds max_bytes - close current file first, then split at byte boundaries
-                    if (out_fd >= 0) {
-                        _ = close(out_fd);
-                        out_fd = -1;
-                        file_index += 1;
-                        bytes_in_current = 0;
-                    }
-                    writeLineByteChunk(line_data, &out_fd, &bytes_in_current, &file_index, max_bytes, prefix, suffix_length, numeric, additional_suffix, verbose);
-                }
-
-                line_buf.clearRetainingCapacity();
+fn oneRobin(fd: sys.fd_t, k: u64, n: u64) void {
+    var i: u64 = 1;
+    while (true) {
+        if (core.out.failed()) return;
+        var data = readIn(fd);
+        if (data.len == 0) return;
+        while (data.len > 0) {
+            const nl = std.mem.indexOfScalar(u8, data, eol);
+            const len = if (nl) |x| x + 1 else data.len;
+            if (i == k) {
+                show(data[0..len]);
+                if (unbuffered) core.out.flush();
             }
+            data = data[len..];
+            if (nl != null) i = if (i == n) 1 else i + 1;
         }
     }
-
-    // Write remaining data (incomplete line)
-    if (line_buf.items.len > 0) {
-        const line_data = line_buf.items;
-        const line_len = line_data.len;
-
-        if (line_len <= max_bytes) {
-            if (out_fd >= 0 and bytes_in_current > 0 and bytes_in_current + line_len > max_bytes) {
-                _ = close(out_fd);
-                out_fd = -1;
-                file_index += 1;
-                bytes_in_current = 0;
-            }
-
-            if (out_fd < 0) {
-                const suffix = makeSuffix(&suffix_buf, file_index, suffix_length, numeric);
-                out_fd = openOutputFile(prefix, suffix, additional_suffix);
-                if (verbose and out_fd >= 0) {
-                    writeStdout("creating file '{s}{s}{s}'\n", .{ prefix, suffix, additional_suffix });
-                }
-            }
-            if (out_fd >= 0) {
-                _ = writeFd(out_fd, line_data);
-            }
-        } else {
-            writeLineByteChunk(line_data, &out_fd, &bytes_in_current, &file_index, max_bytes, prefix, suffix_length, numeric, additional_suffix, verbose);
-        }
-    }
-
-    if (out_fd >= 0) {
-        _ = close(out_fd);
-    }
-}
-
-fn printHelp() void {
-    writeStdout(
-        \\Usage: zsplit [OPTION]... [FILE [PREFIX]]
-        \\Output pieces of FILE to PREFIXaa, PREFIXab, ...
-        \\Default size is 1000 lines, default PREFIX is 'x'.
-        \\
-        \\With no FILE, or when FILE is -, read standard input.
-        \\
-        \\Options:
-        \\  -a, --suffix-length=N     use suffixes of length N (default 2)
-        \\      --additional-suffix=S append S to output file names
-        \\  -b, --bytes=SIZE          put SIZE bytes per output file
-        \\  -C, --line-bytes=SIZE     put at most SIZE bytes of lines per output file
-        \\  -d, --numeric-suffixes    use numeric suffixes instead of alphabetic
-        \\  -e, --elide-empty-files   do not generate empty output files with '-n'
-        \\  -l, --lines=NUMBER        put NUMBER lines per output file
-        \\  -n, --number=CHUNKS       split into CHUNKS output files
-        \\      --verbose             print a diagnostic for each output file
-        \\      --help                display this help and exit
-        \\      --version             output version information and exit
-        \\
-        \\SIZE may have a suffix: K (1024), M (1024^2), G (1024^3).
-        \\
-        \\Examples:
-        \\  zsplit file.txt                           Split into 1000-line pieces
-        \\  zsplit -l 100 file.txt                    Split into 100-line pieces
-        \\  zsplit -b 1M file.bin                     Split into 1MB pieces
-        \\  zsplit -n 5 file.txt                      Split into 5 equal pieces
-        \\  zsplit -d file.txt part_                  Output: part_00, part_01, ...
-        \\  zsplit --additional-suffix=.txt file.txt  Output: xaa.txt, xab.txt, ...
-        \\
-    , .{});
-}
-
-// ---------------------------------------------------------------------------
-// In-process unit tests for the pure helpers. Expected values are anchored to
-// documented GNU coreutils / POSIX `split` behavior (not roundtrips):
-//   - suffix format: default alphabetic "aa","ab",...,"az","ba",... and
-//     `-d` numeric "00","01",...  (POSIX split; GNU `info coreutils 'split'`).
-//   - suffix exhaustion: GNU errors "output file suffixes exhausted" exactly
-//     when the index no longer fits `length` digits of the radix (26 / 10).
-//   - SIZE suffixes: K=1024, M=1024^2, G=1024^3 (GNU split `SIZE` multipliers).
-// The full black-box parity anchor (diff vs the real `gsplit` binary) lives in
-// src/gnu_parity_test.sh, wired into `zig build test`.
-// ---------------------------------------------------------------------------
-const testing = std.testing;
-
-test "generateSuffix: alphabetic sequence matches GNU default" {
-    var buf: [8]u8 = undefined;
-    try testing.expectEqualStrings("aa", generateSuffix(&buf, 0, 2, false));
-    try testing.expectEqualStrings("ab", generateSuffix(&buf, 1, 2, false));
-    try testing.expectEqualStrings("az", generateSuffix(&buf, 25, 2, false));
-    try testing.expectEqualStrings("ba", generateSuffix(&buf, 26, 2, false));
-    try testing.expectEqualStrings("zz", generateSuffix(&buf, 26 * 26 - 1, 2, false));
-    try testing.expectEqualStrings("a", generateSuffix(&buf, 0, 1, false));
-    try testing.expectEqualStrings("aaa", generateSuffix(&buf, 0, 3, false));
-}
-
-test "generateSuffix: numeric sequence matches GNU -d" {
-    var buf: [8]u8 = undefined;
-    try testing.expectEqualStrings("00", generateSuffix(&buf, 0, 2, true));
-    try testing.expectEqualStrings("05", generateSuffix(&buf, 5, 2, true));
-    try testing.expectEqualStrings("42", generateSuffix(&buf, 42, 2, true));
-    try testing.expectEqualStrings("99", generateSuffix(&buf, 99, 2, true));
-    try testing.expectEqualStrings("003", generateSuffix(&buf, 3, 3, true));
-}
-
-test "suffixExhausted: boundary matches GNU 'suffixes exhausted' error" {
-    // length-1 alphabetic holds indices 0..25; index 26 is exhausted.
-    try testing.expect(!suffixExhausted(25, 1, false));
-    try testing.expect(suffixExhausted(26, 1, false));
-    // length-1 numeric holds 0..9; index 10 is exhausted.
-    try testing.expect(!suffixExhausted(9, 1, true));
-    try testing.expect(suffixExhausted(10, 1, true));
-    // length-2 alphabetic holds 0..675; index 676 is exhausted.
-    try testing.expect(!suffixExhausted(675, 2, false));
-    try testing.expect(suffixExhausted(676, 2, false));
-}
-
-test "parseSize: GNU SIZE multipliers" {
-    try testing.expectEqual(@as(?usize, 10), parseSize("10"));
-    try testing.expectEqual(@as(?usize, 1024), parseSize("1K"));
-    try testing.expectEqual(@as(?usize, 2 * 1024), parseSize("2k"));
-    try testing.expectEqual(@as(?usize, 1024 * 1024), parseSize("1M"));
-    try testing.expectEqual(@as(?usize, 3 * 1024 * 1024 * 1024), parseSize("3G"));
-    try testing.expectEqual(@as(?usize, null), parseSize(""));
-    try testing.expectEqual(@as(?usize, null), parseSize("abc"));
 }

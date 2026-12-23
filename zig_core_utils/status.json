@@ -2,8 +2,8 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 22,
-  "text": 24,
+  "converted": 23,
+  "text": 23,
   "pattern": 15,
   "files": 25,
   "system": 37,
@@ -730,10 +730,10 @@
    "tests_macos": "17/17 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 48,
-     "pass": 32,
-     "stderr_only": 11,
-     "fail": 5,
+     "cases": 147,
+     "pass": 147,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -1476,10 +1476,10 @@
    "tests_macos": "14/14 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 45,
-     "pass": 34,
-     "stderr_only": 2,
-     "fail": 9,
+     "cases": 144,
+     "pass": 143,
+     "stderr_only": 1,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -3173,26 +3173,34 @@
    "tool": "zsplit",
    "builds": {
     "macos": true,
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "4/4 tests passed",
+   "tests_macos": "1/1 tests passed",
    "parity": {
     "x86_64": {
-     "status": "not built"
+     "cases": 197,
+     "pass": 193,
+     "stderr_only": 2,
+     "fail": 2,
+     "unrepeatable": 0,
+     "status": "run"
     },
     "aarch64": {
      "status": "not built"
     }
    },
-   "converted": false,
-   "group": "text",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "--hex-suffixes=FROM counts in hexadecimal; GNU 9.7 does not, and overwrites pieces it has just written (deliberate)",
+    "-n on endless input that cannot be sized is refused for devices and fills $TMPDIR for pipes, as GNU does"
+   ]
   },
   {
    "tool": "zsss",
@@ -3553,10 +3561,10 @@
    "tests_macos": "15/15 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 20,
-     "pass": 11,
-     "stderr_only": 7,
-     "fail": 2,
+     "cases": 61,
+     "pass": 58,
+     "stderr_only": 2,
+     "fail": 1,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -3728,10 +3736,10 @@
    "tests_macos": "1/1 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 46,
-     "pass": 33,
-     "stderr_only": 8,
-     "fail": 5,
+     "cases": 163,
+     "pass": 163,
+     "stderr_only": 0,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
@@ -4008,10 +4016,10 @@
    "tests_macos": "5/5 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 40,
-     "pass": 30,
-     "stderr_only": 6,
-     "fail": 4,
+     "cases": 132,
+     "pass": 130,
+     "stderr_only": 2,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run"
     },
