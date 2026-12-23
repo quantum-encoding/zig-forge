@@ -9,7 +9,8 @@
 //!     `new-window`, `focus <pane>` — the wezterm-cli model.
 //!   - `zterm server` — a HEADLESS pane pool (this file), for agents that need
 //!     invisible shells. It is also a baton RUNNER (see "Runner door" below).
-//!   Newest binder wins the default path; $ZTERM_SOCKET targets a specific one.
+//!   Neither takes a path another zterm still answers on; $ZTERM_SOCKET names
+//!   the path to use.
 //!
 //! Persistent sessions (the tmux detach guarantee): the SERVER owns the
 //! shells; `zterm attach <pane>` is a disposable raw window onto one. Close
@@ -809,48 +810,8 @@ const TEXT_READ_LIMIT_NS: u64 = 1 * std.time.ns_per_s;
 const AFTER_SUBMIT_NS: u64 = 500 * std.time.ns_per_ms;
 
 /// A bound socket. `ident` is the (dev, inode) of the path as bound, so
-/// shutdown can tell whether the path is still OURS: the control path is
-/// newest-binder-wins by design, and an older server exiting must not unlink
-/// the socket a newer one has since bound there — that leaves the newer
-/// server running and unreachable.
-const Listener = struct { fd: sys.fd_t, path: [:0]u8, kind: enum { control, runner }, ident: ?PathIdent };
-
-const PathIdent = struct { dev: u64, ino: u64 };
-
-fn pathIdent(path: [*:0]const u8) ?PathIdent {
-    // Windows: no identity is taken, so shutdown leaves its socket files in
-    // place (`unlinkIfOurs` needs one). The next server replaces a stale file
-    // before it binds, and a connect — what baton and clients test — fails on
-    // one, so a leftover file is never mistaken for a live door.
-    if (sys.is_windows) return null;
-    // Zig 0.16 declares no std.c.fstatat for Linux (it routes through
-    // statx); Darwin and the BSDs get the right $INODE64 symbol from std.c.
-    if (comptime is_linux) {
-        var stx: std.os.linux.Statx = undefined;
-        if (c.statx(c.AT.FDCWD, path, c.AT.SYMLINK_NOFOLLOW, .{ .INO = true }, &stx) != 0) return null;
-        return .{ .dev = (@as(u64, stx.dev_major) << 32) | stx.dev_minor, .ino = stx.ino };
-    }
-    var st: c.Stat = undefined;
-    if (c.fstatat(c.AT.FDCWD, path, &st, c.AT.SYMLINK_NOFOLLOW) != 0) return null;
-    // dev_t is signed on Darwin/BSD: reinterpret, never @intCast — it is an
-    // identity key, not a number (same rule as zdedupe/src/pstat.zig).
-    return .{ .dev = @bitCast(@as(i64, st.dev)), .ino = @intCast(st.ino) };
-}
-
-/// Unlink `l.path` only while it still names the socket `l` bound. The check
-/// and the unlink are two steps, so a successor binding in between can still
-/// lose its path; that window is microseconds wide, where the old behaviour
-/// lost it every time an older server exited.
-fn unlinkIfOurs(l: Listener) void {
-    if (sys.is_windows) return; // see pathIdent
-    const mine = l.ident orelse return;
-    const now = pathIdent(l.path.ptr) orelse return;
-    if (now.dev != mine.dev or now.ino != mine.ino) return;
-    if (c.unlink(l.path.ptr) != 0) {
-        // Say so: a door left on disk makes the NEXT server's bind fail.
-        std.debug.print("zterm server: could not remove {s} ({s}); the next server cannot bind it until it is removed\n", .{ l.path, @tagName(posix.errno(-1)) });
-    }
-}
+/// shutdown can tell whether the path is still OURS (`ctl.unlinkIfOurs`).
+const Listener = struct { fd: sys.fd_t, path: [:0]u8, kind: enum { control, runner }, ident: ?ctl.PathIdent };
 
 pub const ServerOptions = struct {
     /// false = never bind a runner door (`--no-runner`).
@@ -918,7 +879,7 @@ const Server = struct {
         // callers keep probing.
         for (self.listeners.items) |l| {
             pclose(l.fd);
-            unlinkIfOurs(l);
+            ctl.unlinkIfOurs(l.path, l.ident);
         }
         for (self.submits.items) |*s| self.finishSubmit(s, false, "zterm server is shutting down");
         self.submits.deinit(self.alloc);
@@ -938,6 +899,10 @@ const Server = struct {
     // ── listeners ────────────────────────────────────────────────────────────────────────────────────
 
     fn listenOn(self: *Server, path: [:0]u8, kind: @FieldType(Listener, "kind")) !void {
+        if (ctl.socketIsLive(path)) {
+            std.debug.print("zterm server: another zterm already answers at {s}; stop it, or name another path in $ZTERM_SOCKET\n", .{path});
+            return error.SocketInUse;
+        }
         if (sys.is_windows) {
             // Winsock AF_UNIX. The socket file takes its directory's ACL, and
             // every path zterm binds (%TEMP%, the fleet home) is the user's own.
@@ -973,28 +938,12 @@ const Server = struct {
         // spawn shells and type into them.
         _ = c.chmod(path.ptr, 0o600);
         if (c.listen(lfd, listen_backlog) < 0) return error.ListenFailed;
-        try self.listeners.append(self.alloc, .{ .fd = lfd, .path = path, .kind = kind, .ident = pathIdent(path.ptr) });
+        try self.listeners.append(self.alloc, .{ .fd = lfd, .path = path, .kind = kind, .ident = ctl.pathIdent(path.ptr) });
     }
 
-    /// Is a server already answering at `path`? A connect is the whole test —
-    /// the listener dies with its process, so this cannot be stale.
-    fn socketIsLive(path: []const u8) bool {
-        if (sys.is_windows) {
-            const fd = sys.unixConnect(path) catch return false;
-            pclose(fd);
-            return true;
-        }
-        var addr = ctl.fillAddr(path) catch return false;
-        const fd = pty.cloexecUnderLock(c.socket, .{ c.AF.UNIX, c.SOCK.STREAM, @as(c_uint, 0) });
-        if (fd < 0) return false;
-        defer pclose(fd);
-        return c.connect(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.un)) == 0;
-    }
-
-    /// Bind the runner door, unless another zterm already holds it. Unlike the
-    /// control socket (newest binder wins, by design), stealing a LIVE runner
-    /// door would make every session of the older server invisible to baton
-    /// while it keeps running them — a silent loss of addressability.
+    /// Bind the runner door, unless another zterm already holds it: that one
+    /// goes on running its sessions, and taking its door would hide them from
+    /// baton. This server serves without a runner door then.
     fn bindRunnerDoor(self: *Server, opts: ServerOptions) !void {
         if (!opts.runner) return;
         const home = homeDir();
@@ -1021,7 +970,7 @@ const Server = struct {
                 _ = c.mkdir(@ptrCast(&db), 0o700);
             }
         }
-        if (socketIsLive(path)) {
+        if (ctl.socketIsLive(path)) {
             std.debug.print("zterm server: another runner already answers at {s} — not taking the runner door\n", .{path});
             self.alloc.free(path);
             return;

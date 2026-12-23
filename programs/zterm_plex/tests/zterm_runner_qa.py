@@ -258,13 +258,26 @@ try:
         check("no $SHELL → the passwd login shell", wait_for(lambda: got_fg() == login_shell, 10), f"{got_fg()} vs {login_shell}")
     finally:
         ns.terminate(); ns.wait(timeout=10)
-    # ── an OLDER server exiting must not unlink the control socket a NEWER
-    # server has since bound there (newest binder wins by design). Before the
-    # fix the old server's shutdown deleted it and the new one ran on,
-    # unreachable.
+    # ── one control socket, one zterm. A path that still answers is never
+    # taken, a stale one is, and only the zterm that bound a path removes it.
     alt = f"{base}/c3.sock"; alt_env = dict(env, ZTERM_SOCKET=alt)
     old = subprocess.Popen([Z, "server", "--no-runner"], env=alt_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     wait_for(lambda: os.path.exists(alt), 10)
+    def pid_at(p): return [r["pid"] for r in json.loads(req(p, {"cmd": "list"}))]
+    before = pid_at(alt)
+    second = subprocess.Popen([Z, "server", "--no-runner"], env=alt_env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try: said = second.communicate(timeout=10)[1]
+    except subprocess.TimeoutExpired: second.kill(); said = "it kept running: " + second.communicate()[1]
+    check("a second server refuses a control socket that still answers", second.returncode != 0 and alt in said and "already answers" in said, said[-300:])
+    check("…and the first one keeps it", pid_at(alt) == before)
+    # The visible multiplexer, run in a pane, inherits the server's path.
+    J(alt, {"cmd": "send", "pane": 1, "text": f"{Z}; echo mux-ended", "enter": True})
+    inner = lambda: "0:" in req(alt, {"cmd": "capture", "pane": 1}).strip().splitlines()[-1]
+    check("`zterm` in a pane runs, and the server still answers on its own path", wait_for(inner, 10) and pid_at(alt) == before, req(alt, {"cmd": "capture", "pane": 1}))
+    J(alt, {"cmd": "send", "pane": 1, "text": "\x02d"})
+    wait_for(lambda: "mux-ended" in req(alt, {"cmd": "capture", "pane": 1}), 10)
+    check("…also after that `zterm` quits", os.path.exists(alt) and pid_at(alt) == before)
+    os.unlink(alt)   # somebody removes the path; a newer server binds it
     new = subprocess.Popen([Z, "server", "--no-runner"], env=alt_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1.0)
     old.terminate(); old.wait(timeout=10); time.sleep(0.2)
@@ -274,6 +287,15 @@ try:
         reachable = False
     new.terminate(); new.wait(timeout=10)
     check("an older server's exit leaves a newer server's socket alone", reachable)
+    dead = subprocess.Popen([Z, "server", "--no-runner"], env=alt_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    wait_for(lambda: os.path.exists(alt), 10); time.sleep(0.3); dead.kill(); dead.wait()
+    check("a killed server leaves its socket file", os.path.exists(alt))
+    after = subprocess.Popen([Z, "server", "--no-runner"], env=alt_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def answers():
+        try: return bool(pid_at(alt))
+        except OSError: return False
+    check("…and the next server takes the stale path over", wait_for(answers, 10))
+    after.terminate(); after.wait(timeout=10)
 finally:
     srv.terminate()
     try: srv.wait(timeout=10)

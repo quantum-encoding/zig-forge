@@ -18,11 +18,13 @@
 //! stable between layout changes; re-`list` after split/kill.
 //!
 //! Socket: $ZTERM_SOCKET, else /tmp/zterm-<uid>.sock (same default as zterm,
-//! newest binder wins the path — one visible mux per user is the normal case);
+//! a path another zterm still answers on is left to it, and this mux then
+//! runs without a control socket, as inside a pane of `zterm server`);
 //! on Windows %TEMP%\zterm.sock, an AF_UNIX socket in the user's own temp
 //! directory.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const c = std.c;
 const posix = std.posix;
 const session = @import("session.zig");
@@ -33,15 +35,85 @@ const sys = @import("sys.zig");
 pub const Ctl = struct {
     fd: sys.fd_t,
     path: [:0]u8,
+    ident: ?PathIdent = null,
 
     pub fn deinit(self: *Ctl, alloc: std.mem.Allocator) void {
         if (self.fd >= 0) _ = sys.close(self.fd);
         if (sys.is_windows) {
             _ = sys.deletePath(self.path);
-        } else _ = c.unlink(self.path.ptr);
+        } else unlinkIfOurs(self.path, self.ident);
         alloc.free(self.path);
     }
 };
+
+/// What a bound path names, so the socket can be told from a later one there.
+pub const PathIdent = struct { dev: u64, ino: u64 };
+
+pub fn pathIdent(path: [*:0]const u8) ?PathIdent {
+    // Windows: no identity is taken, so shutdown leaves its socket files in
+    // place (`unlinkIfOurs` needs one). The next server replaces a stale file
+    // before it binds, and a connect — what baton and clients test — fails on
+    // one, so a leftover file is never mistaken for a live door.
+    if (sys.is_windows) return null;
+    // Zig 0.16 declares no std.c.fstatat for Linux (it routes through
+    // statx); Darwin and the BSDs get the right $INODE64 symbol from std.c.
+    if (comptime builtin.os.tag == .linux) {
+        var stx: std.os.linux.Statx = undefined;
+        if (c.statx(c.AT.FDCWD, path, c.AT.SYMLINK_NOFOLLOW, .{ .INO = true }, &stx) != 0) return null;
+        return .{ .dev = (@as(u64, stx.dev_major) << 32) | stx.dev_minor, .ino = stx.ino };
+    }
+    var st: c.Stat = undefined;
+    if (c.fstatat(c.AT.FDCWD, path, &st, c.AT.SYMLINK_NOFOLLOW) != 0) return null;
+    // dev_t is signed on Darwin/BSD: reinterpret, never @intCast — it is an
+    // identity key, not a number (same rule as zdedupe/src/pstat.zig).
+    return .{ .dev = @bitCast(@as(i64, st.dev)), .ino = @intCast(st.ino) };
+}
+
+/// Unlink `path` only while it still names the socket bound as `ident`:
+/// another zterm may have bound there since, and removing its path would
+/// leave it running and unreachable. The check and the unlink are two steps;
+/// the window between them is microseconds.
+pub fn unlinkIfOurs(path: [:0]const u8, ident: ?PathIdent) void {
+    if (sys.is_windows) return; // see pathIdent
+    const mine = ident orelse return;
+    const now = pathIdent(path.ptr) orelse return;
+    if (now.dev != mine.dev or now.ino != mine.ino) return;
+    if (c.unlink(path.ptr) != 0) {
+        // Say so: a door left on disk makes the NEXT server's bind fail.
+        std.debug.print("zterm: could not remove {s} ({s}); the next server cannot bind it until it is removed\n", .{ path, @tagName(posix.errno(-1)) });
+    }
+}
+
+/// Is a zterm already answering at `path`? The listener dies with its
+/// process, so a connect is the test. One refusal is not yet an answer:
+/// macOS also refuses while a busy server's accept queue is full, so a path
+/// that exists is asked again for half a second. Linux says EAGAIN for a full
+/// queue, which only a live listener has.
+pub fn socketIsLive(path: [:0]const u8) bool {
+    if (sys.is_windows) {
+        const fd = sys.unixConnect(path) catch return false;
+        _ = sys.close(fd);
+        return true;
+    }
+    var addr = fillAddr(path) catch return false;
+    var tries: u8 = 0;
+    while (true) {
+        const fd = pty.cloexecUnderLock(c.socket, .{ c.AF.UNIX, c.SOCK.STREAM, @as(c_uint, 0) });
+        if (fd < 0) return false;
+        defer _ = c.close(fd);
+        sys.setNonblock(fd);
+        if (c.connect(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.un)) == 0) return true;
+        switch (posix.errno(-1)) {
+            .AGAIN, .INPROGRESS => return true,
+            .INTR => continue,
+            .CONNREFUSED => {},
+            else => return false,
+        }
+        tries += 1;
+        if (tries > 5) return false;
+        sys.sleepMs(100);
+    }
+}
 
 pub fn socketPath(alloc: std.mem.Allocator) ![:0]u8 {
     if (sys.getenv("ZTERM_SOCKET")) |s| return alloc.dupeSentinel(u8, s, 0);
@@ -73,6 +145,88 @@ pub fn fillAddr(path: []const u8) error{SocketPathTooLong}!c.sockaddr.un {
     return addr;
 }
 
+/// A listening socket at `path`, as `bind` makes one.
+fn listenForTest(path: [:0]const u8) !c_int {
+    var addr = try fillAddr(path);
+    const fd = c.socket(c.AF.UNIX, c.SOCK.STREAM, 0);
+    try std.testing.expect(fd >= 0);
+    errdefer _ = c.close(fd);
+    try std.testing.expect(c.bind(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.un)) == 0);
+    try std.testing.expect(c.listen(fd, 1) == 0);
+    return fd;
+}
+
+test "a socket is live while its listener is, and stale after" {
+    if (sys.is_windows) return error.SkipZigTest;
+    const path = "zterm-live-test.sock"; // relative, to stay short
+    _ = c.unlink(path);
+    defer _ = c.unlink(path);
+    try std.testing.expect(!socketIsLive(path));
+    const fd = try listenForTest(path);
+    try std.testing.expect(socketIsLive(path));
+    _ = c.close(fd);
+    try std.testing.expect(!socketIsLive(path)); // the file is still there
+    try std.testing.expect(pathIdent(path) != null);
+}
+
+test "a busy server, its accept queue full, still counts as live" {
+    if (sys.is_windows) return error.SkipZigTest;
+    const path = "zterm-busy-test.sock";
+    _ = c.unlink(path);
+    defer _ = c.unlink(path);
+    const lfd = try listenForTest(path);
+    defer _ = c.close(lfd);
+    sys.setNonblock(lfd); // the accepts below never wait
+    var addr = try fillAddr(path);
+    var held: [64]c_int = undefined;
+    var n: usize = 0;
+    defer for (held[0..n]) |f| {
+        _ = c.close(f);
+    };
+    while (n < held.len) {
+        const f = c.socket(c.AF.UNIX, c.SOCK.STREAM, 0);
+        try std.testing.expect(f >= 0);
+        held[n] = f;
+        n += 1;
+        sys.setNonblock(f);
+        if (c.connect(f, @ptrCast(&addr), @sizeOf(c.sockaddr.un)) != 0) break; // full
+    }
+    try std.testing.expect(n < held.len);
+    const server = try std.Thread.spawn(.{}, struct {
+        fn run(l: c_int) void {
+            sys.sleepMs(150);
+            for (0..2) |_| {
+                const f = c.accept(l, null, null);
+                if (f >= 0) _ = c.close(f);
+            }
+        }
+    }.run, .{lfd});
+    defer server.join();
+    try std.testing.expect(socketIsLive(path));
+}
+
+test "a zterm removes the path it bound, never one bound there since" {
+    if (sys.is_windows) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const path = "zterm-ours-test.sock";
+    _ = c.unlink(path);
+    defer _ = c.unlink(path);
+    var ours: Ctl = .{ .fd = try listenForTest(path), .path = try alloc.dupeSentinel(u8, path, 0), .ident = pathIdent(path) };
+    // Kept under another name, so its inode number is not reused.
+    const aside = "zterm-ours-test.old";
+    _ = c.unlink(aside);
+    defer _ = c.unlink(aside);
+    try std.testing.expect(c.rename(path, aside) == 0);
+    const theirs = try listenForTest(path);
+    defer _ = c.close(theirs);
+    ours.deinit(alloc);
+    try std.testing.expect(socketIsLive(path));
+
+    var last: Ctl = .{ .fd = try listenForTest("zterm-ours-test2.sock"), .path = try alloc.dupeSentinel(u8, "zterm-ours-test2.sock", 0), .ident = pathIdent("zterm-ours-test2.sock") };
+    last.deinit(alloc);
+    try std.testing.expect(pathIdent("zterm-ours-test2.sock") == null);
+}
+
 test "fillAddr refuses a path that would be truncated" {
     if (sys.is_windows) return error.SkipZigTest; // sys.unixAddr is the Windows builder
     var ok_buf: [64]u8 = undefined;
@@ -98,6 +252,9 @@ test "fillAddr refuses a path that would be truncated" {
 pub fn bind(alloc: std.mem.Allocator) !Ctl {
     const path = try socketPath(alloc);
     errdefer alloc.free(path);
+    // A pane of `zterm server` inherits the server's $ZTERM_SOCKET: that path
+    // is the server's, and its clients', for as long as it answers.
+    if (socketIsLive(path)) return error.SocketInUse;
     if (sys.is_windows) return .{ .fd = try sys.unixListen(path), .path = path };
     _ = c.unlink(path.ptr);
     // Spawned shells must not inherit the listener (or any accepted conn —
@@ -112,7 +269,7 @@ pub fn bind(alloc: std.mem.Allocator) !Ctl {
     // leaves it 0755 and any LOCAL user could drive the terminal.
     _ = c.chmod(path.ptr, 0o600);
     if (c.listen(fd, 16) < 0) return error.ListenFailed;
-    return .{ .fd = fd, .path = path };
+    return .{ .fd = fd, .path = path, .ident = pathIdent(path.ptr) };
 }
 
 fn cwrite(fd: sys.fd_t, bytes: []const u8) void {

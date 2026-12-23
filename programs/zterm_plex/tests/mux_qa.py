@@ -48,7 +48,7 @@ os.environ.pop("ZDOTDIR", None)
 os.environ.pop("ENV", None)
 os.environ.pop("BASH_ENV", None)
 # A bare mux binds $ZTERM_SOCKET, else /tmp/zterm-<uid>.sock — unlinking
-# whatever is there (newest binder wins). Never the user's.
+# a stale one there. Never the user's.
 DEFAULT_SOCK = tempfile.mktemp(prefix="mux-qa-mux-", suffix=".sock")
 os.environ["ZTERM_SOCKET"] = DEFAULT_SOCK
 os.environ["BATON_HOME"] = tempfile.mkdtemp(prefix="muxqa-bh-")
