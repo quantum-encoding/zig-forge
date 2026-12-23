@@ -660,6 +660,7 @@
    "decision": null,
    "gaps": [
     "extended attributes and ACLs are not copied",
+    "on macOS, not tried with iCloud files whose contents are not on the disk",
     "--debug prints what --verbose does"
    ]
   },
@@ -841,7 +842,8 @@
    "gaps": [
     "seek= by less than one block keeps the bytes it passes over; GNU's empties the file first and loses them (deliberate)",
     "conv=noerror stops at a directory, where GNU's reports the same error for ever (deliberate)",
-    "nocache drops the whole file from the cache, and only at the end"
+    "nocache drops the whole file from the cache, and only at the end",
+    "on macOS, not tried with iCloud files whose contents are not on the disk"
    ]
   },
   {
@@ -1702,6 +1704,7 @@
    "decision": null,
    "gaps": [
     "extended attributes and ACLs are not copied",
+    "on macOS, not tried with iCloud files whose contents are not on the disk",
     "-o and -g refuse 4294967295, which GNU's takes and ignores (deliberate)",
     "only /etc/passwd and /etc/group are consulted on Linux"
    ]
@@ -2205,7 +2208,8 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "between file systems, extended attributes and ACLs are lost"
+    "between file systems, extended attributes and ACLs are lost",
+    "on macOS, not tried with iCloud files whose contents are not on the disk"
    ]
   },
   {

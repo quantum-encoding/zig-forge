@@ -68,8 +68,8 @@ GAPS = {
     "zzstd": ["decompresses only; no --list", "no dictionaries"],
     "zhostid": ["finds the address in /etc/hosts only, else prints 0"],
     "zhostname": ["finds names and addresses in /etc/hosts only", "-a, -A, -I, -y and -b are missing"],
-    "zcp": ["extended attributes and ACLs are not copied", "--debug prints what --verbose does"],
-    "zmv": ["between file systems, extended attributes and ACLs are lost"],
+    "zcp": ["extended attributes and ACLs are not copied", "on macOS, not tried with iCloud files whose contents are not on the disk", "--debug prints what --verbose does"],
+    "zmv": ["between file systems, extended attributes and ACLs are lost", "on macOS, not tried with iCloud files whose contents are not on the disk"],
     "zrm": ["rm -r LINK/ is refused where GNU empties the directory the link names (deliberate)"],
     "zid": ["only /etc/passwd and /etc/group are consulted on Linux"],
     "zdate": ["C locale names only; leap-second zones read as if without leap seconds"],
@@ -102,7 +102,8 @@ GAPS = {
               "** in -P and -I means *", "with -l --prune the first of several links to a directory shows it; in tree the order on disk decides", "the exit status is 2 for an unreadable directory with --du and --prune too"],
     "zdd": ["seek= by less than one block keeps the bytes it passes over; GNU's empties the file first and loses them "
             "(deliberate)", "conv=noerror stops at a directory, where GNU's reports the same error for ever (deliberate)",
-            "nocache drops the whole file from the cache, and only at the end"],
+            "nocache drops the whole file from the cache, and only at the end",
+            "on macOS, not tried with iCloud files whose contents are not on the disk"],
     "ztruncate": ["not compared with GNU: a full disk, closed standard output, an operand that is a symbolic link"],
     "zmktemp": ["not compared with GNU: a full disk, standard output closed or full"],
     "zshred": ["not compared with GNU: an unreadable file with -u, a full disk, closed standard output, the choice and "
@@ -116,7 +117,7 @@ GAPS = {
     "zchroot": ["names are looked up only in /etc/passwd and /etc/group"],
     "zchcon": ["not tried on a kernel with SELinux", "contexts are not checked before use"],
     "zruncon": ["not tried on a kernel with SELinux", "--compute is not supported"],
-    "zinstall": ["extended attributes and ACLs are not copied", "-o and -g refuse 4294967295, which GNU's takes and "
+    "zinstall": ["extended attributes and ACLs are not copied", "on macOS, not tried with iCloud files whose contents are not on the disk", "-o and -g refuse 4294967295, which GNU's takes and "
                  "ignores (deliberate)", "only /etc/passwd and /etc/group are consulted on Linux"],
     "zpathchk": ["uses the limits 4096 and 255 for every file system"],
     "zchown": ["only /etc/passwd and /etc/group are consulted on Linux",
