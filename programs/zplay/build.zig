@@ -24,6 +24,10 @@ pub fn build(b: *std.Build) void {
     if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) show.addPassthruArgs() else if (b.args) |a| show.addArgs(a);
     b.step("view", "Look at a .glb").dependOn(&show.step);
 
+    const crowd = b.addExecutable(.{ .name = "zplay-crowd", .root_module = b.createModule(.{ .root_source_file = b.path("demo/crowd.zig"), .target = target, .optimize = optimize, .link_libc = true }) });
+    crowd.root_module.addImport("zplay", m);
+    b.installArtifact(crowd);
+
     // Safety checks on, optimizer on.
     const suite = module(b, target, Optimize.ReleaseSafe, false);
     const run_tests = b.addRunArtifact(b.addTest(.{ .root_module = suite }));
