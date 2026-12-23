@@ -23,9 +23,8 @@ const help =
     \\
     \\With no FILE, or when FILE is -, read standard input.
     \\
-    \\WARNING: With --rm a file is removed once its new version is complete and checked, but before
-    \\that is sure to be on the disk: a power cut soon after can lose both. On macOS
-    \\resource forks, tags and other attributes are lost with it. Do without --rm for files that matter.
+    \\A file is removed only once its new version is complete, checked and safely on the
+    \\disk, and has everything the file carried; otherwise it stays, with a message.
     \\
 ;
 

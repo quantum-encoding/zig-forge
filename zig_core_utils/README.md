@@ -1131,11 +1131,6 @@ zpaste -d',:' f1.txt f2.txt f3.txt
 
 ### zgzip/zgunzip - Gzip Compression
 
-> **Warning:** `zgzip` and `zgunzip` remove the original once the new file is complete and checked, but
-> before the new file is sure to be on the disk. A power cut or crash soon after can lose both.
-> On macOS, resource forks, tags and other extended attributes are lost with the original.
-> Use `-k` for files that matter. A fix is being reviewed.
-
 ```bash
 # Compress file (removes original by default)
 zgzip file.txt
@@ -1169,11 +1164,6 @@ zgunzip -dkv file.txt.gz
 
 ### zxz - XZ Decompression
 
-> **Warning:** `zxz -d` removes the original once the new file is complete and checked, but
-> before the new file is sure to be on the disk. A power cut or crash soon after can lose both.
-> On macOS, resource forks, tags and other extended attributes are lost with the original.
-> Use `-k` for files that matter. A fix is being reviewed.
-
 ```bash
 # Decompress xz file
 zxz -d file.xz
@@ -1191,11 +1181,6 @@ zxz -dv file.xz
 **Note:** Compression requires external `xz` tool. Decompression of `.xz` files is fully supported using Zig's built-in LZMA2 decoder.
 
 ### zzstd - Zstandard Decompression
-
-> **Warning:** With `--rm`, `zzstd -d` removes the original once the new file is complete and checked, but
-> before the new file is sure to be on the disk. A power cut or crash soon after can lose both.
-> On macOS, resource forks, tags and other extended attributes are lost with the original.
-> Do without `--rm` for files that matter. A fix is being reviewed.
 
 ```bash
 # Decompress zstd file
