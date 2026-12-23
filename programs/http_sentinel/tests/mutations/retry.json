@@ -501,7 +501,7 @@
     "file": "src/engine/core.zig",
     "find": ".options = .{ .timeout_ns = timeout_ms *| std.time.ns_per_ms },",
     "replace": ".options = .{ .timeout_ns = if (timeout_ms == 0) 0 else 9 * std.time.ns_per_s },",
-    "expect": "timeout_ms bounds a request"
+    "expect": "timeout_ms bounds a request, and a slow one"
   },
   {
     "id": "ENG-cancel",
@@ -581,7 +581,7 @@
     "file": "src/batch/executor.zig",
     "find": "http_client.request_timeout_ns = self.config.timeout_ms *| std.time.ns_per_ms;",
     "replace": "http_client.request_timeout_ns = 9 * std.time.ns_per_s;",
-    "expect": "timeout_ms bounds a request"
+    "expect": "BatchExecutor: timeout_ms bounds a request"
   },
   {
     "id": "BATCH-queue",
