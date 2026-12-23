@@ -286,7 +286,7 @@ Every past bug is a rule. Each one was a surprise; none should happen twice.
 
 ```bash
 # Rotate one secret
-echo 'new-value' | gcloud secrets versions add <name> --project=metatron-cloud-prod-v1 --data-file=-
+echo 'new-value' | gcloud secrets versions add <name> --project=YOUR_PROJECT_ID --data-file=-
 
 # Redeploy to pick up the latest version
 ./deploy/deploy.sh

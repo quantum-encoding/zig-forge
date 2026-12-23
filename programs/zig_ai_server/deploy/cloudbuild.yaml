@@ -40,6 +40,7 @@ steps:
       - '--max-instances=10'
       - '--concurrency=80'
       - '--timeout=300s'
+      - '--update-env-vars=GOOGLE_CLOUD_PROJECT=$PROJECT_ID'
 
 images:
   - 'gcr.io/$PROJECT_ID/zig-ai-server:$BUILD_ID'

@@ -72,6 +72,9 @@ pub fn main(init: std.process.Init) !void {
                 \\  -w, --workers <count>   Max worker threads (default: 64)
                 \\      --help              Show this help
                 \\
+                \\Environment:
+                \\  GOOGLE_CLOUD_PROJECT    ID of the project for Firestore, BigQuery and Vertex AI
+                \\
             , .{});
             return;
         }
@@ -89,10 +92,17 @@ pub fn main(init: std.process.Init) !void {
     // Initialize GCP context (Firestore + BigQuery)
     const gcp_mod = @import("gcp.zig");
     const bq_mod = @import("bq.zig");
-    var gcp_ctx = gcp_mod.GcpContext.init(allocator, "metatron-cloud-prod-v1", environ_map) catch |err| blk: {
-        std.debug.print("  GCP auth not available ({s}) — running without Firestore/BigQuery\n", .{@errorName(err)});
+    const gcp_project: ?[]const u8 = gcp_mod.projectFrom(environ_map) catch |err| blk: {
+        std.debug.print("  {s} {s} — running without Firestore, BigQuery and Vertex AI\n", .{ gcp_mod.PROJECT_VARIABLE, switch (err) {
+            error.ProjectNotSet => "is not set",
+            error.ProjectInvalid => "is not a project ID",
+        } });
         break :blk null;
     };
+    var gcp_ctx: ?gcp_mod.GcpContext = if (gcp_project) |project| gcp_mod.GcpContext.init(allocator, project, environ_map) catch |err| blk: {
+        std.debug.print("  GCP auth not available ({s}) — running without Firestore/BigQuery\n", .{@errorName(err)});
+        break :blk null;
+    } else null;
     defer if (gcp_ctx) |*ctx| ctx.deinit();
 
     // Initialize the store
@@ -113,7 +123,7 @@ pub fn main(init: std.process.Init) !void {
     var bq_audit = bq_mod.BqAudit.init(
         allocator,
         if (gcp_ctx) |*ctx| ctx else null,
-        "metatron-cloud-prod-v1",
+        gcp_project orelse "",
     );
 
     // Bootstrap: create admin account + key from env if store is empty

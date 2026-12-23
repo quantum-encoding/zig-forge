@@ -7,14 +7,13 @@
 #   ./scripts/bench_same_region.sh
 #
 #   # Option 2: Spin up a temp VM in europe-west1 (same DC as Cloud Run)
-#   ./scripts/bench_same_region.sh --vm
+#   GOOGLE_CLOUD_PROJECT=YOUR_PROJECT_ID ./scripts/bench_same_region.sh --vm
 #
 #   # Option 3: Just generate the script to paste into Cloud Shell
 #   ./scripts/bench_same_region.sh --print
 
 set -euo pipefail
 
-PROJECT="metatron-cloud-prod-v1"
 REGION="europe-west1"
 ZONE="europe-west1-b"
 VM_NAME="bench-runner-tmp"
@@ -222,6 +221,7 @@ if [ "$MODE" = "--print" ]; then
 fi
 
 if [ "$MODE" = "--vm" ]; then
+  PROJECT="${GOOGLE_CLOUD_PROJECT:?set it to the ID of the Google Cloud project to use}"
   echo "→ Creating temporary VM in $ZONE..."
 
   # Create a small VM

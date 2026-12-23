@@ -1,6 +1,8 @@
 #!/bin/bash
 # Deploy zig-ai-server to Cloud Run.
 #
+# GOOGLE_CLOUD_PROJECT has to hold the ID of the project; the server gets it too.
+#
 # Usage:
 #   ./deploy/deploy.sh           # async build, poll, deploy
 #   ./deploy/deploy.sh --quick   # deploy latest image (skip build)
@@ -9,7 +11,7 @@
 
 set -euo pipefail
 
-PROJECT="metatron-cloud-prod-v1"
+PROJECT="${GOOGLE_CLOUD_PROJECT:?set it to the ID of the Google Cloud project to use}"
 REGION="europe-west1"
 SERVICE="zig-ai-server"
 IMAGE="gcr.io/${PROJECT}/${SERVICE}:latest"
@@ -186,6 +188,7 @@ DEPLOY_OUTPUT=$(gcloud run deploy "$SERVICE" \
   --max-instances=10 \
   --concurrency=80 \
   --timeout=300s \
+  --update-env-vars="GOOGLE_CLOUD_PROJECT=${PROJECT}" \
   --set-secrets="ANTHROPIC_API_KEY=qai-anthropic-api-key:latest" \
   --set-secrets="DEEPSEEK_API_KEY=qai-deepseek-api-key:latest" \
   --set-secrets="GEMINI_API_KEY=qai-gemini-api-key:latest" \
