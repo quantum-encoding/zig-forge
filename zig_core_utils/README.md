@@ -242,13 +242,13 @@ Benchmarked on Samsung 990 EVO Pro NVMe (7400 MB/s), Intel Core i9, 17,854 files
 
 | Utility | Description | Type | Parity |
 |---------|-------------|------|--------|
-| `zbackup` | Coreutils swap manager | Custom | Full |
+| `zbackup` | Coreutils swap manager; shows what it would do, changes nothing yet | Custom | Partial |
 | `zbench` | Benchmarking (hyperfine-like) | Custom | Full |
 | `zcurl` | URL transfer tool | Extended | Partial |
 | `zfind` | File finder | Extended | Full |
 | `zfree` | Memory display utility | Extended | Full |
 | `zgzip` | Gzip compress/decompress | Extended | Full |
-| `zjq` | JSON query and manipulation | Custom | Partial |
+| `zjq` | JSON query and manipulation, jq 1.7's language | Extended | Full |
 | `zmore` | File pager | Extended | Full |
 | `zping` | ICMP ping (microsecond precision) | Extended | Full |
 | `zregex` | Thompson NFA regex (ReDoS-immune) | Custom | Full |

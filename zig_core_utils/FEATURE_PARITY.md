@@ -233,13 +233,13 @@ Not ready for use; do not install. It refuses to run as a set-user-ID program.
 
 | Utility | Type | Status | Notes |
 |---------|------|--------|-------|
-| zbackup | Custom | Full | Meta-utility for coreutils management |
+| zbackup | Custom | Partial | Shows what it would do; changes nothing yet |
 | zbench | Custom | Full | Benchmarking (hyperfine-like) |
 | zcurl | Extended | Partial | Basic HTTP, lacks advanced curl features |
 | zfind | Extended | Full | File finder with predicates |
 | zfree | Extended | Full | Memory display utility |
 | zgzip | Extended | Full | Gzip compression/decompression |
-| zjq | Custom | Partial | Limited filter syntax |
+| zjq | Extended | Full | jq 1.7's language, options and messages, and the functions of 1.8 |
 | zmore | Extended | Full | File pager |
 | zping | Extended | Full | ICMP ping utility |
 | zregex | Custom | Full | Thompson NFA regex (ReDoS-immune) |

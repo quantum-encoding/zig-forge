@@ -62,6 +62,9 @@ GAPS = {
     "zmore": ["fails when a file cannot be read or the output not written, where util-linux's succeeds (deliberate)",
               "a search without a result stays where it is, where util-linux's shows the next lines without a prompt (deliberate)",
               "can go back in piped input, which util-linux's cannot (deliberate)"],
+    "zjq": ["index and indices count characters, as slices do and as jq does since 1.8; 1.7 counts bytes (deliberate)",
+            "a group that took no part in an empty match has offset -1, as in jq 1.8", "reads the functions added in 1.8 too",
+            "no Bessel functions; the last digits of gamma can differ", "a word for --indent is an error (deliberate)"],
     "zstdbuf": ["works only for the utilities here; warns about other commands, which GNU's affects if they use C streams (deliberate)"],
     "zfree": ["needs /proc"],
     "zsys": ["memory, processor and load need /proc"],
@@ -100,7 +103,7 @@ GAPS = {
     "zsplit": ["--hex-suffixes=FROM counts in hexadecimal; GNU 9.7 does not, and overwrites pieces it has just written (deliberate)",
                "-n on endless input that cannot be sized is refused for devices and fills $TMPDIR for pipes, as GNU does"],
     "zfold": ["counts UTF-8 characters and has -c, as GNU 9.10 does; 9.7 counts bytes"],
-    "zod": ["same 80-bit numbers on every system; GNU on arm64 uses 128 bits, so long results differ there (deliberate)",
+    "zod": [
             "after a file that cannot be read GNU 9.7 prints zeros in place of the next one; here its contents are shown (deliberate)",
             "-w0 is refused, where GNU 9.7 crashes; -S with -N shows the right offset"],
     "zfmt": ["breaks lines as GNU 9.7 does; 9.10 prefers other breaks in some paragraphs"],
