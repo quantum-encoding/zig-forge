@@ -4,6 +4,8 @@
 const std = @import("std");
 const m = @import("math.zig");
 const mesh = @import("mesh.zig");
+const glb = @import("glb.zig");
+const textures = @import("texture.zig");
 const Grid = @import("grid.zig").Grid;
 const V = m.V;
 const v3 = m.v3;
@@ -19,14 +21,24 @@ pub const Meshes = struct {
     verts: std.ArrayList(mesh.Vertex) = .empty,
     tris: std.ArrayList([3]u32) = .empty,
     ranges: std.ArrayList(Range) = .empty,
+    /// What meshes from files have besides: a second array of vertex data, and materials.
+    extras: std.ArrayList(glb.Extra) = .empty,
+    materials: std.ArrayList(textures.Material) = .empty,
+    textures: std.ArrayList(textures.Texture) = .empty,
 
     /// Triangles count vertices from the mesh's own first.
-    pub const Range = struct { vert: u32, verts: u32, tri: u32, tris: u32 };
+    pub const Range = struct { vert: u32, verts: u32, tri: u32, tris: u32, skin: ?Skin = null };
+    /// Where a textured mesh's extras begin, and its material.
+    pub const Skin = struct { extra: u32, material: u16 };
 
     pub fn deinit(s: *Meshes) void {
         s.verts.deinit(s.gpa);
         s.tris.deinit(s.gpa);
         s.ranges.deinit(s.gpa);
+        s.extras.deinit(s.gpa);
+        s.materials.deinit(s.gpa);
+        for (s.textures.items) |*t| t.deinit(s.gpa);
+        s.textures.deinit(s.gpa);
     }
     /// Take what a builder holds, and empty it.
     pub fn add(s: *Meshes, b: *mesh.Builder) !MeshId {
@@ -70,10 +82,21 @@ pub const flag_unlit: u32 = 1;
 pub const flag_board: u32 = 2;
 pub const flag_fogged: u32 = 4;
 pub const flag_outline: u32 = 8;
+/// The vertices follow joints; the first joint's number is in the bits from `joint_shift`.
+pub const flag_jointed: u32 = 16;
+pub const joint_shift = 8;
+
+/// A placement by rows, as the shaders take it.
+pub const Rows = [3][4]f32;
+pub fn rows(at: Placement) Rows {
+    var o: Rows = undefined;
+    inline for (0..3) |k| o[k] = .{ at.x[k], at.y[k], at.z[k], at.at[k] };
+    return o;
+}
 
 /// 80 bytes, read by the shaders: the placement by rows, then the look.
 pub const Instance = extern struct {
-    rows: [3][4]f32,
+    rows: Rows,
     tint: [4]f32,
     glow: [3]f32,
     flags: u32,
@@ -189,6 +212,8 @@ pub const Scene = struct {
     /// Items refused because the list was full; a program should see 0.
     dropped: usize = 0,
     n_lamps: usize = 0,
+    joints: []Rows = &.{},
+    n_joints: usize = 0,
     camera: Camera = .{},
     light: Light = .{},
     lamps: [max_lamps]Lamp = @splat(.{}),
@@ -201,6 +226,7 @@ pub const Scene = struct {
     }
     pub fn deinit(s: *Scene, gpa: std.mem.Allocator) void {
         gpa.free(s.items);
+        gpa.free(s.joints);
     }
 
     /// Start a frame.
@@ -208,6 +234,7 @@ pub const Scene = struct {
         s.n = 0;
         s.dropped = 0;
         s.n_lamps = 0;
+        s.n_joints = 0;
         s.lamps = @splat(.{});
     }
 
@@ -220,7 +247,22 @@ pub const Scene = struct {
         s.n_lamps += 1;
     }
 
+    /// Room for this many moving joints a frame, over all models.
+    pub fn allowJoints(s: *Scene, gpa: std.mem.Allocator, n: usize) !void {
+        s.joints = try gpa.realloc(s.joints, n);
+    }
+    /// Set joints aside for this frame. Null if they do not fit.
+    pub fn takeJoints(s: *Scene, n: usize) ?struct { first: u32, joints: []Rows } {
+        if (n > s.joints.len - s.n_joints) return null;
+        defer s.n_joints += n;
+        return .{ .first = @intCast(s.n_joints), .joints = s.joints[s.n_joints..][0..n] };
+    }
+
     pub fn add(s: *Scene, id: MeshId, at: Placement, look: Look) void {
+        s.put(id, at, look, null);
+    }
+    /// `first` is where the mesh's joints begin in this frame's.
+    pub fn put(s: *Scene, id: MeshId, at: Placement, look: Look, first: ?u32) void {
         if (s.n == s.items.len) {
             s.dropped += 1;
             return;
@@ -231,7 +273,8 @@ pub const Scene = struct {
         if (look.fogged) flags |= flag_fogged;
         if (look.outline) flags |= flag_outline;
         var i = Instance{ .rows = undefined, .tint = .{ look.tint[0], look.tint[1], look.tint[2], look.alpha }, .glow = .{ look.glow[0], look.glow[1], look.glow[2] }, .flags = flags };
-        inline for (0..3) |k| i.rows[k] = .{ at.x[k], at.y[k], at.z[k], at.at[k] };
+        if (first) |k| i.flags |= flag_jointed | k << joint_shift;
+        i.rows = rows(at);
         s.items[s.n] = .{ .mesh = id, .blend = look.blend, .casts = look.casts and look.blend == .solid, .inst = i };
         s.n += 1;
     }

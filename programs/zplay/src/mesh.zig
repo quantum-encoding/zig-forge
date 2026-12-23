@@ -206,8 +206,8 @@ pub const Builder = struct {
         const rt = @min(r, top);
         const rb = @min(r, bottom);
         const outline = [_][2]f32{
-            .{ 0, -y },                  .{ bottom - rb, -y },        .{ bottom - rb * 0.3, -y + rb * 0.3 }, .{ bottom, -y + rb },
-            .{ top, y - rt },            .{ top - rt * 0.3, y - rt * 0.3 }, .{ top - rt, y },                      .{ 0, y },
+            .{ 0, -y },       .{ bottom - rb, -y },              .{ bottom - rb * 0.3, -y + rb * 0.3 }, .{ bottom, -y + rb },
+            .{ top, y - rt }, .{ top - rt * 0.3, y - rt * 0.3 }, .{ top - rt, y },                      .{ 0, y },
         };
         try b.revolve(p, .of(v3(c[0], c[1], c[2]), rot, all(1)), &outline, around);
     }
