@@ -31,7 +31,7 @@ fn envOr(name: [*:0]const u8, default: []const u8) []const u8 {
 }
 
 fn zsedBin() []const u8 {
-    return envOr("ZSED_BIN", @import("build_options").zsed_bin);
+    return envOr("ZSED_BIN", @import("build_options").zsed_exe);
 }
 
 fn gsedBin() []const u8 {
@@ -286,11 +286,11 @@ test "in-place with backup suffix keeps original" {
 // ---------------------------------------------------------------------------
 
 test "unterminated s command errors (finding: malformed swallowed)" {
-    try zsedExit(&.{"s"}, "x\n", 4);
+    try zsedExit(&.{"s"}, "x\n", 1);
 }
 
 test "unknown command errors" {
-    try zsedExit(&.{"Z"}, "x\n", 4);
+    try zsedExit(&.{"Z"}, "x\n", 1);
 }
 
 test "unreadable file exits 2" {
@@ -374,9 +374,9 @@ test "gsed diff: command-grouping blocks" {
     try gsedDiff(&.{ "-n", "2{p}" }, "a\nb\nc\n");
 }
 
-test "block: unmatched brace is a parse error (exit 4)" {
-    try zsedExit(&.{"/a/{d"}, "a\n", 4);
-    try zsedExit(&.{"d}"}, "a\n", 4);
+test "block: unmatched brace is a parse error (exit 1)" {
+    try zsedExit(&.{"/a/{d"}, "a\n", 1);
+    try zsedExit(&.{"d}"}, "a\n", 1);
 }
 
 // ---------------------------------------------------------------------------

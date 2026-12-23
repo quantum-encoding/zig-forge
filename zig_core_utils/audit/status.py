@@ -37,6 +37,8 @@ DECIDE = {
     "zpinky": "Login records, as zwho.",
 }
 GAPS = {
+    "zsed": ["-E counts wherever it stands; GNU applies it only to the scripts after it", "in-place editing does not keep ACLs or extended attributes",
+             "matching text beyond ASCII in UTF-8 is slower than GNU's"],
     "zstdbuf": ["works only for the utilities here; warns about other commands, which GNU's affects if they use C streams (deliberate)"],
     "zfree": ["needs /proc"],
     "zsys": ["memory, processor and load need /proc"],
