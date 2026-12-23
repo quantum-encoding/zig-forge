@@ -1,918 +1,698 @@
-//! zod - Octal dump utility
-//!
-//! Display file contents in octal, hex, decimal, or ASCII.
+//! zod - dump files in octal and other formats, as GNU od does.
 
 const std = @import("std");
-const libc = std.c;
+const core = @import("core");
+const sys = core.sys;
+const text = core.text;
+const float = text.float;
 
-const VERSION = "1.0.0";
+pub const std_options = core.std_options;
 
-const AddressFormat = enum { octal, decimal, hex, none };
+const help =
+    \\Usage: zod [OPTION]... [FILE]...
+    \\  or:  zod [-abcdfilosx]... [FILE] [[+]OFFSET[.][b]]
+    \\  or:  zod --traditional [OPTION]... [FILE] [[+]OFFSET[.][b] [+][LABEL][.][b]]
+    \\Write an unambiguous representation, octal bytes by default, of FILE to
+    \\standard output. With more than one FILE argument, concatenate them in the
+    \\listed order to form the input. With no FILE, or when FILE is -, read standard
+    \\input.
+    \\
+    \\  -A, --address-radix=RADIX   output format for file offsets; RADIX is one of
+    \\                                d, o, x, or n, for decimal, octal, hex or none
+    \\      --endian={big|little}   swap input bytes according the specified order
+    \\  -j, --skip-bytes=BYTES      skip BYTES input bytes first
+    \\  -N, --read-bytes=BYTES      limit dump to BYTES input bytes
+    \\  -S BYTES, --strings[=BYTES]  show only NUL terminated strings of at least
+    \\                                BYTES (3) printable characters
+    \\  -t, --format=TYPE           select output format or formats
+    \\  -v, --output-duplicates     do not use * to mark line suppression
+    \\  -w[BYTES], --width[=BYTES]  output BYTES bytes per output line; 32 is implied
+    \\                                when BYTES is not specified
+    \\      --traditional           accept arguments in third form above
+    \\      --help                  display this help and exit
+    \\      --version               output version information and exit
+    \\
+    \\Traditional format specifications may be intermixed; they accumulate:
+    \\  -a   same as -t a,  select named characters, ignoring high-order bit
+    \\  -b   same as -t o1, select octal bytes
+    \\  -c   same as -t c,  select printable characters or backslash escapes
+    \\  -d   same as -t u2, select unsigned decimal 2-byte units
+    \\  -f   same as -t fF, select floats
+    \\  -i   same as -t dI, select decimal ints
+    \\  -l   same as -t dL, select decimal longs
+    \\  -o   same as -t o2, select octal 2-byte units
+    \\  -s   same as -t d2, select decimal 2-byte units
+    \\  -x   same as -t x2, select hexadecimal 2-byte units
+    \\
+    \\TYPE is made up of one or more of these specifications:
+    \\  a          named character, ignoring high-order bit
+    \\  c          printable character or backslash escape
+    \\  d[SIZE]    signed decimal, SIZE bytes per integer
+    \\  f[SIZE]    floating point, SIZE bytes per float
+    \\  o[SIZE]    octal, SIZE bytes per integer
+    \\  u[SIZE]    unsigned decimal, SIZE bytes per integer
+    \\  x[SIZE]    hexadecimal, SIZE bytes per integer
+    \\
+    \\SIZE is a number. For TYPE in [doux], SIZE may also be C for 1, S for 2, I for 4
+    \\or L for 8. If TYPE is f, SIZE may also be B for Brain 16 bit, H for half
+    \\precision, F for float, D for double or L for long double. Adding a z suffix to
+    \\any type displays printable characters at the end of each output line.
+    \\
+    \\BYTES is hex with 0x or 0X prefix, octal with 0 prefix, and may have a multiplier
+    \\suffix: b 512, KB 1000, K 1024, MB 1000*1000, M 1024*1024, and so on.
+    \\
+;
 
-const OutputType = enum {
-    octal1,   // -t o1
-    octal2,   // -t o2
-    octal4,   // -t o4 (default)
-    hex1,     // -t x1
-    hex2,     // -t x2
-    hex4,     // -t x4
-    decimal1, // -t d1
-    decimal2, // -t d2
-    decimal4, // -t d4
-    decimal8, // -t d8
-    unsigned1,// -t u1
-    unsigned2,// -t u2
-    unsigned4,// -t u4
-    float4,   // -t f4
-    ascii,    // -t c
-    named,    // -t a
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zod", help, run);
+}
+
+const O = enum { radix, skip, read, format, duplicates, traditional, strings, width, endian, a, b, c, D, d, e, F, f, H, h, I, i, L, l, O, o, B, s, X, x, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .radix, .s = 'A', .l = "address-radix", .arg = .required },
+    .{ .id = .skip, .s = 'j', .l = "skip-bytes", .arg = .required },
+    .{ .id = .read, .s = 'N', .l = "read-bytes", .arg = .required },
+    .{ .id = .format, .s = 't', .l = "format", .arg = .required },
+    .{ .id = .duplicates, .s = 'v', .l = "output-duplicates" },
+    .{ .id = .traditional, .l = "traditional" },
+    .{ .id = .strings, .s = 'S', .arg = .required },
+    .{ .id = .strings, .l = "strings", .arg = .optional },
+    .{ .id = .width, .s = 'w', .l = "width", .arg = .optional },
+    .{ .id = .endian, .l = "endian", .arg = .required },
+    .{ .id = .help, .l = "help" },
+    .{ .id = .version, .l = "version" },
+} ++ letters: {
+    const old = [_]O{ .a, .b, .c, .D, .d, .e, .F, .f, .H, .h, .I, .i, .L, .l, .O, .o, .B, .s, .X, .x };
+    var r: [old.len]P.Opt = undefined;
+    for (&r, old) |*o, id| o.* = .{ .id = id, .s = @tagName(id)[0] };
+    break :letters r;
 };
 
-const Config = struct {
-    address_format: AddressFormat = .octal,
-    output_type: OutputType = .octal2,
-    bytes_per_line: usize = 16,
-    skip_bytes: usize = 0,
-    limit_bytes: ?usize = null,
-    show_duplicates: bool = false,
-    files: [32][]const u8 = undefined,
-    file_count: usize = 0,
+const Kind = enum { signed, unsigned, octal, hex, half, bfloat, single, double, extended, named, char };
+
+const Spec = struct {
+    kind: Kind,
+    size: usize,
+    /// Columns of one value, without the blanks before it.
+    width: usize,
+    /// Show the characters at the end of the line.
+    tail: bool = false,
+    /// Blanks shared out over a line so that all formats line up.
+    pad: usize = 0,
 };
 
-fn writeStdout(data: []const u8) void {
-    putStdout(data);
-}
+var specs: std.ArrayListUnmanaged(Spec) = .empty;
+var radix: enum { octal, decimal, hex, none } = .octal;
+var swap = false;
+var line: usize = 16;
+/// What is added to an offset to give the number shown in parentheses.
+var label: ?u64 = null;
 
-fn writeStderr(data: []const u8) void {
-    _ = libc.write(libc.STDERR_FILENO, data.ptr, data.len);
-}
-
-fn reportInvalidValue(opt: []const u8, val: []const u8) noreturn {
-    // GNU od rejects a malformed numeric argument and exits 1, e.g.
-    //   od: invalid --read-bytes argument '5xk'
-    writeStderr("zod: invalid --");
-    writeStderr(opt);
-    writeStderr(" argument '");
-    writeStderr(val);
-    writeStderr("'\n");
-    std.process.exit(1);
-}
-
-fn printUsage() void {
-    const usage =
-        \\Usage: zod [OPTION]... [FILE]...
-        \\Write an unambiguous representation of FILE to standard output.
-        \\
-        \\Options:
-        \\  -A, --address-radix=RADIX   Output offset radix: d, o, x, or n
-        \\  -t, --format=TYPE           Output format type (a, c, d, f, o, u, x + size)
-        \\  -j, --skip-bytes=BYTES      Skip BYTES input bytes first
-        \\  -N, --read-bytes=BYTES      Limit output to BYTES bytes
-        \\  -v, --output-duplicates     Do not suppress duplicate lines
-        \\  -w, --width=BYTES           Output BYTES bytes per line (default 16)
-        \\  -a             Same as -t a (named characters)
-        \\  -b             Same as -t o1
-        \\  -c             Same as -t c
-        \\  -d             Same as -t u2
-        \\  -f             Same as -t fF (single-precision float)
-        \\  -i             Same as -t dI (signed decimal int)
-        \\  -l             Same as -t dL (signed decimal long)
-        \\  -o             Same as -t o2
-        \\  -s             Same as -t d2 (signed decimal short)
-        \\  -x             Same as -t x2
-        \\      --help     Display this help and exit
-        \\      --version  Output version information and exit
-        \\
-        \\With no FILE, or when FILE is -, read standard input.
-        \\
-    ;
-    // GNU od writes --help to stdout (exit 0), not stderr.
-    writeStdout(usage);
-}
-
-fn printVersion() void {
-    // GNU od writes --version to stdout (exit 0), not stderr.
-    writeStdout("zod " ++ VERSION ++ "\n");
-}
-
-fn formatAddress(addr: usize, format: AddressFormat, buf: []u8) []const u8 {
-    return switch (format) {
-        .octal => std.fmt.bufPrint(buf, "{o:0>7}", .{addr}) catch "?",
-        .decimal => std.fmt.bufPrint(buf, "{d:0>7}", .{addr}) catch "?",
-        .hex => std.fmt.bufPrint(buf, "{x:0>6}", .{addr}) catch "?",
-        .none => "",
+fn run(args: []const []const u8) u8 {
+    var modern = false;
+    var traditional = false;
+    var duplicates = false;
+    var strings: ?usize = null;
+    var width: ?u64 = null;
+    var skip: u64 = 0;
+    var most: ?u64 = null;
+    var p: P = .init(args, &options);
+    while (p.next()) |o| switch (o.id) {
+        .radix => {
+            modern = true;
+            const c = if (o.value.?.len > 0) o.value.?[0] else 0;
+            radix = switch (c) {
+                'd' => .decimal,
+                'o' => .octal,
+                'x' => .hex,
+                'n' => .none,
+                else => {
+                    const s = core.dupe(&.{c});
+                    core.die(1, "invalid output address radix '{s}'; it must be one character from [doxn]", .{s});
+                },
+            };
+        },
+        .skip => {
+            modern = true;
+            skip = size(o, "skip-bytes", "j");
+        },
+        .read => {
+            modern = true;
+            most = size(o, "read-bytes", "N");
+        },
+        .strings => {
+            modern = true;
+            strings = if (o.value == null) 3 else std.math.cast(usize, size(o, "strings", "S")) orelse std.math.maxInt(usize);
+        },
+        .format => {
+            modern = true;
+            parseFormat(o.value.?);
+        },
+        .duplicates => {
+            modern = true;
+            duplicates = true;
+        },
+        .width => {
+            modern = true;
+            width = if (o.value == null) 32 else size(o, "width", "w");
+            if (width == 0) core.die(1, "invalid {s} argument {f}", .{ if (o.short) "-w" else "--width", core.q(o.value.?) });
+        },
+        .traditional => traditional = true,
+        .endian => swap = core.opts.choice(std.builtin.Endian, "--endian", o.value.?, &.{ .{ "little", .little }, .{ "big", .big } }, 1) != @import("builtin").cpu.arch.endian(),
+        .a => parseFormat("a"),
+        .b => parseFormat("o1"),
+        .c => parseFormat("c"),
+        .D => parseFormat("u4"),
+        .d => parseFormat("u2"),
+        .e, .F => parseFormat("fD"),
+        .f => parseFormat("fF"),
+        .H, .X => parseFormat("x4"),
+        .h, .x => parseFormat("x2"),
+        .i => parseFormat("dI"),
+        .I, .L, .l => parseFormat("dL"),
+        .O => parseFormat("o4"),
+        .o, .B => parseFormat("o2"),
+        .s => parseFormat("d2"),
+        .help => core.help(),
+        .version => core.version(),
     };
-}
+    if (strings != null and specs.items.len > 0) core.die(1, "no type may be specified when dumping strings", .{});
 
-fn namedChar(c: u8) []const u8 {
-    const names = [_][]const u8{
-        "nul", "soh", "stx", "etx", "eot", "enq", "ack", "bel",
-        " bs", " ht", " nl", " vt", " ff", " cr", " so", " si",
-        "dle", "dc1", "dc2", "dc3", "dc4", "nak", "syn", "etb",
-        "can", " em", "sub", "esc", " fs", " gs", " rs", " us",
-        " sp",
-    };
-    if (c < 33) return names[c];
-    if (c == 127) return "del";
-    return "???";
-}
+    var names = p.operands.items;
+    if (!modern or traditional) names = oldOffsets(names, traditional, &skip);
 
-fn escapeChar(c: u8, buf: []u8) []const u8 {
-    return switch (c) {
-        0 => "\\0",
-        7 => "\\a",
-        8 => "\\b",
-        9 => "\\t",
-        10 => "\\n",
-        11 => "\\v",
-        12 => "\\f",
-        13 => "\\r",
-        32...126 => blk: {
-            buf[0] = ' ';
-            buf[1] = ' ';
-            buf[2] = c;
-            break :blk buf[0..3];
-        },
-        else => std.fmt.bufPrint(buf, "{o:0>3}", .{c}) catch "???",
-    };
-}
-
-fn fmtFloat(val: f32, buf: []u8, field_width: usize) []const u8 {
-    // Mimic C's printf("%.7g", val) then right-justify in field_width
-    // %.7g uses %f-style if exponent in [-4, 7), else %e-style, with 7 significant digits
-    var tmp: [48]u8 = undefined;
-    var num_str: []const u8 = undefined;
-
-    if (val == 0.0) {
-        // GNU prints negative zero as "-0".
-        num_str = if (std.math.signbit(val)) "-0" else "0";
-    } else {
-        const abs_val: f32 = if (val < 0) -val else val;
-        // Get exponent to decide format
-        const sci = std.fmt.bufPrint(&tmp, "{e}", .{val}) catch return "?";
-        // Parse the exponent from scientific notation
-        var exp: i32 = 0;
-        var exp_neg = false;
-        var found_e = false;
-        for (sci) |c| {
-            if (c == 'e') {
-                found_e = true;
-                continue;
-            }
-            if (found_e) {
-                if (c == '-') {
-                    exp_neg = true;
-                } else if (c == '+') {
-                    // skip
-                } else if (c >= '0' and c <= '9') {
-                    exp = exp * 10 + @as(i32, c - '0');
-                }
-            }
-        }
-        if (exp_neg) exp = -exp;
-        _ = abs_val;
-
-        // %g uses decimal notation when the exponent is in [-4, P); od's float
-        // rendering switches to scientific at exponent 7 (P = 7), e.g. 1e7
-        // prints as 1e+07 while 9999999 (exp 6) stays decimal.
-        if (exp >= -4 and exp < 7) {
-            // Use decimal format - use Zig's {d} with appropriate precision
-            // {d} gives full decimal; we need 7 significant digits
-            const dec = std.fmt.bufPrint(&tmp, "{d}", .{val}) catch return "?";
-            // Truncate to 7 significant digits (like %g)
-            num_str = truncateToSigDigits(dec, buf, 8);
-        } else {
-            // Scientific notation "<mantissa>e±NN" with a zero-padded, minimum
-            // two-digit exponent (C printf / GNU od style): 1e7 -> 1e+07, not
-            // 1e+7. Zig's {e} emits an unpadded exponent, so rebuild it from the
-            // exponent already parsed above.
-            var out_len: usize = 0;
-            for (sci) |c| {
-                if (c == 'e') break;
-                buf[out_len] = c;
-                out_len += 1;
-            }
-            buf[out_len] = 'e';
-            out_len += 1;
-            buf[out_len] = if (exp < 0) '-' else '+';
-            out_len += 1;
-            const e_abs: u32 = @intCast(if (exp < 0) -exp else exp);
-            var ebuf: [8]u8 = undefined;
-            const e_str = std.fmt.bufPrint(&ebuf, "{d:0>2}", .{e_abs}) catch return "?";
-            @memcpy(buf[out_len..][0..e_str.len], e_str);
-            out_len += e_str.len;
-            // Truncate mantissa to 7 significant digits
-            num_str = truncateSciToSigDigits(buf[0..out_len], &tmp, 8);
-        }
+    var in: Input = .{ .names = text.files(names), .left = most orelse std.math.maxInt(u64) };
+    if (!in.skip(skip)) core.die(1, "cannot skip past end of combined input", .{});
+    if (in.fd == null and !in.open()) return in.status;
+    if (strings) |n| {
+        dumpStrings(&in, n, skip);
+        return in.status;
     }
-
-    if (num_str.len >= field_width) {
-        return num_str;
-    }
-    // Right-justify in field_width - copy to end of buf
-    const pad = field_width - num_str.len;
-    // Copy num_str to a safe location if it overlaps with buf
-    var safe: [48]u8 = undefined;
-    @memcpy(safe[0..num_str.len], num_str);
-    @memset(buf[0..pad], ' ');
-    @memcpy(buf[pad..][0..num_str.len], safe[0..num_str.len]);
-    return buf[0..field_width];
+    if (specs.items.len == 0) parseFormat("oS");
+    layOut(width);
+    dump(&in, skip, duplicates);
+    return in.status;
 }
 
-fn truncateToSigDigits(dec: []const u8, out: []u8, sig: usize) []const u8 {
-    // Truncate a decimal number string to `sig` significant digits, removing trailing zeros
-    // Input like "1143141500000000000000000000" or "0.1" or "100"
-    var sig_count: usize = 0;
-    var out_len: usize = 0;
-    var started = false;
-    var has_dot = false;
-    var last_nonzero: usize = 0;
-
-    for (dec) |c| {
-        if (c == '-') {
-            out[out_len] = c;
-            out_len += 1;
-            continue;
-        }
-        if (c == '.') {
-            has_dot = true;
-            out[out_len] = c;
-            out_len += 1;
-            continue;
-        }
-        if (c >= '1' and c <= '9') started = true;
-        if (started) sig_count += 1;
-
-        if (sig_count <= sig) {
-            out[out_len] = c;
-            out_len += 1;
-            if (c != '0') last_nonzero = out_len;
-        } else if (!has_dot) {
-            // Past significant digits but before decimal point: pad with zeros
-            out[out_len] = '0';
-            out_len += 1;
-        }
-        // Past sig digits after decimal point: stop
-        if (sig_count > sig and has_dot) break;
-    }
-
-    // Remove trailing zeros after decimal point (like %g)
-    if (has_dot and last_nonzero > 0) {
-        // Check if the dot itself should be removed
-        if (out[last_nonzero - 1] == '.') {
-            return out[0 .. last_nonzero - 1];
-        }
-        return out[0..last_nonzero];
-    }
-
-    return out[0..out_len];
-}
-
-fn truncateSciToSigDigits(sci: []const u8, out: []u8, sig: usize) []const u8 {
-    // Truncate scientific notation to `sig` significant digits
-    // Input like "1.1431415e+27", output "1.143142e+27" (with rounding approx)
-    // For simplicity, just truncate the mantissa part
-    var out_len: usize = 0;
-    var sig_count: usize = 0;
-    var in_mantissa = true;
-    var last_nonzero: usize = 0;
-    var dot_pos: ?usize = null;
-
-    for (sci) |c| {
-        if (c == 'e') {
-            // End of mantissa - trim trailing zeros after decimal
-            if (dot_pos) |dp| {
-                _ = dp;
-                if (last_nonzero > 0 and last_nonzero < out_len) {
-                    out_len = last_nonzero;
-                }
-                // Remove trailing dot
-                if (out_len > 0 and out[out_len - 1] == '.') {
-                    out_len -= 1;
-                }
-            }
-            in_mantissa = false;
-            out[out_len] = c;
-            out_len += 1;
-            continue;
-        }
-
-        if (!in_mantissa) {
-            out[out_len] = c;
-            out_len += 1;
-            continue;
-        }
-
-        if (c == '-') {
-            out[out_len] = c;
-            out_len += 1;
-            continue;
-        }
-
-        if (c == '.') {
-            dot_pos = out_len;
-            out[out_len] = c;
-            out_len += 1;
-            continue;
-        }
-
-        sig_count += 1;
-        if (sig_count <= sig) {
-            out[out_len] = c;
-            out_len += 1;
-            if (c != '0') last_nonzero = out_len;
-        }
-    }
-
-    return out[0..out_len];
-}
-
-fn fmtSignedDecimal(comptime T: type, val: T, buf: []u8, field_width: usize) []const u8 {
-    // Format the number without width specifier to avoid Zig's '+' prefix
-    var tmp: [24]u8 = undefined;
-    const num_str = std.fmt.bufPrint(&tmp, "{d}", .{val}) catch return "?";
-    // Right-justify in field_width
-    if (num_str.len >= field_width) {
-        @memcpy(buf[0..num_str.len], num_str);
-        return buf[0..num_str.len];
-    }
-    const pad = field_width - num_str.len;
-    @memset(buf[0..pad], ' ');
-    @memcpy(buf[pad..][0..num_str.len], num_str);
-    return buf[0..field_width];
-}
-
-fn dumpLine(data: []const u8, offset: usize, cfg: *const Config) void {
-    var addr_buf: [16]u8 = undefined;
-    var val_buf: [32]u8 = undefined;
-
-    // Print address
-    writeStdout(formatAddress(offset, cfg.address_format, &addr_buf));
-
-    // Print values based on output type
-    switch (cfg.output_type) {
-        .octal1 => {
-            for (data) |b| {
-                const s = std.fmt.bufPrint(&val_buf, " {o:0>3}", .{b}) catch " ???";
-                writeStdout(s);
-            }
+/// Take offsets written after the file names, as in "od file +100".
+fn oldOffsets(names: [][]const u8, traditional: bool, skip: *u64) [][]const u8 {
+    var left = names.len;
+    switch (names.len) {
+        1 => if (traditional or names[0].len > 0 and names[0][0] == '+') if (oldOffset(names[0])) |n| {
+            skip.* = n;
+            left = 0;
         },
-        .octal2 => {
-            var i: usize = 0;
-            while (i + 1 < data.len) : (i += 2) {
-                const val = std.mem.readInt(u16, data[i..][0..2], .little);
-                const s = std.fmt.bufPrint(&val_buf, " {o:0>6}", .{val}) catch " ???";
-                writeStdout(s);
-            }
-            if (i < data.len) {
-                const s = std.fmt.bufPrint(&val_buf, " {o:0>6}", .{data[i]}) catch " ???";
-                writeStdout(s);
-            }
-        },
-        .octal4 => {
-            var i: usize = 0;
-            while (i + 3 < data.len) : (i += 4) {
-                const val = std.mem.readInt(u32, data[i..][0..4], .little);
-                const s = std.fmt.bufPrint(&val_buf, " {o:0>11}", .{val}) catch " ???";
-                writeStdout(s);
-            }
-            // Handle trailing bytes (partial group): zero-pad to unit size like GNU.
-            const remainder = data.len % 4;
-            if (remainder != 0) {
-                var tmp_bytes: [4]u8 = .{ 0, 0, 0, 0 };
-                const start = data.len - remainder;
-                @memcpy(tmp_bytes[0..remainder], data[start..]);
-                const val = std.mem.readInt(u32, &tmp_bytes, .little);
-                const s = std.fmt.bufPrint(&val_buf, " {o:0>11}", .{val}) catch " ???";
-                writeStdout(s);
-            }
-        },
-        .hex1 => {
-            for (data) |b| {
-                const s = std.fmt.bufPrint(&val_buf, " {x:0>2}", .{b}) catch " ??";
-                writeStdout(s);
-            }
-        },
-        .hex2 => {
-            var i: usize = 0;
-            while (i + 1 < data.len) : (i += 2) {
-                const val = std.mem.readInt(u16, data[i..][0..2], .little);
-                const s = std.fmt.bufPrint(&val_buf, " {x:0>4}", .{val}) catch " ????";
-                writeStdout(s);
-            }
-            if (i < data.len) {
-                const s = std.fmt.bufPrint(&val_buf, " {x:0>4}", .{data[i]}) catch " ????";
-                writeStdout(s);
-            }
-        },
-        .hex4 => {
-            var i: usize = 0;
-            while (i + 3 < data.len) : (i += 4) {
-                const val = std.mem.readInt(u32, data[i..][0..4], .little);
-                const s = std.fmt.bufPrint(&val_buf, " {x:0>8}", .{val}) catch " ????????";
-                writeStdout(s);
-            }
-            // Handle trailing bytes (partial group): zero-pad to unit size like GNU.
-            const remainder = data.len % 4;
-            if (remainder != 0) {
-                var tmp_bytes: [4]u8 = .{ 0, 0, 0, 0 };
-                const start = data.len - remainder;
-                @memcpy(tmp_bytes[0..remainder], data[start..]);
-                const val = std.mem.readInt(u32, &tmp_bytes, .little);
-                const s = std.fmt.bufPrint(&val_buf, " {x:0>8}", .{val}) catch " ????????";
-                writeStdout(s);
-            }
-        },
-        .decimal1 => {
-            for (data) |b| {
-                const signed: i8 = @bitCast(b);
-                writeStdout(" ");
-                writeStdout(fmtSignedDecimal(i8, signed, &val_buf, 4));
-            }
-        },
-        .decimal2 => {
-            var i: usize = 0;
-            while (i + 1 < data.len) : (i += 2) {
-                const val: i16 = @bitCast(std.mem.readInt(u16, data[i..][0..2], .little));
-                writeStdout(" ");
-                writeStdout(fmtSignedDecimal(i16, val, &val_buf, 6));
-            }
-            if (data.len % 2 != 0) {
-                const val: i16 = @as(i16, @as(i8, @bitCast(data[data.len - 1])));
-                writeStdout(" ");
-                writeStdout(fmtSignedDecimal(i16, val, &val_buf, 6));
-            }
-        },
-        .decimal4 => {
-            var i: usize = 0;
-            while (i + 3 < data.len) : (i += 4) {
-                const val: i32 = @bitCast(std.mem.readInt(u32, data[i..][0..4], .little));
-                writeStdout(" ");
-                writeStdout(fmtSignedDecimal(i32, val, &val_buf, 11));
-            }
-            // Handle trailing bytes (partial group)
-            const remainder = data.len % 4;
-            if (remainder != 0) {
-                var tmp_bytes: [4]u8 = .{ 0, 0, 0, 0 };
-                const start = data.len - remainder;
-                @memcpy(tmp_bytes[0..remainder], data[start..]);
-                const val: i32 = @bitCast(std.mem.readInt(u32, &tmp_bytes, .little));
-                writeStdout(" ");
-                writeStdout(fmtSignedDecimal(i32, val, &val_buf, 11));
-            }
-        },
-        .decimal8 => {
-            var i: usize = 0;
-            while (i + 7 < data.len) : (i += 8) {
-                const val: i64 = @bitCast(std.mem.readInt(u64, data[i..][0..8], .little));
-                writeStdout(" ");
-                writeStdout(fmtSignedDecimal(i64, val, &val_buf, 20));
-            }
-            // Handle trailing bytes (partial group)
-            const remainder = data.len % 8;
-            if (remainder != 0) {
-                var tmp_bytes: [8]u8 = .{ 0, 0, 0, 0, 0, 0, 0, 0 };
-                const start = data.len - remainder;
-                @memcpy(tmp_bytes[0..remainder], data[start..]);
-                const val: i64 = @bitCast(std.mem.readInt(u64, &tmp_bytes, .little));
-                writeStdout(" ");
-                writeStdout(fmtSignedDecimal(i64, val, &val_buf, 20));
-            }
-        },
-        .unsigned1 => {
-            for (data) |b| {
-                const s = std.fmt.bufPrint(&val_buf, " {d:>3}", .{b}) catch " ???";
-                writeStdout(s);
-            }
-        },
-        .unsigned2 => {
-            var i: usize = 0;
-            while (i + 1 < data.len) : (i += 2) {
-                const val = std.mem.readInt(u16, data[i..][0..2], .little);
-                const s = std.fmt.bufPrint(&val_buf, " {d:>5}", .{val}) catch " ?????";
-                writeStdout(s);
-            }
-            // Handle final odd byte: zero-pad to u16 like GNU.
-            if (data.len % 2 != 0) {
-                const val: u16 = data[data.len - 1];
-                const s = std.fmt.bufPrint(&val_buf, " {d:>5}", .{val}) catch " ?????";
-                writeStdout(s);
-            }
-        },
-        .unsigned4 => {
-            var i: usize = 0;
-            while (i + 3 < data.len) : (i += 4) {
-                const val = std.mem.readInt(u32, data[i..][0..4], .little);
-                const s = std.fmt.bufPrint(&val_buf, " {d:>10}", .{val}) catch " ??????????";
-                writeStdout(s);
-            }
-            // Handle trailing bytes (partial group): zero-pad to unit size like GNU.
-            const remainder = data.len % 4;
-            if (remainder != 0) {
-                var tmp_bytes: [4]u8 = .{ 0, 0, 0, 0 };
-                const start = data.len - remainder;
-                @memcpy(tmp_bytes[0..remainder], data[start..]);
-                const val = std.mem.readInt(u32, &tmp_bytes, .little);
-                const s = std.fmt.bufPrint(&val_buf, " {d:>10}", .{val}) catch " ??????????";
-                writeStdout(s);
-            }
-        },
-        .float4 => {
-            var i: usize = 0;
-            var float_buf: [32]u8 = undefined;
-            while (i + 3 < data.len) : (i += 4) {
-                const bits = std.mem.readInt(u32, data[i..][0..4], .little);
-                const val: f32 = @bitCast(bits);
-                writeStdout(fmtFloat(val, &float_buf, 16));
-            }
-            // Handle trailing bytes (partial group)
-            const remainder = data.len % 4;
-            if (remainder != 0) {
-                var tmp_bytes: [4]u8 = .{ 0, 0, 0, 0 };
-                const start = data.len - remainder;
-                @memcpy(tmp_bytes[0..remainder], data[start..]);
-                const bits = std.mem.readInt(u32, &tmp_bytes, .little);
-                const val: f32 = @bitCast(bits);
-                writeStdout(fmtFloat(val, &float_buf, 16));
-            }
-        },
-        .ascii => {
-            for (data) |b| {
-                const esc = escapeChar(b, &val_buf);
-                // Right-justify in 4-char field
-                var field: [4]u8 = .{ ' ', ' ', ' ', ' ' };
-                const start = 4 - esc.len;
-                for (esc, 0..) |ch, j| {
-                    field[start + j] = ch;
-                }
-                writeStdout(&field);
-            }
-        },
-        .named => {
-            for (data) |b| {
-                // GNU od -t a names the 7-bit character (high bit masked off),
-                // so 0x80 -> nul, 0xA0 -> sp, etc.
-                const c = b & 0x7f;
-                if (c < 33 or c == 127) {
-                    writeStdout(" ");
-                    writeStdout(namedChar(c));
+        2 => {
+            const s = names[1];
+            if (traditional or (s.len > 0 and (s[0] == '+' or std.ascii.isDigit(s[0])))) if (oldOffset(s)) |n| {
+                const first = if (traditional) oldOffset(names[0]) else null;
+                if (first) |f| {
+                    skip.* = f;
+                    label = n -% f;
+                    left = 0;
                 } else {
-                    val_buf[0] = ' ';
-                    val_buf[1] = ' ';
-                    val_buf[2] = ' ';
-                    val_buf[3] = c;
-                    writeStdout(val_buf[0..4]);
+                    skip.* = n;
+                    left = 1;
                 }
-            }
+            };
         },
-    }
-
-    writeStdout("\n");
-}
-
-fn parseNumber(s: []const u8) ?usize {
-    if (s.len == 0) return null;
-
-    // Check for a size suffix (GNU: b=512, k=1024, m=1048576).
-    var multiplier: usize = 1;
-    var digits = s;
-    switch (s[s.len - 1]) {
-        'k', 'K' => {
-            multiplier = 1024;
-            digits = s[0 .. s.len - 1];
-        },
-        'm', 'M' => {
-            multiplier = 1024 * 1024;
-            digits = s[0 .. s.len - 1];
-        },
-        'b', 'B' => {
-            multiplier = 512;
-            digits = s[0 .. s.len - 1];
+        3 => if (traditional) if (oldOffset(names[1])) |a| if (oldOffset(names[2])) |b| {
+            skip.* = a;
+            label = b -% a;
+            left = 1;
         },
         else => {},
     }
-    if (digits.len == 0) return null;
-
-    // Reject malformed / oversized input gracefully instead of panicking on
-    // integer overflow (parseInt) or a null suffix prefix.
-    const base = std.fmt.parseInt(usize, digits, 10) catch return null;
-    return std.math.mul(usize, base, multiplier) catch null;
+    if (traditional and left > 1) {
+        core.warn("extra operand {f}", .{core.q(names[1])});
+        core.warn("compatibility mode supports at most one file", .{});
+        core.usage(1);
+    }
+    return names[0..left];
 }
 
-fn parseOutputType(s: []const u8) ?OutputType {
-    if (s.len == 0) return null;
-
-    const base = s[0];
-    const size: u8 = if (s.len > 1) switch (s[1]) {
-        '1'...'8' => s[1] - '0',
-        'C' => 1,   // char
-        'S' => 2,   // short
-        'I' => 4,   // int
-        'L' => 8,   // long
-        'F' => 4,   // float
-        else => 2,
-    } else 2;
-
-    return switch (base) {
-        'o' => switch (size) {
-            1 => .octal1,
-            2 => .octal2,
-            4 => .octal4,
-            else => .octal2,
-        },
-        'x' => switch (size) {
-            1 => .hex1,
-            2 => .hex2,
-            4 => .hex4,
-            else => .hex2,
-        },
-        'd' => switch (size) {
-            1 => .decimal1,
-            2 => .decimal2,
-            4 => .decimal4,
-            8 => .decimal8,
-            else => .decimal2,
-        },
-        'u' => switch (size) {
-            1 => .unsigned1,
-            2 => .unsigned2,
-            4 => .unsigned4,
-            else => .unsigned2,
-        },
-        'f' => .float4,
-        'c' => .ascii,
-        'a' => .named,
-        else => null,
-    };
+/// [+]N[b], in octal, or in hexadecimal after 0x.
+fn oldOffset(s0: []const u8) ?u64 {
+    var s = if (s0.len > 0 and s0[0] == '+') s0[1..] else s0;
+    if (s.len == 0 or !std.ascii.isDigit(s[0])) return null;
+    var times: u64 = 1;
+    var base: u8 = 8;
+    if (s.len > 2 and s[0] == '0' and s[1] | 0x20 == 'x') {
+        s = s[2..];
+        base = 16;
+    } else if (s[s.len - 1] | 0x20 == 'b') {
+        s = s[0 .. s.len - 1];
+        times = 512;
+    }
+    var n: u64 = 0;
+    for (s) |c| n = std.math.add(u64, std.math.mul(u64, n, base) catch return null, std.fmt.charToDigit(c, base) catch return null) catch return null;
+    return std.math.mul(u64, n, times) catch null;
 }
 
-fn dumpFile(path: ?[]const u8, cfg: *const Config) !void {
-    const fd: c_int = if (path) |p| blk: {
-        if (std.mem.eql(u8, p, "-")) break :blk libc.STDIN_FILENO;
-        var path_buf: [4096]u8 = undefined;
-        const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{p}, 0) catch return error.PathTooLong;
-        const opened = libc.open(path_z.ptr, .{ .ACCMODE = .RDONLY }, @as(libc.mode_t, 0));
-        if (opened < 0) return error.OpenFailed;
-        break :blk opened;
-    } else libc.STDIN_FILENO;
-    defer if (path != null and !std.mem.eql(u8, path.?, "-")) {
-        _ = libc.close(fd);
-    };
-
-    var buf: [4096]u8 = undefined;
-    var line_buf: [64]u8 = undefined;
-    var prev_line: [64]u8 = undefined;
-    var prev_len: usize = 0;
-    var offset: usize = 0;
-    var total_read: usize = 0;
-    var duplicate_pending = false;
-
-    // Skip bytes
-    var skip_remaining = cfg.skip_bytes;
-    while (skip_remaining > 0) {
-        const to_skip = @min(skip_remaining, buf.len);
-        const read_result = libc.read(fd, &buf, to_skip);
-        if (read_result <= 0) break;
-        const n: usize = @intCast(read_result);
-        skip_remaining -= n;
-        offset += n;
-    }
-    // GNU od: skipping *past* the end of input is an error ("cannot skip past
-    // end of combined input") — exit 1, no output. Skipping to exactly the end
-    // is fine (prints just the final offset line).
-    if (skip_remaining > 0) return error.SkipPastEnd;
-
-    while (true) {
-        // Check limit
-        if (cfg.limit_bytes) |limit| {
-            if (total_read >= limit) break;
+/// Read a number of bytes, which may be octal or hexadecimal and have a multiplier.
+fn size(o: P.Item, comptime long: []const u8, comptime short: []const u8) u64 {
+    const v = o.value.?;
+    const name: []const u8 = if (o.short) "-" ++ short else "--" ++ long;
+    var t = std.mem.trimStart(u8, v, " \t\n\r\x0b\x0c");
+    if (t.len > 0 and t[0] == '+') t = t[1..];
+    var base: u8 = 10;
+    if (t.len > 1 and t[0] == '0') {
+        base = 8;
+        if (t.len > 2 and t[1] | 0x20 == 'x' and std.ascii.isHex(t[2])) {
+            base = 16;
+            t = t[2..];
         }
-
-        const max_read = if (cfg.limit_bytes) |limit|
-            @min(cfg.bytes_per_line, limit - total_read)
-        else
-            cfg.bytes_per_line;
-
-        // Fill a full bytes-per-line buffer, looping on short reads (pipes,
-        // sockets, ttys) so lines are width-aligned and duplicate ('*')
-        // suppression compares full-width lines the way GNU od does.
-        var n: usize = 0;
-        while (n < max_read) {
-            const read_result = libc.read(fd, line_buf[n..].ptr, max_read - n);
-            if (read_result < 0) return error.ReadFailed;
-            if (read_result == 0) break;
-            n += @intCast(read_result);
-        }
-        if (n == 0) break;
-
-        total_read += n;
-        const data = line_buf[0..n];
-
-        // Check for duplicate suppression
-        if (!cfg.show_duplicates and n == prev_len and std.mem.eql(u8, data, prev_line[0..prev_len])) {
-            if (!duplicate_pending) {
-                writeStdout("*\n");
-                duplicate_pending = true;
-            }
-        } else {
-            duplicate_pending = false;
-            dumpLine(data, offset, cfg);
-            @memcpy(prev_line[0..n], data);
-            prev_len = n;
-        }
-
-        offset += n;
     }
-
-    // Print the final offset line. GNU od omits it entirely when the address
-    // radix is 'none' (-A n) — no trailing empty line.
-    if (cfg.address_format != .none) {
-        var addr_buf: [16]u8 = undefined;
-        writeStdout(formatAddress(offset, cfg.address_format, &addr_buf));
-        writeStdout("\n");
+    var i: usize = 0;
+    var n: u128 = 0;
+    while (i < t.len) : (i += 1) {
+        const d = std.fmt.charToDigit(t[i], base) catch break;
+        n = @min(n * base + d, 1 << 100);
     }
+    var times: u128 = 1;
+    const suffix = t[i..];
+    if (suffix.len > 0) {
+        const m: ?u128 = if (o.id == .width) null else if (std.mem.eql(u8, suffix, "b")) 512 else if (suffix[0] == 'g' or suffix[0] == 't') null else core.size.multiplier(suffix);
+        times = m orelse if (i == 0) core.die(1, "invalid {s} argument {f}", .{ name, core.q(v) }) else core.die(1, "invalid suffix in {s} argument {f}", .{ name, core.q(v) });
+        if (i == 0) n = 1;
+    } else if (i == 0) core.die(1, "invalid {s} argument {f}", .{ name, core.q(v) });
+    const r = std.math.mul(u128, n, times) catch std.math.maxInt(u128);
+    return std.math.cast(u64, r) orelse core.die(1, "{s} argument {f} too large", .{ name, core.q(v) });
 }
 
-pub fn main(init: std.process.Init) void {
-    var cfg = Config{};
+// ── Formats ─────────────────────────────────────────────────────────────────
 
-    // Collect args into array
-    var args_storage: [256][]const u8 = undefined;
-    var args_count: usize = 0;
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
-    while (args_iter.next()) |arg| {
-        if (args_count < args_storage.len) {
-            args_storage[args_count] = arg;
-            args_count += 1;
-        }
-    }
-    const args = args_storage[0..args_count];
-
-    var i: usize = 1;
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-
-        if (std.mem.eql(u8, arg, "--help")) {
-            printUsage();
-            return;
-        } else if (std.mem.eql(u8, arg, "--version")) {
-            printVersion();
-            return;
-        } else if (std.mem.eql(u8, arg, "-A") or std.mem.startsWith(u8, arg, "--address-radix=") or std.mem.startsWith(u8, arg, "-A")) {
-            const fmt_str = if (std.mem.startsWith(u8, arg, "--address-radix="))
-                arg["--address-radix=".len..]
-            else if (arg.len > 2)
-                arg[2..] // glued form: -Ax
-            else blk: {
-                i += 1;
-                break :blk if (i < args.len) args[i] else "";
-            };
-            if (fmt_str.len > 0) {
-                cfg.address_format = switch (fmt_str[0]) {
-                    'd' => .decimal,
-                    'o' => .octal,
-                    'x' => .hex,
-                    'n' => .none,
-                    else => .octal,
-                };
-            }
-        } else if (std.mem.eql(u8, arg, "-t") or std.mem.startsWith(u8, arg, "--format=") or std.mem.startsWith(u8, arg, "-t")) {
-            const fmt_str = if (std.mem.startsWith(u8, arg, "--format="))
-                arg["--format=".len..]
-            else if (arg.len > 2)
-                arg[2..] // glued form: -tx1
-            else blk: {
-                i += 1;
-                break :blk if (i < args.len) args[i] else "";
-            };
-            if (parseOutputType(fmt_str)) |ot| {
-                cfg.output_type = ot;
-            }
-        } else if (std.mem.eql(u8, arg, "-j") or std.mem.startsWith(u8, arg, "--skip-bytes=") or std.mem.startsWith(u8, arg, "-j")) {
-            const val_str = if (std.mem.startsWith(u8, arg, "--skip-bytes="))
-                arg["--skip-bytes=".len..]
-            else if (arg.len > 2)
-                arg[2..] // glued form: -j10
-            else blk: {
-                i += 1;
-                break :blk if (i < args.len) args[i] else "";
-            };
-            if (parseNumber(val_str)) |n| {
-                cfg.skip_bytes = n;
-            } else {
-                reportInvalidValue("skip-bytes", val_str);
-            }
-        } else if (std.mem.eql(u8, arg, "-N") or std.mem.startsWith(u8, arg, "--read-bytes=") or std.mem.startsWith(u8, arg, "-N")) {
-            const val_str = if (std.mem.startsWith(u8, arg, "--read-bytes="))
-                arg["--read-bytes=".len..]
-            else if (arg.len > 2)
-                arg[2..] // glued form: -N16
-            else blk: {
-                i += 1;
-                break :blk if (i < args.len) args[i] else "";
-            };
-            if (parseNumber(val_str)) |n| {
-                cfg.limit_bytes = n;
-            } else {
-                reportInvalidValue("read-bytes", val_str);
-            }
-        } else if (std.mem.eql(u8, arg, "-w") or std.mem.startsWith(u8, arg, "--width=") or std.mem.startsWith(u8, arg, "-w")) {
-            const val_str = if (std.mem.startsWith(u8, arg, "--width="))
-                arg["--width=".len..]
-            else if (arg.len > 2)
-                arg[2..] // glued form: -w32
-            else blk: {
-                i += 1;
-                break :blk if (i < args.len) args[i] else "";
-            };
-            if (parseNumber(val_str)) |n| {
-                cfg.bytes_per_line = n;
-            } else {
-                reportInvalidValue("width", val_str);
-            }
-        } else if (std.mem.eql(u8, arg, "-v") or std.mem.eql(u8, arg, "--output-duplicates")) {
-            cfg.show_duplicates = true;
-        } else if (std.mem.eql(u8, arg, "-a")) {
-            cfg.output_type = .named;
-        } else if (std.mem.eql(u8, arg, "-b")) {
-            cfg.output_type = .octal1;
-        } else if (std.mem.eql(u8, arg, "-c")) {
-            cfg.output_type = .ascii;
-        } else if (std.mem.eql(u8, arg, "-d")) {
-            cfg.output_type = .unsigned2;
-        } else if (std.mem.eql(u8, arg, "-f")) {
-            cfg.output_type = .float4;
-        } else if (std.mem.eql(u8, arg, "-i")) {
-            cfg.output_type = .decimal4;
-        } else if (std.mem.eql(u8, arg, "-l")) {
-            cfg.output_type = .decimal8;
-        } else if (std.mem.eql(u8, arg, "-o")) {
-            cfg.output_type = .octal2;
-        } else if (std.mem.eql(u8, arg, "-s")) {
-            cfg.output_type = .decimal2;
-        } else if (std.mem.eql(u8, arg, "-x")) {
-            cfg.output_type = .hex2;
-        } else if (arg.len > 0 and arg[0] != '-') {
-            if (cfg.file_count < cfg.files.len) {
-                cfg.files[cfg.file_count] = arg;
-                cfg.file_count += 1;
-            }
-        } else if (std.mem.eql(u8, arg, "-")) {
-            if (cfg.file_count < cfg.files.len) {
-                cfg.files[cfg.file_count] = "-";
-                cfg.file_count += 1;
-            }
-        } else {
-            // Any remaining token here starts with '-' and matched no known
-            // flag. GNU errors 'invalid option' and exits 1 rather than
-            // silently dumping stdin.
-            writeStderr("zod: invalid option -- '");
-            if (arg.len > 1) writeStderr(arg[1..]);
-            writeStderr("'\n");
-            std.process.exit(1);
-        }
-    }
-
-    if (cfg.file_count == 0) {
-        dumpFile(null, &cfg) catch {
-            writeStderr("zod: read error\n");
-            std.process.exit(1);
+fn parseFormat(s: []const u8) void {
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = s[i];
+        i += 1;
+        var x: Spec = switch (c) {
+            'a' => .{ .kind = .named, .size = 1, .width = 3 },
+            'c' => .{ .kind = .char, .size = 1, .width = 3 },
+            'd', 'u', 'o', 'x' => whole(c, s, &i),
+            'f' => real(s, &i),
+            else => core.die(1, "invalid character '{c}' in type string {f}", .{ c, core.q(s) }),
         };
-    } else {
-        var had_error = false;
-        for (cfg.files[0..cfg.file_count]) |path| {
-            dumpFile(path, &cfg) catch {
-                writeStderr("zod: ");
-                writeStderr(path);
-                writeStderr(": error\n");
-                had_error = true;
-            };
+        if (i < s.len and s[i] == 'z') {
+            i += 1;
+            x.tail = true;
         }
-        // GNU od exits 1 if any file could not be opened/read.
-        if (had_error) std.process.exit(1);
+        specs.append(core.arena, x) catch core.oom();
     }
 }
 
-/// Write all of `data` to standard output. A failure ends the program with an error,
-/// so that lost output is never taken for success.
-fn putStdout(data: []const u8) void {
-    var rest = data;
-    while (rest.len > 0) {
-        const n = std.c.write(1, rest.ptr, rest.len);
-        if (n > 0) {
-            rest = rest[@intCast(n)..];
-        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
+fn bytesIn(s: []const u8, i: *usize) ?usize {
+    const from = i.*;
+    while (i.* < s.len and std.ascii.isDigit(s[i.*])) i.* += 1;
+    if (i.* == from) return null;
+    return std.fmt.parseInt(u32, s[from..i.*], 10) catch core.die(1, "invalid type string {f}", .{core.q(s)});
+}
+
+fn whole(c: u8, s: []const u8, i: *usize) Spec {
+    const n: usize = if (i.* < s.len and std.mem.indexOfScalar(u8, "CSIL", s[i.*]) != null) blk: {
+        i.* += 1;
+        break :blk switch (s[i.* - 1]) {
+            'C' => 1,
+            'S' => 2,
+            'I' => 4,
+            else => 8,
+        };
+    } else bytesIn(s, i) orelse 4;
+    if (n != 1 and n != 2 and n != 4 and n != 8)
+        core.die(1, "invalid type string {f};\nthis system doesn't provide a {d}-byte integral type", .{ core.q(s), n });
+    const k = std.math.log2_int(usize, n);
+    return switch (c) {
+        'd' => .{ .kind = .signed, .size = n, .width = ([_]usize{ 4, 6, 11, 20 })[k] },
+        'u' => .{ .kind = .unsigned, .size = n, .width = ([_]usize{ 3, 5, 10, 20 })[k] },
+        'o' => .{ .kind = .octal, .size = n, .width = ([_]usize{ 3, 6, 11, 22 })[k] },
+        else => .{ .kind = .hex, .size = n, .width = 2 * n },
+    };
+}
+
+fn real(s: []const u8, i: *usize) Spec {
+    const half: Spec = .{ .kind = .half, .size = 2, .width = 15 };
+    const single: Spec = .{ .kind = .single, .size = 4, .width = 15 };
+    const double: Spec = .{ .kind = .double, .size = 8, .width = 24 };
+    const extended: Spec = .{ .kind = .extended, .size = 16, .width = 29 };
+    if (i.* < s.len) {
+        i.* += 1;
+        switch (s[i.* - 1]) {
+            'B' => return .{ .kind = .bfloat, .size = 2, .width = 15 },
+            'H' => return half,
+            'F' => return single,
+            'D' => return double,
+            'L' => return extended,
+            else => i.* -= 1,
+        }
+    }
+    const n = bytesIn(s, i) orelse 8;
+    return switch (n) {
+        2 => half,
+        4 => single,
+        8 => double,
+        16 => extended,
+        else => core.die(1, "invalid type string {f};\nthis system doesn't provide a {d}-byte floating point type", .{ core.q(s), n }),
+    };
+}
+
+/// Settle the bytes on a line and the blanks that make the formats line up.
+fn layOut(width: ?u64) void {
+    var unit: usize = 1;
+    for (specs.items) |s| unit = @max(unit, s.size);
+    if (width) |w| {
+        if (w % unit == 0) {
+            line = std.math.cast(usize, w) orelse core.oom();
+        } else {
+            core.warn("warning: invalid width {d}; using {d} instead", .{ w, unit });
+            line = unit;
+        }
+    } else if (unit < 16) line = 16 / unit * unit;
+    var widest: usize = 0;
+    for (specs.items) |s| widest = @max(widest, (s.width + 1) * (line / s.size));
+    for (specs.items) |*s| s.pad = widest - s.width * (line / s.size);
+}
+
+// ── Input ───────────────────────────────────────────────────────────────────
+
+/// All files as one stream, up to a number of bytes.
+const Input = struct {
+    names: []const []const u8,
+    left: u64,
+    status: u8 = 0,
+    fd: ?sys.fd_t = null,
+    name: []const u8 = "",
+
+    fn open(in: *Input) bool {
+        while (in.names.len > 0) {
+            in.name = in.names[0];
+            in.names = in.names[1..];
+            in.fd = text.open(in.name);
+            if (in.fd != null) return true;
+            in.status = 1;
+        }
+        return false;
+    }
+
+    fn close(in: *Input) void {
+        text.close(in.fd.?);
+        in.fd = null;
+    }
+
+    fn failed(in: *Input, e: sys.Error) void {
+        core.fail(e, "{f}", .{core.qf(if (std.mem.eql(u8, in.name, "-")) "standard input" else in.name)});
+        in.status = 1;
+    }
+
+    /// Pass over the first bytes. False when there are not that many.
+    fn skip(in: *Input, n0: u64) bool {
+        var n = n0;
+        if (n == 0) return true;
+        while (in.open()) {
+            const fd = in.fd.?;
+            const st = sys.fstat(fd) catch |e| {
+                in.failed(e);
+                in.close();
+                continue;
+            };
+            // Small sizes may be those of files the kernel makes up while they are read.
+            if (st.isReg() and st.size > 4096) {
+                const at = sys.seek(fd, 0, .cur) catch 0;
+                const have = @as(u64, @intCast(st.size)) -| at;
+                if (n < have) {
+                    _ = sys.seek(fd, @intCast(n), .cur) catch |e| in.failed(e);
+                    return true;
+                }
+                n -= have;
+            } else {
+                var b: [4096]u8 = undefined;
+                while (n > 0) {
+                    const got = sys.read(fd, b[0..@min(n, b.len)]) catch |e| blk: {
+                        in.failed(e);
+                        break :blk 0;
+                    };
+                    if (got == 0) break;
+                    n -= got;
+                }
+                if (n == 0) return true;
+            }
+            in.close();
+        }
+        return false;
+    }
+
+    /// Read into `b`, going on to the next file as needed, until there are `least`
+    /// bytes. Less means the end.
+    fn fill(in: *Input, b: []u8, least: usize) usize {
+        const want = b[0..@intCast(@min(b.len, in.left))];
+        var n: usize = 0;
+        while (n < want.len and n < least) {
+            if (in.fd == null and !in.open()) break;
+            const got = sys.read(in.fd.?, want[n..]) catch |e| blk: {
+                in.failed(e);
+                break :blk 0;
+            };
+            if (got == 0) in.close();
+            n += got;
+        }
+        in.left -= n;
+        return n;
+    }
+};
+
+// ── Output ──────────────────────────────────────────────────────────────────
+
+fn address(at: u64, end: []const u8) void {
+    const out = core.out;
+    number(at);
+    if (label) |l| {
+        out.write(" (");
+        number(at +% l);
+        out.byte(')');
+    }
+    out.write(end);
+}
+
+fn number(at: u64) void {
+    switch (radix) {
+        .octal => put(at, 8, 7),
+        .decimal => put(at, 10, 7),
+        .hex => put(at, 16, 6),
+        .none => {},
     }
 }
 
-/// Report lost output, with the system's reason when there is one, and leave.
-fn writeFailed() noreturn {
-    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
-    const code = std.c._errno().*;
-    // A reader that has gone away ends a filter quietly.
-    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
-    const why = if (code != 0) std.mem.span(reason(code)) else "";
-    const parts = [_][]const u8{ "zod: write error", if (code != 0) ": " else "", why, "\n" };
-    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
-    std.c._exit(1);
+inline fn put(v: u64, base: u8, least: usize) void {
+    var b: [22]u8 = undefined;
+    var i = b.len;
+    var x = v;
+    while (x > 0 or b.len - i < least) {
+        i -= 1;
+        b[i] = "0123456789abcdef"[@intCast(x % base)];
+        x /= base;
+    }
+    core.out.write(b[i..]);
+}
+
+fn dump(in: *Input, start: u64, duplicates: bool) void {
+    const out = core.out;
+    // Whole lines are read many at a time.
+    const lines = @max(1, 65536 / line);
+    const buf = core.alloc(u8, (std.math.mul(usize, lines, line) catch core.oom()) + 16);
+    const before = core.alloc(u8, line);
+    var any = false;
+    var same = false;
+    var at = start;
+    var have: usize = 0; // bytes of a line that is not complete yet
+    while (true) {
+        out.flush();
+        if (out.failed()) return;
+        const got = in.fill(buf[have .. lines * line], line - have);
+        const ended = got < line - have;
+        const n = have + got;
+        var i: usize = 0;
+        while (i + line <= n) : (i += line) {
+            const b = buf[i..][0..line];
+            if (!duplicates and any and std.mem.eql(u8, b, before)) {
+                if (!same) out.write("*\n");
+                same = true;
+            } else {
+                writeLine(at, b, line);
+                same = false;
+                @memcpy(before, b);
+                any = true;
+            }
+            at += line;
+        }
+        have = n - i;
+        if (ended and have > 0) {
+            // Values cut off by the end are filled up with zeros.
+            @memset(buf[n..@min(i + line + 16, buf.len)], 0);
+            writeLine(at, buf[i .. i + line], have);
+            at += have;
+        }
+        if (ended) break;
+        std.mem.copyForwards(u8, buf[0..have], buf[i..n]);
+    }
+    if (radix != .none or label != null) address(at, "\n");
+}
+
+fn writeLine(at: u64, b: []const u8, have: usize) void {
+    const out = core.out;
+    for (specs.items, 0..) |s, k| {
+        if (k == 0) address(at, "") else {
+            out.splat(' ', switch (radix) {
+                .none => 0,
+                .hex => 6,
+                else => 7,
+            });
+            if (label != null) out.splat(' ', if (radix == .hex) 9 else 10);
+        }
+        const fields = line / s.size;
+        const blank = (line - have) / s.size;
+        // The padding is handed out evenly, rounding down what is left.
+        var left = s.pad;
+        var i = fields;
+        var from: usize = 0;
+        while (i > blank) : (i -= 1) {
+            const next = s.pad * (i - 1) / fields;
+            value(s, b[from..][0..s.size], left - next + s.width);
+            left = next;
+            from += s.size;
+        }
+        if (s.tail) {
+            out.splat(' ', blank * s.width + s.pad * blank / fields);
+            out.write("  >");
+            for (b[0..have]) |c| out.byte(if (c >= ' ' and c < 0x7f) c else '.');
+            out.byte('<');
+        }
+        out.byte('\n');
+    }
+}
+
+const control_names = [_][]const u8{
+    "nul", "soh", "stx", "etx", "eot", "enq", "ack", "bel", "bs",  "ht",  "nl",
+    "vt",  "ff",  "cr",  "so",  "si",  "dle", "dc1", "dc2", "dc3", "dc4", "nak",
+    "syn", "etb", "can", "em",  "sub", "esc", "fs",  "gs",  "rs",  "us",  "sp",
+};
+
+fn value(s: Spec, bytes: []const u8, width: usize) void {
+    const out = core.out;
+    switch (s.kind) {
+        .named => {
+            const c = bytes[0] & 0x7f;
+            const one = [1]u8{c};
+            out.right(if (c <= ' ') control_names[c] else if (c == 0x7f) "del" else &one, width);
+        },
+        .char => {
+            const c = bytes[0];
+            const t: []const u8 = switch (c) {
+                0 => "\\0",
+                7 => "\\a",
+                8 => "\\b",
+                12 => "\\f",
+                '\n' => "\\n",
+                '\r' => "\\r",
+                '\t' => "\\t",
+                11 => "\\v",
+                ' '...'~' => &.{c},
+                else => &.{ '0' + (c >> 6), '0' + (c >> 3 & 7), '0' + (c & 7) },
+            };
+            out.right(t, width);
+        },
+        .signed, .unsigned, .octal, .hex => {
+            const v: u64 = switch (s.size) {
+                1 => bytes[0],
+                2 => load(u16, bytes),
+                4 => load(u32, bytes),
+                else => load(u64, bytes),
+            };
+            if (s.kind == .hex or s.kind == .octal) {
+                out.splat(' ', width - s.width);
+                return if (s.kind == .hex) put(v, 16, s.width) else put(v, 8, s.width);
+            }
+            const shift: u6 = @intCast(64 - 8 * s.size);
+            const i: i64 = @as(i64, @bitCast(v << shift)) >> shift;
+            var b: [21]u8 = undefined;
+            out.right(b[0..if (s.kind == .signed) std.fmt.printInt(&b, i, 10, .lower, .{}) else std.fmt.printInt(&b, v, 10, .lower, .{})], width);
+        },
+        .half => shortest(f32, @as(f16, @bitCast(load(u16, bytes))), width),
+        .bfloat => shortest(f32, @bitCast(@as(u32, load(u16, bytes)) << 16), width),
+        .single => shortest(f32, @bitCast(load(u32, bytes)), width),
+        .double => shortest(f64, @bitCast(load(u64, bytes)), width),
+        .extended => shortest(f80, @bitCast(@as(u80, @truncate(load(u128, bytes)))), width),
+    }
+}
+
+inline fn load(comptime T: type, b: []const u8) T {
+    const v: T = @bitCast(b[0..@sizeOf(T)].*);
+    return if (swap) @byteSwap(v) else v;
+}
+
+var shown: float.Text = .{};
+
+/// Print with as few digits as identify the number among those of its type, but no
+/// fewer than any decimal number of the type keeps.
+fn shortest(comptime T: type, v: T, width: usize) void {
+    const least: usize = switch (T) {
+        f32 => if (@abs(v) < std.math.floatMin(f32)) 1 else 6,
+        f64 => if (@abs(v) < std.math.floatMin(f64)) 1 else 15,
+        else => if (@abs(v) < std.math.floatMin(f80)) 1 else 18,
+    };
+    const most: usize = switch (T) {
+        f32 => 9,
+        f64 => 17,
+        else => 21,
+    };
+    // No text with fewer digits than the shortest possible one can be right.
+    var n = @max(least, if (std.math.isFinite(v)) fewestDigits(T, v) else 0);
+    while (true) : (n += 1) {
+        shown.list.clearRetainingCapacity();
+        float.print(&shown, .{ .letter = 'g', .precision = n }, v);
+        if (n == most or !std.math.isFinite(v)) break;
+        const again = std.fmt.parseFloat(T, shown.list.items) catch break;
+        if (again == v) break;
+    }
+    core.out.right(shown.list.items, width);
+}
+
+fn fewestDigits(comptime T: type, v: T) usize {
+    var b: [64]u8 = undefined;
+    const s = std.fmt.bufPrint(&b, "{e}", .{@abs(v)}) catch return 0;
+    const e = std.mem.indexOfScalar(u8, s, 'e') orelse s.len;
+    return if (std.mem.indexOfScalar(u8, s[0..e], '.') == null) e else e - 1;
+}
+
+/// Print runs of at least `least` printable characters that end with a NUL.
+fn dumpStrings(in: *Input, least: usize, start: u64) void {
+    const out = core.out;
+    var run_: std.ArrayListUnmanaged(u8) = .empty;
+    const buf = core.alloc(u8, 65536);
+    var at = start;
+    while (!out.failed()) {
+        out.flush();
+        const n = in.fill(buf, 1);
+        if (n == 0) {
+            // A string cut off by -N counts, one cut off by the end does not.
+            if (in.left == 0 and run_.items.len >= least) showString(at, run_.items);
+            return;
+        }
+        for (buf[0..n]) |c| {
+            at += 1;
+            if (c >= ' ' and c < 0x7f) {
+                run_.append(core.arena, c) catch core.oom();
+                continue;
+            }
+            if (c == 0 and run_.items.len >= least) showString(at - 1, run_.items);
+            run_.clearRetainingCapacity();
+        }
+    }
+}
+
+/// Print a string that ends just before offset `end`.
+fn showString(end: u64, s: []const u8) void {
+    if (radix != .none or label != null) address(end - s.len, " ");
+    core.out.write(s);
+    core.out.byte('\n');
 }

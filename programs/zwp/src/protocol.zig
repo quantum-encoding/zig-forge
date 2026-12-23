@@ -8,7 +8,8 @@ const std = @import("std");
 /// Versions this library speaks. `hello` carries the client's; zcomp answers with the
 /// lower of the two in `welcome`, and refuses a client below `version_min`.
 pub const version_min: u32 = 1;
-pub const version_max: u32 = 1;
+/// 2 adds `close` and `ack_close`.
+pub const version_max: u32 = 2;
 
 pub const max_damage_rects = 64;
 pub const max_mime_types = 16;
@@ -50,6 +51,7 @@ pub const RequestOp = enum(u16) {
     clipboard_offer = 0x000E,
     clipboard_request = 0x000F,
     set_cursor = 0x0010,
+    ack_close = 0x0011,
 };
 
 pub const EventOp = enum(u16) {
@@ -68,20 +70,30 @@ pub const EventOp = enum(u16) {
     clipboard_send = 0x800D,
     selection = 0x800E,
     protocol_error = 0x800F,
+    close = 0x8010,
 };
 
 pub fn requestOp(v: u16) ?RequestOp {
     return switch (v) {
-        @intFromEnum(RequestOp.hello)...@intFromEnum(RequestOp.set_cursor) => @enumFromInt(v),
+        @intFromEnum(RequestOp.hello)...@intFromEnum(RequestOp.ack_close) => @enumFromInt(v),
         else => null,
     };
 }
 
 pub fn eventOp(v: u16) ?EventOp {
     return switch (v) {
-        @intFromEnum(EventOp.welcome)...@intFromEnum(EventOp.protocol_error) => @enumFromInt(v),
+        @intFromEnum(EventOp.welcome)...@intFromEnum(EventOp.close) => @enumFromInt(v),
         else => null,
     };
+}
+
+/// The version a message arrived with. In a connection of a lower version it is unknown.
+pub fn requestSince(op: RequestOp) u32 {
+    return if (op == .ack_close) 2 else 1;
+}
+
+pub fn eventSince(op: EventOp) u32 {
+    return if (op == .close) 2 else 1;
 }
 
 /// Descriptors a request carries (SCM_RIGHTS on the same datagram).
@@ -104,7 +116,7 @@ pub fn requestTarget(op: RequestOp) ObjectKind {
     return switch (op) {
         .hello, .window_create, .buffer_create, .clipboard_offer, .clipboard_request, .set_cursor => .connection,
         .buffer_destroy => .buffer,
-        .window_destroy, .set_title, .set_min_size, .set_max_size, .attach, .damage, .commit, .ack_configure, .request_raise => .window,
+        .window_destroy, .set_title, .set_min_size, .set_max_size, .attach, .damage, .commit, .ack_configure, .request_raise, .ack_close => .window,
     };
 }
 
@@ -112,7 +124,7 @@ pub fn eventTarget(op: EventOp) ObjectKind {
     return switch (op) {
         .welcome, .clipboard_send, .selection, .protocol_error => .connection,
         .buffer_release => .buffer,
-        .configure, .frame_done, .focus_in, .focus_out, .key, .pointer_enter, .pointer_leave, .pointer_motion, .pointer_button, .pointer_axis => .window,
+        .configure, .frame_done, .focus_in, .focus_out, .key, .pointer_enter, .pointer_leave, .pointer_motion, .pointer_button, .pointer_axis, .close => .window,
     };
 }
 
@@ -162,6 +174,9 @@ pub const Request = union(RequestOp) {
     clipboard_offer: ClipboardOffer,
     clipboard_request: ClipboardRequest,
     set_cursor: SetCursor,
+    /// "Your `close` with this serial arrived": the client is dealing with it, by closing,
+    /// saving first or asking the user. It promises nothing more.
+    ack_close: Serial,
 };
 
 // ---- event payloads ----
@@ -233,6 +248,8 @@ pub const Event = union(EventOp) {
     clipboard_send: ClipboardSend,
     selection: Selection,
     protocol_error: ProtocolErrorEvent,
+    /// The user asked for this window to close. Answer with `ack_close`.
+    close: Serial,
 };
 
 test "opcode ranges do not overlap and round-trip through requestOp/eventOp" {
@@ -246,6 +263,6 @@ test "opcode ranges do not overlap and round-trip through requestOp/eventOp" {
     }
     try std.testing.expectEqual(RequestOp.hello, requestOp(1).?);
     try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0));
-    try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0x0011));
-    try std.testing.expectEqual(@as(?EventOp, null), eventOp(0x8010));
+    try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0x0012));
+    try std.testing.expectEqual(@as(?EventOp, null), eventOp(0x8011));
 }

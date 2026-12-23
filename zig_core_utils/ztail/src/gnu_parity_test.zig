@@ -79,7 +79,10 @@ fn normalize(alloc: std.mem.Allocator, text: []const u8, exe_path: []const u8) !
     const base = std.fs.path.basename(exe_path);
     const t1 = try std.mem.replaceOwned(u8, alloc, text, exe_path, "PROG");
     defer alloc.free(t1);
-    return std.mem.replaceOwned(u8, alloc, t1, base, "PROG");
+    const t2 = try std.mem.replaceOwned(u8, alloc, t1, base, "PROG");
+    defer alloc.free(t2);
+    // lib/core/errno.zig uses Linux's wording on every system.
+    return std.mem.replaceOwned(u8, alloc, t2, "Value too large to be stored in data type", "Value too large for defined data type");
 }
 
 const RunOut = struct {

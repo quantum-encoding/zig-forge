@@ -30,6 +30,7 @@ pub const ServerSession = struct {
         if (s.version == 0) {
             if (op != .hello) return error.HelloRequired;
         } else if (op == .hello) return error.DuplicateHello;
+        if (s.version != 0 and p.requestSince(op) > s.version) return error.UnknownOpcode;
         try checkTarget(&s.objects, d.header.object_id, p.requestTarget(op));
         try apply(&s.objects, d.header.object_id, d.body);
         if (d.body == .hello) {
@@ -80,6 +81,7 @@ pub const ClientSession = struct {
         if (s.version == 0) {
             if (op != .welcome and op != .protocol_error) return error.HelloRequired;
         } else if (op == .welcome) return error.DuplicateHello;
+        if (s.version != 0 and p.eventSince(op) > s.version) return error.UnknownOpcode;
         const want = p.eventTarget(op);
         var stale = false;
         if (s.objects.kindOf(d.header.object_id)) |kind| {

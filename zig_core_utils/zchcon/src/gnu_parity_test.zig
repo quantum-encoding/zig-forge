@@ -32,7 +32,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
 
-const zchcon_bin = build_options.zchcon_bin;
+const zchcon_bin = build_options.zchcon_exe;
 
 const SELINUX_XATTR = "security.selinux";
 
@@ -352,8 +352,8 @@ test "clustered short options -Rv are decoded as -R -v (getopt bundling)" {
         "system_u:object_r:httpd_sys_content_t:s0",
         stripNul((try ctxOf(gpa, da)).?),
     );
-    // verbose diagnostic mentions the child path (the -v half of the cluster)
-    try std.testing.expect(std.mem.indexOf(u8, o.stderr, "d/a") != null);
+    // The -v half of the cluster names the child, on standard output as GNU's does.
+    try std.testing.expect(std.mem.indexOf(u8, o.stdout, "d/a") != null);
 }
 
 test "-- terminates option parsing so a file named '-t' becomes an operand" {
@@ -393,7 +393,7 @@ test "--version and --help go to STDOUT and exit 0 (GNU coreutils convention)" {
         var o = try zchcon(gpa, &.{"--version"});
         defer o.deinit();
         try std.testing.expectEqual(@as(u8, 0), o.code);
-        try std.testing.expect(std.mem.indexOf(u8, o.stdout, "1.0.0") != null);
+        try std.testing.expect(std.mem.indexOf(u8, o.stdout, "zchcon") != null);
         try std.testing.expectEqual(@as(usize, 0), o.stderr.len);
     }
     {

@@ -293,3 +293,13 @@ test "flags of an open file change without touching its access mode" {
     try sys.writeAll(p[1], "x");
     try std.testing.expectEqual(1, try sys.read(p[0], &b));
 }
+
+test "file system figures and extended attributes" {
+    setup();
+    const i = try sys.fsInfo("/");
+    try std.testing.expect(i.blocks > 0 and i.bfree <= i.blocks and i.bavail <= i.blocks);
+    try std.testing.expect(i.frsize >= 512 and i.namelen == 255);
+    var b: [64]u8 = undefined;
+    const r = sys.getAttr("/", "user.zcu-none", &b, .follow);
+    if (r) |_| return error.Unexpected else |e| try std.testing.expect(e == error.ENODATA or e == error.EUNKNOWN or e == error.EPERM or e == error.EOPNOTSUPP);
+}

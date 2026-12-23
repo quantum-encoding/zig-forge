@@ -68,3 +68,7 @@ satisfied by coincidence; `frame-too-short` below shows it red against a real de
 | `send-arity`: sendRequest sends whatever descriptors it is given | `src/transport.zig` | red | 1: sendRequest refuses descriptors that do not match the message, and sends nothing |
 | `fake-trunc-flag`: the fake never reports MSG_TRUNC | `src/transport.zig` | red | 1: fake transport: a short buffer truncates one datagram (MSG_TRUNC), the next is whole |
 | `fake-fault-sticky`: a fault applies to every later datagram | `src/transport.zig` | red | 1: end to end: a lying sender's fd count, length or descriptors are refused |
+| `version-request`: a version 1 connection may send version 2's requests | `src/session.zig` | red | 1: versions: a version 1 connection has no close or ack_close |
+| `version-event`: a version 1 client accepts version 2's events | `src/session.zig` | red | 1: versions: a version 1 connection has no close or ack_close |
+
+The last two rows were added and run on 23 Dec 2026.

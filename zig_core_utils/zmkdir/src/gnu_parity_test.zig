@@ -19,7 +19,7 @@ const testing = std.testing;
 const io = testing.io;
 const Io = std.Io;
 
-const zmkdir_bin = build_options.zmkdir_bin;
+const zmkdir_bin = build_options.zmkdir_exe;
 
 extern "c" fn umask(mask: c_uint) c_uint;
 
@@ -49,7 +49,7 @@ const RunOutcome = struct {
     }
 };
 
-/// Resolve `bin` to an absolute path. `build_options.zmkdir_bin` is emitted
+/// Resolve `bin` to an absolute path. `build_options.zmkdir_exe` is emitted
 /// relative to the build root (the test runner's cwd), but the child is
 /// spawned with `cwd` set to a temp dir, so a relative argv[0] would not be
 /// found. The test process itself never chdir's, so joining against the

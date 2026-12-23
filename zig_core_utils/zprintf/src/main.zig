@@ -1,746 +1,386 @@
-//! zprintf - Format and print data
-//!
-//! High-performance printf implementation in Zig, aiming for GNU `printf`
-//! (coreutils) parity. Numeric and floating-point field formatting is
-//! delegated to libc `snprintf` so the byte output matches C/GNU exactly;
-//! the argument *parsing* (overflow clamping, leading-quote char codes,
-//! base detection, diagnostics) is done here to match GNU semantics that
-//! plain `snprintf` does not provide.
+//! zprintf - print arguments under control of a format, as GNU printf does.
 
 const std = @import("std");
-const posix = std.posix;
-const libc = std.c;
+const core = @import("core");
+const text = core.text;
+const float = text.float;
 
-const VERSION = "1.0.0";
+pub const std_options = core.std_options;
 
-extern "c" fn snprintf(buf: [*]u8, size: usize, fmt: [*:0]const u8, ...) c_int;
+const help =
+    \\Usage: zprintf FORMAT [ARGUMENT]...
+    \\  or:  zprintf OPTION
+    \\Print ARGUMENT(s) according to FORMAT, or execute according to OPTION:
+    \\
+    \\      --help     display this help and exit
+    \\      --version  output version information and exit
+    \\
+    \\FORMAT controls the output as in C printf. Interpreted sequences are:
+    \\
+    \\  \"      double quote
+    \\  \\      backslash
+    \\  \a \b \e \f \n \r \t \v    as in C; \e is escape
+    \\  \c      produce no further output
+    \\  \NNN    byte with octal value NNN (1 to 3 digits)
+    \\  \xHH    byte with hexadecimal value HH (1 to 2 digits)
+    \\  \uHHHH      Unicode character with hex value HHHH (4 digits)
+    \\  \UHHHHHHHH  Unicode character with hex value HHHHHHHH (8 digits)
+    \\  %%      a single %
+    \\  %b      ARGUMENT as a string with '\' escapes interpreted, except that
+    \\            octal escapes should have a leading 0 like \0NNN
+    \\  %q      ARGUMENT is printed in a format that can be reused as shell input
+    \\
+    \\and all C format specifications ending with one of diouxXfeEgGaAcs, with
+    \\ARGUMENTs converted to proper type first. Variable widths are handled. The
+    \\format is used again as long as there are arguments left.
+    \\
+;
 
-/// Process-wide exit status. GNU printf keeps producing output after a
-/// recoverable error (e.g. "Result too large") but exits non-zero.
-var g_exit_status: u8 = 0;
-/// Allocator for transient snprintf scratch buffers, set in main().
-var g_alloc: std.mem.Allocator = undefined;
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zprintf", help, run);
+}
 
-// ---------------------------------------------------------------------------
-// Low-level output (handles short writes / EINTR; propagates errors to status)
-// ---------------------------------------------------------------------------
+var status: u8 = 0;
+var posix = false;
 
-fn writeAll(fd: libc.fd_t, data: []const u8) void {
-    var off: usize = 0;
-    while (off < data.len) {
-        const n = libc.write(fd, data.ptr + off, data.len - off);
-        if (n < 0) {
-            const e = libc._errno().*;
-            if (e == @intFromEnum(libc.E.INTR)) continue;
-            g_exit_status = 1;
-            return;
-        }
-        if (n == 0) {
-            g_exit_status = 1;
-            return;
-        }
-        off += @intCast(n);
+fn run(all: []const []const u8) u8 {
+    var args = all;
+    posix = core.getenv("POSIXLY_CORRECT") != null;
+    if (args.len == 1) {
+        if (std.mem.eql(u8, args[0], "--help")) core.help();
+        if (std.mem.eql(u8, args[0], "--version")) core.version();
     }
-}
-
-fn writeStdout(data: []const u8) void {
-    writeAll(libc.STDOUT_FILENO, data);
-}
-
-fn writeStderr(data: []const u8) void {
-    writeAll(libc.STDERR_FILENO, data);
-}
-
-fn writeChar(c: u8) void {
-    const buf = [1]u8{c};
-    writeStdout(&buf);
-}
-
-/// Emit `printf: '<arg>': <msg>` to stderr and mark the run as failed.
-fn reportError(arg: []const u8, msg: []const u8) void {
-    writeStderr("printf: '");
-    writeStderr(arg);
-    writeStderr("': ");
-    writeStderr(msg);
-    writeStderr("\n");
-    g_exit_status = 1;
-}
-
-fn reportInvalidSpec(c: u8) void {
-    writeStderr("printf: %");
-    if (c != 0) {
-        const b = [1]u8{c};
-        writeStderr(&b);
+    if (args.len > 0 and std.mem.eql(u8, args[0], "--")) args = args[1..];
+    if (args.len == 0) core.usageErr(1, "missing operand", .{});
+    const format = args[0];
+    args = args[1..];
+    while (true) {
+        const used = once(format, args);
+        args = args[@min(used, args.len)..];
+        if (used == 0 or args.len == 0 or core.out.failed()) break;
     }
-    writeStderr(": invalid conversion specification\n");
-    g_exit_status = 1;
+    if (args.len > 0 and !core.out.failed()) core.warn("warning: ignoring excess arguments, starting with {f}", .{core.q(args[0])});
+    return status;
 }
 
-fn printUsage() void {
-    const usage =
-        \\Usage: zprintf FORMAT [ARGUMENT]...
-        \\Print ARGUMENT(s) according to FORMAT.
-        \\
-        \\FORMAT controls the output, with escape sequences:
-        \\  \\n    newline
-        \\  \\t    tab
-        \\  \\r    carriage return
-        \\  \\\\    backslash
-        \\  \\0NNN octal value (1-3 digits)
-        \\  \\xHH  hex value (1-2 digits)
-        \\
-        \\Format specifiers:
-        \\  %s    string
-        \\  %b    string with backslash escapes interpreted
-        \\  %q    shell-quoted string
-        \\  %d,%i signed decimal
-        \\  %u    unsigned decimal
-        \\  %o    octal
-        \\  %x    hex (lowercase)
-        \\  %X    hex (uppercase)
-        \\  %f,%F decimal floating-point
-        \\  %e,%E scientific notation
-        \\  %g,%G shortest representation
-        \\  %c    character
-        \\  %%    literal %
-        \\
-        \\Width and precision: %10s, %.5s, %10.5s, %.3f (also dynamic: %*d, %.*f)
-        \\Flags: - (left), + (sign), 0 (zero-pad), # (alternate)
-        \\
-    ;
-    writeStderr(usage);
-}
+/// The arguments of one pass over the format.
+const Args = struct {
+    list: []const []const u8,
+    next: usize = 0,
+    /// The highest number of arguments asked for.
+    used: usize = 0,
 
-fn printVersion() void {
-    writeStderr("zprintf " ++ VERSION ++ "\n");
-}
-
-// ---------------------------------------------------------------------------
-// Format-string escape sequences (\n, \t, \0NNN, \xHH ...)
-// ---------------------------------------------------------------------------
-
-fn parseEscape(fmt: []const u8, pos: *usize) ?u8 {
-    if (pos.* >= fmt.len) return null;
-
-    const c = fmt[pos.*];
-    pos.* += 1;
-
-    return switch (c) {
-        'n' => '\n',
-        't' => '\t',
-        'r' => '\r',
-        '\\' => '\\',
-        '"' => '"',
-        '\'' => '\'',
-        'a' => 0x07, // bell
-        'b' => 0x08, // backspace
-        'f' => 0x0C, // form feed
-        'v' => 0x0B, // vertical tab
-        '0', '1', '2', '3', '4', '5', '6', '7' => blk: {
-            // Octal: \0NNN (1-3 digits)
-            pos.* -= 1;
-            var val: u8 = 0;
-            var digits: usize = 0;
-            while (digits < 3 and pos.* < fmt.len) {
-                const d = fmt[pos.*];
-                if (d >= '0' and d <= '7') {
-                    val = val *% 8 +% (d - '0');
-                    pos.* += 1;
-                    digits += 1;
-                } else break;
-            }
-            break :blk val;
-        },
-        'x' => blk: {
-            // Hex: \xHH (1-2 digits)
-            var val: u8 = 0;
-            var digits: usize = 0;
-            while (digits < 2 and pos.* < fmt.len) {
-                const d = fmt[pos.*];
-                if (digitVal(d, 16)) |dv| {
-                    val = val *% 16 +% dv;
-                    pos.* += 1;
-                    digits += 1;
-                } else break;
-            }
-            break :blk val;
-        },
-        else => c,
-    };
-}
-
-// ---------------------------------------------------------------------------
-// Conversion specification parsing
-// ---------------------------------------------------------------------------
-
-pub const FormatSpec = struct {
-    left_align: bool = false,
-    show_sign: bool = false,
-    space_sign: bool = false,
-    zero_pad: bool = false,
-    alternate: bool = false,
-    width: usize = 0,
-    width_star: bool = false,
-    precision: ?usize = null,
-    prec_star: bool = false,
-    specifier: u8 = 0,
-    has_conversion: bool = false,
+    /// Argument `at`, counted from 1, or the one after the last taken in turn.
+    fn get(a: *Args, at: ?usize) ?[]const u8 {
+        const i = if (at) |n| n - 1 else a.next;
+        if (at == null) a.next += 1;
+        a.used = @max(a.used, i + 1);
+        return if (i < a.list.len) a.list[i] else null;
+    }
 };
 
-fn parseFormat(fmt: []const u8, pos: *usize) FormatSpec {
-    var spec = FormatSpec{};
-
-    // Flags
-    while (pos.* < fmt.len) {
-        switch (fmt[pos.*]) {
-            '-' => spec.left_align = true,
-            '+' => spec.show_sign = true,
-            ' ' => spec.space_sign = true,
-            '0' => spec.zero_pad = true,
-            '#' => spec.alternate = true,
-            else => break,
-        }
-        pos.* += 1;
-    }
-
-    // Width (numeric or '*')
-    if (pos.* < fmt.len and fmt[pos.*] == '*') {
-        spec.width_star = true;
-        pos.* += 1;
-    } else {
-        while (pos.* < fmt.len) {
-            const c = fmt[pos.*];
-            if (c >= '0' and c <= '9') {
-                spec.width = spec.width * 10 + (c - '0');
-                pos.* += 1;
-            } else break;
-        }
-    }
-
-    // Precision (numeric or '*')
-    if (pos.* < fmt.len and fmt[pos.*] == '.') {
-        pos.* += 1;
-        if (pos.* < fmt.len and fmt[pos.*] == '*') {
-            spec.prec_star = true;
-            pos.* += 1;
-        } else {
-            spec.precision = 0;
-            while (pos.* < fmt.len) {
-                const c = fmt[pos.*];
-                if (c >= '0' and c <= '9') {
-                    spec.precision = spec.precision.? * 10 + (c - '0');
-                    pos.* += 1;
-                } else break;
-            }
-        }
-    }
-
-    // Conversion specifier
-    if (pos.* < fmt.len) {
-        spec.specifier = fmt[pos.*];
-        spec.has_conversion = true;
-        pos.* += 1;
-    }
-
-    return spec;
-}
-
-/// Build a C printf conversion spec (e.g. "%-+08.3lld") into `out`, returning
-/// a null-terminated slice. Flags/width/precision come from `spec`.
-pub fn buildCFmt(out: []u8, spec: *const FormatSpec, len_mod: []const u8, conv: u8) [:0]const u8 {
+fn once(f: []const u8, list: []const []const u8) usize {
+    const out = core.out;
+    var args: Args = .{ .list = list };
     var i: usize = 0;
-    out[i] = '%';
-    i += 1;
-    if (spec.left_align) {
-        out[i] = '-';
-        i += 1;
+    while (i < f.len) {
+        if (f[i] == '\\') {
+            i += 1 + escape(f[i + 1 ..], false);
+        } else if (f[i] != '%') {
+            const end = std.mem.indexOfAnyPos(u8, f, i, "\\%") orelse f.len;
+            out.write(f[i..end]);
+            i = end;
+        } else if (i + 1 < f.len and f[i + 1] == '%') {
+            out.byte('%');
+            i += 2;
+        } else i += conversion(f[i..], &args);
     }
-    if (spec.show_sign) {
-        out[i] = '+';
-        i += 1;
-    }
-    if (spec.space_sign) {
-        out[i] = ' ';
-        i += 1;
-    }
-    if (spec.alternate) {
-        out[i] = '#';
-        i += 1;
-    }
-    if (spec.zero_pad) {
-        out[i] = '0';
-        i += 1;
-    }
-    if (spec.width > 0) i += writeUintDec(out[i..], spec.width);
-    if (spec.precision) |p| {
-        out[i] = '.';
-        i += 1;
-        i += writeUintDec(out[i..], p);
-    }
-    for (len_mod) |ch| {
-        out[i] = ch;
-        i += 1;
-    }
-    out[i] = conv;
-    i += 1;
-    out[i] = 0;
-    return out[0..i :0];
+    return args.used;
 }
 
-pub fn writeUintDec(buf: []u8, val: usize) usize {
-    if (val == 0) {
-        buf[0] = '0';
-        return 1;
-    }
-    var tmp: [20]u8 = undefined;
-    var i: usize = 0;
-    var v = val;
-    while (v > 0) : (v /= 10) {
-        tmp[i] = '0' + @as(u8, @intCast(v % 10));
-        i += 1;
-    }
-    var j: usize = 0;
-    while (j < i) : (j += 1) buf[j] = tmp[i - 1 - j];
-    return i;
-}
-
-// ---------------------------------------------------------------------------
-// libc-backed field emission (exact C/GNU byte formatting)
-// ---------------------------------------------------------------------------
-
-/// Render `value` with C printf semantics using the flags/width/precision in
-/// `spec`. `value` must match `len_mod`+`conv` (e.g. c_longlong for "ll"+'d').
-fn emitC(spec: *const FormatSpec, len_mod: []const u8, conv: u8, value: anytype) void {
-    // Integer part of a double can be ~309 chars; add generous headroom.
-    const size = spec.width + (spec.precision orelse 0) + 1024;
-    const buf = g_alloc.alloc(u8, size) catch return;
-    defer g_alloc.free(buf);
-
-    var fbuf: [64]u8 = undefined;
-    const cf = buildCFmt(&fbuf, spec, len_mod, conv);
-    const n = snprintf(buf.ptr, size, cf.ptr, value);
-    if (n > 0) {
-        const un: usize = @intCast(n);
-        writeStdout(buf[0..@min(un, size - 1)]);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Numeric argument parsing (GNU semantics: quote char-codes, base, overflow)
-// ---------------------------------------------------------------------------
-
-pub fn digitVal(c: u8, base: u8) ?u8 {
-    const v: u8 = switch (c) {
-        '0'...'9' => c - '0',
-        'a'...'f' => c - 'a' + 10,
-        'A'...'F' => c - 'A' + 10,
-        else => return null,
+/// Print one conversion and return its length.
+fn conversion(f: []const u8, args: *Args) usize {
+    var s: float.Spec = .{};
+    var grouped = false;
+    var i: usize = 1;
+    const at = index(f, &i);
+    while (i < f.len) : (i += 1) switch (f[i]) {
+        '-' => s.left = true,
+        '+' => s.plus = true,
+        ' ' => s.space = true,
+        '#' => s.alt = true,
+        '0' => s.zeros = true,
+        '\'' => grouped = true,
+        else => break,
     };
-    if (v >= base) return null;
-    return v;
-}
-
-/// POSIX/GNU: a numeric argument beginning with ' or " has the value of the
-/// numeric code of the following byte. Returns null if not a quote arg.
-pub fn quoteCharValue(s: []const u8) ?u64 {
-    if (s.len >= 2 and (s[0] == '\'' or s[0] == '"')) {
-        if (s.len > 2) {
-            // GNU warns (but does not fail) when extra chars follow.
-            writeStderr("printf: warning: ");
-            writeStderr(s[2..]);
-            writeStderr(": character(s) following character constant have been ignored\n");
-        }
-        return s[1];
+    if (i < f.len and f[i] == '*') {
+        i += 1;
+        const w = star(args.get(index(f, &i)), "invalid field width");
+        s.left = s.left or w < 0;
+        s.width = @abs(w);
+    } else s.width = digits(f, &i);
+    if (i < f.len and f[i] == '.') {
+        i += 1;
+        if (i < f.len and f[i] == '*') {
+            i += 1;
+            const p = star(args.get(index(f, &i)), "invalid precision");
+            s.precision = if (p < 0) null else @intCast(p);
+        } else s.precision = digits(f, &i);
     }
-    if (s.len == 1 and (s[0] == '\'' or s[0] == '"')) return 0;
-    return null;
+    const flags = s.left or s.plus or s.space or s.alt or s.zeros or grouped;
+    const plain = !flags and i == 1 + (if (at) |_| std.mem.indexOfScalar(u8, f, '$').? else 0);
+    while (i < f.len and std.mem.indexOfScalar(u8, "hjlLtz", f[i]) != null) i += 1;
+    const letter = if (i < f.len) f[i] else 0;
+    const ok = switch (letter) {
+        'b', 'q' => plain,
+        'd', 'i', 'u' => !s.alt,
+        'o', 'x', 'X' => !grouped,
+        'f', 'F', 'g', 'G' => true,
+        'e', 'E', 'a', 'A' => !grouped,
+        'c' => !s.alt and !s.zeros and !grouped and s.precision == null,
+        's' => !s.alt and !s.zeros and !grouped,
+        else => false,
+    };
+    if (!ok) {
+        core.warn("{s}: invalid conversion specification", .{f[0..@min(i + 1, f.len)]});
+        core.exit(1);
+    }
+    const arg = args.get(at);
+    switch (letter) {
+        'b' => expand(arg orelse ""),
+        'q' => core.out.print("{f}", .{core.qf(arg orelse return i + 1)}),
+        'c' => {
+            // An empty argument gives a NUL.
+            const a = arg orelse "";
+            pad(s, if (a.len > 0) a[0..1] else "\x00");
+        },
+        's' => {
+            const a = arg orelse "";
+            pad(s, a[0..@min(a.len, s.precision orelse a.len)]);
+        },
+        'd', 'i' => signed(s, integer(i64, arg)),
+        'u', 'o', 'x', 'X' => {
+            s.letter = letter;
+            unsigned(s, integer(u64, arg));
+        },
+        else => {
+            s.letter = letter;
+            float.print(core.out, s, real(arg));
+        },
+    }
+    return i + 1;
 }
 
-/// Parse a signed integer argument, clamping to i64 range like GNU strtoimax
-/// (emitting "Result too large" on overflow) and honoring leading-quote codes.
-pub fn parseSigned(arg: []const u8) i64 {
-    if (quoteCharValue(arg)) |v| return @intCast(v);
+/// "N$" at `i`: the number of the argument to use.
+fn index(f: []const u8, i: *usize) ?usize {
+    var k = i.*;
+    const n = digits(f, &k);
+    if (n == 0 or k == f.len or f[k] != '$') return null;
+    i.* = k + 1;
+    return n;
+}
 
+fn digits(s: []const u8, i: *usize) usize {
+    var n: usize = 0;
+    while (i.* < s.len and std.ascii.isDigit(s[i.*])) : (i.* += 1) n = @min(n * 10 + (s[i.*] - '0'), std.math.maxInt(i32));
+    return n;
+}
+
+fn star(arg: ?[]const u8, comptime what: []const u8) i32 {
+    const v = integer(i64, arg orelse "0");
+    return std.math.cast(i32, v) orelse core.die(1, what ++ ": {f}", .{core.q(arg.?)});
+}
+
+fn pad(s: float.Spec, a: []const u8) void {
+    if (s.left) core.out.left(a, s.width) else core.out.right(a, s.width);
+}
+
+fn signed(s: float.Spec, v: i64) void {
+    whole(s, if (v < 0) "-" else if (s.plus) "+" else if (s.space) " " else "", "", @abs(v), 10, false);
+}
+
+fn unsigned(s: float.Spec, v: u64) void {
+    const hex = s.letter | 0x20 == 'x';
+    const prefix: []const u8 = if (!s.alt or v == 0 or !hex) "" else if (s.letter == 'X') "0X" else "0x";
+    whole(s, "", prefix, v, if (hex) 16 else if (s.letter == 'o') 8 else 10, s.letter == 'X');
+}
+
+fn whole(s: float.Spec, sign: []const u8, prefix: []const u8, v: u64, base: u8, upper: bool) void {
+    const out = core.out;
+    var b: [22]u8 = undefined;
+    const n = std.fmt.printInt(&b, v, base, if (upper) .upper else .lower, .{});
+    // A zero with precision 0 has no digits.
+    const num = if (v == 0 and s.precision == 0) "" else b[0..n];
+    var zeros = (s.precision orelse 0) -| num.len;
+    if (base == 8 and s.alt and zeros == 0 and (num.len == 0 or num[0] != '0')) zeros = 1;
+    var blanks = s.width -| (sign.len + prefix.len + zeros + num.len);
+    if (s.zeros and !s.left and s.precision == null) {
+        zeros += blanks;
+        blanks = 0;
+    }
+    if (!s.left) out.splat(' ', blanks);
+    out.write(sign);
+    out.write(prefix);
+    out.splat('0', zeros);
+    out.write(num);
+    if (s.left) out.splat(' ', blanks);
+}
+
+// ── Numbers ─────────────────────────────────────────────────────────────────
+
+/// The value of a character after a quote, as in 'a.
+fn quoted(a: []const u8) ?u21 {
+    if (a.len < 2 or (a[0] != '\'' and a[0] != '"')) return null;
+    const n = text.charLen(a[1..]);
+    const c: u21 = if (n > 1) text.decode(a[1..]).?.cp else a[1];
+    if (a.len > 1 + n and !posix)
+        core.warn("warning: {s}: character(s) following character constant have been ignored", .{a[1 + n ..]});
+    return c;
+}
+
+fn complain(a: []const u8, used: usize, range: bool) void {
+    if (range) {
+        core.fail(error.ERANGE, "{f}", .{core.q(a)});
+    } else if (used == 0) {
+        core.warn("{f}: expected a numeric value", .{core.q(a)});
+    } else if (used < a.len) {
+        core.warn("{f}: value not completely converted", .{core.q(a)});
+    } else return;
+    status = 1;
+}
+
+fn real(arg: ?[]const u8) f80 {
+    const a = arg orelse return 0;
+    if (quoted(a)) |c| return @floatFromInt(c);
+    const v = float.parse(a);
+    complain(a, v.len, v.out_of_range);
+    return v.value;
+}
+
+/// Read a number as strtoimax and strtoumax do with base 0.
+fn integer(comptime T: type, arg: ?[]const u8) T {
+    const a = arg orelse return 0;
+    if (quoted(a)) |c| return c;
     var i: usize = 0;
-    while (i < arg.len and (arg[i] == ' ' or arg[i] == '\t')) i += 1; // strtoimax skips leading ws
-    var negative = false;
-    if (i < arg.len and arg[i] == '-') {
-        negative = true;
-        i += 1;
-    } else if (i < arg.len and arg[i] == '+') {
-        i += 1;
-    }
-
+    while (i < a.len and (a[i] == ' ' or a[i] -% 9 < 5)) i += 1;
+    const negative = i < a.len and a[i] == '-';
+    if (i < a.len and (a[i] == '-' or a[i] == '+')) i += 1;
     var base: u8 = 10;
-    if (i + 1 < arg.len and arg[i] == '0' and (arg[i + 1] == 'x' or arg[i + 1] == 'X')) {
-        base = 16;
-        i += 2;
-    } else if (i < arg.len and arg[i] == '0') {
-        base = 8; // keep the leading '0' as a digit
-    }
-
-    const digits_start = i;
-    var mag: u64 = 0;
-    var overflow = false;
-    while (i < arg.len) : (i += 1) {
-        const d = digitVal(arg[i], base) orelse break;
-        const m = @mulWithOverflow(mag, base);
-        const a = @addWithOverflow(m[0], @as(u64, d));
-        if (m[1] != 0 or a[1] != 0) {
-            overflow = true;
-        } else {
-            mag = a[0];
-        }
-    }
-
-    if (i == digits_start and arg.len != 0) {
-        reportError(arg, "expected a numeric value");
-        return 0;
-    }
-    if (i < arg.len) {
-        reportError(arg, "value not completely converted");
-    }
-
-    const i64_min_mag: u64 = @as(u64, 1) << 63;
-    if (negative) {
-        if (overflow or mag > i64_min_mag) {
-            reportError(arg, "Result too large");
-            return std.math.minInt(i64);
-        }
-        if (mag == i64_min_mag) return std.math.minInt(i64);
-        return -@as(i64, @intCast(mag));
-    } else {
-        if (overflow or mag > std.math.maxInt(i64)) {
-            reportError(arg, "Result too large");
-            return std.math.maxInt(i64);
-        }
-        return @intCast(mag);
-    }
-}
-
-/// Parse an unsigned integer argument, clamping to u64 range; negative inputs
-/// wrap two's-complement like GNU strtoumax.
-pub fn parseUnsigned(arg: []const u8) u64 {
-    if (quoteCharValue(arg)) |v| return v;
-
-    var i: usize = 0;
-    while (i < arg.len and (arg[i] == ' ' or arg[i] == '\t')) i += 1; // strtoumax skips leading ws
-    var negative = false;
-    if (i < arg.len and arg[i] == '-') {
-        negative = true;
-        i += 1;
-    } else if (i < arg.len and arg[i] == '+') {
-        i += 1;
-    }
-
-    var base: u8 = 10;
-    if (i + 1 < arg.len and arg[i] == '0' and (arg[i + 1] == 'x' or arg[i + 1] == 'X')) {
-        base = 16;
-        i += 2;
-    } else if (i < arg.len and arg[i] == '0') {
+    if (i < a.len and a[i] == '0') {
         base = 8;
-    }
-
-    const digits_start = i;
-    var mag: u64 = 0;
-    var overflow = false;
-    while (i < arg.len) : (i += 1) {
-        const d = digitVal(arg[i], base) orelse break;
-        const m = @mulWithOverflow(mag, base);
-        const a = @addWithOverflow(m[0], @as(u64, d));
-        if (m[1] != 0 or a[1] != 0) {
-            overflow = true;
-        } else {
-            mag = a[0];
+        if (i + 2 < a.len) {
+            const b: u8 = switch (a[i + 1]) {
+                'x', 'X' => 16,
+                'b', 'B' => 2,
+                else => 0,
+            };
+            if (b != 0) if (std.fmt.charToDigit(a[i + 2], b)) |_| {
+                base = b;
+                i += 2;
+            } else |_| {};
         }
     }
+    const from = i;
+    var n: u64 = 0;
+    var over = false;
+    while (i < a.len) : (i += 1) {
+        const d = std.fmt.charToDigit(a[i], base) catch break;
+        const x = @as(u128, n) * base + d;
+        over = over or x > std.math.maxInt(u64);
+        n = @truncate(x);
+    }
+    const used = if (i == from) 0 else i;
+    if (T == u64) {
+        complain(a, used, over);
+        return if (over) std.math.maxInt(u64) else if (negative) 0 -% n else n;
+    }
+    const limit: u64 = @as(u64, 1) << 63;
+    over = over or n > limit or (n == limit and !negative);
+    complain(a, used, over);
+    if (over) return if (negative) std.math.minInt(i64) else std.math.maxInt(i64);
+    return if (negative) @bitCast(0 -% n) else @intCast(n);
+}
 
-    if (i == digits_start and arg.len != 0) {
-        reportError(arg, "expected a numeric value");
+// ── Escapes ─────────────────────────────────────────────────────────────────
+
+/// Print a string with its escapes, for %b.
+fn expand(s: []const u8) void {
+    var i: usize = 0;
+    while (i < s.len) {
+        const end = std.mem.indexOfScalarPos(u8, s, i, '\\') orelse s.len;
+        core.out.write(s[i..end]);
+        i = end;
+        if (i < s.len) i += 1 + escape(s[i + 1 ..], true);
+    }
+}
+
+/// Print the escape whose text after the backslash is `s`; returns how much of it
+/// was used. In %b an octal escape can have a 0 before its three digits.
+fn escape(s: []const u8, in_argument: bool) usize {
+    const out = core.out;
+    if (s.len == 0) {
+        out.byte('\\');
         return 0;
     }
-    if (i < arg.len) {
-        reportError(arg, "value not completely converted");
-    }
-    if (overflow) {
-        reportError(arg, "Result too large");
-        return std.math.maxInt(u64);
-    }
-
-    return if (negative) 0 -% mag else mag;
-}
-
-fn parseFloat(arg: []const u8) f64 {
-    if (quoteCharValue(arg)) |v| return @floatFromInt(v);
-    var s = arg;
-    while (s.len > 0 and (s[0] == ' ' or s[0] == '\t')) s = s[1..]; // skip leading ws
-    if (s.len == 0) return 0.0;
-    return std.fmt.parseFloat(f64, s) catch {
-        reportError(arg, "expected a numeric value");
-        return 0.0;
-    };
-}
-
-// ---------------------------------------------------------------------------
-// %b (backslash-escape interpretation) and %q (shell quoting)
-// ---------------------------------------------------------------------------
-
-/// Process backslash escapes in argument string for %b.
-/// Returns true if \c was encountered (stop all output).
-fn processBackslashEscapes(arg: []const u8) struct { stop: bool } {
-    var pos: usize = 0;
-    while (pos < arg.len) {
-        if (arg[pos] == '\\') {
-            pos += 1;
-            if (pos >= arg.len) {
-                writeChar('\\');
-                break;
-            }
-            const c = arg[pos];
-            pos += 1;
-            switch (c) {
-                '\\' => writeChar('\\'),
-                'a' => writeChar(0x07),
-                'b' => writeChar(0x08),
-                'f' => writeChar(0x0C),
-                'n' => writeChar('\n'),
-                'r' => writeChar('\r'),
-                't' => writeChar('\t'),
-                'v' => writeChar(0x0B),
-                'c' => return .{ .stop = true },
-                '0' => {
-                    // Octal: \0NNN (up to 3 octal digits after the 0)
-                    var val: u8 = 0;
-                    var digits: usize = 0;
-                    while (digits < 3 and pos < arg.len and arg[pos] >= '0' and arg[pos] <= '7') {
-                        val = val *% 8 +% (arg[pos] - '0');
-                        pos += 1;
-                        digits += 1;
-                    }
-                    writeChar(val);
-                },
-                'x' => {
-                    // Hex: \xHH (up to 2 hex digits)
-                    var val: u8 = 0;
-                    var digits: usize = 0;
-                    while (digits < 2 and pos < arg.len) {
-                        if (digitVal(arg[pos], 16)) |dv| {
-                            val = val *% 16 +% dv;
-                        } else break;
-                        pos += 1;
-                        digits += 1;
-                    }
-                    writeChar(val);
-                },
+    switch (s[0]) {
+        'x' => {
+            const v = digitsOf(s[1..], 16, 2);
+            if (v.len == 0) core.die(1, "missing hexadecimal number in escape", .{});
+            out.byte(@truncate(v.value));
+            return 1 + v.len;
+        },
+        '0'...'7' => {
+            const zero = @intFromBool(in_argument and s[0] == '0');
+            const v = digitsOf(s[zero..], 8, 3);
+            out.byte(@truncate(v.value));
+            return zero + v.len;
+        },
+        'u', 'U' => {
+            const n: usize = if (s[0] == 'u') 4 else 8;
+            const v = digitsOf(s[1..], 16, n);
+            if (v.len < n) core.die(1, "missing hexadecimal number in escape", .{});
+            if (v.value >= 0xd800 and v.value <= 0xdfff) core.die(1, "invalid universal character name \\{s}", .{s[0 .. 1 + n]});
+            character(v.value);
+            return 1 + n;
+        },
+        'c' => core.exit(status),
+        else => |c| {
+            const b: u8 = switch (c) {
+                'a' => 7,
+                'b' => 8,
+                'e' => 27,
+                'f' => 12,
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'v' => 11,
+                '"', '\\' => c,
                 else => {
-                    writeChar('\\');
-                    writeChar(c);
+                    out.byte('\\');
+                    out.byte(c);
+                    return 1;
                 },
-            }
-        } else {
-            writeChar(arg[pos]);
-            pos += 1;
-        }
-    }
-    return .{ .stop = false };
-}
-
-/// Shell-quote a string for %q.
-fn shellQuote(arg: []const u8) void {
-    if (arg.len == 0) {
-        writeStdout("''");
-        return;
-    }
-
-    var needs_quoting = false;
-    for (arg) |c| {
-        switch (c) {
-            'a'...'z', 'A'...'Z', '0'...'9', '_', '-', '.', '/', ':', '@', '%', '+', ',' => {},
-            else => {
-                needs_quoting = true;
-                break;
-            },
-        }
-    }
-
-    if (!needs_quoting) {
-        writeStdout(arg);
-        return;
-    }
-
-    writeChar('\'');
-    for (arg) |c| {
-        if (c == '\'') {
-            writeStdout("'\\''");
-        } else {
-            writeChar(c);
-        }
-    }
-    writeChar('\'');
-}
-
-// ---------------------------------------------------------------------------
-// String field emission (%s) — width + precision, matching GNU.
-// ---------------------------------------------------------------------------
-
-fn printString(data: []const u8, spec: *const FormatSpec) void {
-    var output = data;
-    if (spec.precision) |prec| {
-        if (output.len > prec) output = output[0..prec];
-    }
-
-    const pad_len = if (spec.width > output.len) spec.width - output.len else 0;
-    if (!spec.left_align) {
-        var p: usize = 0;
-        while (p < pad_len) : (p += 1) writeChar(' ');
-    }
-    writeStdout(output);
-    if (spec.left_align) {
-        var p: usize = 0;
-        while (p < pad_len) : (p += 1) writeChar(' ');
+            };
+            out.byte(b);
+            return 1;
+        },
     }
 }
 
-// ---------------------------------------------------------------------------
-// Core format loop
-// ---------------------------------------------------------------------------
-
-fn doFormat(fmt: []const u8, arguments: []const []const u8) void {
-    var arg_idx: usize = 0;
-
-    // Reuse the format string while arguments remain (GNU behavior).
-    var first_pass = true;
-    while (first_pass or arg_idx < arguments.len) {
-        first_pass = false;
-        var pos: usize = 0;
-        var used_arg_this_pass = false;
-
-        while (pos < fmt.len) {
-            const c = fmt[pos];
-
-            if (c == '\\') {
-                pos += 1;
-                if (parseEscape(fmt, &pos)) |escaped| {
-                    writeChar(escaped);
-                }
-            } else if (c == '%') {
-                pos += 1;
-                if (pos >= fmt.len) {
-                    // Trailing bare '%' is an error in GNU.
-                    reportInvalidSpec(0);
-                    return;
-                }
-
-                if (fmt[pos] == '%') {
-                    writeChar('%');
-                    pos += 1;
-                    continue;
-                }
-
-                var spec = parseFormat(fmt, &pos);
-                if (!spec.has_conversion) {
-                    reportInvalidSpec(0);
-                    return;
-                }
-
-                // Resolve dynamic width/precision ('*'): consumes arguments.
-                if (spec.width_star) {
-                    const wv = parseSigned(if (arg_idx < arguments.len) arguments[arg_idx] else "");
-                    if (arguments.len > 0) arg_idx += 1;
-                    used_arg_this_pass = true;
-                    if (wv < 0) {
-                        spec.left_align = true;
-                        spec.width = @intCast(-wv);
-                    } else {
-                        spec.width = @intCast(wv);
-                    }
-                }
-                if (spec.prec_star) {
-                    const pv = parseSigned(if (arg_idx < arguments.len) arguments[arg_idx] else "");
-                    if (arguments.len > 0) arg_idx += 1;
-                    used_arg_this_pass = true;
-                    // Negative precision means "as if omitted" (C semantics).
-                    spec.precision = if (pv < 0) null else @intCast(pv);
-                }
-
-                const arg = if (arg_idx < arguments.len) arguments[arg_idx] else "";
-                used_arg_this_pass = true;
-
-                switch (spec.specifier) {
-                    's' => printString(arg, &spec),
-                    'b' => {
-                        const result = processBackslashEscapes(arg);
-                        if (result.stop) return;
-                    },
-                    'q' => shellQuote(arg),
-                    'd', 'i' => emitC(&spec, "ll", 'd', @as(c_longlong, parseSigned(arg))),
-                    'u' => emitC(&spec, "ll", 'u', @as(c_ulonglong, parseUnsigned(arg))),
-                    'o' => emitC(&spec, "ll", 'o', @as(c_ulonglong, parseUnsigned(arg))),
-                    'x' => emitC(&spec, "ll", 'x', @as(c_ulonglong, parseUnsigned(arg))),
-                    'X' => emitC(&spec, "ll", 'X', @as(c_ulonglong, parseUnsigned(arg))),
-                    'c' => {
-                        var cspec = spec;
-                        cspec.precision = null;
-                        cspec.zero_pad = false;
-                        const ch: c_int = if (arg.len > 0) arg[0] else 0;
-                        emitC(&cspec, "", 'c', ch);
-                    },
-                    'f', 'F', 'e', 'E', 'g', 'G', 'a', 'A' => {
-                        emitC(&spec, "", spec.specifier, parseFloat(arg));
-                    },
-                    else => {
-                        reportInvalidSpec(spec.specifier);
-                        return;
-                    },
-                }
-
-                if (arguments.len > 0) arg_idx += 1;
-            } else {
-                writeChar(c);
-                pos += 1;
-            }
-        } // end inner while (format string)
-
-        // No format specifier consumed an arg this pass -> stop (avoid loop).
-        if (!used_arg_this_pass) break;
-    } // end outer while (reuse format for remaining args)
+fn digitsOf(s: []const u8, base: u8, most: usize) struct { value: u32, len: usize } {
+    var v: u32 = 0;
+    var n: usize = 0;
+    while (n < s.len and n < most) : (n += 1) v = v *% base +% (std.fmt.charToDigit(s[n], base) catch break);
+    return .{ .value = v, .len = n };
 }
 
-pub fn main(init: std.process.Init) void {
-    g_alloc = init.gpa;
-
-    // Collect args dynamically (no arbitrary 64-arg cap).
-    var args_list: std.ArrayList([]const u8) = .empty;
-    defer args_list.deinit(g_alloc);
-
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
-    while (args_iter.next()) |arg| {
-        args_list.append(g_alloc, arg) catch {
-            writeStderr("printf: out of memory\n");
-            std.process.exit(1);
-        };
+/// Print a character in the locale's character set, or as an escape if it has none.
+fn character(c: u32) void {
+    if (c < 0x80) return core.out.byte(@intCast(c));
+    var b: [4]u8 = undefined;
+    if (core.utf8 and c < 0x110000) {
+        const n = std.unicode.utf8Encode(@intCast(c), &b) catch unreachable;
+        return core.out.write(b[0..n]);
     }
-    const args_arr = args_list.items;
-
-    if (args_arr.len < 2) {
-        printUsage();
-        std.process.exit(1);
-    }
-
-    const first_arg = args_arr[1];
-
-    if (std.mem.eql(u8, first_arg, "--help")) {
-        printUsage();
-        return;
-    } else if (std.mem.eql(u8, first_arg, "--version")) {
-        printVersion();
-        return;
-    }
-
-    const format = first_arg;
-    const arguments = args_arr[2..];
-
-    doFormat(format, arguments);
-
-    if (g_exit_status != 0) std.process.exit(g_exit_status);
+    if (c < 0x10000) core.out.print("\\u{X:0>4}", .{c}) else core.out.print("\\U{X:0>8}", .{c});
 }

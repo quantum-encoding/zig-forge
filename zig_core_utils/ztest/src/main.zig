@@ -1,427 +1,291 @@
-//! ztest - Check file types and compare values
-//!
-//! High-performance test/[ implementation in Zig.
-//! Exit 0 if expression is true, 1 if false, 2 on error.
-//!
-//! Behaviour is anchored to GNU coreutils `test` (9.10). Notably the POSIX
-//! argument-count special cases (1/2/3/4 operands) are implemented before the
-//! general recursive-descent grammar, matching GNU: e.g. `test ! = !` is the
-//! string comparison `! = !` (true), `test -f = -f` is `-f = -f` (true), and a
-//! lone `test !` is a non-empty-string test (true). `--help` / `--version` are
-//! NOT special options — GNU `test` treats them as ordinary string operands
-//! (verified: `gtest --help` exits 0 and prints nothing), so ztest does too.
+//! ztest - evaluate a condition, as GNU test does.
 
 const std = @import("std");
-const cstat = @import("cstat");
-const builtin = @import("builtin");
-const libc = std.c;
+const core = @import("core");
+const sys = core.sys;
 
-extern "c" fn access(path: [*:0]const u8, mode: c_int) c_int;
-const stat = cstat.stat;
-const lstat = cstat.lstat;
-extern "c" fn geteuid() u32;
-extern "c" fn getegid() u32;
+pub const std_options = core.std_options;
 
-// Target-correct `struct stat` layout. A single hand-rolled struct is wrong on
-// every target but the one it was transcribed from — this is the bug the
-// zig_base58 / audit line-item flagged (Linux-x86_64 layout read on macOS
-// arm64 lands st_mode/st_size/st_mtime on the wrong bytes). Mirror the layout
-// per-target exactly as the promoted sibling util `zstat` does.
-const Stat = cstat.Stat;
-
-// File mode bits
-const S_IFMT: u32 = 0o170000;
-const S_IFREG: u32 = 0o100000;
-const S_IFDIR: u32 = 0o040000;
-const S_IFLNK: u32 = 0o120000;
-const S_IFBLK: u32 = 0o060000;
-const S_IFCHR: u32 = 0o020000;
-const S_IFIFO: u32 = 0o010000;
-const S_IFSOCK: u32 = 0o140000;
-const S_ISUID: u32 = 0o4000;
-const S_ISGID: u32 = 0o2000;
-const S_ISVTX: u32 = 0o1000;
-
-const R_OK: c_int = 4;
-const W_OK: c_int = 2;
-const X_OK: c_int = 1;
-
-// mode is u16 on the BSD/macOS layout, u32 on Linux. Widen uniformly before
-// masking so the constants above line up regardless of target.
-fn modeBits(st: Stat) u32 {
-    return @as(u32, st.mode);
+pub fn main(i: core.Init) u8 {
+    core.write_error_status = 2;
+    return core.start(i, "ztest", "", run);
 }
 
-extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
+/// The expression and how far it has been read.
+var argv: []const []const u8 = &.{};
+var pos: usize = 0;
 
-fn writeStderr(comptime fmt: []const u8, args: anytype) void {
-    var buf: [4096]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-    _ = write(2, msg.ptr, msg.len);
+fn bad(comptime fmt: []const u8, args: anytype) noreturn {
+    core.die(2, fmt, args);
 }
 
-fn syntaxError() noreturn {
-    writeStderr("ztest: syntax error\n", .{});
-    std.process.exit(2);
+fn missing() noreturn {
+    bad("missing argument after {f}", .{core.q(argv[argv.len - 1])});
 }
 
-fn getStat(path: []const u8) ?Stat {
-    var path_buf: [4096]u8 = undefined;
-    const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch return null;
-    var st: Stat = undefined;
-    if (stat(path_z, &st) == 0) return st;
-    return null;
+/// Step on; `more` says that something has to follow.
+fn advance(more: bool) void {
+    pos += 1;
+    if (more and pos >= argv.len) missing();
 }
 
-fn getLstat(path: []const u8) ?Stat {
-    var path_buf: [4096]u8 = undefined;
-    const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch return null;
-    var st: Stat = undefined;
-    if (lstat(path_z, &st) == 0) return st;
-    return null;
+fn is(i: usize, s: []const u8) bool {
+    return i < argv.len and std.mem.eql(u8, argv[i], s);
 }
 
-fn checkAccess(path: []const u8, mode: c_int) bool {
-    var path_buf: [4096]u8 = undefined;
-    const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch return false;
-    return access(path_z, mode) == 0;
+fn run(args: []const []const u8) u8 {
+    if (args.len == 0) return 1;
+    argv = args;
+    const v = some(args.len);
+    if (pos != argv.len) bad("extra argument {f}", .{core.q(argv[pos])});
+    return if (v) 0 else 1;
 }
 
-fn isUnaryOp(s: []const u8) bool {
-    const ops = [_][]const u8{
-        "-e", "-f", "-d", "-r", "-w", "-x", "-s", "-L", "-h",
-        "-b", "-c", "-p", "-S", "-u", "-g", "-k", "-t", "-z", "-n",
-    };
-    for (ops) |op| {
-        if (std.mem.eql(u8, s, op)) return true;
-    }
-    return false;
-}
-
-fn isBinaryOp(s: []const u8) bool {
-    const ops = [_][]const u8{
-        "=", "==", "!=", "-eq", "-ne", "-lt", "-le", "-gt", "-ge",
-        "-nt", "-ot", "-ef",
-    };
-    for (ops) |op| {
-        if (std.mem.eql(u8, s, op)) return true;
-    }
-    return false;
-}
-
-fn evaluateUnary(op: []const u8, arg: []const u8) bool {
-    if (std.mem.eql(u8, op, "-e")) {
-        return getStat(arg) != null;
-    } else if (std.mem.eql(u8, op, "-f")) {
-        const st = getStat(arg) orelse return false;
-        return (modeBits(st) & S_IFMT) == S_IFREG;
-    } else if (std.mem.eql(u8, op, "-d")) {
-        const st = getStat(arg) orelse return false;
-        return (modeBits(st) & S_IFMT) == S_IFDIR;
-    } else if (std.mem.eql(u8, op, "-L") or std.mem.eql(u8, op, "-h")) {
-        const st = getLstat(arg) orelse return false;
-        return (modeBits(st) & S_IFMT) == S_IFLNK;
-    } else if (std.mem.eql(u8, op, "-b")) {
-        const st = getStat(arg) orelse return false;
-        return (modeBits(st) & S_IFMT) == S_IFBLK;
-    } else if (std.mem.eql(u8, op, "-c")) {
-        const st = getStat(arg) orelse return false;
-        return (modeBits(st) & S_IFMT) == S_IFCHR;
-    } else if (std.mem.eql(u8, op, "-p")) {
-        const st = getStat(arg) orelse return false;
-        return (modeBits(st) & S_IFMT) == S_IFIFO;
-    } else if (std.mem.eql(u8, op, "-S")) {
-        const st = getStat(arg) orelse return false;
-        return (modeBits(st) & S_IFMT) == S_IFSOCK;
-    } else if (std.mem.eql(u8, op, "-r")) {
-        return checkAccess(arg, R_OK);
-    } else if (std.mem.eql(u8, op, "-w")) {
-        return checkAccess(arg, W_OK);
-    } else if (std.mem.eql(u8, op, "-x")) {
-        return checkAccess(arg, X_OK);
-    } else if (std.mem.eql(u8, op, "-s")) {
-        const st = getStat(arg) orelse return false;
-        return st.size > 0;
-    } else if (std.mem.eql(u8, op, "-u")) {
-        const st = getStat(arg) orelse return false;
-        return (modeBits(st) & S_ISUID) != 0;
-    } else if (std.mem.eql(u8, op, "-g")) {
-        const st = getStat(arg) orelse return false;
-        return (modeBits(st) & S_ISGID) != 0;
-    } else if (std.mem.eql(u8, op, "-k")) {
-        const st = getStat(arg) orelse return false;
-        return (modeBits(st) & S_ISVTX) != 0;
-    } else if (std.mem.eql(u8, op, "-t")) {
-        const fd_num = std.fmt.parseInt(c_int, arg, 10) catch return false;
-        return libc.isatty(fd_num) != 0;
-    } else if (std.mem.eql(u8, op, "-z")) {
-        return arg.len == 0;
-    } else if (std.mem.eql(u8, op, "-n")) {
-        return arg.len > 0;
-    }
-    return false;
-}
-
-// GNU test emits "invalid integer 'X'" to stderr and exits 2 (not a silent
-// false) when an operand to -eq/-ne/-lt/-le/-gt/-ge is not a valid integer.
-fn parseIntOrExit(s: []const u8) i64 {
-    return std.fmt.parseInt(i64, s, 10) catch {
-        writeStderr("ztest: invalid integer '{s}'\n", .{s});
-        std.process.exit(2);
-    };
-}
-
-// Compare two timespecs (seconds then nanoseconds). GNU `-nt`/`-ot` use full
-// sub-second precision, so two files written <1s apart still order correctly.
-fn mtimeCmp(a: Stat, b: Stat) i8 {
-    const ta = a.mtime();
-    const tb = b.mtime();
-    if (ta.sec != tb.sec) return if (ta.sec < tb.sec) -1 else 1;
-    if (ta.nsec != tb.nsec) return if (ta.nsec < tb.nsec) -1 else 1;
-    return 0;
-}
-
-fn evaluateBinary(left: []const u8, op: []const u8, right: []const u8) bool {
-    if (std.mem.eql(u8, op, "=") or std.mem.eql(u8, op, "==")) {
-        return std.mem.eql(u8, left, right);
-    } else if (std.mem.eql(u8, op, "!=")) {
-        return !std.mem.eql(u8, left, right);
-    } else if (std.mem.eql(u8, op, "-eq")) {
-        return parseIntOrExit(left) == parseIntOrExit(right);
-    } else if (std.mem.eql(u8, op, "-ne")) {
-        return parseIntOrExit(left) != parseIntOrExit(right);
-    } else if (std.mem.eql(u8, op, "-lt")) {
-        return parseIntOrExit(left) < parseIntOrExit(right);
-    } else if (std.mem.eql(u8, op, "-le")) {
-        return parseIntOrExit(left) <= parseIntOrExit(right);
-    } else if (std.mem.eql(u8, op, "-gt")) {
-        return parseIntOrExit(left) > parseIntOrExit(right);
-    } else if (std.mem.eql(u8, op, "-ge")) {
-        return parseIntOrExit(left) >= parseIntOrExit(right);
-    } else if (std.mem.eql(u8, op, "-nt")) {
-        const st1 = getStat(left) orelse return false;
-        const st2 = getStat(right) orelse return true;
-        return mtimeCmp(st1, st2) > 0;
-    } else if (std.mem.eql(u8, op, "-ot")) {
-        const st1 = getStat(left) orelse return true;
-        const st2 = getStat(right) orelse return false;
-        return mtimeCmp(st1, st2) < 0;
-    } else if (std.mem.eql(u8, op, "-ef")) {
-        const st1 = getStat(left) orelse return false;
-        const st2 = getStat(right) orelse return false;
-        return st1.dev == st2.dev and st1.ino == st2.ino;
-    }
-    return false;
-}
-
-// Recursive descent parser for the general test grammar (used once the POSIX
-// 1/2/3/4-argument special cases below don't apply).
-// Grammar:
-//   expr     := or_expr
-//   or_expr  := and_expr ('-o' and_expr)*
-//   and_expr := not_expr ('-a' not_expr)*
-//   not_expr := '!' not_expr | primary
-//   primary  := '(' expr ')' | unary_op ARG | ARG binary_op ARG | ARG
-const Parser = struct {
-    args: []const []const u8,
-    pos: usize,
-
-    fn init(args_slice: []const []const u8) Parser {
-        return .{ .args = args_slice, .pos = 0 };
-    }
-
-    fn peek(self: *Parser) ?[]const u8 {
-        if (self.pos < self.args.len) return self.args[self.pos];
-        return null;
-    }
-
-    fn advance(self: *Parser) []const u8 {
-        const arg = self.args[self.pos];
-        self.pos += 1;
-        return arg;
-    }
-
-    fn remaining(self: *Parser) usize {
-        return self.args.len - self.pos;
-    }
-
-    fn parseExpr(self: *Parser) ?bool {
-        return self.parseOr();
-    }
-
-    fn parseOr(self: *Parser) ?bool {
-        var result = self.parseAnd() orelse return null;
-        while (self.peek()) |tok| {
-            if (std.mem.eql(u8, tok, "-o")) {
-                _ = self.advance(); // consume -o
-                const right = self.parseAnd() orelse return null;
-                result = result or right;
-            } else break;
-        }
-        return result;
-    }
-
-    fn parseAnd(self: *Parser) ?bool {
-        var result = self.parseNot() orelse return null;
-        while (self.peek()) |tok| {
-            if (std.mem.eql(u8, tok, "-a")) {
-                _ = self.advance(); // consume -a
-                const right = self.parseNot() orelse return null;
-                result = result and right;
-            } else break;
-        }
-        return result;
-    }
-
-    fn parseNot(self: *Parser) ?bool {
-        const tok = self.peek() orelse return null;
-        if (std.mem.eql(u8, tok, "!")) {
-            _ = self.advance(); // consume !
-            const inner = self.parseNot() orelse return null;
-            return !inner;
-        }
-        return self.parsePrimary();
-    }
-
-    fn parsePrimary(self: *Parser) ?bool {
-        const tok = self.peek() orelse return null;
-
-        // Parenthesized expression
-        if (std.mem.eql(u8, tok, "(")) {
-            _ = self.advance(); // consume (
-            const result = self.parseExpr() orelse return null;
-            // Expect closing )
-            const close = self.peek() orelse return null;
-            if (!std.mem.eql(u8, close, ")")) return null;
-            _ = self.advance(); // consume )
-            return result;
-        }
-
-        // Look ahead for binary operator (takes precedence over a leading
-        // unary token, matching GNU: `X = Y` is a comparison even if X looks
-        // like an operator).
-        if (self.remaining() >= 3) {
-            const next = self.args[self.pos + 1];
-            if (isBinaryOp(next)) {
-                const left = self.advance();
-                const op = self.advance();
-                const right = self.advance();
-                return evaluateBinary(left, op, right);
+/// POSIX fixes the meaning of up to four arguments by their number alone.
+fn some(n: usize) bool {
+    switch (n) {
+        1 => return one(),
+        2 => return two(),
+        3 => return three(),
+        4 => {
+            if (is(pos, "!")) {
+                advance(true);
+                return !three();
             }
-        }
-
-        // Unary operator
-        if (isUnaryOp(tok) and self.remaining() >= 2) {
-            const op = self.advance();
-            const arg = self.advance();
-            return evaluateUnary(op, arg);
-        }
-
-        // Single string: true if non-empty
-        const arg = self.advance();
-        return arg.len > 0;
-    }
-};
-
-// ---- POSIX argument-count special cases (mirrors GNU test.c) ----
-
-fn oneArgument(a: []const u8) bool {
-    // A single operand is true iff it is a non-empty string.
-    return a.len > 0;
-}
-
-fn twoArguments(args: []const []const u8) bool {
-    // args.len == 2
-    if (std.mem.eql(u8, args[0], "!")) {
-        return !oneArgument(args[1]);
-    }
-    if (isUnaryOp(args[0])) {
-        return evaluateUnary(args[0], args[1]);
-    }
-    syntaxError();
-}
-
-// Returns the boolean result, or null to signal "defer to the general parser"
-// (the -a/-o case), matching GNU three_arguments().
-fn threeArguments(args: []const []const u8) ?bool {
-    // args.len == 3
-    if (isBinaryOp(args[1])) {
-        return evaluateBinary(args[0], args[1], args[2]);
-    }
-    if (std.mem.eql(u8, args[0], "!")) {
-        return !twoArguments(args[1..3]);
-    }
-    if (std.mem.eql(u8, args[0], "(") and std.mem.eql(u8, args[2], ")")) {
-        return oneArgument(args[1]);
-    }
-    if (std.mem.eql(u8, args[1], "-a") or std.mem.eql(u8, args[1], "-o")) {
-        return null; // defer to general grammar
-    }
-    syntaxError();
-}
-
-fn evalGeneral(args: []const []const u8) bool {
-    var parser = Parser.init(args);
-    const result = parser.parseExpr() orelse syntaxError();
-    if (parser.pos != args.len) syntaxError();
-    return result;
-}
-
-fn evaluate(args: []const []const u8) bool {
-    return switch (args.len) {
-        0 => false,
-        1 => oneArgument(args[0]),
-        2 => twoArguments(args),
-        3 => threeArguments(args) orelse evalGeneral(args),
-        4 => blk: {
-            if (std.mem.eql(u8, args[0], "!")) {
-                break :blk !(threeArguments(args[1..4]) orelse evalGeneral(args[1..4]));
+            if (is(pos, "(") and is(pos + 3, ")")) {
+                advance(false);
+                const v = two();
+                advance(false);
+                return v;
             }
-            break :blk evalGeneral(args);
         },
-        else => evalGeneral(args),
+        else => {},
+    }
+    return either();
+}
+
+fn one() bool {
+    pos += 1;
+    return argv[pos - 1].len > 0;
+}
+
+fn two() bool {
+    if (is(pos, "!")) {
+        advance(false);
+        return !one();
+    }
+    if (argv[pos].len == 2 and argv[pos][0] == '-') return unary();
+    missing();
+}
+
+fn three() bool {
+    if (operator(argv[pos + 1])) |op| return binary(op);
+    if (is(pos, "!")) {
+        advance(true);
+        return !two();
+    }
+    if (is(pos, "(") and is(pos + 2, ")")) {
+        advance(false);
+        const v = one();
+        advance(false);
+        return v;
+    }
+    if (is(pos + 1, "-a") or is(pos + 1, "-o")) return either();
+    bad("{f}: binary operator expected", .{core.q(argv[pos + 1])});
+}
+
+fn either() bool {
+    var v = false;
+    while (true) {
+        // Both sides are always read, for errors in either to show.
+        const x = both();
+        v = v or x;
+        if (!is(pos, "-o")) return v;
+        advance(false);
+    }
+}
+
+fn both() bool {
+    var v = true;
+    while (true) {
+        const x = term();
+        v = v and x;
+        if (!is(pos, "-a")) return v;
+        advance(false);
+    }
+}
+
+fn term() bool {
+    var not = false;
+    while (is(pos, "!")) {
+        advance(true);
+        not = !not;
+    }
+    if (pos >= argv.len) missing();
+    const v = v: {
+        if (is(pos, "(")) {
+            advance(true);
+            var n: usize = 1;
+            while (pos + n < argv.len and !is(pos + n, ")")) : (n += 1) if (n == 4) {
+                n = argv.len - pos;
+                break;
+            };
+            const x = some(n);
+            if (pos >= argv.len) bad("{f} expected", .{core.q(")")});
+            if (!is(pos, ")")) bad("{f} expected, found {f}", .{ core.q(")"), core.q(argv[pos]) });
+            advance(false);
+            break :v x;
+        }
+        const left = argv.len - pos;
+        // "-l STRING" stands for the length of the string.
+        if (left >= 4 and is(pos, "-l")) if (operator(argv[pos + 2])) |op| break :v lengthFirst(op);
+        if (left >= 3) if (operator(argv[pos + 1])) |op| break :v binary(op);
+        if (argv[pos].len == 2 and argv[pos][0] == '-') break :v unary();
+        break :v one();
+    };
+    return v != not;
+}
+
+const Op = enum { eq, ne, lt, le, gt, ge, nt, ot, ef, same, differ, before, after };
+
+fn operator(s: []const u8) ?Op {
+    const table = [_]struct { []const u8, Op }{
+        .{ "=", .same }, .{ "==", .same }, .{ "!=", .differ }, .{ "<", .before }, .{ ">", .after },
+        .{ "-eq", .eq }, .{ "-ne", .ne },  .{ "-lt", .lt },    .{ "-le", .le },   .{ "-gt", .gt },
+        .{ "-ge", .ge }, .{ "-nt", .nt },  .{ "-ot", .ot },    .{ "-ef", .ef },
+    };
+    for (table) |t| if (std.mem.eql(u8, t[0], s)) return t[1];
+    return null;
+}
+
+fn lengthFirst(op: Op) bool {
+    advance(false);
+    return compare(op, true);
+}
+
+fn binary(op: Op) bool {
+    return compare(op, false);
+}
+
+/// `pos` is at the left side.
+fn compare(op: Op, left_length: bool) bool {
+    const l = argv[pos];
+    var r = argv[pos + 2];
+    const right_length = pos + 3 < argv.len and std.mem.eql(u8, r, "-l");
+    switch (op) {
+        .eq, .ne, .lt, .le, .gt, .ge => {
+            if (right_length) r = argv[pos + 3];
+            pos += if (right_length) 4 else 3;
+            var a: [24]u8 = undefined;
+            var b: [24]u8 = undefined;
+            const c = order(if (left_length) length(&a, l) else integer(l), if (right_length) length(&b, r) else integer(r));
+            return switch (op) {
+                .eq => c == .eq,
+                .ne => c != .eq,
+                .lt => c == .lt,
+                .le => c != .gt,
+                .gt => c == .gt,
+                else => c != .lt,
+            };
+        },
+        .nt, .ot, .ef => {
+            const name = argv[pos + 1];
+            pos += 3;
+            if (left_length or right_length) bad("{s} does not accept -l", .{name});
+            const a = sys.stat(l) catch null;
+            const b = sys.stat(r) catch null;
+            return switch (op) {
+                .ef => a != null and b != null and a.?.same(b.?),
+                .nt => a != null and (b == null or a.?.mtime.order(b.?.mtime) == .gt),
+                else => b != null and (a == null or a.?.mtime.order(b.?.mtime) == .lt),
+            };
+        },
+        else => {
+            pos += 3;
+            return switch (op) {
+                .same => std.mem.eql(u8, l, r),
+                .differ => !std.mem.eql(u8, l, r),
+                .before => sys.collate(l, r) == .lt,
+                else => sys.collate(l, r) == .gt,
+            };
+        },
+    }
+}
+
+fn length(b: []u8, s: []const u8) []const u8 {
+    return std.fmt.bufPrint(b, "{d}", .{s.len}) catch unreachable;
+}
+
+/// The digits of an integer of any size, with a minus sign if it has one.
+fn integer(s: []const u8) []const u8 {
+    var t = std.mem.trim(u8, s, " \t");
+    if (t.len > 0 and t[0] == '+') t = t[1..];
+    const d = if (t.len > 0 and t[0] == '-' and t.ptr != s.ptr + s.len) t[1..] else t;
+    const plus_minus = s.len > 0 and std.mem.indexOf(u8, s, "+-") != null;
+    var ok = d.len > 0 and !plus_minus;
+    for (d) |c| if (!std.ascii.isDigit(c)) {
+        ok = false;
+    };
+    if (!ok) bad("invalid integer {f}", .{core.q(s)});
+    return t;
+}
+
+fn order(a: []const u8, b: []const u8) std.math.Order {
+    const x = signed(a);
+    const y = signed(b);
+    if (x[0] != y[0]) return if (x[0]) .lt else .gt;
+    const m = if (x[1].len != y[1].len) std.math.order(x[1].len, y[1].len) else std.mem.order(u8, x[1], y[1]);
+    return if (x[0]) m.invert() else m;
+}
+
+/// Whether it is below zero, and its digits without leading zeros.
+fn signed(s: []const u8) struct { bool, []const u8 } {
+    const minus = s[0] == '-';
+    const d = std.mem.trimStart(u8, if (minus) s[1..] else s, "0");
+    return .{ minus and d.len > 0, d };
+}
+
+fn unary() bool {
+    const op = argv[pos][1];
+    if (std.mem.indexOfScalar(u8, "erwxNOGfdsScbpLhugktnz", op) == null)
+        bad("{f}: unary operator expected", .{core.q(argv[pos])});
+    advance(true);
+    pos += 1;
+    const a = argv[pos - 1];
+    switch (op) {
+        'n' => return a.len > 0,
+        'z' => return a.len == 0,
+        'r' => return may(a, .{ .r = true }),
+        'w' => return may(a, .{ .w = true }),
+        'x' => return may(a, .{ .x = true }),
+        't' => {
+            const fd = std.fmt.parseInt(i32, integer(a), 10) catch return false;
+            return fd >= 0 and sys.isatty(fd);
+        },
+        else => {},
+    }
+    const st = sys.statAt(sys.cwd, a, if (op == 'L' or op == 'h') .nofollow else .follow) catch return false;
+    const S = sys.S;
+    return switch (op) {
+        'e' => true,
+        'N' => st.atime.order(st.mtime) == .lt,
+        'O' => st.uid == sys.geteuid(),
+        'G' => st.gid == sys.getegid(),
+        'f' => st.isReg(),
+        'd' => st.isDir(),
+        's' => st.size > 0,
+        'S' => st.kind() == S.IFSOCK,
+        'c' => st.kind() == S.IFCHR,
+        'b' => st.kind() == S.IFBLK,
+        'p' => st.kind() == S.IFIFO,
+        'L', 'h' => st.isLink(),
+        'u' => st.mode & S.ISUID != 0,
+        'g' => st.mode & S.ISGID != 0,
+        'k' => st.mode & S.ISVTX != 0,
+        else => unreachable,
     };
 }
 
-pub fn main(init: std.process.Init) void {
-    // GNU test imposes no argument-count limit; collect into a growable list
-    // rather than a fixed stack array that would silently truncate the tail.
-    var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    const alloc = arena_state.allocator();
-
-    var args_list: std.ArrayList([]const u8) = .empty;
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
-    while (args_iter.next()) |arg| {
-        args_list.append(alloc, arg) catch std.process.exit(2);
-    }
-    const args = args_list.items;
-
-    if (args.len < 1) {
-        std.process.exit(1);
-    }
-
-    // Strip program name; handle the `[ EXPRESSION ]` invocation form.
-    var end: usize = args.len;
-    const prog = args[0];
-    const is_bracket = std.mem.endsWith(u8, prog, "[");
-    if (is_bracket) {
-        if (end > 1 and std.mem.eql(u8, args[end - 1], "]")) {
-            end -= 1;
-        } else {
-            // `[` without a closing `]` is a syntax error in GNU.
-            writeStderr("ztest: missing ']'\n", .{});
-            std.process.exit(2);
-        }
-    }
-
-    const expr_args = args[1..end];
-
-    // Note: unlike most GNU utilities, `test` does NOT treat `--help` /
-    // `--version` as options — they are ordinary string operands. Verified
-    // against coreutils 9.10: `gtest --help` and `gtest --version` both exit 0
-    // and print nothing (a 1-argument non-empty-string test). So there is no
-    // special-casing here; they flow through evaluate() like any other string.
-
-    const result = evaluate(expr_args);
-    std.process.exit(if (result) 0 else 1);
+fn may(path: []const u8, a: sys.Access) bool {
+    return if (sys.access(sys.cwd, path, a)) |_| true else |_| false;
 }

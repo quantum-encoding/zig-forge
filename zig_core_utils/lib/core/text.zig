@@ -501,3 +501,93 @@ pub const Joined = struct {
         }
     }
 };
+
+/// Extended precision numbers.
+pub const float = @import("float.zig");
+
+test {
+    _ = float;
+}
+
+/// Positions from `lo` to `hi`, counted from 1.
+pub const Range = struct { lo: u64, hi: u64 };
+const end_of_line = std.math.maxInt(u64);
+
+/// Read a list like "1,3-5,7-" of fields, or of bytes, as cut and numfmt take it.
+/// The result is ascending and without overlap. A mistake ends the program.
+pub fn parseRanges(l: []const u8, by_field: bool) []const Range {
+    var r: std.ArrayListUnmanaged(Range) = .empty;
+    var i: usize = 0;
+    while (true) {
+        // One range: up to two numbers around a dash.
+        var n: [2]?u64 = .{ null, null };
+        var dash = false;
+        while (i < l.len and l[i] != ',' and l[i] != ' ' and l[i] != '\t') {
+            const c = l[i];
+            if (c == '-') {
+                if (dash) core.usageErr(1, "{s}", .{if (by_field) "invalid field range" else "invalid byte or character range"});
+                if (n[0] == 0) fromOne(by_field);
+                dash = true;
+                i += 1;
+            } else if (std.ascii.isDigit(c)) {
+                const from = i;
+                while (i < l.len and std.ascii.isDigit(l[i])) i += 1;
+                const v = std.fmt.parseInt(u64, l[from..i], 10) catch end_of_line;
+                if (v == end_of_line) core.usageErr(1, "{s} {f} is too large", .{
+                    if (by_field) "field number" else "byte/character offset", core.q(l[from..i]),
+                });
+                n[@intFromBool(dash)] = v;
+            } else core.usageErr(1, "{s} {f}", .{
+                if (by_field) "invalid field value" else "invalid byte/character position", core.q(l[i..]),
+            });
+        }
+        if (dash) {
+            if (n[0] == null and n[1] == null) core.usageErr(1, "invalid range with no endpoint: -", .{});
+            const lo = n[0] orelse 1;
+            const hi = n[1] orelse end_of_line;
+            if (hi < lo) core.usageErr(1, "invalid decreasing range", .{});
+            r.append(core.arena, .{ .lo = lo, .hi = hi }) catch core.oom();
+        } else {
+            const v = n[0] orelse 0;
+            if (v == 0) fromOne(by_field);
+            r.append(core.arena, .{ .lo = v, .hi = v }) catch core.oom();
+        }
+        if (i == l.len) break;
+        i += 1;
+    }
+    std.mem.sort(Range, r.items, {}, struct {
+        fn less(_: void, a: Range, b: Range) bool {
+            return a.lo < b.lo;
+        }
+    }.less);
+    // Overlapping ranges are joined. Adjacent ones stay apart, because
+    // --output-delimiter goes between them.
+    var n: usize = 1;
+    for (r.items[1..]) |x| {
+        const last = &r.items[n - 1];
+        if (x.lo <= last.hi) {
+            last.hi = @max(last.hi, x.hi);
+        } else {
+            r.items[n] = x;
+            n += 1;
+        }
+    }
+    return r.items[0..n];
+}
+
+fn fromOne(by_field: bool) noreturn {
+    core.usageErr(1, "{s} are numbered from 1", .{if (by_field) "fields" else "byte/character positions"});
+}
+
+/// Everything that `r` leaves out.
+pub fn invertRanges(r: []const Range) []const Range {
+    var o: std.ArrayListUnmanaged(Range) = .empty;
+    var from: u64 = 1;
+    for (r) |x| {
+        if (x.lo > from) o.append(core.arena, .{ .lo = from, .hi = x.lo - 1 }) catch core.oom();
+        if (x.hi == end_of_line) return o.items;
+        from = x.hi + 1;
+    }
+    o.append(core.arena, .{ .lo = from, .hi = end_of_line }) catch core.oom();
+    return o.items;
+}

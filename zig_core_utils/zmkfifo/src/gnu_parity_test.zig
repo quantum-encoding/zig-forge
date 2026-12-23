@@ -19,7 +19,7 @@ const testing = std.testing;
 const io = testing.io;
 const Io = std.Io;
 
-const zmkfifo_bin = build_options.zmkfifo_bin;
+const zmkfifo_bin = build_options.zmkfifo_exe;
 
 extern "c" fn umask(mask: c_uint) c_uint;
 

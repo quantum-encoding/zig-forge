@@ -1,822 +1,364 @@
-//! zinstall - Copy files and set attributes
-//!
-//! A Zig implementation of install.
-//! Copy files while setting mode bits, ownership, and optionally creating directories.
-//!
-//! Usage: zinstall [OPTION]... SOURCE DEST
-//!        zinstall [OPTION]... SOURCE... DIRECTORY
-//!        zinstall -d [OPTION]... DIRECTORY...
+//! zinstall - copy files and set their attributes, as GNU install does.
 
 const std = @import("std");
-const cstat = @import("cstat");
-const builtin = @import("builtin");
+const core = @import("core");
+const sys = core.sys;
+const copy = core.copy;
+const fs = core.fs;
 
-const VERSION = "1.0.0";
+pub const std_options = core.std_options;
 
-// Use the platform-correct `struct stat` layout from std, rather than a
-// hand-rolled Linux/x86_64 layout that reads garbage bytes on macOS/BSD.
-// cstat.Stat switches on the target OS and exposes .mode/.size/.uid/.gid
-// plus .atime()/.mtime() helpers returning a timespec.
-const Stat = cstat.Stat;
+const help =
+    \\Usage: zinstall [OPTION]... [-T] SOURCE DEST
+    \\  or:  zinstall [OPTION]... SOURCE... DIRECTORY
+    \\  or:  zinstall [OPTION]... -t DIRECTORY SOURCE...
+    \\  or:  zinstall [OPTION]... -d DIRECTORY...
+    \\
+    \\In the first three forms, copy SOURCE to DEST or multiple SOURCE(s) to
+    \\the existing DIRECTORY, while setting permission modes and owner/group.
+    \\In the 4th form, create all components of the given DIRECTORY(ies).
+    \\
+    \\      --backup[=CONTROL]  make a backup of each existing destination file
+    \\  -b                  like --backup but does not accept an argument
+    \\  -c                  (ignored)
+    \\  -C, --compare       compare content of source and destination files, and
+    \\                        if no change to content, ownership, and permissions,
+    \\                        do not modify the destination at all
+    \\  -d, --directory     treat all arguments as directory names; create all
+    \\                        components of the specified directories
+    \\  -D                  create all leading components of DEST except the last,
+    \\                        or all components of --target-directory,
+    \\                        then copy SOURCE to DEST
+    \\      --debug         accepted; the same as -v
+    \\  -g, --group=GROUP   set group ownership, instead of process' current group
+    \\  -m, --mode=MODE     set permission mode (as in chmod), instead of rwxr-xr-x
+    \\  -o, --owner=OWNER   set ownership (super-user only)
+    \\  -p, --preserve-timestamps   apply access/modification times of SOURCE files
+    \\                        to corresponding destination files
+    \\  -s, --strip         strip symbol tables
+    \\      --strip-program=PROGRAM  program used to strip binaries
+    \\  -S, --suffix=SUFFIX  override the usual backup suffix
+    \\  -t, --target-directory=DIRECTORY  copy all SOURCE arguments into DIRECTORY
+    \\  -T, --no-target-directory  treat DEST as a normal file
+    \\  -v, --verbose       print the name of each created file or directory
+    \\      --preserve-context  accepted; there are no security contexts to keep
+    \\  -Z, --context[=CTX]  likewise
+    \\      --help          display this help and exit
+    \\      --version       output version information and exit
+    \\
+    \\The backup suffix is '~', unless set with --suffix or SIMPLE_BACKUP_SUFFIX.
+    \\The version control method may be selected via the --backup option or through
+    \\the VERSION_CONTROL environment variable.  Here are the values:
+    \\
+    \\  none, off       never make backups (even if --backup is given)
+    \\  numbered, t     make numbered backups
+    \\  existing, nil   numbered if numbered backups exist, simple otherwise
+    \\  simple, never   always make simple backups
+    \\
+;
 
-// C functions
-extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
-extern "c" fn open(path: [*:0]const u8, flags: c_int, mode: c_uint) c_int;
-extern "c" fn close(fd: c_int) c_int;
-extern "c" fn chmod(path: [*:0]const u8, mode: c_uint) c_int;
-extern "c" fn fchmod(fd: c_int, mode: c_uint) c_int;
-extern "c" fn chown(path: [*:0]const u8, owner: c_uint, group: c_uint) c_int;
-extern "c" fn fchown(fd: c_int, owner: c_uint, group: c_uint) c_int;
-extern "c" fn mkdir(path: [*:0]const u8, mode: c_uint) c_int;
-extern "c" fn unlink(path: [*:0]const u8) c_int;
-extern "c" fn rename(old: [*:0]const u8, new: [*:0]const u8) c_int;
-extern "c" fn getpwnam(name: [*:0]const u8) ?*const Passwd;
-extern "c" fn getgrnam(name: [*:0]const u8) ?*const Group;
-const stat = cstat.stat;
-extern "c" fn getuid() c_uint;
-extern "c" fn getgid() c_uint;
-extern "c" fn utimensat(dirfd: c_int, pathname: [*:0]const u8, times: *const TimeSpec, flags: c_int) c_int;
-extern "c" fn futimens(fd: c_int, times: *const TimeSpec) c_int;
-
-const TimeSpec = extern struct {
-    tv_sec: i64,
-    tv_nsec: i64,
-};
-
-const AT_FDCWD: c_int = -100;
-
-const c_read = @extern(*const fn (c_int, [*]u8, usize) callconv(.c) isize, .{ .name = "read" });
-
-// open(2) flags are ABI values that differ between Linux and Darwin/BSD.
-// The previous hardcoded octal values were the Linux numbers and silently
-// meant something else on macOS (e.g. Linux O_TRUNC 0o1000 == Darwin O_CREAT).
-const is_darwin = builtin.target.os.tag.isDarwin();
-const O_RDONLY: c_int = 0;
-const O_WRONLY: c_int = 1;
-const O_CREAT: c_int = if (is_darwin) 0x0200 else 0o100;
-const O_TRUNC: c_int = if (is_darwin) 0x0400 else 0o1000;
-const O_EXCL: c_int = if (is_darwin) 0x0800 else 0o200;
-const O_NOFOLLOW: c_int = if (is_darwin) 0x0100 else 0o400000;
-
-const Passwd = extern struct {
-    pw_name: ?[*:0]const u8,
-    pw_passwd: ?[*:0]const u8,
-    pw_uid: c_uint,
-    pw_gid: c_uint,
-    pw_gecos: ?[*:0]const u8,
-    pw_dir: ?[*:0]const u8,
-    pw_shell: ?[*:0]const u8,
-};
-
-const Group = extern struct {
-    gr_name: ?[*:0]const u8,
-    gr_passwd: ?[*:0]const u8,
-    gr_gid: c_uint,
-    gr_mem: ?[*]?[*:0]const u8,
-};
-
-fn writeStderr(comptime fmt: []const u8, args: anytype) void {
-    var buf: [4096]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-    _ = write(2, msg.ptr, msg.len);
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zinstall", help, run);
 }
 
-fn writeStdout(comptime fmt: []const u8, args: anytype) void {
-    var buf: [4096]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-    _ = write(1, msg.ptr, msg.len);
+var verbose = false;
+var uid: u32 = sys.keep;
+var gid: u32 = sys.keep;
+var mode: u32 = 0o755;
+/// The mode given with -m, which directories read a little differently.
+var given: ?core.mode.Mode = null;
+
+fn made(dir: []const u8) void {
+    if (verbose) core.out.print("{s}: creating directory {f}\n", .{ core.name, core.qa(dir) });
 }
 
-fn toNullTerminated(path: []const u8, buf: *[4097]u8) ?[*:0]const u8 {
-    if (path.len >= buf.len) return null;
-    @memcpy(buf[0..path.len], path);
-    buf[path.len] = 0;
-    return @ptrCast(buf);
-}
-
-pub fn main(init: std.process.Init) !void {
-    const allocator = init.gpa;
-
-    // Collect args into a slice
-    var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer args_list.deinit(allocator);
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
-    while (args_iter.next()) |arg| {
-        try args_list.append(allocator, arg);
-    }
-    const args = args_list.items;
-
-    // Options
-    var mode: c_uint = 0o755;
-    var owner: ?c_uint = null;
-    var group: ?c_uint = null;
-    var create_dirs = false; // -d: create directories
-    var create_leading = false; // -D: create leading directories
-    var strip_binary = false;
+fn run(args: []const []const u8) u8 {
+    const O = enum {
+        backup, b, c, compare, directory, D, debug, group, mode, owner, times, strip, strip_program, suffix, target,
+        no_target, verbose, keep_context, context, help, version,
+    };
+    var p: core.opts.Parser(O) = .init(args, &.{
+        .{ .id = .backup, .l = "backup", .arg = .optional },
+        .{ .id = .b, .s = 'b' },
+        .{ .id = .c, .s = 'c' },
+        .{ .id = .compare, .s = 'C', .l = "compare" },
+        .{ .id = .context, .l = "context", .arg = .optional },
+        .{ .id = .context, .s = 'Z' },
+        .{ .id = .debug, .l = "debug" },
+        .{ .id = .directory, .s = 'd', .l = "directory" },
+        .{ .id = .D, .s = 'D' },
+        .{ .id = .group, .s = 'g', .l = "group", .arg = .required },
+        .{ .id = .mode, .s = 'm', .l = "mode", .arg = .required },
+        .{ .id = .no_target, .s = 'T', .l = "no-target-directory" },
+        .{ .id = .owner, .s = 'o', .l = "owner", .arg = .required },
+        .{ .id = .times, .s = 'p', .l = "preserve-timestamps" },
+        .{ .id = .keep_context, .l = "preserve-context" },
+        .{ .id = .strip, .s = 's', .l = "strip" },
+        .{ .id = .strip_program, .l = "strip-program", .arg = .required },
+        .{ .id = .suffix, .s = 'S', .l = "suffix", .arg = .required },
+        .{ .id = .target, .s = 't', .l = "target-directory", .arg = .required },
+        .{ .id = .verbose, .s = 'v', .l = "verbose" },
+        .{ .id = .help, .l = "help" },
+        .{ .id = .version, .l = "version" },
+    });
     var backup = false;
+    var kind: ?[]const u8 = null;
+    var suffix: ?[]const u8 = null;
     var compare = false;
-    var verbose = false;
-    var target_dir: ?[]const u8 = null;
-    var no_target_dir = false;
-    var preserve_timestamps = false;
-    var files: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer files.deinit(allocator);
-
-    var i: usize = 1;
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-
-        if (std.mem.eql(u8, arg, "--help")) {
-            printHelp();
-            return;
-        } else if (std.mem.eql(u8, arg, "--version")) {
-            writeStdout("zinstall {s}\n", .{VERSION});
-            return;
-        } else if (std.mem.eql(u8, arg, "-d") or std.mem.eql(u8, arg, "--directory")) {
-            create_dirs = true;
-        } else if (std.mem.eql(u8, arg, "-s") or std.mem.eql(u8, arg, "--strip")) {
-            strip_binary = true;
-        } else if (std.mem.eql(u8, arg, "-b") or std.mem.eql(u8, arg, "--backup")) {
+    var directories = false;
+    var leading = false;
+    var times = false;
+    var strip = false;
+    var strip_program: ?[]const u8 = null;
+    var target: ?[]const u8 = null;
+    var no_target = false;
+    var owner: ?[]const u8 = null;
+    var group: ?[]const u8 = null;
+    var text: ?[]const u8 = null;
+    while (p.next()) |x| switch (x.id) {
+        .backup, .b => {
             backup = true;
-        } else if (std.mem.eql(u8, arg, "-C") or std.mem.eql(u8, arg, "--compare")) {
-            compare = true;
-        } else if (std.mem.eql(u8, arg, "-v") or std.mem.eql(u8, arg, "--verbose")) {
-            verbose = true;
-        } else if (std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--preserve-timestamps")) {
-            preserve_timestamps = true;
-        } else if (std.mem.eql(u8, arg, "-D")) {
-            create_leading = true;
-        } else if (std.mem.eql(u8, arg, "-T") or std.mem.eql(u8, arg, "--no-target-directory")) {
-            no_target_dir = true;
-        } else if (std.mem.eql(u8, arg, "-m") or std.mem.eql(u8, arg, "--mode")) {
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zinstall: option requires an argument -- 'm'\n", .{});
-                std.process.exit(1);
-            }
-            mode = parseMode(args[i]) orelse {
-                writeStderr("zinstall: invalid mode: '{s}'\n", .{args[i]});
-                std.process.exit(1);
-            };
-        } else if (std.mem.startsWith(u8, arg, "--mode=")) {
-            mode = parseMode(arg[7..]) orelse {
-                writeStderr("zinstall: invalid mode: '{s}'\n", .{arg[7..]});
-                std.process.exit(1);
-            };
-        } else if (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--owner")) {
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zinstall: option requires an argument -- 'o'\n", .{});
-                std.process.exit(1);
-            }
-            owner = resolveUser(args[i]);
-            if (owner == null) {
-                writeStderr("zinstall: invalid user: '{s}'\n", .{args[i]});
-                std.process.exit(1);
-            }
-        } else if (std.mem.startsWith(u8, arg, "--owner=")) {
-            owner = resolveUser(arg[8..]);
-            if (owner == null) {
-                writeStderr("zinstall: invalid user: '{s}'\n", .{arg[8..]});
-                std.process.exit(1);
-            }
-        } else if (std.mem.eql(u8, arg, "-g") or std.mem.eql(u8, arg, "--group")) {
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zinstall: option requires an argument -- 'g'\n", .{});
-                std.process.exit(1);
-            }
-            group = resolveGroup(args[i]);
-            if (group == null) {
-                writeStderr("zinstall: invalid group: '{s}'\n", .{args[i]});
-                std.process.exit(1);
-            }
-        } else if (std.mem.startsWith(u8, arg, "--group=")) {
-            group = resolveGroup(arg[8..]);
-            if (group == null) {
-                writeStderr("zinstall: invalid group: '{s}'\n", .{arg[8..]});
-                std.process.exit(1);
-            }
-        } else if (std.mem.eql(u8, arg, "-t") or std.mem.eql(u8, arg, "--target-directory")) {
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zinstall: option requires an argument -- 't'\n", .{});
-                std.process.exit(1);
-            }
-            target_dir = args[i];
-        } else if (std.mem.startsWith(u8, arg, "--target-directory=")) {
-            target_dir = arg[19..];
-        } else if (arg.len > 1 and arg[0] == '-' and arg[1] != '-') {
-            // Combined short options. Value-taking options (m/o/g/t) consume the
-            // rest of the cluster as their argument (GNU: `-m755`), or the next
-            // argv element if the cluster ends right after the letter (`-m 755`).
-            var j: usize = 1;
-            cluster: while (j < arg.len) : (j += 1) {
-                const ch = arg[j];
-                switch (ch) {
-                    'd' => create_dirs = true,
-                    'D' => create_leading = true,
-                    's' => strip_binary = true,
-                    'b' => backup = true,
-                    'C' => compare = true,
-                    'v' => verbose = true,
-                    'p' => preserve_timestamps = true,
-                    'T' => no_target_dir = true,
-                    'm', 'o', 'g', 't' => {
-                        // The argument is the rest of the cluster, or the next argv.
-                        var val: []const u8 = arg[j + 1 ..];
-                        if (val.len == 0) {
-                            i += 1;
-                            if (i >= args.len) {
-                                writeStderr("zinstall: option requires an argument -- '{c}'\n", .{ch});
-                                std.process.exit(1);
-                            }
-                            val = args[i];
-                        }
-                        switch (ch) {
-                            'm' => mode = parseMode(val) orelse {
-                                writeStderr("zinstall: invalid mode: '{s}'\n", .{val});
-                                std.process.exit(1);
-                            },
-                            'o' => {
-                                owner = resolveUser(val);
-                                if (owner == null) {
-                                    writeStderr("zinstall: invalid user: '{s}'\n", .{val});
-                                    std.process.exit(1);
-                                }
-                            },
-                            'g' => {
-                                group = resolveGroup(val);
-                                if (group == null) {
-                                    writeStderr("zinstall: invalid group: '{s}'\n", .{val});
-                                    std.process.exit(1);
-                                }
-                            },
-                            't' => target_dir = val,
-                            else => unreachable,
-                        }
-                        break :cluster;
-                    },
-                    else => {
-                        writeStderr("zinstall: invalid option -- '{c}'\n", .{ch});
-                        std.process.exit(1);
-                    },
-                }
-            }
-        } else if (std.mem.eql(u8, arg, "--")) {
-            i += 1;
-            while (i < args.len) : (i += 1) {
-                try files.append(allocator, args[i]);
-            }
+            if (x.value) |v| kind = v;
+        },
+        .c => {},
+        .compare => compare = true,
+        .directory => directories = true,
+        .D => leading = true,
+        .debug, .verbose => verbose = true,
+        .group => group = x.value,
+        .mode => text = x.value,
+        .owner => owner = x.value,
+        .times => times = true,
+        .strip => strip = true,
+        .strip_program => strip_program = x.value,
+        .suffix => {
+            backup = true;
+            suffix = x.value;
+        },
+        .target => {
+            if (target != null) core.die(1, "multiple target directories specified", .{});
+            target = x.value;
+        },
+        .no_target => no_target = true,
+        .keep_context => core.warn("WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled", .{}),
+        .context => fs.context(x.value),
+        .help => core.help(),
+        .version => core.version(),
+    };
+    if (directories and strip) core.die(1, "the strip option may not be used when installing a directory", .{});
+    if (directories and target != null) core.die(1, "target directory not allowed when installing a directory", .{});
+    var o: copy.Options = .{ .contents = true, .remove_dest = true, .verbose = verbose, .times = times };
+    if (backup) o.backup = copy.backupKind(kind);
+    o.suffix = copy.backupSuffix(suffix);
+
+    var files: []const []const u8 = p.operands.items;
+    if (files.len == 0) core.usageErr(1, "missing file operand", .{});
+    if (files.len == 1 and !directories and target == null)
+        core.usageErr(1, "missing destination file operand after {f}", .{core.qa(files[0])});
+    if (no_target) {
+        if (target != null) core.die(1, "cannot combine --target-directory (-t) and --no-target-directory (-T)", .{});
+        if (files.len > 2) core.usageErr(1, "extra operand {f}", .{core.qa(files[2])});
+    } else if (target) |t| {
+        const why: ?sys.Error = if (sys.stat(t)) |st| (if (st.isDir()) null else error.ENOTDIR) else |e| e;
+        if (why) |e| if (!(leading and e == error.ENOENT)) core.dieErr(1, e, "failed to access {f}", .{core.qa(t)});
+    } else if (!directories) {
+        const last = files[files.len - 1];
+        const why: ?sys.Error = if (sys.stat(last)) |st| (if (st.isDir()) null else error.ENOTDIR) else |e| e;
+        if (why) |e| {
+            if (files.len > 2) core.dieErr(1, e, "target {f}", .{core.qa(last)});
         } else {
-            try files.append(allocator, arg);
+            target = last;
+            files = files[0 .. files.len - 1];
         }
     }
-
-    // Note: strip, compare, preserve_timestamps are implemented in copyFile
-
-    if (files.items.len == 0) {
-        writeStderr("zinstall: missing file operand\n", .{});
-        std.process.exit(1);
+    if (text) |t| {
+        given = core.mode.Mode.parse(t) orelse core.die(1, "invalid mode {f}", .{core.q(t)});
+        mode = given.?.apply(0, false, 0);
     }
+    if (strip_program != null and !strip)
+        core.warn("WARNING: ignoring --strip-program option as -s option was not specified", .{});
+    if (compare and times)
+        core.usageErr(1, "options --compare (-C) and --preserve-timestamps are mutually exclusive", .{});
+    if (compare and strip) core.usageErr(1, "options --compare (-C) and --strip are mutually exclusive", .{});
+    if (compare and mode & ~@as(u32, 0o777) != 0)
+        core.warn("the --compare (-C) option is ignored when you specify a mode with non-permission bits", .{});
+    if (owner) |n| uid = id(n, "user");
+    if (group) |n| gid = id(n, "group");
+    // Modes are exact here, whatever the caller's umask.
+    _ = sys.umask(0);
 
-    // Directory creation mode
-    if (create_dirs and target_dir == null and files.items.len >= 1) {
-        // Check if last arg looks like a destination or if -d was used
-        const last = files.items[files.items.len - 1];
-        var st: Stat = undefined;
-        var last_z: [4097]u8 = undefined;
-        const last_ptr = toNullTerminated(last, &last_z) orelse {
-            writeStderr("zinstall: path too long\n", .{});
-            std.process.exit(1);
+    if (directories) {
+        var ok = true;
+        for (files) |f| if (!directory(f)) {
+            ok = false;
         };
-
-        if (stat(last_ptr, &st) == 0 and (st.mode & 0o170000) == 0o040000) {
-            // Last arg is existing directory - use as target
-            target_dir = last;
-            _ = files.pop();
-        }
+        return if (ok) 0 else 1;
     }
 
-    // -d mode: create directories
-    if (create_dirs and target_dir == null) {
-        for (files.items) |dir| {
-            if (createDirectoryPath(dir, mode, verbose)) {
-                if (owner != null or group != null) {
-                    var dir_z: [4097]u8 = undefined;
-                    if (toNullTerminated(dir, &dir_z)) |ptr| {
-                        const uid = owner orelse @as(c_uint, @bitCast(@as(i32, -1)));
-                        const gid = group orelse @as(c_uint, @bitCast(@as(i32, -1)));
-                        _ = chown(ptr, uid, gid);
-                    }
-                }
-            } else {
-                std.process.exit(1);
-            }
+    // A program is stripped before others may run it, so it stays private till then.
+    o.install = if (strip) .{ .uid = sys.keep, .gid = sys.keep, .mode = 0o600 } else .{ .uid = uid, .gid = gid, .mode = mode };
+    var c: copy.Copier = .init(o);
+    if (target) |t| {
+        if (leading and !parents(core.join(t, "x"))) return 1;
+        for (files) |f| one(&c, f, copy.into(t, f), compare, strip, strip_program);
+    } else {
+        if (leading and !parents(files[1])) return 1;
+        one(&c, files[0], files[1], compare, strip, strip_program);
+    }
+    return if (c.ok) 0 else 1;
+}
+
+/// A name, or a number when nobody has that name. Unlike GNU's, 4294967295 is refused:
+/// the kernel takes it for "no change".
+fn id(name: []const u8, comptime what: []const u8) u32 {
+    const r = if (what[0] == 'u') core.users.uidOf(name) else core.users.gidOf(name);
+    return r orelse core.die(1, "invalid " ++ what ++ " {f}", .{core.q(name)});
+}
+
+/// Make the directories above `path`.
+fn parents(path: []const u8) bool {
+    var bad: []const u8 = path;
+    const at = fs.enter(path, 0o755, made, &bad) catch |e| {
+        core.fail(e, "cannot create directory {f}", .{core.qa(bad)});
+        return false;
+    };
+    at.close();
+    return true;
+}
+
+/// Make a directory and those above it, and give it, new or not, its attributes.
+fn directory(path: []const u8) bool {
+    const shown = core.qa(path);
+    var bad: []const u8 = path;
+    const at = (if (path.len == 0) error.ENOENT else fs.enter(path, 0o755, made, &bad)) catch |e| {
+        core.fail(e, "cannot create directory {f}", .{core.qa(bad)});
+        return false;
+    };
+    defer at.close();
+    var fresh = true;
+    // Private to its maker until it has its owner.
+    sys.mkdirAt(at.dir, at.name, if (uid == sys.keep and gid == sys.keep) dirMode(0, true) & 0o777 else 0o700) catch |e| {
+        const there = if (sys.statAt(at.dir, at.name, .follow)) |st| st.isDir() else |_| false;
+        if (!there) {
+            core.fail(e, "cannot create directory {f}", .{shown});
+            return false;
         }
+        fresh = false;
+    };
+    if (fresh) made(path);
+    // Hold what was made, so that the owner and mode cannot land on something else.
+    const fd = sys.openAt(at.dir, at.name, .{ .directory = true, .nofollow = fresh, .nonblock = true }) catch |e| {
+        return byName(at, path, fresh, e);
+    };
+    defer sys.close(fd);
+    const st = sys.fstat(fd) catch |e| {
+        core.fail(e, "cannot access {f}", .{shown});
+        return false;
+    };
+    if (uid != sys.keep or gid != sys.keep) sys.fchown(fd, uid, gid) catch |e| {
+        core.fail(e, "cannot change owner and permissions of {f}", .{shown});
+        return false;
+    };
+    const want = dirMode(st.mode, fresh);
+    const now = if (uid == sys.keep and gid == sys.keep) st.perm() else null;
+    if (now != want) sys.fchmod(fd, want) catch |e| {
+        core.fail(e, "cannot change permissions of {f}", .{shown});
+        return false;
+    };
+    return true;
+}
+
+/// As `directory`, for one that may not be read and so cannot be held.
+fn byName(at: fs.Place, path: []const u8, fresh: bool, why: sys.Error) bool {
+    const st = sys.statAt(at.dir, at.name, .follow) catch |e| {
+        core.fail(e, "cannot access {f}", .{core.qa(path)});
+        return false;
+    };
+    const r: sys.Error!void = r: {
+        if (why != error.EACCES) break :r why;
+        if (uid != sys.keep or gid != sys.keep) sys.chownAt(at.dir, at.name, uid, gid, .nofollow) catch |e| break :r e;
+        const want = dirMode(st.mode, fresh);
+        if (st.perm() != want) sys.chmodAt(at.dir, at.name, want) catch |e| break :r e;
+    };
+    r catch |e| {
+        core.fail(e, "cannot change permissions of {f}", .{core.qa(path)});
+        return false;
+    };
+    return true;
+}
+
+/// The mode for a directory that has mode `old`. -m changes the mode of one that was
+/// there and builds that of a new one from nothing; bits it does not name, such as
+/// the set-group-id bit a new directory inherits, stay.
+fn dirMode(old: u32, fresh: bool) u32 {
+    const m = given orelse return 0o755;
+    return m.apply(if (fresh) old & 0o6000 else old, true, 0);
+}
+
+fn one(c: *copy.Copier, src: []const u8, dst: []const u8, compare: bool, strip: bool, program: ?[]const u8) void {
+    const is_dir = if (sys.stat(src)) |st| st.isDir() else |_| false;
+    if (is_dir) {
+        core.warn("omitting directory {f}", .{core.qa(src)});
+        c.ok = false;
         return;
     }
-
-    // Need at least source and destination
-    if (files.items.len < 2 and target_dir == null) {
-        writeStderr("zinstall: missing destination file operand after '{s}'\n", .{files.items[0]});
-        std.process.exit(1);
-    }
-
-    // Determine destination
-    var dest: []const u8 = undefined;
-    var sources: []const []const u8 = undefined;
-
-    if (target_dir) |td| {
-        dest = td;
-        sources = files.items;
-    } else {
-        dest = files.items[files.items.len - 1];
-        sources = files.items[0 .. files.items.len - 1];
-    }
-
-    // Check if dest is directory
-    var dest_is_dir = false;
-    var dest_z: [4097]u8 = undefined;
-    if (toNullTerminated(dest, &dest_z)) |dest_ptr| {
-        var st: Stat = undefined;
-        if (stat(dest_ptr, &st) == 0) {
-            dest_is_dir = (st.mode & 0o170000) == 0o040000;
-        }
-    }
-
-    if (sources.len > 1 and !dest_is_dir) {
-        writeStderr("zinstall: target '{s}' is not a directory\n", .{dest});
-        std.process.exit(1);
-    }
-
-    if (no_target_dir and dest_is_dir and sources.len == 1) {
-        dest_is_dir = false;
-    }
-
-    // Install files
-    for (sources) |src| {
-        var final_dest: []const u8 = undefined;
-        var dest_buf: [8192]u8 = undefined;
-
-        if (dest_is_dir) {
-            // Extract basename
-            const basename = getBasename(src);
-            const len = std.fmt.bufPrint(&dest_buf, "{s}/{s}", .{ dest, basename }) catch {
-                writeStderr("zinstall: path too long\n", .{});
-                std.process.exit(1);
-            };
-            final_dest = len;
-        } else {
-            final_dest = dest;
-        }
-
-        // Create parent directories if -D
-        if (create_leading) {
-            createParentDirs(final_dest, 0o755);
-        }
-
-        // Backup if requested
-        if (backup) {
-            var backup_buf: [8192]u8 = undefined;
-            const backup_path = std.fmt.bufPrint(&backup_buf, "{s}~", .{final_dest}) catch continue;
-            var final_z: [4097]u8 = undefined;
-            var backup_z: [4097]u8 = undefined;
-            if (toNullTerminated(final_dest, &final_z)) |fp| {
-                if (toNullTerminated(backup_path, &backup_z)) |bp| {
-                    _ = rename(fp, bp);
-                }
-            }
-        }
-
-        // Copy file (mode + ownership + timestamps applied on the open fd)
-        if (!copyFile(src, final_dest, mode, owner, group, compare, preserve_timestamps)) {
-            std.process.exit(1);
-        }
-
-        // Strip the installed binary if requested (-s). GNU install execs
-        // strip(1); we do the same via argv-mode Child (no shell).
-        if (strip_binary) {
-            if (!stripFile(init.io, final_dest)) {
-                std.process.exit(1);
-            }
-        }
-
-        if (verbose) {
-            writeStdout("'{s}' -> '{s}'\n", .{ src, final_dest });
-        }
-    }
-}
-
-pub fn parseMode(mode_str: []const u8) ?c_uint {
-    // Try octal first
-    if (std.fmt.parseInt(c_uint, mode_str, 8)) |m| {
-        return m;
-    } else |_| {}
-
-    // Symbolic mode. GNU install compiles the symbolic string against a base
-    // mode of 0 with a umask of 0 (the -m mode is absolute, not umask-masked),
-    // so we start from result=0 and never substitute a 0o755 fallback.
-    //
-    // The `who` mask must carry the special bits alongside the ordinary
-    // permission triads, otherwise `perm &= who` clears setuid/setgid/sticky:
-    //   u -> user perms 0o700 + setuid  0o4000
-    //   g -> group perms 0o070 + setgid 0o2000
-    //   o -> other perms 0o007 + sticky 0o1000
-    //   a -> everything 0o7777
-    // An unspecified who defaults to `a` (install umask is 0).
-    var result: c_uint = 0;
-    var idx: usize = 0;
-
-    while (idx < mode_str.len) {
-        // Parse who
-        var who: c_uint = 0;
-        var who_given = false;
-        while (idx < mode_str.len) {
-            switch (mode_str[idx]) {
-                'u' => who |= 0o4700,
-                'g' => who |= 0o2070,
-                'o' => who |= 0o1007,
-                'a' => who |= 0o7777,
-                else => break,
-            }
-            who_given = true;
-            idx += 1;
-        }
-        if (!who_given) who = 0o7777;
-
-        if (idx >= mode_str.len) break;
-
-        // Parse operator
-        const op = mode_str[idx];
-        if (op != '+' and op != '-' and op != '=') return null;
-        idx += 1;
-
-        // Parse permission
-        var perm: c_uint = 0;
-        while (idx < mode_str.len and mode_str[idx] != ',') {
-            switch (mode_str[idx]) {
-                'r' => perm |= 0o444,
-                'w' => perm |= 0o222,
-                'x' => perm |= 0o111,
-                'X' => perm |= 0o111, // simplified
-                's' => perm |= 0o6000, // setuid + setgid; masked by `who`
-                't' => perm |= 0o1000, // sticky
-                else => {},
-            }
-            idx += 1;
-        }
-
-        perm &= who;
-
-        switch (op) {
-            '+' => result |= perm,
-            '-' => result &= ~perm,
-            '=' => {
-                result &= ~who;
-                result |= perm;
-            },
-            else => {},
-        }
-
-        if (idx < mode_str.len and mode_str[idx] == ',') idx += 1;
-    }
-
-    return result;
-}
-
-// Strip the installed binary with strip(1). Uses argv-mode spawn (never a
-// shell) so a hostile file name cannot inject a command.
-fn stripFile(io: std.Io, dest: []const u8) bool {
-    var child = std.process.spawn(io, .{
-        .argv = &.{ "strip", dest },
-        .stdin = .ignore,
-        .stdout = .ignore,
-        .stderr = .inherit,
-    }) catch {
-        writeStderr("zinstall: strip: failed to run strip on '{s}'\n", .{dest});
-        return false;
+    if (compare and same(src, dst)) return;
+    const before = c.ok;
+    c.ok = true;
+    defer c.ok = c.ok and before;
+    c.operand(src, dst);
+    if (!c.ok or !strip) return;
+    stripped(src, dst, program orelse "strip", c.o.times) catch |e| {
+        c.ok = false;
+        if (e != error.ECANCELED) core.fail(e, "cannot change permissions of {f}", .{core.qa(dst)});
     };
-    const term = child.wait(io) catch {
-        writeStderr("zinstall: strip: wait failed on '{s}'\n", .{dest});
-        return false;
+}
+
+/// Strip an installed program, then give it its attributes. ECANCELED: reported.
+fn stripped(src: []const u8, dst: []const u8, program: []const u8, times: bool) sys.Error!void {
+    // A name with a dash in front would be taken for an option.
+    const name = if (dst.len > 0 and dst[0] == '-') core.join(".", dst) else dst;
+    const good = if (core.proc.run(&.{ program, name })) |r| r == .exited and r.exited == 0 else |e| ran: {
+        core.fail(e, "cannot run {f}", .{core.qa(program)});
+        break :ran false;
     };
-    switch (term) {
-        .exited => |code| {
-            if (code != 0) {
-                writeStderr("zinstall: strip failed on '{s}'\n", .{dest});
-                return false;
-            }
-        },
-        else => {
-            writeStderr("zinstall: strip terminated abnormally on '{s}'\n", .{dest});
-            return false;
-        },
+    if (!good) {
+        core.warn("strip process terminated abnormally", .{});
+        sys.unlinkAt(sys.cwd, dst) catch |e| core.fail(e, "cannot unlink {f}", .{core.qa(dst)});
+        return error.ECANCELED;
     }
-    return true;
+    const fd = try sys.open(dst, .{ .nofollow = true, .nonblock = true });
+    defer sys.close(fd);
+    if (!(try sys.fstat(fd)).isReg()) return error.ESTALE;
+    if (times) {
+        const st = try sys.stat(src);
+        try sys.futimens(fd, .{ .at = st.atime }, .{ .at = st.mtime });
+    }
+    if (uid != sys.keep or gid != sys.keep) try sys.fchown(fd, uid, gid);
+    try sys.fchmod(fd, mode);
 }
 
-fn resolveUser(name: []const u8) ?c_uint {
-    // Try numeric first
-    if (std.fmt.parseInt(c_uint, name, 10)) |uid| {
-        return uid;
-    } else |_| {}
-
-    // Try name lookup
-    var name_z: [256]u8 = undefined;
-    if (name.len >= name_z.len) return null;
-    @memcpy(name_z[0..name.len], name);
-    name_z[name.len] = 0;
-
-    if (getpwnam(@ptrCast(&name_z))) |pw| {
-        return pw.pw_uid;
-    }
-    return null;
-}
-
-fn resolveGroup(name: []const u8) ?c_uint {
-    // Try numeric first
-    if (std.fmt.parseInt(c_uint, name, 10)) |gid| {
-        return gid;
-    } else |_| {}
-
-    // Try name lookup
-    var name_z: [256]u8 = undefined;
-    if (name.len >= name_z.len) return null;
-    @memcpy(name_z[0..name.len], name);
-    name_z[name.len] = 0;
-
-    if (getgrnam(@ptrCast(&name_z))) |gr| {
-        return gr.gr_gid;
-    }
-    return null;
-}
-
-fn createDirectoryPath(path: []const u8, mode: c_uint, verbose: bool) bool {
-    var path_z: [4097]u8 = undefined;
-
-    // Create each component
-    var i: usize = 0;
-    while (i < path.len) {
-        // Skip leading slashes
-        while (i < path.len and path[i] == '/') i += 1;
-        if (i >= path.len) break;
-
-        // Find next slash
-        while (i < path.len and path[i] != '/') i += 1;
-
-        // Create this component
-        const component = path[0..i];
-        if (toNullTerminated(component, &path_z)) |ptr| {
-            var st: Stat = undefined;
-            if (stat(ptr, &st) != 0) {
-                if (mkdir(ptr, mode) != 0) {
-                    writeStderr("zinstall: cannot create directory '{s}'\n", .{component});
-                    return false;
-                }
-                if (verbose) {
-                    writeStdout("zinstall: creating directory '{s}'\n", .{component});
-                }
-            }
-        }
-    }
-
-    return true;
-}
-
-fn createParentDirs(path: []const u8, mode: c_uint) void {
-    // Find last slash
-    var last_slash: ?usize = null;
-    for (path, 0..) |ch, idx| {
-        if (ch == '/') last_slash = idx;
-    }
-
-    if (last_slash) |ls| {
-        if (ls > 0) {
-            _ = createDirectoryPath(path[0..ls], mode, false);
-        }
-    }
-}
-
-fn getBasename(path: []const u8) []const u8 {
-    var end = path.len;
-    while (end > 0 and path[end - 1] == '/') end -= 1;
-    if (end == 0) return path;
-
-    var start = end;
-    while (start > 0 and path[start - 1] != '/') start -= 1;
-
-    return path[start..end];
-}
-
-// Read into `buf` until it is full or EOF/error. Returns the number of bytes
-// read (< buf.len only at EOF), or -1 on error. This normalizes away the fact
-// that a single read() may legally return fewer bytes than requested.
-fn readFull(fd: c_int, buf: []u8) isize {
-    var total: usize = 0;
-    while (total < buf.len) {
-        const n = c_read(fd, buf[total..].ptr, buf.len - total);
-        if (n < 0) return -1;
-        if (n == 0) break;
-        total += @intCast(n);
-    }
-    return @intCast(total);
-}
-
-fn copyFile(src: []const u8, dest: []const u8, mode: c_uint, owner: ?c_uint, group: ?c_uint, compare: bool, preserve_timestamps: bool) bool {
-    var src_z: [4097]u8 = undefined;
-    var dest_z: [4097]u8 = undefined;
-
-    const src_ptr = toNullTerminated(src, &src_z) orelse {
-        writeStderr("zinstall: source path too long\n", .{});
-        return false;
+/// Whether `dst` already is what installing `src` would make of it.
+fn same(src: []const u8, dst: []const u8) bool {
+    if (mode & ~@as(u32, 0o777) != 0) return false;
+    const a = sys.lstat(src) catch return false;
+    const b = sys.lstat(dst) catch return false;
+    if (!a.isReg() or !b.isReg() or (a.perm() | b.perm()) & 0o7000 != 0) return false;
+    if (a.size != b.size or b.perm() != mode) return false;
+    if (b.uid != (if (uid == sys.keep) sys.getuid() else uid)) return false;
+    if (b.gid != (if (gid == sys.keep) sys.getgid() else gid)) return false;
+    const x = sys.open(src, .{}) catch return false;
+    defer sys.close(x);
+    const y = sys.open(dst, .{}) catch return false;
+    defer sys.close(y);
+    const s = struct {
+        var p: [65536]u8 = undefined;
+        var q: [65536]u8 = undefined;
     };
-
-    const dest_ptr = toNullTerminated(dest, &dest_z) orelse {
-        writeStderr("zinstall: destination path too long\n", .{});
-        return false;
-    };
-
-    // The destination is removed before it is written, which must never happen to
-    // the source itself, whatever names lead to it.
-    {
-        var from: Stat = undefined;
-        var to: Stat = undefined;
-        if (stat(src_ptr, &from) == 0) {
-            if (cstat.isDir(from.mode)) {
-                writeStderr("zinstall: omitting directory '{s}'\n", .{src});
-                return false;
-            }
-            if (stat(dest_ptr, &to) == 0 and from.ino == to.ino and from.dev == to.dev) {
-                writeStderr("zinstall: '{s}' and '{s}' are the same file\n", .{ src, dest });
-                return false;
-            }
-        }
-    }
-
-    // Check if compare flag is set
-    if (compare) {
-        var src_st: Stat = undefined;
-        var dest_st: Stat = undefined;
-        if (stat(src_ptr, &src_st) == 0 and stat(dest_ptr, &dest_st) == 0) {
-            // If files exist and have same size, compare contents
-            if (src_st.size == dest_st.size) {
-                const src_fd = open(src_ptr, O_RDONLY, 0);
-                if (src_fd < 0) {
-                    writeStderr("zinstall: cannot open '{s}'\n", .{src});
-                    return false;
-                }
-                defer _ = close(src_fd);
-
-                const dest_fd = open(dest_ptr, O_RDONLY, 0);
-                if (dest_fd < 0) {
-                    _ = close(src_fd);
-                    writeStderr("zinstall: cannot open '{s}'\n", .{dest});
-                    return false;
-                }
-                defer _ = close(dest_fd);
-
-                // read() may legally return short and at differing offsets for
-                // the two fds, so we must NOT assume equal-length reads mean
-                // difference. Fill a fixed compare window from each fd, then
-                // compare the windows.
-                var src_buf: [65536]u8 = undefined;
-                var dest_buf: [65536]u8 = undefined;
-                var identical = true;
-
-                outer: while (true) {
-                    const src_n = readFull(src_fd, &src_buf);
-                    const dest_n = readFull(dest_fd, &dest_buf);
-                    if (src_n < 0 or dest_n < 0) {
-                        identical = false;
-                        break;
-                    }
-                    if (src_n != dest_n) {
-                        identical = false;
-                        break;
-                    }
-                    if (src_n == 0) break :outer; // both at EOF, identical so far
-                    if (!std.mem.eql(u8, src_buf[0..@intCast(src_n)], dest_buf[0..@intCast(dest_n)])) {
-                        identical = false;
-                        break;
-                    }
-                }
-
-                if (identical) {
-                    return true;
-                }
-            }
-        }
-    }
-
-    // Remove destination first
-    _ = unlink(dest_ptr);
-
-    // Open source
-    const src_fd = open(src_ptr, O_RDONLY, 0);
-    if (src_fd < 0) {
-        writeStderr("zinstall: cannot open '{s}'\n", .{src});
-        return false;
-    }
-    defer _ = close(src_fd);
-
-    // Get source stats for timestamp preservation
-    var src_stat: Stat = undefined;
-    if (preserve_timestamps) {
-        if (stat(src_ptr, &src_stat) != 0) {
-            writeStderr("zinstall: cannot stat source '{s}'\n", .{src});
-            return false;
-        }
-    }
-
-    // Open destination. O_NOFOLLOW refuses to follow a symlink planted at the
-    // destination path (a root-install TOCTOU: an attacker who wins the race
-    // after unlink() could otherwise get O_CREAT|O_TRUNC to truncate an
-    // arbitrary file the symlink targets).
-    const dest_fd = open(dest_ptr, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, mode);
-    if (dest_fd < 0) {
-        writeStderr("zinstall: cannot create '{s}'\n", .{dest});
-        return false;
-    }
-    defer _ = close(dest_fd);
-
-    // Copy data
-    var buf: [65536]u8 = undefined;
     while (true) {
-        const n = c_read(src_fd, &buf, buf.len);
-        if (n <= 0) break;
-
-        var written: usize = 0;
-        while (written < @as(usize, @intCast(n))) {
-            const w = write(dest_fd, buf[written..].ptr, @as(usize, @intCast(n)) - written);
-            if (w <= 0) {
-                writeStderr("zinstall: write error\n", .{});
-                return false;
-            }
-            written += @intCast(w);
-        }
+        const n = sys.readFull(x, &s.p) catch return false;
+        const m = sys.readFull(y, &s.q) catch return false;
+        if (!std.mem.eql(u8, s.p[0..n], s.q[0..m])) return false;
+        if (n == 0) return true;
     }
-
-    // Apply mode/ownership on the open descriptor (fchmod/fchown) rather than
-    // by path, so we cannot be redirected onto another file between open and
-    // the metadata change.
-    _ = fchmod(dest_fd, mode);
-
-    if (owner != null or group != null) {
-        const uid = owner orelse @as(c_uint, @bitCast(@as(i32, -1)));
-        const gid = group orelse @as(c_uint, @bitCast(@as(i32, -1)));
-        if (fchown(dest_fd, uid, gid) != 0) {
-            writeStderr("zinstall: cannot change ownership of '{s}'\n", .{dest});
-        }
-    }
-
-    // Preserve timestamps if requested
-    if (preserve_timestamps) {
-        const at = src_stat.atime();
-        const mt = src_stat.mtime();
-        var times: [2]TimeSpec = undefined;
-        times[0].tv_sec = at.sec;
-        times[0].tv_nsec = at.nsec;
-        times[1].tv_sec = mt.sec;
-        times[1].tv_nsec = mt.nsec;
-        _ = futimens(dest_fd, &times[0]);
-    }
-
-    return true;
-}
-
-fn printHelp() void {
-    writeStdout(
-        \\Usage: zinstall [OPTION]... SOURCE DEST
-        \\   or: zinstall [OPTION]... SOURCE... DIRECTORY
-        \\   or: zinstall -d [OPTION]... DIRECTORY...
-        \\
-        \\Copy files and set attributes.
-        \\
-        \\Options:
-        \\  -b, --backup           make backup of each existing destination file
-        \\  -C, --compare          compare each pair of source and destination files
-        \\  -d, --directory        create all components of specified directories
-        \\  -D                     create all leading components of DEST except last,
-        \\                         then copy SOURCE to DEST
-        \\  -g, --group=GROUP      set group ownership
-        \\  -m, --mode=MODE        set permission mode (as in chmod)
-        \\  -o, --owner=OWNER      set ownership
-        \\  -p, --preserve-timestamps  preserve modification times
-        \\  -s, --strip            strip symbol tables
-        \\  -t, --target-directory=DIR  copy all SOURCE arguments into DIR
-        \\  -T, --no-target-directory  treat DEST as normal file
-        \\  -v, --verbose          print name of each file as it is processed
-        \\      --help             display this help and exit
-        \\      --version          output version information and exit
-        \\
-        \\Examples:
-        \\  zinstall program /usr/bin/           Install to directory
-        \\  zinstall -m 755 program /usr/bin/    Install with mode 755
-        \\  zinstall -o root -g root prog /bin/  Install with ownership
-        \\  zinstall -d /var/log/myapp           Create directory
-        \\  zinstall -D prog /usr/local/bin/prog Create parent dirs
-        \\  zinstall -bv src dest                Backup and verbose
-        \\
-    , .{});
 }

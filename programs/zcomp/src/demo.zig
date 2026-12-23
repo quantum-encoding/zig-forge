@@ -27,6 +27,7 @@ pub const Notes = struct {
     items: [max_notes][]const u8 = undefined,
     n: usize = 0,
     quit: bool = false,
+    ask: w.Dialog = .{ .title = "Discard the note?", .message = "It has not been added to the list.", .buttons = &.{ "Discard", "Cancel" } },
 
     const max_notes = 64;
 
@@ -41,6 +42,7 @@ pub const Notes = struct {
         self.root.constraints = &.{ .{ .fixed = 22 }, .{ .fixed = 30 }, .{ .flex = 1 }, .{ .fixed = 16 } };
         self.field.on_submit = .{ .ctx = self, .f = submit };
         self.add.on_click = .{ .ctx = self, .f = submit };
+        self.ask.on_result = .{ .ctx = self, .f = answered };
         try self.ui.init(allocator, try zui.Theme.zinc(allocator), self.root.widget());
         self.ui.setFocus(self.field.widget());
     }
@@ -50,7 +52,7 @@ pub const Notes = struct {
     }
 
     pub fn options(self: *Notes) client.Options {
-        return .{ .title = "Notes", .name = "zdemo-notes", .width = 360, .height = 260, .min_width = 240, .min_height = 160, .on_focus = focus, .on_key = key, .ctx = self };
+        return .{ .title = "Notes", .name = "zdemo-notes", .width = 360, .height = 260, .min_width = 240, .min_height = 160, .on_focus = focus, .on_key = key, .on_close = close, .ctx = self };
     }
 
     fn submit(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
@@ -66,9 +68,26 @@ pub const Notes = struct {
         self.field.setText("");
     }
 
+    /// A note typed but not added is asked about first.
+    fn close(ctx: *anyopaque) void {
+        const self: *Notes = @ptrCast(@alignCast(ctx));
+        if (self.ui.isOpen(self.ask.widget())) return;
+        if (self.field.text().len == 0) {
+            self.quit = true;
+            return;
+        }
+        self.ask.open(&self.ui);
+        self.ask.focused_button = 1;
+    }
+
+    fn answered(ctx: ?*anyopaque, _: *zui.Ui, button: usize) void {
+        const self: *Notes = @ptrCast(@alignCast(ctx.?));
+        if (button == 0) self.quit = true;
+    }
+
     fn key(ctx: *anyopaque, k: zui.event.Key) bool {
         const self: *Notes = @ptrCast(@alignCast(ctx));
-        if (k.sym != zui.event.sym.escape) return false;
+        if (k.sym != zui.event.sym.escape or self.ui.isOpen(self.ask.widget())) return false;
         self.quit = true;
         return true;
     }
@@ -112,7 +131,7 @@ pub const Counter = struct {
     }
 
     pub fn options(self: *Counter) client.Options {
-        return .{ .title = "Counter", .name = "zdemo-counter", .width = 280, .height = 180, .min_width = 200, .min_height = 140, .on_focus = focus, .on_key = key, .ctx = self };
+        return .{ .title = "Counter", .name = "zdemo-counter", .width = 280, .height = 180, .min_width = 200, .min_height = 140, .on_focus = focus, .on_key = key, .on_close = close, .ctx = self };
     }
 
     fn change(self: *Counter, by: i32) void {
@@ -125,6 +144,11 @@ pub const Counter = struct {
     fn down(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
         change(@ptrCast(@alignCast(ctx.?)), -1);
     }
+    fn close(ctx: *anyopaque) void {
+        const self: *Counter = @ptrCast(@alignCast(ctx));
+        self.quit = true;
+    }
+
     fn key(ctx: *anyopaque, k: zui.event.Key) bool {
         const self: *Counter = @ptrCast(@alignCast(ctx));
         if (k.sym != zui.event.sym.escape) return false;

@@ -93,6 +93,31 @@ test "ownership: an object of the wrong kind for the message" {
     try testing.expectError(error.WrongObjectKind, t.send(3, .{ .clipboard_offer = .{ .serial = 1, .mime_types = &.{"text/plain"} } }));
 }
 
+test "versions: a version 1 connection has no close or ack_close" {
+    var t = try Server.init(.{});
+    defer t.deinit();
+    _ = try t.send(0, .{ .hello = .{ .protocol_version = 1, .client_name = "old" } });
+    try testing.expectEqual(@as(u32, 1), t.s.version);
+    _ = try t.send(0, .{ .window_create = .{ .new_id = 1 } });
+    try testing.expectError(error.UnknownOpcode, t.send(1, .{ .ack_close = .{ .serial = 1 } }));
+
+    var c = try Client.init();
+    defer c.deinit();
+    _ = try c.get(0, .{ .welcome = .{ .version = 1, .scale = 1, .keymap_name = "us" } });
+    try c.s.sent(0, .{ .window_create = .{ .new_id = 1 } });
+    try testing.expectError(error.UnknownOpcode, c.get(1, .{ .close = .{ .serial = 1 } }));
+}
+
+test "versions: close and ack_close name the client's own window in version 2" {
+    var t = try Server.init(.{});
+    defer t.deinit();
+    try t.hello();
+    _ = try t.send(0, .{ .window_create = .{ .new_id = 1 } });
+    _ = try t.send(1, .{ .ack_close = .{ .serial = 7 } });
+    try testing.expectError(error.NotOwned, t.send(2, .{ .ack_close = .{ .serial = 7 } }));
+    try testing.expectError(error.WrongObjectKind, t.send(0, .{ .ack_close = .{ .serial = 7 } }));
+}
+
 test "ownership: object arguments of attach and set_cursor" {
     var t = try Server.init(.{});
     defer t.deinit();

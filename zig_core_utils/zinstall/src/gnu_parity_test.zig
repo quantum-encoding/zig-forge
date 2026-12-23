@@ -20,9 +20,8 @@
 
 const std = @import("std");
 const build_options = @import("build_options");
-const main = @import("main.zig");
 
-const zinstall_path = build_options.zinstall_path;
+const zinstall_path = build_options.zinstall_exe;
 
 const Stat = std.c.Stat;
 extern "c" fn stat(path: [*:0]const u8, buf: *Stat) c_int;
@@ -112,10 +111,26 @@ fn expectTermOk(r: std.process.RunResult) !void {
 // 1. parseMode compiled-mode anchors (values from GNU coreutils 9.10 `install`)
 // ---------------------------------------------------------------------------
 
+/// The mode of a file installed with -m `text`; null when that is refused.
+fn installedMode(text: []const u8) !?c_uint {
+    const dir = try mkTmpDir();
+    defer gpa.free(dir);
+    const src = try join(dir, "s");
+    defer gpa.free(src);
+    try writeFile(src, "hi");
+    const dst = try join(dir, "d");
+    defer gpa.free(dst);
+    const r = try run(&.{ zinstall_path, "-m", text, src, dst });
+    defer gpa.free(r.stdout);
+    defer gpa.free(r.stderr);
+    if (r.term != .exited or r.term.exited != 0) return null;
+    return try modeOf(dst);
+}
+
 test "parseMode: octal literals" {
-    try std.testing.expectEqual(@as(?c_uint, 0o755), main.parseMode("755"));
-    try std.testing.expectEqual(@as(?c_uint, 0o644), main.parseMode("0644"));
-    try std.testing.expectEqual(@as(?c_uint, 0o600), main.parseMode("600"));
+    try std.testing.expectEqual(@as(?c_uint, 0o755), installedMode("755"));
+    try std.testing.expectEqual(@as(?c_uint, 0o644), installedMode("0644"));
+    try std.testing.expectEqual(@as(?c_uint, 0o600), installedMode("600"));
 }
 
 test "parseMode: symbolic modes match GNU install -m output" {
@@ -125,28 +140,24 @@ test "parseMode: symbolic modes match GNU install -m output" {
     // reproduce the compiled mode GNU applies.
 
     // ginstall -m u+s,a+rx  ->  04555  (setuid preserved; this was the audit bug)
-    try std.testing.expectEqual(@as(?c_uint, 0o4555), main.parseMode("u+s,a+rx"));
+    try std.testing.expectEqual(@as(?c_uint, 0o4555), installedMode("u+s,a+rx"));
     // ginstall -m u+rwx,go+rx -> 0755
-    try std.testing.expectEqual(@as(?c_uint, 0o755), main.parseMode("u+rwx,go+rx"));
+    try std.testing.expectEqual(@as(?c_uint, 0o755), installedMode("u+rwx,go+rx"));
     // ginstall -m a+rwx -> 0777
-    try std.testing.expectEqual(@as(?c_uint, 0o777), main.parseMode("a+rwx"));
+    try std.testing.expectEqual(@as(?c_uint, 0o777), installedMode("a+rwx"));
     // ginstall -m u=rwx,g=rx,o= -> 0750
-    try std.testing.expectEqual(@as(?c_uint, 0o750), main.parseMode("u=rwx,g=rx,o="));
+    try std.testing.expectEqual(@as(?c_uint, 0o750), installedMode("u=rwx,g=rx,o="));
     // ginstall -m go-w -> 0 (base mode is 0; nothing to clear). Old code
     // wrongly substituted 0o755 here.
-    try std.testing.expectEqual(@as(?c_uint, 0o0), main.parseMode("go-w"));
+    try std.testing.expectEqual(@as(?c_uint, 0o0), installedMode("go-w"));
     // ginstall -m +t -> 01000 (sticky)
-    try std.testing.expectEqual(@as(?c_uint, 0o1000), main.parseMode("+t"));
+    try std.testing.expectEqual(@as(?c_uint, 0o1000), installedMode("+t"));
     // ginstall -m o+t -> 01000
-    try std.testing.expectEqual(@as(?c_uint, 0o1000), main.parseMode("o+t"));
+    try std.testing.expectEqual(@as(?c_uint, 0o1000), installedMode("o+t"));
     // ginstall -m u+s -> 04000 (setuid only)
-    try std.testing.expectEqual(@as(?c_uint, 0o4000), main.parseMode("u+s"));
-    // g+s compiles to setgid 02000 per POSIX chmod symbolic-mode semantics
-    // (IEEE Std 1003.1 "chmod", the 's' perm with who 'g'). On macOS the
-    // *filesystem* result of `ginstall -m g+s` shows 0 because the kernel
-    // strips setgid on chmod by a non-group-member; that is a kernel effect,
-    // not a compiler effect, so the pure compiled mode is 02000.
-    try std.testing.expectEqual(@as(?c_uint, 0o2000), main.parseMode("g+s"));
+    try std.testing.expectEqual(@as(?c_uint, 0o4000), installedMode("u+s"));
+    // macOS drops the set-group-id bit unless the caller is in the file's group.
+    try differentialMode(&.{ "-m", "g+s" });
 }
 
 // ---------------------------------------------------------------------------

@@ -115,9 +115,9 @@ const T19 = "ABCDEFGHIJKLMNOPQRS"; // 19 bytes -> trailing 3-byte partial group
 
 fn floatsFixture() [13 * 4]u8 {
     const floats = [_]f32{
-        0.0,        1.0,          3.14159,      781.0352, 204057.08,
-        5.32913e7,  1.3912061e10, 7.651876e-39, 0.001,    12345.678,
-        1e7,        9999999.0,    1e8,
+        0.0,       1.0,          3.14159,      781.0352, 204057.08,
+        5.32913e7, 1.3912061e10, 7.651876e-39, 0.001,    12345.678,
+        1e7,       9999999.0,    1e8,
     };
     var bytes: [floats.len * 4]u8 = undefined;
     for (floats, 0..) |v, i| std.mem.writeInt(u32, bytes[i * 4 ..][0..4], @bitCast(v), .little);
@@ -157,15 +157,17 @@ const diff_inputs = [_][]const u8{
 };
 const diff_formats = [_][]const u8{
     "o1", "o2", "o4", "x1", "x2", "x4",
-    "d1", "d2", "d4", "d8", "u1", "u2", "u4", "c", "a",
+    "d1", "d2", "d4", "d8", "u1", "u2",
+    "u4", "c",  "a",
 };
 const diff_radixes = [_][]const u8{ "o", "x", "d", "n" };
 const diff_opt_sets = [_][]const []const u8{
-    &.{"-w8"},        &.{"-w32"},
-    &.{ "-j", "3" },  &.{ "-N", "10" },
-    &.{"-v"},         &.{ "-A", "n", "-t", "x1" },
+    &.{"-w8"},       &.{"-w32"},
+    &.{ "-j", "3" }, &.{ "-N", "10" },
+    &.{"-v"},        &.{ "-A", "n", "-t", "x1" },
     // Glued short-option forms the audit said were dropped.
-    &.{"-tx1"},       &.{"-Ax"},         &.{"-N8"},
+    &.{"-tx1"},      &.{"-Ax"},
+    &.{"-N8"},
 };
 
 test "GNU parity: stdout bytes and exit codes match the real GNU od" {

@@ -15,6 +15,9 @@ pub fn build(b: *std.Build) void {
     const demo = b.addModule("zcomp_demo", .{ .root_source_file = b.path("src/demo.zig"), .target = target, .optimize = optimize });
     deps.wire(demo);
     demo.addImport("zcomp_client", client);
+    const login = b.addModule("zcomp_login", .{ .root_source_file = b.path("src/login.zig"), .target = target, .optimize = optimize });
+    deps.wire(login);
+    login.addImport("zcomp_client", client);
 
     const test_step = b.step("test", "Unit, rule, property and golden tests; freestanding compile check");
 
@@ -36,6 +39,7 @@ pub fn build(b: *std.Build) void {
     suite_mod.addImport("zcomp", mod);
     suite_mod.addImport("zcomp_client", client);
     suite_mod.addImport("zcomp_demo", demo);
+    suite_mod.addImport("zcomp_login", login);
     suite_mod.addImport("zraster_testing", deps.zraster_testing.?);
     suite_mod.addImport("goldens", goldenFiles(b));
     suite_mod.addOptions("build_options", opts);
@@ -88,9 +92,11 @@ fn goldenFiles(b: *std.Build) *std.Build.Module {
     const wf = b.addWriteFiles();
     _ = wf.addCopyFile(b.path("goldens/manifest.txt"), "manifest.txt");
     _ = wf.addCopyFile(b.path("goldens/session.txt"), "session.txt");
+    _ = wf.addCopyFile(b.path("goldens/login.txt"), "login.txt");
     const root = wf.add("goldens.zig",
         \\pub const manifest = @embedFile("manifest.txt");
         \\pub const session = @embedFile("session.txt");
+        \\pub const login = @embedFile("login.txt");
         \\
     );
     return b.createModule(.{ .root_source_file = root });
@@ -108,9 +114,12 @@ fn freestandingCheck(b: *std.Build) *std.Build.Step {
         const core = b.createModule(.{ .root_source_file = b.path("src/root.zig"), .target = t, .optimize = small });
         const client = b.createModule(.{ .root_source_file = b.path("src/client.zig"), .target = t, .optimize = small });
         const demo = b.createModule(.{ .root_source_file = b.path("src/demo.zig"), .target = t, .optimize = small });
+        const login = b.createModule(.{ .root_source_file = b.path("src/login.zig"), .target = t, .optimize = small });
         const m = b.createModule(.{ .root_source_file = b.path("src/freestanding.zig"), .target = t, .optimize = small });
-        for ([_]*std.Build.Module{ core, client, demo, m }) |x| d.wire(x);
+        for ([_]*std.Build.Module{ core, client, demo, login, m }) |x| d.wire(x);
         demo.addImport("zcomp_client", client);
+        login.addImport("zcomp_client", client);
+        m.addImport("zcomp_login", login);
         m.addImport("zcomp", core);
         m.addImport("zcomp_client", client);
         m.addImport("zcomp_demo", demo);

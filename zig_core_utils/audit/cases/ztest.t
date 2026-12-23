@@ -88,3 +88,46 @@ $T '-n' = '-n'
 $T '(' = ')'
 $T -x /root/x
 [root] $T -r a -a -w a
+$T a '<' b -a b '<' a
+$T 5 -eq +5
+$T 5 -eq -5
+$T -0 -eq 0
+$T 007 -eq 7
+$T '5 ' -eq 5
+$T 5x -eq 5
+$T '' -eq 0
+$T +-5 -eq 5
+$T - -eq 5
+$T -l abc -gt 2 -a x
+$T 3 -eq -l abc
+$T -l ab = ab
+$T a -nt -l b
+$T '(' a -a b ')'
+$T '(' '(' a ')' ')'
+$T '(' a ')' b
+$T '(' ')'
+$T '(' a b c d ')'
+$T ! '(' a ')'
+$T ! a -a b
+$T a -a
+$T a -o -a b
+$T -a -a -a
+$T -o -o -o
+$T '!' = '!'
+$T '(' -f a ')'
+$T -e a -a -d d -a ! -d a
+$T -e ''
+$T a -ef ./a
+$T nofile -ef nofile
+$T nofile -nt a
+$T nofile -ot a
+$T -h dang
+$T -r e -a -w e -a ! -x e
+$T -t 99
+$T -t 1
+$T -t 99999999999999
+$T a b -o c
+$T --version
+$T x '>' y '>' z
+$T -v a
+$T -S d -o -b d -o -c d

@@ -200,7 +200,8 @@ pub const Copier = struct {
         const done = c.make(src, dst, st, old, backup, top, dev, parents);
         if (!done) if (backup) |b| {
             // Put the original back when its replacement could not be made.
-            sys.renameAt(sys.cwd, b, sys.cwd, dst, .noreplace) catch |e| switch (e) {
+            // For install that goes even when part of the new file is there.
+            sys.renameAt(sys.cwd, b, sys.cwd, dst, if (o.install != null) .replace else .noreplace) catch |e| switch (e) {
                 error.EEXIST => {},
                 error.ENOSYS, error.EINVAL => if (sys.lstat(dst)) |_| {} else |_| {
                     sys.renameAt(sys.cwd, b, sys.cwd, dst, .replace) catch |x| core.fail(x, "cannot un-backup {f}", .{core.qa(dst)});
@@ -541,7 +542,9 @@ pub const Copier = struct {
     fn sparse(c: *Copier, in: sys.fd_t, out: sys.fd_t, st: Stat) Result {
         var pos: u64 = 0;
         var end: u64 = 0;
-        const extents = if (sys.seek(in, 0, .data)) |_| true else |e| e == error.ENXIO;
+        // ENXIO says that nothing but a hole follows. macOS says it as well of files its
+        // file system keeps compressed, whose data only reading shows.
+        const extents = if (sys.seek(in, 0, .data)) |_| true else |e| e == error.ENXIO and sys.is_linux;
         const zeros = c.o.sparse == .always or !extents;
         while (true) {
             var stop: u64 = std.math.maxInt(u64);
@@ -778,4 +781,18 @@ test "an installed file gets the mode asked for, not its source's" {
     c.operand(src, core.join(dir, "b"));
     try std.testing.expect(c.ok);
     try std.testing.expectEqual(0o711, (try sys.stat(core.join(dir, "b"))).perm());
+}
+
+test "a file that claims to be one hole is copied with what it holds" {
+    // On macOS this program is stored compressed: it has few blocks and no extents.
+    if (sys.is_linux) return error.SkipZigTest;
+    core.arena = std.heap.page_allocator;
+    const base = core.getenvTest("TMPDIR") orelse "/tmp";
+    const dst = core.join(base, try std.fmt.allocPrint(core.arena, "zcu-comp-{d}-{d}", .{ sys.getpid(), sys.now(.mono).nsec }));
+    var c: Copier = .init(.{ .contents = true });
+    c.operand("/usr/bin/true", dst);
+    defer sys.unlinkAt(sys.cwd, dst) catch {};
+    try std.testing.expect(c.ok);
+    const in = core.input;
+    try std.testing.expect(std.mem.eql(u8, try in.readFile("/usr/bin/true"), try in.readFile(dst)));
 }

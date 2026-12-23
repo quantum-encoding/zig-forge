@@ -120,7 +120,7 @@ test "framing: descriptors on a message that takes none are refused and closed" 
 
 test "framing: an unknown opcode is refused, an event's included" {
     var buf: [64]u8 = undefined;
-    for ([_]u16{ 0, 0x11, 0x8007, 0xffff }) |op| {
+    for ([_]u16{ 0, 0x12, 0x8007, 0xffff }) |op| {
         const m = try commitMessage(&buf, 1);
         std.mem.writeInt(u16, buf[4..6], op, .little);
         try refused(m, 0, .unknown_opcode);
@@ -779,6 +779,228 @@ test "pointer: a title bar drag moves the window and tells the client nothing" {
     try expect(t.wa.x <= 640 - 48);
 }
 
+// ---- closing ------------------------------------------------------------------------------
+
+/// The middle of a window's close button.
+fn overButton(t: *Two, win: *zcomp.compositor.Window) !void {
+    const r = t.w.comp.chrome.closeButton(win.content());
+    try t.w.point(r.x + @divTrunc(r.w, 2), r.y + @divTrunc(r.h, 2));
+}
+
+fn clickClose(t: *Two, win: *zcomp.compositor.Window) !void {
+    try overButton(t, win);
+    try t.w.tap(btn_left);
+}
+
+fn wait(t: *Two, ns: u64) !void {
+    const end = t.w.now + ns;
+    var stuck: usize = 0;
+    while (t.w.now < end) {
+        t.w.now = @min(end, t.w.comp.deadline() orelse end);
+        t.w.comp.tick(t.w.now);
+        t.w.comp.flipDone(t.w.now);
+        try t.w.settle();
+        const d = t.w.comp.deadline() orelse continue;
+        if (d > t.w.now) {
+            stuck = 0;
+            continue;
+        }
+        // A deadline that stays in the past would have the process spin.
+        stuck += 1;
+        if (stuck > 100) return error.DeadlineInThePast;
+        t.w.now += world.ms;
+    }
+}
+
+const s_ns = std.time.ns_per_s;
+
+test "close: the button asks the window's own client, which decides; no other client hears of it" {
+    var t: Two = undefined;
+    try t.init();
+    defer t.w.deinit();
+    try clickClose(&t, t.wb);
+    const first = (try t.b.last(.close)).serial;
+    try expectEqual(@as(u32, 1), t.b.log.items[t.b.log.items.len - 1].object);
+    try expectEqual(@as(usize, 0), t.a.count(.close));
+    try expect(t.w.comp.focused == t.wb);
+    // Unanswered, more clicks do not ask again; answered, the next one does.
+    try t.w.tap(btn_left);
+    try expectEqual(@as(usize, 1), t.b.count(.close));
+    try t.b.send(1, .{ .ack_close = .{ .serial = first } });
+    try t.w.tap(btn_left);
+    try expectEqual(@as(usize, 2), t.b.count(.close));
+    try expect((try t.b.last(.close)).serial != first);
+    // The client closes when it is ready.
+    try expect(t.wb.mapped());
+    try t.b.send(1, .{ .ack_close = .{ .serial = (try t.b.last(.close)).serial } });
+    try t.b.send(1, .window_destroy);
+    try expect(!t.b.closed);
+    try expect(t.w.comp.focused == t.wa);
+    try t.w.step();
+    try t.w.expectWhole();
+}
+
+test "close: only a press and a release on the button count" {
+    var t: Two = undefined;
+    try t.init();
+    defer t.w.deinit();
+    try overButton(&t, t.wa);
+    try t.w.key(btn_left, true);
+    try t.w.point(t.wa.x + 20, t.wa.y + 20);
+    try t.w.key(btn_left, false);
+    // Pressed in the content, released on the button.
+    try t.w.key(btn_left, true);
+    try overButton(&t, t.wa);
+    try t.w.key(btn_left, false);
+    // Pressed on one window's button, released on another's.
+    try t.w.key(btn_left, true);
+    try overButton(&t, t.wb);
+    try t.w.key(btn_left, false);
+    // Another mouse button.
+    try t.w.tap(btn_left + 1);
+    try expectEqual(@as(usize, 0), t.a.count(.close) + t.b.count(.close));
+}
+
+test "close: a client that does not answer is marked, and the next click ends it alone" {
+    var t: Two = undefined;
+    try t.init();
+    defer t.w.deinit();
+    try clickClose(&t, t.wb);
+    try wait(&t, 5 * s_ns - 1);
+    try expect(!t.wb.unresponsive);
+    try wait(&t, 2);
+    try expect(t.wb.unresponsive);
+    try t.w.step();
+    try t.w.expectWhole();
+    // Marking it is all time does: ending it is the user's decision.
+    try wait(&t, 3600 * s_ns);
+    try expect(!t.b.closed);
+    try t.w.tap(btn_left);
+    try expectEqual(.closed_by_user, try t.b.refusal());
+    try expect(!t.a.closed and t.wa.mapped());
+    try expect(t.w.comp.focused == t.wa);
+    try t.w.step();
+    try t.w.expectWhole();
+}
+
+test "close: a late answer clears the mark, and the next click asks again" {
+    var t: Two = undefined;
+    try t.init();
+    defer t.w.deinit();
+    try clickClose(&t, t.wb);
+    try wait(&t, 6 * s_ns);
+    try expect(t.wb.unresponsive);
+    try t.b.send(1, .{ .ack_close = .{ .serial = (try t.b.last(.close)).serial } });
+    try expect(!t.wb.unresponsive);
+    try t.w.tap(btn_left);
+    try expect(!t.b.closed);
+    try expectEqual(@as(usize, 2), t.b.count(.close));
+}
+
+test "close: a client that answered is never ended for staying open" {
+    var t: Two = undefined;
+    try t.init();
+    defer t.w.deinit();
+    for (0..5) |_| {
+        try clickClose(&t, t.wb);
+        try t.b.send(1, .{ .ack_close = .{ .serial = (try t.b.last(.close)).serial } });
+        try wait(&t, 600 * s_ns);
+    }
+    try expect(!t.b.closed and !t.wb.unresponsive);
+}
+
+test "close: holding the button ends even a client that answers, after a warning" {
+    var t: Two = undefined;
+    try t.init();
+    defer t.w.deinit();
+    try overButton(&t, t.wb);
+    // Sliding off starts the count again.
+    try t.w.key(btn_left, true);
+    try wait(&t, 2 * s_ns);
+    try expect(t.w.comp.grab.close.warned);
+    try t.w.point(t.wb.x + 9, t.wb.y + 9);
+    try wait(&t, 10 * s_ns);
+    try expect(!t.b.closed);
+    try overButton(&t, t.wb);
+    try wait(&t, 3 * s_ns - 1);
+    try expect(!t.b.closed);
+    try t.w.expectWhole();
+    try wait(&t, 1);
+    try expectEqual(.closed_by_user, try t.b.refusal());
+    try t.w.key(btn_left, false);
+    try expect(!t.a.closed);
+}
+
+test "close: one client can neither close another's window nor answer for it" {
+    var t: Two = undefined;
+    try t.init();
+    defer t.w.deinit();
+    const third = try t.w.peer();
+    _ = try t.a.window(2, 60, 60, red);
+    try clickClose(&t, t.wa);
+    const serial = (try t.a.last(.close)).serial;
+    // Window 2 exists, but it is `a`'s.
+    try t.b.send(2, .window_destroy);
+    try expectEqual(.not_owned, try t.b.refusal());
+    try third.send(0, .{ .window_create = .{ .new_id = 1 } });
+    // Its own window 1, `a`'s serial.
+    try third.send(1, .{ .ack_close = .{ .serial = serial } });
+    try expectEqual(.bad_close_serial, try third.refusal());
+    try expect(t.wa.mapped() and !t.a.closed);
+    try expectEqual(serial, t.wa.close_serial);
+}
+
+test "close: an answer nobody asked for, or given twice, is refused" {
+    inline for (.{ false, true }) |twice| {
+        var t: Two = undefined;
+        try t.init();
+        defer t.w.deinit();
+        var serial: u32 = 0;
+        if (twice) {
+            try clickClose(&t, t.wb);
+            serial = (try t.b.last(.close)).serial;
+            try t.b.send(1, .{ .ack_close = .{ .serial = serial } });
+            try expect(!t.b.closed);
+        }
+        try t.b.send(1, .{ .ack_close = .{ .serial = serial } });
+        try expectEqual(.bad_close_serial, try t.b.refusal());
+    }
+}
+
+test "close: a version 1 client is sent nothing it does not know; a second click ends it" {
+    var t: Two = undefined;
+    try t.init();
+    defer t.w.deinit();
+    const old = try t.w.connect();
+    try old.send(0, .{ .hello = .{ .protocol_version = 1, .client_name = "old" } });
+    const win = try old.window(1, 100, 80, blue);
+    try t.w.step();
+    const n = old.log.items.len;
+    win.x = 100;
+    win.y = 300;
+    t.w.comp.outputResized();
+    try clickClose(&t, win);
+    for (old.log.items[n..]) |e| try expect(e.op != .close);
+    try expect(win.unresponsive and !old.closed);
+    try t.w.tap(btn_left);
+    try expectEqual(.closed_by_user, try old.refusal());
+}
+
+test "close: a window that goes while its button is held leaves nothing behind" {
+    var t: Two = undefined;
+    try t.init();
+    defer t.w.deinit();
+    try overButton(&t, t.wb);
+    try t.w.key(btn_left, true);
+    try t.b.send(1, .window_destroy);
+    try wait(&t, 10 * s_ns);
+    try expect(!t.b.closed);
+    try t.w.key(btn_left, false);
+    try expectEqual(@as(usize, 0), t.b.count(.close));
+    try t.w.step();
+    try expectEqual(@as(?u64, null), t.w.comp.deadline());
+}
+
 // ---- clipboard ----------------------------------------------------------------------------
 
 const text_plain = [_][]const u8{"text/plain"};
@@ -1061,7 +1283,7 @@ test "not provided: no request reads the screen, grabs keys or names another cli
     const allowed = [_][]const u8{
         "hello",        "window_create", "window_destroy",  "set_title",       "set_min_size",      "set_max_size",
         "buffer_create", "buffer_destroy", "attach",        "damage",          "commit",            "ack_configure",
-        "request_raise", "clipboard_offer", "clipboard_request", "set_cursor",
+        "request_raise", "clipboard_offer", "clipboard_request", "set_cursor", "ack_close",
     };
     var n: usize = 0;
     var v: u32 = 0;
@@ -1071,6 +1293,38 @@ test "not provided: no request reads the screen, grabs keys or names another cli
         n += 1;
     }
     try expectEqual(allowed.len, n);
+}
+
+// ---- the login screen's mode ---------------------------------------------------------------
+
+test "kiosk: one client, one window, in the middle, with nothing to move, resize or close" {
+    var w: World = undefined;
+    try w.init(.{ .kiosk = true });
+    defer w.deinit();
+    const c = try w.peer();
+    const win = try c.window(1, 200, 100, red);
+    try expect(win.x == 220 and win.y == 190);
+    try w.step();
+    c.clear();
+    // Drags from just outside every edge, and where a title bar and its button would be.
+    for ([_][2]i32{ .{ 219, 240 }, .{ 421, 240 }, .{ 320, 189 }, .{ 320, 291 }, .{ 320, 176 }, .{ 406, 176 } }) |at| {
+        try w.point(at[0], at[1]);
+        try w.key(btn_left, true);
+        try w.point(at[0] + 60, at[1] + 60);
+        try w.key(btn_left, false);
+    }
+    try expect(win.x == 220 and win.y == 190 and win.w == 200 and win.h == 100);
+    try expectEqual(@as(usize, 0), c.count(.close) + c.count(.configure));
+    // No second client, and no second window.
+    var pair: zwp.FakePair = undefined;
+    pair.init(testing.allocator);
+    defer pair.deinit();
+    try testing.expectError(error.TooManyClients, w.comp.addClient(pair.transport(1), 9, world.uid, w.now));
+    try w.mem.scanout.resize(300, 200);
+    w.comp.outputResized();
+    try expect(win.x == 50 and win.y == 50);
+    try c.send(0, .{ .window_create = .{ .new_id = 2 } });
+    try expectEqual(.limit_exceeded, try c.refusal());
 }
 
 // ---- hostile input --------------------------------------------------------------------------

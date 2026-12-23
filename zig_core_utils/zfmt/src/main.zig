@@ -1,837 +1,506 @@
-//! zfmt - simple text formatter (GNU `fmt` work-alike, coreutils 9.x).
+//! zfmt - fill and join lines of paragraphs, as GNU fmt does.
 //!
-//! Reformats each paragraph in the FILE(s) (or stdin) to a goal width using
-//! the same cost-based minimum-raggedness line-break algorithm as GNU fmt.
-//! This is a faithful port of coreutils `src/fmt.c` (fmt_paragraph / base_cost
-//! / line_cost / put_paragraph and the paragraph reader), so output is
-//! byte-identical to GNU fmt for the supported options:
-//!
-//!   -c/--crown-margin, -s/--split-only, -t/--tagged-paragraph,
-//!   -u/--uniform-spacing, -w/--width, -g/--goal, -p/--prefix, -WIDTH,
-//!   --help, --version.
-//!
-//! Portability: all I/O goes through std.Io (works on macOS/BSD/Linux). The
-//! previous implementation issued raw Linux syscall numbers and died with
-//! SIGSYS on Darwin; it also had several stack-buffer overflows. This rewrite
-//! removes all of that.
+//! Where to break is decided for a whole paragraph at once: every way to break it
+//! has a cost, made up of how far each line is from the goal, how much its length
+//! differs from the next one, and how good or bad its last word is to end a line.
+//! The cheapest way wins. The weights are GNU's, so that the results are the same.
 
 const std = @import("std");
-const Io = std.Io;
-const Dir = Io.Dir;
+const core = @import("core");
+const sys = core.sys;
+const text = core.text;
 
-// ---- Cost constants (verbatim from coreutils fmt.c) ------------------------
+pub const std_options = core.std_options;
 
-const WIDTH: i32 = 75; // default max_width
-const LEEWAY: i32 = 7; // goal is LEEWAY% below max
-const DEF_INDENT: i32 = 3;
+const help =
+    \\Usage: zfmt [-WIDTH] [OPTION]... [FILE]...
+    \\Reformat each paragraph in the FILE(s), writing to standard output.
+    \\The option -WIDTH is an abbreviated form of --width=DIGITS.
+    \\
+    \\With no FILE, or when FILE is -, read standard input.
+    \\
+    \\  -c, --crown-margin        preserve indentation of first two lines
+    \\  -p, --prefix=STRING       reformat only lines beginning with STRING,
+    \\                              reattaching the prefix to reformatted lines
+    \\  -s, --split-only          split long lines, but do not refill
+    \\  -t, --tagged-paragraph    indentation of first line different from second
+    \\  -u, --uniform-spacing     one space between words, two after sentences
+    \\  -w, --width=WIDTH         maximum line width (default of 75 columns)
+    \\  -g, --goal=WIDTH          goal width (default of 93% of width)
+    \\      --help                display this help and exit
+    \\      --version             output version information and exit
+    \\
+;
 
-const COST = i64;
-const MAXCOST: COST = std.math.maxInt(COST);
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zfmt", help, run);
+}
 
-fn SQR(n: COST) COST {
-    return n * n;
-}
-fn EQUIV(n: COST) COST {
-    return SQR(n);
-}
-fn SHORT_COST(n: COST) COST {
-    return EQUIV(n * 10);
-}
-fn RAGGED_COST(n: COST) COST {
-    return @divTrunc(SHORT_COST(n), 2);
-}
-const LINE_COST: COST = 70 * 70;
-fn WIDOW_COST(n: COST) COST {
-    return @divTrunc(EQUIV(200), (n + 2));
-}
-fn ORPHAN_COST(n: COST) COST {
-    return @divTrunc(EQUIV(150), (n + 2));
-}
-const SENTENCE_BONUS: COST = 50 * 50;
-const NOBREAK_COST: COST = 600 * 600;
-const PAREN_BONUS: COST = 40 * 40;
-const PUNCT_BONUS: COST = 40 * 40;
-const LINE_CREDIT: COST = 3 * 3;
+const O = enum { crown, prefix, split, tagged, uniform, width, goal, digit, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .crown, .s = 'c', .l = "crown-margin" },
+    .{ .id = .prefix, .s = 'p', .l = "prefix", .arg = .required },
+    .{ .id = .split, .s = 's', .l = "split-only" },
+    .{ .id = .tagged, .s = 't', .l = "tagged-paragraph" },
+    .{ .id = .uniform, .s = 'u', .l = "uniform-spacing" },
+    .{ .id = .width, .s = 'w', .l = "width", .arg = .required },
+    .{ .id = .goal, .s = 'g', .l = "goal", .arg = .required },
+    .{ .id = .help, .l = "help" },
+    .{ .id = .version, .l = "version" },
+} ++ digits: {
+    var d: [10]P.Opt = undefined;
+    for (&d, "0123456789") |*o, c| o.* = .{ .id = .digit, .s = c };
+    break :digits d;
+};
 
-const MAXWORDS: usize = 1000;
-const MAXCHARS: usize = 5000;
-const TABWIDTH: i32 = 8;
+const most_width = 2500;
 
-const EOF: i32 = -1;
+var crown = false;
+var tagged = false;
+var split = false;
+var uniform = false;
+var max_width: i64 = 75;
+var goal_width: i64 = 0;
+/// The prefix without the blanks around it, and how many there were.
+var prefix: []const u8 = "";
+var prefix_lead: i64 = 0;
+var prefix_full: i64 = 0;
 
-fn isopen(c: u8) bool {
-    return c == '(' or c == '[' or c == '\'' or c == '`' or c == '"';
-}
-fn isclose(c: u8) bool {
-    return c == ')' or c == ']' or c == '\'' or c == '"';
-}
-fn isperiod(c: u8) bool {
-    return c == '.' or c == '?' or c == '!';
-}
-/// C-locale ispunct: printable ASCII that is not alphanumeric and not space.
-fn cIsPunct(c: u8) bool {
-    return switch (c) {
-        '!'...'/', ':'...'@', '['...'`', '{'...'~' => true,
-        else => false,
+fn run(all: []const []const u8) u8 {
+    var args = all;
+    var width: ?[]const u8 = null;
+    var goal: ?[]const u8 = null;
+    if (args.len > 0 and args[0].len > 1 and args[0][0] == '-' and std.ascii.isDigit(args[0][1])) {
+        width = args[0][1..];
+        args = args[1..];
+    }
+    var p: P = .init(args, &options);
+    while (p.next()) |o| switch (o.id) {
+        .crown => crown = true,
+        .split => split = true,
+        .tagged => tagged = true,
+        .uniform => uniform = true,
+        .width => width = o.value.?,
+        .goal => goal = o.value.?,
+        .prefix => {
+            const t = std.mem.trimStart(u8, o.value.?, " ");
+            prefix_lead = @intCast(o.value.?.len - t.len);
+            prefix_full = @intCast(t.len);
+            prefix = std.mem.trimEnd(u8, t, " ");
+        },
+        .digit => {
+            const a = args[p.i - 1];
+            core.usageErr(1, "invalid option -- {c}; -WIDTH is recognized only when it is the first\noption; use -w N instead", .{a[a.len - p.cluster.len - 1]});
+        },
+        .help => core.help(),
+        .version => core.version(),
     };
+    if (width) |w| max_width = parseWidth(w, most_width);
+    if (goal) |g| {
+        goal_width = parseWidth(g, max_width);
+        if (width == null) max_width = goal_width + 10;
+    } else goal_width = @divTrunc(max_width * 187, 200);
+
+    var status: u8 = 0;
+    for (text.files(p.operands.items)) |name| {
+        const fd = if (std.mem.eql(u8, name, "-")) 0 else sys.open(name, .{}) catch |e| {
+            core.fail(e, "cannot open {f} for reading", .{core.qa(name)});
+            status = 1;
+            continue;
+        };
+        defer text.close(fd);
+        in = .{ .fd = fd };
+        format();
+        if (in.failure) |e| {
+            if (fd == 0) core.fail(e, "read error", .{}) else core.fail(e, "error reading {f}", .{core.qa(name)});
+            status = 1;
+        }
+        if (core.out.failed()) break;
+    }
+    return status;
 }
-/// C-locale isspace.
-fn cIsSpace(c: i32) bool {
-    return c == ' ' or c == '\t' or c == '\n' or c == 0x0b or c == 0x0c or c == '\r';
+
+fn parseWidth(s: []const u8, most: i64) i64 {
+    const v = text.number(s);
+    if (v == .invalid) core.die(1, "invalid width: {f}", .{core.q(s)});
+    if (v == .huge or v.value > most) core.dieErr(1, if (most == most_width) error.ERANGE else error.EOVERFLOW, "invalid width: {f}", .{core.q(s)});
+    return @intCast(v.value);
 }
+
+// ── Reading ─────────────────────────────────────────────────────────────────
+
+const Reader = struct {
+    fd: sys.fd_t,
+    buf: [65536]u8 = undefined,
+    at: usize = 0,
+    end: usize = 0,
+    ended: bool = false,
+    failure: ?sys.Error = null,
+
+    /// The next byte, or null at the end.
+    inline fn byte(r: *Reader) ?u8 {
+        if (r.at == r.end and !r.fill()) return null;
+        r.at += 1;
+        return r.buf[r.at - 1];
+    }
+
+    fn fill(r: *Reader) bool {
+        if (r.ended) return false;
+        r.at = 0;
+        r.end = text.read(r.fd, &r.buf) catch |e| blk: {
+            r.failure = e;
+            break :blk 0;
+        };
+        r.ended = r.end == 0;
+        return !r.ended;
+    }
+};
+
+var in: Reader = undefined;
+/// Column in the input line.
+var column: i64 = 0;
+/// Input lines are indented with tabs, so output lines are too.
+var tabs = false;
+
+fn space(c: ?u8) bool {
+    return c != null and (c.? == ' ' or c.? -% 9 < 5);
+}
+
+/// Pass over blanks from `c` on and return what follows them.
+fn skipBlanks(first: ?u8) ?u8 {
+    var c = first;
+    while (true) : (c = in.byte()) {
+        if (c == ' ') {
+            column += 1;
+        } else if (c == '\t') {
+            tabs = true;
+            column = (@divTrunc(column, 8) + 1) * 8;
+        } else return c;
+    }
+}
+
+/// Where the prefix of the line just begun is.
+var next_prefix_indent: i64 = 0;
+
+/// Read a line up to the text after its prefix, or to where the prefix is wrong.
+fn startLine() ?u8 {
+    column = 0;
+    var c = skipBlanks(in.byte());
+    if (prefix.len == 0) {
+        next_prefix_indent = @min(prefix_lead, column);
+        return c;
+    }
+    next_prefix_indent = column;
+    for (prefix) |p| {
+        if (c != p) return c;
+        column += 1;
+        c = in.byte();
+    }
+    return skipBlanks(c);
+}
+
+// ── Paragraphs ──────────────────────────────────────────────────────────────
 
 const Word = struct {
-    text: usize = 0, // index into parabuf
-    length: i32 = 0,
-    space: i32 = 0,
+    /// Place in `chars`.
+    from: usize = 0,
+    len: i64 = 0,
+    /// Blanks after it.
+    space: i64 = 0,
+    /// It begins with a bracket or quote, ends with one of ".?!", or with any
+    /// punctuation; and it ends a sentence.
     paren: bool = false,
     period: bool = false,
     punct: bool = false,
     final: bool = false,
-    line_length: i32 = 0,
-    best_cost: COST = 0,
-    next_break: usize = 0, // index into word[]
+    /// Best way to go on when a line begins here: the length of that line, the
+    /// word after it, and what all that costs.
+    line: i64 = 0,
+    next: usize = 0,
+    cost: i64 = 0,
 };
 
-const Fmt = struct {
-    // options
-    crown: bool = false,
-    tagged: bool = false,
-    split: bool = false,
-    uniform: bool = false,
+const most_words = 1000;
+const most_chars = 5000;
+var words: [most_words]Word = undefined;
+var word_n: usize = 0;
+var chars: [most_chars]u8 = undefined;
+var char_n: usize = 0;
+/// Column of the first line, and of the others.
+var first_indent: i64 = 0;
+var other_indent: i64 = 0;
+var prefix_indent: i64 = 0;
+/// Length of the last line printed of a paragraph that did not fit in memory.
+var last_line: i64 = 0;
 
-    prefix: []const u8 = "", // trimmed
-    prefix_full_length: i32 = 0,
-    prefix_lead_space: i32 = 0,
-    prefix_length: i32 = 0,
-
-    max_width: i32 = WIDTH,
-    goal_width: i32 = 0,
-
-    // per-run state
-    in_column: i32 = 0,
-    out_column: i32 = 0,
-    tabs: bool = false,
-    prefix_indent: i32 = 0,
-    first_indent: i32 = 0,
-    other_indent: i32 = 0,
-    next_char: i32 = 0,
-    next_prefix_indent: i32 = 0,
-    last_line_length: i32 = 0,
-
-    parabuf: [MAXCHARS]u8 = undefined,
-    wptr: usize = 0,
-    words: [MAXWORDS]Word = undefined,
-    word_limit: usize = 0,
-
-    // input
-    input: []const u8 = "",
-    ipos: usize = 0,
-
-    // output
-    out: *Io.File.Writer,
-    write_failed: bool = false,
-
-    fn getc(self: *Fmt) i32 {
-        if (self.ipos >= self.input.len) return EOF;
-        const c = self.input[self.ipos];
-        self.ipos += 1;
-        return c;
-    }
-
-    fn putchar(self: *Fmt, c: u8) void {
-        if (self.write_failed) return;
-        self.out.interface.writeByte(c) catch {
-            self.write_failed = true;
-        };
-    }
-
-    fn puts(self: *Fmt, s: []const u8) void {
-        if (self.write_failed) return;
-        self.out.interface.writeAll(s) catch {
-            self.write_failed = true;
-        };
-    }
-
-    // ---- input scanning ---------------------------------------------------
-
-    fn getSpace(self: *Fmt, c_in: i32) i32 {
-        var c = c_in;
-        while (true) {
-            if (c == ' ') {
-                self.in_column += 1;
-            } else if (c == '\t') {
-                self.tabs = true;
-                self.in_column = @divTrunc(self.in_column, TABWIDTH) * TABWIDTH + TABWIDTH;
-            } else {
-                return c;
-            }
-            c = self.getc();
+fn format() void {
+    tabs = false;
+    other_indent = 0;
+    var c = startLine();
+    while (!core.out.failed()) {
+        last_line = 0;
+        // Blank lines and lines without the prefix are copied.
+        while (c == '\n' or c == null or next_prefix_indent < prefix_lead or column < next_prefix_indent + prefix_full) {
+            if (!copyRest(c)) return;
+            core.out.byte('\n');
+            c = startLine();
         }
-    }
-
-    fn getPrefix(self: *Fmt) i32 {
-        self.in_column = 0;
-        var c = self.getSpace(self.getc());
-        if (self.prefix_length == 0) {
-            self.next_prefix_indent = if (self.prefix_lead_space < self.in_column)
-                self.prefix_lead_space
-            else
-                self.in_column;
-        } else {
-            self.next_prefix_indent = self.in_column;
-            for (self.prefix) |pc| {
-                if (c != @as(i32, pc)) return c;
-                self.in_column += 1;
-                c = self.getc();
-            }
-            c = self.getSpace(c);
+        prefix_indent = next_prefix_indent;
+        first_indent = column;
+        word_n = 0;
+        char_n = 0;
+        c = readLine(c);
+        indentOthers(belongs(c));
+        if (split) {
+            // Each line is a paragraph.
+        } else if (crown or tagged) {
+            if (belongs(c) and (crown or column != first_indent)) while (true) {
+                c = readLine(c);
+                if (!belongs(c) or column != other_indent) break;
+            };
+        } else while (belongs(c) and column == other_indent) {
+            c = readLine(c);
         }
-        return c;
+        words[word_n - 1].period = true;
+        words[word_n - 1].final = true;
+        choose();
+        print(word_n);
     }
-
-    fn checkPunctuation(self: *Fmt, w: usize) void {
-        const start = self.words[w].text;
-        var finish = start + @as(usize, @intCast(self.words[w].length - 1));
-        const fin = self.parabuf[finish];
-        self.words[w].paren = isopen(self.parabuf[start]);
-        self.words[w].punct = cIsPunct(fin);
-        while (start < finish and isclose(self.parabuf[finish])) finish -= 1;
-        self.words[w].period = isperiod(self.parabuf[finish]);
-    }
-
-    fn setOtherIndent(self: *Fmt, same_paragraph: bool) void {
-        if (self.split) {
-            self.other_indent = self.first_indent;
-        } else if (self.crown) {
-            self.other_indent = if (same_paragraph) self.in_column else self.first_indent;
-        } else if (self.tagged) {
-            if (same_paragraph and self.in_column != self.first_indent) {
-                self.other_indent = self.in_column;
-            } else if (self.other_indent == self.first_indent) {
-                self.other_indent = if (self.first_indent == 0) DEF_INDENT else 0;
-            }
-        } else {
-            self.other_indent = self.first_indent;
-        }
-    }
-
-    /// Read a line, breaking it into words. Returns first non-blank char of
-    /// next line.
-    fn getLine(self: *Fmt, c_in: i32) i32 {
-        var c = c_in;
-        const end_of_parabuf = MAXCHARS;
-        const end_of_word = MAXWORDS - 2;
-
-        while (true) { // for each word in a line
-            // Scan word.
-            self.words[self.word_limit].text = self.wptr;
-            while (true) {
-                if (self.wptr == end_of_parabuf) {
-                    self.setOtherIndent(true);
-                    self.flushParagraph();
-                }
-                self.parabuf[self.wptr] = @intCast(c);
-                self.wptr += 1;
-                c = self.getc();
-                if (c == EOF or cIsSpace(c)) break;
-            }
-            self.words[self.word_limit].length =
-                @intCast(self.wptr - self.words[self.word_limit].text);
-            self.in_column += self.words[self.word_limit].length;
-            self.checkPunctuation(self.word_limit);
-
-            // Scan inter-word space.
-            const start = self.in_column;
-            c = self.getSpace(c);
-            self.words[self.word_limit].space = self.in_column - start;
-            self.words[self.word_limit].final = (c == EOF or
-                (self.words[self.word_limit].period and
-                    (c == '\n' or self.words[self.word_limit].space > 1)));
-            if (c == '\n' or c == EOF or self.uniform) {
-                self.words[self.word_limit].space = if (self.words[self.word_limit].final) 2 else 1;
-            }
-            if (self.word_limit == end_of_word) {
-                self.setOtherIndent(true);
-                self.flushParagraph();
-            }
-            self.word_limit += 1;
-
-            if (c == '\n' or c == EOF) break;
-        }
-        return self.getPrefix();
-    }
-
-    // ---- paragraph handling ----------------------------------------------
-
-    fn flushParagraph(self: *Fmt) void {
-        // Special case: it's all one word — just flush it.
-        if (self.word_limit == 0) {
-            self.puts(self.parabuf[0..self.wptr]);
-            self.wptr = 0;
-            return;
-        }
-
-        self.fmtParagraph();
-
-        // Choose a good split point.
-        var split_point = self.word_limit;
-        var best_break: COST = MAXCOST;
-        var w = self.words[0].next_break;
-        while (w != self.word_limit) : (w = self.words[w].next_break) {
-            if (self.words[w].best_cost - self.words[self.words[w].next_break].best_cost < best_break) {
-                split_point = w;
-                best_break = self.words[w].best_cost - self.words[self.words[w].next_break].best_cost;
-            }
-            if (best_break <= MAXCOST - LINE_CREDIT) best_break += LINE_CREDIT;
-        }
-        self.putParagraph(split_point);
-
-        // Shift text of remaining words down to start of parabuf.
-        const sp_text = self.words[split_point].text;
-        std.mem.copyForwards(u8, self.parabuf[0 .. self.wptr - sp_text], self.parabuf[sp_text..self.wptr]);
-        const shift = sp_text;
-        self.wptr -= shift;
-
-        var i = split_point;
-        while (i <= self.word_limit) : (i += 1) self.words[i].text -= shift;
-
-        // Copy words from split_point down to word[0].
-        const count = self.word_limit - split_point + 1;
-        std.mem.copyForwards(Word, self.words[0..count], self.words[split_point .. split_point + count]);
-        self.word_limit -= split_point;
-    }
-
-    /// Compute optimal formatting for the whole paragraph.
-    fn fmtParagraph(self: *Fmt) void {
-        self.words[self.word_limit].best_cost = 0;
-        const saved_length = self.words[self.word_limit].length;
-        self.words[self.word_limit].length = self.max_width; // sentinel
-
-        var start_idx: isize = @as(isize, @intCast(self.word_limit)) - 1;
-        while (start_idx >= 0) : (start_idx -= 1) {
-            const start: usize = @intCast(start_idx);
-            var best: COST = MAXCOST;
-            var len: i32 = if (start == 0) self.first_indent else self.other_indent;
-
-            var w = start;
-            len += self.words[w].length;
-            while (true) {
-                w += 1;
-
-                // Consider breaking before w.
-                var wcost = self.lineCost(w, len) + self.words[w].best_cost;
-                if (start == 0 and self.last_line_length > 0) {
-                    wcost += RAGGED_COST(len - self.last_line_length);
-                }
-                if (wcost < best) {
-                    best = wcost;
-                    self.words[start].next_break = w;
-                    self.words[start].line_length = len;
-                }
-
-                if (w == self.word_limit) break;
-
-                len += self.words[w - 1].space + self.words[w].length;
-                if (len > self.max_width) break;
-            }
-            self.words[start].best_cost = best + self.baseCost(start);
-        }
-
-        self.words[self.word_limit].length = saved_length;
-    }
-
-    fn baseCost(self: *Fmt, this: usize) COST {
-        var cost: COST = LINE_COST;
-
-        if (this > 0) {
-            if (self.words[this - 1].period) {
-                if (self.words[this - 1].final) {
-                    cost -= SENTENCE_BONUS;
-                } else {
-                    cost += NOBREAK_COST;
-                }
-            } else if (self.words[this - 1].punct) {
-                cost -= PUNCT_BONUS;
-            } else if (this > 1 and self.words[this - 2].final) {
-                cost += WIDOW_COST(self.words[this - 1].length);
-            }
-        }
-
-        if (self.words[this].paren) {
-            cost -= PAREN_BONUS;
-        } else if (self.words[this].final) {
-            cost += ORPHAN_COST(self.words[this].length);
-        }
-
-        return cost;
-    }
-
-    fn lineCost(self: *Fmt, next: usize, len: i32) COST {
-        if (next == self.word_limit) return 0;
-        var n = self.goal_width - len;
-        var cost = SHORT_COST(n);
-        if (self.words[next].next_break != self.word_limit) {
-            n = len - self.words[next].line_length;
-            cost += RAGGED_COST(n);
-        }
-        return cost;
-    }
-
-    fn putParagraph(self: *Fmt, finish: usize) void {
-        self.putLine(0, self.first_indent);
-        var w = self.words[0].next_break;
-        while (w != finish) : (w = self.words[w].next_break) {
-            self.putLine(w, self.other_indent);
-        }
-    }
-
-    fn putLine(self: *Fmt, w_start: usize, indent: i32) void {
-        self.out_column = 0;
-        self.putSpace(self.prefix_indent);
-        self.puts(self.prefix);
-        self.out_column += self.prefix_length;
-        self.putSpace(indent - self.out_column);
-
-        const endline = self.words[w_start].next_break - 1;
-        var w = w_start;
-        while (w != endline) : (w += 1) {
-            self.putWord(w);
-            self.putSpace(self.words[w].space);
-        }
-        self.putWord(w);
-        self.last_line_length = self.out_column;
-        self.putchar('\n');
-    }
-
-    fn putWord(self: *Fmt, w: usize) void {
-        const s = self.words[w].text;
-        const len: usize = @intCast(self.words[w].length);
-        self.puts(self.parabuf[s .. s + len]);
-        self.out_column += self.words[w].length;
-    }
-
-    fn putSpace(self: *Fmt, space: i32) void {
-        const space_target = self.out_column + space;
-        if (self.tabs) {
-            const tab_target = @divTrunc(space_target, TABWIDTH) * TABWIDTH;
-            if (self.out_column + 1 < tab_target) {
-                while (self.out_column < tab_target) {
-                    self.putchar('\t');
-                    self.out_column = @divTrunc(self.out_column, TABWIDTH) * TABWIDTH + TABWIDTH;
-                }
-            }
-        }
-        while (self.out_column < space_target) {
-            self.putchar(' ');
-            self.out_column += 1;
-        }
-    }
-
-    fn copyRest(self: *Fmt, c_in: i32) i32 {
-        var c = c_in;
-        self.out_column = 0;
-        if (self.in_column > self.next_prefix_indent or (c != '\n' and c != EOF)) {
-            self.putSpace(self.next_prefix_indent);
-            var i: usize = 0;
-            while (self.out_column != self.in_column and i < self.prefix.len) : (i += 1) {
-                self.putchar(self.prefix[i]);
-                self.out_column += 1;
-            }
-            if (c != EOF and c != '\n') self.putSpace(self.in_column - self.out_column);
-            if (c == EOF and self.in_column >= self.next_prefix_indent + self.prefix_length)
-                self.putchar('\n');
-        }
-        while (c != '\n' and c != EOF) {
-            self.putchar(@intCast(c));
-            c = self.getc();
-        }
-        return c;
-    }
-
-    fn samePara(self: *Fmt, c: i32) bool {
-        return self.next_prefix_indent == self.prefix_indent and
-            self.in_column >= self.next_prefix_indent + self.prefix_full_length and
-            c != '\n' and c != EOF;
-    }
-
-    /// Returns false at end of input.
-    fn getParagraph(self: *Fmt) bool {
-        self.last_line_length = 0;
-        var c = self.next_char;
-
-        // Scan (and copy) blank lines, and lines not introduced by the prefix.
-        while (c == '\n' or c == EOF or
-            self.next_prefix_indent < self.prefix_lead_space or
-            self.in_column < self.next_prefix_indent + self.prefix_full_length)
-        {
-            c = self.copyRest(c);
-            if (c == EOF) {
-                self.next_char = EOF;
-                return false;
-            }
-            self.putchar('\n');
-            c = self.getPrefix();
-        }
-
-        // Got a suitable first line for a paragraph.
-        self.prefix_indent = self.next_prefix_indent;
-        self.first_indent = self.in_column;
-        self.wptr = 0;
-        self.word_limit = 0;
-        c = self.getLine(c);
-        self.setOtherIndent(self.samePara(c));
-
-        if (self.split) {
-            // one line only
-        } else if (self.crown) {
-            if (self.samePara(c)) {
-                while (true) {
-                    c = self.getLine(c);
-                    if (!(self.samePara(c) and self.in_column == self.other_indent)) break;
-                }
-            }
-        } else if (self.tagged) {
-            if (self.samePara(c) and self.in_column != self.first_indent) {
-                while (true) {
-                    c = self.getLine(c);
-                    if (!(self.samePara(c) and self.in_column == self.other_indent)) break;
-                }
-            }
-        } else {
-            while (self.samePara(c) and self.in_column == self.other_indent) {
-                c = self.getLine(c);
-            }
-        }
-
-        self.words[self.word_limit - 1].period = true;
-        self.words[self.word_limit - 1].final = true;
-        self.next_char = c;
-        return true;
-    }
-
-    /// Format one input source to stdout.
-    fn run(self: *Fmt, input: []const u8) void {
-        self.input = input;
-        self.ipos = 0;
-        self.tabs = false;
-        self.other_indent = 0;
-        self.next_char = self.getPrefix();
-        while (self.getParagraph()) {
-            self.fmtParagraph();
-            self.putParagraph(self.word_limit);
-        }
-    }
-};
-
-fn setPrefix(f: *Fmt, p: []const u8) void {
-    var lead: i32 = 0;
-    var s = p;
-    while (s.len > 0 and s[0] == ' ') {
-        lead += 1;
-        s = s[1..];
-    }
-    f.prefix_lead_space = lead;
-    f.prefix_full_length = @intCast(s.len);
-    var end = s.len;
-    while (end > 0 and s[end - 1] == ' ') end -= 1;
-    f.prefix = s[0..end];
-    f.prefix_length = @intCast(end);
 }
 
-// ---- I/O helpers -----------------------------------------------------------
-
-fn errMsg(err: anyerror) []const u8 {
-    return switch (err) {
-        error.FileNotFound => "No such file or directory",
-        error.AccessDenied, error.PermissionDenied => "Permission denied",
-        error.IsDir => "Is a directory",
-        else => "Input/output error",
-    };
+/// Whether the line just begun can be part of the paragraph.
+fn belongs(c: ?u8) bool {
+    return next_prefix_indent == prefix_indent and column >= next_prefix_indent + prefix_full and c != '\n' and c != null;
 }
 
-fn readAll(io: Io, file: Io.File, allocator: std.mem.Allocator) ![]u8 {
-    var list: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer list.deinit(allocator);
-    var buf: [65536]u8 = undefined;
+/// Settle the indentation of all lines but the first. `more` says that the next line
+/// is part of the paragraph.
+fn indentOthers(more: bool) void {
+    if (split) {
+        other_indent = first_indent;
+    } else if (crown) {
+        other_indent = if (more) column else first_indent;
+    } else if (tagged) {
+        if (more and column != first_indent) {
+            other_indent = column;
+        } else if (other_indent == first_indent) {
+            // A single line keeps the indentation of the paragraph before, unless it
+            // would then look like one that is not tagged.
+            other_indent = if (first_indent == 0) 3 else 0;
+        }
+    } else other_indent = first_indent;
+}
+
+/// Copy a line that is not formatted, but not its newline. False at the end.
+fn copyRest(first: ?u8) bool {
+    const out = core.out;
+    var c = first;
+    printed = 0;
+    if (column > next_prefix_indent or (c != '\n' and c != null)) {
+        blanks(next_prefix_indent);
+        for (prefix) |p| {
+            if (printed == column) break;
+            out.byte(p);
+            printed += 1;
+        }
+        if (c != null and c != '\n') blanks(column - printed);
+        if (c == null and column >= next_prefix_indent + @as(i64, @intCast(prefix.len))) out.byte('\n');
+    }
+    while (c) |b| : (c = in.byte()) {
+        if (b == '\n') return true;
+        out.byte(b);
+    }
+    return false;
+}
+
+/// Read the words of a line, and the start of the line after it.
+fn readLine(first: ?u8) ?u8 {
+    var c = first;
     while (true) {
-        const n = file.readStreaming(io, &.{&buf}) catch |err| switch (err) {
-            error.EndOfStream => break,
-            else => return err,
-        };
-        if (n == 0) continue;
-        try list.appendSlice(allocator, buf[0..n]);
-    }
-    return list.toOwnedSlice(allocator);
-}
-
-fn printErr(comptime fmt: []const u8, args: anytype) void {
-    std.debug.print("zfmt: " ++ fmt ++ "\n", args);
-}
-
-fn parseWidth(s: []const u8, max: u64) ?i32 {
-    const v = std.fmt.parseInt(u64, s, 10) catch return null;
-    if (v > max) return null;
-    return @intCast(v);
-}
-
-fn printHelp(io: Io) void {
-    var buf: [2048]u8 = undefined;
-    var w = Io.File.stdout().writerStreaming(io, &buf);
-    w.interface.writeAll(
-        \\Usage: zfmt [-WIDTH] [OPTION]... [FILE]...
-        \\Reformat each paragraph in the FILE(s), writing to standard output.
-        \\The option -WIDTH is an abbreviated form of --width=DIGITS.
-        \\
-        \\With no FILE, or when FILE is -, read standard input.
-        \\
-        \\  -c, --crown-margin        preserve indentation of first two lines
-        \\  -p, --prefix=STRING       reformat only lines beginning with STRING,
-        \\                              reattaching the prefix to reformatted lines
-        \\  -s, --split-only          split long lines, but do not refill
-        \\  -t, --tagged-paragraph    indentation of first line different from second
-        \\  -u, --uniform-spacing     one space between words, two after sentences
-        \\  -w, --width=WIDTH         maximum line width (default of 75 columns)
-        \\  -g, --goal=WIDTH          goal width (default of 93% of width)
-        \\      --help                display this help and exit
-        \\      --version             output version information and exit
-        \\
-    ) catch writeFailed();
-    w.interface.flush() catch writeFailed();
-}
-
-fn printVersion(io: Io) void {
-    var buf: [64]u8 = undefined;
-    var w = Io.File.stdout().writerStreaming(io, &buf);
-    w.interface.writeAll("zfmt (zig-forge coreutils)\n") catch writeFailed();
-    w.interface.flush() catch writeFailed();
-}
-
-const Options = struct {
-    fmt: Fmt,
-    files: std.ArrayListUnmanaged([]const u8) = .empty,
-};
-
-/// Parse argv. Exits the process on --help/--version/parse error, matching
-/// GNU fmt's exit codes.
-fn parseArgs(
-    io: Io,
-    allocator: std.mem.Allocator,
-    args: [][]const u8,
-    out: *Io.File.Writer,
-) Options {
-    var opts = Options{ .fmt = Fmt{ .out = out } };
-
-    var max_width_opt: ?[]const u8 = null;
-    var goal_width_opt: ?[]const u8 = null;
-
-    var idx: usize = 0; // index into args (already excludes argv[0])
-
-    // Old option syntax: leading -DIGITS as the very first argument.
-    if (args.len > 0 and args[0].len >= 2 and args[0][0] == '-' and
-        args[0][1] >= '0' and args[0][1] <= '9')
-    {
-        max_width_opt = args[0][1..];
-        idx = 1;
-    }
-
-    var only_files = false;
-    while (idx < args.len) : (idx += 1) {
-        const arg = args[idx];
-        if (only_files or arg.len == 0 or arg[0] != '-' or std.mem.eql(u8, arg, "-")) {
-            opts.files.append(allocator, arg) catch @panic("OOM");
-            continue;
+        var w: Word = .{ .from = char_n };
+        while (true) {
+            if (char_n == most_chars) {
+                words[word_n] = w;
+                indentOthers(true);
+                flush();
+                w.from = words[word_n].from;
+            }
+            chars[char_n] = c.?;
+            char_n += 1;
+            c = in.byte();
+            if (c == null or space(c)) break;
         }
+        w.len = @intCast(char_n - w.from);
+        column += w.len;
+        punctuation(&w);
+        const start = column;
+        c = skipBlanks(c);
+        w.space = column - start;
+        const ended = c == null or c == '\n';
+        w.final = c == null or (w.period and (c == '\n' or w.space > 1));
+        if (ended or uniform) w.space = if (w.final) 2 else 1;
+        words[word_n] = w;
+        if (word_n == most_words - 2) {
+            indentOthers(true);
+            // The word just read counts only from the next round on.
+            flush();
+        }
+        word_n += 1;
+        if (ended) return startLine();
+    }
+}
 
-        if (arg[1] == '-') {
-            // long option
-            const body = arg[2..];
-            if (body.len == 0) {
-                only_files = true;
-            } else if (std.mem.eql(u8, body, "help")) {
-                printHelp(io);
-                std.process.exit(0);
-            } else if (std.mem.eql(u8, body, "version")) {
-                printVersion(io);
-                std.process.exit(0);
-            } else if (std.mem.eql(u8, body, "crown-margin")) {
-                opts.fmt.crown = true;
-            } else if (std.mem.eql(u8, body, "split-only")) {
-                opts.fmt.split = true;
-            } else if (std.mem.eql(u8, body, "tagged-paragraph")) {
-                opts.fmt.tagged = true;
-            } else if (std.mem.eql(u8, body, "uniform-spacing")) {
-                opts.fmt.uniform = true;
-            } else if (longVal(body, "width")) |v| {
-                max_width_opt = takeVal(args, &idx, v);
-            } else if (longVal(body, "goal")) |v| {
-                goal_width_opt = takeVal(args, &idx, v);
-            } else if (longVal(body, "prefix")) |v| {
-                setPrefix(&opts.fmt, takeVal(args, &idx, v));
-            } else {
-                printErr("unrecognized option '{s}'", .{arg});
-                printErr("Try 'zfmt --help' for more information.", .{});
-                std.process.exit(1);
+fn punctuation(w: *Word) void {
+    const s = chars[w.from..char_n];
+    const last = s[s.len - 1];
+    w.paren = std.mem.indexOfScalar(u8, "(['`\"", s[0]) != null;
+    w.punct = last > ' ' and last < 0x7f and !std.ascii.isAlphanumeric(last);
+    var n = s.len;
+    while (n > 1 and std.mem.indexOfScalar(u8, ")]'\"", s[n - 1]) != null) n -= 1;
+    w.period = std.mem.indexOfScalar(u8, ".?!", s[n - 1]) != null;
+}
+
+/// Make room in a paragraph that is too long by printing the first lines of it. The
+/// word at `word_n` is still being read and stays.
+fn flush() void {
+    if (word_n == 0) {
+        // A single endless word cannot be broken.
+        core.out.write(chars[0..char_n]);
+        char_n = 0;
+        words[0].from = 0;
+        return;
+    }
+    choose();
+    // Print up to the line break that matters least, preferring late ones.
+    const worst = std.math.maxInt(i64);
+    var at = word_n;
+    var best: i64 = worst;
+    var w = words[0].next;
+    while (w != word_n) : (w = words[w].next) {
+        const cost = words[w].cost - words[words[w].next].cost;
+        if (cost < best) {
+            at = w;
+            best = cost;
+        }
+        if (best <= worst - 9) best += 9;
+    }
+    print(at);
+    const from = words[at].from;
+    std.mem.copyForwards(u8, chars[0 .. char_n - from], chars[from..char_n]);
+    char_n -= from;
+    std.mem.copyForwards(Word, words[0 .. word_n - at + 1], words[at .. word_n + 1]);
+    word_n -= at;
+    for (words[0 .. word_n + 1]) |*x| x.from -= from;
+}
+
+// ── Choosing the breaks ─────────────────────────────────────────────────────
+
+fn square(n: i64) i64 {
+    return n * n;
+}
+
+/// Find the best breaks, from the last word back to the first.
+fn choose() void {
+    const n = word_n;
+    const kept = words[n];
+    // Stands for the end: nothing fits after it.
+    words[n].cost = 0;
+    words[n].len = max_width;
+    var i = n;
+    while (i > 0) {
+        i -= 1;
+        const w = &words[i];
+        var best: i64 = std.math.maxInt(i64);
+        var len = (if (i == 0) first_indent else other_indent) + w.len;
+        var next = i + 1;
+        while (true) : (next += 1) {
+            var cost = words[next].cost;
+            // The last line can have any length.
+            if (next != n) {
+                cost += square((goal_width - len) * 10);
+                if (words[next].next != n) cost += @divTrunc(square((len - words[next].line) * 10), 2);
             }
-        } else {
-            // short option cluster
-            var ci: usize = 1;
-            cluster: while (ci < arg.len) : (ci += 1) {
-                switch (arg[ci]) {
-                    'c' => opts.fmt.crown = true,
-                    's' => opts.fmt.split = true,
-                    't' => opts.fmt.tagged = true,
-                    'u' => opts.fmt.uniform = true,
-                    'w', 'g', 'p' => |oc| {
-                        const rest = arg[ci + 1 ..];
-                        const v = if (rest.len > 0) rest else nextArg(args, &idx);
-                        switch (oc) {
-                            'w' => max_width_opt = v,
-                            'g' => goal_width_opt = v,
-                            'p' => setPrefix(&opts.fmt, v),
-                            else => unreachable,
-                        }
-                        break :cluster;
-                    },
-                    '0'...'9' => {
-                        printErr("invalid option -- {c}; -WIDTH is recognized only when it is the first option; use -w N instead", .{arg[ci]});
-                        std.process.exit(1);
-                    },
-                    else => {
-                        printErr("invalid option -- '{c}'", .{arg[ci]});
-                        printErr("Try 'zfmt --help' for more information.", .{});
-                        std.process.exit(1);
-                    },
-                }
+            if (i == 0 and last_line > 0) cost += @divTrunc(square((len - last_line) * 10), 2);
+            if (cost < best) {
+                best = cost;
+                w.next = next;
+                w.line = len;
             }
+            if (next == n) break;
+            len += words[next - 1].space + words[next].len;
+            if (len >= max_width) break;
+        }
+        w.cost = best + startCost(i);
+    }
+    const from = words[n].from;
+    words[n] = kept;
+    words[n].from = from;
+    words[n].cost = 0;
+}
+
+/// What it costs to begin a line with word `i`.
+fn startCost(i: usize) i64 {
+    var cost: i64 = square(70);
+    const w = words[i];
+    if (i > 0) {
+        const before = words[i - 1];
+        if (before.period) {
+            // Good after a sentence; bad after what only looks like the end of one.
+            if (before.final) cost -= square(50) else cost += square(600);
+        } else if (before.punct) {
+            cost -= square(40);
+        } else if (i > 1 and words[i - 2].final) {
+            // The first word of a sentence would be left alone at the end of a line.
+            cost += @divTrunc(square(200), before.len + 2);
         }
     }
+    if (w.paren) {
+        cost -= square(40);
+    } else if (w.final) {
+        // The last word of a sentence would be alone at the start of a line.
+        cost += @divTrunc(square(150), w.len + 2);
+    }
+    return cost;
+}
 
-    if (max_width_opt) |s| {
-        opts.fmt.max_width = parseWidth(s, MAXCHARS / 2) orelse {
-            printErr("invalid width: '{s}'", .{s});
-            std.process.exit(1);
+// ── Printing ────────────────────────────────────────────────────────────────
+
+/// Column in the output line.
+var printed: i64 = 0;
+
+/// Print the lines before word `end`.
+fn print(end: usize) void {
+    var w: usize = 0;
+    while (w != end) : (w = words[w].next) printLine(w, if (w == 0) first_indent else other_indent);
+}
+
+fn printLine(from: usize, indent: i64) void {
+    const out = core.out;
+    printed = 0;
+    blanks(prefix_indent);
+    out.write(prefix);
+    printed += @intCast(prefix.len);
+    blanks(indent - printed);
+    const last = words[from].next - 1;
+    for (words[from .. last + 1], from..) |w, i| {
+        out.write(chars[w.from..][0..@intCast(w.len)]);
+        printed += w.len;
+        if (i < last) blanks(w.space);
+    }
+    last_line = printed;
+    out.byte('\n');
+}
+
+fn blanks(n: i64) void {
+    const out = core.out;
+    const to = printed + n;
+    if (tabs) {
+        const stop = @divTrunc(to, 8) * 8;
+        if (printed + 1 < stop) while (printed < stop) {
+            out.byte('\t');
+            printed = (@divTrunc(printed, 8) + 1) * 8;
         };
     }
-
-    if (goal_width_opt) |s| {
-        const gmax: u64 = @intCast(opts.fmt.max_width);
-        opts.fmt.goal_width = parseWidth(s, gmax) orelse {
-            printErr("invalid width: '{s}'", .{s});
-            std.process.exit(1);
-        };
-        if (max_width_opt == null) opts.fmt.max_width = opts.fmt.goal_width + 10;
-    } else {
-        opts.fmt.goal_width = @intCast(@divTrunc(@as(i64, opts.fmt.max_width) * (2 * (100 - LEEWAY) + 1), 200));
-    }
-
-    return opts;
-}
-
-fn longVal(body: []const u8, name: []const u8) ?[]const u8 {
-    if (std.mem.startsWith(u8, body, name)) {
-        const rest = body[name.len..];
-        if (rest.len == 0) return "";
-        if (rest[0] == '=') return rest[1..];
-    }
-    return null;
-}
-
-/// For a long option value: if inline ("=x") non-empty, use it; else next arg.
-fn takeVal(args: [][]const u8, idx: *usize, inline_val: []const u8) []const u8 {
-    if (inline_val.len > 0) return inline_val;
-    return nextArg(args, idx);
-}
-
-fn nextArg(args: [][]const u8, idx: *usize) []const u8 {
-    if (idx.* + 1 < args.len) {
-        idx.* += 1;
-        return args[idx.*];
-    }
-    printErr("option requires an argument", .{});
-    std.process.exit(1);
-}
-
-pub fn main(init: std.process.Init) void {
-    const allocator = init.gpa;
-    const io = Io.Threaded.global_single_threaded.io();
-
-    // Materialize args into a slice.
-    var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer args_list.deinit(allocator);
-    var it = std.process.Args.Iterator.init(init.minimal.args);
-    _ = it.skip(); // argv[0]
-    while (it.next()) |a| args_list.append(allocator, a) catch @panic("OOM");
-
-    var write_buf: [65536]u8 = undefined;
-    var stdout_writer = Io.File.stdout().writerStreaming(io, &write_buf);
-
-    var opts = parseArgs(io, allocator, args_list.items, &stdout_writer);
-    defer opts.files.deinit(allocator);
-
-    var ok = true;
-
-    if (opts.files.items.len == 0) {
-        const content = readAll(io, Io.File.stdin(), allocator) catch {
-            printErr("read error", .{});
-            std.process.exit(1);
-        };
-        defer allocator.free(content);
-        opts.fmt.run(content);
-    } else {
-        for (opts.files.items) |path| {
-            if (std.mem.eql(u8, path, "-")) {
-                const content = readAll(io, Io.File.stdin(), allocator) catch {
-                    printErr("read error", .{});
-                    ok = false;
-                    continue;
-                };
-                defer allocator.free(content);
-                opts.fmt.run(content);
-            } else {
-                const file = Dir.openFile(Dir.cwd(), io, path, .{}) catch |err| {
-                    printErr("cannot open '{s}' for reading: {s}", .{ path, errMsg(err) });
-                    ok = false;
-                    continue;
-                };
-                defer file.close(io);
-                if (file.stat(io)) |st| {
-                    if (st.kind == .directory) {
-                        printErr("cannot open '{s}' for reading: Is a directory", .{path});
-                        ok = false;
-                        continue;
-                    }
-                } else |_| {}
-                const content = readAll(io, file, allocator) catch {
-                    printErr("error reading '{s}'", .{path});
-                    ok = false;
-                    continue;
-                };
-                defer allocator.free(content);
-                opts.fmt.run(content);
-            }
-        }
-    }
-
-    stdout_writer.interface.flush() catch {
-        opts.fmt.write_failed = true;
-    };
-
-    if (opts.fmt.write_failed) {
-        printErr("write error", .{});
-        std.process.exit(1);
-    }
-    if (!ok) std.process.exit(1);
-}
-
-/// Report lost output, with the system's reason when there is one, and leave.
-fn writeFailed() noreturn {
-    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
-    const code = std.c._errno().*;
-    // A reader that has gone away ends a filter quietly.
-    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
-    const why = if (code != 0) std.mem.span(reason(code)) else "";
-    const parts = [_][]const u8{ "zfmt: write error", if (code != 0) ": " else "", why, "\n" };
-    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
-    std.c._exit(1);
+    while (printed < to) : (printed += 1) out.byte(' ');
 }

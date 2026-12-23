@@ -84,6 +84,12 @@ build_lib() {
     local full_dir="$SCRIPT_DIR/$dir"
     local output_dir="$full_dir/zig-out/lib/android-arm64"
 
+    # `dir` may need modules its build.zig would supply: "name=path from programs/".
+    local root_args=("$full_dir/$source")
+    if [ -n "${4:-}" ]; then
+        root_args=(--dep "${4%%=*}" "-Mroot=$full_dir/$source" "-M${4%%=*}=$SCRIPT_DIR/${4#*=}")
+    fi
+
     if [ ! -d "$full_dir" ]; then
         echo -e "${YELLOW}  Skipping $lib_name - directory not found: $dir${NC}"
         return 1
@@ -123,7 +129,7 @@ build_lib() {
         -lc \
         -fstrip \
         -fPIC \
-        "$full_dir/$source" \
+        "${root_args[@]}" \
         -femit-bin="$output_dir/lib${lib_name}.a" \
         2>&1; then
         "$STAMP" "$output_dir/lib${lib_name}.a" "$id" "$ZIG_TOOLCHAIN_ID" || {
@@ -145,7 +151,7 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 build_lib "quantum_crypto" "simd_crypto_ffi" "src/ffi-grok.zig" && count 0 || count $?
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-build_lib "http_sentinel" "http_sentinel_ffi" "src/ffi.zig" && count 0 || count $?
+build_lib "http_sentinel" "http_sentinel_ffi" "src/ffi.zig" "zig_inflate=zig_inflate/src/lib.zig" && count 0 || count $?
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 build_lib "electrum_ffi" "electrum_ffi" "src/ffi.zig" && count 0 || count $?

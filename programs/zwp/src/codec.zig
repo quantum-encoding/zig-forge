@@ -52,7 +52,7 @@ pub fn encodeRequest(buf: []u8, object_id: u32, serial: u32, req: p.Request) Enc
         },
         .attach => |m| try w.int(u32, m.buffer),
         .damage => |m| try writeRects(&w, m.rects),
-        .ack_configure, .request_raise => |m| try w.int(u32, m.serial),
+        .ack_configure, .request_raise, .ack_close => |m| try w.int(u32, m.serial),
         .clipboard_offer => |m| {
             try w.int(u32, m.serial);
             try writeMimes(&w, m.mime_types);
@@ -129,6 +129,7 @@ pub fn encodeEvent(buf: []u8, object_id: u32, serial: u32, ev: p.Event) EncodeEr
             try w.int(u32, m.object_id);
             try w.int(u32, m.message_serial);
         },
+        .close => |m| try w.int(u32, m.serial),
     }
     return finish(&w, @intFromEnum(ev), p.eventFds(ev), object_id, serial);
 }
@@ -222,6 +223,7 @@ pub fn decodeRequest(datagram: []const u8, fds_received: usize, scratch: *Scratc
             break :blk .{ .clipboard_request = .{ .serial = s, .mime = mime } };
         },
         .set_cursor => .{ .set_cursor = .{ .buffer = try r.int(u32), .hot_x = try r.int(i32), .hot_y = try r.int(i32) } },
+        .ack_close => .{ .ack_close = .{ .serial = try r.int(u32) } },
     };
     try r.end();
     return .{ .header = h, .body = body };
@@ -280,6 +282,7 @@ pub fn decodeEvent(datagram: []const u8, fds_received: usize, scratch: *Scratch)
             .object_id = try r.int(u32),
             .message_serial = try r.int(u32),
         } },
+        .close => .{ .close = .{ .serial = try r.int(u32) } },
     };
     try r.end();
     return .{ .header = h, .body = body };

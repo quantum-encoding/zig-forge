@@ -7,16 +7,13 @@ red (at most three tests are named). Reproduce with:
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p1/zig <empty dir>
 ```
 
-Recorded 23 Dec 2026 with Zig 0.17.0 (patched forge toolchain): 59 mutations, 59 red. A mutant
+Recorded 23 Dec 2026 with Zig 0.17.0 (patched forge toolchain): 77 mutations, 77 red. A mutant
 that does not compile is reported as invalid, never as caught.
 
-The first full run left two survivors, each closed by a stronger test and run again:
-- `repeat-leak`: the test released the held key before looking, and the release itself ends the
-  repeat. It looks while the key is still down now.
-- `gpu-busy`: nothing checked that a busy device is not reported as lost, which would end the
-  process. The host-copy property does now.
-
-Seven others did not compile as first written; their rows come from the second run.
+Two survived their first run, and each was closed by a stronger test: `repeat-leak` (the test
+let go of the held key before looking) and `gpu-busy` (nothing checked that a busy device is not
+reported as lost). One, `close-no-timer`, hung the suite instead of failing it: a deadline that
+stays in the past now fails the test at once, as it would have the process spin.
 
 | mutation | what breaks | tests that turned red |
 |---|---|---|
@@ -26,12 +23,12 @@ Seven others did not compile as first written; their rows come from the second r
 | `dir-owner` | the socket directory may be anyone's | §3.1: the socket directory must be a directory, 0700, and the session user's |
 | `dir-symlink` | the socket directory may be a symlink | §3.1: the socket directory must be a directory, 0700, and the session user's |
 | `fd-leak` | descriptors of a refused message stay open | buffers: a buffer past the end of its memfd is refused, overflow included; buffers: a memfd without F_SEAL_SHRINK is refused, as is a descriptor that is no memfd; framing: a fd count that disagrees with the descriptors received is refused, none leaked (+5) |
-| `error-continues` | a protocol error does not disconnect | clipboard: it goes with its owner; framing: a datagram shorter than the header is refused; framing: a fd count that disagrees with the descriptors received is refused, none leaked (+9) |
+| `error-continues` | a protocol error does not disconnect | clipboard: it goes with its owner; close: one client can neither close another's window nor answer for it; framing: a datagram shorter than the header is refused (+10) |
 | `seal` | F_SEAL_SHRINK is not required | buffers: a memfd without F_SEAL_SHRINK is refused, as is a descriptor that is no memfd |
 | `layout` | a buffer is not checked against its memfd's size | buffers: a buffer past the end of its memfd is refused, overflow included |
 | `offset-in-page` | a buffer's offset inside its page is ignored | buffers: an offset inside a page and a wide stride read the right pixels |
 | `release-early` | buffer_release is sent at attach | buffers: a destroyed buffer stays on screen, mapped and counted, until replaced; buffers: buffer_release comes when zcomp is done reading, not before |
-| `release-never` | buffer_release is never sent | buffers: buffer_release comes when zcomp is done reading, not before; goldens: two clients draw, take focus, move and resize, at scales 1 and 2 |
+| `release-never` | buffer_release is never sent | buffers: buffer_release comes when zcomp is done reading, not before; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
 | `release-dead` | a destroyed buffer is released to the client | buffers: a destroyed buffer stays on screen, mapped and counted, until replaced |
 | `xrgb-alpha` | XR24's fourth byte is taken as alpha | buffers: an offset inside a page and a wide stride read the right pixels |
 | `commit-atomic` | damage takes effect before the commit | damage: a small change repaints and presents only itself, plus the frame before's; frames: nothing pending shows before the commit, and then all of it does |
@@ -52,20 +49,38 @@ Seven others did not compile as first written; their rows come from the second r
 | `release-leak` | a release goes to a window that never saw the press | keyboard: a key held across a focus change shows the new window nothing of it |
 | `repeat-leak` | a held key goes on repeating into the next window | keyboard: a key held across a focus change shows the new window nothing of it |
 | `grab-lost` | a second button's release ends the pointer grab | pointer: a press holds the pointer for its window until every button is up |
-| `click-through` | a click reaches a covered window | clipboard: the focused client too needs the serial of a recent key or button of its own; goldens: two clients draw, take focus, move and resize, at scales 1 and 2; limits: a client that does not read is queued for, motion merged, then disconnected (+3) |
+| `click-through` | a click reaches a covered window | clipboard: the focused client too needs the serial of a recent key or button of its own; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; limits: a client that does not read is queued for, motion merged, then disconnected (+3) |
+| `close-anyone` | any client may answer another's close | close: an answer nobody asked for, or given twice, is refused; close: one client can neither close another's window nor answer for it |
+| `close-kills` | one click ends the client | close: a client that answered is never ended for staying open; close: a client that does not answer is marked, and the next click ends it alone; close: a late answer clears the mark, and the next click asks again (+7) |
+| `close-timer-kills` | a client that does not answer is ended by the timer | close: a client that does not answer is marked, and the next click ends it alone; close: a late answer clears the mark, and the next click asks again |
+| `close-no-timer` | a client that does not answer is never marked | (the suite hung) |
+| `close-late` | a late answer does not clear the mark | close: a late answer clears the mark, and the next click asks again |
+| `close-repeat` | each click asks again before the answer | close: the button asks the window's own client, which decides; no other client hears of it |
+| `close-v1` | version 1 clients are sent a message they do not know | close: a version 1 client is sent nothing it does not know; a second click ends it |
+| `close-slide` | releasing off the button closes | close: only a press and a release on the button count |
+| `close-hold` | holding the button never ends the client | close: holding the button ends even a client that answers, after a warning |
+| `close-hold-slide` | time off the button counts as held | close: holding the button ends even a client that answers, after a warning |
+| `close-hold-gone` | a held button outlives its window | close: a window that goes while its button is held leaves nothing behind; close: holding the button ends even a client that answers, after a warning |
+| `close-hover-damage` | the button stays lit after the pointer leaves | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; property: damage-only frames on two buffers show every window composed from scratch; the script does what the goldens show |
 | `clip-read` | a background client may read the clipboard | clipboard: a background client can neither read nor set it, whatever serial it gives |
 | `clip-set` | a background client may set the clipboard | clipboard: a background client can neither read nor set it, whatever serial it gives; clipboard: the focused client too needs the serial of a recent key or button of its own |
 | `clip-stale` | the clipboard outlives its owner | clipboard: it goes with its owner |
 | `cursor-anywhere` | a client may set the cursor from outside | cursor: a client sets it only while the pointer is over its window, and it reverts |
 | `cursor-stays` | a client's cursor stays after the pointer leaves | cursor: a client sets it only while the pointer is over its window, and it reverts |
+| `kiosk-bar` | the login screen has a title bar to drag and close | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; kiosk: one client, one window, in the middle, with nothing to move, resize or close |
+| `kiosk-clients` | a second program may connect to the login screen's compositor | kiosk: one client, one window, in the middle, with nothing to move, resize or close |
+| `kiosk-windows` | a second window may cover the login screen | kiosk: one client, one window, in the middle, with nothing to move, resize or close |
+| `login-keeps` | the password stays in the field after it is sent | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
+| `login-shows` | the password is shown as typed | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
+| `login-tells` | a refusal says which part was wrong | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
 | `limit-bytes` | mapped bytes are not limited | limits: destroying a buffer that is still shown does not free its allowance; limits: mapped bytes are counted in whole pages, per client, and given back |
 | `limit-bytes-shown` | a shown buffer's bytes are given back when destroyed | buffers: a destroyed buffer stays on screen, mapped and counted, until replaced; limits: destroying a buffer that is still shown does not free its allowance |
 | `limit-rate` | the message rate is not limited | limits: the message rate disconnects a flood and leaves a steady client alone |
 | `limit-queue` | a client that does not read is queued for without end | limits: a client that does not read is queued for, motion merged, then disconnected |
 | `limit-turn` | one client may hold the loop | limits: one client's messages are handled a turn at a time |
-| `age` | a two-frame-old buffer gets only the newest damage | damage: a small change repaints and presents only itself, plus the frame before's; frames: nothing pending shows before the commit, and then all of it does; goldens: two clients draw, take focus, move and resize, at scales 1 and 2 (+3) |
-| `move-damage` | a moved window leaves its old place on screen | goldens: two clients draw, take focus, move and resize, at scales 1 and 2; gpu: the host shows every window composed from scratch, from damage-only presents, across a display resize; property: damage-only frames on two buffers show every window composed from scratch (+1) |
-| `focus-damage` | a window losing the focus keeps its bright border | frames: nothing pending shows before the commit, and then all of it does; goldens: two clients draw, take focus, move and resize, at scales 1 and 2; gpu: the host shows every window composed from scratch, from damage-only presents, across a display resize (+2) |
+| `age` | a two-frame-old buffer gets only the newest damage | close: a client that does not answer is marked, and the next click ends it alone; damage: a small change repaints and presents only itself, plus the frame before's; frames: nothing pending shows before the commit, and then all of it does (+4) |
+| `move-damage` | a moved window leaves its old place on screen | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; gpu: the host shows every window composed from scratch, from damage-only presents, across a display resize; the script does what the goldens show |
+| `focus-damage` | a window losing the focus keeps its bright border | close: a client that does not answer is marked, and the next click ends it alone; frames: nothing pending shows before the commit, and then all of it does; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 (+3) |
 | `occlusion` | a see-through window hides what is below | property: damage-only frames on two buffers show every window composed from scratch |
 | `pace` | frames are not paced | frames: commits are paced, and one that changes nothing is paced too |
 | `busy-drop` | damage is dropped when the device is busy | gpu: the host shows every window composed from scratch, from damage-only presents, across a display resize |

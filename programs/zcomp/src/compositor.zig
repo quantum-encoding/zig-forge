@@ -51,6 +51,14 @@ pub const Options = struct {
     serial_lifetime_ns: u64 = 5 * std.time.ns_per_s,
     repeat_delay_ns: u64 = 500 * ms,
     repeat_interval_ns: u64 = 40 * ms,
+    /// How long a client may take to answer `close` before it counts as not responding.
+    close_answer_ns: u64 = 5 * std.time.ns_per_s,
+    /// Holding the close button this long warns, then this long ends the client.
+    hold_warn_ns: u64 = std.time.ns_per_s,
+    hold_end_ns: u64 = 3 * std.time.ns_per_s,
+    /// For the login screen: one client with one window, centred, with no title bar, so there
+    /// is nothing to move, resize or close, and nothing can be put over it.
+    kiosk: bool = false,
 };
 
 /// A flip the device never reports is given up on after this long.
@@ -112,6 +120,13 @@ pub const Window = struct {
     acked: ?ConfigureState = null,
     want: ?struct { w: u32, h: u32, keep_right: bool, keep_bottom: bool, resizing: bool } = null,
     told_resizing: bool = false,
+
+    /// The `close` sent and not acknowledged, and when; 0 for none.
+    close_serial: u32 = 0,
+    close_at: u64 = 0,
+    /// It did not acknowledge one in time, or its protocol version has none. The close button
+    /// ends the client now.
+    unresponsive: bool = false,
 
     /// Committed since the last frame; owed a `frame_done`.
     frame_due: bool = false,
@@ -176,6 +191,8 @@ const Grab = union(enum) {
     client: *Window,
     move: struct { win: *Window, dx: i32, dy: i32 },
     resize: struct { win: *Window, edges: Edges, px: i32, py: i32, w: u32, h: u32 },
+    /// The close button went down. `since`: how long the pointer has been on it, null while off.
+    close: struct { win: *Window, since: ?u64, warned: bool = false },
 };
 
 pub const Compositor = struct {
@@ -190,6 +207,8 @@ pub const Compositor = struct {
     focused: ?*Window = null,
     /// The window whose content is under the pointer, or that holds the pointer.
     hover: ?*Window = null,
+    /// The window whose close button is under the pointer.
+    close_hover: ?*Window = null,
     grab: Grab = .none,
     buttons: input_mod.KeySet = .{},
     /// Output pixels, 24.8.
@@ -225,9 +244,13 @@ pub const Compositor = struct {
             .platform = platform,
             .backend = backend,
             .opts = opts,
-            .chrome = try Chrome.init(allocator, opts.theme),
+            .chrome = try Chrome.init(allocator, opts.theme, opts.kiosk),
             .cursor_image = backend_mod.arrow(opts.theme.scale),
         };
+        if (opts.kiosk) {
+            c.opts.limits.max_clients = 1;
+            c.opts.limits.objects.max_windows = 1;
+        }
         const s = backend.size();
         c.px = @intCast(s.w / 2 * 256);
         c.py = @intCast(s.h / 2 * 256);
@@ -383,6 +406,8 @@ pub const Compositor = struct {
         if (cl.doomed) return;
         var buf: [zwp.wire.max_message_size]u8 = undefined;
         cl.out_serial +%= 1;
+        // Typed text may be a password: no copy outlives its sending.
+        defer if (ev == .key) std.crypto.secureZero(u8, &buf);
         const bytes = zwp.encodeEvent(&buf, object, cl.out_serial, ev) catch return fail(cl, .no_resources);
         const one = [1]zwp.Fd{fd orelse 0};
         const fds: []const zwp.Fd = if (fd != null) &one else &.{};
@@ -421,6 +446,7 @@ pub const Compositor = struct {
     }
 
     fn freeMessage(c: *Compositor, m: OutMessage) void {
+        std.crypto.secureZero(u8, m.bytes);
         c.allocator.free(m.bytes);
         if (m.fd) |f| c.platform.close(f);
     }
@@ -490,7 +516,7 @@ pub const Compositor = struct {
             .set_title => |m| {
                 const w = cl.windows.get(object).?;
                 w.title_len = zwp.sanitizeTitle(m.title, &w.title_buf).len;
-                if (w.mapped()) c.addDamage(c.chrome.titleBar(w.content()));
+                c.damageTitle(w);
             },
             .set_min_size => |m| cl.windows.get(object).?.pending_min = m,
             .set_max_size => |m| cl.windows.get(object).?.pending_max = m,
@@ -515,6 +541,15 @@ pub const Compositor = struct {
                 if (s.serial != m.serial) return fail(cl, .bad_configure_serial);
                 w.acked = s;
                 w.sent = null;
+            },
+            .ack_close => |m| {
+                const w = cl.windows.get(object).?;
+                if (w.close_serial == 0 or w.close_serial != m.serial) return fail(cl, .bad_close_serial);
+                w.close_serial = 0;
+                if (w.unresponsive) {
+                    w.unresponsive = false;
+                    c.damageTitle(w);
+                }
             },
             .request_raise => |m| {
                 const w = cl.windows.get(object).?;
@@ -719,6 +754,12 @@ pub const Compositor = struct {
         const scr = c.screen();
         const m = c.chrome.metrics;
         const size = c.chrome.outer(w.content());
+        if (c.opts.kiosk) {
+            w.x = @divTrunc(scr.w - size.w, 2);
+            w.y = @divTrunc(scr.h - size.h, 2);
+            w.placed = true;
+            return;
+        }
         var best: Rect = Rect.init(24 * s, 24 * s, size.w, size.h);
         var least: u64 = std.math.maxInt(u64);
         var y = best.y;
@@ -791,7 +832,11 @@ pub const Compositor = struct {
             .resize => |g| if (g.win == w) {
                 c.grab = .none;
             },
+            .close => |g| if (g.win == w) {
+                c.grab = .none;
+            },
         }
+        if (c.close_hover == w) c.close_hover = null;
         if (c.hover == w) c.setHover(null);
         if (c.focused == w) {
             var i = c.stack.items.len;
@@ -817,6 +862,57 @@ pub const Compositor = struct {
         if (w.current) |b| c.unuse(b);
         if (w.pending) |b| c.unuse(b);
         c.allocator.destroy(w);
+    }
+
+    fn damageTitle(c: *Compositor, w: *const Window) void {
+        if (w.mapped()) c.addDamage(c.chrome.titleBar(w.content()));
+    }
+
+    // ---- closing ----------------------------------------------------------------------
+
+    /// The user clicked the close button. The client is asked, and may save, ask or refuse;
+    /// one already known not to answer is ended.
+    fn closeClicked(c: *Compositor, w: *Window, now: u64) void {
+        if (w.unresponsive) return fail(w.client, .closed_by_user);
+        // One question at a time: more clicks do not queue more.
+        if (w.close_serial != 0) return;
+        if (w.client.session.version < p.eventSince(.close)) {
+            w.unresponsive = true;
+            return c.damageTitle(w);
+        }
+        w.close_serial = c.nextSerial();
+        w.close_at = now;
+        c.send(w.client, w.id, .{ .close = .{ .serial = w.close_serial } });
+    }
+
+    /// Questions gone unanswered, and a close button held down.
+    fn closeTick(c: *Compositor, now: u64) void {
+        for (c.stack.items) |w| {
+            if (w.close_serial == 0 or w.unresponsive or now -| w.close_at < c.opts.close_answer_ns) continue;
+            w.unresponsive = true;
+            c.damageTitle(w);
+        }
+        if (c.grab == .close) {
+            const g = &c.grab.close;
+            const since = g.since orelse return;
+            if (now -| since >= c.opts.hold_end_ns) return fail(g.win.client, .closed_by_user);
+            if (!g.warned and now -| since >= c.opts.hold_warn_ns) {
+                g.warned = true;
+                c.damageTitle(g.win);
+            }
+        }
+    }
+
+    fn setCloseHover(c: *Compositor, w: ?*Window) void {
+        if (c.close_hover == w) return;
+        if (c.close_hover) |o| c.damageTitle(o);
+        c.close_hover = w;
+        if (w) |n| c.damageTitle(n);
+    }
+
+    fn overClose(c: *const Compositor, w: *const Window) bool {
+        const hit = c.hitTest() orelse return false;
+        return hit.win == w and hit.part == .close;
     }
 
     // ---- focus ------------------------------------------------------------------------
@@ -868,8 +964,8 @@ pub const Compositor = struct {
         defer c.sweep();
         const s = c.screen();
         switch (ev) {
-            .motion_abs => |m| c.movePointer(@intCast(@as(u64, m.x) * @as(u32, @intCast(s.w)) >> 8), @intCast(@as(u64, m.y) * @as(u32, @intCast(s.h)) >> 8)),
-            .motion_rel => |m| c.movePointer(c.px +| m.dx *| 256, c.py +| m.dy *| 256),
+            .motion_abs => |m| c.movePointer(@intCast(@as(u64, m.x) * @as(u32, @intCast(s.w)) >> 8), @intCast(@as(u64, m.y) * @as(u32, @intCast(s.h)) >> 8), now),
+            .motion_rel => |m| c.movePointer(c.px +| m.dx *| 256, c.py +| m.dy *| 256, now),
             .wheel => |m| if (c.grab == .none or c.grab == .client) if (c.hover) |h| {
                 // Up is towards the start of the content: a negative distance.
                 const click = 15 * 256 * @as(i32, c.opts.theme.scale);
@@ -909,7 +1005,7 @@ pub const Compositor = struct {
         } });
     }
 
-    fn movePointer(c: *Compositor, x: i32, y: i32) void {
+    fn movePointer(c: *Compositor, x: i32, y: i32, now: u64) void {
         const s = c.screen();
         const nx = std.math.clamp(x, 0, s.w * 256 - 1);
         const ny = std.math.clamp(y, 0, s.h * 256 - 1);
@@ -928,6 +1024,13 @@ pub const Compositor = struct {
                 c.addDamage(c.chrome.outer(g.win.content()));
             },
             .resize => c.dragResize(true),
+            .close => |*g| {
+                const over = c.overClose(g.win);
+                if (over == (g.since != null)) return;
+                g.since = if (over) now else null;
+                g.warned = false;
+                c.damageTitle(g.win);
+            },
             .client => |w| c.sendMotion(w),
             .none => {
                 const before = c.hover;
@@ -978,7 +1081,7 @@ pub const Compositor = struct {
         return @intCast(std.math.clamp(v, lo, @min(hi, p.max_dimension)));
     }
 
-    const Hit = struct { win: *Window, part: union(enum) { content, title, edge: Edges } };
+    const Hit = struct { win: *Window, part: union(enum) { content, title, close, edge: Edges } };
 
     fn hitTest(c: *const Compositor) ?Hit {
         const x = c.px >> 8;
@@ -1001,7 +1104,7 @@ pub const Compositor = struct {
                 .top = y < o.y + m.border,
                 .bottom = y >= r.bottom(),
             };
-            if (!e.any()) return .{ .win = w, .part = .title };
+            if (!e.any()) return .{ .win = w, .part = if (c.chrome.closeButton(r).contains(x, y)) .close else .title };
             if (e.left or e.right) {
                 if (y < o.y + near) e.top = true;
                 if (y >= o.bottom() - near) e.bottom = true;
@@ -1032,6 +1135,10 @@ pub const Compositor = struct {
                 .title => if (code == input_mod.btn_left) {
                     c.grab = .{ .move = .{ .win = w, .dx = (c.px >> 8) - w.x, .dy = (c.py >> 8) - w.y } };
                 },
+                .close => if (code == input_mod.btn_left) {
+                    c.grab = .{ .close = .{ .win = w, .since = now } };
+                    c.damageTitle(w);
+                },
                 .edge => |e| if (code == input_mod.btn_left) {
                     c.grab = .{ .resize = .{ .win = w, .edges = e, .px = c.px >> 8, .py = c.py >> 8, .w = w.w, .h = w.h } };
                 },
@@ -1044,6 +1151,11 @@ pub const Compositor = struct {
                 c.send(w.client, w.id, .{ .pointer_button = .{ .serial = serial, .button = code, .state = if (pressed) .pressed else .released } });
             },
             .resize => if (c.buttons.count() == 0) c.dragResize(false),
+            .close => |g| if (c.buttons.count() == 0) {
+                c.damageTitle(g.win);
+                // A click is a press and a release on the button.
+                if (g.since != null) c.closeClicked(g.win, now);
+            },
             else => {},
         }
         if (c.buttons.count() == 0 and c.grab != .none) {
@@ -1058,6 +1170,7 @@ pub const Compositor = struct {
         if (c.grab != .none) return;
         const hit = c.hitTest();
         c.setHover(if (hit) |h| (if (h.part == .content) h.win else null) else null);
+        c.setCloseHover(if (hit) |h| (if (h.part == .close) h.win else null) else null);
     }
 
     fn setHover(c: *Compositor, w: ?*Window) void {
@@ -1109,7 +1222,9 @@ pub const Compositor = struct {
         c.px = @min(c.px, s.w * 256 - 1);
         c.py = @min(c.py, s.h * 256 - 1);
         c.cursor_move_due = true;
-        for (c.stack.items) |w| if (w.placed) c.keepReachable(w);
+        for (c.stack.items) |w| if (w.placed) {
+            if (c.opts.kiosk) c.place(w) else c.keepReachable(w);
+        };
         c.pointer_stale = true;
     }
 
@@ -1125,6 +1240,14 @@ pub const Compositor = struct {
         if (work) at = if (c.flip_at) |f| f + flip_timeout_ns else c.next_frame_at;
         if (c.cursor_set_due or c.cursor_move_due) at = @min(at orelse c.next_frame_at, c.next_frame_at);
         if (c.repeat) |r| at = @min(at orelse r.at, r.at);
+        for (c.stack.items) |w| if (w.close_serial != 0 and !w.unresponsive) {
+            const t = w.close_at + c.opts.close_answer_ns;
+            at = @min(at orelse t, t);
+        };
+        if (c.grab == .close) if (c.grab.close.since) |s| {
+            const t = s + if (c.grab.close.warned) c.opts.hold_end_ns else c.opts.hold_warn_ns;
+            at = @min(at orelse t, t);
+        };
         return at;
     }
 
@@ -1136,6 +1259,7 @@ pub const Compositor = struct {
             const code = r.code;
             if (c.focused) |f| c.sendKey(f, code, .repeated, now);
         };
+        c.closeTick(now);
         if (c.cursor_move_due) c.cursor_move_due = !c.backend.moveCursor(c.px >> 8, c.py >> 8);
         if (c.cursor_set_due) c.cursor_set_due = !c.backend.setCursor(if (c.cursor_hidden) null else &c.cursor_image);
         if (c.cursor_move_due or c.cursor_set_due) c.next_frame_at = @max(c.next_frame_at, now + ms);
@@ -1206,7 +1330,13 @@ pub const Compositor = struct {
         const b = w.current orelse return;
         const r = w.content();
         if (c.chrome.outer(r).intersect(clip).isEmpty()) return;
-        c.chrome.frame(s, clip, r, w.title(), c.focused == w);
+        const held = c.grab == .close and c.grab.close.win == w and c.grab.close.since != null;
+        const warned = held and c.grab.close.warned;
+        c.chrome.frame(s, clip, r, w.title(), .{
+            .focused = c.focused == w,
+            .note = if (warned) .holding else if (w.unresponsive) .unresponsive else .none,
+            .button = if (warned or w.unresponsive) .danger else if (held) .pressed else if (c.close_hover == w) .hover else .plain,
+        });
         blitContent(s, w.x, w.y, b, clip, .over);
     }
 };

@@ -60,11 +60,15 @@ test "property: damage-only frames on two buffers show every window composed fro
         for (0..60) |k| {
             for (0..1 + r.uintLessThan(usize, 3)) |_| {
                 const c = peers[r.uintLessThan(usize, 3)];
-                switch (r.uintLessThan(u8, 10)) {
+                switch (r.uintLessThan(u8, 11)) {
                     0...3 => try draw(r, c, 1),
                     4...6 => try w.point(r.uintLessThan(u16, 400), r.uintLessThan(u16, 300)),
                     7 => try w.key(btn_left, true),
                     8 => try w.key(btn_left, false),
+                    9 => {
+                        const b = w.comp.chrome.closeButton(c.win(1).content());
+                        if (b.x >= 0 and b.x < 340 and b.y < 270) try w.point(b.x + 3, b.y + 3);
+                    },
                     else => try c.send(1, .{ .set_title = .{ .title = if (r.boolean()) "Short" else "A longer window title é" } }),
                 }
                 for (peers) |x| try answer(x, 1);
