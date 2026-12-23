@@ -1,0 +1,16 @@
+.{
+    .name = .zwin,
+    .version = "0.1.0",
+    .fingerprint = 0x6a4d7d809158f3e0,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "example",
+        "README.md",
+    },
+    .dependencies = .{
+        .zraster = .{ .path = "../zraster" },
+    },
+}
