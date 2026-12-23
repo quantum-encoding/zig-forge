@@ -225,7 +225,7 @@ test "no-crash: substr with a non-finite/huge length is clamped, not a SIGABRT" 
 }
 
 test "parity: field assignment and OFS rebuild" {
-    try expectSameAsAwk(&.{ "{$2=\"X\"; print}" }, "a b c\n");
+    try expectSameAsAwk(&.{"{$2=\"X\"; print}"}, "a b c\n");
     try expectSameAsAwk(&.{"BEGIN{OFS=\"-\"}{$1=$1; print}"}, "a b c\n");
 }
 

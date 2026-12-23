@@ -32,6 +32,8 @@ DECIDE = {
     "zcurl": "TLS: which trust store and TLS code; the present tool has its own HTTP path.",
 }
 GAPS = {
+    "zawk": ["no arrays of arrays, |&, indirect calls, namespaces, @include or dynamic extensions", "rand() gives other numbers than gawk's",
+             "cmd | getline counts in NR, as POSIX and gawk's manual say; gawk 5.2.1 leaves NR alone (deliberate)"],
     "zgrep": ["no -P yet", "no warnings about odd patterns such as a stray backslash", "-w with a pattern that also matches nothing selects a few lines more",
               "stops with an error when a back-reference needs too many steps, where GNU's goes on for minutes or crashes (deliberate)"],
     "zsed": ["-E counts wherever it stands; GNU applies it only to the scripts after it", "in-place editing does not keep ACLs or extended attributes"],
@@ -157,7 +159,7 @@ def main():
     for arch in ("x86_64", "aarch64"):
         for f in getattr(a, "parity_" + arch):
             for t, x in json.load(open(f)).items():
-                by[t]["parity"][arch] = {k: x[k] for k in ("reference", "cases", "pass", "stderr_only", "fail", "unrepeatable", "status")
+                by[t]["parity"][arch] = {k: x[k] for k in ("reference", "cases", "pass", "stderr_only", "fail", "unrepeatable", "status", "machine")
                                          if k in x} if x["status"] == "run" else {"status": x["status"]}
     for r in rows:
         for arch in ("x86_64", "aarch64"):
@@ -166,6 +168,10 @@ def main():
     n = {"utilities": len(rows), "converted": sum(r["converted"] for r in rows)}
     for g in list(GROUPS) + ["decide"]:
         n[g] = sum(r["group"] == g for r in rows)
+    # Emulation shows less than the processor itself: keep count of what has only that.
+    seen = [r["parity"].get("aarch64", {}) for r in rows]
+    n["aarch64_real"] = sum(p.get("machine") == "real" for p in seen)
+    n["aarch64_emulated"] = sum(p.get("status") == "run" and p.get("machine") != "real" for p in seen)
     with open(path, "w") as f:
         json.dump({"reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
                    "counts": n, "utilities": rows}, f, indent=1)

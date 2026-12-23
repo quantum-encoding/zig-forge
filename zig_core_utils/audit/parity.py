@@ -197,6 +197,14 @@ def short(b):
     return b[:300].decode(errors="backslashreplace")
 
 
+def machine(exe):
+    """Whether this machine runs the program itself: "real", or "emulated"."""
+    with open(exe, "rb") as f:
+        head = f.read(20)
+    arch = {62: "x86_64", 183: "aarch64"}.get(int.from_bytes(head[18:20], "little")) if head[:4] == b"\x7fELF" else None
+    return "real" if arch in (None, os.uname().machine) else "emulated"
+
+
 def main():
     sys.setrecursionlimit(20000)
     p = argparse.ArgumentParser()
@@ -225,6 +233,7 @@ def main():
             s["status"] = "reference not installed"
         else:
             s["status"] = "run"
+            s["machine"] = machine(exe)
             jobs += [(tool, exe, refexe if ref in ("[", "pkill") else os.path.realpath(refexe), c) for c in cases]
 
     import queue
