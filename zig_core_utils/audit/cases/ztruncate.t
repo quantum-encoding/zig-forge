@@ -49,3 +49,8 @@ mkfifo p; $T -s 1 p
 $T -s ' 5' a
 $T -s 5 -- a
 $T -s 1 /dev/null
+# standard streams closed: nothing meant for one may land in a file
+printf 'data\n' > in1; printf 'old\n' > out1; $T -s 2 in1 <&-; cat in1
+printf 'data\n' > in1; printf 'old\n' > out1; $T -s 2 in1 >&-; cat in1
+printf 'data\n' > in1; printf 'old\n' > out1; $T -s 2 in1 2>&-; cat in1
+printf 'data\n' > in1; printf 'old\n' > out1; $T -s 2 in1 <&- >&- 2>&-; cat in1

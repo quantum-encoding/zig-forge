@@ -85,3 +85,8 @@ printf 'P\052M\030\3\0\0\0abc' > x.zst; $T -q -t x.zst; echo $?
 cp b.zst x.tzst; $T -q -d x.tzst; ls -A
 $T -q -d --rm f.zst < /dev/null; echo $?
 mv b b0; $T -q -d --rm b.zst; echo $?; ls -A
+# standard streams closed: nothing meant for one may land in a file
+printf 'data\n' > in1; printf 'old\n' > out1; zstd -q --rm in1; $T -q -d in1.zst <&-; cat in1
+printf 'data\n' > in1; printf 'old\n' > out1; zstd -q --rm in1; $T -q -d in1.zst >&-; cat in1
+printf 'data\n' > in1; printf 'old\n' > out1; zstd -q --rm in1; $T -q -d in1.zst 2>&-; cat in1
+printf 'data\n' > in1; printf 'old\n' > out1; zstd -q --rm in1; $T -q -d in1.zst <&- >&- 2>&-; cat in1

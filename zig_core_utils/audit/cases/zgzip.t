@@ -128,3 +128,12 @@ printf '\037\213\010\034\0\0\0\0\0\003\004\0abcdname\0comment\0' > x.gz; gzip -c
 printf '\037\213\010\040\0\0\0\0\0\003' > x.gz; gzip -c < f | tail -c +11 >> x.gz; $T -dc x.gz; echo $?
 printf '\037\213\007\0\0\0\0\0\0\003' > x.gz; gzip -c < f | tail -c +11 >> x.gz; $T -dc x.gz; echo $?
 [root] mkdir m; mount -t tmpfs -o size=700k tmpfs m; python3 -c 'import random,sys;random.seed(1);sys.stdout.buffer.write(random.randbytes(int(sys.argv[1])))' 500000 > m/r; md5sum m/r > s; $T m/r; echo $?; ls -A m; md5sum -c s; umount m
+# standard streams closed: nothing meant for one may land in a file
+[nofs] printf 'data\n' > in1; printf 'old\n' > out1; $T -vk in1 <&-; zcat in1.gz
+[nofs] printf 'data\n' > in1; printf 'old\n' > out1; $T -vk in1 >&-; zcat in1.gz
+[nofs] printf 'data\n' > in1; printf 'old\n' > out1; $T -vk in1 2>&-; zcat in1.gz
+[nofs] printf 'data\n' > in1; printf 'old\n' > out1; $T -vk in1 <&- >&- 2>&-; zcat in1.gz
+printf 'data\n' > in1; printf 'old\n' > out1; gzip in1; $T -dv in1.gz <&-; cat in1
+printf 'data\n' > in1; printf 'old\n' > out1; gzip in1; $T -dv in1.gz >&-; cat in1
+printf 'data\n' > in1; printf 'old\n' > out1; gzip in1; $T -dv in1.gz 2>&-; cat in1
+printf 'data\n' > in1; printf 'old\n' > out1; gzip in1; $T -dv in1.gz <&- >&- 2>&-; cat in1

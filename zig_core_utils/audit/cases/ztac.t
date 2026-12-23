@@ -77,3 +77,8 @@ $T /proc/version | wc -l
 $T /proc/self/status | wc -l
 TMPDIR=/nosuch $T < f
 $T f - <&- >&-
+# standard streams closed: nothing meant for one may land in a file
+printf 'data\n' > in1; printf 'old\n' > out1; $T in1 - <&-; cat in1
+printf 'data\n' > in1; printf 'old\n' > out1; $T in1 - >&-; cat in1
+printf 'data\n' > in1; printf 'old\n' > out1; $T in1 - 2>&-; cat in1
+printf 'data\n' > in1; printf 'old\n' > out1; $T in1 - <&- >&- 2>&-; cat in1

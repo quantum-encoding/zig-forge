@@ -73,3 +73,5 @@ $T -fr d em
 $T -r d -v | sort
 $T -rfi a < /dev/null
 $T -if a < /dev/null
+# standard streams closed: nothing meant for one may land in a file
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 <&- >&- 2>&-; ls in1 2>&1 | wc -l; cat out1

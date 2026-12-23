@@ -7,7 +7,7 @@
 | `urltestdata.json` | URL parsing tests | the same commit, `url/resources` | BSD 3-Clause, `wpt-html/LICENSE.md` |
 | `css-parsing-tests` | CSS tokenizer, colour and An+B tests | https://github.com/SimonSapin/css-parsing-tests, commit `203ce36bffd617db7f118c551e32794561fb273d` | CC0, `css-parsing-tests/LICENSE` |
 | `images/pngsuite` | PNG files, valid and damaged | http://www.schaik.com/pngsuite/ (2017jul19) | free use, `images/pngsuite/LICENSE` |
-| `images` | JPEG and GIF files, and what Pillow decodes from all of them | `tools/gen_image_anchors.py` | ours |
+| `images` | JPEG, GIF and WebP files, and what Pillow decodes from all of them | `tools/gen_image_anchors.py` | ours |
 | `resvg` | SVG files and what they should look like; `known.txt` lists those we draw differently and why | https://github.com/linebender/resvg, tag `v0.45.1`, `crates/resvg/tests/tests` | MIT, `resvg/LICENSE-MIT` |
 | `brotli` | Brotli streams and the checksums of what they hold | https://github.com/google/brotli, tag `v1.1.0`, `tests/testdata` | MIT, `brotli/LICENSE` |
 | `webfonts` | Lora 400 and Inter variable, Latin, and what fontTools reads from them (`tools/gen_webfont_anchors.py`) | npm `@fontsource/lora`, `@fontsource-variable/inter` | OFL 1.1, `webfonts/LICENSE-*` |

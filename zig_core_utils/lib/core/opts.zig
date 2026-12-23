@@ -147,20 +147,11 @@ pub fn Parser(comptime E: type) type {
 }
 
 /// Match `v` against a fixed list the way GNU's argmatch does: exactly, or by an
-/// unambiguous prefix. On failure prints the valid choices and exits.
+/// unambiguous prefix. An empty value is a prefix of all of them. On failure prints the valid choices and exits.
 pub fn choice(comptime E: type, opt: []const u8, v: []const u8, table: []const struct { []const u8, E }, status: u8) E {
-    var hit: ?E = null;
-    var clash = false;
-    for (table) |t| {
-        if (std.mem.eql(u8, t[0], v)) return t[1];
-        if (v.len > 0 and std.mem.startsWith(u8, t[0], v)) {
-            if (hit) |h| {
-                if (!std.meta.eql(h, t[1])) clash = true;
-            } else hit = t[1];
-        }
-    }
-    if (hit) |h| if (!clash) return h;
-    core.warn("{s} argument {f} for {f}", .{ if (clash) "ambiguous" else "invalid", core.q(v), core.q(opt) });
+    const m = match(E, v, table);
+    if (m == .one) return m.one;
+    core.warn("{s} argument {f} for {f}", .{ if (m == .several) "ambiguous" else "invalid", core.q(v), core.q(opt) });
     const e = core.errOut();
     e.write("Valid arguments are:");
     var last: ?E = null;
@@ -171,4 +162,37 @@ pub fn choice(comptime E: type, opt: []const u8, v: []const u8, table: []const s
     }
     e.byte('\n');
     core.usage(status);
+}
+
+fn Match(comptime E: type) type {
+    return union(enum) { one: E, none, several };
+}
+
+fn match(comptime E: type, v: []const u8, table: []const struct { []const u8, E }) Match(E) {
+    var hit: ?E = null;
+    var clash = false;
+    for (table) |t| {
+        if (std.mem.eql(u8, t[0], v)) return .{ .one = t[1] };
+        if (std.mem.startsWith(u8, t[0], v)) {
+            if (hit) |h| {
+                if (!std.meta.eql(h, t[1])) clash = true;
+            } else hit = t[1];
+        }
+    }
+    if (clash) return .several;
+    return if (hit) |h| .{ .one = h } else .none;
+}
+
+test "values are matched exactly, by a prefix with one meaning, or not at all" {
+    const T = []const struct { []const u8, u8 };
+    const t: T = &.{ .{ "always", 1 }, .{ "all", 1 }, .{ "auto", 2 }, .{ "never", 3 } };
+    const M = Match(u8);
+    try std.testing.expectEqual(M{ .one = 1 }, match(u8, "all", t));
+    try std.testing.expectEqual(M{ .one = 1 }, match(u8, "al", t));
+    try std.testing.expectEqual(M{ .one = 3 }, match(u8, "n", t));
+    try std.testing.expectEqual(M.several, match(u8, "a", t));
+    try std.testing.expectEqual(M.several, match(u8, "", t));
+    try std.testing.expectEqual(M.none, match(u8, "x", t));
+    // An empty value means what all entries mean, if that is one thing.
+    try std.testing.expectEqual(M{ .one = 1 }, match(u8, "", @as(T, &.{ .{ "a", 1 }, .{ "b", 1 } })));
 }

@@ -2,11 +2,11 @@
 # Build and deploy zig-ai-server to Cloud Run
 # Extracts only required files into a temp context to avoid uploading the monorepo.
 #
-# Usage: ./deploy/build-and-deploy.sh [--region europe-west1]
+# Usage: GOOGLE_CLOUD_PROJECT=YOUR_PROJECT_ID ./deploy/build-and-deploy.sh [--region europe-west1]
 
 set -euo pipefail
 
-PROJECT="metatron-cloud-prod-v1"
+PROJECT="${GOOGLE_CLOUD_PROJECT:?set it to the ID of the Google Cloud project to use}"
 SERVICE="zig-ai-server"
 REGION="${1:-europe-west1}"
 REPO_ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -66,6 +66,7 @@ gcloud run deploy "${SERVICE}" \
     --max-instances=10 \
     --concurrency=80 \
     --timeout=300s \
+    --set-env-vars="GOOGLE_CLOUD_PROJECT=${PROJECT}" \
     --set-env-vars="QAI_BOOTSTRAP_KEY=${QAI_BOOTSTRAP_KEY:-}" \
     --set-env-vars="ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}" \
     --set-env-vars="DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}" \

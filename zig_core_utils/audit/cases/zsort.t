@@ -126,3 +126,9 @@ $T -k1,1n -k1,1g f
 $T -Mn f
 $T --version-sort v
 $T -o f -m f s; cat f
+# standard streams closed: nothing meant for one may land in a file
+printf 'b\na\n' > in1; $T -o in1 in1 <&-; cat in1
+printf 'b\na\n' > in1; $T -o in1 in1 >&-; cat in1
+printf 'b\na\n' > in1; $T -o in1 in1 2>&-; cat in1
+printf 'b\na\n' > in1; $T -o in1 in1 <&- >&- 2>&-; cat in1
+seq 60000 -1 1 > in1; $T -S 100k -T . -n in1 -o out1 <&- >&- 2>&-; md5sum out1

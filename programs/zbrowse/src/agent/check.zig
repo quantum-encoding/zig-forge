@@ -512,7 +512,7 @@ const silent = [_][]const u8{
     "outline-color",    "orphans",             "widows",              "speak",                      "size-adjust",        "text-size-adjust",    "hanging-punctuation", "container-type",
     "container-name",   "container",           "contain-intrinsic-size", "view-transition-name",    "forced-color-adjust", "field-sizing",       "interpolate-size", "text-underline-position",
     "animation-delay",  "animation-duration",  "animation-iteration-count", "animation-timing-function", "animation-direction", "animation-play-state", "backface-visibility", "perspective",
-    "transform-style",     "-webkit-box-orient",     "unicode-bidi",        "overflow-anchor",            "zoom",               "tab-size",            "font-display",    "text-wrap-style",
+    "transform-style",     "-webkit-box-orient", "perspective-origin", "mask-mode", "mask-type", "text-decoration-skip-ink",     "unicode-bidi",        "overflow-anchor",            "zoom",               "tab-size",            "font-display",    "text-wrap-style",
 };
 
 const effects = [_]struct { []const u8, []const u8 }{
@@ -523,11 +523,9 @@ const effects = [_]struct { []const u8, []const u8 }{
     .{ "column-width", "drawn in one column" },
     .{ "mix-blend-mode", "drawn without blending" },
     .{ "background-attachment", "the background scrolls" },
-    .{ "object-position", "pictures are centred" },
     .{ "writing-mode", "text runs left to right" },            .{ "direction", "text runs left to right" },
     .{ "hyphens", "words are not hyphenated" },
-    .{ "text-decoration-style", "lines are straight" },        .{ "text-decoration-thickness", "lines have the usual thickness" },
-    .{ "text-underline-offset", "underlines sit at the usual height" }, .{ "font-stretch", "normal width" },
+    .{ "font-stretch", "normal width" },                       .{ "box-decoration-break", "a box broken over lines is drawn as one, cut" },
     .{ "font-variation-settings", "not applied" },             .{ "border-image", "drawn as a plain border" },
     .{ "shape-outside", "text runs around the box, not the shape" }, .{ "background-blend-mode", "drawn without blending" },
 };
@@ -543,6 +541,8 @@ pub fn gaps(a: Allocator, v: *const View, s: *const Session) ![]const Gap {
         // A value that changes nothing leaves no gap.
         const raw = std.mem.trim(u8, g.value, " ");
         inline for (.{ "none", "normal", "auto", "initial", "inherit", "unset", "0", "running" }) |n| if (std.ascii.eqlIgnoreCase(raw, n)) continue :outer;
+        // `var(--x, normal)` with nothing set is `normal` too.
+        if (std.mem.startsWith(u8, raw, "var(") and std.mem.endsWith(u8, raw, ", normal)")) continue;
         const effect: ?[]const u8 = for (effects) |x| {
             if (std.mem.eql(u8, x[0], name)) break x[1];
         } else null;
@@ -556,7 +556,6 @@ pub fn gaps(a: Allocator, v: *const View, s: *const Session) ![]const Gap {
             .page_text = if (known) g.value else try std.fmt.allocPrint(a, "{s}: {s}", .{ name, g.value }),
         });
     }
-    if (p.uses_has) try out.append(a, .{ .what = "css :has()", .effect = "rules that use it never apply", .count = 1 });
     if (p.uses_container) try out.append(a, .{ .what = "css @container", .effect = "size queries are answered with the window's size", .count = 1 });
     var unread: usize = 0;
     var unread_name: []const u8 = "";
@@ -582,7 +581,7 @@ pub fn gaps(a: Allocator, v: *const View, s: *const Session) ![]const Gap {
         undrawn += 1;
         if (example.len == 0) example = o.url;
     };
-    if (undrawn > 0) try out.append(a, .{ .what = "picture format", .effect = "loaded but not drawn; only PNG, JPEG, GIF and SVG are, not WebP or AVIF", .count = undrawn, .page_text = example });
+    if (undrawn > 0) try out.append(a, .{ .what = "picture format", .effect = "loaded but not drawn; only PNG, JPEG, GIF, WebP and SVG are, not AVIF", .count = undrawn, .page_text = example });
     var boxes: usize = 0;
     var sample: []const u8 = "";
     for (p.display.items) |*i| if (i.kind == .text) {

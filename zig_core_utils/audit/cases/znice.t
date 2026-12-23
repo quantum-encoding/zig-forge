@@ -48,3 +48,8 @@ $T -n -1 echo x 2>&-
 $T sh -c "kill -9 \$\$"; echo $?
 PATH= $T ls
 printf "echo script\n" > s; chmod +x s; $T ./s
+# standard streams closed: nothing meant for one may land in a file
+printf 'q1\n' > in1; $T tee q2 < in1 >&-; cat q1 q2 2>/dev/null
+printf 'q1\n' > in1; $T tee q2 < in1 2>&-; cat q1 q2 2>/dev/null
+printf 'q1\n' > in1; $T tee q2 <&- >&- 2>&-; cat q1 q2 2>/dev/null
+printf 'q1\n' > in1; $T tee q2 <&-; cat q1 q2 2>/dev/null

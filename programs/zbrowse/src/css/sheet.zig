@@ -61,7 +61,6 @@ pub const Rules = struct {
     font_faces: std.ArrayList(FontFace) = .empty,
     /// `@property` registrations by name.
     registered: std.StringHashMapUnmanaged(Registered) = .empty,
-    uses_has: bool = false,
     uses_container: bool = false,
 
     pub const Registered = struct { initial: ?[]const u8 = null, inherits: bool = true };
@@ -205,9 +204,6 @@ const Parser = struct {
     fn styleRule(p: *Parser, prelude: []const Token, body: []const Token, scope: Scope, depth: usize) Allocator.Error!void {
         if (depth > limits.max_nesting) return;
         const sp: selector.Parser = .{ .arena = p.rules.arena, .parent = scope.parent };
-        for (prelude) |t| if (t.kind == .function and eq(t.text, "has")) {
-            p.rules.uses_has = true;
-        };
         const sels = try sp.list(prelude, scope.parent != null, 0) orelse return;
         var inner = scope;
         inner.parent = sels;

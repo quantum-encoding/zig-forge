@@ -24,7 +24,7 @@ pub const Kw = enum(u8) {
     // boxes
     content_box, border_box, min_content, max_content, fit_content,
     // borders
-    solid, dashed, dotted, double, groove, ridge, inset, outset, thin, medium, thick,
+    solid, dashed, dotted, double, wavy, from_font, groove, ridge, inset, outset, thin, medium, thick,
     // text
     bold, bolder, lighter, italic, oblique, small_caps, justify, underline, overline, line_through,
     uppercase, lowercase, capitalize, nowrap, pre, pre_wrap, pre_line, break_spaces, break_word, anywhere,
@@ -78,15 +78,15 @@ pub const Prop = enum(u8) {
     background_color, background_image, background_repeat, background_size, background_position_x, background_position_y,
     background_clip, background_origin,
     font_family, font_weight, font_style, font_variant,
-    text_align, text_decoration_line, text_decoration_color, text_transform, text_indent, letter_spacing, word_spacing,
+    text_align, text_decoration_line, text_decoration_color, text_decoration_style, text_decoration_thickness, text_underline_offset, text_transform, text_indent, letter_spacing, word_spacing,
     white_space, overflow_wrap, word_break, vertical_align,
     list_style_type, list_style_position, list_style_image, content, counter_reset, counter_increment, quotes,
     table_layout, border_collapse, border_spacing_x, border_spacing_y, caption_side,
     flex_direction, flex_wrap, flex_grow, flex_shrink, flex_basis,
     justify_content, align_items, align_self, align_content, justify_items, justify_self, order, row_gap, column_gap,
-    grid_template_columns, grid_template_rows, grid_template_areas, grid_auto_flow, grid_auto_rows,
+    grid_template_columns, grid_template_rows, grid_template_areas, grid_auto_flow, grid_auto_rows, grid_auto_columns,
     grid_row_start, grid_row_end, grid_column_start, grid_column_end,
-    object_fit, outline_style, box_shadow, text_shadow, text_overflow, line_clamp,
+    object_fit, object_position, outline_style, box_shadow, text_shadow, text_overflow, line_clamp,
     mask_image, mask_repeat, mask_size, mask_position_x, mask_position_y, mask_clip, mask_origin, mask_composite,
     fill, stroke, stroke_width, stroke_linecap, stroke_linejoin, stroke_miterlimit, stroke_dasharray, stroke_dashoffset,
     fill_rule, clip_rule, fill_opacity, stroke_opacity, stop_color, stop_opacity, text_anchor, dominant_baseline,
@@ -97,7 +97,7 @@ pub const Prop = enum(u8) {
         return switch (p) {
             .font_size, .color, .line_height, .visibility, .font_family, .font_weight, .font_style, .font_variant, .text_shadow => true,
             .text_align, .text_transform, .text_indent, .letter_spacing, .word_spacing, .white_space, .overflow_wrap, .word_break => true,
-            .list_style_type, .list_style_position, .list_style_image, .quotes => true,
+            .list_style_type, .list_style_position, .list_style_image, .quotes, .text_underline_offset => true,
             .border_collapse, .border_spacing_x, .border_spacing_y, .caption_side => true,
             else => false,
         };
@@ -366,6 +366,9 @@ fn keywords(p: Prop) []const Kw {
         .background_origin, .mask_origin => &.{ .border_box, .padding_box, .content_box },
         .mask_composite => &.{ .add, .subtract, .intersect, .exclude, .source_over, .source_in, .xor },
         .line_clamp => &.{.none},
+        .text_decoration_style => &.{ .solid, .double, .dotted, .dashed, .wavy },
+        .text_decoration_thickness => &.{ .auto, .from_font },
+        .text_underline_offset => &.{.auto},
         .isolation => &.{ .auto, .isolate },
         .stroke_linecap => &.{ .butt, .round, .square },
         .stroke_linejoin => &.{ .miter, .round, .bevel },
@@ -407,6 +410,8 @@ fn lengthRule(p: Prop) ?LenRule {
         .margin_top, .margin_right, .margin_bottom, .margin_left, .top, .right, .bottom, .left => .{ .neg = true },
         .text_indent, .vertical_align, .background_position_x, .background_position_y, .mask_position_x, .mask_position_y => .{ .neg = true },
         .letter_spacing, .word_spacing => .{ .neg = true, .pct = false },
+        .text_underline_offset => .{ .neg = true },
+        .text_decoration_thickness => .{},
         .width, .height, .min_width, .min_height, .max_width, .max_height, .flex_basis => .{},
         .padding_top, .padding_right, .padding_bottom, .padding_left, .font_size, .line_height, .row_gap, .column_gap => .{},
         .border_top_left_radius, .border_top_right_radius, .border_bottom_right_radius, .border_bottom_left_radius => .{},
@@ -565,7 +570,7 @@ fn longhand(c: Context, p: Prop, r: *Reader) Allocator.Error!?Value {
         .rotate => return .{ .ops = try effects.rotateProperty(c, r) orelse return null },
         .scale => return .{ .ops = try effects.scaleProperty(c, r) orelse return null },
         .transform => return .{ .ops = try effects.transform(c, r) orelse return null },
-        .transform_origin => {
+        .transform_origin, .object_position => {
             const v = try position(c, r) orelse return null;
             // The depth is of no use in two dimensions.
             if (!r.done()) _ = try length(c, r, .{ .neg = true });
@@ -662,7 +667,7 @@ fn longhand(c: Context, p: Prop, r: *Reader) Allocator.Error!?Value {
             // A counter style this engine does not know counts in decimals.
             return if (t.kind == .ident) .{ .kw = .decimal } else null;
         },
-        .grid_template_columns, .grid_template_rows, .grid_auto_rows => {
+        .grid_template_columns, .grid_template_rows, .grid_auto_rows, .grid_auto_columns => {
             if (keyword(r, &.{.none}) != null) return .{ .tracks = &.{} };
             return .{ .tracks = try trackList(c, r, 0) orelse return null };
         },
@@ -1064,7 +1069,7 @@ fn resetTo(o: *Out, props: []const Prop, g: Global) Allocator.Error!bool {
 }
 
 fn shorthand(o: *Out, name: []const u8, toks: []const Token) Allocator.Error!bool {
-    const Short = enum { margin, padding, inset, border, @"border-width", @"border-style", @"border-color", @"border-radius", @"border-top", @"border-right", @"border-bottom", @"border-left", @"border-inline", @"border-block", @"border-inline-start", @"border-inline-end", @"border-block-start", @"border-block-end", @"margin-inline", @"margin-block", @"padding-inline", @"padding-block", @"inset-inline", @"inset-block", @"border-spacing", overflow, background, @"background-position", @"mask-position", @"-webkit-mask-position", font, @"list-style", @"text-decoration", flex, @"flex-flow", gap, @"grid-gap", @"place-items", @"place-content", @"place-self", @"grid-template", grid, @"grid-area", @"grid-row", @"grid-column", clip, @"clip-path", mask, @"-webkit-mask", marker, outline, all, @"white-space-collapse" };
+    const Short = enum { margin, padding, inset, border, @"border-width", @"border-style", @"border-color", @"border-radius", @"border-top", @"border-right", @"border-bottom", @"border-left", @"border-inline", @"border-block", @"border-inline-width", @"border-inline-style", @"border-inline-color", @"border-block-width", @"border-block-style", @"border-block-color", @"border-inline-start", @"border-inline-end", @"border-block-start", @"border-block-end", @"margin-inline", @"margin-block", @"padding-inline", @"padding-block", @"inset-inline", @"inset-block", @"border-spacing", overflow, background, @"background-position", @"mask-position", @"-webkit-mask-position", font, @"list-style", @"text-decoration", flex, @"flex-flow", gap, @"grid-gap", @"place-items", @"place-content", @"place-self", @"grid-template", grid, @"grid-area", @"grid-row", @"grid-column", clip, @"clip-path", mask, @"-webkit-mask", marker, outline, all, @"white-space-collapse" };
     const s = std.meta.stringToEnum(Short, name) orelse return false;
     var r: Reader = .{ .toks = toks };
     const g = globalOf(toks);
@@ -1102,6 +1107,12 @@ fn shorthand(o: *Out, name: []const u8, toks: []const Token) Allocator.Error!boo
         .@"border-left", .@"border-inline-start" => return borderSides(o, toks, &.{3}),
         .@"border-inline" => return borderSides(o, toks, &.{ 1, 3 }),
         .@"border-block" => return borderSides(o, toks, &.{ 0, 2 }),
+        .@"border-inline-width" => return two(o, .border_left_width, .border_right_width, toks),
+        .@"border-inline-style" => return two(o, .border_left_style, .border_right_style, toks),
+        .@"border-inline-color" => return two(o, .border_left_color, .border_right_color, toks),
+        .@"border-block-width" => return two(o, .border_top_width, .border_bottom_width, toks),
+        .@"border-block-style" => return two(o, .border_top_style, .border_bottom_style, toks),
+        .@"border-block-color" => return two(o, .border_top_color, .border_bottom_color, toks),
         .@"margin-inline" => return two(o, .margin_left, .margin_right, toks),
         .@"margin-block" => return two(o, .margin_top, .margin_bottom, toks),
         .@"padding-inline" => return two(o, .padding_left, .padding_right, toks),
@@ -1159,26 +1170,31 @@ fn shorthand(o: *Out, name: []const u8, toks: []const Token) Allocator.Error!boo
             return true;
         },
         .@"text-decoration" => {
-            if (g) |x| return resetTo(o, &.{ .text_decoration_line, .text_decoration_color }, x);
+            if (g) |x| return resetTo(o, &.{ .text_decoration_line, .text_decoration_color, .text_decoration_style, .text_decoration_thickness }, x);
             var line: ?Value = null;
+            var kind: Kw = .solid;
+            var thick: Value = .{ .kw = .auto };
             var color: values.ColorValue = .current;
             while (r.peek()) |t| {
                 if (line == null) if (try longhand(o.c, .text_decoration_line, &r)) |v| {
                     line = v;
                     continue;
                 };
-                // Style and thickness are read and not drawn differently.
-                if (keyword(&r, &.{ .solid, .double, .dotted, .dashed, .auto }) != null or t.isIdent("wavy") or t.isIdent("from-font")) {
-                    if (r.peek()) |now| if (now.start == t.start) {
-                        r.i += 1;
-                    };
+                if (keyword(&r, keywords(.text_decoration_style))) |k| {
+                    kind = k;
                     continue;
                 }
-                if (try length(o.c, &r, .{}) != null) continue;
+                if (try longhand(o.c, .text_decoration_thickness, &r)) |v| {
+                    thick = v;
+                    continue;
+                }
+                if (t.kind == .number) return false;
                 color = values.parseColor(&r, o.c.dark, 0) orelse return false;
             }
             try o.put(.text_decoration_line, line orelse .{ .decoration = 0 });
             try o.put(.text_decoration_color, .{ .color = color });
+            try o.put(.text_decoration_style, .{ .kw = kind });
+            try o.put(.text_decoration_thickness, thick);
             return true;
         },
         .flex => {

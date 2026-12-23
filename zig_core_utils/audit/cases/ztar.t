@@ -215,3 +215,12 @@ cd g; $T cf o.tar --remove-files d; echo $?; ls; rm o.tar
 cd g; mkdir e/q; ln -s q e/d; $T xf r.tar --keep-directory-symlink -C e; ls -l e | cut -c1; ls e/q
 cd g; mkdir -p e/d/a/q; $T xf r.tar --recursive-unlink -C e; ls -l e/d | cut -c1
 [nostderr] cd g; head -c 3000000 /dev/zero > big; for i in 1 2 3; do $T -I false -cf o.x big; echo $?; done; rm -f o.x big
+# standard streams closed: nothing meant for one may land in a file
+[nofs] mkdir q1; echo 1 > q1/a; echo 2 > q1/b; $T -cvf o1.tar q1 <&-; tar -tf o1.tar | sort; tar -xOf o1.tar q1/a q1/b
+[nofs] mkdir q1; echo 1 > q1/a; echo 2 > q1/b; $T -cvf o1.tar q1 >&-; tar -tf o1.tar | sort; tar -xOf o1.tar q1/a q1/b
+[nofs] mkdir q1; echo 1 > q1/a; echo 2 > q1/b; $T -cvf o1.tar q1 2>&-; tar -tf o1.tar | sort; tar -xOf o1.tar q1/a q1/b
+[nofs] mkdir q1; echo 1 > q1/a; echo 2 > q1/b; $T -cvf o1.tar q1 <&- >&- 2>&-; tar -tf o1.tar | sort; tar -xOf o1.tar q1/a q1/b
+[nofs] mkdir q1 q2; echo 1 > q1/a; echo 2 > q1/b; tar -cf o1.tar q1; $T -xvf o1.tar -C q2 <&-; cat q2/q1/a q2/q1/b
+[nofs] mkdir q1 q2; echo 1 > q1/a; echo 2 > q1/b; tar -cf o1.tar q1; $T -xvf o1.tar -C q2 >&-; cat q2/q1/a q2/q1/b
+[nofs] mkdir q1 q2; echo 1 > q1/a; echo 2 > q1/b; tar -cf o1.tar q1; $T -xvf o1.tar -C q2 2>&-; cat q2/q1/a q2/q1/b
+[nofs] mkdir q1 q2; echo 1 > q1/a; echo 2 > q1/b; tar -cf o1.tar q1; $T -xvf o1.tar -C q2 <&- >&- 2>&-; cat q2/q1/a q2/q1/b

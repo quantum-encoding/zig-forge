@@ -4,22 +4,16 @@
 //! (homebrew coreutils -- `gdu` / the `gnubin/du` symlink). For a spread of
 //! representative directory trees and flag combinations we run BOTH `zdu` and
 //! GNU `du` on the identical absolute path and require byte-identical output
-//! after sorting lines (zdu's parallel walker emits entries in
-//! thread-completion order, which is a documented nondeterminism; sorting
-//! normalizes ordering while still proving every (size, path) pair matches).
+//! after sorting lines, as the order of entries is the file system's.
 //!
 //! This is a true external anchor per zig-forge/CLAUDE.md rule #1: the expected
 //! output is produced by an implementation this repo did not write. If GNU du is
 //! not installed the tests skip (they never silently pass).
-//!
-//! Both the sequential (`--threads=1`) and default (parallel) code paths are
-//! checked against GNU. The wide tree (>=4 top-level subdirs) exercises the
-//! real parallel walker + its completion/termination logic.
 
 const std = @import("std");
 const build_options = @import("build_options");
 
-const zdu_bin = build_options.zdu_bin;
+const zdu_bin = build_options.zdu_exe;
 
 // The process-spawning I/O needs a real allocator: std.Io's
 // `global_single_threaded` instance is initialized with `Allocator.failing`,
@@ -91,8 +85,7 @@ fn buildArgv(
     return argv.toOwnedSlice(gpa);
 }
 
-/// Compare zdu (both sequential and parallel) against GNU du for one flag set
-/// on one absolute target path.
+/// Compare zdu against GNU du for one flag set on one absolute target path.
 fn compareCase(
     gpa: std.mem.Allocator,
     io: Io,
@@ -106,31 +99,17 @@ fn compareCase(
     const expected = try runSorted(gpa, io, gnu_argv);
     defer gpa.free(expected);
 
-    // zdu sequential (single-threaded walker).
-    const seq_argv = try buildArgv(gpa, zdu_bin, flags, &.{"--threads=1"}, target);
-    defer gpa.free(seq_argv);
-    const seq_out = try runSorted(gpa, io, seq_argv);
-    defer gpa.free(seq_out);
+    const argv = try buildArgv(gpa, zdu_bin, flags, &.{}, target);
+    defer gpa.free(argv);
+    const out = try runSorted(gpa, io, argv);
+    defer gpa.free(out);
 
-    // zdu default (parallel walker).
-    const par_argv = try buildArgv(gpa, zdu_bin, flags, &.{}, target);
-    defer gpa.free(par_argv);
-    const par_out = try runSorted(gpa, io, par_argv);
-    defer gpa.free(par_out);
-
-    if (!std.mem.eql(u8, expected, seq_out)) {
+    if (!std.mem.eql(u8, expected, out)) {
         std.debug.print(
-            "\nSEQUENTIAL parity mismatch for flags {any}\n--- GNU du ---\n{s}\n--- zdu --threads=1 ---\n{s}\n",
-            .{ flags, expected, seq_out },
+            "\nparity mismatch for flags {any}\n--- GNU du ---\n{s}\n--- zdu ---\n{s}\n",
+            .{ flags, expected, out },
         );
-        return error.SequentialParityMismatch;
-    }
-    if (!std.mem.eql(u8, expected, par_out)) {
-        std.debug.print(
-            "\nPARALLEL parity mismatch for flags {any}\n--- GNU du ---\n{s}\n--- zdu (parallel) ---\n{s}\n",
-            .{ flags, expected, par_out },
-        );
-        return error.ParallelParityMismatch;
+        return error.ParityMismatch;
     }
 }
 
@@ -191,7 +170,7 @@ test "zdu matches GNU du on a small nested tree" {
     }
 }
 
-test "zdu matches GNU du on a wide tree (parallel walker)" {
+test "zdu matches GNU du on a wide tree" {
     const gpa = std.testing.allocator;
     var threaded = Io.Threaded.init(gpa, .{});
     defer threaded.deinit();
@@ -208,10 +187,7 @@ test "zdu matches GNU du on a wide tree (parallel walker)" {
     var dir = try cwd.openDir(io, base, .{});
     defer dir.close(io);
 
-    // 6 top-level subdirs, each with a nested subdir + files. >= 4 top-level
-    // dirs forces the real parallel path (PARALLEL_THRESHOLD = 4), so this tree
-    // exercises the worker queue + completion/termination logic that must not
-    // drop subtrees.
+    // 6 top-level subdirs, each with a nested subdir and files.
     const names = [_][]const u8{ "d1", "d2", "d3", "d4", "d5", "d6" };
     inline for (names, 0..) |name, i| {
         try dir.createDirPath(io, name ++ "/sub");

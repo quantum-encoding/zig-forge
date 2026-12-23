@@ -93,3 +93,8 @@ $T -r -e a > /dev/full
 $T <&-
 $T f >&-
 $T -o out e >&-; cat out
+# standard streams closed: nothing meant for one may land in a file
+printf 'a\n' > in1; $T in1 -o out1 <&-; cat out1
+printf 'a\n' > in1; $T in1 -o out1 >&-; cat out1
+printf 'a\n' > in1; $T in1 -o out1 2>&-; cat out1
+printf 'a\n' > in1; $T in1 -o out1 <&- >&- 2>&-; cat out1

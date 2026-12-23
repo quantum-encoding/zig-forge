@@ -183,3 +183,8 @@ mkdir m; (cd m; seq 1 3000 | xargs touch); $T m -type f -exec echo {} + | wc -lw
 ln d/a.txt d/hl; $T d -samefile d/hl | sort
 mkdir -p L/a; ln -s .. L/a/up; $T -L L | sort
 chmod 555 d; $T d -name a.txt -delete
+# standard streams closed: nothing meant for one may land in a file
+printf 'data\n' > in1; printf 'old\n' > out1; $T in1 out1 -fprint o1 -print <&-; cat o1 in1
+printf 'data\n' > in1; printf 'old\n' > out1; $T in1 out1 -fprint o1 -print >&-; cat o1 in1
+printf 'data\n' > in1; printf 'old\n' > out1; $T in1 out1 -fprint o1 -print 2>&-; cat o1 in1
+printf 'data\n' > in1; printf 'old\n' > out1; $T in1 out1 -fprint o1 -print <&- >&- 2>&-; cat o1 in1

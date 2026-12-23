@@ -46,3 +46,5 @@ $T -v true 2>&1 | tr -d '0-9'
 $T --portability true
 $T --form=%x --quiet false
 $T -f %U sh -c 'i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done' 2>&1 | awk '{print ($1>0.02)}'
+# standard streams closed: nothing meant for one may land in a file. With >&- GNU time itself lets the output of the program into its file.
+printf 'data\n' > in1; printf 'old\n' > out1; $T -f x -o o1 cat in1 <&-; cat o1 in1

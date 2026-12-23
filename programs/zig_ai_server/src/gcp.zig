@@ -7,6 +7,42 @@ const std = @import("std");
 const gcp_auth = @import("gcp-auth");
 const hs = @import("http-sentinel");
 
+/// Holds the ID of the Google Cloud project, as for Google's own tools.
+pub const PROJECT_VARIABLE = "GOOGLE_CLOUD_PROJECT";
+
+/// The project to use. There is no default: a wrong one would mix up the data and the
+/// bills of two projects. The ID becomes part of URLs, so nothing else may be in it.
+pub fn projectFrom(environ_map: *const std.process.Environ.Map) error{ ProjectNotSet, ProjectInvalid }![]const u8 {
+    const id = environ_map.get(PROJECT_VARIABLE) orelse return error.ProjectNotSet;
+    if (id.len == 0) return error.ProjectNotSet;
+    // 6 to 30 letters, digits and hyphens; older ones have a domain and a colon in front.
+    const name = if (std.mem.indexOfScalar(u8, id, ':')) |c| id[c + 1 ..] else id;
+    if (name.len < 6 or name.len > 30 or id.len > 100) return error.ProjectInvalid;
+    if (!std.ascii.isLower(name[0]) or name[name.len - 1] == '-') return error.ProjectInvalid;
+    for (id, 0..) |c, i| {
+        const in_domain = i < id.len - name.len;
+        const ok = std.ascii.isLower(c) or std.ascii.isDigit(c) or c == '-' or (in_domain and (c == '.' or c == ':'));
+        if (!ok) return error.ProjectInvalid;
+    }
+    return id;
+}
+
+test "the project comes from the environment, and only a proper ID" {
+    var env: std.process.Environ.Map = .init(std.testing.allocator);
+    defer env.deinit();
+    try std.testing.expectError(error.ProjectNotSet, projectFrom(&env));
+    try env.put(PROJECT_VARIABLE, "");
+    try std.testing.expectError(error.ProjectNotSet, projectFrom(&env));
+    for ([_][]const u8{ "my-project-123", "example.com:my-project" }) |id| {
+        try env.put(PROJECT_VARIABLE, id);
+        try std.testing.expectEqualStrings(id, try projectFrom(&env));
+    }
+    for ([_][]const u8{ "short", "My-Project", "1-project", "project-", "a/../b-project", "project?x=1", "project id", "a:b:project", "this-one-is-longer-than-thirty-letters" }) |id| {
+        try env.put(PROJECT_VARIABLE, id);
+        try std.testing.expectError(error.ProjectInvalid, projectFrom(&env));
+    }
+}
+
 pub const GcpContext = struct {
     allocator: std.mem.Allocator,
     http_client: hs.HttpClient,

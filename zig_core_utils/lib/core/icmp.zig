@@ -277,8 +277,11 @@ fn socket(v6: bool, k: SocketKind) sys.Error!sys.fd_t {
     const domain: u32 = if (v6) Sockaddr.inet6 else 2;
     const kind: u32 = if (k == .raw) 3 else 2;
     const protocol: u32 = if (k == .datagram_ip) 0 else if (v6) 58 else 1;
-    if (sys.is_linux) return @intCast(try lx(L.syscall3(.socket, domain, kind | 0o2000000, protocol)));
-    return @intCast(try cx(C.socket(@intCast(domain), @intCast(kind), @intCast(protocol))));
+    const fd = try if (sys.is_linux)
+        lx(L.syscall3(.socket, domain, kind | 0o2000000, protocol))
+    else
+        cx(C.socket(@intCast(domain), @intCast(kind), @intCast(protocol)));
+    return sys.aboveStandard(@intCast(fd));
 }
 
 fn connect(fd: sys.fd_t, a: *const Address, port: u16) sys.Error!void {

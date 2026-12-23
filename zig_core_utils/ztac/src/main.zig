@@ -42,7 +42,6 @@ var separator: []const u8 = "\n";
 var regex: ?core.regex.Regex = null;
 
 fn run(args: []const []const u8) u8 {
-    core.text.guardStandard();
     var use_regex = false;
     var p: P = .init(args, &options);
     while (p.next()) |o| switch (o.id) {

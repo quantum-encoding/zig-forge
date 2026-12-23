@@ -2,32 +2,32 @@
 # Benchmark: Go vs Zig from the SAME region as Cloud Run (europe-west1)
 # Eliminates network latency so we measure pure server overhead.
 #
+# GO_URL and ZIG_URL have to hold the addresses of the two servers, QAI_API_KEY and
+# ZIG_API_KEY a key for each; --print leaves room for those that are not set.
+#
 # Usage:
 #   # Option 1: Run from Cloud Shell (close but not same DC)
 #   ./scripts/bench_same_region.sh
 #
 #   # Option 2: Spin up a temp VM in europe-west1 (same DC as Cloud Run)
-#   ./scripts/bench_same_region.sh --vm
+#   GOOGLE_CLOUD_PROJECT=YOUR_PROJECT_ID ./scripts/bench_same_region.sh --vm
 #
 #   # Option 3: Just generate the script to paste into Cloud Shell
 #   ./scripts/bench_same_region.sh --print
 
 set -euo pipefail
 
-PROJECT="metatron-cloud-prod-v1"
 REGION="europe-west1"
 ZONE="europe-west1-b"
 VM_NAME="bench-runner-tmp"
 
-GO_URL="https://quantum-ai-api-3wmmugkfzq-ew.a.run.app"
-ZIG_URL="https://zig-ai-server-3wmmugkfzq-ew.a.run.app"
 
 # ── The actual benchmark script (runs on the remote machine) ────
 BENCH_SCRIPT='#!/bin/bash
 set -euo pipefail
 
-GO_URL="https://quantum-ai-api-3wmmugkfzq-ew.a.run.app"
-ZIG_URL="https://zig-ai-server-3wmmugkfzq-ew.a.run.app"
+GO_URL="__GO_URL__"
+ZIG_URL="__ZIG_URL__"
 GO_KEY="__GO_KEY__"
 ZIG_KEY="__ZIG_KEY__"
 
@@ -216,12 +216,18 @@ if [ "$MODE" = "--print" ]; then
   # Just print the script for pasting into Cloud Shell
   echo "# Paste this into Cloud Shell or a europe-west1 VM:"
   echo "$BENCH_SCRIPT" | \
+    sed "s|__GO_URL__|${GO_URL:-PASTE_THE_GO_ADDRESS}|g; s|__ZIG_URL__|${ZIG_URL:-PASTE_THE_ZIG_ADDRESS}|g" | \
     sed "s|__GO_KEY__|${QAI_API_KEY:-PASTE_YOUR_GO_KEY}|g" | \
     sed "s|__ZIG_KEY__|${ZIG_API_KEY:-PASTE_YOUR_ZIG_KEY}|g"
   exit 0
 fi
 
+: "${GO_URL:?set it to the address of the Go server}"
+: "${ZIG_URL:?set it to the address of the Zig server}"
+: "${ZIG_API_KEY:?set it to a key for the Zig server}"
+
 if [ "$MODE" = "--vm" ]; then
+  PROJECT="${GOOGLE_CLOUD_PROJECT:?set it to the ID of the Google Cloud project to use}"
   echo "→ Creating temporary VM in $ZONE..."
 
   # Create a small VM
@@ -240,8 +246,9 @@ if [ "$MODE" = "--vm" ]; then
   # Upload and run the benchmark
   SCRIPT_FILE=$(mktemp)
   echo "$BENCH_SCRIPT" | \
+    sed "s|__GO_URL__|${GO_URL}|g; s|__ZIG_URL__|${ZIG_URL}|g" | \
     sed "s|__GO_KEY__|${QAI_API_KEY:-}|g" | \
-    sed "s|__ZIG_KEY__|qai_k_claudetest_a4eba07117597770961a4606b9ce8127|g" > "$SCRIPT_FILE"
+    sed "s|__ZIG_KEY__|${ZIG_API_KEY}|g" > "$SCRIPT_FILE"
   chmod +x "$SCRIPT_FILE"
 
   echo "→ Uploading benchmark script..."
@@ -269,6 +276,7 @@ echo "Running benchmark from local machine (includes network latency)..."
 echo "For same-region results, use: $0 --vm"
 echo ""
 BENCH_SCRIPT_FINAL=$(echo "$BENCH_SCRIPT" | \
+  sed "s|__GO_URL__|${GO_URL}|g; s|__ZIG_URL__|${ZIG_URL}|g" | \
   sed "s|__GO_KEY__|${QAI_API_KEY:-}|g" | \
-  sed "s|__ZIG_KEY__|qai_k_claudetest_a4eba07117597770961a4606b9ce8127|g")
+  sed "s|__ZIG_KEY__|${ZIG_API_KEY}|g")
 eval "$BENCH_SCRIPT_FINAL"

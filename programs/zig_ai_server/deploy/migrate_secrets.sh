@@ -5,22 +5,22 @@
 # doesn't have Secret Manager permissions):
 #
 #   gcloud auth login              # use your admin account
-#   ./deploy/migrate_secrets.sh
+#   GOOGLE_CLOUD_PROJECT=YOUR_PROJECT_ID ./deploy/migrate_secrets.sh
 #
 # After running, the deploy script will use --set-secrets instead of
 # --set-env-vars. Secrets can be rotated without redeploying.
 #
 # Prerequisites (one-time setup):
 # 1. Enable Secret Manager API:
-#      gcloud services enable secretmanager.googleapis.com --project=metatron-cloud-prod-v1
+#      gcloud services enable secretmanager.googleapis.com --project=YOUR_PROJECT_ID
 # 2. Grant the Cloud Run runtime SA access to secrets:
-#      gcloud projects add-iam-policy-binding metatron-cloud-prod-v1 \
+#      gcloud projects add-iam-policy-binding YOUR_PROJECT_ID \
 #        --member="serviceAccount:967904281608-compute@developer.gserviceaccount.com" \
 #        --role="roles/secretmanager.secretAccessor"
 
 set -euo pipefail
 
-PROJECT="metatron-cloud-prod-v1"
+PROJECT="${GOOGLE_CLOUD_PROJECT:?set it to the ID of the Google Cloud project to use}"
 
 # Read values from local env (same source deploy.sh currently uses)
 declare -A SECRETS=(

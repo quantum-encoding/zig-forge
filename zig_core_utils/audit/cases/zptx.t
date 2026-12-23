@@ -112,3 +112,8 @@ $T <&-
 $T f >&-
 [utf8] printf 'caf\303\251 na\303\257ve \303\251t\303\251\n' | $T -W '\w+'
 $T -G f out >&-; wc -l < out
+# standard streams closed: nothing meant for one may land in a file
+echo word > in1; $T -G in1 out1 <&-; cat out1
+echo word > in1; $T -G in1 out1 >&-; cat out1
+echo word > in1; $T -G in1 out1 2>&-; cat out1
+echo word > in1; $T -G in1 out1 <&- >&- 2>&-; cat out1

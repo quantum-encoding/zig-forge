@@ -49,6 +49,9 @@ pub const Simple = union(enum) {
     is: []const Complex,
     not: []const Complex,
     lang: []const u8,
+    /// Selectors that start from the element itself, which `anchor` stands for.
+    has: []const Complex,
+    anchor,
 };
 
 pub const Compound = struct {
@@ -81,6 +84,8 @@ pub const Parser = struct {
     arena: Allocator,
     /// The enclosing rule's selectors, which `&` stands for.
     parent: ?[]const Complex = null,
+    /// Inside `:has()`, where each selector starts from the element being tested.
+    relative: bool = false,
 
     /// Parse a comma-separated list. Null when any selector in it is invalid.
     pub fn list(p: Parser, toks: []const Token, nested: bool, depth: usize) Allocator.Error!?[]const Complex {
@@ -173,6 +178,10 @@ pub const Parser = struct {
     /// The simple selector for `&`. At the top level it is `:scope`, the root element.
     fn parentSimple(p: Parser, result: *Complex) Allocator.Error![]const Simple {
         const s = try p.arena.alloc(Simple, 1);
+        if (p.relative) {
+            s[0] = .anchor;
+            return s;
+        }
         if (p.parent) |l| {
             s[0] = .{ .is = l };
             result.specificity +|= maxSpecificity(l);
@@ -315,6 +324,14 @@ pub const Parser = struct {
             result.specificity +|= maxSpecificity(l);
             return .{ .not = l };
         }
+        if (eq(name, "has")) {
+            if (p.relative) return null;
+            const inner: Parser = .{ .arena = p.arena, .relative = true };
+            const l = try inner.list(args, true, depth + 1) orelse return null;
+            for (l) |c| if (c.pseudo != .none) return null;
+            result.specificity +|= maxSpecificity(l);
+            return .{ .has = l };
+        }
         result.specificity +|= 1 << 10;
         if (eq(name, "lang")) {
             var r: Reader = .{ .toks = args };
@@ -327,7 +344,7 @@ pub const Parser = struct {
             return .{ .nth = .{ .a = ab[0], .b = ab[1], .last = k == .@"nth-last-child" or k == .@"nth-last-of-type", .of_type = k == .@"nth-of-type" or k == .@"nth-last-of-type" } };
         }
         // Valid, and never true in this browser.
-        if (eq(name, "has") or eq(name, "host") or eq(name, "host-context") or eq(name, "dir") or eq(name, "state")) return .{ .pseudo = .never };
+        if (eq(name, "host") or eq(name, "host-context") or eq(name, "dir") or eq(name, "state")) return .{ .pseudo = .never };
         return null;
     }
 };
@@ -419,6 +436,8 @@ pub const Matcher = struct {
     /// In quirks mode ids and classes compare without regard to case.
     quirks: bool = false,
     steps: u64 = 0,
+    /// The element whose `:has()` is being tested.
+    anchor: NodeId = dom.none,
     max_steps: u64 = 300_000_000,
 
     pub fn init(arena: Allocator, doc: *const dom.Document) Allocator.Error!Matcher {
@@ -514,6 +533,38 @@ pub const Matcher = struct {
         return p;
     }
 
+    /// Look for an element that `c`, which starts from `id`, ends on.
+    fn hasOne(m: *Matcher, c: *const Complex, id: NodeId) bool {
+        if (c.compounds.len < 2) return false;
+        const first = c.compounds[1].comb;
+        const one = c.compounds.len == 2;
+        const d = m.doc;
+        if (first == .child or first == .descendant) {
+            if (one and first == .child) {
+                var k = d.get(id).first;
+                while (k != dom.none) : (k = d.get(k).next) if (d.get(k).kind == .element and m.matches(c, k)) return true;
+                return false;
+            }
+            return m.within(c, id);
+        }
+        var k = m.following(id);
+        while (k != dom.none) : (k = m.following(k)) {
+            if (m.matches(c, k) or !one and m.within(c, k)) return true;
+            if (one and first == .next or m.steps > m.max_steps) return false;
+        }
+        return false;
+    }
+
+    fn within(m: *Matcher, c: *const Complex, top: NodeId) bool {
+        var k = m.doc.nextInTree(top, top);
+        while (k != dom.none) : (k = m.doc.nextInTree(k, top)) {
+            m.steps += 1;
+            if (m.steps > m.max_steps) return false;
+            if (m.doc.get(k).kind == .element and m.matches(c, k)) return true;
+        }
+        return false;
+    }
+
     fn sameText(m: *const Matcher, a: []const u8, b: []const u8) bool {
         return if (m.quirks) eq(a, b) else std.mem.eql(u8, a, b);
     }
@@ -548,6 +599,14 @@ pub const Matcher = struct {
             .not => |l| {
                 for (l) |*c| if (m.matches(c, id)) return false;
                 return true;
+            },
+            .anchor => return id == m.anchor,
+            .has => |l| {
+                const outer = m.anchor;
+                defer m.anchor = outer;
+                m.anchor = id;
+                for (l) |*c| if (m.hasOne(c, id)) return true;
+                return false;
             },
             .lang => |want| {
                 var e = id;
@@ -693,7 +752,9 @@ test "selectors match what the Selectors standard says" {
         .{ "a:link", 1 },                .{ "a:hover", 0 },               .{ "span:empty", 1 },       .{ "p:nth-of-type(2)", 1 },
         .{ "input[type=text]", 1 },      .{ "input:disabled", 1 },        .{ ":root", 1 },            .{ "p:lang(en)", 2 },
         .{ "html body ul .on", 1 },      .{ "div > p > a", 1 },           .{ "body p + p", 1 },       .{ "*|p", 2 },
-        .{ ":where(ul, div) > :first-child", 2 }, .{ "li:nth-child(2n + 1)", 3 },
+        .{ ":where(ul, div) > :first-child", 2 },
+        .{ "p:has(a)", 1 },              .{ "div:has(> a)", 0 },          .{ "div:has(> p > a, li)", 1 }, .{ "li:has(+ .on)", 1 },
+        .{ "li:has(~ .on)", 1 },         .{ "ul:has(+ div a)", 1 },       .{ "p:has(body a)", 0 },    .{ "li:not(:has(~ li))", 1 }, .{ "li:nth-child(2n + 1)", 3 },
     };
     inline for (cases) |c| {
         const got = try count(c[0]);
@@ -702,7 +763,7 @@ test "selectors match what the Selectors standard says" {
             return error.WrongMatch;
         }
     }
-    for ([_][]const u8{ "", "p >", "> p", "p,,a", "p,", "..a", "#1a", "p:nonsense", "[a=]", "p::before a", "a b!", ":not()" }) |bad| try testing.expectEqual(@as(?usize, null), try count(bad));
+    for ([_][]const u8{ "", "p >", "> p", "p,,a", "p,", "..a", "#1a", "p:nonsense", "[a=]", "p::before a", "a b!", ":not()", ":has()", "p:has(:has(a))" }) |bad| try testing.expectEqual(@as(?usize, null), try count(bad));
 }
 
 test "specificity" {

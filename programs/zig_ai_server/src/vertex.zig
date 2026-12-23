@@ -21,7 +21,6 @@ const ledger_mod = @import("ledger.zig");
 const http = std.http;
 const Response = router.Response;
 
-const PROJECT_ID = "metatron-cloud-prod-v1";
 const DEFAULT_REGION = "us-central1";
 const MISTRAL_REGION = "europe-west4";
 
@@ -78,7 +77,7 @@ pub fn initRegistry(allocator: std.mem.Allocator, gcp_ctx: ?*gcp.GcpContext) voi
 fn loadEndpointsFromFirestore(allocator: std.mem.Allocator, ctx: *gcp.GcpContext) void {
     const url = std.fmt.allocPrint(allocator,
         "https://firestore.googleapis.com/v1/projects/{s}/databases/(default)/documents/zig_dedicated_endpoints",
-        .{PROJECT_ID},
+        .{ctx.project_id},
     ) catch return;
     defer allocator.free(url);
 
@@ -181,7 +180,7 @@ fn saveEndpointToFirestore(allocator: std.mem.Allocator, ep: DedicatedEndpoint) 
 
     const url = std.fmt.allocPrint(allocator,
         "https://firestore.googleapis.com/v1/projects/{s}/databases/(default)/documents/zig_dedicated_endpoints/{s}",
-        .{ PROJECT_ID, ep.model_name },
+        .{ ctx.project_id, ep.model_name },
     ) catch return;
     defer allocator.free(url);
 
@@ -245,7 +244,7 @@ fn deleteEndpointFromFirestore(model_name: []const u8) void {
     const ctx = registry_gcp orelse return;
     const url = std.fmt.allocPrint(alloc,
         "https://firestore.googleapis.com/v1/projects/{s}/databases/(default)/documents/zig_dedicated_endpoints/{s}",
-        .{ PROJECT_ID, model_name },
+        .{ ctx.project_id, model_name },
     ) catch return;
     defer alloc.free(url);
 
@@ -294,24 +293,24 @@ fn providerName(model: []const u8) []const u8 {
 
 // ── Endpoint URL builders ───────────────────────────────────
 
-fn buildGeminiUrl(allocator: std.mem.Allocator, model: []const u8) ![]u8 {
+fn buildGeminiUrl(allocator: std.mem.Allocator, project: []const u8, model: []const u8) ![]u8 {
     return std.fmt.allocPrint(allocator,
         "https://{s}-aiplatform.googleapis.com/v1/projects/{s}/locations/{s}/publishers/google/models/{s}:generateContent",
-        .{ DEFAULT_REGION, PROJECT_ID, DEFAULT_REGION, model },
+        .{ DEFAULT_REGION, project, DEFAULT_REGION, model },
     );
 }
 
-fn buildMaasUrl(allocator: std.mem.Allocator) ![]u8 {
+fn buildMaasUrl(allocator: std.mem.Allocator, project: []const u8) ![]u8 {
     return std.fmt.allocPrint(allocator,
         "https://aiplatform.googleapis.com/v1beta1/projects/{s}/locations/global/endpoints/openapi/chat/completions",
-        .{PROJECT_ID},
+        .{project},
     );
 }
 
-fn buildDedicatedUrl(allocator: std.mem.Allocator, ep: DedicatedEndpoint) ![]u8 {
+fn buildDedicatedUrl(allocator: std.mem.Allocator, project: []const u8, ep: DedicatedEndpoint) ![]u8 {
     return std.fmt.allocPrint(allocator,
         "https://{s}-aiplatform.googleapis.com/v1/projects/{s}/locations/{s}/endpoints/{s}:predict",
-        .{ ep.region, PROJECT_ID, ep.region, ep.endpoint_id },
+        .{ ep.region, project, ep.region, ep.endpoint_id },
     );
 }
 
@@ -322,10 +321,10 @@ fn buildGenaiUrl(allocator: std.mem.Allocator, model: []const u8) ![]u8 {
     );
 }
 
-fn buildMistralUrl(allocator: std.mem.Allocator, model: []const u8) ![]u8 {
+fn buildMistralUrl(allocator: std.mem.Allocator, project: []const u8, model: []const u8) ![]u8 {
     return std.fmt.allocPrint(allocator,
         "https://{s}-aiplatform.googleapis.com/v1/projects/{s}/locations/{s}/publishers/mistralai/models/{s}:rawPredict",
-        .{ MISTRAL_REGION, PROJECT_ID, MISTRAL_REGION, model },
+        .{ MISTRAL_REGION, project, MISTRAL_REGION, model },
     );
 }
 
@@ -488,7 +487,7 @@ const VertexResponse = struct {
 // ── Gemini Native (generateContent) ─────────────────────────
 
 fn callGemini(allocator: std.mem.Allocator, ctx: *gcp.GcpContext, req: VertexChatRequest, max_tokens: u32) !VertexResponse {
-    const url = try buildGeminiUrl(allocator, req.model);
+    const url = try buildGeminiUrl(allocator, ctx.project_id, req.model);
     defer allocator.free(url);
 
     // Build Gemini request payload
@@ -602,8 +601,8 @@ fn parseGeminiResponse(allocator: std.mem.Allocator, body: []u8, model: []const 
 
 fn callMaas(allocator: std.mem.Allocator, ctx: *gcp.GcpContext, req: VertexChatRequest, max_tokens: u32, route: ModelRoute) !VertexResponse {
     const url = switch (route) {
-        .maas_mistral => try buildMistralUrl(allocator, req.model),
-        else => try buildMaasUrl(allocator),
+        .maas_mistral => try buildMistralUrl(allocator, ctx.project_id, req.model),
+        else => try buildMaasUrl(allocator, ctx.project_id),
     };
     defer allocator.free(url);
 
@@ -768,7 +767,7 @@ fn parseMaasResponse(allocator: std.mem.Allocator, body: []u8, model: []const u8
 fn callDedicated(allocator: std.mem.Allocator, ctx: *gcp.GcpContext, req: VertexChatRequest, max_tokens: u32) !VertexResponse {
     const ep = getDedicatedEndpoint(req.model) orelse return error.ApiRequestFailed;
 
-    const url = try buildDedicatedUrl(allocator, ep);
+    const url = try buildDedicatedUrl(allocator, ctx.project_id, ep);
     defer allocator.free(url);
 
     // Build OpenAI-format payload with optional extra params
@@ -1106,18 +1105,17 @@ fn buildStreamingRequest(
     route: ModelRoute,
     environ_map: *const std.process.Environ.Map,
 ) !StreamReq {
-    _ = ctx;
     switch (route) {
         .gemini => {
             // Vertex streaming: streamGenerateContent
             const url = try std.fmt.allocPrint(allocator,
                 "https://{s}-aiplatform.googleapis.com/v1/projects/{s}/locations/{s}/publishers/google/models/{s}:streamGenerateContent",
-                .{ DEFAULT_REGION, PROJECT_ID, DEFAULT_REGION, req.model });
+                .{ DEFAULT_REGION, ctx.project_id, DEFAULT_REGION, req.model });
             const payload = try buildGeminiPayload(allocator, req, max_tokens);
             return .{ .url = url, .payload = payload, .use_gcp_auth = true };
         },
         .maas_openai => {
-            const url = try buildMaasUrl(allocator);
+            const url = try buildMaasUrl(allocator, ctx.project_id);
             const payload = try buildMaasPayload(allocator, req, max_tokens, true); // stream=true
             return .{ .url = url, .payload = payload, .use_gcp_auth = true };
         },
@@ -1125,14 +1123,14 @@ fn buildStreamingRequest(
             // Mistral streaming: streamRawPredict
             const url = try std.fmt.allocPrint(allocator,
                 "https://{s}-aiplatform.googleapis.com/v1/projects/{s}/locations/{s}/publishers/mistralai/models/{s}:streamRawPredict",
-                .{ MISTRAL_REGION, PROJECT_ID, MISTRAL_REGION, req.model });
+                .{ MISTRAL_REGION, ctx.project_id, MISTRAL_REGION, req.model });
             const payload = try buildMaasPayload(allocator, req, max_tokens, true);
             return .{ .url = url, .payload = payload, .use_gcp_auth = true };
         },
         .dedicated => {
             const ep = getDedicatedEndpoint(req.model) orelse return error.ApiRequestFailed;
             // Dedicated endpoints use same URL for streaming (SGLang handles stream param)
-            const url = try buildDedicatedUrl(allocator, ep);
+            const url = try buildDedicatedUrl(allocator, ctx.project_id, ep);
             const payload = try buildMaasPayload(allocator, req, max_tokens, true);
             return .{ .url = url, .payload = payload, .use_gcp_auth = true };
         },
@@ -1473,4 +1471,21 @@ fn chatError(err: anyerror) Response {
             \\{"error":"invalid_json","message":"Failed to parse request body"}
         },
     };
+}
+
+test "every Vertex address names the project it is given" {
+    const a = std.testing.allocator;
+    const ep: DedicatedEndpoint = .{ .model_name = "m", .endpoint_id = "42", .region = "europe-west4", .display_name = "" };
+    const urls = [_][]u8{
+        try buildGeminiUrl(a, "some-project", "gemini-x"),
+        try buildMaasUrl(a, "some-project"),
+        try buildDedicatedUrl(a, "some-project", ep),
+        try buildMistralUrl(a, "some-project", "codestral-2"),
+    };
+    defer for (urls) |u| a.free(u);
+    // The endpoint patterns at the top of this file.
+    try std.testing.expectEqualStrings("https://us-central1-aiplatform.googleapis.com/v1/projects/some-project/locations/us-central1/publishers/google/models/gemini-x:generateContent", urls[0]);
+    try std.testing.expectEqualStrings("https://aiplatform.googleapis.com/v1beta1/projects/some-project/locations/global/endpoints/openapi/chat/completions", urls[1]);
+    try std.testing.expectEqualStrings("https://europe-west4-aiplatform.googleapis.com/v1/projects/some-project/locations/europe-west4/endpoints/42:predict", urls[2]);
+    try std.testing.expectEqualStrings("https://europe-west4-aiplatform.googleapis.com/v1/projects/some-project/locations/europe-west4/publishers/mistralai/models/codestral-2:rawPredict", urls[3]);
 }

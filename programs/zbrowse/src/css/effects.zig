@@ -411,7 +411,7 @@ pub fn rotateProperty(c: Context, r: *Reader) Error!?[]const Op {
     if (r.peek()) |t| if (t.kind == .ident) {
         r.i += 1;
         axis = if (eq(t.text, "x")) .{ 1, 0, 0 } else if (eq(t.text, "y")) .{ 0, 1, 0 } else if (eq(t.text, "z")) .{ 0, 0, 1 } else return null;
-    } else if (t.kind == .number and t.num != 0 or r.toks.len > 2) {
+    } else if (t.kind == .number and (t.num != 0 or r.toks.len > 2)) {
         for (&axis) |*a| a.* = try amount(c, r) orelse return null;
     };
     const d = try angle(c, r) orelse return null;

@@ -48,6 +48,9 @@ pub const Text = struct {
     space_extra: f32 = 0,
     decoration: u8 = 0,
     decoration_color: Color = .{},
+    decoration_thick: ?f32 = null,
+    decoration_style: props.Kw = .solid,
+    underline_offset: ?f32 = null,
     /// Copying puts a space, or a line break, after this run.
     space_after: bool = false,
     ends_line: bool = false,
@@ -119,7 +122,7 @@ pub const Item = struct {
         text: Text,
         /// Letters that are a shape, not words of the page: a text shadow, or a cut-out.
         stencil: Text,
-        image: struct { node: dom.NodeId, fit: props.Kw, radius: Radii },
+        image: struct { node: dom.NodeId, fit: props.Kw, radius: Radii, pos: [2]values.Length = .{ .{ .pct = 0.5 }, .{ .pct = 0.5 } } },
         /// An `svg` element of the page.
         svg: struct { node: dom.NodeId, style: *const Style },
         checkbox: struct { round: bool, checked: bool },
@@ -905,6 +908,9 @@ const Builder = struct {
                         .space_extra = f.space_extra + s.word_spacing,
                         .decoration = s.decoration,
                         .decoration_color = s.decoration_color orelse s.color,
+                        .decoration_thick = s.decoration_thick,
+                        .decoration_style = s.decoration_style,
+                        .underline_offset = s.underline_offset,
                         .space_after = f.space_after,
                         .generated = n.node == dom.none,
                     } }, if (n.node != dom.none) n.node else p.node);
@@ -963,7 +969,7 @@ const Builder = struct {
             defer b.clip = saved;
             return b.add(r, .{ .text = .{ .s = n.text, .font = font, .size = size, .color = s.color, .baseline = r.y + m.ascent, .generated = true } }, n.node);
         }
-        try b.add(r, .{ .image = .{ .node = n.node, .fit = n.style.object_fit, .radius = inner(radii(n.style, n.w, n.h), .{ n.border[0] + n.padding[0], n.border[1] + n.padding[1], n.border[2] + n.padding[2], n.border[3] + n.padding[3] }) } }, n.node);
+        try b.add(r, .{ .image = .{ .node = n.node, .fit = n.style.object_fit, .pos = n.style.object_pos, .radius = inner(radii(n.style, n.w, n.h), .{ n.border[0] + n.padding[0], n.border[1] + n.padding[1], n.border[2] + n.padding[2], n.border[3] + n.padding[3] }) } }, n.node);
     }
 };
 

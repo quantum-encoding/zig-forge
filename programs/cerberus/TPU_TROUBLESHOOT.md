@@ -14,13 +14,13 @@ v6e TPUs require the `v2-alpha-tpuv6e` runtime, which has JAX pre-configured wit
 # 1. Delete current TPU
 gcloud compute tpus tpu-vm delete cerberus \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1 \
+  --project=YOUR_PROJECT_ID \
   --quiet
 
 # 2. Create TPU with ML runtime
 gcloud compute tpus tpu-vm create cerberus \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1 \
+  --project=YOUR_PROJECT_ID \
   --accelerator-type=v6e-1 \
   --version=v2-alpha-tpuv6e \
   --preemptible
@@ -28,7 +28,7 @@ gcloud compute tpus tpu-vm create cerberus \
 # 3. Wait ~2 minutes, then SSH and verify
 gcloud compute tpus tpu-vm ssh cerberus \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1
+  --project=YOUR_PROJECT_ID
 
 # 4. Test JAX (should work immediately)
 python3 -c "
@@ -155,7 +155,7 @@ python3 -c "import jax; print(jax.devices())"
 # Verify TPU type
 gcloud compute tpus tpu-vm describe cerberus \
   --zone=europe-west4-a \
-  --project=metatron-cloud-prod-v1
+  --project=YOUR_PROJECT_ID
 ```
 
 ---

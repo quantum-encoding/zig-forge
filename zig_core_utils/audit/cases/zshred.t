@@ -36,3 +36,8 @@ mkfifo p; $T -n 1 p
 [nofs] printf x > ./-n; $T -n 1 -- -n; stat -c %s ./-n
 [nofs] head -c 9000000 /dev/zero | tr '\0' s > big; $T -n 1 big; stat -c %s big; tr -d -c s < big | wc -c | awk '{print ($1<60000)}'
 $T -n 3 -u e
+# standard streams closed: nothing meant for one may land in a file
+printf 'data' > in1; $T -v -n 1 -z -x in1 <&-; od -c in1
+printf 'data' > in1; $T -v -n 1 -z -x in1 >&-; od -c in1
+printf 'data' > in1; $T -v -n 1 -z -x in1 2>&-; od -c in1
+printf 'data' > in1; $T -v -n 1 -z -x in1 <&- >&- 2>&-; od -c in1

@@ -123,3 +123,8 @@ $T -s --strip-program=/nonexistent a c; ls
 $T -s --strip-program=true -p -m 750 a c; stat -c %Y c
 printf '#!/bin/sh\nstat -c %%a "$1"\n' > st; chmod 755 st; $T -s --strip-program=./st -m 4755 a c
 $T -s --strip-program=true a -- -x
+# standard streams closed: nothing meant for one may land in a file
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 out1 <&-; cat out1
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 out1 >&-; cat out1
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 out1 2>&-; cat out1
+printf 'data\n' > in1; printf 'old\n' > out1; $T -v in1 out1 <&- >&- 2>&-; cat out1

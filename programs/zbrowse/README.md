@@ -107,14 +107,14 @@ Not done: the parsers run in the same process as everything else, without a sand
 
 Public data (`testdata/README.md`): html5lib tokenizer tests, resvg's
 SVG files with their pictures, Google's Brotli files, fontTools' reading of web fonts, web-platform-tests tree
-construction and URLs, css-parsing-tests, PngSuite, Pillow's decoding. Layout positions worked out
+construction and URLs, css-parsing-tests, PngSuite, Pillow's decoding of PNG, JPEG, GIF and WebP. Layout positions worked out
 by hand. A hostile loopback server: silence, a drip, endless bodies and headers, redirect loops and
 redirects to `file:`, truncation, a gzip bomb, local addresses in disguise. Damaged pages through
 every stage. `goldens/` locks drift only; it does not say the picture is right.
 
 ## What it does not do
 
-JavaScript, forms, cookies, downloads, WebP and AVIF pictures, web fonts with CFF
+JavaScript, forms, cookies, downloads, AVIF pictures, web fonts with CFF
 outlines (`.otf`) and font axes other than weight, SVG filters and text on a path,
-animations (drawn as they start), columns, `:has()`, blend modes, 3D perspective, right-to-left and shaped scripts (Arabic,
+animations (drawn as they start), columns, subgrid, 3D perspective, right-to-left and shaped scripts (Arabic,
 Hindi), colour emoji, and the multi-byte Asian encodings other than Unicode.

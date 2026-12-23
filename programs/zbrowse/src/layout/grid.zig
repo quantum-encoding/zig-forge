@@ -235,7 +235,7 @@ fn columnSizes(f: *Flow, id: BoxId, p: *const Plan, width: ?f32) Allocator.Error
     const sizes = try a.alloc(Size, p.cols);
     for (sizes, 0..) |*z, i| {
         z.* = .{};
-        const tr: Track = if (i < p.tracks.len) p.tracks[i] else .{ .min = .auto, .max = .auto };
+        const tr: Track = if (i < p.tracks.len) p.tracks[i] else if (s.grid_auto_columns.len > 0) s.grid_auto_columns[(i - p.tracks.len) % s.grid_auto_columns.len] else .{ .min = .auto, .max = .auto };
         const lo = lengthOf(tr.min, ctx, base);
         const hi = lengthOf(tr.max, ctx, base);
         z.auto = tr.max == .auto;

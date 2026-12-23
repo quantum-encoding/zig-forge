@@ -139,3 +139,8 @@ $T g +2
 $T -- +2 g
 $T +2x g
 $T f out >&-; cat out
+# standard streams closed: nothing meant for one may land in a file
+printf 'a\na\n' > in1; $T in1 out1 <&-; cat out1
+printf 'a\na\n' > in1; $T in1 out1 >&-; cat out1
+printf 'a\na\n' > in1; $T in1 out1 2>&-; cat out1
+printf 'a\na\n' > in1; $T in1 out1 <&- >&- 2>&-; cat out1

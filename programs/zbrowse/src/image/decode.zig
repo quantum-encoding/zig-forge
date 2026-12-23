@@ -1,4 +1,4 @@
-//! Picture formats by their first bytes. PNG, JPEG and GIF (its first frame) are decoded
+//! Picture formats by their first bytes. PNG, JPEG, WebP and GIF (of the last two the first frame) are decoded
 //! to pixels; SVG is read and drawn later, at the size it is shown.
 
 const std = @import("std");
@@ -9,13 +9,15 @@ const png = @import("png.zig");
 const jpeg = @import("jpeg.zig");
 const gif = @import("gif.zig");
 const vector = @import("vector.zig");
+const webp = @import("webp.zig");
 
-pub const Format = enum { png, jpeg, gif, svg };
+pub const Format = enum { png, jpeg, gif, webp, svg };
 
 pub fn formatOf(d: []const u8) ?Format {
     if (std.mem.startsWith(u8, d, "\x89PNG\r\n\x1a\n")) return .png;
     if (std.mem.startsWith(u8, d, "\xff\xd8\xff")) return .jpeg;
     if (std.mem.startsWith(u8, d, "GIF87a") or std.mem.startsWith(u8, d, "GIF89a")) return .gif;
+    if (webp.is(d)) return .webp;
     if (vector.looksLike(d)) return .svg;
     return null;
 }
@@ -25,6 +27,7 @@ pub fn decode(gpa: Allocator, d: []const u8) image.Error!image.Image {
         .png => png.decode(gpa, d),
         .jpeg => jpeg.decode(gpa, d),
         .gif => gif.decode(gpa, d),
+        .webp => webp.decode(gpa, d),
         .svg => {
             const v = try vector.Vector.create(gpa, d);
             errdefer v.destroy(gpa);
@@ -40,4 +43,5 @@ test {
     _ = jpeg;
     _ = gif;
     _ = vector;
+    _ = webp;
 }
