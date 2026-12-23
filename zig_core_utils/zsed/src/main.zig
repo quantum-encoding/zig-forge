@@ -412,28 +412,58 @@ fn finishEdit() void {
     const mask: u32 = if (sys.geteuid() == 0 and mine.uid == e.st.uid and mine.gid == e.st.gid) 0o7777 else 0o1777;
     sys.fchmod(e.out.fd, e.st.mode & mask) catch {};
     // Capabilities, which only root may give, are lost like set-id bits.
-    _ = core.attrs.copy(e.fd, e.out.fd, .rules) catch |x| {
+    const ruled = core.attrs.copy(e.fd, e.out.fd, .rules) catch |x| {
         core.fail(x, "couldn't copy the access rules of {s}", .{e.target});
+        stop(panic);
+    };
+    if (!ruled) core.warn("warning: access rules or capabilities of {s} are not kept", .{e.target});
+    // The original goes only when the new file would survive a loss of power.
+    sys.flushDrive(e.out.fd) catch |x| {
+        core.fail(x, "couldn't flush {s}", .{e.temp});
         stop(panic);
     };
     sys.closeChecked(e.out.fd) catch |x| {
         core.fail(x, "couldn't close {s}", .{e.temp});
         stop(panic);
     };
+    // A signal waits until the names are in order.
+    holdSignals(true);
+    defer holdSignals(false);
     if (!untouched(e)) keepBoth(e);
+    var moved_to: ?[]const u8 = null;
     if (in_place.?.len > 0) {
         const b = backupName(e.target, in_place.?);
-        sys.renameAt(sys.cwd, e.target, sys.cwd, b, .replace) catch |x| {
-            core.fail(x, "cannot rename {s}", .{e.target});
-            stop(panic);
-        };
+        if (!backUp(e, b)) {
+            sys.renameAt(sys.cwd, e.target, sys.cwd, b, .replace) catch |x| {
+                core.fail(x, "cannot rename {s}", .{e.target});
+                stop(panic);
+            };
+            moved_to = b;
+        }
     }
     sys.renameAt(sys.cwd, e.temp, sys.cwd, e.target, .replace) catch |x| {
         core.fail(x, "cannot rename {s}", .{e.temp});
+        if (moved_to) |b| sys.renameAt(sys.cwd, b, sys.cwd, e.target, .replace) catch |y|
+            core.fail(y, "cannot rename {s}, which holds the original", .{b});
         stop(panic);
     };
     edit = null;
     to = &main_file;
+}
+
+fn holdSignals(on: bool) void {
+    inline for (.{ "HUP", "INT", "TERM" }) |s| sys.maskSignal(comptime core.proc.sig(s), on);
+}
+
+/// Give the original the name `b`, too, so that it never is without a name. False
+/// where that takes a rename.
+fn backUp(e: *const Edit, b: []const u8) bool {
+    const link = std.mem.concat(core.arena, u8, &.{ e.temp, "b" }) catch core.oom();
+    sys.linkAt(sys.cwd, e.target, sys.cwd, link, .nofollow) catch return false;
+    // Renaming one name of a file to another of its names leaves both.
+    defer sys.unlinkAt(sys.cwd, link) catch {};
+    sys.renameAt(sys.cwd, link, sys.cwd, b, .replace) catch return false;
+    return true;
 }
 
 /// SUFFIX is added to the name, or takes the name in place of each "*". It may

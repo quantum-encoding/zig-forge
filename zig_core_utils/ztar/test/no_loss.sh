@@ -69,6 +69,10 @@ mkdir ow ow/real owl owl2 owl2/l; echo KEEP > ow/real/f; ln -s real owl/l; echo 
 "$T" -cf ow.tar -C owl l k; "$T" -rf ow.tar -C owl2 l/f k
 "$T" -xf ow.tar --overwrite -C ow 2>/dev/null; is "--overwrite through the archive's link" "$? $(cat ow/real/f)" "2 KEEP"
 
+# Links that are there already, extracted once more.
+mkdir hl hlx; echo 1 > hl/x; ln hl/x hl/y; "$T" -cf hl.tar -C hl x y
+for o in "" --overwrite --overwrite; do "$T" -xf hl.tar $o -C hlx; is "linked files again $o" "$? $(cat hlx/y) $([ hlx/x -ef hlx/y ] && echo linked)" "0 1 linked"; done
+
 if [ -n "${CI:-}" ]; then
   D=$(mktemp -d "$CI/ci-XXXXXX"); mkdir up lo; echo ONE > up/Name; echo two > lo/name; "$T" -cf ci.tar -C up Name -C ../lo name
   mkdir "$D/1"; "$T" -xf ci.tar -C "$D/1" 2>/dev/null; is "names that differ by case" "$? $(cat "$D"/1/*)" "2 ONE"

@@ -552,6 +552,11 @@ fn regular(m: *const Member, path: []const u8) format.Failure!void {
         return e;
     };
     attributes(m, .{ .fd = fd }, path);
+    // The old file goes only when the new one would survive a loss of power.
+    if (temporary != null and ok) sys.flushDrive(fd) catch |e| {
+        ok = false;
+        c.failure(path, "Cannot flush", e);
+    };
     sys.closeChecked(fd) catch |e| {
         ok = false;
         c.failure(path, "Cannot close", e);
@@ -752,7 +757,8 @@ fn hardlink(m: *const Member, path: []const u8) void {
     const at = enter(path) orelse return;
     // Already the same file: nothing to do, and replacing it could lose it.
     if (sameFile(target, at)) {
-        if (!clashes(at, path, statOf(at) orelse return)) useNow(at, path);
+        // With --overwrite the target can be a file of before, which had this name, too.
+        if (listed(at) or !clashes(at, path, statOf(at) orelse return)) useNow(at, path);
         return;
     }
     _ = begin(m, at, path, "Cannot open", NewLink{ .target = target, .hard = true }, NewLink.make, NewLink.failed) orelse return;
@@ -760,6 +766,15 @@ fn hardlink(m: *const Member, path: []const u8) void {
     useNow(at, path);
     const st = statOf(at) orelse return;
     for (waiting.items) |*w| if (w.ino == st.ino and w.dev == st.dev()) w.also.append(core.arena, core.dupe(path)) catch core.oom();
+}
+
+/// Whether the directory holds the name in exactly this spelling.
+fn listed(at: At) bool {
+    const k = if (std.mem.lastIndexOfScalar(u8, at.name, '/')) |i| i + 1 else 0;
+    var d = sys.Dir.open(at.dir, if (k > 0) at.name[0..k] else ".", .follow) catch return false;
+    defer d.deinit();
+    while (d.next() catch return false) |e| if (std.mem.eql(u8, e.name, at.name[k..])) return true;
+    return false;
 }
 
 fn sameFile(target: []const u8, at: At) bool {

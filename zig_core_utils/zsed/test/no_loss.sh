@@ -18,6 +18,8 @@ mkdir t; cd t; mkfifo gate; echo old > f; edit -i; sleep 0.5; kill -TERM $pid; e
 mkdir u; cd u; echo old > f; ln -s f l; "$T" -i.bak s/old/new/ f; is "plain edit" "$? $(cat f f.bak | tr '\n' ' ')" "0 new old "
 "$T" -i --follow-symlinks s/new/newer/ l; is "through a link" "$? $(cat f) $([ -L l ] && echo link)" "0 newer link"
 "$T" -i s/newer/last/ l; is "in place of a link" "$? $(cat f l | tr '\n' ' ')" "0 newer last "
+cp f g; ln g g.bak; "$T" -i.bak s/newer/other/ g; is "a backup name that is the same file" "$? $(cat g g.bak | tr '\n' ' ')" "0 other newer "
+is "no names left" "$(ls | grep -c '^sed')" 0
 if [ "$(uname)" = Darwin ]; then
   xattr -w user.note text f; xattr -wx com.apple.ResourceFork 5253 f; "$T" -i s/newer/x/ f; is "attributes" "$? $(xattr -p user.note f) $(xattr -px com.apple.ResourceFork f | tr -d ' ')" "0 text 5253"
 elif python3 -c 'import os; os.setxattr("f","user.note",b"text")' 2>/dev/null; then

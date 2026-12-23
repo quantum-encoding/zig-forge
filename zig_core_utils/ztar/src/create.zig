@@ -280,8 +280,12 @@ fn removeOriginals(least: u64) void {
         c.failure(name, "Cannot make sure that the archive is on the disk", e);
         return core.warn("nothing removed", .{});
     };
+    // A signal waits until the file being removed is gone or has its name back.
+    core.moved.holdSignals();
+    defer core.moved.releaseSignals();
     var in: usize = 0;
     for (doomed.items) |d| {
+        if (core.moved.interrupted()) return;
         while (in < d.dir) {
             in += 1;
             sys.chdir(c.dirs.items[in]) catch |e| return c.failure(c.dirs.items[in], "Cannot change to", e);
@@ -312,7 +316,11 @@ fn removeOriginals(least: u64) void {
             c.problem("{f}: changed since it was read; not removed", .{c.sh(d.path)});
             continue;
         }
-        sys.unlinkAt(sys.cwd, d.path) catch |e| c.failure(d.path, "Cannot unlink", e);
+        const gone = core.moved.takeAway(sys.cwd, d.path, now) catch |e| {
+            c.failure(d.path, "Cannot unlink", e);
+            continue;
+        };
+        if (!gone) c.problem("{f}: replaced just before its removal; not removed", .{c.sh(d.path)});
     }
 }
 
