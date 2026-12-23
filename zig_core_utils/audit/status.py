@@ -74,6 +74,7 @@ GAPS = {
               "-f notices that nobody reads its output only when it next writes",
               "-f on a pipe among several files can hold up the others"],
     "ztee": ["-p notices that a pipe has no reader only when it next writes"],
+    "zpr": ["a file name with a colon is not quoted in messages"],
     "zpaste": ["-d takes whole UTF-8 characters, as GNU 9.10 does; 9.7 takes bytes"],
     "ztac": ["GNU 9.7 sometimes misses a separator that overlaps another at a buffer edge; here none is missed (deliberate)"],
     "zfind": ["-context is missing"],

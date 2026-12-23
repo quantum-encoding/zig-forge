@@ -74,7 +74,7 @@ fn runProg(a: std.mem.Allocator, io: Io, argv: []const []const u8) !Captured {
 fn zprRun(a: std.mem.Allocator, io: Io, extra: []const []const u8) !Captured {
     var argv: std.ArrayListUnmanaged([]const u8) = .empty;
     defer argv.deinit(a);
-    try argv.append(a, build_options.zpr_exe_path);
+    try argv.append(a, build_options.zpr_exe);
     for (extra) |e| try argv.append(a, e);
     return runProg(a, io, argv.items);
 }
