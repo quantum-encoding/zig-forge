@@ -40,17 +40,38 @@ pub const Encryption = struct {
 pub const A4_WIDTH: f32 = 595.276;
 pub const A4_HEIGHT: f32 = 841.890;
 
+/// Largest page side, in points (PDF 32000-1:2008, annex C).
+pub const MAX_PAGE_SIDE: f32 = 14_400;
+
 /// Letter page dimensions
 pub const LETTER_WIDTH: f32 = 612.0;
 pub const LETTER_HEIGHT: f32 = 792.0;
 
-/// Maximum objects in a PDF document
-const MAX_OBJECTS = 4096;
+// Bounds on what one document may hold. Going past one is an error, from the
+// call that adds the item or from `build`; nothing is dropped or replaced.
 const MAX_PAGES = 1024;
-const MAX_FONTS = 16;
+const MAX_FONTS = std.enums.values(Font).len;
 const MAX_IMAGES = 1024;
-const MAX_EXTGSTATES = 16;
-const MAX_SHADINGS = 32;
+const MAX_EXTGSTATES = 128;
+const MAX_SHADINGS = 1024;
+/// Clickable links. Each costs one object of about 150 bytes, so the bound
+/// only stops a hostile body from growing the file without end.
+pub const MAX_ANNOTATIONS = 20_000;
+/// Every object the bounds above allow, with form fields on top.
+const MAX_OBJECTS = 1 << 20;
+
+/// `prefix` followed by 0, 1, 2, … as comptime strings: resource names that
+/// stay valid for the life of the program.
+fn resourceNames(comptime prefix: []const u8, comptime n: usize) [n][]const u8 {
+    @setEvalBranchQuota(n * 400);
+    var out: [n][]const u8 = undefined;
+    for (&out, 0..) |*name, i| name.* = prefix ++ std.fmt.comptimePrint("{d}", .{i});
+    return out;
+}
+const font_names = resourceNames("F", MAX_FONTS);
+const image_names = resourceNames("Im", MAX_IMAGES);
+const extgstate_names = resourceNames("G", MAX_EXTGSTATES);
+const shading_names = resourceNames("Sh", MAX_SHADINGS);
 
 // =============================================================================
 // PDF Object Types
@@ -75,13 +96,22 @@ pub const Color = struct {
     pub const green = Color{ .r = 0, .g = 1, .b = 0 };
     pub const blue = Color{ .r = 0, .g = 0, .b = 1 };
 
-    /// Parse hex color string like "#b39a7d" or "b39a7d"
+    /// Parse a hex colour: "#b39a7d", "b39a7d" or the short form "#abc"
+    /// (each digit doubled). Anything else is black.
     pub fn fromHex(hex: []const u8) Color {
         var start: usize = 0;
         if (hex.len > 0 and hex[0] == '#') {
             start = 1;
         }
 
+        if (hex.len - start == 3) {
+            var c: [3]f32 = undefined;
+            for (&c, hex[start..]) |*v, digit| {
+                const d = std.fmt.charToDigit(digit, 16) catch return Color.black;
+                v.* = @as(f32, @floatFromInt(@as(u16, d) * 17)) / 255.0;
+            }
+            return .{ .r = c[0], .g = c[1], .b = c[2] };
+        }
         if (hex.len - start < 6) return Color.black;
 
         const r = std.fmt.parseInt(u8, hex[start .. start + 2], 16) catch 0;
@@ -114,18 +144,141 @@ const Shading = struct {
     y1: f32,
 };
 
-/// Decode one UTF-8 code point from `text` at `*pos` and return the
-/// WinAnsiEncoding byte. Advances `*pos` past the consumed bytes.
-/// Code points outside WinAnsiEncoding (> U+00FF or in the 0x80-0x9F
-/// gap that maps to Windows-1252 specials) are mapped to '?' (0x3F).
-/// The 0x80-0x9F Windows-1252 range (€, curly quotes, em dash, etc.)
-/// is mapped correctly via a lookup table.
+/// Decode one printed character from `text` at `*pos` and return the
+/// WinAnsiEncoding byte that draws it. Advances `*pos` past the bytes used.
+///
+/// The fonts hold only the WinAnsi characters, so:
+///   - a base letter followed by a combining accent is read as the accented
+///     letter ("e" + U+0301 is é), or as the bare letter when WinAnsi has no
+///     such letter;
+///   - characters that print nothing (zero-width marks, soft hyphens) are
+///     skipped along with the character before them;
+///   - `nearestWinAnsi` stands in for other characters where there is a close
+///     one (− is -, Ł is L);
+///   - anything left is '?'.
 pub fn utf8ToWinAnsi(text: []const u8, pos: *usize) u8 {
-    const i = pos.*;
-    if (i >= text.len) {
-        pos.* = text.len;
-        return '?';
+    while (invisibleLen(text, pos.*)) |n| pos.* += n;
+    if (pos.* >= text.len) return ' '; // only invisible characters were left
+    var c = decodeWinAnsi(text, pos);
+    while (pos.* < text.len and text[pos.*] >= 0x80) {
+        if (invisibleLen(text, pos.*)) |n| {
+            pos.* += n;
+        } else if (combiningMark(text, pos.*)) |mark| {
+            c = composeWinAnsi(c, mark) orelse c;
+            pos.* += 2;
+        } else break;
     }
+    return c;
+}
+
+/// Byte length of the character at `i` when it prints nothing: soft hyphen,
+/// zero-width space/joiners, directional marks, word joiner, variation
+/// selectors, byte-order mark.
+pub fn invisibleLen(text: []const u8, i: usize) ?usize {
+    if (i >= text.len or text[i] < 0xC2) return null;
+    if (text[i] == 0xC2) return if (i + 1 < text.len and text[i + 1] == 0xAD) 2 else null;
+    if (text[i] < 0xE0 or text[i] >= 0xF0 or i + 2 >= text.len) return null;
+    const cp = (@as(u21, text[i] & 0x0F) << 12) | (@as(u21, text[i + 1] & 0x3F) << 6) | (text[i + 2] & 0x3F);
+    return switch (cp) {
+        0x200B...0x200F, 0x202A...0x202E, 0x2060...0x2064, 0x2066...0x2069, 0xFE00...0xFE0F, 0xFEFF => 3,
+        else => null,
+    };
+}
+
+/// The combining accent (U+0300..U+036F) at `i`, or null.
+fn combiningMark(text: []const u8, i: usize) ?u16 {
+    if (i + 1 >= text.len or (text[i] != 0xCC and text[i] != 0xCD)) return null;
+    const cp = (@as(u16, text[i] & 0x1F) << 6) | (text[i + 1] & 0x3F);
+    return if (cp >= 0x0300 and cp <= 0x036F) cp else null;
+}
+
+/// The WinAnsi letter for `base` with the combining accent `mark` over it.
+fn composeWinAnsi(base: u8, mark: u16) ?u8 {
+    // Base letters, and the WinAnsi byte of each with the accent, in order.
+    const row: [2][]const u8 = switch (mark) {
+        0x0300 => .{ "AEIOUaeiou", "\xC0\xC8\xCC\xD2\xD9\xE0\xE8\xEC\xF2\xF9" }, // grave
+        0x0301 => .{ "AEIOUYaeiouy", "\xC1\xC9\xCD\xD3\xDA\xDD\xE1\xE9\xED\xF3\xFA\xFD" }, // acute
+        0x0302 => .{ "AEIOUaeiou", "\xC2\xCA\xCE\xD4\xDB\xE2\xEA\xEE\xF4\xFB" }, // circumflex
+        0x0303 => .{ "ANOano", "\xC3\xD1\xD5\xE3\xF1\xF5" }, // tilde
+        0x0308 => .{ "AEIOUYaeiouy", "\xC4\xCB\xCF\xD6\xDC\x9F\xE4\xEB\xEF\xF6\xFC\xFF" }, // diaeresis
+        0x030A => .{ "Aa", "\xC5\xE5" }, // ring
+        0x030C => .{ "SZsz", "\x8A\x8E\x9A\x9E" }, // caron
+        0x0327 => .{ "Cc", "\xC7\xE7" }, // cedilla
+        else => return null,
+    };
+    const at = std.mem.indexOfScalar(u8, row[0], base) orelse return null;
+    return row[1][at];
+}
+
+/// The WinAnsi character closest to a code point WinAnsi does not have, or
+/// '?'. Letters lose only their accent; punctuation keeps its meaning.
+fn nearestWinAnsi(cp: u21) u8 {
+    return switch (cp) {
+        0x2212, 0x2010, 0x2011, 0x02D7, 0xFE63, 0xFF0D => '-', // minus, hyphens
+        0x2012 => 0x96, // figure dash
+        0x2015 => 0x97, // horizontal bar
+        0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000 => ' ',
+        0x2032, 0x201B, 0x02B9, 0x02BC => '\'',
+        0x2033, 0x201F, 0x02BA => '"',
+        0x2044, 0x2215 => '/',
+        0x2024 => '.',
+        0x2219, 0x22C5, 0x2027 => 0xB7, // dot operator
+        0x2217 => '*',
+        0x223C => '~',
+        0x25CF, 0x2043, 0x25E6, 0x25AA => 0x95, // bullets
+        0x03BC => 0xB5, // Greek mu as the micro sign
+        0x212B => 0xC5, // angstrom sign
+        // Latin Extended-A
+        0x0100, 0x0102, 0x0104, 0x01CD => 'A',
+        0x0101, 0x0103, 0x0105, 0x01CE => 'a',
+        0x0106, 0x0108, 0x010A, 0x010C => 'C',
+        0x0107, 0x0109, 0x010B, 0x010D => 'c',
+        0x010E => 'D',
+        0x0110 => 0xD0, // Đ draws like Ð
+        0x010F, 0x0111 => 'd',
+        0x0112, 0x0114, 0x0116, 0x0118, 0x011A, 0x1EBC => 'E',
+        0x0113, 0x0115, 0x0117, 0x0119, 0x011B, 0x1EBD => 'e',
+        0x011C, 0x011E, 0x0120, 0x0122 => 'G',
+        0x011D, 0x011F, 0x0121, 0x0123 => 'g',
+        0x0124, 0x0126 => 'H',
+        0x0125, 0x0127 => 'h',
+        0x0128, 0x012A, 0x012C, 0x012E, 0x0130 => 'I',
+        0x0129, 0x012B, 0x012D, 0x012F, 0x0131 => 'i',
+        0x0134 => 'J',
+        0x0135 => 'j',
+        0x0136 => 'K',
+        0x0137 => 'k',
+        0x0139, 0x013B, 0x013D, 0x013F, 0x0141 => 'L',
+        0x013A, 0x013C, 0x013E, 0x0140, 0x0142 => 'l',
+        0x0143, 0x0145, 0x0147 => 'N',
+        0x0144, 0x0146, 0x0148 => 'n',
+        0x014C, 0x014E => 'O',
+        0x0150 => 0xD6, // Ő as Ö
+        0x014D, 0x014F => 'o',
+        0x0151 => 0xF6, // ő as ö
+        0x0154, 0x0156, 0x0158 => 'R',
+        0x0155, 0x0157, 0x0159 => 'r',
+        0x015A, 0x015C, 0x015E, 0x0218 => 'S',
+        0x015B, 0x015D, 0x015F, 0x0219 => 's',
+        0x0162, 0x0164, 0x0166, 0x021A => 'T',
+        0x0163, 0x0165, 0x0167, 0x021B => 't',
+        0x0168, 0x016A, 0x016C, 0x016E, 0x0172 => 'U',
+        0x0170 => 0xDC, // Ű as Ü
+        0x0169, 0x016B, 0x016D, 0x016F, 0x0173 => 'u',
+        0x0171 => 0xFC, // ű as ü
+        0x0174 => 'W',
+        0x0175 => 'w',
+        0x0176 => 'Y',
+        0x0177 => 'y',
+        0x0179, 0x017B => 'Z',
+        0x017A, 0x017C => 'z',
+        else => '?',
+    };
+}
+
+/// The WinAnsi byte for the single code point at `*pos`.
+fn decodeWinAnsi(text: []const u8, pos: *usize) u8 {
+    const i = pos.*;
     const b0 = text[i];
 
     // ASCII: 1-byte sequence, pass through directly
@@ -141,7 +294,7 @@ pub fn utf8ToWinAnsi(text: []const u8, pos: *usize) u8 {
         // U+00A0..U+00FF map 1:1 to WinAnsiEncoding byte values
         if (cp >= 0x00A0 and cp <= 0x00FF) return @intCast(cp);
         // U+0080..U+009F: Windows-1252 specials (€, smart quotes, etc.)
-        return win1252FromCodepoint(cp);
+        return win1252FromCodepoint(cp) orelse nearestWinAnsi(cp);
     }
 
     // 3-byte sequence: 1110xxxx 10xxxxxx 10xxxxxx → U+0800..U+FFFF
@@ -151,7 +304,7 @@ pub fn utf8ToWinAnsi(text: []const u8, pos: *usize) u8 {
             (text[i + 2] & 0x3F);
         pos.* = i + 3;
         // Common Windows-1252 code points in the BMP (€, smart quotes, etc.)
-        return win1252FromCodepoint(@intCast(@min(cp, 0xFFFF)));
+        return win1252FromCodepoint(@intCast(@min(cp, 0xFFFF))) orelse nearestWinAnsi(cp);
     }
 
     // 4-byte sequence: skip (no WinAnsi mapping for supplementary planes)
@@ -169,7 +322,7 @@ pub fn utf8ToWinAnsi(text: []const u8, pos: *usize) u8 {
 /// control characters in ISO 8859-1 but printable in Windows-1252) plus
 /// common BMP code points (€, smart quotes, em dash, etc.) to their
 /// WinAnsiEncoding byte positions.
-fn win1252FromCodepoint(cp: u16) u8 {
+fn win1252FromCodepoint(cp: u16) ?u8 {
     return switch (cp) {
         0x20AC => 0x80, // €
         0x201A => 0x82, // ‚
@@ -198,7 +351,7 @@ fn win1252FromCodepoint(cp: u16) u8 {
         0x0153 => 0x9C, // œ
         0x017E => 0x9E, // ž
         0x0178 => 0x9F, // Ÿ
-        else => '?',
+        else => null,
     };
 }
 
@@ -498,6 +651,10 @@ pub const Image = struct {
     format: ImageFormat,
     data: []const u8,
     object_id: u32 = 0,
+    /// Colour components per pixel in a JPEG: 1 grey, 3 colour, 4 CMYK.
+    jpeg_components: u8 = 3,
+    /// A CMYK JPEG written by Adobe software stores its inks inverted.
+    jpeg_inverted: bool = false,
     /// Optional 8-bit alpha plane (width x height bytes, 255 = opaque),
     /// written as the image's /SMask so it composites over what is beneath.
     alpha: ?[]const u8 = null,
@@ -1036,7 +1193,6 @@ pub const LinkAnnotation = struct {
     page: u32 = 0,
 };
 
-const MAX_ANNOTATIONS = 64;
 const MAX_CUSTOM_META = 4;
 
 /// A fillable AcroForm field: a box a reader types into, or a checkbox they
@@ -1115,13 +1271,16 @@ pub const PdfInfo = struct {
     }
 };
 
+pub const ResourceError = error{ TooManyFonts, TooManyOpacities, TooManyShadings };
+
 pub const PdfDocument = struct {
     allocator: std.mem.Allocator,
     page_size: PageSize,
 
     // Object tracking
     objects: std.ArrayListUnmanaged([]u8),
-    object_offsets: [MAX_OBJECTS]u32,
+    /// Byte offset of each object, indexed by object number.
+    object_offsets: std.ArrayListUnmanaged(u32),
     next_object_id: u32,
 
     // Fonts
@@ -1131,27 +1290,31 @@ pub const PdfDocument = struct {
     // Images
     images: [MAX_IMAGES]Image,
     image_count: u16,
-    image_id_overflow: [16]u8,
 
     // ExtGState entries — currently only /ca (non-stroke alpha) is tracked.
     // Each unique opacity value gets its own resource so callers can reference
     // it via "/Gn gs" in a content stream.
     extgstate_opacities: [MAX_EXTGSTATES]f32,
-    extgstate_count: u8,
+    extgstate_count: u16,
 
     // Axial shadings (type-2 gradients) — the Liquid Glass wash + panel sheens.
     // Each unique (colours + coords) tuple gets one resource, referenced via
     // "/Shn sh" in a content stream after a clip is set.
     shadings: [MAX_SHADINGS]Shading,
-    shading_count: u8,
+    shading_count: u16,
 
-    // Pages
+    // Pages: each one's content stream and its size.
     page_content_ids: [MAX_PAGES]u32,
+    page_sizes: [MAX_PAGES]PageSize,
     page_count: u16,
 
-    // Link annotations (clickable URLs)
-    annotations: [MAX_ANNOTATIONS]LinkAnnotation,
-    annotation_count: u8,
+    // A resource request past its bound, reported by `build`: the lookups that
+    // hand out resource names cannot return an error themselves.
+    resource_error: ?ResourceError = null,
+
+    // Link annotations (clickable URLs). The URLs are copies owned by
+    // `allocator`, freed in deinit.
+    annotations: std.ArrayListUnmanaged(LinkAnnotation) = .empty,
     // Page index that subsequent addLinkAnnotation calls attach to. Multi-page
     // renderers bump this as they move to each page; single-page callers leave
     // it at 0.
@@ -1176,21 +1339,19 @@ pub const PdfDocument = struct {
             .allocator = allocator,
             .page_size = PageSize.a4,
             .objects = .empty,
-            .object_offsets = @as([MAX_OBJECTS]u32, @splat(0)),
+            .object_offsets = .empty,
             .next_object_id = 1,
             .font_ids = undefined,
             .font_count = 0,
             .images = undefined,
             .image_count = 0,
-            .image_id_overflow = undefined,
             .extgstate_opacities = undefined,
             .extgstate_count = 0,
             .shadings = undefined,
             .shading_count = 0,
             .page_content_ids = undefined,
+            .page_sizes = undefined,
             .page_count = 0,
-            .annotations = undefined,
-            .annotation_count = 0,
             .current_annotation_page = 0,
             .encryption = null,
             .output = .empty,
@@ -1283,6 +1444,9 @@ pub const PdfDocument = struct {
             self.allocator.free(obj);
         }
         self.objects.deinit(self.allocator);
+        self.object_offsets.deinit(self.allocator);
+        for (self.annotations.items) |a| self.allocator.free(a.url);
+        self.annotations.deinit(self.allocator);
         for (self.form_fields.items) |f| self.freeFormFieldStrings(f);
         self.form_fields.deinit(self.allocator);
         self.output.deinit(self.allocator);
@@ -1294,6 +1458,8 @@ pub const PdfDocument = struct {
         self.allocator.free(f.tooltip);
     }
 
+    /// Size of the pages `addPage` adds from here on. Pages already added keep
+    /// theirs.
     pub fn setPageSize(self: *PdfDocument, size: PageSize) void {
         self.page_size = size;
     }
@@ -1310,7 +1476,10 @@ pub const PdfDocument = struct {
             }
         }
 
-        if (self.font_count >= MAX_FONTS) return 0;
+        if (self.font_count >= MAX_FONTS) {
+            self.resource_error = error.TooManyFonts;
+            return 0;
+        }
 
         self.font_ids[self.font_count] = font;
         const id = self.font_count;
@@ -1320,18 +1489,7 @@ pub const PdfDocument = struct {
 
     pub fn getFontId(self: *PdfDocument, font: Font) []const u8 {
         const idx = self.addFont(font);
-        // Return static string based on index
-        return switch (idx) {
-            0 => "F0",
-            1 => "F1",
-            2 => "F2",
-            3 => "F3",
-            4 => "F4",
-            5 => "F5",
-            6 => "F6",
-            7 => "F7",
-            else => "F0",
-        };
+        return font_names[idx];
     }
 
     // -------------------------------------------------------------------------
@@ -1345,28 +1503,12 @@ pub const PdfDocument = struct {
         const id = self.image_count;
         self.image_count += 1;
 
-        // Return a stable image ID string
-        if (id < image_id_table.len) return image_id_table[id];
-        // For ids beyond the table, use a formatted buffer stored in image_id_overflow
-        const s = std.fmt.bufPrint(&self.image_id_overflow, "Im{d}", .{id}) catch return "Im0";
-        return s;
+        return image_names[id];
     }
-
-    const image_id_table = [_][]const u8{
-        "Im0",  "Im1",  "Im2",  "Im3",  "Im4",  "Im5",  "Im6",  "Im7",
-        "Im8",  "Im9",  "Im10", "Im11", "Im12", "Im13", "Im14", "Im15",
-        "Im16", "Im17", "Im18", "Im19", "Im20", "Im21", "Im22", "Im23",
-        "Im24", "Im25", "Im26", "Im27", "Im28", "Im29", "Im30", "Im31",
-    };
 
     // -------------------------------------------------------------------------
     // ExtGState (graphics state — currently just alpha)
     // -------------------------------------------------------------------------
-
-    const extgstate_id_table = [_][]const u8{
-        "G0", "G1", "G2", "G3", "G4", "G5", "G6", "G7",
-        "G8", "G9", "G10", "G11", "G12", "G13", "G14", "G15",
-    };
 
     /// Register (or re-use) an ExtGState that sets non-stroke alpha to
     /// `opacity`. Returns a stable resource name (e.g. "G0") that content
@@ -1375,26 +1517,22 @@ pub const PdfDocument = struct {
     pub fn getOpacityExtGStateId(self: *PdfDocument, opacity: f32) []const u8 {
         for (0..self.extgstate_count) |i| {
             if (@abs(self.extgstate_opacities[i] - opacity) < 0.001) {
-                return extgstate_id_table[i];
+                return extgstate_names[i];
             }
         }
-        if (self.extgstate_count >= MAX_EXTGSTATES) return extgstate_id_table[0];
+        if (self.extgstate_count >= MAX_EXTGSTATES) {
+            self.resource_error = error.TooManyOpacities;
+            return extgstate_names[0];
+        }
         const idx = self.extgstate_count;
         self.extgstate_opacities[idx] = opacity;
         self.extgstate_count += 1;
-        return extgstate_id_table[idx];
+        return extgstate_names[idx];
     }
 
     // -------------------------------------------------------------------------
     // Axial Shadings (type-2 gradients — Liquid Glass wash + sheens)
     // -------------------------------------------------------------------------
-
-    const shading_id_table = [_][]const u8{
-        "Sh0",  "Sh1",  "Sh2",  "Sh3",  "Sh4",  "Sh5",  "Sh6",  "Sh7",
-        "Sh8",  "Sh9",  "Sh10", "Sh11", "Sh12", "Sh13", "Sh14", "Sh15",
-        "Sh16", "Sh17", "Sh18", "Sh19", "Sh20", "Sh21", "Sh22", "Sh23",
-        "Sh24", "Sh25", "Sh26", "Sh27", "Sh28", "Sh29", "Sh30", "Sh31",
-    };
 
     /// Register (or re-use) a two-colour axial gradient running from
     /// (x0,y0)=`c0` to (x1,y1)=`c1` in absolute user space, extended at both
@@ -1408,14 +1546,17 @@ pub const PdfDocument = struct {
                 @abs(s.x0 - x0) < 0.1 and @abs(s.y0 - y0) < 0.1 and
                 @abs(s.x1 - x1) < 0.1 and @abs(s.y1 - y1) < 0.1)
             {
-                return shading_id_table[i];
+                return shading_names[i];
             }
         }
-        if (self.shading_count >= MAX_SHADINGS) return shading_id_table[0];
+        if (self.shading_count >= MAX_SHADINGS) {
+            self.resource_error = error.TooManyShadings;
+            return shading_names[0];
+        }
         const idx = self.shading_count;
         self.shadings[idx] = .{ .c0 = c0, .c1 = c1, .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1 };
         self.shading_count += 1;
-        return shading_id_table[idx];
+        return shading_names[idx];
     }
 
     // -------------------------------------------------------------------------
@@ -1423,19 +1564,23 @@ pub const PdfDocument = struct {
     // -------------------------------------------------------------------------
 
     /// Add a clickable hyperlink annotation to the current page
-    /// Coordinates are in PDF points (0,0 = bottom-left of page)
+    /// Coordinates are in PDF points (0,0 = bottom-left of page). The URL is
+    /// copied. One that runs code or opens a local file (see `isSafeLinkUrl`)
+    /// is `error.UnsafeLinkUrl`.
     pub fn addLinkAnnotation(self: *PdfDocument, x1: f32, y1: f32, x2: f32, y2: f32, url: []const u8) !void {
-        if (self.annotation_count >= MAX_ANNOTATIONS) return error.TooManyAnnotations;
+        if (!isSafeLinkUrl(url)) return error.UnsafeLinkUrl;
+        if (self.annotations.items.len >= MAX_ANNOTATIONS) return error.TooManyAnnotations;
 
-        self.annotations[self.annotation_count] = .{
+        const owned_url = try encodeUri(self.allocator, url);
+        errdefer self.allocator.free(owned_url);
+        try self.annotations.append(self.allocator, .{
             .x1 = x1,
             .y1 = y1,
             .x2 = x2,
             .y2 = y2,
-            .url = url,
+            .url = owned_url,
             .page = self.current_annotation_page,
-        };
-        self.annotation_count += 1;
+        });
     }
 
     /// Set the page index that subsequent `addLinkAnnotation` calls attach to.
@@ -1508,13 +1653,15 @@ pub const PdfDocument = struct {
 
         // Track page content (will be assigned object ID during build)
         self.page_content_ids[self.page_count] = @intCast(self.objects.items.len - 1);
+        self.page_sizes[self.page_count] = self.page_size;
         self.page_count += 1;
     }
 
-    /// Add a page with custom dimensions (width, height in points)
-    /// Use this for landscape pages or non-standard sizes
+    /// Add a page with its own dimensions (width, height in points), whatever
+    /// size the other pages have. The size must be positive and at most 14,400
+    /// points a side, the largest a PDF viewer has to accept.
     pub fn addPageWithSize(self: *PdfDocument, content: *ContentStream, width: f32, height: f32) !void {
-        // Temporarily set page size for this page
+        if (!(width > 0 and width <= MAX_PAGE_SIDE and height > 0 and height <= MAX_PAGE_SIDE)) return error.InvalidPageSize;
         const old_size = self.page_size;
         self.page_size = PageSize{ .width = width, .height = height };
         defer self.page_size = old_size;
@@ -1527,7 +1674,11 @@ pub const PdfDocument = struct {
     // -------------------------------------------------------------------------
 
     pub fn build(self: *PdfDocument) ![]const u8 {
+        if (self.resource_error) |err| return err;
+        // A PDF without a page opens in no viewer.
+        if (self.page_count == 0) return error.NoPages;
         self.output.clearRetainingCapacity();
+        self.object_offsets.clearRetainingCapacity();
 
         // PDF Header
         try self.output.appendSlice(self.allocator, "%PDF-1.4\n");
@@ -1753,7 +1904,7 @@ pub const PdfDocument = struct {
 
         // Form objects follow the link annotations: the two /DR fonts (/Helv,
         // /ZaDb), then for each field its widget and appearance stream(s).
-        const first_form_obj = first_annot_obj + self.annotation_count;
+        const first_form_obj = first_annot_obj + @as(u32, @intCast(self.annotations.items.len));
         const widget_ids = try self.allocator.alloc(u32, self.form_fields.items.len);
         defer self.allocator.free(widget_ids);
         var form_obj_end: u32 = first_form_obj;
@@ -1762,6 +1913,27 @@ pub const PdfDocument = struct {
             for (self.form_fields.items, 0..) |f, k| {
                 widget_ids[k] = form_obj_end;
                 form_obj_end += formFieldObjectCount(f.kind);
+            }
+        }
+
+        // Links grouped by page: `link_order` lists the annotations page by
+        // page, and page i's are link_order[link_start[i]..link_start[i + 1]].
+        const link_start = try self.allocator.alloc(u32, @as(usize, self.page_count) + 1);
+        defer self.allocator.free(link_start);
+        const link_order = try self.allocator.alloc(u32, self.annotations.items.len);
+        defer self.allocator.free(link_order);
+        {
+            @memset(link_start, 0);
+            for (self.annotations.items) |a| {
+                if (a.page >= self.page_count) return error.AnnotationPageOutOfRange;
+                link_start[a.page + 1] += 1;
+            }
+            for (1..link_start.len) |i| link_start[i] += link_start[i - 1];
+            const next = try self.allocator.dupe(u32, link_start);
+            defer self.allocator.free(next);
+            for (self.annotations.items, 0..) |a, k| {
+                link_order[next[a.page]] = @intCast(k);
+                next[a.page] += 1;
             }
         }
 
@@ -1795,14 +1967,13 @@ pub const PdfDocument = struct {
             defer annots_str.deinit(self.allocator);
             {
                 var opened = false;
-                for (0..self.annotation_count) |a| {
-                    if (self.annotations[a].page != i) continue;
+                for (link_order[link_start[i]..link_start[i + 1]]) |a| {
                     if (!opened) {
                         try annots_str.appendSlice(self.allocator, " /Annots [ ");
                         opened = true;
                     }
                     var abuf: [32]u8 = undefined;
-                    const alen = std.fmt.bufPrint(&abuf, "{d} 0 R ", .{first_annot_obj + @as(u32, @intCast(a))}) catch continue;
+                    const alen = std.fmt.bufPrint(&abuf, "{d} 0 R ", .{first_annot_obj + a}) catch return error.BufferTooSmall;
                     try annots_str.appendSlice(self.allocator, alen);
                 }
                 for (self.form_fields.items, 0..) |f, k| {
@@ -1820,8 +1991,8 @@ pub const PdfDocument = struct {
             // Page object (with optional annotations). Allocated, because the
             // resources and /Annots lists grow with the images and fields.
             const page_str = try std.fmt.allocPrint(self.allocator, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {d:.3} {d:.3}] /Contents {d} 0 R /Resources {s}{s} >>", .{
-                self.page_size.width,
-                self.page_size.height,
+                self.page_sizes[i].width,
+                self.page_sizes[i].height,
                 content_obj_id,
                 resources.items,
                 annots_str.items,
@@ -1835,8 +2006,7 @@ pub const PdfDocument = struct {
         }
 
         // Write annotation objects (clickable hyperlinks)
-        for (0..self.annotation_count) |i| {
-            const annot = &self.annotations[i];
+        for (self.annotations.items, 0..) |*annot, i| {
             try self.writeAnnotationObject(first_annot_obj + @as(u32, @intCast(i)), annot);
         }
 
@@ -1859,45 +2029,44 @@ pub const PdfDocument = struct {
 
             if (pdfinfo.title) |v| {
                 try info_buf.appendSlice(self.allocator, "/Title ");
-                try self.appendEncryptableString(&info_buf, v);
+                try self.appendInfoString(&info_buf, v);
                 try info_buf.append(self.allocator, ' ');
             }
             if (pdfinfo.author) |v| {
                 try info_buf.appendSlice(self.allocator, "/Author ");
-                try self.appendEncryptableString(&info_buf, v);
+                try self.appendInfoString(&info_buf, v);
                 try info_buf.append(self.allocator, ' ');
             }
             if (pdfinfo.subject) |v| {
                 try info_buf.appendSlice(self.allocator, "/Subject ");
-                try self.appendEncryptableString(&info_buf, v);
+                try self.appendInfoString(&info_buf, v);
                 try info_buf.append(self.allocator, ' ');
             }
             if (pdfinfo.keywords) |v| {
                 try info_buf.appendSlice(self.allocator, "/Keywords ");
-                try self.appendEncryptableString(&info_buf, v);
+                try self.appendInfoString(&info_buf, v);
                 try info_buf.append(self.allocator, ' ');
             }
             if (pdfinfo.creator) |v| {
                 try info_buf.appendSlice(self.allocator, "/Creator ");
-                try self.appendEncryptableString(&info_buf, v);
+                try self.appendInfoString(&info_buf, v);
                 try info_buf.append(self.allocator, ' ');
             }
             if (pdfinfo.producer) |v| {
                 try info_buf.appendSlice(self.allocator, "/Producer ");
-                try self.appendEncryptableString(&info_buf, v);
+                try self.appendInfoString(&info_buf, v);
                 try info_buf.append(self.allocator, ' ');
             }
             if (pdfinfo.creation_date) |v| {
                 try info_buf.appendSlice(self.allocator, "/CreationDate ");
-                try self.appendEncryptableString(&info_buf, v);
+                try self.appendInfoString(&info_buf, v);
                 try info_buf.append(self.allocator, ' ');
             }
             // Custom keys (non-standard but extractable)
             for (0..pdfinfo.custom_count) |ci| {
-                try info_buf.appendSlice(self.allocator, "/");
-                try info_buf.appendSlice(self.allocator, pdfinfo.custom_keys[ci].key);
+                try appendPdfName(&info_buf, self.allocator, pdfinfo.custom_keys[ci].key);
                 try info_buf.append(self.allocator, ' ');
-                try self.appendEncryptableString(&info_buf, pdfinfo.custom_keys[ci].value);
+                try self.appendInfoString(&info_buf, pdfinfo.custom_keys[ci].value);
                 try info_buf.append(self.allocator, ' ');
             }
             try info_buf.appendSlice(self.allocator, ">>");
@@ -1923,8 +2092,12 @@ pub const PdfDocument = struct {
         try self.output.appendSlice(self.allocator, "0000000000 65535 f \n");
 
         for (1..self.next_object_id) |i| {
+            // Every number below next_object_id was written; a zero offset
+            // would send a reader to the file header.
+            const offset = if (i < self.object_offsets.items.len) self.object_offsets.items[i] else 0;
+            if (offset == 0) return error.ObjectNotWritten;
             var buf: [32]u8 = undefined;
-            const len = std.fmt.bufPrint(&buf, "{d:0>10} 00000 n \n", .{self.object_offsets[i]}) catch continue;
+            const len = std.fmt.bufPrint(&buf, "{d:0>10} 00000 n \n", .{offset}) catch return error.BufferTooSmall;
             try self.output.appendSlice(self.allocator, len);
         }
 
@@ -2048,10 +2221,15 @@ pub const PdfDocument = struct {
         try self.output.appendSlice(self.allocator, "\nendstream\nendobj\n");
     }
 
-    /// Record where object `obj_id` starts. Refuses ids past the offset table.
+    /// Record where object `obj_id` starts. Refuses ids past MAX_OBJECTS and a
+    /// file too long for a 32-bit offset.
     fn markObject(self: *PdfDocument, obj_id: u32) !void {
         if (obj_id >= MAX_OBJECTS) return error.TooManyObjects;
-        self.object_offsets[obj_id] = @intCast(self.output.items.len);
+        const offset = std.math.cast(u32, self.output.items.len) orelse return error.DocumentTooLarge;
+        if (obj_id >= self.object_offsets.items.len) {
+            try self.object_offsets.appendNTimes(self.allocator, 0, obj_id + 1 - self.object_offsets.items.len);
+        }
+        self.object_offsets.items[obj_id] = offset;
     }
 
     /// The soft mask for an image with an alpha plane: a DeviceGray image of
@@ -2090,7 +2268,13 @@ pub const PdfDocument = struct {
 
         // Image dictionary
         const color_space: []const u8 = switch (image.format) {
-            .jpeg, .png_rgb, .raw_rgb => "/DeviceRGB",
+            .jpeg => switch (image.jpeg_components) {
+                1 => "/DeviceGray",
+                3 => "/DeviceRGB",
+                4 => if (image.jpeg_inverted) "/DeviceCMYK /Decode [1 0 1 0 1 0 1 0]" else "/DeviceCMYK",
+                else => return error.InvalidImage,
+            },
+            .png_rgb, .raw_rgb => "/DeviceRGB",
             .png_rgba, .raw_rgba => "/DeviceRGB", // Alpha handled separately
         };
 
@@ -2323,6 +2507,17 @@ pub const PdfDocument = struct {
         try self.output.appendSlice(self.allocator, "\nendstream\nendobj\n");
     }
 
+    /// Append an /Info value: ASCII as a literal string, other valid UTF-8 as
+    /// UTF-16BE, so a title like "Sánchez" reads back as written. Bytes that
+    /// are not UTF-8 are written as they are.
+    fn appendInfoString(self: *PdfDocument, buf: *std.ArrayListUnmanaged(u8), value: []const u8) !void {
+        const ascii = for (value) |c| {
+            if (c >= 0x80) break false;
+        } else true;
+        if (ascii or !std.unicode.utf8ValidateSlice(value)) return self.appendEncryptableString(buf, value);
+        return self.appendTextString(buf, value);
+    }
+
     /// Append a PDF text string (/T, /TU, /V, /DV): ASCII as itself (ASCII is
     /// PDFDocEncoding), anything else as UTF-16BE behind a FE FF byte-order
     /// mark. `utf8` is valid UTF-8; addFormField refuses anything else.
@@ -2541,9 +2736,61 @@ fn appendPdfString(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocato
             '(' => try buf.appendSlice(allocator, "\\("),
             ')' => try buf.appendSlice(allocator, "\\)"),
             '\\' => try buf.appendSlice(allocator, "\\\\"),
+            // A reader turns a bare CR in a literal string into LF.
+            '\r' => try buf.appendSlice(allocator, "\\r"),
             else => try buf.append(allocator, c),
         }
     }
+}
+
+/// Append `/name`, writing every byte that would end the name or start
+/// something else as `#xx` (PDF 32000-1:2008, 7.3.5).
+fn appendPdfName(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, name: []const u8) !void {
+    try buf.append(allocator, '/');
+    for (name) |c| {
+        const plain = c > ' ' and c < 0x7F and std.mem.indexOfScalar(u8, "()<>[]{}/%#", c) == null;
+        if (plain) {
+            try buf.append(allocator, c);
+        } else {
+            const hex = "0123456789ABCDEF";
+            try buf.appendSlice(allocator, &.{ '#', hex[c >> 4], hex[c & 0x0F] });
+        }
+    }
+}
+
+/// Whether a URL may become a clickable link: false for the schemes that run
+/// code or open local files (`javascript:`, `vbscript:`, `data:`, `file:`),
+/// read the way a browser reads them, skipping control characters and the
+/// spaces around the URL.
+pub fn isSafeLinkUrl(url: []const u8) bool {
+    for ([_][]const u8{ "javascript:", "vbscript:", "data:", "file:" }) |scheme| {
+        var matched: usize = 0;
+        for (url) |c| {
+            if (c < 0x20 or c == 0x7F or (c == ' ' and matched == 0)) continue;
+            if (std.ascii.toLower(c) != scheme[matched]) break;
+            matched += 1;
+            if (matched == scheme.len) return false;
+        }
+    }
+    return true;
+}
+
+/// A copy of `url` as a PDF /URI, which is 7-bit ASCII (PDF 32000-1:2008,
+/// 12.6.4.7): non-ASCII bytes percent-encoded, control characters and the
+/// spaces around it left out.
+fn encodeUri(allocator: std.mem.Allocator, url: []const u8) ![]u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(allocator);
+    for (std.mem.trim(u8, url, " \t\r\n")) |c| {
+        if (c < 0x20 or c == 0x7F) continue;
+        if (c < 0x80) {
+            try out.append(allocator, c);
+        } else {
+            const hex = "0123456789ABCDEF";
+            try out.appendSlice(allocator, &.{ '%', hex[c >> 4], hex[c & 0x0F] });
+        }
+    }
+    return out.toOwnedSlice(allocator);
 }
 
 // =============================================================================

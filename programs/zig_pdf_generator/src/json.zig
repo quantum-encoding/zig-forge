@@ -35,6 +35,7 @@
 //! ```
 
 const std = @import("std");
+const jv = @import("jv.zig");
 const invoice = @import("invoice.zig");
 const crypto_receipt = @import("crypto_receipt.zig");
 const types = @import("types.zig");
@@ -295,10 +296,10 @@ fn parseInvoiceFromValue(allocator: std.mem.Allocator, root: std.json.Value) !in
     data.owner_password = try dupeJsonString(allocator, obj, "owner_password") orelse try allocator.dupe(u8, "");
 
     // Parse numeric fields
-    data.subtotal = getJsonFloat(obj, "subtotal") orelse 0;
+    data.subtotal = getJsonAmount(obj, "subtotal") orelse 0;
     data.tax_rate = getJsonFloat(obj, "tax_rate") orelse 0.21;
-    data.tax_amount = getJsonFloat(obj, "tax_amount") orelse 0;
-    data.total = getJsonFloat(obj, "total") orelse 0;
+    data.tax_amount = getJsonAmount(obj, "tax_amount") orelse 0;
+    data.total = getJsonAmount(obj, "total") orelse 0;
 
     // VAT/tax toggle. Explicit "show_tax" (alias "show_vat") always wins.
     // When omitted, default by document type: receipts suppress tax (a new,
@@ -358,7 +359,7 @@ fn parseInvoiceFromValue(allocator: std.mem.Allocator, root: std.json.Value) !in
 
     // IRPF retention (Spanish freelancer invoices)
     data.irpf_rate = getJsonFloat(obj, "irpf_rate") orelse 0;
-    data.irpf_amount = getJsonFloat(obj, "irpf_amount") orelse 0;
+    data.irpf_amount = getJsonAmount(obj, "irpf_amount") orelse 0;
 
     // Parse QR code mode
     if (getJsonString(obj, "qr_mode")) |mode| {
@@ -390,7 +391,7 @@ fn parseInvoiceFromValue(allocator: std.mem.Allocator, root: std.json.Value) !in
     data.crypto_wallet = try dupeJsonString(allocator, obj, "crypto_wallet");
     data.crypto_sender_wallet = try dupeJsonString(allocator, obj, "crypto_sender_wallet");
     data.crypto_custom_symbol = try dupeJsonString(allocator, obj, "crypto_custom_symbol");
-    data.crypto_amount = getJsonFloat(obj, "crypto_amount");
+    data.crypto_amount = getJsonAmount(obj, "crypto_amount");
 
     // Parse nested crypto payment block
     if (obj.get("crypto_payment")) |cp_val| {
@@ -498,14 +499,14 @@ fn parseInvoiceFromValue(allocator: std.mem.Allocator, root: std.json.Value) !in
                 items[i] = .{ .description = "", .quantity = 0, .unit_price = 0, .total = 0 };
                 if (item_val == .object) {
                     const item_obj = item_val.object;
-                    const quantity = getJsonFloat(item_obj, "quantity") orelse 0;
-                    const unit_price = getJsonFloat(item_obj, "unit_price") orelse 0;
-                    const discount = getJsonFloat(item_obj, "discount") orelse 0;
+                    const quantity = getJsonAmount(item_obj, "quantity") orelse 0;
+                    const unit_price = getJsonAmount(item_obj, "unit_price") orelse 0;
+                    const discount = getJsonAmount(item_obj, "discount") orelse 0;
                     items[i] = invoice.LineItem{
                         .description = try dupeJsonString(allocator, item_obj, "description") orelse "",
                         .quantity = quantity,
                         .unit_price = unit_price,
-                        .total = getJsonFloat(item_obj, "total") orelse invoice.lineTotal(quantity, unit_price, discount),
+                        .total = getJsonAmount(item_obj, "total") orelse invoice.lineTotal(quantity, unit_price, discount),
                         .unit = try dupeJsonString(allocator, item_obj, "unit") orelse "",
                         .discount = discount,
                         .tax_rate = getJsonFloat(item_obj, "tax_rate"),
@@ -527,7 +528,7 @@ fn parseInvoiceFromValue(allocator: std.mem.Allocator, root: std.json.Value) !in
                 const label = if (has_obj) try dupeJsonString(allocator, av.object, "label") else null;
                 adjs[i] = .{
                     .label = label orelse try allocator.dupe(u8, ""),
-                    .amount = if (has_obj) getJsonFloat(av.object, "amount") orelse 0 else 0,
+                    .amount = if (has_obj) getJsonAmount(av.object, "amount") orelse 0 else 0,
                 };
             }
             data.adjustments = adjs;
@@ -542,7 +543,7 @@ fn parseInvoiceFromValue(allocator: std.mem.Allocator, root: std.json.Value) !in
     data.due_date_label = try dupeJsonString(allocator, obj, "due_date_label");
     data.subject = try dupeJsonString(allocator, obj, "subject") orelse try allocator.dupe(u8, "");
 
-    data.amount_paid = getJsonFloat(obj, "amount_paid");
+    data.amount_paid = getJsonAmount(obj, "amount_paid");
     data.payment_date = try dupeJsonString(allocator, obj, "payment_date") orelse try allocator.dupe(u8, "");
     data.payment_method = try dupeJsonString(allocator, obj, "payment_method") orelse try allocator.dupe(u8, "");
     data.paid_stamp = getJsonBool(obj, "paid_stamp");
@@ -618,10 +619,10 @@ fn deriveTotals(data: *invoice.InvoiceData, obj: std.json.ObjectMap) !void {
         if (b.len == 1) rate = b.buf[0].rate_given;
     }
     const derived = invoice.computeTotals(data.items, data.adjustments, rate, data.show_tax, data.irpf_amount);
-    if (obj.get("subtotal") == null) data.subtotal = derived.subtotal;
+    if (getJsonAmount(obj, "subtotal") == null) data.subtotal = derived.subtotal;
     const base = data.subtotal + derived.adjustments;
-    if (obj.get("tax_amount") == null) data.tax_amount = if (data.show_tax) invoice.roundCents(base * rate) else 0;
-    if (obj.get("total") == null) {
+    if (getJsonAmount(obj, "tax_amount") == null) data.tax_amount = if (data.show_tax) invoice.roundCents(base * rate) else 0;
+    if (getJsonAmount(obj, "total") == null) {
         const tax = if (data.show_tax) data.tax_amount else 0;
         data.total = invoice.roundCents(base + tax - @abs(data.irpf_amount));
     }
@@ -631,11 +632,11 @@ fn deriveTotals(data: *invoice.InvoiceData, obj: std.json.ObjectMap) !void {
 /// subtotal nor tax_amount supplied, the total is the whole-cent sum.
 fn deriveMixedRateTotals(data: *invoice.InvoiceData, obj: std.json.ObjectMap) !void {
     const derived = try invoice.computeTotalsByRate(data.items, data.adjustments, data.tax_rate, data.show_tax, data.irpf_amount);
-    const own_subtotal = obj.get("subtotal") != null;
-    const own_tax = obj.get("tax_amount") != null;
+    const own_subtotal = getJsonAmount(obj, "subtotal") != null;
+    const own_tax = getJsonAmount(obj, "tax_amount") != null;
     if (!own_subtotal) data.subtotal = derived.subtotal;
     if (!own_tax) data.tax_amount = derived.tax;
-    if (obj.get("total") == null) {
+    if (getJsonAmount(obj, "total") == null) {
         const tax = if (data.show_tax) data.tax_amount else 0;
         data.total = if (own_subtotal or own_tax)
             invoice.roundCents(data.subtotal + derived.adjustments + tax - @abs(data.irpf_amount))
@@ -672,6 +673,12 @@ fn getJsonFloat(obj: std.json.ObjectMap, key: []const u8) ?f64 {
         }
     }
     return null;
+}
+
+/// As getJsonFloat, for amounts and quantities: form builders often send them
+/// as strings, and "12.50" is that amount, not a missing one.
+fn getJsonAmount(obj: std.json.ObjectMap, key: []const u8) ?f64 {
+    return jv.number(obj.get(key) orelse return null) catch null;
 }
 
 /// Duplicate a JSON string value (allocates memory)

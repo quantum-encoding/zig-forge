@@ -410,6 +410,8 @@ Fire doors: {~~No 5~>No 7~~}. The cupboard is kept free ~~free~~ from storage.
 
 Converts a Word document to MDX with auto-extracted title from the first `# Heading`, blank lines between paragraphs, and properly rendered lists: an item in a numbered list comes back as `1.`, `2.`… with its real number (read from `word/numbering.xml`: a list's start value, numbering that carries on past a paragraph between items, a sub-list restarting under each new item), a bulleted item as `-`. Struck-through runs come back as `~~text~~` and highlighted runs as `==text==`; spaces at either end of a run are written outside its marks. With `--marks` (`MdxOptions.marks`), runs in the redline look come back as `{--…--}` / `{++…++}` and any other colour, shading or underline as `[text]{color=#… bg=#… underline}`, so Markdown → DOCX → Markdown keeps them. That output is Markdown for zig_docx and zig_pdf_generator, not valid MDX: `{` opens a JSX expression.
 
+Text that Word keeps outside the plain run of paragraphs comes across too. A text box follows the paragraph it is anchored in. A footnote or endnote prints `[1]` where it is referred to and `[1] its text` at the end. A numbered heading keeps its number, and an item labelled `(a)` or `2.1` is written `- (a) …`. A table inside a cell becomes that cell's text; a merged cell leaves the other columns it spans empty, so later cells stay under their headings. Tracked deletions and the old place of moved text are left out. Not read: headers and footers, comments, charts.
+
 ```bash
 # Basic
 zig-docx post.docx -o post.mdx

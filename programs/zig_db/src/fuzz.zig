@@ -10,7 +10,7 @@
 //!
 //! The store is reached through an adapter type `T` (see `ToyTarget` for the shape):
 //! `open/deinit/begin/put/delete/get/commit/abort/scanTxn/scanCommitted/fellBack`, plus
-//! optionally `Reader`, `openReader/readerGet/readerScan/closeReader` and `scanRange`.
+//! optionally `compact`, `Reader`, `openReader/readerGet/readerScan/closeReader` and `scanRange`.
 
 const std = @import("std");
 const Storage = @import("storage.zig").Storage;
@@ -57,6 +57,7 @@ pub const Stats = struct {
     flips_fell_back: u64 = 0,
     reopens: u64 = 0,
     reader_checks: u64 = 0,
+    compactions: u64 = 0,
     /// Must stay 0. Counted, not just asserted, so the report says it.
     data_loss: u64 = 0,
     undetected_corruption: u64 = 0,
@@ -79,6 +80,7 @@ pub const Stats = struct {
         self.flips_fell_back += o.flips_fell_back;
         self.reopens += o.reopens;
         self.reader_checks += o.reader_checks;
+        self.compactions += o.compactions;
         self.data_loss += o.data_loss;
         self.undetected_corruption += o.undetected_corruption;
     }
@@ -131,6 +133,7 @@ pub const Collector = struct {
 pub fn Fuzzer(comptime T: type) type {
     const has_readers = @hasDecl(T, "Reader");
     const has_range = @hasDecl(T, "scanRange");
+    const has_compact = @hasDecl(T, "compact");
 
     return struct {
         const Self = @This();
@@ -320,6 +323,7 @@ pub fn Fuzzer(comptime T: type) type {
             if (r < 915) return self.doAbort();
             if (r < 945) return self.doReader();
             if (r < 945 + self.cfg.reopen_permille) return self.doReopen();
+            if (r >= 990) return self.doCompact();
         }
 
         fn doPut(self: *Self) !void {
@@ -400,6 +404,24 @@ pub fn Fuzzer(comptime T: type) type {
             if (wrote) self.prev = self.last;
             self.last = pending;
             self.stats.commits += 1;
+        }
+
+        fn doCompact(self: *Self) !void {
+            if (!has_compact or self.in_txn) return;
+            if (self.cfg.simulated and self.chance(2 * self.cfg.crash_permille)) {
+                self.dev.?.armPowerLoss(1 + self.rand().uintLessThan(u64, 40));
+            }
+            const wrote = self.target.?.compact() catch |e| return self.onError(e, false);
+            if (self.dev) |d| d.disarm();
+            // Its last commit and the one before hold the same data.
+            if (wrote) self.prev = self.last;
+            self.stats.compactions += 1;
+            // Losing power while truncating is no error: the commit was already durable.
+            if (self.dev) |d| if (d.dead) {
+                try self.crashAndRecover(null);
+                return error.Crashed;
+            };
+            try self.verifyCommitted(&.{ self.last, null, null });
         }
 
         fn doAbort(self: *Self) !void {

@@ -604,6 +604,9 @@ test "markdown links render as clickable link annotations" {
 // Pull the canonical-sample regression tests into the `zig build test` graph.
 test {
     _ = @import("sample_tests.zig");
+    _ = @import("document_model_tests.zig");
+    _ = @import("markdown_layout_tests.zig");
+    _ = @import("jv.zig");
     _ = @import("pdf_extract.zig");
     _ = @import("pdf_form_tests.zig");
     _ = @import("order_email.zig");

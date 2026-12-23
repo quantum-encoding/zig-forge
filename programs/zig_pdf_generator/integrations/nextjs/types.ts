@@ -210,6 +210,8 @@ export type PresentationElement =
   | ImageElement;
 
 export interface PresentationPage {
+  /** This page's own size; the template's `page_size` when absent. */
+  page_size?: Partial<PageSize>;
   background_color?: string;
   elements: PresentationElement[];
 }

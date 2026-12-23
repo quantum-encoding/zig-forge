@@ -60,6 +60,8 @@ pub fn generateMdx(allocator: std.mem.Allocator, doc: *const docx.Document, opti
 
     // Auto-extract title from first heading if not provided
     var auto_title: []const u8 = options.title;
+    var found_title: ?[]u8 = null;
+    defer if (found_title) |t| allocator.free(t);
     if (auto_title.len == 0) {
         for (doc.elements) |elem| {
             switch (elem) {
@@ -73,7 +75,8 @@ pub fn generateMdx(allocator: std.mem.Allocator, doc: *const docx.Document, opti
                                 title_buf.appendSlice(allocator, run.text) catch break;
                             }
                             if (title_buf.items.len > 0) {
-                                auto_title = title_buf.toOwnedSlice(allocator) catch break;
+                                found_title = title_buf.toOwnedSlice(allocator) catch break;
+                                auto_title = found_title.?;
                             }
                         }
                         break;
@@ -87,19 +90,19 @@ pub fn generateMdx(allocator: std.mem.Allocator, doc: *const docx.Document, opti
     // Frontmatter
     try w.print("---\n", .{});
     if (auto_title.len > 0) {
-        try w.print("title: \"{s}\"\n", .{auto_title});
+        try writeYamlField(w, "title", auto_title);
     }
     if (options.description.len > 0) {
-        try w.print("description: \"{s}\"\n", .{options.description});
+        try writeYamlField(w, "description", options.description);
     }
     if (options.author.len > 0) {
-        try w.print("author: \"{s}\"\n", .{options.author});
+        try writeYamlField(w, "author", options.author);
     }
     if (options.date.len > 0) {
-        try w.print("date: \"{s}\"\n", .{options.date});
+        try writeYamlField(w, "date", options.date);
     }
     if (options.slug.len > 0) {
-        try w.print("slug: \"{s}\"\n", .{options.slug});
+        try writeYamlField(w, "slug", options.slug);
     }
     try w.print("---\n\n", .{});
 
@@ -122,7 +125,7 @@ pub fn generateMdx(allocator: std.mem.Allocator, doc: *const docx.Document, opti
             .table => |t| {
                 prev_was_empty = false;
                 try w.print("\n", .{});
-                try writeTable(allocator, w, &t, options.marks);
+                try writeTable(allocator, w, &t, doc, &image_counter, &image_refs, options);
                 try w.print("\n", .{});
             },
         }
@@ -133,6 +136,19 @@ pub fn generateMdx(allocator: std.mem.Allocator, doc: *const docx.Document, opti
         .images = try image_refs.toOwnedSlice(allocator),
         .allocator = allocator,
     };
+}
+
+/// `key: "value"` as a YAML double-quoted scalar: a quote or backslash in the
+/// value cannot end it, and a line break becomes a space.
+fn writeYamlField(w: anytype, key: []const u8, value: []const u8) !void {
+    try w.print("{s}: \"", .{key});
+    for (value) |c| switch (c) {
+        '"' => try w.writeAll("\\\""),
+        '\\' => try w.writeAll("\\\\"),
+        '\n', '\r', '\t' => try w.writeAll(" "),
+        else => try w.writeAll(&.{c}),
+    };
+    try w.writeAll("\"\n");
 }
 
 fn writeParagraph(
@@ -163,7 +179,10 @@ fn writeParagraph(
         while (indent < p.numbering_level) : (indent += 1) {
             try w.print("  ", .{});
         }
-        if (p.list_number) |n| {
+        if (p.list_label) |label| {
+            // Markdown numbers items 1, 2, 3; any other label is text.
+            try w.print("- {s} ", .{label});
+        } else if (p.list_number) |n| {
             try w.print("{d}. ", .{n});
         } else {
             try w.print("- ", .{});
@@ -492,55 +511,89 @@ fn writeInlineBulletList(
     }
 }
 
-fn writeTable(allocator: std.mem.Allocator, w: anytype, table: *const docx.Table, marks: bool) !void {
+/// Columns a row takes on the page: a merged cell counts for all it spans.
+fn rowColumns(row: *const docx.TableRow) usize {
+    var n: usize = 0;
+    for (row.cells) |cell| n += @max(1, cell.col_span);
+    return n;
+}
+
+/// A pipe table. A merged cell writes its text once and leaves the other
+/// columns it spans empty, so every later cell stays under its own heading;
+/// the header row is as wide as the widest row.
+fn writeTable(
+    allocator: std.mem.Allocator,
+    w: anytype,
+    table: *const docx.Table,
+    doc: *const docx.Document,
+    image_counter: *u16,
+    image_refs: *std.ArrayListUnmanaged(ImageRef),
+    options: MdxOptions,
+) !void {
     if (table.rows.len == 0) return;
+    var columns: usize = 0;
+    for (table.rows) |*row| columns = @max(columns, rowColumns(row));
 
-    // Write header row (first row)
-    const header = &table.rows[0];
-    try w.print("|", .{});
-    for (header.cells) |cell| {
-        try w.print(" ", .{});
-        try writeCellText(allocator, w, &cell, marks);
-        try w.print(" |", .{});
-    }
-    try w.print("\n", .{});
-
-    // Separator row
-    try w.print("|", .{});
-    for (header.cells) |_| {
-        try w.print("---|", .{});
-    }
-    try w.print("\n", .{});
-
-    // Data rows
-    for (table.rows[1..]) |row| {
-        try w.print("|", .{});
-        for (row.cells) |cell| {
-            try w.print(" ", .{});
-            try writeCellText(allocator, w, &cell, marks);
-            try w.print(" |", .{});
+    for (table.rows, 0..) |*row, ri| {
+        try w.writeAll("|");
+        for (row.cells) |*cell| {
+            try w.writeAll(" ");
+            var text: std.Io.Writer.Allocating = .init(allocator);
+            defer text.deinit();
+            try writeCellText(allocator, &text.writer, cell, doc, image_counter, image_refs, options);
+            // A `|` or a line break inside the cell would end it.
+            for (text.written()) |c| switch (c) {
+                '|' => try w.writeAll("\\|"),
+                '\n', '\r' => try w.writeAll(" "),
+                else => try w.writeAll(&.{c}),
+            };
+            try w.writeAll(" |");
+            for (1..@max(1, cell.col_span)) |_| try w.writeAll("  |");
         }
-        try w.print("\n", .{});
+        if (ri == 0) {
+            for (rowColumns(row)..columns) |_| try w.writeAll("  |");
+            try w.writeAll("\n|");
+            for (0..columns) |_| try w.writeAll("---|");
+        }
+        try w.writeAll("\n");
     }
 }
 
-fn writeCellText(allocator: std.mem.Allocator, w: anytype, cell: *const docx.TableCell, marks: bool) !void {
+fn writeCellText(
+    allocator: std.mem.Allocator,
+    w: anytype,
+    cell: *const docx.TableCell,
+    doc: *const docx.Document,
+    image_counter: *u16,
+    image_refs: *std.ArrayListUnmanaged(ImageRef),
+    options: MdxOptions,
+) !void {
     var first_para = true;
     for (cell.paragraphs) |para| {
         if (!first_para) {
             try w.print(" ", .{}); // Join multiple paragraphs in a cell with space
         }
         first_para = false;
+        if (para.list_label) |label| {
+            try w.print("{s} ", .{label});
+        } else if (para.list_number) |n| {
+            try w.print("{d}. ", .{n});
+        }
 
         var ri: usize = 0;
         while (ri < para.runs.len) {
             const run = para.runs[ri];
-            if (run.text.len == 0 or run.image_rel_id != null) {
+            if (run.image_rel_id) |rel_id| {
+                try writeImage(allocator, w, rel_id, doc, image_counter, image_refs, options.image_mode);
                 ri += 1;
                 continue;
             }
-            const end = groupEnd(para.runs, ri, marks);
-            try writeGroup(allocator, w, para.runs[ri..end], marks);
+            if (run.text.len == 0) {
+                ri += 1;
+                continue;
+            }
+            const end = groupEnd(para.runs, ri, options.marks);
+            try writeGroup(allocator, w, para.runs[ri..end], options.marks);
             ri = end;
         }
     }

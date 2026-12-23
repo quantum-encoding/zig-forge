@@ -14,6 +14,7 @@ const sort = @import("sort.zig");
 const locks_mod = @import("locks.zig");
 const Locks = locks_mod.Locks;
 const share_mod = @import("share.zig");
+const compact_mod = @import("compact.zig");
 const Share = share_mod.Share;
 
 pub const Error = error{
@@ -296,9 +297,13 @@ pub const Db = struct {
         } else {
             db.share = try Share.init(allocator, l, db.readers.len);
             const sh = &db.share.?;
-            if (others) {
+            const joined: ?share_mod.Record = if (!others) null else sh.joinSession() catch |e| blk: {
+                // The last of the others may have left since; nobody new can have come in.
+                if (e != error.LockFileMismatch or try Share.othersOpen(l)) return e;
+                break :blk null;
+            };
+            if (joined) |rec| {
                 // `meta.txn` stays 0, so the first write transaction loads the metapage.
-                const rec = try sh.joinSession();
                 db.recovery.txn = rec.txn;
             } else {
                 try db.openAlone();
@@ -484,6 +489,9 @@ pub const Db = struct {
         };
     }
 
+    /// Shorten the file by moving live pages towards its start (SPEC §13).
+    pub const compact = compact_mod.compact;
+
     /// Under the writer lock: bring the writer's state to the published commit (SPEC §12.4).
     fn catchUp(db: *Db, sh: *Share) Error!void {
         const rec = try sh.read();
@@ -510,6 +518,8 @@ pub const Db = struct {
         if (m.txn >= page.max_txn - 2) return error.Corrupt;
         m.txn += 1;
         db.meta_slot = found.slot;
+        // Published by a read-only first process, it may never have been synced.
+        try db.syncAdopted();
         if (mutation.is(.no_takeover_burn)) {
             db.meta = found.meta;
         } else db.writeMetaAndSync(m) catch |e| {
@@ -518,6 +528,15 @@ pub const Db = struct {
         };
         try sh.write(db.record(db.meta, 0));
         db.publish();
+    }
+
+    /// Under the writer lock, with `meta` durable: cut off what lies past its pages. False
+    /// if the file could not be shortened; it is then correct but longer than needed.
+    pub fn truncateToCount(db: *Db) bool {
+        const want = (db.meta.page_count - @intFromBool(mutation.is(.truncate_short))) * page.size;
+        const len = db.storage.size() catch return false;
+        if (len > want) db.storage.truncate(want) catch return false;
+        return true;
     }
 
     const NamedMeta = struct { meta: Meta, slot: u64, other_txn: u64 };
@@ -648,7 +667,15 @@ pub const Db = struct {
         var m = db.meta;
         if (m.txn >= page.max_txn - 2) return error.Corrupt;
         m.txn += 1;
+        // The adopted commit may be one whose writer died before its sync, readable only
+        // from the OS cache. The burn overwrites the commit before it, so this one has to
+        // reach the medium first.
+        if (!db.recovery.created) try db.syncAdopted();
         try db.writeMetaAndSync(m);
+    }
+
+    fn syncAdopted(db: *Db) Error!void {
+        if (!mutation.is(.burn_before_sync)) try db.storage.sync();
     }
 
     fn ptrInBounds(m: Meta, p: Ptr, span: u64) bool {
@@ -663,7 +690,9 @@ pub const Db = struct {
             if (m.root.txn == m.txn) {
                 const scratch = try db.allocator.alloc(Page, max_depth);
                 defer db.allocator.free(scratch);
-                if (!try db.validateTree(m, m.root, scratch, 0)) return false;
+                // A sound commit has at most one path to each of its pages.
+                var budget = m.page_count;
+                if (!try db.validateTree(m, m.root, scratch, 0, &budget)) return false;
             }
         }
         if (m.free.isNone()) return m.free_count == 0;
@@ -684,8 +713,9 @@ pub const Db = struct {
         return total == m.free_count;
     }
 
-    fn validateTree(db: *Db, m: Meta, ptr: Ptr, scratch: []Page, depth: usize) Error!bool {
-        if (depth >= max_depth) return false;
+    fn validateTree(db: *Db, m: Meta, ptr: Ptr, scratch: []Page, depth: usize, budget: *u64) Error!bool {
+        if (depth >= max_depth or budget.* == 0) return false;
+        budget.* -= 1;
         const buf = &scratch[depth];
         if (!try db.readVerified(buf, ptr, .tree)) return false;
         const n = page.count(buf);
@@ -694,7 +724,7 @@ pub const Db = struct {
             while (i < n) : (i += 1) {
                 const c = page.childAt(buf, i);
                 if (!ptrInBounds(m, c, 1)) return false;
-                if (c.txn == m.txn and !try db.validateTree(m, c, scratch, depth + 1)) return false;
+                if (c.txn == m.txn and !try db.validateTree(m, c, scratch, depth + 1, budget)) return false;
             }
             return true;
         }
@@ -705,6 +735,8 @@ pub const Db = struct {
                     const span = overflowPages(b.len);
                     if (!ptrInBounds(m, b.ptr, span)) return false;
                     if (b.ptr.txn != m.txn) continue;
+                    if (span > budget.*) return false;
+                    budget.* -= span;
                     var ov: Page = undefined;
                     var j: u64 = 0;
                     while (j < span) : (j += 1) {
@@ -857,10 +889,17 @@ pub const Txn = struct {
     /// Pages taken from `Db.free_ready` (returned on abort).
     taken: std.ArrayList(u64) = .empty,
     page_count: u64 = 0,
+    /// compact(): allocate only from here, lowest pages first.
+    low: ?*compact_mod.LowPages = null,
+    /// compact(): drop reusable pages at the end of the file (SPEC §13).
+    trim: bool = false,
+    truncate_failed: bool = false,
+    /// Commit even with nothing changed (a trim alone changes no page).
+    force: bool = false,
 
     // ---- reads ------------------------------------------------------------------------
 
-    fn alloc(self: *Txn) std.mem.Allocator {
+    pub fn alloc(self: *Txn) std.mem.Allocator {
         return self.db.allocator;
     }
 
@@ -870,7 +909,7 @@ pub const Txn = struct {
     }
 
     /// The page `ptr` names, verified. Valid until the next load on this transaction.
-    fn load(self: *Txn, ptr: Ptr, want: Db.Want) Error!*Page {
+    pub fn load(self: *Txn, ptr: Ptr, want: Db.Want) Error!*Page {
         if (self.writable and ptr.txn == self.id) return self.dirty.get(ptr.pgno) orelse error.Corrupt;
         if (ptr.pgno >= max_pgno) return error.Corrupt;
         const local = if (self.writable) &self.db.wlocal else &self.rlocal;
@@ -889,7 +928,7 @@ pub const Txn = struct {
         if (self.done) return error.TxnClosed;
     }
 
-    fn checkWrite(self: *Txn) Error!void {
+    pub fn checkWrite(self: *Txn) Error!void {
         if (self.done) return error.TxnClosed;
         if (!self.writable) return error.ReadOnly;
         if (self.failed) return error.TxnFailed;
@@ -923,7 +962,7 @@ pub const Txn = struct {
 
     /// The value in the overflow run at `ptr`, assembled in `out`. `scan`: a cursor is
     /// walking values, so read ahead past this run.
-    fn readOverflow(self: *Txn, ptr: Ptr, len: u32, out: *std.ArrayList(u8), scan: bool) Error![]const u8 {
+    pub fn readOverflow(self: *Txn, ptr: Ptr, len: u32, out: *std.ArrayList(u8), scan: bool) Error![]const u8 {
         try out.resize(self.alloc(), len);
         const span = overflowPages(len);
         if (ptr.pgno >= max_pgno) return error.Corrupt;
@@ -1014,6 +1053,10 @@ pub const Txn = struct {
     // ---- writes -----------------------------------------------------------------------
 
     fn allocPage(self: *Txn) Error!u64 {
+        if (self.low) |low| if (low.peek(1, std.math.maxInt(u64))) |at| {
+            try self.taken.append(self.alloc(), low.start(at));
+            return low.take(at, 1);
+        };
         if (self.loose.pop()) |p| return p;
         if (self.db.free_ready.getLastOrNull()) |p| {
             // Record it for abort before taking it, so running out of memory loses nothing.
@@ -1049,7 +1092,7 @@ pub const Txn = struct {
         return first;
     }
 
-    fn addDirty(self: *Txn, no: u64) Error!*Page {
+    pub fn addDirty(self: *Txn, no: u64) Error!*Page {
         const buf = try self.db.pool.get(self.alloc());
         self.dirty.put(self.alloc(), no, buf) catch |e| {
             self.db.pool.put(self.alloc(), buf);
@@ -1076,7 +1119,7 @@ pub const Txn = struct {
 
     /// Make the page `ptr` names writable in this transaction (copy on write), updating
     /// `ptr` to the copy.
-    fn touch(self: *Txn, ptr: *Ptr) Error!*Page {
+    pub fn touch(self: *Txn, ptr: *Ptr) Error!*Page {
         if (ptr.txn == self.id) return self.dirty.get(ptr.pgno) orelse error.Corrupt;
         const src = try self.load(ptr.*, .tree);
         const no = try self.allocPage();
@@ -1153,6 +1196,13 @@ pub const Txn = struct {
     fn writeOverflow(self: *Txn, value: []const u8) Error!Ptr {
         const span = overflowPages(value.len);
         const first = try self.allocRun(span);
+        try self.fillOverflow(first, value);
+        return .{ .pgno = first, .txn = self.id };
+    }
+
+    /// Write `value` into the pages from `first`, which this transaction owns.
+    pub fn fillOverflow(self: *Txn, first: u64, value: []const u8) Error!void {
+        const span = overflowPages(value.len);
         var j: u64 = 0;
         while (j < span) : (j += 1) {
             const buf = try self.addDirty(first + j);
@@ -1163,10 +1213,9 @@ pub const Txn = struct {
             @memcpy(buf[page.header_size..][0..n], value[start..][0..n]);
             @memset(buf[page.header_size + n ..], 0);
         }
-        return .{ .pgno = first, .txn = self.id };
     }
 
-    fn freeOverflow(self: *Txn, ptr: Ptr, len: u32) Error!void {
+    pub fn freeOverflow(self: *Txn, ptr: Ptr, len: u32) Error!void {
         const span = overflowPages(len);
         var j: u64 = 0;
         while (j < span) : (j += 1) try self.freePage(.{ .pgno = ptr.pgno + j, .txn = ptr.txn });
@@ -1450,7 +1499,7 @@ pub const Txn = struct {
             self.abort();
             return e;
         };
-        if (self.dirty.count() == 0 and self.freed.items.len == 0 and
+        if (!self.force and self.dirty.count() == 0 and self.freed.items.len == 0 and
             self.root.pgno == db.meta.root.pgno and self.root.txn == db.meta.root.txn)
         {
             self.abort();
@@ -1470,6 +1519,7 @@ pub const Txn = struct {
 
         // 1. The freelist this commit records: every page not reachable from it (§7).
         try self.freed.appendSlice(a, db.free_chain.items);
+        if (self.trim) try self.trimTail();
         const tagged = db.share != null;
         var pending_total: usize = 0;
         for (db.free_pending.items) |p| pending_total += p.pages.items.len;
@@ -1591,6 +1641,7 @@ pub const Txn = struct {
         try db.free_chain.appendSlice(a, chain.items);
         try db.free_ready.appendSlice(a, self.loose.items);
         self.loose.clearRetainingCapacity();
+        if (self.trim and !mutation.is(.truncate_after_unlock)) self.truncate_failed = !db.truncateToCount();
         try db.free_pending.append(a, .{ .txn = self.id, .pages = self.freed });
         self.freed = .empty;
         // Keep what was just written hot for the next transactions.
@@ -1599,6 +1650,29 @@ pub const Txn = struct {
             if (page.kind(buf) == .branch or page.kind(buf) == .leaf) db.shared.put(.{ .pgno = no, .txn = self.id }, buf);
         }
         self.releaseWrite();
+        if (self.trim and mutation.is(.truncate_after_unlock)) self.truncate_failed = !db.truncateToCount();
+    }
+
+    /// End the database before the reusable pages at its end, and leave the free set in an
+    /// order that hands out the lowest page first.
+    fn trimTail(self: *Txn) Error!void {
+        const db = self.db;
+        const a = self.alloc();
+        const ready = &db.free_ready;
+        try ready.appendSlice(a, self.loose.items);
+        self.loose.clearRetainingCapacity();
+        if (mutation.is(.trim_pending_pages)) {
+            for (db.free_pending.items) |*p| {
+                try ready.appendSlice(a, p.pages.items);
+                p.pages.clearRetainingCapacity();
+            }
+        }
+        sort.sortU64(ready.items);
+        while (ready.items.len > 0 and ready.items[ready.items.len - 1] == self.page_count - 1) {
+            self.page_count -= 1;
+            _ = ready.pop();
+        }
+        std.mem.reverse(u64, ready.items);
     }
 };
 

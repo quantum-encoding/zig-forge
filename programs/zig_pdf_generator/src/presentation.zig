@@ -16,6 +16,7 @@
 //!   "page_size": { "width": 1920, "height": 1080 },
 //!   "pages": [
 //!     {
+//!       "page_size": { "width": 1080, "height": 1920 },   // this page only; optional
 //!       "background_color": "#1a1a2e",
 //!       "elements": [
 //!         { "type": "text", "content": "Title", "x": 100, "y": 100, ... },
@@ -30,6 +31,7 @@
 //! }
 
 const std = @import("std");
+const jv = @import("jv.zig");
 const document = @import("document.zig");
 const image_mod = @import("image.zig");
 const types = @import("types.zig");
@@ -195,6 +197,8 @@ pub const Element = union(ElementType) {
 };
 
 pub const Page = struct {
+    /// This page's size; null takes the presentation's.
+    page_size: ?PageSize = null,
     background_color: ?[]const u8 = null,
     elements: []const Element = &[_]Element{},
 };
@@ -328,9 +332,9 @@ pub const PresentationRenderer = struct {
         // Subtitle details
         var details_buf: [128]u8 = undefined;
         const details_text = if (amount_str) |amt|
-            std.fmt.bufPrint(&details_buf, "Please scan or send exactly {s} {s} on {s} network", .{ amt, symbol, network_name }) catch "Crypto Payment"
+            std.fmt.bufPrint(&details_buf, "Please scan or send exactly {s} {s} on {s} network", .{ amt, symbol, network_name }) catch return error.TextTooLong
         else
-            std.fmt.bufPrint(&details_buf, "Please scan or send {s} on {s} network", .{ symbol, network_name }) catch "Crypto Payment";
+            std.fmt.bufPrint(&details_buf, "Please scan or send {s} on {s} network", .{ symbol, network_name }) catch return error.TextTooLong;
 
         try self.drawTextCentred(&content, details_text, content_center_x, current_text_y, .helvetica, 18, document.Color.fromHex("#94a3b8"));
         current_text_y -= 50;
@@ -356,9 +360,9 @@ pub const PresentationRenderer = struct {
             switch (network) {
                 .bitcoin => {
                     if (amount_str) |amt| {
-                        if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "bitcoin:{s}?amount={s}", .{ wallet, amt }) catch "bitcoin:error";
+                        if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "bitcoin:{s}?amount={s}", .{ wallet, amt }) catch return error.TextTooLong;
                     }
-                    break :blk std.fmt.bufPrint(&uri_buf, "bitcoin:{s}", .{wallet}) catch "bitcoin:error";
+                    break :blk std.fmt.bufPrint(&uri_buf, "bitcoin:{s}", .{wallet}) catch return error.TextTooLong;
                 },
                 .ethereum, .polygon, .bnb => {
                     const chain_id: u32 = switch (network) {
@@ -368,25 +372,24 @@ pub const PresentationRenderer = struct {
                         else => 1,
                     };
                     if (amount_str) |amt| {
-                        if (amt.len > 0) {
-                            const amount = std.fmt.parseFloat(f64, amt) catch 0.0;
-                            const wei: u64 = @intFromFloat(amount * 1e18);
-                            break :blk std.fmt.bufPrint(&uri_buf, "ethereum:{s}@{d}?value={d}", .{ wallet, chain_id, wei }) catch "ethereum:error";
+                        var wei_buf: [128]u8 = undefined;
+                        if (types.weiDigits(&wei_buf, amt)) |wei| {
+                            break :blk std.fmt.bufPrint(&uri_buf, "ethereum:{s}@{d}?value={s}", .{ wallet, chain_id, wei }) catch return error.TextTooLong;
                         }
                     }
-                    break :blk std.fmt.bufPrint(&uri_buf, "ethereum:{s}@{d}", .{ wallet, chain_id }) catch "ethereum:error";
+                    break :blk std.fmt.bufPrint(&uri_buf, "ethereum:{s}@{d}", .{ wallet, chain_id }) catch return error.TextTooLong;
                 },
                 .litecoin => {
                     if (amount_str) |amt| {
-                        if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "litecoin:{s}?amount={s}", .{ wallet, amt }) catch "litecoin:error";
+                        if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "litecoin:{s}?amount={s}", .{ wallet, amt }) catch return error.TextTooLong;
                     }
-                    break :blk std.fmt.bufPrint(&uri_buf, "litecoin:{s}", .{wallet}) catch "litecoin:error";
+                    break :blk std.fmt.bufPrint(&uri_buf, "litecoin:{s}", .{wallet}) catch return error.TextTooLong;
                 },
                 .dogecoin => {
                     if (amount_str) |amt| {
-                        if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "dogecoin:{s}?amount={s}", .{ wallet, amt }) catch "dogecoin:error";
+                        if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "dogecoin:{s}?amount={s}", .{ wallet, amt }) catch return error.TextTooLong;
                     }
-                    break :blk std.fmt.bufPrint(&uri_buf, "dogecoin:{s}", .{wallet}) catch "dogecoin:error";
+                    break :blk std.fmt.bufPrint(&uri_buf, "dogecoin:{s}", .{wallet}) catch return error.TextTooLong;
                 },
                 else => {
                     break :blk wallet;
@@ -418,7 +421,7 @@ pub const PresentationRenderer = struct {
             } else |_| {}
         } else |_| {}
 
-        try self.doc.addPage(&content);
+        try self.doc.addPageWithSize(&content, self.data.page_size.width, self.data.page_size.height);
     }
 
     fn drawTextCentred(
@@ -444,14 +447,10 @@ pub const PresentationRenderer = struct {
 
     /// Render the presentation and return PDF bytes
     pub fn render(self: *PresentationRenderer) ![]const u8 {
-        self.doc.setPageSize(.{
-            .width = self.data.page_size.width,
-            .height = self.data.page_size.height,
-        });
-
         for (self.data.pages) |page| {
             try self.renderPage(page);
         }
+        self.page_height = self.data.page_size.height;
 
         if (self.data.crypto_payment != null) {
             try self.renderCryptoPaymentPage();
@@ -464,10 +463,13 @@ pub const PresentationRenderer = struct {
         var content = document.ContentStream.init(self.allocator);
         defer content.deinit();
 
+        const size = page.page_size orelse self.data.page_size;
+        self.page_height = size.height; // toPdfY measures down from this page's top
+
         // Draw background
         const bg_color = page.background_color orelse self.data.default_background;
         const color = document.Color.fromHex(bg_color);
-        try content.drawRect(0, 0, self.data.page_size.width, self.data.page_size.height, color, null);
+        try content.drawRect(0, 0, size.width, size.height, color, null);
 
         // Get font IDs we'll need
         const font_regular = self.doc.getFontId(.helvetica);
@@ -488,7 +490,7 @@ pub const PresentationRenderer = struct {
             }
         }
 
-        try self.doc.addPage(&content);
+        try self.doc.addPageWithSize(&content, size.width, size.height);
     }
 
     /// Record a form field on the page being rendered (it is added to the
@@ -695,23 +697,16 @@ pub const PresentationRenderer = struct {
         const num_cols = table.columns.len;
         if (num_cols == 0) return;
 
-        // Calculate column widths
-        var col_widths: [32]f32 = undefined;
+        // Column widths: as given, 150 for a column without one
+        const col_widths = try self.allocator.alloc(f32, num_cols);
+        defer self.allocator.free(col_widths);
+        const contents = try self.allocator.alloc([]const u8, num_cols);
+        defer self.allocator.free(contents);
+        const given: []const f32 = table.column_widths orelse &.{};
         var total_width: f32 = 0;
-
-        if (table.column_widths) |widths| {
-            for (widths, 0..) |w, i| {
-                if (i >= num_cols) break;
-                col_widths[i] = w;
-                total_width += w;
-            }
-        } else {
-            // Auto-calculate equal widths (default 150 per column)
-            const default_width: f32 = 150;
-            for (0..num_cols) |i| {
-                col_widths[i] = default_width;
-                total_width += default_width;
-            }
+        for (col_widths, 0..) |*w, i| {
+            w.* = if (i < given.len) given[i] else 150;
+            total_width += w.*;
         }
 
         var y = self.toPdfY(table.y);
@@ -721,7 +716,7 @@ pub const PresentationRenderer = struct {
             stream,
             table,
             table.columns,
-            col_widths[0..num_cols],
+            col_widths,
             table.x,
             y,
             table.header_height,
@@ -739,7 +734,6 @@ pub const PresentationRenderer = struct {
             } else table.row_bg_color;
 
             // Extract cell contents
-            var contents: [32][]const u8 = undefined;
             for (row, 0..) |cell, i| {
                 if (i >= num_cols) break;
                 contents[i] = cell.content;
@@ -749,7 +743,7 @@ pub const PresentationRenderer = struct {
                 stream,
                 table,
                 contents[0..@min(row.len, num_cols)],
-                col_widths[0..num_cols],
+                col_widths,
                 table.x,
                 y,
                 table.row_height,
@@ -884,27 +878,27 @@ pub const PresentationRenderer = struct {
 // JSON Parsing
 // =============================================================================
 
-pub fn generatePresentationFromJson(allocator: std.mem.Allocator, json_str: []const u8) ![]const u8 {
+pub fn generatePresentationFromJson(gpa: std.mem.Allocator, json_str: []const u8) ![]const u8 {
+    // The arena frees whatever was parsed when a later element is refused.
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const allocator = arena.allocator();
     const parsed = try std.json.parseFromSlice(std.json.Value, allocator, json_str, .{});
     defer parsed.deinit();
 
     const root = parsed.value;
-    const obj = root.object;
+    const obj = try jv.obj(root);
 
     // Parse page size
-    var page_size = PageSize{};
-    if (obj.get("page_size")) |ps| {
-        if (ps.object.get("width")) |w| page_size.width = @floatCast(getNumber(w));
-        if (ps.object.get("height")) |h| page_size.height = @floatCast(getNumber(h));
-    }
+    const page_size = if (obj.get("page_size")) |ps| try parsePageSize(ps, .{}) else PageSize{};
 
     // Parse pages
     var pages: std.ArrayListUnmanaged(Page) = .empty;
     defer pages.deinit(allocator);
 
     if (obj.get("pages")) |pages_arr| {
-        for (pages_arr.array.items) |page_val| {
-            const page = try parsePage(allocator, page_val);
+        for (try jv.items(pages_arr)) |page_val| {
+            const page = try parsePage(allocator, page_val, page_size);
             try pages.append(allocator, page);
         }
     }
@@ -913,34 +907,34 @@ pub fn generatePresentationFromJson(allocator: std.mem.Allocator, json_str: []co
     var crypto_payment: ?types.CryptoPaymentBlock = null;
     if (obj.get("crypto_payment")) |cp_val| {
         if (cp_val == .object) {
-            const cp_obj = cp_val.object;
+            const cp_obj = try jv.obj(cp_val);
             var block = types.CryptoPaymentBlock{};
-            block.network = if (cp_obj.get("network")) |net| try allocator.dupe(u8, net.string) else "";
-            block.to_address = if (cp_obj.get("to_address")) |to| try allocator.dupe(u8, to.string) else "";
-            block.from_address = if (cp_obj.get("from_address")) |from| try allocator.dupe(u8, from.string) else "";
+            block.network = if (cp_obj.get("network")) |net| try allocator.dupe(u8, try jv.str(net)) else "";
+            block.to_address = if (cp_obj.get("to_address")) |to| try allocator.dupe(u8, try jv.str(to)) else "";
+            block.from_address = if (cp_obj.get("from_address")) |from| try allocator.dupe(u8, try jv.str(from)) else "";
             
             if (cp_obj.get("amount")) |amt_val| {
                 switch (amt_val) {
                     .string => {
-                        block.amount = try allocator.dupe(u8, amt_val.string);
+                        block.amount = try allocator.dupe(u8, try jv.str(amt_val));
                     },
                     .integer => {
                         var buf: [64]u8 = undefined;
-                        const formatted = std.fmt.bufPrint(&buf, "{d}", .{amt_val.integer}) catch "";
+                        const formatted = std.fmt.bufPrint(&buf, "{d}", .{amt_val.integer}) catch return error.TextTooLong;
                         block.amount = try allocator.dupe(u8, formatted);
                     },
                     .float => {
                         var buf: [64]u8 = undefined;
-                        const formatted = std.fmt.bufPrint(&buf, "{d:.8}", .{amt_val.float}) catch "";
+                        const formatted = std.fmt.bufPrint(&buf, "{d:.8}", .{amt_val.float}) catch return error.TextTooLong;
                         block.amount = try allocator.dupe(u8, formatted);
                     },
                     else => {},
                 }
             }
             
-            block.currency = if (cp_obj.get("currency")) |cur| try allocator.dupe(u8, cur.string) else "";
+            block.currency = if (cp_obj.get("currency")) |cur| try allocator.dupe(u8, try jv.str(cur)) else "";
             crypto_payment = block;
-        }
+        } else return error.WrongJsonType;
     }
 
     const data = PresentationData{
@@ -954,22 +948,31 @@ pub fn generatePresentationFromJson(allocator: std.mem.Allocator, json_str: []co
 
     const pdf_bytes = try renderer.render();
     // Duplicate the bytes before renderer.deinit() frees the internal buffer
-    return try allocator.dupe(u8, pdf_bytes);
+    return try gpa.dupe(u8, pdf_bytes);
 }
 
-fn parsePage(allocator: std.mem.Allocator, page_val: std.json.Value) !Page {
-    const page_obj = page_val.object;
+/// `{ "width": …, "height": … }` in points; a side left out takes `default`'s.
+fn parsePageSize(v: std.json.Value, default: PageSize) !PageSize {
+    const obj = try jv.obj(v);
+    var size = default;
+    if (obj.get("width")) |w| size.width = @floatCast(try getNumber(w));
+    if (obj.get("height")) |h| size.height = @floatCast(try getNumber(h));
+    return size;
+}
+
+fn parsePage(allocator: std.mem.Allocator, page_val: std.json.Value, default_size: PageSize) !Page {
+    const page_obj = try jv.obj(page_val);
 
     var background_color: ?[]const u8 = null;
     if (page_obj.get("background_color")) |bg| {
-        background_color = bg.string;
+        background_color = try jv.str(bg);
     }
 
     var elements: std.ArrayListUnmanaged(Element) = .empty;
     defer elements.deinit(allocator);
 
     if (page_obj.get("elements")) |elem_arr| {
-        for (elem_arr.array.items) |elem_val| {
+        for (try jv.items(elem_arr)) |elem_val| {
             if (try parseElement(allocator, elem_val)) |elem| {
                 try elements.append(allocator, elem);
             }
@@ -977,16 +980,17 @@ fn parsePage(allocator: std.mem.Allocator, page_val: std.json.Value) !Page {
     }
 
     return Page{
+        .page_size = if (page_obj.get("page_size")) |ps| try parsePageSize(ps, default_size) else null,
         .background_color = background_color,
         .elements = try elements.toOwnedSlice(allocator),
     };
 }
 
 fn parseElement(allocator: std.mem.Allocator, elem_val: std.json.Value) !?Element {
-    const obj = elem_val.object;
+    const obj = try jv.obj(elem_val);
 
     const elem_type = obj.get("type") orelse return null;
-    const type_str = elem_type.string;
+    const type_str = try jv.str(elem_type);
 
     if (std.mem.eql(u8, type_str, "text")) {
         return Element{ .text = try parseTextElement(obj) };
@@ -1010,23 +1014,23 @@ fn parseElement(allocator: std.mem.Allocator, elem_val: std.json.Value) !?Elemen
 fn parseTextElement(obj: std.json.ObjectMap) !TextElement {
     var text = TextElement{};
 
-    if (obj.get("content")) |c| text.content = c.string;
-    if (obj.get("x")) |x| text.x = @floatCast(getNumber(x));
-    if (obj.get("y")) |y| text.y = @floatCast(getNumber(y));
-    if (obj.get("font_size")) |fs| text.font_size = @floatCast(getNumber(fs));
-    if (obj.get("color")) |c| text.color = c.string;
-    if (obj.get("max_width")) |mw| text.max_width = @floatCast(getNumber(mw));
-    if (obj.get("line_height")) |lh| text.line_height = @floatCast(getNumber(lh));
+    if (obj.get("content")) |c| text.content = try jv.str(c);
+    if (obj.get("x")) |x| text.x = @floatCast(try getNumber(x));
+    if (obj.get("y")) |y| text.y = @floatCast(try getNumber(y));
+    if (obj.get("font_size")) |fs| text.font_size = @floatCast(try getNumber(fs));
+    if (obj.get("color")) |c| text.color = try jv.str(c);
+    if (obj.get("max_width")) |mw| text.max_width = @floatCast(try getNumber(mw));
+    if (obj.get("line_height")) |lh| text.line_height = @floatCast(try getNumber(lh));
 
     if (obj.get("font_weight")) |fw| {
-        if (std.mem.eql(u8, fw.string, "bold")) text.font_weight = .bold;
+        if (std.mem.eql(u8, try jv.str(fw), "bold")) text.font_weight = .bold;
     }
     if (obj.get("font_style")) |fs| {
-        if (std.mem.eql(u8, fs.string, "italic")) text.font_style = .italic;
+        if (std.mem.eql(u8, try jv.str(fs), "italic")) text.font_style = .italic;
     }
     if (obj.get("align")) |a| {
-        if (std.mem.eql(u8, a.string, "center")) text.text_align = .center;
-        if (std.mem.eql(u8, a.string, "right")) text.text_align = .right;
+        if (std.mem.eql(u8, try jv.str(a), "center")) text.text_align = .center;
+        if (std.mem.eql(u8, try jv.str(a), "right")) text.text_align = .right;
     }
 
     return text;
@@ -1035,18 +1039,18 @@ fn parseTextElement(obj: std.json.ObjectMap) !TextElement {
 fn parseBulletList(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !BulletList {
     var list = BulletList{};
 
-    if (obj.get("x")) |x| list.x = @floatCast(getNumber(x));
-    if (obj.get("y")) |y| list.y = @floatCast(getNumber(y));
-    if (obj.get("font_size")) |fs| list.font_size = @floatCast(getNumber(fs));
-    if (obj.get("color")) |c| list.color = c.string;
-    if (obj.get("bullet_color")) |bc| list.bullet_color = bc.string;
-    if (obj.get("line_spacing")) |ls| list.line_spacing = @floatCast(getNumber(ls));
-    if (obj.get("indent")) |i| list.indent = @floatCast(getNumber(i));
+    if (obj.get("x")) |x| list.x = @floatCast(try getNumber(x));
+    if (obj.get("y")) |y| list.y = @floatCast(try getNumber(y));
+    if (obj.get("font_size")) |fs| list.font_size = @floatCast(try getNumber(fs));
+    if (obj.get("color")) |c| list.color = try jv.str(c);
+    if (obj.get("bullet_color")) |bc| list.bullet_color = try jv.str(bc);
+    if (obj.get("line_spacing")) |ls| list.line_spacing = @floatCast(try getNumber(ls));
+    if (obj.get("indent")) |i| list.indent = @floatCast(try getNumber(i));
 
     if (obj.get("items")) |items_arr| {
         var items: std.ArrayListUnmanaged([]const u8) = .empty;
-        for (items_arr.array.items) |item| {
-            try items.append(allocator, item.string);
+        for (try jv.items(items_arr)) |item| {
+            try items.append(allocator, try jv.str(item));
         }
         list.items = try items.toOwnedSlice(allocator);
     }
@@ -1057,29 +1061,29 @@ fn parseBulletList(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !Bulle
 fn parseTableElement(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !TableElement {
     var table = TableElement{};
 
-    if (obj.get("x")) |x| table.x = @floatCast(getNumber(x));
-    if (obj.get("y")) |y| table.y = @floatCast(getNumber(y));
-    if (obj.get("font_size")) |fs| table.font_size = @floatCast(getNumber(fs));
-    if (obj.get("header_font_size")) |hfs| table.header_font_size = @floatCast(getNumber(hfs));
-    if (obj.get("header_bg_color")) |c| table.header_bg_color = c.string;
-    if (obj.get("header_text_color")) |c| table.header_text_color = c.string;
-    if (obj.get("row_bg_color")) |c| table.row_bg_color = c.string;
-    if (obj.get("text_color")) |c| table.text_color = c.string;
-    if (obj.get("border_color")) |c| table.border_color = c.string;
-    if (obj.get("border_width")) |bw| table.border_width = @floatCast(getNumber(bw));
-    if (obj.get("padding")) |p| table.padding = @floatCast(getNumber(p));
-    if (obj.get("row_height")) |rh| table.row_height = @floatCast(getNumber(rh));
-    if (obj.get("header_height")) |hh| table.header_height = @floatCast(getNumber(hh));
+    if (obj.get("x")) |x| table.x = @floatCast(try getNumber(x));
+    if (obj.get("y")) |y| table.y = @floatCast(try getNumber(y));
+    if (obj.get("font_size")) |fs| table.font_size = @floatCast(try getNumber(fs));
+    if (obj.get("header_font_size")) |hfs| table.header_font_size = @floatCast(try getNumber(hfs));
+    if (obj.get("header_bg_color")) |c| table.header_bg_color = try jv.str(c);
+    if (obj.get("header_text_color")) |c| table.header_text_color = try jv.str(c);
+    if (obj.get("row_bg_color")) |c| table.row_bg_color = try jv.str(c);
+    if (obj.get("text_color")) |c| table.text_color = try jv.str(c);
+    if (obj.get("border_color")) |c| table.border_color = try jv.str(c);
+    if (obj.get("border_width")) |bw| table.border_width = @floatCast(try getNumber(bw));
+    if (obj.get("padding")) |p| table.padding = @floatCast(try getNumber(p));
+    if (obj.get("row_height")) |rh| table.row_height = @floatCast(try getNumber(rh));
+    if (obj.get("header_height")) |hh| table.header_height = @floatCast(try getNumber(hh));
 
     if (obj.get("alt_row_bg_color")) |c| {
-        table.alt_row_bg_color = c.string;
+        table.alt_row_bg_color = try jv.str(c);
     }
 
     // Parse columns
     if (obj.get("columns")) |cols_arr| {
         var cols: std.ArrayListUnmanaged([]const u8) = .empty;
-        for (cols_arr.array.items) |col| {
-            try cols.append(allocator, col.string);
+        for (try jv.items(cols_arr)) |col| {
+            try cols.append(allocator, try jv.str(col));
         }
         table.columns = try cols.toOwnedSlice(allocator);
     }
@@ -1087,8 +1091,8 @@ fn parseTableElement(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !Tab
     // Parse column widths
     if (obj.get("column_widths")) |widths_arr| {
         var widths: std.ArrayListUnmanaged(f32) = .empty;
-        for (widths_arr.array.items) |w| {
-            try widths.append(allocator, @floatCast(getNumber(w)));
+        for (try jv.items(widths_arr)) |w| {
+            try widths.append(allocator, @floatCast(try getNumber(w)));
         }
         table.column_widths = try widths.toOwnedSlice(allocator);
     }
@@ -1096,20 +1100,20 @@ fn parseTableElement(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !Tab
     // Parse rows
     if (obj.get("rows")) |rows_arr| {
         var rows: std.ArrayListUnmanaged([]const TableCell) = .empty;
-        for (rows_arr.array.items) |row_val| {
+        for (try jv.items(rows_arr)) |row_val| {
             var cells: std.ArrayListUnmanaged(TableCell) = .empty;
-            for (row_val.array.items) |cell_val| {
+            for (try jv.items(row_val)) |cell_val| {
                 // Cell can be a string or an object
                 switch (cell_val) {
                     .string => |s| try cells.append(allocator, TableCell{ .content = s }),
                     .object => |cell_obj| {
                         var cell = TableCell{};
-                        if (cell_obj.get("content")) |c| cell.content = c.string;
-                        if (cell_obj.get("color")) |c| cell.color = c.string;
-                        if (cell_obj.get("bg_color")) |c| cell.bg_color = c.string;
+                        if (cell_obj.get("content")) |c| cell.content = try jv.str(c);
+                        if (cell_obj.get("color")) |c| cell.color = try jv.str(c);
+                        if (cell_obj.get("bg_color")) |c| cell.bg_color = try jv.str(c);
                         if (cell_obj.get("align")) |a| {
-                            if (std.mem.eql(u8, a.string, "center")) cell.text_align = .center;
-                            if (std.mem.eql(u8, a.string, "right")) cell.text_align = .right;
+                            if (std.mem.eql(u8, try jv.str(a), "center")) cell.text_align = .center;
+                            if (std.mem.eql(u8, try jv.str(a), "right")) cell.text_align = .right;
                         }
                         try cells.append(allocator, cell);
                     },
@@ -1127,11 +1131,11 @@ fn parseTableElement(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !Tab
 fn parseImageElement(obj: std.json.ObjectMap) !ImageElement {
     var img = ImageElement{};
 
-    if (obj.get("base64")) |b| img.base64 = b.string;
-    if (obj.get("x")) |x| img.x = @floatCast(getNumber(x));
-    if (obj.get("y")) |y| img.y = @floatCast(getNumber(y));
-    if (obj.get("width")) |w| img.width = @floatCast(getNumber(w));
-    if (obj.get("height")) |h| img.height = @floatCast(getNumber(h));
+    if (obj.get("base64")) |b| img.base64 = try jv.str(b);
+    if (obj.get("x")) |x| img.x = @floatCast(try getNumber(x));
+    if (obj.get("y")) |y| img.y = @floatCast(try getNumber(y));
+    if (obj.get("width")) |w| img.width = @floatCast(try getNumber(w));
+    if (obj.get("height")) |h| img.height = @floatCast(try getNumber(h));
 
     return img;
 }
@@ -1139,25 +1143,25 @@ fn parseImageElement(obj: std.json.ObjectMap) !ImageElement {
 fn parseShapeElement(obj: std.json.ObjectMap) !ShapeElement {
     var shape = ShapeElement{};
 
-    if (obj.get("x")) |x| shape.x = @floatCast(getNumber(x));
-    if (obj.get("y")) |y| shape.y = @floatCast(getNumber(y));
-    if (obj.get("width")) |w| shape.width = @floatCast(getNumber(w));
-    if (obj.get("height")) |h| shape.height = @floatCast(getNumber(h));
+    if (obj.get("x")) |x| shape.x = @floatCast(try getNumber(x));
+    if (obj.get("y")) |y| shape.y = @floatCast(try getNumber(y));
+    if (obj.get("width")) |w| shape.width = @floatCast(try getNumber(w));
+    if (obj.get("height")) |h| shape.height = @floatCast(try getNumber(h));
     // Honour an explicit JSON null: "fill_color": null means no fill, and
     // "stroke_color": null means no stroke (overriding the struct defaults).
     // Reading `.string` unconditionally panicked on a null union value.
-    if (obj.get("fill_color")) |c| shape.fill_color = if (c == .string) c.string else null;
-    if (obj.get("stroke_color")) |c| shape.stroke_color = if (c == .string) c.string else null;
-    if (obj.get("stroke_width")) |sw| shape.stroke_width = @floatCast(getNumber(sw));
-    if (obj.get("corner_radius")) |cr| shape.corner_radius = @floatCast(getNumber(cr));
-    if (obj.get("opacity")) |o| shape.opacity = @floatCast(getNumber(o));
+    if (obj.get("fill_color")) |c| shape.fill_color = if (c == .string) (try jv.str(c)) else null;
+    if (obj.get("stroke_color")) |c| shape.stroke_color = if (c == .string) (try jv.str(c)) else null;
+    if (obj.get("stroke_width")) |sw| shape.stroke_width = @floatCast(try getNumber(sw));
+    if (obj.get("corner_radius")) |cr| shape.corner_radius = @floatCast(try getNumber(cr));
+    if (obj.get("opacity")) |o| shape.opacity = @floatCast(try getNumber(o));
 
     if (obj.get("shape")) |s| {
-        if (std.mem.eql(u8, s.string, "rectangle")) shape.shape = .rectangle;
-        if (std.mem.eql(u8, s.string, "rounded_rectangle")) shape.shape = .rounded_rectangle;
-        if (std.mem.eql(u8, s.string, "circle")) shape.shape = .circle;
-        if (std.mem.eql(u8, s.string, "ellipse")) shape.shape = .ellipse;
-        if (std.mem.eql(u8, s.string, "line")) shape.shape = .line;
+        if (std.mem.eql(u8, try jv.str(s), "rectangle")) shape.shape = .rectangle;
+        if (std.mem.eql(u8, try jv.str(s), "rounded_rectangle")) shape.shape = .rounded_rectangle;
+        if (std.mem.eql(u8, try jv.str(s), "circle")) shape.shape = .circle;
+        if (std.mem.eql(u8, try jv.str(s), "ellipse")) shape.shape = .ellipse;
+        if (std.mem.eql(u8, try jv.str(s), "line")) shape.shape = .line;
     }
 
     return shape;
@@ -1241,10 +1245,10 @@ fn optBool(obj: std.json.ObjectMap, key: []const u8) !?bool {
     };
 }
 
-fn getNumber(val: std.json.Value) f64 {
-    return switch (val) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => 0,
-    };
+/// The number, or 0 for JSON null. Everything here is a length, a position or
+/// a factor, so anything past a million is refused: as an f32 it could become
+/// infinite, which no PDF operator accepts.
+fn getNumber(v: std.json.Value) jv.Error!f64 {
+    const n = (try jv.number(v)) orelse 0;
+    return if (@abs(n) <= 1_000_000) n else error.WrongJsonType;
 }

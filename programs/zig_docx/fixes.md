@@ -50,3 +50,23 @@ The previously-dark `zip.zig` and `fra.zig` test blocks are wired into `zig buil
 ### Known behavioural change
 
 CRC-32 verification means an archive whose central directory records wrong CRCs is now rejected outright instead of being parsed. Verified against LibreOffice-authored, Word-authored (four `beacon-renewables` blog documents plus a 232-paragraph spec), self-generated, and LibreOffice-authored `.xlsx` inputs — all pass. A producer that writes zeroed CRCs into the central directory would newly fail.
+
+## Wave 4 — 2026-12-23 — text the reader lost or moved without an error
+
+Checked against LibreOffice Writer's text export of
+`src/testdata/word_constructs.docx` (generator: `tests/make_word_constructs.py`).
+The XLSX defects of the September audit note were fixed in eb5d71e4; about
+350,000 cells written by openpyxl and by LibreOffice read back the same.
+
+| Files | Was | Is |
+|---|---|---|
+| src/docx.zig | Text in a run that also holds a picture was dropped, and every picture but the last | Text and pictures in order |
+| src/docx.zig | Text boxes dropped, and the paragraph around them cut in two | Their paragraphs follow the one they are anchored in; the compatibility copy is read only when the main one gives nothing |
+| src/docx.zig | Footnotes and endnotes dropped without a trace | `[n]` in place, text at the end |
+| src/docx.zig | A table inside a cell broke the outer table apart | Its text stays in the cell |
+| src/docx.zig | Moved text appeared twice | Once, where it was moved to |
+| src/docx.zig | `w:noBreakHyphen`, `w:cr`, `w:sym` dropped ("Nonbreaking") | U+2011, a line break, the symbol (U+FFFD when it is not a known one) |
+| src/docx.zig, src/styles.zig | Lists and headings numbered by their style had no numbers | Numbered |
+| src/numbering.zig, src/mdx.zig | `(a)` and `2.1` came back as `1.` | The label Word prints |
+| src/mdx.zig | A merged cell, or a row starting a column in, shifted the cells after it; `|` or a line break in a cell broke the table; pictures in cells dropped; a quote in the title broke the frontmatter | Columns, tables and YAML hold |
+| src/rels.zig | `&amp;` in a link target stayed `&amp;` | Decoded |

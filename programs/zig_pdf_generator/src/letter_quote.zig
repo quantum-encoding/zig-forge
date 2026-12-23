@@ -50,6 +50,8 @@
 //! Inline `**bold**` markers are honoured inside paragraph text and item text.
 
 const std = @import("std");
+const jv = @import("jv.zig");
+const invoice = @import("invoice.zig");
 const document = @import("document.zig");
 const image_lib = @import("image.zig");
 const types = @import("types.zig");
@@ -560,7 +562,8 @@ pub const LetterQuoteRenderer = struct {
         try self.drawTotalsRow(content, "SUBTOTAL", page.subtotal_text, page.subtotal, page.currency, 13, self.primary, self.primary, self.font_bold, self.font_regular);
         self.current_y -= 20;
 
-        const tax_label = try std.fmt.allocPrint(self.allocator, "IVA {d:.0}%", .{page.tax_rate * 100.0});
+        var pct_buf: [32]u8 = undefined;
+        const tax_label = try std.fmt.allocPrint(self.allocator, "IVA {s}%", .{invoice.fmtQty(&pct_buf, page.tax_rate * 100.0)});
         defer self.allocator.free(tax_label);
         const tax_amount = page.subtotal * page.tax_rate;
         try self.drawTotalsRow(content, tax_label, page.tax_text, tax_amount, page.currency, 13, self.primary, self.primary, self.font_bold, self.font_regular);
@@ -645,9 +648,9 @@ pub const LetterQuoteRenderer = struct {
 
         var details_buf: [128]u8 = undefined;
         const details_text = if (amount_str) |amt|
-            std.fmt.bufPrint(&details_buf, "Pay {s} {s} on {s} network", .{ amt, symbol, network_name }) catch "Crypto Payment"
+            std.fmt.bufPrint(&details_buf, "Pay {s} {s} on {s} network", .{ amt, symbol, network_name }) catch return error.TextTooLong
         else
-            std.fmt.bufPrint(&details_buf, "Pay {s} on {s} network", .{ symbol, network_name }) catch "Crypto Payment";
+            std.fmt.bufPrint(&details_buf, "Pay {s} on {s} network", .{ symbol, network_name }) catch return error.TextTooLong;
 
         try content.drawText(details_text, text_x, text_y, self.font_regular, 9.5, document.Color.fromHex("#475569"));
         text_y -= 18;
@@ -671,9 +674,9 @@ pub const LetterQuoteRenderer = struct {
             switch (network) {
                 .bitcoin => {
                     if (amount_str) |amt| {
-                        if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "bitcoin:{s}?amount={s}", .{ wallet, amt }) catch "bitcoin:error";
+                        if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "bitcoin:{s}?amount={s}", .{ wallet, amt }) catch return error.TextTooLong;
                     }
-                    break :blk std.fmt.bufPrint(&uri_buf, "bitcoin:{s}", .{wallet}) catch "bitcoin:error";
+                    break :blk std.fmt.bufPrint(&uri_buf, "bitcoin:{s}", .{wallet}) catch return error.TextTooLong;
                 },
                 .ethereum, .polygon, .bnb => {
                     const chain_id: u32 = switch (network) {
@@ -683,25 +686,24 @@ pub const LetterQuoteRenderer = struct {
                         else => 1,
                     };
                     if (amount_str) |amt| {
-                        if (amt.len > 0) {
-                            const amount = std.fmt.parseFloat(f64, amt) catch 0.0;
-                            const wei: u64 = @intFromFloat(amount * 1e18);
-                            break :blk std.fmt.bufPrint(&uri_buf, "ethereum:{s}@{d}?value={d}", .{ wallet, chain_id, wei }) catch "ethereum:error";
+                        var wei_buf: [128]u8 = undefined;
+                        if (types.weiDigits(&wei_buf, amt)) |wei| {
+                            break :blk std.fmt.bufPrint(&uri_buf, "ethereum:{s}@{d}?value={s}", .{ wallet, chain_id, wei }) catch return error.TextTooLong;
                         }
                     }
-                    break :blk std.fmt.bufPrint(&uri_buf, "ethereum:{s}@{d}", .{ wallet, chain_id }) catch "ethereum:error";
+                    break :blk std.fmt.bufPrint(&uri_buf, "ethereum:{s}@{d}", .{ wallet, chain_id }) catch return error.TextTooLong;
                 },
                 .litecoin => {
                     if (amount_str) |amt| {
-                        if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "litecoin:{s}?amount={s}", .{ wallet, amt }) catch "litecoin:error";
+                        if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "litecoin:{s}?amount={s}", .{ wallet, amt }) catch return error.TextTooLong;
                     }
-                    break :blk std.fmt.bufPrint(&uri_buf, "litecoin:{s}", .{wallet}) catch "litecoin:error";
+                    break :blk std.fmt.bufPrint(&uri_buf, "litecoin:{s}", .{wallet}) catch return error.TextTooLong;
                 },
                 .dogecoin => {
                     if (amount_str) |amt| {
-                        if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "dogecoin:{s}?amount={s}", .{ wallet, amt }) catch "dogecoin:error";
+                        if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "dogecoin:{s}?amount={s}", .{ wallet, amt }) catch return error.TextTooLong;
                     }
-                    break :blk std.fmt.bufPrint(&uri_buf, "dogecoin:{s}", .{wallet}) catch "dogecoin:error";
+                    break :blk std.fmt.bufPrint(&uri_buf, "dogecoin:{s}", .{wallet}) catch return error.TextTooLong;
                 },
                 else => {
                     break :blk wallet;
@@ -814,7 +816,8 @@ fn getFloat(obj: std.json.ObjectMap, key: []const u8) f64 {
     if (obj.get(key)) |v| return switch (v) {
         .float => v.float,
         .integer => @floatFromInt(v.integer),
-        else => 0,
+        // An amount sent as "12.50" is that amount, not zero.
+        else => (jv.number(v) catch null) orelse 0,
     };
     return 0;
 }
@@ -967,12 +970,12 @@ fn parseLetterQuoteJson(a: std.mem.Allocator, json_str: []const u8) !LetterQuote
                     },
                     .integer => {
                         var buf: [64]u8 = undefined;
-                        const formatted = std.fmt.bufPrint(&buf, "{d}", .{amt_val.integer}) catch "";
+                        const formatted = std.fmt.bufPrint(&buf, "{d}", .{amt_val.integer}) catch return error.TextTooLong;
                         block.amount = try a.dupe(u8, formatted);
                     },
                     .float => {
                         var buf: [64]u8 = undefined;
-                        const formatted = std.fmt.bufPrint(&buf, "{d:.8}", .{amt_val.float}) catch "";
+                        const formatted = std.fmt.bufPrint(&buf, "{d:.8}", .{amt_val.float}) catch return error.TextTooLong;
                         block.amount = try a.dupe(u8, formatted);
                     },
                     else => {},

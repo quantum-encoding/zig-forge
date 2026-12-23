@@ -21,6 +21,8 @@
 //! ```
 
 const std = @import("std");
+const jv = @import("jv.zig");
+const types = @import("types.zig");
 const document = @import("document.zig");
 
 // =============================================================================
@@ -331,7 +333,7 @@ pub const DividendVoucherRenderer = struct {
 
         // Voucher number and tax year
         var info_buf: [128]u8 = undefined;
-        const info_text = std.fmt.bufPrint(&info_buf, "Voucher No: {s}  |  Tax Year: {s}", .{ self.data.voucher.number, self.data.voucher.tax_year }) catch "";
+        const info_text = std.fmt.bufPrint(&info_buf, "Voucher No: {s}  |  Tax Year: {s}", .{ self.data.voucher.number, self.data.voucher.tax_year }) catch return error.TextTooLong;
         const info_width = document.Font.helvetica.measureText(info_text, 10);
         try content.drawText(info_text, center_x - info_width / 2, y, self.font_regular, 10, gray);
 
@@ -406,7 +408,7 @@ pub const DividendVoucherRenderer = struct {
         // Shares held
         try content.drawText("Number of Shares Held:", left_x, y, self.font_regular, 10, label_color);
         var shares_buf: [32]u8 = undefined;
-        const shares_text = std.fmt.bufPrint(&shares_buf, "{d}", .{self.data.dividend.shares_held}) catch "0";
+        const shares_text = std.fmt.bufPrint(&shares_buf, "{d}", .{self.data.dividend.shares_held}) catch return error.TextTooLong;
         try content.drawText(shares_text, value_x, y, self.font_regular, 10, text_color);
 
         y -= 18;
@@ -414,7 +416,8 @@ pub const DividendVoucherRenderer = struct {
         // Rate per share
         try content.drawText("Dividend Rate per Share:", left_x, y, self.font_regular, 10, label_color);
         var rate_buf: [32]u8 = undefined;
-        const rate_text = std.fmt.bufPrint(&rate_buf, "{s}{d:.4}", .{ currency_symbol, self.data.dividend.rate_per_share }) catch "";
+        var rate_digits: [400]u8 = undefined;
+        const rate_text = std.fmt.bufPrint(&rate_buf, "{s}{s}", .{ currency_symbol, try types.exactDecimals(&rate_digits, self.data.dividend.rate_per_share, 4) }) catch return error.TextTooLong;
         try content.drawText(rate_text, value_x, y, self.font_regular, 10, text_color);
 
         y -= 30;
@@ -431,7 +434,7 @@ pub const DividendVoucherRenderer = struct {
         // Gross dividend
         try content.drawText("Gross Dividend:", left_x, y, self.font_regular, 11, text_color);
         var gross_buf: [32]u8 = undefined;
-        const gross_text = std.fmt.bufPrint(&gross_buf, "{s}{d:.2}", .{ currency_symbol, self.data.dividend.gross_amount }) catch "";
+        const gross_text = std.fmt.bufPrint(&gross_buf, "{s}{d:.2}", .{ currency_symbol, self.data.dividend.gross_amount }) catch return error.TextTooLong;
         try content.drawText(gross_text, value_x, y, self.font_regular, 11, text_color);
 
         y -= 18;
@@ -447,14 +450,14 @@ pub const DividendVoucherRenderer = struct {
                 var exempt_buf: [128]u8 = undefined;
                 const exempt_text = std.fmt.bufPrint(&exempt_buf, "({s})", .{
                     self.data.dividend.dwt_exemption.exemption_type.toString(),
-                }) catch "";
+                }) catch return error.TextTooLong;
                 try content.drawText(exempt_text, left_x + 20, y, self.font_regular, 9, label_color);
                 y -= 18;
             } else if (self.data.dividend.dwt_withheld > 0) {
                 // Show DWT withheld
                 try content.drawText("DWT Withheld (25%):", left_x, y, self.font_regular, 11, text_color);
                 var dwt_buf: [32]u8 = undefined;
-                const dwt_text = std.fmt.bufPrint(&dwt_buf, "-{s}{d:.2}", .{ currency_symbol, self.data.dividend.dwt_withheld }) catch "";
+                const dwt_text = std.fmt.bufPrint(&dwt_buf, "-{s}{d:.2}", .{ currency_symbol, self.data.dividend.dwt_withheld }) catch return error.TextTooLong;
                 const dwt_color = document.Color{ .r = 0.8, .g = 0.2, .b = 0.2 }; // Red for deductions
                 try content.drawText(dwt_text, value_x, y, self.font_regular, 11, dwt_color);
                 y -= 18;
@@ -465,7 +468,7 @@ pub const DividendVoucherRenderer = struct {
         if (self.data.jurisdiction == .UK and self.data.dividend.tax_credit > 0) {
             try content.drawText("Tax Credit:", left_x, y, self.font_regular, 11, text_color);
             var tax_buf: [32]u8 = undefined;
-            const tax_text = std.fmt.bufPrint(&tax_buf, "{s}{d:.2}", .{ currency_symbol, self.data.dividend.tax_credit }) catch "";
+            const tax_text = std.fmt.bufPrint(&tax_buf, "{s}{d:.2}", .{ currency_symbol, self.data.dividend.tax_credit }) catch return error.TextTooLong;
             try content.drawText(tax_text, value_x, y, self.font_regular, 11, text_color);
             y -= 18;
         }
@@ -481,7 +484,7 @@ pub const DividendVoucherRenderer = struct {
         // Net payable
         try content.drawText("NET DIVIDEND PAYABLE:", left_x, y, self.font_bold, 12, text_color);
         var net_buf: [32]u8 = undefined;
-        const net_text = std.fmt.bufPrint(&net_buf, "{s}{d:.2}", .{ currency_symbol, self.data.dividend.net_payable }) catch "";
+        const net_text = std.fmt.bufPrint(&net_buf, "{s}{d:.2}", .{ currency_symbol, self.data.dividend.net_payable }) catch return error.TextTooLong;
         try content.drawText(net_text, value_x, y, self.font_bold, 12, primary);
     }
 
@@ -543,7 +546,7 @@ pub const DividendVoucherRenderer = struct {
             currency_symbol,
             self.data.dividend.rate_per_share,
             self.data.dividend.share_class,
-        }) catch "I confirm that the above dividend was declared by resolution";
+        }) catch return error.TextTooLong;
         try content.drawText(decl_text, left_x, y, self.font_regular, 10, text_color);
 
         y -= 14;
@@ -552,7 +555,7 @@ pub const DividendVoucherRenderer = struct {
         const decl2_text = std.fmt.bufPrint(&decl2_buf, "of the directors dated {s}, payable on {s}.", .{
             self.data.declaration.resolution_date,
             self.data.declaration.payment_date,
-        }) catch "of the directors.";
+        }) catch return error.TextTooLong;
         try content.drawText(decl2_text, left_x, y, self.font_regular, 10, text_color);
 
         // For Ireland, add DWT declaration if DWT was withheld
@@ -562,7 +565,7 @@ pub const DividendVoucherRenderer = struct {
             const dwt_decl = std.fmt.bufPrint(&dwt_decl_buf, "Dividend Withholding Tax of {s}{d:.2} has been deducted and will be remitted to Revenue.", .{
                 currency_symbol,
                 self.data.dividend.dwt_withheld,
-            }) catch "";
+            }) catch return error.TextTooLong;
             try content.drawText(dwt_decl, left_x, y, self.font_regular, 10, text_color);
         }
 
@@ -590,7 +593,7 @@ pub const DividendVoucherRenderer = struct {
         y -= 14;
 
         var date_buf: [64]u8 = undefined;
-        const date_text = std.fmt.bufPrint(&date_buf, "Date: {s}", .{self.data.signatory.date}) catch "";
+        const date_text = std.fmt.bufPrint(&date_buf, "Date: {s}", .{self.data.signatory.date}) catch return error.TextTooLong;
         try content.drawText(date_text, sig_x, y, self.font_regular, 10, label_color);
     }
 
@@ -605,7 +608,7 @@ pub const DividendVoucherRenderer = struct {
         defer self.allocator.free(addr);
 
         var footer_buf: [256]u8 = undefined;
-        const footer_text = std.fmt.bufPrint(&footer_buf, "Registered Office: {s}", .{addr}) catch "";
+        const footer_text = std.fmt.bufPrint(&footer_buf, "Registered Office: {s}", .{addr}) catch return error.TextTooLong;
         const footer_width = document.Font.helvetica.measureText(footer_text, 8);
         try content.drawText(footer_text, center_x - footer_width / 2, y, self.font_regular, 8, gray);
 
@@ -655,8 +658,10 @@ pub fn generateDividendVoucher(allocator: std.mem.Allocator, data: DividendVouch
 
 /// Generate dividend voucher from JSON string
 pub fn generateDividendVoucherFromJson(allocator: std.mem.Allocator, json_str: []const u8) ![]u8 {
-    const result = try parseDividendVoucherJson(allocator, json_str);
-    defer freeDividendVoucherData(allocator, &result.data, &result.tracking);
+    // The arena frees whatever was parsed when a later field is refused.
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const result = try parseDividendVoucherJson(arena.allocator(), json_str);
     return generateDividendVoucher(allocator, result.data);
 }
 
@@ -877,28 +882,28 @@ fn parseAddressWithTracking(allocator: std.mem.Allocator, addr_val: ?std.json.Va
 
     if (addr_val) |a| {
         if (a == .object) {
-            if (a.object.get("line1")) |v| {
-                result.address.line1 = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(a)).get("line1")) |v| {
+                result.address.line1 = try allocator.dupe(u8, try jv.str(v));
                 result.line1 = true;
             }
-            if (a.object.get("line2")) |v| {
-                result.address.line2 = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(a)).get("line2")) |v| {
+                result.address.line2 = try allocator.dupe(u8, try jv.str(v));
                 result.line2 = true;
             }
-            if (a.object.get("city")) |v| {
-                result.address.city = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(a)).get("city")) |v| {
+                result.address.city = try allocator.dupe(u8, try jv.str(v));
                 result.city = true;
             }
-            if (a.object.get("county")) |v| {
-                result.address.county = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(a)).get("county")) |v| {
+                result.address.county = try allocator.dupe(u8, try jv.str(v));
                 result.county = true;
             }
-            if (a.object.get("postcode")) |v| {
-                result.address.postcode = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(a)).get("postcode")) |v| {
+                result.address.postcode = try allocator.dupe(u8, try jv.str(v));
                 result.postcode = true;
             }
-            if (a.object.get("country")) |v| {
-                result.address.country = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(a)).get("country")) |v| {
+                result.address.country = try allocator.dupe(u8, try jv.str(v));
                 result.country = true;
             }
         }
@@ -906,12 +911,9 @@ fn parseAddressWithTracking(allocator: std.mem.Allocator, addr_val: ?std.json.Va
     return result;
 }
 
-fn getJsonFloatValue(v: std.json.Value) f64 {
-    return switch (v) {
-        .float => v.float,
-        .integer => @floatFromInt(v.integer),
-        else => 0.0,
-    };
+/// The number, or 0 for JSON null.
+fn getJsonFloatValue(v: std.json.Value) jv.Error!f64 {
+    return (try jv.number(v)) orelse 0;
 }
 
 /// Track which strings were allocated during JSON parsing
@@ -1009,7 +1011,7 @@ fn parseDividendVoucherJson(allocator: std.mem.Allocator, json_str: []const u8) 
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, json_str, .{});
     defer parsed.deinit();
 
-    const root = parsed.value.object;
+    const root = try jv.obj(parsed.value);
 
     var tracking = ParsedDataTracking{};
     var data = DividendVoucherData{
@@ -1024,18 +1026,18 @@ fn parseDividendVoucherJson(allocator: std.mem.Allocator, json_str: []const u8) 
 
     // Parse jurisdiction
     if (root.get("jurisdiction")) |j| {
-        data.jurisdiction = Jurisdiction.fromString(j.string);
+        data.jurisdiction = Jurisdiction.fromString(try jv.str(j));
     }
 
     // Parse template
     if (root.get("template")) |t| {
-        if (t.object.get("style")) |s| {
-            if (s.object.get("primary_color")) |v| {
-                data.template.style.primary_color = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(t)).get("style")) |s| {
+            if ((try jv.obj(s)).get("primary_color")) |v| {
+                data.template.style.primary_color = try allocator.dupe(u8, try jv.str(v));
                 tracking.template_primary_color = true;
             }
-            if (s.object.get("accent_color")) |v| {
-                data.template.style.accent_color = try allocator.dupe(u8, v.string);
+            if ((try jv.obj(s)).get("accent_color")) |v| {
+                data.template.style.accent_color = try allocator.dupe(u8, try jv.str(v));
                 tracking.template_accent_color = true;
             }
         }
@@ -1043,20 +1045,20 @@ fn parseDividendVoucherJson(allocator: std.mem.Allocator, json_str: []const u8) 
 
     // Parse voucher
     if (root.get("voucher")) |v| {
-        if (v.object.get("number")) |n| {
-            data.voucher.number = try allocator.dupe(u8, n.string);
+        if ((try jv.obj(v)).get("number")) |n| {
+            data.voucher.number = try allocator.dupe(u8, try jv.str(n));
             tracking.voucher_number = true;
         } else {
             data.voucher.number = "";
         }
-        if (v.object.get("date")) |d| {
-            data.voucher.date = try allocator.dupe(u8, d.string);
+        if ((try jv.obj(v)).get("date")) |d| {
+            data.voucher.date = try allocator.dupe(u8, try jv.str(d));
             tracking.voucher_date = true;
         } else {
             data.voucher.date = "";
         }
-        if (v.object.get("tax_year")) |ty| {
-            data.voucher.tax_year = try allocator.dupe(u8, ty.string);
+        if ((try jv.obj(v)).get("tax_year")) |ty| {
+            data.voucher.tax_year = try allocator.dupe(u8, try jv.str(ty));
             tracking.voucher_tax_year = true;
         } else {
             data.voucher.tax_year = "2025/26";
@@ -1065,19 +1067,19 @@ fn parseDividendVoucherJson(allocator: std.mem.Allocator, json_str: []const u8) 
 
     // Parse company
     if (root.get("company")) |c| {
-        if (c.object.get("name")) |n| {
-            data.company.name = try allocator.dupe(u8, n.string);
+        if ((try jv.obj(c)).get("name")) |n| {
+            data.company.name = try allocator.dupe(u8, try jv.str(n));
             tracking.company_name = true;
         } else {
             data.company.name = "";
         }
-        if (c.object.get("registration_number")) |r| {
-            data.company.registration_number = try allocator.dupe(u8, r.string);
+        if ((try jv.obj(c)).get("registration_number")) |r| {
+            data.company.registration_number = try allocator.dupe(u8, try jv.str(r));
             tracking.company_reg_number = true;
         } else {
             data.company.registration_number = "";
         }
-        const addr_result = try parseAddressWithTracking(allocator, c.object.get("registered_address"));
+        const addr_result = try parseAddressWithTracking(allocator, (try jv.obj(c)).get("registered_address"));
         data.company.registered_address = addr_result.address;
         tracking.company_addr_line1 = addr_result.line1;
         tracking.company_addr_line2 = addr_result.line2;
@@ -1089,13 +1091,13 @@ fn parseDividendVoucherJson(allocator: std.mem.Allocator, json_str: []const u8) 
 
     // Parse shareholder
     if (root.get("shareholder")) |s| {
-        if (s.object.get("name")) |n| {
-            data.shareholder.name = try allocator.dupe(u8, n.string);
+        if ((try jv.obj(s)).get("name")) |n| {
+            data.shareholder.name = try allocator.dupe(u8, try jv.str(n));
             tracking.shareholder_name = true;
         } else {
             data.shareholder.name = "";
         }
-        const addr_result = try parseAddressWithTracking(allocator, s.object.get("address"));
+        const addr_result = try parseAddressWithTracking(allocator, (try jv.obj(s)).get("address"));
         data.shareholder.address = addr_result.address;
         tracking.shareholder_addr_line1 = addr_result.line1;
         tracking.shareholder_addr_line2 = addr_result.line2;
@@ -1107,57 +1109,57 @@ fn parseDividendVoucherJson(allocator: std.mem.Allocator, json_str: []const u8) 
 
     // Parse dividend
     if (root.get("dividend")) |d| {
-        data.dividend.shares_held = if (d.object.get("shares_held")) |v| @intCast(v.integer) else 0;
-        if (d.object.get("share_class")) |v| {
-            data.dividend.share_class = try allocator.dupe(u8, v.string);
+        data.dividend.shares_held = if ((try jv.obj(d)).get("shares_held")) |v| (try jv.int(u32, v)) orelse 0 else 0;
+        if ((try jv.obj(d)).get("share_class")) |v| {
+            data.dividend.share_class = try allocator.dupe(u8, try jv.str(v));
             tracking.dividend_share_class = true;
         } else {
             data.dividend.share_class = "Ordinary";
         }
-        data.dividend.rate_per_share = if (d.object.get("rate_per_share")) |v| getJsonFloatValue(v) else 0.0;
-        data.dividend.gross_amount = if (d.object.get("gross_amount")) |v| getJsonFloatValue(v) else 0.0;
-        data.dividend.tax_credit = if (d.object.get("tax_credit")) |v| getJsonFloatValue(v) else 0.0;
+        data.dividend.rate_per_share = if ((try jv.obj(d)).get("rate_per_share")) |v| try getJsonFloatValue(v) else 0.0;
+        data.dividend.gross_amount = if ((try jv.obj(d)).get("gross_amount")) |v| try getJsonFloatValue(v) else 0.0;
+        data.dividend.tax_credit = if ((try jv.obj(d)).get("tax_credit")) |v| try getJsonFloatValue(v) else 0.0;
 
         // Irish DWT fields
-        data.dividend.dwt_rate = if (d.object.get("dwt_rate")) |v| getJsonFloatValue(v) else 0.0;
-        data.dividend.dwt_withheld = if (d.object.get("dwt_withheld")) |v| getJsonFloatValue(v) else 0.0;
+        data.dividend.dwt_rate = if ((try jv.obj(d)).get("dwt_rate")) |v| try getJsonFloatValue(v) else 0.0;
+        data.dividend.dwt_withheld = if ((try jv.obj(d)).get("dwt_withheld")) |v| try getJsonFloatValue(v) else 0.0;
 
         // Parse DWT exemption
-        if (d.object.get("dwt_exemption")) |ex| {
+        if ((try jv.obj(d)).get("dwt_exemption")) |ex| {
             if (ex == .object) {
-                data.dividend.dwt_exemption.applies = if (ex.object.get("applies")) |v| v.bool else false;
-                if (ex.object.get("exemption_type")) |v| {
-                    data.dividend.dwt_exemption.exemption_type = DwtExemptionType.fromString(v.string);
+                data.dividend.dwt_exemption.applies = if ((try jv.obj(ex)).get("applies")) |v| (try jv.boolean(v)) orelse false else false;
+                if ((try jv.obj(ex)).get("exemption_type")) |v| {
+                    data.dividend.dwt_exemption.exemption_type = DwtExemptionType.fromString(try jv.str(v));
                 }
-                if (ex.object.get("declaration_reference")) |v| {
+                if ((try jv.obj(ex)).get("declaration_reference")) |v| {
                     if (v != .null) {
-                        data.dividend.dwt_exemption.declaration_reference = try allocator.dupe(u8, v.string);
+                        data.dividend.dwt_exemption.declaration_reference = try allocator.dupe(u8, try jv.str(v));
                         tracking.dwt_exemption_declaration_reference = true;
                     }
                 }
             }
         }
 
-        data.dividend.net_payable = if (d.object.get("net_payable")) |v| getJsonFloatValue(v) else 0.0;
-        data.dividend.currency = if (d.object.get("currency")) |v| Currency.fromString(v.string) else .GBP;
+        data.dividend.net_payable = if ((try jv.obj(d)).get("net_payable")) |v| try getJsonFloatValue(v) else 0.0;
+        data.dividend.currency = if ((try jv.obj(d)).get("currency")) |v| Currency.fromString(try jv.str(v)) else .GBP;
     }
 
     // Parse payment
     if (root.get("payment")) |p| {
-        if (p.object.get("method")) |v| {
-            data.payment.method = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(p)).get("method")) |v| {
+            data.payment.method = try allocator.dupe(u8, try jv.str(v));
             tracking.payment_method = true;
         } else {
             data.payment.method = "Bank Transfer";
         }
-        if (p.object.get("date")) |v| {
-            data.payment.date = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(p)).get("date")) |v| {
+            data.payment.date = try allocator.dupe(u8, try jv.str(v));
             tracking.payment_date = true;
         } else {
             data.payment.date = "";
         }
-        if (p.object.get("reference")) |v| {
-            data.payment.reference = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(p)).get("reference")) |v| {
+            data.payment.reference = try allocator.dupe(u8, try jv.str(v));
             tracking.payment_reference = true;
         } else {
             data.payment.reference = null;
@@ -1166,14 +1168,14 @@ fn parseDividendVoucherJson(allocator: std.mem.Allocator, json_str: []const u8) 
 
     // Parse declaration
     if (root.get("declaration")) |d| {
-        if (d.object.get("resolution_date")) |v| {
-            data.declaration.resolution_date = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(d)).get("resolution_date")) |v| {
+            data.declaration.resolution_date = try allocator.dupe(u8, try jv.str(v));
             tracking.declaration_resolution_date = true;
         } else {
             data.declaration.resolution_date = "";
         }
-        if (d.object.get("payment_date")) |v| {
-            data.declaration.payment_date = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(d)).get("payment_date")) |v| {
+            data.declaration.payment_date = try allocator.dupe(u8, try jv.str(v));
             tracking.declaration_payment_date = true;
         } else {
             data.declaration.payment_date = "";
@@ -1182,15 +1184,15 @@ fn parseDividendVoucherJson(allocator: std.mem.Allocator, json_str: []const u8) 
 
     // Parse signatory
     if (root.get("signatory")) |s| {
-        data.signatory.role = if (s.object.get("role")) |v| SignatoryRole.fromString(v.string) else .Director;
-        if (s.object.get("name")) |v| {
-            data.signatory.name = try allocator.dupe(u8, v.string);
+        data.signatory.role = if ((try jv.obj(s)).get("role")) |v| SignatoryRole.fromString(try jv.str(v)) else .Director;
+        if ((try jv.obj(s)).get("name")) |v| {
+            data.signatory.name = try allocator.dupe(u8, try jv.str(v));
             tracking.signatory_name = true;
         } else {
             data.signatory.name = "";
         }
-        if (s.object.get("date")) |v| {
-            data.signatory.date = try allocator.dupe(u8, v.string);
+        if ((try jv.obj(s)).get("date")) |v| {
+            data.signatory.date = try allocator.dupe(u8, try jv.str(v));
             tracking.signatory_date = true;
         } else {
             data.signatory.date = "";

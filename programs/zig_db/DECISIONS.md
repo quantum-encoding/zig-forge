@@ -8,7 +8,7 @@ One line each: the question, the choice, why.
   pointer carries the writer's txn id, and recovery walks only the pages the newest meta's
   transaction wrote; a torn or missing one sends recovery to the other meta (SPEC §4, §5).
 - **Stale pages from a crashed attempt with the same txn id?** Every writable open burns one txn id
-  with a meta-only commit (one extra `fsync` per open, none per commit).
+  with a meta-only commit (two `fsync`s per open, the first for the adopted commit, none per commit).
 - **File size on Linux without `fstat`?** `lseek(SEEK_END)`. Zig's `std.os.linux` has no kernel
   `struct stat` any more, hand-rolling one is anti-pattern 7, and the brief allows `lseek`.
 - **Named sub-databases?** No: a one-byte key prefix per namespace (user, vector, text) in one
@@ -85,3 +85,16 @@ One line each: the question, the choice, why.
 - **`read_only` no longer creates a missing file.** It fails with `error.FileNotFound`.
 - **Detecting fork?** `getpid` at begin and commit. Two live processes never share a pid, so at most
   one can pass the check for a given open file, and that is what the exclusion needs.
+
+## Shrinking (SPEC §13)
+
+- **Move pages in place, or copy into a new file and rename?** In place. A rename leaves every other
+  process on the old inode, needs twice the space, and loses writes made meanwhile.
+- **Trim at every commit?** No, only in `compact`: cutting and regrowing the file costs metadata
+  writes in each `fsync`, and steady workloads reuse the space anyway.
+- **Which pages go where?** Lowest free page first, values in overflow runs before single pages
+  (single pages would break up the runs). No attempt to repack half-empty tree pages.
+- **Truncate before or after the commit is durable?** Either is crash-safe; after, because then a
+  failed commit has changed nothing.
+- **A failed truncation?** Reported in the result, not as an error: the commit is durable and the
+  database correct, only longer.

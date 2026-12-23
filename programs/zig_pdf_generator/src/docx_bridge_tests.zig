@@ -274,3 +274,41 @@ test "docx bridge: a legend letter becomes an editable Word document" {
     try testing.expect(ffi.zigpdf_legend_letter_to_docx(bad_z, &len) == null);
     try testing.expect(has(std.mem.span(ffi.zigpdf_get_error()), "not an amount"));
 }
+
+/// The file zig_docx's anchor test reads (tests/make_word_constructs.py); its
+/// numbers, labels and cell order were checked against LibreOffice Writer.
+fn wordConstructs(a: std.mem.Allocator) ![]u8 {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    return std.Io.Dir.cwd().readFileAlloc(io, "../zig_docx/src/testdata/word_constructs.docx", a, .limited(1 << 20));
+}
+
+test "a Word body becomes a letter with its numbers, columns, pictures and typed characters" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const bytes = try wordConstructs(a);
+    var diag = bridge.Diagnostic{};
+    const c = try bridge.docxToMarkdown(a, bytes, .letter, &diag);
+    for ([_][]const u8{
+        "## 2.1 Late payment\n",
+        "\n1. Style numbered one\n\n2. Style numbered two\n\n(a) Direct alpha\n\n(b) Direct beta\n",
+        "Clause with a note\\[1] and more.\n",
+        "![Image 1](1-image1.png)\n\n![Image 2](2-image2.png)\n\nTwo pictures:  done.\n",
+        "~~struck~~ 2 \\* 3 \\* 4 = 24, a|b, \\[x](y), \\`q\\`\n",
+        "| spans two |  | third |\n|  | under H2\\|x | under H3 second line |\n",
+        "| ![Image 3](3-image1.png)  | beside picture |  |\n",
+    }) |want| {
+        if (std.mem.indexOf(u8, c.markdown, want) == null) {
+            std.debug.print("missing:\n{s}\nin:\n{s}\n", .{ want, c.markdown });
+            return error.TestExpectedInMarkdown;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 3), c.images.len);
+
+    // And the characters typed in Word are the characters on the page.
+    const pdf = try bridge.docxToLetter(a, bytes, "", &diag);
+    for ([_][]const u8{ "([x]\\(y\\),) Tj", "(1.) Tj", "(2.1) Tj", "(under) Tj" }) |want| {
+        try std.testing.expect(std.mem.indexOf(u8, pdf, want) != null);
+    }
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, pdf, "(*) Tj"));
+}

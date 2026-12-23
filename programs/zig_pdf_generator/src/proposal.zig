@@ -14,6 +14,7 @@
 //! Supports property_image_base64 for satellite/solar API imagery.
 
 const std = @import("std");
+const jv = @import("jv.zig");
 const document = @import("document.zig");
 const invoice = @import("invoice.zig");
 const image = @import("image.zig");
@@ -51,10 +52,11 @@ pub fn drawableText(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
         const seq = text[i .. i + n];
         i += n;
         const cp = std.unicode.utf8Decode(seq) catch continue;
-        if (cp < 0x80 or winAnsiDraws(seq)) {
+        const stand_in = substitute(cp);
+        if (stand_in.len > 0) {
+            try out.appendSlice(allocator, stand_in);
+        } else if (cp < 0x80 or winAnsiDraws(seq)) {
             try out.appendSlice(allocator, seq);
-        } else {
-            try out.appendSlice(allocator, substitute(cp));
         }
     }
     return out.toOwnedSlice(allocator);
@@ -62,11 +64,13 @@ pub fn drawableText(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
 
 /// True when the encoder maps this one-code-point sequence to a real glyph.
 fn winAnsiDraws(seq: []const u8) bool {
+    if (document.invisibleLen(seq, 0) != null) return false;
     var pos: usize = 0;
     return document.utf8ToWinAnsi(seq, &pos) != '?';
 }
 
-/// The drawable stand-in for a code point WinAnsiEncoding lacks ("" drops it).
+/// The drawable stand-in for a code point WinAnsiEncoding lacks, or "" when
+/// there is none here.
 fn substitute(cp: u21) []const u8 {
     return switch (cp) {
         0x2713, 0x2714, 0x2705, 0x2611, 0x1F5F8 => tick,
@@ -681,7 +685,7 @@ pub const ProposalRenderer = struct {
 
             // Quantity
             var qty_buf: [32]u8 = undefined;
-            const qty_str = std.fmt.bufPrint(&qty_buf, "{d:.0}", .{item.quantity}) catch "0";
+            const qty_str = invoice.fmtQty(&qty_buf, item.quantity);
             try content.drawText(qty_str, col_qty_x + padding, text_y, self.font_regular, 9, document.Color.black);
 
             var price_buf: [32]u8 = undefined;
@@ -718,7 +722,7 @@ pub const ProposalRenderer = struct {
             try self.checkPageBreak(content, 20);
             var tax_label_buf: [48]u8 = undefined;
             var pct_buf: [32]u8 = undefined;
-            const tax_label = std.fmt.bufPrint(&tax_label_buf, "VAT ({s}%):", .{invoice.fmtQty(&pct_buf, section.tax_rate * 100)}) catch "VAT:";
+            const tax_label = std.fmt.bufPrint(&tax_label_buf, "VAT ({s}%):", .{invoice.fmtQty(&pct_buf, section.tax_rate * 100)}) catch return error.TextTooLong;
             try content.drawText(tax_label, totals_x, self.current_y, self.font_regular, 10, document.Color.black);
             var tax_buf: [32]u8 = undefined;
             const tax_amount = section.subtotal * section.tax_rate;
@@ -1017,7 +1021,7 @@ pub const ProposalRenderer = struct {
 
             // Percentage text
             var pct_buf: [16]u8 = undefined;
-            const pct_str = std.fmt.bufPrint(&pct_buf, "{d:.0}%", .{seg.value}) catch "";
+            const pct_str = std.fmt.bufPrint(&pct_buf, "{d:.0}%", .{seg.value}) catch return error.TextTooLong;
             try content.drawText(pct_str, bar_right + 6, y, self.font_regular, 9, gray);
         }
 
@@ -1039,7 +1043,7 @@ pub const ProposalRenderer = struct {
             footer.phone,
             footer.email,
             footer.website,
-        }) catch "";
+        }) catch return error.TextTooLong;
 
         if (footer_text.len > 0) {
             const prepared = try drawableText(self.allocator, footer_text);
@@ -1099,7 +1103,7 @@ pub const ProposalRenderer = struct {
 
         // Page number (right-aligned above QR/dashboard area)
         var page_buf: [32]u8 = undefined;
-        const page_text = std.fmt.bufPrint(&page_buf, "Page {d} of {d}", .{ self.page_number, self.total_pages }) catch "";
+        const page_text = std.fmt.bufPrint(&page_buf, "Page {d} of {d}", .{ self.page_number, self.total_pages }) catch return error.TextTooLong;
         const page_font = document.Font.helvetica;
         const page_width = page_font.measureText(page_text, 7);
         const page_y: f32 = if (has_qr) 92 else 46;
@@ -1203,9 +1207,9 @@ pub const ProposalRenderer = struct {
         const uri_str: []const u8 = switch (network) {
             .bitcoin => blk: {
                 if (amount_str) |amt| {
-                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "bitcoin:{s}?amount={s}", .{ wallet, amt }) catch "bitcoin:error";
+                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "bitcoin:{s}?amount={s}", .{ wallet, amt }) catch return error.TextTooLong;
                 }
-                break :blk std.fmt.bufPrint(&uri_buf, "bitcoin:{s}", .{wallet}) catch "bitcoin:error";
+                break :blk std.fmt.bufPrint(&uri_buf, "bitcoin:{s}", .{wallet}) catch return error.TextTooLong;
             },
             .ethereum, .polygon, .bnb => blk: {
                 const chain_id: u32 = switch (network) {
@@ -1215,67 +1219,66 @@ pub const ProposalRenderer = struct {
                     else => 1,
                 };
                 if (amount_str) |amt| {
-                    if (amt.len > 0) {
-                        const amount = std.fmt.parseFloat(f64, amt) catch 0.0;
-                        const wei: u64 = @intFromFloat(amount * 1e18);
-                        break :blk std.fmt.bufPrint(&uri_buf, "ethereum:{s}@{d}?value={d}", .{ wallet, chain_id, wei }) catch "ethereum:error";
+                    var wei_buf: [128]u8 = undefined;
+                    if (types.weiDigits(&wei_buf, amt)) |wei| {
+                        break :blk std.fmt.bufPrint(&uri_buf, "ethereum:{s}@{d}?value={s}", .{ wallet, chain_id, wei }) catch return error.TextTooLong;
                     }
                 }
-                break :blk std.fmt.bufPrint(&uri_buf, "ethereum:{s}@{d}", .{ wallet, chain_id }) catch "ethereum:error";
+                break :blk std.fmt.bufPrint(&uri_buf, "ethereum:{s}@{d}", .{ wallet, chain_id }) catch return error.TextTooLong;
             },
             .litecoin => blk: {
                 if (amount_str) |amt| {
-                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "litecoin:{s}?amount={s}", .{ wallet, amt }) catch "litecoin:error";
+                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "litecoin:{s}?amount={s}", .{ wallet, amt }) catch return error.TextTooLong;
                 }
-                break :blk std.fmt.bufPrint(&uri_buf, "litecoin:{s}", .{wallet}) catch "litecoin:error";
+                break :blk std.fmt.bufPrint(&uri_buf, "litecoin:{s}", .{wallet}) catch return error.TextTooLong;
             },
             .dogecoin => blk: {
                 if (amount_str) |amt| {
-                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "dogecoin:{s}?amount={s}", .{ wallet, amt }) catch "dogecoin:error";
+                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "dogecoin:{s}?amount={s}", .{ wallet, amt }) catch return error.TextTooLong;
                 }
-                break :blk std.fmt.bufPrint(&uri_buf, "dogecoin:{s}", .{wallet}) catch "dogecoin:error";
+                break :blk std.fmt.bufPrint(&uri_buf, "dogecoin:{s}", .{wallet}) catch return error.TextTooLong;
             },
             .bitcoin_cash => blk: {
                 if (amount_str) |amt| {
-                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "bitcoincash:{s}?amount={s}", .{ wallet, amt }) catch "bitcoincash:error";
+                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "bitcoincash:{s}?amount={s}", .{ wallet, amt }) catch return error.TextTooLong;
                 }
-                break :blk std.fmt.bufPrint(&uri_buf, "bitcoincash:{s}", .{wallet}) catch "bitcoincash:error";
+                break :blk std.fmt.bufPrint(&uri_buf, "bitcoincash:{s}", .{wallet}) catch return error.TextTooLong;
             },
             .solana => blk: {
                 if (amount_str) |amt| {
-                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "solana:{s}?amount={s}", .{ wallet, amt }) catch "solana:error";
+                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "solana:{s}?amount={s}", .{ wallet, amt }) catch return error.TextTooLong;
                 }
-                break :blk std.fmt.bufPrint(&uri_buf, "solana:{s}", .{wallet}) catch "solana:error";
+                break :blk std.fmt.bufPrint(&uri_buf, "solana:{s}", .{wallet}) catch return error.TextTooLong;
             },
             .tron => blk: {
                 if (amount_str) |amt| {
-                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "tron:{s}?amount={s}", .{ wallet, amt }) catch "tron:error";
+                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "tron:{s}?amount={s}", .{ wallet, amt }) catch return error.TextTooLong;
                 }
-                break :blk std.fmt.bufPrint(&uri_buf, "tron:{s}", .{wallet}) catch "tron:error";
+                break :blk std.fmt.bufPrint(&uri_buf, "tron:{s}", .{wallet}) catch return error.TextTooLong;
             },
             .xrp => blk: {
                 if (amount_str) |amt| {
-                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "xrpl:{s}?amount={s}", .{ wallet, amt }) catch "xrpl:error";
+                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "xrpl:{s}?amount={s}", .{ wallet, amt }) catch return error.TextTooLong;
                 }
-                break :blk std.fmt.bufPrint(&uri_buf, "xrpl:{s}", .{wallet}) catch "xrpl:error";
+                break :blk std.fmt.bufPrint(&uri_buf, "xrpl:{s}", .{wallet}) catch return error.TextTooLong;
             },
             .cardano => blk: {
                 if (amount_str) |amt| {
-                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "web+cardano:{s}?amount={s}", .{ wallet, amt }) catch "cardano:error";
+                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "web+cardano:{s}?amount={s}", .{ wallet, amt }) catch return error.TextTooLong;
                 }
-                break :blk std.fmt.bufPrint(&uri_buf, "web+cardano:{s}", .{wallet}) catch "cardano:error";
+                break :blk std.fmt.bufPrint(&uri_buf, "web+cardano:{s}", .{wallet}) catch return error.TextTooLong;
             },
             .usdt, .usdc => blk: {
-                break :blk std.fmt.bufPrint(&uri_buf, "ethereum:{s}?token={s}", .{ wallet, symbol }) catch "ethereum:error";
+                break :blk std.fmt.bufPrint(&uri_buf, "ethereum:{s}?token={s}", .{ wallet, symbol }) catch return error.TextTooLong;
             },
             .lightning => blk: {
-                break :blk std.fmt.bufPrint(&uri_buf, "lightning:{s}", .{wallet}) catch "lightning:error";
+                break :blk std.fmt.bufPrint(&uri_buf, "lightning:{s}", .{wallet}) catch return error.TextTooLong;
             },
             .custom => blk: {
                 if (amount_str) |amt| {
-                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "{s}:{s}?amount={s}", .{ symbol, wallet, amt }) catch "custom:error";
+                    if (amt.len > 0) break :blk std.fmt.bufPrint(&uri_buf, "{s}:{s}?amount={s}", .{ symbol, wallet, amt }) catch return error.TextTooLong;
                 }
-                break :blk std.fmt.bufPrint(&uri_buf, "{s}:{s}", .{ symbol, wallet }) catch "custom:error";
+                break :blk std.fmt.bufPrint(&uri_buf, "{s}:{s}", .{ symbol, wallet }) catch return error.TextTooLong;
             },
         };
 
@@ -1312,9 +1315,9 @@ pub const ProposalRenderer = struct {
 
         var details_buf: [128]u8 = undefined;
         const details_text = if (amount_str) |amt|
-            std.fmt.bufPrint(&details_buf, "Pay {s} {s} on {s} network", .{ amt, symbol, network_name }) catch "Crypto Payment"
+            std.fmt.bufPrint(&details_buf, "Pay {s} {s} on {s} network", .{ amt, symbol, network_name }) catch return error.TextTooLong
         else
-            std.fmt.bufPrint(&details_buf, "Pay {s} on {s} network", .{ symbol, network_name }) catch "Crypto Payment";
+            std.fmt.bufPrint(&details_buf, "Pay {s} on {s} network", .{ symbol, network_name }) catch return error.TextTooLong;
 
         try self.drawStr(content, details_text, text_x, text_y, self.font_regular, 9.5, document.Color.fromHex("#475569"));
         text_y -= 18;
@@ -1395,7 +1398,8 @@ fn getJsonFloat(v: std.json.Value) f64 {
     return switch (v) {
         .float => v.float,
         .integer => @floatFromInt(v.integer),
-        else => 0,
+        // An amount sent as "12.50" is that amount, not zero.
+        else => (jv.number(v) catch null) orelse 0,
     };
 }
 
@@ -1461,12 +1465,12 @@ fn parseProposalJson(allocator: std.mem.Allocator, json_str: []const u8) !Parsed
                     },
                     .integer => {
                         var buf: [64]u8 = undefined;
-                        const formatted = std.fmt.bufPrint(&buf, "{d}", .{amt_val.integer}) catch "";
+                        const formatted = std.fmt.bufPrint(&buf, "{d}", .{amt_val.integer}) catch return error.TextTooLong;
                         block.amount = try allocator.dupe(u8, formatted);
                     },
                     .float => {
                         var buf: [64]u8 = undefined;
-                        const formatted = std.fmt.bufPrint(&buf, "{d:.8}", .{amt_val.float}) catch "";
+                        const formatted = std.fmt.bufPrint(&buf, "{d:.8}", .{amt_val.float}) catch return error.TextTooLong;
                         block.amount = try allocator.dupe(u8, formatted);
                     },
                     else => {},

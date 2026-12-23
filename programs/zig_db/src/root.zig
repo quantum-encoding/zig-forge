@@ -11,6 +11,8 @@ pub const Entry = db.Entry;
 pub const Options = db.Options;
 pub const Access = db.Access;
 pub const Recovery = db.Recovery;
+pub const CompactOptions = @import("compact.zig").Options;
+pub const CompactResult = @import("compact.zig").Result;
 pub const Error = db.Error;
 pub const max_key = db.max_user_key;
 pub const max_value = db.max_value;
@@ -31,6 +33,7 @@ test {
     _ = @import("page.zig");
     _ = @import("locks.zig");
     _ = @import("share.zig");
+    _ = @import("compact.zig");
     _ = @import("sim.zig");
     _ = @import("oracle.zig");
     _ = @import("toy.zig");

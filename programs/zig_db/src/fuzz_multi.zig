@@ -36,10 +36,11 @@ pub const Stats = struct {
     power_losses: u64 = 0,
     interleaved: u64 = 0,
     busy: u64 = 0,
+    compactions: u64 = 0,
     max_pages: u64 = 0,
 
     pub fn add(a: *Stats, b: Stats) void {
-        inline for (.{ "ops", "opens", "first_opens", "commits", "handoffs", "snapshots", "snapshot_checks", "kills", "kills_mid_commit", "power_losses", "interleaved", "busy" }) |f|
+        inline for (.{ "ops", "opens", "first_opens", "commits", "handoffs", "snapshots", "snapshot_checks", "kills", "kills_mid_commit", "power_losses", "interleaved", "busy", "compactions" }) |f|
             @field(a, f) += @field(b, f);
         a.max_pages = @max(a.max_pages, b.max_pages);
     }
@@ -146,6 +147,15 @@ pub const Multi = struct {
         p.proc = Proc.spawn(&m.kernel, m.dev.storage());
     }
 
+    fn closeProc(_: *Multi, p: *P) void {
+        for (&p.readers) |*s| {
+            if (s.*) |*x| x.txn.end();
+            s.* = null;
+        }
+        p.db.?.close();
+        p.db = null;
+    }
+
     fn killProc(m: *Multi, p: *P) void {
         m.stats.kills += 1;
         m.reap(p);
@@ -184,7 +194,12 @@ pub const Multi = struct {
         p.db = d;
         p.proc.kill_in = null;
         m.stats.opens += 1;
-        if (first) {
+        if (!first and m.liveCount() == 1) {
+            // The others went while this one was opening: it may have recovered the file,
+            // or joined their session just before they left.
+            m.limbo_passed_over = false;
+            try m.observe(p);
+        } else if (first) {
             // Recovery chose; whatever it did not choose is overwritten.
             m.stats.first_opens += 1;
             m.limbo_passed_over = false;
@@ -361,6 +376,34 @@ pub const Multi = struct {
         m.stats.max_pages = @max(m.stats.max_pages, p.db.?.meta.page_count);
     }
 
+    fn compactFile(m: *Multi, p: *P) Fail!void {
+        if (m.committing()) return;
+        // Whatever a dead writer left is settled by the first round's beginWrite, so settle
+        // the model the same way first.
+        if (!try m.beginWriter(p)) return;
+        p.writer.?.abort();
+        p.writer = null;
+        m.oracle.abort();
+        if (m.depth == 0 and m.below(1000) < 150) m.dev.armPowerLoss(1 + m.below(30));
+        m.arm(p, 200, 60);
+        p.busy = true;
+        defer p.busy = false;
+        const others = m.stats.interleaved;
+        const got = p.db.?.compact(.{ .max_pages = 64 }) catch |e| {
+            // Another process may take the lock between two rounds.
+            if (e == error.WriterActive) {
+                p.proc.kill_in = null;
+                m.dev.disarm();
+                return;
+            }
+            return m.died(p, "compact", e);
+        };
+        m.dev.disarm();
+        p.proc.kill_in = null;
+        if (others == m.stats.interleaved and got.pages_after > got.pages_before + 8) return m.fail("compact grew the file from {d} to {d} pages", .{ got.pages_before, got.pages_after });
+        m.stats.compactions += 1;
+    }
+
     fn quickCommit(m: *Multi, p: *P) Fail!void {
         if (!try m.beginWriter(p)) return;
         try m.change(p, 1 + m.below(12));
@@ -417,14 +460,8 @@ pub const Multi = struct {
                 }
             } else try m.openReader(p, slot);
         } else if (r < 840) {
-            // A clean close.
             if (p.writer != null) return;
-            for (&p.readers) |*s| {
-                if (s.*) |*x| x.txn.end();
-                s.* = null;
-            }
-            p.db.?.close();
-            p.db = null;
+            m.closeProc(p);
             if (m.liveCount() == 0) m.limbo_passed_over = false;
         } else if (r < 860) {
             m.killProc(p);
@@ -433,7 +470,9 @@ pub const Multi = struct {
             // Everyone dies at once, power stays on.
             for (&m.procs) |*q| m.killProc(q);
             m.limbo_passed_over = false;
-        } else if (r < 866) {
+        } else if (r < 890) {
+            try m.compactFile(p);
+        } else if (r < 892) {
             m.dev.dead = true;
         }
     }
@@ -453,6 +492,11 @@ pub const Multi = struct {
     }
 
     fn other(m: *Multi, p: *P) Fail!void {
+        if (m.below(8) == 0) {
+            if (p.writer != null) return;
+            if (m.below(2) == 0) return m.killProc(p);
+            return m.closeProc(p);
+        }
         if (m.below(2) == 0) {
             const slot = &p.readers[m.below(2)];
             if (slot.*) |*x| return m.checkReader(p, x);
@@ -514,7 +558,7 @@ test "open: a filesystem whose locks exclude nobody is refused" {
 }
 
 test "fuzz: simulated processes share a file through kills and power loss" {
-    if (mutation.active != .none) return error.SkipZigTest;
+    if (mutation.current() != .none) return error.SkipZigTest;
     const s = try runSeeds(std.testing.allocator, 1, 6, 1500, printReport);
     try std.testing.expect(s.kills > 0 and s.power_losses > 0 and s.handoffs > 0 and s.interleaved > 0);
 }

@@ -281,3 +281,66 @@ for (const [name, ex] of [
 		ex.wasm_free(b, book.length);
 	});
 }
+
+// A letter and a presentation that use what the layout engine keeps in growing
+// lists (links, page sizes, inline images shown many times), and input of the
+// wrong shape: an error for the host, never a trap that ends the instance.
+const letterJson = enc.encode(JSON.stringify({
+	company_name: 'Example Ltd',
+	images: [{ name: 'tick.png', data: png(16, 16, true).toString('base64') }],
+	body_markdown:
+		'Intro ![tick](tick.png) text.\n\n1. one\n   - nested ![tick](tick.png)\n2. two\n\n' +
+		Array.from({ length: 150 }, (_, i) => `- [link ${i}](https://example.com/${i})`).join('\n'),
+}));
+const deckJson = enc.encode(JSON.stringify({
+	page_size: { width: 595, height: 842 },
+	pages: [
+		{ elements: [{ type: 'text', content: 'Portrait', x: 40, y: 60 }] },
+		{ page_size: { width: 842, height: 595 }, elements: [{ type: 'text', content: 'Landscape', x: 40, y: 60 }] },
+	],
+}));
+const count = (bytes, text) => Buffer.from(bytes).toString('latin1').split(text).length - 1;
+
+for (const [name, ex] of [
+	['zigpdf.wasm (WASI)', wasiEx],
+	['zigpdf_web.wasm (freestanding)', webEx],
+]) {
+	test(`${name}: links, inline images and page sizes, with memory flat over 40 documents`, () => {
+		const letter = call(ex, 'zigpdf_generate_letter', letterJson);
+		assert.equal(count(letter, '/Subtype /Link'), 150);
+		assert.equal(count(letter, '/SMask '), 1, 'one image object, however often it is shown');
+		const deck = call(ex, 'zigpdf_generate_presentation', deckJson);
+		assert.equal(count(deck, '/MediaBox [0 0 595.000 842.000]'), 1);
+		assert.equal(count(deck, '/MediaBox [0 0 842.000 595.000]'), 1);
+		for (const [fn, input] of [['zigpdf_generate_letter', letterJson], ['zigpdf_generate_presentation', deckJson]]) {
+			const { before, after } = growth(ex, fn, input, 5, 40);
+			assert.equal(after, before, `${fn}: memory grew ${after - before} bytes`);
+		}
+	});
+
+	test(`${name}: a presentation of the wrong shape is refused and leaks nothing`, () => {
+		const bad = ['[]', '{"pages":5}', '{"pages":[{"elements":[{"type":7}]}]}', '{"page_size":"a4","pages":[]}',
+			'{"pages":[{"elements":[{"type":"text","content":{}}]}]}', '{"pages":[{"page_size":{"width":-1}}]}'].map((s) => enc.encode(s));
+		const run = () => { for (const b of bad) assert.equal(call(ex, 'zigpdf_generate_presentation', b), null); };
+		for (let i = 0; i < 5; i++) run();
+		const before = ex.memory.buffer.byteLength;
+		for (let i = 0; i < 200; i++) run();
+		assert.equal(ex.memory.buffer.byteLength, before);
+		assert.ok(call(ex, 'zigpdf_generate_presentation', deckJson), 'the instance still works');
+	});
+}
+
+test('zigpdf.wasm: legal templates refuse fields of the wrong type without leaking', () => {
+	const cases = [
+		['zigpdf_generate_contract', '{"sections":[1]}'],
+		['zigpdf_generate_share_certificate', '{"certificate":{"number":5},"company":{},"holder":{},"shares":{}}'],
+		['zigpdf_generate_dividend_voucher', '{"company":{"name":"Example Ltd"},"dividend":{"shares_held":-1}}'],
+		['zigpdf_generate_stock_transfer', '{"company":{"name":"Example Ltd"},"shares":{"quantity":"x"}}'],
+		['zigpdf_generate_board_resolution', '{"company":{"name":"Example Ltd"},"resolutions":[null]}'],
+	];
+	const run = () => { for (const [fn, json] of cases) assert.equal(call(wasiEx, fn, enc.encode(json)), null, fn); };
+	for (let i = 0; i < 5; i++) run();
+	const before = wasiEx.memory.buffer.byteLength;
+	for (let i = 0; i < 200; i++) run();
+	assert.equal(wasiEx.memory.buffer.byteLength, before);
+});

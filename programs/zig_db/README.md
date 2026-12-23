@@ -37,8 +37,7 @@ choices behind them in [DECISIONS.md](DECISIONS.md); the fault-injection evidenc
 | Page size | 4096 bytes |
 | Memory | shared page cache `Options.cache_pages` x 4 KiB (default 2048 = 8 MiB) |
 
-Not supported: approximate nearest-neighbour indexes, shrinking the file, encryption,
-other secondary indexes, SQL, `mmap` reads.
+Not supported: approximate nearest-neighbour indexes, encryption, other secondary indexes, SQL, `mmap` reads.
 
 ## Several processes
 
@@ -55,6 +54,19 @@ small `app.db-lock` file beside it ([SPEC.md](SPEC.md) section 12).
 - A snapshot held open, even by a stopped process, keeps its pages from being reused, so the
   file grows meanwhile.
 - zig_db versions before 0.2.0 take no locks. Do not mix them on a file that is open.
+
+## Shrinking the file
+
+Free pages are reused, but the file only gets shorter when asked:
+
+```zig
+const r = try db.compact(.{}); // r.pages_before, r.pages_after, r.blocked_by_readers
+```
+
+It moves live pages towards the start in ordinary transactions and truncates the file. Readers
+keep going; a snapshot older than the moves holds its pages, so run it again when that ends.
+It does not merge half-empty pages, and a large value moves only if a long enough run of free
+pages lies before it.
 
 ## Zig
 
@@ -113,6 +125,7 @@ Apple M5 Max, macOS 27.2, ReleaseFast, Zig 0.17.0, on a shared machine (load ave
 | one put per commit, `F_FULLFSYNC` | 209 commits/s, p50 4.1 ms, p99 11.3 ms |
 | one put per commit, `fsync` | 5019 commits/s, p50 0.11 ms, p99 2.0 ms |
 | vector search, 10k x 384 dims, k = 10 | f32 p50 13.4 ms; i8 p50 4.8 ms |
+| `compact` after deleting 90% of 200k keys | 65.8 to 8.4 MiB in 57 ms (`fsync`) |
 | BM25, 20k docs x 60 words, 3-term query | p50 0.40 ms, p99 7.3 ms |
 
 The crash-recovery soak (`zig build fuzz -- --seed 100000 --seeds 300 --ops 50000`):

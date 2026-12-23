@@ -129,6 +129,14 @@ export fn zdb_abort(txn: ?*TxnBox) void {
     gpa.destroy(t);
 }
 
+export fn zdb_compact(db: ?*Db, wait_ms: u32, pages_before: ?*u64, pages_after: ?*u64) c_int {
+    const d = db orelse return E_INVAL;
+    const r = d.db.compact(.{ .wait_ms = wait_ms }) catch |e| return code(e);
+    if (pages_before) |p| p.* = r.pages_before;
+    if (pages_after) |p| p.* = r.pages_after;
+    return OK;
+}
+
 export fn zdb_get(txn: ?*TxnBox, key: ?*const anyopaque, klen: usize, val: ?*?*const anyopaque, vlen: ?*usize) c_int {
     const t = txn orelse return E_INVAL;
     const k = bytes(key, klen) orelse return E_INVAL;

@@ -31,7 +31,29 @@ pub const StyleInfo = struct {
     style_type: StyleType,
     is_bold: bool,
     is_italic: bool,
+    /// The list the style itself puts its paragraphs in (`w:numPr` in the
+    /// style: Word's "List Number", or headings numbered 1, 1.1, …).
+    num_id: ?u32 = null,
+    num_level: ?u8 = null,
+    /// styleId this style builds on; "" for none. Owned.
+    based_on: []const u8 = "",
 };
+
+/// The numbering a style gives its paragraphs, its own or inherited.
+pub const StyleNumbering = struct { num_id: u32, level: u8 };
+
+pub fn styleNumbering(styles: []const StyleInfo, style: *const StyleInfo) ?StyleNumbering {
+    var level: ?u8 = null;
+    var s = style;
+    // A chain longer than this is a loop, not a style sheet.
+    for (0..16) |_| {
+        level = level orelse s.num_level;
+        if (s.num_id) |id| return .{ .num_id = id, .level = level orelse 0 };
+        if (s.based_on.len == 0) return null;
+        s = findStyleById(styles, s.based_on) orelse return null;
+    }
+    return null;
+}
 
 /// Classify a style name to a semantic type
 fn classifyStyleName(name: []const u8) StyleType {
@@ -84,6 +106,10 @@ pub fn parseStyles(allocator: std.mem.Allocator, xml_data: []const u8) ![]StyleI
     var current_bold = false;
     var current_italic = false;
     var in_rpr = false;
+    var in_num_pr = false;
+    var current_num_id: ?u32 = null;
+    var current_num_level: ?u8 = null;
+    var current_based_on: []const u8 = "";
 
     while (parser.next()) |event| {
         switch (event) {
@@ -93,6 +119,9 @@ pub fn parseStyles(allocator: std.mem.Allocator, xml_data: []const u8) ![]StyleI
                     current_bold = false;
                     current_italic = false;
                     current_type = .other;
+                    current_num_id = null;
+                    current_num_level = null;
+                    current_based_on = "";
                     current_id = xml.getAttr(es.attrs, "styleId") orelse "";
                     // Pre-classify by ID
                     current_type = classifyStyleId(current_id);
@@ -101,6 +130,14 @@ pub fn parseStyles(allocator: std.mem.Allocator, xml_data: []const u8) ![]StyleI
                     const from_name = classifyStyleName(name_val);
                     // Name classification overrides ID if it's more specific
                     if (from_name != .other) current_type = from_name;
+                } else if (in_style and std.mem.eql(u8, es.name, "basedOn")) {
+                    current_based_on = xml.getAttr(es.attrs, "val") orelse "";
+                } else if (in_style and std.mem.eql(u8, es.name, "numPr")) {
+                    in_num_pr = true;
+                } else if (in_style and in_num_pr and std.mem.eql(u8, es.name, "numId")) {
+                    current_num_id = std.fmt.parseInt(u32, xml.getAttr(es.attrs, "val") orelse "", 10) catch null;
+                } else if (in_style and in_num_pr and std.mem.eql(u8, es.name, "ilvl")) {
+                    current_num_level = std.fmt.parseInt(u8, xml.getAttr(es.attrs, "val") orelse "", 10) catch null;
                 } else if (in_style and std.mem.eql(u8, es.name, "rPr")) {
                     in_rpr = true;
                 } else if (in_style and in_rpr and std.mem.eql(u8, es.name, "b")) {
@@ -115,6 +152,8 @@ pub fn parseStyles(allocator: std.mem.Allocator, xml_data: []const u8) ![]StyleI
             .element_end => |name| {
                 if (std.mem.eql(u8, name, "rPr")) {
                     in_rpr = false;
+                } else if (std.mem.eql(u8, name, "numPr")) {
+                    in_num_pr = false;
                 } else if (std.mem.eql(u8, name, "style")) {
                     if (in_style and current_id.len > 0) {
                         try styles.append(allocator, .{
@@ -122,6 +161,9 @@ pub fn parseStyles(allocator: std.mem.Allocator, xml_data: []const u8) ![]StyleI
                             .style_type = current_type,
                             .is_bold = current_bold,
                             .is_italic = current_italic,
+                            .num_id = current_num_id,
+                            .num_level = current_num_level,
+                            .based_on = if (current_based_on.len > 0) try allocator.dupe(u8, current_based_on) else "",
                         });
                     }
                     in_style = false;
@@ -153,4 +195,31 @@ test "classify style IDs" {
     try std.testing.expectEqual(StyleType.heading2, classifyStyleId("Heading2"));
     try std.testing.expectEqual(StyleType.list_paragraph, classifyStyleId("ListParagraph"));
     try std.testing.expectEqual(StyleType.other, classifyStyleId("CustomId"));
+}
+
+test "a style's numbering comes from the style or the one it builds on; a loop ends" {
+    const a = std.testing.allocator;
+    const list = try parseStyles(a,
+        \\<w:styles>
+        \\<w:style w:styleId="Base"><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="5"/></w:numPr></w:pPr></w:style>
+        \\<w:style w:styleId="Child"><w:basedOn w:val="Base"/></w:style>
+        \\<w:style w:styleId="Deeper"><w:basedOn w:val="Child"/><w:pPr><w:numPr><w:ilvl w:val="2"/></w:numPr></w:pPr></w:style>
+        \\<w:style w:styleId="A"><w:basedOn w:val="B"/></w:style><w:style w:styleId="B"><w:basedOn w:val="A"/></w:style>
+        \\</w:styles>
+    );
+    defer {
+        for (list) |s| {
+            a.free(s.id);
+            if (s.based_on.len > 0) a.free(s.based_on);
+        }
+        a.free(list);
+    }
+    const of = struct {
+        fn of(l: []const StyleInfo, id: []const u8) ?StyleNumbering {
+            return styleNumbering(l, findStyleById(l, id).?);
+        }
+    }.of;
+    try std.testing.expectEqual(StyleNumbering{ .num_id = 5, .level = 1 }, of(list, "Child").?);
+    try std.testing.expectEqual(StyleNumbering{ .num_id = 5, .level = 2 }, of(list, "Deeper").?);
+    try std.testing.expectEqual(@as(?StyleNumbering, null), of(list, "A"));
 }

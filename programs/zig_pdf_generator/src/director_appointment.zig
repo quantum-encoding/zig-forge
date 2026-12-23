@@ -134,7 +134,7 @@ pub const DirectorAppointmentRenderer = struct {
         // Company number
         if (self.data.company.registration_number) |reg| {
             var buf: [64]u8 = undefined;
-            const reg_text = std.fmt.bufPrint(&buf, "Company No. {s}", .{reg}) catch "";
+            const reg_text = std.fmt.bufPrint(&buf, "Company No. {s}", .{reg}) catch return error.TextTooLong;
             try content.drawText(reg_text, left_x, y, self.font_regular, 9, gray);
             y -= 12;
         }
@@ -148,7 +148,7 @@ pub const DirectorAppointmentRenderer = struct {
                 y -= 10;
             }
             var addr_buf: [128]u8 = undefined;
-            const addr = std.fmt.bufPrint(&addr_buf, "{s}, {s}", .{ office.city, office.postcode }) catch "";
+            const addr = std.fmt.bufPrint(&addr_buf, "{s}, {s}", .{ office.city, office.postcode }) catch return error.TextTooLong;
             try content.drawText(addr, left_x, y, self.font_regular, 9, gray);
             y -= 10;
         }
@@ -164,9 +164,9 @@ pub const DirectorAppointmentRenderer = struct {
         // Recipient name and address
         var name_buf: [128]u8 = undefined;
         const full_name = if (self.data.director.title) |title|
-            std.fmt.bufPrint(&name_buf, "{s} {s} {s}", .{ title, self.data.director.forenames, self.data.director.surname }) catch ""
+            std.fmt.bufPrint(&name_buf, "{s} {s} {s}", .{ title, self.data.director.forenames, self.data.director.surname }) catch return error.TextTooLong
         else
-            std.fmt.bufPrint(&name_buf, "{s} {s}", .{ self.data.director.forenames, self.data.director.surname }) catch "";
+            std.fmt.bufPrint(&name_buf, "{s} {s}", .{ self.data.director.forenames, self.data.director.surname }) catch return error.TextTooLong;
 
         try content.drawText(full_name, left_x, y, self.font_bold, 10, primary);
         y -= 14;
@@ -189,9 +189,9 @@ pub const DirectorAppointmentRenderer = struct {
         // Salutation
         var sal_buf: [64]u8 = undefined;
         const salutation = if (self.data.director.title) |title|
-            std.fmt.bufPrint(&sal_buf, "Dear {s} {s},", .{ title, self.data.director.surname }) catch ""
+            std.fmt.bufPrint(&sal_buf, "Dear {s} {s},", .{ title, self.data.director.surname }) catch return error.TextTooLong
         else
-            std.fmt.bufPrint(&sal_buf, "Dear {s},", .{self.data.director.surname}) catch "";
+            std.fmt.bufPrint(&sal_buf, "Dear {s},", .{self.data.director.surname}) catch return error.TextTooLong;
 
         try content.drawText(salutation, left_x, y, self.font_regular, 10, primary);
 
@@ -215,14 +215,14 @@ pub const DirectorAppointmentRenderer = struct {
         };
 
         var subj_buf: [128]u8 = undefined;
-        const subject = std.fmt.bufPrint(&subj_buf, "Re: Appointment as {s}", .{role_text}) catch "";
+        const subject = std.fmt.bufPrint(&subj_buf, "Re: Appointment as {s}", .{role_text}) catch return error.TextTooLong;
         try content.drawText(subject, left_x, y, self.font_bold, 11, primary);
         y -= 20;
 
         // Opening paragraph
         var para1_buf: [512]u8 = undefined;
         const para1 = std.fmt.bufPrint(&para1_buf, "I am pleased to confirm your appointment as {s} of {s} " ++
-            "with effect from {s}.", .{ role_text, self.data.company.name, self.data.appointment_date }) catch "";
+            "with effect from {s}.", .{ role_text, self.data.company.name, self.data.appointment_date }) catch return error.TextTooLong;
 
         var wrapper = try document.wrapText(self.allocator, para1, document.Font.helvetica, 10, content_width);
         defer wrapper.deinit();
@@ -236,7 +236,7 @@ pub const DirectorAppointmentRenderer = struct {
         if (self.data.term_years) |years| {
             var term_buf: [256]u8 = undefined;
             const term_text = std.fmt.bufPrint(&term_buf, "Your appointment is for an initial term of {d} year(s), " ++
-                "subject to the Articles of Association of the Company and re-election at the Annual General Meeting.", .{years}) catch "";
+                "subject to the Articles of Association of the Company and re-election at the Annual General Meeting.", .{years}) catch return error.TextTooLong;
 
             var term_wrapper = try document.wrapText(self.allocator, term_text, document.Font.helvetica, 10, content_width);
             defer term_wrapper.deinit();
@@ -251,7 +251,7 @@ pub const DirectorAppointmentRenderer = struct {
         if (self.data.time_commitment) |commitment| {
             var commit_buf: [256]u8 = undefined;
             const commit_text = std.fmt.bufPrint(&commit_buf, "The anticipated time commitment for this role is {s}. " ++
-                "This may increase during periods of increased activity.", .{commitment}) catch "";
+                "This may increase during periods of increased activity.", .{commitment}) catch return error.TextTooLong;
 
             var commit_wrapper = try document.wrapText(self.allocator, commit_text, document.Font.helvetica, 10, content_width);
             defer commit_wrapper.deinit();
@@ -280,7 +280,7 @@ pub const DirectorAppointmentRenderer = struct {
         // Fee
         if (self.data.remuneration.fee_amount) |amount| {
             var fee_buf: [128]u8 = undefined;
-            const fee_text = std.fmt.bufPrint(&fee_buf, "You will receive a fee of £{d:.2} {s}, payable in equal monthly instalments.", .{ amount, self.data.remuneration.fee_period }) catch "";
+            const fee_text = std.fmt.bufPrint(&fee_buf, "You will receive a fee of £{d:.2} {s}, payable in equal monthly instalments.", .{ amount, self.data.remuneration.fee_period }) catch return error.TextTooLong;
 
             var fee_wrapper = try document.wrapText(self.allocator, fee_text, document.Font.helvetica, 10, content_width);
             defer fee_wrapper.deinit();

@@ -337,6 +337,14 @@ pub fn leafValue(p: *const Page, i: usize) LeafValue {
     return .{ .inline_ = p[o..][0..vlen] };
 }
 
+/// Point leaf cell `i`, whose value is in overflow pages, at another run.
+pub fn setBigPtr(p: *Page, i: usize, ptr: Ptr) void {
+    const off = cellOffset(p, i);
+    const o = off + leaf_cell_overhead + rd16(p, off);
+    wr64(p, o, ptr.pgno);
+    wr64(p, o + 8, ptr.txn);
+}
+
 // ---- branch cells -------------------------------------------------------------------
 
 pub fn buildBranchCell(buf: []u8, key: []const u8, child: Ptr) []u8 {

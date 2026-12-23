@@ -512,3 +512,73 @@ test "anchor: LibreOffice-authored numbered lists read back as numbered, bullets
         at = found + line.len;
     }
 }
+
+/// Written by tests/make_word_constructs.py. The numbers, labels, notes and
+/// cell order below are what LibreOffice Writer 26.2.5.2 exports for the same
+/// file as text. Two lines differ from its export on purpose: LibreOffice
+/// shows a tracked move in both places and a tracked deletion as live text,
+/// where Word with changes accepted shows neither.
+const word_constructs_docx = @embedFile("testdata/word_constructs.docx");
+
+test "anchor: text a reader can lose without an error is all there, once, in order" {
+    const allocator = std.testing.allocator;
+    const data = try allocator.dupe(u8, word_constructs_docx);
+    var archive = try zip.ZipArchive.openFromMemory(allocator, data);
+    defer archive.close();
+    var doc = try docx.parseDocument(allocator, &archive);
+    defer doc.deinit();
+    var out = try docx.mdx.generateMdx(allocator, &doc, .{});
+    defer out.deinit();
+
+    const expected =
+        \\---
+        \\title: "1. Definitions"
+        \\---
+        \\
+        \\# 1. Definitions
+        \\
+        \\# 2. Payment
+        \\
+        \\## 2.1 Late payment
+        \\
+        \\1. Style numbered one
+        \\
+        \\2. Style numbered two
+        \\
+        \\- (a) Direct alpha
+        \\
+        \\- (b) Direct beta
+        \\
+    ++ "\nNon\u{2011}breaking, \u{2713} ticked, line one\nline two.\n\n" ++
+        \\Before box  after box.
+        \\
+        \\TEXT IN A BOX
+        \\
+        \\Stays. MOVED SENTENCE. Inserted.
+        \\
+        \\Clause with a note[1] and more.
+        \\
+        \\Two pictures: ![Image 1](./images/1-image1.png)![Image 2](./images/2-image2.png) done.
+        \\
+        \\[query link](https://example.com/?a=1&b=2) ~~struck~~ 2 * 3 * 4 = 24, a|b, [x](y), `q`
+        \\
+        \\
+        \\| H1 | H2 | H3 |
+        \\|---|---|---|
+        \\| spans two |  | third |
+        \\|  | under H2\|x | under H3 second line |
+        \\| outer a | inner 1 inner 2 inner 3 inner 4 outer b | outer c |
+        \\| ![Image 3](./images/3-image1.png) | beside picture |  |
+        \\
+        \\After the table.
+        \\
+        \\[1] The note & its text.
+        \\
+        \\
+    ;
+    try std.testing.expectEqualStrings(expected, out.mdx);
+    // The pictures' bytes come along, each under the name its reference uses.
+    try std.testing.expectEqual(@as(usize, 3), out.images.len);
+    try std.testing.expectEqualStrings("media/image1.png", out.images[0].media_name);
+    try std.testing.expectEqualStrings("media/image2.png", out.images[1].media_name);
+}
