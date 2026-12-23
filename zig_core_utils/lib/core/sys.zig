@@ -54,6 +54,10 @@ const C = struct {
     extern "c" fn getentropy(buf: [*]u8, len: usize) c_int;
     extern "c" fn setreuid(r: u32, e: u32) c_int;
     extern "c" fn setregid(r: u32, e: u32) c_int;
+    extern "c" fn setxattr(path: [*:0]const u8, name: [*:0]const u8, value: [*]const u8, len: usize, pos: u32, options: c_int) c_int;
+    extern "c" fn getxattr(path: [*:0]const u8, name: [*:0]const u8, value: [*]u8, len: usize, pos: u32, options: c_int) isize;
+    extern "c" fn @"statfs$INODE64"(path: [*:0]const u8, buf: *DarwinStatfs) c_int;
+    extern "c" fn statfs(path: [*:0]const u8, buf: *DarwinStatfs) c_int;
     extern "c" fn ioctl(fd: c_int, req: c_ulong, ...) c_int;
 };
 
@@ -581,6 +585,120 @@ pub fn futimens(fd: fd_t, a: SetTime, m: SetTime) Error!void {
         lx(L.syscall4(.utimensat, u(fd), 0, @intFromPtr(&t), 0))
     else
         cx(C.futimens(fd, @ptrCast(&t)));
+}
+
+/// What is known about a file system. Counts are in blocks of `frsize` bytes.
+pub const FsInfo = struct {
+    type: u64,
+    /// The type's name where the system gives one.
+    type_name: [16]u8 = @splat(0),
+    bsize: u64,
+    frsize: u64,
+    blocks: u64,
+    bfree: u64,
+    bavail: u64,
+    files: u64,
+    ffree: u64,
+    fsid: [2]u32,
+    namelen: u64,
+};
+
+/// struct statfs of 64-bit Linux, the same on both processors here.
+const LinuxStatfs = extern struct {
+    type: u64,
+    bsize: u64,
+    blocks: u64,
+    bfree: u64,
+    bavail: u64,
+    files: u64,
+    ffree: u64,
+    fsid: [2]u32,
+    namelen: u64,
+    frsize: u64,
+    flags: u64,
+    spare: [4]u64,
+    comptime {
+        std.debug.assert(@sizeOf(LinuxStatfs) == 120);
+    }
+};
+const DarwinStatfs = extern struct {
+    bsize: u32,
+    iosize: i32,
+    blocks: u64,
+    bfree: u64,
+    bavail: u64,
+    files: u64,
+    ffree: u64,
+    fsid: [2]u32,
+    owner: u32,
+    type: u32,
+    flags: u32,
+    subtype: u32,
+    type_name: [16]u8,
+    on: [1024]u8,
+    from: [1024]u8,
+    flags_ext: u32,
+    reserved: [7]u32,
+    comptime {
+        std.debug.assert(@sizeOf(DarwinStatfs) == 2168);
+    }
+};
+
+pub fn fsInfo(path: []const u8) Error!FsInfo {
+    var b: PathBuf = undefined;
+    const p = try z(&b, path);
+    if (is_linux) {
+        var s: LinuxStatfs = undefined;
+        _ = try lx(L.syscall2(.statfs, @intFromPtr(p), @intFromPtr(&s)));
+        return .{
+            .type = s.type,
+            .bsize = s.bsize,
+            .frsize = if (s.frsize == 0) s.bsize else s.frsize,
+            .blocks = s.blocks,
+            .bfree = s.bfree,
+            .bavail = s.bavail,
+            .files = s.files,
+            .ffree = s.ffree,
+            .fsid = s.fsid,
+            .namelen = s.namelen,
+        };
+    }
+    var s: DarwinStatfs = undefined;
+    // On Intel the plain name is an old structure with short inode numbers.
+    _ = try cx(if (arm) C.statfs(p, &s) else C.@"statfs$INODE64"(p, &s));
+    return .{
+        .type = s.type,
+        .type_name = s.type_name,
+        .bsize = @intCast(@max(s.iosize, 0)),
+        .frsize = s.bsize,
+        .blocks = s.blocks,
+        .bfree = s.bfree,
+        .bavail = s.bavail,
+        .files = s.files,
+        .ffree = s.ffree,
+        .fsid = s.fsid,
+        .namelen = 255,
+    };
+}
+
+/// Read or set an extended attribute.
+pub fn getAttr(path: []const u8, name: [*:0]const u8, buf: []u8, f: Follow) Error![]u8 {
+    var b: PathBuf = undefined;
+    const p = try z(&b, path);
+    const n = try if (is_linux)
+        lx(L.syscall4(if (f == .follow) .getxattr else .lgetxattr, @intFromPtr(p), @intFromPtr(name), @intFromPtr(buf.ptr), buf.len))
+    else
+        cx(C.getxattr(p, name, buf.ptr, buf.len, 0, if (f == .follow) 0 else 1));
+    return buf[0..n];
+}
+
+pub fn setAttr(path: []const u8, name: [*:0]const u8, value: []const u8, f: Follow) Error!void {
+    var b: PathBuf = undefined;
+    const p = try z(&b, path);
+    _ = try if (is_linux)
+        lx(L.syscall5(if (f == .follow) .setxattr else .lsetxattr, @intFromPtr(p), @intFromPtr(name), @intFromPtr(value.ptr), value.len, 0))
+    else
+        cx(C.setxattr(p, name, value.ptr, value.len, 0, if (f == .follow) 0 else 1));
 }
 
 pub const Access = struct { r: bool = false, w: bool = false, x: bool = false };
