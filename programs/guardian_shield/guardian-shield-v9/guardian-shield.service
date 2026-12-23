@@ -14,10 +14,14 @@ Type=simple
 # not a hang, and it is why Type=simple (not forking/oneshot) is correct.
 ExecStart=/opt/guardian-shield/guardian_shield_loader /opt/guardian-shield/config.json --verbose
 
-# Pins OUTLIVE the process by design, so a restart would otherwise find the
-# hooks already attached and refuse. Clear them first; '-' = tolerate the
-# no-pins case on a cold boot.
-ExecStartPre=-/opt/guardian-shield/guardian_shield_loader /opt/guardian-shield/config.json --unpin
+# Pins OUTLIVE the process by design. After a crash the next start takes over
+# from them: the old hooks enforce until the new ones do, and running agent
+# processes keep their tags. So nothing is unpinned before a start.
+#
+# `systemctl reload` applies an edited config the same way. Prefer it to
+# `restart`, which unloads the shield in between (ExecStop) and forgets agent
+# processes that have detached from their session.
+ExecReload=/bin/kill -HUP $MAINPID
 ExecStop=/opt/guardian-shield/guardian_shield_loader /opt/guardian-shield/config.json --unpin
 
 Restart=on-failure

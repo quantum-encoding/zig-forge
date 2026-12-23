@@ -1,10 +1,9 @@
 # Guardian Shield V9.0: Production Deployment Guide
 
-> **SUPERSEDED for the v9 rebuild.** This document describes the earlier
-> prototype flow (`build_and_deploy.sh`, systemd service, YAML policy). For
-> the current, live-verified v9 BPF-LSM layer use **`INSTALL.md`**
-> (`./install.sh` / `./uninstall.sh`) and see `V9_STATUS.md` for the
-> architecture and verification record.
+> **Historical, do not follow.** This guide describes an earlier prototype. Its build script,
+> object files, configuration format and benchmark figures no longer exist, and its claims
+> ("cannot be bypassed", SUID allowlist, namespace blocking) do not describe v9. Use
+> `INSTALL.md` to install and `V9_STATUS.md` for what is enforced.
 
 ## Overview
 

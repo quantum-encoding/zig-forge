@@ -47,18 +47,7 @@
 
 const std = @import("std");
 
-const c = @cImport({
-    @cInclude("unistd.h");
-    @cInclude("fcntl.h");
-    @cInclude("sys/stat.h");
-    @cInclude("sys/statvfs.h");
-    @cInclude("dirent.h");
-    @cInclude("errno.h");
-    @cInclude("time.h");
-    @cInclude("string.h");
-    @cInclude("stdio.h");
-    @cInclude("stdlib.h");
-});
+const c = @import("c");
 
 const Sha256 = std.crypto.hash.sha2.Sha256;
 

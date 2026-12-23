@@ -116,7 +116,7 @@ render_config() {  # render_config <out_file> <install_dir>
   #    warning - surface it here instead.
   if command -v jq >/dev/null 2>&1; then
     local overlong
-    overlong="$(jq -r '(.protected_paths + .critical_paths + .credential_paths)[]' "$out" | awk -v m="$MAX_POLICY_PATH" 'length($0) > m')"
+    overlong="$(jq -r '(.protected_paths + .critical_paths + .credential_paths)[] | if type == "object" then .path else . end' "$out" | awk -v m="$MAX_POLICY_PATH" 'length($0) > m')"
     if [ -n "$overlong" ]; then
       echo "ERROR: these policy paths exceed the ${MAX_POLICY_PATH}-byte BPF key limit and would NOT be enforced:" >&2
       echo "$overlong" >&2
@@ -147,14 +147,14 @@ echo "   user=$TARGET_USER  home=$TARGET_HOME  install dir=$PREFIX"
 echo ""
 echo "-- checking prerequisites --"
 
-# Kernel >= 5.7 (first kernel with BPF-LSM).
+# Kernel >= 5.19 (bpf_loop, and the flags argument of the rename hook).
 KREL="$(uname -r)"
 KMAJ="${KREL%%.*}"; KREST="${KREL#*.}"; KMIN="${KREST%%[!0-9]*}"
-if [ "$KMAJ" -lt 5 ] || { [ "$KMAJ" -eq 5 ] && [ "${KMIN:-0}" -lt 7 ]; }; then
-  fail "kernel $KREL is older than 5.7 (no BPF-LSM support)" \
-       "upgrade to a kernel >= 5.7 built with CONFIG_BPF_LSM=y"
+if [ "$KMAJ" -lt 5 ] || { [ "$KMAJ" -eq 5 ] && [ "${KMIN:-0}" -lt 19 ]; }; then
+  fail "kernel $KREL is older than 5.19 (the shield's hooks cannot attach)" \
+       "upgrade to a kernel >= 5.19 built with CONFIG_BPF_LSM=y"
 else
-  note "kernel $KREL >= 5.7"
+  note "kernel $KREL >= 5.19"
 fi
 
 # bpf must be in the ACTIVE LSM stack (boot-time kernel cmdline).

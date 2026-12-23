@@ -11,8 +11,9 @@ process on the machine is completely unaffected.
 It integrates with **Quantum Diary**: the app's binary (`quantum-diary`) is in
 the default agent list, so the embedded GUI agent's `run_command` children get
 the same kernel containment as a terminal `claude` session — the tag is applied
-at exec, inherited on fork, and sticky across exec, so nothing an agent spawns
-escapes it.
+at exec, inherited on fork, and sticky across exec. Work an agent hands to a
+service outside its process tree is not covered; see
+[Residual risks](#residual-risks--read-this-honestly).
 
 **What it is not:** a sandbox for humans. In its default posture it restricts
 *only* processes descended from a recognized agent launcher. Your shell, your
@@ -28,7 +29,7 @@ anything missing. Nothing is built or installed until every check passes.
 
 | Requirement | Why | Typical package |
 |---|---|---|
-| Linux kernel ≥ 5.7, `CONFIG_BPF_LSM=y` | BPF-LSM hooks | any mainstream distro kernel |
+| Linux kernel ≥ 5.19, `CONFIG_BPF_LSM=y` | BPF-LSM hooks | any mainstream distro kernel |
 | `bpf` in the **active** LSM stack (`cat /sys/kernel/security/lsm`) | hooks only attach if the bpf LSM is enabled at boot | kernel cmdline: `lsm=...,bpf` |
 | `CONFIG_SECURITY_PATH=y` | the `path_*` hook family | standard on mainstream distros |
 | `/sys/kernel/btf/vmlinux` (`CONFIG_DEBUG_INFO_BTF=y`) | CO-RE + `vmlinux.h` generation | standard since ~2021 |
@@ -131,9 +132,10 @@ test directory added to `protected_paths`:
 It execs a real binary named `claude` (agent-tagged) and drives glibc
 `unlink`, raw `SYS_unlinkat`, `openat2(O_TRUNC)`, io_uring `UNLINKAT`,
 `renameat2`, and `openat2(O_CREAT)` — every destructive vector must return
-EPERM/EACCES, and the non-agent control run must succeed. There is also a
-config-render sanity test that needs no root at all:
-`tests/test_config_template.sh`.
+EPERM/EACCES, and the non-agent control run must succeed. `./install.sh
+--check-config` renders and validates the policy without root or installing.
+The wider suites (`tests/run_escape_suite.sh`, `tests/run_vm_suites.sh`) load
+their own policy and belong in a disposable VM only.
 
 ### Quantum Diary integration check
 
@@ -141,6 +143,19 @@ With the shield loaded, ask the Quantum Diary GUI agent to delete a file under
 a protected path (e.g. `~/.ssh`). The `run_command` child runs as a descendant
 of the `quantum-diary` binary, is agent-tagged by inheritance, and the kernel
 denies it — check the JSONL log for the `BLOCKED` event with the agent tag.
+
+---
+
+### Apply an edited policy
+
+```bash
+sudo systemctl reload guardian-shield      # with the unit installed
+sudo kill -HUP <loader pid>                # without it
+```
+
+The old policy enforces until the new one does, and running agent processes keep
+their tags. `restart` unloads the shield in between and forgets agent processes
+that have detached from their session.
 
 ---
 
@@ -272,21 +287,29 @@ From the engineering status doc (`V9_STATUS.md`), which is the authority:
   edit the disk offline. Hardening mode blocks *runtime* tamper (bpf(),
   pin deletion, module load, mount tricks — all verified blocked for root),
   not offline attack.
-- **Agent classification is by launcher basename.** An agent invoked as a bare
-  `node`/`python` process is not tagged unless you add those basenames. A
-  symlink named `claude` is deliberately *not* tagged (dentry-leaf
-  resolution = symlink-spoof resistance).
-- **`exempt_exes` is an operator-declared trust hole** — an exempt binary
-  inside an agent subtree escapes enforcement. Keyed on full path, not
-  process name, so it is not `prctl`-forgeable.
+- **The tag follows the process tree, nothing else.** Work an agent hands to a
+  service outside its tree runs unconfined. List sockets of services that act on
+  request in `privileged_sockets`, and do not give agents passwordless sudo.
+- **Agents are recognised by launcher name**: the executable's own, or the one it
+  was invoked as (symlinks and scripts included). An agent started as a bare
+  `node`/`python` process is not tagged unless you add those names.
+- **`exempt_exes` is an operator-declared trust hole.** The exemption covers the
+  listed program itself and ends when it starts something else, unless the entry
+  is `{"path": "...", "children": true}`. Package managers need `children` if you
+  guard `/usr` or `/etc` and let agents install packages, because install scripts
+  write there. An exempt program started with `LD_*` or `GCONV_*` set, or under a
+  debugger, stays confined and logs `exempt_refused`; `"exempt_env_check": false`
+  turns the environment check off for desktops that set `LD_LIBRARY_PATH`
+  globally. Entries must be root-owned binaries; scripts have no effect. List
+  helper copies too, such as `/usr/lib/git-core/git`.
+- **Build tools are tagged by invoked name as well**, so `npm` and `pip` (both
+  scripts) really are tainted. A deploy script run through `npm run` cannot read
+  `credential_paths`. Run it directly, or take the tool out of `build_exes`.
 - **Reads are allowed by design** outside the credential set; extended
-  attributes and non-VFS destruction (raw writes to an already-open block
-  device) are out of scope of the path hooks (mitigated separately by the
-  `/dev/*` and mount hooks).
-- **Path caps:** protected-path matching buffers cap at 128 bytes / 16
-  directory levels for the dentry-walk hooks (truncation is counted, and the
-  installer rejects over-long policy entries up front). The `file_open`/
-  `truncate` hooks resolve the full canonical path with no cap.
+  attributes, ACLs and timestamps are not guarded. Opening a raw block device is
+  denied to agent trees (`enforce_mem`), loop devices excepted.
+- **Policy entries** must be shorter than 128 bytes; the installer rejects longer
+  ones. The files below them can have any path length or depth.
 - **Kernel-specific object.** The BPF object must be rebuilt per machine and
   per kernel upgrade (the installer handles this — never copy a prebuilt
   `.bpf.o` between machines).

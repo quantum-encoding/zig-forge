@@ -1,4 +1,3 @@
-// TODO(zig-0.17): evidence_log.zig/guardian_shield_loader.zig still @cImport libc+libbpf (struct stat/statvfs/tm field access); needs hand bindings, sub-build already broken at 0.16 baseline (bpftool/clang/libbpf/liburing)
 const std = @import("std");
 
 // Guardian Shield v9 build.
@@ -15,14 +14,23 @@ const std = @import("std");
 // `zig build loader`     -> just the loader
 // `zig build test-harness` -> the external-vector bypass tester
 pub fn build(b: *std.Build) void {
-    // WORKAROUND: target glibc 2.39 to dodge translate-c bugs with newer glibc
+    // The shield is built on the machine it runs on, so the CPU is the host's.
+    // glibc is pinned to 2.39 to dodge translate-c bugs with newer glibc
     // fortified headers (same as the main guardian_shield build.zig).
+    const arch = b.graph.host.result.cpu.arch;
     const target = b.resolveTargetQuery(.{
-        .cpu_arch = .x86_64,
+        .cpu_arch = arch,
         .os_tag = .linux,
         .abi = .gnu,
         .glibc_version = .{ .major = 2, .minor = 39, .patch = 0 },
     });
+    // Debian and Ubuntu keep headers and libraries in a multiarch directory;
+    // Arch and Fedora do not have it.
+    const multiarch: ?[]const u8 = switch (arch) {
+        .x86_64 => "x86_64-linux-gnu",
+        .aarch64 => "aarch64-linux-gnu",
+        else => null,
+    };
     const optimize = b.standardOptimizeOption(.{});
 
     // ---------------------------------------------------------------
@@ -47,7 +55,7 @@ pub fn build(b: *std.Build) void {
         "-target",
         "bpf",
         "-mcpu=v3",
-        "-D__TARGET_ARCH_x86",
+        if (arch == .aarch64) "-D__TARGET_ARCH_arm64" else "-D__TARGET_ARCH_x86",
         "-Wall",
         "-Wno-missing-declarations",
         "-Wno-pass-failed",
@@ -68,10 +76,23 @@ pub fn build(b: *std.Build) void {
     // ---------------------------------------------------------------
     // 3: userspace loader
     // ---------------------------------------------------------------
+    const c_headers = b.addTranslateC(.{
+        .root_source_file = b.path("c_headers.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    c_headers.addSystemIncludePath(.{ .cwd_relative = "/usr/include" });
+    if (multiarch) |d| c_headers.addSystemIncludePath(.{ .cwd_relative = b.fmt("/usr/include/{s}", .{d}) });
+    // glibc's fortified inline functions do not translate.
+    c_headers.defineCMacro("_FORTIFY_SOURCE", "0");
+    const c_mod = c_headers.createModule();
+
     const loader_mod = b.createModule(.{
         .root_source_file = b.path("guardian_shield_loader.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "c", .module = c_mod }},
     });
     const loader = b.addExecutable(.{
         .name = "guardian_shield_loader",
@@ -81,8 +102,7 @@ pub fn build(b: *std.Build) void {
     loader.root_module.linkSystemLibrary("bpf", .{});
     loader.root_module.addLibraryPath(.{ .cwd_relative = "/usr/lib" });
     loader.root_module.addIncludePath(.{ .cwd_relative = "/usr/include" });
-    // Same fortify workaround as the rest of the tree.
-    loader.root_module.addCMacro("_FORTIFY_SOURCE", "0");
+    addMultiarch(b, loader.root_module, multiarch);
     b.installArtifact(loader);
 
     const loader_step = b.step("loader", "Build the userspace loader");
@@ -95,10 +115,19 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .link_libc = true,
+            .imports = &.{.{ .name = "c", .module = c_mod }},
         }),
     });
-    const test_step = b.step("test", "Run the evidence-log unit tests");
+    const mount_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("policy_mounts.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    const test_step = b.step("test", "Run the unit tests");
     test_step.dependOn(&b.addRunArtifact(evlog_tests).step);
+    test_step.dependOn(&b.addRunArtifact(mount_tests).step);
 
     // ---------------------------------------------------------------
     // External-vector bypass test harness (C, links liburing).
@@ -116,6 +145,7 @@ pub fn build(b: *std.Build) void {
     harness.root_module.linkSystemLibrary("uring", .{});
     harness.root_module.addLibraryPath(.{ .cwd_relative = "/usr/lib" });
     harness.root_module.addIncludePath(.{ .cwd_relative = "/usr/include" });
+    addMultiarch(b, harness.root_module, multiarch);
     b.installArtifact(harness);
 
     const harness_step = b.step("test-harness", "Build the external-vector bypass tester");
@@ -123,4 +153,10 @@ pub fn build(b: *std.Build) void {
 
     // Default: build everything.
     b.getInstallStep().dependOn(&install_obj.step);
+}
+
+fn addMultiarch(b: *std.Build, m: *std.Build.Module, dir: ?[]const u8) void {
+    const d = dir orelse return;
+    m.addLibraryPath(.{ .cwd_relative = b.fmt("/usr/lib/{s}", .{d}) });
+    m.addIncludePath(.{ .cwd_relative = b.fmt("/usr/include/{s}", .{d}) });
 }

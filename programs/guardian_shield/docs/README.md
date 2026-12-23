@@ -20,7 +20,8 @@ Be precise about what each layer actually enforces:
   `/tmp/.warden_emergency_disable` file, `SIGUSR2`); and identity is a forgeable
   `/proc/self/comm`. Rely on it to stop an *honest* tool's fat-fingered
   `rm -rf`, not a determined adversary.
-- **Real, non-bypassable enforcement requires the kernel layer** (BPF-LSM). That
+- **Real enforcement requires the kernel layer** (BPF-LSM). Its known limits are
+  listed in `guardian-shield-v9/V9_STATUS.md`. That
   work lives in `guardian-shield-v9/` and is the active upgrade path — LSM hooks
   sit after path resolution, so the userspace-bypass list above does not apply.
 - **`zig_sentinel` is detection/telemetry, not enforcement** (except where it is

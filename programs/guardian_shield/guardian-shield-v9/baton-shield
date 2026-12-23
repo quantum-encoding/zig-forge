@@ -33,7 +33,7 @@ baton shield - kernel-level agent containment (Guardian Shield v9)
          [--since S] [-u UNIT] [-p PRIORITY]
   guard  <path> [--block unlink,rmdir]    protect a path   (sudo)
   free   <path>                           stop guarding it (sudo)
-  start | stop | restart | enable         daemon control   (sudo)
+  start | stop | reload | restart | enable   daemon control   (sudo)
 
 Ops for --block: unlink rmdir rename chmod truncate link symlink mkdir
                  open_write create, plus 'destroy' and '*'.
@@ -179,7 +179,7 @@ cmd_sys() {
 
 reload_if_running() {
     if systemctl is-active --quiet "$UNIT" 2>/dev/null; then
-        sudo systemctl restart "$UNIT" && echo "daemon restarted with the new policy"
+        sudo systemctl reload "$UNIT" && echo "daemon reloaded with the new policy"
     elif pgrep -f '/guardian_shield_loader ' >/dev/null 2>&1; then
         echo "note: shield is loaded but NOT under systemd - restart it yourself to apply:"
         echo "      sudo $LOADER $CONFIG --unpin && sudo $LOADER $CONFIG --verbose"
@@ -226,7 +226,7 @@ case "${1:-status}" in
     sys|system)     shift; cmd_sys "$@";;
     guard)          shift; cmd_guard "$@";;
     free|unguard)   shift; cmd_free "$@";;
-    start|stop|restart) sudo systemctl "$1" "$UNIT";;
+    start|stop|reload|restart) sudo systemctl "$1" "$UNIT";;
     enable)         sudo systemctl enable --now "$UNIT";;
     -h|--help|help) usage;;
     *)              usage; exit 1;;

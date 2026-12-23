@@ -1,5 +1,10 @@
 # Guardian Shield: Comprehensive Linux Protection Strategy
 
+> **Historical proposal, not a description of the shield.** It was written before the v9
+> rebuild. The code samples were never used, and some hook functions that do not exist
+> (`file_unlink`, `task_setns`). The "gaps" below are answered one by one in `V9_STATUS.md`,
+> which is the authority on what is enforced.
+
 ## Executive Summary
 
 Guardian Shield V8.2 implements multi-layered defense-in-depth with LD_PRELOAD syscall interception and eBPF monitoring. This document provides comprehensive recommendations to achieve enterprise-grade Linux security coverage.

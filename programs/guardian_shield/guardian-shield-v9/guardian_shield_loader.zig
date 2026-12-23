@@ -2,7 +2,7 @@
 // Guardian Shield v9 userspace loader / policy manager.
 //
 // Responsibilities:
-//   1. Verify kernel prerequisites (>=5.7, BPF in the active LSM stack, BTF).
+//   1. Verify kernel prerequisites (>=5.19, BPF in the active LSM stack, BTF).
 //   2. Resolve and open the BPF object (relative to the executable, or --obj).
 //   3. Load it, populate all policy maps, then flip the runtime `ready` flag so
 //      no hook enforces against an empty policy.
@@ -18,18 +18,9 @@
 
 const std = @import("std");
 const evlog = @import("evidence_log.zig");
+const pmounts = @import("policy_mounts.zig");
 
-const c = @cImport({
-    @cInclude("bpf/libbpf.h");
-    @cInclude("bpf/bpf.h");
-    @cInclude("unistd.h");
-    @cInclude("fcntl.h");
-    @cInclude("sys/stat.h");
-    @cInclude("sys/sysmacros.h");
-    @cInclude("dirent.h");
-    @cInclude("errno.h");
-    @cInclude("arpa/inet.h");
-});
+const c = @import("c");
 
 // ===================================================================
 // Kernel-mirrored structures (must match guardian_shield.bpf.c byte-for-byte)
@@ -42,8 +33,21 @@ const MAX_EXE_NAME = 64;
 const MAX_EXE_PATH = 256;
 
 const PathLpmKey = extern struct {
-    prefixlen: u32, // in BITS
+    prefixlen: u32, // in BITS: 32 for dev + 8 per path byte
+    dev: u32, // 0 = absolute path, else the filesystem `data` starts in
     data: [MAX_PATH_LEN]u8,
+};
+
+const PathId = extern struct {
+    dev: u32,
+    data: [MAX_PATH_LEN]u8,
+};
+const ANCESTOR_PROTECTED: u32 = 1;
+const ANCESTOR_CRED: u32 = 2;
+
+const FreeScope = extern struct {
+    bit: u32,
+    prefix_len: u32,
 };
 
 const PathRule = extern struct {
@@ -66,6 +70,7 @@ const OP_MKDIR: u16 = 1 << 6;
 const OP_RMDIR: u16 = 1 << 7;
 const OP_OPEN_WRITE: u16 = 1 << 8;
 const OP_CREATE: u16 = 1 << 9;
+const OP_CHOWN: u16 = 1 << 12;
 const OPS_ALL: u16 = 0xFFFF;
 // The set that stops a runaway `rm -rf` while leaving a working tree writable.
 const OPS_DESTROY: u16 = OP_UNLINK | OP_RMDIR | OP_RENAME | OP_TRUNCATE;
@@ -77,6 +82,7 @@ fn opFromName(name: []const u8) ?u16 {
     if (eq(u8, name, "unlink") or eq(u8, name, "delete")) return OP_UNLINK;
     if (eq(u8, name, "rename") or eq(u8, name, "move")) return OP_RENAME;
     if (eq(u8, name, "chmod")) return OP_CHMOD;
+    if (eq(u8, name, "chown")) return OP_CHOWN;
     if (eq(u8, name, "truncate")) return OP_TRUNCATE;
     if (eq(u8, name, "link")) return OP_LINK;
     if (eq(u8, name, "symlink")) return OP_SYMLINK;
@@ -151,6 +157,37 @@ fn specsFromValues(list: []const std.json.Value) ![]const PathSpec {
     return out;
 }
 
+/// exempt_exes entries. By default the exemption covers the program itself and
+/// ends when a process it started runs something else. `children` extends it to
+/// everything below the program - package managers need that when the trees their
+/// install scripts write to are guarded - and so hands an exemption to any code
+/// the program can be told to run.
+fn specsFromExempt(list: []const std.json.Value) !struct { paths: []const []const u8, children: []const bool } {
+    const paths = try g_alloc.alloc([]const u8, list.len);
+    const children = try g_alloc.alloc(bool, list.len);
+    for (list, 0..) |v, i| {
+        children[i] = false;
+        switch (v) {
+            .string => |s| paths[i] = s,
+            .object => |obj| {
+                const pv = obj.get("path") orelse .null;
+                const cv = obj.get("children") orelse std.json.Value{ .bool = false };
+                if (pv != .string or cv != .bool) {
+                    std.log.err("exempt_exes[{d}]: an object needs a string \"path\" and an optional boolean \"children\"", .{i});
+                    return error.InvalidConfig;
+                }
+                paths[i] = pv.string;
+                children[i] = cv.bool;
+            },
+            else => {
+                std.log.err("exempt_exes[{d}]: must be a string or an object", .{i});
+                return error.InvalidConfig;
+            },
+        }
+    }
+    return .{ .paths = paths, .children = children };
+}
+
 /// One protected-path entry after normalisation. JSON accepts either form:
 ///   "/some/path"                                -> guards ALL operations
 ///   {"path": "/p", "block": ["unlink","rmdir"]} -> guards only those
@@ -177,6 +214,9 @@ const GsConfig = extern struct {
     hardening_mode: u8,
     enforce_cred_read: u8,
     enforce_egress: u8,
+    exempt_env_check: u8,
+    _pad: [3]u8 = .{ 0, 0, 0 },
+    host_mnt_ns: u32,
 };
 
 // Mirrors struct egress_lpm_key (egress_allow trie key). addr in network order.
@@ -188,6 +228,7 @@ const EgressKey = extern struct {
 // Mirrors struct proc_tag in guardian_shield.bpf.c (agent_pids value).
 const ProcTag = extern struct {
     tag: u8,
+    base: u8 = 0,
     root_tgid: u32,
     since_ns: u64,
 };
@@ -201,6 +242,8 @@ const ExeId = extern struct {
 };
 
 // Mirror TAG_* in guardian_shield.bpf.c.
+const EXE_LISTED: u8 = 1;
+const EXE_WITH_CHILDREN: u8 = 2;
 const TAG_AGENT: u8 = 1;
 const TAG_EXEMPT: u8 = 2;
 const TAG_TRUSTED: u8 = 3;
@@ -245,7 +288,9 @@ const RawConfig = struct {
     // reach one of these can ask it to do what the agent itself is denied.
     privileged_sockets: []const []const u8 = &.{},
     agent_exes: []const []const u8 = &.{},
-    exempt_exes: []const []const u8 = &.{},
+    // Each entry is a path, or {"path": ..., "children": true} to let the programs
+    // it starts keep the exemption too. See specsFromExempt().
+    exempt_exes: []const std.json.Value = &.{},
     trusted_exes: []const []const u8 = &.{},
     build_exes: []const []const u8 = &.{},
     // Regenerable-output directory basenames. Any path with one of these as a
@@ -263,6 +308,14 @@ const RawConfig = struct {
     hardening_mode: bool = false,
     enforce_cred_read: bool = true,
     enforce_egress: bool = true,
+    // Guard the shield's own files (pins, loader, object, config, logs) against
+    // whoever the posture restricts, whatever the path lists say.
+    self_protect: bool = true,
+    // Withhold an exemption from a program started with LD_* or GCONV_PATH set.
+    exempt_env_check: bool = true,
+    // Size of the process tag table. A confined process cannot fork while it is
+    // full.
+    max_tagged_processes: u32 = 65536,
     pin_dir: []const u8 = "/sys/fs/bpf/guardian_shield",
     log_file: []const u8 = "/var/log/guardian_shield.jsonl",
     // Bounded logging (evidence_log.zig). `log_file` stays the world-readable
@@ -290,6 +343,9 @@ const g_alloc = std.heap.c_allocator;
 
 const MAX_PATH_BYTES = 4096;
 
+/// Name of the process tag table in the pin directory, next to the links.
+const TAG_MAP_PIN = "agent_pids";
+
 /// Hand one event to the sink. Returns true if it was written (first sighting
 /// in its window), false if it was counted as a repeat.
 fn logRecord(key: u64, json: []const u8) bool {
@@ -300,6 +356,8 @@ fn logRecord(key: u64, json: []const u8) bool {
 // ===================================================================
 // main
 // ===================================================================
+
+const STATUS_MAX_AGE_S = 60;
 
 const Args = struct {
     config_path: []const u8 = "config.json",
@@ -318,6 +376,7 @@ const Args = struct {
 /// honest than reporting whatever it last said.
 fn printStatus(cfg: RawConfig) !u8 {
     var path_buf: [512]u8 = undefined;
+    var zpath_buf: [512]u8 = undefined;
     const stats_path = std.fmt.bufPrint(&path_buf, "{s}.stats", .{cfg.log_file}) catch return 2;
 
     var buf: [4096]u8 = undefined;
@@ -327,6 +386,20 @@ fn printStatus(cfg: RawConfig) !u8 {
         std.debug.print("              not running, or never got far enough to publish one.\n", .{});
         return 2;
     };
+
+    // The file outlives the loader that wrote it, so its age decides whether it
+    // says anything about now.
+    var st: c.struct_stat = undefined;
+    const now = c.time(null);
+    const zpath = std.fmt.bufPrintSentinel(&zpath_buf, "{s}", .{stats_path}, 0) catch return 2;
+    if (c.stat(zpath.ptr, &st) != 0) return 2;
+    const age = now - st.st_mtim.tv_sec;
+    if (age > STATUS_MAX_AGE_S or age < -STATUS_MAX_AGE_S) {
+        std.debug.print("verdict     : UNKNOWN - the last status is {d}s old\n", .{age});
+        std.debug.print("              The loader refreshes it every ~10s, so it is not running. Pinned hooks\n", .{});
+        std.debug.print("              may still enforce: check the pin directory as root.\n", .{});
+        return 2;
+    }
 
     const field = struct {
         fn get(hay: []const u8, key: []const u8) ?[]const u8 {
@@ -437,6 +510,10 @@ pub fn main(init: std.process.Init) !void {
 
     if (args.unpin) {
         try teardown(cfg.pin_dir);
+        var sbuf: [512]u8 = undefined;
+        if (std.fmt.bufPrintSentinel(&sbuf, "{s}.stats", .{cfg.log_file}, 0)) |z| {
+            _ = c.unlink(z.ptr); // it described the hooks that were just removed
+        } else |_| {}
         std.log.info("Guardian Shield v9: unpinned and detached.", .{});
         return;
     }
@@ -450,14 +527,20 @@ pub fn main(init: std.process.Init) !void {
     var loader = Loader.init(cfg);
     defer loader.deinit();
 
+    try loader.collectSelfPaths(args.config_path, obj_path);
     try loader.open(obj_path);
     try loader.load();
     try loader.populateMaps();
     try loader.tagSelfTrusted(); // loader tree = TAG_TRUSTED before enforcement
-    try loader.retagRunningProcesses(); // agents that predate this instance
     loader.started_ns = monotonicNs();
-    try loader.attachAndPin(); // fail-closed
+    // The tracker must be attached before the sweep, or a process forked in
+    // between would be seen by neither. The previous instance's pins are only
+    // replaced once this one enforces, so a reload leaves no gap.
+    try loader.attachAll(); // fail-closed
+    try loader.adoptTags(); // what the previous instance knew
+    try loader.retagRunningProcesses(); // agents that predate any instance
     try loader.setReady(); // enforcement goes live here
+    try loader.pinAll(); // fail-closed
 
     std.log.info("Guardian Shield v9 ACTIVE: {d} hooks pinned under {s} (mode={s}, enforce_fs={}, enforce_mem={}, enforce_priv={}, log_only={}).", .{
         loader.link_count, cfg.pin_dir,
@@ -475,13 +558,41 @@ pub fn main(init: std.process.Init) !void {
         .repeat_window_ns = @as(u64, cfg.repeat_window_s) * std.time.ns_per_s,
     }, monotonicNs());
     g_sink_ready = true;
-    defer g_sink.deinit(monotonicNs());
+    defer if (g_sink_ready) g_sink.deinit(monotonicNs());
 
     // Note: no SIGINT handler is installed. On termination the pinned LSM links
     // PERSIST (that is the whole point); use `--unpin` to remove enforcement.
+    _ = c.signal(c.SIGHUP, onHangup);
     try loader.eventLoop();
 
-    std.log.info("Guardian Shield v9 loader exiting. Enforcement REMAINS active via pinned links. Run with --unpin to remove.", .{});
+    // SIGHUP: start over in the same process, so that the new policy takes over
+    // from this one without a moment in which nothing enforces.
+    std.log.info("reloading: the current policy stays in force until the new one is.", .{});
+    g_sink.deinit(monotonicNs());
+    g_sink_ready = false;
+    try reexec(init.minimal.args);
+
+}
+
+var g_reload = std.atomic.Value(bool).init(false);
+
+fn onHangup(_: c_int) callconv(.c) void {
+    g_reload.store(true, .monotonic);
+}
+
+/// Replace this process with the loader file as it is on disk now, same
+/// arguments. A failed reload exits; the pinned hooks keep the old policy.
+fn reexec(args: std.process.Args) !void {
+    const exe = realPath("/proc/self/exe") orelse return error.NoSelfPath;
+    // After an upgrade the running file is gone and the kernel marks its path.
+    const path = if (std.mem.endsWith(u8, exe, " (deleted)")) exe[0 .. exe.len - 10] else exe;
+    var argv: std.ArrayListUnmanaged(?[*:0]u8) = .empty;
+    var it = std.process.Args.Iterator.init(args);
+    while (it.next()) |a| try argv.append(g_alloc, try g_alloc.dupeSentinel(u8, a, 0));
+    try argv.append(g_alloc, null);
+    _ = c.execv((try g_alloc.dupeSentinel(u8, path, 0)).ptr, @ptrCast(argv.items.ptr));
+    std.log.err("reload failed: cannot execute '{s}'", .{path});
+    return error.ReloadFailed;
 }
 
 fn fail(msg: []const u8) error{InvalidArgs} {
@@ -495,7 +606,7 @@ fn fail(msg: []const u8) error{InvalidArgs} {
 // ===================================================================
 
 fn prereqChecks() !void {
-    // 1. Kernel >= 5.7
+    // 1. Kernel >= 5.19: bpf_loop (5.17) and the flags argument of path_rename.
     var buf: [128]u8 = undefined;
     const rel = readSmall("/proc/sys/kernel/osrelease", &buf) catch {
         std.log.err("cannot read /proc/sys/kernel/osrelease", .{});
@@ -505,8 +616,8 @@ fn prereqChecks() !void {
         std.log.err("cannot parse kernel version from '{s}'", .{rel});
         return error.PrereqFailed;
     };
-    if (major < 5 or (major == 5 and minor < 7)) {
-        std.log.err("kernel {d}.{d} < 5.7 - BPF-LSM unsupported. Upgrade the kernel.", .{ major, minor });
+    if (major < 5 or (major == 5 and minor < 19)) {
+        std.log.err("kernel {d}.{d} < 5.19 - the shield's hooks cannot attach. Upgrade the kernel.", .{ major, minor });
         return error.PrereqFailed;
     }
 
@@ -630,6 +741,17 @@ const Loader = struct {
     pin_paths: std.ArrayListUnmanaged([]const u8) = .empty,
     degraded: bool = false,
     started_ns: u64 = 0,
+    /// The shield's own files, guarded in addition to the configured paths.
+    self_paths: []const []const u8 = &.{},
+    /// This executable may carry the TRUSTED tag (root-owned, nobody else can
+    /// write it or replace it).
+    self_trusted: bool = false,
+    host_mnt_ns: u32 = 0,
+    /// Everything loaded by absolute path, kept to derive the per-filesystem
+    /// entries again when the mount table changes.
+    policy: std.ArrayListUnmanaged(PolicyEntry) = .empty,
+    mounts_hash: u64 = 0,
+    prog_fds: std.ArrayListUnmanaged(c_int) = .empty,
 
     fn init(cfg: RawConfig) Loader {
         return .{ .cfg = cfg };
@@ -653,6 +775,44 @@ const Loader = struct {
             return error.OpenFailed;
         }
         self.obj = o;
+        const tags = c.bpf_object__find_map_by_name(o, "agent_pids") orelse return error.MapNotFound;
+        if (c.bpf_map__set_max_entries(tags, @max(self.cfg.max_tagged_processes, 256)) != 0)
+            return error.MapUpdateFailed;
+    }
+
+    /// Work out which files are the shield's own and whether this executable is
+    /// safe to trust.
+    fn collectSelfPaths(self: *Loader, config_path: []const u8, obj_path: []const u8) !void {
+        const exe = realPath("/proc/self/exe") orelse return error.NoSelfPath;
+        const chk = exeEntryCheck(exe);
+        self.self_trusted = chk.verdict == .ok;
+        if (!self.self_trusted) {
+            if (self.cfg.hardening_mode) {
+                std.log.err("refusing hardening_mode: this loader ('{s}') is {s}. It must be trusted to unload the shield, and whoever can write it would get that trust. Install it root-owned (./install.sh).", .{ exe, chk.reason });
+                return error.UnsafeLoaderPath;
+            }
+            std.log.warn("this loader ('{s}') is {s}: it gets no TRUSTED tag. Install it root-owned.", .{ exe, chk.reason });
+        }
+        if (!self.cfg.self_protect) return;
+
+        var list: std.ArrayListUnmanaged([]const u8) = .empty;
+        try list.append(g_alloc, self.cfg.pin_dir);
+        if (self.self_trusted) {
+            try list.append(g_alloc, exe);
+            for ([_][]const u8{ config_path, obj_path }) |p|
+                if (realPath(p)) |r| try list.append(g_alloc, r);
+        }
+        // Under hardening_mode the guard also applies to log rotation tools, so
+        // the logs are left to the configured critical_paths.
+        if (!self.cfg.hardening_mode) {
+            if (self.cfg.evidence_dir.len > 0) try list.append(g_alloc, self.cfg.evidence_dir);
+            if (self.cfg.log_file.len > 0) {
+                try list.append(g_alloc, self.cfg.log_file);
+                for ([_][]const u8{ ".1", ".stats" }) |suffix|
+                    try list.append(g_alloc, try std.mem.concat(g_alloc, u8, &.{ self.cfg.log_file, suffix }));
+            }
+        }
+        self.self_paths = list.items;
     }
 
     fn load(self: *Loader) !void {
@@ -684,12 +844,19 @@ const Loader = struct {
             try specsFromStrings(self.cfg.critical_paths)
         else
             try specsFromValues(self.cfg.protected_paths);
-        const n_paths = try self.populateLpm("protected_paths", path_src);
+        var st: c.struct_stat = undefined;
+        if (c.stat("/proc/1/ns/mnt", &st) == 0) {
+            self.host_mnt_ns = @truncate(st.st_ino);
+        } else {
+            std.log.warn("cannot read the host mount namespace: exempt programs will stay confined.", .{});
+        }
+        const n_paths = try self.addPolicy(.protected, path_src);
+        _ = try self.addPolicy(.protected, try specsFromStrings(self.self_paths));
 
         // --- credential_paths (LPM trie). The crown-jewel AssetMap; read-denied
         // for TAINTED/AGENT subtrees regardless of posture. Read-gating is not an
         // op in the mask, so these are always all-ops. ---
-        const n_creds = try self.populateLpm("credential_paths", try specsFromStrings(self.cfg.credential_paths));
+        const n_creds = try self.addPolicy(.credential, try specsFromStrings(self.cfg.credential_paths));
 
         // --- basename classifiers ---
         try self.populateBasenameMap("agent_exe_names", self.cfg.agent_exes);
@@ -699,16 +866,27 @@ const Loader = struct {
         // --- full-path allowlists ---
         // Vetted before they are loaded: these two lists are matched on the exec
         // path string, so an entry the confined uid can write is an escape.
-        const exempt_ok = try vetExeAllowlist("exempt_exes", self.cfg.exempt_exes, false);
+        const exempt = try specsFromExempt(self.cfg.exempt_exes);
+        const exempt_ok = try vetExeAllowlist("exempt_exes", exempt.paths, false);
         const trusted_ok = try vetExeAllowlist("trusted_exes", self.cfg.trusted_exes, true);
         try self.populateSocketMap();
         self.vetted_exempt = exempt_ok;
         self.vetted_trusted = trusted_ok;
-        try self.populateExeMap("exempt_exes", exempt_ok);
-        try self.populateExeMap("trusted_exes", trusted_ok); // MUST include the loader
+        try self.populateExeMap("exempt_exes", exempt_ok, EXE_LISTED);
+        for (exempt.paths, exempt.children) |p, children| {
+            if (!children) continue;
+            const one = try vetExeAllowlist("exempt_exes", &.{p}, false);
+            if (one.len == 0) continue;
+            std.log.warn("exempt program '{s}': everything it starts is exempt too.", .{one[0]});
+            try self.populateExeMap("exempt_exes", one, EXE_WITH_CHILDREN);
+        }
+        try self.populateExeMap("trusted_exes", trusted_ok, EXE_LISTED); // MUST include the loader
         // --- trusted_inodes ({ino,dev}). Trust the loader by exe identity so a
         // relative-path --unpin still matches (path-string match would fail). ---
         try self.populateTrustedInodes();
+
+        // --- the same policy keyed by filesystem, for private mount namespaces ---
+        _ = try self.syncMounts();
 
         // --- egress_allow (IPv4 CIDR trie): built-in private ranges + operator ---
         const n_egress = try self.populateEgress();
@@ -761,29 +939,130 @@ const Loader = struct {
         return n;
     }
 
-    // Insert a list of path prefixes into an LPM trie map (trailing '/' stripped;
-    // stored WITHOUT it, as the kernel boundary check requires). Returns count.
-    fn populateLpm(self: *Loader, map_name: [:0]const u8, list: []const PathSpec) !usize {
-        const fd = try self.mapFd(map_name);
+    /// Load a list of path prefixes (trailing '/' stripped; stored WITHOUT it, as
+    /// the kernel boundary check requires). Returns how many were loaded.
+    ///
+    /// The kernel matches resolved paths, so an entry that goes through a symlink
+    /// is loaded a second time under its real path. An entry that guards nothing
+    /// (a FREE hole) is not: following the link would let whoever owns it move
+    /// the hole. A path listed explicitly always wins over a derived one.
+    fn addPolicy(self: *Loader, kind: PolicyKind, list: []const PathSpec) !usize {
         var n: usize = 0;
         for (list) |spec| {
-            var p = spec.path;
-            if (p.len > 1 and p[p.len - 1] == '/') p = p[0 .. p.len - 1];
-            if (p.len == 0 or p.len >= MAX_PATH_LEN) {
-                std.log.warn("skipping invalid {s} entry '{s}'", .{ map_name, spec.path });
+            const p = stripSlash(spec.path);
+            if (p.len == 0 or p[0] != '/' or p.len >= MAX_PATH_LEN) {
+                std.log.err("{s} entry '{s}' must be an absolute path shorter than {d} bytes - NOT GUARDED", .{ kind.mapName(), spec.path, MAX_PATH_LEN });
                 continue;
             }
-            var key = std.mem.zeroes(PathLpmKey);
-            key.prefixlen = @intCast(p.len * 8);
-            @memcpy(key.data[0..p.len], p);
-            var val = PathRule{ .prefix_len = @intCast(p.len), .action = 1, ._pad = 0, .ops = spec.ops };
-            if (c.bpf_map_update_elem(fd, &key, &val, c.BPF_ANY) != 0) {
-                std.log.err("failed to insert {s} '{s}'", .{ map_name, p });
-                return error.MapUpdateFailed;
-            }
+            try self.policy.append(g_alloc, .{ .kind = kind, .path = p, .value = spec.ops });
+            try self.putPolicy(kind, 0, p, spec.ops, .replace);
             n += 1;
         }
+        for (list) |spec| {
+            const p = stripSlash(spec.path);
+            if (spec.ops == 0 or p.len == 0 or p[0] != '/' or p.len >= MAX_PATH_LEN) continue;
+            const real = realPath(p) orelse continue;
+            if (std.mem.eql(u8, real, p)) continue;
+            if (real.len >= MAX_PATH_LEN) {
+                std.log.err("{s} entry '{s}' resolves to '{s}', which is too long - NOT GUARDED", .{ kind.mapName(), p, real });
+                continue;
+            }
+            std.log.info("{s}: '{s}' resolves to '{s}'; both are guarded.", .{ kind.mapName(), p, real });
+            try self.policy.append(g_alloc, .{ .kind = kind, .path = real, .value = spec.ops });
+            try self.putPolicy(kind, 0, real, spec.ops, .keep_existing);
+        }
         return n;
+    }
+
+    /// Write one entry, and for a guarding entry the directories above it.
+    fn putPolicy(self: *Loader, kind: PolicyKind, dev: u32, path: []const u8, value: u32, mode: enum { replace, keep_existing }) !void {
+        const fd = try self.mapFd(kind.mapName());
+        var key = std.mem.zeroes(PathLpmKey);
+        key.prefixlen = @intCast(32 + path.len * 8);
+        key.dev = dev;
+        @memcpy(key.data[0..path.len], path);
+        // LPM tries reject BPF_NOEXIST semantics on some kernels, so look first.
+        // The lookup is longest-prefix: compare the length it matched.
+        if (mode == .keep_existing) {
+            var found: FreeScope = undefined;
+            if (c.bpf_map_lookup_elem(fd, &key, &found) == 0) {
+                const len = if (kind == .scope) found.prefix_len else @as(*const PathRule, @ptrCast(&found)).prefix_len;
+                if (len == path.len) return;
+            }
+        }
+        var rule = PathRule{ .prefix_len = @intCast(path.len), .action = 1, ._pad = 0, .ops = @truncate(value) };
+        var scope = FreeScope{ .bit = value, .prefix_len = @intCast(path.len) };
+        const val: *const anyopaque = if (kind == .scope) @ptrCast(&scope) else @ptrCast(&rule);
+        if (c.bpf_map_update_elem(fd, &key, val, c.BPF_ANY) != 0) {
+            std.log.err("failed to insert {s} '{s}'", .{ kind.mapName(), path });
+            return error.MapUpdateFailed;
+        }
+        const flag: u32 = switch (kind) {
+            .protected => if (value == 0) return else ANCESTOR_PROTECTED,
+            .credential => ANCESTOR_CRED,
+            .scope => return,
+        };
+        const afd = try self.mapFd("guard_ancestors");
+        var end = path.len;
+        while (std.mem.lastIndexOfScalar(u8, path[0..end], '/')) |slash| {
+            if (slash == 0) break;
+            end = slash;
+            var id = std.mem.zeroes(PathId);
+            id.dev = dev;
+            @memcpy(id.data[0..end], path[0..end]);
+            var bits: u32 = 0;
+            _ = c.bpf_map_lookup_elem(afd, &id, &bits);
+            bits |= flag;
+            if (c.bpf_map_update_elem(afd, &id, &bits, c.BPF_ANY) != 0)
+                return error.MapUpdateFailed;
+        }
+    }
+
+    /// Derive the per-filesystem form of the policy from the host's mount table.
+    /// Does nothing while the table is unchanged. Entries are only ever added: a
+    /// filesystem that is no longer mounted cannot be reached either way.
+    fn syncMounts(self: *Loader) !bool {
+        const text = readWhole("/proc/1/mountinfo") catch {
+            std.log.warn("cannot read /proc/1/mountinfo: guarded files are not recognised inside private mount namespaces.", .{});
+            return false;
+        };
+        defer g_alloc.free(text);
+        const h = std.hash.Wyhash.hash(1, text);
+        if (h == self.mounts_hash) return false;
+
+        var arena_state = std.heap.ArenaAllocator.init(g_alloc);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const mounts = try pmounts.parse(arena, text);
+
+        for (self.policy.items) |e| {
+            const fsp = (try pmounts.locate(arena, mounts, e.path)) orelse continue;
+            try self.putFsPolicy(e.kind, fsp, e.value, e.path);
+        }
+        // A filesystem mounted below a guarded directory is guarded from its own
+        // mounted root by the closest entry above the mount point.
+        for (mounts) |m| {
+            for ([_]PolicyKind{ .protected, .credential }) |kind| {
+                var best: ?PolicyEntry = null;
+                for (self.policy.items) |e| {
+                    if (e.kind != kind or !pmounts.within(e.path, m.point)) continue;
+                    if (best == null or e.path.len > best.?.path.len) best = e;
+                }
+                const e = best orelse continue;
+                if (e.path.len == m.point.len or e.value == 0) continue;
+                try self.putFsPolicy(kind, .{ .dev = m.dev, .path = m.root }, e.value, m.point);
+            }
+        }
+        self.mounts_hash = h;
+        return true;
+    }
+
+    fn putFsPolicy(self: *Loader, kind: PolicyKind, fsp: pmounts.FsPath, value: u32, shown: []const u8) !void {
+        if (fsp.path.len >= MAX_PATH_LEN) {
+            std.log.warn("'{s}' is too deep in its filesystem to be recognised inside private mount namespaces.", .{shown});
+            return;
+        }
+        try self.putPolicy(kind, fsp.dev, fsp.path, value, .keep_existing);
     }
 
     fn populateBasenameMap(self: *Loader, map_name: [:0]const u8, list: []const []const u8) !void {
@@ -805,7 +1084,6 @@ const Loader = struct {
     /// bit, so it cannot fire outside the tree that declared it.
     fn populateFreeNames(self: *Loader) !void {
         const names_fd = try self.mapFd("free_basenames");
-        const scopes_fd = try self.mapFd("free_scopes");
 
         var masks = std.StringHashMap(u32).init(g_alloc);
         defer masks.deinit();
@@ -827,12 +1105,8 @@ const Loader = struct {
                 return error.InvalidConfig;
             }
             const bit: u32 = @as(u32, 1) << @intCast(i);
-            var key = std.mem.zeroes(PathLpmKey);
-            key.prefixlen = @intCast(p.len * 8);
-            @memcpy(key.data[0..p.len], p);
-            var v = bit;
-            if (c.bpf_map_update_elem(scopes_fd, &key, &v, c.BPF_ANY) != 0)
-                return error.MapUpdateFailed;
+            try self.policy.append(g_alloc, .{ .kind = .scope, .path = p, .value = bit });
+            try self.putPolicy(.scope, 0, p, bit, .replace);
 
             for (sc.names) |n| {
                 const e = try masks.getOrPut(n);
@@ -856,24 +1130,21 @@ const Loader = struct {
         }
     }
 
-    fn populateExeMap(self: *Loader, map_name: [:0]const u8, list: []const []const u8) !void {
+    fn populateExeMap(self: *Loader, map_name: [:0]const u8, list: []const []const u8, mark: u8) !void {
         const fd = try self.mapFd(map_name);
         for (list) |name| {
-            if (name.len >= MAX_EXE_PATH) {
-                std.log.warn("{s} entry '{s}' too long, skipping", .{ map_name, name });
-                continue;
-            }
-            var key = std.mem.zeroes([MAX_EXE_PATH]u8);
+            var key = std.mem.zeroes([MAX_PATH_LEN]u8);
             @memcpy(key[0..name.len], name);
-            var one: u8 = 1;
-            _ = c.bpf_map_update_elem(fd, &key, &one, c.BPF_ANY);
+            var v = mark;
+            if (c.bpf_map_update_elem(fd, &key, &v, c.BPF_ANY) != 0)
+                return error.MapUpdateFailed;
         }
     }
 
     /// Load the privileged-daemon socket list. Keyed by the socket's absolute
     /// path, matched against the kernel's own reconstruction at connect time.
-    /// Paths are stored exactly as configured - a socket that does not exist
-    /// yet still matches once its daemon creates it.
+    /// The directory part is resolved (/var/run is a symlink to /run on most
+    /// systems); the socket itself need not exist yet.
     fn populateSocketMap(self: *Loader) !void {
         const fd = try self.mapFd("privileged_sockets");
         var n: usize = 0;
@@ -882,10 +1153,17 @@ const Loader = struct {
                 std.log.warn("privileged_sockets entry '{s}' too long, skipping", .{p});
                 continue;
             }
+            var one: u8 = 1;
             var key = std.mem.zeroes([MAX_PATH_LEN]u8);
             @memcpy(key[0..p.len], p);
-            var one: u8 = 1;
             if (c.bpf_map_update_elem(fd, &key, &one, c.BPF_ANY) == 0) n += 1;
+            const dir = realPath(std.fs.path.dirname(p) orelse continue) orelse continue;
+            var rbuf: [MAX_PATH_BYTES]u8 = undefined;
+            const real = std.fmt.bufPrint(&rbuf, "{s}/{s}", .{ dir, std.fs.path.basename(p) }) catch continue;
+            if (real.len >= MAX_PATH_LEN) continue;
+            key = std.mem.zeroes([MAX_PATH_LEN]u8);
+            @memcpy(key[0..real.len], real);
+            _ = c.bpf_map_update_elem(fd, &key, &one, c.BPF_ANY);
         }
         if (n > 0)
             std.log.info("privileged sockets: {d} daemon socket(s) denied to agent/tainted subtrees (delegation block).", .{n});
@@ -893,15 +1171,15 @@ const Loader = struct {
 
     fn populateTrustedInodes(self: *Loader) !void {
         const fd = try self.mapFd("trusted_inodes");
-        // Every configured trusted exe...
+        // Every trusted exe that passed vetting...
         var buf: [MAX_PATH_BYTES]u8 = undefined;
-        for (self.cfg.trusted_exes) |p| {
+        for (self.vetted_trusted) |p| {
             const zp = std.fmt.bufPrintSentinel(&buf, "{s}", .{p}, 0) catch continue;
             insertInode(fd, zp);
         }
-        // ...AND the loader's own binary (canonical), so it trusts itself no
-        // matter what the config says or how it was invoked.
-        insertInode(fd, "/proc/self/exe");
+        // ...AND the loader's own binary, so it trusts itself no matter what the
+        // config says or how it was invoked.
+        if (self.self_trusted) insertInode(fd, "/proc/self/exe");
     }
 
     fn buildConfig(self: *Loader, ready: u8) GsConfig {
@@ -914,6 +1192,8 @@ const Loader = struct {
             .hardening_mode = @intFromBool(self.cfg.hardening_mode),
             .enforce_cred_read = @intFromBool(self.cfg.enforce_cred_read),
             .enforce_egress = @intFromBool(self.cfg.enforce_egress),
+            .exempt_env_check = @intFromBool(self.cfg.exempt_env_check),
+            .host_mnt_ns = self.host_mnt_ns,
         };
     }
 
@@ -943,17 +1223,63 @@ const Loader = struct {
     /// Without this sweep, crashing the loader would be a way to shed
     /// containment.
     ///
-    /// Runs BEFORE `ready` flips, so no hook can consult a half-filled map.
+    /// Runs with the tracker attached and BEFORE `ready` flips, and repeats until
+    /// a pass finds nothing new: a child forked by a process that was not tagged
+    /// yet is picked up by the next pass.
     ///
-    /// Tag resolution mirrors gs_exec, including INHERITANCE: a shell under a
-    /// tagged agent earns nothing from its own exe, so each process walks its
-    /// parent chain. The nearest TRUSTED/EXEMPT ancestor wins outright; failing
-    /// that an AGENT anywhere up the chain wins over a nearer TAINTED, matching
-    /// gs_exec's rule that a build tool does not override an inherited agent
-    /// tag. Ties resolve toward the MORE restrictive tag.
+    /// A process is confined when it or any ancestor is a launcher. An exempt or
+    /// trusted program does not cut the chain: its exemption ends with its own
+    /// image, and whether that image was started safely can no longer be told.
     fn retagRunningProcesses(self: *Loader) !void {
-        const exempt = self.vetted_exempt;
-        const trusted = self.vetted_trusted;
+        var total: u32 = 0;
+        for (0..5) |_| {
+            const n = try self.sweepProc();
+            total += n;
+            if (n == 0) break;
+        }
+        if (total > 0)
+            std.log.info("tagged {d} already-running process(es) from /proc (they exec'd before this instance loaded).", .{total});
+    }
+
+    /// Take over the tags of the instance whose pins are still in place. /proc
+    /// cannot replace them: a process whose parents have exited no longer shows
+    /// where it came from. The old hooks keep that table current until pinAll.
+    fn adoptTags(self: *Loader) !void {
+        var zbuf: [MAX_PATH_BYTES]u8 = undefined;
+        const zp = try std.fmt.bufPrintSentinel(&zbuf, "{s}/{s}", .{ self.cfg.pin_dir, TAG_MAP_PIN }, 0);
+        const old = c.bpf_obj_get(zp.ptr);
+        if (old < 0) return;
+        defer _ = c.close(old);
+        const fd = try self.mapFd("agent_pids");
+        var total: usize = 0;
+        for (0..5) |_| {
+            var added: usize = 0;
+            var key: u32 = undefined;
+            var prev: ?*u32 = null;
+            var prev_key: u32 = undefined;
+            while (c.bpf_map_get_next_key(old, prev, &key) == 0) {
+                prev_key = key;
+                prev = &prev_key;
+                var t: ProcTag = undefined;
+                var have: ProcTag = undefined;
+                if (c.bpf_map_lookup_elem(old, &key, &t) != 0) continue;
+                const conf = if (t.tag == TAG_AGENT or t.tag == TAG_TAINTED) t.tag else t.base;
+                if (conf == 0) continue;
+                if (c.bpf_map_lookup_elem(fd, &key, &have) == 0) continue;
+                if (c.bpf_map_update_elem(fd, &key, &t, c.BPF_NOEXIST) != 0) return error.MapUpdateFailed;
+                if (!pidAlive(key)) {
+                    _ = c.bpf_map_delete_elem(fd, &key);
+                    continue;
+                }
+                added += 1;
+            }
+            total += added;
+            if (added == 0) break;
+        }
+        std.log.info("took over {d} process tag(s) from the previous instance.", .{total});
+    }
+
+    fn sweepProc(self: *Loader) !u32 {
         const fd = try self.mapFd("agent_pids");
 
         var procs = std.ArrayListUnmanaged(LiveProc).empty;
@@ -961,7 +1287,7 @@ const Loader = struct {
 
         const dir = c.opendir("/proc") orelse {
             std.log.warn("cannot open /proc: already-running processes stay untagged until they re-exec.", .{});
-            return;
+            return 0;
         };
         defer _ = c.closedir(dir);
 
@@ -970,19 +1296,16 @@ const Loader = struct {
             const name = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&ent.*.d_name)), 0);
             const pid = std.fmt.parseInt(u32, name, 10) catch continue; // non-numeric = not a pid
             const exe = readProcExe(pid, &exe_buf) orelse continue; // kernel thread / exited
-            const base = baseNameOf(exe);
 
-            // Same precedence as gs_exec: trusted, then exempt, then agent, then build.
-            var own: u8 = 0;
-            if (listHasPath(trusted, exe)) {
-                own = TAG_TRUSTED;
-            } else if (listHasPath(exempt, exe)) {
-                own = TAG_EXEMPT;
-            } else if (listHasName(self.cfg.agent_exes, base)) {
-                own = TAG_AGENT;
-            } else if (listHasName(self.cfg.build_exes, base)) {
-                own = TAG_TAINTED;
-            }
+            const named = self.launcherTag(pid, exe);
+            const own: u8 = if (named != 0)
+                named
+            else if (listHasPath(self.vetted_trusted, exe))
+                TAG_TRUSTED
+            else if (listHasPath(self.vetted_exempt, exe))
+                TAG_EXEMPT
+            else
+                0;
             try procs.append(g_alloc, .{ .pid = pid, .ppid = readProcPpid(pid), .own = own });
         }
 
@@ -990,55 +1313,95 @@ const Loader = struct {
         defer by_pid.deinit(g_alloc);
         for (procs.items, 0..) |pr, i| try by_pid.put(g_alloc, pr.pid, i);
 
-        var n_agent: u32 = 0;
-        var n_tainted: u32 = 0;
-        var n_other: u32 = 0;
+        const self_pid: u32 = @intCast(c.getpid());
+        var changed: u32 = 0;
         for (procs.items) |pr| {
-            var tag: u8 = 0;
-            var saw_tainted = false;
+            if (pr.pid == self_pid) continue;
+            var confined: u8 = 0;
+            var lifted: u8 = 0;
+            var root = pr.pid;
             var cur = pr;
-            var depth: u32 = 0;
-            while (depth < 64) : (depth += 1) {
-                if (cur.own == TAG_TRUSTED or cur.own == TAG_EXEMPT) {
-                    tag = cur.own;
-                    break;
+            for (0..1024) |_| {
+                switch (cur.own) {
+                    TAG_AGENT => {
+                        confined = TAG_AGENT;
+                        root = cur.pid;
+                    },
+                    TAG_TAINTED => if (confined != TAG_AGENT) {
+                        confined = TAG_TAINTED;
+                        root = cur.pid;
+                    },
+                    TAG_TRUSTED, TAG_EXEMPT => if (lifted == 0) {
+                        lifted = cur.own;
+                    },
+                    else => {},
                 }
-                if (cur.own == TAG_AGENT) {
-                    tag = TAG_AGENT;
-                    break;
-                }
-                if (cur.own == TAG_TAINTED) saw_tainted = true;
                 if (cur.ppid == 0) break;
-                const idx = by_pid.get(cur.ppid) orelse break;
-                cur = procs.items[idx];
+                cur = procs.items[by_pid.get(cur.ppid) orelse break];
             }
-            if (tag == 0 and saw_tainted) tag = TAG_TAINTED;
+            const tag = if (confined != 0) confined else lifted;
             if (tag == 0) continue;
 
-            var key: u32 = pr.pid;
-            var t = ProcTag{ .tag = tag, .root_tgid = pr.pid, .since_ns = 0 };
-            if (c.bpf_map_update_elem(fd, &key, &t, c.BPF_ANY) != 0) continue;
-            switch (tag) {
-                TAG_AGENT => n_agent += 1,
-                TAG_TAINTED => n_tainted += 1,
-                else => n_other += 1,
+            // The tracker's own entries are more precise, except that it cannot
+            // see an ancestor that was already running.
+            var key = pr.pid;
+            var old: ProcTag = undefined;
+            if (c.bpf_map_lookup_elem(fd, &key, &old) == 0 and
+                (old.tag == tag or old.tag == TAG_AGENT or confined == 0)) continue;
+            var t = ProcTag{ .tag = tag, .root_tgid = root, .since_ns = 0 };
+            if (c.bpf_map_update_elem(fd, &key, &t, c.BPF_ANY) != 0) {
+                std.log.err("cannot tag pid {d}: the tag table is full (max_tagged_processes = {d}).", .{ pr.pid, self.cfg.max_tagged_processes });
+                return error.MapUpdateFailed;
             }
+            // Gone in the meantime: its exit has already been handled, so the
+            // entry would otherwise wait for an unrelated process to reuse the id.
+            if (!pidAlive(pr.pid)) {
+                _ = c.bpf_map_delete_elem(fd, &key);
+                continue;
+            }
+            changed += 1;
         }
-
-        if (n_agent + n_tainted + n_other > 0) {
-            std.log.info("re-tagged {d} already-running process(es) from /proc: {d} agent, {d} tainted, {d} exempt/trusted (they exec'd before this instance loaded).", .{ n_agent + n_tainted + n_other, n_agent, n_tainted, n_other });
-        }
+        return changed;
     }
 
-    fn attachAndPin(self: *Loader) !void {
+    /// Launcher tag of a running process, by the names the exec hook uses: the
+    /// executable's own and the one it was invoked as. The latter survives in
+    /// comm, in argv[0], and for a script in the interpreter's first argument.
+    fn launcherTag(self: *Loader, pid: u32, exe: []const u8) u8 {
+        var pbuf: [64]u8 = undefined;
+        var comm_buf: [64]u8 = undefined;
+        var arg_buf: [4096]u8 = undefined;
+        const base = baseNameOf(exe);
+        var names: [4][]const u8 = .{ base, "", "", "" };
+        if (std.fmt.bufPrint(&pbuf, "/proc/{d}/comm", .{pid})) |p| {
+            names[1] = readSmall(p, &comm_buf) catch "";
+        } else |_| {}
+        if (std.fmt.bufPrint(&pbuf, "/proc/{d}/cmdline", .{pid})) |p| {
+            var it = std.mem.splitScalar(u8, readSmall(p, &arg_buf) catch "", 0);
+            names[2] = baseNameOf(it.first());
+            if (isInterpreter(base)) {
+                const script = it.next() orelse "";
+                if (std.mem.indexOfScalar(u8, script, '/') != null) names[3] = baseNameOf(script);
+            }
+        } else |_| {}
+        for ([_]struct { []const []const u8, u8 }{
+            .{ self.cfg.agent_exes, TAG_AGENT },
+            .{ self.cfg.build_exes, TAG_TAINTED },
+        }) |set| {
+            for (set[0]) |want| {
+                for (names, 0..) |have, i| {
+                    // comm holds at most 15 bytes.
+                    const w = if (i == 1) want[0..@min(want.len, 15)] else want;
+                    if (w.len > 0 and std.mem.eql(u8, w, have)) return set[1];
+                }
+            }
+        }
+        return 0;
+    }
+
+    /// Attach every program. Nothing enforces until `ready` is set.
+    fn attachAll(self: *Loader) !void {
         const o = self.obj orelse return error.NoObject;
-
-        // Ensure the pin directory exists on bpffs.
-        makePinDir(self.cfg.pin_dir) catch |e| {
-            std.log.err("cannot create pin dir '{s}': {t} (is /sys/fs/bpf a bpffs mount?)", .{ self.cfg.pin_dir, e });
-            return error.PinDirFailed;
-        };
-
         var prog: ?*c.bpf_program = c.bpf_object__next_program(o, null);
         while (prog) |p| : (prog = c.bpf_object__next_program(o, p)) {
             const name = c.bpf_program__name(p);
@@ -1054,15 +1417,38 @@ const Loader = struct {
                 return error.OutOfMemory;
             };
 
-            // Pin the link so it survives loader exit.
+            self.prog_fds.append(g_alloc, c.bpf_program__fd(p)) catch {
+                self.teardownLinks();
+                return error.OutOfMemory;
+            };
+        }
+        if (self.links.items.len == 0) {
+            std.log.err("no programs attached - refusing to run.", .{});
+            return error.NoPrograms;
+        }
+    }
+
+    /// Pin every link so it survives loader exit, replacing the pins of a
+    /// previous instance.
+    fn pinAll(self: *Loader) !void {
+        const o = self.obj orelse return error.NoObject;
+        makePinDir(self.cfg.pin_dir) catch |e| {
+            std.log.err("cannot create pin dir '{s}': {t} (is /sys/fs/bpf a bpffs mount?)", .{ self.cfg.pin_dir, e });
+            self.teardownLinks();
+            return error.PinDirFailed;
+        };
+        // attachAll walked the programs in the same order.
+        var prog: ?*c.bpf_program = null;
+        for (self.links.items) |link| {
+            prog = c.bpf_object__next_program(o, prog);
+            const name = c.bpf_program__name(prog);
             var pbuf: [MAX_PATH_BYTES]u8 = undefined;
             const pin_path = std.fmt.bufPrintSentinel(&pbuf, "{s}/{s}", .{ self.cfg.pin_dir, std.mem.span(name) }, 0) catch {
                 self.teardownLinks();
                 return error.PinPathTooLong;
             };
-            // Remove a stale pin from a previous run, then pin fresh.
             _ = c.unlink(pin_path.ptr);
-            const prc = c.bpf_link__pin(link.?, pin_path.ptr);
+            const prc = c.bpf_link__pin(link, pin_path.ptr);
             if (prc != 0) {
                 std.log.err("bpf_link__pin failed for '{s}' rc={d} - tearing down.", .{ name, prc });
                 self.teardownLinks();
@@ -1081,10 +1467,12 @@ const Loader = struct {
             };
         }
 
-        if (self.link_count == 0) {
-            std.log.err("no programs attached - refusing to run.", .{});
-            return error.NoPrograms;
-        }
+        // The tag table, for adoptTags of the next instance.
+        var mbuf: [MAX_PATH_BYTES]u8 = undefined;
+        const map_pin = try std.fmt.bufPrintSentinel(&mbuf, "{s}/{s}", .{ self.cfg.pin_dir, TAG_MAP_PIN }, 0);
+        _ = c.unlink(map_pin.ptr);
+        if (c.bpf_obj_pin(try self.mapFd("agent_pids"), map_pin.ptr) != 0)
+            std.log.warn("cannot pin the tag table: a reload will not recognise detached agent processes.", .{});
 
         // All links pinned. Drop the loader's own link fds so the PINS are the
         // sole owners. LSM links cannot be force-detached (no LINK_DETACH), so
@@ -1130,8 +1518,8 @@ const Loader = struct {
         // this loop already owns the map fds, snapshot them to a world-readable
         // file instead of making the CLI privileged. 250ms poll * 40 = ~10s.
         const snapshot_every = 40;
-        var ticks: u32 = 0;
-        while (true) {
+        var ticks: u32 = snapshot_every; // publish at once, then every period
+        while (!g_reload.load(.monotonic)) {
             const rc = c.ring_buffer__poll(rb, 250);
             if (rc < 0 and rc != -4) { // -EINTR is fine
                 std.log.err("ring_buffer__poll error rc={d}", .{rc});
@@ -1145,6 +1533,8 @@ const Loader = struct {
                 // has been lost, exiting non-zero is deliberate: a silent,
                 // healthy-looking loader is the failure being fixed here.
                 if (!self.watchdogTick()) return error.EnforcementLost;
+                _ = self.syncMounts() catch |e|
+                    std.log.warn("could not follow a change of the mount table: {t}", .{e});
             }
         }
     }
@@ -1188,6 +1578,23 @@ const Loader = struct {
         return !self.degraded;
     }
 
+    /// Times the kernel skipped one of our programs because it was already
+    /// running on that CPU. A skipped check is an allowed operation.
+    fn skippedChecks(self: *Loader) u64 {
+        var sum: u64 = 0;
+        for (self.prog_fds.items) |fd| {
+            // struct bpf_prog_info has bitfields, which translate-c cannot
+            // express. recursion_misses is the 64-bit field at this offset of the
+            // stable layout in uapi/linux/bpf.h.
+            const off = 208;
+            var info: [256]u8 align(8) = @splat(0);
+            var len: u32 = info.len;
+            if (c.bpf_prog_get_info_by_fd(fd, @ptrCast(&info), &len) == 0 and len >= off + 8)
+                sum += std.mem.readInt(u64, info[off..][0..8], .native);
+        }
+        return sum;
+    }
+
     /// Dump the stats array to `<log_file>.stats` as a single JSON object,
     /// atomically (write temp + rename) so a reader never sees a partial file.
     /// Best-effort: a failed snapshot must never take enforcement down.
@@ -1225,7 +1632,7 @@ const Loader = struct {
         const check_age: i64 = if (vals[STAT_LAST_CHECK] == 0) -1 else @intCast((now -| vals[STAT_LAST_CHECK]) / 1_000_000_000);
         const deny_age: i64 = if (vals[STAT_LAST_DENY] == 0) -1 else @intCast((now -| vals[STAT_LAST_DENY]) / 1_000_000_000);
 
-        const seg2 = std.fmt.bufPrint(buf[n..], ",\"verdict\":\"{s}\",\"hooks_expected\":{d},\"hooks_pinned\":{d},\"missing_hook\":\"{s}\",\"last_check_age_s\":{d},\"last_deny_age_s\":{d},\"uptime_s\":{d}", .{
+        const seg2 = std.fmt.bufPrint(buf[n..], ",\"verdict\":\"{s}\",\"hooks_expected\":{d},\"hooks_pinned\":{d},\"missing_hook\":\"{s}\",\"last_check_age_s\":{d},\"last_deny_age_s\":{d},\"uptime_s\":{d},\"skipped_checks\":{d}", .{
             if (missing == 0) "ENFORCING" else "NOT_ENFORCING",
             total,
             total - missing,
@@ -1233,6 +1640,7 @@ const Loader = struct {
             check_age,
             deny_age,
             (now -| self.started_ns) / 1_000_000_000,
+            self.skippedChecks(),
         }) catch return;
         n += seg2.len;
 
@@ -1266,6 +1674,7 @@ const stat_names = [_][]const u8{
     "guard_escape",
     "last_check_ns",
     "last_deny_ns",
+    "fork_refused",
 };
 
 /// Index of the timestamp slots in `stat_names` / enum stat_counter.
@@ -1299,7 +1708,7 @@ const EntryCheck = struct {
 /// file under a user-writable directory is not protected by its own mode.
 fn exeEntryCheck(path: []const u8) EntryCheck {
     if (path.len == 0 or path[0] != '/') return .{ .verdict = .unsafe, .reason = "not an absolute path" };
-    if (path.len >= MAX_EXE_PATH) return .{ .verdict = .unsafe, .reason = "longer than the map key" };
+    if (path.len >= MAX_PATH_LEN - 1) return .{ .verdict = .unsafe, .reason = "longer than the map key" };
 
     var buf: [MAX_EXE_PATH + 1]u8 = undefined;
     var end: usize = path.len;
@@ -1341,11 +1750,16 @@ fn exeEntryCheck(path: []const u8) EntryCheck {
 /// (populateTrustedInodes inserts /proc/self/exe), which no path check can
 /// take away, so `--unpin` keeps working under hardening_mode even when a
 /// badly-placed trusted_exes path is rejected.
+///
+/// The kernel matches the file that ends up executing, so entries are resolved
+/// first, and a script is useless here: what executes is its interpreter.
 fn vetExeAllowlist(list_name: []const u8, list: []const []const u8, critical: bool) ![]const []const u8 {
     const kept = try g_alloc.alloc([]const u8, list.len);
     var n: usize = 0;
-    for (list) |p| {
-        const chk = exeEntryCheck(p);
+    for (list) |configured| {
+        const p = realPath(configured) orelse configured;
+        var chk = exeEntryCheck(p);
+        if (chk.verdict == .ok and isScript(p)) chk = .{ .verdict = .unsafe, .reason = "a script" };
         switch (chk.verdict) {
             .ok => {
                 kept[n] = p;
@@ -1376,6 +1790,12 @@ const LiveProc = struct {
     ppid: u32,
     own: u8, // tag earned from this process's OWN exe; 0 = no direct match
 };
+
+fn pidAlive(pid: u32) bool {
+    var pbuf: [32]u8 = undefined;
+    const pz = std.fmt.bufPrintSentinel(&pbuf, "/proc/{d}", .{pid}, 0) catch return false;
+    return c.access(pz.ptr, c.F_OK) == 0;
+}
 
 /// PPid from /proc/<pid>/status. 0 when unreadable (process exited mid-sweep).
 fn readProcPpid(pid: u32) u32 {
@@ -1431,6 +1851,64 @@ fn listHasName(list: []const []const u8, name: []const u8) bool {
 // ===================================================================
 // Pin helpers / teardown
 // ===================================================================
+
+const PolicyKind = enum {
+    protected,
+    credential,
+    scope,
+
+    fn mapName(k: PolicyKind) [:0]const u8 {
+        return switch (k) {
+            .protected => "protected_paths",
+            .credential => "credential_paths",
+            .scope => "free_scopes",
+        };
+    }
+};
+
+/// `value` is the op mask, or the scope bit for a scope.
+const PolicyEntry = struct { kind: PolicyKind, path: []const u8, value: u32 };
+
+fn stripSlash(p: []const u8) []const u8 {
+    return if (p.len > 1 and p[p.len - 1] == '/') p[0 .. p.len - 1] else p;
+}
+
+/// The path with every symlink resolved; null when it does not exist. The result
+/// lives as long as the process.
+fn realPath(p: []const u8) ?[]const u8 {
+    var zbuf: [MAX_PATH_BYTES]u8 = undefined;
+    const zp = std.fmt.bufPrintSentinel(&zbuf, "{s}", .{p}, 0) catch return null;
+    const r = c.realpath(zp.ptr, null) orelse return null;
+    return std.mem.span(@as([*:0]const u8, @ptrCast(r)));
+}
+
+fn isScript(p: []const u8) bool {
+    var buf: [2]u8 = undefined;
+    const head = readSmall(p, &buf) catch return false;
+    return std.mem.eql(u8, head, "#!");
+}
+
+fn isInterpreter(base: []const u8) bool {
+    for ([_][]const u8{ "sh", "bash", "dash", "zsh", "node", "bun", "deno", "python", "ruby", "perl", "env" }) |n|
+        if (std.mem.eql(u8, n, base)) return true;
+    return std.mem.startsWith(u8, base, "python3") or std.mem.startsWith(u8, base, "python2");
+}
+
+fn readWhole(path: [:0]const u8) ![]u8 {
+    const fd = c.open(path.ptr, c.O_RDONLY);
+    if (fd < 0) return error.OpenFailed;
+    defer _ = c.close(fd);
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(g_alloc);
+    while (true) {
+        try out.ensureUnusedCapacity(g_alloc, 16384);
+        const room = out.unusedCapacitySlice();
+        const n = c.read(fd, room.ptr, room.len);
+        if (n < 0) return error.ReadFailed;
+        if (n == 0) return out.toOwnedSlice(g_alloc);
+        out.items.len += @intCast(n);
+    }
+}
 
 // Stat `path` and insert its {ino, dev} identity into the trusted_inodes map
 // (dev re-encoded to the kernel's MKDEV form so it matches inode->i_sb->s_dev).
@@ -1558,6 +2036,7 @@ fn eventName(t: u8) []const u8 {
         10 => "create",
         11 => "cred_read",
         12 => "tainted_connect",
+        13 => "chown",
         20 => "ptrace",
         21 => "dev_mem",
         22 => "module_load",
@@ -1565,6 +2044,8 @@ fn eventName(t: u8) []const u8 {
         24 => "mount",
         25 => "bpf",
         26 => "privileged_socket",
+        27 => "exempt_refused",
+        28 => "fork_refused",
         else => "unknown",
     };
 }

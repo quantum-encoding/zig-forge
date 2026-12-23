@@ -36,15 +36,16 @@ already-done part.
 a guardrail, not a boundary — `io_uring`, `openat2`, `renameat2`, raw `syscall()`,
 and statically-linked binaries all sail past it, and a process can disable it for
 itself. The v9 rewrite moves enforcement into **LSM hooks at the VFS layer, after
-path resolution**, so those bypasses do not exist: the hook sees the canonical
-path regardless of how the syscall was issued. Proven — the bypass harness blocks
+path resolution**, so those bypasses do not exist: the hook sees the file being
+operated on regardless of how the syscall was issued. (What remains open is listed
+in `guardian-shield-v9/V9_STATUS.md`.) Proven — the bypass harness blocks
 `glibc unlink`, raw `syscall(unlinkat)`, `io_uring UNLINKAT` (caught even from the
 `iou-wrk` kernel worker thread via process-tree tag inheritance), `openat2`, and
 `renameat2`.
 
 **Process-tree identity, not `comm`.** Identity is a kernel-maintained
-`agent_pids`/tag map keyed on tgid, seeded at `sched_process_exec` (by exe **inode
-identity**, not the forgeable 15-char `comm`), inherited on `fork`, sticky across
+`agent_pids`/tag map keyed on tgid, seeded at `sched_process_exec` (by the
+launcher's file name or invoked name, not the forgeable 15-char `comm`), inherited on `fork`, sticky across
 `exec` (so spawning `rm` can't escape a tag), cleared on `exit`. This is the
 primitive both postures — and the future build-tool taint (§8) — key off.
 
@@ -194,10 +195,10 @@ reason to stay in monitor mode into a safe, reversible switch.
 
 | Kill-chain stage | macOS Metatron | Linux v9 |
 |---|---|---|
-| 1. Postinstall executes | detect/attribute (BuildTreeTracker taint root) | **absent** (tags AI agents, not build trees) |
-| 2. Credential file **READ** | **implemented** (AssetMap + read hooks; build-tool self-read vs theft distinguished); block-on-read is a config flip | **gap — v9 allows reads by design** |
+| 1. Postinstall executes | detect/attribute (BuildTreeTracker taint root) | taints the build-tool tree (`build_exes`) |
+| 2. Credential file **READ** | **implemented** (AssetMap + read hooks; build-tool self-read vs theft distinguished); block-on-read is a config flip | **enforced** for `credential_paths`, for build-tool and agent trees |
 | 3. Behavior detection (curl/trufflehog, /tmp exec) | partial (CommandPolicy, ThreatClassifier) | absent (zig_sentinel could host it) |
-| 4. Network exfiltration | strongest (read→connect-within-60s, even to allowlisted hosts) + DNS feeds | **gap** (Linux network side is a stub) |
+| 4. Network exfiltration | strongest (read→connect-within-60s, even to allowlisted hosts) + DNS feeds | public destinations logged, or denied with `enforce_egress` |
 | 5. Self-propagation (token→publish) | partial (npm-publish/git-push escalation) | absent |
 | 6. Persistence / tamper | thin (Custodian observe-only) | **hardening mode blocks** write/create/delete on the critical set for all non-trusted |
 
