@@ -251,6 +251,7 @@ pub fn checkOut() void {
     const e = core.out.err orelse return;
     if (core.out.sent <= 4096) return;
     core.out.err = null;
+    core.out.w.end = 0;
     core.dieErr(1, e, "error writing {f}", .{core.qa("standard output")});
 }
 
@@ -315,3 +316,35 @@ pub const Tail = struct {
         return false;
     }
 };
+
+/// A file without a name in $TMPDIR, or /tmp, open for reading and writing.
+pub fn tempFile() sys.Error!sys.fd_t {
+    const set = core.getenv("TMPDIR") orelse "";
+    const dir = if (set.len > 0) set else "/tmp";
+    while (true) {
+        var r: [12]u8 = undefined;
+        try sys.random(&r);
+        const letters = "abcdefghijklmnopqrstuvwxyz012345";
+        for (&r) |*c| c.* = letters[c.* % 32];
+        const path = core.join(dir, &r);
+        const fd = sys.open(path, .{ .mode = .rw, .create = true, .excl = true, .perm = 0o600 }) catch |e| {
+            if (e == error.EEXIST) continue;
+            return e;
+        };
+        errdefer sys.close(fd);
+        try sys.unlinkAt(sys.cwd, path);
+        return fd;
+    }
+}
+
+test "a temporary file keeps what is written" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    core.arena = arena.allocator();
+    const fd = try tempFile();
+    defer sys.close(fd);
+    try sys.writeAll(fd, "abc");
+    _ = try sys.seek(fd, 0, .set);
+    var b: [9]u8 = undefined;
+    try std.testing.expectEqualStrings("abc", b[0..try sys.readFull(fd, &b)]);
+}
