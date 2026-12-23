@@ -132,13 +132,15 @@ const Case = struct {
 /// Normalize a tool's stderr so the two binaries' outputs are comparable:
 /// occurrences of the exe path become "PROG", and a "NAME: " message prefix
 /// at the start of a line becomes "PROG: " (GNU prints "ls: cannot access
-/// ..." but "Try '/full/path/ls --help'").
+/// ..." but "Try '/full/path/ls --help'"; zls uses its short name in both).
 fn normalizeStderr(arena: std.mem.Allocator, s: []const u8, exe: []const u8, prog: []const u8) ![]u8 {
     const no_path = try std.mem.replaceOwned(u8, arena, s, exe, "PROG");
     const prefixed = try std.mem.concat(arena, u8, &.{ "\n", no_path });
     const needle = try std.mem.concat(arena, u8, &.{ "\n", prog, ": " });
     const replaced = try std.mem.replaceOwned(u8, arena, prefixed, needle, "\nPROG: ");
-    return replaced[1..];
+    const hint = try std.mem.concat(arena, u8, &.{ "'", prog, " --help'" });
+    const all = try std.mem.replaceOwned(u8, arena, replaced, hint, "'PROG --help'");
+    return all[1..];
 }
 
 fn setMtime(io: Io, dir: Io.Dir, sub_path: []const u8, sec: i64) !void {

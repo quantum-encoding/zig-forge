@@ -89,3 +89,40 @@ $T -k 1.2 k
 $T -k 1.2b k
 [root] mkdir t; mount -t tmpfs -o size=16k tmpfs t; cp f t/f; seq 1 100000 > big; $T -o t/f big; echo $?; umount t
 chmod 000 f; $T f
+$T -m -o s s n; cat s
+$T -m -o n s n; cat n
+seq 1 50000 | shuf --random-source=/dev/zero > r; $T -n -S 100k r | md5sum; $T -S 64k -r r | md5sum; $T -u -n -S 64k r r | md5sum
+awk 'BEGIN{srand(3);for(i=0;i<20000;i++)printf "%s,%d,%.3f\n",substr("abcdefghij",rand()*9+1,rand()*4),rand()*100-50,rand()*1000}' > r; $T -t, -k2,2n -k3,3g r | md5sum; $T -t, -k1,1 -s r | md5sum; $T -t, -k1.2,1.3r -k2n r | md5sum; $T -t, -u -k1,1 r; $T -t, -k2,2rn r | md5sum; $T -t, -k3n -r r | md5sum
+$T -k 2 -k 1 k
+$T -k 2n -k 1 k
+$T -k1,1n k
+$T -bf f
+$T -rs f
+$T -k 1b,1 f
+$T -t a -k2 f
+printf 'a b  c\na  b c\n a b c\n' > w; $T -k2 w; $T -k2b w; $T -b -k2 w; $T -k3 w; $T -k2,2 -s w; $T -k2b,2b w
+printf '%s\n' a.1.10 a.1.9 a.01.9 1.0~rc1 1.0 foo.tar.gz foo-1.tar.gz .x | $T -V
+printf '%s\n' 1Ki 1K 1k 1M 0.5G -1K -2 0 5E 3P | $T -h
+printf '%s\n' feb Jan DECember xx mar | $T -M
+$T -k 1,1.0 k
+$T -k 1.1,1.1 -k 1.3n k
+$T -o out -o out2 f
+$T -k 0,1 k
+$T -k 1x k
+$T -k 1, k
+$T -S x f
+$T -S 1x f
+$T -t: -t, f
+$T -T /nonexistent -S 64k f
+seq 1 200000 > r; $T -T /nonexistent -S 64k r
+$T --batch-size=1 f
+printf 'a\n' | $T - nofile
+printf 'b\na' | $T -c
+$T -C n; echo $?
+$T -cu s
+printf 'a\na\n' | $T -cu
+$T -dg f
+$T -k1,1n -k1,1g f
+$T -Mn f
+$T --version-sort v
+$T -o f -m f s; cat f

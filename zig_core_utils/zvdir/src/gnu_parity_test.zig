@@ -11,7 +11,7 @@
 //! so the suite stays green on machines without coreutils — but the moment a
 //! regression diverges from GNU on a machine that has it, the test goes RED.
 //!
-//! The zvdir binary path is provided by build.zig via the ZVDIR_BIN env var
+//! The zvdir binary path is provided by build.zig as a build option
 //! (the installed artifact); the fixtures are built with real coreutils
 //! helpers (mkdir/ln/touch) so directory/symlink/mtime shapes are genuine.
 
@@ -19,7 +19,6 @@ const std = @import("std");
 const testing = std.testing;
 
 extern "c" fn access(path: [*:0]const u8, mode: c_int) c_int;
-extern "c" fn getenv(name: [*:0]const u8) ?[*:0]u8;
 
 const gvdir_candidates = [_][:0]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/vdir",
@@ -38,8 +37,7 @@ fn findGvdir() ?[]const u8 {
 }
 
 fn zvdirBin() ?[]const u8 {
-    const v = getenv("ZVDIR_BIN") orelse return null;
-    return std.mem.span(v);
+    return @import("build_options").zvdir_exe;
 }
 
 /// Run `argv` and return owned stdout bytes. Caller frees.

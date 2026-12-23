@@ -10,12 +10,11 @@
 //!
 //!  2. DOCUMENTED GNU/POSIX behaviour with the expected result written
 //!     literally in the test, citing the GNU findutils manual, for the
-//!     GNU-specific semantics BSD find does not share (exit code 2 on a bad
+//!     GNU-specific semantics BSD find does not share (exit code 1 on a bad
 //!     predicate, `-delete` implying `-depth`, `-perm /MODE` any-of-bits,
 //!     overflow rejection).
 //!
-//! The zfind binary under test is located via the ZFIND_BIN env var, which
-//! build.zig sets to the installed artifact and makes the test depend on it.
+//! build.zig passes the path of the zfind it built as a build option.
 
 const std = @import("std");
 const testing = std.testing;
@@ -30,8 +29,7 @@ fn io() std.Io {
 var fixtureCounter = std.atomic.Value(u64).init(0);
 
 fn zfindBin(alloc: std.mem.Allocator) ![]u8 {
-    if (c.getenv("ZFIND_BIN")) |b| return alloc.dupe(u8, std.mem.span(b));
-    return alloc.dupe(u8, @import("build_options").zfind_bin);
+    return alloc.dupe(u8, @import("build_options").zfind_exe);
 }
 
 const RunResult = struct {
@@ -334,11 +332,11 @@ test "-delete removes a non-empty directory tree (implies -depth)" {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Unknown predicate -> exit code 2 (GNU). Anchor: documented behaviour.
+// 4. Unknown predicate -> exit code 1, as GNU find 4.10 gives.
 //    GNU find prints a diagnostic and exits 2 on an unknown predicate.
 // ---------------------------------------------------------------------------
 
-test "unknown predicate exits 2 with a diagnostic" {
+test "unknown predicate exits 1 with a diagnostic" {
     const alloc = testing.allocator;
 
     const base = try makeFixture(alloc);
@@ -349,18 +347,18 @@ test "unknown predicate exits 2 with a diagnostic" {
 
     var z = try run(alloc, &.{ bin, base, "-typ", "f" });
     defer z.deinit(alloc);
-    try testing.expectEqual(@as(u8, 2), z.code);
+    try testing.expectEqual(@as(u8, 1), z.code);
     try testing.expect(z.stderr.len > 0);
     // Must NOT have silently printed the tree.
     try testing.expectEqual(@as(usize, 0), z.stdout.len);
 }
 
 // ---------------------------------------------------------------------------
-// 5. Overflow argument rejected with exit 2 (GNU). Anchor: documented.
-//    GNU: `find . -size 99999999999999999999` -> "invalid argument", exit 2.
+// 5. Overflow argument rejected with exit 1, as GNU find 4.10 gives.
+//    GNU: `find . -size 99999999999999999999` -> "Invalid argument", exit 1.
 // ---------------------------------------------------------------------------
 
-test "oversized -size argument is rejected (exit 2), not a crash" {
+test "oversized -size argument is rejected (exit 1), not a crash" {
     const alloc = testing.allocator;
 
     const base = try makeFixture(alloc);
@@ -371,7 +369,7 @@ test "oversized -size argument is rejected (exit 2), not a crash" {
 
     var z = try run(alloc, &.{ bin, base, "-size", "99999999999999999999" });
     defer z.deinit(alloc);
-    try testing.expectEqual(@as(u8, 2), z.code); // not 255 (SIGABRT) and not 0
+    try testing.expectEqual(@as(u8, 1), z.code); // not 255 (SIGABRT) and not 0
 }
 
 // ---------------------------------------------------------------------------

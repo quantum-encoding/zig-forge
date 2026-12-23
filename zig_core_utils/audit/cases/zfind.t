@@ -105,3 +105,81 @@ $T d -type f -name 'a*' -print > /dev/full
 [sorted] $T ./d -maxdepth 1
 $T d -anewer d/empty | wc -l
 [sorted] $T d -wholename 'd/sub'
+$T . -name a
+$T . -name
+$T . -a
+$T . -type f -a
+$T -name a.txt -maxdepth 1
+$T . x -maxdepth 0
+$T . -name a x
+$T . -type
+$T . -type ff
+$T . -type f,
+$T . -user nosuch
+$T . -group nosuch
+$T . -exec echo
+$T . -size x
+$T . -perm x
+$T . -newer nofile
+$T . -mtime x
+$T . '(' ')'
+$T . '!'
+$T . -o -name a
+$T -f
+$T . -printf '%q %'
+$T d/a.txt -printf '%5s|%-8f|%08s|%.3f|%M|%#m|%U:%G|%h|%H|%P|%i\n' | sed 's/|[0-9]*$//'
+$T d/a.txt -printf '%T@ %TY-%Tm-%Td %TH:%TM:%TS %T+ %t|%Ta %Tb %Tj %TZ %TD %TT\n'
+$T d/lnk d/dang d/p -printf '%y %Y %l\n'
+$T d/a.txt d/empty d/big -printf '%s %b %k %S\n'
+$T d/a.txt -printf 'a\tb\101\\\n%%\n'
+$T d/a.txt -printf 'x\cy'
+$T . -regex '['
+$T . -exec echo {} {} +
+$T . -regextype bogus -regex a
+[sorted] $T d -regextype posix-extended -regex 'd/(a|e).*[xt]y?'
+[sorted] $T d -regextype sed -regex 'd/[a-c]\{1\}.*'
+$T . -newermt bogus
+[sorted] $T d -newermt '2010-01-01' ! -newermt '2021-01-01'
+$T d -delete -prune
+$T . -links x
+$T ''
+$T d -maxdepth 1 -name 'a*' -fprintf o '%f\n' ; cat o; rm o
+$T d -maxdepth 1 -name 'a*' -fprint o -fprint0 o2; od -c o2; rm o o2
+$T d/a.txt -ls | awk '{print $3,$4,$5,$6,$7,$8,$9,$10,$11}'
+$T d/lnk -ls | awk '{print $11,$12,$13}'
+$T d/a.txt -execdir echo {} ';'
+$T d/a.txt d/empty -execdir echo {} +
+$T d/a.txt -exec sh -c 'echo $0; exit 3' {} ';'; echo $?
+$T d/a.txt -exec sh -c 'exit 3' {} +; echo $?
+$T d/a.txt -exec false ';' -o -print
+PATH=.:$PATH $T d -execdir echo {} ';'
+echo y | $T d/a.txt -ok echo {} ';'
+[sorted] $T d -xtype f
+[sorted] $T d -xtype l
+[sorted] $T -L d -xtype l
+[sorted] $T d -type d -o -type l
+$T d -size -1
+[sorted] $T d -size 1
+[sorted] $T d -size +2k
+$T d/a.txt -perm -u=x,g=r
+$T d/a.txt -perm +x
+$T d/a.txt -perm 0755 -perm -0111 -perm /0001
+$T d -maxdepth 0 -empty
+[sorted] $T d -links +1
+[sorted] $T d -ipath '*SUB*'
+[sorted] $T d -ilname 'A*'
+$T d -mtime 0 -maxdepth 0
+[sorted] $T d -mtime +1000
+[sorted] $T d -daystart -mtime -1 -type p
+[sorted] $T d -name sub -prune , -type p
+[sorted] $T d -mindepth 1 -maxdepth 1
+$T d/sub/ d/sub -maxdepth 0 -printf '%p %f %h\n'
+$T / -maxdepth 0 -printf '%p|%f|%h\n'
+$T d -type p -o -quit
+p=d; mkdir -p deep; (cd deep; for i in $(seq 1 180); do mkdir dddddddddddddddddddd; cd dddddddddddddddddddd; done; echo > leaf); $T deep -name leaf | wc -c; $T deep -printf '%d\n' | tail -1; $T deep -depth -printf '%d\n' | head -1; $T deep -delete; ls
+mkdir m; (cd m; seq 1 3000 | xargs touch); $T m -type f -exec echo {} + | wc -lw; $T m -type f -exec echo {} ';' | wc -l; $T m -name '1*' -delete; ls m | wc -l
+[root] $T /proc -maxdepth 0 -fstype proc
+[root] chown 12345:54321 d/a.txt; $T d -nouser; $T d -nogroup; $T d -uid 12345; $T d -user 12345
+ln d/a.txt d/hl; $T d -samefile d/hl | sort
+mkdir -p L/a; ln -s .. L/a/up; $T -L L | sort
+chmod 555 d; $T d -name a.txt -delete

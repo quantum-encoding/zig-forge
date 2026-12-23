@@ -84,3 +84,9 @@ $T -d '1 Jan' +%m-%d
 $T -d '00:00:60'
 $T --resolution
 $T -d @0 +%Ey%Od
+for y in $(seq 1968 2032); do for d in 01-01 01-02 01-03 01-04 02-28 03-01 12-28 12-29 12-30 12-31; do echo $y-$d; done; done > l; $T -f l '+%F %G-W%V-%u %g %U %W %j %a' | md5sum
+for i in $(seq 0 400); do echo @$((i*8000003-900000000)); done > l; for z in America/New_York Europe/London Australia/Lord_Howe Asia/Kathmandu America/Sao_Paulo Africa/Casablanca Pacific/Apia; do TZ=$z $T -f l '+%F %T %z %Z'; done | md5sum
+for i in $(seq 0 300); do echo "2024-03-0$((i%9+1)) $((i%24)):$((i%6))0 $i days"; echo "2024-10-15 02:30 $i hours ago"; echo "2023-01-31 +$i month"; done > l; for z in America/New_York Europe/London Australia/Lord_Howe; do TZ=$z $T -f l '+%F %T %z'; done | md5sum
+$T -d '99999999999 days'
+[nostdout] $T -d '999999999999999 hours'
+[nostdout] $T -d @99999999999999999

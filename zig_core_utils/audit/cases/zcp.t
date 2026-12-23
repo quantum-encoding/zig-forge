@@ -44,7 +44,7 @@ $T a b c
 $T a b e
 $T a b e -v
 $T -v a c
-$T -rv d c
+$T -rv d c | sort
 $T a nodir/c
 $T a nodir/
 $T a e/

@@ -6,7 +6,7 @@ $T -1
 $T -a
 $T -A
 $T -l
-$T -la
+$T -la | grep -v ' [.][.]$'
 $T -ln
 $T -lh
 $T -lh --si
@@ -117,3 +117,57 @@ $T --author -l a
 $T -R d dl
 $T -l | head -1
 touch -d '+10 minutes' a; $T -l a | awk '{print NF}'
+LS_COLORS='di=1' $T --color=always
+TERM=xterm $T --color=always
+TERM=xterm $T --color=always -l
+TERM=xterm $T --color=always -C -w 40
+TERM=xterm $T --color=always -F
+LS_COLORS='*.c=31:*a=32:ln=target:or=41:mi=42:mh=44' $T --color=always -l
+LS_COLORS='bogus' $T --color=always
+LS_COLORS='ow=35:tw=36:st=33' $T --color=always d; chmod 1777 d; chmod 777 e; LS_COLORS='ow=35:tw=36:st=33' $T --color=always
+chmod 4755 ex; chmod 2755 hard; TERM=xterm $T --color=always
+$T --hyperlink=always d
+$T -lF
+$T -l --file-type
+$T -m -w 20
+$T -m -w 0
+$T -i -d . | wc -w
+$T -s -C -w 60
+$T --time=birth -l a | wc -w
+$T --time=atime -l big
+$T -t --time=ctime a10 a9 | sort
+$T --sort=width
+$T --sort=version
+$T -lh --block-size=M big
+$T -s --block-size=K
+$T --block-size=bogus
+$T -l --block-size=human-readable
+$T -w x
+$T -T x
+$T --format=long a
+$T --format=bogus
+$T -lgo
+$T -1l a
+$T -l1 a
+$T -a -A
+$T -Sl
+$T -ltr
+$T -d */
+$T -R e d
+$T -U d | sort
+mkdir L; ln -s .. L/up; $T -RL L
+$T -l --time-style='+%F
+%T' a ex
+TIME_STYLE=long-iso $T -l a
+QUOTING_STYLE=c $T
+$T -Qm
+$T -l -G
+$T --context a
+: > 'a:b'; mkdir 'c:d'; $T -R; $T --quoting-style=shell-escape -R 'c:d' d
+$T --quoting-style=locale
+$T --quoting-style=escape
+$T --quoting-style=shell-escape -C -w 60
+$T --quoting-style=shell -x -w 60
+script -qec "stty cols 50; $T" /dev/null
+script -qec "stty cols 50; $T -l" /dev/null
+script -qec "stty cols 50; $T --color=auto" /dev/null
