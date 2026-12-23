@@ -130,7 +130,7 @@ fn isStill(dir: sys.fd_t, name: []const u8, st: Stat, item: ?Item) sys.Error!boo
 }
 
 /// Rename without replacing anything, as far as the file system can.
-fn putBack(dir: sys.fd_t, from: []const u8, to: []const u8) sys.Error!void {
+pub fn putBack(dir: sys.fd_t, from: []const u8, to: []const u8) sys.Error!void {
     sys.renameAt(dir, from, dir, to, .noreplace) catch |e| {
         if (e != error.ENOSYS and e != error.EINVAL) return e;
         if (sys.statAt(dir, to, .nofollow)) |_| return error.EEXIST else |x| if (x != error.ENOENT) return x;

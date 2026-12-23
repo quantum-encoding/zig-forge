@@ -28,8 +28,9 @@ pub const Member = struct {
     mtime: sys.Time = .{ .sec = 0, .nsec = 0 },
     atime: ?sys.Time = null,
     ctime: ?sys.Time = null,
-    major: u32 = 0,
-    minor: u32 = 0,
+    /// Numbers of a device; `unreadable` if the archive holds none.
+    major: u64 = 0,
+    minor: u64 = 0,
     /// The parts of a sparse file that are in the archive.
     map: ?[]const Segment = null,
     /// Number of the block its first header is in.
@@ -85,6 +86,9 @@ fn number(f: []const u8) ?i128 {
     if (t.len == 0) return 0;
     return std.fmt.parseInt(u64, t, 8) catch null;
 }
+
+/// Too large for any device, so that none is made by mistake.
+pub const unreadable = std.math.maxInt(u64);
 
 fn unsigned(f: []const u8) ?u64 {
     return std.math.cast(u64, number(f) orelse return null);
@@ -370,8 +374,8 @@ pub fn next(p: *Input) Failure!Step {
         if (posix or gnu) {
             m.uname = text(b[265..297]);
             m.gname = text(b[297..329]);
-            m.major = std.math.cast(u32, unsigned(b[329..337]) orelse 0) orelse 0;
-            m.minor = std.math.cast(u32, unsigned(b[337..345]) orelse 0) orelse 0;
+            m.major = unsigned(b[329..337]) orelse unreadable;
+            m.minor = unsigned(b[337..345]) orelse unreadable;
         }
         if (long_name) |s| m.name = s;
         if (long_link) |s| m.link = s;

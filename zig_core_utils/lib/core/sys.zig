@@ -880,6 +880,14 @@ pub fn darwinMayDelete(path: []const u8) bool {
     return true;
 }
 
+/// macOS: whether the access rules of a folder let the user remove files from it.
+pub fn darwinMayDeleteIn(path: []const u8) bool {
+    if (is_linux) return true;
+    var b: PathBuf = undefined;
+    _ = cx(std.c.access(z(&b, path) catch return false, 1 << 14)) catch return false;
+    return true;
+}
+
 /// macOS: whether a file, or a link itself, has an access control list.
 pub fn darwinHasRules(path: []const u8) Error!bool {
     if (is_linux) return error.ENOSYS;

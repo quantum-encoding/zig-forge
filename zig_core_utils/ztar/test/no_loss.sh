@@ -78,6 +78,33 @@ for o in "-rf ch.tar" "-rf ch.tar --remove-files" "-uf ch.tar" "-uf ch.tar --rem
 done
 for o in -A --catenate --concatenate; do "$T" $o -f ch.tar ch2.tar 2>/dev/null; is "refused: $o" "$? $(cksum < ch.tar)" "2 $w"; done
 
+# Many small files that replace others, which wait for each other.
+mkdir -p gs/d/e gt; for i in $(seq 1 150); do echo "new $i" > gs/d/$i; done; for i in $(seq 1 5); do mkdir gs/d/e/$i; echo "new e$i" > gs/d/e/$i/f; done
+"$T" -cf g.tar -C gs d; "$T" -xf g.tar -C gt; for f in $(cd gt; find d -type f); do echo OLD > gt/$f; done
+"$T" -xf g.tar -C gt; is "many files replaced" "$? $(cat $(find gt -type f) | grep -c new) $(left gt)" "0 155 0"
+# The same name twice, a link to a file that waits, a file that turns into a folder.
+mkdir g1 g2 g3 g4; echo one > g1/a; echo x > g1/k; echo two > g2/a; echo later > g3/b; ln g3/b g3/l; mkdir g4/k; echo in > g4/k/in
+"$T" -cf w.tar -C g1 a k -C ../g2 a -C ../g3 b l -C ../g4 k
+mkdir gw; for f in a b l k; do echo OLD > gw/$f; done; "$T" -xf w.tar -C gw; is "names used twice" "$? $(cat gw/a gw/b gw/l gw/k/in | tr '\n' ' ')$([ gw/b -ef gw/l ] && echo linked) $(left gw)" "0 two later later in linked 0"
+# Cut short, or stopped, after files that are complete.
+for f in $(cd gt; find d -type f); do echo OLD > gt/$f; done; head -c 20000 g.tar > gc.tar; "$T" -xf gc.tar -C gt 2>/dev/null; is "cut short: each file old or new" "$? $(cat $(find gt -type f) | grep -cv 'OLD\|new [e0-9]*$') $(find gt -type f | wc -l | tr -d ' ') $(left gt)" "2 0 155 0"
+for f in $(cd gt; find d -type f); do echo OLD > gt/$f; done; mkfifo gp; "$T" -xf gp -C gt & pid=$!; exec 9> gp; head -c 20000 g.tar >&9; sleep 1; w=$(left gt); kill -TERM $pid; exec 9>&-; wait $pid
+is "stopped: nothing left" "$? $([ $w -gt 1 ] && echo waited) $(cat $(find gt -type f) | grep -c OLD) $(left gt)" "143 waited 155 0"
+
+# Device numbers that are no 32-bit numbers, or no numbers, must not become others.
+if command -v python3 > /dev/null; then
+  python3 - <<'P'
+import tarfile
+def dev(name, major, minor):
+    h = bytearray(tarfile.TarInfo(name).tobuf(tarfile.GNU_FORMAT)); h[156:157] = b"3"
+    for at, v in ((329, major), (337, minor)): h[at:at + 8] = v if isinstance(v, bytes) else b"\x80" + v.to_bytes(7, "big")
+    h[148:156] = b" " * 8; h[148:156] = b"%06o\0 " % sum(h); return bytes(h)
+open("dev.tar", "wb").write(dev("big", 2**32 + 1, 3) + dev("minor", 1, 2**32 + 3) + dev("bad", b"zzzzzzz\0", 3) + dev("empty", b"\0" * 8, 3) + b"\0" * 1024)
+P
+  is "device numbers are listed as they are" "$("$T" -tvf dev.tar 2>/dev/null | grep -oE '[0-9?]+, *[0-9?]+' | tr -d ' ' | tr '\n' ' ')" "4294967297,3 1,4294967299 ?,3 0,3 "
+  mkdir dv; "$T" -xf dev.tar -C dv big minor bad 2> dv.err; is "and make no other device" "$? $(ls dv | wc -l | tr -d ' ') $(grep -c 'Cannot mknod' dv.err)" "2 0 3"
+fi
+
 # Links that are there already, extracted once more.
 mkdir hl hlx; echo 1 > hl/x; ln hl/x hl/y; "$T" -cf hl.tar -C hl x y
 for o in "" --overwrite --overwrite; do "$T" -xf hl.tar $o -C hlx; is "linked files again $o" "$? $(cat hlx/y) $([ hlx/x -ef hlx/y ] && echo linked)" "0 1 linked"; done
@@ -89,6 +116,7 @@ if [ -n "${CI:-}" ]; then
   mkdir up/Dir lo/dir; echo A > up/Dir/a; echo B > lo/dir/a; "$T" -cf cd.tar -C up Dir -C ../lo dir; for p in "" pre; do mkdir "$D/2$p"; [ -n "$p" ] && mkdir "$D/2$p/Dir"; "$T" -xf cd.tar -C "$D/2$p" 2>/dev/null; is "directories by case $p" "$? $(cat "$D"/2$p/Dir/a)" "2 A"; done
   echo SAFE > victim; mkdir lk; ln -s "$W/victim" lk/Link; echo EVIL > lo/link; "$T" -cf lk.tar -C lk Link -C ../lo link; mkdir "$D/3"; "$T" -xf lk.tar -C "$D/3" 2>/dev/null; is "no writing through a link by case" "$? $(cat victim)" "2 SAFE"
   "$T" -xPf lk.tar -C "$D/3" 2>/dev/null; is "nor with -P" "$(cat victim)" SAFE
+  mkdir "$D/4"; echo OLD > "$D/4/Name"; "$T" -xf ci.tar -C "$D/4" 2>/dev/null; is "by case while waiting" "$? $(cat "$D"/4/*)" "2 ONE"
   "$T" -xf ci.tar -C "$D/1" Name; is "extracting once more" $? 0
 fi
 echo "$bad failed; files in $W"; [ $bad = 0 ]
