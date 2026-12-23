@@ -51,6 +51,7 @@ zig build test     # units, headless runs, AppKit event conversion in an unshown
 - Events follow `zui` and `zwp`: XKB keysyms, evdev buttons, resolved UTF-8. Text from dictation,
   the emoji panel or an input method arrives as a `key` with `sym.none`.
 - `Window.wake` is the one call other threads may make; it delivers `.wake` on the window's thread.
+- `Window.isDark` says whether the system asks for dark windows. A change brings a `draw`.
 - `.close` is a request. The program calls `Window.close` when it is ready.
 - `Options.graphics = .metal` gives `Frame.metal` instead: a command buffer and the texture that
   will be shown. `metal.zig` compiles Metal shaders and runs compute kernels; headless runs read the
@@ -61,7 +62,7 @@ zig build test     # units, headless runs, AppKit event conversion in an unshown
 
 ## Another backend
 
-`Window.VTable` has nine functions and `App` two. `src/headless.zig` is the smallest backend.
+`Window.VTable` has ten functions, of which `isDark` may be left out, and `App` two. `src/headless.zig` is the smallest backend.
 Zigix's would be a `zwp` client: `requestFrame` is the `frame` request, `Frame.surface` the shared
 buffer, and its events map one to one.
 

@@ -62,6 +62,8 @@ pub const Options = struct {
     height: f32 = 700,
     density: f32 = 1,
     dark: bool = false,
+    /// Turn a page that has no dark style of its own dark all the same.
+    invert: bool = true,
 };
 
 pub const Page = struct {
@@ -593,7 +595,7 @@ pub const Page = struct {
         p.display = .{};
         try p.layoutOnce(o.dark and p.declares_dark);
         p.invert = false;
-        if (!o.dark or p.isDark()) return;
+        if (!o.dark or !o.invert or p.isDark()) return;
         p.invert = true;
     }
 
@@ -668,7 +670,7 @@ pub const Page = struct {
 
     /// Whether what the page painted is dark already: its background, or its text when it
     /// painted none.
-    fn isDark(p: *const Page) bool {
+    pub fn isDark(p: *const Page) bool {
         if (p.display.canvas.a > 128) return p.display.canvas.luminance() < 0.2;
         const root = p.tree.get(p.tree.root).first;
         if (root == box.none) return false;

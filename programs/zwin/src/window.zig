@@ -67,7 +67,13 @@ pub const Window = struct {
         setRenderScale: *const fn (*anyopaque, f32) void,
         readClipboard: *const fn (*anyopaque, std.mem.Allocator) error{OutOfMemory}!?[]u8,
         writeClipboard: *const fn (*anyopaque, []const u8) void,
+        /// A backend that cannot tell leaves this out and counts as light.
+        isDark: *const fn (*anyopaque) bool = neverDark,
     };
+
+    fn neverDark(_: *anyopaque) bool {
+        return false;
+    }
 
     /// Ask for one `draw`, at the display's next refresh. An animation asks again in each draw;
     /// a program that does not ask uses no time.
@@ -86,6 +92,11 @@ pub const Window = struct {
     /// Deliver a `.wake` event on the window's thread. Safe from any thread while `run` runs.
     pub fn wake(w: Window) void {
         w.vtable.wake(w.ptr);
+    }
+    /// Whether the system asks for dark windows, as the title bar shows. When that changes a
+    /// frame is drawn, so a program that asks in `draw` keeps up.
+    pub fn isDark(w: Window) bool {
+        return w.vtable.isDark(w.ptr);
     }
     pub fn setTitle(w: Window, title: []const u8) void {
         w.vtable.setTitle(w.ptr, title);

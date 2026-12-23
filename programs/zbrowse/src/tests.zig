@@ -420,8 +420,12 @@ const Rig = struct {
     fonts: *core.text.Fonts,
     clip: std.ArrayList(u8) = .empty,
     closed: bool = false,
+    dark: bool = false,
 
-    const vtable: zwin.Window.VTable = .{ .requestFrame = nothing, .damage = damage, .close = close, .wake = nothing, .setTitle = title, .setCursor = cursor, .setRenderScale = renderScale, .readClipboard = read, .writeClipboard = write };
+    const vtable: zwin.Window.VTable = .{ .requestFrame = nothing, .damage = damage, .close = close, .wake = nothing, .setTitle = title, .setCursor = cursor, .setRenderScale = renderScale, .readClipboard = read, .writeClipboard = write, .isDark = isDark };
+    fn isDark(p: *anyopaque) bool {
+        return self(p).dark;
+    }
     fn nothing(_: *anyopaque) void {}
     fn damage(_: *anyopaque, _: zr.Rect) void {}
     fn title(_: *anyopaque, _: []const u8) void {}
@@ -469,6 +473,44 @@ const Rig = struct {
         return error.NotShown;
     }
 };
+
+test "the bars follow the system's shade and light pages are left alone, until the user picks" {
+    const s = try Server.start(testing.io);
+    defer s.stop();
+    const fonts = try core.text.Fonts.init(testing.allocator);
+    defer fonts.deinit();
+    const loader = try Loader.init(testing.allocator, testing.io, .{ .ctx = undefined, .call = struct {
+        fn f(_: *anyopaque) void {}
+    }.f });
+    defer loader.deinit();
+    const b = try Browser.init(testing.allocator, fonts, loader);
+    defer b.deinit();
+    var r: Rig = .{ .b = b, .loader = loader, .fonts = fonts, .dark = true };
+    defer r.clip.deinit(testing.allocator);
+    const w = r.window();
+    try b.event(w, .{ .resize = .{ .width = 400, .height = 300, .scale = 1 } });
+    var buf: [64]u8 = undefined;
+    try b.openTyped(try std.fmt.bufPrint(&buf, "http://127.0.0.1:{d}/ok", .{s.port}));
+    try r.wait();
+    var picture = try zr.Surface.init(testing.allocator, 400, 300);
+    defer picture.deinit(testing.allocator);
+    const Seen = struct {
+        fn f(x: *Browser, p: zr.Surface) [2]u32 {
+            x.paint(p, 1);
+            return .{ p.get(200, 2) & 0xffffff, p.get(200, 250) & 0xffffff };
+        }
+    };
+    // The page says nothing of dark, so it stays white under dark bars.
+    try testing.expectEqual([2]u32{ 0x2a2931, 0xffffff }, Seen.f(b, picture));
+    r.dark = false;
+    try b.event(w, .leave);
+    try testing.expectEqual([2]u32{ 0xf3f3f6, 0xffffff }, Seen.f(b, picture));
+    // Picked here, dark turns the page too, and the system no longer matters.
+    try b.toggleDark();
+    try b.event(w, .leave);
+    const own = Seen.f(b, picture);
+    try testing.expect(own[0] == 0x2a2931 and own[1] != 0xffffff);
+}
 
 test "typing an address, following a link, back, find, copy, refused links" {
     const s = try Server.start(testing.io);

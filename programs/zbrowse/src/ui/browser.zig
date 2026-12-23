@@ -63,6 +63,8 @@ pub const Browser = struct {
     scale: f32 = 1,
     zoom: f32 = 1,
     dark: bool = false,
+    /// `dark` was asked for here, and no longer goes by the system.
+    shade_chosen: bool = false,
 
     history: std.ArrayList(Entry) = .empty,
     at: usize = 0,
@@ -457,7 +459,7 @@ pub const Browser = struct {
         const keep = b.placeAtTop();
         const query = b.matches.len > 0;
         b.clearIndex();
-        try onBigStack(Page.layout, .{ p, core.page.Options{ .width = b.width / b.zoom, .height = b.viewHeight() / b.zoom, .density = b.scale * b.zoom, .dark = b.dark } });
+        try onBigStack(Page.layout, .{ p, core.page.Options{ .width = b.width / b.zoom, .height = b.viewHeight() / b.zoom, .density = b.scale * b.zoom, .dark = b.dark, .invert = b.shade_chosen } });
         for (p.takeWants()) |w| {
             const secure = std.mem.eql(u8, p.url.scheme, "https") and b.security != .internal;
             b.loader.submit(.{ .page = b.shown_id, .kind = switch (w.kind) {
@@ -517,6 +519,7 @@ pub const Browser = struct {
 
     pub fn event(b: *Browser, w: zwin.Window, e: zwin.Event) !void {
         b.window = w;
+        try b.followSystem(w);
         switch (e) {
             .resize => |r| {
                 b.width = r.width;
@@ -671,8 +674,23 @@ pub const Browser = struct {
         try b.layout();
     }
 
+    /// Take the system's shade, until the user picks one. Pages with a dark style show it; the
+    /// others stay as they were made.
+    fn followSystem(b: *Browser, w: zwin.Window) !void {
+        if (b.shade_chosen or w.isDark() == b.dark) return;
+        b.dark = !b.dark;
+        try b.layout();
+        b.redraw();
+    }
+
+    /// Whether what the page area shows is dark, whatever the bars are.
+    fn pageDark(b: *const Browser) bool {
+        return b.dark and if (b.page) |p| p.invert or p.isDark() else true;
+    }
+
     pub fn toggleDark(b: *Browser) !void {
         b.dark = !b.dark;
+        b.shade_chosen = true;
         try b.layout();
         b.redraw();
     }
@@ -725,7 +743,7 @@ pub const Browser = struct {
     }
 
     fn view(b: *const Browser, area: zr.Rect) render.View {
-        return .{ .scale = b.scale * b.zoom, .x = b.scroll_x, .y = b.scroll_y, .area = area, .invert = if (b.page) |p| p.invert else false, .paper = Color.hex(if (b.dark) 0x1c1b22 else 0xffffff) };
+        return .{ .scale = b.scale * b.zoom, .x = b.scroll_x, .y = b.scroll_y, .area = area, .invert = if (b.page) |p| p.invert else false, .paper = Color.hex(if (b.pageDark()) 0x1c1b22 else 0xffffff) };
     }
 
     /// The topmost item at a window position. With `only_text`, the nearest text instead.
@@ -1054,7 +1072,8 @@ pub const Browser = struct {
 
     // ---- drawing ------------------------------------------------------------------------------------------
 
-    pub fn draw(b: *Browser, _: zwin.Window, f: zwin.Frame) !void {
+    pub fn draw(b: *Browser, w: zwin.Window, f: zwin.Frame) !void {
+        try b.followSystem(w);
         b.paint(f.surface, f.scale);
     }
 
@@ -1084,13 +1103,13 @@ pub const Browser = struct {
     fn collectMarks(b: *Browser, out: *std.ArrayList(render.Mark)) !void {
         if (b.selection) |r| if (r[1] > r[0]) {
             const x = try b.textIndex();
-            try x.marks(b.gpa, r, Color.hex(if (b.dark) 0x2f5a94 else 0xb5d5ff), out);
+            try x.marks(b.gpa, r, Color.hex(if (b.pageDark()) 0x2f5a94 else 0xb5d5ff), out);
         };
         if (b.finding and b.matches.len > 0) {
             const x = try b.textIndex();
             for (b.matches, 0..) |m, i| {
                 const current = i == b.match;
-                const c: u24 = if (b.dark) (if (current) 0xa8620a else 0x5f5312) else (if (current) 0xff9d2e else 0xffe58a);
+                const c: u24 = if (b.pageDark()) (if (current) 0xa8620a else 0x5f5312) else (if (current) 0xff9d2e else 0xffe58a);
                 try x.marks(b.gpa, m, Color.hex(c), out);
             }
         }
@@ -1192,7 +1211,7 @@ pub const Browser = struct {
 
         if (b.scrollable()) {
             const h = b.thumb();
-            p.round(.{ .x = b.width - 10, .y = h[0] + 2, .w = 6, .h = h[1] - 4 }, 3, if (b.dark) 0x6b6977 else 0xb3b3bf);
+            p.round(.{ .x = b.width - 10, .y = h[0] + 2, .w = 6, .h = h[1] - 4 }, 3, if (b.pageDark()) 0x6b6977 else 0xb3b3bf);
         }
         if (b.status.items.len > 0) {
             const words = b.status.items[0..utf8Cut(b.status.items, 300)];
