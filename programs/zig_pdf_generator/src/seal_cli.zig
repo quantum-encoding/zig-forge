@@ -22,7 +22,7 @@ pub fn main(init: std.process.Init) !void {
     const a = init.gpa;
     const io = init.io;
     var stderr_buf: [512]u8 = undefined;
-    var stderr = std.Io.File.stderr().writer(io, &stderr_buf);
+    var stderr = std.Io.File.stderr().writerStreaming(io, &stderr_buf);
     const err = &stderr.interface;
 
     var args: std.ArrayListUnmanaged([]const u8) = .empty;
