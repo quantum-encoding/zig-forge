@@ -6,7 +6,7 @@ using namespace metal;
 struct Vertex { packed_float3 at; packed_float3 normal; uint color; };
 struct Instance { float4 rows[3]; float4 tint; packed_float3 glow; uint flags; };
 struct Cell { uint fill; uchar zone, pattern, line, pad; float seen, show; };
-struct Lamp { packed_float3 at; float reach; packed_float3 color; float pad; };
+struct Lamp { packed_float3 at; float reach; packed_float3 color; float cone; packed_float3 aim; float soft; };
 struct View {
     float4 right, up, forward, eye;
     float4 lens;                 // x and y scale, near, focal in pixels
@@ -17,7 +17,7 @@ struct View {
     float4 grid;                 // x, z, cell, present
     uint4 size;                  // picture, grid
     float4 effects;              // occlusion, bloom, vignette, time
-    Lamp lamps[8];
+    Lamp lamps[16];
 };
 constant uint UNLIT = 1, BOARD = 2, FOGGED = 4;
 
@@ -162,12 +162,13 @@ static float4 surface(Shaded in, constant View &v, device const Cell *cells, dep
     if (sun > 0) sun *= sunlight(v, shadow, in.world, n);
     if (v.haze.z > 0) sun *= 1 - v.haze.z * ramp(0.42, 0.68, noise(in.world.xz * 0.16 + v.effects.w * float2(0.09, 0.05)));
     float3 light = v.sun_color.xyz * sun + mix(v.ground.xyz, v.sky.xyz, 0.5 + 0.5 * n.y) * open;
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 16; i++) {
         float3 to = float3(v.lamps[i].at) - in.world;
         float r2 = dot(to, to), reach = v.lamps[i].reach;
         if (r2 >= reach * reach) continue;
         float fall = 1 - r2 / (reach * reach);
-        float wrap = saturate((dot(n, to) / sqrt(r2) + 0.3) / 1.3);
+        float r1 = sqrt(r2), wrap = saturate((dot(n, to) / r1 + 0.3) / 1.3);
+        if (v.lamps[i].cone > -1) wrap *= ramp(v.lamps[i].cone, v.lamps[i].cone + v.lamps[i].soft, -dot(to, float3(v.lamps[i].aim)) / r1);
         light += float3(v.lamps[i].color) * (fall * fall * wrap * mix(1.0, open, 0.5));
     }
     float3 c = base * light;

@@ -77,7 +77,8 @@ test "Metal and the software renderer draw the same picture" {
     sc.light.haze = 0.03;
     sc.grid = &grid;
     sc.time = 1.3;
-    sc.lamps[0] = .{ .at = .{ -2, 1.5, 2 }, .reach = 3, .color = .{ 3, 1.5, 0.5 } };
+    sc.lamp(.{ .at = .{ -2, 1.5, 2 }, .reach = 3, .color = .{ 3, 1.5, 0.5 } });
+    sc.lamp(.{ .at = .{ 2, 5, 1 }, .reach = 9, .color = .{ 0.4, 1.5, 3 }, .cone = 0.95, .soft = 0.02 });
     sc.add(ground, .{}, .{ .board = true, .fogged = true });
     for (0..5) |i| {
         const k: f32 = @floatFromInt(i);

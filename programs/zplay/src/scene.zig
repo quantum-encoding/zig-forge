@@ -141,9 +141,13 @@ pub const Lamp = extern struct {
     /// Where its light ends.
     reach: f32 = 1,
     color: [3]f32 = .{ 0, 0, 0 },
-    _: f32 = 0,
+    /// Cosine of the angle from `aim` where a spotlight's edge ends; -1 shines all round.
+    cone: f32 = -1,
+    aim: [3]f32 = .{ 0, -1, 0 },
+    /// How far inside that edge, in cosine, the light is full.
+    soft: f32 = 0.06,
 };
-pub const max_lamps = 8;
+pub const max_lamps = 16;
 
 pub const Light = struct {
     /// Toward the sun.
@@ -181,6 +185,7 @@ pub const Scene = struct {
     n: usize = 0,
     /// Items refused because the list was full; a program should see 0.
     dropped: usize = 0,
+    n_lamps: usize = 0,
     camera: Camera = .{},
     light: Light = .{},
     lamps: [max_lamps]Lamp = @splat(.{}),
@@ -199,7 +204,17 @@ pub const Scene = struct {
     pub fn begin(s: *Scene) void {
         s.n = 0;
         s.dropped = 0;
+        s.n_lamps = 0;
         s.lamps = @splat(.{});
+    }
+
+    pub fn lamp(s: *Scene, l: Lamp) void {
+        if (s.n_lamps == max_lamps) {
+            s.dropped += 1;
+            return;
+        }
+        s.lamps[s.n_lamps] = l;
+        s.n_lamps += 1;
     }
 
     pub fn add(s: *Scene, id: MeshId, at: Placement, look: Look) void {

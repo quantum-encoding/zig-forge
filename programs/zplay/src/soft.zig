@@ -274,7 +274,9 @@ pub const Soft = struct {
             const r2 = dot(to, to);
             if (r2 >= l.reach * l.reach) continue;
             const fall = 1 - r2 / (l.reach * l.reach);
-            const wrap = std.math.clamp((dot(n, to) / @sqrt(r2) + 0.3) / 1.3, 0, 1);
+            const r1 = @sqrt(r2);
+            var wrap = std.math.clamp((dot(n, to) / r1 + 0.3) / 1.3, 0, 1);
+            if (l.cone > -1) wrap *= m.smooth(l.cone, l.cone + l.soft, -dot(to, v3(l.aim[0], l.aim[1], l.aim[2])) / r1);
             light += rgb3(l.color) * all(fall * fall * wrap);
         }
         var c = base * light;
