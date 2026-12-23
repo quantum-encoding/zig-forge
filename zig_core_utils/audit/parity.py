@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare each utility with the real GNU (or other reference) tool on Linux.
 
-  sudo audit/parity.py --bin DIR [--tools zcat,zls] [--jobs 4] [--json FILE] [-v]
+  sudo audit/parity.py --bin DIR [--tools zcat,zls] [--jobs 4] [--json FILE] [--work DIR] [-v]
 
 Runs only as root on a disposable machine that has the file /etc/zcu-test-vm,
 because the cases delete, overwrite and chmod things. Every case runs in a fresh
@@ -10,6 +10,11 @@ result is not repeatable) and then with ours at the same path. Compared: stdout,
 exit status, and the resulting tree (names, types, modes, owners, link counts,
 contents, and any timestamp the tool set). Standard error is compared separately.
 
+Several people can use one machine: each run works in its own folder, /w-USER by
+default (or --work, or ZCU_WORK), and refuses a folder another run is using. Cases
+that change the whole machine still need it to themselves. A case may write files
+of up to 5 GB, so that a runaway tool cannot fill the disk.
+
 Case files: audit/cases/<tool>.t
   # comment            !ref NAME       reference tool (default: name without z)
   !setup ... !end      shell run before every following case
@@ -17,13 +22,15 @@ Case files: audit/cases/<tool>.t
   $T args              a case: one bash command, $T is the tool under test
   [flag,flag] $T args  root: run as root; sorted: compare sorted stdout;
                        nostdout / nostderr / nofs: ignore that part;
-                       utf8: LC_ALL=C.UTF-8 instead of C
+                       utf8: LC_ALL=C.UTF-8 instead of C;
+                       huge: no limit on file size (for sparse files)
+  $W                   the folder the case's own folder is in
 """
-import argparse, concurrent.futures as cf, hashlib, json, os, re, resource, shutil
+import argparse, concurrent.futures as cf, fcntl, hashlib, json, os, re, resource, shutil
 import signal, stat, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-WORK = "/w"
+WORK = os.environ.get("ZCU_WORK") or "/w-" + (os.environ.get("SUDO_USER") or "root")
 UID = GID = 1000
 LIMIT = 8 << 20
 MARK = b"=\n"
@@ -85,6 +92,22 @@ def snapshot(d, start):
     return out
 
 
+def claim(work):
+    """Make `work` this run's folder, or stop when another run has it."""
+    global WORK
+    WORK = os.path.abspath(work)
+    # Everything below the folder is deleted freely, so it must be one of ours.
+    if not re.fullmatch(r"/w[\w.-]*", WORK):
+        sys.exit(f"parity.py: the work folder must be like /w-name, not {WORK}")
+    os.makedirs(WORK + "/home", exist_ok=True)
+    f = open(WORK + "/.lock", "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(f"parity.py: another run is using {WORK}; give this one --work /w-other")
+    return f
+
+
 def wipe(d):
     """Remove a slot; root needs no permission bits for it."""
     shutil.rmtree(d, ignore_errors=True)
@@ -97,12 +120,14 @@ def once(slot, case, exe, name):
     root = "root" in case["flags"]
     if not root:
         os.chown(d, UID, GID)
-    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/w/home", "TZ": "UTC0",
+    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "W": WORK, "HOME": WORK + "/home", "TZ": "UTC0",
            "LC_ALL": "C.UTF-8" if "utf8" in case["flags"] else "C", "T": exe, "LOGNAME": "t", "USER": "t", "SHELL": "/bin/sh"}
 
     def pre():
         os.umask(0o022)
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        if "huge" not in case["flags"]:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (5 * 10**9, 5 * 10**9))
         if not root:
             os.setgroups([GID, 27, 100])
             os.setgid(GID)
@@ -179,11 +204,12 @@ def main():
     p.add_argument("--tools")
     p.add_argument("--jobs", type=int, default=4)
     p.add_argument("--json")
+    p.add_argument("--work", default=WORK)
     p.add_argument("-v", action="store_true")
     a = p.parse_args()
     if os.geteuid() != 0 or not os.path.exists("/etc/zcu-test-vm"):
         sys.exit("parity.py: needs root on a disposable test machine (/etc/zcu-test-vm)")
-    os.makedirs(WORK + "/home", exist_ok=True)
+    lock = claim(a.work)  # held until the program ends
     names = a.tools.split(",") if a.tools else sorted(f[:-2] for f in os.listdir(HERE + "/cases") if f.endswith(".t"))
     jobs, summary = [], {}
     for n in names:
