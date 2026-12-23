@@ -27,7 +27,7 @@ pub const Notes = struct {
     items: [max_notes][]const u8 = undefined,
     n: usize = 0,
     quit: bool = false,
-    ask: w.Dialog = .{ .title = "Discard the note?", .message = "It has not been added to the list.", .buttons = &.{ "Discard", "Cancel" } },
+    ask: w.Dialog = .{ .title = "Discard the note?", .message = "It has not been added to the list.", .buttons = &.{ "Discard", "Cancel" }, .default = 1 },
 
     const max_notes = 64;
 
@@ -77,7 +77,6 @@ pub const Notes = struct {
             return;
         }
         self.ask.open(&self.ui);
-        self.ask.focused_button = 1;
     }
 
     fn answered(ctx: ?*anyopaque, _: *zui.Ui, button: usize) void {

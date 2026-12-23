@@ -590,7 +590,7 @@ const Builder = struct {
                 },
                 .open => {
                     const x = t.get(p.id);
-                    if (paints(x.style)) {
+                    if (paints(x.style) or x.style.isPositioned()) {
                         try opened.append(b.alloc(), .{ .id = p.id, .frag = @intCast(t.frags.items.len) });
                         try t.frags.append(t.arena, b.boxFrag(p.id, base, x_at + x.margin[3], true));
                         run = null;
@@ -631,7 +631,8 @@ const Builder = struct {
     }
 
     fn track(b: *Builder, p: Piece) Allocator.Error!void {
-        if (p.kind == .open and paints(b.f.t.get(p.id).style)) try b.decorated.append(b.alloc(), p.id);
+        // Absolute boxes inside a positioned one are placed by where it falls on the line.
+        if (p.kind == .open and (paints(b.f.t.get(p.id).style) or b.f.t.get(p.id).style.isPositioned())) try b.decorated.append(b.alloc(), p.id);
         if (p.kind == .close and b.decorated.items.len > 0 and b.decorated.items[b.decorated.items.len - 1] == p.id) b.decorated.items.len -= 1;
     }
 

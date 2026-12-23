@@ -131,7 +131,6 @@ cd g; $T tf r.tar d/a d/a; echo $?
 cd g; $T tf r.tar --occurrence d/a; echo $?
 cd g; $T cvhf o.tar d --sort=name; tar tvf o.tar | cut -c1-10
 cd g; $T cvf o.tar d --hard-dereference --sort=name; tar tvf o.tar | cut -c1-10
-cd g; $T cvf o.tar d --remove-files --sort=name; ls; ls; find . -name "*.t*" -exec rm {} +; rm -f r.* o.*
 cd g; python3 -c "import socket;s=socket.socket(socket.AF_UNIX);s.bind(\"d/k\")"; $T cf o.tar d; echo $?; rm -f *.tar
 cd g; $T cvf o.tar o.tar d/a; echo $?; rm -f *.tar
 cd g; $T cvf d/o.tar d --sort=name; echo $?; rm -f *.tar
@@ -210,7 +209,6 @@ cd g; printf 'Signature: 8a477f597d28d172789f06886806bc55' > d/sub/CACHEDIR.TAG;
 cd g; $T cf o.tar --sort=name --xform 's/a/\U&/;s,^d/,,' d; tar tvf o.tar | cut -c1-10,48-
 cd g; $T cf o.tar --sort=name --xform 's/a/Z/S;s/d/D/H' d; tar tvf o.tar | cut -c1-10,48-
 cd g; $T xf r.tar --xform 's/d/D/' --strip-components=1 -C e; find e | sort
-cd g; $T cf o.tar --remove-files d; echo $?; ls; rm o.tar
 [nofs] cd g; $T xf r.tar --no-overwrite-dir -C e; mkdir -p x/d; chmod 700 x/d; $T xf r.tar --no-overwrite-dir -C x; stat -c %a x/d
 cd g; mkdir e/q; ln -s q e/d; $T xf r.tar --keep-directory-symlink -C e; ls -l e | cut -c1; ls e/q
 cd g; mkdir -p e/d/a/q; $T xf r.tar --recursive-unlink -C e; ls -l e/d | cut -c1

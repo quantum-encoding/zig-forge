@@ -18,18 +18,29 @@ const Id = struct { dev: u64, ino: u64 };
 var linked: std.AutoHashMapUnmanaged(Id, []const u8) = .empty;
 /// Newest time of each member, for -u.
 var times: std.StringHashMapUnmanaged(sys.Time) = .empty;
-/// Directories to remove at the end.
-var emptied: std.ArrayListUnmanaged([]const u8) = .empty;
+/// What --remove-files removes, in the order in which it went into the archive, a
+/// directory after its contents. Nothing goes before the archive is on the disk.
+const Doomed = struct { path: []const u8, dir: usize, st: sys.Stat };
+var doomed: std.ArrayListUnmanaged(Doomed) = .empty;
+/// The directory of -C that is being worked in.
+var current: usize = 0;
+var home: sys.fd_t = -1;
 
 fn start() void {
     log = if (std.mem.eql(u8, c.archive.?, "-")) core.errOut() else core.out;
+    if (c.remove_files) home = sys.open(".", .{ .directory = true }) catch |e|
+        c.fatal("Cannot open the current directory: {s}", .{core.errno.message(e)});
 }
 
 pub fn create() void {
     start();
     out = archive.openOutput(c.archive.?);
+    // What goes into a pipe may never arrive.
+    if (c.remove_files and (archive.self == null or !archive.self.?.isReg()))
+        c.fatal("--remove-files needs an archive that is a regular file", .{});
     addAll();
     finish();
+    removeOriginals(if (c.compression == .none) out.total else 0);
 }
 
 fn finish() void {
@@ -46,15 +57,13 @@ fn addAll() void {
         const dir = c.names.items[i].dir;
         while (at < dir) {
             at += 1;
+            current = at;
             const d = c.dirs.items[at];
             sys.chdir(d) catch |e| c.fatal("{f}: Cannot open: {s}", .{ c.sh(d), core.errno.message(e) });
         }
         var list: std.ArrayListUnmanaged([]const u8) = .empty;
         while (i < c.names.items.len and c.names.items[i].dir == dir) : (i += 1) list.append(core.arena, c.names.items[i].text) catch core.oom();
         add(list.items);
-        // Directories go last, when the files in them have gone.
-        for (emptied.items) |d| sys.rmdirAt(sys.cwd, d) catch |e| c.failure(d, "Cannot rmdir", e);
-        emptied.clearRetainingCapacity();
     }
 }
 
@@ -72,7 +81,7 @@ fn add(operands: []const []const u8) void {
                 if (c.excluded(e.path)) continue;
                 if (c.ignore_failed_read) core.warn("{f}: Warning: Cannot stat: {s}", .{ c.sh(e.path), core.errno.message(e.err) }) else c.failure(e.path, "Cannot stat", e.err);
             },
-            .post => if (c.remove_files) emptied.append(core.arena, core.dupe(e.path)) catch core.oom(),
+            .post => doom(&e),
             .unreadable => c.failure(e.path, "Cannot read directory", e.err),
             .cycle => core.warn("{f}: contains a cache directory tag or a loop; not dumped", .{c.sh(e.path)}),
             .node => {
@@ -215,7 +224,7 @@ fn file(e: *const core.fs.Walk.Entry) void {
             m.kind = '1';
             m.link = c.safe(c.stripped(c.transform(first, .hardlink)) orelse return, true);
             tell(&m, e.path);
-            if (header(&m, e.path)) removeFile(e);
+            if (header(&m, e.path)) doom(e);
             return;
         }
     }
@@ -243,13 +252,66 @@ fn file(e: *const core.fs.Walk.Entry) void {
         else => return c.problem("{f}: Unknown file type; file ignored", .{c.sh(e.path)}),
     }
     if (st.nlink > 1) linked.put(core.arena, id, core.dupe(e.path)) catch core.oom();
-    removeFile(e);
+    doom(e);
 }
 
-fn removeFile(e: *const core.fs.Walk.Entry) void {
-    // After a problem the archive may lack what would be removed.
-    if (!c.remove_files or c.status != 0) return;
-    sys.unlinkAt(e.dir, e.name) catch |x| c.failure(e.path, "Cannot unlink", x);
+fn doom(e: *const core.fs.Walk.Entry) void {
+    if (!c.remove_files) return;
+    doomed.append(core.arena, .{ .path = core.dupe(e.path), .dir = current, .st = e.st }) catch core.oom();
+}
+
+/// Remove what is now in the archive, once that is complete and on the disk. `least`
+/// is the length it must have, if that is known.
+fn removeOriginals(least: u64) void {
+    if (!c.remove_files or doomed.items.len == 0) return;
+    // After a problem the archive may lack something: then everything stays.
+    if (c.status != 0) return core.warn("nothing removed because of the problems above", .{});
+    sys.fchdir(home) catch |e| return c.failure(".", "Cannot change to", e);
+    const name = c.archive.?;
+    settle(name, least) catch |e| {
+        c.failure(name, "Cannot make sure that the archive is on the disk", e);
+        return core.warn("nothing removed", .{});
+    };
+    var in: usize = 0;
+    for (doomed.items) |d| {
+        while (in < d.dir) {
+            in += 1;
+            sys.chdir(c.dirs.items[in]) catch |e| return c.failure(c.dirs.items[in], "Cannot change to", e);
+        }
+        const now = sys.statAt(sys.cwd, d.path, .nofollow) catch |e| {
+            c.failure(d.path, "Cannot stat", e);
+            continue;
+        };
+        if (d.st.isDir()) {
+            if (!now.isDir() or !now.same(d.st)) {
+                c.problem("{f}: replaced while we read it; not removed", .{c.sh(d.path)});
+            } else sys.rmdirAt(sys.cwd, d.path) catch |e| c.failure(d.path, "Cannot rmdir", e);
+            continue;
+        }
+        // Removing one name of a file changes the ctime that its other names show.
+        const same = now.same(d.st) and now.size == d.st.size and now.mtime.order(d.st.mtime) == .eq and
+            (d.st.nlink > 1 or now.ctime.order(d.st.ctime) == .eq);
+        if (!same) {
+            c.problem("{f}: changed since it was read; not removed", .{c.sh(d.path)});
+            continue;
+        }
+        sys.unlinkAt(sys.cwd, d.path) catch |e| c.failure(d.path, "Cannot unlink", e);
+    }
+}
+
+/// Flush the archive and the directory that names it, and check that it is the file
+/// that was written.
+fn settle(name: []const u8, least: u64) sys.Error!void {
+    const fd = if (std.mem.eql(u8, name, "-")) 1 else try sys.open(name, .{ .nofollow = false });
+    defer if (fd != 1) sys.close(fd);
+    try sys.fsync(fd);
+    const st = try sys.fstat(fd);
+    if (archive.self == null or !st.same(archive.self.?) or st.size < @max(least, 1)) return error.EIO;
+    if (fd == 1) return;
+    const dir = try sys.open(core.fs.dirName(name), .{ .directory = true });
+    defer sys.close(dir);
+    // Some file systems cannot flush a directory; the file itself is safe by now.
+    sys.fsync(dir) catch {};
 }
 
 /// Dump a regular file. False when it is not in the archive.
@@ -272,7 +334,7 @@ fn regular(e: *const core.fs.Walk.Entry, m: *Member) bool {
     m.size = st.size;
     m.stored = st.size;
     if (c.sparse and c.kind == .gnu and st.blocks * 512 < st.size) {
-        if (holes(fd, st.size)) |map| {
+        if (holes(fd, st.size, st.blocks)) |map| {
             m.map = map;
             m.kind = 'S';
             m.stored = 0;
@@ -316,8 +378,11 @@ fn copy(fd: sys.fd_t, n: u64, path: []const u8) void {
     }
 }
 
-/// The parts of a file that hold data, or null if the file system does not say.
-fn holes(fd: sys.fd_t, size: u64) ?[]const format.Segment {
+/// The parts of a file that hold data, or null if the file system does not say, or
+/// cannot be believed.
+fn holes(fd: sys.fd_t, size: u64, blocks: u64) ?[]const format.Segment {
+    // macOS reports a file that it keeps compressed as one large hole.
+    if (!sys.is_linux) return null;
     var list: std.ArrayListUnmanaged(format.Segment) = .empty;
     var at: u64 = 0;
     while (at < size) {
@@ -331,6 +396,11 @@ fn holes(fd: sys.fd_t, size: u64) ?[]const format.Segment {
         const end = @min(h, size);
         list.append(core.arena, .{ .offset = d, .len = end - d }) catch core.oom();
         at = end;
+    }
+    // A file without data should not occupy any space either.
+    if (list.items.len == 0 and blocks > 0) {
+        _ = sys.seek(fd, 0, .set) catch {};
+        return null;
     }
     // An empty part at the end records where the file ends.
     list.append(core.arena, .{ .offset = size, .len = 0 }) catch core.oom();
@@ -399,6 +469,7 @@ pub fn append() void {
     resumeAt(a.fd, a.end);
     addAll();
     finishUpdate(a.fd);
+    removeOriginals(out.total);
 }
 
 /// Append the members of other archives.

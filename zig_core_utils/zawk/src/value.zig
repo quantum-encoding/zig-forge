@@ -11,6 +11,8 @@ pub const Str = struct {
     /// Size class of the block, or `large`.
     class: u32,
     len: usize,
+    /// How long the text may become where it is.
+    room: usize,
 
     const large = 99;
     const least = 5;
@@ -27,7 +29,7 @@ pub const Str = struct {
         if (s.refs > 0) return;
         const p: [*]align(16) u8 = @ptrCast(@alignCast(s));
         if (s.class == large) {
-            std.heap.page_allocator.free(p[0 .. @sizeOf(Str) + s.len]);
+            std.heap.page_allocator.free(p[0 .. @sizeOf(Str) + s.room]);
         } else {
             const f: *Free = @ptrCast(@alignCast(s));
             const k = s.class;
@@ -41,7 +43,12 @@ pub const Str = struct {
 
     /// Text of this length, to be filled in.
     pub fn alloc(len: usize) *Str {
-        const need = std.math.add(usize, @sizeOf(Str), len) catch core.oom();
+        return withRoom(len, len);
+    }
+
+    /// The same, with room to grow to at least `room`.
+    pub fn withRoom(len: usize, room: usize) *Str {
+        const need = std.math.add(usize, @sizeOf(Str), room) catch core.oom();
         var p: *Str = undefined;
         const k: u32 = @max(least, std.math.log2_int_ceil(usize, need));
         if (k < free.len) {
@@ -50,18 +57,15 @@ pub const Str = struct {
                 p = @ptrCast(@alignCast(f));
             } else p = @ptrCast(@alignCast(core.arena.alignedAlloc(u8, .@"16", @as(usize, 1) << @intCast(k)) catch core.oom()));
             p.class = k;
+            p.room = (@as(usize, 1) << @intCast(k)) - @sizeOf(Str);
         } else {
             p = @ptrCast(@alignCast(std.heap.page_allocator.alignedAlloc(u8, .@"16", need) catch core.oom()));
             p.class = large;
+            p.room = room;
         }
         p.refs = 1;
         p.len = len;
         return p;
-    }
-
-    /// How long the text may become where it is.
-    pub fn room(s: *const Str) usize {
-        return if (s.class == large) s.len else (@as(usize, 1) << @intCast(s.class)) - @sizeOf(Str);
     }
 
     pub fn of(s: []const u8) *Str {

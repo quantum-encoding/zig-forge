@@ -81,6 +81,8 @@ input, select, textarea, button {
 button, input[type=submit], input[type=reset], input[type=button], input[type=file] {
   background-color: ButtonFace; color: ButtonText; text-align: center; padding: 1px 6px;
 }
+button { white-space: inherit }
+[popover]:not(:popover-open) { display: none }
 input[type=checkbox], input[type=radio] { width: 13px; height: 13px; margin: 3px 4px 3px 4px; padding: 0 }
 input[type=radio] { border-radius: 7px }
 input[type=image] { border: 0; padding: 0; background-color: transparent }

@@ -1,5 +1,5 @@
 // Draws a page with macOS's own WebKit, offscreen, for comparison with zbrowse: a PNG of the whole
-// page and every element's box. Page scripts are off and nothing is stored.
+// page, every element's box, and how wide the page scrolls. Page scripts are off and nothing is stored.
 // usage: webkit_page URL WIDTH HEIGHT OUT.png OUT.json
 import AppKit
 import WebKit
@@ -15,7 +15,7 @@ v.appearance = NSAppearance(named: .aqua)
 let boxes = """
 JSON.stringify([...document.querySelectorAll('body *')].map(e=>{let r=e.getBoundingClientRect();
 let p=[];for(let n=e;n&&n!==document.body;n=n.parentElement)p.unshift([...n.parentElement.children].indexOf(n));
-return [p.join('/'),r.x,r.y+scrollY,r.width,r.height]}).concat([['page',0,0,innerWidth,document.documentElement.scrollHeight]]))
+return [p.join('/'),r.x,r.y+scrollY,r.width,r.height]}).concat([['scroll',0,0,document.documentElement.scrollWidth,0],['page',0,0,innerWidth,document.documentElement.scrollHeight]]))
 """
 class D: NSObject, WKNavigationDelegate {
   func webView(_ w: WKWebView, didFinish n: WKNavigation!) {

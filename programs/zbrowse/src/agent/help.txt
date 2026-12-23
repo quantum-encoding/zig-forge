@@ -17,6 +17,7 @@ Options for all:
   --json                 full detail as JSON
 shot:   -o FILE  --full (whole page, not one screen)  --element SELECTOR  --scale N
 check:  --strict (warnings count)  --external-links (also try links to other sites)
+        --no-links (try none; for sites that are not yours)
 tree:   --element SELECTOR (only this part, with computed styles)  --max N lines (300)
 diff:   -o FILE  --tolerance N (0-255 a channel, default 8)  --max-changed PERCENT (default 0)
 

@@ -330,6 +330,62 @@ fn realign(f: *Flow, id: BoxId, items: Kw, extra: f32) void {
     }
 }
 
+/// A block whose height has become known gives children a share of it where they ask for one:
+/// `height: 100%` counts from here on, as it could not while the height hung on the content.
+fn spread(f: *Flow, id: BoxId) void {
+    const b = f.t.get(id);
+    const room = @max(0, b.h - f.frameY(id));
+    var shift: f32 = 0;
+    var c = b.first;
+    while (c != none) : (c = f.t.get(c).next) {
+        const x = f.t.get(c);
+        if (x.kind == .text or x.kind == .@"inline" or x.isAbsolute() or x.isFloat() or x.inline_level) continue;
+        x.y += shift;
+        if (x.anonymous) continue;
+        const own = x.style.height;
+        const least = x.style.min_height;
+        if (!own.hasPct() and !least.hasPct()) continue;
+        const frame = if (x.style.border_box) 0 else f.frameY(c);
+        const want = @max(if (own.hasPct()) own.resolve(room) + frame else 0, if (least.hasPct()) least.resolve(room) + frame else 0);
+        const was = x.h;
+        if (want <= was) continue;
+        if (x.kind == .replaced) {
+            // Its width would follow its height, unless that is set.
+            if (x.style.width.isAuto()) continue;
+            x.h = want;
+        } else stretchTo(f, c, f.clampHeight(c, want, room));
+        shift += x.h - was;
+    }
+}
+
+/// How far along the free space a box without offsets starts, by its container's alignment:
+/// 0 at the start, 1 at the end.
+pub fn staticShare(f: *const Flow, id: BoxId) [2]f32 {
+    const b = f.t.get(id);
+    if (b.parent == none) return .{ 0, 0 };
+    const p = f.t.get(b.parent);
+    const s = p.style;
+    const of = struct {
+        fn share(k: Kw) f32 {
+            return switch (k) {
+                .center => 0.5,
+                .end => 1,
+                else => 0,
+            };
+        }
+    }.share;
+    if (p.kind == .grid) return .{ of(alignOf(b.style.justify_self, s.justify_items)), of(alignOf(b.style.align_self, s.align_items)) };
+    if (p.kind != .flex) return .{ 0, 0 };
+    var main: f32 = switch (s.justify_content) {
+        .center, .space_around, .space_evenly => 0.5,
+        .end, .flex_end, .right => 1,
+        else => 0,
+    };
+    if (s.flex_direction == .row_reverse or s.flex_direction == .column_reverse) main = 1 - main;
+    const cross = of(alignOf(b.style.align_self, s.align_items));
+    return if (isRow(s.flex_direction)) .{ main, cross } else .{ cross, main };
+}
+
 /// Make a laid-out box taller, letting flex containers inside spread into the room.
 pub fn stretchTo(f: *Flow, id: BoxId, h: f32) void {
     const b = f.t.get(id);
@@ -338,6 +394,7 @@ pub fn stretchTo(f: *Flow, id: BoxId, h: f32) void {
     if (extra <= 0 or f.over()) return;
     b.h = h;
     if (b.kind == .block and b.node != dom.none and f.doc.isHtml(b.node, .button)) f.shiftContent(id, extra / 2);
+    if (b.kind == .block) return spread(f, id);
     if (b.kind != .flex) return;
     const s = b.style;
     if (isRow(s.flex_direction)) {

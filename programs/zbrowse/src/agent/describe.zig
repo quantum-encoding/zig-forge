@@ -69,7 +69,8 @@ pub fn quoted(a: Allocator, s: []const u8, max: usize) ![]const u8 {
 pub const View = struct {
     a: Allocator,
     p: *Page,
-    /// Border boxes on the page, by node; zero for what has none.
+    /// Border boxes on the page, by node; zero for what has none. Decoration drawn by
+    /// `::before` and `::after` is not part of an element's box.
     rects: []Rect,
     ids: std.StringHashMapUnmanaged(u32) = .empty,
 
@@ -101,12 +102,12 @@ pub const View = struct {
         const b = t.get(id);
         if (depth > 1500) return;
         const m = if (!b.anonymous and b.kind != .@"inline" and b.style.transform != null) core.effects.multiply(outer, b.style.transform.?.matrix(x, y, b.w, b.h)) else outer;
-        if (b.kind != .@"inline" and b.laid_out and b.node != dom.none and !b.anonymous) v.join(b.node, moved(m, .{ .x = x, .y = y, .w = b.w, .h = b.h }));
+        if (b.kind != .@"inline" and b.laid_out and b.node != dom.none and !b.anonymous and !b.pseudo) v.join(b.node, moved(m, .{ .x = x, .y = y, .w = b.w, .h = b.h }));
         for (t.linesOf(id)) |*l| for (t.fragsOf(l)) |f| if (f.kind != .atomic) {
             // Text counts towards the inline elements around it.
             var at = if (f.kind == .text) t.get(f.box).parent else f.box;
             while (at != box.none and t.get(at).kind == .@"inline") : (at = t.get(at).parent) {
-                if (t.get(at).node != dom.none) v.join(t.get(at).node, moved(m, .{ .x = x + f.x, .y = y + f.y, .w = f.w, .h = f.h }));
+                if (t.get(at).node != dom.none and !t.get(at).pseudo) v.join(t.get(at).node, moved(m, .{ .x = x + f.x, .y = y + f.y, .w = f.w, .h = f.h }));
             }
         };
         v.children(b.first, id, x, y, m, depth);

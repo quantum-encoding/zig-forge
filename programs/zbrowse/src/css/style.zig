@@ -211,6 +211,10 @@ pub const Style = struct {
     blend: effects.Blend = .normal,
     /// Blending inside stays inside.
     isolated: bool = false,
+    /// An animation moves, shows or cuts it in some way that is not worked out here.
+    animated: bool = false,
+    /// `@container` and the `cqw` units go by its size.
+    container: bool = false,
     /// `transform-origin`, when set.
     origin: ?[2]Length = null,
     /// Show at most this many lines; 0 for all.
@@ -281,6 +285,7 @@ pub const Styles = struct {
     ids: std.StringHashMapUnmanaged(NodeId) = .empty,
     /// Declarations that applied to something here and that this engine does not act on.
     gaps: std.StringArrayHashMapUnmanaged(Gap) = .empty,
+
 
     pub const SvgKey = struct { instance: u32, node: NodeId };
     pub const Shown = struct { instance: u32, node: NodeId };
@@ -593,6 +598,8 @@ const Engine = struct {
             for (inline_decls) |*d| if (d.important) try e.offer(&w, d, s.vars);
         }
 
+        s.animated = w.animated;
+        s.container = w.container;
         var ctx: values.LengthContext = .{ .em = parent.font_size, .rem = e.root.font_size, .vw = e.env.width, .vh = e.env.height };
         if (id == rootElement(e.doc)) ctx.rem = Style.initial.font_size;
         if (w.of[@intFromEnum(Prop.font_size)] == null) {
@@ -861,14 +868,21 @@ const Engine = struct {
         };
     }
 
-    const Winners = struct { of: [std.enums.values(Prop).len]?*const props.Value = @splat(null) };
+    const Winners = struct {
+        of: [std.enums.values(Prop).len]?*const props.Value = @splat(null),
+        animated: bool = false,
+        container: bool = false,
+    };
 
     const unset: props.Value = .{ .global = .unset };
 
     fn offer(e: *Engine, w: *Winners, d: *const Decl, vars: ?*const Vars) Allocator.Error!void {
         switch (d.kind) {
             .custom => {},
-            .gap => try e.gap(d),
+            .gap => {
+                try e.gap(d);
+                unsure(w, d);
+            },
             .value => w.of[@intFromEnum(d.prop)] = &d.value,
             .unresolved => {
                 var out: std.ArrayList(Decl) = .empty;
@@ -897,6 +911,15 @@ const Engine = struct {
         const word = try tk.tokenize(e.arena, "unset");
         if (try props.parse(.{ .arena = e.arena }, d.name, word, d.important, out)) {
             for (out.items) |x| w.of[@intFromEnum(x.prop)] = &unset;
+        }
+    }
+
+    fn unsure(w: *Winners, d: *const Decl) void {
+        const raw = std.mem.trim(u8, d.raw, " \t\n");
+        if (std.mem.eql(u8, d.name, "animation") or std.mem.eql(u8, d.name, "animation-name")) {
+            w.animated = !std.ascii.eqlIgnoreCase(raw, "none");
+        } else if (std.mem.eql(u8, d.name, "container-type") or std.mem.eql(u8, d.name, "container")) {
+            w.container = !std.ascii.eqlIgnoreCase(raw, "normal");
         }
     }
 
@@ -1043,6 +1066,10 @@ pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *c
     try ua.add(ua_text, sheet.unlayered, false);
     const ua_rules = try arena.dupe(sheet.Rule, ua.list.items);
     const author = try arena.dupe(sheet.Rule, rules.list.items);
+    const ranks = try rules.layerRanks(arena);
+    for (author) |*x| if (x.layer != sheet.unlayered) {
+        x.layer = ranks[x.layer];
+    };
 
     const of = try arena.alloc(?*const Style, doc.nodes.items.len);
     @memset(of, null);
@@ -1681,6 +1708,24 @@ test "cascade order: specificity, order, layers, importance, style attribute" {
     try testing.expectEqual(@as(f32, 32), i.font_size);
     try testing.expectEqual(@as(f32, 32), i.margin[0].px);
     try testing.expect(i.italic);
+}
+
+test "layers within layers rank below the rules around them" {
+    // CSS Cascade 5, section 6.4.2: framework, its own rules last; then `late`; then none.
+    const t = try Tester.init("<!doctype html><p><b><i>",
+        \\@layer first, late;
+        \\@layer first { p { width: 1px } b { width: 1px } @layer deep.er { p { width: 2px } b { height: 2px } i { width: 2px } } @layer deep { b { height: 3px } i { width: 3px } } }
+        \\@layer late.inner { b { width: 4px } } @layer other.x { i { height: 5px } } @layer other { i { height: 6px } }
+        \\@layer first { @layer deep.er { p { height: 7px !important } } p { height: 8px !important } }
+    );
+    defer t.deinit();
+    try testing.expectEqual(@as(f32, 1), t.get(.p).width.px);
+    // Among important ones the order turns round.
+    try testing.expectEqual(@as(f32, 7), t.get(.p).height.px);
+    try testing.expectEqual(@as(f32, 4), t.get(.b).width.px);
+    try testing.expectEqual(@as(f32, 3), t.get(.b).height.px);
+    try testing.expectEqual(@as(f32, 3), t.get(.i).width.px);
+    try testing.expectEqual(@as(f32, 6), t.get(.i).height.px);
 }
 
 test "custom properties: inheritance, fallback, cycles, invalid values" {

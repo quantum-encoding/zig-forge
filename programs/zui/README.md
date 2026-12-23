@@ -48,7 +48,7 @@ Builds and tests with Zig 0.16 and 0.17. Depends on `programs/zraster` and `prog
 | `List` | rows with a selection: arrows, Home/End, Page Up/Down, Enter activates, click selects, the wheel scrolls; the selection stays in view |
 | `ScrollView` | a viewport onto a taller child, scrolled by the wheel and clamped to the content, with a thumb |
 | `Menu` | a popup overlay kept inside the window: arrows skip disabled items and wrap, Enter or a click activates, Escape or a click outside closes |
-| `Dialog` | a modal overlay: a scrim, a card with a title, a wrapped message and buttons; Tab and the arrows move between buttons, Enter answers with the focused one, Escape with the last |
+| `Dialog` | a modal overlay: a scrim, a card with a title, a wrapped message and buttons; Tab and the arrows move between buttons, Enter answers with the focused one, which is the filled one (`default` when it opens), Escape with the last |
 
 ## Theme
 

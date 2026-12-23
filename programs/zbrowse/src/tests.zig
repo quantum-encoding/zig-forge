@@ -50,7 +50,7 @@ test "headless: only the origin named may be local" {
     }
 }
 
-const page_files = [_][]const u8{ "article", "tables", "broken", "effects", "tailwind", "svg" };
+const page_files = [_][]const u8{ "article", "tables", "broken", "effects", "tailwind", "svg", "stacking" };
 
 fn readPage(a: std.mem.Allocator, name: []const u8) ![]u8 {
     var b: [100]u8 = undefined;
@@ -76,7 +76,7 @@ fn scene(comptime name: []const u8, comptime scale: f32, comptime dark: bool) ha
 }
 
 test "golden pictures" {
-    const scenes = [_]harness.Scene{ scene("article", 1, false), scene("article", 2, false), scene("article", 1, true), scene("tables", 1, false), scene("broken", 1, false), scene("effects", 1, false), scene("effects", 2, false), scene("tailwind", 1, false), scene("svg", 1, false), scene("svg", 1, true) };
+    const scenes = [_]harness.Scene{ scene("article", 1, false), scene("article", 2, false), scene("article", 1, true), scene("tables", 1, false), scene("broken", 1, false), scene("effects", 1, false), scene("effects", 2, false), scene("tailwind", 1, false), scene("svg", 1, false), scene("svg", 1, true), scene("stacking", 1, false) };
     try harness.check(testing.allocator, &scenes, @import("goldens").manifest, options.update_goldens, "goldens");
 }
 
@@ -263,6 +263,7 @@ const Server = struct {
     port: u16,
     thread: std.Thread = undefined,
     stopping: std.atomic.Value(bool) = .init(false),
+    ended: std.atomic.Value(bool) = .init(false),
     /// Something asked for `/reached.png`, which no test should let happen.
     reached: std.atomic.Value(bool) = .init(false),
 
@@ -277,15 +278,20 @@ const Server = struct {
 
     fn stop(s: *Server) void {
         s.stopping.store(true, .release);
-        // One last connection lets the accept loop see the flag.
-        const at = std.Io.net.IpAddress.parseIp4("127.0.0.1", s.port) catch return;
-        if (at.connect(s.io, .{ .mode = .stream })) |c| c.close(s.io) else |_| {}
+        // A connection lets the accept loop see the flag. On a busy machine one may fail, so
+        // keep knocking until the loop has ended.
+        const at = std.Io.net.IpAddress.parseIp4("127.0.0.1", s.port) catch unreachable;
+        while (!s.ended.load(.acquire)) {
+            if (at.connect(s.io, .{ .mode = .stream })) |c| c.close(s.io) else |_| {}
+            s.io.sleep(.fromMilliseconds(5), .awake) catch {};
+        }
         s.thread.join();
         s.listener.deinit(s.io);
         testing.allocator.destroy(s);
     }
 
     fn run(s: *Server) void {
+        defer s.ended.store(true, .release);
         while (!s.stopping.load(.acquire)) {
             const c = s.listener.accept(s.io) catch return;
             defer c.close(s.io);
