@@ -735,6 +735,13 @@ const HelloCatcher = struct {
     len: usize = 0,
 
     fn run(self: *HelloCatcher) void {
+        self.catchHello();
+        // The client connects once more to learn why the handshake failed.
+        const again = self.listener.accept(self.io) catch return;
+        again.close(self.io);
+    }
+
+    fn catchHello(self: *HelloCatcher) void {
         const stream = self.listener.accept(self.io) catch return;
         defer stream.close(self.io);
         var reader = stream.reader(self.io, &self.record);
@@ -763,16 +770,18 @@ test "public_only over https: dialled at the checked address, TLS opened for the
     client.setCertValidationTime(.{ .nanoseconds = 1_800_000_000 * std.time.ns_per_s });
 
     const result = client.getFull("https://secure.example/", &.{}, .{});
-    // Ends the catcher's accept if no connection was made.
+    // Ends the catcher's accepts if no connection was made.
     const own: std.Io.net.IpAddress = .{ .ip4 = .loopback(catcher.listener.socket.address.ip4.port) };
-    if (own.connect(threaded.io(), .{ .mode = .stream })) |s| s.close(threaded.io()) else |_| {}
+    for (0..2) |_| if (own.connect(threaded.io(), .{ .mode = .stream })) |s| s.close(threaded.io()) else |_| {};
     thread.join();
     if (result) |_| return error.TestUnexpectedResult else |_| {}
 
     try std.testing.expectEqual(@as(usize, 1), answers[0].asked);
-    try std.testing.expectEqual(@as(usize, 1), fake_net.dialled().len);
-    try std.testing.expectEqual(address, fake_net.dialled()[0].ip4.bytes);
-    try std.testing.expectEqual(@as(u16, 443), fake_net.dialled()[0].ip4.port);
+    try std.testing.expectEqual(@as(usize, 2), fake_net.dialled().len);
+    for (fake_net.dialled()) |dialled| {
+        try std.testing.expectEqual(address, dialled.ip4.bytes);
+        try std.testing.expectEqual(@as(u16, 443), dialled.ip4.port);
+    }
     // RFC 6066 §3: server_name extension (0), one host_name (0) entry. std
     // checks the certificate against the same name it sends here.
     const name = "secure.example";
@@ -780,4 +789,117 @@ test "public_only over https: dialled at the checked address, TLS opened for the
     const hello = catcher.record[0..catcher.len];
     try std.testing.expect(std.mem.indexOf(u8, hello, sni) != null);
     try std.testing.expect(std.mem.indexOf(u8, hello, "93.184.216.34") == null);
+}
+
+/// A TLS 1.2 server's ServerHello, Certificate and ServerKeyExchange (RFC 5246
+/// §7.4.1.3, §7.4.2, §7.4.3), the last with a worthless signature. A 1.2
+/// server sends its certificate unencrypted, so fixed bytes reach every check
+/// on it.
+const CertificateServer = struct {
+    io: std.Io,
+    listener: std.Io.net.Server,
+    certificate: []const u8,
+    stopping: std.atomic.Value(bool) = .init(false),
+    accepted: usize = 0,
+
+    fn run(self: *CertificateServer) void {
+        while (true) {
+            const stream = self.listener.accept(self.io) catch return;
+            defer stream.close(self.io);
+            if (self.stopping.load(.acquire)) return;
+            self.accepted += 1;
+            self.answer(stream) catch {};
+        }
+    }
+
+    fn answer(self: *CertificateServer, stream: std.Io.net.Stream) !void {
+        var hello_buf: [4096]u8 = undefined;
+        var reader = stream.reader(self.io, &hello_buf);
+        const head = try reader.interface.takeArray(5);
+        try reader.interface.discardAll(std.mem.readInt(u16, head[3..5], .big));
+        var writer = stream.writer(self.io, &.{});
+        const w = &writer.interface;
+        const cert_len = self.certificate.len;
+        // ServerHello: 1.2, a random, no session id, ECDHE_RSA_WITH_AES_128_GCM_SHA256.
+        const random: [32]u8 = @splat(7);
+        try w.writeAll("\x16\x03\x03\x00\x2a" ++ "\x02\x00\x00\x26" ++ "\x03\x03" ++ random ++ "\x00" ++ "\xc0\x2f" ++ "\x00");
+        try w.writeAll("\x16\x03\x03");
+        try w.writeInt(u16, @intCast(4 + 3 + 3 + cert_len), .big);
+        try w.writeByte(11);
+        try w.writeInt(u24, @intCast(3 + 3 + cert_len), .big);
+        try w.writeInt(u24, @intCast(3 + cert_len), .big);
+        try w.writeInt(u24, @intCast(cert_len), .big);
+        try w.writeAll(self.certificate);
+        // named_curve secp256r1, a 65-byte point, rsa_pkcs1_sha256, 256 bytes.
+        const point: [65]u8 = @splat(4);
+        const signature: [256]u8 = @splat(9);
+        try w.writeAll("\x16\x03\x03\x01\x4d" ++ "\x0c\x00\x01\x49" ++ "\x03\x00\x17\x41" ++ point ++ "\x04\x01\x01\x00" ++ signature);
+        // Until the client hangs up: closing with its alert unread could
+        // reset the connection before it has read the certificate.
+        stream.shutdown(self.io, .send) catch {};
+        _ = reader.interface.discardRemaining() catch {};
+    }
+};
+
+// `openssl req -x509` 4.0.3, 2026-12-23; the private keys were not kept.
+// Each is for secure.example from the test root and valid 2026 to 2056,
+// apart from what its name says.
+fn testCertificate(comptime name: []const u8) *const [@embedFile("testdata/tls/" ++ name ++ ".der").len:0]u8 {
+    return @embedFile("testdata/tls/" ++ name ++ ".der");
+}
+
+fn expectTlsError(want: anyerror, certificate: []const u8, policy: http_client.AddressPolicy) !void {
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const loopback = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
+    var server: CertificateServer = .{ .io = threaded.io(), .listener = try loopback.listen(threaded.io(), .{}), .certificate = certificate };
+    defer server.listener.deinit(threaded.io());
+    const own: std.Io.net.IpAddress = .{ .ip4 = .loopback(server.listener.socket.address.ip4.port) };
+    const thread = try std.Thread.spawn(.{}, CertificateServer.run, .{&server});
+    defer {
+        server.stopping.store(true, .release);
+        if (own.connect(threaded.io(), .{ .mode = .stream })) |s| s.close(threaded.io()) else |_| {}
+        thread.join();
+    }
+    var answers = [_]fake_net.Answer{.{ .host = "secure.example", .answers = &.{&.{.{ 93, 184, 216, 34 }}} }};
+    var client = HttpClient.initWithIo(gpa, fake_net.init(threaded.io(), &answers, own.ip4.port));
+    defer client.deinit();
+    client.address_policy = policy;
+    var bundle: std.crypto.Certificate.Bundle = .empty;
+    {
+        errdefer bundle.deinit(gpa);
+        try bundle.bytes.appendSlice(gpa, testCertificate("root"));
+        // 2027-01-15.
+        try bundle.parseCert(gpa, 0, 1_800_000_000);
+    }
+    client.setCaBundle(bundle);
+    client.setCertValidationTime(.{ .nanoseconds = 1_800_000_000 * std.time.ns_per_s });
+
+    if (client.getFull("https://secure.example/", &.{}, .{})) |r| {
+        var response = r;
+        response.deinit();
+        return error.TestUnexpectedResult;
+    } else |err| try std.testing.expectEqual(want, err);
+    try std.testing.expect(!client.last_outcome.sent);
+    // One more handshake at most, to the same address.
+    try std.testing.expectEqual(@as(usize, 2), fake_net.dialled().len);
+    for (fake_net.dialled()) |address| try std.testing.expectEqual([4]u8{ 93, 184, 216, 34 }, address.ip4.bytes);
+}
+
+test "a refused certificate says why: wrong name, expired, not yet valid, untrusted, unreadable" {
+    // Its first date, "260101000000Z", with a thirteenth month.
+    var unreadable = testCertificate("good").*;
+    unreadable[std.mem.indexOf(u8, &unreadable, "260101000000Z").? + 2 ..][0..2].* = "13".*;
+    for ([_]http_client.AddressPolicy{ .default, .public_only }) |policy| {
+        try expectTlsError(error.CertificateHostMismatch, testCertificate("wrong_name"), policy);
+        try expectTlsError(error.CertificateExpired, testCertificate("expired"), policy);
+        try expectTlsError(error.CertificateNotYetValid, testCertificate("not_yet"), policy);
+        try expectTlsError(error.CertificateNotTrusted, testCertificate("untrusted"), policy);
+        try expectTlsError(error.CertificateNotTrusted, testCertificate("self_signed"), policy);
+        // Names the trusted root as its issuer, signed by another key.
+        try expectTlsError(error.CertificateNotTrusted, testCertificate("forged"), policy);
+        try expectTlsError(error.CertificateInvalid, &unreadable, policy);
+        // A good certificate is not blamed for a handshake that breaks off.
+        try expectTlsError(error.TlsInitializationFailed, testCertificate("good"), policy);
+    }
 }

@@ -543,6 +543,94 @@ pub const HttpClient = struct {
         self.client.now = now;
     }
 
+    /// Why a server's certificate was refused.
+    pub const CertificateError = error{
+        /// It is for another name.
+        CertificateHostMismatch,
+        CertificateExpired,
+        CertificateNotYetValid,
+        /// No chain from it to a trusted root: self-signed, from an unknown
+        /// issuer, or sent without the certificates in between.
+        CertificateNotTrusted,
+        /// It cannot be read, or uses an algorithm this client lacks.
+        CertificateInvalid,
+    };
+
+    const TlsFailure = CertificateError || error{ TlsInitializationFailed, Canceled };
+
+    /// Longest that finding the reason for a failed handshake may take.
+    const tls_reason_timeout_ns = 10 * std.time.ns_per_s;
+
+    /// The reason a TLS connection to `host` failed. std reports every
+    /// handshake failure as TlsInitializationFailed, so this makes one more
+    /// handshake to read the error, sends no request on it and closes it. The
+    /// outcome only names the failure: the connection stays refused even if
+    /// this handshake succeeds. `address` is the one that was checked, if any.
+    fn tlsFailure(self: *HttpClient, host: []const u8, port: u16, address: ?std.Io.net.IpAddress) TlsFailure {
+        self.bounded(tls_reason_timeout_ns, tlsHandshakeTask, .{ self, host, port, address }) catch |err| switch (err) {
+            error.Timeout, error.ConcurrencyUnavailable => return error.TlsInitializationFailed,
+            else => |e| return e,
+        };
+        return error.TlsInitializationFailed;
+    }
+
+    fn tlsHandshakeTask(self: *HttpClient, host: []const u8, port: u16, address: ?std.Io.net.IpAddress) TlsFailure!void {
+        const io_ = self.io_handle;
+        const Tls = std.crypto.tls.Client;
+        const stream = connect: {
+            if (address) |a| break :connect a.connect(io_, .{ .mode = .stream });
+            const name = std.Io.net.HostName.init(host) catch return error.TlsInitializationFailed;
+            break :connect name.connect(io_, port, .{ .mode = .stream });
+        } catch |err| return if (err == error.Canceled) error.Canceled else error.TlsInitializationFailed;
+        defer stream.close(io_);
+
+        const buffers = self.allocator.alloc([Tls.min_buffer_len]u8, 4) catch return error.TlsInitializationFailed;
+        defer self.allocator.free(buffers);
+        var reader = stream.reader(io_, &buffers[0]);
+        var writer = stream.writer(io_, &buffers[1]);
+        var entropy: [Tls.Options.entropy_len]u8 = undefined;
+        io_.random(&entropy);
+        _ = Tls.init(&reader.interface, &writer.interface, .{
+            .host = .{ .explicit = host },
+            .ca = .{ .bundle = .{
+                .gpa = self.allocator,
+                .io = io_,
+                .lock = &self.client.ca_bundle_lock,
+                .bundle = &self.client.ca_bundle,
+            } },
+            .read_buffer = &buffers[2],
+            .write_buffer = &buffers[3],
+            .entropy = &entropy,
+            .realtime_now = self.client.now orelse return error.TlsInitializationFailed,
+        }) catch |err| return switch (err) {
+            error.CertificateHostMismatch => error.CertificateHostMismatch,
+            error.CertificateExpired => error.CertificateExpired,
+            error.CertificateNotYetValid => error.CertificateNotYetValid,
+            // The last two: a certificate naming an issuer that did not sign it.
+            error.TlsCertificateNotVerified,
+            error.CertificateIssuerMismatch,
+            error.CertificateSignatureInvalid,
+            error.CertificateSignatureInvalidLength,
+            => error.CertificateNotTrusted,
+            error.CertificateFieldHasInvalidLength,
+            error.CertificateFieldHasWrongDataType,
+            error.CertificatePublicKeyInvalid,
+            error.CertificateSignatureAlgorithmMismatch,
+            error.CertificateSignatureAlgorithmUnsupported,
+            error.CertificateSignatureNamedCurveUnsupported,
+            error.CertificateSignatureUnsupportedBitCount,
+            error.CertificateTimeInvalid,
+            error.CertificateHasUnrecognizedObjectId,
+            error.CertificateHasInvalidBitString,
+            error.UnsupportedCertificateVersion,
+            => error.CertificateInvalid,
+            error.Canceled => error.Canceled,
+            error.ReadFailed => if ((reader.err orelse error.Unexpected) == error.Canceled) error.Canceled else error.TlsInitializationFailed,
+            error.WriteFailed => if ((writer.err orelse error.Unexpected) == error.Canceled) error.Canceled else error.TlsInitializationFailed,
+            else => error.TlsInitializationFailed,
+        };
+    }
+
     /// Resolve the hop's host, refuse it if any address is special-purpose,
     /// and open the connection to the exact address that was checked.
     fn connectChecked(self: *HttpClient, uri: std.Uri) !*http.Client.Connection {
@@ -562,7 +650,10 @@ pub const HttpClient = struct {
             .protocol = protocol,
             .proxied_host = proxied_host,
             .proxied_port = port,
-        });
+        }) catch |err| switch (err) {
+            error.TlsInitializationFailed => return self.tlsFailure(host, port, addr),
+            else => |e| return e,
+        };
     }
 
     /// Whether the host of `uri` is special-purpose by literal, by name, or by
@@ -643,7 +734,12 @@ pub const HttpClient = struct {
                 .connection = checked,
             }) catch |err| {
                 if (checked) |c| self.client.connection_pool.release(c, self.io_handle);
-                return err;
+                // Through a proxy, a direct connection would answer for
+                // another path.
+                if (err != error.TlsInitializationFailed or self.client.https_proxy != null) return err;
+                var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
+                const host = (uri.host orelse return err).toRaw(&host_buf) catch return err;
+                return self.tlsFailure(host, uri.port orelse 443, null);
             };
             ex.have_req = true;
             const reused = self.client.connection_pool.free_len < idle_before;

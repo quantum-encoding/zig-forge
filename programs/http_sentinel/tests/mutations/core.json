@@ -579,5 +579,77 @@
     "file": "src/sse.zig",
     "find": "            if (p.data.items.len + value.len >= max_event_len) return error.SseEventTooLong;\n",
     "replace": ""
+  },
+  {
+    "id": "CERT-host",
+    "finding": "certificate",
+    "expect": "a refused certificate says why",
+    "file": "src/http_client.zig",
+    "find": "            error.CertificateHostMismatch => error.CertificateHostMismatch,",
+    "replace": "            error.CertificateHostMismatch => error.TlsInitializationFailed,"
+  },
+  {
+    "id": "CERT-expired",
+    "finding": "certificate",
+    "expect": "a refused certificate says why",
+    "file": "src/http_client.zig",
+    "find": "            error.CertificateExpired => error.CertificateExpired,",
+    "replace": "            error.CertificateExpired => error.TlsInitializationFailed,"
+  },
+  {
+    "id": "CERT-not-yet",
+    "finding": "certificate",
+    "expect": "a refused certificate says why",
+    "file": "src/http_client.zig",
+    "find": "            error.CertificateNotYetValid => error.CertificateNotYetValid,",
+    "replace": "            error.CertificateNotYetValid => error.TlsInitializationFailed,"
+  },
+  {
+    "id": "CERT-untrusted",
+    "finding": "certificate",
+    "expect": "a refused certificate says why",
+    "file": "src/http_client.zig",
+    "find": "            => error.CertificateNotTrusted,",
+    "replace": "            => error.CertificateInvalid,"
+  },
+  {
+    "id": "CERT-forged",
+    "finding": "certificate",
+    "expect": "a refused certificate says why",
+    "file": "src/http_client.zig",
+    "find": "            error.CertificateSignatureInvalid,\n",
+    "replace": ""
+  },
+  {
+    "id": "CERT-invalid",
+    "finding": "certificate",
+    "expect": "a refused certificate says why",
+    "file": "src/http_client.zig",
+    "find": "            error.CertificateTimeInvalid,\n",
+    "replace": ""
+  },
+  {
+    "id": "CERT-default-path",
+    "finding": "certificate",
+    "expect": "a refused certificate says why",
+    "file": "src/http_client.zig",
+    "find": "                return self.tlsFailure(host, uri.port orelse 443, null);",
+    "replace": "                return if (host.len == 0) self.tlsFailure(host, 443, null) else err;"
+  },
+  {
+    "id": "CERT-checked-path",
+    "finding": "certificate",
+    "expect": "a refused certificate says why",
+    "file": "src/http_client.zig",
+    "find": "return self.tlsFailure(host, port, addr),",
+    "replace": "return if (host.len == 0) self.tlsFailure(host, port, addr) else error.TlsInitializationFailed,"
+  },
+  {
+    "id": "CERT-checked-address",
+    "finding": "certificate",
+    "expect": "public_only over https",
+    "file": "src/http_client.zig",
+    "find": "return self.tlsFailure(host, port, addr),",
+    "replace": "return self.tlsFailure(host, port, null),"
   }
 ]
