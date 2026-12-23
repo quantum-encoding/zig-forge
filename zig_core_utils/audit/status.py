@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Merge audit results into status.json, the table of where each utility stands.
+
+  audit/status.py [--macos results.json] [--x86_64 results.json] [--aarch64 results.json]
+                  [--parity-x86_64 parity.json]... [--parity-aarch64 parity.json]...
+
+The first three are results.json files from build.py, the others --json files from
+parity.py. Only what is given is updated; the rest of status.json stays, so one
+utility can be refreshed at a time. Never edit the figures by hand.
+"""
+import argparse, json, os, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+from build import tools  # noqa: E402
+
+GROUPS = {
+    "text": "zcut zpaste ztr zuniq zcomm zjoin zfold zfmt zexpand zunexpand zhead ztail ztac znl zwc zpr zptx zsplit "
+            "zcsplit ztsort zshuf zseq znumfmt zfactor zod zecho zprintf zyes ztee",
+    "pattern": "zgrep zsed zawk zjq zexpr zregex zxargs zmore zdircolors ztree zdu zdf zbench ztar zbackup",
+    "files": "zln zlink zunlink zmkdir zrmdir zmkfifo zmknod ztouch ztruncate zdd zshred zsync zinstall zmktemp zchmod "
+             "zchown zchgrp zchroot zchcon zruncon zstat ztest zreadlink zrealpath zbasename zdirname zpathchk zpwd",
+    "system": "zb2sum zmd5sum zsha1sum zsha256sum zsha512sum zcksum zsum zhashsum zbase32 zbase64 zbasenc zgzip zxz zzstd "
+              "zpgrep zpkill zkill znice znohup zsleep ztime zstdbuf zstty ztty zuname zarch zhostid zhostname znproc "
+              "zfree zgroups zwhoami zlogname zprintenv ztrue zfalse zsys",
+}
+DECIDE = {
+    "zsudo": "Security boundary: set-id program that authenticates through PAM. Needs a design decision, not a conversion.",
+    "zsss": "Secret-sharing work with its own tests; leave alone.",
+    "zping": "Raw sockets: privileges, and which ICMP socket type to use.",
+    "zcurl": "TLS: which trust store and TLS code; the present tool has its own HTTP path.",
+    "zclip": "Talks to the desktop clipboard; also installs a program named zpaste, which clashes with paste.",
+    "zwho": "Login records: utmp is going away; decide what records these are.",
+    "zusers": "Login records, as zwho.",
+    "zuptime": "Login records for the user count, as zwho.",
+    "zpinky": "Login records, as zwho.",
+}
+GAPS = {
+    "zcp": ["extended attributes and ACLs are not copied", "--debug prints what --verbose does"],
+    "zmv": ["between file systems, extended attributes and ACLs are lost"],
+    "zrm": ["rm -r LINK/ is refused where GNU empties the directory the link names (deliberate)"],
+    "zid": ["only /etc/passwd and /etc/group are consulted on Linux"],
+    "zdate": ["C locale names only; leap-second zones read as if without leap seconds"],
+    "zls": ["names sort by byte on Linux", "no '+' for ACLs and no colour for capabilities"],
+    "zdir": ["as zls"],
+    "zvdir": ["as zls"],
+    "zsort": ["compares bytes, as in the C locale", "--debug does not mark keys", "--compress-program is ignored"],
+    "zps": ["needs /proc", "no thread listing and no signal format", "-H and --forest order trees by pid"],
+    "zfind": ["-context is missing"],
+}
+MARK = "Written by ../lib/convert-build.sh"
+
+
+def main():
+    p = argparse.ArgumentParser()
+    for a in ("macos", "x86_64", "aarch64"):
+        p.add_argument("--" + a)
+    p.add_argument("--parity-x86_64", action="append", default=[])
+    p.add_argument("--parity-aarch64", action="append", default=[])
+    a = p.parse_args()
+    path = os.path.join(ROOT, "status.json")
+    old = {r["tool"]: r for r in json.load(open(path))["utilities"]} if os.path.exists(path) else {}
+    group = {t: g for g, l in GROUPS.items() for t in l.split()}
+    rows = []
+    for t in tools():
+        conv = MARK in open(os.path.join(ROOT, t, "build.zig")).read()
+        if conv + (t in group) + (t in DECIDE) != 1 and not (conv and t in group):
+            sys.exit(f"status.py: {t} must be converted, in one group, or awaiting a decision")
+        r = old.get(t, {"tool": t, "builds": {}, "libc_free": {}, "tests_macos": None, "parity": {}})
+        r["converted"] = conv
+        r["group"] = "done" if conv else group.get(t, "decide")
+        r["decision"] = DECIDE.get(t)
+        r["gaps"] = GAPS.get(t, [])
+        rows.append(r)
+    by = {r["tool"]: r for r in rows}
+    for arch in ("macos", "x86_64", "aarch64"):
+        f = getattr(a, arch)
+        for t, x in (json.load(open(f)) if f else {}).items():
+            by[t]["builds"][arch] = x["built"]
+            if arch == "macos":
+                by[t]["tests_macos"] = x.get("test", {}).get("summary")
+            else:
+                l = [b.get("libc") for b in x["bins"].values()]
+                by[t]["libc_free"][arch] = bool(l) and all(v is False for v in l)
+    for arch in ("x86_64", "aarch64"):
+        for f in getattr(a, "parity_" + arch):
+            for t, x in json.load(open(f)).items():
+                by[t]["parity"][arch] = {k: x[k] for k in ("reference", "cases", "pass", "stderr_only", "fail", "unrepeatable", "status")
+                                         if k in x} if x["status"] == "run" else {"status": x["status"]}
+    for r in rows:
+        for arch in ("x86_64", "aarch64"):
+            if r["builds"].get(arch) is False:
+                r["parity"][arch] = {"status": "not built"}
+    n = {"utilities": len(rows), "converted": sum(r["converted"] for r in rows)}
+    for g in list(GROUPS) + ["decide"]:
+        n[g] = sum(r["group"] == g for r in rows)
+    with open(path, "w") as f:
+        json.dump({"reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
+                   "counts": n, "utilities": rows}, f, indent=1)
+        f.write("\n")
+    print(n)
+
+
+if __name__ == "__main__":
+    main()

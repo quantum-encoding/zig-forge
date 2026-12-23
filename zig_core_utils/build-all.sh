@@ -1,6 +1,7 @@
 #!/bin/bash
-# Build all zig-coreutils with ReleaseFast optimization
-# Usage: ./build-all.sh [--parallel N]
+# Build every utility for this machine, with bounds checks (ReleaseSafe).
+# Usage: [ZIG=path/to/zig] ./build-all.sh [--parallel N]
+# Exits with an error, and says why, when any utility fails to build.
 
 set -e
 
@@ -13,24 +14,9 @@ if [[ "$1" == "--parallel" ]] && [[ -n "$2" ]]; then
 fi
 
 # All utilities
-utilities=(
-    zarch zawk zb2sum zbackup zbase32 zbase64 zbasename zbasenc
-    zcat zchcon zchgrp zchmod zchown zchroot zcksum zclip zcomm zcp
-    zcsplit zcurl zcut zdate zdd zdf zdir zdircolors zdirname zdu
-    zecho zenv zexpand zexpr zfactor zfalse zfind zfmt zfold zfree
-    zgrep zgroups zgzip zhashsum zhead zhostid zhostname zid zinstall
-    zjoin zjq zkill zlink zln zlogname zls zmd5sum zmkdir zmkfifo
-    zmknod zmktemp zmore zmv znice znl znohup znproc znumfmt zod
-    zpaste zpathchk zpgrep zping zpinky zpkill zpr zprintenv zprintf
-    zps zptx zpwd zreadlink zrealpath zregex zrm zrmdir zruncon zsed
-    zseq zsha1sum zsha256sum zsha512sum zshred zshuf zsleep zsort
-    zsplit zstat zstdbuf zstty zsudo zsum zsync zsys ztac ztail ztar
-    ztee ztest ztime ztimeout ztouch ztr ztree ztrue ztruncate ztsort
-    ztty zuname zunexpand zuniq zunlink zuptime zusers zvdir zwc zwho
-    zwhoami zxargs zxz zyes zzstd
-)
+utilities=()
+for f in z*/build.zig; do utilities+=("${f%%/*}"); done
 
-success=0
 failed=()
 total=${#utilities[@]}
 
@@ -40,11 +26,12 @@ echo ""
 build_util() {
     local util=$1
     if [[ -d "$util" ]]; then
-        if (cd "$util" && zig build -Doptimize=ReleaseFast 2>/dev/null); then
+        local log
+        if log=$(cd "$util" && "$ZIG" build -Doptimize=ReleaseSafe 2>&1); then
             echo "  [OK] $util"
             return 0
         else
-            echo "  [FAIL] $util"
+            echo "  [FAIL] $util: $(grep -m1 'error:' <<<"$log")"
             return 1
         fi
     fi
@@ -52,19 +39,13 @@ build_util() {
 }
 
 export -f build_util
+export ZIG="${ZIG:-zig}"
 
-# Build in parallel
-printf '%s\n' "${utilities[@]}" | xargs -P "$PARALLEL" -I {} bash -c 'build_util "$@"' _ {}
-
-# Count results
-for util in "${utilities[@]}"; do
-    # Some utilities produce differently-named binaries (e.g. zclip → zcopy/zpaste)
-    if [[ -f "${util}/zig-out/bin/${util}" ]] || [[ -d "${util}/zig-out/bin" && -n "$(ls -A "${util}/zig-out/bin/" 2>/dev/null)" ]]; then
-        ((success++))
-    else
-        failed+=("$util")
-    fi
-done
+# Build in parallel, showing each result as it comes. Counting this run's results
+# rather than files keeps an old program from hiding a failed build.
+results=$(printf '%s\n' "${utilities[@]}" | xargs -P "$PARALLEL" -I {} bash -c 'build_util "$@"' _ {} | tee /dev/stderr || true)
+success=$(grep -c '^  \[OK\]' <<<"$results" || true)
+while read -r _ util _; do failed+=("${util%:}"); done < <(grep '^  \[FAIL\]' <<<"$results" || true)
 
 echo ""
 echo "========================================="
@@ -77,3 +58,5 @@ echo "========================================="
 # Calculate total size
 total_size=$(du -ch */zig-out/bin/* 2>/dev/null | tail -1 | cut -f1)
 echo "Total binary size: $total_size"
+
+[[ $success -eq $total ]]

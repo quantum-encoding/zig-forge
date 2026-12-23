@@ -4,6 +4,9 @@ A comprehensive comparison of Zig Core Utilities against their GNU coreutils equ
 
 **Total utilities analyzed: 131**
 
+These are estimates from reading the options, not measurements. [status.json](status.json) has
+measured results.
+
 ## Summary Statistics
 
 | Category | Full | Partial | Basic | Total |
@@ -234,7 +237,7 @@ All sha*sum utilities are missing: --strict, --warn, --ignore-missing, --zero
 | zbackup | Custom | Full | Meta-utility for coreutils management |
 | zbench | Custom | Full | Benchmarking (hyperfine-like) |
 | zcurl | Extended | Partial | Basic HTTP, lacks advanced curl features |
-| zfind | Extended | Full | Parallel file finder with predicates |
+| zfind | Extended | Full | File finder with predicates |
 | zfree | Extended | Full | Memory display utility |
 | zgzip | Extended | Full | Gzip compression/decompression |
 | zjq | Custom | Partial | Limited filter syntax |
@@ -262,13 +265,11 @@ All sha*sum utilities are missing: --strict, --warn, --ignore-missing, --zero
 
 ### Parallel Execution Support
 - **zdu** - --threads=N for parallel directory scanning
-- **zfind** - Lock-free MPMC queue for parallel traversal
 - **zxargs** - -P/--max-procs for parallel command execution
 
 ### Extended Functionality Beyond GNU
 - **zsort** - Added -R (random) and -V (version sort)
 - **zrealpath** - Added --relative-to and --relative-base
-- **zfind** - Added --json-stats output
 - **zdu** - Added --json-stats and --threads options
 - **zbench** - Full hyperfine-like benchmarking
 

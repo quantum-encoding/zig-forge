@@ -1,0 +1,529 @@
+{
+ "zcat": {
+  "syscalls": {
+   "close": [],
+   "copy_file_range": [
+    "EINVAL",
+    "EISDIR",
+    "EXDEV"
+   ],
+   "exit_group": [],
+   "fadvise64": [
+    "ESPIPE"
+   ],
+   "fcntl": [],
+   "lseek": [],
+   "mmap": [],
+   "openat": [
+    "EACCES",
+    "ENOENT"
+   ],
+   "prlimit64": [],
+   "read": [
+    "EIO",
+    "EISDIR"
+   ],
+   "statx": [
+    "EBADF"
+   ],
+   "write": [
+    "ENOSPC",
+    "EPIPE"
+   ]
+  },
+  "files": [
+   "/proc/self/mem",
+   "/proc/version"
+  ],
+  "cases": 43
+ },
+ "zcp": {
+  "syscalls": {
+   "close": [],
+   "copy_file_range": [],
+   "exit_group": [],
+   "faccessat2": [
+    "EACCES"
+   ],
+   "fadvise64": [
+    "ESPIPE"
+   ],
+   "fchmod": [],
+   "fchmodat": [],
+   "fchown": [],
+   "fchownat": [],
+   "ftruncate": [],
+   "getdents64": [],
+   "geteuid": [],
+   "ioctl": [
+    "EOPNOTSUPP"
+   ],
+   "linkat": [],
+   "lseek": [
+    "ENXIO"
+   ],
+   "mkdirat": [],
+   "mknodat": [
+    "EPERM"
+   ],
+   "mmap": [],
+   "openat": [
+    "EACCES",
+    "EISDIR",
+    "ENOENT"
+   ],
+   "prlimit64": [],
+   "read": [],
+   "readlinkat": [],
+   "renameat": [],
+   "statx": [
+    "ENOENT",
+    "ENOTDIR"
+   ],
+   "symlinkat": [
+    "EEXIST"
+   ],
+   "umask": [],
+   "unlinkat": [],
+   "utimensat": [],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/dev/full",
+   "/dev/null",
+   "/dev/stdin"
+  ],
+  "cases": 122
+ },
+ "zdate": {
+  "syscalls": {
+   "clock_gettime": [],
+   "clock_settime": [
+    "EPERM"
+   ],
+   "close": [],
+   "exit_group": [],
+   "mmap": [],
+   "openat": [],
+   "prlimit64": [],
+   "read": [],
+   "statx": [
+    "ENOENT"
+   ],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/usr/share/zoneinfo/*"
+  ],
+  "cases": 92
+ },
+ "zdir": {
+  "syscalls": {
+   "clock_gettime": [],
+   "close": [],
+   "exit_group": [],
+   "getcwd": [],
+   "getdents64": [],
+   "ioctl": [
+    "ENOTTY"
+   ],
+   "mmap": [],
+   "munmap": [],
+   "openat": [
+    "EACCES"
+   ],
+   "prlimit64": [],
+   "read": [],
+   "readlinkat": [],
+   "statx": [
+    "EACCES",
+    "ENOENT"
+   ],
+   "uname": [],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/dev/null",
+   "/dev/tty",
+   "/dev/zero",
+   "/etc/group",
+   "/etc/passwd",
+   "/usr/share/zoneinfo/*"
+  ],
+  "cases": 170
+ },
+ "zenv": {
+  "syscalls": {
+   "chdir": [
+    "ENOENT"
+   ],
+   "execve": [
+    "EACCES",
+    "ENOENT",
+    "ENOEXEC"
+   ],
+   "exit_group": [],
+   "mmap": [],
+   "prlimit64": [],
+   "rt_sigaction": [
+    "EINVAL"
+   ],
+   "set_robust_list": [],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [],
+  "cases": 44
+ },
+ "zfind": {
+  "syscalls": {
+   "clock_gettime": [],
+   "clone": [],
+   "close": [],
+   "execve": [
+    "ENOENT"
+   ],
+   "exit_group": [],
+   "faccessat2": [
+    "EACCES",
+    "ENOENT"
+   ],
+   "fchdir": [],
+   "getdents64": [],
+   "ioctl": [
+    "ENOTTY"
+   ],
+   "mmap": [],
+   "munmap": [],
+   "openat": [
+    "EACCES"
+   ],
+   "prlimit64": [],
+   "read": [],
+   "readlinkat": [],
+   "statx": [
+    "ENOENT"
+   ],
+   "unlinkat": [
+    "EACCES",
+    "ENOTEMPTY"
+   ],
+   "wait4": [],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/etc/group",
+   "/etc/passwd",
+   "/proc",
+   "/proc/self/mountinfo",
+   "/usr/share/zoneinfo/*"
+  ],
+  "cases": 181
+ },
+ "zid": {
+  "syscalls": {
+   "close": [],
+   "exit_group": [],
+   "getegid": [],
+   "geteuid": [],
+   "getgid": [],
+   "getgroups": [],
+   "getuid": [],
+   "mmap": [],
+   "openat": [],
+   "prlimit64": [],
+   "read": [],
+   "statx": [],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/etc/group",
+   "/etc/passwd"
+  ],
+  "cases": 37
+ },
+ "zls": {
+  "syscalls": {
+   "clock_gettime": [],
+   "close": [],
+   "exit_group": [],
+   "getcwd": [],
+   "getdents64": [],
+   "ioctl": [
+    "ENOTTY"
+   ],
+   "mmap": [],
+   "munmap": [],
+   "openat": [
+    "EACCES"
+   ],
+   "prlimit64": [],
+   "read": [],
+   "readlinkat": [],
+   "statx": [
+    "EACCES",
+    "ENOENT"
+   ],
+   "uname": [],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/dev/null",
+   "/dev/tty",
+   "/dev/zero",
+   "/etc/group",
+   "/etc/passwd",
+   "/usr/share/zoneinfo/*"
+  ],
+  "cases": 170
+ },
+ "zmv": {
+  "syscalls": {
+   "close": [],
+   "copy_file_range": [
+    "EXDEV"
+   ],
+   "exit_group": [],
+   "faccessat2": [
+    "EACCES"
+   ],
+   "fadvise64": [],
+   "fchmod": [],
+   "fchmodat": [],
+   "fchown": [],
+   "fchownat": [],
+   "getdents64": [],
+   "geteuid": [],
+   "ioctl": [
+    "ENOTTY",
+    "EXDEV"
+   ],
+   "linkat": [],
+   "mkdirat": [],
+   "mknodat": [],
+   "mmap": [],
+   "munmap": [],
+   "openat": [
+    "EACCES"
+   ],
+   "prlimit64": [],
+   "read": [],
+   "readlinkat": [],
+   "renameat": [
+    "EINVAL",
+    "ENOTEMPTY",
+    "EXDEV"
+   ],
+   "renameat2": [
+    "EACCES",
+    "EINVAL",
+    "ENOENT",
+    "ENOTDIR",
+    "EXDEV"
+   ],
+   "statx": [
+    "ENOENT"
+   ],
+   "symlinkat": [],
+   "umask": [],
+   "unlinkat": [
+    "ENOTEMPTY"
+   ],
+   "utimensat": [],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/dev/shm"
+  ],
+  "cases": 78
+ },
+ "zps": {
+  "syscalls": {
+   "clock_gettime": [],
+   "close": [],
+   "exit_group": [],
+   "getdents64": [],
+   "getpid": [],
+   "ioctl": [
+    "ENOTTY"
+   ],
+   "mmap": [],
+   "openat": [],
+   "prlimit64": [],
+   "read": [],
+   "statx": [
+    "ENOENT"
+   ],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/dev/nosuch",
+   "/dev/pts",
+   "/dev/ttynosuch",
+   "/etc/group",
+   "/etc/passwd",
+   "/proc",
+   "/proc/[pid]/cmdline",
+   "/proc/[pid]/stat",
+   "/proc/[pid]/status",
+   "/proc/[pid]/wchan",
+   "/proc/meminfo",
+   "/proc/stat",
+   "/proc/sys/kernel/pid_max",
+   "/proc/uptime",
+   "/usr/share/zoneinfo/*"
+  ],
+  "cases": 69
+ },
+ "zrm": {
+  "syscalls": {
+   "close": [],
+   "exit_group": [],
+   "faccessat2": [],
+   "getdents64": [],
+   "ioctl": [
+    "ENOTTY"
+   ],
+   "mmap": [],
+   "munmap": [],
+   "openat": [
+    "EACCES"
+   ],
+   "prlimit64": [],
+   "read": [],
+   "statx": [
+    "ENOENT",
+    "ENOTDIR"
+   ],
+   "unlinkat": [
+    "EACCES",
+    "EBUSY",
+    "ENOTEMPTY"
+   ],
+   "write": []
+  },
+  "files": [],
+  "cases": 72
+ },
+ "zsort": {
+  "syscalls": {
+   "clone": [],
+   "close": [],
+   "exit": [],
+   "exit_group": [],
+   "faccessat2": [
+    "EACCES",
+    "ENOENT"
+   ],
+   "ftruncate": [],
+   "futex": [],
+   "getrandom": [],
+   "lseek": [],
+   "mmap": [],
+   "mprotect": [],
+   "mremap": [],
+   "munmap": [],
+   "openat": [
+    "ENOENT"
+   ],
+   "prlimit64": [],
+   "read": [
+    "EISDIR"
+   ],
+   "sched_getaffinity": [],
+   "statx": [],
+   "unlinkat": [],
+   "write": [
+    "ENOSPC",
+    "EPIPE"
+   ]
+  },
+  "files": [
+   "/dev/zero",
+   "/proc/meminfo"
+  ],
+  "cases": 125
+ },
+ "ztimeout": {
+  "syscalls": {
+   "clone": [],
+   "execve": [
+    "EACCES",
+    "ENOENT"
+   ],
+   "exit_group": [],
+   "getpid": [],
+   "kill": [],
+   "mmap": [],
+   "prlimit64": [],
+   "rt_sigaction": [
+    "EINVAL"
+   ],
+   "rt_sigprocmask": [],
+   "rt_sigreturn": [
+    "EINTR"
+   ],
+   "set_robust_list": [],
+   "setitimer": [],
+   "setpgid": [],
+   "wait4": [],
+   "write": []
+  },
+  "files": [],
+  "cases": 37
+ },
+ "zvdir": {
+  "syscalls": {
+   "clock_gettime": [],
+   "close": [],
+   "exit_group": [],
+   "getcwd": [],
+   "getdents64": [],
+   "ioctl": [
+    "ENOTTY"
+   ],
+   "mmap": [],
+   "munmap": [],
+   "openat": [
+    "EACCES"
+   ],
+   "prlimit64": [],
+   "read": [],
+   "readlinkat": [],
+   "statx": [
+    "EACCES",
+    "ENOENT"
+   ],
+   "uname": [],
+   "write": [
+    "ENOSPC"
+   ]
+  },
+  "files": [
+   "/dev/null",
+   "/dev/tty",
+   "/dev/zero",
+   "/etc/group",
+   "/etc/passwd",
+   "/usr/share/zoneinfo/*"
+  ],
+  "cases": 170
+ }
+}

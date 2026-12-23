@@ -19,7 +19,7 @@ SRC_C = re.compile(r'std\.c\.|extern\s+"c"|@cImport|linkSystemLibrary|std\.heap\
 
 def tools():
     return sorted(d for d in os.listdir(ROOT)
-                  if os.path.isfile(os.path.join(ROOT, d, "build.zig")))
+                  if d.startswith("z") and os.path.isfile(os.path.join(ROOT, d, "build.zig")))
 
 
 def elf_info(path):
@@ -103,7 +103,7 @@ def run(tool, target, a):
             t, trc = (e.stdout or b"") + b"\nTIMEOUT\n", -1
         log += b"\n==== zig build test ====\n" + t
         s = t.decode(errors="replace")
-        m = re.search(r"(\d+)/(\d+) tests passed(?:[;,] (\d+) skipped)?(?:[;,] (\d+) failed)?", s)
+        m = re.search(r"(\d+)/(\d+) tests passed(?: \([^)]*\))?", s)
         r["test"] = {"exit": trc, "summary": m.group(0) if m else
                      ("no test step" if "no step named" in s else "no test count")}
     open(os.path.join(out, "log", tool + ".txt"), "wb").write(log)
