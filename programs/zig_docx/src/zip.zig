@@ -261,10 +261,11 @@ pub const ZipArchive = struct {
         var input_reader = std.Io.Reader.fixed(compressed);
 
         // Window buffer for decompressor
-        var window_buf: [std.compress.flate.max_window_len]u8 = undefined;
+        const window_buf = allocator.alloc(u8, std.compress.flate.max_window_len) catch return error.OutOfMemory;
+        defer allocator.free(window_buf);
 
         // Create raw deflate decompressor
-        var decompressor = std.compress.flate.Decompress.init(&input_reader, .raw, &window_buf);
+        var decompressor = std.compress.flate.Decompress.init(&input_reader, .raw, window_buf);
 
         // Read decompressed data with a hard cap. allocRemaining returns
         // error.StreamTooLong if the limit would be exceeded — we treat that

@@ -20,6 +20,7 @@
 //! never a crash.
 
 const std = @import("std");
+const DeflateState = @import("deflate_state.zig").DeflateState;
 
 // =============================================================================
 // Errors
@@ -1832,8 +1833,8 @@ fn inflate(arena: std.mem.Allocator, data: []const u8) ExtractError![]u8 {
 
 fn inflateContainer(arena: std.mem.Allocator, data: []const u8, container: flate.Container) ![]u8 {
     var in: std.Io.Reader = .fixed(data);
-    var window: [flate.max_window_len]u8 = undefined;
-    var dec = flate.Decompress.init(&in, container, &window);
+    const window = try arena.alloc(u8, flate.max_window_len);
+    var dec = flate.Decompress.init(&in, container, window);
     var aw: std.Io.Writer.Allocating = .init(arena);
     errdefer aw.deinit();
     _ = dec.reader.streamRemaining(&aw.writer) catch |e| {
@@ -2740,10 +2741,10 @@ fn pngWrap(
     // placeholder), never corrupt — but size it so real images don't trip it.
     const out_buf = try arena.alloc(u8, raster.len + raster.len / 512 + 512);
     var cw: std.Io.Writer = .fixed(out_buf);
-    var window: [flate.max_window_len]u8 = undefined;
-    var comp = flate.Compress.init(&cw, &window, .zlib, .level_6) catch return ExtractError.OutOfMemory;
-    comp.writer.writeAll(raster) catch return ExtractError.UnsupportedFilter;
-    comp.finish() catch return ExtractError.UnsupportedFilter;
+    const state = try arena.create(DeflateState);
+    state.start(&cw) catch return ExtractError.OutOfMemory;
+    state.compressor.writer.writeAll(raster) catch return ExtractError.UnsupportedFilter;
+    state.compressor.finish() catch return ExtractError.UnsupportedFilter;
     const idat = cw.buffered();
 
     var out: std.ArrayListUnmanaged(u8) = .empty;

@@ -289,8 +289,9 @@ pub fn decodePng(allocator: std.mem.Allocator, png_data: []const u8) !struct { p
 
     var input_reader = std.Io.Reader.fixed(compressed_data.items);
     // Decompression window buffer (must be >= flate.max_window_len)
-    var window_buf: [std.compress.flate.max_window_len]u8 = undefined;
-    var decompress = std.compress.flate.Decompress.init(&input_reader, .zlib, &window_buf);
+    const window_buf = try allocator.alloc(u8, std.compress.flate.max_window_len);
+    defer allocator.free(window_buf);
+    var decompress = std.compress.flate.Decompress.init(&input_reader, .zlib, window_buf);
 
     var total_read: usize = 0;
     while (total_read < raw_size) {

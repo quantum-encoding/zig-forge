@@ -610,6 +610,7 @@ test {
     _ = @import("document_model_tests.zig");
     _ = @import("amount_tests.zig");
     _ = @import("local_files_tests.zig");
+    _ = @import("stack_tests.zig");
     _ = @import("markdown_layout_tests.zig");
     _ = @import("jv.zig");
     _ = @import("pdf_extract.zig");

@@ -120,3 +120,13 @@ a rotated phone photo (EXIF) is not turned; `presentation` shapes ignore
 Paths stay allowed by default: apps rely on them. The default is not safe for a
 native server that renders JSON from others (any image the process can read can
 be put in a document); such a server must call the switch.
+
+## Wave 7 — 2026-12-23 — documents draw on small threads
+
+| Files | Was | Is |
+|-------|-----|----|
+| src/document.zig, deflate_state.zig, image.zig, pdf_extract.zig; zig_docx zip_writer.zig, zip.zig | Drawing a page needed about 660 KB of stack (450 to 500 KB in archives from October 2026): the deflate state and the document's fixed tables of images, shadings and pages were locals. On an Apple secondary thread, 512 KB, the process crashed | About 116 KB. Both live on the heap |
+| src/stack_tests.zig | No test drew off the main thread | Every generator draws on a 256 KB thread (768 KB in a build with safety checks) |
+
+Archives built from commits before this one need 512 KB or more: do not call
+them from a background thread.

@@ -179,29 +179,31 @@ fn isImageData(filename: []const u8) bool {
         std.mem.eql(u8, ext, "tiff");
 }
 
+/// A deflate stream's working memory, about 300 KB. It lives on the heap: apps
+/// write documents on threads with 512 KB of stack.
+const DeflateState = struct {
+    compressor: flate.Compress,
+    window: [flate.max_window_len]u8,
+
+    /// `Compress.init` returns the whole struct, so its caller's frame holds one.
+    /// Not inlined, so that frame is gone before anything is compressed.
+    noinline fn start(state: *DeflateState, out: *std.Io.Writer) !void {
+        state.compressor = try .init(out, &state.window, .raw, .level_6);
+    }
+};
+
 /// Compress data using raw DEFLATE. Returns owned compressed bytes, or null on failure.
 fn deflateData(allocator: std.mem.Allocator, data: []const u8) ?[]u8 {
-    // Allocate working buffer for deflate (must be >= max_window_len = 64KB)
-    const work_buf = allocator.alloc(u8, flate.max_window_len) catch return null;
-    defer allocator.free(work_buf);
+    const state = allocator.create(DeflateState) catch return null;
+    defer allocator.destroy(state);
 
     // Output writer — pre-allocate to satisfy Compress assertion (buffer.len > 8)
     var output = std.Io.Writer.Allocating.initCapacity(allocator, @max(data.len, 256)) catch return null;
     defer output.deinit();
 
-    // Init compressor with raw DEFLATE (no gzip/zlib wrapper)
-    var compressor = flate.Compress.init(
-        &output.writer,
-        work_buf,
-        .raw,
-        flate.Compress.Options.level_6,
-    ) catch return null;
-
-    // Feed all input data through the compressor
-    compressor.writer.writeAll(data) catch return null;
-
-    // Finish the stream
-    compressor.finish() catch return null;
+    state.start(&output.writer) catch return null;
+    state.compressor.writer.writeAll(data) catch return null;
+    state.compressor.finish() catch return null;
 
     // Extract the compressed bytes
     return output.toOwnedSlice() catch return null;

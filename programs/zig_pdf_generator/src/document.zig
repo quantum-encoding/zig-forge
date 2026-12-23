@@ -18,6 +18,7 @@
 //! %%EOF
 
 const std = @import("std");
+const DeflateState = @import("deflate_state.zig").DeflateState;
 const pdf_crypt = @import("pdf_crypt.zig");
 
 /// /P permissions: 0xFFFFFFFC — all permissions granted (reserved bits 1–2 = 0).
@@ -1271,7 +1272,7 @@ pub const PdfInfo = struct {
     }
 };
 
-pub const ResourceError = error{ TooManyFonts, TooManyOpacities, TooManyShadings };
+pub const ResourceError = error{ TooManyFonts, TooManyOpacities, TooManyShadings, OutOfMemory };
 
 pub const PdfDocument = struct {
     allocator: std.mem.Allocator,
@@ -1288,7 +1289,7 @@ pub const PdfDocument = struct {
     font_count: u8,
 
     // Images
-    images: [MAX_IMAGES]Image,
+    images: std.ArrayListUnmanaged(Image) = .empty,
     image_count: u16,
 
     // ExtGState entries — currently only /ca (non-stroke alpha) is tracked.
@@ -1300,12 +1301,12 @@ pub const PdfDocument = struct {
     // Axial shadings (type-2 gradients) — the Liquid Glass wash + panel sheens.
     // Each unique (colours + coords) tuple gets one resource, referenced via
     // "/Shn sh" in a content stream after a clip is set.
-    shadings: [MAX_SHADINGS]Shading,
+    shadings: std.ArrayListUnmanaged(Shading) = .empty,
     shading_count: u16,
 
     // Pages: each one's content stream and its size.
-    page_content_ids: [MAX_PAGES]u32,
-    page_sizes: [MAX_PAGES]PageSize,
+    page_content_ids: std.ArrayListUnmanaged(u32) = .empty,
+    page_sizes: std.ArrayListUnmanaged(PageSize) = .empty,
     page_count: u16,
 
     // A resource request past its bound, reported by `build`: the lookups that
@@ -1343,14 +1344,10 @@ pub const PdfDocument = struct {
             .next_object_id = 1,
             .font_ids = undefined,
             .font_count = 0,
-            .images = undefined,
             .image_count = 0,
             .extgstate_opacities = undefined,
             .extgstate_count = 0,
-            .shadings = undefined,
             .shading_count = 0,
-            .page_content_ids = undefined,
-            .page_sizes = undefined,
             .page_count = 0,
             .current_annotation_page = 0,
             .encryption = null,
@@ -1445,6 +1442,10 @@ pub const PdfDocument = struct {
         }
         self.objects.deinit(self.allocator);
         self.object_offsets.deinit(self.allocator);
+        self.images.deinit(self.allocator);
+        self.shadings.deinit(self.allocator);
+        self.page_content_ids.deinit(self.allocator);
+        self.page_sizes.deinit(self.allocator);
         for (self.annotations.items) |a| self.allocator.free(a.url);
         self.annotations.deinit(self.allocator);
         for (self.form_fields.items) |f| self.freeFormFieldStrings(f);
@@ -1499,7 +1500,7 @@ pub const PdfDocument = struct {
     pub fn addImage(self: *PdfDocument, image: Image) ![]const u8 {
         if (self.image_count >= MAX_IMAGES) return error.TooManyImages;
 
-        self.images[self.image_count] = image;
+        try self.images.append(self.allocator, image);
         const id = self.image_count;
         self.image_count += 1;
 
@@ -1541,7 +1542,7 @@ pub const PdfDocument = struct {
     /// breaks costs one resource, not one per page.
     pub fn getAxialShadingId(self: *PdfDocument, c0: Color, c1: Color, x0: f32, y0: f32, x1: f32, y1: f32) []const u8 {
         for (0..self.shading_count) |i| {
-            const s = self.shadings[i];
+            const s = self.shadings.items[i];
             if (colorEq(s.c0, c0) and colorEq(s.c1, c1) and
                 @abs(s.x0 - x0) < 0.1 and @abs(s.y0 - y0) < 0.1 and
                 @abs(s.x1 - x1) < 0.1 and @abs(s.y1 - y1) < 0.1)
@@ -1554,7 +1555,10 @@ pub const PdfDocument = struct {
             return shading_names[0];
         }
         const idx = self.shading_count;
-        self.shadings[idx] = .{ .c0 = c0, .c1 = c1, .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1 };
+        self.shadings.append(self.allocator, .{ .c0 = c0, .c1 = c1, .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1 }) catch {
+            self.resource_error = error.OutOfMemory;
+            return shading_names[0];
+        };
         self.shading_count += 1;
         return shading_names[idx];
     }
@@ -1652,8 +1656,8 @@ pub const PdfDocument = struct {
         try self.objects.append(self.allocator, content_copy);
 
         // Track page content (will be assigned object ID during build)
-        self.page_content_ids[self.page_count] = @intCast(self.objects.items.len - 1);
-        self.page_sizes[self.page_count] = self.page_size;
+        try self.page_content_ids.append(self.allocator, @intCast(self.objects.items.len - 1));
+        try self.page_sizes.append(self.allocator, self.page_size);
         self.page_count += 1;
     }
 
@@ -1754,7 +1758,7 @@ pub const PdfDocument = struct {
         self.next_object_id += self.image_count;
         const first_smask_obj = self.next_object_id;
         for (0..self.image_count) |i| {
-            if (self.images[i].alpha != null) self.next_object_id += 1;
+            if (self.images.items[i].alpha != null) self.next_object_id += 1;
         }
 
         // Build ExtGState dictionary (if any) + reserve object IDs
@@ -1866,7 +1870,7 @@ pub const PdfDocument = struct {
         // Write Image objects (and their soft masks)
         var next_smask = first_smask_obj;
         for (0..self.image_count) |i| {
-            const img = &self.images[i];
+            const img = &self.images.items[i];
             var smask: ?u32 = null;
             if (img.alpha) |a| {
                 if (a.len != @as(usize, img.width) * img.height) return error.InvalidImage;
@@ -1889,7 +1893,7 @@ pub const PdfDocument = struct {
         // exponential-interpolation function (N=1 → linear). Extend both ends
         // so the wash / sheen holds its end colours beyond the gradient axis.
         for (0..self.shading_count) |i| {
-            const s = self.shadings[i];
+            const s = self.shadings.items[i];
             var buf: [320]u8 = undefined;
             const len = std.fmt.bufPrint(
                 &buf,
@@ -1991,8 +1995,8 @@ pub const PdfDocument = struct {
             // Page object (with optional annotations). Allocated, because the
             // resources and /Annots lists grow with the images and fields.
             const page_str = try std.fmt.allocPrint(self.allocator, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {d:.3} {d:.3}] /Contents {d} 0 R /Resources {s}{s} >>", .{
-                self.page_sizes[i].width,
-                self.page_sizes[i].height,
+                self.page_sizes.items[i].width,
+                self.page_sizes.items[i].height,
                 content_obj_id,
                 resources.items,
                 annots_str.items,
@@ -2001,7 +2005,7 @@ pub const PdfDocument = struct {
             try self.writeObject(page_obj_id, page_str);
 
             // Content stream object
-            const content_data = self.objects.items[self.page_content_ids[i]];
+            const content_data = self.objects.items[self.page_content_ids.items[i]];
             try self.writeStreamObject(content_obj_id, content_data);
         }
 
@@ -2820,20 +2824,16 @@ fn deflateCompress(allocator: std.mem.Allocator, data: []const u8) ![]u8 {
     var aw: std.Io.Writer.Allocating = try .initCapacity(allocator, @max(4096, data.len / 2));
     errdefer aw.deinit();
 
-    var window_buf: [std.compress.flate.max_window_len]u8 = undefined;
+    const state = try allocator.create(DeflateState);
+    defer allocator.destroy(state);
 
     // On every error path, cleanup is handled by `errdefer aw.deinit()` above —
     // do NOT also free explicitly here, or the errdefer double-frees (which
     // crashed the share-certificate image test on a tiny incompressible PNG).
-    var compressor = std.compress.flate.Compress.init(
-        &aw.writer,
-        &window_buf,
-        .zlib,
-        .level_6,
-    ) catch return error.CompressFailed;
+    state.start(&aw.writer) catch return error.CompressFailed;
 
-    compressor.writer.writeAll(data) catch return error.CompressFailed;
-    compressor.finish() catch return error.CompressFailed;
+    state.compressor.writer.writeAll(data) catch return error.CompressFailed;
+    state.compressor.finish() catch return error.CompressFailed;
 
     const written_len = aw.written().len;
     if (written_len == 0 or written_len >= data.len) return error.NoSizeReduction;
