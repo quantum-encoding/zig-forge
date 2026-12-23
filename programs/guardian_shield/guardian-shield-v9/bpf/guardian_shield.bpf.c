@@ -47,7 +47,7 @@ char LICENSE[] SEC("license") = "GPL";
 // always sits at the START of the reconstructed path, so 128 bytes hold prefix
 // + boundary char for matching; the rest of a longer path is not needed.
 #define MAX_PATH_LEN        128
-#define MAX_COMPONENT_LEN   128    // a longer component cannot be in a policy path
+#define MAX_COMPONENT_LEN   256    // power of two above NAME_MAX (255)
 #define KEPT_COMPONENTS     64     // power of two: index masking for verifier
 #define MAX_WALK            8192   // components + mount crossings before giving up
 #define MAX_POLICY_ENTRIES  4096
@@ -89,6 +89,7 @@ char LICENSE[] SEC("license") = "GPL";
                         // could not already open
 
 #define RENAME_EXCHANGE (1 << 1)
+#define TMPFS_MAGIC     0x01021994
 #define CLONE_THREAD    0x00010000
 
 // ptrace_access_check mode bits (include/linux/ptrace.h)
@@ -103,7 +104,10 @@ char LICENSE[] SEC("license") = "GPL";
 // Dangerous capabilities (uapi/linux/capability.h)
 #define CAP_DAC_OVERRIDE     1
 #define CAP_DAC_READ_SEARCH  2
+#define CAP_SETGID           6
 #define CAP_SETUID           7
+#define CAP_NET_ADMIN       12
+#define CAP_NET_RAW         13
 #define CAP_SYS_MODULE      16
 #define CAP_SYS_RAWIO       17
 #define CAP_SYS_PTRACE      19
@@ -174,6 +178,7 @@ enum event_type {
     EV_PRIV_SOCKET = 26, // agent/tainted connect() to a privileged daemon socket
     EV_EXEMPT_REFUSED = 27, // allowlisted program started in a way that lets the
                        // caller run its own code inside it; stays confined
+    EV_SIGNAL = 29,
     EV_FORK_REFUSED = 28, // tag table full: a child could not have been tagged
 };
 
@@ -316,6 +321,15 @@ struct {
     __type(value, __u8);
     __uint(max_entries, 512);
 } agent_exe_names SEC(".maps");
+
+// Accounts that only ever run agents' work. A program started as one of them is
+// tagged AGENT whatever it is called.
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __type(key, __u32);
+    __type(value, __u8);
+    __uint(max_entries, 64);
+} agent_uids SEC(".maps");
 
 // Regenerable-output directory basenames (node_modules, .astro, .vite, ...).
 // If ANY component of a path is one of these, destructive ops are allowed even
@@ -463,7 +477,10 @@ struct gs_config {
                          // public dests (exfil block; on by default)
     __u8 exempt_env_check; // 1 = no exemption when the environment can load
                          // code into the program (LD_*, GCONV_PATH)
-    __u8 _pad[3];
+    __u8 egress_loopback_only; // 1 = only this machine and egress_allow, not
+                         // private and link-local networks
+    __u8 enforce_signals; // 1 = agents may only signal their own tree
+    __u8 _pad[1];
     __u32 host_mnt_ns;   // inode number of the host mount namespace
 };
 
@@ -557,6 +574,18 @@ struct {
 // ===================================================================
 // SMALL HELPERS
 // ===================================================================
+
+/// What a hook returns: -err to refuse, 0 to allow. The verifier must see that the
+/// value is one of the two, so the barrier keeps the compiler from computing it.
+static __always_inline int verdict(bool refuse, int err)
+{
+    int r = 0;
+    if (refuse) {
+        r = -err;
+        barrier_var(r);
+    }
+    return r;
+}
 
 /// Record "a hook ran just now" into a stats slot. Distinct from bump(): the
 /// slot holds a monotonic timestamp, so userspace can tell a quiet shield from
@@ -731,10 +760,9 @@ static long emit_cb(__u32 k, void *c)
     off++;
 
     // Component copy. Two INDEPENDENT bounds make the access provably in-range:
-    //   didx = off & 127 -> [0,127]  and  nlen <= MAX_COMPONENT_LEN (128)
-    //   didx + nlen <= 255 < RECON_DATA_LEN (256).
-    if (nlen > MAX_COMPONENT_LEN)
-        nlen = MAX_COMPONENT_LEN;
+    //   didx = off & 127 -> [0,127]  and  nlen & 255 -> [0,255]
+    //   didx + nlen <= 382 < RECON_DATA_LEN (384).
+    nlen &= MAX_COMPONENT_LEN - 1;
     __u32 didx = off & (MAX_PATH_LEN - 1);
     if (nlen > 0)
         bpf_probe_read_kernel(&buf->data[didx], nlen, nm);
@@ -752,6 +780,9 @@ static __always_inline bool rule_covers(struct recon_buf *buf, __u32 len, __u32 
 {
     if (rule_len >= len)
         return true;
+    // The mask looks redundant to the compiler, which knows rule_len < len, but
+    // older verifiers do not carry that over. The barrier keeps it.
+    barrier_var(rule_len);
     __u8 ch = buf->data[rule_len & (MAX_PATH_LEN - 1)];
     return ch == '/' || ch == '\0' || rule_len == 1;   // rule_len 1 is "/"
 }
@@ -848,8 +879,17 @@ static __always_inline void inspect_path(struct gs_config *cfg, struct dentry *d
     walk_and_match(d, addr_of(m), slot, out);
 
     __u32 len = out->len;
-    if (BPF_CORE_READ(m, mnt_ns, ns.inum) != cfg->host_mnt_ns)
+    if (BPF_CORE_READ(m, mnt_ns, ns.inum) != cfg->host_mnt_ns) {
+        // A temporary filesystem of its own only shares a NAME with the guarded
+        // path: sandboxes put an empty one over what they hide. If it is one the
+        // host has mounted too, the second lookup finds it.
+        if (BPF_CORE_READ(dentry, d_sb, s_magic) == TMPFS_MAGIC) {
+            __u8 unresolved = out->unresolved;
+            __builtin_memset(out, 0, sizeof(*out));
+            out->unresolved = unresolved;
+        }
         walk_and_match(d, 0, RECON_SLOT_FS, out);
+    }
     out->len = len;
 }
 
@@ -988,7 +1028,7 @@ static __always_inline int fs_guard(struct dentry *dentry, struct vfsmount *vfsm
                       tdentry ? db->data : 0, dst.len, 0, aux);
     bump(STAT_FS_BLOCKED);
     stamp(STAT_LAST_DENY_NS);
-    return cfg->log_only ? 0 : -EPERM;
+    return verdict(!cfg->log_only, EPERM);
 }
 
 // ===================================================================
@@ -1184,6 +1224,10 @@ static __always_inline void on_exec(struct task_struct *p, struct linux_binprm *
     }
 
     int named = classify_exec(addr_of(bprm));
+    __u32 ruid = (__u32)bpf_get_current_uid_gid();
+    __u32 euid = BPF_CORE_READ(p, cred, euid.val);
+    if (bpf_map_lookup_elem(&agent_uids, &ruid) || bpf_map_lookup_elem(&agent_uids, &euid))
+        named = TAG_AGENT;
     if (named == TAG_AGENT || conf == TAG_AGENT) {
         set_tag(tgid, TAG_AGENT, 0, conf == TAG_AGENT ? root : tgid);
         if (named == TAG_AGENT) {
@@ -1264,7 +1308,7 @@ int BPF_PROG(gs_task_alloc, struct task_struct *task, unsigned long clone_flags)
         return 0;
     bump(STAT_FORK_REFUSED);
     log_violation(EV_FORK_REFUSED, tag, cfg->log_only ? 0 : 1, 0, 0, 0, 0, 0, 0);
-    return cfg->log_only ? 0 : -EAGAIN;
+    return verdict(!cfg->log_only, EAGAIN);
 }
 
 // exit: drop the tag when the LAST thread exits. The main thread can exit, or be
@@ -1375,7 +1419,7 @@ int BPF_PROG(gs_path_truncate, const struct path *path)
             log_violation(EV_TRUNCATE, tag, cfg->log_only ? 0 : 1, buf->data, pi.len, 0, 0, 0, 0);
         bump(STAT_FS_BLOCKED);
         stamp(STAT_LAST_DENY_NS);
-        ret = cfg->log_only ? 0 : -EPERM;
+        ret = verdict(!cfg->log_only, EPERM);
     }
     check_end();
     return ret;
@@ -1495,7 +1539,28 @@ int BPF_PROG(gs_ptrace, struct task_struct *child, unsigned int mode)
                       BPF_CORE_READ(child, pid), mode);
         bump(STAT_MEM_BLOCKED);
     }
-    return cfg->log_only ? 0 : -EPERM;
+    return verdict(!cfg->log_only, EPERM);
+}
+
+// Signals from an AGENT tree to anything it did not start (enforce_signals).
+// Signal 0 only asks whether a process exists.
+SEC("lsm/task_kill")
+int BPF_PROG(gs_task_kill, struct task_struct *p, struct kernel_siginfo *info, int sig)
+{
+    struct gs_config *cfg = get_config();
+    if (!cfg || !cfg->ready || !cfg->enforce_signals || sig == 0)
+        return 0;
+    __u32 tgid = bpf_get_current_pid_tgid() >> 32;
+    struct proc_tag *me = bpf_map_lookup_elem(&agent_pids, &tgid);
+    if (!me || me->tag != TAG_AGENT)
+        return 0;
+    __u32 ttgid = BPF_CORE_READ(p, tgid);
+    struct proc_tag *tp = bpf_map_lookup_elem(&agent_pids, &ttgid);
+    if (ttgid == tgid || (tp && tp->root_tgid == me->root_tgid))
+        return 0;
+    log_violation(EV_SIGNAL, TAG_AGENT, cfg->log_only ? 0 : 1, 0, 0, 0, 0, ttgid, sig);
+    bump(STAT_MEM_BLOCKED);
+    return verdict(!cfg->log_only, EPERM);
 }
 
 // Kernel code from user space: modules and kexec images, from a file
@@ -1514,7 +1579,7 @@ static __always_inline int kernel_code_guard(int id, __u32 how)
         return 0;
     log_violation(EV_MODULE_LOAD, tag, cfg->log_only ? 0 : 1, 0, 0, 0, 0, 0, how | (__u32)id);
     bump(STAT_MEM_BLOCKED);
-    return cfg->log_only ? 0 : -EACCES;
+    return verdict(!cfg->log_only, EACCES);
 }
 
 SEC("lsm/kernel_read_file")
@@ -1545,7 +1610,7 @@ int BPF_PROG(gs_bpf, int cmd, union bpf_attr *attr, unsigned int size)
         return 0;
     log_violation(EV_BPF, tag, cfg->log_only ? 0 : 1, 0, 0, 0, 0, 0, (__u32)cmd);
     bump(STAT_MEM_BLOCKED);
-    return cfg->log_only ? 0 : -EPERM;
+    return verdict(!cfg->log_only, EPERM);
 }
 
 // dangerous capabilities. enforce_priv defaults OFF (audit-only) to avoid
@@ -1585,6 +1650,15 @@ int BPF_PROG(gs_capable, const struct cred *cred, struct user_namespace *ns,
     case CAP_DAC_READ_SEARCH:
         dangerous = true;
         break;
+    // Another account's files, and packets no address filter sees. Everyday
+    // tools ask for these too (sudo, ping), so they are not worth a log line
+    // while capabilities are only watched.
+    case CAP_SETUID:
+    case CAP_SETGID:
+    case CAP_NET_RAW:
+    case CAP_NET_ADMIN:
+        dangerous = cfg->enforce_priv;
+        break;
     }
     if (!dangerous)
         return 0;
@@ -1596,7 +1670,7 @@ int BPF_PROG(gs_capable, const struct cred *cred, struct user_namespace *ns,
     }
     log_violation(EV_CAPABILITY, tag, cfg->log_only ? 0 : 1, 0, 0, 0, 0, 0, (__u32)cap);
     bump(STAT_MEM_BLOCKED);
-    return cfg->log_only ? 0 : -EPERM;
+    return verdict(!cfg->log_only, EPERM);
 }
 
 // mount operations (container-escape / overlay-tamper hardening). Blocked for
@@ -1614,7 +1688,7 @@ int BPF_PROG(gs_sb_mount, const char *dev_name, const struct path *path,
         return 0;
     log_violation(EV_MOUNT, tag, cfg->log_only ? 0 : 1, 0, 0, 0, 0, 0, 0);
     bump(STAT_MEM_BLOCKED);
-    return cfg->log_only ? 0 : -EPERM;
+    return verdict(!cfg->log_only, EPERM);
 }
 
 SEC("lsm/move_mount")
@@ -1629,7 +1703,7 @@ int BPF_PROG(gs_move_mount, const struct path *from_path, const struct path *to_
         return 0;
     log_violation(EV_MOUNT, tag, cfg->log_only ? 0 : 1, 0, 0, 0, 0, 0, 1);
     bump(STAT_MEM_BLOCKED);
-    return cfg->log_only ? 0 : -EPERM;
+    return verdict(!cfg->log_only, EPERM);
 }
 
 // ===================================================================
@@ -1638,11 +1712,11 @@ int BPF_PROG(gs_move_mount, const struct path *from_path, const struct path *to_
 
 // True if an IPv6 address is loopback (::1), link-local (fe80::/10), or ULA
 // (fc00::/7) - i.e. not a routable public destination.
-static __always_inline bool v6_is_local(const __u8 *a)
+static __always_inline bool v6_is_local(const __u8 *a, bool loopback_only)
 {
-    if (a[0] == 0xfe && (a[1] & 0xc0) == 0x80)   // fe80::/10 link-local
+    if (!loopback_only && a[0] == 0xfe && (a[1] & 0xc0) == 0x80)   // fe80::/10 link-local
         return true;
-    if ((a[0] & 0xfe) == 0xfc)                   // fc00::/7 unique-local
+    if (!loopback_only && (a[0] & 0xfe) == 0xfc)                   // fc00::/7 unique-local
         return true;
     // ::1 loopback (and :: unspecified -> treat as local)
     bool high_zero = true;
@@ -1695,7 +1769,7 @@ int BPF_PROG(gs_unix_connect, struct sock *sock, struct sock *other, struct sock
         log_violation(EV_PRIV_SOCKET, tag, cfg->log_only ? 0 : 1, buf->data, pi.len, 0, 0, 0, 0);
         bump(STAT_MEM_BLOCKED);
         stamp(STAT_LAST_DENY_NS);
-        ret = cfg->log_only ? 0 : -EPERM;
+        ret = verdict(!cfg->log_only, EPERM);
     }
     check_end();
     return ret;
@@ -1728,7 +1802,7 @@ static __always_inline int egress_guard(struct sockaddr *address, __u16 fam)
         __u8 a[16] = {};
         BPF_CORE_READ_INTO(&a, sin6, sin6_addr);
         dport = BPF_CORE_READ(sin6, sin6_port);
-        if (v6_is_local(a))
+        if (v6_is_local(a, cfg->egress_loopback_only))
             return 0;
         __u32 *w = (__u32 *)a;
         if (w[0] == 0 && w[1] == 0 && w[2] == bpf_htonl(0xffff)) {
@@ -1755,7 +1829,7 @@ static __always_inline int egress_guard(struct sockaddr *address, __u16 fam)
     bool enforce = cfg->enforce_egress && !cfg->log_only;
     log_violation(EV_TAINTED_CONNECT, tag, enforce, 0, 0, 0, 0, bpf_ntohs(dport), aux);
     bump(STAT_MEM_BLOCKED);
-    return enforce ? -EPERM : 0;
+    return verdict(enforce, EPERM);
 }
 
 SEC("lsm/socket_connect")

@@ -93,7 +93,15 @@ fn opFromName(name: []const u8) ?u16 {
     return null;
 }
 
-/// Plain string list -> all-ops specs (critical_paths, credential_paths).
+fn specsFromCredentials(list: []const std.json.Value) ![]const PathSpec {
+    const marked = try markedPaths("credential_paths", "readable", list);
+    const out = try g_alloc.alloc(PathSpec, list.len);
+    for (marked.paths, marked.flags, 0..) |p, readable, i|
+        out[i] = .{ .path = p, .ops = if (readable) 0 else OPS_ALL };
+    return out;
+}
+
+/// Plain string list -> all-ops specs (critical_paths).
 fn specsFromStrings(list: []const []const u8) ![]const PathSpec {
     const out = try g_alloc.alloc(PathSpec, list.len);
     for (list, 0..) |p, i| out[i] = .{ .path = p, .ops = OPS_ALL };
@@ -225,7 +233,9 @@ const GsConfig = extern struct {
     enforce_cred_read: u8,
     enforce_egress: u8,
     exempt_env_check: u8,
-    _pad: [3]u8 = .{ 0, 0, 0 },
+    egress_loopback_only: u8,
+    enforce_signals: u8,
+    _pad: [1]u8 = .{0},
     host_mnt_ns: u32,
 };
 
@@ -294,13 +304,18 @@ const RawConfig = struct {
     // specsFromValues().
     protected_paths: []const std.json.Value = &.{},
     critical_paths: []const []const u8 = &.{},
-    credential_paths: []const []const u8 = &.{},
+    // Each entry is a path, or {"path": ..., "readable": true} for a folder inside
+    // a closed one that stays open.
+    credential_paths: []const std.json.Value = &.{},
     // Unix sockets of daemons that act as root on request. An agent that can
     // reach one of these can ask it to do what the agent itself is denied.
     // Each entry is a path, or {"path": ..., "agents_only": true} for a socket
     // that ordinary programs started by build tools need, such as the session bus.
     privileged_sockets: []const std.json.Value = &.{},
     agent_exes: []const []const u8 = &.{},
+    // Accounts (names or numbers) whose every program is an agent's, such as the
+    // user of a service that runs agents' commands.
+    agent_users: []const []const u8 = &.{},
     // Each entry is a path, or {"path": ..., "children": true} to let the programs
     // it starts keep the exemption too. See specsFromExempt().
     exempt_exes: []const std.json.Value = &.{},
@@ -326,6 +341,12 @@ const RawConfig = struct {
     self_protect: bool = true,
     // Withhold an exemption from a program started with LD_* or GCONV_PATH set.
     exempt_env_check: bool = true,
+    // Leave private and link-local networks out of the built-in egress allowlist.
+    // Cloud metadata servers, which hand out the machine's credentials, answer on
+    // link-local addresses.
+    egress_loopback_only: bool = false,
+    // Refuse signals from an agent to processes it did not start.
+    enforce_signals: bool = false,
     // Size of the process tag table. A confined process cannot fork while it is
     // full.
     max_tagged_processes: u32 = 65536,
@@ -764,7 +785,9 @@ const Loader = struct {
     /// entries again when the mount table changes.
     policy: std.ArrayListUnmanaged(PolicyEntry) = .empty,
     mounts_hash: u64 = 0,
+    fs_table: FsTable = .empty,
     prog_fds: std.ArrayListUnmanaged(c_int) = .empty,
+    agent_uids: std.ArrayListUnmanaged(u32) = .empty,
 
     fn init(cfg: RawConfig) Loader {
         return .{ .cfg = cfg };
@@ -869,10 +892,11 @@ const Loader = struct {
         // --- credential_paths (LPM trie). The crown-jewel AssetMap; read-denied
         // for TAINTED/AGENT subtrees regardless of posture. Read-gating is not an
         // op in the mask, so these are always all-ops. ---
-        const n_creds = try self.addPolicy(.credential, try specsFromStrings(self.cfg.credential_paths));
+        const n_creds = try self.addPolicy(.credential, try specsFromCredentials(self.cfg.credential_paths));
 
         // --- basename classifiers ---
         try self.populateBasenameMap("agent_exe_names", self.cfg.agent_exes);
+        try self.populateAgentUsers();
         try self.populateBasenameMap("build_exe_names", self.cfg.build_exes);
         try self.populateFreeNames();
 
@@ -943,7 +967,8 @@ const Loader = struct {
     fn populateEgress(self: *Loader) !usize {
         const fd = try self.mapFd("egress_allow");
         var n: usize = 0;
-        for (EGRESS_DEFAULTS) |cidr| {
+        const defaults: []const []const u8 = if (self.cfg.egress_loopback_only) EGRESS_DEFAULTS[0..1] else &EGRESS_DEFAULTS;
+        for (defaults) |cidr| {
             if (insertCidr(fd, cidr)) n += 1;
         }
         for (self.cfg.egress_allow) |cidr| {
@@ -1003,23 +1028,13 @@ const Loader = struct {
                 if (len == path.len) return;
             }
         }
-        var rule = PathRule{ .prefix_len = @intCast(path.len), .action = 1, ._pad = 0, .ops = @truncate(value) };
-        var scope = FreeScope{ .bit = value, .prefix_len = @intCast(path.len) };
-        const val: *const anyopaque = if (kind == .scope) @ptrCast(&scope) else @ptrCast(&rule);
-        if (c.bpf_map_update_elem(fd, &key, val, c.BPF_ANY) != 0) {
-            std.log.err("failed to insert {s} '{s}'", .{ kind.mapName(), path });
-            return error.MapUpdateFailed;
-        }
-        const flag: u32 = switch (kind) {
-            .protected => if (value == 0) return else ANCESTOR_PROTECTED,
-            .credential => ANCESTOR_CRED,
-            .scope => return,
-        };
+        try self.writePolicy(kind, dev, path, value);
+        const flag = ancestorFlag(kind, value);
+        if (flag == 0) return;
         const afd = try self.mapFd("guard_ancestors");
         var end = path.len;
-        while (std.mem.lastIndexOfScalar(u8, path[0..end], '/')) |slash| {
-            if (slash == 0) break;
-            end = slash;
+        while (parentEnd(path, end)) |up| {
+            end = up;
             var id = std.mem.zeroes(PathId);
             id.dev = dev;
             @memcpy(id.data[0..end], path[0..end]);
@@ -1031,9 +1046,25 @@ const Loader = struct {
         }
     }
 
+    fn writePolicy(self: *Loader, kind: PolicyKind, dev: u32, path: []const u8, value: u32) !void {
+        const fd = try self.mapFd(kind.mapName());
+        var key = std.mem.zeroes(PathLpmKey);
+        key.prefixlen = @intCast(32 + path.len * 8);
+        key.dev = dev;
+        @memcpy(key.data[0..path.len], path);
+        var rule = PathRule{ .prefix_len = @intCast(path.len), .action = if (kind == .credential and value == 0) 0 else 1, ._pad = 0, .ops = @truncate(value) };
+        var scope = FreeScope{ .bit = value, .prefix_len = @intCast(path.len) };
+        const val: *const anyopaque = if (kind == .scope) @ptrCast(&scope) else @ptrCast(&rule);
+        if (c.bpf_map_update_elem(fd, &key, val, c.BPF_ANY) != 0) {
+            std.log.err("failed to insert {s} '{s}'", .{ kind.mapName(), path });
+            return error.MapUpdateFailed;
+        }
+    }
+
     /// Derive the per-filesystem form of the policy from the host's mount table.
-    /// Does nothing while the table is unchanged. Entries are only ever added: a
-    /// filesystem that is no longer mounted cannot be reached either way.
+    /// Does nothing while the table is unchanged. Entries of filesystems that are
+    /// gone are removed: the kernel gives their device numbers to new ones, which
+    /// would inherit the guard.
     fn syncMounts(self: *Loader) !bool {
         const text = readWhole("/proc/1/mountinfo") catch {
             std.log.warn("cannot read /proc/1/mountinfo: guarded files are not recognised inside private mount namespaces.", .{});
@@ -1048,9 +1079,11 @@ const Loader = struct {
         const arena = arena_state.allocator();
         const mounts = try pmounts.parse(arena, text);
 
+        var next: FsTable = .empty;
+        errdefer next.deinit(g_alloc);
         for (self.policy.items) |e| {
             const fsp = (try pmounts.locate(arena, mounts, e.path)) orelse continue;
-            try self.putFsPolicy(e.kind, fsp, e.value, e.path);
+            try addFsPolicy(&next, e.kind, fsp, e.value, e.path);
         }
         // A filesystem mounted below a guarded directory is guarded from its own
         // mounted root by the closest entry above the mount point.
@@ -1063,19 +1096,81 @@ const Loader = struct {
                 }
                 const e = best orelse continue;
                 if (e.path.len == m.point.len or e.value == 0) continue;
-                try self.putFsPolicy(kind, .{ .dev = m.dev, .path = m.root }, e.value, m.point);
+                try addFsPolicy(&next, kind, .{ .dev = m.dev, .path = m.root }, e.value, m.point);
             }
         }
+        // New entries first, so nothing is unguarded in between.
+        var it = next.iterator();
+        while (it.next()) |kv| {
+            if (self.fs_table.get(kv.key_ptr.*)) |old| if (old == kv.value_ptr.*) continue;
+            const k = kv.key_ptr;
+            if (k.ancestor) {
+                var id = PathId{ .dev = k.dev, .data = k.data };
+                if (c.bpf_map_update_elem(try self.mapFd("guard_ancestors"), &id, kv.value_ptr, c.BPF_ANY) != 0)
+                    return error.MapUpdateFailed;
+            } else try self.writePolicy(k.kind, k.dev, k.data[0..k.len], kv.value_ptr.*);
+        }
+        var gone = self.fs_table.keyIterator();
+        while (gone.next()) |k| {
+            if (next.contains(k.*)) continue;
+            if (k.ancestor) {
+                var id = PathId{ .dev = k.dev, .data = k.data };
+                _ = c.bpf_map_delete_elem(try self.mapFd("guard_ancestors"), &id);
+            } else {
+                var key = PathLpmKey{ .prefixlen = 32 + k.len * 8, .dev = k.dev, .data = k.data };
+                _ = c.bpf_map_delete_elem(try self.mapFd(k.kind.mapName()), &key);
+            }
+        }
+        self.fs_table.deinit(g_alloc);
+        self.fs_table = next;
         self.mounts_hash = h;
         return true;
     }
 
-    fn putFsPolicy(self: *Loader, kind: PolicyKind, fsp: pmounts.FsPath, value: u32, shown: []const u8) !void {
+    /// The first entry for a path wins, as it comes from the more specific source.
+    fn addFsPolicy(table: *FsTable, kind: PolicyKind, fsp: pmounts.FsPath, value: u32, shown: []const u8) !void {
         if (fsp.path.len >= MAX_PATH_LEN) {
             std.log.warn("'{s}' is too deep in its filesystem to be recognised inside private mount namespaces.", .{shown});
             return;
         }
-        try self.putPolicy(kind, fsp.dev, fsp.path, value, .keep_existing);
+        const e = try table.getOrPut(g_alloc, FsKey.init(kind, false, fsp.dev, fsp.path));
+        if (e.found_existing) return;
+        e.value_ptr.* = value;
+        const flag = ancestorFlag(kind, value);
+        if (flag == 0) return;
+        var end = fsp.path.len;
+        while (parentEnd(fsp.path, end)) |up| {
+            end = up;
+            const a = try table.getOrPut(g_alloc, FsKey.init(.protected, true, fsp.dev, fsp.path[0..end]));
+            a.value_ptr.* = if (a.found_existing) a.value_ptr.* | flag else flag;
+        }
+    }
+
+    /// An account that cannot be resolved is an error: skipping it would leave
+    /// everything that runs as it unconfined.
+    fn populateAgentUsers(self: *Loader) !void {
+        const fd = try self.mapFd("agent_uids");
+        for (self.cfg.agent_users) |name| {
+            const uid = std.fmt.parseInt(u32, name, 10) catch blk: {
+                var zbuf: [256]u8 = undefined;
+                const z = std.fmt.bufPrintSentinel(&zbuf, "{s}", .{name}, 0) catch return error.InvalidConfig;
+                const pw = c.getpwnam(z.ptr);
+                if (pw == null) {
+                    std.log.err("agent_users: there is no account '{s}'", .{name});
+                    return error.InvalidConfig;
+                }
+                break :blk pw.*.pw_uid;
+            };
+            if (uid == 0) {
+                std.log.err("agent_users: '{s}' is root, which also runs this machine's own services", .{name});
+                return error.InvalidConfig;
+            }
+            var key = uid;
+            var one: u8 = 1;
+            if (c.bpf_map_update_elem(fd, &key, &one, c.BPF_ANY) != 0) return error.MapUpdateFailed;
+            try self.agent_uids.append(g_alloc, uid);
+            std.log.info("everything run as '{s}' (uid {d}) is treated as an agent.", .{ name, uid });
+        }
     }
 
     fn populateBasenameMap(self: *Loader, map_name: [:0]const u8, list: []const []const u8) !void {
@@ -1208,6 +1303,8 @@ const Loader = struct {
             .enforce_cred_read = @intFromBool(self.cfg.enforce_cred_read),
             .enforce_egress = @intFromBool(self.cfg.enforce_egress),
             .exempt_env_check = @intFromBool(self.cfg.exempt_env_check),
+            .egress_loopback_only = @intFromBool(self.cfg.egress_loopback_only),
+            .enforce_signals = @intFromBool(self.cfg.enforce_signals),
             .host_mnt_ns = self.host_mnt_ns,
         };
     }
@@ -1312,7 +1409,10 @@ const Loader = struct {
             const pid = std.fmt.parseInt(u32, name, 10) catch continue; // non-numeric = not a pid
             const exe = readProcExe(pid, &exe_buf) orelse continue; // kernel thread / exited
 
-            const named = self.launcherTag(pid, exe);
+            const named = if (std.mem.indexOfScalar(u32, self.agent_uids.items, readProcUid(pid)) != null)
+                TAG_AGENT
+            else
+                self.launcherTag(pid, exe);
             const own: u8 = if (named != 0)
                 named
             else if (listHasPath(self.vetted_trusted, exe))
@@ -1534,6 +1634,11 @@ const Loader = struct {
         // file instead of making the CLI privileged. 250ms poll * 40 = ~10s.
         const snapshot_every = 40;
         var ticks: u32 = snapshot_every; // publish at once, then every period
+        const mounts_fd = c.open("/proc/1/mountinfo", c.O_RDONLY | c.O_CLOEXEC);
+        defer if (mounts_fd >= 0) {
+            _ = c.close(mounts_fd);
+        };
+        _ = try self.syncMounts(); // whatever changed since the policy was loaded
         while (!g_reload.load(.monotonic)) {
             const rc = c.ring_buffer__poll(rb, 250);
             if (rc < 0 and rc != -4) { // -EINTR is fine
@@ -1541,6 +1646,12 @@ const Loader = struct {
                 return error.PollFailed;
             }
             if (g_sink_ready) g_sink.tick(monotonicNs());
+            // The kernel flags the open file when the mount table has changed.
+            var pfd = c.struct_pollfd{ .fd = mounts_fd, .events = c.POLLPRI, .revents = 0 };
+            if (mounts_fd < 0 or c.poll(&pfd, 1, 0) != 0) {
+                _ = self.syncMounts() catch |e|
+                    std.log.warn("could not follow a change of the mount table: {t}", .{e});
+            }
             ticks += 1;
             if (ticks >= snapshot_every) {
                 ticks = 0;
@@ -1548,8 +1659,6 @@ const Loader = struct {
                 // has been lost, exiting non-zero is deliberate: a silent,
                 // healthy-looking loader is the failure being fixed here.
                 if (!self.watchdogTick()) return error.EnforcementLost;
-                _ = self.syncMounts() catch |e|
-                    std.log.warn("could not follow a change of the mount table: {t}", .{e});
             }
         }
     }
@@ -1604,7 +1713,7 @@ const Loader = struct {
             const off = 208;
             var info: [256]u8 align(8) = @splat(0);
             var len: u32 = info.len;
-            if (c.bpf_prog_get_info_by_fd(fd, @ptrCast(&info), &len) == 0 and len >= off + 8)
+            if (c.bpf_obj_get_info_by_fd(fd, @ptrCast(&info), &len) == 0 and len >= off + 8)
                 sum += std.mem.readInt(u64, info[off..][0..8], .native);
         }
         return sum;
@@ -1814,12 +1923,21 @@ fn pidAlive(pid: u32) bool {
 
 /// PPid from /proc/<pid>/status. 0 when unreadable (process exited mid-sweep).
 fn readProcPpid(pid: u32) u32 {
+    return readProcStatus(pid, "\nPPid:");
+}
+
+/// Real uid from /proc/<pid>/status. 0 when unreadable.
+fn readProcUid(pid: u32) u32 {
+    return readProcStatus(pid, "\nUid:");
+}
+
+fn readProcStatus(pid: u32, field: []const u8) u32 {
     var pbuf: [64]u8 = undefined;
     const path = std.fmt.bufPrint(&pbuf, "/proc/{d}/status", .{pid}) catch return 0;
     var buf: [4096]u8 = undefined;
     const txt = readSmall(path, &buf) catch return 0;
-    const idx = std.mem.indexOf(u8, txt, "PPid:") orelse return 0;
-    const rest = std.mem.trimStart(u8, txt[idx + 5 ..], " \t");
+    const idx = std.mem.indexOf(u8, txt, field) orelse return 0;
+    const rest = std.mem.trimStart(u8, txt[idx + field.len ..], " \t");
     const end = std.mem.indexOfAny(u8, rest, " \n\r\t") orelse rest.len;
     return std.fmt.parseInt(u32, rest[0..end], 10) catch 0;
 }
@@ -1880,6 +1998,38 @@ const PolicyKind = enum {
         };
     }
 };
+
+/// One entry derived from the mount table: a policy path inside a filesystem, or
+/// a directory above one.
+const FsKey = struct {
+    kind: PolicyKind,
+    ancestor: bool,
+    dev: u32,
+    len: u32,
+    data: [MAX_PATH_LEN]u8,
+
+    fn init(kind: PolicyKind, ancestor: bool, dev: u32, path: []const u8) FsKey {
+        var k = FsKey{ .kind = kind, .ancestor = ancestor, .dev = dev, .len = @intCast(path.len), .data = @splat(0) };
+        @memcpy(k.data[0..path.len], path);
+        return k;
+    }
+};
+const FsTable = std.AutoHashMapUnmanaged(FsKey, u32);
+
+fn ancestorFlag(kind: PolicyKind, value: u32) u32 {
+    if (value == 0) return 0;
+    return switch (kind) {
+        .protected => ANCESTOR_PROTECTED,
+        .credential => ANCESTOR_CRED,
+        .scope => 0,
+    };
+}
+
+/// Length of the directory part of path[0..end]; null at the root.
+fn parentEnd(path: []const u8, end: usize) ?usize {
+    const slash = std.mem.lastIndexOfScalar(u8, path[0..end], '/') orelse return null;
+    return if (slash == 0) null else slash;
+}
 
 /// `value` is the op mask, or the scope bit for a scope.
 const PolicyEntry = struct { kind: PolicyKind, path: []const u8, value: u32 };
@@ -2061,6 +2211,7 @@ fn eventName(t: u8) []const u8 {
         26 => "privileged_socket",
         27 => "exempt_refused",
         28 => "fork_refused",
+        29 => "signal",
         else => "unknown",
     };
 }

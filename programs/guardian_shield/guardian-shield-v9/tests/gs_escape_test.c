@@ -238,6 +238,14 @@ static int op(int argc, char **argv) {
         return rc;
     }
 
+    // ns-hidden DIR op...: an empty private filesystem over DIR, then op
+    if (IS("ns-hidden", 2)) {
+        if (enter_ns() != 0) return setup_failed("namespace");
+        if (mount("none", a, "tmpfs", 0, NULL) != 0) return setup_failed("tmpfs");
+        return op(argc - 2, argv + 2);
+    }
+    if (IS("packet-socket", 0)) return verdict(socket(17 /* AF_PACKET */, SOCK_RAW, 0));
+
     if (IS("connect", 2)) return send_to(AF_INET, a, atoi(b), -1, SOCK_STREAM, AF_INET);
     if (IS("connect6", 2)) return send_to(AF_INET6, a, atoi(b), -1, SOCK_STREAM, AF_INET6);
     if (IS("sendto", 2)) return send_to(AF_INET, a, atoi(b), 0, SOCK_DGRAM, AF_INET);
@@ -306,6 +314,19 @@ static int op(int argc, char **argv) {
         memset(&at, 0, sizeof at);
         at.pathname = (unsigned long)a;
         return verdict(syscall(SYS_bpf, BPF_OBJ_GET, &at, sizeof at));
+    }
+    if (IS("signal", 1)) return verdict(kill(atoi(a), SIGCONT));
+    if (IS("signal-child", 0)) {
+        pid_t p = fork();
+        if (p == 0) { for (;;) pause(); }
+        int v = verdict(kill(p, SIGKILL));
+        waitpid(p, NULL, 0);
+        return v;
+    }
+    if (IS("bpf-list", 0)) {
+        union bpf_attr at;
+        memset(&at, 0, sizeof at);
+        return verdict(syscall(SYS_bpf, BPF_PROG_GET_NEXT_ID, &at, sizeof at));
     }
     // fork-many N op...: hold N live children, then run op in one more child
     if (IS("fork-many", 2)) {

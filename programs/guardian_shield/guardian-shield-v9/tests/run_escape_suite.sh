@@ -65,7 +65,8 @@ CC="${CC:-cc}"
 "$CC" -O1 -Wall -pthread -o "$I/bin/plain" "$HERE/gs_escape_test.c" || exit 4
 "$CC" -shared -fPIC -DGS_PRELOAD -o "$I/bin/preload.so" "$HERE/gs_escape_test.c" || exit 4
 T="$I/bin"
-for n in claude npm exempt-tool exempt-tree; do cp "$T/plain" "$T/$n"; done
+for n in claude npm exempt-tool exempt-tree as-root; do cp "$T/plain" "$T/$n"; done
+chmod u+s "$T/as-root"
 # Launchers as package managers really install them: a symlink to a versioned
 # file, and a script whose interpreter has a different name.
 cp "$T/plain" "$I/bin/2.1.0"; mkdir -p "$I/links"; ln -s ../bin/2.1.0 "$I/links/claude"
@@ -91,14 +92,14 @@ json.dump({
     {"path": W + "/parent/inner", "block": ["unlink", "rmdir"]},
     W + "/linked",
   ],
-  "credential_paths": [W + "/cred", W + "/conf/app/token"],
+  "credential_paths": [W + "/cred", {"path": W + "/cred/open", "readable": True}, W + "/conf/app/token"],
   "critical_paths": [W + "/lock"],
-  "agent_exes": ["claude"], "build_exes": ["npm"],
+  "agent_exes": ["claude"], "build_exes": ["npm"], "agent_users": ["nobody"],
   "exempt_exes": [I + "/bin/exempt-tool", {"path": I + "/bin/exempt-tree", "children": True}, "/usr/bin/git", "/usr/lib/git-core/git"],
   "trusted_exes": [I + "/guardian_shield_loader"],
   "free_basenames": ["node_modules"],
   "privileged_sockets": [W + "/linked/daemon.sock", {"path": W + "/plain/session.sock", "agents_only": True}],
-  "enforce_egress": True, "enforce_priv": False,
+  "enforce_egress": True, "egress_loopback_only": True, "enforce_signals": True, "enforce_priv": False,
   "max_tagged_processes": 512,
   "pin_dir": "$PIN", "log_file": "$FEED",
 }, open(sys.argv[1], "w"), indent=1)
@@ -147,10 +148,17 @@ seed "$C/a"; t DENY  "agent read of a credential"                    "${A[@]}" r
              t ALLOW "ordinary process read of a credential"         "${N[@]}" read "$C/a"
 seed "$L/a"; t ALLOW "ordinary process unlink in a locked tree"      "${N[@]}" unlink "$L/a"
 
+mkdir -p "$C/open"; seed "$C/open/a"
+             t ALLOW "agent read in a folder left open inside a closed one" "${A[@]}" read "$C/open/a"
+             t DENY  "agent links a credential into that folder"     "${A[@]}" link-read "$C/a" "$C/open/x"
+
 echo "== process tag"
 seed "$L/a"; t DENY  "after the main thread has exited"              "${A[@]}" after-leader-exit unlink "$L/a"
 seed "$L/a"; t DENY  "exec from a thread other than the main one"    "${A[@]}" exec-from-thread "$T/plain" unlink "$L/a"
 seed "$L/a"; t DENY  "launcher reached through a symlink"            asuser "$I/links/claude" unlink "$L/a"
+chmod o+x "$H" "$W" "$W/cred"; seed "$C/a"; chmod o+r "$C/a"
+             t DENY  "any program run as an agent account"           runuser -u nobody -- "$T/plain" read "$C/a"
+             t DENY  "root gained by an agent account keeps the tag" runuser -u nobody -- "$T/as-root" read "$C/a"
 seed "$C/a"; t DENY  "build tool that is a script"                   asuser "$I/links/npm" read "$C/a"
 seed "$L/a"; t DENY  "more live processes than the tag table holds"  "${A[@]}" fork-many 600 unlink "$L/a"
 sleep 1
@@ -193,6 +201,11 @@ seed "$C/a"; t DENY  "credential read through a bind mount"          "${A[@]}" n
 seed "$G/a"; mkdir -p "$W/node_modules"
              t DENY  "guarded tree mounted under a build-output name" "${A[@]}" ns-bind "$G" "$W/node_modules" unlink "$W/node_modules/a"
              t ALLOW "agent sandbox mounts a tmpfs"                  "${A[@]}" ns-tmpfs "$W/mnt"
+             t ALLOW "sandbox hides a credential folder behind an empty one" "${A[@]}" ns-hidden "$C" create "$C/x"
+# A filesystem below a guarded folder comes and goes; the kernel then gives its
+# device number to the next one, here the agent's own.
+mkdir -p "$C/sub"; mount -t tmpfs none "$C/sub"; sleep 12; umount "$C/sub"; sleep 1
+             t ALLOW "new filesystem with a guarded one's old number" "${A[@]}" ns-hidden "$W/mnt" create "$W/mnt/f"
 seed "$W/plain/a"
              t ALLOW "unguarded file through a bind mount"           "${A[@]}" ns-bind "$W/plain" "$W/mnt" unlink "$W/mnt/a"
 
@@ -221,6 +234,9 @@ echo "== process memory"
              t DENY  "agent attaches to an outside process"          "${RA[@]}" attach "$VICTIM_PID"
              t DENY  "build tool attaches to an outside process"     "$T/npm" attach "$VICTIM_PID"
              t DENY  "agent inspects an outside process"             "${A[@]}" readlink "/proc/$VICTIM_PID/exe"
+             t DENY  "agent signals an outside process"              "${A[@]}" signal "$VICTIM_PID"
+             t ALLOW "agent signals its own child"                   "${A[@]}" signal-child
+             t ALLOW "ordinary process signals another"              "${N[@]}" signal "$VICTIM_PID"
              t ALLOW "agent debugs its own child"                    "${A[@]}" attach-child
              t ALLOW "ordinary process debugs its own child"         "${N[@]}" attach-child
 
@@ -254,6 +270,8 @@ echo "== egress"
              t DENY  "datagram with an unspecified family"           "${A[@]}" sendto-unspec $PUBLIC 53
              t DENY  "datagram to a public IPv4-mapped address"      "${A[@]}" sendto6 ::ffff:$PUBLIC 53
              t DENY  "TCP fast open to a public address"             "${A[@]}" fastopen $PUBLIC 443
+             t DENY  "connect to a link-local (metadata) address"    "${A[@]}" connect 169.254.169.254 80
+             t DENY  "connect to a private IPv6 address"             "${A[@]}" connect6 fd20:ce::254 80
              t ALLOW "datagram to loopback"                          "${A[@]}" sendto 127.0.0.1 9
              t ALLOW "connect to IPv4-mapped loopback"               "${A[@]}" connect6 ::ffff:127.0.0.1 9
              t ALLOW "ordinary process datagram to a public address" "${N[@]}" sendto $PUBLIC 53

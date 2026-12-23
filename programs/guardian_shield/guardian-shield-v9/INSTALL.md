@@ -29,7 +29,7 @@ anything missing. Nothing is built or installed until every check passes.
 
 | Requirement | Why | Typical package |
 |---|---|---|
-| Linux kernel ≥ 5.19, `CONFIG_BPF_LSM=y` | BPF-LSM hooks | any mainstream distro kernel |
+| Linux kernel ≥ 5.19 (arm64: 6.1 is too old, 6.12 works), `CONFIG_BPF_LSM=y` | BPF-LSM hooks | any mainstream distro kernel |
 | `bpf` in the **active** LSM stack (`cat /sys/kernel/security/lsm`) | hooks only attach if the bpf LSM is enabled at boot | kernel cmdline: `lsm=...,bpf` |
 | `CONFIG_SECURITY_PATH=y` | the `path_*` hook family | standard on mainstream distros |
 | `/sys/kernel/btf/vmlinux` (`CONFIG_DEBUG_INFO_BTF=y`) | CO-RE + `vmlinux.h` generation | standard since ~2021 |
@@ -212,6 +212,26 @@ Tuning notes (deliberate defaults you may want to adjust):
   applies via `protected_paths`.
 - Agents whose launcher is literally `node`/`python` are not tagged by default
   (far too broad); add basenames to `agent_exes` for your tools.
+
+**Services that run agents' commands.** Four settings are for a server where agents
+work as system users of their own rather than in someone's login:
+
+| Setting | Effect |
+|---|---|
+| `agent_users` | everything started as one of these accounts is an agent, whatever the program is called; root is refused, and an unknown name stops the load |
+| `credential_paths` entry `{"path": "...", "readable": true}` | a folder inside a closed one that stays open, such as a workspace in a service's private data folder |
+| `egress_loopback_only` | with `enforce_egress`, agents reach only this machine and `egress_allow`. By default private and link-local networks are allowed too, and cloud metadata servers answer on link-local addresses |
+| `enforce_signals` | agents may signal only processes of their own tree |
+
+With `enforce_priv`, an agent process that has become root also cannot use the
+capabilities that matter: system administration, other users' files, switching user,
+raw packets, network administration. `sudo` stops working for agents with it.
+
+**Refusing to work without the shield.** A service can check that it is confined:
+list a world-readable file in `credential_paths`, and let the service refuse to start
+while it can still read that file. That tests the tag, the hooks and the policy at
+once. Make the check fail fast (`ExecCondition=`) rather than wait, so that nothing
+ordered after the service hangs when the shield cannot load.
 
 ### 2. Hardening mode (opt-in — `"hardening_mode": true`)
 

@@ -7,11 +7,20 @@ the source and a running kernel on 2026-12-22; older documents under `../docs/` 
 
 ## Verified on
 
-| Kernel | Result |
-|---|---|
-| 7.3.9 (Arch Linux, x86_64) | escape suite 79/79, bypass suite 18/18, supply-chain suite 17/17, attacker suite 23/23 |
-| 7.0.0 (Ubuntu 26.04, arm64) | the same, plus npm, pip, git, gdb, bubblewrap and package installs as ordinary agent work |
-| 6.18.70 LTS (Arch Linux, x86_64) | escape suite 79/79 with the object built for 7.3.9, not rebuilt |
+| Kernel | Escape suite | Bypass, supply-chain and attacker suites |
+|---|---|---|
+| 6.1.0 (Debian 12, x86_64, Secure Boot) | 89/89 | pass |
+| 6.12.95 (Debian 12 backports, x86_64, Secure Boot) | 88/88, before the last vector was added | pass |
+| 6.12.122 (Debian 13, x86_64, Secure Boot) | 88/88, before the last vector was added | pass |
+| 7.0.0 (Ubuntu 26.04, x86_64, Secure Boot) | 89/89 | pass |
+| 6.12.122 (Debian 13, arm64) | 90/90 | not run |
+| 7.3.9 (Arch Linux, x86_64) | 90/90 | pass |
+
+The four x86_64 Secure Boot rows used an object built from the headers of a 7.3.9 kernel, not one
+built on each system. `/dev/mem` accounts for the 89 and 90: Secure Boot kernels refuse it to
+everyone, so that vector is skipped there. Secure Boot puts these kernels in lockdown integrity mode, which does not affect the
+shield. All four distributions have `bpf` in the active LSM list without a kernel parameter.
+Ordinary agent work (npm, pip, git, gdb, bubblewrap, package installs) was tried on Ubuntu.
 
 All runs were in disposable VMs with the distribution's own kernel and `bpf` in the active LSM
 list. `tests/run_escape_suite.sh` was also run against the previous release, with its tag table
@@ -23,7 +32,7 @@ namespace, reached by the process they started with.
 ## How it decides
 
 **Who.** `sched_process_exec` tags a process AGENT or TAINTED (build tool) when it starts a
-listed launcher. The launcher is recognised by the executable's own name or the name it was
+listed launcher, and AGENT when it runs as an account in `agent_users`. The launcher is recognised by the executable's own name or the name it was
 invoked as, so symlinked and script launchers count. The tag is inherited by fork, kept across
 exec, and removed when the last thread exits. `comm` is never used for a decision.
 
@@ -42,31 +51,32 @@ never applies inside a confined tree.
 ## Audit
 
 Line numbers are for `bpf/guardian_shield.bpf.c` unless a file is named. "Escape suite" is
-`tests/run_escape_suite.sh`. All 25 programs in the object are loaded in every configuration;
+`tests/run_escape_suite.sh`. All 26 programs in the object are loaded in every configuration;
 the last column says which switch makes them deny.
 
 | Protection | Hook | Test | Verdict | Switch (default) |
 |---|---|---|---|---|
-| Process tag: exec, fork, exit | `gs_exec` :1209, `gs_fork` :1223, `gs_exit` :1273 | escape suite: process tag | enforced | `agent_exes`, `build_exes` |
-| No untagged child when the tag table is full | `gs_task_alloc` :1251 | escape suite | enforced | `max_tagged_processes` (65536) |
-| Unlink, rmdir, mkdir, create, symlink | :1296 to :1322 | bypass suite, escape suite | enforced | `enforce_fs` (on) |
-| Rename and hard link, including exchange and directories above a guarded path | `gs_path_link` :1328, `gs_path_rename` :1336 | bypass suite, escape suite | enforced | `enforce_fs`, `enforce_cred_read` (on) |
-| chmod, chown, truncate | :1344, :1350, :1359 | escape suite | enforced | `enforce_fs` (on) |
-| Open for write | `gs_file_open` :1444 | bypass suite, escape suite | enforced | `enforce_fs` (on) |
-| Credential reads | `gs_file_open` :1444 | supply-chain suite, escape suite | enforced | `enforce_cred_read` (on) |
+| Process tag by launcher name or account; exec, fork, exit | `gs_exec` :1253, `gs_fork` :1267, `gs_exit` :1317 | escape suite: process tag | enforced | `agent_exes`, `agent_users`, `build_exes` |
+| No untagged child when the tag table is full | `gs_task_alloc` :1295 | escape suite | enforced | `max_tagged_processes` (65536) |
+| Unlink, rmdir, mkdir, create, symlink | :1340 to :1366 | bypass suite, escape suite | enforced | `enforce_fs` (on) |
+| Rename and hard link, including exchange and directories above a guarded path | `gs_path_link` :1372, `gs_path_rename` :1380 | bypass suite, escape suite | enforced | `enforce_fs`, `enforce_cred_read` (on) |
+| chmod, chown, truncate | :1388, :1394, :1403 | escape suite | enforced | `enforce_fs` (on) |
+| Open for write | `gs_file_open` :1488 | bypass suite, escape suite | enforced | `enforce_fs` (on) |
+| Credential reads | `gs_file_open` :1488 | supply-chain suite, escape suite | enforced | `enforce_cred_read` (on) |
 | `/dev/mem`, `/dev/kmem`, `/dev/port` | `gs_file_open` | escape suite (`/dev/mem`) | enforced | `enforce_mem` (on) |
 | Raw block devices (agent trees) | `gs_file_open` | escape suite | enforced; loop devices are allowed | `enforce_mem` (on) |
-| ptrace, `/proc/<pid>/mem`, `process_vm_*`, `/proc/<pid>/environ` outside the own tree | `gs_ptrace` :1470 | escape suite (attach, inspect) | enforced; build tools keep read-level access | `enforce_mem` (on) |
-| Module and kexec loading, from file or memory | `gs_kernel_read_file` :1521, `gs_kernel_load_data` :1527 | escape suite | enforced | `enforce_mem` (on) |
-| `bpf()` from a confined tree; from anyone untrusted under `hardening_mode` | `gs_bpf` :1538 | escape suite, attacker suite | enforced | `enforce_mem` (on) |
-| The shield's own pins, loader, object, config, logs | loader `collectSelfPaths` :798 | escape suite | enforced | `self_protect` (on) |
-| Capabilities | `gs_capable` :1554 | attacker suite (hardening) | **detect only** for agents | `enforce_priv` (off) |
-| mount, move_mount | :1605, :1621 | attacker suite (hardening) | allowed for agents; guarded files stay guarded behind any mount (escape suite) | `enforce_priv` (off) |
-| Connect to public addresses | `gs_socket_connect` :1762 | supply-chain suite | enforced when on; the template ships **detect only** | `enforce_egress` (template: off) |
-| Datagrams, raw sends, TCP fast open | `gs_socket_sendmsg` :1770 | escape suite | as above | `enforce_egress` |
-| Daemon sockets that act as root on request | `gs_unix_connect` :1668 | escape suite | enforced for listed stream sockets; `agents_only` spares build-tool trees | `privileged_sockets` (empty) |
-| Reload and crash restart without a gap; detached agent processes keep their tag | loader `adoptTags` :1262 | escape suite | enforced | — |
-| Enforcement verdict, tamper-evident log | loader `verifyPins` :1566, `evidence_log.zig` | `zig build test`, escape suite: status | in place | — |
+| ptrace, `/proc/<pid>/mem`, `process_vm_*`, `/proc/<pid>/environ` outside the own tree | `gs_ptrace` :1514 | escape suite (attach, inspect) | enforced; build tools keep read-level access | `enforce_mem` (on) |
+| Module and kexec loading, from file or memory | `gs_kernel_read_file` :1586, `gs_kernel_load_data` :1592 | escape suite | enforced | `enforce_mem` (on) |
+| `bpf()` from a confined tree; from anyone untrusted under `hardening_mode` | `gs_bpf` :1603 | escape suite, attacker suite | enforced | `enforce_mem` (on) |
+| The shield's own pins, loader, object, config, logs | loader `collectSelfPaths` :820 | escape suite | enforced | `self_protect` (on) |
+| Signals to processes outside the own tree | `gs_task_kill` :1548 | escape suite | enforced when on | `enforce_signals` (off) |
+| Capabilities | `gs_capable` :1619 | attacker suite (hardening) | **detect only** for agents | `enforce_priv` (off) |
+| mount, move_mount | :1679, :1695 | attacker suite (hardening) | allowed for agents; guarded files stay guarded behind any mount (escape suite) | `enforce_priv` (off) |
+| Connect to public addresses | `gs_socket_connect` :1836 | supply-chain suite | enforced when on; the template ships **detect only** | `enforce_egress` (template: off) |
+| Datagrams, raw sends, TCP fast open | `gs_socket_sendmsg` :1844 | escape suite | as above | `enforce_egress` |
+| Daemon sockets that act as root on request | `gs_unix_connect` :1742 | escape suite | enforced for listed stream sockets; `agents_only` spares build-tool trees | `privileged_sockets` (empty) |
+| Reload and crash restart without a gap; detached agent processes keep their tag | loader `adoptTags` :1315 | escape suite | enforced | — |
+| Enforcement verdict, tamper-evident log | loader `verifyPins` :1622, `evidence_log.zig` | `zig build test`, escape suite: status | in place | — |
 
 ### The "Gaps 1-8" of `guardian_shield_comprehensive_protection.md`
 
@@ -105,7 +115,8 @@ build them. They have been removed. `bpf/guardian_shield.bpf.c` is the only BPF 
    not a deliberate overwrite.
 6. **A skipped check is an allowed operation.** The kernel does not run a BPF program that is
    already running on the same CPU. Checks run with preemption off (kernel 6.15 and later), which
-   leaves only the entry and exit paths. `skipped_checks` in the status file counts occurrences.
+   leaves only the entry and exit paths. Older kernels have the wider gap only when they run with
+   full preemption; the Debian 12 and 13 cloud kernels are built for voluntary preemption. `skipped_checks` in the status file counts occurrences.
 7. **Build-tool trees are not write-restricted.** They cannot read credentials or, with egress
    enforcement, reach unknown hosts, but they can write to shell startup files.
 8. **Not hooked:** extended attributes, ACLs, timestamps, listening sockets, datagram and abstract unix
@@ -116,8 +127,9 @@ build them. They have been removed. `bpf/guardian_shield.bpf.c` is the only BPF 
 
 ## Requirements and build
 
-Kernel 5.19 or later with `CONFIG_BPF_LSM`, `CONFIG_SECURITY_PATH`, BTF and `bpf` in the active
-LSM list. Only the kernels listed at the top have been tested. Structure offsets are
+Kernel 5.19 or later on x86_64 with `CONFIG_BPF_LSM`, `CONFIG_SECURITY_PATH`, BTF and `bpf` in the active
+LSM list. On arm64 the hooks cannot attach on 6.1; 6.12 works. Only the kernels listed at the top
+have been tested. Structure offsets are
 relocated when the object is loaded; hooks that changed make the loader refuse to start.
 
 ```
