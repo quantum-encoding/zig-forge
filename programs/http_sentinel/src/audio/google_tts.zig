@@ -392,6 +392,7 @@ test "Gemini 3.8 speech: style and speaker go in speechMetadata, never into the 
 test "Gemini 2.5 speech after the shutdown: ModelRetired with the reason; 3.8 goes on" {
     var client = try GoogleTTSClient.init(std.testing.allocator, "AIza-test");
     defer client.deinit();
+    client.base_url = "http://127.0.0.1:1";
     client.clock = 1_801_267_200; // 2027-01-30
     for ([_]types.GoogleTTSModel{ .gemini_2_5_flash_tts, .gemini_2_5_pro_tts }) |model| {
         try std.testing.expectError(error.ModelRetired, client.speak(.{ .text = "hi", .model = model }));

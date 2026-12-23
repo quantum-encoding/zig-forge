@@ -18,6 +18,8 @@ pub const OpenAISTTClient = struct {
     allocator: std.mem.Allocator,
     /// Unix seconds, for tests; null reads the system clock.
     clock: ?i64 = null,
+    /// API root; tests point it away from the real one.
+    base_url: []const u8 = OPENAI_API_BASE,
 
     const OPENAI_API_BASE = "https://api.openai.com/v1";
     const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25 MB limit
@@ -105,7 +107,7 @@ pub const OpenAISTTClient = struct {
         const endpoint = try std.fmt.allocPrint(
             self.allocator,
             "{s}{s}",
-            .{ OPENAI_API_BASE, endpoint_path },
+            .{ self.base_url, endpoint_path },
         );
         defer self.allocator.free(endpoint);
 
@@ -311,6 +313,7 @@ test "OpenAISTTClient C4/L2: hostile filename stays inside its part, boundary is
 test "OpenAI transcription after the shutdown: whisper-1 and translation are refused, gpt-transcribe is not" {
     var client = try OpenAISTTClient.init(std.testing.allocator, "sk-test");
     defer client.deinit();
+    client.base_url = "http://127.0.0.1:1";
     client.clock = 1_803_600_000; // 2027-02-26
     try std.testing.expectError(error.ModelRetired, client.transcribe(.{ .audio_data = "RIFF", .model = .whisper_1 }));
     try std.testing.expectError(error.ModelRetired, client.translate("RIFF"));

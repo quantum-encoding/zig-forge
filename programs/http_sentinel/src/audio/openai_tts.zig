@@ -17,6 +17,8 @@ pub const OpenAITTSClient = struct {
     allocator: std.mem.Allocator,
     /// Unix seconds, for tests; null reads the system clock.
     clock: ?i64 = null,
+    /// API root; tests point it away from the real one.
+    base_url: []const u8 = OPENAI_API_BASE,
 
     const OPENAI_API_BASE = "https://api.openai.com/v1";
     const MAX_TEXT_LENGTH = 4096; // OpenAI limit
@@ -79,7 +81,7 @@ pub const OpenAITTSClient = struct {
         const endpoint = try std.fmt.allocPrint(
             self.allocator,
             "{s}/audio/speech",
-            .{OPENAI_API_BASE},
+            .{self.base_url},
         );
         defer self.allocator.free(endpoint);
 
@@ -129,6 +131,7 @@ test "OpenAITTSClient initialization" {
 test "OpenAI speech after the shutdown: ModelRetired with the reason, and no request" {
     var client = try OpenAITTSClient.init(std.testing.allocator, "sk-test");
     defer client.deinit();
+    client.base_url = "http://127.0.0.1:1";
     client.clock = 1_799_193_600; // 2027-01-06
     for (std.enums.values(types.TTSModel)) |model| {
         try std.testing.expectError(error.ModelRetired, client.speak(.{ .text = "hi", .model = model }));
