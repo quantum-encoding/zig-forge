@@ -1193,7 +1193,7 @@ const Drawer = struct {
     }
 
     fn fontOf(s: *const Style) text.FontId {
-        return text.fontId(text.familyOf(s.families), s.weight >= 600, s.italic);
+        return s.face;
     }
 
     fn run(d: *Drawer, node: NodeId, s: *const Style, instance: u32, m: Matrix, pen: *path.Point, space: *bool, depth: usize) Error!void {

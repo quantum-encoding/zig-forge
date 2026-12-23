@@ -9,6 +9,8 @@
 | `images/pngsuite` | PNG files, valid and damaged | http://www.schaik.com/pngsuite/ (2017jul19) | free use, `images/pngsuite/LICENSE` |
 | `images` | JPEG and GIF files, and what Pillow decodes from all of them | `tools/gen_image_anchors.py` | ours |
 | `resvg` | SVG files and what they should look like; `known.txt` lists those we draw differently and why | https://github.com/linebender/resvg, tag `v0.45.1`, `crates/resvg/tests/tests` | MIT, `resvg/LICENSE-MIT` |
+| `brotli` | Brotli streams and the checksums of what they hold | https://github.com/google/brotli, tag `v1.1.0`, `tests/testdata` | MIT, `brotli/LICENSE` |
+| `webfonts` | Lora 400 and Inter variable, Latin, and what fontTools reads from them (`tools/gen_webfont_anchors.py`) | npm `@fontsource/lora`, `@fontsource-variable/inter` | OFL 1.1, `webfonts/LICENSE-*` |
 | `agent` | small made-up sites for the headless commands: planted faults, their repaired twin, a script-built page, hostile text | written for these tests | ours |
 | `pages` | made-up pages for the golden pictures | written for these tests | ours |
 | `pages/tailwind.html` | a made-up page with the style sheet Tailwind CSS 4.3.5 and its typography plugin generate for it | `npx @tailwindcss/cli` | page ours; sheet MIT, https://tailwindcss.com |

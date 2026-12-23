@@ -18,18 +18,23 @@ const text = @import("text.zig");
 const image = @import("image/image.zig");
 const decode = @import("image/decode.zig");
 const data_url = @import("data_url.zig");
+const webfont = @import("font/webfont.zig");
 const Url = url_mod.Url;
 
 pub const limits = struct {
     pub const max_nodes = 400_000;
     pub const max_sheets = 64;
     pub const max_images = 400;
+    pub const max_fonts = 64;
+    pub const max_font_bytes = 32 << 20;
+    /// Weights of variable fonts count one each.
+    pub const max_font_instances = 48;
     /// Bytes of style sheets, all told.
     pub const max_css = 12 << 20;
 };
 
 pub const Want = struct {
-    pub const Kind = enum { sheet, image };
+    pub const Kind = enum { sheet, image, font };
     kind: Kind,
     /// Resolved address, without fragment.
     url: []const u8,
@@ -85,6 +90,16 @@ pub const Page = struct {
     styles: css.Styles = .{ .of = &.{} },
     /// Fonts the sheets name, with the address resolved.
     font_faces: []const sheet.Rules.FontFace = &.{},
+    /// Font files by address, and the fonts made from them, one for each weight in use.
+    files: std.StringArrayHashMapUnmanaged(File) = .empty,
+    file_bytes: usize = 0,
+    instances: std.AutoHashMapUnmanaged(Instance, ?text.FontId) = .empty,
+    /// What this layout has picked, so as to pick once.
+    picked: std.AutoHashMapUnmanaged(Pick, text.FontId) = .empty,
+    choices: std.ArrayList(text.FontId) = .empty,
+    font_units: std.AutoHashMapUnmanaged(text.FontId, text.Units) = .empty,
+    /// Characters the page has, by number.
+    used: std.DynamicBitSetUnmanaged = .{},
     uses_has: bool = false,
     uses_container: bool = false,
     /// The page says it has a dark style.
@@ -94,6 +109,15 @@ pub const Page = struct {
     display: list.List = .{},
     /// The page came out light in dark mode, so its colours are turned dark when drawn.
     invert: bool = false,
+
+    const File = struct {
+        bytes: ?[]u8 = null,
+        failed: bool = false,
+        /// Null for a font of one weight.
+        weights: ?[2]f32 = null,
+    };
+    const Instance = struct { file: usize, weight: u16 };
+    const Pick = struct { families: usize, count: usize, weight: u16, italic: bool };
 
     /// Parse a page. `url` is where it came from, after redirects.
     pub fn init(gpa: Allocator, fonts: *text.Fonts, url: []const u8, bytes: []const u8, content_type: ?[]const u8) !*Page {
@@ -131,6 +155,10 @@ pub const Page = struct {
 
     pub fn deinit(p: *Page) void {
         for (p.images.values()) |*i| if (i.*) |*x| x.deinit(p.gpa);
+        p.forgetChoices();
+        var fonts = p.instances.valueIterator();
+        while (fonts.next()) |x| if (x.*) |id| p.fonts.remove(id);
+        for (p.files.values()) |x| if (x.bytes) |b| p.gpa.free(b);
         p.view.deinit();
         p.arena.deinit();
         const gpa = p.gpa;
@@ -307,6 +335,161 @@ pub const Page = struct {
         x.deinit(p.gpa);
     }
 
+    // ---- fonts ------------------------------------------------------------------------------------
+
+    /// Hand over a font file, or null when it could not be had.
+    pub fn giveFont(p: *Page, url: []const u8, bytes: ?[]const u8) !void {
+        const x = p.files.getPtr(url) orelse return;
+        if (x.bytes != null) return;
+        x.failed = true;
+        const b = bytes orelse return;
+        if (p.file_bytes + b.len > limits.max_font_bytes) return;
+        x.weights = webfont.weights(p.gpa, b) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return,
+        };
+        x.bytes = try p.gpa.dupe(u8, b);
+        x.failed = false;
+        p.file_bytes += b.len;
+    }
+
+    fn chooser(p: *Page) css.Chooser {
+        return .{ .ctx = p, .pick = pickFont, .units = unitsOfFont };
+    }
+
+    fn unitsOfFont(ctx: *anyopaque, id: text.FontId) ?text.Units {
+        const p: *Page = @ptrCast(@alignCast(ctx));
+        if (!text.isOwn(id)) return null;
+        const g = p.font_units.getOrPut(p.arena.allocator(), id) catch return null;
+        if (!g.found_existing) g.value_ptr.* = text.unitsIn(p.fonts, id);
+        return g.value_ptr.*;
+    }
+
+    fn pickFont(ctx: *anyopaque, families: []const []const u8, weight: u16, italic: bool) text.FontId {
+        const p: *Page = @ptrCast(@alignCast(ctx));
+        const base = text.fontId(text.familyOf(families), weight >= 600, italic);
+        if (p.font_faces.len == 0) return base;
+        const key: Pick = .{ .families = @intFromPtr(families.ptr), .count = families.len, .weight = weight, .italic = italic };
+        if (p.picked.get(key)) |id| return id;
+        const id = p.pickNew(families, weight, italic, base) catch base;
+        p.picked.put(p.view.allocator(), key, id) catch {};
+        return id;
+    }
+
+    fn pickNew(p: *Page, families: []const []const u8, weight: u16, italic: bool, base: text.FontId) !text.FontId {
+        const v = p.view.allocator();
+        var parts: std.ArrayList(text.Part) = .empty;
+        for (families[0..@min(families.len, 12)]) |name| {
+            // The faces nearest to what is asked, which may share the characters out among them.
+            var best: f32 = std.math.inf(f32);
+            for (p.font_faces) |*x| if (std.mem.eql(u8, x.family, name)) {
+                best = @min(best, distance(x, weight, italic));
+            };
+            if (best == std.math.inf(f32)) {
+                if (text.isBundled(name)) break;
+                continue;
+            }
+            var i = p.font_faces.len;
+            // Of two for the same character the later one counts.
+            while (i > 0) {
+                i -= 1;
+                const x = &p.font_faces[i];
+                if (!std.mem.eql(u8, x.family, name) or distance(x, weight, italic) != best or !p.needs(x.ranges)) continue;
+                const file = try p.fontFile(x.url orelse continue) orelse continue;
+                if (try p.instance(file, weight)) |id| try parts.append(v, .{ .font = id, .ranges = x.ranges });
+            }
+        }
+        if (parts.items.len == 0) return base;
+        const id = try p.fonts.choose(parts.items, base);
+        errdefer p.fonts.unchoose(id);
+        try p.choices.append(p.arena.allocator(), id);
+        return id;
+    }
+
+    fn forgetChoices(p: *Page) void {
+        for (p.choices.items) |id| p.fonts.unchoose(id);
+        p.choices.clearRetainingCapacity();
+        p.picked = .empty;
+    }
+
+    /// How far a face is from a weight and style, by the order the standard tries them in
+    /// (CSS Fonts 4, section 5.2).
+    fn distance(x: *const sheet.Rules.FontFace, weight: u16, italic: bool) f32 {
+        const w: f32 = @floatFromInt(weight);
+        const lo = x.weight[0];
+        const hi = x.weight[1];
+        const wrong: f32 = if (x.italic != italic) 10_000 else 0;
+        if (w >= lo and w <= hi) return wrong;
+        if (w >= 400 and w <= 500) return wrong + (if (lo > w and lo <= 500) lo - w else if (hi < w) 1000 + w - hi else 2000 + lo - w);
+        if (w < 400) return wrong + (if (hi < w) w - hi else 1000 + lo - w);
+        return wrong + (if (lo > w) lo - w else 1000 + w - hi);
+    }
+
+    /// Whether the page has any character a face is for.
+    fn needs(p: *Page, ranges: []const text.Range) bool {
+        if (ranges.len == 0) return true;
+        for (ranges) |r| for (r[0]..@as(usize, r[1]) + 1) |c| {
+            if (c < p.used.bit_length and p.used.isSet(c)) return true;
+        };
+        return false;
+    }
+
+    /// Note which characters are in the text, those browsers and sheets add included.
+    fn noteCharacters(p: *Page) !void {
+        p.used = try .initEmpty(p.arena.allocator(), 0x30000);
+        p.used.setRangeValue(.{ .start = 0x20, .end = 0x7f }, true);
+        for ([_]u21{ 0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026 }) |c| p.used.set(c);
+        for (p.doc.nodes.items) |*n| if (n.kind == .text) {
+            var it = std.unicode.Utf8View.initUnchecked(n.data).iterator();
+            while (it.i < n.data.len) {
+                const len = std.unicode.utf8ByteSequenceLength(n.data[it.i]) catch break;
+                if (it.i + len > n.data.len) break;
+                const c = it.nextCodepoint() orelse break;
+                if (c < p.used.bit_length) p.used.set(c);
+            }
+        };
+    }
+
+    /// The place of a font file that is here; asked for when it is not. `url` is absolute.
+    fn fontFile(p: *Page, url: []const u8) !?usize {
+        const a = p.arena.allocator();
+        if (p.files.getIndex(url)) |i| return if (p.files.values()[i].bytes != null) i else null;
+        if (p.files.count() >= limits.max_fonts) return null;
+        const key = try a.dupe(u8, url);
+        try p.files.put(a, key, .{});
+        if (data_url.is(key)) {
+            const bytes = try data_url.read(p.gpa, key);
+            defer if (bytes) |b| p.gpa.free(b);
+            try p.giveFont(key, bytes);
+            return if (p.files.get(key).?.bytes != null) p.files.getIndex(key) else null;
+        }
+        try p.wants.append(a, .{ .kind = .font, .url = key });
+        return null;
+    }
+
+    fn instance(p: *Page, file: usize, weight: u16) !?text.FontId {
+        const x = &p.files.values()[file];
+        const w: u16 = if (x.weights) |r| @intFromFloat(std.math.clamp(@as(f32, @floatFromInt(weight)), r[0], r[1])) else 0;
+        const g = try p.instances.getOrPut(p.arena.allocator(), .{ .file = file, .weight = w });
+        if (g.found_existing) return g.value_ptr.*;
+        g.value_ptr.* = null;
+        if (p.instances.count() > limits.max_font_instances) return null;
+        const ttf = webfont.convert(p.gpa, x.bytes.?, @floatFromInt(w)) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                x.failed = true;
+                return null;
+            },
+        };
+        const id = p.fonts.add(ttf) catch {
+            p.gpa.free(ttf);
+            x.failed = true;
+            return null;
+        };
+        g.value_ptr.* = id;
+        return id;
+    }
+
     fn imageOf(p: *const Page, node: dom.NodeId) ?*const image.Image {
         const key = p.node_images.get(node) orelse return null;
         const slot = p.images.getPtr(key) orelse return null;
@@ -375,7 +558,7 @@ pub const Page = struct {
         const first_face = rules.font_faces.items.len;
         try rules.add(body, layer, p.doc.quirks == .quirks);
         for (rules.font_faces.items[first_face..]) |*x| if (x.url) |u| {
-            x.url = try p.absolute(u, s.base);
+            if (!data_url.is(u)) x.url = try p.absolute(u, s.base);
         };
         // Pictures named in the sheet are relative to the sheet.
         for (rules.list.items[first..]) |*r| for (r.decls) |*d| {
@@ -411,15 +594,17 @@ pub const Page = struct {
     }
 
     fn layoutOnce(p: *Page, ua_dark: bool) !void {
+        p.forgetChoices();
         _ = p.view.reset(.retain_capacity);
         const v = p.view.allocator();
         const o = p.options;
         var rules = sheet.Rules.init(v, p.gpa, .{ .width = o.width, .height = o.height, .dark = o.dark, .density = o.density });
         defer rules.deinit();
         for (p.order.items) |slot| try p.addRules(&rules, slot, sheet.unlayered);
-        const styles = try css.compute(v, p.gpa, &p.doc, &rules, ua_dark or (o.dark and rules.dark_scheme));
-        p.styles = styles;
         p.font_faces = rules.font_faces.items;
+        if (p.font_faces.len > 0 and p.used.bit_length == 0) try p.noteCharacters();
+        const styles = try css.compute(v, p.gpa, &p.doc, &rules, ua_dark or (o.dark and rules.dark_scheme), p.chooser());
+        p.styles = styles;
         p.uses_has = rules.uses_has;
         p.uses_container = rules.uses_container;
         try p.backgroundImages(&styles);

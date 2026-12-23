@@ -111,6 +111,8 @@ pub const Style = struct {
     families: []const []const u8 = &.{"serif"},
     weight: u16 = 400,
     italic: bool = false,
+    /// The font these three come to.
+    face: typefaces.FontId = 0,
     small_caps: bool = false,
     text_align: Kw = .start,
     text_transform: Kw = .none,
@@ -241,7 +243,7 @@ pub const Style = struct {
 };
 
 const inherited_fields = .{
-    "font_size",      "color",       "line_height",   "visibility",  "families",     "weight",         "italic",
+    "font_size",      "color",       "line_height",   "visibility",  "families",     "weight",         "italic",      "face",
     "small_caps",     "text_align",  "text_transform", "text_indent", "letter_spacing", "word_spacing", "white_space",
     "break_words",    "break_all",   "list_type",     "list_string", "list_inside",  "collapse",       "spacing_x",
     "spacing_y",      "caption_bottom", "quotes",     "decoration",  "decoration_color", "vars", "text_shadows", "ink",
@@ -296,6 +298,17 @@ pub const limits = struct {
     pub const max_svg_depth = 100;
     pub const max_uses = 5_000;
 };
+
+/// Finds fonts for the families, weights and styles a page asks for.
+pub const Chooser = struct {
+    ctx: *anyopaque,
+    pick: *const fn (ctx: *anyopaque, families: []const []const u8, weight: u16, italic: bool) typefaces.FontId,
+    units: *const fn (ctx: *anyopaque, font: typefaces.FontId) ?typefaces.Units,
+};
+
+fn bundledFace(s: *const Style) typefaces.FontId {
+    return typefaces.fontId(typefaces.familyOf(s.families), s.weight >= 600, s.italic);
+}
 
 const ua_text = @embedFile("ua.css");
 
@@ -395,6 +408,7 @@ const Engine = struct {
     root: *const Style,
     shared: std.HashMapUnmanaged(ShareKey, *const Style, ShareContext, 80) = .empty,
     matched: [4]std.ArrayList(Matched) = @splat(.empty),
+    chooser: ?Chooser,
     registered: *const std.StringHashMapUnmanaged(sheet.Rules.Registered),
     /// Custom properties set on the element itself.
     own: ?*const Vars = null,
@@ -582,7 +596,11 @@ const Engine = struct {
             if (mono and !was) s.font_size *= 13.0 / 16.0;
             if (was and !mono) s.font_size *= 16.0 / 13.0;
         }
-        const fam = typefaces.unitsOf(typefaces.familyOf(if (w.of[@intFromEnum(Prop.font_family)]) |v| (if (v.* == .families) v.families else parent.families) else parent.families));
+        // The font first: other values are measured in it.
+        for ([_]Prop{ .font_family, .font_weight, .font_style }) |p| if (w.of[@intFromEnum(p)]) |v| apply(&s, parent, p, v, ctx);
+        s.face = if (e.chooser) |c| c.pick(c.ctx, s.families, s.weight, s.italic) else bundledFace(&s);
+        const own = if (e.chooser) |c| c.units(c.ctx, s.face) else null;
+        const fam = own orelse typefaces.unitsOf(typefaces.familyOf(s.families));
         ctx.zero = fam.zero;
         ctx.x_height = fam.x;
         for (std.enums.values(Prop)) |p| {
@@ -601,11 +619,11 @@ const Engine = struct {
         try e.transforms(&w, &s, parent);
         try e.inks(&w, &s, parent, ctx);
         // Decorations reach through inline descendants but not into boxes of their own.
-        const own = if (w.of[@intFromEnum(Prop.text_decoration_line)]) |v| (if (v.* == .decoration) v.decoration else 0) else 0;
+        const lines = if (w.of[@intFromEnum(Prop.text_decoration_line)]) |v| (if (v.* == .decoration) v.decoration else 0) else 0;
         const cut = s.display == .inline_block or s.display == .inline_table or s.display == .inline_flex or s.display == .inline_grid or s.float != .none or s.outOfFlow();
-        s.decoration = own | (if (cut) 0 else parent.decoration);
-        if (own != 0 and w.of[@intFromEnum(Prop.text_decoration_color)] == null) s.decoration_color = s.color;
-        if (own != 0 and s.decoration_color == null) s.decoration_color = s.color;
+        s.decoration = lines | (if (cut) 0 else parent.decoration);
+        if (lines != 0 and w.of[@intFromEnum(Prop.text_decoration_color)] == null) s.decoration_color = s.color;
+        if (lines != 0 and s.decoration_color == null) s.decoration_color = s.color;
         return s;
     }
 
@@ -1001,7 +1019,7 @@ fn rootElement(doc: *const Document) NodeId {
 
 /// Compute the style of every element. `rules` are the page's own; `ua_dark` gives the
 /// browser's default colours their dark values.
-pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *const sheet.Rules, ua_dark: bool) Allocator.Error!Styles {
+pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *const sheet.Rules, ua_dark: bool, chooser: ?Chooser) Allocator.Error!Styles {
     var env = rules.env;
     env.dark = ua_dark;
     var ua = sheet.Rules.init(arena, gpa, env);
@@ -1022,6 +1040,7 @@ pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *c
         .author = try Index.build(arena, author, quirks),
         .m = try selector.Matcher.init(arena, doc),
         .registered = &rules.registered,
+        .chooser = chooser,
         .out = .{ .of = of },
         .root = &Style.initial,
     };
@@ -1604,7 +1623,7 @@ const Tester = struct {
         var rules = sheet.Rules.init(a, testing.allocator, .{});
         defer rules.deinit();
         try rules.add(css, sheet.unlayered, false);
-        t.styles = try compute(a, testing.allocator, &t.doc, &rules, false);
+        t.styles = try compute(a, testing.allocator, &t.doc, &rules, false, null);
         return t;
     }
 

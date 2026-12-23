@@ -24,7 +24,7 @@ const Item = union(enum) {
 };
 
 pub fn fontOf(s: *const Style) fonts_mod.FontId {
-    return fonts_mod.fontId(fonts_mod.familyOf(s.families), s.weight >= 600, s.italic);
+    return s.face;
 }
 
 pub fn lineHeight(f: *Flow, s: *const Style) f32 {

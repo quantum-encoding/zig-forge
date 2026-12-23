@@ -289,6 +289,10 @@ pub const Browser = struct {
                     if (d.picture != null) b.needs_layout = true;
                     d.picture = null;
                 },
+                .font => {
+                    try p.giveFont(d.job.url, if (d.result == .ok and d.result.ok.status == 200) d.result.ok.body else null);
+                    b.needs_layout = true;
+                },
                 .document => unreachable,
             }
         }
@@ -456,7 +460,11 @@ pub const Browser = struct {
         try onBigStack(Page.layout, .{ p, core.page.Options{ .width = b.width / b.zoom, .height = b.viewHeight() / b.zoom, .density = b.scale * b.zoom, .dark = b.dark } });
         for (p.takeWants()) |w| {
             const secure = std.mem.eql(u8, p.url.scheme, "https") and b.security != .internal;
-            b.loader.submit(.{ .page = b.shown_id, .kind = if (w.kind == .sheet) .sheet else .image, .slot = w.slot, .url = w.url, .trusted = b.security == .local, .secure_parent = secure }) catch {};
+            b.loader.submit(.{ .page = b.shown_id, .kind = switch (w.kind) {
+                .sheet => .sheet,
+                .image => .image,
+                .font => .font,
+            }, .slot = w.slot, .url = w.url, .trusted = b.security == .local, .secure_parent = secure }) catch {};
         }
         if (keep) |k| b.restore(k);
         if (b.fragment != null) b.jump();

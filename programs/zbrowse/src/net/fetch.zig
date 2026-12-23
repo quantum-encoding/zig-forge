@@ -16,11 +16,12 @@ pub const limits = struct {
     pub const document_bytes = 24 << 20;
     pub const sheet_bytes = 4 << 20;
     pub const image_bytes = 24 << 20;
+    pub const font_bytes = 8 << 20;
     pub const document_ns = 30 * std.time.ns_per_s;
     pub const other_ns = 20 * std.time.ns_per_s;
 };
 
-pub const Kind = enum { document, sheet, image };
+pub const Kind = enum { document, sheet, image, font };
 
 pub const Failure = enum {
     bad_address,
@@ -240,7 +241,8 @@ pub const Fetcher = struct {
         put(&headers, &n, "Accept", switch (r.kind) {
             .document => "text/html,application/xhtml+xml,text/plain;q=0.9,image/png,image/jpeg,image/gif;q=0.8,*/*;q=0.5",
             .sheet => "text/css,*/*;q=0.1",
-            .image => "image/png,image/jpeg,image/gif;q=0.9,*/*;q=0.1",
+            .image => "image/png,image/jpeg,image/svg+xml,image/gif;q=0.9,*/*;q=0.1",
+            .font => "font/woff2,font/woff,font/ttf,*/*;q=0.1",
         });
         put(&headers, &n, "Accept-Language", "en");
         if (first) {
@@ -255,6 +257,7 @@ pub const Fetcher = struct {
                 .document => limits.document_bytes,
                 .sheet => limits.sheet_bytes,
                 .image => limits.image_bytes,
+                .font => limits.font_bytes,
             },
         });
     }

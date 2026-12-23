@@ -34,7 +34,7 @@ pub const Outcome = struct {
 
     /// What went wrong, in the tool's own words.
     pub fn why(o: Outcome, a: Allocator) ![]const u8 {
-        if (o.page_instead) return "a web page was sent, not a picture";
+        if (o.page_instead) return "a web page was sent instead";
         if (o.failure) |f| return std.fmt.allocPrint(a, "{t}", .{f});
         return std.fmt.allocPrint(a, "HTTP {d}", .{o.status});
     }
@@ -152,6 +152,7 @@ pub const Session = struct {
             .document => fetch.limits.document_bytes,
             .sheet => fetch.limits.sheet_bytes,
             .image => fetch.limits.image_bytes,
+            .font => fetch.limits.font_bytes,
         };
     }
 
@@ -216,12 +217,12 @@ pub const Session = struct {
             if (wants.len == 0) return;
             const urls = try s.gpa.alloc(Ask, wants.len);
             defer s.gpa.free(urls);
-            for (wants, urls) |w, *q| q.* = .{ .url = w.url, .kind = if (w.kind == .sheet) .sheet else .image };
+            for (wants, urls) |w, *q| q.* = .{ .url = w.url, .kind = kindOf(w.kind) };
             var arena = std.heap.ArenaAllocator.init(s.gpa);
             defer arena.deinit();
             const got = try s.all(arena.allocator(), urls);
             for (wants, got) |w, *g| {
-                var out: Outcome = .{ .url = w.url, .kind = if (w.kind == .sheet) .sheet else .image };
+                var out: Outcome = .{ .url = w.url, .kind = kindOf(w.kind) };
                 switch (g.result) {
                     .failed => |f| out.failure = f,
                     .ok => |d| out.status = d.status,
@@ -229,6 +230,10 @@ pub const Session = struct {
                 if (w.kind == .sheet) {
                     const good = g.result == .ok and g.result.ok.status == 200;
                     try p.giveSheet(w.slot, if (good) g.result.ok.body else null, if (good) g.result.ok.content_type else null);
+                } else if (w.kind == .font) {
+                    const good = g.result == .ok and g.result.ok.status == 200;
+                    if (good) out.page_instead = std.ascii.findIgnoreCase(g.result.ok.content_type, "text/html") != null;
+                    try p.giveFont(w.url, if (good) g.result.ok.body else null);
                 } else {
                     if (g.result == .ok) out.page_instead = std.ascii.findIgnoreCase(g.result.ok.content_type, "text/html") != null;
                     out.undrawn = out.ok() and g.picture == null;
@@ -237,6 +242,14 @@ pub const Session = struct {
                 try s.outcomes.append(s.arena.allocator(), out);
             }
         }
+    }
+
+    fn kindOf(k: core.page.Want.Kind) fetch.Kind {
+        return switch (k) {
+            .sheet => .sheet,
+            .image => .image,
+            .font => .font,
+        };
     }
 
     pub const Ask = struct { url: []const u8, kind: fetch.Kind };

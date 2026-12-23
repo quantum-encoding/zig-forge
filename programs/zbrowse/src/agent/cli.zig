@@ -584,7 +584,7 @@ const Run = struct {
         const id = for (t.boxes.items, 0..) |*b, i| {
             if (b.node == node and !b.anonymous and b.kind != .text) break i;
         } else null;
-        const font: core.text.FontId = core.text.fontId(core.text.familyOf(s.families), s.weight >= 600, s.italic);
+        const font: core.text.FontId = s.face;
         const names = [_][]const u8{ "serif", "sans-serif", "monospace" };
         try out.append(r.a, .{ "display", try r.dashed(s.display) });
         try out.append(r.a, .{ "position", try r.dashed(s.position) });

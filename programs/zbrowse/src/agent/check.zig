@@ -295,7 +295,7 @@ pub const Checker = struct {
             }
             // Disabled controls are exempt.
             if (disabled(d, e)) continue;
-            const bold = t.font % 2 == 1;
+            const bold = if (c.v.p.styles.get(e)) |s| s.weight >= 700 else false;
             const large = t.size >= 24 or (bold and t.size >= 18.66);
             const want: f32 = if (large) 3 else 4.5;
             const front = mix(t.color, under, l.alphaOf(i));
@@ -407,13 +407,18 @@ pub const Checker = struct {
         for (s.outcomes.items) |o| {
             if (o.kind == .document or o.ok()) continue;
             const node = c.user(o);
-            try c.add(.{ .rule = if (o.kind == .sheet) "missing-stylesheet" else "missing-image", .level = .@"error", .message = try c.say("could not be loaded: {s}", .{try o.why(c.a)}), .selector = if (node != dom.none) try c.v.selector(node) else "", .page_text = try c.tidy(o.url), .box = c.v.rect(node), .line = c.v.line(node) });
+            try c.add(.{ .rule = switch (o.kind) {
+                .sheet => "missing-stylesheet",
+                .font => "missing-font",
+                else => "missing-image",
+            }, .level = .@"error", .message = try c.say("could not be loaded: {s}", .{try o.why(c.a)}), .selector = if (node != dom.none) try c.v.selector(node) else "", .page_text = try c.tidy(o.url), .box = c.v.rect(node), .line = c.v.line(node) });
         }
         var asks: std.ArrayList(Session.Ask) = .empty;
         const For = struct { node: dom.NodeId, rule: []const u8 };
         var why: std.ArrayList(For) = .empty;
         var known: std.StringHashMapUnmanaged(void) = .empty;
-        for (p.font_faces) |f| if (f.url) |u| if ((try known.getOrPut(c.a, u)).found_existing == false) {
+        for (s.outcomes.items) |o| if (o.kind == .font) try known.put(c.a, o.url, {});
+        for (p.font_faces) |f| if (f.url) |u| if (!core.data_url.is(u)) if ((try known.getOrPut(c.a, u)).found_existing == false) {
             try asks.append(c.a, .{ .url = u, .kind = .image });
             try why.append(c.a, .{ .node = dom.none, .rule = "missing-font" });
         };
@@ -553,7 +558,15 @@ pub fn gaps(a: Allocator, v: *const View, s: *const Session) ![]const Gap {
     }
     if (p.uses_has) try out.append(a, .{ .what = "css :has()", .effect = "rules that use it never apply", .count = 1 });
     if (p.uses_container) try out.append(a, .{ .what = "css @container", .effect = "size queries are answered with the window's size", .count = 1 });
-    if (p.font_faces.len > 0) try out.append(a, .{ .what = "web fonts", .effect = "text is set in Inter, Liberation Serif or JetBrains Mono, so widths and line breaks differ a little", .count = p.font_faces.len, .page_text = p.font_faces[0].family });
+    var unread: usize = 0;
+    var unread_name: []const u8 = "";
+    for (p.font_faces) |*x| {
+        const bad = if (x.url) |u| (if (p.files.get(u)) |q| q.failed and q.bytes != null else false) else x.unreadable;
+        if (!bad) continue;
+        unread += 1;
+        unread_name = x.family;
+    }
+    if (unread > 0) try out.append(a, .{ .what = "web font", .effect = "of a kind that is not read (CFF outlines, or an old format), so another font stands in and widths differ", .count = unread, .page_text = unread_name });
     // Parts of pictures that are left out, by element name.
     var parts: std.StringArrayHashMapUnmanaged(struct { n: usize, first: dom.NodeId }) = .empty;
     for (p.doc.nodes.items, 0..) |*n, i| {

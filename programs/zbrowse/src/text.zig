@@ -12,13 +12,22 @@ const Font = tt.Font;
 
 pub const Family = enum(u2) { serif, sans, mono };
 
-/// One of the bundled fonts, or the fallback font.
-pub const FontId = u8;
+/// One of the bundled fonts, the fallback font, a font a page brought, or a choice: several of
+/// a page's fonts tried in turn for each character, with a bundled one behind them.
+pub const FontId = u16;
 const bundled_count = 12;
 const fallback_id: FontId = bundled_count;
+const first_web = bundled_count + 1;
+const first_choice: FontId = 0x8000;
+
+pub const Range = [2]u21;
+
+/// A font of a page and the characters it is for; none means all.
+pub const Part = struct { font: FontId, ranges: []const Range = &.{} };
+const Choice = struct { parts: []const Part, base: FontId };
 
 pub fn fontId(f: Family, bold: bool, italic: bool) FontId {
-    return @as(u8, @intFromEnum(f)) * 4 + @as(u8, @intFromBool(bold)) + 2 * @as(u8, @intFromBool(italic));
+    return @as(FontId, @intFromEnum(f)) * 4 + @as(FontId, @intFromBool(bold)) + 2 * @as(FontId, @intFromBool(italic));
 }
 
 /// The bundled family closest to the first name in `names` that is known; serif, as in every
@@ -28,9 +37,35 @@ pub fn familyOf(names: []const []const u8) Family {
     return .serif;
 }
 
+/// Whether a font, or the first of a choice, came from a page.
+pub fn isOwn(id: FontId) bool {
+    return id >= first_web;
+}
+
+/// Width of `0` and height of `x` in a font a page brought, in ems.
+pub fn unitsIn(f: *const Fonts, id: FontId) Units {
+    const l = f.loaded(id);
+    const em: f32 = @floatFromInt(l.font.units_per_em);
+    var out: Units = .{ .zero = 0.5, .x = 0.5 };
+    if (l.glyph['0'] != 0) out.zero = @as(f32, @floatFromInt(l.advance['0'])) / em;
+    var o = zfont.truetype.Outline.init(f.gpa) catch return out;
+    defer o.deinit(f.gpa);
+    if (l.glyph['x'] != 0) if (l.font.outline(l.glyph['x'], &o)) {
+        if (o.bounds()) |b| out.x = b[3] / em;
+    } else |_| {};
+    return out;
+}
+
+/// Whether a name stands for one of the bundled families.
+pub fn isBundled(name: []const u8) bool {
+    return known(name) != null;
+}
+
+pub const Units = struct { zero: f32, x: f32 };
+
 /// Width of `0` and height of `x` in the regular font of a family, in ems, for the units `ch`
 /// and `ex`.
-pub fn unitsOf(f: Family) struct { zero: f32, x: f32 } {
+pub fn unitsOf(f: Family) Units {
     return switch (f) {
         .serif => .{ .zero = 0.5, .x = 0.459 },
         .sans => .{ .zero = 0.6303, .x = 0.546 },
@@ -74,6 +109,8 @@ const Loaded = struct {
     advance: [table_len]u16 = @splat(0),
     /// Kerning between printable ASCII characters, filled in as pairs come up.
     pairs: []i16 = &.{},
+    /// The file itself, when it is not bundled.
+    owned: []u8 = &.{},
 };
 
 pub const Glyph = struct { font: FontId, gid: u16 };
@@ -83,6 +120,9 @@ pub const Metrics = struct { ascent: f32, descent: f32, gap: f32 };
 pub const Fonts = struct {
     gpa: Allocator,
     list: [bundled_count + 1]?*Loaded = @splat(null),
+    /// Fonts of pages. A place is never used twice, since drawn glyphs are kept under it.
+    web: std.ArrayList(?*Loaded) = .empty,
+    choices: std.ArrayList(?Choice) = .empty,
     cache: zfont.cache.GlyphCache,
 
     pub fn init(gpa: Allocator) !*Fonts {
@@ -116,10 +156,74 @@ pub const Fonts = struct {
 
     fn deinitFonts(f: *Fonts) void {
         f.cache.deinit();
-        for (f.list) |l| if (l) |x| {
-            f.gpa.free(x.pairs);
-            f.gpa.destroy(x);
+        for (f.list) |l| if (l) |x| f.unload(x);
+        for (f.web.items) |l| if (l) |x| f.unload(x);
+        f.web.deinit(f.gpa);
+        f.choices.deinit(f.gpa);
+    }
+
+    fn unload(f: *Fonts, x: *Loaded) void {
+        f.gpa.free(x.pairs);
+        f.gpa.free(x.owned);
+        f.gpa.destroy(x);
+    }
+
+    /// Take a TrueType file a page brought, which now belongs to the fonts.
+    pub fn add(f: *Fonts, data: []u8) !FontId {
+        if (f.web.items.len >= first_choice - first_web) return error.TooManyFonts;
+        const l = try load(f.gpa, data);
+        errdefer {
+            l.owned = &.{};
+            f.unload(l);
+        }
+        l.owned = data;
+        try f.web.append(f.gpa, l);
+        return @intCast(first_web + f.web.items.len - 1);
+    }
+
+    pub fn remove(f: *Fonts, id: FontId) void {
+        const slot = &f.web.items[id - first_web];
+        if (slot.*) |x| f.unload(x);
+        slot.* = null;
+    }
+
+    /// `parts` must outlive the choice.
+    pub fn choose(f: *Fonts, parts: []const Part, base: FontId) !FontId {
+        const c: Choice = .{ .parts = parts, .base = base };
+        for (f.choices.items, 0..) |*x, i| if (x.* == null) {
+            x.* = c;
+            return @intCast(first_choice + i);
         };
+        if (f.choices.items.len >= first_choice) return error.TooManyFonts;
+        try f.choices.append(f.gpa, c);
+        return @intCast(first_choice + f.choices.items.len - 1);
+    }
+
+    pub fn unchoose(f: *Fonts, id: FontId) void {
+        f.choices.items[id - first_choice] = null;
+    }
+
+    fn choiceOf(f: *const Fonts, id: FontId) ?Choice {
+        return if (id < first_choice) null else f.choices.items[id - first_choice];
+    }
+
+    /// The font itself; for a choice, the one its spaces and height come from.
+    fn loaded(f: *const Fonts, id_in: FontId) *Loaded {
+        var id = id_in;
+        if (f.choiceOf(id)) |c| {
+            id = c.base;
+            for (c.parts) |p| if (covers(p.ranges, ' ')) {
+                id = p.font;
+                break;
+            };
+        }
+        return if (id < first_web) f.list[id].? else f.web.items[id - first_web].?;
+    }
+
+    fn covers(ranges: []const Range, cp: u21) bool {
+        if (ranges.len == 0) return true;
+        for (ranges) |r| if (cp >= r[0] and cp <= r[1]) return true;
+        return false;
     }
 
     pub fn deinit(f: *Fonts) void {
@@ -136,7 +240,15 @@ pub const Fonts = struct {
     /// The glyph for `cp` in `id`, or in the first other font that has one. Glyph 0 of `id`,
     /// the empty box, when none does.
     pub fn glyphFor(f: *const Fonts, id: FontId, cp: u21) Glyph {
-        const l = f.list[id].?;
+        if (f.choiceOf(id)) |c| {
+            for (c.parts) |p| if (covers(p.ranges, cp)) {
+                const l = f.loaded(p.font);
+                const g = if (cp < table_len) l.glyph[cp] else l.font.glyphIndex(cp);
+                if (g != 0) return .{ .font = p.font, .gid = g };
+            };
+            return f.glyphFor(c.base, cp);
+        }
+        const l = f.loaded(id);
         const g = if (cp < table_len) l.glyph[cp] else l.font.glyphIndex(cp);
         if (g != 0 or cp < 0x20) return .{ .font = id, .gid = g };
         const style = id % 4;
@@ -151,7 +263,7 @@ pub const Fonts = struct {
 
     /// The outlines of one of the fonts, for drawing letters at any size and angle.
     pub fn outlines(f: *const Fonts, id: FontId) ?*const Font {
-        return if (f.list[id]) |l| &l.font else null;
+        return &f.loaded(id).font;
     }
 
     pub fn has(f: *const Fonts, id: FontId, cp: u21) bool {
@@ -159,14 +271,14 @@ pub const Fonts = struct {
     }
 
     pub fn advanceOf(f: *const Fonts, g: Glyph, px: f32) f32 {
-        const l = f.list[g.font].?;
+        const l = f.loaded(g.font);
         return @as(f32, @floatFromInt(l.font.advance(g.gid))) * px / @as(f32, @floatFromInt(l.font.units_per_em));
     }
 
     /// Kerning between two characters drawn in the same font, in pixels.
     pub fn kerning(f: *const Fonts, a_cp: u21, a: Glyph, b_cp: u21, b: Glyph, px: f32) f32 {
         if (a.font != b.font) return 0;
-        const l = f.list[a.font].?;
+        const l = f.loaded(a.font);
         const upm: f32 = @floatFromInt(l.font.units_per_em);
         if (inPairs(a_cp) and inPairs(b_cp)) {
             const at = (a_cp - first_pair) * pair_len + (b_cp - first_pair);
@@ -186,7 +298,7 @@ pub const Fonts = struct {
     }
 
     pub fn metrics(f: *const Fonts, id: FontId, px: f32) Metrics {
-        const font = &f.list[id].?.font;
+        const font = &f.loaded(id).font;
         const s = px / @as(f32, @floatFromInt(font.units_per_em));
         return .{
             .ascent = @as(f32, @floatFromInt(font.ascender)) * s,
@@ -203,7 +315,7 @@ pub const Fonts = struct {
     }
 
     pub fn bitmap(f: *Fonts, g: Glyph, px: f32, subpx: u2) !zfont.atlas.Entry {
-        const face: zfont.text.Face = .{ .font = &f.list[g.font].?.font, .px = px };
+        const face: zfont.text.Face = .{ .font = &f.loaded(g.font).font, .px = px };
         return f.cache.glyph(g.font, face, g.gid, subpx);
     }
 
@@ -236,12 +348,12 @@ pub const Iterator = struct {
     pub fn next(it: *Iterator) ?Item {
         const at = it.utf8.i;
         const cp = it.utf8.next() orelse return null;
-        if (invisible(cp)) return .{ .cp = cp, .g = .{ .font = it.id, .gid = it.f.list[it.id].?.glyph[' '] }, .x = it.x, .at = at };
+        if (invisible(cp)) return .{ .cp = cp, .g = it.f.glyphFor(it.id, ' '), .x = it.x, .at = at };
         const g = it.f.glyphFor(it.id, cp);
         if (it.prev) |p| it.x += it.f.kerning(p.cp, p.g, cp, g, it.px);
         const x = it.x;
-        const l = it.f.list[g.font].?;
-        const adv = if (cp < table_len and g.font == it.id) l.advance[cp] else l.font.advance(g.gid);
+        const l = it.f.loaded(g.font);
+        const adv = if (cp < table_len and l.glyph[cp] == g.gid) l.advance[cp] else l.font.advance(g.gid);
         // A combining mark sits on the character before it and takes no room.
         const mark = zfont.text.cellWidth(cp) == 0 and cp >= 0x300;
         if (!mark) it.x += @as(f32, @floatFromInt(adv)) * it.px / @as(f32, @floatFromInt(l.font.units_per_em)) + it.spacing;

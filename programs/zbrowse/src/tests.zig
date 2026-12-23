@@ -80,6 +80,57 @@ test "golden pictures" {
     try harness.check(testing.allocator, &scenes, @import("goldens").manifest, options.update_goldens, "goldens");
 }
 
+// ---- a page's own fonts -----------------------------------------------------------------------------
+
+test "web fonts: the files a page needs, the nearest weight, and a stand-in until they come" {
+    const gpa = testing.allocator;
+    const fonts = try core.text.Fonts.init(gpa);
+    defer fonts.deinit();
+    const html =
+        \\<!doctype html><style>
+        \\@font-face{font-family:'Harbour Text';font-weight:100 900;src:local('x'),url(old.eot) format('embedded-opentype'),url(v.woff2) format('woff2-variations');unicode-range:U+0000-00FF}
+        \\@font-face{font-family:"Harbour Text";font-weight:100 900;src:url(greek.woff2) format('woff2');unicode-range:U+0370-03FF,U+1F??}
+        \\@font-face{font-family:Harbour Text;font-style:italic;font-weight:400;src:url(italic.woff)}
+        \\@font-face{font-family:Unused;src:url(unused.woff2)}
+        \\@font-face{font-family:Two;font-weight:400;src:url(two-400.woff2)} @font-face{font-family:Two;font-weight:700;src:url(two-700.woff2)}
+        \\body{font:16px harbour text,sans-serif}.two{font-family:Two;font-weight:600}
+        \\</style><p id=a>Hamburg</p><p id=b style="font-weight:700">Hamburg</p><p class=two>Hamburg</p>
+    ;
+    const p = try Page.init(gpa, fonts, "https://page.test/", html, null);
+    defer p.deinit();
+    const o: core.page.Options = .{ .width = 600, .height = 400 };
+    try p.layout(o);
+    const wants = p.takeWants();
+    try testing.expectEqual(@as(usize, 2), wants.len);
+    try testing.expectEqualStrings("https://page.test/v.woff2", wants[0].url);
+    // 600 takes the next heavier face, not the nearer lighter one.
+    try testing.expectEqualStrings("https://page.test/two-700.woff2", wants[1].url);
+    const fontAt = struct {
+        /// The font of the first text, and whether the page brought it.
+        fn own(q: *const Page) bool {
+            for (q.display.items) |*i| if (i.kind == .text) return core.text.isOwn(i.kind.text.font);
+            return false;
+        }
+    }.own;
+    try testing.expect(!fontAt(p));
+    const file = try std.Io.Dir.cwd().readFileAlloc(testing.io, "testdata/webfonts/inter-latin-wght-normal.woff2", gpa, .limited(1 << 20));
+    defer gpa.free(file);
+    try p.giveFont(wants[0].url, file);
+    try p.giveFont(wants[1].url, null);
+    try p.layout(o);
+    try testing.expectEqual(@as(usize, 0), p.takeWants().len);
+    var words: [2]f32 = undefined;
+    var n: usize = 0;
+    for (p.display.items) |*i| if (i.kind == .text and n < 2) {
+        words[n] = i.rect.w;
+        n += 1;
+    };
+    // The advances fontTools adds up for the word at 400 and 700, of 2048 to the em; kerning
+    // takes off a hair.
+    for (words, [2]f32{ 8958, 9282 }) |got, want| try testing.expectApproxEqAbs(want / 2048 * 16, got, 0.6);
+    try testing.expect(fontAt(p) and words[1] > words[0]);
+}
+
 // ---- damaged pages ---------------------------------------------------------------------------------
 
 const scraps = [_][]const u8{

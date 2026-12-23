@@ -24,6 +24,8 @@ pub const layer = @import("paint/layer.zig");
 pub const list = @import("paint/list.zig");
 pub const render = @import("paint/render.zig");
 pub const data_url = @import("data_url.zig");
+pub const webfont = @import("font/webfont.zig");
+pub const brotli = @import("font/brotli.zig");
 pub const svg = @import("svg.zig");
 pub const page = @import("page.zig");
 
@@ -53,6 +55,9 @@ test {
     _ = list;
     _ = render;
     _ = data_url;
+    _ = brotli;
+    _ = webfont;
+    _ = @import("font/tests.zig");
     _ = svg;
     _ = page;
     _ = unicode;

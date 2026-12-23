@@ -43,6 +43,7 @@ pub const limits = struct {
     pub const max_rules = 200_000;
     pub const max_nesting = 32;
     pub const max_imports = 32;
+    pub const max_faces = 512;
     pub const max_registered = 4096;
 };
 
@@ -65,7 +66,17 @@ pub const Rules = struct {
 
     pub const Registered = struct { initial: ?[]const u8 = null, inherits: bool = true };
 
-    pub const FontFace = struct { family: []const u8, url: ?[]const u8 };
+    pub const FontFace = struct {
+        /// In lower case.
+        family: []const u8 = "",
+        /// The first file of a kind that can be read; null for a face of installed fonts only.
+        url: ?[]const u8 = null,
+        /// It names files, but none that can be read.
+        unreadable: bool = false,
+        weight: [2]f32 = .{ 400, 400 },
+        italic: bool = false,
+        ranges: []const [2]u21 = &.{},
+    };
 
     pub fn init(arena: Allocator, gpa: Allocator, env: Env) Rules {
         return .{ .arena = arena, .gpa = gpa, .env = env };
@@ -380,19 +391,91 @@ const Parser = struct {
     }
 
     fn fontFace(p: *Parser, body: []const Token) Allocator.Error!void {
-        if (p.rules.font_faces.items.len >= 64) return;
-        var face: Rules.FontFace = .{ .family = "", .url = null };
-        for (body, 0..) |t, i| {
-            if (t.isIdent("font-family")) {
-                for (body[i + 1 ..]) |x| if (x.kind == .string or x.kind == .ident) {
-                    face.family = x.text;
-                    break;
+        if (p.rules.font_faces.items.len >= limits.max_faces) return;
+        const a = p.rules.arena;
+        var face: Rules.FontFace = .{};
+        var i: usize = 0;
+        while (i < body.len) {
+            const end = preludeEnd(body, i);
+            const colon = afterSpace(body, i + 1);
+            if (body[i].kind != .ident or colon >= end or body[colon].kind != .colon) {
+                i += 1;
+                continue;
+            }
+            const name = body[i].text;
+            const v = body[colon + 1 .. end];
+            i = end;
+            var r: Reader = .{ .toks = v };
+            if (eq(name, "font-family")) {
+                var words: std.ArrayList(u8) = .empty;
+                while (r.next()) |t| {
+                    if (t.kind != .string and t.kind != .ident) break;
+                    if (words.items.len > 0) try words.append(a, ' ');
+                    try words.appendSlice(a, t.text);
+                }
+                for (words.items) |*c| c.* = std.ascii.toLower(c.*);
+                face.family = words.items;
+            } else if (eq(name, "font-weight")) {
+                var n: usize = 0;
+                while (r.next()) |t| : (n += 1) {
+                    if (n == 2) break;
+                    const w: f32 = if (t.kind == .number) @floatCast(std.math.clamp(t.num, 1, 1000)) else if (t.isIdent("bold")) 700 else 400;
+                    if (n == 0) face.weight[0] = w;
+                    face.weight[1] = w;
+                }
+                if (face.weight[0] > face.weight[1]) std.mem.swap(f32, &face.weight[0], &face.weight[1]);
+            } else if (eq(name, "font-style")) {
+                if (r.next()) |t| face.italic = t.isIdent("italic") or t.isIdent("oblique");
+            } else if (eq(name, "unicode-range")) {
+                if (v.len > 0) face.ranges = try unicodeRanges(a, p.text[v[0].start..v[v.len - 1].end]);
+            } else if (eq(name, "src")) {
+                face.url = null;
+                face.unreadable = false;
+                while (r.untilComma()) |piece| if (face.url == null) {
+                    var one: Reader = .{ .toks = piece };
+                    const t = one.next() orelse continue;
+                    var url: []const u8 = t.text;
+                    if (t.isFunction("url")) {
+                        var in: Reader = .{ .toks = one.args() };
+                        const u = in.next() orelse continue;
+                        if (u.kind != .string) continue;
+                        url = u.text;
+                    } else if (t.kind != .url) continue;
+                    var good = true;
+                    while (one.next()) |k| if (k.isFunction("format")) {
+                        var in: Reader = .{ .toks = one.args() };
+                        const kind = in.next() orelse continue;
+                        good = false;
+                        inline for (.{ "woff2", "woff", "truetype", "opentype", "woff2-variations", "woff-variations", "truetype-variations" }) |g| good = good or eq(kind.text, g);
+                    };
+                    if (good) face.url = url else face.unreadable = true;
                 };
             }
-            if (face.url == null and t.kind == .url) face.url = t.text;
-            if (face.url == null and t.kind == .function and eq(t.text, "url") and i + 1 < body.len and body[i + 1].kind == .string) face.url = body[i + 1].text;
         }
-        try p.rules.font_faces.append(p.rules.arena, face);
+        if (face.family.len > 0) try p.rules.font_faces.append(a, face);
+    }
+
+    /// `U+0-FF, U+131, U+4??`.
+    fn unicodeRanges(a: Allocator, s: []const u8) Allocator.Error![]const [2]u21 {
+        var out: std.ArrayList([2]u21) = .empty;
+        var it = std.mem.tokenizeAny(u8, s, ", \t\r\n");
+        while (it.next()) |x| {
+            if (x.len < 3 or std.ascii.toLower(x[0]) != 'u' or x[1] != '+' or out.items.len >= 512) continue;
+            const body = x[2..];
+            if (body.len > 13) continue;
+            var lo: [13]u8 = undefined;
+            var hi: [13]u8 = undefined;
+            const dash = std.mem.indexOfScalar(u8, body, '-');
+            const first = body[0 .. dash orelse body.len];
+            const second = if (dash) |d| body[d + 1 ..] else first;
+            for (first, 0..) |c, i| lo[i] = if (c == '?') '0' else c;
+            for (second, 0..) |c, i| hi[i] = if (c == '?') 'f' else c;
+            const from = std.fmt.parseInt(u32, lo[0..first.len], 16) catch continue;
+            const to = std.fmt.parseInt(u32, hi[0..second.len], 16) catch continue;
+            if (from > to or from > 0x10ffff) continue;
+            try out.append(a, .{ @intCast(from), @intCast(@min(to, 0x10ffff)) });
+        }
+        return out.items;
     }
 
     fn import(p: *Parser, prelude: []const Token) Allocator.Error!void {
