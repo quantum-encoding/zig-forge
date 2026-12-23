@@ -28,7 +28,6 @@ const builtin = @import("builtin");
 
 extern "c" fn openpty(amaster: *c_int, aslave: *c_int, name: [*]u8, termp: ?*anyopaque, winp: ?*anyopaque) c_int;
 extern "c" fn close(fd: c_int) c_int;
-extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 extern "c" fn access(path: [*:0]const u8, mode: c_int) c_int;
 extern "c" fn pipe(fds: *[2]c_int) c_int;
 extern "c" fn fork() c_int;
@@ -39,6 +38,8 @@ extern "c" fn open(path: [*:0]const u8, flags: c_int) c_int;
 extern "c" fn waitpid(pid: c_int, status: *c_int, options: c_int) c_int;
 
 const gstty_candidates = [_][:0]const u8{
+    // On macOS this is the BSD tool.
+    if (builtin.os.tag == .linux) "/usr/bin/stty" else "/opt/homebrew/bin/gstty",
     "/opt/homebrew/bin/gstty",
     "/opt/homebrew/opt/coreutils/libexec/gnubin/stty",
     "/usr/local/bin/gstty",
@@ -53,11 +54,7 @@ fn findGstty() ?[:0]const u8 {
 }
 
 fn zsttyBin() ![:0]const u8 {
-    const v = getenv("ZSTTY_BIN") orelse {
-        std.debug.print("ZSTTY_BIN not set — build.zig must export it\n", .{});
-        return error.MissingBinary;
-    };
-    return std.mem.sliceTo(v, 0);
+    return std.heap.page_allocator.dupeSentinel(u8, @import("build_options").zstty_exe, 0);
 }
 
 const Pty = struct {

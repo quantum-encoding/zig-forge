@@ -37,6 +37,9 @@ DECIDE = {
     "zpinky": "Login records, as zwho.",
 }
 GAPS = {
+    "zfree": ["needs /proc"],
+    "zsys": ["memory, processor and load need /proc"],
+    "zstty": ["a number that is too large is an error; GNU 9.7 cuts it", "speeds outside the classic list are shown as 0 on Linux"],
     "zkill": ["kill -123 is refused: write -- before a process group; procps 4.0.4 reads only its first digit, so that means process -1 (deliberate)",
               "-l of an unknown signal fails, and -l 137 names the signal of an exit status, as shells do (deliberate)"],
     "zpgrep": ["needs /proc", "an empty item in a list such as -P 1, is an error (deliberate)"],
