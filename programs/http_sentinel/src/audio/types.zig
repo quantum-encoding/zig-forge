@@ -115,10 +115,26 @@ pub const AudioFormat = enum {
     }
 };
 
-/// TTS models
+/// When and by whom a model is shut down, and what to use after that.
+pub const Shutdown = struct {
+    /// Midnight UTC of the provider's shutdown date, in Unix seconds.
+    at: i64,
+    /// For the caller, naming the date and the alternative.
+    message: []const u8,
+
+    /// The message, if the model is gone at `now` (Unix seconds).
+    pub fn reached(self: ?Shutdown, now: i64) ?[]const u8 {
+        const s = self orelse return null;
+        return if (now >= s.at) s.message else null;
+    }
+};
+
+/// OpenAI's speech models. Deprecated, all three: OpenAI shuts them down on
+/// 2027-01-06 and names no successor on this endpoint, only the Realtime API.
+/// https://developers.openai.com/api/docs/deprecations
+///
+/// For new code use `GoogleTTSClient`.
 pub const TTSModel = enum {
-    // All three stop on 6 January 2027. OpenAI names no successor on this
-    // endpoint, only the Realtime API.
     gpt_4o_mini_tts, // Controllable with instructions
     tts_1, // Standard quality
     tts_1_hd, // High definition
@@ -138,6 +154,14 @@ pub const TTSModel = enum {
         return null;
     }
 
+    pub fn shutdown(self: TTSModel) ?Shutdown {
+        _ = self;
+        return .{
+            .at = 1_799_193_600,
+            .message = "OpenAI shut down tts-1, tts-1-hd and gpt-4o-mini-tts on 2027-01-06. Use Gemini speech (gemini-3.8-flash-tts).",
+        };
+    }
+
     /// Returns true if the model supports the instructions parameter
     pub fn supportsInstructions(self: TTSModel) bool {
         return self == .gpt_4o_mini_tts;
@@ -147,7 +171,8 @@ pub const TTSModel = enum {
 /// TTS request configuration
 pub const TTSRequest = struct {
     text: []const u8,
-    model: TTSModel = .gpt_4o_mini_tts,
+    /// No default: every model here is deprecated. See `TTSModel`.
+    model: TTSModel,
     voice: Voice = .coral,
     format: AudioFormat = .mp3,
     instructions: ?[]const u8 = null, // Only for gpt-4o-mini-tts
@@ -175,6 +200,9 @@ pub const TTSError = error{
     InvalidResponse,
     TextTooLong,
     UnsupportedVoice,
+    /// The provider has shut the model down; the client's
+    /// `http_client.last_sse_error_body` says what to use.
+    ModelRetired,
 };
 
 test "Voice fromString" {
@@ -224,6 +252,14 @@ pub const STTModel = enum {
         if (std.mem.eql(u8, s, "gpt-4o-mini-transcribe")) return .gpt_4o_mini_transcribe;
         if (std.mem.eql(u8, s, "gpt-4o-transcribe-diarize")) return .gpt_4o_transcribe_diarize;
         return null;
+    }
+
+    pub fn shutdown(self: STTModel) ?Shutdown {
+        if (self == .gpt_transcribe) return null;
+        return .{
+            .at = 1_803_600_000,
+            .message = "OpenAI shut down whisper-1 and the gpt-4o-transcribe models on 2027-02-26. Use gpt-transcribe.",
+        };
     }
 
     /// Returns true if the model supports timestamps
@@ -336,6 +372,8 @@ pub const STTError = error{
     InvalidResponse,
     FileTooLarge,
     UnsupportedFormat,
+    /// See `TTSError.ModelRetired`.
+    ModelRetired,
 };
 
 test "STTModel" {
@@ -505,12 +543,14 @@ pub const GoogleVoice = enum {
 
 /// Google TTS models
 pub const GoogleTTSModel = enum {
-    /// Studio quality. Unlike the 2.5 models it speaks everything in the
-    /// text, a leading "Say cheerfully:" included.
+    /// Studio quality. It reads the text out word for word: give directions
+    /// in `GoogleTTSRequest.style`, not in the text.
     gemini_3_8_flash_tts,
     /// The same for high volume.
     gemini_3_8_flash_lite_tts,
-    // These two stop on 30 January 2027.
+    // Deprecated: Google shuts these two down on 2027-01-30, together with
+    // gemini-3.1-flash-tts-preview, which this client never offered.
+    // https://ai.google.dev/gemini-api/docs/deprecations
     gemini_2_5_flash_tts,
     gemini_2_5_pro_tts,
 
@@ -521,6 +561,21 @@ pub const GoogleTTSModel = enum {
             .gemini_2_5_flash_tts => "gemini-2.5-flash-preview-tts",
             .gemini_2_5_pro_tts => "gemini-2.5-pro-preview-tts",
         };
+    }
+
+    pub fn shutdown(self: GoogleTTSModel) ?Shutdown {
+        return switch (self) {
+            .gemini_3_8_flash_tts, .gemini_3_8_flash_lite_tts => null,
+            .gemini_2_5_flash_tts, .gemini_2_5_pro_tts => .{
+                .at = 1_801_267_200,
+                .message = "Google shut down the Gemini 2.5 speech models on 2027-01-30. Use gemini-3.8-flash-tts or gemini-3.8-flash-lite-tts.",
+            },
+        };
+    }
+
+    /// Whether speaker and style travel beside the text instead of in it.
+    pub fn takesSpeechMetadata(self: GoogleTTSModel) bool {
+        return self == .gemini_3_8_flash_tts or self == .gemini_3_8_flash_lite_tts;
     }
 
     pub fn fromString(s: []const u8) ?GoogleTTSModel {
@@ -551,9 +606,12 @@ pub const SpeakerConfig = struct {
 /// Google TTS request configuration
 pub const GoogleTTSRequest = struct {
     text: []const u8,
-    model: GoogleTTSModel = .gemini_2_5_flash_tts,
+    model: GoogleTTSModel = .gemini_3_8_flash_tts,
     voice: GoogleVoice = .kore,
-    // Multi-speaker support (up to 2 speakers)
+    /// How to say it, such as "cheerful and friendly".
+    style: ?[]const u8 = null,
+    /// Up to 2 speakers. Each line of `text` then starts with one's name and
+    /// a colon, or carries on the line before.
     speakers: ?[]const SpeakerConfig = null,
 };
 
@@ -618,6 +676,8 @@ pub const GoogleTTSError = error{
     TextTooLong,
     UnsupportedVoice,
     Base64DecodeError,
+    /// See `TTSError.ModelRetired`.
+    ModelRetired,
 };
 
 test "GoogleVoice" {
@@ -641,4 +701,26 @@ test "GoogleTTSResponse.toWav N11: audio longer than a RIFF u32 size is refused,
     try std.testing.expectError(error.AudioTooLargeForWav, response.toWav(std.testing.allocator));
     const edge: GoogleTTSResponse = .{ .audio_data = huge[0 .. std.math.maxInt(u32) - 35], .allocator = std.testing.allocator };
     try std.testing.expectError(error.AudioTooLargeForWav, edge.toWav(std.testing.allocator));
+}
+
+test "shutdown dates: usable until midnight UTC of the published date, refused from then on" {
+    // OpenAI: tts-1, tts-1-hd, gpt-4o-mini-tts "Jan 6, 2027"; whisper-1 and
+    // gpt-4o-transcribe "Feb 26, 2027". Google: the 2.5 previews
+    // "January 30, 2027". Seconds from BSD `date -u -j -f %Y-%m-%d`.
+    for (std.enums.values(TTSModel)) |m| {
+        try std.testing.expectEqual(null, Shutdown.reached(m.shutdown(), 1_799_193_600 - 1));
+        try std.testing.expect(std.mem.indexOf(u8, Shutdown.reached(m.shutdown(), 1_799_193_600).?, m.toString()) != null);
+    }
+    for (std.enums.values(GoogleTTSModel)) |m| {
+        const old = !m.takesSpeechMetadata();
+        try std.testing.expectEqual(null, Shutdown.reached(m.shutdown(), 1_801_267_200 - 1));
+        try std.testing.expectEqual(old, Shutdown.reached(m.shutdown(), 1_801_267_200) != null);
+    }
+    for (std.enums.values(STTModel)) |m| {
+        try std.testing.expectEqual(null, Shutdown.reached(m.shutdown(), 1_803_600_000 - 1));
+        try std.testing.expectEqual(m != .gpt_transcribe, Shutdown.reached(m.shutdown(), 1_803_600_000) != null);
+    }
+    // No default is a model that will be shut down.
+    try std.testing.expectEqual(null, (GoogleTTSRequest{ .text = "" }).model.shutdown());
+    try std.testing.expectEqual(null, (STTRequest{ .audio_data = "" }).model.shutdown());
 }

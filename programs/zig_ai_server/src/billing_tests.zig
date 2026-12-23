@@ -251,3 +251,35 @@ test "the tables: rates in order, long rates above short ones, names once, repla
         }
     }
 }
+
+test "the model list gives a deprecated model's shutdown date, and only a deprecated one's" {
+    defer models.deinitModelParameters();
+    const text = try models.buildModelsJson(testing.allocator);
+    defer testing.allocator.free(text);
+    const body = try object(text);
+    defer body.deinit();
+    try testing.expectEqual(2.0, body.value.object.get("models").?.array.items[0].object.get("input_per_million").?.float);
+    const pricing = try models.buildPricingJson(testing.allocator);
+    defer testing.allocator.free(pricing);
+    const prices = try object(pricing);
+    defer prices.deinit();
+    try testing.expectEqual(2.0, prices.value.object.get("pricing").?.array.items[0].object.get("input_per_million").?.float);
+    var deprecated: usize = 0;
+    for (body.value.object.get("models").?.array.items) |entry| {
+        const id = entry.object.get("id").?.string;
+        const date = if (entry.object.get("deprecated_until")) |d| d.string else null;
+        if (date != null) deprecated += 1;
+        for ([_][]const u8{ "tts-1", "tts-1-hd", "gpt-4o-mini-tts" }) |voice| {
+            if (std.mem.eql(u8, id, voice)) {
+                try testing.expectEqualStrings("2027-01-06", date.?);
+                try testing.expect(entry.object.get("parameters") != null);
+            }
+        }
+        if (std.mem.eql(u8, id, "grok-tts") or std.mem.eql(u8, id, "claude-opus-5-6")) try testing.expectEqual(null, date);
+    }
+    try testing.expect(deprecated > 3);
+    // Google's older preview voice goes the same way.
+    const refused = try object(models.rejectionAt("gemini-3.1-flash-tts-preview", comptime models.dateMs("2027-01-30")).?.body);
+    defer refused.deinit();
+    try testing.expectEqualStrings("gemini-3.8-flash-tts", refused.value.object.get("replacement").?.string);
+}

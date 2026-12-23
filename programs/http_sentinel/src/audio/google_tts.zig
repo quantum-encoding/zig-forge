@@ -8,10 +8,11 @@
 //!
 //! Key differences from OpenAI TTS:
 //! - Uses generateContent API with AUDIO response modality
-//! - Output is base64-encoded PCM (24kHz, 16-bit LE, mono)
+//! - Output is base64-encoded: a WAV file from Gemini 3.8, PCM (24kHz, 16-bit
+//!   LE, mono) from 2.5. `GoogleTTSResponse.toWav` takes either.
 //! - 30 prebuilt voices with different styles
 //! - Supports multi-speaker TTS (up to 2 speakers)
-//! - Controllable via natural language prompts (style, accent, pace)
+//! - Controllable with a style (accent, pace, mood)
 
 const std = @import("std");
 const HttpClient = @import("../http_client.zig").HttpClient;
@@ -25,6 +26,8 @@ pub const GoogleTTSClient = struct {
     allocator: std.mem.Allocator,
     /// Models endpoint root; tests point it at a loopback server.
     base_url: []const u8 = GOOGLE_API_BASE,
+    /// Unix seconds, for tests; null reads the system clock.
+    clock: ?i64 = null,
 
     const GOOGLE_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
     const MAX_CONTEXT_TOKENS = 32000; // 32k token context window limit
@@ -41,8 +44,17 @@ pub const GoogleTTSClient = struct {
         self.http_client.deinit();
     }
 
-    /// Generate speech from text (single speaker)
+    /// Refuse a model its provider has shut down, before anything is sent.
+    fn refuseRetired(self: *GoogleTTSClient, model: types.GoogleTTSModel) types.GoogleTTSError!void {
+        const now = self.clock orelse std.Io.Timestamp.now(self.http_client.io(), .real).toSeconds();
+        const message = types.Shutdown.reached(model.shutdown(), now) orelse return;
+        self.http_client.captureError(message);
+        return types.GoogleTTSError.ModelRetired;
+    }
+
+    /// Generate speech from text
     pub fn speak(self: *GoogleTTSClient, request: types.GoogleTTSRequest) !types.GoogleTTSResponse {
+        try self.refuseRetired(request.model);
         const payload = if (request.speakers) |speakers|
             try self.buildMultiSpeakerPayload(request, speakers)
         else
@@ -57,7 +69,7 @@ pub const GoogleTTSClient = struct {
         };
     }
 
-    /// Generate speech with default settings (Kore voice, Flash model)
+    /// Generate speech with default settings (Kore voice, Gemini 3.8 Flash)
     pub fn speakSimple(self: *GoogleTTSClient, text: []const u8) !types.GoogleTTSResponse {
         return self.speak(.{ .text = text });
     }
@@ -87,22 +99,58 @@ pub const GoogleTTSClient = struct {
     // caller-supplied and must stay string values.
 
     const PrebuiltVoice = struct { prebuiltVoiceConfig: struct { voiceName: []const u8 } };
-    const Contents = [1]struct { parts: [1]struct { text: []const u8 } };
+    const SpeechMetadata = struct { speaker: ?[]const u8 = null, style: ?[]const u8 = null };
+    const Part = struct { text: []const u8, speechMetadata: ?SpeechMetadata = null };
 
-    fn contentsFor(text: []const u8) Contents {
-        return .{.{ .parts = .{.{ .text = text }} }};
+    /// The parts of the request (in `arena`). Gemini 3.8 reads the text out as
+    /// it stands, so the speaker's name and the style go beside it, one part a
+    /// turn. The 2.5 models take both in the text.
+    /// https://ai.google.dev/gemini-api/docs/speech-generation
+    fn partsFor(arena: std.mem.Allocator, request: types.GoogleTTSRequest) ![]const Part {
+        if (!request.model.takesSpeechMetadata()) {
+            const text = if (request.style) |style| try std.fmt.allocPrint(arena, "Say this in a {s} way: {s}", .{ style, request.text }) else request.text;
+            return arena.dupe(Part, &.{.{ .text = text }});
+        }
+        const speakers = request.speakers orelse
+            return arena.dupe(Part, &.{.{ .text = request.text, .speechMetadata = if (request.style) |style| .{ .style = style } else null }});
+
+        var parts: std.ArrayList(Part) = .empty;
+        var lines = std.mem.tokenizeAny(u8, request.text, "\r\n");
+        while (lines.next()) |raw| {
+            const line = std.mem.trim(u8, raw, " \t");
+            if (line.len == 0) continue;
+            const turn: ?Part = for (speakers) |speaker| {
+                if (line.len > speaker.name.len and line[speaker.name.len] == ':' and std.mem.startsWith(u8, line, speaker.name)) break .{
+                    .text = std.mem.trim(u8, line[speaker.name.len + 1 ..], " \t"),
+                    .speechMetadata = .{ .speaker = speaker.name, .style = request.style },
+                };
+            } else null;
+            if (turn) |t| {
+                try parts.append(arena, t);
+            } else {
+                // A line without a name belongs to whoever is speaking.
+                if (parts.items.len == 0) return types.GoogleTTSError.InvalidRequest;
+                const last = &parts.items[parts.items.len - 1];
+                last.text = try std.mem.concat(arena, u8, &.{ last.text, "\n", line });
+            }
+        }
+        if (parts.items.len == 0) return types.GoogleTTSError.InvalidRequest;
+        return parts.items;
     }
 
     fn buildSingleSpeakerPayload(self: *GoogleTTSClient, request: types.GoogleTTSRequest) ![]u8 {
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        const parts = try partsFor(arena.allocator(), request);
         return std.json.Stringify.valueAlloc(self.allocator, .{
-            .contents = contentsFor(request.text),
+            .contents = .{.{ .parts = parts }},
             .generationConfig = .{
                 .responseModalities = [_][]const u8{"AUDIO"},
                 .speechConfig = .{
                     .voiceConfig = PrebuiltVoice{ .prebuiltVoiceConfig = .{ .voiceName = request.voice.toString() } },
                 },
             },
-        }, .{});
+        }, .{ .emit_null_optional_fields = false });
     }
 
     fn buildMultiSpeakerPayload(
@@ -110,6 +158,9 @@ pub const GoogleTTSClient = struct {
         request: types.GoogleTTSRequest,
         speakers: []const types.SpeakerConfig,
     ) ![]u8 {
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        const parts = try partsFor(arena.allocator(), request);
         const SpeakerVoice = struct { speaker: []const u8, voiceConfig: PrebuiltVoice };
         const configs = try self.allocator.alloc(SpeakerVoice, speakers.len);
         defer self.allocator.free(configs);
@@ -120,14 +171,14 @@ pub const GoogleTTSClient = struct {
             };
         }
         return std.json.Stringify.valueAlloc(self.allocator, .{
-            .contents = contentsFor(request.text),
+            .contents = .{.{ .parts = parts }},
             .generationConfig = .{
                 .responseModalities = [_][]const u8{"AUDIO"},
                 .speechConfig = .{
                     .multiSpeakerVoiceConfig = .{ .speakerVoiceConfigs = configs },
                 },
             },
-        }, .{});
+        }, .{ .emit_null_optional_fields = false });
     }
 
     fn makeRequest(self: *GoogleTTSClient, model: types.GoogleTTSModel, payload: []const u8) ![]u8 {
@@ -209,18 +260,9 @@ pub const GoogleTTSClient = struct {
     // Helper configurations
     // ============================================================
 
-    /// Default TTS request (Kore voice, Flash model)
+    /// Default TTS request (Kore voice, Gemini 3.8 Flash)
     pub fn defaultRequest(text: []const u8) types.GoogleTTSRequest {
         return .{ .text = text };
-    }
-
-    /// Pro quality TTS request
-    pub fn proRequest(text: []const u8, voice: types.GoogleVoice) types.GoogleTTSRequest {
-        return .{
-            .text = text,
-            .voice = voice,
-            .model = .gemini_2_5_pro_tts,
-        };
     }
 
     /// Create a conversation between two speakers
@@ -255,7 +297,7 @@ test "GoogleTTSRequest defaults" {
     const req = GoogleTTSClient.defaultRequest("Hello");
     try std.testing.expectEqualStrings("Hello", req.text);
     try std.testing.expectEqual(types.GoogleVoice.kore, req.voice);
-    try std.testing.expectEqual(types.GoogleTTSModel.gemini_2_5_flash_tts, req.model);
+    try std.testing.expectEqual(types.GoogleTTSModel.gemini_3_8_flash_tts, req.model);
 }
 
 test "GoogleTTS H5: a speaker name cannot inject JSON into the request" {
@@ -270,7 +312,7 @@ test "GoogleTTS H5: a speaker name cannot inject JSON into the request" {
         .{ .name = hostile, .voice = .kore },
         .{ .name = "Jane", .voice = .puck },
     };
-    const payload = try client.buildMultiSpeakerPayload(.{ .text = "Joe: hi\nJane: \"hey\"" }, &speakers);
+    const payload = try client.buildMultiSpeakerPayload(.{ .text = "Joe: hi\nJane: \"hey\"", .model = .gemini_2_5_flash_tts, .speakers = &speakers }, &speakers);
     defer allocator.free(payload);
 
     const parsed = try std.json.parseFromSlice(std.json.Value, allocator, payload, .{});
@@ -316,7 +358,44 @@ test "GoogleTTS H1: API key travels in x-goog-api-key, never the URL" {
     try server.join();
 
     try std.testing.expectEqualStrings("RIFF", response.audio_data);
-    try std.testing.expectEqualStrings("/v1beta/models/gemini-2.5-flash-preview-tts:generateContent", server.target());
+    try std.testing.expectEqualStrings("/v1beta/models/gemini-3.8-flash-tts:generateContent", server.target());
     try std.testing.expect(std.mem.indexOf(u8, server.target(), "key=") == null);
     try std.testing.expectEqualStrings("AIza-test-key", server.header("x-goog-api-key").?);
+}
+
+test "Gemini 3.8 speech: style and speaker go in speechMetadata, never into the spoken text" {
+    const allocator = std.testing.allocator;
+    var client = try GoogleTTSClient.init(allocator, "AIza-test");
+    defer client.deinit();
+
+    // The two REST examples of https://ai.google.dev/gemini-api/docs/speech-generation
+    const single = try client.buildSingleSpeakerPayload(.{ .text = "Have a wonderful day!", .style = "cheerful and friendly" });
+    defer allocator.free(single);
+    try std.testing.expect(std.mem.indexOf(u8, single,
+        \\"parts":[{"text":"Have a wonderful day!","speechMetadata":{"style":"cheerful and friendly"}}]
+    ) != null);
+
+    const speakers = [_]types.SpeakerConfig{ .{ .name = "Joe", .voice = .puck }, .{ .name = "Jane", .voice = .kore } };
+    const talk = try client.buildMultiSpeakerPayload(.{
+        .text = "Joe: How's it going today Jane?\n\nJane: Not too bad, how about you?\nReady: to test?",
+        .speakers = &speakers,
+    }, &speakers);
+    defer allocator.free(talk);
+    try std.testing.expect(std.mem.indexOf(u8, talk,
+        \\"parts":[{"text":"How's it going today Jane?","speechMetadata":{"speaker":"Joe"}},{"text":"Not too bad, how about you?\nReady: to test?","speechMetadata":{"speaker":"Jane"}}]
+    ) != null);
+    for ([_][]const u8{ "Who is this?", "", "Bob: hi" }) |text| {
+        try std.testing.expectError(error.InvalidRequest, client.buildMultiSpeakerPayload(.{ .text = text, .speakers = &speakers }, &speakers));
+    }
+}
+
+test "Gemini 2.5 speech after the shutdown: ModelRetired with the reason; 3.8 goes on" {
+    var client = try GoogleTTSClient.init(std.testing.allocator, "AIza-test");
+    defer client.deinit();
+    client.clock = 1_801_267_200; // 2027-01-30
+    for ([_]types.GoogleTTSModel{ .gemini_2_5_flash_tts, .gemini_2_5_pro_tts }) |model| {
+        try std.testing.expectError(error.ModelRetired, client.speak(.{ .text = "hi", .model = model }));
+    }
+    try std.testing.expect(std.mem.indexOf(u8, client.http_client.last_sse_error_body.?, "gemini-3.8-flash-tts") != null);
+    try client.refuseRetired(.gemini_3_8_flash_tts);
 }

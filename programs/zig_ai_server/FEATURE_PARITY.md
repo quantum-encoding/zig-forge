@@ -44,7 +44,7 @@ built and the blockers that were resolved; all are now implemented.)
 | `POST /qai/v1/embeddings` | OpenAI `text-embedding-3-*`, `ada-002` | `embeddings.zig` ⬅ new |
 | `POST /qai/v1/images/generate` | OpenAI gpt-image-* | `images.zig` |
 | `POST /qai/v1/vision/{analyze,describe,detect,ocr,quality}` | OpenAI vision (multimodal) | `vision.zig` ⬅ new |
-| `POST /qai/v1/audio/tts` | OpenAI `/v1/audio/speech` | `audio.zig` ⬅ new |
+| `POST /qai/v1/audio/tts` | xAI `/v1/tts`; OpenAI `/v1/audio/speech` until 2027-01-06 | `audio.zig` ⬅ new |
 | `POST /qai/v1/audio/stt` | OpenAI `/v1/audio/transcriptions` (multipart) | `audio.zig` ⬅ new |
 | `POST /qai/v1/audio/sound-effects`, `/audio/music` | ElevenLabs sound-generation / music | `audio.zig` ⬅ new |
 | `POST /qai/v1/credits/purchase` | Stripe Checkout Session (inline price_data) | `stripe.zig` ⬅ new |

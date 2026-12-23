@@ -486,5 +486,86 @@
     "find": "            return allocator.dupe(u8, self.audio_data);\n",
     "replace": "            {}\n",
     "expect": "Gemini speech: a WAV file"
+  },
+  {
+    "id": "TTS-openai-clock",
+    "finding": "speech",
+    "step": "unit",
+    "file": "src/audio/openai_tts.zig",
+    "find": "        try self.refuseRetired(request.model);\n",
+    "replace": "",
+    "expect": "OpenAI speech after the shutdown"
+  },
+  {
+    "id": "TTS-google-clock",
+    "finding": "speech",
+    "step": "unit",
+    "file": "src/audio/google_tts.zig",
+    "find": "        try self.refuseRetired(request.model);\n",
+    "replace": "",
+    "expect": "Gemini 2.5 speech after the shutdown"
+  },
+  {
+    "id": "STT-transcribe-clock",
+    "finding": "speech",
+    "step": "unit",
+    "file": "src/audio/openai_stt.zig",
+    "find": "        try self.refuseRetired(request.model);\n",
+    "replace": "        if (request.model == .gpt_transcribe) try self.refuseRetired(request.model);\n",
+    "expect": "OpenAI transcription after the shutdown"
+  },
+  {
+    "id": "STT-translate-clock",
+    "finding": "speech",
+    "step": "unit",
+    "file": "src/audio/openai_stt.zig",
+    "find": "        try self.refuseRetired(.whisper_1);\n",
+    "replace": "",
+    "expect": "OpenAI transcription after the shutdown"
+  },
+  {
+    "id": "TTS-no-reason",
+    "finding": "speech",
+    "step": "unit",
+    "file": "src/audio/openai_tts.zig",
+    "find": "        self.http_client.captureError(message);\n",
+    "replace": "        if (message.len == 0) self.http_client.captureError(message);\n",
+    "expect": "OpenAI speech after the shutdown"
+  },
+  {
+    "id": "TTS-early",
+    "finding": "speech",
+    "step": "unit",
+    "file": "src/audio/types.zig",
+    "find": "return if (now >= s.at) s.message else null;",
+    "replace": "return if (now >= s.at - 1) s.message else null;",
+    "expect": "shutdown dates: usable until"
+  },
+  {
+    "id": "TTS-default-old",
+    "finding": "speech",
+    "step": "unit",
+    "file": "src/audio/types.zig",
+    "find": "model: GoogleTTSModel = .gemini_3_8_flash_tts,",
+    "replace": "model: GoogleTTSModel = .gemini_2_5_flash_tts,",
+    "expect": "shutdown dates: usable until"
+  },
+  {
+    "id": "TTS-style-spoken",
+    "finding": "speech",
+    "step": "unit",
+    "file": "src/audio/google_tts.zig",
+    "find": "        if (!request.model.takesSpeechMetadata()) {",
+    "replace": "        if (!request.model.takesSpeechMetadata() or request.style != null) {",
+    "expect": "Gemini 3.8 speech: style and speaker"
+  },
+  {
+    "id": "TTS-speaker-spoken",
+    "finding": "speech",
+    "step": "unit",
+    "file": "src/audio/google_tts.zig",
+    "find": "std.mem.trim(u8, line[speaker.name.len + 1 ..], \" \\t\")",
+    "replace": "std.mem.trim(u8, line, \" \\t\")",
+    "expect": "Gemini 3.8 speech: style and speaker"
   }
 ]

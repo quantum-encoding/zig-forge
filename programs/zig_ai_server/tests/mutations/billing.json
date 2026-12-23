@@ -304,5 +304,23 @@
     "find": ".orEstimate(0, text.len)",
     "replace": "",
     "expect": "vision cost: cached input"
+  },
+  {
+    "id": "LIST-invalid-json",
+    "finding": "models",
+    "step": "test",
+    "file": "src/models.zig",
+    "find": "const frac_part = dollars_scaled_4dp % 10_000;",
+    "replace": "const frac_part: i64 = @intCast(dollars_scaled_4dp % 10_000);",
+    "expect": "the model list gives a deprecated model's"
+  },
+  {
+    "id": "LIST-no-date",
+    "finding": "models",
+    "step": "test",
+    "file": "src/models.zig",
+    "find": "            try buf.appendSlice(allocator, r.date);\n",
+    "replace": "",
+    "expect": "the model list gives a deprecated model's"
   }
 ]

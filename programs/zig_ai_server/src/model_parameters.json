@@ -616,7 +616,7 @@
     }
   ],
 
-  "openai-tts-1": [
+  "tts-1": [
     {
       "id": "voice",
       "label": "Voice",
@@ -642,7 +642,7 @@
     }
   ],
 
-  "openai-tts-1-hd": [
+  "tts-1-hd": [
     {
       "id": "voice",
       "label": "Voice",

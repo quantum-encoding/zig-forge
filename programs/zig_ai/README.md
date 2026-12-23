@@ -643,7 +643,7 @@ Agent configs are stored in `~/.config/zig_ai/agents/` as JSON files:
 ```bash
 # OpenAI TTS
 zig-ai tts-openai "Hello, this is a test" -o speech.mp3
-zig-ai tts-openai "Welcome!" --voice nova --model gpt-4o-mini-tts
+zig-ai tts-google "Welcome!" --voice puck --style "warm and friendly"
 
 # Google Gemini TTS
 zig-ai tts-google "Hello from Gemini" -o speech.wav

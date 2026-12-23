@@ -1,10 +1,11 @@
 // Copyright (c) 2025 QUANTUM ENCODING LTD
 // Licensed under the MIT License.
 
-//! OpenAI Text-to-Speech client
-//! Supports gpt-4o-mini-tts, tts-1, and tts-1-hd models
+//! OpenAI Text-to-Speech client. Deprecated: OpenAI shuts down all of its
+//! models (gpt-4o-mini-tts, tts-1, tts-1-hd) on 2027-01-06; from then on
+//! `speak` returns `error.ModelRetired`. See google_tts.zig.
 //!
-//! API Documentation: https://platform.openai.com/docs/guides/text-to-speech
+//! https://developers.openai.com/api/docs/deprecations
 
 const std = @import("std");
 const HttpClient = @import("../http_client.zig").HttpClient;
@@ -14,6 +15,8 @@ pub const OpenAITTSClient = struct {
     http_client: HttpClient,
     api_key: []const u8,
     allocator: std.mem.Allocator,
+    /// Unix seconds, for tests; null reads the system clock.
+    clock: ?i64 = null,
 
     const OPENAI_API_BASE = "https://api.openai.com/v1";
     const MAX_TEXT_LENGTH = 4096; // OpenAI limit
@@ -30,8 +33,17 @@ pub const OpenAITTSClient = struct {
         self.http_client.deinit();
     }
 
+    /// Refuse a model its provider has shut down, before anything is sent.
+    fn refuseRetired(self: *OpenAITTSClient, model: types.TTSModel) types.TTSError!void {
+        const now = self.clock orelse std.Io.Timestamp.now(self.http_client.io(), .real).toSeconds();
+        const message = types.Shutdown.reached(model.shutdown(), now) orelse return;
+        self.http_client.captureError(message);
+        return types.TTSError.ModelRetired;
+    }
+
     /// Generate speech from text
     pub fn speak(self: *OpenAITTSClient, request: types.TTSRequest) !types.TTSResponse {
+        try self.refuseRetired(request.model);
         if (request.text.len > MAX_TEXT_LENGTH) {
             return types.TTSError.TextTooLong;
         }
@@ -46,35 +58,6 @@ pub const OpenAITTSClient = struct {
             .format = request.format,
             .allocator = self.allocator,
         };
-    }
-
-    /// Generate speech with default settings (coral voice, mp3 format)
-    pub fn speakSimple(self: *OpenAITTSClient, text: []const u8) !types.TTSResponse {
-        return self.speak(.{ .text = text });
-    }
-
-    /// Generate speech with a specific voice
-    pub fn speakWithVoice(
-        self: *OpenAITTSClient,
-        text: []const u8,
-        voice: types.Voice,
-    ) !types.TTSResponse {
-        return self.speak(.{ .text = text, .voice = voice });
-    }
-
-    /// Generate speech with instructions (gpt-4o-mini-tts only)
-    pub fn speakWithInstructions(
-        self: *OpenAITTSClient,
-        text: []const u8,
-        voice: types.Voice,
-        instructions: []const u8,
-    ) !types.TTSResponse {
-        return self.speak(.{
-            .text = text,
-            .voice = voice,
-            .model = .gpt_4o_mini_tts,
-            .instructions = instructions,
-        });
     }
 
     /// The /audio/speech body, through std.json.Stringify: `input` and
@@ -132,34 +115,6 @@ pub const OpenAITTSClient = struct {
             else => types.TTSError.ServerError,
         };
     }
-
-    // ============================================================
-    // Helper configurations
-    // ============================================================
-
-    /// Default TTS request (coral voice, mp3, gpt-4o-mini-tts)
-    pub fn defaultRequest(text: []const u8) types.TTSRequest {
-        return .{ .text = text };
-    }
-
-    /// High quality TTS request (tts-1-hd model)
-    pub fn hdRequest(text: []const u8, voice: types.Voice) types.TTSRequest {
-        return .{
-            .text = text,
-            .voice = voice,
-            .model = .tts_1_hd,
-        };
-    }
-
-    /// Low latency TTS request (tts-1 model, wav format)
-    pub fn lowLatencyRequest(text: []const u8, voice: types.Voice) types.TTSRequest {
-        return .{
-            .text = text,
-            .voice = voice,
-            .model = .tts_1,
-            .format = .wav,
-        };
-    }
 };
 
 test "OpenAITTSClient initialization" {
@@ -171,12 +126,15 @@ test "OpenAITTSClient initialization" {
     try std.testing.expectEqualStrings("test-key", client.api_key);
 }
 
-test "TTSRequest defaults" {
-    const req = OpenAITTSClient.defaultRequest("Hello");
-    try std.testing.expectEqualStrings("Hello", req.text);
-    try std.testing.expectEqual(types.Voice.coral, req.voice);
-    try std.testing.expectEqual(types.TTSModel.gpt_4o_mini_tts, req.model);
-    try std.testing.expectEqual(types.AudioFormat.mp3, req.format);
+test "OpenAI speech after the shutdown: ModelRetired with the reason, and no request" {
+    var client = try OpenAITTSClient.init(std.testing.allocator, "sk-test");
+    defer client.deinit();
+    client.clock = 1_799_193_600; // 2027-01-06
+    for (std.enums.values(types.TTSModel)) |model| {
+        try std.testing.expectError(error.ModelRetired, client.speak(.{ .text = "hi", .model = model }));
+        try std.testing.expect(std.mem.indexOf(u8, client.http_client.last_sse_error_body.?, "gemini-3.8-flash-tts") != null);
+        client.http_client.clearCapturedError();
+    }
 }
 
 test "OpenAITTS H5: instructions with control characters stay one valid JSON string" {

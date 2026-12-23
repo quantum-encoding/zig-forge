@@ -47,6 +47,7 @@ pub const GoogleTTSConfig = struct {
     text: ?[]const u8 = null,
     voice: http_sentinel.audio.GoogleVoice = .kore,
     model: http_sentinel.audio.GoogleTTSModel = .gemini_3_8_flash_tts,
+    style: ?[]const u8 = null,
     output: ?[]const u8 = null,
     // Multi-speaker mode
     speaker2_name: ?[]const u8 = null,
@@ -102,15 +103,11 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !bool {
     return false;
 }
 
-/// tts-1, tts-1-hd and gpt-4o-mini-tts stop on 2027-01-06.
-/// https://developers.openai.com/api/docs/deprecations
-fn openaiSpeechRetired(unix_seconds: i64) bool {
-    return unix_seconds >= 1_799_193_600;
-}
-
-test "OpenAI speech is refused from 2027-01-06 00:00 UTC" {
-    try std.testing.expect(!openaiSpeechRetired(1_799_193_600 - 1));
-    try std.testing.expect(openaiSpeechRetired(1_799_193_600));
+/// Say why a request failed. The library keeps the reason for a model that its
+/// provider has shut down, and the provider's own words otherwise.
+fn printFailure(client: anytype, err: anyerror) void {
+    std.debug.print("\x1b[31m✗\x1b[0m Failed: {s}\n", .{@errorName(err)});
+    if (client.http_client.last_sse_error_body) |reason| std.debug.print("  {s}\n", .{reason});
 }
 
 fn runTTSOpenAI(allocator: std.mem.Allocator, args: []const []const u8) !void {
@@ -204,11 +201,7 @@ fn runTTSOpenAI(allocator: std.mem.Allocator, args: []const []const u8) !void {
         return error.MissingText;
     };
 
-    var clock: std.c.timespec = undefined;
-    if (std.c.clock_gettime(.REALTIME, &clock) == 0 and openaiSpeechRetired(clock.sec)) {
-        std.debug.print("OpenAI shut down its text-to-speech models on 2027-01-06. Use: zig-ai tts-google \"your text\"\n", .{});
-        return error.ModelRetired;
-    }
+    std.debug.print("Note: OpenAI shuts these speech models down on 2027-01-06. Use: zig-ai tts-google\n", .{});
 
     // Check API key
     const api_key_ptr = std.c.getenv("OPENAI_API_KEY") orelse {
@@ -240,7 +233,7 @@ fn runTTSOpenAI(allocator: std.mem.Allocator, args: []const []const u8) !void {
         .instructions = config.instructions,
         .speed = config.speed,
     }) catch |err| {
-        std.debug.print("\x1b[31m✗\x1b[0m Generation failed: {any}\n", .{err});
+        printFailure(&client, err);
         return err;
     };
     defer response.deinit();
@@ -365,6 +358,13 @@ fn runTTSGoogle(allocator: std.mem.Allocator, args: []const []const u8) !void {
                 std.debug.print("Valid models: gemini-3.8-flash-tts, gemini-3.8-flash-lite-tts, or until 2027-01-30 flash, pro (Gemini 2.5)\n", .{});
                 return error.InvalidModel;
             };
+        } else if (std.mem.eql(u8, arg, "--style") or std.mem.eql(u8, arg, "-s")) {
+            i += 1;
+            if (i >= args.len) {
+                std.debug.print("Error: --style requires a value\n", .{});
+                return error.MissingArgument;
+            }
+            config.style = args[i];
         } else if (std.mem.eql(u8, arg, "--output") or std.mem.eql(u8, arg, "-o")) {
             i += 1;
             if (i >= args.len) {
@@ -425,8 +425,9 @@ fn runTTSGoogle(allocator: std.mem.Allocator, args: []const []const u8) !void {
         .text = text,
         .voice = config.voice,
         .model = config.model,
+        .style = config.style,
     }) catch |err| {
-        std.debug.print("\x1b[31m✗\x1b[0m Generation failed: {any}\n", .{err});
+        printFailure(&client, err);
         return err;
     };
     defer response.deinit();
@@ -473,27 +474,25 @@ pub fn printTTSGoogleHelp() void {
         \\  -m, --model <model>         TTS model (default: gemini-3.8-flash-tts)
         \\                              Also: gemini-3.8-flash-lite-tts, and until
         \\                              2027-01-30 flash and pro (Gemini 2.5)
+        \\  -s, --style <text>          How to say it, such as "cheerful and friendly"
         \\  -o, --output <path>         Output file path (default: speech.wav)
         \\  --voices                    List all available voices with descriptions
         \\  -h, --help                  Show this help
         \\
         \\FEATURES:
         \\  - 30 unique voices with different styles
-        \\  - Gemini 2.5 models take style directions in the text
+        \\  - Style set with --style
         \\  - Output format: WAV (24kHz, 16-bit, mono)
         \\
         \\STYLE CONTROL:
-        \\  Only with -m flash or -m pro. Gemini 3.8 speaks everything in the text,
-        \\  a leading "Say cheerfully:" included:
-        \\  "Say cheerfully: Have a wonderful day!"
-        \\  "In a whisper: The secret is safe with me."
-        \\  "Speak slowly and calmly: Take a deep breath."
+        \\  The text is read out as it stands, so give directions with --style.
+        \\  Short events go in the text: <laugh>, <sigh>, <short pause>.
         \\
         \\EXAMPLES:
         \\  zig-ai tts-google "Hello world"
         \\  zig-ai tts-google "Welcome to our app" -v puck -o welcome.wav
-        \\  zig-ai tts-google "Say excitedly: This is amazing!" -v fenrir -m flash
-        \\  zig-ai tts-google "Speak with a British accent: Good morning" -v charon -m flash
+        \\  zig-ai tts-google "This is amazing!" -v fenrir -s excited
+        \\  zig-ai tts-google "Good morning" -v charon -s "British accent"
         \\
         \\PRICING (estimate):
         \\  Flash: ~$0.002/1K characters

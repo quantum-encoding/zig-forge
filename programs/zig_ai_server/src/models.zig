@@ -453,6 +453,13 @@ pub fn buildModelsJson(allocator: std.mem.Allocator) ![]u8 {
             try buf.appendSlice(allocator, params_json);
         }
 
+        // A deprecated model carries its provider's shutdown date.
+        for (retired_models) |r| if (std.mem.eql(u8, r.id, m.api_model_id)) {
+            try buf.appendSlice(allocator, ",\"deprecated_until\":\"");
+            try buf.appendSlice(allocator, r.date);
+            try buf.append(allocator, '"');
+        };
+
         try buf.append(allocator, '}');
     }
 
@@ -460,7 +467,7 @@ pub fn buildModelsJson(allocator: std.mem.Allocator) ![]u8 {
     return buf.toOwnedSlice(allocator);
 }
 
-fn buildPricingJson(allocator: std.mem.Allocator) ![]u8 {
+pub fn buildPricingJson(allocator: std.mem.Allocator) ![]u8 {
     var buf: std.ArrayListUnmanaged(u8) = .empty;
     errdefer buf.deinit(allocator);
 
@@ -501,9 +508,11 @@ fn formatTicksDecimal4dp(buf: []u8, ticks: i64) []const u8 {
     // 10^10 ticks per USD; we want 4 fractional digits, so collapse the
     // trailing 10^(10-4) = 10^6 ticks via @divTrunc, then split into the
     // integer dollar part and the 4-digit fractional part.
-    const dollars_scaled_4dp = @divTrunc(ticks, 1_000_000);
-    const integer_part = @divTrunc(dollars_scaled_4dp, 10_000);
-    const frac_part = @mod(dollars_scaled_4dp, 10_000);
+    // Unsigned: a padded signed integer is printed with a plus sign, which is
+    // not a JSON number. Prices are never negative.
+    const dollars_scaled_4dp: u64 = @intCast(@max(0, @divTrunc(ticks, 1_000_000)));
+    const integer_part = dollars_scaled_4dp / 10_000;
+    const frac_part = dollars_scaled_4dp % 10_000;
     return std.fmt.bufPrint(buf, "{d}.{d:0>4}", .{ integer_part, frac_part }) catch buf[0..0];
 }
 
@@ -539,6 +548,8 @@ pub fn ratesFor(m: Model, prompt_tokens: u32, at_ms: ?i64) Rates {
 /// A name its provider refuses from `stopped_ms` on.
 const Retired = struct {
     id: []const u8,
+    /// YYYY-MM-DD, as the provider gives it.
+    date: []const u8,
     stopped_ms: i64,
     message: []const u8,
     /// The 400 response, ready to send.
@@ -563,6 +574,7 @@ fn parseRetired() []const Retired {
             const message = id ++ " was retired by its provider on " ++ date ++ "." ++ advice;
             out = out ++ &[_]Retired{.{
                 .id = id,
+                .date = date,
                 .stopped_ms = dateMs(date),
                 .message = message,
                 .body = "{\"error\":\"model_retired\",\"message\":\"" ++ message ++ "\",\"replacement\":" ++ (if (replacement.len > 0) "\"" ++ replacement ++ "\"" else "null") ++ "}",

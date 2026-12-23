@@ -166,13 +166,13 @@ Config controls: BPM, temperature, guidance, density, brightness, mute bass/drum
 
 ## 6. Audio / TTS / STT
 
-**OpenAI TTS:** 13 voices (alloy, ash, ballad, coral, echo, fable, nova, onyx, sage, shimmer, verse, marin, cedar), models tts-1/tts-1-hd/gpt-4o-mini-tts, formats mp3/opus/aac/flac/wav/pcm.
+**OpenAI TTS (shut down by OpenAI on 2027-01-06; use Google TTS):** 13 voices (alloy, ash, ballad, coral, echo, fable, nova, onyx, sage, shimmer, verse, marin, cedar), models tts-1/tts-1-hd/gpt-4o-mini-tts, formats mp3/opus/aac/flac/wav/pcm.
 
-**Google TTS:** gemini-2.5-flash-tts, multi-speaker mode.
+**Google TTS:** gemini-3.8-flash-tts (default), gemini-3.8-flash-lite-tts, multi-speaker mode.
 
 **OpenAI STT:** gpt-4o-mini-transcribe, Whisper-1 for translation. Formats: text, json, verbose_json, srt, vtt.
 
-CLI: `zig-ai tts-openai "Hello" -v coral -m tts-1-hd -o hello.mp3`
+CLI: `zig-ai tts-google "Hello" -v puck -s cheerful -o hello.wav`
 CLI: `zig-ai stt-openai recording.mp3 --language en --format json`
 
 ---

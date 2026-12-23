@@ -709,9 +709,9 @@ pub const CTTSProvider = enum(i32) {
 pub const CTTSRequest = extern struct {
     text: CString,
     voice: CString, // "coral", "alloy", etc. (OpenAI) or "kore", "puck" etc. (Google)
-    model: CString, // "gpt-4o-mini-tts", "tts-1", "tts-1-hd" (OpenAI) or "flash", "pro" (Google)
+    model: CString, // Google: "gemini-3.8-flash-tts" (default), "gemini-3.8-flash-lite-tts". OpenAI, until 2027-01-06: "gpt-4o-mini-tts", "tts-1", "tts-1-hd"
     format: CString, // "mp3", "opus", "aac", "flac", "wav", "pcm" (OpenAI only; Google = WAV)
-    instructions: CString, // Speaking style instructions (gpt-4o-mini-tts only)
+    instructions: CString, // Speaking style (Google, and gpt-4o-mini-tts)
     speed: f32, // 0.25-4.0 (OpenAI only, 0 = default 1.0)
     api_key: CString, // Empty = read from env var
 };

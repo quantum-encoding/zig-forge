@@ -4,9 +4,9 @@
 //! Audio module - Text-to-Speech and Speech-to-Text functionality
 //!
 //! Supported providers:
-//! - OpenAI TTS (gpt-4o-mini-tts, tts-1, tts-1-hd)
-//! - OpenAI STT (whisper-1, gpt-4o-transcribe, gpt-4o-mini-transcribe)
-//! - Google Cloud TTS/STT (coming soon)
+//! - Google TTS (Gemini 3.8 Flash and Flash-Lite)
+//! - OpenAI STT (gpt-transcribe; the older models until 2027-02-26)
+//! - OpenAI TTS (deprecated, until 2027-01-06)
 
 pub const types = @import("types.zig");
 pub const openai_tts = @import("openai_tts.zig");

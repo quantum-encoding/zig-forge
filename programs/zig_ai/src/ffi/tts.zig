@@ -46,9 +46,10 @@ export fn zig_ai_tts_openai(
     else
         .coral;
 
-    // Parse model (default: gpt-4o-mini-tts)
+    // Every OpenAI speech model is shut down on 2027-01-06. From then on
+    // `speak` refuses, and the error message says to use zig_ai_tts_google.
     const model = if (request.model.len > 0)
-        http_sentinel.audio.TTSModel.fromString(request.model.toSlice()) orelse .gpt_4o_mini_tts
+        http_sentinel.audio.TTSModel.fromString(request.model.toSlice()) orelse return refuseModel(response_out)
     else
         .gpt_4o_mini_tts;
 
@@ -83,7 +84,7 @@ export fn zig_ai_tts_openai(
     }) catch |err| {
         response_out.success = false;
         response_out.error_code = mapError(err);
-        response_out.error_message = makeErrorString(@errorName(err));
+        response_out.error_message = makeErrorString(client.http_client.last_sse_error_body orelse @errorName(err));
         return;
     };
     defer result.deinit();
@@ -137,9 +138,8 @@ export fn zig_ai_tts_google(
     else
         .kore;
 
-    // Parse model (default: flash)
     const model = if (request.model.len > 0)
-        http_sentinel.audio.GoogleTTSModel.fromString(request.model.toSlice()) orelse .gemini_3_8_flash_tts
+        http_sentinel.audio.GoogleTTSModel.fromString(request.model.toSlice()) orelse return refuseModel(response_out)
     else
         .gemini_3_8_flash_tts;
 
@@ -156,10 +156,11 @@ export fn zig_ai_tts_google(
         .text = text,
         .voice = voice_val,
         .model = model,
+        .style = if (request.instructions.len > 0) request.instructions.toSlice() else null,
     }) catch |err| {
         response_out.success = false;
         response_out.error_code = mapError(err);
-        response_out.error_message = makeErrorString(@errorName(err));
+        response_out.error_message = makeErrorString(client.http_client.last_sse_error_body orelse @errorName(err));
         return;
     };
     defer result.deinit();
@@ -195,6 +196,12 @@ export fn zig_ai_tts_response_free(response: *CTTSResponse) void {
 // ============================================================================
 // Internal Helpers
 // ============================================================================
+
+fn refuseModel(response_out: *CTTSResponse) void {
+    response_out.success = false;
+    response_out.error_code = ErrorCode.INVALID_ARGUMENT;
+    response_out.error_message = makeErrorString("Unknown or retired speech model; see zig_ai.h for the current ones");
+}
 
 fn getApiKey(explicit: CString, env_var: [*:0]const u8) ?[]const u8 {
     if (explicit.len > 0) return explicit.toSlice();

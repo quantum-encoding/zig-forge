@@ -16,6 +16,8 @@ pub const OpenAISTTClient = struct {
     http_client: HttpClient,
     api_key: []const u8,
     allocator: std.mem.Allocator,
+    /// Unix seconds, for tests; null reads the system clock.
+    clock: ?i64 = null,
 
     const OPENAI_API_BASE = "https://api.openai.com/v1";
     const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25 MB limit
@@ -34,6 +36,7 @@ pub const OpenAISTTClient = struct {
 
     /// Transcribe audio to text
     pub fn transcribe(self: *OpenAISTTClient, request: types.STTRequest) !types.STTResponse {
+        try self.refuseRetired(request.model);
         if (request.audio_data.len > MAX_FILE_SIZE) {
             return types.STTError.FileTooLarge;
         }
@@ -64,8 +67,18 @@ pub const OpenAISTTClient = struct {
         });
     }
 
-    /// Translate audio to English (whisper-1 only)
+    /// Refuse a model its provider has shut down, before anything is sent.
+    fn refuseRetired(self: *OpenAISTTClient, model: types.STTModel) types.STTError!void {
+        const now = self.clock orelse std.Io.Timestamp.now(self.http_client.io(), .real).toSeconds();
+        const message = types.Shutdown.reached(model.shutdown(), now) orelse return;
+        self.http_client.captureError(message);
+        return types.STTError.ModelRetired;
+    }
+
+    /// Translate audio to English (whisper-1 only). Deprecated: the endpoint
+    /// and the model stop on 2027-02-26.
     pub fn translate(self: *OpenAISTTClient, audio_data: []const u8) !types.STTResponse {
+        try self.refuseRetired(.whisper_1);
         if (audio_data.len > MAX_FILE_SIZE) {
             return types.STTError.FileTooLarge;
         }
@@ -293,4 +306,14 @@ test "OpenAISTTClient C4/L2: hostile filename stays inside its part, boundary is
     var again = try client.buildMultipartBody(request);
     defer again.deinit();
     try std.testing.expect(!std.mem.eql(u8, body.content_type, again.content_type));
+}
+
+test "OpenAI transcription after the shutdown: whisper-1 and translation are refused, gpt-transcribe is not" {
+    var client = try OpenAISTTClient.init(std.testing.allocator, "sk-test");
+    defer client.deinit();
+    client.clock = 1_803_600_000; // 2027-02-26
+    try std.testing.expectError(error.ModelRetired, client.transcribe(.{ .audio_data = "RIFF", .model = .whisper_1 }));
+    try std.testing.expectError(error.ModelRetired, client.translate("RIFF"));
+    try std.testing.expect(std.mem.indexOf(u8, client.http_client.last_sse_error_body.?, "gpt-transcribe") != null);
+    try client.refuseRetired(.gpt_transcribe);
 }
