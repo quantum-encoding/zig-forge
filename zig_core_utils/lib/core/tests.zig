@@ -248,3 +248,30 @@ test "dates" {
     try T.eq(null, "bogus");
     try T.eq(null, "@1e3");
 }
+
+test "chmod without following refuses a link and leaves its target alone" {
+    setup();
+    const base = core.getenvTest("TMPDIR") orelse "/tmp";
+    const dir = core.join(base, try std.fmt.allocPrint(core.arena, "zcu-mode-{d}-{d}", .{ sys.getpid(), sys.now(.mono).nsec }));
+    try sys.mkdirAt(sys.cwd, dir, 0o700);
+    defer {
+        var r: core.remove.Remover = .{ .o = .{ .recursive = true, .force = true } };
+        r.remove(dir);
+    }
+    const d = try sys.open(dir, .{ .directory = true });
+    defer sys.close(d);
+    sys.close(try sys.openAt(d, "f", .{ .mode = .w, .create = true, .perm = 0o600 }));
+    try sys.symlinkAt("f", d, "l");
+    if (sys.chmodNoFollowAt(d, "l", 0o777)) |_| {
+        // Only macOS keeps a mode for the link itself.
+        try std.testing.expect(!sys.is_linux);
+    } else |e| try std.testing.expectEqual(error.EOPNOTSUPP, e);
+    try std.testing.expectEqual(0o600, (try sys.statAt(d, "f", .follow)).perm());
+    try sys.chmodNoFollowAt(d, "f", 0o640);
+    try std.testing.expectEqual(0o640, (try sys.statAt(d, "f", .follow)).perm());
+    if (!sys.is_linux) return;
+    // The way older kernels go must give the same results.
+    try std.testing.expectError(error.EOPNOTSUPP, sys.chmodByHandle(d, "l", 0o777));
+    try sys.chmodByHandle(d, "f", 0o604);
+    try std.testing.expectEqual(0o604, (try sys.statAt(d, "f", .follow)).perm());
+}

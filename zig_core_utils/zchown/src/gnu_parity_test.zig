@@ -105,7 +105,7 @@ fn gidOf(path: [:0]const u8, follow: bool) !u32 {
 // ---------------------------------------------------------------------------
 fn zchownBin() []const u8 {
     if (std.c.getenv("ZCHOWN_BIN")) |v| return std.mem.span(v);
-    return @import("build_options").zchown_bin;
+    return @import("build_options").zchown_exe;
 }
 
 fn findGnuChown() ?[:0]const u8 {
@@ -224,6 +224,18 @@ const Env = struct {
             _ = std.c.close(fd);
             if (chown(p.ptr, getuid(), gid) != 0) return error.SeedChownFailed;
         }
+    }
+
+    /// The reference is GNU 9.7; later versions word this as a change of ownership.
+    fn expectGroupChange(self: *Env, args: []const []const u8, from: u32, to: []const u8) !void {
+        const z = try runBin(self.alloc, self.io, self.zchown, self.zdir, args);
+        defer self.alloc.free(z.stdout);
+        const old = try self.alloc.dupe(u8, groupName(from) orelse return error.SkipZigTest);
+        defer self.alloc.free(old);
+        const want = try std.fmt.allocPrint(self.alloc, "changed group of 'f' from {s} to {s}\n", .{ old, to });
+        defer self.alloc.free(want);
+        try std.testing.expectEqualStrings(want, z.stdout);
+        try std.testing.expectEqual(0, z.code);
     }
 
     /// Run identical args through zchown (in z/) and gchown (in g/); compare
@@ -357,13 +369,12 @@ test "option after the owner operand is honored (permutation)" {
     var env = Env.init(alloc, threaded.io()) catch |e| return e;
     defer env.deinit();
 
-    // Seed to group a; spec `:b` (by name) after which -v appears. GNU applies
-    // -v and prints "changed ownership ... to :b".
+    // Seed to group a; -v comes after the spec `:b` and still counts.
     try env.seedFile("f", env.groups.a);
     const bname = groupName(env.groups.b) orelse return error.SkipZigTest;
     const gb_str = try std.fmt.allocPrint(alloc, ":{s}", .{bname});
     defer alloc.free(gb_str);
-    try env.expectParity(&.{ gb_str, "-v", "f" });
+    try env.expectGroupChange(&.{ gb_str, "-v", "f" }, env.groups.a, bname);
 }
 
 test "-- terminates options; following args are operands" {
@@ -398,7 +409,7 @@ test "verbose owner-only spec prints only the owner (retained)" {
     try env.expectParity(&.{ "-v", uid_str, "f" });
 }
 
-test "verbose group change prints ':group' form matching GNU" {
+test "verbose change of the group alone speaks of the group, as GNU 9.7 does" {
     const alloc = std.testing.allocator;
     var threaded = std.Io.Threaded.init(alloc, .{});
     defer threaded.deinit();
@@ -409,8 +420,7 @@ test "verbose group change prints ':group' form matching GNU" {
     const bname = groupName(env.groups.b) orelse return error.SkipZigTest;
     const gb_str = try std.fmt.allocPrint(alloc, ":{s}", .{bname});
     defer alloc.free(gb_str);
-    // GNU: "changed ownership of 'f' from <owner>:<a> to :<b>"
-    try env.expectParity(&.{ "-v", gb_str, "f" });
+    try env.expectGroupChange(&.{ "-v", gb_str, "f" }, env.groups.a, bname);
 }
 
 test "invalid user name is rejected with GNU-parity exit code" {
