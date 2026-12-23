@@ -731,3 +731,142 @@ test "OSC 52 '?' (read the clipboard) is refused with an empty reply, never the 
     h.feed("\x1b]52;x\x7f;?\x1b\\"); // a selection xterm does not define is not echoed
     try std.testing.expectEqualStrings("\x1b]52;c;\x1b\\", h.takeResp());
 }
+
+// ── Parameters larger than the screen ───────────────────────────────────────
+//
+// ctlseqs: a cursor movement stops at the margin however large its count, and
+// an editing count larger than what is there affects what is there. The
+// expected positions below are computed in i64, where nothing can wrap.
+
+const huge_params = [_][]const u8{
+    "0", "1", "2", "9", "255", "256", "32767", "32768", "65434", "65500", "65533",
+    "65534", "65535", "65536", "65537", "65574", "131071", "4294967295", "4294967296",
+    "18446744073709551616", "99999999999999999999999999",
+};
+
+/// A parameter's value as the emulator holds it: past u16 it stays at the
+/// top, never wrapping back to a small number.
+fn heldValue(text: []const u8) i64 {
+    var v: i64 = 0;
+    for (text) |ch| v = @min(v * 10 + (ch - '0'), 65535);
+    return v;
+}
+
+test "ctlseqs CUU/CUD/CUF/CUB/CNL/CPL/CHA/VPA/CUP: any count stops at the margin" {
+    const rows = 10;
+    const cols = 20;
+    var h = try Harness.init(rows, cols);
+    defer h.deinit();
+    var buf: [128]u8 = undefined;
+    for ([_]bool{ false, true }) |origin| {
+        const top: i64 = if (origin) 2 else 0; // region rows 3..8
+        const bottom: i64 = if (origin) 7 else rows - 1;
+        for ([_][2]u16{ .{ 0, 0 }, .{ 3, 7 }, .{ 5, 19 } }) |start| {
+            for (huge_params) |ps| {
+                const held = heldValue(ps);
+                const n = @max(held, 1); // an omitted or zero count is 1
+                for ("ABCDEFGdH") |final| {
+                    h.feed("\x1bc");
+                    if (origin) h.feed("\x1b[3;8r\x1b[?6h");
+                    h.feed(try std.fmt.bufPrint(&buf, "\x1b[{d};{d}H", .{ start[0] + 1, start[1] + 1 }));
+                    const r: i64 = @min(top + start[0], bottom);
+                    const c: i64 = start[1];
+                    var want_r = r;
+                    var want_c = c;
+                    switch (final) {
+                        'A', 'F' => want_r = @max(r - n, top),
+                        'B', 'E' => want_r = @min(r + n, bottom),
+                        'C' => want_c = @min(c + n, cols - 1),
+                        'D' => want_c = @max(c - n, 0),
+                        'G' => want_c = @min(n - 1, cols - 1),
+                        // VPA here is absolute whatever the origin mode.
+                        'd' => want_r = @min(n - 1, rows - 1),
+                        'H' => {
+                            want_r = @min(top + n - 1, bottom);
+                            want_c = @min(n - 1, cols - 1);
+                        },
+                        else => unreachable,
+                    }
+                    if (final == 'E' or final == 'F') want_c = 0;
+                    h.feed(if (final == 'H')
+                        try std.fmt.bufPrint(&buf, "\x1b[{s};{s}H", .{ ps, ps })
+                    else
+                        try std.fmt.bufPrint(&buf, "\x1b[{s}{c}", .{ ps, final }));
+                    errdefer std.debug.print("CSI {s} {c}, origin {}, from {d},{d}\n", .{ ps, final, origin, start[0], start[1] });
+                    try std.testing.expectEqual(want_r, @as(i64, h.cursor().row));
+                    try std.testing.expectEqual(want_c, @as(i64, h.cursor().col));
+                }
+            }
+        }
+    }
+}
+
+test "ctlseqs ICH/DCH/ECH: a count past the margin affects the rest of the row, no more" {
+    var h = try Harness.init(3, 10);
+    defer h.deinit();
+    var buf: [64]u8 = undefined;
+    var row: [16]u8 = undefined;
+    for (huge_params) |ps| {
+        const n: usize = @intCast(@max(heldValue(ps), 1));
+        for ("@PX") |final| {
+            h.feed("\x1bc0123456789\r\nabcdefghij\r\nABCDEFGHIJ\x1b[2;4H");
+            h.feed(try std.fmt.bufPrint(&buf, "\x1b[{s}{c}", .{ ps, final }));
+            var want = "abcdefghij".*;
+            const k: usize = @min(n, 7); // columns 4..10
+            switch (final) {
+                '@' => {
+                    std.mem.copyBackwards(u8, want[3 + k ..], want[3 .. 10 - k]);
+                    @memset(want[3 .. 3 + k], ' ');
+                },
+                'P' => {
+                    std.mem.copyForwards(u8, want[3 .. 10 - k], want[3 + k ..]);
+                    @memset(want[10 - k ..], ' ');
+                },
+                else => @memset(want[3 .. 3 + k], ' '),
+            }
+            errdefer std.debug.print("CSI {s} {c}\n", .{ ps, final });
+            try std.testing.expectEqualStrings(std.mem.trimEnd(u8, &want, " "), h.rowText(1, &row));
+            try std.testing.expectEqualStrings("0123456789", h.rowText(0, &row));
+            try std.testing.expectEqualStrings("ABCDEFGHIJ", h.rowText(2, &row));
+        }
+    }
+}
+
+test "SGR: a parameter past u16 selects nothing, not the attribute it would wrap to" {
+    var h = try Harness.init(2, 10);
+    defer h.deinit();
+    // 65537 = 1 (bold), 65567 = 31 (red), 65540 = 4 (underline), modulo 65536.
+    h.feed("\x1b[65537;65567;65540mX");
+    const cell = h.term().terminal.grid.getCellConst(0, 0);
+    try std.testing.expect(!cell.attrs.bold and !cell.attrs.underline);
+    try std.testing.expect(cell.fg == .default);
+}
+
+test "no control sequence, with any parameters, moves the cursor off the grid" {
+    var buf: [256]u8 = undefined;
+    const prefixes = [_][]const u8{ "", "?", ">", "=", "<" };
+    const setups = [_][]const u8{
+        "", // home
+        "\x1b[999;999H", // the last cell
+        "\x1b[2;3r\x1b[?6h\x1b[2;1H", // origin mode in a region
+        "\x1b[?1049h\x1b[999;999H", // alternate screen
+        "\x1b[999;999Hx", // wrap pending
+    };
+    for ([_][2]u16{ .{ 1, 1 }, .{ 1, 7 }, .{ 7, 1 }, .{ 5, 9 } }) |dims| {
+        var h = try Harness.init(dims[0], dims[1]);
+        defer h.deinit();
+        for (setups) |setup| for (prefixes) |prefix| for (huge_params) |a| for ([_][]const u8{ "1", "2", "65535", a }) |b| {
+            var final: u8 = 0x40;
+            while (final <= 0x7E) : (final += 1) {
+                h.feed("\x1bc");
+                h.feed(setup);
+                h.feed(try std.fmt.bufPrint(&buf, "\x1b[{s}{s};{s};{s}{c}", .{ prefix, a, b, a, final }));
+                h.feed("\x1b[3@\x1b[2Lab\t\r\n\x1b[65535b");
+                const t = &h.term().terminal;
+                errdefer std.debug.print("{d}x{d}: CSI {s}{s};{s} {c} after {x}\n", .{ dims[0], dims[1], prefix, a, b, final, setup });
+                try std.testing.expect(t.cursor.row < t.grid.rows and t.cursor.col < t.grid.cols);
+                try std.testing.expect(t.scroll_region.top <= t.scroll_region.bottom and t.scroll_region.bottom < t.grid.rows);
+            }
+        };
+    }
+}

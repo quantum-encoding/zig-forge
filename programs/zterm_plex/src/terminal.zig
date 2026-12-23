@@ -1292,20 +1292,14 @@ pub const Terminal = struct {
 
         const row = self.cursor.row;
         const start_col = self.cursor.col;
-        const end_col: i32 = @intCast(self.grid.cols - 1);
+        // At most every cell from the cursor to the right margin.
+        const n: u16 = @min(count, self.grid.cols - start_col);
 
-        // Calculate actual number of characters to insert (can't exceed line width)
-        const insert_count: i32 = if (start_col + count >= self.grid.cols)
-            @intCast(self.grid.cols - start_col - 1)
-        else
-            @intCast(count);
-
-        // Shift characters right from end to start
-        var col: i32 = end_col;
-        while (col >= start_col + insert_count) : (col -= 1) {
-            const src = self.grid.getCell(row, @intCast(col - insert_count));
-            const dst = self.grid.getCell(row, @intCast(col));
-            dst.* = src.*;
+        // Shift characters right, from the margin back to the cursor.
+        var col: u16 = self.grid.cols;
+        while (col > start_col + n) {
+            col -= 1;
+            self.grid.getCell(row, col).* = self.grid.getCell(row, col - n).*;
         }
 
         // Fill inserted positions with blanks
@@ -1318,7 +1312,7 @@ pub const Terminal = struct {
         };
 
         var fill_col: u16 = start_col;
-        while (fill_col < start_col + @as(u16, @intCast(insert_count))) : (fill_col += 1) {
+        while (fill_col < start_col + n) : (fill_col += 1) {
             self.grid.getCell(row, fill_col).* = blank;
         }
 
@@ -1378,7 +1372,7 @@ pub const Terminal = struct {
         const base_row: u16 = if (self.modes.origin) self.scroll_region.top else 0;
         const max_row: u16 = if (self.modes.origin) self.scroll_region.bottom else self.grid.rows - 1;
 
-        self.cursor.row = @min(base_row + row, max_row);
+        self.cursor.row = @min(base_row +| row, max_row);
         self.cursor.col = @min(col, self.grid.cols - 1);
         // Explicit cursor repositioning breaks any soft-wrap chain into this row.
         self.grid.setRowWrapped(self.cursor.row, false);
@@ -1388,7 +1382,7 @@ pub const Terminal = struct {
     pub fn cursorUp(self: *Self, n: u16) void {
         self.pending_wrap = false;
         const min_row: u16 = if (self.modes.origin) self.scroll_region.top else 0;
-        if (self.cursor.row >= min_row + n) {
+        if (self.cursor.row >= min_row +| n) {
             self.cursor.row -= n;
         } else {
             self.cursor.row = min_row;
@@ -1399,7 +1393,7 @@ pub const Terminal = struct {
     pub fn cursorDown(self: *Self, n: u16) void {
         self.pending_wrap = false;
         const max_row: u16 = if (self.modes.origin) self.scroll_region.bottom else self.grid.rows - 1;
-        if (self.cursor.row + n <= max_row) {
+        if (self.cursor.row +| n <= max_row) {
             self.cursor.row += n;
         } else {
             self.cursor.row = max_row;
@@ -1409,7 +1403,7 @@ pub const Terminal = struct {
     /// Move cursor forward (CUF)
     pub fn cursorForward(self: *Self, n: u16) void {
         self.pending_wrap = false;
-        if (self.cursor.col + n < self.grid.cols) {
+        if (self.cursor.col +| n < self.grid.cols) {
             self.cursor.col += n;
         } else {
             self.cursor.col = self.grid.cols - 1;

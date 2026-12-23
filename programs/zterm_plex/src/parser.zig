@@ -467,8 +467,8 @@ pub const Parser = struct {
         switch (byte) {
             0x30...0x39 => {
                 // Digit: accumulates into the current parameter, or into its
-                // current sub-parameter after a ':' (saturating there, so a
-                // huge colour component cannot wrap around to a valid one).
+                // current sub-parameter after a ':'. Both saturate, so a
+                // huge number cannot wrap around to a small, valid one.
                 if (self.param_count == 0) {
                     self.param_count = 1;
                 }
@@ -479,7 +479,7 @@ pub const Parser = struct {
                         sp.* = sp.* *| 10 +| (byte - '0');
                     }
                 } else if (idx < MAX_PARAMS) {
-                    self.params[idx] = self.params[idx] *% 10 +% (byte - '0');
+                    self.params[idx] = self.params[idx] *| 10 +| (byte - '0');
                 }
                 return .{ .none = {} };
             },
@@ -667,7 +667,7 @@ pub const Parser = struct {
                 if (self.param_count == 0) self.param_count = 1;
                 const idx = self.param_count - 1;
                 if (idx < MAX_PARAMS) {
-                    self.params[idx] = self.params[idx] *% 10 +% (byte - '0');
+                    self.params[idx] = self.params[idx] *| 10 +| (byte - '0');
                 }
                 return .{ .none = {} };
             },
