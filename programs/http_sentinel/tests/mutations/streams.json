@@ -59,8 +59,8 @@
     "id": "N11-grok-tool-call",
     "finding": "N11",
     "file": "src/ai/responses.zig",
-    "find": "            const name = common.jsonGetString(item, \"name\") orelse continue;\n            const arguments",
-    "replace": "            const name = item.get(\"name\").?.string;\n            const arguments",
+    "find": "            const call_id = common.jsonGetString(item, \"call_id\") orelse continue;",
+    "replace": "            const call_id = item.get(\"call_id\").?.string;",
     "expect": "Grok N11: hostile tool calls"
   },
   {
@@ -114,9 +114,9 @@
   {
     "id": "N11-output-text-part",
     "finding": "N11",
-    "file": "src/ai/common.zig",
-    "find": "        try out.appendSlice(gpa, jsonGetString(part, \"text\") orelse continue);",
-    "replace": "        try out.appendSlice(gpa, (part.get(\"text\") orelse continue).string);",
+    "file": "src/ai/responses.zig",
+    "find": "common.jsonGetString(part, \"text\") orelse continue",
+    "replace": "part.get(\"text\").?.string",
     "expect": "Grok N11: hostile response bodies"
   },
   {

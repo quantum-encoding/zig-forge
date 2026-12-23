@@ -734,7 +734,7 @@ fn geminiServe(comptime wire: []const u8, comptime run: fn (*GeminiClient) anyer
 
 test "Gemini N11: a hostile text stream yields only its well-formed part" {
     try geminiServe(test_server.okEventStream(
-        "data: {\"candidates\":[1]}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":3}]}}]}\n\n" ++
+        "data: [1]\n\ndata: {\"candidates\":[1]}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":3}]}}]}\n\n" ++
             "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n",
     ), struct {
         fn run(client: *GeminiClient) !void {

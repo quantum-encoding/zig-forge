@@ -1063,18 +1063,6 @@ pub fn jsonGetString(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     };
 }
 
-/// Append every `output_text` part of a Responses API (OpenAI, xAI)
-/// `message` output item; parts of any other shape are skipped.
-pub fn appendOutputText(gpa: std.mem.Allocator, out: *std.ArrayList(u8), item: std.json.ObjectMap) !void {
-    const content = jsonGetArray(item, "content") orelse return;
-    for (content) |part_v| {
-        const part = jsonObject(part_v) orelse continue;
-        const part_type = jsonGetString(part, "type") orelse continue;
-        if (!std.mem.eql(u8, part_type, "output_text")) continue;
-        try out.appendSlice(gpa, jsonGetString(part, "text") orelse continue);
-    }
-}
-
 /// A non-negative integer that fits in u32; anything else reads as absent.
 pub fn jsonGetU32(obj: std.json.ObjectMap, key: []const u8) ?u32 {
     return switch (obj.get(key) orelse return null) {
