@@ -11,6 +11,7 @@ any mutation left the suite green or did not compile.
 """
 import os
 import re
+import signal
 import subprocess
 import sys
 
@@ -194,12 +195,26 @@ MUTATIONS = [
 ]
 
 
+def limited(cmd, cwd, seconds):
+    """Run `cmd`: its exit status, its output, and whether it took too long. Then all of it is
+    stopped: `zig build` alone would leave the test it started running for ever."""
+    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         encoding="utf-8", errors="replace", start_new_session=True)
+    try:
+        out = p.communicate(timeout=seconds)[0]
+        return p.returncode, out, False
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        return -1, p.communicate()[0], True
+
+
 def run_suite(zig, cache):
-    r = subprocess.run([zig, "build", "test", "--cache-dir", cache], cwd=HERE, capture_output=True, text=True, errors="replace")
-    out = r.stderr + r.stdout
+    rc, out, hung = limited([zig, "build", "test", "--cache-dir", cache], HERE, 600)
+    if hung:
+        return rc, ["(hangs)"], False, out
     tests = sorted(set(re.findall(r"error: '(.+?)' (?:failed|terminated)", out)))
     compile_error = "compilation errors" in out or "error: the following command failed" in out and not tests
-    return r.returncode, tests, compile_error, out
+    return rc, tests, compile_error, out
 
 
 def main():
