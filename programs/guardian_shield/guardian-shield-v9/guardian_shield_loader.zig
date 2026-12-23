@@ -159,33 +159,43 @@ fn specsFromValues(list: []const std.json.Value) ![]const PathSpec {
 
 /// exempt_exes entries. By default the exemption covers the program itself and
 /// ends when a process it started runs something else. `children` extends it to
-/// everything below the program - package managers need that when the trees their
+/// everything below the program while it runs as real root - package managers need that when the trees their
 /// install scripts write to are guarded - and so hands an exemption to any code
 /// the program can be told to run.
 fn specsFromExempt(list: []const std.json.Value) !struct { paths: []const []const u8, children: []const bool } {
+    const marked = try markedPaths("exempt_exes", "children", list);
+    return .{ .paths = marked.paths, .children = marked.flags };
+}
+
+const MarkedPaths = struct { paths: []const []const u8, flags: []const bool };
+
+/// A list whose entries are a path, or an object with "path" and one optional
+/// boolean. A misspelled or mistyped entry is an error, never a silent default.
+fn markedPaths(list_name: []const u8, flag_name: []const u8, list: []const std.json.Value) !MarkedPaths {
     const paths = try g_alloc.alloc([]const u8, list.len);
-    const children = try g_alloc.alloc(bool, list.len);
+    const flags = try g_alloc.alloc(bool, list.len);
     for (list, 0..) |v, i| {
-        children[i] = false;
+        flags[i] = false;
         switch (v) {
             .string => |s| paths[i] = s,
             .object => |obj| {
                 const pv = obj.get("path") orelse .null;
-                const cv = obj.get("children") orelse std.json.Value{ .bool = false };
-                if (pv != .string or cv != .bool) {
-                    std.log.err("exempt_exes[{d}]: an object needs a string \"path\" and an optional boolean \"children\"", .{i});
+                const cv = obj.get(flag_name);
+                const known: usize = if (cv == null) 1 else 2;
+                if (pv != .string or (cv != null and cv.? != .bool) or obj.count() != known) {
+                    std.log.err("{s}[{d}]: an object needs a string \"path\" and may have a boolean \"{s}\", nothing else", .{ list_name, i, flag_name });
                     return error.InvalidConfig;
                 }
                 paths[i] = pv.string;
-                children[i] = cv.bool;
+                if (cv) |v2| flags[i] = v2.bool;
             },
             else => {
-                std.log.err("exempt_exes[{d}]: must be a string or an object", .{i});
+                std.log.err("{s}[{d}]: must be a string or an object", .{ list_name, i });
                 return error.InvalidConfig;
             },
         }
     }
-    return .{ .paths = paths, .children = children };
+    return .{ .paths = paths, .flags = flags };
 }
 
 /// One protected-path entry after normalisation. JSON accepts either form:
@@ -244,6 +254,7 @@ const ExeId = extern struct {
 // Mirror TAG_* in guardian_shield.bpf.c.
 const EXE_LISTED: u8 = 1;
 const EXE_WITH_CHILDREN: u8 = 2;
+const SOCKET_AGENTS_ONLY: u8 = 2;
 const TAG_AGENT: u8 = 1;
 const TAG_EXEMPT: u8 = 2;
 const TAG_TRUSTED: u8 = 3;
@@ -286,7 +297,9 @@ const RawConfig = struct {
     credential_paths: []const []const u8 = &.{},
     // Unix sockets of daemons that act as root on request. An agent that can
     // reach one of these can ask it to do what the agent itself is denied.
-    privileged_sockets: []const []const u8 = &.{},
+    // Each entry is a path, or {"path": ..., "agents_only": true} for a socket
+    // that ordinary programs started by build tools need, such as the session bus.
+    privileged_sockets: []const std.json.Value = &.{},
     agent_exes: []const []const u8 = &.{},
     // Each entry is a path, or {"path": ..., "children": true} to let the programs
     // it starts keep the exemption too. See specsFromExempt().
@@ -877,7 +890,7 @@ const Loader = struct {
             if (!children) continue;
             const one = try vetExeAllowlist("exempt_exes", &.{p}, false);
             if (one.len == 0) continue;
-            std.log.warn("exempt program '{s}': everything it starts is exempt too.", .{one[0]});
+            std.log.warn("exempt program '{s}': as root, everything it starts is exempt too.", .{one[0]});
             try self.populateExeMap("exempt_exes", one, EXE_WITH_CHILDREN);
         }
         try self.populateExeMap("trusted_exes", trusted_ok, EXE_LISTED); // MUST include the loader
@@ -1148,25 +1161,27 @@ const Loader = struct {
     fn populateSocketMap(self: *Loader) !void {
         const fd = try self.mapFd("privileged_sockets");
         var n: usize = 0;
-        for (self.cfg.privileged_sockets) |p| {
+        const list = try markedPaths("privileged_sockets", "agents_only", self.cfg.privileged_sockets);
+        for (list.paths, list.flags) |p, agents_only| {
             if (p.len == 0 or p.len >= MAX_PATH_LEN) {
                 std.log.warn("privileged_sockets entry '{s}' too long, skipping", .{p});
                 continue;
             }
-            var one: u8 = 1;
+            var scope: u8 = if (agents_only) SOCKET_AGENTS_ONLY else 1;
             var key = std.mem.zeroes([MAX_PATH_LEN]u8);
             @memcpy(key[0..p.len], p);
-            if (c.bpf_map_update_elem(fd, &key, &one, c.BPF_ANY) == 0) n += 1;
+            if (c.bpf_map_update_elem(fd, &key, &scope, c.BPF_ANY) != 0) return error.MapUpdateFailed;
+            n += 1;
             const dir = realPath(std.fs.path.dirname(p) orelse continue) orelse continue;
             var rbuf: [MAX_PATH_BYTES]u8 = undefined;
             const real = std.fmt.bufPrint(&rbuf, "{s}/{s}", .{ dir, std.fs.path.basename(p) }) catch continue;
             if (real.len >= MAX_PATH_LEN) continue;
             key = std.mem.zeroes([MAX_PATH_LEN]u8);
             @memcpy(key[0..real.len], real);
-            _ = c.bpf_map_update_elem(fd, &key, &one, c.BPF_ANY);
+            if (c.bpf_map_update_elem(fd, &key, &scope, c.BPF_ANY) != 0) return error.MapUpdateFailed;
         }
         if (n > 0)
-            std.log.info("privileged sockets: {d} daemon socket(s) denied to agent/tainted subtrees (delegation block).", .{n});
+            std.log.info("privileged sockets: {d} daemon socket(s) denied to agent subtrees, and to build-tool subtrees unless marked agents_only.", .{n});
     }
 
     fn populateTrustedInodes(self: *Loader) !void {

@@ -97,7 +97,7 @@ json.dump({
   "exempt_exes": [I + "/bin/exempt-tool", {"path": I + "/bin/exempt-tree", "children": True}, "/usr/bin/git", "/usr/lib/git-core/git"],
   "trusted_exes": [I + "/guardian_shield_loader"],
   "free_basenames": ["node_modules"],
-  "privileged_sockets": [W + "/linked/daemon.sock"],
+  "privileged_sockets": [W + "/linked/daemon.sock", {"path": W + "/plain/session.sock", "agents_only": True}],
   "enforce_egress": True, "enforce_priv": False,
   "max_tagged_processes": 512,
   "pin_dir": "$PIN", "log_file": "$FEED",
@@ -158,7 +158,9 @@ sleep 1
 echo "== exempt and trusted programs"
 seed "$G/a"; t ALLOW "exempt program does its own unlink"            "${A[@]}" run "$T/exempt-tool" unlink "$G/a"
 seed "$G/a"; t DENY  "exempt program starts another program"         "${A[@]}" run "$T/exempt-tool" run "$T/plain" unlink "$G/a"
-seed "$G/a"; t ALLOW "program exempt with its children starts another" "${A[@]}" run "$T/exempt-tree" run "$T/plain" unlink "$G/a"
+seed "$G/a"; t ALLOW "program exempt with its children starts another" "${RA[@]}" run "$T/exempt-tree" run "$T/plain" unlink "$G/a"
+seed "$G/a"; t DENY  "the same without real root"                    "${A[@]}" run "$T/exempt-tree" run "$T/plain" unlink "$G/a"
+seed "$G/a"; t DENY  "the same as root of a user namespace"          "${A[@]}" ns-bind "$W/plain" "$W/mnt" run "$T/exempt-tree" run "$T/plain" unlink "$G/a"
 # The library unlinks the victim from inside the program: DENY = it survived.
 inject() {
     "${A[@]}" run /usr/bin/env "GS_PRELOAD_VICTIM=$G/a" "LD_PRELOAD=$T/preload.so" "$@" >/dev/null 2>&1
@@ -240,6 +242,9 @@ echo "== daemon sockets"
 helper unix-listen "$W/linked/daemon.sock"
              t DENY  "agent connects to a listed daemon socket"      "${A[@]}" unix-connect "$W/linked/daemon.sock"
              t DENY  "build tool connects to a listed daemon socket" "${P[@]}" unix-connect "$W/linked/daemon.sock"
+helper unix-listen "$W/plain/session.sock"
+             t DENY  "agent connects to an agents-only socket"       "${A[@]}" unix-connect "$W/plain/session.sock"
+             t ALLOW "build tool connects to an agents-only socket"  "${P[@]}" unix-connect "$W/plain/session.sock"
              t ALLOW "agent connects to another socket"              "${A[@]}" unix-connect "$W/plain/other.sock"
              t ALLOW "ordinary process connects to the daemon"       "${N[@]}" unix-connect "$W/linked/daemon.sock"
 

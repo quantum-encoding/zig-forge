@@ -119,10 +119,13 @@ char LICENSE[] SEC("license") = "GPL";
 #define KLOAD_MODULE_COMPRESSED 7
 #define KLOAD_FROM_MEMORY       0x100   // aux flag: buffer, not a file
 
-// container_of (struct mount <- struct vfsmount) is provided by bpf_helpers.h.
-// The offset is taken from the host's own vmlinux.h (generated from THIS
-// kernel's BTF), so it is exact for this kernel. Field READS below still go
-// through CO-RE relocations.
+// The struct mount around a struct vfsmount. The offset is a CO-RE relocation, so
+// it is taken from the kernel the object is loaded into, not the one it was
+// compiled against.
+static __always_inline struct mount *mount_of(struct vfsmount *v)
+{
+    return (struct mount *)((char *)v - bpf_core_field_offset(struct mount, mnt));
+}
 
 // ===================================================================
 // PROCESS-TREE TAGGING
@@ -408,6 +411,7 @@ struct {
     __type(value, __u8);
     __uint(max_entries, 64);
 } privileged_sockets SEC(".maps");
+#define SOCKET_AGENTS_ONLY 2         // value: build-tool trees may connect
 
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -839,7 +843,7 @@ static __always_inline void inspect_path(struct gs_config *cfg, struct dentry *d
 {
     __builtin_memset(out, 0, sizeof(*out));
     // BPF_CORE_READ through a LOCAL typed pointer (relocates against struct mount).
-    struct mount *m = container_of(vfsmnt, struct mount, mnt);
+    struct mount *m = mount_of(vfsmnt);
     __u64 d = addr_of(dentry);
     walk_and_match(d, addr_of(m), slot, out);
 
@@ -1121,7 +1125,7 @@ __noinline int allowlist_match(__u64 bprm_addr)
 
     struct gs_config *cfg = get_config();
     struct vfsmount *vm = BPF_CORE_READ(f, f_path.mnt);
-    struct mount *m = container_of(vm, struct mount, mnt);
+    struct mount *m = mount_of(vm);
     if (!cfg || !cfg->host_mnt_ns || BPF_CORE_READ(m, mnt_ns, ns.inum) != cfg->host_mnt_ns)
         return 0;
 
@@ -1134,7 +1138,10 @@ __noinline int allowlist_match(__u64 bprm_addr)
         return ALLOW_TRUSTED;
     __u8 *mark = bpf_map_lookup_elem(&exempt_exes, buf->data);
     if (mark)
-        return *mark == EXE_WITH_CHILDREN ? ALLOW_EXEMPT_CHILDREN : ALLOW_EXEMPT;
+        // Real root only: inside a user namespace anyone can be "root" and have a
+        // package manager run commands of their choice.
+        return *mark == EXE_WITH_CHILDREN && (__u32)bpf_get_current_uid_gid() == 0
+                   ? ALLOW_EXEMPT_CHILDREN : ALLOW_EXEMPT;
     return 0;
 }
 
@@ -1683,7 +1690,8 @@ int BPF_PROG(gs_unix_connect, struct sock *sock, struct sock *other, struct sock
     struct path_info pi;
     inspect_path(cfg, d, mnt, RECON_SLOT_SRC, &pi);
     struct recon_buf *buf = get_recon_buf(RECON_SLOT_SRC);
-    if (buf && bpf_map_lookup_elem(&privileged_sockets, buf->data)) {
+    __u8 *scope = buf ? bpf_map_lookup_elem(&privileged_sockets, buf->data) : 0;
+    if (scope && !(*scope == SOCKET_AGENTS_ONLY && tag == TAG_TAINTED)) {
         log_violation(EV_PRIV_SOCKET, tag, cfg->log_only ? 0 : 1, buf->data, pi.len, 0, 0, 0, 0);
         bump(STAT_MEM_BLOCKED);
         stamp(STAT_LAST_DENY_NS);

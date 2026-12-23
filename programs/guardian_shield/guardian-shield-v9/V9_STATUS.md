@@ -9,8 +9,9 @@ the source and a running kernel on 2026-12-22; older documents under `../docs/` 
 
 | Kernel | Result |
 |---|---|
-| 7.3.8 (Arch Linux, x86_64) | escape suite 75/75, bypass suite 18/18, supply-chain suite 17/17, attacker suite 23/23 |
+| 7.3.9 (Arch Linux, x86_64) | escape suite 79/79, bypass suite 18/18, supply-chain suite 17/17, attacker suite 23/23 |
 | 7.0.0 (Ubuntu 26.04, arm64) | the same, plus npm, pip, git, gdb, bubblewrap and package installs as ordinary agent work |
+| 6.18.70 LTS (Arch Linux, x86_64) | escape suite 79/79 with the object built for 7.3.9, not rebuilt |
 
 All runs were in disposable VMs with the distribution's own kernel and `bpf` in the active LSM
 list. `tests/run_escape_suite.sh` was also run against the previous release, with its tag table
@@ -34,7 +35,8 @@ mount cannot rename a guarded file. A path that cannot be walked to its root is 
 **Lifting the tag.** A program in `exempt_exes` runs without the tag for as long as its own
 image runs. The file must be root-owned, not writable by others, and reached through the host
 mount namespace, and it must not be traced or started with `LD_*`/`GCONV_*` in its environment.
-`{"path": …, "children": true}` extends the exemption to everything it starts. `trusted_exes`
+`{"path": …, "children": true}` extends the exemption to everything it starts while it runs as
+real root, not as root of a user namespace. `trusted_exes`
 never applies inside a confined tree.
 
 ## Audit
@@ -45,26 +47,26 @@ the last column says which switch makes them deny.
 
 | Protection | Hook | Test | Verdict | Switch (default) |
 |---|---|---|---|---|
-| Process tag: exec, fork, exit | `gs_exec` :1202, `gs_fork` :1216, `gs_exit` :1266 | escape suite: process tag | enforced | `agent_exes`, `build_exes` |
-| No untagged child when the tag table is full | `gs_task_alloc` :1244 | escape suite | enforced | `max_tagged_processes` (65536) |
-| Unlink, rmdir, mkdir, create, symlink | :1289 to :1315 | bypass suite, escape suite | enforced | `enforce_fs` (on) |
-| Rename and hard link, including exchange and directories above a guarded path | `gs_path_link` :1321, `gs_path_rename` :1329 | bypass suite, escape suite | enforced | `enforce_fs`, `enforce_cred_read` (on) |
-| chmod, chown, truncate | :1337, :1343, :1352 | escape suite | enforced | `enforce_fs` (on) |
-| Open for write | `gs_file_open` :1437 | bypass suite, escape suite | enforced | `enforce_fs` (on) |
-| Credential reads | `gs_file_open` :1437 | supply-chain suite, escape suite | enforced | `enforce_cred_read` (on) |
+| Process tag: exec, fork, exit | `gs_exec` :1209, `gs_fork` :1223, `gs_exit` :1273 | escape suite: process tag | enforced | `agent_exes`, `build_exes` |
+| No untagged child when the tag table is full | `gs_task_alloc` :1251 | escape suite | enforced | `max_tagged_processes` (65536) |
+| Unlink, rmdir, mkdir, create, symlink | :1296 to :1322 | bypass suite, escape suite | enforced | `enforce_fs` (on) |
+| Rename and hard link, including exchange and directories above a guarded path | `gs_path_link` :1328, `gs_path_rename` :1336 | bypass suite, escape suite | enforced | `enforce_fs`, `enforce_cred_read` (on) |
+| chmod, chown, truncate | :1344, :1350, :1359 | escape suite | enforced | `enforce_fs` (on) |
+| Open for write | `gs_file_open` :1444 | bypass suite, escape suite | enforced | `enforce_fs` (on) |
+| Credential reads | `gs_file_open` :1444 | supply-chain suite, escape suite | enforced | `enforce_cred_read` (on) |
 | `/dev/mem`, `/dev/kmem`, `/dev/port` | `gs_file_open` | escape suite (`/dev/mem`) | enforced | `enforce_mem` (on) |
 | Raw block devices (agent trees) | `gs_file_open` | escape suite | enforced; loop devices are allowed | `enforce_mem` (on) |
-| ptrace, `/proc/<pid>/mem`, `process_vm_*`, `/proc/<pid>/environ` outside the own tree | `gs_ptrace` :1463 | escape suite (attach, inspect) | enforced; build tools keep read-level access | `enforce_mem` (on) |
-| Module and kexec loading, from file or memory | `gs_kernel_read_file` :1514, `gs_kernel_load_data` :1520 | escape suite | enforced | `enforce_mem` (on) |
-| `bpf()` from a confined tree; from anyone untrusted under `hardening_mode` | `gs_bpf` :1531 | escape suite, attacker suite | enforced | `enforce_mem` (on) |
-| The shield's own pins, loader, object, config, logs | loader `collectSelfPaths` :785 | escape suite | enforced | `self_protect` (on) |
-| Capabilities | `gs_capable` :1547 | attacker suite (hardening) | **detect only** for agents | `enforce_priv` (off) |
-| mount, move_mount | :1598, :1614 | attacker suite (hardening) | allowed for agents; guarded files stay guarded behind any mount (escape suite) | `enforce_priv` (off) |
-| Connect to public addresses | `gs_socket_connect` :1754 | supply-chain suite | enforced when on; the template ships **detect only** | `enforce_egress` (template: off) |
-| Datagrams, raw sends, TCP fast open | `gs_socket_sendmsg` :1762 | escape suite | as above | `enforce_egress` |
-| Daemon sockets that act as root on request | `gs_unix_connect` :1661 | escape suite | enforced for listed stream sockets | `privileged_sockets` (empty) |
-| Reload and crash restart without a gap; detached agent processes keep their tag | loader `adoptTags` :1247 | escape suite | enforced | — |
-| Enforcement verdict, tamper-evident log | loader `verifyPins` :1551, `evidence_log.zig` | `zig build test`, escape suite: status | in place | — |
+| ptrace, `/proc/<pid>/mem`, `process_vm_*`, `/proc/<pid>/environ` outside the own tree | `gs_ptrace` :1470 | escape suite (attach, inspect) | enforced; build tools keep read-level access | `enforce_mem` (on) |
+| Module and kexec loading, from file or memory | `gs_kernel_read_file` :1521, `gs_kernel_load_data` :1527 | escape suite | enforced | `enforce_mem` (on) |
+| `bpf()` from a confined tree; from anyone untrusted under `hardening_mode` | `gs_bpf` :1538 | escape suite, attacker suite | enforced | `enforce_mem` (on) |
+| The shield's own pins, loader, object, config, logs | loader `collectSelfPaths` :798 | escape suite | enforced | `self_protect` (on) |
+| Capabilities | `gs_capable` :1554 | attacker suite (hardening) | **detect only** for agents | `enforce_priv` (off) |
+| mount, move_mount | :1605, :1621 | attacker suite (hardening) | allowed for agents; guarded files stay guarded behind any mount (escape suite) | `enforce_priv` (off) |
+| Connect to public addresses | `gs_socket_connect` :1762 | supply-chain suite | enforced when on; the template ships **detect only** | `enforce_egress` (template: off) |
+| Datagrams, raw sends, TCP fast open | `gs_socket_sendmsg` :1770 | escape suite | as above | `enforce_egress` |
+| Daemon sockets that act as root on request | `gs_unix_connect` :1668 | escape suite | enforced for listed stream sockets; `agents_only` spares build-tool trees | `privileged_sockets` (empty) |
+| Reload and crash restart without a gap; detached agent processes keep their tag | loader `adoptTags` :1262 | escape suite | enforced | — |
+| Enforcement verdict, tamper-evident log | loader `verifyPins` :1566, `evidence_log.zig` | `zig build test`, escape suite: status | in place | — |
 
 ### The "Gaps 1-8" of `guardian_shield_comprehensive_protection.md`
 
@@ -90,7 +92,8 @@ build them. They have been removed. `bpf/guardian_shield.bpf.c` is the only BPF 
 1. **Work done by someone else.** The tag follows process trees. A service that runs commands on
    request (a user service manager, a terminal multiplexer, cron, an SSH server on the same
    host) runs them outside the tree. Only sockets listed in `privileged_sockets` are denied, and the
-   list ships empty. Which services to deny depends on what the agents need.
+   list ships empty. Which services to deny depends on what the agents need. A client of such a
+   service must not be exempt, or it carries the request past the block.
 2. **Root inside an agent tree** can still ask the service manager to stop the shield, install
    packages, or reboot. Do not give agents passwordless sudo.
 3. **An exempt program does whatever it is told with its own hands.** `git clean` deletes files
@@ -114,8 +117,8 @@ build them. They have been removed. `bpf/guardian_shield.bpf.c` is the only BPF 
 ## Requirements and build
 
 Kernel 5.19 or later with `CONFIG_BPF_LSM`, `CONFIG_SECURITY_PATH`, BTF and `bpf` in the active
-LSM list. Only the kernels listed at the top have been tested. The object is built against the
-running kernel's `vmlinux.h` and must be rebuilt after a kernel upgrade.
+LSM list. Only the kernels listed at the top have been tested. Structure offsets are
+relocated when the object is loaded; hooks that changed make the loader refuse to start.
 
 ```
 zig build               # object, loader, bypass harness (Zig 0.16 or 0.17)

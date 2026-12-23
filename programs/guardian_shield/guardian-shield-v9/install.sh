@@ -4,9 +4,8 @@
 # What this does:
 #   1. Verifies every prerequisite (kernel BPF-LSM, BTF, clang, zig, bpftool,
 #      libbpf, a JSON validator) and FAILS LOUD with the exact remediation.
-#   2. Regenerates bpf/vmlinux.h from THIS machine's kernel BTF (the BPF object
-#      must be built against the kernel it will run on - mount-crossing offsets
-#      are not CO-RE-relocatable).
+#   2. Regenerates bpf/vmlinux.h from THIS machine's kernel BTF, so the object is
+#      compiled against the hooks and types this kernel has.
 #   3. Builds the BPF object + userspace loader via `zig build`.
 #   4. Renders config.template.json for THIS machine (${HOME}, ${USER},
 #      ${INSTALL_DIR}) and validates the result: strict JSON, zero unresolved
@@ -275,11 +274,8 @@ if [ "$FAILED" != 0 ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# vmlinux.h - ALWAYS regenerated from the running kernel's BTF. The BPF
-# object embeds struct-layout offsets (the mount-crossing container_of) that
-# are NOT CO-RE-relocatable, so the object must be built against the kernel
-# it will run on. Stale headers from another machine are exactly the bug this
-# installer exists to prevent.
+# vmlinux.h - ALWAYS regenerated from the running kernel's BTF, never taken from
+# another machine.
 # ---------------------------------------------------------------------------
 if [ "$SKIP_BUILD" = 0 ]; then
   echo ""

@@ -64,9 +64,8 @@ cd guardian-shield-v9
 The installer:
 
 1. verifies every prerequisite (fails loud, with remediation, otherwise);
-2. regenerates `bpf/vmlinux.h` from **your** kernel's BTF — the BPF object
-   embeds struct-layout offsets that are not relocatable, so it must be built
-   on the machine (and kernel) it will run on;
+2. regenerates `bpf/vmlinux.h` from **your** kernel's BTF, so the object is
+   compiled against the hooks and types this kernel really has;
 3. builds the BPF object and loader (`zig build`);
 4. renders `config.template.json` into a machine-specific `config.json`:
    `${HOME}`/`${USER}` resolve to the *invoking* user (not root), and
@@ -83,11 +82,12 @@ that gate filesystem operations machine-wide and *persist after the loader
 exits* — that is deliberately an explicit operator action, not an installer
 side effect. Review the policy first.
 
-### Rebuild after a kernel upgrade
+### After a kernel upgrade
 
-The BPF object is built against the running kernel's BTF. After a kernel
-upgrade, re-run `./install.sh` (it always regenerates `vmlinux.h` and
-rebuilds) before loading again.
+The object relocates its structure offsets to the kernel it is loaded into, so
+it normally keeps working after a kernel update. Run the loader with `--status`
+after the first boot; if it does not report `ENFORCING`, re-run `./install.sh`
+to rebuild against the new kernel.
 
 ---
 
@@ -289,13 +289,15 @@ From the engineering status doc (`V9_STATUS.md`), which is the authority:
   not offline attack.
 - **The tag follows the process tree, nothing else.** Work an agent hands to a
   service outside its tree runs unconfined. List sockets of services that act on
-  request in `privileged_sockets`, and do not give agents passwordless sudo.
+  request in `privileged_sockets` (with `{"path": "...", "agents_only": true}` for
+  one that desktop programs started by `npm` or `cargo` need), exempt no client
+  of such a service, and do not give agents passwordless sudo.
 - **Agents are recognised by launcher name**: the executable's own, or the one it
   was invoked as (symlinks and scripts included). An agent started as a bare
   `node`/`python` process is not tagged unless you add those names.
 - **`exempt_exes` is an operator-declared trust hole.** The exemption covers the
   listed program itself and ends when it starts something else, unless the entry
-  is `{"path": "...", "children": true}`. Package managers need `children` if you
+  is `{"path": "...", "children": true}` and the program runs as real root. Package managers need `children` if you
   guard `/usr` or `/etc` and let agents install packages, because install scripts
   write there. An exempt program started with `LD_*` or `GCONV_*` set, or under a
   debugger, stays confined and logs `exempt_refused`; `"exempt_env_check": false`
@@ -310,9 +312,9 @@ From the engineering status doc (`V9_STATUS.md`), which is the authority:
   denied to agent trees (`enforce_mem`), loop devices excepted.
 - **Policy entries** must be shorter than 128 bytes; the installer rejects longer
   ones. The files below them can have any path length or depth.
-- **Kernel-specific object.** The BPF object must be rebuilt per machine and
-  per kernel upgrade (the installer handles this — never copy a prebuilt
-  `.bpf.o` between machines).
+- **Build per machine.** Offsets are relocated at load time, but hooks can change
+  between kernels. A hook that no longer fits makes the loader refuse to start,
+  and then nothing is enforced: check `--status` after a kernel upgrade.
 - **If the logging loader dies, enforcement continues** via the pinned links;
   only event logging pauses until a loader reattaches.
 - **IPv6 egress:** loopback/link-local/ULA allowed inline; global IPv6 is
