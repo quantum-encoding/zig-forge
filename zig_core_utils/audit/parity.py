@@ -25,6 +25,8 @@ Case files: audit/cases/<tool>.t
                        utf8: LC_ALL=C.UTF-8 instead of C;
                        huge: no limit on file size (for sparse files)
   $W                   the folder the case's own folder is in
+  $AUDIT               the folder of this program; $AUDIT/screen.py runs a tool on
+                       a terminal, sends keys and prints the screen after each
 """
 import argparse, concurrent.futures as cf, fcntl, hashlib, json, os, re, resource, shutil
 import signal, stat, subprocess, sys, tempfile, time
@@ -120,7 +122,7 @@ def once(slot, case, exe, name):
     root = "root" in case["flags"]
     if not root:
         os.chown(d, UID, GID)
-    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "W": WORK, "HOME": WORK + "/home", "TZ": "UTC0",
+    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "W": WORK, "AUDIT": HERE, "HOME": WORK + "/home", "TZ": "UTC0",
            "LC_ALL": "C.UTF-8" if "utf8" in case["flags"] else "C", "T": exe, "LOGNAME": "t", "USER": "t", "SHELL": "/bin/sh"}
 
     def pre():

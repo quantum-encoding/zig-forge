@@ -2,9 +2,9 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 125,
+  "converted": 127,
   "text": 0,
-  "pattern": 4,
+  "pattern": 2,
   "files": 0,
   "system": 0,
   "decide": 3,
@@ -645,13 +645,12 @@
    "tests_macos": "29/29 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 128,
-     "pass": 128,
+     "cases": 127,
+     "pass": 127,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
-     "status": "run",
-     "machine": "real"
+     "status": "run"
     },
     "aarch64": {
      "cases": 122,
@@ -1426,7 +1425,7 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "no -P yet",
+    "-P has no recursion, \\p{...} properties or (*VERBS): they are errors",
     "no warnings about odd patterns such as a stray backslash",
     "-w with a pattern that also matches nothing selects a few lines more",
     "stops with an error when a back-reference needs too many steps, where GNU's goes on for minutes or crashes (deliberate)"
@@ -1696,8 +1695,7 @@
      "stderr_only": 2,
      "fail": 1,
      "unrepeatable": 0,
-     "status": "run",
-     "machine": "real"
+     "status": "run"
     },
     "aarch64": {
      "cases": 117,
@@ -2159,29 +2157,33 @@
     "x86_64": false,
     "aarch64": false
    },
-   "tests_macos": "5/5 tests passed",
+   "tests_macos": "14/19 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 9,
-     "pass": 3,
+     "cases": 102,
+     "pass": 95,
      "stderr_only": 1,
-     "fail": 5,
+     "fail": 6,
      "unrepeatable": 0,
      "status": "run"
     },
     "aarch64": {
-     "cases": 9,
-     "pass": 3,
+     "cases": 102,
+     "pass": 95,
      "stderr_only": 1,
-     "fail": 5,
+     "fail": 6,
      "unrepeatable": 0,
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "pattern",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "fails when a file cannot be read or the output not written, where util-linux's succeeds (deliberate)",
+    "a search without a result stays where it is, where util-linux's shows the next lines without a prompt (deliberate)",
+    "can go back in piped input, which util-linux's cannot (deliberate)"
+   ]
   },
   {
    "tool": "zmv",
@@ -2197,13 +2199,12 @@
    "tests_macos": "44/44 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 87,
-     "pass": 87,
+     "cases": 86,
+     "pass": 86,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
-     "status": "run",
-     "machine": "real"
+     "status": "run"
     },
     "aarch64": {
      "cases": 78,
@@ -2978,10 +2979,12 @@
      "status": "no reference: forge-only tool"
     }
    },
-   "converted": false,
-   "group": "pattern",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "no back-references, look-around or lazy repetition (deliberate: time stays proportional to the text)"
+   ]
   },
   {
    "tool": "zrm",
