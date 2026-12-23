@@ -51,7 +51,7 @@ rows are the GPU's own time for the frame and leave out showing it.
 
 ## What Zig made easy
 
-- **One kernel, any width.** `Lanes(n)` in `src/simd.zig` is 100 lines. The tracer, the
+- **One kernel, any width.** `Lanes(n)` in `programs/zplay/src/simd.zig` is 100 lines. The tracer, the
   rasterizer and the island's shading are written once over it; `Tracer(1)` and `Tracer(8)` are
   the scalar and vector programs, and a test holds them to the same picture.
 - **One struct for two processors.** The scene is an `extern struct` written by Zig into memory

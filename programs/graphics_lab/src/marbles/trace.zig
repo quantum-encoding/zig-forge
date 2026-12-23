@@ -3,7 +3,7 @@
 //! all n have. `marbles.metal` is the same program for the GPU, with the same random numbers.
 
 const std = @import("std");
-const Lanes = @import("../simd.zig").Lanes;
+const Lanes = @import("zplay_cpu").simd.Lanes;
 const sc = @import("scene.zig");
 const View = sc.View;
 const Kind = sc.Kind;

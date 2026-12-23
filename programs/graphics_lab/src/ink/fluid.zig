@@ -5,7 +5,7 @@
 
 const std = @import("std");
 const Pool = @import("../stage.zig").Pool;
-const Lanes = @import("../simd.zig").Lanes;
+const Lanes = @import("zplay_cpu").simd.Lanes;
 
 pub const V2 = @Vector(2, f32);
 pub const V4 = @Vector(4, f32);

@@ -6,7 +6,7 @@
 //! nor leave a gap, on any number of lanes and threads.
 
 const std = @import("std");
-const Pool = @import("../stage.zig").Pool;
+const Pool = @import("pool.zig").Pool;
 
 pub const V = @Vector(4, f32);
 

@@ -2,7 +2,7 @@
 //! around it. Everything is flat-coloured triangles, wound counterclockwise seen from outside.
 
 const std = @import("std");
-const raster = @import("raster.zig");
+const raster = @import("zplay_cpu").raster;
 pub const V = raster.V;
 const dot = raster.dot;
 
