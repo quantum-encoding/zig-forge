@@ -33,6 +33,9 @@ const help =
     \\      --help                   display this help and exit
     \\      --version                output version information and exit
     \\
+    \\WARNING: moving to another file system is not yet proven safe. Do not use it for
+    \\files you have no other copy of. Moves within one file system are not affected.
+    \\
     \\Between file systems, files are copied to a temporary name, compared with the
     \\originals and put in place; only then are the originals removed. A file that
     \\changes in the meantime, or is new, stays where it is.

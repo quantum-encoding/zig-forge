@@ -20,6 +20,17 @@ Utilities are being rewritten to need no libc on Linux; see [GUIDE.md](GUIDE.md)
 The parity words in the tables below and in [FEATURE_PARITY.md](FEATURE_PARITY.md) are older
 estimates that were not measured; where they disagree with status.json, status.json is right.
 
+## Warning: tools that remove originals
+
+- **`zmv` between file systems** (to another disk, a USB stick, a network share) is not yet safe
+  for files you have no other copy of. Builds from before commit 6abf5d18 can lose or damage files,
+  in some cases with exit status 0. That commit changes how such a move works, but nobody else has
+  tested it yet. Until this warning goes, copy, check the copy, and then remove the original.
+  A move within one file system only renames and is not affected.
+- **`ztar --remove-files`** can delete the originals although the archive was not written. Do not
+  use it.
+- **`ztar -c -S`** on macOS stores files that the system keeps compressed as zeros. Leave out `-S`.
+
 ## Performance Highlights
 
 Benchmarked on Samsung 990 EVO Pro NVMe (7400 MB/s), Intel Core i9, 17,854 files:
