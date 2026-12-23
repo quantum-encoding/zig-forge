@@ -54,6 +54,8 @@ pub const Look = struct {
     alpha: f32 = 1,
     /// Light it gives off itself.
     glow: V = .{ 0, 0, 0, 0 },
+    /// `glow` shows only where the shape turns away: an outline against a dark ground.
+    outline: bool = false,
     blend: Blend = .solid,
     /// Shaded, and shadowed; otherwise its colour is final.
     lit: bool = true,
@@ -67,6 +69,7 @@ pub const Look = struct {
 pub const flag_unlit: u32 = 1;
 pub const flag_board: u32 = 2;
 pub const flag_fogged: u32 = 4;
+pub const flag_outline: u32 = 8;
 
 /// 80 bytes, read by the shaders: the placement by rows, then the look.
 pub const Instance = extern struct {
@@ -226,6 +229,7 @@ pub const Scene = struct {
         if (!look.lit) flags |= flag_unlit;
         if (look.board) flags |= flag_board;
         if (look.fogged) flags |= flag_fogged;
+        if (look.outline) flags |= flag_outline;
         var i = Instance{ .rows = undefined, .tint = .{ look.tint[0], look.tint[1], look.tint[2], look.alpha }, .glow = .{ look.glow[0], look.glow[1], look.glow[2] }, .flags = flags };
         inline for (0..3) |k| i.rows[k] = .{ at.x[k], at.y[k], at.z[k], at.at[k] };
         s.items[s.n] = .{ .mesh = id, .blend = look.blend, .casts = look.casts and look.blend == .solid, .inst = i };

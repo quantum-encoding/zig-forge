@@ -8,7 +8,14 @@ pub fn build(b: *std.Build) void {
     const m = module(b, target, optimize, true);
     // The processor's part alone: thread pool, vector lanes and rasterizer.
     _ = b.addModule("zplay_cpu", .{ .root_source_file = b.path("src/cpu.zig"), .target = target, .optimize = optimize, .link_libc = true });
-    _ = m;
+
+    const demo = b.addExecutable(.{ .name = "zplay-demo", .root_module = b.createModule(.{ .root_source_file = b.path("demo/main.zig"), .target = target, .optimize = optimize, .link_libc = true }) });
+    demo.root_module.addImport("zplay", m);
+    demo.root_module.addImport("zfont_bundled", b.dependency("zfont", .{ .target = target, .optimize = optimize }).module("zfont_bundled"));
+    b.installArtifact(demo);
+    const run = b.addRunArtifact(demo);
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
+    b.step("demo", "Three toys on a board").dependOn(&run.step);
 
     // Safety checks on, optimizer on.
     const suite = module(b, target, Optimize.ReleaseSafe, false);

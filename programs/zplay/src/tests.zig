@@ -82,7 +82,7 @@ test "Metal and the software renderer draw the same picture" {
     sc.add(ground, .{}, .{ .board = true, .fogged = true });
     for (0..5) |i| {
         const k: f32 = @floatFromInt(i);
-        sc.add(toy, .of(v3(k * 1.4 - 3, 0, @sin(k * 2) * 2), .{ 0, k, 0.1 * k }, v3(1, 1 - 0.1 * k, 1)), .{ .fogged = true, .tint = v3(1, 1 - k * 0.15, 1), .glow = v3(0, 0, k * 0.05) });
+        sc.add(toy, .of(v3(k * 1.4 - 3, 0, @sin(k * 2) * 2), .{ 0, k, 0.1 * k }, v3(1, 1 - 0.1 * k, 1)), .{ .fogged = true, .tint = v3(1, 1 - k * 0.15, 1), .glow = v3(0, 0, k * 0.05), .outline = i == 4 });
     }
     sc.add(toy, .move(v3(1, 0, 3)), .{ .blend = .glass, .alpha = 0.4 });
     sc.add(cone, .move(v3(-1, 0, 1)), .{ .blend = .light, .alpha = 0.3, .lit = false });

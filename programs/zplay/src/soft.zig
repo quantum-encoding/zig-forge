@@ -286,7 +286,7 @@ pub const Soft = struct {
         const r1 = 1 - std.math.clamp(dot(n, to_eye), 0, 1);
         const rim = r1 * r1 * r1;
         c += rgb(v.sky) * all(rim * (0.25 + 0.5 * gloss) * (0.4 + 0.6 * std.math.clamp(n[1] + 0.5, 0, 1))) * (all(0.35) + base * all(0.65));
-        c += rgb3(inst.glow);
+        c += rgb3(inst.glow) * all(if (inst.flags & sc.flag_outline != 0) r1 * r1 else 1);
 
         if (j.scene.grid) |g| {
             if (inst.flags & sc.flag_board != 0 and n[1] > 0.5) c = marks(g, v.effects[3], c, p.at, std.math.clamp((light[0] + light[1] + light[2]) * 0.33 * 0.8, 0, 1));

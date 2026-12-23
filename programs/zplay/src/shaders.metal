@@ -19,7 +19,7 @@ struct View {
     float4 effects;              // occlusion, bloom, vignette, time
     Lamp lamps[16];
 };
-constant uint UNLIT = 1, BOARD = 2, FOGGED = 4;
+constant uint UNLIT = 1, BOARD = 2, FOGGED = 4, OUTLINE = 8;
 
 static float3 decode(float3 c) { return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878); }
 static float3 unpack(uint c) { return float3((c >> 16) & 255, (c >> 8) & 255, c & 255) / 255.0; }
@@ -178,10 +178,9 @@ static float4 surface(Shaded in, constant View &v, device const Cell *cells, dep
     float s = saturate(dot(n, h));
     float power = 12 + 120 * gloss * gloss;
     c += v.sun_color.xyz * (pow(s, power) * gloss * 0.7 * sun);
-    float rim = 1 - saturate(dot(n, to_eye));
-    rim = rim * rim * rim;
+    float away = 1 - saturate(dot(n, to_eye)), rim = away * away * away;
     c += v.sky.xyz * (rim * (0.25 + 0.5 * gloss) * (0.4 + 0.6 * saturate(n.y + 0.5)) * open) * (0.35 + 0.65 * base);
-    c += in.glow;
+    c += in.flags & OUTLINE ? in.glow * (away * away) : in.glow;
 
     if ((in.flags & BOARD) && n.y > 0.5 && v.grid.w > 0) c = marks(v, cells, c, in.world, saturate(dot(light, float3(0.33)) * 0.8));
     if ((in.flags & FOGGED) && v.grid.w > 0) {

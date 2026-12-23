@@ -271,6 +271,86 @@ pub const Builder = struct {
         return (b * all(2) + (c - a) * all(f) + (a * all(2) - b * all(5) + c * all(4) - d) * all(f * f) + (b * all(3) - a - c * all(3) + d) * all(f * f * f)) * all(0.5);
     }
 
+    /// Part of a ball's skin, with a thickness: a hood, a waistcoat, a breastplate. It runs round
+    /// from `from` to `to` (0 is z, turning toward x) and at each angle a covers the arc from
+    /// `span(a)[0]` to `span(a)[1]`, measured down from the top. Radius 1 before `at`.
+    pub fn shell(b: *Builder, p: Paint, at: Placement, from: f32, to: f32, thick: f32, around: usize, comptime span: fn (f32) [2]f32) !void {
+        const k = b.pen(at, p);
+        const rows = 9;
+        const w = rows + 1;
+        const closed = to - from > std.math.tau - 1e-3;
+        for ([2]f32{ 1, -1 }) |face_out| for (0..around + 1) |i| {
+            const a = m.lerp(from, to, @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(around)));
+            const s = span(a);
+            for (0..w) |j| {
+                const q = m.lerp(s[0], s[1], @as(f32, @floatFromInt(j)) / rows);
+                const d = v3(@sin(q) * @sin(a), @cos(q), @sin(q) * @cos(a));
+                try k.vert(d * all(if (face_out > 0) 1 else 1 - thick), d * all(face_out));
+            }
+        };
+        const inner = (around + 1) * w;
+        for (0..around) |i| {
+            for (0..rows) |j| {
+                const q = i * w + j;
+                try k.quad(q, q + 1, q + w + 1, q + w);
+                try k.quad(inner + q, inner + q + w, inner + q + w + 1, inner + q + 1);
+            }
+        }
+        // The rims face along the skin, away from it: up at the top, down at the bottom, and round
+        // at the sides.
+        const Rim = struct {
+            fn pair(q: Pen, a: f32, polar: f32, n: V, depth: f32) !void {
+                const d = v3(@sin(polar) * @sin(a), @cos(polar), @sin(polar) * @cos(a));
+                try q.vert(d, n);
+                try q.vert(d * all(1 - depth), n);
+            }
+        };
+        for ([2]f32{ -1, 1 }, 0..) |down, e| {
+            const first = b.verts.items.len - k.first;
+            for (0..around + 1) |i| {
+                const a = m.lerp(from, to, @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(around)));
+                const q = span(a)[e];
+                try Rim.pair(k, a, q, v3(@cos(q) * @sin(a), -@sin(q), @cos(q) * @cos(a)) * all(down), thick);
+            }
+            for (0..around) |i| {
+                const q = first + 2 * i;
+                if (down < 0) try k.quad(q, q + 2, q + 3, q + 1) else try k.quad(q, q + 1, q + 3, q + 2);
+            }
+        }
+        if (!closed) for ([2]f32{ from, to }, [2]f32{ -1, 1 }) |a, side| {
+            const first = b.verts.items.len - k.first;
+            const s = span(a);
+            for (0..w) |j| try Rim.pair(k, a, m.lerp(s[0], s[1], @as(f32, @floatFromInt(j)) / rows), v3(@cos(a), 0, -@sin(a)) * all(side), thick);
+            for (0..rows) |j| {
+                const q = first + 2 * j;
+                if (side < 0) try k.quad(q, q + 1, q + 3, q + 2) else try k.quad(q, q + 2, q + 3, q + 1);
+            }
+        };
+    }
+
+    /// Piping along the edge of such a shell: its upper edge, its lower one, or a side.
+    pub const Edge = enum { top, bottom, from, to };
+    pub fn piping(b: *Builder, p: Paint, at: Placement, from: f32, to: f32, r: f32, comptime span: fn (f32) [2]f32, edge_of: Edge) !void {
+        var points: [17][3]f32 = undefined;
+        for (&points, 0..) |*o, i| {
+            const t = @as(f32, @floatFromInt(i)) / 16;
+            const a = switch (edge_of) {
+                .top, .bottom => m.lerp(from, to, t),
+                .from => from,
+                .to => to,
+            };
+            const s = span(a);
+            const q = switch (edge_of) {
+                .top => s[0],
+                .bottom => s[1],
+                .from, .to => m.lerp(s[0], s[1], t),
+            };
+            const d = at.point(v3(@sin(q) * @sin(a), @cos(q), @sin(q) * @cos(a)));
+            o.* = .{ d[0], d[1], d[2] };
+        }
+        try b.tube(p, &points, r, r, 6);
+    }
+
     /// One flat triangle, seen from the side it winds counterclockwise on.
     pub fn face(b: *Builder, p: Paint, a: [3]f32, c: [3]f32, d: [3]f32) !void {
         const k = b.pen(.{}, p);
@@ -301,7 +381,7 @@ test "solids are closed, wind outward, and their normals agree with their faces"
     defer b.deinit();
     const Case = struct { volume: f32, slack: f32 };
     const none = [3]f32{ 0, 0, 0 };
-    inline for (0..7) |i| {
+    inline for (0..9) |i| {
         b.clear();
         const want: Case = switch (i) {
             0 => ball: {
@@ -330,6 +410,24 @@ test "solids are closed, wind outward, and their normals agree with their faces"
             5 => torus: {
                 try b.torus(paint(0), none, 1, 0.2, none);
                 break :torus .{ .volume = 2 * std.math.pi * std.math.pi * 0.04, .slack = 0.08 };
+            },
+            6 => bowl: {
+                // Half a hollow ball.
+                try b.shell(paint(0), .{}, 0, std.math.tau, 0.2, 40, struct {
+                    fn f(_: f32) [2]f32 {
+                        return .{ 0, std.math.pi / 2.0 };
+                    }
+                }.f);
+                break :bowl .{ .volume = 2.0 / 3.0 * std.math.pi * (1 - 0.8 * 0.8 * 0.8), .slack = 0.03 };
+            },
+            7 => slice: {
+                // A quarter of the way round, from a third of the way down to the middle.
+                try b.shell(paint(0), .{}, 0.3, 0.3 + std.math.pi / 2.0, 0.3, 24, struct {
+                    fn f(_: f32) [2]f32 {
+                        return .{ std.math.pi / 3.0, std.math.pi / 2.0 };
+                    }
+                }.f);
+                break :slice .{ .volume = std.math.pi / 2.0 * 0.5 / 3.0 * (1 - 0.7 * 0.7 * 0.7), .slack = 0.03 };
             },
             else => mirrored: {
                 b.base = .scale(v3(-1, 1, 1));
