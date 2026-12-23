@@ -15,6 +15,7 @@ pub const text = @import("text.zig");
 pub const box = @import("layout/box.zig");
 pub const flow = @import("layout/flow.zig");
 pub const image = @import("image/image.zig");
+pub const decode = @import("image/decode.zig");
 pub const list = @import("paint/list.zig");
 pub const render = @import("paint/render.zig");
 pub const page = @import("page.zig");
@@ -36,6 +37,8 @@ test {
     _ = box;
     _ = flow;
     _ = image;
+    _ = decode;
+    _ = @import("image/tests.zig");
     _ = list;
     _ = render;
     _ = page;
