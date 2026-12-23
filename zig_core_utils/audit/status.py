@@ -50,6 +50,17 @@ GAPS = {
     "zsplit": ["--hex-suffixes=FROM counts in hexadecimal; GNU 9.7 does not, and overwrites pieces it has just written (deliberate)",
                "-n on endless input that cannot be sized is refused for devices and fills $TMPDIR for pipes, as GNU does"],
     "zfind": ["-context is missing"],
+    "zdd": ["seek= by less than one block keeps the bytes it passes over; GNU's empties the file first and loses them "
+            "(deliberate)", "conv=noerror stops at a directory, where GNU's reports the same error for ever (deliberate)",
+            "nocache drops the whole file from the cache, and only at the end"],
+    "ztruncate": ["not compared with GNU: a full disk, closed standard output, an operand that is a symbolic link"],
+    "zmktemp": ["not compared with GNU: a full disk, standard output closed or full"],
+    "zshred": ["not compared with GNU: an unreadable file with -u, a full disk, closed standard output, the choice and "
+               "order of patterns", "does not rewind tapes"],
+    "zln": ["not compared with GNU: a full disk, standard output closed or full, a directory that cannot be written, "
+            "the name staying present while -f replaces it"],
+    "zsync": ["not compared with GNU: a file that can only be written, a symbolic link that leads nowhere, closed "
+              "standard output"],
     "zchown": ["only /etc/passwd and /etc/group are consulted on Linux",
                "-v on a dangling link leaves out the old owner, for which GNU prints random numbers"],
     "zchgrp": ["as zchown"],

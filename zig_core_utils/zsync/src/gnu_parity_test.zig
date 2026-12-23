@@ -15,14 +15,14 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-const zsync_path = build_options.zsync_path;
+const zsync_path = build_options.zsync_exe;
 const io = std.testing.io;
 
 /// Resolve the first GNU `sync` candidate that exists on this machine.
 /// Returns null if none are present (parity tests then skip). Must be called
 /// at runtime — it touches the filesystem.
 fn resolveGnu() ?[]const u8 {
-    var it = std.mem.splitScalar(u8, build_options.gnu_sync_candidates, ':');
+    var it = std.mem.splitScalar(u8, "/opt/homebrew/bin/gsync:/usr/bin/sync", ':');
     while (it.next()) |cand| {
         if (cand.len == 0) continue;
         std.Io.Dir.accessAbsolute(io, cand, .{}) catch continue;
@@ -198,14 +198,8 @@ test "option precedence: --help before --bogus -> exit 0 (anchored to GNU)" {
 
 test "sync a real existing file after -- -> exit 0 (anchored to GNU)" {
     _ = try gnuOrSkip();
-    // Create a real file to sync.
-    const path = "zig-out/zsync_parity_probe.tmp";
-    {
-        const f = try std.Io.Dir.cwd().createFile(io, path, .{});
-        f.close(io);
-    }
-    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
-    try expectExitParity(&.{ "--", path });
+    // The tests run in the folder of build.zig.
+    try expectExitParity(&.{ "--", "build.zig" });
 }
 
 // ---- Stream-routing anchors (GNU writes --help/--version to STDOUT) ----

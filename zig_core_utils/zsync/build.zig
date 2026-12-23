@@ -1,55 +1,49 @@
+//! Written by ../lib/convert-build.sh. Links no libc on Linux; see ../GUIDE.md.
 const std = @import("std");
+
+const tool = "zsync";
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // macOS has no stable system call interface, so only there libSystem is used.
+    const libc = target.result.os.tag != .linux;
+    const strip = b.option(bool, "strip", "Leave out symbols and debug information") orelse false;
 
+    const core = b.createModule(.{
+        .root_source_file = b.path("../lib/core/core.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = libc,
+        .strip = strip,
+    });
     const exe = b.addExecutable(.{
-        .name = "zsync",
+        .name = tool,
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
-            .link_libc = true,
+            .link_libc = libc,
+            .strip = strip,
+            .imports = &.{.{ .name = "core", .module = core }},
         }),
     });
-
     b.installArtifact(exe);
 
-    // ---- Tests: GNU-parity, anchored to the real GNU `sync` binary ----
-    // Candidate locations for a GNU coreutils `sync` (Homebrew names it
-    // `gsync`). The test resolves the first that exists at runtime; if none
-    // do, the parity tests skip themselves.
-    const gnu_candidates =
-        "/opt/homebrew/opt/coreutils/libexec/gnubin/sync:" ++
-        "/opt/homebrew/bin/gsync:" ++
-        "/usr/local/opt/coreutils/libexec/gnubin/sync:" ++
-        "/usr/local/bin/gsync:" ++
-        "/usr/bin/sync"; // Linux: system sync is GNU coreutils
+    const run = b.addRunArtifact(exe);
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
+    b.step("run", "Run " ++ tool).dependOn(&run.step);
 
-    const test_opts = b.addOptions();
-    if (@hasDecl(std.Build, "getInstallPath")) {
-        test_opts.addOption([]const u8, "zsync_path", b.getInstallPath(.bin, "zsync"));
-    } else {
-        // Zig 0.17: the install prefix is known only at make time, so the path is resolved lazily.
-        test_opts.addOptionPathUntracked("zsync_path", .{ .relative = .{ .base = .install_bin, .sub_path = "zsync" } });
-    }
-    test_opts.addOption([]const u8, "gnu_sync_candidates", gnu_candidates);
-
-    const parity_test = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/gnu_parity_test.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    parity_test.root_module.addOptions("build_options", test_opts);
-
-    const run_parity = b.addRunArtifact(parity_test);
-    // The tests exec the installed zsync binary, so install must run first.
-    run_parity.step.dependOn(b.getInstallStep());
-
-    const test_step = b.step("test", "Run GNU-parity tests");
-    test_step.dependOn(&run_parity.step);
+    // The tests run the built program next to the GNU one and compare results.
+    const step = b.step("test", "Run the GNU comparison tests");
+    const options = b.addOptions();
+    options.addOptionPath(tool ++ "_exe", exe.getEmittedBin());
+    const tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/gnu_parity_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    }) });
+    tests.root_module.addOptions("build_options", options);
+    step.dependOn(&b.addRunArtifact(tests).step);
 }
