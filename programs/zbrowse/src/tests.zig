@@ -263,6 +263,7 @@ const Server = struct {
     port: u16,
     thread: std.Thread = undefined,
     stopping: std.atomic.Value(bool) = .init(false),
+    ended: std.atomic.Value(bool) = .init(false),
     /// Something asked for `/reached.png`, which no test should let happen.
     reached: std.atomic.Value(bool) = .init(false),
 
@@ -277,15 +278,20 @@ const Server = struct {
 
     fn stop(s: *Server) void {
         s.stopping.store(true, .release);
-        // One last connection lets the accept loop see the flag.
-        const at = std.Io.net.IpAddress.parseIp4("127.0.0.1", s.port) catch return;
-        if (at.connect(s.io, .{ .mode = .stream })) |c| c.close(s.io) else |_| {}
+        // A connection lets the accept loop see the flag. On a busy machine one may fail, so
+        // keep knocking until the loop has ended.
+        const at = std.Io.net.IpAddress.parseIp4("127.0.0.1", s.port) catch unreachable;
+        while (!s.ended.load(.acquire)) {
+            if (at.connect(s.io, .{ .mode = .stream })) |c| c.close(s.io) else |_| {}
+            s.io.sleep(.fromMilliseconds(5), .awake) catch {};
+        }
         s.thread.join();
         s.listener.deinit(s.io);
         testing.allocator.destroy(s);
     }
 
     fn run(s: *Server) void {
+        defer s.ended.store(true, .release);
         while (!s.stopping.load(.acquire)) {
             const c = s.listener.accept(s.io) catch return;
             defer c.close(s.io);
