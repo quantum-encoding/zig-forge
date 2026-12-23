@@ -43,12 +43,6 @@ pub const FileEntry = struct {
     /// copied from that entry instead of being read again.
     clone_of: ?usize = null,
 
-    /// Bytes reading this file's content costs: its allocated bytes (holes are
-    /// not read), or its size when the filesystem reported no allocation.
-    pub fn readBytes(self: *const FileEntry) u64 {
-        return if (self.allocated > 0) @min(self.size, self.allocated) else self.size;
-    }
-
     pub fn deinit(self: *FileEntry, allocator: std.mem.Allocator) void {
         allocator.free(self.path);
     }
@@ -445,8 +439,8 @@ pub const Monitor = struct {
     /// Work items finished / expected in the current phase (hashing phases).
     done: std.atomic.Value(u64) = .init(0),
     total: std.atomic.Value(u64) = .init(0),
-    /// Bytes read / to read in the current hashing phase: allocated bytes,
-    /// so a sparse disk image counts what is on disk, not its nominal size.
+    /// Bytes read / to read in the current hashing phase. A sparse file
+    /// counts its whole size: its holes are read too (`hasher.feedRange`).
     bytes_done: std.atomic.Value(u64) = .init(0),
     bytes_total: std.atomic.Value(u64) = .init(0),
     cancel_requested: std.atomic.Value(bool) = .init(false),

@@ -126,6 +126,53 @@ pub const Scratch = struct {
         }
     }
 
+    /// Whether `writeCompressed` can make its file here.
+    pub const can_compress = builtin.os.tag.isDarwin();
+
+    /// A file holding `data` that macOS keeps compressed (`UF_COMPRESSED`), as
+    /// it does its own programs and App Store apps: the content is in the
+    /// resource fork, in blocks of 64 KiB behind a table of offsets, with
+    /// `com.apple.decmpfs` saying so (sys/decmpfs.h, type 8: LZVN). A block
+    /// starting with 0x06 is stored as it is, so no compressor is needed.
+    /// The kernel decodes it on every read, and answers a search for its
+    /// data with ENXIO: "none". `error.SkipZigTest` where the file system
+    /// does not take it.
+    pub fn writeCompressed(self: *const Scratch, sub_path: []const u8, data: []const u8) !void {
+        if (comptime !can_compress) return error.SkipZigTest;
+        const x = struct {
+            extern "c" fn fsetxattr(fd: c_int, name: [*:0]const u8, value: *const anyopaque, size: usize, position: u32, options: c_int) c_int;
+            extern "c" fn fchflags(fd: c_int, flags: u32) c_int;
+            const show_compression: c_int = 0x20;
+            const uf_compressed: u32 = 0x20;
+            const block: usize = 64 * 1024;
+        };
+        const blocks = (data.len + x.block - 1) / x.block;
+        const fork = try self.allocator.alloc(u8, 4 * (blocks + 1) + blocks + data.len);
+        defer self.allocator.free(fork);
+        var at: usize = 4 * (blocks + 1);
+        for (0..blocks) |i| {
+            std.mem.writeInt(u32, fork[4 * i ..][0..4], @intCast(at), .little);
+            const part = data[i * x.block .. @min(data.len, (i + 1) * x.block)];
+            fork[at] = 0x06;
+            @memcpy(fork[at + 1 ..][0..part.len], part);
+            at += 1 + part.len;
+        }
+        std.mem.writeInt(u32, fork[4 * blocks ..][0..4], @intCast(at), .little);
+        var header: [16]u8 = undefined;
+        @memcpy(header[0..4], "fpmc");
+        std.mem.writeInt(u32, header[4..8], 8, .little);
+        std.mem.writeInt(u64, header[8..16], data.len, .little);
+
+        const full = try self.joinZ(sub_path);
+        defer self.allocator.free(full);
+        const fd = libc.open(full.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, @as(libc.mode_t, 0o600));
+        if (fd < 0) return error.OpenFailed;
+        defer _ = libc.close(fd);
+        if (x.fsetxattr(fd, "com.apple.ResourceFork", fork.ptr, fork.len, 0, x.show_compression) != 0 or
+            x.fsetxattr(fd, "com.apple.decmpfs", &header, header.len, 0, x.show_compression) != 0 or
+            x.fchflags(fd, x.uf_compressed) != 0) return error.SkipZigTest;
+    }
+
     /// `target` is interpreted relative to the link's own directory, as with
     /// `ln -s target link`.
     pub fn symLink(self: *const Scratch, target: []const u8, link_sub_path: []const u8) !void {
@@ -151,7 +198,7 @@ pub const Scratch = struct {
         });
         defer self.allocator.free(r.stdout);
         defer self.allocator.free(r.stderr);
-        if (!r.term.success()) return error.JunctionFailed;
+        if (r.term != .exited or r.term.exited != 0) return error.JunctionFailed;
     }
 
     pub fn hardLink(self: *const Scratch, existing_sub_path: []const u8, new_sub_path: []const u8) !void {

@@ -539,8 +539,8 @@ pub const DupeFinder = struct {
         self.updateProgress(.full_hashing, 0, jobs, null);
         if (self.config.monitor) |m| {
             var bytes: u64 = 0;
-            for (indices_to_hash.items) |idx| bytes +|= self.files.items[idx].readBytes();
-            for (big_members.items) |idx| bytes +|= self.files.items[idx].readBytes();
+            for (indices_to_hash.items) |idx| bytes +|= self.files.items[idx].size;
+            for (big_members.items) |idx| bytes +|= self.files.items[idx].size;
             m.bytes_total.store(bytes, .release);
         }
         if (jobs == 0) return;
@@ -833,6 +833,39 @@ test "DupeFinder empty scan" {
     try std.testing.expectEqual(@as(u64, 0), summary.duplicate_groups);
     // The failure is reported through the API, not printed to stderr.
     try std.testing.expectEqual(@as(u64, 1), finder.getFailedPathCount());
+}
+
+test "different files macOS keeps compressed are never one group; copies of one are" {
+    const Scratch = @import("testing_scratch.zig").Scratch;
+    if (comptime !Scratch.can_compress) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var scratch = try Scratch.init(allocator, "dedupe-compressed");
+    defer scratch.deinit();
+
+    // Below 64 KiB a file is hashed whole at once; above it, a matching first
+    // block sends it to the full hash. Both ways, by content.
+    for ([_]usize{ 8_360, 200_000 }) |size| {
+        const content = try allocator.alloc(u8, size);
+        defer allocator.free(content);
+        @memset(content, 'k');
+        var name_buf: [32]u8 = undefined;
+        try scratch.writeCompressed(try std.fmt.bufPrint(&name_buf, "{d}-a", .{size}), content);
+        try scratch.writeFile(try std.fmt.bufPrint(&name_buf, "{d}-a-plain", .{size}), content);
+        content[size - 1] = 'x';
+        try scratch.writeCompressed(try std.fmt.bufPrint(&name_buf, "{d}-b", .{size}), content);
+        content[size - 2] = 'y';
+        try scratch.writeCompressed(try std.fmt.bufPrint(&name_buf, "{d}-c", .{size}), content);
+    }
+    var finder = DupeFinder.init(allocator, .{});
+    defer finder.deinit();
+    try finder.scan(&.{scratch.path});
+    try std.testing.expectEqual(@as(usize, 2), finder.getGroups().len);
+    for (finder.getGroups()) |group| {
+        try std.testing.expectEqual(@as(usize, 2), group.file_infos.items.len);
+        for (group.file_infos.items) |f| {
+            try std.testing.expect(std.mem.endsWith(u8, f.path, "-a") or std.mem.endsWith(u8, f.path, "-a-plain"));
+        }
+    }
 }
 
 test "a sparse disk image and its dense copy are duplicates; a same-size image that differs is rejected by the probe" {

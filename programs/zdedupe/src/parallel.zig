@@ -199,7 +199,7 @@ pub const ParallelHasher = struct {
                     bytes = 0;
                 }
             }
-            bytes += if (job.quick_hash) hasher.probeBytes(entry.size) else entry.readBytes();
+            bytes += if (job.quick_hash) hasher.probeBytes(entry.size) else entry.size;
         }
         try self.runs.append(self.allocator, .{ .start = start, .end = self.jobs.items.len });
     }
@@ -273,7 +273,7 @@ pub const ParallelHasher = struct {
     ) ?hasher.Hash {
         _ = self;
         const read: hasher.ScanRead = if (job.quick_hash) .probe else .full;
-        const budget = if (job.quick_hash) hasher.probeBytes(entry.size) else entry.readBytes();
+        const budget = if (job.quick_hash) hasher.probeBytes(entry.size) else entry.size;
         if (dir_fd >= 0) {
             const slash = std.mem.lastIndexOfScalar(u8, entry.path, '/').?;
             const name = entry.path[slash + 1 ..];
