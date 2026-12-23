@@ -63,12 +63,13 @@ def main():
     p.add_argument("--bin", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--tools")
+    p.add_argument("--work", default=parity.WORK)
     a = p.parse_args()
     if os.geteuid() != 0 or not os.path.exists("/etc/zcu-test-vm"):
         sys.exit("syscalls.py: needs root on a disposable test machine (/etc/zcu-test-vm)")
-    os.makedirs(parity.WORK + "/home", exist_ok=True)
+    lock = parity.claim(a.work)  # held until the program ends
     sys.setrecursionlimit(20000)
-    trace, wrap = "/w/trace", "/w/wrap"
+    trace, wrap = parity.WORK + "/trace", parity.WORK + "/wrap"
     os.makedirs(wrap, exist_ok=True)
     names = a.tools.split(",") if a.tools else sorted(os.listdir(a.bin))
     result = {}

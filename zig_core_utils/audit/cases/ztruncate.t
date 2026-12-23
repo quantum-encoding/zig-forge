@@ -22,7 +22,7 @@ $T -s 1KiB a
 $T -s 1M a
 $T -s 1b a
 $T -s 1G a; stat -c %s a; $T -s 0 a
-$T -s 5T a; stat -c %s a; $T -s 0 a
+[huge] $T -s 5T a; stat -c %s a; $T -s 0 a
 $T -r r a
 $T -r r -s +5 a
 $T -r r -s 5 a

@@ -7,7 +7,7 @@ cd l; $T -L
 cd l; $T -P
 cd l; $T -L -P
 cd l; PWD=/bogus $T -L
-cd l; PWD=/w/../w $T -L
+cd l; PWD=$W/..$W $T -L
 $T x
 $T --bogus
 mkdir g; cd g; rmdir ../g; $T

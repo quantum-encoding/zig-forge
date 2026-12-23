@@ -84,10 +84,10 @@ $T if=in of=out bs=1w count=1c status=noxfer
 $T if=in of=out bs=9223372036854775807
 $T if=in of=out count=9223372036854775807 status=noxfer
 $T if=in of=out count=9223372036854775808
-$T if=in of=out seek=16E
-$T if=in of=out bs=10 seek=9223372036854775807
-$T if=in of=out bs=1K seek=9223372036854775807
-$T if=in of=out bs=1K seek=9223372036854775807 conv=notrunc status=noxfer
+[huge] $T if=in of=out seek=16E
+[huge] $T if=in of=out bs=10 seek=9223372036854775807
+[huge] $T if=in of=out bs=1K seek=9223372036854775807
+[huge] $T if=in of=out bs=1K seek=9223372036854775807 conv=notrunc status=noxfer
 $T if=in of=out cbs=0
 $T count=
 # Operands

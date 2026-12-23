@@ -79,6 +79,11 @@ Rules that prevent bugs found in the audit:
 `audit/parity.py` deletes and overwrites files as root. It runs only where `/etc/zcu-test-vm`
 exists: use a throw-away Linux virtual machine with GNU's tools, never a machine that matters.
 
+Runs can overlap: each works in its own folder, `/w-USER` unless `--work` says otherwise. Take
+turns for anything that touches the whole machine: full disks, users, the clock, killing by name.
+Run zkill, zpgrep and zpkill cases in a PID namespace:
+`sudo unshare --pid --fork --mount-proc --kill-child python3 audit/parity.py ...`
+
 ## Building the set
 
     ./build-all.sh --arch x86_64 --out DIR      # or aarch64

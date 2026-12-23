@@ -25,7 +25,7 @@ script -qec "$T echo hi 2> e" /dev/null | tr -d "\r"; cat e nohup.out
 script -qec "$T nosuch" /dev/null | tr -d "\r"; cat nohup.out
 script -qec "$T cat" /dev/null | tr -d "\r"; cat nohup.out
 echo old > nohup.out; script -qec "$T echo hi" /dev/null | tr -d "\r"; cat nohup.out
-chmod 555 .; mkdir -p /w/home; script -qec "HOME=/nonexistent $T echo hi" /dev/null | tr -d "\r"; ls
+chmod 555 .; script -qec "HOME=/nonexistent $T echo hi" /dev/null | tr -d "\r"; ls
 mkdir nohup.out; script -qec "HOME=/nonexistent $T echo hi; echo \$?" /dev/null | tr -d "\r"
 mkdir nohup.out h; script -qec "HOME=$PWD/h $T echo hi; echo \$?" /dev/null | tr -d "\r"; cat h/nohup.out
 umask 777; script -qec "$T echo hi" /dev/null | tr -d "\r"; ls -l nohup.out | cut -c1-10
