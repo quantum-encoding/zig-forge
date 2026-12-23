@@ -474,29 +474,32 @@ pub fn chmodNoFollowAt(dir: fd_t, path: []const u8, mode: u32) Error!void {
     return chmodByHandle(dir, path, mode);
 }
 
-/// chmodNoFollowAt for kernels before 6.6: hold the file, look at what was opened,
-/// and change it through the handle.
+/// chmodNoFollowAt for kernels without fchmodat2: hold the file, look at what was
+/// opened, and change it through the handle.
 pub fn chmodByHandle(dir: fd_t, path: []const u8, mode: u32) Error!void {
     var b: PathBuf = undefined;
     const p = try z(&b, path);
     const nofollow: u32 = if (arm) 0o100000 else 0o400000;
     const O_PATH = 0o10000000;
     // An O_PATH handle needs no permission on the file and does not wake a device.
-    const fd: fd_t = @intCast(try lx(L.syscall4(.openat, u(dir), @intFromPtr(p), O_PATH | 0o2000000 | nofollow, 0)));
+    const fd: fd_t = @intCast(lx(L.syscall4(.openat, u(dir), @intFromPtr(p), O_PATH | 0o2000000 | nofollow, 0)) catch |e| {
+        // Kernels that do not know O_PATH refuse to open a link at all.
+        const is_link = e == error.ELOOP and if (statAt(dir, path, .nofollow)) |s| s.isLink() else |_| false;
+        return if (is_link) error.EOPNOTSUPP else e;
+    });
     defer close(fd);
     const st = try fstat(fd);
     if (st.isLink()) return error.EOPNOTSUPP;
-    var nb: [32]u8 = undefined;
-    const link = std.fmt.bufPrint(&nb, "/proc/self/fd/{d}", .{fd}) catch unreachable;
-    chmodAt(cwd, link, mode) catch |e| {
-        if (e != error.ENOENT and e != error.ENOTDIR) return e;
-        // Without /proc only what can be opened for reading can be changed.
-        if (!st.isReg() and !st.isDir()) return error.ENOSYS;
-        const f = try openAt(dir, path, .{ .nofollow = true, .nonblock = true, .noctty = true });
+    if (st.isReg() or st.isDir()) if (openAt(dir, path, .{ .nofollow = true, .nonblock = true, .noctty = true })) |f| {
         defer close(f);
         if (!(try fstat(f)).same(st)) return error.ESTALE;
         return fchmod(f, mode);
-    };
+    } else |_| {};
+    // What cannot be opened for reading is reached through /proc, where Linux goes
+    // to the open file whatever its name leads to by then.
+    var nb: [32]u8 = undefined;
+    const link = std.fmt.bufPrint(&nb, "/proc/self/fd/{d}", .{fd}) catch unreachable;
+    return chmodAt(cwd, link, mode) catch |e| if (e == error.ENOENT or e == error.ENOTDIR) error.ENOSYS else e;
 }
 
 pub fn fchmod(fd: fd_t, mode: u32) Error!void {
