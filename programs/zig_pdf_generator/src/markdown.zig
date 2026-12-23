@@ -33,6 +33,7 @@
 //!     its alt text
 
 const std = @import("std");
+const warnings = @import("warnings.zig");
 const document = @import("document.zig");
 const image_lib = @import("image.zig");
 
@@ -1200,12 +1201,12 @@ const Renderer = struct {
     }
 
     // Decode + register the background image and pre-compute its draw rect.
-    // No-op (and silently tolerant) if the source is empty or undecodable, so a
-    // bad image never fails the whole document.
+    // No-op if the source is empty; an unreadable one is left out with a warning,
+    // so a bad image never fails the whole document.
     fn resolveBackground(self: *Renderer, src: []const u8, opacity: f32, fit: BackgroundFit) !void {
         if (src.len == 0) return;
-        const loaded = try image_lib.loadOptionalImage(self.allocator, src) orelse return;
-        self.bg_image_id = self.doc.addImage(loaded.image) catch return;
+        const loaded = try image_lib.loadOptionalImage(self.allocator, src) orelse return warnings.leftOut(.background);
+        self.bg_image_id = self.doc.addImage(loaded.image) catch return warnings.leftOut(.background);
         if (opacity > 0 and opacity < 1) {
             self.bg_gs_id = self.doc.getOpacityExtGStateId(opacity);
         }
@@ -1233,15 +1234,15 @@ const Renderer = struct {
     }
 
     // Decode + register the signature image at natural aspect: 40pt tall,
-    // capped at 180pt wide. Silently tolerant like resolveBackground — a bad
-    // image just leaves the wet-signature gap.
+    // capped at 180pt wide. An unreadable one leaves the wet-signature gap and a
+    // warning.
     fn resolveSignatureImage(self: *Renderer, src: []const u8) !void {
         if (src.len == 0) return;
-        const loaded = try image_lib.loadOptionalImage(self.allocator, src) orelse return;
+        const loaded = try image_lib.loadOptionalImage(self.allocator, src) orelse return warnings.leftOut(.signature);
         const iw: f32 = @floatFromInt(loaded.image.width);
         const ih: f32 = @floatFromInt(loaded.image.height);
         if (iw <= 0 or ih <= 0) return;
-        self.sig_image_id = self.doc.addImage(loaded.image) catch return;
+        self.sig_image_id = self.doc.addImage(loaded.image) catch return warnings.leftOut(.signature);
         self.sig_h = 40;
         self.sig_w = @min(iw * (self.sig_h / ih), 180);
     }

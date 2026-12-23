@@ -11,6 +11,7 @@
 //! - Multi-page support for long item lists
 
 const std = @import("std");
+const warnings = @import("warnings.zig");
 const document = @import("document.zig");
 const glass = @import("glass.zig");
 const image = @import("image.zig");
@@ -462,6 +463,8 @@ pub const InvoiceData = struct {
     company_address: []const u8 = "",
     company_vat: []const u8 = "",
     company_logo_base64: ?[]const u8 = null,
+    /// Fail instead of drawing the invoice without its logo.
+    logo_required: bool = false,
 
     // Client info
     client_name: []const u8 = "",
@@ -1576,6 +1579,7 @@ pub const InvoiceRenderer = struct {
                 }
             }
         }
+        if (a.logo_id == null) try warnings.noLogo(warnings.given(self.data.company_logo_base64), self.data.logo_required);
 
         // Load QR code - check new field first, fall back to legacy verifactu field
         const qr_b64_data = self.data.qr_base64 orelse self.data.verifactu_qr_base64;
@@ -1600,6 +1604,7 @@ pub const InvoiceRenderer = struct {
                     }
                     a.qr_id = self.doc.addImage(r.image) catch null;
                 }
+                if (a.qr_id == null) warnings.leftOut(.qr);
             }
         }
 
@@ -1671,6 +1676,7 @@ pub const InvoiceRenderer = struct {
                         self.sig_px_h = r.image.height;
                         a.sig_id = self.doc.addImage(r.image) catch null;
                     }
+                    if (a.sig_id == null) warnings.leftOut(.signature);
                 }
             }
         }

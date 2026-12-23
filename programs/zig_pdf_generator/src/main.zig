@@ -810,4 +810,10 @@ fn writeOutputData(output_path: ?[]const u8, pdf_bytes: []const u8, stdout: *std
         try stdout.writeAll(pdf_bytes);
         try stdout.flush();
     }
+    const left_out = lib.warnings.text();
+    if (left_out.len == 0) return;
+    // The PDF is written: a closed standard error does not make this a failure.
+    var lines = std.mem.splitScalar(u8, left_out, '\n');
+    while (lines.next()) |line| stderr.print("Warning: {s}\n", .{line}) catch {};
+    stderr.flush() catch {};
 }

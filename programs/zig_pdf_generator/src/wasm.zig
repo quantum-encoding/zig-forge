@@ -39,6 +39,7 @@
 //! ```
 
 const std = @import("std");
+const warnings = @import("warnings.zig");
 const jv = @import("jv.zig");
 const local_files = @import("local_files.zig");
 
@@ -109,6 +110,7 @@ var last_error: [256]u8 = @splat(0);
 var last_error_len: usize = 0;
 
 fn setLastError(msg: []const u8) void {
+    warnings.clear();
     const copy_len = @min(msg.len, last_error.len - 1);
     @memcpy(last_error[0..copy_len], msg[0..copy_len]);
     last_error[copy_len] = 0;
@@ -127,6 +129,13 @@ export fn zigpdf_refuse_local_files() void {
 /// Get the last error message (null-terminated)
 export fn zigpdf_get_error() [*:0]const u8 {
     return @ptrCast(&last_error);
+}
+
+/// What the last PDF made on this thread was made without: one warning per
+/// line, for images that were given but could not be read. Empty when nothing
+/// was left out, and after a call that failed. Read it before the next call.
+export fn zigpdf_get_warnings() [*:0]const u8 {
+    return warnings.text().ptr;
 }
 
 /// Get version string

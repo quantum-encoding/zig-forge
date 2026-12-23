@@ -71,6 +71,8 @@ pub const docx_bridge = @import("docx_bridge.zig");
 pub const pdf_crypt = @import("pdf_crypt.zig");
 pub const types = @import("types.zig");
 pub const jv = @import("jv.zig");
+/// What the last PDF made on this thread was made without.
+pub const warnings = @import("warnings.zig");
 /// `local_files.refuse()`: no file named in a document's JSON is read.
 pub const local_files = @import("local_files.zig");
 pub const CryptoPaymentBlock = types.CryptoPaymentBlock;
@@ -314,6 +316,7 @@ pub const zigpdf_legend_render_text = ffi.zigpdf_legend_render_text;
 pub const zigpdf_legend_describe = ffi.zigpdf_legend_describe;
 pub const zigpdf_free = ffi.zigpdf_free;
 pub const zigpdf_get_error = ffi.zigpdf_get_error;
+pub const zigpdf_get_warnings = ffi.zigpdf_get_warnings;
 pub const zigpdf_version = ffi.zigpdf_version;
 
 // =============================================================================
@@ -345,6 +348,7 @@ test {
     _ = letter_quote;
     _ = markdown;
     _ = template_card;
+    _ = warnings;
 }
 
 test "library integration" {
@@ -610,6 +614,7 @@ test {
     _ = @import("document_model_tests.zig");
     _ = @import("amount_tests.zig");
     _ = @import("local_files_tests.zig");
+    _ = @import("warnings_tests.zig");
     _ = @import("stack_tests.zig");
     _ = @import("markdown_layout_tests.zig");
     _ = @import("jv.zig");

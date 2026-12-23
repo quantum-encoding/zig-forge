@@ -50,6 +50,7 @@
 //! Inline `**bold**` markers are honoured inside paragraph text and item text.
 
 const std = @import("std");
+const warnings = @import("warnings.zig");
 const jv = @import("jv.zig");
 const local_files = @import("local_files.zig");
 const invoice = @import("invoice.zig");
@@ -251,8 +252,8 @@ pub const LetterQuoteRenderer = struct {
         self.watermark_owned_bytes = raw;
 
         const img = image_lib.loadImage(self.allocator, raw) catch {
-            // If the image can't be decoded, skip silently so the document
-            // still renders. Callers see no watermark but a valid PDF.
+            // The document is still drawn, without the watermark.
+            warnings.leftOut(.watermark);
             self.allocator.free(raw);
             self.watermark_owned_bytes = null;
             return;

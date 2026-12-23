@@ -14,6 +14,7 @@
 //! Architecture follows proposal.zig (auto-layout renderer with branded styling).
 
 const std = @import("std");
+const warnings = @import("warnings.zig");
 const document = @import("document.zig");
 const image = @import("image.zig");
 const qrcode = @import("qrcode.zig");
@@ -415,6 +416,7 @@ pub const TemplateCardRenderer = struct {
                     }
                     self.example_id = self.doc.addImage(r.image) catch null;
                 }
+                if (self.example_id == null) warnings.leftOut(.example);
             }
         }
 

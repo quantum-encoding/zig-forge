@@ -14,6 +14,7 @@
 //! Supports property_image_base64 for satellite/solar API imagery.
 
 const std = @import("std");
+const warnings = @import("warnings.zig");
 const jv = @import("jv.zig");
 const document = @import("document.zig");
 const invoice = @import("invoice.zig");
@@ -251,6 +252,8 @@ pub const ProposalData = struct {
     company_name: []const u8 = "",
     company_address: []const u8 = "",
     company_logo_base64: ?[]const u8 = null,
+    /// Fail instead of drawing the document without its logo.
+    logo_required: bool = false,
     client_name: []const u8 = "",
     client_address: []const u8 = "",
     reference: []const u8 = "",
@@ -1129,6 +1132,7 @@ pub const ProposalRenderer = struct {
                 }
             }
         }
+        if (self.logo_id == null) try warnings.noLogo(warnings.given(self.data.company_logo_base64), self.data.logo_required);
 
         // Load property image if provided
         if (self.data.property_image_base64) |prop_b64| {
@@ -1141,6 +1145,7 @@ pub const ProposalRenderer = struct {
                     }
                     self.property_id = self.doc.addImage(r.image) catch null;
                 }
+                if (self.property_id == null) warnings.leftOut(.property);
             }
         }
 
@@ -1466,6 +1471,7 @@ fn parseProposalJson(allocator: std.mem.Allocator, json_str: []const u8) !Parsed
     data.company_name = try dupeJsonStringDefault(allocator, root, "company_name", "");
     data.company_address = try dupeJsonStringDefault(allocator, root, "company_address", "");
     data.company_logo_base64 = try dupeJsonString(allocator, root, "company_logo_base64");
+    data.logo_required = try jv.logoRequired(root);
     data.property_image_base64 = try dupeJsonString(allocator, root, "property_image_base64");
     data.client_name = try dupeJsonStringDefault(allocator, root, "client_name", "");
     data.client_address = try dupeJsonStringDefault(allocator, root, "client_address", "");

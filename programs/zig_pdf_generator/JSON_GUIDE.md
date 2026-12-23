@@ -133,6 +133,7 @@ without the key.
 | `company_address` | string | Yes | Full address (use `\n` for line breaks) |
 | `company_vat` | string | No | VAT/tax registration number; drawn as `VAT: <number>` under the company name |
 | `company_logo_base64` | string | No | Base64-encoded PNG/JPEG logo. PNG transparency is preserved (RGBA, grey+alpha, palette with tRNS) |
+| `logo_required` | boolean | No | `true`: make no PDF when the logo is missing or cannot be read. Otherwise the PDF is made without it, with a warning (default `false`) |
 
 ### Client Information
 | Field | Type | Required | Description |
@@ -943,7 +944,7 @@ For generating contracts, agreements, and multi-section documents with variable 
 #### Header Options
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `header.logo_base64` | string | null | Base64-encoded PNG/JPEG logo |
+| `header.logo_base64` | string | null | Accepted, not drawn: contracts have no place for a logo, and the PDF comes with a warning |
 | `header.company_name` | string | "" | Company name in header |
 | `header.show_on_all_pages` | bool | true | Show header on every page |
 
