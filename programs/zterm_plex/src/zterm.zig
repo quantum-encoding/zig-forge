@@ -2002,9 +2002,10 @@ const Server = struct {
             const k: c_int = if (std.mem.eql(u8, what, "press")) 0 else if (std.mem.eql(u8, what, "release")) 1 else if (std.mem.eql(u8, what, "motion")) 2 else return;
             const x = std.math.cast(u16, jsonInt(m, "x") orelse return) orelse return;
             const y = std.math.cast(u16, jsonInt(m, "y") orelse return) orelse return;
-            const button = std.math.cast(c_int, jsonInt(m, "button") orelse 0) orelse return;
+            const button = jsonInt(m, "button") orelse 0;
+            if (!capi.validMouseButton(button)) return;
             const mods = std.math.cast(c_int, jsonInt(m, "mods") orelse 0) orelse return;
-            _ = capi.zterm_mouse(p.handle, k, button, y, x, mods);
+            _ = capi.zterm_mouse(p.handle, k, @intCast(button), y, x, mods);
         }
     }
 

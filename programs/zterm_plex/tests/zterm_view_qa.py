@@ -347,6 +347,26 @@ try:
     check("a keystroke's echo is not held by pacing (median < 3 ms)", lat[len(lat) // 2] < 0.003,
           f"median {lat[len(lat) // 2] * 1000:.2f} ms")
 
+    # ── numbers past what a pane can hold ─────────────────────────────────
+    # Neither a pane's output nor a viewer's message may end the server.
+    np = json.loads(cli("spawn"))["pane"]; nv = View(np, 24, 80)
+    script = os.path.join(base, "big.sh")
+    with open(script, "w") as f:
+        for final in "@ABCDEFGHJKLMPSTXdr": f.write(f"printf '\\033[5;40H\\033[65535{final}'\n")
+        f.write("printf '\\033c\\033[3;9r\\033[?6h\\033[65535;1H\\033c'; echo BIG-DONE\n")
+    nv.send({"input": "text", "data": f"sh {script}\r"})
+    check("output with huge parameters leaves the server running",
+          nv.until(lambda: "BIG-DONE" in nv.text(), 10) and srv.poll() is None, srv.poll())
+    mlog = os.path.join(base, "mouse")
+    nv.send({"input": "text", "data": f"stty raw -echo; printf '\\033[?1003h\\033[?1006hRE''ADY'; cat > {mlog}\r"})
+    nv.until(lambda: "READY" in nv.text(), 10)
+    for x, y, button in ((65535, 65535, 0), (1, 1, 2147483647), (1, 1, -100), (1, 1, 1 << 40), (4, 2, 2)):
+        nv.send({"input": "mouse", "kind": "press", "x": x, "y": y, "button": button})
+    want = b"\x1b[<0;80;24M\x1b[<2;5;3M"
+    nv.until(lambda: os.path.exists(mlog) and len(open(mlog, "rb").read()) >= len(want), 5); nv.pump(0.3)
+    got = open(mlog, "rb").read() if os.path.exists(mlog) else b""
+    check("mouse input off the grid is clamped, an unknown button ignored", got == want and srv.poll() is None, (got, srv.poll()))
+
     # ── exit status ───────────────────────────────────────────────────────
     v.send({"input": "text", "data": "exit 3\r"})
     v.until(lambda: any(m["t"] == "exit" for m in v.msgs))
@@ -355,10 +375,10 @@ try:
 
     # ── zterm attach, a client of the same protocol ───────────────────────
     ap = json.loads(cli("spawn"))["pane"]
-    def attach(rows, cols):
+    def attach(rows, cols, *opts):
         pid, fd = pty.fork()
         if pid == 0:
-            os.execve(Z, [Z, "attach", str(ap)], env)
+            os.execve(Z, [Z, "attach", *opts, str(ap)], env)
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         return pid, fd
     def drain(fd, t, done=lambda out: False):
@@ -381,10 +401,11 @@ try:
     # Waits are on what the client printed, not on fixed sleeps: on a loaded
     # machine the client can take over a second to start, and it enters raw
     # mode with TCSAFLUSH, which DISCARDS anything typed before then — so
-    # nothing is typed until it has drawn (its \e[?1049h follows raw mode).
-    pid, fd = attach(20, 70); out = drain(fd, 15, lambda o: b"\x1b[?1049h" in o and b"$" in o)
+    # nothing is typed until it has drawn a frame, which follows raw mode.
+    DRAWN = lambda o: b"\x1b[?2026l" in o and b"$" in o
+    pid, fd = attach(20, 70); out = drain(fd, 15, DRAWN)
     out += drain(fd, 0.3)
-    check("attach enters the host alt screen and draws the pane", b"\x1b[?1049h" in out and b"$" in out)
+    check("attach draws the pane on the host's normal screen, leaving its scrollback in use", DRAWN(out) and b"\x1b[?1049h" not in out, out[-200:])
     check("attach draws in the SERVER's theme (truecolour), not the host palette", b";38;2;" in out and b";48;2;" in out)
     check("attach sizes the pane to the window", until(lambda: pane_dims() == [(20, 70)]), pane_dims())
     probe2 = os.path.join(base, "cpr2")
@@ -396,8 +417,12 @@ try:
     check("SIGWINCH resizes the pane", until(lambda: (drain(fd, 0.2), pane_dims())[1] == [(30, 100)]), pane_dims())
     os.write(fd, b"MARK=kept\r"); drain(fd, 10, lambda o: b"MARK=kept" in o)
     os.write(fd, b"\x02d"); out = drain(fd, 10); os.waitpid(pid, 0)   # until the client exits
-    check("Ctrl-b d detaches and restores the host screen", b"detached" in out and b"\x1b[?1049l" in out)
-    pid, fd = attach(30, 100); drain(fd, 15, lambda o: b"\x1b[?1049h" in o and b"$" in o)
+    check("Ctrl-b d detaches and gives the host its modes back", b"detached" in out and b"\x1b[?2004l" in out and b"\x1b[?25h" in out and b"\x1b[?1049l" not in out, out[-200:])
+    pid, fd = attach(30, 100, "--alt-screen"); out = drain(fd, 15, DRAWN)
+    check("attach --alt-screen draws on the host's alternate screen", b"\x1b[?1049h" in out and DRAWN(out), out[-200:])
+    os.write(fd, b"\x02d"); out = drain(fd, 10); os.waitpid(pid, 0)
+    check("…and detaching restores the host screen", b"detached" in out and b"\x1b[?1049l" in out, out[-200:])
+    pid, fd = attach(30, 100); drain(fd, 15, DRAWN)
     os.write(fd, b"echo state-$MARK\r"); out = drain(fd, 15, lambda o: b"state-kept" in o)
     check("reattach finds the same shell", b"state-kept" in out, out[-120:])
     os.write(fd, b"exit 5\r"); out = drain(fd, 15); os.waitpid(pid, 0)   # until the client exits

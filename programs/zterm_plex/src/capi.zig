@@ -979,17 +979,37 @@ pub export fn zterm_title(handle: ?*ZtermSession, out: ?[*]u8, max: usize) usize
     return n;
 }
 
+/// Whether the xterm mouse protocols have a code for `button`: 0-2 left,
+/// middle, right; 3 none held (motion); 64-67 the wheel; 128-131 the extra
+/// buttons.
+pub fn validMouseButton(button: i64) bool {
+    return switch (button) {
+        0...3, 64...67, 128...131 => true,
+        else => false,
+    };
+}
+
+/// A host's cell, held inside the grid the application knows.
+fn mouseCell(t: *const terminal.Terminal, row: u16, col: u16) struct { row: u16, col: u16 } {
+    return .{ .row = @min(row, t.grid.rows -| 1), .col = @min(col, t.grid.cols -| 1) };
+}
+
 /// Forward a mouse event to the app when it requested tracking. kind: 0 press,
 /// 1 release, 2 drag (button held) / motion. button: 0 left, 1 middle, 2 right.
 /// mods bitmask: 4 shift, 8 alt, 16 ctrl (xterm encoding). Returns 1 when the
 /// event was reported (host must NOT also act on it), 0 when tracking is off /
 /// below the event's level — the host handles it locally (selection etc.).
+/// A cell outside the grid is reported as the nearest one inside it, as a
+/// drag past the edge is. A kind or button no mouse protocol encodes is
+/// ignored (0), and bits of `mods` other than the three above are dropped.
 pub export fn zterm_mouse(handle: ?*ZtermSession, kind: c_int, button: c_int, row: u16, col: u16, mods: c_int) c_int {
     const h = handle orelse return 0;
     const pane = activePane(h);
     const t = &pane.terminal;
     const mode = t.modes.mouse_tracking;
     if (mode == .none) return 0;
+    if (kind < 0 or kind > 2 or !validMouseButton(button)) return 0;
+    const cell = mouseCell(t, row, col);
     // Level gates: X10 = press only; normal = press/release; button adds
     // held-drag; any adds all motion.
     if (kind == 1 and mode == .x10) return 1; // consumed, nothing sent
@@ -997,15 +1017,15 @@ pub export fn zterm_mouse(handle: ?*ZtermSession, kind: c_int, button: c_int, ro
 
     var cb: c_int = if (kind == 1 and !t.modes.mouse_sgr) 3 else button;
     if (kind == 2) cb += 32;
-    cb += mods;
+    cb += mods & (4 | 8 | 16);
     if (t.modes.mouse_sgr) {
         var buf: [40]u8 = undefined;
         const fin: u8 = if (kind == 1) 'm' else 'M';
-        const seq = std.fmt.bufPrint(&buf, "\x1b[<{d};{d};{d}{c}", .{ cb, col + 1, row + 1, fin }) catch return 1;
+        const seq = std.fmt.bufPrint(&buf, "\x1b[<{d};{d};{d}{c}", .{ cb, cell.col + 1, cell.row + 1, fin }) catch return 1;
         pane.sendInput(seq) catch {};
     } else {
-        const bx: u8 = @intCast(@min(@as(usize, col) + 33, 255));
-        const by: u8 = @intCast(@min(@as(usize, row) + 33, 255));
+        const bx: u8 = @intCast(@min(@as(usize, cell.col) + 33, 255));
+        const by: u8 = @intCast(@min(@as(usize, cell.row) + 33, 255));
         const cbb: u8 = @intCast(@min(@as(c_int, 32) + cb, 255));
         pane.sendInput(&[_]u8{ 0x1b, '[', 'M', cbb, bx, by }) catch {};
     }
@@ -1060,16 +1080,17 @@ fn scrollPane(pane: *session.Pane, delta: c_int, row: u16, col: u16) c_long {
     if (term.modes.mouse_tracking != .none) {
         var i: usize = 0;
         var buf: [32]u8 = undefined;
+        const cell = mouseCell(term, row, col);
         while (i < mag) : (i += 1) {
             if (term.modes.mouse_sgr) {
                 const btn: u8 = if (up) 64 else 65;
-                const seq = std.fmt.bufPrint(&buf, "\x1b[<{d};{d};{d}M", .{ btn, col + 1, row + 1 }) catch break;
+                const seq = std.fmt.bufPrint(&buf, "\x1b[<{d};{d};{d}M", .{ btn, cell.col + 1, cell.row + 1 }) catch break;
                 pane.sendInput(seq) catch break;
             } else {
                 // Legacy X10 bytes: 32 + button, 32 + 1-based coord (clamped).
                 const cb: u8 = if (up) 96 else 97;
-                const cx: u8 = @intCast(@min(@as(usize, col) + 33, 255));
-                const cy: u8 = @intCast(@min(@as(usize, row) + 33, 255));
+                const cx: u8 = @intCast(@min(@as(usize, cell.col) + 33, 255));
+                const cy: u8 = @intCast(@min(@as(usize, cell.row) + 33, 255));
                 pane.sendInput(&[_]u8{ 0x1b, '[', 'M', cb, cx, cy }) catch break;
             }
         }
@@ -1633,6 +1654,86 @@ test "feed maps bytes into the grid" {
 fn testHandle(rows: u16, cols: u16) !ZtermSession {
     const rect = session.Rect{ .x = 0, .y = 0, .width = cols, .height = rows };
     return .{ .id = 0, .sess = try session.Session.init(std.testing.allocator, "t", rect, 100), .attached = true };
+}
+
+/// Mouse reports written to a pane whose program only stores what it reads.
+const MouseRig = struct {
+    h: *ZtermSession,
+    master: posix.fd_t,
+    slave: posix.fd_t,
+
+    /// A session with its shell replaced by a bare terminal the test reads.
+    fn init(rows: u16, cols: u16) !MouseRig {
+        try pty.skipIfUnavailable();
+        const sess = try session.Session.init(alloc, "m", .{ .x = 0, .y = 0, .width = cols, .height = rows }, 10);
+        errdefer sess.deinit();
+        const h = try alloc.create(ZtermSession);
+        h.* = .{ .id = 0, .sess = sess, .attached = true };
+        const p = activePane(h);
+        p.pty = try pty.Pty.create();
+        var raw = try pty.RawMode.enter(p.pty.?.slave_fd);
+        _ = &raw;
+        return .{ .h = h, .master = p.pty.?.master_fd, .slave = p.pty.?.slave_fd };
+    }
+    fn deinit(self: *MouseRig) void {
+        self.h.sess.deinit();
+        alloc.destroy(self.h);
+    }
+    fn mode(self: *MouseRig, seq: []const u8) void {
+        zterm_feed(self.h, seq.ptr, seq.len);
+    }
+    /// What the program would read; empty when nothing was sent.
+    fn read(self: *MouseRig, buf: []u8) ![]const u8 {
+        var fds = [_]posix.pollfd{.{ .fd = self.slave, .events = posix.POLL.IN, .revents = 0 }};
+        if (try posix.poll(&fds, 50) == 0) return buf[0..0];
+        return buf[0..try posix.read(self.slave, buf)];
+    }
+};
+
+test "mouse: a cell outside the grid is reported as the nearest one inside it" {
+    if (is_windows) return error.SkipZigTest;
+    var rig = try MouseRig.init(24, 80);
+    defer rig.deinit();
+    var buf: [256]u8 = undefined;
+    rig.mode("\x1b[?1003h\x1b[?1006h");
+    try std.testing.expectEqual(@as(c_int, 1), zterm_mouse(rig.h, 0, 0, 65535, 65535, 0));
+    try std.testing.expectEqualStrings("\x1b[<0;80;24M", try rig.read(&buf));
+    try std.testing.expectEqual(@as(c_int, 1), zterm_mouse(rig.h, 1, 2, 3, 65535, 16));
+    try std.testing.expectEqualStrings("\x1b[<18;80;4m", try rig.read(&buf));
+    _ = zterm_scroll(rig.h, 1, 65535, 65535);
+    try std.testing.expectEqualStrings("\x1b[<64;80;24M", try rig.read(&buf));
+    // Legacy encoding: 32 + code, 33 + column, 33 + row.
+    rig.mode("\x1b[?1006l");
+    try std.testing.expectEqual(@as(c_int, 1), zterm_mouse(rig.h, 0, 1, 65535, 65535, 0));
+    try std.testing.expectEqualStrings("\x1b[M" ++ [_]u8{ 33, 33 + 79, 33 + 23 }, try rig.read(&buf));
+}
+
+test "mouse: a button, kind or modifier outside the protocol never reaches the program" {
+    if (is_windows) return error.SkipZigTest;
+    var rig = try MouseRig.init(24, 80);
+    defer rig.deinit();
+    var buf: [256]u8 = undefined;
+    const min = std.math.minInt(c_int);
+    const max = std.math.maxInt(c_int);
+    for ([_][]const u8{ "\x1b[?1003h\x1b[?1006h", "\x1b[?1006l" }) |m| {
+        rig.mode(m);
+        for ([_]c_int{ min, -100, -1, 4, 63, 68, 127, 132, max - 31, max }) |button| for ([_]c_int{ 0, 1, 2 }) |kind|
+            try std.testing.expectEqual(@as(c_int, 0), zterm_mouse(rig.h, kind, button, 1, 1, 0));
+        for ([_]c_int{ min, -1, 3, max }) |kind|
+            try std.testing.expectEqual(@as(c_int, 0), zterm_mouse(rig.h, kind, 0, 1, 1, 0));
+        try std.testing.expectEqualStrings("", try rig.read(&buf));
+    }
+    rig.mode("\x1b[?1006h");
+    for ([_]c_int{ max, -1 }) |mods| {
+        try std.testing.expectEqual(@as(c_int, 1), zterm_mouse(rig.h, 0, 0, 1, 2, mods));
+        try std.testing.expectEqualStrings("\x1b[<28;3;2M", try rig.read(&buf));
+    }
+    // Every code the protocol has is still sent as before.
+    for ([_]c_int{ 0, 1, 2, 3, 64, 65, 66, 67, 128, 131 }) |button| {
+        var want: [32]u8 = undefined;
+        try std.testing.expectEqual(@as(c_int, 1), zterm_mouse(rig.h, 0, button, 1, 2, 0));
+        try std.testing.expectEqualStrings(try std.fmt.bufPrint(&want, "\x1b[<{d};3;2M", .{button}), try rig.read(&buf));
+    }
 }
 
 test "zterm_take_clipboard hands over a whole payload or nothing" {
