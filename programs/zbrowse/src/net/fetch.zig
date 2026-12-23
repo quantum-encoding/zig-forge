@@ -5,7 +5,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const hs = @import("http-sentinel");
-const url_mod = @import("../url.zig");
+const url_mod = @import("zbrowse_core").url;
 const Url = url_mod.Url;
 
 pub const user_agent = "zbrowse/0.1";
@@ -217,11 +217,11 @@ pub const Fetcher = struct {
         var headers: [7]std.http.Header = undefined;
         var n: usize = 0;
         const put = struct {
-            fn f(list: []std.http.Header, at: *usize, name: []const u8, value: []const u8) void {
+            fn header(list: []std.http.Header, at: *usize, name: []const u8, value: []const u8) void {
                 list[at.*] = .{ .name = name, .value = value };
                 at.* += 1;
             }
-        }.f;
+        }.header;
         put(&headers, &n, "User-Agent", user_agent);
         put(&headers, &n, "Accept", switch (r.kind) {
             .document => "text/html,application/xhtml+xml,text/plain;q=0.9,image/png,image/jpeg,image/gif;q=0.8,*/*;q=0.5",

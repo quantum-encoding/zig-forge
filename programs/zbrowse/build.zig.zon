@@ -7,6 +7,7 @@
     .dependencies = .{
         .zraster = .{ .path = "../zraster" },
         .zfont = .{ .path = "../zfont" },
+        .zwin = .{ .path = "../zwin" },
         .http_sentinel = .{ .path = "../http_sentinel" },
     },
 }

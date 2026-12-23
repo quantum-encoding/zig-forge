@@ -14,13 +14,18 @@ pub fn build(b: *std.Build) void {
     core.addImport("zraster", zr.module("zraster"));
     core.addImport("fonts", fonts);
 
-    const png = b.createModule(.{ .root_source_file = b.path("../zig-qrcode/src/png.zig"), .target = target, .optimize = optimize });
-    const shot_mod = b.createModule(.{ .root_source_file = b.path("src/shot.zig"), .target = target, .optimize = optimize });
-    shot_mod.addImport("zbrowse_core", core);
-    shot_mod.addImport("zraster", zr.module("zraster"));
-    shot_mod.addImport("png", png);
-    const shot = b.addExecutable(.{ .name = "zbrowse-shot", .root_module = shot_mod });
-    b.installArtifact(shot);
+    const zw = b.dependency("zwin", .{ .target = target, .optimize = optimize });
+    const http = b.dependency("http_sentinel", .{ .target = target, .optimize = optimize });
+    const exe_mod = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize });
+    exe_mod.addImport("zbrowse_core", core);
+    exe_mod.addImport("zraster", zr.module("zraster"));
+    exe_mod.addImport("zwin", zw.module("zwin"));
+    exe_mod.addImport("http-sentinel", http.module("http-sentinel"));
+    const exe = b.addExecutable(.{ .name = "zbrowse", .root_module = exe_mod });
+    b.installArtifact(exe);
+    const run = b.addRunArtifact(exe);
+    run.addPassthruArgs();
+    b.step("run", "Open the browser").dependOn(&run.step);
 
     const filter = b.option([]const u8, "filter", "Run only the tests whose name contains this");
     const test_step = b.step("test", "Conformance, unit, hostile-input and golden tests");

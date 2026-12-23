@@ -5,8 +5,9 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const fetch = @import("fetch.zig");
-const image = @import("../image/image.zig");
-const decode = @import("../image/decode.zig");
+const core = @import("zbrowse_core");
+const image = core.image;
+const decode = core.decode;
 
 pub const Job = struct {
     /// The page the job is for; results for a page since left are thrown away.

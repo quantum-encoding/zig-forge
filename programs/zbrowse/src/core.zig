@@ -13,6 +13,7 @@ pub const sheet = @import("css/sheet.zig");
 pub const style = @import("css/style.zig");
 pub const text = @import("text.zig");
 pub const box = @import("layout/box.zig");
+pub const unicode = @import("layout/unicode.zig");
 pub const flow = @import("layout/flow.zig");
 pub const image = @import("image/image.zig");
 pub const decode = @import("image/decode.zig");
@@ -42,7 +43,7 @@ test {
     _ = list;
     _ = render;
     _ = page;
-    _ = @import("layout/unicode.zig");
+    _ = unicode;
     _ = @import("layout/tests.zig");
     _ = @import("html/conformance_tests.zig");
 }
