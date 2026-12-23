@@ -2,9 +2,9 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 123,
+  "converted": 124,
   "text": 0,
-  "pattern": 6,
+  "pattern": 5,
   "files": 0,
   "system": 0,
   "decide": 3
@@ -295,7 +295,7 @@
     "x86_64": false,
     "aarch64": false
    },
-   "tests_macos": "8/8 tests passed",
+   "tests_macos": "26/26 tests passed",
    "parity": {
     "x86_64": {
      "status": "no reference: forge-only tool"
@@ -304,8 +304,8 @@
      "status": "no reference: forge-only tool"
     }
    },
-   "converted": false,
-   "group": "pattern",
+   "converted": true,
+   "group": "done",
    "decision": null,
    "gaps": []
   },
