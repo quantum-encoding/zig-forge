@@ -8,6 +8,7 @@ const zcomp = @import("zcomp");
 const zr = @import("zraster");
 const harness = @import("zraster_testing");
 const demo = @import("zcomp_demo");
+const zui = @import("zui");
 const login = @import("zcomp_login");
 const goldens = @import("goldens");
 const build_options = @import("build_options");
@@ -339,4 +340,25 @@ test "the script does what the goldens show" {
     // Escape goes to the focused program's own handler now that no dialog is open.
     try s.p.tap(1);
     try testing.expect(s.notes.quit and s.p.w.programs.items[0].gone);
+}
+
+test "closing Notes with a note half typed: Enter keeps it, and only Discard loses it" {
+    const sym = zui.event.sym;
+    var notes: demo.Notes = undefined;
+    try notes.init(testing.allocator);
+    defer notes.deinit();
+    notes.ui.resize(360, 260);
+    const o = notes.options();
+    notes.field.setText("half typed");
+    for ([_]u32{ sym.@"return", sym.escape }) |k| {
+        o.on_close.?(o.ctx);
+        try testing.expect(notes.ui.isOpen(notes.ask.widget()));
+        notes.ui.dispatch(zui.Event.keyPress(k));
+        try testing.expect(!notes.ui.isOpen(notes.ask.widget()) and !notes.quit);
+        try testing.expectEqualStrings("half typed", notes.field.text());
+    }
+    o.on_close.?(o.ctx);
+    notes.ui.dispatch(zui.Event.keyPress(sym.tab));
+    notes.ui.dispatch(zui.Event.keyPress(sym.@"return"));
+    try testing.expect(notes.quit);
 }

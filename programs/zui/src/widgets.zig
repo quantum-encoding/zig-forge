@@ -674,6 +674,9 @@ pub const Dialog = struct {
     title: []const u8,
     message: []const u8,
     buttons: []const []const u8,
+    /// Which button has the focus, and so Enter, when the dialog opens. Where the first one
+    /// loses something, name another.
+    default: usize = 0,
     focused_button: usize = 0,
     on_result: ?Callback = null,
     result: ?usize = null,
@@ -701,7 +704,7 @@ pub const Dialog = struct {
         const W: i32 = @intCast(ui.width);
         const H: i32 = @intCast(ui.height);
         self.card = Rect.init(@divTrunc(W - w, 2), @divTrunc(H - h, 2), w, h);
-        self.focused_button = 0;
+        self.focused_button = @min(self.default, self.buttons.len -| 1);
         self.result = null;
         self.pressed = null;
         ui.pushOverlay(self.widget());
@@ -791,7 +794,8 @@ pub const Dialog = struct {
         }
         for (self.buttons, 0..) |label, i| {
             const r = self.buttonRect(p.ui, i);
-            const primary = i == 0;
+            // The filled button is the one Enter presses, wherever it stands.
+            const primary = i == self.focused_button;
             var bg = if (primary) t.accent else t.card2;
             if (self.pressed == i) bg = color.over(color.rgba(0x000000, 60), bg);
             p.rounded(r, @floatFromInt(t.radius), bg);
@@ -1058,6 +1062,37 @@ test "dialog: modal; Tab moves between buttons; Enter answers; Escape answers wi
     press(&ui, @floatFromInt(r.x + 2), @floatFromInt(r.y + 2));
     release(&ui, @floatFromInt(r.x + 2), @floatFromInt(r.y + 2));
     try testing.expectEqual(@as(?usize, 1), dlg.result);
+}
+
+test "dialog: the filled button is the one Enter presses, from the one it opens with on" {
+    var btn = Button{ .label = "x" };
+    var ui: Ui = undefined;
+    try testUi(&ui, btn.widget(), 320, 220);
+    defer ui.deinit();
+    var s = try zr.Surface.init(testing.allocator, 320, 220);
+    defer s.deinit(testing.allocator);
+    var dlg = Dialog{ .title = "Delete?", .message = "It cannot be undone.", .buttons = &.{ "Delete", "Cancel" }, .default = 1 };
+    dlg.open(&ui);
+    // Cancel, then Delete, then Cancel again.
+    for ([_]usize{ 1, 0, 1 }) |want| {
+        _ = ui.paint(s);
+        for (0..2) |i| {
+            const r = dlg.buttonRect(&ui, i);
+            const fill = s.get(@intCast(r.x + 4), @intCast(r.y + 4));
+            try testing.expectEqual(i == want, fill == ui.theme.accent);
+        }
+        ui.dispatch(Event.keyPress(sym.tab));
+    }
+    ui.dispatch(Event.keyPress(sym.tab));
+    ui.dispatch(Event.keyPress(sym.@"return"));
+    try testing.expectEqual(@as(?usize, 1), dlg.result);
+    // It opens where it did before, not where it was left; and never past the last button.
+    dlg.open(&ui);
+    try testing.expectEqual(@as(usize, 1), dlg.focused_button);
+    ui.dispatch(Event.keyPress(sym.escape));
+    dlg.default = 7;
+    dlg.open(&ui);
+    try testing.expectEqual(@as(usize, 1), dlg.focused_button);
 }
 
 test "a changed widget damages its own bounds and nothing else" {
