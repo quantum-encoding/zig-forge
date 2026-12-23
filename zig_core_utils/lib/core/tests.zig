@@ -271,11 +271,11 @@ test "chmod without following refuses a link and leaves its target alone" {
     try std.testing.expectEqual(0o640, (try sys.statAt(d, "f", .follow)).perm());
     if (!sys.is_linux) return;
     // The way older kernels go must give the same results.
-    try std.testing.expectError(error.EOPNOTSUPP, sys.chmodByHandle(d, "l", 0o777));
-    try sys.chmodByHandle(d, "f", 0o604);
+    try std.testing.expectError(error.EOPNOTSUPP, sys.chmodByHandle(d, "l", 0o777, true));
+    try sys.chmodByHandle(d, "f", 0o604, true);
     try std.testing.expectEqual(0o604, (try sys.statAt(d, "f", .follow)).perm());
-    try sys.chmodByHandle(d, "f", 0);
-    try sys.chmodByHandle(d, "f", 0o600);
+    try sys.chmodByHandle(d, "f", 0, true);
+    try sys.chmodByHandle(d, "f", 0o600, true);
     try std.testing.expectEqual(0o600, (try sys.statAt(d, "f", .follow)).perm());
 }
 
