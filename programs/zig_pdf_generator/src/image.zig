@@ -147,7 +147,14 @@ const PngChunk = struct {
     length: u32,
     chunk_type: [4]u8,
     data: []const u8,
-    crc: u32,
+    /// Whether the chunk's CRC-32, over its type and data, matches.
+    intact: bool,
+
+    /// PNG §5.4: an upper-case first letter marks a chunk the picture cannot
+    /// be drawn without.
+    fn critical(chunk: PngChunk) bool {
+        return chunk.chunk_type[0] & 0x20 == 0;
+    }
 };
 
 pub const PngInfo = struct {
@@ -177,7 +184,7 @@ fn readPngChunk(data: []const u8, offset: usize) ?PngChunk {
         .length = length,
         .chunk_type = data[offset + 4 ..][0..4].*,
         .data = data[offset + 8 .. offset + 8 + length],
-        .crc = readU32BE(data[offset + 8 + length ..]),
+        .intact = readU32BE(data[offset + 8 + length ..]) == std.hash.Crc32.hash(data[offset + 4 .. offset + 8 + length]),
     };
 }
 
@@ -216,6 +223,12 @@ pub fn decodePng(allocator: std.mem.Allocator, png_data: []const u8) !struct { p
     while (offset < png_data.len) {
         const chunk = readPngChunk(png_data, offset) orelse break;
         offset += 12 + chunk.length;
+        // As libpng and browsers do: no picture from damaged image data, and
+        // a damaged optional chunk is left out.
+        if (!chunk.intact) {
+            if (chunk.critical()) return error.DecompressFailed;
+            continue;
+        }
 
         if (std.mem.eql(u8, &chunk.chunk_type, "IHDR")) {
             info = try parsePngHeader(chunk.data);
@@ -726,6 +739,17 @@ fn zlibStored(allocator: std.mem.Allocator, data: []const u8) ![]u8 {
 /// Assemble a PNG from an IHDR field set and a raw IDAT payload. `idat_len_override`
 /// writes a length field that disagrees with the bytes that follow, for the
 /// chunk-bound test.
+/// Fill in every whole chunk's CRC-32.
+fn writePngCrcs(png: []u8) void {
+    var at: usize = 8;
+    while (png.len - at >= 12) {
+        const len = readU32BE(png[at..]);
+        if (png.len - at - 12 < len) return;
+        std.mem.writeInt(u32, png[at + 8 + len ..][0..4], std.hash.Crc32.hash(png[at + 4 .. at + 8 + len]), .big);
+        at += 12 + len;
+    }
+}
+
 fn buildPng(
     allocator: std.mem.Allocator,
     width: u32,
@@ -750,7 +774,7 @@ fn buildPng(
     std.mem.writeInt(u32, &be, height, .big);
     try out.appendSlice(allocator, &be);
     try out.appendSlice(allocator, &[_]u8{ 8, color_type, 0, 0, interlace });
-    try out.appendSlice(allocator, &[_]u8{ 0, 0, 0, 0 }); // CRC (unchecked here)
+    try out.appendSlice(allocator, &[_]u8{ 0, 0, 0, 0 });
 
     // IDAT
     std.mem.writeInt(u32, &be, idat_len_override orelse @intCast(idat.len), .big);
@@ -764,6 +788,7 @@ fn buildPng(
     try out.appendSlice(allocator, "IEND");
     try out.appendSlice(allocator, &[_]u8{ 0, 0, 0, 0 });
 
+    writePngCrcs(out.items);
     return out.toOwnedSlice(allocator);
 }
 
@@ -852,7 +877,33 @@ test "PNG IDAT total is capped across chunks" {
         try out.appendSlice(allocator, &[_]u8{ 0, 0, 0, 0 });
     }
 
+    writePngCrcs(out.items);
     try std.testing.expectError(error.PngChunkTooLarge, decodePng(allocator, out.items));
+}
+
+test "PNG §5.3: a flipped bit in a critical chunk is refused, in an optional one leaves the chunk out" {
+    const allocator = std.testing.allocator;
+    // One grey pixel of value 100, with a tRNS chunk naming that grey as clear.
+    const png = try buildPngEx(allocator, 1, 1, 8, 0, &.{.{ .kind = "tRNS", .data = &.{ 0, 100 } }}, &.{ 0, 100 });
+    defer allocator.free(png);
+    const good = try decodePng(allocator, png);
+    defer allocator.free(good.pixels);
+    try std.testing.expect(good.info.has_alpha);
+
+    // The zlib stream is stored, so only a checksum can see this one.
+    const pixel = std.mem.indexOf(u8, png, "IDAT").? + 4 + 2 + 5 + 1;
+    try std.testing.expectEqual(100, png[pixel]);
+    png[pixel] ^= 0x08;
+    try std.testing.expectError(error.DecompressFailed, decodePng(allocator, png));
+    png[pixel] ^= 0x08;
+    png[16 + 3] ^= 0x02; // IHDR width
+    try std.testing.expectError(error.DecompressFailed, decodePng(allocator, png));
+    png[16 + 3] ^= 0x02;
+
+    png[std.mem.indexOf(u8, png, "tRNS").? + 5] ^= 0x01;
+    const opaque_png = try decodePng(allocator, png);
+    defer allocator.free(opaque_png.pixels);
+    try std.testing.expect(!opaque_png.info.has_alpha);
 }
 
 test "PNG that inflates short of its declared scanlines is refused" {
@@ -953,6 +1004,7 @@ fn buildPngEx(allocator: std.mem.Allocator, width: u32, height: u32, depth: u8, 
     try out.appendSlice(allocator, &[_]u8{ 0, 0, 0, 0 });
     try out.appendSlice(allocator, "IEND");
     try out.appendSlice(allocator, &[_]u8{ 0, 0, 0, 0 });
+    writePngCrcs(out.items);
     return out.toOwnedSlice(allocator);
 }
 
