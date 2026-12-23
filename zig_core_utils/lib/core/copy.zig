@@ -200,7 +200,8 @@ pub const Copier = struct {
         const done = c.make(src, dst, st, old, backup, top, dev, parents);
         if (!done) if (backup) |b| {
             // Put the original back when its replacement could not be made.
-            sys.renameAt(sys.cwd, b, sys.cwd, dst, .noreplace) catch |e| switch (e) {
+            // For install that goes even when part of the new file is there.
+            sys.renameAt(sys.cwd, b, sys.cwd, dst, if (o.install != null) .replace else .noreplace) catch |e| switch (e) {
                 error.EEXIST => {},
                 error.ENOSYS, error.EINVAL => if (sys.lstat(dst)) |_| {} else |_| {
                     sys.renameAt(sys.cwd, b, sys.cwd, dst, .replace) catch |x| core.fail(x, "cannot un-backup {f}", .{core.qa(dst)});
