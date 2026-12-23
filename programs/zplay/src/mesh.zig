@@ -38,6 +38,8 @@ pub const Builder = struct {
     tris: std.ArrayList([3]u32) = .empty,
     /// Applied to everything added.
     base: Placement = .{},
+    /// Scales how finely eggs and tubes are cut; below 1 for what is always small on screen.
+    detail: f32 = 1,
 
     pub fn deinit(b: *Builder) void {
         b.verts.deinit(b.gpa);
@@ -47,6 +49,7 @@ pub const Builder = struct {
         b.verts.clearRetainingCapacity();
         b.tris.clearRetainingCapacity();
         b.base = .{};
+        b.detail = 1;
     }
 
     /// Adds points of one solid through its placement, and turns faces round if it mirrors.
@@ -101,8 +104,8 @@ pub const Builder = struct {
     /// An ellipsoid by centre and radii.
     pub fn egg(b: *Builder, p: Paint, c: [3]f32, r: [3]f32, rot: [3]f32) !void {
         const big = @max(r[0], @max(r[1], r[2]));
-        const n: usize = if (big < 0.04) 5 else if (big < 0.1) 8 else if (big < 0.35) 13 else 18;
-        try b.ball(p, .of(v3(c[0], c[1], c[2]), rot, v3(r[0], r[1], r[2])), n);
+        const n: f32 = if (big < 0.04) 5 else if (big < 0.1) 8 else if (big < 0.35) 13 else 18;
+        try b.ball(p, .of(v3(c[0], c[1], c[2]), rot, v3(r[0], r[1], r[2])), @intFromFloat(@max(4, @round(n * b.detail))));
     }
 
     /// A box with its edges rounded by `r`, in `n` steps; r = 0 leaves them sharp.
@@ -223,12 +226,12 @@ pub const Builder = struct {
     /// A round tube through `points` on a smooth curve, from radius r0 to r1, closed at the ends.
     pub fn tube(b: *Builder, p: Paint, points: []const [3]f32, r0: f32, r1: f32, around: usize) !void {
         const k = b.pen(.{}, p);
-        const per = 6;
+        const per: usize = @intFromFloat(@max(2, @round(6 * b.detail)));
         const n = (points.len - 1) * per + 1;
         const w = around + 1;
         var side = v3(1, 0, 0);
         for (0..n) |i| {
-            const t = @as(f32, @floatFromInt(i)) / per;
+            const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(per));
             const at = curve(points, t);
             const ahead = m.normalize(curve(points, t + 0.02) - curve(points, t - 0.02));
             // Carry the last cross direction along, so the tube does not twist.
@@ -348,6 +351,10 @@ pub const Builder = struct {
             const d = at.point(v3(@sin(q) * @sin(a), @cos(q), @sin(q) * @cos(a)));
             o.* = .{ d[0], d[1], d[2] };
         }
+        // The points already lie close together.
+        const was = b.detail;
+        b.detail = 0.34;
+        defer b.detail = was;
         try b.tube(p, &points, r, r, 6);
     }
 
