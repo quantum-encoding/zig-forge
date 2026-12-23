@@ -25,6 +25,9 @@ cp -r "${REPO_ROOT}/programs/http_sentinel/src" "${BUILD_CTX}/programs/http_sent
 cp "${REPO_ROOT}/programs/http_sentinel/build.zig" "${BUILD_CTX}/programs/http_sentinel/"
 cp "${REPO_ROOT}/programs/http_sentinel/build.zig.zon" "${BUILD_CTX}/programs/http_sentinel/"
 
+mkdir -p "${BUILD_CTX}/programs/zig_inflate"
+cp -r "${REPO_ROOT}/programs/zig_inflate/src" "${BUILD_CTX}/programs/zig_inflate/src"
+
 # gcp_auth (dependency)
 cp -r "${REPO_ROOT}/programs/gcp_auth/src" "${BUILD_CTX}/programs/gcp_auth/src"
 cp "${REPO_ROOT}/programs/gcp_auth/build.zig" "${BUILD_CTX}/programs/gcp_auth/"

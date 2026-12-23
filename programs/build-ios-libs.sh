@@ -90,6 +90,12 @@ build_lib() {
     local source=$3
     local full_dir="$SCRIPT_DIR/$dir"
 
+    # `dir` may need modules its build.zig would supply: "name=path from programs/".
+    local root_args=("$full_dir/$source")
+    if [ -n "${4:-}" ]; then
+        root_args=(--dep "${4%%=*}" "-Mroot=$full_dir/$source" "-M${4%%=*}=$SCRIPT_DIR/${4#*=}")
+    fi
+
     if [ ! -d "$full_dir" ]; then
         echo -e "${YELLOW}  Skipping $lib_name - directory not found: $dir${NC}"
         return 1
@@ -120,7 +126,7 @@ build_lib() {
         -fcompiler-rt \
         --sysroot "$IOS_SDK" \
         -I"$IOS_SDK/usr/include" \
-        "$full_dir/$source" \
+        "${root_args[@]}" \
         -femit-bin="$OUTPUT_DIR/ios-arm64/lib${lib_name}.a" \
         2>&1; then
         echo -e "${GREEN}  ✓ iOS Device${NC}"
@@ -142,7 +148,7 @@ build_lib() {
         -fcompiler-rt \
         --sysroot "$IOS_SIM_SDK" \
         -I"$IOS_SIM_SDK/usr/include" \
-        "$full_dir/$source" \
+        "${root_args[@]}" \
         -femit-bin="$OUTPUT_DIR/ios-sim-arm64/lib${lib_name}.a" \
         2>&1; then
         echo -e "${GREEN}  ✓ iOS Simulator${NC}"
@@ -182,10 +188,10 @@ build_zigpdf() {
 }
 
 # Build each library.
-# Format: "lib_name|directory|source_file"
+# Format: "lib_name|directory|source_file", then "|module=path" for build_lib's fourth
 LIBS=(
     "quantum_crypto|simd_crypto_ffi|src/ffi-grok.zig"
-    "http_sentinel|http_sentinel_ffi|src/ffi.zig"
+    "http_sentinel|http_sentinel_ffi|src/ffi.zig|zig_inflate=zig_inflate/src/lib.zig"
     "electrum_ffi|electrum_ffi|src/ffi.zig"
     "market_data_core|market_data_parser|src/market_data_core.zig"
     "lockfree_core|lockfree_queue|src/lockfree_core.zig"
@@ -202,7 +208,7 @@ LIBS=(
 
 SKIPPED=0
 for entry in "${LIBS[@]}"; do
-    IFS='|' read -r name dir source <<< "$entry"
+    IFS='|' read -r name dir source module <<< "$entry"
     if ! should_build "$name"; then
         SKIPPED=$((SKIPPED + 1))
         continue
@@ -210,7 +216,7 @@ for entry in "${LIBS[@]}"; do
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     builder=build_lib
     [ "$name" = zigpdf ] && builder=build_zigpdf
-    if $builder "$name" "$dir" "$source"; then SUCCESS=$((SUCCESS + 1)); else FAILED=$((FAILED + 1)); fi
+    if $builder "$name" "$dir" "$source" "$module"; then SUCCESS=$((SUCCESS + 1)); else FAILED=$((FAILED + 1)); fi
 done
 
 echo ""

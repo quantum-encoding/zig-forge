@@ -20,6 +20,7 @@ RUN curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${Z
 # Copy source
 WORKDIR /build
 COPY programs/http_sentinel programs/http_sentinel
+COPY programs/zig_inflate programs/zig_inflate
 COPY programs/gcp_auth programs/gcp_auth
 COPY programs/zig_ai_server programs/zig_ai_server
 
