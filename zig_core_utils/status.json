@@ -2,12 +2,14 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 132,
-  "converted": 124,
+  "converted": 125,
   "text": 0,
-  "pattern": 5,
+  "pattern": 4,
   "files": 0,
   "system": 0,
-  "decide": 3
+  "decide": 3,
+  "aarch64_real": 0,
+  "aarch64_emulated": 124
  },
  "utilities": [
   {
@@ -75,10 +77,14 @@
      "status": "run"
     }
    },
-   "converted": false,
-   "group": "pattern",
+   "converted": true,
+   "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "no arrays of arrays, |&, indirect calls, namespaces, @include or dynamic extensions",
+    "rand() gives other numbers than gawk's",
+    "cmd | getline counts in NR, as POSIX and gawk's manual say; gawk 5.2.1 leaves NR alone (deliberate)"
+   ]
   },
   {
    "tool": "zb2sum",
@@ -639,12 +645,13 @@
    "tests_macos": "29/29 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 127,
-     "pass": 127,
+     "cases": 128,
+     "pass": 128,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     },
     "aarch64": {
      "cases": 122,
@@ -661,7 +668,8 @@
    "gaps": [
     "extended attributes and ACLs are not copied",
     "on macOS, not tried with iCloud files whose contents are not on the disk",
-    "--debug prints what --verbose does"
+    "--debug prints what --verbose does",
+    "names in one tree that are one at the destination are refused; GNU's keeps only one of them (deliberate)"
    ]
   },
   {
@@ -1688,7 +1696,8 @@
      "stderr_only": 2,
      "fail": 1,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     },
     "aarch64": {
      "cases": 117,
@@ -2188,12 +2197,13 @@
    "tests_macos": "44/44 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 86,
-     "pass": 86,
+     "cases": 87,
+     "pass": 87,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     },
     "aarch64": {
      "cases": 78,
@@ -2208,7 +2218,11 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "between file systems, extended attributes and ACLs are lost",
+    "between file systems nothing is moved unless all of an operand could be copied, where GNU's leaves a partial copy (deliberate)",
+    "an operand with another file system mounted inside is refused; GNU's copies and then empties it (deliberate)",
+    "names that are one at the destination, as where case does not matter, are refused; GNU's keeps only one of them (deliberate)",
+    "attributes that the other file system cannot hold are left out with a warning",
+    "kill -9 during a copy leaves a file named .zmv-*",
     "on macOS, not tried with iCloud files whose contents are not on the disk"
    ]
   },
