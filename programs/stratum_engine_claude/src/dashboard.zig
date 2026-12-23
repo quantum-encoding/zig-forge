@@ -73,7 +73,7 @@ pub const Dashboard = struct {
 
         const stdout_file = std.Io.File.stdout();
         var stdout_buf: [8192]u8 = undefined;
-        var stdout_writer = stdout_file.writer(io, &stdout_buf);
+        var stdout_writer = stdout_file.writerStreaming(io, &stdout_buf);
         const stdout = &stdout_writer.interface;
 
         var last_mining_hashes: u64 = 0;
