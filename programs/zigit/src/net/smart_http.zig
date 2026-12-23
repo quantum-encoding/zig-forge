@@ -42,9 +42,9 @@
 // step returns error.UnsupportedProtocol.
 
 const std = @import("std");
+const zig_inflate = @import("zig_inflate");
 const Io = std.Io;
 const pkt_line = @import("pkt_line.zig");
-const auth_mod = @import("auth.zig");
 
 pub const agent = "zigit/0.1";
 
@@ -70,6 +70,38 @@ pub fn freeRefs(allocator: std.mem.Allocator, refs: []Ref) void {
     allocator.free(refs);
 }
 
+/// Most bytes a reply may hold; a pack arrives in one.
+const max_reply = 4 * 1024 * 1024 * 1024;
+
+/// One GET, or POST of `payload`, whose reply must be a complete 200.
+/// Redirects are followed for a GET only, as `std.http.Client.fetch` does.
+fn exchange(
+    allocator: std.mem.Allocator,
+    io: Io,
+    url: []const u8,
+    headers: []const std.http.Header,
+    payload: ?[]const u8,
+) ![]u8 {
+    var client: std.http.Client = .{ .allocator = allocator, .io = io };
+    defer client.deinit();
+    var req = try client.request(if (payload == null) .GET else .POST, try std.Uri.parse(url), .{
+        .redirect_behavior = if (payload == null) .init(3) else .unhandled,
+        .extra_headers = headers,
+    });
+    defer req.deinit();
+    if (payload) |bytes| {
+        req.transfer_encoding = .{ .content_length = bytes.len };
+        var body = try req.sendBodyUnflushed(&.{});
+        try body.writer.writeAll(bytes);
+        try body.end();
+        try req.connection.?.flush();
+    } else try req.sendBodiless();
+    var redirect_buffer: [8 * 1024]u8 = undefined;
+    var response = try req.receiveHead(&redirect_buffer);
+    if (response.head.status != .ok) return error.HttpError;
+    return zig_inflate.readHttpBody(allocator, &response, max_reply);
+}
+
 /// Run the v2 capability advertisement. We don't actually parse the
 /// capability list yet — we just confirm the server is speaking v2.
 /// Useful as a connection sanity check before posting commands.
@@ -82,12 +114,6 @@ pub fn discoverV2(
     const url = try std.fmt.allocPrint(allocator, "{s}/info/refs?service=git-upload-pack", .{base_url});
     defer allocator.free(url);
 
-    var client: std.http.Client = .{ .allocator = allocator, .io = io };
-    defer client.deinit();
-
-    var body: std.Io.Writer.Allocating = try .initCapacity(allocator, 4096);
-    defer body.deinit();
-
     var headers_buf: [2]std.http.Header = undefined;
     headers_buf[0] = .{ .name = "Git-Protocol", .value = "version=2" };
     var hlen: usize = 1;
@@ -96,14 +122,10 @@ pub fn discoverV2(
         hlen += 1;
     }
 
-    const result = try client.fetch(.{
-        .location = .{ .url = url },
-        .extra_headers = headers_buf[0..hlen],
-        .response_writer = &body.writer,
-    });
-    if (result.status != .ok) return error.HttpError;
+    const reply = try exchange(allocator, io, url, headers_buf[0..hlen], null);
+    defer allocator.free(reply);
 
-    const bytes = body.written();
+    const bytes = reply;
     var cursor: usize = 0;
 
     // Many servers (GitHub, GitLab, …) prefix the v2 advertisement
@@ -151,12 +173,6 @@ pub fn lsRefs(
     try pkt_line.writeData(w, "ref-prefix refs/tags/\n");
     try pkt_line.writeFlush(w);
 
-    var client: std.http.Client = .{ .allocator = allocator, .io = io };
-    defer client.deinit();
-
-    var resp: std.Io.Writer.Allocating = try .initCapacity(allocator, 64 * 1024);
-    defer resp.deinit();
-
     var headers_buf: [4]std.http.Header = undefined;
     headers_buf[0] = .{ .name = "Content-Type", .value = "application/x-git-upload-pack-request" };
     headers_buf[1] = .{ .name = "Accept", .value = "application/x-git-upload-pack-result" };
@@ -167,16 +183,10 @@ pub fn lsRefs(
         hlen += 1;
     }
 
-    const result = try client.fetch(.{
-        .location = .{ .url = url },
-        .method = .POST,
-        .payload = req_body.written(),
-        .extra_headers = headers_buf[0..hlen],
-        .response_writer = &resp.writer,
-    });
-    if (result.status != .ok) return error.HttpError;
+    const reply = try exchange(allocator, io, url, headers_buf[0..hlen], req_body.written());
+    defer allocator.free(reply);
 
-    return try parseRefList(allocator, resp.written());
+    return try parseRefList(allocator, reply);
 }
 
 fn parseRefList(allocator: std.mem.Allocator, bytes: []const u8) ![]Ref {
@@ -257,13 +267,7 @@ pub fn fetch(
     try pkt_line.writeData(w, "done\n");
     try pkt_line.writeFlush(w);
 
-    var client: std.http.Client = .{ .allocator = allocator, .io = io };
-    defer client.deinit();
-
     // Fetched bytes — the raw HTTP body, banded pkt-lines included.
-    var resp: std.Io.Writer.Allocating = try .initCapacity(allocator, 256 * 1024);
-    defer resp.deinit();
-
     var headers_buf: [4]std.http.Header = undefined;
     headers_buf[0] = .{ .name = "Content-Type", .value = "application/x-git-upload-pack-request" };
     headers_buf[1] = .{ .name = "Accept", .value = "application/x-git-upload-pack-result" };
@@ -274,16 +278,10 @@ pub fn fetch(
         hlen += 1;
     }
 
-    const result = try client.fetch(.{
-        .location = .{ .url = url },
-        .method = .POST,
-        .payload = req_body.written(),
-        .extra_headers = headers_buf[0..hlen],
-        .response_writer = &resp.writer,
-    });
-    if (result.status != .ok) return error.HttpError;
+    const reply = try exchange(allocator, io, url, headers_buf[0..hlen], req_body.written());
+    defer allocator.free(reply);
 
-    return try extractPackBytes(allocator, resp.written());
+    return try extractPackBytes(allocator, reply);
 }
 
 /// Walk the fetch response, locate the "packfile" section, and
@@ -378,12 +376,6 @@ pub fn discoverV1ForReceive(
     const url = try std.fmt.allocPrint(allocator, "{s}/info/refs?service=git-receive-pack", .{base_url});
     defer allocator.free(url);
 
-    var client: std.http.Client = .{ .allocator = allocator, .io = io };
-    defer client.deinit();
-
-    var body: std.Io.Writer.Allocating = try .initCapacity(allocator, 8192);
-    defer body.deinit();
-
     var headers_buf: [3]std.http.Header = undefined;
     var n: usize = 0;
     if (extra_authorization) |a| {
@@ -391,14 +383,10 @@ pub fn discoverV1ForReceive(
         n += 1;
     }
 
-    const result = try client.fetch(.{
-        .location = .{ .url = url },
-        .extra_headers = headers_buf[0..n],
-        .response_writer = &body.writer,
-    });
-    if (result.status != .ok) return error.HttpError;
+    const reply = try exchange(allocator, io, url, headers_buf[0..n], null);
+    defer allocator.free(reply);
 
-    return try parseV1RefAdvert(allocator, body.written());
+    return try parseV1RefAdvert(allocator, reply);
 }
 
 fn parseV1RefAdvert(allocator: std.mem.Allocator, bytes: []const u8) ![]Ref {
@@ -494,12 +482,6 @@ pub fn pushPack(
     try pkt_line.writeFlush(w);
     try w.writeAll(pack_bytes);
 
-    var client: std.http.Client = .{ .allocator = allocator, .io = io };
-    defer client.deinit();
-
-    var resp: std.Io.Writer.Allocating = try .initCapacity(allocator, 4096);
-    defer resp.deinit();
-
     var headers_buf: [3]std.http.Header = undefined;
     var n: usize = 0;
     headers_buf[n] = .{ .name = "Content-Type", .value = "application/x-git-receive-pack-request" };
@@ -511,19 +493,10 @@ pub fn pushPack(
         n += 1;
     }
 
-    const result = try client.fetch(.{
-        .location = .{ .url = url },
-        .method = .POST,
-        .payload = body_buf.written(),
-        .extra_headers = headers_buf[0..n],
-        .response_writer = &resp.writer,
-    });
-    if (result.status != .ok) {
-        _ = auth_mod;
-        return error.HttpError;
-    }
+    const reply = try exchange(allocator, io, url, headers_buf[0..n], body_buf.written());
+    defer allocator.free(reply);
 
-    return try parsePushResponse(allocator, resp.written());
+    return try parsePushResponse(allocator, reply);
 }
 
 fn parsePushResponse(allocator: std.mem.Allocator, bytes: []const u8) !PushResult {
@@ -624,4 +597,20 @@ test "extractPackBytes joins sideband-banded pack data" {
     const pack_bytes = try extractPackBytes(testing.allocator, buf.written());
     defer testing.allocator.free(pack_bytes);
     try testing.expectEqualStrings("PACK\x00\x00\x00\x02\x00\x00\x00\x05", pack_bytes);
+}
+
+test "a damaged or truncated reply is an error" {
+    const canned = zig_inflate.testing;
+    const gpa = std.testing.allocator;
+    var server: canned.Server = undefined;
+    try server.start(std.testing.io, &.{ canned.good, canned.damaged, canned.truncated_gzip, canned.truncated_plain });
+    defer server.finish();
+    var buf: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&buf, "http://127.0.0.1:{d}/info/refs", .{server.port});
+    const good = try exchange(gpa, std.testing.io, url, &.{}, null);
+    defer gpa.free(good);
+    try std.testing.expectEqualStrings(canned.plaintext, good);
+    try std.testing.expectError(error.ChecksumMismatch, exchange(gpa, std.testing.io, url, &.{}, "0000"));
+    try std.testing.expectError(error.Truncated, exchange(gpa, std.testing.io, url, &.{}, null));
+    try std.testing.expectError(error.IncompleteBody, exchange(gpa, std.testing.io, url, &.{}, "0000"));
 }

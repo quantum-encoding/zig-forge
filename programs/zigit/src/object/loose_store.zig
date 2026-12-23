@@ -4,8 +4,9 @@
 //                                     directory, remaining 38 = filename
 //   contents = zlib(  "<kind> <size>\x00" || payload  )
 //
-// Read path: read file → zlib-inflate → split header at \x00 → parse
-// "<kind> <size>" → return payload bytes (caller-owned).
+// Read path: read file → zlib-inflate → check SHA-1 against the oid →
+// split header at \x00 → parse "<kind> <size>" → return payload bytes
+// (caller-owned).
 //
 // Write path: build header in front of payload → SHA-1 → zlib-deflate
 // in memory → write to a temp file in the same directory and rename
@@ -14,6 +15,7 @@
 // are the same.
 
 const std = @import("std");
+const zig_inflate = @import("zig_inflate");
 const Io = std.Io;
 const Dir = Io.Dir;
 const oid_mod = @import("oid.zig");
@@ -33,6 +35,37 @@ pub const LoadedObject = struct {
         self.* = undefined;
     }
 };
+
+/// Largest object read from a loose file, whose inflated size nothing states
+/// before it is inflated.
+const max_loose_object = 4 * 1024 * 1024 * 1024;
+
+pub const DecodeError = error{ OutOfMemory, CorruptObject, ObjectTooLarge, MalformedObject, UnknownKind, SizeMismatch };
+
+/// Parse the contents of the loose file named `oid`. The object must hash to
+/// its name, so damage to the file is an error whatever part it hits.
+pub fn decode(allocator: std.mem.Allocator, compressed: []const u8, oid: Oid) DecodeError!LoadedObject {
+    const bytes = zig_inflate.decodeAlloc(allocator, compressed, .zlib, max_loose_object) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.StreamTooLong => error.ObjectTooLarge,
+        else => error.CorruptObject,
+    };
+    defer allocator.free(bytes);
+
+    var digest: [20]u8 = undefined;
+    std.crypto.hash.Sha1.hash(bytes, &digest, .{});
+    if (!std.mem.eql(u8, &digest, &oid.bytes)) return error.CorruptObject;
+
+    // "<kind> <size>\x00" || payload
+    const nul = std.mem.indexOfScalar(u8, bytes, 0) orelse return error.MalformedObject;
+    const header = bytes[0..nul];
+    const space = std.mem.indexOfScalar(u8, header, ' ') orelse return error.MalformedObject;
+    const kind = Kind.parse(header[0..space]) orelse return error.UnknownKind;
+    const size = std.fmt.parseInt(usize, header[space + 1 ..], 10) catch return error.MalformedObject;
+    const payload = bytes[nul + 1 ..];
+    if (payload.len != size) return error.SizeMismatch;
+    return .{ .kind = kind, .payload = try allocator.dupe(u8, payload) };
+}
 
 pub const LooseStore = struct {
     /// Owned by the caller (Repository); we just borrow the handle.
@@ -135,33 +168,7 @@ pub const LooseStore = struct {
         };
         defer allocator.free(compressed);
 
-        var src_reader: std.Io.Reader = .fixed(compressed);
-        var inflate_buf: [std.compress.flate.max_window_len]u8 = undefined;
-        var decompress = std.compress.flate.Decompress.init(&src_reader, .zlib, &inflate_buf);
-
-        var inflated: std.Io.Writer.Allocating = .init(allocator);
-        defer inflated.deinit();
-        _ = try decompress.reader.streamRemaining(&inflated.writer);
-
-        const bytes = inflated.written();
-
-        // Split header at the NUL.
-        const nul = std.mem.indexOfScalar(u8, bytes, 0) orelse return error.MalformedObject;
-        const header = bytes[0..nul];
-
-        // Parse "<kind> <size>"
-        const space = std.mem.indexOfScalar(u8, header, ' ') orelse return error.MalformedObject;
-        const kind_str = header[0..space];
-        const size_str = header[space + 1 ..];
-
-        const kind = Kind.parse(kind_str) orelse return error.UnknownKind;
-        const size = try std.fmt.parseInt(usize, size_str, 10);
-
-        const payload_start = nul + 1;
-        if (bytes.len - payload_start != size) return error.SizeMismatch;
-
-        const payload = try allocator.dupe(u8, bytes[payload_start..]);
-        return .{ .kind = kind, .payload = payload };
+        return decode(allocator, compressed, oid);
     }
 
     /// Resolve a 4-40 char hex prefix to a single Oid.
@@ -242,6 +249,42 @@ test "round-trip a blob via tmp loose store" {
 
     try testing.expectEqual(Kind.blob, loaded.kind);
     try testing.expectEqualStrings(payload, loaded.payload);
+}
+
+test "a damaged loose object is an error, whichever byte is damaged" {
+    const allocator = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var store = LooseStore.init(tmp.dir, testing.io);
+    const oid = try computeOid(.blob, "pay alice 100\n");
+    try store.write(allocator, .blob, "pay alice 100\n", oid);
+    var hex: [40]u8 = undefined;
+    oid.toHex(&hex);
+    var path_buf: [50]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ hex[0..2], hex[2..] });
+    const good = try tmp.dir.readFileAlloc(testing.io, path, allocator, .unlimited);
+    defer allocator.free(good);
+    const bad = try allocator.dupe(u8, good);
+    defer allocator.free(bad);
+
+    for (0..good.len) |i| {
+        @memcpy(bad, good);
+        bad[i] ^= 0x01;
+        if (decode(allocator, bad, oid)) |loaded| {
+            var l = loaded;
+            defer l.deinit(allocator);
+            try testing.expectEqualStrings("pay alice 100\n", l.payload);
+        } else |_| {}
+        try testing.expectError(error.CorruptObject, decode(allocator, good[0..i], oid));
+    }
+    bad[bad.len - 1] = good[good.len - 1] ^ 0x01;
+    @memcpy(bad[0 .. bad.len - 1], good[0 .. good.len - 1]);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = path, .data = bad });
+    try testing.expectError(error.CorruptObject, store.read(allocator, oid));
+
+    // A whole, valid object under another object's name.
+    const other = try computeOid(.blob, "other\n");
+    try testing.expectError(error.CorruptObject, decode(allocator, good, other));
 }
 
 test "write is a no-op on duplicate oid" {

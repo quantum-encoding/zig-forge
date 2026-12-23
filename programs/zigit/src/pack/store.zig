@@ -24,7 +24,8 @@ const oid_mod = @import("../object/oid.zig");
 const Oid = oid_mod.Oid;
 const OidPrefix = oid_mod.OidPrefix;
 const Kind = @import("../object/kind.zig").Kind;
-const LoadedObject = @import("../object/loose_store.zig").LoadedObject;
+const loose_store = @import("../object/loose_store.zig");
+const LoadedObject = loose_store.LoadedObject;
 
 pub const max_delta_depth: usize = 50;
 
@@ -48,7 +49,7 @@ pub const ReadError = error{
     PayloadSizeMismatch,
     RefDeltaBaseMissing,
     WriteFailed,
-} || std.compress.flate.Decompress.Error || std.Io.Reader.Error;
+} || pack_mod.InflateError || loose_store.DecodeError || std.Io.Reader.Error;
 
 pub const OpenPack = struct {
     /// Backing storage owned by the PackStore arena.
@@ -182,33 +183,7 @@ pub const PackStore = struct {
         };
         defer allocator.free(compressed);
 
-        var src_reader: std.Io.Reader = .fixed(compressed);
-        var inflate_buf: [std.compress.flate.max_window_len]u8 = undefined;
-        var decompress = std.compress.flate.Decompress.init(&src_reader, .zlib, &inflate_buf);
-
-        var inflated: std.Io.Writer.Allocating = .init(allocator);
-        defer inflated.deinit();
-        _ = try decompress.reader.streamRemaining(&inflated.writer);
-
-        const bytes = inflated.written();
-        const nul = std.mem.indexOfScalar(u8, bytes, 0) orelse return error.PayloadSizeMismatch;
-        const header = bytes[0..nul];
-        const space = std.mem.indexOfScalar(u8, header, ' ') orelse return error.PayloadSizeMismatch;
-        const kind_str = header[0..space];
-
-        const kind: Kind = if (std.mem.eql(u8, kind_str, "blob"))
-            .blob
-        else if (std.mem.eql(u8, kind_str, "tree"))
-            .tree
-        else if (std.mem.eql(u8, kind_str, "commit"))
-            .commit
-        else if (std.mem.eql(u8, kind_str, "tag"))
-            .tag
-        else
-            return error.PayloadSizeMismatch;
-
-        const payload = try allocator.dupe(u8, bytes[nul + 1 ..]);
-        return .{ .kind = kind, .payload = payload };
+        return try loose_store.decode(allocator, compressed, oid);
     }
 
     /// Read the object at `offset` in `op.pack`, recursively

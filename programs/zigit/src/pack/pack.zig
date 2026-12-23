@@ -24,6 +24,7 @@
 // byte contributes 7 more size bits (little-endian shifted).
 
 const std = @import("std");
+const zig_inflate = @import("zig_inflate");
 
 pub const signature: [4]u8 = .{ 'P', 'A', 'C', 'K' };
 
@@ -131,22 +132,42 @@ pub const Pack = struct {
         return .{ .base = base, .payload_offset = body_offset + 20 };
     }
 
-    /// Inflate `expected_size` bytes of zlib data starting at
-    /// `payload_offset`. Caller owns the returned slice.
+    /// Inflate the zlib stream starting at `payload_offset`, which must hold
+    /// exactly `expected_size` bytes and match its Adler-32. Caller owns the
+    /// returned slice.
     pub fn inflateAt(
         self: Pack,
         allocator: std.mem.Allocator,
         payload_offset: u64,
         expected_size: u64,
     ) ![]u8 {
-        var src_reader: std.Io.Reader = .fixed(self.bytes[@intCast(payload_offset)..]);
-        var inflate_buf: [std.compress.flate.max_window_len]u8 = undefined;
-        var decompress = std.compress.flate.Decompress.init(&src_reader, .zlib, &inflate_buf);
-
-        const size_usize: usize = @intCast(expected_size);
-        const out = try allocator.alloc(u8, size_usize);
-        errdefer allocator.free(out);
-        try decompress.reader.readSliceAll(out);
-        return out;
+        var consumed: u64 = undefined;
+        return inflateObject(allocator, self.bytes, payload_offset, expected_size, &consumed);
     }
 };
+
+pub const InflateError = error{ OutOfMemory, OffsetOutOfRange, PayloadSizeMismatch, CorruptObject, UnexpectedEof };
+
+/// `Pack.inflateAt`, also telling how many bytes the stream took in the pack.
+/// Memory grows with the data, not with the size the header claims.
+pub fn inflateObject(
+    allocator: std.mem.Allocator,
+    pack_bytes: []const u8,
+    offset: u64,
+    expected_size: u64,
+    consumed: *u64,
+) InflateError![]u8 {
+    if (offset > pack_bytes.len) return error.OffsetOutOfRange;
+    const max = std.math.cast(usize, expected_size) orelse return error.PayloadSizeMismatch;
+    var input: std.Io.Reader = .fixed(pack_bytes[@intCast(offset)..]);
+    const out = zig_inflate.decodeReaderAlloc(allocator, &input, .zlib, .leave, max) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.StreamTooLong => error.PayloadSizeMismatch,
+        error.Truncated => error.UnexpectedEof,
+        error.InvalidStream, error.ChecksumMismatch, error.LengthMismatch, error.TrailingData, error.ReadFailed => error.CorruptObject,
+    };
+    errdefer allocator.free(out);
+    if (out.len != max) return error.PayloadSizeMismatch;
+    consumed.* = input.seek;
+    return out;
+}

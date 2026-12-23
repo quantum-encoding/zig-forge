@@ -31,6 +31,7 @@ pub const Entry = struct {
     uncompressed_size: u32,
     compression_method: u16,
     local_header_offset: u32,
+    crc32: u32,
 };
 
 pub const ZipArchive = struct {
@@ -91,6 +92,7 @@ pub const ZipArchive = struct {
             if (readU32(data, offset) != CD_SIGNATURE) return ZipError.CorruptArchive;
 
             const method = readU16(data, offset + 10);
+            const crc = readU32(data, offset + 16);
             const comp_size = readU32(data, offset + 20);
             const uncomp_size = readU32(data, offset + 24);
             const name_len = readU16(data, offset + 28);
@@ -110,6 +112,7 @@ pub const ZipArchive = struct {
                 .uncompressed_size = uncomp_size,
                 .compression_method = method,
                 .local_header_offset = local_offset,
+                .crc32 = crc,
             };
 
             offset += 46 + name_len + extra_len + comment_len;
@@ -155,16 +158,18 @@ pub const ZipArchive = struct {
         // data_end <= data.len (a usize), so both casts are in range.
         const compressed = self.data[@as(usize, @intCast(data_start))..@as(usize, @intCast(data_end))];
 
-        if (entry.compression_method == 0) {
+        const result = switch (entry.compression_method) {
             // STORED: just copy
-            const result = self.allocator.dupe(u8, compressed) catch return ZipError.OutOfMemory;
-            return result;
-        } else if (entry.compression_method == 8) {
+            0 => self.allocator.dupe(u8, compressed) catch return ZipError.OutOfMemory,
             // DEFLATED: decompress using std.compress.flate
-            return inflate(self.allocator, compressed, entry.uncompressed_size);
-        } else {
-            return ZipError.UnsupportedCompression;
-        }
+            8 => try inflate(self.allocator, compressed, entry.uncompressed_size),
+            else => return ZipError.UnsupportedCompression,
+        };
+        errdefer self.allocator.free(result);
+        // The directory's size and CRC-32 cover the uncompressed data.
+        if (result.len != entry.uncompressed_size or std.hash.Crc32.hash(result) != entry.crc32)
+            return ZipError.CorruptArchive;
+        return result;
     }
 
     pub fn close(self: *ZipArchive) void {
@@ -223,8 +228,10 @@ pub const ZipArchive = struct {
         // cannot overflow: the ceiling check above bounds `uncompressed_size`
         // well below `usize` max on both 32- and 64-bit targets.
         const read_limit: usize = @as(usize, uncompressed_size) + 1;
-        const output = decompressor.reader.allocRemaining(allocator, .limited(read_limit)) catch
-            return ZipError.DecompressionFailed;
+        const output = decompressor.reader.allocRemaining(allocator, .limited(read_limit)) catch |err| switch (err) {
+            error.OutOfMemory => return ZipError.OutOfMemory,
+            else => return ZipError.DecompressionFailed,
+        };
 
         // A well-formed DEFLATE entry decompresses to exactly the declared
         // size; anything else means a corrupt or malicious header.
@@ -307,4 +314,18 @@ test "a central directory that breaks off partway frees the names read so far" {
     const second = cd + 46 + "one.xml".len;
     bytes[second] = 0;
     try std.testing.expectError(ZipError.CorruptArchive, ZipArchive.openFromMemory(a, bytes));
+}
+
+test "one flipped bit in an entry's data or recorded CRC is CorruptArchive" {
+    const a = std.testing.allocator;
+    const bytes = try @import("test_zip.zig").build(a, &.{.{ .name = "a.txt", .data = "total 100" }});
+    defer a.free(bytes);
+    const cd = readU32(bytes, bytes.len - 22 + 16);
+    for ([_]usize{ std.mem.indexOf(u8, bytes, "100").?, cd + 16 }) |at| {
+        bytes[at] ^= 0x08;
+        defer bytes[at] ^= 0x08;
+        var archive = try ZipArchive.openFromMemory(a, bytes);
+        defer archive.close();
+        try std.testing.expectError(ZipError.CorruptArchive, archive.extract(archive.findEntry("a.txt").?));
+    }
 }
