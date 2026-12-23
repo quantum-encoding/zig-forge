@@ -62,6 +62,7 @@ echo 1 > acl; if { [ "$(uname)" = Darwin ] && chmod +a 'everyone deny execute' a
 else echo "SKIP access lists"; fi
 if [ "$(uname)" = Darwin ]; then
   : > fork; xattr -wx com.apple.ResourceFork 5253 fork; "$T" -cf fork.tar --remove-files fork 2>/dev/null; is "a resource fork stays" "$? $(xattr -px com.apple.ResourceFork fork | tr -d ' ')" "2 5253"
+  for f in hidden nodump opaque uchg uappnd; do echo 1 > fl; chflags $f fl; "$T" -cf fl.tar --remove-files fl 2> fl.err; is "a file with the flag $f stays" "$? $(cat fl) $(grep -c 'the flag' fl.err)" "2 1 1"; chflags 0 fl; done
   echo 1 > opened; xattr -w 'com.apple.lastuseddate#PS' x opened; "$T" -cf op.tar --remove-files opened; is "the date of opening does not count" "$? $([ -e opened ] && echo there)" "0 "
 fi
 

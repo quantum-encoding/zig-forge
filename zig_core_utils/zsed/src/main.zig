@@ -393,6 +393,12 @@ fn finishEdit() void {
         core.fail(x, "couldn't write {s}", .{e.temp});
         stop(panic);
     }
+    // Seen now, as the new file and a second name for the backup would get the same
+    // rules and could not be removed either.
+    if (!removable(e)) {
+        core.warn("cannot replace {s}: it may not be renamed or deleted", .{e.target});
+        stop(panic);
+    }
     // Resource forks, tags and other attributes; these need write permission.
     const all = core.attrs.copy(e.fd, e.out.fd, .contents) catch |x| {
         core.fail(x, "couldn't copy the attributes of {s}", .{e.target});
@@ -454,6 +460,15 @@ fn finishEdit() void {
         core.fail(x, "couldn't flush the folder of {s}", .{e.target});
         status = panic;
     };
+}
+
+/// Whether the original may lose its name, as far as can be told without trying.
+fn removable(e: *const Edit) bool {
+    if (!e.name.isLink() and !sys.darwinMayDelete(e.target)) return false;
+    const dir = sys.stat(core.fs.dirName(e.target)) catch return true;
+    const me = sys.geteuid();
+    // In a folder like /tmp only owners may.
+    return dir.mode & 0o1000 == 0 or me == 0 or me == dir.uid or me == e.name.uid;
 }
 
 fn holdSignals(on: bool) void {

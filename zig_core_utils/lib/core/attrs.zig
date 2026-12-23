@@ -78,9 +78,22 @@ pub fn extra(path: []const u8, buf: []u8) Error!?[]const u8 {
             std.mem.eql(u8, n, "security.selinux") or std.mem.eql(u8, n, "security.ima") or std.mem.eql(u8, n, "security.evm");
         if (!own) return n;
     }
-    if (!sys.is_linux and try sys.darwinHasRules(path)) return "an access control list";
+    if (!sys.is_linux) {
+        if (try sys.darwinHasRules(path)) return "an access control list";
+        const flags = try sys.darwinFlags(path);
+        // Those that people set; the others are the system's own.
+        for (set_flags) |f| if (flags & f[0] != 0) return f[1];
+    }
     return null;
 }
+
+const set_flags = [_]struct { u32, []const u8 }{
+    .{ 0x8000, "the flag \"hidden\"" },
+    .{ 0x2 | 0x20000, "the flag \"locked\"" },
+    .{ 0x4 | 0x40000, "the flag \"append-only\"" },
+    .{ 0x1, "the flag \"nodump\"" },
+    .{ 0x8, "the flag \"opaque\"" },
+};
 
 const acl_access = "system.posix_acl_access";
 const acl_default = "system.posix_acl_default";

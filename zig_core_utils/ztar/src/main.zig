@@ -53,8 +53,8 @@ const help =
     \\  -K, --starting-file=MEMBER     begin at MEMBER in the archive
     \\      --occurrence[=1]           only the first member with each name
     \\      --remove-files             remove files once they are safely in the archive;
-    \\                                   those with attributes it cannot hold stay, but
-    \\                                   macOS file flags and creation dates are lost
+    \\                                   those with attributes or flags it cannot hold
+    \\                                   stay, but creation dates on macOS are lost
     \\      --ignore-failed-read       files that cannot be read are no error
     \\
     \\Compression, found out by itself when reading:

@@ -822,6 +822,23 @@ pub fn listAttrsOf(path: []const u8, buf: []u8) Error![]u8 {
     return buf[0..n];
 }
 
+/// macOS: the flags of a file, or of a link itself, as chflags sets them.
+pub fn darwinFlags(path: []const u8) Error!u32 {
+    if (is_linux) return error.ENOSYS;
+    var b: PathBuf = undefined;
+    var s: std.c.Stat = undefined;
+    _ = try cx(std.c.fstatat(cwd, try z(&b, path), &s, AT_NOFOLLOW));
+    return s.flags;
+}
+
+/// macOS: whether the access rules let the user delete or rename a file.
+pub fn darwinMayDelete(path: []const u8) bool {
+    if (is_linux) return true;
+    var b: PathBuf = undefined;
+    _ = cx(std.c.access(z(&b, path) catch return false, 1 << 12)) catch return false;
+    return true;
+}
+
 /// macOS: whether a file, or a link itself, has an access control list.
 pub fn darwinHasRules(path: []const u8) Error!bool {
     if (is_linux) return error.ENOSYS;
