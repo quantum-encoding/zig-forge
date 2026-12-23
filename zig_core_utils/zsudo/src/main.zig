@@ -1,5 +1,8 @@
 //! zsudo - Zig implementation of sudo
 //!
+//! Not ready for use. Do not install it: it refuses to run as a set-user-ID,
+//! set-group-ID or file-capability program.
+//!
 //! Execute commands as another user (typically root) with authentication.
 //!
 //! Features:
@@ -10,9 +13,6 @@
 //! - Shell mode (-s)
 //! - Credential caching with timeout
 //! - Basic sudoers-style authorization
-//!
-//! SECURITY NOTE: This binary must be installed setuid root to function:
-//!   chown root:root zsudo && chmod 4755 zsudo
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -941,6 +941,8 @@ fn parseArgs(allocator: std.mem.Allocator, init: std.process.Init) !Config {
 
 fn printUsage() void {
     const usage =
+        \\zsudo is not ready for use; do not install. It refuses to run set-user-ID.
+        \\
         \\Usage: zsudo [OPTIONS] [COMMAND]
         \\
         \\Execute a command as another user (default: root).
@@ -960,25 +962,30 @@ fn printUsage() void {
         \\  -h, --help           Show this help
         \\      --version        Show version
         \\
-        \\Security:
-        \\  This binary must be installed setuid root:
-        \\    chown root:root zsudo && chmod 4755 zsudo
-        \\
-        \\  Authorization is checked via:
-        \\    - wheel or sudo group membership
-        \\    - /etc/sudoers and /etc/sudoers.d/
-        \\
-        \\Examples:
-        \\  zsudo ls /root              # List /root as root
-        \\  zsudo -u www-data whoami    # Run as www-data
-        \\  zsudo -i                    # Root login shell
-        \\  zsudo -E make install       # Preserve environment
-        \\
     ;
     writeStdout(usage);
 }
 
+extern "c" fn issetugid() c_int;
+extern "c" fn getauxval(kind: c_ulong) c_ulong;
+const AT_SECURE = 23;
+
+/// Did starting this program give the process rights its caller does not have?
+fn gainedPrivilege() bool {
+    if (libc.getuid() != libc.geteuid() or libc.getgid() != libc.getegid()) return true;
+    return switch (builtin.os.tag) {
+        .linux => getauxval(AT_SECURE) != 0,
+        else => issetugid() != 0,
+    };
+}
+
 pub fn main(init: std.process.Init) !void {
+    // Before anything the caller controls is looked at.
+    if (gainedPrivilege()) {
+        writeStderr("zsudo: not ready for use; do not install\n");
+        std.c._exit(1);
+    }
+
     const allocator = init.gpa;
 
     // Get real user info (before potential setuid)

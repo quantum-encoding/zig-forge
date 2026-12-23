@@ -193,7 +193,7 @@ Benchmarked on Samsung 990 EVO Pro NVMe (7400 MB/s), Intel Core i9, 17,854 files
 | `zpkill` | Kill processes by name | `pkill` | Partial |
 | `zruncon` | Run with SELinux context | `runcon` | Full |
 | `zstdbuf` | Modify stdio buffering | `stdbuf` | Basic |
-| `zsudo` | Execute as root/other user (PAM) | `sudo` | Partial |
+| `zsudo` | Execute as root/other user | `sudo` | Not ready for use |
 | `ztimeout` | Run with time limit | `timeout` | Full |
 
 ### Miscellaneous Utilities (22 utilities)
@@ -399,28 +399,9 @@ zwc file.txt
 
 ### zsudo - Privilege Elevation
 
-```bash
-# Run command as root
-zsudo ls /root
-
-# Run as different user
-zsudo -u www-data whoami
-
-# Login shell as root
-zsudo -i
-
-# Preserve environment
-zsudo -E make install
-
-# Validate credentials (refresh timeout)
-zsudo -v
-
-# Invalidate cached credentials
-zsudo -k
-```
-
-**Do not install zsudo.** It would run set-user-ID root and authenticate through PAM, and it has
-not had a security review. It is left out of `ship.txt`, `install.sh` and the packages until then.
+**Not ready for use. Do not install it.** zsudo refuses to run as a set-user-ID program, so an
+installed copy cannot run anything as another user. It is left out of `ship.txt`, `install.sh` and
+the packages.
 
 ### zxargs - Parallel Command Execution
 
@@ -1383,7 +1364,7 @@ zig_core_utils/
 ├── zstat/                 # Display file status
 ├── zstdbuf/               # Modify stdio buffering
 ├── zstty/                 # Terminal settings
-├── zsudo/                 # Execute as root/other user
+├── zsudo/                 # Execute as root/other user (not ready for use)
 ├── zsum/                  # Checksum and count blocks
 ├── zsync/                 # Synchronize filesystems
 ├── zsys/                  # System information
