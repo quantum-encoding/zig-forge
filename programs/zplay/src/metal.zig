@@ -16,6 +16,8 @@ const ui = @import("ui.zig");
 const gr = @import("grid.zig");
 const mesh = @import("mesh.zig");
 const view = @import("view.zig");
+const glb = @import("glb.zig");
+const tx = @import("texture.zig");
 const Id = objc.Id;
 
 const slots = 3;
@@ -27,6 +29,7 @@ const Slot = struct {
     instances: mt.Buffer(sc.Instance),
     cells: mt.Buffer(gr.Cell),
     quads: mt.Buffer(ui.Quad),
+    joints: ?mt.Buffer(sc.Rows) = null,
     /// The commands that read this slot, until they are known to be done.
     running: ?Id = null,
 };
@@ -49,15 +52,26 @@ const Pictures = struct {
     }
 };
 
+/// The same drawing for meshes made in code and for meshes from files.
+const Pair = struct {
+    plain: Id,
+    model: Id,
+
+    fn release(p: Pair) void {
+        objc.release(p.plain);
+        objc.release(p.model);
+    }
+};
+
 pub const Renderer = struct {
     device: mt.Device,
     lib: Id,
-    solid: Id,
-    glass: Id,
-    light: Id,
+    solid: Pair,
+    glass: Pair,
+    light: Pair,
     sky: Id,
-    depth_only: Id,
-    shadow: Id,
+    depth_only: Pair,
+    shadow: Pair,
     finish: Id,
     flat: Id,
     nearer: Id,
@@ -71,8 +85,19 @@ pub const Renderer = struct {
     shadow_map: Id,
     glyphs: Id,
     glyphs_drawn: u64 = 0,
+    /// The flat layer's own pictures, and which version of them.
+    sheet: ?Id = null,
+    sheet_size: [2]u32 = .{ 0, 0 },
+    sheet_version: u32 = 0,
     verts: ?mt.Buffer(mesh.Vertex) = null,
     index: ?mt.Buffer(u32) = null,
+    extras: ?mt.Buffer(glb.Extra) = null,
+    /// The scene's textures, as many as are loaded, and one white texel for a map a material lacks.
+    maps: [tx.max_textures]Id = undefined,
+    n_maps: usize = 0,
+    white: Id,
+    /// By how each axis wraps.
+    samplers: [3][3]Id,
     loaded: usize = 0,
     slot: [slots]Slot,
     frame: usize = 0,
@@ -88,12 +113,12 @@ pub const Renderer = struct {
         var r: Renderer = .{
             .device = d,
             .lib = lib,
-            .solid = try gpu.pipeline(d, lib, .{ .vertex = "scene_vertex", .fragment = "solid_fragment", .color = .rgba16f, .depth = .depth32, .samples = 4 }),
-            .glass = try gpu.pipeline(d, lib, .{ .vertex = "scene_vertex", .fragment = "glass_fragment", .color = .rgba16f, .depth = .depth32, .samples = 4, .blend = .premultiplied }),
-            .light = try gpu.pipeline(d, lib, .{ .vertex = "scene_vertex", .fragment = "light_fragment", .color = .rgba16f, .depth = .depth32, .samples = 4, .blend = .add }),
+            .solid = try pair(d, lib, .{ .vertex = "scene_vertex", .fragment = "solid_fragment", .color = .rgba16f, .depth = .depth32, .samples = 4 }, "model_vertex", "model_solid_fragment"),
+            .glass = try pair(d, lib, .{ .vertex = "scene_vertex", .fragment = "glass_fragment", .color = .rgba16f, .depth = .depth32, .samples = 4, .blend = .premultiplied }, "model_vertex", "model_glass_fragment"),
+            .light = try pair(d, lib, .{ .vertex = "scene_vertex", .fragment = "light_fragment", .color = .rgba16f, .depth = .depth32, .samples = 4, .blend = .add }, "model_vertex", "model_light_fragment"),
             .sky = try gpu.pipeline(d, lib, .{ .vertex = "screen_vertex", .fragment = "sky_fragment", .color = .rgba16f, .depth = .depth32, .samples = 4 }),
-            .depth_only = try gpu.pipeline(d, lib, .{ .vertex = "depth_vertex", .depth = .depth32 }),
-            .shadow = try gpu.pipeline(d, lib, .{ .vertex = "shadow_vertex", .depth = .depth32 }),
+            .depth_only = try pair(d, lib, .{ .vertex = "depth_vertex", .depth = .depth32 }, "model_depth_vertex", null),
+            .shadow = try pair(d, lib, .{ .vertex = "shadow_vertex", .depth = .depth32 }, "model_shadow_vertex", null),
             .finish = try gpu.pipeline(d, lib, .{ .vertex = "screen_vertex", .fragment = "finish_fragment", .color = .bgra8 }),
             .flat = try gpu.pipeline(d, lib, .{ .vertex = "flat_vertex", .fragment = "flat_fragment", .color = .bgra8, .blend = .over }),
             .nearer = gpu.depthState(d, .greater_equal, true),
@@ -106,7 +131,13 @@ pub const Renderer = struct {
             .grow = try d.kernel(lib, "grow"),
             .shadow_map = try gpu.texture(d, .{ .format = .depth32, .w = view.shadow_size, .h = view.shadow_size, .target = true }),
             .glyphs = try gpu.texture(d, .{ .format = .r8, .w = ui.atlas_size, .h = ui.atlas_size, .layers = ui.atlas_pages, .shared = true }),
+            .white = try gpu.texture(d, .{ .format = .bgra8, .w = 1, .h = 1, .shared = true }),
+            .samplers = undefined,
             .slot = undefined,
+        };
+        gpu.uploadLevel(r.white, 0, &.{0xffffffff}, 1, 1);
+        for (&r.samplers, 0..) |*row, x| for (row, 0..) |*o, y| {
+            o.* = gpu.sampler(d, wrap(@enumFromInt(x)), wrap(@enumFromInt(y)));
         };
         for (&r.slot) |*s| s.* = .{
             .view = try d.buffer(view.View, 1),
@@ -117,6 +148,20 @@ pub const Renderer = struct {
         return r;
     }
 
+    fn pair(d: mt.Device, lib: Id, o: gpu.PipelineOptions, vertex: []const u8, fragment: ?[]const u8) !Pair {
+        var q = o;
+        q.vertex = vertex;
+        q.fragment = fragment;
+        return .{ .plain = try gpu.pipeline(d, lib, o), .model = try gpu.pipeline(d, lib, q) };
+    }
+    fn wrap(w: glb.Wrap) gpu.Wrap {
+        return switch (w) {
+            .repeat => .repeat,
+            .clamp => .clamp,
+            .mirror => .mirror,
+        };
+    }
+
     pub fn deinit(r: *Renderer) void {
         for (&r.slot) |*s| {
             r.settle(s);
@@ -124,12 +169,18 @@ pub const Renderer = struct {
             s.instances.deinit();
             s.cells.deinit();
             s.quads.deinit();
+            if (s.joints) |b| b.deinit();
         }
         if (r.pictures) |*p| p.release();
         if (r.verts) |b| b.deinit();
         if (r.index) |b| b.deinit();
+        if (r.extras) |b| b.deinit();
+        if (r.sheet) |t| objc.release(t);
+        for (r.maps[0..r.n_maps]) |t| objc.release(t);
+        for (r.samplers) |row| for (row) |q| objc.release(q);
+        inline for (.{ "solid", "glass", "light", "depth_only", "shadow" }) |n| @field(r, n).release();
         inline for (.{ "occlude", "soften", "shrink", "grow" }) |n| @field(r, n).deinit();
-        inline for (.{ "solid", "glass", "light", "sky", "depth_only", "shadow", "finish", "flat", "nearer", "nearer_same", "always", "closer_to_sun", "shadow_map", "glyphs", "lib" }) |n| objc.release(@field(r, n));
+        inline for (.{ "white", "sky", "finish", "flat", "nearer", "nearer_same", "always", "closer_to_sun", "shadow_map", "glyphs", "lib" }) |n| objc.release(@field(r, n));
     }
 
     /// Wait until the GPU has let go of a slot.
@@ -158,6 +209,19 @@ pub const Renderer = struct {
         r.index = try r.device.buffer(u32, m.tris.items.len * 3);
         @memcpy(r.verts.?.items, m.verts.items);
         @memcpy(std.mem.sliceAsBytes(r.index.?.items), std.mem.sliceAsBytes(m.tris.items));
+        if (r.extras) |b| b.deinit();
+        r.extras = null;
+        r.extras = try r.device.buffer(glb.Extra, @max(m.extras.items.len, 1));
+        @memcpy(r.extras.?.items[0..m.extras.items.len], m.extras.items);
+        for (m.textures.items[r.n_maps..]) |*t| {
+            const id = try gpu.texture(r.device, .{ .format = if (t.srgb) .bgra8_srgb else .bgra8, .w = t.w, .h = t.h, .levels = t.levels, .shared = true });
+            for (0..t.levels) |k| {
+                const l = t.level(@intCast(k));
+                gpu.uploadLevel(id, k, l.pixels, l.w, l.h);
+            }
+            r.maps[r.n_maps] = id;
+            r.n_maps += 1;
+        }
         r.loaded = m.ranges.items.len;
     }
 
@@ -196,6 +260,12 @@ pub const Renderer = struct {
         s.view.items[0] = view.View.of(scene, target.width, target.height);
         const sorted = scene.sort(s.instances.items, &r.batches);
         if (scene.grid) |g| @memcpy(s.cells.items[0..g.cells.len], g.cells);
+        if (s.joints == null or s.joints.?.items.len < scene.joints.len) {
+            if (s.joints) |b| b.deinit();
+            s.joints = null;
+            s.joints = try r.device.buffer(sc.Rows, @max(scene.joints.len, 1));
+        }
+        @memcpy(s.joints.?.items[0..scene.n_joints], scene.joints[0..scene.n_joints]);
         const c = target.commands;
         const p = &r.pictures.?;
         const solid = sorted.all[0..sorted.solid];
@@ -203,20 +273,21 @@ pub const Renderer = struct {
 
         {
             const pass = gpu.Pass.begin(c, .{ .depth = r.shadow_map, .clear_depth = 1, .keep_depth = true });
-            pass.use(r.shadow);
             pass.depth(r.closer_to_sun);
             pass.cullBack();
             r.bind(pass, s);
-            for (solid) |b| if (b.casts) r.instances(pass, scene.meshes, b);
+            // Casters come first.
+            var casters: usize = 0;
+            while (casters < solid.len and solid[casters].casts) casters += 1;
+            r.run(pass, scene.meshes, solid[0..casters], r.shadow, false);
             pass.end();
         }
         if (fx.occlusion > 0) {
             const pass = gpu.Pass.begin(c, .{ .depth = p.small_depth, .clear_depth = 0, .keep_depth = true });
-            pass.use(r.depth_only);
             pass.depth(r.nearer);
             pass.cullBack();
             r.bind(pass, s);
-            for (solid) |b| r.instances(pass, scene.meshes, b);
+            r.run(pass, scene.meshes, solid, r.depth_only, false);
             pass.end();
             const half = mt.Size{ .w = @max(p.w / 2, 1), .h = @max(p.h / 2, 1) };
             c.dispatch(r.occlude, half, .{ p.small_depth, p.open[0], s.view });
@@ -231,17 +302,13 @@ pub const Renderer = struct {
             pass.use(r.sky);
             pass.depth(r.always);
             pass.triangle();
-            pass.use(r.solid);
             pass.depth(r.nearer);
             pass.cullBack();
             r.bind(pass, s);
-            for (solid) |b| r.instances(pass, scene.meshes, b);
+            r.run(pass, scene.meshes, solid, r.solid, true);
             pass.depth(r.nearer_same);
-            if (sorted.glass > 0) pass.use(r.glass);
-            for (sorted.all[sorted.solid..][0..sorted.glass]) |b| r.instances(pass, scene.meshes, b);
-            const lights = sorted.all[sorted.solid + sorted.glass ..];
-            if (lights.len > 0) pass.use(r.light);
-            for (lights) |b| r.instances(pass, scene.meshes, b);
+            r.run(pass, scene.meshes, sorted.all[sorted.solid..][0..sorted.glass], r.glass, true);
+            r.run(pass, scene.meshes, sorted.all[sorted.solid + sorted.glass ..], r.light, true);
             pass.end();
         }
         if (fx.bloom > 0) {
@@ -268,12 +335,24 @@ pub const Renderer = struct {
                 for (u.fonts.cache.atlas.pages.items, 0..) |q, k| gpu.upload(r.glyphs, k, q.data, ui.atlas_size, ui.atlas_size);
                 r.glyphs_drawn = drawn;
             }
+            if (u.sheet) |q| if (q.version != r.sheet_version or r.sheet == null) {
+                if (r.sheet == null or r.sheet_size[0] != q.w or r.sheet_size[1] != q.h) {
+                    for (&r.slot) |*k| if (k != s) r.settle(k);
+                    if (r.sheet) |t| objc.release(t);
+                    r.sheet = null;
+                    r.sheet = try gpu.texture(r.device, .{ .format = .bgra8, .w = q.w, .h = q.h, .shared = true });
+                    r.sheet_size = .{ q.w, q.h };
+                }
+                gpu.uploadLevel(r.sheet.?, 0, q.pixels, q.w, q.h);
+                r.sheet_version = q.version;
+            };
             @memcpy(s.quads.items[0..u.n], u.quads[0..u.n]);
             pass.use(r.flat);
             pass.vertexBuffer(s.quads.id, 0, 0);
             pass.vertexBuffer(s.view.id, 0, 1);
             pass.fragmentBuffer(s.quads.id, 0, 0);
             pass.fragmentTexture(r.glyphs, 0);
+            pass.fragmentTexture(r.sheet orelse r.white, 1);
             pass.quads(u.n);
         };
         pass.end();
@@ -283,9 +362,34 @@ pub const Renderer = struct {
         pass.vertexBuffer(r.verts.?.id, 0, 0);
         pass.vertexBuffer(s.instances.id, 0, 1);
         pass.vertexBuffer(s.view.id, 0, 2);
+        pass.vertexBuffer(s.joints.?.id, 0, 4);
     }
-    fn instances(r: *Renderer, pass: gpu.Pass, m: *const sc.Meshes, b: sc.Scene.Batch) void {
-        const g = m.ranges.items[@intFromEnum(b.mesh)];
-        pass.indexed(r.index.?.id, g.tri * 3, g.tris * 3, g.vert, b.first, b.count);
+    /// Draw batches in order, changing pipelines where meshes from files begin and end.
+    fn run(r: *Renderer, pass: gpu.Pass, m: *const sc.Meshes, batches: []const sc.Scene.Batch, with: Pair, painted: bool) void {
+        var now: ?bool = null;
+        for (batches) |b| {
+            const g = &m.ranges.items[@intFromEnum(b.mesh)];
+            if (now == null or now.? != (g.skin != null)) {
+                now = g.skin != null;
+                pass.use(if (now.?) with.model else with.plain);
+                pass.vertexBuffer(r.verts.?.id, 0, 0);
+            }
+            const skin = g.skin orelse {
+                pass.indexed(r.index.?.id, g.tri * 3, g.tris * 3, g.vert, b.first, b.count);
+                continue;
+            };
+            pass.vertexBuffer(r.verts.?.id, g.vert * @sizeOf(mesh.Vertex), 0);
+            pass.vertexBuffer(r.extras.?.id, skin.extra * @sizeOf(glb.Extra), 3);
+            if (painted) {
+                const q = &m.materials.items[skin.material];
+                pass.fragmentValue(&q.numbers, 2);
+                for (q.maps, 0..) |map, k| {
+                    pass.fragmentTexture(if (map) |t| r.maps[@intFromEnum(t.id)] else r.white, 2 + k);
+                    const w = if (map) |t| t.wrap else .{ .repeat, .repeat };
+                    pass.fragmentSampler(r.samplers[@intFromEnum(w[0])][@intFromEnum(w[1])], k);
+                }
+            }
+            pass.indexed(r.index.?.id, g.tri * 3, g.tris * 3, 0, b.first, b.count);
+        }
     }
 };

@@ -23,22 +23,32 @@ GROUPS = {
              "zchown zchgrp zchroot zchcon zruncon zstat ztest zreadlink zrealpath zbasename zdirname zpathchk zpwd",
     "system": "zb2sum zmd5sum zsha1sum zsha256sum zsha512sum zcksum zsum zhashsum zbase32 zbase64 zbasenc zgzip zxz zzstd "
               "zpgrep zpkill zkill znice znohup zsleep ztime zstdbuf zstty ztty zuname zarch zhostid zhostname znproc "
-              "zfree zgroups zwhoami zlogname zprintenv ztrue zfalse zsys",
+              "zfree zgroups zwhoami zlogname zprintenv ztrue zfalse zsys "
+              "zwho zusers zuptime zpinky zping",
 }
 DECIDE = {
     "zsudo": "Security boundary: set-id program that authenticates through PAM. Needs a design decision, not a conversion.",
     "zsss": "Secret-sharing work with its own tests; leave alone.",
-    "zping": "Raw sockets: privileges, and which ICMP socket type to use.",
     "zcurl": "TLS: which trust store and TLS code; the present tool has its own HTTP path.",
     "zclip": "Talks to the desktop clipboard; also installs a program named zpaste, which clashes with paste.",
-    "zwho": "Login records: read from /var/run/utmp, which many systems no longer keep; decide what replaces it.",
-    "zusers": "Login records, as zwho.",
-    "zuptime": "Login records for the user count, as zwho.",
-    "zpinky": "Login records, as zwho.",
 }
 GAPS = {
     "zsed": ["-E counts wherever it stands; GNU applies it only to the scripts after it", "in-place editing does not keep ACLs or extended attributes",
              "matching text beyond ASCII in UTF-8 is slower than GNU's"],
+    "zwho": ["a FILE that is missing or a directory is an error; GNU's then shows nobody and succeeds (deliberate)",
+             "control characters in records are shown as ? (deliberate)",
+             "without systemd it reads /run/utmp, which Debian 13's no longer does (deliberate)", "--lookup does not ask the name server"],
+    "zusers": ["a FILE that is missing or a directory is an error; GNU's then shows nobody and succeeds (deliberate)"],
+    "zpinky": ["~/.plan and ~/.project must be plain files of that user, not links (deliberate)", "--lookup does not ask the name server"],
+    "ztar": ["bzip2, and creating xz, lzma and zstd archives, need the program of that name", "no multi-volume (-M), incremental (-g) or remote archives, and no --to-command",
+             "extended attributes, ACLs and SELinux contexts are not kept", "-S saves holes only in the gnu format",
+             "a last block that is cut short is an error, where GNU's stops without a word (deliberate)",
+             "a date that cannot be understood is an error, where GNU's takes the beginning of time (deliberate)",
+             "-A adds every archive named; GNU 1.35 buries all but the first behind an end mark (deliberate)"],
+    "zping": ["replies must carry the random bytes, the sequence and at most the length that were sent, and errors must quote "
+              "a request that waits; ping takes others too (deliberate)", "-F, -N, -R and -T are not supported",
+              "source quench and redirects are not shown", "a link-local address needs an interface (deliberate)",
+              "names of addresses come only from /etc/hosts", "-v does not describe the sockets"],
     "zstdbuf": ["works only for the utilities here; warns about other commands, which GNU's affects if they use C streams (deliberate)"],
     "zfree": ["needs /proc"],
     "zsys": ["memory, processor and load need /proc"],
@@ -76,6 +86,8 @@ GAPS = {
               "-f notices that nobody reads its output only when it next writes",
               "-f on a pipe among several files can hold up the others"],
     "ztee": ["-p notices that a pipe has no reader only when it next writes"],
+    "zptx": ["with -r or -S '\\n' GNU 9.7 stops at an empty line, and -W with an expression that can be empty never ends; neither happens here (deliberate)",
+             "equal words from several files are listed in the order of the files; in GNU that order is arbitrary"],
     "zpr": ["a file name with a colon is not quoted in messages"],
     "zpaste": ["-d takes whole UTF-8 characters, as GNU 9.10 does; 9.7 takes bytes"],
     "ztac": ["GNU 9.7 sometimes misses a separator that overlaps another at a buffer edge; here none is missed (deliberate)"],

@@ -8,7 +8,7 @@ const metal = zwin.metal;
 const Id = objc.Id;
 const msg = objc.msg;
 
-pub const Format = enum(usize) { none = 0, r8 = 10, bgra8 = 80, rg11b10 = 92, rgba16f = 115, depth32 = 252 };
+pub const Format = enum(usize) { none = 0, r8 = 10, bgra8 = 80, bgra8_srgb = 81, rg11b10 = 92, rgba16f = 115, depth32 = 252 };
 pub const Blend = enum { none, over, premultiplied, add };
 pub const Compare = enum(usize) { always = 7, less_equal = 3, greater_equal = 6 };
 
@@ -80,6 +80,8 @@ pub const TextureOptions = struct {
     h: usize,
     samples: usize = 1,
     layers: usize = 0,
+    /// Smaller copies, counting the full one.
+    levels: usize = 1,
     /// Drawn into; written by kernels.
     target: bool = false,
     write: bool = false,
@@ -99,6 +101,7 @@ pub fn texture(d: metal.Device, o: TextureOptions) error{OutOfMemory}!Id {
     msg(void, desc, "setHeight:", .{o.h});
     if (o.samples > 1) msg(void, desc, "setSampleCount:", .{o.samples});
     if (o.layers > 0) msg(void, desc, "setArrayLength:", .{o.layers});
+    if (o.levels > 1) msg(void, desc, "setMipmapLevelCount:", .{o.levels});
     const read: usize = if (o.memoryless) 0 else 1;
     const usage = read | (if (o.write) @as(usize, 2) else 0) | (if (o.target) @as(usize, 4) else 0);
     msg(void, desc, "setUsage:", .{usage});
@@ -171,6 +174,13 @@ pub const Pass = struct {
     pub fn fragmentTexture(p: Pass, t: Id, slot: usize) void {
         msg(void, p.e, "setFragmentTexture:atIndex:", .{ t, slot });
     }
+    pub fn fragmentSampler(p: Pass, s: Id, slot: usize) void {
+        msg(void, p.e, "setFragmentSamplerState:atIndex:", .{ s, slot });
+    }
+    /// A few bytes that go with the commands; `value` need not outlive the call.
+    pub fn fragmentValue(p: Pass, value: anytype, slot: usize) void {
+        msg(void, p.e, "setFragmentBytes:length:atIndex:", .{ @as(*const anyopaque, value), @as(usize, @sizeOf(@TypeOf(value.*))), slot });
+    }
     pub fn triangle(p: Pass) void {
         const triangles: usize = 3;
         msg(void, p.e, "drawPrimitives:vertexStart:vertexCount:", .{ triangles, @as(usize, 0), @as(usize, 3) });
@@ -196,4 +206,27 @@ pub fn upload(t: Id, layer: usize, bytes: []const u8, w: usize, h: usize) void {
     msg(void, t, "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:", .{
         Region{ .w = w, .h = h }, @as(usize, 0), layer, @as(*const anyopaque, bytes.ptr), w, w * h,
     });
+}
+
+/// Copy one level of a picture into a shared texture of four-byte pixels.
+pub fn uploadLevel(t: Id, level: usize, pixels: []const u32, w: usize, h: usize) void {
+    std.debug.assert(pixels.len >= w * h);
+    msg(void, t, "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:", .{
+        Region{ .w = w, .h = h }, level, @as(usize, 0), @as(*const anyopaque, pixels.ptr), w * 4, w * h * 4,
+    });
+}
+
+pub const Wrap = enum(usize) { clamp = 0, repeat = 2, mirror = 3 };
+/// Smooth between texels and between levels.
+pub fn sampler(d: metal.Device, x: Wrap, y: Wrap) Id {
+    const linear: usize = 1;
+    const linear_levels: usize = 2;
+    const desc = objc.new("MTLSamplerDescriptor");
+    defer objc.release(desc);
+    msg(void, desc, "setMinFilter:", .{linear});
+    msg(void, desc, "setMagFilter:", .{linear});
+    msg(void, desc, "setMipFilter:", .{linear_levels});
+    msg(void, desc, "setSAddressMode:", .{@intFromEnum(x)});
+    msg(void, desc, "setTAddressMode:", .{@intFromEnum(y)});
+    return msg(Id, d.device, "newSamplerStateWithDescriptor:", .{desc});
 }

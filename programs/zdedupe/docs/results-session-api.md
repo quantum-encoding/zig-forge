@@ -15,7 +15,8 @@ twice — once in Rust (`store.rs`, `commands/results.rs`, `commands/bulk.rs`,
 - "select all duplicates" as a rule (filters + unticked paths), summarised
   as three numbers, never enumerated
 - verified deletion: every target checked against what the scan saw (size +
-  mtime for the Trash, content re-hash for a permanent delete); a group only
+  mtime for the Trash), then compared byte for byte with a copy that stays, to
+  the Trash and permanently alike; a group only
   loses copies if a verified copy outside the targets survives; progress and
   cancel; batch trash with per-file fallback
 - the removed overlay: what was deleted since the scan, applied to every row
@@ -223,33 +224,36 @@ typedef int (*zdedupe_trash_fn)(void* user, const char* const* paths, size_t cou
 /* Blocks until done. selection_json:
  *   { "rule": { "filters": {...}, "excluded": ["/path", ...] } | null,
  *     "extra": ["/hand/picked", ...] }
- * use_trash=false deletes permanently (std.fs) and verifies by content;
- * use_trash=true calls trash_fn and verifies by metadata. */
+ * use_trash=false deletes permanently, use_trash=true calls trash_fn; both
+ * compare each file with a copy that stays, byte for byte, first. */
 const char* zdedupe_results_delete(zdedupe_results* r, const char* selection_json,
                                    bool use_trash, zdedupe_trash_fn trash_fn, void* user);
 void zdedupe_results_delete_progress(const zdedupe_results* r, zdedupe_delete_progress* out);
 void zdedupe_results_cancel_delete(zdedupe_results* r);
 ```
-Semantics (`bulk.rs run_delete`, `still_a_copy`, `deletable`):
+Semantics (`session.zig` `runDelete`, `verifyWindow`; `samecontent.zig`):
 - Plan: for each group in the rule's order, targets = every alive copy
   after the oldest alive one, minus `excluded` (matched on the lossy
   spelling). `extra` paths are located in the store; one not found fails
   with `"not a duplicate in the current results"`. Hand-picks merge into
   the same group's targets before any judgement.
 - `total` = planned targets, set before anything is deleted; `done`
-  advances per group; cancel is checked per group.
+  advances per file as it is compared; a cancel stops in the middle of one.
 - Links: a target, a survivor, a folder to remove or its keeper must be
   named by its own real path. A link as the item, or in any folder above it
   (a folder replaced by a link after the scan included), is refused before
   anything is read, compared or moved, and never stands in as the copy that
   survives. The same holds for folder deletes and the space Trash.
 - Verify: `lstat` on the exact bytes; must be a regular file (a symlink
-  standing where a file was is not a copy) of the group's size; then
-  metadata (mtime seconds equal) or content (`hash_file` equals the group's
-  hash, sha256 per the store flag).
-- Survivor: some file **outside** the targets and not removed must verify
-  first, or every target in the group is `skipped_changed`. Then each
-  target verifies individually or is `skipped_changed`.
+  standing where a file was is not a copy) of the group's size and, for the
+  Trash, mtime (seconds).
+- Survivor: some file **outside** the targets and not removed must pass
+  that first, or every target in the group is `skipped_changed`.
+- Compare: each target is then read and compared with a survivor byte for
+  byte, no digest involved. One that differs is compared with the next
+  survivors (8 at most). A target that matches none, or cannot be read, is
+  `skipped_changed` and in `failed` with the reason. Both files must still be
+  the ones compared (inode, size, mtime, ctime) when the target goes.
 - Report: `{ "deleted": N, "freed_bytes": B, "skipped_changed": N,
   "failed_count": N, "failed": [["/path","reason"], ...] (≤ 20),
   "cancelled": bool, "needs_rescan": bool }`.
@@ -282,7 +286,9 @@ const char* zdedupe_results_delete_folders(zdedupe_results* r, const char* items
 Row shapes and semantics exactly as `results.rs` (`SetRow`, `SetDirRow`,
 `OverlapRow`, `SideRow`, `Facet`, `FacetPage`) and `bulk.rs`
 (`delete_folders_permanently`, `trash_folders`, `folder_refusal`,
-`folders_identical` with `min_size 0`). Page-of semantics: rows before the
+`folders_identical` with `min_size 0`), except that a folder is compared with
+a keeper byte for byte before it goes to the Trash too: every file in it must
+be somewhere in the keeper, what a scan ignores by default aside. Page-of semantics: rows before the
 page are never materialised; sets list 8 dirs, sides list ≤ 100 only-paths.
 
 ## Export

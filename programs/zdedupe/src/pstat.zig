@@ -37,6 +37,8 @@ pub const Stat = struct {
     /// `sys_windows.StatInfo.ctime_sec`). 0 where the backend does not report
     /// it: the bulk directory listing (dirstream.zig).
     ctime_sec: i64 = 0,
+    /// The nanoseconds of `ctime_sec`; 0 on Windows and where that is 0.
+    ctime_nsec: u32 = 0,
     /// Owner's user id; 0 on Windows.
     uid: u32 = 0,
     /// Hard-link count, or 0 if the filesystem did not report one. A file with
@@ -138,6 +140,7 @@ fn statxTo(stx: *const Statx) Stat {
         .size = stx.stx_size,
         .mtime_sec = stx.stx_mtime.sec,
         .ctime_sec = if (stx.stx_mask & STATX_CTIME != 0) stx.stx_ctime.sec else 0,
+        .ctime_nsec = if (stx.stx_mask & STATX_CTIME != 0) stx.stx_ctime.nsec else 0,
         .uid = stx.stx_uid,
         // Only trust the count if the filesystem says it filled it in.
         .nlink = if (stx.stx_mask & STATX_NLINK != 0) stx.stx_nlink else 0,
@@ -192,6 +195,7 @@ fn cStatTo(st: *const std.c.Stat) Stat {
         .size = if (st.size > 0) @intCast(st.size) else 0,
         .mtime_sec = st.mtime().sec,
         .ctime_sec = st.ctime().sec,
+        .ctime_nsec = @intCast(st.ctime().nsec),
         .uid = st.uid,
         .nlink = std.math.cast(u32, st.nlink) orelse 0,
         .allocated = if (st.blocks > 0) @as(u64, @intCast(st.blocks)) *| 512 else 0,

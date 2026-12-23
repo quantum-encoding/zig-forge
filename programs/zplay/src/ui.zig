@@ -22,7 +22,7 @@ pub const Rect = struct {
 pub const Quad = extern struct {
     /// Left, top, right, bottom.
     box: [4]f32,
-    /// Where in the glyph atlas, in its pixels; `kind` 1 only.
+    /// Where in the glyph atlas (`kind` 1) or on the sheet (`kind` 2), in its pixels.
     uv: [4]f32 = .{ 0, 0, 0, 0 },
     /// 0xAArrggbb at the top and at the bottom.
     top: u32,
@@ -59,8 +59,28 @@ pub const Fonts = struct {
     }
 };
 
+/// Pictures of a program's own, such as icons and portraits, on one page.
+pub const Sheet = struct {
+    w: u32,
+    h: u32,
+    /// 0xAARRGGBB, not premultiplied.
+    pixels: []u32,
+    /// Count up after changing pixels, so that the GPU's copy follows.
+    version: u32 = 1,
+
+    pub fn init(gpa: std.mem.Allocator, w: u32, h: u32) !Sheet {
+        const pixels = try gpa.alloc(u32, @as(usize, w) * h);
+        @memset(pixels, 0);
+        return .{ .w = w, .h = h, .pixels = pixels };
+    }
+    pub fn deinit(s: *Sheet, gpa: std.mem.Allocator) void {
+        gpa.free(s.pixels);
+    }
+};
+
 pub const Ui = struct {
     fonts: *Fonts,
+    sheet: ?*const Sheet = null,
     quads: []Quad,
     n: usize = 0,
     dropped: usize = 0,
@@ -109,6 +129,12 @@ pub const Ui = struct {
     }
     pub fn dot(u: *Ui, x: f32, y: f32, r: f32, color: u32) void {
         u.panel(.{ .x = x - r, .y = y - r, .w = 2 * r, .h = 2 * r }, r, color);
+    }
+
+    /// Part of the sheet, smoothly scaled, with round corners. Its colours are multiplied by `tint`.
+    /// Under half size it loses detail, so keep pictures near the size they are shown at.
+    pub fn picture(u: *Ui, r: Rect, from: Rect, radius: f32, tint: u32) void {
+        u.put(.{ .box = .{ r.x, r.y, r.x + r.w, r.y + r.h }, .uv = .{ from.x, from.y, from.x + from.w, from.y + from.h }, .top = tint, .bottom = tint, .radius = @min(radius, @min(r.w, r.h) / 2), .kind = 2 });
     }
 
     /// Text with its baseline at y. Returns its width.

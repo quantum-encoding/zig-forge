@@ -12,8 +12,6 @@ const types = @import("types.zig");
 const pstat = @import("pstat.zig");
 const libc = @import("sys.zig").c;
 
-const is_linux = builtin.os.tag == .linux;
-
 /// Hash digest (32 bytes for BLAKE3)
 pub const Hash = [32]u8;
 
@@ -62,7 +60,7 @@ pub const FileHasher = struct {
     /// The two reads a duplicate scan makes of a candidate, of the file
     /// `name` in `dir_fd` (or `AT_FDCWD` and an absolute path). `size` is
     /// the size the walk saw. `budget` is this file's share of the phase's
-    /// `Monitor.bytes_total` (`probeBytes` / `FileEntry.readBytes`):
+    /// `Monitor.bytes_total` (`probeBytes`, or its size):
     /// `bytes_done` advances by what is read, capped at the share, and is
     /// topped up to it when the file is done, so the phase ends exactly at
     /// its total however the file turned out.
@@ -172,7 +170,7 @@ pub const ScanRead = enum {
     /// share their first block; without samples each such pair is read
     /// whole before it turns out to differ.
     probe,
-    /// The whole content, by data extents (see `feedSparse`).
+    /// The whole content.
     full,
 };
 
@@ -253,139 +251,41 @@ pub const Budget = struct {
     }
 };
 
-/// Feed bytes [start, end) of `fd` to `hasher`, reading only data extents
-/// (holes are fed as zeros, as in `feedSparse`). Returns false if the file
+/// Feed bytes [start, end) of `fd` to `hasher`. Returns false if the file
 /// ended before `end` (it shrank): what was fed is all there is.
+///
+/// Every byte is read. A file system is never asked where the data is
+/// (SEEK_DATA, SEEK_HOLE) to spare reading holes, because the answer can be
+/// wrong, and a digest of zeros that are not there makes different files
+/// duplicates: macOS says "no data" of every file it keeps compressed
+/// (UF_COMPRESSED), APFS has reported holes over data just written (GNU bug
+/// 61386) and so has ZFS (openzfs issue 15526). A hole costs no disk access to
+/// read, only the copy of its zeros: a 32 GiB image that is 99% holes takes
+/// 5 to 25% longer than by its extents.
 pub fn feedRange(comptime Hasher: type, hasher: *Hasher, fd: c_int, start: u64, end: u64, monitor: ?*types.Monitor, budget: *Budget) !bool {
     var buf: [BUFFER_SIZE]u8 = undefined;
     var pos = start;
     while (pos < end) {
         if (monitor) |m| if (m.cancelled()) return error.Cancelled;
-        // Where the next data starts and ends, clipped to the range.
-        var data_start = pos;
-        var data_end = end;
-        if (comptime holes_reported) {
-            const data = libc.lseek(fd, @intCast(pos), SEEK_DATA);
-            if (data < 0) {
-                switch (libc.errno(data)) {
-                    .INTR => continue,
-                    // No data from here on: the rest of the range is hole,
-                    // or past the end of a file that shrank.
-                    .NXIO => {
-                        const st = pstat.fstat(fd) catch return error.ReadFailed;
-                        const hole_end = @min(end, st.size);
-                        if (hole_end > pos) try feedZeros(Hasher, hasher, hole_end - pos, monitor);
-                        return st.size >= end;
-                    },
-                    // Extent queries unsupported: read plainly.
-                    else => {},
-                }
-            } else {
-                data_start = @min(@as(u64, @intCast(data)), end);
-                const hole = libc.lseek(fd, @intCast(data_start), SEEK_HOLE);
-                if (hole > 0) data_end = @min(@as(u64, @intCast(hole)), end);
-            }
+        const want: usize = @intCast(@min(@as(u64, buf.len), end - pos));
+        const n = libc.pread(fd, &buf, want, @intCast(pos));
+        if (n == 0) return false;
+        if (n < 0) {
+            if (libc.errno(n) == .INTR) continue;
+            return error.ReadFailed;
         }
-        if (data_start > pos) try feedZeros(Hasher, hasher, data_start - pos, monitor);
-        pos = data_start;
-        while (pos < data_end) {
-            if (monitor) |m| if (m.cancelled()) return error.Cancelled;
-            const want: usize = @intCast(@min(@as(u64, buf.len), data_end - pos));
-            const n = libc.pread(fd, &buf, want, @intCast(pos));
-            if (n == 0) return false;
-            if (n < 0) {
-                if (libc.errno(n) == .INTR) continue;
-                return error.ReadFailed;
-            }
-            const got: usize = @intCast(n);
-            hasher.update(buf[0..got]);
-            budget.add(got);
-            pos += got;
-        }
+        const got: usize = @intCast(n);
+        hasher.update(buf[0..got]);
+        budget.add(got);
+        pos += got;
     }
     return true;
-}
-
-// lseek whence values for extent queries; Darwin and Linux number them oppositely.
-const SEEK_HOLE: c_int = if (builtin.os.tag.isDarwin()) 3 else 4;
-const SEEK_DATA: c_int = if (builtin.os.tag.isDarwin()) 4 else 3;
-const holes_reported = builtin.os.tag.isDarwin() or is_linux;
-
-/// All zeros, fed for holes.
-const zero_block: [BUFFER_SIZE]u8 = @splat(0);
-
-/// Feed the whole content of `fd` to `hasher`, reading only its data extents:
-/// a hole reads back as zeros, so zeros are fed for it without a read. The
-/// digest is the one a plain read gives - a sparse file and its dense copy
-/// hash the same - but a mostly empty disk image costs what is on disk, not
-/// its nominal size, in I/O. Returns false, having fed nothing, when the
-/// filesystem does not answer extent queries; the caller then reads plainly.
-fn feedSparse(comptime Hasher: type, hasher: *Hasher, fd: c_int, monitor: ?*types.Monitor, budget: *Budget) !bool {
-    if (comptime !holes_reported) return false;
-    var buf: [BUFFER_SIZE]u8 = undefined;
-    var pos: i64 = 0;
-    var fed = false;
-    while (true) {
-        if (monitor) |m| if (m.cancelled()) return error.Cancelled;
-        const data = libc.lseek(fd, pos, SEEK_DATA);
-        if (data < 0) switch (libc.errno(data)) {
-            .INTR => continue,
-            // Nothing but hole from `pos` to the end of the file.
-            .NXIO => {
-                const st = pstat.fstat(fd) catch return error.ReadFailed;
-                if (st.size > pos) try feedZeros(Hasher, hasher, st.size - @as(u64, @intCast(pos)), monitor);
-                return true;
-            },
-            else => return if (fed) error.ReadFailed else false,
-        };
-        if (data > pos) {
-            try feedZeros(Hasher, hasher, @intCast(data - pos), monitor);
-            fed = true;
-        }
-        const hole = libc.lseek(fd, data, SEEK_HOLE);
-        if (hole < data) return if (fed) error.ReadFailed else false;
-
-        var offset = data;
-        while (offset < hole) {
-            if (monitor) |m| if (m.cancelled()) return error.Cancelled;
-            const want: usize = @intCast(@min(@as(i64, buf.len), hole - offset));
-            const n = libc.pread(fd, &buf, want, offset);
-            // The file shrank under us: hash what is there, as a plain read would.
-            if (n == 0) return true;
-            if (n < 0) {
-                if (libc.errno(n) == .INTR) continue;
-                return error.ReadFailed;
-            }
-            const got: usize = @intCast(n);
-            hasher.update(buf[0..got]);
-            budget.add(got);
-            offset += n;
-            fed = true;
-        }
-        pos = hole;
-    }
-}
-
-fn feedZeros(comptime Hasher: type, hasher: *Hasher, len: u64, monitor: ?*types.Monitor) !void {
-    var left = len;
-    while (left > 0) {
-        if (monitor) |m| if (m.cancelled()) return error.Cancelled;
-        const n: usize = @intCast(@min(left, zero_block.len));
-        hasher.update(zero_block[0..n]);
-        left -= n;
-    }
 }
 
 fn hashFd(comptime Hasher: type, fd: c_int, max_bytes: ?usize, monitor: ?*types.Monitor, budget_bytes: u64) !Hash {
     var budget: Budget = .{ .monitor = monitor, .left = budget_bytes };
     defer budget.finish();
     var hasher = Hasher.init(.{});
-    // A whole file is read by its data extents; holes are fed as zeros.
-    if (max_bytes == null and try feedSparse(Hasher, &hasher, fd, monitor, &budget)) {
-        var result: Hash = undefined;
-        hasher.final(&result);
-        return result;
-    }
     var buf: [BUFFER_SIZE]u8 = undefined;
     var total_read: usize = 0;
 
@@ -715,6 +615,52 @@ test "a sparse file hashes like its dense copy, and like its bytes" {
     try std.testing.expectEqual(hashBytesBlake3(content), try hashFileBlake3(late, null));
 }
 
+test "a file macOS keeps compressed hashes by its content, whole and by ranges" {
+    const Scratch = @import("testing_scratch.zig").Scratch;
+    if (comptime !Scratch.can_compress) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var scratch = try Scratch.init(allocator, "hasher-compressed");
+    defer scratch.deinit();
+
+    // Two of one size and one first block, different after it.
+    const one = try allocator.alloc(u8, 200_000);
+    defer allocator.free(one);
+    for (one, 0..) |*b, i| b.* = @truncate(i *% 31 +% i / 251);
+    const two = try allocator.dupe(u8, one);
+    defer allocator.free(two);
+    for (two[100_000..]) |*b| b.* ^= 0xff;
+    try scratch.writeCompressed("one", one);
+    try scratch.writeCompressed("two", two);
+    for ([_][]const u8{ "one", "two" }, [_][]const u8{ one, two }) |name, content| {
+        const path = try scratch.join(name);
+        defer allocator.free(path);
+        const path_z = try scratch.joinZ(name);
+        defer allocator.free(path_z);
+        // The fixture is what it says: stored compressed, all of it there.
+        var st: std.c.Stat = undefined;
+        try std.testing.expectEqual(@as(c_int, 0), std.c.fstatat(std.c.AT.FDCWD, path_z.ptr, &st, 0));
+        try std.testing.expect(st.flags & 0x20 != 0);
+        try std.testing.expectEqual(@as(i64, @intCast(content.len)), st.size);
+
+        const want = hashBytesBlake3(content);
+        try std.testing.expectEqual(want, try hashFileBlake3(path, null));
+        try std.testing.expectEqual(hashBytesSha256(content), try hashFileSha256(path, null));
+        const h = FileHasher.init(.blake3);
+        try std.testing.expectEqual(want, try h.hashForScan(path, .full, content.len, content.len));
+
+        const fd = try openRegularFile(path);
+        defer _ = libc.close(fd);
+        var hasher = std.crypto.hash.Blake3.init(.{});
+        var budget: Budget = .{ .monitor = null, .left = 0 };
+        const cut = 70_001;
+        try std.testing.expect(try feedRange(std.crypto.hash.Blake3, &hasher, fd, 0, cut, null, &budget));
+        try std.testing.expect(try feedRange(std.crypto.hash.Blake3, &hasher, fd, cut, content.len, null, &budget));
+        var got: Hash = undefined;
+        hasher.final(&got);
+        try std.testing.expectEqual(want, got);
+    }
+}
+
 test "the probe tells big same-size files apart past their first block, and agrees on copies" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const Scratch = @import("testing_scratch.zig").Scratch;
@@ -764,8 +710,8 @@ test "byte progress lands exactly on each file's share" {
     var monitor: types.Monitor = .{};
     var h = FileHasher.init(.blake3);
     h.monitor = &monitor;
-    // A share smaller than what is read (a compressed file reads more than
-    // it allocates) and one larger (the file shrank): either way, exact.
+    // A share smaller than what is read (the file grew) and one larger (it
+    // shrank): either way, exact.
     _ = try h.hashForScan(path, .full, 1024 * 1024, 4096);
     try std.testing.expectEqual(@as(u64, 4096), monitor.bytes_done.load(.acquire));
     _ = try h.hashForScan(path, .full, 1024 * 1024, 1_000_000);

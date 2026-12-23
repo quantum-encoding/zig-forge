@@ -17,17 +17,30 @@ pub fn build(b: *std.Build) void {
     if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
     b.step("demo", "Three toys on a board").dependOn(&run.step);
 
+    const look = b.addExecutable(.{ .name = "zplay-view", .root_module = b.createModule(.{ .root_source_file = b.path("demo/view.zig"), .target = target, .optimize = optimize, .link_libc = true }) });
+    look.root_module.addImport("zplay", m);
+    b.installArtifact(look);
+    const show = b.addRunArtifact(look);
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) show.addPassthruArgs() else if (b.args) |a| show.addArgs(a);
+    b.step("view", "Look at a .glb").dependOn(&show.step);
+
     // Safety checks on, optimizer on.
     const suite = module(b, target, Optimize.ReleaseSafe, false);
     const run_tests = b.addRunArtifact(b.addTest(.{ .root_module = suite }));
     run_tests.has_side_effects = true;
+    run_tests.setCwd(b.path("."));
     b.step("test", "Unit tests, and Metal against the software renderer").dependOn(&run_tests.step);
 }
 
 fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: Optimize, public: bool) *std.Build.Module {
     const o = std.Build.Module.CreateOptions{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize, .link_libc = true };
     const m = if (public) b.addModule("zplay", o) else b.createModule(o);
-    m.addImport("zraster", b.dependency("zraster", .{ .target = target, .optimize = optimize }).module("zraster"));
+    const zraster = b.dependency("zraster", .{ .target = target, .optimize = optimize }).module("zraster");
+    m.addImport("zraster", zraster);
+    // The browser's picture decoders, by themselves: they need only zraster.
+    const picture = b.createModule(.{ .root_source_file = b.path("../zbrowse/src/image/decode.zig"), .target = target, .optimize = optimize });
+    picture.addImport("zraster", zraster);
+    m.addImport("picture", picture);
     const zfont = b.dependency("zfont", .{ .target = target, .optimize = optimize });
     m.addImport("zfont", zfont.module("zfont"));
     m.addImport("zwin", b.dependency("zwin", .{ .target = target, .optimize = optimize }).module("zwin"));

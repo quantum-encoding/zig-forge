@@ -1,1491 +1,621 @@
-//! ztar - High-performance tar archive utility
-//!
-//! Create, extract, and list tar archives with optional compression.
-//!
-//! Usage: ztar [OPTION]... [FILE]...
+//! ztar - keep many files in one archive, as GNU tar does.
 
 const std = @import("std");
-const cstat = @import("cstat");
-const libc = std.c;
-const flate = std.compress.flate;
+const core = @import("core");
+const c = @import("common.zig");
+const format = @import("format.zig");
+const create = @import("create.zig");
+const extract = @import("extract.zig");
+const sys = core.sys;
 
-extern "c" fn chdir(path: [*:0]const u8) c_int;
+pub const std_options = core.std_options;
 
-const VERSION = "1.1.0"; // Added native gzip support
+const help =
+    \\Usage: ztar OPERATION [OPTION]... [FILE]...
+    \\Save many files in one archive and restore them from it.
+    \\
+    \\Examples:
+    \\  ztar -cf archive.tar foo bar   create archive.tar from the files foo and bar
+    \\  ztar -tvf archive.tar          list all files in archive.tar with details
+    \\  ztar -xf archive.tar           extract all files from archive.tar
+    \\
+    \\Operations, of which one is needed:
+    \\  -A, --catenate, --concatenate  append other archives to an archive
+    \\  -c, --create                   create an archive
+    \\  -d, --diff, --compare          compare an archive with the file system
+    \\      --delete                   take members out of an archive
+    \\  -r, --append                   append files to the end of an archive
+    \\  -t, --list                     list an archive
+    \\  -u, --update                   append only files newer than their copy
+    \\  -x, --extract, --get           extract files from an archive
+    \\
+    \\What to work on:
+    \\  -f, --file=ARCHIVE             the archive; - for standard input or output
+    \\  -C, --directory=DIR            change to DIR for the names that follow
+    \\  -T, --files-from=FILE          take names from FILE, one on each line
+    \\      --null, --no-null          names in FILE end with NUL
+    \\      --verbatim-files-from      never take a line of FILE as an option
+    \\      --exclude=PATTERN          leave out files that match a pattern
+    \\  -X, --exclude-from=FILE        leave out files that match a pattern in FILE
+    \\      --exclude-vcs              leave out what version control systems keep
+    \\      --exclude-backups          leave out backup and lock files
+    \\      --exclude-caches           leave out the contents of directories that have a
+    \\                                   CACHEDIR.TAG, except that file (-under: that
+    \\                                   too; -all: and the directory)
+    \\      --exclude-tag=FILE         the same for directories that have FILE
+    \\      --anchored, --no-anchored, --ignore-case, --no-ignore-case,
+    \\      --wildcards, --no-wildcards, --wildcards-match-slash,
+    \\      --no-wildcards-match-slash how patterns after the option match
+    \\      --no-recursion, --recursion  whether directories include their contents
+    \\      --one-file-system          stay on the file system of each operand
+    \\  -N, --newer, --after-date=DATE only files changed since DATE, a date or a file
+    \\      --newer-mtime=DATE         only files whose contents changed since DATE
+    \\  -K, --starting-file=MEMBER     begin at MEMBER in the archive
+    \\      --occurrence[=1]           only the first member with each name
+    \\      --remove-files             remove files once they are in the archive
+    \\      --ignore-failed-read       files that cannot be read are no error
+    \\
+    \\Compression, found out by itself when reading:
+    \\  -a, --auto-compress            choose by the archive's suffix
+    \\  -z, --gzip   -j, --bzip2   -J, --xz   --lzma   --zstd
+    \\  -I, --use-compress-program=PROG  use PROG, which must accept -d
+    \\                                 Creating anything but gzip, and reading bzip2,
+    \\                                   needs the program of that name.
+    \\
+    \\What goes into an archive:
+    \\  -H, --format=FORMAT            gnu (default), oldgnu, ustar, pax (posix) or v7
+    \\  -h, --dereference              save the files that symbolic links point to
+    \\      --hard-dereference         save a file with several names every time
+    \\  -S, --sparse                   save files with holes without the holes
+    \\      --sort=ORDER               none or name (inode counts as none)
+    \\      --owner=NAME[:UID], --group=NAME[:GID], --mode=CHANGES, --mtime=DATE,
+    \\      --clamp-mtime              attributes to give; clamp only makes older
+    \\  -b, --blocking-factor=N        write N times 512 bytes at once (default 20)
+    \\      --record-size=SIZE         the same in bytes
+    \\
+    \\Extracting:
+    \\  -k, --keep-old-files           an existing file is an error
+    \\      --skip-old-files           leave existing files alone
+    \\      --keep-newer-files         leave files that are newer than their copy
+    \\      --overwrite                write into existing files
+    \\  -U, --unlink-first             remove each file before extracting over it
+    \\      --recursive-unlink         directories may be emptied to be replaced
+    \\      --no-overwrite-dir         keep the attributes of existing directories
+    \\      --keep-directory-symlink   keep links to directories that exist
+    \\  -O, --to-stdout                write file contents to standard output
+    \\  -p, --preserve-permissions, --same-permissions   ignore the umask
+    \\      --no-same-permissions      the default for all but root
+    \\      --same-owner, --no-same-owner   whether to restore owners (default for root)
+    \\  -m, --touch                    do not restore modification times
+    \\      --strip-components=N       drop N directories from the front of names
+    \\  -i, --ignore-zeros             read on after the end mark
+    \\
+    \\Names and output:
+    \\      --transform=EXPR, --xform  change names with a sed s command
+    \\  -P, --absolute-names           keep leading slashes and "..", and extract links
+    \\                                   that lead elsewhere at once
+    \\      --numeric-owner            numbers in place of user and group names
+    \\  -v, --verbose                  list the files; twice for details
+    \\      --show-transformed-names   list names as --transform makes them
+    \\      --full-time, --utc         how to show times
+    \\  -R, --block-number             show where in the archive each member is
+    \\      --totals                   print how much was read or written
+    \\  -w, --interactive              ask about each file
+    \\      --help, --version
+    \\
+    \\Exit status: 0 success, 1 files differ or changed while being read, 2 failure.
+    \\
+;
 
-// USTAR tar header structure (512 bytes)
-const TarHeader = extern struct {
-    name: [100]u8,      // File name
-    mode: [8]u8,        // File mode (octal)
-    uid: [8]u8,         // Owner user ID (octal)
-    gid: [8]u8,         // Owner group ID (octal)
-    size: [12]u8,       // File size in bytes (octal)
-    mtime: [12]u8,      // Modification time (octal)
-    checksum: [8]u8,    // Header checksum
-    typeflag: u8,       // Type flag
-    linkname: [100]u8,  // Name of linked file
-    magic: [6]u8,       // USTAR magic "ustar\0"
-    version: [2]u8,     // USTAR version "00"
-    uname: [32]u8,      // Owner user name
-    gname: [32]u8,      // Owner group name
-    devmajor: [8]u8,    // Device major number
-    devminor: [8]u8,    // Device minor number
-    prefix: [155]u8,    // Prefix for long names
-    padding: [12]u8,    // Padding to 512 bytes
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "ztar", help, run);
+}
 
-    const BLOCK_SIZE = 512;
-    const MAGIC = "ustar\x00";
-    const VERSION_STR = "00";
-
-    // Type flags
-    const TYPE_REGULAR = '0';
-    const TYPE_REGULAR_ALT = 0;
-    const TYPE_HARDLINK = '1';
-    const TYPE_SYMLINK = '2';
-    const TYPE_CHARDEV = '3';
-    const TYPE_BLOCKDEV = '4';
-    const TYPE_DIRECTORY = '5';
-    const TYPE_FIFO = '6';
-
-    fn init() TarHeader {
-        var header: TarHeader = undefined;
-        @memset(@as([*]u8, @ptrCast(&header))[0..512], 0);
-        @memcpy(header.magic[0..6], MAGIC);
-        @memcpy(header.version[0..2], VERSION_STR);
-        return header;
-    }
-
-    /// Whether a name can be stored whole.
-    fn fits(path: []const u8) bool {
-        if (path.len <= 100) return true;
-        for (path, 0..) |c, i| if (c == '/' and path.len - i - 1 > 0 and path.len - i - 1 <= 100 and i <= 155) return true;
-        return false;
-    }
-
-    fn setName(self: *TarHeader, path: []const u8) void {
-        if (path.len <= 100) {
-            @memcpy(self.name[0..path.len], path);
-            return;
-        }
-        // USTAR name/prefix split (POSIX.1-1988): store the trailing
-        // component(s) in `name` (<= 100 bytes) and the leading directory
-        // portion in `prefix` (<= 155 bytes), split on a '/' boundary. Prefer
-        // the split with the longest possible `name` (smallest prefix) so the
-        // widest range of paths fits. The two are rejoined as prefix + "/" +
-        // name on read.
-        var split: ?usize = null;
-        var i: usize = 0;
-        while (i < path.len) : (i += 1) {
-            if (path[i] == '/') {
-                const suffix_len = path.len - i - 1;
-                if (suffix_len > 0 and suffix_len <= 100 and i <= 155) {
-                    split = i;
-                    break;
-                }
-            }
-        }
-        if (split) |s| {
-            @memcpy(self.prefix[0..s], path[0..s]);
-            const suffix = path[s + 1 ..];
-            @memcpy(self.name[0..suffix.len], suffix);
-        } else {
-            // No usable split point (single component > 100 bytes or prefix
-            // > 155): fall back to a best-effort truncation of the tail. GNU
-            // 'L' long-name records would be needed for full fidelity here.
-            const len = @min(path.len, 100);
-            @memcpy(self.name[0..len], path[0..len]);
-        }
-    }
-
-    /// Reconstruct the full member path, joining the USTAR `prefix` field
-    /// (paths split across name+prefix for lengths > 100) with `name`. Returns
-    /// a slice into `buf`.
-    fn getName(self: *const TarHeader, buf: *[257]u8) []const u8 {
-        var name_len: usize = 0;
-        while (name_len < 100 and self.name[name_len] != 0) : (name_len += 1) {}
-
-        // USTAR prefix only applies when the magic says "ustar". Old-style
-        // (v7) tar headers have arbitrary bytes there and must be ignored.
-        const is_ustar = std.mem.eql(u8, self.magic[0..5], "ustar");
-        var prefix_len: usize = 0;
-        if (is_ustar) {
-            while (prefix_len < 155 and self.prefix[prefix_len] != 0) : (prefix_len += 1) {}
-        }
-
-        if (prefix_len == 0) {
-            @memcpy(buf[0..name_len], self.name[0..name_len]);
-            return buf[0..name_len];
-        }
-        @memcpy(buf[0..prefix_len], self.prefix[0..prefix_len]);
-        buf[prefix_len] = '/';
-        @memcpy(buf[prefix_len + 1 ..][0..name_len], self.name[0..name_len]);
-        return buf[0 .. prefix_len + 1 + name_len];
-    }
-
-    fn setOctal(buf: []u8, value: u64) void {
-        var v = value;
-        var i: usize = buf.len - 1;
-        buf[i] = 0; // Null terminator
-        if (i > 0) {
-            i -= 1;
-            while (i > 0) : (i -= 1) {
-                buf[i] = '0' + @as(u8, @intCast(v & 7));
-                v >>= 3;
-            }
-            buf[0] = '0' + @as(u8, @intCast(v & 7));
-        }
-    }
-
-    fn getOctal(buf: []const u8) u64 {
-        var result: u64 = 0;
-        for (buf) |c| {
-            if (c == 0 or c == ' ') break;
-            if (c >= '0' and c <= '7') {
-                result = (result << 3) | (c - '0');
-            }
-        }
-        return result;
-    }
-
-    fn setMode(self: *TarHeader, mode: u32) void {
-        setOctal(&self.mode, mode);
-    }
-
-    fn getMode(self: *const TarHeader) u32 {
-        return @intCast(getOctal(&self.mode));
-    }
-
-    fn setSize(self: *TarHeader, size: u64) void {
-        setOctal(&self.size, size);
-    }
-
-    fn getSize(self: *const TarHeader) u64 {
-        return getOctal(&self.size);
-    }
-
-    fn setMtime(self: *TarHeader, mtime: i64) void {
-        // Clamp negative timestamps (pre-1970 or garbage) to 0 rather than
-        // panicking in @intCast on a negative value.
-        setOctal(&self.mtime, if (mtime < 0) 0 else @intCast(mtime));
-    }
-
-    fn getMtime(self: *const TarHeader) i64 {
-        return @intCast(getOctal(&self.mtime));
-    }
-
-    fn setUid(self: *TarHeader, uid: u32) void {
-        setOctal(&self.uid, uid);
-    }
-
-    fn setGid(self: *TarHeader, gid: u32) void {
-        setOctal(&self.gid, gid);
-    }
-
-    fn setUname(self: *TarHeader, name: []const u8) void {
-        const len = @min(name.len, 32);
-        @memcpy(self.uname[0..len], name[0..len]);
-    }
-
-    fn setGname(self: *TarHeader, name: []const u8) void {
-        const len = @min(name.len, 32);
-        @memcpy(self.gname[0..len], name[0..len]);
-    }
-
-    fn computeChecksum(self: *TarHeader) void {
-        // Set checksum field to spaces first
-        @memset(&self.checksum, ' ');
-
-        // Sum all bytes
-        var sum: u32 = 0;
-        const bytes = @as([*]const u8, @ptrCast(self))[0..512];
-        for (bytes) |b| {
-            sum += b;
-        }
-
-        // Write checksum as octal with trailing space and null
-        setOctal(self.checksum[0..7], sum);
-        self.checksum[7] = ' ';
-    }
-
-    fn verifyChecksum(self: *const TarHeader) bool {
-        // Save and clear checksum field
-        var saved_checksum: [8]u8 = undefined;
-        @memcpy(&saved_checksum, &self.checksum);
-
-        // Calculate checksum with spaces in checksum field
-        var sum: u32 = 0;
-        const bytes = @as([*]const u8, @ptrCast(self))[0..512];
-        for (bytes, 0..) |b, i| {
-            if (i >= 148 and i < 156) {
-                sum += ' '; // Checksum field treated as spaces
-            } else {
-                sum += b;
-            }
-        }
-
-        const stored = getOctal(&saved_checksum);
-        return sum == stored;
-    }
-
-    fn isZeroBlock(self: *const TarHeader) bool {
-        const bytes = @as([*]const u8, @ptrCast(self))[0..512];
-        for (bytes) |b| {
-            if (b != 0) return false;
-        }
-        return true;
-    }
-};
-
-const Compression = enum {
-    none,
+const O = enum {
+    concatenate,
+    create,
+    compare,
+    delete,
+    append,
+    list,
+    update,
+    extract,
+    file,
+    directory,
+    files_from,
+    null_names,
+    no_null,
+    verbatim,
+    no_verbatim,
+    exclude,
+    exclude_from,
+    exclude_vcs,
+    exclude_backups,
+    exclude_caches,
+    exclude_caches_all,
+    exclude_tag,
+    exclude_tag_all, exclude_caches_under, exclude_tag_under,
+    anchored,
+    no_anchored,
+    ignore_case,
+    no_ignore_case,
+    wildcards,
+    no_wildcards,
+    match_slash,
+    no_match_slash,
+    no_recursion,
+    recursion,
+    one_file_system,
+    newer,
+    newer_mtime,
+    starting,
+    occurrence,
+    remove_files,
+    ignore_failed,
+    auto,
     gzip,
     bzip2,
     xz,
+    lzma,
     zstd,
-
-    fn getExtension(self: Compression) []const u8 {
-        return switch (self) {
-            .none => "",
-            .gzip => ".gz",
-            .bzip2 => ".bz2",
-            .xz => ".xz",
-            .zstd => ".zst",
-        };
-    }
-
-    fn getCompressCmd(self: Compression) ?[]const u8 {
-        return switch (self) {
-            .none => null,
-            .gzip => "gzip",
-            .bzip2 => "bzip2",
-            .xz => "xz",
-            .zstd => "zstd",
-        };
-    }
-
-    fn getDecompressCmd(self: Compression) ?[]const u8 {
-        return switch (self) {
-            .none => null,
-            .gzip => "gunzip",
-            .bzip2 => "bunzip2",
-            .xz => "unxz",
-            .zstd => "unzstd",
-        };
-    }
-
-    fn detectFromFilename(name: []const u8) Compression {
-        if (std.mem.endsWith(u8, name, ".tar.gz") or std.mem.endsWith(u8, name, ".tgz")) {
-            return .gzip;
-        } else if (std.mem.endsWith(u8, name, ".tar.bz2") or std.mem.endsWith(u8, name, ".tbz2")) {
-            return .bzip2;
-        } else if (std.mem.endsWith(u8, name, ".tar.xz") or std.mem.endsWith(u8, name, ".txz")) {
-            return .xz;
-        } else if (std.mem.endsWith(u8, name, ".tar.zst") or std.mem.endsWith(u8, name, ".tzst")) {
-            return .zstd;
-        }
-        return .none;
-    }
+    program,
+    no_auto,
+    format,
+    v7,
+    posix,
+    dereference,
+    hard_dereference,
+    sparse,
+    sort,
+    owner,
+    group,
+    mode,
+    mtime,
+    clamp,
+    blocking,
+    record,
+    keep,
+    skip,
+    keep_newer,
+    overwrite,
+    unlink_first,
+    recursive_unlink,
+    no_overwrite_dir,
+    keep_dir_links,
+    to_stdout,
+    preserve,
+    no_same_permissions,
+    same_owner,
+    no_same_owner,
+    touch,
+    strip,
+    ignore_zeros,
+    transform,
+    absolute,
+    numeric,
+    verbose,
+    show_names,
+    full_time,
+    utc,
+    block_number,
+    totals,
+    interactive,
+    ignored,
+    ignored_arg,
+    help,
+    version,
+};
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .concatenate, .s = 'A', .l = "catenate" },
+    .{ .id = .concatenate, .l = "concatenate" },
+    .{ .id = .create, .s = 'c', .l = "create" },
+    .{ .id = .compare, .s = 'd', .l = "diff" },
+    .{ .id = .compare, .l = "compare" },
+    .{ .id = .delete, .l = "delete" },
+    .{ .id = .append, .s = 'r', .l = "append" },
+    .{ .id = .list, .s = 't', .l = "list" },
+    .{ .id = .update, .s = 'u', .l = "update" },
+    .{ .id = .extract, .s = 'x', .l = "extract" },
+    .{ .id = .extract, .l = "get" },
+    .{ .id = .file, .s = 'f', .l = "file", .arg = .required },
+    .{ .id = .directory, .s = 'C', .l = "directory", .arg = .required },
+    .{ .id = .files_from, .s = 'T', .l = "files-from", .arg = .required },
+    .{ .id = .null_names, .l = "null" },
+    .{ .id = .no_null, .l = "no-null" },
+    .{ .id = .verbatim, .l = "verbatim-files-from" },
+    .{ .id = .no_verbatim, .l = "no-verbatim-files-from" },
+    .{ .id = .exclude, .l = "exclude", .arg = .required },
+    .{ .id = .exclude_from, .s = 'X', .l = "exclude-from", .arg = .required },
+    .{ .id = .exclude_vcs, .l = "exclude-vcs" },
+    .{ .id = .exclude_backups, .l = "exclude-backups" },
+    .{ .id = .exclude_caches, .l = "exclude-caches" },
+    .{ .id = .exclude_caches_all, .l = "exclude-caches-all" },
+    .{ .id = .exclude_tag, .l = "exclude-tag", .arg = .required },
+    .{ .id = .exclude_caches_under, .l = "exclude-caches-under" },
+    .{ .id = .exclude_tag_under, .l = "exclude-tag-under", .arg = .required },
+    .{ .id = .exclude_tag_all, .l = "exclude-tag-all", .arg = .required },
+    .{ .id = .anchored, .l = "anchored" },
+    .{ .id = .no_anchored, .l = "no-anchored" },
+    .{ .id = .ignore_case, .l = "ignore-case" },
+    .{ .id = .no_ignore_case, .l = "no-ignore-case" },
+    .{ .id = .wildcards, .l = "wildcards" },
+    .{ .id = .no_wildcards, .l = "no-wildcards" },
+    .{ .id = .match_slash, .l = "wildcards-match-slash" },
+    .{ .id = .no_match_slash, .l = "no-wildcards-match-slash" },
+    .{ .id = .no_recursion, .l = "no-recursion" },
+    .{ .id = .recursion, .l = "recursion" },
+    .{ .id = .one_file_system, .l = "one-file-system" },
+    .{ .id = .newer, .s = 'N', .l = "newer", .arg = .required },
+    .{ .id = .newer, .l = "after-date", .arg = .required },
+    .{ .id = .newer_mtime, .l = "newer-mtime", .arg = .required },
+    .{ .id = .starting, .s = 'K', .l = "starting-file", .arg = .required },
+    .{ .id = .occurrence, .l = "occurrence", .arg = .optional },
+    .{ .id = .remove_files, .l = "remove-files" },
+    .{ .id = .ignore_failed, .l = "ignore-failed-read" },
+    .{ .id = .auto, .s = 'a', .l = "auto-compress" },
+    .{ .id = .no_auto, .l = "no-auto-compress" },
+    .{ .id = .gzip, .s = 'z', .l = "gzip" },
+    .{ .id = .gzip, .l = "gunzip" },
+    .{ .id = .gzip, .l = "ungzip" },
+    .{ .id = .bzip2, .s = 'j', .l = "bzip2" },
+    .{ .id = .xz, .s = 'J', .l = "xz" },
+    .{ .id = .lzma, .l = "lzma" },
+    .{ .id = .zstd, .l = "zstd" },
+    .{ .id = .program, .s = 'I', .l = "use-compress-program", .arg = .required },
+    .{ .id = .format, .s = 'H', .l = "format", .arg = .required },
+    .{ .id = .v7, .l = "old-archive" },
+    .{ .id = .v7, .l = "portability" },
+    .{ .id = .posix, .l = "posix" },
+    .{ .id = .dereference, .s = 'h', .l = "dereference" },
+    .{ .id = .hard_dereference, .l = "hard-dereference" },
+    .{ .id = .sparse, .s = 'S', .l = "sparse" },
+    .{ .id = .sort, .l = "sort", .arg = .required },
+    .{ .id = .owner, .l = "owner", .arg = .required },
+    .{ .id = .group, .l = "group", .arg = .required },
+    .{ .id = .mode, .l = "mode", .arg = .required },
+    .{ .id = .mtime, .l = "mtime", .arg = .required },
+    .{ .id = .clamp, .l = "clamp-mtime" },
+    .{ .id = .blocking, .s = 'b', .l = "blocking-factor", .arg = .required },
+    .{ .id = .record, .l = "record-size", .arg = .required },
+    .{ .id = .keep, .s = 'k', .l = "keep-old-files" },
+    .{ .id = .skip, .l = "skip-old-files" },
+    .{ .id = .keep_newer, .l = "keep-newer-files" },
+    .{ .id = .overwrite, .l = "overwrite" },
+    .{ .id = .unlink_first, .s = 'U', .l = "unlink-first" },
+    .{ .id = .recursive_unlink, .l = "recursive-unlink" },
+    .{ .id = .no_overwrite_dir, .l = "no-overwrite-dir" },
+    .{ .id = .keep_dir_links, .l = "keep-directory-symlink" },
+    .{ .id = .to_stdout, .s = 'O', .l = "to-stdout" },
+    .{ .id = .preserve, .s = 'p', .l = "preserve-permissions" },
+    .{ .id = .preserve, .l = "same-permissions" },
+    .{ .id = .no_same_permissions, .l = "no-same-permissions" },
+    .{ .id = .same_owner, .l = "same-owner" },
+    .{ .id = .no_same_owner, .l = "no-same-owner" },
+    .{ .id = .no_same_owner, .s = 'o' },
+    .{ .id = .touch, .s = 'm', .l = "touch" },
+    .{ .id = .strip, .l = "strip-components", .arg = .required },
+    .{ .id = .ignore_zeros, .s = 'i', .l = "ignore-zeros" },
+    .{ .id = .transform, .l = "transform", .arg = .required },
+    .{ .id = .transform, .l = "xform", .arg = .required },
+    .{ .id = .absolute, .s = 'P', .l = "absolute-names" },
+    .{ .id = .numeric, .l = "numeric-owner" },
+    .{ .id = .verbose, .s = 'v', .l = "verbose" },
+    .{ .id = .show_names, .l = "show-transformed-names" },
+    .{ .id = .show_names, .l = "show-stored-names" },
+    .{ .id = .full_time, .l = "full-time" },
+    .{ .id = .utc, .l = "utc" },
+    .{ .id = .block_number, .s = 'R', .l = "block-number" },
+    .{ .id = .totals, .l = "totals", .arg = .optional },
+    .{ .id = .interactive, .s = 'w', .l = "interactive" },
+    .{ .id = .interactive, .l = "confirmation" },
+    // Accepted because scripts give them; they ask for what happens anyway, or for
+    // attributes that are neither saved nor restored here.
+    .{ .id = .ignored, .s = 'B', .l = "read-full-records" },
+    .{ .id = .ignored, .s = 's', .l = "preserve-order" },
+    .{ .id = .ignored, .l = "same-order" },
+    .{ .id = .ignored, .l = "force-local" },
+    .{ .id = .ignored, .s = 'n', .l = "seek" },
+    .{ .id = .ignored, .l = "no-seek" },
+    .{ .id = .ignored, .l = "delay-directory-restore" },
+    .{ .id = .ignored, .l = "no-delay-directory-restore" },
+    .{ .id = .ignored, .l = "no-ignore-command-error" },
+    .{ .id = .ignored, .l = "no-acls" },
+    .{ .id = .ignored, .l = "no-selinux" },
+    .{ .id = .ignored, .l = "no-xattrs" },
+    .{ .id = .ignored_arg, .l = "warning", .arg = .required },
+    .{ .id = .ignored_arg, .l = "checkpoint", .arg = .optional },
+    .{ .id = .ignored_arg, .l = "quoting-style", .arg = .required },
+    .{ .id = .help, .s = '?', .l = "help" },
+    .{ .id = .version, .l = "version" },
 };
 
-const Mode = enum {
-    none,
-    create,
-    extract,
-    list,
-};
-
-const Config = struct {
-    mode: Mode = .none,
-    archive_file: ?[]const u8 = null,
-    compression: Compression = .none,
-    verbose: bool = false,
-    preserve_permissions: bool = false,
-    keep_old_files: bool = false,
-    directory: ?[]const u8 = null,
-    files: std.ArrayListUnmanaged([]const u8) = .empty,
-    auto_compress: bool = true,
-};
-
-// Gzip magic bytes
-const GZIP_MAGIC: [2]u8 = .{ 0x1f, 0x8b };
-
-/// Compress data using gzip format (native Zig implementation)
-fn compressGzip(allocator: std.mem.Allocator, data: []const u8) ![]u8 {
-    // Create allocating writer with initial capacity
-    var out: std.Io.Writer.Allocating = try std.Io.Writer.Allocating.initCapacity(allocator, 4096);
-    errdefer out.deinit();
-
-    // Create compression buffer
-    var comp_buffer: [flate.max_window_len]u8 = undefined;
-
-    // Initialize compressor with gzip container
-    var comp = try flate.Compress.init(&out.writer, &comp_buffer, .gzip, flate.Compress.Options.level_6);
-
-    // Write input data through compressor
-    try comp.writer.writeAll(data);
-
-    // Finalize the deflate stream: emit the final block and the gzip trailer
-    // (CRC32 + ISIZE). writer.flush() only byte-aligns buffered bytes and does
-    // NOT write the terminating block/footer, which produced a truncated .gz
-    // that no tool (including ztar itself) could decompress. finish() does.
-    try comp.finish();
-
-    // Return owned slice
-    return try out.toOwnedSlice();
-}
-
-/// Decompress gzip data (native Zig implementation)
-fn decompressGzip(allocator: std.mem.Allocator, data: []const u8) ![]u8 {
-    if (data.len < 18) return error.InvalidGzipData;
-
-    // Verify gzip magic
-    if (data[0] != GZIP_MAGIC[0] or data[1] != GZIP_MAGIC[1]) {
-        return error.NotGzipFormat;
+/// The old form without a dash: letters first, then their arguments in order.
+fn oldStyle(args: []const []const u8) []const []const u8 {
+    if (args.len == 0 or args[0].len == 0 or args[0][0] == '-') return args;
+    var r: std.ArrayListUnmanaged([]const u8) = .empty;
+    var next: usize = 1;
+    for (args[0]) |letter| {
+        r.append(core.arena, core.dupe(&.{ '-', letter })) catch core.oom();
+        const takes = for (options) |o| {
+            if (o.s == letter) break o.arg == .required;
+        } else false;
+        if (!takes) continue;
+        if (next >= args.len) core.usageErr(2, "Old option '{c}' requires an argument.", .{letter});
+        r.append(core.arena, args[next]) catch core.oom();
+        next += 1;
     }
-
-    // Create allocating writer for output
-    var out: std.Io.Writer.Allocating = try std.Io.Writer.Allocating.initCapacity(allocator, 4096);
-    errdefer out.deinit();
-
-    // Create fixed reader from input data
-    var input: std.Io.Reader = .fixed(data);
-
-    // Create decompression buffer
-    var decomp_buffer: [flate.max_window_len]u8 = undefined;
-
-    // Initialize decompressor with gzip container
-    var decomp = flate.Decompress.init(&input, .gzip, &decomp_buffer);
-
-    // Stream all decompressed data to output
-    _ = try decomp.reader.streamRemaining(&out.writer);
-
-    // Return owned slice
-    return try out.toOwnedSlice();
+    r.appendSlice(core.arena, args[next..]) catch core.oom();
+    return r.items;
 }
 
-/// Check if data starts with gzip magic bytes
-fn isGzipData(data: []const u8) bool {
-    return data.len >= 2 and data[0] == GZIP_MAGIC[0] and data[1] == GZIP_MAGIC[1];
-}
+/// How patterns given from here on match.
+var wild: ?bool = null;
+var anchored: ?bool = null;
+var slash: ?bool = null;
+var fold = false;
 
-/// True if any component of `path` is exactly "..". Such members can escape
-/// the extraction directory and MUST be refused (GNU tar / libarchive refuse
-/// them by default). `path` is expected to already have had leading '/'
-/// stripped; an absolute path is also unsafe.
-fn pathHasParentRef(path: []const u8) bool {
-    if (path.len > 0 and path[0] == '/') return true;
-    var it = std.mem.splitScalar(u8, path, '/');
-    while (it.next()) |comp| {
-        if (std.mem.eql(u8, comp, "..")) return true;
-    }
-    return false;
-}
+var end_byte: u8 = '\n';
+var verbatim = false;
 
-/// True if a symlink target is unsafe: absolute (escapes the destination
-/// root) or contains a ".." component (can traverse upward out of it).
-fn linkTargetUnsafe(target: []const u8) bool {
-    if (target.len == 0) return false;
-    if (target[0] == '/') return true;
-    var it = std.mem.splitScalar(u8, target, '/');
-    while (it.next()) |comp| {
-        if (std.mem.eql(u8, comp, "..")) return true;
-    }
-    return false;
-}
-
-/// gzip is the only codec ztar implements natively. If the user requested
-/// bzip2/xz/zstd, fail loudly instead of silently producing (or trying to
-/// read) a mislabeled uncompressed tar. Returns true if the operation should
-/// abort.
-fn rejectUnsupportedCompression(c: Compression) bool {
-    switch (c) {
-        .none, .gzip => return false,
-        .bzip2, .xz, .zstd => {
-            const name = switch (c) {
-                .bzip2 => "bzip2",
-                .xz => "xz",
-                .zstd => "zstd",
-                else => unreachable,
-            };
-            var buf: [128]u8 = undefined;
-            const msg = std.fmt.bufPrint(&buf, "ztar: {s} compression is not supported (only gzip); refusing rather than writing a mislabeled uncompressed archive\n", .{name}) catch "ztar: compression not supported\n";
-            writeStderr(msg);
-            return true;
-        },
-    }
-}
-
-// C functions
-extern "c" fn getuid() u32;
-extern "c" fn getgid() u32;
-extern "c" fn getpwuid(uid: u32) ?*const Passwd;
-extern "c" fn getgrgid(gid: u32) ?*const Group;
-extern "c" fn chown(path: [*:0]const u8, owner: u32, group: u32) c_int;
-extern "c" fn chmod(path: [*:0]const u8, mode: u32) c_int;
-extern "c" fn symlink(target: [*:0]const u8, linkpath: [*:0]const u8) c_int;
-extern "c" fn readlink(path: [*:0]const u8, buf: [*]u8, bufsiz: usize) isize;
-extern "c" fn mkdir(path: [*:0]const u8, mode: u32) c_int;
-extern "c" fn open(path: [*:0]const u8, flags: c_int, ...) c_int;
-extern "c" fn close(fd: c_int) c_int;
-extern "c" fn read(fd: c_int, buf: [*]u8, count: usize) isize;
-extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
-extern "c" fn lseek(fd: c_int, offset: i64, whence: c_int) i64;
-const lstat = cstat.lstat;
-extern "c" fn unlink(path: [*:0]const u8) c_int;
-extern "c" fn opendir(path: [*:0]const u8) ?*anyopaque;
-extern "c" fn closedir(dir: *anyopaque) c_int;
-extern "c" fn readdir(dir: *anyopaque) ?*Dirent;
-
-// Per-target open() flags. These are computed from std.c.O (a per-OS packed
-// struct) rather than hardcoded Linux octal values — the previous hardcoded
-// values (O_CREAT = 0o100, O_TRUNC = 0o1000) are Linux-specific and mean
-// entirely different things on Darwin (0o100 == O_ASYNC, 0o200 == O_CREAT),
-// so extraction silently failed to truncate existing files on macOS.
-const O_RDONLY: c_int = @bitCast(std.c.O{ .ACCMODE = .RDONLY });
-// Write + create + truncate, and refuse to follow a symlink at the final
-// component (defense against symlink-target file overwrite during extract).
-const O_WRONLY_CREAT_TRUNC_NOFOLLOW: c_int = @bitCast(std.c.O{
-    .ACCMODE = .WRONLY,
-    .CREAT = true,
-    .TRUNC = true,
-    .NOFOLLOW = true,
-});
-// Archive-creation output (following a symlinked archive path is fine here).
-const O_WRONLY_CREAT_TRUNC: c_int = @bitCast(std.c.O{
-    .ACCMODE = .WRONLY,
-    .CREAT = true,
-    .TRUNC = true,
-});
-const SEEK_CUR: c_int = 1;
-
-// Per-target `struct stat`. The previous hand-declared Linux x86-64 layout put
-// every field at the wrong offset on macOS, so size/mode/uid/mtime came out
-// garbage and every created archive was corrupt. cstat.Stat is the correct
-// layout for the compilation target.
-const Stat = cstat.Stat;
-
-// Per-target `struct dirent`. The previous hand-declared Linux layout put the
-// d_name field at the wrong offset on macOS (macOS interposes a 2-byte
-// d_namlen before d_type), so directory entry names were read as garbage /
-// empty strings. An empty name made the recursive walker descend into
-// "dir/" -> "dir//" -> ... forever, overflowing the stack on ANY archive that
-// contained a directory. std.c.dirent is the correct per-OS layout.
-const Dirent = std.c.dirent;
-
-const Passwd = extern struct {
-    pw_name: ?[*:0]const u8,
-    pw_passwd: ?[*:0]const u8,
-    pw_uid: u32,
-    pw_gid: u32,
-    pw_gecos: ?[*:0]const u8,
-    pw_dir: ?[*:0]const u8,
-    pw_shell: ?[*:0]const u8,
-};
-
-const Group = extern struct {
-    gr_name: ?[*:0]const u8,
-    gr_passwd: ?[*:0]const u8,
-    gr_gid: u32,
-    gr_mem: ?[*]?[*:0]const u8,
-};
-
-fn writeStdout(msg: []const u8) void {
-    _ = libc.write(libc.STDOUT_FILENO, msg.ptr, msg.len);
-}
-
-fn writeStderr(msg: []const u8) void {
-    _ = libc.write(libc.STDERR_FILENO, msg.ptr, msg.len);
-}
-
-fn printUsage() void {
-    const usage =
-        \\Usage: ztar [OPTION]... [FILE]...
-        \\
-        \\Create, extract, or list tar archives.
-        \\
-        \\Main operation modes:
-        \\  -c, --create            Create a new archive
-        \\  -x, --extract           Extract files from an archive
-        \\  -t, --list              List the contents of an archive
-        \\
-        \\Options:
-        \\  -f, --file=ARCHIVE      Use archive file
-        \\  -C, --directory=DIR     Change to DIR before performing operations
-        \\  -v, --verbose           Verbosely list files processed
-        \\  -p, --preserve-permissions  Preserve file permissions
-        \\  -k, --keep-old-files    Don't overwrite existing files
-        \\
-        \\Compression options:
-        \\  -z, --gzip              Filter through gzip
-        \\  -j, --bzip2             Filter through bzip2
-        \\  -J, --xz                Filter through xz
-        \\      --zstd              Filter through zstd
-        \\  -a, --auto-compress     Use archive suffix to determine compression
-        \\
-        \\Other options:
-        \\      --help              Display this help and exit
-        \\      --version           Display version information
-        \\
-        \\Examples:
-        \\  ztar -cvf archive.tar dir/      # Create archive
-        \\  ztar -czvf archive.tar.gz dir/  # Create gzip-compressed archive
-        \\  ztar -xvf archive.tar           # Extract archive
-        \\  ztar -xvf archive.tar.gz        # Extract (auto-detects compression)
-        \\  ztar -tvf archive.tar           # List contents
-        \\  ztar -xvf archive.tar -C /tmp   # Extract to /tmp
-        \\
-    ;
-    writeStderr(usage);
-}
-
-fn printVersion() void {
-    writeStderr("ztar " ++ VERSION ++ " - High-performance tar utility\n");
-}
-
-fn looksLikeTarOptions(arg: []const u8) bool {
-    // Check if the argument looks like old-style tar options (e.g., "cf", "xzf", "tvf")
-    // Must contain at least one mode letter and be all valid option chars
-    var has_mode = false;
-    for (arg) |c| {
-        switch (c) {
-            'c', 'x', 't' => has_mode = true,
-            'v', 'f', 'z', 'j', 'J', 'p', 'k', 'a', 'C' => {},
-            else => return false,
-        }
-    }
-    return has_mode;
-}
-
-fn parseArgs(args: []const []const u8, allocator: std.mem.Allocator) !Config {
-    var config = Config{};
-    var i: usize = 0;
-    // Support old-style tar options: first arg without leading '-' (e.g., "cf", "xzf")
-    var prepend_dash = false;
-    if (args.len > 0 and args[0].len > 0 and args[0][0] != '-' and looksLikeTarOptions(args[0])) {
-        prepend_dash = true;
-    }
-
-    while (i < args.len) : (i += 1) {
-        var arg = args[i];
-        // For old-style first arg, treat it as short options
-        if (i == 0 and prepend_dash) {
-            // Process as if it had a leading dash
-            var j: usize = 0;
-            while (j < arg.len) : (j += 1) {
-                const c = arg[j];
-                switch (c) {
-                    'c' => config.mode = .create,
-                    'x' => config.mode = .extract,
-                    't' => config.mode = .list,
-                    'v' => config.verbose = true,
-                    'f' => {
-                        i += 1;
-                        if (i >= args.len) {
-                            writeStderr("ztar: option 'f' requires an argument\n");
-                            return error.MissingArgument;
-                        }
-                        config.archive_file = args[i];
-                    },
-                    'C' => {
-                        i += 1;
-                        if (i >= args.len) {
-                            writeStderr("ztar: option 'C' requires an argument\n");
-                            return error.MissingArgument;
-                        }
-                        config.directory = args[i];
-                    },
-                    'z' => config.compression = .gzip,
-                    'j' => config.compression = .bzip2,
-                    'J' => config.compression = .xz,
-                    'p' => config.preserve_permissions = true,
-                    'k' => config.keep_old_files = true,
-                    'a' => config.auto_compress = true,
-                    else => {},
-                }
-            }
-            continue;
-        }
-
-        if (arg.len > 0 and arg[0] == '-' and arg.len > 1 and arg[1] != '-') {
-            // Short options (possibly combined)
-            var j: usize = 1;
-            while (j < arg.len) : (j += 1) {
-                const c = arg[j];
-                switch (c) {
-                    'c' => config.mode = .create,
-                    'x' => config.mode = .extract,
-                    't' => config.mode = .list,
-                    'v' => config.verbose = true,
-                    'f' => {
-                        // Next argument or rest of string is filename
-                        if (j + 1 < arg.len) {
-                            config.archive_file = arg[j + 1 ..];
-                            break;
-                        } else {
-                            i += 1;
-                            if (i >= args.len) {
-                                writeStderr("ztar: option '-f' requires an argument\n");
-                                return error.MissingArgument;
-                            }
-                            config.archive_file = args[i];
-                        }
-                        break;
-                    },
-                    'C' => {
-                        i += 1;
-                        if (i >= args.len) {
-                            writeStderr("ztar: option '-C' requires an argument\n");
-                            return error.MissingArgument;
-                        }
-                        config.directory = args[i];
-                        break;
-                    },
-                    'z' => config.compression = .gzip,
-                    'j' => config.compression = .bzip2,
-                    'J' => config.compression = .xz,
-                    'p' => config.preserve_permissions = true,
-                    'k' => config.keep_old_files = true,
-                    'a' => config.auto_compress = true,
-                    else => {
-                        var err_buf: [64]u8 = undefined;
-                        const err_msg = std.fmt.bufPrint(&err_buf, "ztar: invalid option -- '{c}'\n", .{c}) catch "ztar: invalid option\n";
-                        writeStderr(err_msg);
-                        return error.InvalidOption;
-                    },
-                }
-            }
-        } else if (std.mem.startsWith(u8, arg, "--")) {
-            if (std.mem.eql(u8, arg, "--create")) {
-                config.mode = .create;
-            } else if (std.mem.eql(u8, arg, "--extract")) {
-                config.mode = .extract;
-            } else if (std.mem.eql(u8, arg, "--list")) {
-                config.mode = .list;
-            } else if (std.mem.eql(u8, arg, "--verbose")) {
-                config.verbose = true;
-            } else if (std.mem.eql(u8, arg, "--gzip")) {
-                config.compression = .gzip;
-            } else if (std.mem.eql(u8, arg, "--bzip2")) {
-                config.compression = .bzip2;
-            } else if (std.mem.eql(u8, arg, "--xz")) {
-                config.compression = .xz;
-            } else if (std.mem.eql(u8, arg, "--zstd")) {
-                config.compression = .zstd;
-            } else if (std.mem.eql(u8, arg, "--preserve-permissions")) {
-                config.preserve_permissions = true;
-            } else if (std.mem.eql(u8, arg, "--keep-old-files")) {
-                config.keep_old_files = true;
-            } else if (std.mem.eql(u8, arg, "--auto-compress")) {
-                config.auto_compress = true;
-            } else if (std.mem.eql(u8, arg, "--file")) {
-                i += 1;
-                if (i >= args.len) {
-                    writeStderr("ztar: option '--file' requires an argument\n");
-                    return error.MissingArgument;
-                }
-                config.archive_file = args[i];
-            } else if (std.mem.startsWith(u8, arg, "--file=")) {
-                config.archive_file = arg[7..];
-            } else if (std.mem.eql(u8, arg, "--directory")) {
-                i += 1;
-                if (i >= args.len) {
-                    writeStderr("ztar: option '--directory' requires an argument\n");
-                    return error.MissingArgument;
-                }
-                config.directory = args[i];
-            } else if (std.mem.startsWith(u8, arg, "--directory=")) {
-                config.directory = arg[12..];
-            } else if (std.mem.eql(u8, arg, "--help")) {
-                printUsage();
-                std.process.exit(0);
-            } else if (std.mem.eql(u8, arg, "--version")) {
-                printVersion();
-                std.process.exit(0);
-            } else {
-                var err_buf: [256]u8 = undefined;
-                const err_msg = std.fmt.bufPrint(&err_buf, "ztar: unrecognized option '{s}'\n", .{arg}) catch "ztar: unrecognized option\n";
-                writeStderr(err_msg);
-                return error.InvalidOption;
-            }
-        } else {
-            // File argument
-            try config.files.append(allocator, arg);
-        }
-    }
-
-    // Auto-detect compression from filename
-    if (config.auto_compress and config.archive_file != null and config.compression == .none) {
-        config.compression = Compression.detectFromFilename(config.archive_file.?);
-    }
-
-    return config;
-}
-
-fn createArchive(config: *const Config, allocator: std.mem.Allocator) !void {
-    const archive_file = config.archive_file orelse {
-        writeStderr("ztar: no archive file specified\n");
-        return error.NoArchive;
-    };
-
-    if (rejectUnsupportedCompression(config.compression)) return error.UnsupportedCompression;
-
-    const fd = try openArchive(archive_file, true);
-    defer if (fd != 1) {
-        _ = close(fd);
-    };
-    listing_fd = if (fd == 1) 2 else 1;
-    try enterDirectory(config);
-
-    // For gzip compression, we need to collect tar data in memory first
-    if (config.compression == .gzip) {
-        // Create tar archive in memory
-        var tar_data: std.ArrayListUnmanaged(u8) = .empty;
-        defer tar_data.deinit(allocator);
-
-        // Add each file/directory to memory buffer
-        for (config.files.items) |path| {
-            addToArchive(.{ .mem = &tar_data, .allocator = allocator }, path, config);
-        }
-
-        // Write two zero blocks to end archive
-        tar_data.appendSlice(allocator, &@as([1024]u8, @splat(0))) catch {
-            writeStderr("ztar: memory allocation error\n");
-            return error.OutOfMemory;
-        };
-
-        // Compress the tar data
-        const compressed = compressGzip(allocator, tar_data.items) catch {
-            writeStderr("ztar: compression failed\n");
-            return error.CompressionFailed;
-        };
-        defer allocator.free(compressed);
-
-        // Write compressed data to file
-        if (!writeFully(fd, compressed)) Sink.lost();
-
-        if (config.verbose) {
-            var msg_buf: [256]u8 = undefined;
-            const msg = std.fmt.bufPrint(&msg_buf, "ztar: compressed {d} -> {d} bytes ({d:.1}%)\n", .{
-                tar_data.items.len,
-                compressed.len,
-                if (tar_data.items.len > 0) 100.0 * @as(f64, @floatFromInt(compressed.len)) / @as(f64, @floatFromInt(tar_data.items.len)) else 0.0,
-            }) catch "ztar: compressed\n";
-            writeStderr(msg);
-        }
-    } else {
-        // No compression - write directly to file
-        const sink: Sink = .{ .fd = fd, .allocator = allocator };
-        for (config.files.items) |path| {
-            addToArchive(sink, path, config);
-        }
-
-        // Write two zero blocks to end archive
-        sink.put(&@as([1024]u8, @splat(0)));
-    }
-}
-
-/// Set when something could not be archived; the exit status is then 2.
-var create_failed = false;
-/// Where -v lists names: standard error when the archive itself is on standard output.
-var listing_fd: c_int = 1;
-
-/// Where an archive goes: straight to a file, or to memory for compression.
-const Sink = struct {
-    fd: c_int = -1,
-    mem: ?*std.ArrayListUnmanaged(u8) = null,
-    allocator: std.mem.Allocator,
-
-    /// An archive missing any part is worthless, so a failed write ends the program.
-    fn put(s: Sink, data: []const u8) void {
-        if (s.mem) |m| return m.appendSlice(s.allocator, data) catch lost();
-        if (!writeFully(s.fd, data)) lost();
-    }
-
-    fn lost() noreturn {
-        writeStderr("ztar: cannot write the archive; it is incomplete\n");
-        std.process.exit(2);
-    }
-};
-
-fn writeFully(fd: c_int, data: []const u8) bool {
-    var rest = data;
-    while (rest.len > 0) {
-        const n = write(fd, rest.ptr, rest.len);
-        if (n > 0) {
-            rest = rest[@intCast(n)..];
-        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) return false;
-    }
-    return true;
-}
-
-fn skip(path: []const u8, why: []const u8) void {
-    create_failed = true;
-    writeStderr("ztar: ");
-    writeStderr(path);
-    writeStderr(": ");
-    writeStderr(why);
-    writeStderr("\n");
-}
-
-/// Add a file or a directory tree. What cannot be archived faithfully is reported
-/// and left out; a header is only written once its contents can be read.
-fn addToArchive(sink: Sink, path: []const u8, config: *const Config) void {
-    var path_buf: [4096]u8 = undefined;
-    const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch return skip(path, "File name too long");
-
-    var stat_buf: Stat = undefined;
-    if (lstat(path_z.ptr, &stat_buf) != 0) return skip(path, "Cannot stat");
-    const kind = stat_buf.mode & 0o170000;
-    const is_dir = kind == 0o040000;
-    const is_symlink = kind == 0o120000;
-    if (!is_dir and !is_symlink and kind != 0o100000) return skip(path, "Special files are not supported; not archived");
-    if (!TarHeader.fits(path)) return skip(path, "File name does not fit this archive format; not archived");
-    const size: u64 = if (kind == 0o100000) @intCast(stat_buf.size) else 0;
-    if (size >= 1 << 33) return skip(path, "File of 8 GiB or more does not fit this archive format; not archived");
-
-    var header = TarHeader.init();
-    header.setName(path);
-    header.setMode(stat_buf.mode & 0o7777);
-    header.setUid(stat_buf.uid);
-    header.setGid(stat_buf.gid);
-    header.setMtime(stat_buf.mtime().sec);
-    if (getpwuid(stat_buf.uid)) |pw| if (pw.pw_name) |name| header.setUname(std.mem.span(name));
-    if (getgrgid(stat_buf.gid)) |gr| if (gr.gr_name) |name| header.setGname(std.mem.span(name));
-
-    var src_fd: c_int = -1;
-    defer if (src_fd >= 0) {
-        _ = close(src_fd);
-    };
-    if (is_dir) {
-        header.typeflag = TarHeader.TYPE_DIRECTORY;
-    } else if (is_symlink) {
-        header.typeflag = TarHeader.TYPE_SYMLINK;
-        var link_buf: [101]u8 = undefined;
-        const n = readlink(path_z.ptr, &link_buf, link_buf.len);
-        if (n <= 0) return skip(path, "Cannot read link");
-        if (n > 100) return skip(path, "Link target does not fit this archive format; not archived");
-        @memcpy(header.linkname[0..@intCast(n)], link_buf[0..@intCast(n)]);
-    } else {
-        header.typeflag = TarHeader.TYPE_REGULAR;
-        src_fd = open(path_z.ptr, O_RDONLY);
-        if (src_fd < 0) return skip(path, "Cannot open");
-    }
-    header.setSize(size);
-    header.computeChecksum();
-    sink.put(@as([*]const u8, @ptrCast(&header))[0..512]);
-    if (config.verbose) {
-        _ = writeFully(listing_fd, path);
-        _ = writeFully(listing_fd, "\n");
-    }
-
-    if (src_fd >= 0) {
-        var buf: [65536]u8 = undefined;
-        var remaining = size;
-        while (remaining > 0) {
-            const n = read(src_fd, &buf, @min(remaining, buf.len));
-            if (n < 0 and std.c._errno().* == @as(c_int, @intFromEnum(std.c.E.INTR))) continue;
-            if (n <= 0) {
-                // The header promised this many bytes: make them up, so that the
-                // files after this one stay readable.
-                skip(path, if (n < 0) "Read error; padded with zeros" else "File shrank; padded with zeros");
-                @memset(&buf, 0);
-                while (remaining > 0) {
-                    const k = @min(remaining, buf.len);
-                    sink.put(buf[0..k]);
-                    remaining -= k;
-                }
-                break;
-            }
-            sink.put(buf[0..@intCast(n)]);
-            remaining -= @intCast(n);
-        }
-        const pad = (512 - size % 512) % 512;
-        sink.put((&@as([512]u8, @splat(0)))[0..pad]);
-    }
-
-    if (is_dir) {
-        const dir = opendir(path_z.ptr) orelse return skip(path, "Cannot open");
-        defer _ = closedir(dir);
-        while (readdir(dir)) |entry| {
-            const name = std.mem.span(@as([*:0]const u8, @ptrCast(&entry.name)));
-            if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
-            var full_path_buf: [4096]u8 = undefined;
-            const full_path = std.fmt.bufPrint(&full_path_buf, "{s}/{s}", .{ path, name }) catch {
-                skip(path, "File name too long");
-                continue;
-            };
-            addToArchive(sink, full_path, config);
-        }
-    }
-}
-
-fn reportEntry(name: []const u8, why: []const u8) void {
-    writeStderr("ztar: ");
-    writeStderr(name);
-    writeStderr(": ");
-    writeStderr(why);
-    writeStderr("\n");
-}
-
-/// Change to the -C directory. Called once the archive is open, whose name is
-/// relative to where the program was started.
-fn enterDirectory(config: *const Config) !void {
-    const dir = config.directory orelse return;
-    var dir_buf: [4096]u8 = undefined;
-    const dir_z = std.fmt.bufPrintSentinel(&dir_buf, "{s}", .{dir}, 0) catch return error.PathTooLong;
-    if (chdir(dir_z) != 0) {
-        writeStderr("ztar: cannot change to directory\n");
-        return error.ChdirFailed;
-    }
-}
-
-/// Open the archive to read or write; "-" stands for the standard streams.
-fn openArchive(name: []const u8, writing: bool) !c_int {
-    if (std.mem.eql(u8, name, "-")) return if (writing) 1 else 0;
-    var path_buf: [4096]u8 = undefined;
-    const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{name}, 0) catch return error.PathTooLong;
-    const fd = if (writing) open(path_z.ptr, O_WRONLY_CREAT_TRUNC, @as(c_int, 0o644)) else open(path_z.ptr, O_RDONLY);
-    if (fd < 0) {
-        writeStderr(if (writing) "ztar: cannot create archive file\n" else "ztar: cannot open archive file\n");
-        return if (writing) error.CreateFailed else error.OpenFailed;
-    }
-    return fd;
-}
-
-fn extractArchive(config: *const Config, allocator: std.mem.Allocator) !void {
-    const archive_file = config.archive_file orelse {
-        writeStderr("ztar: no archive file specified\n");
-        return error.NoArchive;
-    };
-
-    if (rejectUnsupportedCompression(config.compression)) return error.UnsupportedCompression;
-
-    // Read entire archive file into memory
-    const fd = try openArchive(archive_file, false);
-
-    var file_data: std.ArrayListUnmanaged(u8) = .empty;
-    defer file_data.deinit(allocator);
-
-    var buf: [65536]u8 = undefined;
+fn run(raw: []const []const u8) u8 {
+    core.write_error_status = 2;
+    c.dirs.append(core.arena, ".") catch core.oom();
+    var auto = false;
+    var p: P = .init(oldStyle(raw), &options);
+    p.usage_status = 64;
+    // Operands belong to the directory of the last -C before them.
+    var taken: usize = 0;
     while (true) {
-        const bytes_read = read(fd, &buf, buf.len);
-        if (bytes_read < 0) {
-            writeStderr("ztar: read error in the archive\n");
-            return error.ReadFailed;
+        const item = p.next();
+        while (taken < p.operands.items.len) : (taken += 1) addName(p.operands.items[taken]);
+        const o = item orelse break;
+        const v = o.value orelse "";
+        switch (o.id) {
+            .concatenate => operation(.concatenate),
+            .create => operation(.create),
+            .compare => operation(.compare),
+            .delete => operation(.delete),
+            .append => operation(.append),
+            .list => operation(.list),
+            .update => operation(.update),
+            .extract => operation(.extract),
+            .file => c.archive = v,
+            .directory => c.dirs.append(core.arena, v) catch core.oom(),
+            .files_from => namesFrom(v),
+            .null_names => {
+                end_byte = 0;
+                verbatim = true;
+            },
+            .no_null => {
+                end_byte = '\n';
+                verbatim = false;
+            },
+            .verbatim => verbatim = true,
+            .no_verbatim => verbatim = false,
+            .exclude => exclude(v),
+            .exclude_from => {
+                const text = (if (std.mem.eql(u8, v, "-")) core.input.readAll(0) else core.input.readFile(v)) catch |e|
+                    c.fatal("{f}: Cannot open: {s}", .{ c.sh(v), core.errno.message(e) });
+                var it = std.mem.splitScalar(u8, text, '\n');
+                while (it.next()) |l| if (l.len > 0) exclude(l);
+            },
+            .exclude_vcs => for ([_][]const u8{
+                "CVS",      ".cvsignore", "RCS",       "SCCS",        ".git",         ".gitignore", ".gitattributes", ".gitmodules",
+                ".svn",     ".arch-ids",  "{arch}",    "=RELEASE-ID", "=meta-update", "=update",    ".bzr",           ".bzrignore",
+                ".bzrtags", ".hg",        ".hgignore", ".hgtags",     "_darcs",
+            }) |x| c.excludes.append(core.arena, .{ .text = x, .wild = false, .anchored = false, .slash = true, .fold = false }) catch core.oom(),
+            .exclude_backups => for ([_][]const u8{ ".#*", "*~", "#*#" }) |x|
+                c.excludes.append(core.arena, .{ .text = x, .wild = true, .anchored = false, .slash = true, .fold = false }) catch core.oom(),
+            .exclude_caches => c.exclude_caches = .contents,
+            .exclude_caches_all => c.exclude_caches = .all,
+            .exclude_caches_under => c.exclude_caches = .under,
+            .exclude_tag_under => c.exclude_tags.append(core.arena, .{ .file = v, .how = .under }) catch core.oom(),
+            .exclude_tag => c.exclude_tags.append(core.arena, .{ .file = v, .how = .contents }) catch core.oom(),
+            .exclude_tag_all => c.exclude_tags.append(core.arena, .{ .file = v, .how = .all }) catch core.oom(),
+            .anchored => anchored = true,
+            .no_anchored => anchored = false,
+            .ignore_case => fold = true,
+            .no_ignore_case => fold = false,
+            .wildcards => wild = true,
+            .no_wildcards => wild = false,
+            .match_slash => slash = true,
+            .no_match_slash => slash = false,
+            .no_recursion => c.recursion = false,
+            .recursion => c.recursion = true,
+            .one_file_system => c.one_file_system = true,
+            .newer => c.newer = date(v, "newer"),
+            .newer_mtime => c.newer_mtime = date(v, "newer-mtime"),
+            .starting => c.starting = std.mem.trimEnd(u8, v, "/"),
+            .occurrence => {
+                c.occurrence = if (v.len == 0) 1 else count(v, "occurrence");
+                if (c.occurrence != 1) core.usageErr(2, "only the first occurrence can be asked for", .{});
+            },
+            .remove_files => c.remove_files = true,
+            .ignore_failed => c.ignore_failed_read = true,
+            .auto => auto = true,
+            .no_auto => auto = false,
+            .gzip => compress(.gzip),
+            .bzip2 => compress(.bzip2),
+            .xz => compress(.xz),
+            .lzma => compress(.lzma),
+            .zstd => compress(.zstd),
+            .program => {
+                compress(.other);
+                c.program = v;
+                if (std.mem.trim(u8, v, " \t").len == 0) core.usageErr(2, "--use-compress-program needs a program", .{});
+            },
+            .format => c.kind = formatOf(v),
+            .v7 => c.kind = .v7,
+            .posix => c.kind = .pax,
+            .dereference => c.dereference = true,
+            .hard_dereference => c.hard_dereference = true,
+            .sparse => c.sparse = true,
+            .sort => c.by_name = core.opts.choice(bool, "--sort", v, &.{ .{ "none", false }, .{ "name", true }, .{ "inode", false } }, 2),
+            .owner => {
+                const x = nameAndId(v, true);
+                c.owner = .{ .name = x[0], .id = x[1] };
+            },
+            .group => {
+                const x = nameAndId(v, false);
+                c.group = .{ .name = x[0], .id = x[1] };
+            },
+            .mode => c.mode = core.mode.Mode.parse(v) orelse core.usageErr(2, "Invalid mode given on option", .{}),
+            .mtime => c.mtime = date(v, "mtime"),
+            .clamp => c.clamp_mtime = true,
+            .blocking => {
+                c.blocking = std.math.cast(usize, std.fmt.parseInt(u32, v, 10) catch 0) orelse 0;
+                if (c.blocking == 0 or c.blocking > 1 << 21) core.usageErr(2, "{f}: Invalid blocking factor", .{c.sh(v)});
+            },
+            .record => {
+                const n = core.size.parse(v, &.{}) catch 0;
+                if (n == 0 or n % format.block != 0 or n > 1 << 30) core.usageErr(2, "Record size must be a multiple of {d}.", .{format.block});
+                c.blocking = @intCast(n / format.block);
+            },
+            .keep => c.old = .keep,
+            .skip => c.old = .skip,
+            .keep_newer => c.old = .newer,
+            .overwrite => c.old = .overwrite,
+            .unlink_first => c.old = .unlink_first,
+            .recursive_unlink => c.recursive_unlink = true,
+            .no_overwrite_dir => c.no_overwrite_dir = true,
+            .keep_dir_links => c.keep_dir_links = true,
+            .to_stdout => c.to_stdout = true,
+            .preserve => c.same_permissions = true,
+            .no_same_permissions => c.same_permissions = false,
+            .same_owner => c.same_owner = true,
+            .no_same_owner => c.same_owner = false,
+            .touch => c.touch = true,
+            .strip => c.strip = count(v, "strip-components"),
+            .ignore_zeros => c.ignore_zeros = true,
+            .transform => c.addRules(v),
+            .absolute => c.absolute = true,
+            .numeric => c.numeric = true,
+            .verbose => c.verbose = @min(c.verbose + 1, 3),
+            .show_names => c.show_transformed = true,
+            .full_time => c.full_time = true,
+            .utc => c.utc = true,
+            .block_number => c.block_numbers = true,
+            .totals => c.totals = true,
+            .interactive => c.confirm = true,
+            .ignored, .ignored_arg => {},
+            .help => core.help(),
+            .version => core.version(),
         }
-        if (bytes_read == 0) break;
-        file_data.appendSlice(allocator, buf[0..@intCast(bytes_read)]) catch {
-            _ = close(fd);
-            writeStderr("ztar: memory allocation error\n");
-            return error.OutOfMemory;
-        };
     }
-    _ = close(fd);
-    try enterDirectory(config);
-
-    // Check for gzip and decompress if needed
-    var tar_data: []const u8 = file_data.items;
-    var decompressed_data: ?[]u8 = null;
-    defer if (decompressed_data) |d| allocator.free(d);
-
-    if (isGzipData(file_data.items) or config.compression == .gzip) {
-        decompressed_data = decompressGzip(allocator, file_data.items) catch {
-            writeStderr("ztar: decompression failed\n");
-            return error.DecompressionFailed;
-        };
-        tar_data = decompressed_data.?;
-
-        if (config.verbose) {
-            var msg_buf: [256]u8 = undefined;
-            const msg = std.fmt.bufPrint(&msg_buf, "ztar: decompressed {d} -> {d} bytes\n", .{
-                file_data.items.len,
-                tar_data.len,
-            }) catch "ztar: decompressed\n";
-            writeStderr(msg);
-        }
+    const op = c.op orelse core.usageErr(2, "You must specify one of the '-Acdtrux', '--delete' or '--test-label' options", .{});
+    if (c.archive == null) c.archive = core.getenv("TAPE") orelse "-";
+    if (auto and op == .create and c.compression == .none) c.compression = bySuffix(c.archive.?);
+    if (c.names.items.len == 0) switch (op) {
+        .create => core.usageErr(2, "Cowardly refusing to create an empty archive", .{}),
+        .append, .update, .concatenate, .delete => return 0,
+        else => {},
+    };
+    // For archives, names are patterns only on request.
+    if (op == .list or op == .extract or op == .compare or op == .delete) for (c.names.items) |*n| {
+        n.pattern = wild orelse false;
+    };
+    switch (op) {
+        .create => create.create(),
+        .append, .update => create.append(),
+        .concatenate => create.concatenate(),
+        .delete => create.delete(),
+        .list => extract.run(extract.list),
+        .extract => extract.run(extract.extract),
+        .compare => extract.run(extract.compare),
     }
+    if (c.status == 2) core.warn("Exiting with failure status due to previous errors", .{});
+    return c.status;
+}
 
-    // Process tar data from memory
-    var had_error = false;
-    var pos: usize = 0;
-    while (pos + 512 <= tar_data.len) {
-        const header: *const TarHeader = @ptrCast(@alignCast(tar_data.ptr + pos));
-        pos += 512;
+fn operation(op: c.Operation) void {
+    if (c.op != null and c.op.? != op) core.usageErr(2, "You may not specify more than one '-Acdtrux', '--delete' or  '--test-label' option", .{});
+    c.op = op;
+}
 
-        // Check for end of archive (two zero blocks)
-        if (header.isZeroBlock()) break;
+fn compress(k: c.Compression) void {
+    if (c.compression != .none and c.compression != k) core.usageErr(2, "Conflicting compression options", .{});
+    c.compression = k;
+}
 
-        // Verify checksum. A mismatch means the header is not a real tar
-        // header; continuing (the old behavior) desynced the parser because
-        // pos was never advanced past the body, so file data was reinterpreted
-        // as headers. Treat it as fatal, like GNU tar on a corrupt archive.
-        if (!header.verifyChecksum()) {
-            writeStderr("ztar: This does not look like a tar archive\n");
-            return error.BadChecksum;
-        }
+fn formatOf(v: []const u8) format.Kind {
+    const table = [_]struct { []const u8, format.Kind }{
+        .{ "gnu", .gnu }, .{ "oldgnu", .gnu }, .{ "ustar", .ustar }, .{ "pax", .pax }, .{ "posix", .pax }, .{ "v7", .v7 },
+    };
+    for (table) |t| if (std.mem.eql(u8, t[0], v)) return t[1];
+    core.usageErr(2, "{f}: Invalid archive format", .{c.sh(v)});
+}
 
-        var name_join_buf: [257]u8 = undefined;
-        var name = header.getName(&name_join_buf);
-        const size = header.getSize();
-        const mode = header.getMode();
+fn bySuffix(name: []const u8) c.Compression {
+    const table = [_]struct { []const u8, c.Compression }{
+        .{ ".gz", .gzip }, .{ ".tgz", .gzip }, .{ ".taz", .gzip },  .{ ".bz2", .bzip2 }, .{ ".tbz", .bzip2 }, .{ ".tbz2", .bzip2 }, .{ ".tz2", .bzip2 },
+        .{ ".xz", .xz },   .{ ".txz", .xz },   .{ ".lzma", .lzma }, .{ ".tlz", .lzma },  .{ ".zst", .zstd },  .{ ".tzst", .zstd },
+    };
+    for (table) |t| if (std.mem.endsWith(u8, name, t[0])) return t[1];
+    return .none;
+}
 
-        // Strip leading slashes from paths (security + compatibility)
-        while (name.len > 0 and name[0] == '/') {
-            name = name[1..];
-        }
-        if (name.len == 0) {
-            const blocks = (size + 511) / 512;
-            pos += blocks * 512;
+fn count(v: []const u8, comptime option: []const u8) u64 {
+    return std.fmt.parseInt(u32, v, 10) catch core.usageErr(2, "{f}: Invalid number of {s}", .{ c.sh(v), option });
+}
+
+/// "NAME:ID", a name, or a number, which then stands without a name if it has none.
+fn nameAndId(v: []const u8, user: bool) struct { []const u8, u32 } {
+    if (std.mem.lastIndexOfScalar(u8, v, ':')) |k| {
+        const id = core.users.number(v[k + 1 ..]) orelse core.usageErr(2, "{f}: Invalid owner or group ID", .{c.sh(v)});
+        return .{ v[0..k], id };
+    }
+    if (user) {
+        if (core.users.byName(v)) |x| return .{ v, x.uid };
+    } else if (core.users.groupByName(v)) |x| return .{ v, x.gid };
+    const id = core.users.number(if (v.len > 0 and v[0] == '+') v[1..] else v) orelse core.usageErr(2, "{f}: Invalid {s}", .{ c.sh(v), if (user) "owner" else "group" });
+    return .{ if (user) c.userName(id) else c.groupName(id), id };
+}
+
+/// A date, or the time of a file when it looks like a path.
+fn date(v: []const u8, option: []const u8) sys.Time {
+    if (v.len > 0 and (v[0] == '/' or v[0] == '.')) {
+        const st = sys.stat(v) catch |e| c.fatal("{f}: Cannot stat: {s}", .{ c.sh(v), core.errno.message(e) });
+        return st.mtime;
+    }
+    const zone = core.time.Zone.local();
+    const t = core.date.parse(v, sys.now(.real), zone) orelse {
+        // GNU treats what it cannot understand as the beginning of time, which with
+        // -N would quietly take everything.
+        core.usageErr(2, "Option --{s}: {f} is not a date", .{ option, core.q(v) });
+    };
+    return t;
+}
+
+fn addName(s: []const u8) void {
+    if (s.len == 0) c.fatal("an empty string is not a file name", .{});
+    c.names.append(core.arena, .{ .text = s, .dir = c.dirs.items.len - 1 }) catch core.oom();
+}
+
+fn exclude(v: []const u8) void {
+    c.excludes.append(core.arena, .{
+        .text = if (v.len > 1) std.mem.trimEnd(u8, v, "/") else v,
+        .wild = wild orelse true,
+        .anchored = anchored orelse false,
+        .slash = slash orelse true,
+        .fold = fold,
+    }) catch core.oom();
+}
+
+/// Take names from a file; "-C DIR" and "--directory=DIR" in it change directory.
+fn namesFrom(f: []const u8) void {
+    const text = (if (std.mem.eql(u8, f, "-")) core.input.readAll(0) else core.input.readFile(f)) catch |e|
+        c.fatal("{f}: Cannot open: {s}", .{ c.sh(f), core.errno.message(e) });
+    var it = std.mem.splitScalar(u8, text, end_byte);
+    var n: usize = 0;
+    while (it.next()) |l| {
+        n += 1;
+        if (l.len == 0) continue;
+        if (!verbatim and l[0] == '-') {
+            const dir = if (std.mem.startsWith(u8, l, "--directory=")) l["--directory=".len..] else if (std.mem.startsWith(u8, l, "-C")) std.mem.trimStart(u8, l[2..], " \t") else "";
+            if (dir.len > 0) c.dirs.append(core.arena, dir) catch core.oom() else core.usageErr(2, "{f}:{d}: unrecognized option", .{ c.sh(f), n });
             continue;
         }
-
-        // Refuse members that would escape the extraction directory via a
-        // ".." component (path traversal). GNU tar / libarchive reject these
-        // by default; the previous code only stripped a leading '/', so a
-        // member named "../evil" was written to the PARENT directory.
-        if (pathHasParentRef(name)) {
-            var eb: [4300]u8 = undefined;
-            const em = std.fmt.bufPrint(&eb, "ztar: {s}: Path contains '..', refusing to extract\n", .{name}) catch "ztar: Path contains '..', refusing to extract\n";
-            writeStderr(em);
-            had_error = true;
-            const blocks = (size + 511) / 512;
-            pos += blocks * 512;
-            continue;
-        }
-
-        if (config.verbose) {
-            writeStdout(name);
-            writeStdout("\n");
-        }
-
-        // Create path
-        var name_buf: [4096]u8 = undefined;
-        const name_z = std.fmt.bufPrintSentinel(&name_buf, "{s}", .{name}, 0) catch {
-            const blocks = (size + 511) / 512;
-            pos += blocks * 512;
-            continue;
-        };
-
-        switch (header.typeflag) {
-            TarHeader.TYPE_DIRECTORY => {
-                // Create directory
-                _ = mkdir(name_z.ptr, 0o755);
-                if (config.preserve_permissions) {
-                    _ = chmod(name_z.ptr, mode);
-                }
-            },
-            TarHeader.TYPE_REGULAR, TarHeader.TYPE_REGULAR_ALT => {
-                // Create parent directories
-                if (std.mem.lastIndexOf(u8, name, "/")) |idx| {
-                    makeDirs(name[0..idx]);
-                }
-
-                // Check if file exists
-                if (config.keep_old_files) {
-                    var stat_buf: Stat = undefined;
-                    if (lstat(name_z.ptr, &stat_buf) == 0) {
-                        // Skip - file exists
-                        const blocks = (size + 511) / 512;
-                        pos += blocks * 512;
-                        continue;
-                    }
-                }
-
-                // Remove any pre-existing entry first (so we never write
-                // THROUGH a symlink an earlier malicious member planted), then
-                // create with O_NOFOLLOW so the final component is never
-                // followed if it is a symlink.
-                _ = unlink(name_z.ptr);
-                const out_fd = open(name_z.ptr, O_WRONLY_CREAT_TRUNC_NOFOLLOW, @as(c_int, 0o644));
-                if (out_fd < 0) {
-                    had_error = true;
-                    const blocks = (size + 511) / 512;
-                    pos += blocks * 512;
-                    continue;
-                }
-                defer _ = close(out_fd);
-
-                // Copy contents from memory
-                if (pos + size <= tar_data.len) {
-                    if (!writeFully(out_fd, tar_data[pos..][0..size])) {
-                        writeStderr("ztar: cannot write an extracted file\n");
-                        had_error = true;
-                    }
-                }
-
-                // Advance past content and padding
-                const blocks = (size + 511) / 512;
-                pos += blocks * 512;
-
-                if (config.preserve_permissions) {
-                    _ = chmod(name_z.ptr, mode);
-                }
-            },
-            TarHeader.TYPE_SYMLINK => {
-                // Create symlink
-                var linkname_len: usize = 0;
-                while (linkname_len < 100 and header.linkname[linkname_len] != 0) : (linkname_len += 1) {}
-
-                var linkname_buf: [101]u8 = undefined;
-                @memcpy(linkname_buf[0..linkname_len], header.linkname[0..linkname_len]);
-                linkname_buf[linkname_len] = 0;
-
-                // Refuse absolute or upward-traversing link targets: a link
-                // like "x -> /etc" or "x -> ../.." would let a later member
-                // "x/foo" be written outside the destination.
-                if (linkTargetUnsafe(linkname_buf[0..linkname_len])) {
-                    var eb: [256]u8 = undefined;
-                    const em = std.fmt.bufPrint(&eb, "ztar: {s}: unsafe symlink target, refusing\n", .{name}) catch "ztar: unsafe symlink target, refusing\n";
-                    writeStderr(em);
-                    had_error = true;
-                    continue;
-                }
-
-                // Remove any pre-existing entry so symlink() doesn't fail with
-                // EEXIST on re-extract.
-                _ = unlink(name_z.ptr);
-                const linkname_z: [*:0]const u8 = @ptrCast(&linkname_buf);
-                if (symlink(linkname_z, name_z.ptr) != 0) {
-                    reportEntry(name, "cannot create symbolic link");
-                    had_error = true;
-                }
-            },
-            TarHeader.TYPE_HARDLINK => {
-                var target_buf: [101]u8 = @splat(0);
-                @memcpy(target_buf[0..100], &header.linkname);
-                const target = std.mem.sliceTo(&target_buf, 0);
-                const target_z: [*:0]const u8 = @ptrCast(&target_buf);
-                var st: Stat = undefined;
-                // The other name must be inside the destination, reached by no link.
-                if (linkTargetUnsafe(target) or lstat(target_z, &st) != 0 or st.mode & 0o170000 != 0o100000) {
-                    reportEntry(name, "refusing or cannot find hard link target");
-                    had_error = true;
-                    continue;
-                }
-                _ = unlink(name_z.ptr);
-                if (std.c.link(target_z, name_z.ptr) != 0) {
-                    reportEntry(name, "cannot create hard link");
-                    had_error = true;
-                }
-            },
-            else => |kind| {
-                // Extended headers may only add detail; anything that changes what
-                // is extracted, or is left out, is an error.
-                const body = tar_data[@min(pos, tar_data.len)..@min(pos +| size, tar_data.len)];
-                const harmless = kind == 'g' or (kind == 'x' and std.mem.indexOf(u8, body, "path=") == null);
-                if (!harmless) {
-                    reportEntry(name, switch (kind) {
-                        'L', 'K', 'x' => "long names are not supported; the next file's name is wrong",
-                        else => "unsupported kind of entry, not extracted",
-                    });
-                    had_error = true;
-                }
-                const blocks = (size + 511) / 512;
-                pos += blocks * 512;
-            },
-        }
+        addName(l);
     }
-
-    if (had_error) return error.ExtractError;
-}
-
-fn makeDirs(path: []const u8) void {
-    var path_buf: [4096]u8 = undefined;
-    var pos: usize = 0;
-
-    for (path) |c| {
-        path_buf[pos] = c;
-        pos += 1;
-        if (c == '/') {
-            path_buf[pos] = 0;
-            const dir_z: [*:0]const u8 = @ptrCast(&path_buf);
-            _ = mkdir(dir_z, 0o755);
-        }
-    }
-    path_buf[pos] = 0;
-    const dir_z: [*:0]const u8 = @ptrCast(&path_buf);
-    _ = mkdir(dir_z, 0o755);
-}
-
-fn skipBytesFd(fd: c_int, count: u64) void {
-    _ = lseek(fd, @intCast(count), SEEK_CUR);
-}
-
-fn listArchive(config: *const Config, allocator: std.mem.Allocator) !void {
-    const archive_file = config.archive_file orelse {
-        writeStderr("ztar: no archive file specified\n");
-        return error.NoArchive;
-    };
-
-    if (rejectUnsupportedCompression(config.compression)) return error.UnsupportedCompression;
-
-    // Read entire archive file into memory
-    const fd = try openArchive(archive_file, false);
-
-    var file_data: std.ArrayListUnmanaged(u8) = .empty;
-    defer file_data.deinit(allocator);
-
-    var buf: [65536]u8 = undefined;
-    while (true) {
-        const bytes_read = read(fd, &buf, buf.len);
-        if (bytes_read < 0) {
-            writeStderr("ztar: read error in the archive\n");
-            return error.ReadFailed;
-        }
-        if (bytes_read == 0) break;
-        file_data.appendSlice(allocator, buf[0..@intCast(bytes_read)]) catch {
-            _ = close(fd);
-            writeStderr("ztar: memory allocation error\n");
-            return error.OutOfMemory;
-        };
-    }
-    _ = close(fd);
-
-    // Check for gzip and decompress if needed
-    var tar_data: []const u8 = file_data.items;
-    var decompressed_data: ?[]u8 = null;
-    defer if (decompressed_data) |d| allocator.free(d);
-
-    if (isGzipData(file_data.items) or config.compression == .gzip) {
-        decompressed_data = decompressGzip(allocator, file_data.items) catch {
-            writeStderr("ztar: decompression failed\n");
-            return error.DecompressionFailed;
-        };
-        tar_data = decompressed_data.?;
-    }
-
-    // Process tar data from memory
-    var pos: usize = 0;
-    while (pos + 512 <= tar_data.len) {
-        const header: *const TarHeader = @ptrCast(@alignCast(tar_data.ptr + pos));
-        pos += 512;
-
-        if (header.isZeroBlock()) break;
-
-        // Verify the header checksum so non-tar/garbage input errors out
-        // instead of printing garbage member names.
-        if (!header.verifyChecksum()) {
-            writeStderr("ztar: This does not look like a tar archive\n");
-            return error.BadChecksum;
-        }
-
-        var name_join_buf: [257]u8 = undefined;
-        const name = header.getName(&name_join_buf);
-        const size = header.getSize();
-
-        if (config.verbose) {
-            // Verbose listing with permissions, size, date
-            var line_buf: [512]u8 = undefined;
-            const mode = header.getMode();
-            const mtime = header.getMtime();
-
-            // Format mode string
-            var mode_str: [10]u8 = undefined;
-            formatMode(mode, header.typeflag, &mode_str);
-
-            // Format size
-            var size_str: [16]u8 = undefined;
-            const size_len = std.fmt.bufPrint(&size_str, "{d:>8}", .{size}) catch "?";
-
-            const line = std.fmt.bufPrint(&line_buf, "{s} {s} {d} {s}\n", .{
-                mode_str[0..10],
-                size_len,
-                mtime,
-                name,
-            }) catch continue;
-            writeStdout(line);
-        } else {
-            writeStdout(name);
-            writeStdout("\n");
-        }
-
-        // Skip file content
-        const blocks = (size + 511) / 512;
-        pos += blocks * 512;
-    }
-}
-
-fn formatMode(mode: u32, typeflag: u8, buf: *[10]u8) void {
-    buf[0] = switch (typeflag) {
-        TarHeader.TYPE_DIRECTORY => 'd',
-        TarHeader.TYPE_SYMLINK => 'l',
-        TarHeader.TYPE_CHARDEV => 'c',
-        TarHeader.TYPE_BLOCKDEV => 'b',
-        TarHeader.TYPE_FIFO => 'p',
-        else => '-',
-    };
-    buf[1] = if (mode & 0o400 != 0) 'r' else '-';
-    buf[2] = if (mode & 0o200 != 0) 'w' else '-';
-    buf[3] = if (mode & 0o100 != 0) 'x' else '-';
-    buf[4] = if (mode & 0o040 != 0) 'r' else '-';
-    buf[5] = if (mode & 0o020 != 0) 'w' else '-';
-    buf[6] = if (mode & 0o010 != 0) 'x' else '-';
-    buf[7] = if (mode & 0o004 != 0) 'r' else '-';
-    buf[8] = if (mode & 0o002 != 0) 'w' else '-';
-    buf[9] = if (mode & 0o001 != 0) 'x' else '-';
-}
-
-pub fn main(init: std.process.Init) !void {
-    const allocator = init.gpa;
-
-    // Collect args into a slice
-    var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer args_list.deinit(allocator);
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
-    while (args_iter.next()) |arg| {
-        try args_list.append(allocator, arg);
-    }
-    const args = args_list.items;
-
-    // GNU tar uses exit status 2 for fatal errors (1 is reserved for "some
-    // files differ" in --compare, which ztar does not implement).
-    var config = parseArgs(args[1..], allocator) catch {
-        std.process.exit(2);
-    };
-    defer config.files.deinit(allocator);
-
-    if (config.mode == .none) {
-        writeStderr("ztar: You must specify one of -c, -t, -x\n");
-        writeStderr("Try 'ztar --help' for more information.\n");
-        std.process.exit(2);
-    }
-
-    switch (config.mode) {
-        .create => {
-            createArchive(&config, allocator) catch std.process.exit(2);
-            if (create_failed) std.process.exit(2);
-        },
-        .extract => extractArchive(&config, allocator) catch {
-            std.process.exit(2);
-        },
-        .list => listArchive(&config, allocator) catch {
-            std.process.exit(2);
-        },
-        .none => unreachable,
-    }
-}
-
-// ===========================================================================
-// Unit tests — externally anchored to the POSIX.1-1988 "ustar" tar header
-// definition (IEEE Std 1003.1, "pax" / "Extended tar Format") and to the
-// documented GNU tar / libarchive path-traversal refusal behavior. Inputs and
-// expected outputs are the spec's, not this program's — no roundtrip-only
-// tests. The end-to-end cross-implementation anchor (create with ztar / read
-// with the system bsdtar, and vice versa) lives in tests/parity_test.sh, run
-// by the same `zig build test`.
-// ===========================================================================
-
-const testing = std.testing;
-
-test "getOctal parses the octal ASCII header number fields (POSIX ustar)" {
-    // POSIX: numeric fields are octal ASCII, terminated by NUL or space.
-    // A file of 12 bytes has size field "000000000014\x00" (0o14 == 12).
-    try testing.expectEqual(@as(u64, 12), TarHeader.getOctal("000000000014\x00"));
-    // mode 0644 is stored as "0000644\x00".
-    try testing.expectEqual(@as(u64, 0o644), TarHeader.getOctal("0000644\x00"));
-    // Space terminator is equally valid per spec.
-    try testing.expectEqual(@as(u64, 0o755), TarHeader.getOctal("0000755 "));
-}
-
-test "getName joins prefix + '/' + name for split paths (POSIX ustar)" {
-    // POSIX ustar: when the prefix field is non-empty, the full pathname is
-    // prefix, then a '/', then name.
-    var h = TarHeader.init();
-    @memcpy(h.prefix[0..9], "usr/local");
-    @memcpy(h.name[0..8], "bin/ztar");
-    var buf: [257]u8 = undefined;
-    try testing.expectEqualStrings("usr/local/bin/ztar", h.getName(&buf));
-
-    // Empty prefix => the name field alone is the pathname.
-    var h2 = TarHeader.init();
-    @memcpy(h2.name[0..5], "a.txt");
-    try testing.expectEqualStrings("a.txt", h2.getName(&buf));
-}
-
-test "setName performs the POSIX name/prefix split for paths > 100 bytes" {
-    // Path with a single '/' at index 120: the spec mandates the trailing
-    // component (<=100) goes in `name` and the leading directory (<=155) in
-    // `prefix`. leaf = "leaf.txt" (8 bytes), dir = 120 'p's.
-    const dir = repeat("p", 120);
-    const path = dir ++ "/leaf.txt";
-    try testing.expect(path.len > 100);
-    var h = TarHeader.init();
-    h.setName(path);
-    // Exact field placement per the ustar split rule (not a roundtrip):
-    try testing.expectEqualStrings(dir, h.prefix[0..120]);
-    try testing.expectEqual(@as(u8, 0), h.prefix[120]);
-    try testing.expectEqualStrings("leaf.txt", h.name[0..8]);
-    try testing.expectEqual(@as(u8, 0), h.name[8]);
-    // And the reconstructed pathname equals the original.
-    var buf: [257]u8 = undefined;
-    try testing.expectEqualStrings(path, h.getName(&buf));
-}
-
-test "setName keeps short paths verbatim in the name field, empty prefix" {
-    var h = TarHeader.init();
-    h.setName("dir/file.txt");
-    try testing.expectEqualStrings("dir/file.txt", h.name[0..12]);
-    try testing.expectEqual(@as(u8, 0), h.prefix[0]);
-}
-
-test "pathHasParentRef refuses traversal (GNU/libarchive default)" {
-    // GNU tar / libarchive refuse members containing a ".." component or an
-    // absolute path by default.
-    try testing.expect(pathHasParentRef("../escaped.txt"));
-    try testing.expect(pathHasParentRef("a/../../b"));
-    try testing.expect(pathHasParentRef(".."));
-    try testing.expect(pathHasParentRef("/abs/path"));
-    try testing.expect(!pathHasParentRef("a/b/c.txt"));
-    try testing.expect(!pathHasParentRef("a..b/c")); // ".." only as a full component
-    try testing.expect(!pathHasParentRef("...")); // three dots is a normal name
-}
-
-test "linkTargetUnsafe refuses absolute and upward symlink targets" {
-    try testing.expect(linkTargetUnsafe("/etc/passwd"));
-    try testing.expect(linkTargetUnsafe("../../etc"));
-    try testing.expect(linkTargetUnsafe("a/../../b"));
-    try testing.expect(!linkTargetUnsafe("sibling.txt"));
-    try testing.expect(!linkTargetUnsafe("sub/dir/file"));
-    try testing.expect(!linkTargetUnsafe(""));
-}
-
-test "verifyChecksum accepts a well-formed header and rejects a corrupted one" {
-    // The checksum is the unsigned sum of all 512 header bytes with the
-    // checksum field taken as 8 spaces (POSIX ustar). A header we computed a
-    // checksum for must verify; flipping any byte must fail.
-    var h = TarHeader.init();
-    h.setName("f");
-    h.setMode(0o644);
-    h.setSize(3);
-    h.typeflag = TarHeader.TYPE_REGULAR;
-    h.computeChecksum();
-    try testing.expect(h.verifyChecksum());
-    h.name[0] = 'g'; // tamper
-    try testing.expect(!h.verifyChecksum());
-}
-
-test "compressGzip emits a real gzip stream (magic + trailer), decodable" {
-    // gzip (RFC 1952): stream begins with 0x1f 0x8b. A finalized stream is
-    // decodable back to the original; a stream missing the final block/footer
-    // (the pre-fix bug) is not. We assert both the magic and decodability.
-    const input = repeat("the quick brown fox jumps over the lazy dog\n", 8);
-    const gz = try compressGzip(testing.allocator, input);
-    defer testing.allocator.free(gz);
-    try testing.expect(gz.len >= 18);
-    try testing.expectEqual(@as(u8, 0x1f), gz[0]);
-    try testing.expectEqual(@as(u8, 0x8b), gz[1]);
-    const back = try decompressGzip(testing.allocator, gz);
-    defer testing.allocator.free(back);
-    try testing.expectEqualStrings(input, back);
-}
-
-/// Comptime string repeat (Zig 0.17 removed the `**` operator).
-fn repeat(comptime s: []const u8, comptime n: usize) *const [s.len * n]u8 {
-    const frozen = comptime blk: {
-        @setEvalBranchQuota(n * 2 + 100);
-        var out: [s.len * n]u8 = undefined;
-        for (0..n) |i| @memcpy(out[i * s.len ..][0..s.len], s);
-        break :blk out;
-    };
-    return &frozen;
 }

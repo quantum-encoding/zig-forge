@@ -55,6 +55,8 @@ zig build test     # units, headless runs, AppKit event conversion in an unshown
 - `Options.graphics = .metal` gives `Frame.metal` instead: a command buffer and the texture that
   will be shown. `metal.zig` compiles Metal shaders and runs compute kernels; headless runs read the
   texture back.
+- `pad.read` gives the game controller in use, once a frame if the program asks; `pad.Presses` turns
+  that into presses and held steps. Buttons are named by their place, as on an Xbox controller.
 - `Options.background` shows the window without taking the keyboard, for screenshots.
 
 ## Another backend
@@ -68,4 +70,5 @@ buffer, and its events map one to one.
 One window at a time. The input method's panel opens at the window's corner, not at the caret.
 No drag and drop, no fullscreen control, no pointer lock. AppKit does not report the release of a
 key pressed with Command held, so its release is sent at once. Live mouse and keyboard input was
-checked with synthesized AppKit events, not by hand.
+checked with synthesized AppKit events, not by hand. Controllers were checked against Apple's class
+and property names and with made-up input; no controller has been connected.

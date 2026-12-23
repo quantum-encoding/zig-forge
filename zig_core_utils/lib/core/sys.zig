@@ -493,17 +493,20 @@ pub fn chmodNoFollowAt(dir: fd_t, path: []const u8, mode: u32) Error!void {
     if (!T.no_fchmodat2) {
         // fchmodat2, Linux 6.6.
         if (lx(L.syscall4(@enumFromInt(452), u(dir), @intFromPtr(p), mode, AT_NOFOLLOW))) |_| return else |e| {
-            // Seccomp filters older than the call answer EPERM, so that is not final.
-            if (e != error.ENOSYS and e != error.EPERM) return e;
-            if (e == error.ENOSYS) T.no_fchmodat2 = true;
+            // Sandboxes older than the call answer EPERM, but so does the kernel to
+            // anyone but the owner: then only the file itself is worth another try.
+            if (e == error.EPERM) return chmodByHandle(dir, path, mode, false) catch |x| if (x == error.EOPNOTSUPP) x else e;
+            if (e != error.ENOSYS) return e;
+            T.no_fchmodat2 = true;
         }
     }
-    return chmodByHandle(dir, path, mode);
+    return chmodByHandle(dir, path, mode, true);
 }
 
 /// chmodNoFollowAt for kernels without fchmodat2: hold the file, look at what was
-/// opened, and change it through the handle.
-pub fn chmodByHandle(dir: fd_t, path: []const u8, mode: u32) Error!void {
+/// opened, and change it through the handle. `proc` allows the way through /proc for
+/// what cannot be opened.
+pub fn chmodByHandle(dir: fd_t, path: []const u8, mode: u32, proc: bool) Error!void {
     var b: PathBuf = undefined;
     const p = try z(&b, path);
     const nofollow: u32 = if (arm) 0o100000 else 0o400000;
@@ -522,6 +525,7 @@ pub fn chmodByHandle(dir: fd_t, path: []const u8, mode: u32) Error!void {
         if (!(try fstat(f)).same(st)) return error.ESTALE;
         return fchmod(f, mode);
     } else |_| {};
+    if (!proc) return error.EPERM;
     // What cannot be opened for reading is reached through /proc, where Linux goes
     // to the open file whatever its name leads to by then.
     var nb: [32]u8 = undefined;

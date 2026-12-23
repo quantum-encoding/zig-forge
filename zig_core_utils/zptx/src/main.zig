@@ -1,378 +1,657 @@
+//! zptx - make a permuted index: every word of a text in its context, sorted, as
+//! GNU ptx does.
+
 const std = @import("std");
-const posix = std.posix;
-const libc = std.c;
+const core = @import("core");
+const sys = core.sys;
+const Regex = core.regex.Regex;
 
-const OutputBuffer = struct {
-    buf: [8192]u8 = undefined,
-    pos: usize = 0,
+pub const std_options = core.std_options;
 
-    fn write(self: *OutputBuffer, data: []const u8) void {
-        for (data) |c| self.writeByte(c);
+const help =
+    \\Usage: zptx [OPTION]... [INPUT]...   (without -G)
+    \\  or:  zptx -G [OPTION]... [INPUT [OUTPUT]]
+    \\Output a permuted index, including context, of the words in the input files.
+    \\
+    \\With no FILE, or when FILE is -, read standard input.
+    \\
+    \\  -A, --auto-reference           output automatically generated references
+    \\  -G, --traditional              behave more like System V 'ptx'
+    \\  -F, --flag-truncation=STRING   use STRING for flagging line truncations.
+    \\                                   The default is '/'
+    \\  -M, --macro-name=STRING        macro name to use instead of 'xx'
+    \\  -O, --format=roff              generate output as roff directives
+    \\  -R, --right-side-refs          put references at right, not counted in -w
+    \\  -S, --sentence-regexp=REGEXP   for end of lines or end of sentences
+    \\  -T, --format=tex               generate output as TeX directives
+    \\  -W, --word-regexp=REGEXP       use REGEXP to match each keyword
+    \\  -b, --break-file=FILE          word break characters in this FILE
+    \\  -f, --ignore-case              fold lower case to upper case for sorting
+    \\  -g, --gap-size=NUMBER          gap size in columns between output fields
+    \\  -i, --ignore-file=FILE         read ignore word list from FILE
+    \\  -o, --only-file=FILE           read only word list from this FILE
+    \\  -r, --references               first field of each line is a reference
+    \\  -t, --typeset-mode               - not implemented -
+    \\  -w, --width=NUMBER             output width in columns, reference excluded
+    \\      --help                     display this help and exit
+    \\      --version                  output version information and exit
+    \\
+;
+
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zptx", help, run);
+}
+
+const O = enum { auto, traditional, flag, macro, roff, right, sentence, tex, word, break_file, fold, gap, ignore, only, references, typeset, width, format, help, version };
+const P = core.opts.Parser(O);
+const options = [_]P.Opt{
+    .{ .id = .auto, .s = 'A', .l = "auto-reference" },
+    .{ .id = .traditional, .s = 'G', .l = "traditional" },
+    .{ .id = .flag, .s = 'F', .l = "flag-truncation", .arg = .required },
+    .{ .id = .macro, .s = 'M', .l = "macro-name", .arg = .required },
+    .{ .id = .roff, .s = 'O' },
+    .{ .id = .right, .s = 'R', .l = "right-side-refs" },
+    .{ .id = .sentence, .s = 'S', .l = "sentence-regexp", .arg = .required },
+    .{ .id = .tex, .s = 'T' },
+    .{ .id = .word, .s = 'W', .l = "word-regexp", .arg = .required },
+    .{ .id = .break_file, .s = 'b', .l = "break-file", .arg = .required },
+    .{ .id = .fold, .s = 'f', .l = "ignore-case" },
+    .{ .id = .format, .l = "format", .arg = .required },
+    .{ .id = .gap, .s = 'g', .l = "gap-size", .arg = .required },
+    .{ .id = .ignore, .s = 'i', .l = "ignore-file", .arg = .required },
+    .{ .id = .only, .s = 'o', .l = "only-file", .arg = .required },
+    .{ .id = .references, .s = 'r', .l = "references" },
+    .{ .id = .typeset, .s = 't', .l = "typeset-mode" },
+    .{ .id = .width, .s = 'w', .l = "width", .arg = .required },
+    .{ .id = .help, .l = "help" },
+    .{ .id = .version, .l = "version" },
+};
+
+const Format = enum { plain, roff, tex };
+
+var gnu = true;
+var auto_refs = false;
+var input_refs = false;
+var right_refs = false;
+var fold = false;
+var format: Format = .plain;
+var macro: []const u8 = "xx";
+var flag: []const u8 = "/";
+var gap: isize = 3;
+var line_width: isize = 72;
+var word_regex: ?Regex = null;
+var context_regex: ?Regex = null;
+var context_source: []const u8 = "";
+/// Bytes that make up words, when no expression says what a word is.
+var in_word: [256]bool = undefined;
+
+const File = struct {
+    name: []const u8,
+    text: []const u8,
+    /// Newlines in this file and those before it, and one for each of these files.
+    lines: usize = 0,
+};
+
+/// A word to list: where it is and what surrounds it, as places in the file's text.
+const Occurrence = struct {
+    file: u32,
+    from: usize,
+    to: usize,
+    left: usize,
+    right: usize,
+    /// The number of its line, or where the reference of its line starts.
+    ref: usize,
+    /// The first eight bytes of the word as a number, which settles most comparisons.
+    start: u64,
+};
+
+var files: []File = &.{};
+var found: std.ArrayListUnmanaged(Occurrence) = .empty;
+var longest_word: isize = 0;
+var ref_width: isize = 0;
+
+fn run(args: []const []const u8) u8 {
+    var chosen: ?Format = null;
+    var word: ?[]const u8 = null;
+    var sentence: ?[]const u8 = null;
+    var break_file: ?[]const u8 = null;
+    var ignore_file: ?[]const u8 = null;
+    var only_file: ?[]const u8 = null;
+    var p: P = .init(args, &options);
+    while (p.next()) |o| switch (o.id) {
+        .auto => auto_refs = true,
+        .traditional => gnu = false,
+        .flag => flag = unescape(o.value.?),
+        .macro => macro = o.value.?,
+        .roff => chosen = .roff,
+        .tex => chosen = .tex,
+        .format => chosen = core.opts.choice(Format, "--format", o.value.?, &.{ .{ "roff", .roff }, .{ "tex", .tex } }, 1),
+        .right => right_refs = true,
+        .sentence => sentence = unescape(o.value.?),
+        .word => word = unescape(o.value.?),
+        .break_file => break_file = o.value.?,
+        .fold => fold = true,
+        .gap => gap = positive(o.value.?, "invalid gap width"),
+        .width => line_width = positive(o.value.?, "invalid line width"),
+        .ignore => ignore_file = o.value.?,
+        .only => only_file = o.value.?,
+        .references => input_refs = true,
+        .typeset => {},
+        .help => core.help(),
+        .version => core.version(),
+    };
+    var names = p.operands.items;
+    if (!gnu and names.len > 1) {
+        const fd = sys.open(names[1], .{ .mode = .w, .create = true, .trunc = true }) catch |e| core.dieErr(1, e, "{f}", .{core.qf(names[1])});
+        sys.dup2(fd, 1) catch |e| core.dieErr(1, e, "{f}", .{core.qf(names[1])});
+        sys.close(fd);
+        if (names.len > 2) core.usageErr(1, "extra operand {f}", .{core.q(names[2])});
+        names = names[0..1];
     }
+    format = chosen orelse if (gnu) .plain else .roff;
 
-    fn writeByte(self: *OutputBuffer, c: u8) void {
-        self.buf[self.pos] = c;
-        self.pos += 1;
-        if (self.pos == self.buf.len) self.flush();
+    const s = sentence orelse if (gnu and !input_refs) "[.?!][]\"')}]*\\($\\|\t\\|  \\)[ \t\n]*" else "\n";
+    context_source = s;
+    if (s.len > 0) context_regex = compile(s);
+    if (word) |w| if (w.len > 0) {
+        word_regex = compile(w);
+    };
+    wordBytes(break_file);
+    // An empty list is as good as none.
+    var ignored = if (ignore_file) |f| Words.read(f) else null;
+    if (ignored != null and ignored.?.list.len == 0) ignored = null;
+    var only = if (only_file) |f| Words.read(f) else null;
+    if (only != null and only.?.list.len == 0) only = null;
+
+    files = core.alloc(File, @max(1, names.len));
+    var lines: usize = 0;
+    for (files, 0..) |*f, i| {
+        const name = if (names.len > 0) names[i] else "-";
+        const std_in = std.mem.eql(u8, name, "-");
+        f.* = .{ .name = if (std_in) "" else name, .text = contents(name) };
+        scan(f, @intCast(i), &lines, ignored, only);
+        lines += 1;
+        f.lines = lines;
     }
-
-    fn flush(self: *OutputBuffer) void {
-        if (self.pos > 0) {
-            putStdout(self.buf[0..self.pos]);
-            self.pos = 0;
+    std.sort.pdq(Occurrence, found.items, {}, struct {
+        fn less(_: void, a: Occurrence, b: Occurrence) bool {
+            if (a.start != b.start) return a.start < b.start;
+            const o = compare(files[a.file].text[a.from..a.to], files[b.file].text[b.from..b.to]);
+            return if (o != .eq) o == .lt else if (a.file != b.file) a.file < b.file else a.from < b.from;
         }
+    }.less);
+    settle();
+    for (found.items) |x| {
+        write(fields(x));
+        if (core.out.failed()) break;
     }
-};
-
-const IndexEntry = struct {
-    keyword: []const u8,
-    keyword_lower: []const u8,
-    left_context: []const u8,
-    right_context: []const u8,
-    line: []const u8,
-};
-
-fn isWordChar(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or
-        (c >= '0' and c <= '9') or c == '_' or c == '\'';
+    return 0;
 }
 
-fn toLowerStr(allocator: std.mem.Allocator, s: []const u8) ![]const u8 {
-    const result = try allocator.alloc(u8, s.len);
-    for (s, 0..) |c, i| {
-        result[i] = if (c >= 'A' and c <= 'Z') c + 32 else c;
+fn positive(v: []const u8, comptime what: []const u8) isize {
+    switch (core.text.number(v)) {
+        .value => |n| if (n > 0 and n <= std.math.maxInt(i32)) return @intCast(n),
+        else => {},
     }
-    return result;
+    core.die(1, what ++ ": {f}", .{core.q(v)});
 }
 
-fn isIgnored(word_lower: []const u8, ignore_words: []const []const u8) bool {
-    for (ignore_words) |ignore| {
-        if (std.mem.eql(u8, word_lower, ignore)) return true;
-    }
-    return false;
+fn contents(name: []const u8) []const u8 {
+    if (std.mem.eql(u8, name, "-")) return core.input.readAll(0) catch |e| core.dieErr(1, e, "-", .{});
+    return core.input.readFile(name) catch |e| core.dieErr(1, e, "{f}", .{core.qf(name)});
 }
 
-fn extractWords(line: []const u8, allocator: std.mem.Allocator, entries: *std.ArrayListUnmanaged(IndexEntry), ignore_words: []const []const u8, fold_case: bool) !void {
+/// Replace escapes as in C, with \c ending the string.
+fn unescape(s: []const u8) []const u8 {
+    var o: std.ArrayListUnmanaged(u8) = .empty;
     var i: usize = 0;
-    while (i < line.len) {
-        // Skip non-word chars
-        while (i < line.len and !isWordChar(line[i])) : (i += 1) {}
-        if (i >= line.len) break;
-
-        const word_start = i;
-        while (i < line.len and isWordChar(line[i])) : (i += 1) {}
-        const word_end = i;
-
-        const word = line[word_start..word_end];
-        const word_lower = try toLowerStr(allocator, word);
-
-        // Check ignore list
-        if (isIgnored(word_lower, ignore_words)) {
-            allocator.free(word_lower);
+    while (i < s.len) {
+        const c = s[i];
+        i += 1;
+        if (c != '\\' or i == s.len) {
+            o.append(core.arena, c) catch core.oom();
             continue;
         }
-
-        const left = line[0..word_start];
-        const right = if (word_end < line.len) line[word_end..] else "";
-
-        // Sort key: fold to lower case ONLY when -f/--ignore-case is given.
-        // GNU ptx sorts case-sensitively by default (ASCII order, so "Banana"
-        // and "Cherry" precede "apple"); -f makes the sort case-insensitive.
-        // Previously both branches lowercased, making -f a no-op.
-        try entries.append(allocator, .{
-            .keyword = try allocator.dupe(u8, word),
-            .keyword_lower = if (fold_case) word_lower else try allocator.dupe(u8, word),
-            .left_context = try allocator.dupe(u8, left),
-            .right_context = try allocator.dupe(u8, right),
-            .line = try allocator.dupe(u8, line),
-        });
-
-        if (!fold_case) allocator.free(word_lower);
-    }
-}
-
-fn compareEntries(ctx: void, a: IndexEntry, b: IndexEntry) bool {
-    _ = ctx;
-    return std.mem.lessThan(u8, a.keyword_lower, b.keyword_lower);
-}
-
-fn formatOutput(entries: []IndexEntry, out: *OutputBuffer, width: usize, gap: usize, flag_trunc: []const u8, allocator: std.mem.Allocator) !void {
-    // Saturating subtraction: a gap >= width (e.g. -w 2 -g 5) must not underflow
-    // usize into a multi-billion column count (that was an OOB / hang bug). GNU
-    // ptx tolerates gap >= width and still emits output, so we clamp rather than
-    // error.
-    const half = (width -| gap) / 2;
-    const left_width = half;
-    const right_width = (width -| half) -| gap;
-
-    // Buffers are sized from the (user-controlled) width and the longest keyword,
-    // not a fixed 256 bytes. -w 600 or a 300-char input token previously
-    // overflowed the stack buffers; now every copy target is provably large
-    // enough. +1 leaves room for the leading space before the right context.
-    var max_kw: usize = 0;
-    for (entries) |e| {
-        if (e.keyword.len > max_kw) max_kw = e.keyword.len;
-    }
-    const left_cap = left_width + 1;
-    const right_cap = @max(right_width, max_kw) + 2;
-    const left_buf = try allocator.alloc(u8, left_cap);
-    defer allocator.free(left_buf);
-    const right_buf = try allocator.alloc(u8, right_cap);
-    defer allocator.free(right_buf);
-
-    for (entries) |entry| {
-        // Format left context (right-aligned, may truncate from left)
-        var left_len: usize = 0;
-
-        var left = entry.left_context;
-        // Trim trailing whitespace from left context
-        while (left.len > 0 and (left[left.len - 1] == ' ' or left[left.len - 1] == '\t')) {
-            left = left[0 .. left.len - 1];
-        }
-
-        if (left.len > left_width) {
-            left = left[left.len - left_width ..];
-        }
-
-        // Right-align with padding
-        const pad_left = left_width - left.len;
-        for (0..pad_left) |_| {
-            left_buf[left_len] = ' ';
-            left_len += 1;
-        }
-        @memcpy(left_buf[left_len .. left_len + left.len], left);
-        left_len += left.len;
-
-        // Format right context (keyword + right, left-aligned, may truncate from right)
-        var right_len: usize = 0;
-
-        // Start with keyword (buffer is guaranteed >= max_kw wide)
-        const kw = entry.keyword;
-        @memcpy(right_buf[right_len .. right_len + kw.len], kw);
-        right_len += kw.len;
-
-        // Add right context
-        var right = entry.right_context;
-        // Trim leading whitespace
-        while (right.len > 0 and (right[0] == ' ' or right[0] == '\t')) {
-            right = right[1..];
-        }
-
-        const space_for_right = if (right_width > right_len) right_width - right_len else 0;
-        var right_truncated = false;
-
-        if (right.len > 0 and right_len < right_cap) {
-            right_buf[right_len] = ' ';
-            right_len += 1;
-
-            const copy_len = @min(@min(right.len, space_for_right -| 1), right_cap - right_len);
-            if (copy_len > 0) {
-                @memcpy(right_buf[right_len .. right_len + copy_len], right[0..copy_len]);
-                right_len += copy_len;
-            }
-            if (right.len > space_for_right -| 1) right_truncated = true;
-        }
-
-        // Pad right side (clamped to the buffer capacity)
-        while (right_len < right_width and right_len < right_cap) {
-            right_buf[right_len] = ' ';
-            right_len += 1;
-        }
-
-        // Output
-        out.write(left_buf[0..left_len]);
-
-        // Gap
-        for (0..gap) |_| out.writeByte(' ');
-
-        out.write(right_buf[0..right_len]);
-
-        // Truncation flag
-        if (right_truncated and flag_trunc.len > 0) {
-            out.write(flag_trunc);
-        }
-
-        out.writeByte('\n');
-    }
-}
-
-// Read all bytes from an already-open file descriptor. Uses std.posix.read,
-// which dispatches to the correct syscall per target (portable to macOS/BSD,
-// unlike the raw std.os.linux.read that previously hard-crashed with SIGSYS).
-fn readFd(fd: posix.fd_t, allocator: std.mem.Allocator) ![]const u8 {
-    var content = std.ArrayListUnmanaged(u8).empty;
-    errdefer content.deinit(allocator);
-    var buf: [4096]u8 = undefined;
-    while (true) {
-        const n = posix.read(fd, &buf) catch |err| switch (err) {
-            error.WouldBlock => continue,
-            else => return err,
+        const e = s[i];
+        i += 1;
+        const plain: ?u8 = switch (e) {
+            'a' => 7,
+            'b' => 8,
+            'f' => 12,
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'v' => 11,
+            'c' => return o.items,
+            'x', '0' => blk: {
+                const base: u8 = if (e == 'x') 16 else 8;
+                var v: u32 = 0;
+                var n: usize = 0;
+                while (i < s.len and n < 3) : (n += 1) {
+                    v = v * base + (std.fmt.charToDigit(s[i], base) catch break);
+                    i += 1;
+                }
+                if (n == 0 and e == 'x') {
+                    o.appendSlice(core.arena, "\\x") catch core.oom();
+                    continue;
+                }
+                break :blk @truncate(v);
+            },
+            else => null,
         };
-        if (n == 0) break;
-        try content.appendSlice(allocator, buf[0..n]);
+        if (plain) |b| o.append(core.arena, b) catch core.oom() else o.appendSlice(core.arena, &.{ '\\', e }) catch core.oom();
     }
-    return content.toOwnedSlice(allocator);
+    return o.items;
 }
 
-fn readFile(path: []const u8, allocator: std.mem.Allocator) ![]const u8 {
-    // posix.openat takes the path slice directly and internally bounds-checks it
-    // (returns error.NameTooLong for an over-long path) — no fixed 4096 stack
-    // buffer, no manual NUL-termination, no OOB write. It also dispatches per
-    // target, so this works on macOS/BSD, not only Linux.
-    const fd = try posix.openat(posix.AT.FDCWD, path, .{}, 0);
-    defer _ = libc.close(fd);
-    return readFd(fd, allocator);
+fn compile(s: []const u8) Regex {
+    return Regex.compile(core.arena, s, .{ .syntax = .emacs, .icase = fold, .newline = true, .utf8 = core.utf8 }) catch |e|
+        core.die(1, "{s} (for regexp {f})", .{ core.regex.message(e), core.q(s) });
 }
 
-fn readStdin(allocator: std.mem.Allocator) ![]const u8 {
-    return readFd(posix.STDIN_FILENO, allocator);
+fn wordBytes(break_file: ?[]const u8) void {
+    if (break_file) |f| {
+        in_word = @splat(true);
+        for (contents(f)) |c| in_word[c] = false;
+        if (gnu) return;
+    } else if (gnu) {
+        for (&in_word, 0..) |*w, c| w.* = std.ascii.isAlphabetic(@intCast(c));
+        return;
+    } else in_word = @splat(true);
+    for (" \t\n") |c| in_word[c] = false;
 }
 
-pub fn main(init: std.process.Init) !void {
-    // All working data (index entries, contexts, file contents) lives for the
-    // whole run, so route it through an arena that is released in one shot.
-    // Without this every invocation dumped a wall of DebugAllocator "leaked"
-    // traces to stderr, since the per-entry dupes were never individually freed.
-    var arena_state = std.heap.ArenaAllocator.init(init.gpa);
-    defer arena_state.deinit();
-    const allocator = arena_state.allocator();
+fn compare(a: []const u8, b: []const u8) std.math.Order {
+    if (!fold) return std.mem.order(u8, a, b);
+    const n = @min(a.len, b.len);
+    for (a[0..n], b[0..n]) |x, y| {
+        const o = std.math.order(std.ascii.toUpper(x), std.ascii.toUpper(y));
+        if (o != .eq) return o;
+    }
+    return std.math.order(a.len, b.len);
+}
 
-    var args = std.process.Args.Iterator.init(init.minimal.args);
-    _ = args.skip();
+fn firstBytes(w: []const u8) u64 {
+    var v: u64 = 0;
+    for (0..8) |i| v = v << 8 | if (i >= w.len) 0 else if (fold) std.ascii.toUpper(w[i]) else w[i];
+    return v;
+}
 
-    var width: usize = 72;
-    var gap: usize = 3;
-    var fold_case = false;
-    var flag_trunc: []const u8 = "/";
-    var ignore_file: ?[]const u8 = null;
-    var files = std.ArrayListUnmanaged([]const u8).empty;
-    defer files.deinit(allocator);
+/// A sorted list of words, one from each line of a file.
+const Words = struct {
+    list: [][]const u8,
 
-    while (args.next()) |arg| {
-        if (std.mem.eql(u8, arg, "--help")) {
-            const help =
-                \\Usage: zptx [OPTION]... [INPUT]...
-                \\Output a permuted index, including context, of the words in the input files.
-                \\
-                \\  -f, --ignore-case     fold lower case to upper case for sorting
-                \\  -g, --gap-size=NUM    gap size in columns between output fields
-                \\  -i, --ignore-file=FILE read ignore word list from FILE
-                \\  -w, --width=NUM       output width in columns
-                \\  -F, --flag-truncation=STR  string for flagging truncation (default '/')
-                \\      --help            display this help and exit
-                \\
-            ;
-            putStdout(help);
-            return;
-        } else if (std.mem.eql(u8, arg, "-f") or std.mem.eql(u8, arg, "--ignore-case")) {
-            fold_case = true;
-        } else if (std.mem.startsWith(u8, arg, "-w")) {
-            const val = if (arg.len > 2) arg[2..] else args.next() orelse continue;
-            width = std.fmt.parseInt(usize, val, 10) catch 72;
-        } else if (std.mem.startsWith(u8, arg, "--width=")) {
-            width = std.fmt.parseInt(usize, arg[8..], 10) catch 72;
-        } else if (std.mem.startsWith(u8, arg, "-g")) {
-            const val = if (arg.len > 2) arg[2..] else args.next() orelse continue;
-            gap = std.fmt.parseInt(usize, val, 10) catch 3;
-        } else if (std.mem.startsWith(u8, arg, "--gap-size=")) {
-            gap = std.fmt.parseInt(usize, arg[11..], 10) catch 3;
-        } else if (std.mem.startsWith(u8, arg, "-F")) {
-            flag_trunc = if (arg.len > 2) arg[2..] else args.next() orelse "/";
-        } else if (std.mem.startsWith(u8, arg, "--flag-truncation=")) {
-            flag_trunc = arg[18..];
-        } else if (std.mem.startsWith(u8, arg, "-i")) {
-            ignore_file = if (arg.len > 2) arg[2..] else args.next();
-        } else if (std.mem.startsWith(u8, arg, "--ignore-file=")) {
-            ignore_file = arg[14..];
-        } else if (std.mem.eql(u8, arg, "-")) {
-            // A lone "-" is a filename meaning standard input.
-            try files.append(allocator, arg);
-        } else if (arg.len > 0 and arg[0] == '-') {
-            // GNU ptx prints a diagnostic and exits 1 on an unrecognized option
-            // instead of silently ignoring it.
-            var msg_buf: [512]u8 = undefined;
-            const msg = std.fmt.bufPrint(&msg_buf, "zptx: unrecognized option '{s}'\nTry 'zptx --help' for more information.\n", .{arg}) catch "zptx: unrecognized option\n";
-            _ = libc.write(libc.STDERR_FILENO, msg.ptr, msg.len);
-            std.process.exit(1);
-        } else {
-            try files.append(allocator, arg);
-        }
+    fn read(name: []const u8) Words {
+        var l: std.ArrayListUnmanaged([]const u8) = .empty;
+        var it = std.mem.splitScalar(u8, contents(name), '\n');
+        while (it.next()) |w| if (w.len > 0) l.append(core.arena, w) catch core.oom();
+        std.mem.sort([]const u8, l.items, {}, struct {
+            fn less(_: void, a: []const u8, b: []const u8) bool {
+                return compare(a, b) == .lt;
+            }
+        }.less);
+        return .{ .list = l.items };
     }
 
-    // Load ignore words
-    var ignore_words = std.ArrayListUnmanaged([]const u8).empty;
-    defer ignore_words.deinit(allocator);
-
-    if (ignore_file) |path| {
-        const content = readFile(path, allocator) catch "";
-        var lines = std.mem.splitScalar(u8, content, '\n');
-        while (lines.next()) |line| {
-            const trimmed = std.mem.trim(u8, line, " \t\r");
-            if (trimmed.len > 0) {
-                const lower = try toLowerStr(allocator, trimmed);
-                try ignore_words.append(allocator, lower);
+    fn has(w: Words, s: []const u8) bool {
+        var lo: usize = 0;
+        var hi = w.list.len;
+        while (lo < hi) {
+            const mid = (lo + hi) / 2;
+            switch (compare(s, w.list[mid])) {
+                .eq => return true,
+                .lt => hi = mid,
+                .gt => lo = mid + 1,
             }
         }
+        return false;
     }
+};
 
-    // Read input
-    var all_content = std.ArrayListUnmanaged(u8).empty;
-    defer all_content.deinit(allocator);
+// ── Moving through text ─────────────────────────────────────────────────────
 
-    if (files.items.len == 0) {
-        const content = try readStdin(allocator);
-        try all_content.appendSlice(allocator, content);
-    } else {
-        for (files.items) |path| {
-            if (std.mem.eql(u8, path, "-")) {
-                const content = try readStdin(allocator);
-                try all_content.appendSlice(allocator, content);
+fn isSpace(c: u8) bool {
+    return c == ' ' or c -% 9 < 5;
+}
+
+fn skipWhite(s: []const u8, at: usize, end: usize) usize {
+    var i = at;
+    while (i < end and isSpace(s[i])) i += 1;
+    return i;
+}
+
+fn skipText(s: []const u8, at: usize, end: usize) usize {
+    var i = at;
+    while (i < end and !isSpace(s[i])) i += 1;
+    return i;
+}
+
+fn backOverWhite(s: []const u8, at: usize, start: usize) usize {
+    var i = at;
+    while (i > start and isSpace(s[i - 1])) i -= 1;
+    return i;
+}
+
+/// Pass over a word, or over a single byte that is not in one.
+fn skipOne(s: []const u8, at: usize, end: usize) usize {
+    if (word_regex) |*r| {
+        var caps: [1]?core.regex.Span = undefined;
+        const here = s[at..end];
+        if (r.search(here, 0, &caps) and caps[0].?.start == 0 and caps[0].?.end > 0) return at + caps[0].?.end;
+        return at + 1;
+    }
+    var i = at;
+    while (i < end and in_word[s[i]]) i += 1;
+    return @max(i, at + 1);
+}
+
+/// List the words of a file.
+fn scan(f: *File, number: u32, lines: *usize, ignored: ?Words, only: ?Words) void {
+    const s = f.text;
+    var caps: [1]?core.regex.Span = undefined;
+    // The line being read: its start, how far newlines have been counted, and how
+    // long its reference is.
+    var line: usize = 0;
+    var counted: usize = 0;
+    var ref_len: usize = 0;
+    if (input_refs) {
+        counted = skipText(s, 0, s.len);
+        ref_len = counted;
+        counted = skipWhite(s, counted, s.len);
+    }
+    var at: usize = 0;
+    while (at < s.len) {
+        var start = at;
+        var next = s.len;
+        if (context_regex) |*r| if (r.search(s[at..], 0, &caps)) {
+            const m = caps[0].?;
+            if (m.end == 0) core.die(1, "error: regular expression has a match of length zero: {f}", .{core.q(context_source)});
+            next = at + m.end;
+        };
+        const end = backOverWhite(s, next, start);
+        while (true) {
+            var from: usize = undefined;
+            var to: usize = undefined;
+            if (word_regex) |*r| {
+                if (at >= end or !r.search(s[at..end], 0, &caps)) break;
+                from = at + caps[0].?.start;
+                to = at + caps[0].?.end;
             } else {
-                const content = readFile(path, allocator) catch continue;
-                try all_content.appendSlice(allocator, content);
+                from = at;
+                while (from < end and !in_word[s[from]]) from += 1;
+                if (from >= end) break;
+                to = from;
+                while (to < end and in_word[s[to]]) to += 1;
             }
+            at = from;
+            if (to == from) {
+                at += 1;
+                continue;
+            }
+            at = to;
+            // Words that are not listed count too: lines may be cut inside any word.
+            longest_word = @max(longest_word, @as(isize, @intCast(to - from)));
+            if (input_refs or auto_refs) {
+                while (counted < from) {
+                    if (s[counted] == '\n') {
+                        lines.* += 1;
+                        counted += 1;
+                        line = counted;
+                        counted = skipText(s, counted, s.len);
+                        ref_len = counted - line;
+                    } else counted += 1;
+                }
+                // A word of the reference itself is not listed.
+                if (input_refs and counted > from) continue;
+            }
+            const w = s[from..to];
+            if (ignored) |t| if (t.has(w)) continue;
+            if (only) |t| if (!t.has(w)) continue;
+            if (input_refs and !auto_refs) ref_width = @max(ref_width, @as(isize, @intCast(ref_len)));
+            if (input_refs and line == start) {
+                start = skipText(s, start, end);
+                start = skipWhite(s, start, end);
+            }
+            found.append(core.arena, .{
+                .file = number,
+                .from = from,
+                .to = to,
+                .left = start,
+                .right = end,
+                .ref = if (auto_refs) lines.* else line,
+                .start = firstBytes(w),
+            }) catch core.oom();
+        }
+        at = next;
+    }
+}
+
+// ── Fields ──────────────────────────────────────────────────────────────────
+
+var half: isize = 0;
+var before_width: isize = 0;
+var after_width: isize = 0;
+
+fn settle() void {
+    if (auto_refs) {
+        ref_width = 0;
+        for (files, 0..) |f, i| {
+            const n = f.lines + 1 - if (i > 0) files[i - 1].lines else 0;
+            ref_width = @max(ref_width, @as(isize, @intCast(std.fmt.count("{d}", .{n}) + f.name.len)));
+        }
+        ref_width += 1;
+    }
+    if ((auto_refs or input_refs) and !right_refs) line_width = @max(0, line_width - ref_width - gap);
+    half = @divTrunc(line_width, 2);
+    before_width = half - gap;
+    after_width = half;
+    const marks: isize = @intCast(2 * flag.len);
+    if (gnu) {
+        before_width = @max(0, before_width - marks);
+        after_width -= marks;
+    } else after_width -= marks + 1;
+}
+
+const Field = struct {
+    text: []const u8 = "",
+    /// Something was left out here.
+    cut: bool = false,
+
+    fn width(f: Field) isize {
+        return @intCast(f.text.len + if (f.cut) flag.len else 0);
+    }
+};
+
+/// The parts of an output line. The end of the context can wrap around to the left
+/// of it, and the start to the right.
+const Fields = struct {
+    /// Room the text before the word takes. Below 0 when only blanks are before it,
+    /// which GNU does not count.
+    before_len: isize,
+    tail: Field = .{},
+    before: Field,
+    after: Field,
+    head: Field = .{},
+    ref: []const u8 = "",
+};
+
+var ref_text: core.text.float.Text = .{};
+
+fn fields(x: Occurrence) Fields {
+    const s = files[x.file].text;
+    const key: isize = @intCast(x.from);
+
+    var after_end = x.to;
+    var i = x.to;
+    while (i < x.right and @as(isize, @intCast(i)) <= key + after_width) {
+        after_end = i;
+        i = skipOne(s, i, x.right);
+    }
+    if (@as(isize, @intCast(i)) <= key + after_width) after_end = i;
+    var after: Field = .{ .cut = flag.len > 0 and after_end < x.right };
+    after_end = backOverWhite(s, after_end, x.from);
+
+    // Far from the start of a long context, begin near the word.
+    var left = x.left;
+    const reach: usize = @intCast(@max(0, half + longest_word));
+    if (x.from - x.left > reach) left = skipOne(s, x.from - reach, x.from);
+
+    var before_from = left;
+    const before_to = backOverWhite(s, x.from, before_from);
+    while (@as(isize, @intCast(before_from)) + before_width < @as(isize, @intCast(before_to))) before_from = skipOne(s, before_from, before_to);
+    var before: Field = .{ .cut = flag.len > 0 and backOverWhite(s, before_from, 0) > x.left };
+    before_from = skipWhite(s, before_from, s.len);
+
+    var r: Fields = undefined;
+    r.tail = .{};
+    r.head = .{};
+    r.ref = "";
+    const before_len = @as(isize, @intCast(before_to)) - @as(isize, @intCast(before_from));
+    const tail_room = before_width - before_len - gap;
+    if (tail_room > 0) {
+        const from = skipWhite(s, after_end, s.len);
+        var end = from;
+        i = from;
+        while (i < x.right and @as(isize, @intCast(i - from)) < tail_room) {
+            end = i;
+            i = skipOne(s, i, x.right);
+        }
+        if (@as(isize, @intCast(i - from)) < tail_room) end = i;
+        if (end > from) {
+            after.cut = false;
+            r.tail.cut = flag.len > 0 and end < x.right;
+        }
+        r.tail.text = s[from..backOverWhite(s, end, from)];
+    }
+    const head_room = after_width - @as(isize, @intCast(after_end - x.from)) - gap;
+    if (head_room > 0) {
+        const end = backOverWhite(s, before_from, 0);
+        var from = left;
+        while (@as(isize, @intCast(from)) + head_room < @as(isize, @intCast(end))) from = skipOne(s, from, end);
+        if (end > from) {
+            before.cut = false;
+            r.head.cut = flag.len > 0 and from > x.left;
+            r.head.text = s[skipWhite(s, from, end)..end];
         }
     }
-
-    // Process lines and extract index entries
-    var entries = std.ArrayListUnmanaged(IndexEntry).empty;
-    defer entries.deinit(allocator);
-
-    var lines = std.mem.splitScalar(u8, all_content.items, '\n');
-    while (lines.next()) |line| {
-        if (line.len == 0) continue;
-        try extractWords(line, allocator, &entries, ignore_words.items, fold_case);
-    }
-
-    // Sort entries by keyword
-    std.mem.sort(IndexEntry, entries.items, {}, compareEntries);
-
-    // Output
-    var out = OutputBuffer{};
-    try formatOutput(entries.items, &out, width, gap, flag_trunc, allocator);
-    out.flush();
+    before.text = if (before_len > 0) s[before_from..before_to] else "";
+    after.text = s[x.from..after_end];
+    r.before = before;
+    r.before_len = before_len;
+    r.after = after;
+    if (auto_refs) {
+        ref_text.list.clearRetainingCapacity();
+        ref_text.write(files[x.file].name);
+        var b: [24]u8 = undefined;
+        const first = if (x.file > 0) files[x.file - 1].lines else 0;
+        ref_text.write(std.fmt.bufPrint(&b, ":{d}", .{x.ref + 1 - first}) catch unreachable);
+        r.ref = ref_text.list.items;
+    } else if (input_refs) r.ref = s[x.ref..skipText(s, x.ref, x.right)];
+    return r;
 }
 
-/// Write all of `data` to standard output. A failure ends the program with an error,
-/// so that lost output is never taken for success.
-fn putStdout(data: []const u8) void {
-    var rest = data;
-    while (rest.len > 0) {
-        const n = std.c.write(1, rest.ptr, rest.len);
-        if (n > 0) {
-            rest = rest[@intCast(n)..];
-        } else if (n == 0 or std.c._errno().* != @as(c_int, @intFromEnum(std.c.E.INTR))) writeFailed();
+// ── Output ──────────────────────────────────────────────────────────────────
+
+fn write(f: Fields) void {
+    const out = core.out;
+    const refs = auto_refs or input_refs;
+    switch (format) {
+        .plain => {
+            if (!right_refs) {
+                show(f.ref);
+                if (auto_refs) {
+                    out.byte(':');
+                    spaces(ref_width + gap - len(f.ref) - 1);
+                } else spaces(ref_width + gap - len(f.ref));
+            }
+            var room = half - gap - f.before_len - if (f.before.cut) len(flag) else 0;
+            if (f.tail.text.len > 0) {
+                show(f.tail.text);
+                if (f.tail.cut) out.write(flag);
+                room -= f.tail.width();
+            }
+            spaces(room);
+            if (f.before.cut) out.write(flag);
+            show(f.before.text);
+            spaces(gap);
+            show(f.after.text);
+            if (f.after.cut) out.write(flag);
+            if (f.head.text.len > 0) {
+                spaces(half - f.after.width() - f.head.width());
+                if (f.head.cut) out.write(flag);
+                show(f.head.text);
+            } else if (refs and right_refs) spaces(half - f.after.width());
+            if (refs and right_refs) {
+                spaces(gap);
+                show(f.ref);
+            }
+        },
+        .roff => {
+            out.byte('.');
+            out.write(macro);
+            out.write(" \"");
+            show(f.tail.text);
+            if (f.tail.cut) out.write(flag);
+            out.write("\" \"");
+            if (f.before.cut) out.write(flag);
+            show(f.before.text);
+            out.write("\" \"");
+            show(f.after.text);
+            if (f.after.cut) out.write(flag);
+            out.write("\" \"");
+            if (f.head.cut) out.write(flag);
+            show(f.head.text);
+            out.byte('"');
+            if (refs) {
+                out.write(" \"");
+                show(f.ref);
+                out.byte('"');
+            }
+        },
+        .tex => {
+            const key = skipOne(f.after.text, 0, f.after.text.len);
+            out.byte('\\');
+            out.write(macro);
+            out.write(" {");
+            show(f.tail.text);
+            out.write("}{");
+            show(f.before.text);
+            out.write("}{");
+            show(f.after.text[0..key]);
+            out.write("}{");
+            show(f.after.text[key..]);
+            out.write("}{");
+            show(f.head.text);
+            out.byte('}');
+            if (refs) {
+                out.byte('{');
+                show(f.ref);
+                out.byte('}');
+            }
+        },
     }
+    out.byte('\n');
 }
 
-/// Report lost output, with the system's reason when there is one, and leave.
-fn writeFailed() noreturn {
-    const reason = @extern(*const fn (c_int) callconv(.c) [*:0]const u8, .{ .name = "strerror" });
-    const code = std.c._errno().*;
-    // A reader that has gone away ends a filter quietly.
-    if (code == @as(c_int, @intFromEnum(std.c.E.PIPE))) std.c._exit(141);
-    const why = if (code != 0) std.mem.span(reason(code)) else "";
-    const parts = [_][]const u8{ "zptx: write error", if (code != 0) ": " else "", why, "\n" };
-    for (parts) |p| _ = std.c.write(2, p.ptr, p.len);
-    std.c._exit(1);
+fn len(s: []const u8) isize {
+    return @intCast(s.len);
+}
+
+fn spaces(n: isize) void {
+    if (n > 0) core.out.splat(' ', @intCast(n));
+}
+
+/// Print text with blanks as spaces, and what is special to the format quoted.
+fn show(s: []const u8) void {
+    const out = core.out;
+    for (s) |c| switch (c) {
+        '"' => out.write(if (format == .roff) "\"\"" else "\""),
+        '$', '%', '&', '#', '_' => {
+            if (format == .tex) out.byte('\\');
+            out.byte(c);
+        },
+        '{', '}' => if (format == .tex) out.print("$\\{c}$", .{c}) else out.byte(c),
+        '\\' => out.write(if (format == .tex) "\\backslash{}" else "\\"),
+        else => out.byte(if (isSpace(c)) ' ' else c),
+    };
 }

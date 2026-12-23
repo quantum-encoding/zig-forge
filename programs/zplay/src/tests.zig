@@ -91,6 +91,17 @@ test "Metal and the software renderer draw the same picture" {
     s.flat.gradient(.{ .x = 20, .y = 16, .w = 140, .h = 50 }, 10, 0xff4a1f3d, 0xe0361430);
     s.flat.ring(.{ .x = 20, .y = 16, .w = 140, .h = 50 }, 10, 2, 0xffffe3a0);
     _ = s.flat.text(.text, 18, 34, 47, .left, 0xffffffff, "Same picture");
+    // A picture off the sheet at two scales, over neighbours that must not show at its edges.
+    var sheet = try zp.Sheet.init(gpa, 40, 24);
+    defer sheet.deinit(gpa);
+    for (sheet.pixels, 0..) |*p, i| {
+        const x: u32 = @intCast(i % 40);
+        const y: u32 = @intCast(i / 40);
+        p.* = if (x < 4 or x >= 28 or y < 4 or y >= 20) 0xffff00ff else (55 + x * 7) << 24 | (x * 9) << 16 | (y * 12) << 8 | if ((x + y) % 5 == 0) @as(u32, 255) else 40;
+    }
+    s.flat.sheet = &sheet;
+    s.flat.picture(.{ .x = 300, .y = 20, .w = 24, .h = 16 }, .{ .x = 4, .y = 4, .w = 24, .h = 16 }, 0, 0xffffffff);
+    s.flat.picture(.{ .x = 340, .y = 20, .w = 90, .h = 60 }, .{ .x = 4, .y = 4, .w = 24, .h = 16 }, 14, 0xc0ffd0a0);
 
     const o = zwin.Options{ .width = 480, .height = 320 };
     var soft = try zwin.headless.run(gpa, o, .from(&s), .{});
