@@ -1,0 +1,695 @@
+//! Style sheets: rules, nesting, and the at-rules that decide whether rules apply
+//! (`@media`, `@supports`, `@layer`, `@import`). Conditions are settled while parsing, for the
+//! viewport and colour scheme in `Env`; a change of either means parsing again.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const tk = @import("tokenizer.zig");
+const values = @import("values.zig");
+const props = @import("props.zig");
+const selector = @import("selector.zig");
+const Token = tk.Token;
+const Reader = values.Reader;
+
+pub const Env = struct {
+    /// Viewport in CSS pixels.
+    width: f32 = 1000,
+    height: f32 = 800,
+    dark: bool = false,
+    /// Device pixels per CSS pixel.
+    density: f32 = 1,
+};
+
+pub const Rule = struct {
+    selector: selector.Complex,
+    decls: []const props.Decl,
+    /// Later rules win ties.
+    order: u32,
+    /// Cascade layer; `unlayered` is above every named one.
+    layer: u16,
+};
+
+pub const unlayered: u16 = std.math.maxInt(u16);
+
+pub const Import = struct {
+    url: []const u8,
+    layer: u16,
+    /// Rules of the import take these order numbers, ahead of the sheet's own.
+    sheet: u32 = 0,
+};
+
+pub const limits = struct {
+    pub const max_bytes = 8 << 20;
+    pub const max_rules = 200_000;
+    pub const max_nesting = 32;
+    pub const max_imports = 32;
+};
+
+/// Rules of all of a page's sheets, in cascade order.
+pub const Rules = struct {
+    arena: Allocator,
+    gpa: Allocator,
+    env: Env,
+    list: std.ArrayList(Rule) = .empty,
+    imports: std.ArrayList(Import) = .empty,
+    layers: std.ArrayList([]const u8) = .empty,
+    order: u32 = 0,
+
+    pub fn init(arena: Allocator, gpa: Allocator, env: Env) Rules {
+        return .{ .arena = arena, .gpa = gpa, .env = env };
+    }
+
+    pub fn deinit(s: *Rules) void {
+        s.list.deinit(s.gpa);
+        s.* = undefined;
+    }
+
+    /// Parse `text`, which must outlive the rules, and add what applies. Imports found are
+    /// appended to `imports` for the caller to fetch.
+    pub fn add(s: *Rules, text_in: []const u8, layer: u16, quirks: bool) Allocator.Error!void {
+        const text = text_in[0..@min(text_in.len, limits.max_bytes)];
+        var toks: std.ArrayList(Token) = .empty;
+        defer toks.deinit(s.gpa);
+        var t = tk.Tokenizer.init(s.arena, text);
+        while (true) {
+            const tok = try t.next();
+            if (tok.kind == .eof) break;
+            try toks.append(s.gpa, tok);
+        }
+        var p: Parser = .{ .rules = s, .text = text, .quirks = quirks };
+        try p.rules_(toks.items, .{ .layer = layer }, 0);
+    }
+
+    fn layerIndex(s: *Rules, name: []const u8) Allocator.Error!u16 {
+        for (s.layers.items, 0..) |l, i| if (std.mem.eql(u8, l, name)) return @intCast(i);
+        if (s.layers.items.len >= 1000) return 999;
+        try s.layers.append(s.arena, try s.arena.dupe(u8, name));
+        return @intCast(s.layers.items.len - 1);
+    }
+};
+
+/// Declarations of a `style` attribute.
+pub fn parseInline(arena: Allocator, text: []const u8, env: Env, quirks: bool) Allocator.Error![]const props.Decl {
+    const toks = try tk.tokenize(arena, text);
+    var rules = Rules.init(arena, arena, env);
+    var p: Parser = .{ .rules = &rules, .text = text, .quirks = quirks };
+    var out: std.ArrayList(props.Decl) = .empty;
+    try p.block(toks, &out, null, limits.max_nesting);
+    return out.items;
+}
+
+fn eq(a: []const u8, b: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(a, b);
+}
+
+const Scope = struct {
+    layer: u16 = unlayered,
+    layer_name: []const u8 = "",
+    parent: ?[]const selector.Complex = null,
+    /// Whether this block's rules can still be preceded by an `@import`.
+    top: bool = true,
+};
+
+const Parser = struct {
+    rules: *Rules,
+    text: []const u8,
+    quirks: bool,
+
+    fn ctx(p: *Parser) props.Context {
+        return .{ .arena = p.rules.arena, .dark = p.rules.env.dark, .unitless = false };
+    }
+
+    /// Index just past the block that opens at `toks[open]`.
+    fn blockEnd(toks: []const Token, open: usize) usize {
+        var depth: usize = 0;
+        var i = open;
+        while (i < toks.len) : (i += 1) switch (toks[i].kind) {
+            .open_curly, .open_paren, .open_square, .function => depth += 1,
+            .close_curly, .close_paren, .close_square => {
+                depth -|= 1;
+                if (depth == 0) return i + 1;
+            },
+            else => {},
+        };
+        return toks.len;
+    }
+
+    fn inside(toks: []const Token, open: usize, end: usize) []const Token {
+        const closed = end > open + 1 and toks[end - 1].kind == .close_curly;
+        return toks[open + 1 .. if (closed) end - 1 else end];
+    }
+
+    /// Where a prelude or value that starts at `i` stops: a top-level `{`, `;` or the end.
+    fn preludeEnd(toks: []const Token, start: usize) usize {
+        var i = start;
+        while (i < toks.len) switch (toks[i].kind) {
+            .open_curly, .semicolon => return i,
+            .open_paren, .open_square, .function => i = blockEnd(toks, i),
+            else => i += 1,
+        };
+        return i;
+    }
+
+    fn rules_(p: *Parser, toks: []const Token, scope: Scope, depth: usize) Allocator.Error!void {
+        if (depth > limits.max_nesting) return;
+        var i: usize = 0;
+        while (i < toks.len) {
+            const t = toks[i];
+            switch (t.kind) {
+                .whitespace, .cdo, .cdc, .semicolon => {
+                    i += 1;
+                    continue;
+                },
+                .at_keyword => {
+                    i = try p.atRule(toks, i, scope, depth, null);
+                    continue;
+                },
+                else => {},
+            }
+            // A qualified rule; a stray `;` in its prelude is part of it.
+            var end = i;
+            while (end < toks.len and toks[end].kind != .open_curly) end = switch (toks[end].kind) {
+                .open_paren, .open_square, .function => blockEnd(toks, end),
+                else => end + 1,
+            };
+            if (end >= toks.len) return;
+            const close = blockEnd(toks, end);
+            try p.styleRule(toks[i..end], inside(toks, end, close), scope, depth);
+            i = close;
+        }
+    }
+
+    fn styleRule(p: *Parser, prelude: []const Token, body: []const Token, scope: Scope, depth: usize) Allocator.Error!void {
+        if (depth > limits.max_nesting) return;
+        const sp: selector.Parser = .{ .arena = p.rules.arena, .parent = scope.parent };
+        const sels = try sp.list(prelude, scope.parent != null, 0) orelse return;
+        var inner = scope;
+        inner.parent = sels;
+        // Nested rules come after the rule's own declarations in the cascade, so the
+        // declarations take their order numbers first.
+        const order = p.rules.order;
+        p.rules.order += 1;
+        var decls: std.ArrayList(props.Decl) = .empty;
+        try p.block(body, &decls, inner, depth);
+        if (decls.items.len > 0) try p.emit(sels, decls.items, order, scope.layer);
+    }
+
+    fn emit(p: *Parser, sels: []const selector.Complex, decls: []const props.Decl, order: u32, layer: u16) Allocator.Error!void {
+        for (sels) |s| {
+            if (s.pseudo == .other or s.pseudo == .marker) continue;
+            if (p.rules.list.items.len >= limits.max_rules) return;
+            try p.rules.list.append(p.rules.gpa, .{ .selector = s, .decls = decls, .order = order, .layer = layer });
+        }
+    }
+
+    /// The contents of a style rule: declarations, and nested rules when `scope` is given.
+    fn block(p: *Parser, toks: []const Token, out: *std.ArrayList(props.Decl), scope: ?Scope, depth: usize) Allocator.Error!void {
+        var i: usize = 0;
+        while (i < toks.len) {
+            const t = toks[i];
+            if (t.kind == .whitespace or t.kind == .semicolon) {
+                i += 1;
+                continue;
+            }
+            if (t.kind == .at_keyword) {
+                i = try p.atRule(toks, i, scope orelse .{ .top = false }, depth, if (scope != null) out else null);
+                continue;
+            }
+            var end = preludeEnd(toks, i);
+            const custom = t.kind == .ident and std.mem.startsWith(u8, t.text, "--");
+            if (end < toks.len and toks[end].kind == .open_curly) {
+                const colon = afterSpace(toks, i + 1);
+                if (!(custom and colon < toks.len and toks[colon].kind == .colon)) {
+                    const close = blockEnd(toks, end);
+                    if (scope) |s| try p.styleRule(toks[i..end], inside(toks, end, close), s, depth + 1);
+                    i = close;
+                    continue;
+                }
+                // A custom property may hold a block.
+                while (end < toks.len and toks[end].kind != .semicolon) end = if (toks[end].kind == .open_curly) blockEnd(toks, end) else end + 1;
+            }
+            try p.declaration(toks[i..end], out);
+            i = end + 1;
+        }
+    }
+
+    fn afterSpace(toks: []const Token, start: usize) usize {
+        var i = start;
+        while (i < toks.len and toks[i].kind == .whitespace) i += 1;
+        return i;
+    }
+
+    fn declaration(p: *Parser, toks: []const Token, out: *std.ArrayList(props.Decl)) Allocator.Error!void {
+        if (toks[0].kind != .ident) return;
+        const colon = afterSpace(toks, 1);
+        if (colon >= toks.len or toks[colon].kind != .colon) return;
+        var v = toks[colon + 1 ..];
+        while (v.len > 0 and v[0].kind == .whitespace) v = v[1..];
+        while (v.len > 0 and v[v.len - 1].kind == .whitespace) v = v[0 .. v.len - 1];
+        var important = false;
+        if (v.len >= 2 and v[v.len - 1].isIdent("important")) {
+            var k = v.len - 2;
+            while (k > 0 and v[k].kind == .whitespace) k -= 1;
+            if (v[k].isDelim('!')) {
+                important = true;
+                v = v[0..k];
+                while (v.len > 0 and v[v.len - 1].kind == .whitespace) v = v[0 .. v.len - 1];
+            }
+        }
+        const name = toks[0].text;
+        const raw = if (v.len > 0) p.text[v[0].start..v[v.len - 1].end] else "";
+        const a = p.rules.arena;
+        if (std.mem.startsWith(u8, name, "--")) {
+            return out.append(a, .{ .kind = .custom, .name = name, .raw = raw, .important = important });
+        }
+        for (v) |t| switch (t.kind) {
+            .function => if (eq(t.text, "var") or eq(t.text, "env")) {
+                return out.append(a, .{ .kind = .unresolved, .name = name, .raw = raw, .important = important });
+            },
+            .bad_string, .bad_url => return,
+            else => {},
+        };
+        var c = p.ctx();
+        c.unitless = p.quirks and quirkyLength(name);
+        _ = try props.parse(c, name, v, important, out);
+    }
+
+    fn atRule(p: *Parser, toks: []const Token, start: usize, scope: Scope, depth: usize, decls: ?*std.ArrayList(props.Decl)) Allocator.Error!usize {
+        const name = toks[start].text;
+        const end = preludeEnd(toks, start + 1);
+        const prelude = toks[start + 1 .. end];
+        const has_block = end < toks.len and toks[end].kind == .open_curly;
+        const next = if (has_block) blockEnd(toks, end) else @min(end + 1, toks.len);
+        const body = if (has_block) inside(toks, end, next) else &.{};
+
+        if (eq(name, "import")) {
+            if (!has_block and depth == 0) try p.import(prelude);
+            return next;
+        }
+        var inner = scope;
+        inner.top = false;
+        if (eq(name, "media")) {
+            if (!has_block or !mediaList(prelude, p.rules.env)) return next;
+        } else if (eq(name, "supports")) {
+            if (!has_block or !try p.supports(prelude, 0)) return next;
+        } else if (eq(name, "container")) {
+            // Size queries are answered with the viewport, the nearest thing known here.
+            if (!has_block or !containerQuery(prelude, p.rules.env)) return next;
+        } else if (eq(name, "layer")) {
+            var r: Reader = .{ .toks = prelude };
+            var last: ?[]const u8 = null;
+            while (r.untilComma()) |part| {
+                var full: std.ArrayList(u8) = .empty;
+                if (scope.layer_name.len > 0) {
+                    try full.appendSlice(p.rules.arena, scope.layer_name);
+                    try full.append(p.rules.arena, '.');
+                }
+                for (part) |t| if (t.kind != .whitespace) try full.appendSlice(p.rules.arena, t.text);
+                last = full.items;
+                _ = try p.rules.layerIndex(full.items);
+            }
+            if (!has_block) return next;
+            if (last == null) last = try std.fmt.allocPrint(p.rules.arena, "(anonymous {d})", .{p.rules.layers.items.len});
+            inner.layer = try p.rules.layerIndex(last.?);
+            inner.layer_name = last.?;
+        } else return next;
+
+        if (decls) |out| {
+            // Inside a style rule, bare declarations belong to the enclosing selectors.
+            if (depth >= limits.max_nesting) return next;
+            if (inner.layer != scope.layer) {
+                var own: std.ArrayList(props.Decl) = .empty;
+                const order = p.rules.order;
+                p.rules.order += 1;
+                try p.block(body, &own, inner, depth + 1);
+                if (own.items.len > 0) try p.emit(scope.parent.?, own.items, order, inner.layer);
+            } else try p.block(body, out, inner, depth + 1);
+        } else if (scope.parent == null) try p.rules_(body, inner, depth + 1);
+        return next;
+    }
+
+    fn import(p: *Parser, prelude: []const Token) Allocator.Error!void {
+        if (p.rules.imports.items.len >= limits.max_imports) return;
+        var r: Reader = .{ .toks = prelude };
+        const t = r.next() orelse return;
+        var url: []const u8 = t.text;
+        if (t.kind == .function and eq(t.text, "url")) {
+            var in: Reader = .{ .toks = r.args() };
+            const s = in.next() orelse return;
+            if (s.kind != .string) return;
+            url = s.text;
+        } else if (t.kind != .string and t.kind != .url) return;
+        var layer = unlayered;
+        if (r.peek()) |n| {
+            if (n.isIdent("layer")) {
+                r.i += 1;
+                layer = try p.rules.layerIndex(try std.fmt.allocPrint(p.rules.arena, "(anonymous {d})", .{p.rules.layers.items.len}));
+            } else if (n.kind == .function and eq(n.text, "layer")) {
+                r.i += 1;
+                const args = r.args();
+                if (args.len > 0) layer = try p.rules.layerIndex(args[0].text);
+            }
+        }
+        if (r.peek()) |n| if (n.kind == .function and eq(n.text, "supports")) {
+            r.i += 1;
+            if (!try p.supports(r.args(), 0)) return;
+        };
+        r.skipSpace();
+        if (!mediaList(r.toks[r.i..], p.rules.env)) return;
+        try p.rules.imports.append(p.rules.arena, .{ .url = url, .layer = layer });
+    }
+
+    fn supports(p: *Parser, toks: []const Token, depth: usize) Allocator.Error!bool {
+        if (depth > 16) return false;
+        var r: Reader = .{ .toks = toks };
+        if (r.peek()) |t| if (t.isIdent("not")) {
+            r.i += 1;
+            return !try p.supportsOne(&r, depth);
+        };
+        var result = try p.supportsOne(&r, depth);
+        while (r.next()) |t| {
+            const other = try p.supportsOne(&r, depth);
+            if (t.isIdent("and")) result = result and other else if (t.isIdent("or")) result = result or other else return false;
+        }
+        return result;
+    }
+
+    fn supportsOne(p: *Parser, r: *Reader, depth: usize) Allocator.Error!bool {
+        const t = r.next() orelse return false;
+        if (t.kind == .function) {
+            const args = r.args();
+            if (!eq(t.text, "selector")) return false;
+            const sp: selector.Parser = .{ .arena = p.rules.arena };
+            return try sp.list(args, false, 0) != null;
+        }
+        if (t.kind != .open_paren) return false;
+        const args = r.args();
+        const first = afterSpace(args, 0);
+        if (first < args.len and args[first].kind == .ident) {
+            const colon = afterSpace(args, first + 1);
+            if (colon < args.len and args[colon].kind == .colon) {
+                if (std.mem.startsWith(u8, args[first].text, "--")) return true;
+                var out: std.ArrayList(props.Decl) = .empty;
+                return props.parse(p.ctx(), args[first].text, args[colon + 1 ..], false, &out);
+            }
+        }
+        return p.supports(args, depth + 1);
+    }
+};
+
+/// Properties whose plain numbers are pixels in quirks mode.
+fn quirkyLength(name: []const u8) bool {
+    inline for (.{ "width", "height", "font-size", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left", "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "top", "left", "right", "bottom", "text-indent", "letter-spacing", "word-spacing", "min-width", "max-width", "min-height", "max-height", "border-width" }) |n| if (eq(name, n)) return true;
+    return false;
+}
+
+// ---- media queries -----------------------------------------------------------------------------------
+
+/// Whether any query of a comma-separated list matches; an empty list always does.
+pub fn mediaList(toks: []const Token, env: Env) bool {
+    var r: Reader = .{ .toks = toks };
+    if (r.done()) return true;
+    while (r.untilComma()) |q| if (mediaQuery(q, env)) return true;
+    return false;
+}
+
+/// The same for a `media` attribute.
+pub fn mediaText(arena: Allocator, text: []const u8, env: Env) Allocator.Error!bool {
+    return mediaList(try tk.tokenize(arena, text), env);
+}
+
+fn mediaQuery(toks: []const Token, env: Env) bool {
+    var r: Reader = .{ .toks = toks };
+    var negate = false;
+    const first = r.peek() orelse return false;
+    if (first.kind == .ident) {
+        if (first.isIdent("not") or first.isIdent("only")) {
+            const at = r.i;
+            r.i += 1;
+            const n = r.peek() orelse return false;
+            if (n.kind == .ident) negate = first.isIdent("not") else r.i = at;
+        }
+        const t = r.peek().?;
+        if (t.kind == .ident and !t.isIdent("not")) {
+            r.i += 1;
+            var ok = t.isIdent("all") or t.isIdent("screen");
+            while (r.next()) |a| {
+                if (!a.isIdent("and")) return false;
+                ok = (mediaOne(&r, env, 0) orelse return false) and ok;
+            }
+            return ok != negate;
+        }
+    }
+    return mediaCondition(&r, env, 0) orelse false;
+}
+
+/// Null when the condition is not understood, which makes the whole query false.
+fn mediaCondition(r: *Reader, env: Env, depth: usize) ?bool {
+    if (depth > 16) return null;
+    if (r.peek()) |t| if (t.isIdent("not")) {
+        r.i += 1;
+        return !(mediaOne(r, env, depth) orelse return null);
+    };
+    var result = mediaOne(r, env, depth) orelse return null;
+    while (r.next()) |t| {
+        const other = mediaOne(r, env, depth) orelse return null;
+        if (t.isIdent("and")) result = result and other else if (t.isIdent("or")) result = result or other else return null;
+    }
+    return result;
+}
+
+fn mediaOne(r: *Reader, env: Env, depth: usize) ?bool {
+    const t = r.next() orelse return null;
+    if (t.kind != .open_paren) {
+        if (t.kind == .function) _ = r.args();
+        return null;
+    }
+    const args = r.args();
+    var in: Reader = .{ .toks = args };
+    const first = in.peek() orelse return null;
+    if (first.kind == .open_paren or first.isIdent("not")) return mediaCondition(&in, env, depth + 1);
+    return mediaFeature(args, env);
+}
+
+fn containerQuery(toks: []const Token, env: Env) bool {
+    var r: Reader = .{ .toks = toks };
+    if (r.peek()) |t| if (t.kind == .ident and !t.isIdent("not")) {
+        r.i += 1;
+    };
+    return mediaCondition(&r, env, 0) orelse false;
+}
+
+fn mediaFeature(toks: []const Token, env: Env) ?bool {
+    var r: Reader = .{ .toks = toks };
+    const first = r.next() orelse return null;
+    if (first.kind == .ident) {
+        const name = first.text;
+        if (r.done()) {
+            const v = feature(name, env) orelse return discrete(name, null, env);
+            return v != 0;
+        }
+        if (r.eat(.colon)) {
+            const v = r.peek() orelse return null;
+            if (v.kind == .ident) return discrete(name, v.text, env);
+            const min = std.ascii.startsWithIgnoreCase(name, "min-");
+            const max = std.ascii.startsWithIgnoreCase(name, "max-");
+            var base = if (min or max) name[4..] else name;
+            if (eq(name, "-webkit-min-device-pixel-ratio")) return env.density >= (mediaValue(&r, env) orelse return null);
+            if (eq(name, "-webkit-max-device-pixel-ratio")) return env.density <= (mediaValue(&r, env) orelse return null);
+            if (eq(base, "device-width")) base = "width";
+            if (eq(base, "device-height")) base = "height";
+            const have = feature(base, env) orelse return discrete(name, null, env);
+            const want = mediaValue(&r, env) orelse return null;
+            if (min) return have >= want;
+            if (max) return have <= want;
+            return have == want;
+        }
+        // width >= 600px
+        const have = feature(name, env) orelse return null;
+        const op = comparison(&r) orelse return null;
+        return op.holds(have, mediaValue(&r, env) orelse return null);
+    }
+    // 400px <= width [<= 700px]
+    r.i = 0;
+    const lo = mediaValue(&r, env) orelse return null;
+    const op = comparison(&r) orelse return null;
+    const n = r.next() orelse return null;
+    if (n.kind != .ident) return null;
+    const have = feature(n.text, env) orelse return null;
+    if (!op.holds(lo, have)) return false;
+    if (r.done()) return true;
+    const op2 = comparison(&r) orelse return null;
+    return op2.holds(have, mediaValue(&r, env) orelse return null);
+}
+
+const Comparison = enum {
+    lt,
+    le,
+    gt,
+    ge,
+    eq,
+
+    fn holds(c: Comparison, a: f32, b: f32) bool {
+        return switch (c) {
+            .lt => a < b,
+            .le => a <= b,
+            .gt => a > b,
+            .ge => a >= b,
+            .eq => a == b,
+        };
+    }
+};
+
+fn comparison(r: *Reader) ?Comparison {
+    if (r.eatDelim('<')) return if (r.eatDelim('=')) .le else .lt;
+    if (r.eatDelim('>')) return if (r.eatDelim('=')) .ge else .gt;
+    return if (r.eatDelim('=')) .eq else null;
+}
+
+fn feature(name: []const u8, env: Env) ?f32 {
+    if (eq(name, "width") or eq(name, "inline-size")) return env.width;
+    if (eq(name, "height") or eq(name, "block-size")) return env.height;
+    if (eq(name, "aspect-ratio")) return env.width / @max(1, env.height);
+    if (eq(name, "resolution")) return env.density;
+    if (eq(name, "color")) return 8;
+    if (eq(name, "monochrome") or eq(name, "grid") or eq(name, "color-index")) return 0;
+    return null;
+}
+
+fn mediaValue(r: *Reader, env: Env) ?f32 {
+    const t = r.next() orelse return null;
+    switch (t.kind) {
+        .number => {
+            const v: f32 = @floatCast(t.num);
+            if (r.eatDelim('/')) {
+                const d = r.next() orelse return null;
+                return if (d.kind == .number and d.num > 0) v / @as(f32, @floatCast(d.num)) else null;
+            }
+            return v;
+        },
+        .dimension => {
+            const v: f32 = @floatCast(t.num);
+            if (eq(t.text, "dppx") or eq(t.text, "x")) return v;
+            if (eq(t.text, "dpi")) return v / 96;
+            if (eq(t.text, "dpcm")) return v * 2.54 / 96;
+            const u = values.unitOf(t.text) orelse return null;
+            return values.dimToPx(.{ .v = v * u[1], .unit = u[0] }, .{ .vw = env.width, .vh = env.height });
+        },
+        .function => {
+            if (!values.isMathFunction(t.text)) return null;
+            var buf: [2048]u8 = undefined;
+            var fba = std.heap.FixedBufferAllocator.init(&buf);
+            const e = (values.parseMath(fba.allocator(), t.text, r.args(), 0) catch return null) orelse return null;
+            return values.evalLength(e, .{ .vw = env.width, .vh = env.height }).resolve(0);
+        },
+        else => return null,
+    }
+}
+
+fn discrete(name: []const u8, value: ?[]const u8, env: Env) ?bool {
+    const have: []const u8 = if (eq(name, "orientation"))
+        (if (env.height >= env.width) "portrait" else "landscape")
+    else if (eq(name, "prefers-color-scheme"))
+        (if (env.dark) "dark" else "light")
+    else if (eq(name, "prefers-reduced-motion"))
+        "reduce"
+    else if (eq(name, "prefers-reduced-data") or eq(name, "prefers-contrast") or eq(name, "prefers-reduced-transparency"))
+        "no-preference"
+    else if (eq(name, "hover") or eq(name, "any-hover"))
+        "hover"
+    else if (eq(name, "pointer") or eq(name, "any-pointer"))
+        "fine"
+    else if (eq(name, "scripting") or eq(name, "forced-colors") or eq(name, "inverted-colors"))
+        "none"
+    else if (eq(name, "display-mode"))
+        "browser"
+    else if (eq(name, "update"))
+        "fast"
+    else if (eq(name, "color-gamut"))
+        "srgb"
+    else
+        return null;
+    const v = value orelse return !eq(have, "none") and !eq(have, "no-preference");
+    return eq(v, have);
+}
+
+// ---- tests ----------------------------------------------------------------------------------------------
+
+const testing = std.testing;
+
+test "media queries" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const env: Env = .{ .width = 800, .height = 600, .dark = true, .density = 2 };
+    const cases = .{
+        .{ "", true },                              .{ "screen", true },                       .{ "print", false },
+        .{ "print, screen", true },                 .{ "(min-width: 600px)", true },           .{ "(max-width: 600px)", false },
+        .{ "screen and (min-width: 40em) and (max-width: 60em)", true },                       .{ "not print", true },
+        .{ "not screen", false },                   .{ "only screen and (width > 799px)", true }, .{ "(400px <= width < 800px)", false },
+        .{ "(400px <= width <= 800px)", true },     .{ "(prefers-color-scheme: dark)", true }, .{ "(prefers-color-scheme: light)", false },
+        .{ "(orientation: landscape)", true },      .{ "not (hover: none)", true },            .{ "(min-width: 900px) or (min-resolution: 2dppx)", true },
+        .{ "(nonsense: 3)", false },                .{ "not (nonsense: 3)", false },           .{ "screen and (nonsense)", false },
+        .{ "(scripting: none)", true },             .{ "(scripting)", false },                 .{ "((min-width: 1px) and (not (max-width: 2px)))", true },
+        .{ "(min-aspect-ratio: 4/3)", true },       .{ "all and (monochrome)", false },
+    };
+    inline for (cases) |c| {
+        const got = try mediaText(arena_state.allocator(), c[0], env);
+        if (got != c[1]) {
+            std.debug.print("@media {s}: want {}, got {}\n", .{ c[0], c[1], got });
+            return error.WrongAnswer;
+        }
+    }
+}
+
+fn parseSheet(a: Allocator, text: []const u8) !Rules {
+    var r = Rules.init(a, a, .{});
+    try r.add(text, unlayered, false);
+    return r;
+}
+
+test "rules survive broken neighbours" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const r = try parseSheet(a,
+        \\@charset "utf-8"; @import url(more.css) screen; @import "print.css" print;
+        \\p { color: red; colour: blue; width: 1px 2px; ; margin: 0 }
+        \\!!! { color: red } a:frob { color: red }
+        \\@media print { p { color: blue } } @media screen { b, i { color: green !important } }
+        \\@font-face { font-family: x; src: url(x) } @keyframes k { from { left: 0 } }
+        \\@supports (display: block) and (not (display: sideways)) { u { top: 0 } }
+        \\@supports (display: sideways) { u { top: 0 } }
+        \\em { color: rgb(1, 2, 3
+    );
+    try testing.expectEqual(@as(usize, 1), r.imports.items.len);
+    try testing.expectEqualStrings("more.css", r.imports.items[0].url);
+    // p, b, i, u, em
+    try testing.expectEqual(@as(usize, 5), r.list.items.len);
+    try testing.expectEqual(@as(usize, 5), r.list.items[0].decls.len);
+    try testing.expect(r.list.items[1].decls[0].important);
+    try testing.expectEqual(@as(u8, 3), r.list.items[4].decls[0].value.color.rgba.b);
+}
+
+test "nesting, layers and custom properties" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const r = try parseSheet(a,
+        \\@layer base, theme;
+        \\.a { color: red; & .b { color: blue } > p { top: 0 } @media screen { left: 0 } --x: { a: b }; width: var(--w, 3px) }
+        \\@layer theme { i { top: 0 } @layer deep { u { top: 0 } } }
+        \\@layer { s { top: 0 } }
+    );
+    try testing.expectEqual(@as(usize, 6), r.list.items.len);
+    // Nested rules are emitted before the parent, whose order number is still the lower one.
+    try testing.expectEqual(@as(usize, 2), r.list.items[0].selector.compounds.len);
+    try testing.expectEqual(selector.Combinator.child, r.list.items[1].selector.compounds[1].comb);
+    const own = r.list.items[2];
+    try testing.expect(own.order < r.list.items[0].order);
+    try testing.expectEqual(@as(usize, 4), own.decls.len);
+    try testing.expectEqualStrings("{ a: b }", own.decls[2].raw);
+    try testing.expectEqual(props.Decl.Kind.unresolved, own.decls[3].kind);
+    try testing.expectEqual(@as(u16, 1), r.list.items[3].layer);
+    try testing.expectEqual(@as(u16, 2), r.list.items[4].layer);
+    try testing.expectEqual(@as(u16, 3), r.list.items[5].layer);
+}

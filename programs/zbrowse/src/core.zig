@@ -9,6 +9,8 @@ pub const css_tokenizer = @import("css/tokenizer.zig");
 pub const values = @import("css/values.zig");
 pub const props = @import("css/props.zig");
 pub const selector = @import("css/selector.zig");
+pub const sheet = @import("css/sheet.zig");
+pub const style = @import("css/style.zig");
 
 test {
     _ = dom;
@@ -21,5 +23,7 @@ test {
     _ = values;
     _ = props;
     _ = selector;
+    _ = sheet;
+    _ = style;
     _ = @import("html/conformance_tests.zig");
 }

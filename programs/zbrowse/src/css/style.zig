@@ -1,0 +1,1222 @@
+//! The cascade: which declarations win for each element, and the computed style they give.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const dom = @import("../html/dom.zig");
+const tk = @import("tokenizer.zig");
+const values = @import("values.zig");
+const props = @import("props.zig");
+const selector = @import("selector.zig");
+const sheet = @import("sheet.zig");
+const Color = values.Color;
+const Length = values.Length;
+const Kw = props.Kw;
+const Decl = props.Decl;
+const Prop = props.Prop;
+const NodeId = dom.NodeId;
+const Document = dom.Document;
+
+pub const LineHeight = union(enum) { normal, factor: f32, px: f32 };
+
+pub const Side = struct {
+    width: f32 = 0,
+    style: Kw = .none,
+    /// Null means the element's own `color`.
+    color: ?Color = null,
+};
+
+pub const Style = struct {
+    // Inherited.
+    font_size: f32 = 16,
+    color: Color = Color.black,
+    line_height: LineHeight = .normal,
+    visibility: Kw = .visible,
+    families: []const []const u8 = &.{"serif"},
+    weight: u16 = 400,
+    italic: bool = false,
+    small_caps: bool = false,
+    text_align: Kw = .start,
+    text_transform: Kw = .none,
+    text_indent: Length = .zero,
+    letter_spacing: f32 = 0,
+    word_spacing: f32 = 0,
+    white_space: Kw = .normal,
+    /// Words may be split when they do not fit a line.
+    break_words: bool = false,
+    break_all: bool = false,
+    list_type: Kw = .disc,
+    list_string: ?[]const u8 = null,
+    list_inside: bool = false,
+    collapse: bool = false,
+    spacing_x: f32 = 0,
+    spacing_y: f32 = 0,
+    caption_bottom: bool = false,
+    quotes: []const []const u8 = &.{ "\u{201C}", "\u{201D}", "\u{2018}", "\u{2019}" },
+    /// Decorations drawn over this element's text: its own and those of the inline elements
+    /// around it.
+    decoration: u8 = 0,
+    decoration_color: ?Color = null,
+    vars: ?*const Vars = null,
+
+    // Not inherited.
+    display: Kw = .@"inline",
+    position: Kw = .static,
+    float: Kw = .none,
+    clear: Kw = .none,
+    border_box: bool = false,
+    opacity: f32 = 1,
+    overflow_x: Kw = .visible,
+    overflow_y: Kw = .visible,
+    z_index: ?i32 = null,
+    clip_hidden: bool = false,
+    width: Length = .auto,
+    height: Length = .auto,
+    min_width: Length = .auto,
+    min_height: Length = .auto,
+    max_width: Length = .none,
+    max_height: Length = .none,
+    aspect_ratio: f32 = 0,
+    margin: [4]Length = @splat(Length.zero),
+    padding: [4]Length = @splat(Length.zero),
+    inset: [4]Length = @splat(Length.auto),
+    border: [4]Side = @splat(.{}),
+    radius: [4]Length = @splat(Length.zero),
+    background_color: Color = Color.transparent,
+    background_image: props.Image = .none,
+    background_repeat: Kw = .repeat,
+    background_size: Length = .auto,
+    background_fit: Kw = .auto,
+    background_pos: [2]Length = @splat(Length.zero),
+    vertical_align: Kw = .baseline,
+    vertical_shift: Length = .zero,
+    content: ?[]const props.ContentItem = null,
+    counter_reset: []const props.CounterOp = &.{},
+    counter_increment: []const props.CounterOp = &.{},
+    table_fixed: bool = false,
+    flex_direction: Kw = .row,
+    flex_wrap: Kw = .nowrap,
+    flex_grow: f32 = 0,
+    flex_shrink: f32 = 1,
+    flex_basis: Length = .auto,
+    justify_content: Kw = .normal,
+    align_items: Kw = .normal,
+    align_self: Kw = .auto,
+    align_content: Kw = .normal,
+    justify_items: Kw = .normal,
+    justify_self: Kw = .auto,
+    order: i32 = 0,
+    row_gap: Length = .zero,
+    column_gap: Length = .zero,
+    grid_columns: []const props.Track = &.{},
+    grid_rows: []const props.Track = &.{},
+    grid_auto_rows: []const props.Track = &.{},
+    grid_areas: props.Areas = .{ .cols = 0, .cells = &.{} },
+    grid_column_flow: bool = false,
+    grid_row: [2]props.Line = .{ .auto, .auto },
+    grid_column: [2]props.Line = .{ .auto, .auto },
+    object_fit: Kw = .fill,
+
+    pub const initial: Style = .{};
+
+    /// The starting point for a child: inherited values kept, the rest initial.
+    pub fn inherit(p: *const Style) Style {
+        var s: Style = .{};
+        inline for (inherited_fields) |f| @field(s, f) = @field(p, f);
+        return s;
+    }
+
+    pub fn isPositioned(s: *const Style) bool {
+        return s.position != .static;
+    }
+
+    pub fn outOfFlow(s: *const Style) bool {
+        return s.position == .absolute or s.position == .fixed;
+    }
+
+    pub fn clips(s: *const Style) bool {
+        return s.overflow_x != .visible or s.overflow_y != .visible;
+    }
+
+    pub fn borderColor(s: *const Style, i: usize) Color {
+        return s.border[i].color orelse s.color;
+    }
+};
+
+const inherited_fields = .{
+    "font_size",      "color",       "line_height",   "visibility",  "families",     "weight",         "italic",
+    "small_caps",     "text_align",  "text_transform", "text_indent", "letter_spacing", "word_spacing", "white_space",
+    "break_words",    "break_all",   "list_type",     "list_string", "list_inside",  "collapse",       "spacing_x",
+    "spacing_y",      "caption_bottom", "quotes",     "decoration",  "decoration_color", "vars",
+};
+
+/// Custom properties an element sets, on top of those it inherits.
+pub const Vars = struct {
+    parent: ?*const Vars,
+    map: std.StringHashMapUnmanaged(?[]const u8) = .empty,
+
+    fn get(v: ?*const Vars, name: []const u8) ?[]const u8 {
+        var at = v;
+        while (at) |x| : (at = x.parent) if (x.map.get(name)) |r| return r;
+        return null;
+    }
+};
+
+pub const Styles = struct {
+    /// By node; null for nodes that are not elements.
+    of: []?*const Style,
+    before: std.AutoHashMapUnmanaged(NodeId, *const Style) = .empty,
+    after: std.AutoHashMapUnmanaged(NodeId, *const Style) = .empty,
+
+    pub fn get(s: *const Styles, id: NodeId) ?*const Style {
+        return s.of[id];
+    }
+};
+
+pub const limits = struct {
+    /// Longest value after var() substitution, and the total for a page.
+    pub const max_value = 64 * 1024;
+    pub const max_substituted = 128 << 20;
+    pub const max_var_depth = 32;
+    /// Elements nested deeper than this are not styled or shown.
+    pub const max_depth = 1024;
+};
+
+const ua_text = @embedFile("ua.css");
+
+const Origin = enum(u8) { ua, author };
+
+const Matched = struct {
+    rule: *const sheet.Rule,
+    origin: Origin,
+
+    fn before(_: void, a: Matched, b: Matched) bool {
+        if (a.origin != b.origin) return @intFromEnum(a.origin) < @intFromEnum(b.origin);
+        if (a.rule.layer != b.rule.layer) return a.rule.layer < b.rule.layer;
+        return tie(a, b);
+    }
+
+    /// The order among `!important` declarations: earlier layers win.
+    fn beforeImportant(_: void, a: Matched, b: Matched) bool {
+        if (a.origin != b.origin) return @intFromEnum(a.origin) > @intFromEnum(b.origin);
+        if (a.rule.layer != b.rule.layer) return a.rule.layer > b.rule.layer;
+        return tie(a, b);
+    }
+
+    fn tie(a: Matched, b: Matched) bool {
+        if (a.rule.selector.specificity != b.rule.selector.specificity) return a.rule.selector.specificity < b.rule.selector.specificity;
+        return a.rule.order < b.rule.order;
+    }
+};
+
+/// Rules filed under what their last compound requires, so an element is tested against few.
+const Index = struct {
+    by_id: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
+    by_class: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
+    by_tag: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
+    rest: std.ArrayList(u32) = .empty,
+    rules: []const sheet.Rule,
+
+    fn build(a: Allocator, rules: []const sheet.Rule, quirks: bool) Allocator.Error!Index {
+        var ix: Index = .{ .rules = rules };
+        for (rules, 0..) |*r, i| {
+            const c = r.selector.compounds[r.selector.compounds.len - 1];
+            var id: ?[]const u8 = null;
+            var class: ?[]const u8 = null;
+            var tag: ?[]const u8 = null;
+            for (c.simples) |s| switch (s) {
+                .id => |x| id = x,
+                .class => |x| class = x,
+                .tag => |x| tag = x.name,
+                else => {},
+            };
+            // Quirks mode ignores case in ids and classes, which these maps do not.
+            if (quirks) {
+                id = null;
+                class = null;
+            }
+            const list = if (id) |x|
+                try slot(a, &ix.by_id, x)
+            else if (class) |x|
+                try slot(a, &ix.by_class, x)
+            else if (tag) |x|
+                try slot(a, &ix.by_tag, x)
+            else
+                &ix.rest;
+            try list.append(a, @intCast(i));
+        }
+        return ix;
+    }
+
+    fn slot(a: Allocator, m: *std.StringHashMapUnmanaged(std.ArrayList(u32)), key: []const u8) Allocator.Error!*std.ArrayList(u32) {
+        const e = try m.getOrPut(a, key);
+        if (!e.found_existing) e.value_ptr.* = .empty;
+        return e.value_ptr;
+    }
+};
+
+const ShareKey = struct { parent: *const Style, rules: []const *const sheet.Rule };
+
+const ShareContext = struct {
+    pub fn hash(_: ShareContext, k: ShareKey) u64 {
+        var h = std.hash.Wyhash.init(@intFromPtr(k.parent));
+        h.update(std.mem.sliceAsBytes(k.rules));
+        return h.final();
+    }
+    pub fn eql(_: ShareContext, a: ShareKey, b: ShareKey) bool {
+        return a.parent == b.parent and std.mem.eql(*const sheet.Rule, a.rules, b.rules);
+    }
+};
+
+const Engine = struct {
+    arena: Allocator,
+    gpa: Allocator,
+    doc: *const Document,
+    env: sheet.Env,
+    ua: Index,
+    author: Index,
+    m: selector.Matcher,
+    out: Styles,
+    root: *const Style,
+    shared: std.HashMapUnmanaged(ShareKey, *const Style, ShareContext, 80) = .empty,
+    matched: [3]std.ArrayList(Matched) = .{ .empty, .empty, .empty },
+    substituted: usize = 0,
+
+    fn deinit(e: *Engine) void {
+        for (&e.matched) |*l| l.deinit(e.gpa);
+        e.shared.deinit(e.gpa);
+    }
+
+    fn collect(e: *Engine, ix: *const Index, origin: Origin, id: NodeId) Allocator.Error!void {
+        const info = &e.m.info[id];
+        if (info.id.len > 0) if (ix.by_id.get(info.id)) |l| try e.test_(ix, l.items, origin, id);
+        for (info.classes, 0..) |c, i| {
+            // A class written twice must not be tested twice.
+            const dup = for (info.classes[0..i]) |d| {
+                if (std.mem.eql(u8, c, d)) break true;
+            } else false;
+            if (!dup) if (ix.by_class.get(c)) |l| try e.test_(ix, l.items, origin, id);
+        }
+        const n = e.doc.get(id);
+        if (ix.by_tag.get(n.data)) |l| try e.test_(ix, l.items, origin, id);
+        try e.test_(ix, ix.rest.items, origin, id);
+    }
+
+    fn test_(e: *Engine, ix: *const Index, list: []const u32, origin: Origin, id: NodeId) Allocator.Error!void {
+        for (list) |i| {
+            const r = &ix.rules[i];
+            if (!e.m.matches(&r.selector, id)) continue;
+            const which: usize = switch (r.selector.pseudo) {
+                .none => 0,
+                .before => 1,
+                .after => 2,
+                else => continue,
+            };
+            try e.matched[which].append(e.gpa, .{ .rule = r, .origin = origin });
+        }
+    }
+
+    fn element(e: *Engine, id: NodeId, parent: *const Style) Allocator.Error!*const Style {
+        for (&e.matched) |*l| l.clearRetainingCapacity();
+        try e.collect(&e.ua, .ua, id);
+        try e.collect(&e.author, .author, id);
+        const n = e.doc.get(id);
+
+        var hints: std.ArrayList(Decl) = .empty;
+        if (n.ns == .html and n.attrs.len > 0 or n.tag == .table or n.tag == .td or n.tag == .th) try addHints(e.arena, e.doc, id, &hints);
+        const inline_decls: []const Decl = if (e.doc.attr(id, "style")) |s|
+            try sheet.parseInline(e.arena, s, e.env, e.doc.quirks == .quirks)
+        else
+            &.{};
+
+        const list = e.matched[0].items;
+        std.mem.sort(Matched, list, {}, Matched.before);
+        const can_share = hints.items.len == 0 and inline_decls.len == 0;
+        var key: ShareKey = undefined;
+        if (can_share) {
+            const ptrs = try e.gpa.alloc(*const sheet.Rule, list.len);
+            defer e.gpa.free(ptrs);
+            for (list, ptrs) |x, *p| p.* = x.rule;
+            key = .{ .parent = parent, .rules = ptrs };
+            if (e.shared.get(key)) |s| {
+                try e.pseudos(id, s);
+                return s;
+            }
+            key.rules = try e.arena.dupe(*const sheet.Rule, ptrs);
+        }
+        const s = try e.arena.create(Style);
+        s.* = try e.compute(id, parent, list, hints.items, inline_decls);
+        fixDisplay(s, n);
+        if (can_share) try e.shared.put(e.gpa, key, s);
+        try e.pseudos(id, s);
+        return s;
+    }
+
+    fn pseudos(e: *Engine, id: NodeId, s: *const Style) Allocator.Error!void {
+        for ([_]usize{ 1, 2 }) |k| {
+            const list = e.matched[k].items;
+            if (list.len == 0) continue;
+            std.mem.sort(Matched, list, {}, Matched.before);
+            const p = try e.arena.create(Style);
+            p.* = try e.compute(id, s, list, &.{}, &.{});
+            if (p.content == null or p.display == .none) continue;
+            if (p.float != .none or p.outOfFlow()) p.display = blockOf(p.display);
+            try (if (k == 1) &e.out.before else &e.out.after).put(e.arena, id, p);
+        }
+    }
+
+    fn fixDisplay(s: *Style, n: *const dom.Node) void {
+        if (s.position == .absolute or s.position == .fixed) s.float = .none;
+        if (s.float != .none or s.outOfFlow()) s.display = blockOf(s.display);
+        // An `svg` or `math` child is part of its picture or formula, not a box of its own.
+        if (n.ns == .svg and !std.mem.eql(u8, n.data, "svg")) s.display = .none;
+    }
+
+    fn compute(e: *Engine, id: NodeId, parent: *const Style, list: []Matched, hints: []const Decl, inline_decls: []const Decl) Allocator.Error!Style {
+        var s = parent.inherit();
+        var important = false;
+        var customs = false;
+        for (list) |x| for (x.rule.decls) |d| {
+            important = important or d.important;
+            customs = customs or d.kind == .custom;
+        };
+        for (inline_decls) |d| {
+            important = important or d.important;
+            customs = customs or d.kind == .custom;
+        }
+
+        // The cascade, lowest first: browser, HTML attributes, page, style attribute; then the
+        // important ones in their own order.
+        var w: Winners = .{};
+        if (customs) s.vars = try e.customProperties(parent.vars, list, inline_decls, important);
+        var ua_done = false;
+        for (list) |x| {
+            if (x.origin == .author and !ua_done) {
+                ua_done = true;
+                for (hints) |*d| try e.offer(&w, d, s.vars);
+            }
+            for (x.rule.decls) |*d| if (!d.important) try e.offer(&w, d, s.vars);
+        }
+        if (!ua_done) for (hints) |*d| try e.offer(&w, d, s.vars);
+        for (inline_decls) |*d| if (!d.important) try e.offer(&w, d, s.vars);
+        if (important) {
+            const copy = try e.gpa.dupe(Matched, list);
+            defer e.gpa.free(copy);
+            std.mem.sort(Matched, copy, {}, Matched.beforeImportant);
+            for (copy) |x| for (x.rule.decls) |*d| if (d.important) try e.offer(&w, d, s.vars);
+            for (inline_decls) |*d| if (d.important) try e.offer(&w, d, s.vars);
+        }
+
+        var ctx: values.LengthContext = .{ .em = parent.font_size, .rem = e.root.font_size, .vw = e.env.width, .vh = e.env.height };
+        if (id == rootElement(e.doc)) ctx.rem = Style.initial.font_size;
+        if (w.of[@intFromEnum(Prop.font_size)] == null) {
+            // Every browser's default for `font-family: monospace` alone is 13 px beside 16.
+            const mono = if (w.of[@intFromEnum(Prop.font_family)]) |v| (if (v.* == .families) justMonospace(v.families) else false) else justMonospace(parent.families);
+            const was = justMonospace(parent.families);
+            if (mono and !was) s.font_size *= 13.0 / 16.0;
+            if (was and !mono) s.font_size *= 16.0 / 13.0;
+        }
+        for (std.enums.values(Prop)) |p| {
+            const v = w.of[@intFromEnum(p)] orelse {
+                if (p == .color or p == .font_size) after(&ctx, p, &s);
+                continue;
+            };
+            apply(&s, parent, p, v, ctx);
+            after(&ctx, p, &s);
+        }
+        // Decorations reach through inline descendants but not into boxes of their own.
+        const own = if (w.of[@intFromEnum(Prop.text_decoration_line)]) |v| (if (v.* == .decoration) v.decoration else 0) else 0;
+        const cut = s.display == .inline_block or s.display == .inline_table or s.display == .inline_flex or s.display == .inline_grid or s.float != .none or s.outOfFlow();
+        s.decoration = own | (if (cut) 0 else parent.decoration);
+        if (own != 0 and w.of[@intFromEnum(Prop.text_decoration_color)] == null) s.decoration_color = s.color;
+        if (own != 0 and s.decoration_color == null) s.decoration_color = s.color;
+        return s;
+    }
+
+    /// Later properties measure in this element's own font size and line height.
+    fn after(ctx: *values.LengthContext, p: Prop, s: *const Style) void {
+        if (p == .font_size) ctx.em = s.font_size;
+        if (p == .line_height) ctx.line_height = switch (s.line_height) {
+            .normal => s.font_size * 1.2,
+            .factor => |f| s.font_size * f,
+            .px => |v| v,
+        };
+    }
+
+    const Winners = struct { of: [std.enums.values(Prop).len]?*const props.Value = @splat(null) };
+
+    const unset: props.Value = .{ .global = .unset };
+
+    fn offer(e: *Engine, w: *Winners, d: *const Decl, vars: ?*const Vars) Allocator.Error!void {
+        switch (d.kind) {
+            .custom => {},
+            .value => w.of[@intFromEnum(d.prop)] = &d.value,
+            .unresolved => {
+                var out: std.ArrayList(Decl) = .empty;
+                const ok = blk: {
+                    const text = try e.substitute(d.raw, vars, null, 0) orelse break :blk false;
+                    const toks = try tk.tokenize(e.arena, text);
+                    break :blk try props.parse(.{ .arena = e.arena, .dark = e.env.dark }, d.name, toks, d.important, &out);
+                };
+                if (ok) {
+                    for (out.items) |*x| w.of[@intFromEnum(x.prop)] = &x.value;
+                    return;
+                }
+                // Invalid once substituted: the property is unset, not left to a weaker rule.
+                const dummy = try tk.tokenize(e.arena, "unset");
+                if (try props.parse(.{ .arena = e.arena }, d.name, dummy, d.important, &out)) {
+                    for (out.items) |x| w.of[@intFromEnum(x.prop)] = &unset;
+                }
+            },
+        }
+    }
+
+    // ---- custom properties --------------------------------------------------------------------
+
+    const Pending = struct {
+        raw: std.StringHashMapUnmanaged([]const u8) = .empty,
+        vars: *Vars,
+    };
+
+    fn customProperties(e: *Engine, parent: ?*const Vars, list: []const Matched, inline_decls: []const Decl, important: bool) Allocator.Error!*const Vars {
+        const v = try e.arena.create(Vars);
+        v.* = .{ .parent = parent };
+        var p: Pending = .{ .vars = v };
+        for (list) |x| for (x.rule.decls) |d| if (d.kind == .custom and !d.important) try p.raw.put(e.arena, d.name, d.raw);
+        for (inline_decls) |d| if (d.kind == .custom and !d.important) try p.raw.put(e.arena, d.name, d.raw);
+        if (important) {
+            for (list) |x| for (x.rule.decls) |d| if (d.kind == .custom and d.important) try p.raw.put(e.arena, d.name, d.raw);
+            for (inline_decls) |d| if (d.kind == .custom and d.important) try p.raw.put(e.arena, d.name, d.raw);
+        }
+        var it = p.raw.iterator();
+        while (it.next()) |kv| _ = try e.resolveVar(kv.key_ptr.*, &p, 0);
+        return v;
+    }
+
+    fn resolveVar(e: *Engine, name: []const u8, p: *Pending, depth: usize) Allocator.Error!?[]const u8 {
+        if (p.vars.map.get(name)) |done| return done;
+        const raw = p.raw.get(name) orelse return Vars.get(p.vars.parent, name);
+        // Marked before it is resolved, so a cycle finds it invalid.
+        try p.vars.map.put(e.arena, name, null);
+        const global = std.mem.trim(u8, raw, " \t\n");
+        const text: ?[]const u8 = if (std.ascii.eqlIgnoreCase(global, "initial"))
+            null
+        else if (std.ascii.eqlIgnoreCase(global, "inherit") or std.ascii.eqlIgnoreCase(global, "unset"))
+            Vars.get(p.vars.parent, name)
+        else
+            try e.substitute(raw, null, p, depth + 1);
+        try p.vars.map.put(e.arena, name, text);
+        return text;
+    }
+
+    /// Replace every var() and env() in `raw`. Null when one has no value and no fallback, or
+    /// the result grows too long.
+    fn substitute(e: *Engine, raw: []const u8, vars: ?*const Vars, pending: ?*Pending, depth: usize) Allocator.Error!?[]const u8 {
+        if (std.ascii.findIgnoreCase(raw, "var(") == null and std.ascii.findIgnoreCase(raw, "env(") == null) return raw;
+        if (depth > limits.max_var_depth) return null;
+        const toks = try tk.tokenize(e.arena, raw);
+        var out: std.ArrayList(u8) = .empty;
+        var r: values.Reader = .{ .toks = toks };
+        while (r.i < toks.len) {
+            const t = toks[r.i];
+            r.i += 1;
+            const is_var = t.kind == .function and std.ascii.eqlIgnoreCase(t.text, "var");
+            const is_env = t.kind == .function and std.ascii.eqlIgnoreCase(t.text, "env");
+            if (!is_var and !is_env) {
+                try out.appendSlice(e.arena, raw[t.start..t.end]);
+            } else {
+                var in: values.Reader = .{ .toks = r.args() };
+                const n = in.next() orelse return null;
+                if (n.kind != .ident) return null;
+                const has_fallback = in.eat(.comma);
+                var v: ?[]const u8 = null;
+                if (is_var) v = if (pending) |p| try e.resolveVar(n.text, p, depth) else Vars.get(vars, n.text);
+                if (v == null and has_fallback) {
+                    const rest = in.toks[in.i..];
+                    const text = if (rest.len > 0) raw[rest[0].start..rest[rest.len - 1].end] else "";
+                    v = try e.substitute(text, vars, pending, depth + 1);
+                }
+                if (v == null and is_env) v = "0px";
+                // A space on each side keeps the pieces separate tokens.
+                try out.append(e.arena, ' ');
+                try out.appendSlice(e.arena, v orelse return null);
+                try out.append(e.arena, ' ');
+            }
+            if (out.items.len > limits.max_value) return null;
+        }
+        e.substituted += out.items.len;
+        return if (e.substituted > limits.max_substituted) null else out.items;
+    }
+};
+
+fn justMonospace(f: []const []const u8) bool {
+    return f.len == 1 and std.mem.eql(u8, f[0], "monospace");
+}
+
+fn blockOf(d: Kw) Kw {
+    return switch (d) {
+        .@"inline", .inline_block, .table_row, .table_row_group, .table_header_group, .table_footer_group, .table_cell, .table_caption, .table_column, .table_column_group => .block,
+        .inline_table => .table,
+        .inline_flex => .flex,
+        .inline_grid => .grid,
+        else => d,
+    };
+}
+
+pub fn blockified(d: Kw) Kw {
+    return blockOf(d);
+}
+
+fn rootElement(doc: *const Document) NodeId {
+    var c = doc.get(Document.root).first;
+    while (c != dom.none) : (c = doc.get(c).next) if (doc.get(c).kind == .element) return c;
+    return dom.none;
+}
+
+/// Compute the style of every element. `rules` are the page's own; `ua_dark` gives the
+/// browser's default colours their dark values.
+pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *const sheet.Rules, ua_dark: bool) Allocator.Error!Styles {
+    var env = rules.env;
+    env.dark = ua_dark;
+    var ua = sheet.Rules.init(arena, gpa, env);
+    defer ua.list.deinit(gpa);
+    try ua.add(ua_text, sheet.unlayered, false);
+    const ua_rules = try arena.dupe(sheet.Rule, ua.list.items);
+    const author = try arena.dupe(sheet.Rule, rules.list.items);
+
+    const of = try arena.alloc(?*const Style, doc.nodes.items.len);
+    @memset(of, null);
+    const quirks = doc.quirks == .quirks;
+    var e: Engine = .{
+        .arena = arena,
+        .gpa = gpa,
+        .doc = doc,
+        .env = rules.env,
+        .ua = try Index.build(arena, ua_rules, false),
+        .author = try Index.build(arena, author, quirks),
+        .m = try selector.Matcher.init(arena, doc),
+        .out = .{ .of = of },
+        .root = &Style.initial,
+    };
+    defer e.deinit();
+
+    const root = rootElement(doc);
+    if (root == dom.none) return e.out;
+    var id = root;
+    var depth: usize = 0;
+    while (id != dom.none) {
+        const n = doc.get(id);
+        var descend = false;
+        if (n.kind == .element) {
+            const parent: *const Style = if (id == root) &Style.initial else e.out.of[n.parent].?;
+            const s = try e.element(id, parent);
+            e.out.of[id] = s;
+            if (id == root) e.root = s;
+            // Nothing inside a hidden element is shown, so nothing inside it needs a style.
+            descend = s.display != .none and depth < limits.max_depth;
+        }
+        if (descend and n.first != dom.none) {
+            id = n.first;
+            depth += 1;
+            continue;
+        }
+        while (id != root and doc.get(id).next == dom.none) {
+            id = doc.get(id).parent;
+            depth -= 1;
+        }
+        id = if (id == root) dom.none else doc.get(id).next;
+    }
+    return e.out;
+}
+
+// ---- applying values --------------------------------------------------------------------------------
+
+fn lengthOf(v: *const props.Value, ctx: values.LengthContext) ?Length {
+    return switch (v.*) {
+        .dim => |d| values.dimToLength(d, ctx),
+        .expr => |x| values.evalLength(x, ctx),
+        .kw => |k| switch (k) {
+            .auto => Length.auto,
+            .none => Length.none,
+            .min_content => .{ .kind = .min_content },
+            .max_content => .{ .kind = .max_content },
+            .fit_content => .{ .kind = .fit_content },
+            .normal => Length.zero,
+            else => null,
+        },
+        else => null,
+    };
+}
+
+fn pxOf(v: *const props.Value, ctx: values.LengthContext, base: f32) f32 {
+    const l = lengthOf(v, ctx) orelse return 0;
+    return l.resolve(base);
+}
+
+fn colorOf(v: *const props.Value) ?Color {
+    return switch (v.*) {
+        .color => |c| switch (c) {
+            .rgba => |x| x,
+            .current => null,
+        },
+        else => null,
+    };
+}
+
+fn borderWidth(v: *const props.Value, ctx: values.LengthContext) f32 {
+    return switch (v.*) {
+        .kw => |k| switch (k) {
+            .thin => 1,
+            .thick => 5,
+            else => 3,
+        },
+        else => @max(0, pxOf(v, ctx, 0)),
+    };
+}
+
+fn fontSize(v: *const props.Value, parent: f32, ctx: values.LengthContext) f32 {
+    const px = switch (v.*) {
+        .kw => |k| switch (k) {
+            .xx_small => 9,
+            .x_small => 10,
+            .small => 13,
+            .large => 18,
+            .x_large => 24,
+            .xx_large => 32,
+            .xxx_large => 48,
+            .smaller => parent / 1.2,
+            .larger => parent * 1.2,
+            else => @as(f32, 16),
+        },
+        else => pxOf(v, ctx, parent),
+    };
+    return std.math.clamp(px, 0, 2000);
+}
+
+fn weightOf(v: *const props.Value, parent: u16) u16 {
+    return switch (v.*) {
+        .num => |n| @intFromFloat(std.math.clamp(n, 1, 1000)),
+        .kw => |k| switch (k) {
+            .bold => 700,
+            .bolder => if (parent < 350) 400 else if (parent < 550) 700 else 900,
+            .lighter => if (parent < 550) 100 else if (parent < 750) 400 else 700,
+            else => 400,
+        },
+        else => 400,
+    };
+}
+
+fn intOf(v: *const props.Value) i32 {
+    return switch (v.*) {
+        .num => |n| @intFromFloat(std.math.clamp(n, -1e9, 1e9)),
+        else => 0,
+    };
+}
+
+fn kwOf(v: *const props.Value, otherwise: Kw) Kw {
+    return if (v.* == .kw) v.kw else otherwise;
+}
+
+/// The `Style` fields a property sets, which `inherit` and `initial` copy.
+fn copyFrom(s: *Style, from: *const Style, p: Prop) void {
+    switch (p) {
+        .font_size => s.font_size = from.font_size,
+        .color => s.color = from.color,
+        .line_height => s.line_height = from.line_height,
+        .display => s.display = from.display,
+        .position => s.position = from.position,
+        .float => s.float = from.float,
+        .clear => s.clear = from.clear,
+        .box_sizing => s.border_box = from.border_box,
+        .visibility => s.visibility = from.visibility,
+        .opacity => s.opacity = from.opacity,
+        .overflow_x => s.overflow_x = from.overflow_x,
+        .overflow_y => s.overflow_y = from.overflow_y,
+        .z_index => s.z_index = from.z_index,
+        .clip_hidden => s.clip_hidden = from.clip_hidden,
+        .width => s.width = from.width,
+        .height => s.height = from.height,
+        .min_width => s.min_width = from.min_width,
+        .min_height => s.min_height = from.min_height,
+        .max_width => s.max_width = from.max_width,
+        .max_height => s.max_height = from.max_height,
+        .aspect_ratio => s.aspect_ratio = from.aspect_ratio,
+        .margin_top, .margin_right, .margin_bottom, .margin_left => s.margin[side(p, .margin_top)] = from.margin[side(p, .margin_top)],
+        .padding_top, .padding_right, .padding_bottom, .padding_left => s.padding[side(p, .padding_top)] = from.padding[side(p, .padding_top)],
+        .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => s.border[side(p, .border_top_width)].width = from.border[side(p, .border_top_width)].width,
+        .border_top_style, .border_right_style, .border_bottom_style, .border_left_style => s.border[side(p, .border_top_style)].style = from.border[side(p, .border_top_style)].style,
+        .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => s.border[side(p, .border_top_color)].color = from.border[side(p, .border_top_color)].color,
+        .border_top_left_radius, .border_top_right_radius, .border_bottom_right_radius, .border_bottom_left_radius => s.radius[side(p, .border_top_left_radius)] = from.radius[side(p, .border_top_left_radius)],
+        .top, .right, .bottom, .left => s.inset[side(p, .top)] = from.inset[side(p, .top)],
+        .background_color => s.background_color = from.background_color,
+        .background_image => s.background_image = from.background_image,
+        .background_repeat => s.background_repeat = from.background_repeat,
+        .background_size => {
+            s.background_size = from.background_size;
+            s.background_fit = from.background_fit;
+        },
+        .background_position_x => s.background_pos[0] = from.background_pos[0],
+        .background_position_y => s.background_pos[1] = from.background_pos[1],
+        .font_family => s.families = from.families,
+        .font_weight => s.weight = from.weight,
+        .font_style => s.italic = from.italic,
+        .font_variant => s.small_caps = from.small_caps,
+        .text_align => s.text_align = from.text_align,
+        .text_decoration_line => {},
+        .text_decoration_color => s.decoration_color = null,
+        .text_transform => s.text_transform = from.text_transform,
+        .text_indent => s.text_indent = from.text_indent,
+        .letter_spacing => s.letter_spacing = from.letter_spacing,
+        .word_spacing => s.word_spacing = from.word_spacing,
+        .white_space => s.white_space = from.white_space,
+        .overflow_wrap => s.break_words = from.break_words,
+        .word_break => s.break_all = from.break_all,
+        .vertical_align => {
+            s.vertical_align = from.vertical_align;
+            s.vertical_shift = from.vertical_shift;
+        },
+        .list_style_type => {
+            s.list_type = from.list_type;
+            s.list_string = from.list_string;
+        },
+        .list_style_position => s.list_inside = from.list_inside,
+        .list_style_image => {},
+        .content => s.content = from.content,
+        .counter_reset => s.counter_reset = from.counter_reset,
+        .counter_increment => s.counter_increment = from.counter_increment,
+        .quotes => s.quotes = from.quotes,
+        .table_layout => s.table_fixed = from.table_fixed,
+        .border_collapse => s.collapse = from.collapse,
+        .border_spacing_x => s.spacing_x = from.spacing_x,
+        .border_spacing_y => s.spacing_y = from.spacing_y,
+        .caption_side => s.caption_bottom = from.caption_bottom,
+        .flex_direction => s.flex_direction = from.flex_direction,
+        .flex_wrap => s.flex_wrap = from.flex_wrap,
+        .flex_grow => s.flex_grow = from.flex_grow,
+        .flex_shrink => s.flex_shrink = from.flex_shrink,
+        .flex_basis => s.flex_basis = from.flex_basis,
+        .justify_content => s.justify_content = from.justify_content,
+        .align_items => s.align_items = from.align_items,
+        .align_self => s.align_self = from.align_self,
+        .align_content => s.align_content = from.align_content,
+        .justify_items => s.justify_items = from.justify_items,
+        .justify_self => s.justify_self = from.justify_self,
+        .order => s.order = from.order,
+        .row_gap => s.row_gap = from.row_gap,
+        .column_gap => s.column_gap = from.column_gap,
+        .grid_template_columns => s.grid_columns = from.grid_columns,
+        .grid_template_rows => s.grid_rows = from.grid_rows,
+        .grid_auto_rows => s.grid_auto_rows = from.grid_auto_rows,
+        .grid_template_areas => s.grid_areas = from.grid_areas,
+        .grid_auto_flow => s.grid_column_flow = from.grid_column_flow,
+        .grid_row_start => s.grid_row[0] = from.grid_row[0],
+        .grid_row_end => s.grid_row[1] = from.grid_row[1],
+        .grid_column_start => s.grid_column[0] = from.grid_column[0],
+        .grid_column_end => s.grid_column[1] = from.grid_column[1],
+        .object_fit => s.object_fit = from.object_fit,
+        .outline_style => {},
+    }
+}
+
+fn side(p: Prop, first: Prop) usize {
+    return @intFromEnum(p) - @intFromEnum(first);
+}
+
+fn apply(s: *Style, parent: *const Style, p: Prop, v: *const props.Value, ctx: values.LengthContext) void {
+    if (v.* == .global) {
+        const from = switch (v.global) {
+            .inherit => parent,
+            .initial => &Style.initial,
+            .unset => if (p.inherited()) parent else &Style.initial,
+        };
+        return copyFrom(s, from, p);
+    }
+    switch (p) {
+        .font_size => s.font_size = fontSize(v, parent.font_size, ctx),
+        .color => s.color = colorOf(v) orelse parent.color,
+        .line_height => s.line_height = switch (v.*) {
+            .num => |n| .{ .factor = n },
+            .kw => .normal,
+            else => .{ .px = pxOf(v, ctx, s.font_size) },
+        },
+        .display => s.display = kwOf(v, .@"inline"),
+        .position => s.position = kwOf(v, .static),
+        .float => s.float = kwOf(v, .none),
+        .clear => s.clear = kwOf(v, .none),
+        .box_sizing => s.border_box = kwOf(v, .content_box) == .border_box,
+        .visibility => s.visibility = kwOf(v, .visible),
+        .opacity => s.opacity = std.math.clamp(if (v.* == .num) v.num else 1, 0, 1),
+        .overflow_x => s.overflow_x = kwOf(v, .visible),
+        .overflow_y => s.overflow_y = kwOf(v, .visible),
+        .z_index => s.z_index = if (v.* == .num) intOf(v) else null,
+        .clip_hidden => s.clip_hidden = v.* == .num and v.num == 1,
+        .width => s.width = lengthOf(v, ctx) orelse .auto,
+        .height => s.height = lengthOf(v, ctx) orelse .auto,
+        .min_width => s.min_width = lengthOf(v, ctx) orelse .auto,
+        .min_height => s.min_height = lengthOf(v, ctx) orelse .auto,
+        .max_width => s.max_width = lengthOf(v, ctx) orelse .none,
+        .max_height => s.max_height = lengthOf(v, ctx) orelse .none,
+        .aspect_ratio => s.aspect_ratio = if (v.* == .num) v.num else 0,
+        .margin_top, .margin_right, .margin_bottom, .margin_left => s.margin[side(p, .margin_top)] = lengthOf(v, ctx) orelse .zero,
+        .padding_top, .padding_right, .padding_bottom, .padding_left => s.padding[side(p, .padding_top)] = lengthOf(v, ctx) orelse .zero,
+        .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => s.border[side(p, .border_top_width)].width = borderWidth(v, ctx),
+        .border_top_style, .border_right_style, .border_bottom_style, .border_left_style => s.border[side(p, .border_top_style)].style = kwOf(v, .none),
+        .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => s.border[side(p, .border_top_color)].color = colorOf(v),
+        .border_top_left_radius, .border_top_right_radius, .border_bottom_right_radius, .border_bottom_left_radius => s.radius[side(p, .border_top_left_radius)] = lengthOf(v, ctx) orelse .zero,
+        .top, .right, .bottom, .left => s.inset[side(p, .top)] = lengthOf(v, ctx) orelse .auto,
+        .background_color => s.background_color = colorOf(v) orelse s.color,
+        .background_image => s.background_image = if (v.* == .image) v.image else .none,
+        .background_repeat => s.background_repeat = kwOf(v, .repeat),
+        .background_size => {
+            s.background_fit = kwOf(v, .auto);
+            s.background_size = if (v.* == .kw) .auto else lengthOf(v, ctx) orelse .auto;
+        },
+        .background_position_x => s.background_pos[0] = lengthOf(v, ctx) orelse .zero,
+        .background_position_y => s.background_pos[1] = lengthOf(v, ctx) orelse .zero,
+        .font_family => s.families = if (v.* == .families) v.families else parent.families,
+        .font_weight => s.weight = weightOf(v, parent.weight),
+        .font_style => s.italic = kwOf(v, .normal) != .normal,
+        .font_variant => s.small_caps = kwOf(v, .normal) == .small_caps,
+        .text_align => s.text_align = kwOf(v, .start),
+        .text_decoration_line => {},
+        .text_decoration_color => s.decoration_color = colorOf(v) orelse s.color,
+        .text_transform => s.text_transform = kwOf(v, .none),
+        .text_indent => s.text_indent = lengthOf(v, ctx) orelse .zero,
+        .letter_spacing => s.letter_spacing = pxOf(v, ctx, 0),
+        .word_spacing => s.word_spacing = pxOf(v, ctx, 0),
+        .white_space => switch (kwOf(v, .normal)) {
+            // `text-wrap` shares this slot: `wrap` undoes `nowrap`, the rest is taste.
+            .wrap => if (s.white_space == .nowrap) {
+                s.white_space = .normal;
+            },
+            .balance, .pretty, .stable => {},
+            else => |k| s.white_space = k,
+        },
+        .overflow_wrap => s.break_words = kwOf(v, .normal) != .normal,
+        .word_break => {
+            s.break_all = kwOf(v, .normal) == .break_all;
+            if (kwOf(v, .normal) == .break_word) s.break_words = true;
+        },
+        .vertical_align => {
+            s.vertical_align = kwOf(v, .baseline);
+            s.vertical_shift = if (v.* == .kw) .zero else lengthOf(v, ctx) orelse .zero;
+        },
+        .list_style_type => {
+            s.list_string = if (v.* == .string) v.string else null;
+            s.list_type = kwOf(v, .none);
+        },
+        .list_style_position => s.list_inside = kwOf(v, .outside) == .inside,
+        .list_style_image => {},
+        .content => s.content = if (v.* == .content) v.content else null,
+        .counter_reset => s.counter_reset = if (v.* == .counters) v.counters else &.{},
+        .counter_increment => s.counter_increment = if (v.* == .counters) v.counters else &.{},
+        .quotes => s.quotes = switch (v.*) {
+            .quotes => |q| q,
+            .kw => |k| if (k == .none) &.{} else Style.initial.quotes,
+            else => Style.initial.quotes,
+        },
+        .table_layout => s.table_fixed = kwOf(v, .auto) == .fixed,
+        .border_collapse => s.collapse = kwOf(v, .separate) == .collapse,
+        .border_spacing_x => s.spacing_x = pxOf(v, ctx, 0),
+        .border_spacing_y => s.spacing_y = pxOf(v, ctx, 0),
+        .caption_side => s.caption_bottom = kwOf(v, .top) == .bottom,
+        .flex_direction => s.flex_direction = kwOf(v, .row),
+        .flex_wrap => s.flex_wrap = kwOf(v, .nowrap),
+        .flex_grow => s.flex_grow = if (v.* == .num) v.num else 0,
+        .flex_shrink => s.flex_shrink = if (v.* == .num) v.num else 1,
+        .flex_basis => s.flex_basis = lengthOf(v, ctx) orelse .auto,
+        .justify_content => s.justify_content = kwOf(v, .normal),
+        .align_items => s.align_items = kwOf(v, .normal),
+        .align_self => s.align_self = kwOf(v, .auto),
+        .align_content => s.align_content = kwOf(v, .normal),
+        .justify_items => s.justify_items = kwOf(v, .normal),
+        .justify_self => s.justify_self = kwOf(v, .auto),
+        .order => s.order = intOf(v),
+        .row_gap => s.row_gap = lengthOf(v, ctx) orelse .zero,
+        .column_gap => s.column_gap = lengthOf(v, ctx) orelse .zero,
+        .grid_template_columns => s.grid_columns = if (v.* == .tracks) v.tracks else &.{},
+        .grid_template_rows => s.grid_rows = if (v.* == .tracks) v.tracks else &.{},
+        .grid_auto_rows => s.grid_auto_rows = if (v.* == .tracks) v.tracks else &.{},
+        .grid_template_areas => s.grid_areas = if (v.* == .areas) v.areas else .{ .cols = 0, .cells = &.{} },
+        .grid_auto_flow => s.grid_column_flow = kwOf(v, .row) == .column,
+        .grid_row_start => s.grid_row[0] = if (v.* == .line) v.line else .auto,
+        .grid_row_end => s.grid_row[1] = if (v.* == .line) v.line else .auto,
+        .grid_column_start => s.grid_column[0] = if (v.* == .line) v.line else .auto,
+        .grid_column_end => s.grid_column[1] = if (v.* == .line) v.line else .auto,
+        .object_fit => s.object_fit = kwOf(v, .fill),
+        .outline_style => {},
+    }
+}
+
+// ---- HTML attributes that carry style ------------------------------------------------------------------
+
+/// `100`, `100px` or `50%`, by the HTML rules for dimension values.
+fn dimensionAttr(s_in: []const u8) ?props.Value {
+    const s = std.mem.trimStart(u8, s_in, " \t\n\x0c\r");
+    var n: usize = 0;
+    while (n < s.len and (std.ascii.isDigit(s[n]) or s[n] == '.')) n += 1;
+    if (n == 0 or n > 20) return null;
+    const v = std.fmt.parseFloat(f32, s[0..n]) catch return null;
+    return .{ .dim = .{ .v = @min(v, 1e6), .unit = if (n < s.len and s[n] == '%') .pct else .px } };
+}
+
+/// The HTML rules for legacy colour values, reduced to names and the hexadecimal forms,
+/// with or without the `#`.
+fn colorAttr(s_in: []const u8) ?props.Value {
+    const s = std.mem.trim(u8, s_in, " \t\n\x0c\r");
+    if (s.len == 0) return null;
+    const c = values.namedColor(s) orelse values.hexColor(if (s[0] == '#') s[1..] else s) orelse return null;
+    return .{ .color = .{ .rgba = c } };
+}
+
+fn addHints(a: Allocator, doc: *const Document, id: NodeId, out: *std.ArrayList(Decl)) Allocator.Error!void {
+    const n = doc.get(id);
+    if (n.ns != .html) return;
+    const put = struct {
+        fn f(al: Allocator, o: *std.ArrayList(Decl), p: Prop, v: ?props.Value) Allocator.Error!void {
+            if (v) |x| try o.append(al, .{ .prop = p, .value = x });
+        }
+    }.f;
+    const attr = struct {
+        fn f(d: *const Document, i: NodeId, name: []const u8) ?[]const u8 {
+            return d.attr(i, name);
+        }
+    }.f;
+    const eq = std.ascii.eqlIgnoreCase;
+    const auto: props.Value = .{ .kw = .auto };
+
+    switch (n.tag) {
+        .body, .table, .thead, .tbody, .tfoot, .tr, .td, .th => {
+            if (attr(doc, id, "bgcolor")) |v| try put(a, out, .background_color, colorAttr(v));
+            if (attr(doc, id, "background")) |v| if (v.len > 0) try put(a, out, .background_image, .{ .image = .{ .url = v } });
+        },
+        else => {},
+    }
+    switch (n.tag) {
+        .img, .table, .td, .th, .col, .colgroup, .hr, .iframe, .video, .embed, .object, .canvas, .input, .svg => {
+            const applies = n.tag != .input or eq(attr(doc, id, "type") orelse "", "image");
+            if (applies) {
+                if (attr(doc, id, "width")) |v| try put(a, out, .width, dimensionAttr(v));
+                if (n.tag != .hr) if (attr(doc, id, "height")) |v| try put(a, out, .height, dimensionAttr(v));
+            }
+        },
+        else => {},
+    }
+    if (attr(doc, id, "align")) |v| switch (n.tag) {
+        .img, .iframe, .embed, .object => {
+            if (eq(v, "left") or eq(v, "right")) try put(a, out, .float, .{ .kw = if (eq(v, "left")) .left else .right });
+            if (eq(v, "middle") or eq(v, "absmiddle") or eq(v, "center")) try put(a, out, .vertical_align, .{ .kw = .middle });
+            if (eq(v, "top")) try put(a, out, .vertical_align, .{ .kw = .top });
+        },
+        .table, .hr => {
+            if (eq(v, "center")) {
+                try put(a, out, .margin_left, auto);
+                try put(a, out, .margin_right, auto);
+            } else if (n.tag == .table and (eq(v, "left") or eq(v, "right"))) {
+                try put(a, out, .float, .{ .kw = if (eq(v, "left")) .left else .right });
+            } else if (eq(v, "left")) {
+                try put(a, out, .margin_left, .{ .dim = .{ .v = 0 } });
+            } else if (eq(v, "right")) try put(a, out, .margin_right, .{ .dim = .{ .v = 0 } });
+        },
+        else => {
+            const k: ?Kw = if (eq(v, "left")) .left else if (eq(v, "right")) .right else if (eq(v, "center") or eq(v, "middle")) .center else if (eq(v, "justify")) .justify else null;
+            if (k) |x| try put(a, out, .text_align, .{ .kw = x });
+        },
+    };
+    if (attr(doc, id, "valign")) |v| {
+        const k: ?Kw = if (eq(v, "top")) .top else if (eq(v, "middle")) .middle else if (eq(v, "bottom")) .bottom else if (eq(v, "baseline")) .baseline else null;
+        if (k) |x| try put(a, out, .vertical_align, .{ .kw = x });
+    }
+    switch (n.tag) {
+        .body => if (attr(doc, id, "text")) |v| try put(a, out, .color, colorAttr(v)),
+        .a => if (attr(doc, id, "href") != null) {
+            const body = doc.find(.body);
+            if (body != dom.none) if (doc.attr(body, "link")) |v| try put(a, out, .color, colorAttr(v));
+        },
+        .font, .basefont => {
+            if (attr(doc, id, "color")) |v| try put(a, out, .color, colorAttr(v));
+            if (attr(doc, id, "face")) |v| {
+                var one: std.ArrayList(Decl) = .empty;
+                if (try props.parse(.{ .arena = a }, "font-family", try tk.tokenize(a, v), false, &one)) try out.appendSlice(a, one.items);
+            }
+            if (attr(doc, id, "size")) |v_in| {
+                const v = std.mem.trim(u8, v_in, " \t\n");
+                if (std.fmt.parseInt(i32, v, 10)) |x| {
+                    const relative = v[0] == '+' or v[0] == '-';
+                    const size = std.math.clamp(if (relative) 3 +| x else x, 1, 7);
+                    const kws = [_]Kw{ .x_small, .small, .medium, .large, .x_large, .xx_large, .xxx_large };
+                    try put(a, out, .font_size, .{ .kw = kws[@intCast(size - 1)] });
+                } else |_| {}
+            }
+        },
+        .img => {
+            if (attr(doc, id, "border")) |v| if (dimensionAttr(v)) |w| try borderAll(a, out, w, .solid);
+            if (attr(doc, id, "hspace")) |v| {
+                try put(a, out, .margin_left, dimensionAttr(v));
+                try put(a, out, .margin_right, dimensionAttr(v));
+            }
+            if (attr(doc, id, "vspace")) |v| {
+                try put(a, out, .margin_top, dimensionAttr(v));
+                try put(a, out, .margin_bottom, dimensionAttr(v));
+            }
+        },
+        .hr => {
+            if (attr(doc, id, "color")) |v| if (colorAttr(v)) |c| {
+                try put(a, out, .background_color, c);
+                for ([_]Prop{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color }) |p| try put(a, out, p, c);
+            };
+            if (attr(doc, id, "size")) |v| if (dimensionAttr(v)) |d| {
+                if (d.dim.v >= 2) try put(a, out, .height, .{ .dim = .{ .v = d.dim.v - 2 } });
+            };
+        },
+        .table => {
+            if (attr(doc, id, "cellspacing")) |v| if (dimensionAttr(v)) |d| if (d.dim.unit == .px) {
+                try put(a, out, .border_spacing_x, d);
+                try put(a, out, .border_spacing_y, d);
+            };
+            if (attr(doc, id, "border")) |v| {
+                const w = dimensionAttr(v) orelse props.Value{ .dim = .{ .v = 1 } };
+                if (w.dim.v > 0) try borderAll(a, out, w, .outset);
+            }
+            // Inside `<center>` a table is centred as a box, not only its text.
+            if (n.parent != dom.none and doc.isHtml(n.parent, .center) and attr(doc, id, "align") == null) {
+                try put(a, out, .margin_left, auto);
+                try put(a, out, .margin_right, auto);
+            }
+            if (doc.quirks == .quirks) {
+                try put(a, out, .font_size, .{ .kw = .medium });
+                try put(a, out, .font_weight, .{ .kw = .normal });
+                try put(a, out, .font_style, .{ .kw = .normal });
+                try put(a, out, .text_align, .{ .kw = .start });
+            }
+        },
+        .td, .th => {
+            var t = n.parent;
+            var up: usize = 0;
+            while (t != dom.none and up < 4 and !doc.isHtml(t, .table)) : (up += 1) t = doc.get(t).parent;
+            if (t != dom.none and doc.isHtml(t, .table)) {
+                if (doc.attr(t, "cellpadding")) |v| if (dimensionAttr(v)) |d| {
+                    for ([_]Prop{ .padding_top, .padding_right, .padding_bottom, .padding_left }) |p| try put(a, out, p, d);
+                };
+                if (doc.attr(t, "border")) |v| {
+                    const w = dimensionAttr(v) orelse props.Value{ .dim = .{ .v = 1 } };
+                    if (w.dim.v > 0) try borderAll(a, out, .{ .dim = .{ .v = 1 } }, .inset);
+                }
+            }
+        },
+        else => {},
+    }
+}
+
+fn borderAll(a: Allocator, out: *std.ArrayList(Decl), w: props.Value, style: Kw) Allocator.Error!void {
+    for ([_]Prop{ .border_top_width, .border_right_width, .border_bottom_width, .border_left_width }) |p| try out.append(a, .{ .prop = p, .value = w });
+    for ([_]Prop{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style }) |p| try out.append(a, .{ .prop = p, .value = .{ .kw = style } });
+}
+
+// ---- tests ------------------------------------------------------------------------------------------------
+
+const testing = std.testing;
+
+const Tester = struct {
+    arena: std.heap.ArenaAllocator,
+    doc: Document = undefined,
+    styles: Styles = undefined,
+
+    fn init(html: []const u8, css: []const u8) !*Tester {
+        const t = try testing.allocator.create(Tester);
+        t.* = .{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+        const a = t.arena.allocator();
+        t.doc = try @import("../html/parser.zig").parse(a, testing.allocator, html, .{});
+        var rules = sheet.Rules.init(a, testing.allocator, .{});
+        defer rules.deinit();
+        try rules.add(css, sheet.unlayered, false);
+        t.styles = try compute(a, testing.allocator, &t.doc, &rules, false);
+        return t;
+    }
+
+    fn deinit(t: *Tester) void {
+        t.arena.deinit();
+        testing.allocator.destroy(t);
+    }
+
+    fn get(t: *Tester, tag: dom.Tag) *const Style {
+        return t.styles.get(t.doc.find(tag)).?;
+    }
+};
+
+test "cascade order: specificity, order, layers, importance, style attribute" {
+    const t = try Tester.init("<!doctype html><p id=x class=c style='top: 5px; left: 1px'><i>",
+        \\@layer low { #x { color: #010101; right: 9px !important } }
+        \\p { color: #020202; right: 8px !important; left: 2px !important }
+        \\.c { color: #030303; width: 1px } p { width: 2px } i { color: inherit; margin: 1em; font-size: 2em }
+    );
+    defer t.deinit();
+    const p = t.get(.p);
+    try testing.expectEqual(@as(u8, 3), p.color.r);
+    try testing.expectEqual(@as(f32, 1), p.width.px);
+    try testing.expectEqual(@as(f32, 5), p.inset[0].px);
+    try testing.expectEqual(@as(f32, 9), p.inset[1].px);
+    try testing.expectEqual(@as(f32, 2), p.inset[3].px);
+    const i = t.get(.i);
+    try testing.expectEqual(@as(u8, 3), i.color.r);
+    try testing.expectEqual(@as(f32, 32), i.font_size);
+    try testing.expectEqual(@as(f32, 32), i.margin[0].px);
+    try testing.expect(i.italic);
+}
+
+test "custom properties: inheritance, fallback, cycles, invalid values" {
+    const t = try Tester.init("<!doctype html><body><p><b>",
+        \\:root { --a: 3px; --b: calc(var(--a) * 2); --loop: var(--pool); --pool: var(--loop); --junk: 12deg }
+        \\p { --a: 5px; width: var(--b); height: var(--none, 7px); left: var(--loop, 8px); margin: 1px var(--a); color: #111; top: 1px }
+        \\p { top: var(--junk) }
+        \\b { width: var(--a); color: var(--junk) }
+    );
+    defer t.deinit();
+    const p = t.get(.p);
+    // --b was resolved on the root, where --a is 3px.
+    try testing.expectEqual(@as(f32, 6), p.width.px);
+    try testing.expectEqual(@as(f32, 7), p.height.px);
+    try testing.expectEqual(@as(f32, 8), p.inset[3].px);
+    try testing.expectEqual(@as(f32, 5), p.margin[1].px);
+    try testing.expect(p.inset[0].isAuto());
+    const b = t.get(.b);
+    try testing.expectEqual(@as(f32, 5), b.width.px);
+    try testing.expectEqual(@as(u8, 0x11), b.color.r);
+}
+
+test "exponential custom properties stay bounded" {
+    var css: std.ArrayList(u8) = .empty;
+    defer css.deinit(testing.allocator);
+    try css.appendSlice(testing.allocator, ":root { --x0: lollollol;");
+    for (1..40) |i| {
+        var b: [200]u8 = undefined;
+        try css.appendSlice(testing.allocator, try std.fmt.bufPrint(&b, "--x{d}: var(--x{d}) var(--x{d}) var(--x{d}) var(--x{d});", .{ i, i - 1, i - 1, i - 1, i - 1 }));
+    }
+    try css.appendSlice(testing.allocator, "color: var(--x39, red) }");
+    const t = try Tester.init("<!doctype html>", css.items);
+    defer t.deinit();
+    try testing.expectEqual(@as(u8, 255), t.get(.html).color.r);
+}
+
+test "HTML attributes sit between the browser's and the page's rules" {
+    const t = try Tester.init("<!doctype html><table border=2 cellpadding=4 width='50%' bgcolor=abc><tr><td align=right><font size=+1 color=#ff0000>x", "td { padding-left: 1px }");
+    defer t.deinit();
+    const table = t.get(.table);
+    try testing.expectEqual(@as(f32, 0.5), table.width.pct);
+    try testing.expectEqual(@as(f32, 2), table.border[0].width);
+    try testing.expectEqual(@as(u8, 0xaa), table.background_color.r);
+    const td = t.get(.td);
+    try testing.expectEqual(@as(f32, 4), td.padding[0].px);
+    try testing.expectEqual(@as(f32, 1), td.padding[3].px);
+    try testing.expectEqual(Kw.right, td.text_align);
+    try testing.expectEqual(@as(f32, 18), t.get(.font).font_size);
+}
+
+test "like elements share one style" {
+    const t = try Tester.init("<!doctype html><ul><li class=a>1<li class=a>2<li>3</ul>", ".a { color: red }");
+    defer t.deinit();
+    const ul = t.doc.find(.ul);
+    const one = t.doc.get(ul).first;
+    const two = t.doc.get(one).next;
+    try testing.expectEqual(t.styles.get(one), t.styles.get(two));
+    try testing.expect(t.styles.get(two) != t.styles.get(t.doc.get(two).next));
+}
