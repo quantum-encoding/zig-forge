@@ -136,8 +136,12 @@ pub const Renderer = struct {
     fn settle(r: *Renderer, s: *Slot) void {
         const b = s.running orelse return;
         const c = mt.Commands{ .buffer = b };
-        c.wait() catch {};
-        r.gpu_seconds = c.gpuSeconds();
+        // Commands that were never committed, because the frame ended in an error, never finish.
+        const committed: usize = 2;
+        if (objc.msg(usize, b, "status", .{}) >= committed) {
+            c.wait() catch {};
+            r.gpu_seconds = c.gpuSeconds();
+        }
         objc.release(b);
         s.running = null;
     }
