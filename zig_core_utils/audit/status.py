@@ -62,6 +62,9 @@ GAPS = {
     "zmore": ["fails when a file cannot be read or the output not written, where util-linux's succeeds (deliberate)",
               "a search without a result stays where it is, where util-linux's shows the next lines without a prompt (deliberate)",
               "can go back in piped input, which util-linux's cannot (deliberate)"],
+    "zjq": ["index and indices count characters, as slices do and as jq does since 1.8; 1.7 counts bytes (deliberate)",
+            "a group that took no part in an empty match has offset -1, as in jq 1.8", "reads the functions added in 1.8 too",
+            "no Bessel functions; the last digits of gamma can differ", "a word for --indent is an error (deliberate)"],
     "zstdbuf": ["works only for the utilities here; warns about other commands, which GNU's affects if they use C streams (deliberate)"],
     "zfree": ["needs /proc"],
     "zsys": ["memory, processor and load need /proc"],
@@ -86,6 +89,7 @@ GAPS = {
             "names that are one at the destination, as where case does not matter, are refused; GNU's keeps only one of them (deliberate)",
             "attributes that the other file system cannot hold are left out with a warning", "kill -9 during a copy leaves a file named .zmv-*",
             "network disks have not been tried",
+            "from FAT, a file whose number changes in the moment it is looked at stays although its copy arrived; the status is 1",
             "on macOS, a folder on exFAT with files named ._* beside those they belong to is refused and stays",
             "on macOS, not tried with iCloud files whose contents are not on the disk"],
     "zrm": ["rm -r LINK/ is refused where GNU empties the directory the link names (deliberate)"],
@@ -127,7 +131,7 @@ GAPS = {
             "the name staying present while -f replaces it"],
     "zsync": ["not compared with GNU: a file that can only be written, a symbolic link that leads nowhere, closed "
               "standard output"],
-    "zstat": ["QUOTING_STYLE is ignored", "--cached has no effect", "%U and %G consult only /etc/passwd and /etc/group "
+    "zstat": ["QUOTING_STYLE is ignored", "%m names the mount a file is under, also when that shows part of the same file system; GNU's names the root of the file system then (deliberate)", "--cached has no effect", "%U and %G consult only /etc/passwd and /etc/group "
               "on Linux"],
     "zchroot": ["names are looked up only in /etc/passwd and /etc/group"],
     "zchcon": ["not tried on a kernel with SELinux", "contexts are not checked before use"],

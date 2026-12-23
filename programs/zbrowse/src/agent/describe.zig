@@ -69,7 +69,8 @@ pub fn quoted(a: Allocator, s: []const u8, max: usize) ![]const u8 {
 pub const View = struct {
     a: Allocator,
     p: *Page,
-    /// Border boxes on the page, by node; zero for what has none.
+    /// Border boxes on the page, by node; zero for what has none. Decoration drawn by
+    /// `::before` and `::after` is not part of an element's box.
     rects: []Rect,
     ids: std.StringHashMapUnmanaged(u32) = .empty,
 
@@ -101,12 +102,12 @@ pub const View = struct {
         const b = t.get(id);
         if (depth > 1500) return;
         const m = if (!b.anonymous and b.kind != .@"inline" and b.style.transform != null) core.effects.multiply(outer, b.style.transform.?.matrix(x, y, b.w, b.h)) else outer;
-        if (b.kind != .@"inline" and b.laid_out and b.node != dom.none and !b.anonymous) v.join(b.node, moved(m, .{ .x = x, .y = y, .w = b.w, .h = b.h }));
+        if (b.kind != .@"inline" and b.laid_out and b.node != dom.none and !b.anonymous and !b.pseudo) v.join(b.node, moved(m, .{ .x = x, .y = y, .w = b.w, .h = b.h }));
         for (t.linesOf(id)) |*l| for (t.fragsOf(l)) |f| if (f.kind != .atomic) {
             // Text counts towards the inline elements around it.
             var at = if (f.kind == .text) t.get(f.box).parent else f.box;
             while (at != box.none and t.get(at).kind == .@"inline") : (at = t.get(at).parent) {
-                if (t.get(at).node != dom.none) v.join(t.get(at).node, moved(m, .{ .x = x + f.x, .y = y + f.y, .w = f.w, .h = f.h }));
+                if (t.get(at).node != dom.none and !t.get(at).pseudo) v.join(t.get(at).node, moved(m, .{ .x = x + f.x, .y = y + f.y, .w = f.w, .h = f.h }));
             }
         };
         v.children(b.first, id, x, y, m, depth);
@@ -229,11 +230,13 @@ pub const Verdict = struct {
 pub fn judge(p: *const Page) Verdict {
     var v: Verdict = .{};
     var pictures: usize = 0;
+    var drawings: usize = 0;
     for (p.display.items) |*i| switch (i.kind) {
         .text => |*t| if (!t.generated and i.alpha > 0.05) {
             for (t.s) |c| v.text += @intFromBool(!std.ascii.isWhitespace(c));
         },
         .image => pictures += 1,
+        .svg => drawings += 1,
         else => {},
     };
     const d = &p.doc;
@@ -257,7 +260,7 @@ pub fn judge(p: *const Page) Verdict {
         if (std.mem.indexOfScalar(u8, n.data, '-') != null) v.islands += 1;
     }
     if (!p.has_script) {
-        if (v.text == 0 and pictures == 0) return .{ .ok = false, .reason = "nothing was drawn: the page has no visible text or pictures" };
+        if (v.text == 0 and pictures == 0 and drawings == 0) return .{ .ok = false, .reason = "nothing was drawn: the page has no visible text or pictures" };
         return v;
     }
     if (root) {

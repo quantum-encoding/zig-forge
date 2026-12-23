@@ -13,6 +13,7 @@
 //! - Template mode (highlighted placeholders when variables empty)
 
 const std = @import("std");
+const warnings = @import("warnings.zig");
 const jv = @import("jv.zig");
 const document = @import("document.zig");
 const image = @import("image.zig");
@@ -66,6 +67,8 @@ pub const ContractData = struct {
     document_type: []const u8 = "document",
     title: []const u8 = "",
     subtitle: []const u8 = "",
+    /// Always fails: a contract does not draw its logo.
+    logo_required: bool = false,
 
     parties: []const Party = &[_]Party{},
     date_line: []const u8 = "",
@@ -587,6 +590,9 @@ pub const ContractRenderer = struct {
                 }
             }
         }
+        // The header has no place for a logo, readable or not.
+        if (self.data.logo_required) return error.LogoNotDrawn;
+        if (warnings.given(self.data.header.logo_base64)) warnings.leftOut(.contract_logo);
 
         // Draw header
         try self.drawHeader(&content);
@@ -761,6 +767,8 @@ fn parseContractJson(allocator: std.mem.Allocator, json_str: []const u8) !Parsed
     data.subtitle = try dupeJsonStringDefault(allocator, root, "subtitle", "");
     data.date_line = try dupeJsonStringDefault(allocator, root, "date_line", "");
     data.footer = try dupeJsonStringDefault(allocator, root, "footer", "Page {{page_number}} of {{total_pages}}");
+
+    data.logo_required = try jv.logoRequired(root);
 
     // Parse header
     if (root.get("header")) |h| {

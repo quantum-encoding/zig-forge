@@ -22,6 +22,8 @@ const webfont = @import("font/webfont.zig");
 const Url = url_mod.Url;
 
 pub const limits = struct {
+    /// Layouts of one page, for containers within containers.
+    pub const max_rounds = 6;
     pub const max_nodes = 400_000;
     pub const max_sheets = 64;
     pub const max_images = 400;
@@ -100,7 +102,10 @@ pub const Page = struct {
     font_units: std.AutoHashMapUnmanaged(text.FontId, text.Units) = .empty,
     /// Characters the page has, by number.
     used: std.DynamicBitSetUnmanaged = .{},
-    uses_container: bool = false,
+    /// Containers are nested deeper than was worked out, so the innermost sizes may be off.
+    unsettled: bool = false,
+    /// A container is asked for more than its size.
+    odd_query: bool = false,
     /// The page says it has a dark style.
     declares_dark: bool = false,
     options: Options = .{},
@@ -602,15 +607,48 @@ pub const Page = struct {
         for (p.order.items) |slot| try p.addRules(&rules, slot, sheet.unlayered);
         p.font_faces = rules.font_faces.items;
         if (p.font_faces.len > 0 and p.used.bit_length == 0) try p.noteCharacters();
-        const styles = try css.compute(v, p.gpa, &p.doc, &rules, ua_dark or (o.dark and rules.dark_scheme), p.chooser());
-        p.styles = styles;
-        p.uses_container = rules.uses_container;
-        try p.backgroundImages(&styles);
-        p.tree = try box.build(v, &p.doc, &styles, .{ .ctx = p, .size = imageSize });
-        _ = try flow.run(&p.tree, p.gpa, &p.doc, p.fonts, .{ .width = o.width, .height = o.height, .images = .{ .ctx = p, .size = imageSize } });
+        // Styles that go by a container's size need a layout to know it. No container is sized by
+        // what it holds, so each round settles one more level of containers within containers.
+        var sizes: css.Sizes = .empty;
+        defer sizes.deinit(p.gpa);
+        p.unsettled = false;
+        p.odd_query = rules.odd_query;
+        var round: usize = 0;
+        while (true) : (round += 1) {
+            const styles = try css.compute(v, p.gpa, &p.doc, &rules, ua_dark or (o.dark and rules.dark_scheme), p.chooser(), &sizes);
+            p.styles = styles;
+            p.tree = try box.build(v, &p.doc, &styles, .{ .ctx = p, .size = imageSize });
+            _ = try flow.run(&p.tree, p.gpa, &p.doc, p.fonts, .{ .width = o.width, .height = o.height, .images = .{ .ctx = p, .size = imageSize } });
+            if (!rules.uses_container and !rules.uses_container_units and !styles.container_units) break;
+            if (!try p.measureContainers(&sizes)) break;
+            if (round + 1 == limits.max_rounds) {
+                p.unsettled = true;
+                break;
+            }
+        }
+        try p.backgroundImages(&p.styles);
         p.display = try list.build(v, p.gpa, &p.tree, &p.doc, p.fonts, o.width);
         p.display.doc = &p.doc;
         p.display.styles = &p.styles;
+    }
+
+    /// Note the content box of every container. True when one is not what the styles went by.
+    fn measureContainers(p: *Page, sizes: *css.Sizes) !bool {
+        var changed = false;
+        for (p.tree.boxes.items) |*b| {
+            if (b.node == dom.none or b.anonymous or b.pseudo or b.kind == .text or b.style.container == .none) continue;
+            const now = [2]f32{
+                @max(0, b.w - b.border[1] - b.border[3] - b.padding[1] - b.padding[3]),
+                @max(0, b.h - b.border[0] - b.border[2] - b.padding[0] - b.padding[2]),
+            };
+            const g = try sizes.getOrPut(p.gpa, b.node);
+            const same = g.found_existing and @abs(g.value_ptr[0] - now[0]) < 0.01 and
+                (b.style.container == .width or @abs(g.value_ptr[1] - now[1]) < 0.01);
+            if (same) continue;
+            g.value_ptr.* = now;
+            changed = true;
+        }
+        return changed;
     }
 
     /// Ask for the background pictures of the elements on the page, not of every rule.

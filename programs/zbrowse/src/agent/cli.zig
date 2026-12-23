@@ -36,6 +36,7 @@ pub const Args = struct {
     scale: f32 = 1,
     strict: bool = false,
     external: bool = false,
+    links: bool = true,
     max: usize = 300,
     tolerance: u8 = 8,
     max_changed: f32 = 0,
@@ -273,14 +274,18 @@ const Run = struct {
             if (i + 1 == r.args.widths.len) {
                 c.bit = (@as(u32, 1) << @intCast(r.args.widths.len)) - 1;
                 try c.document();
-                try c.resources(l.s, r.args.external);
+                try c.resources(l.s, r.args.external, r.args.links);
                 gaps = try check.gaps(r.a, &view, l.s);
             }
         }
         if (l.status >= 400) try list.insert(r.a, 0, .{ .rule = "http", .level = .@"error", .message = try std.fmt.allocPrint(r.a, "the server answered HTTP {d}", .{l.status}), .widths = std.math.maxInt(u32) });
         var errors: usize = 0;
-        for (list.items) |f| errors += @intFromBool(f.level == .@"error");
-        const warnings = list.items.len - errors;
+        var warnings: usize = 0;
+        for (list.items) |f| switch (f.level) {
+            .@"error" => errors += 1,
+            .warning => warnings += 1,
+            .note => {},
+        };
         exit = if (!verdict.ok) .cannot_judge else if (errors > 0 or (r.args.strict and warnings > 0)) .found else .ok;
         std.mem.sort(check.Finding, list.items, {}, struct {
             fn less(_: void, x: check.Finding, y: check.Finding) bool {
@@ -311,6 +316,8 @@ const Run = struct {
                 try j.write(@tagName(f.level));
                 try j.objectField("message");
                 try j.write(f.message);
+                try j.objectField("count");
+                try j.write(f.count);
                 try j.objectField("widths");
                 try j.beginArray();
                 for (r.args.widths, 0..) |w, i| if (f.widths >> @intCast(i) & 1 == 1) try j.write(w);
@@ -365,13 +372,18 @@ const Run = struct {
         try r.out.writeByte('\n');
         if (list.items.len + gaps.len > 0) try r.out.print("{s}\n", .{describe.notice});
         for (list.items) |f| {
-            try r.out.print("{s} {s}", .{ if (f.level == .@"error") "error  " else "warning", f.rule });
+            try r.out.print("{s} {s}", .{ switch (f.level) {
+                .@"error" => "error  ",
+                .warning => "warning",
+                .note => "note   ",
+            }, f.rule });
+            if (f.count > 1) try r.out.print(" x{d}", .{f.count});
             if (f.line > 0) try r.out.print(" line {d}", .{f.line});
             if (@popCount(f.widths) < r.args.widths.len) {
                 try r.out.writeAll(" at");
                 for (r.args.widths, 0..) |w, i| if (f.widths >> @intCast(i) & 1 == 1) try r.out.print(" {d}", .{w});
             }
-            if (f.selector.len > 0 and !std.mem.startsWith(u8, f.selector, "line ")) try r.out.print(" {s}", .{try describe.quoted(r.a, f.selector, 200)});
+            if (f.selector.len > 0 and !std.mem.startsWith(u8, f.selector, "line ")) try r.out.print("{s} {s}", .{ if (f.count > 1) ", e.g." else "", try describe.quoted(r.a, f.selector, 200) });
             if (f.box.w > 0) try r.out.print(" [{d:.0},{d:.0} {d:.0}x{d:.0}]", .{ f.box.x, f.box.y, f.box.w, f.box.h });
             try r.out.print(": {s}", .{f.message});
             if (f.page_text.len > 0) try r.out.print(" {s}", .{try describe.quoted(r.a, f.page_text, 80)});
@@ -592,7 +604,7 @@ const Run = struct {
         try out.append(r.a, .{ "background-color", try r.hex(s.background_color) });
         try out.append(r.a, .{ "font-size", try std.fmt.allocPrint(r.a, "{d:.1}px", .{s.font_size}) });
         try out.append(r.a, .{ "font-weight", try std.fmt.allocPrint(r.a, "{d}", .{s.weight}) });
-        try out.append(r.a, .{ "drawn-in", names[font / 4] });
+        try out.append(r.a, .{ "drawn-in", if (font / 4 < names.len) names[font / 4] else "a web font" });
         try out.append(r.a, .{ "text-align", try r.dashed(s.text_align) });
         if (id) |i| {
             const b = t.get(@intCast(i));
@@ -840,7 +852,7 @@ pub fn parse(a: Allocator, list: []const [:0]const u8, problem: *[]const u8) Par
             continue;
         }
         const name = if (std.mem.eql(u8, s, "-o")) "out" else std.mem.trimStart(u8, s, "-");
-        const Opt = enum { out, width, height, path, dark, json, full, element, scale, strict, @"external-links", max, tolerance, @"max-changed" };
+        const Opt = enum { out, width, height, path, dark, json, full, element, scale, strict, @"external-links", @"no-links", max, tolerance, @"max-changed" };
         const opt = std.meta.stringToEnum(Opt, name) orelse {
             problem.* = try std.fmt.allocPrint(a, "unknown option {s}", .{s});
             return error.Bad;
@@ -851,6 +863,7 @@ pub fn parse(a: Allocator, list: []const [:0]const u8, problem: *[]const u8) Par
             .full => o.full = true,
             .strict => o.strict = true,
             .@"external-links" => o.external = true,
+            .@"no-links" => o.links = false,
             else => {
                 i += 1;
                 problem.* = try std.fmt.allocPrint(a, "{s} needs a value in range", .{s});

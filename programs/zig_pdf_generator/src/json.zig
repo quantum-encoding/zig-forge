@@ -315,6 +315,7 @@ fn parseInvoiceFromValue(allocator: std.mem.Allocator, root: std.json.Value) !in
     data.logo_y = @floatCast(getJsonFloat(obj, "logo_y") orelse 750);
     data.logo_width = @floatCast(getJsonFloat(obj, "logo_width") orelse 80);
     data.logo_height = @floatCast(getJsonFloat(obj, "logo_height") orelse 50);
+    data.logo_required = try jv.logoRequired(obj);
     data.logo_inline = getJsonBool(obj, "logo_inline") orelse false;
     data.logo_banner = getJsonBool(obj, "logo_banner") orelse false;
     data.logo_link_url = try dupeJsonString(allocator, obj, "logo_link_url");

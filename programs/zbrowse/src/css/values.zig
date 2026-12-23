@@ -5,7 +5,7 @@ const Allocator = std.mem.Allocator;
 const tk = @import("tokenizer.zig");
 const Token = tk.Token;
 
-pub const Unit = enum(u8) { px, pct, em, rem, ex, ch, lh, rlh, vw, vh, vmin, vmax };
+pub const Unit = enum(u8) { px, pct, em, rem, ex, ch, lh, rlh, vw, vh, vmin, vmax, cqw, cqh, cqmin, cqmax };
 
 pub const Dim = struct {
     v: f32,
@@ -34,6 +34,9 @@ pub const LengthContext = struct {
     x_height: f32 = 0.5,
     vw: f32 = 1000,
     vh: f32 = 800,
+    /// Size of the containers around the element; without one, the window's.
+    cqw: ?f32 = null,
+    cqh: ?f32 = null,
 };
 
 /// A resolved length: `clamp(lo, px + pct · base, hi)`, where only layout knows the base.
@@ -136,6 +139,10 @@ pub fn dimToPx(d: Dim, c: LengthContext) f32 {
         .vh => d.v * c.vh / 100,
         .vmin => d.v * @min(c.vw, c.vh) / 100,
         .vmax => d.v * @max(c.vw, c.vh) / 100,
+        .cqw => d.v * (c.cqw orelse c.vw) / 100,
+        .cqh => d.v * (c.cqh orelse c.vh) / 100,
+        .cqmin => d.v * @min(c.cqw orelse c.vw, c.cqh orelse c.vh) / 100,
+        .cqmax => d.v * @max(c.cqw orelse c.vw, c.cqh orelse c.vh) / 100,
     });
 }
 
@@ -223,8 +230,10 @@ pub fn unitOf(name: []const u8) ?struct { Unit, f32 } {
         .{ "cm", Unit.px, 96.0 / 2.54 },              .{ "mm", Unit.px, 96.0 / 25.4 },       .{ "q", Unit.px, 96.0 / 101.6 },
         .{ "lh", Unit.lh, 1.0 },                      .{ "rlh", Unit.rlh, 1.0 },             .{ "svh", Unit.vh, 1.0 },
         .{ "lvh", Unit.vh, 1.0 },                     .{ "dvh", Unit.vh, 1.0 },              .{ "svw", Unit.vw, 1.0 },
-        .{ "lvw", Unit.vw, 1.0 },                     .{ "dvw", Unit.vw, 1.0 },              .{ "cqw", Unit.vw, 1.0 },
-        .{ "cqi", Unit.vw, 1.0 },                     .{ "vi", Unit.vw, 1.0 },               .{ "vb", Unit.vh, 1.0 },
+        .{ "lvw", Unit.vw, 1.0 },                     .{ "dvw", Unit.vw, 1.0 },              .{ "cqw", Unit.cqw, 1.0 },
+        .{ "cqi", Unit.cqw, 1.0 },                    .{ "vi", Unit.vw, 1.0 },               .{ "vb", Unit.vh, 1.0 },
+        .{ "cqh", Unit.cqh, 1.0 },                    .{ "cqb", Unit.cqh, 1.0 },             .{ "cqmin", Unit.cqmin, 1.0 },
+        .{ "cqmax", Unit.cqmax, 1.0 },
         .{ "cap", Unit.em, 0.7 },                     .{ "ic", Unit.em, 1.0 },
     };
     inline for (map) |m| if (std.ascii.eqlIgnoreCase(name, m[0])) return .{ m[1], m[2] };

@@ -52,6 +52,8 @@ pub const Box = struct {
     text: []const u8 = "",
     /// The list marker is drawn outside, left of the first line.
     has_marker: bool = false,
+    /// A `::before` or `::after` box; `node` is the element it belongs to.
+    pseudo: bool = false,
     /// What `::marker` rules give it.
     marker_style: ?*const Style = null,
     /// Column and row span of a cell; span of a column.
@@ -225,7 +227,13 @@ const Builder = struct {
     fn children(b: *Builder, node: NodeId, parent: BoxId, depth: usize) Allocator.Error!void {
         if (b.styles.before.get(node)) |s| try b.generated(s, node, parent, depth);
         var c = b.doc.get(node).first;
-        while (c != dom.none) : (c = b.doc.get(c).next) try b.one(c, node, parent, depth);
+        // Of a closed `details` only the summary shows, whatever the page says of the rest.
+        const closed = b.doc.isHtml(node, .details) and b.doc.attr(node, "open") == null;
+        while (c != dom.none) : (c = b.doc.get(c).next) {
+            if (closed and !b.doc.isHtml(c, .summary)) continue;
+            try b.one(c, node, parent, depth);
+            if (closed) break;
+        }
         if (b.styles.after.get(node)) |s| try b.generated(s, node, parent, depth);
     }
 
@@ -402,6 +410,7 @@ const Builder = struct {
             .kind = kindOf(s.display),
             .style = s,
             .node = node,
+            .pseudo = true,
             .inline_level = inlineLevel(s.display) and s.float == .none and !s.outOfFlow(),
         });
         if (text.items.len > 0) _ = try b.t.append(box, .{ .kind = .text, .style = s, .text = text.items, .inline_level = true });

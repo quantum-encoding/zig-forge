@@ -50,7 +50,7 @@ test "headless: only the origin named may be local" {
     }
 }
 
-const page_files = [_][]const u8{ "article", "tables", "broken", "effects", "tailwind", "svg" };
+const page_files = [_][]const u8{ "article", "tables", "broken", "effects", "tailwind", "svg", "stacking" };
 
 fn readPage(a: std.mem.Allocator, name: []const u8) ![]u8 {
     var b: [100]u8 = undefined;
@@ -76,7 +76,7 @@ fn scene(comptime name: []const u8, comptime scale: f32, comptime dark: bool) ha
 }
 
 test "golden pictures" {
-    const scenes = [_]harness.Scene{ scene("article", 1, false), scene("article", 2, false), scene("article", 1, true), scene("tables", 1, false), scene("broken", 1, false), scene("effects", 1, false), scene("effects", 2, false), scene("tailwind", 1, false), scene("svg", 1, false), scene("svg", 1, true) };
+    const scenes = [_]harness.Scene{ scene("article", 1, false), scene("article", 2, false), scene("article", 1, true), scene("tables", 1, false), scene("broken", 1, false), scene("effects", 1, false), scene("effects", 2, false), scene("tailwind", 1, false), scene("svg", 1, false), scene("svg", 1, true), scene("stacking", 1, false) };
     try harness.check(testing.allocator, &scenes, @import("goldens").manifest, options.update_goldens, "goldens");
 }
 
@@ -166,6 +166,7 @@ const scraps = [_][]const u8{
     "<style>*:has(* *:not(:has(~ b))){text-decoration:wavy underline 1e9px;text-underline-offset:-1e9px}</style>", "<style>*{text-decoration:dotted underline .0001px;border-inline:9px solid;grid-auto-columns:1fr 1e9px}</style>",
     "<style>@font-face{font-family:x;src:url(data:font/woff2;base64,d09GMgABAAAAAA==);unicode-range:U+??????-1,U+0-10FFFF,U+Z}*{font-family:x}</style>",
     "<svg viewBox='0 0 9 9'><use href='#bell'/></svg>", "<style>*{fill:url(#a) red;stroke:context-fill;stroke-width:9%;marker:url(#arrow)}</style>", "<img src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22><circle r=%229%22/></svg>'>",
+    "<style>*{container:x/inline-size;width:50cqw}@container x (width>9px){*{container-type:size;height:3cqmax}}</style>", "<style>@container (((not (width<1cqw)){b{@container y{color:red}}}</style>",
     "<style>*{mix-blend-mode:luminosity;isolation:isolate}</style>", "<style>*{mask:url(data:image/svg+xml,%3Csvg/%3E) 0 0/3px}</style>",
     "<table>",      "</table>",     "<div style='float:left;width:50%'>", "<b>",           "</p>",         "<li>",
     "<svg><g>",     "<select>",     "<template>",                         "<!--",          "]]>",          "<style>*{display:flex}</style>",
@@ -263,6 +264,7 @@ const Server = struct {
     port: u16,
     thread: std.Thread = undefined,
     stopping: std.atomic.Value(bool) = .init(false),
+    ended: std.atomic.Value(bool) = .init(false),
     /// Something asked for `/reached.png`, which no test should let happen.
     reached: std.atomic.Value(bool) = .init(false),
 
@@ -277,15 +279,20 @@ const Server = struct {
 
     fn stop(s: *Server) void {
         s.stopping.store(true, .release);
-        // One last connection lets the accept loop see the flag.
-        const at = std.Io.net.IpAddress.parseIp4("127.0.0.1", s.port) catch return;
-        if (at.connect(s.io, .{ .mode = .stream })) |c| c.close(s.io) else |_| {}
+        // A connection lets the accept loop see the flag. On a busy machine one may fail, so
+        // keep knocking until the loop has ended.
+        const at = s.listener.socket.address;
+        while (!s.ended.load(.acquire)) {
+            if (at.connect(s.io, .{ .mode = .stream })) |c| c.close(s.io) else |_| {}
+            s.io.sleep(.fromMilliseconds(5), .awake) catch {};
+        }
         s.thread.join();
         s.listener.deinit(s.io);
         testing.allocator.destroy(s);
     }
 
     fn run(s: *Server) void {
+        defer s.ended.store(true, .release);
         while (!s.stopping.load(.acquire)) {
             const c = s.listener.accept(s.io) catch return;
             defer c.close(s.io);

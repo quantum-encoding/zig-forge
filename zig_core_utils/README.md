@@ -22,11 +22,9 @@ estimates that were not measured; where they disagree with status.json, status.j
 
 ## Warning: tools that remove originals
 
-- **`zmv` between file systems** (to another disk, a USB stick, a network share) is not yet safe
-  for files you have no other copy of. Builds from before commit 6abf5d18 can lose or damage files,
-  in some cases with exit status 0. That commit changes how such a move works, but nobody else has
-  tested it yet. Until this warning goes, copy, check the copy, and then remove the original.
-  A move within one file system only renames and is not affected.
+- **Old builds of `zmv`**, from before commit 5a31dccf, can lose files when moving between file
+  systems, in some cases with exit status 0. Replace them. Moves within one file system were not
+  affected. What the present one does not do is under `gaps` in status.json.
 - **`ztar --remove-files`** is refused. Builds that accept it can delete the originals although
   the archive was not written.
 - **`ztar -c -S`** on macOS is not yet proven safe. Builds from before commit 97495c4c store files
@@ -244,13 +242,13 @@ Benchmarked on Samsung 990 EVO Pro NVMe (7400 MB/s), Intel Core i9, 17,854 files
 
 | Utility | Description | Type | Parity |
 |---------|-------------|------|--------|
-| `zbackup` | Coreutils swap manager | Custom | Full |
+| `zbackup` | Coreutils swap manager; shows what it would do, changes nothing yet | Custom | Partial |
 | `zbench` | Benchmarking (hyperfine-like) | Custom | Full |
 | `zcurl` | URL transfer tool | Extended | Partial |
 | `zfind` | File finder | Extended | Full |
 | `zfree` | Memory display utility | Extended | Full |
 | `zgzip` | Gzip compress/decompress | Extended | Full |
-| `zjq` | JSON query and manipulation | Custom | Partial |
+| `zjq` | JSON query and manipulation, jq 1.7's language | Extended | Full |
 | `zmore` | File pager | Extended | Full |
 | `zping` | ICMP ping (microsecond precision) | Extended | Full |
 | `zregex` | Thompson NFA regex (ReDoS-immune) | Custom | Full |

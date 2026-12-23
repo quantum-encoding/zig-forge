@@ -6,13 +6,15 @@ const Allocator = std.mem.Allocator;
 const core = @import("zbrowse_core");
 const describe = @import("describe.zig");
 const Session = @import("session.zig").Session;
+const Outcome = @import("session.zig").Outcome;
 const dom = core.dom;
 const Rect = core.list.Rect;
 const Color = core.values.Color;
 const View = describe.View;
 const Page = core.page.Page;
 
-pub const Level = enum { @"error", warning };
+/// A note is worth knowing and no fault; it changes neither the verdict nor the exit code.
+pub const Level = enum { @"error", warning, note };
 
 pub const Finding = struct {
     rule: []const u8,
@@ -26,6 +28,13 @@ pub const Finding = struct {
     line: usize = 0,
     /// Widths it was seen at, as bits.
     widths: u32 = 0,
+    /// Findings of one rule with the same group are one design choice, told once with the number
+    /// of elements it touches.
+    group: []const u8 = "",
+    count: usize = 1,
+    /// Elements counted at the width being looked at.
+    tally: usize = 1,
+    tally_bit: u32 = 0,
 };
 
 pub const Gap = struct { what: []const u8, effect: []const u8, count: usize, selector: []const u8 = "", page_text: []const u8 = "" };
@@ -47,9 +56,23 @@ pub const Checker = struct {
     fn add(c: *Checker, f_in: Finding) !void {
         var f = f_in;
         f.widths = c.bit;
+        f.tally_bit = c.bit;
         var n: usize = 0;
         for (c.out.items) |*o| {
             if (!std.mem.eql(u8, o.rule, f.rule)) continue;
+            if (f.group.len > 0 and std.mem.eql(u8, o.group, f.group)) {
+                o.widths |= c.bit;
+                o.tally = if (o.tally_bit == c.bit) o.tally + 1 else 1;
+                o.tally_bit = c.bit;
+                o.count = @max(o.count, o.tally);
+                // The worst of them speaks for all.
+                if (@intFromEnum(f.level) < @intFromEnum(o.level)) o.level = f.level;
+                return;
+            }
+            if (f.group.len > 0) {
+                n += 1;
+                continue;
+            }
             // One line for an element, whichever piece of its text showed the fault first.
             if (std.mem.eql(u8, o.selector, f.selector) and (f.selector.len > 0 or std.mem.eql(u8, o.page_text, f.page_text)) and (!std.mem.eql(u8, f.rule, "html") or std.mem.eql(u8, o.message, f.message))) {
                 o.widths |= c.bit;
@@ -62,6 +85,42 @@ pub const Checker = struct {
 
     fn at(c: *Checker, node: dom.NodeId, rule: []const u8, level: Level, message: []const u8, text: []const u8) !void {
         try c.add(.{ .rule = rule, .level = level, .message = message, .selector = try c.v.selector(node), .page_text = text, .box = c.v.rect(node), .line = c.v.line(node) });
+    }
+
+    fn group(c: *Checker, node: dom.NodeId, rule: []const u8, level: Level, message: []const u8, text: []const u8, name: []const u8) !void {
+        try c.add(.{ .rule = rule, .level = level, .message = message, .selector = try c.v.selector(node), .page_text = text, .box = c.v.rect(node), .line = c.v.line(node), .group = name });
+    }
+
+    /// What elements made alike have in common: their tag and classes, or, without any, those
+    /// of the nearest element that has some.
+    fn component(c: *Checker, node: dom.NodeId) ![]const u8 {
+        const d = &c.v.p.doc;
+        var out: []const u8 = d.get(node).data;
+        var n = node;
+        for (0..4) |_| {
+            if (n == dom.none or d.get(n).kind != .element) break;
+            const class = std.mem.trim(u8, d.attr(n, "class") orelse "", " \t\n");
+            if (class.len > 0) return c.say("{s}.{s}", .{ out, class[0..@min(class.len, 300)] });
+            n = d.get(n).parent;
+            if (n != dom.none) out = try c.say("{s}<{s}", .{ out, d.get(n).data });
+        }
+        return out;
+    }
+
+    /// Sentences to be read, rather than labels, captions or the small print of a footer.
+    fn isBodyText(c: *Checker, node: dom.NodeId) bool {
+        const d = &c.v.p.doc;
+        var n = node;
+        while (n != dom.none and d.get(n).kind == .element) : (n = d.get(n).parent) {
+            if (d.get(n).ns != .html) return false;
+            switch (d.get(n).tag) {
+                .footer, .nav, .aside, .small, .figcaption, .caption, .button, .label, .pre, .code, .table, .h1, .h2, .h3, .h4, .h5, .h6 => return false,
+                else => {},
+            }
+        }
+        const words = d.textContent(node, c.a) catch return false;
+        const said = std.mem.trim(u8, words, " \t\n");
+        return said.len >= 80 and std.mem.count(u8, said, " ") >= 12;
     }
 
     fn say(c: *Checker, comptime fmt: []const u8, args: anytype) ![]const u8 {
@@ -119,15 +178,17 @@ pub const Checker = struct {
         return false;
     }
 
+    /// Sideways scrolling, and text lost where the page forbids it. Only what a visitor would
+    /// meet counts: nothing that any box around it clips, and no decoration.
     fn overflow(c: *Checker) !void {
         const d = &c.v.p.doc;
+        const l = &c.v.p.display;
         const edge = c.width + 1;
-        const body = d.find(.body);
-        const hides = for ([_]dom.NodeId{ body, d.find(.html) }) |n| {
+        const hides = for ([_]dom.NodeId{ d.find(.body), d.find(.html) }) |n| {
             if (n != dom.none) if (c.v.p.styles.of[n]) |s| if (s.overflow_x == .hidden or s.overflow_x == .clip) break true;
         } else false;
-        const tail = if (hides) "and is cut off there" else "so the page scrolls sideways";
-        for (d.nodes.items, 0..) |*n, i| {
+        var told = false;
+        if (!hides) for (d.nodes.items, 0..) |*n, i| {
             const id: dom.NodeId = @intCast(i);
             if (n.kind != .element) continue;
             const r = c.v.rects[i];
@@ -140,15 +201,51 @@ pub const Checker = struct {
                 if (q.w > 0 and q.x + q.w > edge) continue;
             }
             if (c.cut(id)) continue;
-            try c.at(id, "overflow", .@"error", try c.say("runs {d:.0} px past the right edge of a {d:.0} px wide page, {s}", .{ r.x + r.w - c.width, c.width, tail }), "");
-        }
-        for (c.v.p.display.items) |*i| {
-            if (i.kind != .text or i.clip != 0 or i.rect.x + i.rect.w <= edge) continue;
+            told = true;
+            if (c.doubt(id)) {
+                try c.group(id, "overflow", .note, unsure, "", "unsure");
+                continue;
+            }
+            try c.at(id, "overflow", .@"error", try c.say("runs {d:.0} px past the right edge of a {d:.0} px wide page, so the page scrolls sideways", .{ r.x + r.w - c.width, c.width }), "");
+        };
+        var widest: ?*const core.list.Item = null;
+        for (l.items) |*i| {
+            if (i.clip != 0 or i.group != 0) continue;
+            const right = i.rect.x + i.rect.w;
+            if (right <= edge) continue;
+            if (i.kind != .text or i.kind.text.generated) {
+                switch (i.kind) {
+                    .fill, .border, .background, .image, .svg => if (widest == null or right > widest.?.rect.x + widest.?.rect.w) {
+                        widest = i;
+                    },
+                    else => {},
+                }
+                continue;
+            }
+            // Text put wholly outside is a drawer or a slide waiting its turn.
+            if (hides and i.rect.x >= c.width - 2) continue;
             const e = c.v.element(i.node);
             const r = c.v.rects[e];
-            if (r.x + r.w > edge or c.cut(e)) continue;
-            try c.at(e, "overflow", .@"error", try c.say("holds text that does not wrap and runs {d:.0} px past the right edge of a {d:.0} px wide page", .{ i.rect.x + i.rect.w - c.width, c.width }), try c.tidy(i.kind.text.s));
+            if (!hides and r.x + r.w > edge or c.cut(e) or hides and c.placed(e)) continue;
+            told = true;
+            try c.at(e, "overflow", .@"error", try c.say("holds text that runs {d:.0} px past the right edge of a {d:.0} px wide page, {s}", .{ right - c.width, c.width, if (hides) "and is cut off there" else "so the page scrolls sideways" }), try c.tidy(i.kind.text.s));
         }
+        // Decoration is no fault of the content, but it may still make the page wider.
+        if (!told and !hides) if (widest) |i| {
+            const e = c.v.element(i.node);
+            if (e != dom.none and !c.cut(e)) try c.at(e, "wide-decoration", .note, try c.say("draws {d:.0} px past the right edge of a {d:.0} px wide page, by a ::before or ::after most likely; if nothing clips it the page scrolls sideways", .{ i.rect.x + i.rect.w - c.width, c.width }), "");
+        };
+    }
+
+    /// Whether an element, or one around it, is taken out of the flow or moved: things put over
+    /// the edge on purpose, as in marquees and sliders.
+    fn placed(c: *const Checker, node: dom.NodeId) bool {
+        const d = &c.v.p.doc;
+        var n = node;
+        while (n != dom.none) : (n = d.get(n).parent) if (c.v.p.styles.of[n]) |s| {
+            if (s.outOfFlow() or s.transform != null or s.move != null) return true;
+        };
+        return false;
     }
 
     fn clipped(c: *Checker) !void {
@@ -172,36 +269,54 @@ pub const Checker = struct {
                 if (r.w > 0 and r.h > i.rect.h * 0.8 and !side) shown = true;
                 if ((down or side) and lost == null) lost = i;
             }
-            if (lost) |i| if (shown) {
-                try c.at(k.node, "clipped-text", .@"error", "hides part of its text: the box is too small for it and overflow is hidden", try c.tidy(i.kind.text.s));
+            if (lost) |i| if (shown and !hidden(&c.v.p.doc, k.node)) {
+                // Text cut by its own box is lost; a panel cropped by a window around it is
+                // usually meant to be.
+                var near = c.v.element(i.node);
+                while (near != dom.none and near != k.node) : (near = c.v.p.doc.get(near).parent) if (c.v.p.styles.of[near]) |x| if (x.display != .@"inline") break;
+                // A box as high as it need be up to some limit is a teaser.
+                const cropped = s.max_height.kind == .len;
+                try c.at(k.node, "clipped-text", if (cropped) .note else if (near == k.node) .@"error" else .warning, if (cropped) "is cropped to its `max-height`, on purpose most likely, and hides the rest of its text" else "hides part of its text: the box is too small for it and overflow is hidden", try c.tidy(i.kind.text.s));
             };
         }
     }
 
+    fn opaquePicture(c: *const Checker, node: dom.NodeId, known: *std.AutoHashMapUnmanaged(dom.NodeId, bool)) bool {
+        const g = known.getOrPut(c.a, node) catch return false;
+        if (!g.found_existing) {
+            const pics = c.v.p.pictures();
+            g.value_ptr.* = if (pics.by_node(pics.ctx, node)) |img| img.isOpaque() else false;
+        }
+        return g.value_ptr.*;
+    }
+
     fn overlap(c: *Checker) !void {
         const l = &c.v.p.display;
-        const Spot = struct { i: usize, r: Rect, fixed: bool };
+        const Spot = struct { i: usize, r: Rect, fixed: bool, noted: bool = false };
         var spots: std.ArrayList(Spot) = .empty;
         var covers: std.ArrayList(Spot) = .empty;
+        var seen_through: std.AutoHashMapUnmanaged(dom.NodeId, bool) = .empty;
         for (l.items, 0..) |*i, n| {
             const alpha = l.alphaOf(i);
             if (alpha < 0.1) continue;
             const r = c.clipOf(i);
-            if (r.w < 2 or r.h < 4) continue;
+            // What lies past the right edge is the business of `overflow`.
+            if (r.w < 2 or r.h < 4 or r.x + r.w <= 0 or r.y + r.h <= 0 or r.x >= c.width) continue;
             const fixed = l.clips[i.clip].fixed;
             switch (i.kind) {
-                .text => |*t| if (!t.generated and std.mem.indexOfNone(u8, t.s, " \t\n\u{A0}") != null) {
+                .text => |*t| if (!t.generated and !hidden(&c.v.p.doc, c.v.element(i.node)) and std.mem.indexOfNone(u8, t.s, " \t\n\u{A0}") != null) {
                     // The letters, without the room above and below them.
                     try spots.append(c.a, .{ .i = n, .fixed = fixed, .r = .{ .x = r.x, .y = r.y + r.h * 0.2, .w = r.w, .h = r.h * 0.6 } });
                 },
                 .fill => |*f| if (f.color.a > 240 and alpha > 0.9 and c.isPlain(i)) try covers.append(c.a, .{ .i = n, .r = r, .fixed = fixed }),
-                .image => if (alpha > 0.9 and c.isPlain(i)) try covers.append(c.a, .{ .i = n, .r = r, .fixed = fixed }),
+                .image => |m| if (alpha > 0.9 and c.isPlain(i) and c.opaquePicture(m.node, &seen_through)) try covers.append(c.a, .{ .i = n, .r = r, .fixed = fixed }),
                 else => {},
             }
         }
         const screen = c.v.p.options.height;
-        for (covers.items) |k| for (spots.items) |t| {
+        for (covers.items) |k| for (spots.items) |*t| {
             if (t.i >= k.i) break;
+            if (t.noted) continue;
             const x = t.r.intersect(k.r);
             if (x.w * x.h < 0.5 * t.r.w * t.r.h) continue;
             // Something fixed low on the screen covers only what scrolls past it.
@@ -209,6 +324,16 @@ pub const Checker = struct {
             const e = c.v.element(l.items[t.i].node);
             const top = c.v.element(l.items[k.i].node);
             if (inside(&c.v.p.doc, e, top)) continue;
+            if (c.isDeck(e, top)) {
+                t.noted = true;
+                try c.group(e, "stacked", .note, "is one of several alike in the same place, of which the last shows: slides or tabs, most likely, that a script turns", try c.tidy(l.items[t.i].kind.text.s), "deck");
+                continue;
+            }
+            if (c.doubt(e) or c.doubt(top)) {
+                t.noted = true;
+                try c.group(e, "covered-text", .note, unsure, try c.tidy(l.items[t.i].kind.text.s), "unsure");
+                continue;
+            }
             try c.add(.{ .rule = "covered-text", .level = .@"error", .message = try c.say("is hidden behind the element at {d:.0},{d:.0} {d:.0}x{d:.0} (line {d}), which is drawn on top", .{ k.r.x, k.r.y, k.r.w, k.r.h, c.v.line(top) }), .selector = try c.v.selector(e), .page_text = try c.tidy(l.items[t.i].kind.text.s), .box = c.v.rect(e), .line = c.v.line(e) });
         };
         std.mem.sort(Spot, spots.items, {}, struct {
@@ -232,8 +357,52 @@ pub const Checker = struct {
             if (buried) continue;
             const late = if (p.i > q.i) a else b;
             const early = if (p.i > q.i) b else a;
+            if (c.isDeck(early, late)) continue;
+            if (c.doubt(a) or c.doubt(b)) {
+                try c.group(late, "overlapping-text", .note, unsure, try c.tidy(l.items[@max(p.i, q.i)].kind.text.s), "unsure");
+                continue;
+            }
             try c.add(.{ .rule = "overlapping-text", .level = .@"error", .message = try c.say("is drawn over other text, on line {d} of the source", .{c.v.line(early)}), .selector = try c.v.selector(late), .page_text = try c.tidy(l.items[@max(p.i, q.i)].kind.text.s), .box = c.v.rect(late), .line = c.v.line(late) });
         };
+    }
+
+    const unsure = "may overlap, be hidden or run out of the page, but an animation decides it, which zbrowse does not work out; look in a browser";
+
+    /// Whether where an element is, or what shows of it, hangs on something not worked out here.
+    fn doubt(c: *const Checker, node: dom.NodeId) bool {
+        const p = c.v.p;
+        var n = node;
+        while (n != dom.none) : (n = p.doc.get(n).parent) {
+            const s = p.styles.of[n] orelse continue;
+            if (s.animated or (p.unsettled and s.container != .none)) return true;
+        }
+        return false;
+    }
+
+    /// Whether two elements lie in two siblings made alike and put in the same place.
+    fn isDeck(c: *const Checker, below: dom.NodeId, above: dom.NodeId) bool {
+        const d = &c.v.p.doc;
+        var a = below;
+        while (a != dom.none) : (a = d.get(a).parent) {
+            const up = d.get(a).parent;
+            if (up == dom.none or !inside(d, above, up)) continue;
+            var b = above;
+            while (d.get(b).parent != up) {
+                b = d.get(b).parent;
+                if (b == dom.none) return false;
+            }
+            if (a == b or !std.mem.eql(u8, d.get(a).data, d.get(b).data)) return false;
+            const p = c.v.rects[a];
+            const q = c.v.rects[b];
+            if (p.w <= 0 or @abs(p.x - q.x) > 1 or @abs(p.y - q.y) > 1 or @abs(p.w - q.w) > 1) return false;
+            return std.mem.eql(u8, firstClass(d, a), firstClass(d, b));
+        }
+        return false;
+    }
+
+    fn firstClass(d: *const dom.Document, n: dom.NodeId) []const u8 {
+        var it = std.mem.tokenizeAny(u8, d.attr(n, "class") orelse "", " \t\n");
+        return it.next() orelse "";
     }
 
     fn inside(d: *const dom.Document, node: dom.NodeId, top: dom.NodeId) bool {
@@ -246,11 +415,15 @@ pub const Checker = struct {
     fn reading(c: *Checker) !void {
         const l = &c.v.p.display;
         const paper = if (l.canvas.a == 255) l.canvas else Color.white;
+        var small_last = dom.none;
+        var faint_last = dom.none;
         for (l.items, 0..) |*i, n| {
             if (i.kind != .text) continue;
             const t = &i.kind.text;
             const seen = c.clipOf(i);
-            if (t.generated or l.alphaOf(i) < 0.05 or seen.w < 1 or seen.h < 1 or std.mem.indexOfNone(u8, t.s, " \t\n\u{A0}") == null) continue;
+            if (seen.x + seen.w <= 0 or seen.y + seen.h <= 0 or hidden(&c.v.p.doc, c.v.element(i.node))) continue;
+            // Letters made transparent keep room for something else, or let a picture through.
+            if (t.generated or t.color.a < 13 or l.alphaOf(i) < 0.05 or seen.w < 1 or seen.h < 1 or std.mem.indexOfNone(u8, t.s, " \t\n\u{A0}") == null) continue;
             const e = c.v.element(i.node);
             const d = &c.v.p.doc;
             const raised = d.isHtml(e, .sup) or d.isHtml(e, .sub) or (d.get(e).parent != dom.none and (d.isHtml(d.get(e).parent, .sup) or d.isHtml(d.get(e).parent, .sub)));
@@ -263,7 +436,13 @@ pub const Checker = struct {
                     if (s.font_size != t.size) break;
                     top = up;
                 }
-                try c.at(top, "small-text", if (t.size < 9.5) .@"error" else .warning, try c.say("has text {d:.1} px high; 12 px is about the least that reads well", .{t.size}), try c.tidy(t.s));
+                if (small_last != top) {
+                    small_last = top;
+                    // Small labels, badges and small print are a choice; small reading matter
+                    // is a fault.
+                    const body = c.isBodyText(top);
+                    try c.group(top, "small-text", if (!body) .note else if (t.size < 9.5) .@"error" else .warning, try c.say("{s} {d:.1} px high; 12 px is about the least that reads well", .{ if (body) "reading text" else "a small label", t.size }), try c.tidy(t.s), try c.say("{s} {d:.1} {}", .{ try c.component(top), t.size, body }));
+                }
             }
             const x = seen.x + seen.w / 2;
             const y = seen.y + seen.h / 2;
@@ -287,9 +466,7 @@ pub const Checker = struct {
                     else => known = false,
                 }
             }
-            // Letters cut out of a picture or a gradient have no one colour.
-            const see_through = t.color.a < 13 and if (c.v.p.styles.get(e)) |s| s.background_clip == .text else false;
-            if (!known or see_through) {
+            if (!known) {
                 c.unjudged += 1;
                 continue;
             }
@@ -301,7 +478,14 @@ pub const Checker = struct {
             const front = mix(t.color, under, l.alphaOf(i));
             const have = contrast(front, under);
             if (have >= want - 0.005) continue;
-            try c.at(e, "low-contrast", if (have < 3) .@"error" else .warning, try c.say("has a contrast of {d:.2}:1 (#{x:0>2}{x:0>2}{x:0>2} on #{x:0>2}{x:0>2}{x:0>2}); WCAG AA asks for {d:.1}:1", .{ have, front.r, front.g, front.b, under.r, under.g, under.b, want }), try c.tidy(t.s));
+            // The same words again, drawn over these, are the ones that are read.
+            const doubled = for (l.items[n + 1 ..]) |*o| {
+                if (o.kind == .text and std.mem.eql(u8, o.kind.text.s, t.s) and @abs(o.rect.x - i.rect.x) < 2 and @abs(o.rect.y - i.rect.y) < 2) break true;
+            } else false;
+            if (doubled) continue;
+            if (faint_last == e) continue;
+            faint_last = e;
+            try c.group(e, "low-contrast", if (have < 3) .@"error" else .warning, try c.say("has a contrast of {d:.2}:1 (#{x:0>2}{x:0>2}{x:0>2} on #{x:0>2}{x:0>2}{x:0>2}); WCAG AA asks for {d:.1}:1", .{ have, front.r, front.g, front.b, under.r, under.g, under.b, want }), try c.tidy(t.s), try c.say("{s} {x}{x}{x} {x}{x}{x}", .{ try c.component(e), front.r, front.g, front.b, under.r, under.g, under.b }));
         }
     }
 
@@ -332,10 +516,10 @@ pub const Checker = struct {
                 .meta => if (std.ascii.eqlIgnoreCase(d.attr(id, "name") orelse "", "viewport")) {
                     viewport = true;
                 },
-                .img => if (d.attr(id, "alt") == null and d.attr(id, "aria-label") == null and !hidden(d, id)) try c.at(id, "no-alt", .@"error", "is a picture without an alt attribute; use alt=\"\" if it only decorates", try c.tidy(d.attr(id, "src") orelse "")),
+                .img => if (d.attr(id, "alt") == null and d.attr(id, "aria-label") == null and !c.unseen(id)) try c.at(id, "no-alt", .@"error", "is a picture without an alt attribute; use alt=\"\" if it only decorates", try c.tidy(d.attr(id, "src") orelse "")),
                 .input, .select, .textarea => try c.label(id),
-                .button => if (!try c.named(id)) try c.at(id, "no-name", .@"error", "is a button with no text or label", ""),
-                .a => if (d.attr(id, "href") != null and !hidden(d, id) and !try c.named(id)) try c.at(id, "no-name", .@"error", "is a link with no text or label", try c.tidy(d.attr(id, "href").?)),
+                .button => if (!c.unseen(id) and !try c.named(id)) try c.at(id, "no-name", .@"error", "is a button with no text or label", ""),
+                .a => if (d.attr(id, "href") != null and !c.unseen(id) and !try c.named(id)) try c.at(id, "no-name", .@"error", "is a link with no text or label", try c.tidy(d.attr(id, "href").?)),
                 else => {},
             }
         }
@@ -386,11 +570,18 @@ pub const Checker = struct {
         return false;
     }
 
+    /// Hidden from everyone, or from readers of the screen; it may be shown by a script later,
+    /// with what it lacks filled in.
+    fn unseen(c: *const Checker, id: dom.NodeId) bool {
+        const s = c.v.p.styles.of[id] orelse return true;
+        return s.display == .none or s.visibility != .visible or hidden(&c.v.p.doc, id);
+    }
+
     fn label(c: *Checker, id: dom.NodeId) !void {
         const d = &c.v.p.doc;
         const kind = d.attr(id, "type") orelse "";
         inline for (.{ "hidden", "submit", "reset", "button", "image" }) |k| if (std.ascii.eqlIgnoreCase(kind, k)) return;
-        if (hidden(d, id) or has(d, id, "aria-label") or has(d, id, "aria-labelledby") or has(d, id, "title")) return;
+        if (c.unseen(id) or has(d, id, "aria-label") or has(d, id, "aria-labelledby") or has(d, id, "title")) return;
         var n = d.get(id).parent;
         while (n != dom.none) : (n = d.get(n).parent) if (d.isHtml(n, .label)) return;
         if (d.attr(id, "id")) |name| for (d.nodes.items, 0..) |*x, i| {
@@ -401,7 +592,7 @@ pub const Checker = struct {
 
     // ---- what the page asks for -------------------------------------------------------------------------
 
-    pub fn resources(c: *Checker, s: *Session, external: bool) !void {
+    pub fn resources(c: *Checker, s: *Session, external: bool, follow: bool) !void {
         const p = c.v.p;
         const d = &p.doc;
         for (s.outcomes.items) |o| {
@@ -411,7 +602,7 @@ pub const Checker = struct {
                 .sheet => "missing-stylesheet",
                 .font => "missing-font",
                 else => "missing-image",
-            }, .level = .@"error", .message = try c.say("could not be loaded: {s}", .{try o.why(c.a)}), .selector = if (node != dom.none) try c.v.selector(node) else "", .page_text = try c.tidy(o.url), .box = c.v.rect(node), .line = c.v.line(node) });
+            }, .level = if (o.sure()) .@"error" else .warning, .message = try c.say("{s}: {s}", .{ if (o.sure()) failed else unknown, try o.why(c.a) }), .selector = if (node != dom.none) try c.v.selector(node) else "", .page_text = try c.tidy(o.url), .group = if (o.sure()) "" else try c.say("{s} {s}", .{ try o.why(c.a), hostPart(o.url) }), .box = c.v.rect(node), .line = c.v.line(node) });
         }
         var asks: std.ArrayList(Session.Ask) = .empty;
         const For = struct { node: dom.NodeId, rule: []const u8 };
@@ -445,6 +636,11 @@ pub const Checker = struct {
                 try c.at(id, "broken-link", .@"error", "points at an id that is not on the page", try c.tidy(written));
                 continue;
             }
+            // Put in by Cloudflare on the way out. Its own script turns them back into addresses.
+            if (std.mem.indexOf(u8, written, "/cdn-cgi/")) |_| {
+                if (std.mem.indexOf(u8, written, "/cdn-cgi/l/email-protection") != null) try c.group(id, "hidden-email", .note, "email hidden by Cloudflare: its script shows the address to visitors, so this link is not followed", try c.tidy(written), "cloudflare");
+                continue;
+            }
             if (!external and !u.sameOrigin(&p.url)) continue;
             if (asks.items.len >= limits.max_links) continue;
             const full = try u.requestString(c.a);
@@ -452,20 +648,37 @@ pub const Checker = struct {
             try asks.append(c.a, .{ .url = full, .kind = .document });
             try why.append(c.a, .{ .node = id, .rule = if (script) "missing-script" else "broken-link" });
         }
+        if (!follow) return;
         const got = try s.all(c.a, asks.items);
         for (asks.items, got, why.items) |q, *g, w| {
             if (g.picture) |*x| x.deinit(s.gpa);
+            var sure = true;
             const reason = switch (g.result) {
-                .ok => |o| if (o.status < 400) continue else try c.say("HTTP {d}", .{o.status}),
+                .ok => |o| if (o.status < 400) continue else blk: {
+                    sure = (Outcome{ .url = q.url, .kind = q.kind, .status = o.status }).sure();
+                    break :blk try c.say("HTTP {d}", .{o.status});
+                },
                 // A page too large to load is there all the same.
-                .failed => |f| if (f == .too_large) continue else try c.say("{t}", .{f}),
+                .failed => |f| if (f == .too_large) continue else blk: {
+                    sure = (Outcome{ .url = q.url, .kind = q.kind, .failure = f }).sure();
+                    break :blk try c.say("{t}", .{f});
+                },
             };
-            try c.add(.{ .rule = w.rule, .level = .@"error", .message = try c.say("could not be loaded: {s}", .{reason}), .selector = if (w.node != dom.none) try c.v.selector(w.node) else "", .page_text = try c.tidy(q.url), .box = c.v.rect(w.node), .line = c.v.line(w.node) });
+            try c.add(.{ .rule = w.rule, .level = if (sure) .@"error" else .warning, .message = try c.say("{s}: {s}", .{ if (sure) failed else unknown, reason }), .selector = if (w.node != dom.none) try c.v.selector(w.node) else "", .page_text = try c.tidy(q.url), .box = c.v.rect(w.node), .line = c.v.line(w.node) });
         }
     }
 
+    /// An address up to its path.
+    fn hostPart(url: []const u8) []const u8 {
+        const from = (std.mem.indexOf(u8, url, "://") orelse return url) + 3;
+        return url[0 .. std.mem.indexOfScalarPos(u8, url, from, '/') orelse url.len];
+    }
+
+    const failed = "could not be loaded";
+    const unknown = "could not be checked; a visitor may get it all the same";
+
     /// The element a sheet or picture was loaded for.
-    fn user(c: *Checker, o: @import("session.zig").Outcome) dom.NodeId {
+    fn user(c: *Checker, o: Outcome) dom.NodeId {
         const p = c.v.p;
         if (o.kind == .image) {
             var it = p.node_images.iterator();
@@ -512,7 +725,8 @@ const silent = [_][]const u8{
     "outline-color",    "orphans",             "widows",              "speak",                      "size-adjust",        "text-size-adjust",    "hanging-punctuation", "container-type",
     "container-name",   "container",           "contain-intrinsic-size", "view-transition-name",    "forced-color-adjust", "field-sizing",       "interpolate-size", "text-underline-position",
     "animation-delay",  "animation-duration",  "animation-iteration-count", "animation-timing-function", "animation-direction", "animation-play-state", "backface-visibility", "perspective",
-    "transform-style",     "-webkit-box-orient", "perspective-origin", "mask-mode", "mask-type", "text-decoration-skip-ink",     "unicode-bidi",        "overflow-anchor",            "zoom",               "tab-size",            "font-display",    "text-wrap-style",
+    "animation-timeline", "animation-range", "animation-fill-mode", "animation-composition", "timeline-scope", "view-timeline", "view-timeline-name", "scroll-timeline", "scroll-timeline-name",
+    "color-scheme",     "transform-style",     "-webkit-box-orient", "perspective-origin", "mask-mode", "mask-type", "text-decoration-skip-ink",     "unicode-bidi",        "overflow-anchor",            "zoom",               "tab-size",            "font-display",    "text-wrap-style",
 };
 
 const effects = [_]struct { []const u8, []const u8 }{
@@ -540,9 +754,9 @@ pub fn gaps(a: Allocator, v: *const View, s: *const Session) ![]const Gap {
         for (silent) |x| if (std.mem.eql(u8, x, name)) continue :outer;
         // A value that changes nothing leaves no gap.
         const raw = std.mem.trim(u8, g.value, " ");
-        inline for (.{ "none", "normal", "auto", "initial", "inherit", "unset", "0", "running" }) |n| if (std.ascii.eqlIgnoreCase(raw, n)) continue :outer;
+        inline for (.{ "none", "normal", "light dark",  "auto", "initial", "inherit", "unset", "0", "running" }) |n| if (std.ascii.eqlIgnoreCase(raw, n)) continue :outer;
         // `var(--x, normal)` with nothing set is `normal` too.
-        if (std.mem.startsWith(u8, raw, "var(") and std.mem.endsWith(u8, raw, ", normal)")) continue;
+        if (std.mem.startsWith(u8, raw, "var(") and (std.mem.endsWith(u8, raw, ", normal)") or std.mem.endsWith(u8, raw, ",normal)"))) continue;
         const effect: ?[]const u8 = for (effects) |x| {
             if (std.mem.eql(u8, x[0], name)) break x[1];
         } else null;
@@ -556,7 +770,8 @@ pub fn gaps(a: Allocator, v: *const View, s: *const Session) ![]const Gap {
             .page_text = if (known) g.value else try std.fmt.allocPrint(a, "{s}: {s}", .{ name, g.value }),
         });
     }
-    if (p.uses_container) try out.append(a, .{ .what = "css @container", .effect = "size queries are answered with the window's size", .count = 1 });
+    if (p.odd_query) try out.append(a, .{ .what = "css @container style()", .effect = "only sizes are asked of a container, so these rules never apply", .count = 1 });
+    if (p.unsettled) try out.append(a, .{ .what = "css @container", .effect = "containers are nested too deeply, so the innermost sizes may be off", .count = 1 });
     var unread: usize = 0;
     var unread_name: []const u8 = "";
     for (p.font_faces) |*x| {

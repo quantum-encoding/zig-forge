@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Cards</title>
+<style>*{box-sizing:border-box}body{margin:0;font:16px/1.5 sans-serif;color:#222;background:#fff}main{display:grid;grid-template-columns:120px 1fr;gap:16px;padding:16px}
+.card{container:card/inline-size;border:1px solid #ddd}.card div{padding:8px}.card .more{display:none}@container card (min-width: 180px){.card .more{display:block}.card div{display:grid;grid-template-columns:80px 80px}}
+@container card (width < 180px){.card .wide{display:none}}.card .wide{width:170px}.art{height:40px;width:min(100cqw,400px);background:#def}</style>
+<main><article class="card"><div><h2 style="font-size:16px;margin:0">Small</h2><p class="wide">Only where there is room</p></div><div class="art"></div></article>
+<article class="card"><div><h2 style="font-size:16px;margin:0">Large</h2><p class="more">More</p></div><div class="art"></div></article></main>
+<svg width="60" height="20" viewBox="0 0 60 20" fill="none" role="img" aria-label="A mark"><path fill="var(--mark, #0a5)" d="M0 0h60v20H0z"/></svg>

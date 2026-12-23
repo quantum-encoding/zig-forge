@@ -31,6 +31,13 @@ pub const Image = struct {
         return .{ @floatFromInt(i.surface.width), @floatFromInt(i.surface.height) };
     }
 
+    /// Whether nothing shows through it anywhere.
+    pub fn isOpaque(i: *const Image) bool {
+        if (i.vector != null) return false;
+        for (0..i.surface.height) |y| for (i.surface.row(@intCast(y))) |p| if (p >> 24 != 255) return false;
+        return true;
+    }
+
     pub fn width(i: *const Image) u32 {
         return if (i.vector) |v| @intFromFloat(@ceil(v.size[0])) else i.surface.width;
     }

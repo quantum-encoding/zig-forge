@@ -165,7 +165,7 @@ pub const Flow = struct {
     // ---- widths --------------------------------------------------------------------------------
 
     /// A width property as a border-box width, or null when it is automatic.
-    fn widthOf(f: *Flow, id: BoxId, l: Length, base: f32) Allocator.Error!?f32 {
+    pub fn widthOf(f: *Flow, id: BoxId, l: Length, base: f32) Allocator.Error!?f32 {
         const b = f.t.get(id);
         switch (l.kind) {
             .auto, .none => return null,
@@ -244,6 +244,8 @@ pub const Flow = struct {
             .grid => try grid.intrinsic(f, id),
             else => if (f.isInline(id)) try inline_.intrinsic(f, id) else try f.blockIntrinsic(id),
         };
+        // A container's width is the same whatever it holds, or `@container` would chase itself.
+        if (!b.anonymous and b.style.container != .none and b.kind != .replaced) w = .{ 0, 0 };
         if (b.kind != .replaced and b.kind != .table) {
             const x = f.frameX(id);
             w = .{ w[0] + x, w[1] + x };
@@ -445,7 +447,7 @@ pub const Flow = struct {
         const p = f.t.get(b.parent);
         if (p.kind == .flex or p.kind == .grid) return true;
         if (b.anonymous) return false;
-        return b.inline_level or b.isFloat() or b.isAbsolute() or b.style.clips() or b.style.display == .flow_root;
+        return b.inline_level or b.isFloat() or b.isAbsolute() or b.style.clips() or b.style.display == .flow_root or b.style.container != .none;
     }
 
     /// Lay out a box whose edges are filled in, at border-box width `w`. `base_h` is the height
@@ -494,9 +496,10 @@ pub const Flow = struct {
         }
 
         const n = f.t.get(id);
+        if (!n.anonymous and n.style.container == .both and kind != .table) content_h = 0;
         if (isolated and kind != .table and kind != .flex and kind != .grid) {
             const floats_h = own_floats.bottom() - top;
-            if (floats_h > content_h) content_h = floats_h;
+            if (floats_h > content_h and (n.anonymous or n.style.container != .both)) content_h = floats_h;
         }
         n.scroll_h = content_h + f.frameY(id);
         n.scroll_w = w;
@@ -736,6 +739,22 @@ pub const Flow = struct {
         return .{ x, y };
     }
 
+    /// Where an inline box is on the page, over all its lines: corner and size.
+    fn inlineArea(f: *Flow, id: BoxId) [4]f32 {
+        const frame = f.frameOf(id);
+        var lo: [2]f32 = @splat(std.math.inf(f32));
+        var hi: [2]f32 = @splat(-std.math.inf(f32));
+        for (f.t.linesOf(frame)) |*l| for (f.t.fragsOf(l)) |g| {
+            f.work += 1;
+            if (g.kind != .inline_box or g.box != id) continue;
+            lo = .{ @min(lo[0], g.x), @min(lo[1], g.y) };
+            hi = .{ @max(hi[0], g.x + g.w), @max(hi[1], g.y + g.h) };
+        };
+        const at = f.pageOffset(frame);
+        if (hi[0] < lo[0]) return .{ at[0], at[1], 0, 0 };
+        return .{ at[0] + lo[0], at[1] + lo[1], hi[0] - lo[0], hi[1] - lo[1] };
+    }
+
     fn positionAll(f: *Flow) Allocator.Error!void {
         // Laying one out can add more, which end up later in the list.
         var i: usize = 0;
@@ -755,7 +774,7 @@ pub const Flow = struct {
             var p = b.parent;
             while (p != none) : (p = t.get(p).parent) {
                 const x = t.get(p);
-                if (!x.anonymous and x.style.isPositioned() and x.kind != .@"inline") {
+                if (!x.anonymous and x.style.isPositioned() and x.kind != .text) {
                     cb = p;
                     break;
                 }
@@ -768,11 +787,16 @@ pub const Flow = struct {
         var cw = f.vw;
         var ch = f.vh;
         if (cb != t.root) {
-            origin = f.pageOffset(cb);
+            var size: [2]f32 = .{ c.w, c.h };
+            if (c.kind == .@"inline") {
+                const r = f.inlineArea(cb);
+                origin = .{ r[0], r[1] };
+                size = .{ r[2], r[3] };
+            } else origin = f.pageOffset(cb);
             origin[0] += c.border[3];
             origin[1] += c.border[0];
-            cw = c.w - sum2(c.border, 1, 3);
-            ch = c.h - sum2(c.border, 0, 2);
+            cw = @max(0, size[0] - sum2(c.border, 1, 3));
+            ch = @max(0, size[1] - sum2(c.border, 0, 2));
         }
         f.edges(id, cw);
         const l = s.inset[3].get(cw);
@@ -797,6 +821,9 @@ pub const Flow = struct {
         _ = try f.place(id, w, ch, force, null, 0, 0);
 
         const n = t.get(id);
+        const share = flex.staticShare(f, id);
+        const holder = t.get(frame);
+        const inside: [2]f32 = .{ holder.w - f.frameX(frame), holder.h - f.frameY(frame) };
         var x: f32 = undefined;
         var y: f32 = undefined;
         if (l) |v| {
@@ -805,14 +832,14 @@ pub const Flow = struct {
                 x = origin[0] + v + @max(0, (cw - v - r.? - w) / 2);
         } else if (r) |v| {
             x = origin[0] + cw - v - n.margin[1] - w;
-        } else x = frame_at[0] + n.static_x + n.margin[3];
+        } else x = frame_at[0] + n.static_x + n.margin[3] + share[0] * (inside[0] - w - sum2(n.margin, 1, 3));
         if (tp) |v| {
             y = origin[1] + v + n.margin[0];
             if (bt != null and !s.height.isAuto() and s.margin[0].isAuto() and s.margin[2].isAuto())
                 y = origin[1] + v + @max(0, (ch - v - bt.? - n.h) / 2);
         } else if (bt) |v| {
             y = origin[1] + ch - v - n.margin[2] - n.h;
-        } else y = frame_at[1] + n.static_y + n.margin[0];
+        } else y = frame_at[1] + n.static_y + n.margin[0] + share[1] * (inside[1] - n.h - sum2(n.margin, 0, 2));
         n.x = x - frame_at[0];
         n.y = y - frame_at[1];
     }

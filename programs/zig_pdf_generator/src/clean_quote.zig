@@ -33,6 +33,7 @@
 //! the content. Without a theme the output is unchanged.
 
 const std = @import("std");
+const warnings = @import("warnings.zig");
 const jv = @import("jv.zig");
 const invoice = @import("invoice.zig");
 const document = @import("document.zig");
@@ -827,6 +828,7 @@ pub const CleanQuoteRenderer = struct {
                 }
             }
         }
+        if (self.logo_id == null) try warnings.noLogo(warnings.given(self.data.company_logo_base64), self.data.logo_required);
 
         var content = document.ContentStream.init(self.allocator);
         errdefer content.deinit();
@@ -920,6 +922,7 @@ fn parseProposalJsonLocal(allocator: std.mem.Allocator, json_str: []const u8) !P
     // resolves all three). Stays null when absent/empty so the header degrades
     // gracefully to text-only.
     data.company_logo_base64 = dupeOptStr(allocator, root, "company_logo_base64") catch null;
+    data.logo_required = try jv.logoRequired(root);
     data.client_name = try dupeStr(allocator, root, "client_name", "");
     data.client_address = try dupeStr(allocator, root, "client_address", "");
     data.reference = try dupeStr(allocator, root, "reference", "");
