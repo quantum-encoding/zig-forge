@@ -237,3 +237,11 @@ cd g; echo safe > v; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i
 cd g; echo safe > v; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i=tarfile.TarInfo('f');i.type=tarfile.SYMTYPE;i.linkname='v2';t.addfile(i);i=tarfile.TarInfo('f');i.size=2;t.addfile(i,io.BytesIO(b'x\n'));t.close()"; $T xf h.tar -C e; echo $?; ls -A e; cat e/f
 [nostderr] cd g; echo safe > v; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i=tarfile.TarInfo('s');i.type=tarfile.SYMTYPE;i.linkname='..';t.addfile(i);i=tarfile.TarInfo('s/v');i.size=2;t.addfile(i,io.BytesIO(b'x\n'));t.close()"; $T xf h.tar --overwrite -C e; echo $?; cat v; readlink e/s
 [nostderr] cd g; echo safe > v; python3 -c "import tarfile,io;t=tarfile.open('h.tar','w');i=tarfile.TarInfo('s');i.type=tarfile.SYMTYPE;i.linkname='..';t.addfile(i);i=tarfile.TarInfo('s/v');i.size=2;t.addfile(i,io.BytesIO(b'x\n'));t.close()"; $T xf h.tar --unlink-first --recursive-unlink -C e; echo $?; cat v
+# --remove-files: originals go only once the archive is safe.
+cd g; $T czf o.tgz --remove-files d; echo $?; ls; tar tzf o.tgz | wc -l; rm o.tgz; ls -A
+cd g; $T cf o.tar --remove-files -C d a -C sub b; echo $?; find d; tar tf o.tar; mv o.tar ..
+[nofs] cd g; $T rf r.tar --remove-files e d/sub; echo $?; ls; ls d; tar tf r.tar | tail -3
+[root,nostderr,nofs] cd g; mkdir m; mount -t tmpfs -o size=16k tmpfs m; head -c 100000 /dev/zero > d/big; $T cf m/o.tar --remove-files d; echo $?; ls d; umount m
+[root,nostderr,nofs] cd g; mkdir m; mount -t tmpfs -o size=16k tmpfs m; head -c 100000 /dev/urandom > d/big; $T czf m/o.tgz --remove-files d; echo $?; ls d; umount m
+[nostderr,nofs] cd g; $T -I false -cf o.x --remove-files d; echo $?; ls d
+[nostderr,nofs] cd g; $T cf /dev/full --remove-files d; echo $?; ls d

@@ -27,9 +27,9 @@ estimates that were not measured; where they disagree with status.json, status.j
   in some cases with exit status 0. That commit changes how such a move works, but nobody else has
   tested it yet. Until this warning goes, copy, check the copy, and then remove the original.
   A move within one file system only renames and is not affected.
-- **`ztar --remove-files`** can delete the originals although the archive was not written. Do not
-  use it.
-- **`ztar -c -S`** on macOS stores files that the system keeps compressed as zeros. Leave out `-S`.
+- **`ztar`** builds from before the change "ztar removes originals only once the archive is safe":
+  `--remove-files` can delete the originals although the archive was not written, and `-c -S` on
+  macOS stores files that the system keeps compressed as zeros. Do not use these options there.
 
 ## Performance Highlights
 
