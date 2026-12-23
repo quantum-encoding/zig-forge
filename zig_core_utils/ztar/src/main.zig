@@ -20,14 +20,16 @@ const help =
     \\  ztar -xf archive.tar           extract all files from archive.tar
     \\
     \\Operations, of which one is needed:
-    \\  -A, --catenate, --concatenate  append other archives to an archive
+    \\  -A, --catenate, --concatenate  append other archives (refused)
     \\  -c, --create                   create an archive
     \\  -d, --diff, --compare          compare an archive with the file system
-    \\      --delete                   take members out of an archive
-    \\  -r, --append                   append files to the end of an archive
+    \\      --delete                   take members out (refused)
+    \\  -r, --append                   append files (refused)
     \\  -t, --list                     list an archive
-    \\  -u, --update                   append only files newer than their copy
+    \\  -u, --update                   append newer files (refused)
     \\  -x, --extract, --get           extract files from an archive
+    \\-A, -r, -u and --delete change an archive in place, which can destroy it. They
+    \\are refused until that is safe; make a new archive with -c.
     \\
     \\What to work on:
     \\  -f, --file=ARCHIVE             the archive; - for standard input or output
@@ -509,6 +511,11 @@ fn run(raw: []const []const u8) u8 {
         }
     }
     const op = c.op orelse core.usageErr(2, "You must specify one of the '-Acdtrux', '--delete' or '--test-label' options", .{});
+    // An archive changed in place can lose members, and nothing would say so.
+    switch (op) {
+        .append, .update, .concatenate, .delete => core.die(2, "-A, -r, -u and --delete are refused: changing an archive is not safe yet. Make a new one with -c", .{}),
+        else => {},
+    }
     if (c.archive == null) c.archive = core.getenv("TAPE") orelse "-";
     if (auto and op == .create and c.compression == .none) c.compression = bySuffix(c.archive.?);
     if (c.names.items.len == 0) switch (op) {
