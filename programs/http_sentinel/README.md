@@ -128,10 +128,7 @@ fixed, with the regression test and commit recorded in `fixes.md`. What this
 library still does not do:
 
 - `http://[::1]/` and other IPv6 addresses in brackets work, without a zone
-  (`%25en0`), which is refused. Built with Zig 0.16 there are two limits: no
-  redirect from or to one is followed, and https to any IP address fails with
-  `CertificateHostMismatch`, because that std does not read addresses on
-  certificates.
+  (`%25en0`), which is refused.
 - Under the `.default` policy the first request resolves through std without
   pinning; only `.public_only` and redirect hops are resolved, checked and pinned.
 - Vertex finds `gcloud` / `gcp-token-refresh` through `PATH`.
