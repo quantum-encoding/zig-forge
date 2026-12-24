@@ -53,16 +53,21 @@ done
 race() {
   local i d n=0 lost=0 set
   for i in $(seq 30); do
-    d=ex/r$1$i; mkdir -p $d/s; for f in 1 2 3; do echo $f > $d/s/$f; xattr -w user.tag old $d/s/$f; done; xattr -w user.tag old $d/s
+    d=ex/r$1$i; mkdir -p $d/s; for f in 1 2 3; do echo $f > $d/s/$f; xattr -w user.tag old $d/s/$f; done; : > $d/s/none; xattr -w user.tag old $d/s/none; xattr -w user.tag old $d/s
     $P/zmv $d/$2 ap/r$1$i 2>/dev/null & p=$!
     perl -e "select undef, undef, undef, $i / 1500"
     set=no; xattr -w user.tag new $d/$2$3 2>/dev/null && set=yes; wait $p
     [ $set = yes ] || continue
     n=$((n + 1)); [ "$(tag $d/$2$3)" = new ] || [ "$(tag ap/r$1$i$3)" = new ] || lost=$((lost + 1))
   done
-  ok "tag of a $1 changed during a move ($n changed, $lost lost)" "[ $n -gt 0 -a $lost = 0 ]"
+  ok "tag changed during a move: $1 ($n changed, $lost lost)" "[ $n -gt 0 -a $lost = 0 ]"
 }
-race file s/1 ""; race member s /2; race folder s ""
+race file s/1 ""; race member s /2; race folder s ""; race empty s/none ""
+
+# macOS gives an empty file here a new number with every name.
+: > ex/none; $P/zmv ex/none ap/none; r=$?; ok "an empty file (exit $r)" '[ $r = 0 -a ! -e ex/none -a -f ap/none -a ! -s ap/none ]'
+mkdir ex/e ex/e/sub; : > ex/e/one; : > ex/e/sub/two; echo x > ex/e/three; : > ex/e/tagged; xattr -w user.tag t ex/e/tagged; $P/zmv ex/e ap/e; r=$?
+ok "a folder with empty files (exit $r)" '[ $r = 0 -a ! -e ex/e -a -f ap/e/one -a -f ap/e/sub/two -a "$(cat ap/e/three)$(tag ap/e/tagged)" = xt ]'
 
 echo s > ex/s; xattr -w user.tag s ex/s; $P/zmv ex/s ap/s; r=$?; ok "a single file (exit $r)" '[ $r = 0 -a "$(tag ap/s)" = s -a ! -e ex/s -a ! -e ex/._s ]'
 exit $bad

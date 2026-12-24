@@ -105,8 +105,27 @@ pub fn take(dir: sys.fd_t, name0: []const u8, st: Stat, item: ?Item) sys.Error!b
     const folder = name[0..if (std.mem.lastIndexOfScalar(u8, name, '/')) |k| k + 1 else 0];
     var b: [4096]u8 = undefined;
     const aside = std.fmt.bufPrint(&b, "{s}.{s}-old-{x}", .{ folder, core.name, std.mem.readInt(u64, &r, .little) }) catch return error.ENAMETOOLONG;
-    try sys.renameAt(dir, name, dir, aside, .replace);
-    const e: ?sys.Error = if (isStill(dir, aside, st, item)) |same|
+    // On FAT and exFAT macOS gives an empty file a new number with every name. A handle
+    // from before shows which number it has then.
+    const handle: ?sys.fd_t = if (st.isReg() and st.size == 0) sys.openAt(dir, name, .{ .nofollow = true, .nonblock = true }) catch null else null;
+    if (handle) |h| {
+        const at = sys.fstat(h) catch |x| {
+            sys.close(h);
+            return x;
+        };
+        if (!at.same(st) or !unchanged(at, st)) {
+            sys.close(h);
+            return false;
+        }
+    }
+    sys.renameAt(dir, name, dir, aside, .replace) catch |x| {
+        if (handle) |h| sys.close(h);
+        return x;
+    };
+    // Closed before the removal: a network may keep a file that is open under another name.
+    const known: sys.Error!Stat = if (handle) |h| sys.fstat(h) else st;
+    if (handle) |h| sys.close(h);
+    const e: ?sys.Error = if (if (known) |k| isStill(dir, aside, k, st, item) else |x| x) |same|
         (if (!same) null else if (if (st.isDir()) sys.rmdirAt(dir, aside) else sys.unlinkAt(dir, aside)) |_| return true else |x| x)
     else |x|
         x;
@@ -117,9 +136,10 @@ pub fn take(dir: sys.fd_t, name0: []const u8, st: Stat, item: ?Item) sys.Error!b
     return if (e) |x| x else false;
 }
 
-fn isStill(dir: sys.fd_t, name: []const u8, st: Stat, item: ?Item) sys.Error!bool {
+/// Whether `name` is the file that `known` has the number of, and as it was at `st`.
+fn isStill(dir: sys.fd_t, name: []const u8, known: Stat, st: Stat, item: ?Item) sys.Error!bool {
     const now = try sys.statAt(dir, name, .nofollow);
-    if (!now.same(st)) return false;
+    if (!now.same(known)) return false;
     if (st.isDir()) {
         if (item) |i| if (now.mode != i.st.mode or now.uid != i.st.uid or now.gid != i.st.gid) return false;
     } else if (!unchanged(now, st)) return false;
