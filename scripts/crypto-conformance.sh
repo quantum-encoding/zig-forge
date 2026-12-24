@@ -11,7 +11,7 @@
 # Test builds only: nothing here runs `zig build lib`, so no consumed archive or stamp is touched.
 #
 # The Zig is the one consumed archives are built with (scripts/zig-toolchain.sh): $ZIG,
-# else the forge's patched install (~/.local/zig-0.17.0-p1, scripts/patch-zig-0.17.sh),
+# else the forge's patched install (~/.local/zig-0.17.0-p2, scripts/patch-zig-0.17.sh),
 # else PATH `zig`; any other toolchain is refused, so the vectors are proven on the
 # compiler that builds the shipped archives.
 set -euo pipefail

@@ -1,0 +1,463 @@
+Bounds and issuer checks in std's certificate and TLS code, onto the official 0.17.0 tarball
+(0.17.1 has the same certificate and TLS files). Three files:
+crypto/Certificate.zig: der.Element.parse refuses a length that leaves its buffer (ziglang/zig
+#37851), parseBitString an empty bit string, and RSA-PSS a modulus one bit past a whole octet
+(#35921). Only a certificate authority can sign another certificate (#35877, #37353): one with
+basicConstraints cA, and with keyCertSign if it has keyUsage. A critical extension that is not
+checked here, name constraints included, is refused in any certificate of the chain, the root too
+(RFC 5280 section 4.2).
+crypto/tls/Client.zig: an RSA signature must be as long as the modulus (#38122; RFC 8017 sections
+8.1.2, 8.2.2); an authority's path length is respected (RFC 5280 section 6.1.4), and a certificate
+that lists its purposes must list TLS servers (section 4.2.1.12).
+http/Client.zig: fetch returns an error, not a null unwrap, when a compressed body is malformed (#37616).
+Issues are at https://codeberg.org/ziglang/zig/issues. Drop each part when a release carries its fix.
+Apply: cd <zig-0.17.0 install> && patch -p0 < zig-0.17.0-std-bounds.patch
+--- lib/std/crypto/Certificate.zig
++++ lib/std/crypto/Certificate.zig
+@@ -142,7 +142,6 @@
+         .{ &.{ 0x55, 0x1D, 0x07 }, .subject_alt_name },
+         .{ &.{ 0x55, 0x1D, 0x0E }, .subject_key_identifier },
+         .{ &.{ 0x55, 0x1D, 0x0F }, .key_usage },
+-        .{ &.{ 0x55, 0x1D, 0x0A }, .basic_constraints },
+         .{ &.{ 0x55, 0x1D, 0x10 }, .private_key_usage_period },
+         .{ &.{ 0x55, 0x1D, 0x11 }, .subject_alt_name },
+         .{ &.{ 0x55, 0x1D, 0x12 }, .issuer_alt_name },
+@@ -190,6 +189,25 @@
+     subject_alt_name_slice: Slice,
+     validity: Validity,
+     version: Version,
++    basic_constraints: BasicConstraints,
++    /// RFC 5280 section 4.2.1.3: whether the key may sign certificates. True when the
++    /// certificate does not say.
++    key_cert_sign: bool,
++    /// RFC 5280 section 4.2.1.12: whether the key may be a TLS server's. True when the
++    /// certificate does not say.
++    server_auth: bool,
++    /// The certificate has a critical extension that is not checked here, such as name
++    /// constraints. RFC 5280 section 4.2: it must be refused.
++    unknown_critical_extension: bool,
++
++    /// RFC 5280 section 4.2.1.9. A certificate that does not say it is a certificate
++    /// authority is none.
++    pub const BasicConstraints = struct {
++        ca: bool = false,
++        /// How many certificates that are not self-issued may come between this one and the
++        /// last. Null means any number.
++        path_len: ?u32 = null,
++    };
+ 
+     pub const PubKeyAlgo = union(AlgorithmCategory) {
+         rsaEncryption: void,
+@@ -254,7 +272,9 @@
+ 
+     /// This function verifies:
+     ///  * That the subject's issuer is indeed the provided issuer.
++    ///  * That the issuer may issue certificates.
+     ///  * The time validity of the subject.
++    ///  * That neither has a critical extension unknown here.
+     ///  * The signature.
+     pub fn verify(parsed_subject: Parsed, parsed_issuer: Parsed, now_sec: i64) VerifyError!void {
+         // Check that the subject's issuer name matches the issuer's
+@@ -262,7 +282,15 @@
+         if (!mem.eql(u8, parsed_subject.issuer(), parsed_issuer.subject())) {
+             return error.CertificateIssuerMismatch;
+         }
++        // A self-signed certificate that is trusted itself vouches for itself alone.
++        if (!parsed_issuer.isCa() and !mem.eql(u8, parsed_subject.message(), parsed_issuer.message())) {
++            return error.CertificateIssuerMismatch;
++        }
+ 
++        // The issuer's too: a trusted root may say in one what it is trusted for.
++        if (parsed_subject.unknown_critical_extension or parsed_issuer.unknown_critical_extension)
++            return error.CertificateFieldHasWrongDataType;
++
+         if (now_sec < parsed_subject.validity.not_before)
+             return error.CertificateNotYetValid;
+         if (now_sec > parsed_subject.validity.not_after)
+@@ -305,8 +333,19 @@
+                 parsed_issuer.pubKey(),
+             ),
+         }
++    }
++
++    /// RFC 5280 section 6.1.4 (k) and (n). Certificates before version 3 cannot say; of those only a
++    /// self-issued one, as old roots are, is taken for a certificate authority.
++    pub fn isCa(parsed: Parsed) bool {
++        if (parsed.version != .v3) return parsed.isSelfIssued();
++        return parsed.basic_constraints.ca and parsed.key_cert_sign;
+     }
+ 
++    pub fn isSelfIssued(parsed: Parsed) bool {
++        return mem.eql(u8, parsed.issuer(), parsed.subject());
++    }
++
+     pub const VerifyHostNameError = error{
+         CertificateHostMismatch,
+         CertificateFieldHasInvalidLength,
+@@ -551,16 +590,21 @@
+ 
+     // Extensions
+     var subject_alt_name_slice = der.Element.Slice.empty;
++    var basic_constraints: ?Parsed.BasicConstraints = null;
++    var key_cert_sign: ?bool = null;
++    var server_auth: ?bool = null;
++    var unknown_critical_extension = false;
+     ext: {
+         if (version == .v1)
+             break :ext;
+ 
+-        if (pub_key_info.slice.end >= tbs_certificate.slice.end)
+-            break :ext;
+-
+-        const outer_extensions = try der.Element.parse(cert_bytes, pub_key_info.slice.end);
+-        if (outer_extensions.identifier.tag != .bitstring)
+-            break :ext;
++        // [3], after the unique identifiers [1] and [2] that may come first.
++        var outer_i = pub_key_info.slice.end;
++        const outer_extensions = while (outer_i < tbs_certificate.slice.end) {
++            const elem = try der.Element.parse(cert_bytes, outer_i);
++            if (elem.identifier.tag == .bitstring) break elem;
++            outer_i = elem.slice.end;
++        } else break :ext;
+ 
+         const extensions = try der.Element.parse(cert_bytes, outer_extensions.slice.start);
+ 
+@@ -569,8 +613,8 @@
+             const extension = try der.Element.parse(cert_bytes, ext_i);
+             ext_i = extension.slice.end;
+             const oid_elem = try der.Element.parse(cert_bytes, extension.slice.start);
+-            const ext_id = parseExtensionId(cert_bytes, oid_elem) catch |err| switch (err) {
+-                error.CertificateHasUnrecognizedObjectId => continue,
++            const ext_id: ?ExtensionId = parseExtensionId(cert_bytes, oid_elem) catch |err| switch (err) {
++                error.CertificateHasUnrecognizedObjectId => null,
+                 else => |e| return e,
+             };
+             const critical_elem = try der.Element.parse(cert_bytes, oid_elem.slice.end);
+@@ -578,9 +622,27 @@
+                 critical_elem
+             else
+                 try der.Element.parse(cert_bytes, critical_elem.slice.end);
+-            switch (ext_id) {
++            const critical = critical_elem.identifier.tag == .boolean and
++                !mem.eql(u8, cert.contents(critical_elem), "\x00");
++            switch (ext_id orelse {
++                if (critical) unknown_critical_extension = true;
++                continue;
++            }) {
+                 .subject_alt_name => subject_alt_name_slice = ext_bytes_elem.slice,
+-                else => continue,
++                // One of the next three that is there twice, or cannot be read, allows nothing.
++                .basic_constraints => basic_constraints = if (basic_constraints == null)
++                    parseBasicConstraints(cert_bytes, ext_bytes_elem) catch .{}
++                else
++                    .{},
++                .key_usage => key_cert_sign = key_cert_sign == null and
++                    parseKeyCertSign(cert_bytes, ext_bytes_elem) catch false,
++                .ext_key_usage => server_auth = server_auth == null and
++                    parseServerAuth(cert_bytes, ext_bytes_elem) catch false,
++                // Any policy will do here, so a list of them restricts nothing.
++                .certificate_policies => {},
++                else => if (critical) {
++                    unknown_critical_extension = true;
++                },
+             }
+         }
+     }
+@@ -601,9 +663,60 @@
+         },
+         .subject_alt_name_slice = subject_alt_name_slice,
+         .version = version,
++        .basic_constraints = basic_constraints orelse .{},
++        .key_cert_sign = key_cert_sign orelse true,
++        .server_auth = server_auth orelse true,
++        .unknown_critical_extension = unknown_critical_extension,
+     };
+ }
+ 
++/// KeyUsage is a BIT STRING; bit 5 is keyCertSign.
++fn parseKeyCertSign(bytes: []const u8, value: der.Element) !bool {
++    if (value.identifier.tag != .octetstring) return false;
++    const bits = try der.Element.parse(bytes, value.slice.start);
++    if (bits.identifier.tag != .bitstring or bits.slice.end != value.slice.end) return false;
++    // The first octet counts the unused bits at the end.
++    if (bits.slice.end - bits.slice.start < 2) return false;
++    return bytes[bits.slice.start + 1] & 0x04 != 0;
++}
++
++/// ExtKeyUsage is a SEQUENCE of purposes.
++fn parseServerAuth(bytes: []const u8, value: der.Element) !bool {
++    if (value.identifier.tag != .octetstring) return false;
++    const purposes = try der.Element.parse(bytes, value.slice.start);
++    if (purposes.identifier.tag != .sequence or purposes.slice.end != value.slice.end) return false;
++    var i = purposes.slice.start;
++    while (i < purposes.slice.end) {
++        const purpose = try der.Element.parse(bytes, i);
++        if (purpose.identifier.tag != .object_identifier or purpose.slice.end > purposes.slice.end) return false;
++        const oid = bytes[purpose.slice.start..purpose.slice.end];
++        // serverAuth and anyExtendedKeyUsage
++        if (mem.eql(u8, oid, "\x2b\x06\x01\x05\x05\x07\x03\x01") or mem.eql(u8, oid, "\x55\x1d\x25\x00")) return true;
++        i = purpose.slice.end;
++    }
++    return false;
++}
++
++/// SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLenConstraint INTEGER (0..MAX) OPTIONAL }
++fn parseBasicConstraints(bytes: []const u8, value: der.Element) !Parsed.BasicConstraints {
++    const invalid = error.CertificateFieldHasWrongDataType;
++    if (value.identifier.tag != .octetstring) return invalid;
++    const sequence = try der.Element.parse(bytes, value.slice.start);
++    if (sequence.identifier.tag != .sequence or sequence.slice.end != value.slice.end) return invalid;
++    if (sequence.slice.start == sequence.slice.end) return .{};
++
++    const ca = try der.Element.parse(bytes, sequence.slice.start);
++    if (ca.identifier.tag != .boolean or ca.slice.end > sequence.slice.end) return invalid;
++    if (!mem.eql(u8, bytes[ca.slice.start..ca.slice.end], "\xff")) return .{};
++    if (ca.slice.end == sequence.slice.end) return .{ .ca = true };
++
++    const path_len = try der.Element.parse(bytes, ca.slice.end);
++    if (path_len.identifier.tag != .integer or path_len.slice.end != sequence.slice.end) return invalid;
++    const digits = bytes[path_len.slice.start..path_len.slice.end];
++    if (digits.len == 0 or digits.len > 4 or digits[0] & 0x80 != 0) return invalid;
++    return .{ .ca = true, .path_len = mem.readVarInt(u32, digits, .big) };
++}
++
+ pub fn verify(subject: Certificate, issuer: Certificate, now_sec: i64) !void {
+     const parsed_subject = try subject.parse();
+     const parsed_issuer = try issuer.parse();
+@@ -618,6 +731,7 @@
+ 
+ pub fn parseBitString(cert: Certificate, elem: der.Element) !der.Element.Slice {
+     if (elem.identifier.tag != .bitstring) return error.CertificateFieldHasWrongDataType;
++    if (elem.slice.start == elem.slice.end) return error.CertificateHasInvalidBitString;
+     if (cert.buffer[elem.slice.start] != 0) return error.CertificateHasInvalidBitString;
+     return .{ .start = elem.slice.start + 1, .end = elem.slice.end };
+ }
+@@ -969,12 +1083,15 @@
+         pub const ParseError = error{CertificateFieldHasInvalidLength};
+ 
+         pub fn parse(bytes: []const u8, index: u32) Element.ParseError!Element {
++            const len = std.math.cast(u32, bytes.len) orelse return error.CertificateFieldHasInvalidLength;
++            if (index > len or len - index < 2) return error.CertificateFieldHasInvalidLength;
+             var i = index;
+             const identifier: Identifier = @bitCast(bytes[i]);
+             i += 1;
+             const size_byte = bytes[i];
+             i += 1;
+             if ((size_byte >> 7) == 0) {
++                if (size_byte > len - i) return error.CertificateFieldHasInvalidLength;
+                 return .{
+                     .identifier = identifier,
+                     .slice = .{
+@@ -985,7 +1102,7 @@
+             }
+ 
+             const len_size: u7 = @truncate(size_byte);
+-            if (len_size > @sizeOf(u32)) {
++            if (len_size > @sizeOf(u32) or len_size > len - i) {
+                 return error.CertificateFieldHasInvalidLength;
+             }
+ 
+@@ -994,6 +1111,7 @@
+             while (i < end_i) : (i += 1) {
+                 long_form_size = (long_form_size << 8) | bytes[i];
+             }
++            if (long_form_size > len - i) return error.CertificateFieldHasInvalidLength;
+ 
+             return .{
+                 .identifier = identifier,
+@@ -1060,7 +1178,8 @@
+ 
+             // emLen = \ceil(emBits/8)
+             const emLen = ((emBit - 1) / 8) + 1;
+-            std.debug.assert(emLen == em.len);
++            // They differ when the modulus is one bit longer than a whole number of octets.
++            if (emLen != em.len) return error.InvalidSignature;
+ 
+             // 2.   Let mHash = Hash(M), an octet string of length hLen.
+             var mHash: [Hash.digest_length]u8 = undefined;
+@@ -1371,7 +1490,121 @@
+         return res;
+     }
+ };
++
++test "der.Element.parse: lengths that leave the buffer" {
++    const expectError = std.testing.expectError;
++    const invalid = error.CertificateFieldHasInvalidLength;
++    const parseElement = der.Element.parse;
++    try expectError(invalid, parseElement("", 0));
++    try expectError(invalid, parseElement("\x30", 0));
++    try expectError(invalid, parseElement("\x30\x00", 1));
++    try expectError(invalid, parseElement("\x30\x00", 2));
++    try expectError(invalid, parseElement("\x30\x00", std.math.maxInt(u32)));
++    try expectError(invalid, parseElement("\x30\x01", 0));
++    try expectError(invalid, parseElement("\x30\x81", 0));
++    try expectError(invalid, parseElement("\x30\x82\x00", 0));
++    try expectError(invalid, parseElement("\x30\x81\x01", 0));
++    try expectError(invalid, parseElement("\x30\x84\xff\xff\xff\xff", 0));
++    try expectError(invalid, parseElement("\x30\x85\x00\x00\x00\x00\x00", 0));
++    const whole = try parseElement("\x30\x81\x01\xaa", 0);
++    try std.testing.expectEqual(der.Element.Slice{ .start = 3, .end = 4 }, whole.slice);
++}
+ 
++test "parseBitString: no octet for the unused bit count" {
++    const cert: Certificate = .{ .buffer = "\x03\x00\x00", .index = 0 };
++    const elem = try der.Element.parse(cert.buffer, 0);
++    try std.testing.expectError(error.CertificateHasInvalidBitString, cert.parseBitString(elem));
++}
++
++test "parseBasicConstraints" {
++    const ca = struct {
++        fn ca(comptime value: []const u8) ?Parsed.BasicConstraints {
++            const bytes = "\x04" ++ .{value.len} ++ value;
++            return parseBasicConstraints(bytes, der.Element.parse(bytes, 0) catch return null) catch null;
++        }
++    }.ca;
++    const expectEqual = std.testing.expectEqual;
++    try expectEqual(Parsed.BasicConstraints{}, ca("\x30\x00"));
++    try expectEqual(Parsed.BasicConstraints{}, ca("\x30\x03\x01\x01\x00"));
++    try expectEqual(Parsed.BasicConstraints{ .ca = true }, ca("\x30\x03\x01\x01\xff"));
++    try expectEqual(Parsed.BasicConstraints{ .ca = true, .path_len = 0 }, ca("\x30\x06\x01\x01\xff\x02\x01\x00"));
++    try expectEqual(Parsed.BasicConstraints{ .ca = true, .path_len = 200 }, ca("\x30\x07\x01\x01\xff\x02\x02\x00\xc8"));
++    // Nothing at all, a negative length, bytes after the end, and elements that leave the value.
++    for ([_]?Parsed.BasicConstraints{
++        ca(""),
++        ca("\x30\x06\x01\x01\xff\x02\x01\xff"),
++        ca("\x30\x03\x01\x01\xff\x00"),
++        ca("\x30\x02\x01\x01"),
++        ca("\x30\x04\x01\x01\xff\x02"),
++        ca("\x30\x03\x02\x01\x00"),
++    }) |found| try expectEqual(null, found);
++}
++
++test "parseKeyCertSign and parseServerAuth" {
++    const read = struct {
++        fn read(f: anytype, comptime value: []const u8) bool {
++            const bytes = "\x04" ++ .{value.len} ++ value;
++            return f(bytes, der.Element.parse(bytes, 0) catch return false) catch false;
++        }
++    }.read;
++    const expectEqual = std.testing.expectEqual;
++    try expectEqual(true, read(parseKeyCertSign, "\x03\x02\x01\x06"));
++    try expectEqual(true, read(parseKeyCertSign, "\x03\x02\x02\x04"));
++    try expectEqual(false, read(parseKeyCertSign, "\x03\x02\x05\xa0"));
++    try expectEqual(false, read(parseKeyCertSign, "\x03\x01\x00"));
++    try expectEqual(false, read(parseKeyCertSign, "\x03\x02\x01"));
++    try expectEqual(true, read(parseServerAuth, "\x30\x0a\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x01"));
++    try expectEqual(true, read(parseServerAuth, "\x30\x06\x06\x04\x55\x1d\x25\x00"));
++    try expectEqual(false, read(parseServerAuth, "\x30\x0a\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x02"));
++    try expectEqual(false, read(parseServerAuth, "\x30\x00"));
++    try expectEqual(false, read(parseServerAuth, "\x30\x0a\x06\x08\x2b"));
++}
++
++test "Parsed.verify: only a certificate authority signs another certificate" {
++    // Made for this test. An ordinary site, `shop`, signed `bank`; `no_sign` is an authority whose
++    // keyUsage leaves out keyCertSign; `constrained` has critical name constraints.
++    const certs = struct {
++        const root = hexToBytes("3082017230820119a003020102021477002faf05b5e3a18b934e76985649a4a2e7427d300a06082a8648ce3d040302300f310d300b06035504030c04726f6f74301e170d3236313232343130313330335a170d3336313232313130313330335a300f310d300b06035504030c04726f6f743059301306072a8648ce3d020106082a8648ce3d0301070342000403eeb84cc4ddd911ad3a14daedc82a6f8a5fb36f3575f38c19cb66b0ff8d5723fb4de5b7418579acf6bf77f6867d21a104e99589e6910dec94a748fb1f03e24ba3533051301d0603551d0e041604141ab37fb63c4ae3edb5f179510b499931cc63491e301f0603551d230418301680141ab37fb63c4ae3edb5f179510b499931cc63491e300f0603551d130101ff040530030101ff300a06082a8648ce3d0403020347003044022071457a4b28802ffed1edd3c1b8fd7105da8a321fa775d469b67ab3463572c1b102205771c914426f1abfe25c3bf153142e605926a7ffe6a814d544936153bf7de9e4");
++        const authority = hexToBytes("308201773082011da00302010202141d97b5cc5cc52ed57e5bc7ec0f1911daa073dc86300a06082a8648ce3d040302300f310d300b06035504030c04726f6f74301e170d3236313232343130313330335a170d3335303331323130313330335a3010310e300c06035504030c05696e7465723059301306072a8648ce3d020106082a8648ce3d030107034200042ebcb992fde303d769d78712900c1dd2b9c8d1e62d88afbcc5ad578fed0c3f94867d2fc19ba63beee5f657b038ec728d756cdaa5bcd3e8de0d029d57d88c344ea356305430120603551d130101ff040830060101ff020100301d0603551d0e04160414dbe49159c47bf4866d9a5066b23339b8b0f0fa29301f0603551d230418301680141ab37fb63c4ae3edb5f179510b499931cc63491e300a06082a8648ce3d0403020348003045022100d6b670df958a0203b2b2bcb5a81c2fb6427701fac48f55dad073ec7ecdef303202200791d4d00b9ccb753310850f7cd4b015f17b7f4d781358fc0439d2159675fd07");
++        const shop = hexToBytes("3082019330820138a00302010202144573ed8bf5ed1419485c216a27086a5165992e5e300a06082a8648ce3d0403023010310e300c06035504030c05696e746572301e170d3236313232343130313330335a170d3335303331323130313330335a30173115301306035504030c0c73686f702e6578616d706c653059301306072a8648ce3d020106082a8648ce3d030107034200049e801b6ab698cede4a94079a59d80b326365114f2dc81bced11f1c768371da8e60dc9d255c5f9ba8d80740e5fdd43b911e54f3b2071c0afce3386e04443f027da3693067300c0603551d130101ff0402300030170603551d110410300e820c73686f702e6578616d706c65301d0603551d0e04160414a6a45764fc4b9eaec88ead1e5d66bdc116b19173301f0603551d23041830168014dbe49159c47bf4866d9a5066b23339b8b0f0fa29300a06082a8648ce3d0403020349003046022100ccaa43acc88c9272d259483d4eddec52626bc27a23a8cbc6024af26fc608c1a5022100c514da94bcce1baa8a785f8dad2d61fc581f5f76f2125026f61a83aac342eb59");
++        const bank = hexToBytes("3082018b30820131a00302010202145f676bd36bac65c54360ecc5352b6fa90dbcc9f2300a06082a8648ce3d04030230173115301306035504030c0c73686f702e6578616d706c65301e170d3236313232343130313330335a170d3335303331323130313330335a30173115301306035504030c0c62616e6b2e6578616d706c653059301306072a8648ce3d020106082a8648ce3d030107034200044fef1bc9fb3d4269ea9918d79739492d0e3eec9f48238d34976af6545aaeb11f5bc728495261ab0d8fcb481106f84078f79d333003d8af723c960cd09161bfbda35b305930170603551d110410300e820c62616e6b2e6578616d706c65301d0603551d0e041604149ac46e63bfe0a52095c5d789e96d1ec652352092301f0603551d23041830168014a6a45764fc4b9eaec88ead1e5d66bdc116b19173300a06082a8648ce3d0403020348003045022100f991bf579a35824c0994b6a8e2b95a92a3b984dd0410108b95b38d0d9139cf1a02202f091207d6336675bc46203fdf17b59d59f82670965c30c3cfca822a46201acc");
++        const good = hexToBytes("3082019230820138a00302010202144573ed8bf5ed1419485c216a27086a5165992e60300a06082a8648ce3d0403023010310e300c06035504030c05696e746572301e170d3236313232343130313330335a170d3335303331323130313330335a30173115301306035504030c0c62616e6b2e6578616d706c653059301306072a8648ce3d020106082a8648ce3d03010703420004cb4334e1980ed57db5135ecc790757b5e13d80149a1d3d19e69df271f871239aa60443cac66b3deab99da8dd7158863b5900ba08d10dbfab1d67db89c536a1eaa3693067300c0603551d130101ff0402300030170603551d110410300e820c62616e6b2e6578616d706c65301d0603551d0e04160414cf7c1f6feb57d9d04c9ad533a61cf9adc77bf857301f0603551d23041830168014dbe49159c47bf4866d9a5066b23339b8b0f0fa29300a06082a8648ce3d0403020348003045022100e76d4b1459e207ff9c372a5dcae085aecce18ebcbd9600012467cc10ac89a099022074e359b7e6c81735ca2e59ed0702ab95db1e0b2d8310975dcb4eb591377b1ab4");
++        const no_sign = hexToBytes("308201843082012aa00302010202141d97b5cc5cc52ed57e5bc7ec0f1911daa073dc89300a06082a8648ce3d040302300f310d300b06035504030c04726f6f74301e170d3236313232343130313330335a170d3335303331323130313330335a3010310e300c06035504030c056e6f6b75693059301306072a8648ce3d020106082a8648ce3d030107034200040edf54631dae7901258c65ea7748e71079a807df0b9717ee1bc105ac52c4e32880badf0c87dbc7f6150cd2853bda6bf08e775dabbd5dbc977ae5bc64088e046ba3633061300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020780301d0603551d0e04160414d9e6c2adc80a08aa4ed00baf8ef5c88b5641f3b9301f0603551d230418301680141ab37fb63c4ae3edb5f179510b499931cc63491e300a06082a8648ce3d040302034800304502210098a600818f765434ef169ded511f8132aaf5bc6b66e3050cd64790213d2bb9e902200a5d16f39ffdc775db53ead9ab2ee7f8e38c7112bf9edcfde3d02f962ba1e104");
++        const by_no_sign = hexToBytes("3082019330820138a003020102021419f0fe1e1001d43c91949d534b749aba9fe98c0e300a06082a8648ce3d0403023010310e300c06035504030c056e6f6b7569301e170d3236313232343130313330335a170d3335303331323130313330335a30173115301306035504030c0c62616e6b2e6578616d706c653059301306072a8648ce3d020106082a8648ce3d030107034200043e6117b0aba6ba87c2e6df354505214b8a5759e6945d99d7b476cc50302b3b0f17ce994c27ac7d321ab042439800bccb39634464cf0c8b2c5c3d85f0130153d7a3693067300c0603551d130101ff0402300030170603551d110410300e820c62616e6b2e6578616d706c65301d0603551d0e0416041475dcc45b9d7a21ffca8a138c589c92345ebe459e301f0603551d23041830168014d9e6c2adc80a08aa4ed00baf8ef5c88b5641f3b9300a06082a8648ce3d0403020349003046022100c9c3dc30596bce25b5c5c5a13c9c6d69f4791406cceb8579e95cb864de5b07a3022100a89ca124db421f93f9892241a1bababea6d4a23bbada9e2c6b985767256d2c82");
++        const constrained = hexToBytes("308201953082013aa00302010202141d97b5cc5cc52ed57e5bc7ec0f1911daa073dc8b300a06082a8648ce3d040302300f310d300b06035504030c04726f6f74301e170d3236313232343130313330345a170d3335303331323130313330345a300e310c300a06035504030c036e63693059301306072a8648ce3d020106082a8648ce3d030107034200045599836f4d233b9e668a18c1142e052704a3396c018b2816ab0a4acf10e2c9ef8588a403cc255925311f1ab325b78267f44beda8dc21bbfced6b91ff55a45360a3753073300f0603551d130101ff040530030101ff30200603551d1e0101ff04163014a0123010820e2e6f746865722e6578616d706c65301d0603551d0e041604144e1b6c29c42977d8ff0ebf27f01f7d87184a9574301f0603551d230418301680141ab37fb63c4ae3edb5f179510b499931cc63491e300a06082a8648ce3d0403020349003046022100ae08ada46fa60656488ced160766036753d2739daee194695fd74aa8b08d384b022100c0522a1660b90676ad85180be0e1be161816c1a34b3e8616b23ff8d6c5d52347");
++
++        fn hexToBytes(comptime hex: []const u8) [hex.len / 2]u8 {
++            @setEvalBranchQuota(20_000);
++            var bytes: [hex.len / 2]u8 = undefined;
++            _ = std.fmt.hexToBytes(&bytes, hex) catch unreachable;
++            return bytes;
++        }
++        fn verify(subject: []const u8, issuer: []const u8) !void {
++            const s: Certificate = .{ .buffer = subject, .index = 0 };
++            const i: Certificate = .{ .buffer = issuer, .index = 0 };
++            // 2027-01-15
++            return (try s.parse()).verify(try i.parse(), 1_800_000_000);
++        }
++    };
++    try certs.verify(&certs.root, &certs.root);
++    try certs.verify(&certs.authority, &certs.root);
++    try certs.verify(&certs.shop, &certs.authority);
++    try certs.verify(&certs.good, &certs.authority);
++    try certs.verify(&certs.no_sign, &certs.root);
++    try std.testing.expectError(error.CertificateIssuerMismatch, certs.verify(&certs.bank, &certs.shop));
++    try std.testing.expectError(error.CertificateIssuerMismatch, certs.verify(&certs.by_no_sign, &certs.no_sign));
++    try std.testing.expectError(error.CertificateFieldHasWrongDataType, certs.verify(&certs.constrained, &certs.root));
++}
++
++test "RSA-PSS verify: a modulus one bit past a whole octet" {
++    // 1017 bits in 128 octets, so the encoded message is one octet shorter.
++    var modulus: [128]u8 = @splat(0xff);
++    modulus[0] = 0x01;
++    const key = try rsa.PublicKey.fromBytes(&.{ 1, 0, 1 }, &modulus);
++    const signature: [128]u8 = @splat(0);
++    try std.testing.expectError(error.InvalidSignature, rsa.PSSSignature.verify(128, &signature, "", key, std.crypto.hash.sha2.Sha256));
++}
++
+ test "RSA-PSS verify wrapper" {
+     const modulus_hex = "a1757161bd6ddb93e4a96329dfed3cf5bd729156686893b74e36cabfc929781316ab7a2ecab1d5a0e3fe1d2ab4b14f34dbb02d3a7c879fded3b2ba26d41f554a183f906b3b32a7c11be8194d25f7a26fef17020373fea72906ba2db5259a4ab4ba91937f078bcb57f9f82b06ca6dac17a2e0b673c721b1f7d0600b208fef0d43";
+     const signature_hex = "32079b2b70f8828e4c70331abc9f08d2ccb805b29b7330c80f4ed17ddaa8c72b544faed138e9e7d41ca55e5770f408cb13d1149da7f1c13034dc5ce0da35dfc8417a2a8bfee1056b81e73954aae23acf6113c8db5b57b4a9242fd943c59c6b693d3d5d2dc40146dd75fc631507d1e43c6ce4f5a44b243804018107ae8bcacc86";
+--- lib/std/crypto/tls/Client.zig
++++ lib/std/crypto/tls/Client.zig
+@@ -302,6 +302,8 @@
+     var write_seq: u64 = 0;
+     var read_seq: u64 = 0;
+     var prev_cert: Certificate.Parsed = undefined;
++    // Certificates so far that are neither the host's own nor self-issued.
++    var intermediates: u32 = 0;
+     const CipherState = enum {
+         /// No cipher is in use
+         cleartext,
+@@ -637,6 +639,8 @@
+                                 .index = @intCast(certd.idx),
+                             };
+                             const subject = try subject_cert.parse();
++                            if (options.ca != .no_verification and !subject.server_auth)
++                                return error.CertificateFieldHasWrongDataType;
+                             if (cert_index == 0) {
+                                 // Verify the host on the first certificate.
+                                 switch (options.host) {
+@@ -649,6 +653,11 @@
+                                 try main_cert_pub_key.init(subject.pub_key_algo, subject.pubKey());
+                             } else {
+                                 try prev_cert.verify(subject, now_sec);
++                                // RFC 5280 section 6.1.4 (l) and (m)
++                                if (subject.basic_constraints.path_len) |max| {
++                                    if (intermediates > max) return error.CertificateIssuerMismatch;
++                                }
++                                if (!subject.isSelfIssued()) intermediates += 1;
+                             }
+ 
+                             switch (options.ca) {
+@@ -1582,8 +1591,9 @@
+                 switch (modulus.len) {
+                     inline 128, 256, 384, 512 => |modulus_len| {
+                         const key: PublicKey = try .fromBytes(exponent, modulus);
+-                        const sig = RsaSignature.fromBytes(modulus_len, encoded_sig);
+-                        try RsaSignature.concatVerify(modulus_len, &sig, msg, key, Hash);
++                        // RFC 8017 8.1.2 and 8.2.2: a signature of another length is invalid.
++                        if (encoded_sig.len != modulus_len) return error.InvalidSignature;
++                        try RsaSignature.concatVerify(modulus_len, encoded_sig[0..modulus_len], msg, key, Hash);
+                     },
+                     else => return error.TlsBadRsaSignatureBitCount,
+                 }
+--- lib/std/http/Client.zig
++++ lib/std/http/Client.zig
+@@ -1843,7 +1843,7 @@
+     const response_writer = options.response_writer orelse {
+         const reader = response.reader(&.{});
+         _ = reader.discardRemaining() catch |err| switch (err) {
+-            error.ReadFailed => return response.bodyErr().?,
++            error.ReadFailed => |e| return response.bodyErr() orelse e,
+         };
+         return .{ .status = response.head.status };
+     };
+@@ -1861,7 +1861,7 @@
+     const reader = response.readerDecompressing(&transfer_buffer, &decompress, decompress_buffer);
+ 
+     _ = reader.streamRemaining(response_writer) catch |err| switch (err) {
+-        error.ReadFailed => return response.bodyErr().?,
++        error.ReadFailed => |e| return response.bodyErr() orelse e,
+         else => |e| return e,
+     };
+ 

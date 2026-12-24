@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Install the forge's Zig: the official 0.17.0 release, verified by checksum, with
-# scripts/zig-0.17.0-ios-nullfile.patch applied to its std.
+# scripts/zig-0.17.0-ios-nullfile.patch and scripts/zig-0.17.0-std-bounds.patch applied to its std.
 #
 #   scripts/patch-zig-0.17.sh                          # download for this host, install to
-#                                                      # ~/.local/zig-0.17.0-p1
+#                                                      # ~/.local/zig-0.17.0-p2
 #   scripts/patch-zig-0.17.sh --tarball <file>         # use an already-downloaded tarball
 #                                                      # (.tar.xz; .zip on Windows)
-#   scripts/patch-zig-0.17.sh --prefix /opt/zig-0.17.0-p1
+#   scripts/patch-zig-0.17.sh --prefix /opt/zig-0.17.0-p2
 #   scripts/patch-zig-0.17.sh --force                  # replace an existing install (the old
 #                                                      # one is moved aside, not deleted)
 #
@@ -24,7 +24,8 @@
 # beside the `zig` binary: one line, the identity scripts/zig-toolchain.sh grants and
 # every stamp records in `<lib>-toolchain.txt`:
 #
-#   zig 0.17.0 + zig-0.17.0-ios-nullfile.patch sha256:<sha256 of the patch>
+#   zig 0.17.0 + zig-0.17.0-ios-nullfile.patch sha256:<its sha256>
+#     + zig-0.17.0-std-bounds.patch sha256:<its sha256>   (one line)
 #
 # Run it on every machine that stamps archives (the M2, the Linux builders, crg-win from
 # Git bash, where ziglang.org publishes a .zip rather than a .tar.xz). It never
@@ -36,7 +37,7 @@ HERE="$(cd "$(dirname "$0")" && pwd -P)"
 # shellcheck source=zig-toolchain.sh
 . "$HERE/zig-toolchain.sh"
 
-prefix="$HOME/.local/zig-0.17.0-p1"
+prefix="$HOME/.local/zig-0.17.0-p2"
 tarball=""
 force=0
 while [ $# -gt 0 ]; do
@@ -66,13 +67,18 @@ esac
 name="zig-$host-$FORGE_ZIG_VERSION"
 url="https://ziglang.org/download/$FORGE_ZIG_VERSION/$name.$ext"
 
-[ -f "$FORGE_ZIG_PATCH" ] || { echo "error: no patch at $FORGE_ZIG_PATCH" >&2; exit 1; }
-patch_sum="$(forge_zig_sha256 "$FORGE_ZIG_PATCH")"
-[ "$patch_sum" = "$FORGE_ZIG_PATCH_SHA256" ] || {
-  echo "error: $FORGE_ZIG_PATCH has sha256 $patch_sum, scripts/zig-toolchain.sh pins" >&2
-  echo "  $FORGE_ZIG_PATCH_SHA256; change both together" >&2
-  exit 1
+check_patch() { # <patch> <pinned sha256>
+  local got
+  [ -f "$1" ] || { echo "error: no patch at $1" >&2; exit 1; }
+  got="$(forge_zig_sha256 "$1")"
+  [ "$got" = "$2" ] || {
+    echo "error: $1 has sha256 $got, scripts/zig-toolchain.sh pins" >&2
+    echo "  $2; change both together" >&2
+    exit 1
+  }
 }
+check_patch "$FORGE_ZIG_PATCH" "$FORGE_ZIG_PATCH_SHA256"
+check_patch "$FORGE_ZIG_STD_PATCH" "$FORGE_ZIG_STD_PATCH_SHA256"
 
 if [ -e "$prefix" ]; then
   if [ -x "$prefix/zig" ] && [ "$(forge_zig_id "$prefix/zig")" = "$FORGE_ZIG_ID" ] && [ "$force" = 0 ]; then
@@ -88,7 +94,7 @@ fi
 
 parent="$(dirname "$prefix")"
 mkdir -p "$parent"
-work="$(mktemp -d "$parent/.zig-0.17.0-p1.XXXXXX")"
+work="$(mktemp -d "$parent/.zig-0.17.0-p2.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 if [ -z "$tarball" ]; then
@@ -111,8 +117,10 @@ esac
 src="$work/x/$name"
 [ -x "$src/zig" ] || { echo "error: $tarball holds no $name/zig" >&2; exit 1; }
 
-(cd "$src" && patch -p0 --forward --batch < "$FORGE_ZIG_PATCH" >/dev/null) || {
-  echo "error: $FORGE_ZIG_PATCH_NAME does not apply to $name" >&2; exit 1; }
+for p in "$FORGE_ZIG_PATCH" "$FORGE_ZIG_STD_PATCH"; do
+  (cd "$src" && patch -p0 --forward --batch < "$p" >/dev/null) || {
+    echo "error: $(basename "$p") does not apply to $name" >&2; exit 1; }
+done
 printf '%s\n' "$FORGE_ZIG_ID" > "$src/TOOLCHAIN-ID"
 
 # Prove it before it replaces anything.
@@ -137,5 +145,6 @@ mv "$src" "$prefix"
 
 echo "installed $prefix/zig"
 echo "  zig version: $("$prefix/zig" version)"
-echo "  patch:       $FORGE_ZIG_PATCH_NAME sha256 $FORGE_ZIG_PATCH_SHA256"
+echo "  patches:     $FORGE_ZIG_PATCH_NAME sha256 $FORGE_ZIG_PATCH_SHA256"
+echo "               $FORGE_ZIG_STD_PATCH_NAME sha256 $FORGE_ZIG_STD_PATCH_SHA256"
 echo "  TOOLCHAIN-ID: $(cat "$prefix/TOOLCHAIN-ID")"
