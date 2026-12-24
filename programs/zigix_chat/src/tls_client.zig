@@ -318,6 +318,8 @@ fn parseDnsResponse(resp: []const u8) ?u32 {
 
 /// Shake hands with `host`. It must show a certificate for that name, in date, with a chain to
 /// one of `roots`; there is no way to ask for less, as the API key goes over the connection.
+/// The checks are those of Zig's standard library, which has known gaps (ziglang/zig #35877 and
+/// #37353), so they are not proof yet of who the server is.
 fn handshake(
     input: *Io.Reader,
     output: *Io.Writer,
