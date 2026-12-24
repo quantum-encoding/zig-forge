@@ -184,6 +184,7 @@ pub const Sink = struct {
         self.checkSpace();
         if (self.ev_withheld > 0 and self.ev_fd >= 0) {
             var buf: [256]u8 = undefined;
+            // zig-lens-ignore: JSON-IN-FMT only two numbers are filled in
             const s = std.fmt.bufPrint(&buf, "{{\"event\":\"evidence_withheld\",\"count\":{d},\"reason\":\"low_space\",\"min_free_bytes\":{d}}}", .{ self.ev_withheld, self.cfg.min_free_bytes }) catch return;
             if (self.writeEvidenceForced(s)) self.ev_withheld = 0;
         }
@@ -211,6 +212,7 @@ pub const Sink = struct {
         if (e.count == 0) return;
         var buf: [MAX_LINE]u8 = undefined;
         const of: []const u8 = if (e.sample_len > 0) e.sample[0..e.sample_len] else "null";
+        // zig-lens-ignore: JSON-IN-FMT four numbers, then a complete JSON object or null
         const s = std.fmt.bufPrint(&buf, "{{\"event\":\"repeat\",\"count\":{d},\"window_s\":{d},\"first_ts_ns\":{d},\"last_ts_ns\":{d},\"of\":{s}}}", .{
             e.count,
             self.cfg.repeat_window_ns / std.time.ns_per_s,
@@ -270,6 +272,7 @@ pub const Sink = struct {
         if (self.feed_fd < 0) return;
         if (self.lost_feed > 0) {
             var gb: [128]u8 = undefined;
+            // zig-lens-ignore: JSON-IN-FMT only a number is filled in
             const g = std.fmt.bufPrint(&gb, "{{\"event\":\"log_gap\",\"lost_events\":{d}}}\n", .{self.lost_feed}) catch "";
             if (writeAll(self.feed_fd, g)) {
                 self.feed_bytes += g.len;
@@ -336,6 +339,7 @@ pub const Sink = struct {
         self.ev_warned = false;
         self.checkSpace();
         var buf: [512]u8 = undefined;
+        // zig-lens-ignore: JSON-IN-FMT a fixed word, and a file name that openSegment makes from digits
         const s = std.fmt.bufPrint(&buf, "{{\"event\":\"chain_start\",\"reason\":\"{s}\",\"segment\":\"{s}\"}}", .{
             if (self.seq == 0) "new_chain" else "loader_start",
             self.ev_segment[0..self.ev_segment_len],
@@ -434,6 +438,7 @@ pub const Sink = struct {
         self.openSegment();
         if (self.ev_fd < 0) return;
         var buf: [640]u8 = undefined;
+        // zig-lens-ignore: JSON-IN-FMT a file name that openSegment makes from digits
         const s = std.fmt.bufPrint(&buf, "{{\"event\":\"segment_start\",\"prev_segment\":\"{s}\"}}", .{prev_name[0..plen]}) catch return;
         _ = self.writeEvidenceForced(s);
     }
@@ -453,6 +458,7 @@ pub const Sink = struct {
         }
         if (self.lost_evidence > 0) {
             var gb: [128]u8 = undefined;
+            // zig-lens-ignore: JSON-IN-FMT only a number is filled in
             const g = std.fmt.bufPrint(&gb, "{{\"event\":\"log_gap\",\"lost_events\":{d}}}", .{self.lost_evidence}) catch "";
             const lost = self.lost_evidence;
             self.lost_evidence = 0;
@@ -480,6 +486,7 @@ pub const Sink = struct {
         const hex = std.fmt.bytesToHex(self.prev, .lower);
         var buf: [MAX_LINE + 256]u8 = undefined;
         const sep: []const u8 = if (line.len == 2) "" else ",";
+        // zig-lens-ignore: JSON-IN-FMT extends a complete JSON object with two numbers and hex digits
         const body = std.fmt.bufPrint(&buf, "{s}{s}\"seq\":{d},\"wall_ms\":{d},\"prev\":\"{s}\"}}", .{
             line[0 .. line.len - 1],
             sep,
@@ -795,6 +802,7 @@ test "segments rotate at the size cap and keep the chain across the boundary" {
     var db: [128]u8 = undefined;
     const dir = try tmpDir(&db);
     var eb: [256]u8 = undefined;
+    // zig-lens-ignore: JSON-IN-FMT a path in a test, not JSON
     const ev = try std.fmt.bufPrint(&eb, "{s}/evidence", .{dir});
     const s = try testing.allocator.create(Sink);
     defer testing.allocator.destroy(s);
@@ -805,6 +813,7 @@ test "segments rotate at the size cap and keep the chain across the boundary" {
     var nb: [256]u8 = undefined;
     const name = try onlySegment(ev, &nb);
     var pb: [512]u8 = undefined;
+    // zig-lens-ignore: JSON-IN-FMT a path in a test, not JSON
     const path = try std.fmt.bufPrint(&pb, "{s}/{s}", .{ ev, name });
     var rb: [1 << 16]u8 = undefined;
     const data = try readFile(path, &rb);
@@ -895,6 +904,7 @@ test "the feed is capped and keeps one previous generation" {
     var db: [128]u8 = undefined;
     const dir = try tmpDir(&db);
     var fb: [256]u8 = undefined;
+    // zig-lens-ignore: JSON-IN-FMT a path in a test, not JSON
     const feed = try std.fmt.bufPrint(&fb, "{s}/feed.jsonl", .{dir});
     const s = try testing.allocator.create(Sink);
     defer testing.allocator.destroy(s);

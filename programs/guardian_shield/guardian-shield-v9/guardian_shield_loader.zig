@@ -1737,6 +1737,7 @@ const Loader = struct {
         buf[n] = '{';
         n += 1;
         for (stat_names, 0..) |name, i| {
+            // zig-lens-ignore: JSON-IN-FMT the counters' fixed names and numbers
             const seg = std.fmt.bufPrint(buf[n..], "{s}\"{s}\":{d}", .{
                 if (i == 0) "" else ",",
                 name,
@@ -1756,6 +1757,7 @@ const Loader = struct {
         const check_age: i64 = if (vals[STAT_LAST_CHECK] == 0) -1 else @intCast((now -| vals[STAT_LAST_CHECK]) / 1_000_000_000);
         const deny_age: i64 = if (vals[STAT_LAST_DENY] == 0) -1 else @intCast((now -| vals[STAT_LAST_DENY]) / 1_000_000_000);
 
+        // zig-lens-ignore: JSON-IN-FMT fixed words, numbers and the name of one of this program's own hooks
         const seg2 = std.fmt.bufPrint(buf[n..], ",\"verdict\":\"{s}\",\"hooks_expected\":{d},\"hooks_pinned\":{d},\"missing_hook\":\"{s}\",\"last_check_age_s\":{d},\"last_deny_age_s\":{d},\"uptime_s\":{d},\"skipped_checks\":{d}", .{
             if (missing == 0) "ENFORCING" else "NOT_ENFORCING",
             total,
