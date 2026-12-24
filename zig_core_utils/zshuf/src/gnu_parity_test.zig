@@ -41,7 +41,7 @@ fn zbin() []const u8 {
     return @import("build_options").zshuf_exe;
 }
 fn gbin() []const u8 {
-    return envOr("GSHUF_BIN", "/opt/homebrew/bin/gshuf");
+    return envOr("GSHUF_BIN", if (@import("builtin").os.tag == .linux) "/usr/bin/shuf" else "/opt/homebrew/bin/gshuf");
 }
 
 /// Run a shell command via popen, capturing stdout and the exit code.

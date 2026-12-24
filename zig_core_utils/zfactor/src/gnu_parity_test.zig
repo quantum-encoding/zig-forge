@@ -21,7 +21,7 @@ const testing = std.testing;
 const File = std.Io.File;
 
 const ZFACTOR = build_opts.zfactor_exe;
-const GFACTOR = "/opt/homebrew/bin/gfactor";
+const GFACTOR = if (@import("builtin").os.tag == .linux) "/usr/bin/factor" else "/opt/homebrew/bin/gfactor";
 
 const RunResult = struct {
     stdout: []u8,

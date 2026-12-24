@@ -23,11 +23,14 @@
 
 const std = @import("std");
 const build_options = @import("build_options");
+/// Next to the program: a folder of this build alone, so that runs of other people on
+/// the same machine cannot be in the way.
+const TMP = std.fs.path.dirname(@import("build_options").zpr_exe).?;
 const Io = std.Io;
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/pr",
-    "/opt/homebrew/bin/gpr",
+    if (@import("builtin").os.tag == .linux) "/usr/bin/pr" else "/opt/homebrew/bin/gpr",
     "/usr/local/opt/coreutils/libexec/gnubin/pr",
     "/usr/local/bin/gpr",
 };
@@ -44,9 +47,9 @@ fn findGnuPr(io: Io) ?[]const u8 {
 /// Write `data` to an absolute temp path, returning the path (static buffer).
 fn writeTemp(io: Io, name: []const u8, data: []const u8) ![]const u8 {
     const S = struct {
-        var buf: [256]u8 = undefined;
+        var buf: [4096]u8 = undefined;
     };
-    const path = try std.fmt.bufPrint(&S.buf, "/tmp/zpr_parity_{s}.txt", .{name});
+    const path = try std.fmt.bufPrint(&S.buf, "{s}/zpr_parity_{s}.txt", .{ TMP, name });
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
     return path;
 }

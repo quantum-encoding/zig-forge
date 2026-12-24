@@ -23,7 +23,10 @@ const std = @import("std");
 const build_options = @import("build_options");
 
 const ZPTX = build_options.zptx_exe;
-const GPTX = "/opt/homebrew/bin/gptx";
+/// Next to the program: a folder of this build alone, so that runs of other people on
+/// the same machine cannot be in the way.
+const TMP = std.fs.path.dirname(@import("build_options").zptx_exe).?;
+const GPTX = if (@import("builtin").os.tag == .linux) "/usr/bin/ptx" else "/opt/homebrew/bin/gptx";
 
 const RunOut = struct {
     term: std.process.Child.Term,
@@ -124,11 +127,11 @@ test "portable: file input exits normally (SIGSYS regression)" {
     // Before the fix, readFile used std.os.linux.open/read/close — invalid
     // syscall numbers on macOS → the process died with SIGSYS (Term.signal),
     // exit 140 in a shell. A normal .exited{0} here proves the portable path.
-    var out = try run(&.{ ZPTX, "/tmp/zptx_parity_basic.txt" });
+    var out = try run(&.{ ZPTX, TMP ++ "/zptx_parity_basic.txt" });
     defer out.deinit(std.testing.allocator);
     // fixture may not exist on first run; create then re-run.
-    try writeFixture("/tmp/zptx_parity_basic.txt", "the quick brown fox\n");
-    var out2 = try run(&.{ ZPTX, "/tmp/zptx_parity_basic.txt" });
+    try writeFixture(TMP ++ "/zptx_parity_basic.txt", "the quick brown fox\n");
+    var out2 = try run(&.{ ZPTX, TMP ++ "/zptx_parity_basic.txt" });
     defer out2.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(?u8, 0), out2.exitCode());
     try std.testing.expect(out2.stdout.len > 0);
@@ -144,10 +147,10 @@ test "portable: '-' (stdin path) exits normally, no SIGSYS" {
 
 test "no stack overflow: -w 600, over-long token, gap>=width" {
     const A = std.testing.allocator;
-    try writeFixture("/tmp/zptx_parity_basic.txt", "the quick brown fox\n");
+    try writeFixture(TMP ++ "/zptx_parity_basic.txt", "the quick brown fox\n");
 
     // -w 600 -> left/right widths ~300, previously overflowed 256-byte buffers.
-    var o1 = try run(&.{ ZPTX, "-w", "600", "/tmp/zptx_parity_basic.txt" });
+    var o1 = try run(&.{ ZPTX, "-w", "600", TMP ++ "/zptx_parity_basic.txt" });
     defer o1.deinit(A);
     try std.testing.expectEqual(@as(?u8, 0), o1.exitCode());
 
@@ -156,13 +159,13 @@ test "no stack overflow: -w 600, over-long token, gap>=width" {
     @memset(big[0..400], 'x');
     big[400] = '\n';
     big[401] = 0;
-    try writeFixture("/tmp/zptx_parity_big.txt", big[0..401]);
-    var o2 = try run(&.{ ZPTX, "/tmp/zptx_parity_big.txt" });
+    try writeFixture(TMP ++ "/zptx_parity_big.txt", big[0..401]);
+    var o2 = try run(&.{ ZPTX, TMP ++ "/zptx_parity_big.txt" });
     defer o2.deinit(A);
     try std.testing.expectEqual(@as(?u8, 0), o2.exitCode());
 
     // gap >= width: width-gap previously underflowed usize -> huge -> OOB/hang.
-    var o3 = try run(&.{ ZPTX, "-w", "2", "-g", "5", "/tmp/zptx_parity_basic.txt" });
+    var o3 = try run(&.{ ZPTX, "-w", "2", "-g", "5", TMP ++ "/zptx_parity_basic.txt" });
     defer o3.deinit(A);
     try std.testing.expectEqual(@as(?u8, 0), o3.exitCode());
 }
@@ -170,8 +173,8 @@ test "no stack overflow: -w 600, over-long token, gap>=width" {
 test "unknown option: diagnostic to stderr and exit 1" {
     // GNU ptx exits 1 with 'unrecognized option' on an unknown flag; zptx
     // previously ignored it and exited 0.
-    try writeFixture("/tmp/zptx_parity_basic.txt", "the quick brown fox\n");
-    var out = try run(&.{ ZPTX, "--bogus", "/tmp/zptx_parity_basic.txt" });
+    try writeFixture(TMP ++ "/zptx_parity_basic.txt", "the quick brown fox\n");
+    var out = try run(&.{ ZPTX, "--bogus", TMP ++ "/zptx_parity_basic.txt" });
     defer out.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(?u8, 1), out.exitCode());
     try std.testing.expect(std.mem.indexOf(u8, out.stderr, "unrecognized option") != null);
@@ -184,17 +187,17 @@ test "unknown option: diagnostic to stderr and exit 1" {
 test "gptx parity: exit-code agreement (normal + unknown option)" {
     if (!gptxAvailable()) return error.SkipZigTest;
     const A = std.testing.allocator;
-    try writeFixture("/tmp/zptx_parity_basic.txt", "the quick brown fox\n");
+    try writeFixture(TMP ++ "/zptx_parity_basic.txt", "the quick brown fox\n");
 
-    var z = try run(&.{ ZPTX, "/tmp/zptx_parity_basic.txt" });
+    var z = try run(&.{ ZPTX, TMP ++ "/zptx_parity_basic.txt" });
     defer z.deinit(A);
-    var g = try run(&.{ GPTX, "/tmp/zptx_parity_basic.txt" });
+    var g = try run(&.{ GPTX, TMP ++ "/zptx_parity_basic.txt" });
     defer g.deinit(A);
     try std.testing.expectEqual(g.exitCode(), z.exitCode()); // both 0
 
-    var zb = try run(&.{ ZPTX, "--bogus", "/tmp/zptx_parity_basic.txt" });
+    var zb = try run(&.{ ZPTX, "--bogus", TMP ++ "/zptx_parity_basic.txt" });
     defer zb.deinit(A);
-    var gb = try run(&.{ GPTX, "--bogus", "/tmp/zptx_parity_basic.txt" });
+    var gb = try run(&.{ GPTX, "--bogus", TMP ++ "/zptx_parity_basic.txt" });
     defer gb.deinit(A);
     try std.testing.expectEqual(gb.exitCode(), zb.exitCode()); // both 1
     try std.testing.expectEqual(@as(?u8, 1), zb.exitCode());
@@ -205,20 +208,20 @@ test "gptx parity: index line count (tokenization + ignore-file)" {
     const A = std.testing.allocator;
 
     // Plain: one index line per (non-ignored) word occurrence, no wrap at -w 200.
-    try writeFixture("/tmp/zptx_parity_nine.txt", "the quick brown fox jumps over the lazy dog\n");
-    var z = try run(&.{ ZPTX, "-w", "200", "/tmp/zptx_parity_nine.txt" });
+    try writeFixture(TMP ++ "/zptx_parity_nine.txt", "the quick brown fox jumps over the lazy dog\n");
+    var z = try run(&.{ ZPTX, "-w", "200", TMP ++ "/zptx_parity_nine.txt" });
     defer z.deinit(A);
-    var g = try run(&.{ GPTX, "-w", "200", "/tmp/zptx_parity_nine.txt" });
+    var g = try run(&.{ GPTX, "-w", "200", TMP ++ "/zptx_parity_nine.txt" });
     defer g.deinit(A);
     try std.testing.expectEqual(countLines(g.stdout), countLines(z.stdout));
 
     // With an ignore list: 'the' (x2) and 'and' removed. gptx matches
     // case-sensitively; verified both drop the same words.
-    try writeFixture("/tmp/zptx_parity_ign.txt", "the\nand\n");
-    try writeFixture("/tmp/zptx_parity_ci.txt", "the cat and the dog\n");
-    var zi = try run(&.{ ZPTX, "-w", "200", "-i", "/tmp/zptx_parity_ign.txt", "/tmp/zptx_parity_ci.txt" });
+    try writeFixture(TMP ++ "/zptx_parity_ign.txt", "the\nand\n");
+    try writeFixture(TMP ++ "/zptx_parity_ci.txt", "the cat and the dog\n");
+    var zi = try run(&.{ ZPTX, "-w", "200", "-i", TMP ++ "/zptx_parity_ign.txt", TMP ++ "/zptx_parity_ci.txt" });
     defer zi.deinit(A);
-    var gi = try run(&.{ GPTX, "-w", "200", "-i", "/tmp/zptx_parity_ign.txt", "/tmp/zptx_parity_ci.txt" });
+    var gi = try run(&.{ GPTX, "-w", "200", "-i", TMP ++ "/zptx_parity_ign.txt", TMP ++ "/zptx_parity_ci.txt" });
     defer gi.deinit(A);
     try std.testing.expectEqual(countLines(gi.stdout), countLines(zi.stdout));
     try std.testing.expectEqual(@as(usize, 2), countLines(zi.stdout)); // cat, dog
@@ -228,10 +231,10 @@ test "gptx parity: keyword sort order is case-sensitive by default" {
     if (!gptxAvailable()) return error.SkipZigTest;
     const A = std.testing.allocator;
     // ASCII order puts capitalised words before lowercase: Banana, Date, apple, cherry.
-    try writeFixture("/tmp/zptx_parity_four.txt", "apple Banana cherry Date\n");
-    var z = try run(&.{ ZPTX, "-w", "100", "/tmp/zptx_parity_four.txt" });
+    try writeFixture(TMP ++ "/zptx_parity_four.txt", "apple Banana cherry Date\n");
+    var z = try run(&.{ ZPTX, "-w", "100", TMP ++ "/zptx_parity_four.txt" });
     defer z.deinit(A);
-    var g = try run(&.{ GPTX, "-w", "100", "/tmp/zptx_parity_four.txt" });
+    var g = try run(&.{ GPTX, "-w", "100", TMP ++ "/zptx_parity_four.txt" });
     defer g.deinit(A);
     try expectSameKeywords(A, z.stdout, g.stdout, 100);
 
@@ -248,10 +251,10 @@ test "gptx parity: -f/--ignore-case folds the sort order" {
     const A = std.testing.allocator;
     // With folding the order becomes apple, Banana, cherry, Date. Previously -f
     // was a no-op (sort was unconditionally case-insensitive).
-    try writeFixture("/tmp/zptx_parity_four.txt", "apple Banana cherry Date\n");
-    var z = try run(&.{ ZPTX, "-w", "100", "-f", "/tmp/zptx_parity_four.txt" });
+    try writeFixture(TMP ++ "/zptx_parity_four.txt", "apple Banana cherry Date\n");
+    var z = try run(&.{ ZPTX, "-w", "100", "-f", TMP ++ "/zptx_parity_four.txt" });
     defer z.deinit(A);
-    var g = try run(&.{ GPTX, "-w", "100", "-f", "/tmp/zptx_parity_four.txt" });
+    var g = try run(&.{ GPTX, "-w", "100", "-f", TMP ++ "/zptx_parity_four.txt" });
     defer g.deinit(A);
     try expectSameKeywords(A, z.stdout, g.stdout, 100);
 
@@ -262,7 +265,7 @@ test "gptx parity: -f/--ignore-case folds the sort order" {
     for (expected, kz.items) |e, got| try std.testing.expectEqualStrings(e, got);
 
     // The folded order must DIFFER from the default order, or -f is a no-op.
-    var zdef = try run(&.{ ZPTX, "-w", "100", "/tmp/zptx_parity_four.txt" });
+    var zdef = try run(&.{ ZPTX, "-w", "100", TMP ++ "/zptx_parity_four.txt" });
     defer zdef.deinit(A);
     var kdef = try keywords(A, zdef.stdout, 100);
     defer kdef.deinit(A);

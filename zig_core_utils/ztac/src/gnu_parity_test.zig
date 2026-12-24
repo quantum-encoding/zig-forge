@@ -13,6 +13,9 @@
 //! Verified against: tac (GNU coreutils) 9.10.
 
 const std = @import("std");
+/// Next to the program: a folder of this build alone, so that runs of other people on
+/// the same machine cannot be in the way.
+const TMP = std.fs.path.dirname(@import("build_options").ztac_exe).?;
 const libc = std.c;
 
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]u8;
@@ -155,7 +158,7 @@ test "ztac matches GNU tac across inputs and flags" {
     defer threaded.deinit();
     const io = threaded.io();
 
-    const tmp: [*:0]const u8 = "/tmp/ztac_parity_input.txt";
+    const tmp: [*:0]const u8 = TMP ++ "/ztac_parity_input.txt";
     const tmp_slice: []const u8 = std.mem.span(tmp);
     defer _ = libc.unlink(tmp);
 

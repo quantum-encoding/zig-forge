@@ -35,7 +35,7 @@ fn zcommBin(_: std.mem.Allocator) ![]const u8 {
 fn gcommPath() ?[]const u8 {
     const candidates = [_][]const u8{
         "/opt/homebrew/opt/coreutils/libexec/gnubin/comm",
-        "/opt/homebrew/bin/gcomm",
+        if (@import("builtin").os.tag == .linux) "/usr/bin/comm" else "/opt/homebrew/bin/gcomm",
         "/usr/local/opt/coreutils/libexec/gnubin/comm",
         "/usr/local/bin/gcomm",
     };

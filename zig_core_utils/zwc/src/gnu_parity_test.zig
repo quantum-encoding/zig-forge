@@ -19,7 +19,7 @@ const zwc_exe: []const u8 = build_options.zwc_exe;
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/wc",
-    "/opt/homebrew/bin/gwc",
+    if (@import("builtin").os.tag == .linux) "/usr/bin/wc" else "/opt/homebrew/bin/gwc",
     "/usr/local/opt/coreutils/libexec/gnubin/wc",
     "/usr/local/bin/gwc",
     "/usr/bin/gwc",

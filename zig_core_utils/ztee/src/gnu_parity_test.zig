@@ -28,7 +28,7 @@ const ZTEE = build_options.ztee_exe;
 /// The GNU tee to compare with, or null when there is none.
 fn gnuTee() ?[]const u8 {
     for ([_][]const u8{
-        "/opt/homebrew/bin/gtee",
+        if (@import("builtin").os.tag == .linux) "/usr/bin/tee" else "/opt/homebrew/bin/gtee",
         "/opt/homebrew/opt/coreutils/libexec/gnubin/tee",
         "/usr/local/bin/gtee",
         "/usr/bin/gtee",

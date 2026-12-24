@@ -25,7 +25,7 @@ const io = std.testing.io;
 /// Candidate paths for the GNU reference binary, in priority order.
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/csplit",
-    "/opt/homebrew/bin/gcsplit",
+    if (@import("builtin").os.tag == .linux) "/usr/bin/csplit" else "/opt/homebrew/bin/gcsplit",
     "/usr/local/bin/gcsplit",
     "/usr/bin/gcsplit",
 };

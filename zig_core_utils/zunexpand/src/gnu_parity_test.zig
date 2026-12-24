@@ -16,7 +16,7 @@ const io = std.testing.io;
 
 const GNU_CANDIDATES = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/unexpand",
-    "/opt/homebrew/bin/gunexpand",
+    if (@import("builtin").os.tag == .linux) "/usr/bin/unexpand" else "/opt/homebrew/bin/gunexpand",
     "/usr/local/opt/coreutils/libexec/gnubin/unexpand",
 };
 

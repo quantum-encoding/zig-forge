@@ -37,7 +37,7 @@ fn io() Io {
 /// Locate a GNU `head`. Returns null if none is installed.
 fn gnuHead() ?[]const u8 {
     const candidates = [_][]const u8{
-        "/opt/homebrew/bin/ghead",
+        if (@import("builtin").os.tag == .linux) "/usr/bin/head" else "/opt/homebrew/bin/ghead",
         "/opt/homebrew/opt/coreutils/libexec/gnubin/head",
         "/usr/local/bin/ghead",
         "/usr/local/opt/coreutils/libexec/gnubin/head",

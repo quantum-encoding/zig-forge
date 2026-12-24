@@ -22,11 +22,11 @@ const testing = std.testing;
 const build_options = @import("build_options");
 
 const ZYES = build_options.zyes_exe;
-const GYES = "/opt/homebrew/bin/gyes";
+const GYES = if (@import("builtin").os.tag == .linux) "/usr/bin/yes" else "/opt/homebrew/bin/gyes";
 const HEAD = "/usr/bin/head";
 const TR = "/usr/bin/tr";
 const WC = "/usr/bin/wc";
-const TIMEOUT = "/opt/homebrew/bin/timeout";
+const TIMEOUT = if (@import("builtin").os.tag == .linux) "/usr/bin/timeout" else "/opt/homebrew/bin/timeout";
 
 /// A test-scoped threaded Io backed by the testing allocator. `process.run`
 /// needs a real allocator (the global single-threaded Io uses a failing one).

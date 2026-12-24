@@ -19,7 +19,7 @@ const Io = std.Io;
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/echo",
-    "/opt/homebrew/bin/gecho",
+    if (@import("builtin").os.tag == .linux) "/usr/bin/echo" else "/opt/homebrew/bin/gecho",
     "/usr/local/opt/coreutils/libexec/gnubin/echo",
     "/usr/local/bin/gecho",
 };

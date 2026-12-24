@@ -20,7 +20,7 @@ const build_options = @import("build_options");
 // Candidate paths for the GNU reference binary (Homebrew coreutils).
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/fold",
-    "/opt/homebrew/bin/gfold",
+    if (@import("builtin").os.tag == .linux) "/usr/bin/fold" else "/opt/homebrew/bin/gfold",
     "/usr/local/opt/coreutils/libexec/gnubin/fold",
     "/usr/local/bin/gfold",
 };
@@ -84,6 +84,9 @@ fn expectMatchesGnu(flags: []const []const u8, input: []const u8) !void {
     defer zr.deinit();
     var gr = try runOver(gpa, tmp.dir, gnu, flags, "input");
     defer gr.deinit();
+
+    // GNU has -c only since 9.8.
+    if (gr.code == 1 and gr.stdout.len == 0 and std.mem.eql(u8, flags[0], "-c")) return error.SkipZigTest;
 
     std.testing.expectEqualSlices(u8, gr.stdout, zr.stdout) catch |e| {
         std.debug.print("stdout mismatch flags={any}\n  gnu:   {x}\n  zfold: {x}\n", .{ flags, gr.stdout, zr.stdout });

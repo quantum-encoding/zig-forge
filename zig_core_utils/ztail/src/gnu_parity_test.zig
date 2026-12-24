@@ -28,7 +28,7 @@ var counter: u64 = 0;
 /// gnubin path's basename is `tail`; the homebrew keg is `gtail`.
 const gtail_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/tail",
-    "/opt/homebrew/bin/gtail",
+    if (@import("builtin").os.tag == .linux) "/usr/bin/tail" else "/opt/homebrew/bin/gtail",
     "/usr/local/opt/coreutils/libexec/gnubin/tail",
     "/usr/local/bin/gtail",
     "/usr/bin/gtail",

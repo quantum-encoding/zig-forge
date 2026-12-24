@@ -22,7 +22,7 @@ const Io = std.Io;
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/seq",
-    "/opt/homebrew/bin/gseq",
+    if (@import("builtin").os.tag == .linux) "/usr/bin/seq" else "/opt/homebrew/bin/gseq",
     "/usr/local/opt/coreutils/libexec/gnubin/seq",
     "/usr/local/bin/gseq",
 };

@@ -20,12 +20,15 @@ const std = @import("std");
 const build_options = @import("build_options");
 
 const ZSORT = build_options.zsort_exe;
+/// Next to the program: a folder of this build alone, so that runs of other people on
+/// the same machine cannot be in the way.
+const TMP = std.fs.path.dirname(@import("build_options").zsort_exe).?;
 
 extern "c" fn system(command: [*:0]const u8) c_int;
 
 const gsort_candidates = [_][:0]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/sort",
-    "/opt/homebrew/bin/gsort",
+    if (@import("builtin").os.tag == .linux) "/usr/bin/sort" else "/opt/homebrew/bin/gsort",
     "/usr/local/bin/gsort",
 };
 
@@ -63,9 +66,9 @@ fn joinArgs(alloc: std.mem.Allocator, args: []const []const u8) ![]const u8 {
     return buf.toOwnedSlice(alloc);
 }
 
-const IN = "/tmp/zsort_parity_in.txt";
-const OUT_Z = "/tmp/zsort_parity_z.txt";
-const OUT_G = "/tmp/zsort_parity_g.txt";
+const IN = TMP ++ "/zsort_parity_in.txt";
+const OUT_Z = TMP ++ "/zsort_parity_z.txt";
+const OUT_G = TMP ++ "/zsort_parity_g.txt";
 
 const Case = struct {
     name: []const u8,
@@ -151,9 +154,9 @@ test "gnu parity: -o writes to FILE, not stdout" {
     const gsort = findGsort() orelse return error.SkipZigTest;
 
     try writeFileLibc(IN, "cherry\nbanana\napple\n");
-    const zo = "/tmp/zsort_parity_o_z.txt";
-    const go = "/tmp/zsort_parity_o_g.txt";
-    const zstdout = "/tmp/zsort_parity_o_stdout.txt";
+    const zo = TMP ++ "/zsort_parity_o_z.txt";
+    const go = TMP ++ "/zsort_parity_o_g.txt";
+    const zstdout = TMP ++ "/zsort_parity_o_stdout.txt";
 
     const script = try std.fmt.allocPrintSentinel(alloc,
         \\export LC_ALL=C
@@ -171,8 +174,8 @@ test "gnu parity: -o writes to FILE, not stdout" {
 test "gnu behavior: missing file exits 2 with diagnostic" {
     const alloc = std.testing.allocator;
     const script = try std.fmt.allocPrintSentinel(alloc,
-        \\'{s}' /tmp/zsort_definitely_missing_xyz_12345 2>/tmp/zsort_parity_err.txt
-        \\test $? -eq 2 && test -s /tmp/zsort_parity_err.txt
+        \\e=$('{s}' /tmp/zsort_definitely_missing_xyz_12345 2>&1 > /dev/null)
+        \\test $? -eq 2 && test -n "$e"
     , .{ZSORT}, 0);
     defer alloc.free(script);
     try std.testing.expectEqual(@as(u8, 0), wexit(system(script.ptr)));
@@ -194,15 +197,15 @@ test "gnu behavior: unknown option exits 2" {
 test "gnu behavior: --help/--version to stdout, exit 0" {
     const alloc = std.testing.allocator;
     const h = try std.fmt.allocPrintSentinel(alloc,
-        \\'{s}' --help > /tmp/zsort_parity_help.txt 2>/dev/null
-        \\test $? -eq 0 && test -s /tmp/zsort_parity_help.txt
+        \\o=$('{s}' --help 2> /dev/null)
+        \\test $? -eq 0 && test -n "$o"
     , .{ZSORT}, 0);
     defer alloc.free(h);
     try std.testing.expectEqual(@as(u8, 0), wexit(system(h.ptr)));
 
     const v = try std.fmt.allocPrintSentinel(alloc,
-        \\'{s}' --version > /tmp/zsort_parity_ver.txt 2>/dev/null
-        \\test $? -eq 0 && test -s /tmp/zsort_parity_ver.txt
+        \\o=$('{s}' --version 2> /dev/null)
+        \\test $? -eq 0 && test -n "$o"
     , .{ZSORT}, 0);
     defer alloc.free(v);
     try std.testing.expectEqual(@as(u8, 0), wexit(system(v.ptr)));
