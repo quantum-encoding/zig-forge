@@ -18,13 +18,22 @@ const testing = std.testing;
 const io = testing.io;
 const Io = std.Io;
 
-const zmknod_bin = build_options.zmknod_exe;
+/// The program under test. Its path can be relative to the build's directory, while the
+/// tests run it in others.
+fn zmknodBin() ![]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return S.buf[0..try Io.Dir.cwd().realPathFile(io, build_options.zmknod_exe, &S.buf)];
+}
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/mknod",
     "/usr/local/opt/coreutils/libexec/gnubin/mknod",
     "/opt/homebrew/bin/gmknod",
     "/usr/local/bin/gmknod",
+    // Linux; macOS has its own mknod, but not here.
+    "/usr/bin/mknod",
 };
 
 fn findGnuMknod() ?[]const u8 {
@@ -91,19 +100,17 @@ const Fixture = *const fn (dir: Io.Dir) anyerror!void;
 extern "c" fn umask(mask: c_uint) c_uint;
 
 const NodeStat = struct {
-    kind: u32, // S_IFMT bits
+    kind: Io.File.Kind,
     perm: u32, // low 12 permission bits
 };
 
-/// lstat-style stat of `path` relative to `dir` via fstatat (statFile
-/// would open() the node — opening a FIFO read-only blocks forever).
+/// What is at `path`, without opening it: a FIFO would block. Null if nothing is.
 fn statNode(dir: Io.Dir, path: []const u8) !?NodeStat {
-    var buf: [512]u8 = undefined;
-    const path_z = try std.fmt.bufPrintSentinel(&buf, "{s}", .{path}, 0);
-    var st: std.c.Stat = undefined;
-    if (std.c.fstatat(dir.handle, path_z, &st, 0) != 0) return null;
-    const mode: u32 = @intCast(st.mode);
-    return .{ .kind = mode & 0o170000, .perm = mode & 0o7777 };
+    const st = dir.statFile(io, path, .{ .follow_symlinks = false }) catch |e| switch (e) {
+        error.FileNotFound => return null,
+        else => return e,
+    };
+    return .{ .kind = st.kind, .perm = @as(u32, @intCast(st.permissions.toMode())) & 0o7777 };
 }
 
 /// Core harness: identical fixtures in two temp dirs, run GNU mknod in
@@ -126,7 +133,7 @@ fn diffAgainstGnu(args: []const []const u8, setup: ?Fixture, state_path: ?[]cons
 
     var res_gnu = try runTool(allocator, gnu, args, tmp_gnu.dir);
     defer res_gnu.deinit(allocator);
-    var res_z = try runTool(allocator, zmknod_bin, args, tmp_z.dir);
+    var res_z = try runTool(allocator, try zmknodBin(), args, tmp_z.dir);
     defer res_z.deinit(allocator);
 
     const gnu_stderr = try normalize(allocator, res_gnu.stderr, gnu);
@@ -322,7 +329,7 @@ test "ENOENT: missing parent directory" {
 // ---------------------------------------------------------------------------
 
 fn runZ(allocator: std.mem.Allocator, args: []const []const u8, cwd: Io.Dir) !RunOutcome {
-    return runTool(allocator, zmknod_bin, args, cwd);
+    return runTool(allocator, try zmknodBin(), args, cwd);
 }
 
 test "literal: missing operand bytes" {
@@ -388,7 +395,7 @@ test "literal: -m 600 fifo gets exactly 0600 (gmknod: prw-------)" {
     try testing.expectEqual(@as(u8, 0), res.code);
     try testing.expectEqualStrings("", res.stderr);
     const st = (try statNode(tmp.dir, "f")).?;
-    try testing.expectEqual(@as(u32, 0o010000), st.kind); // S_IFIFO
+    try testing.expectEqual(Io.File.Kind.named_pipe, st.kind);
     try testing.expectEqual(@as(u32, 0o600), st.perm);
 }
 
@@ -400,7 +407,7 @@ test "literal: symbolic -m a=rw fifo gets 0666 (gmknod: prw-rw-rw-)" {
     defer res.deinit(allocator);
     try testing.expectEqual(@as(u8, 0), res.code);
     const st = (try statNode(tmp.dir, "f")).?;
-    try testing.expectEqual(@as(u32, 0o010000), st.kind);
+    try testing.expectEqual(Io.File.Kind.named_pipe, st.kind);
     try testing.expectEqual(@as(u32, 0o666), st.perm);
 }
 
@@ -414,7 +421,7 @@ test "literal: default fifo mode is 0666 & ~umask" {
     defer res.deinit(allocator);
     try testing.expectEqual(@as(u8, 0), res.code);
     const st = (try statNode(tmp.dir, "f")).?;
-    try testing.expectEqual(@as(u32, 0o010000), st.kind);
+    try testing.expectEqual(Io.File.Kind.named_pipe, st.kind);
     try testing.expectEqual(@as(u32, 0o644), st.perm); // gmknod: prw-r--r--
 }
 

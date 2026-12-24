@@ -13,6 +13,17 @@ const Error = sys.Error;
 /// `rules_dateless` leaves the creation date of `out` alone.
 pub const Part = enum { contents, rules, rules_dateless };
 
+/// The names of the attributes of a file, given by its handle or its path. That there
+/// is no such thing where it is must be said twice: what is lost for one wrong answer,
+/// as a network could give, nobody would hear of.
+fn listed(file: anytype, buf: []u8) Error![]u8 {
+    const get = if (@TypeOf(file) == sys.fd_t) sys.listAttrs else sys.listAttrsOf;
+    return get(file, buf) catch |e| switch (e) {
+        error.EOPNOTSUPP, error.ENOSYS => get(file, buf),
+        else => e,
+    };
+}
+
 /// Copy one part from file or directory `in` to `out`. False when the file system
 /// of `out` has no place for something; any other trouble is an error.
 pub fn copy(in: sys.fd_t, out: sys.fd_t, part: Part) Error!bool {
@@ -21,7 +32,7 @@ pub fn copy(in: sys.fd_t, out: sys.fd_t, part: Part) Error!bool {
         var list: [65536]u8 = undefined;
         var value: [65536]u8 = undefined;
     };
-    const names = sys.listAttrs(in, &s.list) catch |e| switch (e) {
+    const names = listed(in, &s.list) catch |e| switch (e) {
         error.EOPNOTSUPP, error.ENOSYS => return true,
         else => return e,
     };
@@ -62,7 +73,7 @@ pub fn copy(in: sys.fd_t, out: sys.fd_t, part: Part) Error!bool {
 /// contents, owner, mode and times lacks; null if there is none. What the system
 /// gives files by itself does not count. The name lies in `buf`.
 pub fn extra(path: []const u8, buf: []u8) Error!?[]const u8 {
-    const names = sys.listAttrsOf(path, buf) catch |e| switch (e) {
+    const names = listed(path, buf) catch |e| switch (e) {
         error.EOPNOTSUPP, error.ENOSYS => "",
         else => return e,
     };
@@ -99,7 +110,7 @@ pub fn mark(fd: sys.fd_t) Error!Mark {
         var rules: [16384]u8 align(4) = undefined;
     };
     var all: Mark = @splat(0);
-    const names = sys.listAttrs(fd, &s.list) catch |e| switch (e) {
+    const names = listed(fd, &s.list) catch |e| switch (e) {
         // macOS answers the last two where a file cannot have any, or has none.
         error.EOPNOTSUPP, error.ENOSYS, error.EPERM, error.ENODATA => "",
         else => return e,
@@ -149,7 +160,7 @@ pub fn arrived(in: sys.fd_t, out: sys.fd_t) Error!bool {
         var a: [65536]u8 = undefined;
         var b: [65536]u8 = undefined;
     };
-    const names = sys.listAttrs(in, &s.list) catch |e| switch (e) {
+    const names = listed(in, &s.list) catch |e| switch (e) {
         error.EOPNOTSUPP, error.ENOSYS => return true,
         else => return e,
     };
