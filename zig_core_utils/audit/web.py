@@ -2,7 +2,8 @@
 """Run a bash command next to a small web server on this host, for the cases of zcurl.
 
   web.py COMMAND      $U is http://127.0.0.1:PORT, $P the port, $Q a second server's URL,
-                      $V the first one's on the IPv6 address ::1
+                      $V the first one's on the IPv6 address ::1; $S one for https
+                      as localhost, whose own certificate is the file $C
 
 /a, /empty, /nul     a page, nothing, binary data
 /echo                what was asked: method, path, headers, body
@@ -17,7 +18,7 @@
 /slow                a second between two lines
 /drop, /junk         no answer at all; one that is not HTTP
 """
-import gzip, os, socket, socketserver, subprocess, sys, threading, time, zlib
+import gzip, os, socket, socketserver, ssl, subprocess, sys, tempfile, threading, time, zlib
 
 seen = {}
 PAGE = b"a page\nof two lines\n"
@@ -118,6 +119,25 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
 
 
+def secure(folder):
+    """A server with a certificate for localhost that nothing else trusts."""
+    cert, key = folder + "/cert.pem", folder + "/key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-addext",
+                    "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    c.load_cert_chain(cert, key)
+
+    class Secure(Server):
+        def get_request(self):
+            s, a = super().get_request()
+            return c.wrap_socket(s, server_side=True, do_handshake_on_connect=False), a
+
+        def handle_error(self, request, client_address):
+            pass
+
+    return Secure(("127.0.0.1", 0), Web), cert
+
+
 class Server6(Server):
     address_family = socket.AF_INET6
 
@@ -125,11 +145,15 @@ class Server6(Server):
 if __name__ == "__main__":
     one, two = Server(("127.0.0.1", 0), Web), Server(("127.0.0.1", 0), Web)
     six = Server6(("::1", 0), Web)
-    for s in (one, two, six):
+    folder = tempfile.TemporaryDirectory()
+    tls, cert = secure(folder.name)
+    for s in (one, two, six, tls):
         threading.Thread(target=s.serve_forever, daemon=True).start()
     p, q = one.server_address[1], two.server_address[1]
     env = dict(os.environ, U=f"http://127.0.0.1:{p}", P=str(p), Q=f"http://127.0.0.1:{q}",
-               V=f"http://[::1]:{six.server_address[1]}")
+               V=f"http://[::1]:{six.server_address[1]}",
+               S=f"https://localhost:{tls.server_address[1]}", C=cert)
     r = subprocess.run(["bash", "-c", sys.argv[1]], env=env).returncode
     sys.stdout.flush()
+    folder.cleanup()
     os._exit(r if r >= 0 else 128 - r)

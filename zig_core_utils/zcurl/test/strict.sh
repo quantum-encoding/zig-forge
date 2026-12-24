@@ -38,6 +38,12 @@ is "public addresses only" 7 "not public" $T -sS --public-only $U/a
 is "the secret in -v" 0 "Authorization: [not shown]" $T -v -u a:b $U/a
 no "the secret in -v" "YTpi" $T -v -u a:b $U/a
 is "a proxy" 0 "does not use proxies" env http_proxy=http://127.0.0.1:1 $T $U/a
+is "a certificate that is not trusted" 60 "--cacert" $T -sS $S/a
+is "a certificate that is trusted" 0 "a page" $T -sS --cacert $C $S/a
+is "the same by a variable" 0 "a page" env CURL_CA_BUNDLE=$C $T -sS $S/a
+is "a certificate for another name" 60 "host name" $T -sS --cacert $C ${S/localhost/127.0.0.1}/a
+is "a file without certificates" 77 "certificate file" $T -sS --cacert /dev/null $S/a
+is "from https to http" 1 "not followed" $T -sSL --cacert $C "$S/to/302?$U/a"
 echo keep > f; ln -s f link; ln -s gone dangling
 is "a link" 23 "symbolic link" $T -sS -o link $U/a
 is "a link to nothing" 23 "symbolic link" $T -sS -o dangling $U/a
