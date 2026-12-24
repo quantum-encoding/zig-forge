@@ -683,6 +683,10 @@ fn beginNew() void {
     out = archive.output(change.new);
 }
 
+fn orNumber(name: []const u8, id: u32) []const u8 {
+    return if (name.len > 0) name else std.fmt.allocPrint(core.arena, "{d}", .{id}) catch core.oom();
+}
+
 fn replaceFailed(comptime what: []const u8, e: anyerror) noreturn {
     c.fatal("{f}: " ++ what ++ ": {s}", .{ c.sh(c.archive.?), core.errno.message(e) });
 }
@@ -695,6 +699,11 @@ fn commit() void {
         if (!(core.attrs.copy(change.fd, fd, .contents) catch |e| replaceFailed("Cannot copy its attributes", e)))
             c.fatal("{f}: Cannot copy all of its attributes", .{c.sh(c.archive.?)});
         sys.fchown(fd, o.uid, o.gid) catch sys.fchown(fd, sys.keep, o.gid) catch {};
+        const mine = sys.fstat(fd) catch |e| replaceFailed("Cannot stat", e);
+        if (mine.uid != o.uid) {
+            core.warn("{f}: warning: it belonged to {s} and now belongs to {s}", .{ c.sh(c.archive.?), orNumber(c.userName(o.uid), o.uid), orNumber(c.userName(mine.uid), mine.uid) });
+        } else if (mine.gid != o.gid)
+            core.warn("{f}: warning: its group was {s} and is now {s}", .{ c.sh(c.archive.?), orNumber(c.groupName(o.gid), o.gid), orNumber(c.groupName(mine.gid), mine.gid) });
         sys.fchmod(fd, o.mode & 0o777) catch |e| replaceFailed("Cannot change mode", e);
         if (!(core.attrs.copy(change.fd, fd, .rules) catch |e| replaceFailed("Cannot copy its access rules", e)))
             core.warn("{f}: warning: its access rules are not kept", .{c.sh(c.archive.?)});

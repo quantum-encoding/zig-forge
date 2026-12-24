@@ -105,6 +105,12 @@ head -c 40000000 /dev/urandom > big; "$T" -cf s.tar f1 big f2; w=$(cksum < s.tar
   is "stopped: $o" "$([ $r = 143 ] || [ $r = 0 ] && echo ended) $([ $r = 0 ] || cksum < s.tar) $(left .)" "ended $([ $r = 0 ] || echo "$w") 0"; [ $r = 0 ] && echo "NOTE: it had finished"; done
 cd ..
 
+# Somebody else's archive in a folder where one may write: said, as the owner changes.
+if [ "$(id -u)" = 0 ] && id nobody > /dev/null 2>&1 && command -v setpriv > /dev/null; then
+  mkdir om; chmod 777 om; echo 1 > om/f; "$T" -cf om/a.tar -C om f; chmod 666 om/a.tar; cp "$T" om/ztar; chmod 755 om/ztar "$W"
+  (cd om; setpriv --reuid nobody --clear-groups ./ztar -rf a.tar f 2> err); is "another owner" "$? $(grep -c 'belonged to root and now belongs to nobody' om/err) $("$T" -tf om/a.tar | wc -l | tr -d ' ')" "0 1 2"
+fi
+
 # Many small files that replace others, which wait for each other.
 mkdir -p gs/d/e gt; for i in $(seq 1 150); do echo "new $i" > gs/d/$i; done; for i in $(seq 1 5); do mkdir gs/d/e/$i; echo "new e$i" > gs/d/e/$i/f; done
 "$T" -cf g.tar -C gs d; "$T" -xf g.tar -C gt; for f in $(cd gt; find d -type f); do echo OLD > gt/$f; done
