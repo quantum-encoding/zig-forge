@@ -1,16 +1,33 @@
-//! Steganography module for hiding data in images
+//! Hides data in the lowest bits of a PNG's samples, encrypted when there is a password.
 //!
-//! Embeds secret data in the Least Significant Bits (LSB) of image pixels.
-//! Supports PNG images with optional AES-256-GCM encryption.
+//! One bit goes into each sample (a colour or alpha byte), so an image of 256 x 256 RGB
+//! pixels holds 24 KB. Data uses the whole image, or one of 256 layers: layer s owns the
+//! samples whose index is s modulo 256.
 //!
-//! Security features:
-//! - LSB embedding (1 bit per color channel)
-//! - AES-256-GCM encryption of payload
-//! - Password-seeded pixel position scrambling
-//! - Magic header for detection
+//! What is hidden is a header of 37 bytes and the payload, each byte from its highest bit:
 //!
-//! Capacity: 1 bit per RGB channel = 3 bits per pixel
-//! A 256x256 image can hide 256*256*3/8 = 24KB of data
+//!   "ZSSS" | version (1) | payload length (4, little-endian) | nonce (12) | tag (16)
+//!
+//! Version 2, written whenever there is a password:
+//!   salt  = SHA-256("zsss stego v2 salt" | number of samples (8, little-endian) | every
+//!           sample with its lowest bit cleared), which hiding data does not change
+//!   root  = Argon2id 1.3 of the password and salt: 64 MiB, 3 passes, 1 lane, 32 bytes
+//!   key   = HKDF-Expand-SHA256(root, "zsss stego v2 key" | slot, 32)
+//!   order = HKDF-Expand-SHA256(root, "zsss stego v2 order" | slot, 32)
+//!           slot is the layer, or 65535 for the whole image (2, little-endian)
+//!   The samples of the slot, in rising order, are shuffled from the front (Fisher-Yates):
+//!   place i swaps with place i + r, r uniform below the number of places left. r is a
+//!   32-bit little-endian word of the ChaCha20 keystream (RFC 8439; key order, nonce and
+//!   counter 0) modulo that number, words at or above its largest multiple below 2^32 skipped.
+//!   Bit i goes into the sample at place i. The payload is AES-256-GCM under key, with the
+//!   first nine header bytes as associated data.
+//! The cost of a guess is fixed by the version: a reader has no header to learn it from
+//! before it knows the places, and an image must not choose what reading it costs.
+//!
+//! Version 1 without a password: plain data, at the front or in a layer. With a password it
+//! is read, never written: its key is one HKDF away from the password, so a stolen picture
+//! can be searched at tens of thousands of guesses a second. Its order of places depended
+//! on the width of the writer's usize; 64 bits is written, and both are read.
 
 const std = @import("std");
 const mem = std.mem;
@@ -29,7 +46,7 @@ pub const RandomError = error{RandomFailure};
 ///
 /// Returns error.RandomFailure if the buffer could not be fully filled;
 /// callers using the output as a nonce/key must not ignore this.
-fn fillRandomBytes(buf: []u8) RandomError!void {
+pub fn fillRandomBytes(buf: []u8) RandomError!void {
     switch (builtin.os.tag) {
         .macos, .ios, .tvos, .watchos, .freebsd, .netbsd, .openbsd, .dragonfly => {
             std.c.arc4random_buf(buf.ptr, buf.len);
@@ -64,14 +81,16 @@ fn fillRandomBytes(buf: []u8) RandomError!void {
 /// Magic header to identify steganographic content
 const STEGO_MAGIC: [4]u8 = .{ 'Z', 'S', 'S', 'S' };
 
-/// Version for format compatibility
-const STEGO_VERSION: u8 = 1;
+/// Written without a password; with one it is only read.
+const VERSION_1: u8 = 1;
+/// Written with a password.
+const VERSION_2: u8 = 2;
 
 /// Header structure embedded in image
 /// Total: 4 + 1 + 4 + 12 + 16 = 37 bytes minimum
 const StegoHeader = struct {
     magic: [4]u8 = STEGO_MAGIC,
-    version: u8 = STEGO_VERSION,
+    version: u8 = VERSION_1,
     data_len: u32, // Length of encrypted payload
     nonce: [12]u8, // AES-GCM nonce
     tag: [16]u8, // AES-GCM authentication tag
@@ -103,7 +122,173 @@ pub const StegoError = error{
     LayerOccupied,
 };
 
-/// Derive encryption key from password using HKDF-SHA256
+/// Version 2: what one password opens in one image, for every slot. Wipe after use.
+pub const Root = [32]u8;
+
+const argon2_params: crypto.pwhash.argon2.Params = .{ .t = 3, .m = 64 * 1024, .p = 1 };
+
+/// Argon2id as version 2 uses it. Its memory holds what the password turns into, and is wiped.
+pub fn stretch(allocator: Allocator, password: []const u8, salt: []const u8) ![32]u8 {
+    // The blocks, and room for the allocator to align them.
+    const memory = try allocator.alloc(u8, @as(usize, argon2_params.m) * 1024 + 4096);
+    defer {
+        crypto.secureZero(u8, memory);
+        allocator.free(memory);
+    }
+    var fixed: std.heap.FixedBufferAllocator = .init(memory);
+    var out: [32]u8 = undefined;
+    // One lane runs in this thread and needs no Io.
+    crypto.pwhash.argon2.kdf(fixed.allocator(), &out, password, salt, argon2_params, .argon2id, .failing) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return StegoError.InvalidPassword,
+    };
+    return out;
+}
+
+pub fn rootOf(allocator: Allocator, password: []const u8, samples: []const u8) !Root {
+    var hash: crypto.hash.sha2.Sha256 = .init(.{});
+    hash.update("zsss stego v2 salt");
+    hash.update(&mem.toBytes(mem.nativeToLittle(u64, samples.len)));
+    var upper: [4096]u8 = undefined;
+    var rest = samples;
+    while (rest.len > 0) {
+        const n = @min(rest.len, upper.len);
+        for (upper[0..n], rest[0..n]) |*u, sample| u.* = sample & 0xFE;
+        hash.update(upper[0..n]);
+        rest = rest[n..];
+    }
+    var salt: [32]u8 = undefined;
+    hash.final(&salt);
+    return stretch(allocator, password, &salt);
+}
+
+fn expandRoot(root: *const Root, comptime use: []const u8, slot: ?u8) [32]u8 {
+    var info: [use.len + 2]u8 = (use ++ "  ").*;
+    mem.writeInt(u16, info[use.len..], slot orelse 0xFFFF, .little);
+    var out: [32]u8 = undefined;
+    crypto.kdf.hkdf.HkdfSha256.expand(&out, &info, root.*);
+    return out;
+}
+
+/// The samples of one slot in the order version 2 fills them, worked out as far as asked.
+const Places = struct {
+    list: []u32,
+    done: usize = 0,
+    key: [32]u8,
+    block: [64]u8 = undefined,
+    used: usize = 64,
+    counter: u32 = 0,
+
+    fn init(allocator: Allocator, root: *const Root, sample_count: usize, slot: ?u8) !Places {
+        const count = if (slot != null) sample_count / 256 else sample_count;
+        // decodePng admits 2^26 samples; `sample` counts on this bound.
+        if (sample_count > std.math.maxInt(u32)) return StegoError.ImageTooLarge;
+        const list = try allocator.alloc(u32, count);
+        for (list, 0..) |*place, i| place.* = @intCast(if (slot) |s| s + i * 256 else i);
+        return .{ .list = list, .key = expandRoot(root, "zsss stego v2 order", slot) };
+    }
+
+    fn deinit(self: *Places, allocator: Allocator) void {
+        crypto.secureZero(u8, &self.key);
+        crypto.secureZero(u8, &self.block);
+        crypto.secureZero(u32, self.list);
+        allocator.free(self.list);
+    }
+
+    fn word(self: *Places) u32 {
+        if (self.used == self.block.len) {
+            // 2^32 blocks hold 2^36 words, and a shuffle takes under two, on average, for each place.
+            crypto.stream.chacha.ChaCha20IETF.stream(&self.block, self.counter, self.key, @splat(0));
+            self.counter +%= 1;
+            self.used = 0;
+        }
+        defer self.used += 4;
+        return mem.readInt(u32, self.block[self.used..][0..4], .little);
+    }
+
+    /// The first `n` places.
+    fn first(self: *Places, n: usize) error{ImageTooSmall}![]const u32 {
+        if (n > self.list.len) return error.ImageTooSmall;
+        while (self.done < n) : (self.done += 1) {
+            const left: u32 = @intCast(self.list.len - self.done);
+            const limit = (@as(u64, 1) << 32) / left * left;
+            const r = while (true) {
+                const w = self.word();
+                if (w < limit) break w % left;
+            };
+            mem.swap(u32, &self.list[self.done], &self.list[self.done + r]);
+        }
+        return self.list[0..n];
+    }
+};
+
+/// Hide `data` in one slot (a layer, or null for the whole image) as version 2.
+pub fn hide(allocator: Allocator, samples: []u8, data: []const u8, root: *const Root, slot: ?u8) !void {
+    const size = std.math.add(usize, HEADER_SIZE, data.len) catch return StegoError.ImageTooSmall;
+    const bits = std.math.mul(usize, size, 8) catch return StegoError.ImageTooSmall;
+    if (size > capacityOf(samples.len, slot) or data.len > std.math.maxInt(u32)) return StegoError.ImageTooSmall;
+
+    const message = try allocator.alloc(u8, size);
+    defer allocator.free(message);
+    message[0..4].* = STEGO_MAGIC;
+    message[4] = VERSION_2;
+    mem.writeInt(u32, message[5..9], @intCast(data.len), .little);
+    try fillRandomBytes(message[9..21]);
+    var key = expandRoot(root, "zsss stego v2 key", slot);
+    defer crypto.secureZero(u8, &key);
+    crypto.aead.aes_gcm.Aes256Gcm.encrypt(message[HEADER_SIZE..], message[21..37], data, message[0..9], message[9..21].*, key);
+
+    var places: Places = try .init(allocator, root, samples.len, slot);
+    defer places.deinit(allocator);
+    for (try places.first(bits), 0..) |place, i| {
+        const bit: u1 = @truncate(message[i / 8] >> @intCast(7 - i % 8));
+        samples[place] = embedBit(samples[place], bit);
+    }
+}
+
+/// Read what `hide` wrote. error.InvalidMagic: nothing there for this password.
+pub fn find(allocator: Allocator, samples: []const u8, root: *const Root, slot: ?u8) ![]u8 {
+    var places: Places = try .init(allocator, root, samples.len, slot);
+    defer places.deinit(allocator);
+    var header: [HEADER_SIZE]u8 = undefined;
+    collect(samples, try places.first(HEADER_SIZE * 8), &header);
+    if (!mem.eql(u8, header[0..4], &STEGO_MAGIC)) return StegoError.InvalidMagic;
+    if (header[4] != VERSION_2) return StegoError.UnsupportedVersion;
+
+    const len = mem.readInt(u32, header[5..9], .little);
+    const size = std.math.add(usize, HEADER_SIZE, len) catch return StegoError.CorruptedData;
+    if (size > capacityOf(samples.len, slot)) return StegoError.CorruptedData;
+    const sealed = try allocator.alloc(u8, len);
+    defer allocator.free(sealed);
+    collect(samples, (try places.first(size * 8))[HEADER_SIZE * 8 ..], sealed);
+
+    const data = try allocator.alloc(u8, len);
+    errdefer {
+        crypto.secureZero(u8, data);
+        allocator.free(data);
+    }
+    var key = expandRoot(root, "zsss stego v2 key", slot);
+    defer crypto.secureZero(u8, &key);
+    crypto.aead.aes_gcm.Aes256Gcm.decrypt(data, sealed, header[21..37].*, header[0..9], header[9..21].*, key) catch
+        return StegoError.DecryptionFailed;
+    return data;
+}
+
+fn collect(samples: []const u8, places: []const u32, out: []u8) void {
+    for (out, 0..) |*byte, i| {
+        byte.* = 0;
+        for (places[i * 8 ..][0..8]) |place| byte.* = byte.* << 1 | extractBit(samples[place]);
+    }
+}
+
+/// The bytes a slot holds, header included. Every version leaves the last one or two
+/// samples of a slot unused when their number is not a multiple of three.
+pub fn capacityOf(sample_count: usize, slot: ?u8) usize {
+    const count = if (slot != null) sample_count / 256 else sample_count;
+    return count / 3 * 3 / 8;
+}
+
+/// Version 1's key: HKDF-SHA256 of the password.
 /// Uses only MSBs from pixel salt to ensure consistency (LSBs are modified during embed)
 fn deriveKey(password: []const u8, pixel_salt: []const u8) [32]u8 {
     const Kdf = crypto.kdf.hkdf.HkdfSha256;
@@ -123,6 +308,9 @@ fn deriveKey(password: []const u8, pixel_salt: []const u8) [32]u8 {
     return key;
 }
 
+/// The usize of the machine a version 1 picture was written on.
+const Width = enum { bits64, bits32 };
+
 /// Generate scrambled pixel positions using password as seed
 /// Uses only the MSB (top 7 bits) of pixels for seeding to ensure
 /// consistency between embed and extract (since LSBs are modified)
@@ -135,6 +323,7 @@ fn generatePixelPositions(
     total_pixels: usize,
     num_positions: usize,
     layer_slot: ?u8,
+    width: Width,
 ) ![]usize {
     // Calculate effective pixel count based on layer partitioning
     const effective_pixels = if (layer_slot != null) total_pixels / 256 else total_pixels;
@@ -181,7 +370,11 @@ fn generatePixelPositions(
     while (i > 0) : (i -= 1) {
         // Simple LCG PRNG
         prng_state = prng_state *% 6364136223846793005 +% 1442695040888963407;
-        const j = @as(usize, @truncate(prng_state)) % (i + 1);
+        const drawn: u64 = switch (width) {
+            .bits64 => prng_state,
+            .bits32 => @as(u32, @truncate(prng_state)),
+        };
+        const j: usize = @intCast(drawn % (i + 1));
         const tmp = positions[i];
         positions[i] = positions[j];
         positions[j] = tmp;
@@ -203,30 +396,6 @@ inline fn embedBit(pixel: u8, bit: u1) u8 {
 /// Extract a single bit from a pixel value
 inline fn extractBit(pixel: u8) u1 {
     return @truncate(pixel & 1);
-}
-
-/// Encrypt data with AES-256-GCM
-fn encryptData(
-    allocator: Allocator,
-    plaintext: []const u8,
-    key: [32]u8,
-) !struct { ciphertext: []u8, nonce: [12]u8, tag: [16]u8 } {
-    var nonce: [12]u8 = undefined;
-    try fillRandomBytes(&nonce);
-
-    const ciphertext = try allocator.alloc(u8, plaintext.len);
-    var tag: [16]u8 = undefined;
-
-    crypto.aead.aes_gcm.Aes256Gcm.encrypt(
-        ciphertext,
-        &tag,
-        plaintext,
-        "",
-        nonce,
-        key,
-    );
-
-    return .{ .ciphertext = ciphertext, .nonce = nonce, .tag = tag };
 }
 
 /// Decrypt data with AES-256-GCM
@@ -257,9 +426,8 @@ fn decryptData(
     return plaintext;
 }
 
-/// Embed data into image pixels using LSB with layer partitioning
-/// layer_slot: 0-255 assigns this data to a specific layer (uses every 256th pixel starting at slot)
-///             null uses all pixels (default behavior)
+/// Hide data in one layer (0-255), or in the whole image (null): version 2 with a
+/// password, plain version 1 without.
 pub fn embedInPixelsWithLayer(
     allocator: Allocator,
     pixels: []u8,
@@ -267,99 +435,35 @@ pub fn embedInPixelsWithLayer(
     password: ?[]const u8,
     layer_slot: ?u8,
 ) !void {
-    // Encrypt if password provided
-    var payload: []u8 = undefined;
-    var header = StegoHeader{
-        .data_len = 0,
-        .nonce = undefined,
-        .tag = undefined,
-    };
-
     if (password) |pwd| {
-        var key = deriveKey(pwd, pixels[0..@min(pixels.len, 64)]);
-        defer crypto.secureZero(u8, &key);
-        const encrypted = try encryptData(allocator, data, key);
-        payload = encrypted.ciphertext;
-        header.nonce = encrypted.nonce;
-        header.tag = encrypted.tag;
-        header.data_len = @intCast(encrypted.ciphertext.len);
-    } else {
-        payload = try allocator.dupe(u8, data);
-        header.data_len = @intCast(data.len);
-        @memset(&header.nonce, 0);
-        @memset(&header.tag, 0);
-    }
-    // Without a password the payload is the caller's data in the clear (a share, a secret).
-    defer {
-        crypto.secureZero(u8, payload);
-        allocator.free(payload);
+        // Before the stretching: an image that is too small is refused at once.
+        if (data.len + HEADER_SIZE > capacityOf(pixels.len, layer_slot)) return StegoError.ImageTooSmall;
+        var root = try rootOf(allocator, pwd, pixels);
+        defer crypto.secureZero(u8, &root);
+        return hide(allocator, pixels, data, &root, layer_slot);
     }
 
-    // Calculate total bits needed (checked: the header stores data_len as a u32)
-    if (payload.len > std.math.maxInt(u32)) return StegoError.ImageTooSmall;
-    const total_bytes = std.math.add(usize, HEADER_SIZE, payload.len) catch return StegoError.ImageTooSmall;
+    // The header stores the length as a u32.
+    if (data.len > std.math.maxInt(u32)) return StegoError.ImageTooSmall;
+    const total_bytes = std.math.add(usize, HEADER_SIZE, data.len) catch return StegoError.ImageTooSmall;
     const total_bits = std.math.mul(usize, total_bytes, 8) catch return StegoError.ImageTooSmall;
+    if (total_bytes > capacityOf(pixels.len, layer_slot)) return StegoError.ImageTooSmall;
 
-    // Check capacity (3 bits per pixel for RGB)
-    // If layer partitioning is active, we only have 1/256th of the pixels available
-    const effective_pixels = if (layer_slot != null) pixels.len / 256 else pixels.len;
-    const available_bits = (effective_pixels / 3) * 3; // Round down to pixel boundary
-    if (total_bits > available_bits) return StegoError.ImageTooSmall;
-
-    // Get scrambled pixel positions if password provided
+    // A layer's bits are spread by the empty password's order, which is no secret.
     var bit_positions: ?[]usize = null;
     defer if (bit_positions) |p| allocator.free(p);
+    if (layer_slot) |slot|
+        bit_positions = try generatePixelPositions(allocator, "", pixels[0..@min(pixels.len, 256)], pixels.len, total_bits, slot, .bits64);
 
-    if (password) |pwd| {
-        bit_positions = try generatePixelPositions(
-            allocator,
-            pwd,
-            pixels[0..@min(pixels.len, 256)],
-            pixels.len,
-            total_bits,
-            layer_slot,
-        );
-    } else if (layer_slot) |slot| {
-        // Even without password, need to map to layer-specific positions
-        bit_positions = try generatePixelPositions(
-            allocator,
-            "", // Empty password = no scrambling, just layer partitioning
-            pixels[0..@min(pixels.len, 256)],
-            pixels.len,
-            total_bits,
-            slot,
-        );
-    }
-
-    // Serialize header
-    var header_buf: [HEADER_SIZE]u8 = undefined;
-    @memcpy(header_buf[0..4], &header.magic);
-    header_buf[4] = header.version;
-    header_buf[5] = @truncate(header.data_len & 0xFF);
-    header_buf[6] = @truncate((header.data_len >> 8) & 0xFF);
-    header_buf[7] = @truncate((header.data_len >> 16) & 0xFF);
-    header_buf[8] = @truncate((header.data_len >> 24) & 0xFF);
-    @memcpy(header_buf[9..21], &header.nonce);
-    @memcpy(header_buf[21..37], &header.tag);
-
-    // Combine header and payload
-    var full_data = try allocator.alloc(u8, total_bytes);
-    defer {
-        crypto.secureZero(u8, full_data);
-        allocator.free(full_data);
-    }
-    @memcpy(full_data[0..HEADER_SIZE], &header_buf);
-    @memcpy(full_data[HEADER_SIZE..], payload);
-
-    // Embed bits
-    var bit_idx: usize = 0;
-    for (full_data) |byte| {
-        for (0..8) |bit_offset| {
-            const bit: u1 = @truncate((byte >> @intCast(7 - bit_offset)) & 1);
-            const pixel_idx = if (bit_positions) |pos| pos[bit_idx] else bit_idx;
-            pixels[pixel_idx] = embedBit(pixels[pixel_idx], bit);
-            bit_idx += 1;
-        }
+    // Nonce and tag stay zero: there is nothing to decrypt.
+    var header: [HEADER_SIZE]u8 = @splat(0);
+    header[0..4].* = STEGO_MAGIC;
+    header[4] = VERSION_1;
+    mem.writeInt(u32, header[5..9], @intCast(data.len), .little);
+    for (0..total_bits) |i| {
+        const byte = if (i / 8 < HEADER_SIZE) header[i / 8] else data[i / 8 - HEADER_SIZE];
+        const pixel_idx = if (bit_positions) |pos| pos[i] else i;
+        pixels[pixel_idx] = embedBit(pixels[pixel_idx], @truncate(byte >> @intCast(7 - i % 8)));
     }
 }
 
@@ -373,14 +477,47 @@ pub fn embedInPixels(
     return embedInPixelsWithLayer(allocator, pixels, data, password, null);
 }
 
-/// Extract data from image pixels using LSB with layer partitioning
-/// layer_slot: 0-255 extracts from a specific layer
-///             null extracts from all pixels (default behavior)
+/// Read what one layer (0-255), or the whole image (null), holds under this password:
+/// version 2, or else version 1.
 pub fn extractFromPixelsWithLayer(
     allocator: Allocator,
     pixels: []const u8,
     password: ?[]const u8,
     layer_slot: ?u8,
+) ![]u8 {
+    var version: u8 = undefined;
+    return extractNotingVersion(allocator, pixels, password, layer_slot, &version);
+}
+
+/// `version` receives the format the data was in, when there is any.
+pub fn extractNotingVersion(
+    allocator: Allocator,
+    pixels: []const u8,
+    password: ?[]const u8,
+    layer_slot: ?u8,
+    version: *u8,
+) ![]u8 {
+    if (password) |pwd| {
+        if (capacityOf(pixels.len, layer_slot) < HEADER_SIZE) return StegoError.ImageTooSmall;
+        var root = try rootOf(allocator, pwd, pixels);
+        defer crypto.secureZero(u8, &root);
+        version.* = VERSION_2;
+        if (find(allocator, pixels, &root, layer_slot)) |data| return data else |err| if (err != StegoError.InvalidMagic) return err;
+    }
+    version.* = VERSION_1;
+    return extractVersion1(allocator, pixels, password, layer_slot, .bits64) catch |err| {
+        // Without a password or layer there is no order to depend on the width.
+        if (err != StegoError.InvalidMagic or password == null and layer_slot == null) return err;
+        return extractVersion1(allocator, pixels, password, layer_slot, .bits32);
+    };
+}
+
+fn extractVersion1(
+    allocator: Allocator,
+    pixels: []const u8,
+    password: ?[]const u8,
+    layer_slot: ?u8,
+    width: Width,
 ) ![]u8 {
     // First extract header (always at known positions for detection)
     // But if password provided, positions are scrambled
@@ -401,6 +538,7 @@ pub fn extractFromPixelsWithLayer(
             pixels.len,
             header_bits,
             layer_slot,
+            width,
         );
     } else if (layer_slot) |slot| {
         // No password but layer-specific extraction
@@ -411,6 +549,7 @@ pub fn extractFromPixelsWithLayer(
             pixels.len,
             header_bits,
             slot,
+            width,
         );
     }
 
@@ -434,7 +573,7 @@ pub fn extractFromPixelsWithLayer(
     }
 
     // Check version
-    if (header_buf[4] != STEGO_VERSION) {
+    if (header_buf[4] != VERSION_1) {
         return StegoError.UnsupportedVersion;
     }
 
@@ -467,6 +606,7 @@ pub fn extractFromPixelsWithLayer(
             pixels.len,
             total_bits,
             layer_slot,
+            width,
         );
     } else if (layer_slot) |slot| {
         // No password but layer-specific extraction
@@ -477,6 +617,7 @@ pub fn extractFromPixelsWithLayer(
             pixels.len,
             total_bits,
             slot,
+            width,
         );
     }
 
@@ -583,6 +724,8 @@ fn crc32(data: []const u8) u32 {
 pub const PngDimensions = struct {
     width: usize,
     height: usize,
+    /// Colour and alpha bytes per pixel, each of which can carry a bit.
+    samples_per_pixel: usize,
 };
 
 /// Get PNG image dimensions without fully decoding
@@ -603,12 +746,13 @@ pub fn getPngDimensions(data: []const u8) !PngDimensions {
         const chunk_data = data[pos + 8 ..][0..chunk_len];
 
         if (mem.eql(u8, chunk_type, "IHDR")) {
-            if (chunk_len < 8) return StegoError.InvalidPng;
+            if (chunk_len != 13) return StegoError.InvalidPng;
             const width = readU32BE(chunk_data[0..4]);
             const height = readU32BE(chunk_data[4..8]);
             return PngDimensions{
                 .width = width,
                 .height = height,
+                .samples_per_pixel = bytesPerPixelForColorType(chunk_data[9]),
             };
         }
 
@@ -616,6 +760,15 @@ pub fn getPngDimensions(data: []const u8) !PngDimensions {
     }
 
     return StegoError.InvalidPng;
+}
+
+/// The bytes of data that fit into each layer of a PNG, from its header alone.
+pub fn layerRoom(png_data: []const u8) !usize {
+    const size = try getPngDimensions(png_data);
+    // The IHDR's two u32 fields can go over a 32-bit usize.
+    const pixels = std.math.mul(usize, size.width, size.height) catch return StegoError.ImageTooLarge;
+    if (pixels > MAX_PIXELS) return StegoError.ImageTooLarge;
+    return capacityOf(pixels * size.samples_per_pixel, 0) -| HEADER_SIZE;
 }
 
 /// Paeth predictor for PNG filtering
@@ -1086,6 +1239,13 @@ pub fn extractFromPngWithLayer(
     return extractFromPixelsWithLayer(allocator, image.pixels, password, layer_slot);
 }
 
+/// Extract data from a PNG image; `version` receives the format the data was in.
+pub fn extractFromPngNotingVersion(allocator: Allocator, png_data: []const u8, password: ?[]const u8, layer_slot: ?u8, version: *u8) ![]u8 {
+    var image = try decodePng(allocator, png_data);
+    defer image.deinit();
+    return extractNotingVersion(allocator, image.pixels, password, layer_slot, version);
+}
+
 /// Extract data from a PNG image (backwards-compatible wrapper)
 pub fn extractFromPng(
     allocator: Allocator,
@@ -1168,4 +1328,95 @@ test "an image this module wrote is recognised, and is not used whole again" {
     try std.testing.expect(writtenByZsss(ours));
     try std.testing.expectError(StegoError.LayerOccupied, embedInPngWithLayer(allocator, ours, "x", null, null));
     for (0..ours.len) |n| try std.testing.expect(!writtenByZsss(ours[0..n]));
+}
+
+test "pictures of version 1 are still read, and nothing with a password is written as version 1" {
+    const allocator = std.testing.allocator;
+    const Old = struct { png: []const u8, password: ?[]const u8, layer: ?u8, data: []const u8 };
+    for ([_]Old{
+        .{ .png = @embedFile("testdata/v1-whole.png"), .password = "old password", .layer = null, .data = "made by v1-whole" },
+        .{ .png = @embedFile("testdata/v1-layer-7.png"), .password = "old password", .layer = 7, .data = "made by v1-layer-7" },
+        .{ .png = @embedFile("testdata/v1-plain-layer-9.png"), .password = null, .layer = 9, .data = "made by v1-plain-layer-9" },
+        .{ .png = @embedFile("testdata/v1-32-bit.png"), .password = "old password", .layer = 7, .data = "made by v1-32-bit-layer-7" },
+        .{ .png = @embedFile("testdata/v1-32-bit.png"), .password = null, .layer = 9, .data = "made by v1-32-bit-plain-layer-9" },
+    }) |old| {
+        var version: u8 = 0;
+        const data = try extractFromPngNotingVersion(allocator, old.png, old.password, old.layer, &version);
+        defer allocator.free(data);
+        try std.testing.expectEqualStrings(old.data, data);
+        try std.testing.expectEqual(VERSION_1, version);
+    }
+
+    // A new layer goes beside an old one.
+    var image = try decodePng(allocator, @embedFile("testdata/v1-layer-7.png"));
+    defer image.deinit();
+    try embedInPixelsWithLayer(allocator, image.pixels, "new", "new password", 8);
+    var version: u8 = 0;
+    for ([_]struct { []const u8, u8, []const u8, u8 }{ .{ "old password", 7, "made by v1-layer-7", 1 }, .{ "new password", 8, "new", 2 } }) |c| {
+        const data = try extractNotingVersion(allocator, image.pixels, c[0], c[1], &version);
+        defer allocator.free(data);
+        try std.testing.expectEqualStrings(c[2], data);
+        try std.testing.expectEqual(c[3], version);
+    }
+    try std.testing.expectError(StegoError.InvalidMagic, extractVersion1(allocator, image.pixels, "new password", 8, .bits64));
+}
+
+test "version 2: root, key and places are those of an independent calculation" {
+    // tests/stego_v2.py prints these.
+    const allocator = std.testing.allocator;
+    var samples: [600]u8 = undefined;
+    for (&samples, 0..) |*sample, i| sample.* = @truncate(i * 7);
+    const root = try rootOf(allocator, "correct horse", &samples);
+    try std.testing.expectEqualStrings("91a6a11df627ec26159ec4e30c8ac038907df8080740d264090bb744efa62f8f", &std.fmt.bytesToHex(root, .lower));
+    try std.testing.expectEqualStrings("ef3a7d71a643850089fc9019f63e7b3f2e94718f08d46ab214ee97611e49f318", &std.fmt.bytesToHex(expandRoot(&root, "zsss stego v2 key", 3), .lower));
+    var places: Places = try .init(allocator, &root, samples.len, null);
+    defer places.deinit(allocator);
+    try std.testing.expectEqualSlices(u32, &[_]u32{ 565, 274, 16, 464, 232, 567, 219, 66 }, (try places.first(600))[0..8]);
+    var layer: Places = try .init(allocator, &root, 256 * 600, 3);
+    defer layer.deinit(allocator);
+    try std.testing.expectEqualSlices(u32, &[_]u32{ 35843, 122883, 18435, 86787, 2819, 43779, 61443, 87299 }, (try layer.first(600))[592..]);
+    // The lowest bits, which hiding changes, are not in the salt.
+    for (&samples) |*sample| sample.* ^= 1;
+    try std.testing.expectEqual(root, try rootOf(allocator, "correct horse", &samples));
+}
+
+test "version 2: every place is used once, and a full slot reads back" {
+    const allocator = std.testing.allocator;
+    const root: Root = @splat(9);
+    var seen: std.StaticBitSet(5000) = .empty;
+    var places: Places = try .init(allocator, &root, 5000, null);
+    defer places.deinit(allocator);
+    for (try places.first(5000)) |place| {
+        try std.testing.expect(!seen.isSet(place));
+        seen.set(place);
+    }
+    try std.testing.expectError(error.ImageTooSmall, places.first(5001));
+
+    var samples: [5000]u8 = @splat(100);
+    const room = capacityOf(samples.len, null) - HEADER_SIZE;
+    const data: [5000]u8 = @splat('d');
+    try std.testing.expectError(StegoError.ImageTooSmall, hide(allocator, &samples, data[0 .. room + 1], &root, null));
+    try hide(allocator, &samples, data[0..room], &root, null);
+    const back = try find(allocator, &samples, &root, null);
+    defer allocator.free(back);
+    try std.testing.expectEqualStrings(data[0..room], back);
+    const other: Root = @splat(8);
+    try std.testing.expectError(StegoError.InvalidMagic, find(allocator, &samples, &other, null));
+}
+
+test "version 2: a change to any hidden bit is noticed" {
+    const allocator = std.testing.allocator;
+    const root: Root = @splat(3);
+    var samples: [600]u8 = @splat(100);
+    try hide(allocator, &samples, "0123456789", &root, null);
+    var places: Places = try .init(allocator, &root, samples.len, null);
+    defer places.deinit(allocator);
+    for (try places.first((HEADER_SIZE + 10) * 8)) |place| {
+        samples[place] ^= 1;
+        defer samples[place] ^= 1;
+        if (find(allocator, &samples, &root, null)) |data| {
+            allocator.free(data);
+            return error.TestUnexpectedResult;
+        } else |_| {}
+    }
 }
