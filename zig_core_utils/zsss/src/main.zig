@@ -506,10 +506,18 @@ const Config = struct {
     image_file: ?[]const u8 = null,
     password: ?[]const u8 = null,
     layer_slot: ?u8 = null, // Layer slot for multi-layer steganography (0-255)
+    /// The image already holds data in other layers, and the caller knows which.
+    add_layer: bool = false,
+
+    /// Where a password or passphrase comes from when it is not an argument.
+    password_from: SecretSource = .none,
+    passphrase_from: SecretSource = .none,
+
+    /// Every option given, for refusing the ones the command has no use for.
+    given: std.EnumSet(Option) = .empty,
 
     // Ticket options
     event_id: ?[]const u8 = null,
-    attendee_list: ?[]const u8 = null, // File with attendee IDs (one per line)
     ticket_count: u16 = 1, // Number of tickets to create
     ticket_tier: ?[]const u8 = null,
     seat_prefix: ?[]const u8 = null, // e.g., "A-" for seats A-1, A-2, etc.
@@ -527,6 +535,33 @@ const Config = struct {
         ticket_capacity,
         help,
         version,
+
+        fn words(command: Command) []const u8 {
+            return switch (command) {
+                .stego_embed => "stego embed",
+                .stego_extract => "stego extract",
+                .ticket_create => "ticket create",
+                .ticket_verify => "ticket verify",
+                .ticket_info => "ticket info",
+                .ticket_capacity => "ticket capacity",
+                else => @tagName(command),
+            };
+        }
+
+        /// The options that mean something to this command.
+        fn options(command: Command) std.EnumSet(Option) {
+            return .initMany(switch (command) {
+                .split => &.{ .threshold, .shares, .input, .output, .hex, .slip39, .format, .groups, .group_threshold, .iteration_exponent, .no_extendable, .passphrase, .passphrase_file, .ask_passphrase, .verbose },
+                .combine => &.{ .share, .output, .slip39, .format, .passphrase, .passphrase_file, .ask_passphrase, .verbose },
+                .verify => &.{ .share, .verbose },
+                .stego_embed => &.{ .image, .input, .output, .layer, .add, .password, .password_file, .ask_password, .verbose },
+                .stego_extract => &.{ .image, .output, .layer, .password, .password_file, .ask_password, .verbose },
+                .ticket_create => &.{ .image, .event, .count, .tier, .seat_prefix, .pwd_length, .output, .verbose },
+                .ticket_verify, .ticket_info => &.{ .image, .password, .password_file, .ask_password, .verbose },
+                .ticket_capacity => &.{ .image, .verbose },
+                .help, .version => &.{},
+            });
+        }
     };
 
     fn deinit(self: *Config) void {
@@ -544,9 +579,10 @@ const Config = struct {
             std.crypto.secureZero(u8, @constCast(pp));
             self.allocator.free(pp);
         }
+        self.password_from.deinit(self.allocator);
+        self.passphrase_from.deinit(self.allocator);
         if (self.groups_spec) |g| self.allocator.free(g);
         if (self.event_id) |e| self.allocator.free(e);
-        if (self.attendee_list) |a| self.allocator.free(a);
         if (self.ticket_tier) |t| self.allocator.free(t);
         if (self.seat_prefix) |s| self.allocator.free(s);
         for (self.share_files.items) |s| self.allocator.free(s);
@@ -554,135 +590,304 @@ const Config = struct {
     }
 };
 
-fn parseArgs(allocator: Allocator, init: std.process.Init) !Config {
-    var config = Config{
-        .allocator = allocator,
-    };
+const Option = enum {
+    threshold,
+    shares,
+    input,
+    output,
+    share,
+    image,
+    password,
+    password_file,
+    ask_password,
+    layer,
+    add,
+    event,
+    count,
+    tier,
+    seat_prefix,
+    pwd_length,
+    hex,
+    slip39,
+    format,
+    passphrase,
+    passphrase_file,
+    ask_passphrase,
+    groups,
+    group_threshold,
+    iteration_exponent,
+    no_extendable,
+    verbose,
+};
 
+const option_names = [_]struct { []const u8, Option }{
+    .{ "-t", .threshold },                      .{ "--threshold", .threshold },
+    .{ "-n", .shares },                         .{ "--shares", .shares },
+    .{ "-i", .input },                          .{ "--input", .input },
+    .{ "-o", .output },                         .{ "--output", .output },
+    .{ "-s", .share },                          .{ "--share", .share },
+    .{ "--image", .image },                     .{ "-p", .password },
+    .{ "--password", .password },               .{ "--password-file", .password_file },
+    .{ "--ask-password", .ask_password },       .{ "-l", .layer },
+    .{ "--layer", .layer },                     .{ "--add", .add },
+    .{ "-e", .event },                          .{ "--event", .event },
+    .{ "-c", .count },                          .{ "--count", .count },
+    .{ "--tier", .tier },                       .{ "--seat-prefix", .seat_prefix },
+    .{ "--pwd-length", .pwd_length },           .{ "--hex", .hex },
+    .{ "--slip39", .slip39 },                   .{ "--format", .format },
+    .{ "--passphrase", .passphrase },           .{ "--passphrase-file", .passphrase_file },
+    .{ "--ask-passphrase", .ask_passphrase },   .{ "--groups", .groups },
+    .{ "--group-threshold", .group_threshold }, .{ "--iteration-exponent", .iteration_exponent },
+    .{ "--no-extendable", .no_extendable },     .{ "-v", .verbose },
+    .{ "--verbose", .verbose },
+};
+
+/// Where to get a password that is not on the command line.
+const SecretSource = union(enum) {
+    none,
+    ask,
+    file: []const u8,
+
+    fn deinit(self: SecretSource, allocator: Allocator) void {
+        switch (self) {
+            .file => |path| allocator.free(path),
+            else => {},
+        }
+    }
+};
+
+/// Print what is wrong with the command line.
+fn usage(comptime format: []const u8, args: anytype) error{Usage} {
+    std.debug.print("Error: " ++ format ++ "\n", args);
+    return error.Usage;
+}
+
+fn parseArgs(allocator: Allocator, init: std.process.Init) !Config {
     // initAllocator: Windows (and WASI without libc) decode the command line into
     // a buffer; elsewhere it allocates nothing. Every argument kept is duped.
     var args_iter = try std.process.Args.Iterator.initAllocator(init.minimal.args, allocator);
     defer args_iter.deinit();
     _ = args_iter.next(); // Skip program name
 
-    while (args_iter.next()) |arg| {
-        if (mem.eql(u8, arg, "split")) {
-            config.command = .split;
-        } else if (mem.eql(u8, arg, "combine")) {
-            config.command = .combine;
-        } else if (mem.eql(u8, arg, "verify")) {
-            config.command = .verify;
-        } else if (mem.eql(u8, arg, "stego")) {
-            // Parse subcommand
-            const subcmd = args_iter.next() orelse return error.MissingStegoSubcommand;
-            if (mem.eql(u8, subcmd, "embed")) {
-                config.command = .stego_embed;
-            } else if (mem.eql(u8, subcmd, "extract")) {
-                config.command = .stego_extract;
-            } else {
-                return error.UnknownStegoSubcommand;
-            }
-        } else if (mem.eql(u8, arg, "ticket")) {
-            // Parse ticket subcommand
-            const subcmd = args_iter.next() orelse return error.MissingTicketSubcommand;
-            if (mem.eql(u8, subcmd, "create")) {
-                config.command = .ticket_create;
-            } else if (mem.eql(u8, subcmd, "verify")) {
-                config.command = .ticket_verify;
-            } else if (mem.eql(u8, subcmd, "info")) {
-                config.command = .ticket_info;
-            } else if (mem.eql(u8, subcmd, "capacity")) {
-                config.command = .ticket_capacity;
-            } else {
-                return error.UnknownTicketSubcommand;
-            }
-        } else if (mem.eql(u8, arg, "--help") or mem.eql(u8, arg, "-h")) {
+    var args: std.ArrayList([]const u8) = .empty;
+    defer args.deinit(allocator);
+    while (args_iter.next()) |arg| try args.append(allocator, arg);
+    return parse(allocator, args.items);
+}
+
+/// Read a command line. Anything it does not understand, or that the command
+/// has no use for, is an error: an option passed over would leave a secret less
+/// protected than the person asked for.
+fn parse(allocator: Allocator, args: []const []const u8) !Config {
+    var config = Config{ .allocator = allocator };
+    errdefer config.deinit();
+    var has_command = false;
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (mem.eql(u8, arg, "--help") or mem.eql(u8, arg, "-h")) {
             config.command = .help;
-        } else if (mem.eql(u8, arg, "--version") or mem.eql(u8, arg, "-V")) {
+            return config;
+        }
+        if (mem.eql(u8, arg, "--version") or mem.eql(u8, arg, "-V")) {
             config.command = .version;
-        } else if (mem.eql(u8, arg, "--image")) {
-            const val = args_iter.next() orelse return error.MissingImageFile;
-            config.image_file = try allocator.dupe(u8, val);
-        } else if (mem.eql(u8, arg, "--password") or mem.eql(u8, arg, "-p")) {
-            const val = args_iter.next() orelse return error.MissingPassword;
-            config.password = try allocator.dupe(u8, val);
-        } else if (mem.eql(u8, arg, "--layer") or mem.eql(u8, arg, "-l")) {
-            const val = args_iter.next() orelse return error.MissingLayerValue;
-            config.layer_slot = try std.fmt.parseInt(u8, val, 10);
-        } else if (mem.eql(u8, arg, "--event") or mem.eql(u8, arg, "-e")) {
-            const val = args_iter.next() orelse return error.MissingEventId;
-            config.event_id = try allocator.dupe(u8, val);
-        } else if (mem.eql(u8, arg, "--attendees")) {
-            const val = args_iter.next() orelse return error.MissingAttendeeList;
-            config.attendee_list = try allocator.dupe(u8, val);
-        } else if (mem.eql(u8, arg, "--count") or mem.eql(u8, arg, "-c")) {
-            const val = args_iter.next() orelse return error.MissingTicketCount;
-            config.ticket_count = try std.fmt.parseInt(u16, val, 10);
-        } else if (mem.eql(u8, arg, "--tier")) {
-            const val = args_iter.next() orelse return error.MissingTier;
-            config.ticket_tier = try allocator.dupe(u8, val);
-        } else if (mem.eql(u8, arg, "--seat-prefix")) {
-            const val = args_iter.next() orelse return error.MissingSeatPrefix;
-            config.seat_prefix = try allocator.dupe(u8, val);
-        } else if (mem.eql(u8, arg, "--pwd-length")) {
-            const val = args_iter.next() orelse return error.MissingPwdLength;
-            config.password_length = try std.fmt.parseInt(u8, val, 10);
-        } else if (mem.eql(u8, arg, "-t") or mem.eql(u8, arg, "--threshold")) {
-            const val = args_iter.next() orelse return error.MissingThresholdValue;
-            config.threshold = try std.fmt.parseInt(u8, val, 10);
-        } else if (mem.eql(u8, arg, "-n") or mem.eql(u8, arg, "--shares")) {
-            const val = args_iter.next() orelse return error.MissingSharesValue;
-            config.num_shares = try std.fmt.parseInt(u8, val, 10);
-        } else if (mem.eql(u8, arg, "-i") or mem.eql(u8, arg, "--input")) {
-            const val = args_iter.next() orelse return error.MissingInputFile;
-            config.input_file = try allocator.dupe(u8, val);
-        } else if (mem.eql(u8, arg, "-o") or mem.eql(u8, arg, "--output")) {
-            const val = args_iter.next() orelse return error.MissingOutputPath;
-            config.output_path = try allocator.dupe(u8, val);
-        } else if (mem.eql(u8, arg, "-s") or mem.eql(u8, arg, "--share")) {
-            const val = args_iter.next() orelse return error.MissingShareFile;
-            try config.share_files.append(allocator, try allocator.dupe(u8, val));
-        } else if (mem.eql(u8, arg, "--hex")) {
-            config.hex_mode = true;
-        } else if (mem.eql(u8, arg, "--slip39") or mem.eql(u8, arg, "--format")) {
-            if (mem.eql(u8, arg, "--format")) {
-                const val = args_iter.next() orelse return error.MissingFormatValue;
-                if (mem.eql(u8, val, "slip39")) {
-                    config.slip39_mode = true;
-                } else if (mem.eql(u8, val, "binary") or mem.eql(u8, val, "bin")) {
-                    config.slip39_mode = false;
-                } else {
-                    return error.UnknownFormat;
-                }
-            } else {
-                config.slip39_mode = true;
+            return config;
+        }
+        if (arg.len < 2 or arg[0] != '-') {
+            if (!has_command) {
+                has_command = true;
+                config.command = try parseCommand(args, &i);
+            } else switch (config.command) {
+                .combine, .verify => try config.share_files.append(allocator, try allocator.dupe(u8, arg)),
+                else => return usage("'{s}' is not expected here", .{arg}),
             }
-        } else if (mem.eql(u8, arg, "--passphrase")) {
-            const val = args_iter.next() orelse return error.MissingPassphrase;
-            config.passphrase = try allocator.dupe(u8, val);
-        } else if (mem.eql(u8, arg, "--groups")) {
-            const val = args_iter.next() orelse return error.MissingGroupsSpec;
-            config.groups_spec = try allocator.dupe(u8, val);
-            config.slip39_mode = true;
-        } else if (mem.eql(u8, arg, "--group-threshold")) {
-            const val = args_iter.next() orelse return error.MissingGroupThreshold;
-            config.group_threshold = try std.fmt.parseInt(u8, val, 10);
-        } else if (mem.eql(u8, arg, "--iteration-exponent")) {
-            const val = args_iter.next() orelse return error.MissingIterationExponent;
-            config.iteration_exponent = try std.fmt.parseInt(u4, val, 10);
-        } else if (mem.eql(u8, arg, "--no-extendable")) {
-            config.extendable = false;
-        } else if (mem.eql(u8, arg, "-v") or mem.eql(u8, arg, "--verbose")) {
-            config.verbose = true;
-        } else {
-            // Treat as positional argument (share file for combine)
-            if (config.command == .combine or config.command == .verify) {
-                try config.share_files.append(allocator, try allocator.dupe(u8, arg));
-            }
+            continue;
+        }
+
+        const option = for (option_names) |entry| {
+            if (mem.eql(u8, entry[0], arg)) break entry[1];
+        } else return usage("unknown option '{s}' (see zsss --help)", .{arg});
+        if (config.given.contains(option) and option != .share and option != .verbose)
+            return usage("'{s}' is given twice", .{arg});
+        config.given.insert(option);
+
+        switch (option) {
+            .hex => config.hex_mode = true,
+            .slip39 => config.slip39_mode = true,
+            .no_extendable => config.extendable = false,
+            .verbose => config.verbose = true,
+            .add => config.add_layer = true,
+            .ask_password => config.password_from = try oneSource(config.password_from, .ask, arg),
+            .ask_passphrase => config.passphrase_from = try oneSource(config.passphrase_from, .ask, arg),
+            else => {
+                i += 1;
+                if (i == args.len) return usage("'{s}' needs a value", .{arg});
+                try takeValue(&config, option, arg, args[i]);
+            },
         }
     }
 
+    try checkOptions(&config);
     return config;
+}
+
+fn parseCommand(args: []const []const u8, i: *usize) error{Usage}!Config.Command {
+    const word = args[i.*];
+    if (mem.eql(u8, word, "split")) return .split;
+    if (mem.eql(u8, word, "combine")) return .combine;
+    if (mem.eql(u8, word, "verify")) return .verify;
+    const stego_word = mem.eql(u8, word, "stego");
+    if (!stego_word and !mem.eql(u8, word, "ticket")) return usage("unknown command '{s}' (see zsss --help)", .{word});
+    i.* += 1;
+    const second = if (i.* < args.len) args[i.*] else "";
+    const commands: []const struct { []const u8, Config.Command } = if (stego_word)
+        &.{ .{ "embed", .stego_embed }, .{ "extract", .stego_extract } }
+    else
+        &.{ .{ "create", .ticket_create }, .{ "verify", .ticket_verify }, .{ "info", .ticket_info }, .{ "capacity", .ticket_capacity } };
+    for (commands) |entry| if (mem.eql(u8, entry[0], second)) return entry[1];
+    return usage("unknown command '{s} {s}' (see zsss --help)", .{ word, second });
+}
+
+fn oneSource(now: SecretSource, next: SecretSource, arg: []const u8) error{Usage}!SecretSource {
+    if (now != .none) return usage("'{s}': the same secret is given in two ways", .{arg});
+    return next;
+}
+
+fn takeValue(config: *Config, option: Option, arg: []const u8, value: []const u8) !void {
+    const allocator = config.allocator;
+    const number = struct {
+        fn of(comptime T: type, name: []const u8, text: []const u8) error{Usage}!T {
+            return std.fmt.parseInt(T, text, 10) catch
+                usage("'{s}' needs a number from 0 to {d}, not '{s}'", .{ name, std.math.maxInt(T), text });
+        }
+    }.of;
+    switch (option) {
+        .threshold => config.threshold = try number(u8, arg, value),
+        .shares => config.num_shares = try number(u8, arg, value),
+        .layer => config.layer_slot = try number(u8, arg, value),
+        .count => config.ticket_count = try number(u16, arg, value),
+        .pwd_length => config.password_length = try number(u8, arg, value),
+        .group_threshold => config.group_threshold = try number(u8, arg, value),
+        .iteration_exponent => config.iteration_exponent = try number(u4, arg, value),
+        .input => config.input_file = try allocator.dupe(u8, value),
+        .output => config.output_path = try allocator.dupe(u8, value),
+        .image => config.image_file = try allocator.dupe(u8, value),
+        .password => config.password = try allocator.dupe(u8, value),
+        .passphrase => config.passphrase = try allocator.dupe(u8, value),
+        .event => config.event_id = try allocator.dupe(u8, value),
+        .tier => config.ticket_tier = try allocator.dupe(u8, value),
+        .seat_prefix => config.seat_prefix = try allocator.dupe(u8, value),
+        .share => {
+            const path = try allocator.dupe(u8, value);
+            errdefer allocator.free(path);
+            try config.share_files.append(allocator, path);
+        },
+        .password_file => {
+            _ = try oneSource(config.password_from, .ask, arg);
+            config.password_from = .{ .file = try allocator.dupe(u8, value) };
+        },
+        .passphrase_file => {
+            _ = try oneSource(config.passphrase_from, .ask, arg);
+            config.passphrase_from = .{ .file = try allocator.dupe(u8, value) };
+        },
+        .groups => {
+            config.groups_spec = try allocator.dupe(u8, value);
+            config.slip39_mode = true;
+        },
+        .format => if (mem.eql(u8, value, "slip39")) {
+            config.slip39_mode = true;
+        } else if (!mem.eql(u8, value, "binary") and !mem.eql(u8, value, "bin")) {
+            return usage("'--format' is slip39 or binary, not '{s}'", .{value});
+        },
+        // The options without a value, which `parse` handles.
+        .hex, .slip39, .no_extendable, .verbose, .add, .ask_password, .ask_passphrase => unreachable,
+    }
+}
+
+/// Refuse options the command, or the share format chosen, does not use.
+fn checkOptions(config: *const Config) error{Usage}!void {
+    const command = config.command;
+    var unused = config.given.differenceWith(command.options()).iterator();
+    if (unused.next()) |option| {
+        const name = longName(option);
+        if (option == .password and (command == .split or command == .combine))
+            return usage("'{s}' has no '{s}'; the option that protects shares is '--passphrase' (with --slip39)", .{ command.words(), name });
+        return usage("'{s}' has no '{s}'", .{ command.words(), name });
+    }
+    const given = config.given;
+    if (config.password != null and config.password_from != .none or config.passphrase != null and config.passphrase_from != .none)
+        return usage("the same secret is given in two ways", .{});
+    if (command != .split) return;
+    const only_slip39: std.EnumSet(Option) = .initMany(&.{ .passphrase, .passphrase_file, .ask_passphrase, .group_threshold, .iteration_exponent, .no_extendable });
+    var misplaced = given.intersectWith(only_slip39).iterator();
+    if (!config.slip39_mode) if (misplaced.next()) |option|
+        return usage("'{s}' works only with --slip39; the binary format would ignore it", .{longName(option)});
+    if (config.slip39_mode and config.hex_mode) return usage("'--hex' is for the binary format; SLIP-39 shares are words", .{});
+    if (config.groups_spec != null and (given.contains(.threshold) or given.contains(.shares)))
+        return usage("'--groups' sets the thresholds and counts itself; leave out -t and -n", .{});
+}
+
+fn longName(option: Option) []const u8 {
+    for (option_names) |entry| if (entry[1] == option and mem.startsWith(u8, entry[0], "--")) return entry[0];
+    return "";
+}
+
+/// Read the password and passphrase that are not on the command line.
+fn getSecrets(config: *Config) !void {
+    // A new secret is typed twice: a slip would lock it away for good.
+    const making = config.command == .split or config.command == .stego_embed;
+    if (config.password_from != .none) config.password = try getSecret(config.allocator, config.password_from, "Password", making);
+    if (config.passphrase_from != .none) config.passphrase = try getSecret(config.allocator, config.passphrase_from, "Passphrase", making);
+    if (config.given.contains(.password) or config.given.contains(.passphrase))
+        std.debug.print("Note: other users of this computer can see what is on a command line. " ++
+            "--ask-password, --password-file and their --…passphrase forms keep it off.\n", .{});
+    if (!making) return;
+    for ([_]?[]const u8{ config.password, config.passphrase }) |secret| if (secret) |text| if (text.len == 0)
+        return usage("the password is empty and would protect nothing", .{});
+}
+
+fn getSecret(allocator: Allocator, source: SecretSource, what: []const u8, twice: bool) ![]const u8 {
+    switch (source) {
+        .none => unreachable,
+        .file => |path| {
+            const data = readFileAlloc(allocator, path, 4096) catch |err| {
+                std.debug.print("Error reading '{s}': {t}\n", .{ path, err });
+                return err;
+            };
+            defer wipeFree(allocator, data);
+            // The line break an editor or echo puts at the end is no part of it.
+            var text: []const u8 = data;
+            if (mem.endsWith(u8, text, "\n")) text = text[0 .. text.len - 1];
+            if (mem.endsWith(u8, text, "\r")) text = text[0 .. text.len - 1];
+            return allocator.dupe(u8, text);
+        },
+        .ask => {
+            var first: [prompt.max_len]u8 = undefined;
+            defer crypto.secureZero(u8, &first);
+            const text = try askOrSay(what, "", &first);
+            if (twice) {
+                var second: [prompt.max_len]u8 = undefined;
+                defer crypto.secureZero(u8, &second);
+                if (!mem.eql(u8, text, try askOrSay(what, " again", &second))) {
+                    std.debug.print("Error: the two do not match\n", .{});
+                    return error.Mismatch;
+                }
+            }
+            return allocator.dupe(u8, text);
+        },
+    }
+}
+
+fn askOrSay(what: []const u8, again: []const u8, buf: *[prompt.max_len]u8) ![]const u8 {
+    return prompt.ask(what, again, buf) catch |err| {
+        std.debug.print("Error: {s}\n", .{switch (err) {
+            error.NoTerminal => "there is no terminal to ask on; use a password file",
+            error.TooLong => "that is too long",
+            error.Canceled => "canceled",
+        }});
+        return err;
+    };
 }
 
 // =============================================================================
@@ -691,19 +896,73 @@ fn parseArgs(allocator: Allocator, init: std.process.Init) !Config {
 // =============================================================================
 
 const win_file = @import("win_file.zig");
+const prompt = @import("prompt.zig");
 
-fn readFileAlloc(allocator: Allocator, path: []const u8, max_size: usize) ![]u8 {
-    return if (builtin.os.tag == .windows)
-        win_file.readFileAlloc(allocator, path, max_size)
-    else
-        posixReadFileAlloc(allocator, path, max_size);
+/// Wipe and free bytes that may be a secret or a share.
+fn wipeFree(allocator: Allocator, bytes: []u8) void {
+    crypto.secureZero(u8, bytes);
+    allocator.free(bytes);
 }
 
-fn writeFileAlloc(allocator: Allocator, path: []const u8, data: []const u8) !void {
-    return if (builtin.os.tag == .windows)
-        win_file.writeFile(allocator, path, data)
+/// The whole file, or an error: a file that cannot be read to its end is never
+/// returned as if it ended there. No copy of its bytes is left behind.
+fn readFileAlloc(allocator: Allocator, path: []const u8, max_size: usize) ![]u8 {
+    var file = if (builtin.os.tag == .windows)
+        try win_file.Reader.open(allocator, path)
     else
-        posixWriteFileAlloc(allocator, path, data);
+        try PosixReader.open(allocator, path);
+    defer file.close();
+
+    var buffer = try allocator.alloc(u8, 4096);
+    defer wipeFree(allocator, buffer);
+    var len: usize = 0;
+    while (true) {
+        if (len == buffer.len) {
+            const larger = try allocator.alloc(u8, buffer.len * 2);
+            @memcpy(larger[0..len], buffer);
+            wipeFree(allocator, buffer);
+            buffer = larger;
+        }
+        const n = try file.read(buffer[len..]);
+        if (n == 0) return allocator.dupe(u8, buffer[0..len]);
+        len += n;
+        if (len > max_size) return error.FileTooBig;
+    }
+}
+
+/// Write a file that must not exist yet, for its owner's eyes only. An existing
+/// one, a link included, is error.FileExists and stays as it is: it may be the
+/// last copy of another share. A file that cannot be written whole is removed.
+fn createFile(allocator: Allocator, path: []const u8, data: []const u8) !void {
+    return if (builtin.os.tag == .windows)
+        win_file.createFile(allocator, path, data)
+    else
+        posixCreateFile(allocator, path, data);
+}
+
+/// Whether something, even a link to nothing, has this name.
+fn nameTaken(allocator: Allocator, path: []const u8) !bool {
+    if (builtin.os.tag == .windows) return win_file.nameTaken(allocator, path);
+    const path_z = try allocator.dupeSentinel(u8, path, 0);
+    defer allocator.free(path_z);
+    // NONBLOCK: opening a pipe does not wait for the other end.
+    const fd = std.c.open(path_z.ptr, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .NONBLOCK = true }, @as(std.c.mode_t, 0));
+    if (fd >= 0) {
+        _ = std.c.close(fd);
+        return true;
+    }
+    return switch (std.c.errno(fd)) {
+        // No such name, or none possible: creating it says what is wrong.
+        .NOENT, .NOTDIR, .NAMETOOLONG => false,
+        else => true,
+    };
+}
+
+fn removeFile(allocator: Allocator, path: []const u8) void {
+    if (builtin.os.tag == .windows) return win_file.removeFile(allocator, path);
+    const path_z = allocator.dupeSentinel(u8, path, 0) catch return;
+    defer allocator.free(path_z);
+    _ = std.c.unlink(path_z.ptr);
 }
 
 fn makeDirectory(allocator: Allocator, path: []const u8) !void {
@@ -713,46 +972,53 @@ fn makeDirectory(allocator: Allocator, path: []const u8) !void {
         posixMakeDirectory(allocator, path);
 }
 
-fn posixReadFileAlloc(allocator: Allocator, path: []const u8, max_size: usize) ![]u8 {
+const PosixReader = struct {
+    fd: std.c.fd_t,
+
+    fn open(allocator: Allocator, path: []const u8) !PosixReader {
+        const path_z = try allocator.dupeSentinel(u8, path, 0); // dupeZ is gone in Zig 0.17; dupeSentinel exists on 0.16 too
+        defer allocator.free(path_z);
+        // NOFOLLOW: refuse to read through a symlink planted at the input path. "-"
+        // is standard input.
+        if (mem.eql(u8, path, "-")) return .{ .fd = 0 };
+        const fd = std.c.open(path_z.ptr, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true }, @as(std.c.mode_t, 0));
+        if (fd < 0) return error.FileNotFound;
+        return .{ .fd = fd };
+    }
+
+    fn close(self: *PosixReader) void {
+        if (self.fd != 0) _ = std.c.close(self.fd);
+    }
+
+    fn read(self: *PosixReader, buffer: []u8) error{ReadFailed}!usize {
+        while (true) {
+            const n = std.c.read(self.fd, buffer.ptr, buffer.len);
+            if (n >= 0) return @intCast(n);
+            if (std.c.errno(n) != .INTR) return error.ReadFailed;
+        }
+    }
+};
+
+fn posixCreateFile(allocator: Allocator, path: []const u8, data: []const u8) !void {
     const path_z = try allocator.dupeSentinel(u8, path, 0); // dupeZ is gone in Zig 0.17; dupeSentinel exists on 0.16 too
     defer allocator.free(path_z);
 
-    // NOFOLLOW: refuse to read through a symlink planted at the input path.
-    const fd = std.c.open(path_z.ptr, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true }, @as(std.c.mode_t, 0));
-    if (fd < 0) return error.FileNotFound;
-    defer _ = std.c.close(fd);
-
-    var data: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer data.deinit(allocator);
-
-    var read_buf: [65536]u8 = undefined;
-    while (true) {
-        const n = std.c.read(fd, &read_buf, read_buf.len);
-        if (n <= 0) break;
-        const bytes_read: usize = @intCast(n);
-        if (data.items.len + bytes_read > max_size) return error.FileTooBig;
-        try data.appendSlice(allocator, read_buf[0..bytes_read]);
+    // EXCL refuses every existing name, a planted symlink included.
+    const fd = std.c.open(path_z.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true }, @as(std.c.mode_t, 0o600));
+    if (fd < 0) return if (std.c.errno(fd) == .EXIST) error.FileExists else error.CreateFileFailed;
+    errdefer _ = std.c.unlink(path_z.ptr);
+    {
+        errdefer _ = std.c.close(fd);
+        var written: usize = 0;
+        while (written < data.len) {
+            const n = std.c.write(fd, data.ptr + written, data.len - written);
+            if (n < 0 and std.c.errno(n) == .INTR) continue;
+            if (n <= 0) return error.WriteFailed;
+            written += @intCast(n);
+        }
+        if (std.c.fsync(fd) != 0) return error.WriteFailed;
     }
-
-    return data.toOwnedSlice(allocator);
-}
-
-fn posixWriteFileAlloc(allocator: Allocator, path: []const u8, data: []const u8) !void {
-    const path_z = try allocator.dupeSentinel(u8, path, 0); // dupeZ is gone in Zig 0.17; dupeSentinel exists on 0.16 too
-    defer allocator.free(path_z);
-
-    // NOFOLLOW: if the output path is a pre-planted symlink, fail rather
-    // than truncate/overwrite the link target.
-    const fd = std.c.open(path_z.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .NOFOLLOW = true }, @as(std.c.mode_t, 0o644));
-    if (fd < 0) return error.CreateFileFailed;
-    defer _ = std.c.close(fd);
-
-    var written: usize = 0;
-    while (written < data.len) {
-        const n = std.c.write(fd, data.ptr + written, data.len - written);
-        if (n <= 0) return error.WriteFailed;
-        written += @intCast(n);
-    }
+    if (std.c.close(fd) != 0) return error.WriteFailed;
 }
 
 extern "c" fn mkdir(path: [*:0]const u8, mode: std.c.mode_t) c_int;
@@ -761,12 +1027,100 @@ fn posixMakeDirectory(allocator: Allocator, path: []const u8) !void {
     const path_z = try allocator.dupeSentinel(u8, path, 0); // dupeZ is gone in Zig 0.17; dupeSentinel exists on 0.16 too
     defer allocator.free(path_z);
 
-    const result = mkdir(path_z.ptr, 0o755);
+    const result = mkdir(path_z.ptr, 0o700);
     if (result != 0) {
         const err = std.c.errno(result);
         // Ignore EEXIST (directory already exists)
         if (err != .EXIST) return error.MkdirFailed;
     }
+}
+
+/// Files written together: all of them, each new, or none.
+const FileSet = struct {
+    allocator: Allocator,
+    paths: std.ArrayList([]u8) = .empty,
+    contents: std.ArrayList([]u8) = .empty,
+
+    fn deinit(self: *FileSet) void {
+        for (self.paths.items) |p| self.allocator.free(p);
+        for (self.contents.items) |c| wipeFree(self.allocator, c);
+        self.paths.deinit(self.allocator);
+        self.contents.deinit(self.allocator);
+    }
+
+    /// Takes over `data`, also when it fails.
+    fn add(self: *FileSet, path: []const u8, data: []u8) !void {
+        self.contents.append(self.allocator, data) catch |err| {
+            wipeFree(self.allocator, data);
+            return err;
+        };
+        const copy = try self.allocator.dupe(u8, path);
+        errdefer self.allocator.free(copy);
+        try self.paths.append(self.allocator, copy);
+    }
+
+    /// Write the files and read them back.
+    fn write(self: *const FileSet) !void {
+        var taken: usize = 0;
+        for (self.paths.items) |path| if (try nameTaken(self.allocator, path)) {
+            std.debug.print("Error: '{s}' exists already\n", .{path});
+            taken += 1;
+        };
+        if (taken > 0) {
+            std.debug.print("Nothing was written: an existing file is never replaced. Choose another place, or move it away yourself.\n", .{});
+            return error.FileExists;
+        }
+        var written: usize = 0;
+        errdefer for (self.paths.items[0..written]) |path| removeFile(self.allocator, path);
+        for (self.paths.items, self.contents.items) |path, data| {
+            createFile(self.allocator, path, data) catch |err| {
+                std.debug.print("Error writing '{s}': {t}. Nothing was kept.\n", .{ path, err });
+                return err;
+            };
+            written += 1;
+        }
+        for (self.paths.items, self.contents.items) |path, data| {
+            const back = readFileAlloc(self.allocator, path, data.len) catch |err| {
+                std.debug.print("Error reading '{s}' back: {t}. Nothing was kept.\n", .{ path, err });
+                return err;
+            };
+            defer wipeFree(self.allocator, back);
+            if (!mem.eql(u8, back, data)) {
+                std.debug.print("Error: '{s}' reads back different. Nothing was kept.\n", .{path});
+                return error.ReadBackFailed;
+            }
+        }
+    }
+};
+
+/// Write one result, as FileSet does.
+fn writeResult(allocator: Allocator, path: []const u8, data: []const u8) !void {
+    var set: FileSet = .{ .allocator = allocator };
+    defer set.deinit();
+    try set.add(path, try allocator.dupe(u8, data));
+    try set.write();
+}
+
+/// Refuse a result that cannot be stored before anything is done for it.
+fn requireFree(allocator: Allocator, path: []const u8) !void {
+    if (!try nameTaken(allocator, path)) return;
+    std.debug.print("Error: '{s}' exists already. An existing file is never replaced: choose another name with -o.\n", .{path});
+    return error.FileExists;
+}
+
+/// A native share file's bytes: as they are, or decoded when the file holds the
+/// hex digits `split --hex` writes. Never ambiguous: a share starts with its
+/// version byte, 1 or 2, which is no digit. The result is the caller's.
+fn shareBytes(allocator: Allocator, contents: []const u8) ![]u8 {
+    const text = mem.trim(u8, contents, " \t\r\n");
+    const hex = text.len >= 2 and text.len % 2 == 0 and for (text) |c| {
+        if (!std.ascii.isHex(c)) break false;
+    } else true;
+    if (!hex) return allocator.dupe(u8, contents);
+    const bytes = try allocator.alloc(u8, text.len / 2);
+    errdefer wipeFree(allocator, bytes);
+    _ = try std.fmt.hexToBytes(bytes, text);
+    return bytes;
 }
 
 fn printHelp() void {
@@ -798,6 +1152,8 @@ fn printHelp() void {
         \\  ticket info      Show full ticket details
         \\  ticket capacity  Check how many tickets an image can hold
         \\
+        \\Files are written for their owner only, and an existing file is never replaced.
+        \\
         \\OPTIONS:
         \\  -t, --threshold <k>   Minimum shares needed to recover (default: 3)
         \\  -n, --shares <n>      Total number of shares to create (default: 5)
@@ -805,14 +1161,19 @@ fn printHelp() void {
         \\  -o, --output <path>   Output file or directory
         \\  -s, --share <file>    Share file (can be repeated)
         \\  --image <png>         PNG image file (for steganography/tickets)
-        \\  -p, --password <pwd>  Password for encryption or ticket access
+        \\  --ask-password        Ask for the password on the terminal
+        \\  --password-file <f>   Read the password from a file ("-": standard input)
+        \\  -p, --password <pwd>  The password itself; other users of the computer can
+        \\                        see it there
+        \\  --add                 The image already holds data in other layers
         \\  -l, --layer <0-255>   Layer slot for multi-layer embedding
         \\  -e, --event <id>      Event identifier for tickets
         \\  -c, --count <n>       Number of tickets to create (max 256)
         \\  --tier <name>         Ticket tier (e.g., "VIP", "General")
         \\  --seat-prefix <str>   Seat prefix (e.g., "A-" for A-1, A-2, ...)
         \\  --pwd-length <n>      Generated password length (default: 8)
-        \\  --hex                 Output shares in hex format
+        \\  --hex                 Write shares as hex digits; combine and verify read
+        \\                        both forms
         \\  -v, --verbose         Verbose output
         \\  -h, --help            Show this help
         \\  -V, --version         Show version
@@ -821,6 +1182,8 @@ fn printHelp() void {
         \\  --slip39              Use SLIP-0039 mnemonic shares instead of the
         \\                        binary format. On combine this is detected
         \\                        automatically from the share files.
+        \\  --ask-passphrase      Ask for the passphrase on the terminal
+        \\  --passphrase-file <f> Read it from a file ("-": standard input)
         \\  --passphrase <str>    Passphrase encrypting the master secret
         \\                        (printable ASCII only). Must match on recovery;
         \\                        a wrong passphrase yields a different secret
@@ -844,20 +1207,20 @@ fn printHelp() void {
         \\  zsss combine -s shares/share-1.sss -s shares/share-3.sss -s shares/share-5.sss -o recovered.bin
         \\
         \\  # Hide a share inside a PNG image
-        \\  zsss stego embed --image vacation.png -i shares/share-1.sss -o photo1.png -p "secret"
+        \\  zsss stego embed --image vacation.png -i shares/share-1.sss -o photo1.png --ask-password
         \\
         \\  # Extract hidden share from PNG
-        \\  zsss stego extract --image photo1.png -o extracted.sss -p "secret"
+        \\  zsss stego extract --image photo1.png -o extracted.sss --ask-password
         \\
         \\  # SLIP-39: 3-of-5 mnemonic shares of a BIP-32 seed, with a passphrase
-        \\  zsss split --slip39 -t 3 -n 5 -i seed.bin -o ./shares/ --passphrase "TREZOR"
+        \\  zsss split --slip39 -t 3 -n 5 -i seed.bin -o ./shares/ --ask-passphrase
         \\
         \\  # SLIP-39: two of three groups, each with its own member threshold
         \\  zsss split --groups "1of1,3of5,2of3" --group-threshold 2 -i seed.bin -o ./shares/
         \\
         \\  # SLIP-39: recover (format detected from the files)
         \\  zsss combine -s shares/share-1.slip39 -s shares/share-3.slip39 \
-        \\    -s shares/share-5.slip39 -o seed.bin --passphrase "TREZOR"
+        \\    -s shares/share-5.slip39 -o seed.bin --ask-passphrase
         \\
         \\  # Create 100 event tickets (each person gets unique password)
         \\  zsss ticket create --image poster.png --event "CONCERT-2026" -c 100 -o concert_tickets
@@ -895,6 +1258,13 @@ fn printVersion() void {
     std.debug.print("zsss 0.1.0\n", .{});
 }
 
+fn makeDirectoryOrSay(allocator: Allocator, path: []const u8) !void {
+    makeDirectory(allocator, path) catch |err| {
+        std.debug.print("Error: cannot make the folder '{s}'\n", .{path});
+        return err;
+    };
+}
+
 fn doSplit(allocator: Allocator, config: *const Config) !void {
     const input_file = config.input_file orelse {
         std.debug.print("Error: input file required (-i)\n", .{});
@@ -917,7 +1287,7 @@ fn doSplit(allocator: Allocator, config: *const Config) !void {
     // encryption, digest share, f(255) as the secret), not a different
     // serialisation of it, so it branches before any splitting happens.
     if (config.slip39_mode) {
-        makeDirectory(allocator, output_dir) catch {};
+        try makeDirectoryOrSay(allocator, output_dir);
         return doSplitSlip39(allocator, config, secret, output_dir);
     }
 
@@ -930,7 +1300,10 @@ fn doSplit(allocator: Allocator, config: *const Config) !void {
     }
 
     // Split the secret
-    const shares = try SSS.split(allocator, secret, config.threshold, config.num_shares);
+    const shares = SSS.split(allocator, secret, config.threshold, config.num_shares) catch |err| {
+        std.debug.print("Error: cannot make {d} shares with a threshold of {d}: {t}\n", .{ config.num_shares, config.threshold, err });
+        return err;
+    };
     defer {
         for (shares) |*share| {
             share.deinit(allocator);
@@ -938,49 +1311,42 @@ fn doSplit(allocator: Allocator, config: *const Config) !void {
         allocator.free(shares);
     }
 
-    // Create output directory if needed
-    makeDirectory(allocator, output_dir) catch {};
+    // What is written must give the secret back, every share taken together.
+    {
+        const again = try SSS.combine(allocator, shares);
+        defer wipeFree(allocator, again);
+        if (!mem.eql(u8, again, secret)) return error.SecretVerificationFailed;
+    }
 
-    // Write each share to a file
+    try makeDirectoryOrSay(allocator, output_dir);
+
+    var files: FileSet = .{ .allocator = allocator };
+    defer files.deinit();
     for (shares) |*share| {
         var filename_buf: [256]u8 = undefined;
-
-        const serialized = try share.serialize(allocator);
-        defer {
-            crypto.secureZero(u8, serialized);
-            allocator.free(serialized);
-        }
-
         const filename = std.fmt.bufPrint(&filename_buf, "{s}/share-{d}.sss", .{
             output_dir,
             share.index,
         }) catch return error.NameTooLong;
 
+        const serialized = try share.serialize(allocator);
         if (config.hex_mode) {
-            // Write as hex
+            defer wipeFree(allocator, serialized);
             const hex_buf = try allocator.alloc(u8, serialized.len * 2);
-            defer {
-                crypto.secureZero(u8, hex_buf);
-                allocator.free(hex_buf);
-            }
             const hex_chars = "0123456789abcdef";
             for (serialized, 0..) |byte, idx| {
                 hex_buf[idx * 2] = hex_chars[byte >> 4];
                 hex_buf[idx * 2 + 1] = hex_chars[byte & 0xF];
             }
-            writeFileAlloc(allocator, filename, hex_buf) catch |err| {
-                std.debug.print("Error writing share: {}\n", .{err});
-                return err;
-            };
+            try files.add(filename, hex_buf);
         } else {
-            writeFileAlloc(allocator, filename, serialized) catch |err| {
-                std.debug.print("Error writing share: {}\n", .{err});
-                return err;
-            };
+            try files.add(filename, serialized);
         }
-
-        if (config.verbose) {
-            std.debug.print("  Created: {s} ({d} bytes)\n", .{ filename, serialized.len });
+    }
+    try files.write();
+    if (config.verbose) {
+        for (files.paths.items, files.contents.items) |path, data| {
+            std.debug.print("  Created: {s} ({d} bytes)\n", .{ path, data.len });
         }
     }
 
@@ -1008,6 +1374,27 @@ fn parseGroupSpecs(allocator: Allocator, spec: []const u8) ![]slip39.GroupSpec {
 
     if (groups.items.len == 0) return error.InvalidGroupSpec;
     return groups.toOwnedSlice(allocator);
+}
+
+/// Prove that new shares, written as words and read again, give the secret back:
+/// a threshold of members from each of a threshold of groups.
+fn checkSlip39(allocator: Allocator, shares: []const slip39.Share, passphrase: []const u8, secret: []const u8) !void {
+    var words: std.ArrayList([]u8) = .empty;
+    defer {
+        for (words.items) |w| wipeFree(allocator, w);
+        words.deinit(allocator);
+    }
+    for (shares) |share| {
+        if (share.group_index >= share.group_threshold or share.member_index >= share.member_threshold) continue;
+        const text = try share.toMnemonic(allocator);
+        words.append(allocator, text) catch |err| {
+            wipeFree(allocator, text);
+            return err;
+        };
+    }
+    const again = try slip39.combineMnemonics(allocator, @ptrCast(words.items), passphrase);
+    defer wipeFree(allocator, again);
+    if (!mem.eql(u8, again, secret)) return error.SecretVerificationFailed;
 }
 
 /// Split a master secret into SLIP-39 mnemonic shares.
@@ -1060,6 +1447,10 @@ fn doSplitSlip39(allocator: Allocator, config: *const Config, secret: []const u8
     };
     defer slip39.freeShares(allocator, shares);
 
+    try checkSlip39(allocator, shares, passphrase, secret);
+
+    var files: FileSet = .{ .allocator = allocator };
+    defer files.deinit();
     for (shares) |share| {
         var filename_buf: [256]u8 = undefined;
         const filename = if (groups.len == 1)
@@ -1074,21 +1465,11 @@ fn doSplitSlip39(allocator: Allocator, config: *const Config, secret: []const u8
                 @as(usize, share.member_index) + 1,
             }) catch return error.NameTooLong;
 
-        const mnemonic = try share.toMnemonic(allocator);
-        defer {
-            // The mnemonic *is* the share; do not leave a copy on the heap.
-            std.crypto.secureZero(u8, mnemonic);
-            allocator.free(mnemonic);
-        }
-
-        writeFileAlloc(allocator, filename, mnemonic) catch |err| {
-            std.debug.print("Error writing share: {}\n", .{err});
-            return err;
-        };
-
-        if (config.verbose) {
-            std.debug.print("  Created: {s}\n", .{filename});
-        }
+        try files.add(filename, try share.toMnemonic(allocator));
+    }
+    try files.write();
+    if (config.verbose) {
+        for (files.paths.items) |path| std.debug.print("  Created: {s}\n", .{path});
     }
 
     std.debug.print("Successfully created {d} SLIP-39 shares in {s}/\n", .{ shares.len, output_dir });
@@ -1113,6 +1494,7 @@ fn doCombine(allocator: Allocator, config: *Config) !void {
     }
 
     const output_file = config.output_path orelse "recovered.bin";
+    try requireFree(allocator, output_file);
 
     // Load the raw file contents once: which scheme they belong to is decided
     // from the contents, so binary share files keep working untouched while
@@ -1131,11 +1513,23 @@ fn doCombine(allocator: Allocator, config: *Config) !void {
             std.debug.print("Error reading share file '{s}': {}\n", .{ share_path, err });
             return err;
         };
-        try contents.append(allocator, data);
+        contents.append(allocator, data) catch |err| {
+            wipeFree(allocator, data);
+            return err;
+        };
     }
 
     if (config.slip39_mode or allAreSlip39Mnemonics(allocator, contents.items)) {
         return doCombineSlip39(allocator, config, contents.items, output_file);
+    }
+
+    // A passphrase means the person expects shares that need one.
+    if (config.passphrase != null) return usage("these shares are in the binary format, which has no passphrase", .{});
+
+    for (contents.items) |*data| {
+        const bytes = try shareBytes(allocator, data.*);
+        wipeFree(allocator, data.*);
+        data.* = bytes;
     }
 
     // Load shares
@@ -1195,10 +1589,7 @@ fn doCombine(allocator: Allocator, config: *Config) !void {
     }
 
     // Write recovered secret
-    writeFileAlloc(allocator, output_file, secret) catch |err| {
-        std.debug.print("Error creating output file: {}\n", .{err});
-        return err;
-    };
+    try writeResult(allocator, output_file, secret);
 
     std.debug.print("Successfully recovered {d} byte secret to {s}\n", .{ secret.len, output_file });
 }
@@ -1273,10 +1664,7 @@ fn doCombineSlip39(allocator: Allocator, config: *const Config, contents: []cons
         allocator.free(secret);
     }
 
-    writeFileAlloc(allocator, output_file, secret) catch |err| {
-        std.debug.print("Error creating output file: {}\n", .{err});
-        return err;
-    };
+    try writeResult(allocator, output_file, secret);
 
     std.debug.print("Successfully recovered {d} byte master secret to {s}\n", .{ secret.len, output_file });
     // There is no way to verify the passphrase (spec: "Passphrase
@@ -1338,7 +1726,9 @@ fn doVerify(allocator: Allocator, config: *Config) !void {
             continue;
         } else |_| {}
 
-        const share = Share.deserialize(allocator, data) catch |err| {
+        const bytes = try shareBytes(allocator, data);
+        defer wipeFree(allocator, bytes);
+        const share = Share.deserialize(allocator, bytes) catch |err| {
             if (err == error.LegacyShareFormat) {
                 printLegacyShare(share_path);
             } else {
@@ -1366,6 +1756,24 @@ fn doVerify(allocator: Allocator, config: *Config) !void {
     }
 }
 
+/// Refuse to hide data where it would destroy what an image already holds. Data
+/// under another password cannot be seen, only that zsss wrote the image.
+fn checkCarrier(allocator: Allocator, png_data: []const u8, config: *const Config) !void {
+    if (stego.extractFromPngWithLayer(allocator, png_data, config.password, config.layer_slot)) |found| {
+        wipeFree(allocator, found);
+        std.debug.print("Error: the image already holds data in this place, under this password. Use another image.\n", .{});
+        return error.LayerOccupied;
+    } else |_| {}
+    if (!stego.writtenByZsss(png_data)) return;
+    if (config.layer_slot == null) {
+        std.debug.print("Error: zsss has already hidden something in this image, and this would destroy it. Use the original image, or another one.\n", .{});
+        return error.LayerOccupied;
+    }
+    if (config.add_layer) return;
+    std.debug.print("Error: zsss has already hidden something in this image. If all of it was given its own --layer, and none of them is {d}, say --add.\n", .{config.layer_slot.?});
+    return error.LayerOccupied;
+}
+
 fn doStegoEmbed(allocator: Allocator, config: *const Config) !void {
     const input_file = config.input_file orelse {
         std.debug.print("Error: input file required (-i) - the data to embed\n", .{});
@@ -1378,13 +1786,14 @@ fn doStegoEmbed(allocator: Allocator, config: *const Config) !void {
     };
 
     const output_file = config.output_path orelse "stego_output.png";
+    try requireFree(allocator, output_file);
 
     // Read the data to embed
     const secret_data = readFileAlloc(allocator, input_file, 10 * 1024 * 1024) catch |err| {
         std.debug.print("Error reading input file: {}\n", .{err});
         return err;
     };
-    defer allocator.free(secret_data);
+    defer wipeFree(allocator, secret_data);
 
     // Read the carrier image
     const png_data = readFileAlloc(allocator, image_file, 100 * 1024 * 1024) catch |err| {
@@ -1402,6 +1811,8 @@ fn doStegoEmbed(allocator: Allocator, config: *const Config) !void {
             std.debug.print("  Using layer slot: {d}\n", .{slot});
         }
     }
+
+    try checkCarrier(allocator, png_data, config);
 
     // Embed data (with layer support)
     const output_png = stego.embedInPngWithLayer(
@@ -1421,11 +1832,13 @@ fn doStegoEmbed(allocator: Allocator, config: *const Config) !void {
     };
     defer allocator.free(output_png);
 
-    // Write output
-    writeFileAlloc(allocator, output_file, output_png) catch |err| {
-        std.debug.print("Error writing output file: {}\n", .{err});
-        return err;
-    };
+    // What was hidden must come out again.
+    {
+        const again = try stego.extractFromPngWithLayer(allocator, output_png, config.password, config.layer_slot);
+        defer wipeFree(allocator, again);
+        if (!mem.eql(u8, again, secret_data)) return error.ReadBackFailed;
+    }
+    try writeResult(allocator, output_file, output_png);
 
     std.debug.print("Successfully embedded {d} bytes into {s}\n", .{ secret_data.len, output_file });
     if (config.password != null) {
@@ -1443,6 +1856,7 @@ fn doStegoExtract(allocator: Allocator, config: *const Config) !void {
     };
 
     const output_file = config.output_path orelse "extracted_data.bin";
+    try requireFree(allocator, output_file);
 
     // Read the stego image
     const png_data = readFileAlloc(allocator, image_file, 100 * 1024 * 1024) catch |err| {
@@ -1480,7 +1894,7 @@ fn doStegoExtract(allocator: Allocator, config: *const Config) !void {
                 std.debug.print("Error: Decryption failed - wrong password?\n", .{});
             },
             stego.StegoError.InvalidPassword => {
-                std.debug.print("Error: Data is encrypted but no password provided (-p)\n", .{});
+                std.debug.print("Error: Data is encrypted but no password was given (--ask-password, --password-file or -p)\n", .{});
             },
             stego.StegoError.UnsupportedPng => {
                 std.debug.print("Error: Unsupported PNG (needs 8-bit samples, no interlace)\n", .{});
@@ -1497,13 +1911,9 @@ fn doStegoExtract(allocator: Allocator, config: *const Config) !void {
         }
         return err;
     };
-    defer allocator.free(extracted);
+    defer wipeFree(allocator, extracted);
 
-    // Write output
-    writeFileAlloc(allocator, output_file, extracted) catch |err| {
-        std.debug.print("Error writing output file: {}\n", .{err});
-        return err;
-    };
+    try writeResult(allocator, output_file, extracted);
 
     std.debug.print("Successfully extracted {d} bytes to {s}\n", .{ extracted.len, output_file });
 }
@@ -1531,6 +1941,11 @@ fn doTicketCreate(allocator: Allocator, config: *Config) !void {
         return err;
     };
     defer allocator.free(png_data);
+    // Every layer gets a new ticket, over whatever is there.
+    if (stego.writtenByZsss(png_data)) {
+        std.debug.print("Error: zsss has already hidden something in this image, and this would destroy it. Use the original image, or another one.\n", .{});
+        return error.LayerOccupied;
+    }
 
     // Check capacity
     const capacity = ticket.calculateCapacity(png_data) catch {
@@ -1636,23 +2051,16 @@ fn doTicketCreate(allocator: Allocator, config: *Config) !void {
 
     std.debug.print("Successfully embedded {d} tickets\n", .{result.tickets_embedded});
 
-    // Write output image
     var image_output_buf: [256]u8 = undefined;
-    const image_output = std.fmt.bufPrint(&image_output_buf, "{s}.png", .{output_path}) catch output_path;
-
-    writeFileAlloc(allocator, image_output, result.image_data) catch |err| {
-        std.debug.print("Error writing output image: {}\n", .{err});
-        return err;
-    };
-
-    // Write passwords file
+    const image_output = std.fmt.bufPrint(&image_output_buf, "{s}.png", .{output_path}) catch return error.NameTooLong;
     var pwd_output_buf: [256]u8 = undefined;
-    const pwd_output = std.fmt.bufPrint(&pwd_output_buf, "{s}_passwords.txt", .{output_path}) catch "passwords.txt";
+    const pwd_output = std.fmt.bufPrint(&pwd_output_buf, "{s}_passwords.txt", .{output_path}) catch return error.NameTooLong;
 
-    writeFileAlloc(allocator, pwd_output, password_output.items) catch |err| {
-        std.debug.print("Error writing passwords file: {}\n", .{err});
-        return err;
-    };
+    var files: FileSet = .{ .allocator = allocator };
+    defer files.deinit();
+    try files.add(image_output, try allocator.dupe(u8, result.image_data));
+    try files.add(pwd_output, try allocator.dupe(u8, password_output.items));
+    try files.write();
 
     std.debug.print("\nOutput files:\n", .{});
     std.debug.print("  Image: {s}\n", .{image_output});
@@ -1804,11 +2212,11 @@ pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
 
     var config = parseArgs(allocator, init) catch |err| {
-        std.debug.print("Error parsing arguments: {}\n", .{err});
-        printHelp();
+        if (err != error.Usage) std.debug.print("Error parsing arguments: {t}\n", .{err});
         std.process.exit(1);
     };
     defer config.deinit();
+    getSecrets(&config) catch std.process.exit(1);
 
     switch (config.command) {
         .split => doSplit(allocator, &config) catch {
@@ -2341,9 +2749,9 @@ fn tmpPath(allocator: Allocator, tmp: *const std.testing.TmpDir, name: []const u
 
 // The CLI's file helpers on every OS it builds for (POSIX open/read/write; the
 // Win32 file API in win_file.zig): what is written reads back byte for byte, an
-// existing file is truncated, a directory is made once and making it again is not
-// an error, and a missing input is FileNotFound.
-test "CLI file I/O round-trips, truncates, and makes directories" {
+// existing file stays as it is, a directory is made once and making it again is
+// not an error, and a missing input is FileNotFound.
+test "CLI file I/O round-trips, never replaces a file, and makes directories" {
     if (builtin.os.tag == .wasi) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -2356,11 +2764,13 @@ test "CLI file I/O round-trips, truncates, and makes directories" {
 
     const file = try tmpPath(allocator, &tmp, "shares/share-1.txt");
     defer allocator.free(file);
-    try writeFileAlloc(allocator, file, "a long first payload\x00\xff");
-    try writeFileAlloc(allocator, file, "short");
+    try std.testing.expect(!try nameTaken(allocator, file));
+    try createFile(allocator, file, "the first payload\x00\xff");
+    try std.testing.expect(try nameTaken(allocator, file));
+    try std.testing.expectError(error.FileExists, createFile(allocator, file, "short"));
     const back = try readFileAlloc(allocator, file, 1024);
     defer allocator.free(back);
-    try std.testing.expectEqualStrings("short", back);
+    try std.testing.expectEqualStrings("the first payload\x00\xff", back);
 
     try std.testing.expectError(error.FileTooBig, readFileAlloc(allocator, file, 4));
     const missing = try tmpPath(allocator, &tmp, "no-such-file");
@@ -2398,14 +2808,14 @@ test "CLI file I/O refuses a planted symlink at the input and the output path" {
 
     const victim = try tmpPath(allocator, &tmp, "victim.txt");
     defer allocator.free(victim);
-    try writeFileAlloc(allocator, victim, "original");
+    try createFile(allocator, victim, "original");
     const link = try tmpPath(allocator, &tmp, "share-1.txt");
     defer allocator.free(link);
     // A relative target resolves against the link's directory.
     if (!try makeTestSymlink(allocator, "victim.txt", link)) return error.SkipZigTest;
 
     try std.testing.expectError(error.FileNotFound, readFileAlloc(allocator, link, 1024));
-    try std.testing.expectError(error.CreateFileFailed, writeFileAlloc(allocator, link, "secret share"));
+    try std.testing.expectError(error.FileExists, createFile(allocator, link, "secret share"));
     const after = try readFileAlloc(allocator, victim, 1024);
     defer allocator.free(after);
     try std.testing.expectEqualStrings("original", after);
@@ -2424,4 +2834,236 @@ test "Share.deserialize refuses a data length near 2^32 instead of wrapping the 
         std.mem.writeInt(u32, bytes[4 + SET_ID_LEN ..][0..4], len, .little);
         try std.testing.expectError(error.ShareTooShort, Share.deserialize(allocator, &bytes));
     }
+}
+
+/// Runs command lines in a folder of its own. "@name" stands for a path in it.
+const TestCli = struct {
+    tmp: std.testing.TmpDir,
+
+    fn init() TestCli {
+        return .{ .tmp = std.testing.tmpDir(.{}) };
+    }
+
+    fn deinit(self: *TestCli) void {
+        self.tmp.cleanup();
+    }
+
+    fn run(self: *TestCli, comptime line: []const []const u8) !void {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        var args: [line.len][]const u8 = undefined;
+        for (line, &args) |word, *arg| arg.* = if (word[0] == '@') try tmpPath(arena.allocator(), &self.tmp, word[1..]) else word;
+
+        const allocator = std.testing.allocator;
+        var config = try parse(allocator, &args);
+        defer config.deinit();
+        try getSecrets(&config);
+        switch (config.command) {
+            .split => try doSplit(allocator, &config),
+            .combine => try doCombine(allocator, &config),
+            .verify => try doVerify(allocator, &config),
+            .stego_embed => try doStegoEmbed(allocator, &config),
+            .stego_extract => try doStegoExtract(allocator, &config),
+            .ticket_create => try doTicketCreate(allocator, &config),
+            else => unreachable,
+        }
+    }
+
+    fn put(self: *TestCli, name: []const u8, data: []const u8) !void {
+        const path = try tmpPath(std.testing.allocator, &self.tmp, name);
+        defer std.testing.allocator.free(path);
+        try createFile(std.testing.allocator, path, data);
+    }
+
+    fn expect(self: *TestCli, name: []const u8, data: []const u8) !void {
+        const path = try tmpPath(std.testing.allocator, &self.tmp, name);
+        defer std.testing.allocator.free(path);
+        const found = try readFileAlloc(std.testing.allocator, path, 1 << 24);
+        defer std.testing.allocator.free(found);
+        try std.testing.expectEqualStrings(data, found);
+    }
+
+    fn exists(self: *TestCli, name: []const u8) !bool {
+        const path = try tmpPath(std.testing.allocator, &self.tmp, name);
+        defer std.testing.allocator.free(path);
+        return nameTaken(std.testing.allocator, path);
+    }
+
+    fn putPicture(self: *TestCli, name: []const u8, size: u32) !void {
+        const allocator = std.testing.allocator;
+        const pixels = try allocator.alloc(u8, size * size * 3);
+        defer allocator.free(pixels);
+        for (pixels, 0..) |*p, i| p.* = @truncate(i *% 7);
+        var image: stego.PngImage = .{ .width = size, .height = size, .bit_depth = 8, .color_type = 2, .pixels = pixels, .allocator = allocator };
+        const png = try stego.encodePng(allocator, &image);
+        defer allocator.free(png);
+        // A text chunk after the header, as a picture from another program has.
+        const text = "\x00\x00\x00\x03tEXta\x00b";
+        const crc = std.hash.Crc32.hash(text[4..]);
+        const whole = try mem.concat(allocator, u8, &.{ png[0..33], text, &mem.toBytes(mem.nativeToBig(u32, crc)), png[33..] });
+        defer allocator.free(whole);
+        try self.put(name, whole);
+    }
+};
+
+test "a split never replaces share files, and keeps all or none of its own" {
+    if (builtin.os.tag == .wasi) return error.SkipZigTest;
+    var cli: TestCli = .init();
+    defer cli.deinit();
+    try cli.put("a", "first secret 16+");
+    try cli.put("b", "second secret 16");
+    try cli.run(&.{ "split", "-t", "2", "-n", "3", "-i", "@a", "-o", "@shares" });
+    try std.testing.expectError(error.FileExists, cli.run(&.{ "split", "-t", "2", "-n", "5", "-i", "@b", "-o", "@shares" }));
+    try std.testing.expect(!try cli.exists("shares/share-4.sss"));
+    try cli.run(&.{ "combine", "@shares/share-1.sss", "@shares/share-3.sss", "-o", "@back" });
+    try cli.expect("back", "first secret 16+");
+    // The result of combine is not replaced either.
+    try std.testing.expectError(error.FileExists, cli.run(&.{ "combine", "@shares/share-1.sss", "@shares/share-3.sss", "-o", "@back" }));
+
+    try cli.run(&.{ "split", "--slip39", "-t", "2", "-n", "3", "-i", "@a", "-o", "@words" });
+    try std.testing.expectError(error.FileExists, cli.run(&.{ "split", "--slip39", "-t", "2", "-n", "3", "-i", "@b", "-o", "@words" }));
+    try cli.run(&.{ "combine", "@words/share-1.slip39", "@words/share-2.slip39", "-o", "@back2" });
+    try cli.expect("back2", "first secret 16+");
+}
+
+test "a file set that cannot be finished leaves nothing behind" {
+    if (builtin.os.tag == .wasi) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var cli: TestCli = .init();
+    defer cli.deinit();
+    var set: FileSet = .{ .allocator = allocator };
+    defer set.deinit();
+    for ([_][]const u8{ "one", "no-such-folder/two" }) |name| {
+        const path = try tmpPath(allocator, &cli.tmp, name);
+        defer allocator.free(path);
+        try set.add(path, try allocator.dupe(u8, "data"));
+    }
+    try std.testing.expectError(error.CreateFileFailed, set.write());
+    try std.testing.expect(!try cli.exists("one"));
+}
+
+test "a file that cannot be read to its end is an error, not a short file" {
+    // A folder opens for reading on POSIX, and reading it fails.
+    if (builtin.os.tag == .wasi or builtin.os.tag == .windows) return error.SkipZigTest;
+    try std.testing.expectError(error.ReadFailed, readFileAlloc(std.testing.allocator, ".", 1024));
+}
+
+test "options a command does not understand or use are refused" {
+    const allocator = std.testing.allocator;
+    const refused = [_][]const []const u8{
+        &.{ "split", "--slip39", "-i", "x", "-p", "secret" },
+        &.{ "split", "-i", "x", "--passphrase", "secret" },
+        &.{ "split", "-i", "x", "--ask-passphrase" },
+        &.{ "split", "--slip39", "--hex", "-i", "x" },
+        &.{ "split", "--groups", "2of3", "-t", "2", "-i", "x" },
+        &.{ "split", "--treshold", "2", "-i", "x" },
+        &.{ "split", "-t", "two", "-i", "x" },
+        &.{ "split", "-t", "256", "-i", "x" },
+        &.{ "split", "-t", "2", "-t", "3", "-i", "x" },
+        &.{ "split", "-i", "x", "-t" },
+        &.{ "split", "-i", "x", "extra" },
+        &.{ "combine", "x", "y", "-p", "secret" },
+        &.{ "verify", "x", "--passphrase", "secret" },
+        &.{ "stego", "embed", "--image", "x", "-i", "y", "--pasword", "secret" },
+        &.{ "stego", "embed", "--image", "x", "-i", "y", "-p", "a", "--ask-password" },
+        &.{ "stego", "embed", "--ask-password", "--password-file", "x" },
+        &.{ "stego", "extract", "--image", "x", "--layer", "300" },
+        &.{ "stego", "extract", "--image", "x", "--add" },
+        &.{ "ticket", "verify", "--image", "x", "--layer", "3" },
+        &.{ "ticket", "sell" },
+        &.{"spilt"},
+        &.{"--slpi39"},
+    };
+    for (refused) |line| {
+        if (parse(allocator, line)) |config| {
+            var c = config;
+            c.deinit();
+            std.debug.print("accepted: {s}\n", .{line[line.len - 1]});
+            return error.TestUnexpectedResult;
+        } else |err| try std.testing.expectEqual(error.Usage, err);
+    }
+    // An option may come before the command.
+    var config = try parse(allocator, &.{ "--slip39", "split", "--passphrase", "p", "-t", "2", "-n", "3", "-i", "x", "-v" });
+    defer config.deinit();
+    try std.testing.expect(config.slip39_mode and config.threshold == 2);
+    try std.testing.expectEqualStrings("p", config.passphrase.?);
+}
+
+test "shares and recovered secrets are for their owner only" {
+    if (builtin.os.tag == .wasi or builtin.os.tag == .windows) return error.SkipZigTest;
+    var cli: TestCli = .init();
+    defer cli.deinit();
+    try cli.put("a", "sixteen bytes ok");
+    try cli.run(&.{ "split", "-t", "2", "-n", "2", "-i", "@a", "-o", "@shares" });
+    try cli.run(&.{ "combine", "@shares/share-1.sss", "@shares/share-2.sss", "-o", "@back" });
+    const io = std.testing.io;
+    for ([_]struct { []const u8, u32 }{ .{ "shares/share-1.sss", 0o600 }, .{ "back", 0o600 }, .{ "shares", 0o700 } }) |entry| {
+        const stat = try cli.tmp.dir.statFile(io, entry[0], .{});
+        try std.testing.expectEqual(entry[1], @as(u32, @intCast(stat.permissions.toMode() & 0o777)));
+    }
+}
+
+test "hex shares are read back by combine and verify" {
+    if (builtin.os.tag == .wasi) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var cli: TestCli = .init();
+    defer cli.deinit();
+    try cli.put("a", "sixteen bytes ok");
+    try cli.run(&.{ "split", "--hex", "-t", "2", "-n", "3", "-i", "@a", "-o", "@shares" });
+    try cli.run(&.{ "verify", "@shares/share-2.sss" });
+    try cli.run(&.{ "combine", "@shares/share-1.sss", "@shares/share-3.sss", "-o", "@back" });
+    try cli.expect("back", "sixteen bytes ok");
+
+    for ([_][2][]const u8{
+        .{ "0102ff", "\x01\x02\xff" },
+        .{ " 0102FF\r\n", "\x01\x02\xff" },
+        .{ "\x02\x03 binary\n", "\x02\x03 binary\n" },
+        .{ "abc", "abc" },
+        .{ "", "" },
+    }) |case| {
+        const bytes = try shareBytes(allocator, case[0]);
+        defer allocator.free(bytes);
+        try std.testing.expectEqualStrings(case[1], bytes);
+    }
+}
+
+test "a password can come from a file" {
+    if (builtin.os.tag == .wasi) return error.SkipZigTest;
+    var cli: TestCli = .init();
+    defer cli.deinit();
+    try cli.put("a", "sixteen bytes ok");
+    try cli.put("pw", "correct horse\r\n");
+    try cli.put("empty", "\n");
+    try std.testing.expectError(error.Usage, cli.run(&.{ "split", "--slip39", "--passphrase-file", "@empty", "-i", "@a", "-o", "@words" }));
+    try std.testing.expect(!try cli.exists("words"));
+    try cli.run(&.{ "split", "--slip39", "--passphrase-file", "@pw", "-t", "2", "-n", "2", "-i", "@a", "-o", "@words" });
+    try cli.run(&.{ "combine", "@words/share-1.slip39", "@words/share-2.slip39", "--passphrase", "correct horse", "-o", "@back" });
+    try cli.expect("back", "sixteen bytes ok");
+}
+
+test "hiding data never destroys what an image holds" {
+    if (builtin.os.tag == .wasi) return error.SkipZigTest;
+    var cli: TestCli = .init();
+    defer cli.deinit();
+    try cli.putPicture("photo.png", 1100);
+    try cli.put("a", "first");
+    try cli.put("b", "second");
+
+    // The whole image, twice: under the same password, another one, and none.
+    try cli.run(&.{ "stego", "embed", "--image", "@photo.png", "-i", "@a", "-p", "pa", "-o", "@one.png" });
+    try std.testing.expectError(error.LayerOccupied, cli.run(&.{ "stego", "embed", "--image", "@one.png", "-i", "@b", "-p", "pa", "-o", "@x" }));
+    try std.testing.expectError(error.LayerOccupied, cli.run(&.{ "stego", "embed", "--image", "@one.png", "-i", "@b", "-p", "pb", "-o", "@x" }));
+    try std.testing.expectError(error.LayerOccupied, cli.run(&.{ "stego", "embed", "--image", "@one.png", "-i", "@b", "-o", "@x" }));
+    try std.testing.expectError(error.LayerOccupied, cli.run(&.{ "stego", "embed", "--image", "@one.png", "-i", "@b", "-p", "pb", "-l", "3", "-o", "@x" }));
+    try std.testing.expectError(error.LayerOccupied, cli.run(&.{ "ticket", "create", "--image", "@one.png", "-e", "E", "-c", "1", "-o", "@x" }));
+    try std.testing.expect(!try cli.exists("x"));
+
+    // Layers, which go side by side for someone who says so.
+    try cli.run(&.{ "stego", "embed", "--image", "@photo.png", "-i", "@a", "-p", "pa", "-l", "0", "-o", "@l0.png" });
+    try std.testing.expectError(error.LayerOccupied, cli.run(&.{ "stego", "embed", "--image", "@l0.png", "-i", "@b", "-p", "pa", "-l", "0", "--add", "-o", "@x" }));
+    try cli.run(&.{ "stego", "embed", "--image", "@l0.png", "-i", "@b", "-p", "pb", "-l", "1", "--add", "-o", "@l1.png" });
+    try cli.run(&.{ "stego", "extract", "--image", "@l1.png", "-p", "pa", "-l", "0", "-o", "@a2" });
+    try cli.run(&.{ "stego", "extract", "--image", "@l1.png", "-p", "pb", "-l", "1", "-o", "@b2" });
+    try cli.expect("a2", "first");
+    try cli.expect("b2", "second");
 }

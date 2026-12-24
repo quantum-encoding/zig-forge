@@ -20,12 +20,19 @@ const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const FILE_SHARE_READ: u32 = 0x0000_0001;
 const OPEN_EXISTING: u32 = 3;
-const OPEN_ALWAYS: u32 = 4;
+const CREATE_NEW: u32 = 1;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const ERROR_ALREADY_EXISTS: u32 = 183;
+const ERROR_FILE_EXISTS: u32 = 80;
+const ERROR_FILE_NOT_FOUND: u32 = 2;
+const ERROR_PATH_NOT_FOUND: u32 = 3;
+const ERROR_HANDLE_EOF: u32 = 38;
+const ERROR_BROKEN_PIPE: u32 = 109;
+const INVALID_FILE_ATTRIBUTES: u32 = 0xFFFF_FFFF;
+const STD_INPUT_HANDLE: u32 = 0xFFFF_FFF6;
 
 const FILETIME = extern struct { low: u32, high: u32 };
 
@@ -54,7 +61,10 @@ extern "kernel32" fn CreateFileW(
 extern "kernel32" fn CloseHandle(h: HANDLE) callconv(.winapi) i32;
 extern "kernel32" fn ReadFile(h: HANDLE, buf: [*]u8, len: u32, read: *u32, overlapped: ?*anyopaque) callconv(.winapi) i32;
 extern "kernel32" fn WriteFile(h: HANDLE, buf: [*]const u8, len: u32, written: *u32, overlapped: ?*anyopaque) callconv(.winapi) i32;
-extern "kernel32" fn SetEndOfFile(h: HANDLE) callconv(.winapi) i32;
+extern "kernel32" fn FlushFileBuffers(h: HANDLE) callconv(.winapi) i32;
+extern "kernel32" fn GetFileAttributesW(name: [*:0]const u16) callconv(.winapi) u32;
+extern "kernel32" fn DeleteFileW(name: [*:0]const u16) callconv(.winapi) i32;
+extern "kernel32" fn GetStdHandle(which: u32) callconv(.winapi) ?HANDLE;
 extern "kernel32" fn GetFileInformationByHandle(h: HANDLE, info: *BY_HANDLE_FILE_INFORMATION) callconv(.winapi) i32;
 extern "kernel32" fn CreateDirectoryW(name: [*:0]const u16, security: ?*anyopaque) callconv(.winapi) i32;
 extern "kernel32" fn GetLastError() callconv(.winapi) u32;
@@ -83,43 +93,79 @@ fn openPlainFile(allocator: Allocator, path: []const u8, access: u32, share: u32
     return h;
 }
 
-/// `readFileAlloc` for Windows: the same errors as the POSIX branch.
-pub fn readFileAlloc(allocator: Allocator, path: []const u8, max_size: usize) ![]u8 {
-    const h = (try openPlainFile(allocator, path, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING)) orelse
-        return error.FileNotFound;
-    defer _ = CloseHandle(h);
+/// An input file, or standard input for "-", with the errors of the POSIX branch.
+pub const Reader = struct {
+    handle: HANDLE,
+    owned: bool,
 
-    var data: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer data.deinit(allocator);
-
-    var read_buf: [65536]u8 = undefined;
-    while (true) {
-        var n: u32 = 0;
-        if (ReadFile(h, &read_buf, read_buf.len, &n, null) == 0 or n == 0) break;
-        if (data.items.len + n > max_size) return error.FileTooBig;
-        try data.appendSlice(allocator, read_buf[0..n]);
+    pub fn open(allocator: Allocator, path: []const u8) !Reader {
+        if (std.mem.eql(u8, path, "-"))
+            return .{ .handle = GetStdHandle(STD_INPUT_HANDLE) orelse return error.FileNotFound, .owned = false };
+        const h = (try openPlainFile(allocator, path, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING)) orelse
+            return error.FileNotFound;
+        return .{ .handle = h, .owned = true };
     }
-    return data.toOwnedSlice(allocator);
+
+    pub fn close(self: *Reader) void {
+        if (self.owned) _ = CloseHandle(self.handle);
+    }
+
+    /// 0 only at the end of the file.
+    pub fn read(self: *Reader, buffer: []u8) error{ReadFailed}!usize {
+        var n: u32 = 0;
+        if (ReadFile(self.handle, buffer.ptr, @intCast(@min(buffer.len, 1 << 30)), &n, null) != 0) return n;
+        return switch (GetLastError()) {
+            ERROR_HANDLE_EOF, ERROR_BROKEN_PIPE => 0,
+            else => error.ReadFailed,
+        };
+    }
+};
+
+fn widePath(allocator: Allocator, path: []const u8) ![:0]u16 {
+    return std.unicode.utf8ToUtf16LeAllocZ(allocator, path) catch |err| switch (err) {
+        error.InvalidUtf8 => error.CreateFileFailed,
+        error.OutOfMemory => error.OutOfMemory,
+    };
 }
 
-/// `writeFileAlloc` for Windows: creates or truncates `path`, refusing a reparse
-/// point there, with the same errors as the POSIX branch.
-pub fn writeFile(allocator: Allocator, path: []const u8, data: []const u8) !void {
-    const h = (try openPlainFile(allocator, path, GENERIC_WRITE, 0, OPEN_ALWAYS)) orelse
-        return error.CreateFileFailed;
+/// `createFile` for Windows. Who may read it follows from the folder, which in a
+/// person's profile is that person.
+pub fn createFile(allocator: Allocator, path: []const u8, data: []const u8) !void {
+    const wide = try widePath(allocator, path);
+    defer allocator.free(wide);
+    const raw = CreateFileW(wide.ptr, GENERIC_WRITE, 0, null, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, null);
+    if (raw == INVALID_HANDLE_VALUE) return switch (GetLastError()) {
+        ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS => error.FileExists,
+        else => error.CreateFileFailed,
+    };
+    const h: HANDLE = @ptrFromInt(raw);
+    errdefer _ = DeleteFileW(wide.ptr);
     defer _ = CloseHandle(h);
-
-    // OPEN_ALWAYS keeps an existing file's bytes; the handle is at offset 0, so this
-    // truncates it the way O_TRUNC does.
-    if (SetEndOfFile(h) == 0) return error.WriteFailed;
 
     var written: usize = 0;
     while (written < data.len) {
-        const chunk: u32 = @intCast(@min(data.len - written, std.math.maxInt(u32)));
+        const chunk: u32 = @intCast(@min(data.len - written, 1 << 30));
         var n: u32 = 0;
         if (WriteFile(h, data.ptr + written, chunk, &n, null) == 0 or n == 0) return error.WriteFailed;
         written += n;
     }
+    if (FlushFileBuffers(h) == 0) return error.WriteFailed;
+}
+
+pub fn nameTaken(allocator: Allocator, path: []const u8) !bool {
+    const wide = try widePath(allocator, path);
+    defer allocator.free(wide);
+    if (GetFileAttributesW(wide.ptr) != INVALID_FILE_ATTRIBUTES) return true;
+    return switch (GetLastError()) {
+        ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND => false,
+        else => true,
+    };
+}
+
+pub fn removeFile(allocator: Allocator, path: []const u8) void {
+    const wide = widePath(allocator, path) catch return;
+    defer allocator.free(wide);
+    _ = DeleteFileW(wide.ptr);
 }
 
 /// `makeDirectory` for Windows: an existing directory is not an error.
