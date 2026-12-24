@@ -172,5 +172,7 @@ The public API is the export set of `src/lib.zig`. In-tree consumers that break 
 | `programs/qai_chat` | `build.zig.zon` dependency |
 | `programs/quantum_curl` | `build.zig.zon` dependency (wrapper program) |
 | `programs/zig_ai` | `build.zig.zon` dependency |
+| `programs/zbrowse` | `build.zig.zon` dependency |
+| `zig_core_utils/zcurl` | builds `src/lib.zig` as a module; uses `requestStream`, `requestStreamFrom`, `multipart`, `setCaBundlePem`, `address_policy`, `last_outcome` and `client.read_buffer_size` |
 
 Update the consumers in the same change as any export-set change, or don't make it.
