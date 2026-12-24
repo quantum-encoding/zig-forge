@@ -1,6 +1,6 @@
 # zig-ai - Universal AI Command Line Tool
 
-A CLI for multiple AI providers from the terminal, built on the http_sentinel HTTP client (Zig 0.17 and 0.16).
+A CLI for multiple AI providers from the terminal, built on the http_sentinel HTTP client (the forge's patched Zig 0.17.0, see README.md).
 
 ## Supported Providers
 
@@ -534,7 +534,7 @@ MIT License - See LICENSE file
 ## Credits
 
 Built with:
-- Zig 0.17.0 (patched forge toolchain) or 0.16.0
+- Zig 0.17.0 with the forge's patches (`scripts/patch-zig-0.17.sh`)
 - HTTP Sentinel library
 - High-performance concurrent HTTP client
 

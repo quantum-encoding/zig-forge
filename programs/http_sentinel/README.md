@@ -1,6 +1,15 @@
 # http_sentinel
 
-http_sentinel is a pure-Zig HTTP/1.1 client library: it sends requests over TCP or TLS through `std.http.Client` and reads the responses (buffered, streamed to a writer, or as server-sent events), with no C and no libc, on Zig 0.17 with the forge's patches (`scripts/patch-zig-0.17.sh`): it refuses to compile with a standard library that does not check who may sign a certificate.
+http_sentinel is a pure-Zig HTTP/1.1 client library: it sends requests over TCP or TLS through `std.http.Client` and reads the responses (buffered, streamed to a writer, or as server-sent events), with no C and no libc, on Zig 0.17.0 with the forge's patches.
+
+**It needs our patched Zig 0.17.0 and does not compile with the official one.** The standard library of the official release does not check that whoever signed a server's certificate is a certificate authority ([ziglang/zig #35877](https://codeberg.org/ziglang/zig/issues/35877), [#37353](https://codeberg.org/ziglang/zig/issues/37353)), so an HTTPS connection made with it can be intercepted. To install ours, from the root of this repository:
+
+```sh
+scripts/patch-zig-0.17.sh                        # to ~/.local/zig-0.17.0-p2; your own Zig is left alone
+cd programs/http_sentinel && ~/.local/zig-0.17.0-p2/zig build
+```
+
+The script downloads the official 0.17.0, checks it against ziglang.org's checksum and applies the two patches beside it. It needs `curl`, `xz` and `patch`.
 
 On top of the client it has a retry policy, a client pool and a JSON Lines request engine, also promoted. The package also carries clients for AI-provider APIs and a CSV batch runner for them, which are **not** part of the promoted scope below.
 
