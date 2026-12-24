@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Run a bash command next to a small web server on this host, for the cases of zcurl.
 
-  web.py COMMAND      $U is http://127.0.0.1:PORT, $P the port, $Q a second server's URL
+  web.py COMMAND      $U is http://127.0.0.1:PORT, $P the port, $Q a second server's URL,
+                      $V the first one's on the IPv6 address ::1
 
 /a, /empty, /nul     a page, nothing, binary data
 /echo                what was asked: method, path, headers, body
+/form                the form that was sent, with its random boundary replaced
 /status/N            status N with a body
 /to/N?URL            status N with that Location
 /hops/N              N redirects, then /echo
@@ -15,7 +17,7 @@
 /slow                a second between two lines
 /drop, /junk         no answer at all; one that is not HTTP
 """
-import gzip, os, socketserver, subprocess, sys, threading, time, zlib
+import gzip, os, socket, socketserver, subprocess, sys, threading, time, zlib
 
 seen = {}
 PAGE = b"a page\nof two lines\n"
@@ -60,6 +62,9 @@ class Web(socketserver.StreamRequestHandler):
             text = "\n".join([f"{self.method} {path}"] + sorted(f"{k}: {v}" for k, v in head if k not in OWN)
                              + ["agent " + ("yes" if heads.get("user-agent") else "no")])
             self.answer(200, text.encode() + b"\n" + body + b"\n")
+        elif kind == "form":
+            kind, _, line = heads.get("content-type", "").partition("; boundary=")
+            self.answer(200, kind.encode() + b"\n" + (body.replace(line.encode(), b"LINE") if line else body))
         elif kind == "agent":
             self.answer(200, heads.get("user-agent", "none").encode() + b"\n")
         elif kind == "status":
@@ -113,12 +118,18 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
 
 
+class Server6(Server):
+    address_family = socket.AF_INET6
+
+
 if __name__ == "__main__":
     one, two = Server(("127.0.0.1", 0), Web), Server(("127.0.0.1", 0), Web)
-    for s in (one, two):
+    six = Server6(("::1", 0), Web)
+    for s in (one, two, six):
         threading.Thread(target=s.serve_forever, daemon=True).start()
     p, q = one.server_address[1], two.server_address[1]
-    env = dict(os.environ, U=f"http://127.0.0.1:{p}", P=str(p), Q=f"http://127.0.0.1:{q}")
+    env = dict(os.environ, U=f"http://127.0.0.1:{p}", P=str(p), Q=f"http://127.0.0.1:{q}",
+               V=f"http://[::1]:{six.server_address[1]}")
     r = subprocess.run(["bash", "-c", sys.argv[1]], env=env).returncode
     sys.stdout.flush()
     os._exit(r if r >= 0 else 128 - r)

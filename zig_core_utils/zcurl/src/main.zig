@@ -32,6 +32,9 @@ const help =
     \\      --data-urlencode DATA  the same, with DATA encoded: TEXT, =TEXT, NAME=TEXT,
     \\                             @FILE or NAME@FILE
     \\      --json DATA            send DATA as JSON
+    \\  -F, --form NAME=TEXT       send a form; NAME=@FILE sends a file, NAME=<FILE its text;
+    \\                             ";type=TYPE" and ";filename=NAME" may follow
+    \\      --form-string NAME=TEXT   the same, with no meaning for @, < and ;
     \\  -G, --get                  put the data into the URL and use GET
     \\  -I, --head                 ask for the headers only
     \\  -T, --upload-file FILE     send FILE in a PUT request
@@ -118,6 +121,8 @@ pub const Transfer = struct {
     client: ?*Client = null,
 
     got_head: bool = false,
+    /// The heads of redirects that were followed, until they are written.
+    earlier: std.ArrayListUnmanaged(u8) = .empty,
     status: u16 = 0,
     redirects: u8 = 0,
     headers: []const std.http.Header = &.{},
@@ -245,6 +250,7 @@ fn stop(t: *Transfer, code: u8, comptime fmt: []const u8, args: anytype) Stop {
 /// Work out the method, URL, headers and body. Returns the body, null for none.
 fn prepare(client: *Client, t: *Transfer, upload: ?[]const u8, headers: *std.ArrayListUnmanaged(std.http.Header)) Stop!?[]const u8 {
     var body: ?[]const u8 = null;
+    var content_type: []const u8 = if (opt.json) "application/json" else "application/x-www-form-urlencoded";
     if (upload) |f| {
         body = options.read(f) catch |e| return stop(t, 26, "cannot read '{s}': {s}", .{ f, options.why(e) });
         t.method = .PUT;
@@ -252,6 +258,18 @@ fn prepare(client: *Client, t: *Transfer, upload: ?[]const u8, headers: *std.Arr
         body = d.items;
         t.method = .POST;
     };
+    if (opt.form.items.len > 0) {
+        if (body != null or opt.query) options.usage("(2) -F cannot be combined with -d, -G or -T", .{});
+        const parts = core.alloc(http.multipart.Part, opt.form.items.len);
+        for (opt.form.items, parts) |f, *p| p.* = .{ .name = f.name, .data = f.data, .filename = f.filename, .content_type = f.content_type };
+        const form = http.multipart.build(core.arena, client.io(), parts) catch |e| switch (e) {
+            error.OutOfMemory => core.oom(),
+            else => return stop(t, 2, "a type given with -F is not valid", .{}),
+        };
+        body = form.bytes;
+        content_type = form.content_type;
+        t.method = .POST;
+    }
     if (opt.head) {
         if (body != null) options.usage("(2) -I asks for headers only and sends no data", .{});
         t.method = .HEAD;
@@ -259,7 +277,7 @@ fn prepare(client: *Client, t: *Transfer, upload: ?[]const u8, headers: *std.Arr
     if (opt.method) |m| {
         t.method = std.meta.stringToEnum(std.http.Method, m) orelse options.usage("(2) '{s}' is not a method that zcurl knows", .{m});
         if (t.method == .CONNECT) options.usage("(2) CONNECT is for proxies, which are not supported", .{});
-        if (body != null and !t.method.requestHasBody()) options.usage("(2) zcurl cannot send data with {s}", .{m});
+        if (body != null and !t.method.requestHasBody() and t.method != .DELETE) options.usage("(2) zcurl cannot send data with {s}", .{m});
     }
 
     var user = opt.user;
@@ -299,7 +317,7 @@ fn prepare(client: *Client, t: *Transfer, upload: ?[]const u8, headers: *std.Arr
     if (!given("user-agent")) try add(t, headers, "User-Agent", agent);
     if (!given("accept")) try add(t, headers, "Accept", if (opt.json) "application/json" else "*/*");
     if (body != null and upload == null and !given("content-type"))
-        try add(t, headers, "Content-Type", if (opt.json) "application/json" else "application/x-www-form-urlencoded");
+        try add(t, headers, "Content-Type", content_type);
     if (user) |u| if (!given("authorization")) {
         const enc = std.base64.standard.Encoder;
         const text = core.alloc(u8, enc.calcSize(u.len));
@@ -347,8 +365,9 @@ fn address(t: *Transfer, upload: ?[]const u8, user: *?[]const u8) Stop!std.Uri {
         host = host[i + 1 ..];
     }
     if (host.len == 0 or host[0] == ':') return stop(t, 3, "URL rejected: No host part in the URL", .{});
-    if (host[0] == '[') return stop(t, 3, "IPv6 addresses in a URL are not supported; use a name", .{});
-    if (!opt.literal and (std.mem.indexOfAny(u8, host, "{}[]") != null or std.mem.indexOfAny(u8, rest[path_start..], "{}[]") != null))
+    const v6 = host[0] == '[';
+    if (v6 and std.mem.indexOfScalar(u8, host, '%') != null) return stop(t, 3, "an IPv6 address with a zone is not supported", .{});
+    if (!opt.literal and ((!v6 and std.mem.indexOfAny(u8, host, "{}[]") != null) or std.mem.indexOfAny(u8, rest[path_start..], "{}[]") != null))
         return stop(t, 3, "zcurl does not expand {{}} and [] in a URL; use -g to take them as they are", .{});
 
     var b: std.ArrayListUnmanaged(u8) = .empty;
@@ -393,7 +412,7 @@ fn attempt(client: *Client, t: *Transfer, headers: []const std.http.Header, body
     t.start = sys.now(.mono);
     defer t.total = since(t.start);
     if (opt.verbose) showRequest(t, headers);
-    const result = client.requestStream(t.method, t.url, headers, body, .{ .ctx = t, .head = onHead }, .{
+    const result = client.requestStream(t.method, t.url, headers, body, .{ .ctx = t, .head = onHead, .redirect = onRedirect }, .{
         .decode_body = opt.compressed,
         .max_stream_size = opt.max_size orelse std.math.maxInt(u64),
         .timeout_ns = opt.timeout_ns,
@@ -401,6 +420,8 @@ fn attempt(client: *Client, t: *Transfer, headers: []const std.http.Header, body
     });
     if (result) |_| {} else |e| {
         explain(t, e);
+        // The redirects that led here were answers too.
+        if (!t.got_head and t.earlier.items.len > 0 and again(t, e) == null) leftover(t);
         return e;
     }
     switch (t.refused) {
@@ -444,7 +465,8 @@ fn onHead(r: *const Client.ResponseHead, ctx: ?*anyopaque) ?*std.Io.Writer {
         },
         else => {},
     };
-    if (opt.dump) |f| dump(t, f, r.bytes) catch return null;
+    t.earlier.appendSlice(core.arena, r.bytes) catch core.oom();
+    if (opt.dump) |f| dump(t, f) catch return null;
     if (opt.follow and opt.max_redirects == 0 and t.header("location") != null) switch (t.status) {
         301, 302, 303, 307, 308 => {
             t.refused = .redirects;
@@ -468,14 +490,33 @@ fn onHead(r: *const Client.ResponseHead, ctx: ?*anyopaque) ?*std.Io.Writer {
         return null;
     };
     if (heads) {
-        t.sink.writer.writeAll(r.bytes) catch {
+        t.sink.writer.writeAll(t.earlier.items) catch {
             t.refused = .sink;
             t.fail(23, "cannot write {s}: {s}", .{ if (t.path.len > 0) t.path else "the output", t.sink.reason() });
             return null;
         };
-        t.head_len = r.bytes.len;
+        t.head_len = t.earlier.items.len;
     }
     return if (failed) null else &t.sink.writer;
+}
+
+/// The head of a redirect, before it is followed or refused.
+fn onRedirect(r: *const Client.ResponseHead, ctx: ?*anyopaque) void {
+    const t: *Transfer = @ptrCast(@alignCast(ctx));
+    t.status = @intFromEnum(r.status);
+    t.redirects = r.redirects;
+    t.final_url = core.dupe(r.url);
+    t.earlier.appendSlice(core.arena, r.bytes) catch core.oom();
+    if (opt.verbose) showHead(r.bytes);
+}
+
+/// Write the heads of a transfer that ended before its last answer came.
+fn leftover(t: *Transfer) void {
+    if (opt.dump) |f| dump(t, f) catch {};
+    if ((opt.include or opt.head) and t.place == .stdout) {
+        core.out.write(t.earlier.items);
+        core.out.flush();
+    }
 }
 
 fn open(t: *Transfer) sinks.Error!void {
@@ -507,10 +548,10 @@ fn open(t: *Transfer) sinks.Error!void {
 /// The heads of all URLs so far, for one file.
 var dumped: std.ArrayListUnmanaged(u8) = .empty;
 
-fn dump(t: *Transfer, path: []const u8, bytes: []const u8) error{Stop}!void {
+fn dump(t: *Transfer, path: []const u8) error{Stop}!void {
     const to_stdout = std.mem.eql(u8, path, "-");
     if (to_stdout) dumped.clearRetainingCapacity();
-    dumped.appendSlice(core.arena, bytes) catch core.oom();
+    dumped.appendSlice(core.arena, t.earlier.items) catch core.oom();
     var s: Sink = if (to_stdout) .stdout(true) else Sink.file(path) catch |e| {
         t.refused = .dump;
         return stop(t, 23, "cannot write {s}: {s}", .{ path, sinks.message(e) });
@@ -534,7 +575,7 @@ fn since(t: sys.Time) u64 {
 fn explain(t: *Transfer, e: anyerror) void {
     const uri = std.Uri.parse(t.url) catch unreachable;
     const host = if (uri.host) |h| switch (h) {
-        inline else => |s| s,
+        inline else => |s| std.mem.trim(u8, s, "[]"),
     } else "";
     const port = uri.port orelse @as(u16, if (std.ascii.eqlIgnoreCase(uri.scheme, "https")) 443 else 80);
     const ms = since(t.start) / std.time.ns_per_ms;

@@ -14,7 +14,11 @@ no() { name=$1 text=$2; shift 2; got=$("$@" 2>&1); n=$((n+1)); [[ $got != *"$tex
 left() { [ -z "$(find . -name ".z*")" ]; }
 is "no -k" 2 "--cacert" $T -k https://localhost/
 is "no --location-trusted" 2 "never follow" $T --location-trusted $U/a
-is "no -F" 2 "option -F: not supported" $T -F a=b $U/a
+is "no part of a form is lost" 2 "--form-string" $T -F "a=b;c" $U/form
+is "no data with GET" 2 "cannot send data" $T -X GET -d a $U/echo
+is "an address with a zone" 3 "zone" $T -sS "http://[fe80::1%25lo]/"
+is "public addresses only, IPv6" 7 "not public" $T -sS --public-only $V/a
+is "the answers on the way to too many redirects" 47 "Location: /hops/2" $T -sSiL --max-redirs 1 $U/hops/4
 is "no --tlsv1.3" 2 "tlsv1.3" $T --tlsv1.3 $U/a
 is "no unknown methods" 2 "PURGE" $T -X PURGE $U/a
 is "no patterns" 3 "use -g" $T -sS "$U/{a,b}"

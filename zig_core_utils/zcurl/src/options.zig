@@ -14,6 +14,14 @@ pub const Header = struct {
 /// Where a body goes.
 pub const Place = union(enum) { stdout, remote_name, file: []const u8 };
 
+/// One field of a form.
+pub const Field = struct {
+    name: []const u8,
+    data: []const u8 = "",
+    filename: ?[]const u8 = null,
+    content_type: ?[]const u8 = null,
+};
+
 pub const Schemes = struct {
     http: bool = true,
     https: bool = true,
@@ -31,6 +39,7 @@ pub const Options = struct {
     headers: std.ArrayListUnmanaged(Header) = .empty,
     method: ?[]const u8 = null,
     data: ?std.ArrayListUnmanaged(u8) = null,
+    form: std.ArrayListUnmanaged(Field) = .empty,
     /// The data came from --json.
     json: bool = false,
     query: bool = false,
@@ -101,6 +110,8 @@ const Id = enum {
     data_binary,
     data_urlencode,
     json,
+    form,
+    form_string,
     output,
     upload,
     dump_header,
@@ -172,6 +183,8 @@ const table = [_]Option{
     .{ 0, "data-binary", .data_binary },
     .{ 0, "data-urlencode", .data_urlencode },
     .{ 0, "json", .json },
+    .{ 'F', "form", .form },
+    .{ 0, "form-string", .form_string },
     .{ 'o', "output", .output },
     .{ 'T', "upload-file", .upload },
     .{ 'D', "dump-header", .dump_header },
@@ -199,7 +212,6 @@ const table = [_]Option{
     .{ 0, "connect-timeout", .refused },
     .{ 'x', "proxy", .refused },
     .{ 'K', "config", .refused },
-    .{ 'F', "form", .refused },
     .{ 'c', "cookie-jar", .refused },
     .{ 'n', "netrc", .refused },
     .{ 'E', "cert", .refused },
@@ -375,6 +387,11 @@ fn value(o: *Options, id: Id, opt: []const u8, v: []const u8) void {
             o.json = true;
             data(o, if (v.len > 0 and v[0] == '@') contents(opt, v[1..]) else v, "");
         },
+        .form => field(o, opt, v),
+        .form_string => {
+            const at = std.mem.indexOfScalar(u8, v, '=') orelse usage("option {s}: is badly used here", .{opt});
+            put(&o.form, Field{ .name = v[0..at], .data = v[at + 1 ..] });
+        },
         .output => put(&o.places, @as(Place, if (std.mem.eql(u8, v, "-")) .stdout else .{ .file = v })),
         .upload => put(&o.uploads, v),
         .dump_header => o.dump = v,
@@ -420,6 +437,86 @@ fn header(o: *Options, line: []const u8) void {
         return;
     }
     put(&o.headers, Header{ .name = line[0..at], .value = v, .drop = v.len == 0 });
+}
+
+/// "name=text", "name=@file" to send a file, or "name=<file" for its contents alone,
+/// then any of ";type=..." and ";filename=...".
+fn field(o: *Options, opt: []const u8, v: []const u8) void {
+    const at = std.mem.indexOfScalar(u8, v, '=') orelse usage("option {s}: is badly used here", .{opt});
+    var f: Field = .{ .name = v[0..at] };
+    var rest = v[at + 1 ..];
+    const kind: u8 = if (rest.len > 0 and (rest[0] == '@' or rest[0] == '<')) rest[0] else 0;
+    if (kind != 0) rest = rest[1..];
+    rest = std.mem.trimStart(u8, rest, " \t");
+    const text = word(&rest);
+    while (rest.len > 0) {
+        rest = std.mem.trimStart(u8, rest[1..], " ");
+        const start = rest;
+        if (std.mem.startsWith(u8, rest, "type=")) {
+            rest = rest["type=".len..];
+            f.content_type = word(&rest);
+            // A type may have parameters of its own, such as "text/plain; charset=x".
+            while (rest.len > 0 and !named(rest)) {
+                rest = rest[1..];
+                _ = word(&rest);
+                f.content_type = start["type=".len .. start.len - rest.len];
+            }
+        } else if (std.mem.startsWith(u8, rest, "filename=")) {
+            rest = rest["filename=".len..];
+            f.filename = word(&rest);
+        } else usage("option {s}: ';{s}' is not understood; --form-string takes any text as it is", .{ opt, start });
+    }
+    if (kind == 0) {
+        f.data = text;
+    } else {
+        f.data = contents(opt, text);
+        if (kind == '@') {
+            const leaf = if (std.mem.lastIndexOfScalar(u8, text, '/')) |i| text[i + 1 ..] else text;
+            if (f.filename == null) f.filename = leaf;
+            if (f.content_type == null and !std.mem.eql(u8, text, "-")) f.content_type = typeOf(f.filename.?);
+        }
+    }
+    put(&o.form, f);
+}
+
+/// Whether what follows a ";" is one of the attributes that `field` knows.
+fn named(rest: []const u8) bool {
+    const s = std.mem.trimStart(u8, rest[1..], " ");
+    return std.mem.startsWith(u8, s, "type=") or std.mem.startsWith(u8, s, "filename=");
+}
+
+/// Everything up to the next ";", which quotes can protect. Moves `rest` there.
+fn word(rest: *[]const u8) []const u8 {
+    const s = rest.*;
+    if (s.len > 0 and s[0] == '"') {
+        const b = core.alloc(u8, s.len);
+        var n: usize = 0;
+        var i: usize = 1;
+        while (i < s.len and s[i] != '"') : (i += 1) {
+            if (s[i] == '\\' and i + 1 < s.len and (s[i + 1] == '"' or s[i + 1] == '\\')) i += 1;
+            b[n] = s[i];
+            n += 1;
+        }
+        // Without a second quote the first is an ordinary character.
+        if (i < s.len and (i + 1 == s.len or s[i + 1] == ';')) {
+            rest.* = s[i + 1 ..];
+            return b[0..n];
+        }
+    }
+    const end = std.mem.indexOfScalar(u8, s, ';') orelse s.len;
+    rest.* = s[end..];
+    return s[0..end];
+}
+
+/// The types that curl knows by the end of a file's name.
+fn typeOf(name: []const u8) []const u8 {
+    const types = [_][2][]const u8{
+        .{ ".gif", "image/gif" },       .{ ".jpg", "image/jpeg" },      .{ ".jpeg", "image/jpeg" }, .{ ".png", "image/png" },
+        .{ ".svg", "image/svg+xml" },   .{ ".txt", "text/plain" },      .{ ".htm", "text/html" },   .{ ".html", "text/html" },
+        .{ ".pdf", "application/pdf" }, .{ ".xml", "application/xml" },
+    };
+    for (types) |t| if (std.ascii.endsWithIgnoreCase(name, t[0])) return t[1];
+    return "application/octet-stream";
 }
 
 fn data(o: *Options, d: []const u8, between: []const u8) void {
@@ -524,4 +621,12 @@ test "lists of schemes" {
     try testing.expectEqual(Schemes{}, schemes("ftp"));
     try testing.expectEqual(Schemes{ .http = false, .https = false }, schemes("=ftp"));
     try testing.expectEqual(Schemes{}, schemes("=http,https"));
+}
+
+test "fields of a form" {
+    core.arena = testing.allocator;
+    var o: Options = .{};
+    defer o.form.deinit(testing.allocator);
+    field(&o, "-F", "a=b;type=text/plain; charset=x;filename=n");
+    try testing.expectEqualDeep(Field{ .name = "a", .data = "b", .filename = "n", .content_type = "text/plain; charset=x" }, o.form.items[0]);
 }
