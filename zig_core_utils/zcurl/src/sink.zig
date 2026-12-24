@@ -5,7 +5,7 @@ const std = @import("std");
 const core = @import("core");
 const sys = core.sys;
 
-pub const Error = error{ Link, Directory, Binary } || sys.Error;
+pub const Error = error{ Link, Directory, Binary, Neighbour } || sys.Error;
 
 pub const Sink = struct {
     /// Without a buffer when someone may be watching the bytes arrive.
@@ -42,6 +42,7 @@ pub const Sink = struct {
             s.fd = try sys.open(path, .{ .mode = .w, .noctty = true });
             return s;
         };
+        try checkNeighbour(path);
         var r: [12]u8 = undefined;
         try core.fs.randomName(&r);
         const temp = std.mem.concat(core.arena, u8, &.{ path[0 .. path.len - base(path).len], ".z", &r }) catch core.oom();
@@ -79,7 +80,13 @@ pub const Sink = struct {
         const fd = s.fd;
         s.fd = -1;
         try sys.closeChecked(fd);
+        try checkNeighbour(s.path);
         try sys.renameAt(sys.cwd, temp, sys.cwd, s.path, .replace);
+    }
+
+    /// On FAT and exFAT macOS would overwrite "._f" along with f.
+    fn checkNeighbour(path: []const u8) Error!void {
+        if (try core.moved.besideOther(sys.cwd, path)) |other| if (!core.moved.isLeftOver(other)) return error.Neighbour;
     }
 
     /// Drop what `finish` has not made permanent.
@@ -124,6 +131,7 @@ pub const Sink = struct {
 pub fn message(e: Error) []const u8 {
     return switch (e) {
         error.Link => "it is a symbolic link, which zcurl does not write through",
+        error.Neighbour => "macOS would overwrite the file beside it whose name starts with ._",
         error.Directory => "Is a directory",
         error.Binary => "binary output can upset a terminal; use -o FILE, or -o - to have it anyway",
         else => core.errno.message(e),
