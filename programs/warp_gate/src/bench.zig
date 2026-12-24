@@ -68,7 +68,7 @@ fn benchWarpCode() !void {
     var timer = try Timer.start();
     var i: u64 = 0;
     while (i < iterations) : (i += 1) {
-        const code = WarpCode.generate();
+        const code = try WarpCode.generate();
         std.mem.doNotOptimizeAway(&code);
     }
     const gen_ns = timer.read();
@@ -95,7 +95,7 @@ fn benchWarpCode() !void {
     });
 
     // Benchmark key derivation
-    const code = WarpCode.generate();
+    const code = try WarpCode.generate();
     timer.reset();
     i = 0;
     while (i < iterations) : (i += 1) {

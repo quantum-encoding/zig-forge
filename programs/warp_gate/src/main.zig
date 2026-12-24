@@ -415,7 +415,7 @@ fn jsonEvent(event_type: []const u8, data: anytype) void {
         jw.objectField(field_name) catch return;
         if (FieldType == []const u8) {
             jw.write(value) catch return;
-        } else if (FieldType == *const [15]u8) {
+        } else if (FieldType == *const [warp_gate.WarpCode.STRING_LEN]u8) {
             // WarpCode string buffer — trim trailing spaces before emitting
             jw.write(std.mem.trimEnd(u8, value, " ")) catch return;
         } else if (@typeInfo(FieldType) == .pointer) {

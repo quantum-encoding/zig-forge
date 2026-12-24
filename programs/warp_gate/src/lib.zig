@@ -41,7 +41,8 @@ pub const WarpSession = struct {
     transport: ?Transport = null,
     resolver: Resolver,
     state: State = .idle,
-    encryption_key: [32]u8 = undefined,
+    /// Made from the code; none until a receiver has been given one.
+    encryption_key: ?[32]u8 = null,
 
     pub const State = enum {
         idle,
@@ -61,7 +62,7 @@ pub const WarpSession = struct {
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, role: Role) !Self {
         const code = switch (role) {
-            .sender => WarpCode.generate(),
+            .sender => try WarpCode.generate(),
             .receiver => WarpCode{ .bytes = @as([6]u8, @splat(0)) }, // Will be set via setCode
         };
 
@@ -69,6 +70,7 @@ pub const WarpSession = struct {
             .allocator = allocator,
             .io = io,
             .code = code,
+            .encryption_key = if (role == .sender) code.deriveKey() else null,
             .resolver = try Resolver.init(allocator, io),
         };
     }
@@ -77,7 +79,7 @@ pub const WarpSession = struct {
         if (self.transport) |*t| t.deinit();
         self.resolver.deinit();
         // Securely wipe encryption key
-        crypto.secureZero(&self.encryption_key);
+        if (self.encryption_key) |*key| crypto.secureZero(key);
     }
 
     /// Set transfer code (receiver only)
@@ -142,6 +144,7 @@ pub const WarpSession = struct {
             return error.InvalidState;
         }
 
+        const key = if (self.encryption_key) |*k| k else return error.NoCode;
         self.state = .transferring;
 
         // Open file/directory and stream
@@ -150,7 +153,7 @@ pub const WarpSession = struct {
 
         // Send encrypted chunks
         while (try stream.nextChunk()) |chunk| {
-            const encrypted = try crypto.encrypt(&self.encryption_key, chunk);
+            const encrypted = try crypto.encrypt(key, chunk);
             if (self.transport) |*t| {
                 try t.send(encrypted);
             }
@@ -165,6 +168,7 @@ pub const WarpSession = struct {
             return error.InvalidState;
         }
 
+        const key = if (self.encryption_key) |*k| k else return error.NoCode;
         self.state = .transferring;
 
         // Create output stream
@@ -176,7 +180,7 @@ pub const WarpSession = struct {
             if (self.transport) |*t| {
                 const encrypted = try t.recv() orelse break;
 
-                const decrypted = try crypto.decrypt(&self.encryption_key, encrypted);
+                const decrypted = try crypto.decrypt(key, encrypted);
                 try stream.writeChunk(decrypted);
             } else break;
         }
@@ -217,4 +221,16 @@ test "warp code round-trip" {
 
 test {
     std.testing.refAllDecls(@This());
+}
+
+test "a sender has a key from its code, and a receiver none until it is given one" {
+    var sender = try WarpSession.init(std.testing.allocator, std.testing.io, .sender);
+    defer sender.deinit();
+    try std.testing.expectEqualSlices(u8, &sender.code.deriveKey(), &sender.encryption_key.?);
+    var receiver = try WarpSession.init(std.testing.allocator, std.testing.io, .receiver);
+    defer receiver.deinit();
+    receiver.state = .connecting;
+    try std.testing.expectError(error.NoCode, receiver.receive("unused"));
+    try receiver.setCode("warp-729-alpha");
+    try std.testing.expectEqualSlices(u8, &receiver.code.deriveKey(), &receiver.encryption_key.?);
 }
