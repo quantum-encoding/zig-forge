@@ -91,6 +91,8 @@ pub const Copier = struct {
     taken: moved.Moved = .{},
     /// The first file with an attribute that the other file system cannot hold.
     lost: ?[]const u8 = null,
+    /// All such files of this operand.
+    short: std.StringHashMapUnmanaged(void) = .empty,
     /// The attributes of the file being copied, before that began.
     mark: ?attrs.Mark = null,
 
@@ -439,6 +441,7 @@ pub const Copier = struct {
         c.list.clearRetainingCapacity();
         c.taken = .{};
         c.lost = null;
+        c.short = .empty;
         moved.holdSignals();
         c.stage = .{ .temp = temp, .final = std.mem.trimEnd(u8, dst, "/") };
         const good = c.create(src, temp, st, null, true, backup, true, null, null) and c.verify() and c.commit(src, dst, old);
@@ -486,6 +489,13 @@ pub const Copier = struct {
             var now = t.st;
             if (t.st.isDir()) {
                 sys.flushDir(t.dst) catch |e| return c.failed(e, "error writing {f}", .{core.qa(final)});
+                const in = sys.open(t.src, .{ .directory = true, .nofollow = true }) catch |e|
+                    return c.failed(e, "cannot open {f} for reading", .{core.qa(t.src)});
+                defer sys.close(in);
+                const out = sys.open(t.dst, .{ .directory = true, .nofollow = true }) catch |e|
+                    return c.failed(e, "cannot check the copy of {f}", .{core.qa(t.src)});
+                defer sys.close(out);
+                if (!c.dressed(t.src, in, out)) return false;
             } else if (!t.st.isReg() or t.companion) {
                 now = sys.lstat(t.src) catch |e| return c.failed(e, "cannot stat {f}", .{core.qa(t.src)});
                 if (!c.quiet(t.src, now, t.st)) return c.changed(t.src);
@@ -510,12 +520,21 @@ pub const Copier = struct {
                     const x = attrs.mark(in) catch |e| return c.failed(e, "cannot read the attributes of {f}", .{core.qa(t.src)});
                     if (!std.mem.eql(u8, &m, &x)) return c.changed(t.src);
                 }
+                if (!c.dressed(t.src, in, out)) return false;
                 if (!equal) return c.refuse("copy of {f} differs from it; the original is kept", .{core.qa(t.src)});
                 checked.put(core.arena, idOf(now), now) catch core.oom();
             }
             c.taken.put(t.src, .{ .st = now, .dst = final, .companion = t.companion, .mark = t.mark });
         }
         return true;
+    }
+
+    /// Whether a copy has the attributes of its original, but for what the other file
+    /// system cannot hold, which has been noted.
+    fn dressed(c: *Copier, src: []const u8, in: sys.fd_t, out: sys.fd_t) bool {
+        if (c.short.contains(src)) return true;
+        const all = attrs.arrived(in, out) catch |e| return c.failed(e, "cannot check the attributes of the copy of {f}", .{core.qa(src)});
+        return all or c.refuse("the copy of {f} lacks some of its attributes; the original is kept", .{core.qa(src)});
     }
 
     /// Whether nothing at all has happened to a file. Attributes are not compared
@@ -634,7 +653,10 @@ pub const Copier = struct {
             true
         else
             return c.failed(e, "cannot copy the attributes of {f}{s}", .{ core.qa(src), if (c.o.move) "; the original is kept" else "" });
-        if (!all) c.lost = c.lost orelse src;
+        if (!all) {
+            c.lost = c.lost orelse src;
+            c.short.put(core.arena, src, {}) catch core.oom();
+        }
         return true;
     }
 
@@ -856,7 +878,10 @@ pub const Copier = struct {
             sys.close(out);
             return c.failed(e, "cannot check the copy of {f}", .{core.qa(src)});
         };
-        const file = st.isReg() and if (sys.fstat(out)) |x| x.isReg() else |_| false;
+        const file = st.isReg() and (sys.fstat(out) catch |e| {
+            sys.close(out);
+            return c.failed(e, "cannot fstat {f}", .{core.qa(c.shown(dst))});
+        }).isReg();
         if (c.stage != null and !c.markFd(src, in)) {
             sys.close(out);
             return false;
