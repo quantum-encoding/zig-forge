@@ -271,7 +271,8 @@ test "literal anchors: documented GNU nohup diagnostics" {
 // Regression anchor for the HIGH stack-overflow finding (main.zig:133-135):
 // a command name >= 4096 bytes previously overran a fixed stack buffer via an
 // unbounded @memcpy. The fix removed that buffer entirely (errno-based exit),
-// so an over-long name must now exit cleanly with 127 (ENOENT), not SIGABRT.
+// so an over-long name exits cleanly, not with SIGABRT: 126 (ENAMETOOLONG) on
+// Linux, 127 (ENOENT) on macOS.
 test "no stack overflow on a >4KB command name" {
     const io = std.testing.io;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -287,8 +288,8 @@ test "no stack overflow on a >4KB command name" {
     @memset(long_name, 'a');
 
     const r = try runTool(arena, io, exe, &.{long_name}, tmp.dir);
-    // Must NOT abort (134 = 128+SIGABRT). A 6000-char relative name is not
-    // found on PATH -> ENOENT -> 127.
+    // Must NOT abort (134 = 128+SIGABRT). A 6000-char relative name is
+    // too long for Linux to look for, and not found on PATH elsewhere.
     try std.testing.expect(r.exit_code != 134);
-    try std.testing.expectEqual(@as(u8, 127), r.exit_code);
+    try std.testing.expectEqual(@as(u8, if (@import("builtin").os.tag == .linux) 126 else 127), r.exit_code);
 }

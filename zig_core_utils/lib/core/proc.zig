@@ -26,6 +26,8 @@ pub fn exec(args: []const []const u8, env: [:null]const ?[*:0]const u8) sys.Erro
 pub fn execPath(file: []const u8, argv: [:null]?[*:0]const u8, env: [:null]const ?[*:0]const u8, path: []const u8) sys.Error {
     if (file.len == 0) return error.ENOENT;
     if (std.mem.indexOfScalar(u8, file, '/') != null) return execOne(file, argv, env);
+    // glibc does not search for a name that no file can have; macOS does.
+    if (sys.is_linux and file.len > 255) return error.ENAMETOOLONG;
     var denied = false;
     var it = std.mem.splitScalar(u8, path, ':');
     while (it.next()) |d| {

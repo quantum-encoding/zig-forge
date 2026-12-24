@@ -37,7 +37,7 @@ fn gsleepBin() ?[]const u8 {
     const candidates = [_][]const u8{
         envOr("GSLEEP_BIN", "/opt/homebrew/bin/gsleep"),
         "/opt/homebrew/opt/coreutils/libexec/gnubin/sleep",
-        "/usr/bin/gsleep",
+        if (@import("builtin").os.tag == .linux) "/usr/bin/sleep" else "/usr/bin/gsleep",
     };
     for (candidates) |p| {
         if (fileExists(p)) return p;

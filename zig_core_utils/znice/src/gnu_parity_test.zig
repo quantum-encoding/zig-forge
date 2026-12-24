@@ -19,7 +19,7 @@ const gnice_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/nice",
     "/opt/homebrew/bin/gnice",
     "/usr/local/opt/coreutils/libexec/gnubin/nice",
-    "/usr/local/bin/gnice",
+    if (@import("builtin").os.tag == .linux) "/usr/bin/nice" else "/usr/local/bin/gnice",
 };
 
 fn findGnice(a: std.mem.Allocator, io: std.Io) ?[]const u8 {
@@ -165,7 +165,8 @@ test "znice matches GNU nice across representative inputs" {
 // name >= 4096 bytes used to @memcpy past a fixed 4096-byte stack buffer,
 // aborting with SIGABRT (exit 134) in Debug and silently corrupting the stack
 // in ReleaseFast. A correct build must terminate NORMALLY. We anchor the exact
-// exit code to GNU (127, "No such file or directory").
+// exit code to GNU: 126 on Linux ("File name too long"), 127 on macOS ("No such
+// file or directory").
 test "long command name does not overflow the path buffer (OOB regression)" {
     const a = std.testing.allocator;
     var threaded = std.Io.Threaded.init(a, .{});
@@ -183,8 +184,7 @@ test "long command name does not overflow the path buffer (OOB regression)" {
 
     // Must be a normal exit, NOT a signal/abort.
     try std.testing.expect(r.code != null);
-    // GNU reports 127 for a not-found command; anchor to that.
-    try std.testing.expectEqual(@as(u8, 127), r.code.?);
+    try std.testing.expectEqual(@as(u8, if (@import("builtin").os.tag == .linux) 126 else 127), r.code.?);
 
     // Cross-check against GNU when available.
     if (findGnice(a, io)) |gnice| {

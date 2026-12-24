@@ -35,7 +35,7 @@ fn repeat(comptime s: []const u8, comptime n: usize) *const [s.len * n:0]u8 {
 const build_options = @import("build_options");
 
 const ZPRINTENV: []const u8 = build_options.zprintenv_exe;
-const GPRINTENV: []const u8 = "/opt/homebrew/bin/gprintenv";
+const GPRINTENV: []const u8 = if (@import("builtin").os.tag == .linux) "/usr/bin/printenv" else "/opt/homebrew/bin/gprintenv";
 const io = std.testing.io;
 
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;

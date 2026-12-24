@@ -84,7 +84,7 @@ fn findGtimeout() ?[]const u8 {
         "/opt/homebrew/opt/coreutils/libexec/gnubin/timeout",
         "/opt/homebrew/bin/gtimeout",
         "/usr/local/bin/gtimeout",
-        "/usr/bin/gtimeout",
+        if (@import("builtin").os.tag == .linux) "/usr/bin/timeout" else "/usr/bin/gtimeout",
     };
     for (candidates) |c| {
         // Probe by running `<candidate> --version`; a clean run (exit 0) means

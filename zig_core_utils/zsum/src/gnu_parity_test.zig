@@ -31,7 +31,7 @@ const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/sum",
     "/opt/homebrew/bin/gsum",
     "/usr/local/opt/coreutils/libexec/gnubin/sum",
-    "/usr/local/bin/gsum",
+    if (@import("builtin").os.tag == .linux) "/usr/bin/sum" else "/usr/local/bin/gsum",
 };
 
 fn exitCode(term: std.process.Child.Term) u8 {

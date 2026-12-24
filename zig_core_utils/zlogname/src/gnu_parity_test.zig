@@ -34,7 +34,7 @@ const std = @import("std");
 const build_options = @import("build_options");
 
 const ZLOGNAME: []const u8 = build_options.zlogname_exe;
-const GLOGNAME: []const u8 = "/opt/homebrew/bin/glogname";
+const GLOGNAME: []const u8 = if (@import("builtin").os.tag == .linux) "/usr/bin/logname" else "/opt/homebrew/bin/glogname";
 const io = std.testing.io;
 
 fn gnuAvailable() bool {

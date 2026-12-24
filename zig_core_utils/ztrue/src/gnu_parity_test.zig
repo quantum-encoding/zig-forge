@@ -40,7 +40,7 @@ const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/true",
     "/opt/homebrew/bin/gtrue",
     "/usr/local/opt/coreutils/libexec/gnubin/true",
-    "/usr/local/bin/gtrue",
+    if (@import("builtin").os.tag == .linux) "/usr/bin/true" else "/usr/local/bin/gtrue",
 };
 
 const Case = struct {

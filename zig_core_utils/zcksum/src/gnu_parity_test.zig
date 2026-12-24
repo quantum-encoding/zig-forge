@@ -30,7 +30,7 @@ const GNU_CANDIDATES = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/cksum",
     "/opt/homebrew/bin/gcksum",
     "/usr/local/opt/coreutils/libexec/gnubin/cksum",
-    "/usr/local/bin/gcksum",
+    if (@import("builtin").os.tag == .linux) "/usr/bin/cksum" else "/usr/local/bin/gcksum",
 };
 
 extern "c" fn close(fd: c_int) c_int;

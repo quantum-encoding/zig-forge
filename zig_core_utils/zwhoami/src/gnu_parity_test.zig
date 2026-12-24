@@ -41,7 +41,7 @@ const std = @import("std");
 const build_options = @import("build_options");
 
 const ZWHOAMI: []const u8 = build_options.zwhoami_exe;
-const GWHOAMI: []const u8 = "/opt/homebrew/opt/coreutils/libexec/gnubin/whoami";
+const GWHOAMI: []const u8 = if (@import("builtin").os.tag == .linux) "/usr/bin/whoami" else "/opt/homebrew/opt/coreutils/libexec/gnubin/whoami";
 const io = std.testing.io;
 
 fn gnuAvailable() bool {

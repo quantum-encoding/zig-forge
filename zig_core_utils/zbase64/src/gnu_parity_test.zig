@@ -30,7 +30,7 @@ const gnu_candidates = [_][]const u8{
     "/opt/homebrew/bin/gbase64",
     "/usr/local/opt/coreutils/libexec/gnubin/base64",
     "/usr/local/bin/gbase64",
-    "/usr/bin/gbase64",
+    if (@import("builtin").os.tag == .linux) "/usr/bin/base64" else "/usr/bin/gbase64",
 };
 
 // libc allocator for all process plumbing (avoids leak-checker false positives

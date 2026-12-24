@@ -36,7 +36,7 @@ const GNU_CANDIDATES = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/sha1sum",
     "/opt/homebrew/bin/gsha1sum",
     "/usr/local/opt/coreutils/libexec/gnubin/sha1sum",
-    "/usr/local/bin/gsha1sum",
+    if (@import("builtin").os.tag == .linux) "/usr/bin/sha1sum" else "/usr/local/bin/gsha1sum",
 };
 
 const SHA1_EMPTY = "da39a3ee5e6b4b0d3255bfef95601890afd80709";

@@ -53,3 +53,4 @@ printf 'q1\n' > in1; $T tee q2 < in1 >&-; cat q1 q2 2>/dev/null
 printf 'q1\n' > in1; $T tee q2 < in1 2>&-; cat q1 q2 2>/dev/null
 printf 'q1\n' > in1; $T tee q2 <&- >&- 2>&-; cat q1 q2 2>/dev/null
 printf 'q1\n' > in1; $T tee q2 <&-; cat q1 q2 2>/dev/null
+a=$(printf %0256d 0); $T $a; echo $?; $T ${a#0}; echo $?; $T ./$a; echo $?
