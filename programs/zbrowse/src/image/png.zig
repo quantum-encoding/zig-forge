@@ -6,6 +6,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const image = @import("image.zig");
 const zr = @import("zraster");
+const Inflate = @import("zig_inflate").Inflate;
 const Error = image.Error;
 
 const Header = struct {
@@ -133,9 +134,10 @@ pub fn decode(gpa: Allocator, d: []const u8) Error!image.Image {
 
     var in_buf: [4096]u8 = undefined;
     var idat = Idat.init(d, at, &in_buf);
-    const window = try gpa.alloc(u8, std.compress.flate.max_window_len);
+    const window = try gpa.alloc(u8, Inflate.buffer_len);
     defer gpa.free(window);
-    var inflate = std.compress.flate.Decompress.init(&idat.reader, .zlib, window);
+    // Rows are drawn as they come, so a wrong checksum at the end leaves the picture as it is.
+    var inflate = Inflate.init(&idat.reader, .zlib, .leave, window);
     const full = h.rowBytes(h.w);
     const rows = try gpa.alloc(u8, 2 * full);
     defer gpa.free(rows);

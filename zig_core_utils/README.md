@@ -20,20 +20,16 @@ Utilities are being rewritten to need no libc on Linux; see [GUIDE.md](GUIDE.md)
 The parity words in the tables below and in [FEATURE_PARITY.md](FEATURE_PARITY.md) are older
 estimates that were not measured; where they disagree with status.json, status.json is right.
 
-## Warning: tools that remove originals
+## Warning: tools that remove or replace files
 
 - **Old builds of `zmv`**, from before commit 5a31dccf, can lose files when moving between file
   systems, in some cases with exit status 0. Replace them. Moves within one file system were not
   affected. What the present one does not do is under `gaps` in status.json.
-- **`ztar --remove-files`** is refused. Builds that accept it can delete the originals although
-  the archive was not written.
-- **`ztar -c -S`** on macOS is not yet proven safe. Builds from before commit 97495c4c store files
-  that the system keeps compressed as zeros. Leave out `-S`.
-- **`ztar -x`** can lose files: an archive that is cut short leaves a broken file where a good one
-  was, and names that differ only by case become one file on most macOS disks. Extract into an
-  empty folder.
-- **`zsed -i`** overwrites a version of the file that was saved while it ran, and on macOS drops
-  tags, resource forks and other extended attributes. Keep a copy, or write to a new file.
+- **`ztar -r`, `-u`, `-A` and `--delete`** are refused, as they change an archive in place and can
+  destroy members of it without an error. Make a new archive with `-c`.
+- **Old builds of `ztar`**, those that accept `-r`, can also lose files with `--remove-files`, with
+  `-x` over existing files and with `-S` on macOS. Replace them.
+- **Old builds of `zsed`**, from before commit 7570d5d1, can lose files with `-i`. Replace them.
 
 ## Performance Highlights
 

@@ -241,6 +241,7 @@ pub const MinerRegistry = struct {
         }
         self.hashrate_history.deinit();
 
+        for (self.alerts.items) |alert| self.allocator.free(alert.message);
         self.alerts.deinit(self.allocator);
     }
 
@@ -276,8 +277,7 @@ pub const MinerRegistry = struct {
         try self.miners.put(conn.id, data);
 
         // Initialize hashrate history
-        const history = std.ArrayList(HashrateSample).init(self.allocator);
-        try self.hashrate_history.put(conn.id, history);
+        try self.hashrate_history.put(conn.id, .empty);
 
         self.fleet_stats_dirty = true;
     }
@@ -289,7 +289,8 @@ pub const MinerRegistry = struct {
         }
 
         if (self.hashrate_history.fetchRemove(miner_id)) |kv| {
-            kv.value.deinit();
+            var history = kv.value;
+            history.deinit(self.allocator);
         }
 
         self.fleet_stats_dirty = true;
@@ -431,7 +432,7 @@ pub const MinerRegistry = struct {
 
         // Add to history
         if (self.hashrate_history.getPtr(data.info.id)) |history| {
-            history.append(.{
+            history.append(self.allocator, .{
                 .timestamp = now,
                 .hashrate_th = hashrate_th,
             }) catch {};
@@ -520,12 +521,16 @@ pub const MinerRegistry = struct {
         });
     }
 
+    /// Takes ownership of `alert.message`.
     fn addAlert(self: *Self, alert: Alert) void {
-        self.alerts.append(alert) catch {};
+        self.alerts.append(self.allocator, alert) catch {
+            self.allocator.free(alert.message);
+            return;
+        };
 
         // Keep only last 1000 alerts
         while (self.alerts.items.len > 1000) {
-            _ = self.alerts.orderedRemove(0);
+            self.allocator.free(self.alerts.orderedRemove(0).message);
         }
     }
 
@@ -600,6 +605,30 @@ test "registry basic operations" {
 
     try registry.registerMiner(conn);
     try testing.expectEqual(@as(usize, 1), registry.miners.count());
+
+    // A share after the sampling interval adds a hashrate sample.
+    registry.miners.get(1).?.last_sample_time -= @as(i64, @intCast(registry.config.sample_interval_s)) + 1;
+    registry.recordShare(.{
+        .timestamp = 0,
+        .miner_id = 1,
+        .miner_name = "test.worker",
+        .job_id = "1",
+        .status = .accepted,
+        .difficulty = 65536,
+        .latency_ms = 1,
+        .reason = null,
+    });
+    try testing.expectEqual(@as(usize, 1), registry.hashrate_history.getPtr(1).?.items.len);
+    try testing.expect(registry.miners.get(1).?.info.current_hashrate_th > 0);
+
+    // An alert owns its message; the oldest go first past 1000.
+    registry.updateMinerStatus(1, .offline);
+    try testing.expectEqualStrings("Status changed: online → offline", registry.getAlerts(1)[0].message);
+    for (0..600) |_| {
+        registry.updateMinerStatus(1, .online);
+        registry.updateMinerStatus(1, .offline);
+    }
+    try testing.expectEqual(@as(usize, 1000), registry.alerts.items.len);
 
     registry.unregisterMiner(1);
     try testing.expectEqual(@as(usize, 0), registry.miners.count());

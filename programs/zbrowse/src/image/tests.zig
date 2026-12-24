@@ -6,6 +6,7 @@ const testing = std.testing;
 const zr = @import("zraster");
 const image = @import("image.zig");
 const decode = @import("decode.zig");
+const inflate = @import("zig_inflate");
 
 fn readFile(a: std.mem.Allocator, path: []const u8) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .limited(8 << 20));
@@ -16,10 +17,7 @@ test "PNG, JPEG, GIF and WebP agree with Pillow" {
     defer arena_state.deinit();
     const a = arena_state.allocator();
     const packed_ = try readFile(a, "testdata/images/expected.zz");
-    var in = std.Io.Reader.fixed(packed_);
-    const window = try a.alloc(u8, std.compress.flate.max_window_len);
-    var z = std.compress.flate.Decompress.init(&in, .zlib, window);
-    const all = try z.reader.allocRemaining(a, .limited(16 << 20));
+    const all = try inflate.decodeAlloc(a, packed_, .zlib, 16 << 20);
     var i: usize = 0;
     var files: usize = 0;
     var failed: usize = 0;
@@ -74,6 +72,74 @@ test "PngSuite's damaged files are refused" {
             std.debug.print("{s} was accepted\n", .{n});
             return error.Accepted;
         } else |_| {}
+    }
+}
+
+/// `file` with `data` for the contents of all its IDAT chunks, checksums of chunks made right.
+fn withPixels(a: std.mem.Allocator, file: []const u8, data: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, file[0..8]);
+    var at: usize = 8;
+    var put = false;
+    while (at + 12 <= file.len) {
+        const n = std.mem.readInt(u32, file[at..][0..4], .big);
+        const pixels = std.mem.eql(u8, file[at + 4 ..][0..4], "IDAT");
+        const body = if (pixels) data else file[at + 8 ..][0..n];
+        const kind = file[at + 4 ..][0..4];
+        at += 12 + n;
+        if (pixels and put) continue;
+        put = put or pixels;
+        var word: [4]u8 = undefined;
+        std.mem.writeInt(u32, &word, @intCast(body.len), .big);
+        try out.appendSlice(a, &word);
+        const from = out.items.len;
+        try out.appendSlice(a, kind);
+        try out.appendSlice(a, body);
+        std.mem.writeInt(u32, &word, std.hash.Crc32.hash(out.items[from..]), .big);
+        try out.appendSlice(a, &word);
+    }
+    return out.items;
+}
+
+fn pixelsOf(a: std.mem.Allocator, file: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var at: usize = 8;
+    while (at + 12 <= file.len) {
+        const n = std.mem.readInt(u32, file[at..][0..4], .big);
+        if (std.mem.eql(u8, file[at + 4 ..][0..4], "IDAT")) try out.appendSlice(a, file[at + 8 ..][0..n]);
+        at += 12 + n;
+    }
+    return out.items;
+}
+
+test "a PNG whose pixels stop anywhere, or have a wrong checksum" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    for ([_][]const u8{ "testdata/images/pngsuite/basn6a08.png", "testdata/images/pngsuite/PngSuite.png" }) |name| {
+        const file = try readFile(a, name);
+        const data = try pixelsOf(a, file);
+        var whole = try decode.decode(testing.allocator, file);
+        defer whole.deinit(testing.allocator);
+        // Rows that arrived are drawn. The decoder hands over what it has in large pieces and
+        // drops the one it was in, so a small picture cut short shows nothing.
+        var shown: usize = 0;
+        for (0..data.len) |n| {
+            var x = decode.decode(testing.allocator, try withPixels(a, file, data[0..n])) catch |e| {
+                try testing.expect(e == error.BadImage and shown == 0);
+                continue;
+            };
+            defer x.deinit(testing.allocator);
+            shown += 1;
+            try testing.expectEqual(whole.surface.get(0, 0), x.surface.get(0, 0));
+        }
+        if (data.len > 2000) try testing.expect(shown > data.len / 2);
+        // As in other browsers, every row is there although the sum at the end is wrong.
+        const wrong = try a.dupe(u8, data);
+        wrong[wrong.len - 1] ^= 1;
+        var y = try decode.decode(testing.allocator, try withPixels(a, file, wrong));
+        defer y.deinit(testing.allocator);
+        try testing.expect(zr.Surface.eql(whole.surface, y.surface));
     }
 }
 

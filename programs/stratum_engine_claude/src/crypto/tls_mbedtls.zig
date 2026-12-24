@@ -12,14 +12,7 @@ const std = @import("std");
 const posix = std.posix;
 
 /// mbedTLS C bindings
-const c = @cImport({
-    @cInclude("mbedtls/net_sockets.h");
-    @cInclude("mbedtls/ssl.h");
-    @cInclude("mbedtls/entropy.h");
-    @cInclude("mbedtls/ctr_drbg.h");
-    @cInclude("mbedtls/error.h");
-    @cInclude("mbedtls/x509_crt.h");
-});
+const c = @import("mbedtls_c");
 
 /// Candidate paths for the system CA bundle, probed in order. The first
 /// path that mbedtls can parse a non-empty chain from is used.

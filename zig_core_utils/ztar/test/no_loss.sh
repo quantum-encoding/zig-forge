@@ -30,7 +30,7 @@ mkdir -p full/f/in; "$T" -xf f.tar -C full 2>/dev/null; is "a full directory sta
 "$T" -xf f.tar --recursive-unlink -C full; is "unless told otherwise" "$? $(cksum < full/f)" "0 $(cksum < f)"
 
 # One name several times: the later wins.
-echo v1 > dup; "$T" -cf dup.tar dup; echo v2 > dup; "$T" -rf dup.tar dup; mkdir c; "$T" -xf dup.tar -C c; is "a later member wins" "$? $(cat c/dup)" "0 v2"
+mkdir v1 v2 c; echo v1 > v1/dup; echo v2 > v2/dup; "$T" -cf dup.tar -C v1 dup -C ../v2 dup; "$T" -xf dup.tar -C c; is "a later member wins" "$? $(cat c/dup)" "0 v2"
 
 # A directory that turns into a link while the archive is extracted.
 mkdir -p l/d1 l/d2 out r; echo SAFE > out/two; echo 1 > l/d1/one; echo 2 > l/d2/x; echo 3 > l/d1/two
@@ -68,8 +68,15 @@ fi
 
 # --overwrite writes into files, but not by way of a link from the archive.
 mkdir ow ow/real owl owl2 owl2/l; echo KEEP > ow/real/f; ln -s real owl/l; echo EVIL > owl2/l/f; echo EVIL > owl2/k; ln -s real/f owl/k
-"$T" -cf ow.tar -C owl l k; "$T" -rf ow.tar -C owl2 l/f k
+"$T" -cf ow.tar -C owl l k -C ../owl2 l/f k
 "$T" -xf ow.tar --overwrite -C ow 2>/dev/null; is "--overwrite through the archive's link" "$? $(cat ow/real/f)" "2 KEEP"
+
+# What would change an archive is refused, and the archive stays as it is.
+echo 1 > ch; "$T" -cf ch.tar ch; "$T" -cf ch2.tar ch; w=$(cksum < ch.tar)
+for o in "-rf ch.tar" "-rf ch.tar --remove-files" "-uf ch.tar" "-uf ch.tar --remove-files" "--delete -f ch.tar" "--append -f ch.tar" "--update -f ch.tar" "-irf ch.tar" "-rf none.tar"; do
+  "$T" $o ch 2> ch.err; is "refused: $o" "$? $(cksum < ch.tar) $(cat ch) $(grep -c refused ch.err) $([ -e none.tar ] && echo made)" "2 $w 1 1 "
+done
+for o in -A --catenate --concatenate; do "$T" $o -f ch.tar ch2.tar 2>/dev/null; is "refused: $o" "$? $(cksum < ch.tar)" "2 $w"; done
 
 # Links that are there already, extracted once more.
 mkdir hl hlx; echo 1 > hl/x; ln hl/x hl/y; "$T" -cf hl.tar -C hl x y
