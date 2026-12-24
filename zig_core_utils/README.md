@@ -32,6 +32,12 @@ estimates that were not measured; where they disagree with status.json, status.j
 - **Old builds of `ztar`**, those that accept `-r`, can also lose files with `--remove-files`, with
   `-x` over existing files and with `-S` on macOS. Replace them.
 - **Old builds of `zsed`**, from before commit 7570d5d1, can lose files with `-i`. Replace them.
+- **Old builds of `zgzip`, `zxz` and `zzstd`**, from before commit 36c843c4, can lose a file they
+  replace if the power goes soon after, and on macOS lose its tags and other extended attributes.
+  Replace them, or use `-k` (for `zzstd`, do without `--rm`).
+- **`zgzip`, `zxz` and `zzstd` after a power cut or `kill -9`**: up to 64 temporary files, with
+  names that start with a dot, can be left behind. Each original, or its complete replacement, is
+  there under its usual name.
 
 ## Performance Highlights
 
