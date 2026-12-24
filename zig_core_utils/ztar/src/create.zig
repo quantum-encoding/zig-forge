@@ -300,15 +300,29 @@ fn removeOriginals(least: u64) void {
         if (doomed.items[i].done) continue;
         // One that belongs to another waits for it.
         if (ownerOf(d.path)) |owner| if (places.contains(placeKey(d.dir, owner))) continue;
+        // Somebody's own file with such a name would be deleted along with this one, so it
+        // goes first, once it is known to be in the archive as it is.
+        if (foreignBeside(d.path)) |path| if (places.get(placeKey(d.dir, path))) |m| {
+            if (!doomed.items[m].done) removeOne(&doomed.items[m]);
+        };
         removeOne(&doomed.items[i]);
         // A companion can have one, too.
         var last = i;
         while (companionPath(doomed.items[last].path)) |path| {
             const mate = places.get(placeKey(d.dir, path)) orelse break;
-            removeCompanion(&doomed.items[mate], &doomed.items[last]);
+            if (!doomed.items[mate].done) removeCompanion(&doomed.items[mate], &doomed.items[last]);
             last = mate;
         }
     }
+}
+
+/// The path of "._f" if that is not the file in which macOS keeps the attributes of "f",
+/// although the disk has no other place for them: then macOS says that it has no data.
+fn foreignBeside(path: []const u8) ?[]const u8 {
+    const beside = companionPath(path) orelse return null;
+    var names: [65536]u8 = undefined;
+    _ = core.attrs.extra(path, &names) catch |e| return if (e == error.ENODATA) beside else null;
+    return null;
 }
 
 /// Remove what held the attributes of `owner`, which has had its turn.
