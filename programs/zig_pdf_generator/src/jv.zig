@@ -54,7 +54,7 @@ pub fn describe(err: anyerror) []const u8 {
         error.LocalFileRefused => "an image is not base64 or a data: URL, and this process refuses local files",
         error.LogoUnreadable => "the company logo could not be read, and \"logo_required\" is true",
         error.LogoMissing => "no company logo was given, and \"logo_required\" is true",
-        error.LogoNotDrawn => "\"logo_required\" is true, and contracts do not draw a logo",
+        error.LogoNotDrawn => "the company name leaves no room for the logo, and \"logo_required\" is true",
         else => @errorName(err),
     };
 }

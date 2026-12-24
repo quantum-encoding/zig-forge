@@ -21,7 +21,7 @@ pub const Slot = enum {
 
     fn warning(comptime slot: Slot) []const u8 {
         return switch (slot) {
-            .contract_logo => "contracts do not draw a company logo; the PDF was made without it",
+            .contract_logo => "the company name leaves no room for the company logo; the PDF was made without it",
             else => slot.name() ++ " could not be read; the PDF was made without it",
         };
     }

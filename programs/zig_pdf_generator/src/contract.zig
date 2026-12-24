@@ -67,7 +67,7 @@ pub const ContractData = struct {
     document_type: []const u8 = "document",
     title: []const u8 = "",
     subtitle: []const u8 = "",
-    /// Always fails: a contract does not draw its logo.
+    /// Fail instead of drawing the document without its logo.
     logo_required: bool = false,
 
     parties: []const Party = &[_]Party{},
@@ -118,6 +118,9 @@ pub const ContractRenderer = struct {
     // Decoded images
     logo_decoded: ?[]u8 = null,
     logo_pixels: ?[]u8 = null,
+    logo_id: ?[]const u8 = null,
+    logo_width: f32 = 0,
+    logo_height: f32 = 0,
 
     // Content pages
     pages: std.ArrayListUnmanaged(document.ContentStream),
@@ -243,6 +246,29 @@ pub const ContractRenderer = struct {
         }
     }
 
+    /// The logo goes at the right of the header, above its line, so no text
+    /// moves for it: as large as 120 by 32 points and the company name allow.
+    /// False if the name leaves no room.
+    fn placeLogo(self: *ContractRenderer, width: f32, height: f32) !bool {
+        const company_name = try self.substituteVariables(self.data.header.company_name);
+        defer self.allocator.free(company_name);
+        const family = self.data.styling.font_family;
+        const bold: document.Font = if (std.mem.eql(u8, family, "Times-Roman") or std.mem.eql(u8, family, "Times"))
+            .times_bold
+        else if (std.mem.eql(u8, family, "Courier"))
+            .courier_bold
+        else
+            .helvetica_bold;
+        const name_width = if (company_name.len > 0) bold.measureText(company_name, 12) + 12 else 0;
+        const room = @min(120, self.usable_width - name_width);
+        // Not `room < 12`, so that a margin which is no number has no room.
+        if (!(room >= 12) or !(width > 0) or !(height > 0)) return false;
+        const scale = @min(room / width, 32 / height);
+        self.logo_width = width * scale;
+        self.logo_height = height * scale;
+        return true;
+    }
+
     /// Draw page header
     fn drawHeader(self: *ContractRenderer, content: *document.ContentStream) !void {
         const primary = document.Color.fromHex(self.data.styling.primary_color);
@@ -253,6 +279,11 @@ pub const ContractRenderer = struct {
 
         if (company_name.len > 0) {
             try content.drawText(company_name, self.margin_left, self.page_height - 30, self.font_bold, 12, primary);
+        }
+
+        if (self.logo_id) |id| {
+            const x = self.page_width - self.margin_right - self.logo_width;
+            try content.drawImage(id, x, self.page_height - 41, self.logo_width, self.logo_height);
         }
 
         // Separator line
@@ -576,23 +607,20 @@ pub const ContractRenderer = struct {
         // at line ~600 (or earlier via checkPageBreak). renderer.deinit()
         // iterates self.pages and deinits each ContentStream.
 
-        // Load logo if provided
-        var logo_id: ?[]const u8 = null;
-        if (self.data.header.logo_base64) |logo_b64| {
-            if (logo_b64.len > 0) {
-                const result = image.loadImageFromBase64(self.allocator, logo_b64) catch null;
-                if (result) |r| {
-                    self.logo_decoded = r.decoded_bytes;
-                    if (r.image.format != .jpeg) {
-                        self.logo_pixels = @constCast(r.image.data);
-                    }
-                    logo_id = self.doc.addImage(r.image) catch null;
+        if (self.data.header.logo_base64) |logo_b64| if (logo_b64.len > 0) {
+            if (image.loadImageFromBase64(self.allocator, logo_b64) catch null) |r| {
+                self.logo_decoded = r.decoded_bytes;
+                if (r.image.format != .jpeg) self.logo_pixels = @constCast(r.image.data);
+                if (try self.placeLogo(@floatFromInt(r.image.width), @floatFromInt(r.image.height))) {
+                    self.logo_id = try self.doc.addImage(r.image);
+                } else {
+                    if (self.data.logo_required) return error.LogoNotDrawn;
+                    warnings.leftOut(.contract_logo);
                 }
             }
-        }
-        // The header has no place for a logo, readable or not.
-        if (self.data.logo_required) return error.LogoNotDrawn;
-        if (warnings.given(self.data.header.logo_base64)) warnings.leftOut(.contract_logo);
+        };
+        if (self.logo_id == null and self.logo_decoded == null)
+            try warnings.noLogo(warnings.given(self.data.header.logo_base64), self.data.logo_required);
 
         // Draw header
         try self.drawHeader(&content);

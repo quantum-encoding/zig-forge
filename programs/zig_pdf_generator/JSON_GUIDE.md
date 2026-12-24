@@ -944,7 +944,7 @@ For generating contracts, agreements, and multi-section documents with variable 
 #### Header Options
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `header.logo_base64` | string | null | Accepted, not drawn: contracts have no place for a logo, and the PDF comes with a warning |
+| `header.logo_base64` | string | null | PNG or JPEG as base64 or a `data:` URL, drawn at the right of the header, up to 120 by 32 points; `show_on_all_pages` applies to it. Top-level `logo_required` makes a missing or unreadable logo an error |
 | `header.company_name` | string | "" | Company name in header |
 | `header.show_on_all_pages` | bool | true | Show header on every page |
 
