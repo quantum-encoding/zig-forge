@@ -711,12 +711,14 @@ pub const HttpClient = struct {
 
     /// Fail with `error.EntropyUnavailable` unless the system gives random bytes.
     ///
-    /// std makes TLS keys with `Io.random`, which cannot fail: it seeds itself once, and where
-    /// the system refuses it random bytes, from the time and the process number, which can be
-    /// guessed. So it is made to seed itself here, between two calls that do fail. This library
-    /// uses `random` nowhere else. What others did with the Io before cannot be seen: if its
-    /// `random` was used where random bytes were refused, it keeps that seed. Nor does a process made by fork get a seed of its own: it goes on
-    /// with its parent's, and the two make the same keys. Give it an Io of its own.
+    /// std makes TLS keys with `Io.random`, which cannot fail: it seeds itself
+    /// once, and where the system refuses it random bytes, from the time and
+    /// the process number, which can be guessed. So it is made to seed itself
+    /// here, between two calls that do fail. This library uses `random`
+    /// nowhere else. What others did with the Io before cannot be seen: if its
+    /// `random` was used where random bytes were refused, it keeps that seed.
+    /// Nor does a process made by fork get a seed of its own: it goes on with
+    /// its parent's, and the two make the same keys. Give it an Io of its own.
     fn ensureRandomness(self: *HttpClient) std.Io.RandomSecureError!void {
         if (self.randomness_checked.load(.acquire)) return;
         var byte: [1]u8 = undefined;

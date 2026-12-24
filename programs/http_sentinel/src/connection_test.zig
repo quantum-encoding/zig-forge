@@ -1086,3 +1086,26 @@ test "nothing in the library seeds the generator of TLS keys without random byte
 
     try std.testing.expectEqual(null, refusing.seeded_after);
 }
+
+test "a pending cancel does not cost a reply its id, and stays pending" {
+    const common = @import("ai/common.zig");
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const Task = struct {
+        fn run(io_: std.Io, waiting: *std.Io.Event) ![]u8 {
+            waiting.set(io_);
+            io_.sleep(.fromSeconds(60), .awake) catch io_.recancel();
+            const id = try common.generateId(gpa, io_);
+            errdefer gpa.free(id);
+            try std.testing.expectError(error.Canceled, io_.checkCancel());
+            return id;
+        }
+    };
+    var waiting: std.Io.Event = .unset;
+    var task = try io.concurrent(Task.run, .{ io, &waiting });
+    waiting.waitUncancelable(io);
+    const id = try task.cancel(io);
+    defer gpa.free(id);
+    try std.testing.expectEqual(32, id.len);
+}
