@@ -22,6 +22,10 @@ estimates that were not measured; where they disagree with status.json, status.j
 
 ## Warning: tools that remove or replace files
 
+- **`zmv` on a Mac, from or to FAT32 and exFAT disks** such as USB sticks: if a file of your own is
+  named `._X` and lies beside a file `X`, moving `X` alone deletes or overwrites `._X` without a word.
+  Move the whole folder instead. Apple's `mv` loses it too: macOS deletes `._X` with `X`, whichever
+  program does it. And do not change tags of files while they are being moved.
 - **Old builds of `zmv`**, from before commit 5a31dccf, can lose files when moving between file
   systems, in some cases with exit status 0. Replace them. Moves within one file system were not
   affected. Builds from before commit b963bf60 can lose a tag, another extended attribute or an
