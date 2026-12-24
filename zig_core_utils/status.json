@@ -8,9 +8,9 @@
   "files": 0,
   "system": 0,
   "decide": 2,
-  "aarch64_real": 117,
-  "aarch64_emulated": 2,
-  "aarch64_unknown": 5
+  "aarch64_real": 114,
+  "aarch64_emulated": 9,
+  "aarch64_unknown": 1
  },
  "utilities": [
   {
@@ -649,12 +649,13 @@
    "tests_macos": "29/29 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 127,
-     "pass": 127,
+     "cases": 128,
+     "pass": 128,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     },
     "aarch64": {
      "cases": 128,
@@ -1553,12 +1554,13 @@
      "status": "run"
     },
     "aarch64": {
-     "cases": 123,
-     "pass": 109,
+     "cases": 131,
+     "pass": 117,
      "stderr_only": 10,
      "fail": 4,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "emulated"
     }
    },
    "converted": true,
@@ -2306,12 +2308,13 @@
    "tests_macos": "44/44 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 86,
-     "pass": 86,
+     "cases": 87,
+     "pass": 87,
      "stderr_only": 0,
      "fail": 0,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     },
     "aarch64": {
      "cases": 87,
@@ -2352,8 +2355,8 @@
    "tests_macos": "2/2 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 54,
-     "pass": 52,
+     "cases": 55,
+     "pass": 53,
      "stderr_only": 1,
      "fail": 0,
      "unrepeatable": 1,
@@ -2361,13 +2364,13 @@
      "machine": "real"
     },
     "aarch64": {
-     "cases": 54,
-     "pass": 52,
+     "cases": 55,
+     "pass": 53,
      "stderr_only": 1,
      "fail": 0,
      "unrepeatable": 1,
      "status": "run",
-     "machine": "real"
+     "machine": "emulated"
     }
    },
    "converted": true,
@@ -2698,10 +2701,10 @@
    "parity": {
     "x86_64": {
      "cases": 312,
-     "pass": 285,
+     "pass": 288,
      "stderr_only": 6,
-     "fail": 19,
-     "unrepeatable": 2,
+     "fail": 18,
+     "unrepeatable": 0,
      "status": "run",
      "machine": "real"
     },
@@ -2936,8 +2939,8 @@
    "tests_macos": "1/1 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 69,
-     "pass": 67,
+     "cases": 73,
+     "pass": 71,
      "stderr_only": 1,
      "fail": 1,
      "unrepeatable": 0,
@@ -2945,13 +2948,13 @@
      "machine": "real"
     },
     "aarch64": {
-     "cases": 69,
-     "pass": 67,
+     "cases": 73,
+     "pass": 71,
      "stderr_only": 1,
      "fail": 1,
      "unrepeatable": 0,
      "status": "run",
-     "machine": "real"
+     "machine": "emulated"
     }
    },
    "converted": true,
@@ -3293,7 +3296,8 @@
    "decision": null,
    "gaps": [
     "-E counts wherever it stands; GNU applies it only to the scripts after it",
-    "in-place editing does not keep ACLs or extended attributes"
+    "-i keeps extended attributes and ACLs, but not a capability unless root runs it",
+    "-i stops when the file changed meanwhile, and leaves the edited text beside it (deliberate)"
    ]
   },
   {
@@ -3762,10 +3766,10 @@
    "parity": {
     "x86_64": {
      "cases": 95,
-     "pass": 86,
+     "pass": 90,
      "stderr_only": 0,
-     "fail": 6,
-     "unrepeatable": 3,
+     "fail": 5,
+     "unrepeatable": 0,
      "status": "run",
      "machine": "real"
     },
@@ -4008,21 +4012,21 @@
    "parity": {
     "x86_64": {
      "cases": 233,
-     "pass": 206,
-     "stderr_only": 19,
-     "fail": 8,
+     "pass": 202,
+     "stderr_only": 20,
+     "fail": 11,
      "unrepeatable": 0,
      "status": "run",
      "machine": "real"
     },
     "aarch64": {
      "cases": 233,
-     "pass": 203,
-     "stderr_only": 21,
-     "fail": 8,
-     "unrepeatable": 1,
+     "pass": 202,
+     "stderr_only": 20,
+     "fail": 11,
+     "unrepeatable": 0,
      "status": "run",
-     "machine": "real"
+     "machine": "emulated"
     }
    },
    "converted": true,
@@ -4035,7 +4039,11 @@
     "-S saves holes only in the gnu format",
     "a last block that is cut short is an error, where GNU's stops without a word (deliberate)",
     "a date that cannot be understood is an error, where GNU's takes the beginning of time (deliberate)",
-    "-A adds every archive named; GNU 1.35 buries all but the first behind an end mark (deliberate)"
+    "-A adds every archive named; GNU 1.35 buries all but the first behind an end mark (deliberate)",
+    "-A, -r, -u and --delete write a new archive beside the old one, which needs room for both (deliberate)",
+    "they refuse an archive with data after its end mark, and --delete one whose contents another member links to (deliberate)",
+    "a member that arrives at the file of another by a name that differs only in case or accents is an error (deliberate)",
+    "--remove-files keeps what has attributes, ACLs or macOS flags, as the archive does not hold them (deliberate)"
    ]
   },
   {
@@ -4135,12 +4143,13 @@
      "machine": "real"
     },
     "aarch64": {
-     "cases": 47,
+     "cases": 48,
      "pass": 41,
-     "stderr_only": 1,
+     "stderr_only": 2,
      "fail": 1,
      "unrepeatable": 4,
-     "status": "run"
+     "status": "run",
+     "machine": "emulated"
     }
    },
    "converted": true,
@@ -4884,20 +4893,22 @@
    "tests_macos": "8/9 tests passed (1 skipped)",
    "parity": {
     "x86_64": {
-     "cases": 82,
-     "pass": 65,
-     "stderr_only": 5,
-     "fail": 10,
-     "unrepeatable": 2,
-     "status": "run"
-    },
-    "aarch64": {
-     "cases": 82,
-     "pass": 66,
-     "stderr_only": 5,
+     "cases": 86,
+     "pass": 68,
+     "stderr_only": 7,
      "fail": 11,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
+    },
+    "aarch64": {
+     "cases": 86,
+     "pass": 68,
+     "stderr_only": 7,
+     "fail": 11,
+     "unrepeatable": 0,
+     "status": "run",
+     "machine": "emulated"
     }
    },
    "converted": true,
@@ -4959,20 +4970,22 @@
    "tests_macos": "10/10 tests passed",
    "parity": {
     "x86_64": {
-     "cases": 80,
-     "pass": 51,
+     "cases": 84,
+     "pass": 55,
      "stderr_only": 16,
      "fail": 13,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     },
     "aarch64": {
-     "cases": 80,
-     "pass": 51,
+     "cases": 84,
+     "pass": 55,
      "stderr_only": 16,
      "fail": 13,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "emulated"
     }
    },
    "converted": true,
