@@ -72,6 +72,8 @@ satisfied by coincidence; `frame-too-short` below shows it red against a real de
 | `version-event`: a version 1 client accepts version 2's events | `src/session.zig` | red | 1: versions: a version 1 connection has no close or ack_close |
 | `panel-in-v2`: an older connection may send the panel's requests | `src/protocol.zig` | red | 1: versions: a version 2 connection has no panel messages |
 | `panel-events-in-v2`: an older client takes the panel's events | `src/protocol.zig` | red | 1: versions: a version 2 connection has no panel messages |
+| `launch-in-v3`: a version 3 connection may send version 4's request | `src/protocol.zig` | red | 1: versions: launching and the menu's key are version 4's |
+| `menu-in-v3`: a version 3 client takes version 4's event | `src/protocol.zig` | red | 1: versions: launching and the menu's key are version 4's |
 | `panel-low`: a panel may be lower than its reserve | `src/validate.zig` | red | 1: panel: a dock names a window, the rest the connection, and the sizes are checked |
 
 The two `version-` rows were added and run on 23 Dec 2026, the three `panel-` rows on 24 Dec.

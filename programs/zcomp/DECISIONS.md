@@ -24,8 +24,14 @@ is hard to do by accident. zcomp closes the connection and does not kill the pro
 a pid from connect time, which may name another process by now.
 
 **A new window does not take the focus from another client.** Otherwise a background program could
-open a window under someone's typing and read a password. Launching from a panel needs an explicit
-hand-over of focus; that belongs with zpanel (Phase 6).
+open a window under someone's typing and read a password. The program the
+user just started from the panel is the exception (`panel_launch`). The panel names the process it
+made, and the kernel says which process a connection is from, so there is no token that another
+program could copy. It holds for one window, for ten seconds, and only while the user presses
+nothing: a key or button that goes down in between was meant for something else.
+
+**The Super key by itself opens the panel's menu, and no program sees it.** Terminals and toolkits
+use it only together with other keys, and then it reaches them as a modifier.
 
 **Out-of-date requests are ignored; malformed ones disconnect.** A clipboard, raise or cursor
 request can be honest and late, because focus or the pointer moved. A wrong size, serial of a

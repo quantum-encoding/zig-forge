@@ -364,6 +364,13 @@ pub const World = struct {
         return w.launchWith(ui, opts, quit, null);
     }
 
+    const first_pid = 5000;
+
+    /// The process the next program will be.
+    pub fn nextPid(w: *const World) u32 {
+        return @intCast(first_pid + w.programs.items.len);
+    }
+
     pub fn launchWith(w: *World, ui: *@import("zui").Ui, opts: zcomp_client.Options, quit: *const bool, after: ?Program.After) !*Program {
         const g = try alloc.create(Program);
         g.* = .{ .plat = &w.plat, .pair = undefined, .app = undefined, .client = undefined, .quit = quit };
@@ -371,6 +378,7 @@ pub const World = struct {
         g.app = try zcomp_client.App.init(alloc, g.transport(), Program.shm(&w.plat), ui, opts);
         const cookie = 1000 + w.programs.items.len;
         g.client = if (opts.panel) try w.comp.addPanel(g.pair.transport(1), cookie, w.now) else try w.comp.addClient(g.pair.transport(1), cookie, uid, w.now);
+        g.client.pid = @intCast(first_pid + w.programs.items.len);
         g.after = after;
         try w.programs.append(alloc, g);
         try w.run();

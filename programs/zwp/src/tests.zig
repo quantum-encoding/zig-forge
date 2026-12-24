@@ -120,6 +120,7 @@ fn randomRequest(rng: std.Random, st: *Store, op: p.RequestOp) p.Request {
             break :blk .{ .panel_dock = .{ .reserve = reserve, .height = if (rng.boolean()) 0 else rng.intRangeAtMost(u32, reserve, p.max_dimension) } };
         },
         .panel_activate => .{ .panel_activate = .{ .window = rng.int(u32), .serial = rng.int(u32) } },
+        .panel_launch => .{ .panel_launch = .{ .pid = rng.int(u32), .serial = rng.int(u32) } },
     };
 }
 
@@ -159,15 +160,16 @@ fn randomEvent(rng: std.Random, st: *Store, op: p.EventOp) p.Event {
             .title = randomUtf8(rng, &st.strings[0], p.max_title_bytes, false),
         } },
         .panel_window_gone => .{ .panel_window_gone = .{ .window = rng.int(u32) } },
+        .panel_menu => .{ .panel_menu = .{ .serial = rng.int(u32) } },
     };
 }
 
 fn anyRequestOp(rng: std.Random) p.RequestOp {
-    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.RequestOp.hello), @intFromEnum(p.RequestOp.panel_activate)));
+    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.RequestOp.hello), @intFromEnum(p.RequestOp.panel_launch)));
 }
 
 fn anyEventOp(rng: std.Random) p.EventOp {
-    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.EventOp.welcome), @intFromEnum(p.EventOp.panel_window_gone)));
+    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.EventOp.welcome), @intFromEnum(p.EventOp.panel_menu)));
 }
 
 // ---- property: round trip ----

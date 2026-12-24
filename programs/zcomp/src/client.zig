@@ -51,6 +51,8 @@ pub const Options = struct {
     /// A window of another program is new or changed, or (null) is gone. The title is the
     /// callee's to copy.
     on_window: ?*const fn (*anyopaque, window: u32, p.PanelFlags, title: ?[]const u8) void = null,
+    /// The key for the panel's menu.
+    on_menu: ?*const fn (*anyopaque) void = null,
     ctx: *anyopaque = undefined,
 };
 
@@ -142,6 +144,13 @@ pub const App = struct {
         try a.request(0, .{ .panel_activate = .{ .window = window, .serial = a.input_serial } }, &.{});
     }
 
+    /// The panel started this process, for the last key or button it got: its first window may
+    /// take the keyboard.
+    pub fn launched(a: *App, pid: u32) Error!void {
+        if (a.session.version < p.requestSince(.panel_launch)) return;
+        try a.request(0, .{ .panel_launch = .{ .pid = pid, .serial = a.input_serial } }, &.{});
+    }
+
     /// Handle every message waiting, then draw if there is something to draw and zcomp is
     /// ready for it. Call when the connection is readable, and after changing the ui.
     pub fn turn(a: *App) Error!void {
@@ -206,6 +215,10 @@ pub const App = struct {
             },
             .panel_window => |m| if (a.opts.on_window) |f| f(a.opts.ctx, m.window, m.flags, m.title),
             .panel_window_gone => |m| if (a.opts.on_window) |f| f(a.opts.ctx, m.window, .{}, null),
+            .panel_menu => |m| {
+                a.input_serial = m.serial;
+                if (a.opts.on_menu) |f| f(a.opts.ctx);
+            },
             .pointer_axis => |m| if (m.axis == .vertical) {
                 // zcomp sends 15 logical pixels a wheel click; zui scrolls in clicks.
                 const px = @as(f32, @floatFromInt(m.value)) / 256;

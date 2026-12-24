@@ -11,9 +11,9 @@ shot refused
 type test-only-password
 enter
 shot session
-# The desktop: Notes, then Counter, from the menu; Counter has nobody's keyboard until its button
-# in the bar is clicked; shutting down, thought better of; and logging out with programs open, once
-# thought better of.
+# The desktop: Notes, then Counter, from the menu, by the button and by the key; each has the
+# keyboard as it opens. Then Notes again by its button in the bar; shutting down, thought better
+# of; and logging out with programs open, once thought better of.
 to 30 782
 down
 up
@@ -22,14 +22,12 @@ to 60 637
 down
 up
 shot app
-to 30 782
-down
-up
+super
 to 60 663
 down
 up
 shot second
-to 370 782
+to 160 782
 down
 up
 shot front

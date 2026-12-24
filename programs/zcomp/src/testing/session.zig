@@ -16,6 +16,7 @@ const goldens = @import("goldens");
 const build_options = @import("build_options");
 const world = @import("world.zig");
 const World = world.World;
+const Program = world.Program;
 const input = zcomp.input;
 const testing = std.testing;
 
@@ -84,7 +85,7 @@ const Player = struct {
             if (text[0] == '#') return;
             const sp = std.mem.indexOfScalar(u8, text, ' ') orelse text.len;
             const arg = if (sp < text.len) text[sp + 1 ..] else "";
-            const cmd = std.meta.stringToEnum(enum { to, down, up, type, enter, escape, clear, output, shot }, text[0..sp]) orelse return error.BadScript;
+            const cmd = std.meta.stringToEnum(enum { to, down, up, type, enter, escape, super, clear, output, shot }, text[0..sp]) orelse return error.BadScript;
             switch (cmd) {
                 .to => {
                     const c = std.mem.indexOfScalar(u8, arg, ' ') orelse return error.BadScript;
@@ -99,6 +100,7 @@ const Player = struct {
                 .type => try s.typeText(arg),
                 .enter => try s.tap(28),
                 .escape => try s.tap(1),
+                .super => try s.tap(zcomp.keymap.key.left_meta),
                 .clear => {
                     try s.send(&s.keyboard, input.ev_key, zcomp.keymap.key.left_ctrl, 1);
                     try s.tap((try strokeFor('u')).code);
@@ -153,6 +155,7 @@ const Login = struct {
     p: Player = undefined,
     greeter: login.Greeter = undefined,
     panel: Panel = undefined,
+    bar: *Program = undefined,
     notes: demo.Notes = undefined,
     counter: demo.Counter = undefined,
     has_notes: bool = false,
@@ -176,7 +179,7 @@ const Login = struct {
         try l.panel.init(testing.allocator, &.{ "Terminal", "Notes", "Counter" });
         l.panel.setClock("09:41");
         l.done = false;
-        _ = try l.p.w.launchWith(&l.panel.ui, l.panel.options(), &l.done, .{ .ctx = &l.panel, .f = panelStep });
+        l.bar = try l.p.w.launchWith(&l.panel.ui, l.panel.options(), &l.done, .{ .ctx = &l.panel, .f = panelStep });
         l.in_session = true;
     }
 
@@ -230,10 +233,12 @@ const Login = struct {
                         // zterm_ui has its own goldens; here it is a line in the menu.
                         return error.NotInTheScript;
                     } else if (i == 1) {
+                        try l.bar.app.launched(l.p.w.nextPid());
                         try l.notes.init(testing.allocator);
                         l.has_notes = true;
                         _ = try l.p.w.launch(&l.notes.ui, l.notes.options(), &l.notes.quit);
                     } else {
+                        try l.bar.app.launched(l.p.w.nextPid());
                         try l.counter.init(testing.allocator);
                         l.has_counter = true;
                         _ = try l.p.w.launch(&l.counter.ui, l.counter.options(), &l.counter.quit);
