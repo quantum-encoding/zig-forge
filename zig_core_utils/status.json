@@ -4803,6 +4803,7 @@
     "a FILE that is missing or a directory is an error; GNU's then shows nobody and succeeds (deliberate)",
     "control characters in records are shown as ? (deliberate)",
     "without systemd it reads /run/utmp, which Debian 13's no longer does (deliberate)",
+    "-b and -a show the kernel's time of starting; GNU's shows that of a file written some seconds later (deliberate)",
     "--lookup does not ask the name server"
    ]
   },
