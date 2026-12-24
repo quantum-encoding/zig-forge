@@ -37,6 +37,7 @@ pub fn build(b: *std.Build) void {
     // 1 + 2: BPF object (clang), with vmlinux.h auto-generation.
     // ---------------------------------------------------------------
     const gen_vmlinux = b.addSystemCommand(&.{
+        // zig-lens-ignore: SHELL-CHILD a fixed script; its only argument is the build folder, and it quotes it
         "sh", "-c",
         \\set -e
         \\cd "$0"

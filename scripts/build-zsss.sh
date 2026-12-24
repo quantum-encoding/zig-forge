@@ -94,6 +94,14 @@ android_api=29
 id="$("$ROOT/scripts/zig-source-id.sh" "$ZSSS")"
 
 cd "$ZSSS"
+# Only an archive this run writes may be stamped (scripts/archives-aside.sh). Any exit
+# before archives_settle puts the earlier archives back.
+# shellcheck source=archives-aside.sh
+. "$ROOT/scripts/archives-aside.sh"
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/build-zsss.XXXXXX")"
+trap 'archives_restore; rm -rf "$scratch"' EXIT
+archives_aside "$PWD"/zig-out/lib/libzsss-*.a "$PWD"/zig-out/lib/zsss-*-windows.lib \
+  "$PWD"/zig-out/lib/libzsss-*-android.so
 "$ZIG" build apple linux windows
 
 # Android: the four ABIs build.zig's android step names, in the order it names them, as
@@ -105,8 +113,6 @@ cd "$ZSSS"
 android_targets=(aarch64-linux-android arm-linux-androideabi x86_64-linux-android x86-linux-android)
 android_names=(aarch64-android arm-android x86_64-android x86-android)
 android_triples=(aarch64-linux-android arm-linux-androideabi x86_64-linux-android i686-linux-android)
-scratch="$(mktemp -d "${TMPDIR:-/tmp}/build-zsss.XXXXXX")"
-trap 'rm -rf "$scratch"' EXIT
 for i in "${!android_targets[@]}"; do
   out="zig-out/lib/libzsss-${android_names[$i]}.a"
   "$ZIG" build-lib -OReleaseFast -target "${android_targets[$i]}" -lc -static -fPIC \
@@ -164,5 +170,6 @@ for archive in zig-out/lib/libzsss-*.a zig-out/lib/zsss-*-windows.lib zig-out/li
   "$ROOT/scripts/stamp-archive.sh" "$archive" "$id" "$ZIG_TOOLCHAIN_ID"
   stamped=$((stamped + 1))
 done
+archives_settle
 
 echo "zsss built with $ZIG_TOOLCHAIN_ID; ${#apple[@]} Apple archives link-checked, $stamped archives stamped as $id"

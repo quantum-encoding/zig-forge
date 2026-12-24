@@ -74,6 +74,14 @@ fi
 # that reads stale, never one that claims a newer source than the archive holds.
 id="$("$ROOT/scripts/zig-source-id.sh" "$ROOT/$DIR")"
 
+# Only an archive this build writes may be stamped (scripts/archives-aside.sh). Any exit
+# before archives_settle puts the earlier archives back. The paths are absolute because
+# the trap must not depend on the working directory.
+# shellcheck source=archives-aside.sh
+. "$ROOT/scripts/archives-aside.sh"
+trap archives_restore EXIT
+archives_aside "$PWD"/zig-out/lib/*.a "$PWD"/zig-out/lib/*.lib
+
 if [ "$(uname -s)" = Darwin ]; then
   case "$(uname -m)" in
     arm64) arch=aarch64 ;;
@@ -89,7 +97,7 @@ else
   esac
 fi
 
-built=0
+archives=()
 for archive in zig-out/lib/*.a zig-out/lib/*.lib; do
   [ -e "$archive" ] || continue
   if [ "$(uname -s)" = Darwin ]; then
@@ -99,9 +107,12 @@ for archive in zig-out/lib/*.a zig-out/lib/*.lib; do
     # stays: a link that must load every member.
     "$ROOT/scripts/check-apple-archive.sh" "$archive" >/dev/null
   fi
+  archives+=("$archive")
+done
+[ "${#archives[@]}" -gt 0 ] || { echo "error: zig build $step produced no archive in $DIR/zig-out/lib" >&2; exit 1; }
+
+for archive in "${archives[@]}"; do
   "$ROOT/scripts/stamp-archive.sh" "$archive" "$id" "$ZIG_TOOLCHAIN_ID"
   echo "built + stamped $DIR/$archive ($MODE, $ZIG_TOOLCHAIN_ID)"
-  built=$((built + 1))
 done
-
-[ "$built" -gt 0 ] || { echo "error: zig build $step produced no archive in $DIR/zig-out/lib" >&2; exit 1; }
+archives_settle

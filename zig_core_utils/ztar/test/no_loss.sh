@@ -60,7 +60,15 @@ else echo "SKIP attributes"; fi
 echo 1 > acl; if { [ "$(uname)" = Darwin ] && chmod +a 'everyone deny execute' acl; } 2>/dev/null || setfacl -m u:12345:r acl 2>/dev/null; then
   "$T" -cf acl.tar --remove-files acl 2>/dev/null; is "a file with an access list stays" "$? $(cat acl)" "2 1"
 else echo "SKIP access lists"; fi
+# Files named like those in which macOS keeps attributes, but which are files like others;
+# in $CI, on a disk without attributes, also real ones.
+for p in "$W" ${CI:+"$CI"}; do D=$(mktemp -d "$p/co-XXXXXX"); (cd "$D"; mkdir -p f/sub f/._sub2 f/sub2; echo 1 > f/a; echo 2 > f/b; echo 3 > f/sub/x; echo 4 > f/sub2/y
+  echo own > f/._lonely; [ "$p" = "$W" ] && { echo own > f/._a; echo own > f/._._a; echo own > f/._sub; }
+  "$T" -cf o.tar --remove-files f 2> err; echo "$? $(find f 2>/dev/null | wc -l | tr -d ' ') $("$T" -xOf o.tar f/a f/sub/x f/._lonely | sort | tr '\n' ' ')") > "$W/co.out"
+  is "names like ._f" "$(cat "$W/co.out")" "0 0 1 3 own "; done
 if [ "$(uname)" = Darwin ]; then
+  D=$(mktemp -d "${CI:-$W}/ct-XXXXXX"); (cd "$D"; mkdir f; echo 1 > f/a; echo 2 > f/b; xattr -w user.note text f/a; "$T" -cf o.tar --remove-files f 2> err; echo "$? $(ls f | tr '\n' ' ')$(xattr -p user.note f/a) $(grep -vc 'f/a: not removed\|f: Cannot rmdir\|previous errors' err)") > "$W/ct.out"
+  is "a tagged file stays, and only it is named" "$(cat "$W/ct.out")" "2 a text 0"
   : > fork; xattr -wx com.apple.ResourceFork 5253 fork; "$T" -cf fork.tar --remove-files fork 2>/dev/null; is "a resource fork stays" "$? $(xattr -px com.apple.ResourceFork fork | tr -d ' ')" "2 5253"
   for f in hidden nodump opaque uchg uappnd; do echo 1 > fl; chflags $f fl; "$T" -cf fl.tar --remove-files fl 2> fl.err; is "a file with the flag $f stays" "$? $(cat fl) $(grep -c 'the flag' fl.err)" "2 1 1"; chflags 0 fl; done
   echo 1 > opened; xattr -w 'com.apple.lastuseddate#PS' x opened; "$T" -cf op.tar --remove-files opened; is "the date of opening does not count" "$? $([ -e opened ] && echo there)" "0 "
