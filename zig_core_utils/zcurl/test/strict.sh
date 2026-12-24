@@ -8,13 +8,14 @@ cd "$D" || exit 1
 unset http_proxy https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy
 python3 "$HERE/../../audit/web.py" '
 n=0 bad=0
-# A server at $L whose queue is full, so that it answers no more connections.
+# A server at $L whose queue is full, so that it answers no more connections. macOS
+# keeps at least 128 waiting, whatever is asked for.
 exec 9< <(exec python3 -c "
 import socket, sys, time
 s = socket.socket(); s.bind((\"127.0.0.1\", 0)); s.listen(0)
-c = [socket.socket() for i in range(4)]
+c = [socket.socket() for i in range(200)]
 for x in c: x.setblocking(False); x.connect_ex(s.getsockname())
-print(s.getsockname()[1], flush=True); sys.stdout.close(); time.sleep(60)"); K=$!
+print(s.getsockname()[1], flush=True); sys.stdout.close(); time.sleep(600)"); K=$!
 read -r p <&9; L=http://127.0.0.1:$p
 # is NAME STATUS TEXT COMMAND...: the exit status, and a part of what is written
 is() { name=$1 st=$2 text=$3; shift 3; got=$("$@" 2>&1); r=$?; n=$((n+1))
