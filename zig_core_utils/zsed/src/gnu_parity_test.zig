@@ -12,7 +12,8 @@
 //!     implementation zsed's author did not write. Skipped when gsed is absent.
 //!
 //! The zsed binary under test is located via the ZSED_BIN env var (set by
-//! build.zig); gsed via GSED_BIN (default /opt/homebrew/bin/gsed).
+//! build.zig); GNU sed via GSED_BIN (default /usr/bin/sed on Linux, else
+//! /opt/homebrew/bin/gsed).
 //!
 //! Everything is driven through `system` because this Zig's std.fs / child
 //! process APIs are mid-refactor; the shell does the plumbing (temp files, pipes,
@@ -35,7 +36,7 @@ fn zsedBin() []const u8 {
 }
 
 fn gsedBin() []const u8 {
-    return envOr("GSED_BIN", "/opt/homebrew/bin/gsed");
+    return envOr("GSED_BIN", if (@import("builtin").os.tag == .linux) "/usr/bin/sed" else "/opt/homebrew/bin/gsed");
 }
 
 /// Single-quote a shell word, escaping any embedded single quotes, so arbitrary

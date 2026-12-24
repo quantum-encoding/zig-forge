@@ -160,6 +160,8 @@ test "differential parity against grep -E" {
 
     var failures: usize = 0;
     for (differential_patterns) |pat| {
+        // GNU's grep knows \d only with -P, the Mac's with -E too.
+        if (@import("builtin").os.tag == .linux and std.mem.eql(u8, pat, "\\d+")) continue;
         const z = try runZregex(gpa, io, pat);
         defer gpa.free(z.stdout);
         const g = try runGrep(gpa, io, grep, pat);
