@@ -74,6 +74,33 @@ test "a variable font at other weights agrees with fontTools" {
     try testing.expectEqual([2]f32{ 100, 900 }, (try webfont.weights(testing.allocator, bytes)).?);
 }
 
+test "a WOFF table cut off anywhere, or with a wrong checksum, is refused" {
+    const gpa = testing.allocator;
+    const good = try read(gpa, "lora-latin-400-normal.woff");
+    defer gpa.free(good);
+    const bad = try gpa.dupe(u8, good);
+    defer gpa.free(bad);
+    var checked: usize = 0;
+    for (0..std.mem.readInt(u16, good[12..14], .big)) |i| {
+        const entry = 44 + 20 * i;
+        const at = std.mem.readInt(u32, good[entry + 4 ..][0..4], .big);
+        const size = std.mem.readInt(u32, good[entry + 8 ..][0..4], .big);
+        if (size == std.mem.readInt(u32, good[entry + 12 ..][0..4], .big)) continue;
+        checked += 1;
+        bad[at + size - 1] ^= 1;
+        try testing.expectError(error.BadFont, webfont.convert(gpa, bad, 400));
+        bad[at + size - 1] ^= 1;
+        var n: u32 = 0;
+        while (n < size) : (n += 1 + size / 60) {
+            std.mem.writeInt(u32, bad[entry + 8 ..][0..4], n, .big);
+            try testing.expectError(error.BadFont, webfont.convert(gpa, bad, 400));
+        }
+        std.mem.writeInt(u32, bad[entry + 8 ..][0..4], size, .big);
+    }
+    try testing.expect(checked > 5);
+    gpa.free(try webfont.convert(gpa, bad, 400));
+}
+
 test "damaged web fonts are refused or read" {
     const gpa = testing.allocator;
     var prng = std.Random.DefaultPrng.init(11);

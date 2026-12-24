@@ -109,7 +109,8 @@ fn buildVersionMessage(remote_addr: posix.sockaddr.in, allocator: std.mem.Alloca
     try payload.appendSlice(allocator, buf[0..2]);
 
     // Nonce (random)
-    const nonce: u64 = @intCast(std.mem.bytesToValue(u128, std.mem.asBytes(&ts)) & 0xFFFFFFFFFFFFFFFF);
+    var nonce: u64 = undefined;
+    if (linux.getrandom(std.mem.asBytes(&nonce), @sizeOf(u64), 0) != @sizeOf(u64)) return error.NoRandomness;
     std.mem.writeInt(u64, &buf, nonce, .little);
     try payload.appendSlice(allocator, &buf);
 
