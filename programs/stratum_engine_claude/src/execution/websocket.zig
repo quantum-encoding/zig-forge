@@ -6,11 +6,7 @@ const posix = std.posix;
 const linux = std.os.linux;
 const crypto = std.crypto;
 const Sha1 = crypto.hash.Sha1;
-
-// Random bytes helper for Zig 0.16.2187+
-fn getRandomBytes(buf: []u8) void {
-    _ = linux.getrandom(buf.ptr, buf.len, 0);
-}
+const random = @import("../random.zig");
 
 /// WebSocket opcode types
 pub const Opcode = enum(u8) {
@@ -50,7 +46,7 @@ pub const HandshakeBuilder = struct {
     path: []const u8,
     sec_key: [24]u8, // Base64-encoded 16-byte random value
 
-    pub fn init(host: []const u8, port: u16, path: []const u8) HandshakeBuilder {
+    pub fn init(host: []const u8, port: u16, path: []const u8) random.Error!HandshakeBuilder {
         var builder: HandshakeBuilder = .{
             .host = host,
             .port = port,
@@ -60,7 +56,7 @@ pub const HandshakeBuilder = struct {
 
         // Generate random Sec-WebSocket-Key (16 bytes → 24 base64 chars)
         var random_bytes: [16]u8 = undefined;
-        getRandomBytes(&random_bytes);
+        try random.fill(&random_bytes);
         _ = std.base64.standard.Encoder.encode(&builder.sec_key, &random_bytes);
 
         return builder;
@@ -213,7 +209,7 @@ pub const FrameBuilder = struct {
         // Masking key (if client → server)
         var mask_key: [4]u8 = undefined;
         if (masked) {
-            getRandomBytes(&mask_key);
+            try random.fill(&mask_key);
             @memcpy(buffer[pos..][0..4], &mask_key);
             pos += 4;
         }
@@ -259,7 +255,7 @@ pub const FrameBuilder = struct {
 
 // Tests
 test "handshake builder" {
-    const builder = HandshakeBuilder.init("example.com", 443, "/ws");
+    const builder = try HandshakeBuilder.init("example.com", 443, "/ws");
 
     var buffer: [1024]u8 = undefined;
     const request = try builder.buildRequest(&buffer);
@@ -298,4 +294,21 @@ test "frame builder - ping/pong" {
     const pong = try FrameBuilder.buildPongFrame(&buffer, &.{}, false);
     try std.testing.expectEqual(@as(usize, 2), pong.len);
     try std.testing.expectEqual(@as(u8, 0x8A), pong[0]); // FIN + PONG
+}
+
+test "no handshake without random bytes" {
+    try random.expectRefusal(struct {
+        fn f() !void {
+            _ = try HandshakeBuilder.init("host", 443, "/");
+        }
+    }.f);
+}
+
+test "no masked frame without a random mask" {
+    try random.expectRefusal(struct {
+        fn f() !void {
+            var buf: [64]u8 = undefined;
+            _ = try FrameBuilder.buildTextFrame(&buf, "text", true);
+        }
+    }.f);
 }
