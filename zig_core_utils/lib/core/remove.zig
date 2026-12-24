@@ -64,14 +64,38 @@ pub const Remover = struct {
             return r.failed(if (target_dir and !r.o.recursive) error.EISDIR else error.ENOTDIR);
         }
         _ = r.one(sys.cwd, operand, st);
-        while (r.stack.items.len > 0) r.step();
+        while (r.stack.items.len > 0) {
+            if (r.o.moved) |m| if (m.away) return r.leave();
+            r.step();
+        }
+    }
+
+    /// Give up on what is open.
+    fn leave(r: *Remover) void {
+        for (r.stack.items) |*x| {
+            if (x.fd >= 0) sys.close(x.fd);
+            x.mem.deinit();
+        }
+        r.stack.items.len = 0;
     }
 
     fn push(r: *Remover, s: []const u8) void {
         r.path.appendSlice(core.arena, s) catch core.oom();
     }
 
+    /// Whether the disk with the originals of a move has gone. Then every other file would
+    /// fail as well, and the caller says so once.
+    fn lostDisk(r: *Remover) bool {
+        const m = r.o.moved orelse return false;
+        if (!m.away) if (m.home) |h| {
+            m.away = h.isGone();
+        };
+        if (m.away) r.ok = false;
+        return m.away;
+    }
+
     fn failed(r: *Remover, e: sys.Error) void {
+        if (r.lostDisk()) return;
         core.fail(e, "cannot remove {f}", .{core.qa(r.path.items)});
         r.ok = false;
     }
@@ -99,6 +123,7 @@ pub const Remover = struct {
                 r.failed(e);
                 return false;
             })) {
+                if (r.lostDisk()) return false;
                 core.warn("{f} was changed or replaced after it was copied; it stays", .{core.qa(r.path.items)});
                 r.ok = false;
                 return false;
@@ -230,12 +255,7 @@ pub const Remover = struct {
                 up.fd = r.reopen(done.fd, up.st) catch |e| {
                     r.failed(e);
                     // The way back is lost; give up on this operand.
-                    for (r.stack.items) |*x| {
-                        if (x.fd >= 0) sys.close(x.fd);
-                        x.mem.deinit();
-                    }
-                    r.stack.items.len = 0;
-                    return;
+                    return r.leave();
                 };
             }
             parent = up.fd;
@@ -260,6 +280,7 @@ pub const Remover = struct {
                 r.failed(e);
                 return false;
             })) {
+                if (r.lostDisk()) return false;
                 core.warn("{f} was changed or replaced after it was copied; it stays", .{core.qa(r.path.items)});
                 r.ok = false;
                 return false;

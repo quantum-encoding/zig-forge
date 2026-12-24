@@ -14,6 +14,26 @@ pub fn idOf(s: Stat) Id {
     return .{ .dev = s.dev(), .ino = s.ino };
 }
 
+/// A folder that was there, to notice when its disk is gone: pulled out, or its network
+/// lost. What was mounted there then has another device or none.
+pub const Place = struct {
+    path: []const u8,
+    dev: u64,
+
+    pub fn of(path: []const u8) ?Place {
+        const st = sys.stat(path) catch return null;
+        return .{ .path = core.dupe(path), .dev = st.dev() };
+    }
+
+    pub fn isGone(p: Place) bool {
+        const st = sys.stat(p.path) catch |e| return switch (e) {
+            error.ENOENT, error.ENOTDIR, error.ENXIO, error.ENODEV, error.EIO, error.ENOTCONN, error.ESTALE, error.ETIMEDOUT => true,
+            else => false,
+        };
+        return st.dev() != p.dev;
+    }
+};
+
 /// `st` is how the original was when it was last found equal to `dst`.
 pub const Item = struct {
     st: Stat,
@@ -37,6 +57,9 @@ pub const Moved = struct {
     gone: std.ArrayListUnmanaged(Id) = .empty,
     /// Whether the originals are on a file system that numbers files afresh.
     renumbers: ?bool = null,
+    /// Where the originals are, and whether their disk went away while they were removed.
+    home: ?Place = null,
+    away: bool = false,
 
     /// `needed`: it holds the attributes of a file that stayed.
     pub const Finding = enum { copied, new, changed, needed };

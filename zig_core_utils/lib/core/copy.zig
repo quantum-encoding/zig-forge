@@ -91,6 +91,11 @@ pub const Copier = struct {
     taken: moved.Moved = .{},
     /// The first file with an attribute that the other file system cannot hold.
     lost: ?[]const u8 = null,
+    /// The folders that a move goes from and to, as they were at first.
+    from: ?moved.Place = null,
+    to: ?moved.Place = null,
+    /// The one whose disk went away, or "" if it is not known which. Stop then.
+    away: ?[]const u8 = null,
     /// All such files of this operand.
     short: std.StringHashMapUnmanaged(void) = .empty,
     /// The attributes of the file being copied, before that began.
@@ -112,7 +117,25 @@ pub const Copier = struct {
         return if (p.len == g.temp.len) g.final else std.mem.concat(core.arena, u8, &.{ g.final, p[g.temp.len..] }) catch core.oom();
     }
 
+    /// Whether a disk of this move has gone, which makes the rest pointless.
+    fn lostDisk(c: *Copier, e: anyerror) bool {
+        if (!c.o.move or c.away != null) return c.away != null;
+        if (c.to) |p| if (p.isGone()) {
+            c.away = p.path;
+        };
+        if (c.away == null) if (c.from) |p| if (p.isGone()) {
+            c.away = p.path;
+        };
+        // The device can be gone before its folder is.
+        if (c.away == null and c.stage != null and (e == error.ENXIO or e == error.ENODEV or e == error.ENOTCONN)) c.away = "";
+        return c.away != null;
+    }
+
     fn failed(c: *Copier, e: anyerror, comptime fmt: []const u8, args: anytype) bool {
+        if (c.lostDisk(e)) {
+            c.ok = false;
+            return false;
+        }
         if (c.stage == null or !moved.interrupted()) core.fail(e, fmt, args);
         c.ok = false;
         return false;
@@ -140,6 +163,8 @@ pub const Copier = struct {
         c.root_dst = null;
         c.into_self = false;
         c.crossed = false;
+        c.from = moved.Place.of(dirPart(src)) orelse c.from;
+        if (c.to == null) c.to = moved.Place.of(dirPart(dst));
         const done = c.one(src, dst, true, null, null);
         if (c.crossed) moved.releaseSignals();
         return done and c.crossed;
@@ -450,7 +475,7 @@ pub const Copier = struct {
 
         c.crossed = true;
         c.list.clearRetainingCapacity();
-        c.taken = .{};
+        c.taken = .{ .home = c.from };
         c.lost = null;
         c.short = .empty;
         moved.holdSignals();
@@ -609,6 +634,7 @@ pub const Copier = struct {
     /// Remove an unfinished copy and forget what was made for it.
     fn discard(c: *Copier) void {
         const g = c.stage orelse return;
+        if (c.away != null) return;
         for (c.list.items) |t| if (t.st.isDir()) sys.chmodNoFollowAt(sys.cwd, t.dst, 0o700) catch {};
         var r: core.remove.Remover = .{ .o = .{ .recursive = true, .force = true } };
         r.remove(g.temp);
@@ -804,7 +830,7 @@ pub const Copier = struct {
                     }
                 };
                 if (!c.one(core.join(src, n.s), core.join(dst, n.s), false, dev, &here)) good = false;
-                if (c.into_self) return false;
+                if (c.into_self or c.away != null) return false;
             }
         }
         if (!good and c.stage != null) return false;

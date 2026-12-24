@@ -43,6 +43,21 @@ pub fn main(i: core.Init) u8 {
     return core.start(i, "zmv", help, run);
 }
 
+/// Say once that a disk went away, and what that means for the files not moved.
+fn stopped(c: *copy.Copier, rest: []const []const u8, arrived: bool) void {
+    const disk = if (c.taken.away) c.taken.home.?.path else c.away.?;
+    const which: []const u8 = if (disk.len > 0) "the disk of " else "a disk";
+    const name = if (disk.len > 0) std.fmt.allocPrint(core.arena, "{f}", .{core.qa(if (disk.len > 1) std.mem.trimEnd(u8, disk, "/") else disk)}) catch core.oom() else "";
+    if (arrived) return core.warn("{s}{s} went away; what was to be moved from it has arrived, but originals are still on it", .{ which, name });
+    var files: usize = 0;
+    var w: core.fs.Walk = .{ .operands = rest, .recurse = true };
+    while (w.next()) |e| if (e.kind == .node) {
+        files += 1;
+    };
+    if (files == 0) return core.warn("{s}{s} went away; the files on it were not moved", .{ which, name });
+    core.warn("{s}{s} went away; {d} file{s} not moved and {s} untouched", .{ which, name, files, if (files == 1) " was" else "s were", if (files == 1) "is" else "are" });
+}
+
 const O = enum { backup, b, exchange, force, interactive, no_clobber, no_copy, strip, suffix, target, no_target, update, u, verbose, context, debug, help, version };
 const P = core.opts.Parser(O);
 const options = [_]P.Opt{
@@ -113,17 +128,20 @@ fn run(args: []const []const u8) u8 {
     const t = copy.target(p.operands.items, target, no_target);
     var c: copy.Copier = .init(o);
     var gone: core.remove.Remover = .{ .o = .{ .recursive = true, .force = true, .verbose = o.verbose, .moved = &c.taken } };
-    for (t.files) |f0| {
+    for (t.files, 0..) |f0, n| {
         const f = if (strip) blk: {
             const s = std.mem.trimEnd(u8, f0, "/");
             break :blk if (s.len == 0) f0 else s;
         } else f0;
         const dst = if (t.dir) |d| copy.into(d, f) else t.last;
         // The source goes only after a complete copy to another file system.
-        if (c.move(f, dst)) {
-            gone.remove(f);
-            c.settled();
+        const arrived = c.move(f, dst);
+        if (arrived) gone.remove(f);
+        if (c.away != null or c.taken.away) {
+            stopped(&c, t.files[n + @intFromBool(arrived) ..], arrived);
+            break;
         }
+        if (arrived) c.settled();
     }
     return if (c.ok and gone.ok) 0 else 1;
 }
