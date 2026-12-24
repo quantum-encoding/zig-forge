@@ -84,6 +84,17 @@ const CGroup = extern struct {
 };
 extern "c" fn getgrgid(gid: u32) ?*CGroup;
 
+/// Where the folders of all test runs go. They stay there for their owner to clear: some
+/// machines allow no removal by tests.
+const scratch = "/tmp/zcu-tests";
+var told = false;
+fn makeScratch() void {
+    // Everybody may put folders there, as in /tmp.
+    if (std.c.mkdir(scratch, 0o777) == 0) _ = std.c.chmod(scratch, 0o1777);
+    if (!told) std.debug.print("test folders stay in " ++ scratch ++ "/zchown-*\n", .{});
+    told = true;
+}
+
 /// The program under test. `zig build test` gives its path relative to the build's folder,
 /// while the tests run it in others.
 fn toolPath() [:0]const u8 {
@@ -191,7 +202,8 @@ const Env = struct {
     fn init(alloc: std.mem.Allocator, io: std.Io) !Env {
         const groups = try twoGroups();
         var tmpl: [48]u8 = @splat(0);
-        const prefix = "/tmp/zchown_parity_XXXXXX";
+        const prefix = scratch ++ "/zchown-XXXXXX";
+        makeScratch();
         @memcpy(tmpl[0..prefix.len], prefix);
         const made = mkdtemp(@ptrCast(&tmpl)) orelse return error.MkdtempFailed;
         const root = try alloc.dupeSentinel(u8, std.mem.span(made), 0);
@@ -212,8 +224,6 @@ const Env = struct {
     }
 
     fn deinit(self: *Env) void {
-        var argv = [_][]const u8{ "/bin/rm", "-rf", self.root };
-        _ = std.process.run(self.alloc, self.io, .{ .argv = &argv }) catch null;
         self.alloc.free(self.root);
         self.alloc.free(self.zdir);
         self.alloc.free(self.gdir);
