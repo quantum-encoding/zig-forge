@@ -20,7 +20,7 @@
 //!   4. Exchange endpoints through signaling (future: DHT or relay)
 
 const std = @import("std");
-const builtin = @import("builtin");
+const random = @import("../random.zig");
 const net = std.Io.net;
 const Io = std.Io;
 const posix = std.posix;
@@ -33,23 +33,6 @@ fn milliTimestamp(io: Io) i64 {
     var ts: std.c.timespec = undefined;
     _ = std.c.clock_gettime(.MONOTONIC, &ts);
     return @as(i64, ts.sec) * 1000 + @divFloor(@as(i64, ts.nsec), 1_000_000);
-}
-
-// Cross-platform random bytes
-fn getRandomBytes(buf: []u8) void {
-    switch (builtin.os.tag) {
-        .macos, .ios, .tvos, .watchos => {
-            std.c.arc4random_buf(buf.ptr, buf.len);
-        },
-        .linux => {
-            _ = std.os.linux.getrandom(buf.ptr, buf.len, 0);
-        },
-        else => {
-            for (buf) |*b| {
-                b.* = 0;
-            }
-        },
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -141,7 +124,7 @@ pub const StunClient = struct {
 
         // Generate transaction ID
         var transaction_id: [12]u8 = undefined;
-        getRandomBytes(&transaction_id);
+        try random.fill(&transaction_id);
 
         return Self{
             .io = io,
@@ -535,4 +518,12 @@ test "stun header serialization" {
     try std.testing.expectEqual(header.msg_type, decoded.msg_type);
     try std.testing.expectEqual(header.length, decoded.length);
     try std.testing.expectEqualSlices(u8, &header.transaction_id, &decoded.transaction_id);
+}
+
+test "no query without a random id" {
+    try random.expectRefusal(struct {
+        fn f() !void {
+            _ = try StunClient.init(std.testing.io);
+        }
+    }.f);
 }

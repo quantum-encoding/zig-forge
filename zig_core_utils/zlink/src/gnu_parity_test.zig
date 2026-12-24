@@ -18,7 +18,14 @@ const testing = std.testing;
 const io = testing.io;
 const Io = std.Io;
 
-const zlink_bin = build_options.zlink_exe;
+/// The program under test. `zig build test` gives its path relative to the build's folder,
+/// while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(build_options.zlink_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/link",
@@ -108,7 +115,7 @@ fn diffAgainstGnu(args: []const []const u8, setup: ?Fixture, check: ?Check) !voi
 
     var res_gnu = try runTool(allocator, gnu, args, tmp_gnu.dir);
     defer res_gnu.deinit(allocator);
-    var res_z = try runTool(allocator, zlink_bin, args, tmp_z.dir);
+    var res_z = try runTool(allocator, toolPath(), args, tmp_z.dir);
     defer res_z.deinit(allocator);
 
     const gnu_stderr = try normalize(allocator, res_gnu.stderr, gnu);
@@ -262,7 +269,7 @@ test "abbreviated long option --vers acts as --version (exit codes match)" {
     defer tmp.cleanup();
     var res_gnu = try runTool(allocator, gnu, &.{"--vers"}, tmp.dir);
     defer res_gnu.deinit(allocator);
-    var res_z = try runTool(allocator, zlink_bin, &.{"--vers"}, tmp.dir);
+    var res_z = try runTool(allocator, toolPath(), &.{"--vers"}, tmp.dir);
     defer res_z.deinit(allocator);
     try testing.expectEqual(@as(u8, 0), res_gnu.code);
     try testing.expectEqual(@as(u8, 0), res_z.code);
@@ -280,7 +287,7 @@ test "--help after operands wins (getopt permutation): exit 0, no link created" 
     try fixtureFileA(tmp_z.dir);
     var res_gnu = try runTool(allocator, gnu, &.{ "a", "b", "--help" }, tmp_gnu.dir);
     defer res_gnu.deinit(allocator);
-    var res_z = try runTool(allocator, zlink_bin, &.{ "a", "b", "--help" }, tmp_z.dir);
+    var res_z = try runTool(allocator, toolPath(), &.{ "a", "b", "--help" }, tmp_z.dir);
     defer res_z.deinit(allocator);
     try testing.expectEqual(@as(u8, 0), res_gnu.code);
     try testing.expectEqual(@as(u8, 0), res_z.code);
@@ -293,7 +300,7 @@ test "--help after operands wins (getopt permutation): exit 0, no link created" 
 // GNU behavior byte-for-byte when no GNU binary is installed.
 
 fn runZlink(allocator: std.mem.Allocator, args: []const []const u8, cwd: Io.Dir) !RunOutcome {
-    return runTool(allocator, zlink_bin, args, cwd);
+    return runTool(allocator, toolPath(), args, cwd);
 }
 
 test "literal: missing operand diagnostic bytes" {

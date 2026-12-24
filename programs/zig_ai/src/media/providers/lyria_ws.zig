@@ -3,32 +3,11 @@
 // Adapted for Google's BidiGenerateMusic API
 
 const std = @import("std");
-const builtin = @import("builtin");
+const random = @import("../../random.zig");
+const TlsConnection = @import("../../tls_connection.zig").TlsConnection;
 const Io = std.Io;
 const net = std.Io.net;
-const tls = std.crypto.tls;
 const Allocator = std.mem.Allocator;
-
-// Cross-platform secure random bytes
-fn getRandomBytes(buf: []u8) void {
-    switch (builtin.os.tag) {
-        .macos, .ios, .tvos, .watchos => {
-            std.c.arc4random_buf(buf.ptr, buf.len);
-        },
-        .linux => {
-            _ = std.os.linux.getrandom(buf.ptr, buf.len, 0);
-        },
-        else => {
-            // Fallback: use PRNG seeded from timestamp
-            var seed: u64 = 0x9e3779b97f4a7c15;
-            if (std.time.Instant.now()) |instant| {
-                seed ^= @bitCast(instant.timestamp.sec);
-            } else |_| {}
-            var prng = std.Random.DefaultPrng.init(seed);
-            prng.fill(buf);
-        },
-    }
-}
 
 const LYRIA_WS_HOST = "generativelanguage.googleapis.com";
 const LYRIA_WS_PORT: u16 = 443;
@@ -54,105 +33,6 @@ pub const LyriaWsClient = struct {
     closed: bool = false,
 
     const Self = @This();
-
-    /// TLS connection wrapper
-    const TlsConnection = struct {
-        stream: net.Stream,
-        stream_reader: net.Stream.Reader,
-        stream_writer: net.Stream.Writer,
-        tls_client: tls.Client,
-        read_buffer: []u8,
-        write_buffer: []u8,
-        stream_read_buf: []u8,
-        stream_write_buf: []u8,
-        allocator: Allocator,
-
-        fn init(allocator: Allocator, stream: net.Stream, io: Io, host: []const u8) !*TlsConnection {
-            const buf_len = tls.Client.min_buffer_len;
-
-            const read_buffer = try allocator.alloc(u8, buf_len);
-            errdefer allocator.free(read_buffer);
-
-            const write_buffer = try allocator.alloc(u8, buf_len);
-            errdefer allocator.free(write_buffer);
-
-            const stream_read_buf = try allocator.alloc(u8, buf_len);
-            errdefer allocator.free(stream_read_buf);
-
-            const stream_write_buf = try allocator.alloc(u8, buf_len);
-            errdefer allocator.free(stream_write_buf);
-
-            const conn = try allocator.create(TlsConnection);
-            errdefer allocator.destroy(conn);
-
-            conn.* = .{
-                .stream = stream,
-                .stream_reader = stream.reader(io, stream_read_buf),
-                .stream_writer = stream.writer(io, stream_write_buf),
-                .tls_client = undefined,
-                .read_buffer = read_buffer,
-                .write_buffer = write_buffer,
-                .stream_read_buf = stream_read_buf,
-                .stream_write_buf = stream_write_buf,
-                .allocator = allocator,
-            };
-
-            // Generate entropy for TLS
-            var entropy: [tls.Client.Options.entropy_len]u8 = undefined;
-            getRandomBytes(&entropy);
-
-            // Get current realtime for certificate validation
-            var ts: std.c.timespec = undefined;
-            _ = std.c.clock_gettime(.REALTIME, &ts);
-            const realtime_now: std.Io.Timestamp = .{
-                .nanoseconds = @as(i96, ts.sec) * 1_000_000_000 + @as(i96, ts.nsec),
-            };
-
-            // Initialize TLS client
-            conn.tls_client = tls.Client.init(
-                &conn.stream_reader.interface,
-                &conn.stream_writer.interface,
-                .{
-                    .ca = .{ .no_verification = {} },
-                    .host = .{ .explicit = host },
-                    .read_buffer = read_buffer,
-                    .write_buffer = write_buffer,
-                    .entropy = &entropy,
-                    .realtime_now = realtime_now,
-                },
-            ) catch |err| {
-                std.debug.print("TLS init error: {any}\n", .{err});
-                return err;
-            };
-
-            return conn;
-        }
-
-        fn deinit(self: *TlsConnection) void {
-            _ = self.tls_client.end() catch {};
-            self.allocator.free(self.read_buffer);
-            self.allocator.free(self.write_buffer);
-            self.allocator.free(self.stream_read_buf);
-            self.allocator.free(self.stream_write_buf);
-            self.allocator.destroy(self);
-        }
-
-        fn writeAll(self: *TlsConnection, data: []const u8) !void {
-            try self.tls_client.writer.writeAll(data);
-            try self.tls_client.writer.flush();
-            try self.stream_writer.interface.flush();
-        }
-
-        fn read(self: *TlsConnection, buf: []u8) !usize {
-            var w: Io.Writer = .fixed(buf);
-            while (true) {
-                const n = self.tls_client.reader.stream(&w, .limited(buf.len)) catch |err| {
-                    return err;
-                };
-                if (n != 0) return n;
-            }
-        }
-    };
 
     pub fn init(allocator: Allocator) !Self {
         const io_threaded = try allocator.create(Io.Threaded);
@@ -215,7 +95,11 @@ pub const LyriaWsClient = struct {
             std.debug.print("LyriaWS: TCP connect failed: {any}\n", .{err});
             return err;
         };
-        errdefer if (self.stream) |*s| s.close(io);
+        errdefer if (self.stream) |*s| {
+            s.close(io);
+            // `close` comes later, and must find nothing left to do.
+            self.stream = null;
+        };
 
         // TLS handshake
         std.debug.print("LyriaWS: TLS handshake...\n", .{});
@@ -229,7 +113,10 @@ pub const LyriaWsClient = struct {
             std.debug.print("LyriaWS: TLS init failed: {any}\n", .{err});
             return err;
         };
-        errdefer if (self.tls_connection) |tc| tc.deinit();
+        errdefer if (self.tls_connection) |tc| {
+            tc.deinit();
+            self.tls_connection = null;
+        };
 
         // WebSocket handshake
         try self.doHandshake(api_key);
@@ -244,7 +131,7 @@ pub const LyriaWsClient = struct {
 
         // Generate Sec-WebSocket-Key
         var key_bytes: [16]u8 = undefined;
-        getRandomBytes(&key_bytes);
+        try random.fill(&key_bytes);
         var key: [24]u8 = undefined;
         _ = std.base64.standard.Encoder.encode(&key, &key_bytes);
 
@@ -322,7 +209,7 @@ pub const LyriaWsClient = struct {
 
         // Generate mask
         var mask: [4]u8 = undefined;
-        getRandomBytes(&mask);
+        try random.fill(&mask);
         @memcpy(header[header_len..][0..4], &mask);
         header_len += 4;
 

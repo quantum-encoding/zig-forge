@@ -15,25 +15,7 @@
 //! - Remaining bits select from wordlist
 
 const std = @import("std");
-const builtin = @import("builtin");
-
-// Cross-platform random bytes
-fn getRandomBytes(buf: []u8) void {
-    switch (builtin.os.tag) {
-        .macos, .ios, .tvos, .watchos => {
-            std.c.arc4random_buf(buf.ptr, buf.len);
-        },
-        .linux => {
-            _ = std.os.linux.getrandom(buf.ptr, buf.len, 0);
-        },
-        else => {
-            // Fallback for other platforms
-            for (buf) |*b| {
-                b.* = 0;
-            }
-        },
-    }
-}
+const random = @import("../random.zig");
 
 pub const WarpCode = struct {
     const Self = @This();
@@ -41,7 +23,12 @@ pub const WarpCode = struct {
     /// Raw entropy bytes
     bytes: [6]u8,
 
-    pub const STRING_LEN = 15; // "warp-XXX-YYYYY" max
+    /// Room for "warp-000-" and the longest word; spaces follow a shorter one.
+    pub const STRING_LEN = blk: {
+        var longest = 0;
+        for (WORDLIST) |w| longest = @max(longest, w.len);
+        break :blk "warp-000-".len + longest;
+    };
 
     /// NATO phonetic alphabet subset - memorable words
     const WORDLIST = [_][]const u8{
@@ -55,9 +42,9 @@ pub const WarpCode = struct {
     };
 
     /// Generate a new random transfer code
-    pub fn generate() Self {
+    pub fn generate() random.Error!Self {
         var bytes: [6]u8 = undefined;
-        getRandomBytes(&bytes);
+        try random.fill(&bytes);
         return Self{ .bytes = bytes };
     }
 
@@ -166,7 +153,7 @@ pub const WarpCode = struct {
 // ═══════════════════════════════════════════════════════════════════════════
 
 test "generate produces valid code" {
-    const code = WarpCode.generate();
+    const code = try WarpCode.generate();
     const str = code.toString();
 
     try std.testing.expect(std.mem.startsWith(u8, &str, "warp-"));
@@ -200,4 +187,20 @@ test "different codes produce different keys" {
     const key2 = code2.deriveKey();
 
     try std.testing.expect(!std.mem.eql(u8, &key1, &key2));
+}
+
+test "no code without random bytes" {
+    try random.expectRefusal(struct {
+        fn f() !void {
+            _ = try WarpCode.generate();
+        }
+    }.f);
+}
+
+test "every word fits" {
+    for (WarpCode.WORDLIST, 0..) |w, i| {
+        const code: WarpCode = .{ .bytes = .{ 0, @intCast(i << 1), 0, 0, 0, 0 } };
+        const str = code.toString();
+        try std.testing.expectEqualStrings(w, std.mem.trimEnd(u8, str[9..], " "));
+    }
 }

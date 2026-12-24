@@ -9,6 +9,8 @@ const Io = std.Io;
 const linux = std.os.linux;
 
 const posix = @import("posix_c.zig");
+const random = @import("random.zig");
+const Bundle = std.crypto.Certificate.Bundle;
 
 // ---- Constants ----
 
@@ -314,12 +316,110 @@ fn parseDnsResponse(resp: []const u8) ?u32 {
 
 // ---- TLS HTTPS Client ----
 
+/// Shake hands with `host`. It must show a certificate for that name, in date, with a chain to
+/// one of `roots`; there is no way to ask for less, as the API key goes over the connection.
+fn handshake(
+    input: *Io.Reader,
+    output: *Io.Writer,
+    host: []const u8,
+    roots: *Bundle,
+    now: Io.Timestamp,
+    entropy: *const [tls.Client.Options.entropy_len]u8,
+    read_buf: []u8,
+    write_buf: []u8,
+) !tls.Client {
+    // Nothing but this handshake uses the roots while it runs.
+    var lock: Io.RwLock = .init;
+    var single: Io.Threaded = .init_single_threaded;
+    return tls.Client.init(input, output, .{
+        .host = .{ .explicit = host },
+        .ca = .{ .bundle = .{ .gpa = std.heap.page_allocator, .io = single.io(), .lock = &lock, .bundle = roots } },
+        .read_buffer = read_buf,
+        .write_buffer = write_buf,
+        .entropy = entropy,
+        .realtime_now = now,
+        .allow_truncation_attacks = true,
+    });
+}
+
+/// The time, by which certificates are judged.
+fn clock() error{NoClock}!Io.Timestamp {
+    var ts: std.c.timespec = undefined;
+    if (std.c.clock_gettime(.REALTIME, &ts) != 0) return error.NoClock;
+    return .{ .nanoseconds = @as(i96, ts.sec) * std.time.ns_per_s + ts.nsec };
+}
+
+/// Where systems keep the certificates they trust: Linux and Zigix, then the BSDs and macOS.
+const root_files = [_][*:0]const u8{ "/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem" };
+
+/// Read once and kept for as long as the program runs, which has one thread.
+var system_roots: Bundle = .empty;
+
+fn systemRoots(now: Io.Timestamp) !*Bundle {
+    if (system_roots.map.count() > 0) return &system_roots;
+    for (root_files) |path| {
+        const pem = readFile(path) catch continue;
+        defer std.heap.page_allocator.free(pem);
+        system_roots = readRoots(pem, now) catch continue;
+        return &system_roots;
+    }
+    const message = "tls: no trusted certificates in /etc/ssl/certs/ca-certificates.crt, so no secure connection can be made\n";
+    if (!@import("builtin").is_test) _ = posix.write(2, message, message.len);
+    return error.NoTrustedCertificates;
+}
+
+fn readFile(path: [*:0]const u8) ![]u8 {
+    const gpa = std.heap.page_allocator;
+    const fd = std.c.open(path, .{}, @as(c_uint, 0));
+    if (fd < 0) return error.NoFile;
+    defer _ = posix.close(fd);
+    var all: std.ArrayList(u8) = .empty;
+    errdefer all.deinit(gpa);
+    while (true) {
+        try all.ensureUnusedCapacity(gpa, 64 << 10);
+        const room = all.unusedCapacitySlice();
+        const n = posix.read(fd, room.ptr, room.len);
+        if (n < 0) return error.ReadFailed;
+        if (n == 0) return all.toOwnedSlice(gpa);
+        all.items.len += @intCast(n);
+        if (all.items.len > 8 << 20) return error.TooLong;
+    }
+}
+
+/// The certificates of a PEM file. Fails when it has none that can be used.
+fn readRoots(pem: []const u8, now: Io.Timestamp) !Bundle {
+    const gpa = std.heap.page_allocator;
+    const decoder = std.base64.standard.decoderWithIgnore(" \t\r\n");
+    var found: Bundle = .empty;
+    errdefer found.deinit(gpa);
+    const begin = "-----BEGIN CERTIFICATE-----";
+    var rest = pem;
+    while (std.mem.indexOf(u8, rest, begin)) |at| {
+        const body = rest[at + begin.len ..];
+        const end = std.mem.indexOf(u8, body, "-----END CERTIFICATE-----") orelse return error.CutShort;
+        const start: u32 = @intCast(found.bytes.items.len);
+        try found.bytes.ensureUnusedCapacity(gpa, end);
+        found.bytes.items.len += try decoder.decode(found.bytes.unusedCapacitySlice(), body[0..end]);
+        try found.parseCert(gpa, start, @intCast(@divFloor(now.nanoseconds, std.time.ns_per_s)));
+        rest = body[end..];
+    }
+    if (found.map.count() == 0) return error.NoneUsable;
+    return found;
+}
+
 /// Call the Claude API directly over TLS. Returns allocator-owned response body.
 pub fn callClaudeDirectTls(
     allocator: std.mem.Allocator,
     api_key: []const u8,
     request_body: []const u8,
 ) ![]u8 {
+    // What the handshake needs, before there is a connection.
+    var entropy: [tls.Client.Options.entropy_len]u8 = undefined;
+    defer std.crypto.secureZero(u8, &entropy);
+    try random.fill(&entropy);
+    const now = try clock();
+    const roots = try systemRoots(now);
+
     // Use hardcoded IP for now — DNS resolution requires UDP support + SO_RCVTIMEO
     // which Zigix doesn't fully implement yet
     const api_ip: u32 = FALLBACK_API_IP;
@@ -357,39 +457,16 @@ pub fn callClaudeDirectTls(
     var sock_reader = SocketReader.init(sock, read_buf);
     var sock_writer = SocketWriter.init(sock, write_buf);
 
-    // Generate entropy for TLS handshake via Linux getrandom syscall
-    var entropy: [tls.Client.Options.entropy_len]u8 = undefined;
-    {
-        var filled: usize = 0;
-        while (filled < entropy.len) {
-            const rc = linux.getrandom(entropy[filled..].ptr, entropy.len - filled, 0);
-            // getrandom returns bytes read on success, or error encoded in upper bits
-            if (rc > entropy.len) break; // error
-            filled += rc;
-        }
-    }
-
-    // Get current time for certificate validation via clock_gettime syscall
-    const now_seconds: i64 = blk: {
-        var ts: linux.timespec = undefined;
-        const rc = linux.clock_gettime(.REALTIME, &ts);
-        if (rc != 0) break :blk 1710000000; // fallback: ~Mar 2024
-        break :blk ts.sec;
-    };
-
     // Perform TLS handshake
-    var tls_client = tls.Client.init(
+    var tls_client = handshake(
         &sock_reader.interface,
         &sock_writer.interface,
-        .{
-            .host = .{ .explicit = API_HOST },
-            .ca = .no_verification,
-            .read_buffer = tls_read_buf,
-            .write_buffer = tls_write_buf,
-            .entropy = &entropy,
-            .realtime_now = .{ .nanoseconds = @as(i96, now_seconds) * 1_000_000_000 },
-            .allow_truncation_attacks = true,
-        },
+        API_HOST,
+        roots,
+        now,
+        &entropy,
+        tls_read_buf,
+        tls_write_buf,
     ) catch |err| {
         // Log the error type for debugging
         var err_msg_buf: [128]u8 = undefined;
@@ -543,4 +620,104 @@ pub fn callClaudeDirectTls(
 
 fn isHexDigit(c: u8) bool {
     return (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F');
+}
+
+// ---- Tests ----
+
+const testing = std.testing;
+
+fn certificate(comptime name: []const u8) []const u8 {
+    return @embedFile("testdata/tls/" ++ name ++ ".der");
+}
+
+const test_day: Io.Timestamp = .{ .nanoseconds = 1_800_000_000 * std.time.ns_per_s }; // 2027-01-15
+
+/// Shake hands over a socket whose other end shows `shown` as a TLS 1.2 server would, then a
+/// worthless signature. A 1.2 server sends its certificate unencrypted, so fixed bytes reach
+/// every check on it.
+fn expectRefused(want: anyerror, shown: []const u8) !void {
+    var pair: [2]c_int = undefined;
+    try testing.expectEqual(0, std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &pair));
+    defer for (pair) |fd| {
+        _ = posix.close(fd);
+    };
+    var flight: [4096]u8 = undefined;
+    var w: Io.Writer = .fixed(&flight);
+    // ServerHello: 1.2, a random, no session id, ECDHE_RSA_WITH_AES_128_GCM_SHA256.
+    const hello: [32]u8 = @splat(7);
+    try w.writeAll("\x16\x03\x03\x00\x2a" ++ "\x02\x00\x00\x26" ++ "\x03\x03" ++ hello ++ "\x00" ++ "\xc0\x2f" ++ "\x00");
+    try w.writeAll("\x16\x03\x03");
+    try w.writeInt(u16, @intCast(4 + 3 + 3 + shown.len), .big);
+    try w.writeByte(11);
+    try w.writeInt(u24, @intCast(3 + 3 + shown.len), .big);
+    try w.writeInt(u24, @intCast(3 + shown.len), .big);
+    try w.writeInt(u24, @intCast(shown.len), .big);
+    try w.writeAll(shown);
+    // named_curve secp256r1, a 65-byte point, rsa_pkcs1_sha256, 256 bytes.
+    const point: [65]u8 = @splat(4);
+    const signature: [256]u8 = @splat(9);
+    try w.writeAll("\x16\x03\x03\x01\x4d" ++ "\x0c\x00\x01\x49" ++ "\x03\x00\x17\x41" ++ point ++ "\x04\x01\x01\x00" ++ signature);
+    try testing.expectEqual(@as(isize, @intCast(w.end)), posix.write(pair[1], &flight, w.end));
+
+    const bufs = try testing.allocator.create([4][TLS_BUFFER_SIZE]u8);
+    defer testing.allocator.destroy(bufs);
+    var reader = SocketReader.init(pair[0], &bufs[0]);
+    var writer = SocketWriter.init(pair[0], &bufs[1]);
+    var roots: Bundle = .empty;
+    defer roots.deinit(testing.allocator);
+    try roots.bytes.appendSlice(testing.allocator, certificate("root"));
+    try roots.parseCert(testing.allocator, 0, 1_800_000_000);
+    try testing.expectError(want, handshake(&reader.interface, &writer.interface, "secure.example", &roots, test_day, &@splat(5), &bufs[2], &bufs[3]));
+}
+
+test "a server with the wrong name, out of date or from an unknown issuer is refused" {
+    try expectRefused(error.CertificateHostMismatch, certificate("wrong_name"));
+    try expectRefused(error.CertificateExpired, certificate("expired"));
+    try expectRefused(error.CertificateNotYetValid, certificate("not_yet"));
+    try expectRefused(error.TlsCertificateNotVerified, certificate("untrusted"));
+    try expectRefused(error.TlsCertificateNotVerified, certificate("self_signed"));
+    // Names the trusted root as its issuer, signed by another key.
+    try expectRefused(error.CertificateSignatureInvalid, certificate("forged"));
+    // A good certificate passes, and the handshake breaks off at the signature after it.
+    try expectRefused(error.InvalidSignature, certificate("good"));
+}
+
+test "trusted certificates are read from a PEM file, and a file without any is refused" {
+    var text: [4096]u8 = undefined;
+    var encoded: [3000]u8 = undefined;
+    const pem = try std.fmt.bufPrint(&text, "# a root\n-----BEGIN CERTIFICATE-----\n{s}\n-----END CERTIFICATE-----\n", .{std.base64.standard.Encoder.encode(&encoded, certificate("root"))});
+    var roots = try readRoots(pem, test_day);
+    defer roots.deinit(std.heap.page_allocator);
+    try testing.expectEqualSlices(u8, certificate("root"), roots.bytes.items);
+    try testing.expectEqual(1, roots.map.count());
+    try testing.expectError(error.NoneUsable, readRoots("", test_day));
+    try testing.expectError(error.CutShort, readRoots(pem[0 .. pem.len - 30], test_day));
+}
+
+test "nothing is sent without random bytes" {
+    try random.expectRefusal(struct {
+        fn f() !void {
+            _ = try callClaudeDirectTls(std.heap.page_allocator, "key", "{}");
+        }
+    }.f);
+}
+
+// Set ZIGIX_CHAT_LIVE_TLS to run it: a handshake with the service itself, and nothing sent after.
+test "the real service is accepted" {
+    if (std.c.getenv("ZIGIX_CHAT_LIVE_TLS") == null) return error.SkipZigTest;
+    const now = try clock();
+    const sock = posix.socket(posix.AF_INET, posix.SOCK_STREAM, 0);
+    defer _ = posix.close(sock);
+    var addr: posix.struct_sockaddr_in = std.mem.zeroes(posix.struct_sockaddr_in);
+    addr.sin_family = posix.AF_INET;
+    addr.sin_port = @byteSwap(@as(u16, 443));
+    addr.sin_addr.s_addr = @byteSwap(@as(u32, FALLBACK_API_IP));
+    try testing.expectEqual(0, posix.connect(sock, @ptrCast(&addr), @sizeOf(posix.struct_sockaddr_in)));
+    const bufs = try testing.allocator.create([4][TLS_BUFFER_SIZE]u8);
+    defer testing.allocator.destroy(bufs);
+    var reader = SocketReader.init(sock, &bufs[0]);
+    var writer = SocketWriter.init(sock, &bufs[1]);
+    var entropy: [tls.Client.Options.entropy_len]u8 = undefined;
+    try random.fill(&entropy);
+    _ = try handshake(&reader.interface, &writer.interface, API_HOST, try systemRoots(now), now, &entropy, &bufs[2], &bufs[3]);
 }

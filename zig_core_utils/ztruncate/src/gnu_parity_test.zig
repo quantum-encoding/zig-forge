@@ -24,7 +24,14 @@ const testing = std.testing;
 const Io = std.Io;
 const io = testing.io;
 
-const ztruncate_bin = build_options.ztruncate_exe;
+/// The program under test. `zig build test` gives its path relative to the build's folder,
+/// while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(build_options.ztruncate_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/truncate",
@@ -119,7 +126,7 @@ fn diffAgainstGnu(
 
     var res_gnu = try runTool(allocator, gnu, args, tmp_gnu.dir);
     defer res_gnu.deinit(allocator);
-    var res_z = try runTool(allocator, ztruncate_bin, args, tmp_z.dir);
+    var res_z = try runTool(allocator, toolPath(), args, tmp_z.dir);
     defer res_z.deinit(allocator);
 
     try testing.expect(!res_gnu.crashed);
@@ -315,7 +322,7 @@ test "size but no file operand: exit 1" {
 // ---------------------------------------------------------------------------
 
 fn runZ(allocator: std.mem.Allocator, args: []const []const u8, cwd: Io.Dir) !RunOutcome {
-    return runTool(allocator, ztruncate_bin, args, cwd);
+    return runTool(allocator, toolPath(), args, cwd);
 }
 
 test "literal: -s 1KB yields exactly 1000 bytes" {

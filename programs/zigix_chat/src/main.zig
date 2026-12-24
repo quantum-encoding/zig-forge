@@ -526,3 +526,8 @@ fn parseIpv4(s: []const u8) ?u32 {
     parts[3] = @truncate(num);
     return @as(u32, parts[0]) << 24 | @as(u32, parts[1]) << 16 | @as(u32, parts[2]) << 8 | @as(u32, parts[3]);
 }
+
+test {
+    _ = tls_client;
+    _ = @import("random.zig");
+}

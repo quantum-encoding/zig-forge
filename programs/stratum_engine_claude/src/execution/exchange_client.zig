@@ -610,7 +610,7 @@ pub const ExchangeClient = struct {
 
         // Step 5: WebSocket upgrade request (RFC 6455)
         std.debug.print("🔄 Sending WebSocket upgrade request...\n", .{});
-        self.ws_handshake = ws.HandshakeBuilder.init(parsed.host, parsed.port, parsed.path);
+        self.ws_handshake = try ws.HandshakeBuilder.init(parsed.host, parsed.port, parsed.path);
 
         const upgrade_request = try self.ws_handshake.?.buildRequest(&self.ws_upgrade_buffer);
         std.debug.print("   Request:\n{s}\n", .{upgrade_request});

@@ -99,6 +99,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/test_all.zig"),
         .target = target,
         .optimize = optimize,
+        .link_libc = true,
     });
     test_root_module.addImport("http-sentinel", http_sentinel_module);
     test_root_module.addImport("zig_toml", zig_toml_module);

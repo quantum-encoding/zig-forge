@@ -19,7 +19,14 @@ const testing = std.testing;
 const io = testing.io;
 const Io = std.Io;
 
-const zmkfifo_bin = build_options.zmkfifo_exe;
+/// The program under test. `zig build test` gives its path relative to the build's folder,
+/// while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(build_options.zmkfifo_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
 
 extern "c" fn umask(mask: c_uint) c_uint;
 
@@ -139,7 +146,7 @@ fn diffAgainstGnu(
 
     var res_gnu = try runTool(allocator, gnu, args, tmp_gnu.dir);
     defer res_gnu.deinit(allocator);
-    var res_z = try runTool(allocator, zmkfifo_bin, args, tmp_z.dir);
+    var res_z = try runTool(allocator, toolPath(), args, tmp_z.dir);
     defer res_z.deinit(allocator);
 
     const gnu_stderr = try normalize(allocator, res_gnu.stderr, gnu);
@@ -357,7 +364,7 @@ test "--help goes to stdout and exits 0" {
     const allocator = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    var res = try runTool(allocator, zmkfifo_bin, &.{"--help"}, tmp.dir);
+    var res = try runTool(allocator, toolPath(), &.{"--help"}, tmp.dir);
     defer res.deinit(allocator);
     try testing.expectEqual(@as(u8, 0), res.code);
     try testing.expectEqualStrings("", res.stderr);
@@ -369,7 +376,7 @@ test "--version goes to stdout and exits 0" {
     const allocator = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    var res = try runTool(allocator, zmkfifo_bin, &.{"--version"}, tmp.dir);
+    var res = try runTool(allocator, toolPath(), &.{"--version"}, tmp.dir);
     defer res.deinit(allocator);
     try testing.expectEqual(@as(u8, 0), res.code);
     try testing.expectEqualStrings("", res.stderr);
@@ -381,7 +388,7 @@ test "--version goes to stdout and exits 0" {
 // GNU behavior byte-for-byte when no GNU binary is installed.
 
 fn runZ(allocator: std.mem.Allocator, args: []const []const u8, cwd: Io.Dir) !RunOutcome {
-    return runTool(allocator, zmkfifo_bin, args, cwd);
+    return runTool(allocator, toolPath(), args, cwd);
 }
 
 test "literal: missing operand diagnostic bytes" {

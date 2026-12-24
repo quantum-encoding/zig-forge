@@ -7,26 +7,8 @@
 //! from the chunk sequence number.
 
 const std = @import("std");
-const builtin = @import("builtin");
+const random = @import("../random.zig");
 const ChaCha20Poly1305 = std.crypto.aead.chacha_poly.ChaCha20Poly1305;
-
-// Cross-platform random bytes
-fn getRandomBytes(buf: []u8) void {
-    switch (builtin.os.tag) {
-        .macos, .ios, .tvos, .watchos => {
-            std.c.arc4random_buf(buf.ptr, buf.len);
-        },
-        .linux => {
-            _ = std.os.linux.getrandom(buf.ptr, buf.len, 0);
-        },
-        else => {
-            // Fallback for other platforms
-            for (buf) |*b| {
-                b.* = 0;
-            }
-        },
-    }
-}
 
 pub const KEY_SIZE = 32;
 pub const NONCE_SIZE = 12;
@@ -44,7 +26,7 @@ pub const EncryptedData = struct {
 pub fn encrypt(key: *const [KEY_SIZE]u8, plaintext: []const u8) ![]u8 {
     // Generate random nonce
     var nonce: [NONCE_SIZE]u8 = undefined;
-    getRandomBytes(&nonce);
+    try random.fill(&nonce);
 
     // Allocate output: nonce + ciphertext + tag
     const output_len = NONCE_SIZE + plaintext.len + TAG_SIZE;
@@ -176,7 +158,7 @@ pub const KeyExchange = struct {
 
     pub fn generate() !KeyExchange {
         var secret_key: [32]u8 = undefined;
-        std.c.arc4random_buf(&secret_key, secret_key.len);
+        try random.fill(&secret_key);
 
         // recoverPublicKey is infallible on Zig 0.17, fallible on 0.16.
         const recovered = std.crypto.dh.X25519.recoverPublicKey(secret_key);
@@ -250,4 +232,20 @@ test "key exchange produces shared secret" {
     const bob_shared = try bob.computeShared(alice.public_key);
 
     try std.testing.expectEqualSlices(u8, &alice_shared, &bob_shared);
+}
+
+test "nothing is encrypted without a random nonce" {
+    try random.expectRefusal(struct {
+        fn f() !void {
+            _ = try encrypt(&@as([KEY_SIZE]u8, @splat(1)), "text");
+        }
+    }.f);
+}
+
+test "no key pair without random bytes" {
+    try random.expectRefusal(struct {
+        fn f() !void {
+            _ = try KeyExchange.generate();
+        }
+    }.f);
 }

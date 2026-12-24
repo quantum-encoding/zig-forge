@@ -288,26 +288,19 @@ fn mintApiKey(
     store: *store_mod.Store,
     account_id: []const u8,
 ) ![]u8 {
+    // Made first, so that a sign-in without random bytes leaves the key in use alone.
+    const raw_key = try @import("keys.zig").newRawKey(allocator, io);
+    errdefer allocator.free(raw_key);
+
     // Audit H3: revoke any prior `app-auth` key for this account
     // before minting. See apple_auth.zig::mintApiKey for the same
     // pattern and the rationale.
     store.revokeKeysByAccountAndName(io, account_id, "app-auth");
 
-    var random_bytes: [32]u8 = undefined;
-    io.random(&random_bytes);
-
-    var hex_buf: [64]u8 = undefined;
-    types.hexEncode(&random_bytes, &hex_buf);
-
-    const raw_key = try std.fmt.allocPrint(allocator, "qai_k_{s}", .{&hex_buf});
-    errdefer allocator.free(raw_key);
-
     var key_hash: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(raw_key, &key_hash, .{});
 
-    var prefix_buf: [14]u8 = undefined;
-    @memcpy(prefix_buf[0..6], "qai_k_");
-    @memcpy(prefix_buf[6..14], hex_buf[0..8]);
+    const prefix_buf = raw_key[0..14];
 
     const now_ms = types.nowMs(io);
 
@@ -315,10 +308,26 @@ fn mintApiKey(
         .key_hash = key_hash,
         .account_id = types.FixedStr64.fromSlice(account_id),
         .name = types.FixedStr128.fromSlice("app-auth"),
-        .prefix = types.FixedStr16.fromSlice(&prefix_buf),
+        .prefix = types.FixedStr16.fromSlice(prefix_buf),
         .scope = .{},
         .created_at = now_ms,
     }) catch return error.KeyCreationFailed;
 
     return raw_key;
+}
+
+test "no random bytes, no key, and the key in use still works" {
+    const a = std.testing.allocator;
+    var fx = try @import("integration_test.zig").TestFixture.init(a, "google_auth");
+    defer fx.deinit();
+    var in_use = fx.store.keys.get(fx.key_hash).?;
+    in_use.name = types.FixedStr128.fromSlice("app-auth");
+    try fx.store.keys.put(a, fx.key_hash, in_use);
+    const io = @import("no_random.zig").io(std.testing.io);
+    try std.testing.expectError(error.EntropyUnavailable, mintApiKey(a, io, &fx.store, fx.account_id));
+    try std.testing.expect(!fx.store.keys.get(fx.key_hash).?.revoked);
+    // With random bytes the new key takes its place.
+    const key = try mintApiKey(a, std.testing.io, &fx.store, fx.account_id);
+    defer a.free(key);
+    try std.testing.expect(fx.store.keys.get(fx.key_hash).?.revoked);
 }
