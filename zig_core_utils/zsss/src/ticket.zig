@@ -67,11 +67,15 @@ pub const Ticket = struct {
     }
 };
 
-/// Text with no control characters: a line break would start another field.
+/// Text with no control characters, which could start another field, and none that change
+/// the direction of writing, which could make a ticket look like another one.
 fn isFieldText(value: []const u8) bool {
     if (value.len == 0) return false;
     var letters = (std.unicode.Utf8View.init(value) catch return false).iterator();
-    while (letters.nextCodepoint()) |c| if (c < 0x20 or c >= 0x7F and c < 0xA0) return false;
+    while (letters.nextCodepoint()) |c| switch (c) {
+        0...0x1F, 0x7F...0x9F, 0x61C, 0x200E, 0x200F, 0x2028...0x202E, 0x2066...0x2069 => return false,
+        else => {},
+    };
     return true;
 }
 
@@ -429,7 +433,7 @@ test "text that is not exactly a ticket is refused" {
 }
 
 test "a field cannot carry another field" {
-    for ([_][]const u8{ "A\nexpires_at=9", "A\r", "", "\xff", "A\x7f", "A\u{9b}2J" }) |bad| {
+    for ([_][]const u8{ "A\nexpires_at=9", "A\r", "", "\xff", "A\x7f", "A\u{9b}2J", "A\u{202e}1" }) |bad| {
         var ticket = test_ticket;
         ticket.seat = bad;
         try testing.expectError(error.InvalidTicketField, ticket.sign(testing.allocator, test_seed));

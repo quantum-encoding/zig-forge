@@ -162,10 +162,10 @@ pub fn nameTaken(allocator: Allocator, path: []const u8) !bool {
     };
 }
 
-pub fn removeFile(allocator: Allocator, path: []const u8) void {
-    const wide = widePath(allocator, path) catch return;
+pub fn removeFile(allocator: Allocator, path: []const u8) bool {
+    const wide = widePath(allocator, path) catch return false;
     defer allocator.free(wide);
-    _ = DeleteFileW(wide.ptr);
+    return DeleteFileW(wide.ptr) != 0;
 }
 
 /// `makeDirectory` for Windows: an existing directory is not an error.

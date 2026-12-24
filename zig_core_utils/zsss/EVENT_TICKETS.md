@@ -5,7 +5,7 @@ One picture carries up to 256 tickets. Each is signed by the organizer and hidde
 ## What it does and does not do
 
 - **Nobody else can issue tickets.** A ticket carries an Ed25519 signature over every field. Checking one takes the organizer's public key.
-- **Nobody without the password can read a ticket.** It is encrypted, and each guess at a password costs an Argon2id run over 64 MiB.
+- **Nobody without the password can read a ticket.** It is encrypted, and each guess at a password costs an Argon2id run over 64 MiB. One guess tries every ticket in the picture, so use the generated passwords, or random ones of at least 12 letters and digits.
 - **It does not stop a ticket from being passed on.** A password can be copied. The door must keep a list of the ticket IDs it has let in, and share it between doors.
 - **It cannot vouch for the public key.** Whoever swaps the `.pub` file at the door can let their own tickets in. Hand it over in person, or compare it over a channel you trust.
 - **It cannot take a ticket back.** Keep a list of cancelled ticket IDs at the door.
@@ -69,7 +69,7 @@ Hiding and checking take part of a second and 64 MiB each: keep them off an app'
 
 ## Ticket format
 
-UTF-8 text without control characters, one field a line, in this order. Anything else is not a ticket.
+UTF-8 text without control or writing-direction characters, one field a line, in this order. Anything else is not a ticket.
 
 ```
 ZSSS_TICKET_V2
@@ -96,4 +96,4 @@ An 8-bit PNG, not interlaced or indexed, of at most 16 megapixels. A ticket take
 | 1024 x 1024 | 1,499 |
 | 2048 x 2048 | 6,107 |
 
-Tickets need a picture zsss has not written before. Anything that recompresses the picture destroys the tickets: many messengers and social networks do. Send it as a file, or from a web page.
+Tickets need a picture zsss has not written before. Use a picture once, and do not publish the original: the two together show where something is hidden. Anything that recompresses the picture destroys the tickets: many messengers and social networks do. Send it as a file, or from a web page.

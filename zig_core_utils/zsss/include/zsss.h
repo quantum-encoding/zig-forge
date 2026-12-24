@@ -405,7 +405,7 @@ int32_t zsss_ticket_public_key(const uint8_t* secret_ptr, uint8_t* public_out);
  * as the image of the next.
  *
  * @param secret_ptr The organizer's secret key, ZSSS_TICKET_KEY_LEN bytes
- * @param event_id_ptr, seat_ptr, tier_ptr UTF-8 without control characters; seat and tier
+ * @param event_id_ptr, seat_ptr, tier_ptr UTF-8 without control or writing-direction characters; seat and tier
  *                   may be NULL with length 0
  * @param password_ptr The attendee's password. Use a random one of 16 characters or more
  * @param layer 0-255

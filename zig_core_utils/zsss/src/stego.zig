@@ -23,6 +23,9 @@
 //!   first nine header bytes as associated data.
 //! The cost of a guess is fixed by the version: a reader has no header to learn it from
 //! before it knows the places, and an image must not choose what reading it costs.
+//! The salt is the picture's, so one run tries a password in all 256 layers; and whoever has
+//! the original, or two pictures made from it, can see which samples changed, and so about
+//! how much is hidden. Use a photo once, and keep the original to yourself.
 //!
 //! Version 1 without a password: plain data, at the front or in a layer. With a password it
 //! is read, never written: its key is one HKDF away from the password, so a stolen picture
@@ -661,6 +664,9 @@ fn extractVersion1(
             return StegoError.InvalidPassword;
         }
     }
+    // Plain data where only a password leads. This module never wrote that, and nothing
+    // vouches for it.
+    if (password) |pwd| if (pwd.len > 0) return StegoError.DecryptionFailed;
 
     return payload;
 }
@@ -1359,6 +1365,22 @@ test "pictures of version 1 are still read, and nothing with a password is writt
         try std.testing.expectEqual(c[3], version);
     }
     try std.testing.expectError(StegoError.InvalidMagic, extractVersion1(allocator, image.pixels, "new password", 8, .bits64));
+}
+
+test "version 1: plain data where only a password leads is refused" {
+    const allocator = std.testing.allocator;
+    var samples: [4000]u8 = @splat(100);
+    const message = "ZSSS\x01" ++ "\x03\x00\x00\x00" ++ @as([28]u8, @splat(0)) ++ "bad";
+    const places = try generatePixelPositions(allocator, "pw", samples[0..256], samples.len, message.len * 8, null, .bits64);
+    defer allocator.free(places);
+    for (places, 0..) |place, i|
+        samples[place] = embedBit(samples[place], @truncate(message[i / 8] >> @intCast(7 - i % 8)));
+    try std.testing.expectError(StegoError.DecryptionFailed, extractFromPixels(allocator, &samples, "pw"));
+    // The same words without a password are what version 1 is for.
+    for (0..message.len * 8) |i| samples[i] = embedBit(samples[i], @truncate(message[i / 8] >> @intCast(7 - i % 8)));
+    const plain = try extractFromPixels(allocator, &samples, null);
+    defer allocator.free(plain);
+    try std.testing.expectEqualStrings("bad", plain);
 }
 
 test "version 2: root, key and places are those of an independent calculation" {

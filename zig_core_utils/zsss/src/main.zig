@@ -836,6 +836,14 @@ fn checkOptions(config: *const Config) error{Usage}!void {
     const given = config.given;
     if (config.password != null and config.password_from != .none or config.passphrase != null and config.passphrase_from != .none)
         return usage("the same secret is given in two ways", .{});
+    var stdin: usize = 0;
+    for ([_]?[]const u8{ config.input_file, config.image_file, config.key_file, config.organizer_file }) |path| stdin += @intFromBool(isStdin(path));
+    for (config.share_files.items) |path| stdin += @intFromBool(isStdin(path));
+    for ([_]SecretSource{ config.password_from, config.passphrase_from }) |from| switch (from) {
+        .file => |path| stdin += @intFromBool(isStdin(path)),
+        else => {},
+    };
+    if (stdin > 1) return usage("'-', standard input, can be read only once", .{});
     if (command != .split) return;
     const only_slip39: std.EnumSet(Option) = .initMany(&.{ .passphrase, .passphrase_file, .ask_passphrase, .group_threshold, .iteration_exponent, .no_extendable });
     var misplaced = given.intersectWith(only_slip39).iterator();
@@ -844,6 +852,10 @@ fn checkOptions(config: *const Config) error{Usage}!void {
     if (config.slip39_mode and config.hex_mode) return usage("'--hex' is for the binary format; SLIP-39 shares are words", .{});
     if (config.groups_spec != null and (given.contains(.threshold) or given.contains(.shares)))
         return usage("'--groups' sets the thresholds and counts itself; leave out -t and -n", .{});
+}
+
+fn isStdin(path: ?[]const u8) bool {
+    return if (path) |p| mem.eql(u8, p, "-") else false;
 }
 
 fn longName(option: Option) []const u8 {
@@ -903,6 +915,7 @@ fn askOrSay(what: []const u8, again: []const u8, buf: *[prompt.max_len]u8) ![]co
             error.NoTerminal => "there is no terminal to ask on; use a password file",
             error.TooLong => "that is too long",
             error.Canceled => "canceled",
+            error.NotText => "that key gives no character that a password can hold",
         }});
         return err;
     };
@@ -915,6 +928,7 @@ fn askOrSay(what: []const u8, again: []const u8, buf: *[prompt.max_len]u8) ![]co
 
 const win_file = @import("win_file.zig");
 const prompt = @import("prompt.zig");
+const Watch = @import("interrupt.zig").Watch;
 
 /// Wipe and free bytes that may be a secret or a share.
 fn wipeFree(allocator: Allocator, bytes: []u8) void {
@@ -948,14 +962,18 @@ fn readFileAlloc(allocator: Allocator, path: []const u8, max_size: usize) ![]u8 
     }
 }
 
+/// Which file it is, whatever its name becomes. Null where the system is not asked.
+const FileId = struct { device: u64, inode: u64 };
+
 /// Write a file that must not exist yet, for its owner's eyes only. An existing
 /// one, a link included, is error.FileExists and stays as it is: it may be the
 /// last copy of another share. A file that cannot be written whole is removed.
-fn createFile(allocator: Allocator, path: []const u8, data: []const u8) !void {
-    return if (builtin.os.tag == .windows)
-        win_file.createFile(allocator, path, data)
-    else
-        posixCreateFile(allocator, path, data);
+/// Only the last part of `path` is protected from links; folders on the way are
+/// followed.
+fn createFile(allocator: Allocator, path: []const u8, data: []const u8) !?FileId {
+    if (builtin.os.tag != .windows) return posixCreateFile(allocator, path, data);
+    try win_file.createFile(allocator, path, data);
+    return null;
 }
 
 /// Whether something, even a link to nothing, has this name.
@@ -976,11 +994,93 @@ fn nameTaken(allocator: Allocator, path: []const u8) !bool {
     };
 }
 
-fn removeFile(allocator: Allocator, path: []const u8) void {
+/// Remove a file this program made. False when it is still there, or when another
+/// file has its name by now, which stays.
+fn removeFile(allocator: Allocator, path: []const u8, id: ?FileId) bool {
     if (builtin.os.tag == .windows) return win_file.removeFile(allocator, path);
-    const path_z = allocator.dupeSentinel(u8, path, 0) catch return;
+    const path_z = allocator.dupeSentinel(u8, path, 0) catch return false;
     defer allocator.free(path_z);
-    _ = std.c.unlink(path_z.ptr);
+    if (id) |made| {
+        const fd = std.c.open(path_z.ptr, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .NONBLOCK = true }, @as(std.c.mode_t, 0));
+        if (fd < 0) return std.c.errno(fd) == .NOENT;
+        defer _ = std.c.close(fd);
+        const now = fileId(fd) orelse return false;
+        if (now.device != made.device or now.inode != made.inode) return false;
+    }
+    return std.c.unlink(path_z.ptr) == 0;
+}
+
+fn fileId(fd: std.c.fd_t) ?FileId {
+    if (comptime builtin.os.tag.isDarwin()) {
+        var stat: std.c.Stat = undefined;
+        if (std.c.fstat(fd, &stat) != 0) return null;
+        return .{ .device = @as(u32, @bitCast(stat.dev)), .inode = stat.ino };
+    }
+    if (builtin.os.tag == .linux) {
+        const linux = std.os.linux;
+        var stat: linux.Statx = undefined;
+        if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .INO = true }, &stat)) != .SUCCESS) return null;
+        return .{ .device = @as(u64, stat.dev_major) << 32 | stat.dev_minor, .inode = stat.ino };
+    }
+    return null;
+}
+
+/// On a Mac, a folder can hand every new file in it to other people through an
+/// access control list, whatever the file's mode says. These make files and folders
+/// that take nothing from it, from their first moment.
+const mac_acl = struct {
+    const Property = enum(c_int) { mode = 4, acl = 5 };
+    const no_inherit = 1 << 17;
+    extern "c" fn acl_init(c_int) ?*anyopaque;
+    extern "c" fn acl_free(*anyopaque) c_int;
+    extern "c" fn acl_get_flagset_np(*anyopaque, *?*anyopaque) c_int;
+    extern "c" fn acl_add_flag_np(?*anyopaque, c_int) c_int;
+    extern "c" fn filesec_init() ?*anyopaque;
+    extern "c" fn filesec_free(*anyopaque) void;
+    extern "c" fn filesec_set_property(*anyopaque, Property, *const anyopaque) c_int;
+    extern "c" fn openx_np([*:0]const u8, c_int, ?*anyopaque) c_int;
+    extern "c" fn mkdirx_np([*:0]const u8, ?*anyopaque) c_int;
+
+    const Security = struct {
+        acl: *anyopaque,
+        filesec: *anyopaque,
+
+        fn init(mode: std.c.mode_t) error{OutOfMemory}!Security {
+            const acl = acl_init(0) orelse return error.OutOfMemory;
+            errdefer _ = acl_free(acl);
+            const filesec = filesec_init() orelse return error.OutOfMemory;
+            errdefer filesec_free(filesec);
+            var flags: ?*anyopaque = null;
+            if (acl_get_flagset_np(acl, &flags) != 0 or acl_add_flag_np(flags, no_inherit) != 0 or
+                filesec_set_property(filesec, .mode, &mode) != 0 or
+                filesec_set_property(filesec, .acl, @ptrCast(&acl)) != 0) return error.OutOfMemory;
+            return .{ .acl = acl, .filesec = filesec };
+        }
+
+        fn deinit(self: Security) void {
+            filesec_free(self.filesec);
+            _ = acl_free(self.acl);
+        }
+    };
+
+    /// A disk without such lists, whose folders have none to hand on.
+    fn noLists(errno: std.c.E) bool {
+        return errno == .OPNOTSUPP or errno == .INVAL;
+    }
+};
+
+const is_mac = builtin.os.tag == .macos;
+
+fn posixOpenNew(path: [*:0]const u8) error{OutOfMemory}!std.c.fd_t {
+    // EXCL refuses every existing name, a planted symlink included.
+    const flags: std.c.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true };
+    if (is_mac) {
+        const security: mac_acl.Security = try .init(0o600);
+        defer security.deinit();
+        const fd = mac_acl.openx_np(path, @bitCast(flags), security.filesec);
+        if (fd >= 0 or !mac_acl.noLists(std.c.errno(fd))) return fd;
+    }
+    return std.c.open(path, flags, @as(std.c.mode_t, 0o600));
 }
 
 fn makeDirectory(allocator: Allocator, path: []const u8) !void {
@@ -1000,7 +1100,12 @@ const PosixReader = struct {
         // is standard input.
         if (mem.eql(u8, path, "-")) return .{ .fd = 0 };
         const fd = std.c.open(path_z.ptr, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true }, @as(std.c.mode_t, 0));
-        if (fd < 0) return error.FileNotFound;
+        if (fd < 0) return switch (std.c.errno(fd)) {
+            .NOENT, .NOTDIR => error.FileNotFound,
+            .ACCES, .PERM => error.NoPermission,
+            .LOOP => error.IsSymbolicLink,
+            else => error.OpenFailed,
+        };
         return .{ .fd = fd };
     }
 
@@ -1017,26 +1122,59 @@ const PosixReader = struct {
     }
 };
 
-fn posixCreateFile(allocator: Allocator, path: []const u8, data: []const u8) !void {
+fn posixCreateFile(allocator: Allocator, path: []const u8, data: []const u8) !?FileId {
     const path_z = try allocator.dupeSentinel(u8, path, 0); // dupeZ is gone in Zig 0.17; dupeSentinel exists on 0.16 too
     defer allocator.free(path_z);
 
-    // EXCL refuses every existing name, a planted symlink included.
-    const fd = std.c.open(path_z.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true }, @as(std.c.mode_t, 0o600));
+    const fd = try posixOpenNew(path_z.ptr);
     if (fd < 0) return if (std.c.errno(fd) == .EXIST) error.FileExists else error.CreateFileFailed;
-    errdefer _ = std.c.unlink(path_z.ptr);
-    {
-        errdefer _ = std.c.close(fd);
-        var written: usize = 0;
-        while (written < data.len) {
-            const n = std.c.write(fd, data.ptr + written, data.len - written);
-            if (n < 0 and std.c.errno(n) == .INTR) continue;
-            if (n <= 0) return error.WriteFailed;
-            written += @intCast(n);
-        }
-        if (std.c.fsync(fd) != 0) return error.WriteFailed;
+    writeWhole(fd, data) catch |err| {
+        const id = fileId(fd);
+        _ = std.c.close(fd);
+        _ = removeFile(allocator, path, id);
+        return err;
+    };
+    // Not before the data: on FAT and exFAT, macOS gives a file another number with
+    // its first bytes.
+    const id = fileId(fd);
+    if (std.c.close(fd) != 0) {
+        _ = removeFile(allocator, path, id);
+        return error.WriteFailed;
     }
-    if (std.c.close(fd) != 0) return error.WriteFailed;
+    return id;
+}
+
+fn writeWhole(fd: std.c.fd_t, data: []const u8) error{WriteFailed}!void {
+    var written: usize = 0;
+    while (written < data.len) {
+        const n = std.c.write(fd, data.ptr + written, data.len - written);
+        if (n < 0 and std.c.errno(n) == .INTR) continue;
+        if (n <= 0) return error.WriteFailed;
+        written += @intCast(n);
+    }
+    if (std.c.fsync(fd) != 0) return error.WriteFailed;
+}
+
+/// Have the names in a folder outlast a power failure, and on a Mac also what the
+/// drive itself still holds back. The files in it have been flushed to the drive.
+/// False where that cannot be done.
+fn flushFolder(allocator: Allocator, path: []const u8) !bool {
+    // Windows has no such call; its file systems keep a journal of names.
+    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) return true;
+    const path_z = try allocator.dupeSentinel(u8, path, 0);
+    defer allocator.free(path_z);
+    const fd = std.c.open(path_z.ptr, .{ .ACCMODE = .RDONLY, .DIRECTORY = true }, @as(std.c.mode_t, 0));
+    // A folder one may write in but not read cannot be flushed.
+    if (fd < 0) return false;
+    defer _ = std.c.close(fd);
+    const full_fsync = 51; // F_FULLFSYNC
+    if (comptime builtin.os.tag.isDarwin()) if (std.c.fcntl(fd, full_fsync, @as(c_int, 0)) == 0) return true;
+    const result = std.c.fsync(fd);
+    return if (result == 0) true else switch (std.c.errno(result)) {
+        // Some network and foreign file systems have no flush for folders.
+        .INVAL, .OPNOTSUPP, .ACCES, .PERM, .BADF => false,
+        else => error.WriteFailed,
+    };
 }
 
 extern "c" fn mkdir(path: [*:0]const u8, mode: std.c.mode_t) c_int;
@@ -1045,7 +1183,13 @@ fn posixMakeDirectory(allocator: Allocator, path: []const u8) !void {
     const path_z = try allocator.dupeSentinel(u8, path, 0); // dupeZ is gone in Zig 0.17; dupeSentinel exists on 0.16 too
     defer allocator.free(path_z);
 
-    const result = mkdir(path_z.ptr, 0o700);
+    var result: c_int = -1;
+    if (is_mac) {
+        const security: mac_acl.Security = try .init(0o700);
+        defer security.deinit();
+        result = mac_acl.mkdirx_np(path_z.ptr, security.filesec);
+        if (result != 0 and mac_acl.noLists(std.c.errno(result))) result = mkdir(path_z.ptr, 0o700);
+    } else result = mkdir(path_z.ptr, 0o700);
     if (result != 0) {
         const err = std.c.errno(result);
         // Ignore EEXIST (directory already exists)
@@ -1077,7 +1221,8 @@ const FileSet = struct {
         try self.paths.append(self.allocator, copy);
     }
 
-    /// Write the files and read them back.
+    /// Write the files, read them back, and have them outlast a power failure. A signal
+    /// to end is heeded between two files, when what was written can be removed.
     fn write(self: *const FileSet) !void {
         var taken: usize = 0;
         for (self.paths.items) |path| if (try nameTaken(self.allocator, path)) {
@@ -1085,29 +1230,63 @@ const FileSet = struct {
             taken += 1;
         };
         if (taken > 0) {
-            std.debug.print("Nothing was written: an existing file is never replaced. Choose another place, or move it away yourself.\n", .{});
+            std.debug.print("Nothing was written: an existing file is never replaced. Choose another place, or move it away yourself. " ++
+                "If zsss was stopped while it wrote these, the set is not complete: do not rely on it.\n", .{});
             return error.FileExists;
         }
+        const made = try self.allocator.alloc(?FileId, self.paths.items.len);
+        defer self.allocator.free(made);
+        var watch: Watch = .start();
+        defer watch.stop();
         var written: usize = 0;
-        errdefer for (self.paths.items[0..written]) |path| removeFile(self.allocator, path);
-        for (self.paths.items, self.contents.items) |path, data| {
-            createFile(self.allocator, path, data) catch |err| {
-                std.debug.print("Error writing '{s}': {t}. Nothing was kept.\n", .{ path, err });
+        self.writeAll(&watch, made, &written) catch |err| {
+            var kept: usize = 0;
+            for (self.paths.items[0..written], made[0..written]) |path, id| if (!removeFile(self.allocator, path, id)) {
+                std.debug.print("Error: '{s}' could not be removed again, or is another file by now. Look at it yourself.\n", .{path});
+                kept += 1;
+            };
+            if (err == error.Interrupted) std.debug.print("Stopped.\n", .{});
+            if (kept == 0) std.debug.print("Nothing was kept.\n", .{});
+            return err;
+        };
+    }
+
+    fn writeAll(self: *const FileSet, watch: *const Watch, made: []?FileId, written: *usize) !void {
+        for (self.paths.items, self.contents.items, made) |path, data, *id| {
+            if (watch.seen()) return error.Interrupted;
+            id.* = createFile(self.allocator, path, data) catch |err| {
+                std.debug.print("Error writing '{s}': {t}\n", .{ path, err });
                 return err;
             };
-            written += 1;
+            written.* += 1;
         }
         for (self.paths.items, self.contents.items) |path, data| {
+            if (watch.seen()) return error.Interrupted;
             const back = readFileAlloc(self.allocator, path, data.len) catch |err| {
-                std.debug.print("Error reading '{s}' back: {t}. Nothing was kept.\n", .{ path, err });
+                std.debug.print("Error reading '{s}' back: {t}\n", .{ path, err });
                 return err;
             };
             defer wipeFree(self.allocator, back);
             if (!mem.eql(u8, back, data)) {
-                std.debug.print("Error: '{s}' reads back different. Nothing was kept.\n", .{path});
+                std.debug.print("Error: '{s}' reads back different\n", .{path});
                 return error.ReadBackFailed;
             }
         }
+        var flushed = true;
+        for (self.paths.items, 0..) |path, i| {
+            const folder = std.fs.path.dirname(path) orelse ".";
+            if (i > 0 and mem.eql(u8, folder, std.fs.path.dirname(self.paths.items[i - 1]) orelse ".")) continue;
+            // The folder above holds this one's name, which may be new.
+            for ([_][]const u8{ folder, std.fs.path.dirname(folder) orelse "." }, 0..) |f, above| {
+                const done = flushFolder(self.allocator, f) catch |err| {
+                    std.debug.print("Error: the folder '{s}' cannot be flushed to the disk\n", .{f});
+                    return err;
+                };
+                if (above == 0 and !done) flushed = false;
+            }
+        }
+        if (!flushed) std.debug.print("Note: this folder cannot be flushed to the disk. Eject the disk or shut down properly before you rely on these files.\n", .{});
+        if (watch.seen()) return error.Interrupted;
     }
 };
 
@@ -1174,6 +1353,7 @@ fn printHelp() void {
         \\  ticket capacity  Check how many tickets an image can hold
         \\
         \\Files are written for their owner only, and an existing file is never replaced.
+        \\On a disk without permissions (FAT, exFAT), whoever has the disk can read them.
         \\
         \\OPTIONS:
         \\  -t, --threshold <k>   Minimum shares needed to recover (default: 3)
@@ -1824,6 +2004,10 @@ fn doStegoEmbed(allocator: Allocator, config: *const Config) !void {
         return err;
     };
     defer wipeFree(allocator, secret_data);
+    if (secret_data.len == 0) {
+        std.debug.print("Error: '{s}' is empty: there is nothing to hide\n", .{input_file});
+        return error.EmptyInput;
+    }
 
     // Read the carrier image
     const png_data = readFileAlloc(allocator, image_file, 100 * 1024 * 1024) catch |err| {
@@ -2165,7 +2349,10 @@ fn doTicketVerify(allocator: Allocator, config: *const Config) !void {
     var found = try findTicket(allocator, config, .{ .organizer = try readPublicKey(allocator, organizer), .now = now, .event_id = config.event_id });
     defer found.deinit(allocator);
     switch (found.verdict.?) {
-        .valid => std.debug.print("VALID TICKET\n", .{}),
+        .valid => {
+            std.debug.print("VALID TICKET\n", .{});
+            if (config.event_id == null) std.debug.print("  Any event of this organizer was accepted; --event names yours.\n", .{});
+        },
         .expired => std.debug.print("EXPIRED TICKET\n", .{}),
         .other_event => std.debug.print("INVALID: a ticket for another event\n", .{}),
         .not_signed => {
@@ -2762,7 +2949,7 @@ test "CLI file I/O round-trips, never replaces a file, and makes directories" {
     const file = try tmpPath(allocator, &tmp, "shares/share-1.txt");
     defer allocator.free(file);
     try std.testing.expect(!try nameTaken(allocator, file));
-    try createFile(allocator, file, "the first payload\x00\xff");
+    _ = try createFile(allocator, file, "the first payload\x00\xff");
     try std.testing.expect(try nameTaken(allocator, file));
     try std.testing.expectError(error.FileExists, createFile(allocator, file, "short"));
     const back = try readFileAlloc(allocator, file, 1024);
@@ -2805,13 +2992,13 @@ test "CLI file I/O refuses a planted symlink at the input and the output path" {
 
     const victim = try tmpPath(allocator, &tmp, "victim.txt");
     defer allocator.free(victim);
-    try createFile(allocator, victim, "original");
+    _ = try createFile(allocator, victim, "original");
     const link = try tmpPath(allocator, &tmp, "share-1.txt");
     defer allocator.free(link);
     // A relative target resolves against the link's directory.
     if (!try makeTestSymlink(allocator, "victim.txt", link)) return error.SkipZigTest;
 
-    try std.testing.expectError(error.FileNotFound, readFileAlloc(allocator, link, 1024));
+    try std.testing.expectError(if (builtin.os.tag == .windows) error.FileNotFound else error.IsSymbolicLink, readFileAlloc(allocator, link, 1024));
     try std.testing.expectError(error.FileExists, createFile(allocator, link, "secret share"));
     const after = try readFileAlloc(allocator, victim, 1024);
     defer allocator.free(after);
@@ -2872,7 +3059,7 @@ const TestCli = struct {
     fn put(self: *TestCli, name: []const u8, data: []const u8) !void {
         const path = try tmpPath(std.testing.allocator, &self.tmp, name);
         defer std.testing.allocator.free(path);
-        try createFile(std.testing.allocator, path, data);
+        _ = try createFile(std.testing.allocator, path, data);
     }
 
     fn expect(self: *TestCli, name: []const u8, data: []const u8) !void {
@@ -2971,6 +3158,8 @@ test "options a command does not understand or use are refused" {
         &.{ "stego", "extract", "--image", "x", "--add" },
         &.{ "ticket", "verify", "--image", "x", "--layer", "3" },
         &.{ "ticket", "sell" },
+        &.{ "stego", "embed", "--image", "x", "-i", "-", "--password-file", "-" },
+        &.{ "combine", "-", "-" },
         &.{"spilt"},
         &.{"--slpi39"},
     };
@@ -3103,4 +3292,55 @@ test "tickets: a key, tickets signed with it, and the checks at the door" {
     try std.testing.expectError(error.NoTicketFound, cli.run(&.{ "ticket", "verify", "--image", "@t.png", "--organizer", "@org.pub", "-p", "nobody's" }));
     try std.testing.expectError(error.MissingKeyFile, cli.run(&.{ "ticket", "verify", "--image", "@t.png", "--password-file", "@pw" }));
     try std.testing.expectError(error.NotAKeyFile, cli.run(&.{ "ticket", "verify", "--image", "@t.png", "--organizer", "@pw", "--password-file", "@pw" }));
+}
+
+test "nothing is hidden for empty data" {
+    if (builtin.os.tag == .wasi) return error.SkipZigTest;
+    var cli: TestCli = .init();
+    defer cli.deinit();
+    try cli.putPicture("photo.png", 100);
+    try cli.put("empty", "");
+    try std.testing.expectError(error.EmptyInput, cli.run(&.{ "stego", "embed", "--image", "@photo.png", "-i", "@empty", "-o", "@x" }));
+    try std.testing.expect(!try cli.exists("x"));
+}
+
+test "undoing a write leaves a file that has taken the name" {
+    if (builtin.os.tag != .macos and builtin.os.tag != .linux) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var cli: TestCli = .init();
+    defer cli.deinit();
+    const path = try tmpPath(allocator, &cli.tmp, "share");
+    defer allocator.free(path);
+    const id = try createFile(allocator, path, "ours");
+    try std.testing.expect(id != null);
+    try cli.put("theirs", "theirs");
+    const theirs = try tmpPath(allocator, &cli.tmp, "theirs");
+    defer allocator.free(theirs);
+    const from = try allocator.dupeSentinel(u8, theirs, 0);
+    defer allocator.free(from);
+    const to = try allocator.dupeSentinel(u8, path, 0);
+    defer allocator.free(to);
+    try std.testing.expectEqual(0, std.c.rename(from.ptr, to.ptr));
+    try std.testing.expect(!removeFile(allocator, path, id));
+    try cli.expect("share", "theirs");
+}
+
+test "a set that is stopped half way leaves nothing behind" {
+    if (builtin.os.tag == .wasi or builtin.os.tag == .windows) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var cli: TestCli = .init();
+    defer cli.deinit();
+    var set: FileSet = .{ .allocator = allocator };
+    defer set.deinit();
+    const path = try tmpPath(allocator, &cli.tmp, "one");
+    defer allocator.free(path);
+    try set.add(path, try allocator.dupe(u8, "data"));
+    const watch: Watch = .start();
+    defer watch.stop();
+    var made: [1]?FileId = undefined;
+    var written: usize = 0;
+    _ = std.c.raise(.TERM);
+    try std.testing.expectError(error.Interrupted, set.writeAll(&watch, &made, &written));
+    try std.testing.expectEqual(0, written);
+    try std.testing.expect(!try cli.exists("one"));
 }
