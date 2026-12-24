@@ -73,6 +73,10 @@ if [ "$(uname)" = Darwin ]; then
   # Nor when its neighbour is replaced, by extracting or by changing an archive.
   D=$(mktemp -d "${CI:-$W}/cr-XXXXXX"); (cd "$D"; mkdir s; echo new > s/own; "$T" -cf a.tar -C s own; echo old > own; echo "somebody's" > ._own; echo "somebody's" > ._a.tar; "$T" -xf a.tar 2> /dev/null; "$T" -rf a.tar s 2> /dev/null; cat ._own ._a.tar; ls -A | grep -c ztar-) > "$W/cr.out" 2>&1
   is "a neighbour of what is replaced" "$(tr '\n' ' ' < "$W/cr.out")" "somebody's somebody's 0 "
+  # Nor when its neighbour is made new; but macOS's own such files are followed by theirs.
+  D=$(mktemp -d "${CI:-$W}/cn-XXXXXX"); (cd "$D"; mkdir s x; echo new > s/own; "$T" -cf a.tar -C s own; echo "somebody's" > ._own; echo "somebody's" > ._n.tar; "$T" -xf a.tar 2> /dev/null; "$T" -cf n.tar s 2> /dev/null; cat ._own ._n.tar
+    echo t > s/tagged; xattr -w user.note text s/tagged; COPYFILE_DISABLE= /usr/bin/tar -cf m.tar -C s tagged; "$T" -xf m.tar -C x && cat x/tagged) > "$W/cn.out" 2>&1
+  is "a neighbour of what is new" "$(tr '\n' ' ' < "$W/cn.out")" "somebody's somebody's t "
   # One that is not in the archive must not go with its neighbour.
   D=$(mktemp -d "${CI:-$W}/cx-XXXXXX"); (cd "$D"; echo text > own; echo "somebody's" > ._own; "$T" -cf o.tar --remove-files own 2> /dev/null; cat ._own; [ -e own ] || "$T" -xOf o.tar own) > "$W/cx.out" 2>&1
   is "a neighbour that is not in the archive" "$(head -1 "$W/cx.out")" "somebody's"

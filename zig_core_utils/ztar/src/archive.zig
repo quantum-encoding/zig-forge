@@ -231,6 +231,12 @@ pub fn openOutput(name: []const u8) format.Output {
 /// Open the archive to write it anew. Two programs that write one archive at a time
 /// would mix their contents, so the second stops, before anything is emptied.
 fn openNew(name: []const u8) sys.fd_t {
+    // On FAT and exFAT macOS marks a new "f" in "._f", even if that is somebody's own file.
+    if (sys.lstat(name)) |_| {} else |_| {
+        const beside = core.moved.besideOther(sys.cwd, name) catch |e| cannotOpen(name, e);
+        if (beside) |other| if (!core.moved.isLeftOver(other))
+            c.fatal("{f}: Cannot create: macOS would replace {f} with it, which is a file of its own", .{ c.sh(name), c.sh(other) });
+    }
     while (true) {
         const fd = sys.open(name, .{ .mode = .w, .create = true }) catch |e| cannotOpen(name, e);
         const st = sys.fstat(fd) catch |e| cannotOpen(name, e);

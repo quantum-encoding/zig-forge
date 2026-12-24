@@ -371,16 +371,26 @@ fn dropTemporary() void {
     temporary = null;
 }
 
-/// On FAT and exFAT macOS deletes "._f" along with an "f" that is replaced, even if it is
-/// somebody's own file. Then "f" stays, and this says so.
+/// On FAT and exFAT macOS replaces "._f" along with "f", and also when it marks a new "f",
+/// even if it is somebody's own file. Then "f" is left as it is, and this says so.
 fn wouldTakeAnother(at: At, path: []const u8) bool {
-    if (statOf(at) == null) return false;
+    const new = statOf(at) == null;
     const other = core.moved.besideOther(at.dir, at.name) catch |e| {
         c.failure(path, "Cannot look at the file beside it", e);
         return true;
     } orelse return false;
-    c.problem("{f}: not replaced, as macOS would delete {f} with it, which is a file of its own", .{ c.sh(path), c.sh(other) });
+    // An "f" may follow a "._f" of macOS's, which belongs to it.
+    if (new and isLeftOver(at.dir, other)) return false;
+    c.problem("{f}: not extracted, as macOS would replace {f} with it, which is a file of its own", .{ c.sh(path), c.sh(other) });
     return true;
+}
+
+/// Whether a file starts as those in which macOS keeps attributes.
+fn isLeftOver(dir: sys.fd_t, name: []const u8) bool {
+    const fd = sys.openAt(dir, name, .{ .nofollow = true, .nonblock = true }) catch return false;
+    defer sys.close(fd);
+    var b: [24]u8 = undefined;
+    return (sys.readFull(fd, &b) catch return false) == b.len and std.mem.startsWith(u8, &b, "\x00\x05\x16\x07\x00\x02\x00\x00");
 }
 
 /// Give the finished temporary file its name. What had the name goes only now; a
@@ -622,7 +632,7 @@ const Choice = enum { go, replace, leave };
 
 /// Something may be at the name already: whether to go on, and replace it.
 fn mayTake(m: *const Member, at: At, path: []const u8, comptime what: []const u8) Choice {
-    var st = statOf(at) orelse return .go;
+    var st = statOf(at) orelse return if (wouldTakeAnother(at, path)) .leave else .go;
     if (inGroup(path, st)) {
         finishGroup();
         st = statOf(at) orelse return .go;
