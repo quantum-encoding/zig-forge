@@ -49,6 +49,17 @@ const RunOut = struct {
     }
 };
 
+/// Where the folders of all test runs go. They stay there for their owner to clear: some
+/// machines allow no removal by tests.
+const scratch = "/tmp/zcu-tests";
+var told = false;
+fn makeScratch() void {
+    // Everybody may put folders there, as in /tmp.
+    if (std.c.mkdir(scratch, 0o777) == 0) _ = std.c.chmod(scratch, 0o1777);
+    if (!told) std.debug.print("test folders stay in " ++ scratch ++ "/zstat-*\n", .{});
+    told = true;
+}
+
 fn run(argv: []const []const u8) !RunOut {
     const r = try std.process.run(alloc, std.testing.io, .{ .argv = argv });
     return .{
@@ -113,16 +124,15 @@ const Fixtures = struct {
     have_epoch: bool,
 
     fn deinit(self: Fixtures) void {
-        const argv = [_][]const u8{ "/bin/rm", "-rf", self.dir };
-        if (run(&argv)) |r| r.free() else |_| {}
         alloc.free(self.dir);
     }
 };
 
 fn makeFixtures(gnu_touch: ?[]const u8) !Fixtures {
+    makeScratch();
     const base =
         \\set -e
-        \\D=$(mktemp -d /tmp/zstat_test.XXXXXX)
+        \\D=$(mktemp -d /tmp/zcu-tests/zstat-XXXXXX)
         \\printf 'hello\n' > "$D/reg.txt"
         \\chmod 644 "$D/reg.txt"
         \\ln -s reg.txt "$D/link"

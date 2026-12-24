@@ -22,7 +22,14 @@ const build_options = @import("build_options");
 const testing = std.testing;
 const Io = std.Io;
 
-const ZUNLINK_BIN = build_options.zunlink_exe;
+/// The program under test. `zig build test` gives its path relative to the build's folder,
+/// while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(build_options.zunlink_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
 const GNU_UNLINK = if (@import("builtin").os.tag == .linux) "/usr/bin/unlink" else "/opt/homebrew/opt/coreutils/libexec/gnubin/unlink";
 
 const RunResult = struct {
@@ -99,16 +106,16 @@ fn expectParity(alloc: std.mem.Allocator, args: []const []const u8) !void {
     var td_g = testing.tmpDir(.{});
     defer td_g.cleanup();
 
-    var zr = try run(alloc, ZUNLINK_BIN, args, td_z.dir);
+    var zr = try run(alloc, toolPath(), args, td_z.dir);
     defer zr.deinit(alloc);
     var gr = try run(alloc, GNU_UNLINK, args, td_g.dir);
     defer gr.deinit(alloc);
 
-    const z_out = try normalize(alloc, zr.stdout, ZUNLINK_BIN);
+    const z_out = try normalize(alloc, zr.stdout, toolPath());
     defer alloc.free(z_out);
     const g_out = try normalize(alloc, gr.stdout, GNU_UNLINK);
     defer alloc.free(g_out);
-    const z_err = try normalize(alloc, zr.stderr, ZUNLINK_BIN);
+    const z_err = try normalize(alloc, zr.stderr, toolPath());
     defer alloc.free(z_err);
     const g_err = try normalize(alloc, gr.stderr, GNU_UNLINK);
     defer alloc.free(g_err);
@@ -164,7 +171,7 @@ test "GNU parity: --help and --version exit 0 (documented contract)" {
 
     const help_cases = [_][]const u8{ "--help", "--hel", "--h" };
     for (help_cases) |a| {
-        var r = try run(alloc, ZUNLINK_BIN, &.{a}, td.dir);
+        var r = try run(alloc, toolPath(), &.{a}, td.dir);
         defer r.deinit(alloc);
         try testing.expectEqual(@as(u8, 0), r.code);
         try testing.expect(std.mem.indexOf(u8, r.stdout, "Usage: zunlink") != null);
@@ -173,7 +180,7 @@ test "GNU parity: --help and --version exit 0 (documented contract)" {
 
     const ver_cases = [_][]const u8{ "--version", "--ver" };
     for (ver_cases) |a| {
-        var r = try run(alloc, ZUNLINK_BIN, &.{a}, td.dir);
+        var r = try run(alloc, toolPath(), &.{a}, td.dir);
         defer r.deinit(alloc);
         try testing.expectEqual(@as(u8, 0), r.code);
         try testing.expect(std.mem.indexOf(u8, r.stdout, "zunlink") != null);
@@ -191,7 +198,7 @@ test "real unlink: create + remove a file, exit 0, silent" {
     try td.dir.writeFile(testing.io, .{ .sub_path = "victim.txt", .data = "bye" });
     try td.dir.access(testing.io, "victim.txt", .{}); // sanity: it exists
 
-    var r = try run(alloc, ZUNLINK_BIN, &.{"victim.txt"}, td.dir);
+    var r = try run(alloc, toolPath(), &.{"victim.txt"}, td.dir);
     defer r.deinit(alloc);
     try testing.expectEqual(@as(u8, 0), r.code);
     try testing.expectEqual(@as(usize, 0), r.stdout.len);
@@ -213,7 +220,7 @@ test "real unlink: '--' lets a file named '-h' be removed" {
     try td.dir.writeFile(testing.io, .{ .sub_path = "-h", .data = "x" });
     try td.dir.access(testing.io, "-h", .{});
 
-    var r = try run(alloc, ZUNLINK_BIN, &.{ "--", "-h" }, td.dir);
+    var r = try run(alloc, toolPath(), &.{ "--", "-h" }, td.dir);
     defer r.deinit(alloc);
     try testing.expectEqual(@as(u8, 0), r.code);
     try testing.expectEqual(@as(usize, 0), r.stderr.len);

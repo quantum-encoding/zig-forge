@@ -84,6 +84,17 @@ extern "c" fn lstat(path: [*:0]const u8, buf: *Stat) c_int;
 extern "c" fn getgid() u32;
 extern "c" fn getgroups(size: c_int, list: [*]u32) c_int;
 
+/// Where the folders of all test runs go. They stay there for their owner to clear: some
+/// machines allow no removal by tests.
+const scratch = "/tmp/zcu-tests";
+var told = false;
+fn makeScratch() void {
+    // Everybody may put folders there, as in /tmp.
+    if (std.c.mkdir(scratch, 0o777) == 0) _ = std.c.chmod(scratch, 0o1777);
+    if (!told) std.debug.print("test folders stay in " ++ scratch ++ "/zchgrp-*\n", .{});
+    told = true;
+}
+
 fn gidOf(gpa: std.mem.Allocator, path: []const u8) !u32 {
     const z = try gpa.dupeSentinel(u8, path, 0);
     defer gpa.free(z);
@@ -162,25 +173,15 @@ fn expandShape(gpa: std.mem.Allocator, shape: []const u8, base: []const u8) ![]u
     return out.toOwnedSlice(gpa);
 }
 
-/// Build a unique absolute scratch directory under $TMPDIR. Caller frees the
-/// returned path and is responsible for the tree living under it.
+/// Make a new folder under `scratch`. The caller frees the returned path.
 fn makeBase(gpa: std.mem.Allocator) ![]u8 {
-    const tmp = if (std.c.getenv("TMPDIR")) |p| std.mem.span(p) else "/tmp/";
-    const sep: []const u8 = if (tmp.len > 0 and tmp[tmp.len - 1] == '/') "" else "/";
+    makeScratch();
     base_counter += 1;
     const salt: u64 = (@as(u64, @intCast(std.c.getpid())) << 24) ^ base_counter;
-    const base = try std.fmt.allocPrint(gpa, "{s}{s}zchgrp_par_{x}", .{ tmp, sep, salt });
+    const base = try std.fmt.allocPrint(gpa, scratch ++ "/zchgrp-{x}", .{salt});
     var mk = try run(gpa, &.{ "/bin/mkdir", "-p", base });
     mk.deinit();
     return base;
-}
-
-fn removeTree(gpa: std.mem.Allocator, path: []const u8) void {
-    // chmod first so an unreadable fixture dir can still be torn down.
-    var c1 = run(gpa, &.{ "/bin/chmod", "-R", "u+rwx", path }) catch return;
-    c1.deinit();
-    var r = run(gpa, &.{ "/bin/rm", "-rf", path }) catch return;
-    r.deinit();
 }
 
 fn sh(gpa: std.mem.Allocator, script: []const u8) !void {
@@ -219,7 +220,6 @@ test "overflow numeric gid is 'invalid group' exit 1 (was integer-overflow panic
     const gpa = std.testing.allocator;
     const base = try makeBase(gpa);
     defer gpa.free(base);
-    defer removeTree(gpa, base);
     {
         const scr = try std.fmt.allocPrint(gpa, "touch {s}/f", .{base});
         defer gpa.free(scr);
@@ -235,7 +235,6 @@ test "unknown numeric-name group is 'invalid group' exit 1" {
     const gpa = std.testing.allocator;
     const base = try makeBase(gpa);
     defer gpa.free(base);
-    defer removeTree(gpa, base);
     {
         const scr = try std.fmt.allocPrint(gpa, "touch {s}/f", .{base});
         defer gpa.free(scr);
@@ -251,7 +250,6 @@ test "empty group operand is a no-op success, exit 0 (GNU coreutils chgrp)" {
     const gpa = std.testing.allocator;
     const base = try makeBase(gpa);
     defer gpa.free(base);
-    defer removeTree(gpa, base);
     {
         const scr = try std.fmt.allocPrint(gpa, "touch {s}/f", .{base});
         defer gpa.free(scr);
@@ -307,7 +305,6 @@ test "GNU parity: invalid group exit code" {
     const gpa = std.testing.allocator;
     const base = try makeBase(gpa);
     defer gpa.free(base);
-    defer removeTree(gpa, base);
     {
         const scr = try std.fmt.allocPrint(gpa, "touch {s}/f", .{base});
         defer gpa.free(scr);
@@ -332,7 +329,6 @@ const Fixture = struct {
     base: []u8, // absolute scratch dir to tear down
     gpa: std.mem.Allocator,
     fn deinit(self: *Fixture) void {
-        removeTree(self.gpa, self.base);
         self.gpa.free(self.root);
         self.gpa.free(self.base);
     }
@@ -344,7 +340,6 @@ const Fixture = struct {
 fn buildTree(gpa: std.mem.Allocator, shape: []const u8, root_leaf: []const u8, from: u32) !Fixture {
     const base = try makeBase(gpa);
     errdefer {
-        removeTree(gpa, base);
         gpa.free(base);
     }
     const root = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ base, root_leaf });

@@ -18,7 +18,7 @@ import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEPS = ["zcomp", "zwp", "zraster", "zfont", "zui", "zig_toml", "zig_tui", "zig-qrcode"]
-C, G, I, A, K, L = ("src/%s.zig" % n for n in ("compositor", "gpu", "input", "access", "keymap", "login"))
+C, G, I, A, K, L, P = ("src/%s.zig" % n for n in ("compositor", "gpu", "input", "access", "keymap", "login", "panel"))
 
 
 def m(id, what, file, find, replace=""):
@@ -85,11 +85,11 @@ MUTATIONS = [
       "        if (c.focused) |f| if (f.client != cl) return std.mem.indexOfScalar(*Window, c.stack.items, f).?;\n",
       "        _ = cl;\n"),
     m("raise-any", "any client may raise itself", C,
-      "                if (w.mapped() and c.mayAct(cl, m.serial, now)) {\n", "                _ = m;\n                if (w.mapped()) {\n"),
+      "                if (w.mapped() and w.dock == null and c.mayAct(cl, m.serial, now)) {\n", "                _ = m;\n                if (w.mapped()) {\n"),
     m("serial-client", "another client's serial counts", C,
-      "        if (f.client != cl or serial == 0) return false;\n        for (cl.recent)", "        if (serial == 0 or cl.closed) return false;\n        for (f.client.recent)"),
+      "        return f.client == cl and c.acted(cl, serial, now);", "        return !cl.closed and c.acted(f.client, serial, now);"),
     m("serial-age", "an old serial counts for ever", C,
-      "return now -| r.at <= c.opts.serial_lifetime_ns;", "return now >= r.at;"),
+      "return now -| r.at <= c.opts.serial_lifetime_ns;", "return now -| r.at <= c.opts.serial_lifetime_ns * 1000;"),
     m("serial-hover", "moving the pointer in is a user action", C,
       "        if (w) |n| c.send(n.client, n.id, .{ .pointer_enter = .{ .serial = c.nextSerial(),",
       "        if (w) |n| remember(n.client, c.serial + 1, 1 << 40);\n        if (w) |n| c.send(n.client, n.id, .{ .pointer_enter = .{ .serial = c.nextSerial(),"),
@@ -171,9 +171,9 @@ MUTATIONS = [
     m("age", "a two-frame-old buffer gets only the newest damage", C,
       "c.history.repaint(&c.damage, f.age, c.screen())", "c.history.repaint(&c.damage, @min(f.age, 1), c.screen())"),
     m("move-damage", "a moved window leaves its old place on screen", C,
-      "                c.addDamage(c.chrome.outer(g.win.content()));\n                g.win.x", "                g.win.x"),
+      "                c.addDamage(c.outer(g.win));\n                g.win.x", "                g.win.x"),
     m("focus-damage", "a window losing the focus keeps its bright border", C,
-      "            if (o.mapped()) c.addDamage(c.chrome.outer(o.content()));\n"),
+      "            if (o.mapped()) c.addDamage(c.outer(o));\n"),
     m("occlusion", "a see-through window hides what is below", C,
       "if (b.is_opaque and w.content().containsRect(r))", "if (b.refs > 0 and w.content().containsRect(r))"),
     m("pace", "frames are not paced", C,
@@ -194,6 +194,33 @@ MUTATIONS = [
     m("motion-order", "a button comes before the motion it came with", I, "        d.keys[d.n_keys] = .{ .key = .{ .code = code, .pressed = pressed } };\n        d.n_keys += 1;\n        return if (d.n_keys == max_keys)", "        d.keys[d.n_keys] = .{ .key = .{ .code = code, .pressed = pressed } };\n        d.n_keys += 1;\n        return if (d.n_keys > 0)"),
     m("caps-digits", "Caps Lock shifts digits", K, "(letter and m.caps_lock)", "(m.caps_lock and (letter or c < 0x61))"),
     m("ctrl-text", "Control does not change the text", K, "    if (m.ctrl) cp = control(cp);\n", "    if (m.ctrl and cp == 0) cp = control(cp);\n"),
+    # ---- the panel ----
+    m("panel-anyone-docks", "any client may take the panel's place", C, "if (!cl.panel or (c.dock orelse w) != w) return fail", "if ((c.dock orelse w) != w) return fail"),
+    m("panel-anyone-activates", "any client may bring another's window forward", C,
+      "                if (!cl.panel) return fail(cl, .not_panel);\n                if (!c.acted", "                if (!c.acted"),
+    m("panel-no-click", "the panel brings windows forward with no click behind it", C, "                if (!c.acted(cl, m.serial, now)) return;\n", ""),
+    m("panel-two", "a second panel is taken in", C, "if (c.opts.kiosk or c.panel != null)", "if (c.opts.kiosk)"),
+    m("panel-kiosk", "the login screen has a panel", C, "if (c.opts.kiosk or c.panel != null)", "if (c.panel != null)"),
+    m("panel-second-window", "the panel docks a second window", C, "if (!cl.panel or (c.dock orelse w) != w)", "if (!cl.panel)"),
+    m("panel-covered", "a raised window goes over the panel", C, "return c.stack.items.len - @intFromBool(c.dock != null);", "return c.stack.items.len;"),
+    m("panel-steals-focus", "a click on the panel takes the keyboard", C, "            if (w.dock == null) {\n                c.raise(w);", "            if (w.dock == null or c.focused != null) {\n                c.raise(w);"),
+    m("panel-menu-no-keys", "an open menu has no keyboard", C, "if (open) c.setFocus(w) else if", "if (open and w.h == 0) c.setFocus(w) else if"),
+    m("panel-keeps-keys", "the keyboard stays with the panel when its menu closes", C, "else if (c.focused == w) c.setFocus(c.topmost(w));\n        if (w.mapped() == was_mapped)", "else if (c.focused == w and !w.mapped()) c.setFocus(c.topmost(w));\n        if (w.mapped() == was_mapped)"),
+    m("panel-no-reserve", "windows go under the panel out of reach", C, "        return Rect.init(0, 0, s.w, @max(0, s.h - @as(i32, @intCast(@min(d.dock.?.reserve, p.max_dimension)))));", "        return s;"),
+    m("panel-framed", "a click at its edge resizes the panel", C, "            if (w.dock != null) continue;\n", ""),
+    m("panel-lists-itself", "the panel is told of its own window", C, "        if (!w.mapped() or w.dock != null) return false;", "        if (!w.mapped()) return false;"),
+    m("panel-unpaced", "every change of a title is told at once", C, "        c.next_list_at = now + c.opts.list_interval_ns;\n", ""),
+    m("panel-drowned", "a panel that does not read is sent more and more", C, "cl.session.version < p.eventSince(.panel_window) or cl.out.items.len > 0)", "cl.session.version < p.eventSince(.panel_window))"),
+    m("panel-old", "a panel of an older version is sent what it does not know", C, "if (cl.doomed or cl.session.version < p.eventSince(.panel_window) or", "if (cl.doomed or cl.session.version == 0 or"),
+    m("panel-menu-is-focus", "opening a menu shows as a change of the keyboard's place", C, "return if (f.dock != null) c.topmost(null) else f;", "return f;"),
+    m("panel-gone-untold", "the panel is not told of windows that went", C, "        c.gone.append(c.allocator, w.number) catch if (c.panel) |cl| fail(cl, .no_resources);\n", ""),
+    m("bar-moved-press", "a press follows the button that moves under it", P, "            // The buttons moved: a press that began on one is no click on another.\n            self.pressed = null;\n", ""),
+    m("bar-drag-click", "letting go on another button clicks it", P, "if (now) |i| if (self.pressed == i) {", "if (now) |i| if (self.pressed != null) {"),
+    m("bar-no-question", "logging out never asks", P, "} else if (self.tasks.list.items.len > 0) {", "} else if (self.tasks.list.items.len > 1000) {"),
+    m("bar-default-out", "Enter logs out when asked", P, '"Log out", "Cancel" }, .default = 1 }', '"Log out", "Cancel" }, .default = 0 }'),
+    m("bar-stays-open", "the panel keeps the whole screen after its menu closes", P, "            try app.expand(false);\n            return true;", "            return false;"),
+    m("bar-clock-room", "the clock's room is fixed", P, "        self.bar.layout(&self.ui, self.bar.node.bounds);\n", ""),
+    m("bar-half-character", "a title is cut inside a character", P, "        if (text[n] & 0xc0 == 0x80) continue;\n", ""),
 ]
 
 

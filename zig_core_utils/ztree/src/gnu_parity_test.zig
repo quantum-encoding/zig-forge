@@ -27,6 +27,15 @@ const build_options = @import("build_options");
 var threaded_storage: Io.Threaded = undefined;
 var threaded_ready = false;
 
+/// The program under test. `zig build test` gives its path relative to the build's folder,
+/// while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(@import("build_options").ztree_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
+
 fn io() Io {
     if (!threaded_ready) {
         threaded_storage = Io.Threaded.init(std.heap.page_allocator, .{});
@@ -75,17 +84,14 @@ fn capture(
     return .{ .stdout = res.stdout, .stderr = res.stderr, .exit_code = code };
 }
 
-/// Fast recursive teardown of an isolated, self-created test fixture. std's
-/// deleteTree is superlinear in depth (tens of seconds for a few hundred
-/// levels), so the deep-nesting test tears down via the system `rm -rf` (fts-
-/// based, fd-relative). `name` is always a fixed literal relative to the test's
-/// cwd (the project root), never user or empty input.
-fn rmrf(name: []const u8) void {
-    const res = std.process.run(std.heap.page_allocator, io(), .{
-        .argv = &.{ "/bin/rm", "-rf", name },
-    }) catch return;
-    std.heap.page_allocator.free(res.stdout);
-    std.heap.page_allocator.free(res.stderr);
+/// Take apart a chain of `depth` folders "d" below `top`/deep, from the outside in. Its
+/// path is too long for most programs, so nobody else could.
+fn unchain(top: Dir, depth: usize) void {
+    for (0..depth) |_| {
+        top.rename("deep/d", top, "rest", io()) catch return;
+        top.deleteDir(io(), "deep") catch return;
+        top.rename("rest", top, "deep", io()) catch return;
+    }
 }
 
 fn gnuAvailable() bool {
@@ -93,13 +99,37 @@ fn gnuAvailable() bool {
     return true;
 }
 
-/// Build a canonical fixture directory rooted at a fresh `name` under cwd and
-/// return its absolute path (caller owns the returned slice; caller should
-/// deleteTree(name) when done).
-fn makeBase(a: std.mem.Allocator, name: []const u8) ![:0]u8 {
+/// Where the folders of all test runs go. They stay there for their owner to clear: some
+/// machines allow no removal by tests.
+const scratch = "/tmp/zcu-tests";
+var told = false;
+fn makeScratch() void {
+    // Everybody may put folders there, as in /tmp.
+    if (std.c.mkdir(scratch, 0o777) == 0) _ = std.c.chmod(scratch, 0o1777);
+    if (!told) std.debug.print("test folders stay in " ++ scratch ++ "/ztree-*\n", .{});
+    told = true;
+}
+
+/// A new folder for one test.
+fn fresh(name: []const u8) ![]const u8 {
+    const S = struct {
+        var count: u32 = 0;
+    };
+    makeScratch();
+    S.count += 1;
+    // The process and a random part: numbers of processes come again.
+    var r: [4]u8 = undefined;
+    io().random(&r);
+    const path = try std.fmt.allocPrint(std.heap.page_allocator, scratch ++ "/ztree-{d}-{x}-{d}-{s}", .{ std.c.getpid(), std.mem.readInt(u32, &r, .little), S.count, name });
+    try Dir.cwd().createDir(io(), path, .default_dir);
+    return path;
+}
+
+/// Build the usual tree in a new folder and return its absolute path, which the caller
+/// frees.
+fn makeBase(a: std.mem.Allocator, label: []const u8) ![:0]u8 {
     const cwd = Dir.cwd();
-    cwd.deleteTree(io(), name) catch {};
-    try cwd.createDirPath(io(), name);
+    const name = try fresh(label);
 
     var base = try cwd.openDir(io(), name, .{});
     defer base.close(io());
@@ -134,7 +164,7 @@ fn expectParity(a: std.mem.Allocator, base_abs: []const u8, tail: []const []cons
     const gnu = try capture(a, gnu_tree, tail, base_abs);
     defer a.free(gnu.stdout);
     defer a.free(gnu.stderr);
-    const zt = try capture(a, build_options.ztree_exe, tail, base_abs);
+    const zt = try capture(a, toolPath(), tail, base_abs);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
 
@@ -155,9 +185,8 @@ fn expectParity(a: std.mem.Allocator, base_abs: []const u8, tail: []const []cons
 
 test "parity: default tree layout, no-color" {
     const a = std.testing.allocator;
-    const base = try makeBase(a, "ztst_default");
+    const base = try makeBase(a, "default");
     defer a.free(base);
-    defer Dir.cwd().deleteTree(io(), "ztst_default") catch {};
     // Anchors: connector glyphs, NO trailing slash on dirs, root counted in
     // the "N directories" summary, correct pluralization.
     try expectParity(a, base, &.{ "-n", "nt" });
@@ -165,58 +194,51 @@ test "parity: default tree layout, no-color" {
 
 test "parity: -L 1 depth limit (off-by-one regression)" {
     const a = std.testing.allocator;
-    const base = try makeBase(a, "ztst_L1");
+    const base = try makeBase(a, "L1");
     defer a.free(base);
-    defer Dir.cwd().deleteTree(io(), "ztst_L1") catch {};
     // GNU -L 1 shows exactly one level; ztree previously showed two.
     try expectParity(a, base, &.{ "-n", "-L", "1", "nt" });
 }
 
 test "parity: -L 2 depth limit" {
     const a = std.testing.allocator;
-    const base = try makeBase(a, "ztst_L2");
+    const base = try makeBase(a, "L2");
     defer a.free(base);
-    defer Dir.cwd().deleteTree(io(), "ztst_L2") catch {};
     try expectParity(a, base, &.{ "-n", "-L", "2", "nt" });
 }
 
 test "parity: -d directories only (summary omits file count)" {
     const a = std.testing.allocator;
-    const base = try makeBase(a, "ztst_d");
+    const base = try makeBase(a, "d");
     defer a.free(base);
-    defer Dir.cwd().deleteTree(io(), "ztst_d") catch {};
     try expectParity(a, base, &.{ "-n", "-d", "nt" });
 }
 
 test "parity: --dirsfirst ordering" {
     const a = std.testing.allocator;
-    const base = try makeBase(a, "ztst_df");
+    const base = try makeBase(a, "df");
     defer a.free(base);
-    defer Dir.cwd().deleteTree(io(), "ztst_df") catch {};
     try expectParity(a, base, &.{ "-n", "--dirsfirst", "nt" });
 }
 
 test "parity: -r reverse ordering" {
     const a = std.testing.allocator;
-    const base = try makeBase(a, "ztst_r");
+    const base = try makeBase(a, "r");
     defer a.free(base);
-    defer Dir.cwd().deleteTree(io(), "ztst_r") catch {};
     try expectParity(a, base, &.{ "-n", "-r", "nt" });
 }
 
 test "parity: -a hidden files" {
     const a = std.testing.allocator;
-    const base = try makeBase(a, "ztst_a");
+    const base = try makeBase(a, "a");
     defer a.free(base);
-    defer Dir.cwd().deleteTree(io(), "ztst_a") catch {};
     try expectParity(a, base, &.{ "-n", "-a", "hid" });
 }
 
 test "parity: symlink targets and symlink-to-dir counting" {
     const a = std.testing.allocator;
-    const base = try makeBase(a, "ztst_sl");
+    const base = try makeBase(a, "sl");
     defer a.free(base);
-    defer Dir.cwd().deleteTree(io(), "ztst_sl") catch {};
     // Anchors: "link -> f0.txt" real targets (not "-> ..."), and the summary
     // counts dlink (symlink to a directory) as a directory like GNU does.
     try expectParity(a, base, &.{ "-n", "sl" });
@@ -224,27 +246,24 @@ test "parity: symlink targets and symlink-to-dir counting" {
 
 test "parity: multiple root arguments (no blank separator)" {
     const a = std.testing.allocator;
-    const base = try makeBase(a, "ztst_multi");
+    const base = try makeBase(a, "multi");
     defer a.free(base);
-    defer Dir.cwd().deleteTree(io(), "ztst_multi") catch {};
     try expectParity(a, base, &.{ "-n", "nt", "hid" });
 }
 
 test "parity: -P pattern match" {
     const a = std.testing.allocator;
-    const base = try makeBase(a, "ztst_p");
+    const base = try makeBase(a, "p");
     defer a.free(base);
-    defer Dir.cwd().deleteTree(io(), "ztst_p") catch {};
     try expectParity(a, base, &.{ "-n", "-P", "*.txt", "nt" });
 }
 
 test "parity: nonexistent directory prints inline error and exits 2" {
     const a = std.testing.allocator;
-    const base = try makeBase(a, "ztst_missing");
+    const base = try makeBase(a, "missing");
     defer a.free(base);
-    defer Dir.cwd().deleteTree(io(), "ztst_missing") catch {};
 
-    const zt = try capture(a, build_options.ztree_exe, &.{ "-n", "does_not_exist" }, base);
+    const zt = try capture(a, toolPath(), &.{ "-n", "does_not_exist" }, base);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
 
@@ -265,13 +284,12 @@ test "parity: nonexistent directory prints inline error and exits 2" {
 
 test "parity: unreadable subdirectory annotated and exits 2" {
     const a = std.testing.allocator;
-    const base = try makeBase(a, "ztst_perm");
+    const base = try makeBase(a, "perm");
     defer a.free(base);
-    defer Dir.cwd().deleteTree(io(), "ztst_perm") catch {};
 
     // Make one subdirectory unreadable (chmod 000). If we can't (e.g. running
     // as root where perms are ignored), skip.
-    var b = try Dir.cwd().openDir(io(), "ztst_perm", .{});
+    var b = try Dir.cwd().openDir(io(), base, .{});
     defer b.close(io());
     try b.createDirPath(io(), "perm/readable");
     try b.createDirPath(io(), "perm/noread");
@@ -284,7 +302,7 @@ test "parity: unreadable subdirectory annotated and exits 2" {
 
     // If we can still read it (root), the anchor doesn't apply.
     {
-        const probe = Dir.cwd().openDir(io(), "ztst_perm/perm/noread", .{ .iterate = true });
+        const probe = b.openDir(io(), "perm/noread", .{ .iterate = true });
         if (probe) |d| {
             var dd = d;
             dd.close(io());
@@ -292,7 +310,7 @@ test "parity: unreadable subdirectory annotated and exits 2" {
         } else |_| {}
     }
 
-    const zt = try capture(a, build_options.ztree_exe, &.{ "-n", "perm" }, base);
+    const zt = try capture(a, toolPath(), &.{ "-n", "perm" }, base);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
     try std.testing.expectEqual(@as(u8, 2), zt.exit_code);
@@ -310,11 +328,10 @@ test "parity: unreadable subdirectory annotated and exits 2" {
 
 test "parity: -L 0 is rejected with exit 1" {
     const a = std.testing.allocator;
-    const base = try makeBase(a, "ztst_L0");
+    const base = try makeBase(a, "L0");
     defer a.free(base);
-    defer Dir.cwd().deleteTree(io(), "ztst_L0") catch {};
 
-    const zt = try capture(a, build_options.ztree_exe, &.{ "-n", "-L", "0", "nt" }, base);
+    const zt = try capture(a, toolPath(), &.{ "-n", "-L", "0", "nt" }, base);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
     // GNU tree: "Invalid level, must be greater than 0." and exit 1.
@@ -330,15 +347,14 @@ test "parity: -L 0 is rejected with exit 1" {
 
 test "regression: -f files-only descends into subdirectories" {
     const a = std.testing.allocator;
-    const base = try makeBase(a, "ztst_f");
+    const base = try makeBase(a, "f");
     defer a.free(base);
-    defer Dir.cwd().deleteTree(io(), "ztst_f") catch {};
 
     // ztree's -f (files only) previously listed only top-level files and never
     // descended. It must now reach files nested in subdirectories. (No GNU
     // anchor: GNU's -f means "full path", so this is checked against ztree's
     // own documented intent, not by diff.)
-    const zt = try capture(a, build_options.ztree_exe, &.{ "-n", "-f", "nt" }, base);
+    const zt = try capture(a, toolPath(), &.{ "-n", "-f", "nt" }, base);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
     try std.testing.expect(std.mem.indexOf(u8, zt.stdout, "g.txt") != null); // nt/a/b/g.txt
@@ -347,11 +363,10 @@ test "regression: -f files-only descends into subdirectories" {
 }
 
 test "regression: deep nested tree traverses cleanly (no crash)" {
+    // The chain has to be taken apart afterwards, and not every Mac allows tests to delete.
+    if (@import("builtin").os.tag.isDarwin()) return error.SkipZigTest;
     const a = std.testing.allocator;
-    const name = "ztst_deep";
-    rmrf(name);
-    defer rmrf(name);
-    try Dir.cwd().createDirPath(io(), name);
+    const name = try fresh("deep");
     var b = try Dir.cwd().openDir(io(), name, .{});
     defer b.close(io());
 
@@ -362,6 +377,7 @@ test "regression: deep nested tree traverses cleanly (no crash)" {
     // its per-frame path buffers (tiny frames) and enforces MAX_DEPTH=4096, so
     // ztree traverses and terminates cleanly (exit 0, not a .signal term).
     const depth = 900;
+    defer unchain(b, depth);
     try b.createDirPath(io(), "deep");
     var cur = try b.openDir(io(), "deep", .{});
     var i: usize = 0;
@@ -375,7 +391,7 @@ test "regression: deep nested tree traverses cleanly (no crash)" {
 
     const base = try Dir.cwd().realPathFileAlloc(io(), name, a);
     defer a.free(base);
-    const zt = try capture(a, build_options.ztree_exe, &.{ "-n", "deep" }, base);
+    const zt = try capture(a, toolPath(), &.{ "-n", "deep" }, base);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
     try std.testing.expectEqual(@as(u8, 0), zt.exit_code);
@@ -388,10 +404,7 @@ test "regression: deep nested tree traverses cleanly (no crash)" {
 
 test "documented: exact bytes for a minimal one-dir-one-file tree" {
     const a = std.testing.allocator;
-    const name = "ztst_exact";
-    Dir.cwd().deleteTree(io(), name) catch {};
-    defer Dir.cwd().deleteTree(io(), name) catch {};
-    try Dir.cwd().createDirPath(io(), name);
+    const name = try fresh("exact");
     var b = try Dir.cwd().openDir(io(), name, .{});
     defer b.close(io());
     try b.createDirPath(io(), "m/sub");
@@ -399,7 +412,7 @@ test "documented: exact bytes for a minimal one-dir-one-file tree" {
 
     const base = try Dir.cwd().realPathFileAlloc(io(), name, a);
     defer a.free(base);
-    const zt = try capture(a, build_options.ztree_exe, &.{ "-n", "m" }, base);
+    const zt = try capture(a, toolPath(), &.{ "-n", "m" }, base);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
 
@@ -422,10 +435,7 @@ test "documented: exact bytes for a minimal one-dir-one-file tree" {
 
 test "documented: singular vs plural in summary" {
     const a = std.testing.allocator;
-    const name = "ztst_plural";
-    Dir.cwd().deleteTree(io(), name) catch {};
-    defer Dir.cwd().deleteTree(io(), name) catch {};
-    try Dir.cwd().createDirPath(io(), name);
+    const name = try fresh("plural");
     var b = try Dir.cwd().openDir(io(), name, .{});
     defer b.close(io());
     try b.createDirPath(io(), "solo");
@@ -435,7 +445,7 @@ test "documented: singular vs plural in summary" {
     // tree counts the top once it finds something in it: "0 directories, 0 files" for
     // an empty one, "1 directory, 1 file" here.
     try b.writeFile(io(), .{ .sub_path = "solo/f", .data = "" });
-    const zt = try capture(a, build_options.ztree_exe, &.{ "-n", "solo" }, base);
+    const zt = try capture(a, toolPath(), &.{ "-n", "solo" }, base);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
     try std.testing.expect(std.mem.indexOf(u8, zt.stdout, "1 directory, 1 file\n") != null);

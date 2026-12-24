@@ -29,7 +29,14 @@ fn repeat(comptime s: []const u8, comptime n: usize) *const [s.len * n:0]u8 {
 }
 const build_options = @import("build_options");
 
-const ZMKTEMP = build_options.zmktemp_exe;
+/// The program under test. `zig build test` gives its path relative to the build's folder,
+/// while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(build_options.zmktemp_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
 
 const FILE = opaque {};
 extern "c" fn popen(command: [*:0]const u8, mode: [*:0]const u8) ?*FILE;
@@ -117,7 +124,7 @@ fn isAlnum(s: []const u8) bool {
 // ---------------------------------------------------------------------------
 test "file creation succeeds and creates a real regular file (Darwin O_CREAT)" {
     _ = try gnu(); // require the anchor to be present
-    var r = try runFmt("{s} tmp.XXXXXXXX 2>/dev/null", .{ZMKTEMP});
+    var r = try runFmt("{s} tmp.XXXXXXXX 2>/dev/null", .{toolPath()});
     defer r.deinit();
     try std.testing.expectEqual(@as(u8, 0), r.exit);
     const path = r.line();
@@ -144,7 +151,7 @@ test "file creation succeeds and creates a real regular file (Darwin O_CREAT)" {
 // ---------------------------------------------------------------------------
 test "directory creation with -d creates a real directory" {
     _ = try gnu();
-    var r = try runFmt("{s} -d tmp.XXXXXXXX 2>/dev/null", .{ZMKTEMP});
+    var r = try runFmt("{s} -d tmp.XXXXXXXX 2>/dev/null", .{toolPath()});
     defer r.deinit();
     try std.testing.expectEqual(@as(u8, 0), r.exit);
     const pz = try alloc.dupeSentinel(u8, r.line(), 0);
@@ -160,7 +167,7 @@ test "directory creation with -d creates a real directory" {
 // ---------------------------------------------------------------------------
 test "40 X's does not crash and yields a 40-char alnum run" {
     const xs = comptime repeat("X", 40);
-    var r = try runFmt("{s} -u tmp." ++ xs ++ " 2>/dev/null", .{ZMKTEMP});
+    var r = try runFmt("{s} -u tmp." ++ xs ++ " 2>/dev/null", .{toolPath()});
     defer r.deinit();
     try std.testing.expectEqual(@as(u8, 0), r.exit);
     const out = r.line();
@@ -182,7 +189,7 @@ test "40 X's does not crash and yields a 40-char alnum run" {
 // Anchor: gmktemp `myXXXXXX` in /tmp prints a bare "my......" (no slash).
 // ---------------------------------------------------------------------------
 test "explicit template is relative to CWD, not TMPDIR" {
-    var r = try runFmt("cd /tmp && {s} -u myXXXXXX 2>/dev/null", .{ZMKTEMP});
+    var r = try runFmt("cd /tmp && {s} -u myXXXXXX 2>/dev/null", .{toolPath()});
     defer r.deinit();
     try std.testing.expectEqual(@as(u8, 0), r.exit);
     const out = r.line();
@@ -201,7 +208,7 @@ test "explicit template is relative to CWD, not TMPDIR" {
 // HIGH: an absolute template is honoured as-is.
 // ---------------------------------------------------------------------------
 test "absolute template placed exactly, no TMPDIR prefix, no double slash" {
-    var r = try runFmt("{s} -u /tmp/fooXXXXXX 2>/dev/null", .{ZMKTEMP});
+    var r = try runFmt("{s} -u /tmp/fooXXXXXX 2>/dev/null", .{toolPath()});
     defer r.deinit();
     const out = r.line();
     try std.testing.expect(std.mem.startsWith(u8, out, "/tmp/foo"));
@@ -219,7 +226,7 @@ test "absolute template placed exactly, no TMPDIR prefix, no double slash" {
 // only the trailing 6.
 // ---------------------------------------------------------------------------
 test "trailing X-run is the one replaced (aXXXbYYYYXXXXXX)" {
-    var r = try runFmt("{s} -u aXXXbYYYYXXXXXX 2>/dev/null", .{ZMKTEMP});
+    var r = try runFmt("{s} -u aXXXbYYYYXXXXXX 2>/dev/null", .{toolPath()});
     defer r.deinit();
     const out = r.line();
     try std.testing.expectEqual(@as(usize, 15), out.len);
@@ -241,7 +248,7 @@ test "trailing X-run is the one replaced (aXXXbYYYYXXXXXX)" {
 // MEDIUM: -t interprets TEMPLATE relative to $TMPDIR.
 // ---------------------------------------------------------------------------
 test "-t prepends TMPDIR" {
-    var r = try runFmt("TMPDIR=/tmp {s} -u -t fooXXXXXX 2>/dev/null", .{ZMKTEMP});
+    var r = try runFmt("TMPDIR=/tmp {s} -u -t fooXXXXXX 2>/dev/null", .{toolPath()});
     defer r.deinit();
     try std.testing.expectEqual(@as(u8, 0), r.exit);
     try std.testing.expect(std.mem.startsWith(u8, r.line(), "/tmp/foo"));
@@ -256,7 +263,7 @@ test "-t prepends TMPDIR" {
 // implicit suffix: chars after the X-run are preserved after substitution.
 // ---------------------------------------------------------------------------
 test "implicit suffix preserved (fooXXXXXXbar)" {
-    var r = try runFmt("{s} -u fooXXXXXXbar 2>/dev/null", .{ZMKTEMP});
+    var r = try runFmt("{s} -u fooXXXXXXbar 2>/dev/null", .{toolPath()});
     defer r.deinit();
     const out = r.line();
     try std.testing.expect(std.mem.startsWith(u8, out, "foo"));
@@ -274,7 +281,7 @@ test "implicit suffix preserved (fooXXXXXXbar)" {
 // --suffix appended.
 // ---------------------------------------------------------------------------
 test "explicit --suffix is appended after the X-run" {
-    var r = try runFmt("{s} -u --suffix=.txt fooXXXXXX 2>/dev/null", .{ZMKTEMP});
+    var r = try runFmt("{s} -u --suffix=.txt fooXXXXXX 2>/dev/null", .{toolPath()});
     defer r.deinit();
     try std.testing.expect(std.mem.endsWith(u8, r.line(), ".txt"));
     try std.testing.expect(std.mem.startsWith(u8, r.line(), "foo"));
@@ -289,7 +296,7 @@ test "explicit --suffix is appended after the X-run" {
 // double-slash normalisation when -p ends in '/'.
 // ---------------------------------------------------------------------------
 test "-p with trailing slash does not emit a double slash" {
-    var r = try runFmt("{s} -u -p /tmp/ fooXXXXXX 2>/dev/null", .{ZMKTEMP});
+    var r = try runFmt("{s} -u -p /tmp/ fooXXXXXX 2>/dev/null", .{toolPath()});
     defer r.deinit();
     try std.testing.expect(std.mem.startsWith(u8, r.line(), "/tmp/foo"));
     try std.testing.expect(std.mem.indexOf(u8, r.line(), "//") == null);
@@ -305,7 +312,7 @@ test "-p with trailing slash does not emit a double slash" {
 // ---------------------------------------------------------------------------
 fn expectSameExit(comptime argfmt: []const u8) !void {
     const g = try gnu();
-    var zr = try runFmt("{s} " ++ argfmt ++ " >/dev/null 2>&1", .{ZMKTEMP});
+    var zr = try runFmt("{s} " ++ argfmt ++ " >/dev/null 2>&1", .{toolPath()});
     defer zr.deinit();
     var gr = try runFmt("{s} " ++ argfmt ++ " >/dev/null 2>&1", .{g});
     defer gr.deinit();
@@ -338,19 +345,19 @@ test "error: unknown option -> exit 1 (matches gmktemp)" {
 test "--help and --version are written to stdout, not stderr" {
     _ = try gnu();
     // stdout captured, stderr discarded -> must be non-empty.
-    var out = try runFmt("{s} --help 2>/dev/null", .{ZMKTEMP});
+    var out = try runFmt("{s} --help 2>/dev/null", .{toolPath()});
     defer out.deinit();
     try std.testing.expectEqual(@as(u8, 0), out.exit);
     try std.testing.expect(out.stdout.len > 0);
     // stderr captured (stdout discarded) -> must be empty.
-    var err = try runFmt("{s} --help 2>&1 1>/dev/null", .{ZMKTEMP});
+    var err = try runFmt("{s} --help 2>&1 1>/dev/null", .{toolPath()});
     defer err.deinit();
     try std.testing.expectEqual(@as(usize, 0), err.stdout.len);
 
-    var vout = try runFmt("{s} --version 2>/dev/null", .{ZMKTEMP});
+    var vout = try runFmt("{s} --version 2>/dev/null", .{toolPath()});
     defer vout.deinit();
     try std.testing.expect(vout.stdout.len > 0);
-    var verr = try runFmt("{s} --version 2>&1 1>/dev/null", .{ZMKTEMP});
+    var verr = try runFmt("{s} --version 2>&1 1>/dev/null", .{toolPath()});
     defer verr.deinit();
     try std.testing.expectEqual(@as(usize, 0), verr.stdout.len);
 }
@@ -360,7 +367,7 @@ test "--help and --version are written to stdout, not stderr" {
 // (Rejection sampling replaced biased `% 62`; this asserts the alphabet only.)
 // ---------------------------------------------------------------------------
 test "generated characters are all alphanumeric" {
-    var r = try runFmt("{s} -u tmp.XXXXXXXXXXXXXXXX 2>/dev/null", .{ZMKTEMP});
+    var r = try runFmt("{s} -u tmp.XXXXXXXXXXXXXXXX 2>/dev/null", .{toolPath()});
     defer r.deinit();
     const out = r.line();
     try std.testing.expect(std.mem.startsWith(u8, out, "tmp."));

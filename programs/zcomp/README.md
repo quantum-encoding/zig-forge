@@ -32,14 +32,16 @@ theme; the demos' widgets) by path.
 | `access` | who may connect: the runtime directory's type, owner and mode; the peer's uid |
 | `chrome` | the ground, borders and title bars |
 
-Three more modules for clients: `zcomp_client` (`client.zig`: one zui window over zwp, with the
+Four more modules for clients: `zcomp_client` (`client.zig`: one zui window over zwp, with the
 configure, buffer and frame rules) `zcomp_demo` (`demo.zig`: the exit test's two
-programs) and `zcomp_login` (`login.zig`: the login screen and the window a session starts with;
-they show and ask, and the system decides).
+programs) `zcomp_login` (`login.zig`: the login screen) and `zcomp_panel` (`panel.zig`: the bar of a
+session, with a menu, a button for each window and the clock). The last two show and ask, and
+the program that runs them decides.
 
 ## Driving it
 
-The process calls `addClient`, `clientReadable`, `clientWritable`, `input`, `flipDone` and
+The process calls `addClient` (and `addPanel`, for the one connection that is the panel's),
+`clientReadable`, `clientWritable`, `input`, `flipDone` and
 `outputResized` as things happen, `tick` once per wake-up, and closes what `popClosed` names.
 `deadline` is when `tick` is next needed if nothing happens: null while idle.
 
@@ -59,6 +61,14 @@ The process calls `addClient`, `clientReadable`, `clientWritable`, `input`, `fli
   answer takes that back. Nothing is ever ended by time alone. Holding the button for 3 seconds
   ends any client, answered or not, with a warning after the first. Ending a client closes its
   connection, so all its windows go.
+- The panel is whoever has the connection the process gave to `addPanel`; the protocol has no way
+  to ask for it, and its requests from anyone else end that client. Its window lies along the
+  bottom, over the others, which are kept clear of it. A click on it leaves the keyboard where it
+  is, and it brings a window forward only with the serial of a click. While it is higher than its
+  own height (a menu is open) it has the keyboard, and the window below gets it back.
+- The panel hears of new windows, titles and the keyboard's place every 50 ms at most, 32 at a
+  time and only once it has read the last: no program can drown it by what it does with its own
+  windows.
 - `kiosk`, for the login screen: one client with one window, centred, without a title bar.
 - Key repeat is zcomp's (500 ms, then every 40 ms); a device's own repeats are ignored.
 - Frames are at most 60 a second. `frame_done` comes when the flip has completed.

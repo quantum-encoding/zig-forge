@@ -8,8 +8,8 @@ const std = @import("std");
 /// Versions this library speaks. `hello` carries the client's; zcomp answers with the
 /// lower of the two in `welcome`, and refuses a client below `version_min`.
 pub const version_min: u32 = 1;
-/// 2 adds `close` and `ack_close`.
-pub const version_max: u32 = 2;
+/// 2 adds `close` and `ack_close`; 3 the panel's messages.
+pub const version_max: u32 = 3;
 
 pub const max_damage_rects = 64;
 pub const max_mime_types = 16;
@@ -52,6 +52,8 @@ pub const RequestOp = enum(u16) {
     clipboard_request = 0x000F,
     set_cursor = 0x0010,
     ack_close = 0x0011,
+    panel_dock = 0x0012,
+    panel_activate = 0x0013,
 };
 
 pub const EventOp = enum(u16) {
@@ -71,29 +73,39 @@ pub const EventOp = enum(u16) {
     selection = 0x800E,
     protocol_error = 0x800F,
     close = 0x8010,
+    panel_window = 0x8011,
+    panel_window_gone = 0x8012,
 };
 
 pub fn requestOp(v: u16) ?RequestOp {
     return switch (v) {
-        @intFromEnum(RequestOp.hello)...@intFromEnum(RequestOp.ack_close) => @enumFromInt(v),
+        @intFromEnum(RequestOp.hello)...@intFromEnum(RequestOp.panel_activate) => @enumFromInt(v),
         else => null,
     };
 }
 
 pub fn eventOp(v: u16) ?EventOp {
     return switch (v) {
-        @intFromEnum(EventOp.welcome)...@intFromEnum(EventOp.close) => @enumFromInt(v),
+        @intFromEnum(EventOp.welcome)...@intFromEnum(EventOp.panel_window_gone) => @enumFromInt(v),
         else => null,
     };
 }
 
 /// The version a message arrived with. In a connection of a lower version it is unknown.
 pub fn requestSince(op: RequestOp) u32 {
-    return if (op == .ack_close) 2 else 1;
+    return switch (op) {
+        .ack_close => 2,
+        .panel_dock, .panel_activate => 3,
+        else => 1,
+    };
 }
 
 pub fn eventSince(op: EventOp) u32 {
-    return if (op == .close) 2 else 1;
+    return switch (op) {
+        .close => 2,
+        .panel_window, .panel_window_gone => 3,
+        else => 1,
+    };
 }
 
 /// Descriptors a request carries (SCM_RIGHTS on the same datagram).
@@ -114,15 +126,15 @@ pub fn eventFds(op: EventOp) u16 {
 /// The kind of object a request's header `object_id` must name. Id 0 is the connection.
 pub fn requestTarget(op: RequestOp) ObjectKind {
     return switch (op) {
-        .hello, .window_create, .buffer_create, .clipboard_offer, .clipboard_request, .set_cursor => .connection,
+        .hello, .window_create, .buffer_create, .clipboard_offer, .clipboard_request, .set_cursor, .panel_activate => .connection,
         .buffer_destroy => .buffer,
-        .window_destroy, .set_title, .set_min_size, .set_max_size, .attach, .damage, .commit, .ack_configure, .request_raise, .ack_close => .window,
+        .window_destroy, .set_title, .set_min_size, .set_max_size, .attach, .damage, .commit, .ack_configure, .request_raise, .ack_close, .panel_dock => .window,
     };
 }
 
 pub fn eventTarget(op: EventOp) ObjectKind {
     return switch (op) {
-        .welcome, .clipboard_send, .selection, .protocol_error => .connection,
+        .welcome, .clipboard_send, .selection, .protocol_error, .panel_window, .panel_window_gone => .connection,
         .buffer_release => .buffer,
         .configure, .frame_done, .focus_in, .focus_out, .key, .pointer_enter, .pointer_leave, .pointer_motion, .pointer_button, .pointer_axis, .close => .window,
     };
@@ -154,6 +166,13 @@ pub const Serial = struct { serial: u32 };
 pub const ClipboardOffer = struct { serial: u32, mime_types: []const []const u8 };
 /// The descriptor is the requester's pipe write end; zcomp forwards it in `clipboard_send`.
 pub const ClipboardRequest = struct { serial: u32, mime: []const u8 };
+/// The panel's window lies along the bottom edge, as wide as the output: `reserve` pixels that
+/// other windows are kept off, and `height` in all, 0 for the whole output. While it is higher
+/// than its reserve (a menu is open) it has the keyboard.
+pub const PanelDock = struct { reserve: u32, height: u32 };
+/// Bring forward the window `panel_window` called `window`. `serial` is that of a recent input
+/// event the panel received.
+pub const PanelActivate = struct { window: u32, serial: u32 };
 /// `buffer` 0 hides the cursor.
 pub const SetCursor = struct { buffer: u32, hot_x: i32, hot_y: i32 };
 
@@ -177,6 +196,8 @@ pub const Request = union(RequestOp) {
     /// "Your `close` with this serial arrived": the client is dealing with it, by closing,
     /// saving first or asking the user. It promises nothing more.
     ack_close: Serial,
+    panel_dock: PanelDock,
+    panel_activate: PanelActivate,
 };
 
 // ---- event payloads ----
@@ -232,6 +253,16 @@ pub const Selection = struct { mime_types: []const []const u8 };
 /// `code` is a `ErrorCode`; `message_serial` is the header serial of the offending message.
 pub const ProtocolErrorEvent = struct { code: u32, object_id: u32, message_serial: u32 };
 
+pub const PanelFlags = packed struct(u32) {
+    /// It has the keyboard, or will again when the panel gives it back.
+    focused: bool = false,
+    _reserved: u31 = 0,
+};
+/// A window of another client that is on the output: new, or its title or flags changed.
+/// `window` is a number the server gives it, no object id. Titles are as `set_title`'s.
+pub const PanelWindow = struct { window: u32, flags: PanelFlags, title: []const u8 };
+pub const PanelWindowGone = struct { window: u32 };
+
 pub const Event = union(EventOp) {
     welcome: Welcome,
     configure: Configure,
@@ -250,6 +281,9 @@ pub const Event = union(EventOp) {
     protocol_error: ProtocolErrorEvent,
     /// The user asked for this window to close. Answer with `ack_close`.
     close: Serial,
+    /// These two go to the panel alone, the one connection that was made as the panel's.
+    panel_window: PanelWindow,
+    panel_window_gone: PanelWindowGone,
 };
 
 test "opcode ranges do not overlap and round-trip through requestOp/eventOp" {
@@ -263,6 +297,6 @@ test "opcode ranges do not overlap and round-trip through requestOp/eventOp" {
     }
     try std.testing.expectEqual(RequestOp.hello, requestOp(1).?);
     try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0));
-    try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0x0012));
-    try std.testing.expectEqual(@as(?EventOp, null), eventOp(0x8011));
+    try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0x0014));
+    try std.testing.expectEqual(@as(?EventOp, null), eventOp(0x8013));
 }

@@ -41,3 +41,12 @@ client map without limit by destroying each buffer after committing it.
 **The client library copies damage from a private picture.** zui paints into one surface; each
 shared buffer is brought up to date from it. The two buffers are never the same age, and zui
 reports only the newest damage.
+
+**The panel is a connection, not a request.** All programs of a session run as one user, so
+neither a uid nor a name tells the panel from a program that says it is one. The process that
+starts the session makes the panel's connection and hands over both ends; nobody else can come by
+it. So the protocol needs no "make me the panel", and there is nothing to race for at the start.
+
+**A menu is the panel's own window, grown.** It covers the output while a menu or a question is
+open, see-through where nothing is drawn. So a click anywhere else closes the menu and reaches no
+window, a question can dim the screen, and the protocol needs no popups.

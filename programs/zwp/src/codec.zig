@@ -67,6 +67,15 @@ pub fn encodeRequest(buf: []u8, object_id: u32, serial: u32, req: p.Request) Enc
             try w.int(i32, m.hot_x);
             try w.int(i32, m.hot_y);
         },
+        .panel_dock => |m| {
+            try v.checkPanelDock(m);
+            try w.int(u32, m.reserve);
+            try w.int(u32, m.height);
+        },
+        .panel_activate => |m| {
+            try w.int(u32, m.window);
+            try w.int(u32, m.serial);
+        },
     }
     return finish(&w, @intFromEnum(req), p.requestFds(req), object_id, serial);
 }
@@ -130,6 +139,14 @@ pub fn encodeEvent(buf: []u8, object_id: u32, serial: u32, ev: p.Event) EncodeEr
             try w.int(u32, m.message_serial);
         },
         .close => |m| try w.int(u32, m.serial),
+        .panel_window => |m| {
+            if (m.flags._reserved != 0) return error.BadEnum;
+            try v.checkTitle(m.title);
+            try w.int(u32, m.window);
+            try w.int(u32, @bitCast(m.flags));
+            try w.string(m.title);
+        },
+        .panel_window_gone => |m| try w.int(u32, m.window),
     }
     return finish(&w, @intFromEnum(ev), p.eventFds(ev), object_id, serial);
 }
@@ -224,6 +241,12 @@ pub fn decodeRequest(datagram: []const u8, fds_received: usize, scratch: *Scratc
         },
         .set_cursor => .{ .set_cursor = .{ .buffer = try r.int(u32), .hot_x = try r.int(i32), .hot_y = try r.int(i32) } },
         .ack_close => .{ .ack_close = .{ .serial = try r.int(u32) } },
+        .panel_dock => blk: {
+            const d: p.PanelDock = .{ .reserve = try r.int(u32), .height = try r.int(u32) };
+            try v.checkPanelDock(d);
+            break :blk .{ .panel_dock = d };
+        },
+        .panel_activate => .{ .panel_activate = .{ .window = try r.int(u32), .serial = try r.int(u32) } },
     };
     try r.end();
     return .{ .header = h, .body = body };
@@ -283,6 +306,14 @@ pub fn decodeEvent(datagram: []const u8, fds_received: usize, scratch: *Scratch)
             .message_serial = try r.int(u32),
         } },
         .close => .{ .close = .{ .serial = try r.int(u32) } },
+        .panel_window => blk: {
+            const window = try r.int(u32);
+            const flags = try readFlags(p.PanelFlags, &r);
+            const title = try r.string(p.max_title_bytes);
+            try v.checkTitle(title);
+            break :blk .{ .panel_window = .{ .window = window, .flags = flags, .title = v.sanitizeTitle(title, &scratch.title) } };
+        },
+        .panel_window_gone => .{ .panel_window_gone = .{ .window = try r.int(u32) } },
     };
     try r.end();
     return .{ .header = h, .body = body };

@@ -38,6 +38,13 @@ pub fn checkSizeLimit(s: p.Size) ProtocolError!void {
     if (s.width > p.max_dimension or s.height > p.max_dimension) return error.SizeTooLarge;
 }
 
+/// A reserve of 1..max_dimension, and a height that covers it, or 0.
+pub fn checkPanelDock(d: p.PanelDock) ProtocolError!void {
+    if (d.reserve == 0) return error.ZeroSize;
+    if (d.reserve > p.max_dimension or d.height > p.max_dimension) return error.SizeTooLarge;
+    if (d.height != 0 and d.height < d.reserve) return error.RectOverflow;
+}
+
 pub fn checkUtf8(s: []const u8) ProtocolError!void {
     if (!std.unicode.utf8ValidateSlice(s)) return error.BadUtf8;
 }

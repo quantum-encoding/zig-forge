@@ -19,6 +19,10 @@ pub fn build(b: *std.Build) void {
     deps.wire(login);
     login.addImport("zcomp_client", client);
 
+    const panel = b.addModule("zcomp_panel", .{ .root_source_file = b.path("src/panel.zig"), .target = target, .optimize = optimize });
+    deps.wire(panel);
+    panel.addImport("zcomp_client", client);
+
     const test_step = b.step("test", "Unit, rule, property and golden tests; freestanding compile check");
 
     const unit_mod = b.createModule(.{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize });
@@ -40,6 +44,7 @@ pub fn build(b: *std.Build) void {
     suite_mod.addImport("zcomp_client", client);
     suite_mod.addImport("zcomp_demo", demo);
     suite_mod.addImport("zcomp_login", login);
+    suite_mod.addImport("zcomp_panel", panel);
     suite_mod.addImport("zraster_testing", deps.zraster_testing.?);
     suite_mod.addImport("goldens", goldenFiles(b));
     suite_mod.addOptions("build_options", opts);
@@ -115,10 +120,13 @@ fn freestandingCheck(b: *std.Build) *std.Build.Step {
         const client = b.createModule(.{ .root_source_file = b.path("src/client.zig"), .target = t, .optimize = small });
         const demo = b.createModule(.{ .root_source_file = b.path("src/demo.zig"), .target = t, .optimize = small });
         const login = b.createModule(.{ .root_source_file = b.path("src/login.zig"), .target = t, .optimize = small });
+        const panel = b.createModule(.{ .root_source_file = b.path("src/panel.zig"), .target = t, .optimize = small });
         const m = b.createModule(.{ .root_source_file = b.path("src/freestanding.zig"), .target = t, .optimize = small });
-        for ([_]*std.Build.Module{ core, client, demo, login, m }) |x| d.wire(x);
+        for ([_]*std.Build.Module{ core, client, demo, login, panel, m }) |x| d.wire(x);
         demo.addImport("zcomp_client", client);
         login.addImport("zcomp_client", client);
+        panel.addImport("zcomp_client", client);
+        m.addImport("zcomp_panel", panel);
         m.addImport("zcomp_login", login);
         m.addImport("zcomp", core);
         m.addImport("zcomp_client", client);
