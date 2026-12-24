@@ -95,6 +95,8 @@ test {
     std.testing.refAllDecls(batch_api_openai);
     std.testing.refAllDecls(research_web_search);
     std.testing.refAllDecls(text_templates);
+    _ = @import("tls_connection.zig");
+    _ = @import("random.zig");
 
     // Compile the executor's public entrypoints (and, transitively, the
     // internal runCommand that now builds argv from command_parser.parse).

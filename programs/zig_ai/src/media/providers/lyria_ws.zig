@@ -4,9 +4,9 @@
 
 const std = @import("std");
 const random = @import("../../random.zig");
+const TlsConnection = @import("../../tls_connection.zig").TlsConnection;
 const Io = std.Io;
 const net = std.Io.net;
-const tls = std.crypto.tls;
 const Allocator = std.mem.Allocator;
 
 const LYRIA_WS_HOST = "generativelanguage.googleapis.com";
@@ -33,105 +33,6 @@ pub const LyriaWsClient = struct {
     closed: bool = false,
 
     const Self = @This();
-
-    /// TLS connection wrapper
-    const TlsConnection = struct {
-        stream: net.Stream,
-        stream_reader: net.Stream.Reader,
-        stream_writer: net.Stream.Writer,
-        tls_client: tls.Client,
-        read_buffer: []u8,
-        write_buffer: []u8,
-        stream_read_buf: []u8,
-        stream_write_buf: []u8,
-        allocator: Allocator,
-
-        fn init(allocator: Allocator, stream: net.Stream, io: Io, host: []const u8) !*TlsConnection {
-            // The keys of the connection come from these.
-            var entropy: [tls.Client.Options.entropy_len]u8 = undefined;
-            try random.fill(&entropy);
-
-            const buf_len = tls.Client.min_buffer_len;
-
-            const read_buffer = try allocator.alloc(u8, buf_len);
-            errdefer allocator.free(read_buffer);
-
-            const write_buffer = try allocator.alloc(u8, buf_len);
-            errdefer allocator.free(write_buffer);
-
-            const stream_read_buf = try allocator.alloc(u8, buf_len);
-            errdefer allocator.free(stream_read_buf);
-
-            const stream_write_buf = try allocator.alloc(u8, buf_len);
-            errdefer allocator.free(stream_write_buf);
-
-            const conn = try allocator.create(TlsConnection);
-            errdefer allocator.destroy(conn);
-
-            conn.* = .{
-                .stream = stream,
-                .stream_reader = stream.reader(io, stream_read_buf),
-                .stream_writer = stream.writer(io, stream_write_buf),
-                .tls_client = undefined,
-                .read_buffer = read_buffer,
-                .write_buffer = write_buffer,
-                .stream_read_buf = stream_read_buf,
-                .stream_write_buf = stream_write_buf,
-                .allocator = allocator,
-            };
-
-            // Get current realtime for certificate validation
-            var ts: std.c.timespec = undefined;
-            _ = std.c.clock_gettime(.REALTIME, &ts);
-            const realtime_now: std.Io.Timestamp = .{
-                .nanoseconds = @as(i96, ts.sec) * 1_000_000_000 + @as(i96, ts.nsec),
-            };
-
-            // Initialize TLS client
-            conn.tls_client = tls.Client.init(
-                &conn.stream_reader.interface,
-                &conn.stream_writer.interface,
-                .{
-                    .ca = .{ .no_verification = {} },
-                    .host = .{ .explicit = host },
-                    .read_buffer = read_buffer,
-                    .write_buffer = write_buffer,
-                    .entropy = &entropy,
-                    .realtime_now = realtime_now,
-                },
-            ) catch |err| {
-                std.debug.print("TLS init error: {any}\n", .{err});
-                return err;
-            };
-
-            return conn;
-        }
-
-        fn deinit(self: *TlsConnection) void {
-            _ = self.tls_client.end() catch {};
-            self.allocator.free(self.read_buffer);
-            self.allocator.free(self.write_buffer);
-            self.allocator.free(self.stream_read_buf);
-            self.allocator.free(self.stream_write_buf);
-            self.allocator.destroy(self);
-        }
-
-        fn writeAll(self: *TlsConnection, data: []const u8) !void {
-            try self.tls_client.writer.writeAll(data);
-            try self.tls_client.writer.flush();
-            try self.stream_writer.interface.flush();
-        }
-
-        fn read(self: *TlsConnection, buf: []u8) !usize {
-            var w: Io.Writer = .fixed(buf);
-            while (true) {
-                const n = self.tls_client.reader.stream(&w, .limited(buf.len)) catch |err| {
-                    return err;
-                };
-                if (n != 0) return n;
-            }
-        }
-    };
 
     pub fn init(allocator: Allocator) !Self {
         const io_threaded = try allocator.create(Io.Threaded);
@@ -625,13 +526,4 @@ test "LyriaWsClient init" {
     const allocator = std.testing.allocator;
     var client = try LyriaWsClient.init(allocator);
     defer client.deinit();
-}
-
-test "no TLS connection without random bytes" {
-    try random.expectRefusal(struct {
-        fn f() !void {
-            // Refused before the stream is used.
-            _ = try LyriaWsClient.TlsConnection.init(std.heap.page_allocator, undefined, std.testing.io, "host");
-        }
-    }.f);
 }
