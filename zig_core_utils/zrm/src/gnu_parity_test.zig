@@ -148,9 +148,10 @@ fn stripPrefixes(a: std.mem.Allocator, text: []const u8) ![]u8 {
 var scratch_counter: usize = 0;
 
 fn mkScratch(a: std.mem.Allocator, tag: []const u8) ![]u8 {
+    // Each user has a folder of their own: nobody could write into that of another.
     const base = if (@import("builtin").os.tag.isDarwin()) "/private/tmp/zrm_parity" else "/tmp/zrm_parity";
     scratch_counter += 1;
-    const dir = try std.fmt.allocPrint(a, "{s}/{d}-{s}.{d}", .{ base, std.c.getpid(), tag, scratch_counter });
+    const dir = try std.fmt.allocPrint(a, "{s}-{d}/{d}-{s}.{d}", .{ base, std.c.getuid(), std.c.getpid(), tag, scratch_counter });
     // clean + create
     const cmd = try std.fmt.allocPrint(a, "rm -rf '{s}' && mkdir -p '{s}'", .{ dir, dir });
     defer a.free(cmd);

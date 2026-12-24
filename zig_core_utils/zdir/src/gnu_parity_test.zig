@@ -26,6 +26,15 @@ const gdir_candidates = [_][]const u8{
     "/bin/dir",
 };
 
+/// The program under test. `zig build test` gives its path relative to the build's folder,
+/// while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(build_options.zdir_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
+
 fn findGdir(io: Io) ?[]const u8 {
     for (gdir_candidates) |c| {
         _ = Dir.statFile(Dir.cwd(), io, c, .{}) catch continue;
@@ -118,7 +127,7 @@ fn expectStdoutParity(
     tail: []const []const u8,
     cwd_path: []const u8,
 ) !void {
-    const z = try runTool(gpa, io, build_options.zdir_exe, tail, cwd_path);
+    const z = try runTool(gpa, io, toolPath(), tail, cwd_path);
     defer z.deinit(gpa);
     const g = try runTool(gpa, io, gdir, tail, cwd_path);
     defer g.deinit(gpa);
@@ -193,7 +202,7 @@ test "cannot-access operand: exit 2 and strerror-style diagnostic (anchored to G
     const fx = try makeFixture(gpa, io);
     defer removeFixture(gpa, io, fx);
 
-    const z = try runTool(gpa, io, build_options.zdir_exe, &.{"no_such_entry_xyz"}, fx);
+    const z = try runTool(gpa, io, toolPath(), &.{"no_such_entry_xyz"}, fx);
     defer z.deinit(gpa);
     const g = try runTool(gpa, io, gdir, &.{"no_such_entry_xyz"}, fx);
     defer g.deinit(gpa);
@@ -220,7 +229,7 @@ test "unknown option: exit 2 with a diagnostic (anchored to GNU)" {
 
     // Long option GNU also rejects.
     {
-        const z = try runTool(gpa, io, build_options.zdir_exe, &.{"--frobnicate"}, fx);
+        const z = try runTool(gpa, io, toolPath(), &.{"--frobnicate"}, fx);
         defer z.deinit(gpa);
         const g = try runTool(gpa, io, gdir, &.{"--frobnicate"}, fx);
         defer g.deinit(gpa);
@@ -231,7 +240,7 @@ test "unknown option: exit 2 with a diagnostic (anchored to GNU)" {
     }
     // Short option GNU also rejects ('%' is not a GNU dir option).
     {
-        const z = try runTool(gpa, io, build_options.zdir_exe, &.{"-%"}, fx);
+        const z = try runTool(gpa, io, toolPath(), &.{"-%"}, fx);
         defer z.deinit(gpa);
         const g = try runTool(gpa, io, gdir, &.{"-%"}, fx);
         defer g.deinit(gpa);

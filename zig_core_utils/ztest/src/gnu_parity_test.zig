@@ -143,7 +143,7 @@ fn fixPath(comptime name: []const u8) [:0]const u8 {
 /// Build the on-disk fixtures once; returns the absolute base directory.
 fn makeFixtures() ![]const u8 {
     const tmp_root = if (std.c.getenv("TMPDIR")) |t| std.mem.span(t) else "/tmp";
-    const base = std.fmt.bufPrint(&tmp_buf, "{s}ztest_parity_{d}", .{ tmp_root, std.c.getpid() }) catch unreachable;
+    const base = std.fmt.bufPrint(&tmp_buf, "{s}/ztest_parity_{d}", .{ std.mem.trimEnd(u8, tmp_root, "/"), std.c.getpid() }) catch unreachable;
     tmp_dir = base;
 
     var z: [1024]u8 = undefined;
