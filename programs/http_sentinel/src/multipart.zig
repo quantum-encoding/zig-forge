@@ -45,7 +45,7 @@ pub const Error = error{
     BoundaryInContent,
     /// A part's content type is not a valid header field value.
     InvalidContentType,
-} || std.mem.Allocator.Error;
+} || std.mem.Allocator.Error || std.Io.RandomSecureError;
 
 /// Length of the random suffix appended to `boundary_prefix`.
 const random_len = 32;
@@ -56,12 +56,14 @@ const boundary_alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq
 /// vanishingly unlikely; repeated ones mean the input was built to collide.
 const max_boundary_attempts = 8;
 
-/// Encode `parts` with a freshly generated random boundary.
+/// Encode `parts` with a freshly generated random boundary. Fails when the
+/// system gives no random bytes: `Io.random` would go on, and leave the Io
+/// that TLS keys come from with a seed that can be guessed.
 pub fn build(allocator: std.mem.Allocator, io: std.Io, parts: []const Part) Error!Body {
     var attempt: usize = 0;
     while (attempt < max_boundary_attempts) : (attempt += 1) {
         var boundary: [boundary_prefix.len + random_len]u8 = undefined;
-        randomBoundary(io, &boundary);
+        try randomBoundary(io, &boundary);
         return buildWithBoundary(allocator, &boundary, parts) catch |err| switch (err) {
             error.BoundaryInContent => continue,
             else => |e| return e,
@@ -70,10 +72,10 @@ pub fn build(allocator: std.mem.Allocator, io: std.Io, parts: []const Part) Erro
     return error.BoundaryInContent;
 }
 
-fn randomBoundary(io: std.Io, out: *[boundary_prefix.len + random_len]u8) void {
+fn randomBoundary(io: std.Io, out: *[boundary_prefix.len + random_len]u8) std.Io.RandomSecureError!void {
     @memcpy(out[0..boundary_prefix.len], boundary_prefix);
     var noise: [random_len]u8 = undefined;
-    io.random(&noise);
+    try io.randomSecure(&noise);
     for (out[boundary_prefix.len..], noise) |*dst, byte| {
         // 256 is not a multiple of 62, so this is very slightly biased; the
         // boundary only has to be unpredictable enough not to collide.

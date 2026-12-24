@@ -870,11 +870,24 @@ pub const StreamEventCallback = *const fn (
     context: ?*anyopaque,
 ) bool;
 
+var ids_made: std.atomic.Value(u64) = .init(0);
+
 /// Utility: Generate a unique ID for messages/conversations (pure Zig — no libc)
-/// Uses io.random() for cryptographically secure randomness
+///
+/// Not a secret: without random bytes from the system it is made from the time
+/// and a count, as a reply that has arrived must not be lost for want of an id.
+/// `Io.random` is not used: it would leave the Io that TLS keys come from with
+/// a seed that can be guessed.
 pub fn generateId(allocator: std.mem.Allocator, io: std.Io) ![]u8 {
     var uuid_bytes: [16]u8 = undefined;
-    io.random(&uuid_bytes);
+    io.randomSecure(&uuid_bytes) catch |err| switch (err) {
+        error.Canceled => |e| return e,
+        error.EntropyUnavailable => {
+            const now: u64 = @truncate(@as(u96, @bitCast(std.Io.Timestamp.now(io, .real).nanoseconds)));
+            std.mem.writeInt(u64, uuid_bytes[0..8], now, .big);
+            std.mem.writeInt(u64, uuid_bytes[8..], ids_made.fetchAdd(1, .monotonic), .big);
+        },
+    };
     return try std.fmt.allocPrint(allocator, "{x:0>32}", .{std.mem.readInt(u128, &uuid_bytes, .big)});
 }
 

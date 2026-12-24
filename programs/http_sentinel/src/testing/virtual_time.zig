@@ -13,7 +13,7 @@ var real: std.Io = undefined;
 var mutex: std.Io.Mutex = .init;
 var clock_ns: i96 = 0;
 var log: std.ArrayList(u64) = .empty;
-/// Every byte `Io.random` returns.
+/// Every byte `Io.random` and `Io.randomSecure` return.
 var random_byte: u8 = 0;
 
 pub fn init(base: std.Io) std.Io {
@@ -22,6 +22,7 @@ pub fn init(base: std.Io) std.Io {
     vtable.now = now;
     vtable.sleep = sleep;
     vtable.random = random;
+    vtable.randomSecure = randomSecure;
     clock_ns = 1_000 * std.time.ns_per_s;
     log = .empty;
     random_byte = 0;
@@ -68,5 +69,9 @@ fn sleep(_: ?*anyopaque, timeout: std.Io.Timeout) std.Io.Cancelable!void {
 }
 
 fn random(_: ?*anyopaque, buffer: []u8) void {
+    @memset(buffer, random_byte);
+}
+
+fn randomSecure(_: ?*anyopaque, buffer: []u8) std.Io.RandomSecureError!void {
     @memset(buffer, random_byte);
 }

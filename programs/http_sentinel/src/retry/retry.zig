@@ -129,9 +129,15 @@ pub fn backoffDelayMs(config: RetryConfig, retry: u32, random: f64) u64 {
     return @intFromFloat(delay - delay * jitter * random);
 }
 
-fn randomFraction(io: std.Io) f64 {
+/// Not a secret, so without random bytes the middle will do. `Io.random` is
+/// not used: it would leave the Io that TLS keys come from badly seeded.
+pub fn randomFraction(io: std.Io) f64 {
     var bytes: [8]u8 = undefined;
-    io.random(&bytes);
+    io.randomSecure(&bytes) catch |err| {
+        // For the sleep that follows to see.
+        if (err == error.Canceled) io.recancel();
+        return 0.5;
+    };
     const bits = std.mem.readInt(u64, &bytes, .little) >> 11;
     return @as(f64, @floatFromInt(bits)) / @as(f64, 1 << 53);
 }

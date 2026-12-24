@@ -713,9 +713,9 @@ pub const HttpClient = struct {
     ///
     /// std makes TLS keys with `Io.random`, which cannot fail: it seeds itself once, and where
     /// the system refuses it random bytes, from the time and the process number, which can be
-    /// guessed. So it is made to seed itself here, between two calls that do fail. What came
-    /// before this client cannot be seen: an Io whose `random` was used where random bytes were
-    /// refused keeps its seed. Nor does a process made by fork get a seed of its own: it goes on
+    /// guessed. So it is made to seed itself here, between two calls that do fail. This library
+    /// uses `random` nowhere else. What others did with the Io before cannot be seen: if its
+    /// `random` was used where random bytes were refused, it keeps that seed. Nor does a process made by fork get a seed of its own: it goes on
     /// with its parent's, and the two make the same keys. Give it an Io of its own.
     fn ensureRandomness(self: *HttpClient) std.Io.RandomSecureError!void {
         if (self.randomness_checked.load(.acquire)) return;
@@ -728,8 +728,14 @@ pub const HttpClient = struct {
 
     /// Whether a request for `uri` may open a TLS connection, to its host or to a proxy.
     fn mayUseTls(self: *const HttpClient, uri: std.Uri) bool {
-        if (std.ascii.eqlIgnoreCase(uri.scheme, "https")) return true;
+        if (isTls(uri)) return true;
         return if (self.client.http_proxy) |p| p.protocol == .tls else false;
+    }
+
+    /// By std's own list of schemes too, so that none it opens TLS for is missed.
+    fn isTls(uri: std.Uri) bool {
+        return std.ascii.eqlIgnoreCase(uri.scheme, "https") or
+            http.Client.Protocol.fromScheme(uri.scheme) == .tls;
     }
 
     /// Load the system trust store now, as `std.http.Client.request` would on
@@ -1134,7 +1140,7 @@ pub const HttpClient = struct {
 
         if (self.mayUseTls(uri)) try self.ensureRandomness();
         // Reading the system's certificates is no part of connecting.
-        if (ex.connect_timeout_ns != 0 and std.ascii.eqlIgnoreCase(uri.scheme, "https")) try self.ensureTrustStore();
+        if (ex.connect_timeout_ns != 0 and isTls(uri)) try self.ensureTrustStore();
         var resent = false;
         var connects_lost: u8 = 0;
         while (true) {
@@ -1247,6 +1253,9 @@ pub const HttpClient = struct {
         var body = body_in;
         var headers = headers_in;
         var uri = try std.Uri.parse(url_in);
+        // As for redirects. std would also take ws and wss, which this client
+        // does not speak.
+        if (defaultPort(uri.scheme) == null) return error.UnsupportedUriScheme;
         const first_uri = uri;
         var hops: u8 = 0;
         // Default policy only: whether the first request already targeted a

@@ -1028,7 +1028,12 @@ test "no TLS connection is opened without random bytes from the system" {
         defer client.deinit();
         client.address_policy = policy;
         // Every time, not only the first.
-        for (0..2) |_| try std.testing.expectError(error.EntropyUnavailable, client.post("https://secure.example/", &.{}, "secret"));
+        for (0..2) |_| for ([_][]const u8{ "https://secure.example/", "HTTPS://secure.example/" }) |url|
+            try std.testing.expectError(error.EntropyUnavailable, client.post(url, &.{}, "secret"));
+        try std.testing.expectEqual(@as(?usize, if (from == 0) null else 1), refusing.seeded_after);
+        // std would open these too.
+        for ([_][]const u8{ "wss://secure.example/", "ws://secure.example/" }) |url|
+            try std.testing.expectError(error.UnsupportedUriScheme, client.post(url, &.{}, "secret"));
         try std.testing.expect(!client.last_outcome.sent);
         try std.testing.expectEqual(0, fake_net.dialled().len);
     };
@@ -1058,4 +1063,26 @@ test "plain HTTP needs no random bytes" {
     var ok = try client.get(try std.fmt.bufPrint(&url, "http://127.0.0.1:{d}/", .{server.port}), &.{});
     defer ok.deinit();
     try std.testing.expectEqualStrings("ok", ok.body);
+}
+
+test "nothing in the library seeds the generator of TLS keys without random bytes" {
+    const common = @import("ai/common.zig");
+    const multipart = @import("multipart.zig");
+    const retry = @import("retry/retry.zig");
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = refusing.io(threaded.io(), 0);
+
+    try std.testing.expectError(error.EntropyUnavailable, multipart.build(gpa, io, &.{.{ .name = "a", .data = "b" }}));
+    // Ids are no secret: they are made all the same, and differ.
+    const one = try common.generateId(gpa, io);
+    defer gpa.free(one);
+    const two = try common.generateId(gpa, io);
+    defer gpa.free(two);
+    try std.testing.expectEqual(32, one.len);
+    try std.testing.expect(!std.mem.eql(u8, one, two));
+    // So is the wait before a retry.
+    try std.testing.expectEqual(0.5, retry.randomFraction(io));
+
+    try std.testing.expectEqual(null, refusing.seeded_after);
 }
