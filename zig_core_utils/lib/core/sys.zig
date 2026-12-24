@@ -68,6 +68,7 @@ const C = struct {
     extern "c" fn flistxattr(fd: c_int, list: [*]u8, len: usize, options: c_int) isize;
     extern "c" fn fgetxattr(fd: c_int, name: [*:0]const u8, value: ?[*]u8, len: usize, pos: u32, options: c_int) isize;
     extern "c" fn fsetattrlist(fd: c_int, list: *const AttrList, buf: *const anyopaque, len: usize, options: u32) c_int;
+    extern "c" fn fgetattrlist(fd: c_int, list: *const AttrList, buf: *anyopaque, len: usize, options: u32) c_int;
     extern "c" fn fchflags(fd: c_int, flags: u32) c_int;
     const AttrList = extern struct { count: u16 = 5, reserved: u16 = 0, common: u32, vol: u32 = 0, dir: u32 = 0, file: u32 = 0, fork: u32 = 0 };
 };
@@ -822,6 +823,38 @@ pub fn listAttrs(fd: fd_t, buf: []u8) Error![]u8 {
     return buf[0..n];
 }
 
+/// Part of the value of an attribute, from `pos` on, which only a resource fork may
+/// have other than 0: macOS only.
+pub fn readAttr(fd: fd_t, name: [*:0]const u8, buf: []u8, pos: u32) Error!usize {
+    if (isHeld(fd)) return error.EBADF;
+    if (is_linux) return error.ENOSYS;
+    return cx(C.fgetxattr(fd, name, buf.ptr, buf.len, pos, 0));
+}
+
+/// macOS: the access control list of a file as the system stores it, empty without one.
+pub fn darwinRules(fd: fd_t, buf: *align(4) [16384]u8) Error![]const u8 {
+    if (isHeld(fd)) return error.EBADF;
+    if (is_linux) return error.ENOSYS;
+    _ = cx(C.fgetattrlist(fd, &.{ .common = 0x00400000 }, buf, buf.len, 0)) catch |e| switch (e) {
+        error.EINVAL, error.EOPNOTSUPP => return "",
+        else => return e,
+    };
+    // The length of all, then where the list starts, counted from here, and its length.
+    const at = std.mem.readInt(i32, buf[4..8], .little);
+    const len = std.mem.readInt(u32, buf[8..12], .little);
+    if (len == 0) return "";
+    const from = std.math.cast(usize, 4 + @as(i64, at)) orelse return error.EIO;
+    if (from > buf.len or buf.len - from < len) return error.EIO;
+    return buf[from..][0..len];
+}
+
+/// How long the value of an attribute is: macOS only.
+pub fn attrSize(fd: fd_t, name: [*:0]const u8) Error!usize {
+    if (isHeld(fd)) return error.EBADF;
+    if (is_linux) return error.ENOSYS;
+    return cx(C.fgetxattr(fd, name, null, 0, 0, 0));
+}
+
 /// Like `listAttrs`, by path, of a link itself.
 pub fn listAttrsOf(path: []const u8, buf: []u8) Error![]u8 {
     var b: PathBuf = undefined;
@@ -857,13 +890,21 @@ pub fn dropAttrFd(fd: fd_t, name: [*:0]const u8) Error!void {
     _ = try lx(L.syscall2(.fremovexattr, u(fd), @intFromPtr(name)));
 }
 
+var nothing: [65536]u8 = undefined;
+
 /// macOS: copy extended attributes, or with `rules` the access control list, the
 /// flags a user may set and with `date` the creation date. False when `out` cannot have them.
 pub fn darwinAttrs(in: fd_t, out: fd_t, rules: bool, date: bool) Error!bool {
     if (is_linux) return error.ENOSYS;
     if (isHeld(in) or isHeld(out)) return error.EBADF;
     if (!rules) {
-        _ = cx(C.fcopyfile(in, out, null, 4)) catch |e| if (e == error.EOPNOTSUPP) return false else return e;
+        _ = cx(C.fcopyfile(in, out, null, 4)) catch |e| switch (e) {
+            error.EOPNOTSUPP => return false,
+            // On exFAT, for a file beside which something else has the name under
+            // which its attributes would be.
+            error.ENODATA => if (listAttrs(in, &nothing)) |_| return e else |x| return if (x == error.ENODATA) true else e,
+            else => return e,
+        };
         // Not every attribute that is left out makes the call above fail.
         var list: [65536]u8 = undefined;
         var it = std.mem.splitScalar(u8, try listAttrs(in, &list), 0);
