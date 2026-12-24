@@ -2,8 +2,8 @@
 //!
 //! The server must show a certificate for that name, in date, with a chain to a root the system
 //! trusts. There is no way to ask for less: an API key goes over every one of these. The checks are
-//! those of Zig's standard library, which has known gaps (ziglang/zig #35877 and #37353), so they
-//! are not proof yet of who the server is.
+//! those of Zig's standard library with the forge's patches, without which this does not compile.
+//! They do not cover revocation.
 
 const std = @import("std");
 const Io = std.Io;

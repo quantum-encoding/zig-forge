@@ -39,6 +39,7 @@ pub const CodeQuery = struct {
     client: SurrealClient,
 
     pub fn init(allocator: std.mem.Allocator, config: Config, environ: std.process.Environ) !CodeQuery {
+        if (config.auth.len == 0) return error.MissingCredential;
         return .{
             .client = try SurrealClient.init(allocator, config, environ),
         };
@@ -506,4 +507,12 @@ test "zcq_list_documents JSON: document strings are escaped, not templated (JSON
     try testing.expectEqualStrings("/tmp/a\"b\\c.md", obj.get("path").?.string);
     try testing.expectEqualStrings("a\"b", obj.get("name").?.string);
     try testing.expectEqual(@as(i64, 42), obj.get("size").?.integer);
+}
+
+test "nothing starts without a database login" {
+    try std.testing.expectError(error.MissingCredential, CodeQuery.init(std.testing.allocator, .{}, .empty));
+    try std.testing.expectEqual(null, zcq_init(null));
+    try std.testing.expectEqual(null, zcq_init(&.{}));
+    var cq = try CodeQuery.init(std.testing.allocator, .{ .auth = "Basic dTpw" }, .empty);
+    cq.deinit();
 }

@@ -134,7 +134,10 @@ pub fn load(
 
     // 3. Recursively walk work_root, reading .gitignore at each
     //    level and pruning excluded subtrees as we go.
-    try recursiveLoad(arena, io, &rules, work_root, "");
+    // `work_root` may be the current directory or a handle that cannot be listed.
+    var listed = try work_root.openDir(io, ".", .{ .iterate = true });
+    defer listed.close(io);
+    try recursiveLoad(arena, io, &rules, listed, "");
 
     return .{
         .rules = try rules.toOwnedSlice(arena),

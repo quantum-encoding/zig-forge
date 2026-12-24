@@ -26,6 +26,9 @@ fn printUsage() void {
         \\  --verbose, -v     Show detailed progress
         \\  --help, -h        Show this help
         \\
+        \\DATABASE LOGIN:
+        \\  ZI_SURREAL_AUTH   Authorization header; required, except with --dry-run
+        \\
         \\EXAMPLES:
         \\  zig-ingest /usr/local/zig/lib/std --verbose
         \\  zig-ingest ./src --db my_project --dry-run
@@ -76,27 +79,15 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
-    // Credential override: ZI_SURREAL_AUTH replaces the baked-in root:root
-    // default (types.Config.auth = "Basic cm9vdDpyb290"). The CLI exposes no
-    // --auth flag, so this env var is the only way to run against a DB that
-    // isn't localhost root:root. The pointer lives in the environ block for the
-    // whole process, so it is safe to hold in cfg.
-    if (init.minimal.environ.getPosix("ZI_SURREAL_AUTH")) |auth_env| {
-        if (auth_env.len > 0) cfg.auth = auth_env;
-    }
-
-    // Warn loudly if the built-in root:root default is about to travel to a
-    // non-loopback host (over plain http, base64-plaintext).
-    if (std.mem.eql(u8, cfg.auth, "Basic cm9vdDpyb290")) {
-        const is_loopback = std.mem.indexOf(u8, cfg.url, "127.0.0.1") != null or
-            std.mem.indexOf(u8, cfg.url, "localhost") != null or
-            std.mem.indexOf(u8, cfg.url, "[::1]") != null;
-        if (!is_loopback) {
-            std.debug.print(
-                "WARNING: using built-in root:root credentials against non-loopback URL {s}; set ZI_SURREAL_AUTH to override.\n",
-                .{cfg.url},
-            );
-        }
+    if (init.minimal.environ.getPosix("ZI_SURREAL_AUTH")) |auth_env| cfg.auth = auth_env;
+    if (cfg.auth.len == 0 and !cfg.dry_run) {
+        std.debug.print(
+            \\Error: no database login. Set ZI_SURREAL_AUTH to the Authorization header, for example:
+            \\  export ZI_SURREAL_AUTH="Basic $(printf %s 'USER:PASSWORD' | base64 | tr -d '\n')"
+            \\--dry-run works without one.
+            \\
+        , .{});
+        std.process.exit(1);
     }
 
     std.debug.print("\n=== Zig Ingest ===\n", .{});

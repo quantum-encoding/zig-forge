@@ -99,9 +99,9 @@ bytes, so they can become separate processes. A Zigix port needs a zwin backend 
 
 - Only http and https are opened. `file:`, `javascript:`, `data:` and the rest are refused in
   links, redirects, sheets and pictures.
-- Certificates and host names are checked by Zig's standard library, which has known gaps
-  (ziglang/zig #35877 and #37353), so don't rely on it yet for passwords or keys. There is no way past
-  a failure.
+- Certificates and host names are checked by Zig's standard library with the forge's patches, which
+  add the checks its release lacks (ziglang/zig #35877 and #37353). It does not compile with a Zig
+  that lacks them, and there is no way past a failure. Revocation is not checked.
 - A public page, or a redirect from one, cannot reach this machine or its local network; the
   address checked is the address connected to. Addresses the user types may be local.
 - On an https page everything embedded must be https. Plain http is marked "Not secure".

@@ -11,7 +11,8 @@ const std = @import("std");
 
 pub const Config = struct {
     url: []const u8 = "http://127.0.0.1:8000/sql",
-    auth: []const u8 = "Basic cm9vdDpyb290",
+    /// Authorization header value. There is no default: nothing works without one.
+    auth: []const u8 = "",
     ns: []const u8 = "zig",
     db: []const u8 = "stdlib_016",
     function_table: []const u8 = "code_function",
@@ -167,7 +168,7 @@ pub const CConfig = extern struct {
     pub fn toConfig(self: *const CConfig) Config {
         return .{
             .url = if (self.url.len > 0) self.url.toSlice() else "http://127.0.0.1:8000/sql",
-            .auth = if (self.auth.len > 0) self.auth.toSlice() else "Basic cm9vdDpyb290",
+            .auth = self.auth.toSlice(),
             .ns = if (self.ns.len > 0) self.ns.toSlice() else "zig",
             .db = if (self.db.len > 0) self.db.toSlice() else "stdlib_016",
         };

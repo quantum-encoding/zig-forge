@@ -181,12 +181,9 @@ fn processCaptures(allocator: Allocator) !usize {
     if (fd < 0) return 0; // File not found
     defer _ = c.close(fd);
 
-    // Get file size
-    var stat: c.Stat = undefined;
-    if (c.fstat(fd, &stat) < 0) return 0;
-    const file_size: usize = @intCast(stat.size);
-
-    if (file_size == 0) return 0;
+    const end = c.lseek(fd, 0, c.SEEK.END);
+    if (end <= 0 or c.lseek(fd, 0, c.SEEK.SET) != 0) return 0;
+    const file_size: usize = @intCast(end);
 
     // Read file content
     const content = try allocator.alloc(u8, file_size);
