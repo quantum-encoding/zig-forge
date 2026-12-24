@@ -27,6 +27,15 @@ const build_options = @import("build_options");
 var threaded_storage: Io.Threaded = undefined;
 var threaded_ready = false;
 
+/// The program under test. `zig build test` gives its path relative to the build's folder,
+/// while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(@import("build_options").ztree_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
+
 fn io() Io {
     if (!threaded_ready) {
         threaded_storage = Io.Threaded.init(std.heap.page_allocator, .{});
@@ -134,7 +143,7 @@ fn expectParity(a: std.mem.Allocator, base_abs: []const u8, tail: []const []cons
     const gnu = try capture(a, gnu_tree, tail, base_abs);
     defer a.free(gnu.stdout);
     defer a.free(gnu.stderr);
-    const zt = try capture(a, build_options.ztree_exe, tail, base_abs);
+    const zt = try capture(a, toolPath(), tail, base_abs);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
 
@@ -244,7 +253,7 @@ test "parity: nonexistent directory prints inline error and exits 2" {
     defer a.free(base);
     defer Dir.cwd().deleteTree(io(), "ztst_missing") catch {};
 
-    const zt = try capture(a, build_options.ztree_exe, &.{ "-n", "does_not_exist" }, base);
+    const zt = try capture(a, toolPath(), &.{ "-n", "does_not_exist" }, base);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
 
@@ -292,7 +301,7 @@ test "parity: unreadable subdirectory annotated and exits 2" {
         } else |_| {}
     }
 
-    const zt = try capture(a, build_options.ztree_exe, &.{ "-n", "perm" }, base);
+    const zt = try capture(a, toolPath(), &.{ "-n", "perm" }, base);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
     try std.testing.expectEqual(@as(u8, 2), zt.exit_code);
@@ -314,7 +323,7 @@ test "parity: -L 0 is rejected with exit 1" {
     defer a.free(base);
     defer Dir.cwd().deleteTree(io(), "ztst_L0") catch {};
 
-    const zt = try capture(a, build_options.ztree_exe, &.{ "-n", "-L", "0", "nt" }, base);
+    const zt = try capture(a, toolPath(), &.{ "-n", "-L", "0", "nt" }, base);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
     // GNU tree: "Invalid level, must be greater than 0." and exit 1.
@@ -338,7 +347,7 @@ test "regression: -f files-only descends into subdirectories" {
     // descended. It must now reach files nested in subdirectories. (No GNU
     // anchor: GNU's -f means "full path", so this is checked against ztree's
     // own documented intent, not by diff.)
-    const zt = try capture(a, build_options.ztree_exe, &.{ "-n", "-f", "nt" }, base);
+    const zt = try capture(a, toolPath(), &.{ "-n", "-f", "nt" }, base);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
     try std.testing.expect(std.mem.indexOf(u8, zt.stdout, "g.txt") != null); // nt/a/b/g.txt
@@ -375,7 +384,7 @@ test "regression: deep nested tree traverses cleanly (no crash)" {
 
     const base = try Dir.cwd().realPathFileAlloc(io(), name, a);
     defer a.free(base);
-    const zt = try capture(a, build_options.ztree_exe, &.{ "-n", "deep" }, base);
+    const zt = try capture(a, toolPath(), &.{ "-n", "deep" }, base);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
     try std.testing.expectEqual(@as(u8, 0), zt.exit_code);
@@ -399,7 +408,7 @@ test "documented: exact bytes for a minimal one-dir-one-file tree" {
 
     const base = try Dir.cwd().realPathFileAlloc(io(), name, a);
     defer a.free(base);
-    const zt = try capture(a, build_options.ztree_exe, &.{ "-n", "m" }, base);
+    const zt = try capture(a, toolPath(), &.{ "-n", "m" }, base);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
 
@@ -435,7 +444,7 @@ test "documented: singular vs plural in summary" {
     // tree counts the top once it finds something in it: "0 directories, 0 files" for
     // an empty one, "1 directory, 1 file" here.
     try b.writeFile(io(), .{ .sub_path = "solo/f", .data = "" });
-    const zt = try capture(a, build_options.ztree_exe, &.{ "-n", "solo" }, base);
+    const zt = try capture(a, toolPath(), &.{ "-n", "solo" }, base);
     defer a.free(zt.stdout);
     defer a.free(zt.stderr);
     try std.testing.expect(std.mem.indexOf(u8, zt.stdout, "1 directory, 1 file\n") != null);

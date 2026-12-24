@@ -84,6 +84,15 @@ const CGroup = extern struct {
 };
 extern "c" fn getgrgid(gid: u32) ?*CGroup;
 
+/// The program under test. `zig build test` gives its path relative to the build's folder,
+/// while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(@import("build_options").zchown_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
+
 /// Resolve a gid to its group name. GNU's verbose output for a group given by
 /// NAME uses the "changed ownership … to :name" form (which zchown matches);
 /// a group given NUMERICALLY triggers a separate GNU-only "changed group of …
@@ -105,7 +114,7 @@ fn gidOf(path: [:0]const u8, follow: bool) !u32 {
 // ---------------------------------------------------------------------------
 fn zchownBin() []const u8 {
     if (std.c.getenv("ZCHOWN_BIN")) |v| return std.mem.span(v);
-    return @import("build_options").zchown_exe;
+    return toolPath();
 }
 
 fn findGnuChown() ?[:0]const u8 {

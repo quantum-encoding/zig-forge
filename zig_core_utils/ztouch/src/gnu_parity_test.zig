@@ -21,6 +21,15 @@ const Io = std.Io;
 // single-threaded instance has none). Use the page allocator so the io's
 // internal bookkeeping doesn't trip the testing allocator's leak detector.
 var g_threaded: ?Io.Threaded = null;
+/// The program under test. `zig build test` gives its path relative to the build's folder,
+/// while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(@import("build_options").ztouch_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
+
 fn getIo() Io {
     if (g_threaded == null) g_threaded = Io.Threaded.init(std.heap.page_allocator, .{});
     return g_threaded.?.io();
@@ -135,7 +144,7 @@ const Harness = struct {
     root_path: []u8,
 
     fn init(allocator: std.mem.Allocator) !Harness {
-        const ztouch = getBin("ZTOUCH_BIN", @import("build_options").ztouch_exe);
+        const ztouch = getBin("ZTOUCH_BIN", toolPath());
         const gtouch = getBin("GTOUCH_BIN", if (builtin.os.tag == .linux) "/usr/bin/touch" else "/opt/homebrew/bin/gtouch");
         if (!haveGnu(gtouch)) return error.SkipZigTest;
 
