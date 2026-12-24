@@ -105,6 +105,9 @@ P
   mkdir dv; "$T" -xf dev.tar -C dv big minor bad 2> dv.err; is "and make no other device" "$? $(ls dv | wc -l | tr -d ' ') $(grep -c 'Cannot mknod' dv.err)" "2 0 3"
 fi
 
+# With few files that may be open, the group is smaller.
+for f in $(cd gt; find d -type f); do echo OLD > gt/$f; done; for n in 16 24 40; do (ulimit -n $n; "$T" -xf g.tar -C gt); is "$n open files" "$? $(cat $(find gt -type f) | grep -c new) $(left gt)" "0 155 0"; for f in $(cd gt; find d -type f); do echo OLD > gt/$f; done; done
+
 # Links that are there already, extracted once more.
 mkdir hl hlx; echo 1 > hl/x; ln hl/x hl/y; "$T" -cf hl.tar -C hl x y
 for o in "" --overwrite --overwrite; do "$T" -xf hl.tar $o -C hlx; is "linked files again $o" "$? $(cat hlx/y) $([ hlx/x -ef hlx/y ] && echo linked)" "0 1 linked"; done
