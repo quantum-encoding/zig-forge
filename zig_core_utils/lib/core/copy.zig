@@ -240,6 +240,7 @@ pub const Copier = struct {
                 const b = backupName(dst, o.backup, o.suffix);
                 const clash = if (sys.lstat(b)) |x| x.same(st) else |_| false;
                 if (clash) return c.refuse("backing up {f} might destroy source;  {f} not {s}", .{ core.qa(c.shown(dst)), core.qa(src), if (o.move) "moved" else "copied" });
+                if (o.move and !c.mayTakeName(dst, b)) return false;
                 sys.renameAt(sys.cwd, dst, sys.cwd, b, .replace) catch |e|
                     return c.failed(e, "cannot backup {f}", .{core.qa(c.shown(dst))});
                 backup = b;
@@ -396,7 +397,17 @@ pub const Copier = struct {
 
     // ── Moving ──────────────────────────────────────────────────────────────
 
+    /// Whether nothing of others is lost if `src` gets the name `dst`.
+    fn mayTakeName(c: *Copier, src: []const u8, dst: []const u8) bool {
+        const beside = moved.besideOther(sys.cwd, std.mem.trimEnd(u8, dst, "/")) catch |e|
+            return c.failed(e, "cannot look beside {f}", .{core.qa(dst)});
+        if (beside) |other| if (!moved.isLeftOver(other))
+            return c.refuse("cannot move {f} to {f}, as macOS would overwrite {f}, which is a file of its own", .{ core.qa(src), core.qa(dst), core.qa(other) });
+        return true;
+    }
+
     fn rename(c: *Copier, src: []const u8, dst: []const u8, st: Stat, old: ?Stat, backup: ?[]const u8) enum { done, copy, failed } {
+        if (!c.mayTakeName(src, dst)) return .failed;
         const how: sys.Rename = if (c.o.exchange) .exchange else if (old == null) .noreplace else .replace;
         var r = sys.renameAt(sys.cwd, src, sys.cwd, dst, how);
         if (how == .noreplace) if (r) |_| {} else |e| switch (e) {
@@ -430,10 +441,6 @@ pub const Copier = struct {
             const no: ?sys.Error = if (d.isDir() and !isEmpty(dst)) error.ENOTEMPTY else if (sys.access(sys.cwd, parent, .{ .w = true, .x = true })) |_| null else |e| e;
             if (no) |e| return c.failed(e, blocked, .{ core.qa(src), core.qa(dst) });
         }
-        const beside = moved.besideOther(sys.cwd, std.mem.trimEnd(u8, dst, "/")) catch |e|
-            return c.failed(e, "cannot look beside {f}", .{core.qa(dst)});
-        if (beside) |other| if (!moved.isLeftOver(other))
-            return c.refuse("cannot move {f} to {f}, as macOS would overwrite {f}, which is a file of its own", .{ core.qa(src), core.qa(dst), core.qa(other) });
         // A folder that cannot be opened cannot be flushed, so better know it now.
         if (sys.open(parent, .{ .directory = true })) |d| sys.close(d) else |e|
             return c.failed(e, "cannot open {f}, which a move from another file system needs", .{core.qa(parent)});

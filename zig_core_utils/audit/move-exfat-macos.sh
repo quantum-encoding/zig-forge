@@ -92,6 +92,16 @@ other ex/x2; $P/zmv ex/x2 ap/x2; r=$?; ok "one in a folder (exit $r)" '[ $r = 0 
 other ex/x3; echo new > ap/x3; $P/zmv ap/x3 ex/x3/own 2>/dev/null; r=$?; ok "one beside the target (exit $r)" 'saved ex/x3/._own && [ -n "$(cat ap/x3 2>/dev/null)$(grep new ex/x3/own)" ]'
 mkdir ex/x4; echo "a file of its own" > ex/x4/._new; echo new > ap/x4; $P/zmv ap/x4 ex/x4/new 2>/dev/null; r=$?; ok "one beside a new target (exit $r)" 'saved ex/x4/._new && [ -n "$(cat ap/x4 ex/x4/new 2>/dev/null)" ]'
 
+mkdir ex/x5; echo "a file of its own" > ex/x5/._own; echo x > ex/x5/x; $P/zmv ex/x5/x ex/x5/own 2>/dev/null; r=$?; ok "one beside a new name on the disk (exit $r)" 'saved ex/x5/._own ex/x5/._x && [ "$(cat ex/x5/x ex/x5/own 2>/dev/null)" = x ]'
+
+# As old systems wrote them, with a resource fork but no list of attributes: macOS gives
+# the fork when asked for it, but does not list it. "$2" is the name of the system.
+double() { perl -e '($p, $by, $f) = @ARGV; $f = pack "H*", $f; open F, ">", $p; binmode F; print F pack("N2a16nN6", 0x51607, 0x20000, $by, 2, 9, 50, 32, 2, 82, length $f), "TEXT" . "\0" x 28, $f; close F' "$1" "$2" "$fork"; }
+spoon() { grep -qs spoon "$@" || [ "$(rsrc "${1/._/}")$(rsrc "${2/._/}")" = "$fork" ]; }
+for by in "Mac OS X        " "Netatalk        "; do k=x6${by:0:1}; mkdir ex/$k ex/$k/d; echo f > ex/$k/f; echo f > ex/$k/d/f; double ex/$k/._f "$by"; double ex/$k/d/._f "$by"; done; again
+for k in x6M x6N; do $P/zmv ex/$k/f ap/$k 2>/dev/null; r=$?; ok "an old resource fork, single file, $k (exit $r)" 'spoon ex/$k/._f ap/._$k && [ "$(cat ex/$k/f ap/$k 2>/dev/null | head -1)" = f ]'
+  $P/zmv ex/$k/d ap/$k.d; r=$?; ok "one in a folder, $k (exit $r)" '[ $r = 0 ] && spoon ap/$k.d/._f ap/$k.d/._f && ! there ex/$k/d'; done
+
 # Copies take the attributes along with the files, too.
 fill ex/k; $P/zcp -a ex/k ex/k2; r=$?; ok "zcp -a on the same disk (exit $r)" '[ $r = 0 -a "$(cat ex/k2/f1)$(tag ex/k2/f1)$(tag ex/k2/sub)$(rsrc ex/k2/f2)" = "data1onedir$fork" ]'
 $P/zcp -a ex/k ap/k; r=$?; ok "zcp -a to another (exit $r)" '[ $r = 0 -a "$(tag ap/k/f1)$(tag ap/k/sub)$(rsrc ap/k/f2)" = "onedir$fork" -a -z "$(find ap/k -name "._*")" ]'
