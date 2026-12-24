@@ -201,7 +201,7 @@ fn writeFailed(e: sys.Error) noreturn {
 /// Create the archive.
 pub fn openOutput(name: []const u8) format.Output {
     if (isStd(name) and sys.isatty(1)) c.fatal("Refusing to write archive contents to terminal (missing -f option?)", .{});
-    const fd = if (isStd(name)) 1 else sys.open(name, .{ .mode = .w, .create = true, .trunc = true }) catch |e| cannotOpen(name, e);
+    const fd = if (isStd(name)) 1 else openNew(name);
     self = sys.fstat(fd) catch null;
     if (c.compression == .none) return output(fd);
     const p = pipe();
@@ -216,6 +216,34 @@ pub fn openOutput(name: []const u8) format.Output {
     // Its end must be reported, not end this program without a word.
     sys.onSignal(core.proc.sig("PIPE"), .ignore) catch {};
     return output(p[1]);
+}
+
+/// Held until the program ends.
+var locked: sys.fd_t = -1;
+
+/// Open the archive to write it anew. Two programs that write one archive at a time
+/// would mix their contents, so the second stops, before anything is emptied.
+fn openNew(name: []const u8) sys.fd_t {
+    while (true) {
+        const fd = sys.open(name, .{ .mode = .w, .create = true }) catch |e| cannotOpen(name, e);
+        const st = sys.fstat(fd) catch |e| cannotOpen(name, e);
+        if (!st.isReg()) return fd;
+        // Not the handle that is written with, as others get that one, too.
+        if (sys.open(name, .{})) |l| {
+            sys.lock(l, false) catch |e| if (e == error.EAGAIN)
+                c.fatal("{f}: another program is writing this archive", .{c.sh(name)});
+            const there = sys.fstat(l) catch st;
+            const now = sys.stat(name) catch null;
+            if (!there.same(st) or now == null or !now.?.same(st)) {
+                sys.close(l);
+                sys.close(fd);
+                continue;
+            }
+            locked = l;
+        } else |_| {}
+        sys.truncate(fd, 0) catch |e| cannotOpen(name, e);
+        return fd;
+    }
 }
 
 pub fn output(fd: sys.fd_t) format.Output {

@@ -28,8 +28,9 @@ pub const Member = struct {
     mtime: sys.Time = .{ .sec = 0, .nsec = 0 },
     atime: ?sys.Time = null,
     ctime: ?sys.Time = null,
-    major: u32 = 0,
-    minor: u32 = 0,
+    /// Numbers of a device; `unreadable` if the archive holds none.
+    major: u64 = 0,
+    minor: u64 = 0,
     /// The parts of a sparse file that are in the archive.
     map: ?[]const Segment = null,
     /// Number of the block its first header is in.
@@ -85,6 +86,9 @@ fn number(f: []const u8) ?i128 {
     if (t.len == 0) return 0;
     return std.fmt.parseInt(u64, t, 8) catch null;
 }
+
+/// Too large for any device, so that none is made by mistake.
+pub const unreadable = std.math.maxInt(u64);
 
 fn unsigned(f: []const u8) ?u64 {
     return std.math.cast(u64, number(f) orelse return null);
@@ -321,12 +325,33 @@ pub const Step = union(enum) {
 
 /// Attributes that hold for all members that follow.
 var global: Records = .{};
+/// Whether there are any but comments, and whether the last step read some.
+pub var globals: struct { any: bool = false, last: bool = false } = .{};
+
+/// Before another archive is read: such attributes end with their own.
+pub fn forgetGlobals() void {
+    global = .{};
+    globals = .{};
+}
+
+fn onlyComments(all: []const u8) bool {
+    var s = all;
+    while (s.len > 0) {
+        const sp = std.mem.indexOfScalar(u8, s, ' ') orelse return false;
+        const n = std.fmt.parseInt(usize, s[0..sp], 10) catch return false;
+        if (n <= sp + 1 or n > s.len) return false;
+        if (!std.mem.startsWith(u8, s[sp + 1 .. n], "comment=")) return false;
+        s = s[n..];
+    }
+    return true;
+}
 
 /// Read the next header with everything that extends it. Its texts are valid until
 /// the following call.
 pub fn next(p: *Input) Failure!Step {
     try p.finish();
     begin();
+    globals.last = false;
     const at = p.pos / block;
     var own: Records = global;
     own.segments = .empty;
@@ -347,6 +372,7 @@ pub fn next(p: *Input) Failure!Step {
                     'K' => long_link = std.mem.sliceTo(s, 0),
                     'g' => {
                         const held = core.dupe(s);
+                        if (!onlyComments(held)) globals = .{ .any = true, .last = true };
                         try global.read(held);
                         try own.read(held);
                     },
@@ -370,8 +396,8 @@ pub fn next(p: *Input) Failure!Step {
         if (posix or gnu) {
             m.uname = text(b[265..297]);
             m.gname = text(b[297..329]);
-            m.major = std.math.cast(u32, unsigned(b[329..337]) orelse 0) orelse 0;
-            m.minor = std.math.cast(u32, unsigned(b[337..345]) orelse 0) orelse 0;
+            m.major = unsigned(b[329..337]) orelse unreadable;
+            m.minor = unsigned(b[337..345]) orelse unreadable;
         }
         if (long_name) |s| m.name = s;
         if (long_link) |s| m.link = s;

@@ -365,6 +365,9 @@ fn startEdit(name: []const u8) ?sys.fd_t {
         const n = comptime core.proc.sig(s);
         if (!sys.isIgnored(n)) sys.onSignal(n, .{ .call = onSignal }) catch {};
     }
+    e.target = target;
+    // Before anything is made that could not be removed again.
+    if (!removable(e)) refuse(e);
     var tries: u32 = 0;
     const temp_fd = while (true) : (tries += 1) {
         var r: [6]u8 = undefined;
@@ -376,7 +379,6 @@ fn startEdit(name: []const u8) ?sys.fd_t {
             core.dieErr(panic, x, "couldn't open temporary file {s}", .{e.temp});
         };
     };
-    e.target = target;
     e.st = st;
     e.out = .init(temp_fd, &edit_buffer);
     e.file = .{ .name = e.temp, .out = &e.out };
@@ -393,12 +395,8 @@ fn finishEdit() void {
         core.fail(x, "couldn't write {s}", .{e.temp});
         stop(panic);
     }
-    // Seen now, as the new file and a second name for the backup would get the same
-    // rules and could not be removed either.
-    if (!removable(e)) {
-        core.warn("cannot replace {s}: it may not be renamed or deleted", .{e.target});
-        stop(panic);
-    }
+    // Once more, as the new file is about to get the same rules.
+    if (!removable(e)) refuse(e);
     // Resource forks, tags and other attributes; these need write permission.
     const all = core.attrs.copy(e.fd, e.out.fd, .contents) catch |x| {
         core.fail(x, "couldn't copy the attributes of {s}", .{e.target});
@@ -449,7 +447,7 @@ fn finishEdit() void {
     }
     sys.renameAt(sys.cwd, e.temp, sys.cwd, e.target, .replace) catch |x| {
         core.fail(x, "cannot rename {s}", .{e.temp});
-        if (moved_to) |b| sys.renameAt(sys.cwd, b, sys.cwd, e.target, .replace) catch |y|
+        if (moved_to) |b| core.moved.putBack(sys.cwd, b, e.target) catch |y|
             core.fail(y, "cannot rename {s}, which holds the original", .{b});
         stop(panic);
     };
@@ -464,11 +462,17 @@ fn finishEdit() void {
 
 /// Whether the original may lose its name, as far as can be told without trying.
 fn removable(e: *const Edit) bool {
-    if (!e.name.isLink() and !sys.darwinMayDelete(e.target)) return false;
-    const dir = sys.stat(core.fs.dirName(e.target)) catch return true;
+    const folder = core.fs.dirName(e.target);
+    if (!e.name.isLink() and !sys.darwinMayDelete(e.target) or !sys.darwinMayDeleteIn(folder)) return false;
+    const dir = sys.stat(folder) catch return true;
     const me = sys.geteuid();
     // In a folder like /tmp only owners may.
     return dir.mode & 0o1000 == 0 or me == 0 or me == dir.uid or me == e.name.uid;
+}
+
+fn refuse(e: *const Edit) noreturn {
+    core.warn("cannot replace {s}: it may not be renamed or deleted", .{e.target});
+    stop(panic);
 }
 
 fn holdSignals(on: bool) void {

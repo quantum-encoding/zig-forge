@@ -442,6 +442,10 @@ pub fn groupName(gid: u32) []const u8 {
     return owners.groupName(gid) orelse "";
 }
 
+fn device(b: *[20]u8, n: u64) []const u8 {
+    return if (n == format.unreadable) "?" else std.fmt.bufPrint(b, "{d}", .{n}) catch unreachable;
+}
+
 /// Print a member as -t does, or as -v does during another operation.
 pub fn show(w: *core.Out, m: *const format.Member, level: u8) void {
     if (block_numbers) w.print("block {d}: ", .{m.at});
@@ -467,8 +471,9 @@ pub fn show(w: *core.Out, m: *const format.Member, level: u8) void {
     const u = if (m.uname.len > 0 and !numeric) m.uname else std.fmt.bufPrint(&ub, "{d}", .{m.uid}) catch unreachable;
     const g = if (m.gname.len > 0 and !numeric) m.gname else std.fmt.bufPrint(&gb, "{d}", .{m.gid}) catch unreachable;
     var sb: [48]u8 = undefined;
+    var mb: [2][20]u8 = undefined;
     const size = if (m.kind == '3' or m.kind == '4')
-        std.fmt.bufPrint(&sb, "{d},{d}", .{ m.major, m.minor }) catch unreachable
+        std.fmt.bufPrint(&sb, "{s},{s}", .{ device(&mb[0], m.major), device(&mb[1], m.minor) }) catch unreachable
     else
         std.fmt.bufPrint(&sb, "{d}", .{m.size}) catch unreachable;
     const used = u.len + 1 + g.len + 1 + size.len;
