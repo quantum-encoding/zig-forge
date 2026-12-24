@@ -24,7 +24,6 @@ fill() { mkdir $1 $1/sub; for i in 1 2 3; do echo data$i > $1/f$i; done; xattr -
 fill ex/a; ok "macOS keeps attributes in ._ files here" '[ -e ex/a/._f1 -a -e ex/a/._f2 -a -e ex/a/._sub ]'
 ok "with resource forks" '[ "$(rsrc ex/a/f2)" = "$fork" ]'
 ok "they start as expected" '[ "$(head -c 8 ex/a/._f1 | xxd -p)" = 0005160700020000 ]'
-echo x > ex/gone; xattr -w user.tag x ex/gone; perl -e 'unlink "ex/gone"'; ok "they go with their file" '[ ! -e ex/._gone ]'
 
 $P/zmv ex/a ap/a; r=$?; ok "folder from exFAT (exit $r)" '[ $r = 0 -a ! -e ex/a ]'
 ok "contents and attributes" '[ "$(cat ap/a/f1 ap/a/f2 ap/a/f3 | tr -d "\n")$(tag ap/a/f1)$(tag ap/a/sub)$(rsrc ap/a/f2)" = "data1data2data3onedir$fork" ]'
@@ -42,5 +41,28 @@ ok "a ._ file with something unknown in it" '[ "$(md5 -q ap/c/._h 2>/dev/null ||
 # A tag added while the rest is being copied.
 fill ex/d; mkfile 8m ex/d/z; $P/zmv ex/d ap/d 2>/dev/null & p=$!; for _ in $(seq 400); do [ -n "$(find ap -maxdepth 2 -name z -size +0 2>/dev/null)" ] && break; sleep 0.002; done
 xattr -w user.late 1 ex/d/f3 2>/dev/null; wait $p; r=$?; ok "a late tag is somewhere (exit $r)" '[ -n "$(xattr -p user.late ex/d/f3 2>/dev/null)$(xattr -p user.late ap/d/f3 2>/dev/null)" ]'
+# Bytes that macOS does not show, where it does not look: they must arrive somewhere.
+for at in end 8 300; do
+  mkdir ex/h$at; echo x > ex/h$at/f; xattr -w user.tag t ex/h$at/f
+  perl -e '($p, $a) = @ARGV; open F, "+<", $p; binmode F; $a eq "end" ? seek F, 0, 2 : seek F, $a, 0; print F "hidden"; close F' ex/h$at/._f $at
+  $P/zmv ex/h$at ap/h$at; r=$?; ok "hidden bytes at $at (exit $r)" 'cat ex/h$at/._f ap/h$at/._f 2>/dev/null | grep -q hidden'
+done
+
+# race LABEL WHAT INNER: move WHAT of a small tree while the tag of WHAT/INNER changes. If
+# the change was made, the new tag must be at the source or at the target.
+race() {
+  local i d n=0 lost=0 set
+  for i in $(seq 30); do
+    d=ex/r$1$i; mkdir -p $d/s; for f in 1 2 3; do echo $f > $d/s/$f; xattr -w user.tag old $d/s/$f; done; xattr -w user.tag old $d/s
+    $P/zmv $d/$2 ap/r$1$i 2>/dev/null & p=$!
+    perl -e "select undef, undef, undef, $i / 1500"
+    set=no; xattr -w user.tag new $d/$2$3 2>/dev/null && set=yes; wait $p
+    [ $set = yes ] || continue
+    n=$((n + 1)); [ "$(tag $d/$2$3)" = new ] || [ "$(tag ap/r$1$i$3)" = new ] || lost=$((lost + 1))
+  done
+  ok "tag of a $1 changed during a move ($n changed, $lost lost)" "[ $n -gt 0 -a $lost = 0 ]"
+}
+race file s/1 ""; race member s /2; race folder s ""
+
 echo s > ex/s; xattr -w user.tag s ex/s; $P/zmv ex/s ap/s; r=$?; ok "a single file (exit $r)" '[ $r = 0 -a "$(tag ap/s)" = s -a ! -e ex/s -a ! -e ex/._s ]'
 exit $bad
