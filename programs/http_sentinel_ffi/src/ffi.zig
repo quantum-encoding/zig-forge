@@ -1,6 +1,17 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const http = std.http;
+
+// Certificates are checked by Zig's standard library, whose release does not check that the one
+// who signed a certificate may do so (ziglang/zig #35877, #37353). Built with that, anyone on the
+// way could pass for a server, so it is refused. To be looked at again when a Zig release has the
+// check, perhaps under another name, and the forge's patch goes.
+comptime {
+    if (!@hasDecl(std.crypto.Certificate.Parsed, "isCa")) @compileError(
+        "this Zig's standard library lacks certificate checks that http_sentinel_ffi needs (ziglang/zig #35877, #37353). " ++
+            "Build with the forge's Zig: scripts/patch-zig-0.17.sh installs it, and `zig` on PATH may be another one",
+    );
+}
 const zig_inflate = @import("zig_inflate");
 const c = std.c;
 
