@@ -33,7 +33,11 @@ const RunResult = struct {
 };
 
 fn zshaBin() []const u8 {
-    return build_options.zsha256sum_exe;
+    // Absolute, as the tests start it from other folders.
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(build_options.zsha256sum_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
 }
 
 fn gnuBin() ?[]const u8 {

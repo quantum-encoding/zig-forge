@@ -23,7 +23,13 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-const zsum_bin = build_options.zsum_exe;
+/// The absolute path of the program, as the tests start it from other folders.
+fn zsumBin() []const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(build_options.zsum_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
 
 // Candidate paths for the GNU reference binary (Homebrew coreutils). Note that
 // macOS /usr/bin/sum is BSD sum with a different format, so it is NOT listed.
@@ -89,7 +95,7 @@ fn expectMatchesGnu(fixtures: []const Fixture, args: []const []const u8) !void {
     defer tmp.cleanup();
     for (fixtures) |f| try tmp.dir.writeFile(io, .{ .sub_path = f.name, .data = f.data });
 
-    var zr = try runIn(gpa, tmp.dir, zsum_bin, args);
+    var zr = try runIn(gpa, tmp.dir, zsumBin(), args);
     defer zr.deinit();
     var gr = try runIn(gpa, tmp.dir, gnu, args);
     defer gr.deinit();
@@ -113,7 +119,7 @@ fn expectZsum(fixtures: []const Fixture, args: []const []const u8, want_stdout: 
     defer tmp.cleanup();
     for (fixtures) |f| try tmp.dir.writeFile(io, .{ .sub_path = f.name, .data = f.data });
 
-    var zr = try runIn(gpa, tmp.dir, zsum_bin, args);
+    var zr = try runIn(gpa, tmp.dir, zsumBin(), args);
     defer zr.deinit();
 
     std.testing.expectEqualSlices(u8, want_stdout, zr.stdout) catch |e| {
@@ -205,7 +211,7 @@ test "GNU parity: directory operand -> Is a directory, exit 1" {
     defer tmp.cleanup();
     try tmp.dir.createDirPath(io, "adir");
 
-    var zr = try runIn(gpa, tmp.dir, zsum_bin, &.{"adir"});
+    var zr = try runIn(gpa, tmp.dir, zsumBin(), &.{"adir"});
     defer zr.deinit();
     var gr = try runIn(gpa, tmp.dir, gnu, &.{"adir"});
     defer gr.deinit();
@@ -229,7 +235,7 @@ test "GNU parity: permission-denied file -> Permission denied, exit 1" {
         .flags = .{ .permissions = .fromMode(0o000) },
     });
 
-    var zr = try runIn(gpa, tmp.dir, zsum_bin, &.{"noperm.txt"});
+    var zr = try runIn(gpa, tmp.dir, zsumBin(), &.{"noperm.txt"});
     defer zr.deinit();
     var gr = try runIn(gpa, tmp.dir, gnu, &.{"noperm.txt"});
     defer gr.deinit();
@@ -272,7 +278,7 @@ test "literal: empty file is 00000 0, 5000-byte file is 24691 5" {
 test "literal: missing file exits 1 with empty stdout and a GNU-style message" {
     const gpa = std.testing.allocator;
     const res = try std.process.run(gpa, std.testing.io, .{
-        .argv = &.{ zsum_bin, "definitely_missing_zsum_xyz_12345" },
+        .argv = &.{ zsumBin(), "definitely_missing_zsum_xyz_12345" },
     });
     defer gpa.free(res.stdout);
     defer gpa.free(res.stderr);
@@ -285,7 +291,7 @@ test "literal: missing file exits 1 with empty stdout and a GNU-style message" {
 test "literal: unknown option exits 1 with empty stdout" {
     const gpa = std.testing.allocator;
     const res = try std.process.run(gpa, std.testing.io, .{
-        .argv = &.{ zsum_bin, "-Z" },
+        .argv = &.{ zsumBin(), "-Z" },
     });
     defer gpa.free(res.stdout);
     defer gpa.free(res.stderr);
@@ -308,7 +314,7 @@ test "more than 64 operands are all processed (no fixed-array cap)" {
     defer args.deinit(gpa);
     for (0..100) |_| try args.append(gpa, "hello.txt");
 
-    var zr = try runIn(gpa, tmp.dir, zsum_bin, args.items);
+    var zr = try runIn(gpa, tmp.dir, zsumBin(), args.items);
     defer zr.deinit();
 
     var lines: usize = 0;
