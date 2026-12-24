@@ -1090,6 +1090,9 @@ pub fn readlinkAt(dir: fd_t, path: []const u8, buf: []u8) Error![]u8 {
 pub fn mknodAt(dir: fd_t, path: []const u8, mode: u32, major: u32, minor: u32) Error!void {
     var b: PathBuf = undefined;
     const p = try z(&b, path);
+    // The systems have 12 and 20, or 8 and 24 bits for the two. More would be cut off
+    // and name another device.
+    if (major > @as(u32, if (is_linux) 0xfff else 0xff) or minor > @as(u32, if (is_linux) 0xfffff else 0xffffff)) return error.EINVAL;
     if (is_linux) {
         const d: u64 = (@as(u64, major & 0xfffff000) << 32) | (@as(u64, major & 0xfff) << 8) |
             (@as(u64, minor & 0xffffff00) << 12) | (minor & 0xff);
