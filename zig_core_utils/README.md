@@ -22,10 +22,19 @@ estimates that were not measured; where they disagree with status.json, status.j
 
 ## Warning: tools that remove or replace files
 
-- **`zmv` on a Mac, from or to FAT32 and exFAT disks** such as USB sticks: if a file of your own is
-  named `._X` and lies beside a file `X`, moving `X` alone deletes or overwrites `._X` without a word.
-  Move the whole folder instead. Apple's `mv` loses it too: macOS deletes `._X` with `X`, whichever
-  program does it. And do not change tags of files while they are being moved.
+- **On a Mac, with FAT32 and exFAT disks** such as USB sticks: if a file of your own is named `._X`
+  and lies beside a file `X`, macOS deletes or overwrites `._X` when `X` is moved, replaced, deleted
+  or newly made, whichever program does it; Apple's `mv` loses it too. `zmv` of `X` alone, `zsed -i`
+  on `X`, `ztar -x` that writes `X`, `ztar` that makes or changes an archive called `X`, and
+  `zcurl -o X` do so without a word, as do `zgzip`, `zxz` and `zzstd` if the new file is called `X`.
+  Put `._X` somewhere else first; `zmv` can also move the whole folder.
+- **Old Mac files on FAT32 and exFAT disks**: some keep a resource fork or Finder information in
+  `._X` in an old form that macOS does not list. `zmv`, also of a whole folder, `zsed -i`, `zgzip`,
+  `zxz`, `zzstd` and `ztar --remove-files` lose both without a word when they move, replace or
+  remove `X`. The contents of `X` are safe. Save such folders with `ztar -c`, without
+  `--remove-files`, which keeps the `._` files as they are, and check the archive before you delete
+  anything.
+- **Do not change tags** of files on such disks while they are being moved: `zmv` can lose the change.
 - **Old builds of `zmv`**, from before commit 5a31dccf, can lose files when moving between file
   systems, in some cases with exit status 0. Replace them. Moves within one file system were not
   affected. Builds from before commit b963bf60 can lose a tag, another extended attribute or an
