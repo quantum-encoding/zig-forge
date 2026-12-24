@@ -92,13 +92,13 @@ pub const Remover = struct {
         };
         if (!st.isDir()) {
             if (!r.agree(dir, name, st, .remove)) return false;
-            const gone = if (r.o.moved != null) core.moved.takeAway(dir, name, st) else if (sys.unlinkAt(dir, name)) |_| true else |e| e;
+            const gone = if (r.o.moved) |m| core.moved.take(dir, name, st, m.items.get(r.path.items)) else if (sys.unlinkAt(dir, name)) |_| true else |e| e;
             if (!(gone catch |e| {
                 if (r.o.force and e == error.ENOENT) return true;
                 r.failed(e);
                 return false;
             })) {
-                core.warn("{f} was replaced after it was copied; it stays", .{core.qa(r.path.items)});
+                core.warn("{f} was changed or replaced after it was copied; it stays", .{core.qa(r.path.items)});
                 r.ok = false;
                 return false;
             }
@@ -249,7 +249,17 @@ pub const Remover = struct {
 
     fn rmdir(r: *Remover, dir: sys.fd_t, name: []const u8, st: sys.Stat) bool {
         if (!r.agree(dir, name, st, .remove)) return false;
-        sys.rmdirAt(dir, name) catch |e| {
+        if (r.o.moved) |m| {
+            if (!(core.moved.take(dir, name, st, m.items.get(r.path.items)) catch |e| {
+                if (r.o.force and e == error.ENOENT) return true;
+                r.failed(e);
+                return false;
+            })) {
+                core.warn("{f} was changed or replaced after it was copied; it stays", .{core.qa(r.path.items)});
+                r.ok = false;
+                return false;
+            }
+        } else sys.rmdirAt(dir, name) catch |e| {
             if (r.o.force and e == error.ENOENT) return true;
             r.failed(e);
             return false;
