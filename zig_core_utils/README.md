@@ -276,7 +276,7 @@ Benchmarked on Samsung 990 EVO Pro NVMe (7400 MB/s), Intel Core i9, 17,854 files
 | Utility | Description | Type | Parity |
 |---------|-------------|------|--------|
 | `zbench` | Benchmarking (hyperfine-like) | Custom | Full |
-| `zcurl` | URL transfer tool | Extended | Partial |
+| `zcurl` | URL transfer tool; needs [the forge's Zig](../scripts/patch-zig-0.17.sh) to build | Extended | Partial |
 | `zfind` | File finder | Extended | Full |
 | `zfree` | Memory display utility | Extended | Full |
 | `zgzip` | Gzip compress/decompress | Extended | Full |

@@ -3,8 +3,9 @@
 
   web.py COMMAND      $U is http://127.0.0.1:PORT, $P the port, $Q a second server's URL,
                       $V the first one's on the IPv6 address ::1; $S one for https
-                      as localhost, $X one for https on ::1; the file $C is their
-                      certificate, which names localhost and ::1
+                      as localhost and $X on ::1; the authority of their certificate
+                      is in the file $C. $EXPIRED, $FORGED and $STRANGER are like $S
+                      with certificates that nobody should accept: see certificates()
 
 /a, /empty, /nul     a page, nothing, binary data
 /echo                what was asked: method, path, headers, body
@@ -138,15 +139,41 @@ class Server6(Server):
     address_family = socket.AF_INET6
 
 
-def secure(folder):
-    """Servers with a certificate for localhost and ::1 that nothing else trusts."""
-    cert, key = folder + "/cert.pem", folder + "/key.pem"
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-addext",
-                    "subjectAltName=DNS:localhost,IP:::1", "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
-    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    c.load_cert_chain(cert, key)
+def certificates(folder):
+    """An authority, ca.pem, and what it signed; each NAME.pem has the key NAME.key.
 
-    class Secure:
+    good, for localhost and ::1; expired; server, a certificate of a server that signed
+    "forged" as if it were an authority; and stranger, signed by an authority of its own.
+    """
+    def openssl(*a):
+        subprocess.run(["openssl", *a], check=True, cwd=folder, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def make(name, by, subject="localhost", more="subjectAltName=DNS:localhost,IP:::1\nbasicConstraints=critical,CA:FALSE", when=("-days", "2")):
+        openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + subject, "-keyout", name + ".key", "-out", name + ".csr")
+        with open(f"{folder}/{name}.ext", "w") as f:
+            f.write(more + "\n")
+        signer = ["-CA", by + ".pem", "-CAkey", by + ".key", "-set_serial", str(abs(hash(name)) % 10**9 + 1)] if by else ["-signkey", name + ".key"]
+        openssl("x509", "-req", "-in", name + ".csr", *signer, *when, "-extfile", name + ".ext", "-out", name + ".pem")
+
+    authority = "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign"
+    make("ca", None, "An authority", authority)
+    make("other", None, "Another authority", authority)
+    make("good", "ca")
+    make("expired", "ca", when=("-not_before", "20200101000000Z", "-not_after", "20210101000000Z"))
+    make("server", "ca", "server.example", "subjectAltName=DNS:server.example\nbasicConstraints=critical,CA:FALSE")
+    make("forged", "server")
+    make("stranger", "other")
+    # The one who forged sends the certificate that is to vouch for it along.
+    with open(folder + "/forged.pem", "a") as f:
+        f.write(open(folder + "/server.pem").read())
+
+
+def secure(folder, name, base=Server, host="127.0.0.1"):
+    """A server for https with one of the certificates."""
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    c.load_cert_chain(f"{folder}/{name}.pem", f"{folder}/{name}.key")
+
+    class Secure(base):
         def get_request(self):
             s, a = super().get_request()
             return c.wrap_socket(s, server_side=True, do_handshake_on_connect=False), a
@@ -154,26 +181,23 @@ def secure(folder):
         def handle_error(self, request, client_address):
             pass
 
-    class Secure4(Secure, Server):
-        pass
-
-    class Secure6(Secure, Server6):
-        pass
-
-    return Secure4(("127.0.0.1", 0), Web), Secure6(("::1", 0), Web), cert
+    return Secure((host, 0), Web)
 
 
 if __name__ == "__main__":
     one, two = Server(("127.0.0.1", 0), Web), Server(("127.0.0.1", 0), Web)
     six = Server6(("::1", 0), Web)
     folder = tempfile.TemporaryDirectory()
-    tls, tls6, cert = secure(folder.name)
-    for s in (one, two, six, tls, tls6):
+    certificates(folder.name)
+    tls, tls6 = secure(folder.name, "good"), secure(folder.name, "good", Server6, "::1")
+    bad = {n: secure(folder.name, n) for n in ("expired", "forged", "stranger")}
+    for s in (one, two, six, tls, tls6, *bad.values()):
         threading.Thread(target=s.serve_forever, daemon=True).start()
     p, q = one.server_address[1], two.server_address[1]
     env = dict(os.environ, U=f"http://127.0.0.1:{p}", P=str(p), Q=f"http://127.0.0.1:{q}",
                V=f"http://[::1]:{six.server_address[1]}",
-               S=f"https://localhost:{tls.server_address[1]}", X=f"https://[::1]:{tls6.server_address[1]}", C=cert)
+               S=f"https://localhost:{tls.server_address[1]}", X=f"https://[::1]:{tls6.server_address[1]}", C=folder.name + "/ca.pem",
+               **{n.upper(): f"https://localhost:{s.server_address[1]}" for n, s in bad.items()})
     r = subprocess.run(["bash", "-c", sys.argv[1]], env=env).returncode
     sys.stdout.flush()
     folder.cleanup()

@@ -2,14 +2,14 @@
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
   "utilities": 131,
-  "converted": 128,
+  "converted": 129,
   "text": 0,
   "pattern": 0,
   "files": 0,
   "system": 0,
-  "decide": 3,
-  "aarch64_real": 118,
-  "aarch64_emulated": 1,
+  "decide": 2,
+  "aarch64_real": 117,
+  "aarch64_emulated": 2,
   "aarch64_unknown": 5
  },
  "utilities": [
@@ -721,34 +721,50 @@
     "aarch64": true
    },
    "libc_free": {
-    "x86_64": false,
-    "aarch64": false
+    "x86_64": true,
+    "aarch64": true
    },
-   "tests_macos": "6/6 tests passed",
+   "tests_macos": null,
    "parity": {
     "x86_64": {
-     "cases": 7,
-     "pass": 1,
-     "stderr_only": 2,
-     "fail": 4,
+     "cases": 87,
+     "pass": 79,
+     "stderr_only": 8,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run",
      "machine": "real"
     },
     "aarch64": {
-     "cases": 7,
-     "pass": 1,
-     "stderr_only": 2,
-     "fail": 4,
+     "cases": 87,
+     "pass": 79,
+     "stderr_only": 8,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run",
-     "machine": "real"
+     "machine": "emulated"
     }
    },
-   "converted": false,
-   "group": "decide",
-   "decision": "TLS: which trust store and TLS code; the present tool has its own HTTP path.",
-   "gaps": []
+   "converted": true,
+   "group": "done",
+   "decision": null,
+   "gaps": [
+    "builds only with the forge's Zig (scripts/patch-zig-0.17.sh): the released ones lack certificate checks (deliberate)",
+    "http and https only; HTTP/1.1; no proxies, cookie files, .netrc, .curlrc, -C, -Z or --next; each is an error or a warning",
+    "no data with GET, HEAD or OPTIONS, no methods of one's own, no zones in IPv6 addresses, no several files in one -F, no --tlsv1.3",
+    "certificates are always checked, and a redirect takes only harmless headers to another host (deliberate)",
+    "no redirect from https to http or from a public to a private address (deliberate)",
+    "a file is written under another name until it is complete, and never through a symbolic link (deliberate)",
+    "an answer that is followed by another try is not written (deliberate)",
+    "text after a ; in -F that is no attribute is an error; curl drops it (deliberate)",
+    "-X does not keep POST through a 301, 302 or 303",
+    "{} and [] in a URL are an error without -g",
+    "no progress meter",
+    "a redirect that comes before all of a large upload was sent is an error, not followed",
+    "over https the answer of a server that refuses a large upload and closes at once can be lost",
+    "-A '' sends an empty User-Agent; curl's sends none",
+    "-w: nothing about addresses, connections or the time of single steps"
+   ]
   },
   {
    "tool": "zcut",
