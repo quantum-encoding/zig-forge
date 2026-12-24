@@ -29,10 +29,20 @@ A high-frequency trading system combining Zig's ultra-low latency processing wit
 
 ### Prerequisites
 
-1. Zig compiler (0.16.0-dev or later)
+1. The forge's Zig 0.17.0 (`scripts/patch-zig-0.17.sh` at the root of this repository)
 2. Go 1.21 or later
 3. Linux system (Ubuntu/Debian recommended)
 4. Alpaca trading account (paper or live)
+
+### What does not build with Zig 0.17
+
+A plain `zig build` stops on these (Arch Linux, 24 December 2026). `@cImport`, which Zig 0.17 no longer has, is in the way:
+
+- `signal-broadcast` and `libsignal_broadcast.a`: `src/signal_broadcast.zig`.
+- `real-hft-system`: it needs libwebsockets, which that machine did not have; and `src/websocket_client.zig`, which it uses, has an `@cImport` too.
+- `zig build test`: the tests of `src/signal_broadcast.zig` and `src/order_sender.zig`.
+
+The other programs build, and so do the libraries by their own steps: `zig build core`, `ffi` and `coinbase-fix`.
 
 ### Installation
 
