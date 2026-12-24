@@ -12,17 +12,24 @@ on:
     paths:
       - "programs/guardian_shield/**"
       - "programs/zig_lens/**"
+      - "scripts/patch-zig-0.17.sh"
+      - "scripts/zig-toolchain.sh"
+      - "scripts/zig-0.17.0-*.patch"
       - ".github/workflows/guardian_shield.yml"
   pull_request:
     paths:
       - "programs/guardian_shield/**"
       - "programs/zig_lens/**"
+      - "scripts/patch-zig-0.17.sh"
+      - "scripts/zig-toolchain.sh"
+      - "scripts/zig-0.17.0-*.patch"
       - ".github/workflows/guardian_shield.yml"
 
-# Pin the toolchain to the version this tree targets. build.zig cross-pins the
-# artifacts to x86_64-linux-gnu.2.39, so the host just needs the compiler.
-env:
-  ZIG_VERSION: "0.16.0"
+# The compiler is the forge's Zig: scripts/patch-zig-0.17.sh downloads the official release,
+# checks its checksum and applies the forge's patches. build.zig cross-pins the artifacts to
+# x86_64-linux-gnu.2.39, so the host needs nothing else.
+permissions:
+  contents: read
 
 jobs:
   build-test:
@@ -38,10 +45,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libbpf-dev clang llvm
 
-      - name: Install Zig ${{ env.ZIG_VERSION }}
-        uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ env.ZIG_VERSION }}
+      - name: Install the forge's Zig
+        run: |
+          scripts/patch-zig-0.17.sh --prefix "$RUNNER_TEMP/zig"
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       - name: Build (Debug)
         working-directory: programs/guardian_shield
@@ -60,10 +67,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Zig ${{ env.ZIG_VERSION }}
-        uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ env.ZIG_VERSION }}
+      - name: Install the forge's Zig
+        run: |
+          scripts/patch-zig-0.17.sh --prefix "$RUNNER_TEMP/zig"
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       - name: Build zig_lens
         working-directory: programs/zig_lens
@@ -74,6 +81,6 @@ jobs:
       # secret compares, and disabled-TLS regressions before merge.
       - name: zig-lens --strict (guardian_shield)
         run: |
-          BIN="$(find programs/zig_lens/zig-out -type f -name 'zig_lens' | head -1)"
-          if [ -z "$BIN" ]; then echo "zig_lens binary not found after build"; exit 1; fi
+          BIN="$(find programs/zig_lens/zig-out -type f -name 'zig-lens' | head -1)"
+          if [ -z "$BIN" ]; then echo "zig-lens binary not found after build"; exit 1; fi
           "$BIN" --strict programs/guardian_shield/

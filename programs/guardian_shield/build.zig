@@ -69,6 +69,11 @@ pub fn build(b: *std.Build) void {
     sentinel.root_module.linkSystemLibrary("bpf", .{});
     // Add system library and include paths for libbpf
     sentinel.root_module.addLibraryPath(.{ .cwd_relative = "/usr/lib" });
+    // Debian and Ubuntu keep it here.
+    const debian_lib = "/usr/lib/x86_64-linux-gnu";
+    if (std.Io.Dir.cwd().access(b.graph.io, debian_lib, .{})) {
+        sentinel.root_module.addLibraryPath(.{ .cwd_relative = debian_lib });
+    } else |_| {}
     sentinel.root_module.addIncludePath(.{ .cwd_relative = "/usr/include" });
     // WORKAROUND: Disable _FORTIFY_SOURCE (same issue as libwarden)
     sentinel.root_module.addCMacro("_FORTIFY_SOURCE", "0");
