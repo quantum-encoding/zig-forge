@@ -18,6 +18,12 @@ import sys
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 MUTATIONS = [
+    {"id": "panel-in-v2", "what": "an older connection may send the panel's requests", "file": "src/protocol.zig",
+     "find": "        .panel_dock, .panel_activate => 3,", "replace": "        .panel_dock, .panel_activate => 1,"},
+    {"id": "panel-events-in-v2", "what": "an older client takes the panel's events", "file": "src/protocol.zig",
+     "find": "        .panel_window, .panel_window_gone => 3,", "replace": "        .panel_window, .panel_window_gone => 1,"},
+    {"id": "panel-low", "what": "a panel may be lower than its reserve", "file": "src/validate.zig",
+     "find": "    if (d.height != 0 and d.height < d.reserve) return error.RectOverflow;\n", "replace": ""},
     # ---- framing ----
     {"id": "frame-too-short", "what": "a datagram shorter than the header is read anyway",
      "file": "src/codec.zig",

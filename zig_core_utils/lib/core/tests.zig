@@ -355,3 +355,14 @@ test "poll reports input, a full stop for time, and a pipe that lost its reader"
     try std.testing.expect(f[0].got.err or f[0].got.hup);
     sys.close(p[1]);
 }
+
+test "device numbers that do not fit are refused, not cut off" {
+    setup();
+    const chr = sys.S.IFCHR | 0o600;
+    const top: [2]u32 = if (sys.is_linux) .{ 0xfff, 0xfffff } else .{ 0xff, 0xffffff };
+    // The name cannot be made either way, which only numbers that fit get to hear.
+    const nowhere = "/nonexistent/zcu/node";
+    try std.testing.expectError(error.EINVAL, sys.mknodAt(sys.cwd, nowhere, chr, top[0] + 1, 1));
+    try std.testing.expectError(error.EINVAL, sys.mknodAt(sys.cwd, nowhere, chr, 1, top[1] + 1));
+    if (sys.mknodAt(sys.cwd, nowhere, chr, top[0], top[1])) |_| return error.Unexpected else |e| try std.testing.expect(e != error.EINVAL);
+}

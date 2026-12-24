@@ -120,7 +120,7 @@ test "framing: descriptors on a message that takes none are refused and closed" 
 
 test "framing: an unknown opcode is refused, an event's included" {
     var buf: [64]u8 = undefined;
-    for ([_]u16{ 0, 0x12, 0x8007, 0xffff }) |op| {
+    for ([_]u16{ 0, 0x14, 0x8007, 0xffff }) |op| {
         const m = try commitMessage(&buf, 1);
         std.mem.writeInt(u16, buf[4..6], op, .little);
         try refused(m, 0, .unknown_opcode);
@@ -1280,10 +1280,13 @@ test "limits: a client that does not read is queued for, motion merged, then dis
 
 test "not provided: no request reads the screen, grabs keys or names another client's window" {
     // The whole request set. A new opcode must be weighed against §3.2 here first.
+    // `panel_activate` does name another client's window: only the panel may, by a number the
+    // compositor told it, right after the user clicked there ("panel:" below).
     const allowed = [_][]const u8{
         "hello",        "window_create", "window_destroy",  "set_title",       "set_min_size",      "set_max_size",
         "buffer_create", "buffer_destroy", "attach",        "damage",          "commit",            "ack_configure",
         "request_raise", "clipboard_offer", "clipboard_request", "set_cursor", "ack_close",
+        "panel_dock",    "panel_activate",
     };
     var n: usize = 0;
     var v: u32 = 0;
@@ -1293,6 +1296,298 @@ test "not provided: no request reads the screen, grabs keys or names another cli
         n += 1;
     }
     try expectEqual(allowed.len, n);
+}
+
+// ---- the panel -----------------------------------------------------------------------------
+
+const bar = 30;
+
+/// A panel, docked, and two ordinary clients with a window each; `b`'s has the keyboard.
+const Desk = struct {
+    w: World,
+    panel: *Peer,
+    a: *Peer,
+    b: *Peer,
+
+    fn init(t: *Desk) !void {
+        try t.w.init(.{});
+        t.panel = try t.w.panelPeer();
+        try t.panel.hello();
+        try t.panel.send(0, .{ .window_create = .{ .new_id = 1 } });
+        try expectEqual(@as(usize, 0), t.panel.count(.configure));
+        try t.dock(bar);
+        try t.panel.ackCommit(1, 640, bar);
+        t.a = try t.w.peer();
+        _ = try t.a.window(1, 200, 100, red);
+        t.b = try t.w.peer();
+        _ = try t.b.window(1, 200, 100, red);
+        try t.a.send(1, .{ .set_title = .{ .title = "A" } });
+        try t.b.send(1, .{ .set_title = .{ .title = "B" } });
+        try t.click(t.b);
+        for (0..8) |_| try t.w.step();
+    }
+
+    fn dock(t: *Desk, height: u32) !void {
+        try t.panel.send(1, .{ .panel_dock = .{ .reserve = bar, .height = height } });
+    }
+
+    fn click(t: *Desk, c: *Peer) !void {
+        const win = c.win(1);
+        try t.w.click(win.x + 5, win.y + 5);
+    }
+
+    /// The number the panel was told for the window with this title.
+    fn number(t: *Desk, title: []const u8) !u32 {
+        var i = t.panel.log.items.len;
+        while (i > 0) {
+            i -= 1;
+            const e = t.panel.log.items[i];
+            if (e.op != .panel_window) continue;
+            const d = try zwp.decodeEvent(e.bytes, 0, &t.panel.scratch);
+            if (std.mem.eql(u8, d.body.panel_window.title, title)) return d.body.panel_window.window;
+        }
+        return error.NotTold;
+    }
+
+    /// The panel's own click: its serial, as it reached the panel.
+    fn clickBar(t: *Desk) !u32 {
+        try t.w.click(320, 480 - bar / 2);
+        return (try t.panel.last(.pointer_button)).serial;
+    }
+};
+
+test "panel: anybody else who asks for its place or names another's window is refused" {
+    for ([_]bool{ true, false }) |docks| {
+        var t: Desk = undefined;
+        try t.init();
+        defer t.w.deinit();
+        // With a click of its own, just now, and a number that is right.
+        const serial = (try t.b.last(.pointer_button)).serial;
+        if (docks) try t.b.send(1, .{ .panel_dock = .{ .reserve = bar, .height = 0 } }) else try t.b.send(0, .{ .panel_activate = .{ .window = try t.number("A"), .serial = serial } });
+        try expectEqual(.not_panel, try t.b.refusal());
+        try expect(!t.panel.closed and !t.a.closed);
+        try expectEqual(@as(usize, 0), t.a.count(.panel_window) + t.a.count(.panel_window_gone) + t.b.count(.panel_window) + t.b.count(.panel_window_gone));
+    }
+}
+
+test "panel: where there is none, nobody can make themselves it" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    const c = try w.peer();
+    try c.send(0, .{ .window_create = .{ .new_id = 1 } });
+    try c.send(1, .{ .panel_dock = .{ .reserve = bar, .height = 0 } });
+    try expectEqual(.not_panel, try c.refusal());
+    try expect(w.comp.dock == null);
+}
+
+test "panel: one at a time, none in a kiosk, and one window" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    try testing.expectError(error.NoPanelHere, t.w.panelPeer());
+    try t.panel.send(0, .{ .window_create = .{ .new_id = 2 } });
+    try t.panel.send(2, .{ .panel_dock = .{ .reserve = bar, .height = 0 } });
+    try expectEqual(.not_panel, try t.panel.refusal());
+    // The screen is whole again, and another may take the place.
+    try expect(t.w.comp.dock == null and t.w.comp.panel == null);
+    try t.w.step();
+    try t.w.expectWhole();
+    const again = try t.w.panelPeer();
+    try again.hello();
+    try t.w.step();
+    try expectEqual(@as(usize, 2), again.count(.panel_window));
+
+    var k: World = undefined;
+    try k.init(.{ .kiosk = true });
+    defer k.deinit();
+    try testing.expectError(error.NoPanelHere, k.panelPeer());
+}
+
+test "panel: along the bottom, as wide as the output, over the others, with no frame" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    const c = try t.panel.last(.configure);
+    try expect(c.width == 640 and c.height == bar);
+    const win = t.panel.win(1);
+    try expect(win.x == 0 and win.y == 480 - bar);
+    // Raising another does not cover it, nor does a window dragged down.
+    const a = t.a.win(1);
+    try t.w.point(a.x + 20, a.y - 10);
+    try t.w.key(btn_left, true);
+    try t.w.point(320, 479);
+    try t.w.key(btn_left, false);
+    try t.w.step();
+    try expectEqual(win, t.w.comp.stack.items[t.w.comp.stack.items.len - 1]);
+    // Its title bar is still there to be grabbed.
+    try expect(a.y <= 480 - bar);
+    try t.w.expectWhole();
+    // Nothing around the panel to resize it by, and no close button on it.
+    t.panel.clear();
+    for ([_]i32{ 480 - bar - 2, 480 - bar }) |y| {
+        try t.w.point(600, y);
+        try t.w.key(btn_left, true);
+        try t.w.point(600, 300);
+        try t.w.key(btn_left, false);
+    }
+    try expect(win.y == 480 - bar and win.want == null);
+    try expectEqual(@as(usize, 0), t.panel.count(.configure) + t.panel.count(.close));
+    // A smaller output takes it along.
+    try t.w.mem.scanout.resize(400, 300);
+    t.w.comp.outputResized();
+    try t.w.settle();
+    const less = try t.panel.last(.configure);
+    try expect(less.width == 400 and less.height == bar);
+    try t.panel.ackCommit(1, 400, bar);
+    try expect(win.y == 300 - bar);
+    try t.w.step();
+    try t.w.expectWhole();
+}
+
+test "panel: a click on it leaves the keyboard where it is, and brings forward what it names" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    const a = try t.number("A");
+    try expectEqual(t.b.win(1), t.w.comp.focused.?);
+    const serial = try t.clickBar();
+    try expectEqual(t.b.win(1), t.w.comp.focused.?);
+    try t.panel.send(0, .{ .panel_activate = .{ .window = a, .serial = serial } });
+    try expectEqual(t.a.win(1), t.w.comp.focused.?);
+    try expectEqual(t.a.win(1), t.w.comp.stack.items[1]);
+    // Without a click behind it, with an old one, or for a number that is nobody's: nothing.
+    const b = try t.number("B");
+    for ([_][2]u32{ .{ b, 0 }, .{ b, serial +% 1000 }, .{ 9999, serial }, .{ 0, serial } }) |m| {
+        try t.panel.send(0, .{ .panel_activate = .{ .window = m[0], .serial = m[1] } });
+        try expectEqual(t.a.win(1), t.w.comp.focused.?);
+    }
+    t.w.now += 6 * std.time.ns_per_s;
+    try t.panel.send(0, .{ .panel_activate = .{ .window = b, .serial = serial } });
+    try expectEqual(t.a.win(1), t.w.comp.focused.?);
+    try expect(!t.panel.closed);
+}
+
+test "panel: with a menu open it has the keyboard, and gives it back" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    try t.dock(0);
+    const c = try t.panel.last(.configure);
+    try expect(c.width == 640 and c.height == 480);
+    try t.panel.ackCommit(1, 640, 480);
+    try expectEqual(t.panel.win(1), t.w.comp.focused.?);
+    // Clicks and keys are the panel's, wherever the pointer is.
+    t.w.clearLogs();
+    try t.click(t.a);
+    try t.w.tap(30);
+    try expectEqual(@as(usize, 2), t.panel.count(.pointer_button));
+    try expectEqual(@as(usize, 2), t.panel.count(.key));
+    try expectEqual(@as(usize, 0), t.a.count(.pointer_button) + t.a.count(.key) + t.b.count(.key));
+    // A window that appears meanwhile takes nothing, and is not over it.
+    const n = try t.w.peer();
+    _ = try n.window(1, 50, 50, red);
+    try expectEqual(t.panel.win(1), t.w.comp.focused.?);
+    try expectEqual(t.panel.win(1), t.w.comp.stack.items[t.w.comp.stack.items.len - 1]);
+    try t.dock(bar);
+    try t.panel.ackCommit(1, 640, bar);
+    // Under the one that had it: so that one gets it back.
+    try expectEqual(n.win(1), t.w.comp.focused.?);
+    try t.w.step();
+    try t.w.expectWhole();
+}
+
+test "panel: it hears of windows, titles and the keyboard's place, and nobody else does" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    try expect((try t.number("A")) != (try t.number("B")));
+    // The panel's own window is not on its list.
+    try expectEqual(@as(usize, 2), t.w.comp.listed);
+    try expect((try t.panel.last(.panel_window)).flags.focused);
+    t.w.clearLogs();
+    try t.click(t.a);
+    for (0..8) |_| try t.w.step();
+    // Both changed: one has it, one lost it.
+    try expectEqual(@as(usize, 2), t.panel.count(.panel_window));
+    // Opening a menu is no change of the keyboard's place.
+    t.w.clearLogs();
+    try t.dock(0);
+    try t.panel.ackCommit(1, 640, 480);
+    for (0..8) |_| try t.w.step();
+    try expectEqual(@as(usize, 0), t.panel.count(.panel_window));
+    const b = t.b.win(1).number;
+    try t.b.send(1, .window_destroy);
+    for (0..8) |_| try t.w.step();
+    try expectEqual(b, (try t.panel.last(.panel_window_gone)).window);
+    try expectEqual(@as(usize, 1), t.panel.count(.panel_window_gone));
+    // Hidden and shown again is gone and new.
+    t.w.clearLogs();
+    try t.a.send(1, .{ .attach = .{ .buffer = 0 } });
+    try t.a.send(1, .commit);
+    for (0..8) |_| try t.w.step();
+    try expectEqual(@as(usize, 1), t.panel.count(.panel_window_gone));
+    try expectEqual(@as(?u64, null), t.w.comp.deadline());
+}
+
+test "panel: a program that does nothing but change its title is told of a few times a second" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    t.w.clearLogs();
+    var buf: [16]u8 = undefined;
+    const from = t.w.now;
+    for (0..200) |i| {
+        for (0..10) |j| try t.a.send(1, .{ .set_title = .{ .title = try std.fmt.bufPrint(&buf, "{d}.{d}", .{ i, j }) } });
+        try t.w.step();
+    }
+    const most = (t.w.now - from) / (50 * world.ms) + 1;
+    const told = t.panel.count(.panel_window);
+    try expect(told > 10 and told <= most);
+    for (0..8) |_| try t.w.step();
+    try testing.expectEqualStrings("199.9", (try t.panel.last(.panel_window)).title);
+}
+
+test "panel: hundreds of windows that come and go do not drown one that is slow to read" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    var stuck = Stuck{ .inner = t.panel.client.?.conn };
+    t.panel.client.?.conn = stuck.transport();
+    const many = try t.w.peer();
+    for (0..40) |round| {
+        for (1..31) |i| {
+            const id: u32 = @intCast(round * 1000 + i);
+            _ = try many.window(id, 8, 8, red);
+        }
+        for (0..8) |_| try t.w.step();
+        for (1..31) |i| {
+            try many.send(@intCast(round * 1000 + i), .window_destroy);
+            try many.send(@intCast(round * 1000 + i + 100), .buffer_destroy);
+        }
+        try expect(t.panel.client.?.out.items.len <= 40);
+    }
+    stuck.open = true;
+    for (0..200) |_| {
+        t.w.comp.clientWritable(t.panel.client.?);
+        try t.w.step();
+    }
+    try expect(!t.panel.closed);
+    try expectEqual(@as(usize, 2), t.w.comp.listed);
+    try expectEqual(@as(usize, 0), t.w.comp.gone.items.len);
+}
+
+test "panel: one that speaks an older version is told nothing" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    const old = try w.panelPeer();
+    try old.send(0, .{ .hello = .{ .protocol_version = 2, .client_name = "old" } });
+    const a = try w.peer();
+    _ = try a.window(1, 50, 50, red);
+    for (0..8) |_| try w.step();
+    try expectEqual(@as(usize, 0), old.count(.panel_window));
+    try expectEqual(@as(?u64, null), w.comp.deadline());
 }
 
 // ---- the login screen's mode ---------------------------------------------------------------

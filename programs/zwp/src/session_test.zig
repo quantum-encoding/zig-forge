@@ -118,6 +118,43 @@ test "versions: close and ack_close name the client's own window in version 2" {
     try testing.expectError(error.WrongObjectKind, t.send(0, .{ .ack_close = .{ .serial = 7 } }));
 }
 
+test "versions: a version 2 connection has no panel messages" {
+    var t = try Server.init(.{});
+    defer t.deinit();
+    _ = try t.send(0, .{ .hello = .{ .protocol_version = 2, .client_name = "old" } });
+    _ = try t.send(0, .{ .window_create = .{ .new_id = 1 } });
+    try testing.expectError(error.UnknownOpcode, t.send(1, .{ .panel_dock = .{ .reserve = 30, .height = 30 } }));
+    try testing.expectError(error.UnknownOpcode, t.send(0, .{ .panel_activate = .{ .window = 1, .serial = 1 } }));
+
+    var c = try Client.init();
+    defer c.deinit();
+    _ = try c.get(0, .{ .welcome = .{ .version = 2, .scale = 1, .keymap_name = "us" } });
+    try testing.expectError(error.UnknownOpcode, c.get(0, .{ .panel_window = .{ .window = 1, .flags = .{}, .title = "x" } }));
+    try testing.expectError(error.UnknownOpcode, c.get(0, .{ .panel_window_gone = .{ .window = 1 } }));
+}
+
+test "panel: a dock names a window, the rest the connection, and the sizes are checked" {
+    var t = try Server.init(.{});
+    defer t.deinit();
+    try t.hello();
+    _ = try t.send(0, .{ .window_create = .{ .new_id = 1 } });
+    _ = try t.send(1, .{ .panel_dock = .{ .reserve = 30, .height = 0 } });
+    // The number of another client's window: no object of this one.
+    _ = try t.send(0, .{ .panel_activate = .{ .window = 77, .serial = 1 } });
+    try testing.expectError(error.WrongObjectKind, t.send(0, .{ .panel_dock = .{ .reserve = 30, .height = 30 } }));
+    try testing.expectError(error.WrongObjectKind, t.send(1, .{ .panel_activate = .{ .window = 1, .serial = 1 } }));
+    try testing.expectError(error.ZeroSize, t.send(1, .{ .panel_dock = .{ .reserve = 0, .height = 30 } }));
+    try testing.expectError(error.RectOverflow, t.send(1, .{ .panel_dock = .{ .reserve = 30, .height = 29 } }));
+    try testing.expectError(error.SizeTooLarge, t.send(1, .{ .panel_dock = .{ .reserve = p.max_dimension + 1, .height = 0 } }));
+    try testing.expectError(error.SizeTooLarge, t.send(1, .{ .panel_dock = .{ .reserve = 1, .height = p.max_dimension + 1 } }));
+
+    var c = try Client.init();
+    defer c.deinit();
+    _ = try c.get(0, .{ .welcome = .{ .version = 3, .scale = 1, .keymap_name = "us" } });
+    const got = try c.get(0, .{ .panel_window = .{ .window = 9, .flags = .{ .focused = true }, .title = "a\x07b" } });
+    try testing.expectEqualStrings("ab", got.body.panel_window.title);
+}
+
 test "ownership: object arguments of attach and set_cursor" {
     var t = try Server.init(.{});
     defer t.deinit();

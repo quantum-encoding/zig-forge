@@ -55,10 +55,12 @@ for k in KINDS:
     for c in calls: seen[c] = seen.get(c, 0) + 1
     for c, m in seen.items():
         if c in ("execve", "exit_group", "brk", "mmap", "munmap", "rt_sigaction", "rt_sigprocmask", "arch_prctl", "getrandom", "mremap"): continue
-        for e in ("EIO", "ENOSPC", "EPERM", "EINVAL", "EOPNOTSUPP"):
+        for e in ("EIO", "ENOSPC", "EPERM", "EINVAL", "EOPNOTSUPP") + (("ENOSYS",) if "xattr" in c else ()):
             for i in sorted({1, 2, 3, m // 2, m - 1, m} & set(range(1, m + 1))):
                 make(T, k, "user.zcu"); r = run(k, T, ["strace", "-f", "-o", "/dev/null", "-e", f"inject={c}:error={e}:when={i}"])
                 after(f"{k} {c} {i} {e}", k, T, r)
+                # The original may only go without a word when the new file has its attribute.
+                if r.returncode == 0 and not r.stderr and whole(k, T): ok(f"{k} {c} {i} {e}: attribute", "user.zcu" in os.listxattr(T + "/" + KINDS[k][2]))
                 if c == "fsync" and e in ("EIO", "ENOSPC"): ok(f"{k} {c} {i} {e}: says so", r.returncode != 0 and r.stderr)
     # Killed at any call, without a chance to clean up.
     for c, m in seen.items():

@@ -569,6 +569,11 @@ pub const Menu = struct {
         return ui.lineHeight(.ui, ui.theme.font_size) + 10;
     }
 
+    /// Show the menu with its lower left corner at (`x`, `bottom`), kept inside the window.
+    pub fn openAbove(self: *Menu, ui: *Ui, x: i32, bottom: i32) void {
+        self.open(ui, x, bottom - @as(i32, @intCast(self.items.len * rowHeight(ui) + 8)));
+    }
+
     /// Show the menu with its corner at (`x`, `y`), kept inside the window.
     pub fn open(self: *Menu, ui: *Ui, x: i32, y: i32) void {
         const t = ui.theme;

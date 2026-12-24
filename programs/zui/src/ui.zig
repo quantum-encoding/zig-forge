@@ -34,6 +34,9 @@ pub const Ui = struct {
     /// Focus before each overlay opened, restored when it closes.
     saved_focus: [max_overlays]?Widget = undefined,
     n_overlays: usize = 0,
+    /// Under the widgets, in place of the theme's ground: 0 for a window that is seen through
+    /// where nothing is painted.
+    background: ?zr.Pixel = null,
     width: u32 = 0,
     height: u32 = 0,
     dirty: zr.Region = .{},
@@ -307,7 +310,7 @@ pub const Ui = struct {
 
     fn paintRect(self: *Ui, s: Surface, r: Rect) void {
         var p = Painter{ .canvas = zr.Canvas.init(s).clipped(r), .ui = self };
-        p.canvas.fillSrc(r, self.theme.ground);
+        p.canvas.fillSrc(r, self.background orelse self.theme.ground);
         paintTree(self.root, &p);
         for (self.overlays[0..self.n_overlays]) |o| paintTree(o, &p);
     }

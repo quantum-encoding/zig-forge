@@ -44,6 +44,13 @@ pub const Options = struct {
     on_key: ?*const fn (*anyopaque, zui.event.Key) bool = null,
     /// The user asked for the window to close. Without this, `App.closing` is set.
     on_close: ?*const fn (*anyopaque) void = null,
+    /// The window is the panel's: along the bottom edge, `height` logical pixels high, which
+    /// other windows are kept off. Only on the panel's connection; `width` and the rest of the
+    /// sizes are not used.
+    panel: bool = false,
+    /// A window of another program is new or changed, or (null) is gone. The title is the
+    /// callee's to copy.
+    on_window: ?*const fn (*anyopaque, window: u32, p.PanelFlags, title: ?[]const u8) void = null,
     ctx: *anyopaque = undefined,
 };
 
@@ -78,6 +85,10 @@ pub const App = struct {
     /// Frames zcomp has shown.
     shown: u64 = 0,
     refused: ?u32 = null,
+    /// Of the last key or button: what asks for something names it.
+    input_serial: u32 = 0,
+    /// The panel has the whole output, not only its own height.
+    expanded: bool = false,
     /// The program should end: the user closed the window and nobody objected.
     closing: bool = false,
 
@@ -109,6 +120,24 @@ pub const App = struct {
         zwp.transport.sendRequest(a.conn, &buf, object, a.serial, req, fds) catch |e| return if (e == error.Closed) error.Disconnected else e;
     }
 
+    fn dock(a: *App) Error!void {
+        const reserve = a.opts.height * a.scale;
+        try a.request(window_id, .{ .panel_dock = .{ .reserve = reserve, .height = if (a.expanded) 0 else reserve } }, &.{});
+    }
+
+    /// Give the panel's window the whole output, to show a menu in, or its own height again.
+    /// What the ui does not paint shows the windows below.
+    pub fn expand(a: *App, on: bool) Error!void {
+        if (a.expanded == on) return;
+        a.expanded = on;
+        try a.dock();
+    }
+
+    /// Bring forward a window `on_window` told of.
+    pub fn activate(a: *App, window: u32) Error!void {
+        try a.request(0, .{ .panel_activate = .{ .window = window, .serial = a.input_serial } }, &.{});
+    }
+
     /// Handle every message waiting, then draw if there is something to draw and zcomp is
     /// ready for it. Call when the connection is readable, and after changing the ui.
     pub fn turn(a: *App) Error!void {
@@ -138,6 +167,10 @@ pub const App = struct {
                 ui.theme.scale = ui.scale;
                 try a.request(0, .{ .window_create = .{ .new_id = window_id } }, &.{});
                 try a.request(window_id, .{ .set_title = .{ .title = a.opts.title } }, &.{});
+                if (a.opts.panel) {
+                    ui.background = 0;
+                    return a.dock();
+                }
                 try a.request(window_id, .{ .set_min_size = .{ .width = a.opts.min_width * a.scale, .height = a.opts.min_height * a.scale } }, &.{});
             },
             // Acknowledged when drawn: only the newest matters.
@@ -151,6 +184,7 @@ pub const App = struct {
             },
             .focus_in, .focus_out => if (a.opts.on_focus) |f| f(a.opts.ctx, ev == .focus_in),
             .key => |m| if (m.state != .released) {
+                a.input_serial = m.serial;
                 const k: zui.event.Key = .{
                     .sym = m.keysym,
                     .mods = .{ .shift = m.modifiers.shift, .ctrl = m.modifiers.ctrl, .alt = m.modifiers.alt, .super = m.modifiers.super },
@@ -162,7 +196,12 @@ pub const App = struct {
             .pointer_enter => |m| a.motion(m.x, m.y),
             .pointer_motion => |m| a.motion(m.x, m.y),
             .pointer_leave => ui.dispatch(.leave),
-            .pointer_button => |m| ui.dispatch(.{ .button = .{ .x = a.px, .y = a.py, .button = @truncate(m.button), .pressed = m.state == .pressed } }),
+            .pointer_button => |m| {
+                a.input_serial = m.serial;
+                ui.dispatch(.{ .button = .{ .x = a.px, .y = a.py, .button = @truncate(m.button), .pressed = m.state == .pressed } });
+            },
+            .panel_window => |m| if (a.opts.on_window) |f| f(a.opts.ctx, m.window, m.flags, m.title),
+            .panel_window_gone => |m| if (a.opts.on_window) |f| f(a.opts.ctx, m.window, .{}, null),
             .pointer_axis => |m| if (m.axis == .vertical) {
                 // zcomp sends 15 logical pixels a wheel click; zui scrolls in clicks.
                 const px = @as(f32, @floatFromInt(m.value)) / 256;
@@ -234,7 +273,7 @@ pub const App = struct {
             b.* = .{ .id = a.next_id, .bytes = m.bytes, .surface = try zr.Surface.fromSlice(px, w, h, w) };
             a.next_id += 1;
             b.stale.add(b.surface.bounds());
-            const req: p.Request = .{ .buffer_create = .{ .new_id = b.id, .format = .xrgb8888, .offset = 0, .width = w, .height = h, .stride = w * 4 } };
+            const req: p.Request = .{ .buffer_create = .{ .new_id = b.id, .format = if (a.opts.panel) .argb8888 else .xrgb8888, .offset = 0, .width = w, .height = h, .stride = w * 4 } };
             try a.request(0, req, &.{m.fd});
         }
         if (a.shadow) |*s| s.deinit(a.allocator);

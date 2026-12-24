@@ -262,6 +262,10 @@ pub const Program = struct {
     quit: *const bool,
     exited: bool = false,
     gone: bool = false,
+    /// What the program does after each `App.turn`; true: there is more to do.
+    after: ?After = null,
+
+    pub const After = struct { ctx: *anyopaque, f: *const fn (*anyopaque, *zcomp_client.App) zcomp_client.Error!bool };
 
     /// Sending a descriptor gives the receiver one of its own, as SCM_RIGHTS does.
     fn transport(g: *Program) zwp.Transport {
@@ -338,6 +342,17 @@ pub const World = struct {
         return c;
     }
 
+    /// A connection that is the panel's and has said nothing.
+    pub fn panelPeer(w: *World) !*Peer {
+        const c = try alloc.create(Peer);
+        c.* = .{ .world = w, .pair = undefined };
+        errdefer alloc.destroy(c);
+        c.pair.init(alloc);
+        c.client = try w.comp.addPanel(c.pair.transport(1), w.peers.items.len, w.now);
+        try w.peers.append(alloc, c);
+        return c;
+    }
+
     pub fn peer(w: *World) !*Peer {
         const c = try w.connect();
         try c.hello();
@@ -346,11 +361,17 @@ pub const World = struct {
 
     /// Start a program with a window; it runs until it has nothing to do.
     pub fn launch(w: *World, ui: *@import("zui").Ui, opts: zcomp_client.Options, quit: *const bool) !*Program {
+        return w.launchWith(ui, opts, quit, null);
+    }
+
+    pub fn launchWith(w: *World, ui: *@import("zui").Ui, opts: zcomp_client.Options, quit: *const bool, after: ?Program.After) !*Program {
         const g = try alloc.create(Program);
         g.* = .{ .plat = &w.plat, .pair = undefined, .app = undefined, .client = undefined, .quit = quit };
         g.pair.init(alloc);
         g.app = try zcomp_client.App.init(alloc, g.transport(), Program.shm(&w.plat), ui, opts);
-        g.client = try w.comp.addClient(g.pair.transport(1), 1000 + w.programs.items.len, uid, w.now);
+        const cookie = 1000 + w.programs.items.len;
+        g.client = if (opts.panel) try w.comp.addPanel(g.pair.transport(1), cookie, w.now) else try w.comp.addClient(g.pair.transport(1), cookie, uid, w.now);
+        g.after = after;
         try w.programs.append(alloc, g);
         try w.run();
         return g;
@@ -364,7 +385,10 @@ pub const World = struct {
             var messages: usize = 0;
             for (w.programs.items) |g| {
                 if (g.gone) continue;
-                if (!g.exited) try g.app.turn();
+                if (!g.exited) {
+                    try g.app.turn();
+                    if (g.after) |a| messages += @intFromBool(try a.f(a.ctx, &g.app));
+                }
                 if (!g.exited and g.quit.*) {
                     g.exited = true;
                     g.pair.close(0);

@@ -3,7 +3,8 @@
 //! ANCHOR: these tests are anchored two ways, both external to zenv's own code:
 //!
 //!   1. Differential against the REAL GNU `env` binary — GNU coreutils 9.10,
-//!      installed by Homebrew at /opt/homebrew/bin/genv. Each `expectSame*`
+//!      at /usr/bin/env on Linux, or installed by Homebrew at
+//!      /opt/homebrew/bin/genv. Each `expectSame*`
 //!      test runs zenv AND genv with identical argv + environment and compares
 //!      their stdout / exit status. If genv is not installed the differential
 //!      tests skip (they never silently pass).
@@ -23,8 +24,9 @@ const build_options = @import("build_options");
 
 /// Absolute path to the freshly built zenv binary (threaded in by build.zig).
 const ZENV = build_options.zenv_exe;
-/// Absolute path to the real GNU env binary (Homebrew coreutils).
-const GENV = "/opt/homebrew/bin/genv";
+/// Absolute path to the real GNU env binary.
+const on_linux = @import("builtin").os.tag == .linux;
+const GENV = if (on_linux) "/usr/bin/env" else "/opt/homebrew/bin/genv";
 
 // libc primitives — the current Zig std has moved process spawning behind the
 // Io interface and dropped fork/execve/waitpid from std.posix, so we drive the
@@ -44,10 +46,10 @@ extern "c" fn realpath(path: [*:0]const u8, resolved: [*:0]u8) ?[*:0]u8;
 extern "c" fn access(path: [*:0]const u8, mode: c_int) c_int;
 extern "c" fn _exit(code: c_int) noreturn;
 
-// macOS/BSD open(2) flag values (fcntl.h).
+// open(2) flag values (fcntl.h), which differ between Linux and macOS.
 const O_WRONLY: c_int = 0x0001;
-const O_CREAT: c_int = 0x0200;
-const O_TRUNC: c_int = 0x0400;
+const O_CREAT: c_int = if (on_linux) 0o100 else 0x0200;
+const O_TRUNC: c_int = if (on_linux) 0o1000 else 0x0400;
 
 const RunResult = struct {
     stdout: []u8,

@@ -1,0 +1,294 @@
+//! The bar along the bottom of a session's screen: a menu to start programs and log out, a
+//! button for each open window, and the clock. It shows and asks; the program that runs it
+//! starts what was chosen and ends the session.
+//!
+//! Its window is only as high as the bar, but for a menu or a question it takes the whole
+//! output, see-through where nothing is drawn, so that a click anywhere else closes it. After
+//! each `App.turn` call `step`.
+
+const std = @import("std");
+const zui = @import("zui");
+const zr = @import("zraster");
+const client = @import("zcomp_client");
+const p = @import("zwp").protocol;
+const w = zui.widgets;
+const Widget = zui.Widget;
+const Rect = zr.Rect;
+const sym = zui.event.sym;
+
+/// Logical pixels.
+pub const height = 36;
+pub const max_programs = 12;
+
+pub const Panel = struct {
+    ui: zui.Ui = undefined,
+    menu_button: w.Button = .{ .label = "Menu" },
+    tasks: Tasks,
+    clock: w.Label = .{ .text = "" },
+    bar: Bar = .{},
+    space: w.Label = .{ .text = "" },
+    root: w.Box = .{ .spacing = 0 },
+    bar_kids: [3]Widget = undefined,
+    kids: [2]Widget = undefined,
+    menu: w.Menu = .{ .items = &.{} },
+    items: [max_programs + 1]w.MenuItem = undefined,
+    ask: w.Dialog = .{ .title = "Log out?", .message = "", .buttons = &.{ "Log out", "Cancel" }, .default = 1 },
+    ask_text: [64]u8 = undefined,
+    clock_text: [16]u8 = undefined,
+    /// To be opened as soon as the window has room for it.
+    want: enum { none, menu, ask } = .none,
+    choice: ?Choice = null,
+
+    pub const Choice = union(enum) {
+        /// By its place in `programs`.
+        start: usize,
+        log_out,
+    };
+
+    /// `self` stays where it is afterwards, and so do the names.
+    pub fn init(self: *Panel, allocator: std.mem.Allocator, programs: []const []const u8) !void {
+        std.debug.assert(programs.len <= max_programs);
+        self.* = .{ .tasks = .{ .allocator = allocator } };
+        for (programs, 0..) |name, i| self.items[i] = .{ .label = name };
+        self.items[programs.len] = .{ .label = "Log out" };
+        self.menu.items = self.items[0 .. programs.len + 1];
+        self.menu.on_activate = .{ .ctx = self, .f = chosen };
+        self.ask.on_result = .{ .ctx = self, .f = answered };
+        self.menu_button.on_click = .{ .ctx = self, .f = menuClicked };
+        self.bar_kids = .{ self.menu_button.widget(), self.tasks.widget(), self.clock.widget() };
+        self.bar.kids = &self.bar_kids;
+        self.kids = .{ self.space.widget(), self.bar.widget() };
+        self.root.kids = &self.kids;
+        self.root.constraints = &.{ .{ .flex = 1 }, .{ .fixed = height } };
+        try self.ui.init(allocator, try zui.Theme.zinc(allocator), self.root.widget());
+    }
+
+    pub fn deinit(self: *Panel) void {
+        self.tasks.list.deinit(self.tasks.allocator);
+        self.ui.deinit();
+    }
+
+    pub fn options(self: *Panel) client.Options {
+        return .{ .title = "Panel", .name = "panel", .width = 0, .height = height, .panel = true, .on_window = onWindow, .on_close = ignoreClose, .ctx = self };
+    }
+
+    /// The time to show, at most 16 bytes.
+    pub fn setClock(self: *Panel, text: []const u8) void {
+        if (std.mem.eql(u8, self.clock.text, text)) return;
+        const n = @min(text.len, self.clock_text.len);
+        @memcpy(self.clock_text[0..n], text[0..n]);
+        self.clock.setText(self.clock_text[0..n]);
+        // The bar gives the clock the room it needs.
+        self.bar.layout(&self.ui, self.bar.node.bounds);
+        self.bar.node.invalidate();
+    }
+
+    /// What the last events asked for. True: call `App.turn` again.
+    pub fn step(self: *Panel, app: *client.App) client.Error!bool {
+        if (self.tasks.clicked) |number| {
+            self.tasks.clicked = null;
+            try app.activate(number);
+        }
+        if (self.want == .none) {
+            if (!app.expanded or self.ui.n_overlays > 0) return false;
+            try app.expand(false);
+            return true;
+        }
+        try app.expand(true);
+        // Not yet: the window's new size comes with a later message.
+        if (self.ui.height <= height) return false;
+        const what = self.want;
+        self.want = .none;
+        if (what == .menu) {
+            self.menu.openAbove(&self.ui, 6, @intCast(self.ui.height - height - 6));
+        } else {
+            const n = self.tasks.list.items.len;
+            self.ask.message = if (n == 1) "One program is open and will be closed." else std.fmt.bufPrint(&self.ask_text, "{d} windows are open and will be closed.", .{n}) catch "Open programs will be closed.";
+            self.ask.open(&self.ui);
+        }
+        return true;
+    }
+
+    fn menuClicked(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
+        const self: *Panel = @ptrCast(@alignCast(ctx.?));
+        self.want = .menu;
+    }
+
+    fn chosen(ctx: ?*anyopaque, _: *zui.Ui, i: usize) void {
+        const self: *Panel = @ptrCast(@alignCast(ctx.?));
+        if (i + 1 < self.menu.items.len) {
+            self.choice = .{ .start = i };
+        } else if (self.tasks.list.items.len > 0) {
+            // What is open may have something in it that is not saved.
+            self.want = .ask;
+        } else self.choice = .log_out;
+    }
+
+    fn answered(ctx: ?*anyopaque, _: *zui.Ui, button: usize) void {
+        const self: *Panel = @ptrCast(@alignCast(ctx.?));
+        if (button == 0) self.choice = .log_out;
+    }
+
+    fn onWindow(ctx: *anyopaque, number: u32, flags: p.PanelFlags, title: ?[]const u8) void {
+        const self: *Panel = @ptrCast(@alignCast(ctx));
+        self.tasks.update(number, flags.focused, title);
+    }
+
+    fn ignoreClose(_: *anyopaque) void {}
+};
+
+/// The bar's ground, and its children: the first and the last as wide as they are, the middle
+/// one what is left.
+const Bar = struct {
+    node: zui.Node = .{},
+    kids: []const Widget = &.{},
+
+    fn widget(self: *Bar) Widget {
+        return zui.widget.make(Bar, self);
+    }
+    pub fn children(self: *Bar) []const Widget {
+        return self.kids;
+    }
+    pub fn layout(self: *Bar, ui: *zui.Ui, r: Rect) void {
+        self.node.bounds = r;
+        const in = Rect.fromEdges(@as(i64, r.x) + 6, @as(i64, r.y) + 5, r.right() - 6, r.bottom() - 4);
+        const first: i32 = @intCast(self.kids[0].measure(ui).w);
+        const last: i32 = @intCast(self.kids[2].measure(ui).w);
+        self.kids[0].layout(ui, Rect.init(in.x, in.y, first, in.h));
+        const end = @as(i32, @intCast(in.right())) - last - 6;
+        self.kids[2].layout(ui, Rect.init(end, in.y, last, in.h));
+        const from = in.x + first + 8;
+        self.kids[1].layout(ui, Rect.init(from, in.y, @max(0, end - 12 - from), in.h));
+    }
+    pub fn paint(self: *Bar, q: *zui.Painter) void {
+        const t = q.ui.theme;
+        const b = self.node.bounds;
+        q.fill(b, t.card);
+        q.fill(Rect.init(b.x, b.y, b.w, 1), zr.color.over(t.rule, t.card));
+    }
+};
+
+/// A button for each window, in the order they appeared, narrower the more there are.
+const Tasks = struct {
+    node: zui.Node = .{},
+    allocator: std.mem.Allocator,
+    list: std.ArrayList(Task) = .empty,
+    hover: ?usize = null,
+    pressed: ?usize = null,
+    clicked: ?u32 = null,
+
+    const Task = struct {
+        number: u32,
+        focused: bool,
+        text: [p.max_title_bytes]u8 = undefined,
+        len: usize = 0,
+    };
+    const widest = 180;
+    /// Narrower than this says nothing; windows past it have no button.
+    const narrowest = 40;
+    const gap = 4;
+
+    fn widget(self: *Tasks) Widget {
+        return zui.widget.make(Tasks, self);
+    }
+
+    fn update(self: *Tasks, number: u32, focused: bool, title: ?[]const u8) void {
+        self.node.invalidate();
+        const at = for (self.list.items, 0..) |t, i| {
+            if (t.number == number) break i;
+        } else null;
+        const text = title orelse {
+            if (at) |i| _ = self.list.orderedRemove(i);
+            // The buttons moved: a press that began on one is no click on another.
+            self.pressed = null;
+            return;
+        };
+        const t = if (at) |i| &self.list.items[i] else self.list.addOne(self.allocator) catch return;
+        t.* = .{ .number = number, .focused = focused, .len = @min(text.len, p.max_title_bytes) };
+        @memcpy(t.text[0..t.len], text[0..t.len]);
+    }
+
+    pub fn focusable(_: *Tasks) bool {
+        return true;
+    }
+
+    fn width(self: *const Tasks) i32 {
+        const n: i32 = @intCast(@max(1, self.list.items.len));
+        return std.math.clamp(@divTrunc(self.node.bounds.w + gap, n) - gap, narrowest, widest);
+    }
+
+    fn rect(self: *const Tasks, i: usize) ?Rect {
+        const wide = self.width();
+        const x = @as(i64, self.node.bounds.x) + @as(i64, @intCast(i)) * (wide + gap);
+        const r = Rect.fromEdges(x, self.node.bounds.y, x + wide, self.node.bounds.bottom());
+        return if (r.right() <= self.node.bounds.right()) r else null;
+    }
+
+    fn taskAt(self: *const Tasks, x: f32, y: f32) ?usize {
+        for (0..self.list.items.len) |i| {
+            const r = self.rect(i) orelse return null;
+            if (r.contains(@intFromFloat(@floor(x)), @intFromFloat(@floor(y)))) return i;
+        }
+        return null;
+    }
+
+    pub fn event(self: *Tasks, _: *zui.Ui, e: zui.Event) bool {
+        switch (e) {
+            .motion => |m| {
+                const now = self.taskAt(m.x, m.y);
+                if (now == self.hover) return true;
+                self.hover = now;
+                self.node.invalidate();
+            },
+            .button => |b| {
+                if (b.button != zui.event.button_left) return false;
+                const now = self.taskAt(b.x, b.y);
+                if (b.pressed) {
+                    self.pressed = now;
+                } else {
+                    if (now) |i| if (self.pressed == i) {
+                        self.clicked = self.list.items[i].number;
+                    };
+                    self.pressed = null;
+                }
+                self.node.invalidate();
+            },
+            else => return false,
+        }
+        return true;
+    }
+
+    pub fn paint(self: *Tasks, q: *zui.Painter) void {
+        const t = q.ui.theme;
+        const radius: f32 = @floatFromInt(t.radius);
+        for (self.list.items, 0..) |*task, i| {
+            const r = self.rect(i) orelse return;
+            var bg = if (task.focused) t.card2 else t.card;
+            if (self.pressed == i) bg = zr.color.over(zr.color.rgba(0x000000, 60), bg) else if (self.node.hovered and self.hover == i) bg = zr.color.over(zr.color.rgba(0xffffff, 18), bg);
+            q.rounded(r, radius, bg);
+            q.border(r, radius, 1, if (task.focused) t.accent else t.rule);
+            var cut: [p.max_title_bytes + 3]u8 = undefined;
+            const title = if (task.len == 0) "Untitled" else task.text[0..task.len];
+            const text = fit(q.ui, title, @floatFromInt(r.w - 2 * t.padding), &cut);
+            q.text(@floatFromInt(r.x + @as(i32, t.padding)), q.ui.baseline(.ui, t.font_size, r), text, .ui, t.font_size, if (task.focused) t.ink else t.ink2);
+        }
+    }
+};
+
+/// `text`, or as much of its beginning as fits in `room` logical pixels with an ellipsis.
+pub fn fit(ui: *const zui.Ui, text: []const u8, room: f32, buf: *[p.max_title_bytes + 3]u8) []const u8 {
+    const size = ui.theme.font_size;
+    if (ui.textWidth(.ui, size, text) <= room) return text;
+    const dots = "\u{2026}";
+    var n = text.len;
+    while (n > 0) {
+        n -= 1;
+        // Only between characters.
+        if (text[n] & 0xc0 == 0x80) continue;
+        @memcpy(buf[0..n], text[0..n]);
+        @memcpy(buf[n..][0..dots.len], dots);
+        const s = buf[0 .. n + dots.len];
+        if (ui.textWidth(.ui, size, s) <= room) return s;
+    }
+    return "";
+}
