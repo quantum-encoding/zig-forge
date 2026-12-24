@@ -1,6 +1,6 @@
-//! The bar along the bottom of a session's screen: a menu to start programs and log out, a
-//! button for each open window, and the clock. It shows and asks; the program that runs it
-//! starts what was chosen and ends the session.
+//! The bar along the bottom of a session's screen: a menu to start programs, log out,
+//! restart and shut down, a button for each open window, and the clock. It shows and asks; the
+//! program that runs it carries out what was chosen.
 //!
 //! Its window is only as high as the bar, but for a menu or a question it takes the whole
 //! output, see-through where nothing is drawn, so that a click anywhere else closes it. After
@@ -31,18 +31,29 @@ pub const Panel = struct {
     bar_kids: [3]Widget = undefined,
     kids: [2]Widget = undefined,
     menu: w.Menu = .{ .items = &.{} },
-    items: [max_programs + 1]w.MenuItem = undefined,
-    ask: w.Dialog = .{ .title = "Log out?", .message = "", .buttons = &.{ "Log out", "Cancel" }, .default = 1 },
-    ask_text: [64]u8 = undefined,
+    items: [max_programs + ways.len]w.MenuItem = undefined,
+    /// Cancel is the default, whatever is asked.
+    ask: w.Dialog = .{ .title = "", .message = "", .buttons = &.{}, .default = 1 },
+    ask_text: [128]u8 = undefined,
+    asked: End = .log_out,
     clock_text: [16]u8 = undefined,
     /// To be opened as soon as the window has room for it.
-    want: enum { none, menu, ask } = .none,
+    want: union(enum) { none, menu, ask: End } = .none,
     choice: ?Choice = null,
 
     pub const Choice = union(enum) {
         /// By its place in `programs`.
         start: usize,
-        log_out,
+        end: End,
+    };
+
+    pub const End = enum { log_out, restart, shut_down };
+
+    /// The ways out, at the menu's end.
+    const ways = [_]struct { label: []const u8, title: []const u8, buttons: []const []const u8 }{
+        .{ .label = "Log out", .title = "Log out?", .buttons = &.{ "Log out", "Cancel" } },
+        .{ .label = "Restart", .title = "Restart?", .buttons = &.{ "Restart", "Cancel" } },
+        .{ .label = "Shut down", .title = "Shut down?", .buttons = &.{ "Shut down", "Cancel" } },
     };
 
     /// `self` stays where it is afterwards, and so do the names.
@@ -50,8 +61,8 @@ pub const Panel = struct {
         std.debug.assert(programs.len <= max_programs);
         self.* = .{ .tasks = .{ .allocator = allocator } };
         for (programs, 0..) |name, i| self.items[i] = .{ .label = name };
-        self.items[programs.len] = .{ .label = "Log out" };
-        self.menu.items = self.items[0 .. programs.len + 1];
+        for (ways, programs.len..) |way, i| self.items[i] = .{ .label = way.label };
+        self.menu.items = self.items[0 .. programs.len + ways.len];
         self.menu.on_activate = .{ .ctx = self, .f = chosen };
         self.ask.on_result = .{ .ctx = self, .f = answered };
         self.menu_button.on_click = .{ .ctx = self, .f = menuClicked };
@@ -99,14 +110,32 @@ pub const Panel = struct {
         if (self.ui.height <= height) return false;
         const what = self.want;
         self.want = .none;
-        if (what == .menu) {
-            self.menu.openAbove(&self.ui, 6, @intCast(self.ui.height - height - 6));
-        } else {
-            const n = self.tasks.list.items.len;
-            self.ask.message = if (n == 1) "One program is open and will be closed." else std.fmt.bufPrint(&self.ask_text, "{d} windows are open and will be closed.", .{n}) catch "Open programs will be closed.";
-            self.ask.open(&self.ui);
+        switch (what) {
+            .none => unreachable,
+            .menu => self.menu.openAbove(&self.ui, 6, @intCast(self.ui.height - height - 6)),
+            .ask => |end| {
+                const way = &ways[@intFromEnum(end)];
+                self.asked = end;
+                self.ask.title = way.title;
+                self.ask.buttons = way.buttons;
+                self.ask.message = self.warning(end);
+                self.ask.open(&self.ui);
+            },
         }
         return true;
+    }
+
+    /// What the question for `end` says; it is good until the next.
+    pub fn warning(self: *Panel, end: End) []const u8 {
+        const n = self.tasks.list.items.len;
+        if (end == .log_out) return if (n == 1) "One program is open and will be closed." else std.fmt.bufPrint(&self.ask_text, "{d} windows are open and will be closed.", .{n}) catch "Open programs will be closed.";
+        // The machine may have others on it, who are not to be seen from here.
+        const all = "Everything running on this computer will be ended, for everyone who uses it.";
+        return switch (n) {
+            0 => all,
+            1 => all ++ " One program is open here.",
+            else => std.fmt.bufPrint(&self.ask_text, all ++ " {d} windows are open here.", .{n}) catch all,
+        };
     }
 
     fn menuClicked(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
@@ -116,17 +145,21 @@ pub const Panel = struct {
 
     fn chosen(ctx: ?*anyopaque, _: *zui.Ui, i: usize) void {
         const self: *Panel = @ptrCast(@alignCast(ctx.?));
-        if (i + 1 < self.menu.items.len) {
+        const programs = self.menu.items.len - ways.len;
+        if (i < programs) {
             self.choice = .{ .start = i };
-        } else if (self.tasks.list.items.len > 0) {
-            // What is open may have something in it that is not saved.
-            self.want = .ask;
-        } else self.choice = .log_out;
+            return;
+        }
+        const end: End = @enumFromInt(i - programs);
+        // Logging out with nothing open loses nothing. The other two are always asked.
+        if (end == .log_out and self.tasks.list.items.len == 0) {
+            self.choice = .{ .end = .log_out };
+        } else self.want = .{ .ask = end };
     }
 
     fn answered(ctx: ?*anyopaque, _: *zui.Ui, button: usize) void {
         const self: *Panel = @ptrCast(@alignCast(ctx.?));
-        if (button == 0) self.choice = .log_out;
+        if (button == 0) self.choice = .{ .end = self.asked };
     }
 
     fn onWindow(ctx: *anyopaque, number: u32, flags: p.PanelFlags, title: ?[]const u8) void {

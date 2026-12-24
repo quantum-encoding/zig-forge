@@ -7,10 +7,10 @@ red (at most three tests are named). Reproduce with:
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p1/zig <empty dir>
 ```
 
-Recorded 24 Dec 2026 with Zig 0.16.0: 102 mutations, 102 red. A mutant
+Recorded 24 Dec 2026 with Zig 0.16.0: 104 mutations, 104 red. A mutant
 that does not compile is reported as invalid, never as caught.
 
-Of the panel's 25, three survived their first run: `panel-anyone-docks` (nobody asked for the
+Of the panel's 27, three survived their first run: `panel-anyone-docks` (nobody asked for the
 place where there was no panel), `panel-framed` and `bar-half-character`.
 
 Of the first 77, two survived their first run, and each was closed by a stronger test: `repeat-leak` (the test
@@ -105,11 +105,11 @@ stays in the past now fails the test at once, as it would have the process spin.
 | `panel-second-window` | the panel docks a second window | panel: one at a time, none in a kiosk, and one window |
 | `panel-covered` | a raised window goes over the panel | bar: a click beside the menu closes it, and reaches no window; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: a click on it leaves the keyboard where it is, and brings forward what it names (+2) |
 | `panel-steals-focus` | a click on the panel takes the keyboard | panel: a click on it leaves the keyboard where it is, and brings forward what it names |
-| `panel-menu-no-keys` | an open menu has no keyboard | bar: logging out asks when something is open, and only then; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: with a menu open it has the keyboard, and gives it back |
+| `panel-menu-no-keys` | an open menu has no keyboard | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: with a menu open it has the keyboard, and gives it back |
 | `panel-keeps-keys` | the keyboard stays with the panel when its menu closes | bar: a click beside the menu closes it, and reaches no window; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: with a menu open it has the keyboard, and gives it back |
 | `panel-no-reserve` | windows go under the panel out of reach | panel: along the bottom, as wide as the output, over the others, with no frame |
 | `panel-framed` | a click at its edge resizes the panel | panel: along the bottom, as wide as the output, over the others, with no frame |
-| `panel-lists-itself` | the panel is told of its own window | bar: logging out asks when something is open, and only then; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: hundreds of windows that come and go do not drown one that is slow to read (+1) |
+| `panel-lists-itself` | the panel is told of its own window | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: hundreds of windows that come and go do not drown one that is slow to read (+1) |
 | `panel-unpaced` | every change of a title is told at once | panel: a program that does nothing but change its title is told of a few times a second |
 | `panel-drowned` | a panel that does not read is sent more and more | panel: hundreds of windows that come and go do not drown one that is slow to read |
 | `panel-old` | a panel of an older version is sent what it does not know | panel: one that speaks an older version is told nothing |
@@ -117,8 +117,10 @@ stays in the past now fails the test at once, as it would have the process spin.
 | `panel-gone-untold` | the panel is not told of windows that went | panel: it hears of windows, titles and the keyboard's place, and nobody else does |
 | `bar-moved-press` | a press follows the button that moves under it | bar: a press on one window's button never becomes a click on another's |
 | `bar-drag-click` | letting go on another button clicks it | bar: a press on one window's button never becomes a click on another's |
-| `bar-no-question` | logging out never asks | bar: logging out asks when something is open, and only then; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
-| `bar-default-out` | Enter logs out when asked | bar: logging out asks when something is open, and only then; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
-| `bar-stays-open` | the panel keeps the whole screen after its menu closes | bar: a click beside the menu closes it, and reaches no window; bar: logging out asks when something is open, and only then; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
+| `bar-no-question` | logging out never asks | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
+| `bar-default-out` | Enter logs out when asked | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
+| `bar-power-unasked` | shutting down with nothing open is not asked | bar: logging out asks when something is open; restarting and shutting down always do |
+| `bar-power-mixed` | the answer is taken for another question | bar: logging out asks when something is open; restarting and shutting down always do |
+| `bar-stays-open` | the panel keeps the whole screen after its menu closes | bar: a click beside the menu closes it, and reaches no window; bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
 | `bar-clock-room` | the clock's room is fixed | bar: the clock has the room it needs, and takes it from the windows |
 | `bar-half-character` | a title is cut inside a character | bar: a title too long for its button ends in an ellipsis, after a whole character |

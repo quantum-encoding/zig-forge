@@ -221,7 +221,8 @@ const Login = struct {
             if (l.in_session) if (l.panel.choice) |c| {
                 l.panel.choice = null;
                 switch (c) {
-                    .log_out => {
+                    .end => |way| {
+                        try testing.expectEqual(Panel.End.log_out, way);
                         l.end();
                         try l.toGreeter();
                     },
@@ -243,7 +244,7 @@ const Login = struct {
     }
 };
 
-const login_shots = 14;
+const login_shots = 15;
 
 const shots = 9;
 const scales = if (build_options.quick) [_]u16{1} else [_]u16{ 1, 2 };

@@ -115,8 +115,9 @@ test "bar: the clock has the room it needs, and takes it from the windows" {
     try expect(t.panel.tasks.node.bounds.w == 0);
 }
 
-/// On a compositor, with a program or without.
-fn leave(open: bool) !Panel.Choice {
+/// Choose a way out on a compositor, with a program or without; when it asks, first think better
+/// of it, twice.
+fn leave(end: Panel.End, open: bool) !Panel.Choice {
     var w: World = undefined;
     try w.init(.{ .w = 1280, .h = 800 });
     defer w.deinit();
@@ -130,27 +131,22 @@ fn leave(open: bool) !Panel.Choice {
         _ = try c.window(1, 100, 100, zr.color.rgb(0xff0000));
         for (0..8) |_| try w.run();
     }
-    // Up from the top wraps to the last: Log out. It is by keys, so the menu had the keyboard.
-    try w.click(30, 782);
-    try w.run();
-    try expect(g.app.expanded and panel.ui.n_overlays == 1);
-    try w.tap(103);
-    try w.tap(28);
-    try w.run();
-    if (open) {
-        try expect(panel.choice == null and panel.ui.isOpen(panel.ask.widget()));
-        // Escape is Cancel, and the bar is a bar again.
-        try w.tap(1);
-        try w.run();
-        try expect(panel.choice == null and !g.app.expanded and panel.ui.height == 36);
+    const asks = open or end != .log_out;
+    // Escape is Cancel, and so is Enter, for Cancel has the focus. Tab goes to the other.
+    for ([_][]const u16{ &.{1}, &.{28}, &.{ 15, 28 } }) |answer| {
+        // Up from the top wraps to the last. It is by keys, so the menu had the keyboard.
         try w.click(30, 782);
         try w.run();
-        try w.tap(103);
+        try expect(g.app.expanded and panel.ui.n_overlays == 1);
+        for (0..@as(usize, 3) - @intFromEnum(end)) |_| try w.tap(103);
         try w.tap(28);
         try w.run();
-        try w.tap(15); // Tab: from Cancel to Log out
-        try w.tap(28);
+        if (!asks) break;
+        try expect(panel.choice == null and panel.ui.isOpen(panel.ask.widget()));
+        for (answer) |key| try w.tap(key);
         try w.run();
+        try expect(!g.app.expanded and panel.ui.height == 36);
+        if (answer.len == 1) try expect(panel.choice == null);
     }
     return panel.choice orelse error.NothingChosen;
 }
@@ -160,9 +156,20 @@ fn step(ctx: *anyopaque, app: *client.App) client.Error!bool {
     return panel.step(app);
 }
 
-test "bar: logging out asks when something is open, and only then" {
-    try expectEqual(Panel.Choice.log_out, try leave(false));
-    try expectEqual(Panel.Choice.log_out, try leave(true));
+test "bar: logging out asks when something is open; restarting and shutting down always do" {
+    for ([_]Panel.End{ .log_out, .restart, .shut_down }) |end| for ([_]bool{ false, true }) |open| {
+        try expectEqual(Panel.Choice{ .end = end }, try leave(end, open));
+    };
+}
+
+test "bar: what a question says fits, however many windows there are" {
+    var t: Alone = undefined;
+    try t.init(1280);
+    defer t.panel.deinit();
+    for (1..1500) |n| t.tell(@intCast(n), "x");
+    for ([_]Panel.End{ .log_out, .restart, .shut_down }) |end| {
+        try expect(std.mem.indexOf(u8, t.panel.warning(end), "1499 windows are open") != null);
+    }
 }
 
 test "bar: a click beside the menu closes it, and reaches no window" {
