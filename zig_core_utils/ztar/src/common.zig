@@ -134,12 +134,8 @@ pub fn differs(code: u8) void {
     if (status == 0) status = code;
 }
 
-/// What has to be cleared away when the program gives up.
-pub var on_fatal: ?*const fn () void = null;
-
 pub fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
     core.warn(fmt, args);
-    if (on_fatal) |f| f();
     core.warn("Error is not recoverable: exiting now", .{});
     core.exit(2);
 }

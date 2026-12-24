@@ -677,7 +677,7 @@ fn beginNew() void {
         break;
     }
     temporary = change.temp;
-    c.on_fatal = &dropTemporary;
+    core.at_exit = &dropTemporary;
     const st = sys.fstat(change.new) catch |e| c.fatal("Cannot stat: {s}", .{core.errno.message(e)});
     temporary_id = .{ .dev = st.dev(), .ino = st.ino };
     out = archive.output(change.new);
@@ -722,7 +722,7 @@ fn commit() void {
     };
     temporary = null;
     change_done = true;
-    c.on_fatal = null;
+    core.at_exit = null;
     archive.self = sys.fstat(fd) catch null;
     sys.flushDir(core.fs.dirName(change.path)) catch |e| if (e != error.EACCES)
         c.failure(c.archive.?, "Changed, but the folder cannot be flushed", e);
@@ -745,6 +745,7 @@ pub fn append() void {
         // Nothing was newer.
         sys.unlinkAt(sys.cwd, change.temp) catch {};
         temporary = null;
+        core.at_exit = null;
         return;
     }
     goHome();

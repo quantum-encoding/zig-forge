@@ -199,7 +199,8 @@ fn enter(path: []const u8) ?At {
 fn goTo(path: []const u8, base: *usize) (sys.Error || error{Told})!sys.fd_t {
     var dir: sys.fd_t = sys.cwd;
     errdefer if (dir != sys.cwd) sys.close(dir);
-    if (path.len > 0 and path[0] == '/') dir = try sys.open("/", .{ .directory = true });
+    if (path.len > 0 and path[0] == '/') dir = sys.open("/", .{ .directory = true }) catch |e|
+        if (crowded(e)) try sys.open("/", .{ .directory = true }) else return e;
     var at: usize = 0;
     while (true) {
         while (at < path.len and path[at] == '/') at += 1;
@@ -209,7 +210,13 @@ fn goTo(path: []const u8, base: *usize) (sys.Error || error{Told})!sys.fd_t {
         const here: At = .{ .dir = dir, .name = path[base.*..at] };
         var st = sys.statAt(dir, here.name, .nofollow) catch |e| made: {
             if (e != error.ENOENT) return e;
-            sys.mkdirAt(dir, here.name, 0o777 & ~umask | 0o700) catch |m| if (m != error.EEXIST) return m;
+            while (true) {
+                sys.mkdirAt(dir, here.name, 0o777 & ~umask | 0o700) catch |m| {
+                    if (crowded(m)) continue;
+                    if (m != error.EEXIST) return m;
+                };
+                break;
+            }
             break :made try sys.statAt(dir, here.name, .nofollow);
         };
         if (!isDots(here.name)) {
@@ -229,6 +236,10 @@ fn goTo(path: []const u8, base: *usize) (sys.Error || error{Told})!sys.fd_t {
         }
         const how: sys.Open = .{ .directory = true, .nonblock = true, .nofollow = !st.isLink() };
         const next = sys.openAt(dir, here.name, how) catch |e| {
+            if (crowded(e)) {
+                at = base.*;
+                continue;
+            }
             if (e != error.EACCES) return e;
             if (st.isLink()) st = try sys.statAt(dir, here.name, .follow);
             if (!st.isDir()) return e;
@@ -332,12 +343,22 @@ fn onSignal(n: c_int) callconv(.c) void {
     sys.exit(128 +| s);
 }
 
+/// The program gives up: nobody else will know the temporary files.
+fn dropAll() void {
+    for (group[0..group_len]) |g| {
+        sys.unlinkAt(g.at.dir, g.temp) catch {};
+    }
+    if (temporary) |t| sys.unlinkAt(t.dir, t.name) catch {};
+    if (group_len > 0) core.warn("{d} files that were complete are not extracted; the existing ones stay", .{group_len});
+}
+
 /// A new name beside `at`.
 fn beside(at: At) At {
     if (!watching) inline for (.{ "HUP", "INT", "TERM" }) |s| {
         const n = comptime core.proc.sig(s);
         if (!sys.isIgnored(n)) sys.onSignal(n, .{ .call = onSignal }) catch {};
     };
+    if (!watching) core.at_exit = &dropAll;
     watching = true;
     var r: [8]u8 = undefined;
     sys.random(&r) catch |e| c.fatal("Cannot choose a temporary name: {s}", .{core.errno.message(e)});
@@ -383,6 +404,9 @@ fn rename(t: At, at: At, path: []const u8, comptime what: []const u8) bool {
 const Finished = struct { at: At, path: []const u8, temp: []const u8, fd: sys.fd_t, old: Id, folded: []const u8, dev: u64, ok: bool = true };
 var group: [64]Finished = undefined;
 var group_len: usize = 0;
+/// Fewer where the process may have few files open: names of owners, for one, are
+/// looked up in files.
+var group_max: usize = 0;
 var group_bytes: u64 = 0;
 /// Directories that have been left but still hold files of the group.
 var kept: [group.len]sys.fd_t = undefined;
@@ -395,6 +419,7 @@ fn joinGroup(m: *const Member, fd: sys.fd_t, at: At, path: []const u8) bool {
     const old = statOf(at) orelse return false;
     if (!old.isReg()) return false;
     const st = sys.fstat(fd) catch return false;
+    if (group_max == 0) group_max = @intCast(std.math.clamp((sys.openLimit() -| 16) / 2, 1, group.len));
     group[group_len] = .{
         .at = .{ .dir = at.dir, .name = core.dupe(at.name) },
         .path = core.dupe(path),
@@ -408,7 +433,19 @@ fn joinGroup(m: *const Member, fd: sys.fd_t, at: At, path: []const u8) bool {
     @as(*volatile usize, &group_len).* = group_len + 1;
     temporary = null;
     group_bytes += m.size;
-    if (group_len == group.len or group_bytes >= 32 * small) finishGroup();
+    if (group_len >= group_max or group_bytes >= 32 * small) finishGroup();
+    return true;
+}
+
+/// Whether something failed for lack of what the group holds, open files, disk space
+/// or file numbers, and is worth another try now that the group is finished.
+fn crowded(e: sys.Error) bool {
+    if (group_len == 0) return false;
+    switch (e) {
+        error.EMFILE, error.ENFILE, error.ENOSPC, error.EDQUOT => {},
+        else => return false,
+    }
+    finishGroup();
     return true;
 }
 
@@ -593,9 +630,13 @@ fn begin(m: *const Member, at: At, path: []const u8, comptime what: []const u8, 
     const choice = mayTake(m, at, path, what);
     if (choice == .leave) return null;
     if (choice == .go) {
-        if (make(context, at)) |_| return at else |e| if (e != error.EEXIST) {
-            failed(context, path, e);
-            return null;
+        while (true) {
+            if (make(context, at)) |_| return at else |e| {
+                if (e == error.EEXIST) break;
+                if (crowded(e)) continue;
+                failed(context, path, e);
+                return null;
+            }
         }
         // It came between the look and the attempt.
         if (mayTake(m, at, path, what) == .leave) return null;
@@ -603,7 +644,7 @@ fn begin(m: *const Member, at: At, path: []const u8, comptime what: []const u8, 
     while (true) {
         const t = beside(at);
         make(context, t) catch |e| {
-            if (e == error.EEXIST) continue;
+            if (e == error.EEXIST or crowded(e)) continue;
             failed(context, path, e);
             return null;
         };
