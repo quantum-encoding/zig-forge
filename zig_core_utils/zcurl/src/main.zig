@@ -469,6 +469,8 @@ fn attempt(client: *Client, t: *Transfer, headers: []const std.http.Header, body
         .max_stream_size = opt.max_size orelse std.math.maxInt(u64),
         .timeout_ns = opt.timeout_ns,
         .connect_timeout_ns = opt.connect_timeout_ns,
+        // Like curl, wait for a slow server for as long as --max-time allows.
+        .send_stall_ns = 0,
         .max_redirects = if (opt.follow) opt.max_redirects else 0,
     };
     const result = switch (body) {
@@ -491,6 +493,11 @@ fn attempt(client: *Client, t: *Transfer, headers: []const std.http.Header, body
         .sink, .dump => return null,
         .no => {},
     }
+    // http_sentinel does not follow a redirect that came before all data was sent.
+    if (opt.follow and client.last_outcome.body_cut and t.exit == 0) switch (t.status) {
+        301, 302, 303, 307, 308 => t.fail(55, "the server sent a redirect before it had all the data; it was not followed", .{}),
+        else => {},
+    };
     if (t.refused == .size or t.refused == .redirects) return null;
     if (t.refused == .status and !(opt.include or opt.head)) return null;
     if (t.sink.temp != null and t.exit != 0) return null;

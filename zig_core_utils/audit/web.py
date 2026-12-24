@@ -17,6 +17,7 @@
 /short, /cut         a body shorter than announced; chunks without the last one
 /gzip, /badgzip      compressed if the client asks; compressed and damaged
 /deflate, /br        compressed always; a coding no one asked for
+/early/N?URL         status N, with that Location, as soon as the headers are there
 /slow                a second between two lines
 /drop, /junk         no answer at all; one that is not HTTP
 """
@@ -51,6 +52,10 @@ class Web(socketserver.StreamRequestHandler):
         while (l := self.rfile.readline().decode("latin-1").rstrip("\r\n")):
             head.append((l.split(":", 1)[0].lower(), l.split(":", 1)[1].strip()))
         heads = dict(head)
+        if path.startswith("/early/"):
+            to = path.partition("?")[2]
+            self.answer(int(path[7:10]), b"too early\n", "Connection: close", *(["Location: " + to] if to else []))
+            return False
         body = self.rfile.read(int(heads.get("content-length", 0)))
         way, _, query = path.partition("?")
         part = way.split("/")[1:] + ["", ""]
@@ -119,6 +124,12 @@ class Web(socketserver.StreamRequestHandler):
 
 
 class Server(socketserver.ThreadingTCPServer):
+    # Lets an answer out before the connection is reset.
+    def get_request(self):
+        s, a = self.socket.accept()
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        return s, a
+
     daemon_threads = True
     allow_reuse_address = True
 
@@ -137,7 +148,7 @@ def secure(folder):
 
     class Secure:
         def get_request(self):
-            s, a = self.socket.accept()
+            s, a = super().get_request()
             return c.wrap_socket(s, server_side=True, do_handshake_on_connect=False), a
 
         def handle_error(self, request, client_address):

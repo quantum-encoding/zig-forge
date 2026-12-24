@@ -75,4 +75,9 @@ is "standard output by name" 0 "a page" $T -s -o /dev/stdout $U/a
 is "no answer to a connection" 28 "Connection timed out" $T -sS --connect-timeout 0.3 $L/
 is "a connection in time" 0 two $T -sS --connect-timeout 0.8 $U/slow
 is "bytes come at once" 28 one $T -sS -m 0.5 $U/slow
+head -c 30000000 /dev/zero > big
+for u in $U $S; do is "an early refusal" 0 "413" $T -sS --cacert $C -w "%{http_code}" -T big $u/early/413
+is "an early refusal with -f" 22 413 $T -sSf --cacert $C -T big $u/early/413
+is "an early redirect" 55 "not followed" $T -sSL --cacert $C -T big "$u/early/307?/a"; done
+echo keep > f; $T -sL -o f -T big "$U/early/307?/a"; is "the old file after an early redirect" 0 keep cat f
 kill $K; echo "$n checks, $bad bad"; [ $bad = 0 ]'

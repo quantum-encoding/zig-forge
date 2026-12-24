@@ -58,7 +58,8 @@ GAPS = {
               "a file is written under another name until it is complete, and never through a symbolic link (deliberate)",
               "an answer that is followed by another try is not written (deliberate)",
               "text after a ; in -F that is no attribute is an error; curl drops it (deliberate)", "-X does not keep POST through a 301, 302 or 303",
-              "{} and [] in a URL are an error without -g", "no progress meter", "a server that refuses a large upload before all of it has arrived can show as exit status 55 instead of its answer",
+              "{} and [] in a URL are an error without -g", "no progress meter", "a redirect that comes before all of a large upload was sent is an error, not followed",
+              "over https the answer of a server that refuses a large upload and closes at once can be lost",
               "-A '' sends an empty User-Agent; curl's sends none",
               "-w: nothing about addresses, connections or the time of single steps"],
     "zclip": ["text only", "Wayland needs a compositor with ext-data-control or wlr-data-control, which GNOME's lacks; X11 "
