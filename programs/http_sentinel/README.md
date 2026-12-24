@@ -15,6 +15,7 @@ Listed in the forge's "Promoted libraries" table for exactly this, with external
 | `HttpClient`: GET, POST, PUT, PATCH, DELETE, HEAD, buffered / `*StreamToWriter` / `postSseStream` / `postStreaming` / `postExtractHeader` / `getFull` / `getNoRedirect` / `downloadLargeFile` | `src/http_client.zig` | RFC 9112 §3, §6.2, §7.1 and RFC 9110 §5, §8.4, §9.3.2, §15 over a loopback server (`src/wire_test.zig`, `src/head_status_test.zig`); gzip bytes from the gzip tool, zlib bytes from CPython |
 | Redirects | `src/http_client.zig` | RFC 9110 §15.4; curl CVE-2018-1000007 / CVE-2022-27776 credential rules |
 | Persistent connections, deadlines, cancellation, `request`, `last_outcome` | `src/http_client.zig`, `src/runtime.zig` | RFC 9112 §6.3, §8, §9.2, §9.3 and RFC 9110 §9.2.2, §15.2 over a scripted keep-alive server (`src/connection_test.zig`) |
+| `requestStream`: the head first, then the body; bodies as sent; the checks on a response head | `src/http_client.zig` | RFC 9110 §9.3, §15.2, RFC 9112 §4, §7.4 and heads curl's own tests refuse, over the scripted server (`src/stream_test.zig`) |
 | Retry-After and HTTP-date | `src/http_date.zig` | RFC 9110 §5.6.7 and §10.2.3 examples; epoch values from BSD `date` |
 | Retry policy, backoff, circuit breaker, rate limit | `src/retry/retry.zig` (`retry`) | RFC 9110 §9.2.2, §15.5.9, §15.6.4, RFC 6585 §4, RFC 8470 §5.2; the AWS Architecture Blog backoff formulas; requests counted on the wire, delays checked in virtual time (`src/retry_test.zig`) |
 | Client pool | `src/pool/client_pool.zig` (`ClientPool`) | connections and borrowers counted on the wire (`src/engine_test.zig`) |
@@ -27,12 +28,31 @@ Listed in the forge's "Promoted libraries" table for exactly this, with external
 
 Not promoted: `src/ai/*`, `src/audio/*`, `src/batch/*`, `src/model_costs.zig` and the `zig-ai` executable. Every red-team finding in them is fixed and has a regression test (`fixes.md`), and the request shapes, streams and usage accounting follow the providers' documentation of December 2026. They stay out because no test here has met a live API: published examples cover replies and streams of Anthropic Messages, OpenAI and xAI Responses, Gemini and Vertex, and nothing published covers what a provider refuses.
 
+## The head first, then the body
+
+`requestStream` is for a caller that decides by the status or a header what to do with a body, such as a download tool. It takes any method, calls `Receiver.head` once with the final response's status, field lines, raw bytes, final URL and redirect count, and writes the body to the writer that returns. Null refuses the body and closes the connection.
+
+```zig
+fn head(response: *const HttpClient.ResponseHead, ctx: ?*anyopaque) ?*std.Io.Writer {
+    if (@intFromEnum(response.status) >= 400) return null;
+    const out: *std.Io.Writer = @ptrCast(@alignCast(ctx));
+    return out;
+}
+
+const result = try client.requestStream(.GET, url, &.{}, null, .{ .ctx = out, .head = head }, .{ .timeout_ns = 60 * std.time.ns_per_s });
+try out.flush();
+if (!result.complete) return error.Refused; // head returned null
+```
+
+The deadline covers the whole call, and with one `head` runs on another thread while the caller waits. The body's length, last chunk and checksum can only be checked at its end, so write a download to a temporary file and keep it when the call succeeds. `.decode_body = false` asks for no compression and delivers the body as the server sent it, in every call that takes options.
+
 ## Behaviour that matters for security
 
 - **Headers.** Every outbound header must be an RFC 9110 field line (name = `1*tchar`, value = VCHAR / obs-text / SP / HTAB); anything else fails with `error.InvalidHeader` before a connection is opened. A header that `std.http.Client` also writes (`Host`, `Authorization`, `User-Agent`, `Connection`, `Accept-Encoding`, `Content-Type`) is sent once, with the caller's value.
 - **Redirects.** Followed by the client itself, up to `RequestOptions.max_redirects` (default 3; `downloadLargeFile` 10; `getNoRedirect` 0, which hands back the 3xx). 301/302 turn POST into GET, 303 turns anything but HEAD into GET, 307/308 keep method and body. A change of scheme, host or port drops every header except `Accept`, `Accept-Encoding`, `Accept-Language`, `Cache-Control`, `Content-Type`, `Pragma` and `User-Agent`, so API keys never follow a redirect. https → http is refused (`error.InsecureRedirect`); only http and https are followed.
 - **Destinations.** `client.address_policy` is `.default` or `.public_only`. Under `.default` the first request goes where the caller points it, and a redirect may not move into a special-purpose address unless the first request already targeted one. Under `.public_only` every hop is resolved, refused if *any* answer is special-purpose, and connected to the exact address that was checked. Special-purpose means the IANA registries' not-globally-reachable blocks plus multicast, reserved, deprecated transition prefixes and all IPv6 outside `2000::/3`; IPv4-mapped and NAT64 addresses are judged by the IPv4 address inside. `net_policy.isPrivateRedirect(url)` is the DNS-free string check.
 - **Bodies.** Content-Encoding gzip and deflate are decoded; a body that fails to decode is an error, never returned raw. Every way of reading a body compares the gzip CRC-32/ISIZE and zlib Adler-32 trailers, which std reads but does not check (`error.CorruptBody`), and requires the message to be complete (`error.IncompleteBody`); decoding is `programs/zig_inflate`. Streaming calls hand bytes over before the check, so discard what they delivered when they fail. `max_body_size` (default 64 MiB) caps the decoded size of a buffered body and `max_stream_size` that of a streamed one (default: 1 GiB when compressed, no cap otherwise); past either is `error.StreamTooLong`, never a silent cut.
+- **Response heads.** A status that is not three digits, a field line without a colon, and a NUL, CR or LF inside a line are `error.HttpHeadersInvalid`, as in curl; std lets them through. Unlike curl, std also refuses heads whose lines end in a bare LF, folded field lines, and a head over `client.client.read_buffer_size` (8 KiB unless set).
 - **Refused certificates.** The error says why: `CertificateHostMismatch`, `CertificateExpired`, `CertificateNotYetValid`, `CertificateNotTrusted` (self-signed, unknown issuer, missing intermediate) or `CertificateInvalid`. Any other handshake failure is `TlsInitializationFailed`. std hides the reason, so a failed handshake is followed by one more to the same host, or the same checked address, that sends no request and only names the failure (at most 10 s; not through a proxy). With several faults a wrong name is reported first; dates are only checked against a known issuer, so an expired certificate from an unknown one is `CertificateNotTrusted`.
 - **TLS trust.** By default `std.http.Client` loads the system trust store on the first HTTPS request. `setCaBundlePem(pem)` / `setCaBundle(bundle)` replace it and stop that scan; `setCertValidationTime` pins the validation clock.
 

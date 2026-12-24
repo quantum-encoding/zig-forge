@@ -432,6 +432,10 @@ test "redirect targets: https may not fall back to http; only http(s) is followe
 // H4: address policy applies to every entry point, before any connection.
 // ---------------------------------------------------------------------------
 
+fn streamNoop(_: *const HttpClient.ResponseHead, _: ?*anyopaque) ?*std.Io.Writer {
+    return null;
+}
+
 fn sseNoop(_: HttpClient.SseEvent, _: ?*anyopaque) bool {
     return true;
 }
@@ -471,6 +475,7 @@ test "H4: public_only refuses a special-purpose target on every entry point, bef
     try t.expectError(E, f.client.putStreamToWriter(target, &.{}, "x", &sink, .{}));
     try t.expectError(E, f.client.patchStreamToWriter(target, &.{}, "x", &sink, .{}));
     try t.expectError(E, f.client.deleteStreamToWriter(target, &.{}, &sink, .{}));
+    try t.expectError(E, f.client.requestStream(.GET, target, &.{}, null, .{ .head = streamNoop }, .{}));
     try t.expectError(E, f.client.get("http://localhost:9/", &.{}));
     try t.expectError(E, f.client.get("http://0x7f.1:9/", &.{}));
     server.unblock();

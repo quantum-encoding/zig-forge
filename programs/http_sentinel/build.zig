@@ -33,6 +33,7 @@ pub fn build(b: *std.Build) void {
         "src/tier1_anchors.zig",
         "src/wire_test.zig",
         "src/connection_test.zig",
+        "src/stream_test.zig",
         "src/retry_test.zig",
         "src/engine_test.zig",
         "src/batch_test.zig",

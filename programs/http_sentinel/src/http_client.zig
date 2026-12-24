@@ -286,6 +286,45 @@ pub const HttpClient = struct {
         bytes_written: u64,
     };
 
+    /// The final response of a `requestStream` call, before its body. Everything here
+    /// is valid only until `Receiver.head` returns.
+    pub const ResponseHead = struct {
+        status: http.Status,
+        /// Every field line in the order received, repeats included.
+        headers: []const http.Header,
+        /// The status line and field lines as the server sent them, with the
+        /// empty line that ends them.
+        bytes: []const u8,
+        /// The URL that answered, after any redirects.
+        url: []const u8,
+        redirects: u8,
+        /// False when no body follows, whatever the headers say: HEAD, 204, 304.
+        has_body: bool,
+
+        /// The first field with this name, compared without regard to case.
+        pub fn header(self: *const ResponseHead, name: []const u8) ?[]const u8 {
+            for (self.headers) |h| if (std.ascii.eqlIgnoreCase(h.name, name)) return h.value;
+            return null;
+        }
+    };
+
+    /// Where a `requestStream` call delivers its response.
+    pub const Receiver = struct {
+        ctx: ?*anyopaque = null,
+        /// Called once, when the final response's head has arrived and before
+        /// any of its body. The body is written to the writer it returns; null
+        /// ends the call there, and the connection is closed. With a deadline
+        /// this runs on another thread while the caller waits.
+        head: *const fn (response: *const ResponseHead, ctx: ?*anyopaque) ?*std.Io.Writer,
+    };
+
+    pub const StreamResult = struct {
+        status: http.Status,
+        bytes_written: u64,
+        /// False when `Receiver.head` returned null and there was a body.
+        complete: bool,
+    };
+
     /// Response with an extracted custom header value
     pub const ResponseWithHeader = struct {
         status: http.Status,
@@ -332,10 +371,16 @@ pub const HttpClient = struct {
 
     /// Configuration options for requests
     pub const RequestOptions = struct {
+        /// Undo the response's Content-Encoding. When false, no Accept-Encoding
+        /// is sent unless the caller's headers have one, and the body is
+        /// delivered as the server encoded it. Its length is still checked; a
+        /// checksum inside it is not. A coding `std.http` does not know by
+        /// name, such as br, fails while the head is read either way.
+        decode_body: bool = true,
         /// Cap on the response body after decoding Content-Encoding. A larger
         /// body fails with `error.StreamTooLong` rather than being truncated.
         max_body_size: usize = 64 * 1024 * 1024,
-        /// Cap on the decoded bytes a `*StreamToWriter` call writes, past
+        /// Cap on the bytes a `requestStream` or `*StreamToWriter` call writes, past
         /// which it fails with `error.StreamTooLong`. Null: no cap on a body
         /// sent as it is, `max_decoded_stream` on a compressed one.
         max_stream_size: ?u64 = null,
@@ -343,7 +388,7 @@ pub const HttpClient = struct {
         /// body. Past it the call is interrupted, its connection closed, and
         /// `error.Timeout` returned. 0 falls back to
         /// `HttpClient.request_timeout_ns`. With a deadline the exchange (and
-        /// any SSE callback) runs on another thread of the Io runtime while
+        /// any callback) runs on another thread of the Io runtime while
         /// the caller waits; an Io without concurrency returns
         /// `error.ConcurrencyUnavailable`.
         timeout_ns: u64 = 0,
@@ -429,6 +474,10 @@ pub const HttpClient = struct {
         extra: ?[]http.Header = null,
         /// The final response has no body, whatever its header fields say.
         bodyless: bool = false,
+        /// See `RequestOptions.decode_body`.
+        decode: bool = true,
+        /// Redirects followed so far.
+        hops: u8 = 0,
 
         fn deinit(ex: *Exchange) void {
             ex.endHop();
@@ -486,7 +535,7 @@ pub const HttpClient = struct {
         const Error = http.Reader.BodyError || error{ ReadFailed, Canceled, IncompleteBody, CorruptBody };
 
         fn start(body: *Body, ex: *const Exchange, response: *http.Client.Response) error{HttpContentEncodingUnsupported}!*std.Io.Reader {
-            const container: ?zig_inflate.Container = switch (response.head.content_encoding) {
+            const container: ?zig_inflate.Container = if (!ex.decode) null else switch (response.head.content_encoding) {
                 .identity => null,
                 .gzip => .gzip,
                 .deflate => .zlib,
@@ -704,7 +753,42 @@ pub const HttpClient = struct {
             if (interim > max_interim_responses) return error.TooManyInterimResponses;
             response = try ex.req.receiveHead(&.{});
         }
+        try checkHead(response.head.bytes);
+        if (!ex.decode) try checkPlainTransfer(&response.head);
         return response;
+    }
+
+    /// What std's parser lets through and curl refuses (its tests 262, 398 and
+    /// 1430 to 1432): a status that is not three digits, which std reads as
+    /// some other number; a field line without a colon; and a NUL, CR or LF
+    /// inside a line, which would let one field pass for two.
+    fn checkHead(bytes: []const u8) error{HttpHeadersInvalid}!void {
+        var lines = std.mem.splitSequence(u8, bytes, "\r\n");
+        const status_line = lines.first();
+        const code = status_line["HTTP/1.1 ".len..];
+        if (code.len < 3 or code[0] < '1') return error.HttpHeadersInvalid;
+        for (code[0..3]) |c| if (!std.ascii.isDigit(c)) return error.HttpHeadersInvalid;
+        if (code.len > 3 and code[3] != ' ') return error.HttpHeadersInvalid;
+        if (std.mem.indexOfAny(u8, status_line, "\x00\r\n") != null) return error.HttpHeadersInvalid;
+        while (lines.next()) |line| {
+            if (line.len == 0) return;
+            if (std.mem.indexOfScalar(u8, line, ':') == null) return error.HttpHeadersInvalid;
+            if (std.mem.indexOfAny(u8, line, "\x00\r\n") != null) return error.HttpHeadersInvalid;
+        }
+    }
+
+    /// A compressed Transfer-Encoding belongs to the message, not the body, so
+    /// a body wanted as sent must not come with one. std undoes only chunked.
+    /// No server may use another without being asked (RFC 9112 §7.4), and this
+    /// client never asks.
+    fn checkPlainTransfer(response: *const http.Client.Response.Head) error{HttpTransferEncodingUnsupported}!void {
+        var it = response.iterateHeaders();
+        while (it.next()) |h| {
+            if (!std.ascii.eqlIgnoreCase(h.name, "transfer-encoding")) continue;
+            var codings = std.mem.tokenizeAny(u8, h.value, ", \t");
+            while (codings.next()) |coding| if (!std.ascii.eqlIgnoreCase(coding, "chunked") and
+                !std.ascii.eqlIgnoreCase(coding, "identity")) return error.HttpTransferEncodingUnsupported;
+        }
     }
 
     /// `std.Io.Threaded` cancels work by sending the thread a signal. One that
@@ -729,9 +813,10 @@ pub const HttpClient = struct {
         body: ?[]const u8,
         check_address: bool,
     ) !http.Client.Response {
-        const split = try splitHeaders(self.allocator, headers);
+        var split = try splitHeaders(self.allocator, headers);
         if (ex.extra) |old| self.allocator.free(old);
         ex.extra = split.extra;
+        if (!ex.decode and split.std_headers.accept_encoding == .default) split.std_headers.accept_encoding = .omit;
 
         var resent = false;
         var connects_lost: u8 = 0;
@@ -761,6 +846,9 @@ pub const HttpClient = struct {
                 return self.tlsFailure(host, uri.port orelse 443, null);
             };
             ex.have_req = true;
+            // Which codings std lets a response have. It sends no list of them
+            // here: Accept-Encoding is omitted or the caller's own.
+            if (!ex.decode) ex.req.accept_encoding = @splat(true);
             const reused = self.client.connection_pool.free_len < idle_before;
 
             // std returns a connection to the pool when the request or its
@@ -905,6 +993,7 @@ pub const HttpClient = struct {
             next_url_owned = false;
             uri = next;
             hops += 1;
+            ex.hops = hops;
         }
     }
 
@@ -1013,7 +1102,7 @@ pub const HttpClient = struct {
         body: ?[]const u8,
         options: RequestOptions,
     ) !Response {
-        var ex: Exchange = .{ .allocator = self.allocator };
+        var ex: Exchange = .{ .allocator = self.allocator, .decode = options.decode_body };
         defer ex.deinit();
         var response = try self.send(&ex, method, url, headers, body, options.max_redirects);
         const status = response.head.status;
@@ -1140,14 +1229,27 @@ pub const HttpClient = struct {
         dest: *std.Io.Writer,
         options: RequestOptions,
     ) !StreamedResponse {
-        var ex: Exchange = .{ .allocator = self.allocator };
+        var ex: Exchange = .{ .allocator = self.allocator, .decode = options.decode_body };
         defer ex.deinit();
         var response = try self.send(&ex, method, url, headers, body, options.max_redirects);
         const status = response.head.status;
-        if (ex.bodyless) return .{ .status = status, .bytes_written = 0 };
+        return .{ .status = status, .bytes_written = try pipeBody(&ex, &response, dest, options) };
+    }
 
+    /// `reader.stream`, also for a writer without a buffer, on which std's
+    /// socket reader asserts.
+    fn moveSome(reader: *std.Io.Reader, dest: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
+        if (dest.buffer.len > 0) return reader.stream(dest, limit);
+        const n = try dest.write(limit.slice(try reader.peekGreedy(1)));
+        reader.toss(n);
+        return n;
+    }
+
+    /// Write the whole body to `dest` and check that it is complete.
+    fn pipeBody(ex: *Exchange, response: *http.Client.Response, dest: *std.Io.Writer, options: RequestOptions) !u64 {
+        if (ex.bodyless) return 0;
         var response_body: Body = undefined;
-        const reader = try response_body.start(&ex, &response);
+        const reader = try response_body.start(ex, response);
         const max = options.max_stream_size orelse
             if (response_body.inflate == null) std.math.maxInt(u64) else max_decoded_stream;
         var n: u64 = 0;
@@ -1160,14 +1262,75 @@ pub const HttpClient = struct {
                 };
                 return error.StreamTooLong;
             }
-            n += reader.stream(dest, .limited64(max - n)) catch |err| switch (err) {
+            n += moveSome(reader, dest, .limited64(max - n)) catch |err| switch (err) {
                 error.EndOfStream => break,
                 error.ReadFailed => return response_body.failure(),
                 error.WriteFailed => |e| return e,
             };
         }
         try response_body.finish();
-        return .{ .status = status, .bytes_written = n };
+        return n;
+    }
+
+    /// Send `method` and deliver the final response in two parts: its head to
+    /// `receiver`, then its body to the writer the receiver returns, as the
+    /// bytes arrive. For a caller that decides by the status or a header what
+    /// to do with a body, or does not want one in memory.
+    ///
+    /// The body is checked as `getFull` checks it, but only at its end, after
+    /// the bytes were written: on any error, what the writer holds is to be
+    /// thrown away. The caller flushes the writer. A writer that fails ends the
+    /// call with `error.WriteFailed` and closes the connection.
+    ///
+    /// Bodies to send follow the rule of `request`.
+    pub fn requestStream(
+        self: *HttpClient,
+        method: http.Method,
+        url: []const u8,
+        headers: []const http.Header,
+        body: ?[]const u8,
+        receiver: Receiver,
+        options: RequestOptions,
+    ) !StreamResult {
+        const has_body = method.requestHasBody();
+        if (!has_body and body != null) return error.BodyNotAllowed;
+        const content: ?[]const u8 = if (has_body) body orelse "" else null;
+        return self.bounded(options.timeout_ns, requestStreamTask, .{ self, method, url, headers, content, receiver, options });
+    }
+
+    fn requestStreamTask(
+        self: *HttpClient,
+        method: http.Method,
+        url: []const u8,
+        headers: []const http.Header,
+        body: ?[]const u8,
+        receiver: Receiver,
+        options: RequestOptions,
+    ) !StreamResult {
+        var ex: Exchange = .{ .allocator = self.allocator, .decode = options.decode_body };
+        defer ex.deinit();
+        var response = try self.send(&ex, method, url, headers, body, options.max_redirects);
+        const status = response.head.status;
+
+        const dest = dest: {
+            var list: std.ArrayList(http.Header) = .empty;
+            defer list.deinit(self.allocator);
+            var it = response.head.iterateHeaders();
+            while (it.next()) |h| try list.append(self.allocator, h);
+            break :dest receiver.head(&.{
+                .status = status,
+                .headers = list.items,
+                .bytes = response.head.bytes,
+                .url = ex.url orelse url,
+                .redirects = ex.hops,
+                .has_body = !ex.bodyless,
+            }, receiver.ctx);
+        };
+        const writer = dest orelse {
+            if (!ex.bodyless) ex.abandon();
+            return .{ .status = status, .bytes_written = 0, .complete = ex.bodyless };
+        };
+        return .{ .status = status, .bytes_written = try pipeBody(&ex, &response, writer, options), .complete = true };
     }
 
     /// POST with response body streamed directly to `dest` — no intermediate buffering.
@@ -1275,7 +1438,7 @@ pub const HttpClient = struct {
     }
 
     fn getFullTask(self: *HttpClient, url: []const u8, headers: []const http.Header, options: RequestOptions) !FullResponse {
-        var ex: Exchange = .{ .allocator = self.allocator };
+        var ex: Exchange = .{ .allocator = self.allocator, .decode = options.decode_body };
         defer ex.deinit();
         var response = try self.send(&ex, .GET, url, headers, null, options.max_redirects);
         const status = response.head.status;
