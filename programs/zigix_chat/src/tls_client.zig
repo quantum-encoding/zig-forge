@@ -342,6 +342,17 @@ fn handshake(
     });
 }
 
+/// Linux and Zigix have a program that asks for random bytes wait until there are any, which on a
+/// machine without a source of them may be for ever. Say so, as nothing else would.
+fn sayIfRandomBytesWait() void {
+    if (@import("builtin").os.tag != .linux) return;
+    const without_waiting = 1;
+    var byte: [1]u8 = undefined;
+    if (linux.errno(linux.getrandom(&byte, 1, without_waiting)) != .AGAIN) return;
+    const message = "tls: waiting for the system to have random numbers, which a secure connection needs\n";
+    _ = posix.write(2, message, message.len);
+}
+
 /// The time, by which certificates are judged.
 fn clock() error{NoClock}!Io.Timestamp {
     var ts: std.c.timespec = undefined;
@@ -416,6 +427,7 @@ pub fn callClaudeDirectTls(
     // What the handshake needs, before there is a connection.
     var entropy: [tls.Client.Options.entropy_len]u8 = undefined;
     defer std.crypto.secureZero(u8, &entropy);
+    sayIfRandomBytesWait();
     try random.fill(&entropy);
     const now = try clock();
     const roots = try systemRoots(now);
@@ -720,4 +732,56 @@ test "the real service is accepted" {
     var entropy: [tls.Client.Options.entropy_len]u8 = undefined;
     try random.fill(&entropy);
     _ = try handshake(&reader.interface, &writer.interface, API_HOST, try systemRoots(now), now, &entropy, &bufs[2], &bufs[3]);
+}
+
+/// Run in a process of its own: what it says on standard error, asking for random bytes as a
+/// connection does. With `not_yet`, the kernel has none for those who will not wait.
+fn saysWhenAsked(not_yet: bool, said: []u8) ![]const u8 {
+    var pipe: [2]c_int = undefined;
+    try testing.expectEqual(0, std.c.pipe(&pipe));
+    defer _ = posix.close(pipe[0]);
+    const pid = std.c.fork();
+    if (pid == 0) {
+        if (std.c.dup2(pipe[1], 2) < 0) std.c._exit(2);
+        if (not_yet) {
+            const Step = extern struct { code: u16, jt: u8 = 0, jf: u8 = 0, k: u32 };
+            const steps = [_]Step{
+                .{ .code = 0x20, .k = 0 }, // the call's number
+                .{ .code = 0x15, .jf = 3, .k = @intCast(@intFromEnum(linux.SYS.getrandom)) },
+                .{ .code = 0x20, .k = 32 }, // its flags
+                .{ .code = 0x15, .jf = 1, .k = 1 },
+                .{ .code = 0x06, .k = 0x00050000 | 11 }, // EAGAIN
+                .{ .code = 0x06, .k = 0x7fff0000 }, // allowed
+            };
+            const program: extern struct { len: c_ushort, steps: [*]const Step } = .{ .len = steps.len, .steps = &steps };
+            const no_new_privs = 38;
+            if (linux.prctl(no_new_privs, 1, 0, 0, 0) != 0) std.c._exit(2);
+            if (linux.syscall3(.seccomp, 1, 0, @intFromPtr(&program)) != 0) std.c._exit(2);
+        }
+        var bytes: [32]u8 = @splat(0);
+        sayIfRandomBytesWait();
+        random.fill(&bytes) catch std.c._exit(3);
+        std.c._exit(if (std.mem.allEqual(u8, &bytes, 0)) 4 else 0);
+    }
+    _ = posix.close(pipe[1]);
+    if (pid < 0) return error.ForkFailed;
+    var len: usize = 0;
+    while (len < said.len) {
+        const n = posix.read(pipe[0], said[len..].ptr, said.len - len);
+        if (n <= 0) break;
+        len += @intCast(n);
+    }
+    var status: c_int = 0;
+    try testing.expectEqual(pid, std.c.waitpid(pid, &status, 0));
+    try testing.expectEqual(0, status);
+    return said[0..len];
+}
+
+test "waiting for random bytes is said once, and the bytes are waited for" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var buf: [400]u8 = undefined;
+    try testing.expectEqualStrings("", try saysWhenAsked(false, &buf));
+    const said = try saysWhenAsked(true, &buf);
+    try testing.expect(std.mem.startsWith(u8, said, "tls: waiting for the system to have random numbers"));
+    try testing.expectEqual(1, std.mem.count(u8, said, "\n"));
 }
