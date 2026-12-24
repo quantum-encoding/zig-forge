@@ -179,18 +179,7 @@ fn isImageData(filename: []const u8) bool {
         std.mem.eql(u8, ext, "tiff");
 }
 
-/// A deflate stream's working memory, about 300 KB. It lives on the heap: apps
-/// write documents on threads with 512 KB of stack.
-const DeflateState = struct {
-    compressor: flate.Compress,
-    window: [flate.max_window_len]u8,
-
-    /// `Compress.init` returns the whole struct, so its caller's frame holds one.
-    /// Not inlined, so that frame is gone before anything is compressed.
-    noinline fn start(state: *DeflateState, out: *std.Io.Writer) !void {
-        state.compressor = try .init(out, &state.window, .raw, .level_6);
-    }
-};
+const DeflateState = @import("deflate_state.zig").DeflateState;
 
 /// Compress data using raw DEFLATE. Returns owned compressed bytes, or null on failure.
 fn deflateData(allocator: std.mem.Allocator, data: []const u8) ?[]u8 {
@@ -201,7 +190,7 @@ fn deflateData(allocator: std.mem.Allocator, data: []const u8) ?[]u8 {
     var output = std.Io.Writer.Allocating.initCapacity(allocator, @max(data.len, 256)) catch return null;
     defer output.deinit();
 
-    state.start(&output.writer) catch return null;
+    state.start(&output.writer, .raw) catch return null;
     state.compressor.writer.writeAll(data) catch return null;
     state.compressor.finish() catch return null;
 

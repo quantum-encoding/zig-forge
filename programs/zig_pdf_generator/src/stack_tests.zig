@@ -10,13 +10,10 @@ const builtin = @import("builtin");
 const lib = @import("lib.zig");
 const testing = std.testing;
 
-/// What drawing may use. Optimised frames get half of an Apple thread. A Debug
-/// build holds a copy of most temporaries (up to 740 KB on x86_64 with LLVM), so
-/// it gets more; the engine is never shipped as one.
-const drawing_size = if (is_debug) 1024 * 1024 else 256 * 1024;
-
-/// By name: Zig 0.16 spells the mode Debug and 0.17 debug.
-const is_debug = std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug");
+/// What drawing may use: half of an Apple thread, in every build mode. Optimised
+/// builds use under 60 KB. A Debug build keeps a copy of most temporaries, so it
+/// is the first to show a large struct being returned or copied by value.
+const drawing_size = 256 * 1024;
 
 /// std.Thread gives each thread it starts a signal stack in thread-local
 /// storage, 256 KB by default. glibc takes that storage out of the thread's

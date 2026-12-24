@@ -2832,7 +2832,7 @@ fn deflateCompress(allocator: std.mem.Allocator, data: []const u8) ![]u8 {
     // On every error path, cleanup is handled by `errdefer aw.deinit()` above —
     // do NOT also free explicitly here, or the errdefer double-frees (which
     // crashed the share-certificate image test on a tiny incompressible PNG).
-    state.start(&aw.writer) catch return error.CompressFailed;
+    state.start(&aw.writer, .zlib) catch return error.CompressFailed;
 
     state.compressor.writer.writeAll(data) catch return error.CompressFailed;
     state.compressor.finish() catch return error.CompressFailed;
