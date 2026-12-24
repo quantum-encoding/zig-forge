@@ -287,6 +287,7 @@ const ReqCtx = struct {
             error.TlsInitializationFailed,
             error.CertificateBundleLoadFailure,
             => ctx.fail(.tls_error, "TLS initialization failed"),
+            error.EntropyUnavailable => ctx.fail(.tls_error, errorToString(err)),
             error.UnsupportedUriScheme => ctx.fail(.invalid_url, "Unsupported URL scheme"),
             else => ctx.fail(default, errorToString(err)),
         }
@@ -658,6 +659,7 @@ fn errorToString(err: anyerror) []const u8 {
         error.Canceled => "Request timed out",
         error.TlsInitializationFailed => "TLS initialization failed",
         error.CertificateBundleLoadFailure => "Failed to load certificate bundle",
+        error.EntropyUnavailable => "The system gave no random bytes for a secure connection",
         error.UnsupportedUriScheme => "Unsupported URL scheme",
         else => "HTTP request failed",
     };

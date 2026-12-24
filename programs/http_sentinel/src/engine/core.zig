@@ -232,6 +232,7 @@ pub fn Engine(comptime WriterType: type) type {
 
                 error.TlsInitializationFailed,
                 error.CertificateBundleLoadFailure,
+                error.EntropyUnavailable,
                 error.CertificateHostMismatch,
                 error.CertificateExpired,
                 error.CertificateNotYetValid,

@@ -986,3 +986,76 @@ test "a connection lost to a signal during connect is opened again, a bounded nu
         try std.testing.expectEqual(@as(usize, 1), server.requestCount());
     }
 }
+
+/// An Io that refuses random bytes from call number `refuse_from` on, and counts.
+const refusing = struct {
+    var table: std.Io.VTable = undefined;
+    var real: std.Io = undefined;
+    var refuse_from: usize = 0;
+    var asked: usize = 0;
+    var seeded_after: ?usize = null;
+
+    fn io(from: std.Io, refuse: usize) std.Io {
+        real = from;
+        table = from.vtable.*;
+        table.random = random;
+        table.randomSecure = randomSecure;
+        refuse_from = refuse;
+        asked = 0;
+        seeded_after = null;
+        return .{ .userdata = from.userdata, .vtable = &table };
+    }
+    fn random(userdata: ?*anyopaque, buf: []u8) void {
+        if (seeded_after == null) seeded_after = asked;
+        real.vtable.random(userdata, buf);
+    }
+    fn randomSecure(userdata: ?*anyopaque, buf: []u8) std.Io.RandomSecureError!void {
+        defer asked += 1;
+        if (asked >= refuse_from) return error.EntropyUnavailable;
+        return real.vtable.randomSecure(userdata, buf);
+    }
+};
+
+test "no TLS connection is opened without random bytes from the system" {
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const server = try script.Server.startOptions(gpa, threaded.io(), &.{&.{.{ .respond = keep_alive_ok }}}, true);
+    defer server.finish();
+    // Refused at the first call, and between the first and the second.
+    for ([_]usize{ 0, 1 }) |from| for ([_]http_client.AddressPolicy{ .default, .public_only }) |policy| {
+        var answers = [_]fake_net.Answer{.{ .host = "secure.example", .answers = &.{&.{.{ 93, 184, 216, 34 }}} }};
+        var client = HttpClient.initWithIo(gpa, refusing.io(fake_net.init(threaded.io(), &answers, server.port), from));
+        defer client.deinit();
+        client.address_policy = policy;
+        // Every time, not only the first.
+        for (0..2) |_| try std.testing.expectError(error.EntropyUnavailable, client.post("https://secure.example/", &.{}, "secret"));
+        try std.testing.expect(!client.last_outcome.sent);
+        try std.testing.expectEqual(0, fake_net.dialled().len);
+    };
+    // With them, `random` seeds itself between the two calls, which are made once. The server
+    // speaks no TLS, so the connection fails.
+    var answers = [_]fake_net.Answer{.{ .host = "secure.example", .answers = &.{&.{.{ 93, 184, 216, 34 }}} }};
+    var client = HttpClient.initWithIo(gpa, refusing.io(fake_net.init(threaded.io(), &answers, server.port), std.math.maxInt(usize)));
+    defer client.deinit();
+    client.request_timeout_ns = 5 * std.time.ns_per_s;
+    if (client.get("https://secure.example/", &.{})) |r| {
+        var response = r;
+        response.deinit();
+        return error.TestUnexpectedResult;
+    } else |err| try std.testing.expect(err != error.EntropyUnavailable);
+    try std.testing.expectEqual(1, refusing.seeded_after);
+    try std.testing.expect(client.randomness_checked.load(.acquire));
+}
+
+test "plain HTTP needs no random bytes" {
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const server = try script.Server.start(gpa, threaded.io(), &.{&.{.{ .respond = keep_alive_ok }}});
+    defer server.finish();
+    var client = HttpClient.initWithIo(gpa, refusing.io(threaded.io(), 0));
+    defer client.deinit();
+    var url: [64]u8 = undefined;
+    var ok = try client.get(try std.fmt.bufPrint(&url, "http://127.0.0.1:{d}/", .{server.port}), &.{});
+    defer ok.deinit();
+    try std.testing.expectEqualStrings("ok", ok.body);
+}
