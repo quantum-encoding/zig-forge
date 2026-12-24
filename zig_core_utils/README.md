@@ -24,7 +24,9 @@ estimates that were not measured; where they disagree with status.json, status.j
 
 - **Old builds of `zmv`**, from before commit 5a31dccf, can lose files when moving between file
   systems, in some cases with exit status 0. Replace them. Moves within one file system were not
-  affected. What the present one does not do is under `gaps` in status.json.
+  affected. Builds from before commit b963bf60 can lose a tag, another extended attribute or an
+  access rule that is set while the file is being moved. What the present one does not do is under
+  `gaps` in status.json.
 - **`ztar -r`, `-u`, `-A` and `--delete`** are refused, as they change an archive in place and can
   destroy members of it without an error. Make a new archive with `-c`.
 - **Old builds of `ztar`**, those that accept `-r`, can also lose files with `--remove-files`, with
@@ -36,6 +38,31 @@ estimates that were not measured; where they disagree with status.json, status.j
 - **`zgzip`, `zxz` and `zzstd` after a power cut or `kill -9`**: up to 64 temporary files, with
   names that start with a dot, can be left behind. Each original, or its complete replacement, is
   there under its usual name.
+
+## If the power fails
+
+What to expect of the present versions on Linux with ext4:
+
+- **`zmv` between file systems, `ztar -c --remove-files`, `zgzip`, `zxz -d` and `zzstd -d --rm`**:
+  every file is still there complete, as the original, as the finished copy, or as both.
+- **`zsed -i`, and `ztar -x` over existing files**: each file is complete, in its old or its new
+  version.
+- **`ztar -x` where there was no such file before**: new files are not flushed. Run `sync` before
+  you delete the archive.
+- `zmv`, `zgzip`, `zxz` and `zzstd` can leave files with names that start with a dot behind.
+
+This was tested by recording every write and flush of a virtual machine's disks, rebuilding the
+disks as a power failure could have left them, and comparing every file. That includes the loss of
+all that was still in the drive's own cache. No file was missing or damaged in 37,871 such states,
+while versions with their flushes taken out did lose files.
+
+The limits:
+
+- Only ext4 with its default settings was tested, with one kernel, files of up to 1.2 MB, and a
+  sample of the possible states. macOS, FAT, exFAT, other Linux file systems and network disks were
+  not tested for power failures.
+- A drive that breaks, or that reports data as written when it is not, can still lose everything.
+- For anything that matters, keep a second copy.
 
 ## Performance Highlights
 
