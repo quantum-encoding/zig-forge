@@ -488,7 +488,7 @@ pub const Copier = struct {
             const final = core.dupe(c.shown(t.dst));
             var now = t.st;
             if (t.st.isDir()) {
-                sys.flushDir(t.dst) catch |e| return c.failed(e, "error writing {f}", .{core.qa(final)});
+                sys.flushDirAs(t.dst, final) catch |e| return c.failed(e, "error writing {f}", .{core.qa(final)});
                 const in = sys.open(t.src, .{ .directory = true, .nofollow = true }) catch |e|
                     return c.failed(e, "cannot open {f} for reading", .{core.qa(t.src)});
                 defer sys.close(in);

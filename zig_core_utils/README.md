@@ -65,6 +65,9 @@ The limits:
 - Only ext4 with its default settings was tested, with one kernel, files of up to 1.2 MB, and a
   sample of the possible states. macOS, FAT, exFAT, other Linux file systems and network disks were
   not tested for power failures.
+- Where the system can flush neither a folder nor its whole file system, the tools say "cannot be
+  flushed to the disk", once in a run, and go on. The contents of files are still flushed, but
+  after a power failure the last renames and removals may be undone.
 - A drive that breaks, or that reports data as written when it is not, can still lose everything.
 - For anything that matters, keep a second copy.
 

@@ -158,6 +158,15 @@ pub fn warn(comptime fmt: []const u8, args: anytype) void {
     err_state.flush();
 }
 
+var told_unflushed = false;
+
+/// Say, once in a run, that the names in a folder may not survive a loss of power.
+pub fn unflushed(path: []const u8) void {
+    if (told_unflushed) return;
+    told_unflushed = true;
+    warn("warning: folder {f} cannot be flushed to the disk; if the power fails soon, renames and removals there may be undone", .{q(path)});
+}
+
 /// "name: message: reason".
 pub fn fail(e: anyerror, comptime fmt: []const u8, args: anytype) void {
     warn(fmt ++ ": {s}", args ++ .{errno.message(e)});

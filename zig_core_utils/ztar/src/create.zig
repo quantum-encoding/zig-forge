@@ -733,8 +733,8 @@ fn commit() void {
     change_done = true;
     core.at_exit = null;
     archive.self = sys.fstat(fd) catch null;
-    sys.flushDir(core.fs.dirName(change.path)) catch |e| if (e != error.EACCES)
-        c.failure(c.archive.?, "Changed, but the folder cannot be flushed", e);
+    const folder = core.fs.dirName(change.path);
+    sys.flushDir(folder) catch |e| if (e == error.EACCES) core.unflushed(folder) else c.failure(c.archive.?, "Changed, but the folder cannot be flushed", e);
 }
 
 fn newest(m: *const Member, _: u64, _: u64) void {

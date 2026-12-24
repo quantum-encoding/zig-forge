@@ -454,7 +454,7 @@ fn finishEdit() void {
     edit = null;
     to = &main_file;
     // The names, too, should survive. A folder that may not be read cannot be flushed.
-    sys.flushDir(core.fs.dirName(e.target)) catch |x| if (x != error.EACCES) {
+    sys.flushDir(core.fs.dirName(e.target)) catch |x| if (x == error.EACCES) core.unflushed(core.fs.dirName(e.target)) else {
         core.fail(x, "couldn't flush the folder of {s}", .{e.target});
         status = panic;
     };

@@ -343,13 +343,22 @@ pub fn flushDrive(fd: fd_t) Error!void {
     return fsync(fd);
 }
 
-/// Make names given or taken away in a directory survive a loss of power.
+/// Make names given or taken away in a directory survive a loss of power. Where the
+/// system has no way to do that, it is said once, and is no error.
 pub fn flushDir(path: []const u8) Error!void {
+    return flushDirAs(path, path);
+}
+
+/// `flushDir` for a directory that still has a temporary name; `shown` is the one to come.
+pub fn flushDirAs(path: []const u8, shown: []const u8) Error!void {
     const fd = try open(path, .{ .directory = true });
     defer close(fd);
     // Some file systems have no such call for directories, or give a wrong reason.
     flushDrive(fd) catch |e| switch (e) {
-        error.EINVAL, error.EOPNOTSUPP, error.EBADF, error.ENOSYS => if (is_linux) syncfs(fd) catch |x| if (x != error.ENOSYS) return x,
+        error.EINVAL, error.EOPNOTSUPP, error.EBADF, error.ENOSYS => {
+            if (is_linux) if (syncfs(fd)) |_| return else |x| if (x != error.ENOSYS) return x;
+            @import("core.zig").unflushed(shown);
+        },
         else => return e,
     };
 }
