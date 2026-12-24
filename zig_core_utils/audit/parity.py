@@ -15,6 +15,9 @@ default (or --work, or ZCU_WORK), and refuses a folder another run is using. Cas
 that change the whole machine still need it to themselves. A case may write files
 of up to 5 GB, so that a runaway tool cannot fill the disk.
 
+Whatever a case has started ends with it, in other sessions too. At the end the run
+looks for processes of its own once more, and fails if there are any.
+
 Case files: audit/cases/<tool>.t
   # comment            !ref NAME       reference tool (default: name without z)
   !setup ... !end      shell run before every following case
@@ -28,7 +31,7 @@ Case files: audit/cases/<tool>.t
   $AUDIT               the folder of this program; $AUDIT/screen.py runs a tool on
                        a terminal, sends keys and prints the screen after each
 """
-import argparse, concurrent.futures as cf, fcntl, hashlib, json, os, re, resource, shutil
+import argparse, concurrent.futures as cf, ctypes, fcntl, hashlib, json, os, re, resource, shutil
 import signal, stat, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -115,6 +118,108 @@ def wipe(d):
     shutil.rmtree(d, ignore_errors=True)
 
 
+LIBC = ctypes.CDLL(None, use_errno=True)
+
+
+def children():
+    """The direct children of this process."""
+    me, found = os.getpid(), []
+    for n in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{n}/stat", "rb") as f:
+                if int(f.read().rpartition(b")")[2].split()[1]) == me:
+                    found.append(int(n))
+        except (OSError, IndexError):
+            pass
+    return found
+
+
+def guard(report, limit):
+    """Called in a new process: go on in a child of it, and stay behind as its guardian.
+    Orphans become children of the guardian, in whatever session or group they are. When
+    the child has ended or its time is up, all that is left is killed."""
+    LIBC.prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+    signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGCHLD])
+    pid = os.fork()
+    if pid == 0:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGCHLD])
+        # Under nohup these are ignored, and GNU's more never ends without its terminal.
+        for n in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
+            signal.signal(n, signal.SIG_DFL)
+        os.setsid()
+        return
+    try:
+        # Among them the pipe on which subprocess waits for the start.
+        os.closerange(3, report)
+        os.closerange(report + 1, 65536)
+        rc, until = None, time.monotonic() + limit
+        while rc is None:
+            while True:
+                try:
+                    p, st = os.waitpid(-1, os.WNOHANG)
+                except ChildProcessError:
+                    break
+                if p == 0:
+                    break
+                if p == pid:
+                    rc = os.waitstatus_to_exitcode(st)
+            left = until - time.monotonic()
+            if rc is None and left <= 0:
+                rc = "timeout"
+            elif rc is None:
+                signal.sigtimedwait([signal.SIGCHLD], left)
+        # The children of what is killed come here in turn.
+        until = time.monotonic() + 10
+        while (c := children()) and time.monotonic() < until:
+            for p in c:
+                try:
+                    os.kill(p, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            for p in c:
+                os.waitpid(p, os.WNOHANG)
+            time.sleep(0.001)
+        os.write(report, str(rc).encode())
+    finally:
+        os._exit(0)
+
+
+def shell(cmd, d, env, pre, limit, out, err):
+    """Run a command and everything it starts. Its exit status, or "timeout"."""
+    r, w = os.pipe()
+    def begin():
+        guard(w, limit)
+        pre()
+    try:
+        p = subprocess.Popen(["bash", "-c", cmd], cwd=d, env=env, preexec_fn=begin, pass_fds=(w,),
+                             stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)
+        os.close(w)
+        w = None
+        p.wait()
+        rc = os.read(r, 64).decode()
+        if not rc:
+            sys.exit("parity.py: the guardian of a case died")
+        return rc if rc == "timeout" else int(rc)
+    finally:
+        os.close(r)
+        if w is not None:
+            os.close(w)
+
+
+def leftovers():
+    """Processes that carry this run's work folder in their environment."""
+    found = []
+    for n in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{n}/environ", "rb") as f:
+                if b"W=" + WORK.encode() in f.read().split(b"\0"):
+                    with open(f"/proc/{n}/cmdline", "rb") as c:
+                        found.append(n + " " + c.read().replace(b"\0", b" ").decode(errors="replace")[:80])
+        except OSError:
+            pass
+    return found
+
+
 def once(slot, case, exe, name):
     d = f"{WORK}/{slot}"
     wipe(d)
@@ -141,20 +246,9 @@ def once(slot, case, exe, name):
     with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe:
         fo.write(MARK); fo.flush(); fo.seek(len(MARK))
         if case["setup"]:
-            subprocess.run(["bash", "-c", case["setup"]], cwd=d, env=env, preexec_fn=pre,
-                           stdin=subprocess.DEVNULL, stdout=fe, stderr=fe, timeout=60)
+            shell(case["setup"], d, env, pre, 60, fe, fe)
             fe.seek(0); fe.truncate()
-        p = subprocess.Popen(["bash", "-c", case["cmd"]], cwd=d, env=env, preexec_fn=pre,
-                             stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, start_new_session=True)
-        try:
-            rc = p.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            rc = "timeout"
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        p.wait()
+        rc = shell(case["cmd"], d, env, pre, 20, fo, fe)
         pos = os.lseek(fo.fileno(), 0, os.SEEK_CUR)
         end = os.lseek(fo.fileno(), 0, os.SEEK_END)
         fo.seek(0); fe.seek(0)
@@ -286,6 +380,8 @@ def main():
                 print("   " + json.dumps(f, ensure_ascii=False))
     if a.json:
         json.dump(summary, open(a.json, "w"), indent=1)
+    if left := leftovers():
+        sys.exit("parity.py: still running from this run:\n  " + "\n  ".join(left))
 
 
 if __name__ == "__main__":
