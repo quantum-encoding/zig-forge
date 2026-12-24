@@ -22,6 +22,10 @@
 #   - this repo's .gitignore refuses the programs/ios-libs stamps and every .a.sha256,
 #     and nothing of the kind is tracked.
 #
+# Leftover archives — a build that succeeds without writing its archive must not stamp the
+#   one an earlier build left (scripts/archives-aside.sh), on macOS or in Android's native
+#   steps; a failed build leaves the earlier archive and its stamps as they were.
+#
 # FC6894C5 — zterm_plex's ensure-fresh-lib.sh judges an archive by its stamps' sha256,
 #   not by file times: one rewritten after stamping but older than its stamp is rebuilt.
 #
@@ -206,6 +210,91 @@ elif out="$("$S/check-archive-stamp.sh" "$android" "$ROOT/programs/simd_crypto_f
 else
   bad "the Android archive is not verifiable: $out"
 fi
+
+echo "Leftover archives: only what this build wrote is stamped"
+
+# A scratch forge with the real scripts and a program whose `lib` and `android` steps
+# install the archives named in $1; "broken" makes the build fail.
+lo="$tmp/leftover"
+mkdir -p "$lo/programs/financial_engine/src"
+cp -R "$S" "$lo/scripts" # a copy: build-macos-lib.sh finds its root from its own path
+cp "$ROOT/programs/build-android-libs.sh" "$lo/programs/"
+lo_prog="$lo/programs/financial_engine"
+printf 'export fn lo_probe() u32 {\n    return 1;\n}\n' > "$lo_prog/src/lib.zig"
+lo_build_zig() {
+  local n
+  {
+    printf 'const std = @import("std");\npub fn build(b: *std.Build) void {\n'
+    printf '    const t = b.standardTargetOptions(.{});\n    const o = b.standardOptimizeOption(.{});\n'
+    printf '    const lib = b.step("lib", "");\n    const android = b.step("android", "");\n'
+    printf '    const m = b.createModule(.{ .root_source_file = b.path("src/lib.zig"), .target = t, .optimize = o });\n'
+    printf '    const l = b.addLibrary(.{ .linkage = .static, .name = "probe", .root_module = m });\n'
+    printf '    _ = .{ l, lib, android };\n'
+    for n in $1; do
+      if [ "$n" = broken ]; then
+        printf '    lib.dependOn(&b.addFail("broken").step);\n    android.dependOn(&b.addFail("broken").step);\n'
+      else
+        printf '    lib.dependOn(&b.addInstallLibFile(l.getEmittedBin(), "%s").step);\n' "$n"
+        printf '    android.dependOn(&b.addInstallLibFile(l.getEmittedBin(), "android-arm64/%s").step);\n' "$n"
+      fi
+    done
+    printf '}\n'
+  } > "$lo_prog/build.zig"
+}
+lo_run() {
+  case "$1" in
+    macos) ZIG_GLOBAL_CACHE_DIR="$tmp/lo-gcache" "$lo/scripts/build-macos-lib.sh" programs/financial_engine ;;
+    android) ZIG_GLOBAL_CACHE_DIR="$tmp/lo-gcache" "$lo/programs/build-android-libs.sh" financial_engine ;;
+  esac >"$tmp/lo.log" 2>&1
+}
+lo_check() { "$S/check-archive-stamp.sh" "$1" "$lo_prog" >/dev/null 2>&1; }
+# build-android-libs.sh counts a library whose source is absent as failed.
+for p in simd_crypto_ffi/src/ffi-grok http_sentinel_ffi/src/ffi electrum_ffi/src/ffi \
+  market_data_parser/src/market_data_core lockfree_queue/src/lockfree_core async_scheduler/src/async_core \
+  memory_pool/src/memory_pool_core financial_engine/src/financial_core mempool_sniffer/x zig_pdf_generator/x; do
+  mkdir -p "$lo/programs/$(dirname "$p")" && : > "$lo/programs/$p.zig"
+done
+for how in macos android; do
+  d="$lo_prog/zig-out/lib"
+  [ "$how" = android ] && d="$d/android-arm64"
+  lo_build_zig "liba.a libb.a"
+  if lo_run "$how" && lo_check "$d/liba.a" && lo_check "$d/libb.a"; then
+    ok "$how: a build that writes both archives stamps both"
+  else
+    bad "$how: setup build failed:"; sed 's/^/      /' "$tmp/lo.log"
+  fi
+  if lo_run "$how" && lo_check "$d/liba.a" && lo_check "$d/libb.a" && [ ! -e "$d/liba.a.previous" ]; then
+    ok "$how: building again with nothing changed writes and stamps both, and leaves no .previous"
+  else
+    bad "$how: an unchanged rebuild failed:"; sed 's/^/      /' "$tmp/lo.log"
+  fi
+  sum="$(cat "$d/liba-source-id.txt" "$d/liba.a.sha256")"
+  lo_build_zig ""
+  if lo_run "$how"; then
+    bad "$how: a build that wrote no archive passed"
+  elif lo_check "$d/liba.a"; then
+    bad "$how: a build that wrote no archive stamped the earlier one as current"
+  elif [ "$(cat "$d/liba-source-id.txt" "$d/liba.a.sha256")" = "$sum" ] && (cd "$d" && "$S/sha256.sh" -c liba.a.sha256 >/dev/null); then
+    ok "$how: a build that writes no archive fails; the earlier one keeps its own stamps"
+  else
+    bad "$how: a build that wrote no archive changed the earlier one or its stamps"
+  fi
+  lo_build_zig "liba.a"
+  if lo_run "$how" && lo_check "$d/liba.a" && [ ! -e "$d/libb.a" ] && [ -f "$d/libb.a.previous" ] &&
+     grep -q 'did not write .*libb.a' "$tmp/lo.log"; then
+    ok "$how: an archive the build no longer writes is moved aside and named, not stamped"
+  else
+    bad "$how: an archive the build no longer writes was handled wrongly:"; sed 's/^/      /' "$tmp/lo.log"
+  fi
+  sum="$(cat "$d/liba-source-id.txt" "$d/liba.a.sha256")"
+  lo_build_zig "broken"
+  if ! lo_run "$how" && [ "$(cat "$d/liba-source-id.txt" "$d/liba.a.sha256")" = "$sum" ] &&
+     (cd "$d" && "$S/sha256.sh" -c liba.a.sha256 >/dev/null); then
+    ok "$how: a failed build leaves the earlier archive and its stamps as they were"
+  else
+    bad "$how: a failed build lost or changed the earlier archive"
+  fi
+done
 
 # FC6894C5: zterm_plex's ensure-fresh-lib.sh (aiconductor's Xcode Run Script; the program
 # was terminal_mux) decided "current" from the source-id plus file times, so an archive

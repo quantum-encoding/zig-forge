@@ -27,6 +27,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../scripts/zig-toolchain.sh
 . "$SCRIPT_DIR/../scripts/zig-toolchain.sh"
 forge_zig_require
+# shellcheck source=../scripts/archives-aside.sh
+. "$SCRIPT_DIR/../scripts/archives-aside.sh"
 # Zig 0.16+ uses simplified target triples (no vendor). The deployment floor is explicit
 # (26.0, the fleet's): an un-versioned target takes Zig's default (iOS 15 on 0.16, iOS 18
 # on 0.17), and an archive newer than the app linking it makes ld warn "built for newer".
@@ -120,6 +122,7 @@ build_lib() {
     # Build for iOS device (arm64)
     # Use ReleaseSmall + strip to avoid linking std.debug (which uses macOS-only APIs)
     echo -e "  → iOS Device ($IOS_TARGET)"
+    archives_aside "$OUTPUT_DIR/ios-arm64/lib${lib_name}.a" || return 1
     if "$ZIG" build-lib \
         -target $IOS_TARGET \
         "-O$mode" \
@@ -134,14 +137,17 @@ build_lib() {
         -femit-bin="$OUTPUT_DIR/ios-arm64/lib${lib_name}.a" \
         2>&1; then
         echo -e "${GREEN}  ✓ iOS Device${NC}"
-        finish_archive "$OUTPUT_DIR/ios-arm64/lib${lib_name}.a" "$id" || return 1
+        finish_archive "$OUTPUT_DIR/ios-arm64/lib${lib_name}.a" "$id" || { archives_restore; return 1; }
+        archives_settle
     else
+        archives_restore
         echo -e "${RED}  ✗ iOS Device failed${NC}"
         return 1
     fi
 
     # Build for iOS Simulator (arm64)
     echo -e "  → iOS Simulator ($IOS_SIM_TARGET)"
+    archives_aside "$OUTPUT_DIR/ios-sim-arm64/lib${lib_name}.a" || return 1
     if "$ZIG" build-lib \
         -target $IOS_SIM_TARGET \
         "-O$mode" \
@@ -156,8 +162,10 @@ build_lib() {
         -femit-bin="$OUTPUT_DIR/ios-sim-arm64/lib${lib_name}.a" \
         2>&1; then
         echo -e "${GREEN}  ✓ iOS Simulator${NC}"
-        finish_archive "$OUTPUT_DIR/ios-sim-arm64/lib${lib_name}.a" "$id" || return 1
+        finish_archive "$OUTPUT_DIR/ios-sim-arm64/lib${lib_name}.a" "$id" || { archives_restore; return 1; }
+        archives_settle
     else
+        archives_restore
         echo -e "${RED}  ✗ iOS Simulator failed${NC}"
         return 1
     fi
