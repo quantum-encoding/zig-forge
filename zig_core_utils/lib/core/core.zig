@@ -122,11 +122,11 @@ pub fn finish(status: u8) u8 {
     return status;
 }
 
-/// Flush and leave.
 /// Called once before the program ends early, also when memory runs out: to clear away
 /// what is unfinished. It must not need memory.
 pub var at_exit: ?*const fn () void = null;
 
+/// Flush and leave.
 pub fn exit(status: u8) noreturn {
     if (at_exit) |f| {
         at_exit = null;
