@@ -31,6 +31,29 @@ is "also after an interrupt" yes "$(last 6 200 '^c' bash -c "trap : INT; '$Z' f;
 is "a terminal that knows no sequences" "1|2|3|--More--(3%)|" "$(last 4 40 '' python3 -c 'import os,sys; os.environ["TERM"]="dumb"; os.execv(sys.argv[1],sys.argv[1:])' "$Z" f)"
 is "no terminal: a plain copy" "$(cat f)" "$(cat f | "$Z")"
 is "with the names of files" ":::::::::::::: g ::::::::::::::" "$("$Z" g f < /dev/null | head -3 | tr '\n' ' ' | sed 's/ $//')"
+ended() { python3 - "$Z" "$1" <<'P'
+import os, pty, select, signal, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], [sys.argv[1], "f"])
+select.select([fd], [], [], 10)
+time.sleep(.5)
+if sys.argv[2] == "gone": os.close(fd)
+else: os.kill(pid, signal.SIGTERM)
+for _ in range(100):
+    p, st = os.waitpid(pid, os.WNOHANG)
+    if p: break
+    # macOS lets a program end only once its last output has been read.
+    if sys.argv[2] != "gone" and select.select([fd], [], [], .05)[0]:
+        try: os.read(fd, 4096)
+        except OSError: pass
+    time.sleep(.05)
+else: os.kill(pid, signal.SIGKILL); st = -1
+print(os.waitstatus_to_exitcode(st) if st >= 0 else "still running")
+P
+}
+is "it ends by the signal when its terminal goes" -1 "$(ended gone)"
+is "and when it is told to end" -15 "$(ended term)"
 "$Z" nofile < /dev/null > /dev/null 2>&1; is "a missing file" 1 $?
 echo "$((n - fails))/$n tests passed"
 exit $((fails > 0))

@@ -2272,7 +2272,7 @@
     "x86_64": true,
     "aarch64": true
    },
-   "tests_macos": "19/19 tests passed",
+   "tests_macos": "21/21 tests passed",
    "parity": {
     "x86_64": {
      "cases": 102,

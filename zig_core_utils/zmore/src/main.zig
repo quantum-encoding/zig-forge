@@ -812,7 +812,10 @@ fn signals() void {
 fn onEnd(sig: c_int) callconv(.c) void {
     sys.writeAll(1, if (smart) "\r\x1b[K" else "\n") catch {};
     host.setTerminal(tty, &before_us, false) catch {};
-    sys.exit(if (sig == core.proc.sig("INT")) 0 else @intCast(128 + sig));
+    if (sig == core.proc.sig("INT")) sys.exit(0);
+    // End by the signal itself, once this returns, so that a waiting program sees it.
+    sys.onSignal(@intCast(sig), .default) catch {};
+    sys.kill(sys.getpid(), @intCast(sig)) catch sys.exit(@intCast(128 + sig));
 }
 
 fn onQuit(_: c_int) callconv(.c) void {
