@@ -430,6 +430,10 @@ pub const Copier = struct {
             const no: ?sys.Error = if (d.isDir() and !isEmpty(dst)) error.ENOTEMPTY else if (sys.access(sys.cwd, parent, .{ .w = true, .x = true })) |_| null else |e| e;
             if (no) |e| return c.failed(e, blocked, .{ core.qa(src), core.qa(dst) });
         }
+        const beside = moved.besideOther(sys.cwd, std.mem.trimEnd(u8, dst, "/")) catch |e|
+            return c.failed(e, "cannot look beside {f}", .{core.qa(dst)});
+        if (beside) |other| if (!moved.isLeftOver(other))
+            return c.refuse("cannot move {f} to {f}, as macOS would overwrite {f}, which is a file of its own", .{ core.qa(src), core.qa(dst), core.qa(other) });
         // A folder that cannot be opened cannot be flushed, so better know it now.
         if (sys.open(parent, .{ .directory = true })) |d| sys.close(d) else |e|
             return c.failed(e, "cannot open {f}, which a move from another file system needs", .{core.qa(parent)});

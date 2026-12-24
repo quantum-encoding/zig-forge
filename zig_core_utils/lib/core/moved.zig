@@ -116,6 +116,10 @@ pub fn take(dir: sys.fd_t, name0: []const u8, st: Stat, item: ?Item) sys.Error!b
     const folder = name[0..if (std.mem.lastIndexOfScalar(u8, name, '/')) |k| k + 1 else 0];
     var b: [4096]u8 = undefined;
     const aside = std.fmt.bufPrint(&b, "{s}.{s}-old-{x}", .{ folder, core.name, std.mem.readInt(u64, &r, .little) }) catch return error.ENAMETOOLONG;
+    if (try besideOther(dir, name)) |other| {
+        core.warn("{f} stays, as macOS would delete {f} with it, which is a file of its own", .{ core.qa(name), core.qa(other) });
+        return error.EPERM;
+    }
     // On FAT and exFAT macOS gives an empty file a new number with every name. A handle
     // from before shows which number it has then.
     const handle: ?sys.fd_t = if (st.isReg() and st.size == 0) sys.openAt(dir, name, .{ .nofollow = true, .nonblock = true }) catch null else null;
@@ -190,14 +194,18 @@ pub fn companionOf(name: []const u8) ?[]const u8 {
 /// to, and so travels with that. macOS hides what it does not understand, and others
 /// may write such files too; those are files like any other.
 pub fn holdsAttributes(path: []const u8, owner: []const u8) bool {
-    const fd = sys.open(path, .{ .nofollow = true, .nonblock = true }) catch return false;
+    return holdsAttributesAt(sys.cwd, path, owner);
+}
+
+fn holdsAttributesAt(dir: sys.fd_t, path: []const u8, owner: []const u8) bool {
+    const fd = sys.openAt(dir, path, .{ .nofollow = true, .nonblock = true }) catch return false;
     defer sys.close(fd);
     const st = sys.fstat(fd) catch return false;
     if (!st.isReg() or st.size > 64 << 20) return false;
     const b = std.heap.page_allocator.alloc(u8, @intCast(st.size)) catch return false;
     defer std.heap.page_allocator.free(b);
     if ((sys.readFull(fd, b) catch return false) != b.len) return false;
-    const f = sys.open(owner, .{ .nofollow = true, .nonblock = true }) catch return false;
+    const f = sys.openAt(dir, owner, .{ .nofollow = true, .nonblock = true }) catch return false;
     defer sys.close(f);
     var list: [65536]u8 = undefined;
     const names = sys.listAttrs(f, &list) catch return false;
@@ -213,6 +221,36 @@ pub fn holdsAttributes(path: []const u8, owner: []const u8) bool {
         }
     }{ .file = f });
 }
+
+var beside_buf: [4096]u8 = undefined;
+
+/// On FAT and exFAT macOS renames and deletes "._f" along with "f", whatever it is. This
+/// gives its name if it is there and holds more than the attributes of f, or something
+/// else altogether.
+pub fn besideOther(dir: sys.fd_t, path: []const u8) sys.Error!?[]const u8 {
+    if (sys.is_linux) return null;
+    const k = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| i + 1 else 0;
+    if (std.mem.startsWith(u8, path[k..], "._")) return null;
+    const other = std.fmt.bufPrint(&beside_buf, "{s}._{s}", .{ path[0..k], path[k..] }) catch return error.ENAMETOOLONG;
+    if (isGone(dir, other)) return null;
+    const fd = try sys.openAt(dir, other, .{ .nofollow = true, .nonblock = true });
+    const kind = sys.darwinFsType(fd);
+    sys.close(fd);
+    const name = std.mem.sliceTo(&(try kind), 0);
+    if (!std.mem.eql(u8, name, "msdos") and !std.mem.eql(u8, name, "exfat")) return null;
+    return if (holdsAttributesAt(dir, other, path)) null else other;
+}
+
+/// Whether a file starts as those in which macOS keeps attributes. One without its owner
+/// is what is left of a file that others have deleted.
+pub fn isLeftOver(path: []const u8) bool {
+    const fd = sys.open(path, .{ .nofollow = true, .nonblock = true }) catch return false;
+    defer sys.close(fd);
+    var b: [24]u8 = undefined;
+    return (sys.readFull(fd, &b) catch return false) == b.len and std.mem.eql(u8, &b, magic);
+}
+
+const magic = "\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ";
 
 /// Reads an AppleDouble file, noting which bytes have been accounted for.
 const Parts = struct {
@@ -267,7 +305,7 @@ fn allShown(b: []const u8, names: []const u8, shown: anytype) bool {
 }
 
 fn accountFor(p: Parts, names: []const u8, shown: anytype) error{Odd}!void {
-    try p.expect(0, "\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ");
+    try p.expect(0, magic);
     var had = [2]bool{ false, false };
     for (0..try p.int(u16, 24)) |i| {
         const e = 26 + 12 * i;

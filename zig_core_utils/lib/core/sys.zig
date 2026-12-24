@@ -61,6 +61,8 @@ const C = struct {
     extern "c" fn getmntinfo(list: *[*]DarwinStatfs, flags: c_int) c_int;
     extern "c" fn @"getmntinfo$INODE64"(list: *[*]DarwinStatfs, flags: c_int) c_int;
     extern "c" fn statfs(path: [*:0]const u8, buf: *DarwinStatfs) c_int;
+    extern "c" fn fstatfs(fd: c_int, buf: *DarwinStatfs) c_int;
+    extern "c" fn @"fstatfs$INODE64"(fd: c_int, buf: *DarwinStatfs) c_int;
     extern "c" fn ioctl(fd: c_int, req: c_ulong, ...) c_int;
     extern "c" fn fcntl(fd: c_int, cmd: c_int, ...) c_int;
     extern "c" fn fcopyfile(in: c_int, out: c_int, state: ?*anyopaque, flags: u32) c_int;
@@ -814,6 +816,15 @@ pub fn fsInfo(path: []const u8) Error!FsInfo {
         .fsid = s.fsid,
         .namelen = 255,
     };
+}
+
+/// macOS: the type of the file system an open file is on, as in `FsInfo`.
+pub fn darwinFsType(fd: fd_t) Error![16]u8 {
+    if (isHeld(fd)) return error.EBADF;
+    if (is_linux) return error.ENOSYS;
+    var s: DarwinStatfs = undefined;
+    _ = try cx(if (arm) C.fstatfs(fd, &s) else C.@"fstatfs$INODE64"(fd, &s));
+    return s.type_name;
 }
 
 /// The mounted file systems, where a call lists them: macOS. Linux has a file.

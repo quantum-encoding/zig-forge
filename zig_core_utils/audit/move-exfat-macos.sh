@@ -84,6 +84,14 @@ done
 $P/zmv ap/nmounted ex/n; r=$?; ok "accented names to it (exit $r)" '[ $r = 0 -a "$(cat ex/n/f*.txt)$(tag ex/n/f*.txt)" = xt ] && ! there ap/nmounted'
 echo old > "ex/v$u.txt"; echo new > ap/v; again; n=$(echo ex/v*.txt); $P/zmv ap/v "$n"; r=$?; ok "over a file with an accent (exit $r)" '{ [ $r = 0 -a "$(cat ex/v*.txt)" = new ] && ! there ap/v; } || [ $r != 0 -a "$(cat ex/v*.txt ap/v | tr -d "\n")" = oldnew ]'
 
+# macOS deletes, renames and overwrites "._f" along with "f", even if it is something else.
+other() { mkdir $1; echo own > $1/own; echo "a file of its own" > $1/._own; }
+saved() { grep -qs "a file of its own" "$@"; }
+other ex/x1; $P/zmv ex/x1/own ap/x1 2>/dev/null; r=$?; ok "a foreign ._ file beside a single file (exit $r)" 'saved ex/x1/._own ap/._x1 && [ "$(cat ex/x1/own ap/x1 2>/dev/null | head -1)" = own ]'
+other ex/x2; $P/zmv ex/x2 ap/x2; r=$?; ok "one in a folder (exit $r)" '[ $r = 0 ] && saved ap/x2/._own && ! there ex/x2'
+other ex/x3; echo new > ap/x3; $P/zmv ap/x3 ex/x3/own 2>/dev/null; r=$?; ok "one beside the target (exit $r)" 'saved ex/x3/._own && [ -n "$(cat ap/x3 2>/dev/null)$(grep new ex/x3/own)" ]'
+mkdir ex/x4; echo "a file of its own" > ex/x4/._new; echo new > ap/x4; $P/zmv ap/x4 ex/x4/new 2>/dev/null; r=$?; ok "one beside a new target (exit $r)" 'saved ex/x4/._new && [ -n "$(cat ap/x4 ex/x4/new 2>/dev/null)" ]'
+
 # Copies take the attributes along with the files, too.
 fill ex/k; $P/zcp -a ex/k ex/k2; r=$?; ok "zcp -a on the same disk (exit $r)" '[ $r = 0 -a "$(cat ex/k2/f1)$(tag ex/k2/f1)$(tag ex/k2/sub)$(rsrc ex/k2/f2)" = "data1onedir$fork" ]'
 $P/zcp -a ex/k ap/k; r=$?; ok "zcp -a to another (exit $r)" '[ $r = 0 -a "$(tag ap/k/f1)$(tag ap/k/sub)$(rsrc ap/k/f2)" = "onedir$fork" -a -z "$(find ap/k -name "._*")" ]'

@@ -168,13 +168,17 @@ pub const Remover = struct {
             d.deinit();
             return false;
         }) |x| names.append(a, a.dupe(u8, x.name) catch core.oom()) catch core.oom();
-        // These go by themselves with the file they belong to, and that one would seem
-        // changed without them.
-        if (r.o.moved != null) std.mem.sort([]const u8, names.items, {}, struct {
-            fn less(_: void, x: []const u8, y: []const u8) bool {
-                return core.moved.companionOf(x) == null and core.moved.companionOf(y) != null;
-            }
-        }.less);
+        if (r.o.moved) |m| {
+            // On FAT macOS deletes "._f" with "f". If it is a file of its own, it goes first,
+            // to be checked like others; if it holds the attributes of f, last, as f would
+            // seem changed without them.
+            var sorted: std.ArrayListUnmanaged([]const u8) = .empty;
+            for ([_]u2{ 0, 1, 2 }) |turn| for (names.items) |x| {
+                const own: u2 = if (core.moved.companionOf(x) == null) 1 else if (m.items.get(core.join(r.path.items, x))) |i| (if (i.companion) 2 else 0) else 1;
+                if (own == turn) sorted.append(a, x) catch core.oom();
+            };
+            names = sorted;
+        }
         l.names = names.items;
         if (l.names.len > 0 and !r.agree(dir, name, st, .descend)) {
             l.mem.deinit();

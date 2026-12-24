@@ -674,7 +674,8 @@
     "extended attributes and ACLs are not copied on Linux",
     "on macOS, not tried with iCloud files whose contents are not on the disk",
     "--debug prints what --verbose does",
-    "names in one tree that are one at the destination are refused; GNU's keeps only one of them (deliberate)"
+    "names in one tree that are one at the destination are refused; GNU's keeps only one of them (deliberate)",
+    "on exFAT and FAT macOS overwrites an ordinary file named ._f when f is made there"
    ]
   },
   {
@@ -2336,6 +2337,7 @@
     "attributes that the other file system cannot hold are left out with a warning",
     "kill -9 or a power cut can leave a copy named .zmv-*, or an original named .zmv-old-*",
     "on macOS, a folder with an ordinary file named ._f beside f is refused if it goes to exFAT or FAT, and stays",
+    "on exFAT and FAT macOS deletes or overwrites ._f with f, even if it is an ordinary file; f is then refused and stays, but a rename within the disk takes ._f along as macOS does",
     "network disks have not been tried",
     "from FAT, a file whose number changes in the moment it is looked at stays although its copy arrived; the status is 1",
     "on macOS, not tried with iCloud files whose contents are not on the disk"
