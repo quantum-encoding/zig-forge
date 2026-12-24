@@ -1,11 +1,83 @@
 !ref curl
+# web.py runs its argument next to a web server at $U. The options that zcurl refuses,
+# and where it is stricter than curl, are in zcurl/src/gnu_parity_test.zig.
 !setup
-mkdir -p srv; echo page > srv/a; printf 'bin\0x' > srv/b
+printf 'line one\r\nline two\n' > two; printf 'bin\0x' > bin; printf 'X-File: 1\nX-More: 2\n' > heads; echo old > old; ln -s old link
 !end
-$T -s file:///etc/hostname
 $T
 $T --bogus
+$T -o
+$T -m x http://a/
 $T -s http://127.0.0.1:1/
-$T -s http://nosuch.invalid/
+$T -sS http://nosuch.invalid/
 $T -s bogus://x
-cd srv; p=$((20000+$$%20000)); python3 -m http.server $p >/dev/null 2>&1 & sleep 1; p=$((20000+$$%20000)); $T -s http://127.0.0.1:$p/a; $T -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:$p/none; $T -sf http://127.0.0.1:$p/none; echo $?; $T -sI http://127.0.0.1:$p/a | head -1 | tr -d '\r'; kill %1
+$T -s http://
+$T -s 'http://a b/'
+$T -s 'ht!tp://x/'
+$T -s --proto =https http://127.0.0.1:1/
+T=$T python3 $AUDIT/web.py '$T -s $U/a; echo $?'
+T=$T python3 $AUDIT/web.py '$T -s $U/a $U/empty $U/nul; echo $?'
+T=$T python3 $AUDIT/web.py '$T -s $U/status/404; echo $?'
+T=$T python3 $AUDIT/web.py '$T -sf $U/status/404; echo $?'
+T=$T python3 $AUDIT/web.py '$T -sSf $U/status/503 2>&1; echo $?'
+T=$T python3 $AUDIT/web.py '$T -s --fail-with-body $U/status/404; echo $?'
+T=$T python3 $AUDIT/web.py '$T -sf $U/status/404 $U/a; echo $?'
+T=$T python3 $AUDIT/web.py '$T -sf --fail-early $U/status/404 $U/a; echo $?'
+T=$T python3 $AUDIT/web.py '$T -sfi $U/status/404; echo $?'
+T=$T python3 $AUDIT/web.py '$T -si $U/a; $T -sI $U/a; $T -s -D h $U/a -o b; cat h b'
+T=$T python3 $AUDIT/web.py '$T -s -D - -o /dev/null $U/a; $T -s -D h $U/a $U/empty; cat h'
+T=$T python3 $AUDIT/web.py '$T -s $U/echo'
+T=$T python3 $AUDIT/web.py '$T -s "$U/echo?a=1&b=2#frag"'
+T=$T python3 $AUDIT/web.py '$T -s ${U#http://}/echo'
+T=$T python3 $AUDIT/web.py '$T -s $U; echo; $T -s "$U?x"'
+T=$T python3 $AUDIT/web.py '$T -s -XDELETE $U/echo; $T -s -X OPTIONS $U/echo; $T -s -X PATCH -d x $U/echo'
+T=$T python3 $AUDIT/web.py '$T -s -d a=1 -d b=2 $U/echo'
+T=$T python3 $AUDIT/web.py '$T -s -d @two $U/echo; $T -s --data-binary @two $U/echo; $T -s --data-binary @bin $U/echo; $T -s --data-raw @two $U/echo'
+T=$T python3 $AUDIT/web.py '$T -s -d @- $U/echo < two'
+T=$T python3 $AUDIT/web.py '$T -s -d "" $U/echo'
+T=$T python3 $AUDIT/web.py '$T -s -G -d a=1 -d b=2 $U/echo; $T -s -G -d a=1 "$U/echo?z"; $T -sG $U/echo'
+T=$T python3 $AUDIT/web.py '$T -s --data-urlencode "a b&c" --data-urlencode "=x=y" --data-urlencode "n=ä +/~" --data-urlencode n@two --data-urlencode @two $U/echo'
+T=$T python3 $AUDIT/web.py '$T -s --json "{\"a\":1}" $U/echo; $T -s --json "{" --json "}" $U/echo'
+T=$T python3 $AUDIT/web.py '$T -s --json 1 -H "Content-Type: a/b" -H "Accept: c/d" $U/echo'
+T=$T python3 $AUDIT/web.py '$T -s -H "X-A: 1" -H "X-B:2" -H "X-Empty;" -H "Accept:" -H junk $U/echo'
+T=$T python3 $AUDIT/web.py '$T -s -H @heads $U/echo'
+T=$T python3 $AUDIT/web.py '$T -s -d x -H "Content-Type:" $U/echo'
+T=$T python3 $AUDIT/web.py '$T -s -A me/1 $U/agent; $T -s -H "User-Agent: me/2" $U/agent; $T -s -A me/1 -H "User-Agent: me/2" $U/agent'
+T=$T python3 $AUDIT/web.py '$T -s -A "" $U/echo'
+T=$T python3 $AUDIT/web.py '$T -s -u me:se:cret $U/echo; $T -s http://me:pass%20word@127.0.0.1:$P/echo; $T -s http://me@127.0.0.1:$P/echo; $T -s -u a:b http://me:x@127.0.0.1:$P/echo'
+T=$T python3 $AUDIT/web.py '$T -s -b a=b -e http://ref/ -r 0-4 $U/echo'
+T=$T python3 $AUDIT/web.py '$T -s -T two $U/echo; $T -s -T two $U/echo/'
+T=$T python3 $AUDIT/web.py '$T -s -T /nosuch $U/echo; echo $?'
+T=$T python3 $AUDIT/web.py '$T -s -d @/nosuch $U/echo; echo $?'
+T=$T python3 $AUDIT/web.py '$T -s $U/to/302?/echo; $T -sL $U/to/302?/echo; $T -sL $U/to/301?echo'
+T=$T python3 $AUDIT/web.py '$T -sL -d a=1 $U/to/302?/echo; $T -sL -d a=1 $U/to/303?/echo; $T -sL -d a=1 $U/to/307?/echo; $T -sL -d a=1 $U/to/308?/echo'
+T=$T python3 $AUDIT/web.py '$T -sL -u a:b -b c=d $U/to/302?/echo; $T -sL -u a:b $U/to/302?$Q/echo'
+T=$T python3 $AUDIT/web.py '$T -sL $U/hops/5; $T -sL --max-redirs 3 $U/hops/5; echo $?; $T -sL --max-redirs 5 $U/hops/5; echo $?'
+T=$T python3 $AUDIT/web.py '$T -sL --max-redirs 0 $U/hops/1; echo $?; $T -sL --max-redirs 0 $U/a; echo $?'
+T=$T python3 $AUDIT/web.py '$T -sL -w "%{num_redirects} %{http_code}\n" $U/hops/4 -o /dev/null'
+T=$T python3 $AUDIT/web.py '$T -s -o new $U/a; echo $?; $T -s -o old $U/a; $T -s -onew2 $U/empty; $T -s -o - $U/a'
+T=$T python3 $AUDIT/web.py '$T -s -o x -o y $U/a $U/empty; $T -s -o z $U/a $U/empty; echo $?'
+T=$T python3 $AUDIT/web.py '$T -sf -o new $U/status/404; echo $?; $T -sf -o old $U/status/404; cat old'
+T=$T python3 $AUDIT/web.py '$T -s -O $U/a; $T -s -O "$U/echo?q=1" ; $T -s -O $U/status/200; echo $?'
+T=$T python3 $AUDIT/web.py '$T -s -o no/such $U/a; echo $?; $T -s --create-dirs -o no/such/dir $U/a; echo $?'
+T=$T python3 $AUDIT/web.py '$T -s -o /dev/null $U/a; echo $?; $T -s -o . $U/a; echo $?'
+T=$T python3 $AUDIT/web.py '$T -s $U/a > /dev/full; echo $?'
+[nostdout] T=$T python3 $AUDIT/web.py '$T -s $U/short; echo $? > n'
+T=$T python3 $AUDIT/web.py '$T -s $U/cut; echo; echo ${PIPESTATUS[0]}; $T -s $U/cut > f; echo $?'
+T=$T python3 $AUDIT/web.py '$T -s $U/gzip; $T -s --compressed $U/gzip; $T -s --compressed $U/deflate; $T -s $U/deflate | md5sum'
+T=$T python3 $AUDIT/web.py '$T -s --compressed $U/badgzip > b; echo $?; $T -s $U/badgzip | md5sum'
+T=$T python3 $AUDIT/web.py '$T -s --compressed $U/a'
+T=$T python3 $AUDIT/web.py '$T -s $U/drop; echo $?'
+T=$T python3 $AUDIT/web.py '$T -s -m 0.5 $U/slow; echo $?; $T -s -m 5 $U/slow; echo $?'
+T=$T python3 $AUDIT/web.py '$T -s $U/status/204; $T -s $U/status/304; $T -s -o e $U/status/204; echo $?'
+T=$T python3 $AUDIT/web.py '$T -s --retry 1 -f $U/busy/2/b; echo $?'
+T=$T python3 $AUDIT/web.py '$T -sS --retry 2 --retry-delay 1 $U/status/200 $U/status/404; echo $?'
+T=$T python3 $AUDIT/web.py '$T -s --max-filesize 5 $U/a; echo $?; $T -s --max-filesize 1k $U/a; echo $?'
+T=$T python3 $AUDIT/web.py '$T -s -w "%{http_code} %{response_code} %{content_type} %{size_download} %{num_redirects} %{method} %{exitcode} %{urlnum} %{scheme} %{http_version} %{num_headers}\n" $U/a'
+T=$T python3 $AUDIT/web.py '$T -s -o f -w "%{filename_effective}|%header{x-twice}|%header{none}|%%|%{nosuch}|\\t|\\q|%{open\n" $U/a'
+T=$T python3 $AUDIT/web.py '$T -s -w "%{http_code} %{exitcode} %{errormsg}\n" http://127.0.0.1:1/ | cut -d" " -f1,2; $T -s -d abc -o /dev/null -w "%{size_upload}\n%{stderr}x%{stdout}y%{onerror}z\n" $U/a'
+T=$T python3 $AUDIT/web.py '$T -s -o /dev/null -w "%{redirect_url}\n" $U/to/302?/b?c | sed s/$P/P/; $T -s -o /dev/null -w "%{url_effective}\n" $U | sed s/$P/P/'
+T=$T python3 $AUDIT/web.py '$T -s -g "$U/echo?a[1]={x}"'
+T=$T python3 $AUDIT/web.py '$T -s --url $U/a; $T -s -- $U/a; $T $U/a -s'
+T=$T python3 $AUDIT/web.py '$T -sN $U/a; $T -s --http1.1 --tlsv1.2 --no-buffer --no-progress-meter -q $U/a'
+T=$T python3 $AUDIT/web.py '$T -s --no-location $U/to/302?/a; $T -s --no-fail -f $U/status/404; echo $?'

@@ -1,428 +1,599 @@
-//! zcurl - Command-line HTTP client
-//!
-//! A curl-like HTTP client built on Zig's std.http.
-//! Supports GET, POST, PUT, DELETE, HEAD with TLS.
+//! curl for http and https, on http_sentinel. Where a transfer could give a password
+//! away, reach a private address or destroy a file, it is stricter than curl's.
 
 const std = @import("std");
-const http = std.http;
-const posix = std.posix;
-const libc = std.c;
+const core = @import("core");
+const http = @import("http-sentinel");
+const options = @import("options.zig");
+const Sink = @import("sink.zig").Sink;
+const sinks = @import("sink.zig");
+const writeout = @import("writeout.zig");
 
-const VERSION = "1.0.0";
+const sys = core.sys;
+const Client = http.HttpClient;
+const Options = options.Options;
 
-// GNU curl exit-code scheme (subset we implement). See `man curl` EXIT CODES.
-const EXIT_OK: u8 = 0;
-const EXIT_USAGE: u8 = 2; // failed to init / bad usage
-const EXIT_URL_MALFORMED: u8 = 3; // URL malformed
-const EXIT_COULDNT_CONNECT: u8 = 7; // failed to connect / transfer
+pub const std_options = core.std_options;
 
-const Config = struct {
-    method: http.Method = .GET,
-    headers: [32]http.Header = undefined,
-    header_count: usize = 0,
-    data: ?[]const u8 = null,
-    output_file: ?[]const u8 = null,
-    include_headers: bool = false,
-    verbose: bool = false,
-    silent: bool = false,
-    follow_redirects: bool = false,
-    max_redirects: u16 = 50,
-    head_only: bool = false,
-    user_agent: []const u8 = "zcurl/" ++ VERSION,
+const version = "2.0";
+
+const help =
+    \\Usage: zcurl [OPTION]... URL...
+    \\Transfer data from or to a server over HTTP or HTTPS.
+    \\
+    \\What to ask for:
+    \\  -X, --request METHOD       GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS
+    \\  -H, --header LINE          send this header; "Name:" leaves a default one out,
+    \\                             "Name;" sends it empty, @FILE reads lines from FILE
+    \\  -d, --data DATA            send DATA in a POST request; @FILE reads FILE and
+    \\                             leaves line ends out; more than one is joined with &
+    \\      --data-raw DATA        the same, with no meaning for @
+    \\      --data-binary DATA     the same, with line ends kept
+    \\      --data-urlencode DATA  the same, with DATA encoded: TEXT, =TEXT, NAME=TEXT,
+    \\                             @FILE or NAME@FILE
+    \\      --json DATA            send DATA as JSON
+    \\  -G, --get                  put the data into the URL and use GET
+    \\  -I, --head                 ask for the headers only
+    \\  -T, --upload-file FILE     send FILE in a PUT request
+    \\  -u, --user NAME:PASSWORD   log in with basic authentication
+    \\  -A, --user-agent NAME      be NAME instead of zcurl
+    \\  -b, --cookie NAME=VALUE    send a cookie
+    \\  -e, --referer URL          send this Referer header
+    \\  -r, --range RANGE          ask for these bytes only, such as 0-99
+    \\      --compressed           ask for compression, and undo it
+    \\  -g, --globoff              take {} and [] in a URL as they are
+    \\      --url URL              the same as URL
+    \\
+    \\Where to go:
+    \\  -L, --location             follow redirects
+    \\      --max-redirs N         at most N of them (50)
+    \\      --proto LIST           schemes to use, such as =https
+    \\      --proto-redir LIST     schemes that a redirect may lead to
+    \\      --public-only          connect to public addresses only
+    \\      --cacert FILE          trust the certificates in FILE instead of the system's
+    \\
+    \\What to do with the answer:
+    \\  -o, --output FILE          write it to FILE
+    \\  -O, --remote-name          write it to a file named like the last part of the URL
+    \\      --create-dirs          make the directories that -o needs
+    \\  -i, --include              write the headers too
+    \\  -D, --dump-header FILE     write the headers to FILE
+    \\  -f, --fail                 status 400 and above is an error (exit status 22)
+    \\      --fail-with-body       the same, but write the answer all the same
+    \\  -w, --write-out FORMAT     write FORMAT afterwards, such as '%{http_code}\n'
+    \\      --max-filesize SIZE    stop when more than SIZE arrives
+    \\
+    \\How hard to try:
+    \\  -m, --max-time SECONDS     for the whole transfer
+    \\      --retry N              try N more times after a time-out or status 408, 429,
+    \\                             500, 502, 503 or 504
+    \\      --retry-delay SECONDS  wait this long each time
+    \\      --retry-max-time SECONDS   start no new try after this time
+    \\      --retry-connrefused    also when the connection is refused
+    \\      --retry-all-errors     after any error
+    \\      --fail-early           stop at the first URL that fails
+    \\
+    \\Messages:
+    \\  -s, --silent               none
+    \\  -S, --show-error           with -s, errors all the same
+    \\  -v, --verbose              show the request and the answer's headers
+    \\  -h, --help                 show this help and exit
+    \\  -V, --version              show the version and exit
+    \\
+    \\Different from curl, for safety:
+    \\  A redirect to another host, port or scheme takes along only these headers:
+    \\  Accept, Accept-Encoding, Accept-Language, Cache-Control, Content-Type, Pragma
+    \\  and User-Agent. All others are dropped, those given with -H too.
+    \\  A redirect never leads from https to http, nor from a public address to a
+    \\  private one. An address that you type may be private, unless --public-only.
+    \\  Certificates are always checked; there is no -k.
+    \\  A file gets its name when all of it has arrived, and is never written through
+    \\  a symbolic link.
+    \\  A redirect of status 301, 302 or 303 may turn the method into GET, with -X too.
+    \\There are no proxies, cookie files or configuration file (.curlrc).
+    \\
+;
+
+pub fn main(i: core.Init) u8 {
+    return core.start(i, "zcurl", help, run);
+}
+
+var opt: Options = .{};
+
+/// One try at one URL, and what came of it.
+pub const Transfer = struct {
+    url: []const u8,
+    place: options.Place = .stdout,
+    path: []const u8 = "",
+    method: std.http.Method = .GET,
+    number: usize = 0,
+    sink: Sink = .{},
+    /// Bytes of the head that went to the sink; the rest is body.
+    head_len: u64 = 0,
+    start: sys.Time = .{},
+    tries_left: u64 = 0,
+    /// When the first try began, and how long to wait before the next.
+    begin: sys.Time = .{},
+    wait: u64 = 0,
+    client: ?*Client = null,
+
+    got_head: bool = false,
+    status: u16 = 0,
+    redirects: u8 = 0,
+    headers: []const std.http.Header = &.{},
+    version: []const u8 = "0",
+    final_url: []const u8 = "",
+    first_byte: u64 = 0,
+    total: u64 = 0,
+    sent: u64 = 0,
+
+    refused: enum { no, status, redirects, again, size, sink, dump } = .no,
+    exit: u8 = 0,
+    message: []const u8 = "",
+
+    pub fn header(t: *const Transfer, name: []const u8) ?[]const u8 {
+        for (t.headers) |h| if (std.ascii.eqlIgnoreCase(h.name, name)) return h.value;
+        return null;
+    }
+
+    pub fn received(t: *const Transfer) u64 {
+        return t.sink.written + t.sink.writer.end -| t.head_len;
+    }
+
+    fn fail(t: *Transfer, code: u8, comptime fmt: []const u8, args: anytype) void {
+        t.exit = code;
+        t.message = std.fmt.allocPrint(core.arena, fmt, args) catch core.oom();
+    }
 };
 
-const ParseResult = enum { proceed, help, version, usage_error };
+fn run(args: []const []const u8) u8 {
+    options.parse(&opt, args);
+    writeout.check(opt.write_out);
+    sinks.catchSignals();
 
-/// Write the full slice, looping on short writes and retrying on EINTR.
-/// Best-effort: errors other than EINTR terminate the loop (e.g. EPIPE).
-fn writeAllFd(fd: c_int, data: []const u8) void {
-    var written: usize = 0;
-    while (written < data.len) {
-        const n = libc.write(fd, data.ptr + written, data.len - written);
-        if (n < 0) {
-            if (libc._errno().* == @intFromEnum(libc.E.INTR)) continue;
-            return; // real error (EPIPE, etc.) — nothing sane to do here
-        }
-        if (n == 0) return;
-        written += @intCast(n);
+    var client = Client.init(std.heap.smp_allocator) catch core.oom();
+    // No deinit: the connections and threads end with the program.
+    client.address_policy = if (opt.public_only) .public_only else .default;
+    // The longest head that curl takes is 300 KB.
+    client.client.read_buffer_size = 300 << 10;
+
+    var status: u8 = 0;
+    for (opt.urls.items, 0..) |url, n| {
+        var t: Transfer = .{ .url = url, .number = n };
+        if (n < opt.places.items.len) t.place = opt.places.items[n];
+        status = one(&client, &t, if (n < opt.uploads.items.len) opt.uploads.items[n] else null);
+        if (status != 0 and (opt.fail_early)) break;
     }
+    return status;
 }
 
-fn writeStdout(data: []const u8) void {
-    writeAllFd(libc.STDOUT_FILENO, data);
+/// Get one URL, in as many tries as it takes.
+fn one(client: *Client, t: *Transfer, upload: ?[]const u8) u8 {
+    var headers: std.ArrayListUnmanaged(std.http.Header) = .empty;
+    const body = prepare(client, t, upload, &headers) catch return report(t);
+    t.begin = sys.now(.mono);
+    t.client = client;
+    const fresh = t.*;
+    var left = opt.retries;
+    var delay: u64 = std.time.ns_per_s;
+    while (true) {
+        t.* = fresh;
+        t.tries_left = left;
+        t.wait = opt.retry_delay_ns orelse delay;
+        const e = attempt(client, t, headers.items, body);
+        const why = again(t, e) orelse break;
+        const wait = t.wait;
+        if (t.exit != 0) complain(t);
+        if (!opt.silent) {
+            const s = std.math.divCeil(u64, wait, std.time.ns_per_s) catch unreachable;
+            core.errOut().print("Warning: Problem : {s}. Will retry in {d} second{s}. {d} retr{s} left.\n", .{
+                why, s, if (s == 1) "" else "s", left, if (left == 1) "y" else "ies",
+            });
+        }
+        t.sink.close();
+        var pause: sys.Time = .{ .sec = @intCast(wait / std.time.ns_per_s), .nsec = @intCast(wait % std.time.ns_per_s) };
+        while (!sys.sleep(&pause)) {}
+        delay = @min(delay * 2, 600 * std.time.ns_per_s);
+        left -= 1;
+    }
+    return report(t);
 }
 
-fn writeStderr(data: []const u8) void {
-    writeAllFd(libc.STDERR_FILENO, data);
-}
-
-fn printUsage() void {
-    const usage =
-        \\Usage: zcurl [OPTIONS] URL
-        \\Transfer data from or to a server using HTTP/HTTPS.
-        \\
-        \\Options:
-        \\  -X, --request METHOD  HTTP method (GET, POST, PUT, DELETE, HEAD, PATCH)
-        \\  -H, --header HEADER   Add header (format: "Name: Value" or "Name:Value")
-        \\  -d, --data DATA       HTTP POST/PUT data
-        \\  -o, --output FILE     Write output to file instead of stdout
-        \\  -i, --include         Include response headers in output
-        \\  -I, --head            Fetch headers only (HEAD request)
-        \\  -L, --location        Follow redirects
-        \\  -s, --silent          Silent mode (no progress/errors)
-        \\  -v, --verbose         Verbose mode (show request details)
-        \\  -A, --user-agent STR  Set User-Agent header
-        \\      --help            Display this help
-        \\      --version         Show version
-        \\
-        \\Examples:
-        \\  zcurl https://example.com
-        \\  zcurl -X POST -d '{"key":"value"}' -H "Content-Type: application/json" URL
-        \\  zcurl -o output.html https://example.com
-        \\  zcurl -I https://example.com
-        \\
-    ;
-    writeStdout(usage);
-}
-
-fn printVersion() void {
-    writeStdout("zcurl " ++ VERSION ++ " - Zig HTTP client\n");
-}
-
-/// Parse a single -H argument. curl accepts both "Name: Value" and "Name:Value";
-/// the value's optional leading whitespace is trimmed. Returns false on a header
-/// with no ':' separator (invalid) or when the fixed header array is full.
-fn addHeader(cfg: *Config, header_str: []const u8) bool {
-    const sep = std.mem.indexOfScalar(u8, header_str, ':') orelse return false;
-    if (cfg.header_count >= cfg.headers.len) return false;
-    const value = std.mem.trimStart(u8, header_str[sep + 1 ..], " \t");
-    cfg.headers[cfg.header_count] = .{
-        .name = header_str[0..sep],
-        .value = value,
+/// Whether another try may be made: some are left, and it would start in time.
+fn mayRetry(t: *Transfer) bool {
+    if (t.tries_left == 0) return false;
+    if (opt.retry_delay_ns == null) if (t.client.?.last_outcome.retry_after_ms) |ms| {
+        t.wait = @max(t.wait, ms *| std.time.ns_per_ms);
     };
-    cfg.header_count += 1;
-    return true;
+    return opt.retry_max_ns == 0 or since(t.begin) +| t.wait <= opt.retry_max_ns;
 }
 
-fn parseArgs(
-    allocator: std.mem.Allocator,
-    args: [][*:0]u8,
-    cfg: *Config,
-    urls: *std.ArrayListUnmanaged([]const u8),
-) ParseResult {
-    var i: usize = 0;
-    while (i < args.len) : (i += 1) {
-        const arg = std.mem.span(args[i]);
-
-        if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
-            return .help;
-        } else if (std.mem.eql(u8, arg, "--version")) {
-            return .version;
-        } else if (std.mem.eql(u8, arg, "-X") or std.mem.eql(u8, arg, "--request")) {
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zcurl: -X requires a method\n");
-                return .usage_error;
-            }
-            const method_str = std.mem.span(args[i]);
-            if (std.mem.eql(u8, method_str, "GET")) {
-                cfg.method = .GET;
-            } else if (std.mem.eql(u8, method_str, "POST")) {
-                cfg.method = .POST;
-            } else if (std.mem.eql(u8, method_str, "PUT")) {
-                cfg.method = .PUT;
-            } else if (std.mem.eql(u8, method_str, "DELETE")) {
-                cfg.method = .DELETE;
-            } else if (std.mem.eql(u8, method_str, "HEAD")) {
-                cfg.method = .HEAD;
-                cfg.head_only = true;
-            } else if (std.mem.eql(u8, method_str, "PATCH")) {
-                cfg.method = .PATCH;
-            } else {
-                writeStderr("zcurl: unknown method: ");
-                writeStderr(method_str);
-                writeStderr("\n");
-                return .usage_error;
-            }
-        } else if (std.mem.eql(u8, arg, "-H") or std.mem.eql(u8, arg, "--header")) {
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zcurl: -H requires a header\n");
-                return .usage_error;
-            }
-            if (!addHeader(cfg, std.mem.span(args[i]))) {
-                writeStderr("zcurl: invalid or too many headers\n");
-                return .usage_error;
-            }
-        } else if (std.mem.eql(u8, arg, "-d") or std.mem.eql(u8, arg, "--data")) {
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zcurl: -d requires data\n");
-                return .usage_error;
-            }
-            cfg.data = std.mem.span(args[i]);
-            if (cfg.method == .GET) cfg.method = .POST;
-        } else if (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--output")) {
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zcurl: -o requires a filename\n");
-                return .usage_error;
-            }
-            cfg.output_file = std.mem.span(args[i]);
-        } else if (std.mem.eql(u8, arg, "-i") or std.mem.eql(u8, arg, "--include")) {
-            cfg.include_headers = true;
-        } else if (std.mem.eql(u8, arg, "-I") or std.mem.eql(u8, arg, "--head")) {
-            cfg.method = .HEAD;
-            cfg.head_only = true;
-            cfg.include_headers = true;
-        } else if (std.mem.eql(u8, arg, "-L") or std.mem.eql(u8, arg, "--location")) {
-            cfg.follow_redirects = true;
-        } else if (std.mem.eql(u8, arg, "-s") or std.mem.eql(u8, arg, "--silent")) {
-            cfg.silent = true;
-        } else if (std.mem.eql(u8, arg, "-v") or std.mem.eql(u8, arg, "--verbose")) {
-            cfg.verbose = true;
-        } else if (std.mem.eql(u8, arg, "-A") or std.mem.eql(u8, arg, "--user-agent")) {
-            i += 1;
-            if (i >= args.len) {
-                writeStderr("zcurl: -A requires a user-agent string\n");
-                return .usage_error;
-            }
-            cfg.user_agent = std.mem.span(args[i]);
-        } else if (arg.len > 0 and arg[0] != '-') {
-            // GNU curl fetches every URL argument in sequence.
-            urls.append(allocator, arg) catch return .usage_error;
-        } else {
-            writeStderr("zcurl: unknown option: ");
-            writeStderr(arg);
-            writeStderr("\n");
-            return .usage_error;
-        }
-    }
-
-    if (urls.items.len == 0) {
-        writeStderr("zcurl: no URL specified\n");
-        writeStderr("Try 'zcurl --help' for more information.\n");
-        return .usage_error;
-    }
-
-    return .proceed;
+/// The reason to try once more, if there is one.
+fn again(t: *Transfer, e: ?anyerror) ?[]const u8 {
+    if (t.refused == .again) return "HTTP error";
+    if (!mayRetry(t)) return null;
+    // What went to standard output cannot be taken back.
+    if (t.exit == 0 or (t.sink.temp == null and t.received() > 0)) return null;
+    const err = e orelse return if (opt.retry_all) "(retrying all errors)" else null;
+    if (err == error.Timeout) return "timeout";
+    if (err == error.ConnectionRefused and opt.retry_refused) return "connection refused";
+    if (t.exit == 6 and err != error.UnknownHostName) return "name lookup failed";
+    return if (opt.retry_all) "(retrying all errors)" else null;
 }
 
-/// Print the status line and headers of a response (for -i / -I / -v).
-/// Uses the server's actual HTTP version and reason phrase.
-fn writeHead(response: *http.Client.Response) void {
-    var buf: [256]u8 = undefined;
-    const reason = if (response.head.reason.len != 0)
-        response.head.reason
-    else
-        (response.head.status.phrase() orelse "");
-    const line = std.fmt.bufPrint(&buf, "{s} {d} {s}\r\n", .{
-        @tagName(response.head.version),
-        @intFromEnum(response.head.status),
-        reason,
-    }) catch "HTTP/1.1 ???\r\n";
-    writeStdout(line);
-
-    var it = response.head.iterateHeaders();
-    while (it.next()) |h| {
-        writeStdout(h.name);
-        writeStdout(": ");
-        writeStdout(h.value);
-        writeStdout("\r\n");
-    }
-    writeStdout("\r\n");
+fn report(t: *Transfer) u8 {
+    if (t.exit != 0) complain(t);
+    if (opt.write_out.len > 0) writeout.write(opt.write_out, t);
+    core.out.flush();
+    t.sink.close();
+    return t.exit;
 }
 
-/// Fetch a single URL. Returns the process exit code for this transfer.
-fn fetchOne(
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    cfg: *const Config,
-    url: []const u8,
-) u8 {
-    var client = http.Client{
-        .allocator = allocator,
-        .io = io,
-    };
-    defer client.deinit();
-
-    const uri = std.Uri.parse(url) catch {
-        if (!cfg.silent) writeStderr("zcurl: invalid URL\n");
-        return EXIT_URL_MALFORMED;
-    };
-
-    // If following redirects, allow up to max_redirects; otherwise leave them
-    // unhandled (curl without -L does not follow — it emits the 3xx response).
-    const redirect_behavior: http.Client.Request.RedirectBehavior = if (cfg.follow_redirects)
-        http.Client.Request.RedirectBehavior.init(cfg.max_redirects)
-    else
-        .unhandled;
-
-    if (cfg.verbose) {
-        writeStderr("> ");
-        writeStderr(@tagName(cfg.method));
-        writeStderr(" ");
-        writeStderr(url);
-        writeStderr("\n");
-    }
-
-    // The User-Agent goes through the standard, overridable header slot so the
-    // client's built-in default is replaced (not appended to).
-    var req = client.request(cfg.method, uri, .{
-        .redirect_behavior = redirect_behavior,
-        .extra_headers = cfg.headers[0..cfg.header_count],
-        .headers = .{ .user_agent = .{ .override = cfg.user_agent } },
-    }) catch |err| {
-        if (!cfg.silent) {
-            writeStderr("zcurl: connection failed: ");
-            writeStderr(@errorName(err));
-            writeStderr("\n");
-        }
-        return EXIT_COULDNT_CONNECT;
-    };
-    defer req.deinit();
-
-    // Send body if present
-    if (cfg.data) |data| {
-        req.transfer_encoding = .{ .content_length = data.len };
-        var body_writer = req.sendBodyUnflushed(&.{}) catch |err| {
-            if (!cfg.silent) {
-                writeStderr("zcurl: send failed: ");
-                writeStderr(@errorName(err));
-                writeStderr("\n");
-            }
-            return EXIT_COULDNT_CONNECT;
-        };
-        body_writer.writer.writeAll(data) catch {};
-        body_writer.end() catch {};
-        if (req.connection) |conn| conn.flush() catch {};
-    } else {
-        req.sendBodiless() catch |err| {
-            if (!cfg.silent) {
-                writeStderr("zcurl: send failed: ");
-                writeStderr(@errorName(err));
-                writeStderr("\n");
-            }
-            return EXIT_COULDNT_CONNECT;
-        };
-    }
-
-    // Receive response. A real redirect buffer must be supplied for -L to work.
-    var redirect_buffer: [16 * 1024]u8 = undefined;
-    var response = req.receiveHead(&redirect_buffer) catch |err| {
-        if (!cfg.silent) {
-            writeStderr("zcurl: receive failed: ");
-            writeStderr(@errorName(err));
-            writeStderr("\n");
-        }
-        return EXIT_COULDNT_CONNECT;
-    };
-
-    if (cfg.verbose or cfg.include_headers) {
-        writeHead(&response);
-    }
-
-    // Handle HEAD request (no body)
-    if (cfg.head_only) {
-        return EXIT_OK;
-    }
-
-    // Read body (with decompression support for gzip/deflate)
-    var transfer_buffer: [8192]u8 = undefined;
-    var decompress: http.Decompress = undefined;
-    var decompress_buffer: [std.compress.flate.max_window_len]u8 = undefined;
-    const response_reader = response.readerDecompressing(&transfer_buffer, &decompress, &decompress_buffer);
-
-    const body = response_reader.allocRemaining(allocator, std.Io.Limit.limited(50 * 1024 * 1024)) catch |err| {
-        if (!cfg.silent) {
-            writeStderr("zcurl: read failed: ");
-            writeStderr(@errorName(err));
-            writeStderr("\n");
-        }
-        return EXIT_COULDNT_CONNECT;
-    };
-    defer allocator.free(body);
-
-    // Write output — verbatim, no injected trailing newline (GNU curl does not add one).
-    if (cfg.output_file) |path| {
-        var path_buf: [4096]u8 = undefined;
-        const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch {
-            if (!cfg.silent) writeStderr("zcurl: path too long\n");
-            return EXIT_COULDNT_CONNECT;
-        };
-        const fd = libc.open(path_z.ptr, .{
-            .ACCMODE = .WRONLY,
-            .CREAT = true,
-            .TRUNC = true,
-        }, @as(libc.mode_t, 0o644));
-        if (fd < 0) {
-            if (!cfg.silent) {
-                const e: libc.E = @enumFromInt(libc._errno().*);
-                writeStderr("zcurl: cannot create output file: ");
-                writeStderr(@tagName(e));
-                writeStderr("\n");
-            }
-            return EXIT_COULDNT_CONNECT;
-        }
-        defer _ = libc.close(fd);
-        // Loop until every byte is flushed; surface a real error on failure.
-        var written: usize = 0;
-        while (written < body.len) {
-            const n = libc.write(fd, body.ptr + written, body.len - written);
-            if (n < 0) {
-                if (libc._errno().* == @intFromEnum(libc.E.INTR)) continue;
-                if (!cfg.silent) {
-                    const e: libc.E = @enumFromInt(libc._errno().*);
-                    writeStderr("zcurl: write failed: ");
-                    writeStderr(@tagName(e));
-                    writeStderr("\n");
-                }
-                return EXIT_COULDNT_CONNECT;
-            }
-            if (n == 0) break;
-            written += @intCast(n);
-        }
-    } else {
-        writeStdout(body);
-    }
-
-    return EXIT_OK;
+fn complain(t: *const Transfer) void {
+    if (opt.loud()) core.warn("({d}) {s}", .{ t.exit, t.message });
 }
 
-pub fn main(init: std.process.Init) !void {
-    const allocator = init.gpa;
+const Stop = error{Stop};
 
-    // Collect args
-    var args_list: std.ArrayListUnmanaged([*:0]u8) = .empty;
-    defer args_list.deinit(allocator);
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
-    while (args_iter.next()) |arg| {
-        try args_list.append(allocator, @constCast(arg.ptr));
+fn stop(t: *Transfer, code: u8, comptime fmt: []const u8, args: anytype) Stop {
+    t.fail(code, fmt, args);
+    return error.Stop;
+}
+
+// ── The request ─────────────────────────────────────────────────────────────
+
+/// Work out the method, URL, headers and body. Returns the body, null for none.
+fn prepare(client: *Client, t: *Transfer, upload: ?[]const u8, headers: *std.ArrayListUnmanaged(std.http.Header)) Stop!?[]const u8 {
+    var body: ?[]const u8 = null;
+    if (upload) |f| {
+        body = options.read(f) catch |e| return stop(t, 26, "cannot read '{s}': {s}", .{ f, options.why(e) });
+        t.method = .PUT;
+    } else if (opt.data) |d| if (!opt.query) {
+        body = d.items;
+        t.method = .POST;
+    };
+    if (opt.head) {
+        if (body != null) options.usage("(2) -I asks for headers only and sends no data", .{});
+        t.method = .HEAD;
+    }
+    if (opt.method) |m| {
+        t.method = std.meta.stringToEnum(std.http.Method, m) orelse options.usage("(2) '{s}' is not a method that zcurl knows", .{m});
+        if (t.method == .CONNECT) options.usage("(2) CONNECT is for proxies, which are not supported", .{});
+        if (body != null and !t.method.requestHasBody()) options.usage("(2) zcurl cannot send data with {s}", .{m});
     }
 
-    var cfg = Config{};
-    var urls: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer urls.deinit(allocator);
+    var user = opt.user;
+    const uri = try address(t, upload, &user);
+    t.final_url = t.url;
+    const https = std.ascii.eqlIgnoreCase(uri.scheme, "https");
+    if (!opt.schemes.has(uri.scheme)) return stop(t, 1, "Protocol \"{s}\" disabled", .{uri.scheme});
+    // http_sentinel follows http to https and never back, so https stays https.
+    const next = opt.redirect_schemes;
+    if (opt.follow and (!next.https or !opt.schemes.https or (!https and (!next.http or !opt.schemes.http))))
+        return stop(t, 2, "zcurl can only follow redirects when --proto and --proto-redir allow {s}", .{if (https) "https" else "http and https"});
+    if (!opt.no_proxy and !opt.silent) for ([_][]const u8{ if (https) "https_proxy" else "http_proxy", if (https) "HTTPS_PROXY" else "ALL_PROXY", "all_proxy", "ALL_PROXY" }) |k| {
+        const v = core.getenv(k) orelse continue;
+        if (v.len == 0) continue;
+        core.errOut().print("Warning: {s} is set, but zcurl does not use proxies\n", .{k});
+        break;
+    };
+    if (https) try trust(client, t);
 
-    switch (parseArgs(allocator, args_list.items[1..], &cfg, &urls)) {
-        .proceed => {},
-        .help => {
-            printUsage();
-            std.process.exit(EXIT_OK);
+    for (opt.headers.items) |h| {
+        if (std.ascii.eqlIgnoreCase(h.name, "content-length") or std.ascii.eqlIgnoreCase(h.name, "transfer-encoding")) {
+            if (h.drop) continue;
+            const n = std.fmt.parseInt(u64, h.value, 10) catch std.math.maxInt(u64);
+            // http_sentinel sends the right length by itself.
+            if (n == length(body)) continue;
+            return stop(t, 2, "the header {s} follows from the data and cannot be chosen", .{h.name});
+        }
+        if (h.drop) {
+            if (std.ascii.eqlIgnoreCase(h.name, "host")) return stop(t, 2, "a request without the header Host is not possible", .{});
+            // http_sentinel would put its own name there.
+            if (std.ascii.eqlIgnoreCase(h.name, "user-agent")) try add(t, headers, h.name, "");
+            continue;
+        }
+        try add(t, headers, h.name, h.value);
+    }
+    const agent = opt.agent orelse "zcurl/" ++ version;
+    if (!given("user-agent")) try add(t, headers, "User-Agent", agent);
+    if (!given("accept")) try add(t, headers, "Accept", if (opt.json) "application/json" else "*/*");
+    if (body != null and upload == null and !given("content-type"))
+        try add(t, headers, "Content-Type", if (opt.json) "application/json" else "application/x-www-form-urlencoded");
+    if (user) |u| if (!given("authorization")) {
+        const enc = std.base64.standard.Encoder;
+        const text = core.alloc(u8, enc.calcSize(u.len));
+        try add(t, headers, "Authorization", std.mem.concat(core.arena, u8, &.{ "Basic ", enc.encode(text, u) }) catch core.oom());
+    };
+    t.sent = length(body);
+    return body;
+}
+
+fn length(body: ?[]const u8) u64 {
+    return if (body) |b| b.len else 0;
+}
+
+fn given(name: []const u8) bool {
+    for (opt.headers.items) |h| if (std.ascii.eqlIgnoreCase(h.name, name)) return true;
+    return false;
+}
+
+fn add(t: *Transfer, headers: *std.ArrayListUnmanaged(std.http.Header), name: []const u8, value: []const u8) Stop!void {
+    const line: std.http.Header = .{ .name = name, .value = value };
+    if (std.mem.indexOfAny(u8, value, "\r\n\x00") != null) return stop(t, 2, "the header {s} contains a line end", .{name});
+    headers.append(core.arena, line) catch core.oom();
+}
+
+/// Bring the URL into the form that is sent. A name and password in it move to `user`.
+fn address(t: *Transfer, upload: ?[]const u8, user: *?[]const u8) Stop!std.Uri {
+    var url = t.url;
+    for (url) |c| if (c <= ' ' or c == 0x7f) return stop(t, 3, "URL rejected: Malformed input to a URL function", .{});
+    if (std.mem.indexOfScalar(u8, url, '#')) |i| url = url[0..i];
+    const scheme_end = std.mem.indexOf(u8, url, "://");
+    const scheme = if (scheme_end) |i| url[0..i] else "http";
+    for (scheme) |c| if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, "+-.", c) == null)
+        return stop(t, 3, "URL rejected: Malformed input to a URL function", .{});
+    if (!std.ascii.eqlIgnoreCase(scheme, "http") and !std.ascii.eqlIgnoreCase(scheme, "https"))
+        return stop(t, 1, "Protocol \"{s}\" not supported", .{scheme});
+    const rest = if (scheme_end) |i| url[i + 3 ..] else url;
+    const path_start = std.mem.indexOfAny(u8, rest, "/?") orelse rest.len;
+    var host = rest[0..path_start];
+    if (std.mem.lastIndexOfScalar(u8, host, '@')) |i| {
+        if (user.* == null) {
+            const text = core.arena.dupe(u8, host[0..i]) catch core.oom();
+            const plain = std.Uri.percentDecodeInPlace(text);
+            user.* = if (std.mem.indexOfScalar(u8, text[0..i], ':') == null) std.mem.concat(core.arena, u8, &.{ plain, ":" }) catch core.oom() else plain;
+        }
+        host = host[i + 1 ..];
+    }
+    if (host.len == 0 or host[0] == ':') return stop(t, 3, "URL rejected: No host part in the URL", .{});
+    if (host[0] == '[') return stop(t, 3, "IPv6 addresses in a URL are not supported; use a name", .{});
+    if (!opt.literal and (std.mem.indexOfAny(u8, host, "{}[]") != null or std.mem.indexOfAny(u8, rest[path_start..], "{}[]") != null))
+        return stop(t, 3, "zcurl does not expand {{}} and [] in a URL; use -g to take them as they are", .{});
+
+    var b: std.ArrayListUnmanaged(u8) = .empty;
+    const w = struct {
+        fn put(l: *std.ArrayListUnmanaged(u8), parts: []const []const u8) void {
+            for (parts) |p| l.appendSlice(core.arena, p) catch core.oom();
+        }
+    };
+    w.put(&b, &.{ scheme, "://", host });
+    const tail = rest[path_start..];
+    if (tail.len == 0 or tail[0] == '?') w.put(&b, &.{"/"});
+    const query = std.mem.indexOfScalar(u8, tail, '?');
+    w.put(&b, &.{tail[0 .. query orelse tail.len]});
+    // A file for a directory gets its own name there.
+    if (upload) |f| if (b.items[b.items.len - 1] == '/' and !std.mem.eql(u8, f, "-")) {
+        const name = if (std.mem.lastIndexOfScalar(u8, f, '/')) |i| f[i + 1 ..] else f;
+        options.encode(&b, name, false);
+    };
+    if (query) |q| w.put(&b, &.{tail[q..]});
+    if (opt.query) if (opt.data) |d| w.put(&b, &.{ if (query == null) "?" else "&", d.items });
+    t.url = b.items;
+    const uri = std.Uri.parse(t.url) catch return stop(t, 3, "URL rejected: Malformed input to a URL function", .{});
+    if (uri.port) |p| if (p == 0) return stop(t, 3, "URL rejected: Port number was not a decimal number between 0 and 65535", .{});
+    return uri;
+}
+
+/// Use the certificates that the user names, by --cacert or by curl's variables.
+fn trust(client: *Client, t: *Transfer) Stop!void {
+    if (client.client.now != null) return;
+    const file = opt.ca_file orelse for ([_][]const u8{ "CURL_CA_BUNDLE", "SSL_CERT_FILE" }) |k| {
+        if (core.getenv(k)) |v| if (v.len > 0) break v;
+    } else return;
+    const pem = options.read(file) catch |e| return stop(t, 77, "error setting certificate file: {s}: {s}", .{ file, options.why(e) });
+    client.setCaBundlePem(pem) catch |e| return stop(t, 77, "error setting certificate file: {s}: {s}", .{ file, @errorName(e) });
+}
+
+// ── The transfer ────────────────────────────────────────────────────────────
+
+/// Try once. The outcome is in `t`; the error, if it was one of the network's, is
+/// returned too.
+fn attempt(client: *Client, t: *Transfer, headers: []const std.http.Header, body: ?[]const u8) ?anyerror {
+    t.start = sys.now(.mono);
+    defer t.total = since(t.start);
+    if (opt.verbose) showRequest(t, headers);
+    const result = client.requestStream(t.method, t.url, headers, body, .{ .ctx = t, .head = onHead }, .{
+        .decode_body = opt.compressed,
+        .max_stream_size = opt.max_size orelse std.math.maxInt(u64),
+        .timeout_ns = opt.timeout_ns,
+        .max_redirects = if (opt.follow) opt.max_redirects else 0,
+    });
+    if (result) |_| {} else |e| {
+        explain(t, e);
+        return e;
+    }
+    switch (t.refused) {
+        .status => t.fail(22, "The requested URL returned error: {d}", .{t.status}),
+        .redirects => t.fail(47, "Maximum (0) redirects followed", .{}),
+        .size => t.fail(63, "Maximum file size exceeded", .{}),
+        .again => return null,
+        // Already explained.
+        .sink, .dump => return null,
+        .no => {},
+    }
+    if (t.refused == .size or t.refused == .redirects) return null;
+    if (t.refused == .status and !(opt.include or opt.head)) return null;
+    if (t.sink.temp != null and t.exit != 0) return null;
+    t.sink.finish() catch {
+        t.fail(23, "cannot write {s}: {s}", .{ if (t.path.len > 0) t.path else "the output", t.sink.reason() });
+        return null;
+    };
+    if (opt.fail_with_body and t.status >= 400) t.fail(22, "The requested URL returned error: {d}", .{t.status});
+    return null;
+}
+
+/// What came before the body. Decides whether the body is wanted, and where.
+fn onHead(r: *const Client.ResponseHead, ctx: ?*anyopaque) ?*std.Io.Writer {
+    const t: *Transfer = @ptrCast(@alignCast(ctx));
+    t.got_head = true;
+    t.first_byte = since(t.start);
+    t.status = @intFromEnum(r.status);
+    t.redirects = r.redirects;
+    t.final_url = core.dupe(r.url);
+    const own = core.alloc(std.http.Header, r.headers.len);
+    for (r.headers, own) |h, *o| o.* = .{ .name = core.dupe(h.name), .value = core.dupe(h.value) };
+    t.headers = own;
+    t.version = if (std.mem.startsWith(u8, r.bytes, "HTTP/1.0")) "1.0" else "1.1";
+    if (opt.verbose) showHead(r.bytes);
+
+    if (mayRetry(t)) switch (t.status) {
+        408, 429, 500, 502, 503, 504 => {
+            t.refused = .again;
+            return null;
         },
-        .version => {
-            printVersion();
-            std.process.exit(EXIT_OK);
+        else => {},
+    };
+    if (opt.dump) |f| dump(t, f, r.bytes) catch return null;
+    if (opt.follow and opt.max_redirects == 0 and t.header("location") != null) switch (t.status) {
+        301, 302, 303, 307, 308 => {
+            t.refused = .redirects;
+            return null;
         },
-        .usage_error => std.process.exit(EXIT_USAGE),
+        else => {},
+    };
+    if (opt.max_size) |max| if (r.has_body) if (t.header("content-length")) |v| {
+        if ((std.fmt.parseInt(u64, v, 10) catch 0) > max) {
+            t.refused = .size;
+            return null;
+        }
+    };
+    const failed = opt.fail and !opt.fail_with_body and t.status >= 400;
+    if (failed) t.refused = .status;
+    const heads = opt.include or opt.head;
+    if (failed and !heads) return null;
+    open(t) catch |e| {
+        t.refused = .sink;
+        t.fail(23, "cannot write {s}: {s}", .{ t.path, sinks.message(e) });
+        return null;
+    };
+    if (heads) {
+        t.sink.writer.writeAll(r.bytes) catch {
+            t.refused = .sink;
+            t.fail(23, "cannot write {s}: {s}", .{ if (t.path.len > 0) t.path else "the output", t.sink.reason() });
+            return null;
+        };
+        t.head_len = r.bytes.len;
     }
+    return if (failed) null else &t.sink.writer;
+}
 
-    // Fetch every URL in sequence; the process exit code is the last failure
-    // (curl continues past a failed transfer but reports a non-zero status).
-    var exit_code: u8 = EXIT_OK;
-    for (urls.items) |url| {
-        const code = fetchOne(allocator, init.io, &cfg, url);
-        if (code != EXIT_OK) exit_code = code;
+fn open(t: *Transfer) sinks.Error!void {
+    switch (t.place) {
+        .stdout => {
+            t.sink = .stdout(opt.places.items.len > t.number);
+            return;
+        },
+        .file => |f| t.path = f,
+        .remote_name => {
+            // The URL that was asked for decides, not the one that a server sent us to.
+            const url = t.url[0 .. std.mem.indexOfScalar(u8, t.url, '?') orelse t.url.len];
+            t.path = url[std.mem.lastIndexOfScalar(u8, url, '/').? + 1 ..];
+            if (t.path.len == 0) {
+                t.path = "curl_response";
+                if (!opt.silent) core.errOut().print("Warning: No remote file name, uses \"{s}\"\n", .{t.path});
+            }
+            if (std.mem.eql(u8, t.path, ".") or std.mem.eql(u8, t.path, "..")) return error.Directory;
+        },
     }
-    std.process.exit(exit_code);
+    if (opt.create_dirs) {
+        var i: usize = 1;
+        while (std.mem.indexOfScalarPos(u8, t.path, i, '/')) |n| : (i = n + 1)
+            sys.mkdirAt(sys.cwd, t.path[0..n], 0o750) catch |e| if (e != error.EEXIST) return e;
+    }
+    t.sink = try .file(t.path);
+}
+
+/// The heads of all URLs so far, for one file.
+var dumped: std.ArrayListUnmanaged(u8) = .empty;
+
+fn dump(t: *Transfer, path: []const u8, bytes: []const u8) error{Stop}!void {
+    const to_stdout = std.mem.eql(u8, path, "-");
+    if (to_stdout) dumped.clearRetainingCapacity();
+    dumped.appendSlice(core.arena, bytes) catch core.oom();
+    var s: Sink = if (to_stdout) .stdout(true) else Sink.file(path) catch |e| {
+        t.refused = .dump;
+        return stop(t, 23, "cannot write {s}: {s}", .{ path, sinks.message(e) });
+    };
+    defer s.close();
+    s.writer.writeAll(dumped.items) catch {};
+    s.finish() catch {};
+    if (s.err) |_| {
+        t.refused = .dump;
+        return stop(t, 23, "cannot write {s}: {s}", .{ path, s.reason() });
+    }
+}
+
+fn since(t: sys.Time) u64 {
+    const n = sys.now(.mono);
+    const d = (@as(i128, n.sec) - t.sec) * std.time.ns_per_s + n.nsec - t.nsec;
+    return std.math.cast(u64, d) orelse 0;
+}
+
+/// Turn an error of http_sentinel into curl's exit status and a sentence.
+fn explain(t: *Transfer, e: anyerror) void {
+    const uri = std.Uri.parse(t.url) catch unreachable;
+    const host = if (uri.host) |h| switch (h) {
+        inline else => |s| s,
+    } else "";
+    const port = uri.port orelse @as(u16, if (std.ascii.eqlIgnoreCase(uri.scheme, "https")) 443 else 80);
+    const ms = since(t.start) / std.time.ns_per_ms;
+    // Which host it was is not known once a redirect has been followed.
+    const at = if (opt.follow) " or a host it redirects to" else "";
+    switch (e) {
+        error.WriteFailed => if (t.sink.err != null)
+            t.fail(23, "cannot write {s}: {s}", .{ if (t.path.len > 0) t.path else "the output", t.sink.reason() })
+        else
+            t.fail(55, "Send failure: the server closed the connection", .{}),
+        error.UnknownHostName, error.NameServerFailure, error.NoAddressReturned, error.ResolvConfParseFailed, error.InvalidDnsARecord, error.InvalidDnsAAAARecord, error.InvalidDnsCnameRecord, error.DetectingNetworkConfigurationFailed => t.fail(6, "Could not resolve host: {s}{s}", .{ host, at }),
+        error.InvalidHostName, error.NameTooLong => t.fail(3, "URL rejected: Bad hostname", .{}),
+        error.ConnectionRefused, error.HostUnreachable, error.NetworkUnreachable, error.NetworkDown, error.AddressUnavailable, error.AddressFamilyUnsupported => t.fail(7, "Failed to connect to {s} port {d}{s} after {d} ms: {s}", .{
+            host, port, at, ms, if (e == error.ConnectionRefused) "Could not connect to server" else "No route to host",
+        }),
+        error.Timeout => t.fail(28, "{s} timed out after {d} milliseconds with {d} bytes received", .{ if (t.got_head) "Operation" else "Connection", ms, t.received() }),
+        error.ConnectionResetByPeer, error.ReadFailed, error.HttpChunkInvalid => t.fail(56, "Recv failure: {s}", .{if (e == error.HttpChunkInvalid) "invalid chunk size" else "the connection broke"}),
+        error.CertificateHostMismatch => t.fail(60, "SSL: the certificate is not for host name '{s}'{s}", .{ host, at }),
+        error.CertificateExpired => t.fail(60, "SSL certificate problem: certificate has expired", .{}),
+        error.CertificateNotYetValid => t.fail(60, "SSL certificate problem: certificate is not yet valid", .{}),
+        error.CertificateNotTrusted => t.fail(60, "SSL certificate problem: it is self-signed or from an unknown issuer; --cacert FILE trusts the certificates in FILE", .{}),
+        error.CertificateInvalid => t.fail(60, "SSL certificate problem: the certificate is damaged or of an unknown kind", .{}),
+        error.TlsInitializationFailed => t.fail(35, "TLS connect error: {s}:{d}{s} did not agree on a connection", .{ host, port, at }),
+        error.CertificateBundleLoadFailure => t.fail(77, "cannot read the system's trusted certificates; name a file with --cacert", .{}),
+        error.TooManyRedirects => t.fail(47, "Maximum ({d}) redirects followed", .{opt.max_redirects}),
+        error.InsecureRedirect => t.fail(1, "Protocol \"http\" disabled: a redirect from https to http is not followed", .{}),
+        error.UnsupportedUriScheme => t.fail(1, "Protocol not supported: a redirect leads to something other than http or https", .{}),
+        error.SsrfBlocked => t.fail(7, "{s} refused", .{if (opt.public_only) "an address that is not public was" else "a redirect to a private address was"}),
+        error.HttpRedirectLocationInvalid => t.fail(3, "URL rejected: the server sent a redirect to a malformed URL", .{}),
+        error.HttpConnectionClosing => t.fail(52, "Empty reply from server", .{}),
+        error.IncompleteBody, error.HttpChunkTruncated => t.fail(18, "end of response with data missing, {d} bytes received", .{t.received()}),
+        error.CorruptBody, error.HttpContentEncodingUnsupported, error.HttpTransferEncodingUnsupported => t.fail(61, "{s}", .{if (e == error.CorruptBody) "the compressed data is damaged" else "Unrecognized content encoding type. zcurl understands deflate, gzip content encodings."}),
+        error.StreamTooLong => t.fail(63, "Maximum file size exceeded", .{}),
+        error.HttpHeadersInvalid, error.HttpHeadersOversize, error.HttpRequestTruncated, error.TooManyInterimResponses => t.fail(8, "Weird server reply: {s}", .{if (e == error.HttpHeadersOversize) "the headers are too long" else "the headers cannot be understood"}),
+        error.InvalidHeader => t.fail(2, "a header contains characters that are not allowed", .{}),
+        error.OutOfMemory => t.fail(27, "Out of memory", .{}),
+        else => t.fail(if (t.got_head) 56 else 7, "The transfer failed: {s}", .{@errorName(e)}),
+    }
+}
+
+// ── Verbose ─────────────────────────────────────────────────────────────────
+
+fn showRequest(t: *const Transfer, headers: []const std.http.Header) void {
+    const w = core.errOut();
+    w.print("> {s} {s}\n", .{ @tagName(t.method), t.url });
+    for (headers) |h| {
+        const secret = std.ascii.eqlIgnoreCase(h.name, "authorization") or std.ascii.eqlIgnoreCase(h.name, "cookie");
+        w.print("> {s}: {s}\n", .{ h.name, if (secret) "[not shown]" else h.value });
+    }
+    w.print(">\n", .{});
+}
+
+fn showHead(bytes: []const u8) void {
+    var it = std.mem.splitSequence(u8, std.mem.trimEnd(u8, bytes, "\r\n"), "\r\n");
+    while (it.next()) |l| core.errOut().print("< {s}\n", .{l});
+    core.errOut().print("<\n", .{});
+}
+
+test {
+    _ = options;
+    _ = writeout;
 }

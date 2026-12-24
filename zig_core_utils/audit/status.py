@@ -24,12 +24,11 @@ GROUPS = {
     "system": "zb2sum zmd5sum zsha1sum zsha256sum zsha512sum zcksum zsum zhashsum zbase32 zbase64 zbasenc zgzip zxz zzstd "
               "zpgrep zpkill zkill znice znohup zsleep ztime zstdbuf zstty ztty zuname zarch zhostid zhostname znproc "
               "zfree zgroups zwhoami zlogname zprintenv ztrue zfalse zsys "
-              "zwho zusers zuptime zpinky zping zclip",
+              "zwho zusers zuptime zpinky zping zclip zcurl",
 }
 DECIDE = {
     "zsudo": "Security boundary: set-id program that authenticates through PAM. Needs a design decision, not a conversion.",
     "zsss": "Secret-sharing work with its own tests; leave alone.",
-    "zcurl": "TLS: which trust store and TLS code; the present tool has its own HTTP path.",
 }
 GAPS = {
     "zseq": ["same 80-bit numbers on every system; GNU on arm64 uses 128 bits, so long results differ there (deliberate)"],
@@ -52,6 +51,15 @@ GAPS = {
              "a last block that is cut short is an error, where GNU's stops without a word (deliberate)",
              "a date that cannot be understood is an error, where GNU's takes the beginning of time (deliberate)",
              "-A adds every archive named; GNU 1.35 buries all but the first behind an end mark (deliberate)"],
+    "zcurl": ["http and https only; HTTP/1.1; no proxies, cookie files, .netrc, .curlrc, -F, -C, -Z or --next; each is an error or a warning",
+              "no data with GET, HEAD, DELETE or OPTIONS, no methods of one's own, no [IPv6] addresses, no --connect-timeout, no --tlsv1.3",
+              "certificates are always checked, and a redirect takes only harmless headers to another host (deliberate)",
+              "no redirect from https to http or from a public to a private address (deliberate)",
+              "a file is written under another name until it is complete, and never through a symbolic link (deliberate)",
+              "an answer that is followed by another try is not written (deliberate)",
+              "-i, -I and -D show the last response only, not each redirect", "-X does not keep POST through a 301, 302 or 303",
+              "{} and [] in a URL are an error without -g", "no progress meter", "-A '' sends an empty User-Agent; curl's sends none",
+              "-w: nothing about addresses, connections or the time of single steps"],
     "zclip": ["text only", "Wayland needs a compositor with ext-data-control or wlr-data-control, which GNOME's lacks; X11 "
               "serves there", "X11 only on this host or through ssh"],
     "zping": ["replies must carry the random bytes, the sequence and at most the length that were sent, and errors must quote "
@@ -143,7 +151,7 @@ GAPS = {
                "-v on a dangling link leaves out the old owner, for which GNU prints random numbers"],
     "zchgrp": ["as zchown"],
 }
-MARK = "Written by ../lib/convert-build.sh"
+MARK = "../lib/convert-build.sh"
 
 
 def main():

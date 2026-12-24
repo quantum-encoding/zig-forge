@@ -182,7 +182,7 @@ test "body written verbatim, no injected trailing newline (vs curl)" {
     const u = try urlFor(a, srv.port, "/hello");
     defer a.free(u);
 
-    const z = try runArgv(a, io, &.{ build_options.zcurl_path, u });
+    const z = try runArgv(a, io, &.{ build_options.zcurl_exe, u });
     defer z.deinit(a);
 
     // Literal anchor: exactly "Hello world", 11 bytes, no trailing 0x0a.
@@ -209,7 +209,7 @@ test "-I emits real status line + headers (byte-exact vs curl -sI)" {
     const u = try urlFor(a, srv.port, "/hello");
     defer a.free(u);
 
-    const z = try runArgv(a, io, &.{ build_options.zcurl_path, "-I", u });
+    const z = try runArgv(a, io, &.{ build_options.zcurl_exe, "-I", u });
     defer z.deinit(a);
 
     // Real reason phrase "OK" (not the Zig enum tag "ok"); real headers present.
@@ -239,7 +239,7 @@ test "-L follows redirect (vs curl -sL)" {
     const u = try urlFor(a, srv.port, "/redir");
     defer a.free(u);
 
-    const z = try runArgv(a, io, &.{ build_options.zcurl_path, "-s", "-L", u });
+    const z = try runArgv(a, io, &.{ build_options.zcurl_exe, "-s", "-L", u });
     defer z.deinit(a);
 
     try std.testing.expectEqualStrings("Hello world", z.stdout);
@@ -265,7 +265,7 @@ test "-H accepts colon-without-space header" {
     const u = try urlFor(a, srv.port, "/echo");
     defer a.free(u);
 
-    const z = try runArgv(a, io, &.{ build_options.zcurl_path, "-s", "-H", "X-Foo:bar", u });
+    const z = try runArgv(a, io, &.{ build_options.zcurl_exe, "-s", "-H", "X-Foo:bar", u });
     defer z.deinit(a);
 
     try std.testing.expect(std.mem.indexOf(u8, z.stdout, "X-Foo: bar\r\n") != null);
@@ -284,7 +284,7 @@ test "custom -A overrides UA (single header, no duplication)" {
     const u = try urlFor(a, srv.port, "/echo");
     defer a.free(u);
 
-    const z = try runArgv(a, io, &.{ build_options.zcurl_path, "-s", "-A", "my-agent/9", u });
+    const z = try runArgv(a, io, &.{ build_options.zcurl_exe, "-s", "-A", "my-agent/9", u });
     defer z.deinit(a);
 
     // std.http emits the header lowercase on the wire ("user-agent:"). Count
@@ -313,7 +313,7 @@ test "exit codes match curl (usage=2, bad-url=3, version/help=0)" {
 
     // No URL -> 2.
     {
-        const z = try runArgv(a, io, &.{build_options.zcurl_path});
+        const z = try runArgv(a, io, &.{build_options.zcurl_exe});
         defer z.deinit(a);
         try std.testing.expectEqual(@as(u8, 2), z.code);
         if (curl) |cb| {
@@ -324,7 +324,7 @@ test "exit codes match curl (usage=2, bad-url=3, version/help=0)" {
     }
     // Malformed URL -> 3.
     {
-        const z = try runArgv(a, io, &.{ build_options.zcurl_path, "ht!tp://[bad" });
+        const z = try runArgv(a, io, &.{ build_options.zcurl_exe, "ht!tp://[bad" });
         defer z.deinit(a);
         try std.testing.expectEqual(@as(u8, 3), z.code);
         if (curl) |cb| {
@@ -335,7 +335,7 @@ test "exit codes match curl (usage=2, bad-url=3, version/help=0)" {
     }
     // --version -> 0, on stdout, nothing on stderr.
     {
-        const z = try runArgv(a, io, &.{ build_options.zcurl_path, "--version" });
+        const z = try runArgv(a, io, &.{ build_options.zcurl_exe, "--version" });
         defer z.deinit(a);
         try std.testing.expectEqual(@as(u8, 0), z.code);
         try std.testing.expect(z.stdout.len > 0);
@@ -343,7 +343,7 @@ test "exit codes match curl (usage=2, bad-url=3, version/help=0)" {
     }
     // --help -> 0, on stdout, nothing on stderr.
     {
-        const z = try runArgv(a, io, &.{ build_options.zcurl_path, "--help" });
+        const z = try runArgv(a, io, &.{ build_options.zcurl_exe, "--help" });
         defer z.deinit(a);
         try std.testing.expectEqual(@as(u8, 0), z.code);
         try std.testing.expect(z.stdout.len > 0);
