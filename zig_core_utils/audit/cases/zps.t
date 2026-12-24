@@ -3,6 +3,11 @@ $T | head -1
 $T -e | grep -E '^ *(1|2) '
 $T aux | head -1
 $T aux | awk '$2<3{$3=$10="";print}'
+# A time zone where midnight was less than an hour ago: older processes show a date.
+TZ=XXX+$(date -u +%H) $T aux | awk '$2<3{$3=$10="";print}'
+TZ=XXX+$(date -u +%H) $T -ef | awk '$2<3{$4=$7="";print}'
+TZ=XXX+$(date -u +%H) $T -o pid,start_time,bsdstart,start,stime -p 1
+$T aux | awk '$2<3{print index($0, $9), index($0, $10), length($9)}'
 $T -ef | head -1
 $T -ef | awk '$2<3{$4=$7="";print}'
 $T -F | head -1
