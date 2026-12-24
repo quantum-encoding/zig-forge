@@ -152,20 +152,23 @@ const ModeCase = struct {
     exit: u8,
 };
 
+/// Where /etc/hosts really is: on macOS /etc is a link.
+const hosts = if (@import("builtin").os.tag.isDarwin()) "/private/etc/hosts" else "/etc/hosts";
+
 const mode_cases = [_]ModeCase{
     // -e requires every component to exist -> only real targets resolve.
-    .{ .argv = &.{ "-e", "link_abs" }, .abs = "/private/etc/hosts", .exit = 0 },
+    .{ .argv = &.{ "-e", "link_abs" }, .abs = hosts, .exit = 0 },
     .{ .argv = &.{ "-e", "link_missing" }, .exit = 1 }, // dangling last component
     .{ .argv = &.{ "-e", "nonexistent" }, .exit = 1 },
     // -f allows the LAST component to be missing, but not an earlier one.
-    .{ .argv = &.{ "-f", "link_abs" }, .abs = "/private/etc/hosts", .exit = 0 },
+    .{ .argv = &.{ "-f", "link_abs" }, .abs = hosts, .exit = 0 },
     .{ .argv = &.{ "-f", "link_missing" }, .suffix = "nonexistent-target", .exit = 0 },
     .{ .argv = &.{ "-f", "nonexistent" }, .suffix = "nonexistent", .exit = 0 },
     .{ .argv = &.{ "-f", "nonexistent/sub" }, .exit = 1 }, // missing parent -> fail
     .{ .argv = &.{ "-f", "realfile" }, .suffix = "realfile", .exit = 0 },
     .{ .argv = &.{ "-f", "link_dir" }, .suffix = "realdir", .exit = 0 },
     // -m allows ALL components to be missing; the tail is resolved lexically.
-    .{ .argv = &.{ "-m", "link_abs" }, .abs = "/private/etc/hosts", .exit = 0 },
+    .{ .argv = &.{ "-m", "link_abs" }, .abs = hosts, .exit = 0 },
     .{ .argv = &.{ "-m", "link_missing" }, .suffix = "nonexistent-target", .exit = 0 },
     .{ .argv = &.{ "-m", "nonexistent/sub" }, .suffix = "nonexistent/sub", .exit = 0 },
     .{ .argv = &.{ "-m", "a/b/c/d" }, .suffix = "a/b/c/d", .exit = 0 },
@@ -175,7 +178,7 @@ const mode_cases = [_]ModeCase{
     .{ .argv = &.{"link_abs"}, .abs = "/etc/hosts", .exit = 0 },
     .{ .argv = &.{"realfile"}, .exit = 1 }, // not a symlink
     // -e via a symlink chain resolves the whole chain.
-    .{ .argv = &.{ "-e", "chain1" }, .abs = "/private/etc/hosts", .exit = 0 },
+    .{ .argv = &.{ "-e", "chain1" }, .abs = hosts, .exit = 0 },
 };
 
 test "canonicalize modes -e/-f/-m match documented GNU semantics (literal)" {

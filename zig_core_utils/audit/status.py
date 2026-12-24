@@ -138,6 +138,7 @@ GAPS = {
     "zruncon": ["not tried on a kernel with SELinux", "--compute is not supported"],
     "zinstall": ["extended attributes and ACLs are not copied on Linux", "on macOS, not tried with iCloud files whose contents are not on the disk", "-o and -g refuse 4294967295, which GNU's takes and "
                  "ignores (deliberate)", "only /etc/passwd and /etc/group are consulted on Linux"],
+    "zmkdir": ["-m +t lets others write (1777), as POSIX says and GNU's 9.10 does; GNU's 9.7 makes it 1755"],
     "zpathchk": ["uses the limits 4096 and 255 for every file system"],
     "zchown": ["only /etc/passwd and /etc/group are consulted on Linux",
                "-v on a dangling link leaves out the old owner, for which GNU prints random numbers"],

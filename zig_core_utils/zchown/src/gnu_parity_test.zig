@@ -371,7 +371,9 @@ test "option after the owner operand is honored (permutation)" {
 
     // Seed to group a; -v comes after the spec `:b` and still counts.
     try env.seedFile("f", env.groups.a);
-    const bname = groupName(env.groups.b) orelse return error.SkipZigTest;
+    // A copy, as the next look-up uses the same memory.
+    const bname = try alloc.dupe(u8, groupName(env.groups.b) orelse return error.SkipZigTest);
+    defer alloc.free(bname);
     const gb_str = try std.fmt.allocPrint(alloc, ":{s}", .{bname});
     defer alloc.free(gb_str);
     try env.expectGroupChange(&.{ gb_str, "-v", "f" }, env.groups.a, bname);
@@ -417,7 +419,9 @@ test "verbose change of the group alone speaks of the group, as GNU 9.7 does" {
     defer env.deinit();
 
     try env.seedFile("f", env.groups.a);
-    const bname = groupName(env.groups.b) orelse return error.SkipZigTest;
+    // A copy, as the next look-up uses the same memory.
+    const bname = try alloc.dupe(u8, groupName(env.groups.b) orelse return error.SkipZigTest);
+    defer alloc.free(bname);
     const gb_str = try std.fmt.allocPrint(alloc, ":{s}", .{bname});
     defer alloc.free(gb_str);
     try env.expectGroupChange(&.{ "-v", gb_str, "f" }, env.groups.a, bname);

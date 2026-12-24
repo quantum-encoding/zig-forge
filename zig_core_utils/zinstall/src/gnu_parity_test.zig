@@ -23,8 +23,6 @@ const build_options = @import("build_options");
 
 const zinstall_path = build_options.zinstall_exe;
 
-const Stat = std.c.Stat;
-extern "c" fn stat(path: [*:0]const u8, buf: *Stat) c_int;
 extern "c" fn access(path: [*:0]const u8, mode: c_int) c_int;
 extern "c" fn open(path: [*:0]const u8, flags: c_int, mode: c_uint) c_int;
 extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
@@ -41,7 +39,7 @@ fn gnuInstall() ?[:0]const u8 {
         "/opt/homebrew/bin/ginstall",
         "/opt/homebrew/opt/coreutils/libexec/gnubin/install",
         "/usr/local/bin/ginstall",
-    };
+    } ++ if (@import("builtin").os.tag == .linux) [_][:0]const u8{"/usr/bin/install"} else [_][:0]const u8{};
     for (candidates) |c| {
         if (access(c.ptr, 0) == 0) return c;
     }
@@ -86,9 +84,8 @@ fn writeFile(path: [:0]const u8, contents: []const u8) !void {
 }
 
 fn modeOf(path: [:0]const u8) !u32 {
-    var st: Stat = undefined;
-    if (stat(path.ptr, &st) != 0) return error.StatFailed;
-    return @as(u32, st.mode) & 0o7777;
+    const st = try std.Io.Dir.cwd().statFile(io, path, .{});
+    return @as(u32, @intCast(st.permissions.toMode())) & 0o7777;
 }
 
 fn readAll(path: [:0]const u8) ![]u8 {
@@ -372,16 +369,14 @@ test "diff vs GNU: -p preserves source mtime" {
         try expectTermOk(r);
     }
 
-    var src_st: Stat = undefined;
-    var z_st: Stat = undefined;
-    var g_st: Stat = undefined;
-    try std.testing.expect(stat(src.ptr, &src_st) == 0);
-    try std.testing.expect(stat(zdst.ptr, &z_st) == 0);
-    try std.testing.expect(stat(gdst.ptr, &g_st) == 0);
+    const cwd = std.Io.Dir.cwd();
+    const src_st = try cwd.statFile(io, src, .{});
+    const z_st = try cwd.statFile(io, zdst, .{});
+    const g_st = try cwd.statFile(io, gdst, .{});
 
     // GNU preserves the source mtime; so must we (audit: it was writing 0).
-    try std.testing.expectEqual(src_st.mtime().sec, g_st.mtime().sec);
-    try std.testing.expectEqual(g_st.mtime().sec, z_st.mtime().sec);
+    try std.testing.expectEqual(src_st.mtime.toSeconds(), g_st.mtime.toSeconds());
+    try std.testing.expectEqual(g_st.mtime.toSeconds(), z_st.mtime.toSeconds());
 }
 
 test "diff vs GNU: -C compare on identical files is a no-op copy" {

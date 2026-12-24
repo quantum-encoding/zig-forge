@@ -25,7 +25,7 @@ const gnu_candidates = [_][]const u8{
     "/usr/local/opt/coreutils/libexec/gnubin/link",
     "/opt/homebrew/bin/glink",
     "/usr/local/bin/glink",
-};
+} ++ if (@import("builtin").os.tag == .linux) [_][]const u8{"/usr/bin/link"} else [_][]const u8{};
 
 fn findGnuLink() ?[]const u8 {
     for (gnu_candidates) |candidate| {

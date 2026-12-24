@@ -166,7 +166,7 @@ const Harness = struct {
 
     fn init(allocator: std.mem.Allocator) !Harness {
         const zchmod = getBin("ZCHMOD_BIN", @import("build_options").zchmod_exe);
-        const gchmod = getBin("GCHMOD_BIN", "/opt/homebrew/bin/gchmod");
+        const gchmod = getBin("GCHMOD_BIN", if (builtin.os.tag == .linux) "/usr/bin/chmod" else "/opt/homebrew/bin/gchmod");
         if (!haveGnu(gchmod)) return error.SkipZigTest;
 
         var tmpl: [48]u8 = @splat(0);

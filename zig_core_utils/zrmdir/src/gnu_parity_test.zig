@@ -30,7 +30,7 @@ const grmdir_candidates = [_][]const u8{
     "/opt/homebrew/bin/grmdir",
     "/usr/local/bin/grmdir",
     "/usr/bin/grmdir",
-};
+} ++ if (@import("builtin").os.tag == .linux) [_][]const u8{"/usr/bin/rmdir"} else [_][]const u8{};
 
 fn findGrmdir(io: Io) ?[]const u8 {
     for (grmdir_candidates) |cand| {

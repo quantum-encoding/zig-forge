@@ -22,7 +22,7 @@ const gnu_candidates = [_][:0]const u8{
     "/usr/local/opt/coreutils/libexec/gnubin/ln",
     "/opt/homebrew/bin/gln",
     "/usr/local/bin/gln",
-};
+} ++ if (@import("builtin").os.tag == .linux) [_][:0]const u8{"/usr/bin/ln"} else [_][:0]const u8{};
 
 extern "c" fn access(path: [*:0]const u8, mode: c_int) c_int;
 extern "c" fn realpath(path: [*:0]const u8, resolved: ?[*]u8) ?[*:0]u8;

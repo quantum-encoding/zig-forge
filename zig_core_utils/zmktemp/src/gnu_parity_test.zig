@@ -89,7 +89,7 @@ fn gnu() ![]const u8 {
         "/opt/homebrew/bin/gmktemp",
         "/usr/local/opt/coreutils/libexec/gnubin/mktemp",
         "/usr/local/bin/gmktemp",
-    };
+    } ++ if (@import("builtin").os.tag == .linux) [_][:0]const u8{"/usr/bin/mktemp"} else [_][:0]const u8{};
     for (candidates) |c| {
         if (access(c.ptr, 0) == 0) {
             gmktemp_cache = c;

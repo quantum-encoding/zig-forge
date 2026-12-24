@@ -53,6 +53,9 @@ fn rawSet(path: [*:0]const u8, value: []const u8) bool {
     }
 }
 
+/// Without SELinux, Linux lets only root write this attribute.
+const cannot_set = if (is_macos) error.SetXattrFailed else error.SkipZigTest;
+
 var raw_buf: [1024]u8 = undefined;
 
 /// Return the raw bytes of the security.selinux xattr, INCLUDING any trailing
@@ -143,11 +146,12 @@ fn removeTree(gpa: std.mem.Allocator, path: []const u8) void {
 /// owned absolute path.
 fn mkFile(gpa: std.mem.Allocator, base: []const u8, leaf: []const u8, ctx: []const u8) ![]u8 {
     const p = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ base, leaf });
+    errdefer gpa.free(p);
     var t = try run(gpa, &.{ "/usr/bin/touch", p });
     t.deinit();
     const pz = try gpa.dupeSentinel(u8, p, 0);
     defer gpa.free(pz);
-    if (!rawSet(pz, ctx)) return error.SetXattrFailed;
+    if (!rawSet(pz, ctx)) return cannot_set;
     return p;
 }
 
@@ -457,8 +461,9 @@ test "more than 64 operands are all relabeled (no silent fixed-cap drop)" {
 // via mkdir -p); just sets the initial context. Returns owned abs path.
 fn mkDir(gpa: std.mem.Allocator, base: []const u8, leaf: []const u8, ctx: []const u8) ![]u8 {
     const p = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ base, leaf });
+    errdefer gpa.free(p);
     const pz = try gpa.dupeSentinel(u8, p, 0);
     defer gpa.free(pz);
-    if (!rawSet(pz, ctx)) return error.SetXattrFailed;
+    if (!rawSet(pz, ctx)) return cannot_set;
     return p;
 }

@@ -36,7 +36,7 @@ fn gnuDirname() ?[]const u8 {
         "/opt/homebrew/opt/coreutils/libexec/gnubin/dirname",
         "/usr/local/bin/gdirname",
         "/usr/local/opt/coreutils/libexec/gnubin/dirname",
-    };
+    } ++ if (@import("builtin").os.tag == .linux) [_][]const u8{"/usr/bin/dirname"} else [_][]const u8{};
     for (candidates) |c| {
         const f = Dir.openFileAbsolute(io(), c, .{}) catch continue;
         f.close(io());

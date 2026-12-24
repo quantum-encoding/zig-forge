@@ -13,6 +13,10 @@
 //! anchor (the observed GNU output, cited in comments) even on a machine where
 //! the GNU binary is absent.
 
+/// A UTF-8 locale that is there without installing any.
+const utf8 = if (@import("builtin").os.tag == .linux) "C.UTF-8" else "en_US.UTF-8";
+/// The real tree.
+const gnu_tree = if (@import("builtin").os.tag == .linux) "/usr/bin/tree" else "/opt/homebrew/bin/tree";
 const std = @import("std");
 const Io = std.Io;
 const Dir = Io.Dir;
@@ -56,8 +60,8 @@ fn capture(
     // sides use the same glyphs.
     var env = std.process.Environ.Map.init(a);
     defer env.deinit();
-    try env.put("LC_ALL", "en_US.UTF-8");
-    try env.put("LANG", "en_US.UTF-8");
+    try env.put("LC_ALL", utf8);
+    try env.put("LANG", utf8);
 
     const res = try std.process.run(a, io(), .{
         .argv = argv.items,
@@ -85,7 +89,7 @@ fn rmrf(name: []const u8) void {
 }
 
 fn gnuAvailable() bool {
-    Dir.cwd().access(io(), "/opt/homebrew/bin/tree", .{}) catch return false;
+    Dir.cwd().access(io(), gnu_tree, .{}) catch return false;
     return true;
 }
 
@@ -127,7 +131,7 @@ fn makeBase(a: std.mem.Allocator, name: []const u8) ![:0]u8 {
 fn expectParity(a: std.mem.Allocator, base_abs: []const u8, tail: []const []const u8) !void {
     if (!gnuAvailable()) return error.SkipZigTest;
 
-    const gnu = try capture(a, "/opt/homebrew/bin/tree", tail, base_abs);
+    const gnu = try capture(a, gnu_tree, tail, base_abs);
     defer a.free(gnu.stdout);
     defer a.free(gnu.stderr);
     const zt = try capture(a, build_options.ztree_exe, tail, base_abs);
@@ -250,7 +254,7 @@ test "parity: nonexistent directory prints inline error and exits 2" {
     try std.testing.expect(std.mem.indexOf(u8, zt.stdout, "[error opening dir]") != null);
 
     if (gnuAvailable()) {
-        const gnu = try capture(a, "/opt/homebrew/bin/tree", &.{ "-n", "does_not_exist" }, base);
+        const gnu = try capture(a, gnu_tree, &.{ "-n", "does_not_exist" }, base);
         defer a.free(gnu.stdout);
         defer a.free(gnu.stderr);
         const wanted = gnu.stdout;
@@ -295,7 +299,7 @@ test "parity: unreadable subdirectory annotated and exits 2" {
     try std.testing.expect(std.mem.indexOf(u8, zt.stdout, "[error opening dir]") != null);
 
     if (gnuAvailable()) {
-        const gnu = try capture(a, "/opt/homebrew/bin/tree", &.{ "-n", "perm" }, base);
+        const gnu = try capture(a, gnu_tree, &.{ "-n", "perm" }, base);
         defer a.free(gnu.stdout);
         defer a.free(gnu.stderr);
         const wanted = gnu.stdout;
@@ -317,7 +321,7 @@ test "parity: -L 0 is rejected with exit 1" {
     try std.testing.expectEqual(@as(u8, 1), zt.exit_code);
 
     if (gnuAvailable()) {
-        const gnu = try capture(a, "/opt/homebrew/bin/tree", &.{ "-n", "-L", "0", "nt" }, base);
+        const gnu = try capture(a, gnu_tree, &.{ "-n", "-L", "0", "nt" }, base);
         defer a.free(gnu.stdout);
         defer a.free(gnu.stderr);
         try std.testing.expectEqual(@as(u8, 1), gnu.exit_code);

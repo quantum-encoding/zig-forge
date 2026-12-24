@@ -23,7 +23,7 @@ const testing = std.testing;
 const Io = std.Io;
 
 const ZUNLINK_BIN = build_options.zunlink_exe;
-const GNU_UNLINK = "/opt/homebrew/opt/coreutils/libexec/gnubin/unlink";
+const GNU_UNLINK = if (@import("builtin").os.tag == .linux) "/usr/bin/unlink" else "/opt/homebrew/opt/coreutils/libexec/gnubin/unlink";
 
 const RunResult = struct {
     stdout: []u8,

@@ -136,7 +136,7 @@ const Harness = struct {
 
     fn init(allocator: std.mem.Allocator) !Harness {
         const ztouch = getBin("ZTOUCH_BIN", @import("build_options").ztouch_exe);
-        const gtouch = getBin("GTOUCH_BIN", "/opt/homebrew/bin/gtouch");
+        const gtouch = getBin("GTOUCH_BIN", if (builtin.os.tag == .linux) "/usr/bin/touch" else "/opt/homebrew/bin/gtouch");
         if (!haveGnu(gtouch)) return error.SkipZigTest;
 
         var tmpl: [40]u8 = @splat(0);

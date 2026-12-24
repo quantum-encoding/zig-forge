@@ -25,7 +25,7 @@ const gdf_candidates = [_][]const u8{
     "/opt/homebrew/bin/gdf",
     "/opt/homebrew/opt/coreutils/libexec/gnubin/df",
     "/usr/local/bin/gdf",
-};
+} ++ if (@import("builtin").os.tag == .linux) [_][]const u8{"/usr/bin/df"} else [_][]const u8{};
 
 const Captured = struct {
     stdout: []u8,

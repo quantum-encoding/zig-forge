@@ -31,12 +31,12 @@ const gnu_stat_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/stat",
     "/opt/homebrew/bin/gstat",
     "gstat",
-};
+} ++ if (@import("builtin").os.tag == .linux) [_][]const u8{"/usr/bin/stat"} else [_][]const u8{};
 const gnu_touch_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/touch",
     "/opt/homebrew/bin/gtouch",
     "gtouch",
-};
+} ++ if (@import("builtin").os.tag == .linux) [_][]const u8{"/usr/bin/touch"} else [_][]const u8{};
 
 const RunOut = struct {
     stdout: []u8,
@@ -272,12 +272,15 @@ test "GNU parity: default, terse and per-field formats across file kinds" {
     }
 
     // Full default output and terse form for each kind of file.
-    const targets = [_][]const u8{ reg, sub, link, "/dev/null" };
+    const targets = [_][]const u8{ reg, sub, "/dev/null" };
     for (targets) |t| {
         try expectParity(g, &.{t});
         try expectParity(g, &.{ "-t", t });
     }
 
+    // The link without its access time (%x): both programs read the link, and some file
+    // systems note every reading.
+    try expectParity(g, &.{ "-c", "%n %N %s %b %B %o %f %h %i %a %A %F %u %U %g %G %t %T %y %z %w", link });
     // Symlink target rendering (%N and default File: line).
     try expectParity(g, &.{ "-c", "%N", link });
 

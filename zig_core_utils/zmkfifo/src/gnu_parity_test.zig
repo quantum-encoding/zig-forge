@@ -28,7 +28,7 @@ const gnu_candidates = [_][]const u8{
     "/usr/local/opt/coreutils/libexec/gnubin/mkfifo",
     "/opt/homebrew/bin/gmkfifo",
     "/usr/local/bin/gmkfifo",
-};
+} ++ if (@import("builtin").os.tag == .linux) [_][]const u8{"/usr/bin/mkfifo"} else [_][]const u8{};
 
 fn findGnuMkfifo() ?[]const u8 {
     for (gnu_candidates) |candidate| {

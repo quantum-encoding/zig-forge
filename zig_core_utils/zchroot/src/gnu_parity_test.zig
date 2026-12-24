@@ -35,7 +35,7 @@ const gnu_candidates = [_][]const u8{
     "/opt/homebrew/bin/gchroot",
     "/usr/local/opt/coreutils/libexec/gnubin/chroot",
     "/usr/local/bin/gchroot",
-};
+} ++ if (@import("builtin").os.tag == .linux) [_][]const u8{"/usr/bin/chroot"} else [_][]const u8{};
 
 fn findGnuChroot(io: Io) ?[]const u8 {
     for (gnu_candidates) |path| {
@@ -185,6 +185,9 @@ test "GNU parity: exit codes and normalized stderr match the real GNU chroot" {
     try std.testing.expectEqual(@as(usize, 0), failures);
 }
 
+/// What an ordinary user hears: Linux looks for the directory first, macOS at the user.
+const refused = if (@import("builtin").os.tag == .linux) "No such file or directory" else "Operation not permitted";
+
 // Literal-expected anchors, independent of an installed GNU binary. Bytes
 // transcribed from GNU coreutils 9.10 `chroot` observed output; the "PROG"
 // placeholder stands in for the program name.
@@ -230,14 +233,14 @@ test "literal anchors: documented GNU chroot diagnostics and exit codes" {
         .{
             .name = "chroot failure wording + strerror",
             .args = &.{ "/nonexist", "cmd" },
-            .expected_stderr = "PROG: cannot change root directory to '/nonexist': Operation not permitted\n",
+            .expected_stderr = "PROG: cannot change root directory to '/nonexist': " ++ refused ++ "\n",
             .expect_exit = 125,
         },
         // Regression: `--` must not consume NEWROOT — same chroot error as above.
         .{
             .name = "-- does not swallow NEWROOT",
             .args = &.{ "--", "/nonexist", "cmd" },
-            .expected_stderr = "PROG: cannot change root directory to '/nonexist': Operation not permitted\n",
+            .expected_stderr = "PROG: cannot change root directory to '/nonexist': " ++ refused ++ "\n",
             .expect_exit = 125,
         },
     };

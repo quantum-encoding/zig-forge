@@ -31,7 +31,7 @@ const gnu_candidates = [_][]const u8{
     "/usr/local/opt/coreutils/libexec/gnubin/truncate",
     "/opt/homebrew/bin/gtruncate",
     "/usr/local/bin/gtruncate",
-};
+} ++ if (@import("builtin").os.tag == .linux) [_][]const u8{"/usr/bin/truncate"} else [_][]const u8{};
 
 fn findGnuTruncate() ?[]const u8 {
     for (gnu_candidates) |candidate| {

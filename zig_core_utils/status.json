@@ -2146,7 +2146,9 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "-m +t lets others write (1777), as POSIX says and GNU's 9.10 does; GNU's 9.7 makes it 1755"
+   ]
   },
   {
    "tool": "zmkfifo",

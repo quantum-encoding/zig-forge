@@ -21,12 +21,19 @@ const std = @import("std");
 const build_options = @import("build_options");
 const Io = std.Io;
 
-const zrm_exe = build_options.zrm_exe;
+/// The program under test. Its path can be relative to the build's directory, while the
+/// tests run it in others.
+fn zrmExe() ![]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return S.buf[0..try Io.Dir.cwd().realPathFile(getIo(), build_options.zrm_exe, &S.buf)];
+}
 const grm_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/rm",
     "/opt/homebrew/bin/grm",
     "/usr/local/bin/grm",
-};
+} ++ if (@import("builtin").os.tag == .linux) [_][]const u8{"/usr/bin/rm"} else [_][]const u8{};
 
 // The global single-threaded io uses a `.failing` allocator, which cannot back
 // process spawning. Build a real one (page-allocator-backed so spawn-internal
@@ -141,9 +148,9 @@ fn stripPrefixes(a: std.mem.Allocator, text: []const u8) ![]u8 {
 var scratch_counter: usize = 0;
 
 fn mkScratch(a: std.mem.Allocator, tag: []const u8) ![]u8 {
-    const base = "/private/tmp/zrm_parity";
+    const base = if (@import("builtin").os.tag.isDarwin()) "/private/tmp/zrm_parity" else "/tmp/zrm_parity";
     scratch_counter += 1;
-    const dir = try std.fmt.allocPrint(a, "{s}/{s}.{d}", .{ base, tag, scratch_counter });
+    const dir = try std.fmt.allocPrint(a, "{s}/{d}-{s}.{d}", .{ base, std.c.getpid(), tag, scratch_counter });
     // clean + create
     const cmd = try std.fmt.allocPrint(a, "rm -rf '{s}' && mkdir -p '{s}'", .{ dir, dir });
     defer a.free(cmd);
@@ -189,7 +196,7 @@ test "verbose multi-file: byte-exact vs GNU rm" {
     try shSetup(a, zdir, "touch aaa bbb ccc");
     try shSetup(a, gdir, "touch aaa bbb ccc");
 
-    const zcmd = try std.fmt.allocPrint(a, "{s} -v aaa bbb ccc", .{zrm_exe});
+    const zcmd = try std.fmt.allocPrint(a, "{s} -v aaa bbb ccc", .{try zrmExe()});
     defer a.free(zcmd);
     const gcmd = try std.fmt.allocPrint(a, "{s} -v aaa bbb ccc", .{grm});
     defer a.free(gcmd);
@@ -220,7 +227,7 @@ test "verbose recursive: sorted line-set vs GNU rm" {
     try shSetup(a, zdir, "mkdir -p za/zb && touch za/f1 za/zb/f2");
     try shSetup(a, gdir, "mkdir -p za/zb && touch za/f1 za/zb/f2");
 
-    const zcmd = try std.fmt.allocPrint(a, "{s} -rv za", .{zrm_exe});
+    const zcmd = try std.fmt.allocPrint(a, "{s} -rv za", .{try zrmExe()});
     defer a.free(zcmd);
     const gcmd = try std.fmt.allocPrint(a, "{s} -rv za", .{grm});
     defer a.free(gcmd);
@@ -260,7 +267,7 @@ fn expectStderrMatchesGnu(a: std.mem.Allocator, tag: []const u8, setup_cmd: []co
         try shSetup(a, gdir, setup_cmd);
     }
 
-    const zcmd = try std.fmt.allocPrint(a, "{s} {s}", .{ zrm_exe, argstr });
+    const zcmd = try std.fmt.allocPrint(a, "{s} {s}", .{ try zrmExe(), argstr });
     defer a.free(zcmd);
     const gcmd = try std.fmt.allocPrint(a, "{s} {s}", .{ grm, argstr });
     defer a.free(gcmd);
@@ -303,7 +310,7 @@ fn expectOptionError(a: std.mem.Allocator, tag: []const u8, argstr: []const u8, 
     const gdir = try mkScratch(a, tag);
     defer a.free(gdir);
 
-    const zcmd = try std.fmt.allocPrint(a, "{s} {s}", .{ zrm_exe, argstr });
+    const zcmd = try std.fmt.allocPrint(a, "{s} {s}", .{ try zrmExe(), argstr });
     defer a.free(zcmd);
     const gcmd = try std.fmt.allocPrint(a, "{s} {s}", .{ grm, argstr });
     defer a.free(gcmd);
@@ -352,7 +359,7 @@ test "-I recursive declined: prompt matches GNU and nothing is removed" {
     try shSetup(a, zdir, "mkdir -p d1 && touch d1/x");
     try shSetup(a, gdir, "mkdir -p d1 && touch d1/x");
 
-    const zcmd = try std.fmt.allocPrint(a, "printf n | {s} -I -r d1", .{zrm_exe});
+    const zcmd = try std.fmt.allocPrint(a, "printf n | {s} -I -r d1", .{try zrmExe()});
     defer a.free(zcmd);
     const gcmd = try std.fmt.allocPrint(a, "printf n | {s} -I -r d1", .{grm});
     defer a.free(gcmd);
@@ -400,7 +407,7 @@ test "security: recursive remove does not follow a symlink inside the tree" {
     defer a.free(setup);
     try shSetup(a, root, setup);
 
-    const cmd = try std.fmt.allocPrint(a, "{s} -r inside", .{zrm_exe});
+    const cmd = try std.fmt.allocPrint(a, "{s} -r inside", .{try zrmExe()});
     defer a.free(cmd);
     var r = try runShell(a, root, cmd);
     defer r.deinit(a);

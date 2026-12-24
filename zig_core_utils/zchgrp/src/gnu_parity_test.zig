@@ -34,7 +34,7 @@ const gnu_candidates = [_][]const u8{
     "/opt/homebrew/bin/gchgrp",
     "/usr/local/opt/coreutils/libexec/gnubin/chgrp",
     "/usr/local/bin/gchgrp",
-};
+} ++ if (@import("builtin").os.tag == .linux) [_][]const u8{"/usr/bin/chgrp"} else [_][]const u8{};
 
 // ---------------------------------------------------------------------------
 // gid discovery + lstat (same struct layout as src/main.zig)

@@ -31,7 +31,7 @@ fn findGnuDu(io: Io) ?[]const u8 {
         "/usr/local/opt/coreutils/libexec/gnubin/du",
         "/usr/local/bin/gdu",
         "/usr/bin/gdu",
-    };
+    } ++ if (@import("builtin").os.tag == .linux) [_][]const u8{"/usr/bin/du"} else [_][]const u8{};
     for (candidates) |c| {
         std.Io.Dir.accessAbsolute(io, c, .{}) catch continue;
         return c;
