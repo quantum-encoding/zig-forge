@@ -97,7 +97,7 @@ const Split = struct {
 /// Transfer-Encoding, since a server and a proxy that each believe another one
 /// disagree on where the request ends (RFC 9112 §11.2). `length` is a
 /// Content-Length to add, for a body that std does not frame.
-fn splitHeaders(gpa: std.mem.Allocator, headers: []const http.Header, body_len: usize, length: ?[]const u8) !Split {
+fn splitHeaders(gpa: std.mem.Allocator, headers: []const http.Header, body_len: u64, length: ?[]const u8) !Split {
     var std_headers: http.Client.Request.Headers = .{};
     var extra: std.ArrayList(http.Header) = .empty;
     errdefer extra.deinit(gpa);
@@ -105,7 +105,7 @@ fn splitHeaders(gpa: std.mem.Allocator, headers: []const http.Header, body_len: 
     for (headers) |h| {
         if (std.ascii.eqlIgnoreCase(h.name, "transfer-encoding")) return error.InvalidHeader;
         if (std.ascii.eqlIgnoreCase(h.name, "content-length")) {
-            const stated = std.fmt.parseInt(usize, h.value, 10) catch return error.InvalidHeader;
+            const stated = std.fmt.parseInt(u64, h.value, 10) catch return error.InvalidHeader;
             if (stated != body_len) return error.InvalidHeader;
             continue;
         }
@@ -151,6 +151,38 @@ pub fn isIdempotentMethod(method: http.Method) bool {
         else => false,
     };
 }
+
+/// A request body: in memory, or read while it is sent.
+const Content = union(enum) {
+    bytes: []const u8,
+    source: HttpClient.BodySource,
+
+    fn len(content: Content) u64 {
+        return switch (content) {
+            .bytes => |b| b.len,
+            .source => |s| s.length,
+        };
+    }
+
+    /// Errors of the source have names of their own: `ReadFailed` would be
+    /// taken for the connection's.
+    fn writeTo(content: Content, w: *std.Io.Writer) (HttpClient.BodySource.Error || error{WriteFailed})!void {
+        const source = switch (content) {
+            .bytes => |b| return w.writeAll(b),
+            .source => |s| s,
+        };
+        const reader = try source.open(source.ctx);
+        var buffer: [16384]u8 = undefined;
+        var left = source.length;
+        while (left > 0) {
+            const chunk = buffer[0..@intCast(@min(left, buffer.len))];
+            const n = reader.readSliceShort(chunk) catch return error.BodyReadFailed;
+            if (n < chunk.len) return error.BodyTooShort;
+            try w.writeAll(chunk);
+            left -= n;
+        }
+    }
+};
 
 /// The body to send for what the caller gave. See `HttpClient.request`.
 fn contentFor(method: http.Method, body: ?[]const u8) error{BodyNotAllowed}!?[]const u8 {
@@ -340,6 +372,28 @@ pub const HttpClient = struct {
         redirect: ?*const fn (response: *const ResponseHead, ctx: ?*anyopaque) void = null,
     };
 
+    /// A request body read while it is sent, for one too large for memory.
+    pub const BodySource = struct {
+        /// Exactly how many bytes are sent. More in the reader are left there.
+        length: u64,
+        ctx: ?*anyopaque = null,
+        /// The reader, at the body's first byte. Called each time the body is
+        /// sent: again after a 307 or 308 redirect, and when a kept connection
+        /// turns out to be closed and the method may be repeated. A source that
+        /// cannot start over returns `error.BodyUnavailable`, which ends the
+        /// call. With a deadline this runs on another thread while the caller
+        /// waits.
+        open: *const fn (ctx: ?*anyopaque) error{BodyUnavailable}!*std.Io.Reader,
+
+        pub const Error = error{
+            BodyUnavailable,
+            /// The reader failed. The request was cut off.
+            BodyReadFailed,
+            /// The reader ended before `length`. The request was cut off.
+            BodyTooShort,
+        };
+    };
+
     pub const StreamResult = struct {
         status: http.Status,
         bytes_written: u64,
@@ -414,6 +468,12 @@ pub const HttpClient = struct {
         /// the caller waits; an Io without concurrency returns
         /// `error.ConcurrencyUnavailable`.
         timeout_ns: u64 = 0,
+        /// Deadline for opening each connection: looking up the name,
+        /// connecting, and the TLS handshake. Past it `error.ConnectTimeout` is
+        /// returned, and nothing was sent on that connection. A redirect to
+        /// another server starts it anew; a kept connection needs none. 0 means
+        /// only `timeout_ns` applies. Needs an Io with concurrency too.
+        connect_timeout_ns: u64 = 0,
         /// Redirects to follow. 0 hands a 3xx response back to the caller.
         max_redirects: u8 = 3,
     };
@@ -498,6 +558,8 @@ pub const HttpClient = struct {
         bodyless: bool = false,
         /// See `RequestOptions.decode_body`.
         decode: bool = true,
+        /// See `RequestOptions.connect_timeout_ns`.
+        connect_timeout_ns: u64 = 0,
         /// Redirects followed so far.
         hops: u8 = 0,
         /// Hears of redirect responses.
@@ -708,7 +770,8 @@ pub const HttpClient = struct {
     /// resolve its host, refuse it if any address is special-purpose, and
     /// connect to the exact address that was checked. Without, the host is an
     /// IPv6 address in brackets, which std takes for a malformed name.
-    fn connectOwn(self: *HttpClient, uri: std.Uri, check: bool) !*http.Client.Connection {
+    /// `address` receives the address before it is dialled.
+    fn connectOwn(self: *HttpClient, uri: std.Uri, check: bool, address: *?std.Io.net.IpAddress) !*http.Client.Connection {
         const protocol = http.Client.Protocol.fromScheme(uri.scheme) orelse return error.UnsupportedUriScheme;
         const port = uri.port orelse defaultPort(uri.scheme) orelse return error.UnsupportedUriScheme;
         var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
@@ -716,6 +779,7 @@ pub const HttpClient = struct {
         const checked = if (check) try net_policy.resolveGlobal(self.io_handle, host, port) else null;
         const literal = if (isBracketed(host)) try parseBracketed(host, port) else null;
         const addr = checked orelse literal orelse return error.InvalidHostName;
+        address.* = addr;
         var ip_buf: [64]u8 = undefined;
         const ip_text = try net_policy.formatAddress(addr, &ip_buf);
         // The name in the connection pool and on the server's certificate. An
@@ -731,10 +795,22 @@ pub const HttpClient = struct {
             .protocol = protocol,
             .proxied_host = proxied_host,
             .proxied_port = port,
-        }) catch |err| switch (err) {
-            error.TlsInitializationFailed => return self.tlsFailure(proxied_host.bytes, port, addr),
-            else => |e| return e,
-        };
+        });
+    }
+
+    /// Open a request on a new or kept connection, without sending any of it.
+    fn openRequest(
+        self: *HttpClient,
+        method: http.Method,
+        uri: std.Uri,
+        options: http.Client.RequestOptions,
+        check_address: bool,
+        address: *?std.Io.net.IpAddress,
+    ) !http.Client.Request {
+        var opts = options;
+        if (check_address or self.needsOwn(uri)) opts.connection = try self.connectOwn(uri, check_address, address);
+        errdefer if (opts.connection) |c| self.client.connection_pool.release(c, self.io_handle);
+        return self.client.request(method, uri, opts);
     }
 
     fn needsOwn(self: *const HttpClient, uri: std.Uri) bool {
@@ -785,18 +861,18 @@ pub const HttpClient = struct {
     }
 
     /// Write the request held in `ex` and read the head of its final response.
-    fn roundTrip(self: *HttpClient, ex: *Exchange, body: ?[]const u8) !http.Client.Response {
+    fn roundTrip(self: *HttpClient, ex: *Exchange, body: ?Content) !http.Client.Response {
         const connection = ex.req.connection.?;
         self.last_outcome.sent = true;
         if (body != null and !ex.req.method.requestHasBody()) {
             // std has no body for this method. `exchange` added its length.
             try ex.req.sendBodilessUnflushed();
-            try connection.writer().writeAll(body.?);
+            try body.?.writeTo(connection.writer());
             try connection.flush();
         } else if (body) |b| {
-            ex.req.transfer_encoding = .{ .content_length = b.len };
+            ex.req.transfer_encoding = .{ .content_length = b.len() };
             var body_writer = try ex.req.sendBodyUnflushed(&.{});
-            try body_writer.writer.writeAll(b);
+            try b.writeTo(&body_writer.writer);
             try body_writer.end();
             try connection.flush();
         } else {
@@ -869,35 +945,32 @@ pub const HttpClient = struct {
         method: http.Method,
         uri: std.Uri,
         headers: []const http.Header,
-        body: ?[]const u8,
+        body: ?Content,
         check_address: bool,
     ) !http.Client.Response {
         var length_buf: [20]u8 = undefined;
         const length: ?[]const u8 = if (body != null and !method.requestHasBody())
-            try std.fmt.bufPrint(&length_buf, "{d}", .{body.?.len})
+            try std.fmt.bufPrint(&length_buf, "{d}", .{body.?.len()})
         else
             null;
-        var split = try splitHeaders(self.allocator, headers, if (body) |b| b.len else 0, length);
+        var split = try splitHeaders(self.allocator, headers, if (body) |b| b.len() else 0, length);
         if (ex.extra) |old| self.allocator.free(old);
         ex.extra = split.extra;
         if (!ex.decode and split.std_headers.accept_encoding == .default) split.std_headers.accept_encoding = .omit;
 
+        // Reading the system's certificates is no part of connecting.
+        if (ex.connect_timeout_ns != 0 and std.ascii.eqlIgnoreCase(uri.scheme, "https")) try self.ensureTrustStore();
         var resent = false;
         var connects_lost: u8 = 0;
         while (true) {
             const idle_before = self.client.connection_pool.free_len;
-            const checked: ?*http.Client.Connection = if (check_address or self.needsOwn(uri)) self.connectOwn(uri, check_address) catch |err| {
-                if (!connectLost(err) or connects_lost == max_connects_lost) return err;
-                connects_lost += 1;
-                continue;
-            } else null;
-            ex.req = self.client.request(method, uri, .{
+            var address: ?std.Io.net.IpAddress = null;
+            ex.req = self.within(ex.connect_timeout_ns, openRequest, .{ self, method, uri, http.Client.RequestOptions{
                 .headers = split.std_headers,
                 .extra_headers = split.extra,
                 .redirect_behavior = .unhandled,
-                .connection = checked,
-            }) catch |err| {
-                if (checked) |c| self.client.connection_pool.release(c, self.io_handle);
+            }, check_address, &address }) catch |err| {
+                if (err == error.Timeout and ex.connect_timeout_ns != 0) return error.ConnectTimeout;
                 if (connectLost(err) and connects_lost < max_connects_lost) {
                     connects_lost += 1;
                     continue;
@@ -906,8 +979,10 @@ pub const HttpClient = struct {
                 // another path.
                 if (err != error.TlsInitializationFailed or self.client.https_proxy != null) return err;
                 var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
-                const host = (uri.host orelse return err).toRaw(&host_buf) catch return err;
-                return self.tlsFailure(host, uri.port orelse 443, null);
+                var ip_buf: [64]u8 = undefined;
+                var host = (uri.host orelse return err).toRaw(&host_buf) catch return err;
+                if (isBracketed(host)) host = try net_policy.formatAddress(address orelse return err, &ip_buf);
+                return self.tlsFailure(host, uri.port orelse 443, address);
             };
             ex.have_req = true;
             // Which codings std lets a response have. It sends no list of them
@@ -965,8 +1040,22 @@ pub const HttpClient = struct {
         url_in: []const u8,
         headers_in: []const http.Header,
         body_in: ?[]const u8,
-        max_redirects: u8,
+        options: RequestOptions,
     ) !http.Client.Response {
+        return self.sendContent(ex, method_in, url_in, headers_in, if (body_in) |b| .{ .bytes = b } else null, options);
+    }
+
+    fn sendContent(
+        self: *HttpClient,
+        ex: *Exchange,
+        method_in: http.Method,
+        url_in: []const u8,
+        headers_in: []const http.Header,
+        body_in: ?Content,
+        options: RequestOptions,
+    ) !http.Client.Response {
+        const max_redirects = options.max_redirects;
+        ex.connect_timeout_ns = options.connect_timeout_ns;
         self.last_outcome = .{};
         try validateHeaders(headers_in);
         errdefer ex.abandon();
@@ -1121,7 +1210,17 @@ pub const HttpClient = struct {
         comptime func: anytype,
         args: anytype,
     ) Bounded(@TypeOf(@call(.auto, func, args))) {
-        const limit = if (timeout_ns != 0) timeout_ns else self.request_timeout_ns;
+        return self.within(if (timeout_ns != 0) timeout_ns else self.request_timeout_ns, func, args);
+    }
+
+    /// Run `func(args)` for at most `limit` nanoseconds, or `error.Timeout`. 0
+    /// means no limit.
+    fn within(
+        self: *HttpClient,
+        limit: u64,
+        comptime func: anytype,
+        args: anytype,
+    ) Bounded(@TypeOf(@call(.auto, func, args))) {
         if (limit == 0) return @call(.auto, func, args);
 
         const Result = @TypeOf(@call(.auto, func, args));
@@ -1194,7 +1293,7 @@ pub const HttpClient = struct {
     ) !Response {
         var ex: Exchange = .{ .allocator = self.allocator, .decode = options.decode_body };
         defer ex.deinit();
-        var response = try self.send(&ex, method, url, headers, body, options.max_redirects);
+        var response = try self.send(&ex, method, url, headers, body, options);
         const status = response.head.status;
         const data = try self.readBody(&ex, &response, options.max_body_size);
         return .{ .status = status, .body = data, .allocator = self.allocator };
@@ -1250,7 +1349,7 @@ pub const HttpClient = struct {
     ) !http.Status {
         var ex: Exchange = .{ .allocator = self.allocator };
         defer ex.deinit();
-        var response = try self.send(&ex, .POST, url, headers, body, 3);
+        var response = try self.send(&ex, .POST, url, headers, body, .{ .max_redirects = 3 });
         const status = response.head.status;
         if (ex.bodyless) return status;
 
@@ -1321,7 +1420,7 @@ pub const HttpClient = struct {
     ) !StreamedResponse {
         var ex: Exchange = .{ .allocator = self.allocator, .decode = options.decode_body };
         defer ex.deinit();
-        var response = try self.send(&ex, method, url, headers, body, options.max_redirects);
+        var response = try self.send(&ex, method, url, headers, body, options);
         const status = response.head.status;
         return .{ .status = status, .bytes_written = try pipeBody(&ex, &response, dest, options) };
     }
@@ -1382,8 +1481,28 @@ pub const HttpClient = struct {
         receiver: Receiver,
         options: RequestOptions,
     ) !StreamResult {
-        const content = try contentFor(method, body);
+        const bytes = try contentFor(method, body);
+        const content: ?Content = if (bytes) |b| .{ .bytes = b } else null;
         return self.bounded(options.timeout_ns, requestStreamTask, .{ self, method, url, headers, content, receiver, options });
+    }
+
+    /// `requestStream` with a body that is read while it is sent. For POST,
+    /// PUT, PATCH and DELETE; any other method is `error.BodyNotAllowed`.
+    ///
+    /// The whole body is sent before the response is read. A server that
+    /// answers early and closes, to refuse a large body, may show as
+    /// `error.WriteFailed`.
+    pub fn requestStreamFrom(
+        self: *HttpClient,
+        method: http.Method,
+        url: []const u8,
+        headers: []const http.Header,
+        source: BodySource,
+        receiver: Receiver,
+        options: RequestOptions,
+    ) !StreamResult {
+        if (!method.requestHasBody() and method != .DELETE) return error.BodyNotAllowed;
+        return self.bounded(options.timeout_ns, requestStreamTask, .{ self, method, url, headers, Content{ .source = source }, receiver, options });
     }
 
     fn requestStreamTask(
@@ -1391,13 +1510,13 @@ pub const HttpClient = struct {
         method: http.Method,
         url: []const u8,
         headers: []const http.Header,
-        body: ?[]const u8,
+        body: ?Content,
         receiver: Receiver,
         options: RequestOptions,
     ) !StreamResult {
         var ex: Exchange = .{ .allocator = self.allocator, .decode = options.decode_body, .receiver = receiver };
         defer ex.deinit();
-        var response = try self.send(&ex, method, url, headers, body, options.max_redirects);
+        var response = try self.sendContent(&ex, method, url, headers, body, options);
         const status = response.head.status;
 
         const dest = try self.showHead(&ex, &response.head, url, !ex.bodyless, receiver.ctx, receiver.head);
@@ -1475,7 +1594,7 @@ pub const HttpClient = struct {
     ) !ResponseWithHeader {
         var ex: Exchange = .{ .allocator = self.allocator };
         defer ex.deinit();
-        var response = try self.send(&ex, .POST, url, headers, body, 3);
+        var response = try self.send(&ex, .POST, url, headers, body, .{ .max_redirects = 3 });
 
         var extracted: ?[]u8 = null;
         errdefer if (extracted) |v| self.allocator.free(v);
@@ -1514,7 +1633,7 @@ pub const HttpClient = struct {
     fn getFullTask(self: *HttpClient, url: []const u8, headers: []const http.Header, options: RequestOptions) !FullResponse {
         var ex: Exchange = .{ .allocator = self.allocator, .decode = options.decode_body };
         defer ex.deinit();
-        var response = try self.send(&ex, .GET, url, headers, null, options.max_redirects);
+        var response = try self.send(&ex, .GET, url, headers, null, options);
         const status = response.head.status;
 
         // Copied first: reading the body reuses the buffer they are in.

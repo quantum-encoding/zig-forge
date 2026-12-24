@@ -44,6 +44,7 @@ pub fn isTransientError(err: anyerror) bool {
         error.ConnectionResetByPeer,
         error.ConnectionTimedOut,
         error.Timeout,
+        error.ConnectTimeout,
         error.NetworkUnreachable,
         error.NetworkDown,
         error.HostUnreachable,

@@ -227,7 +227,7 @@ pub fn Engine(comptime WriterType: type) type {
                 error.WriteFailed,
                 => "connection_failed",
 
-                error.Timeout => "timeout",
+                error.Timeout, error.ConnectTimeout => "timeout",
                 error.Canceled => "canceled",
 
                 error.TlsInitializationFailed,

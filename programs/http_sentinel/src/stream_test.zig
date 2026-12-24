@@ -500,6 +500,132 @@ test "RFC 3986 §3.2.2: an IPv6 address in brackets is dialled, and named in Hos
     try std.testing.expectEqual(3, fake_net.dialled().len);
 }
 
+/// A body source over memory that counts how often it is opened.
+const Source = struct {
+    data: []const u8,
+    /// Opens allowed.
+    allowed: usize = 9,
+    opened: usize = 0,
+    fails_after: ?usize = null,
+    given: usize = 0,
+    /// One byte: a source needs no larger buffer.
+    buffer: [1]u8 = undefined,
+    reader: std.Io.Reader = undefined,
+
+    fn body(self: *Source, length: u64) HttpClient.BodySource {
+        return .{ .length = length, .ctx = self, .open = open };
+    }
+    fn open(ctx: ?*anyopaque) error{BodyUnavailable}!*std.Io.Reader {
+        const self: *Source = @ptrCast(@alignCast(ctx));
+        if (self.opened == self.allowed) return error.BodyUnavailable;
+        self.opened += 1;
+        self.given = 0;
+        self.reader = .{ .vtable = &.{ .stream = stream }, .buffer = &self.buffer, .seek = 0, .end = 0 };
+        return &self.reader;
+    }
+    fn stream(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
+        const self: *Source = @fieldParentPtr("reader", r);
+        const end = self.fails_after orelse self.data.len;
+        if (self.given == end) return if (self.fails_after == null) error.EndOfStream else error.ReadFailed;
+        const n = try w.write(limit.sliceConst(self.data[self.given..end]));
+        self.given += n;
+        return n;
+    }
+};
+
+fn bodyOf(sent: []const u8) []const u8 {
+    const end = std.mem.indexOf(u8, sent, "\r\n\r\n") orelse return "no head";
+    return sent[end + 4 ..];
+}
+
+test "a body is read while it is sent, once per time it is sent, and framed by its length" {
+    const big = try gpa.alloc(u8, 1_000_003);
+    defer gpa.free(big);
+    for (big, 0..) |*b, i| b.* = @truncate(i *% 31 +% i / 251);
+    const again = "HTTP/1.1 307 T\r\nLocation: /n\r\nContent-Length: 0\r\n\r\n";
+    const see_other = "HTTP/1.1 303 S\r\nLocation: /n\r\nContent-Length: 0\r\n\r\n";
+    var f: Fixture = undefined;
+    // std closes the connection after a redirected POST or PUT.
+    try f.init(&.{
+        &.{ .{ .respond = ok }, .{ .respond = again } },
+        &.{ .{ .respond = ok }, .{ .respond = ok }, .{ .respond = see_other } },
+        &.{ .{ .respond = ok }, .{ .respond = ok } },
+    });
+    defer f.deinit();
+    var r: Recorder = .{};
+    defer r.deinit();
+
+    var source: Source = .{ .data = big };
+    _ = try f.client.requestStreamFrom(.PUT, f.url("/f"), &.{}, source.body(big.len), r.receiver(), .{});
+    try std.testing.expectEqual(1, source.opened);
+    _ = try f.client.requestStreamFrom(.POST, f.url("/f"), &.{}, source.body(big.len), r.receiver(), .{});
+    try std.testing.expectEqual(3, source.opened);
+    _ = try f.client.requestStreamFrom(.DELETE, f.url("/f"), &.{}, source.body(big.len), r.receiver(), .{});
+    for (0..4) |i| {
+        const sent = f.server.request(i).bytes;
+        try std.testing.expect(std.mem.eql(u8, big, bodyOf(sent)));
+        try std.testing.expectEqual(1, countHeader(sent, "content-length"));
+        try std.testing.expectEqual(0, countHeader(sent, "transfer-encoding"));
+    }
+    // 303 turns the POST into a GET without a body.
+    source.opened = 0;
+    _ = try f.client.requestStreamFrom(.POST, f.url("/f"), &.{}, source.body(5), r.receiver(), .{});
+    try std.testing.expectEqual(1, source.opened);
+    // `length` is the limit of what is sent, and may be nothing.
+    try std.testing.expectEqualSlices(u8, big[0..5], bodyOf(f.server.request(4).bytes));
+    try std.testing.expectEqualStrings("", bodyOf(f.server.request(5).bytes));
+    _ = try f.client.requestStreamFrom(.POST, f.url("/f"), &.{}, source.body(0), r.receiver(), .{});
+    try std.testing.expectEqualStrings("0", loopback.headerValue(f.server.request(6).bytes, "content-length").?);
+    try std.testing.expectEqual(3, f.server.connectionCount());
+
+    try std.testing.expectError(error.BodyNotAllowed, f.client.requestStreamFrom(.GET, f.url("/f"), &.{}, source.body(5), r.receiver(), .{}));
+    try std.testing.expectError(error.InvalidHeader, f.client.requestStreamFrom(.PUT, f.url("/f"), &.{.{ .name = "Content-Length", .value = "4" }}, source.body(5), r.receiver(), .{}));
+}
+
+test "a source that fails, ends early or cannot start over ends the call and the connection" {
+    var f: Fixture = undefined;
+    const again = "HTTP/1.1 308 P\r\nLocation: /n\r\nContent-Length: 0\r\n\r\n";
+    try f.init(&.{ &.{.{ .respond = ok }}, &.{.{ .respond = ok }}, &.{.{ .respond = again }}, &.{.{ .respond = ok }}, &.{.{ .respond = ok }} });
+    defer f.deinit();
+    var r: Recorder = .{};
+    defer r.deinit();
+    var fails: Source = .{ .data = "0123456789", .fails_after = 4 };
+    try std.testing.expectError(error.BodyReadFailed, f.client.requestStreamFrom(.PUT, f.url("/"), &.{}, fails.body(10), r.receiver(), .{}));
+    try std.testing.expectEqual(1, fails.opened);
+    var short: Source = .{ .data = "0123" };
+    try std.testing.expectError(error.BodyTooShort, f.client.requestStreamFrom(.PUT, f.url("/"), &.{}, short.body(10), r.receiver(), .{}));
+    var once: Source = .{ .data = "0123", .allowed = 1 };
+    try std.testing.expectError(error.BodyUnavailable, f.client.requestStreamFrom(.PUT, f.url("/"), &.{}, once.body(4), r.receiver(), .{}));
+    try std.testing.expectEqual(0, r.calls);
+    try std.testing.expectEqual(0, f.client.client.connection_pool.free_len);
+    // The cut-off requests never reached the next one.
+    var fine: Source = .{ .data = "0123" };
+    _ = try f.client.requestStreamFrom(.PUT, f.url("/"), &.{}, fine.body(4), r.receiver(), .{});
+    try std.testing.expectEqual(5, f.server.connectionCount());
+}
+
+test "a source is opened again when a kept connection was closed, for PUT and not for POST" {
+    for ([_]std.http.Method{ .PUT, .POST }) |method| {
+        var f: Fixture = undefined;
+        try f.init(&.{ &.{ .{ .respond = ok }, .drop }, &.{.{ .respond = ok }} });
+        defer f.deinit();
+        var r: Recorder = .{};
+        defer r.deinit();
+        var first = try f.client.get(f.url("/"), &.{});
+        first.deinit();
+        var source: Source = .{ .data = "0123" };
+        const result = f.client.requestStreamFrom(method, f.url("/"), &.{}, source.body(4), r.receiver(), .{});
+        if (method == .PUT) {
+            _ = try result;
+            try std.testing.expectEqual(2, source.opened);
+            try std.testing.expectEqualStrings("0123", bodyOf(f.server.request(2).bytes));
+        } else {
+            if (result) |_| return error.TestUnexpectedResult else |_| {}
+            try std.testing.expectEqual(1, source.opened);
+        }
+    }
+}
+
 test "nothing leaks when any allocation fails" {
     var threaded: std.Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
@@ -514,6 +640,8 @@ test "nothing leaks when any allocation fails" {
             var r: Recorder = .{};
             defer r.deinit();
             _ = try client.requestStream(.GET, url, &.{}, null, r.receiver(), .{});
+            var source: Source = .{ .data = "0123" };
+            _ = try client.requestStreamFrom(.PUT, url, &.{}, source.body(4), r.receiver(), .{});
         }
     }.run, .{ threaded.io(), server.port });
 }

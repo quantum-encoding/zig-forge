@@ -88,7 +88,7 @@ test "mayRetry: statuses, by whether the request is idempotent" {
 }
 
 test "mayRetry: after an error, a non-idempotent request is repeated only if nothing was sent" {
-    for ([_]anyerror{ error.ConnectionRefused, error.Timeout, error.ConnectionResetByPeer, error.HttpConnectionClosing, error.ReadFailed, error.IncompleteBody }) |err| {
+    for ([_]anyerror{ error.ConnectionRefused, error.Timeout, error.ConnectTimeout, error.ConnectionResetByPeer, error.HttpConnectionClosing, error.ReadFailed, error.IncompleteBody }) |err| {
         try std.testing.expect(retry.mayRetry(true, .{ .sent = true }, err));
         try std.testing.expect(retry.mayRetry(false, .{ .sent = false }, err));
         try std.testing.expect(!retry.mayRetry(false, .{ .sent = true }, err));

@@ -15,7 +15,7 @@ Listed in the forge's "Promoted libraries" table for exactly this, with external
 | `HttpClient`: GET, POST, PUT, PATCH, DELETE, HEAD, buffered / `*StreamToWriter` / `postSseStream` / `postStreaming` / `postExtractHeader` / `getFull` / `getNoRedirect` / `downloadLargeFile` | `src/http_client.zig` | RFC 9112 §3, §6.2, §7.1 and RFC 9110 §5, §8.4, §9.3.2, §15 over a loopback server (`src/wire_test.zig`, `src/head_status_test.zig`); gzip bytes from the gzip tool, zlib bytes from CPython |
 | Redirects | `src/http_client.zig` | RFC 9110 §15.4; curl CVE-2018-1000007 / CVE-2022-27776 credential rules |
 | Persistent connections, deadlines, cancellation, `request`, `last_outcome` | `src/http_client.zig`, `src/runtime.zig` | RFC 9112 §6.3, §8, §9.2, §9.3 and RFC 9110 §9.2.2, §15.2 over a scripted keep-alive server (`src/connection_test.zig`) |
-| `requestStream`: the head first, then the body; bodies as sent; the checks on a response head | `src/http_client.zig` | RFC 9110 §9.3, §15.2, RFC 9112 §4, §7.4 and heads curl's own tests refuse, over the scripted server (`src/stream_test.zig`) |
+| `requestStream`: the head first, then the body; `requestStreamFrom`: a request body read while it is sent; bodies as sent; the checks on a response head | `src/http_client.zig` | RFC 9110 §9.3, §15.2, RFC 9112 §4, §7.4 and heads curl's own tests refuse, over the scripted server (`src/stream_test.zig`) |
 | Retry-After and HTTP-date | `src/http_date.zig` | RFC 9110 §5.6.7 and §10.2.3 examples; epoch values from BSD `date` |
 | Retry policy, backoff, circuit breaker, rate limit | `src/retry/retry.zig` (`retry`) | RFC 9110 §9.2.2, §15.5.9, §15.6.4, RFC 6585 §4, RFC 8470 §5.2; the AWS Architecture Blog backoff formulas; requests counted on the wire, delays checked in virtual time (`src/retry_test.zig`) |
 | Client pool | `src/pool/client_pool.zig` (`ClientPool`) | connections and borrowers counted on the wire (`src/engine_test.zig`) |
@@ -46,6 +46,28 @@ if (!result.complete) return error.Refused; // head returned null
 
 `Receiver.redirect`, if given, is called with each redirect response, before the client decides whether to follow it. The deadline covers the whole call, and with one `head` runs on another thread while the caller waits. The body's length, last chunk and checksum can only be checked at its end, so write a download to a temporary file and keep it when the call succeeds. `.decode_body = false` asks for no compression and delivers the body as the server sent it, in every call that takes options.
 
+`requestStreamFrom` does the same with a request body that is read while it is sent, such as a file too large for memory. `BodySource.open` returns a reader at the body's first byte and `length` says how many bytes to send:
+
+```zig
+const Upload = struct {
+    file: std.Io.File,
+    io: std.Io,
+    buffer: [65536]u8 = undefined,
+    reader: std.Io.File.Reader = undefined,
+
+    fn open(ctx: ?*anyopaque) error{BodyUnavailable}!*std.Io.Reader {
+        const self: *Upload = @ptrCast(@alignCast(ctx));
+        self.reader = self.file.reader(self.io, &self.buffer);
+        self.reader.seekTo(0) catch return error.BodyUnavailable;
+        return &self.reader.interface;
+    }
+};
+const source: HttpClient.BodySource = .{ .length = size, .ctx = &upload, .open = Upload.open };
+const result = try client.requestStreamFrom(.PUT, url, &.{}, source, receiver, .{});
+```
+
+`open` is called again when the body has to be sent again: after a 307 or 308, or when a kept connection turned out to be closed and the method may be repeated. A source that cannot start over returns `error.BodyUnavailable`. A reader that fails or ends early is `error.BodyReadFailed` or `error.BodyTooShort`, and the connection is closed. The whole body is sent before the response is read, so a server that refuses a large upload early and closes may show as `error.WriteFailed`.
+
 ## Behaviour that matters for security
 
 - **Headers.** Every outbound header must be an RFC 9110 field line (name = `1*tchar`, value = VCHAR / obs-text / SP / HTAB); anything else fails with `error.InvalidHeader` before a connection is opened. A header that `std.http.Client` also writes (`Host`, `Authorization`, `User-Agent`, `Connection`, `Accept-Encoding`, `Content-Type`) is sent once, with the caller's value.
@@ -61,7 +83,7 @@ if (!result.complete) return error.Refused; // head returned null
 
 - **Nothing is sent twice by accident.** A request that is not idempotent (RFC 9110 §9.2.2) is repeated only when nothing was sent, when the server refused it unprocessed (408, 425, 429, or 503 with a Retry-After), or when the caller vouches for it with `RequestPolicy.idempotent` or an `Idempotency-Key` header. Idempotent requests are also repeated after 500, 502, 503, 504, 529 and lost connections. `HttpClient` itself resends one thing: an idempotent request, once, when a pooled connection turns out to be dead.
 - **Waiting.** `retry.RetryEngine.request` waits for the server's Retry-After plus its own backoff, or for the backoff alone: `min(max_delay_ms, base_delay_ms * multiplier^n)` less up to `jitter_factor` of it. When the server asks for more than `max_retry_after_ms`, its response is returned instead.
-- **Deadlines.** `RequestOptions.timeout_ns`, or `HttpClient.request_timeout_ns` for every call, bounds the whole call: connect, redirects and body. It needs an Io with concurrency; without one the call fails with `error.ConcurrencyUnavailable` rather than running unbounded.
+- **Deadlines.** `RequestOptions.timeout_ns`, or `HttpClient.request_timeout_ns` for every call, bounds the whole call: connect, redirects and body. It needs an Io with concurrency; without one the call fails with `error.ConcurrencyUnavailable` rather than running unbounded. `RequestOptions.connect_timeout_ns` bounds only the opening of each connection (name lookup, connect, TLS handshake) and ends in `error.ConnectTimeout`, with nothing sent on that connection.
 - **Cancellation.** Canceling the task that runs a request, a backoff or `Engine.processBatch` interrupts it with `error.Canceled`.
 - **Incomplete responses are errors.** A body shorter than its Content-Length is `error.IncompleteBody`.
 - **Connections** go back to the pool only after a complete exchange with nothing left over; 204 and 304 responses end at their header section.
