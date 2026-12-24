@@ -38,7 +38,8 @@ pub const Moved = struct {
     /// Whether the originals are on a file system that numbers files afresh.
     renumbers: ?bool = null,
 
-    pub const Finding = enum { copied, new, changed };
+    /// `needed`: it holds the attributes of a file that stayed.
+    pub const Finding = enum { copied, new, changed, needed };
 
     pub fn put(m: *Moved, path: []const u8, i: Item) void {
         var x = i;
@@ -53,7 +54,12 @@ pub const Moved = struct {
         // What is inside a directory is checked by itself. Another number means that it
         // was replaced, or is the copy; another device, that something is mounted there.
         if (st.isDir()) return if (st.same(i.st) or (st.dev() == i.st.dev() and m.renumbered(path))) .copied else .changed;
-        if (i.companion) return if (unchanged(i.st, st)) .copied else .changed;
+        // It goes by itself with the file it belongs to. Whether that has been changed
+        // cannot be seen here: on FAT times are 2 seconds apart.
+        if (i.companion) {
+            if (companionOf(name)) |of| if (!isGone(dir, of)) return .needed;
+            return if (!i.recent and unchanged(i.st, st)) .copied else .changed;
+        }
         if (st.same(i.st)) {
             const quiet = st.ctime.order(i.st.ctime) == .eq or m.touched.contains(idOf(st));
             if (!quiet or !unchanged(i.st, st)) return .changed;
@@ -78,6 +84,11 @@ pub const Moved = struct {
             m.touched.put(core.arena, idOf(st), {}) catch core.oom();
     }
 };
+
+/// Whether macOS keeps the attributes of files where `path` is in others beside them.
+pub fn besideFiles(path: []const u8) bool {
+    return !sys.is_linux and renumbersAt(path);
+}
 
 fn renumbersAt(path: []const u8) bool {
     const t = std.mem.trimEnd(u8, path, "/");
@@ -105,8 +116,36 @@ pub fn take(dir: sys.fd_t, name0: []const u8, st: Stat, item: ?Item) sys.Error!b
     const folder = name[0..if (std.mem.lastIndexOfScalar(u8, name, '/')) |k| k + 1 else 0];
     var b: [4096]u8 = undefined;
     const aside = std.fmt.bufPrint(&b, "{s}.{s}-old-{x}", .{ folder, core.name, std.mem.readInt(u64, &r, .little) }) catch return error.ENAMETOOLONG;
-    try sys.renameAt(dir, name, dir, aside, .replace);
-    const e: ?sys.Error = if (isStill(dir, aside, st, item)) |same|
+    if (try besideOther(dir, name)) |other| {
+        core.warn("{f} stays, as macOS would delete {f} with it, which is a file of its own", .{ core.qa(name), core.qa(other) });
+        return error.EPERM;
+    }
+    // On FAT and exFAT macOS gives an empty file a new number with every name. A handle
+    // from before shows which number it has then.
+    const handle: ?sys.fd_t = if (st.isReg() and st.size == 0) sys.openAt(dir, name, .{ .nofollow = true, .nonblock = true }) catch null else null;
+    if (handle) |h| {
+        const at = sys.fstat(h) catch |x| {
+            sys.close(h);
+            return x;
+        };
+        if (!at.same(st) or !unchanged(at, st)) {
+            sys.close(h);
+            return false;
+        }
+    }
+    sys.renameAt(dir, name, dir, aside, .replace) catch |x| {
+        defer if (handle) |h| sys.close(h);
+        // macOS lists names with accents on FAT in a form that it finds for everything
+        // but a rename. Such a file can only be looked at once more and then removed.
+        if (x != error.ENOENT or isGone(dir, name)) return x;
+        if (!try isStill(dir, name, if (handle) |h| try sys.fstat(h) else st, st, item)) return false;
+        try if (st.isDir()) sys.rmdirAt(dir, name) else sys.unlinkAt(dir, name);
+        return true;
+    };
+    // Closed before the removal: a network may keep a file that is open under another name.
+    const known: sys.Error!Stat = if (handle) |h| sys.fstat(h) else st;
+    if (handle) |h| sys.close(h);
+    const e: ?sys.Error = if (if (known) |k| isStill(dir, aside, k, st, item) else |x| x) |same|
         (if (!same) null else if (if (st.isDir()) sys.rmdirAt(dir, aside) else sys.unlinkAt(dir, aside)) |_| return true else |x| x)
     else |x|
         x;
@@ -117,9 +156,15 @@ pub fn take(dir: sys.fd_t, name0: []const u8, st: Stat, item: ?Item) sys.Error!b
     return if (e) |x| x else false;
 }
 
-fn isStill(dir: sys.fd_t, name: []const u8, st: Stat, item: ?Item) sys.Error!bool {
+/// Whether nothing has this name, which an ENOENT from another call does not prove.
+pub fn isGone(dir: sys.fd_t, name: []const u8) bool {
+    return if (sys.statAt(dir, name, .nofollow)) |_| false else |e| e == error.ENOENT;
+}
+
+/// Whether `name` is the file that `known` has the number of, and as it was at `st`.
+fn isStill(dir: sys.fd_t, name: []const u8, known: Stat, st: Stat, item: ?Item) sys.Error!bool {
     const now = try sys.statAt(dir, name, .nofollow);
-    if (!now.same(st)) return false;
+    if (!now.same(known)) return false;
     if (st.isDir()) {
         if (item) |i| if (now.mode != i.st.mode or now.uid != i.st.uid or now.gid != i.st.gid) return false;
     } else if (!unchanged(now, st)) return false;
@@ -149,14 +194,18 @@ pub fn companionOf(name: []const u8) ?[]const u8 {
 /// to, and so travels with that. macOS hides what it does not understand, and others
 /// may write such files too; those are files like any other.
 pub fn holdsAttributes(path: []const u8, owner: []const u8) bool {
-    const fd = sys.open(path, .{ .nofollow = true, .nonblock = true }) catch return false;
+    return holdsAttributesAt(sys.cwd, path, owner);
+}
+
+fn holdsAttributesAt(dir: sys.fd_t, path: []const u8, owner: []const u8) bool {
+    const fd = sys.openAt(dir, path, .{ .nofollow = true, .nonblock = true }) catch return false;
     defer sys.close(fd);
     const st = sys.fstat(fd) catch return false;
     if (!st.isReg() or st.size > 64 << 20) return false;
     const b = std.heap.page_allocator.alloc(u8, @intCast(st.size)) catch return false;
     defer std.heap.page_allocator.free(b);
     if ((sys.readFull(fd, b) catch return false) != b.len) return false;
-    const f = sys.open(owner, .{ .nofollow = true, .nonblock = true }) catch return false;
+    const f = sys.openAt(dir, owner, .{ .nofollow = true, .nonblock = true }) catch return false;
     defer sys.close(f);
     var list: [65536]u8 = undefined;
     const names = sys.listAttrs(f, &list) catch return false;
@@ -172,6 +221,36 @@ pub fn holdsAttributes(path: []const u8, owner: []const u8) bool {
         }
     }{ .file = f });
 }
+
+var beside_buf: [4096]u8 = undefined;
+
+/// On FAT and exFAT macOS renames and deletes "._f" along with "f", whatever it is. This
+/// gives its name if it is there and holds more than the attributes of f, or something
+/// else altogether.
+pub fn besideOther(dir: sys.fd_t, path: []const u8) sys.Error!?[]const u8 {
+    if (sys.is_linux) return null;
+    const k = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| i + 1 else 0;
+    if (std.mem.startsWith(u8, path[k..], "._")) return null;
+    const other = std.fmt.bufPrint(&beside_buf, "{s}._{s}", .{ path[0..k], path[k..] }) catch return error.ENAMETOOLONG;
+    if (isGone(dir, other)) return null;
+    const fd = try sys.openAt(dir, other, .{ .nofollow = true, .nonblock = true });
+    const kind = sys.darwinFsType(fd);
+    sys.close(fd);
+    const name = std.mem.sliceTo(&(try kind), 0);
+    if (!std.mem.eql(u8, name, "msdos") and !std.mem.eql(u8, name, "exfat")) return null;
+    return if (holdsAttributesAt(dir, other, path)) null else other;
+}
+
+/// Whether a file starts as those in which macOS keeps attributes. One without its owner
+/// is what is left of a file that others have deleted.
+pub fn isLeftOver(path: []const u8) bool {
+    const fd = sys.open(path, .{ .nofollow = true, .nonblock = true }) catch return false;
+    defer sys.close(fd);
+    var b: [24]u8 = undefined;
+    return (sys.readFull(fd, &b) catch return false) == b.len and std.mem.eql(u8, &b, magic);
+}
+
+const magic = "\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ";
 
 /// Reads an AppleDouble file, noting which bytes have been accounted for.
 const Parts = struct {
@@ -226,7 +305,7 @@ fn allShown(b: []const u8, names: []const u8, shown: anytype) bool {
 }
 
 fn accountFor(p: Parts, names: []const u8, shown: anytype) error{Odd}!void {
-    try p.expect(0, "\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ");
+    try p.expect(0, magic);
     var had = [2]bool{ false, false };
     for (0..try p.int(u16, 24)) |i| {
         const e = 26 + 12 * i;

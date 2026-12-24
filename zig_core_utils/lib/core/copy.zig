@@ -430,6 +430,10 @@ pub const Copier = struct {
             const no: ?sys.Error = if (d.isDir() and !isEmpty(dst)) error.ENOTEMPTY else if (sys.access(sys.cwd, parent, .{ .w = true, .x = true })) |_| null else |e| e;
             if (no) |e| return c.failed(e, blocked, .{ core.qa(src), core.qa(dst) });
         }
+        const beside = moved.besideOther(sys.cwd, std.mem.trimEnd(u8, dst, "/")) catch |e|
+            return c.failed(e, "cannot look beside {f}", .{core.qa(dst)});
+        if (beside) |other| if (!moved.isLeftOver(other))
+            return c.refuse("cannot move {f} to {f}, as macOS would overwrite {f}, which is a file of its own", .{ core.qa(src), core.qa(dst), core.qa(other) });
         // A folder that cannot be opened cannot be flushed, so better know it now.
         if (sys.open(parent, .{ .directory = true })) |d| sys.close(d) else |e|
             return c.failed(e, "cannot open {f}, which a move from another file system needs", .{core.qa(parent)});
@@ -776,13 +780,14 @@ pub const Copier = struct {
                     c.into_self = true;
                     return c.refuse("cannot move a directory, {f}, into itself, {f}", .{ core.qa(c.top_src), core.qa(g.final) });
                 };
-                if (moved.companionOf(n.s)) |of| if (c.stage != null) {
+                if (moved.companionOf(n.s)) |of| if (c.takesAttrs() and !c.o.hard and !c.o.symbolic) {
                     const p = core.join(src, n.s);
                     const beside = for (names.items) |o| {
                         if (std.mem.eql(u8, o.s, of)) break true;
                     } else false;
-                    if (beside and c.taken.renumbered(p) and moved.holdsAttributes(p, core.join(src, of))) {
+                    if (beside and moved.besideFiles(p) and moved.holdsAttributes(p, core.join(src, of))) {
                         // The file it belongs to takes along what it holds.
+                        if (c.stage == null) continue;
                         const x = sys.lstat(p) catch |e| {
                             good = c.failed(e, "cannot stat {f}", .{core.qa(p)});
                             continue;
