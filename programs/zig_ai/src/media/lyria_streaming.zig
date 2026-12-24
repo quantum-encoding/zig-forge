@@ -21,7 +21,7 @@
 //   }
 
 const std = @import("std");
-const builtin = @import("builtin");
+const random = @import("../random.zig");
 const Io = std.Io;
 const net = std.Io.net;
 const tls = std.crypto.tls;
@@ -167,11 +167,18 @@ pub const LyriaStream = struct {
 
         // TCP connect
         self.stream = try net.IpAddress.connect(&addr, io, .{ .mode = .stream });
-        errdefer if (self.stream) |*s| s.close(io);
+        errdefer if (self.stream) |*s| {
+            s.close(io);
+            // `close` comes later, and must find nothing left to do.
+            self.stream = null;
+        };
 
         // TLS handshake
         self.tls_conn = try TlsConnection.init(self.allocator, self.stream.?, io, LYRIA_WS_HOST);
-        errdefer if (self.tls_conn) |tc| tc.deinit();
+        errdefer if (self.tls_conn) |tc| {
+            tc.deinit();
+            self.tls_conn = null;
+        };
 
         // WebSocket upgrade
         try self.doWebSocketHandshake(api_key);
@@ -402,7 +409,7 @@ pub const LyriaStream = struct {
 
         // Generate Sec-WebSocket-Key
         var key_bytes: [16]u8 = undefined;
-        getRandomBytes(&key_bytes);
+        try random.fill(&key_bytes);
         var key: [24]u8 = undefined;
         _ = std.base64.standard.Encoder.encode(&key, &key_bytes);
 
@@ -470,7 +477,7 @@ pub const LyriaStream = struct {
 
         // Mask
         var mask: [4]u8 = undefined;
-        getRandomBytes(&mask);
+        try random.fill(&mask);
         @memcpy(header[header_len..][0..4], &mask);
         header_len += 4;
 
@@ -564,6 +571,10 @@ const TlsConnection = struct {
     allocator: Allocator,
 
     fn init(allocator: Allocator, stream: net.Stream, io: Io, host: []const u8) !*TlsConnection {
+        // The keys of the connection come from these.
+        var entropy: [tls.Client.Options.entropy_len]u8 = undefined;
+        try random.fill(&entropy);
+
         const buf_len = tls.Client.min_buffer_len;
 
         const read_buffer = try allocator.alloc(u8, buf_len);
@@ -592,9 +603,6 @@ const TlsConnection = struct {
             .stream_write_buf = stream_write_buf,
             .allocator = allocator,
         };
-
-        var entropy: [tls.Client.Options.entropy_len]u8 = undefined;
-        getRandomBytes(&entropy);
 
         var rts: std.c.timespec = undefined;
         _ = std.c.clock_gettime(.REALTIME, &rts);
@@ -648,25 +656,6 @@ const TlsConnection = struct {
 // Utilities
 // ============================================================================
 
-fn getRandomBytes(buf: []u8) void {
-    switch (builtin.os.tag) {
-        .macos, .ios, .tvos, .watchos => {
-            std.c.arc4random_buf(buf.ptr, buf.len);
-        },
-        .linux => {
-            _ = std.os.linux.getrandom(buf.ptr, buf.len, 0);
-        },
-        else => {
-            var seed: u64 = 0x9e3779b97f4a7c15;
-            if (std.time.Instant.now()) |instant| {
-                seed ^= @bitCast(instant.timestamp.sec);
-            } else |_| {}
-            var prng = std.Random.DefaultPrng.init(seed);
-            prng.fill(buf);
-        },
-    }
-}
-
 fn decodeBase64(allocator: Allocator, encoded: []const u8) ![]u8 {
     const decoder = std.base64.standard;
     const decoded_len = decoder.Decoder.calcSizeForSlice(encoded) catch return error.InvalidBase64;
@@ -695,4 +684,13 @@ test "WeightedPrompt" {
     };
     try std.testing.expectEqual(@as(f32, 0.7), prompts[0].weight);
     try std.testing.expectEqual(@as(f32, 0.3), prompts[1].weight);
+}
+
+test "no TLS connection without random bytes" {
+    try random.expectRefusal(struct {
+        fn f() !void {
+            // Refused before the stream is used.
+            _ = try TlsConnection.init(std.heap.page_allocator, undefined, std.testing.io, "host");
+        }
+    }.f);
 }

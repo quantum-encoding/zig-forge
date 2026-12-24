@@ -3,7 +3,7 @@
 // API key passed in URL query parameter (not header)
 
 const std = @import("std");
-const builtin = @import("builtin");
+const random = @import("../random.zig");
 const Io = std.Io;
 const net = std.Io.net;
 const tls = std.crypto.tls;
@@ -36,6 +36,10 @@ const TlsConnection = struct {
     allocator: Allocator,
 
     fn init(allocator: Allocator, stream: net.Stream, io: Io, host: []const u8) !*TlsConnection {
+        // The keys of the connection come from these.
+        var entropy: [tls.Client.Options.entropy_len]u8 = undefined;
+        try random.fill(&entropy);
+
         const buf_len = tls.Client.min_buffer_len;
 
         const read_buffer = try allocator.alloc(u8, buf_len);
@@ -64,9 +68,6 @@ const TlsConnection = struct {
             .stream_write_buf = stream_write_buf,
             .allocator = allocator,
         };
-
-        var entropy: [tls.Client.Options.entropy_len]u8 = undefined;
-        getRandomBytes(&entropy);
 
         var ts: std.c.timespec = undefined;
         _ = std.c.clock_gettime(.REALTIME, &ts);
@@ -175,11 +176,18 @@ pub const GeminiWsClient = struct {
 
         // TCP connect
         self.stream = try net.IpAddress.connect(&addr, io, .{ .mode = .stream });
-        errdefer if (self.stream) |*s| s.close(io);
+        errdefer if (self.stream) |*s| {
+            s.close(io);
+            // `close` comes later, and must find nothing left to do.
+            self.stream = null;
+        };
 
         // TLS handshake
         self.tls_connection = try TlsConnection.init(self.allocator, self.stream.?, io, GEMINI_WS_HOST);
-        errdefer if (self.tls_connection) |tc| tc.deinit();
+        errdefer if (self.tls_connection) |tc| {
+            tc.deinit();
+            self.tls_connection = null;
+        };
 
         // WebSocket upgrade (API key in query parameter)
         try self.doHandshake(api_key);
@@ -194,7 +202,7 @@ pub const GeminiWsClient = struct {
 
         // Generate Sec-WebSocket-Key
         var key_bytes: [16]u8 = undefined;
-        getRandomBytes(&key_bytes);
+        try random.fill(&key_bytes);
         var key: [24]u8 = undefined;
         _ = std.base64.standard.Encoder.encode(&key, &key_bytes);
 
@@ -344,7 +352,7 @@ pub const GeminiWsClient = struct {
 
         // Generate mask
         var mask: [4]u8 = undefined;
-        getRandomBytes(&mask);
+        try random.fill(&mask);
         @memcpy(header[header_len..][0..4], &mask);
         header_len += 4;
 
@@ -363,28 +371,17 @@ pub const GeminiWsClient = struct {
     }
 };
 
-// Cross-platform secure random bytes
-fn getRandomBytes(buf: []u8) void {
-    switch (builtin.os.tag) {
-        .macos, .ios, .tvos, .watchos => {
-            std.c.arc4random_buf(buf.ptr, buf.len);
-        },
-        .linux => {
-            _ = std.os.linux.getrandom(buf.ptr, buf.len, 0);
-        },
-        else => {
-            var seed: u64 = 0x9e3779b97f4a7c15;
-            if (std.time.Instant.now()) |instant| {
-                seed ^= @bitCast(instant.timestamp.sec);
-            } else |_| {}
-            var prng = std.Random.DefaultPrng.init(seed);
-            prng.fill(buf);
-        },
-    }
-}
-
 test "GeminiWsClient init" {
     const allocator = std.testing.allocator;
     var client = try GeminiWsClient.init(allocator);
     defer client.deinit();
+}
+
+test "no TLS connection without random bytes" {
+    try random.expectRefusal(struct {
+        fn f() !void {
+            // Refused before the stream is used.
+            _ = try TlsConnection.init(std.heap.page_allocator, undefined, std.testing.io, "host");
+        }
+    }.f);
 }
