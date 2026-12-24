@@ -1,0 +1,14 @@
+.{
+    .name = .zterm_ui,
+    .version = "0.1.0",
+    .fingerprint = 0x533499531201db5f,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "goldens", "README.md" },
+    .dependencies = .{
+        .zraster = .{ .path = "../zraster" },
+        .zfont = .{ .path = "../zfont" },
+        .zui = .{ .path = "../zui" },
+        .zwp = .{ .path = "../zwp" },
+        .zcomp = .{ .path = "../zcomp" },
+    },
+}

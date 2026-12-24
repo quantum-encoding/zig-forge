@@ -120,6 +120,10 @@ pub const App = struct {
         zwp.transport.sendRequest(a.conn, &buf, object, a.serial, req, fds) catch |e| return if (e == error.Closed) error.Disconnected else e;
     }
 
+    pub fn setTitle(a: *App, title: []const u8) Error!void {
+        try a.request(window_id, .{ .set_title = .{ .title = title } }, &.{});
+    }
+
     fn dock(a: *App) Error!void {
         const reserve = a.opts.height * a.scale;
         try a.request(window_id, .{ .panel_dock = .{ .reserve = reserve, .height = if (a.expanded) 0 else reserve } }, &.{});

@@ -173,7 +173,7 @@ const Login = struct {
 
     fn toSession(l: *Login) !void {
         try l.p.init(l.scale, false);
-        try l.panel.init(testing.allocator, &.{ "Notes", "Counter" });
+        try l.panel.init(testing.allocator, &.{ "Terminal", "Notes", "Counter" });
         l.panel.setClock("09:41");
         l.done = false;
         _ = try l.p.w.launchWith(&l.panel.ui, l.panel.options(), &l.done, .{ .ctx = &l.panel, .f = panelStep });
@@ -226,6 +226,9 @@ const Login = struct {
                         try l.toGreeter();
                     },
                     .start => |i| if (i == 0) {
+                        // zterm_ui has its own goldens; here it is a line in the menu.
+                        return error.NotInTheScript;
+                    } else if (i == 1) {
                         try l.notes.init(testing.allocator);
                         l.has_notes = true;
                         _ = try l.p.w.launch(&l.notes.ui, l.notes.options(), &l.notes.quit);
