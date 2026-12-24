@@ -145,6 +145,8 @@ const table = [_]Row{
     .{ "DQUOT", error.EDQUOT, "Disk quota exceeded" },
     .{ "CANCELED", error.ECANCELED, "Operation canceled" },
     .{ "NODATA", error.ENODATA, "No data available" },
+    // What macOS says where Linux says the above.
+    .{ "NOATTR", error.ENODATA, "No data available" },
 };
 
 /// Turn an errno value of the target system into an `Error`.

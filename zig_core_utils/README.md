@@ -30,6 +30,12 @@ estimates that were not measured; where they disagree with status.json, status.j
 - **Old builds of `ztar`**, those that accept `-r`, can also lose files with `--remove-files`, with
   `-x` over existing files and with `-S` on macOS. Replace them.
 - **Old builds of `zsed`**, from before commit 7570d5d1, can lose files with `-i`. Replace them.
+- **Old builds of `zgzip`, `zxz` and `zzstd`**, from before commit 36c843c4, can lose a file they
+  replace if the power goes soon after, and on macOS lose its tags and other extended attributes.
+  Replace them, or use `-k` (for `zzstd`, do without `--rm`).
+- **`zgzip`, `zxz` and `zzstd` after a power cut or `kill -9`**: up to 64 temporary files, with
+  names that start with a dot, can be left behind. Each original, or its complete replacement, is
+  there under its usual name.
 
 ## Performance Highlights
 
@@ -1131,11 +1137,6 @@ zpaste -d',:' f1.txt f2.txt f3.txt
 
 ### zgzip/zgunzip - Gzip Compression
 
-> **Warning:** `zgzip` and `zgunzip` remove the original once the new file is complete and checked, but
-> before the new file is sure to be on the disk. A power cut or crash soon after can lose both.
-> On macOS, resource forks, tags and other extended attributes are lost with the original.
-> Use `-k` for files that matter. A fix is being reviewed.
-
 ```bash
 # Compress file (removes original by default)
 zgzip file.txt
@@ -1169,11 +1170,6 @@ zgunzip -dkv file.txt.gz
 
 ### zxz - XZ Decompression
 
-> **Warning:** `zxz -d` removes the original once the new file is complete and checked, but
-> before the new file is sure to be on the disk. A power cut or crash soon after can lose both.
-> On macOS, resource forks, tags and other extended attributes are lost with the original.
-> Use `-k` for files that matter. A fix is being reviewed.
-
 ```bash
 # Decompress xz file
 zxz -d file.xz
@@ -1191,11 +1187,6 @@ zxz -dv file.xz
 **Note:** Compression requires external `xz` tool. Decompression of `.xz` files is fully supported using Zig's built-in LZMA2 decoder.
 
 ### zzstd - Zstandard Decompression
-
-> **Warning:** With `--rm`, `zzstd -d` removes the original once the new file is complete and checked, but
-> before the new file is sure to be on the disk. A power cut or crash soon after can lose both.
-> On macOS, resource forks, tags and other extended attributes are lost with the original.
-> Do without `--rm` for files that matter. A fix is being reviewed.
 
 ```bash
 # Decompress zstd file

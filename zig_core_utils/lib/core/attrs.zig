@@ -68,15 +68,7 @@ pub fn extra(path: []const u8, buf: []u8) Error!?[]const u8 {
     };
     var it = std.mem.splitScalar(u8, names, 0);
     while (it.next()) |n| {
-        if (n.len == 0) continue;
-        const own = if (!sys.is_linux)
-            // The last only tells when the file was opened.
-            std.mem.eql(u8, n, "com.apple.provenance") or std.mem.eql(u8, n, "com.apple.macl") or std.mem.startsWith(u8, n, "com.apple.lastuseddate")
-        else if (std.mem.startsWith(u8, n, "system."))
-            !std.mem.eql(u8, n, acl_access) and !std.mem.eql(u8, n, acl_default)
-        else
-            std.mem.eql(u8, n, "security.selinux") or std.mem.eql(u8, n, "security.ima") or std.mem.eql(u8, n, "security.evm");
-        if (!own) return n;
+        if (n.len > 0 and !isSystems(n)) return n;
     }
     if (!sys.is_linux) {
         if (try sys.darwinHasRules(path)) return "an access control list";
@@ -95,8 +87,93 @@ const set_flags = [_]struct { u32, []const u8 }{
     .{ 0x8, "the flag \"opaque\"" },
 };
 
+pub const Mark = [32]u8;
+const Sha256 = std.crypto.hash.sha2.Sha256;
+
+/// Tells whether the attributes and the access control list of an open file have
+/// changed since an earlier mark. What the system changes by itself does not count.
+pub fn mark(fd: sys.fd_t) Error!Mark {
+    const s = struct {
+        var list: [65536]u8 = undefined;
+        var value: [65536]u8 = undefined;
+        var rules: [16384]u8 align(4) = undefined;
+    };
+    var all: Mark = @splat(0);
+    const names = sys.listAttrs(fd, &s.list) catch |e| switch (e) {
+        // macOS answers the last two where a file cannot have any, or has none.
+        error.EOPNOTSUPP, error.ENOSYS, error.EPERM, error.ENODATA => "",
+        else => return e,
+    };
+    var it = std.mem.splitScalar(u8, names, 0);
+    while (it.next()) |n| {
+        if (n.len == 0 or isSystems(n)) continue;
+        const name: [*:0]const u8 = @ptrCast(n.ptr);
+        var h: Sha256 = .init(.{});
+        h.update(n);
+        h.update(&.{0});
+        if (sys.is_linux) {
+            h.update(sys.getAttrFd(fd, name, &s.value) catch |e| if (e == error.ENODATA) continue else return e);
+        } else if (std.mem.eql(u8, n, "com.apple.ResourceFork")) {
+            var at: u32 = 0;
+            while (true) {
+                const k = sys.readAttr(fd, name, &s.value, at) catch |e| if (e == error.ENODATA) break else return e;
+                if (k == 0) break;
+                h.update(s.value[0..k]);
+                at = std.math.add(u32, at, std.math.cast(u32, k) orelse return error.EFBIG) catch return error.EFBIG;
+            }
+        } else if (!std.mem.eql(u8, n, "com.apple.quarantine")) {
+            const len = try sys.attrSize(fd, name);
+            const v = std.heap.page_allocator.alloc(u8, len) catch return error.ENOMEM;
+            defer std.heap.page_allocator.free(v);
+            if (len > 0) h.update(v[0..try sys.readAttr(fd, name, v, 0)]);
+        }
+        add(&all, h.finalResult());
+    }
+    if (!sys.is_linux) {
+        const r = try sys.darwinRules(fd, &s.rules);
+        if (r.len > 0) {
+            var h: Mark = undefined;
+            Sha256.hash(r, &h, .{});
+            add(&all, h);
+        }
+    }
+    return all;
+}
+
+/// The order in which names are listed must not matter.
+fn add(all: *Mark, one: Mark) void {
+    for (all, one) |*x, y| x.* ^= y;
+}
+
+fn isSystems(n: []const u8) bool {
+    const eql = std.mem.eql;
+    if (!sys.is_linux) return eql(u8, n, "com.apple.provenance") or eql(u8, n, "com.apple.macl") or std.mem.startsWith(u8, n, "com.apple.lastuseddate");
+    if (std.mem.startsWith(u8, n, "system.")) return !eql(u8, n, acl_access) and !eql(u8, n, acl_default);
+    return eql(u8, n, "security.selinux") or eql(u8, n, "security.ima") or eql(u8, n, "security.evm");
+}
+
 const acl_access = "system.posix_acl_access";
 const acl_default = "system.posix_acl_default";
+
+test "a mark tells of any change to attributes" {
+    const core = @import("core.zig");
+    core.arena = std.heap.page_allocator;
+    const base = core.getenvTest("TMPDIR") orelse "/tmp";
+    const a = core.join(base, try std.fmt.allocPrint(core.arena, "zcu-mark-{d}-{d}", .{ sys.getpid(), sys.now(.mono).nsec }));
+    const x = try sys.open(a, .{ .mode = .rw, .create = true, .excl = true });
+    defer sys.close(x);
+    defer sys.unlinkAt(sys.cwd, a) catch {};
+    const none = try mark(x);
+    sys.setAttr(a, "user.one", "1", .nofollow) catch return error.SkipZigTest;
+    const one = try mark(x);
+    try std.testing.expect(!std.mem.eql(u8, &none, &one));
+    try sys.setAttr(a, "user.one", "2", .nofollow);
+    try std.testing.expect(!std.mem.eql(u8, &one, &try mark(x)));
+    try sys.setAttr(a, "user.one", "1", .nofollow);
+    try std.testing.expectEqualSlices(u8, &one, &try mark(x));
+    try sys.setAttr(a, "user.two", "1", .nofollow);
+    try std.testing.expect(!std.mem.eql(u8, &one, &try mark(x)));
+}
 
 test "extended attributes arrive with their values" {
     const core = @import("core.zig");

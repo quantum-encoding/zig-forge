@@ -294,6 +294,12 @@ fn removeOriginals(least: u64) void {
             c.failure(d.path, "Cannot stat", e);
             continue;
         };
+        // Taken before the attributes are looked at: whatever is added later shows when
+        // the file has been set aside.
+        const mark = markOf(&d) catch |e| {
+            c.failure(d.path, "Cannot read the attributes", e);
+            continue;
+        };
         var names: [65536]u8 = undefined;
         const extra = core.attrs.extra(d.path, &names) catch |e| {
             c.failure(d.path, "Cannot read the attributes", e);
@@ -306,7 +312,9 @@ fn removeOriginals(least: u64) void {
         if (d.st.isDir()) {
             if (!now.isDir() or !now.same(d.st)) {
                 c.problem("{f}: replaced while we read it; not removed", .{c.sh(d.path)});
-            } else sys.rmdirAt(sys.cwd, d.path) catch |e| c.failure(d.path, "Cannot rmdir", e);
+            } else if (!isEmpty(d.path)) {
+                c.failure(d.path, "Cannot rmdir", error.ENOTEMPTY);
+            } else takeAway(&d, now, mark, "Cannot rmdir");
             continue;
         }
         // Removing one name of a file changes the ctime that its other names show.
@@ -316,12 +324,31 @@ fn removeOriginals(least: u64) void {
             c.problem("{f}: changed since it was read; not removed", .{c.sh(d.path)});
             continue;
         }
-        const gone = core.moved.takeAway(sys.cwd, d.path, now) catch |e| {
-            c.failure(d.path, "Cannot unlink", e);
-            continue;
-        };
-        if (!gone) c.problem("{f}: replaced just before its removal; not removed", .{c.sh(d.path)});
+        takeAway(&d, now, mark, "Cannot unlink");
     }
+}
+
+fn markOf(d: *const Doomed) sys.Error!?core.attrs.Mark {
+    if (!d.st.isReg() and !d.st.isDir()) return null;
+    const fd = try sys.open(d.path, .{ .nofollow = true, .nonblock = true });
+    defer sys.close(fd);
+    return try core.attrs.mark(fd);
+}
+
+fn takeAway(d: *const Doomed, now: sys.Stat, mark: ?core.attrs.Mark, comptime what: []const u8) void {
+    const gone = core.moved.take(sys.cwd, d.path, now, .{ .st = now, .dst = "", .mark = mark }) catch |e|
+        return c.failure(d.path, what, e);
+    if (!gone) c.problem("{f}: changed just before its removal; not removed", .{c.sh(d.path)});
+}
+
+/// Whether a directory is empty, so that one that stays need not be set aside.
+fn isEmpty(path: []const u8) bool {
+    var d = sys.Dir.open(sys.cwd, path, .nofollow) catch return true;
+    defer d.deinit();
+    while (d.next() catch return true) |e| {
+        if (!std.mem.eql(u8, e.name, ".") and !std.mem.eql(u8, e.name, "..")) return false;
+    }
+    return true;
 }
 
 /// Whether a file, read once more, holds what went into the archive.

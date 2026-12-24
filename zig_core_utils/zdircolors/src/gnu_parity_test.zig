@@ -48,10 +48,11 @@ extern "c" fn mkdtemp(template: [*:0]u8) ?[*:0]u8;
 extern "c" fn access(path: [*:0]const u8, mode: c_int) c_int;
 extern "c" fn _exit(code: c_int) noreturn;
 
-// macOS/BSD open(2) flag values (fcntl.h).
+// open(2) flag values (fcntl.h), which differ between Linux and macOS.
+const on_linux = @import("builtin").os.tag == .linux;
 const O_WRONLY: c_int = 0x0001;
-const O_CREAT: c_int = 0x0200;
-const O_TRUNC: c_int = 0x0400;
+const O_CREAT: c_int = if (on_linux) 0o100 else 0x0200;
+const O_TRUNC: c_int = if (on_linux) 0o1000 else 0x0400;
 
 const RunResult = struct {
     stdout: []u8,

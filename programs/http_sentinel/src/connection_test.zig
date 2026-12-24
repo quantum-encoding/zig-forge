@@ -238,6 +238,15 @@ test "RFC 9112 §8: a body shorter than its Content-Length is incomplete, not a 
     try std.testing.expectError(error.IncompleteBody, f.client.postSseStream(f.url(server, "/"), &.{}, "x", ignore, null));
 }
 
+/// A `requestStream` receiver that takes every body into `w`.
+fn bodyTo(w: *std.Io.Writer) HttpClient.Receiver {
+    return .{ .ctx = w, .head = struct {
+        fn head(_: *const HttpClient.ResponseHead, ctx: ?*anyopaque) ?*std.Io.Writer {
+            return @ptrCast(@alignCast(ctx));
+        }
+    }.head };
+}
+
 const Coding = enum { gzip, deflate };
 
 /// `data` as one stored block (RFC 1951 §3.2.4) in a gzip member (RFC 1952)
@@ -289,7 +298,7 @@ fn expectEveryRead(want: anyerror!void, open_response: []const u8) !void {
             return true;
         }
     }.cb;
-    for (0..4) |way| {
+    for (0..5) |way| {
         var sink: std.Io.Writer.Allocating = .init(gpa);
         defer sink.deinit();
         const target = f.url(server, "/");
@@ -306,6 +315,7 @@ fn expectEveryRead(want: anyerror!void, open_response: []const u8) !void {
             } else |e| e,
             2 => if (f.client.getStreamToWriter(target, &.{}, &sink.writer, .{})) |_| {} else |e| e,
             3 => if (f.client.postSseStream(target, &.{}, "x", ignore, null)) |_| {} else |e| e,
+            4 => if (f.client.requestStream(.GET, target, &.{}, null, bodyTo(&sink.writer), .{})) |_| {} else |e| e,
             else => unreachable,
         };
         std.testing.expectEqualDeep(want, got) catch |e| {
@@ -474,6 +484,7 @@ test "timeout_ns: a silent server ends the call with error.Timeout on every entr
     try std.testing.expect(f.client.last_outcome.sent);
     try std.testing.expectError(error.Timeout, f.client.postWithOptions(f.url(server, "/"), &.{}, "x", short));
     try std.testing.expectError(error.Timeout, f.client.getStreamToWriter(f.url(server, "/"), &.{}, &sink.writer, short));
+    try std.testing.expectError(error.Timeout, f.client.requestStream(.GET, f.url(server, "/"), &.{}, null, bodyTo(&sink.writer), short));
 
     f.client.request_timeout_ns = 60 * std.time.ns_per_ms;
     try std.testing.expectError(error.Timeout, f.client.get(f.url(server, "/"), &.{}));
@@ -485,7 +496,7 @@ test "timeout_ns: a silent server ends the call with error.Timeout on every entr
     }.cb;
     try std.testing.expectError(error.Timeout, f.client.postSseStream(f.url(server, "/"), &.{}, "x", ignore, null));
     const elapsed = start.untilNow(f.io(), .awake).toMilliseconds();
-    try std.testing.expect(elapsed >= 6 * 60 and elapsed < 5_000);
+    try std.testing.expect(elapsed >= 7 * 60 and elapsed < 5_000);
     try std.testing.expectEqual(@as(usize, 0), f.client.client.connection_pool.free_len);
 }
 
@@ -498,6 +509,51 @@ test "timeout_ns covers a body that stalls after the head" {
     }});
     defer server.finish();
     try std.testing.expectError(error.Timeout, f.client.getWithOptions(f.url(server, "/"), &.{}, .{ .timeout_ns = 60 * std.time.ns_per_ms }));
+}
+
+test "connect_timeout_ns ends a TLS handshake nobody answers, on the first hop and after a redirect" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    f.client.setCaBundle(.empty);
+    f.client.setCertValidationTime(.{ .nanoseconds = 1_800_000_000 * std.time.ns_per_s });
+    // Accepts, and never says anything.
+    const silent = try script.Server.startOptions(gpa, f.io(), &.{&.{.hold}}, true);
+    defer silent.finish();
+    var buf: [128]u8 = undefined;
+    const secure = try std.fmt.bufPrint(&buf, "https://127.0.0.1:{d}/", .{silent.port});
+    var redirect_buf: [256]u8 = undefined;
+    const redirect = try std.fmt.bufPrint(&redirect_buf, "HTTP/1.1 302 F\r\nLocation: {s}\r\nContent-Length: 0\r\n\r\n", .{secure});
+    const server = try script.Server.start(gpa, f.io(), &.{&.{.{ .respond = redirect }}});
+    defer server.finish();
+    const start = std.Io.Timestamp.now(f.io(), .awake);
+
+    const short: HttpClient.RequestOptions = .{ .connect_timeout_ns = 60 * std.time.ns_per_ms };
+    try std.testing.expectError(error.ConnectTimeout, f.client.postWithOptions(secure, &.{}, "x", short));
+    try std.testing.expect(!f.client.last_outcome.sent);
+    try std.testing.expectError(error.ConnectTimeout, f.client.getWithOptions(f.url(server, "/"), &.{}, short));
+    // Whichever deadline is first names the error.
+    try std.testing.expectError(error.ConnectTimeout, f.client.getWithOptions(secure, &.{}, .{ .connect_timeout_ns = 60 * std.time.ns_per_ms, .timeout_ns = 5 * std.time.ns_per_s }));
+    try std.testing.expectError(error.Timeout, f.client.getWithOptions(secure, &.{}, .{ .connect_timeout_ns = 5 * std.time.ns_per_s, .timeout_ns = 60 * std.time.ns_per_ms }));
+    const elapsed = start.untilNow(f.io(), .awake).toMilliseconds();
+    try std.testing.expect(elapsed >= 4 * 60 and elapsed < 4_000);
+    // Only the connection that brought the redirect is kept.
+    try std.testing.expectEqual(@as(usize, 1), f.client.client.connection_pool.free_len);
+}
+
+test "connect_timeout_ns does not bound the response, and a refused connection keeps its own error" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    const server = try script.Server.start(gpa, f.io(), &.{&.{ .{ .respond = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok" }, .hold }});
+    defer server.finish();
+    const options: HttpClient.RequestOptions = .{ .connect_timeout_ns = 100 * std.time.ns_per_ms, .timeout_ns = 400 * std.time.ns_per_ms };
+    var first = try f.client.getWithOptions(f.url(server, "/"), &.{}, options);
+    first.deinit();
+    // On the kept connection, silence outlasts the connect deadline.
+    try std.testing.expectError(error.Timeout, f.client.getWithOptions(f.url(server, "/"), &.{}, options));
+    try std.testing.expectEqual(1, server.connectionCount());
+    try std.testing.expectError(error.ConnectionRefused, f.client.getWithOptions("http://127.0.0.1:1/", &.{}, options));
 }
 
 test "canceling the task that runs a request ends it with error.Canceled" {

@@ -87,8 +87,16 @@ test "mayRetry: statuses, by whether the request is idempotent" {
     try std.testing.expect(retry.mayRetry(false, .{ .sent = true, .status = .service_unavailable, .retry_after_ms = 0 }, null));
 }
 
+test "mayRetry: an upload the server refused part-way is never repeated" {
+    for ([_]u16{ 408, 413, 429, 503 }) |code| {
+        const o: Outcome = .{ .sent = true, .status = @enumFromInt(code), .retry_after_ms = 0, .body_cut = true };
+        try std.testing.expect(!retry.mayRetry(true, o, null));
+        try std.testing.expect(!retry.mayRetry(true, o, error.IncompleteBody));
+    }
+}
+
 test "mayRetry: after an error, a non-idempotent request is repeated only if nothing was sent" {
-    for ([_]anyerror{ error.ConnectionRefused, error.Timeout, error.ConnectionResetByPeer, error.HttpConnectionClosing, error.ReadFailed, error.IncompleteBody }) |err| {
+    for ([_]anyerror{ error.ConnectionRefused, error.Timeout, error.ConnectTimeout, error.ConnectionResetByPeer, error.HttpConnectionClosing, error.ReadFailed, error.IncompleteBody }) |err| {
         try std.testing.expect(retry.mayRetry(true, .{ .sent = true }, err));
         try std.testing.expect(retry.mayRetry(false, .{ .sent = false }, err));
         try std.testing.expect(!retry.mayRetry(false, .{ .sent = true }, err));
