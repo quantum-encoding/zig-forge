@@ -353,7 +353,7 @@ pub const CoinbaseFIXClient = struct {
             port_buf[port_slice.len] = 0;
 
             var result: ?*c.struct_addrinfo = null;
-            const gai_ret = c.getaddrinfo(&host_buf, &port_buf, &hints, &result);
+            const gai_ret = c.getaddrinfo(host_buf[0..host.len :0].ptr, port_buf[0..port_slice.len :0].ptr, &hints, &result);
 
             if (gai_ret != 0) {
                 self.state = .Error;

@@ -518,6 +518,13 @@ fn linkMbedtls3(mod: *std.Build.Module, target: std.Build.ResolvedTarget) void {
         mod.linkSystemLibrary("mbedcrypto", .{ .use_pkg_config = .no });
         mod.linkSystemLibrary("mbedx509", .{ .use_pkg_config = .no });
     } else {
+        // Arch Linux keeps version 3 here, as its default is a later one.
+        const include = "/usr/include/mbedtls3";
+        if (target.query.isNativeOs()) if (std.Io.Dir.cwd().access(b.graph.io, include, .{})) {
+            tc.addIncludePath(.{ .cwd_relative = include });
+            mod.addIncludePath(.{ .cwd_relative = include });
+            mod.addLibraryPath(.{ .cwd_relative = "/usr/lib/mbedtls3" });
+        } else |_| {};
         mod.linkSystemLibrary("mbedtls", .{});
         mod.linkSystemLibrary("mbedcrypto", .{});
         mod.linkSystemLibrary("mbedx509", .{});
