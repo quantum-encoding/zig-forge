@@ -508,6 +508,8 @@ const Source = struct {
     opened: usize = 0,
     fails_after: ?usize = null,
     given: usize = 0,
+    /// Pause for longer than a stall once `at` bytes were given.
+    nap: ?struct { io: std.Io, at: usize } = null,
     /// One byte: a source needs no larger buffer.
     buffer: [1]u8 = undefined,
     reader: std.Io.Reader = undefined,
@@ -525,6 +527,10 @@ const Source = struct {
     }
     fn stream(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
         const self: *Source = @fieldParentPtr("reader", r);
+        if (self.nap) |nap| if (self.given >= nap.at) {
+            self.nap = null;
+            nap.io.sleep(.fromMilliseconds(900), .awake) catch return error.ReadFailed;
+        };
         const end = self.fails_after orelse self.data.len;
         if (self.given == end) return if (self.fails_after == null) error.EndOfStream else error.ReadFailed;
         const n = try w.write(limit.sliceConst(self.data[self.given..end]));
@@ -624,6 +630,111 @@ test "a source is opened again when a kept connection was closed, for PUT and no
             try std.testing.expectEqual(1, source.opened);
         }
     }
+}
+
+/// More than the socket buffers on both ends hold.
+const too_much = 64 * 1024 * 1024;
+
+test "a refused upload brings the server's answer, whether it closes or just stops reading" {
+    const big = try gpa.alloc(u8, too_much);
+    defer gpa.free(big);
+    @memset(big, 'x');
+    const refusal = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 413 Too Large\r\nContent-Length: 7\r\n\r\ntoo big";
+    const elsewhere = "HTTP/1.1 307 T\r\nLocation: /n\r\nContent-Length: 0\r\n\r\n";
+    for ([_]script.Step{ .{ .refuse = refusal }, .{ .refuse_then_hold = refusal }, .{ .refuse = elsewhere }, .{ .refuse_then_hold = elsewhere } }, 0..) |step, i| {
+        for ([_]std.http.Method{ .PUT, .POST, .DELETE }) |method| {
+            var f: Fixture = undefined;
+            try f.init(&.{ &.{step}, &.{ .{ .respond = ok }, .{ .respond = ok } } });
+            defer f.deinit();
+            var r: Recorder = .{};
+            defer r.deinit();
+            var source: Source = .{ .data = big };
+            const result = try f.client.requestStreamFrom(method, f.url("/f"), &.{}, source.body(big.len), r.receiver(), .{ .send_stall_ns = 300 * std.time.ns_per_ms });
+            try std.testing.expectEqual(if (i < 2) std.http.Status.payload_too_large else .temporary_redirect, result.status);
+            try std.testing.expectEqualStrings(if (i < 2) "too big" else "", r.body.written());
+            try std.testing.expect(f.client.last_outcome.body_cut);
+            // Not sent again by itself, there or elsewhere, and the connection is gone.
+            try std.testing.expectEqual(1, source.opened);
+            try std.testing.expectEqual(1, f.server.requestCount());
+            try std.testing.expectEqual(0, f.client.client.connection_pool.free_len);
+            // The same for a body in memory; the next upload is a new story.
+            var next = try f.client.request(method, f.url("/f"), &.{}, "small", .{});
+            defer next.deinit();
+            try std.testing.expectEqual(.ok, next.status);
+            try std.testing.expect(!f.client.last_outcome.body_cut);
+            try std.testing.expectEqual(2, f.server.connectionCount());
+        }
+    }
+    var f: Fixture = undefined;
+    try f.init(&.{&.{.{ .refuse = refusal }}});
+    defer f.deinit();
+    var response = try f.client.post(f.url("/"), &.{}, big);
+    defer response.deinit();
+    try std.testing.expectEqual(.payload_too_large, response.status);
+    try std.testing.expectEqualStrings("too big", response.body);
+}
+
+test "what is no answer to a cut-off upload: a 2xx, half a head, a malformed one, or nothing" {
+    const big = try gpa.alloc(u8, too_much);
+    defer gpa.free(big);
+    @memset(big, 'x');
+    for ([_][]const u8{ ok, "HTTP/1.1 413 Too Large\r\nContent-Le", "HTTP/1.1 413 Too Large\r\nno colon\r\n\r\n", "HTTP/1.1 100 Continue\r\n\r\n", "" }) |answer| {
+        for ([_]bool{ true, false }) |closes| {
+            var f: Fixture = undefined;
+            try f.init(&.{&.{if (closes) .{ .refuse = answer } else .{ .refuse_then_hold = answer }}});
+            defer f.deinit();
+            var r: Recorder = .{};
+            defer r.deinit();
+            var source: Source = .{ .data = big };
+            const result = f.client.requestStreamFrom(.PUT, f.url("/f"), &.{}, source.body(big.len), r.receiver(), .{ .send_stall_ns = 300 * std.time.ns_per_ms });
+            try std.testing.expectError(if (closes) error.WriteFailed else error.Timeout, result);
+            try std.testing.expectEqual(0, r.calls);
+            try std.testing.expect(!f.client.last_outcome.body_cut);
+            try std.testing.expectEqual(1, source.opened);
+        }
+    }
+}
+
+test "a stalled upload shows the answer just before the call's deadline" {
+    const big = try gpa.alloc(u8, too_much);
+    defer gpa.free(big);
+    @memset(big, 'x');
+    var f: Fixture = undefined;
+    try f.init(&.{&.{.{ .refuse_then_hold = "HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n" }}});
+    defer f.deinit();
+    const start = std.Io.Timestamp.now(f.client.io_handle, .awake);
+    var response = try f.client.postWithOptions(f.url("/"), &.{}, big, .{ .timeout_ns = 3 * std.time.ns_per_s, .send_stall_ns = 0 });
+    defer response.deinit();
+    try std.testing.expectEqual(.service_unavailable, response.status);
+    const waited = start.untilNow(f.client.io_handle, .awake).toMilliseconds();
+    try std.testing.expect(waited >= 1_200 and waited < 3_000);
+}
+
+test "a slow source is no stall, and a kept connection's 408 answers no upload" {
+    const big = try gpa.alloc(u8, 200_000);
+    defer gpa.free(big);
+    @memset(big, 'x');
+    var f: Fixture = undefined;
+    try f.init(&.{&.{.{ .respond = ok }}});
+    defer f.deinit();
+    var r: Recorder = .{};
+    defer r.deinit();
+    var slow: Source = .{ .data = big, .nap = .{ .io = f.client.io_handle, .at = 100_000 } };
+    _ = try f.client.requestStreamFrom(.PUT, f.url("/f"), &.{}, slow.body(big.len), r.receiver(), .{ .send_stall_ns = 300 * std.time.ns_per_ms });
+    try std.testing.expectEqualSlices(u8, big, bodyOf(f.server.request(0).bytes));
+
+    const huge = try gpa.alloc(u8, too_much);
+    defer gpa.free(huge);
+    @memset(huge, 'x');
+    var g: Fixture = undefined;
+    try g.init(&.{ &.{ .{ .respond = ok }, .{ .refuse = "HTTP/1.1 408 T\r\nConnection: close\r\nContent-Length: 0\r\n\r\n" } }, &.{.{ .respond = ok }} });
+    defer g.deinit();
+    var first = try g.client.get(g.url("/"), &.{});
+    first.deinit();
+    var source: Source = .{ .data = huge };
+    const result = try g.client.requestStreamFrom(.PUT, g.url("/f"), &.{}, source.body(huge.len), r.receiver(), .{});
+    try std.testing.expectEqual(.ok, result.status);
+    try std.testing.expectEqual(2, source.opened);
 }
 
 test "nothing leaks when any allocation fails" {

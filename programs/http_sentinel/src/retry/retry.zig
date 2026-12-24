@@ -72,7 +72,11 @@ pub fn isTransientError(err: anyerror) bool {
 /// is known not to have been applied, which means that nothing was sent or
 /// that the server refused it unprocessed: 408 (§15.5.9), 425 (RFC 8470
 /// §5.2), 429 (RFC 6585 §4), or 503 with a Retry-After (§15.6.4).
+///
+/// An upload the server refused before it had all of it is never repeated:
+/// it would be refused again, at the full cost of sending it.
 pub fn mayRetry(idempotent: bool, outcome: Outcome, err: ?anyerror) bool {
+    if (outcome.body_cut) return false;
     if (err) |e| return isTransientError(e) and (idempotent or !outcome.sent);
     const status = outcome.status orelse return false;
     return switch (@intFromEnum(status)) {

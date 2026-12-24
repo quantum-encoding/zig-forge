@@ -166,9 +166,18 @@ const Content = union(enum) {
 
     /// Errors of the source have names of their own: `ReadFailed` would be
     /// taken for the connection's.
-    fn writeTo(content: Content, w: *std.Io.Writer) (HttpClient.BodySource.Error || error{WriteFailed})!void {
+    /// `progress` learns of every piece the connection takes.
+    fn writeTo(content: Content, w: *std.Io.Writer, progress: *SendProgress) (HttpClient.BodySource.Error || error{WriteFailed})!void {
         const source = switch (content) {
-            .bytes => |b| return w.writeAll(b),
+            .bytes => |b| {
+                var rest = b;
+                while (rest.len > 0) {
+                    const piece = rest[0..@min(rest.len, 16384)];
+                    try progress.write(w, piece);
+                    rest = rest[piece.len..];
+                }
+                return;
+            },
             .source => |s| s,
         };
         const reader = try source.open(source.ctx);
@@ -178,9 +187,27 @@ const Content = union(enum) {
             const chunk = buffer[0..@intCast(@min(left, buffer.len))];
             const n = reader.readSliceShort(chunk) catch return error.BodyReadFailed;
             if (n < chunk.len) return error.BodyTooShort;
-            try w.writeAll(chunk);
+            try progress.write(w, chunk);
             left -= n;
         }
+    }
+};
+
+/// Says from another thread whether the connection is what a body waits for.
+const SendProgress = struct {
+    /// Odd while a write to the connection is under way.
+    steps: std.atomic.Value(u64) = .init(0),
+
+    fn write(p: *SendProgress, w: *std.Io.Writer, bytes: []const u8) error{WriteFailed}!void {
+        p.enter();
+        defer p.leave();
+        try w.writeAll(bytes);
+    }
+    fn enter(p: *SendProgress) void {
+        _ = p.steps.fetchAdd(1, .monotonic);
+    }
+    fn leave(p: *SendProgress) void {
+        _ = p.steps.fetchAdd(1, .monotonic);
     }
 };
 
@@ -209,6 +236,9 @@ pub const Outcome = struct {
     /// The final response's Retry-After (RFC 9110 §10.2.3), in milliseconds
     /// from its arrival.
     retry_after_ms: ?u64 = null,
+    /// The response came before the whole request body was sent, and sending
+    /// stopped there: the server refused the upload. Its status is never 2xx.
+    body_cut: bool = false,
 };
 
 /// A pure-Zig HTTP/1.1 client over `std.http.Client`, safe to share only
@@ -474,6 +504,13 @@ pub const HttpClient = struct {
         /// another server starts it anew; a kept connection needs none. 0 means
         /// only `timeout_ns` applies. Needs an Io with concurrency too.
         connect_timeout_ns: u64 = 0,
+        /// How long the server may take in nothing of a request body over
+        /// 64 KiB before sending stops. If it has already answered with a 3xx
+        /// or an error, that is the response; otherwise the call ends with
+        /// `error.Timeout`. Time spent reading a `BodySource` does not count.
+        /// 0 means as long as `timeout_ns` allows. Without concurrency in the
+        /// Io there is no such limit.
+        send_stall_ns: u64 = 60 * std.time.ns_per_s,
         /// Redirects to follow. 0 hands a 3xx response back to the caller.
         max_redirects: u8 = 3,
     };
@@ -560,6 +597,13 @@ pub const HttpClient = struct {
         decode: bool = true,
         /// See `RequestOptions.connect_timeout_ns`.
         connect_timeout_ns: u64 = 0,
+        /// See `RequestOptions.send_stall_ns`.
+        send_stall_ns: u64 = 0,
+        /// The deadline of the whole call: its length, and when it ends.
+        deadline_ns: u64 = 0,
+        deadline: std.Io.Timestamp = .zero,
+        /// Sending stopped before the end of the body.
+        cut: bool = false,
         /// Redirects followed so far.
         hops: u8 = 0,
         /// Hears of redirect responses.
@@ -860,25 +904,130 @@ pub const HttpClient = struct {
         }
     }
 
+    /// Bodies up to this size fit in the socket's buffers and cannot stall.
+    const watched_body = 64 * 1024;
+    /// How often a body on its way is looked at.
+    const watch_interval_ns = 250 * std.time.ns_per_ms;
+    /// How long to wait for an answer once sending has failed or stopped.
+    const early_answer_ns = std.time.ns_per_s;
+
     /// Write the request held in `ex` and read the head of its final response.
-    fn roundTrip(self: *HttpClient, ex: *Exchange, body: ?Content) !http.Client.Response {
-        const connection = ex.req.connection.?;
+    fn roundTrip(self: *HttpClient, ex: *Exchange, body: ?Content, reused: bool) !http.Client.Response {
         self.last_outcome.sent = true;
-        if (body != null and !ex.req.method.requestHasBody()) {
-            // std has no body for this method. `exchange` added its length.
-            try ex.req.sendBodilessUnflushed();
-            try body.?.writeTo(connection.writer());
-            try connection.flush();
-        } else if (body) |b| {
-            ex.req.transfer_encoding = .{ .content_length = b.len() };
-            var body_writer = try ex.req.sendBodyUnflushed(&.{});
-            try b.writeTo(&body_writer.writer);
-            try body_writer.end();
-            try connection.flush();
+        if (body) |content| {
+            self.sendWatched(ex, content) catch |err| switch (err) {
+                error.WriteFailed, error.Stalled => {
+                    if (err == error.WriteFailed) if (ex.req.connection.?.stream_writer.err) |e| if (e == error.Canceled) return error.Canceled;
+                    ex.cut = true;
+                    if (try self.earlyAnswer(ex, reused)) |response| return response;
+                    return if (err == error.Stalled) error.Timeout else error.WriteFailed;
+                },
+                else => |e| return e,
+            };
         } else {
             try ex.req.sendBodiless();
         }
+        return receiveFinal(ex);
+    }
 
+    fn sendWithBody(ex: *Exchange, content: Content, progress: *SendProgress) (BodySource.Error || error{WriteFailed})!void {
+        const connection = ex.req.connection.?;
+        if (!ex.req.method.requestHasBody()) {
+            // std has no body for this method. `exchange` added its length.
+            try ex.req.sendBodilessUnflushed();
+            try content.writeTo(connection.writer(), progress);
+        } else {
+            ex.req.transfer_encoding = .{ .content_length = content.len() };
+            var body_writer = try ex.req.sendBodyUnflushed(&.{});
+            try content.writeTo(&body_writer.writer, progress);
+            try body_writer.end();
+        }
+        progress.enter();
+        defer progress.leave();
+        try connection.flush();
+    }
+
+    /// `sendWithBody`, stopped with `error.Stalled` when the server takes in
+    /// nothing for too long. Nothing is read meanwhile, since a TLS connection
+    /// must not be read and written at once: a server's request for new keys
+    /// changes, on the reading side, what the writing side encrypts with.
+    fn sendWatched(self: *HttpClient, ex: *Exchange, content: Content) (BodySource.Error || error{ WriteFailed, Stalled, Canceled })!void {
+        var progress: SendProgress = .{};
+        if (content.len() <= watched_body or (ex.send_stall_ns == 0 and ex.deadline_ns == 0)) return sendWithBody(ex, content, &progress);
+
+        const Task = union(enum) { work: (BodySource.Error || error{WriteFailed})!void, timer: std.Io.Cancelable!void };
+        const io_ = self.io_handle;
+        var buffer: [2]Task = undefined;
+        var select = std.Io.Select(Task).init(io_, &buffer);
+        select.concurrent(.timer, sleepTask, .{ io_, watch_interval_ns }) catch return sendWithBody(ex, content, &progress);
+        select.concurrent(.work, sendWithBody, .{ ex, content, &progress }) catch {
+            while (select.cancel()) |_| {}
+            return sendWithBody(ex, content, &progress);
+        };
+        var seen = progress.steps.load(.monotonic);
+        var since = std.Io.Timestamp.now(io_, .awake);
+        while (true) {
+            const event = select.await() catch |err| {
+                while (select.cancel()) |_| {}
+                return err;
+            };
+            switch (event) {
+                .work => |result| {
+                    while (select.cancel()) |_| {}
+                    return result;
+                },
+                .timer => {},
+            }
+            const now = std.Io.Timestamp.now(io_, .awake);
+            const steps = progress.steps.load(.monotonic);
+            if (steps != seen or steps % 2 == 0) {
+                seen = steps;
+                since = now;
+            } else if (stalled(ex, since, now)) {
+                // It may have ended in the meantime.
+                while (select.cancel()) |late| switch (late) {
+                    .work => |result| if (result) |_| return else |err| if (err != error.WriteFailed) return err,
+                    .timer => {},
+                };
+                return error.Stalled;
+            }
+            select.concurrent(.timer, sleepTask, .{ io_, watch_interval_ns }) catch {
+                // Go on without a watch.
+                return switch (select.await() catch |err| {
+                    while (select.cancel()) |_| {}
+                    return err;
+                }) {
+                    .work => |result| result,
+                    .timer => error.Stalled,
+                };
+            };
+        }
+    }
+
+    /// Whether to give up on a write that has waited since `since`: after
+    /// `send_stall_ns`, or when the call's deadline leaves just the time to
+    /// look for an answer. A short wait late in a call is no stall.
+    fn stalled(ex: *const Exchange, since: std.Io.Timestamp, now: std.Io.Timestamp) bool {
+        const waited = since.durationTo(now).nanoseconds;
+        if (ex.send_stall_ns != 0 and waited >= ex.send_stall_ns) return true;
+        if (ex.deadline_ns == 0) return false;
+        const left = now.durationTo(ex.deadline).nanoseconds;
+        return waited >= @min(5 * std.time.ns_per_s, ex.deadline_ns / 4) and left <= early_answer_ns + 2 * watch_interval_ns;
+    }
+
+    /// The answer a server gave before it had the whole body, if it is whole
+    /// and valid and arrives at once. A 2xx is none: what was sent is not what
+    /// was asked for. Nor is a 408 on a kept connection, which some servers
+    /// send when they close an idle one, for no request (RFC 9110 §15.5.9).
+    fn earlyAnswer(self: *HttpClient, ex: *Exchange, reused: bool) error{Canceled}!?http.Client.Response {
+        const response = self.within(early_answer_ns, receiveFinal, .{ex}) catch |err| return if (err == error.Canceled) error.Canceled else null;
+        ex.req.connection.?.closing = true;
+        if (@intFromEnum(response.head.status) < 300 or (reused and response.head.status == .request_timeout)) return null;
+        self.last_outcome.body_cut = true;
+        return response;
+    }
+
+    fn receiveFinal(ex: *Exchange) !http.Client.Response {
         var response = try ex.req.receiveHead(&.{});
         // RFC 9110 §15.2: any number of interim responses may come first.
         // 101 is final here: this client never asks to switch protocols.
@@ -995,15 +1144,19 @@ pub const HttpClient = struct {
             // clears this.
             const connection = ex.req.connection.?;
             connection.closing = true;
-            return self.roundTrip(ex, body) catch |err| {
-                if (connection.stream_writer.err) |e| if (e == error.Canceled) return error.Canceled;
-                if (connection.stream_reader.err) |e| if (e == error.Canceled) return error.Canceled;
+            return self.roundTrip(ex, body, reused) catch |err| {
+                // After a cut, what was canceled is this client's own work.
+                if (!ex.cut) {
+                    if (connection.stream_writer.err) |e| if (e == error.Canceled) return error.Canceled;
+                    if (connection.stream_reader.err) |e| if (e == error.Canceled) return error.Canceled;
+                }
                 const dead = switch (err) {
                     error.HttpConnectionClosing, error.ReadFailed, error.WriteFailed => true,
                     else => false,
                 };
                 if (dead and reused and !resent and isIdempotentMethod(method)) {
                     resent = true;
+                    ex.cut = false;
                     ex.abandon();
                     self.closeIdleConnections();
                     continue;
@@ -1056,6 +1209,10 @@ pub const HttpClient = struct {
     ) !http.Client.Response {
         const max_redirects = options.max_redirects;
         ex.connect_timeout_ns = options.connect_timeout_ns;
+        ex.send_stall_ns = options.send_stall_ns;
+        ex.deadline_ns = if (options.timeout_ns != 0) options.timeout_ns else self.request_timeout_ns;
+        const capped: i96 = @min(ex.deadline_ns, 365 * std.time.ns_per_day);
+        ex.deadline = std.Io.Timestamp.now(self.io_handle, .awake).addDuration(.{ .nanoseconds = capped });
         self.last_outcome = .{};
         try validateHeaders(headers_in);
         errdefer ex.abandon();
@@ -1077,7 +1234,8 @@ pub const HttpClient = struct {
             };
             const response = try self.exchange(ex, method, uri, headers, body, check);
             const status = response.head.status;
-            const final = !isFollowableRedirect(status) or max_redirects == 0 or response.head.location == null;
+            // An upload that was cut off is not sent again somewhere else.
+            const final = ex.cut or !isFollowableRedirect(status) or max_redirects == 0 or response.head.location == null;
             if (final) {
                 self.recordResponse(&response.head);
                 // RFC 9112 §6.3 rule 1. std would read these to the end of
@@ -1489,9 +1647,8 @@ pub const HttpClient = struct {
     /// `requestStream` with a body that is read while it is sent. For POST,
     /// PUT, PATCH and DELETE; any other method is `error.BodyNotAllowed`.
     ///
-    /// The whole body is sent before the response is read. A server that
-    /// answers early and closes, to refuse a large body, may show as
-    /// `error.WriteFailed`.
+    /// The response is read once the body is sent, or once the server takes no
+    /// more of it. See `Outcome.body_cut` and `RequestOptions.send_stall_ns`.
     pub fn requestStreamFrom(
         self: *HttpClient,
         method: http.Method,

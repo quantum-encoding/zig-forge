@@ -66,7 +66,9 @@ const source: HttpClient.BodySource = .{ .length = size, .ctx = &upload, .open =
 const result = try client.requestStreamFrom(.PUT, url, &.{}, source, receiver, .{});
 ```
 
-`open` is called again when the body has to be sent again: after a 307 or 308, or when a kept connection turned out to be closed and the method may be repeated. A source that cannot start over returns `error.BodyUnavailable`. A reader that fails or ends early is `error.BodyReadFailed` or `error.BodyTooShort`, and the connection is closed. The whole body is sent before the response is read, so a server that refuses a large upload early and closes may show as `error.WriteFailed`.
+`open` is called again when the body has to be sent again: after a 307 or 308, or when a kept connection turned out to be closed and the method may be repeated. A source that cannot start over returns `error.BodyUnavailable`. A reader that fails or ends early is `error.BodyReadFailed` or `error.BodyTooShort`, and the connection is closed.
+
+A server may refuse an upload before it has all of it, say with a 413. If a write then fails, or the server takes in nothing for `RequestOptions.send_stall_ns` (default 60 s) or until just before the call's deadline, sending stops and the answer already there is the response, for every call that sends a body. `last_outcome.body_cut` is then true, the connection is closed, a redirect is handed back instead of followed, and `retry.mayRetry` says no. An early 2xx does not count: the call ends with the error of the write, or `error.Timeout` for a stall. Nothing is read while the body is sent, so over https an answer can still be lost when a server closes in the same instant and its kernel was holding the answer back (no `TCP_NODELAY`).
 
 ## Behaviour that matters for security
 

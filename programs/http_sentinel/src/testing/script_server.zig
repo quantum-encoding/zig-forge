@@ -18,6 +18,11 @@ pub const Step = union(enum) {
     hold,
     /// Read a request, write these bytes, then stay silent.
     respond_then_hold: []const u8,
+    /// Read a request's head only, write these bytes, then close.
+    refuse: []const u8,
+    /// Read a request's head only, write these bytes, then stay silent and
+    /// read nothing more until the server is finished.
+    refuse_then_hold: []const u8,
 };
 
 pub const Request = struct { connection: usize, bytes: []u8 };
@@ -129,9 +134,10 @@ pub const Server = struct {
         var read_buffer: [16384]u8 = undefined;
         var reader = stream.reader(self.io, &read_buffer);
         for (script) |step| {
-            self.readRequest(index, &reader.interface) catch break;
+            const whole = step != .refuse and step != .refuse_then_hold;
+            self.readRequest(index, &reader.interface, whole) catch break;
             const bytes: []const u8 = switch (step) {
-                .respond, .respond_then_hold => |b| b,
+                .respond, .respond_then_hold, .refuse, .refuse_then_hold => |b| b,
                 .drop => break,
                 .hold => "",
             };
@@ -145,6 +151,18 @@ pub const Server = struct {
                     _ = reader.interface.discardRemaining() catch {};
                     break;
                 },
+                .refuse => {
+                    // Closed with data unread, which resets the connection.
+                    self.mutex.lockUncancelable(self.io);
+                    defer self.mutex.unlock(self.io);
+                    stream.close(self.io);
+                    self.streams[index] = null;
+                    return;
+                },
+                .refuse_then_hold => {
+                    while (!self.stopping.load(.acquire)) self.io.sleep(.fromMilliseconds(5), .awake) catch break;
+                    break;
+                },
                 else => {},
             }
         }
@@ -152,7 +170,7 @@ pub const Server = struct {
         stream.shutdown(self.io, .both) catch {};
     }
 
-    fn readRequest(self: *Server, index: usize, reader: *std.Io.Reader) !void {
+    fn readRequest(self: *Server, index: usize, reader: *std.Io.Reader, whole: bool) !void {
         var captured: std.ArrayList(u8) = .empty;
         errdefer captured.deinit(self.gpa);
         var content_length: usize = 0;
@@ -161,7 +179,7 @@ pub const Server = struct {
             try captured.appendSlice(self.gpa, line);
             if (line.len <= 2) break;
             const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
-            if (std.ascii.eqlIgnoreCase(line[0..colon], "content-length"))
+            if (whole and std.ascii.eqlIgnoreCase(line[0..colon], "content-length"))
                 content_length = std.fmt.parseInt(usize, std.mem.trim(u8, line[colon + 1 ..], " \t\r\n"), 10) catch 0;
         }
         const head_len = captured.items.len;
