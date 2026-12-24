@@ -776,13 +776,14 @@ pub const Copier = struct {
                     c.into_self = true;
                     return c.refuse("cannot move a directory, {f}, into itself, {f}", .{ core.qa(c.top_src), core.qa(g.final) });
                 };
-                if (moved.companionOf(n.s)) |of| if (c.stage != null) {
+                if (moved.companionOf(n.s)) |of| if (c.takesAttrs() and !c.o.hard and !c.o.symbolic) {
                     const p = core.join(src, n.s);
                     const beside = for (names.items) |o| {
                         if (std.mem.eql(u8, o.s, of)) break true;
                     } else false;
-                    if (beside and c.taken.renumbered(p) and moved.holdsAttributes(p, core.join(src, of))) {
+                    if (beside and moved.besideFiles(p) and moved.holdsAttributes(p, core.join(src, of))) {
                         // The file it belongs to takes along what it holds.
+                        if (c.stage == null) continue;
                         const x = sys.lstat(p) catch |e| {
                             good = c.failed(e, "cannot stat {f}", .{core.qa(p)});
                             continue;

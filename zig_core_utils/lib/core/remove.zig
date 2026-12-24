@@ -81,6 +81,7 @@ pub const Remover = struct {
     fn one(r: *Remover, dir: sys.fd_t, name: []const u8, st: sys.Stat) bool {
         if (r.o.moved) |m| switch (m.check(dir, name, r.path.items, st)) {
             .copied => {},
+            .needed => return false,
             .new, .changed => |x| {
                 if (x == .new)
                     core.warn("{f} appeared during the move; it stays where it is", .{core.qa(r.path.items)})
@@ -94,7 +95,7 @@ pub const Remover = struct {
             if (!r.agree(dir, name, st, .remove)) return false;
             const gone = if (r.o.moved) |m| core.moved.take(dir, name, st, m.items.get(r.path.items)) else if (sys.unlinkAt(dir, name)) |_| true else |e| e;
             if (!(gone catch |e| {
-                if (r.o.force and e == error.ENOENT) return true;
+                if (r.o.force and e == error.ENOENT and core.moved.isGone(dir, name)) return true;
                 r.failed(e);
                 return false;
             })) {
@@ -251,7 +252,7 @@ pub const Remover = struct {
         if (!r.agree(dir, name, st, .remove)) return false;
         if (r.o.moved) |m| {
             if (!(core.moved.take(dir, name, st, m.items.get(r.path.items)) catch |e| {
-                if (r.o.force and e == error.ENOENT) return true;
+                if (r.o.force and e == error.ENOENT and core.moved.isGone(dir, name)) return true;
                 r.failed(e);
                 return false;
             })) {

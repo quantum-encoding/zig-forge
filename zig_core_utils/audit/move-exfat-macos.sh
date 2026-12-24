@@ -1,6 +1,7 @@
 #!/bin/bash
-# move-exfat-macos.sh DIR [WORK [MIN]]: moves by DIR/zmv from and to exFAT on macOS, which
-# keeps the attributes of "f" there in a file "._f" beside it. Uses two disk images that
+# move-exfat-macos.sh DIR [WORK [MIN [FS]]]: moves by DIR/zmv and copies by DIR/zcp from and
+# to exFAT, or with FS "MS-DOS FAT32" to that, on macOS, which keeps the attributes of "f"
+# there in a file "._f" beside it. Uses two disk images that
 # grow as needed, to about 20 MB together, in a new folder under WORK, and leaves them
 # there, detached. Does not start with less than MIN MB free (6656). The status is the
 # number of failed checks.
@@ -8,9 +9,10 @@ P=$(cd "$1" && pwd -P) || exit 99
 [ "$(df -m "${2:-${TMPDIR:-/tmp}}" | awk 'END { print $4 }')" -ge $((${3:-6656} + 40)) ] || { echo "too little free space"; exit 98; }
 R=$(mktemp -d "${2:-${TMPDIR:-/tmp}}/zmv-exfat-XXXXXX") && R=$(cd "$R" && pwd -P) && mkdir "$R"/{ex,ap} && cd "$R" || exit 99
 trap 'cd /; for i in ex ap; do mount | grep -q " $R/$i " && hdiutil detach -quiet "$R/$i"; done' EXIT
-for i in "ex 20m ExFAT" "ap 40m APFS"; do set -- $i
-  hdiutil create -quiet -type SPARSE -size $2 -fs $3 -volname z$1 $1 && hdiutil attach -quiet -nobrowse -mountpoint "$R/$1" $1.sparseimage || { echo "no image $1"; exit 99; }
-done
+image() { hdiutil create -quiet -type SPARSE -size $2 -fs "$3" -volname Z$1 $1 && hdiutil attach -quiet -nobrowse -mountpoint "$R/$1" $1.sparseimage || { echo "no image $1"; exit 99; }; }
+image ex 40m "${4:-ExFAT}"; image ap 40m APFS
+# macOS remembers names as they were made; mounted anew it lists them as they are stored.
+again() { hdiutil detach -quiet "$R/ex" && hdiutil attach -quiet -nobrowse -mountpoint "$R/ex" ex.sparseimage || { echo "cannot mount again"; exit 99; }; }
 bad=0; ok() { if eval "$2"; then echo "ok   $1"; else echo "BAD  $1"; bad=$((bad + 1)); fi; }
 ls() { /bin/ls "$@"; }
 # A resource fork must be well formed to be accepted here: 16 bytes of header, 256 where
@@ -68,6 +70,24 @@ race file s/1 ""; race member s /2; race folder s ""; race empty s/none ""
 : > ex/none; $P/zmv ex/none ap/none; r=$?; ok "an empty file (exit $r)" '[ $r = 0 -a ! -e ex/none -a -f ap/none -a ! -s ap/none ]'
 mkdir ex/e ex/e/sub; : > ex/e/one; : > ex/e/sub/two; echo x > ex/e/three; : > ex/e/tagged; xattr -w user.tag t ex/e/tagged; $P/zmv ex/e ap/e; r=$?
 ok "a folder with empty files (exit $r)" '[ $r = 0 -a ! -e ex/e -a -f ap/e/one -a -f ap/e/sub/two -a "$(cat ap/e/three)$(tag ap/e/tagged)" = xt ]'
+
+# A name with an accent, made in the short form as Windows does, is listed on FAT in the
+# long one. In that it cannot be renamed there, until the disk has been mounted anew.
+u=$(printf '\303\274'); there() { perl -e 'exit !lstat $ARGV[0]' "$1"; }
+for w in made mounted; do
+  mkdir ex/n "ex/n/d$u"; echo x > "ex/n/f$u.txt"; : > "ex/n/e$u.txt"; echo y > "ex/n/d$u/g$u.txt"; xattr -w user.tag t "ex/n/f$u.txt"; echo s > "ex/s$u.txt"; : > "ex/z$u.txt"
+  [ $w = mounted ] && again; $P/zmv ex/n ap/n$w; r=$?
+  ok "a folder with accented names, just $w (exit $r)" '[ $r = 0 -a "$(cat ap/n$w/f*.txt ap/n$w/d*/g*.txt | tr -d "\n")$(tag ap/n$w/f*.txt)" = xyt -a -f ap/n$w/e*.txt ] && ! there ex/n'
+  for k in s z; do n=$(echo ex/$k*.txt); $P/zmv "$n" ap/$k$w; r=$?; ok "a single $([ $k = z ] && echo "empty ")file with an accent, just $w (exit $r)" '[ $r = 0 -a -f ap/$k$w -a -z "$(find ex -maxdepth 1 -name "$k*.txt")" ]'; done
+  [ -e ex/n ] && mv ex/n ex/left$w
+done
+$P/zmv ap/nmounted ex/n; r=$?; ok "accented names to it (exit $r)" '[ $r = 0 -a "$(cat ex/n/f*.txt)$(tag ex/n/f*.txt)" = xt ] && ! there ap/nmounted'
+echo old > "ex/v$u.txt"; echo new > ap/v; again; n=$(echo ex/v*.txt); $P/zmv ap/v "$n"; r=$?; ok "over a file with an accent (exit $r)" '{ [ $r = 0 -a "$(cat ex/v*.txt)" = new ] && ! there ap/v; } || [ $r != 0 -a "$(cat ex/v*.txt ap/v | tr -d "\n")" = oldnew ]'
+
+# Copies take the attributes along with the files, too.
+fill ex/k; $P/zcp -a ex/k ex/k2; r=$?; ok "zcp -a on the same disk (exit $r)" '[ $r = 0 -a "$(cat ex/k2/f1)$(tag ex/k2/f1)$(tag ex/k2/sub)$(rsrc ex/k2/f2)" = "data1onedir$fork" ]'
+$P/zcp -a ex/k ap/k; r=$?; ok "zcp -a to another (exit $r)" '[ $r = 0 -a "$(tag ap/k/f1)$(tag ap/k/sub)$(rsrc ap/k/f2)" = "onedir$fork" -a -z "$(find ap/k -name "._*")" ]'
+mkdir ex/o; echo p > ex/o/p; echo text > ex/o/._p; $P/zcp -a ex/o ap/o; r=$?; ok "zcp -a keeps an ordinary ._ file (exit $r)" '[ "$(cat ap/o/._p)" = text ]'
 
 echo s > ex/s; xattr -w user.tag s ex/s; $P/zmv ex/s ap/s; r=$?; ok "a single file (exit $r)" '[ $r = 0 -a "$(tag ap/s)" = s -a ! -e ex/s -a ! -e ex/._s ]'
 exit $bad

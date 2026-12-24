@@ -38,7 +38,8 @@ pub const Moved = struct {
     /// Whether the originals are on a file system that numbers files afresh.
     renumbers: ?bool = null,
 
-    pub const Finding = enum { copied, new, changed };
+    /// `needed`: it holds the attributes of a file that stayed.
+    pub const Finding = enum { copied, new, changed, needed };
 
     pub fn put(m: *Moved, path: []const u8, i: Item) void {
         var x = i;
@@ -53,7 +54,12 @@ pub const Moved = struct {
         // What is inside a directory is checked by itself. Another number means that it
         // was replaced, or is the copy; another device, that something is mounted there.
         if (st.isDir()) return if (st.same(i.st) or (st.dev() == i.st.dev() and m.renumbered(path))) .copied else .changed;
-        if (i.companion) return if (unchanged(i.st, st)) .copied else .changed;
+        // It goes by itself with the file it belongs to. Whether that has been changed
+        // cannot be seen here: on FAT times are 2 seconds apart.
+        if (i.companion) {
+            if (companionOf(name)) |of| if (!isGone(dir, of)) return .needed;
+            return if (!i.recent and unchanged(i.st, st)) .copied else .changed;
+        }
         if (st.same(i.st)) {
             const quiet = st.ctime.order(i.st.ctime) == .eq or m.touched.contains(idOf(st));
             if (!quiet or !unchanged(i.st, st)) return .changed;
@@ -78,6 +84,11 @@ pub const Moved = struct {
             m.touched.put(core.arena, idOf(st), {}) catch core.oom();
     }
 };
+
+/// Whether macOS keeps the attributes of files where `path` is in others beside them.
+pub fn besideFiles(path: []const u8) bool {
+    return !sys.is_linux and renumbersAt(path);
+}
 
 fn renumbersAt(path: []const u8) bool {
     const t = std.mem.trimEnd(u8, path, "/");
@@ -119,8 +130,13 @@ pub fn take(dir: sys.fd_t, name0: []const u8, st: Stat, item: ?Item) sys.Error!b
         }
     }
     sys.renameAt(dir, name, dir, aside, .replace) catch |x| {
-        if (handle) |h| sys.close(h);
-        return x;
+        defer if (handle) |h| sys.close(h);
+        // macOS lists names with accents on FAT in a form that it finds for everything
+        // but a rename. Such a file can only be looked at once more and then removed.
+        if (x != error.ENOENT or isGone(dir, name)) return x;
+        if (!try isStill(dir, name, if (handle) |h| try sys.fstat(h) else st, st, item)) return false;
+        try if (st.isDir()) sys.rmdirAt(dir, name) else sys.unlinkAt(dir, name);
+        return true;
     };
     // Closed before the removal: a network may keep a file that is open under another name.
     const known: sys.Error!Stat = if (handle) |h| sys.fstat(h) else st;
@@ -134,6 +150,11 @@ pub fn take(dir: sys.fd_t, name0: []const u8, st: Stat, item: ?Item) sys.Error!b
         return false;
     };
     return if (e) |x| x else false;
+}
+
+/// Whether nothing has this name, which an ENOENT from another call does not prove.
+pub fn isGone(dir: sys.fd_t, name: []const u8) bool {
+    return if (sys.statAt(dir, name, .nofollow)) |_| false else |e| e == error.ENOENT;
 }
 
 /// Whether `name` is the file that `known` has the number of, and as it was at `st`.
