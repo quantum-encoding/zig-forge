@@ -64,6 +64,11 @@ pub const State = struct {
         return bit(code) != 0 or code == key.caps_lock or code == key.num_lock;
     }
 
+    /// The key that, pressed and let go by itself, is for the panel's menu.
+    pub fn isMenuKey(code: u16) bool {
+        return code == key.left_meta or code == key.right_meta;
+    }
+
     /// Follow a press or release. A lock toggles on its press.
     pub fn update(s: *State, code: u16, pressed: bool) void {
         const b = bit(code);

@@ -120,7 +120,7 @@ test "framing: descriptors on a message that takes none are refused and closed" 
 
 test "framing: an unknown opcode is refused, an event's included" {
     var buf: [64]u8 = undefined;
-    for ([_]u16{ 0, 0x14, 0x8007, 0xffff }) |op| {
+    for ([_]u16{ 0, 0x15, 0x8007, 0xffff }) |op| {
         const m = try commitMessage(&buf, 1);
         std.mem.writeInt(u16, buf[4..6], op, .little);
         try refused(m, 0, .unknown_opcode);
@@ -1286,7 +1286,7 @@ test "not provided: no request reads the screen, grabs keys or names another cli
         "hello",        "window_create", "window_destroy",  "set_title",       "set_min_size",      "set_max_size",
         "buffer_create", "buffer_destroy", "attach",        "damage",          "commit",            "ack_configure",
         "request_raise", "clipboard_offer", "clipboard_request", "set_cursor", "ack_close",
-        "panel_dock",    "panel_activate",
+        "panel_dock",    "panel_activate", "panel_launch",
     };
     var n: usize = 0;
     var v: u32 = 0;
@@ -1556,6 +1556,165 @@ test "panel: what a menu borrowed goes back to its owner, however many windows c
     _ = try late.window(1, 50, 50, red);
     try t.panel.send(1, .window_destroy);
     try expectEqual(first.win(1), t.w.comp.focused.?);
+}
+
+/// A menu's choice by click, as the panel sees it: the serial of the release.
+fn choose(t: *Desk) !u32 {
+    try t.dock(0);
+    try t.panel.ackCommit(1, 640, 480);
+    try t.w.click(30, 300);
+    const serial = (try t.panel.last(.pointer_button)).serial;
+    try t.dock(bar);
+    try t.panel.ackCommit(1, 640, bar);
+    return serial;
+}
+
+/// A program that is process `pid` and shows a window.
+fn program(t: *Desk, pid: u32) !*Peer {
+    const c = try t.w.connect();
+    c.client.?.pid = pid;
+    try c.hello();
+    _ = try c.window(1, 50, 50, red);
+    return c;
+}
+
+test "launch: the program the user chose in the panel gets the keyboard, once, and no other does" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    const b = t.b.win(1);
+    // Nobody said anything of it.
+    _ = try program(&t, 70);
+    try expectEqual(b, t.w.comp.focused.?);
+    try t.panel.send(0, .{ .panel_launch = .{ .pid = 77, .serial = try choose(&t) } });
+    // Others meanwhile: another process, one that is not known, and an old one's new window.
+    _ = try program(&t, 78);
+    _ = try program(&t, 0);
+    _ = try t.a.window(2, 40, 40, red);
+    try expectEqual(b, t.w.comp.focused.?);
+    const c = try program(&t, 77);
+    try expectEqual(c.win(1), t.w.comp.focused.?);
+    const stack = t.w.comp.stack.items;
+    try expectEqual(c.win(1), stack[stack.len - 2]);
+    // Used up, though the user has pressed nothing since: the same process has no second one, with
+    // another connection or by coming back.
+    _ = try program(&t, 77);
+    try expectEqual(c.win(1), t.w.comp.focused.?);
+    try c.send(1, .{ .attach = .{ .buffer = 0 } });
+    try c.send(1, .commit);
+    const next = t.w.comp.focused.?;
+    try c.show(1, 101, .{ .x = 0, .y = 0, .width = 50, .height = 50 });
+    try expect(c.win(1).mapped());
+    try expectEqual(next, t.w.comp.focused.?);
+    try t.w.step();
+    try t.w.expectWhole();
+}
+
+test "launch: with the menu still open the keyboard goes to the new program as it closes" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    try t.dock(0);
+    try t.panel.ackCommit(1, 640, 480);
+    try t.w.click(30, 300);
+    try t.panel.send(0, .{ .panel_launch = .{ .pid = 77, .serial = (try t.panel.last(.pointer_button)).serial } });
+    const c = try program(&t, 77);
+    try expectEqual(t.panel.win(1), t.w.comp.focused.?);
+    try t.dock(bar);
+    try t.panel.ackCommit(1, 640, bar);
+    try expectEqual(c.win(1), t.w.comp.focused.?);
+}
+
+test "launch: whatever the user presses first ends it, wherever; moving the pointer does not" {
+    const Act = enum { key, modifier, menu_key, click_other, click_nothing, click_title, move, late, early_press, unknown_pid, replaced };
+    for (std.enums.values(Act)) |act| {
+        var t: Desk = undefined;
+        try t.init();
+        defer t.w.deinit();
+        const serial = try choose(&t);
+        // Pressed after the choice, before the panel had said it: too late as well.
+        if (act == .early_press) try t.w.tap(30);
+        try t.panel.send(0, .{ .panel_launch = .{ .pid = if (act == .unknown_pid) 0 else 77, .serial = serial } });
+        const b = t.b.win(1);
+        switch (act) {
+            .key => try t.w.tap(30),
+            .modifier => try t.w.tap(zcomp.keymap.key.left_shift),
+            .menu_key => try t.w.tap(zcomp.keymap.key.left_meta),
+            .click_other => try t.click(t.b),
+            .click_nothing => try t.w.click(639, 5),
+            .click_title => try t.w.click(b.x + 5, b.y - 5),
+            .move => try t.w.point(300, 200),
+            .late => t.w.now += t.w.comp.opts.launch_ns + 1,
+            .replaced => try t.panel.send(0, .{ .panel_launch = .{ .pid = 79, .serial = serial } }),
+            .early_press, .unknown_pid => {},
+        }
+        const c = try program(&t, if (act == .unknown_pid) 0 else 77);
+        try expectEqual(if (act == .move) c.win(1) else b, t.w.comp.focused.?);
+        try expect(!t.panel.closed);
+    }
+}
+
+test "launch: only the panel can say so, and only for what the user did in it just now" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    // For itself, with a serial of its own that is good for other things.
+    const own = try program(&t, 70);
+    try t.w.click(own.win(1).x + 5, own.win(1).y + 5);
+    const serial = (try own.last(.pointer_button)).serial;
+    try own.send(0, .{ .panel_launch = .{ .pid = 70, .serial = serial } });
+    try expectEqual(zwp.errors.ErrorCode.not_panel, try own.refusal());
+    try expect(t.w.comp.launch == null);
+    try t.click(t.b);
+    const chosen = try choose(&t);
+    for ([_]u32{ 0, serial, chosen +% 1, chosen -% 100, chosen +% (1 << 31) }) |s| {
+        try t.panel.send(0, .{ .panel_launch = .{ .pid = 77, .serial = s } });
+        try expect(t.w.comp.launch == null);
+    }
+    t.w.now += t.w.comp.opts.serial_lifetime_ns + 1;
+    try t.panel.send(0, .{ .panel_launch = .{ .pid = 77, .serial = chosen } });
+    try expect(t.w.comp.launch == null);
+}
+
+test "menu key: tapped by itself it is the panel's; no window sees it; with another key it is a modifier" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    const meta = zcomp.keymap.key.left_meta;
+    const a = try t.number("A");
+    t.w.clearLogs();
+    try t.w.tap(meta);
+    try expectEqual(@as(usize, 1), t.panel.count(.panel_menu));
+    try expectEqual(@as(usize, 0), t.b.count(.key));
+    // The serial is an act of the user's in the panel.
+    try t.panel.send(0, .{ .panel_activate = .{ .window = a, .serial = (try t.panel.last(.panel_menu)).serial } });
+    try expectEqual(t.a.win(1), t.w.comp.focused.?);
+    // With another key, or a click, in between.
+    t.w.clearLogs();
+    try t.w.key(meta, true);
+    try t.w.tap(30);
+    try expect((try t.a.last(.key)).modifiers.super);
+    try t.w.key(meta, false);
+    try t.w.key(meta, true);
+    try t.click(t.b);
+    try t.w.key(meta, false);
+    try t.w.key(zcomp.input.btn_left, true);
+    try t.w.tap(meta);
+    try t.w.key(zcomp.input.btn_left, false);
+    // Held for long it does not repeat.
+    try t.w.key(meta, true);
+    try t.w.tap(30);
+    for (0..100) |_| try t.w.step();
+    try t.w.key(meta, false);
+    try expectEqual(@as(usize, 0), t.panel.count(.panel_menu));
+    try expect(!t.w.comp.keys_told.isSet(meta));
+    // Where there is no panel it is a key like the others.
+    var two: Two = undefined;
+    try two.init();
+    defer two.w.deinit();
+    two.w.clearLogs();
+    try two.w.tap(meta);
+    try expectEqual(@as(usize, 2), two.a.count(.key) + two.b.count(.key));
 }
 
 test "panel: it hears of windows, titles and the keyboard's place, and nobody else does" {

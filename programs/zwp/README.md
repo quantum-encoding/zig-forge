@@ -62,6 +62,7 @@ Requests (client → zcomp), opcodes from `0x0001`:
 | `0x0011` | `ack_close` | window | 0 | `serial u32` (version 2) |
 | `0x0012` | `panel_dock` | window | 0 | `reserve u32` (1..16384), `height u32` (0 = the output's, else ≥ `reserve`) (version 3, the panel) |
 | `0x0013` | `panel_activate` | connection | 0 | `window u32`, `serial u32` (version 3, the panel) |
+| `0x0014` | `panel_launch` | connection | 0 | `pid u32`, `serial u32` (version 4, the panel) |
 
 Events (zcomp → client), opcodes from `0x8001`:
 
@@ -85,6 +86,7 @@ Events (zcomp → client), opcodes from `0x8001`:
 | `0x8010` | `close` | window | 0 | `serial` (version 2) |
 | `0x8011` | `panel_window` | connection | 0 | `window`, `flags` (focused), `title` (version 3, the panel) |
 | `0x8012` | `panel_window_gone` | connection | 0 | `window` (version 3, the panel) |
+| `0x8013` | `panel_menu` | connection | 0 | `serial` (version 4, the panel) |
 
 A MIME type is 1..127 bytes of printable ASCII without spaces, quotes or backslashes, with a
 `/`. Reserved flag bits and out-of-range enumerations are refused.
@@ -157,6 +159,10 @@ These are choices the spec leaves open, recorded here and in zigix-os's GUI_SPEC
   windows there are, and brings one forward. The numbers in `panel_window` are the server's and
   name nothing anywhere else. Which connection is the panel is not asked for on the wire: the
   compositor is given it (`programs/zcomp`), and refuses these requests from any other.
+- Version 4: `panel_launch {pid, serial}` says that the panel started that process for its user,
+  whose first window may then take the keyboard. A program cannot present it: it names a process,
+  and which process a connection is from is the kernel's word. `panel_menu {serial}` is the key for
+  the panel's menu.
 - The header `serial` is the sender's message counter; the serials the spec puts in
   payloads (`configure`, `key`, clipboard) are separate.
 - Formats are DRM fourcc codes: `AR24` (B8G8R8A8 premultiplied) and `XR24` (B8G8R8X8).

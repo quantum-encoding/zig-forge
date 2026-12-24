@@ -133,6 +133,24 @@ test "versions: a version 2 connection has no panel messages" {
     try testing.expectError(error.UnknownOpcode, c.get(0, .{ .panel_window_gone = .{ .window = 1 } }));
 }
 
+test "versions: launching and the menu's key are version 4's" {
+    var t = try Server.init(.{});
+    defer t.deinit();
+    _ = try t.send(0, .{ .hello = .{ .protocol_version = 3, .client_name = "old" } });
+    try testing.expectError(error.UnknownOpcode, t.send(0, .{ .panel_launch = .{ .pid = 7, .serial = 1 } }));
+    var new = try Server.init(.{});
+    defer new.deinit();
+    try new.hello();
+    _ = try new.send(0, .{ .window_create = .{ .new_id = 1 } });
+    _ = try new.send(0, .{ .panel_launch = .{ .pid = 7, .serial = 1 } });
+    try testing.expectError(error.WrongObjectKind, new.send(1, .{ .panel_launch = .{ .pid = 7, .serial = 1 } }));
+
+    var c = try Client.init();
+    defer c.deinit();
+    _ = try c.get(0, .{ .welcome = .{ .version = 3, .scale = 1, .keymap_name = "us" } });
+    try testing.expectError(error.UnknownOpcode, c.get(0, .{ .panel_menu = .{ .serial = 1 } }));
+}
+
 test "panel: a dock names a window, the rest the connection, and the sizes are checked" {
     var t = try Server.init(.{});
     defer t.deinit();

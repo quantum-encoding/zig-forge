@@ -49,6 +49,8 @@ pub const Options = struct {
     frame_interval_ns: u64 = std.time.ns_per_s / 60,
     /// How long after an input event its serial still justifies a clipboard or raise request.
     serial_lifetime_ns: u64 = 5 * std.time.ns_per_s,
+    /// How long a program the panel started has to show the window that may take the keyboard.
+    launch_ns: u64 = 10 * std.time.ns_per_s,
     repeat_delay_ns: u64 = 500 * ms,
     repeat_interval_ns: u64 = 40 * ms,
     /// How long a client may take to answer `close` before it counts as not responding.
@@ -170,6 +172,8 @@ const recent_serials = 32;
 pub const Client = struct {
     /// The process's name for the connection, given back by `popClosed`.
     cookie: usize,
+    /// SO_PEERCRED's process, for the caller to set; 0: not known, and nobody's.
+    pid: u32 = 0,
     conn: zwp.Transport,
     session: zwp.ServerSession,
     windows: std.AutoHashMapUnmanaged(u32, *Window) = .empty,
@@ -229,6 +233,13 @@ pub const Compositor = struct {
     listed: usize = 0,
     next_list_at: u64 = 0,
     focused: ?*Window = null,
+    /// The program the panel started last: its next window to appear takes the keyboard, if the
+    /// user has pressed nothing since.
+    launch: ?struct { pid: u32, until: u64 } = null,
+    /// The serial just before the last key or button that went down, wherever it went.
+    pressed_at: u32 = 0,
+    /// The key for the panel's menu is down, and nothing else was pressed since.
+    menu_key: bool = false,
     /// The window whose content is under the pointer, or that holds the pointer.
     hover: ?*Window = null,
     /// The window whose close button is under the pointer.
@@ -600,7 +611,7 @@ pub const Compositor = struct {
                 const w = cl.windows.get(object).?;
                 for (m.rects) |r| w.damage.add(Rect.init(r.x, r.y, r.width, r.height));
             },
-            .commit => c.commit(cl.windows.get(object).?),
+            .commit => c.commit(cl.windows.get(object).?, now),
             .ack_configure => |m| {
                 const w = cl.windows.get(object).?;
                 const s = w.sent orelse return fail(cl, .bad_configure_serial);
@@ -644,6 +655,12 @@ pub const Compositor = struct {
                     c.raise(w);
                     return c.setFocus(w);
                 };
+            },
+            .panel_launch => |m| {
+                if (!cl.panel) return fail(cl, .not_panel);
+                // The choice must be the last thing the user did.
+                if (m.pid == 0 or !c.acted(cl, m.serial, now) or m.serial -% c.pressed_at > 1 << 31) return;
+                c.launch = .{ .pid = m.pid, .until = now + c.opts.launch_ns };
             },
             .clipboard_offer => |m| {
                 if (!c.mayAct(cl, m.serial, now)) return;
@@ -801,7 +818,7 @@ pub const Compositor = struct {
         c.configure(w, .{ .serial = 0, .w = want.w, .h = want.h, .keep_right = want.keep_right, .keep_bottom = want.keep_bottom }, want.resizing);
     }
 
-    fn commit(c: *Compositor, w: *Window) void {
+    fn commit(c: *Compositor, w: *Window, now: u64) void {
         const cl = w.client;
         const next = if (w.attached) w.pending else w.current;
         if (next) |b| {
@@ -866,7 +883,7 @@ pub const Compositor = struct {
             c.unlist(w);
             c.lose(w);
         }
-        if (w.dock != null) c.commitDock(w, was_mapped) else if (now_mapped and !was_mapped) c.focusNew(w);
+        if (w.dock != null) c.commitDock(w, was_mapped) else if (now_mapped and !was_mapped) c.focusNew(w, now);
         c.pushWant(w);
     }
 
@@ -932,11 +949,29 @@ pub const Compositor = struct {
     }
 
     /// A window appeared, for the first time or again: it takes neither the focus nor the top from
-    /// anybody but its own client, so a program in the background cannot cover the one in use.
-    fn focusNew(c: *Compositor, w: *Window) void {
-        if (c.holder(w)) |f| if (f.client != w.client) return c.putUnder(w, f);
+    /// anybody but its own client, so a program in the background cannot cover the one in use. The
+    /// exception is the program the user just started from the panel.
+    fn focusNew(c: *Compositor, w: *Window, now: u64) void {
+        if (!c.launched(w.client, now)) if (c.holder(w)) |f| if (f.client != w.client) return c.putUnder(w, f);
         c.raise(w);
         if (!c.panelHasKeys()) c.setFocus(w);
+    }
+
+    /// Whether the panel started this client and it may take the keyboard; true once.
+    fn launched(c: *Compositor, cl: *const Client, now: u64) bool {
+        const l = c.launch orelse return false;
+        if (now > l.until) c.launch = null;
+        if (now > l.until or cl.pid != l.pid) return false;
+        c.launch = null;
+        return true;
+    }
+
+    /// The user pressed something: what was still to come of the last choice in the panel would
+    /// now be in the way.
+    fn notePress(c: *Compositor) void {
+        c.pressed_at = c.nextSerial();
+        c.launch = null;
+        c.menu_key = false;
     }
 
     fn putUnder(c: *Compositor, w: *Window, f: *Window) void {
@@ -1177,11 +1212,30 @@ pub const Compositor = struct {
         if (!pressed) if (c.repeat) |r| if (r.code == code) {
             c.repeat = null;
         };
+        if (pressed) c.notePress();
+        if (keymap.State.isMenuKey(code)) if (c.menuPanel()) |cl| {
+            if (pressed) {
+                c.menu_key = c.buttons.count() == 0;
+            } else if (c.menu_key) {
+                c.menu_key = false;
+                const serial = c.nextSerial();
+                remember(cl, serial, now);
+                c.send(cl, 0, .{ .panel_menu = .{ .serial = serial } });
+            }
+            return;
+        };
         const f = c.focused orelse return;
         if (!pressed and !c.keys_told.isSet(code)) return;
         c.keys_told.set(code, pressed);
         c.sendKey(f, code, if (pressed) .pressed else .released, now);
         if (pressed and !keymap.State.isModifier(code)) c.repeat = .{ .code = code, .at = now + c.opts.repeat_delay_ns };
+    }
+
+    /// The panel, if it can be asked for its menu. The menu's key is then no window's; held with
+    /// another key it is a modifier like the others.
+    fn menuPanel(c: *const Compositor) ?*Client {
+        const cl = c.panel orelse return null;
+        return if (cl.doomed or c.dock == null or cl.session.version < p.eventSince(.panel_menu)) null else cl;
     }
 
     fn sendKey(c: *Compositor, w: *Window, code: u16, state: p.KeyState, now: u64) void {
@@ -1317,6 +1371,7 @@ pub const Compositor = struct {
         if (code >= input_mod.key_count or c.buttons.isSet(code) == pressed) return;
         const first = c.buttons.count() == 0;
         c.buttons.set(code, pressed);
+        if (pressed) c.notePress();
         if (pressed and first and c.grab == .none) {
             const hit = c.hitTest() orelse return;
             const w = hit.win;

@@ -200,3 +200,37 @@ test "bar: a click beside the menu closes it, and reaches no window" {
     try w.run();
     try expect(!g.app.expanded and panel.ui.n_overlays == 0);
 }
+
+test "bar: the key opens the menu, closes it, and leaves a question alone" {
+    var w: World = undefined;
+    try w.init(.{ .w = 1280, .h = 800 });
+    defer w.deinit();
+    var panel: Panel = undefined;
+    try panel.init(testing.allocator, &.{"One"});
+    defer panel.deinit();
+    const done = false;
+    const g = try w.launchWith(&panel.ui, panel.options(), &done, .{ .ctx = &panel, .f = step });
+    const meta = @import("zcomp").keymap.key.left_meta;
+    for ([_]bool{ true, false }) |open| {
+        try w.tap(meta);
+        try w.run();
+        try expectEqual(open, g.app.expanded);
+        try expectEqual(open, panel.ui.isOpen(panel.menu.widget()));
+    }
+    // From the key to a program without the pointer.
+    try w.tap(meta);
+    try w.run();
+    try w.tap(28);
+    try w.run();
+    try expectEqual(Panel.Choice{ .start = 0 }, panel.choice.?);
+    panel.choice = null;
+    try w.tap(meta);
+    try w.run();
+    try w.tap(103); // up, to Shut down
+    try w.tap(28);
+    try w.run();
+    try expect(panel.ui.isOpen(panel.ask.widget()));
+    try w.tap(meta);
+    try w.run();
+    try expect(panel.ui.isOpen(panel.ask.widget()) and !panel.ui.isOpen(panel.menu.widget()) and panel.choice == null);
+}

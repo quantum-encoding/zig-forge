@@ -7,7 +7,7 @@ red (at most three tests are named). Reproduce with:
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p1/zig <empty dir>
 ```
 
-Recorded 24 Dec 2026 with Zig 0.16.0: 106 mutations, 106 red. A mutant
+Recorded 24 Dec 2026 with Zig 0.16.0: 121 mutations, 121 red. A mutant
 that does not compile is reported as invalid, never as caught.
 
 Of the panel's, three survived their first run: `panel-anyone-docks` (nobody asked for the
@@ -21,6 +21,8 @@ stays in the past now fails the test at once, as it would have the process spin.
 A fourth was no gap in the tests but in the rule: with code of its own for a new window's place, for
 the focus and for a menu's end, breaking one was made good by another, and a window that hid and
 came back was over the one in use. There is one rule in one place now (`focusNew`).
+
+`launch-again` survived too: the test clicked in between, which ends the permission by itself.
 
 | mutation | what breaks | tests that turned red |
 |---|---|---|
@@ -46,17 +48,17 @@ came back was over the one in use. There is one rule in one place now (`focusNew
 | `configure-flood` | a configure per pointer motion | resize: one configure is outstanding at a time, and the last size asked for wins |
 | `anchor` | a resize from the left moves the right edge | resize: configure, ack, and the next commit at that size; the opposite corner stays |
 | `min-size` | the client's minimum size is ignored | windows: a resize stays within the client's minimum and maximum size |
-| `focus-steal` | a new window takes the focus | clipboard: it goes with its owner; clipboard: the focused client copies and another pastes through a pipe; clipboard: the focused client too needs the serial of a recent key or button of its own (+15) |
-| `cover` | a background client's new window goes on top | focus: a new window takes neither the focus nor the top from another client; panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile; panel: with a menu open it has the keyboard, and gives it back (+1) |
+| `focus-steal` | a new window takes the focus | clipboard: it goes with its owner; clipboard: the focused client copies and another pastes through a pipe; clipboard: the focused client too needs the serial of a recent key or button of its own (+17) |
+| `cover` | a background client's new window goes on top | focus: a new window takes neither the focus nor the top from another client; launch: the program the user chose in the panel gets the keyboard, once, and no other does; panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile (+2) |
 | `raise-any` | any client may raise itself | focus: a client may ask to be raised, and only a recent input event of its own counts |
 | `serial-client` | another client's serial counts | clipboard: a background client can neither read nor set it, whatever serial it gives; focus: a client may ask to be raised, and only a recent input event of its own counts |
-| `serial-age` | an old serial counts for ever | clipboard: the focused client too needs the serial of a recent key or button of its own; focus: a client may ask to be raised, and only a recent input event of its own counts; panel: a click on it leaves the keyboard where it is, and brings forward what it names |
+| `serial-age` | an old serial counts for ever | clipboard: the focused client too needs the serial of a recent key or button of its own; focus: a client may ask to be raised, and only a recent input event of its own counts; launch: only the panel can say so, and only for what the user did in it just now (+1) |
 | `serial-hover` | moving the pointer in is a user action | clipboard: the focused client too needs the serial of a recent key or button of its own |
-| `keys-to-hover` | keys go to the window under the pointer | keyboard: keys go to the focused window and to no other |
+| `keys-to-hover` | keys go to the window under the pointer | keyboard: keys go to the focused window and to no other; menu key: tapped by itself it is the panel's; no window sees it; with another key it is a modifier |
 | `release-leak` | a release goes to a window that never saw the press | keyboard: a key held across a focus change shows the new window nothing of it |
 | `repeat-leak` | a held key goes on repeating into the next window | keyboard: a key held across a focus change shows the new window nothing of it |
 | `grab-lost` | a second button's release ends the pointer grab | pointer: a press holds the pointer for its window until every button is up |
-| `click-through` | a click reaches a covered window | bar: a click beside the menu closes it, and reaches no window; clipboard: the focused client too needs the serial of a recent key or button of its own; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 (+5) |
+| `click-through` | a click reaches a covered window | bar: a click beside the menu closes it, and reaches no window; clipboard: the focused client too needs the serial of a recent key or button of its own; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 (+9) |
 | `close-anyone` | any client may answer another's close | close: an answer nobody asked for, or given twice, is refused; close: one client can neither close another's window nor answer for it |
 | `close-kills` | one click ends the client | close: a client that answered is never ended for staying open; close: a client that does not answer is marked, and the next click ends it alone; close: a late answer clears the mark, and the next click asks again (+7) |
 | `close-timer-kills` | a client that does not answer is ended by the timer | close: a client that does not answer is marked, and the next click ends it alone; close: a late answer clears the mark, and the next click asks again |
@@ -107,12 +109,12 @@ came back was over the one in use. There is one rule in one place now (`focusNew
 | `panel-two` | a second panel is taken in | panel: one at a time, none in a kiosk, and one window |
 | `panel-kiosk` | the login screen has a panel | panel: one at a time, none in a kiosk, and one window |
 | `panel-second-window` | the panel docks a second window | panel: one at a time, none in a kiosk, and one window |
-| `panel-covered` | a raised window goes over the panel | bar: a click beside the menu closes it, and reaches no window; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: a click on it leaves the keyboard where it is, and brings forward what it names (+3) |
+| `panel-covered` | a raised window goes over the panel | bar: a click beside the menu closes it, and reaches no window; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; launch: the program the user chose in the panel gets the keyboard, once, and no other does (+4) |
 | `panel-steals-focus` | a click on the panel takes the keyboard | panel: a click on it leaves the keyboard where it is, and brings forward what it names |
-| `panel-menu-no-keys` | an open menu has no keyboard | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile (+1) |
-| `panel-keeps-keys` | the keyboard stays with the panel when its menu closes | bar: a click beside the menu closes it, and reaches no window; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile (+1) |
+| `panel-menu-no-keys` | an open menu has no keyboard | bar: logging out asks when something is open; restarting and shutting down always do; bar: the key opens the menu, closes it, and leaves a question alone; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 (+3) |
+| `panel-keeps-keys` | the keyboard stays with the panel when its menu closes | bar: a click beside the menu closes it, and reaches no window; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; launch: the program the user chose in the panel gets the keyboard, once, and no other does (+4) |
 | `panel-newcomer-hides` | a window that opens under a menu gets the keyboard after it | panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile; panel: with a menu open it has the keyboard, and gives it back |
-| `panel-newcomer-keys` | a new window of the program in use closes the menu's hold on the keyboard | panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile |
+| `panel-newcomer-keys` | a new window of the program in use closes the menu's hold on the keyboard | launch: with the menu still open the keyboard goes to the new program as it closes; panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile |
 | `panel-no-reserve` | windows go under the panel out of reach | panel: along the bottom, as wide as the output, over the others, with no frame |
 | `panel-framed` | a click at its edge resizes the panel | panel: along the bottom, as wide as the output, over the others, with no frame |
 | `panel-lists-itself` | the panel is told of its own window | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: hundreds of windows that come and go do not drown one that is slow to read (+1) |
@@ -121,12 +123,27 @@ came back was over the one in use. There is one rule in one place now (`focusNew
 | `panel-old` | a panel of an older version is sent what it does not know | panel: one that speaks an older version is told nothing |
 | `panel-menu-is-focus` | opening a menu shows as a change of the keyboard's place | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: it hears of windows, titles and the keyboard's place, and nobody else does; panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile (+1) |
 | `panel-gone-untold` | the panel is not told of windows that went | panel: it hears of windows, titles and the keyboard's place, and nobody else does |
+| `launch-anyone` | any client may name a process for the keyboard | launch: only the panel can say so, and only for what the user did in it just now |
+| `launch-no-click` | the panel may do so with nothing the user did | launch: only the panel can say so, and only for what the user did in it just now |
+| `launch-late-word` | what the user pressed since the choice is not looked at | launch: whatever the user presses first ends it, wherever; moving the pointer does not |
+| `launch-anybody` | any program's window takes the permission | launch: the program the user chose in the panel gets the keyboard, once, and no other does; launch: whatever the user presses first ends it, wherever; moving the pointer does not |
+| `launch-unknown` | a process that is not known may be named | launch: whatever the user presses first ends it, wherever; moving the pointer does not |
+| `launch-again` | the permission is not used up | launch: the program the user chose in the panel gets the keyboard, once, and no other does |
+| `launch-forever` | it never runs out | launch: whatever the user presses first ends it, wherever; moving the pointer does not |
+| `launch-typed` | typing or clicking elsewhere does not end it | launch: whatever the user presses first ends it, wherever; moving the pointer does not |
+| `launch-clicked` | clicking elsewhere does not end it | launch: whatever the user presses first ends it, wherever; moving the pointer does not; menu key: tapped by itself it is the panel's; no window sees it; with another key it is a modifier |
+| `menu-key-leaks` | windows see the menu's key | menu key: tapped by itself it is the panel's; no window sees it; with another key it is a modifier |
+| `menu-key-combo` | the menu opens after Super with another key | menu key: tapped by itself it is the panel's; no window sees it; with another key it is a modifier |
+| `menu-key-drag` | the menu opens in the middle of a drag | menu key: tapped by itself it is the panel's; no window sees it; with another key it is a modifier |
+| `bar-key-only-opens` | the key does not close the menu | bar: the key opens the menu, closes it, and leaves a question alone |
+| `bar-key-question` | the key opens the menu over a question | bar: the key opens the menu, closes it, and leaves a question alone |
+| `bar-ring` | the menu's button looks focused without the keyboard | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
 | `bar-moved-press` | a press follows the button that moves under it | bar: a press on one window's button never becomes a click on another's |
 | `bar-drag-click` | letting go on another button clicks it | bar: a press on one window's button never becomes a click on another's |
 | `bar-no-question` | logging out never asks | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
 | `bar-default-out` | Enter logs out when asked | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
-| `bar-power-unasked` | shutting down with nothing open is not asked | bar: logging out asks when something is open; restarting and shutting down always do |
+| `bar-power-unasked` | shutting down with nothing open is not asked | bar: logging out asks when something is open; restarting and shutting down always do; bar: the key opens the menu, closes it, and leaves a question alone |
 | `bar-power-mixed` | the answer is taken for another question | bar: logging out asks when something is open; restarting and shutting down always do |
-| `bar-stays-open` | the panel keeps the whole screen after its menu closes | bar: a click beside the menu closes it, and reaches no window; bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
+| `bar-stays-open` | the panel keeps the whole screen after its menu closes | bar: a click beside the menu closes it, and reaches no window; bar: logging out asks when something is open; restarting and shutting down always do; bar: the key opens the menu, closes it, and leaves a question alone (+1) |
 | `bar-clock-room` | the clock's room is fixed | bar: the clock has the room it needs, and takes it from the windows |
 | `bar-half-character` | a title is cut inside a character | bar: a title too long for its button ends in an ellipsis, after a whole character |

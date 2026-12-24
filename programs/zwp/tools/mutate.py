@@ -22,6 +22,10 @@ MUTATIONS = [
      "find": "        .panel_dock, .panel_activate => 3,", "replace": "        .panel_dock, .panel_activate => 1,"},
     {"id": "panel-events-in-v2", "what": "an older client takes the panel's events", "file": "src/protocol.zig",
      "find": "        .panel_window, .panel_window_gone => 3,", "replace": "        .panel_window, .panel_window_gone => 1,"},
+    {"id": "launch-in-v3", "what": "a version 3 connection may send version 4's request", "file": "src/protocol.zig",
+     "find": "        .panel_launch => 4,\n", "replace": "        .panel_launch => 3,\n"},
+    {"id": "menu-in-v3", "what": "a version 3 client takes version 4's event", "file": "src/protocol.zig",
+     "find": "        .panel_menu => 4,\n", "replace": "        .panel_menu => 3,\n"},
     {"id": "panel-low", "what": "a panel may be lower than its reserve", "file": "src/validate.zig",
      "find": "    if (d.height != 0 and d.height < d.reserve) return error.RectOverflow;\n", "replace": ""},
     # ---- framing ----

@@ -148,18 +148,27 @@ def certificates(folder):
     def openssl(*a):
         subprocess.run(["openssl", *a], check=True, cwd=folder, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def make(name, by, subject="localhost", more="subjectAltName=DNS:localhost,IP:::1\nbasicConstraints=critical,CA:FALSE", when=("-days", "2")):
+    def make(name, by, subject="localhost", more="subjectAltName=DNS:localhost,IP:::1\nbasicConstraints=critical,CA:FALSE", when=None):
         openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + subject, "-keyout", name + ".key", "-out", name + ".csr")
         with open(f"{folder}/{name}.ext", "w") as f:
             f.write(more + "\n")
+        if when:
+            # Only "ca" sets both dates with OpenSSL and with macOS's LibreSSL.
+            with open(folder + "/ca.conf", "w") as f:
+                f.write("[ca]\ndefault_ca=a\n[a]\ndatabase=index\nserial=serial\nnew_certs_dir=.\ndefault_md=sha256\npolicy=p\n[p]\ncommonName=supplied\n")
+            open(folder + "/index", "w").close()
+            with open(folder + "/serial", "w") as f:
+                f.write("1000\n")
+            return openssl("ca", "-batch", "-notext", "-config", "ca.conf", "-cert", by + ".pem", "-keyfile", by + ".key", "-in", name + ".csr",
+                           "-startdate", when[0], "-enddate", when[1], "-extfile", name + ".ext", "-out", name + ".pem")
         signer = ["-CA", by + ".pem", "-CAkey", by + ".key", "-set_serial", str(abs(hash(name)) % 10**9 + 1)] if by else ["-signkey", name + ".key"]
-        openssl("x509", "-req", "-in", name + ".csr", *signer, *when, "-extfile", name + ".ext", "-out", name + ".pem")
+        openssl("x509", "-req", "-in", name + ".csr", *signer, "-days", "2", "-extfile", name + ".ext", "-out", name + ".pem")
 
     authority = "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign"
     make("ca", None, "An authority", authority)
     make("other", None, "Another authority", authority)
     make("good", "ca")
-    make("expired", "ca", when=("-not_before", "20200101000000Z", "-not_after", "20210101000000Z"))
+    make("expired", "ca", when=("200101000000Z", "210101000000Z"))
     make("server", "ca", "server.example", "subjectAltName=DNS:server.example\nbasicConstraints=critical,CA:FALSE")
     make("forged", "server")
     make("stranger", "other")

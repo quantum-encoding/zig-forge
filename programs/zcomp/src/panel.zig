@@ -80,7 +80,7 @@ pub const Panel = struct {
     }
 
     pub fn options(self: *Panel) client.Options {
-        return .{ .title = "Panel", .name = "panel", .width = 0, .height = height, .panel = true, .on_window = onWindow, .on_close = ignoreClose, .ctx = self };
+        return .{ .title = "Panel", .name = "panel", .width = 0, .height = height, .panel = true, .on_window = onWindow, .on_menu = onMenu, .on_focus = onFocus, .on_close = ignoreClose, .ctx = self };
     }
 
     /// The time to show, at most 16 bytes.
@@ -165,6 +165,19 @@ pub const Panel = struct {
     fn onWindow(ctx: *anyopaque, number: u32, flags: p.PanelFlags, title: ?[]const u8) void {
         const self: *Panel = @ptrCast(@alignCast(ctx));
         self.tasks.update(number, flags.focused, title);
+    }
+
+    /// Without the keyboard nothing in the bar looks as if it had it.
+    fn onFocus(ctx: *anyopaque, on: bool) void {
+        const self: *Panel = @ptrCast(@alignCast(ctx));
+        if (!on) self.ui.setFocus(null);
+    }
+
+    /// The key opens the menu and closes it. A question has to be answered.
+    fn onMenu(ctx: *anyopaque) void {
+        const self: *Panel = @ptrCast(@alignCast(ctx));
+        if (self.ui.isOpen(self.menu.widget())) return self.menu.close(&self.ui);
+        if (self.ui.n_overlays == 0 and self.want == .none) self.want = .menu;
     }
 
     fn ignoreClose(_: *anyopaque) void {}

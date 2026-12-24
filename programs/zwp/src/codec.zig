@@ -76,6 +76,10 @@ pub fn encodeRequest(buf: []u8, object_id: u32, serial: u32, req: p.Request) Enc
             try w.int(u32, m.window);
             try w.int(u32, m.serial);
         },
+        .panel_launch => |m| {
+            try w.int(u32, m.pid);
+            try w.int(u32, m.serial);
+        },
     }
     return finish(&w, @intFromEnum(req), p.requestFds(req), object_id, serial);
 }
@@ -147,6 +151,7 @@ pub fn encodeEvent(buf: []u8, object_id: u32, serial: u32, ev: p.Event) EncodeEr
             try w.string(m.title);
         },
         .panel_window_gone => |m| try w.int(u32, m.window),
+        .panel_menu => |m| try w.int(u32, m.serial),
     }
     return finish(&w, @intFromEnum(ev), p.eventFds(ev), object_id, serial);
 }
@@ -247,6 +252,7 @@ pub fn decodeRequest(datagram: []const u8, fds_received: usize, scratch: *Scratc
             break :blk .{ .panel_dock = d };
         },
         .panel_activate => .{ .panel_activate = .{ .window = try r.int(u32), .serial = try r.int(u32) } },
+        .panel_launch => .{ .panel_launch = .{ .pid = try r.int(u32), .serial = try r.int(u32) } },
     };
     try r.end();
     return .{ .header = h, .body = body };
@@ -314,6 +320,7 @@ pub fn decodeEvent(datagram: []const u8, fds_received: usize, scratch: *Scratch)
             break :blk .{ .panel_window = .{ .window = window, .flags = flags, .title = v.sanitizeTitle(title, &scratch.title) } };
         },
         .panel_window_gone => .{ .panel_window_gone = .{ .window = try r.int(u32) } },
+        .panel_menu => .{ .panel_menu = .{ .serial = try r.int(u32) } },
     };
     try r.end();
     return .{ .header = h, .body = body };
