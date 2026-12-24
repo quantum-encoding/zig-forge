@@ -130,3 +130,10 @@ be put in a document); such a server must call the switch.
 
 Archives built from commits before this one need 512 KB or more: do not call
 them from a background thread.
+
+## Wave 8 — 2026-12-24 — no signal stack in the library
+
+| Files | Was | Is |
+|-------|-----|----|
+| src/ffi.zig | The archives carried std's 256 KB per-thread signal stack, for a crash handler the library never installs. glibc takes it out of the stack of every thread in a program that links the archive, so drawing needed up to 388 KB | Turned off: up to 132 KB on glibc |
+| src/stack_tests.zig | On glibc the test's own threads lost the same 256 KB, so it crashed in Debug and could not start its thread in ReleaseFast, on Zig 0.16 and 0.17 alike | Allows for it. Debug builds draw on 1 MB, every other mode on 256 KB |
