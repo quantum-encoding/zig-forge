@@ -140,6 +140,30 @@ pub fn mark(fd: sys.fd_t) Error!Mark {
     return all;
 }
 
+/// Whether `out` has all the attributes that `in` has, with the same values. What it
+/// has besides does not matter. Linux only; on macOS `copy` compares them itself.
+pub fn arrived(in: sys.fd_t, out: sys.fd_t) Error!bool {
+    if (!sys.is_linux) return true;
+    const s = struct {
+        var list: [65536]u8 = undefined;
+        var a: [65536]u8 = undefined;
+        var b: [65536]u8 = undefined;
+    };
+    const names = sys.listAttrs(in, &s.list) catch |e| switch (e) {
+        error.EOPNOTSUPP, error.ENOSYS => return true,
+        else => return e,
+    };
+    var it = std.mem.splitScalar(u8, names, 0);
+    while (it.next()) |n| {
+        if (n.len == 0 or isSystems(n)) continue;
+        const name: [*:0]const u8 = @ptrCast(n.ptr);
+        const x = try sys.getAttrFd(in, name, &s.a);
+        const y = sys.getAttrFd(out, name, &s.b) catch |e| if (e == error.ENODATA or e == error.EOPNOTSUPP) return false else return e;
+        if (!std.mem.eql(u8, x, y)) return false;
+    }
+    return true;
+}
+
 /// The order in which names are listed must not matter.
 fn add(all: *Mark, one: Mark) void {
     for (all, one) |*x, y| x.* ^= y;
@@ -190,6 +214,16 @@ test "extended attributes arrive with their values" {
     sys.setAttr(a, "user.zcu", "value\x00more", .nofollow) catch return error.SkipZigTest;
     try std.testing.expect(try copy(x, y, .contents));
     try std.testing.expect(try copy(x, y, .rules));
+    try std.testing.expect(try arrived(x, y));
+    if (sys.is_linux) {
+        try sys.setAttr(b, "user.zcu", "other", .nofollow);
+        try std.testing.expect(!try arrived(x, y));
+        try sys.dropAttrFd(y, "user.zcu");
+        try std.testing.expect(!try arrived(x, y));
+        try sys.setAttr(b, "user.zcu", "value\x00more", .nofollow);
+        try sys.setAttr(b, "user.more", "1", .nofollow);
+        try std.testing.expect(try arrived(x, y));
+    }
     var v: [64]u8 = undefined;
     try std.testing.expectEqualStrings("value\x00more", try sys.getAttr(b, "user.zcu", &v, .nofollow));
 }
