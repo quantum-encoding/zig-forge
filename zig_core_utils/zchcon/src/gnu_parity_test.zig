@@ -43,6 +43,17 @@ const SELINUX_XATTR = "security.selinux";
 
 const is_macos = builtin.os.tag == .macos;
 
+/// Where the folders of all test runs go. They stay there for their owner to clear: some
+/// machines allow no removal by tests.
+const scratch = "/tmp/zcu-tests";
+var told = false;
+fn makeScratch() void {
+    // Everybody may put folders there, as in /tmp.
+    if (std.c.mkdir(scratch, 0o777) == 0) _ = std.c.chmod(scratch, 0o1777);
+    if (!told) std.debug.print("test folders stay in " ++ scratch ++ "/zchcon-*\n", .{});
+    told = true;
+}
+
 fn rawSet(path: [*:0]const u8, value: []const u8) bool {
     if (is_macos) {
         const f = @extern(*const fn ([*:0]const u8, [*:0]const u8, [*]const u8, usize, u32, c_int) callconv(.c) c_int, .{ .name = "setxattr" });
@@ -125,21 +136,15 @@ fn absBin(gpa: std.mem.Allocator) ![]u8 {
 
 var base_counter: u64 = 0;
 
-/// Unique absolute scratch dir under $TMPDIR. Caller tears it down.
+/// Make a new folder under `scratch`. The caller frees the returned path.
 fn makeBase(gpa: std.mem.Allocator) ![]u8 {
-    const tmp = if (std.c.getenv("TMPDIR")) |p| std.mem.span(p) else "/tmp/";
-    const sep: []const u8 = if (tmp.len > 0 and tmp[tmp.len - 1] == '/') "" else "/";
+    makeScratch();
     base_counter += 1;
     const salt: u64 = (@as(u64, @intCast(std.c.getpid())) << 24) ^ base_counter;
-    const base = try std.fmt.allocPrint(gpa, "{s}{s}zchcon_par_{x}", .{ tmp, sep, salt });
+    const base = try std.fmt.allocPrint(gpa, scratch ++ "/zchcon-{x}", .{salt});
     var mk = try run(gpa, &.{ "/bin/mkdir", "-p", base });
     mk.deinit();
     return base;
-}
-
-fn removeTree(gpa: std.mem.Allocator, path: []const u8) void {
-    var r = run(gpa, &.{ "/bin/rm", "-rf", path }) catch return;
-    r.deinit();
 }
 
 /// touch a file at base/leaf and set its initial selinux context. Returns the
@@ -184,7 +189,6 @@ test "MLS/MCS range field with ':' is preserved verbatim when -t changes type" {
     const gpa = std.testing.allocator;
     const base = try makeBase(gpa);
     defer gpa.free(base);
-    defer removeTree(gpa, base);
 
     const f = try mkFile(gpa, base, "f", "staff_u:object_r:user_home_t:s0-s0:c0.c1023");
     defer gpa.free(f);
@@ -202,7 +206,6 @@ test "individual -u/-r/-l edits keep the colon-bearing range field" {
     const gpa = std.testing.allocator;
     const base = try makeBase(gpa);
     defer gpa.free(base);
-    defer removeTree(gpa, base);
 
     const f = try mkFile(gpa, base, "f", "staff_u:staff_r:staff_t:s0-s0:c0.c1023");
     defer gpa.free(f);
@@ -237,7 +240,6 @@ test "full CONTEXT operand is written verbatim WITH a trailing NUL (libselinux c
     const gpa = std.testing.allocator;
     const base = try makeBase(gpa);
     defer gpa.free(base);
-    defer removeTree(gpa, base);
 
     const f = try mkFile(gpa, base, "f", "old_u:old_r:old_t:s0");
     defer gpa.free(f);
@@ -260,7 +262,6 @@ test "-R recurses into every file and subdirectory (GNU chcon -R)" {
     const gpa = std.testing.allocator;
     const base = try makeBase(gpa);
     defer gpa.free(base);
-    defer removeTree(gpa, base);
 
     // base/d, base/d/a, base/d/sub, base/d/sub/b — all start at old_t.
     {
@@ -299,7 +300,6 @@ test "without -R a directory operand is NOT descended into" {
     const gpa = std.testing.allocator;
     const base = try makeBase(gpa);
     defer gpa.free(base);
-    defer removeTree(gpa, base);
 
     {
         const d = try std.fmt.allocPrint(gpa, "{s}/d", .{base});
@@ -333,7 +333,6 @@ test "clustered short options -Rv are decoded as -R -v (getopt bundling)" {
     const gpa = std.testing.allocator;
     const base = try makeBase(gpa);
     defer gpa.free(base);
-    defer removeTree(gpa, base);
 
     {
         const d = try std.fmt.allocPrint(gpa, "{s}/d", .{base});
@@ -367,7 +366,6 @@ test "-- terminates option parsing so a file named '-t' becomes an operand" {
     const gpa = std.testing.allocator;
     const base = try makeBase(gpa);
     defer gpa.free(base);
-    defer removeTree(gpa, base);
 
     // create base/-t and label it
     const dashfile = try mkFile(gpa, base, "-t", "old_u:old_r:old_t:s0");
@@ -425,7 +423,6 @@ test "more than 64 operands are all relabeled (no silent fixed-cap drop)" {
     const gpa = std.testing.allocator;
     const base = try makeBase(gpa);
     defer gpa.free(base);
-    defer removeTree(gpa, base);
 
     var paths: std.ArrayListUnmanaged([]u8) = .empty;
     defer {

@@ -22,6 +22,26 @@ const Io = std.Io;
 // allocator so the io's internal bookkeeping doesn't trip the testing
 // allocator's leak detector.
 var g_threaded: ?Io.Threaded = null;
+/// Where the folders of all test runs go. They stay there for their owner to clear: some
+/// machines allow no removal by tests.
+const scratch = "/tmp/zcu-tests";
+var told = false;
+fn makeScratch() void {
+    // Everybody may put folders there, as in /tmp.
+    if (std.c.mkdir(scratch, 0o777) == 0) _ = std.c.chmod(scratch, 0o1777);
+    if (!told) std.debug.print("test folders stay in " ++ scratch ++ "/zchmod-*\n", .{});
+    told = true;
+}
+
+/// The program under test. `zig build test` gives its path relative to the build's folder,
+/// while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(@import("build_options").zchmod_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
+
 fn getIo() Io {
     if (g_threaded == null) g_threaded = Io.Threaded.init(std.heap.page_allocator, .{});
     return g_threaded.?.io();
@@ -165,12 +185,13 @@ const Harness = struct {
     root_path: []const u8,
 
     fn init(allocator: std.mem.Allocator) !Harness {
-        const zchmod = getBin("ZCHMOD_BIN", @import("build_options").zchmod_exe);
+        const zchmod = getBin("ZCHMOD_BIN", toolPath());
         const gchmod = getBin("GCHMOD_BIN", if (builtin.os.tag == .linux) "/usr/bin/chmod" else "/opt/homebrew/bin/gchmod");
         if (!haveGnu(gchmod)) return error.SkipZigTest;
 
         var tmpl: [48]u8 = @splat(0);
-        const prefix = "/tmp/zchmod_parity_XXXXXX";
+        const prefix = scratch ++ "/zchmod-XXXXXX";
+        makeScratch();
         @memcpy(tmpl[0..prefix.len], prefix);
         const made = mkdtemp(@ptrCast(&tmpl)) orelse return error.MkdtempFailed;
         const root_path = try allocator.dupe(u8, std.mem.sliceTo(made, 0));
@@ -190,8 +211,6 @@ const Harness = struct {
     }
 
     fn deinit(self: *Harness) void {
-        // Best-effort cleanup of the temp tree.
-        _ = runExit("/bin/rm", &.{ "-rf", self.root_path }, ".") catch {};
         self.allocator.free(self.zdir);
         self.allocator.free(self.gdir);
         self.allocator.free(self.root_path);

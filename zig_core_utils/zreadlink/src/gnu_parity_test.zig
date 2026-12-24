@@ -31,7 +31,14 @@ const Io = std.Io;
 // `std.testing.io` is the ready-to-use threaded instance.
 const io = std.testing.io;
 
-const zreadlink_path: []const u8 = build_options.zreadlink_exe;
+/// The program under test. `zig build test` gives its path relative to the build's folder,
+/// while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(build_options.zreadlink_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
 
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/readlink",
@@ -93,7 +100,7 @@ fn run(
 }
 
 fn runZ(a: std.mem.Allocator, argv: []const []const u8) !RunResult {
-    return run(a, zreadlink_path, argv, .inherit);
+    return run(a, toolPath(), argv, .inherit);
 }
 
 // ---------------------------------------------------------------------------
@@ -187,7 +194,7 @@ test "canonicalize modes -e/-f/-m match documented GNU semantics (literal)" {
     defer fx.deinit(a);
 
     for (mode_cases) |c| {
-        var r = try run(a, zreadlink_path, c.argv, fx.cwd());
+        var r = try run(a, toolPath(), c.argv, fx.cwd());
         defer r.deinit(a);
 
         try std.testing.expectEqual(c.exit, r.exit_code);
@@ -281,7 +288,7 @@ test "differential vs real GNU readlink (stdout + exit code)" {
     defer fx.deinit(a);
 
     for (diff_argvs) |argv| {
-        var zr = try run(a, zreadlink_path, argv, fx.cwd());
+        var zr = try run(a, toolPath(), argv, fx.cwd());
         defer zr.deinit(a);
         var gr = try run(a, gnu, argv, fx.cwd());
         defer gr.deinit(a);
@@ -316,7 +323,7 @@ test "differential vs GNU: unbounded operand count (70 links > old 64 cap)" {
         try fx.dir().symLink(io, "/etc/hosts", name, .{});
     }
 
-    var zr = try run(a, zreadlink_path, names.items, fx.cwd());
+    var zr = try run(a, toolPath(), names.items, fx.cwd());
     defer zr.deinit(a);
     var gr = try run(a, gnu, names.items, fx.cwd());
     defer gr.deinit(a);

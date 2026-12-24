@@ -15,7 +15,14 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-const zsync_path = build_options.zsync_exe;
+/// The program under test. `zig build test` gives its path relative to the build's folder,
+/// while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(build_options.zsync_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
 const io = std.testing.io;
 
 /// Resolve the first GNU `sync` candidate that exists on this machine.
@@ -90,7 +97,7 @@ fn basename(p: []const u8) []const u8 {
 /// Returns the resolved GNU sync path, or SkipZigTest if unavailable.
 fn gnuOrSkip() ![]const u8 {
     const gnu = resolveGnu() orelse return error.SkipZigTest;
-    std.Io.Dir.accessAbsolute(io, zsync_path, .{}) catch return error.SkipZigTest;
+    std.Io.Dir.accessAbsolute(io, toolPath(), .{}) catch return error.SkipZigTest;
     return gnu;
 }
 
@@ -102,12 +109,12 @@ fn expectParity(argv: []const []const u8) !void {
 
     const g = try run(a, gnu_path, argv);
     defer g.deinit(a);
-    const z = try run(a, zsync_path, argv);
+    const z = try run(a, toolPath(), argv);
     defer z.deinit(a);
 
     const gn = try normalize(a, g.stderr, gnu_path, basename(gnu_path));
     defer a.free(gn);
-    const zn = try normalize(a, z.stderr, zsync_path, basename(zsync_path));
+    const zn = try normalize(a, z.stderr, toolPath(), basename(toolPath()));
     defer a.free(zn);
 
     if (g.code != z.code or !std.mem.eql(u8, gn, zn)) {
@@ -175,7 +182,7 @@ fn expectExitParity(argv: []const []const u8) !void {
     const a = std.testing.allocator;
     const g = try run(a, gnu_path, argv);
     defer g.deinit(a);
-    const z = try run(a, zsync_path, argv);
+    const z = try run(a, toolPath(), argv);
     defer z.deinit(a);
     try std.testing.expectEqual(g.code, z.code);
 }
@@ -215,7 +222,7 @@ test "--version routes to stdout, not stderr, exit 0 (anchored to GNU routing)" 
     try std.testing.expectEqual(@as(usize, 0), g.stderr.len);
     try std.testing.expectEqual(@as(i32, 0), g.code);
 
-    const z = try run(a, zsync_path, &.{"--version"});
+    const z = try run(a, toolPath(), &.{"--version"});
     defer z.deinit(a);
     try std.testing.expect(z.stdout.len > 0); // zsync matches: stdout, not stderr
     try std.testing.expectEqual(@as(usize, 0), z.stderr.len);
@@ -232,7 +239,7 @@ test "--help routes to stdout, not stderr, exit 0 (anchored to GNU routing)" {
     try std.testing.expectEqual(@as(usize, 0), g.stderr.len);
     try std.testing.expectEqual(@as(i32, 0), g.code);
 
-    const z = try run(a, zsync_path, &.{"--help"});
+    const z = try run(a, toolPath(), &.{"--help"});
     defer z.deinit(a);
     try std.testing.expect(z.stdout.len > 0);
     try std.testing.expectEqual(@as(usize, 0), z.stderr.len);
