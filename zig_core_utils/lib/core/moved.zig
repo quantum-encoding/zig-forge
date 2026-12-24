@@ -247,10 +247,17 @@ pub fn isLeftOver(path: []const u8) bool {
     const fd = sys.open(path, .{ .nofollow = true, .nonblock = true }) catch return false;
     defer sys.close(fd);
     var b: [24]u8 = undefined;
-    return (sys.readFull(fd, &b) catch return false) == b.len and std.mem.eql(u8, &b, magic);
+    return (sys.readFull(fd, &b) catch return false) == b.len and isAppleDouble(&b);
 }
 
-const magic = "\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ";
+/// Whether 24 bytes are the start of an AppleDouble file of version 2. Behind the version
+/// is the name of the system that wrote it, or nothing.
+fn isAppleDouble(b: []const u8) bool {
+    if (!std.mem.eql(u8, b[0..8], "\x00\x05\x16\x07\x00\x02\x00\x00")) return false;
+    const by = b[8..24];
+    return std.mem.allEqual(u8, by, 0) or std.mem.allEqual(u8, by, ' ') or
+        std.mem.eql(u8, by, "Mac OS X        ") or std.mem.eql(u8, by, "Netatalk        ");
+}
 
 /// Reads an AppleDouble file, noting which bytes have been accounted for.
 const Parts = struct {
@@ -304,8 +311,13 @@ fn allShown(b: []const u8, names: []const u8, shown: anytype) bool {
     return true;
 }
 
+/// macOS gives these when asked for them by name, but lists them, and so has them copied,
+/// only if there is a list of attributes in the file, too. Old systems wrote none.
+const fork_name = "com.apple.ResourceFork";
+const finder_name = "com.apple.FinderInfo";
+
 fn accountFor(p: Parts, names: []const u8, shown: anytype) error{Odd}!void {
-    try p.expect(0, magic);
+    if (!isAppleDouble(try p.bytes(0, 24))) return error.Odd;
     var had = [2]bool{ false, false };
     for (0..try p.int(u16, 24)) |i| {
         const e = 26 + 12 * i;
@@ -322,12 +334,12 @@ fn accountFor(p: Parts, names: []const u8, shown: anytype) error{Odd}!void {
         if (id == 2) {
             const fork = try p.bytes(at, len);
             if (len == 0 or std.mem.eql(u8, fork, &blank_fork)) continue;
-            if (!shown.has("com.apple.ResourceFork", fork)) return error.Odd;
+            if (!isNamed(names, fork_name) or !shown.has(fork_name, fork)) return error.Odd;
             continue;
         }
         if (len < 32) return error.Odd;
         const finder = try p.bytes(at, 32);
-        if (!std.mem.allEqual(u8, finder, 0) and !shown.has("com.apple.FinderInfo", finder)) return error.Odd;
+        if (!std.mem.allEqual(u8, finder, 0) and !(isNamed(names, finder_name) and shown.has(finder_name, finder))) return error.Odd;
         if (len == 32) continue;
         if (len < 70) return error.Odd;
         const end = @as(usize, at) + len;
@@ -403,6 +415,20 @@ test "a ._ file travels with its file only if that shows all it holds" {
         try std.testing.expect(!allShown(&x, names, all));
     }
     for (0..686) |n| try std.testing.expect(!allShown(good[0..n], names, all));
+    for ([_][]const u8{ "Netatalk        ", "                ", "\x00" ++ "\x00\x00\x00\x00\x00" ++ "\x00\x00\x00\x00\x00" ++ "\x00\x00\x00\x00\x00" }) |by| {
+        var x = good;
+        @memcpy(x[8..24], by);
+        try std.testing.expect(allShown(&x, names, all));
+    }
+    // Finder information that is given by name, but not listed.
+    var old: [82]u8 = @splat(0);
+    @memcpy(old[0..24], good[0..24]);
+    w(&old, 24, @as(u16, 1));
+    for ([_]u32{ 9, 50, 32 }, 0..) |v, i| w(&old, 26 + 4 * i, v);
+    old[50] = 'T';
+    const info: Shown = .{ .name = finder_name, .value = old[50..82] };
+    try std.testing.expect(!allShown(&old, "", info));
+    try std.testing.expect(allShown(&old, finder_name ++ "\x00", info));
     // The same entry twice.
     var twice = good;
     for ([_]u32{ 9, 50, 350 }, 0..) |v, i| w(&twice, 38 + 4 * i, v);

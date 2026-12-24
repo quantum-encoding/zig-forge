@@ -55,7 +55,7 @@ done
 race() {
   local i d n=0 lost=0 set
   for i in $(seq 30); do
-    d=ex/r$1$i; mkdir -p $d/s; for f in 1 2 3; do echo $f > $d/s/$f; xattr -w user.tag old $d/s/$f; done; : > $d/s/none; xattr -w user.tag old $d/s/none; xattr -w user.tag old $d/s
+    d=ex/r$1$i; mkdir -p $d/s; for f in 1 2 3; do echo $f > $d/s/$f; xattr -w user.tag old $d/s/$f; done; touch $d/s/none; xattr -w user.tag old $d/s/none; xattr -w user.tag old $d/s
     $P/zmv $d/$2 ap/r$1$i 2>/dev/null & p=$!
     perl -e "select undef, undef, undef, $i / 1500"
     set=no; xattr -w user.tag new $d/$2$3 2>/dev/null && set=yes; wait $p
@@ -67,15 +67,15 @@ race() {
 race file s/1 ""; race member s /2; race folder s ""; race empty s/none ""
 
 # macOS gives an empty file here a new number with every name.
-: > ex/none; $P/zmv ex/none ap/none; r=$?; ok "an empty file (exit $r)" '[ $r = 0 -a ! -e ex/none -a -f ap/none -a ! -s ap/none ]'
-mkdir ex/e ex/e/sub; : > ex/e/one; : > ex/e/sub/two; echo x > ex/e/three; : > ex/e/tagged; xattr -w user.tag t ex/e/tagged; $P/zmv ex/e ap/e; r=$?
+touch ex/none; $P/zmv ex/none ap/none; r=$?; ok "an empty file (exit $r)" '[ $r = 0 -a ! -e ex/none -a -f ap/none -a ! -s ap/none ]'
+mkdir ex/e ex/e/sub; touch ex/e/one; touch ex/e/sub/two; echo x > ex/e/three; touch ex/e/tagged; xattr -w user.tag t ex/e/tagged; $P/zmv ex/e ap/e; r=$?
 ok "a folder with empty files (exit $r)" '[ $r = 0 -a ! -e ex/e -a -f ap/e/one -a -f ap/e/sub/two -a "$(cat ap/e/three)$(tag ap/e/tagged)" = xt ]'
 
 # A name with an accent, made in the short form as Windows does, is listed on FAT in the
 # long one. In that it cannot be renamed there, until the disk has been mounted anew.
 u=$(printf '\303\274'); there() { perl -e 'exit !lstat $ARGV[0]' "$1"; }
 for w in made mounted; do
-  mkdir ex/n "ex/n/d$u"; echo x > "ex/n/f$u.txt"; : > "ex/n/e$u.txt"; echo y > "ex/n/d$u/g$u.txt"; xattr -w user.tag t "ex/n/f$u.txt"; echo s > "ex/s$u.txt"; : > "ex/z$u.txt"
+  mkdir ex/n "ex/n/d$u"; echo x > "ex/n/f$u.txt"; touch "ex/n/e$u.txt"; echo y > "ex/n/d$u/g$u.txt"; xattr -w user.tag t "ex/n/f$u.txt"; echo s > "ex/s$u.txt"; touch "ex/z$u.txt"
   [ $w = mounted ] && again; $P/zmv ex/n ap/n$w; r=$?
   ok "a folder with accented names, just $w (exit $r)" '[ $r = 0 -a "$(cat ap/n$w/f*.txt ap/n$w/d*/g*.txt | tr -d "\n")$(tag ap/n$w/f*.txt)" = xyt -a -f ap/n$w/e*.txt ] && ! there ex/n'
   for k in s z; do n=$(echo ex/$k*.txt); $P/zmv "$n" ap/$k$w; r=$?; ok "a single $([ $k = z ] && echo "empty ")file with an accent, just $w (exit $r)" '[ $r = 0 -a -f ap/$k$w -a -z "$(find ex -maxdepth 1 -name "$k*.txt")" ]'; done
@@ -91,6 +91,16 @@ other ex/x1; $P/zmv ex/x1/own ap/x1 2>/dev/null; r=$?; ok "a foreign ._ file bes
 other ex/x2; $P/zmv ex/x2 ap/x2; r=$?; ok "one in a folder (exit $r)" '[ $r = 0 ] && saved ap/x2/._own && ! there ex/x2'
 other ex/x3; echo new > ap/x3; $P/zmv ap/x3 ex/x3/own 2>/dev/null; r=$?; ok "one beside the target (exit $r)" 'saved ex/x3/._own && [ -n "$(cat ap/x3 2>/dev/null)$(grep new ex/x3/own)" ]'
 mkdir ex/x4; echo "a file of its own" > ex/x4/._new; echo new > ap/x4; $P/zmv ap/x4 ex/x4/new 2>/dev/null; r=$?; ok "one beside a new target (exit $r)" 'saved ex/x4/._new && [ -n "$(cat ap/x4 ex/x4/new 2>/dev/null)" ]'
+
+mkdir ex/x5; echo "a file of its own" > ex/x5/._own; echo x > ex/x5/x; $P/zmv ex/x5/x ex/x5/own 2>/dev/null; r=$?; ok "one beside a new name on the disk (exit $r)" 'saved ex/x5/._own ex/x5/._x && [ "$(cat ex/x5/x ex/x5/own 2>/dev/null)" = x ]'
+
+# As old systems wrote them, with a resource fork but no list of attributes: macOS gives
+# the fork when asked for it, but does not list it. "$2" is the name of the system.
+double() { perl -e '($p, $by, $f) = @ARGV; $f = pack "H*", $f; open F, ">", $p; binmode F; print F pack("N2a16nN6", 0x51607, 0x20000, $by, 2, 9, 50, 32, 2, 82, length $f), "TEXT" . "\0" x 28, $f; close F' "$1" "$2" "$fork"; }
+spoon() { grep -qs spoon "$@" || [ "$(rsrc "${1/._/}")$(rsrc "${2/._/}")" = "$fork" ]; }
+for by in "Mac OS X        " "Netatalk        "; do k=x6${by:0:1}; mkdir ex/$k ex/$k/d; echo f > ex/$k/f; echo f > ex/$k/d/f; double ex/$k/._f "$by"; double ex/$k/d/._f "$by"; done; again
+for k in x6M x6N; do $P/zmv ex/$k/f ap/$k 2>/dev/null; r=$?; ok "an old resource fork, single file, $k (exit $r)" 'spoon ex/$k/._f ap/._$k && [ "$(cat ex/$k/f ap/$k 2>/dev/null | head -1)" = f ]'
+  $P/zmv ex/$k/d ap/$k.d; r=$?; ok "one in a folder, $k (exit $r)" '[ $r = 0 ] && spoon ap/$k.d/._f ap/$k.d/._f && ! there ex/$k/d'; done
 
 # Copies take the attributes along with the files, too.
 fill ex/k; $P/zcp -a ex/k ex/k2; r=$?; ok "zcp -a on the same disk (exit $r)" '[ $r = 0 -a "$(cat ex/k2/f1)$(tag ex/k2/f1)$(tag ex/k2/sub)$(rsrc ex/k2/f2)" = "data1onedir$fork" ]'
