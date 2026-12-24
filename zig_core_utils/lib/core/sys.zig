@@ -63,7 +63,8 @@ const C = struct {
     extern "c" fn ioctl(fd: c_int, req: c_ulong, ...) c_int;
     extern "c" fn fcntl(fd: c_int, cmd: c_int, ...) c_int;
     extern "c" fn fcopyfile(in: c_int, out: c_int, state: ?*anyopaque, flags: u32) c_int;
-    extern "c" fn copyfile(a: [*:0]const u8, b: [*:0]const u8, state: ?*anyopaque, flags: u32) c_int;
+    extern "c" fn copyfile(a: [*:0]const u8, b: ?[*:0]const u8, state: ?*anyopaque, flags: u32) c_int;
+    extern "c" fn listxattr(path: [*:0]const u8, list: [*]u8, len: usize, options: c_int) isize;
     extern "c" fn flistxattr(fd: c_int, list: [*]u8, len: usize, options: c_int) isize;
     extern "c" fn fgetxattr(fd: c_int, name: [*:0]const u8, value: ?[*]u8, len: usize, pos: u32, options: c_int) isize;
     extern "c" fn fsetattrlist(fd: c_int, list: *const AttrList, buf: *const anyopaque, len: usize, options: u32) c_int;
@@ -350,6 +351,14 @@ pub fn flushDir(path: []const u8) Error!void {
         error.EINVAL, error.EOPNOTSUPP, error.EBADF, error.ENOSYS => if (is_linux) syncfs(fd) catch |x| if (x != error.ENOSYS) return x,
         else => return e,
     };
+}
+
+/// Have the contents on their way to the disk, without the promise that `fsync` gives.
+/// Where several files are synced after this, the first of them does most for all.
+pub fn startWriting(fd: fd_t) void {
+    if (isHeld(fd) or !is_linux) return;
+    // Wait for what is under way, write, and wait for that: by then all has its place.
+    _ = L.syscall4(.sync_file_range, u(fd), 0, 0, 7);
 }
 
 pub fn fdatasync(fd: fd_t) Error!void {
@@ -844,6 +853,22 @@ pub fn attrSize(fd: fd_t, name: [*:0]const u8) Error!usize {
     if (isHeld(fd)) return error.EBADF;
     if (is_linux) return error.ENOSYS;
     return cx(C.fgetxattr(fd, name, null, 0, 0, 0));
+}
+
+/// Like `listAttrs`, by path, of a link itself.
+pub fn listAttrsOf(path: []const u8, buf: []u8) Error![]u8 {
+    var b: PathBuf = undefined;
+    const p = try z(&b, path);
+    const n = try if (is_linux) lx(L.syscall3(.llistxattr, @intFromPtr(p), @intFromPtr(buf.ptr), buf.len)) else cx(C.listxattr(p, buf.ptr, buf.len, 1));
+    return buf[0..n];
+}
+
+/// macOS: whether a file, or a link itself, has an access control list.
+pub fn darwinHasRules(path: []const u8) Error!bool {
+    if (is_linux) return error.ENOSYS;
+    var b: PathBuf = undefined;
+    // Only a report of what would be copied is asked for.
+    return try cx(C.copyfile(try z(&b, path), null, null, 1 << 16 | 1 << 18 | 1)) & 1 != 0;
 }
 
 /// Attributes by handle: Linux only. `darwinAttrs` does the work on macOS.

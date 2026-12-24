@@ -28,19 +28,9 @@ fn getRealtimeMs() u64 {
     return @as(u64, @intCast(ts.sec)) * 1000 + @as(u64, @intCast(ts.nsec)) / 1_000_000;
 }
 
-// mbedTLS C bindings - inline to avoid Zig 0.16 @cImport module import bug
-const c = @cImport({
-    @cInclude("mbedtls/net_sockets.h");
-    @cInclude("mbedtls/ssl.h");
-    @cInclude("mbedtls/entropy.h");
-    @cInclude("mbedtls/ctr_drbg.h");
-    @cInclude("mbedtls/error.h");
-    @cInclude("mbedtls/x509_crt.h");
-});
+const c = @import("mbedtls_c");
 
-// Mirror the system CA bundle probe in tls_mbedtls.zig. Kept inline here
-// because this file uses its own @cImport (Zig 0.16 module-import bug
-// per the file header) and can't share the helper.
+// The same system CA bundle probe as in tls_mbedtls.zig.
 const system_ca_bundle_candidates = [_][]const u8{
     "/etc/ssl/cert.pem",
     "/etc/ssl/certs/ca-certificates.crt",
@@ -571,17 +561,11 @@ pub const ExchangeClient = struct {
         errdefer compat.closeSocket(sockfd);
 
         // Step 2: DNS resolution using getaddrinfo
-        const dns_c = @cImport({
-            @cInclude("sys/types.h");
-            @cInclude("sys/socket.h");
-            @cInclude("netdb.h");
-        });
+        var hints: std.c.addrinfo = std.mem.zeroes(std.c.addrinfo);
+        hints.family = std.c.AF.INET;
+        hints.socktype = std.c.SOCK.STREAM;
 
-        var hints: dns_c.struct_addrinfo = std.mem.zeroes(dns_c.struct_addrinfo);
-        hints.ai_family = dns_c.AF_INET;
-        hints.ai_socktype = dns_c.SOCK_STREAM;
-
-        var result: ?*dns_c.struct_addrinfo = null;
+        var result: ?*std.c.addrinfo = null;
 
         // Convert hostname to null-terminated string
         const hostname_z = try std.posix.toPosixPath(parsed.host);
@@ -590,19 +574,17 @@ pub const ExchangeClient = struct {
 
         const port_z = try std.posix.toPosixPath(port_str);
 
-        const ret = dns_c.getaddrinfo(&hostname_z, &port_z, &hints, &result);
-        if (ret != 0) {
+        const ret = std.c.getaddrinfo(&hostname_z, &port_z, &hints, &result);
+        if (@intFromEnum(ret) != 0) {
             std.debug.print("❌ DNS resolution failed for {s}\n", .{parsed.host});
             return error.DnsResolutionFailed;
         }
-        defer dns_c.freeaddrinfo(result);
-
-        if (result == null or result.?.ai_addr == null) {
-            return error.NoAddressFound;
-        }
+        const found = result orelse return error.NoAddressFound;
+        defer std.c.freeaddrinfo(found);
+        const found_addr = found.addr orelse return error.NoAddressFound;
 
         // Extract resolved address
-        const resolved_addr: *linux.sockaddr.in = @ptrCast(@alignCast(result.?.ai_addr));
+        const resolved_addr: *linux.sockaddr.in = @ptrCast(@alignCast(found_addr));
 
         std.debug.print("📡 DNS resolved {s} -> {}.{}.{}.{}:{}\n", .{
             parsed.host,

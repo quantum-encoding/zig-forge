@@ -1,10 +1,14 @@
 //! The deflate decoder of Zig 0.16.0's standard library with one line put right, for
-//! programs built with that version only; codec.zig takes the library's own otherwise.
+//! programs built with that version only; others take the library's own.
 //!
 //! Near the end of the input the original counts the bits of a byte that are used up as
 //! if they were still to come. On a stream that is cut short it then takes more than
 //! there is, which a checked build ends as a crash and an unchecked one does not notice.
 //! `tossBitsShort` is the line. Version 0.17.0 has it right.
+//!
+//! This file is there twice, as neither place can take it from the other:
+//! programs/zig_inflate/src/inflate16.zig and zig_core_utils/lib/core/inflate16.zig.
+//! Change both or neither; a test of zig_inflate compares them.
 //!
 //! Copyright (c) Zig contributors, under the MIT licence as Zig itself.
 

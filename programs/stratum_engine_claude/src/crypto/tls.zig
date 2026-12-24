@@ -11,9 +11,7 @@ const std = @import("std");
 const posix = std.posix;
 
 /// BearSSL C bindings
-const c = @cImport({
-    @cInclude("bearssl.h");
-});
+const c = @import("bearssl_c");
 
 /// HFT Certificate Pinning Strategy: Google Trust Services Root R4
 ///
@@ -159,9 +157,10 @@ pub const TlsClient = struct {
     pub fn connect(self: *Self, hostname: []const u8) !void {
         // Set socket to non-blocking mode for handshake
         // This prevents deadlock when server has sent all handshake data
-        const flags = try posix.fcntl(self.sockfd, posix.F.GETFL, 0);
-        const O_NONBLOCK: u32 = 0o4000; // Linux O_NONBLOCK flag
-        _ = try posix.fcntl(self.sockfd, posix.F.SETFL, @as(u32, @intCast(flags)) | O_NONBLOCK);
+        const O_NONBLOCK: c_int = 0o4000; // Linux O_NONBLOCK flag
+        const flags = std.c.fcntl(self.sockfd, posix.F.GETFL);
+        if (flags < 0) return error.SocketFlags;
+        if (std.c.fcntl(self.sockfd, posix.F.SETFL, flags | O_NONBLOCK) < 0) return error.SocketFlags;
 
         // Reset SSL engine
         const hostname_z = try std.posix.toPosixPath(hostname);
@@ -176,7 +175,7 @@ pub const TlsClient = struct {
         try self.doHandshake();
 
         // Restore blocking mode for application data
-        _ = try posix.fcntl(self.sockfd, posix.F.SETFL, flags);
+        if (std.c.fcntl(self.sockfd, posix.F.SETFL, flags) < 0) return error.SocketFlags;
 
         self.handshake_done = true;
     }
@@ -206,7 +205,7 @@ pub const TlsClient = struct {
                 var len: usize = undefined;
                 const buf = c.br_ssl_engine_sendrec_buf(&self.ssl_ctx.eng, &len);
 
-                const sent = try posix.send(self.sockfd, buf[0..len], 0);
+                const sent = try sendSome(self.sockfd, buf[0..len]);
                 c.br_ssl_engine_sendrec_ack(&self.ssl_ctx.eng, sent);
             }
 
@@ -215,7 +214,7 @@ pub const TlsClient = struct {
                 var len: usize = undefined;
                 const buf = c.br_ssl_engine_recvrec_buf(&self.ssl_ctx.eng, &len);
 
-                const received = posix.recv(self.sockfd, buf[0..len], 0) catch |err| {
+                const received = recvSome(self.sockfd, buf[0..len]) catch |err| {
                     // Handle non-blocking errors
                     if (err == error.WouldBlock) {
                         // No data available yet - continue loop to check state
@@ -332,7 +331,7 @@ pub const TlsClient = struct {
                 var recv_len: usize = undefined;
                 const recv_buf = c.br_ssl_engine_recvrec_buf(&self.ssl_ctx.eng, &recv_len);
 
-                const received = posix.recv(self.sockfd, recv_buf[0..recv_len], 0) catch |err| {
+                const received = recvSome(self.sockfd, recv_buf[0..recv_len]) catch |err| {
                     // Handle timeout specially
                     if (err == error.WouldBlock) {
                         std.debug.print("⏱️  Recv timeout after {d}s\n", .{timeout_secs});
@@ -406,7 +405,7 @@ pub const TlsClient = struct {
             var len: usize = undefined;
             const buf = c.br_ssl_engine_sendrec_buf(&self.ssl_ctx.eng, &len);
 
-            const sent = try posix.send(self.sockfd, buf[0..len], 0);
+            const sent = try sendSome(self.sockfd, buf[0..len]);
             c.br_ssl_engine_sendrec_ack(&self.ssl_ctx.eng, sent);
         }
     }
@@ -427,6 +426,48 @@ pub const TlsClient = struct {
     }
 };
 
+/// One send(2), retried when a signal interrupts it.
+fn sendSome(fd: posix.socket_t, data: []const u8) error{ WouldBlock, SendFailed }!usize {
+    while (true) {
+        const n = std.c.send(fd, data.ptr, data.len, 0);
+        if (n >= 0) return @intCast(n);
+        switch (posix.errno(n)) {
+            .INTR => {},
+            .AGAIN => return error.WouldBlock,
+            else => return error.SendFailed,
+        }
+    }
+}
+
+/// One recv(2), retried when a signal interrupts it. 0 is the end of the stream.
+fn recvSome(fd: posix.socket_t, buffer: []u8) error{ WouldBlock, RecvFailed }!usize {
+    while (true) {
+        const n = std.c.recv(fd, buffer.ptr, buffer.len, 0);
+        if (n >= 0) return @intCast(n);
+        switch (posix.errno(n)) {
+            .INTR => {},
+            .AGAIN => return error.WouldBlock,
+            else => return error.RecvFailed,
+        }
+    }
+}
+
+test "socket helpers: data, nothing yet, end of stream" {
+    var pair: [2]posix.socket_t = undefined;
+    try std.testing.expect(std.c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.NONBLOCK, 0, &pair) == 0);
+    defer _ = std.c.close(pair[0]);
+    var buffer: [8]u8 = undefined;
+    try std.testing.expectError(error.WouldBlock, recvSome(pair[0], &buffer));
+    try std.testing.expectEqual(3, try sendSome(pair[1], "abc"));
+    try std.testing.expectEqualStrings("abc", buffer[0..try recvSome(pair[0], &buffer)]);
+    _ = std.c.close(pair[1]);
+    try std.testing.expectEqual(0, try recvSome(pair[0], &buffer));
+}
+
+test "every TlsClient function compiles" {
+    std.testing.refAllDecls(TlsClient);
+}
+
 // Simple test to verify BearSSL linking
 test "BearSSL library linked" {
     // This test just verifies we can call BearSSL functions
@@ -443,7 +484,8 @@ test "TLS client initialization" {
     const allocator = std.testing.allocator;
 
     // Create dummy socket (won't actually connect)
-    const sockfd = try posix.socket(posix.AF.INET, posix.SOCK.STREAM, posix.IPPROTO.TCP);
+    const sockfd: c_int = std.c.socket(posix.AF.INET, posix.SOCK.STREAM, posix.IPPROTO.TCP);
+    if (sockfd < 0) return error.SocketCreationFailed;
     defer _ = std.c.close(sockfd);
 
     var tls = try TlsClient.init(allocator, sockfd);

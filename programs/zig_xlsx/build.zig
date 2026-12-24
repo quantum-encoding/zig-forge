@@ -3,12 +3,14 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const inflate = b.createModule(.{ .root_source_file = b.path("../zig_inflate/src/lib.zig") });
 
     // ============================================================
     // XLSX Library Module
     // ============================================================
     const xlsx_module = b.addModule("xlsx", .{
         .root_source_file = b.path("src/xlsx.zig"),
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
         .target = target,
         .optimize = optimize,
     });
@@ -42,6 +44,7 @@ pub fn build(b: *std.Build) void {
     // ============================================================
     const test_module = b.createModule(.{
         .root_source_file = b.path("src/xlsx.zig"),
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
         .target = target,
         .optimize = optimize,
     });
@@ -71,6 +74,7 @@ pub fn build(b: *std.Build) void {
     });
     const web_wasm_module = b.createModule(.{
         .root_source_file = b.path("src/wasm.zig"),
+        .imports = &.{.{ .name = "zig_inflate", .module = inflate }},
         .target = web_wasm_target,
         .optimize = .ReleaseSmall,
     });

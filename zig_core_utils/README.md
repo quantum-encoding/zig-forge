@@ -20,20 +20,16 @@ Utilities are being rewritten to need no libc on Linux; see [GUIDE.md](GUIDE.md)
 The parity words in the tables below and in [FEATURE_PARITY.md](FEATURE_PARITY.md) are older
 estimates that were not measured; where they disagree with status.json, status.json is right.
 
-## Warning: tools that remove originals
+## Warning: tools that remove or replace files
 
 - **Old builds of `zmv`**, from before commit 5a31dccf, can lose files when moving between file
   systems, in some cases with exit status 0. Replace them. Moves within one file system were not
   affected. What the present one does not do is under `gaps` in status.json.
-- **`ztar --remove-files`** is refused. Builds that accept it can delete the originals although
-  the archive was not written.
-- **`ztar -c -S`** on macOS is not yet proven safe. Builds from before commit 97495c4c store files
-  that the system keeps compressed as zeros. Leave out `-S`.
-- **`ztar -x`** can lose files: an archive that is cut short leaves a broken file where a good one
-  was, and names that differ only by case become one file on most macOS disks. Extract into an
-  empty folder.
-- **`zsed -i`** overwrites a version of the file that was saved while it ran, and on macOS drops
-  tags, resource forks and other extended attributes. Keep a copy, or write to a new file.
+- **`ztar -r`, `-u`, `-A` and `--delete`** are refused, as they change an archive in place and can
+  destroy members of it without an error. Make a new archive with `-c`.
+- **Old builds of `ztar`**, those that accept `-r`, can also lose files with `--remove-files`, with
+  `-x` over existing files and with `-S` on macOS. Replace them.
+- **Old builds of `zsed`**, from before commit 7570d5d1, can lose files with `-i`. Replace them.
 
 ## Performance Highlights
 
@@ -1135,11 +1131,6 @@ zpaste -d',:' f1.txt f2.txt f3.txt
 
 ### zgzip/zgunzip - Gzip Compression
 
-> **Warning:** `zgzip` and `zgunzip` remove the original once the new file is complete and checked, but
-> before the new file is sure to be on the disk. A power cut or crash soon after can lose both.
-> On macOS, resource forks, tags and other extended attributes are lost with the original.
-> Use `-k` for files that matter. A fix is being reviewed.
-
 ```bash
 # Compress file (removes original by default)
 zgzip file.txt
@@ -1173,11 +1164,6 @@ zgunzip -dkv file.txt.gz
 
 ### zxz - XZ Decompression
 
-> **Warning:** `zxz -d` removes the original once the new file is complete and checked, but
-> before the new file is sure to be on the disk. A power cut or crash soon after can lose both.
-> On macOS, resource forks, tags and other extended attributes are lost with the original.
-> Use `-k` for files that matter. A fix is being reviewed.
-
 ```bash
 # Decompress xz file
 zxz -d file.xz
@@ -1195,11 +1181,6 @@ zxz -dv file.xz
 **Note:** Compression requires external `xz` tool. Decompression of `.xz` files is fully supported using Zig's built-in LZMA2 decoder.
 
 ### zzstd - Zstandard Decompression
-
-> **Warning:** With `--rm`, `zzstd -d` removes the original once the new file is complete and checked, but
-> before the new file is sure to be on the disk. A power cut or crash soon after can lose both.
-> On macOS, resource forks, tags and other extended attributes are lost with the original.
-> Do without `--rm` for files that matter. A fix is being reviewed.
 
 ```bash
 # Decompress zstd file

@@ -123,6 +123,10 @@ The core high-frequency trading engine written in Zig:
 - **`decimal.zig`**: Fixed-point decimal arithmetic
 - **`c_api.zig`**: C FFI exports for Go integration
 
+`src/archive/` and `src/websocket/` are copies of other projects' code. No build
+uses them and nobody maintains them, so don't import them. The engine's own
+WebSocket client is `src/websocket_client.zig`.
+
 ### 2. Go Bridge (`go-bridge/`)
 
 Network layer and API integration:
