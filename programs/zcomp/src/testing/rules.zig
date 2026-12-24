@@ -1491,10 +1491,71 @@ test "panel: with a menu open it has the keyboard, and gives it back" {
     try expectEqual(t.panel.win(1), t.w.comp.stack.items[t.w.comp.stack.items.len - 1]);
     try t.dock(bar);
     try t.panel.ackCommit(1, 640, bar);
-    // Under the one that had it: so that one gets it back.
-    try expectEqual(n.win(1), t.w.comp.focused.?);
+    // The one that had it gets it back, and is still over the newcomer.
+    try expectEqual(t.b.win(1), t.w.comp.focused.?);
+    const stack = t.w.comp.stack.items;
+    try expectEqual(t.b.win(1), stack[stack.len - 2]);
     try t.w.step();
     try t.w.expectWhole();
+}
+
+test "panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    const open = struct {
+        fn f(d: *Desk) !void {
+            try d.dock(0);
+            try d.panel.ackCommit(1, 640, 480);
+        }
+    }.f;
+    const close = struct {
+        fn f(d: *Desk) !void {
+            try d.dock(bar);
+            try d.panel.ackCommit(1, 640, bar);
+        }
+    }.f;
+    // Its owner's own new window takes it over, as it does without a menu.
+    try open(&t);
+    _ = try t.b.window(2, 60, 60, red);
+    try close(&t);
+    try expectEqual(t.b.win(2), t.w.comp.focused.?);
+    // The owner goes: the next in line has it, and no newcomer.
+    try open(&t);
+    try t.b.send(2, .window_destroy);
+    const n = try t.w.peer();
+    _ = try n.window(1, 50, 50, red);
+    try close(&t);
+    try expectEqual(t.b.win(1), t.w.comp.focused.?);
+    // One that had it, hid and shows itself again is a newcomer too: with a menu open or not.
+    try t.click(t.a);
+    for ([_]bool{ true, false }) |menu| {
+        try t.click(t.b);
+        try t.b.send(1, .{ .attach = .{ .buffer = 0 } });
+        try t.b.send(1, .commit);
+        try expectEqual(t.a.win(1), t.w.comp.focused.?);
+        if (menu) try open(&t);
+        try t.b.show(1, 101, .{ .x = 0, .y = 0, .width = 200, .height = 100 });
+        try expect(t.b.win(1).mapped());
+        if (menu) try close(&t);
+        try expectEqual(t.a.win(1), t.w.comp.focused.?);
+        const order = t.w.comp.stack.items;
+        try expectEqual(t.a.win(1), order[order.len - 2]);
+        try t.w.step();
+        try t.w.expectWhole();
+    }
+    // Nobody had it: then the first to come does.
+    for ([_]*Peer{ t.a, t.b, n }) |c| try c.send(1, .window_destroy);
+    try expectEqual(@as(?*zcomp.compositor.Window, null), t.w.comp.focused);
+    try open(&t);
+    const first = try t.w.peer();
+    _ = try first.window(1, 50, 50, red);
+    try expectEqual(t.panel.win(1), t.w.comp.focused.?);
+    // The panel itself goes, its menu open.
+    const late = try t.w.peer();
+    _ = try late.window(1, 50, 50, red);
+    try t.panel.send(1, .window_destroy);
+    try expectEqual(first.win(1), t.w.comp.focused.?);
 }
 
 test "panel: it hears of windows, titles and the keyboard's place, and nobody else does" {

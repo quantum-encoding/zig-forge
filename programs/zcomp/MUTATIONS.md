@@ -7,16 +7,20 @@ red (at most three tests are named). Reproduce with:
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p1/zig <empty dir>
 ```
 
-Recorded 24 Dec 2026 with Zig 0.16.0: 104 mutations, 104 red. A mutant
+Recorded 24 Dec 2026 with Zig 0.16.0: 106 mutations, 106 red. A mutant
 that does not compile is reported as invalid, never as caught.
 
-Of the panel's 27, three survived their first run: `panel-anyone-docks` (nobody asked for the
+Of the panel's, three survived their first run: `panel-anyone-docks` (nobody asked for the
 place where there was no panel), `panel-framed` and `bar-half-character`.
 
 Of the first 77, two survived their first run, and each was closed by a stronger test: `repeat-leak` (the test
 let go of the held key before looking) and `gpu-busy` (nothing checked that a busy device is not
 reported as lost). One, `close-no-timer`, hung the suite instead of failing it: a deadline that
 stays in the past now fails the test at once, as it would have the process spin.
+
+A fourth was no gap in the tests but in the rule: with code of its own for a new window's place, for
+the focus and for a menu's end, breaking one was made good by another, and a window that hid and
+came back was over the one in use. There is one rule in one place now (`focusNew`).
 
 | mutation | what breaks | tests that turned red |
 |---|---|---|
@@ -42,8 +46,8 @@ stays in the past now fails the test at once, as it would have the process spin.
 | `configure-flood` | a configure per pointer motion | resize: one configure is outstanding at a time, and the last size asked for wins |
 | `anchor` | a resize from the left moves the right edge | resize: configure, ack, and the next commit at that size; the opposite corner stays |
 | `min-size` | the client's minimum size is ignored | windows: a resize stays within the client's minimum and maximum size |
-| `focus-steal` | a new window takes the focus | clipboard: it goes with its owner; clipboard: the focused client copies and another pastes through a pipe; clipboard: the focused client too needs the serial of a recent key or button of its own (+14) |
-| `cover` | a background client's new window goes on top | focus: a new window takes neither the focus nor the top from another client; pointer: a covered window gets nothing through the one above it |
+| `focus-steal` | a new window takes the focus | clipboard: it goes with its owner; clipboard: the focused client copies and another pastes through a pipe; clipboard: the focused client too needs the serial of a recent key or button of its own (+15) |
+| `cover` | a background client's new window goes on top | focus: a new window takes neither the focus nor the top from another client; panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile; panel: with a menu open it has the keyboard, and gives it back (+1) |
 | `raise-any` | any client may raise itself | focus: a client may ask to be raised, and only a recent input event of its own counts |
 | `serial-client` | another client's serial counts | clipboard: a background client can neither read nor set it, whatever serial it gives; focus: a client may ask to be raised, and only a recent input event of its own counts |
 | `serial-age` | an old serial counts for ever | clipboard: the focused client too needs the serial of a recent key or button of its own; focus: a client may ask to be raised, and only a recent input event of its own counts; panel: a click on it leaves the keyboard where it is, and brings forward what it names |
@@ -81,7 +85,7 @@ stays in the past now fails the test at once, as it would have the process spin.
 | `limit-rate` | the message rate is not limited | limits: the message rate disconnects a flood and leaves a steady client alone |
 | `limit-queue` | a client that does not read is queued for without end | limits: a client that does not read is queued for, motion merged, then disconnected |
 | `limit-turn` | one client may hold the loop | limits: one client's messages are handled a turn at a time |
-| `age` | a two-frame-old buffer gets only the newest damage | close: a client that does not answer is marked, and the next click ends it alone; damage: a small change repaints and presents only itself, plus the frame before's; frames: nothing pending shows before the commit, and then all of it does (+4) |
+| `age` | a two-frame-old buffer gets only the newest damage | close: a client that does not answer is marked, and the next click ends it alone; damage: a small change repaints and presents only itself, plus the frame before's; frames: nothing pending shows before the commit, and then all of it does (+5) |
 | `move-damage` | a moved window leaves its old place on screen | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; gpu: the host shows every window composed from scratch, from damage-only presents, across a display resize; the script does what the goldens show |
 | `focus-damage` | a window losing the focus keeps its bright border | close: a client that does not answer is marked, and the next click ends it alone; frames: nothing pending shows before the commit, and then all of it does; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 (+3) |
 | `occlusion` | a see-through window hides what is below | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; property: damage-only frames on two buffers show every window composed from scratch |
@@ -103,17 +107,19 @@ stays in the past now fails the test at once, as it would have the process spin.
 | `panel-two` | a second panel is taken in | panel: one at a time, none in a kiosk, and one window |
 | `panel-kiosk` | the login screen has a panel | panel: one at a time, none in a kiosk, and one window |
 | `panel-second-window` | the panel docks a second window | panel: one at a time, none in a kiosk, and one window |
-| `panel-covered` | a raised window goes over the panel | bar: a click beside the menu closes it, and reaches no window; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: a click on it leaves the keyboard where it is, and brings forward what it names (+2) |
+| `panel-covered` | a raised window goes over the panel | bar: a click beside the menu closes it, and reaches no window; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: a click on it leaves the keyboard where it is, and brings forward what it names (+3) |
 | `panel-steals-focus` | a click on the panel takes the keyboard | panel: a click on it leaves the keyboard where it is, and brings forward what it names |
-| `panel-menu-no-keys` | an open menu has no keyboard | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: with a menu open it has the keyboard, and gives it back |
-| `panel-keeps-keys` | the keyboard stays with the panel when its menu closes | bar: a click beside the menu closes it, and reaches no window; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: with a menu open it has the keyboard, and gives it back |
+| `panel-menu-no-keys` | an open menu has no keyboard | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile (+1) |
+| `panel-keeps-keys` | the keyboard stays with the panel when its menu closes | bar: a click beside the menu closes it, and reaches no window; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile (+1) |
+| `panel-newcomer-hides` | a window that opens under a menu gets the keyboard after it | panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile; panel: with a menu open it has the keyboard, and gives it back |
+| `panel-newcomer-keys` | a new window of the program in use closes the menu's hold on the keyboard | panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile |
 | `panel-no-reserve` | windows go under the panel out of reach | panel: along the bottom, as wide as the output, over the others, with no frame |
 | `panel-framed` | a click at its edge resizes the panel | panel: along the bottom, as wide as the output, over the others, with no frame |
 | `panel-lists-itself` | the panel is told of its own window | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: hundreds of windows that come and go do not drown one that is slow to read (+1) |
 | `panel-unpaced` | every change of a title is told at once | panel: a program that does nothing but change its title is told of a few times a second |
 | `panel-drowned` | a panel that does not read is sent more and more | panel: hundreds of windows that come and go do not drown one that is slow to read |
 | `panel-old` | a panel of an older version is sent what it does not know | panel: one that speaks an older version is told nothing |
-| `panel-menu-is-focus` | opening a menu shows as a change of the keyboard's place | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: it hears of windows, titles and the keyboard's place, and nobody else does |
+| `panel-menu-is-focus` | opening a menu shows as a change of the keyboard's place | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: it hears of windows, titles and the keyboard's place, and nobody else does; panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile (+1) |
 | `panel-gone-untold` | the panel is not told of windows that went | panel: it hears of windows, titles and the keyboard's place, and nobody else does |
 | `bar-moved-press` | a press follows the button that moves under it | bar: a press on one window's button never becomes a click on another's |
 | `bar-drag-click` | letting go on another button clicks it | bar: a press on one window's button never becomes a click on another's |

@@ -572,7 +572,7 @@ pub const Compositor = struct {
                 errdefer c.allocator.destroy(w);
                 c.numbers +%= 1;
                 w.* = .{ .client = cl, .id = m.new_id, .number = c.numbers };
-                try c.stack.insert(c.allocator, c.newWindowIndex(cl), w);
+                try c.stack.insert(c.allocator, c.stackTop(), w);
                 cl.windows.putAssumeCapacity(m.new_id, w);
                 // The panel's is told its size when it docks.
                 if (!cl.panel) c.configure(w, .{ .serial = 0, .w = 0, .h = 0 }, false);
@@ -915,13 +915,6 @@ pub const Compositor = struct {
         w.y = std.math.clamp(w.y, top, @max(top, scr.h));
     }
 
-    /// Where a new window goes in the stack: on top, unless another client has the focus;
-    /// then under the focused window, so a background client cannot cover it.
-    fn newWindowIndex(c: *const Compositor, cl: *const Client) usize {
-        if (c.focused) |f| if (f.client != cl) return std.mem.indexOfScalar(*Window, c.stack.items, f).?;
-        return c.stackTop();
-    }
-
     /// Where the stack ends for every window but the docked one.
     fn stackTop(c: *const Compositor) usize {
         return c.stack.items.len - @intFromBool(c.dock != null);
@@ -938,16 +931,31 @@ pub const Compositor = struct {
         return null;
     }
 
-    /// A window appeared: it takes the focus from nobody but its own client.
+    /// A window appeared, for the first time or again: it takes neither the focus nor the top from
+    /// anybody but its own client, so a program in the background cannot cover the one in use.
     fn focusNew(c: *Compositor, w: *Window) void {
-        const f = c.focused orelse {
-            c.raise(w);
-            return c.setFocus(w);
-        };
-        if (f.client == w.client) {
-            c.raise(w);
-            c.setFocus(w);
-        }
+        if (c.holder(w)) |f| if (f.client != w.client) return c.putUnder(w, f);
+        c.raise(w);
+        if (!c.panelHasKeys()) c.setFocus(w);
+    }
+
+    fn putUnder(c: *Compositor, w: *Window, f: *Window) void {
+        const from = std.mem.indexOfScalar(*Window, c.stack.items, w).?;
+        const to = std.mem.indexOfScalar(*Window, c.stack.items, f).?;
+        if (from < to) return;
+        std.mem.rotate(*Window, c.stack.items[to .. from + 1], from - to);
+        c.pointer_stale = true;
+    }
+
+    fn panelHasKeys(c: *const Compositor) bool {
+        return if (c.focused) |f| f.dock != null else false;
+    }
+
+    /// The window, but for `not`, that has the keyboard, or gets it back when the panel's menu
+    /// closes: the topmost, for whatever takes the keyboard is raised, and what appears is put
+    /// under it.
+    fn holder(c: *const Compositor, not: ?*const Window) ?*Window {
+        return if (c.panelHasKeys()) c.topmost(not) else c.focused;
     }
 
     fn raise(c: *Compositor, w: *Window) void {
@@ -1003,12 +1011,6 @@ pub const Compositor = struct {
 
     // ---- the panel's list ---------------------------------------------------------------
 
-    /// The window that has the keyboard, or gets it back from the panel.
-    fn front(c: *const Compositor) ?*const Window {
-        const f = c.focused orelse return null;
-        return if (f.dock != null) c.topmost(null) else f;
-    }
-
     fn listDue(w: *const Window, f: ?*const Window) bool {
         if (!w.mapped() or w.dock != null) return false;
         return !w.listed or w.title_due or w.told_focused != (w == f);
@@ -1030,7 +1032,7 @@ pub const Compositor = struct {
 
     fn anyListDue(c: *const Compositor) bool {
         if (c.gone.items.len > 0) return true;
-        const f = c.front();
+        const f = c.holder(null);
         for (c.stack.items) |w| if (listDue(w, f)) return true;
         return false;
     }
@@ -1045,7 +1047,7 @@ pub const Compositor = struct {
         while (n < list_batch and c.gone.items.len > 0) : (n += 1) {
             c.send(cl, 0, .{ .panel_window_gone = .{ .window = c.gone.orderedRemove(0) } });
         }
-        const f = c.front();
+        const f = c.holder(null);
         for (c.stack.items) |w| {
             if (n >= list_batch) return;
             if (!listDue(w, f)) continue;
