@@ -11,7 +11,7 @@
 //!
 //! Anchoring model (per zig-forge/CLAUDE.md golden rule #1): the inputs AND the
 //! expected outputs come from a source the library author did not write —
-//! `/opt/homebrew/bin/gdate` (GNU coreutils 9.10). TZ and LC_ALL are pinned to
+//! GNU's `date`, as `/usr/bin/date` on Linux and Homebrew's `gdate` on macOS. TZ and LC_ALL are pinned to
 //! the SAME values for both binaries so the comparison is apples-to-apples.
 
 const std = @import("std");
@@ -19,12 +19,13 @@ const build_options = @import("build_options");
 
 const ZDATE = build_options.zdate_exe;
 
-// Candidate locations for the GNU coreutils `date` binary on macOS/Homebrew.
+// Where GNU's `date` may be: Homebrew's folders, and on Linux the usual one. On macOS
+// that one holds BSD's.
 const GDATE_CANDIDATES = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/date",
     "/opt/homebrew/bin/gdate",
     "/usr/local/bin/gdate",
-};
+} ++ if (@import("builtin").os.tag == .linux) [_][]const u8{"/usr/bin/date"} else [_][]const u8{};
 
 fn findGdate() ?[]const u8 {
     var threaded = std.Io.Threaded.init(std.heap.page_allocator, .{});
