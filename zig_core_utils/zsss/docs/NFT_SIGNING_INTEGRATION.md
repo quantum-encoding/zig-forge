@@ -289,7 +289,7 @@ Signed:   IMG_4521_QUANTUM_SIGNED.png
 
 1. **Password Strength**: Private passwords should be strong (recommend 16+ chars or passphrase)
 
-2. **Key Derivation**: Passwords are processed through HKDF-SHA256 before use
+2. **Key Derivation**: Passwords go through Argon2id (64 MiB, 3 passes) once per image and call
 
 3. **Encryption**: All embedded data is encrypted with AES-256-GCM
 
@@ -343,13 +343,13 @@ quantum-zig-forge/programs/zig_core_utils/zsss/
 ```bash
 # Sign a photo with two layers
 zsss stego embed --image photo.png -i certificate.json -o signed.png -l 0 -p "verify"
-zsss stego embed --image signed.png -i ownership.key -o signed.png -l 1 -p "secret123"
+zsss stego embed --image signed.png -i ownership.key -o signed-both.png -l 1 --add -p "secret123"
 
 # Verify certificate (anyone)
-zsss stego extract --image signed.png -o cert.json -l 0 -p "verify"
+zsss stego extract --image signed-both.png -o cert.json -l 0 -p "verify"
 
 # Prove ownership (owner only)
-zsss stego extract --image signed.png -o owner.key -l 1 -p "secret123"
+zsss stego extract --image signed-both.png -o owner.key -l 1 -p "secret123"
 ```
 
 ## Summary

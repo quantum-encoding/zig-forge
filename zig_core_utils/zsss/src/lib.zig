@@ -36,7 +36,6 @@ const ticket = @import("ticket.zig");
 
 const SSS = main.SSS;
 const Share = main.Share;
-const TicketData = ticket.TicketData;
 
 // =============================================================================
 // Memory Management
@@ -95,6 +94,8 @@ pub const ZSSS_ERR_UNSUPPORTED_FORMAT_VERSION: i32 = -30;
 pub const ZSSS_ERR_SHARE_SET_MISMATCH: i32 = -31;
 /// A share whose version byte is neither 1 nor 2: corrupt, or from a newer zsss.
 pub const ZSSS_ERR_UNKNOWN_SHARE_VERSION: i32 = -32;
+/// The ticket is signed, but for another event than the caller asked about
+pub const ZSSS_ERR_TICKET_OTHER_EVENT: i32 = -33;
 pub const ZSSS_ERR_UNKNOWN: i32 = -99;
 
 /// The `[len: u32 LE][bytes]` frames zsss_split and zsss_slip39_generate emit. `next` returns
@@ -455,7 +456,7 @@ export fn zsss_slip39_combine(
 // Steganography
 // =============================================================================
 
-/// One code per distinct stego failure, shared by embed, extract and ticket embed.
+/// One code per distinct stego failure, shared by the picture and ticket functions.
 fn stegoErrorCode(err: anyerror) i32 {
     return switch (err) {
         stego.StegoError.ImageTooSmall => ZSSS_ERR_IMAGE_TOO_SMALL,
@@ -475,6 +476,7 @@ fn stegoErrorCode(err: anyerror) i32 {
         => ZSSS_ERR_STEGO_CORRUPTED,
         error.OutOfMemory => ZSSS_ERR_OUT_OF_MEMORY,
         error.RandomFailure => ZSSS_ERR_RANDOM_FAILURE,
+        error.InvalidTicketField => ZSSS_ERR_INVALID_INPUT,
         else => ZSSS_ERR_UNKNOWN,
     };
 }
@@ -555,28 +557,51 @@ export fn zsss_stego_extract(
 // Event Tickets
 // =============================================================================
 
-/// Ticket information result structure
+/// What a ticket says. The strings are the caller's, for zsss_ticket_info_free.
 pub const ZsssTicketInfo = extern struct {
-    event_id: ?[*]u8,
-    event_id_len: usize,
-    ticket_id: ?[*]u8,
-    ticket_id_len: usize,
-    seat: ?[*]u8,
-    seat_len: usize,
-    tier: ?[*]u8,
-    tier_len: usize,
-    layer: u8,
-    issued_at: i64,
-    expires_at: i64, // 0 if no expiry
-    is_valid: bool,
-    error_code: i32,
+    event_id: ?[*]u8 = null,
+    event_id_len: usize = 0,
+    ticket_id: ?[*]u8 = null,
+    ticket_id_len: usize = 0,
+    seat: ?[*]u8 = null,
+    seat_len: usize = 0,
+    tier: ?[*]u8 = null,
+    tier_len: usize = 0,
+    issued_at: i64 = 0,
+    /// 0 without an expiry.
+    expires_at: i64 = 0,
+    layer: u8 = 0,
 };
 
-/// Create and embed a single ticket into a PNG image
-/// Returns the modified PNG image with the ticket embedded
-export fn zsss_ticket_embed(
+fn borrowKey(ptr: ?[*]const u8) ?[32]u8 {
+    return (ptr orelse return null)[0..32].*;
+}
+
+/// Make an organizer's key pair: 32 secret bytes and the 32-byte public key.
+export fn zsss_ticket_keygen(secret_out: ?[*]u8, public_out: ?[*]u8) i32 {
+    const secret = secret_out orelse return ZSSS_ERR_INVALID_INPUT;
+    const public = public_out orelse return ZSSS_ERR_INVALID_INPUT;
+    var seed = ticket.generateSeed() catch return ZSSS_ERR_RANDOM_FAILURE;
+    defer std.crypto.secureZero(u8, &seed);
+    public[0..32].* = ticket.publicKey(seed) catch return ZSSS_ERR_UNKNOWN;
+    secret[0..32].* = seed;
+    return ZSSS_OK;
+}
+
+/// The public key of an organizer's secret key.
+export fn zsss_ticket_public_key(secret_ptr: ?[*]const u8, public_out: ?[*]u8) i32 {
+    const public = public_out orelse return ZSSS_ERR_INVALID_INPUT;
+    var seed = borrowKey(secret_ptr) orelse return ZSSS_ERR_INVALID_INPUT;
+    defer std.crypto.secureZero(u8, &seed);
+    public[0..32].* = ticket.publicKey(seed) catch return ZSSS_ERR_UNKNOWN;
+    return ZSSS_OK;
+}
+
+/// Sign one ticket with a new random ID and hide it in a layer of a PNG image.
+export fn zsss_ticket_issue(
     png_ptr: ?[*]const u8,
     png_len: usize,
+    secret_ptr: ?[*]const u8,
     event_id_ptr: ?[*]const u8,
     event_id_len: usize,
     password_ptr: ?[*]const u8,
@@ -586,100 +611,83 @@ export fn zsss_ticket_embed(
     seat_len: usize,
     tier_ptr: ?[*]const u8,
     tier_len: usize,
+    issued_at: i64,
+    expires_at: i64,
 ) ZsssBuffer {
-    if (png_len == 0 or event_id_len == 0 or password_len == 0) {
-        return .{ .data = null, .len = 0, .error_code = ZSSS_ERR_INVALID_INPUT };
-    }
-
+    if (png_len == 0 or event_id_len == 0 or password_len == 0) return invalid_input;
     const png_data = borrow(png_ptr, png_len) orelse return invalid_input;
     const event_id = borrow(event_id_ptr, event_id_len) orelse return invalid_input;
     const password = borrow(password_ptr, password_len) orelse return invalid_input;
     const seat = borrowOptional(seat_ptr, seat_len) catch return invalid_input;
     const tier = borrowOptional(tier_ptr, tier_len) catch return invalid_input;
+    if (expires_at != 0 and expires_at <= issued_at) return invalid_input;
+    var seed = borrowKey(secret_ptr) orelse return invalid_input;
+    defer std.crypto.secureZero(u8, &seed);
 
-    // Generate ticket ID and signature
-    const ticket_id = ticket.generateTicketId(ffi_allocator) catch {
-        return .{ .data = null, .len = 0, .error_code = ZSSS_ERR_OUT_OF_MEMORY };
-    };
-    defer ffi_allocator.free(ticket_id);
-
-    const sig = ticket.signTicket(ffi_allocator, ticket_id, "organizer_key") catch {
-        return .{ .data = null, .len = 0, .error_code = ZSSS_ERR_OUT_OF_MEMORY };
-    };
-    defer ffi_allocator.free(sig);
-
-    // Create ticket data
-    var ticket_data = TicketData{
-        .event_id = event_id,
-        .ticket_id = ticket_id,
-        .seat = seat,
-        .tier = tier,
-        .issued_at = 0, // Will be set by current time
-        .signature = sig,
-    };
-
-    // Serialize ticket
-    const ticket_bytes = ticket_data.toBytes(ffi_allocator) catch {
-        return .{ .data = null, .len = 0, .error_code = ZSSS_ERR_OUT_OF_MEMORY };
-    };
-    defer ffi_allocator.free(ticket_bytes);
-
-    // Embed into image at specified layer
-    const output = stego.embedInPngWithLayer(
-        ffi_allocator,
-        png_data,
-        ticket_bytes,
-        password,
-        layer,
-    ) catch |err| {
+    const ticket_id = ticket.generateTicketId() catch |err| {
         return .{ .data = null, .len = 0, .error_code = stegoErrorCode(err) };
     };
-
+    const output = ticket.issue(ffi_allocator, png_data, seed, &.{.{
+        .ticket = .{
+            .event_id = event_id,
+            .ticket_id = &ticket_id,
+            .issued_at = issued_at,
+            .seat = seat,
+            .tier = tier,
+            .expires_at = if (expires_at == 0) null else expires_at,
+        },
+        .password = password,
+        .layer = layer,
+    }}) catch |err| {
+        return .{ .data = null, .len = 0, .error_code = stegoErrorCode(err) };
+    };
     return .{ .data = output.ptr, .len = output.len, .error_code = ZSSS_OK };
 }
 
-/// Extract and verify a ticket from a PNG image
-/// Returns the raw ticket data bytes
-export fn zsss_ticket_extract(
+/// Find the ticket a password opens and check it against the organizer's public key, an
+/// event (NULL with length 0: any) and the time. Only ZSSS_OK lets someone in.
+/// `out_info` says what the ticket says when the organizer signed it, whatever the answer;
+/// otherwise it is empty.
+export fn zsss_ticket_verify(
     png_ptr: ?[*]const u8,
     png_len: usize,
     password_ptr: ?[*]const u8,
     password_len: usize,
-) ZsssBuffer {
-    if (png_len == 0 or password_len == 0) {
-        return .{ .data = null, .len = 0, .error_code = ZSSS_ERR_INVALID_INPUT };
-    }
+    organizer_ptr: ?[*]const u8,
+    event_id_ptr: ?[*]const u8,
+    event_id_len: usize,
+    now: i64,
+    maybe_out_info: ?*ZsssTicketInfo,
+) i32 {
+    const out_info = maybe_out_info orelse return ZSSS_ERR_INVALID_INPUT;
+    out_info.* = .{};
+    if (png_len == 0 or password_len == 0) return ZSSS_ERR_INVALID_INPUT;
+    const png_data = borrow(png_ptr, png_len) orelse return ZSSS_ERR_INVALID_INPUT;
+    const password = borrow(password_ptr, password_len) orelse return ZSSS_ERR_INVALID_INPUT;
+    const organizer = borrowKey(organizer_ptr) orelse return ZSSS_ERR_INVALID_INPUT;
+    const event_id = borrowOptional(event_id_ptr, event_id_len) catch return ZSSS_ERR_INVALID_INPUT;
 
-    const png_data = borrow(png_ptr, png_len) orelse return invalid_input;
-    const password = borrow(password_ptr, password_len) orelse return invalid_input;
-
-    // Try all 256 layers to find the ticket
-    for (0..256) |i| {
-        const layer: u8 = @intCast(i);
-        const extracted = stego.extractFromPngWithLayer(
-            ffi_allocator,
-            png_data,
-            password,
-            layer,
-        ) catch continue;
-
-        // Try to parse as ticket
-        var parsed = TicketData.fromBytes(ffi_allocator, extracted) catch {
-            ffi_allocator.free(extracted);
-            continue;
-        };
-
-        // Valid ticket found - return the raw bytes
-        parsed.deinit(ffi_allocator);
-        return .{ .data = extracted.ptr, .len = extracted.len, .error_code = ZSSS_OK };
-    }
-
-    return .{ .data = null, .len = 0, .error_code = ZSSS_ERR_TICKET_NOT_FOUND };
+    const check: ticket.Check = .{ .organizer = organizer, .now = now, .event_id = event_id };
+    var found = (ticket.find(ffi_allocator, png_data, password, check) catch |err| return stegoErrorCode(err)) orelse
+        return ZSSS_ERR_TICKET_NOT_FOUND;
+    defer found.deinit(ffi_allocator);
+    const verdict = found.verdict.?;
+    if (verdict == .not_signed) return ZSSS_ERR_TICKET_INVALID;
+    fillInfo(out_info, &found) catch {
+        zsss_ticket_info_free(out_info);
+        return ZSSS_ERR_OUT_OF_MEMORY;
+    };
+    return switch (verdict) {
+        .valid => ZSSS_OK,
+        .expired => ZSSS_ERR_TICKET_EXPIRED,
+        .other_event => ZSSS_ERR_TICKET_OTHER_EVENT,
+        .not_signed => unreachable,
+    };
 }
 
-/// Get ticket information from a PNG image
-/// Returns structured ticket info; ZSSS_ERR_INVALID_INPUT, writing nothing, for a NULL out_info
-export fn zsss_ticket_info(
+/// What the ticket a password opens says, for showing it to its holder. Nothing is checked:
+/// anyone can write a ticket that says this.
+export fn zsss_ticket_read(
     png_ptr: ?[*]const u8,
     png_len: usize,
     password_ptr: ?[*]const u8,
@@ -687,154 +695,62 @@ export fn zsss_ticket_info(
     maybe_out_info: ?*ZsssTicketInfo,
 ) i32 {
     const out_info = maybe_out_info orelse return ZSSS_ERR_INVALID_INPUT;
-    const png_data = borrow(png_ptr, png_len);
-    const password = borrow(password_ptr, password_len);
-    if (png_len == 0 or password_len == 0 or png_data == null or password == null) {
-        out_info.* = .{
-            .event_id = null,
-            .event_id_len = 0,
-            .ticket_id = null,
-            .ticket_id_len = 0,
-            .seat = null,
-            .seat_len = 0,
-            .tier = null,
-            .tier_len = 0,
-            .layer = 0,
-            .issued_at = 0,
-            .expires_at = 0,
-            .is_valid = false,
-            .error_code = ZSSS_ERR_INVALID_INPUT,
-        };
-        return ZSSS_ERR_INVALID_INPUT;
-    }
-
-    // Try all 256 layers to find the ticket
-    for (0..256) |i| {
-        const layer: u8 = @intCast(i);
-        const extracted = stego.extractFromPngWithLayer(
-            ffi_allocator,
-            png_data.?,
-            password.?,
-            layer,
-        ) catch continue;
-        defer ffi_allocator.free(extracted);
-
-        // Try to parse as ticket
-        var parsed = TicketData.fromBytes(ffi_allocator, extracted) catch continue;
-        defer parsed.deinit(ffi_allocator);
-
-        // Copy strings to output buffers (caller must free)
-        const event_copy = ffi_allocator.dupe(u8, parsed.event_id) catch {
-            out_info.error_code = ZSSS_ERR_OUT_OF_MEMORY;
-            return ZSSS_ERR_OUT_OF_MEMORY;
-        };
-        const ticket_copy = ffi_allocator.dupe(u8, parsed.ticket_id) catch {
-            ffi_allocator.free(event_copy);
-            out_info.error_code = ZSSS_ERR_OUT_OF_MEMORY;
-            return ZSSS_ERR_OUT_OF_MEMORY;
-        };
-
-        var seat_copy: ?[]u8 = null;
-        if (parsed.seat) |s| {
-            seat_copy = ffi_allocator.dupe(u8, s) catch null;
-        }
-
-        var tier_copy: ?[]u8 = null;
-        if (parsed.tier) |t| {
-            tier_copy = ffi_allocator.dupe(u8, t) catch null;
-        }
-
-        out_info.* = .{
-            .event_id = event_copy.ptr,
-            .event_id_len = event_copy.len,
-            .ticket_id = ticket_copy.ptr,
-            .ticket_id_len = ticket_copy.len,
-            .seat = if (seat_copy) |s| s.ptr else null,
-            .seat_len = if (seat_copy) |s| s.len else 0,
-            .tier = if (tier_copy) |t| t.ptr else null,
-            .tier_len = if (tier_copy) |t| t.len else 0,
-            .layer = layer,
-            .issued_at = parsed.issued_at,
-            .expires_at = parsed.expires_at orelse 0,
-            .is_valid = true,
-            .error_code = ZSSS_OK,
-        };
-        return ZSSS_OK;
-    }
-
-    out_info.* = .{
-        .event_id = null,
-        .event_id_len = 0,
-        .ticket_id = null,
-        .ticket_id_len = 0,
-        .seat = null,
-        .seat_len = 0,
-        .tier = null,
-        .tier_len = 0,
-        .layer = 0,
-        .issued_at = 0,
-        .expires_at = 0,
-        .is_valid = false,
-        .error_code = ZSSS_ERR_TICKET_NOT_FOUND,
+    out_info.* = .{};
+    if (png_len == 0 or password_len == 0) return ZSSS_ERR_INVALID_INPUT;
+    const png_data = borrow(png_ptr, png_len) orelse return ZSSS_ERR_INVALID_INPUT;
+    const password = borrow(password_ptr, password_len) orelse return ZSSS_ERR_INVALID_INPUT;
+    var found = (ticket.find(ffi_allocator, png_data, password, null) catch |err| return stegoErrorCode(err)) orelse
+        return ZSSS_ERR_TICKET_NOT_FOUND;
+    defer found.deinit(ffi_allocator);
+    fillInfo(out_info, &found) catch {
+        zsss_ticket_info_free(out_info);
+        return ZSSS_ERR_OUT_OF_MEMORY;
     };
-    return ZSSS_ERR_TICKET_NOT_FOUND;
+    return ZSSS_OK;
 }
 
-/// Free ticket info strings. NULL is a no-op.
+fn fillInfo(info: *ZsssTicketInfo, found: *const ticket.Found) !void {
+    const t = &found.parsed.ticket;
+    info.issued_at = t.issued_at;
+    info.expires_at = t.expires_at orelse 0;
+    info.layer = found.layer;
+    info.event_id = (try ffi_allocator.dupe(u8, t.event_id)).ptr;
+    info.event_id_len = t.event_id.len;
+    info.ticket_id = (try ffi_allocator.dupe(u8, t.ticket_id)).ptr;
+    info.ticket_id_len = t.ticket_id.len;
+    if (t.seat) |seat| {
+        info.seat = (try ffi_allocator.dupe(u8, seat)).ptr;
+        info.seat_len = seat.len;
+    }
+    if (t.tier) |tier| {
+        info.tier = (try ffi_allocator.dupe(u8, tier)).ptr;
+        info.tier_len = tier.len;
+    }
+}
+
+/// Free a ticket's strings and empty it. NULL is a no-op.
 export fn zsss_ticket_info_free(maybe_info: ?*ZsssTicketInfo) void {
     const info = maybe_info orelse return;
-    if (info.event_id) |p| {
-        ffi_allocator.free(p[0..info.event_id_len]);
-    }
-    if (info.ticket_id) |p| {
-        ffi_allocator.free(p[0..info.ticket_id_len]);
-    }
-    if (info.seat) |p| {
-        ffi_allocator.free(p[0..info.seat_len]);
-    }
-    if (info.tier) |p| {
-        ffi_allocator.free(p[0..info.tier_len]);
-    }
-    info.* = .{
-        .event_id = null,
-        .event_id_len = 0,
-        .ticket_id = null,
-        .ticket_id_len = 0,
-        .seat = null,
-        .seat_len = 0,
-        .tier = null,
-        .tier_len = 0,
-        .layer = 0,
-        .issued_at = 0,
-        .expires_at = 0,
-        .is_valid = false,
-        .error_code = 0,
-    };
+    if (info.event_id) |p| ffi_allocator.free(p[0..info.event_id_len]);
+    if (info.ticket_id) |p| ffi_allocator.free(p[0..info.ticket_id_len]);
+    if (info.seat) |p| ffi_allocator.free(p[0..info.seat_len]);
+    if (info.tier) |p| ffi_allocator.free(p[0..info.tier_len]);
+    info.* = .{};
 }
 
-/// Get image ticket capacity
-/// Returns: number of tickets (layers) the image can hold (max 256), 0 for an empty or
-/// unreadable image. bytes_per_ticket (may be NULL) receives the bytes each layer holds.
+/// The number of layers of an image (256), or 0 for an empty or unreadable one.
+/// bytes_per_ticket (may be NULL) receives the bytes of ticket text each layer holds.
 export fn zsss_ticket_capacity(
     png_ptr: ?[*]const u8,
     png_len: usize,
     bytes_per_ticket: ?*usize,
 ) i32 {
-    var per_ticket: usize = 0;
-    defer if (bytes_per_ticket) |out| {
-        out.* = per_ticket;
-    };
+    if (bytes_per_ticket) |out| out.* = 0;
     if (png_len == 0) return 0;
-
     const png_data = borrow(png_ptr, png_len) orelse return 0;
-    const dims = stego.getPngDimensions(png_data) catch return 0;
-
-    // Both are u32 IHDR fields: the product fits a 64-bit usize but wraps a 32-bit one.
-    const total_pixels = std.math.mul(usize, dims.width, dims.height) catch return 0;
-    const pixels_per_layer = total_pixels / 256;
-    const usable_bytes = (pixels_per_layer * 3) / 8;
-    per_ticket = if (usable_bytes > stego.HEADER_SIZE) usable_bytes - stego.HEADER_SIZE else 0;
-    return 256; // Max layers
+    const room = stego.layerRoom(png_data) catch return 0;
+    if (bytes_per_ticket) |out| out.* = room;
+    return ticket.MAX_TICKETS_PER_IMAGE;
 }
 
 // =============================================================================
@@ -860,9 +776,9 @@ export fn zsss_error_message(error_code: i32) [*:0]const u8 {
         ZSSS_ERR_INVALID_MAGIC => "No hidden data found",
         ZSSS_ERR_DECRYPTION_FAILED => "Decryption failed (wrong password)",
         ZSSS_ERR_INVALID_PASSWORD => "Password required but not provided",
-        ZSSS_ERR_TICKET_NOT_FOUND => "No valid ticket found for this password",
+        ZSSS_ERR_TICKET_NOT_FOUND => "No ticket found for this password",
         ZSSS_ERR_TICKET_EXPIRED => "Ticket has expired",
-        ZSSS_ERR_TICKET_INVALID => "Invalid ticket data",
+        ZSSS_ERR_TICKET_INVALID => "Ticket is not signed by this organizer",
         ZSSS_ERR_LAYER_OCCUPIED => "The image already holds hidden data that this would destroy",
         ZSSS_ERR_SLIP39_INVALID_MNEMONIC => "Invalid SLIP-39 mnemonic (word, length, checksum or padding)",
         ZSSS_ERR_SLIP39_INVALID_SHARE_SET => "Invalid SLIP-39 share set (mismatched or wrong number of shares)",
@@ -877,6 +793,7 @@ export fn zsss_error_message(error_code: i32) [*:0]const u8 {
         ZSSS_ERR_UNSUPPORTED_FORMAT_VERSION => "Share is in an older zsss format (version 1) that this library no longer reads; the backup must be re-made",
         ZSSS_ERR_SHARE_SET_MISMATCH => "Shares do not form one set (different splits, parameters or a repeated index)",
         ZSSS_ERR_UNKNOWN_SHARE_VERSION => "Share format version not recognised (corrupt, or written by a newer zsss)",
+        ZSSS_ERR_TICKET_OTHER_EVENT => "Ticket is for another event",
         else => "Unknown error",
     };
 }
@@ -914,9 +831,8 @@ test "every zsss export refuses NULL with a non-zero length instead of dereferen
     const slip_combine: *const fn (P, usize, P, usize) callconv(.c) ZsssBuffer = @ptrCast(&zsss_slip39_combine);
     const embed: *const fn (P, usize, P, usize, P, usize, i16) callconv(.c) ZsssBuffer = @ptrCast(&zsss_stego_embed);
     const extract: *const fn (P, usize, P, usize, i16) callconv(.c) ZsssBuffer = @ptrCast(&zsss_stego_extract);
-    const ticket_embed: *const fn (P, usize, P, usize, P, usize, u8, P, usize, P, usize) callconv(.c) ZsssBuffer = @ptrCast(&zsss_ticket_embed);
-    const ticket_extract: *const fn (P, usize, P, usize) callconv(.c) ZsssBuffer = @ptrCast(&zsss_ticket_extract);
-    const ticket_info: *const fn (P, usize, P, usize, ?*ZsssTicketInfo) callconv(.c) i32 = @ptrCast(&zsss_ticket_info);
+    const issue: *const fn (P, usize, P, P, usize, P, usize, u8, P, usize, P, usize, i64, i64) callconv(.c) ZsssBuffer = @ptrCast(&zsss_ticket_issue);
+    const ticket_verify: *const fn (P, usize, P, usize, P, P, usize, i64, ?*ZsssTicketInfo) callconv(.c) i32 = @ptrCast(&zsss_ticket_verify);
     const ticket_info_free: *const fn (?*ZsssTicketInfo) callconv(.c) void = @ptrCast(&zsss_ticket_info_free);
     const capacity: *const fn (P, usize, ?*usize) callconv(.c) i32 = @ptrCast(&zsss_ticket_capacity);
 
@@ -942,18 +858,30 @@ test "every zsss export refuses NULL with a non-zero length instead of dereferen
     try expectRefused(embed(bytes, 16, bytes, 16, null, 4, -1));
     try expectRefused(extract(null, 16, null, 0, -1));
     try expectRefused(extract(bytes, 16, null, 4, -1));
-    try expectRefused(ticket_embed(null, 16, bytes, 4, bytes, 4, 0, null, 0, null, 0));
-    try expectRefused(ticket_embed(bytes, 16, null, 4, bytes, 4, 0, null, 0, null, 0));
-    try expectRefused(ticket_embed(bytes, 16, bytes, 4, null, 4, 0, null, 0, null, 0));
-    try expectRefused(ticket_embed(bytes, 16, bytes, 4, bytes, 4, 0, null, 3, null, 0));
-    try expectRefused(ticket_embed(bytes, 16, bytes, 4, bytes, 4, 0, null, 0, null, 3));
-    try expectRefused(ticket_extract(null, 16, bytes, 4));
-    try expectRefused(ticket_extract(bytes, 16, null, 4));
+    var key: [32]u8 = @splat(5);
+    try expectRefused(issue(null, 16, &key, bytes, 4, bytes, 4, 0, null, 0, null, 0, 1, 2));
+    try expectRefused(issue(bytes, 16, null, bytes, 4, bytes, 4, 0, null, 0, null, 0, 1, 2));
+    try expectRefused(issue(bytes, 16, &key, null, 4, bytes, 4, 0, null, 0, null, 0, 1, 2));
+    try expectRefused(issue(bytes, 16, &key, bytes, 4, null, 4, 0, null, 0, null, 0, 1, 2));
+    try expectRefused(issue(bytes, 16, &key, bytes, 4, bytes, 4, 0, null, 3, null, 0, 1, 2));
+    try expectRefused(issue(bytes, 16, &key, bytes, 4, bytes, 4, 0, null, 0, null, 3, 1, 2));
 
     var info: ZsssTicketInfo = undefined;
-    try std.testing.expectEqual(bad, ticket_info(null, 16, bytes, 4, &info));
-    try std.testing.expectEqual(bad, ticket_info(bytes, 16, null, 4, &info));
-    try std.testing.expectEqual(bad, ticket_info(bytes, 16, bytes, 4, null));
+    try std.testing.expectEqual(bad, ticket_verify(null, 16, bytes, 4, &key, null, 0, 1, &info));
+    try std.testing.expectEqual(bad, ticket_verify(bytes, 16, null, 4, &key, null, 0, 1, &info));
+    try std.testing.expectEqual(bad, ticket_verify(bytes, 16, bytes, 4, null, null, 0, 1, &info));
+    // A NULL event with a length would have let any event in.
+    try std.testing.expectEqual(bad, ticket_verify(bytes, 16, bytes, 4, &key, null, 4, 1, &info));
+    try std.testing.expectEqual(bad, ticket_verify(bytes, 16, bytes, 4, &key, null, 0, 1, null));
+    try std.testing.expectEqual(null, info.event_id);
+    const read: *const fn (P, usize, P, usize, ?*ZsssTicketInfo) callconv(.c) i32 = @ptrCast(&zsss_ticket_read);
+    try std.testing.expectEqual(bad, read(null, 16, bytes, 4, &info));
+    try std.testing.expectEqual(bad, read(bytes, 16, null, 4, &info));
+    try std.testing.expectEqual(bad, read(bytes, 16, bytes, 4, null));
+    try std.testing.expectEqual(bad, zsss_ticket_keygen(null, &key));
+    try std.testing.expectEqual(bad, zsss_ticket_keygen(&key, null));
+    try std.testing.expectEqual(bad, zsss_ticket_public_key(null, &key));
+    try std.testing.expectEqual(bad, zsss_ticket_public_key(&key, null));
     ticket_info_free(null);
     var per_ticket: usize = 99;
     try std.testing.expectEqual(@as(i32, 0), capacity(null, 16, &per_ticket));
@@ -1409,4 +1337,64 @@ test "a layer number that is no layer is refused, not taken for the whole image"
     const png = "\x89PNG\r\n\x1a\n";
     try std.testing.expectEqual(ZSSS_ERR_INVALID_INPUT, zsss_stego_embed(png, png.len, "x", 1, null, 0, 259).error_code);
     try std.testing.expectEqual(ZSSS_ERR_INVALID_INPUT, zsss_stego_extract(png, png.len, null, 0, 259).error_code);
+}
+
+test "tickets through the C ABI: issue, verify, and each reason to refuse" {
+    var secret: [32]u8 = undefined;
+    var public: [32]u8 = undefined;
+    var again: [32]u8 = undefined;
+    try std.testing.expectEqual(ZSSS_OK, zsss_ticket_keygen(&secret, &public));
+    try std.testing.expectEqual(ZSSS_OK, zsss_ticket_public_key(&secret, &again));
+    try std.testing.expectEqual(public, again);
+
+    const a = std.testing.allocator;
+    const pixels = try a.alloc(u8, 1024 * 1024 * 3);
+    defer a.free(pixels);
+    @memset(pixels, 120);
+    var image: stego.PngImage = .{ .width = 1024, .height = 1024, .bit_depth = 8, .color_type = 2, .pixels = pixels, .allocator = a };
+    const png = try stego.encodePng(a, &image);
+    defer a.free(png);
+    var room: usize = 0;
+    try std.testing.expectEqual(256, zsss_ticket_capacity(png.ptr, png.len, &room));
+    try std.testing.expectEqual(1536 - 37, room);
+
+    const out = zsss_ticket_issue(png.ptr, png.len, &secret, "EVENT", 5, "pw", 2, 4, "A-1", 3, null, 0, 100, 200);
+    defer zsss_free(out);
+    try std.testing.expectEqual(ZSSS_OK, out.error_code);
+    try std.testing.expectEqual(ZSSS_ERR_INVALID_INPUT, zsss_ticket_issue(png.ptr, png.len, &secret, "EV\nENT", 6, "pw", 2, 4, null, 0, null, 0, 100, 200).error_code);
+    try std.testing.expectEqual(ZSSS_ERR_INVALID_INPUT, zsss_ticket_issue(png.ptr, png.len, &secret, "EVENT", 5, "pw", 2, 4, null, 0, null, 0, 200, 200).error_code);
+    try std.testing.expectEqual(ZSSS_ERR_INVALID_INPUT, zsss_ticket_issue(png.ptr, png.len, null, "EVENT", 5, "pw", 2, 4, null, 0, null, 0, 100, 200).error_code);
+
+    var said: ZsssTicketInfo = undefined;
+    try std.testing.expectEqual(ZSSS_OK, zsss_ticket_read(out.data, out.len, "pw", 2, &said));
+    try std.testing.expectEqualStrings("EVENT", said.event_id.?[0..said.event_id_len]);
+    zsss_ticket_info_free(&said);
+    try std.testing.expectEqual(ZSSS_ERR_TICKET_NOT_FOUND, zsss_ticket_read(out.data, out.len, "no", 2, &said));
+    try std.testing.expectEqual(null, said.event_id);
+
+    var wrong = public;
+    wrong[0] ^= 1;
+    const Case = struct { pw: []const u8, key: *const [32]u8, event: ?[]const u8, now: i64, code: i32 };
+    for ([_]Case{
+        .{ .pw = "pw", .key = &public, .event = "EVENT", .now = 199, .code = ZSSS_OK },
+        .{ .pw = "pw", .key = &public, .event = null, .now = 199, .code = ZSSS_OK },
+        .{ .pw = "pw", .key = &public, .event = "EVENT", .now = 200, .code = ZSSS_ERR_TICKET_EXPIRED },
+        .{ .pw = "pw", .key = &public, .event = "OTHER", .now = 199, .code = ZSSS_ERR_TICKET_OTHER_EVENT },
+        .{ .pw = "pw", .key = &wrong, .event = "EVENT", .now = 199, .code = ZSSS_ERR_TICKET_INVALID },
+        .{ .pw = "PW", .key = &public, .event = "EVENT", .now = 199, .code = ZSSS_ERR_TICKET_NOT_FOUND },
+    }) |case| {
+        var info: ZsssTicketInfo = undefined;
+        const event: []const u8 = case.event orelse "";
+        const code = zsss_ticket_verify(out.data, out.len, case.pw.ptr, case.pw.len, case.key, if (case.event != null) event.ptr else null, event.len, case.now, &info);
+        defer zsss_ticket_info_free(&info);
+        try std.testing.expectEqual(case.code, code);
+        const signed = code == ZSSS_OK or code == ZSSS_ERR_TICKET_EXPIRED or code == ZSSS_ERR_TICKET_OTHER_EVENT;
+        try std.testing.expectEqual(signed, info.event_id != null);
+        if (!signed) continue;
+        try std.testing.expectEqualStrings("EVENT", info.event_id.?[0..info.event_id_len]);
+        try std.testing.expectEqualStrings("A-1", info.seat.?[0..info.seat_len]);
+        try std.testing.expectEqual(null, info.tier);
+        try std.testing.expectEqual(4, info.layer);
+        try std.testing.expectEqual(200, info.expires_at);
+    }
 }

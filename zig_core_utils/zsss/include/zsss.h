@@ -55,7 +55,7 @@ extern "C" {
 #define ZSSS_ERR_INVALID_PASSWORD       -15
 #define ZSSS_ERR_TICKET_NOT_FOUND       -16
 #define ZSSS_ERR_TICKET_EXPIRED         -17
-#define ZSSS_ERR_TICKET_INVALID         -18
+#define ZSSS_ERR_TICKET_INVALID         -18  /* not signed by this organizer, or changed since */
 #define ZSSS_ERR_LAYER_OCCUPIED         -19
 /* SLIP-0039 */
 #define ZSSS_ERR_SLIP39_INVALID_MNEMONIC   -20
@@ -78,6 +78,7 @@ extern "C" {
 #define ZSSS_ERR_UNSUPPORTED_FORMAT_VERSION -30
 #define ZSSS_ERR_SHARE_SET_MISMATCH         -31  /* shares of different splits, parameters or a repeated index */
 #define ZSSS_ERR_UNKNOWN_SHARE_VERSION      -32  /* version byte neither 1 nor 2: corrupt, or from a newer zsss */
+#define ZSSS_ERR_TICKET_OTHER_EVENT         -33  /* signed by this organizer, for another event */
 #define ZSSS_ERR_UNKNOWN                -99
 
 /**
@@ -286,6 +287,10 @@ ZsssBuffer zsss_slip39_combine(
  * @param layer_slot Layer slot for multi-layer embedding (-1 for default, 0-255 for specific layer)
  * @return ZsssBuffer containing new PNG with embedded data
  *
+ * With a password the call runs Argon2id once (64 MiB, 3 passes), so it needs that much
+ * memory and part of a second; call it off the main thread. The picture is written in
+ * format version 2, which libraries from before it do not read.
+ *
  * The carrier must be an 8-bit, non-interlaced PNG of colour type 0, 2, 4 or 6 (grey,
  * RGB, grey+alpha, RGBA), at most 16 megapixels. Every chunk CRC and the zlib Adler-32
  * are verified. Error codes: ZSSS_ERR_INVALID_INPUT (empty input), ZSSS_ERR_INVALID_PNG
@@ -323,6 +328,9 @@ ZsssBuffer zsss_stego_embed(
  * @param layer_slot Layer slot to extract from (-1 for default, 0-255 for specific layer)
  * @return ZsssBuffer containing extracted data
  *
+ * With a password the call runs Argon2id once, as embedding does. Pictures of format
+ * version 1, from earlier libraries, are read as well.
+ *
  * Error codes: ZSSS_ERR_INVALID_INPUT, ZSSS_ERR_INVALID_PNG, ZSSS_ERR_PNG_UNSUPPORTED,
  * ZSSS_ERR_PNG_CRC_MISMATCH, ZSSS_ERR_PNG_TOO_LARGE (the image, as for embed);
  * ZSSS_ERR_IMAGE_TOO_SMALL (fewer pixels than a stego header needs);
@@ -350,65 +358,65 @@ ZsssBuffer zsss_stego_extract(
  * Event Tickets
  * ============================================================================
  *
- * Multi-layer steganographic ticket system for events, conferences, concerts.
- * Each image can hold up to 256 unique tickets (one per layer).
- * Each attendee gets a unique password to extract their ticket.
+ * Tickets signed by an organizer (Ed25519), each hidden in one of the 256 layers of a
+ * picture under its own password.
+ *
+ * Whoever checks a ticket needs the organizer's public key from somewhere they trust,
+ * never from the ticket or its sender. A signature does not stop a ticket from being
+ * passed on: the door must also keep a list of the ticket IDs it has let in.
  */
 
-/**
- * Ticket information structure.
- * All string pointers must be freed with zsss_ticket_info_free().
- */
+/** Bytes of an organizer's secret key and of a public key. */
+#define ZSSS_TICKET_KEY_LEN 32
+
+/** What a ticket says. Free with zsss_ticket_info_free(). Strings are not terminated. */
 typedef struct {
-    uint8_t* event_id;      /* Event identifier */
+    uint8_t* event_id;
     size_t event_id_len;
-    uint8_t* ticket_id;     /* Unique ticket ID (hex string) */
+    uint8_t* ticket_id;     /* 32 hex digits, unique */
     size_t ticket_id_len;
-    uint8_t* seat;          /* Seat assignment (optional, NULL if none) */
+    uint8_t* seat;          /* NULL if none */
     size_t seat_len;
-    uint8_t* tier;          /* Ticket tier (optional, NULL if none) */
+    uint8_t* tier;          /* NULL if none */
     size_t tier_len;
-    uint8_t layer;          /* Layer where ticket was found (0-255) */
-    int64_t issued_at;      /* Unix timestamp when issued */
-    int64_t expires_at;     /* Unix timestamp when expires (0 if no expiry) */
-    int is_valid;           /* Non-zero if ticket is valid */
-    int32_t error_code;     /* ZSSS_OK on success */
+    int64_t issued_at;      /* Unix time */
+    int64_t expires_at;     /* Unix time, 0 if none */
+    uint8_t layer;          /* 0-255 */
 } ZsssTicketInfo;
 
 /**
- * Embed a single ticket into a PNG image.
+ * Make an organizer's key pair.
  *
- * @param png_ptr Pointer to PNG image data
- * @param png_len Length of PNG data
- * @param event_id_ptr Event identifier string
- * @param event_id_len Length of event_id
- * @param password_ptr Password for this ticket (attendee's access key)
- * @param password_len Length of password
- * @param layer Layer slot (0-255) to embed ticket in
- * @param seat_ptr Seat assignment (NULL if none)
- * @param seat_len Length of seat string
- * @param tier_ptr Ticket tier like "VIP", "General" (NULL if none)
- * @param tier_len Length of tier string
- * @return ZsssBuffer containing new PNG with embedded ticket
- *
- * Example:
- *   // Create VIP ticket at layer 0
- *   ZsssBuffer result = zsss_ticket_embed(
- *       png, png_len,
- *       "CONCERT-2026", 12,
- *       "SecretPass1", 11,
- *       0,                    // layer 0
- *       "A-1", 3,            // seat
- *       "VIP", 3             // tier
- *   );
- *   if (result.error_code == ZSSS_OK) {
- *       // Save result.data as new PNG
- *       zsss_free(result);
- *   }
+ * @param secret_out Receives ZSSS_TICKET_KEY_LEN bytes. Anyone who has them can issue
+ *                   tickets: keep them in the Keychain or Keystore, never in the app that
+ *                   checks tickets.
+ * @param public_out Receives ZSSS_TICKET_KEY_LEN bytes, for everyone who checks tickets
+ * @return ZSSS_OK, ZSSS_ERR_INVALID_INPUT or ZSSS_ERR_RANDOM_FAILURE
  */
-ZsssBuffer zsss_ticket_embed(
+int32_t zsss_ticket_keygen(uint8_t* secret_out, uint8_t* public_out);
+
+/** The public key that belongs to a secret key. */
+int32_t zsss_ticket_public_key(const uint8_t* secret_ptr, uint8_t* public_out);
+
+/**
+ * Sign a ticket, with a new random ID, and hide it in a layer of a PNG image.
+ *
+ * Whatever that layer held is replaced. For several tickets, pass the result of one call
+ * as the image of the next.
+ *
+ * @param secret_ptr The organizer's secret key, ZSSS_TICKET_KEY_LEN bytes
+ * @param event_id_ptr, seat_ptr, tier_ptr UTF-8 without control characters; seat and tier
+ *                   may be NULL with length 0
+ * @param password_ptr The attendee's password. Use a random one of 16 characters or more
+ * @param layer 0-255
+ * @param issued_at Unix time
+ * @param expires_at Unix time after issued_at, or 0 for none
+ * @return The new PNG, or an error code as for zsss_stego_embed
+ */
+ZsssBuffer zsss_ticket_issue(
     const uint8_t* png_ptr,
     size_t png_len,
+    const uint8_t* secret_ptr,
     const uint8_t* event_id_ptr,
     size_t event_id_len,
     const uint8_t* password_ptr,
@@ -417,49 +425,50 @@ ZsssBuffer zsss_ticket_embed(
     const uint8_t* seat_ptr,
     size_t seat_len,
     const uint8_t* tier_ptr,
-    size_t tier_len
+    size_t tier_len,
+    int64_t issued_at,
+    int64_t expires_at
 );
 
 /**
- * Extract raw ticket data from a PNG image.
+ * Find the ticket a password opens, in any layer, and check it. Only ZSSS_OK is a valid
+ * ticket.
  *
- * Searches all 256 layers to find a ticket matching the password.
- *
- * @param png_ptr Pointer to PNG image data
- * @param png_len Length of PNG data
- * @param password_ptr Password to try
- * @param password_len Length of password
- * @return ZsssBuffer containing raw ticket data bytes
+ * @param organizer_ptr The organizer's public key, ZSSS_TICKET_KEY_LEN bytes
+ * @param event_id_ptr The event at this door; NULL with length 0 takes any event of the
+ *                     organizer
+ * @param now The time, as Unix time
+ * @param out_info Filled when the organizer signed the ticket (the first three codes
+ *                 below), otherwise empty. Free it in every case
+ * @return ZSSS_OK
+ *         ZSSS_ERR_TICKET_EXPIRED      signed, but its time is over
+ *         ZSSS_ERR_TICKET_OTHER_EVENT  signed, for another event
+ *         ZSSS_ERR_TICKET_INVALID      not signed by this organizer, or changed
+ *         ZSSS_ERR_TICKET_NOT_FOUND    this password opens no ticket
+ *         or an error with the image, as for zsss_stego_extract
  */
-ZsssBuffer zsss_ticket_extract(
+int32_t zsss_ticket_verify(
     const uint8_t* png_ptr,
     size_t png_len,
     const uint8_t* password_ptr,
-    size_t password_len
+    size_t password_len,
+    const uint8_t* organizer_ptr,
+    const uint8_t* event_id_ptr,
+    size_t event_id_len,
+    int64_t now,
+    ZsssTicketInfo* out_info
 );
 
 /**
- * Get structured ticket information from a PNG image.
+ * Read what the ticket a password opens says, for showing it to its holder.
  *
- * Searches all 256 layers to find a ticket matching the password.
+ * NOTHING IS CHECKED: anyone can write a ticket that says anything. Whoever decides on
+ * the strength of a ticket must use zsss_ticket_verify.
  *
- * @param png_ptr Pointer to PNG image data
- * @param png_len Length of PNG data
- * @param password_ptr Password to try
- * @param password_len Length of password
- * @param out_info Pointer to ZsssTicketInfo struct to fill
- * @return ZSSS_OK on success, error code otherwise
- *
- * Example:
- *   ZsssTicketInfo info;
- *   int32_t err = zsss_ticket_info(png, png_len, "MyPass", 6, &info);
- *   if (err == ZSSS_OK) {
- *       printf("Event: %.*s\n", (int)info.event_id_len, info.event_id);
- *       printf("Seat: %.*s\n", (int)info.seat_len, info.seat);
- *       zsss_ticket_info_free(&info);
- *   }
+ * @param out_info Filled on ZSSS_OK, otherwise empty. Free it in every case
+ * @return ZSSS_OK, ZSSS_ERR_TICKET_NOT_FOUND, or an error with the image
  */
-int32_t zsss_ticket_info(
+int32_t zsss_ticket_read(
     const uint8_t* png_ptr,
     size_t png_len,
     const uint8_t* password_ptr,
@@ -467,25 +476,15 @@ int32_t zsss_ticket_info(
     ZsssTicketInfo* out_info
 );
 
-/**
- * Free memory allocated in a ZsssTicketInfo struct.
- *
- * @param info Pointer to ZsssTicketInfo to free
- */
+/** Free a ticket's strings and empty it. NULL does nothing. */
 void zsss_ticket_info_free(ZsssTicketInfo* info);
 
 /**
- * Get image ticket capacity.
+ * How much an image holds.
  *
- * @param png_ptr Pointer to PNG image data
- * @param png_len Length of PNG data
- * @param bytes_per_ticket Output: max bytes per ticket layer (may be NULL)
- * @return Number of ticket layers (max 256)
- *
- * Example:
- *   size_t bytes_per_ticket;
- *   int32_t layers = zsss_ticket_capacity(png, png_len, &bytes_per_ticket);
- *   printf("Can hold %d tickets, %zu bytes each\n", layers, bytes_per_ticket);
+ * @param bytes_per_ticket Receives the bytes of ticket text a layer holds (may be NULL).
+ *                         A ticket takes about 250 bytes and its event, seat and tier
+ * @return The number of layers, 256, or 0 for an unreadable image
  */
 int32_t zsss_ticket_capacity(
     const uint8_t* png_ptr,

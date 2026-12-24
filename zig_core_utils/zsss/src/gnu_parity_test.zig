@@ -290,43 +290,27 @@ test "PNG: absurd IHDR dimensions rejected before allocation (overflow fix)" {
 // 4. Ticket text format — literal bytes in, expected fields out
 // ---------------------------------------------------------------------------
 
-test "Ticket: fromBytes parses the documented ZSSS_TICKET_V1 key=value format" {
-    const allocator = testing.allocator;
-
-    // Literal external wire bytes (the documented format), not produced by the
-    // library — a fixed transcript with known field values.
+test "Ticket: the documented ZSSS_TICKET_V2 text is read, and signed as another implementation signs it" {
+    // The text and signature come from Python's `cryptography` (OpenSSL), with the seed
+    // of 32 bytes 0x2a.
     const wire =
-        "ZSSS_TICKET_V1\n" ++
+        "ZSSS_TICKET_V2\n" ++
         "event_id=summer-fest-2026\n" ++
         "ticket_id=deadbeefcafef00ddeadbeefcafef00d\n" ++
         "issued_at=1700000000\n" ++
         "seat=A12\n" ++
         "tier=VIP\n" ++
         "expires_at=1800000000\n" ++
-        "signature=" ++ repeat("ab", 64) ++ "\n";
+        "signature=3cdc65eefbddf10bcd951519f0be7f3e1f5f9954644641cb8a458a742d711ca4516e042e69a7cd3bed4041f33f843db50162cae23a0f972eef5c48c2bf15d60a\n";
+    var public: ticket.PublicKey = undefined;
+    _ = try std.fmt.hexToBytes(&public, "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61");
+    const parsed = try ticket.parse(wire);
+    try testing.expect(parsed.signedBy(public));
+    try testing.expectEqualStrings("summer-fest-2026", parsed.ticket.event_id);
+    try testing.expectEqualStrings("VIP", parsed.ticket.tier.?);
+    try testing.expectEqual(1800000000, parsed.ticket.expires_at.?);
 
-    var td = try ticket.TicketData.fromBytes(allocator, wire);
-    defer td.deinit(allocator);
-
-    try testing.expectEqualStrings("summer-fest-2026", td.event_id);
-    try testing.expectEqualStrings("deadbeefcafef00ddeadbeefcafef00d", td.ticket_id);
-    try testing.expectEqual(@as(i64, 1700000000), td.issued_at);
-    try testing.expectEqualStrings("A12", td.seat.?);
-    try testing.expectEqualStrings("VIP", td.tier.?);
-    try testing.expectEqual(@as(i64, 1800000000), td.expires_at.?);
-}
-
-test "Ticket: control-character field is rejected on serialization (injection guard)" {
-    const allocator = testing.allocator;
-
-    // An event_id carrying a newline would, pre-fix, inject a second
-    // key=value line (e.g. override expires_at or signature) on the next parse.
-    const td = ticket.TicketData{
-        .event_id = "evil\nexpires_at=0\nsignature=" ++ repeat("00", 64),
-        .ticket_id = "id",
-        .issued_at = 1,
-        .signature = repeat("ab", 64),
-    };
-
-    try testing.expectError(error.InvalidTicketField, td.toBytes(allocator));
+    const text = try parsed.ticket.sign(testing.allocator, @splat(0x2a));
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings(wire, text);
 }

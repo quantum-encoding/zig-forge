@@ -20,8 +20,9 @@ NC='\033[0m' # No Color
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 ZSSS="$PROJECT_DIR/zig-out/bin/zsss"
-TEST_IMAGES_DIR="/home/founder/Pictures/ai_generated_images/vertex-batch-crg-direct-blog-images"
 TEMP_DIR="/tmp/zsss_tests_$$"
+# A folder of sample PNGs; setup() makes three when it is not given.
+TEST_IMAGES_DIR="${TEST_IMAGES_DIR:-}"
 
 # Test counters
 TESTS_RUN=0
@@ -29,15 +30,17 @@ TESTS_PASSED=0
 TESTS_FAILED=0
 TESTS_SKIPPED=0
 
-# The steganography and ticket suites need a directory of sample PNGs, which is
-# only present on the Linux box. Set when it is missing so those sections are
-# skipped rather than aborting the whole run.
+# Set when there are no sample PNGs and no python3 to make them: the steganography and
+# ticket suites are skipped then.
 SKIP_IMAGE_TESTS=false
 
 # python-shamir-mnemonic, the SLIP-0039 reference implementation, drives the
 # cross-implementation round-trip. Set when it is not importable.
 SKIP_INTEROP_TESTS=false
 PYTHON_BIN="${PYTHON_BIN:-python3}"
+
+# What `ticket create` signs with
+SIGNING="--key $TEMP_DIR/organizer.key --password-file $TEMP_DIR/key_password"
 
 # Options
 VERBOSE=false
@@ -115,7 +118,8 @@ setup() {
     . "$PROJECT_DIR/../../scripts/zig-toolchain.sh"
     forge_zig_require
     cd "$PROJECT_DIR"
-    if ! "$ZIG" build 2>/dev/null; then
+    # Debug makes Argon2id, once per password, more than ten times slower.
+    if ! "$ZIG" build -Doptimize=ReleaseSafe 2>/dev/null; then
         echo -e "${RED}Build failed!${NC}"
         exit 1
     fi
@@ -123,6 +127,28 @@ setup() {
     # Verify binary exists
     if [ ! -x "$ZSSS" ]; then
         echo -e "${RED}zsss binary not found at $ZSSS${NC}"
+        exit 1
+    fi
+
+    if [ -z "$TEST_IMAGES_DIR" ]; then
+        TEST_IMAGES_DIR="$TEMP_DIR/images"
+        mkdir -p "$TEST_IMAGES_DIR"
+        "$PYTHON_BIN" - "$TEST_IMAGES_DIR" <<'PY' || true
+import random, struct, sys, zlib
+chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+for n, colour, samples in (900, 2, 3), (1024, 6, 4), (1300, 2, 3):
+    noise = random.Random(n)
+    rows = b"".join(b"\0" + noise.randbytes(n * samples) for _ in range(n))
+    with open(f"{sys.argv[1]}/{n}.png", "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, colour, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(rows, 1)) + chunk(b"IEND", b""))
+PY
+    fi
+
+    # The organizer's key the ticket tests sign with
+    echo "key password" > "$TEMP_DIR/key_password"
+    if ! $ZSSS ticket keygen -o "$TEMP_DIR/organizer" --password-file "$TEMP_DIR/key_password" 2>/dev/null; then
+        echo -e "${RED}ticket keygen failed${NC}"
         exit 1
     fi
 
@@ -617,22 +643,19 @@ test_stego_multi_layer() {
     local pass3="pass_layer_255"
     local image="$TEMP_DIR/stego_multi.png"
 
-    # Start with original image
-    cp "$TEST_IMAGE_1" "$image"
-
     # Create secret files
     echo -n "$secret1" > "$TEMP_DIR/layer0.txt"
     echo -n "$secret2" > "$TEMP_DIR/layer1.txt"
     echo -n "$secret3" > "$TEMP_DIR/layer255.txt"
 
     # Embed in layer 0
-    $ZSSS stego embed --image "$image" -i "$TEMP_DIR/layer0.txt" -o "$image" -p "$pass1" -l 0 2>/dev/null
+    $ZSSS stego embed --image "$TEST_IMAGE_1" -i "$TEMP_DIR/layer0.txt" -o "$image.0" -p "$pass1" -l 0 2>/dev/null
 
     # Embed in layer 1
-    $ZSSS stego embed --image "$image" -i "$TEMP_DIR/layer1.txt" -o "$image" -p "$pass2" -l 1 2>/dev/null
+    $ZSSS stego embed --image "$image.0" -i "$TEMP_DIR/layer1.txt" -o "$image.1" -p "$pass2" -l 1 --add 2>/dev/null
 
     # Embed in layer 255
-    $ZSSS stego embed --image "$image" -i "$TEMP_DIR/layer255.txt" -o "$image" -p "$pass3" -l 255 2>/dev/null
+    $ZSSS stego embed --image "$image.1" -i "$TEMP_DIR/layer255.txt" -o "$image" -p "$pass3" -l 255 --add 2>/dev/null
 
     # Extract each layer
     $ZSSS stego extract --image "$image" -o "$TEMP_DIR/ext0.txt" -p "$pass1" -l 0 2>/dev/null || true
@@ -653,6 +676,33 @@ test_stego_multi_layer() {
     fi
 }
 
+# tests/stego_v2.py reads and writes version 2 from the written format alone.
+test_stego_independent() {
+    ((TESTS_RUN++))
+    local test_name="Stego: an independent implementation reads and writes the same format"
+    if ! "$PYTHON_BIN" -c "from cryptography.hazmat.primitives.kdf.argon2 import Argon2id" 2>/dev/null; then
+        ((TESTS_RUN--))
+        skip "$test_name" "$PYTHON_BIN has no 'cryptography' 45 or later"
+        return
+    fi
+    local other="$SCRIPT_DIR/stego_v2.py" t="$TEMP_DIR/ind" layer
+    echo -n "across implementations" > "$t.txt"
+    for layer in "" 200; do
+        $ZSSS stego embed --image "$TEST_IMAGE_1" -i "$t.txt" -p "pä ss" ${layer:+-l $layer} -o "$t$layer.png" 2>/dev/null
+        if [ "$("$PYTHON_BIN" "$other" read "$t$layer.png" "pä ss" $layer 2>&1)" != "across implementations" ]; then
+            fail "$test_name" "zsss's picture is not read (layer: ${layer:-none})"
+            return
+        fi
+        "$PYTHON_BIN" "$other" write "$TEST_IMAGE_1" "$t$layer-b.png" "pä ss" "back again" $layer
+        $ZSSS stego extract --image "$t$layer-b.png" -p "pä ss" ${layer:+-l $layer} -o "$t$layer-b.txt" 2>/dev/null
+        if [ "$(cat "$t$layer-b.txt" 2>/dev/null)" != "back again" ]; then
+            fail "$test_name" "zsss does not read the other's picture (layer: ${layer:-none})"
+            return
+        fi
+    done
+    pass "$test_name"
+}
+
 # =============================================================================
 # Event Ticket Tests
 # =============================================================================
@@ -663,9 +713,7 @@ test_ticket_capacity() {
 
     local output=$($ZSSS ticket capacity --image "$TEST_IMAGE_1" 2>&1)
 
-    if echo "$output" | grep -q "Practical capacity: 256 tickets"; then
-        pass "$test_name"
-    elif echo "$output" | grep -q "Bytes/layer"; then
+    if echo "$output" | grep -q "256 tickets of up to [0-9]* bytes each"; then
         pass "$test_name"
     else
         fail "$test_name" "Capacity output not found"
@@ -679,7 +727,7 @@ test_ticket_create_single() {
 
     local output_base="$TEMP_DIR/single_ticket"
 
-    if ! $ZSSS ticket create \
+    if ! $ZSSS ticket create $SIGNING \
         --image "$TEST_IMAGE_1" \
         --event "TEST-EVENT-001" \
         -c 1 \
@@ -709,7 +757,7 @@ test_ticket_create_batch() {
 
     local output_base="$TEMP_DIR/batch_tickets"
 
-    if ! $ZSSS ticket create \
+    if ! $ZSSS ticket create $SIGNING \
         --image "$TEST_IMAGE_2" \
         --event "CONCERT-2026" \
         -c 10 \
@@ -740,7 +788,7 @@ test_ticket_verify_valid() {
     local output_base="$TEMP_DIR/verify_test"
 
     # Create a ticket
-    $ZSSS ticket create \
+    $ZSSS ticket create $SIGNING \
         --image "$TEST_IMAGE_1" \
         --event "VERIFY-TEST" \
         -c 1 \
@@ -748,15 +796,15 @@ test_ticket_verify_valid() {
         --seat-prefix "B-" \
         -o "$output_base" 2>&1 | grep -v "libwarden"
 
-    # Get the password (format: "Ticket   1: Layer   0 | Password: XXXXXXXX | Seat: B-1")
+    # Get the password (format: "Ticket   1 | ID: ... | Password: ... | Seat: B-1")
     local password=$(cat "${output_base}_passwords.txt" 2>/dev/null | head -1 | sed 's/.*Password: \([^ ]*\).*/\1/')
 
     log_verbose "Testing with password: $password"
 
     # Verify ticket
-    local output=$($ZSSS ticket verify --image "${output_base}.png" -p "$password" 2>&1)
+    local output=$($ZSSS ticket verify --organizer "$TEMP_DIR/organizer.pub" --image "${output_base}.png" -p "$password" 2>&1)
 
-    if echo "$output" | grep -q "VALID TICKET"; then
+    if echo "$output" | grep -q "^VALID TICKET"; then
         if echo "$output" | grep -q "Event: VERIFY-TEST" && \
            echo "$output" | grep -q "Tier: Premium" && \
            echo "$output" | grep -q "Seat: B-1"; then
@@ -779,14 +827,14 @@ test_ticket_verify_invalid() {
     local output_base="$TEMP_DIR/invalid_test"
 
     # Create a ticket
-    $ZSSS ticket create \
+    $ZSSS ticket create $SIGNING \
         --image "$TEST_IMAGE_1" \
         --event "INVALID-TEST" \
         -c 1 \
         -o "$output_base" 2>/dev/null
 
     # Try with wrong password
-    if $ZSSS ticket verify --image "${output_base}.png" -p "WRONG_PASSWORD" 2>/dev/null; then
+    if $ZSSS ticket verify --organizer "$TEMP_DIR/organizer.pub" --image "${output_base}.png" -p "WRONG_PASSWORD" 2>/dev/null; then
         fail "$test_name" "Should have rejected invalid password"
     else
         pass "$test_name"
@@ -800,7 +848,7 @@ test_ticket_info() {
     local output_base="$TEMP_DIR/info_test"
 
     # Create a ticket
-    $ZSSS ticket create \
+    $ZSSS ticket create $SIGNING \
         --image "$TEST_IMAGE_1" \
         --event "INFO-TEST-2026" \
         -c 1 \
@@ -814,9 +862,9 @@ test_ticket_info() {
     # Get ticket info
     local output=$($ZSSS ticket info --image "${output_base}.png" -p "$password" 2>&1)
 
-    if echo "$output" | grep -q "Event ID:" && \
+    if echo "$output" | grep -q "Event: INFO-TEST-2026" && \
        echo "$output" | grep -q "Ticket ID:" && \
-       echo "$output" | grep -q "Signature:"; then
+       echo "$output" | grep -q "NOT CHECKED"; then
         pass "$test_name"
     else
         fail "$test_name" "Info output incomplete"
@@ -832,7 +880,7 @@ test_ticket_multi_layer_independence() {
     local output_base="$TEMP_DIR/multi_layer"
 
     # Create 5 tickets
-    $ZSSS ticket create \
+    $ZSSS ticket create $SIGNING \
         --image "$TEST_IMAGE_3" \
         --event "MULTI-LAYER-TEST" \
         -c 5 \
@@ -847,9 +895,9 @@ test_ticket_multi_layer_independence() {
         ((line_num++)) || true
         local password=$(echo "$line" | sed 's/.*Password: \([^ ]*\).*/\1/')
 
-        local output=$($ZSSS ticket verify --image "${output_base}.png" -p "$password" 2>&1)
+        local output=$($ZSSS ticket verify --organizer "$TEMP_DIR/organizer.pub" --image "${output_base}.png" -p "$password" 2>&1)
 
-        if ! echo "$output" | grep -q "VALID TICKET"; then
+        if ! echo "$output" | grep -q "^VALID TICKET"; then
             all_valid=false
             log_verbose "Failed for line $line_num with password $password"
             log_verbose "Output: $output"
@@ -870,7 +918,7 @@ test_ticket_large_batch() {
     local output_base="$TEMP_DIR/large_batch"
 
     # Create 50 tickets
-    $ZSSS ticket create \
+    $ZSSS ticket create $SIGNING \
         --image "$TEST_IMAGE_2" \
         --event "LARGE-BATCH-2026" \
         -c 50 \
@@ -890,13 +938,13 @@ test_ticket_large_batch() {
         local pass25=$(sed -n '25p' "${output_base}_passwords.txt" | sed 's/.*Password: \([^ ]*\).*/\1/')
         local pass50=$(sed -n '50p' "${output_base}_passwords.txt" | sed 's/.*Password: \([^ ]*\).*/\1/')
 
-        local v1=$($ZSSS ticket verify --image "${output_base}.png" -p "$pass1" 2>&1)
-        local v25=$($ZSSS ticket verify --image "${output_base}.png" -p "$pass25" 2>&1)
-        local v50=$($ZSSS ticket verify --image "${output_base}.png" -p "$pass50" 2>&1)
+        local v1=$($ZSSS ticket verify --organizer "$TEMP_DIR/organizer.pub" --image "${output_base}.png" -p "$pass1" 2>&1)
+        local v25=$($ZSSS ticket verify --organizer "$TEMP_DIR/organizer.pub" --image "${output_base}.png" -p "$pass25" 2>&1)
+        local v50=$($ZSSS ticket verify --organizer "$TEMP_DIR/organizer.pub" --image "${output_base}.png" -p "$pass50" 2>&1)
 
-        if echo "$v1" | grep -q "VALID" && \
-           echo "$v25" | grep -q "VALID" && \
-           echo "$v50" | grep -q "VALID"; then
+        if echo "$v1" | grep -q "^VALID TICKET" && \
+           echo "$v25" | grep -q "^VALID TICKET" && \
+           echo "$v50" | grep -q "^VALID TICKET"; then
             pass "$test_name"
         else
             fail "$test_name" "Some spot checks failed"
@@ -1030,23 +1078,22 @@ test_perf_ticket_creation_time() {
     ((TESTS_RUN++))
     local test_name="Perf: Ticket creation time (100 tickets)"
 
-    local start=$(date +%s%3N)
+    local start=$SECONDS
 
-    $ZSSS ticket create \
+    $ZSSS ticket create $SIGNING \
         --image "$TEST_IMAGE_2" \
         --event "PERF-TEST" \
         -c 100 \
         -o "$TEMP_DIR/perf_tickets" 2>/dev/null
 
-    local end=$(date +%s%3N)
-    local duration=$((end - start))
+    local duration=$((SECONDS - start))
 
-    log_verbose "100 tickets created in ${duration}ms"
-
-    if [ "$duration" -lt 30000 ]; then  # Should complete in under 30 seconds
-        pass "$test_name (${duration}ms)"
+    if [ ! -f "$TEMP_DIR/perf_tickets.png" ]; then
+        fail "$test_name" "Create failed"
+    elif [ "$duration" -lt 60 ]; then
+        pass "$test_name (${duration}s)"
     else
-        fail "$test_name" "Took too long: ${duration}ms"
+        fail "$test_name" "Took too long: ${duration}s"
     fi
 }
 
@@ -1092,6 +1139,7 @@ run_all_tests() {
         test_stego_with_password
         test_stego_wrong_password
         test_stego_multi_layer
+        test_stego_independent
     fi
     echo ""
 

@@ -1,572 +1,496 @@
-//! Event Ticket System using Multi-Layer Steganography
+//! Event tickets: signed by the organizer, each hidden in a layer of one picture under
+//! its own password.
 //!
-//! Enables embedding up to 256 unique tickets in a single image.
-//! Each ticket has its own password - the image can be shared publicly
-//! but only password holders can access their specific ticket.
+//! A ticket is text, one field a line, in this order and nothing else:
 //!
-//! Use Cases:
-//! - Event tickets (concerts, conferences, sports)
-//! - Digital invitations
-//! - Access passes
-//! - Limited edition collectibles
+//!   ZSSS_TICKET_V2
+//!   event_id=...
+//!   ticket_id=...          32 random hex digits
+//!   issued_at=...          Unix time, decimal
+//!   seat=...               optional
+//!   tier=...               optional
+//!   expires_at=...         optional; the ticket is valid before this Unix time
+//!   signature=...          Ed25519 (RFC 8032), 128 hex digits, of every byte before this line
+//!
+//! The signature says who issued a ticket and that no field was changed. Whoever checks one
+//! needs the organizer's public key from somewhere they trust; nothing in a picture vouches
+//! for a key. It does not say that a ticket is used once: a password can be passed on, so
+//! the door must keep a list of the ticket IDs it has let in.
 
 const std = @import("std");
 const crypto = std.crypto;
-const Allocator = std.mem.Allocator;
-const builtin = @import("builtin");
-
+const mem = std.mem;
+const Allocator = mem.Allocator;
+const Ed25519 = crypto.sign.Ed25519;
 const stego = @import("stego.zig");
-const win_random = @import("win_random.zig");
 
-/// Cross-platform cryptographic random bytes. SYS_getrandom on Linux
-/// (works for both gnu/musl and Android-Bionic without an API-level
-/// gate); arc4random on Darwin/BSD; BCryptGenRandom on Windows;
-/// /dev/urandom otherwise.
-pub const RandomError = error{RandomFailure};
+/// One for each layer.
+pub const MAX_TICKETS_PER_IMAGE = 256;
 
-fn fillRandomBytes(buf: []u8) RandomError!void {
-    switch (builtin.os.tag) {
-        .macos, .ios, .tvos, .watchos, .freebsd, .netbsd, .openbsd, .dragonfly => {
-            std.c.arc4random_buf(buf.ptr, buf.len);
-        },
-        .linux => {
-            var filled: usize = 0;
-            while (filled < buf.len) {
-                const rc = std.os.linux.getrandom(buf.ptr + filled, buf.len - filled, 0);
-                if (rc == 0) return error.RandomFailure;
-                if (@as(isize, @bitCast(rc)) < 0) return error.RandomFailure;
-                filled += rc;
-            }
-        },
-        .windows => if (!win_random.fill(buf)) return error.RandomFailure,
-        .wasi => if (std.os.wasi.random_get(buf.ptr, buf.len) != .SUCCESS) return error.RandomFailure,
-        else => {
-            const fd = std.c.open("/dev/urandom", .{ .ACCMODE = .RDONLY }, 0);
-            if (fd < 0) return error.RandomFailure;
-            defer _ = std.c.close(fd);
-            var filled: usize = 0;
-            while (filled < buf.len) {
-                const n = std.c.read(fd, buf.ptr + filled, buf.len - filled);
-                if (n <= 0) return error.RandomFailure;
-                filled += @intCast(n);
-            }
-        },
-    }
-}
+pub const Seed = [Ed25519.KeyPair.seed_length]u8;
+pub const PublicKey = [Ed25519.PublicKey.encoded_length]u8;
 
-/// Maximum tickets per image (limited by layer slots 0-255)
-pub const MAX_TICKETS_PER_IMAGE: usize = 256;
+const header = "ZSSS_TICKET_V2";
+const signature_digits = Ed25519.Signature.encoded_length * 2;
 
-/// Ticket data structure - serialized to JSON and embedded in image layers
-pub const TicketData = struct {
-    /// Unique event identifier
+pub const Ticket = struct {
     event_id: []const u8,
-    /// Unique ticket identifier (for one-time use tracking)
     ticket_id: []const u8,
-    /// Hash of attendee identifier (email/phone) for privacy
-    attendee_hash: ?[]const u8 = null,
-    /// Seat assignment (optional)
-    seat: ?[]const u8 = null,
-    /// Ticket tier (e.g., "VIP", "General", "Early Bird")
-    tier: ?[]const u8 = null,
-    /// Unix timestamp when ticket was issued
     issued_at: i64,
-    /// Unix timestamp when ticket expires (optional)
+    seat: ?[]const u8 = null,
+    tier: ?[]const u8 = null,
     expires_at: ?i64 = null,
-    /// Custom metadata as JSON string (optional)
-    metadata: ?[]const u8 = null,
-    /// Ed25519 signature of ticket data by organizer
-    signature: []const u8,
 
-    /// A field value may not contain a control character (in particular the
-    /// '\n' record separator), otherwise it could inject or override other
-    /// key=value lines when the ticket is parsed back. Reject rather than
-    /// silently mangle.
-    fn appendField(buf: *std.ArrayList(u8), allocator: Allocator, key: []const u8, value: []const u8) !void {
-        for (value) |c| {
-            if (c < 0x20) return error.InvalidTicketField;
-        }
-        try buf.appendSlice(allocator, key);
-        try buf.append(allocator, '=');
-        try buf.appendSlice(allocator, value);
-        try buf.append(allocator, '\n');
+    /// The signed text.
+    pub fn sign(self: Ticket, allocator: Allocator, seed: Seed) ![]u8 {
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        const w = &out.writer;
+        try w.writeAll(header ++ "\n");
+        try field(w, "event_id", self.event_id);
+        try field(w, "ticket_id", self.ticket_id);
+        try w.print("issued_at={d}\n", .{self.issued_at});
+        if (self.seat) |seat| try field(w, "seat", seat);
+        if (self.tier) |tier| try field(w, "tier", tier);
+        if (self.expires_at) |time| try w.print("expires_at={d}\n", .{time});
+
+        var pair = try Ed25519.KeyPair.generateDeterministic(seed);
+        defer crypto.secureZero(u8, &pair.secret_key.bytes);
+        const signature = try pair.sign(out.written(), null);
+        try w.print("signature={x}\n", .{&signature.toBytes()});
+        return out.toOwnedSlice();
     }
 
-    /// Serialize ticket to simple text format (key=value lines).
-    /// String fields are validated to contain no control characters so a
-    /// value can never inject a second field on the receiving parse; the
-    /// output is heap-grown so there is no fixed per-field length limit.
-    pub fn toBytes(self: TicketData, allocator: Allocator) ![]u8 {
-        var buf: std.ArrayList(u8) = .empty;
-        errdefer buf.deinit(allocator);
-
-        try buf.appendSlice(allocator, "ZSSS_TICKET_V1\n");
-
-        try appendField(&buf, allocator, "event_id", self.event_id);
-        try appendField(&buf, allocator, "ticket_id", self.ticket_id);
-
-        var num_buf: [24]u8 = undefined;
-        const issued_str = try std.fmt.bufPrint(&num_buf, "{d}", .{self.issued_at});
-        try appendField(&buf, allocator, "issued_at", issued_str);
-
-        if (self.seat) |seat| try appendField(&buf, allocator, "seat", seat);
-        if (self.tier) |tier| try appendField(&buf, allocator, "tier", tier);
-
-        if (self.expires_at) |exp| {
-            const exp_str = try std.fmt.bufPrint(&num_buf, "{d}", .{exp});
-            try appendField(&buf, allocator, "expires_at", exp_str);
-        }
-
-        try appendField(&buf, allocator, "signature", self.signature);
-
-        return buf.toOwnedSlice(allocator);
-    }
-
-    /// Deserialize ticket from bytes
-    pub fn fromBytes(allocator: Allocator, data: []const u8) !TicketData {
-        var event_id: ?[]const u8 = null;
-        var ticket_id: ?[]const u8 = null;
-        var seat: ?[]const u8 = null;
-        var tier: ?[]const u8 = null;
-        var signature: ?[]const u8 = null;
-        var issued_at: i64 = 0;
-        var expires_at: ?i64 = null;
-
-        var lines = std.mem.splitScalar(u8, data, '\n');
-
-        // Check header
-        const header = lines.next() orelse return error.InvalidFormat;
-        if (!std.mem.eql(u8, header, "ZSSS_TICKET_V1")) {
-            return error.InvalidFormat;
-        }
-
-        while (lines.next()) |line| {
-            if (line.len == 0) continue;
-
-            if (std.mem.indexOf(u8, line, "=")) |eq_pos| {
-                const key = line[0..eq_pos];
-                const value = line[eq_pos + 1 ..];
-
-                if (std.mem.eql(u8, key, "event_id")) {
-                    event_id = try allocator.dupe(u8, value);
-                } else if (std.mem.eql(u8, key, "ticket_id")) {
-                    ticket_id = try allocator.dupe(u8, value);
-                } else if (std.mem.eql(u8, key, "seat")) {
-                    seat = try allocator.dupe(u8, value);
-                } else if (std.mem.eql(u8, key, "tier")) {
-                    tier = try allocator.dupe(u8, value);
-                } else if (std.mem.eql(u8, key, "signature")) {
-                    signature = try allocator.dupe(u8, value);
-                } else if (std.mem.eql(u8, key, "issued_at")) {
-                    issued_at = std.fmt.parseInt(i64, value, 10) catch 0;
-                } else if (std.mem.eql(u8, key, "expires_at")) {
-                    expires_at = std.fmt.parseInt(i64, value, 10) catch null;
-                }
-            }
-        }
-
-        if (event_id == null or ticket_id == null or signature == null) {
-            return error.InvalidFormat;
-        }
-
-        return TicketData{
-            .event_id = event_id.?,
-            .ticket_id = ticket_id.?,
-            .seat = seat,
-            .tier = tier,
-            .signature = signature.?,
-            .issued_at = issued_at,
-            .expires_at = expires_at,
-            .attendee_hash = null,
-            .metadata = null,
-        };
-    }
-
-    /// Free allocated strings
-    pub fn deinit(self: *TicketData, allocator: Allocator) void {
-        allocator.free(self.event_id);
-        allocator.free(self.ticket_id);
-        if (self.attendee_hash) |h| allocator.free(h);
-        if (self.seat) |s| allocator.free(s);
-        if (self.tier) |t| allocator.free(t);
-        if (self.metadata) |m| allocator.free(m);
-        allocator.free(self.signature);
+    fn field(w: *std.Io.Writer, name: []const u8, value: []const u8) !void {
+        if (!isFieldText(value)) return error.InvalidTicketField;
+        try w.print("{s}={s}\n", .{ name, value });
     }
 };
 
-/// Ticket with its assigned password and layer
-pub const TicketEntry = struct {
-    ticket: TicketData,
-    password: []const u8,
-    layer: u8,
-};
-
-/// Result of ticket embedding operation
-pub const EmbedResult = struct {
-    /// PNG image data with all tickets embedded
-    image_data: []u8,
-    /// Number of tickets successfully embedded
-    tickets_embedded: usize,
-    /// Capacity remaining (layers still available)
-    layers_remaining: usize,
-};
-
-/// Result of ticket extraction
-pub const ExtractResult = struct {
-    ticket: TicketData,
-    layer: u8,
-    valid_signature: bool,
-};
-
-/// Error types for ticket operations
-pub const TicketError = error{
-    TooManyTickets,
-    InvalidTicketData,
-    SignatureVerificationFailed,
-    TicketExpired,
-    ImageTooSmall,
-    NoTicketFound,
-    InvalidPassword,
-    DuplicateLayer,
-    OutOfMemory,
-};
-
-/// Generate a cryptographically secure ticket ID
-pub fn generateTicketId(allocator: Allocator) ![]u8 {
-    var random_bytes: [16]u8 = undefined;
-    try fillRandomBytes(&random_bytes);
-
-    const hex = try allocator.alloc(u8, 32);
-    const hex_array = std.fmt.bytesToHex(random_bytes, .lower);
-    @memcpy(hex, &hex_array);
-    return hex;
+/// Text with no control characters: a line break would start another field.
+fn isFieldText(value: []const u8) bool {
+    if (value.len == 0) return false;
+    var letters = (std.unicode.Utf8View.init(value) catch return false).iterator();
+    while (letters.nextCodepoint()) |c| if (c < 0x20 or c >= 0x7F and c < 0xA0) return false;
+    return true;
 }
 
-/// Generate a secure random password for a ticket
-pub fn generatePassword(allocator: Allocator, length: usize) ![]u8 {
-    const charset = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
-    const password = try allocator.alloc(u8, length);
+/// A ticket's text taken apart. The fields point into it and mean nothing until
+/// `signedBy` says yes.
+pub const Parsed = struct {
+    ticket: Ticket,
+    message: []const u8,
+    signature: Ed25519.Signature,
 
-    var random_bytes: [256]u8 = undefined;
-    try fillRandomBytes(random_bytes[0..length]);
-
-    for (password, 0..) |*c, i| {
-        c.* = charset[random_bytes[i] % charset.len];
+    pub fn signedBy(self: *const Parsed, organizer: PublicKey) bool {
+        const key = Ed25519.PublicKey.fromBytes(organizer) catch return false;
+        self.signature.verify(self.message, key) catch return false;
+        return true;
     }
+};
 
-    return password;
-}
-
-/// Hash an attendee identifier (email/phone) for privacy
-pub fn hashAttendee(allocator: Allocator, identifier: []const u8) ![]u8 {
-    var hash: [32]u8 = undefined;
-    crypto.hash.sha2.Sha256.hash(identifier, &hash, .{});
-
-    const hex = try allocator.alloc(u8, 64);
-    const hex_array = std.fmt.bytesToHex(hash, .lower);
-    @memcpy(hex, &hex_array);
-    return hex;
-}
-
-/// Create a signature placeholder (in production, use Ed25519 with organizer's key)
-pub fn signTicket(allocator: Allocator, ticket_data: []const u8, _: []const u8) ![]u8 {
-    // In production: use Ed25519 signing with organizer's private key
-    // For now: create HMAC-SHA256 as placeholder
-    var hash: [32]u8 = undefined;
-    crypto.hash.sha2.Sha256.hash(ticket_data, &hash, .{});
-
-    const hex = try allocator.alloc(u8, 64);
-    const hex_array = std.fmt.bytesToHex(hash, .lower);
-    @memcpy(hex, &hex_array);
-    return hex;
-}
-
-/// Batch embed multiple tickets into a single image
-/// Each ticket is assigned to a unique layer (0-255) with its own password
-pub fn embedTickets(
-    allocator: Allocator,
-    png_data: []const u8,
-    tickets: []const TicketEntry,
-) !EmbedResult {
-    if (tickets.len > MAX_TICKETS_PER_IMAGE) {
-        return TicketError.TooManyTickets;
-    }
-
-    // Check for duplicate layers
-    var layer_used: [256]bool = @splat(false);
-    for (tickets) |entry| {
-        if (layer_used[entry.layer]) {
-            return TicketError.DuplicateLayer;
-        }
-        layer_used[entry.layer] = true;
-    }
-
-    // Start with original image
-    var current_image = try allocator.dupe(u8, png_data);
-    errdefer allocator.free(current_image);
-
-    var embedded_count: usize = 0;
-
-    for (tickets) |entry| {
-        // Serialize ticket to JSON
-        const ticket_bytes = try entry.ticket.toBytes(allocator);
-        defer allocator.free(ticket_bytes);
-
-        // Embed into the specified layer
-        const new_image = stego.embedInPngWithLayer(
-            allocator,
-            current_image,
-            ticket_bytes,
-            entry.password,
-            entry.layer,
-        ) catch |err| {
-            // If image is too small for this layer, skip but continue
-            if (err == stego.StegoError.ImageTooSmall) {
-                continue;
-            }
-            return err;
-        };
-
-        allocator.free(current_image);
-        current_image = new_image;
-        embedded_count += 1;
-    }
-
-    return EmbedResult{
-        .image_data = current_image,
-        .tickets_embedded = embedded_count,
-        .layers_remaining = MAX_TICKETS_PER_IMAGE - embedded_count,
+pub fn parse(text: []const u8) error{NotATicket}!Parsed {
+    var lines: Lines = .{ .text = text };
+    if (!mem.eql(u8, try lines.next(), header)) return error.NotATicket;
+    const event_id = try lines.value("event_id") orelse return error.NotATicket;
+    const ticket_id = try lines.value("ticket_id") orelse return error.NotATicket;
+    const issued_at = try lines.time("issued_at") orelse return error.NotATicket;
+    const seat = try lines.value("seat");
+    const tier = try lines.value("tier");
+    const expires_at = try lines.time("expires_at");
+    const message = text[0..lines.at];
+    const digits = try lines.value("signature") orelse return error.NotATicket;
+    if (lines.at != text.len or digits.len != signature_digits) return error.NotATicket;
+    var signature: [Ed25519.Signature.encoded_length]u8 = undefined;
+    _ = std.fmt.hexToBytes(&signature, digits) catch return error.NotATicket;
+    return .{
+        .ticket = .{ .event_id = event_id, .ticket_id = ticket_id, .issued_at = issued_at, .seat = seat, .tier = tier, .expires_at = expires_at },
+        .message = message,
+        .signature = .fromBytes(signature),
     };
 }
 
-/// Extract a ticket from an image using password
-/// Tries all 256 layers to find the matching ticket
-pub fn extractTicket(
-    allocator: Allocator,
-    png_data: []const u8,
-    password: []const u8,
-) !ExtractResult {
-    // Try each layer until we find valid ticket data
-    for (0..256) |layer_idx| {
-        const layer: u8 = @intCast(layer_idx);
+const Lines = struct {
+    text: []const u8,
+    at: usize = 0,
 
-        const extracted = stego.extractFromPngWithLayer(
-            allocator,
-            png_data,
-            password,
-            layer,
-        ) catch |err| {
-            // Invalid magic means wrong layer or no data, try next
-            if (err == stego.StegoError.InvalidMagic) {
-                continue;
-            }
-            // Other errors might be transient, try next layer
+    fn next(self: *Lines) error{NotATicket}![]const u8 {
+        const end = mem.findScalarPos(u8, self.text, self.at, '\n') orelse return error.NotATicket;
+        defer self.at = end + 1;
+        return self.text[self.at..end];
+    }
+
+    /// The value when the next line is this field; otherwise null, and the line stays.
+    fn value(self: *Lines, comptime name: []const u8) error{NotATicket}!?[]const u8 {
+        if (!mem.startsWith(u8, self.text[self.at..], name ++ "=")) return null;
+        const text = (try self.next())[name.len + 1 ..];
+        return if (isFieldText(text)) text else error.NotATicket;
+    }
+
+    /// Only the digits `sign` writes: parseInt alone also takes "+1" and "1_0".
+    fn time(self: *Lines, comptime name: []const u8) error{NotATicket}!?i64 {
+        const digits = try self.value(name) orelse return null;
+        const number = std.fmt.parseInt(i64, digits, 10) catch return error.NotATicket;
+        var buf: [20]u8 = undefined;
+        const again = std.fmt.bufPrint(&buf, "{d}", .{number}) catch unreachable;
+        return if (mem.eql(u8, again, digits)) number else error.NotATicket;
+    }
+};
+
+pub const Verdict = enum {
+    valid,
+    /// Signed by the organizer, but its time is over.
+    expired,
+    /// Signed by the organizer, for another event.
+    other_event,
+    /// Not signed by this organizer, or changed since.
+    not_signed,
+};
+
+/// What to check a ticket against.
+pub const Check = struct {
+    organizer: PublicKey,
+    /// Unix time.
+    now: i64,
+    /// Null takes any event of the organizer.
+    event_id: ?[]const u8,
+
+    pub fn of(self: Check, parsed: *const Parsed) Verdict {
+        if (!parsed.signedBy(self.organizer)) return .not_signed;
+        if (self.event_id) |event| if (!mem.eql(u8, event, parsed.ticket.event_id)) return .other_event;
+        if (parsed.ticket.expires_at) |time| if (self.now >= time) return .expired;
+        return .valid;
+    }
+};
+
+pub const Found = struct {
+    /// The ticket's text, which `parsed` points into.
+    text: []u8,
+    parsed: Parsed,
+    layer: u8,
+    /// Null without a `Check`.
+    verdict: ?Verdict,
+
+    pub fn deinit(self: *Found, allocator: Allocator) void {
+        allocator.free(self.text);
+    }
+};
+
+/// The ticket a password opens, whichever layer it is in; null when there is none. If one
+/// password opens several, the first valid one, or else the first.
+pub fn find(allocator: Allocator, png_data: []const u8, password: []const u8, check: ?Check) !?Found {
+    var image = try stego.decodePng(allocator, png_data);
+    defer image.deinit();
+    if (stego.capacityOf(image.pixels.len, 0) < stego.HEADER_SIZE) return null;
+    var root = try stego.rootOf(allocator, password, image.pixels);
+    defer crypto.secureZero(u8, &root);
+
+    var best: ?Found = null;
+    errdefer if (best) |*found| found.deinit(allocator);
+    for (0..MAX_TICKETS_PER_IMAGE) |i| {
+        const layer: u8 = @intCast(i);
+        const text = stego.find(allocator, image.pixels, &root, layer) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // Another password's layer, no layer, or a damaged one.
+            else => continue,
+        };
+        const parsed = parse(text) catch {
+            allocator.free(text);
             continue;
         };
-        defer allocator.free(extracted);
-
-        // Try to parse as ticket JSON
-        const ticket = TicketData.fromBytes(allocator, extracted) catch {
-            // Not valid ticket JSON, might be other data in this layer
-            continue;
-        };
-
-        // Verify signature if available
-        const valid_sig = verifyTicketSignature(ticket) catch false;
-
-        return ExtractResult{
-            .ticket = ticket,
-            .layer = layer,
-            .valid_signature = valid_sig,
-        };
+        const verdict = if (check) |c| c.of(&parsed) else null;
+        if (best == null or verdict == .valid) {
+            if (best) |*found| found.deinit(allocator);
+            best = .{ .text = text, .parsed = parsed, .layer = layer, .verdict = verdict };
+        } else allocator.free(text);
+        if (verdict == null or verdict == .valid) break;
     }
-
-    return TicketError.NoTicketFound;
+    return best;
 }
 
-/// Extract a ticket from a specific known layer
-pub fn extractTicketFromLayer(
-    allocator: Allocator,
-    png_data: []const u8,
+pub const Issue = struct {
+    ticket: Ticket,
     password: []const u8,
     layer: u8,
-) !ExtractResult {
-    const extracted = try stego.extractFromPngWithLayer(
-        allocator,
-        png_data,
-        password,
-        layer,
-    );
-    defer allocator.free(extracted);
+};
 
-    const ticket = try TicketData.fromBytes(allocator, extracted);
+/// Sign tickets and hide each in its layer. All of them are in the picture that comes back,
+/// and have been read back from it, or there is an error and no picture.
+pub fn issue(allocator: Allocator, png_data: []const u8, seed: Seed, issues: []const Issue) ![]u8 {
+    var taken: std.StaticBitSet(MAX_TICKETS_PER_IMAGE) = .empty;
+    for (issues) |one| {
+        if (taken.isSet(one.layer)) return error.DuplicateLayer;
+        taken.set(one.layer);
+        if (one.password.len == 0) return stego.StegoError.InvalidPassword;
+    }
+    var image = try stego.decodePng(allocator, png_data);
+    defer image.deinit();
+    // encodePng cannot keep an indexed image's palette.
+    if (image.color_type == 3) return stego.StegoError.UnsupportedPng;
 
-    // Verify signature if available
-    const valid_sig = verifyTicketSignature(ticket) catch false;
+    const roots = try allocator.alloc(stego.Root, issues.len);
+    defer {
+        crypto.secureZero(u8, mem.sliceAsBytes(roots));
+        allocator.free(roots);
+    }
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const texts = try arena.allocator().alloc([]const u8, issues.len);
+    for (issues, texts) |one, *text| {
+        text.* = try one.ticket.sign(arena.allocator(), seed);
+        // Before any stretching, which takes a while for many tickets.
+        if (text.len + stego.HEADER_SIZE > stego.capacityOf(image.pixels.len, one.layer)) return stego.StegoError.ImageTooSmall;
+    }
+    for (issues, texts, roots) |one, text, *root| {
+        root.* = try stego.rootOf(allocator, one.password, image.pixels);
+        try stego.hide(allocator, image.pixels, text, root, one.layer);
+    }
+    const png = try stego.encodePng(allocator, &image);
+    errdefer allocator.free(png);
 
-    return ExtractResult{
-        .ticket = ticket,
-        .layer = layer,
-        .valid_signature = valid_sig,
-    };
+    var again = try stego.decodePng(allocator, png);
+    defer again.deinit();
+    for (issues, texts, roots) |one, text, *root| {
+        const back = try stego.find(allocator, again.pixels, root, one.layer);
+        defer allocator.free(back);
+        if (!mem.eql(u8, back, text)) return error.ReadBackFailed;
+    }
+    return png;
 }
 
-/// Verify the ticket signature using Ed25519
-/// This creates a canonical form of the ticket and verifies the signature
-fn verifyTicketSignature(ticket: TicketData) !bool {
-    // Decode hex signature - Ed25519 signatures are 64 bytes
-    if (ticket.signature.len != 128) { // 64 bytes = 128 hex chars
-        return false;
-    }
+/// 32 hex digits from 16 random bytes.
+pub fn generateTicketId() ![32]u8 {
+    var bytes: [16]u8 = undefined;
+    try stego.fillRandomBytes(&bytes);
+    return std.fmt.bytesToHex(bytes, .lower);
+}
 
-    var sig_bytes: [64]u8 = undefined;
-    var i: usize = 0;
-    while (i < 64) : (i += 1) {
-        const hex_str = ticket.signature[i * 2 .. i * 2 + 2];
-        sig_bytes[i] = std.fmt.parseInt(u8, hex_str, 16) catch return false;
-    }
+/// Letters and digits that are not mistaken for each other.
+const password_letters = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
 
-    // For now, we perform a basic validation that signature is non-empty
-    // Full Ed25519 verification would require the organizer's public key
-    // which isn't stored in the ticket. In a real system, you'd:
-    // 1. Store the organizer's public key separately
-    // 2. Create a canonical message form from ticket fields
-    // 3. Use crypto.sign.Ed25519.verify() with the public key
-    // This simplified version just checks that a signature exists and is non-zero
-    var non_zero = false;
-    for (sig_bytes) |b| {
-        if (b != 0) {
-            non_zero = true;
-            break;
+/// Each letter adds 5.8 bits.
+pub fn generatePassword(out: []u8) !void {
+    const limit = 256 / password_letters.len * password_letters.len;
+    var filled: usize = 0;
+    while (filled < out.len) {
+        var bytes: [64]u8 = undefined;
+        defer crypto.secureZero(u8, &bytes);
+        try stego.fillRandomBytes(&bytes);
+        for (bytes) |b| {
+            if (b >= limit or filled == out.len) continue;
+            out[filled] = password_letters[b % password_letters.len];
+            filled += 1;
         }
     }
-
-    return non_zero;
 }
 
-/// Check if a ticket has expired
-/// Note: In production, use proper system time. This placeholder checks
-/// only if expires_at is in the past (relative to issued_at as estimate)
-pub fn isTicketExpired(ticket_data: TicketData) bool {
-    if (ticket_data.expires_at) |expires| {
-        // Simple check: if expires_at is before issued_at, something's wrong
-        // In production, compare against real system time
-        return expires < ticket_data.issued_at;
+pub fn publicKey(seed: Seed) !PublicKey {
+    var pair = try Ed25519.KeyPair.generateDeterministic(seed);
+    defer crypto.secureZero(u8, &pair.secret_key.bytes);
+    return pair.public_key.toBytes();
+}
+
+pub fn generateSeed() !Seed {
+    var seed: Seed = undefined;
+    try stego.fillRandomBytes(&seed);
+    return seed;
+}
+
+/// The organizer's private key as a file, sealed with a password:
+///
+///   ZSSS_ORGANIZER_KEY_V1
+///   public=...    the public key, 64 hex digits
+///   salt=...      16 random bytes, 32 hex digits
+///   nonce=...     12 random bytes, 24 hex digits
+///   sealed=...    AES-256-GCM of the 32-byte seed and the tag, 96 hex digits
+///
+/// The AES key is Argon2id of the password and salt, as for pictures. Everything before the
+/// "sealed" line is associated data.
+pub const KeyFile = struct {
+    const Aes = crypto.aead.aes_gcm.Aes256Gcm;
+    const first_line = "ZSSS_ORGANIZER_KEY_V1\n";
+    const head_len = first_line.len + "public=\n".len + 64 + "salt=\n".len + 32 + "nonce=\n".len + 24;
+    pub const len = head_len + "sealed=\n".len + 96;
+
+    pub fn seal(allocator: Allocator, seed: Seed, password: []const u8) ![len]u8 {
+        var salt: [16]u8 = undefined;
+        var nonce: [Aes.nonce_length]u8 = undefined;
+        try stego.fillRandomBytes(&salt);
+        try stego.fillRandomBytes(&nonce);
+        var key = try stego.stretch(allocator, password, &salt);
+        defer crypto.secureZero(u8, &key);
+        var out: [len]u8 = undefined;
+        _ = std.fmt.bufPrint(&out, first_line ++ "public={x}\nsalt={x}\nnonce={x}\n", .{ &try publicKey(seed), &salt, &nonce }) catch unreachable;
+        var sealed: [seed.len + Aes.tag_length]u8 = undefined;
+        Aes.encrypt(sealed[0..seed.len], sealed[seed.len..], &seed, out[0..head_len], nonce, key);
+        _ = std.fmt.bufPrint(out[head_len..], "sealed={x}\n", .{&sealed}) catch unreachable;
+        return out;
     }
-    return false;
-}
 
-/// Calculate how many tickets can fit in an image
-pub fn calculateCapacity(png_data: []const u8) !CapacityInfo {
-    const dimensions = try stego.getPngDimensions(png_data);
-    const total_pixels = dimensions.width * dimensions.height;
-    const pixels_per_layer = total_pixels / 256;
+    pub fn open(allocator: Allocator, file: []const u8, password: []const u8) !Seed {
+        if (file.len != len) return error.NotAKeyFile;
+        var at: usize = 0;
+        if (!mem.eql(u8, try take(file, &at, first_line.len), first_line)) return error.NotAKeyFile;
+        const public = try hexLine(32, "public=", file, &at);
+        const salt = try hexLine(16, "salt=", file, &at);
+        const nonce = try hexLine(Aes.nonce_length, "nonce=", file, &at);
+        const sealed = try hexLine(32 + Aes.tag_length, "sealed=", file, &at);
+        var key = try stego.stretch(allocator, password, &salt);
+        defer crypto.secureZero(u8, &key);
+        var seed: Seed = undefined;
+        Aes.decrypt(&seed, sealed[0..32], sealed[32..].*, file[0..head_len], nonce, key) catch return error.WrongPassword;
+        if (!mem.eql(u8, &try publicKey(seed), &public)) return error.NotAKeyFile;
+        return seed;
+    }
 
-    // Each pixel stores 1 bit, minus header overhead
-    const header_bits = stego.HEADER_SIZE * 8;
-    const usable_bits_per_layer = if (pixels_per_layer > header_bits)
-        pixels_per_layer - header_bits
-    else
-        0;
-    const bytes_per_layer = usable_bits_per_layer / 8;
+    fn take(file: []const u8, at: *usize, n: usize) error{NotAKeyFile}![]const u8 {
+        if (n > file.len - at.*) return error.NotAKeyFile;
+        defer at.* += n;
+        return file[at.*..][0..n];
+    }
 
-    // Typical ticket JSON is ~150-300 bytes
-    const typical_ticket_size: usize = 250;
-    const practical_capacity = if (bytes_per_layer >= typical_ticket_size)
-        @min(256, total_pixels / (typical_ticket_size * 8 + header_bits))
-    else
-        0;
-
-    return CapacityInfo{
-        .image_width = dimensions.width,
-        .image_height = dimensions.height,
-        .total_pixels = total_pixels,
-        .pixels_per_layer = pixels_per_layer,
-        .bytes_per_layer = bytes_per_layer,
-        .max_layers = 256,
-        .practical_ticket_capacity = practical_capacity,
-    };
-}
-
-pub const CapacityInfo = struct {
-    image_width: usize,
-    image_height: usize,
-    total_pixels: usize,
-    pixels_per_layer: usize,
-    bytes_per_layer: usize,
-    max_layers: usize,
-    practical_ticket_capacity: usize,
+    fn hexLine(comptime n: usize, name: []const u8, file: []const u8, at: *usize) error{NotAKeyFile}![n]u8 {
+        if (!mem.eql(u8, try take(file, at, name.len), name)) return error.NotAKeyFile;
+        var out: [n]u8 = undefined;
+        _ = std.fmt.hexToBytes(&out, try take(file, at, n * 2)) catch return error.NotAKeyFile;
+        if (!mem.eql(u8, try take(file, at, 1), "\n")) return error.NotAKeyFile;
+        return out;
+    }
 };
 
 // =============================================================================
 // Tests
 // =============================================================================
 
-test "generate ticket ID" {
-    const allocator = std.testing.allocator;
+const testing = std.testing;
+const test_seed: Seed = @splat(7);
+const test_ticket: Ticket = .{ .event_id = "EVENT-1", .ticket_id = "00112233445566778899aabbccddeeff", .issued_at = 1000, .seat = "A-1", .tier = "Gäste", .expires_at = 2000 };
 
-    const id1 = try generateTicketId(allocator);
-    defer allocator.free(id1);
+test "a signed ticket reads back, and the verdict follows signer, event and time" {
+    const a = testing.allocator;
+    const text = try test_ticket.sign(a, test_seed);
+    defer a.free(text);
+    const parsed = try parse(text);
+    try testing.expectEqualDeep(test_ticket, parsed.ticket);
 
-    const id2 = try generateTicketId(allocator);
-    defer allocator.free(id2);
-
-    // Should be 32 hex chars
-    try std.testing.expectEqual(@as(usize, 32), id1.len);
-    try std.testing.expectEqual(@as(usize, 32), id2.len);
-
-    // Should be unique
-    try std.testing.expect(!std.mem.eql(u8, id1, id2));
+    const organizer = try publicKey(test_seed);
+    const Case = struct { Check, Verdict };
+    for ([_]Case{
+        .{ .{ .organizer = organizer, .now = 1999, .event_id = "EVENT-1" }, .valid },
+        .{ .{ .organizer = organizer, .now = 1999, .event_id = null }, .valid },
+        .{ .{ .organizer = organizer, .now = 2000, .event_id = "EVENT-1" }, .expired },
+        .{ .{ .organizer = organizer, .now = 1999, .event_id = "EVENT-10" }, .other_event },
+        .{ .{ .organizer = try publicKey(@splat(8)), .now = 1999, .event_id = "EVENT-1" }, .not_signed },
+        .{ .{ .organizer = @splat(0), .now = 1999, .event_id = "EVENT-1" }, .not_signed },
+        // The identity point, under which other libraries have accepted signatures.
+        .{ .{ .organizer = [_]u8{1} ++ @as([31]u8, @splat(0)), .now = 1999, .event_id = "EVENT-1" }, .not_signed },
+    }) |case| try testing.expectEqual(case[1], case[0].of(&parsed));
 }
 
-test "generate password" {
-    const allocator = std.testing.allocator;
+test "no change to a ticket keeps it signed" {
+    const a = testing.allocator;
+    const text = try test_ticket.sign(a, test_seed);
+    defer a.free(text);
+    const organizer = try publicKey(test_seed);
+    for (0..text.len) |i| for (0..8) |bit| {
+        text[i] ^= @as(u8, 1) << @intCast(bit);
+        defer text[i] ^= @as(u8, 1) << @intCast(bit);
+        const parsed = parse(text) catch continue;
+        // Upper and lower case hex digits are the same signature.
+        if (i >= text.len - 1 - signature_digits and bit == 5 and std.ascii.isAlphabetic(text[i])) continue;
+        try testing.expect(!parsed.signedBy(organizer));
+    };
+}
 
-    const pwd = try generatePassword(allocator, 8);
-    defer allocator.free(pwd);
+test "text that is not exactly a ticket is refused" {
+    const zeros: [signature_digits]u8 = @splat('0');
+    const sig = "signature=" ++ zeros ++ "\n";
+    const good = "ZSSS_TICKET_V2\nevent_id=E\nticket_id=T\nissued_at=1\n";
+    _ = try parse(good ++ sig);
+    for ([_][]const u8{
+        "",
+        good,
+        good ++ sig ++ "\n",
+        good ++ sig ++ "seat=1\n",
+        good ++ "signature=00\n",
+        good ++ "extra=1\n" ++ sig,
+        good ++ "tier=1\nseat=1\n" ++ sig,
+        good ++ "seat=1\nseat=2\n" ++ sig,
+        good ++ "seat=\n" ++ sig,
+        good ++ "seat=\xff\n" ++ sig,
+        good ++ "expires_at=never\n" ++ sig,
+        good ++ "expires_at=1_0\n" ++ sig,
+        good ++ "expires_at=+1\n" ++ sig,
+        good ++ "expires_at=01\n" ++ sig,
+        good ++ "expires_at=99999999999999999999\n" ++ sig,
+        "ZSSS_TICKET_V2\nticket_id=T\nissued_at=1\n" ++ sig,
+        "ZSSS_TICKET_V1\nevent_id=E\nticket_id=T\nissued_at=1\nsignature=x\n",
+    }) |text| try testing.expectError(error.NotATicket, parse(text));
+}
 
-    try std.testing.expectEqual(@as(usize, 8), pwd.len);
-
-    // Should only contain allowed characters
-    const charset = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
-    for (pwd) |c| {
-        try std.testing.expect(std.mem.indexOfScalar(u8, charset, c) != null);
+test "a field cannot carry another field" {
+    for ([_][]const u8{ "A\nexpires_at=9", "A\r", "", "\xff", "A\x7f", "A\u{9b}2J" }) |bad| {
+        var ticket = test_ticket;
+        ticket.seat = bad;
+        try testing.expectError(error.InvalidTicketField, ticket.sign(testing.allocator, test_seed));
     }
 }
 
-test "hash attendee" {
-    const allocator = std.testing.allocator;
-
-    const hash = try hashAttendee(allocator, "test@example.com");
-    defer allocator.free(hash);
-
-    // SHA256 produces 64 hex chars
-    try std.testing.expectEqual(@as(usize, 64), hash.len);
+fn testPicture(allocator: Allocator, size: u32) ![]u8 {
+    const pixels = try allocator.alloc(u8, size * size * 3);
+    defer allocator.free(pixels);
+    for (pixels, 0..) |*p, i| p.* = @truncate(i *% 7);
+    var image: stego.PngImage = .{ .width = size, .height = size, .bit_depth = 8, .color_type = 2, .pixels = pixels, .allocator = allocator };
+    return stego.encodePng(allocator, &image);
 }
 
-test "ticket JSON roundtrip" {
-    const allocator = std.testing.allocator;
+test "tickets in one picture are found by their own password only" {
+    const a = testing.allocator;
+    const png = try testPicture(a, 1024);
+    defer a.free(png);
+    var second = test_ticket;
+    second.ticket_id = "second";
+    const out = try issue(a, png, test_seed, &.{ .{ .ticket = test_ticket, .password = "one", .layer = 0 }, .{ .ticket = second, .password = "two", .layer = 255 } });
+    defer a.free(out);
+    const check: Check = .{ .organizer = try publicKey(test_seed), .now = 0, .event_id = "EVENT-1" };
+    var found = (try find(a, out, "two", check)).?;
+    defer found.deinit(a);
+    try testing.expectEqual(255, found.layer);
+    try testing.expectEqual(.valid, found.verdict);
+    try testing.expectEqualStrings("second", found.parsed.ticket.ticket_id);
+    try testing.expectEqual(null, try find(a, out, "three", check));
 
-    const ticket = TicketData{
-        .event_id = "EVT-2026-001",
-        .ticket_id = "TKT-00042",
-        .attendee_hash = "abc123",
-        .seat = "A-15",
-        .tier = "VIP",
-        .issued_at = 1704672000,
-        .expires_at = 1704758400,
-        .metadata = null,
-        .signature = "sig123",
-    };
+    // Someone who knows a password but not the key cannot put a ticket of their own there.
+    const forged = try issue(a, out, @splat(8), &.{.{ .ticket = test_ticket, .password = "mine", .layer = 9 }});
+    defer a.free(forged);
+    var bad = (try find(a, forged, "mine", check)).?;
+    defer bad.deinit(a);
+    try testing.expectEqual(.not_signed, bad.verdict);
+}
 
-    const json_data = try ticket.toBytes(allocator);
-    defer allocator.free(json_data);
+test "tickets that do not all fit are refused, and so is a layer given twice" {
+    const a = testing.allocator;
+    const png = try testPicture(a, 300);
+    defer a.free(png);
+    try testing.expectError(error.ImageTooSmall, issue(a, png, test_seed, &.{.{ .ticket = test_ticket, .password = "p", .layer = 0 }}));
+    try testing.expectError(error.DuplicateLayer, issue(a, png, test_seed, &.{ .{ .ticket = test_ticket, .password = "p", .layer = 1 }, .{ .ticket = test_ticket, .password = "q", .layer = 1 } }));
+}
 
-    var parsed = try TicketData.fromBytes(allocator, json_data);
-    defer parsed.deinit(allocator);
+test "the organizer's key file opens with its password and nothing else" {
+    const a = testing.allocator;
+    var file = try KeyFile.seal(a, test_seed, "organizer password");
+    try testing.expectEqual(test_seed, try KeyFile.open(a, &file, "organizer password"));
+    try testing.expectError(error.WrongPassword, KeyFile.open(a, &file, "Organizer password"));
+    try testing.expectError(error.NotAKeyFile, KeyFile.open(a, file[1..], "organizer password"));
+    // The public line is bound to the sealed key.
+    const digit = &file[KeyFile.first_line.len + "public=".len];
+    digit.* = if (digit.* == '0') '1' else '0';
+    try testing.expectError(error.WrongPassword, KeyFile.open(a, &file, "organizer password"));
+}
 
-    try std.testing.expectEqualStrings(ticket.event_id, parsed.event_id);
-    try std.testing.expectEqualStrings(ticket.ticket_id, parsed.ticket_id);
-    try std.testing.expectEqualStrings(ticket.seat.?, parsed.seat.?);
-    try std.testing.expectEqual(ticket.issued_at, parsed.issued_at);
+test "generated passwords and ticket IDs" {
+    var password: [200]u8 = undefined;
+    try generatePassword(&password);
+    for (password) |c| try testing.expect(mem.findScalar(u8, password_letters, c) != null);
+    try testing.expect(!mem.eql(u8, &try generateTicketId(), &try generateTicketId()));
 }

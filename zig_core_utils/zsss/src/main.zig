@@ -521,7 +521,12 @@ const Config = struct {
     ticket_count: u16 = 1, // Number of tickets to create
     ticket_tier: ?[]const u8 = null,
     seat_prefix: ?[]const u8 = null, // e.g., "A-" for seats A-1, A-2, etc.
-    password_length: u8 = 8, // Length of generated passwords
+    password_length: u8 = 16, // Length of generated passwords
+    /// The organizer's key pair, as `ticket keygen` writes it: signing key and public key.
+    key_file: ?[]const u8 = null,
+    organizer_file: ?[]const u8 = null,
+    /// Unix time.
+    expires_at: ?i64 = null,
 
     const Command = enum {
         split,
@@ -529,6 +534,7 @@ const Config = struct {
         verify,
         stego_embed,
         stego_extract,
+        ticket_keygen,
         ticket_create,
         ticket_verify,
         ticket_info,
@@ -540,6 +546,7 @@ const Config = struct {
             return switch (command) {
                 .stego_embed => "stego embed",
                 .stego_extract => "stego extract",
+                .ticket_keygen => "ticket keygen",
                 .ticket_create => "ticket create",
                 .ticket_verify => "ticket verify",
                 .ticket_info => "ticket info",
@@ -556,8 +563,10 @@ const Config = struct {
                 .verify => &.{ .share, .verbose },
                 .stego_embed => &.{ .image, .input, .output, .layer, .add, .password, .password_file, .ask_password, .verbose },
                 .stego_extract => &.{ .image, .output, .layer, .password, .password_file, .ask_password, .verbose },
-                .ticket_create => &.{ .image, .event, .count, .tier, .seat_prefix, .pwd_length, .output, .verbose },
-                .ticket_verify, .ticket_info => &.{ .image, .password, .password_file, .ask_password, .verbose },
+                .ticket_keygen => &.{ .output, .password, .password_file, .ask_password, .verbose },
+                .ticket_create => &.{ .image, .event, .key, .count, .tier, .seat_prefix, .expires, .pwd_length, .output, .password, .password_file, .ask_password, .verbose },
+                .ticket_verify => &.{ .image, .organizer, .event, .password, .password_file, .ask_password, .verbose },
+                .ticket_info => &.{ .image, .password, .password_file, .ask_password, .verbose },
                 .ticket_capacity => &.{ .image, .verbose },
                 .help, .version => &.{},
             });
@@ -583,6 +592,8 @@ const Config = struct {
         self.passphrase_from.deinit(self.allocator);
         if (self.groups_spec) |g| self.allocator.free(g);
         if (self.event_id) |e| self.allocator.free(e);
+        if (self.key_file) |k| self.allocator.free(k);
+        if (self.organizer_file) |o| self.allocator.free(o);
         if (self.ticket_tier) |t| self.allocator.free(t);
         if (self.seat_prefix) |s| self.allocator.free(s);
         for (self.share_files.items) |s| self.allocator.free(s);
@@ -607,6 +618,9 @@ const Option = enum {
     tier,
     seat_prefix,
     pwd_length,
+    key,
+    organizer,
+    expires,
     hex,
     slip39,
     format,
@@ -639,7 +653,8 @@ const option_names = [_]struct { []const u8, Option }{
     .{ "--ask-passphrase", .ask_passphrase },   .{ "--groups", .groups },
     .{ "--group-threshold", .group_threshold }, .{ "--iteration-exponent", .iteration_exponent },
     .{ "--no-extendable", .no_extendable },     .{ "-v", .verbose },
-    .{ "--verbose", .verbose },
+    .{ "--verbose", .verbose },                 .{ "--key", .key },
+    .{ "--organizer", .organizer },             .{ "--expires", .expires },
 };
 
 /// Where to get a password that is not on the command line.
@@ -744,7 +759,7 @@ fn parseCommand(args: []const []const u8, i: *usize) error{Usage}!Config.Command
     const commands: []const struct { []const u8, Config.Command } = if (stego_word)
         &.{ .{ "embed", .stego_embed }, .{ "extract", .stego_extract } }
     else
-        &.{ .{ "create", .ticket_create }, .{ "verify", .ticket_verify }, .{ "info", .ticket_info }, .{ "capacity", .ticket_capacity } };
+        &.{ .{ "keygen", .ticket_keygen }, .{ "create", .ticket_create }, .{ "verify", .ticket_verify }, .{ "info", .ticket_info }, .{ "capacity", .ticket_capacity } };
     for (commands) |entry| if (mem.eql(u8, entry[0], second)) return entry[1];
     return usage("unknown command '{s} {s}' (see zsss --help)", .{ word, second });
 }
@@ -768,6 +783,9 @@ fn takeValue(config: *Config, option: Option, arg: []const u8, value: []const u8
         .layer => config.layer_slot = try number(u8, arg, value),
         .count => config.ticket_count = try number(u16, arg, value),
         .pwd_length => config.password_length = try number(u8, arg, value),
+        .expires => config.expires_at = try number(i64, arg, value),
+        .key => config.key_file = try allocator.dupe(u8, value),
+        .organizer => config.organizer_file = try allocator.dupe(u8, value),
         .group_threshold => config.group_threshold = try number(u8, arg, value),
         .iteration_exponent => config.iteration_exponent = try number(u4, arg, value),
         .input => config.input_file = try allocator.dupe(u8, value),
@@ -836,8 +854,8 @@ fn longName(option: Option) []const u8 {
 /// Read the password and passphrase that are not on the command line.
 fn getSecrets(config: *Config) !void {
     // A new secret is typed twice: a slip would lock it away for good.
-    const making = config.command == .split or config.command == .stego_embed;
-    if (config.password_from != .none) config.password = try getSecret(config.allocator, config.password_from, "Password", making);
+    const making = config.command == .split or config.command == .stego_embed or config.command == .ticket_keygen;
+    if (config.password_from != .none) config.password = try getSecret(config.allocator, config.password_from, if (config.command == .ticket_keygen or config.command == .ticket_create) "Password of the organizer's key" else "Password", making);
     if (config.passphrase_from != .none) config.passphrase = try getSecret(config.allocator, config.passphrase_from, "Passphrase", making);
     if (config.given.contains(.password) or config.given.contains(.passphrase))
         std.debug.print("Note: other users of this computer can see what is on a command line. " ++
@@ -1128,7 +1146,7 @@ fn printHelp() void {
         \\zsss - Shamir Secret Sharing & Event Tickets
         \\
         \\Split secrets into shares using Shamir's Secret Sharing scheme.
-        \\Create event tickets with up to 256 entries per image.
+        \\Create signed event tickets, up to 256 in one image.
         \\
         \\USAGE:
         \\  zsss split -t <threshold> -n <shares> -i <input> -o <output_dir> [--slip39]
@@ -1136,9 +1154,10 @@ fn printHelp() void {
         \\  zsss verify -s <share>
         \\  zsss stego embed --image <png> -i <data> -o <output.png> [-p password] [-l layer]
         \\  zsss stego extract --image <png> -o <output> [-p password] [-l layer]
-        \\  zsss ticket create --image <png> --event <id> -c <count> -o <output>
-        \\  zsss ticket verify --image <png> -p <password>
-        \\  zsss ticket info --image <png> -p <password>
+        \\  zsss ticket keygen -o <name> --ask-password
+        \\  zsss ticket create --image <png> --event <id> --key <name.key> -c <count> -o <output>
+        \\  zsss ticket verify --image <png> --organizer <name.pub> [--event <id>] --ask-password
+        \\  zsss ticket info --image <png> --ask-password
         \\  zsss ticket capacity --image <png>
         \\
         \\COMMANDS:
@@ -1147,9 +1166,11 @@ fn printHelp() void {
         \\  verify           Verify share integrity (checksum)
         \\  stego embed      Embed data into a PNG image using LSB steganography
         \\  stego extract    Extract hidden data from a PNG image
-        \\  ticket create    Create batch tickets embedded in image (up to 256)
-        \\  ticket verify    Verify a ticket with password (for gate entry)
-        \\  ticket info      Show full ticket details
+        \\  ticket keygen    Make an organizer's key: <name>.key signs tickets and is
+        \\                   protected by a password, <name>.pub checks them
+        \\  ticket create    Sign tickets and hide them in an image (up to 256)
+        \\  ticket verify    Check a ticket: signature, event and expiry
+        \\  ticket info      Show what a ticket says, without checking it
         \\  ticket capacity  Check how many tickets an image can hold
         \\
         \\Files are written for their owner only, and an existing file is never replaced.
@@ -1171,7 +1192,11 @@ fn printHelp() void {
         \\  -c, --count <n>       Number of tickets to create (max 256)
         \\  --tier <name>         Ticket tier (e.g., "VIP", "General")
         \\  --seat-prefix <str>   Seat prefix (e.g., "A-" for A-1, A-2, ...)
-        \\  --pwd-length <n>      Generated password length (default: 8)
+        \\  --key <file>          The organizer's key that signs tickets; the password
+        \\                        options open it
+        \\  --organizer <file>    The organizer's public key that checks tickets
+        \\  --expires <time>      Tickets are valid before this Unix time
+        \\  --pwd-length <n>      Length of the tickets' passwords (default: 16, least: 12)
         \\  --hex                 Write shares as hex digits; combine and verify read
         \\                        both forms
         \\  -v, --verbose         Verbose output
@@ -1222,30 +1247,35 @@ fn printHelp() void {
         \\  zsss combine -s shares/share-1.slip39 -s shares/share-3.slip39 \
         \\    -s shares/share-5.slip39 -o seed.bin --ask-passphrase
         \\
-        \\  # Create 100 event tickets (each person gets unique password)
-        \\  zsss ticket create --image poster.png --event "CONCERT-2026" -c 100 -o concert_tickets
+        \\  # Make the organizer's key once, then 100 tickets, each with its own password
+        \\  zsss ticket keygen -o organizer --ask-password
+        \\  zsss ticket create --image poster.png --event "CONCERT-2026" -c 100 \\
+        \\    --key organizer.key --ask-password -o concert_tickets
         \\
-        \\  # Verify ticket at event entry (scanner uses this)
-        \\  zsss ticket verify --image concert_tickets.png -p "Abc12345"
+        \\  # Check a ticket at the door
+        \\  zsss ticket verify --image concert_tickets.png --event "CONCERT-2026" \\
+        \\    --organizer organizer.pub --ask-password
         \\
         \\  # Check image capacity before creating tickets
         \\  zsss ticket capacity --image poster.png
         \\
         \\  # Create VIP tickets with seat assignments
-        \\  zsss ticket create --image vip_poster.png --event "VIP-2026" -c 50 --tier VIP --seat-prefix "VIP-" -o vip_tickets
+        \\  zsss ticket create --image vip_poster.png --event "VIP-2026" -c 50 --tier VIP --seat-prefix "VIP-" \\
+        \\    --key organizer.key --ask-password -o vip_tickets
         \\
         \\TICKET SYSTEM:
         \\  - One image holds up to 256 unique tickets (one per layer)
         \\  - Each attendee gets a unique password to access their ticket
         \\  - Image can be shared publicly; only password holders can use it
-        \\  - Verification is instant and works offline
-        \\  - Perfect for: concerts, conferences, private events, access passes
+        \\  - Checking a ticket works offline, with the organizer's public key
+        \\  - A password can be passed on: the door must note each ticket ID it lets in
         \\
         \\SECURITY:
         \\  - Uses GF(2^8) finite field (same as SLIP-39)
         \\  - Cryptographic RNG for all random values
-        \\  - AES-256-GCM encryption with HKDF key derivation
-        \\  - Password-seeded pixel position scrambling
+        \\  - Hidden data: AES-256-GCM; the key and the places of the bits come from the
+        \\    password through Argon2id (64 MiB, 3 passes)
+        \\  - Tickets: Ed25519 signatures
         \\  - Each layer isolated (layer N uses pixels where index % 256 == N)
         \\
         \\zsss 0.1.0 - High-performance Secret Sharing & Event Tickets in Zig
@@ -1876,11 +1906,13 @@ fn doStegoExtract(allocator: Allocator, config: *const Config) !void {
     }
 
     // Extract data (with layer support)
-    const extracted = stego.extractFromPngWithLayer(
+    var version: u8 = undefined;
+    const extracted = stego.extractFromPngNotingVersion(
         allocator,
         png_data,
         config.password,
         config.layer_slot,
+        &version,
     ) catch |err| {
         switch (err) {
             stego.StegoError.InvalidMagic => {
@@ -1916,30 +1948,112 @@ fn doStegoExtract(allocator: Allocator, config: *const Config) !void {
     try writeResult(allocator, output_file, extracted);
 
     std.debug.print("Successfully extracted {d} bytes to {s}\n", .{ extracted.len, output_file });
+    if (config.password != null and version == 1)
+        std.debug.print("Note: this image is in an old format, whose password can be guessed quickly by anyone who has the image. Hide the data again, under a new password.\n", .{});
 }
 
 // =============================================================================
 // Ticket Commands
 // =============================================================================
 
-fn doTicketCreate(allocator: Allocator, config: *Config) !void {
-    const image_file = config.image_file orelse {
-        std.debug.print("Error: --image is required for ticket create\n", .{});
+const max_image = 100 * 1024 * 1024;
+
+fn readImage(allocator: Allocator, config: *const Config) ![]u8 {
+    const path = config.image_file orelse {
+        std.debug.print("Error: --image is required for {s}\n", .{config.command.words()});
         return error.MissingImageFile;
     };
+    return readFileAlloc(allocator, path, max_image) catch |err| {
+        std.debug.print("Error reading '{s}': {t}\n", .{ path, err });
+        return err;
+    };
+}
 
+fn needPassword(config: *const Config, comptime of: []const u8) ![]const u8 {
+    if (config.password) |password| if (password.len > 0) return password;
+    std.debug.print("Error: the password of the " ++ of ++ " is required (--ask-password, --password-file or -p)\n", .{});
+    return error.MissingPassword;
+}
+
+/// "name.key" or the like in the caller's memory.
+fn withEnding(allocator: Allocator, name: []const u8, ending: []const u8) ![]u8 {
+    return mem.concat(allocator, u8, &.{ name, ending });
+}
+
+fn doTicketKeygen(allocator: Allocator, config: *const Config) !void {
+    const password = try needPassword(config, "new key");
+    const name = config.output_path orelse "organizer";
+    const key_path = try withEnding(allocator, name, ".key");
+    defer allocator.free(key_path);
+    const public_path = try withEnding(allocator, name, ".pub");
+    defer allocator.free(public_path);
+
+    var seed = try ticket.generateSeed();
+    defer crypto.secureZero(u8, &seed);
+    const file = try ticket.KeyFile.seal(allocator, seed, password);
+    // What was written opens again, or nothing is kept.
+    var again = try ticket.KeyFile.open(allocator, &file, password);
+    defer crypto.secureZero(u8, &again);
+    if (!mem.eql(u8, &again, &seed)) return error.ReadBackFailed;
+
+    var files: FileSet = .{ .allocator = allocator };
+    defer files.deinit();
+    try files.add(key_path, try allocator.dupe(u8, &file));
+    try files.add(public_path, try std.fmt.allocPrint(allocator, "{x}\n", .{&try ticket.publicKey(seed)}));
+    try files.write();
+    std.debug.print(
+        \\{s}  signs tickets. Keep it, and its password, to yourself.
+        \\{s}  checks tickets. Give it to everyone at the door, in person or some other
+        \\  way they can trust: whoever swaps it can pass off their own tickets.
+        \\
+    , .{ key_path, public_path });
+}
+
+fn readPublicKey(allocator: Allocator, path: []const u8) !ticket.PublicKey {
+    const data = readFileAlloc(allocator, path, 4096) catch |err| {
+        std.debug.print("Error reading '{s}': {t}\n", .{ path, err });
+        return err;
+    };
+    defer allocator.free(data);
+    const digits = mem.trim(u8, data, " \t\r\n");
+    var key: ticket.PublicKey = undefined;
+    if (digits.len == key.len * 2) if (std.fmt.hexToBytes(&key, digits)) |_| return key else |_| {};
+    std.debug.print("Error: '{s}' is not an organizer's public key (a .pub file of 'ticket keygen')\n", .{path});
+    return error.NotAKeyFile;
+}
+
+fn doTicketCreate(allocator: Allocator, config: *const Config) !void {
     const event_id = config.event_id orelse {
         std.debug.print("Error: --event is required for ticket create\n", .{});
         return error.MissingEventId;
     };
-
-    const output_path = config.output_path orelse "tickets_output";
-
-    // Read input image (max 100MB for images)
-    const png_data = readFileAlloc(allocator, image_file, 100 * 1024 * 1024) catch |err| {
-        std.debug.print("Error reading image file: {}\n", .{err});
-        return err;
+    const key_path = config.key_file orelse {
+        std.debug.print("Error: --key is required for ticket create; 'zsss ticket keygen' makes one\n", .{});
+        return error.MissingKeyFile;
     };
+    const key_password = try needPassword(config, "organizer's key");
+    const count = config.ticket_count;
+    if (count == 0 or count > ticket.MAX_TICKETS_PER_IMAGE)
+        return usage("'--count' goes from 1 to {d}: an image has {d} layers", .{ ticket.MAX_TICKETS_PER_IMAGE, ticket.MAX_TICKETS_PER_IMAGE });
+    if (config.password_length < 12) return usage("'--pwd-length' must be 12 or more", .{});
+    const now = wallClockSeconds();
+    if (now <= 0) {
+        std.debug.print("Error: this computer's clock cannot be read\n", .{});
+        return error.NoClock;
+    }
+    if (config.expires_at) |time| if (time <= now) return usage("'--expires' {d} is in the past (it is now {d})", .{ time, now });
+
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const output = config.output_path orelse "tickets_output";
+    const image_path = try withEnding(arena, output, ".png");
+    const list_path = try withEnding(arena, output, "_passwords.txt");
+    // Signing and hiding many tickets takes a while: find out first.
+    try requireFree(allocator, image_path);
+    try requireFree(allocator, list_path);
+
+    const png_data = try readImage(allocator, config);
     defer allocator.free(png_data);
     // Every layer gets a new ticket, over whatever is there.
     if (stego.writtenByZsss(png_data)) {
@@ -1947,265 +2061,145 @@ fn doTicketCreate(allocator: Allocator, config: *Config) !void {
         return error.LayerOccupied;
     }
 
-    // Check capacity
-    const capacity = ticket.calculateCapacity(png_data) catch {
-        std.debug.print("Error: Invalid PNG image\n", .{});
-        return error.InvalidPng;
-    };
-
-    const count = @min(config.ticket_count, @as(u16, @intCast(capacity.practical_ticket_capacity)));
-    if (count == 0) {
-        std.debug.print("Error: Image too small for tickets (need at least 1024x1024)\n", .{});
-        return error.ImageTooSmall;
-    }
-
-    if (count < config.ticket_count) {
-        std.debug.print("Warning: Reducing ticket count from {d} to {d} due to image capacity\n", .{ config.ticket_count, count });
-    }
-
-    std.debug.print("Creating {d} tickets for event: {s}\n", .{ count, event_id });
-    std.debug.print("Image capacity: {d} bytes per layer, {d} practical tickets\n", .{ capacity.bytes_per_layer, capacity.practical_ticket_capacity });
-
-    // Generate tickets
-    var tickets: std.ArrayList(ticket.TicketEntry) = .empty;
-    defer {
-        for (tickets.items) |*entry| {
-            allocator.free(entry.password);
-            // Free ticket data fields
-            allocator.free(entry.ticket.event_id);
-            allocator.free(entry.ticket.ticket_id);
-            allocator.free(entry.ticket.signature);
-            if (entry.ticket.seat) |s| allocator.free(s);
-            if (entry.ticket.tier) |t| allocator.free(t);
-        }
-        tickets.deinit(allocator);
-    }
-
-    // File for password output
-    var password_output: std.ArrayList(u8) = .empty;
-    defer password_output.deinit(allocator);
-
-    // Wire timestamp for issued_at — a real wall clock, not random bytes,
-    // so expiry checks and the printed Issued field are meaningful.
-    const now: i64 = wallClockSeconds();
-
-    for (0..count) |i| {
-        const layer: u8 = @intCast(i);
-
-        // Generate ticket ID and password (ownership transferred to ticket struct)
-        const ticket_id = try ticket.generateTicketId(allocator);
-        const password = try ticket.generatePassword(allocator, config.password_length);
-
-        // Build seat assignment if prefix provided (must allocate for ownership)
-        const seat: ?[]const u8 = if (config.seat_prefix) |prefix| blk: {
-            var seat_buf: [32]u8 = undefined;
-            const seat_str = std.fmt.bufPrint(&seat_buf, "{s}{d}", .{ prefix, i + 1 }) catch break :blk null;
-            break :blk try allocator.dupe(u8, seat_str);
-        } else null;
-
-        // Dupe tier for ownership
-        const tier_copy: ?[]const u8 = if (config.ticket_tier) |t| try allocator.dupe(u8, t) else null;
-
-        // Create signature (ownership transferred)
-        const sig = try ticket.signTicket(allocator, ticket_id, "organizer_key");
-
-        // Dupe event_id for ownership
-        const event_copy = try allocator.dupe(u8, event_id);
-
-        const ticket_data = ticket.TicketData{
-            .event_id = event_copy,
-            .ticket_id = ticket_id,
-            .seat = seat,
-            .tier = tier_copy,
-            .issued_at = now,
-            .expires_at = null,
-            .metadata = null,
-            .signature = sig,
-        };
-
-        try tickets.append(allocator, .{
-            .ticket = ticket_data,
-            .password = password,
-            .layer = layer,
-        });
-
-        // Record password for output
-        var line_buf: [256]u8 = undefined;
-        const line = std.fmt.bufPrint(&line_buf, "Ticket {d:3}: Layer {d:3} | Password: {s} | Seat: {s}\n", .{
-            i + 1,
-            layer,
-            password,
-            seat orelse "N/A",
-        }) catch continue;
-        try password_output.appendSlice(allocator, line);
-    }
-
-    // Embed all tickets into image
-    std.debug.print("Embedding {d} tickets into image...\n", .{tickets.items.len});
-
-    const result = ticket.embedTickets(allocator, png_data, tickets.items) catch |err| {
-        std.debug.print("Error embedding tickets: {}\n", .{err});
+    const key_data = readFileAlloc(allocator, key_path, 4096) catch |err| {
+        std.debug.print("Error reading '{s}': {t}\n", .{ key_path, err });
         return err;
     };
-    defer allocator.free(result.image_data);
+    defer allocator.free(key_data);
+    var seed = ticket.KeyFile.open(allocator, key_data, key_password) catch |err| {
+        switch (err) {
+            error.WrongPassword => std.debug.print("Error: '{s}' does not open with this password\n", .{key_path}),
+            error.NotAKeyFile => std.debug.print("Error: '{s}' is not an organizer's key (a .key file of 'ticket keygen')\n", .{key_path}),
+            else => std.debug.print("Error opening '{s}': {t}\n", .{ key_path, err }),
+        }
+        return err;
+    };
+    defer crypto.secureZero(u8, &seed);
 
-    std.debug.print("Successfully embedded {d} tickets\n", .{result.tickets_embedded});
+    std.debug.print("Creating {d} tickets for event {s}. This takes a moment for each.\n", .{ count, event_id });
+    const passwords = try allocator.alloc(u8, @as(usize, count) * config.password_length);
+    defer wipeFree(allocator, passwords);
+    try ticket.generatePassword(passwords);
+    var list: std.Io.Writer.Allocating = .init(allocator);
+    defer {
+        crypto.secureZero(u8, list.writer.buffer);
+        list.deinit();
+    }
+    const issues = try arena.alloc(ticket.Issue, count);
+    for (issues, 0..) |*one, i| {
+        const seat: ?[]const u8 = if (config.seat_prefix) |prefix| try std.fmt.allocPrint(arena, "{s}{d}", .{ prefix, i + 1 }) else null;
+        const password = passwords[i * config.password_length ..][0..config.password_length];
+        one.* = .{
+            .ticket = .{
+                .event_id = event_id,
+                .ticket_id = try arena.dupe(u8, &try ticket.generateTicketId()),
+                .issued_at = now,
+                .seat = seat,
+                .tier = config.ticket_tier,
+                .expires_at = config.expires_at,
+            },
+            .password = password,
+            .layer = @intCast(i),
+        };
+        try list.writer.print("Ticket {d:3} | ID: {s} | Password: {s} | Seat: {s}\n", .{ i + 1, one.ticket.ticket_id, password, seat orelse "N/A" });
+    }
 
-    var image_output_buf: [256]u8 = undefined;
-    const image_output = std.fmt.bufPrint(&image_output_buf, "{s}.png", .{output_path}) catch return error.NameTooLong;
-    var pwd_output_buf: [256]u8 = undefined;
-    const pwd_output = std.fmt.bufPrint(&pwd_output_buf, "{s}_passwords.txt", .{output_path}) catch return error.NameTooLong;
+    const image = ticket.issue(allocator, png_data, seed, issues) catch |err| {
+        switch (err) {
+            error.ImageTooSmall => std.debug.print("Error: the image is too small for these tickets. 1024 x 1024 pixels are enough for most.\n", .{}),
+            error.InvalidTicketField => std.debug.print("Error: event, tier and seat prefix must be text without control characters\n", .{}),
+            else => std.debug.print("Error hiding the tickets: {t}\n", .{err}),
+        }
+        return err;
+    };
+    defer allocator.free(image);
 
     var files: FileSet = .{ .allocator = allocator };
     defer files.deinit();
-    try files.add(image_output, try allocator.dupe(u8, result.image_data));
-    try files.add(pwd_output, try allocator.dupe(u8, password_output.items));
+    try files.add(image_path, try allocator.dupe(u8, image));
+    try files.add(list_path, try allocator.dupe(u8, list.written()));
     try files.write();
-
-    std.debug.print("\nOutput files:\n", .{});
-    std.debug.print("  Image: {s}\n", .{image_output});
-    std.debug.print("  Passwords: {s}\n", .{pwd_output});
-    std.debug.print("\nDistribute the image publicly. Send each attendee their password privately.\n", .{});
+    std.debug.print(
+        \\Created {d} tickets.
+        \\  Image: {s}
+        \\  Passwords: {s}
+        \\The image can be public. Send each person their password privately.
+        \\
+    , .{ count, image_path, list_path });
 }
 
-fn doTicketVerify(allocator: Allocator, config: *Config) !void {
-    const image_file = config.image_file orelse {
-        std.debug.print("Error: --image is required for ticket verify\n", .{});
-        return error.MissingImageFile;
-    };
-
-    const password = config.password orelse {
-        std.debug.print("Error: --password is required for ticket verify\n", .{});
-        return error.MissingPassword;
-    };
-
-    // Read image
-    const png_data = readFileAlloc(allocator, image_file, 100 * 1024 * 1024) catch |err| {
-        std.debug.print("Error reading image file: {}\n", .{err});
-        return err;
-    };
-    defer allocator.free(png_data);
-
-    // Try to extract ticket
-    const result = ticket.extractTicket(allocator, png_data, password) catch |err| {
-        if (err == ticket.TicketError.NoTicketFound) {
-            std.debug.print("INVALID: No valid ticket found for this password\n", .{});
-        } else {
-            std.debug.print("Error verifying ticket: {}\n", .{err});
-        }
-        return err;
-    };
-    var ticket_data = result.ticket;
-    defer ticket_data.deinit(allocator);
-
-    // Check expiration
-    if (ticket.isTicketExpired(ticket_data)) {
-        std.debug.print("EXPIRED: Ticket has expired\n", .{});
-        std.debug.print("  Event: {s}\n", .{ticket_data.event_id});
-        std.debug.print("  Ticket ID: {s}\n", .{ticket_data.ticket_id});
-        return error.TicketExpired;
-    }
-
-    std.debug.print("VALID TICKET\n", .{});
-    std.debug.print("  Event: {s}\n", .{ticket_data.event_id});
-    std.debug.print("  Ticket ID: {s}\n", .{ticket_data.ticket_id});
-    std.debug.print("  Layer: {d}\n", .{result.layer});
-    if (ticket_data.seat) |seat| {
-        std.debug.print("  Seat: {s}\n", .{seat});
-    }
-    if (ticket_data.tier) |tier| {
-        std.debug.print("  Tier: {s}\n", .{tier});
-    }
+fn printTicket(found: *const ticket.Found) void {
+    const t = &found.parsed.ticket;
+    std.debug.print("  Event: {s}\n  Ticket ID: {s}\n", .{ t.event_id, t.ticket_id });
+    if (t.seat) |seat| std.debug.print("  Seat: {s}\n", .{seat});
+    if (t.tier) |tier| std.debug.print("  Tier: {s}\n", .{tier});
+    std.debug.print("  Issued: {d}\n", .{t.issued_at});
+    if (t.expires_at) |time| std.debug.print("  Expires: {d}\n", .{time});
+    std.debug.print("  Layer: {d}\n", .{found.layer});
 }
 
-fn doTicketInfo(allocator: Allocator, config: *Config) !void {
-    const image_file = config.image_file orelse {
-        std.debug.print("Error: --image is required for ticket info\n", .{});
-        return error.MissingImageFile;
-    };
-
-    const password = config.password orelse {
-        std.debug.print("Error: --password is required for ticket info\n", .{});
-        return error.MissingPassword;
-    };
-
-    // Read image
-    const png_data = readFileAlloc(allocator, image_file, 100 * 1024 * 1024) catch |err| {
-        std.debug.print("Error reading image file: {}\n", .{err});
-        return err;
-    };
+fn findTicket(allocator: Allocator, config: *const Config, check: ?ticket.Check) !ticket.Found {
+    const password = try needPassword(config, "ticket");
+    const png_data = try readImage(allocator, config);
     defer allocator.free(png_data);
-
-    // Extract ticket
-    const result = ticket.extractTicket(allocator, png_data, password) catch |err| {
-        if (err == ticket.TicketError.NoTicketFound) {
-            std.debug.print("No ticket found for this password\n", .{});
-        } else {
-            std.debug.print("Error extracting ticket: {}\n", .{err});
-        }
+    const found = ticket.find(allocator, png_data, password, check) catch |err| {
+        std.debug.print("Error reading the image: {t}\n", .{err});
         return err;
     };
-    var ticket_data = result.ticket;
-    defer ticket_data.deinit(allocator);
-
-    // Print full ticket info
-    std.debug.print("Ticket Information\n", .{});
-    std.debug.print("==================\n", .{});
-    std.debug.print("Event ID:    {s}\n", .{ticket_data.event_id});
-    std.debug.print("Ticket ID:   {s}\n", .{ticket_data.ticket_id});
-    std.debug.print("Layer:       {d}\n", .{result.layer});
-    std.debug.print("Issued:      {d}\n", .{ticket_data.issued_at});
-    if (ticket_data.expires_at) |exp| {
-        std.debug.print("Expires:     {d}\n", .{exp});
-    }
-    if (ticket_data.seat) |seat| {
-        std.debug.print("Seat:        {s}\n", .{seat});
-    }
-    if (ticket_data.tier) |tier| {
-        std.debug.print("Tier:        {s}\n", .{tier});
-    }
-    if (ticket_data.attendee_hash) |hash| {
-        std.debug.print("Attendee:    {s}\n", .{hash});
-    }
-    std.debug.print("Signature:   {s}...\n", .{ticket_data.signature[0..@min(16, ticket_data.signature.len)]});
-
-    const expired = ticket.isTicketExpired(ticket_data);
-    std.debug.print("Status:      {s}\n", .{if (expired) "EXPIRED" else "VALID"});
+    return found orelse {
+        std.debug.print("INVALID: this password opens no ticket in this image\n", .{});
+        return error.NoTicketFound;
+    };
 }
 
-fn doTicketCapacity(allocator: Allocator, config: *Config) !void {
-    const image_file = config.image_file orelse {
-        std.debug.print("Error: --image is required for ticket capacity\n", .{});
-        return error.MissingImageFile;
+fn doTicketVerify(allocator: Allocator, config: *const Config) !void {
+    const organizer = config.organizer_file orelse {
+        std.debug.print("Error: --organizer is required for ticket verify: the .pub file, which must come from the organizer\n", .{});
+        return error.MissingKeyFile;
     };
+    const now = wallClockSeconds();
+    if (now <= 0) {
+        std.debug.print("Error: this computer's clock cannot be read\n", .{});
+        return error.NoClock;
+    }
+    var found = try findTicket(allocator, config, .{ .organizer = try readPublicKey(allocator, organizer), .now = now, .event_id = config.event_id });
+    defer found.deinit(allocator);
+    switch (found.verdict.?) {
+        .valid => std.debug.print("VALID TICKET\n", .{}),
+        .expired => std.debug.print("EXPIRED TICKET\n", .{}),
+        .other_event => std.debug.print("INVALID: a ticket for another event\n", .{}),
+        .not_signed => {
+            // What it says is anyone's invention.
+            std.debug.print("INVALID: this ticket was not signed by this organizer\n", .{});
+            return error.InvalidTicket;
+        },
+    }
+    printTicket(&found);
+    if (found.verdict.? != .valid) return error.InvalidTicket;
+}
 
-    // Read image
-    const png_data = readFileAlloc(allocator, image_file, 100 * 1024 * 1024) catch |err| {
-        std.debug.print("Error reading image file: {}\n", .{err});
-        return err;
-    };
+fn doTicketInfo(allocator: Allocator, config: *const Config) !void {
+    var found = try findTicket(allocator, config, null);
+    defer found.deinit(allocator);
+    std.debug.print("NOT CHECKED: anyone can write a ticket that says this. 'zsss ticket verify' checks it.\n", .{});
+    printTicket(&found);
+}
+
+fn doTicketCapacity(allocator: Allocator, config: *const Config) !void {
+    const png_data = try readImage(allocator, config);
     defer allocator.free(png_data);
-
-    // Get capacity info
-    const capacity = ticket.calculateCapacity(png_data) catch {
+    const size = stego.getPngDimensions(png_data) catch |err| {
         std.debug.print("Error: Invalid PNG image\n", .{});
-        return error.InvalidPng;
+        return err;
     };
-
-    std.debug.print("Image Ticket Capacity\n", .{});
-    std.debug.print("=====================\n", .{});
-    std.debug.print("Dimensions:      {d} x {d}\n", .{ capacity.image_width, capacity.image_height });
-    std.debug.print("Total pixels:    {d}\n", .{capacity.total_pixels});
-    std.debug.print("Pixels/layer:    {d}\n", .{capacity.pixels_per_layer});
-    std.debug.print("Bytes/layer:     {d}\n", .{capacity.bytes_per_layer});
-    std.debug.print("Max layers:      {d}\n", .{capacity.max_layers});
-    std.debug.print("Practical capacity: {d} tickets\n", .{capacity.practical_ticket_capacity});
-
-    if (capacity.practical_ticket_capacity == 0) {
-        std.debug.print("\nWarning: Image too small for tickets. Use at least 1024x1024.\n", .{});
-    } else if (capacity.practical_ticket_capacity < 256) {
-        std.debug.print("\nNote: For full 256 ticket capacity, use at least 2048x2048.\n", .{});
-    }
+    const room = stego.layerRoom(png_data) catch |err| {
+        std.debug.print("Error: the image is too large (at most 16 megapixels)\n", .{});
+        return err;
+    };
+    // Every field but the event, seat and tier, with an expiry.
+    const least = 250;
+    std.debug.print("{d} x {d} pixels: {d} tickets of up to {d} bytes each\n", .{ size.width, size.height, ticket.MAX_TICKETS_PER_IMAGE, room });
+    if (room < least) std.debug.print("Too small: a ticket takes about {d} bytes and its event, seat and tier. Use at least 512 x 512.\n", .{least});
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -2232,6 +2226,9 @@ pub fn main(init: std.process.Init) !void {
             std.process.exit(1);
         },
         .stego_extract => doStegoExtract(allocator, &config) catch {
+            std.process.exit(1);
+        },
+        .ticket_keygen => doTicketKeygen(allocator, &config) catch {
             std.process.exit(1);
         },
         .ticket_create => doTicketCreate(allocator, &config) catch {
@@ -2864,7 +2861,10 @@ const TestCli = struct {
             .verify => try doVerify(allocator, &config),
             .stego_embed => try doStegoEmbed(allocator, &config),
             .stego_extract => try doStegoExtract(allocator, &config),
+            .ticket_keygen => try doTicketKeygen(allocator, &config),
             .ticket_create => try doTicketCreate(allocator, &config),
+            .ticket_verify => try doTicketVerify(allocator, &config),
+            .ticket_info => try doTicketInfo(allocator, &config),
             else => unreachable,
         }
     }
@@ -3055,7 +3055,7 @@ test "hiding data never destroys what an image holds" {
     try std.testing.expectError(error.LayerOccupied, cli.run(&.{ "stego", "embed", "--image", "@one.png", "-i", "@b", "-p", "pb", "-o", "@x" }));
     try std.testing.expectError(error.LayerOccupied, cli.run(&.{ "stego", "embed", "--image", "@one.png", "-i", "@b", "-o", "@x" }));
     try std.testing.expectError(error.LayerOccupied, cli.run(&.{ "stego", "embed", "--image", "@one.png", "-i", "@b", "-p", "pb", "-l", "3", "-o", "@x" }));
-    try std.testing.expectError(error.LayerOccupied, cli.run(&.{ "ticket", "create", "--image", "@one.png", "-e", "E", "-c", "1", "-o", "@x" }));
+    try std.testing.expectError(error.LayerOccupied, cli.run(&.{ "ticket", "create", "--image", "@one.png", "-e", "E", "-c", "1", "--key", "@k", "-p", "pw", "-o", "@x" }));
     try std.testing.expect(!try cli.exists("x"));
 
     // Layers, which go side by side for someone who says so.
@@ -3066,4 +3066,41 @@ test "hiding data never destroys what an image holds" {
     try cli.run(&.{ "stego", "extract", "--image", "@l1.png", "-p", "pb", "-l", "1", "-o", "@b2" });
     try cli.expect("a2", "first");
     try cli.expect("b2", "second");
+}
+
+test "tickets: a key, tickets signed with it, and the checks at the door" {
+    if (builtin.os.tag == .wasi) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var cli: TestCli = .init();
+    defer cli.deinit();
+    try cli.putPicture("poster.png", 700);
+    try cli.put("kp", "key password");
+    try cli.run(&.{ "ticket", "keygen", "-o", "@org", "--password-file", "@kp" });
+    try cli.run(&.{ "ticket", "keygen", "-o", "@other", "--password-file", "@kp" });
+    try std.testing.expectError(error.FileExists, cli.run(&.{ "ticket", "keygen", "-o", "@org", "--password-file", "@kp" }));
+
+    try std.testing.expectError(error.WrongPassword, cli.run(&.{ "ticket", "create", "--image", "@poster.png", "-e", "E", "--key", "@org.key", "-p", "wrong", "-o", "@t" }));
+    try std.testing.expectError(error.NotAKeyFile, cli.run(&.{ "ticket", "create", "--image", "@poster.png", "-e", "E", "--key", "@org.pub", "-p", "x", "-o", "@t" }));
+    inline for (.{ .{ "-c", "0" }, .{ "-c", "257" }, .{ "--pwd-length", "11" }, .{ "--expires", "1000" } }) |bad|
+        try std.testing.expectError(error.Usage, cli.run(&.{ "ticket", "create", "--image", "@poster.png", "-e", "E", "--key", "@org.key", "--password-file", "@kp", "-o", "@t", bad[0], bad[1] }));
+    try std.testing.expect(!try cli.exists("t.png"));
+    try cli.run(&.{ "ticket", "create", "--image", "@poster.png", "-e", "E", "-c", "2", "--seat-prefix", "A-", "--key", "@org.key", "--password-file", "@kp", "-o", "@t" });
+
+    // The second ticket's password, from the list.
+    const list_path = try tmpPath(allocator, &cli.tmp, "t_passwords.txt");
+    defer allocator.free(list_path);
+    const list = try readFileAlloc(allocator, list_path, 4096);
+    defer allocator.free(list);
+    const mark = "Password: ";
+    const password = list[mem.findScalarLast(u8, list[0 .. list.len - 1], '\n').?..];
+    try cli.put("pw", password[mem.find(u8, password, mark).? + mark.len ..][0..16]);
+    try std.testing.expect(mem.endsWith(u8, list, "Seat: A-2\n"));
+
+    try cli.run(&.{ "ticket", "verify", "--image", "@t.png", "--organizer", "@org.pub", "-e", "E", "--password-file", "@pw" });
+    try cli.run(&.{ "ticket", "info", "--image", "@t.png", "--password-file", "@pw" });
+    try std.testing.expectError(error.InvalidTicket, cli.run(&.{ "ticket", "verify", "--image", "@t.png", "--organizer", "@org.pub", "-e", "F", "--password-file", "@pw" }));
+    try std.testing.expectError(error.InvalidTicket, cli.run(&.{ "ticket", "verify", "--image", "@t.png", "--organizer", "@other.pub", "--password-file", "@pw" }));
+    try std.testing.expectError(error.NoTicketFound, cli.run(&.{ "ticket", "verify", "--image", "@t.png", "--organizer", "@org.pub", "-p", "nobody's" }));
+    try std.testing.expectError(error.MissingKeyFile, cli.run(&.{ "ticket", "verify", "--image", "@t.png", "--password-file", "@pw" }));
+    try std.testing.expectError(error.NotAKeyFile, cli.run(&.{ "ticket", "verify", "--image", "@t.png", "--organizer", "@pw", "--password-file", "@pw" }));
 }
