@@ -22,6 +22,7 @@ cp f g; ln g g.bak; "$T" -i.bak s/newer/other/ g; is "a backup name that is the 
 is "no names left" "$(ls | grep -c '^sed')" 0
 if [ "$(uname)" = Darwin ]; then
   echo old > nd; chmod +a 'everyone deny delete' nd; "$T" -i.bak s/old/new/ nd 2>/dev/null; is "a file that may not be deleted" "$? $(cat nd) $(ls | grep -c '^sed') $([ -e nd.bak ] && echo backup)" "4 old 0 "; chmod -N nd
+  mkdir nf; echo old > nf/f; chmod +a 'everyone deny delete_child' nf; for i in -i -i.bak; do "$T" $i s/old/new/ nf/f 2>/dev/null; is "a folder nothing may be deleted from, $i" "$? $(cat nf/f) $(ls nf | wc -l | tr -d ' ')" "4 old 1"; done; chmod -N nf
   xattr -w user.note text f; xattr -wx com.apple.ResourceFork 5253 f; "$T" -i s/newer/x/ f; is "attributes" "$? $(xattr -p user.note f) $(xattr -px com.apple.ResourceFork f | tr -d ' ')" "0 text 5253"
 elif python3 -c 'import os; os.setxattr("f","user.note",b"text")' 2>/dev/null; then
   "$T" -i s/newer/x/ f; is "attributes" "$? $(python3 -c 'import os; print(os.getxattr("f","user.note").decode())')" "0 text"

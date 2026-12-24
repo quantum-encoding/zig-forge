@@ -71,12 +71,75 @@ mkdir ow ow/real owl owl2 owl2/l; echo KEEP > ow/real/f; ln -s real owl/l; echo 
 "$T" -cf ow.tar -C owl l k -C ../owl2 l/f k
 "$T" -xf ow.tar --overwrite -C ow 2>/dev/null; is "--overwrite through the archive's link" "$? $(cat ow/real/f)" "2 KEEP"
 
-# What would change an archive is refused, and the archive stays as it is.
-echo 1 > ch; "$T" -cf ch.tar ch; "$T" -cf ch2.tar ch; w=$(cksum < ch.tar)
-for o in "-rf ch.tar" "-rf ch.tar --remove-files" "-uf ch.tar" "-uf ch.tar --remove-files" "--delete -f ch.tar" "--append -f ch.tar" "--update -f ch.tar" "-irf ch.tar" "-rf none.tar"; do
-  "$T" $o ch 2> ch.err; is "refused: $o" "$? $(cksum < ch.tar) $(cat ch) $(grep -c refused ch.err) $([ -e none.tar ] && echo made)" "2 $w 1 1 "
+# Changing an archive: the old one stays whole until a new one takes its name.
+names() { "$T" -tf "$1" 2>/dev/null | tr '\n' ' '; }
+mkdir ch; cd ch; for i in 1 2 3 4 5; do echo "c$i" > f$i; done; "$T" -cf a.tar f1 f2; "$T" -cf b.tar f3 f4
+chmod 640 a.tar; ln -s a.tar link.tar; "$T" -rf link.tar f3; is "append" "$? $(names a.tar)$([ -L link.tar ] && echo link) $(ls -l a.tar | cut -c1-10)" "0 f1 f2 f3 link -rw-r-----"
+echo new > f1; touch -t 203001010000 f1; "$T" -uf a.tar f1 f2; is "update" "$? $(names a.tar)" "0 f1 f2 f3 f1 "
+w=$(cksum < a.tar); "$T" -uf a.tar f1 f2; is "update with nothing newer" "$? $(cksum < a.tar)" "0 $w"
+"$T" --delete -f a.tar f1; is "delete" "$? $(names a.tar)" "0 f2 f3 "
+"$T" -Af a.tar b.tar; is "add an archive" "$? $(names a.tar)" "0 f2 f3 f3 f4 "; mkdir x; "$T" -xf a.tar -C x; is "contents" "$(cat x/f2 x/f3 x/f4 | tr '\n' ' ')" "c2 c3 c4 "
+"$T" -rf new.tar f5; is "append makes an archive" "$? $(names new.tar)" "0 f5 "; is "no temporary files" "$(left .)" 0
+# The newest copy counts for -u, not the last.
+touch -t 202001010000 f4; "$T" -cf n.tar f4; touch -t 201001010000 f4; "$T" -rf n.tar f4; touch -t 201501010000 f4; "$T" -uf n.tar f4; is "update looks at the newest" "$? $(names n.tar)" "0 f4 f4 "
+# Data after the end, in the archive or in one that is added.
+"$T" -cf a.tar f1 f2; "$T" -cf b.tar f3 f4; cat a.tar b.tar > cat.tar; { head -c 1024 a.tar; head -c 512 /dev/zero; tail -c +1537 a.tar; } > hole.tar; (cat a.tar; echo junk) > junk.tar
+for f in cat hole junk; do w=$(cksum < $f.tar)
+  for o in "-rf $f.tar f5" "-uf $f.tar f5" "-irf $f.tar f5" "--delete -f $f.tar f1" "-i --delete -f $f.tar f1" "-Af $f.tar b.tar" "-rf $f.tar --remove-files f5"; do "$T" $o 2>/dev/null; is "data after the end: $o" "$? $(cksum < $f.tar) $(cat f5)" "2 $w c5"; done
 done
-for o in -A --catenate --concatenate; do "$T" $o -f ch.tar ch2.tar 2>/dev/null; is "refused: $o" "$? $(cksum < ch.tar)" "2 $w"; done
+w=$(cksum < a.tar); for f in cat hole junk; do "$T" -Af a.tar b.tar $f.tar 2>/dev/null; is "adding $f.tar" "$? $(cksum < a.tar)" "2 $w"; done
+head -c 1500 a.tar > cut.tar; gzip < a.tar > z.tar; for f in cut z; do w=$(cksum < $f.tar); "$T" -rf $f.tar f5 2>/dev/null; is "$f.tar stays" "$? $(cksum < $f.tar)" "2 $w"; done
+# A link whose contents go.
+ln f5 h5; "$T" -cf h.tar f5 h5; w=$(cksum < h.tar); "$T" --delete -f h.tar f5 2>/dev/null; is "contents another member needs" "$? $(cksum < h.tar)" "2 $w"
+"$T" --delete -f h.tar h5; is "the link itself" "$? $(names h.tar)" "0 f5 "
+# Two programs at once: with the lock both sets are in it, one after the other.
+bad2=0; for r in $(seq 1 20); do mkdir p q; for i in 1 2 3; do head -c 30000 /dev/urandom > p/p$i; head -c 30000 /dev/urandom > q/q$i; done; "$T" -cf two.tar f1
+  "$T" -rf two.tar --remove-files p/p1 p/p2 p/p3 2>/dev/null & a=$!; "$T" -rf two.tar --remove-files q/q1 q/q2 q/q3 2>/dev/null & b=$!; wait $a; wait $b
+  for f in p/p1 p/p2 p/p3 q/q1 q/q2 q/q3; do [ -e $f ] || "$T" -tf two.tar | grep -qx $f || bad2=$((bad2+1)); done; mv p old-p$r; mv q old-q$r; done; is "two at once, 20 times: files lost" $bad2 0
+bad3=0; for r in 1 2 3 4 5; do mkdir p q; for i in 1 2 3; do head -c 3000000 /dev/urandom > p/p$i; head -c 3000000 /dev/urandom > q/q$i; done
+  "$T" -cf c2.tar --remove-files p 2>/dev/null & a=$!; "$T" -cf c2.tar --remove-files q 2>/dev/null & b=$!; wait $a; ra=$?; wait $b; rb=$?
+  # One after the other is what was asked for; at the same time only one may succeed.
+  "$T" -tf c2.tar > /dev/null 2>&1 || bad3=$((bad3+1)); mv p old-cp$r 2>/dev/null; mv q old-cq$r 2>/dev/null; done; is "two new ones at once: archives mixed up" $bad3 0
+# Stopped on the way.
+head -c 40000000 /dev/urandom > big; "$T" -cf s.tar f1 big f2; w=$(cksum < s.tar); for o in "--delete -f s.tar f1" "-rf s.tar big" "-Af s.tar b.tar"; do "$T" $o & pid=$!; for n in $(seq 1 200); do [ "$(left .)" = 1 ] && break; sleep 0.005; done; kill -TERM $pid 2>/dev/null; wait $pid; r=$?
+  is "stopped: $o" "$([ $r = 143 ] || [ $r = 0 ] && echo ended) $([ $r = 0 ] || cksum < s.tar) $(left .)" "ended $([ $r = 0 ] || echo "$w") 0"; [ $r = 0 ] && echo "NOTE: it had finished"; done
+cd ..
+
+# Somebody else's archive in a folder where one may write: said, as the owner changes.
+if [ "$(id -u)" = 0 ] && id nobody > /dev/null 2>&1 && command -v setpriv > /dev/null; then
+  mkdir om; chmod 777 om; echo 1 > om/f; "$T" -cf om/a.tar -C om f; chmod 666 om/a.tar; cp "$T" om/ztar; chmod 755 om/ztar "$W"
+  (cd om; setpriv --reuid nobody --clear-groups ./ztar -rf a.tar f 2> err); is "another owner" "$? $(grep -c 'belonged to root and now belongs to nobody' om/err) $("$T" -tf om/a.tar | wc -l | tr -d ' ')" "0 1 2"
+fi
+
+# Many small files that replace others, which wait for each other.
+mkdir -p gs/d/e gt; for i in $(seq 1 150); do echo "new $i" > gs/d/$i; done; for i in $(seq 1 5); do mkdir gs/d/e/$i; echo "new e$i" > gs/d/e/$i/f; done
+"$T" -cf g.tar -C gs d; "$T" -xf g.tar -C gt; for f in $(cd gt; find d -type f); do echo OLD > gt/$f; done
+"$T" -xf g.tar -C gt; is "many files replaced" "$? $(cat $(find gt -type f) | grep -c new) $(left gt)" "0 155 0"
+# The same name twice, a link to a file that waits, a file that turns into a folder.
+mkdir g1 g2 g3 g4; echo one > g1/a; echo x > g1/k; echo two > g2/a; echo later > g3/b; ln g3/b g3/l; mkdir g4/k; echo in > g4/k/in
+"$T" -cf w.tar -C g1 a k -C ../g2 a -C ../g3 b l -C ../g4 k
+mkdir gw; for f in a b l k; do echo OLD > gw/$f; done; "$T" -xf w.tar -C gw; is "names used twice" "$? $(cat gw/a gw/b gw/l gw/k/in | tr '\n' ' ')$([ gw/b -ef gw/l ] && echo linked) $(left gw)" "0 two later later in linked 0"
+# Cut short, or stopped, after files that are complete.
+for f in $(cd gt; find d -type f); do echo OLD > gt/$f; done; head -c 20000 g.tar > gc.tar; "$T" -xf gc.tar -C gt 2>/dev/null; is "cut short: each file old or new" "$? $(cat $(find gt -type f) | grep -cv 'OLD\|new [e0-9]*$') $(find gt -type f | wc -l | tr -d ' ') $(left gt)" "2 0 155 0"
+for f in $(cd gt; find d -type f); do echo OLD > gt/$f; done; mkfifo gp; "$T" -xf gp -C gt & pid=$!; exec 9> gp; head -c 20000 g.tar >&9; sleep 1; w=$(left gt); kill -TERM $pid; exec 9>&-; wait $pid
+is "stopped: nothing left" "$? $([ $w -gt 1 ] && echo waited) $(cat $(find gt -type f) | grep -c OLD) $(left gt)" "143 waited 155 0"
+
+# Device numbers that are no 32-bit numbers, or no numbers, must not become others.
+if command -v python3 > /dev/null; then
+  python3 - <<'P'
+import tarfile
+def dev(name, major, minor):
+    h = bytearray(tarfile.TarInfo(name).tobuf(tarfile.GNU_FORMAT)); h[156:157] = b"3"
+    for at, v in ((329, major), (337, minor)): h[at:at + 8] = v if isinstance(v, bytes) else b"\x80" + v.to_bytes(7, "big")
+    h[148:156] = b" " * 8; h[148:156] = b"%06o\0 " % sum(h); return bytes(h)
+open("dev.tar", "wb").write(dev("big", 2**32 + 1, 3) + dev("minor", 1, 2**32 + 3) + dev("bad", b"zzzzzzz\0", 3) + dev("empty", b"\0" * 8, 3) + b"\0" * 1024)
+P
+  is "device numbers are listed as they are" "$("$T" -tvf dev.tar 2>/dev/null | grep -oE '[0-9?]+, *[0-9?]+' | tr -d ' ' | tr '\n' ' ')" "4294967297,3 1,4294967299 ?,3 0,3 "
+  mkdir dv; "$T" -xf dev.tar -C dv big minor bad 2> dv.err; is "and make no other device" "$? $(ls dv | wc -l | tr -d ' ') $(grep -c 'Cannot mknod' dv.err)" "2 0 3"
+fi
+
+# With few files that may be open, the group is smaller.
+for f in $(cd gt; find d -type f); do echo OLD > gt/$f; done; for n in 16 24 40; do (ulimit -n $n; "$T" -xf g.tar -C gt); is "$n open files" "$? $(cat $(find gt -type f) | grep -c new) $(left gt)" "0 155 0"; for f in $(cd gt; find d -type f); do echo OLD > gt/$f; done; done
 
 # Links that are there already, extracted once more.
 mkdir hl hlx; echo 1 > hl/x; ln hl/x hl/y; "$T" -cf hl.tar -C hl x y
@@ -89,6 +152,7 @@ if [ -n "${CI:-}" ]; then
   mkdir up/Dir lo/dir; echo A > up/Dir/a; echo B > lo/dir/a; "$T" -cf cd.tar -C up Dir -C ../lo dir; for p in "" pre; do mkdir "$D/2$p"; [ -n "$p" ] && mkdir "$D/2$p/Dir"; "$T" -xf cd.tar -C "$D/2$p" 2>/dev/null; is "directories by case $p" "$? $(cat "$D"/2$p/Dir/a)" "2 A"; done
   echo SAFE > victim; mkdir lk; ln -s "$W/victim" lk/Link; echo EVIL > lo/link; "$T" -cf lk.tar -C lk Link -C ../lo link; mkdir "$D/3"; "$T" -xf lk.tar -C "$D/3" 2>/dev/null; is "no writing through a link by case" "$? $(cat victim)" "2 SAFE"
   "$T" -xPf lk.tar -C "$D/3" 2>/dev/null; is "nor with -P" "$(cat victim)" SAFE
+  mkdir "$D/4"; echo OLD > "$D/4/Name"; "$T" -xf ci.tar -C "$D/4" 2>/dev/null; is "by case while waiting" "$? $(cat "$D"/4/*)" "2 ONE"
   "$T" -xf ci.tar -C "$D/1" Name; is "extracting once more" $? 0
 fi
 echo "$bad failed; files in $W"; [ $bad = 0 ]

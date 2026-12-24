@@ -141,6 +141,8 @@ var current: ?usize = null;
 
 fn enterDir(want: usize) void {
     if (current == want) return;
+    // Its names may be relative to the present directory.
+    finishGroup();
     if (handles.items[0] == null) handles.items[0] = sys.open(".", .{ .directory = true }) catch |e|
         c.fatal("Cannot open the current directory: {s}", .{core.errno.message(e)});
     for (c.dirs.items[1 .. want + 1], 1..) |d, i| {
@@ -159,7 +161,14 @@ var place: ?struct { path: []const u8, dir: sys.fd_t, base: usize } = null;
 var place_path: std.ArrayListUnmanaged(u8) = .empty;
 
 fn leavePlace() void {
-    if (place) |p| if (p.dir != sys.cwd) sys.close(p.dir);
+    if (place) |p| if (p.dir != sys.cwd) {
+        // The group still needs it.
+        const last = if (group_len > 0) group[group_len - 1].at.dir == p.dir else false;
+        if (last) {
+            kept[kept_len] = p.dir;
+            kept_len += 1;
+        } else sys.close(p.dir);
+    };
     place = null;
 }
 
@@ -190,7 +199,8 @@ fn enter(path: []const u8) ?At {
 fn goTo(path: []const u8, base: *usize) (sys.Error || error{Told})!sys.fd_t {
     var dir: sys.fd_t = sys.cwd;
     errdefer if (dir != sys.cwd) sys.close(dir);
-    if (path.len > 0 and path[0] == '/') dir = try sys.open("/", .{ .directory = true });
+    if (path.len > 0 and path[0] == '/') dir = sys.open("/", .{ .directory = true }) catch |e|
+        if (crowded(e)) try sys.open("/", .{ .directory = true }) else return e;
     var at: usize = 0;
     while (true) {
         while (at < path.len and path[at] == '/') at += 1;
@@ -200,10 +210,20 @@ fn goTo(path: []const u8, base: *usize) (sys.Error || error{Told})!sys.fd_t {
         const here: At = .{ .dir = dir, .name = path[base.*..at] };
         var st = sys.statAt(dir, here.name, .nofollow) catch |e| made: {
             if (e != error.ENOENT) return e;
-            sys.mkdirAt(dir, here.name, 0o777 & ~umask | 0o700) catch |m| if (m != error.EEXIST) return m;
+            while (true) {
+                sys.mkdirAt(dir, here.name, 0o777 & ~umask | 0o700) catch |m| {
+                    if (crowded(m)) continue;
+                    if (m != error.EEXIST) return m;
+                };
+                break;
+            }
             break :made try sys.statAt(dir, here.name, .nofollow);
         };
         if (!isDots(here.name)) {
+            if (inGroup(path[0..at], st)) {
+                finishGroup();
+                st = try sys.statAt(dir, here.name, .nofollow);
+            }
             var made_link = false;
             if (clashes(here, path[0..at], st)) return error.Told;
             if (st.isLink()) if (spelled.get(spelling(here) orelse "")) |was| {
@@ -216,6 +236,10 @@ fn goTo(path: []const u8, base: *usize) (sys.Error || error{Told})!sys.fd_t {
         }
         const how: sys.Open = .{ .directory = true, .nonblock = true, .nofollow = !st.isLink() };
         const next = sys.openAt(dir, here.name, how) catch |e| {
+            if (crowded(e)) {
+                at = base.*;
+                continue;
+            }
             if (e != error.EACCES) return e;
             if (st.isLink()) st = try sys.statAt(dir, here.name, .follow);
             if (!st.isDir()) return e;
@@ -310,6 +334,7 @@ var temporary_name: [8192]u8 = undefined;
 var watching = false;
 
 fn onSignal(n: c_int) callconv(.c) void {
+    for (group[0..group_len]) |g| sys.unlinkAt(g.at.dir, g.temp) catch {};
     if (temporary) |t| sys.unlinkAt(t.dir, t.name) catch {};
     const s: u8 = @intCast(n);
     sys.onSignal(s, .default) catch {};
@@ -318,12 +343,22 @@ fn onSignal(n: c_int) callconv(.c) void {
     sys.exit(128 +| s);
 }
 
+/// The program gives up: nobody else will know the temporary files.
+fn dropAll() void {
+    for (group[0..group_len]) |g| {
+        sys.unlinkAt(g.at.dir, g.temp) catch {};
+    }
+    if (temporary) |t| sys.unlinkAt(t.dir, t.name) catch {};
+    if (group_len > 0) core.warn("{d} files that were complete are not extracted; the existing ones stay", .{group_len});
+}
+
 /// A new name beside `at`.
 fn beside(at: At) At {
     if (!watching) inline for (.{ "HUP", "INT", "TERM" }) |s| {
         const n = comptime core.proc.sig(s);
         if (!sys.isIgnored(n)) sys.onSignal(n, .{ .call = onSignal }) catch {};
     };
+    if (!watching) core.at_exit = &dropAll;
     watching = true;
     var r: [8]u8 = undefined;
     sys.random(&r) catch |e| c.fatal("Cannot choose a temporary name: {s}", .{core.errno.message(e)});
@@ -339,7 +374,11 @@ fn dropTemporary() void {
 /// Give the finished temporary file its name. What had the name goes only now; a
 /// directory only when empty, or with --recursive-unlink.
 fn putInPlace(at: At, path: []const u8, comptime what: []const u8) bool {
-    const t = temporary.?;
+    defer temporary = null;
+    return rename(temporary.?, at, path, what);
+}
+
+fn rename(t: At, at: At, path: []const u8, comptime what: []const u8) bool {
     leaveLinks(at);
     sys.renameAt(t.dir, t.name, at.dir, at.name, .replace) catch |e| {
         const st = statOf(at);
@@ -348,13 +387,110 @@ fn putInPlace(at: At, path: []const u8, comptime what: []const u8) bool {
         else
             e;
         again catch |x| {
-            dropTemporary();
+            sys.unlinkAt(t.dir, t.name) catch {};
             c.failure(path, what, x);
             return false;
         };
     };
-    temporary = null;
     return true;
+}
+
+// ── Replacing in groups ─────────────────────────────────────────────────────
+
+// Waiting for the disk takes longer than all the rest for a small file. So complete
+// files that replace others wait under their temporary names, and are flushed and
+// renamed together.
+
+const Finished = struct { at: At, path: []const u8, temp: []const u8, fd: sys.fd_t, old: Id, folded: []const u8, dev: u64, ok: bool = true };
+var group: [64]Finished = undefined;
+var group_len: usize = 0;
+/// Fewer where the process may have few files open: names of owners, for one, are
+/// looked up in files.
+var group_max: usize = 0;
+var group_bytes: u64 = 0;
+/// Directories that have been left but still hold files of the group.
+var kept: [group.len]sys.fd_t = undefined;
+var kept_len: usize = 0;
+
+/// Let the temporary file wait, if it is a small one that replaces a file.
+fn joinGroup(m: *const Member, fd: sys.fd_t, at: At, path: []const u8) bool {
+    const small = 1 << 20;
+    if (m.size > small or c.confirm) return false;
+    const old = statOf(at) orelse return false;
+    if (!old.isReg()) return false;
+    const st = sys.fstat(fd) catch return false;
+    if (group_max == 0) group_max = @intCast(std.math.clamp((sys.openLimit() -| 16) / 2, 1, group.len));
+    group[group_len] = .{
+        .at = .{ .dir = at.dir, .name = core.dupe(at.name) },
+        .path = core.dupe(path),
+        .temp = core.dupe(temporary.?.name),
+        .fd = fd,
+        .old = idOf(old),
+        .folded = folded(path),
+        .dev = st.dev(),
+    };
+    // A signal finds the file in one place or the other, or in both.
+    @as(*volatile usize, &group_len).* = group_len + 1;
+    temporary = null;
+    group_bytes += m.size;
+    if (group_len >= group_max or group_bytes >= 32 * small) finishGroup();
+    return true;
+}
+
+/// Whether something failed for lack of what the group holds, open files, disk space
+/// or file numbers, and is worth another try now that the group is finished.
+fn crowded(e: sys.Error) bool {
+    if (group_len == 0) return false;
+    switch (e) {
+        error.EMFILE, error.ENFILE, error.ENOSPC, error.EDQUOT => {},
+        else => return false,
+    }
+    finishGroup();
+    return true;
+}
+
+/// Whether what is at a name is about to be replaced by a file of the group.
+fn inGroup(path: []const u8, st: sys.Stat) bool {
+    if (group_len == 0) return false;
+    const id = idOf(st);
+    for (group[0..group_len]) |g| if (std.meta.eql(g.old, id)) return true;
+    // Numbers of files do not last on every file system.
+    const f = folded(path);
+    for (group[0..group_len]) |g| if (std.mem.eql(u8, g.folded, f)) return true;
+    return false;
+}
+
+/// Put the files of the group in place, once all are on the disk.
+fn finishGroup() void {
+    if (group_len == 0) return;
+    const g = group[0..group_len];
+    if (g.len > 1) for (g) |i| sys.startWriting(i.fd);
+    // The drive's own memory is emptied as a whole: once for each file system does.
+    for (g, 0..) |*i, n| {
+        const last = for (g[n + 1 ..]) |k| {
+            if (k.dev == i.dev) break false;
+        } else true;
+        (if (last) sys.flushDrive(i.fd) else sys.fsync(i.fd)) catch |e| {
+            for (g[0 .. n + 1]) |*k| if (k.ok and (k == i or (last and k.dev == i.dev))) {
+                k.ok = false;
+                c.failure(k.path, "Cannot flush", e);
+            };
+        };
+    }
+    for (g) |*i| {
+        sys.closeChecked(i.fd) catch |e| if (i.ok) {
+            i.ok = false;
+            c.failure(i.path, "Cannot close", e);
+        };
+        const t: At = .{ .dir = i.at.dir, .name = i.temp };
+        if (!i.ok) {
+            sys.unlinkAt(t.dir, t.name) catch {};
+        } else if (rename(t, i.at, i.path, "Cannot open")) useNow(i.at, i.path);
+    }
+    group_len = 0;
+    group_bytes = 0;
+    for (kept[0..kept_len]) |d| sys.close(d);
+    kept_len = 0;
 }
 
 /// Remove a directory that is in the way.
@@ -470,7 +606,11 @@ const Choice = enum { go, replace, leave };
 
 /// Something may be at the name already: whether to go on, and replace it.
 fn mayTake(m: *const Member, at: At, path: []const u8, comptime what: []const u8) Choice {
-    const st = statOf(at) orelse return .go;
+    var st = statOf(at) orelse return .go;
+    if (inGroup(path, st)) {
+        finishGroup();
+        st = statOf(at) orelse return .go;
+    }
     if (clashes(at, path, st)) return .leave;
     switch (c.old) {
         .keep => c.failure(path, what, error.EEXIST),
@@ -490,9 +630,13 @@ fn begin(m: *const Member, at: At, path: []const u8, comptime what: []const u8, 
     const choice = mayTake(m, at, path, what);
     if (choice == .leave) return null;
     if (choice == .go) {
-        if (make(context, at)) |_| return at else |e| if (e != error.EEXIST) {
-            failed(context, path, e);
-            return null;
+        while (true) {
+            if (make(context, at)) |_| return at else |e| {
+                if (e == error.EEXIST) break;
+                if (crowded(e)) continue;
+                failed(context, path, e);
+                return null;
+            }
         }
         // It came between the look and the attempt.
         if (mayTake(m, at, path, what) == .leave) return null;
@@ -500,7 +644,7 @@ fn begin(m: *const Member, at: At, path: []const u8, comptime what: []const u8, 
     while (true) {
         const t = beside(at);
         make(context, t) catch |e| {
-            if (e == error.EEXIST) continue;
+            if (e == error.EEXIST or crowded(e)) continue;
             failed(context, path, e);
             return null;
         };
@@ -524,6 +668,7 @@ const NewFile = struct {
 /// With --overwrite, the existing file itself is written.
 fn openExisting(at: At) ?sys.fd_t {
     if (c.old != .overwrite) return null;
+    finishGroup();
     const fd = sys.openAt(at.dir, at.name, .{ .mode = .w, .nofollow = true, .nonblock = true }) catch return null;
     const st = sys.fstat(fd) catch null;
     if (st != null and st.?.isReg()) return fd;
@@ -553,6 +698,7 @@ fn regular(m: *const Member, path: []const u8) format.Failure!void {
     };
     attributes(m, .{ .fd = fd }, path);
     // The old file goes only when the new one would survive a loss of power.
+    if (temporary != null and ok and joinGroup(m, fd, at, path)) return;
     if (temporary != null and ok) sys.flushDrive(fd) catch |e| {
         ok = false;
         c.failure(path, "Cannot flush", e);
@@ -581,7 +727,7 @@ fn store(m: *const Member, fd: sys.fd_t, path: []const u8, ok: *bool) format.Fai
             const b = try in.data(@intCast(@min(left, 1 << 17)));
             if (b.len == 0) return error.Truncated;
             left -= b.len;
-            if (ok.*) sys.writeAll(fd, b) catch |e| {
+            if (ok.*) write(fd, b) catch |e| {
                 c.failure(path, "Cannot write", e);
                 ok.* = false;
             };
@@ -590,6 +736,18 @@ fn store(m: *const Member, fd: sys.fd_t, path: []const u8, ok: *bool) format.Fai
     if (m.map != null and ok.*) sys.truncate(fd, m.size) catch |e| {
         c.failure(path, "Cannot truncate", e);
         ok.* = false;
+    };
+}
+
+/// Write all of `b`. When the disk is full, the old files that the group replaces go
+/// first, and it is tried once more.
+fn write(fd: sys.fd_t, b: []const u8) sys.Error!void {
+    const from = if (group_len > 0) try sys.seek(fd, 0, .cur) else 0;
+    sys.writeAll(fd, b) catch |e| {
+        if (group_len == 0 or (e != error.ENOSPC and e != error.EDQUOT)) return e;
+        const done = try sys.seek(fd, 0, .cur) - from;
+        finishGroup();
+        return sys.writeAll(fd, b[@intCast(done)..]);
     };
 }
 
@@ -649,7 +807,12 @@ fn statOf(at: At) ?sys.Stat {
 fn tryMake(m: *const Member, at: At, path: []const u8, made: *bool) void {
     const perm = m.mode & 0o777 & ~umask | 0o700;
     const dots = std.mem.eql(u8, at.name, ".");
-    if (statOf(at)) |st| {
+    if (statOf(at)) |now| {
+        var st = now;
+        if (inGroup(path, st)) {
+            finishGroup();
+            st = statOf(at) orelse return c.failure(path, "Cannot mkdir", error.ENOENT);
+        }
         const link_ok = st.isLink() and c.keep_dir_links and if (sys.statAt(at.dir, at.name, .follow)) |x| x.isDir() else |_| false;
         if (st.isDir() or link_ok) {
             if (clashes(at, path, st)) return;
@@ -754,6 +917,8 @@ fn standIn(m: *const Member, at: At, path: []const u8, target: []const u8) void 
 fn hardlink(m: *const Member, path: []const u8) void {
     const link = c.stripped(c.transform(m.link, .hardlink)) orelse return;
     const target = c.safe(link, true);
+    // The target may be among them.
+    finishGroup();
     const at = enter(path) orelse return;
     // Already the same file: nothing to do, and replacing it could lose it.
     if (sameFile(target, at)) {
@@ -794,7 +959,9 @@ fn special(m: *const Member, path: []const u8) void {
                 '4' => S.IFBLK,
                 else => S.IFIFO,
             };
-            return sys.mknodAt(a.dir, a.name, kind | 0o600, n.m.major, n.m.minor);
+            const major = std.math.cast(u32, n.m.major) orelse return error.EINVAL;
+            const minor = std.math.cast(u32, n.m.minor) orelse return error.EINVAL;
+            return sys.mknodAt(a.dir, a.name, kind | 0o600, major, minor);
         }
         fn failed(n: @This(), p: []const u8, e: sys.Error) void {
             if (n.m.kind == '6') c.failure(p, "Cannot mkfifo", e) else c.failure(p, "Cannot mknod", e);
@@ -808,6 +975,7 @@ fn special(m: *const Member, path: []const u8) void {
 
 /// The last steps: waiting links, then attributes of directories, innermost first.
 fn settle() void {
+    finishGroup();
     leavePlace();
     for (waiting.items) |*w| {
         enterDir(w.base);

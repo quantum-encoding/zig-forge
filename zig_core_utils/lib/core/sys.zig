@@ -27,6 +27,7 @@ const C = struct {
     extern "c" fn renameatx_np(a: c_int, x: [*:0]const u8, b: c_int, y: [*:0]const u8, flags: c_uint) c_int;
     extern "c" fn __getdirentries64(fd: c_int, buf: [*]u8, len: usize, base: *i64) isize;
     extern "c" fn setitimer(which: c_int, new: *const anyopaque, old: ?*anyopaque) c_int;
+    extern "c" fn getrlimit(which: c_int, lim: *[2]u64) c_int;
     extern "c" fn setrlimit(which: c_int, lim: *const [2]u64) c_int;
     extern "c" fn setlocale(category: c_int, name: [*:0]const u8) ?[*:0]const u8;
     extern "c" fn strcoll(a: [*:0]const u8, b: [*:0]const u8) c_int;
@@ -364,6 +365,25 @@ pub fn startWriting(fd: fd_t) void {
 pub fn fdatasync(fd: fd_t) Error!void {
     if (isHeld(fd)) return error.EBADF;
     _ = try if (is_linux) lx(L.syscall1(.fdatasync, u(fd))) else cx(std.c.fsync(fd));
+}
+
+/// Take the lock on an open file that other programs ask for with the same call; it
+/// goes when the file is closed. EAGAIN when `wait` is not set and another has it.
+pub fn lock(fd: fd_t, wait_for_it: bool) Error!void {
+    if (isHeld(fd)) return error.EBADF;
+    const how: u32 = if (wait_for_it) 2 else 2 | 4;
+    while (true) {
+        const r = if (is_linux) lx(L.syscall2(.flock, u(fd), how)) else cx(std.c.flock(fd, @intCast(how)));
+        _ = r catch |e| if (e == error.EINTR) continue else return e;
+        return;
+    }
+}
+
+/// How many files this process may have open.
+pub fn openLimit() u64 {
+    var l: [2]u64 = undefined;
+    _ = (if (is_linux) lx(L.syscall4(.prlimit64, 0, 7, 0, @intFromPtr(&l))) else cx(C.getrlimit(8, &l))) catch return 256;
+    return l[0];
 }
 
 /// Flush the file system holding `fd`; elsewhere flushes everything.
@@ -877,6 +897,14 @@ pub fn darwinMayDelete(path: []const u8) bool {
     if (is_linux) return true;
     var b: PathBuf = undefined;
     _ = cx(std.c.access(z(&b, path) catch return false, 1 << 12)) catch return false;
+    return true;
+}
+
+/// macOS: whether the access rules of a folder let the user remove files from it.
+pub fn darwinMayDeleteIn(path: []const u8) bool {
+    if (is_linux) return true;
+    var b: PathBuf = undefined;
+    _ = cx(std.c.access(z(&b, path) catch return false, 1 << 14)) catch return false;
     return true;
 }
 

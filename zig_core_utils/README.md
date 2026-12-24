@@ -27,10 +27,10 @@ estimates that were not measured; where they disagree with status.json, status.j
   affected. Builds from before commit b963bf60 can lose a tag, another extended attribute or an
   access rule that is set while the file is being moved. What the present one does not do is under
   `gaps` in status.json.
-- **`ztar -r`, `-u`, `-A` and `--delete`** are refused, as they change an archive in place and can
-  destroy members of it without an error. Make a new archive with `-c`.
-- **Old builds of `ztar`**, those that accept `-r`, can also lose files with `--remove-files`, with
-  `-x` over existing files and with `-S` on macOS. Replace them.
+- **Old builds of `ztar`** can lose files with `--remove-files`, with `-x` over existing files and
+  with `-S` on macOS, and members of an archive with `-r`, `-u`, `-A` and `--delete`. Safe are
+  builds whose `--help` says that these four "write a new archive beside the old one". Replace the
+  others; those that refuse the four operations are safe, too.
 - **Old builds of `zsed`**, from before commit 7570d5d1, can lose files with `-i`. Replace them.
 - **Old builds of `zgzip`, `zxz` and `zzstd`**, from before commit 36c843c4, can lose a file they
   replace if the power goes soon after, and on macOS lose its tags and other extended attributes.
@@ -47,14 +47,18 @@ What to expect of the present versions on Linux with ext4:
   every file is still there complete, as the original, as the finished copy, or as both.
 - **`zsed -i`, and `ztar -x` over existing files**: each file is complete, in its old or its new
   version.
+- **`ztar -r`, `-u`, `-A` and `--delete`**: the archive is complete, in its old or its new version.
+  With `--remove-files`, every original is still there or in the archive.
 - **`ztar -x` where there was no such file before**: new files are not flushed. Run `sync` before
   you delete the archive.
-- `zmv`, `zgzip`, `zxz` and `zzstd` can leave files with names that start with a dot behind.
+- All of them but `zsed` can leave files with names that start with a dot behind, `ztar -x` and the
+  three compressors up to 64. `zsed -i` can leave one whose name starts with `sed`.
 
 This was tested by recording every write and flush of a virtual machine's disks, rebuilding the
 disks as a power failure could have left them, and comparing every file. That includes the loss of
-all that was still in the drive's own cache. No file was missing or damaged in 37,871 such states,
-while versions with their flushes taken out did lose files.
+all that was still in the drive's own cache. No file was missing or damaged in more than
+80,000 such states of these and earlier versions, while versions with their flushes taken out did
+lose files.
 
 The limits:
 
