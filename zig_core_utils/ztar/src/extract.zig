@@ -380,17 +380,14 @@ fn wouldTakeAnother(at: At, path: []const u8) bool {
         return true;
     } orelse return false;
     // An "f" may follow a "._f" of macOS's, which belongs to it.
-    if (new and isLeftOver(at.dir, other)) return false;
+    if (new) {
+        const p = std.mem.trimEnd(u8, path, "/");
+        const folder = p[0..if (std.mem.lastIndexOfScalar(u8, p, '/')) |k| k + 1 else 0];
+        const companion = std.mem.concat(core.arena, u8, &.{ folder, "._", p[folder.len..] }) catch core.oom();
+        if (core.moved.isLeftOver(companion)) return false;
+    }
     c.problem("{f}: not extracted, as macOS would replace {f} with it, which is a file of its own", .{ c.sh(path), c.sh(other) });
     return true;
-}
-
-/// Whether a file starts as those in which macOS keeps attributes.
-fn isLeftOver(dir: sys.fd_t, name: []const u8) bool {
-    const fd = sys.openAt(dir, name, .{ .nofollow = true, .nonblock = true }) catch return false;
-    defer sys.close(fd);
-    var b: [24]u8 = undefined;
-    return (sys.readFull(fd, &b) catch return false) == b.len and std.mem.startsWith(u8, &b, "\x00\x05\x16\x07\x00\x02\x00\x00");
 }
 
 /// Give the finished temporary file its name. What had the name goes only now; a
