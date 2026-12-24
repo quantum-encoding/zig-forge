@@ -43,7 +43,7 @@ pub const button_right: u16 = 0x111;
 pub const Event = union(enum) {
     key: Key,
     motion: struct { x: f32, y: f32 },
-    button: struct { x: f32, y: f32, button: u16 = button_left, pressed: bool },
+    button: struct { x: f32, y: f32, button: u16 = button_left, pressed: bool, mods: Mods = .{} },
     /// Positive `dy` scrolls the content up (toward its end).
     scroll: struct { x: f32, y: f32, dy: f32 },
     leave,

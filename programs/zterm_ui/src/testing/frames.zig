@@ -14,7 +14,16 @@ fn never(_: *anyopaque) bool {
     return false;
 }
 
-fn scene(comptime scale: u16, comptime active: bool, comptime asks: bool) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
+/// Select from one cell's left edge to another's.
+fn drag(win: *tu.Window, c0: f32, r0: f32, c1: f32, r1: f32) void {
+    const x0 = 6 + c0 * 8 + 1;
+    const y0 = 6 + r0 * 18 + 5;
+    win.ui.dispatch(.{ .button = .{ .x = x0, .y = y0, .pressed = true } });
+    win.ui.dispatch(.{ .motion = .{ .x = 6 + c1 * 8 + 1, .y = 6 + r1 * 18 + 5 } });
+    win.ui.dispatch(.{ .button = .{ .x = 6 + c1 * 8 + 1, .y = 6 + r1 * 18 + 5, .pressed = false } });
+}
+
+fn scene(comptime scale: u16, comptime active: bool, comptime what: enum { shell, asks, selected, pastes }) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return struct {
         fn render(a: std.mem.Allocator, s: zr.Surface) anyerror!void {
             var win: tu.Window = undefined;
@@ -28,7 +37,15 @@ fn scene(comptime scale: u16, comptime active: bool, comptime asks: bool) *const
             win.view.setActive(active);
             const v = &win.view;
             v.feed(goldens.screen);
-            if (asks) win.ask.open(&win.ui);
+            switch (what) {
+                .shell => {},
+                .asks => win.ask.open(&win.ui),
+                .selected => {
+                    // From "notes" on the second line to the middle of the drawn boxes.
+                    drag(&win, 25, 1, 13, 8);
+                },
+                .pastes => win.pasted("one\ntwo\n"),
+            }
             win.ui.paintAll(s);
         }
     }.render;
@@ -37,10 +54,12 @@ fn scene(comptime scale: u16, comptime active: bool, comptime asks: bool) *const
 test "goldens: a shell's screen, its colours and lines, with and without the keyboard" {
     const z = tu.view.sizeFor(cols, rows);
     const scenes = [_]harness.Scene{
-        .{ .name = "terminal@1x", .width = z.w, .height = z.h, .render = scene(1, true, false) },
-        .{ .name = "terminal@2x", .width = 2 * z.w, .height = 2 * z.h, .render = scene(2, true, false) },
-        .{ .name = "terminal-behind@1x", .width = z.w, .height = z.h, .render = scene(1, false, false) },
-        .{ .name = "terminal-asks@1x", .width = z.w, .height = z.h, .render = scene(1, true, true) },
+        .{ .name = "terminal@1x", .width = z.w, .height = z.h, .render = scene(1, true, .shell) },
+        .{ .name = "terminal@2x", .width = 2 * z.w, .height = 2 * z.h, .render = scene(2, true, .shell) },
+        .{ .name = "terminal-behind@1x", .width = z.w, .height = z.h, .render = scene(1, false, .shell) },
+        .{ .name = "terminal-asks@1x", .width = z.w, .height = z.h, .render = scene(1, true, .asks) },
+        .{ .name = "terminal-selected@1x", .width = z.w, .height = z.h, .render = scene(1, true, .selected) },
+        .{ .name = "terminal-pastes@1x", .width = z.w, .height = z.h, .render = scene(1, true, .pastes) },
     };
     try harness.check(std.testing.allocator, &scenes, goldens.manifest, build_options.update_goldens, "goldens");
 }

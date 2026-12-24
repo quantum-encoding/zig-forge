@@ -246,10 +246,22 @@ const Login = struct {
                 }
             };
         }
+        // A machine without random numbers takes no name or password, by key or pointer.
+        const asked = l.asked;
+        l.greeter.name.setText("");
+        l.greeter.noRandom();
+        try l.p.typeText("tester");
+        try l.p.tap(28);
+        for ([_][]const u8{ "to 640 436", "down", "up" }) |text| try l.p.line(text, ctx, onShot);
+        try testing.expect(l.asked == asked and l.greeter.name.text().len == 0);
+        try l.p.line("shot waiting", ctx, onShot);
+        l.greeter.ready();
+        try l.p.typeText("tester");
+        try testing.expectEqualStrings("tester", l.greeter.name.text());
     }
 };
 
-const login_shots = 15;
+const login_shots = 16;
 
 const shots = 9;
 const scales = if (build_options.quick) [_]u16{1} else [_]u16{ 1, 2 };

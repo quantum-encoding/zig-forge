@@ -53,8 +53,13 @@ pub const Options = struct {
     on_window: ?*const fn (*anyopaque, window: u32, p.PanelFlags, title: ?[]const u8) void = null,
     /// The key for the panel's menu.
     on_menu: ?*const fn (*anyopaque) void = null,
+    /// The user pastes elsewhere what `offerText` offered: write it to this pipe, without waiting,
+    /// and close it. The descriptor is the callee's.
+    on_copy: ?*const fn (*anyopaque, zwp.Fd) void = null,
     ctx: *anyopaque = undefined,
 };
+
+pub const text_mime = "text/plain;charset=utf-8";
 
 const Buffer = struct {
     id: u32 = 0,
@@ -89,6 +94,7 @@ pub const App = struct {
     refused: ?u32 = null,
     /// Of the last key or button: what asks for something names it.
     input_serial: u32 = 0,
+    mods: zui.event.Mods = .{},
     /// The panel has the whole output, not only its own height.
     expanded: bool = false,
     /// The program should end: the user closed the window and nobody objected.
@@ -151,6 +157,18 @@ pub const App = struct {
         try a.request(0, .{ .panel_launch = .{ .pid = pid, .serial = a.input_serial } }, &.{});
     }
 
+    /// The user copied text here, with the last key or button.
+    pub fn offerText(a: *App) Error!void {
+        try a.request(0, .{ .clipboard_offer = .{ .serial = a.input_serial, .mime_types = &.{text_mime} } }, &.{});
+    }
+
+    /// The user pastes here: what was copied comes through the pipe whose writing end `fd` is,
+    /// and then its end; only the end, if there is nothing or the last key was not one that
+    /// pastes. The caller closes its own copy of `fd` afterwards.
+    pub fn requestText(a: *App, fd: zwp.Fd) Error!void {
+        try a.request(0, .{ .clipboard_request = .{ .serial = a.input_serial, .mime = text_mime } }, &.{fd});
+    }
+
     /// Handle every message waiting, then draw if there is something to draw and zcomp is
     /// ready for it. Call when the connection is readable, and after changing the ui.
     pub fn turn(a: *App) Error!void {
@@ -163,9 +181,14 @@ pub const App = struct {
                 error.WouldBlock => break,
                 error.Closed => return error.Disconnected,
             };
-            defer for (fds[0..r.fd_count]) |fd| a.shm.vtable.closeFd(a.shm.ptr, fd);
+            var ours: usize = r.fd_count;
+            defer for (fds[0..ours]) |fd| a.shm.vtable.closeFd(a.shm.ptr, fd);
             var scratch: zwp.Scratch = .{};
             const m = try a.session.receive(buf[0..r.len], r.fd_count, &scratch);
+            if (m.body == .clipboard_send) if (a.opts.on_copy) |f| {
+                ours = 0;
+                f(a.opts.ctx, fds[0]);
+            };
             if (!m.stale) try a.event(m.header.object_id, m.body);
         }
         try a.draw();
@@ -195,12 +218,18 @@ pub const App = struct {
             .buffer_release => for (&a.buffers) |*b| {
                 if (b.id == object) b.free = true;
             },
-            .focus_in, .focus_out => if (a.opts.on_focus) |f| f(a.opts.ctx, ev == .focus_in),
-            .key => |m| if (m.state != .released) {
+            .focus_in, .focus_out => {
+                // What is let go elsewhere is not told here.
+                a.mods = .{};
+                if (a.opts.on_focus) |f| f(a.opts.ctx, ev == .focus_in);
+            },
+            .key => |m| {
+                a.mods = .{ .shift = m.modifiers.shift, .ctrl = m.modifiers.ctrl, .alt = m.modifiers.alt, .super = m.modifiers.super };
+                if (m.state == .released) return;
                 a.input_serial = m.serial;
                 const k: zui.event.Key = .{
                     .sym = m.keysym,
-                    .mods = .{ .shift = m.modifiers.shift, .ctrl = m.modifiers.ctrl, .alt = m.modifiers.alt, .super = m.modifiers.super },
+                    .mods = a.mods,
                     .text = m.utf8,
                 };
                 if (a.opts.on_key) |f| if (f(a.opts.ctx, k)) return;
@@ -211,7 +240,7 @@ pub const App = struct {
             .pointer_leave => ui.dispatch(.leave),
             .pointer_button => |m| {
                 a.input_serial = m.serial;
-                ui.dispatch(.{ .button = .{ .x = a.px, .y = a.py, .button = @truncate(m.button), .pressed = m.state == .pressed } });
+                ui.dispatch(.{ .button = .{ .x = a.px, .y = a.py, .button = @truncate(m.button), .pressed = m.state == .pressed, .mods = a.mods } });
             },
             .panel_window => |m| if (a.opts.on_window) |f| f(a.opts.ctx, m.window, m.flags, m.title),
             .panel_window_gone => |m| if (a.opts.on_window) |f| f(a.opts.ctx, m.window, .{}, null),

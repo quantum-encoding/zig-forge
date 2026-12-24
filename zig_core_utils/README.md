@@ -31,9 +31,9 @@ estimates that were not measured; where they disagree with status.json, status.j
 - **Old Mac files on FAT32 and exFAT disks**: some keep a resource fork or Finder information in
   `._X` in an old form that macOS does not list. `zmv`, also of a whole folder, `zsed -i`, `zgzip`,
   `zxz`, `zzstd` and `ztar --remove-files` lose both without a word when they move, replace or
-  remove `X`. The contents of `X` are safe. Save such folders with `ztar -c`, without
-  `--remove-files`, which keeps the `._` files as they are, and check the archive before you delete
-  anything.
+  remove `X`. The contents of `X` are safe. Keep the original disk as it is until a fixed version
+  is out. To save such a folder now, use `ztar -c` without `--remove-files`, which keeps the `._`
+  files as they are.
 - **Do not change tags** of files on such disks while they are being moved: `zmv` can lose the change.
 - **Old builds of `zmv`**, from before commit 5a31dccf, can lose files when moving between file
   systems, in some cases with exit status 0. Replace them. Moves within one file system were not
