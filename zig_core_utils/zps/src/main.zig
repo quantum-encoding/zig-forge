@@ -107,7 +107,7 @@ const specs = [_]Spec{
     .{ "vsize", .vsz, "VSZ", 6, true },        .{ "rss", .rss, "RSS", 5, true },          .{ "rssize", .rss, "RSS", 5, true },
     .{ "rsz", .rss, "RSZ", 5, true },          .{ "stat", .stat, "STAT", 4, false },      .{ "s", .s, "S", 1, false },
     .{ "state", .s, "S", 1, false },           .{ "start", .start, "STARTED", 8, true },  .{ "lstart", .lstart, "STARTED", 24, true },
-    .{ "stime", .stime, "STIME", 5, false },   .{ "start_time", .stime, "START", 5, false }, .{ "bsdstart", .bsdstart, "START", 6, false },
+    .{ "stime", .stime, "STIME", 5, false },   .{ "start_time", .stime, "START", 5, false }, .{ "bsdstart", .bsdstart, "START", 6, true },
     .{ "ni", .ni, "NI", 3, true },             .{ "nice", .ni, "NI", 3, true },           .{ "pri", .pri, "PRI", 3, true },
     .{ "opri", .opri, "PRI", 3, true },        .{ "priority", .prio, "PRI", 3, true },    .{ "nlwp", .nlwp, "NLWP", 4, true },
     .{ "thcount", .nlwp, "THCNT", 5, true },   .{ "wchan", .wchan, "WCHAN", 6, false },   .{ "c", .c, "C", 2, true },
@@ -754,7 +754,7 @@ fn format() void {
         .bsd_long => layout(&.{ .{ .f, "F", 1, false }, .{ .uid, "UID", 5, true }, .{ .pid, "PID", 0, true }, .{ .ppid, "PPID", 0, true }, .{ .prio, "PRI", 3, true }, .{ .ni, "NI", 3, true }, .{ .vsz, "VSZ", 6, true }, .{ .rss, "RSS", 5, true }, .{ .wchan, "WCHAN", 6, false }, .{ .stat, "STAT", 4, false }, .{ .tname, "TTY", 8, false }, .{ .bsdtime, "TIME", 6, true }, .{ .args, "COMMAND", 27, false } }),
         .jobs => layout(&.{ .{ .pid, "PID", 0, true }, .{ .pgid, "PGID", 0, true }, .{ .sid, "SID", 0, true }, .{ .tname, "TTY", 8, false }, .{ .time, "TIME", 8, true }, .{ .ucmd, "CMD", 15, false } }),
         .bsd_jobs => layout(&.{ .{ .ppid, "PPID", 0, true }, .{ .pid, "PID", 0, true }, .{ .pgid, "PGID", 0, true }, .{ .sid, "SID", 0, true }, .{ .tname, "TTY", 8, false }, .{ .tpgid, "TPGID", 0, true }, .{ .stat, "STAT", 4, false }, .{ .uid, "UID", 5, true }, .{ .bsdtime, "TIME", 6, true }, .{ .args, "COMMAND", 27, false } }),
-        .user => layout(&.{ .{ .user, "USER", 8, false }, .{ .pid, "PID", 0, true }, .{ .pcpu, "%CPU", 4, true }, .{ .pmem, "%MEM", 4, true }, .{ .vsz, "VSZ", 6, true }, .{ .rss, "RSS", 5, true }, .{ .tname, "TTY", 8, false }, .{ .stat, "STAT", 4, false }, .{ .bsdstart, "START", 6, false }, .{ .bsdtime, "TIME", 5, true }, .{ .args, "COMMAND", 27, false } }),
+        .user => layout(&.{ .{ .user, "USER", 8, false }, .{ .pid, "PID", 0, true }, .{ .pcpu, "%CPU", 4, true }, .{ .pmem, "%MEM", 4, true }, .{ .vsz, "VSZ", 6, true }, .{ .rss, "RSS", 5, true }, .{ .tname, "TTY", 8, false }, .{ .stat, "STAT", 4, false }, .{ .stime, "START", 5, false }, .{ .bsdtime, "TIME", 6, true }, .{ .args, "COMMAND", 27, false } }),
         .signal => bad("signal format is not supported", .{}),
         .virtual => layout(&.{ .{ .pid, "PID", 0, true }, .{ .tname, "TTY", 8, false }, .{ .stat, "STAT", 4, false }, .{ .bsdtime, "TIME", 6, true }, .{ .majflt, "MAJFL", 6, true }, .{ .trs, "TRS", 5, true }, .{ .drs, "DRS", 5, true }, .{ .rss, "RSS", 5, true }, .{ .pmem, "%MEM", 4, true }, .{ .args, "COMMAND", 27, false } }),
     }
