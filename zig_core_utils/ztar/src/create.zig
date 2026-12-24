@@ -24,7 +24,7 @@ var hasher: std.crypto.hash.Blake3 = undefined;
 var times: std.StringHashMapUnmanaged(sys.Time) = .empty;
 /// What --remove-files removes, in the order in which it went into the archive, a
 /// directory after its contents. Nothing goes before the archive is on the disk.
-const Doomed = struct { path: []const u8, dir: usize, st: sys.Stat, digest: Digest };
+const Doomed = struct { path: []const u8, dir: usize, st: sys.Stat, digest: Digest, done: bool = false, gone: bool = false };
 var doomed: std.ArrayListUnmanaged(Doomed) = .empty;
 /// The directory of -C that is being worked in.
 var current: usize = 0;
@@ -287,49 +287,98 @@ fn removeOriginals(least: u64) void {
     // A signal waits until the file being removed is gone or has its name back.
     core.moved.holdSignals();
     defer core.moved.releaseSignals();
+    // Where macOS keeps the attributes of "f" in a file "._f", those two are one.
+    var places: std.StringHashMapUnmanaged(usize) = .empty;
+    if (!sys.is_linux) for (doomed.items, 0..) |d, i| places.put(core.arena, placeKey(d.dir, d.path), i) catch core.oom();
     var in: usize = 0;
-    for (doomed.items) |d| {
+    for (doomed.items, 0..) |d, i| {
         if (core.moved.interrupted()) return;
         while (in < d.dir) {
             in += 1;
             sys.chdir(c.dirs.items[in]) catch |e| return c.failure(c.dirs.items[in], "Cannot change to", e);
         }
-        const now = sys.statAt(sys.cwd, d.path, .nofollow) catch |e| {
-            c.failure(d.path, "Cannot stat", e);
-            continue;
-        };
-        // Taken before the attributes are looked at: whatever is added later shows when
-        // the file has been set aside.
-        const mark = markOf(&d) catch |e| {
-            c.failure(d.path, "Cannot read the attributes", e);
-            continue;
-        };
-        var names: [65536]u8 = undefined;
-        const extra = core.attrs.extra(d.path, &names) catch |e| {
-            c.failure(d.path, "Cannot read the attributes", e);
-            continue;
-        };
-        if (extra) |x| {
-            c.problem("{f}: not removed, as the archive does not hold all of it: {s}", .{ c.sh(d.path), x });
-            continue;
+        if (doomed.items[i].done) continue;
+        // One that belongs to another waits for it.
+        if (ownerOf(d.path)) |owner| if (places.contains(placeKey(d.dir, owner))) continue;
+        removeOne(&doomed.items[i]);
+        // A companion can have one, too.
+        var last = i;
+        while (companionPath(doomed.items[last].path)) |path| {
+            const mate = places.get(placeKey(d.dir, path)) orelse break;
+            removeCompanion(&doomed.items[mate], &doomed.items[last]);
+            last = mate;
         }
-        if (d.st.isDir()) {
-            if (!now.isDir() or !now.same(d.st)) {
-                c.problem("{f}: replaced while we read it; not removed", .{c.sh(d.path)});
-            } else if (!isEmpty(d.path)) {
-                c.failure(d.path, "Cannot rmdir", error.ENOTEMPTY);
-            } else takeAway(&d, now, mark, "Cannot rmdir");
-            continue;
-        }
-        // Removing one name of a file changes the ctime that its other names show.
-        const same = now.same(d.st) and now.size == d.st.size and now.mtime.order(d.st.mtime) == .eq and
-            (d.st.nlink > 1 or now.ctime.order(d.st.ctime) == .eq);
-        if (!same or !asArchived(&d)) {
-            c.problem("{f}: changed since it was read; not removed", .{c.sh(d.path)});
-            continue;
-        }
-        takeAway(&d, now, mark, "Cannot unlink");
     }
+}
+
+/// Remove what held the attributes of `owner`, which has had its turn.
+fn removeCompanion(d: *Doomed, owner: *const Doomed) void {
+    if (sys.statAt(sys.cwd, d.path, .nofollow)) |_| {
+        // It stays with a file that stays, and that one has been reported.
+        if (core.moved.holdsAttributes(d.path, owner.path)) return;
+    } else |e| {
+        // It went with its file, and the archive has it.
+        if (e == error.ENOENT and owner.gone) return;
+    }
+    removeOne(d);
+}
+
+fn placeKey(dir: usize, path: []const u8) []const u8 {
+    return std.fmt.allocPrint(core.arena, "{d} {s}", .{ dir, std.mem.trimEnd(u8, path, "/") }) catch core.oom();
+}
+
+/// For "x/._f" the path "x/f"; null for other names, and everywhere but on macOS.
+fn ownerOf(path: []const u8) ?[]const u8 {
+    const k = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| i + 1 else 0;
+    const name = core.moved.companionOf(path[k..]) orelse return null;
+    return std.mem.concat(core.arena, u8, &.{ path[0..k], name }) catch core.oom();
+}
+
+/// For "x/f" the path "x/._f"; null but on macOS.
+fn companionPath(path: []const u8) ?[]const u8 {
+    if (sys.is_linux) return null;
+    const p = std.mem.trimEnd(u8, path, "/");
+    const k = if (std.mem.lastIndexOfScalar(u8, p, '/')) |i| i + 1 else 0;
+    return std.mem.concat(core.arena, u8, &.{ p[0..k], "._", p[k..] }) catch core.oom();
+}
+
+fn removeOne(d: *Doomed) void {
+    d.done = true;
+    const now = sys.statAt(sys.cwd, d.path, .nofollow) catch |e| {
+        c.failure(d.path, "Cannot stat", e);
+        return;
+    };
+    // Taken before the attributes are looked at: whatever is added later shows when
+    // the file has been set aside.
+    const mark = markOf(d) catch |e| {
+        c.failure(d.path, "Cannot read the attributes", e);
+        return;
+    };
+    var names: [65536]u8 = undefined;
+    const extra = core.attrs.extra(d.path, &names) catch |e| {
+        c.failure(d.path, "Cannot read the attributes", e);
+        return;
+    };
+    if (extra) |x| {
+        c.problem("{f}: not removed, as the archive does not hold all of it: {s}", .{ c.sh(d.path), x });
+        return;
+    }
+    if (d.st.isDir()) {
+        if (!now.isDir() or !now.same(d.st)) {
+            c.problem("{f}: replaced while we read it; not removed", .{c.sh(d.path)});
+        } else if (!isEmpty(d.path)) {
+            c.failure(d.path, "Cannot rmdir", error.ENOTEMPTY);
+        } else takeAway(d, now, mark, "Cannot rmdir");
+        return;
+    }
+    // Removing one name of a file changes the ctime that its other names show.
+    const same = now.same(d.st) and now.size == d.st.size and now.mtime.order(d.st.mtime) == .eq and
+        (d.st.nlink > 1 or now.ctime.order(d.st.ctime) == .eq);
+    if (!same or !asArchived(d)) {
+        c.problem("{f}: changed since it was read; not removed", .{c.sh(d.path)});
+        return;
+    }
+    takeAway(d, now, mark, "Cannot unlink");
 }
 
 fn markOf(d: *const Doomed) sys.Error!?core.attrs.Mark {
@@ -339,10 +388,11 @@ fn markOf(d: *const Doomed) sys.Error!?core.attrs.Mark {
     return try core.attrs.mark(fd);
 }
 
-fn takeAway(d: *const Doomed, now: sys.Stat, mark: ?core.attrs.Mark, comptime what: []const u8) void {
+fn takeAway(d: *Doomed, now: sys.Stat, mark: ?core.attrs.Mark, comptime what: []const u8) void {
     const gone = core.moved.take(sys.cwd, d.path, now, .{ .st = now, .dst = "", .mark = mark }) catch |e|
         return c.failure(d.path, what, e);
     if (!gone) c.problem("{f}: changed just before its removal; not removed", .{c.sh(d.path)});
+    d.gone = gone;
 }
 
 /// Whether a directory is empty, so that one that stays need not be set aside.
