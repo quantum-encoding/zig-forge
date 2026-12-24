@@ -38,6 +38,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 forge_zig_require
 SOURCE_ID="$SCRIPT_DIR/../scripts/zig-source-id.sh"
 STAMP="$SCRIPT_DIR/../scripts/stamp-archive.sh"
+# shellcheck source=../scripts/archives-aside.sh
+. "$SCRIPT_DIR/../scripts/archives-aside.sh"
 
 WANTED=("$@")
 should_build() {
@@ -125,6 +127,7 @@ build_lib() {
     # use TLS today, but adding `-fPIC` universally protects against
     # the next TLS-using lib landing in this list and silently
     # breaking the Android build.
+    archives_aside "$output_dir/lib${lib_name}.a" || return 1
     if "$ZIG" build-lib \
         -target $ANDROID_TARGET \
         "-O$mode" \
@@ -138,11 +141,14 @@ build_lib() {
         2>&1; then
         "$STAMP" "$output_dir/lib${lib_name}.a" "$id" "$ZIG_TOOLCHAIN_ID" || {
             echo -e "${RED}  ✗ stamping $output_dir/lib${lib_name}.a failed${NC}"
+            archives_restore
             return 1
         }
+        archives_settle
         echo -e "${GREEN}  ✓ Android arm64 (stamped)${NC}"
         return 0
     else
+        archives_restore
         echo -e "${RED}  ✗ Android arm64 failed${NC}"
         return 1
     fi
@@ -218,16 +224,25 @@ native_android_step() {
 
     should_build "$dir" || return 2
     echo -e "${CYAN}Native zig build android in $dir...${NC}"
-    local id archive
+    local id archive stamped=0
     id="$("$SOURCE_ID" "$full_dir")"
+    archives_aside "$full_dir"/zig-out/lib/android-arm64/*.a || return 1
     if (cd "$full_dir" && "$ZIG" build android) 2>&1; then
         for archive in "$full_dir"/zig-out/lib/android-arm64/*.a; do
             [ -e "$archive" ] || continue
-            "$STAMP" "$archive" "$id" "$ZIG_TOOLCHAIN_ID" || { echo -e "${RED}  ✗ stamping $archive failed${NC}"; return 1; }
+            "$STAMP" "$archive" "$id" "$ZIG_TOOLCHAIN_ID" || { echo -e "${RED}  ✗ stamping $archive failed${NC}"; archives_restore; return 1; }
+            stamped=$((stamped + 1))
         done
+        if [ "$stamped" -eq 0 ]; then
+            archives_restore
+            echo -e "${RED}  ✗ $dir android step wrote no archive${NC}"
+            return 1
+        fi
+        archives_settle
         echo -e "${GREEN}  ✓ $dir android step (stamped)${NC}"
         return 0
     else
+        archives_restore
         echo -e "${RED}  ✗ $dir android step failed${NC}"
         return 1
     fi
