@@ -100,6 +100,22 @@ pub const Moved = struct {
         return m.renumbers.?;
     }
 
+    const Owner = union(enum) { none, changed, item: *Item };
+
+    /// For "._f" that is about to go as a file of its own, although it also has attributes
+    /// that f shows: f, which loses them with it. `changed` if f has others by now than
+    /// were copied; then neither may go.
+    pub fn ownerOf(m: *Moved, dir: sys.fd_t, name: []const u8, path: []const u8) sys.Error!Owner {
+        const of = companionOf(name) orelse return .none;
+        if (isGone(dir, of) or try besideOther(dir, of) == null) return .none;
+        const folder = path[0..if (std.mem.lastIndexOfScalar(u8, path, '/')) |k| k + 1 else 0];
+        const item = m.items.getPtr(std.mem.concat(core.arena, u8, &.{ folder, of }) catch core.oom()) orelse return .none;
+        const want = item.mark orelse return .none;
+        const fd = try sys.openAt(dir, of, .{ .nofollow = true, .nonblock = true });
+        defer sys.close(fd);
+        return if (std.mem.eql(u8, &want, &try attrs.mark(fd))) .{ .item = item } else .changed;
+    }
+
     pub fn removed(m: *Moved, st: Stat) void {
         if (st.isDir() or st.nlink <= 1)
             m.gone.append(core.arena, idOf(st)) catch core.oom()

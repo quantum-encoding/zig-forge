@@ -117,6 +117,19 @@ pub const Remover = struct {
         };
         if (!st.isDir()) {
             if (!r.agree(dir, name, st, .remove)) return false;
+            var owner: ?*core.moved.Item = null;
+            if (r.o.moved) |m| switch (m.ownerOf(dir, name, r.path.items) catch |e| {
+                r.failed(e);
+                return false;
+            }) {
+                .none => {},
+                .item => |i| owner = i,
+                .changed => {
+                    core.warn("{f} stays with the file it belongs to, whose attributes have changed", .{core.qa(r.path.items)});
+                    r.ok = false;
+                    return false;
+                },
+            };
             const gone = if (r.o.moved) |m| core.moved.take(dir, name, st, m.items.get(r.path.items)) else if (sys.unlinkAt(dir, name)) |_| true else |e| e;
             if (!(gone catch |e| {
                 if (r.o.force and e == error.ENOENT and core.moved.isGone(dir, name)) return true;
@@ -128,6 +141,8 @@ pub const Remover = struct {
                 r.ok = false;
                 return false;
             }
+            // The mark of a file without attributes: one that gets any now is kept.
+            if (owner) |i| i.mark = @splat(0);
             if (r.o.moved) |m| m.removed(st);
             r.say("removed ");
             return true;
