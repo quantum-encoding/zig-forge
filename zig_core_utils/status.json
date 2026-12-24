@@ -1,10 +1,10 @@
 {
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
-  "utilities": 132,
+  "utilities": 131,
   "converted": 128,
   "text": 0,
-  "pattern": 1,
+  "pattern": 0,
   "files": 0,
   "system": 0,
   "decide": 3,
@@ -128,33 +128,6 @@
    "decision": null,
    "gaps": [
     "-l above 512 is an error; GNU 9.7 quietly uses 512"
-   ]
-  },
-  {
-   "tool": "zbackup",
-   "builds": {
-    "macos": true,
-    "x86_64": true,
-    "aarch64": true
-   },
-   "libc_free": {
-    "x86_64": false,
-    "aarch64": false
-   },
-   "tests_macos": "8/8 tests passed",
-   "parity": {
-    "x86_64": {
-     "status": "no reference: forge-only tool"
-    },
-    "aarch64": {
-     "status": "no reference: forge-only tool"
-    }
-   },
-   "converted": false,
-   "group": "pattern",
-   "decision": null,
-   "gaps": [
-    "not converted yet: it is to replace system programs, so it waits for the shared helpers that replace files safely and for their review; this one changes nothing"
    ]
   },
   {

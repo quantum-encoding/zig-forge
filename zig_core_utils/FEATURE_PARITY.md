@@ -233,7 +233,6 @@ Not ready for use; do not install. It refuses to run as a set-user-ID program.
 
 | Utility | Type | Status | Notes |
 |---------|------|--------|-------|
-| zbackup | Custom | Partial | Shows what it would do; changes nothing yet |
 | zbench | Custom | Full | Benchmarking (hyperfine-like) |
 | zcurl | Extended | Partial | Basic HTTP, lacks advanced curl features |
 | zfind | Extended | Full | File finder with predicates |

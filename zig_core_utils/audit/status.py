@@ -18,7 +18,7 @@ from build import tools  # noqa: E402
 GROUPS = {
     "text": "zcut zpaste ztr zuniq zcomm zjoin zfold zfmt zexpand zunexpand zhead ztail ztac znl zwc zpr zptx zsplit "
             "zcsplit ztsort zshuf zseq znumfmt zfactor zod zecho zprintf zyes ztee",
-    "pattern": "zgrep zsed zawk zjq zexpr zregex zxargs zmore zdircolors ztree zdu zdf zbench ztar zbackup",
+    "pattern": "zgrep zsed zawk zjq zexpr zregex zxargs zmore zdircolors ztree zdu zdf zbench ztar",
     "files": "zln zlink zunlink zmkdir zrmdir zmkfifo zmknod ztouch ztruncate zdd zshred zsync zinstall zmktemp zchmod "
              "zchown zchgrp zchroot zchcon zruncon zstat ztest zreadlink zrealpath zbasename zdirname zpathchk zpwd",
     "system": "zb2sum zmd5sum zsha1sum zsha256sum zsha512sum zcksum zsum zhashsum zbase32 zbase64 zbasenc zgzip zxz zzstd "
@@ -32,8 +32,6 @@ DECIDE = {
     "zcurl": "TLS: which trust store and TLS code; the present tool has its own HTTP path.",
 }
 GAPS = {
-    "zbackup": ["not converted yet: it is to replace system programs, so it waits for the shared helpers that replace files safely "
-                "and for their review; this one changes nothing"],
     "zseq": ["same 80-bit numbers on every system; GNU on arm64 uses 128 bits, so long results differ there (deliberate)"],
     "znumfmt": ["same 80-bit numbers on every system; GNU on arm64 uses 128 bits, so long results differ there (deliberate)"],
     "zprintf": ["same 80-bit numbers on every system; GNU on arm64 uses 128 bits, so long results differ there (deliberate)"],

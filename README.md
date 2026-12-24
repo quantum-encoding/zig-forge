@@ -292,7 +292,7 @@ High-performance Zig implementations of GNU coreutils optimized for modern hardw
 | **Partial** | 48 (36%) | Core functionality complete, some options missing |
 | **Basic** | 12 (9%) | Minimal implementation |
 
-### Categories (132 utilities)
+### Categories (131 utilities)
 
 | Category | Count | Utilities |
 |----------|-------|-----------|
@@ -303,7 +303,7 @@ High-performance Zig implementations of GNU coreutils optimized for modern hardw
 | **Path/Name Utils** | 8 | `zbasename` `zdirname` `zpathchk` `zreadlink` `zrealpath` `zstat` `ztest` `zexpr` |
 | **Process/Permission** | 13 | `zchgrp` `zchmod` `zchown` `zchroot` `zkill` `znice` `znohup` `zpgrep` `zpkill` `zruncon` `zstdbuf` `zsudo` `ztimeout` |
 | **Misc Utilities** | 22 | `zcomm` `zcsplit` `zecho` `zunexpand` `zfactor` `zfalse` `ztrue` `zmktemp` `znumfmt` `zod` `zpr` `zprintf` `zptx` `zseq` `zshuf` `zsleep` `zsync` `ztee` `ztsort` `zunlink` `zyes` `zsss` |
-| **Extended/Custom** | 21 | `zbackup` `zbench` `zcurl` `zfind` `zgzip` `zjq` `zmore` `zping` `zregex` `zstty` `ztar` `ztime` `ztree` `zvdir` `zxz` `zzstd` `zcopy` `zpaste` `zuptime` `zfree` `zsys` |
+| **Extended/Custom** | 20 | `zbench` `zcurl` `zfind` `zgzip` `zjq` `zmore` `zping` `zregex` `zstty` `ztar` `ztime` `ztree` `zvdir` `zxz` `zzstd` `zcopy` `zpaste` `zuptime` `zfree` `zsys` |
 
 ### Performance
 

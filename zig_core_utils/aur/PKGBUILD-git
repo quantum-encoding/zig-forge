@@ -16,7 +16,7 @@ sha256sums=('SKIP')
 
 # List of all utilities to build
 _utilities=(
-    zarch zawk zb2sum zbackup zbase32 zbase64 zbasename zbasenc
+    zarch zawk zb2sum zbase32 zbase64 zbasename zbasenc
     zcat zchcon zchgrp zchmod zchown zchroot zcksum zclip zcomm zcp
     zcsplit zcurl zcut zdate zdd zdf zdir zdircolors zdirname zdu
     zecho zenv zexpand zexpr zfactor zfalse zfind zfmt zfold zfree

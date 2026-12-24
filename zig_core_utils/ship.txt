@@ -7,7 +7,6 @@
 zarch
 zawk
 zb2sum
-zbackup
 zbase32
 zbase64
 zbasename

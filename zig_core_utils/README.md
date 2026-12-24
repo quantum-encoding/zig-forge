@@ -1,6 +1,6 @@
 # Zig Core Utils
 
-Zig implementations of the GNU core utilities and some related tools, 132 in all, for Linux
+Zig implementations of the GNU core utilities and some related tools, 131 in all, for Linux
 (x86_64 and arm64) and macOS.
 
 ## Status
@@ -275,7 +275,6 @@ Benchmarked on Samsung 990 EVO Pro NVMe (7400 MB/s), Intel Core i9, 17,854 files
 
 | Utility | Description | Type | Parity |
 |---------|-------------|------|--------|
-| `zbackup` | Coreutils swap manager; shows what it would do, changes nothing yet | Custom | Partial |
 | `zbench` | Benchmarking (hyperfine-like) | Custom | Full |
 | `zcurl` | URL transfer tool | Extended | Partial |
 | `zfind` | File finder | Extended | Full |
@@ -312,6 +311,53 @@ cd zfind && zig build -Doptimize=ReleaseFast
 # Build all utilities (from zig_core_utils directory)
 ./build-all.sh
 ```
+
+## Using the tools by their usual names
+
+To get these tools when you type `ls` or `grep`, put links to them in a folder of your own, and
+that folder first in your `PATH`. Nothing of the system is replaced, and no root is needed. Put
+the programs where they can stay; here that is `~/zig-tools`:
+
+```bash
+mkdir -p ~/zig-tools ~/zbin
+cp */zig-out/bin/z* ~/zig-tools/          # after ./build-all.sh; with --out DIR: DIR/bin/z*
+
+# One tool
+ln -s ~/zig-tools/zls ~/zbin/ls
+
+# Or all of those whose usual name is a command that the system has
+for p in ~/zig-tools/z*; do
+    n=${p##*/z}
+    case $n in sudo|curl|xz|zstd) continue ;; esac
+    if command -v "$n" > /dev/null; then ln -sf "$p" ~/zbin/"$n"; fi
+done
+```
+
+The four left out would do less than the command they hide. Then add this line at the end of
+`~/.bashrc` for bash, or `~/.zshrc` for zsh, and open a new terminal:
+
+```bash
+export PATH="$HOME/zbin:$PATH"
+```
+
+`type -a ls` lists what the name leads to; the first path is the one you get. `/usr/bin/ls`
+(`/bin/ls` on macOS) is always the system's.
+
+**To undo it,** take that line out again and open a new terminal. For one tool, delete its link
+in `~/zbin`. That folder holds only links, so deleting all of it loses nothing.
+
+**Who gets which tool:**
+
+- What the system starts, such as services, cron jobs and package updates, does not read your
+  shell's settings and keeps the originals. So does what `sudo` runs where it sets a `PATH` of its
+  own, as on Debian.
+- Your own scripts, makefiles and installers get these tools when you start them from such a
+  terminal. A script that must have the originals can begin with `PATH=/usr/bin:/bin`.
+- Commands built into the shell, such as `echo`, `test` and `printf`, stay the shell's.
+
+**A few options still differ** from GNU's. Before you rely on a tool, look it up in
+[status.json](status.json): `parity` has the number of comparison cases that pass, and `gaps` the
+known differences. On macOS more changes, because its own commands are BSD's and not GNU's.
 
 ## Usage Examples
 
@@ -876,60 +922,6 @@ zvdir -hart /var/log
 
 Non-printable characters are escaped as octal (e.g., newline becomes `\012`).
 
-### zbackup - Coreutils Swap Manager
-
-```bash
-# Show status of all utilities
-zbackup status
-
-# List available Zig utilities by category
-zbackup list
-
-# Install single utility (backs up GNU first)
-sudo zbackup install ls
-
-# Install multiple utilities
-sudo zbackup install ls grep du find
-
-# Install all available utilities
-sudo zbackup install --all
-
-# Preview installation (dry-run)
-zbackup --dry-run install --all
-
-# Restore GNU utility from backup
-sudo zbackup restore ls
-
-# Restore all GNU utilities
-sudo zbackup restore --all
-
-# Test utility before installing
-zbackup test grep
-
-# Test all utilities
-zbackup test --all
-```
-
-**Features:**
-- Automatic backup before swap (to `/usr/local/backup/gnu/`)
-- Atomic swap using `rename()`
-- Color-coded status display (ACTIVE=green, READY=yellow, GNU=dim)
-- Performance ratios for each utility
-- Dry-run mode for preview
-- Easy rollback with restore command
-
-**Status output example:**
-```
-  Zig Coreutils Status
-  ====================
-
-  Utility      Zig Name     Status     Backup     Category   Perf
-  ----------------------------------------------------------------------
-  ls           zls          ACTIVE    YES       file       2.1x
-  grep         zgrep        READY     NO        text       2.8x
-  du           zdu          GNU       NO        file       3.2x
-```
-
 ### ztr - Character Translation
 
 ```bash
@@ -1311,7 +1303,6 @@ zig_core_utils/
 ├── zarch/                 # Print machine architecture
 ├── zawk/                  # Pattern scanning and processing
 ├── zb2sum/                # BLAKE2 checksums
-├── zbackup/               # Coreutils swap manager
 ├── zbase32/               # Base32 encode/decode
 ├── zbase64/               # Base64 encode/decode
 ├── zbasename/             # Strip directory from path
