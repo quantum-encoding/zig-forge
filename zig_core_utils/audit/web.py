@@ -8,6 +8,7 @@
 
 /a, /empty, /nul     a page, nothing, binary data
 /echo                what was asked: method, path, headers, body
+/sum                 the length and the checksum of what was sent
 /form                the form that was sent, with its random boundary replaced
 /status/N            status N with a body
 /to/N?URL            status N with that Location
@@ -64,6 +65,8 @@ class Web(socketserver.StreamRequestHandler):
             text = "\n".join([f"{self.method} {path}"] + sorted(f"{k}: {v}" for k, v in head if k not in OWN)
                              + ["agent " + ("yes" if heads.get("user-agent") else "no")])
             self.answer(200, text.encode() + b"\n" + body + b"\n")
+        elif kind == "sum":
+            self.answer(200, f"{self.method} {len(body)} {zlib.crc32(body):08x} {heads.get('content-type')}\n".encode())
         elif kind == "form":
             kind, _, line = heads.get("content-type", "").partition("; boundary=")
             self.answer(200, kind.encode() + b"\n" + (body.replace(line.encode(), b"LINE") if line else body))

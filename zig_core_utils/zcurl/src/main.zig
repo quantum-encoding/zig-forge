@@ -68,6 +68,7 @@ const help =
     \\
     \\How hard to try:
     \\  -m, --max-time SECONDS     for the whole transfer
+    \\      --connect-timeout SECONDS  for each connection, from its name to TLS
     \\      --retry N              try N more times after a time-out or status 408, 429,
     \\                             500, 502, 503 or 504
     \\      --retry-delay SECONDS  wait this long each time
@@ -102,6 +103,56 @@ pub fn main(i: core.Init) u8 {
 }
 
 var opt: Options = .{};
+
+/// What a request carries: a file is read while it is sent.
+const Body = union(enum) {
+    none,
+    bytes: []const u8,
+    file: *File,
+
+    fn length(b: Body) u64 {
+        return switch (b) {
+            .none => 0,
+            .bytes => |x| x.len,
+            .file => |f| f.size,
+        };
+    }
+
+    /// A file of the length that was announced, or the reason why not.
+    fn open(path: []const u8) sys.Error!Body {
+        const f = &core.alloc(File, 1)[0];
+        f.* = .{ .fd = try sys.open(path, .{}) };
+        f.size = (try sys.fstat(f.fd)).size;
+        return .{ .file = f };
+    }
+};
+
+const File = struct {
+    fd: sys.fd_t,
+    size: u64 = 0,
+    reader: std.Io.Reader = undefined,
+    err: ?sys.Error = null,
+
+    var buffer: [128 << 10]u8 = undefined;
+
+    fn rewind(ctx: ?*anyopaque) error{BodyUnavailable}!*std.Io.Reader {
+        const f: *File = @ptrCast(@alignCast(ctx));
+        _ = sys.seek(f.fd, 0, .set) catch return error.BodyUnavailable;
+        f.reader = .{ .vtable = &.{ .stream = stream }, .buffer = &buffer, .seek = 0, .end = 0 };
+        return &f.reader;
+    }
+
+    fn stream(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
+        const f: *File = @alignCast(@fieldParentPtr("reader", r));
+        const n = sys.read(f.fd, limit.slice(try w.writableSliceGreedy(1))) catch |e| {
+            f.err = e;
+            return error.ReadFailed;
+        };
+        if (n == 0) return error.EndOfStream;
+        w.advance(n);
+        return n;
+    }
+};
 
 /// One try at one URL, and what came of it.
 pub const Transfer = struct {
@@ -220,7 +271,7 @@ fn again(t: *Transfer, e: ?anyerror) ?[]const u8 {
     // What went to standard output cannot be taken back.
     if (t.exit == 0 or (t.sink.temp == null and t.received() > 0)) return null;
     const err = e orelse return if (opt.retry_all) "(retrying all errors)" else null;
-    if (err == error.Timeout) return "timeout";
+    if (err == error.Timeout or err == error.ConnectTimeout) return "timeout";
     if (err == error.ConnectionRefused and opt.retry_refused) return "connection refused";
     if (t.exit == 6 and err != error.UnknownHostName) return "name lookup failed";
     return if (opt.retry_all) "(retrying all errors)" else null;
@@ -247,37 +298,41 @@ fn stop(t: *Transfer, code: u8, comptime fmt: []const u8, args: anytype) Stop {
 
 // ── The request ─────────────────────────────────────────────────────────────
 
-/// Work out the method, URL, headers and body. Returns the body, null for none.
-fn prepare(client: *Client, t: *Transfer, upload: ?[]const u8, headers: *std.ArrayListUnmanaged(std.http.Header)) Stop!?[]const u8 {
-    var body: ?[]const u8 = null;
+/// Work out the method, URL, headers and body.
+fn prepare(client: *Client, t: *Transfer, upload: ?[]const u8, headers: *std.ArrayListUnmanaged(std.http.Header)) Stop!Body {
+    var body: Body = .none;
     var content_type: []const u8 = if (opt.json) "application/json" else "application/x-www-form-urlencoded";
     if (upload) |f| {
-        body = options.read(f) catch |e| return stop(t, 26, "cannot read '{s}': {s}", .{ f, options.why(e) });
+        body = if (options.isLarge(f))
+            Body.open(f) catch |e| return stop(t, 26, "cannot read '{s}': {s}", .{ f, core.errno.message(e) })
+        else
+            .{ .bytes = options.read(f) catch |e| return stop(t, 26, "cannot read '{s}': {s}", .{ f, options.why(e) }) };
         t.method = .PUT;
-    } else if (opt.data) |d| if (!opt.query) {
-        body = d.items;
-        t.method = .POST;
-    };
+    } else if (!opt.query) {
+        if (opt.data) |d| body = .{ .bytes = d.items };
+        if (opt.data_file) |f| body = Body.open(f) catch |e| return stop(t, 26, "cannot read '{s}': {s}", .{ f, core.errno.message(e) });
+        if (body != .none) t.method = .POST;
+    } else options.gather(&opt);
     if (opt.form.items.len > 0) {
-        if (body != null or opt.query) options.usage("(2) -F cannot be combined with -d, -G or -T", .{});
+        if (body != .none or opt.query) options.usage("(2) -F cannot be combined with -d, -G or -T", .{});
         const parts = core.alloc(http.multipart.Part, opt.form.items.len);
         for (opt.form.items, parts) |f, *p| p.* = .{ .name = f.name, .data = f.data, .filename = f.filename, .content_type = f.content_type };
         const form = http.multipart.build(core.arena, client.io(), parts) catch |e| switch (e) {
             error.OutOfMemory => core.oom(),
             else => return stop(t, 2, "a type given with -F is not valid", .{}),
         };
-        body = form.bytes;
+        body = .{ .bytes = form.bytes };
         content_type = form.content_type;
         t.method = .POST;
     }
     if (opt.head) {
-        if (body != null) options.usage("(2) -I asks for headers only and sends no data", .{});
+        if (body != .none) options.usage("(2) -I asks for headers only and sends no data", .{});
         t.method = .HEAD;
     }
     if (opt.method) |m| {
         t.method = std.meta.stringToEnum(std.http.Method, m) orelse options.usage("(2) '{s}' is not a method that zcurl knows", .{m});
         if (t.method == .CONNECT) options.usage("(2) CONNECT is for proxies, which are not supported", .{});
-        if (body != null and !t.method.requestHasBody() and t.method != .DELETE) options.usage("(2) zcurl cannot send data with {s}", .{m});
+        if (body != .none and !t.method.requestHasBody() and t.method != .DELETE) options.usage("(2) zcurl cannot send data with {s}", .{m});
     }
 
     var user = opt.user;
@@ -302,7 +357,7 @@ fn prepare(client: *Client, t: *Transfer, upload: ?[]const u8, headers: *std.Arr
             if (h.drop) continue;
             const n = std.fmt.parseInt(u64, h.value, 10) catch std.math.maxInt(u64);
             // http_sentinel sends the right length by itself.
-            if (n == length(body)) continue;
+            if (n == body.length()) continue;
             return stop(t, 2, "the header {s} follows from the data and cannot be chosen", .{h.name});
         }
         if (h.drop) {
@@ -316,19 +371,15 @@ fn prepare(client: *Client, t: *Transfer, upload: ?[]const u8, headers: *std.Arr
     const agent = opt.agent orelse "zcurl/" ++ version;
     if (!given("user-agent")) try add(t, headers, "User-Agent", agent);
     if (!given("accept")) try add(t, headers, "Accept", if (opt.json) "application/json" else "*/*");
-    if (body != null and upload == null and !given("content-type"))
+    if (body != .none and upload == null and !given("content-type"))
         try add(t, headers, "Content-Type", content_type);
     if (user) |u| if (!given("authorization")) {
         const enc = std.base64.standard.Encoder;
         const text = core.alloc(u8, enc.calcSize(u.len));
         try add(t, headers, "Authorization", std.mem.concat(core.arena, u8, &.{ "Basic ", enc.encode(text, u) }) catch core.oom());
     };
-    t.sent = length(body);
+    t.sent = body.length();
     return body;
-}
-
-fn length(body: ?[]const u8) u64 {
-    return if (body) |b| b.len else 0;
 }
 
 fn given(name: []const u8) bool {
@@ -408,16 +459,23 @@ fn trust(client: *Client, t: *Transfer) Stop!void {
 
 /// Try once. The outcome is in `t`; the error, if it was one of the network's, is
 /// returned too.
-fn attempt(client: *Client, t: *Transfer, headers: []const std.http.Header, body: ?[]const u8) ?anyerror {
+fn attempt(client: *Client, t: *Transfer, headers: []const std.http.Header, body: Body) ?anyerror {
     t.start = sys.now(.mono);
     defer t.total = since(t.start);
     if (opt.verbose) showRequest(t, headers);
-    const result = client.requestStream(t.method, t.url, headers, body, .{ .ctx = t, .head = onHead, .redirect = onRedirect }, .{
+    const receiver: Client.Receiver = .{ .ctx = t, .head = onHead, .redirect = onRedirect };
+    const how: Client.RequestOptions = .{
         .decode_body = opt.compressed,
         .max_stream_size = opt.max_size orelse std.math.maxInt(u64),
         .timeout_ns = opt.timeout_ns,
+        .connect_timeout_ns = opt.connect_timeout_ns,
         .max_redirects = if (opt.follow) opt.max_redirects else 0,
-    });
+    };
+    const result = switch (body) {
+        .none => client.requestStream(t.method, t.url, headers, null, receiver, how),
+        .bytes => |b| client.requestStream(t.method, t.url, headers, b, receiver, how),
+        .file => |f| client.requestStreamFrom(t.method, t.url, headers, .{ .length = f.size, .ctx = f, .open = File.rewind }, receiver, how),
+    };
     if (result) |_| {} else |e| {
         explain(t, e);
         // The redirects that led here were answers too.
@@ -592,6 +650,9 @@ fn explain(t: *Transfer, e: anyerror) void {
             host, port, at, ms, if (e == error.ConnectionRefused) "Could not connect to server" else "No route to host",
         }),
         error.Timeout => t.fail(28, "{s} timed out after {d} milliseconds with {d} bytes received", .{ if (t.got_head) "Operation" else "Connection", ms, t.received() }),
+        error.ConnectTimeout => t.fail(28, "Connection timed out after {d} milliseconds", .{ms}),
+        error.BodyUnavailable, error.BodyReadFailed => t.fail(26, "Failed to read the data to send", .{}),
+        error.BodyTooShort => t.fail(26, "the file to send became shorter while it was sent", .{}),
         error.ConnectionResetByPeer, error.ReadFailed, error.HttpChunkInvalid => t.fail(56, "Recv failure: {s}", .{if (e == error.HttpChunkInvalid) "invalid chunk size" else "the connection broke"}),
         error.CertificateHostMismatch => t.fail(60, "SSL: the certificate is not for host name '{s}'{s}", .{ host, at }),
         error.CertificateExpired => t.fail(60, "SSL certificate problem: certificate has expired", .{}),

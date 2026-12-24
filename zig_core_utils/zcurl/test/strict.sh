@@ -8,6 +8,14 @@ cd "$D" || exit 1
 unset http_proxy https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy
 python3 "$HERE/../../audit/web.py" '
 n=0 bad=0
+# A server at $L whose queue is full, so that it answers no more connections.
+exec 9< <(exec python3 -c "
+import socket, sys, time
+s = socket.socket(); s.bind((\"127.0.0.1\", 0)); s.listen(0)
+c = [socket.socket() for i in range(4)]
+for x in c: x.setblocking(False); x.connect_ex(s.getsockname())
+print(s.getsockname()[1], flush=True); sys.stdout.close(); time.sleep(60)"); K=$!
+read -r p <&9; L=http://127.0.0.1:$p
 # is NAME STATUS TEXT COMMAND...: the exit status, and a part of what is written
 is() { name=$1 st=$2 text=$3; shift 3; got=$("$@" 2>&1); r=$?; n=$((n+1))
   [ $r = $st ] && [[ $got == *"$text"* ]] || { bad=$((bad+1)); echo "FAIL $name: status $r, output: $got"; }; }
@@ -64,5 +72,7 @@ no "answers before a retry" busy $T -s --retry 2 --retry-delay 1 $U/busy/2/y
 is "Retry-After" 0 "Will retry in 2 seconds. 1 retry left." $T --retry 1 "$U/busy/1/z?after"
 is "no time left to retry" 0 busy $T -s --retry 5 --retry-delay 9 --retry-max-time 3 $U/busy/9/t
 is "standard output by name" 0 "a page" $T -s -o /dev/stdout $U/a
+is "no answer to a connection" 28 "Connection timed out" $T -sS --connect-timeout 0.3 $L/
+is "a connection in time" 0 two $T -sS --connect-timeout 0.8 $U/slow
 is "bytes come at once" 28 one $T -sS -m 0.5 $U/slow
-echo "$n checks, $bad bad"; [ $bad = 0 ]'
+kill $K; echo "$n checks, $bad bad"; [ $bad = 0 ]'

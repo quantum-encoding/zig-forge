@@ -39,6 +39,8 @@ pub const Options = struct {
     headers: std.ArrayListUnmanaged(Header) = .empty,
     method: ?[]const u8 = null,
     data: ?std.ArrayListUnmanaged(u8) = null,
+    /// A file that is all of the data, and too large to be read beforehand.
+    data_file: ?[]const u8 = null,
     form: std.ArrayListUnmanaged(Field) = .empty,
     /// The data came from --json.
     json: bool = false,
@@ -63,6 +65,7 @@ pub const Options = struct {
     agent: ?[]const u8 = null,
     write_out: []const u8 = "",
     timeout_ns: u64 = 0,
+    connect_timeout_ns: u64 = 0,
     max_size: ?u64 = null,
     retries: u64 = 0,
     /// Null: one second, twice as long each time.
@@ -123,6 +126,7 @@ const Id = enum {
     range,
     write_out,
     max_time,
+    connect_timeout,
     max_filesize,
     retry,
     retry_delay,
@@ -196,6 +200,7 @@ const table = [_]Option{
     .{ 'r', "range", .range },
     .{ 'w', "write-out", .write_out },
     .{ 'm', "max-time", .max_time },
+    .{ 0, "connect-timeout", .connect_timeout },
     .{ 0, "max-filesize", .max_filesize },
     .{ 0, "retry", .retry },
     .{ 0, "retry-delay", .retry_delay },
@@ -209,7 +214,6 @@ const table = [_]Option{
     .{ 0, "location-trusted", .refused },
     .{ 0, "tlsv1.3", .refused },
     .{ 0, "tls-max", .refused },
-    .{ 0, "connect-timeout", .refused },
     .{ 'x', "proxy", .refused },
     .{ 'K', "config", .refused },
     .{ 'c', "cookie-jar", .refused },
@@ -243,7 +247,6 @@ fn reason(long: []const u8) []const u8 {
         .{ "insecure", "certificates are always checked; trust a private one with --cacert FILE" },
         .{ "location-trusted", "passwords, cookies and own headers never follow a redirect to another host" },
         .{ "tlsv1.3", "zcurl cannot keep to TLS 1.3; it uses 1.3 or 1.2, whichever the server has" },
-        .{ "connect-timeout", "not supported; --max-time limits the whole transfer" },
         .{ "proxy", "proxies are not supported" },
         .{ "oauth2-bearer", "not supported; use -H 'Authorization: Bearer ...'" },
         .{ "remote-header-name", "not supported; a server does not choose where files go" },
@@ -373,7 +376,9 @@ fn value(o: *Options, id: Id, opt: []const u8, v: []const u8) void {
             data(o, text[0..n], "&");
         } else data(o, v, "&"),
         .data_raw => data(o, v, "&"),
-        .data_binary => data(o, if (v.len > 0 and v[0] == '@') contents(opt, v[1..]) else v, "&"),
+        .data_binary => if (o.data == null and o.data_file == null and v.len > 1 and v[0] == '@' and isLarge(v[1..])) {
+            o.data_file = v[1..];
+        } else data(o, if (v.len > 0 and v[0] == '@') contents(opt, v[1..]) else v, "&"),
         .data_urlencode => {
             const at = std.mem.indexOfAny(u8, v, "=@");
             const name = v[0 .. at orelse 0];
@@ -411,6 +416,7 @@ fn value(o: *Options, id: Id, opt: []const u8, v: []const u8) void {
         .range => put(&o.headers, Header{ .name = "Range", .value = concat(&.{ "bytes=", v }) }),
         .write_out => o.write_out = if (v.len > 0 and v[0] == '@') contents(opt, v[1..]) else v,
         .max_time => o.timeout_ns = seconds(opt, v),
+        .connect_timeout => o.connect_timeout_ns = seconds(opt, v),
         .max_filesize => o.max_size = size(opt, v),
         .retry => o.retries = number(opt, v),
         .retry_delay => {
@@ -437,6 +443,14 @@ fn header(o: *Options, line: []const u8) void {
         return;
     }
     put(&o.headers, Header{ .name = line[0..at], .value = v, .drop = v.len == 0 });
+}
+
+/// Read a large file into memory after all, to join it with something else.
+pub fn gather(o: *Options) void {
+    const path = o.data_file orelse return;
+    o.data_file = null;
+    o.data = .empty;
+    add(&o.data.?, &.{contents("--data-binary", path)});
 }
 
 /// "name=text", "name=@file" to send a file, or "name=<file" for its contents alone,
@@ -520,6 +534,7 @@ fn typeOf(name: []const u8) []const u8 {
 }
 
 fn data(o: *Options, d: []const u8, between: []const u8) void {
+    gather(o);
     if (o.data == null) o.data = .empty else add(&o.data.?, &.{between});
     add(&o.data.?, &.{d});
 }
@@ -540,8 +555,15 @@ pub fn encode(b: *std.ArrayListUnmanaged(u8), s: []const u8, plus: bool) void {
     };
 }
 
-/// The largest body to send. It is held in memory.
+/// The most that is held in memory to be sent: pipes, forms and joined data.
 const max_upload = 1 << 30;
+
+/// Whether a file is better read while it is sent. A small one is read beforehand,
+/// also because files of the kernel do not tell their true size.
+pub fn isLarge(path: []const u8) bool {
+    const st = sys.stat(path) catch return false;
+    return st.isReg() and st.size > 1 << 20;
+}
 
 /// A file, or standard input for "-".
 fn contents(opt: []const u8, path: []const u8) []u8 {
@@ -570,7 +592,7 @@ fn failed(e: anyerror) error{Failed} {
 }
 
 pub fn why(e: error{ TooLarge, Failed }) []const u8 {
-    return if (e == error.TooLarge) "larger than 1 GiB, the most zcurl can send" else core.errno.message(read_error);
+    return if (e == error.TooLarge) "larger than 1 GiB, the most that zcurl holds in memory" else core.errno.message(read_error);
 }
 
 fn number(opt: []const u8, v: []const u8) u64 {
