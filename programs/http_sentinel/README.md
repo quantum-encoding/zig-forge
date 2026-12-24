@@ -1,6 +1,6 @@
 # http_sentinel
 
-http_sentinel is a pure-Zig HTTP/1.1 client library: it sends requests over TCP or TLS through `std.http.Client` and reads the responses (buffered, streamed to a writer, or as server-sent events), with no C and no libc, on Zig 0.17 and 0.16.
+http_sentinel is a pure-Zig HTTP/1.1 client library: it sends requests over TCP or TLS through `std.http.Client` and reads the responses (buffered, streamed to a writer, or as server-sent events), with no C and no libc, on Zig 0.17 with the forge's patches (`scripts/patch-zig-0.17.sh`): it refuses to compile with a standard library that does not check who may sign a certificate.
 
 On top of the client it has a retry policy, a client pool and a JSON Lines request engine, also promoted. The package also carries clients for AI-provider APIs and a CSV batch runner for them, which are **not** part of the promoted scope below.
 
@@ -109,7 +109,7 @@ zig run tools/mutate.zig -- "$(command -v zig)" /tmp/mutate-cache   # replay eve
 ```
 
 `zig build test` runs every test root listed in `build.zig`, the 11-check
-`attack-tests` executable and the no-C gate, on both Zig 0.17.0-p1 and 0.16.0.
+`attack-tests` executable and the no-C gate, on the forge's patched Zig 0.17.0.
 0.17 caches test results, so count tests from a fresh `--cache-dir`.
 `-Dtest-filter=<text>` runs only the tests whose name contains the text.
 No test needs a network or an API key. `MUTATIONS.md` records the replay of

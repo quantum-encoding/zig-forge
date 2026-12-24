@@ -8,6 +8,16 @@ const tls = std.crypto.tls;
 const Io = std.Io;
 const linux = std.os.linux;
 
+// Certificates are checked by Zig's standard library, whose release does not check that the one
+// who signed a certificate may do so (ziglang/zig #35877, #37353). Built with that, anyone on the
+// way could pass for a server, so it is refused.
+comptime {
+    if (!@hasDecl(std.crypto.Certificate.Parsed, "isCa")) @compileError(
+        "this Zig's standard library lacks certificate checks that zigix_chat needs (ziglang/zig #35877, #37353). " ++
+            "Build with the forge's Zig: scripts/patch-zig-0.17.sh installs it, and `zig` on PATH may be another one",
+    );
+}
+
 const posix = @import("posix_c.zig");
 const random = @import("random.zig");
 const Bundle = std.crypto.Certificate.Bundle;
