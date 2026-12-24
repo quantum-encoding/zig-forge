@@ -1,7 +1,8 @@
 #!/bin/bash
-# strict.sh ZCURL: where zcurl is stricter than curl, against audit/web.py
+# strict.sh ZCURL [ZIG]: where zcurl is stricter than curl, against audit/web.py
+# ZIG is the version that built it: with 0.16 no certificate is right for an address.
 T=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); HERE=$(cd "$(dirname "$0")" && pwd)
-D=$(mktemp -d); export T D
+D=$(mktemp -d); export T D ZIG=${2:-}
 trap 'find "$D" -mindepth 1 -delete; rmdir "$D"' EXIT
 cd "$D" || exit 1
 unset http_proxy https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy
@@ -42,6 +43,9 @@ is "a certificate that is not trusted" 60 "--cacert" $T -sS $S/a
 is "a certificate that is trusted" 0 "a page" $T -sS --cacert $C $S/a
 is "the same by a variable" 0 "a page" env CURL_CA_BUNDLE=$C $T -sS $S/a
 is "a certificate for another name" 60 "host name" $T -sS --cacert $C ${S/localhost/127.0.0.1}/a
+is "https to an IPv6 address, not trusted" 60 "" $T -sS $X/a
+if [[ $ZIG != 0.16* ]]; then is "https to an IPv6 address" 0 "a page" $T -sS --cacert $C $X/a
+is "a redirect to it" 0 "agent yes" $T -gsSL --cacert $C "$S/to/302?$X/echo"; fi
 is "a file without certificates" 77 "certificate file" $T -sS --cacert /dev/null $S/a
 is "from https to http" 1 "not followed" $T -sSL --cacert $C "$S/to/302?$U/a"
 echo keep > f; ln -s f link; ln -s gone dangling

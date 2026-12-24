@@ -3,7 +3,8 @@
 
   web.py COMMAND      $U is http://127.0.0.1:PORT, $P the port, $Q a second server's URL,
                       $V the first one's on the IPv6 address ::1; $S one for https
-                      as localhost, whose own certificate is the file $C
+                      as localhost, $X one for https on ::1; the file $C is their
+                      certificate, which names localhost and ::1
 
 /a, /empty, /nul     a page, nothing, binary data
 /echo                what was asked: method, path, headers, body
@@ -119,40 +120,46 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
 
 
+class Server6(Server):
+    address_family = socket.AF_INET6
+
+
 def secure(folder):
-    """A server with a certificate for localhost that nothing else trusts."""
+    """Servers with a certificate for localhost and ::1 that nothing else trusts."""
     cert, key = folder + "/cert.pem", folder + "/key.pem"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-addext",
-                    "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
+                    "subjectAltName=DNS:localhost,IP:::1", "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
     c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     c.load_cert_chain(cert, key)
 
-    class Secure(Server):
+    class Secure:
         def get_request(self):
-            s, a = super().get_request()
+            s, a = self.socket.accept()
             return c.wrap_socket(s, server_side=True, do_handshake_on_connect=False), a
 
         def handle_error(self, request, client_address):
             pass
 
-    return Secure(("127.0.0.1", 0), Web), cert
+    class Secure4(Secure, Server):
+        pass
 
+    class Secure6(Secure, Server6):
+        pass
 
-class Server6(Server):
-    address_family = socket.AF_INET6
+    return Secure4(("127.0.0.1", 0), Web), Secure6(("::1", 0), Web), cert
 
 
 if __name__ == "__main__":
     one, two = Server(("127.0.0.1", 0), Web), Server(("127.0.0.1", 0), Web)
     six = Server6(("::1", 0), Web)
     folder = tempfile.TemporaryDirectory()
-    tls, cert = secure(folder.name)
-    for s in (one, two, six, tls):
+    tls, tls6, cert = secure(folder.name)
+    for s in (one, two, six, tls, tls6):
         threading.Thread(target=s.serve_forever, daemon=True).start()
     p, q = one.server_address[1], two.server_address[1]
     env = dict(os.environ, U=f"http://127.0.0.1:{p}", P=str(p), Q=f"http://127.0.0.1:{q}",
                V=f"http://[::1]:{six.server_address[1]}",
-               S=f"https://localhost:{tls.server_address[1]}", C=cert)
+               S=f"https://localhost:{tls.server_address[1]}", X=f"https://[::1]:{tls6.server_address[1]}", C=cert)
     r = subprocess.run(["bash", "-c", sys.argv[1]], env=env).returncode
     sys.stdout.flush()
     folder.cleanup()

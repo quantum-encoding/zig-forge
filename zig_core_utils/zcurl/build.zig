@@ -57,5 +57,6 @@ pub fn build(b: *std.Build) void {
     const strict = b.addSystemCommand(&.{"bash"});
     strict.addFileArg(b.path("test/strict.sh"));
     strict.addArtifactArg(exe);
+    strict.addArg(@import("builtin").zig_version_string);
     step.dependOn(&strict.step);
 }
