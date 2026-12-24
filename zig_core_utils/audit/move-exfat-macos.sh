@@ -55,7 +55,7 @@ done
 race() {
   local i d n=0 lost=0 set
   for i in $(seq 30); do
-    d=ex/r$1$i; mkdir -p $d/s; for f in 1 2 3; do echo $f > $d/s/$f; xattr -w user.tag old $d/s/$f; done; : > $d/s/none; xattr -w user.tag old $d/s/none; xattr -w user.tag old $d/s
+    d=ex/r$1$i; mkdir -p $d/s; for f in 1 2 3; do echo $f > $d/s/$f; xattr -w user.tag old $d/s/$f; done; touch $d/s/none; xattr -w user.tag old $d/s/none; xattr -w user.tag old $d/s
     $P/zmv $d/$2 ap/r$1$i 2>/dev/null & p=$!
     perl -e "select undef, undef, undef, $i / 1500"
     set=no; xattr -w user.tag new $d/$2$3 2>/dev/null && set=yes; wait $p
@@ -67,15 +67,15 @@ race() {
 race file s/1 ""; race member s /2; race folder s ""; race empty s/none ""
 
 # macOS gives an empty file here a new number with every name.
-: > ex/none; $P/zmv ex/none ap/none; r=$?; ok "an empty file (exit $r)" '[ $r = 0 -a ! -e ex/none -a -f ap/none -a ! -s ap/none ]'
-mkdir ex/e ex/e/sub; : > ex/e/one; : > ex/e/sub/two; echo x > ex/e/three; : > ex/e/tagged; xattr -w user.tag t ex/e/tagged; $P/zmv ex/e ap/e; r=$?
+touch ex/none; $P/zmv ex/none ap/none; r=$?; ok "an empty file (exit $r)" '[ $r = 0 -a ! -e ex/none -a -f ap/none -a ! -s ap/none ]'
+mkdir ex/e ex/e/sub; touch ex/e/one; touch ex/e/sub/two; echo x > ex/e/three; touch ex/e/tagged; xattr -w user.tag t ex/e/tagged; $P/zmv ex/e ap/e; r=$?
 ok "a folder with empty files (exit $r)" '[ $r = 0 -a ! -e ex/e -a -f ap/e/one -a -f ap/e/sub/two -a "$(cat ap/e/three)$(tag ap/e/tagged)" = xt ]'
 
 # A name with an accent, made in the short form as Windows does, is listed on FAT in the
 # long one. In that it cannot be renamed there, until the disk has been mounted anew.
 u=$(printf '\303\274'); there() { perl -e 'exit !lstat $ARGV[0]' "$1"; }
 for w in made mounted; do
-  mkdir ex/n "ex/n/d$u"; echo x > "ex/n/f$u.txt"; : > "ex/n/e$u.txt"; echo y > "ex/n/d$u/g$u.txt"; xattr -w user.tag t "ex/n/f$u.txt"; echo s > "ex/s$u.txt"; : > "ex/z$u.txt"
+  mkdir ex/n "ex/n/d$u"; echo x > "ex/n/f$u.txt"; touch "ex/n/e$u.txt"; echo y > "ex/n/d$u/g$u.txt"; xattr -w user.tag t "ex/n/f$u.txt"; echo s > "ex/s$u.txt"; touch "ex/z$u.txt"
   [ $w = mounted ] && again; $P/zmv ex/n ap/n$w; r=$?
   ok "a folder with accented names, just $w (exit $r)" '[ $r = 0 -a "$(cat ap/n$w/f*.txt ap/n$w/d*/g*.txt | tr -d "\n")$(tag ap/n$w/f*.txt)" = xyt -a -f ap/n$w/e*.txt ] && ! there ex/n'
   for k in s z; do n=$(echo ex/$k*.txt); $P/zmv "$n" ap/$k$w; r=$?; ok "a single $([ $k = z ] && echo "empty ")file with an accent, just $w (exit $r)" '[ $r = 0 -a -f ap/$k$w -a -z "$(find ex -maxdepth 1 -name "$k*.txt")" ]'; done
