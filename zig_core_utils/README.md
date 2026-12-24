@@ -22,6 +22,10 @@ estimates that were not measured; where they disagree with status.json, status.j
 
 ## Warning: tools that remove or replace files
 
+- **`zmv` on a Mac, from or to FAT32 and exFAT disks** such as USB sticks: if a file of your own is
+  named `._X` and lies beside a file `X`, moving `X` alone deletes or overwrites `._X` without a word.
+  Move the whole folder instead. Apple's `mv` loses it too: macOS deletes `._X` with `X`, whichever
+  program does it. And do not change tags of files while they are being moved.
 - **Old builds of `zmv`**, from before commit 5a31dccf, can lose files when moving between file
   systems, in some cases with exit status 0. Replace them. Moves within one file system were not
   affected. Builds from before commit b963bf60 can lose a tag, another extended attribute or an
@@ -60,11 +64,18 @@ all that was still in the drive's own cache. No file was missing or damaged in m
 80,000 such states of these and earlier versions, while versions with their flushes taken out did
 lose files.
 
+On real hardware there was one test, with one FAT32 stick on a Mac:
+
+- 214 files were copied, moved, edited, compressed or archived onto the stick, which was then
+  ejected and plugged in again. All of them were right.
+- While `zmv` and `ztar -c --remove-files` were moving 360 files onto it, the stick was pulled out.
+  Each file was whole, on the Mac or on the stick. This was done once.
+
 The limits:
 
 - Only ext4 with its default settings was tested, with one kernel, files of up to 1.2 MB, and a
-  sample of the possible states. macOS, FAT, exFAT, other Linux file systems and network disks were
-  not tested for power failures.
+  sample of the possible states. But for the one stick above, macOS, FAT, exFAT, other Linux file
+  systems and network disks were not tested for power failures.
 - Where the system can flush neither a folder nor its whole file system, the tools say "cannot be
   flushed to the disk", once in a run, and go on. The contents of files are still flushed, but
   after a power failure files just moved or made may be missing or have a temporary name.
