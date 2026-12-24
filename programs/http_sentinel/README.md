@@ -44,11 +44,12 @@ try out.flush();
 if (!result.complete) return error.Refused; // head returned null
 ```
 
-The deadline covers the whole call, and with one `head` runs on another thread while the caller waits. The body's length, last chunk and checksum can only be checked at its end, so write a download to a temporary file and keep it when the call succeeds. `.decode_body = false` asks for no compression and delivers the body as the server sent it, in every call that takes options.
+`Receiver.redirect`, if given, is called with each redirect response, before the client decides whether to follow it. The deadline covers the whole call, and with one `head` runs on another thread while the caller waits. The body's length, last chunk and checksum can only be checked at its end, so write a download to a temporary file and keep it when the call succeeds. `.decode_body = false` asks for no compression and delivers the body as the server sent it, in every call that takes options.
 
 ## Behaviour that matters for security
 
 - **Headers.** Every outbound header must be an RFC 9110 field line (name = `1*tchar`, value = VCHAR / obs-text / SP / HTAB); anything else fails with `error.InvalidHeader` before a connection is opened. A header that `std.http.Client` also writes (`Host`, `Authorization`, `User-Agent`, `Connection`, `Accept-Encoding`, `Content-Type`) is sent once, with the caller's value.
+- **Framing.** The client writes `Content-Length` itself. One the caller sets is dropped when it is right and `error.InvalidHeader` when it is not, as is any `Transfer-Encoding`. DELETE may carry a body; GET, HEAD and OPTIONS may not (`error.BodyNotAllowed`).
 - **Redirects.** Followed by the client itself, up to `RequestOptions.max_redirects` (default 3; `downloadLargeFile` 10; `getNoRedirect` 0, which hands back the 3xx). 301/302 turn POST into GET, 303 turns anything but HEAD into GET, 307/308 keep method and body. A change of scheme, host or port drops every header except `Accept`, `Accept-Encoding`, `Accept-Language`, `Cache-Control`, `Content-Type`, `Pragma` and `User-Agent`, so API keys never follow a redirect. https → http is refused (`error.InsecureRedirect`); only http and https are followed.
 - **Destinations.** `client.address_policy` is `.default` or `.public_only`. Under `.default` the first request goes where the caller points it, and a redirect may not move into a special-purpose address unless the first request already targeted one. Under `.public_only` every hop is resolved, refused if *any* answer is special-purpose, and connected to the exact address that was checked. Special-purpose means the IANA registries' not-globally-reachable blocks plus multicast, reserved, deprecated transition prefixes and all IPv6 outside `2000::/3`; IPv4-mapped and NAT64 addresses are judged by the IPv4 address inside. `net_policy.isPrivateRedirect(url)` is the DNS-free string check.
 - **Bodies.** Content-Encoding gzip and deflate are decoded; a body that fails to decode is an error, never returned raw. Every way of reading a body compares the gzip CRC-32/ISIZE and zlib Adler-32 trailers, which std reads but does not check (`error.CorruptBody`), and requires the message to be complete (`error.IncompleteBody`); decoding is `programs/zig_inflate`. Streaming calls hand bytes over before the check, so discard what they delivered when they fail. `max_body_size` (default 64 MiB) caps the decoded size of a buffered body and `max_stream_size` that of a streamed one (default: 1 GiB when compressed, no cap otherwise); past either is `error.StreamTooLong`, never a silent cut.
@@ -100,8 +101,11 @@ Every finding in `findings.md` and every defect found while closing them is
 fixed, with the regression test and commit recorded in `fixes.md`. What this
 library still does not do:
 
-- URLs with a bracketed IPv6 literal host cannot be connected (`std.http.Client`
-  refuses them); they are classified correctly by `net_policy`.
+- `http://[::1]/` and other IPv6 addresses in brackets work, without a zone
+  (`%25en0`), which is refused. Built with Zig 0.16 there are two limits: no
+  redirect from or to one is followed, and https to any IP address fails with
+  `CertificateHostMismatch`, because that std does not read addresses on
+  certificates.
 - Under the `.default` policy the first request resolves through std without
   pinning; only `.public_only` and redirect hops are resolved, checked and pinned.
 - Vertex finds `gcloud` / `gcp-token-refresh` through `PATH`.

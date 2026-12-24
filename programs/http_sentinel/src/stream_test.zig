@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const http_client = @import("http_client.zig");
+const fake_net = @import("testing/fake_net.zig");
 const loopback = @import("testing/loopback.zig");
 const script = @import("testing/script_server.zig");
 const HttpClient = http_client.HttpClient;
@@ -340,6 +341,163 @@ test "a head curl refuses is refused: its tests 262, 398 and 1430 to 1432, and a
         var response = try f.client.get(f.url("/"), &.{});
         response.deinit();
     }
+}
+
+test "each redirect response is shown, with the URL that sent it, before the final head" {
+    const Seen = struct {
+        log: std.Io.Writer.Allocating = .init(gpa),
+        body: std.Io.Writer.Allocating = .init(gpa),
+        fn note(self: *@This(), what: []const u8, r: *const HttpClient.ResponseHead) void {
+            const path = r.url[std.mem.indexOfScalarPos(u8, r.url, 8, '/').?..];
+            self.log.writer.print("{s} {d} {s} {d} {s} {}\n", .{ what, @intFromEnum(r.status), path, r.redirects, r.header("location") orelse "-", std.mem.endsWith(u8, r.bytes, "\r\n\r\n") }) catch {};
+        }
+        fn redirect(r: *const HttpClient.ResponseHead, ctx: ?*anyopaque) void {
+            note(@ptrCast(@alignCast(ctx)), "hop", r);
+        }
+        fn head(r: *const HttpClient.ResponseHead, ctx: ?*anyopaque) ?*std.Io.Writer {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.note("end", r);
+            return &self.body.writer;
+        }
+    };
+    var f: Fixture = undefined;
+    try f.init(&.{&.{
+        .{ .respond = "HTTP/1.1 301 Moved\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n" },
+        .{ .respond = "HTTP/1.1 303 See Other\r\nLocation: /c\r\nContent-Length: 0\r\n\r\n" },
+        .{ .respond = ok },
+        .{ .respond = "HTTP/1.1 302 Found\r\nLocation: ftp://a.example/\r\nContent-Length: 0\r\n\r\n" },
+    }});
+    defer f.deinit();
+    var seen: Seen = .{};
+    defer seen.log.deinit();
+    defer seen.body.deinit();
+    const receiver: HttpClient.Receiver = .{ .ctx = &seen, .head = Seen.head, .redirect = Seen.redirect };
+    _ = try f.client.requestStream(.GET, f.url("/a"), &.{}, null, receiver, .{});
+    // One that is not followed is shown all the same.
+    try std.testing.expectError(error.UnsupportedUriScheme, f.client.requestStream(.GET, f.url("/d"), &.{}, null, receiver, .{}));
+    try std.testing.expectEqualStrings(
+        \\hop 301 /a 0 /b true
+        \\hop 303 /b 1 /c true
+        \\end 200 /c 2 - true
+        \\hop 302 /d 0 ftp://a.example/ true
+        \\
+    , seen.log.written());
+    try std.testing.expectEqualStrings("ok", seen.body.written());
+}
+
+test "DELETE may carry a body, framed once, and the connection is used again" {
+    var f: Fixture = undefined;
+    try f.init(&.{&.{ .{ .respond = ok }, .{ .respond = "HTTP/1.1 307 T\r\nLocation: /n\r\nContent-Length: 0\r\n\r\n" }, .{ .respond = ok }, .{ .respond = ok }, .{ .respond = ok } }});
+    defer f.deinit();
+    const json: []const std.http.Header = &.{ .{ .name = "Content-Type", .value = "application/json" }, .{ .name = "Content-Length", .value = "8" } };
+    var one = try f.client.request(.DELETE, f.url("/a"), json, "{\"id\":7}", .{});
+    one.deinit();
+    var two = try f.client.request(.DELETE, f.url("/b"), json, "{\"id\":7}", .{});
+    two.deinit();
+    var empty = try f.client.request(.DELETE, f.url("/e"), &.{}, "", .{});
+    empty.deinit();
+    var none = try f.client.request(.DELETE, f.url("/z"), &.{}, null, .{});
+    none.deinit();
+    try std.testing.expectEqual(1, f.server.connectionCount());
+    for ([_][]const u8{ "/a", "/b", "/n" }, 0..) |path, i| {
+        const sent = f.server.request(i).bytes;
+        try std.testing.expect(std.mem.startsWith(u8, sent, "DELETE "));
+        try std.testing.expectEqualStrings(path, sent[7..9]);
+        try std.testing.expect(std.mem.endsWith(u8, sent, "\r\n\r\n{\"id\":7}"));
+        try std.testing.expectEqualStrings("application/json", loopback.headerValue(sent, "content-type").?);
+        try std.testing.expectEqual(1, countHeader(sent, "content-length"));
+        try std.testing.expectEqualStrings("8", loopback.headerValue(sent, "content-length").?);
+        try std.testing.expectEqual(0, countHeader(sent, "transfer-encoding"));
+    }
+    try std.testing.expectEqualStrings("0", loopback.headerValue(f.server.request(3).bytes, "content-length").?);
+    try std.testing.expectEqual(0, countHeader(f.server.request(4).bytes, "content-length"));
+    try std.testing.expectError(error.BodyNotAllowed, f.client.request(.HEAD, f.url("/"), &.{}, "x", .{}));
+}
+
+fn countHeader(request: []const u8, name: []const u8) usize {
+    var n: usize = 0;
+    var lines = std.mem.splitSequence(u8, request[0..std.mem.indexOf(u8, request, "\r\n\r\n").?], "\r\n");
+    while (lines.next()) |line| {
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        if (std.ascii.eqlIgnoreCase(line[0..colon], name)) n += 1;
+    }
+    return n;
+}
+
+test "RFC 9112 §11.2: a caller cannot frame the message differently from the client" {
+    var f: Fixture = undefined;
+    try f.init(&.{&.{ .{ .respond = ok }, .{ .respond = ok } }});
+    defer f.deinit();
+    var right = try f.client.post(f.url("/"), &.{.{ .name = "content-length", .value = "2" }}, "ab");
+    right.deinit();
+    try std.testing.expectEqual(1, countHeader(f.server.request(0).bytes, "content-length"));
+    for ([_]std.http.Header{
+        .{ .name = "Content-Length", .value = "1" },
+        .{ .name = "Content-Length", .value = "2, 2" },
+        .{ .name = "Transfer-Encoding", .value = "chunked" },
+    }) |h| {
+        try std.testing.expectError(error.InvalidHeader, f.client.post(f.url("/"), &.{h}, "ab"));
+        try std.testing.expectError(error.InvalidHeader, f.client.get(f.url("/"), &.{h}));
+    }
+    var zero = try f.client.get(f.url("/"), &.{.{ .name = "Content-Length", .value = "0" }});
+    zero.deinit();
+    try std.testing.expectEqual(0, countHeader(f.server.request(1).bytes, "content-length"));
+    try std.testing.expectEqual(2, f.server.requestCount());
+}
+
+test "RFC 3986 §3.2.2: an IPv6 address in brackets is dialled, and named in Host" {
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const server = try script.Server.start(gpa, threaded.io(), &.{
+        &.{ .{ .respond = ok }, .{ .respond = "HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n" }, .{ .respond = ok } },
+        &.{.{ .respond = ok }},
+        &.{.{ .respond = "HTTP/1.1 302 Found\r\nLocation: http://[fd00::1]/\r\nContent-Length: 0\r\n\r\n" }},
+    });
+    defer server.finish();
+    var client = HttpClient.initWithIo(gpa, fake_net.init(threaded.io(), &.{}, server.port));
+    defer client.deinit();
+    client.request_timeout_ns = 5 * std.time.ns_per_s;
+
+    // std's Uri resolves no redirect that has such a host before Zig 0.17.
+    const redirects = @import("builtin").zig_version.order(.{ .major = 0, .minor = 17, .patch = 0 }) != .lt;
+
+    var first = try client.get("http://[2001:db8::7]:8080/a", &.{});
+    first.deinit();
+    // The same address in another spelling (RFC 5952): the same connection.
+    if (client.get("http://[2001:DB8:0:0:0:0:0:7]:8080/b", &.{})) |response| {
+        var next = response;
+        next.deinit();
+        try std.testing.expect(redirects);
+        try std.testing.expect(std.mem.startsWith(u8, server.request(2).bytes, "GET /next "));
+    } else |err| {
+        try std.testing.expectEqual(error.HttpRedirectLocationInvalid, err);
+        try std.testing.expect(!redirects);
+    }
+    try std.testing.expectEqual(1, fake_net.dialled().len);
+    const dialled = fake_net.dialled()[0].ip6;
+    try std.testing.expectEqualSlices(u8, &.{ 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7 }, &dialled.bytes);
+    try std.testing.expectEqual(8080, dialled.port);
+    try std.testing.expectEqualStrings("[2001:db8::7]:8080", loopback.headerValue(server.request(0).bytes, "host").?);
+
+    // Its own policy: a global address passes, others do not, and a redirect
+    // from a global one may not lead inside.
+    client.address_policy = .public_only;
+    var global = try client.get("http://[2606:4700:4700::1111]/", &.{});
+    global.deinit();
+    try std.testing.expectEqual(2, fake_net.dialled().len);
+    for ([_][]const u8{ "http://[::1]/", "http://[fd00::1]/", "http://[::ffff:127.0.0.1]/", "http://[fe80::1%25en0]/" }) |url|
+        try std.testing.expectError(error.SsrfBlocked, client.get(url, &.{}));
+    client.address_policy = .default;
+    client.closeIdleConnections();
+    try std.testing.expectError(if (redirects) error.SsrfBlocked else error.HttpRedirectLocationInvalid, client.get("http://[2606:4700:4700::1111]/", &.{}));
+    try std.testing.expectEqual(3, fake_net.dialled().len);
+
+    // Brackets hold an IPv6 address and nothing else; a zone is refused, not dropped.
+    for ([_][]const u8{ "http://[127.0.0.1]/", "http://[a.example]/", "http://[fe80::1%25en0]/", "http://[]/", "http://[::1/" }) |url| {
+        errdefer std.debug.print("accepted: {s}\n", .{url});
+        try std.testing.expect(std.meta.isError(client.get(url, &.{})));
+    }
+    try std.testing.expectEqual(3, fake_net.dialled().len);
 }
 
 test "nothing leaks when any allocation fails" {

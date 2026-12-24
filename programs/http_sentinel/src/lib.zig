@@ -16,6 +16,9 @@ pub const net_policy = @import("net_policy.zig");
 // Server-sent events parser (WHATWG HTML event-stream rules).
 pub const sse = @import("sse.zig");
 
+/// multipart/form-data request bodies (RFC 7578).
+pub const multipart = @import("multipart.zig");
+
 // Trust anchors from PEM in memory, no filesystem access.
 pub const ca = @import("ca.zig");
 
