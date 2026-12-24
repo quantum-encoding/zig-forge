@@ -9,8 +9,18 @@ const codec = core.digest.codec;
 
 /// The process between us and the archive, if there is one.
 var child: ?sys.pid_t = null;
-/// Device and inode of the archive being written, which must not go into itself.
+/// The archive being written, which must not go into itself, as it was when opened.
 pub var self: ?sys.Stat = null;
+/// An open handle on it, held until the program ends: with the lock, where others ask
+/// for that.
+pub var held: sys.fd_t = -1;
+
+/// The archive as it is now. On exFAT and FAT macOS gives an empty file a number that
+/// changes with the first data.
+pub fn current() ?sys.Stat {
+    if (held < 0) return self;
+    return sys.fstat(held) catch self;
+}
 
 fn cannotOpen(name: []const u8, e: anyerror) noreturn {
     c.fatal("{f}: Cannot open: {s}", .{ c.sh(name), core.errno.message(e) });
@@ -218,9 +228,6 @@ pub fn openOutput(name: []const u8) format.Output {
     return output(p[1]);
 }
 
-/// Held until the program ends.
-var locked: sys.fd_t = -1;
-
 /// Open the archive to write it anew. Two programs that write one archive at a time
 /// would mix their contents, so the second stops, before anything is emptied.
 fn openNew(name: []const u8) sys.fd_t {
@@ -239,7 +246,7 @@ fn openNew(name: []const u8) sys.fd_t {
                 sys.close(fd);
                 continue;
             }
-            locked = l;
+            held = l;
         } else |_| {}
         sys.truncate(fd, 0) catch |e| cannotOpen(name, e);
         return fd;

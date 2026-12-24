@@ -67,7 +67,7 @@ The limits:
   not tested for power failures.
 - Where the system can flush neither a folder nor its whole file system, the tools say "cannot be
   flushed to the disk", once in a run, and go on. The contents of files are still flushed, but
-  after a power failure the last renames and removals may be undone.
+  after a power failure files just moved or made may be missing or have a temporary name.
 - A drive that breaks, or that reports data as written when it is not, can still lose everything.
 - For anything that matters, keep a second copy.
 

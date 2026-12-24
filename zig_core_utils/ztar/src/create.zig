@@ -211,11 +211,14 @@ fn dirHeader(e: *const core.fs.Walk.Entry) bool {
 
 fn file(e: *const core.fs.Walk.Entry) void {
     const st = &e.st;
-    if (archive.self) |s| if (s.isReg() and st.same(s)) {
+    if (archive.current()) |s| if (s.isReg() and st.same(s)) {
         core.warn("{f}: archive cannot contain itself; not dumped", .{c.sh(e.path)});
         return;
     };
-    if (temporary_id) |t| if (st.dev() == t.dev and st.ino == t.ino) return;
+    if (temporary != null) {
+        const t = sys.fstat(change.new) catch null;
+        if (t != null and st.same(t.?)) return;
+    }
     if (old(st, e.path)) return;
     const S = sys.S;
     if (st.kind() == S.IFSOCK) return core.warn("{f}: socket ignored", .{c.sh(e.path)});
@@ -383,7 +386,8 @@ fn settle(name: []const u8, least: u64) sys.Error!void {
     defer if (fd != 1) sys.close(fd);
     try sys.flushDrive(fd);
     const st = try sys.fstat(fd);
-    if (archive.self == null or !st.same(archive.self.?) or st.size < @max(least, 1)) return error.EIO;
+    const written = archive.current() orelse return error.EIO;
+    if (!st.same(written) or st.size < @max(least, 1)) return error.EIO;
     // Written to by a program that does not ask for the lock.
     if (change_done and !unchanged(st, archive.self.?)) return error.EIO;
     if (fd == 1) return;
@@ -557,8 +561,6 @@ var change: Change = undefined;
 var change_done = false;
 /// The temporary file, while there is one.
 var temporary: ?[]const u8 = null;
-/// Its number, so that it does not get into itself.
-var temporary_id: ?Id = null;
 
 fn dropTemporary() void {
     if (temporary) |t| {
@@ -678,8 +680,6 @@ fn beginNew() void {
     }
     temporary = change.temp;
     core.at_exit = &dropTemporary;
-    const st = sys.fstat(change.new) catch |e| c.fatal("Cannot stat: {s}", .{core.errno.message(e)});
-    temporary_id = .{ .dev = st.dev(), .ino = st.ino };
     out = archive.output(change.new);
 }
 
@@ -733,6 +733,7 @@ fn commit() void {
     change_done = true;
     core.at_exit = null;
     archive.self = sys.fstat(fd) catch null;
+    archive.held = fd;
     const folder = core.fs.dirName(change.path);
     sys.flushDir(folder) catch |e| if (e == error.EACCES) core.unflushed(folder) else c.failure(c.archive.?, "Changed, but the folder cannot be flushed", e);
 }

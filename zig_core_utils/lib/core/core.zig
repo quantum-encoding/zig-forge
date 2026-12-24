@@ -164,7 +164,7 @@ var told_unflushed = false;
 pub fn unflushed(path: []const u8) void {
     if (told_unflushed) return;
     told_unflushed = true;
-    warn("warning: folder {f} cannot be flushed to the disk; if the power fails soon, renames and removals there may be undone", .{q(path)});
+    warn("warning: folder {f} cannot be flushed to the disk; if the power fails soon, files just moved or made there may be missing or have a temporary name", .{q(path)});
 }
 
 /// "name: message: reason".

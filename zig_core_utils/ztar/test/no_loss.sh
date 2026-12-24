@@ -105,6 +105,16 @@ head -c 40000000 /dev/urandom > big; "$T" -cf s.tar f1 big f2; w=$(cksum < s.tar
   is "stopped: $o" "$([ $r = 143 ] || [ $r = 0 ] && echo ended) $([ $r = 0 ] || cksum < s.tar) $(left .)" "ended $([ $r = 0 ] || echo "$w") 0"; [ $r = 0 ] && echo "NOTE: it had finished"; done
 cd ..
 
+# An archive in the folder that it takes. $CI, if set, can be a FAT or exFAT disk, where
+# macOS changes the number of a file with its first data.
+for p in "$W" ${CI:+"$CI"}; do D=$(mktemp -d "$p/in-XXXXXX"); (cd "$D"; mkdir f; for x in a m z; do head -c 60000 /dev/urandom > f/$x; done
+  "$T" -cf f/n.tar f 2> err; echo "$? $("$T" -tf f/n.tar | sort | tr '\n' ' ')$(grep -c itself err)"
+  "$T" -rf f/n.tar f 2> err; echo "$? $("$T" -tf f/n.tar | sort | uniq -c | awk '{print $1 $2}' | tr '\n' ' ')$(grep -c itself err)"
+  "$T" -cf o.tar --remove-files f/a f/m 2> err; echo "$? $(ls f | tr '\n' ' ')") > "$W/in.out"
+  is "archive in its own folder" "$(cat "$W/in.out")" "0 f/ f/a f/m f/z 1
+0 2f/ 2f/a 2f/m 2f/z 1
+0 n.tar z "; done
+
 # Somebody else's archive in a folder where one may write: said, as the owner changes.
 if [ "$(id -u)" = 0 ] && id nobody > /dev/null 2>&1 && command -v setpriv > /dev/null; then
   mkdir om; chmod 777 om; echo 1 > om/f; "$T" -cf om/a.tar -C om f; chmod 666 om/a.tar; cp "$T" om/ztar; chmod 755 om/ztar "$W"
