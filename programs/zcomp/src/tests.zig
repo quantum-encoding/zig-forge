@@ -6,4 +6,5 @@ test {
     _ = @import("testing/frames.zig");
     _ = @import("testing/gpu_test.zig");
     _ = @import("testing/session.zig");
+    _ = @import("testing/panel.zig");
 }

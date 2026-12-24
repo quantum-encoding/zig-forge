@@ -25,7 +25,8 @@ pub const ProtocolError = error{
     BadString,
     /// More damage rectangles or MIME types than allowed.
     TooManyItems,
-    /// A negative size, or `x + width` / `y + height` outside `i32`.
+    /// A negative size, or `x + width` / `y + height` outside `i32`; a panel lower than its
+    /// reserve.
     RectOverflow,
     /// A value outside its enumeration: format, key or button state, axis, flag bits.
     BadEnum,
@@ -102,6 +103,8 @@ pub const ErrorCode = enum(u32) {
     closed_by_user,
     /// `ack_close` names no `close` that is waiting for one.
     bad_close_serial,
+    /// A panel message from a client that is not the panel, or a second docked window.
+    not_panel,
 };
 
 pub fn code(err: ProtocolError) ErrorCode {

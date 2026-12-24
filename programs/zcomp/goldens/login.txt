@@ -11,12 +11,43 @@ shot refused
 type test-only-password
 enter
 shot session
-# Notes, then the session window's Log out.
-to 91 135
+# The desktop: Notes, then Counter, from the menu; Counter has nobody's keyboard until its button
+# in the bar is clicked; and logging out with programs open, once thought better of.
+to 30 782
+down
+up
+shot menu
+to 60 689
 down
 up
 shot app
-to 154 178
+to 30 782
+down
+up
+to 60 715
+down
+up
+shot second
+to 370 782
+down
+up
+shot front
+to 30 782
+down
+up
+to 60 741
+down
+up
+shot leave
+enter
+shot stayed
+to 30 782
+down
+up
+to 60 741
+down
+up
+to 663 429
 down
 up
 shot login

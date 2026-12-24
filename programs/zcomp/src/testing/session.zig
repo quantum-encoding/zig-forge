@@ -10,6 +10,8 @@ const harness = @import("zraster_testing");
 const demo = @import("zcomp_demo");
 const zui = @import("zui");
 const login = @import("zcomp_login");
+const Panel = @import("zcomp_panel").Panel;
+const client = @import("zcomp_client");
 const goldens = @import("goldens");
 const build_options = @import("build_options");
 const world = @import("world.zig");
@@ -145,14 +147,16 @@ const Session = struct {
     }
 };
 
-/// The login: a kiosk with the greeter, or a desktop with the session's window, as a pretend
-/// broker that knows one account decides.
+/// The login: a kiosk with the greeter, or a desktop with the panel, as a pretend broker that
+/// knows one account decides.
 const Login = struct {
     p: Player = undefined,
     greeter: login.Greeter = undefined,
-    welcome: login.Welcome = undefined,
+    panel: Panel = undefined,
     notes: demo.Notes = undefined,
+    counter: demo.Counter = undefined,
     has_notes: bool = false,
+    has_counter: bool = false,
     in_session: bool = false,
     scale: u16,
     asked: usize = 0,
@@ -169,17 +173,25 @@ const Login = struct {
 
     fn toSession(l: *Login) !void {
         try l.p.init(l.scale, false);
-        try l.welcome.init(testing.allocator, "tester");
+        try l.panel.init(testing.allocator, &.{ "Notes", "Counter" });
+        l.panel.setClock("09:41");
         l.done = false;
-        _ = try l.p.w.launch(&l.welcome.ui, l.welcome.options(), &l.done);
+        _ = try l.p.w.launchWith(&l.panel.ui, l.panel.options(), &l.done, .{ .ctx = &l.panel, .f = panelStep });
         l.in_session = true;
+    }
+
+    fn panelStep(ctx: *anyopaque, app: *client.App) client.Error!bool {
+        const panel: *Panel = @ptrCast(@alignCast(ctx));
+        return panel.step(app);
     }
 
     fn end(l: *Login) void {
         l.p.w.deinit();
-        if (l.in_session) l.welcome.deinit() else l.greeter.deinit();
+        if (l.in_session) l.panel.deinit() else l.greeter.deinit();
         if (l.has_notes) l.notes.deinit();
+        if (l.has_counter) l.counter.deinit();
         l.has_notes = false;
+        l.has_counter = false;
     }
 
     fn submitted(ctx: *anyopaque, name: []const u8, password: []const u8) void {
@@ -206,26 +218,29 @@ const Login = struct {
                     try l.p.w.run();
                 }
             }
-            if (l.in_session) if (l.welcome.choice) |c| {
-                l.welcome.choice = null;
+            if (l.in_session) if (l.panel.choice) |c| {
+                l.panel.choice = null;
                 switch (c) {
                     .log_out => {
                         l.end();
                         try l.toGreeter();
                     },
-                    .notes => {
+                    .start => |i| if (i == 0) {
                         try l.notes.init(testing.allocator);
                         l.has_notes = true;
                         _ = try l.p.w.launch(&l.notes.ui, l.notes.options(), &l.notes.quit);
+                    } else {
+                        try l.counter.init(testing.allocator);
+                        l.has_counter = true;
+                        _ = try l.p.w.launch(&l.counter.ui, l.counter.options(), &l.counter.quit);
                     },
-                    .counter => {},
                 }
             };
         }
     }
 };
 
-const login_shots = 9;
+const login_shots = 14;
 
 const shots = 9;
 const scales = if (build_options.quick) [_]u16{1} else [_]u16{ 1, 2 };

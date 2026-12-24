@@ -1,6 +1,5 @@
-//! What a user sees around a login: the login screen (`Greeter`) and the small window a session
-//! starts with (`Welcome`). Both only show and ask; they decide nothing. The programs that use
-//! them, and the service that does decide, are in zigix-os.
+//! The login screen. It only shows and asks, and decides nothing: the program that uses it, and
+//! the service that does decide, are in zigix-os.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -95,59 +94,4 @@ pub const Greeter = struct {
     }
 
     fn ignoreClose(_: *anyopaque) void {}
-};
-
-pub const Welcome = struct {
-    ui: zui.Ui = undefined,
-    who: w.Label = .{ .text = "", .size = 16 },
-    notes: w.Button = .{ .label = "Notes" },
-    counter: w.Button = .{ .label = "Counter" },
-    log_out: w.Button = .{ .label = "Log out", .primary = true },
-    row: w.Box = .{ .dir = .horizontal },
-    root: w.Box = .{ .padding = 16, .spacing = 12 },
-    row_kids: [2]Widget = undefined,
-    kids: [3]Widget = undefined,
-    text: [80]u8 = undefined,
-    choice: ?Choice = null,
-
-    pub const Choice = enum { notes, counter, log_out };
-
-    /// `self` stays where it is afterwards.
-    pub fn init(self: *Welcome, allocator: std.mem.Allocator, user: []const u8) !void {
-        self.* = .{};
-        self.who.text = std.fmt.bufPrint(&self.text, "Signed in as {s}", .{user}) catch "Signed in";
-        self.row_kids = .{ self.notes.widget(), self.counter.widget() };
-        self.row.kids = &self.row_kids;
-        self.row.constraints = &.{ .{ .flex = 1 }, .{ .flex = 1 } };
-        self.kids = .{ self.who.widget(), self.row.widget(), self.log_out.widget() };
-        self.root.kids = &self.kids;
-        self.root.constraints = &.{ .{ .flex = 1 }, .{ .fixed = 32 }, .{ .fixed = 32 } };
-        self.notes.on_click = .{ .ctx = self, .f = choose(.notes) };
-        self.counter.on_click = .{ .ctx = self, .f = choose(.counter) };
-        self.log_out.on_click = .{ .ctx = self, .f = choose(.log_out) };
-        try self.ui.init(allocator, try zui.Theme.zinc(allocator), self.root.widget());
-    }
-
-    pub fn deinit(self: *Welcome) void {
-        self.ui.deinit();
-    }
-
-    /// Closing this window is logging out: it is what the session lasts as long as.
-    pub fn options(self: *Welcome) client.Options {
-        return .{ .title = "Session", .name = "zsession", .width = 260, .height = 150, .min_width = 220, .min_height = 140, .on_close = closed, .ctx = self };
-    }
-
-    fn choose(comptime c: Choice) *const fn (?*anyopaque, *zui.Ui, usize) void {
-        return struct {
-            fn f(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
-                const self: *Welcome = @ptrCast(@alignCast(ctx.?));
-                self.choice = c;
-            }
-        }.f;
-    }
-
-    fn closed(ctx: *anyopaque) void {
-        const self: *Welcome = @ptrCast(@alignCast(ctx));
-        self.choice = .log_out;
-    }
 };
