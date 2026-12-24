@@ -13,7 +13,8 @@ const Allocator = std.mem.Allocator;
 pub const Config = struct {
     source_dir: []const u8 = "",
     url: []const u8 = "http://127.0.0.1:8000/sql",
-    auth: []const u8 = "Basic cm9vdDpyb290",
+    /// Authorization header value. There is no default: only a dry run works without one.
+    auth: []const u8 = "",
     ns: []const u8 = "zig",
     db: []const u8 = "stdlib_016",
     dry_run: bool = false,
@@ -237,7 +238,7 @@ pub const CConfig = extern struct {
     pub fn toConfig(self: *const CConfig) Config {
         return .{
             .url = if (self.url.len > 0) self.url.toSlice() else "http://127.0.0.1:8000/sql",
-            .auth = if (self.auth.len > 0) self.auth.toSlice() else "Basic cm9vdDpyb290",
+            .auth = self.auth.toSlice(),
             .ns = if (self.ns.len > 0) self.ns.toSlice() else "zig",
             .db = if (self.db.len > 0) self.db.toSlice() else "stdlib_016",
             .source_dir = if (self.source_dir.len > 0) self.source_dir.toSlice() else "",

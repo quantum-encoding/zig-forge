@@ -35,6 +35,7 @@ pub const ZigIngest = struct {
     config: Config,
 
     pub fn init(allocator: std.mem.Allocator, config: Config, environ: std.process.Environ) !ZigIngest {
+        if (config.auth.len == 0 and !config.dry_run) return error.MissingCredential;
         const io_threaded = try allocator.create(std.Io.Threaded);
         io_threaded.* = std.Io.Threaded.init(allocator, .{ .environ = environ });
 
@@ -234,4 +235,14 @@ export fn zi_free_string_result(result_ptr: ?*CStringResult) void {
 // `zig build test` target (whose root module is this file).
 test {
     _ = @import("types.zig");
+}
+
+test "nothing but a dry run starts without a database login" {
+    try std.testing.expectError(error.MissingCredential, ZigIngest.init(std.testing.allocator, .{}, .empty));
+    try std.testing.expectEqual(null, zi_init(null));
+    try std.testing.expectEqual(null, zi_init(&.{}));
+    for ([_]Config{ .{ .dry_run = true }, .{ .auth = "Basic dTpw" } }) |cfg| {
+        var zi = try ZigIngest.init(std.testing.allocator, cfg, .empty);
+        zi.deinit();
+    }
 }

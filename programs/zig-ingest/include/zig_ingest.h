@@ -48,7 +48,7 @@ typedef struct {
 /** Configuration for connecting to SurrealDB. */
 typedef struct {
     ZiString url;         /**< SurrealDB SQL endpoint (default: http://127.0.0.1:8000/sql) */
-    ZiString auth;        /**< Authorization header value (default: Basic cm9vdDpyb290) */
+    ZiString auth;        /**< Authorization header value (required, except for a dry run: init returns NULL without it) */
     ZiString ns;          /**< Namespace (default: zig) */
     ZiString db;          /**< Database (default: stdlib_016) */
     ZiString source_dir;  /**< Source directory to ingest */

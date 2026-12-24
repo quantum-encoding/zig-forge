@@ -315,64 +315,31 @@ fn getEnv(name: [*:0]const u8) ?[]const u8 {
     return null;
 }
 
-/// True if the URL points at the loopback interface (dev-only default creds
-/// are tolerated there but warned about anywhere else).
-fn isLoopbackUrl(url: []const u8) bool {
-    return std.mem.indexOf(u8, url, "127.0.0.1") != null or
-        std.mem.indexOf(u8, url, "localhost") != null or
-        std.mem.indexOf(u8, url, "[::1]") != null or
-        std.mem.indexOf(u8, url, "//::1") != null;
-}
-
-/// Build the SurrealDB connection config, letting ZCQ_* environment variables
-/// override the baked-in localhost/root:root defaults so the CLI is not
-/// hardwired to a single credential. `ZCQ_AUTH` supplies a full Authorization
-/// header value; alternatively `ZCQ_USER`/`ZCQ_PASS` are base64-encoded into a
-/// Basic header. Strings live for the process lifetime (env memory or a
-/// deliberate one-shot leak of the encoded header), which is fine for a CLI.
-fn resolveConfig(allocator: std.mem.Allocator) types.Config {
+/// The SurrealDB connection from the ZCQ_* environment variables. The login is `ZCQ_AUTH`, a full
+/// Authorization header, or `ZCQ_USER` with `ZCQ_PASS`; without one this is error.MissingCredential.
+/// Strings live for the process lifetime.
+fn resolveConfig(allocator: std.mem.Allocator) !types.Config {
     var cfg = types.Config{};
-
     if (getEnv("ZCQ_URL")) |v| cfg.url = v;
     if (getEnv("ZCQ_NS")) |v| cfg.ns = v;
     if (getEnv("ZCQ_DB")) |v| cfg.db = v;
 
-    var auth_overridden = false;
     if (getEnv("ZCQ_AUTH")) |v| {
         cfg.auth = v;
-        auth_overridden = true;
-    } else if (getEnv("ZCQ_USER")) |user| {
-        const pass = getEnv("ZCQ_PASS") orelse "";
-        const raw = std.fmt.allocPrint(allocator, "{s}:{s}", .{ user, pass }) catch null;
-        if (raw) |r| {
-            defer allocator.free(r);
-            const enc = std.base64.standard.Encoder;
-            const b64 = allocator.alloc(u8, enc.calcSize(r.len)) catch null;
-            if (b64) |bb| {
-                defer allocator.free(bb);
-                const encoded = enc.encode(bb, r);
-                if (std.fmt.allocPrint(allocator, "Basic {s}", .{encoded})) |header| {
-                    cfg.auth = header; // intentionally kept for process lifetime
-                    auth_overridden = true;
-                } else |_| {}
-            }
-        }
+        return cfg;
     }
-
-    if (!auth_overridden and !isLoopbackUrl(cfg.url)) {
-        std.debug.print(
-            "{s}Warning:{s} using default root:root credentials against non-loopback URL '{s}'. Set ZCQ_AUTH (or ZCQ_USER/ZCQ_PASS) to override.\n",
-            .{ Color.yellow, Color.reset, cfg.url },
-        );
-    }
-
+    const user = getEnv("ZCQ_USER") orelse return error.MissingCredential;
+    const pass = getEnv("ZCQ_PASS") orelse return error.MissingCredential;
+    const raw = try std.fmt.allocPrint(allocator, "{s}:{s}", .{ user, pass });
+    defer allocator.free(raw);
+    cfg.auth = try std.fmt.allocPrint(allocator, "Basic {b64}", .{raw});
     return cfg;
 }
 
 fn printError(err: anyerror) void {
     std.debug.print("{s}Error:{s} {s}\n", .{ Color.red, Color.reset, @errorName(err) });
     if (err == lib.surreal.SurrealError.ConnectionFailed) {
-        std.debug.print("{s}Is SurrealDB running? Try: surreal start --user root --pass root{s}\n", .{ Color.dim, Color.reset });
+        std.debug.print("{s}Is SurrealDB running at ZCQ_URL (default http://127.0.0.1:8000/sql)?{s}\n", .{ Color.dim, Color.reset });
     }
 }
 
@@ -398,6 +365,9 @@ fn printUsage() void {
         \\  {s}documents{s}              List all ingested documents
         \\  {s}search{s} <term>          Search across ingested knowledge chunks
         \\
+        \\{s}DATABASE LOGIN (required):{s}
+        \\  ZCQ_USER and ZCQ_PASS, or ZCQ_AUTH with the whole Authorization header
+        \\
         \\{s}EXAMPLES:{s}
         \\  zig-code-query find hash
         \\  zig-code-query context Keccak
@@ -422,6 +392,7 @@ fn printUsage() void {
         Color.green,              Color.reset,
         Color.green,              Color.reset,
         Color.green,              Color.reset,
+        Color.yellow,             Color.reset,
         Color.yellow,             Color.reset,
     });
 }
@@ -449,8 +420,21 @@ pub fn main(init: std.process.Init) !void {
 
     const cmd = args[1];
 
-    // Initialize library (ZCQ_* env vars override the baked defaults).
-    var cq = CodeQuery.init(allocator, resolveConfig(allocator), init.minimal.environ) catch |err| {
+    if (std.mem.eql(u8, cmd, "help") or std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h")) {
+        printUsage();
+        return;
+    }
+
+    const cfg = resolveConfig(allocator) catch |err| {
+        if (err != error.MissingCredential) return err;
+        std.debug.print(
+            \\{s}Error:{s} no database login. Set ZCQ_USER and ZCQ_PASS, or ZCQ_AUTH to the whole
+            \\Authorization header.
+            \\
+        , .{ Color.red, Color.reset });
+        std.process.exit(1);
+    };
+    var cq = CodeQuery.init(allocator, cfg, init.minimal.environ) catch |err| {
         std.debug.print("{s}Error:{s} Failed to initialize: {s}\n", .{ Color.red, Color.reset, @errorName(err) });
         return;
     };
@@ -508,8 +492,6 @@ pub fn main(init: std.process.Init) !void {
             return;
         }
         cmdSearch(&cq, args[2]);
-    } else if (std.mem.eql(u8, cmd, "help") or std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h")) {
-        printUsage();
     } else {
         std.debug.print("{s}Unknown command:{s} {s}\n", .{ Color.red, Color.reset, cmd });
         printUsage();

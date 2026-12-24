@@ -49,7 +49,7 @@ typedef struct {
 /** Configuration for connecting to SurrealDB. */
 typedef struct {
     ZcqString url;    /**< SurrealDB SQL endpoint (default: http://127.0.0.1:8000/sql) */
-    ZcqString auth;   /**< Authorization header value (default: Basic cm9vdDpyb290) */
+    ZcqString auth;   /**< Authorization header value (required: init returns NULL without it) */
     ZcqString ns;     /**< Namespace (default: zig) */
     ZcqString db;     /**< Database (default: stdlib_016) */
 } ZcqConfig;
