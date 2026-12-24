@@ -1,7 +1,7 @@
 //! Externally-anchored tests for zmv.
 //!
-//! Primary anchor: the real GNU coreutils `mv` binary (9.10, Homebrew
-//! coreutils). Every parity test builds two identical fixture trees, runs
+//! Primary anchor: the real GNU coreutils `mv` binary (Homebrew's
+//! coreutils on macOS, the system's on Linux). Every parity test builds two identical fixture trees, runs
 //! GNU mv in one and zmv in the other with the same argv/stdin, then
 //! compares exit code, stdout, normalized stderr, and a recursive snapshot
 //! of the resulting tree (names, kinds, modes, contents, symlink targets).
@@ -25,6 +25,8 @@ const gnu_candidates = [_][:0]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/mv",
     "/opt/homebrew/bin/gmv",
     "/usr/local/opt/coreutils/libexec/gnubin/mv",
+    // Linux; macOS has its own mv, but not here.
+    "/usr/bin/mv",
 };
 
 /// build_options.zmv_exe may be relative to the build root (the test
@@ -138,12 +140,8 @@ fn snapshotWalk(
         const label = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ prefix, entry.name });
         defer gpa.free(label);
 
-        const name_z = try gpa.dupeSentinel(u8, entry.name, 0);
-        defer gpa.free(name_z);
-
-        var st: std.c.Stat = undefined;
-        const have_stat = std.c.fstatat(dir.handle, name_z.ptr, &st, std.c.AT.SYMLINK_NOFOLLOW) == 0;
-        const mode: u32 = if (have_stat) @as(u32, @intCast(st.mode)) & 0o777 else 0;
+        const st = try dir.statFile(io, entry.name, .{ .follow_symlinks = false });
+        const mode: u32 = @as(u32, @intCast(st.permissions.toMode())) & 0o777;
 
         switch (entry.kind) {
             .directory => {
