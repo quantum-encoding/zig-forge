@@ -321,3 +321,36 @@ test "a truncated or damaged HTTP body is an error" {
     try testing.expectError(error.ChecksumMismatch, Canned.read(&bad, 64));
     try testing.expectError(error.StreamTooLong, Canned.read(wire, 20));
 }
+
+test "a stream that lacks its last bytes is Truncated, for the reader and the bare decoder" {
+    const window = try gpa.alloc(u8, lib.max_window_len);
+    defer gpa.free(window);
+    for ([_]lib.Container{ .raw, .zlib, .gzip }) |container| for (0..lib.testing.samples) |n| {
+        const whole = try lib.testing.sample(gpa, container, n);
+        defer gpa.free(whole);
+        const data = try lib.testing.sampleData(gpa, n);
+        defer gpa.free(data);
+        const plain = try lib.decodeAlloc(gpa, whole, container, 1 << 20);
+        defer gpa.free(plain);
+        try testing.expectEqualSlices(u8, data, plain);
+        for (1..41) |cut| {
+            const short = whole[0 .. whole.len - cut];
+            try testing.expectError(error.Truncated, lib.decodeAlloc(gpa, short, container, 1 << 20));
+            // With a window of its own, and writing straight to where the data goes.
+            for ([_][]u8{ window, &.{} }) |w| {
+                var in: std.Io.Reader = .fixed(short);
+                var d: lib.Decoder = .init(&in, container, w);
+                var out: std.Io.Writer.Allocating = .init(gpa);
+                defer out.deinit();
+                try testing.expectError(error.ReadFailed, d.reader.streamRemaining(&out.writer));
+                try testing.expectEqual(error.EndOfStream, d.err.?);
+                // What came before the cut is right.
+                try testing.expect(std.mem.startsWith(u8, data, out.written()));
+            }
+        }
+    };
+}
+
+test "the core utilities have the same decoder for Zig 0.16" {
+    try testing.expectEqualStrings(@embedFile("inflate16.zig"), @embedFile("core_inflate16"));
+}

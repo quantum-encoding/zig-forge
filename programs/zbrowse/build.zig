@@ -14,8 +14,11 @@ pub fn build(b: *std.Build) void {
     core.addImport("zraster", zr.module("zraster"));
     core.addImport("fonts", fonts);
 
-    const zw = b.dependency("zwin", .{ .target = target, .optimize = optimize });
     const http = b.dependency("http_sentinel", .{ .target = target, .optimize = optimize });
+    // One file may be the root of one module only, so this is the module the HTTP client uses.
+    core.addImport("zig_inflate", http.module("http-sentinel").import_table.get("zig_inflate").?);
+
+    const zw = b.dependency("zwin", .{ .target = target, .optimize = optimize });
     const exe_mod = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize });
     exe_mod.addImport("zbrowse_core", core);
     exe_mod.addImport("zraster", zr.module("zraster"));
@@ -65,6 +68,7 @@ pub fn build(b: *std.Build) void {
         bc.addImport("zfont", bf.module("zfont"));
         bc.addImport("zfont_bundled", bf.module("zfont_bundled"));
         bc.addImport("zraster", br.module("zraster"));
+        bc.addImport("zig_inflate", b.createModule(.{ .root_source_file = b.path("../zig_inflate/src/lib.zig"), .target = t, .optimize = small }));
         bc.addImport("fonts", b.createModule(.{ .root_source_file = b.path("fonts/fonts.zig"), .target = t, .optimize = small }));
         const m = b.createModule(.{ .root_source_file = b.path("src/freestanding.zig"), .target = t, .optimize = small });
         m.addImport("zbrowse_core", bc);

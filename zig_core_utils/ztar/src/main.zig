@@ -20,14 +20,16 @@ const help =
     \\  ztar -xf archive.tar           extract all files from archive.tar
     \\
     \\Operations, of which one is needed:
-    \\  -A, --catenate, --concatenate  append other archives to an archive
+    \\  -A, --catenate, --concatenate  append other archives (refused)
     \\  -c, --create                   create an archive
     \\  -d, --diff, --compare          compare an archive with the file system
-    \\      --delete                   take members out of an archive
-    \\  -r, --append                   append files to the end of an archive
+    \\      --delete                   take members out (refused)
+    \\  -r, --append                   append files (refused)
     \\  -t, --list                     list an archive
-    \\  -u, --update                   append only files newer than their copy
+    \\  -u, --update                   append newer files (refused)
     \\  -x, --extract, --get           extract files from an archive
+    \\-A, -r, -u and --delete change an archive in place, which can destroy it. They
+    \\are refused until that is safe; make a new archive with -c.
     \\
     \\What to work on:
     \\  -f, --file=ARCHIVE             the archive; - for standard input or output
@@ -52,7 +54,9 @@ const help =
     \\      --newer-mtime=DATE         only files whose contents changed since DATE
     \\  -K, --starting-file=MEMBER     begin at MEMBER in the archive
     \\      --occurrence[=1]           only the first member with each name
-    \\      --remove-files             refused: not yet proven safe
+    \\      --remove-files             remove files once they are safely in the archive;
+    \\                                   those with attributes it cannot hold stay, but
+    \\                                   macOS file flags and creation dates are lost
     \\      --ignore-failed-read       files that cannot be read are no error
     \\
     \\Compression, found out by itself when reading:
@@ -66,8 +70,7 @@ const help =
     \\  -H, --format=FORMAT            gnu (default), oldgnu, ustar, pax (posix) or v7
     \\  -h, --dereference              save the files that symbolic links point to
     \\      --hard-dereference         save a file with several names every time
-    \\  -S, --sparse                   save files with holes without the holes; not yet
-    \\                                   proven safe on macOS, so do not use it there
+    \\  -S, --sparse                   save files with holes without the holes
     \\      --sort=ORDER               none or name (inode counts as none)
     \\      --owner=NAME[:UID], --group=NAME[:GID], --mode=CHANGES, --mtime=DATE,
     \\      --clamp-mtime              attributes to give; clamp only makes older
@@ -78,7 +81,8 @@ const help =
     \\  -k, --keep-old-files           an existing file is an error
     \\      --skip-old-files           leave existing files alone
     \\      --keep-newer-files         leave files that are newer than their copy
-    \\      --overwrite                write into existing files
+    \\      --overwrite                write into existing files; if the archive is cut short,
+    \\                                   the file then being written stays damaged
     \\  -U, --unlink-first             remove each file before extracting over it
     \\      --recursive-unlink         directories may be emptied to be replaced
     \\      --no-overwrite-dir         keep the attributes of existing directories
@@ -135,7 +139,9 @@ const O = enum {
     exclude_caches,
     exclude_caches_all,
     exclude_tag,
-    exclude_tag_all, exclude_caches_under, exclude_tag_under,
+    exclude_tag_all,
+    exclude_caches_under,
+    exclude_tag_under,
     anchored,
     no_anchored,
     ignore_case,
@@ -432,8 +438,7 @@ fn run(raw: []const []const u8) u8 {
                 c.occurrence = if (v.len == 0) 1 else count(v, "occurrence");
                 if (c.occurrence != 1) core.usageErr(2, "only the first occurrence can be asked for", .{});
             },
-            // Until others have checked that no file can be lost.
-            .remove_files => core.die(2, "--remove-files is not safe yet and does nothing; check the archive, then remove the files yourself", .{}),
+            .remove_files => c.remove_files = true,
             .ignore_failed => c.ignore_failed_read = true,
             .auto => auto = true,
             .no_auto => auto = false,
@@ -506,6 +511,11 @@ fn run(raw: []const []const u8) u8 {
         }
     }
     const op = c.op orelse core.usageErr(2, "You must specify one of the '-Acdtrux', '--delete' or '--test-label' options", .{});
+    // An archive changed in place can lose members, and nothing would say so.
+    switch (op) {
+        .append, .update, .concatenate, .delete => core.die(2, "-A, -r, -u and --delete are refused: changing an archive is not safe yet. Make a new one with -c", .{}),
+        else => {},
+    }
     if (c.archive == null) c.archive = core.getenv("TAPE") orelse "-";
     if (auto and op == .create and c.compression == .none) c.compression = bySuffix(c.archive.?);
     if (c.names.items.len == 0) switch (op) {

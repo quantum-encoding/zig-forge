@@ -7,6 +7,7 @@
 //! and extracts entries using raw copy (STORED) or std.compress.flate (DEFLATED).
 
 const std = @import("std");
+const zig_inflate = @import("zig_inflate");
 
 // C file I/O (not all available in std.c on Zig 0.16)
 extern "c" fn fseek(stream: *std.c.FILE, offset: c_long, whence: c_int) c_int;
@@ -217,7 +218,7 @@ pub const ZipArchive = struct {
         var window_buf: [std.compress.flate.max_window_len]u8 = undefined;
 
         // Create raw deflate decompressor
-        var decompressor = std.compress.flate.Decompress.init(&input_reader, .raw, &window_buf);
+        var decompressor = zig_inflate.Decoder.init(&input_reader, .raw, &window_buf);
 
         // Read the decompressed data with a hard cap of `uncompressed_size`.
         // `allocRemaining` returns `error.StreamTooLong` once the limit is
@@ -328,4 +329,16 @@ test "one flipped bit in an entry's data or recorded CRC is CorruptArchive" {
         defer archive.close();
         try std.testing.expectError(ZipError.CorruptArchive, archive.extract(archive.findEntry("a.txt").?));
     }
+}
+
+test "an entry whose stream lacks its last bytes is an error" {
+    const a = std.testing.allocator;
+    for (0..zig_inflate.testing.samples) |n| for (0..41) |cut| {
+        const bytes = try zig_inflate.testing.cutZip(a, n, cut);
+        defer a.free(bytes);
+        var zip = try ZipArchive.openFromMemory(a, bytes);
+        defer zip.close();
+        const entry = zip.findEntry("a.txt").?;
+        if (cut == 0) a.free(try zip.extract(entry)) else try std.testing.expectError(error.DecompressionFailed, zip.extract(entry));
+    };
 }

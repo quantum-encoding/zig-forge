@@ -12,6 +12,7 @@
 # Run by `zig build test`. Argument $1 is the freshly-built ztar binary.
 #
 set -u
+HERE=$(cd "$(dirname "$0")" && pwd -P)
 
 ZTAR="${1:?usage: parity_test.sh <path-to-ztar>}"
 # The build passes a path relative to the project root; resolve it to an
@@ -202,4 +203,4 @@ fi
 
 echo "-------------------------------------------------"
 echo "parity: $pass passed, $fail failed"
-[ "$fail" -eq 0 ]
+bash "$HERE/no_loss.sh" "$ZTAR" && [ "$fail" -eq 0 ]

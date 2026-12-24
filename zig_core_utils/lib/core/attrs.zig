@@ -58,6 +58,30 @@ pub fn copy(in: sys.fd_t, out: sys.fd_t, part: Part) Error!bool {
     return kept;
 }
 
+/// The first thing a file, or a link itself, carries that an archive or a copy of the
+/// contents, owner, mode and times lacks; null if there is none. What the system
+/// gives files by itself does not count. The name lies in `buf`.
+pub fn extra(path: []const u8, buf: []u8) Error!?[]const u8 {
+    const names = sys.listAttrsOf(path, buf) catch |e| switch (e) {
+        error.EOPNOTSUPP, error.ENOSYS => "",
+        else => return e,
+    };
+    var it = std.mem.splitScalar(u8, names, 0);
+    while (it.next()) |n| {
+        if (n.len == 0) continue;
+        const own = if (!sys.is_linux)
+            // The last only tells when the file was opened.
+            std.mem.eql(u8, n, "com.apple.provenance") or std.mem.eql(u8, n, "com.apple.macl") or std.mem.startsWith(u8, n, "com.apple.lastuseddate")
+        else if (std.mem.startsWith(u8, n, "system."))
+            !std.mem.eql(u8, n, acl_access) and !std.mem.eql(u8, n, acl_default)
+        else
+            std.mem.eql(u8, n, "security.selinux") or std.mem.eql(u8, n, "security.ima") or std.mem.eql(u8, n, "security.evm");
+        if (!own) return n;
+    }
+    if (!sys.is_linux and try sys.darwinHasRules(path)) return "an access control list";
+    return null;
+}
+
 const acl_access = "system.posix_acl_access";
 const acl_default = "system.posix_acl_default";
 
