@@ -325,12 +325,33 @@ pub const Step = union(enum) {
 
 /// Attributes that hold for all members that follow.
 var global: Records = .{};
+/// Whether there are any but comments, and whether the last step read some.
+pub var globals: struct { any: bool = false, last: bool = false } = .{};
+
+/// Before another archive is read: such attributes end with their own.
+pub fn forgetGlobals() void {
+    global = .{};
+    globals = .{};
+}
+
+fn onlyComments(all: []const u8) bool {
+    var s = all;
+    while (s.len > 0) {
+        const sp = std.mem.indexOfScalar(u8, s, ' ') orelse return false;
+        const n = std.fmt.parseInt(usize, s[0..sp], 10) catch return false;
+        if (n <= sp + 1 or n > s.len) return false;
+        if (!std.mem.startsWith(u8, s[sp + 1 .. n], "comment=")) return false;
+        s = s[n..];
+    }
+    return true;
+}
 
 /// Read the next header with everything that extends it. Its texts are valid until
 /// the following call.
 pub fn next(p: *Input) Failure!Step {
     try p.finish();
     begin();
+    globals.last = false;
     const at = p.pos / block;
     var own: Records = global;
     own.segments = .empty;
@@ -351,6 +372,7 @@ pub fn next(p: *Input) Failure!Step {
                     'K' => long_link = std.mem.sliceTo(s, 0),
                     'g' => {
                         const held = core.dupe(s);
+                        if (!onlyComments(held)) globals = .{ .any = true, .last = true };
                         try global.read(held);
                         try own.read(held);
                     },

@@ -27,10 +27,10 @@ estimates that were not measured; where they disagree with status.json, status.j
   affected. Builds from before commit b963bf60 can lose a tag, another extended attribute or an
   access rule that is set while the file is being moved. What the present one does not do is under
   `gaps` in status.json.
-- **`ztar -r`, `-u`, `-A` and `--delete`** are refused, as they change an archive in place and can
-  destroy members of it without an error. Make a new archive with `-c`.
-- **Old builds of `ztar`**, those that accept `-r`, can also lose files with `--remove-files`, with
-  `-x` over existing files and with `-S` on macOS. Replace them.
+- **Old builds of `ztar`** can lose files with `--remove-files`, with `-x` over existing files and
+  with `-S` on macOS, and members of an archive with `-r`, `-u`, `-A` and `--delete`. Safe are
+  builds whose `--help` says that these four "write a new archive beside the old one". Replace the
+  others; those that refuse the four operations are safe, too.
 - **Old builds of `zsed`**, from before commit 7570d5d1, can lose files with `-i`. Replace them.
 - **Old builds of `zgzip`, `zxz` and `zzstd`**, from before commit 36c843c4, can lose a file they
   replace if the power goes soon after, and on macOS lose its tags and other extended attributes.

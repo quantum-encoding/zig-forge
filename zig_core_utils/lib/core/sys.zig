@@ -366,6 +366,18 @@ pub fn fdatasync(fd: fd_t) Error!void {
     _ = try if (is_linux) lx(L.syscall1(.fdatasync, u(fd))) else cx(std.c.fsync(fd));
 }
 
+/// Take the lock on an open file that other programs ask for with the same call; it
+/// goes when the file is closed. EAGAIN when `wait` is not set and another has it.
+pub fn lock(fd: fd_t, wait_for_it: bool) Error!void {
+    if (isHeld(fd)) return error.EBADF;
+    const how: u32 = if (wait_for_it) 2 else 2 | 4;
+    while (true) {
+        const r = if (is_linux) lx(L.syscall2(.flock, u(fd), how)) else cx(std.c.flock(fd, @intCast(how)));
+        _ = r catch |e| if (e == error.EINTR) continue else return e;
+        return;
+    }
+}
+
 /// Flush the file system holding `fd`; elsewhere flushes everything.
 pub fn syncfs(fd: fd_t) Error!void {
     if (isHeld(fd)) return error.EBADF;

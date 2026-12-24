@@ -71,12 +71,39 @@ mkdir ow ow/real owl owl2 owl2/l; echo KEEP > ow/real/f; ln -s real owl/l; echo 
 "$T" -cf ow.tar -C owl l k -C ../owl2 l/f k
 "$T" -xf ow.tar --overwrite -C ow 2>/dev/null; is "--overwrite through the archive's link" "$? $(cat ow/real/f)" "2 KEEP"
 
-# What would change an archive is refused, and the archive stays as it is.
-echo 1 > ch; "$T" -cf ch.tar ch; "$T" -cf ch2.tar ch; w=$(cksum < ch.tar)
-for o in "-rf ch.tar" "-rf ch.tar --remove-files" "-uf ch.tar" "-uf ch.tar --remove-files" "--delete -f ch.tar" "--append -f ch.tar" "--update -f ch.tar" "-irf ch.tar" "-rf none.tar"; do
-  "$T" $o ch 2> ch.err; is "refused: $o" "$? $(cksum < ch.tar) $(cat ch) $(grep -c refused ch.err) $([ -e none.tar ] && echo made)" "2 $w 1 1 "
+# Changing an archive: the old one stays whole until a new one takes its name.
+names() { "$T" -tf "$1" 2>/dev/null | tr '\n' ' '; }
+mkdir ch; cd ch; for i in 1 2 3 4 5; do echo "c$i" > f$i; done; "$T" -cf a.tar f1 f2; "$T" -cf b.tar f3 f4
+chmod 640 a.tar; ln -s a.tar link.tar; "$T" -rf link.tar f3; is "append" "$? $(names a.tar)$([ -L link.tar ] && echo link) $(ls -l a.tar | cut -c1-10)" "0 f1 f2 f3 link -rw-r-----"
+echo new > f1; touch -t 203001010000 f1; "$T" -uf a.tar f1 f2; is "update" "$? $(names a.tar)" "0 f1 f2 f3 f1 "
+w=$(cksum < a.tar); "$T" -uf a.tar f1 f2; is "update with nothing newer" "$? $(cksum < a.tar)" "0 $w"
+"$T" --delete -f a.tar f1; is "delete" "$? $(names a.tar)" "0 f2 f3 "
+"$T" -Af a.tar b.tar; is "add an archive" "$? $(names a.tar)" "0 f2 f3 f3 f4 "; mkdir x; "$T" -xf a.tar -C x; is "contents" "$(cat x/f2 x/f3 x/f4 | tr '\n' ' ')" "c2 c3 c4 "
+"$T" -rf new.tar f5; is "append makes an archive" "$? $(names new.tar)" "0 f5 "; is "no temporary files" "$(left .)" 0
+# The newest copy counts for -u, not the last.
+touch -t 202001010000 f4; "$T" -cf n.tar f4; touch -t 201001010000 f4; "$T" -rf n.tar f4; touch -t 201501010000 f4; "$T" -uf n.tar f4; is "update looks at the newest" "$? $(names n.tar)" "0 f4 f4 "
+# Data after the end, in the archive or in one that is added.
+"$T" -cf a.tar f1 f2; "$T" -cf b.tar f3 f4; cat a.tar b.tar > cat.tar; { head -c 1024 a.tar; head -c 512 /dev/zero; tail -c +1537 a.tar; } > hole.tar; (cat a.tar; echo junk) > junk.tar
+for f in cat hole junk; do w=$(cksum < $f.tar)
+  for o in "-rf $f.tar f5" "-uf $f.tar f5" "-irf $f.tar f5" "--delete -f $f.tar f1" "-i --delete -f $f.tar f1" "-Af $f.tar b.tar" "-rf $f.tar --remove-files f5"; do "$T" $o 2>/dev/null; is "data after the end: $o" "$? $(cksum < $f.tar) $(cat f5)" "2 $w c5"; done
 done
-for o in -A --catenate --concatenate; do "$T" $o -f ch.tar ch2.tar 2>/dev/null; is "refused: $o" "$? $(cksum < ch.tar)" "2 $w"; done
+w=$(cksum < a.tar); for f in cat hole junk; do "$T" -Af a.tar b.tar $f.tar 2>/dev/null; is "adding $f.tar" "$? $(cksum < a.tar)" "2 $w"; done
+head -c 1500 a.tar > cut.tar; gzip < a.tar > z.tar; for f in cut z; do w=$(cksum < $f.tar); "$T" -rf $f.tar f5 2>/dev/null; is "$f.tar stays" "$? $(cksum < $f.tar)" "2 $w"; done
+# A link whose contents go.
+ln f5 h5; "$T" -cf h.tar f5 h5; w=$(cksum < h.tar); "$T" --delete -f h.tar f5 2>/dev/null; is "contents another member needs" "$? $(cksum < h.tar)" "2 $w"
+"$T" --delete -f h.tar h5; is "the link itself" "$? $(names h.tar)" "0 f5 "
+# Two programs at once: with the lock both sets are in it, one after the other.
+bad2=0; for r in $(seq 1 20); do mkdir p q; for i in 1 2 3; do head -c 30000 /dev/urandom > p/p$i; head -c 30000 /dev/urandom > q/q$i; done; "$T" -cf two.tar f1
+  "$T" -rf two.tar --remove-files p/p1 p/p2 p/p3 2>/dev/null & a=$!; "$T" -rf two.tar --remove-files q/q1 q/q2 q/q3 2>/dev/null & b=$!; wait $a; wait $b
+  for f in p/p1 p/p2 p/p3 q/q1 q/q2 q/q3; do [ -e $f ] || "$T" -tf two.tar | grep -qx $f || bad2=$((bad2+1)); done; mv p old-p$r; mv q old-q$r; done; is "two at once, 20 times: files lost" $bad2 0
+bad3=0; for r in 1 2 3 4 5; do mkdir p q; for i in 1 2 3; do head -c 3000000 /dev/urandom > p/p$i; head -c 3000000 /dev/urandom > q/q$i; done
+  "$T" -cf c2.tar --remove-files p 2>/dev/null & a=$!; "$T" -cf c2.tar --remove-files q 2>/dev/null & b=$!; wait $a; ra=$?; wait $b; rb=$?
+  # One after the other is what was asked for; at the same time only one may succeed.
+  "$T" -tf c2.tar > /dev/null 2>&1 || bad3=$((bad3+1)); mv p old-cp$r 2>/dev/null; mv q old-cq$r 2>/dev/null; done; is "two new ones at once: archives mixed up" $bad3 0
+# Stopped on the way.
+head -c 40000000 /dev/urandom > big; "$T" -cf s.tar f1 big f2; w=$(cksum < s.tar); for o in "--delete -f s.tar f1" "-rf s.tar big" "-Af s.tar b.tar"; do "$T" $o & pid=$!; for n in $(seq 1 200); do [ "$(left .)" = 1 ] && break; sleep 0.005; done; kill -TERM $pid 2>/dev/null; wait $pid; r=$?
+  is "stopped: $o" "$([ $r = 143 ] || [ $r = 0 ] && echo ended) $([ $r = 0 ] || cksum < s.tar) $(left .)" "ended $([ $r = 0 ] || echo "$w") 0"; [ $r = 0 ] && echo "NOTE: it had finished"; done
+cd ..
 
 # Many small files that replace others, which wait for each other.
 mkdir -p gs/d/e gt; for i in $(seq 1 150); do echo "new $i" > gs/d/$i; done; for i in $(seq 1 5); do mkdir gs/d/e/$i; echo "new e$i" > gs/d/e/$i/f; done

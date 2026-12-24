@@ -215,6 +215,7 @@ fn file(e: *const core.fs.Walk.Entry) void {
         core.warn("{f}: archive cannot contain itself; not dumped", .{c.sh(e.path)});
         return;
     };
+    if (temporary_id) |t| if (st.dev() == t.dev and st.ino == t.ino) return;
     if (old(st, e.path)) return;
     const S = sys.S;
     if (st.kind() == S.IFSOCK) return core.warn("{f}: socket ignored", .{c.sh(e.path)});
@@ -383,6 +384,8 @@ fn settle(name: []const u8, least: u64) sys.Error!void {
     try sys.flushDrive(fd);
     const st = try sys.fstat(fd);
     if (archive.self == null or !st.same(archive.self.?) or st.size < @max(least, 1)) return error.EIO;
+    // Written to by a program that does not ask for the lock.
+    if (change_done and !unchanged(st, archive.self.?)) return error.EIO;
     if (fd == 1) return;
     try sys.flushDir(core.fs.dirName(name));
 }
@@ -436,6 +439,9 @@ fn regular(e: *const core.fs.Walk.Entry, m: *Member) bool {
     return true;
 }
 
+/// Whether a member was filled up with zeros.
+var incomplete = false;
+
 /// Copy exactly `n` bytes, as the header has promised them.
 fn copy(fd: sys.fd_t, n: u64, path: []const u8) void {
     var left = n;
@@ -443,10 +449,12 @@ fn copy(fd: sys.fd_t, n: u64, path: []const u8) void {
     while (left > 0) {
         const k = sys.read(fd, buf[0..@intCast(@min(left, buf.len))]) catch |x| {
             c.failure(path, "Read error", x);
+            incomplete = true;
             return out.zeros(left);
         };
         if (k == 0) {
             core.warn("{f}: File shrank by {d} bytes; padding with zeros", .{ c.sh(path), left });
+            incomplete = true;
             c.differs(1);
             return out.zeros(left);
         }
@@ -530,106 +538,252 @@ fn holes(fd: sys.fd_t, size: u64, blocks: u64) ?[]const format.Segment {
 
 // ── Changing an archive ─────────────────────────────────────────────────────
 
-/// Open an archive for changes and find where its members end.
-fn openForUpdate() struct { fd: sys.fd_t, end: u64 } {
-    const name = c.archive.?;
-    if (std.mem.eql(u8, name, "-")) c.fatal("An archive on standard output cannot be changed", .{});
+// An archive is never changed in place. The new one is written beside it, flushed,
+// and takes its name: whatever goes wrong before that, the old one is still whole.
+
+const Change = struct {
+    /// Without links, as those are to stay.
+    path: []const u8,
+    fd: sys.fd_t = -1,
+    /// The archive as it was opened; null when there was none.
+    old: ?sys.Stat = null,
+    /// Where its last member ends.
+    end: u64 = 0,
+    temp: []const u8 = "",
+    new: sys.fd_t = -1,
+};
+var change: Change = undefined;
+/// Set once the new archive has its name.
+var change_done = false;
+/// The temporary file, while there is one.
+var temporary: ?[]const u8 = null;
+/// Its number, so that it does not get into itself.
+var temporary_id: ?Id = null;
+
+fn dropTemporary() void {
+    if (temporary) |t| {
+        sys.unlinkAt(sys.cwd, t) catch {};
+        core.warn("{f}: not changed", .{c.sh(c.archive.?)});
+    }
+    temporary = null;
+}
+
+fn onSignal(n: c_int) callconv(.c) void {
+    if (temporary) |t| sys.unlinkAt(sys.cwd, t) catch {};
+    const s: u8 = @intCast(n);
+    sys.onSignal(s, .default) catch {};
+    sys.maskSignal(s, false);
+    sys.kill(sys.getpid(), s) catch {};
+    sys.exit(128 +| s);
+}
+
+fn unchanged(a: sys.Stat, b: sys.Stat) bool {
+    return a.same(b) and core.moved.unchanged(a, b) and a.ctime.order(b.ctime) == .eq;
+}
+
+/// Open the archive to be changed, keep others from changing it, and see that all of
+/// it makes sense. `each` hears of every member.
+fn openOld(each: ?*const fn (*const Member, u64, u64) void) void {
+    const given = c.archive.?;
+    if (std.mem.eql(u8, given, "-")) c.fatal("An archive on standard output cannot be changed", .{});
     if (c.compression != .none) c.fatal("Cannot update compressed archives", .{});
-    const fd = sys.open(name, .{ .mode = .rw, .create = c.op != .delete }) catch |e|
-        c.fatal("{f}: Cannot open: {s}", .{ c.sh(name), core.errno.message(e) });
-    const st = sys.fstat(fd) catch |e| c.fatal("{f}: Cannot stat: {s}", .{ c.sh(name), core.errno.message(e) });
-    if (!st.isReg()) c.fatal("{f}: only an archive that is a regular file can be changed", .{c.sh(name)});
-    archive.self = st;
-    if (c.op == .delete) return .{ .fd = fd, .end = 0 };
+    change = .{ .path = core.fs.canonical(given, .all_but_last, false) catch |e| c.fatal("{f}: Cannot open: {s}", .{ c.sh(given), core.errno.message(e) }) };
+    while (true) {
+        const fd = sys.open(change.path, .{ .nonblock = true }) catch |e| {
+            if (e == error.ENOENT and c.op != .delete) return;
+            c.fatal("{f}: Cannot open: {s}", .{ c.sh(given), core.errno.message(e) });
+        };
+        const st = sys.fstat(fd) catch |e| c.fatal("{f}: Cannot stat: {s}", .{ c.sh(given), core.errno.message(e) });
+        if (!st.isReg()) c.fatal("{f}: only an archive that is a regular file can be changed", .{c.sh(given)});
+        // Replacing it takes no permission to write it, but should.
+        sys.access(sys.cwd, change.path, .{ .w = true }) catch |e| c.fatal("{f}: Cannot open: {s}", .{ c.sh(given), core.errno.message(e) });
+        if (!sys.darwinMayDelete(change.path) or !sys.darwinMayDeleteIn(core.fs.dirName(change.path)))
+            c.fatal("{f}: Cannot replace: it may not be renamed or deleted", .{c.sh(given)});
+        sys.lock(fd, false) catch |e| if (e == error.EAGAIN) {
+            core.warn("{f}: waiting for another program to finish with it", .{c.sh(given)});
+            sys.lock(fd, true) catch {};
+        };
+        // Whoever had it may have put a new one in its place, or written to it.
+        const now = sys.stat(change.path) catch null;
+        const held = sys.fstat(fd) catch st;
+        if (now == null or !now.?.same(st)) {
+            sys.close(fd);
+            continue;
+        }
+        change.fd = fd;
+        change.old = held;
+        break;
+    }
+    archive.self = change.old;
+    change.end = scan(change.fd, given, each);
+    if (format.globals.any and c.op != .delete)
+        c.fatal("{f}: has attributes for all members that follow, which would apply to new ones, too; not changed", .{c.sh(given)});
+}
+
+/// Read an archive to its end, which nothing but zeros may follow. Returns where its
+/// members end.
+fn scan(fd: sys.fd_t, name: []const u8, each: ?*const fn (*const Member, u64, u64) void) u64 {
+    format.forgetGlobals();
     var in: format.Input = .init(fd);
     const head = in.fill(format.block) catch |e| archive.inputFailed(&in, e);
     if (head.len > 0 and !format.isZero(head) and !(head.len == format.block and format.valid(head[0..format.block]))) {
-        const gz = std.mem.startsWith(u8, head, "\x1f\x8b") or std.mem.startsWith(u8, head, "BZh") or
+        const packed_ = std.mem.startsWith(u8, head, "\x1f\x8b") or std.mem.startsWith(u8, head, "BZh") or
             std.mem.startsWith(u8, head, "\xfd7zXZ") or std.mem.startsWith(u8, head, "\x28\xb5\x2f\xfd");
-        if (gz) c.fatal("Cannot update compressed archives", .{});
-        c.fatal("This does not look like a tar archive", .{});
+        if (packed_) c.fatal("{f}: Cannot update compressed archives", .{c.sh(name)});
+        c.fatal("{f}: This does not look like a tar archive", .{c.sh(name)});
     }
     var end: u64 = 0;
     while (true) {
-        const step = format.next(&in) catch |e| archive.inputFailed(&in, e);
+        const step = format.next(&in) catch |e| {
+            core.warn("{f}: not changed, as the archive cannot be read to its end", .{c.sh(name)});
+            archive.inputFailed(&in, e);
+        };
         switch (step) {
-            // Writing after damage would hide it, or bury what is behind it.
-            .invalid => c.fatal("The archive is damaged at block {d}; not changed", .{end / format.block}),
-            .zero, .end => return .{ .fd = fd, .end = end },
+            .invalid => c.fatal("{f}: damaged at block {d}; nothing changed", .{ c.sh(name), end / format.block }),
+            .end => return end,
+            .zero => break,
             .member => |m| {
-                if (c.op == .update) {
-                    const key = core.dupe(std.mem.trimEnd(u8, m.name, "/"));
-                    times.put(core.arena, key, m.mtime) catch core.oom();
-                }
+                var held = m;
+                held.name = core.dupe(m.name);
+                held.link = core.dupe(m.link);
                 in.finish() catch |e| archive.inputFailed(&in, e);
+                if (each) |f| f(&held, end, in.pos);
                 end = in.pos;
             },
         }
     }
+    // Another archive, or members after a damaged header, can follow a block of zeros.
+    while (in.next() catch @as(?*const format.Block, &@splat(1))) |b| {
+        if (!format.isZero(b)) c.fatal("{f}: there is data after the end mark at block {d}, which would be lost; nothing changed", .{ c.sh(name), end / format.block });
+    }
+    return end;
 }
 
-/// Go on writing at `end`, keeping the record boundaries.
-fn resumeAt(fd: sys.fd_t, end: u64) void {
-    out = archive.output(fd);
-    const part = end % out.buf.len;
-    _ = sys.seek(fd, @intCast(end - part), .set) catch |e| c.fatal("Cannot seek: {s}", .{core.errno.message(e)});
-    out.end = sys.readFull(fd, out.buf[0..@intCast(part)]) catch |e| c.fatal("Cannot read: {s}", .{core.errno.message(e)});
-    out.total = end;
-    _ = sys.seek(fd, @intCast(end - part), .set) catch |e| c.fatal("Cannot seek: {s}", .{core.errno.message(e)});
+/// Begin the new archive beside the old one.
+fn beginNew() void {
+    inline for (.{ "HUP", "INT", "TERM" }) |s| {
+        const n = comptime core.proc.sig(s);
+        if (!sys.isIgnored(n)) sys.onSignal(n, .{ .call = onSignal }) catch {};
+    }
+    const folder = core.fs.dirName(change.path);
+    while (true) {
+        var r: [8]u8 = undefined;
+        sys.random(&r) catch |e| c.fatal("Cannot choose a temporary name: {s}", .{core.errno.message(e)});
+        change.temp = core.join(folder, std.fmt.allocPrint(core.arena, ".ztar-{x:0>16}", .{std.mem.readInt(u64, &r, .little)}) catch core.oom());
+        change.new = sys.open(change.temp, .{ .mode = .rw, .create = true, .excl = true, .perm = 0o600 }) catch |e| {
+            if (e == error.EEXIST) continue;
+            c.fatal("{f}: Cannot create a new archive beside it: {s}", .{ c.sh(c.archive.?), core.errno.message(e) });
+        };
+        break;
+    }
+    temporary = change.temp;
+    c.on_fatal = &dropTemporary;
+    const st = sys.fstat(change.new) catch |e| c.fatal("Cannot stat: {s}", .{core.errno.message(e)});
+    temporary_id = .{ .dev = st.dev(), .ino = st.ino };
+    out = archive.output(change.new);
 }
 
-fn finishUpdate(fd: sys.fd_t) void {
+fn replaceFailed(comptime what: []const u8, e: anyerror) noreturn {
+    c.fatal("{f}: " ++ what ++ ": {s}", .{ c.sh(c.archive.?), core.errno.message(e) });
+}
+
+/// Give the new archive all that the old one had besides its contents, and its name.
+fn commit() void {
     out.finish();
-    sys.truncate(fd, out.total) catch |e| c.fatal("Cannot truncate: {s}", .{core.errno.message(e)});
-    sys.closeChecked(fd) catch |e| c.fatal("Cannot close: {s}", .{core.errno.message(e)});
+    const fd = change.new;
+    if (change.old) |o| {
+        if (!(core.attrs.copy(change.fd, fd, .contents) catch |e| replaceFailed("Cannot copy its attributes", e)))
+            c.fatal("{f}: Cannot copy all of its attributes", .{c.sh(c.archive.?)});
+        sys.fchown(fd, o.uid, o.gid) catch sys.fchown(fd, sys.keep, o.gid) catch {};
+        sys.fchmod(fd, o.mode & 0o777) catch |e| replaceFailed("Cannot change mode", e);
+        if (!(core.attrs.copy(change.fd, fd, .rules) catch |e| replaceFailed("Cannot copy its access rules", e)))
+            core.warn("{f}: warning: its access rules are not kept", .{c.sh(c.archive.?)});
+        if (o.nlink > 1) core.warn("{f}: warning: its other names keep the old version", .{c.sh(c.archive.?)});
+    } else {
+        const mask = sys.umask(0);
+        _ = sys.umask(mask);
+        sys.fchmod(fd, 0o666 & ~mask) catch |e| replaceFailed("Cannot change mode", e);
+    }
+    sys.flushDrive(fd) catch |e| replaceFailed("Cannot write", e);
+    // Others that want to change it wait from the moment it has the name.
+    sys.lock(fd, false) catch {};
+    if (change.old) |o| {
+        const now = sys.stat(change.path) catch |e| replaceFailed("Cannot stat", e);
+        const read = sys.fstat(change.fd) catch |e| replaceFailed("Cannot stat", e);
+        if (!unchanged(now, o) or !unchanged(read, o)) c.fatal("{f}: changed or replaced by another program meanwhile", .{c.sh(c.archive.?)});
+        sys.renameAt(sys.cwd, change.temp, sys.cwd, change.path, .replace) catch |e| replaceFailed("Cannot rename", e);
+    } else sys.renameAt(sys.cwd, change.temp, sys.cwd, change.path, .noreplace) catch |e| switch (e) {
+        error.ENOSYS, error.EINVAL => {
+            if (sys.lstat(change.path)) |_| replaceFailed("Cannot create", error.EEXIST) else |_| {}
+            sys.renameAt(sys.cwd, change.temp, sys.cwd, change.path, .replace) catch |x| replaceFailed("Cannot rename", x);
+        },
+        error.EEXIST => c.fatal("{f}: created by another program meanwhile", .{c.sh(c.archive.?)}),
+        else => replaceFailed("Cannot rename", e),
+    };
+    temporary = null;
+    change_done = true;
+    c.on_fatal = null;
+    archive.self = sys.fstat(fd) catch null;
+    sys.flushDir(core.fs.dirName(change.path)) catch |e| if (e != error.EACCES)
+        c.failure(c.archive.?, "Changed, but the folder cannot be flushed", e);
+}
+
+fn newest(m: *const Member, _: u64, _: u64) void {
+    const e = times.getOrPut(core.arena, std.mem.trimEnd(u8, m.name, "/")) catch core.oom();
+    if (!e.found_existing or e.value_ptr.order(m.mtime) == .lt) e.value_ptr.* = m.mtime;
 }
 
 pub fn append() void {
     start();
-    const a = openForUpdate();
-    resumeAt(a.fd, a.end);
+    openOld(if (c.op == .update) &newest else null);
+    beginNew();
+    if (change.old != null) copyRange(change.fd, 0, change.end);
     addAll();
-    finishUpdate(a.fd);
+    // Extracting would put such a member in the place of an older one that is whole.
+    if (incomplete) c.fatal("{f}: not written, as a file could not be read to its end", .{c.sh(c.archive.?)});
+    if (change.old != null and out.total == change.end) {
+        // Nothing was newer.
+        sys.unlinkAt(sys.cwd, change.temp) catch {};
+        temporary = null;
+        return;
+    }
+    goHome();
+    commit();
     removeOriginals(out.total);
 }
+
+/// Back to where the program began; the paths of `change` are absolute.
+fn goHome() void {
+    if (c.remove_files) sys.fchdir(home) catch |e| c.fatal("Cannot change to the first directory: {s}", .{core.errno.message(e)});
+}
+
+const Source = struct { fd: sys.fd_t, st: sys.Stat, end: u64, name: []const u8 };
 
 /// Append the members of other archives.
 pub fn concatenate() void {
     start();
-    const a = openForUpdate();
-    resumeAt(a.fd, a.end);
-    for (c.names.items) |n| {
-        const fd = sys.open(n.text, .{}) catch |e| {
-            c.failure(n.text, "Cannot open", e);
-            continue;
-        };
-        defer sys.close(fd);
-        const st = sys.fstat(fd) catch continue;
-        if (st.same(archive.self.?)) {
-            c.problem("{f}: archive cannot contain itself; not added", .{c.sh(n.text)});
-            continue;
-        }
-        var in: format.Input = .init(fd);
-        copyMembers(&in, n.text);
+    openOld(null);
+    var sources: std.ArrayListUnmanaged(Source) = .empty;
+    // All are read before anything is written: a bad one changes nothing.
+    for (c.names.items, 1..) |n, i| {
+        const fd = sys.open(n.text, .{ .nonblock = true }) catch |e| c.fatal("{f}: Cannot open: {s}", .{ c.sh(n.text), core.errno.message(e) });
+        const st = sys.fstat(fd) catch |e| c.fatal("{f}: Cannot stat: {s}", .{ c.sh(n.text), core.errno.message(e) });
+        if (!st.isReg()) c.fatal("{f}: not a regular file", .{c.sh(n.text)});
+        if (change.old) |o| if (st.same(o)) c.fatal("{f}: archive cannot contain itself; not added", .{c.sh(n.text)});
+        const end = scan(fd, n.text, null);
+        if (format.globals.any and i < c.names.items.len)
+            c.fatal("{f}: has attributes for all members that follow, so it can only be the last", .{c.sh(n.text)});
+        sources.append(core.arena, .{ .fd = fd, .st = st, .end = end, .name = n.text }) catch core.oom();
     }
-    finishUpdate(a.fd);
-}
-
-/// Copy everything up to the end mark, which only following the members finds.
-fn copyMembers(in: *format.Input, name: []const u8) void {
-    var end: u64 = 0;
-    while (true) {
-        const step = format.next(in) catch return c.problem("{f}: Unexpected EOF in archive", .{c.sh(name)});
-        switch (step) {
-            .invalid => return c.problem("{f}: This does not look like a tar archive", .{c.sh(name)}),
-            .zero, .end => break,
-            .member => {
-                in.finish() catch return c.problem("{f}: Unexpected EOF in archive", .{c.sh(name)});
-                end = in.pos;
-            },
-        }
+    beginNew();
+    if (change.old != null) copyRange(change.fd, 0, change.end);
+    for (sources.items) |s| {
+        copyRange(s.fd, 0, s.end);
+        const now = sys.fstat(s.fd) catch |e| c.fatal("{f}: Cannot stat: {s}", .{ c.sh(s.name), core.errno.message(e) });
+        if (!unchanged(now, s.st)) c.fatal("{f}: changed while it was read", .{c.sh(s.name)});
+        sys.close(s.fd);
     }
-    copyRange(in.fd, 0, end);
+    commit();
 }
 
 fn copyRange(fd: sys.fd_t, from: u64, to: u64) void {
@@ -644,37 +798,48 @@ fn copyRange(fd: sys.fd_t, from: u64, to: u64) void {
     }
 }
 
-/// Take members out: those after them move forward, in place.
+const Range = struct { from: u64, to: u64 };
+var keep: std.ArrayListUnmanaged(Range) = .empty;
+var any_deleted = false;
+/// Members that have contents of their own and stay so far, for the links to them.
+var contents: std.StringHashMapUnmanaged(void) = .empty;
+var orphan: ?struct { link: []const u8, to: []const u8 } = null;
+var global_lost = false;
+
+fn choose(m: *const Member, from: u64, to: u64) void {
+    const n = c.wanted(m.name);
+    if (n) |x| {
+        x.seen = true;
+        any_deleted = true;
+        if (format.globals.last) global_lost = true;
+        return;
+    }
+    keep.append(core.arena, .{ .from = from, .to = to }) catch core.oom();
+    if (m.kind == '1') {
+        // Its contents are those of an earlier member.
+        if (orphan == null and !contents.contains(m.link) and deleted.contains(m.link)) orphan = .{ .link = m.name, .to = m.link };
+    }
+    contents.put(core.arena, m.name, {}) catch core.oom();
+}
+
+/// Names of members that go.
+var deleted: std.StringHashMapUnmanaged(void) = .empty;
+
+fn chooseAndNote(m: *const Member, from: u64, to: u64) void {
+    const before = keep.items.len;
+    choose(m, from, to);
+    if (keep.items.len == before) deleted.put(core.arena, m.name, {}) catch core.oom();
+}
+
+/// Take members out.
 pub fn delete() void {
     start();
-    const a = openForUpdate();
-    var in: format.Input = .init(a.fd);
-    in.seekable = true;
-    const reader = sys.open(c.archive.?, .{}) catch |e| c.fatal("{f}: Cannot open: {s}", .{ c.sh(c.archive.?), core.errno.message(e) });
-    out = archive.output(a.fd);
-    var from: u64 = 0;
-    var any = false;
-    // First see that the whole archive makes sense, and what goes.
-    const Range = struct { from: u64, to: u64 };
-    var keep: std.ArrayListUnmanaged(Range) = .empty;
-    while (true) {
-        const step = format.next(&in) catch |e| archive.inputFailed(&in, e);
-        switch (step) {
-            .invalid => c.fatal("The archive is damaged at block {d}; not changed", .{from / format.block}),
-            .zero, .end => break,
-            .member => |m| {
-                const n = c.wanted(m.name);
-                if (n) |x| x.seen = true;
-                in.finish() catch |e| archive.inputFailed(&in, e);
-                if (n == null) keep.append(core.arena, .{ .from = from, .to = in.pos }) catch core.oom() else any = true;
-                from = in.pos;
-            },
-        }
-    }
+    openOld(&chooseAndNote);
     c.unmatched();
-    if (!any) return;
-    _ = sys.seek(a.fd, 0, .set) catch |e| c.fatal("Cannot seek: {s}", .{core.errno.message(e)});
-    // What is written is never ahead of what is being read.
-    for (keep.items) |r| copyRange(reader, r.from, r.to);
-    finishUpdate(a.fd);
+    if (!any_deleted) return;
+    if (orphan) |o| c.fatal("{f}: is a link to {f}, whose contents would be lost; delete both or neither. {f}: not changed", .{ c.sh(o.link), c.sh(o.to), c.sh(c.archive.?) });
+    if (global_lost) c.fatal("{f}: attributes for all later members stand before one that is to go; not changed", .{c.sh(c.archive.?)});
+    beginNew();
+    for (keep.items) |r| copyRange(change.fd, r.from, r.to);
+    commit();
 }
