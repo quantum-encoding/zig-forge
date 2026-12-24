@@ -1,5 +1,9 @@
 # Warp Gate
 
+> **Not ready for use.** `warp send` and `warp recv` refuse to run. A password-based key exchange,
+> which both devices need before files can be sent safely with a short code, is still missing. What
+> follows describes what Warp Gate is meant to do.
+
 **Peer-to-peer code transfer without cloud intermediaries.**
 
 Send files directly from laptop to laptop using just a short transfer code.

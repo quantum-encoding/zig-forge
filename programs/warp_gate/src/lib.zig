@@ -32,6 +32,10 @@ pub const FileStream = protocol.FileStream;
 pub const Resolver = discovery.Resolver;
 
 /// Warp Gate session for file transfer
+/// Whether two devices can send each other files. Not until there is a password-based key
+/// exchange: without it, sessions refuse to connect, send and receive.
+pub const ready = false;
+
 pub const WarpSession = struct {
     const Self = @This();
 
@@ -96,6 +100,7 @@ pub const WarpSession = struct {
 
     /// Start discovery and connection process
     pub fn connect(self: *Self) !void {
+        if (!ready) return error.NotReady;
         self.state = .discovering;
 
         // Start mDNS discovery for local peers
@@ -140,6 +145,7 @@ pub const WarpSession = struct {
 
     /// Send a file or directory
     pub fn send(self: *Self, path: []const u8) !void {
+        if (!ready) return error.NotReady;
         if (self.state != .connecting and self.state != .transferring) {
             return error.InvalidState;
         }
@@ -164,6 +170,7 @@ pub const WarpSession = struct {
 
     /// Receive files to destination
     pub fn receive(self: *Self, dest_path: []const u8) !void {
+        if (!ready) return error.NotReady;
         if (self.state != .connecting and self.state != .transferring) {
             return error.InvalidState;
         }
@@ -229,8 +236,19 @@ test "a sender has a key from its code, and a receiver none until it is given on
     try std.testing.expectEqualSlices(u8, &sender.code.deriveKey(), &sender.encryption_key.?);
     var receiver = try WarpSession.init(std.testing.allocator, std.testing.io, .receiver);
     defer receiver.deinit();
-    receiver.state = .connecting;
-    try std.testing.expectError(error.NoCode, receiver.receive("unused"));
+    try std.testing.expectEqual(null, receiver.encryption_key);
     try receiver.setCode("warp-729-alpha");
     try std.testing.expectEqualSlices(u8, &receiver.code.deriveKey(), &receiver.encryption_key.?);
+}
+
+test "sessions refuse to connect, send and receive while they are not ready" {
+    if (ready) return error.SkipZigTest;
+    for ([_]WarpSession.Role{ .sender, .receiver }) |role| {
+        var session = try WarpSession.init(std.testing.allocator, std.testing.io, role);
+        defer session.deinit();
+        try std.testing.expectError(error.NotReady, session.connect());
+        session.state = .connecting;
+        try std.testing.expectError(error.NotReady, session.send("unused"));
+        try std.testing.expectError(error.NotReady, session.receive("unused"));
+    }
 }

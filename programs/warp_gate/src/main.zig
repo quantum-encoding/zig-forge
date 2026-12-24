@@ -141,7 +141,15 @@ fn parseArgs(proc_args: std.process.Args) !Args {
     return result;
 }
 
+/// Say that files cannot be sent yet, and end.
+fn refuse(args: Args) noreturn {
+    const why = "warp is not ready for use: the password-based key exchange that keeps files safe is still missing. Nothing was sent.";
+    if (args.json) jsonEvent("error", .{ .message = @as([]const u8, why) }) else printError("{s}", .{why});
+    std.process.exit(1);
+}
+
 fn cmdSend(allocator: std.mem.Allocator, io: std.Io, args: Args) !void {
+    if (!warp_gate.ready) refuse(args);
     const path = args.path orelse return error.MissingPath;
 
     // Verify path exists and get file size by trying to open it
@@ -251,6 +259,7 @@ fn cmdSend(allocator: std.mem.Allocator, io: std.Io, args: Args) !void {
 }
 
 fn cmdRecv(allocator: std.mem.Allocator, io: std.Io, args: Args) !void {
+    if (!warp_gate.ready) refuse(args);
     const code_str = args.code orelse return error.MissingCode;
     const dest = args.dest orelse ".";
 
