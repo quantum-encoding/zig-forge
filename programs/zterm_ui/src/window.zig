@@ -6,12 +6,19 @@ const zui = @import("zui");
 const client = @import("zcomp_client");
 const View = @import("view.zig").View;
 const view = @import("view.zig");
+const paste = @import("paste.zig");
 const w = zui.widgets;
 
 pub const Window = struct {
     ui: zui.Ui = undefined,
     view: View,
     ask: w.Dialog = .{ .title = "Close the terminal?", .message = "A program is still running in it and will be ended.", .buttons = &.{ "Close", "Cancel" }, .default = 1 },
+    ask_paste: w.Dialog = .{ .title = "Paste with line breaks?", .message = "", .buttons = &.{ "Paste", "Cancel" }, .default = 1 },
+    ask_text: [96]u8 = undefined,
+    /// The process's own `App` callback, called with `self`.
+    on_copy: ?*const fn (*anyopaque, i32) void = null,
+    /// What waits for the answer.
+    held: []u8 = &.{},
     /// Whether a program other than the shell has the terminal, for the caller to answer.
     busy: *const fn (*anyopaque) bool,
     ctx: *anyopaque,
@@ -24,11 +31,13 @@ pub const Window = struct {
         self.* = .{ .view = try View.init(allocator, 80, 24), .busy = busy, .ctx = ctx };
         errdefer self.view.deinit();
         self.ask.on_result = .{ .ctx = self, .f = answered };
+        self.ask_paste.on_result = .{ .ctx = self, .f = pasteAnswered };
         try self.ui.init(allocator, try zui.Theme.zinc(allocator), self.view.widget());
         self.ui.setFocus(self.view.widget());
     }
 
     pub fn deinit(self: *Window) void {
+        self.drop();
         self.ui.deinit();
         self.view.deinit();
     }
@@ -36,7 +45,32 @@ pub const Window = struct {
     pub fn options(self: *Window) client.Options {
         const s = view.sizeFor(80, 24);
         const least = view.sizeFor(20, 4);
-        return .{ .title = "Terminal", .name = "terminal", .width = s.w, .height = s.h, .min_width = least.w, .min_height = least.h, .on_focus = focus, .on_close = close, .ctx = self };
+        return .{ .title = "Terminal", .name = "terminal", .width = s.w, .height = s.h, .min_width = least.w, .min_height = least.h, .on_focus = focus, .on_close = close, .on_copy = self.on_copy, .ctx = self };
+    }
+
+    /// What the user pasted has come. Several lines for a program that would take each as entered
+    /// are asked about first: a shell runs them as they arrive.
+    pub fn pasted(self: *Window, text: []const u8) void {
+        // One question at a time.
+        if (self.ui.n_overlays > 0) return;
+        const n = paste.lines(text);
+        if (n == 0 or !self.view.pastesAsTyped()) return self.view.paste(text);
+        self.drop();
+        self.held = self.view.allocator.dupe(u8, text) catch return;
+        self.ask_paste.message = if (n == 1) "The text has a line break. A shell runs a line as soon as it ends." else std.fmt.bufPrint(&self.ask_text, "The text has {d} line breaks. A shell runs a line as soon as it ends.", .{n}) catch "A shell runs a line as soon as it ends.";
+        self.ask_paste.open(&self.ui);
+    }
+
+    fn pasteAnswered(ctx: ?*anyopaque, _: *zui.Ui, button: usize) void {
+        const self: *Window = @ptrCast(@alignCast(ctx.?));
+        if (button == 0) self.view.paste(self.held);
+        self.drop();
+    }
+
+    fn drop(self: *Window) void {
+        std.crypto.secureZero(u8, self.held);
+        self.view.allocator.free(self.held);
+        self.held = &.{};
     }
 
     /// The title the program in the terminal set, once after each change; null otherwise.
@@ -53,7 +87,7 @@ pub const Window = struct {
 
     fn close(ctx: *anyopaque) void {
         const self: *Window = @ptrCast(@alignCast(ctx));
-        if (self.ui.isOpen(self.ask.widget())) return;
+        if (self.ui.n_overlays > 0) return;
         if (self.busy(self.ctx)) self.ask.open(&self.ui) else self.quit = true;
     }
 

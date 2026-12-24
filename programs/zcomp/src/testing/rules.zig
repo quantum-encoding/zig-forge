@@ -1017,9 +1017,19 @@ test "clipboard: the focused client copies and another pastes through a pipe" {
     try expectEqual(@as(usize, 2), (try t.b.last(.selection)).mime_types.len);
     const pipe = try t.w.plat.file(1);
     const fd = try t.w.plat.fdFor(pipe);
-    try t.b.sendFd(0, .{ .clipboard_request = .{ .serial = try t.press(t.b), .mime = "text/html" } }, &.{fd});
+    try t.b.sendFd(0, .{ .clipboard_request = .{ .serial = try pastes(&t, t.b), .mime = "text/html" } }, &.{fd});
     try testing.expectEqualStrings("text/html", (try t.a.last(.clipboard_send)).mime);
     try expectEqual(@as(usize, 0), t.b.count(.clipboard_send));
+}
+
+/// Ctrl+V in `c`'s window: the serial it got with it.
+fn pastes(t: *Two, c: *Peer) !u32 {
+    try t.w.key(zcomp.keymap.key.left_ctrl, true);
+    try t.w.key(47, true);
+    const serial = (try c.last(.key)).serial;
+    try t.w.key(47, false);
+    try t.w.key(zcomp.keymap.key.left_ctrl, false);
+    return serial;
 }
 
 /// `c` asks for the clipboard with `serial`; whether the owner was asked for it. Either way
@@ -1068,8 +1078,62 @@ test "clipboard: the focused client too needs the serial of a recent key or butt
     try t.a.send(0, .{ .clipboard_offer = .{ .serial = fresh, .mime_types = &text_plain } });
     try expect(t.w.comp.clip_owner == t.a.client);
     // A type that is not on offer is not asked for.
-    try expect(!try asks(&t, t.a, t.a, fresh, "text/html"));
-    try expect(try asks(&t, t.a, t.a, fresh, "text/plain"));
+    const paste = try pastes(&t, t.a);
+    try expect(!try asks(&t, t.a, t.a, paste, "text/html"));
+    try expect(try asks(&t, t.a, t.a, paste, "text/plain"));
+}
+
+test "clipboard: it is read only when the user pastes, once, and only by whom they paste into" {
+    var t: Two = undefined;
+    try t.init();
+    defer t.w.deinit();
+    try t.a.send(0, .{ .clipboard_offer = .{ .serial = try t.press(t.a), .mime_types = &text_plain } });
+    try t.focusB();
+    const k = zcomp.keymap.key;
+    const v = 47;
+    const insert = 110;
+    const c = 46;
+    // What the user holds, the key, and whether that is pasting.
+    const Case = struct { []const u16, u16, bool };
+    for ([_]Case{
+        .{ &.{}, v, false },
+        .{ &.{}, insert, false },
+        .{ &.{k.left_shift}, v, false },
+        .{ &.{k.left_ctrl}, c, false },
+        .{ &.{ k.left_ctrl, k.left_alt }, v, false },
+        .{ &.{ k.left_ctrl, k.left_meta }, v, false },
+        .{ &.{ k.left_ctrl, k.left_shift }, insert, false },
+        .{ &.{k.left_ctrl}, v, true },
+        .{ &.{k.right_ctrl}, v, true },
+        .{ &.{ k.left_ctrl, k.left_shift }, v, true },
+        .{ &.{k.left_shift}, insert, true },
+    }) |case| {
+        for (case[0]) |held| try t.w.key(held, true);
+        try t.w.key(case[1], true);
+        const serial = (try t.b.last(.key)).serial;
+        try expectEqual(case[2], try asks(&t, t.b, t.a, serial, "text/plain"));
+        // Once.
+        try expect(!try asks(&t, t.b, t.a, serial, "text/plain"));
+        try t.w.key(case[1], false);
+        for (case[0]) |held| try t.w.key(held, false);
+    }
+    // A button is no paste, nor is another serial than that of the key.
+    try t.w.click(t.wb.x + 5, t.wb.y + 5);
+    try expect(!try asks(&t, t.b, t.a, (try t.b.last(.pointer_button)).serial, "text/plain"));
+    const s = try pastes(&t, t.b);
+    try expect(!try asks(&t, t.b, t.a, (try t.b.last(.key)).serial, "text/plain"));
+    try expect(!try asks(&t, t.b, t.a, s + 1, "text/plain"));
+    // Another client with that serial; the right one after the focus has gone; too late.
+    try expect(!try asks(&t, t.a, t.a, s, "text/plain"));
+    try t.w.click(t.wa.x + 5, t.wa.y + 5);
+    try expect(!try asks(&t, t.b, t.a, s, "text/plain"));
+    try t.focusB();
+    const late = try pastes(&t, t.b);
+    t.w.now += t.w.comp.opts.serial_lifetime_ns + 1;
+    try expect(!try asks(&t, t.b, t.a, late, "text/plain"));
+    // Nor the serial that nobody has.
+    t.w.comp.paste = 0;
+    try expect(!try asks(&t, t.b, t.a, 0, "text/plain"));
 }
 
 test "clipboard: it goes with its owner" {
@@ -1082,7 +1146,7 @@ test "clipboard: it goes with its owner" {
     try expect(t.a.closed);
     try expectEqual(@as(usize, 0), (try t.b.last(.selection)).mime_types.len);
     const pipe = try t.w.plat.file(1);
-    try t.b.sendFd(0, .{ .clipboard_request = .{ .serial = try t.press(t.b), .mime = "text/plain" } }, &.{try t.w.plat.fdFor(pipe)});
+    try t.b.sendFd(0, .{ .clipboard_request = .{ .serial = try pastes(&t, t.b), .mime = "text/plain" } }, &.{try t.w.plat.fdFor(pipe)});
     try expectEqual(@as(usize, 0), t.w.plat.openFds());
 }
 
@@ -1608,6 +1672,53 @@ test "launch: the program the user chose in the panel gets the keyboard, once, a
     try expectEqual(next, t.w.comp.focused.?);
     try t.w.step();
     try t.w.expectWhole();
+}
+
+test "launch: other windows that open at the same moment, before it, after it or around it, get nothing" {
+    for ([_]bool{ false, true }) |menu_open| for (0..3) |order| {
+        var t: Desk = undefined;
+        try t.init();
+        defer t.w.deinit();
+        try t.dock(0);
+        try t.panel.ackCommit(1, 640, 480);
+        try t.w.click(30, 300);
+        const serial = (try t.panel.last(.pointer_button)).serial;
+        const close = struct {
+            fn f(d: *Desk) !void {
+                try d.dock(bar);
+                try d.panel.ackCommit(1, 640, bar);
+            }
+        }.f;
+        if (!menu_open) try close(&t);
+        // Everybody is connected and has a window ready to show before the word is given.
+        var peers: [3]*Peer = undefined;
+        for (&peers, 0..) |*q, i| {
+            q.* = try t.w.connect();
+            q.*.client.?.pid = if (i == order) 77 else @intCast(100 + i);
+            try q.*.hello();
+            try q.*.send(0, .{ .window_create = .{ .new_id = 1 } });
+            const f = try q.*.createBuffer(101, 50, 50, .xrgb8888);
+            @memset(f.pixels(), red);
+            try q.*.ack(1);
+        }
+        try t.panel.send(0, .{ .panel_launch = .{ .pid = 77, .serial = serial } });
+        // All in one go, with no frame in between.
+        for (peers) |q| try q.show(1, 101, .{ .x = 0, .y = 0, .width = 50, .height = 50 });
+        const chosen = peers[order].win(1);
+        if (menu_open) {
+            try expectEqual(t.panel.win(1), t.w.comp.focused.?);
+            // One more, as the menu closes.
+            const last = try program(&t, 200);
+            try close(&t);
+            try expect(last.win(1).mapped());
+        }
+        try expectEqual(chosen, t.w.comp.focused.?);
+        const stack = t.w.comp.stack.items;
+        try expectEqual(chosen, stack[stack.len - 2]);
+        for (peers, 0..) |q, i| try expectEqual(@as(usize, if (i == order) 1 else 0), q.count(.focus_in));
+        try t.w.step();
+        try t.w.expectWhole();
+    };
 }
 
 test "launch: with the menu still open the keyboard goes to the new program as it closes" {

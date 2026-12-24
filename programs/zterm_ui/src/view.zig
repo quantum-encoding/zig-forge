@@ -7,6 +7,7 @@ const zr = @import("zraster");
 const engine = @import("engine");
 const keys = @import("keys.zig");
 const mouse = @import("mouse.zig");
+const paste_mod = @import("paste.zig");
 const Rect = zr.Rect;
 const Terminal = engine.terminal.Terminal;
 const Cell = engine.terminal.Cell;
@@ -26,6 +27,9 @@ const wheel_lines = 3;
 const sync_limit_ms = 200;
 /// Most bytes kept for a program that does not read what is typed.
 const out_limit = 1 << 20;
+/// The longest paste. A longer one is not cut: none of it is sent.
+pub const paste_limit = 512 << 10;
+const double_click_ms = 400;
 
 pub fn sizeFor(cols: u32, rows: u32) struct { w: u32, h: u32 } {
     return .{ .w = cols * cell_w + 2 * pad, .h = rows * cell_h + 2 * pad };
@@ -49,8 +53,43 @@ pub const View = struct {
     wheel: f32 = 0,
     held: ?u16 = null,
     last_cell: ?Place = null,
+    selection: ?Selection = null,
+    /// The button that selects is down.
+    selecting: bool = false,
+    /// The selection's text, as it was when the button was let go. Once the lines say something
+    /// else, nothing is selected.
+    picked: std.ArrayList(u8) = .empty,
+    /// What was copied last, for whoever asks for it (`App.offerText`).
+    copied: std.ArrayList(u8) = .empty,
+    /// The user copied; or wants to paste. For the caller, who sets them to false.
+    did_copy: bool = false,
+    want_paste: bool = false,
+    clicked: struct { at: Place = .{ .row = 0, .col = 0 }, ms: i64 = 0 } = .{},
 
     const Place = struct { row: u16, col: u16 };
+
+    /// Between two cells: `line` counts from the first line there ever was, so it stays with its
+    /// text as that scrolls; `col` is the cell after it.
+    const Spot = struct {
+        line: i64,
+        col: u16,
+
+        fn before(a: Spot, b: Spot) bool {
+            return a.line < b.line or (a.line == b.line and a.col < b.col);
+        }
+    };
+    const Selection = struct {
+        /// Where it began, and where the pointer is.
+        from: Spot,
+        to: Spot,
+
+        fn first(sel: Selection) Spot {
+            return if (sel.to.before(sel.from)) sel.to else sel.from;
+        }
+        fn last(sel: Selection) Spot {
+            return if (sel.to.before(sel.from)) sel.from else sel.to;
+        }
+    };
 
     pub fn init(allocator: std.mem.Allocator, cols: u16, rows: u16) !View {
         var v: View = .{ .allocator = allocator, .term = try Terminal.init(allocator, rows, cols, scrollback_lines) };
@@ -62,8 +101,10 @@ pub const View = struct {
 
     pub fn deinit(v: *View) void {
         v.term.deinit();
-        std.crypto.secureZero(u8, v.out.allocatedSlice());
-        v.out.deinit(v.allocator);
+        for ([_]*std.ArrayList(u8){ &v.out, &v.picked, &v.copied }) |l| {
+            std.crypto.secureZero(u8, l.allocatedSlice());
+            l.deinit(v.allocator);
+        }
     }
 
     pub fn widget(v: *View) zui.Widget {
@@ -111,6 +152,12 @@ pub const View = struct {
         // Not taken: a program in here must not set the clipboard unasked.
         t.clearClipboard();
         t.graphics_freed.clearRetainingCapacity();
+        if (alt != t.modes.alt_screen) v.unselect() else if (v.selection != null and !v.selecting) {
+            var now: std.ArrayList(u8) = .empty;
+            defer now.deinit(v.allocator);
+            v.textOf(v.selection.?, &now) catch now.clearRetainingCapacity();
+            if (!std.mem.eql(u8, now.items, v.picked.items)) v.unselect(); // zig-lens-ignore: EQL-FOR-SECRETS what the screen shows
+        }
         v.refresh();
     }
 
@@ -159,6 +206,139 @@ pub const View = struct {
         const row = @as(usize, t.cursor.row) + v.offset();
         if (row >= t.grid.rows) return null;
         return .{ .row = @intCast(row), .col = @min(t.cursor.col, t.grid.cols - 1) };
+    }
+
+    // ---- selecting, copying and pasting -----------------------------------------------
+
+    /// The number of the line at the top of the screen, history not counted.
+    fn topLine(v: *const View) i64 {
+        return v.term.graphics.epoch;
+    }
+
+    fn lineCells(v: *const View, number: i64) ?[]const Cell {
+        const t = &v.term;
+        const row = number - v.topLine();
+        if (row >= t.grid.rows) return null;
+        if (row >= 0) {
+            const first: [*]const Cell = @ptrCast(t.grid.getCellConst(@intCast(row), 0));
+            return first[0..t.grid.cols];
+        }
+        if (t.modes.alt_screen or -row > t.scrollback.len) return null;
+        return t.scrollback.line(@intCast(@as(i64, @intCast(t.scrollback.len)) + row));
+    }
+
+    /// Whether the line goes on in the next, only for want of room. Not known of the history.
+    fn goesOn(v: *const View, number: i64) bool {
+        const row = number - v.topLine();
+        if (row < 0 or row >= v.term.grid.rows) return false;
+        return v.term.grid.wrapped[v.term.grid.physRow(@intCast(row))];
+    }
+
+    /// The cells of a line that are selected.
+    fn selectedIn(sel: Selection, number: i64, cols: usize) [2]usize {
+        const a = sel.first();
+        const b = sel.last();
+        if (number < a.line or number > b.line) return .{ 0, 0 };
+        return .{ if (number == a.line) @min(a.col, cols) else 0, if (number == b.line) @min(b.col, cols) else cols };
+    }
+
+    fn textOf(v: *const View, sel: Selection, out: *std.ArrayList(u8)) error{ OutOfMemory, Gone }!void {
+        const b = sel.last();
+        var number = sel.first().line;
+        while (number <= b.line) : (number += 1) {
+            const cells = v.lineCells(number) orelse return error.Gone;
+            const range = selectedIn(sel, number, cells.len);
+            const start = out.items.len;
+            for (cells[range[0]..@max(range[0], range[1])]) |*c| {
+                if (c.width == 0) continue;
+                var buf: [4]u8 = undefined;
+                // Hidden text is not copied: whoever copies does not see that it is there.
+                const n = std.unicode.utf8Encode(if (c.char < ' ' or c.attrs.invisible) ' ' else c.char, &buf) catch continue;
+                try out.appendSlice(v.allocator, buf[0..n]);
+            }
+            if (v.goesOn(number) and number < b.line) continue;
+            // What nobody wrote at the end of a line is no text.
+            if (range[1] == cells.len) while (out.items.len > start and out.items[out.items.len - 1] == ' ') {
+                out.items.len -= 1;
+            };
+            if (number < b.line) try out.append(v.allocator, '\n');
+        }
+    }
+
+    pub fn unselect(v: *View) void {
+        if (v.selection == null) return;
+        v.selection = null;
+        v.selecting = false;
+        v.picked.clearRetainingCapacity();
+        v.node.invalidate();
+    }
+
+    fn spotAt(v: *const View, x: f32, y: f32) Spot {
+        const at = v.cellAt(x, y);
+        const b = v.node.bounds;
+        // The nearer edge of the cell.
+        const col = std.math.clamp((x - @as(f32, @floatFromInt(b.x + pad))) / cell_w + 0.5, 0, @as(f32, @floatFromInt(v.term.grid.cols)));
+        return .{ .line = v.topLine() - @as(i64, @intCast(v.offset())) + at.row, .col = @intFromFloat(col) };
+    }
+
+    fn startSelecting(v: *View, x: f32, y: f32) void {
+        const at = v.cellAt(x, y);
+        const now = engine.terminal.monotonicMs();
+        const twice = now - v.clicked.ms <= double_click_ms and v.clicked.at.row == at.row and v.clicked.at.col == at.col;
+        v.clicked = .{ .at = at, .ms = if (twice) 0 else now };
+        v.unselect();
+        const spot = v.spotAt(x, y);
+        if (twice) {
+            const cells = v.lineCells(spot.line) orelse return;
+            var from: usize = @min(at.col, cells.len - 1);
+            if (!inWord(&cells[from])) return;
+            var to = from;
+            while (to < cells.len and inWord(&cells[to])) to += 1;
+            while (from > 0 and inWord(&cells[from - 1])) from -= 1;
+            v.selection = .{ .from = .{ .line = spot.line, .col = @intCast(from) }, .to = .{ .line = spot.line, .col = @intCast(to) } };
+            v.node.invalidate();
+            return v.pick();
+        }
+        v.selection = .{ .from = spot, .to = spot };
+        v.selecting = true;
+    }
+
+    /// Letters, digits, and what file names and addresses are made of.
+    fn inWord(c: *const Cell) bool {
+        return switch (c.char) {
+            0...' ' => c.width == 0,
+            0x7f...0xa0 => false,
+            '!', '"', '$', '&', '\'', '(', ')', '*', ',', ';', '<', '>', '[', '\\', ']', '`', '{', '|', '}', '^' => false,
+            0x2500...0x259f => false,
+            else => true,
+        };
+    }
+
+    fn pick(v: *View) void {
+        v.selecting = false;
+        v.picked.clearRetainingCapacity();
+        v.textOf(v.selection.?, &v.picked) catch return v.unselect();
+        if (v.picked.items.len == 0) v.unselect();
+    }
+
+    fn copy(v: *View) void {
+        if (v.selection == null or v.selecting) return;
+        std.crypto.secureZero(u8, v.copied.items);
+        v.copied.clearRetainingCapacity();
+        v.copied.appendSlice(v.allocator, v.picked.items) catch return;
+        v.did_copy = true;
+    }
+
+    /// The program is not told that this is a paste, and would take each line as entered.
+    pub fn pastesAsTyped(v: *const View) bool {
+        return !v.term.modes.bracketed_paste and !v.term.modes.alt_screen;
+    }
+
+    /// Send what was pasted.
+    pub fn paste(v: *View, text: []const u8) void {
+        if (text.len == 0 or text.len > paste_limit or v.out.items.len + text.len > out_limit - 16) return;
+        v.scroll(-@as(i64, @intCast(v.offset())));
+        paste_mod.encode(&v.out, v.allocator, text, v.term.modes.bracketed_paste) catch {};
     }
 
     pub fn setActive(v: *View, on: bool) void {
@@ -219,6 +399,21 @@ pub const View = struct {
                     v.scroll(if (k.sym == sym.page_up) page else -page);
                     return true;
                 }
+                if (k.mods.ctrl and k.mods.shift and !k.mods.alt and !k.mods.super) switch (k.sym) {
+                    'C', 'c' => {
+                        v.copy();
+                        return true;
+                    },
+                    'V', 'v' => {
+                        v.want_paste = true;
+                        return true;
+                    },
+                    else => {},
+                };
+                if (k.sym == 0xff63 and k.mods.shift and !k.mods.ctrl and !k.mods.alt and !k.mods.super) {
+                    v.want_paste = true;
+                    return true;
+                }
                 var b: [keys.max]u8 = undefined;
                 defer std.crypto.secureZero(u8, &b);
                 const s = keys.encode(&b, k, .{ .app_cursor = t.modes.app_cursor });
@@ -235,11 +430,29 @@ pub const View = struct {
                     else => return true,
                 };
                 const at = v.cellAt(b.x, b.y);
+                // The pointer is the user's, unless the program asked for it; with Shift, always.
+                if (code == 0 and b.pressed and (t.modes.mouse_tracking == .none or b.mods.shift)) {
+                    v.startSelecting(b.x, b.y);
+                    return true;
+                }
+                if (code == 0 and !b.pressed and v.held == null) {
+                    if (v.selecting) v.pick();
+                    return true;
+                }
                 v.held = if (b.pressed) code else null;
                 v.last_cell = at;
                 v.report(if (b.pressed) .press else .release, code, at);
             },
             .motion => |m| {
+                if (v.selecting) {
+                    const b = v.node.bounds;
+                    if (m.y < @as(f32, @floatFromInt(b.y))) v.scroll(1) else if (m.y >= @as(f32, @floatFromInt(b.bottom()))) v.scroll(-1);
+                    v.selection.?.to = v.spotAt(m.x, m.y);
+                    // A press that goes on to drag is not the first of a double click.
+                    v.clicked.ms = 0;
+                    v.node.invalidate();
+                    return true;
+                }
                 const at = v.cellAt(m.x, m.y);
                 if (v.last_cell) |l| if (l.row == at.row and l.col == at.col) return true;
                 v.last_cell = at;
@@ -279,6 +492,7 @@ pub const View = struct {
         if (cols == v.term.grid.cols and rows == v.term.grid.rows) return;
         // Without memory it stays as it was, cut off or with room to spare.
         v.term.resize(rows, cols) catch return;
+        v.unselect();
         v.drawn = null;
         v.resized = true;
     }
@@ -327,12 +541,17 @@ pub const View = struct {
             if (!p.visible(r)) continue;
             const cells = v.line(row);
             // Grounds first: a glyph may reach into the next cell.
+            const number = v.topLine() - @as(i64, @intCast(v.offset())) + @as(i64, @intCast(row));
+            const picked = if (v.selection) |sel| selectedIn(sel, number, cells.len) else [2]usize{ 0, 0 };
             for (cells, 0..) |*c, col| {
-                const bg = v.colors(c).bg;
+                const bg = if (col >= picked[0] and col < picked[1]) rgb(v.theme.selection_bg) else v.colors(c).bg;
                 if (bg != rgb(v.theme.bg)) p.fill(cellRect(r, col, 1), bg);
             }
             const here: ?u16 = if (at) |a| (if (a.row == row) a.col else null) else null;
-            for (cells, 0..) |*c, col| if (here != @as(u16, @intCast(col))) v.glyph(p, r, col, c, v.colors(c).fg);
+            for (cells, 0..) |*c, col| if (here != @as(u16, @intCast(col))) {
+                const on = col >= picked[0] and col < picked[1];
+                v.glyph(p, r, col, c, if (on) rgb(v.theme.selection_fg) else v.colors(c).fg);
+            };
             if (here) |col| v.paintCursor(p, r, col, &cells[col]);
         }
         v.drawn = if (at) |a| .{ .at = a, .shape = v.term.cursor_shape } else null;
@@ -365,6 +584,15 @@ pub const View = struct {
         }
     }
 
+    /// Braille patterns, which spinners and plots are made of: two dots across, four down. A bit
+    /// each, in Unicode's order: 1 to 3 down the left, 4 to 6 down the right, then 7 and 8 below.
+    fn braille(p: *zui.Painter, r: Rect, dots: u8, fg: zr.Pixel) void {
+        const places = [8][2]i32{ .{ 0, 0 }, .{ 0, 1 }, .{ 0, 2 }, .{ 1, 0 }, .{ 1, 1 }, .{ 1, 2 }, .{ 0, 3 }, .{ 1, 3 } };
+        for (places, 0..) |at, i| if (dots >> @intCast(i) & 1 != 0) {
+            p.fill(Rect.init(r.x + 1 + at[0] * 4, r.y + 2 + at[1] * 4, 2, 2), fg);
+        };
+    }
+
     fn glyph(v: *View, p: *zui.Painter, row: Rect, col: usize, c: *const Cell, fg: zr.Pixel) void {
         _ = v;
         if (c.attrs.invisible) return;
@@ -374,15 +602,21 @@ pub const View = struct {
         if (c.char <= ' ') return;
         const d = p.dev(r);
         if (d.intersect(p.canvas.clip).isEmpty()) return;
-        if (zr.boxdraw.isBoxChar(c.char)) {
+        if (c.char >= 0x2800 and c.char <= 0x28ff) return braille(p, r, @truncate(c.char), fg);
+        const char: u21 = switch (c.char) {
+            // The font has neither; both are used for "belongs to the line above".
+            0x23bf, 0x21b3 => 0x2514,
+            else => c.char,
+        };
+        if (zr.boxdraw.isBoxChar(char)) {
             var scratch: [cell_w * cell_h * 64]u8 = undefined;
             const w: u32 = @intCast(d.w);
             const h: u32 = @intCast(d.h);
-            if (w * h <= scratch.len and zr.boxdraw.draw(.simd, p.canvas.surface, d.x, d.y, c.char, w, h, p.ui.scale, fg, p.canvas.clip, &scratch)) return;
+            if (w * h <= scratch.len and zr.boxdraw.draw(.simd, p.canvas.surface, d.x, d.y, char, w, h, p.ui.scale, fg, p.canvas.clip, &scratch)) return;
         }
         const face = p.ui.face(.mono, font_size);
         const base = p.ui.baseline(.mono, font_size, r) * @as(i32, p.ui.scale);
-        const g = p.ui.glyphs.glyph(@intFromEnum(zui.painter.FontKind.mono), face, face.font.glyphIndex(c.char), 0) catch return;
+        const g = p.ui.glyphs.glyph(@intFromEnum(zui.painter.FontKind.mono), face, face.font.glyphIndex(char), 0) catch return;
         if (g.w == 0) return;
         const ps = p.ui.glyphs.atlas.page_size;
         const m: zr.Mask = .{ .data = p.ui.glyphs.atlas.pageData(g.page)[@as(usize, g.y) * ps + g.x ..], .width = g.w, .height = g.h, .stride = ps };
