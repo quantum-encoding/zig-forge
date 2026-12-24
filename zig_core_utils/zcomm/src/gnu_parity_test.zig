@@ -20,6 +20,15 @@ const std = @import("std");
 const testing = std.testing;
 const build_options = @import("build_options");
 
+/// The program under test. `zig build test` can give its path relative to the build's
+/// folder, while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(build_options.zcomm_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
+
 const RunResult = struct {
     stdout: []u8,
     stderr: []u8,
@@ -29,7 +38,7 @@ const RunResult = struct {
 fn zcommBin(_: std.mem.Allocator) ![]const u8 {
     // Absolute path of the installed zcomm artifact, injected by build.zig.
     if (build_options.zcomm_exe.len == 0) return error.SkipZigTest;
-    return build_options.zcomm_exe;
+    return toolPath();
 }
 
 fn gcommPath() ?[]const u8 {

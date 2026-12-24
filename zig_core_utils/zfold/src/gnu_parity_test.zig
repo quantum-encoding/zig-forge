@@ -17,6 +17,15 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
+/// The program under test. `zig build test` can give its path relative to the build's
+/// folder, while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(build_options.zfold_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
+
 // Candidate paths for the GNU reference binary (Homebrew coreutils).
 const gnu_candidates = [_][]const u8{
     "/opt/homebrew/opt/coreutils/libexec/gnubin/fold",
@@ -25,7 +34,6 @@ const gnu_candidates = [_][]const u8{
     "/usr/local/bin/gfold",
 };
 
-const zfold_bin = build_options.zfold_exe;
 
 fn exitCode(term: std.process.Child.Term) u8 {
     return switch (term) {
@@ -80,7 +88,7 @@ fn expectMatchesGnu(flags: []const []const u8, input: []const u8) !void {
     defer tmp.cleanup();
     try tmp.dir.writeFile(io, .{ .sub_path = "input", .data = input });
 
-    var zr = try runOver(gpa, tmp.dir, zfold_bin, flags, "input");
+    var zr = try runOver(gpa, tmp.dir, toolPath(), flags, "input");
     defer zr.deinit();
     var gr = try runOver(gpa, tmp.dir, gnu, flags, "input");
     defer gr.deinit();
@@ -107,7 +115,7 @@ fn expectZfold(flags: []const []const u8, input: []const u8, want_stdout: []cons
     defer tmp.cleanup();
     try tmp.dir.writeFile(io, .{ .sub_path = "input", .data = input });
 
-    var zr = try runOver(gpa, tmp.dir, zfold_bin, flags, "input");
+    var zr = try runOver(gpa, tmp.dir, toolPath(), flags, "input");
     defer zr.deinit();
 
     try std.testing.expectEqualSlices(u8, want_stdout, zr.stdout);
@@ -236,7 +244,7 @@ test "literal: missing file exits 1" {
     // No temp file needed; the point is the open failure.
     const gpa = std.testing.allocator;
     const res = try std.process.run(gpa, std.testing.io, .{
-        .argv = &.{ zfold_bin, "/nonexistent_zfold_xyz_12345" },
+        .argv = &.{ toolPath(), "/nonexistent_zfold_xyz_12345" },
     });
     defer gpa.free(res.stdout);
     defer gpa.free(res.stderr);

@@ -2,7 +2,8 @@
 # Usage: gnu_parity.sh PROGRAM. Checks what zbench runs, measures, writes and returns.
 # There is no GNU tool like it; the figures are checked with Python. Its small working
 # folder stays in the system's temporary folder.
-Z=$1; D=$(mktemp -d); cd "$D" || exit 1; fails=0; n=0
+case $1 in /*) Z=$1 ;; *) Z=$PWD/$1 ;; esac
+D=$(mktemp -d); cd "$D" || exit 1; fails=0; n=0
 is() { n=$((n + 1)); [ "$2" = "$3" ] || { echo "FAIL: $1: expected [$2], got [$3]"; fails=$((fails + 1)); }; }
 field() { python3 -I -c 'import json,sys
 r = json.load(open(sys.argv[1]))["results"]

@@ -20,10 +20,18 @@
 
 const std = @import("std");
 const build_options = @import("build_options");
+
+/// The program under test. `zig build test` can give its path relative to the build's
+/// folder, while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(build_options.ztee_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
 const Io = std.Io;
 const Dir = std.Io.Dir;
 
-const ZTEE = build_options.ztee_exe;
 
 /// The GNU tee to compare with, or null when there is none.
 fn gnuTee() ?[]const u8 {
@@ -141,7 +149,7 @@ fn expectParity(
     var gdir = try freshDir(gname);
     defer gdir.close(io());
 
-    var zr = try runTool(gpa, zdir, ZTEE, extra, input);
+    var zr = try runTool(gpa, zdir, toolPath(), extra, input);
     defer zr.deinit(gpa);
     var gr = try runTool(gpa, gdir, gtee, extra, input);
     defer gr.deinit(gpa);
@@ -183,7 +191,7 @@ test "parity: default mode truncates an existing longer file" {
     try zdir.writeFile(i, .{ .sub_path = "out.txt", .data = seed });
     try gdir.writeFile(i, .{ .sub_path = "out.txt", .data = seed });
 
-    var zr = try runTool(gpa, zdir, ZTEE, &.{"out.txt"}, "BBB\n");
+    var zr = try runTool(gpa, zdir, toolPath(), &.{"out.txt"}, "BBB\n");
     defer zr.deinit(gpa);
     var gr = try runTool(gpa, gdir, gtee, &.{"out.txt"}, "BBB\n");
     defer gr.deinit(gpa);
@@ -211,7 +219,7 @@ test "parity: -a appends to an existing file (no truncation)" {
     try zdir.writeFile(i, .{ .sub_path = "log.txt", .data = "first\n" });
     try gdir.writeFile(i, .{ .sub_path = "log.txt", .data = "first\n" });
 
-    var zr = try runTool(gpa, zdir, ZTEE, &.{ "-a", "log.txt" }, "second\n");
+    var zr = try runTool(gpa, zdir, toolPath(), &.{ "-a", "log.txt" }, "second\n");
     defer zr.deinit(gpa);
     var gr = try runTool(gpa, gdir, gtee, &.{ "-a", "log.txt" }, "second\n");
     defer gr.deinit(gpa);
@@ -282,7 +290,7 @@ test "help is written to stdout, not stderr" {
     var dir = try freshDir(".zig-cache/ztee-parity/help");
     defer dir.close(i);
 
-    var r = try runTool(gpa, dir, ZTEE, &.{"--help"}, "");
+    var r = try runTool(gpa, dir, toolPath(), &.{"--help"}, "");
     defer r.deinit(gpa);
 
     try std.testing.expectEqual(@as(u8, 0), r.exit);
@@ -297,7 +305,7 @@ test "version is written to stdout, not stderr" {
     var dir = try freshDir(".zig-cache/ztee-parity/version");
     defer dir.close(i);
 
-    var r = try runTool(gpa, dir, ZTEE, &.{"--version"}, "");
+    var r = try runTool(gpa, dir, toolPath(), &.{"--version"}, "");
     defer r.deinit(gpa);
 
     try std.testing.expectEqual(@as(u8, 0), r.exit);
@@ -314,7 +322,7 @@ test "invalid option reports the single offending character and exits 1" {
     var dir = try freshDir(".zig-cache/ztee-parity/badopt");
     defer dir.close(i);
 
-    var r = try runTool(gpa, dir, ZTEE, &.{"-z"}, "");
+    var r = try runTool(gpa, dir, toolPath(), &.{"-z"}, "");
     defer r.deinit(gpa);
 
     try std.testing.expectEqual(@as(u8, 1), r.exit);
@@ -334,7 +342,7 @@ test "invalid option in a cluster names the offending char, not the whole cluste
     var dir = try freshDir(".zig-cache/ztee-parity/badcluster");
     defer dir.close(i);
 
-    var r = try runTool(gpa, dir, ZTEE, &.{"-ax"}, "");
+    var r = try runTool(gpa, dir, toolPath(), &.{"-ax"}, "");
     defer r.deinit(gpa);
 
     try std.testing.expectEqual(@as(u8, 1), r.exit);

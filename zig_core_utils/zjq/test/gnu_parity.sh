@@ -2,7 +2,8 @@
 # Usage: gnu_parity.sh PROGRAM. Results written out here, so that this runs without a
 # jq to compare with; the comparison is in ../audit/cases/zjq.t. The small working
 # folder stays in the system's temporary folder.
-Z=$1; D=$(mktemp -d); cd "$D" || exit 1; fails=0; n=0
+case $1 in /*) Z=$1 ;; *) Z=$PWD/$1 ;; esac
+D=$(mktemp -d); cd "$D" || exit 1; fails=0; n=0
 is() { n=$((n + 1)); [ "$2" = "$3" ] || { echo "FAIL: $1: expected [$2], got [$3]"; fails=$((fails + 1)); }; }
 # Program, input, result with a space after each value.
 j() { is "$1" "$3" "$(printf '%s' "$2" | "$Z" -c "$1" 2>&1 | tr '\n' ' ' | sed 's/ $//')"; }

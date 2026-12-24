@@ -15,6 +15,15 @@
 
 const std = @import("std");
 const build_options = @import("build_options");
+
+/// The program under test. `zig build test` can give its path relative to the build's
+/// folder, while the tests run it in others.
+fn toolPath() [:0]const u8 {
+    const S = struct {
+        var buf: [4096]u8 = undefined;
+    };
+    return std.mem.span(std.c.realpath(build_options.zuniq_exe ++ "", &S.buf) orelse @panic("the program under test is not there"));
+}
 const Io = std.Io;
 
 const io = std.testing.io;
@@ -63,7 +72,6 @@ fn runIn(
     return .{ .stdout = r.stdout, .stderr = r.stderr, .code = code };
 }
 
-const zbin = build_options.zuniq_exe;
 
 const Case = struct {
     name: []const u8,
@@ -121,7 +129,7 @@ test "parity against GNU uniq (stdout + exit code)" {
         for (c.args) |a| try args.append(gpa, a);
         try args.append(gpa, "in.txt");
 
-        const zr = try runIn(gpa, tmp.dir, zbin, args.items);
+        const zr = try runIn(gpa, tmp.dir, toolPath(), args.items);
         defer gpa.free(zr.stdout);
         defer gpa.free(zr.stderr);
         const gr = try runIn(gpa, tmp.dir, gnu, args.items);
@@ -161,7 +169,7 @@ test "large input is not truncated at 4 MiB (streaming)" {
 
     try tmp.dir.writeFile(io, .{ .sub_path = "big.txt", .data = buf.items });
 
-    const zr = try runIn(gpa, tmp.dir, zbin, &.{"big.txt"});
+    const zr = try runIn(gpa, tmp.dir, toolPath(), &.{"big.txt"});
     defer gpa.free(zr.stdout);
     defer gpa.free(zr.stderr);
 
@@ -176,7 +184,7 @@ test "missing input file exits nonzero with empty stdout" {
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const zr = try runIn(gpa, tmp.dir, zbin, &.{"does_not_exist_12345.txt"});
+    const zr = try runIn(gpa, tmp.dir, toolPath(), &.{"does_not_exist_12345.txt"});
     defer gpa.free(zr.stdout);
     defer gpa.free(zr.stderr);
     try std.testing.expectEqual(@as(u8, 1), zr.code);
@@ -189,7 +197,7 @@ test "--help and --version write to stdout, exit 0" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     for ([_][]const u8{ "--help", "--version" }) |flag| {
-        const zr = try runIn(gpa, tmp.dir, zbin, &.{flag});
+        const zr = try runIn(gpa, tmp.dir, toolPath(), &.{flag});
         defer gpa.free(zr.stdout);
         defer gpa.free(zr.stderr);
         try std.testing.expectEqual(@as(u8, 0), zr.code);
@@ -235,7 +243,7 @@ test "literal-byte anchors (GNU/POSIX documented behavior)" {
         for (c.args) |a| try args.append(gpa, a);
         try args.append(gpa, "in.txt");
 
-        const zr = try runIn(gpa, tmp.dir, zbin, args.items);
+        const zr = try runIn(gpa, tmp.dir, toolPath(), args.items);
         defer gpa.free(zr.stdout);
         defer gpa.free(zr.stderr);
         try std.testing.expectEqualSlices(u8, c.expect_stdout, zr.stdout);

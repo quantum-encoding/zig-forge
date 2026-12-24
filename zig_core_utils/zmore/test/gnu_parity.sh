@@ -3,7 +3,8 @@
 # results written out here, so it runs where there is no more from util-linux; the
 # comparison with that is in ../audit/cases/zmore.t. Its small working folder stays in
 # the system's temporary folder.
-Z=$1; SCREEN=$(cd "$(dirname "$0")/../../audit" && pwd)/screen.py
+case $1 in /*) Z=$1 ;; *) Z=$PWD/$1 ;; esac
+SCREEN=$(cd "$(dirname "$0")/../../audit" && pwd)/screen.py
 D=$(mktemp -d); cd "$D" || exit 1; fails=0; n=0
 is() { n=$((n + 1)); [ "$2" = "$3" ] || { echo "FAIL: $1: expected [$2], got [$3]"; fails=$((fails + 1)); }; }
 # The screen after the last key.
