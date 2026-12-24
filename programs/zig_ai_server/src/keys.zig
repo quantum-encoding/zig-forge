@@ -40,6 +40,18 @@ const CreditRequest = struct {
     amount_ticks: i64,
 };
 
+/// A new key: "qai_k_" and 32 random bytes in hex. The bytes come from the system each time, and
+/// without them there is no key: `io.random` would go on with a seed that can be guessed.
+pub fn newRawKey(allocator: std.mem.Allocator, io: Io) (std.mem.Allocator.Error || Io.RandomSecureError)![]u8 {
+    var random_bytes: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &random_bytes);
+    try io.randomSecure(&random_bytes);
+    var hex_buf: [64]u8 = undefined;
+    defer std.crypto.secureZero(u8, &hex_buf);
+    types.hexEncode(&random_bytes, &hex_buf);
+    return std.mem.concat(allocator, u8, &.{ "qai_k_", &hex_buf });
+}
+
 // ── POST /qai/v1/keys — Create API key ─────────────────────
 
 pub fn handleCreateKey(
@@ -78,14 +90,7 @@ pub fn handleCreateKey(
         }
     }
 
-    // Generate raw key: 32 random bytes → 64 hex chars → prepend "qai_k_"
-    var random_bytes: [32]u8 = undefined;
-    io.random(&random_bytes);
-
-    var hex_buf: [64]u8 = undefined;
-    types.hexEncode(&random_bytes, &hex_buf);
-
-    const raw_key = std.fmt.allocPrint(allocator, "qai_k_{s}", .{&hex_buf}) catch {
+    const raw_key = newRawKey(allocator, io) catch {
         return .{ .status = .internal_server_error, .body =
             \\{"error":"internal","message":"Failed to generate key"}
         };
@@ -96,10 +101,8 @@ pub fn handleCreateKey(
     var key_hash: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(raw_key, &key_hash, .{});
 
-    // Build prefix for display: "qai_k_" + first 8 hex
-    var prefix_buf: [14]u8 = undefined;
-    @memcpy(prefix_buf[0..6], "qai_k_");
-    @memcpy(prefix_buf[6..14], hex_buf[0..8]);
+    // Prefix for display: "qai_k_" + first 8 hex
+    const prefix_buf = raw_key[0..14];
 
     const now = types.nowMs(io);
     const expires_at: i64 = if (req.expires_in_hours) |hours|
@@ -111,7 +114,7 @@ pub fn handleCreateKey(
         .key_hash = key_hash,
         .account_id = types.FixedStr64.fromSlice(target_account_id),
         .name = types.FixedStr128.fromSlice(req.name),
-        .prefix = types.FixedStr16.fromSlice(&prefix_buf),
+        .prefix = types.FixedStr16.fromSlice(prefix_buf),
         .scope = .{
             .spend_cap_ticks = req.spend_cap_ticks orelse 0,
             .rate_limit_rpm = req.rate_limit_rpm orelse 0,
@@ -711,4 +714,16 @@ pub fn handleSetTier(
         \\{"status":"updated"}
     ;
     return .{ .body = response };
+}
+
+test "a new key is random, and there is none without random bytes" {
+    const a = std.testing.allocator;
+    const one = try newRawKey(a, std.testing.io);
+    defer a.free(one);
+    const two = try newRawKey(a, std.testing.io);
+    defer a.free(two);
+    try std.testing.expectEqual(70, one.len);
+    try std.testing.expectStringStartsWith(one, "qai_k_");
+    try std.testing.expect(!std.mem.eql(u8, one, two));
+    try std.testing.expectError(error.EntropyUnavailable, newRawKey(a, @import("no_random.zig").io(std.testing.io)));
 }
