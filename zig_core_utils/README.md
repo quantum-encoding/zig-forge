@@ -25,6 +25,8 @@ estimates that were not measured; where they disagree with status.json, status.j
 - **Old builds of `zmv`**, from before commit 5a31dccf, can lose files when moving between file
   systems, in some cases with exit status 0. Replace them. Moves within one file system were not
   affected. What the present one does not do is under `gaps` in status.json.
+- **`zmv` between file systems**: do not change tags, other extended attributes or access rules of
+  files or folders while they are being moved. The change can be lost. Contents are not affected.
 - **`ztar -r`, `-u`, `-A` and `--delete`** are refused, as they change an archive in place and can
   destroy members of it without an error. Make a new archive with `-c`.
 - **Old builds of `ztar`**, those that accept `-r`, can also lose files with `--remove-files`, with
