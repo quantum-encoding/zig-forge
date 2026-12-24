@@ -98,6 +98,9 @@ pub const StegoError = error{
     UnsupportedPng,
     /// A chunk CRC or the zlib Adler-32 does not match its data (PNG 1.2 §3.2, RFC 1950).
     PngCrcMismatch,
+    /// The image was written by this module, and data for the whole image would
+    /// go over what it holds.
+    LayerOccupied,
 };
 
 /// Derive encryption key from password using HKDF-SHA256
@@ -997,6 +1000,41 @@ fn writeChunk(allocator: Allocator, output: *std.ArrayList(u8), chunk_type: []co
 // High-level API
 // =============================================================================
 
+/// Whether `encodePng` wrote this file, which means that something was hidden in
+/// it: no other chunks, the image data in pieces of 32768 bytes, stored without
+/// compression, and no row filtered. Another program would have to choose all
+/// four. `png_data` is a PNG that `decodePng` accepts, or this says false.
+pub fn writtenByZsss(png_data: []const u8) bool {
+    var pos: usize = 8;
+    var pieces: usize = 0;
+    var last_piece: usize = 32768;
+    var row: ?usize = null;
+    while (pos + 12 <= png_data.len) {
+        const chunk_len = readU32BE(png_data[pos..][0..4]);
+        if (chunk_len > png_data.len - pos - 12) return false;
+        const kind = png_data[pos + 4 ..][0..4];
+        const data = png_data[pos + 8 ..][0..chunk_len];
+        if (mem.eql(u8, kind, "IHDR") and chunk_len == 13) {
+            row = 1 + @as(usize, readU32BE(data[0..4])) *| bytesPerPixelForColorType(data[9]);
+        } else if (mem.eql(u8, kind, "IDAT")) {
+            if (last_piece != 32768 or chunk_len > 32768) return false;
+            // The zlib header, the first stored block's header, the first filter byte.
+            if (pieces == 0 and (data.len < 8 or data[0] != 0x78 or data[1] != 0x01 or data[2] > 1 or data[7] != 0)) return false;
+            if (pieces == 0) if (row) |r| {
+                // Every row that starts in this piece, before the first block ends.
+                var at = r;
+                while (7 + at < data.len) : (at += r) if (data[7 + at] != 0) return false;
+            } else return false;
+            pieces += 1;
+            last_piece = chunk_len;
+        } else if (mem.eql(u8, kind, "IEND")) {
+            return pieces > 0 and pos + 12 == png_data.len;
+        } else return false;
+        pos += 12 + @as(usize, chunk_len);
+    }
+    return false;
+}
+
 /// Embed data into a PNG image with layer partitioning
 pub fn embedInPngWithLayer(
     allocator: Allocator,
@@ -1013,6 +1051,8 @@ pub fn embedInPngWithLayer(
     // needs its PLTE, which would be dropped, and LSB changes to palette indices are
     // visible: refuse it rather than emit an image no viewer can open.
     if (image.color_type == 3) return StegoError.UnsupportedPng;
+
+    if (layer_slot == null and writtenByZsss(png_data)) return StegoError.LayerOccupied;
 
     // Embed data
     try embedInPixelsWithLayer(allocator, image.pixels, secret, password, layer_slot);
@@ -1115,4 +1155,17 @@ test "LSB wrong password fails" {
     // resulting in garbage data that fails magic number check before decryption
     const result = extractFromPixels(allocator, pixels, "wrong password");
     try std.testing.expectError(StegoError.InvalidMagic, result);
+}
+
+test "an image this module wrote is recognised, and is not used whole again" {
+    const allocator = std.testing.allocator;
+    const pixels = try allocator.alloc(u8, 300 * 300 * 4);
+    defer allocator.free(pixels);
+    @memset(pixels, 200);
+    var image: PngImage = .{ .width = 300, .height = 300, .bit_depth = 8, .color_type = 6, .pixels = pixels, .allocator = allocator };
+    const ours = try encodePng(allocator, &image);
+    defer allocator.free(ours);
+    try std.testing.expect(writtenByZsss(ours));
+    try std.testing.expectError(StegoError.LayerOccupied, embedInPngWithLayer(allocator, ours, "x", null, null));
+    for (0..ours.len) |n| try std.testing.expect(!writtenByZsss(ours[0..n]));
 }

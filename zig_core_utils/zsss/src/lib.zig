@@ -469,6 +469,7 @@ fn stegoErrorCode(err: anyerror) i32 {
         stego.StegoError.UnsupportedPng => ZSSS_ERR_PNG_UNSUPPORTED,
         stego.StegoError.PngCrcMismatch => ZSSS_ERR_PNG_CRC_MISMATCH,
         stego.StegoError.ImageTooLarge => ZSSS_ERR_PNG_TOO_LARGE,
+        stego.StegoError.LayerOccupied => ZSSS_ERR_LAYER_OCCUPIED,
         stego.StegoError.UnsupportedVersion,
         stego.StegoError.CorruptedData,
         => ZSSS_ERR_STEGO_CORRUPTED,
@@ -476,6 +477,13 @@ fn stegoErrorCode(err: anyerror) i32 {
         error.RandomFailure => ZSSS_ERR_RANDOM_FAILURE,
         else => ZSSS_ERR_UNKNOWN,
     };
+}
+
+/// -1 is the whole image and 0-255 a layer. Anything else is refused: taken for
+/// the whole image, it would go over every layer.
+fn layerOf(layer_slot: i16) error{NoSuchLayer}!?u8 {
+    if (layer_slot == -1) return null;
+    return std.math.cast(u8, layer_slot) orelse error.NoSuchLayer;
 }
 
 /// Embed data into a PNG image
@@ -498,7 +506,7 @@ export fn zsss_stego_embed(
     const png_data = borrow(png_ptr, png_len) orelse return invalid_input;
     const secret_data = borrow(data_ptr, data_len) orelse return invalid_input;
     const password = borrowOptional(password_ptr, password_len) catch return invalid_input;
-    const layer: ?u8 = if (layer_slot >= 0 and layer_slot <= 255) @intCast(layer_slot) else null;
+    const layer = layerOf(layer_slot) catch return invalid_input;
 
     const output = stego.embedInPngWithLayer(
         ffi_allocator,
@@ -529,7 +537,7 @@ export fn zsss_stego_extract(
 
     const png_data = borrow(png_ptr, png_len) orelse return invalid_input;
     const password = borrowOptional(password_ptr, password_len) catch return invalid_input;
-    const layer: ?u8 = if (layer_slot >= 0 and layer_slot <= 255) @intCast(layer_slot) else null;
+    const layer = layerOf(layer_slot) catch return invalid_input;
 
     const output = stego.extractFromPngWithLayer(
         ffi_allocator,
@@ -855,7 +863,7 @@ export fn zsss_error_message(error_code: i32) [*:0]const u8 {
         ZSSS_ERR_TICKET_NOT_FOUND => "No valid ticket found for this password",
         ZSSS_ERR_TICKET_EXPIRED => "Ticket has expired",
         ZSSS_ERR_TICKET_INVALID => "Invalid ticket data",
-        ZSSS_ERR_LAYER_OCCUPIED => "Layer already contains data",
+        ZSSS_ERR_LAYER_OCCUPIED => "The image already holds hidden data that this would destroy",
         ZSSS_ERR_SLIP39_INVALID_MNEMONIC => "Invalid SLIP-39 mnemonic (word, length, checksum or padding)",
         ZSSS_ERR_SLIP39_INVALID_SHARE_SET => "Invalid SLIP-39 share set (mismatched or wrong number of shares)",
         ZSSS_ERR_SLIP39_INVALID_DIGEST => "SLIP-39 digest check failed (shares do not belong to one secret)",
@@ -1390,4 +1398,15 @@ test "FFI combine: a frame length near 2^32 is refused, never read, on every tar
     const r = zsss_combine(mixed.items.ptr, mixed.items.len);
     defer zsss_free(r);
     try std.testing.expectEqual(ZSSS_ERR_INVALID_INPUT, r.error_code);
+}
+
+test "a layer number that is no layer is refused, not taken for the whole image" {
+    try std.testing.expectEqual(null, try layerOf(-1));
+    try std.testing.expectEqual(0, try layerOf(0));
+    try std.testing.expectEqual(255, try layerOf(255));
+    for ([_]i16{ -2, 256, 259, std.math.minInt(i16), std.math.maxInt(i16) }) |slot|
+        try std.testing.expectError(error.NoSuchLayer, layerOf(slot));
+    const png = "\x89PNG\r\n\x1a\n";
+    try std.testing.expectEqual(ZSSS_ERR_INVALID_INPUT, zsss_stego_embed(png, png.len, "x", 1, null, 0, 259).error_code);
+    try std.testing.expectEqual(ZSSS_ERR_INVALID_INPUT, zsss_stego_extract(png, png.len, null, 0, 259).error_code);
 }
