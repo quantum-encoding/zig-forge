@@ -355,7 +355,10 @@ fn removeOne(d: *Doomed) void {
         return;
     };
     var names: [65536]u8 = undefined;
-    const extra = core.attrs.extra(d.path, &names) catch |e| {
+    const extra = core.attrs.extra(d.path, &names) catch |e| none: {
+        // On a disk without attributes macOS refuses to tell those of such a file: it
+        // gives it none.
+        if (e == error.EPERM and ownerOf(d.path) != null) break :none null;
         c.failure(d.path, "Cannot read the attributes", e);
         return;
     };
