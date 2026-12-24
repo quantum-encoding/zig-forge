@@ -20,6 +20,10 @@ mkdir -p "${BUILD_CTX}/programs/http_sentinel"
 mkdir -p "${BUILD_CTX}/programs/zig_ai_server"
 mkdir -p "${BUILD_CTX}/programs/gcp_auth"
 
+# The forge's Zig
+mkdir -p "${BUILD_CTX}/scripts"
+cp "${REPO_ROOT}"/scripts/{patch-zig-0.17.sh,zig-toolchain.sh,sha256.sh} "${REPO_ROOT}"/scripts/zig-0.17.0-*.patch "${BUILD_CTX}/scripts/"
+
 # http_sentinel (dependency)
 cp -r "${REPO_ROOT}/programs/http_sentinel/src" "${BUILD_CTX}/programs/http_sentinel/src"
 cp "${REPO_ROOT}/programs/http_sentinel/build.zig" "${BUILD_CTX}/programs/http_sentinel/"

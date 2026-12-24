@@ -4,18 +4,14 @@
 # ── Stage 1: Build ──────────────────────────────────────────
 FROM debian:bookworm-slim AS builder
 
-# Install Zig 0.16
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl xz-utils \
+    ca-certificates curl xz-utils patch \
     && rm -rf /var/lib/apt/lists/*
 
-# Zig 0.16.0 stable — uses zig-x86_64-linux-VERSION.tar.xz naming.
-# Locked to the stable release; local dev builds with 0.16.0 so container
-# binary and tests use the same std API shape (ObjectMap.put 3-arg form).
-ARG ZIG_VERSION=0.16.0
-RUN curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" \
-    | tar -xJ -C /opt \
-    && ln -s "/opt/zig-x86_64-linux-${ZIG_VERSION}/zig" /usr/local/bin/zig
+# The forge's Zig: the official release by its checksum, with our patches to its standard
+# library, which the HTTPS client needs and refuses to compile without.
+COPY scripts/patch-zig-0.17.sh scripts/zig-toolchain.sh scripts/sha256.sh scripts/zig-0.17.0-*.patch /forge/scripts/
+RUN /forge/scripts/patch-zig-0.17.sh --prefix /opt/zig && ln -s /opt/zig/zig /usr/local/bin/zig
 
 # Copy source
 WORKDIR /build
@@ -32,8 +28,7 @@ WORKDIR /build/programs/zig_ai_server
 # Target x86_64-linux baseline CPU (Cloud Run), link libc for Linux compat
 # Build for baseline x86_64 (Cloud Run may have older CPUs)
 RUN sed -i 's/link_libc = false/link_libc = true/g' build.zig \
-    && zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux-gnu \
-    && strip zig-out/bin/zig-ai-server 2>/dev/null || true
+    && zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux-gnu
 
 # ── Stage 2: Runtime ────────────────────────────────────────
 FROM debian:bookworm-slim
