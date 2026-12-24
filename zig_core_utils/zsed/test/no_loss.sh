@@ -21,6 +21,9 @@ mkdir u; cd u; echo old > f; ln -s f l; "$T" -i.bak s/old/new/ f; is "plain edit
 cp f g; ln g g.bak; "$T" -i.bak s/newer/other/ g; is "a backup name that is the same file" "$? $(cat g g.bak | tr '\n' ' ')" "0 other newer "
 is "no names left" "$(ls | grep -c '^sed')" 0
 if [ "$(uname)" = Darwin ]; then
+  # $CI, if set, can be on a FAT or exFAT disk, where macOS deletes "._f" with "f".
+  for i in -i -i.bak; do D=$(mktemp -d "${CI:-$PWD}/be-XXXXXX"); echo old > "$D/own"; echo "somebody's" > "$D/._own"; echo old > "$D/two"; echo "somebody's" > "$D/._two.bak"; echo old > "$D/two.bak"
+    "$T" $i s/old/new/ "$D/own" 2>/dev/null; "$T" $i s/old/new/ "$D/two" 2>/dev/null; is "a file beside it, $i" "$(cat "$D/._own" "$D/._two.bak" | tr '\n' ' ')$(ls "$D" | grep -c '^sed')" "somebody's somebody's 0"; done
   echo old > nd; chmod +a 'everyone deny delete' nd; "$T" -i.bak s/old/new/ nd 2>/dev/null; is "a file that may not be deleted" "$? $(cat nd) $(ls | grep -c '^sed') $([ -e nd.bak ] && echo backup)" "4 old 0 "; chmod -N nd
   mkdir nf; echo old > nf/f; chmod +a 'everyone deny delete_child' nf; for i in -i -i.bak; do "$T" $i s/old/new/ nf/f 2>/dev/null; is "a folder nothing may be deleted from, $i" "$? $(cat nf/f) $(ls nf | wc -l | tr -d ' ')" "4 old 1"; done; chmod -N nf
   xattr -w user.note text f; xattr -wx com.apple.ResourceFork 5253 f; "$T" -i s/newer/x/ f; is "attributes" "$? $(xattr -p user.note f) $(xattr -px com.apple.ResourceFork f | tr -d ' ')" "0 text 5253"

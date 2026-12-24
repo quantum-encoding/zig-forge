@@ -371,6 +371,18 @@ fn dropTemporary() void {
     temporary = null;
 }
 
+/// On FAT and exFAT macOS deletes "._f" along with an "f" that is replaced, even if it is
+/// somebody's own file. Then "f" stays, and this says so.
+fn wouldTakeAnother(at: At, path: []const u8) bool {
+    if (statOf(at) == null) return false;
+    const other = core.moved.besideOther(at.dir, at.name) catch |e| {
+        c.failure(path, "Cannot look at the file beside it", e);
+        return true;
+    } orelse return false;
+    c.problem("{f}: not replaced, as macOS would delete {f} with it, which is a file of its own", .{ c.sh(path), c.sh(other) });
+    return true;
+}
+
 /// Give the finished temporary file its name. What had the name goes only now; a
 /// directory only when empty, or with --recursive-unlink.
 fn putInPlace(at: At, path: []const u8, comptime what: []const u8) bool {
@@ -379,6 +391,10 @@ fn putInPlace(at: At, path: []const u8, comptime what: []const u8) bool {
 }
 
 fn rename(t: At, at: At, path: []const u8, comptime what: []const u8) bool {
+    if (wouldTakeAnother(at, path)) {
+        sys.unlinkAt(t.dir, t.name) catch {};
+        return false;
+    }
     leaveLinks(at);
     sys.renameAt(t.dir, t.name, at.dir, at.name, .replace) catch |e| {
         const st = statOf(at);
@@ -837,6 +853,10 @@ fn tryMake(m: *const Member, at: At, path: []const u8, made: *bool) void {
             // A directory cannot be renamed over a file, so the file goes just before.
             temporary = null;
             leaveLinks(at);
+            if (wouldTakeAnother(at, p)) {
+                sys.rmdirAt(t.dir, t.name) catch {};
+                return;
+            }
             sys.unlinkAt(at.dir, at.name) catch |e| if (e != error.ENOENT) {
                 sys.rmdirAt(t.dir, t.name) catch {};
                 return c.failure(p, "Cannot mkdir", e);

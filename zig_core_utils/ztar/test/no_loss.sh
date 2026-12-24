@@ -70,6 +70,9 @@ for p in "$W" ${CI:+"$CI"}; do D=$(mktemp -d "$p/co-XXXXXX"); (cd "$D"; mkdir -p
 if [ "$(uname)" = Darwin ]; then
   D=$(mktemp -d "${CI:-$W}/ct-XXXXXX"); (cd "$D"; mkdir f; echo 1 > f/a; echo 2 > f/b; xattr -w user.note text f/a; "$T" -cf o.tar --remove-files f 2> err; echo "$? $(ls f | tr '\n' ' ')$(xattr -p user.note f/a) $(grep -vc 'f/a: not removed\|f: Cannot rmdir\|previous errors' err)") > "$W/ct.out"
   is "a tagged file stays, and only it is named" "$(cat "$W/ct.out")" "2 a text 0"
+  # Nor when its neighbour is replaced, by extracting or by changing an archive.
+  D=$(mktemp -d "${CI:-$W}/cr-XXXXXX"); (cd "$D"; mkdir s; echo new > s/own; "$T" -cf a.tar -C s own; echo old > own; echo "somebody's" > ._own; echo "somebody's" > ._a.tar; "$T" -xf a.tar 2> /dev/null; "$T" -rf a.tar s 2> /dev/null; cat ._own ._a.tar; ls -A | grep -c ztar-) > "$W/cr.out" 2>&1
+  is "a neighbour of what is replaced" "$(tr '\n' ' ' < "$W/cr.out")" "somebody's somebody's 0 "
   # One that is not in the archive must not go with its neighbour.
   D=$(mktemp -d "${CI:-$W}/cx-XXXXXX"); (cd "$D"; echo text > own; echo "somebody's" > ._own; "$T" -cf o.tar --remove-files own 2> /dev/null; cat ._own; [ -e own ] || "$T" -xOf o.tar own) > "$W/cx.out" 2>&1
   is "a neighbour that is not in the archive" "$(head -1 "$W/cx.out")" "somebody's"

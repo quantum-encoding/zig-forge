@@ -368,6 +368,8 @@ fn startEdit(name: []const u8) ?sys.fd_t {
     e.target = target;
     // Before anything is made that could not be removed again.
     if (!removable(e)) refuse(e);
+    keepBeside(target);
+    if (in_place.?.len > 0) keepBeside(backupName(target, in_place.?));
     var tries: u32 = 0;
     const temp_fd = while (true) : (tries += 1) {
         var r: [6]u8 = undefined;
@@ -468,6 +470,16 @@ fn removable(e: *const Edit) bool {
     const me = sys.geteuid();
     // In a folder like /tmp only owners may.
     return dir.mode & 0o1000 == 0 or me == 0 or me == dir.uid or me == e.name.uid;
+}
+
+/// On FAT and exFAT macOS renames, replaces and deletes "._f" along with "f", even if it is
+/// somebody's own file. Such an "f" is not edited.
+fn keepBeside(path: []const u8) void {
+    const other = core.moved.besideOther(sys.cwd, path) catch |x| core.dieErr(panic, x, "couldn't look at the file beside {s}", .{path}) orelse return;
+    // What is left of a file that is gone holds nobody's text.
+    if (sys.lstat(path)) |_| {} else |_| if (core.moved.isLeftOver(other)) return;
+    core.warn("cannot replace {s}: macOS would delete {s} with it, which is a file of its own", .{ path, other });
+    stop(panic);
 }
 
 fn refuse(e: *const Edit) noreturn {

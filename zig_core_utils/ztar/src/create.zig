@@ -650,6 +650,15 @@ fn unchanged(a: sys.Stat, b: sys.Stat) bool {
     return a.same(b) and core.moved.unchanged(a, b) and a.ctime.order(b.ctime) == .eq;
 }
 
+/// On FAT and exFAT macOS replaces and deletes "._f" along with "f", even if it is
+/// somebody's own file. No archive takes such a name.
+fn keepBeside(exists: bool) void {
+    const other = core.moved.besideOther(sys.cwd, change.path) catch |e| replaceFailed("Cannot look at the file beside it", e) orelse return;
+    // What is left of a file that is gone holds nobody's text.
+    if (!exists and core.moved.isLeftOver(other)) return;
+    c.fatal("{f}: Cannot replace: macOS would delete {f} with it, which is a file of its own", .{ c.sh(c.archive.?), c.sh(other) });
+}
+
 /// Open the archive to be changed, keep others from changing it, and see that all of
 /// it makes sense. `each` hears of every member.
 fn openOld(each: ?*const fn (*const Member, u64, u64) void) void {
@@ -659,7 +668,7 @@ fn openOld(each: ?*const fn (*const Member, u64, u64) void) void {
     change = .{ .path = core.fs.canonical(given, .all_but_last, false) catch |e| c.fatal("{f}: Cannot open: {s}", .{ c.sh(given), core.errno.message(e) }) };
     while (true) {
         const fd = sys.open(change.path, .{ .nonblock = true }) catch |e| {
-            if (e == error.ENOENT and c.op != .delete) return;
+            if (e == error.ENOENT and c.op != .delete) return keepBeside(false);
             c.fatal("{f}: Cannot open: {s}", .{ c.sh(given), core.errno.message(e) });
         };
         const st = sys.fstat(fd) catch |e| c.fatal("{f}: Cannot stat: {s}", .{ c.sh(given), core.errno.message(e) });
@@ -668,6 +677,7 @@ fn openOld(each: ?*const fn (*const Member, u64, u64) void) void {
         sys.access(sys.cwd, change.path, .{ .w = true }) catch |e| c.fatal("{f}: Cannot open: {s}", .{ c.sh(given), core.errno.message(e) });
         if (!sys.darwinMayDelete(change.path) or !sys.darwinMayDeleteIn(core.fs.dirName(change.path)))
             c.fatal("{f}: Cannot replace: it may not be renamed or deleted", .{c.sh(given)});
+        keepBeside(true);
         sys.lock(fd, false) catch |e| if (e == error.EAGAIN) {
             core.warn("{f}: waiting for another program to finish with it", .{c.sh(given)});
             sys.lock(fd, true) catch {};
