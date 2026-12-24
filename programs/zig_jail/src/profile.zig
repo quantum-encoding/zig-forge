@@ -185,6 +185,11 @@ fn parseProfile(allocator: std.mem.Allocator, json_content: []const u8) !Profile
 }
 
 /// Validate that a profile is well-formed
+fn has(names: []const []const u8, name: []const u8) bool {
+    for (names) |n| if (std.mem.eql(u8, n, name)) return true;
+    return false;
+}
+
 pub fn validateProfile(profile: *const Profile) !void {
     // Check default action is valid
     const valid_actions = [_][]const u8{ "kill", "errno", "allow" };
@@ -206,6 +211,13 @@ pub fn validateProfile(profile: *const Profile) !void {
             std.debug.print("[zig-jail] ⚠️  default_action is 'errno' but errno_value not set\n", .{});
             return error.InvalidProfile;
         }
+    }
+
+    // A program refused random bytes with an error may go on and make its keys from a guess.
+    // Being killed for asking is safe, so that is what a profile must do if it does not allow it.
+    if (std.mem.eql(u8, profile.syscalls.default_action, "errno") and !has(profile.syscalls.allowed, "getrandom") and !has(profile.syscalls.blocked, "getrandom")) {
+        std.debug.print("[zig-jail] ⚠️  default_action is 'errno' and getrandom is not allowed: programs could make keys that can be guessed. Add getrandom to 'allowed', or to 'blocked' to end programs that ask for it\n", .{});
+        return error.InvalidProfile;
     }
 
     std.debug.print("[zig-jail] ✓ Profile validation passed\n", .{});
@@ -232,6 +244,7 @@ test "profile: Validate profile with kill action" {
 }
 
 test "profile: Validate profile with errno action" {
+    var allowed = [_][]const u8{"getrandom"};
     var profile = Profile{
         .profile_name = "test",
         .description = "Test profile",
@@ -239,7 +252,7 @@ test "profile: Validate profile with errno action" {
         .syscalls = .{
             .default_action = "errno",
             .errno_value = 13,
-            .allowed = &[_][]const u8{},
+            .allowed = &allowed,
             .blocked = &[_][]const u8{},
         },
         .allocator = std.testing.allocator,
@@ -329,4 +342,25 @@ test "profile: CapabilityConfig structure" {
     try std.testing.expectEqual(@as(usize, 2), caps.keep.len);
 
     caps.deinit(allocator);
+}
+
+test "profile: one that answers getrandom with an error is refused" {
+    const a = std.testing.allocator;
+    const text =
+        \\{{"profile_name":"t","description":"","version":"1","syscalls":{{"default_action":"{s}","errno_value":1,"allowed":[{s}],"blocked":[{s}]}}}}
+    ;
+    const cases = [_]struct { action: []const u8, allowed: []const u8 = "\"read\"", blocked: []const u8 = "", ok: bool }{
+        .{ .action = "errno", .ok = false },
+        .{ .action = "errno", .allowed = "\"read\",\"getrandom\"", .ok = true },
+        .{ .action = "errno", .blocked = "\"getrandom\"", .ok = true },
+        .{ .action = "kill", .ok = true },
+        .{ .action = "allow", .ok = true },
+    };
+    for (cases) |c| {
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        const json = try std.fmt.allocPrint(arena.allocator(), text, .{ c.action, c.allowed, c.blocked });
+        const profile = try parseProfile(arena.allocator(), json);
+        if (c.ok) try validateProfile(&profile) else try std.testing.expectError(error.InvalidProfile, validateProfile(&profile));
+    }
 }
