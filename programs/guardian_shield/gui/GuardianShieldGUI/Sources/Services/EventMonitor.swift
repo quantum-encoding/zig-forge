@@ -104,14 +104,29 @@ class EventMonitor {
 }
 
 // MARK: - SurrealDB Monitor (alternative)
+
+struct MissingDatabaseLogin: LocalizedError {
+    var errorDescription: String? {
+        "Guardian Shield needs a user name and a password for the SurrealDB database that holds its events. "
+            + "It has none of its own."
+    }
+}
+
 class SurrealDBMonitor {
     private let url: URL
+    private let authorization: String
     private var timer: Timer?
     private var lastTimestamp: TimeInterval = 0
     private let callback: (BlockEvent) -> Void
 
-    init(url: String = "http://127.0.0.1:8000/sql", callback: @escaping (BlockEvent) -> Void) {
+    /// Throws `MissingDatabaseLogin` unless there is both a user name and a password.
+    init(
+        url: String = "http://127.0.0.1:8000/sql", user: String, password: String,
+        callback: @escaping (BlockEvent) -> Void
+    ) throws {
+        guard !user.isEmpty, !password.isEmpty else { throw MissingDatabaseLogin() }
         self.url = URL(string: url)!
+        self.authorization = "Basic " + Data("\(user):\(password)".utf8).base64EncodedString()
         self.callback = callback
     }
 
@@ -123,10 +138,11 @@ class SurrealDBMonitor {
         }
     }
 
-    private func fetchNewEvents() {
+    /// The query for events newer than the last one seen.
+    func nextRequest() -> URLRequest {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.setValue("Basic cm9vdDpyb290", forHTTPHeaderField: "Authorization")
+        request.setValue(authorization, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("text/plain", forHTTPHeaderField: "Content-Type")
 
@@ -135,8 +151,11 @@ class SurrealDBMonitor {
         SELECT * FROM block_event WHERE timestamp > \(lastTimestamp) ORDER BY timestamp DESC LIMIT 50;
         """
         request.httpBody = query.data(using: .utf8)
+        return request
+    }
 
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
+    private func fetchNewEvents() {
+        URLSession.shared.dataTask(with: nextRequest()) { [weak self] data, _, error in
             guard let self = self,
                   let data = data,
                   error == nil else { return }

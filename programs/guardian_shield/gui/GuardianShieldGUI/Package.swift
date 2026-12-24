@@ -13,6 +13,11 @@ let package = Package(
         .executableTarget(
             name: "GuardianShieldGUI",
             path: "Sources"
+        ),
+        .testTarget(
+            name: "GuardianShieldGUITests",
+            dependencies: ["GuardianShieldGUI"],
+            path: "Tests"
         )
     ]
 )
