@@ -1816,6 +1816,8 @@ pub const Connection = struct {
             }
             if (s.ev_readable) {
                 s.ev_readable = false;
+                // Given up by the application since it was queued.
+                if (s.recv.?.finished) continue;
                 return .{ .readable = id };
             }
             if (s.ev_writable) {

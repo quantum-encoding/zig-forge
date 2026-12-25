@@ -18,7 +18,8 @@ pub fn build(b: *std.Build) void {
     // Whole handshakes take most of a second of curve arithmetic without optimisation, and the
     // virtual-network tests do thousands. ReleaseSafe keeps every safety check.
     const Optimize = std.builtin.OptimizeMode;
-    const heavy: Optimize = if (optimize == Optimize.Debug) Optimize.ReleaseSafe else optimize;
+    const plain = b.option(bool, "plain-build", "Build the network tests in the -Doptimize mode, even Debug") orelse false;
+    const heavy: Optimize = if (optimize == Optimize.Debug and !plain) Optimize.ReleaseSafe else optimize;
     for ([_]struct { []const u8, Optimize }{ .{ "codec", optimize }, .{ "network", heavy } }) |t| {
         const name, const mode = t;
         const lib = b.createModule(.{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = mode });

@@ -299,7 +299,7 @@ test "our encoder and decoder agree over a long, lossy conversation" {
             for (&fields, &values) |*f, *v| {
                 f.* = .{
                     .name = ([_][]const u8{ "x-a", "x-b", "cookie", ":path", "accept" })[rng.uintLessThan(usize, 5)],
-                    .value = std.fmt.bufPrint(v, "{d}", .{rng.uintLessThan(u8, 20)}) catch unreachable,
+                    .value = try std.fmt.bufPrint(v, "{d}", .{rng.uintLessThan(u8, 20)}),
                     .sensitive = rng.uintLessThan(u8, 10) == 0,
                 };
             }

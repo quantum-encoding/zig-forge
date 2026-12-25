@@ -196,7 +196,7 @@ test "two hundred requests on a bad link, with the dynamic table at work" {
         while (sent < 200 or p.client.active() > 0) {
             while (sent < 200) : (sent += 1) {
                 var v: [8]u8 = undefined;
-                const value = std.fmt.bufPrint(&v, "{d}", .{sent % 7}) catch unreachable;
+                const value = try std.fmt.bufPrint(&v, "{d}", .{sent % 7});
                 _ = p.client.sendRequest(&(get ++ .{ Field{ .name = "x-kind", .value = value }, Field{ .name = "authorization", .value = "secret", .sensitive = true } }), true) catch |e| {
                     try testing.expectEqual(error.StreamLimit, e);
                     break;
@@ -222,7 +222,7 @@ test "a large body waits for flow control instead of memory" {
     p.s.server_config.stream_send_buffer = 100_000;
     try p.connect();
     _ = try p.client.sendRequest(&get, true);
-    try p.settle();
+    while (!std.mem.endsWith(u8, p.client_log.items, "end ")) try p.step();
     try testing.expectEqual(5_000_000, std.mem.count(u8, p.client_log.items, "z"));
     try testing.expect(std.mem.endsWith(u8, p.client_log.items, "zend "));
 }
@@ -269,6 +269,24 @@ test "cancelling a request tells the server" {
     try p.settle();
     try testing.expect(std.mem.find(u8, p.server_log.items, "aborted(10c)") != null);
     try testing.expectEqual(0, p.client.active());
+}
+
+test "a request cancelled with news of it still queued is not opened again" {
+    const p = try Pair.create(.{}, .{});
+    defer p.destroy();
+    p.serve = false;
+    try p.connect();
+    const id = try p.client.sendRequest(&post, false);
+    try p.settle();
+    _ = try p.client.sendBody(id, "more");
+    try p.s.flush();
+    // Deliver it, but cancel before the event is taken.
+    const until = p.s.now + 15_000;
+    while (try p.s.stepBefore(until)) {}
+    p.server.?.cancel(id, .request_cancelled);
+    while (p.s.server.nextEvent()) |x| p.server.?.onQuic(p.s.now, x.event);
+    while (p.server.?.nextEvent()) |_| {}
+    try testing.expectEqual(0, p.server.?.active());
 }
 
 test "what the application may not send" {

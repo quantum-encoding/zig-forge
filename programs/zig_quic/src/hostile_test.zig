@@ -470,3 +470,56 @@ fn fuzzParsers(_: void, smith: *testing.Smith) !void {
         while (r.next()) |x| try testing.expect(x.smallest <= x.largest);
     };
 }
+
+test "TLS client: what EncryptedExtensions must and must not hold" {
+    const alpn = [_]u8{ 0, 16, 0, 7, 0, 5, 4, 't', 'e', 's', 't' };
+    const params = [_]u8{ 0, 0x39, 0, 2, 0x0f, 0 };
+    const variants = [_]struct { ext: []const u8, alert: ?u8 }{
+        .{ .ext = &(alpn ++ params), .alert = null },
+        .{ .ext = &params, .alert = 120 },
+        .{ .ext = &alpn, .alert = 109 },
+        .{ .ext = &(alpn ++ params ++ params), .alert = 47 },
+        .{ .ext = &(alpn ++ params ++ .{ 0, 42, 0, 0 }), .alert = 110 }, // early_data
+        .{ .ext = &(params ++ .{ 0, 16, 0, 5, 0, 3, 2, 'h', '9' }), .alert = 47 }, // never offered
+        .{ .ext = &(params ++ .{ 0, 16, 0, 12, 0, 10, 4, 't', 'e', 's', 't', 4, 't', 'e', 's', 't' }), .alert = 50 }, // two
+        .{ .ext = &(alpn ++ .{ 0, 0x39, 0, 9, 1 }), .alert = 50 }, // cut short
+    };
+    for (variants, 0..) |c, i| {
+        errdefer std.debug.print("case {d}\n", .{i});
+        const s = try Sim.create(testing.allocator, .{});
+        defer s.destroy();
+        var p = tlsPair(s);
+        defer p.client.deinit();
+        defer p.server.deinit();
+        try p.client.start();
+        var up: TlsPair.Pieces = .{};
+        up.drain(&p.client);
+        try p.server.feed(.initial, up.buf[0..up.used]);
+        var down: TlsPair.Pieces = .{};
+        down.drain(&p.server);
+        try testing.expectEqual(.initial, down.list[0].level);
+        try p.client.feed(.initial, down.buf[0..down.list[0].to]);
+        while (p.client.nextEvent()) |_| {}
+        var msg: [80]u8 = undefined;
+        msg[0..6].* = .{ 8, 0, 0, @intCast(c.ext.len + 2), 0, @intCast(c.ext.len) };
+        @memcpy(msg[6..][0..c.ext.len], c.ext);
+        if (c.alert) |a| {
+            try testing.expectError(error.HandshakeFailed, p.client.feed(.handshake, msg[0 .. 6 + c.ext.len]));
+            try testing.expectEqual(a, p.client.alert().?);
+        } else try p.client.feed(.handshake, msg[0 .. 6 + c.ext.len]);
+    }
+}
+
+test "a PATH_RESPONSE that does not echo the challenge proves nothing" {
+    const s = try connected(.{});
+    defer s.destroy();
+    const c = s.accepted();
+    var buf: [1500]u8 = undefined;
+    const elsewhere = sim.address(66, 6);
+    c.receive(s.now, elsewhere, try seal(s.client, .application, &.{ 1, 0, 0, 0 }, 0, &buf));
+    try testing.expect(c.path.addr.eql(elsewhere) and !c.path.validated);
+    c.receive(s.now, elsewhere, try seal(s.client, .application, &.{ 0x1b, 1, 2, 3, 4, 5, 6, 7, 8 }, 0, &buf));
+    try testing.expect(!c.path.validated);
+    c.receive(s.now, elsewhere, try seal(s.client, .application, &(.{0x1b} ++ c.path.challenge), 0, &buf));
+    try testing.expect(c.path.validated);
+}

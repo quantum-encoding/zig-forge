@@ -58,7 +58,7 @@ pub fn main(init: std.process.Init) !void {
     defer h.deinit();
 
     var length: [20]u8 = undefined;
-    const body_len = std.fmt.bufPrint(&length, "{d}", .{if (post) |b| b.len else 0}) catch unreachable;
+    const body_len = std.fmt.bufPrint(&length, "{d}", .{if (post) |b| b.len else 0}) catch return error.BadLength;
     var fields = [_]h3.Field{
         .{ .name = ":method", .value = if (post == null) "GET" else "POST" },
         .{ .name = ":scheme", .value = "https" },
@@ -74,7 +74,7 @@ pub fn main(init: std.process.Init) !void {
     var exchanges: std.AutoHashMapUnmanaged(u64, Exchange) = .empty;
     defer exchanges.deinit(gpa);
     var opened: usize = 0;
-    var last: u64 = 0;
+    var last: ?u64 = null;
     var done: usize = 0;
     var good: usize = 0;
     var connected = false;
@@ -91,7 +91,8 @@ pub fn main(init: std.process.Init) !void {
                 .requests_available => {},
                 .headers => |m| {
                     const e = exchanges.getPtr(m.id).?;
-                    for (m.fields) |f| if (std.mem.eql(u8, f.name, ":status")) {
+                    // Interim responses (1xx) come before the one that counts.
+                    for (m.fields) |f| if (std.mem.eql(u8, f.name, ":status") and f.value[0] != '1') {
                         e.ok = std.mem.eql(u8, f.value, "200");
                         if (count == 1 or !e.ok) std.debug.print("status {s}\n", .{f.value});
                     };
@@ -121,12 +122,13 @@ pub fn main(init: std.process.Init) !void {
             };
         }
         while (connected and opened < count) : (opened += 1) {
-            last = h.sendRequest(request, post == null) catch |e| switch (e) {
+            const id = h.sendRequest(request, post == null) catch |e| switch (e) {
                 error.StreamLimit => break,
                 else => return e,
             };
-            try exchanges.put(gpa, last, .{});
-            if (post) |b| try pump(&h, last, exchanges.getPtr(last).?, b);
+            try exchanges.put(gpa, id, .{});
+            if (post) |b| try pump(&h, id, exchanges.getPtr(id).?, b);
+            if (opened + 1 == count) last = id;
         }
         const over = done == count;
         if (over) h.close(quic.udp.now());
