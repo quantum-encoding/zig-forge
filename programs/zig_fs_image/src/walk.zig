@@ -13,13 +13,13 @@ pub fn Walker(comptime Fs: type) type {
         /// Of the file at hand; good until the next call.
         path: std.ArrayList(u8) = .empty,
         /// A directory that contains itself, or that two others share, would have no end.
-        seen: std.AutoHashMapUnmanaged(u32, void) = .empty,
+        seen: std.AutoHashMapUnmanaged(u64, void) = .empty,
 
         pub fn init(v: *Fs.Volume, dir: Fs.Dir) Fs.Error!W {
             var w: W = .{ .v = v };
             errdefer w.deinit();
-            try w.seen.put(v.gpa, v.root().start, {});
-            try w.seen.put(v.gpa, dir.start, {});
+            try w.seen.put(v.gpa, v.root().id(), {});
+            try w.seen.put(v.gpa, dir.id(), {});
             try w.stack.append(v.gpa, .{ .it = v.iterate(dir), .len = 0 });
             return w;
         }
@@ -44,7 +44,8 @@ pub fn Walker(comptime Fs: type) type {
                 if (n.isDir()) {
                     if (w.stack.items.len == Fs.max_depth) return error.Corrupt;
                     const d = try n.asDir();
-                    if ((try w.seen.getOrPut(gpa, d.start)).found_existing) return error.Corrupt;
+                    const nothing = Fs.empty_dirs and d.id() == 0;
+                    if (!nothing and (try w.seen.getOrPut(gpa, d.id())).found_existing) return error.Corrupt;
                     try w.stack.append(gpa, .{ .it = w.v.iterate(d), .len = w.path.items.len });
                 }
                 return n;

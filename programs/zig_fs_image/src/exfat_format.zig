@@ -161,11 +161,21 @@ pub fn seal(set: []Slot) void {
     wr(u16, &set[0], 2, setSum(set));
 }
 
-/// Choose reserved bytes of the stream extension so that the set's checksum stays what its
-/// first entry says. With this the second entry can change although the first lies in another
-/// sector, and each of the two states is a whole set. False if there are no such bytes, which is
-/// so for about one checksum in five: another time in the first entry then gives another one.
-pub fn sealBehind(set: []Slot) bool {
+/// Give a set another second entry and one checksum that is right with the old and with the new
+/// one, by choosing reserved bytes of the new one. The first entry can so be written by itself,
+/// and the second after it.
+///
+/// False if there are no such bytes, which is so for about two changes in nine. A byte counts in
+/// the checksum by its place, with a weight that is a power of two modulo 65535, so what is in the
+/// first entry cancels out, and the reserved bytes reach 6375 of every 8192 differences.
+pub fn sealBoth(set: []Slot, second: *const Slot) bool {
+    seal(set);
+    set[1] = second.*;
+    return sealBehind(set);
+}
+
+/// Choose reserved bytes of the second entry so that the checksum becomes what the first says.
+fn sealBehind(set: []Slot) bool {
     const s = &set[1];
     var before: u16 = 0;
     for (set[0], 0..) |c, i| if (i != 2 and i != 3) {
@@ -330,7 +340,7 @@ pub fn unpackUpcase(out: *[65536]u16, bytes: []const u8) bool {
     return true;
 }
 
-test "a set's checksum can be kept while its second entry changes" {
+test "a set's second entry can change behind its first" {
     var prng: std.Random.DefaultPrng = .init(1);
     const r = prng.random();
     var done: u32 = 0;
@@ -338,15 +348,18 @@ test "a set's checksum can be kept while its second entry changes" {
         var set: [5]Slot = undefined;
         r.bytes(std.mem.sliceAsBytes(&set));
         const n = r.intRangeAtMost(usize, 3, 5);
-        seal(set[0..n]);
-        r.bytes(set[1][8..16]);
-        r.bytes(set[1][20..]);
-        const first = set[0];
-        r.bytes(set[1][0..6]);
-        if (!sealBehind(set[0..n])) continue;
+        var second = set[1];
+        r.bytes(second[8..16]);
+        r.bytes(second[20..]);
+        const old = set[1];
+        if (!sealBoth(set[0..n], &second)) continue;
         done += 1;
         try std.testing.expectEqual(setSum(set[0..n]), rd(u16, &set[0], 2));
-        try std.testing.expectEqual(first, set[0]);
+        // Nothing else has changed.
+        try std.testing.expectEqualSlices(u8, second[8..16], set[1][8..16]);
+        try std.testing.expectEqualSlices(u8, second[20..], set[1][20..]);
+        set[1] = old;
+        try std.testing.expectEqual(setSum(set[0..n]), rd(u16, &set[0], 2));
     }
     try std.testing.expect(done > 200);
 }

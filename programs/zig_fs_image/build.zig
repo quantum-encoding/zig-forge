@@ -27,17 +27,14 @@ pub fn build(b: *std.Build) void {
     const cli_tests = b.addTest(.{ .filters = filters, .use_llvm = true, .use_lld = if (linux) true else null, .root_module = exe.root_module });
     test_step.dependOn(&b.addRunArtifact(cli_tests).step);
 
-    // Programs for testing: fat-cuts writes disks for tools/anchors_fat.py.
-    for ([_][4][]const u8{
-        .{ "fat-cuts", "tools/fat_cuts.zig", "fat_model", "src/fat_model.zig" },
-        .{ "zfsimg-fuzz", "tools/fuzz.zig", "fat_hostile", "src/fat_hostile.zig" },
-    }) |x| {
-        const inner = b.createModule(.{ .root_source_file = b.path(x[3]), .target = target, .optimize = Optimize.ReleaseSafe });
+    // Programs for testing: fs-cuts writes disks for tools/anchors.py.
+    const inner = b.createModule(.{ .root_source_file = b.path("src/testing.zig"), .target = target, .optimize = Optimize.ReleaseSafe });
+    for ([_][2][]const u8{ .{ "fs-cuts", "tools/cuts.zig" }, .{ "fs-fuzz", "tools/fuzz.zig" } }) |x| {
         const tool = b.addExecutable(.{ .name = x[0], .use_llvm = true, .use_lld = if (linux) true else null, .root_module = b.createModule(.{
             .root_source_file = b.path(x[1]),
             .target = target,
             .optimize = Optimize.ReleaseSafe,
-            .imports = &.{.{ .name = x[2], .module = inner }},
+            .imports = &.{.{ .name = "inner", .module = inner }},
         }) });
         b.step(x[0], b.fmt("Install {s}", .{x[1]})).dependOn(&b.addInstallArtifact(tool, .{}).step);
     }

@@ -50,6 +50,44 @@ M = [
     ("too-short", "a chain shorter than its file is not noticed", "fat_check.zig", "        if (x.count < want) return", "        if (x.count < want and want == 0) return"),
     ("lost", "clusters that belong to nothing are not noticed", "fat_check.zig", "            lost += 1;\n", "            lost += 0;\n"),
     ("upcase", "letters outside ASCII differ in case", "names.zig", "if (x != y and up(x) != up(y)) return false;", "if (x != y and (x > 127 or up(x) != up(y))) return false;"),
+    ("budget", "sizes that an image claims are added up", "budget.zig", "        if (size > b.left) return error.TooMuch;\n", "        if (b.left + size < size) return error.TooMuch;\n"),
+    ("ex-new-chain", "a file's entry may arrive before its clusters", "exfat.zig", "        errdefer if (!v.broken) v.freeExtent(x) catch {};\n        try v.barrier();\n        if (existing)", "        errdefer if (!v.broken) v.freeExtent(x) catch {};\n        if (existing)"),
+    ("ex-old-chain", "old clusters are let go before the entry has new ones", "exfat.zig", "            try v.setExtent(&node, x);\n            try v.barrier();", "            try v.setExtent(&node, x);"),
+    ("ex-grow-zero", "a directory gets a cluster before that is empty", "exfat.zig", "        try v.barrier();\n        if (!contiguous and !m.contiguous) {", "        if (!contiguous and !m.contiguous) {"),
+    ("ex-grow-link", "a directory's size may arrive before the link to its new cluster", "exfat.zig", "            errdefer v.broken = true;\n            try v.barrier();\n        }\n        if (!m.is_root) {", "            errdefer v.broken = true;\n        }\n        if (!m.is_root) {"),
+    ("ex-set-order", "an entry may arrive before the end of its long name", "exfat.zig", "            try v.writeSlots(m, edge, at + n - edge);\n            try v.barrier();\n        }\n        const near", "            try v.writeSlots(m, edge, at + n - edge);\n        }\n        const near"),
+    ("ex-tidy", "sets lie anywhere", "exfat.zig", "if (v.tidy and n <= atom_slots and", "if (!v.tidy and n <= atom_slots and"),
+    ("ex-drop-order", "an entry goes after the end of its name", "exfat.zig", "        try v.writeSlots(m, n.first, near - n.first);\n        try v.barrier();", "        try v.writeSlots(m, n.first, near - n.first);"),
+    ("ex-past-end", "what lies behind the end of a directory is not cleared", "exfat.zig", "        if (!any) return;", "        if (any or !any) return;"),
+    ("ex-end", "nothing marks slots left out before a new entry", "exfat.zig", "            for (m.slots.items[m.end..at]) |*s| s[0] = f.Type.unused;\n", "            for (m.slots.items[m.end..at]) |*s| s[0] = f.Type.end;\n"),
+    ("ex-extend-order", "a file's size may arrive before the links to its new clusters", "exfat.zig", "        r.count = 0;\n        r.first = 0;\n        try v.barrier();", "        r.count = 0;\n        r.first = 0;"),
+    ("ex-write-order", "a file's size may arrive before its contents", "exfat.zig", "bytes[@intCast(at - off)..]);\n        try v.barrier();", "bytes[@intCast(at - off)..]);"),
+    ("ex-shrink-order", "a chain is cut before the size says so", "exfat.zig", "        try v.setExtent(n, x);\n        try v.barrier();\n        if (size == 0) return v.freeExtent(old);", "        try v.setExtent(n, x);\n        if (size == 0) return v.freeExtent(old);"),
+    ("ex-cut-order", "the rest of a chain is let go before it is cut off", "exfat.zig", "        try v.setLink(cut, f.eoc);\n        try v.barrier();", "        try v.setLink(cut, f.eoc);"),
+    ("ex-move-order", "a moved file's name goes before its copy has one", "exfat.zig", "        errdefer if (!v.broken) v.freeExtent(c) catch {};\n        try v.barrier();\n", "        errdefer if (!v.broken) v.freeExtent(c) catch {};\n"),
+    ("ex-split-order", "the second entry of a set may arrive before the first", "exfat.zig", "        try v.writeAt(a, set[0..1]);\n        try v.barrier();", "        try v.writeAt(a, set[0..1]);"),
+    ("ex-split", "a set in two sectors is changed without a checksum for both", "exfat.zig", "        if (!f.sealBoth(set, second)) {", "        set[1] = second.*;\n        f.seal(set);\n        if (false) {"),
+    ("ex-feasible", "a change that cannot be made is noticed too late", "exfat.zig", "        if (!f.sealBoth(set, second)) return error.NotAtomic;", "        if (!f.sealBoth(set, second)) return;"),
+    ("ex-dirty-mark", "the volume is not marked while it is changed", "exfat.zig", "        try v.setState(true, 0xff);", "        try v.setState(false, 0xff);"),
+    ("ex-clean-mark", "the volume stays marked", "exfat.zig", "        try v.setState(v.was_dirty,", "        try v.setState(true,"),
+    ("ex-slack", "old memory gets into the rest of a file's last cluster", "exfat.zig", "            @memset(buf[n..whole], 0);\n", ""),
+    ("ex-valid", "old contents of the disk show behind the valid length", "exfat.zig", "            if (at >= n.valid) {", "            n.valid = n.size;\n            if (at >= n.valid) {"),
+    ("ex-gap", "a gap behind the valid length is not filled with zeros", "exfat.zig", "        while (at < off) at += try v.overwrite(n, at, none", "        while (at < off and old.valid == 0) at += try v.overwrite(n, at, none"),
+    ("ex-links", "a file whose clusters no longer lie in a row has no links", "exfat.zig", "for (r.first..r.last) |n| try v.setLink(@intCast(n), @intCast(n + 1));", "for (r.first..r.first) |n| try v.setLink(@intCast(n), @intCast(n + 1));"),
+    ("ex-stale", "an entry that has changed since may be used", "exfat.zig", "            if (!std.mem.eql(u8, s, &now)) return error.Stale;", "            if (s[0] > 0xf0) return error.Stale;"),
+    ("ex-inside", "a directory may be moved into itself", "exfat.zig", "        if (dir.key() == old.place.pieces[0].at) return error.BadName;\n", ""),
+    ("ex-below", "a directory may be moved to one below it", "exfat.zig", "n.place.pieces[0].at == dir.key()) return error.BadName;", "n.place.pieces[0].at == dir.key()) return;"),
+    ("ex-circle", "a size with more clusters than there are is believed", "exfat.zig", "        if (v.clustersFor(n.size) > v.geo.clusters or", "        if (v.clustersFor(n.size) > 1 << 62 or"),
+    ("ex-upcase", "the volume's up-case table may be damaged", "exfat.zig", "if (f.tableSum(0, bytes) != rd(u32, &s, 4) or", "if ("),
+    ("ex-boot", "the checksum of the boot region is not looked at", "exfat_format.zig", "if (rd(u32, s, i * 4) != sum) return error.NotExfat;", "if (rd(u32, s, i * 4) != sum) break;"),
+    ("ex-short", "a volume may be larger than its device", "exfat_format.zig", "if (total > dev_size / sector or", "if (total > dev_size *| 2 or"),
+    ("ex-sum", "a set with a wrong checksum is a file", "exfat_format.zig", "    if (rd(u16, &set[0], 2) != setSum(set)) return null;\n", ""),
+    ("ex-unsafe-name", "a name may lead out of its directory", "exfat_format.zig", "    if (dots == null and len <= 2) {", "    if (dots == null and len > 2000) {"),
+    ("ex-slash", "a name may be a path", "exfat_format.zig", "c.* == '/' or", ""),
+    ("ex-lost", "clusters that belong to nothing are not noticed", "exfat_check.zig", "    if (lost != 0) try r.add", "    if (lost > 1 << 30) try r.add"),
+    ("ex-shared", "clusters that two files have are not noticed", "exfat_check.zig", "            try w.r.add(.{ .kind = .shared_cluster, .start = start });\n            return false;", "            return true;"),
+    ("ex-unmarked", "clusters in use that are marked free are not noticed", "exfat_check.zig", "        if (unmarked != 0) try w.r.add(.{ .kind = .free_cluster_used, .start = x.start, .count = unmarked });", "        if (unmarked > 1 << 30) try w.r.add(.{ .kind = .free_cluster_used, .start = x.start, .count = unmarked });"),
+    ("ex-unknown", "a volume with entries nobody knows is cleaned up", "exfat_check.zig", "            else => try w.r.add(.{ .kind = .unknown_entry, .start = d.start, .slot = i }),", "            else => {},"),
 ]
 
 
@@ -63,8 +101,10 @@ def main():
     shutil.rmtree(tree, ignore_errors=True)
     shutil.copytree(os.path.join(HERE, "src"), os.path.join(tree, "src"))
 
-    def test():
-        cmd = [zig, "test", "-OReleaseSafe", "-fllvm", "--cache-dir", os.path.join(work, "cache"), "src/root.zig"]
+    def test(name=""):
+        # What only one kind of filesystem has is for the tests of that one to find.
+        only = ["--test-filter", "exFAT"] if name.startswith("exfat") else ["--test-filter", "fat_tests"] if name.startswith("fat") else ["--test-filter", "SquashFS"] if name.startswith(("squashfs", "codec")) else []
+        cmd = [zig, "test", "-OReleaseSafe", "-fllvm", "--cache-dir", os.path.join(work, "cache"), *only, "--dep", "zig_inflate", "--dep", "zig_zstd", "-Mroot=src/root.zig", *("-M%s=%s" % (n, os.path.join(HERE, "..", n, "src", f)) for n, f in [("zig_inflate", "lib.zig"), ("zig_zstd", "root.zig")])]
         try:
             p = subprocess.run(cmd, cwd=tree, capture_output=True, text=True, errors="replace", timeout=240)
             return p.returncode, p.stdout + p.stderr
@@ -86,7 +126,7 @@ def main():
             continue
         with open(path, "w", encoding="utf-8") as f:
             f.write(source.replace(old, new))
-        code, out = test()
+        code, out = test(name)
         with open(path, "w", encoding="utf-8") as f:
             f.write(source)
         red = sorted(set(re.findall(r"\d+/\d+ [\w.]*?test\.(.*?)\.\.\.(?!OK)", out)))

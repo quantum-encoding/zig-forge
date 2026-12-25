@@ -22,6 +22,9 @@ pub const Attr = f.Attr;
 pub const Time = f.Time;
 pub const check = @import("fat_check.zig").check;
 pub const repair = @import("fat_check.zig").repair;
+pub const mkfs = @import("fat_mkfs.zig");
+
+pub const empty_dirs = false;
 
 /// What the device writes whole or not at all.
 const atom = 512;
@@ -69,6 +72,11 @@ pub const Options = struct {
 pub const Dir = struct {
     /// 0: the root directory of FAT12 and FAT16, which has a place of its own.
     start: u32,
+
+    /// The same for two that are one directory.
+    pub fn id(d: Dir) u64 {
+        return d.start;
+    }
 
     fn eql(a: Dir, b: Dir) bool {
         return a.start == b.start;
@@ -168,7 +176,7 @@ pub const Volume = struct {
     marked: bool = false,
     /// Leave FAT12 entries that lie in two sectors for last. Other drivers do not, and a test
     /// turns it off to get volumes like theirs.
-    avoid_halves: bool = true,
+    tidy: bool = true,
     broken: bool = false,
 
     pub fn open(gpa: Allocator, dev: device.Device, options: Options) Error!Volume {
@@ -421,7 +429,7 @@ pub const Volume = struct {
         for (0..total) |_| {
             if (try v.link(n) == 0) {
                 const good = switch (wanted) {
-                    .file, .dir => !v.avoid_halves or !v.straddles(n),
+                    .file, .dir => !v.tidy or !v.straddles(n),
                     .behind => |p| !v.straddles(n) and if (p & 1 != 0) n & 0xf == 0xf else n & 0xff == 0xff,
                 };
                 if (good) break;
