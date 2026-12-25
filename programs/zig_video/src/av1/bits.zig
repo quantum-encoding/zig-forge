@@ -92,6 +92,14 @@ pub const BitReader = struct {
     pub fn byteAlign(self: *BitReader) Error!void {
         while (self.pos & 7 != 0) if (try self.bit() != 0) return error.InvalidBitstream;
     }
+
+    /// trailing_bits(): a one, then zeros to the end of the data.
+    pub fn trailingBits(self: *BitReader) Error!void {
+        if (try self.bit() != 1) return error.InvalidBitstream;
+        try self.byteAlign();
+        if (!std.mem.allEqual(u8, self.data[self.pos >> 3 ..], 0)) return error.InvalidBitstream;
+        self.pos = self.data.len * 8;
+    }
 };
 
 pub const Leb128 = struct { value: u32, len: u8 };

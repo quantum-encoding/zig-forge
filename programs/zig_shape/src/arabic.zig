@@ -505,6 +505,6 @@ fn fallbackShape(p: *const Plan, font: *const Font, b: *Buffer) void {
     var c: apply.Context = .init(font, b, &p.gsub, &p.gdef);
     for (f.lookups[0..f.count]) |l| {
         if (!b.ok) return;
-        c.applyLookup(l.lookup, l.digest, .{ .mask = l.mask, .auto_zwnj = true, .auto_zwj = true, .per_syllable = false, .random = false });
+        c.applyLookup(l.lookup, l.digest, &.{}, .{ .mask = l.mask, .auto_zwnj = true, .auto_zwj = true, .per_syllable = false, .random = false });
     }
 }

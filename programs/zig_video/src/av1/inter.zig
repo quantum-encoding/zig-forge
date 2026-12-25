@@ -296,10 +296,19 @@ fn convolve(
     for (0..h + 7) |y| {
         const src = win.data[y * win.stride ..][0 .. w + 7];
         const out = tmp[y * max_block ..][0..w];
-        filterRow(lanes, u16, i16, out, src, 1, taps_x, 3);
+        if (taps_x[3] == 128) {
+            // Whole samples: 128 * v, rounded by 3 bits.
+            for (out, src[3..][0..w]) |*o, v| o.* = @intCast(v << 4);
+        } else filterRow(lanes, u16, i16, out, src, 1, taps_x, 3);
     }
     for (0..h) |y| {
         const src = tmp[y * max_block ..][0 .. 7 * max_block + w];
+        if (taps_y[3] == 128) {
+            const shift = round1 - 7;
+            const rnd = (@as(i32, 1) << shift) >> 1;
+            for (pred[y * max_block ..][0..w], src[3 * max_block ..][0..w]) |*o, v| o.* = (v + rnd) >> shift;
+            continue;
+        }
         filterRow(lanes, i16, i32, pred[y * max_block ..][0..w], src, max_block, taps_y, round1);
     }
 }
@@ -366,6 +375,24 @@ test "the largest possible 10-bit compound prediction fits" {
     };
 }
 
+inline fn dot8(samples: *const [8]i16, taps: *const [8]i8) i32 {
+    const V = @Vector(8, i32);
+    return @reduce(.Add, @as(V, @as(@Vector(8, i16), samples.*)) * @as(V, @as(@Vector(8, i8), taps.*)));
+}
+
+test "the first pass of a warp fits 16 bits" {
+    for (t.warped_filters) |taps| {
+        var most: i32 = 0;
+        var least: i32 = 0;
+        for (taps) |tap| if (tap > 0) {
+            most += @as(i32, tap) * 1023;
+        } else {
+            least += @as(i32, tap) * 1023;
+        };
+        try std.testing.expect((most + 4) >> 3 <= std.math.maxInt(i16) and (least + 4) >> 3 >= std.math.minInt(i16));
+    }
+}
+
 /// block warp process for every 8x8 part of the block.
 fn blockWarp(d: *TileDecoder, plane: usize, ref: i8, m: [6]i32, x: usize, y: usize, w: usize, h: usize, round1: u5, pred: []i32) void {
     const f = d.f;
@@ -385,16 +412,15 @@ fn blockWarp(d: *TileDecoder, plane: usize, ref: i8, m: [6]i32, x: usize, y: usi
             const sx4: i32 = @intCast(x4 & 0xffff);
             const sy4: i32 = @intCast(y4 & 0xffff);
             const win = window(r, (x4 >> 16) - 7, (y4 >> 16) - 7, 15, 15, &d.pred.edge);
-            var tmp: [15][8]i32 = undefined;
-            for (&tmp, 0..) |*row, i| {
-                const src = win.data[i * win.stride ..][0..15];
+            // One row for each output column, so that both passes read neighbouring samples.
+            var tmp: [8][15]i16 = undefined;
+            for (0..15) |i| {
+                const src: [15]i16 = @as(@Vector(15, i16), @intCast(@as(@Vector(15, u16), win.data[i * win.stride ..][0..15].*)));
                 const start = sx4 + sh.beta * (@as(i32, @intCast(i)) - 7);
-                for (row, 0..) |*out, j| {
+                for (&tmp, 0..) |*column, j| {
                     const at = start + sh.alpha * (@as(i32, @intCast(j)) - 4);
                     const taps = &t.warped_filters[@intCast(((at + 512) >> 10) + 64)];
-                    var sum: i32 = 0;
-                    for (taps, src[j..][0..8]) |tap, v| sum += @as(i32, tap) * v;
-                    out.* = (sum + 4) >> 3;
+                    column[i] = @intCast((dot8(src[j..][0..8], taps) + 4) >> 3);
                 }
             }
             for (0..8) |i| {
@@ -402,9 +428,7 @@ fn blockWarp(d: *TileDecoder, plane: usize, ref: i8, m: [6]i32, x: usize, y: usi
                 for (0..8) |j| {
                     const at = start + sh.gamma * (@as(i32, @intCast(j)) - 4);
                     const taps = &t.warped_filters[@intCast(((at + 512) >> 10) + 64)];
-                    var sum: i32 = 0;
-                    for (taps, 0..) |tap, k| sum += @as(i32, tap) * tmp[i + k][j];
-                    pred[(by + i) * max_block + bx + j] = (sum + rnd1) >> round1;
+                    pred[(by + i) * max_block + bx + j] = (dot8(tmp[j][i..][0..8], taps) + rnd1) >> round1;
                 }
             }
         }
@@ -618,7 +642,7 @@ fn predictInter(d: *TileDecoder, plane: usize, x: usize, y: usize, w: usize, h: 
     const dst = p.data[y * p.stride + x ..];
     if (!compound and !b.interintra) {
         for (0..h) |i| {
-            for (dst[i * p.stride ..][0..w], s.preds[0][i * max_block ..][0..w]) |*o, v| o.* = @intCast(std.math.clamp(v, 0, max));
+            blendRow(default_lanes, dst[i * p.stride ..][0..w], s.preds[0][i * max_block ..][0..w], null, .{ 1, 0 }, 0, max);
         }
         if (b.motion_mode == .obmc) overlapped(d, plane, w, h);
         return;
@@ -632,15 +656,58 @@ fn predictInter(d: *TileDecoder, plane: usize, x: usize, y: usize, w: usize, h: 
     if (compound and (b.compound_type == .average or b.compound_type == .distance)) {
         const wt: [2]i32 = if (b.compound_type == .average) .{ 8, 8 } else distanceWeights(f, m.ref_frame);
         const shift = 4 + post;
-        const rnd = @as(i32, 1) << (shift - 1);
         for (0..h) |i| {
             const at = i * max_block;
-            for (dst[i * p.stride ..][0..w], s.preds[0][at..][0..w], s.preds[1][at..][0..w]) |*o, v0, v1|
-                o.* = @intCast(std.math.clamp((wt[0] * v0 + wt[1] * v1 + rnd) >> shift, 0, max));
+            blendRow(default_lanes, dst[i * p.stride ..][0..w], s.preds[0][at..][0..w], s.preds[1][at..][0..w], wt, shift, max);
         }
         return;
     }
     maskBlend(d, plane, dst, p.stride, w, h, post, max);
+}
+
+/// out[c] = Clip1( Round2( a[c] * wt[0] + b[c] * wt[1], shift ) )
+fn blendRow(comptime lanes: comptime_int, out: []u16, a: []const i32, b: ?[]const i32, wt: [2]i32, shift: u5, max: i32) void {
+    const rnd = (@as(i32, 1) << shift) >> 1;
+    var c: usize = 0;
+    inline for (.{ lanes, 4, 1 }) |n| {
+        if (n > lanes) continue;
+        const V = @Vector(n, i32);
+        while (c + n <= out.len) : (c += n) {
+            var v: V = a[c..][0..n].*;
+            if (b) |second| {
+                v = v * @as(V, @splat(wt[0])) + @as(V, second[c..][0..n].*) * @as(V, @splat(wt[1]));
+                v = (v + @as(V, @splat(rnd))) >> @splat(shift);
+            }
+            out[c..][0..n].* = @as(@Vector(n, u16), @intCast(@min(@max(v, @as(V, @splat(0))), @as(V, @splat(max)))));
+        }
+    }
+}
+
+test "vector blending equals the scalar one, bit for bit" {
+    var prng: std.Random.DefaultPrng = .init(7);
+    const r = prng.random();
+    var a: [128]i32 = undefined;
+    var b: [128]i32 = undefined;
+    var got: [2][128]u16 = undefined;
+    for (0..2000) |_| {
+        for (&a, &b) |*x, *y| {
+            x.* = r.intRangeAtMost(i32, -9000, 37000);
+            y.* = r.intRangeAtMost(i32, -9000, 37000);
+        }
+        const w = r.intRangeAtMost(usize, 1, 128);
+        const k = r.intRangeAtMost(i32, 0, 16);
+        const second: ?[]const i32 = if (r.boolean()) b[0..w] else null;
+        blendRow(1, got[0][0..w], a[0..w], second, .{ k, 16 - k }, 8, 1023);
+        blendRow(default_lanes, got[1][0..w], a[0..w], second, .{ k, 16 - k }, 8, 1023);
+        try std.testing.expectEqualSlices(u16, got[0][0..w], got[1][0..w]);
+    }
+}
+
+test "a filter at a whole sample leaves the sample alone" {
+    for (t.subpel_filters) |set| for (set, 0..) |taps, i| {
+        try std.testing.expectEqual(i == 0, taps[3] == 128);
+        if (i == 0) for (taps, 0..) |tap, k| try std.testing.expectEqual(if (k == 3) @as(i16, 128) else 0, tap);
+    };
 }
 
 fn maskBlend(d: *TileDecoder, plane: usize, dst: []u16, stride: usize, w: usize, h: usize, post: u5, max: i32) void {

@@ -118,6 +118,12 @@ pub const SequenceHeader = struct {
     color: ColorConfig = .{},
     film_grain_params_present: bool = false,
 
+    /// Whether `b` may follow `a` inside one coded video sequence: only the operating points'
+    /// decoder model parameters, which are not kept, may differ (section 7.5).
+    pub fn sameSequence(a: *const SequenceHeader, b: *const SequenceHeader) bool {
+        return std.meta.eql(a.*, b.*);
+    }
+
     pub fn parse(payload: []const u8) Error!SequenceHeader {
         var r = BitReader.init(payload);
         var s: SequenceHeader = .{};
@@ -200,6 +206,7 @@ pub const SequenceHeader = struct {
         s.enable_restoration = try r.flag();
         s.color = try parseColorConfig(&r, s.seq_profile);
         s.film_grain_params_present = try r.flag();
+        try r.trailingBits();
         return s;
     }
 
@@ -374,8 +381,9 @@ pub const FrameSize = struct {
     mi_cols: u32 = 0,
     mi_rows: u32 = 0,
 
+    /// By width: a denominator that narrows nothing is no super-resolution.
     pub fn useSuperres(self: FrameSize) bool {
-        return self.superres_denom != 8;
+        return self.frame_width != self.upscaled_width;
     }
 };
 
@@ -723,7 +731,9 @@ const Parser = struct {
         s.superres_denom = 8;
         if (p.seq.enable_superres and try p.r.flag()) s.superres_denom = @as(u5, try p.r.int(u3, 3)) + 9;
         s.upscaled_width = s.frame_width;
-        s.frame_width = (s.upscaled_width * 8 + s.superres_denom / 2) / s.superres_denom;
+        // The specification has no lower bound. libaom and dav1d do, and so do libaom's streams:
+        // super-resolution narrows no frame below 16 samples.
+        s.frame_width = @max((s.upscaled_width * 8 + s.superres_denom / 2) / s.superres_denom, @min(16, s.upscaled_width));
         s.mi_cols = 2 * ((s.frame_width + 7) >> 3);
         s.mi_rows = 2 * ((s.frame_height + 7) >> 3);
     }

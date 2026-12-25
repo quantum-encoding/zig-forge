@@ -21,8 +21,9 @@ the README lists as not supported, and `zig_shape_draw`.
 | Real fonts | 210 Regular fonts of Noto and Liberation, new seed | 22,287 of 22,287 strings agree |
 | Damaged fonts | copies of 450 random fonts, ReleaseSafe | 5,213,586 cases, no crash, slowest 198 ms |
 | Time | texts of growing length through every public function, with the most expensive fonts found | text algorithms linear; shaping held by its budget, at most about 80 microseconds per character |
-| Mutations | 47 new ones beside the author's 76 | 123 of 123 red (`MUTATIONS.md`) |
-| `zig build test` from an empty cache | | 34 of 34 tests |
+| Mutations | 51 new ones beside the author's 76 | 127 of 127 red (`MUTATIONS.md`) |
+| Speed | five of HarfBuzz's benchmark texts, same glyphs | 1.9 to 5.0 times HarfBuzz's time; Amiri was 3.6 times and is 2.4 |
+| `zig build test` from an empty cache | | 35 of 35 tests |
 | `zig-lens --strict` | | clean |
 
 ## What changed
@@ -35,6 +36,9 @@ Each has a test that fails without it.
 - An extension lookup whose subtables have different types is ignored, as in HarfBuzz.
 - A font at its default position ignores variation deltas, and a run that ran out of budget gets the
   widths of the default instance.
+- A plan keeps, for each subtable, a filter of the glyphs it can start at, so most are passed over
+  without a search. Glyphs, positions, flags and the budget spent are the same: compared with the version
+  before it on 294,320 texts with sound and damaged fonts.
 - With GPOS in use, cross-stream `kern` subtables are skipped, and break flags are right when kerning
   is off.
 
@@ -48,4 +52,3 @@ package merges all of it. The README says when.
 - 32-bit targets: only x86_64 was run, and the freestanding builds were only compiled.
 - Apple layout tables, Graphite and the other things the README lists as not supported.
 - `zig_shape_draw`, beyond its own golden picture.
-- Speed against HarfBuzz.

@@ -27,9 +27,10 @@ pub fn coverage(t: Data, gid: u32) ?u32 {
         1 => {
             var lo: usize = 0;
             var hi = t.clamp(4, t.u16At(2), 2);
+            const list = t.sub(4, hi * 2).b;
             while (lo < hi) {
                 const mid = lo + (hi - lo) / 2;
-                const g = t.u16At(4 + mid * 2);
+                const g = std.mem.readInt(u16, list[mid * 2 ..][0..2], .big);
                 if (g < gid) lo = mid + 1 else if (g > gid) hi = mid else return @intCast(mid);
             }
         },
@@ -43,10 +44,11 @@ pub fn coverage(t: Data, gid: u32) ?u32 {
 fn rangeOf(t: Data, off: usize, count: u16, gid: u32) ?usize {
     var lo: usize = 0;
     var hi = t.clamp(off, count, 6);
+    const list = t.sub(off, hi * 6).b;
     while (lo < hi) {
         const mid = lo + (hi - lo) / 2;
-        const rec = off + mid * 6;
-        if (gid < t.u16At(rec)) hi = mid else if (gid > t.u16At(rec + 2)) lo = mid + 1 else return rec;
+        const rec = list[mid * 6 ..][0..4];
+        if (gid < std.mem.readInt(u16, rec[0..2], .big)) hi = mid else if (gid > std.mem.readInt(u16, rec[2..4], .big)) lo = mid + 1 else return off + mid * 6;
     }
     return null;
 }
@@ -157,14 +159,26 @@ pub const Lookup = struct {
     pub fn digest(l: Lookup, budget: *usize) Digest {
         var d: Digest = .{};
         for (0..l.count()) |i| {
-            const t = firstCoverage(l.subtable(i), l.gpos);
-            const cost = 1 + @as(usize, t.u16At(2));
-            if (budget.* < cost) return .full;
-            budget.* -= cost;
-            d.addCoverage(t);
+            const s = l.subtableDigest(i, budget) orelse return .full;
+            for (&d.m, s.digest.m) |*m, v| m.* |= v;
         }
         return d;
     }
+
+    /// Subtable `i` with the glyphs it can start at; null when `budget` is gone.
+    pub fn subtableDigest(l: Lookup, i: usize, budget: *usize) ?Ready {
+        const s = l.subtable(i);
+        const t = firstCoverage(s, l.gpos);
+        const cost = 1 + @as(usize, t.u16At(2));
+        if (budget.* < cost) return null;
+        budget.* -= cost;
+        var r: Ready = .{ .subtable = s, .digest = .{} };
+        r.digest.addCoverage(t);
+        return r;
+    }
+
+    /// A subtable looked up once, for lookups that run over whole texts.
+    pub const Ready = struct { subtable: Subtable, digest: Digest };
 
     fn firstCoverage(s: Subtable, gpos: bool) Data {
         const context: u16 = if (gpos) 7 else 5;

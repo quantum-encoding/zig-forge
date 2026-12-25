@@ -102,6 +102,8 @@ pub const Demuxer = struct {
     trex_size: u32 = 0,
     fragments: Boxes = .{ .data = &.{} },
     moof_offset: u64 = 0,
+    /// Track fragments seen in this moof.
+    traf_count: u32 = 0,
     trafs: Boxes = .{ .data = &.{} },
     truns: Boxes = .{ .data = &.{} },
     base_offset: u64 = 0,
@@ -251,12 +253,14 @@ pub const Demuxer = struct {
             const b = try self.fragments.next() orelse return null;
             if (is(b, "moof")) {
                 self.moof_offset = self.file.len - before.len;
+                self.traf_count = 0;
                 self.trafs = .{ .data = b.body };
             }
         }
     }
 
     fn openTraf(self: *Demuxer, traf: []const u8) Error!void {
+        self.traf_count += 1;
         const tfhd = try child(traf, "tfhd") orelse return error.InvalidContainer;
         const flags = try u32At(tfhd, 0) & 0xffffff;
         if (try u32At(tfhd, 4) != self.track_id) return;
@@ -265,6 +269,9 @@ pub const Demuxer = struct {
         if (flags & 0x1 != 0) {
             self.base_offset = try u64At(tfhd, off);
             off += 8;
+        } else if (flags & 0x20000 == 0 and self.traf_count > 1) {
+            // The data would begin where that of the track fragment before ends.
+            return error.Unsupported;
         }
         if (flags & 0x2 != 0) off += 4;
         self.default_duration = self.trex_duration;

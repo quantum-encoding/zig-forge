@@ -4,59 +4,13 @@ const std = @import("std");
 const testing = std.testing;
 const zv = @import("zig_video");
 const fuzz = @import("fuzz.zig");
-/// Relative to the package root, where build.zig runs the tests.
-const testdata = "testdata";
+const corpus_mod = @import("corpus.zig");
+const testdata = corpus_mod.testdata;
 
 const io = testing.io;
 
-const Corpus = struct {
-    arena: std.heap.ArenaAllocator,
-    names: std.ArrayList([]const u8) = .empty,
-    data: std.ArrayList([]const u8) = .empty,
-
-    /// Every stream in testdata/`sub`.
-    fn load(sub: []const u8) !Corpus {
-        var self: Corpus = .{ .arena = .init(testing.allocator) };
-        errdefer self.arena.deinit();
-        const a = self.arena.allocator();
-        var root = try std.Io.Dir.cwd().openDir(io, testdata, .{});
-        defer root.close(io);
-        var dir = try root.openDir(io, sub, .{ .iterate = true });
-        defer dir.close(io);
-        var it = dir.iterate();
-        while (try it.next(io)) |e| {
-            const ext = std.fs.path.extension(e.name);
-            const known = for ([_][]const u8{ ".ivf", ".mkv", ".webm", ".mp4", ".obu" }) |k| {
-                if (std.mem.eql(u8, ext, k)) break true;
-            } else false;
-            if (!known) continue;
-            try self.names.append(a, try std.fmt.allocPrint(a, "{s}/{s}", .{ sub, e.name }));
-            try self.data.append(a, try dir.readFileAlloc(io, e.name, a, .limited(1 << 24)));
-        }
-        return self;
-    }
-
-    /// The hashes in the .md5 file beside stream `i`.
-    fn expected(self: *Corpus, i: usize) ![]const u8 {
-        const a = self.arena.allocator();
-        const path = try std.fmt.allocPrint(a, "{s}/{s}.md5", .{ testdata, self.names.items[i] });
-        return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20));
-    }
-};
-
-fn hashPlanes(h: *std.crypto.hash.Md5, pic: zv.Output, neutral_chroma: bool) void {
-    const c = pic.color;
-    const planes: usize = if (c.mono_chrome and !neutral_chroma) 1 else 3;
-    for (0..planes) |i| {
-        const absent = i > 0 and c.mono_chrome;
-        const sx: u1 = if (i > 0) c.subsampling_x else 0;
-        const sy: u1 = if (i > 0) c.subsampling_y else 0;
-        for (0..(@as(usize, pic.height) + sy) >> sy) |y| for (0..(@as(usize, pic.width) + sx) >> sx) |x| {
-            const v = if (absent) @as(u16, 1) << (c.bit_depth - 1) else pic.planes[i].row(y)[x];
-            if (c.bit_depth == 8) h.update(&.{@intCast(v)}) else h.update(std.mem.asBytes(&std.mem.nativeToLittle(u16, v)));
-        };
-    }
-}
+const Corpus = corpus_mod.Corpus;
+const hashPlanes = corpus_mod.hashPlanes;
 
 test "libaom's published vectors, bit-exact for every frame" {
     var corpus = try Corpus.load("libaom");
@@ -102,7 +56,7 @@ test "streams from three encoders match dav1d's output" {
         }
         try testing.expectEqualStrings((try corpus.expected(i))[0..32], &std.fmt.bytesToHex(h.finalResult(), .lower));
     }
-    try testing.expectEqual(53, corpus.data.items.len);
+    try testing.expectEqual(55, corpus.data.items.len);
 }
 
 test "operating points and spatial layers of a scalable stream match dav1d" {
@@ -239,5 +193,43 @@ test "a pool of threads gives the same pictures as one" {
             }
             try testing.expectEqualStrings((try corpus.expected(i))[0..32], &std.fmt.bytesToHex(h.finalResult(), .lower));
         }
+    }
+}
+
+test "a second track fragment without a base for its data is refused, not misread" {
+    var corpus = try Corpus.load("containers");
+    defer corpus.arena.deinit();
+    const a = corpus.arena.allocator();
+    const file = for (corpus.data.items, corpus.names.items) |d, n| {
+        if (std.mem.endsWith(u8, n, "sample.frag.mp4")) break d;
+    } else return error.MissingVector;
+    const at = struct {
+        fn at(data: []const u8, name: []const u8) usize {
+            return std.mem.indexOf(u8, data, name).? - 4;
+        }
+    }.at;
+    // Another track's traf goes in before the first one, and offsets make room for it.
+    const other = [_]u8{ 0, 0, 0, 24 } ++ "traf" ++ [_]u8{ 0, 0, 0, 16 } ++ "tfhd" ++ [_]u8{ 0, 2, 0, 0, 0, 0, 0, 99 };
+    const copy = try a.dupe(u8, file);
+    for ([_]usize{ at(copy, "moof"), at(copy, "trun") + 16 }) |pos| {
+        const p = copy[pos..][0..4];
+        std.mem.writeInt(u32, p, std.mem.readInt(u32, p, .big) + @as(u32, other.len), .big);
+    }
+    const traf = at(copy, "traf");
+    for ([_]bool{ true, false }) |base_is_moof| {
+        if (!base_is_moof) copy[at(copy, "tfhd") + 9] &= ~@as(u8, 2);
+        const two = try std.mem.concat(a, u8, &.{ copy[0..traf], other[0..], copy[traf..] });
+        var demux = try zv.container.Demuxer.init(two);
+        if (!base_is_moof) {
+            try testing.expectError(error.Unsupported, demux.next());
+            continue;
+        }
+        var original = try zv.container.Demuxer.init(file);
+        while (try original.next()) |want| {
+            const got = (try demux.next()).?;
+            try testing.expectEqual(want.pts, got.pts);
+            try testing.expectEqualSlices(u8, want.data, got.data);
+        }
+        try testing.expect(try demux.next() == null);
     }
 }

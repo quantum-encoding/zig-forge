@@ -19,7 +19,7 @@ const grain = @import("grain.zig");
 const Picture = frame.Picture;
 const Frame = frame.Frame;
 
-pub const Error = header.Error || tile.Error || Allocator.Error || error{FrameTooLarge};
+pub const Error = header.Error || tile.Error || Allocator.Error || error{ FrameTooLarge, QueueFull };
 
 /// Runs `count` independent jobs, on as many threads as it likes, and returns when all are done.
 /// The core has no threads of its own; `threads.zig` supplies a pool where the OS has them.
@@ -47,6 +47,10 @@ pub const Options = struct {
     /// Frames with more luma samples than this are refused before anything is allocated for them.
     /// The default is the largest picture of the highest defined level (6.3).
     max_frame_samples: u64 = 35651584,
+    /// Luma samples, padding included, of the pictures that wait for `next`. A shown frame that
+    /// would exceed it is refused with `error.QueueFull`, unless nothing waits. One call of `decode`
+    /// can bring any number of frames, each of a few bytes. The default holds seven of the largest.
+    max_queued_samples: u64 = 8 * 35651584,
     /// Index of the operating point to decode; a stream without it is decoded at
     /// point 0.
     operating_point: u5 = 0,
@@ -92,6 +96,14 @@ pub const Decoder = struct {
     /// Whether frame headers now repeat the last one (SeenFrameHeader).
     seen_frame_header: bool = false,
     queue: std.ArrayList(Queued) = .empty,
+    /// How many of `queue` have been shown.
+    queue_head: usize = 0,
+    /// What `queue` counts against `Options.max_queued_samples`.
+    queued_samples: u64 = 0,
+    /// Where the pictures of the current temporal unit begin in `queue`.
+    unit_start: usize = 0,
+    /// The highest spatial layer of the operating point; 0 without spatial layers.
+    max_spatial_id: u2 = 0,
     shown: ?Queued = null,
     grained: frame.Planes = @splat(.{}),
     scratch: Scratch = .{},
@@ -109,7 +121,7 @@ pub const Decoder = struct {
     pub fn deinit(self: *Decoder) void {
         self.dropPending();
         for (&self.refs) |*r| if (r.*) |p| p.unref(self.gpa);
-        for (self.queue.items) |q| q.pic.unref(self.gpa);
+        self.emptyQueue();
         self.queue.deinit(self.gpa);
         self.releaseShown();
         self.scratch.deinit(self.gpa);
@@ -135,13 +147,57 @@ pub const Decoder = struct {
     /// Forgets all reference frames, as at the start of a stream (for seeking).
     pub fn flush(self: *Decoder) void {
         self.dropPending();
-        for (&self.refs, &self.ref_meta) |*r, *m| {
+        self.forgetRefs(0xff);
+        self.emptyQueue();
+    }
+
+    fn emptyQueue(self: *Decoder) void {
+        for (self.queue.items[self.queue_head..]) |q| {
+            self.countOut(q.pic);
+            q.pic.unref(self.gpa);
+        }
+        self.queue.clearRetainingCapacity();
+        self.queue_head = 0;
+    }
+
+    /// Every entry of the queue counts a little, and every picture in it once. Small pictures still
+    /// bring their probabilities.
+    const entry_cost = 256;
+    const least_picture_cost = 1 << 16;
+
+    fn pictureCost(size: header.FrameSize) u64 {
+        return @max(least_picture_cost, frame.paddedSamples(size.upscaled_width, size.frame_height));
+    }
+
+    fn countIn(self: *Decoder, pic: *Picture) void {
+        self.queued_samples += entry_cost + if (pic.waiting == 0) pictureCost(pic.meta.size) else 0;
+        pic.waiting += 1;
+    }
+
+    fn countOut(self: *Decoder, pic: *Picture) void {
+        pic.waiting -= 1;
+        self.queued_samples -= entry_cost + if (pic.waiting == 0) pictureCost(pic.meta.size) else 0;
+    }
+
+    fn checkQueue(self: *const Decoder, more: u64) Error!void {
+        if (self.queued_samples > 0 and self.queued_samples + entry_cost + more > self.options.max_queued_samples) return error.QueueFull;
+    }
+
+    /// Empties the slots in `slots`. Frames that need one of them are refused until it is filled.
+    fn forgetRefs(self: *Decoder, slots: u8) void {
+        for (&self.refs, &self.ref_meta, 0..) |*r, *m, i| {
+            if (slots >> @intCast(i) & 1 == 0) continue;
             if (r.*) |p| p.unref(self.gpa);
             r.* = null;
             m.* = .{};
         }
-        for (self.queue.items) |q| q.pic.unref(self.gpa);
-        self.queue.clearRetainingCapacity();
+    }
+
+    /// Gives up the frame being read. The slots it was to fill hold older pictures than the
+    /// stream now means by them, so they are emptied.
+    fn failPending(self: *Decoder) void {
+        if (self.pending) |p| self.forgetRefs(p.hdr.refresh_frame_flags);
+        self.dropPending();
     }
 
     /// Decodes one temporal unit of OBUs in the low-overhead format. Finished pictures are then
@@ -158,9 +214,12 @@ pub const Decoder = struct {
     }
 
     fn decodeObus(self: *Decoder, it: anytype) Error!void {
-        errdefer self.dropPending();
-        const queued = self.queue.items.len;
-        while (try it.next()) |o| try self.decodeObu(o, queued);
+        errdefer self.failPending();
+        // Pictures that were not taken move to the front, so the queue holds only those.
+        self.queue.replaceRangeAssumeCapacity(0, self.queue_head, &.{});
+        self.queue_head = 0;
+        self.unit_start = self.queue.items.len;
+        while (try it.next()) |o| try self.decodeObu(o);
         // The tile data points into the caller's buffer, so a frame has to end inside its unit.
         if (self.pending != null) return error.InvalidBitstream;
         self.seen_frame_header = false;
@@ -169,8 +228,14 @@ pub const Decoder = struct {
     /// The next finished picture, in output order, with film grain applied.
     pub fn next(self: *Decoder) Allocator.Error!?Output {
         self.releaseShown();
-        if (self.queue.items.len == 0) return null;
-        const q = self.queue.orderedRemove(0);
+        if (self.queue_head == self.queue.items.len) {
+            self.queue.clearRetainingCapacity();
+            self.queue_head = 0;
+            return null;
+        }
+        const q = self.queue.items[self.queue_head];
+        self.queue_head += 1;
+        self.countOut(q.pic);
         self.shown = q;
         var planes = q.pic.planes;
         const size = q.pic.meta.size;
@@ -193,31 +258,31 @@ pub const Decoder = struct {
         };
     }
 
-    fn decodeObu(self: *Decoder, o: obu.Obu, queued: usize) Error!void {
+    fn decodeObu(self: *Decoder, o: obu.Obu) Error!void {
         if (!o.inOperatingPoint(self.operating_point_idc)) return;
         const layer: header.Layer = .{ .temporal_id = o.temporal_id, .spatial_id = o.spatial_id };
         switch (o.type) {
             .temporal_delimiter => {
                 if (self.pending != null) return error.InvalidBitstream;
                 self.seen_frame_header = false;
+                self.unit_start = self.queue.items.len;
             },
             .sequence_header => try self.sequenceHeader(o.payload),
             .frame_header, .redundant_frame_header => {
                 if (self.seen_frame_header) return; // frame_header_copy( )
                 if (o.type == .redundant_frame_header) return error.InvalidBitstream;
-                _ = try self.frameHeader(o.payload, layer, queued);
+                _ = try self.frameHeader(o.payload, layer, true);
             },
             .frame => {
                 if (self.seen_frame_header) return error.InvalidBitstream;
                 var r = bits.BitReader.init(o.payload);
-                r.pos = try self.frameHeader(o.payload, layer, queued);
-                if (self.pending == null) return error.InvalidBitstream; // show_existing_frame
+                r.pos = try self.frameHeader(o.payload, layer, false);
                 try r.byteAlign();
-                try self.tileGroup(o.payload[r.pos / 8 ..], queued);
+                try self.tileGroup(o.payload[r.pos / 8 ..]);
             },
             .tile_group => {
                 if (self.pending == null) return error.InvalidBitstream;
-                try self.tileGroup(o.payload, queued);
+                try self.tileGroup(o.payload);
             },
             .tile_list => return error.Unsupported,
             else => {},
@@ -228,24 +293,34 @@ pub const Decoder = struct {
         if (self.pending != null) return error.InvalidBitstream;
         const s = try header.SequenceHeader.parse(payload);
         if (s.color.bit_depth > 10) return error.Unsupported;
-        if (self.seq == null) self.seq = try self.gpa.create(header.SequenceHeader);
+        if (self.seq) |old| {
+            // Another header starts another sequence, and nothing in it may use what came before.
+            if (!old.sameSequence(&s)) self.forgetRefs(0xff);
+        } else self.seq = try self.gpa.create(header.SequenceHeader);
         self.seq.?.* = s;
         const wanted = self.options.operating_point;
         const op = if (wanted < s.operating_points_cnt) wanted else 0;
         self.operating_point_idc = s.operating_points[op].idc;
+        const layers: u4 = @intCast(self.operating_point_idc >> 8);
+        self.max_spatial_id = if (layers == 0) 0 else @intCast(std.math.log2_int(u4, layers));
     }
 
-    /// Returns the number of payload bits the header took.
-    fn frameHeader(self: *Decoder, payload: []const u8, layer: header.Layer, queued: usize) Error!usize {
+    /// Returns the number of payload bits the header took. `alone` tells a frame
+    /// header OBU, which ends with a trailing bit, from a frame OBU, which has to bring tiles.
+    fn frameHeader(self: *Decoder, payload: []const u8, layer: header.Layer, alone: bool) Error!usize {
         const seq = self.seq orelse return error.InvalidBitstream;
         var r = bits.BitReader.init(payload);
         // Parsing changes slots as it goes; a header that turns out bad must leave no trace.
         var metas = self.ref_meta;
         const h = try header.parseFrameHeader(&r, seq, &metas, layer);
+        if (alone) try r.trailingBits();
         if (h.show_existing_frame) {
+            if (!alone) return error.InvalidBitstream;
             const slot = h.frame_to_show_map_idx;
             const pic = self.refs[slot] orelse return error.InvalidBitstream;
-            try self.output(pic, h.film_grain, layer, h.frame_type, queued);
+            errdefer if (h.frame_type == .key) self.forgetRefs(0xff);
+            try self.checkQueue(if (pic.waiting == 0) pictureCost(pic.meta.size) else 0);
+            try self.output(pic, h.film_grain, layer, h.frame_type);
             if (h.frame_type == .key) {
                 // Reference frame loading, then the update of every slot. A key frame can be shown
                 // this way once.
@@ -260,7 +335,9 @@ pub const Decoder = struct {
             }
             return 0;
         }
+        errdefer self.forgetRefs(h.refresh_frame_flags);
         const size = h.size;
+        if (h.show_frame) try self.checkQueue(pictureCost(size));
         if (@as(u64, size.upscaled_width) * size.frame_height > self.options.max_frame_samples) return error.FrameTooLarge;
         for (0..header.num_ref_frames) |i| {
             if (h.missing_refs >> @intCast(i) & 1 == 0) continue;
@@ -289,7 +366,7 @@ pub const Decoder = struct {
         return pic;
     }
 
-    fn tileGroup(self: *Decoder, payload: []const u8, queued: usize) Error!void {
+    fn tileGroup(self: *Decoder, payload: []const u8) Error!void {
         const p = &self.pending.?;
         const ti = &p.hdr.tile_info;
         const count: usize = ti.cols * ti.rows;
@@ -319,29 +396,32 @@ pub const Decoder = struct {
             data = data[size..];
         }
         if (last == count - 1) {
-            try self.decodeFrame(queued);
+            try self.decodeFrame();
             self.dropPending();
         }
     }
 
-    fn output(self: *Decoder, pic: *Picture, film_grain: header.FilmGrain, layer: header.Layer, frame_type: header.FrameType, queued: usize) Error!void {
+    fn output(self: *Decoder, pic: *Picture, film_grain: header.FilmGrain, layer: header.Layer, frame_type: header.FrameType) Error!void {
         const q: Queued = .{ .pic = pic, .layer = layer, .film_grain = film_grain, .color = self.seq.?.color, .frame_type = frame_type };
         const items = self.queue.items;
-        // One picture per temporal unit is displayed: the highest spatial layer present.
-        if (!self.options.all_layers and items.len > queued and layer.spatial_id > items[items.len - 1].layer.spatial_id) {
+        // A picture below the highest layer is shown only if nothing follows it in its unit.
+        if (!self.options.all_layers and items.len > self.unit_start and items[items.len - 1].layer.spatial_id < self.max_spatial_id) {
             const old = items[items.len - 1].pic;
             items[items.len - 1] = q;
             _ = pic.ref();
+            self.countIn(pic);
+            self.countOut(old);
             old.unref(self.gpa);
             return;
         }
         try self.queue.append(self.gpa, q);
         _ = pic.ref();
+        self.countIn(pic);
     }
 
     // ---- one frame ---------------------------------------------------------------------------
 
-    fn decodeFrame(self: *Decoder, queued: usize) Error!void {
+    fn decodeFrame(self: *Decoder) Error!void {
         const gpa = self.gpa;
         const seq = self.seq.?;
         const p = &self.pending.?;
@@ -407,7 +487,7 @@ pub const Decoder = struct {
         if (h.seg.enabled and !h.seg.update_map) {
             if (f.prev_segment_ids) |ids| @memcpy(pic.segment_ids, ids) else @memset(pic.segment_ids, 0);
         }
-        if (h.show_frame) try self.output(pic, h.film_grain, p.layer, h.frame_type, queued);
+        if (h.show_frame) try self.output(pic, h.film_grain, p.layer, h.frame_type);
         for (&self.refs, &self.ref_meta, 0..) |*ref, *m, i| {
             if (h.refresh_frame_flags >> @intCast(i) & 1 == 0) continue;
             const old = ref.*;

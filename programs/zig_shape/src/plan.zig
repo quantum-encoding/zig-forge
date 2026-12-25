@@ -53,6 +53,8 @@ const max_value = 255;
 const max_lookups = 32768;
 /// Coverage entries read to build the lookups' digests.
 const max_coverage_work = 1 << 24;
+/// Subtables a plan keeps at hand per table, 48 bytes each. Large fonts have a few thousand.
+const max_ready = 16384;
 const global_shift = 31;
 const global_bit: u32 = 1 << global_shift;
 
@@ -81,6 +83,9 @@ pub const LookupMap = struct {
     per_syllable: bool,
     lookup: layout.Lookup = .empty,
     digest: layout.Digest = .{},
+    /// Where its subtables are in `Plan.ready`; none if that is full.
+    ready: u32 = 0,
+    ready_count: u32 = 0,
 };
 
 pub const Stage = struct { end: u32, pause: ?Pause };
@@ -210,6 +215,7 @@ pub const Plan = struct {
     global_mask: u32 = global_bit,
     features: []FeatureMap = &.{},
     lookups: [2][]LookupMap = .{ &.{}, &.{} },
+    ready: [2][]layout.Lookup.Ready = .{ &.{}, &.{} },
     stages: [2][]Stage = .{ &.{}, &.{} },
     user_features: []Feature = &.{},
 
@@ -281,6 +287,7 @@ pub const Plan = struct {
         p.shaper_data.deinit(p.gpa);
         p.gpa.free(p.features);
         for (p.lookups) |l| p.gpa.free(l);
+        for (p.ready) |r| p.gpa.free(r);
         for (p.stages) |s| p.gpa.free(s);
         p.gpa.free(p.user_features);
         p.* = undefined;
@@ -410,12 +417,29 @@ pub const Plan = struct {
                 try stages.append(gpa, .{ .end = @intCast(done), .pause = s.pause });
             }
             var budget: usize = max_coverage_work;
+            var ready: std.ArrayList(layout.Lookup.Ready) = .empty;
+            defer ready.deinit(gpa);
             for (list.items) |*l| {
                 l.lookup = t.lookup(l.index);
                 budget -|= l.lookup.count();
                 if (budget > 0 and !l.lookup.uniform()) l.lookup = .empty;
-                l.digest = l.lookup.digest(&budget);
+                const from = ready.items.len;
+                l.digest = if (from + l.lookup.count() > max_ready) l.lookup.digest(&budget) else digest: {
+                    var d: layout.Digest = .{};
+                    for (0..l.lookup.count()) |k| {
+                        const s = l.lookup.subtableDigest(k, &budget) orelse {
+                            ready.items.len = from;
+                            break :digest .full;
+                        };
+                        for (&d.m, s.digest.m) |*m, v| m.* |= v;
+                        try ready.append(gpa, s);
+                    }
+                    break :digest d;
+                };
+                l.ready = @intCast(from);
+                l.ready_count = @intCast(ready.items.len - from);
             }
+            p.ready[i] = try ready.toOwnedSlice(gpa);
             p.lookups[i] = try list.toOwnedSlice(gpa);
             p.stages[i] = try stages.toOwnedSlice(gpa);
         }
@@ -512,7 +536,7 @@ pub const Plan = struct {
         for (p.stages[table]) |s| {
             while (i < s.end and b.ok) : (i += 1) {
                 const l = &p.lookups[table][i];
-                c.applyLookup(l.lookup, l.digest, .{
+                c.applyLookup(l.lookup, l.digest, p.ready[table][l.ready..][0..l.ready_count], .{
                     .mask = l.mask,
                     .auto_zwnj = l.auto_zwnj,
                     .auto_zwj = l.auto_zwj,

@@ -29,6 +29,8 @@ job("superres-fixed", A, MOVE, CIF, 8, "--superres-mode=1", "--superres-denomina
 job("superres-random", A, ZOOM, CIF, 10, "--superres-mode=2")
 job("superres-oddsize", A, MOVE, "226x178", 8, "--superres-mode=1", "--superres-denominator=11", "--superres-kf-denominator=16")
 job("superres-odd357", A, MOVE, "357x219", 8, "--superres-mode=1", "--superres-denominator=15", "--superres-kf-denominator=9")
+job("superres-narrow14", A, MOVE, "14x40", 8, "--superres-mode=1", "--superres-denominator=13", "--superres-kf-denominator=13", "--end-usage=q", "--cq-level=30")
+job("superres-narrow26", A, MOVE, "26x64", 8, "--superres-mode=1", "--superres-denominator=16", "--superres-kf-denominator=16", "--end-usage=q", "--cq-level=30")
 job("resize-random", A, MOVE, CIF, 14, "--resize-mode=2")
 job("resize-fixed", A, ZOOM, CIF, 10, "--resize-mode=1", "--resize-denominator=12", "--resize-kf-denominator=8")
 job("resize-superres", A, MOVE, CIF, 12, "--resize-mode=2", "--superres-mode=2")

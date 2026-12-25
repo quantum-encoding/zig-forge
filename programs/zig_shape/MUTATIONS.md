@@ -9,7 +9,7 @@ python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <scratch-dir>
 
 The tool works on private copies, `WORKERS` at a time (two unless set), so the tree is never edited.
 
-Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain): 123 mutations, 123 red.
+Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain): 127 mutations, 127 red.
 
 The first run of the shaping list left six alive: reverse chaining, a context whose nested lookup
 grows the text, right-to-left cursive attachment, marks on different ligature components, a feature
@@ -22,8 +22,8 @@ U+3008" (BD16 looks brackets up by their closing half, so only the U+232A mappin
 "ZWNJ does not stop half forms": the ZWNJ already stands between the consonant and the halant that
 the `half` lookups need side by side.
 
-The 47 `audit-*` mutations were written by the audit of 25 Dec 2026, not by the author of the code.
-21 of them survived at first. The `random` pack, more `made` fonts and `limit_tests.zig` were added for
+The 51 `audit-*` mutations were written by the audit of 25 Dec 2026, not by the author of the code.
+22 of them survived at first. The `random` pack, more `made` fonts and `limit_tests.zig` were added for
 them; one showed a branch of cursive attachment that nothing can reach, which was removed.
 
 | mutation | file | result | tests red |
@@ -150,4 +150,8 @@ them; one showed a branch of cursive attachment that nothing can reach, which wa
 | `audit-spent-widths`: a run that failed early has default widths | `src/shape.zig` | red | 1: a failed run still has widths: varied while the budget lasts, then the default instance's |
 | `audit-spent-varied`: a run past its budget goes on reading variations | `src/shape.zig` | red | 1: a failed run still has widths: varied while the budget lasts, then the default instance's |
 | `audit-advance-charge`: variation data in advances is free | `src/shape.zig` | red | 1: variation data read for advances and value records is paid for |
+| `audit-ready-charge`: a subtable passed over is free | `src/apply.zig` | red | 1: subtables that cannot start at a glyph are paid for |
+| `audit-ready-offset`: every lookup has the first one's subtables | `src/plan.zig` | red | 5: Annotated OpenType Specification tests (HarfBuzz aots), every line; Unicode text-rendering-tests: GSUB, GPOS, kern, cmap, Balinese and Kannada; libharfbuzz on Noto Devanagari, Arabic, Hebrew and Thai: glyphs, clusters, positions, flags; and 2 more |
+| `audit-ready-union`: a lookup's digest misses its subtables | `src/plan.zig` | red | 11: Annotated OpenType Specification tests (HarfBuzz aots), every line; Unicode text-rendering-tests: GSUB, GPOS, kern, cmap, Balinese and Kannada; a failed run still has widths |
+| `audit-ready-digest`: subtables that may apply are passed over | `src/apply.zig` | red | 10: Annotated OpenType Specification tests (HarfBuzz aots), every line; Unicode text-rendering-tests: GSUB, GPOS, kern, cmap, Balinese and Kannada; a failed run still has widths: varied while the budget lasts, then the default instance's; and 7 more |
 | `audit-length`: the text may grow without end | `src/buffer.zig` | red | 1: text cannot grow without end |

@@ -299,9 +299,10 @@ pub const TileDecoder = struct {
                 self.clearBlockDecodedFlags(r, c, sb4);
                 self.readLr(r, c, sb4);
                 try self.decodePartition(r, c, sb_size);
+                // Checked here and not only at the end, so that a short tile costs little.
+                if (self.sd.overrun()) return error.InvalidBitstream;
             }
         }
-        if (self.sd.overrun()) return error.InvalidBitstream;
     }
 
     pub fn isInside(self: *const TileDecoder, r: i64, c: i64) bool {

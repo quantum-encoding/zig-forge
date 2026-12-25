@@ -1,6 +1,6 @@
 //! Container front end: finds out what a buffer is and hands out temporal units.
-//! Every demuxer works on a borrowed, whole-file slice and allocates nothing, so the work an
-//! input can cause is bounded by its length.
+//! Every demuxer works on a borrowed, whole-file slice and allocates nothing. An MP4 can
+//! name the same bytes in many samples, so its length does not bound the number of packets.
 
 const std = @import("std");
 const bits = @import("../av1/bits.zig");

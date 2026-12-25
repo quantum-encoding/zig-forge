@@ -37,6 +37,12 @@ pub fn build(b: *std.Build) void {
     run_suite.setCwd(b.path(".")); // the tests open testdata/
     test_step.dependOn(&run_suite.step);
 
+    const state = b.addTest(.{ .name = "state", .root_module = consumer(b, "src/state_tests.zig", safe_mod, target, Optimize.ReleaseSafe) });
+    const run_state = b.addRunArtifact(state);
+    run_state.setCwd(b.path("."));
+    test_step.dependOn(&run_state.step);
+    b.step("test-state", "Only what the decoder keeps between frames").dependOn(&run_state.step);
+
     const fuzz = b.addExecutable(.{ .name = "fuzz", .root_module = consumer(b, "src/fuzz.zig", safe_mod, target, Optimize.ReleaseSafe) });
     const fuzz_step = b.step("fuzz", "Install the fuzzer (always ReleaseSafe): zig-out/bin/fuzz SECONDS SEED DIR...");
     fuzz_step.dependOn(&b.addInstallArtifact(fuzz, .{}).step);

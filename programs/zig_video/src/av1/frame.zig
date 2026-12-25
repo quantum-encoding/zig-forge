@@ -62,6 +62,19 @@ pub const Plane = struct {
 
 pub const Planes = [3]Plane;
 
+/// Luma samples that `allocPlanes` takes memory for. Narrow pictures take far more than they show.
+pub fn paddedSamples(width: u32, height: u32) u64 {
+    return (std.mem.alignForward(u64, width, 128) + 32) * std.mem.alignForward(u64, height, 128);
+}
+
+test "padded samples are what is allocated" {
+    for ([_][2]u32{ .{ 1, 1 }, .{ 1, 4096 }, .{ 352, 288 }, .{ 129, 128 } }) |s| {
+        var planes = try allocPlanes(std.testing.allocator, s[0], s[1], 1, 1, 3);
+        defer freePlanes(std.testing.allocator, &planes);
+        try std.testing.expectEqual(planes[0].data.len, paddedSamples(s[0], s[1]));
+    }
+}
+
 pub fn allocPlanes(gpa: Allocator, width: u32, height: u32, ss_x: u1, ss_y: u1, num_planes: usize) Allocator.Error!Planes {
     var planes: Planes = @splat(.{});
     errdefer freePlanes(gpa, &planes);
@@ -90,6 +103,8 @@ pub fn freePlanes(gpa: Allocator, planes: *Planes) void {
 /// decoder, which is the only one to touch `refs`.
 pub const Picture = struct {
     refs: u32,
+    /// How often it is in the decoder's output queue.
+    waiting: u32 = 0,
     planes: Planes = @splat(.{}),
     meta: header.RefMeta = .{},
     /// Saved motion vectors, one per 8x8 luma block.

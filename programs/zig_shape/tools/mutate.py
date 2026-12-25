@@ -75,7 +75,7 @@ MUTATIONS = [
     ("flag-ignore", A, "LookupFlag ignores nothing", "if (g & props & LookupFlag.ignore != 0) return false;", "if (g & props & LookupFlag.ignore == 0xFFFF) return false;"),
     ("flag-attachment", A, "MarkAttachmentType ignored", "return props & 0xFF00 == g & 0xFF00;", "return props & 0xFF00 != 0;"),
     ("flag-filter-set", A, "mark filtering sets let everything through", "return c.gdef.markSetCovers(props >> 16, i.glyph);", "return c.gdef.markSetCovers(props >> 16, i.glyph) or true;"),
-    ("coverage-range", L, "coverage ranges lose their last glyph", "else if (gid > t.u16At(rec + 2)) lo", "else if (gid >= t.u16At(rec + 2)) lo"),
+    ("coverage-range", L, "coverage ranges lose their last glyph", "else if (gid > std.mem.readInt(u16, rec[2..4], .big)) lo", "else if (gid >= std.mem.readInt(u16, rec[2..4], .big)) lo"),
     ("class-default", L, "a glyph past format 1 classes has the last class", "gid - start >= t.u16At(4)) return 0;", "gid - start > t.u16At(4)) return 0;"),
     ("gsub1-modulo", A, "SingleSubst does not wrap at 65536", "1 => (gid +% t.u16At(4)) & 0xFFFF,", "1 => gid +% t.u16At(4),"),
     ("gsub4-order", A, "ligature components start one late", "const n: usize = t.u16At(2);\n        if (!b.ok or n == 0) return false;", "const n: usize = t.u16At(2) -| 1;\n        if (!b.ok or n == 0) return false;"),
@@ -160,6 +160,10 @@ MUTATIONS = [
     ("audit-spent-widths", SH, "a run that failed early has default widths", "if (b.ops < 0) sized.coords = &.{};", "if (!b.ok) sized.coords = &.{};"),
     ("audit-spent-varied", SH, "a run past its budget goes on reading variations", "if (b.ops < 0) sized.coords = &.{};", ""),
     ("audit-advance-charge", SH, "variation data in advances is free", "defer b.charge(work / variations.work_per_unit);", ""),
+    ("audit-ready-charge", A, "a subtable passed over is free", "            c.b.charge(1);\n            if (!c.b.ok) return false;\n            if (!r.digest", "            if (!r.digest"),
+    ("audit-ready-offset", P, "every lookup has the first one's subtables", "l.ready = @intCast(from);", "l.ready = 0;"),
+    ("audit-ready-union", P, "a lookup's digest misses its subtables", "                        for (&d.m, s.digest.m) |*m, v| m.* |= v;\n", "                        for (&d.m, s.digest.m) |*m, v| m.* &= v;\n"),
+    ("audit-ready-digest", A, "subtables that may apply are passed over", "if (!r.digest.mayHave(gid)) continue;", "if (r.digest.mayHave(gid)) continue;"),
     ("audit-length", U, "the text may grow without end", "if (n > b.max_len) {", "if (n > b.max_len *| 1000) {"),
 ]
 

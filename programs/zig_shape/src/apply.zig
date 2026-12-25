@@ -84,7 +84,8 @@ pub const Context = struct {
     pub const Settings = struct { mask: u32, auto_zwnj: bool, auto_zwj: bool, per_syllable: bool, random: bool };
 
     /// Run a lookup over the whole buffer.
-    pub fn applyLookup(c: *Context, l: Lookup, digest: layout.Digest, s: Settings) void {
+    /// `ready` holds the lookup's subtables, or nothing.
+    pub fn applyLookup(c: *Context, l: Lookup, digest: layout.Digest, ready: []const Lookup.Ready, s: Settings) void {
         const b = c.b;
         if (b.len == 0 or s.mask == 0) return;
         c.mask = s.mask;
@@ -102,22 +103,31 @@ pub const Context = struct {
             while (b.idx > 0 and b.ok) {
                 b.idx -= 1;
                 const i = b.info[b.idx];
-                if (digest.mayHave(i.glyph) and i.mask & c.mask != 0 and c.visible(i, c.props)) _ = c.at(l);
+                if (digest.mayHave(i.glyph) and i.mask & c.mask != 0 and c.visible(i, c.props)) _ = c.atReady(l, ready);
             }
+            return;
+        }
+        var first: usize = 0;
+        while (first < b.len) : (first += 1) {
+            const i = &b.info[first];
+            if (i.mask & c.mask != 0 and digest.mayHave(i.glyph) and c.visible(i.*, c.props)) break;
+        } else {
+            if (!l.gpos) b.have_positions = false;
+            b.idx = if (l.gpos) b.len else 0;
             return;
         }
         if (!l.gpos) b.clearOutput();
         b.idx = 0;
         while (b.ok) {
-            var j = b.idx;
+            var j = @max(b.idx, first);
             while (j < b.len) : (j += 1) {
-                const i = b.info[j];
-                if (digest.mayHave(i.glyph) and i.mask & c.mask != 0 and c.visible(i, c.props)) break;
+                const i = &b.info[j];
+                if (i.mask & c.mask != 0 and digest.mayHave(i.glyph) and c.visible(i.*, c.props)) break;
             }
             if (j > b.idx) b.nextGlyphs(j - b.idx);
             if (b.idx >= b.len or !b.ok) break;
             // The charge bounds a rule that matches for ever without moving on.
-            if (c.at(l)) b.charge(1) else b.nextGlyph();
+            if (c.atReady(l, ready)) b.charge(1) else b.nextGlyph();
         }
         if (!l.gpos) b.sync();
     }
@@ -127,6 +137,19 @@ pub const Context = struct {
         // A mark filtering set the font does not have filters nothing.
         if (props & LookupFlag.use_mark_filtering_set != 0 and props >> 16 >= c.gdef.markSetCount())
             c.props &= ~LookupFlag.use_mark_filtering_set;
+    }
+
+    /// `at`, passing over the subtables that cannot start here. They cost the same.
+    fn atReady(c: *Context, l: Lookup, ready: []const Lookup.Ready) bool {
+        if (ready.len == 0) return c.at(l);
+        const gid = c.b.cur().glyph;
+        for (ready) |*r| {
+            c.b.charge(1);
+            if (!c.b.ok) return false;
+            if (!r.digest.mayHave(gid)) continue;
+            if (if (l.gpos) c.position(r.subtable) else c.substitute(r.subtable)) return true;
+        }
+        return false;
     }
 
     /// Try the lookup's subtables at the cursor.

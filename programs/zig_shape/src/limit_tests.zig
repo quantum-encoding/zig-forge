@@ -157,6 +157,27 @@ test "glyphs looked at in a context are paid for" {
     }
 }
 
+test "subtables that cannot start at a glyph are paid for" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // One lookup: 500 single substitutions of glyph 0, then one of every glyph by itself.
+    const n = 500;
+    var l: Table = .{};
+    const first = 6 + 2 * (n + 1);
+    try l.u16s(a, &.{ 1, 0, n + 1 });
+    try l.repeat(a, first, n);
+    try l.u16s(a, &.{first + 12});
+    try l.u16s(a, &.{ 1, 6, 0, 1, 1, 0 });
+    try l.u16s(a, &.{ 1, 6, 0 });
+    try l.u16s(a, &cover_all);
+    const gsub = try layoutTable(a, "liga", &.{l.bytes.items});
+    const text: [100]u8 = @splat('a');
+    const r = try run(try font(a, 1000, &.{.{ .tag = "GSUB", .data = gsub.bytes.items }}), &text, null);
+    try testing.expectEqual(null, r.err);
+    try testing.expect(r.spent >= text.len * n);
+}
+
 test "variation data read for advances and value records is paid for" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
