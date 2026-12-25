@@ -451,7 +451,7 @@ zig build
 
 ## Requirements
 
-- **Zig Version**: 0.16.0+
+- **Zig Version**: the forge's patched 0.17.0 (`scripts/patch-zig-0.17.sh`)
 - **Dependency**: http_sentinel (included via monorepo)
 - **Platform**: Linux, macOS, Windows
 

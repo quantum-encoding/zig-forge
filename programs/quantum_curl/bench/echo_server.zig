@@ -8,13 +8,14 @@ const posix = std.posix;
 const linux = std.os.linux;
 
 // Pre-built HTTP response - minimal overhead
+const BODY = "{\"status\":\"ok\",\"id\":1}";
 const RESPONSE =
     "HTTP/1.1 200 OK\r\n" ++
     "Content-Type: application/json\r\n" ++
-    "Content-Length: 23\r\n" ++
+    std.fmt.comptimePrint("Content-Length: {d}\r\n", .{BODY.len}) ++
     "Connection: close\r\n" ++
     "\r\n" ++
-    "{\"status\":\"ok\",\"id\":1}";
+    BODY;
 
 var request_count: std.atomic.Value(u64) = std.atomic.Value(u64).init(0);
 var start_time_ns: i128 = 0;

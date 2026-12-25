@@ -2,6 +2,12 @@
 #
 # This workflow runs on every push and PR to detect performance regressions.
 # Results are stored as artifacts and compared against baseline.
+#
+# GitHub runs only the workflows in the repository's own .github/workflows, so this one does
+# nothing here; move it there to switch it on.
+#
+# The compiler is the forge's Zig: scripts/patch-zig-0.17.sh downloads the official 0.17.0,
+# checks its checksum and applies the forge's patches (http_sentinel refuses to build without).
 
 name: Performance Benchmarks
 
@@ -30,10 +36,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Zig
-        uses: goto-bus-stop/setup-zig@v2
-        with:
-          version: 0.14.0
+      - name: Install the forge's Zig
+        run: |
+          scripts/patch-zig-0.17.sh --prefix "$RUNNER_TEMP/zig"
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       - name: Cache Zig
         uses: actions/cache@v4
@@ -77,6 +83,9 @@ jobs:
 
           # Output summary
           cat bench/results/current.json | jq '.summary'
+
+          # Failed requests measure nothing, and must not become the baseline
+          jq -e 'all(.benchmarks[]; .failed_requests == 0)' bench/results/current.json
 
       - name: Check for Regression
         id: regression
