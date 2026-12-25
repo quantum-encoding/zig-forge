@@ -48,8 +48,8 @@ pub fn filterRows(f: *Frame, plane: usize, pass: usize, row_start: usize, row_en
     const sharp = h.lf.sharpness;
     const sharp_shift: u3 = if (sharp > 4) 2 else if (sharp > 0) 1 else 0;
     const bd_shift: u4 = f.bit_depth - 8;
-    const rows = @min(row_end, std.math.divCeil(usize, h.size.frame_height, 4) catch unreachable);
-    const cols = std.math.divCeil(usize, h.size.frame_width, 4) catch unreachable;
+    const rows: usize = @min(row_end, (h.size.frame_height + 3) / 4);
+    const cols: usize = (h.size.frame_width + 3) / 4;
 
     var r = row_start;
     while (r < rows) : (r += @as(usize, 1) << sy) {

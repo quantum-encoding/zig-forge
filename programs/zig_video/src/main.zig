@@ -94,6 +94,8 @@ pub fn main(init: std.process.Init) !void {
     };
     // What was decoded before an error is still written.
     try out.flush();
+    // A Debug build shows where the error came from.
+    if (@import("builtin").mode == std.builtin.OptimizeMode.Debug) return res;
     res catch |err| fail("{s}: {t}", .{ args.file, err });
 }
 
@@ -104,35 +106,50 @@ fn packets(data: []const u8, out: *std.Io.Writer) !void {
     while (try d.next()) |p| try out.print("{d} {d:.6} {d}\n", .{ p.pts, @as(f64, @floatFromInt(p.pts)) * tick, p.data.len });
 }
 
+const HeaderState = struct {
+    seq: ?zv.header.SequenceHeader = null,
+    refs: [8]zv.header.RefMeta = @splat(.{}),
+};
+
 fn headers(data: []const u8, out: *std.Io.Writer) !void {
     var d = try zv.container.Demuxer.init(data);
-    var seq: ?zv.header.SequenceHeader = null;
-    var refs: [8]zv.header.RefMeta = @splat(.{});
-    while (try d.next()) |p| {
-        var it: zv.obu.Iterator = .{ .data = p.data };
-        var seen = false;
-        while (try it.next()) |o| switch (o.type) {
-            .temporal_delimiter => seen = false,
-            .sequence_header => {
-                seq = try zv.header.SequenceHeader.parse(o.payload);
-                try dump(out, "sequence", seq.?);
-            },
-            .frame, .frame_header => {
-                if (seen) continue;
-                const s = &(seq orelse return error.InvalidBitstream);
-                var r = zv.bits.BitReader.init(o.payload);
-                const h = try zv.header.parseFrameHeader(&r, s, &refs, .{ .temporal_id = o.temporal_id, .spatial_id = o.spatial_id });
-                try dump(out, "frame", h);
-                for (&refs, 0..) |*ref, i| {
-                    if (h.refresh_frame_flags >> @intCast(i) & 1 == 1) ref.* = h.refMeta(s);
-                }
-                seen = o.type == .frame_header and !h.show_existing_frame;
-            },
-            // Good enough for a listing: a header after a tile group is a new frame's.
-            .tile_group => seen = false,
-            else => {},
-        };
-    }
+    var state: HeaderState = .{};
+    while (try d.next()) |p| switch (p.format) {
+        .low_overhead => {
+            var it: zv.obu.Iterator = .{ .data = p.data };
+            try unitHeaders(&state, &it, out);
+        },
+        .annex_b => {
+            var it: zv.obu.AnnexBIterator = .{ .data = p.data };
+            try unitHeaders(&state, &it, out);
+        },
+    };
+}
+
+fn unitHeaders(state: *HeaderState, it: anytype, out: *std.Io.Writer) !void {
+    var seen = false;
+    while (try it.next()) |o| switch (o.type) {
+        .temporal_delimiter => seen = false,
+        .sequence_header => {
+            state.seq = try zv.header.SequenceHeader.parse(o.payload);
+            try dump(out, "sequence", state.seq.?);
+        },
+        .frame, .frame_header => {
+            if (seen) continue;
+            if (state.seq == null) return error.InvalidBitstream;
+            const s = &state.seq.?;
+            var r = zv.bits.BitReader.init(o.payload);
+            const h = try zv.header.parseFrameHeader(&r, s, &state.refs, .{ .temporal_id = o.temporal_id, .spatial_id = o.spatial_id });
+            try dump(out, "frame", h);
+            for (&state.refs, 0..) |*ref, i| {
+                if (h.refresh_frame_flags >> @intCast(i) & 1 == 1) ref.* = h.refMeta(s);
+            }
+            seen = o.type == .frame_header and !h.show_existing_frame;
+        },
+        // Good enough for a listing: a header after a tile group is a new frame's.
+        .tile_group => seen = false,
+        else => {},
+    };
 }
 
 fn dump(out: *std.Io.Writer, name: []const u8, value: anytype) !void {

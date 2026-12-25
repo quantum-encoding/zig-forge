@@ -1986,6 +1986,8 @@ pub const TileDecoder = struct {
             var level: u32 = levels[at];
             if (level == 0) continue;
             const negative = if (i == 0) sd.flag(&k.dc_sign[ptype][dcSignCtx(above_dc, left_dc)]) else sd.boolean() == 1;
+            // From the value before it is cut to 20 bits, which can leave zero.
+            if (pos == 0) dc_category = if (negative) 1 else 2;
             if (level > 14) {
                 var length: u32 = 1;
                 while (sd.boolean() == 0) {
@@ -1996,7 +1998,6 @@ pub const TileDecoder = struct {
                 for (1..length) |_| x = x << 1 | sd.boolean();
                 level = (x + 14) & 0xfffff;
             }
-            if (pos == 0 and level > 0) dc_category = if (negative) 1 else 2;
             cul_level += level;
             var qv = if (pos == 0) dc_q else ac_q;
             if (qm) |m| qv = (qv * m[pos] + 16) >> 5;
