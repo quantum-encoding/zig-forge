@@ -427,4 +427,4 @@ test "Linux nftables gives the same verdict on every recorded packet" {
     try expectEqual(recorded, total);
 }
 
-const recorded: replay.Tally = .{ .cases = 82, .packets = 1599, .accepts = 886, .drops = 574, .held = 139, .stricter = 43 };
+const recorded: replay.Tally = .{ .cases = 122, .packets = 2574, .accepts = 1325, .drops = 1110, .held = 139, .stricter = 63 };

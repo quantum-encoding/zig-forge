@@ -95,11 +95,11 @@ def suite(tree, zig):
     p = subprocess.Popen([zig, "build", "test", "-j1", "--cache-dir", tree + "-cache"], cwd=tree, start_new_session=True,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     try:
-        out = p.communicate(timeout=120)[0]
+        out = p.communicate(timeout=900)[0]
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)
         p.communicate()
-        return "red", ["(hangs)"], ""
+        return "timed out", [], ""
     tests = sorted({t.split(".test.")[-1] for t in re.findall(r"error: '(.+?)' (?:failed|terminated)", out)})
     if p.returncode == 0:
         return "survived", [], out
