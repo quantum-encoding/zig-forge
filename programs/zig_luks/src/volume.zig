@@ -466,12 +466,12 @@ fn writeCopies(
     var salts: [2][64]u8 = undefined;
     try entropy.fill(std.mem.asBytes(&salts));
     for ([_]header.Copy{ first, first.other() }) |copy| {
-        binary.salt = salts[@intFromEnum(copy)];
+        binary.salt = salts[@backingInt(copy)];
         binary.serialize(copy, json_area, copy_bytes[0..header.bin_size]);
         try storage.write(if (copy == .primary) 0 else doc.hdr_size, copy_bytes);
         try storage.sync();
     }
-    binary.salt = salts[@intFromEnum(header.Copy.primary)];
+    binary.salt = salts[@backingInt(header.Copy.primary)];
     return binary;
 }
 

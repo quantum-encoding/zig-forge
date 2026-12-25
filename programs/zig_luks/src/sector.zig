@@ -84,6 +84,77 @@ pub const StorageDevice = struct {
     }
 };
 
+/// A `BlockDevice` seen as bytes, the way a kernel reads and updates the header of a volume on
+/// a real block layer. Pieces smaller than a sector are read, changed and written back.
+/// Not for concurrent use.
+pub const DeviceStorage = struct {
+    lower: BlockDevice,
+    sector: [4096]u8 = undefined,
+
+    pub fn storage(d: *DeviceStorage) Storage {
+        std.debug.assert(d.lower.sector_size <= d.sector.len);
+        return .{ .ptr = d, .vtable = &.{ .read = read, .write = write, .sync = sync, .size = size } };
+    }
+
+    fn checkRange(d: *const DeviceStorage, offset: u64, len: usize) Storage.Error!void {
+        const total = std.math.mul(u64, d.lower.sector_count, d.lower.sector_size) catch std.math.maxInt(u64);
+        if (offset > total or len > total - offset) return error.EndOfStorage;
+    }
+
+    /// The next piece at `offset`: whole sectors when aligned, else part of a single one.
+    fn piece(ss: u32, offset: u64, len: usize) struct { skip: usize, len: usize, whole: bool } {
+        const skip: usize = @intCast(offset % ss);
+        if (skip == 0 and len >= ss) return .{ .skip = 0, .len = len - len % ss, .whole = true };
+        return .{ .skip = skip, .len = @min(len, ss - skip), .whole = false };
+    }
+
+    fn read(p: *anyopaque, offset: u64, buf: []u8) Storage.Error!void {
+        const d: *DeviceStorage = @ptrCast(@alignCast(p));
+        try d.checkRange(offset, buf.len);
+        const ss = d.lower.sector_size;
+        var done: usize = 0;
+        while (done < buf.len) {
+            const at = offset + done;
+            const n = piece(ss, at, buf.len - done);
+            if (n.whole) {
+                d.lower.read(at / ss, buf[done..][0..n.len]) catch return error.InputOutput;
+            } else {
+                d.lower.read(at / ss, d.sector[0..ss]) catch return error.InputOutput;
+                @memcpy(buf[done..][0..n.len], d.sector[n.skip..][0..n.len]);
+            }
+            done += n.len;
+        }
+    }
+
+    fn write(p: *anyopaque, offset: u64, bytes: []const u8) Storage.Error!void {
+        const d: *DeviceStorage = @ptrCast(@alignCast(p));
+        try d.checkRange(offset, bytes.len);
+        const ss = d.lower.sector_size;
+        var done: usize = 0;
+        while (done < bytes.len) {
+            const at = offset + done;
+            const n = piece(ss, at, bytes.len - done);
+            if (n.whole) {
+                d.lower.write(at / ss, bytes[done..][0..n.len]) catch return error.InputOutput;
+            } else {
+                d.lower.read(at / ss, d.sector[0..ss]) catch return error.InputOutput;
+                @memcpy(d.sector[n.skip..][0..n.len], bytes[done..][0..n.len]);
+                d.lower.write(at / ss, d.sector[0..ss]) catch return error.InputOutput;
+            }
+            done += n.len;
+        }
+    }
+
+    fn sync(p: *anyopaque) Storage.Error!void {
+        const d: *DeviceStorage = @ptrCast(@alignCast(p));
+        d.lower.flush() catch return error.InputOutput;
+    }
+    fn size(p: *anyopaque) Storage.Error!u64 {
+        const d: *DeviceStorage = @ptrCast(@alignCast(p));
+        return std.math.mul(u64, d.lower.sector_count, d.lower.sector_size) catch error.InputOutput;
+    }
+};
+
 /// Where the encrypted data lies on the lower device, and how its sectors are numbered.
 pub const Layout = struct {
     /// Bytes.

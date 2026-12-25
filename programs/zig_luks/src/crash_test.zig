@@ -65,31 +65,39 @@ fn arriveInPart(image: []u8, op: RecordingDisk.Op, r: std.Random, bias: u8) void
     }
 }
 
-/// `opens`, remembering answers: many cuts leave the same bytes behind.
+/// Does `passphrase` open slot `id`? The header is read for real every time. The unlock itself
+/// is remembered by all it depends on: passphrase, slot description, digest, key material.
 const Oracle = struct {
     seen: std.AutoHashMapUnmanaged([32]u8, bool) = .empty,
 
-    fn opens(o: *Oracle, image: []u8, passphrase: []const u8) !bool {
-        var h: std.crypto.hash.Blake3 = .init(.{});
+    fn opens(o: *Oracle, image: []u8, passphrase: []const u8, id: u5) !bool {
+        var memory: luks.MemoryStorage = .{ .bytes = image };
+        var v = try luks.Volume.open(context, memory.storage());
+        defer v.deinit();
+        const slot = v.doc.keyslot(id) orelse return false;
+        const how = slot.unlock.?;
+        const digest = v.doc.digestOfKeyslot(id).?.check.?;
+        var h: std.crypto.hash.sha2.Sha256 = .init(.{}); // hardware-assisted even in Debug
         h.update(passphrase);
-        h.update(image[0..support.data_offset]);
-        var id: [32]u8 = undefined;
-        h.final(&id);
-        const gop = try o.seen.getOrPut(gpa, id);
-        if (!gop.found_existing) gop.value_ptr.* = try opensNow(image, passphrase);
+        h.update(&how.salt); // random per slot, so it stands for the whole description
+        h.update(@tagName(how.kdf));
+        h.update(digest.salt[0..digest.salt_len]);
+        h.update(digest.digest[0..digest.digest_len]);
+        h.update(image[@intCast(slot.area.offset)..][0..@intCast(slot.area.size)]);
+        var state: [32]u8 = undefined;
+        h.final(&state);
+        const gop = try o.seen.getOrPut(gpa, state);
+        if (!gop.found_existing) {
+            var key: luks.SecretKey = .{};
+            defer key.wipe();
+            gop.value_ptr.* = if (v.unlock(passphrase, id, &key)) |_| true else |err| switch (err) {
+                error.WrongPassphrase => false,
+                else => return err,
+            };
+        }
         return gop.value_ptr.*;
     }
 };
-
-fn opensNow(image: []u8, passphrase: []const u8) !bool {
-    var memory: luks.MemoryStorage = .{ .bytes = image };
-    var v = try luks.Volume.open(context, memory.storage());
-    defer v.deinit();
-    var key: luks.SecretKey = .{};
-    defer key.wipe();
-    _ = v.unlock(passphrase, null, &key) catch |err| return if (err == error.WrongPassphrase) false else err;
-    return true;
-}
 
 /// A two-slot volume ("correct horse" in 0, "other" in 1), optionally with one copy damaged.
 fn start(damaged: ?usize) ![]u8 {
@@ -138,10 +146,11 @@ fn cutEverywhere(u: Update, damaged: ?usize) !void {
 
     var oracle: Oracle = .{};
     defer oracle.seen.deinit(gpa);
-    var prng: std.Random.DefaultPrng = .init(@as(u64, @intFromEnum(u)) + 100);
+    var prng: std.Random.DefaultPrng = .init(@as(u64, @backingInt(u)) + 100);
     const r = prng.random();
     const after = try gpa.alloc(u8, image.len);
     defer gpa.free(after);
+    const new_slot: u5 = if (u == .add) 2 else 0;
     var saw_old = false;
     var saw_new = false;
     var synced: usize = 0; // ops before this one are on the platter
@@ -152,12 +161,12 @@ fn cutEverywhere(u: Update, damaged: ?usize) !void {
             @memcpy(after, image);
             for (log[synced .. cut + 1]) |op| arriveInPart(after, op, r, bias);
             // The slot no update touches always opens: the volume is never lost.
-            try testing.expect(try oracle.opens(after, "other"));
-            const old = try oracle.opens(after, support.passphrase);
+            try testing.expect(try oracle.opens(after, "other", 1));
+            const old = try oracle.opens(after, support.passphrase, 0);
             switch (u) {
                 .add, .repair => try testing.expect(old),
                 .change => {
-                    const new = try oracle.opens(after, "new");
+                    const new = try oracle.opens(after, "new", new_slot);
                     try testing.expect(old or new);
                     saw_new = saw_new or new;
                 },
@@ -174,8 +183,8 @@ fn cutEverywhere(u: Update, damaged: ?usize) !void {
     if (u == .change) try testing.expect(saw_new);
     // And uncut, it did what it was asked to.
     try testing.expectEqualSlices(u8, disk.image, image);
-    try testing.expectEqual(u == .add or u == .repair, try oracle.opens(image, support.passphrase));
-    try testing.expectEqual(u == .add or u == .change, try oracle.opens(image, "new"));
+    try testing.expectEqual(u == .add or u == .repair, try oracle.opens(image, support.passphrase, 0));
+    try testing.expectEqual(u == .add or u == .change, try oracle.opens(image, "new", new_slot));
 }
 
 test "a write or sync that fails is reported, at every step of adding a key" {

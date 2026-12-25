@@ -21,7 +21,7 @@ pub fn build(b: *std.Build) void {
 
     // The rest of the suite sees the module as a consumer does. One binary per file, so that the
     // build runs them side by side.
-    for ([_][]const u8{ "vectors", "open", "hostile", "update", "crash" }) |name| {
+    for ([_][]const u8{ "vectors", "open", "hostile", "update", "crash", "sector" }) |name| {
         const suite_mod = b.createModule(.{
             .root_source_file = b.path(b.fmt("src/{s}_test.zig", .{name})),
             .target = target,

@@ -19,6 +19,7 @@ pub const metadata = @import("metadata.zig");
 pub const sector = @import("sector.zig");
 pub const BlockDevice = sector.BlockDevice;
 pub const StorageDevice = sector.StorageDevice;
+pub const DeviceStorage = sector.DeviceStorage;
 pub const CryptDevice = sector.CryptDevice;
 pub const Layout = sector.Layout;
 pub const volume = @import("volume.zig");

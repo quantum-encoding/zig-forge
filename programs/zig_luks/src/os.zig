@@ -139,8 +139,8 @@ pub fn prompt(io: Io, text: []const u8, buf: []u8) PromptError![]u8 {
     raw.lflag.ECHO = false;
     raw.lflag.ICANON = false;
     raw.lflag.ISIG = false;
-    raw.cc[@intFromEnum(posix.V.MIN)] = 1;
-    raw.cc[@intFromEnum(posix.V.TIME)] = 0;
+    raw.cc[@backingInt(posix.V.MIN)] = 1;
+    raw.cc[@backingInt(posix.V.TIME)] = 0;
     posix.tcsetattr(tty.handle, .FLUSH, raw) catch return error.NotATerminal;
     defer posix.tcsetattr(tty.handle, .FLUSH, saved) catch {};
     Io.File.stderr().writeStreamingAll(io, text) catch return error.InputOutput;

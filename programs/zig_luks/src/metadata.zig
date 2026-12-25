@@ -538,7 +538,7 @@ fn parseKeyslot(id: u5, o: std.json.ObjectMap) error{InvalidMetadata}!Keyslot {
     if (o.get("priority") != null) {
         const p = try integer(o, "priority");
         if (p > 2) return error.InvalidMetadata;
-        k.priority = @enumFromInt(p);
+        k.priority = @fromBackingInt(@intCast(p));
     }
     if (!std.mem.eql(u8, k.type, "luks2")) return k;
 
