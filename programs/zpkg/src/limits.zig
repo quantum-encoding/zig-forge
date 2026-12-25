@@ -13,7 +13,7 @@ pub const max_keys = 256;
 pub const max_keyids_per_role = 64;
 pub const max_signatures = 64;
 pub const max_delegated_roles = 1024;
-/// Delegated roles visited in one search (spec 5.6.7.1).
+/// Delegated roles visited in one search.
 pub const max_delegations_visited = 32;
 pub const max_role_name = 256;
 pub const max_version: i64 = 1 << 53;

@@ -50,7 +50,9 @@ const Search = struct {
             const have = for (s.chosen.items) |c| {
                 if (std.mem.eql(u8, c.info.name, need.name)) break c;
             } else return s.choose(needs, i);
-            if (!need.constraint.allows(have.version)) {
+            // A pre-release is only ever chosen because something names it or it is installed; then
+            // it will do for whoever takes any version.
+            if (need.constraint.len != 0 and !need.constraint.allows(have.version)) {
                 s.report.* = .{ .name = need.name, .needed_by = need.by };
                 return false;
             }

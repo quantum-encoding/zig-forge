@@ -29,12 +29,23 @@ pub fn format(t: i64) [20]u8 {
     const yd = es.getEpochDay().calculateYearDay();
     const md = yd.calculateMonthDay();
     const ds = es.getDaySeconds();
-    var out: [20]u8 = undefined;
-    _ = std.fmt.bufPrint(&out, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z", .{
-        yd.year,                     md.month.numeric(),            @as(u32, md.day_index) + 1,
-        ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(),
-    }) catch unreachable;
+    var out: [20]u8 = "0000-00-00T00:00:00Z".*;
+    digits(out[0..4], yd.year);
+    digits(out[5..7], md.month.numeric());
+    digits(out[8..10], @as(u32, md.day_index) + 1);
+    digits(out[11..13], ds.getHoursIntoDay());
+    digits(out[14..16], ds.getMinutesIntoHour());
+    digits(out[17..19], ds.getSecondsIntoMinute());
     return out;
+}
+
+fn digits(out: []u8, value: u32) void {
+    var v = value;
+    var i = out.len;
+    while (i > 0) : (v /= 10) {
+        i -= 1;
+        out[i] = '0' + @as(u8, @intCast(v % 10));
+    }
 }
 
 fn num(s: []const u8) i64 {

@@ -1,0 +1,177 @@
+//! Every operation of the client, cut off at every change it makes to the disk.
+
+const std = @import("std");
+const zpkg = @import("root.zig");
+const crashfs = @import("crashfs.zig");
+const world = @import("world.zig");
+const testing = std.testing;
+const Allocator = std.mem.Allocator;
+const Client = zpkg.client.Client;
+const Repo = world.Repo;
+const clientOn = world.clientOn;
+const names = world.names;
+const read = world.read;
+const World = world.World;
+const lib1 = world.lib1;
+const lib2 = world.lib2;
+const hello1 = world.hello1;
+const hello2 = world.hello2;
+const boot = world.boot;
+const booted = world.booted;
+
+const Doing = enum { set_up, install, upgrade, remove, rollback, system_upgrade, boot, activate, confirm, collect };
+
+fn prepare(w: *World, what: Doing) !void {
+    switch (what) {
+        .set_up => {
+            w.arena = .init(testing.allocator);
+            const a = w.arena.allocator();
+            w.repo = try .init(a);
+            w.disk = try .init(a);
+            try w.disk.fs().mkdirNew("run");
+            try w.disk.fs().mkdirNew("etc");
+        },
+        .install => try w.start(&.{ lib1, hello1 }),
+        .upgrade, .remove, .rollback, .collect => {
+            try w.start(&.{ lib1, hello1 });
+            _ = try w.install(&.{"hello"});
+            try w.repo.publish(&.{ lib2, hello2 });
+            if (what == .rollback or what == .collect) _ = try w.upgrade();
+            if (what == .collect) _ = try w.c.rollback(1 + 1);
+        },
+        .system_upgrade, .boot, .activate, .confirm => {
+            try booted(w);
+            if (what != .system_upgrade) _ = try w.upgrade();
+            if (what == .activate or what == .confirm) _ = try boot(w.arena.allocator(), &w.c);
+            if (what == .confirm) _ = try w.c.activate();
+        },
+    }
+}
+
+fn perform(what: Doing, a: Allocator, c: *Client, repo: *Repo) !void {
+    switch (what) {
+        .set_up => try c.setUp(repo.root),
+        .install => {
+            var u = try c.refresh(repo.fetcher());
+            _ = try c.install(&u, &.{.{ .name = "hello" }});
+        },
+        .upgrade, .system_upgrade => {
+            var u = try c.refresh(repo.fetcher());
+            _ = try c.upgrade(&u);
+        },
+        .remove => _ = try c.remove(&.{"hello"}),
+        .rollback => _ = try c.rollback(null),
+        .boot => _ = try boot(a, c),
+        .activate => _ = try c.activate(),
+        .confirm => _ = try c.confirm(),
+        .collect => _ = try c.collect(),
+    }
+}
+
+/// What a person or a program can tell of the machine, or null when zpkg is not set up.
+fn seen(a: Allocator, c: *Client) !?[]const u8 {
+    const s = c.loadState() catch |e| return if (e == error.NotSetUp) null else e;
+    var out: std.ArrayList(u8) = .empty;
+    try out.print(a, "{s}; {t} {d}; ", .{ try names(a, c), s.status, s.tries });
+    const target = try c.loadDatabase(s.target);
+    for (target.packages) |p| try out.print(a, "{s} {s}, ", .{ p.info.name, p.info.version });
+    for ([_][]const u8{ "etc/hello.conf", "etc/old.conf", "etc/motd" }) |f| try out.print(a, "{s}={s}; ", .{ f, try read(c, f) });
+    return out.items;
+}
+
+/// The machine after `what` was cut at change `k`, power back on: what is seen must be what was
+/// there before or what is there after, whole; and the operation can be done again.
+fn cutAt(what: Doing, w: *World, k: usize, model: crashfs.Model, seed: u64, before: ?[]const u8, after: []const u8) !bool {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var disk = try w.disk.settle(a);
+    disk.budget = k;
+    var c = clientOn(a, &disk);
+    const done = if (perform(what, a, &c, &w.repo)) |_| true else |e| if (disk.cut) false else return e;
+    var prng: std.Random.DefaultPrng = .init(seed);
+    var disk2 = try disk.afterCut(a, model, prng.random());
+    var c2 = clientOn(a, &disk2);
+
+    const is_set_up = if (c2.loadState()) |_| true else |e| if (e == error.NotSetUp) false else return e;
+    if (is_set_up) {
+        _ = try c2.activate();
+        const bad = try c2.verify();
+        for (bad) |b| std.debug.print("{s}\n", .{b});
+        if (bad.len != 0) return error.Damaged;
+    }
+    const got = try seen(a, &c2);
+    const is_before = if (before) |b| got != null and std.mem.eql(u8, b, got.?) else got == null;
+    const is_after = got != null and std.mem.eql(u8, after, got.?);
+    if (!is_before and !is_after) {
+        std.debug.print("before: {s}\nafter:  {s}\ngot:    {s}\n", .{ before orelse "-", after, got orelse "-" });
+        return error.NeitherOldNorNew;
+    }
+    if (done and !is_after) return error.LostAfterDone;
+    // Booting counts tries, so doing it again is a different thing.
+    if (is_before and !is_after and what != .boot) {
+        try perform(what, a, &c2, &w.repo);
+        _ = try c2.activate();
+        if (!std.mem.eql(u8, after, (try seen(a, &c2)).?)) return error.CannotGoOn;
+    }
+    return done;
+}
+
+fn cutEverywhere(what: Doing) !void {
+    var w: World = .{ .arena = undefined };
+    try prepare(&w, what);
+    defer w.end();
+    const a = w.arena.allocator();
+    var d0 = try w.disk.settle(a);
+    var c0 = clientOn(a, &d0);
+    if (what != .set_up) _ = try c0.activate();
+    const before = try seen(a, &c0);
+    var d1 = try w.disk.settle(a);
+    var c1 = clientOn(a, &d1);
+    try perform(what, a, &c1, &w.repo);
+    _ = try c1.activate();
+    const after = (try seen(a, &c1)).?;
+
+    var k: usize = 0;
+    var done = false;
+    while (!done) : (k += 1) {
+        errdefer std.debug.print("{t} cut at change {d}\n", .{ what, k });
+        done = try cutAt(what, &w, k, .ordered, 0, before, after);
+        for (0..4) |s| {
+            errdefer std.debug.print("unordered, seed {d}\n", .{s});
+            _ = try cutAt(what, &w, k, .unordered, s, before, after);
+        }
+    }
+    try testing.expect(k > 1);
+}
+
+test "power cut at every change: init" {
+    try cutEverywhere(.set_up);
+}
+test "power cut at every change: install" {
+    try cutEverywhere(.install);
+}
+test "power cut at every change: upgrade" {
+    try cutEverywhere(.upgrade);
+}
+test "power cut at every change: remove" {
+    try cutEverywhere(.remove);
+}
+test "power cut at every change: rollback" {
+    try cutEverywhere(.rollback);
+}
+test "power cut at every change: system upgrade" {
+    try cutEverywhere(.system_upgrade);
+}
+test "power cut at every change: the loader's boot of a trial" {
+    try cutEverywhere(.boot);
+}
+test "power cut at every change: activation of a trial" {
+    try cutEverywhere(.activate);
+}
+test "power cut at every change: confirm" {
+    try cutEverywhere(.confirm);
+}
+test "power cut at every change: gc" {
+    try cutEverywhere(.collect);
+}

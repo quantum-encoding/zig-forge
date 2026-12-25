@@ -25,9 +25,29 @@ pub fn build(b: *std.Build) void {
     }
 
     const test_step = b.step("test", "Unit, anchor, power-cut and fuzz-seed tests; freestanding compile check");
-    const tests = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize });
-    tests.addAnonymousImport("testdata", .{ .root_source_file = b.path("tests/data.zig") });
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tests, .use_llvm = true })).step);
+    // One program for each, so that they are built and run side by side.
+    const test_filters = b.option([]const []const u8, "test-filter", "Run only the tests whose name has this in it") orelse &.{};
+    for ([_]struct { []const u8, std.builtin.OptimizeMode }{
+        .{ "anchor_tests", optimize },
+        .{ "client_tests", optimize },
+        // These replay whole installations thousands of times. ReleaseSafe keeps every check.
+        .{ "power_tests", Optimize.ReleaseSafe },
+        .{ "fuzz", Optimize.ReleaseSafe },
+    }) |suite| {
+        const name, const mode = suite;
+        const m = b.createModule(.{ .root_source_file = b.path(b.fmt("src/{s}.zig", .{name})), .target = target, .optimize = mode });
+        m.addAnonymousImport("testdata", .{ .root_source_file = b.path("tests/data.zig") });
+        const t = b.addTest(.{ .name = name, .root_module = m, .filters = test_filters, .use_llvm = true });
+        const run = b.addRunArtifact(t);
+        test_step.dependOn(&run.step);
+        b.step(b.fmt("test-{s}", .{name}), b.fmt("Only src/{s}.zig", .{name})).dependOn(&run.step);
+    }
+
+    const fuzz = b.createModule(.{ .root_source_file = b.path("src/fuzz.zig"), .target = target, .optimize = Optimize.ReleaseSafe });
+    fuzz.addAnonymousImport("testdata", .{ .root_source_file = b.path("tests/data.zig") });
+    const run_fuzz = b.addRunArtifact(b.addExecutable(.{ .name = "zpkg-fuzz", .root_module = fuzz, .use_llvm = true }));
+    run_fuzz.addPassthruArgs();
+    b.step("fuzz", "Fuzz the parsers: -- SECONDS [SEED]").dependOn(&run_fuzz.step);
 
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
         const t = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .freestanding, .abi = .none });

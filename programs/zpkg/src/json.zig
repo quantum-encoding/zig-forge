@@ -90,10 +90,7 @@ fn writeCanonical(a: std.mem.Allocator, out: *std.ArrayList(u8), v: Value, depth
     switch (v) {
         .null => try out.appendSlice(a, "null"),
         .bool => |b| try out.appendSlice(a, if (b) "true" else "false"),
-        .integer => |n| {
-            var buf: [24]u8 = undefined;
-            try out.appendSlice(a, std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable);
-        },
+        .integer => |n| try out.print(a, "{d}", .{n}),
         .float, .number_string => return error.InvalidJson,
         .string => |s| try writeCanonicalString(a, out, s),
         .array => |arr| {

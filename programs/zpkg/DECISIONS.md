@@ -62,18 +62,19 @@ as the manifest lists them.
 - **Reproducible.** Owner 0/0, no names, time 0, fixed field formatting, sorted: the same input
   gives the same bytes on any machine.
 - **No compression.** No decompression bombs and no decompressor among the code that sees unsigned
-  bytes. HTTP may still compress in transit.
+  bytes, HTTP's Content-Encoding included.
 - **A small reader.** Regular files, directories and symbolic links. Everything else is an error, not a
   warning: hard links, devices, FIFOs, GNU and pax extensions, sparse files, base-256
   numbers, a bad checksum, bytes after the end mark, set-user-ID, set-group-ID and sticky modes.
 - **Paths** MUST be relative, without empty, `.` or `..` parts, backslash, NUL or control bytes, and
   must not begin with `.zpkg` (other than the manifest). A symbolic link's target MUST be relative and,
-  resolved against its directory, stay inside the package. No member may lie under a path that is a
+  resolved against its directory, stay inside the package; `..` may only stand at its front, because
+  behind a name that is itself a link it would climb from wherever that link leads. No member may lie under a path that is a
   link or a file.
 - **Extraction** goes to a new, empty directory that only zpkg writes, opens files with
   create-exclusive and never follows a link. Each file is hashed while written.
 
-A `config` file in the manifest names a path below `/etc`. A `system` package (kernel, base) takes
+A regular file below `etc/` is configuration (section 7). A `system` package (kernel, base) takes
 effect at the next boot; others take effect at once.
 
 ## 6. The filesystem underneath, and why nothing is committed by rename
@@ -110,9 +111,9 @@ has been given. zpkg therefore never deletes the remains of an interrupted opera
 /zpkg/meta/ROLE.0, .1      trusted metadata
 /zpkg/store/N-NAME-VERSION/    a package's files; never changed after they are written
 /zpkg/gen/N/db.json        the database: every package in generation N
-/zpkg/gen/N/bin/...        links into the store
+/zpkg/gen/N/tree/bin/...   links into the store
 /zpkg/plan/N.json          what is to be done to /etc
-/run/zpkg/current          -> /zpkg/gen/N
+/run/zpkg/current          -> /zpkg/gen/N/tree
 ```
 
 Install, remove, upgrade and rollback all do the same: make a new generation beside the old one

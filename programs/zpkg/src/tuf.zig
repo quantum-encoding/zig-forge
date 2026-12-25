@@ -221,8 +221,8 @@ const Envelope = struct {
         ids: for (role.keyids) |id| {
             const sig = e.signatures.get(id) orelse continue;
             const key = known.get(id) orelse continue;
-            // One key under two ids is still one key.
-            for (good.items) |seen| if (std.mem.eql(u8, seen, key.public)) continue :ids;
+            // One key under two ids is still one key, and so it is in capital hex digits.
+            for (good.items) |seen| if (std.ascii.eqlIgnoreCase(seen, key.public)) continue :ids;
             if (key.verify(arena, e.canonical, sig)) try good.append(arena, key.public);
         }
         if (good.items.len < role.threshold) return error.Unsigned;
@@ -377,10 +377,7 @@ pub fn quote(arena: Allocator, name: []const u8) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     for (name) |c| switch (c) {
         'a'...'z', 'A'...'Z', '0'...'9', '-', '_', '.', '~' => try out.append(arena, c),
-        else => {
-            var buf: [3]u8 = undefined;
-            try out.appendSlice(arena, std.fmt.bufPrint(&buf, "%{X:0>2}", .{c}) catch unreachable);
-        },
+        else => try out.print(arena, "%{X:0>2}", .{c}),
     };
     return out.items;
 }

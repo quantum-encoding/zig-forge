@@ -1,0 +1,276 @@
+//! What the client does when nothing goes wrong, and what it refuses.
+
+const std = @import("std");
+const zpkg = @import("root.zig");
+const world = @import("world.zig");
+const testing = std.testing;
+const now = world.now;
+const day = world.day;
+const spec = world.spec;
+const system = world.system;
+const expectNames = world.expectNames;
+const read = world.read;
+const readLive = world.readLive;
+const World = world.World;
+const lib1 = world.lib1;
+const lib2 = world.lib2;
+const lib3 = world.lib3;
+const hello1 = world.hello1;
+const hello2 = world.hello2;
+const boot = world.boot;
+const booted = world.booted;
+
+test "install brings dependencies, upgrade moves both, remove takes what nobody needs" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{ lib1, hello1, lib3 });
+    defer w.end();
+    const a = w.arena.allocator();
+    try expectNames("", a, &w.c);
+    const r = try w.install(&.{"hello"});
+    try testing.expectEqual(2, r.changes.len);
+    try expectNames("hello 1.0.0, libgreet 1.0.0", a, &w.c);
+    try testing.expectEqualStrings("hello 1", try readLive(&w.c, "bin/hello"));
+    try testing.expectEqualStrings("conf 1", try read(&w.c, "etc/hello.conf"));
+    try testing.expectEqual(0, (try w.install(&.{"hello"})).generation);
+
+    try w.repo.publish(&.{ lib2, hello2 });
+    _ = try w.upgrade();
+    // 2.0.0 is newer, but hello does not take it.
+    try expectNames("hello 1.2.0, libgreet 1.1.0", a, &w.c);
+    try testing.expectEqualStrings("hello 2", try readLive(&w.c, "bin/hello"));
+    try testing.expectEqualStrings("conf 2", try read(&w.c, "etc/hello.conf"));
+    try testing.expectEqualStrings("(none)", try read(&w.c, "etc/old.conf"));
+
+    _ = try w.c.rollback(null);
+    try expectNames("hello 1.0.0, libgreet 1.0.0", a, &w.c);
+    try testing.expectEqualStrings("conf 1", try read(&w.c, "etc/hello.conf"));
+    _ = try w.c.rollback(null);
+    try expectNames("hello 1.2.0, libgreet 1.1.0", a, &w.c);
+
+    try testing.expectError(error.StillNeeded, w.c.remove(&.{"libgreet"}));
+    try testing.expectEqualStrings("hello", w.c.report.needed_by);
+    try testing.expectError(error.NotInstalled, w.c.remove(&.{"nothing"}));
+    _ = try w.c.remove(&.{"hello"});
+    try expectNames("", a, &w.c);
+    try testing.expectEqualStrings("(none)", try read(&w.c, "etc/hello.conf"));
+}
+
+test "configuration a person changed is kept, with the new version beside it" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{ lib1, hello1 });
+    defer w.end();
+    _ = try w.install(&.{"hello"});
+    const fs = w.disk.fs();
+    try fs.unlink("etc/hello.conf");
+    try fs.writeNew("etc/hello.conf", 0o600, "mine");
+    try fs.unlink("etc/old.conf");
+    try fs.writeNew("etc/old.conf", 0o600, "mine too");
+    try w.repo.publish(&.{ lib2, hello2 });
+    const r = try w.upgrade();
+    try testing.expectEqual(1, r.kept.len);
+    try testing.expectEqualStrings("etc/hello.conf", r.kept[0]);
+    try testing.expectEqualStrings("mine", try read(&w.c, "etc/hello.conf"));
+    try testing.expectEqualStrings("conf 2", try read(&w.c, "etc/hello.conf.zpkg-new"));
+    // The new version has no old.conf, but this one is the person's now.
+    try testing.expectEqualStrings("mine too", try read(&w.c, "etc/old.conf"));
+    _ = try w.c.remove(&.{"hello"});
+    try testing.expectEqualStrings("mine", try read(&w.c, "etc/hello.conf"));
+}
+
+test "resolver: backtracks from the newest, says who asked, prefers what is there" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{
+        spec("app", "1.0.0", &.{ .{ .name = "x", .version = "*" }, .{ .name = "y", .version = "*" } }, &.{}),
+        spec("x", "1.0.0", &.{.{ .name = "z", .version = "=1.0.0" }}, &.{}),
+        spec("x", "2.0.0", &.{.{ .name = "z", .version = "=2.0.0" }}, &.{}),
+        spec("y", "1.0.0", &.{.{ .name = "z", .version = "<2.0.0" }}, &.{}),
+        spec("z", "1.0.0", &.{}, &.{}),
+        spec("z", "2.0.0", &.{}, &.{}),
+        spec("z", "3.0.0-beta", &.{}, &.{}),
+        spec("bad", "1.0.0", &.{.{ .name = "z", .version = ">=9.0.0" }}, &.{}),
+        spec("loop-a", "1.0.0", &.{.{ .name = "loop-b", .version = "*" }}, &.{}),
+        spec("loop-b", "1.0.0", &.{.{ .name = "loop-a", .version = "*" }}, &.{}),
+    });
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.install(&.{"app"});
+    try expectNames("app 1.0.0, x 1.0.0, y 1.0.0, z 1.0.0", a, &w.c);
+    try testing.expectError(error.Unsatisfiable, w.install(&.{"bad"}));
+    try testing.expectEqualStrings("z", w.c.report.name);
+    try testing.expectEqualStrings("bad", w.c.report.needed_by);
+    try testing.expectError(error.Unsatisfiable, w.install(&.{"no-such"}));
+    try expectNames("app 1.0.0, x 1.0.0, y 1.0.0, z 1.0.0", a, &w.c);
+    _ = try w.install(&.{"loop-a"});
+    _ = try w.c.remove(&.{ "app", "loop-a" });
+    try expectNames("", a, &w.c);
+    // A pre-release only when asked for.
+    _ = try w.install(&.{"z"});
+    try expectNames("z 2.0.0", a, &w.c);
+    _ = try w.install(&.{"z=3.0.0-beta"});
+    try expectNames("z 3.0.0-beta", a, &w.c);
+}
+
+test "two packages with one file are refused; a shared directory is not" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{
+        spec("one", "1.0.0", &.{}, &.{.{ .path = "bin/tool", .content = "1" }}),
+        spec("two", "1.0.0", &.{}, &.{.{ .path = "bin/tool", .content = "2" }}),
+        spec("three", "1.0.0", &.{}, &.{.{ .path = "bin/other", .content = "3" }}),
+        spec("four", "1.0.0", &.{}, &.{.{ .path = "bin", .content = "a file" }}),
+    });
+    defer w.end();
+    _ = try w.install(&.{ "one", "three" });
+    try testing.expectError(error.FileConflict, w.install(&.{"two"}));
+    try testing.expectEqualStrings("bin/tool", w.c.conflict);
+    try testing.expectError(error.FileConflict, w.install(&.{"four"}));
+    try expectNames("one 1.0.0, three 1.0.0", w.arena.allocator(), &w.c);
+}
+
+test "a mirror that lies: altered package, other package, old metadata, expired metadata, clock set back" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{ lib1, hello1 });
+    defer w.end();
+    const a = w.arena.allocator();
+    const old_timestamp = w.repo.files.get("timestamp.json").?;
+    const sha = std.fmt.bytesToHex(w.repo.list.items[0].sha256, .lower);
+    const name = try std.fmt.allocPrint(a, "libgreet/{s}.libgreet-1.0.0-x86_64.zpk", .{sha});
+    const real = w.repo.files.get(name).?;
+    const altered = try a.dupe(u8, real);
+    altered[altered.len - 1500] ^= 1;
+    try w.repo.files.put(a, name, altered);
+    try testing.expectError(error.HashMismatch, w.install(&.{"libgreet"}));
+    try w.repo.files.put(a, name, real[0 .. real.len - 1]);
+    if (w.install(&.{"libgreet"})) |_| return error.Accepted else |_| {}
+    const longer = try std.mem.concat(a, u8, &.{ real, "x" });
+    try w.repo.files.put(a, name, longer);
+    try testing.expectError(error.TooLarge, w.install(&.{"libgreet"}));
+    try w.repo.files.put(a, name, real);
+    try expectNames("", a, &w.c);
+
+    try w.repo.publish(&.{lib2});
+    _ = try w.install(&.{"libgreet"});
+    try expectNames("libgreet 1.1.0", a, &w.c);
+    try w.repo.files.put(a, "timestamp.json", old_timestamp);
+    try testing.expectError(error.Rollback, w.upgrade());
+    try w.repo.publish(&.{});
+    w.c.now = now + 11 * day;
+    try testing.expectError(error.Expired, w.upgrade());
+    w.c.now = now - 1;
+    try testing.expectError(error.ClockWentBack, w.upgrade());
+}
+
+test "signed metadata and archive must describe the same package" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{lib1});
+    defer w.end();
+    // The signer was handed other metadata than the package has.
+    w.repo.list.items[0].info.depends = &.{.{ .name = "libgreet2", .version = "*" }};
+    try w.repo.publish(&.{spec("libgreet2", "1.0.0", &.{}, &.{})});
+    try testing.expectError(error.SignedInfoMismatch, w.install(&.{"libgreet"}));
+    try expectNames("", w.arena.allocator(), &w.c);
+}
+
+test "verify finds what was altered, removed and added" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{ lib1, hello1 });
+    defer w.end();
+    _ = try w.install(&.{"hello"});
+    const db = try w.c.list();
+    const a = w.arena.allocator();
+    const fs = w.disk.fs();
+    const dir = try std.fmt.allocPrint(a, "zpkg/store/{s}", .{db.find("hello").?.store});
+    const h = try fs.openWrite(try std.fmt.allocPrint(a, "{s}/bin/hello", .{dir}));
+    try fs.write(h, 0, "HELLO");
+    try testing.expectEqual(1, (try w.c.verify()).len);
+    try fs.unlink(try std.fmt.allocPrint(a, "{s}/etc/old.conf", .{dir}));
+    try fs.writeNew(try std.fmt.allocPrint(a, "{s}/bin/extra", .{dir}), 0o755, "");
+    try testing.expectEqual(3, (try w.c.verify()).len);
+    try fs.unlink(try std.fmt.allocPrint(a, "zpkg/gen/{d}/tree/lib/greet", .{db.number}));
+    try testing.expectEqual(4, (try w.c.verify()).len);
+}
+
+test "gc keeps the present and the previous generation, and nothing else" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{ lib1, hello1 });
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.install(&.{"hello"});
+    try w.repo.publish(&.{ lib2, hello2 });
+    _ = try w.upgrade();
+    _ = try w.c.remove(&.{"hello"});
+    try testing.expect(try w.c.collect() > 0);
+    try testing.expectEqual(2, (try w.c.fs.list(a, "zpkg/gen")).len);
+    try testing.expectEqual(2, (try w.c.fs.list(a, "zpkg/store")).len);
+    try expectNames("", a, &w.c);
+    _ = try w.c.rollback(null);
+    try expectNames("hello 1.2.0, libgreet 1.1.0", a, &w.c);
+    // The rollback's own plan.
+    try testing.expectEqual(1, try w.c.collect());
+    try testing.expectEqual(0, try w.c.collect());
+}
+
+// ---- system updates ----
+
+test "a system update waits for its boot, and stays once confirmed" {
+    var w: World = .{ .arena = undefined };
+    try booted(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    const r = try w.upgrade();
+    try testing.expect(r.restart);
+    try expectNames("base 1.0.0", a, &w.c);
+    try testing.expectEqualStrings("motd 1", try read(&w.c, "etc/motd"));
+    try testing.expectError(error.NotBootedYet, w.c.confirm());
+    try testing.expectError(error.UpdatePending, w.upgrade());
+
+    try testing.expectEqualStrings("kernel 2", try boot(a, &w.c));
+    _ = try w.c.activate();
+    try expectNames("base 2.0.0", a, &w.c);
+    try testing.expectEqualStrings("init 2", try readLive(&w.c, "bin/init"));
+    try testing.expectEqualStrings("motd 2", try read(&w.c, "etc/motd"));
+    _ = try w.c.confirm();
+    try testing.expectError(error.NoUpdatePending, w.c.confirm());
+    for (0..5) |_| try testing.expectEqualStrings("kernel 2", try boot(a, &w.c));
+}
+
+test "a system update that is never confirmed is given up after three boots" {
+    var w: World = .{ .arena = undefined };
+    try booted(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.upgrade();
+    for (0..3) |_| {
+        try testing.expectEqualStrings("kernel 2", try boot(a, &w.c));
+        _ = try w.c.activate();
+    }
+    try testing.expectEqualStrings("kernel 1", try boot(a, &w.c));
+    _ = try w.c.activate();
+    try expectNames("base 1.0.0", a, &w.c);
+    try testing.expectEqualStrings("motd 1", try read(&w.c, "etc/motd"));
+    try testing.expect((try w.c.loadState()).failed != 0);
+}
+
+test "a damaged new kernel is given up at once; rollback drops a waiting or running trial" {
+    var w: World = .{ .arena = undefined };
+    try booted(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.upgrade();
+    const h = try w.c.fs.openWrite((try w.c.loadState()).target.kernel.path);
+    try w.c.fs.write(h, 0, "KERNEL");
+    try testing.expectEqualStrings("kernel 1", try boot(a, &w.c));
+    _ = try w.c.activate();
+    try expectNames("base 1.0.0", a, &w.c);
+
+    _ = try w.upgrade();
+    try testing.expect(!(try w.c.rollback(null)).restart);
+    try testing.expectEqualStrings("kernel 1", try boot(a, &w.c));
+    _ = try w.c.activate();
+    _ = try w.upgrade();
+    try testing.expectEqualStrings("kernel 2", try boot(a, &w.c));
+    _ = try w.c.activate();
+    try testing.expect((try w.c.rollback(null)).restart);
+    try testing.expectEqualStrings("kernel 1", try boot(a, &w.c));
+    _ = try w.c.activate();
+    try expectNames("base 1.0.0", a, &w.c);
+}

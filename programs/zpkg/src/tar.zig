@@ -37,8 +37,8 @@ const f_size: Field = .{ .at = 124, .len = 12 };
 const f_mtime: Field = .{ .at = 136, .len = 12 };
 const f_sum: Field = .{ .at = 148, .len = 8 };
 const f_link: Field = .{ .at = 157, .len = 100 };
-const f_major: Field = .{ .at = 329, .len = 8 };
-const f_minor: Field = .{ .at = 337, .len = 8 };
+/// Major and minor number.
+const f_devices: Field = .{ .at = 329, .len = 16 };
 const f_prefix: Field = .{ .at = 345, .len = 155 };
 
 fn slice(h: *const [block]u8, f: Field) []const u8 {
@@ -125,11 +125,7 @@ pub fn encodeHeader(h: Header) error{UnsafePath}![block]u8 {
     };
     @memcpy(out[f_link.at..][0..h.target.len], h.target);
     @memcpy(out[257..265], "ustar\x0000");
-    octal(&out, f_major, 0);
-    octal(&out, f_minor, 0);
-    var sum_text: [8]u8 = undefined;
-    _ = std.fmt.bufPrint(&sum_text, "{o:0>6}\x00 ", .{checksum(&out)}) catch unreachable;
-    @memcpy(out[f_sum.at..][0..8], &sum_text);
+    writeChecksum(&out);
     return out;
 }
 
@@ -142,6 +138,13 @@ fn octal(out: *[block]u8, f: Field, value: u64) void {
         v >>= 3;
     }
     std.debug.assert(v == 0);
+}
+
+/// Six digits, NUL, blank.
+pub fn writeChecksum(h: *[block]u8) void {
+    octal(h, .{ .at = f_sum.at, .len = 7 }, checksum(h));
+    h[f_sum.at + 6] = 0;
+    h[f_sum.at + 7] = ' ';
 }
 
 fn checksum(h: *const [block]u8) u32 {
@@ -225,7 +228,8 @@ pub const Reader = struct {
         const size = try number(slice(h, f_size));
         if (kind != .file and size != 0) return error.BadHeader;
         if (size > limits.max_package) return error.Unsupported;
-        if (try number(slice(h, f_major)) != 0 or try number(slice(h, f_minor)) != 0) return error.BadHeader;
+        // GNU tar and CPython leave these blank for everything but devices.
+        if (!std.mem.allEqual(u8, slice(h, f_devices), 0)) return error.BadHeader;
         r.left = size;
         r.padding = @intCast((block - size % block) % block);
         return .{ .path = path, .kind = kind, .mode = @intCast(mode), .size = size, .target = target };

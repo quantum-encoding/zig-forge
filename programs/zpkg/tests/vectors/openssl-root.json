@@ -1,0 +1,51 @@
+{
+  "signatures": [
+    {
+      "keyid": "067dffa082c4a1b3168c08b2db354b6c8e04e9bc9b1f2cd67a89f4d9abc8c99f",
+      "sig": "ed620b4c32f2b238b5c3505eef01c71a57eeb2b61d1a6f893d0ceaeb0dfb7b0f252eae217ed4f393a237a96519d8ec53bf8ca04026c9918086f50493f5b51205"
+    }
+  ],
+  "signed": {
+    "_type": "root",
+    "spec_version": "1.0.37",
+    "version": 1,
+    "expires": "2040-01-01T00:00:00Z",
+    "consistent_snapshot": true,
+    "keys": {
+      "067dffa082c4a1b3168c08b2db354b6c8e04e9bc9b1f2cd67a89f4d9abc8c99f": {
+        "keytype": "ed25519",
+        "scheme": "ed25519",
+        "keyval": {
+          "public": "ade5356c47d4da267d6fbdc30b89df3737e8725a0ecaa1b5b8e3ec8d188815ac"
+        }
+      }
+    },
+    "roles": {
+      "root": {
+        "keyids": [
+          "067dffa082c4a1b3168c08b2db354b6c8e04e9bc9b1f2cd67a89f4d9abc8c99f"
+        ],
+        "threshold": 1
+      },
+      "timestamp": {
+        "keyids": [
+          "067dffa082c4a1b3168c08b2db354b6c8e04e9bc9b1f2cd67a89f4d9abc8c99f"
+        ],
+        "threshold": 1
+      },
+      "snapshot": {
+        "keyids": [
+          "067dffa082c4a1b3168c08b2db354b6c8e04e9bc9b1f2cd67a89f4d9abc8c99f"
+        ],
+        "threshold": 1
+      },
+      "targets": {
+        "keyids": [
+          "067dffa082c4a1b3168c08b2db354b6c8e04e9bc9b1f2cd67a89f4d9abc8c99f"
+        ],
+        "threshold": 1
+      }
+    },
+    "x-note": "quotes \" and \\ and grüße"
+  }
+}

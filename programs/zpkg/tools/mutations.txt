@@ -1,0 +1,320 @@
+One rule broken at a time, for tools/mutate.py: "=== id file what", the snippet, "--->", its replacement.
+=== threshold tuf.zig one good signature is enough, whatever the threshold
+        if (good.items.len < role.threshold) return error.Unsigned;
+--->
+        if (good.items.len < 1) return error.Unsigned;
+=== one-key-two-ids tuf.zig a key listed under two ids counts twice
+            for (good.items) |seen| if (std.ascii.eqlIgnoreCase(seen, key.public)) continue :ids;
+--->
+            for (good.items) |seen| if (seen.len == 0) continue :ids;
+=== capital-hex tuf.zig a key written in capitals counts as another
+std.ascii.eqlIgnoreCase(seen, key.public)
+--->
+std.mem.eql(u8, seen, key.public)
+=== two-signatures-one-id tuf.zig two signatures with one key id are accepted
+            if (entry.found_existing) return error.InvalidJson;
+            entry.value_ptr.*
+--->
+            entry.value_ptr.*
+=== wrong-type tuf.zig metadata of another role is accepted
+        if (!std.mem.eql(u8, try json.getString(body, "_type"), type_name)) return error.WrongType;
+--->
+        _ = type_name;
+=== root-old-keys tuf.zig a new root need not be signed by the old one
+    try e.verify(arena, trusted.keys, trusted.root);
+--->
+
+=== root-own-keys tuf.zig a new root need not be signed by itself
+    const root = try parseRoot(arena, e, policy);
+    try e.verify(arena, root.keys, root.root);
+    if
+--->
+    const root = try parseRoot(arena, e, policy);
+    if
+=== root-version tuf.zig a new root may have any version
+    if (root.version != trusted.version + 1) return error.Rollback;
+--->
+
+=== root-expiry tuf.zig an expired root is trusted
+        if (u.root.expires <= u.now) return error.Expired;
+--->
+
+=== fast-forward tuf.zig old timestamp and snapshot stay after their keys were replaced
+            try u.store.delete(u.store.ctx, "timestamp");
+            try u.store.delete(u.store.ctx, "snapshot");
+--->
+            {}
+=== timestamp-rollback tuf.zig an older timestamp is accepted
+            if (new.version < old.version) return error.Rollback;
+--->
+
+=== timestamp-expiry tuf.zig an expired timestamp is accepted
+        if (new.expires <= u.now) return error.Expired;
+        try u.store.save(u.store.ctx, "timestamp", bytes);
+--->
+        try u.store.save(u.store.ctx, "timestamp", bytes);
+=== snapshot-pinned-rollback tuf.zig a timestamp may name an older snapshot
+            if (new.snapshot.version < old.snapshot.version) return error.Rollback;
+--->
+
+=== snapshot-check tuf.zig the snapshot need not have the digest the timestamp gives
+        const bytes = try u.fetcher.metadata(u.fetcher.ctx, u.arena, name, want.limit(limits.max_snapshot));
+        try want.check(bytes);
+--->
+        const bytes = try u.fetcher.metadata(u.fetcher.ctx, u.arena, name, want.limit(limits.max_snapshot));
+=== snapshot-version tuf.zig the snapshot may have another version than the timestamp says
+        if (new.version != want.version) return error.VersionMismatch;
+--->
+
+=== targets-rollback tuf.zig a snapshot may list an older targets file
+            if (now_listed.version < m.version) return error.Rollback;
+--->
+            if (now_listed.version < 0) return error.Rollback;
+=== targets-dropped tuf.zig a snapshot may drop a targets file it had
+orelse return error.Rollback;
+            if (now
+--->
+orelse continue;
+            if (now
+=== snapshot-expiry tuf.zig an expired snapshot is accepted
+        if (new.expires <= u.now) return error.Expired;
+        try u.store.save(u.store.ctx, "snapshot", bytes);
+--->
+        try u.store.save(u.store.ctx, "snapshot", bytes);
+=== targets-check tuf.zig targets need not have the digest the snapshot gives
+want.limit(limits.max_targets));
+        try want.check(bytes);
+--->
+want.limit(limits.max_targets));
+=== targets-version tuf.zig targets may have another version than the snapshot says
+        if (t.version != want.version) return error.VersionMismatch;
+--->
+
+=== targets-expiry tuf.zig expired targets are accepted
+        if (t.expires <= u.now) return error.Expired;
+        try u.store.save
+--->
+        try u.store.save
+=== delegation-paths tuf.zig a delegated role may speak for any path
+            if (!d.covers(path)) continue;
+--->
+
+=== terminating tuf.zig a terminating delegation does not end the search
+            if (d.terminating) return .stop;
+--->
+
+=== glob-slash tuf.zig a star matches slashes
+star != null and path[mark] != '/'
+--->
+star != null
+=== glob-question tuf.zig a question mark matches a slash
+(pattern[p] == '?' and path[s] != '/')
+--->
+pattern[p] == '?'
+=== target-digest tuf.zig a download need not have the signed digest
+        try check.hasher.finish(target.hashes);
+--->
+
+=== target-length tuf.zig a download may be longer than signed
+        if (check.count > target.length) return error.TooLarge;
+--->
+
+=== keyid keys.zig a key id need not be the digest of its key
+if (!std.mem.eql(u8, &computed, id)) return error.InvalidJson;
+--->
+if (computed.len == 0) return error.InvalidJson;
+=== signature keys.zig any well-formed Ed25519 signature is good
+    Ed25519.Signature.fromBytes(sig[0..64].*).verify(msg, pk) catch return false;
+    return true;
+--->
+    Ed25519.Signature.fromBytes(sig[0..64].*).verify(msg, pk) catch {};
+    return true;
+=== canonical-order json.zig canonical JSON keeps the keys in the order found
+return std.mem.order(u8, a, b) == .lt;
+--->
+return std.mem.order(u8, a, b) == .lt and a.len > 1000;
+=== json-depth json.zig no bound on nesting
+                if (depth > limits.max_json_depth) return error.InvalidJson;
+--->
+                if (depth > 1 << 40) return error.InvalidJson;
+=== leap-day time.zig every fourth year is a leap year
+@mod(y, 4) == 0 and (@mod(y, 100) != 0 or @mod(y, 400) == 0)
+--->
+@mod(y, 4) == 0
+=== path-dotdot tar.zig a path may have .. in it
+std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")
+--->
+std.mem.eql(u8, part, ".")
+=== path-empty-part tar.zig a path may be absolute or have empty parts
+if (part.len == 0 or part.len > 200)
+--->
+if (part.len > 200)
+=== path-control tar.zig a path may have control bytes and backslashes
+    for (path) |c| if (c < 0x20 or c == 0x7f or c == '\\') return false;
+--->
+
+=== link-absolute tar.zig a link may be absolute
+target.len > limits.max_link or target[0] == '/'
+--->
+target.len > limits.max_link
+=== link-outside tar.zig a link may climb above the root
+if (depth == 0 or named) return false;
+            depth -= 1;
+--->
+if (named) return false;
+            depth -|= 1;
+=== link-behind-name tar.zig a link may climb behind a name
+if (depth == 0 or named) return false;
+--->
+if (depth == 0) return false;
+=== tar-checksum tar.zig the header's checksum is not looked at
+        if (try number(slice(h, f_sum)) != checksum(h)) return error.BadHeader;
+--->
+
+=== tar-magic tar.zig any magic will do
+        if (!std.mem.eql(u8, h[257..265], "ustar\x0000")) return error.Unsupported;
+--->
+
+=== tar-devices tar.zig device numbers are ignored
+        if (!std.mem.allEqual(u8, slice(h, f_devices), 0)) return error.BadHeader;
+--->
+
+=== tar-type tar.zig unknown kinds of member are files
+            else => return error.Unsupported,
+        };
+        const name
+--->
+            else => .file,
+        };
+        const name
+=== tar-setuid tar.zig set-user-ID passes
+        if (mode > 0o777) return error.Unsupported;
+--->
+        if (mode > 0o7777) return error.Unsupported;
+=== tar-padding tar.zig padding may hold anything
+        if (!std.mem.allEqual(u8, buf[0..r.padding], 0)) return error.BadHeader;
+--->
+
+=== tar-behind-nul tar.zig bytes behind a name's end are ignored
+    for (field[end..]) |c| if (c != 0) return error.BadHeader;
+--->
+
+=== tar-trailing tar.zig bytes after the end mark are ignored
+            return error.TrailingData;
+--->
+            return null;
+=== tar-split tar.zig long paths are cut one part early
+    const rest = name.len - i - 1;
+--->
+    i = std.mem.lastIndexOfScalar(u8, name[0..i], '/') orelse i;
+    const rest = name.len - i - 1;
+=== content-digest package.zig a file's digest is not compared when unpacking
+                if (!std.mem.eql(u8, &sha.finalResult(), &f.sha256.?)) return error.ManifestMismatch;
+                if (out) |o| try fs.sync(o);
+--->
+                if (out) |o| try fs.sync(o);
+=== extra-member package.zig members behind the manifest's last are ignored
+    if (try r.next() != null) return error.ManifestMismatch;
+--->
+
+=== member-match package.zig a member may have another path or target than the manifest's
+        if (!std.mem.eql(u8, h.path, f.path) or !std.mem.eql(u8, h.target, f.target)) return error.ManifestMismatch;
+--->
+
+=== member-mode package.zig a member may have another mode
+h.mode != f.mode or 
+--->
+
+=== below-link manifest.zig a file may lie below a link or a file
+                if (kinds.get(f.path[0..s]) != .dir) return error.InvalidManifest;
+--->
+                if (s == 0) return error.InvalidManifest;
+=== manifest-order manifest.zig files may be listed twice and in any order
+            if (i != 0 and std.mem.order(u8, m.files[i - 1].path, f.path) != .lt) return error.InvalidManifest;
+--->
+            if (i > m.files.len) return error.InvalidManifest;
+=== prerelease version.zig a pre-release is taken unasked
+        return named;
+--->
+        return named or true;
+=== signed-info client.zig the archive's manifest may differ from the signed description
+        if (!unpacked.manifest.info.eql(info)) return error.SignedInfoMismatch;
+--->
+
+=== clock client.zig the clock may go back
+            if (c.now < last) return error.ClockWentBack;
+--->
+            if (c.now < last - (1 << 40)) return error.ClockWentBack;
+=== conflict client.zig two packages may have one file
+                    return c.conflicts(f.path);
+                }
+                entry.value
+--->
+                    continue;
+                }
+                entry.value
+=== config-edited client.zig an edited configuration file is overwritten
+.do = if (untouched) .write else .beside,
+--->
+.do = if (untouched or true) .write else .beside,
+=== commit-before-plan client.zig the plan for /etc is not in the committed state
+            try c.saveState(next); // the commit
+--->
+            var bare = next;
+            bare.plan = 0;
+            try c.saveState(bare); // the commit
+=== generation-sync client.zig a generation's directory of links is not flushed
+        try c.fs.syncDir(tree);
+--->
+
+=== generation-entry-sync client.zig a generation's entry is not flushed
+        try c.fs.syncDir(base ++ "/gen");
+--->
+
+=== store-sync client.zig a package's entry in the store is not flushed
+        try c.fs.syncDir(base ++ "/store");
+--->
+
+=== plan-sync client.zig the plan's entry is not flushed
+        try c.fs.syncDir(base ++ "/plan");
+--->
+
+=== config-sync client.zig configuration is not flushed before the plan is struck off
+        try c.fs.sync(h);
+        try c.fs.syncDir(vfs.parentOf(path));
+    }
+
+    // ---- switching
+--->
+        try c.fs.syncDir(vfs.parentOf(path));
+    }
+
+    // ---- switching
+=== unpack-sync package.zig unpacked files are not flushed
+                if (out) |o| try fs.sync(o);
+--->
+                if (out) |o| _ = o;
+=== trial client.zig a system update takes effect at once
+        const restart = s.booted != 0 and !c.sameSystem(running, new);
+--->
+        const restart = s.booted != 0 and !c.sameSystem(running, new) and false;
+=== confirm-unbooted client.zig an update can be confirmed before it ran
+        if (s.booted != s.target.number) return error.NotBootedYet;
+--->
+
+=== tries state.zig tries are not counted
+                n.tries -= 1;
+--->
+
+=== slot-digest slots.zig a slot's digest is not looked at
+    if (!std.mem.eql(u8, bytes[24..56], &digest(seq, payload))) return null;
+--->
+
+=== slot-newest slots.zig the newest slot is overwritten
+        const i = 1 - newest;
+--->
+        const i = newest;
+=== slot-sync slots.zig a slot is not flushed
+        try p.fs.sync(h);
+--->
+

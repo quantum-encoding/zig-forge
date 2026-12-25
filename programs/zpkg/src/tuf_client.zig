@@ -12,13 +12,13 @@ const Store = struct {
     io: Io,
     dir: Io.Dir,
 
-    fn name(buf: []u8, role: []const u8) []const u8 {
-        return std.fmt.bufPrint(buf, "{s}.json", .{role}) catch unreachable;
+    fn name(buf: []u8, role: []const u8) tuf.StoreError![]const u8 {
+        return std.fmt.bufPrint(buf, "{s}.json", .{role}) catch error.StoreFailed;
     }
     fn load(ctx: *anyopaque, arena: Allocator, role: []const u8) tuf.StoreError!?[]u8 {
         const s: *Store = @ptrCast(@alignCast(ctx));
         var buf: [512]u8 = undefined;
-        return s.dir.readFileAlloc(s.io, name(&buf, role), arena, .limited(zpkg.limits.max_targets)) catch |e| switch (e) {
+        return s.dir.readFileAlloc(s.io, try name(&buf, role), arena, .limited(zpkg.limits.max_targets)) catch |e| switch (e) {
             error.FileNotFound => null,
             else => error.StoreFailed,
         };
@@ -26,12 +26,12 @@ const Store = struct {
     fn save(ctx: *anyopaque, role: []const u8, bytes: []const u8) tuf.StoreError!void {
         const s: *Store = @ptrCast(@alignCast(ctx));
         var buf: [512]u8 = undefined;
-        s.dir.writeFile(s.io, .{ .sub_path = name(&buf, role), .data = bytes }) catch return error.StoreFailed;
+        s.dir.writeFile(s.io, .{ .sub_path = try name(&buf, role), .data = bytes }) catch return error.StoreFailed;
     }
     fn delete(ctx: *anyopaque, role: []const u8) tuf.StoreError!void {
         const s: *Store = @ptrCast(@alignCast(ctx));
         var buf: [512]u8 = undefined;
-        s.dir.deleteFile(s.io, name(&buf, role)) catch |e| if (e != error.FileNotFound) return error.StoreFailed;
+        s.dir.deleteFile(s.io, try name(&buf, role)) catch |e| if (e != error.FileNotFound) return error.StoreFailed;
     }
 };
 
