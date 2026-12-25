@@ -39,6 +39,30 @@ test "a cryptsetup volume through a 512-, 1024- and 4096-byte block device" {
     }
 }
 
+test "iv_tweak: a segment that starts in the middle of cryptsetup's numbering" {
+    const image = try support.unpack(support.fixture_argon2);
+    defer gpa.free(image);
+    var want: [support.data_size]u8 = undefined;
+    support.plaintext(&want);
+    var memory: luks.MemoryStorage = .{ .bytes = image };
+    var v = try luks.Volume.open(.{ .gpa = gpa }, memory.storage());
+    defer v.deinit();
+    var key: luks.SecretKey = .{};
+    defer key.wipe();
+    _ = try v.unlock(support.passphrase, null, &key);
+    // Sector 1 of the volume, described as sector 0 of a segment numbered from 4096 / 512 = 8.
+    var layout = try v.layout();
+    layout.offset += 4096;
+    layout.iv_tweak = 8;
+    var bottom: luks.StorageDevice = .{ .storage = memory.storage() };
+    var scratch: [4096]u8 = undefined;
+    var crypt = try luks.CryptDevice.init(try bottom.device(512), layout, key.slice(), &scratch);
+    defer crypt.deinit();
+    var got: [support.data_size - 4096]u8 = undefined;
+    try crypt.device().read(0, &got);
+    try testing.expectEqualSlices(u8, want[4096..], &got);
+}
+
 test "layouts that do not fit the device below are refused" {
     var bytes: [16384]u8 = @splat(0);
     var memory: luks.MemoryStorage = .{ .bytes = &bytes };

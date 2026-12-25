@@ -212,7 +212,7 @@ pub const Volume = struct {
         const material = try gpa.alloc(u8, af.splitSize(slot.key_size));
         defer gpa.free(material);
         try v.storage.read(slot.area.offset, material);
-        cryptArea(false, derived.slice(), material);
+        try cryptArea(false, derived.slice(), material);
 
         key.len = slot.key_size;
         af.merge(how.af_hash, material, key.bytes[0..key.len]);
@@ -345,7 +345,7 @@ pub const Volume = struct {
         const material = try gpa.alloc(u8, size);
         defer gpa.free(material);
         try af.split(n.af_hash, key.slice(), material, entropy);
-        cryptArea(true, derived.slice(), material);
+        try cryptArea(true, derived.slice(), material);
         try v.storage.write(n.area_offset, material);
         try v.storage.sync();
         try v.commit(entropy, &next);
@@ -609,8 +609,9 @@ pub fn restore(ctx: Context, storage: Storage, backup: Storage, entropy: Entropy
 }
 
 /// Encrypt or decrypt key slot material: 512-byte sectors numbered from 0 at the area's start.
-fn cryptArea(comptime encrypting: bool, key: []const u8, material: []u8) void {
-    var cipher = xts.SectorCipher.init(key) catch unreachable; // validated: 32 or 64 bytes
+/// Slots with other key sizes were already marked unusable when the metadata was parsed.
+fn cryptArea(comptime encrypting: bool, key: []const u8, material: []u8) error{UnsupportedKeyslot}!void {
+    var cipher = xts.SectorCipher.init(key) catch return error.UnsupportedKeyslot;
     defer cipher.wipe();
-    cipher.sectors(encrypting, 512, 0, material, material) catch unreachable; // whole sectors by splitSize
+    cipher.sectors(encrypting, 512, 0, material, material) catch return error.UnsupportedKeyslot;
 }

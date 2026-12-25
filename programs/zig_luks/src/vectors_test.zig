@@ -137,6 +137,10 @@ test "KDF costs over the limits are refused before any work" {
     a.memory_kib = max;
     a.time = 1;
     try testing.expectError(error.KdfLimitExceeded, check(.{ .argon2 = a }, .{}));
+    a.memory_kib = 4 * 1024 * 1024 + 1; // within the work limit, over the memory limit alone
+    try testing.expectError(error.KdfLimitExceeded, check(.{ .argon2 = a }, .{}));
+    a.memory_kib -= 1;
+    try check(.{ .argon2 = a }, .{});
     a = base;
     a.time = max;
     try testing.expectError(error.KdfLimitExceeded, check(.{ .argon2 = a }, .{}));

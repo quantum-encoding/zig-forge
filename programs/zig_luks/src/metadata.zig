@@ -235,8 +235,7 @@ pub const Document = struct {
 
     /// Remove slot `id` and every reference to it from digests and tokens. The tokens stay.
     pub fn removeKeyslot(d: *Document, id: u5) Error!void {
-        var buf: [2]u8 = undefined;
-        const name = std.fmt.bufPrint(&buf, "{d}", .{id}) catch unreachable; // at most "31"
+        const name = try std.fmt.allocPrint(d.arena.allocator(), "{d}", .{id});
         _ = d.root.object.getPtr("keyslots").?.object.orderedRemove(name);
         for ([_][]const u8{ "digests", "tokens" }) |section| {
             for (d.root.object.getPtr(section).?.object.values()) |*v| {
