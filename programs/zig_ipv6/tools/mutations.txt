@@ -1,0 +1,142 @@
+# One block per mutation: "@ id | file | what it breaks", then the exact source lines to find
+# (each after "-") and what replaces them (each after "+").
+
+# ---- addresses ----
+@ parse-trailing-colon | src/address.zig | a single trailing ':' is accepted
+-            if (i == text.len) return error.InvalidAddress; // a single trailing ':'
++            if (i == text.len) break;
+@ parse-two-gaps | src/address.zig | "::" may appear twice
+-                if (gap != null) return error.InvalidAddress;
++
+@ parse-full-gap | src/address.zig | "::" may stand for no group at all
+-            if (n > 7) return error.InvalidAddress;
++
+@ parse-v4-zero | src/address.zig | leading zeros in an embedded IPv4 address are accepted
+-        if (i - start > 1 and text[start] == '0') return error.InvalidAddress;
++
+@ format-single-zero | src/address.zig | one zero group is shortened to "::"
+-        var best_len: usize = 1; // a single zero group is not shortened (section 4.2.2)
++        var best_len: usize = 0;
+@ format-last-run | src/address.zig | the last of equal zero runs is shortened, not the first
+-            if (run_len > best_len) {
++            if (run_len >= best_len and run_len > 1) {
+@ format-mapped | src/address.zig | IPv4-mapped addresses lose the dotted form
+-        if (a.isV4Mapped()) return w.print("::ffff:{d}.{d}.{d}.{d}", .{
++        if (a.isV4Mapped() and a.bytes[15] == 77) return w.print("::ffff:{d}.{d}.{d}.{d}", .{
+@ link-local-mask | src/address.zig | link-local is fe80::/16, not /10
+-        return a.bytes[0] == 0xfe and a.bytes[1] & 0xc0 == 0x80;
++        return a.bytes[0] == 0xfe and a.bytes[1] == 0x80;
+@ prefix-bit | src/address.zig | containment is one bit too generous
+-        return p.addr.commonPrefixLen(a) >= p.len;
++        return p.addr.commonPrefixLen(a) + 1 >= p.len;
+@ eui64-ulbit | src/address.zig | the universal/local bit is not inverted
+-    return .{ mac[0] ^ 0x02, mac[1], mac[2], 0xff, 0xfe, mac[3], mac[4], mac[5] };
++    return .{ mac[0], mac[1], mac[2], 0xff, 0xfe, mac[3], mac[4], mac[5] };
+@ reserved-iid | src/address.zig | the reserved anycast identifiers are allowed
+-        (v >= 0xfdff_ffff_ffff_ff80 and v <= 0xfdff_ffff_ffff_ffff);
++        (v == 0xfdff_ffff_ffff_ffff);
+
+# ---- checksums ----
+@ checksum-odd | src/checksum.zig | an odd slice does not carry into the next
+-            c.odd = true;
++            c.odd = false;
+@ checksum-carry | src/checksum.zig | the end-around carry is folded once
+-        while (s >> 16 != 0) s = (s & 0xffff) + (s >> 16);
++        s = ((s & 0xffff) + (s >> 16)) & 0xffff;
+@ checksum-protocol | src/checksum.zig | the pseudo-header leaves out the Next Header
+-        c.sum += next_header;
++        c.sum += next_header & 0;
+
+# ---- headers ----
+@ header-version | src/packet.zig | the version is not checked
+-        if (first >> 28 != 6) return error.NotIpv6;
++
+@ header-padding | src/packet.zig | link-layer padding is taken as payload
+-            .bytes = data[0..total],
++            .bytes = data,
+@ hbh-anywhere | src/packet.zig | Hop-by-Hop Options are accepted after another header
+-        if (next == proto.hop_by_hop and at != header_len) {
++        if (next == proto.hop_by_hop and at != header_len and b.len == 0) {
+@ routing-segments | src/packet.zig | a Routing header with segments left is skipped
+-            proto.routing => if (b[at + 3] != 0) {
++            proto.routing => if (b[at + 3] == 77) {
+@ routing-pointer | src/packet.zig | the problem points at the header, not the Routing Type
+-                return .{ .problem = .{ .code = .erroneous_field, .pointer = @intCast(at + 2) } };
++                return .{ .problem = .{ .code = .erroneous_field, .pointer = @intCast(at) } };
+@ option-discard | src/packet.zig | action 01 skips the option
+-            1 => return .{ .stop = .{ .discard = .option } },
++            1 => {},
+@ option-multicast | src/packet.zig | action 11 also answers multicast
+-                .even_multicast = kind >> 6 == 2,
++                .even_multicast = true,
+@ limit-headers | src/packet.zig | no limit on the number of headers
+-        if (headers > limits.max_headers) return .{ .discard = .limit };
++
+@ limit-bytes | src/packet.zig | no limit on header octets
+-        if (at + len - header_len > limits.max_header_bytes) return .{ .discard = .limit };
++
+@ limit-options | src/packet.zig | one option more than the limit is read
+-        if (count > limits.max_options) return .{ .stop = .{ .discard = .limit } };
++        if (count > limits.max_options + 1) return .{ .stop = .{ .discard = .limit } };
+@ padn-contents | src/packet.zig | PadN may carry data
+-            if (padding > 7 or !std.mem.allEqual(u8, data, 0)) return .{ .stop = .{ .discard = .limit } };
++            if (padding > 7) return .{ .stop = .{ .discard = .limit } };
+@ header-truncated | src/packet.zig | a header may run past the packet
+-        if (len > b.len - at) return .{ .discard = .truncated };
++
+@ nested-fragment | src/packet.zig | a Fragment header inside a reassembled packet is followed
+-            if (fragmented) return .{ .discard = .nested_fragment };
++
+
+# ---- reassembly ----
+@ overlap | src/reassembly.zig | overlapping fragments are taken
+-                if (start < have.end and have.start < end) return voidSlot(s, .overlap);
++
+@ overlap-voids | src/reassembly.zig | an overlap drops only the one fragment
+-            s.state = .void_until_timeout;
++            s.state = .collecting;
+@ duplicate-content | src/reassembly.zig | a duplicate's octets are not compared
+-                    if (same_end and std.mem.eql(u8, kept, data)) return .pending;
++                    if (same_end or kept.len == 0) return .pending;
+@ duplicate-end | src/reassembly.zig | a duplicate may change whether it is the last
+-                    if (same_end and std.mem.eql(u8, kept, data)) return .pending;
++                    if ((same_end or true) and std.mem.eql(u8, kept, data)) return .pending;
+@ past-end | src/reassembly.zig | fragments beyond the last one are taken
+-            if (s.total) |total| if (!f.header.more or end > total) return voidSlot(s, .inconsistent);
++
+@ last-before-data | src/reassembly.zig | a last fragment may end before data already received
+-                if (!f.header.more and have.end > end) return voidSlot(s, .inconsistent);
++
+@ fragment-multiple | src/reassembly.zig | a middle fragment may be any length
+-            if (f.header.more and data.len % 8 != 0) {
++            if (f.header.more and data.len % 8 == 77) {
+@ fragment-65535 | src/reassembly.zig | a packet over 65535 octets is not reported
+-            if (f.offset - packet.header_len + start + data.len > 65535) {
++            if (f.offset - packet.header_len + start + data.len > 75535) {
+@ first-fragment-chain | src/reassembly.zig | a first fragment may lack its headers
+-            if (start == 0 and !holdsWholeChain(whole, f, limits)) {
++            if (start == 1 and !holdsWholeChain(whole, f, limits)) {
+@ reassembly-size | src/reassembly.zig | data one block past the buffer is taken
+-            if (end > options.max_payload or f.offset > options.max_headers) return voidSlot(s, .too_big);
++            if (end > options.max_payload + 8 or f.offset > options.max_headers) return voidSlot(s, .too_big);
+@ reassembly-timer | src/reassembly.zig | every fragment restarts the timer
+-                if (now < s.deadline) return s;
++                if (now < s.deadline) {
++                    s.deadline = now +| options.timeout_ms;
++                    return s;
++                }
+@ reassembly-late | src/reassembly.zig | a late fragment still joins an expired packet
+-                if (now < s.deadline) return s;
++                if (now < s.deadline +| 1000) return s;
+@ reassembly-next | src/reassembly.zig | the Next Header octet is not restored
+-            out[s.named_at] = s.next_header;
++
+@ timeout-report | src/reassembly.zig | an expiry is reported without the first fragment
+-                const report = s.state == .collecting and s.headers_len != 0;
++                const report = s.state == .collecting;
+@ fragment-id | src/reassembly.zig | fragments of different packets are mixed
+-                if (s.state == .free or s.id != id or !s.src.eql(src) or !s.dst.eql(dst)) continue;
++                if (s.state == .free or !s.src.eql(src) or !s.dst.eql(dst)) continue;
+@ fragmenter-more | src/reassembly.zig | the last fragment has the M flag
+-            .more = f.at + data.len < body.len,
++            .more = f.at + data.len <= body.len,
