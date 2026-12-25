@@ -1,0 +1,8 @@
+.{
+    .name = .zig_usb,
+    .version = "0.1.0",
+    .fingerprint = 0xb7673ada3d0dd32a,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "image", "vectors", "README.md" },
+    .dependencies = .{},
+}
