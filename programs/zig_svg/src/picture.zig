@@ -126,7 +126,7 @@ noinline fn load(r: *Renderer, id: doc.Id, st: render.State) Error!?*Picture {
     }
     try r.work.spend(bytes.len * 20);
     // Its own pictures are read on the way, so it counts as one more level already.
-    const svg = Svg.parseShared(bytes, .{}, .{
+    const svg = Svg.parseShared(bytes, .{ .fonts = r.fonts }, .{
         .gpa = r.gpa,
         .work = r.work,
         .memory = r.memory,

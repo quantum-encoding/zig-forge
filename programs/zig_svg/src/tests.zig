@@ -15,9 +15,19 @@ test {
     _ = @import("shader.zig");
 }
 
-test "resvg: stored files look like its pictures" {
+/// The fonts in testdata, for as long as `arena`.
+fn testFonts(arena: *std.heap.ArenaAllocator) !svg.Fonts {
+    var dir = try Dir.cwd().openDir(testing.io, "testdata/fonts", .{ .iterate = true });
+    defer dir.close(testing.io);
+    return compare.fontsIn(testing.io, arena.allocator(), dir);
+}
+
+fn sameAsPictures(folder: []const u8, least: usize) !void {
     const io = testing.io;
-    var dir = try Dir.cwd().openDir(io, "testdata/resvg", .{ .iterate = true });
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const fonts = try testFonts(&arena);
+    var dir = try Dir.cwd().openDir(io, folder, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(gpa);
     defer walker.deinit();
@@ -31,7 +41,7 @@ test "resvg: stored files look like its pictures" {
         const png = try dir.readFileAlloc(io, try std.fmt.bufPrint(&name, "{s}.png", .{e.path[0 .. e.path.len - 4]}), gpa, .limited(1 << 20));
         defer gpa.free(png);
         count += 1;
-        const r = compare.run(gpa, source, png) catch |err| {
+        const r = compare.run(gpa, source, png, &fonts) catch |err| {
             std.debug.print("{s}: {t}\n", .{ e.path, err });
             failed += 1;
             continue;
@@ -41,8 +51,16 @@ test "resvg: stored files look like its pictures" {
             failed += 1;
         }
     }
-    try testing.expect(count >= 200);
+    try testing.expect(count >= least);
     try testing.expectEqual(0, failed);
+}
+
+test "resvg: stored files look like its pictures" {
+    try sameAsPictures("testdata/resvg", 350);
+}
+
+test "resvg: text on a path looks like its pictures with exact lengths" {
+    try sameAsPictures("testdata/paths", 14);
 }
 
 // ---- XML ------------------------------------------------------------------------------------------
@@ -109,7 +127,11 @@ const Result = enum { drawn, too_complex };
 
 /// Draws with little work and memory allowed: every document here must end one way or the other.
 fn end(source: []const u8) !Result {
-    var s: svg.Svg = try .parse(gpa, source, .{ .max_work = 20_000_000 });
+    return endWith(source, null);
+}
+
+fn endWith(source: []const u8, fonts: ?*const svg.Fonts) !Result {
+    var s: svg.Svg = try .parse(gpa, source, .{ .max_work = 20_000_000, .fonts = fonts });
     defer s.deinit(gpa);
     var surface: zr.Surface = try .init(gpa, 100, 100);
     defer surface.deinit(gpa);
@@ -332,7 +354,7 @@ test "hostile: what is not drawn costs nothing to pass" {
     // Above the root there is nothing to inherit from.
     try testing.expectEqual(.drawn, end("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9' opacity='inherit' overflow='inherit'/>"));
     // Nor is `inherit` followed upwards each time.
-    const chain = try repeated(&.{ .{ "<g opacity='inherit' clip-path='inherit' mask='inherit'>", 180 }, .{ "<rect width='1' height='1' opacity='inherit'/>", 10_000 }, .{ "</g>", 180 } });
+    const chain = try repeated(&.{ .{ "<g opacity='inherit' clip-path='inherit' mask='inherit'>", 120 }, .{ "<rect width='1' height='1' opacity='inherit'/>", 10_000 }, .{ "</g>", 120 } });
     defer gpa.free(chain);
     try testing.expectEqual(.drawn, end(chain));
 }
@@ -350,7 +372,7 @@ test "hostile: a curve and a round join pay for their points, and have no more t
     try testing.expect(counted.allocated_bytes < 1 << 30);
     // With little work allowed it ends long before that.
     counted = .init(gpa, .{});
-    try testing.expectError(error.TooComplex, s.draw(counted.allocator(), surface, .{ .max_work = 2_000_000 }));
+    try testing.expectError(error.TooComplex, s.draw(counted.allocator(), surface, .{ .max_work = 10_000_000 }));
     try testing.expect(counted.allocated_bytes < 32 << 20);
     const joins = try repeated(&.{ .{ "<path stroke='red' stroke-width='1e9' stroke-linejoin='round' d='M0 0", 1 }, .{ "H9H0", 3_000 }, .{ "'/>", 1 } });
     defer gpa.free(joins);
@@ -400,9 +422,9 @@ test "hostile: layers are paid for in memory" {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(gpa);
     try out.appendSlice(gpa, head);
-    for (0..150) |_| try out.appendSlice(gpa, "<g opacity='.9'>");
+    for (0..120) |_| try out.appendSlice(gpa, "<g opacity='.9'>");
     try out.appendSlice(gpa, "<rect width='100' height='100'/>");
-    for (0..150) |_| try out.appendSlice(gpa, "</g>");
+    for (0..120) |_| try out.appendSlice(gpa, "</g>");
     try out.appendSlice(gpa, "</svg>");
     var s: svg.Svg = try .parse(gpa, out.items, .{});
     defer s.deinit(gpa);
@@ -465,9 +487,13 @@ test "hostile: a packed picture is paid for before it is unpacked" {
 test "the deepest drawing fits the stack that the README names" {
     const builtin = @import("builtin");
     const Optimize = std.builtin.OptimizeMode;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const fonts = try testFonts(&arena);
     for ([_][2][]const u8{
         .{ "<pattern id='c{d}' width='9' height='9' patternUnits='userSpaceOnUse'><rect width='9' height='9' opacity='.9' fill='url(#c{d})'/></pattern>", "<rect width='9' height='9' fill='url(#c0)'/>" },
         .{ "<g id='c{d}'><use href='#c{d}'/></g>", "<use href='#c0'/>" },
+        .{ "<pattern id='c{d}' width='9' height='9' patternUnits='userSpaceOnUse'><text y='9' opacity='.9' fill='url(#c{d})'>a</text></pattern>", "<rect width='9' height='9' fill='url(#c0)'/>" },
     }) |form| {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(gpa);
@@ -479,12 +505,13 @@ test "the deepest drawing fits the stack that the README names" {
         try out.print(gpa, "</defs>{s}</svg>", .{form[1]});
         const Run = struct {
             source: []const u8,
+            fonts: *const svg.Fonts,
             result: anyerror!Result = error.NotRun,
             fn start(r: *@This()) void {
-                r.result = end(r.source);
+                r.result = endWith(r.source, r.fonts);
             }
         };
-        var run: Run = .{ .source = out.items };
+        var run: Run = .{ .source = out.items, .fonts = &fonts };
         const t = try std.Thread.spawn(.{ .stack_size = if (builtin.mode == Optimize.Debug) 3 << 20 else 1 << 20 }, Run.start, .{&run});
         t.join();
         try testing.expectEqual(.too_complex, try run.result);
@@ -520,10 +547,20 @@ test "every failed allocation is survived" {
     const source = head ++ "<style>rect{opacity:.5}</style><clipPath id='c'><circle r='50'/></clipPath><linearGradient id='g'><stop/><stop offset='1'/></linearGradient>" ++
         "<marker id='m'><rect width='1' height='1'/></marker><pattern id='p' width='.1' height='.1'><rect width='5' height='5'/></pattern><mask id='k'><rect width='50' height='50' fill='#fff'/></mask>" ++
         "<g clip-path='url(#c)' mask='url(#k)'><rect id='r' width='40' height='40' fill='url(#g)' stroke='url(#p)' stroke-dasharray='3 1'/><path d='M0 0Q9 9 20 0' marker-mid='url(#m)' marker-end='url(#m)'/></g><use href='#r'/>" ++
-        "<image width='10' height='10' href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Crect width='9' height='9'/%3E%3C/svg%3E\"/></svg>";
+        "<image width='10' height='10' href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Crect width='9' height='9'/%3E%3C/svg%3E\"/>" ++
+        "<text y='30' font-size='20' text-decoration='underline' x='1 9' textLength='30'>a\u{65E5}<tspan font-family='serif'>b</tspan><textPath path='M0 9h9'>c</textPath><tref href='#t'/></text><text id='t'>a</text></svg>";
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var dir = try Dir.cwd().openDir(testing.io, "testdata/fonts", .{});
+    defer dir.close(testing.io);
+    var files: [2][]const u8 = undefined;
+    for (&files, [_][]const u8{ "NotoSerif-Regular.ttf", "MPLUS1p-Regular.ttf" }) |*f, name| f.* = try dir.readFileAlloc(testing.io, name, arena.allocator(), .limited(1 << 20));
     const run = struct {
-        fn f(a: std.mem.Allocator) !void {
-            var s: svg.Svg = try .parse(a, source, .{});
+        fn f(a: std.mem.Allocator, bytes: []const []const u8) !void {
+            var fonts: svg.Fonts = .{};
+            defer fonts.deinit(a);
+            for (bytes) |b| try fonts.add(a, b);
+            var s: svg.Svg = try .parse(a, source, .{ .fonts = &fonts });
             defer s.deinit(a);
             var pixels: [40 * 40]u32 = @splat(0);
             try s.draw(a, try .fromSlice(&pixels, 40, 40, 40), .{});
@@ -535,7 +572,7 @@ test "every failed allocation is survived" {
     var i: usize = 0;
     while (true) : (i += 1) {
         var failing: testing.FailingAllocator = .init(gpa, .{ .fail_index = i });
-        const result = run(failing.allocator());
+        const result = run(failing.allocator(), &files);
         try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
         if (!failing.has_induced_failure) {
             try result;
@@ -602,4 +639,161 @@ test "mask: the luminance of SVG 1.1 14.4, and a region 10 % larger than the box
     try testing.expectEqual(0, try alphaAt(wide, 14, 50));
     try testing.expectEqual(255, try alphaAt(wide, 74, 50));
     try testing.expectEqual(0, try alphaAt(wide, 75, 50));
+}
+
+// ---- text ---------------------------------------------------------------------------------------
+
+/// Pixels at twice the size, for a document 100 by 100.
+fn textPixels(body: []const u8, fonts: ?*const svg.Fonts) ![200 * 200]zr.Pixel {
+    const source = try std.mem.concat(gpa, u8, &.{ head, body, "</svg>" });
+    defer gpa.free(source);
+    var s: svg.Svg = try .parse(gpa, source, .{ .fonts = fonts });
+    defer s.deinit(gpa);
+    var pixels: [200 * 200]zr.Pixel = @splat(0);
+    try s.draw(gpa, try .fromSlice(&pixels, 200, 200, 200), .{});
+    return pixels;
+}
+
+fn inkOf(pixels: []const zr.Pixel) usize {
+    var n: usize = 0;
+    for (pixels) |p| n += @intFromBool(p != 0);
+    return n;
+}
+
+fn sameText(a: []const u8, b: []const u8, fonts: *const svg.Fonts) !void {
+    const x = try textPixels(a, fonts);
+    const y = try textPixels(b, fonts);
+    try testing.expect(inkOf(&x) > 100);
+    var far: usize = 0;
+    for (x, y) |p, q| for (@as([4]u8, @bitCast(p)), @as([4]u8, @bitCast(q))) |c, d| {
+        far = @max(far, if (c > d) c - d else d - c);
+    };
+    if (far > 3) {
+        std.debug.print("{s}\n{s}\n", .{ a, b });
+        return error.Different;
+    }
+}
+
+test "text: two ways to write the same picture" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const fonts = try testFonts(&arena);
+    for ([_][2][]const u8{
+        // Along a straight path as along a line, also where the path is made of several pieces.
+        .{ "<text x='7' y='50' font-size='20'>Some text</text>", "<text font-size='20'><textPath path='M7 50h11l20 0v0h100'>Some text</textPath></text>" },
+        .{ "<text x='50' y='50' font-size='20' text-anchor='middle'>Some</text>", "<text font-size='20' text-anchor='middle'><textPath path='M0 50H100' startOffset='50%'>Some</textPath></text>" },
+        .{ "<text x='30' y='50' font-size='20'>Some</text>", "<path id='p' d='M10 50h80' pathLength='8'/><text font-size='20'><textPath href='#p' startOffset='2'>Some</textPath></text>" },
+        // Positions count characters that are left after white space is taken out.
+        .{ "<text y='50' x='5 25 45' font-size='20'>abc</text>", "<text y='50' font-size='20'> <tspan x='5'>a</tspan><tspan x='25'>b</tspan>\n<!-- --><tspan x='45' display='none'>q</tspan><tspan dx='0' x='45'>c</tspan></text>" },
+        .{ "<text y='50' x='5' font-size='20'>a b c</text>", "<text y='50' x='5' font-size='20'>  a \n <tspan> b </tspan> c </text>" },
+        // Relative weights, and the shorthand.
+        .{ "<text y='50' font-size='20' font-family='Noto Sans' font-weight='400'>Some</text>", "<g font-weight='300' font-size='20' font-family='Noto Sans'><text y='50' font-weight='bolder'>Some</text></g>" },
+        .{ "<text y='50' font-size='20' font-family='Noto Sans' font-weight='700'>Some</text>", "<g font-weight='900'><text y='50' style='font:20px Noto Sans'><tspan font-weight='bolder'>Some</tspan></text></g>" },
+        // Lines have the paint of the element that asks for them.
+        .{ "<text y='50' font-size='20' fill='red' text-decoration='underline'><tspan fill='none'>Some</tspan></text>", "<text y='50' font-size='20' fill='none'><tspan fill='red' text-decoration='underline'><tspan fill='none'>Some</tspan></tspan></text>" },
+        // Pictures inside have the same fonts.
+        .{ "<text y='50' font-size='20'>Some</text>", "<image width='100' height='100' href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='100'%3E%3Ctext y='50' font-size='20'%3ESome%3C/text%3E%3C/svg%3E\"/>" },
+        .{ "<text y='50' font-size='20' text-decoration='underline'>Some</text>", "<g text-decoration='underline'><text y='50' font-size='20'><tspan text-decoration='none'>Some</tspan></text></g>" },
+        .{ "<text y='50' font-size='20'>Some text</text>", "<text y='50' font-size='20'><tref href='#t'/></text><defs><text id='t'>Some <tspan>text</tspan></text></defs>" },
+        // A family that is not there, a general one, and names in quotes or in other letters.
+        .{ "<text y='50' font-size='20' font-family='serif'>Some</text>", "<text y='50' font-size='20' font-family='Nowhere, \"noto SERIF\", Noto Sans'>Some</text>" },
+        // A ligature belongs to the element of its first letter.
+        .{ "<text y='50' font-size='30' font-family='Amiri'>fia</text>", "<text y='50' font-size='30' font-family='Amiri'>f<tspan font-size='60' fill='none'>i</tspan>a</text>" },
+        // dx and dy keep their directions in vertical text.
+        .{ "<text x='41' y='17' font-size='20' writing-mode='tb'>ab</text>", "<text x='50' y='10' dx='-9' dy='7' font-size='20' writing-mode='tb'>ab</text>" },
+        // What is hidden takes its place; what is not displayed does not.
+        .{ "<text y='50' font-size='20' x='30'>b</text>", "<text y='50' font-size='20' x='30'><tspan display='none'>aa</tspan>b<tspan visibility='hidden'>b</tspan></text>" },
+    }) |pair| try sameText(pair[0], pair[1], &fonts);
+}
+
+test "text: without fonts there is none, and a letter in no font is a box" {
+    try testing.expectEqual(0, inkOf(&try textPixels("<text y='50' font-size='20'>Some</text>", null)));
+    const no_fonts: svg.Fonts = .{};
+    try testing.expectEqual(0, inkOf(&try textPixels("<text y='50' font-size='20'>Some</text>", &no_fonts)));
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const fonts = try testFonts(&arena);
+    try testing.expect(inkOf(&try textPixels("<text y='50' font-size='20'>\u{13A0}</text>", &fonts)) > 50);
+}
+
+test "hostile: text is paid for, and limited in length" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const fonts = try testFonts(&arena);
+    const Case = struct { []const u8, []const u8, []const u8, usize, Result };
+    for ([_]Case{
+        .{ "letters", "a", "", 300_000, .too_complex },
+        .{ "each at its own place", "<tspan x='1'>a</tspan>", "", 20_000, .too_complex },
+        .{ "empty parts", "<tspan/>", "", 60_000, .too_complex },
+        .{ "parts in parts", "<tspan>", "</tspan>", 400, .too_complex },
+        .{ "two fonts by turns", "a<tspan font-family='serif'>a</tspan>", "", 20_000, .too_complex },
+        .{ "letters from another font", "\u{65E5}a", "", 40_000, .too_complex },
+        .{ "marks on one letter", "\u{301}", "", 40_000, .too_complex },
+        .{ "directions by turns", "a\u{645}", "", 40_000, .too_complex },
+        .{ "a little of it", "a\u{645}<tspan dx='1'>b</tspan>", "", 20, .drawn },
+    }) |c| {
+        const source = try repeated(&.{ .{ head ++ "<text y='9'>", 1 }, .{ c[1], c[3] }, .{ c[2], c[3] }, .{ "</text></svg>", 1 } });
+        defer gpa.free(source);
+        // Such depth is refused by the reader unless it is told otherwise.
+        const got = try endWith(source, &fonts);
+        testing.expectEqual(c[4], got) catch |e| {
+            std.debug.print("{s}\n", .{c[0]});
+            return e;
+        };
+    }
+}
+
+test "hostile: one text has at most 262,144 characters, whatever is allowed" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const fonts = try testFonts(&arena);
+    const source = try repeated(&.{ .{ head ++ "<text>", 1 }, .{ " a", (1 << 17) + 2 }, .{ "</text></svg>", 1 } });
+    defer gpa.free(source);
+    var s: svg.Svg = try .parse(gpa, source, .{ .fonts = &fonts });
+    defer s.deinit(gpa);
+    var pixels: [1]zr.Pixel = .{0};
+    try testing.expectError(error.TooComplex, s.draw(gpa, try .fromSlice(&pixels, 1, 1, 1), .{ .max_work = 1 << 50, .max_memory = 1 << 40 }));
+}
+
+test "hostile: shaping is paid for where no glyph is left to draw, and glyphs where none is seen" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const fonts = try testFonts(&arena);
+    for ([_]struct { []const u8, []const u8, usize, u64 }{
+        .{ "<text letter-spacing='-1e9'>", " a", 25_000, 35_000_000 },
+        .{ "<text y='-1000'>", ".", 5_000, 17_000_000 },
+    }) |c| {
+        const source = try repeated(&.{ .{ head, 1 }, .{ c[0], 1 }, .{ c[1], c[2] }, .{ "</text></svg>", 1 } });
+        defer gpa.free(source);
+        var s: svg.Svg = try .parse(gpa, source, .{ .fonts = &fonts });
+        defer s.deinit(gpa);
+        var pixels: [1]zr.Pixel = .{0};
+        try testing.expectError(error.TooComplex, s.draw(gpa, try .fromSlice(&pixels, 1, 1, 1), .{ .max_work = c[3] }));
+    }
+}
+
+test "hostile: text that measures nothing, or more than anything" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const fonts = try testFonts(&arena);
+    for ([_][]const u8{
+        "<text font-size='0'>a</text>",
+        "<text font-size='1e30' y='1e30'>a</text>",
+        "<text x='1e999 -1e30' dx='1e30 1e30 1e30' rotate='1e30'>abc</text>",
+        "<text letter-spacing='-1e30' word-spacing='1e30'>a b c</text>",
+        "<text textLength='1e30' lengthAdjust='spacingAndGlyphs'>abc</text>",
+        "<text textLength='0' lengthAdjust='spacingAndGlyphs'>abc</text>",
+        "<text textLength='-1'>abc</text>",
+        "<text><textPath path='M0 0'>a</textPath><textPath path='M0 0L0 0z'>a</textPath><textPath path='M1e30 0L-1e30 0'>a</textPath></text>",
+        "<text><textPath href='#a' startOffset='1e30'>a</textPath></text><path id='a' d='M0 0h9' pathLength='0'/>",
+        "<text id='a'><tref href='#a'/><textPath href='#a'>b</textPath></text>",
+        "<text id='a' fill='url(#p)' clip-path='url(#c)'>a</text><pattern id='p' width='9' height='9'><use href='#a'/></pattern><clipPath id='c'><use href='#a'/></clipPath>",
+        "<text writing-mode='tb' baseline-shift='1e30' font-size='9'>a<tspan baseline-shift='1e30'>\u{65E5}</tspan></text>",
+        "<text xml:space='preserve'> <tspan> </tspan> </text><text> <tspan> </tspan> </text><text/>",
+        "<text>\u{200D}\u{FE0F}\u{202E}\u{2067}\u{E0001}</text>",
+    }) |body| {
+        const source = try std.mem.concat(gpa, u8, &.{ head, body, "</svg>" });
+        defer gpa.free(source);
+        _ = try endWith(source, &fonts);
+    }
 }

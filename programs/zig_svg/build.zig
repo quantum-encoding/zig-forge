@@ -30,7 +30,7 @@ pub fn build(b: *std.Build) void {
     for ([_][2][]const u8{
         .{ "resvg-suite", "Compare with resvg's pictures: zig-out/bin/resvg-suite DIRECTORY" },
         .{ "xml-suite", "Run the W3C XML conformance tests: zig-out/bin/xml-suite DIRECTORY" },
-        .{ "stack", "Measure the stack that drawing takes: zig-out/bin/stack" },
+        .{ "stack", "Measure the stack that drawing takes: zig-out/bin/stack FONT.ttf" },
         .{ "fuzz", "Draw damaged copies of files: zig-out/bin/fuzz SECONDS SEED DIRECTORY..." },
     }) |t| {
         const root = b.fmt("tools/{s}.zig", .{t[0]});
@@ -55,13 +55,16 @@ pub fn build(b: *std.Build) void {
 }
 
 fn library(b: *std.Build, root: []const u8, target: std.Build.ResolvedTarget, optimize: Optimize) std.Build.Module.CreateOptions {
-    const imports = b.allocator.alloc(std.Build.Module.Import, 4) catch @panic("OOM");
+    const imports = b.allocator.alloc(std.Build.Module.Import, 6) catch @panic("OOM");
     for (imports[0..2], [_][]const u8{ "zraster", "zig_image" }) |*i, name| {
         i.* = .{ .name = name, .module = b.dependency(name, .{ .target = target, .optimize = optimize }).module(name) };
     }
     // The same module that zig_image uses: a file cannot belong to two.
     imports[2] = .{ .name = "zig_inflate", .module = imports[1].module.import_table.get("zig_inflate").? };
     imports[3] = .{ .name = "differences", .module = b.createModule(.{ .root_source_file = b.path("testdata/differences.txt") }) };
+    for (imports[4..], [_][]const u8{ "zfont", "zig_shape" }) |*i, name| {
+        i.* = .{ .name = name, .module = b.dependency(name, .{ .target = target, .optimize = optimize }).module(name) };
+    }
     return .{ .root_source_file = b.path(root), .target = target, .optimize = optimize, .imports = imports };
 }
 

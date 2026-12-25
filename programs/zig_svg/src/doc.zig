@@ -86,7 +86,7 @@ pub const Attr = enum {
     @"color-interpolation", direction, display, @"dominant-baseline", @"color-interpolation-filters", fill,
     @"fill-opacity", @"fill-rule", filter, @"flood-color", @"flood-opacity", @"font-family", @"font-kerning",
     @"font-size", @"font-stretch", @"font-style", @"font-variant", @"font-weight", @"image-rendering",
-    isolation, @"letter-spacing", @"lighting-color", @"marker-end", @"marker-mid", @"marker-start", mask,
+    isolation, kerning, @"letter-spacing", @"lighting-color", @"marker-end", @"marker-mid", @"marker-start", mask,
     @"mask-type", @"mix-blend-mode", opacity, overflow, @"paint-order", @"shape-rendering", @"stop-color",
     @"stop-opacity", stroke, @"stroke-dasharray", @"stroke-dashoffset", @"stroke-linecap", @"stroke-linejoin",
     @"stroke-miterlimit", @"stroke-opacity", @"stroke-width", @"text-anchor", @"text-decoration",

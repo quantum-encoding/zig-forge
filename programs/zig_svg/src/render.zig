@@ -15,8 +15,11 @@ const shader = @import("shader.zig");
 const server = @import("server.zig");
 const picture = @import("picture.zig");
 const marker = @import("marker.zig");
+const letters = @import("text.zig");
+const zs = @import("zig_shape");
 const styles = @import("style.zig");
 const Style = styles.Style;
+const Fonts = @import("fonts.zig").Fonts;
 const Work = @import("work.zig").Work;
 const Point = geom.Point;
 const Box = geom.Box;
@@ -30,7 +33,7 @@ pub const Error = error{ OutOfMemory, TooComplex };
 pub const around = Clip.around;
 
 /// Default for elements inside elements, those reached by reference counted on top.
-pub const max_depth = 192;
+pub const max_depth = 128;
 
 /// Pixels to draw on. `clip` is in the coordinates of the whole picture, and inside the surface.
 pub const Canvas = struct {
@@ -97,6 +100,10 @@ pub const Renderer = struct {
     active: std.ArrayList(Id) = .empty,
     styles: std.AutoHashMapUnmanaged(Id, *const Style) = .empty,
     pictures: std.AutoHashMapUnmanaged(Id, ?*picture.Picture) = .empty,
+    fonts: ?*const Fonts = null,
+    /// What fonts do to text, worked out once for each script and setting.
+    plans: std.AutoHashMapUnmanaged(letters.PlanKey, *zs.Plan) = .empty,
+    plan_memory: u64 = 0,
 
     pub fn deinit(r: *Renderer) void {
         r.active.deinit(r.gpa);
@@ -104,6 +111,10 @@ pub const Renderer = struct {
         var it = r.pictures.valueIterator();
         while (it.next()) |p| if (p.*) |q| q.deinit(r.gpa);
         r.pictures.deinit(r.gpa);
+        var plans = r.plans.valueIterator();
+        while (plans.next()) |p| p.*.deinit();
+        r.plans.deinit(r.gpa);
+        r.memory.* += r.plan_memory;
     }
 
     /// One level further down.
@@ -237,7 +248,7 @@ pub const Renderer = struct {
         return Matrix.translate(o.x, o.y).mul(m).mul(.translate(-o.x, -o.y));
     }
 
-    fn conditions(r: *const Renderer, id: Id) bool {
+    pub fn conditions(r: *const Renderer, id: Id) bool {
         if (r.d.has(id, .requiredExtensions)) return false;
         if (r.d.get(id, .requiredFeatures)) |list| {
             var it = std.mem.splitScalar(u8, list, ' ');
@@ -352,7 +363,7 @@ pub const Renderer = struct {
             .svg => try r.viewportOf(id, st, t),
             .use => try r.use(id, st, t),
             .image => try r.image(id, st, t),
-            .text => {},
+            .text => try letters.draw(r, id, st, t),
             else => try r.shape(id, tag, st, t),
         }
     }
@@ -572,7 +583,7 @@ pub const Renderer = struct {
     // ---- shapes ---------------------------------------------------------------------------------
 
     /// The outline of a basic shape. False if it has none.
-    fn outline(r: *Renderer, id: Id, tag: Tag, st: State, p: *Path) Error!bool {
+    pub fn outline(r: *Renderer, id: Id, tag: Tag, st: State, p: *Path) Error!bool {
         const gpa = r.gpa;
         switch (tag) {
             .path => {
@@ -626,21 +637,25 @@ pub const Renderer = struct {
 
     /// Fill, stroke and markers of an outline.
     pub fn paintPath(r: *Renderer, id: Id, p: *const Path, st: State, t: Target) Error!void {
+        return r.paintIn(id, p, p.bounds(.identity), st, t);
+    }
+
+    /// The same for an outline that is part of an object with the bounding box `box`.
+    pub fn paintIn(r: *Renderer, id: Id, p: *const Path, box: Box, st: State, t: Target) Error!void {
         const s = st.style;
         try r.work.spend(p.points.items.len * 8);
         const has_markers = !st.clip and s.visible and (s.markers[0] != null or s.markers[1] != null or s.markers[2] != null);
         if (t == .measure) {
             const b = p.bounds(st.m);
             t.measure.box = t.measure.box.join(b);
-            const reach = if (st.clip or s.stroke == .none) 0 else s.stroke_width / 2 * @max(std.math.sqrt2, if (s.join == .miter or s.join == .miter_clip) s.miter_limit else 1) * st.m.growth();
-            t.measure.ink = t.measure.ink.join(if (b.isEmpty() or !(reach >= 0)) b else b.grow(reach));
-            if (has_markers) try marker.draw(r, p, st, .{ .m = st.m, .box = p.bounds(.identity), .viewport = st.viewport }, t);
+            reach(b, st, t.measure);
+            if (has_markers) try marker.draw(r, p, st, .{ .m = st.m, .box = box, .viewport = st.viewport }, t);
             return;
         }
         if (!s.visible) return;
         const c = t.draw;
         if (st.clip) return r.fill(p, st.m, s.clip_rule, .{ .solid = zr.color.rgb(0) }, s.smooth, c);
-        const space: Space = .{ .m = st.m, .box = p.bounds(.identity), .viewport = st.viewport };
+        const space: Space = .{ .m = st.m, .box = box, .viewport = st.viewport };
         for (s.order) |l| switch (l) {
             .fill => {
                 if (!(space.box.x0 < space.box.x1 and space.box.y0 < space.box.y1)) continue;
@@ -801,6 +816,13 @@ pub const Renderer = struct {
         try pic.draw(r, st, placed, shown, t.draw);
     }
 };
+
+/// Count an outline in `b` as drawn, with its stroke.
+pub fn reach(b: Box, st: State, e: *Extent) void {
+    const s = st.style;
+    const by = if (st.clip or s.stroke == .none) 0 else s.stroke_width / 2 * @max(std.math.sqrt2, if (s.join == .miter or s.join == .miter_clip) s.miter_limit else 1) * st.m.growth();
+    e.ink = e.ink.join(if (b.isEmpty() or !(by >= 0)) b else b.grow(by));
+}
 
 fn is(v: ?[]const u8, want: []const u8) bool {
     return std.mem.eql(u8, v orelse return false, want);

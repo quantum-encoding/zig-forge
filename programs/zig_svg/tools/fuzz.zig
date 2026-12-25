@@ -3,6 +3,8 @@
 //!
 //! usage: fuzz SECONDS SEED DIRECTORY...
 //!
+//! The .ttf files in the directories are the fonts; one drawing in sixteen has a damaged one.
+//!
 //! Prints the seed of each failure and the slowest drawing. Checked besides safety: memory is
 //! given back, colour never passes alpha, and the work limit bounds the time.
 
@@ -11,10 +13,11 @@ const svg = @import("zig_svg");
 const zr = @import("zraster");
 
 const words = [_][]const u8{
-    "1e999",                   "-1e30",                      "1e-30",                "0",                  "-0",               "NaN",                   "999999999",        "100%",                   "1em",                                         "none",       "inherit",                               "url(#a)",   "url(#b)",             "#a",     "#b",       "currentColor",   "context-fill",
-    "<g>",                     "</g>",                       "<use href=\"#a\"/>",   "<use href=\"#b\"/>", "<mask id=\"a\">",  "<clipPath id=\"b\">",   "</mask>",          "</clipPath>",            "<pattern id=\"a\" width=\"1\" height=\"1\">", "</pattern>", "<symbol id=\"a\" viewBox=\"0 0 1 1\">", "</symbol>", "<svg width=\"1e9\">", "</svg>", "id=\"a\"", "id=\"b\"",       "transform=\"scale(1e9)\"",
-    "transform=\"rotate(1)\"", "stroke-dasharray=\"0.001\"", "stroke-width=\"1e9\"", "opacity=\"0.5\"",    "mask=\"url(#a)\"", "clip-path=\"url(#b)\"", "fill=\"url(#a)\"", "marker-mid=\"url(#a)\"", "style=\"",                                    "&#x10ffff;", "&amp;",                                 "<![CDATA[", "]]>",                 "<!--",   "-->",      "a9 9 0 1 1 9 9", "M0 0",
-    "Z",                       "q",                          "T",                    "C",
+    "1e999",                   "-1e30",                      "1e-30",                "0",                  "-0",                     "NaN",                   "999999999",        "100%",                   "1em",                                         "none",            "inherit",                               "url(#a)",        "url(#b)",                                    "#a",               "#b",               "currentColor",   "context-fill",
+    "<g>",                     "</g>",                       "<use href=\"#a\"/>",   "<use href=\"#b\"/>", "<mask id=\"a\">",        "<clipPath id=\"b\">",   "</mask>",          "</clipPath>",            "<pattern id=\"a\" width=\"1\" height=\"1\">", "</pattern>",      "<symbol id=\"a\" viewBox=\"0 0 1 1\">", "</symbol>",      "<svg width=\"1e9\">",                        "</svg>",           "id=\"a\"",         "id=\"b\"",       "transform=\"scale(1e9)\"",
+    "transform=\"rotate(1)\"", "stroke-dasharray=\"0.001\"", "stroke-width=\"1e9\"", "opacity=\"0.5\"",    "mask=\"url(#a)\"",       "clip-path=\"url(#b)\"", "fill=\"url(#a)\"", "marker-mid=\"url(#a)\"", "style=\"",                                    "&#x10ffff;",      "&amp;",                                 "<![CDATA[",      "]]>",                                        "<!--",             "-->",              "a9 9 0 1 1 9 9", "M0 0",
+    "<text>",                  "</text>",                    "<tspan>",              "</tspan>",           "<textPath href=\"#a\">", "writing-mode=\"tb\"",   "rotate=\"9 8\"",   "textLength=\"99\"",      "dx=\"1 2 3\"",                                "font-size=\"0\"", "letter-spacing=\"-9\"",                 "\u{645}\u{631}", "\u{928}\u{92E}\u{938}\u{94D}\u{924}\u{947}", "\u{65E5}\u{672C}", "\u{200D}\u{FE0F}", "Z",              "q",
+    "T",                       "C",
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -25,14 +28,18 @@ pub fn main(init: std.process.Init) !void {
     const seconds = try std.fmt.parseInt(i64, argv[1], 10);
     const seed = try std.fmt.parseInt(u64, argv[2], 10);
     var files: std.ArrayList([]const u8) = .empty;
+    var fonts: std.ArrayList([]const u8) = .empty;
     for (argv[3..]) |path| {
         var dir = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
         defer dir.close(io);
         var walker = try dir.walk(keep);
         while (try walker.next(io)) |e| {
             if (e.kind == .file and std.mem.endsWith(u8, e.path, ".svg")) try files.append(keep, try dir.readFileAlloc(io, e.path, keep, .limited(1 << 20)));
+            if (e.kind == .file and std.mem.endsWith(u8, e.path, ".ttf")) try fonts.append(keep, try dir.readFileAlloc(io, e.path, keep, .limited(1 << 24)));
         }
     }
+    var good = svg.compare.families;
+    for (fonts.items) |f| good.add(keep, f) catch continue;
     const from = std.Io.Clock.awake.now(io);
     var count: u64 = 0;
     var drawn: u64 = 0;
@@ -50,8 +57,21 @@ pub fn main(init: std.process.Init) !void {
         const long = r.uintLessThan(u8, 8) == 0;
         const source = if (long) try lengthy(arena.allocator(), r) else try damage(arena.allocator(), r, files.items);
         last = s;
+        var set = good;
+        if (fonts.items.len > 0 and r.uintLessThan(u8, 16) == 0) {
+            const bytes = try arena.allocator().dupe(u8, fonts.items[r.uintLessThan(usize, fonts.items.len)]);
+            for (0..r.intRangeAtMost(usize, 1, 40)) |_| {
+                // The tables that say where things are matter most, and are at the front.
+                const at = r.uintLessThan(usize, if (r.boolean()) @min(bytes.len, 4096) else bytes.len);
+                bytes[at] = if (r.boolean()) 0xFF else r.int(u8);
+            }
+            set = svg.compare.families;
+            set.add(arena.allocator(), bytes) catch {
+                set = good;
+            };
+        }
         const start = std.Io.Clock.awake.now(io);
-        const got = try one(init.gpa, r, source);
+        const got = try one(init.gpa, r, source, &set);
         parsed += @intFromBool(got != .refused);
         drawn += @intFromBool(got == .drawn);
         const took = start.untilNow(io, .awake).nanoseconds;
@@ -122,9 +142,9 @@ fn damage(a: std.mem.Allocator, r: std.Random, files: []const []const u8) ![]u8 
 /// Up to about 300 KB. What grows with the product of two lengths takes far too long at this size.
 fn lengthy(a: std.mem.Allocator, r: std.Random) ![]u8 {
     const ways = [_][]const u8{ "href", "clip-path", "mask", "fill", "stroke", "marker-mid", "marker-start", "style" };
-    const tags = [_][]const u8{ "g", "use", "clipPath", "mask", "pattern", "marker", "symbol", "linearGradient", "radialGradient", "svg", "switch", "path", "rect", "stop", "q", "image" };
-    const names = [_][]const u8{ "transform", "gradientTransform", "patternTransform", "class", "systemLanguage", "requiredFeatures", "d", "points", "stroke-dasharray", "fill", "href", "viewBox", "orient", "font-size", "style", "clip-path", "transform-origin", "preserveAspectRatio", "x", "q" };
-    const bits = [_][]const u8{ "scale(1)", "a ", " ", "fill:red;", "1 ", "M0 0C9 0 0 9 9 9", "url(#a)", "de,", "a", "none ", "h1" };
+    const tags = [_][]const u8{ "g", "use", "clipPath", "mask", "pattern", "marker", "symbol", "linearGradient", "radialGradient", "svg", "switch", "path", "rect", "stop", "q", "image", "text", "tspan", "textPath", "tref" };
+    const names = [_][]const u8{ "transform", "gradientTransform", "patternTransform", "class", "systemLanguage", "requiredFeatures", "d", "points", "stroke-dasharray", "fill", "href", "viewBox", "orient", "font-size", "style", "clip-path", "transform-origin", "preserveAspectRatio", "x", "q", "dx", "rotate", "font-family", "font-weight", "letter-spacing", "baseline-shift", "text-decoration", "textLength", "writing-mode", "startOffset" };
+    const bits = [_][]const u8{ "scale(1)", "a ", " ", "fill:red;", "1 ", "M0 0C9 0 0 9 9 9", "url(#a)", "de,", "a", "none ", "h1", "underline ", "vertical-rl", "'x',", "bolder", "super" };
     const joints = [_][]const u8{ "+", "~", " ", ">", ",", "" };
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(a, "<svg xmlns='http://www.w3.org/2000/svg' width='90' height='60'>");
@@ -165,7 +185,7 @@ fn lengthy(a: std.mem.Allocator, r: std.Random) ![]u8 {
     try out.appendSlice(a, "'/>");
     if (r.boolean()) try out.print(a, "<g {s}", .{try a.dupe(u8, out.items[from .. out.items.len - 2])}) else try out.appendSlice(a, "<g>");
     if (std.mem.endsWith(u8, out.items, "'")) try out.appendSlice(a, ">");
-    const all = [_][]const u8{ "<use href='#p'/>", "<rect width='9' height='9' fill='url(#p)'/>", "<path d='M0 0h9v9' clip-path='url(#p)'/>", "<path d='M0 0h9v9' mask='url(#c0)'/>", "<rect width='9' height='9' stroke='url(#c0)'/>", "<path d='M0 0h1h1h1h1' marker-mid='url(#p)'/>", "<q/>x", "<use href='#c0'/>" };
+    const all = [_][]const u8{ "<use href='#p'/>", "<rect width='9' height='9' fill='url(#p)'/>", "<path d='M0 0h9v9' clip-path='url(#p)'/>", "<path d='M0 0h9v9' mask='url(#c0)'/>", "<rect width='9' height='9' stroke='url(#c0)'/>", "<path d='M0 0h1h1h1h1' marker-mid='url(#p)'/>", "<q/>x", "<use href='#c0'/>", "<text>a</text>", "<text x='1 2 3' y='9'>a b<tspan dy='1'>fi</tspan></text>", "<text><textPath path='M0 0h90'>abc</textPath></text>", "<text y='9' text-decoration='underline'>\u{645}\u{631}\u{62D}\u{628}\u{627}</text>", "<text><tspan>a<tspan>b" };
     const shown = all[r.uintLessThan(usize, all.len)];
     for (0..length(r)) |_| try out.appendSlice(a, shown);
     try out.appendSlice(a, "</g></svg>");
@@ -178,12 +198,12 @@ fn length(r: std.Random) usize {
 
 const Outcome = enum { refused, stopped, drawn };
 
-fn one(gpa: std.mem.Allocator, r: std.Random, source: []const u8) !Outcome {
+fn one(gpa: std.mem.Allocator, r: std.Random, source: []const u8, fonts: *const svg.Fonts) !Outcome {
     // Now and then memory runs out.
     var failing: std.testing.FailingAllocator = .init(gpa, .{ .fail_index = if (r.uintLessThan(u8, 8) == 0) r.uintLessThan(usize, 200) else std.math.maxInt(usize) });
     const a = failing.allocator();
     defer if (failing.allocated_bytes != failing.freed_bytes) @panic("memory not given back");
-    var s = svg.Svg.parse(a, source, .{ .max_work = 50_000_000 }) catch return .refused;
+    var s = svg.Svg.parse(a, source, .{ .max_work = 50_000_000, .fonts = fonts }) catch return .refused;
     defer s.deinit(a);
     var pixels: [96 * 64]u32 = @splat(0);
     const surface = try svg.Surface.fromSlice(&pixels, 96, 64, 96);

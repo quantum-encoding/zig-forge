@@ -1,6 +1,6 @@
 //! How much stack drawing takes at its deepest, for each way of getting there.
 //!
-//! usage: stack [MAX_DEPTH]
+//! usage: stack FONT.ttf [MAX_DEPTH]
 //!
 //! Fills a thread's stack with a pattern, draws a chain as deep as `max_depth` allows, and looks
 //! how far down the pattern is gone.
@@ -28,12 +28,17 @@ const forms = [_][3][]const u8{
     .{ "pattern", "<pattern id='c{d}' width='9' height='9' patternUnits='userSpaceOnUse'><rect width='9' height='9' stroke='url(#c{d})'/></pattern>", "<rect width='9' height='9' stroke='url(#c0)'/>" },
     .{ "pattern on pattern", "<pattern id='c{d}' width='9' height='9' patternUnits='userSpaceOnUse'><rect width='9' height='9' opacity='.9' fill='url(#c{d})'/></pattern>", "<rect width='9' height='9' fill='url(#c0)'/>" },
     .{ "marker", "<marker id='c{d}' orient='9' markerUnits='userSpaceOnUse' markerWidth='9' markerHeight='9'><path d='M0 0H9V9' opacity='.9' marker-start='url(#c{d})'/></marker>", "<path d='M0 0H9V9' marker-start='url(#c0)'/>" },
+    .{ "text", "<pattern id='c{d}' width='9' height='9' patternUnits='userSpaceOnUse'><text y='9' opacity='.9' fill='url(#c{d})'>a</text></pattern>", "<rect width='9' height='9' fill='url(#c0)'/>" },
+    .{ "tspan", "", "" },
 };
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const argv = try init.minimal.args.toSlice(init.arena.allocator());
-    const max: u16 = if (argv.len > 1) try std.fmt.parseInt(u16, argv[1], 10) else 192;
+    const max: u16 = if (argv.len > 2) try std.fmt.parseInt(u16, argv[2], 10) else 128;
+    if (argv.len < 2) return error.Usage;
+    var fonts: svg.Fonts = .{};
+    try fonts.add(init.arena.allocator(), try std.Io.Dir.cwd().readFileAlloc(init.io, argv[1], init.arena.allocator(), .limited(1 << 24)));
     var worst: usize = 0;
     for (forms, 0..) |f, i| {
         var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -43,7 +48,7 @@ pub fn main(init: std.process.Init) !void {
         var used: usize = 0;
         var depth: usize = @as(usize, max) + 8;
         while (depth > 0) : (depth -= 1) {
-            var one: Run = .{ .max = max, .gpa = gpa, .source = try chain(a, i, depth) };
+            var one: Run = .{ .max = max, .fonts = &fonts, .gpa = gpa, .source = try chain(a, i, depth) };
             const t = try std.Thread.spawn(.{ .stack_size = size }, Run.start, .{&one});
             t.join();
             used = @max(used, one.used);
@@ -58,6 +63,7 @@ pub fn main(init: std.process.Init) !void {
 
 const Run = struct {
     max: u16,
+    fonts: *const svg.Fonts,
     gpa: std.mem.Allocator,
     source: []const u8,
     used: usize = 0,
@@ -80,7 +86,7 @@ const Run = struct {
     }
 
     noinline fn draw(r: *Run) !void {
-        var s: svg.Svg = try .parse(r.gpa, r.source, .{});
+        var s: svg.Svg = try .parse(r.gpa, r.source, .{ .fonts = r.fonts });
         defer s.deinit(r.gpa);
         var surface: svg.Surface = try .init(r.gpa, 20, 20);
         defer surface.deinit(r.gpa);
@@ -116,6 +122,12 @@ fn chain(a: std.mem.Allocator, form: usize, depth: usize) ![]const u8 {
         for (0..depth) |_| try out.appendSlice(a, open);
         try out.appendSlice(a, "<rect width='9' height='9' stroke='red' stroke-dasharray='1'/>");
         for (0..depth) |_| try out.appendSlice(a, close);
+    } else if (form == forms.len - 1) {
+        try out.appendSlice(a, "<text y='9'>");
+        for (0..depth) |_| try out.appendSlice(a, "<tspan>");
+        try out.appendSlice(a, "a");
+        for (0..depth) |_| try out.appendSlice(a, "</tspan>");
+        try out.appendSlice(a, "</text>");
     } else {
         try out.appendSlice(a, "<defs>");
         for (0..depth) |i| {

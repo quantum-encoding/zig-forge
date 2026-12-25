@@ -24,7 +24,10 @@ pub fn main(init: std.process.Init) !void {
     if (argv.len < 2) return error.Usage;
     var dir = try Dir.cwd().openDir(io, argv[1], .{ .iterate = true });
     defer dir.close(io);
-    if (argv.len > 4 and std.mem.eql(u8, argv[2], "sheet")) return sheet(io, gpa, keep, dir, argv[3], argv[4..]);
+    var fonts_dir = try dir.openDir(io, "../fonts", .{ .iterate = true });
+    defer fonts_dir.close(io);
+    const fonts = try compare.fontsIn(io, keep, fonts_dir);
+    if (argv.len > 4 and std.mem.eql(u8, argv[2], "sheet")) return sheet(io, gpa, keep, dir, &fonts, argv[3], argv[4..]);
     var shard: usize = 0;
     var of: usize = 1;
     if (argv.len > 2) {
@@ -58,7 +61,7 @@ pub fn main(init: std.process.Init) !void {
         };
         const why = expected(name, source);
         var same = false;
-        if (compare.run(gpa, source, wanted)) |r| {
+        if (compare.run(gpa, source, wanted, &fonts)) |r| {
             same = r.different <= compare.allowed;
             try w.interface.print("{s}\t{d}\t{d}\t", .{ name, r.different, r.largest });
         } else |e| try w.interface.print("{s}\t-\t{t}\t", .{ name, e });
@@ -70,14 +73,13 @@ pub fn main(init: std.process.Init) !void {
     if (wrong > 0) std.process.exit(1);
 }
 
-const Why = enum { none, listed, text, filter };
+const Why = enum { none, listed, filter };
 
-/// `text` and `filter` mark what is not drawn yet.
+/// `filter` marks what is not drawn yet.
 fn expected(name: []const u8, source: []const u8) Why {
     var lines = std.mem.tokenizeScalar(u8, svg.compare.differences, '\n');
     while (lines.next()) |l| if (std.mem.eql(u8, l, name)) return .listed;
     if (std.mem.startsWith(u8, name, "filters/") or std.mem.indexOf(u8, source, "<filter") != null) return .filter;
-    if (std.mem.indexOf(u8, source, "<text") != null or std.mem.eql(u8, name, "structure/image/embedded-svg-with-text")) return .text;
     return .none;
 }
 
@@ -103,7 +105,7 @@ fn load(io: std.Io, a: Allocator, dir: Dir, name: []const u8) ![]const u8 {
     return out.items;
 }
 
-fn sheet(io: std.Io, gpa: Allocator, a: Allocator, dir: Dir, out: []const u8, names: []const [:0]const u8) !void {
+fn sheet(io: std.Io, gpa: Allocator, a: Allocator, dir: Dir, fonts: *const svg.Fonts, out: []const u8, names: []const [:0]const u8) !void {
     const across = 4;
     const cell = 200;
     const w = across * (2 * cell + 10);
@@ -115,7 +117,7 @@ fn sheet(io: std.Io, gpa: Allocator, a: Allocator, dir: Dir, out: []const u8, na
         const top = (i / across) * (cell + 10);
         const png = dir.readFileAlloc(io, try std.fmt.allocPrint(a, "{s}.png", .{name}), a, .limited(1 << 26)) catch null;
         if (png) |p| place(&image, try zi.decode(a, p, .{}), left, top, cell);
-        const mine = compare.drawn(a, try load(io, a, dir, name)) catch continue;
+        const mine = compare.drawn(a, try load(io, a, dir, name), fonts) catch continue;
         place(&image, try svg.toImage(a, mine), left + cell + 2, top, cell);
     }
     const f = try Dir.cwd().createFile(io, out, .{});

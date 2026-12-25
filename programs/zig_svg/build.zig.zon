@@ -7,5 +7,7 @@
     .dependencies = .{
         .zraster = .{ .path = "../zraster" },
         .zig_image = .{ .path = "../zig_image" },
+        .zfont = .{ .path = "../zfont" },
+        .zig_shape = .{ .path = "../zig_shape" },
     },
 }

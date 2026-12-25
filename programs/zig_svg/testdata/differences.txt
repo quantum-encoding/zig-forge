@@ -75,3 +75,91 @@ structure/image/recursive-2
 
 # An SVG picture is drawn at the final size here, and without a clip at its edge there
 structure/image/external-svg-with-transform
+
+# resvg takes the length of a path to within half a unit, which moves and turns the letters.
+# Built with base_arclen_accuracy = 0.0005 instead of 0.5 it draws all of these as here
+structure/transform-origin/on-text-path
+text/alignment-baseline/middle-on-textPath
+text/alignment-baseline/two-textPath-with-middle-on-first
+text/lengthAdjust/text-on-path
+text/textPath/closed-path
+text/textPath/complex
+text/textPath/dy-with-tiny-coordinates
+text/textPath/link-to-rect
+text/textPath/m-A-path
+text/textPath/m-L-Z-path
+text/textPath/method=stretch
+text/textPath/mixed-children-1
+text/textPath/mixed-children-2
+text/textPath/nested
+text/textPath/path-with-ClosePath
+text/textPath/path-with-subpaths
+text/textPath/path-with-subpaths-and-startOffset
+text/textPath/side=right
+text/textPath/simple-case
+text/textPath/spacing=auto
+text/textPath/startOffset=-100
+text/textPath/startOffset=10percent
+text/textPath/startOffset=30
+text/textPath/startOffset=5mm
+text/textPath/tspan-with-absolute-position
+text/textPath/tspan-with-relative-position
+text/textPath/two-paths
+text/textPath/very-long-text
+text/textPath/with-baseline-shift
+text/textPath/with-baseline-shift-and-rotate
+text/textPath/with-big-letter-spacing
+text/textPath/with-coordinates-on-text
+text/textPath/with-coordinates-on-textPath
+text/textPath/with-error-path
+text/textPath/with-invalid-path-and-xlink-href
+text/textPath/with-letter-spacing
+text/textPath/with-path
+text/textPath/with-path-and-xlink-href
+text/textPath/with-rotate
+text/textPath/with-text-anchor
+text/textPath/with-transform-on-a-referenced-path
+text/textPath/with-transform-outside-a-referenced-path
+text/textPath/with-underline
+text/textPath/writing-mode=tb
+
+# Variable fonts are drawn in their default form
+text/font-variation-settings/all-axes-combined
+text/font-variation-settings/auto-font-stretch-condensed
+text/font-variation-settings/auto-font-style-oblique
+text/font-variation-settings/auto-font-weight-700
+text/font-variation-settings/explicit-overrides-auto
+text/font-variation-settings/grad-negative
+text/font-variation-settings/multiple-axes
+text/font-variation-settings/opsz-144
+text/font-variation-settings/slnt-negative
+text/font-variation-settings/wdth-151
+text/font-variation-settings/wdth-25
+text/font-variation-settings/wght-100
+text/font-variation-settings/wght-700
+text/font-variation-settings/xtra-extreme
+text/font-weight/850
+text/font-weight/bolder-on-variable-font
+text/font-weight/lighter-on-variable-font
+
+# Fonts of coloured glyphs or pictures are not drawn in colour, or not at all
+text/color-font/cbdt
+text/color-font/colrv1
+text/color-font/compound-emojis
+text/color-font/compound-emojis-and-coordinates-list
+text/color-font/mixed-text
+text/color-font/sbix
+text/color-font/svg
+text/color-font/writing-mode=tb
+
+# A full stop after Arabic belongs to the Arabic run (UAX #24), and Amiri has one of its own for it
+text/letter-spacing/mixed-scripts
+
+# Letters of one font are not kerned with those of another
+text/tspan/text-shaping-across-multiple-tspan-2
+
+# The ligature is whole here; resvg takes it apart, as the test says, for reasons of its own
+text/text/glyph-splitting
+
+# Text in a tile turned by less than a pixel: edges differ by up to 49 of 255
+paint-servers/pattern/text-child

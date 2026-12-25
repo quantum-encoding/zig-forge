@@ -21,6 +21,7 @@ pub const Matrix = geom.Matrix;
 pub const Box = geom.Box;
 pub const Surface = zr.Surface;
 pub const Diagnostic = xml.Diagnostic;
+pub const Fonts = @import("fonts.zig").Fonts;
 pub const Color = values.Color;
 /// A CSS colour.
 pub const color = values.color;
@@ -36,6 +37,8 @@ pub const ParseOptions = struct {
     /// Pixels where no `font-size` is given; `em` lengths refer to it.
     font_size: f64 = 16,
     diagnostic: ?*Diagnostic = null,
+    /// Must outlive the result. Without fonts no text is drawn.
+    fonts: ?*const Fonts = null,
 };
 
 pub const ParseError = document.Error || error{
@@ -68,6 +71,7 @@ pub const Svg = struct {
     /// Neither size nor view box is given: the content decides.
     loose: bool,
     font_size: f64,
+    fonts: ?*const Fonts,
 
     /// `source` must outlive the result.
     pub fn parse(gpa: Allocator, source: []const u8, o: ParseOptions) ParseError!Svg {
@@ -101,7 +105,7 @@ pub const Svg = struct {
         }
         if (!(size[0] > 0 and size[1] > 0)) return error.NoSize;
         const relative = (w orelse full).unit == .percent or (h orelse full).unit == .percent;
-        var s: Svg = .{ .doc = d, .width = size[0], .height = size[1], .loose = false, .font_size = o.font_size };
+        var s: Svg = .{ .doc = d, .width = size[0], .height = size[1], .loose = false, .font_size = o.font_size, .fonts = o.fonts };
         if (view == null and relative) {
             const b = try s.extent(shared);
             if (b.x1 > 0 and b.y1 > 0 and std.math.isFinite(b.x1) and std.math.isFinite(b.y1)) {
@@ -172,6 +176,7 @@ pub const Svg = struct {
             .image_limits = o.image_limits,
             .nesting = o.nesting,
             .max_depth = o.max_depth,
+            .fonts = s.fonts,
         };
         defer r.deinit();
         try r.root(m, .{ s.width, s.height }, o.depth, t);
@@ -191,4 +196,7 @@ pub fn toImage(gpa: Allocator, s: Surface) error{OutOfMemory}!zi.Image {
 
 test {
     _ = @import("tests.zig");
+    _ = @import("fonts.zig");
+    _ = @import("vertical.zig");
+    _ = @import("text.zig");
 }

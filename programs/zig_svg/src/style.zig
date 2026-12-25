@@ -6,6 +6,7 @@ const values = @import("values.zig");
 const path = @import("path.zig");
 const Rule = @import("raster.zig").Rule;
 const Filter = @import("shader.zig").Filter;
+const fonts = @import("fonts.zig");
 const Color = values.Color;
 
 pub const Layer = enum { fill, stroke, markers };
@@ -49,6 +50,38 @@ pub const Style = struct {
     /// `color-interpolation: linearRGB`.
     linear: bool = false,
     font_size: f64,
+    font: fonts.Request = .{},
+    small_caps: bool = false,
+    kerning: bool = true,
+    letter_spacing: f64 = 0,
+    word_spacing: f64 = 0,
+    anchor: Anchor = .start,
+    /// `dominant-baseline`.
+    baseline: Baseline = .auto,
+    vertical: bool = false,
+    smooth_text: bool = true,
+    lines: Lines = .{},
+
+    pub const Anchor = enum { start, middle, end };
+    pub const Baseline = enum { auto, baseline, alphabetic, @"before-edge", @"text-before-edge", @"text-top", @"after-edge", @"text-after-edge", @"text-bottom", ideographic, middle, central, hanging, mathematical };
+
+    /// `text-decoration`, of the element and those around it.
+    pub const Lines = struct {
+        underline: bool = false,
+        overline: bool = false,
+        through: bool = false,
+
+        pub fn of(text: []const u8) Lines {
+            var l: Lines = .{};
+            var words = std.mem.tokenizeAny(u8, text, " \t\r\n\x0c");
+            while (words.next()) |w| {
+                if (std.mem.eql(u8, w, "underline")) l.underline = true;
+                if (std.mem.eql(u8, w, "overline")) l.overline = true;
+                if (std.mem.eql(u8, w, "line-through")) l.through = true;
+            }
+            return l;
+        }
+    };
 
     /// A dash array as written, with what its units stand for.
     pub const Dashes = struct { text: []const u8 = "", percent: f64 = 0, font_size: f64 = 0 };
@@ -80,8 +113,52 @@ pub const Style = struct {
         if (d.get(id, .@"shape-rendering")) |v| s.smooth = !std.mem.eql(u8, v, "optimizeSpeed") and !std.mem.eql(u8, v, "crispEdges");
         if (d.get(id, .@"image-rendering")) |v| s.image_filter = filterOf(v);
         if (d.get(id, .@"color-interpolation")) |v| s.linear = std.mem.eql(u8, v, "linearRGB");
+        s.applyFont(d, id, diagonal);
+    }
+
+    fn applyFont(s: *Style, d: *const doc.Document, id: doc.Id, diagonal: f64) void {
+        if (d.get(id, .@"font-family")) |v| s.font.families = v;
+        if (d.get(id, .@"font-style")) |v| s.font.slant = if (std.mem.startsWith(u8, v, "oblique")) .oblique else std.meta.stringToEnum(fonts.Slant, v) orelse .normal;
+        if (d.get(id, .@"font-weight")) |v| s.font.weight = weight(v, s.font.weight);
+        if (d.get(id, .@"font-stretch")) |v| s.font.stretch = stretch(v);
+        if (d.get(id, .@"font-variant")) |v| s.small_caps = std.mem.eql(u8, v, "small-caps");
+        if (d.get(id, .@"font-kerning")) |v| s.kerning = !std.mem.eql(u8, v, "none");
+        if (d.get(id, .kerning)) |v| if (d.lengthOf(v)) |l| {
+            s.kerning = l.v != 0;
+        };
+        if (d.get(id, .@"letter-spacing")) |v| s.letter_spacing = if (d.lengthOf(v)) |l| l.resolve(diagonal, s.font_size) else 0;
+        if (d.get(id, .@"word-spacing")) |v| s.word_spacing = if (d.lengthOf(v)) |l| l.resolve(diagonal, s.font_size) else 0;
+        if (d.get(id, .@"text-anchor")) |v| s.anchor = std.meta.stringToEnum(Anchor, v) orelse .start;
+        if (d.get(id, .@"dominant-baseline")) |v| if (!std.mem.eql(u8, v, "no-change")) {
+            s.baseline = std.meta.stringToEnum(Baseline, v) orelse .auto;
+        };
+        if (d.get(id, .@"writing-mode")) |v| s.vertical = std.mem.startsWith(u8, v, "tb") or std.mem.startsWith(u8, v, "vertical-");
+        if (d.get(id, .@"text-rendering")) |v| s.smooth_text = !std.mem.eql(u8, v, "optimizeSpeed");
+        if (d.get(id, .@"text-decoration")) |v| {
+            const own: Lines = .of(v);
+            s.lines = .{ .underline = s.lines.underline or own.underline, .overline = s.lines.overline or own.overline, .through = s.lines.through or own.through };
+        }
     }
 };
+
+fn weight(v: []const u8, parent: f64) f64 {
+    if (std.mem.eql(u8, v, "normal")) return 400;
+    if (std.mem.eql(u8, v, "bold")) return 700;
+    // CSS Fonts 4, 2.2.1.
+    if (std.mem.eql(u8, v, "bolder")) return if (parent < 350) 400 else if (parent < 550) 700 else @max(900, parent);
+    if (std.mem.eql(u8, v, "lighter")) return if (parent < 550) @min(100, parent) else if (parent < 750) 400 else 700;
+    const n = values.number(v) orelse return parent;
+    return if (n >= 1 and n <= 1000) n else parent;
+}
+
+/// 1 to 9, as OS/2 counts them.
+fn stretch(v: []const u8) u8 {
+    const map = std.StaticStringMap(u8).initComptime(.{
+        .{ "ultra-condensed", 1 }, .{ "extra-condensed", 2 }, .{ "condensed", 3 }, .{ "narrower", 3 },       .{ "semi-condensed", 4 },
+        .{ "semi-expanded", 6 },   .{ "expanded", 7 },        .{ "wider", 7 },     .{ "extra-expanded", 8 }, .{ "ultra-expanded", 9 },
+    });
+    return map.get(v) orelse 5;
+}
 
 fn filterOf(v: []const u8) Filter {
     const map = std.StaticStringMap(Filter).initComptime(.{
