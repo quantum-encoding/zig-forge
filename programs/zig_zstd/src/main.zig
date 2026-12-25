@@ -9,6 +9,7 @@ const Io = std.Io;
 const zstd = @import("zstd");
 const console = @import("cli/console.zig");
 const list = @import("cli/list.zig");
+const original = @import("cli/original.zig");
 const Options = @import("cli/options.zig");
 const Size = console.Size;
 const name = console.name;
@@ -190,7 +191,7 @@ const App = struct {
                         if (t == .file) try t.file.cut(app.io, before);
                     };
                 }
-                try t.commit(app, null);
+                try t.commit(app, null, null);
             }
         } else for (app.files) |f| {
             const to = if (o.operation == .check) f else app.nameFor(f) catch |e| {
@@ -259,14 +260,29 @@ const App = struct {
         const t = shared orelse &own;
         var source: Source = .{ .app = app, .file = file, .path = from, .size = if (stat) |s| if (s.kind == .file) s.size else null else null };
         if (packing) try app.compress(&source, t, to) else try app.decompress(&source, t);
-        if (shared == null) try own.commit(app, stat);
+        if (shared == null) try own.commit(app, stat, file);
         app.done += 1;
         if (o.remove) if (stat) |s| {
             if (s.kind != .file) {
                 say(2, "zstd: Refusing to remove non-regular file {f}\n", .{name(from)});
-            } else Io.Dir.cwd().deleteFile(app.io, from) catch |e|
-                return fail("zstd: {f}: {s} \n", .{ name(from), reason(e) });
+            } else try app.remove(from, file, s, &own);
         };
+    }
+
+    /// The new file has its name. Unless the original was all kept in it, it stays.
+    fn remove(app: *App, from: []const u8, file: Io.File, first: Io.File.Stat, t: *const Target) !void {
+        if (t.* == .file) {
+            const to = t.file.path;
+            if (t.file.lost) |why| return fail("zstd: {f}: attributes cannot be kept in {f} ({s}); not removed \n", .{ name(from), name(to), why });
+            original.flushFolder(app.io, to) catch |e|
+                return fail("zstd: {f}: not removed, as {f} may not be on the disk yet: {s} \n", .{ name(from), name(to), reason(e) });
+        }
+        switch (original.remove(app.io, from, file, first)) {
+            .removed => {},
+            .changed => return fail("zstd: {f}: changed or replaced meanwhile; not removed \n", .{name(from)}),
+            .failed => |e| return fail("zstd: {f}: {s}; not removed \n", .{ name(from), reason(e) }),
+            .aside => |other| return fail("zstd: {f}: not removed, its name is {f} now \n", .{ name(from), name(other) }),
+        }
     }
 
     fn compress(app: *App, source: *Source, t: *Target, to: []const u8) !void {
@@ -692,6 +708,8 @@ const Target = union(enum) {
         at: u64 = 0,
         /// The file ends with a hole.
         hole: bool = false,
+        /// Why the attributes of the original are not all here.
+        lost: ?[]const u8 = null,
 
         fn cut(f: *Written, io: Io, at: u64) !void {
             try f.a.file.setLength(io, at);
@@ -706,7 +724,7 @@ const Target = union(enum) {
             .stream => |s| s.file.writeStreamingAll(app.io, b) catch |e| {
                 // Whoever read this has gone, and needs no message.
                 if (e == error.BrokenPipe) std.process.exit(1);
-                return fail("Write error : {f}: {s} \n", .{ name(shownOut(s.path)), reason(e) });
+                return app.fatal(70, "Write error : cannot write block : {s}", .{reason(e)});
             },
             .file => |*f| {
                 const piece = 1 << 15;
@@ -724,7 +742,7 @@ const Target = union(enum) {
                         }
                     }
                     f.a.file.writePositionalAll(app.io, b[from..to], f.at) catch |e|
-                        return fail("Write error : {f}: {s} \n", .{ name(f.path), reason(e) });
+                        return app.fatal(70, "Write error : cannot write block : {s}", .{reason(e)});
                     f.at += to - from;
                     f.hole = false;
                     from = to;
@@ -734,13 +752,13 @@ const Target = union(enum) {
     }
 
     /// Give the file its name, and what its source had besides the content.
-    fn commit(t: *Target, app: *App, from: ?Io.File.Stat) !void {
+    fn commit(t: *Target, app: *App, from: ?Io.File.Stat, source: ?Io.File) !void {
         const f = switch (t.*) {
             .file => |*f| f,
             else => return,
         };
         const file = f.a.file;
-        finishFile(f, app, file, from) catch |e| return fail("zstd: {f}: {s} \n", .{ name(f.path), reason(e) });
+        finishFile(f, app, file, from, source) catch |e| return fail("zstd: {f}: {s} \n", .{ name(f.path), reason(e) });
     }
 
     fn deinit(t: *Target, io: Io) void {
@@ -754,10 +772,12 @@ const Target = union(enum) {
     }
 };
 
-fn finishFile(f: *Target.Written, app: *App, file: Io.File, from: ?Io.File.Stat) !void {
+fn finishFile(f: *Target.Written, app: *App, file: Io.File, from: ?Io.File.Stat, source: ?Io.File) !void {
     if (f.hole) try file.setLength(app.io, f.at);
     if (from) |s| if (s.kind == .file) {
-        try file.setPermissions(app.io, .fromMode(s.permissions.toMode() & 0o777));
+        if (app.o.remove) f.lost = original.carry(source.?, file, .contents);
+        original.setOwner(app.io, source.?, file, s.permissions.toMode());
+        if (app.o.remove and f.lost == null) f.lost = original.carry(source.?, file, .rules);
         file.setTimestamps(app.io, .{ .access_timestamp = .init(s.atime), .modify_timestamp = .init(s.mtime) }) catch {};
     };
     // The source is about to go.

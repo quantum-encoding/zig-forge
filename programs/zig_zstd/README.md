@@ -58,6 +58,11 @@ one, do not install both.
 A file gets its name only when it is complete, so that a failure leaves neither half a file
 nor damage to an older one.
 
+`--rm` is more careful than zstd's. The new file gets the extended attributes and access
+control list of the original. The original goes when the new file and its name were flushed
+to the disk, and only if it is still the file that was read, unchanged. Otherwise it stays,
+with a message and status 1. Capabilities, SELinux labels and set-ID bits are never copied.
+
 ## Not supported
 
 - Making dictionaries (`--train`), benchmarks (`-b`), `--adapt`, `--rsyncable`,
@@ -66,7 +71,6 @@ nor damage to an older one.
 - More than one thread. `-T` and `-B` are accepted and change nothing.
 - Frames of zstd before 0.8, and frames without a magic number.
 - Writing .xz; reading .lzma, .lz, .gz and .lz4.
-- The tool does not copy the owner of a file.
 
 ## Size and speed
 
@@ -113,6 +117,9 @@ These need the reference programs, and were run with zstd 1.5.7 and xz 5.8.2:
 - `tools/interop-xz.sh`: files that xz writes with every filter, and 2,400 damaged ones.
 - `tools/damaged.py`: 6,000 damaged .zst files, judged by both.
 - `tools/compare_cli.py`: the command line.
+- `zig_core_utils/audit/parity.py` and `tool-faults.py` with this `zzstd`: 78 of 84 cases like
+  zstd, 3 with another message, 3 where it leaves no partial output or stops earlier at damage;
+  and `--rm` with each system call made to fail or be the last, 342 checks, nothing lost.
 
 `zig build fuzz -Doptimize=ReleaseSafe` builds a fuzzer for the decoders, dictionaries and
 the encoder: `fuzz SECONDS SEED FILE...`. It uses the same guards, so it finds reads and
