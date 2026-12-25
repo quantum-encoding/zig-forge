@@ -58,5 +58,24 @@ each got a test.
 | `config-host`: any characters pass as a host name | `src/config.zig` | red | 2: configuration files; servers on the command line |
 | `config-root`: the network process may be configured to stay root | `src/config.zig` | red | 1: configuration files |
 | `config-poll`: a poll interval below the polite floor is accepted | `src/config.zig` | red | 1: configuration files |
+| `nts-unique-id`: the unique identifier is not compared | `src/nts.zig` | red | 1: chronyd's NTS NAK is a kiss, and only for the request it answers |
+| `nts-tag`: a wrong authentication tag is ignored | `src/nts.zig` | red | 1: chronyd's answer with any byte changed is refused and changes nothing |
+| `nts-direction`: requests are protected with the server's key | `src/nts.zig` | red | 6: a source with NTS takes nothing from unverified packets; chronyd's NTS NAK is a kiss, and only for the request it answers; chronyd's answer with any byte changed is refused and changes nothing; fields after the authenticator are not used; random and mutated NTS input never crashes; requests chronyd accepted, and its answers: cookies are made up to eight |
+| `nts-associated`: the cookie is not covered by the authenticator | `src/nts.zig` | red | 6: a source with NTS takes nothing from unverified packets; chronyd's NTS NAK is a kiss, and only for the request it answers; chronyd's answer with any byte changed is refused and changes nothing; fields after the authenticator are not used; random and mutated NTS input never crashes; requests chronyd accepted, and its answers: cookies are made up to eight |
+| `nts-unprotected`: an answer without an authenticator is taken | `src/nts.zig` | red | 2: chronyd's NTS NAK is a kiss, and only for the request it answers; chronyd's answer with any byte changed is refused and changes nothing |
+| `nts-replay`: an answer is accepted twice | `src/nts.zig` | red | 1: requests chronyd accepted, and its answers: cookies are made up to eight |
+| `nts-cookie-reuse`: a cookie is sent more than once | `src/nts.zig` | red | 7: a source with NTS takes nothing from unverified packets; chronyd's NTS NAK is a kiss, and only for the request it answers; chronyd's answer with any byte changed is refused and changes nothing; fields after the authenticator are not used; random and mutated NTS input never crashes; requests chronyd accepted, and its answers: cookies are made up to eight; requests with the largest cookies fit a datagram; without cookies there is none |
+| `nts-placeholders`: lost cookies are not asked for again | `src/nts.zig` | red | 4: chronyd's NTS NAK is a kiss, and only for the request it answers; chronyd's answer with any byte changed is refused and changes nothing; requests chronyd accepted, and its answers: cookies are made up to eight; requests with the largest cookies fit a datagram; without cookies there is none |
+| `nts-client`: an unverified answer counts for an NTS source | `src/client.zig` | red | 1: a source with NTS takes nothing from unverified packets |
+| `nts-client-kiss`: an unverified kiss counts for an NTS source | `src/client.zig` | red | 1: a source with NTS takes nothing from unverified packets |
+| `ke-critical`: unknown critical records are ignored | `src/nts.zig` | red | 1: key establishment answers that must be refused |
+| `ke-trailing`: bytes after End of Message are ignored | `src/nts.zig` | red | 1: key establishment answers that must be refused |
+| `ke-aead`: any algorithm the server names is taken | `src/nts.zig` | red | 1: key establishment answers that must be refused |
+| `ke-warning`: warnings are ignored | `src/nts.zig` | red | 1: key establishment answers that must be refused |
+| `ke-host`: any bytes pass as the server's name | `src/nts.zig` | red | 1: key establishment answers that must be refused |
+| `ke-retry`: the retry interval does not grow | `src/nts.zig` | red | 1: RFC 8915: exporter inputs and retry intervals |
+| `nts-no-id`: an answer without a unique identifier is taken | `src/nts.zig` | red | 1: an answer sealed with the right key but without the unique identifier is refused |
+| `nts-size`: a request may be larger than a datagram | `src/nts.zig` | red | 1: requests with the largest cookies fit a datagram; without cookies there is none |
 
-45 mutations, 45 red, 0 not.
+63 mutations, 63 red: the first 45 run before `nts.zig` was added, the last 18 with it. Of those,
+`nts-no-id` and `nts-size` survived their first run and got tests.

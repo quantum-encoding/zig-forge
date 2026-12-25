@@ -16,5 +16,12 @@ export fn zntp_check(bytes: [*]const u8, len: usize, now: i64, seed: u64) i64 {
     var d = zntp.Discipline.init(.{});
     _ = c.learnFrequency(e.survivors);
     _ = d.update(e.unix_minus_raw, e.jitter);
+    const r = zntp.nts.parseResponse(bytes[0..len]) catch return 0;
+    var session = zntp.nts.Session.init(@splat(1), @splat(2), &r);
+    var out: [zntp.packet.max_datagram]u8 = undefined;
+    var header: [48]u8 = undefined;
+    zntp.packet.Header.request(seed).encode(&header);
+    _ = session.protect(&header, prng.random(), &out) catch return 0;
+    _ = session.verify(bytes[0..len]);
     return c.nextWake() orelse 0;
 }

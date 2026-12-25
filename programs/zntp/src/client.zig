@@ -74,7 +74,7 @@ pub const Outcome = enum {
 
 pub const Source = struct {
     state: State = .free,
-    /// Answers must have passed NTS authentication.
+    /// Answers must have passed NTS verification.
     authenticated: bool = false,
     filter: filter.Filter = .{},
     track: frequency.Track = .{},
@@ -228,8 +228,9 @@ pub const Client = struct {
         c.sources[source].sent_at = at;
     }
 
-    /// `authentic`: the datagram passed NTS verification for this source's request.
-    pub fn receive(c: *Client, source: usize, datagram: []const u8, arrived: i64, authentic: bool) Outcome {
+    /// `verified`: nts.Session.verify did not call the datagram bad. It only matters for a
+    /// source added as authenticated.
+    pub fn receive(c: *Client, source: usize, datagram: []const u8, arrived: i64, verified: bool) Outcome {
         const s = &c.sources[source];
         const nonce = s.nonce orelse return .ignored_no_request;
         if (s.state != .active) return .ignored_no_request;
@@ -239,9 +240,7 @@ pub const Client = struct {
         if (h.origin.raw != nonce) return .ignored_wrong_origin;
 
         if (packet.kiss(h)) |code| {
-            // An NTS NAK is by nature unauthenticated; any other kiss must be authentic when
-            // the source is. The caller has matched the unique identifier of an NTS NAK.
-            if (s.authenticated and !authentic and code != .nts_nak) return .ignored_unauthenticated;
+            if (s.authenticated and !verified) return .ignored_unauthenticated;
             s.nonce = null;
             switch (code) {
                 .deny, .restrict => {
@@ -262,7 +261,7 @@ pub const Client = struct {
                 .other => return .kiss_other,
             }
         }
-        if (s.authenticated and !authentic) return .ignored_unauthenticated;
+        if (s.authenticated and !verified) return .ignored_unauthenticated;
 
         // The answer is used up whatever it says, so replaying it does nothing.
         s.nonce = null;

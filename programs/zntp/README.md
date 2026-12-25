@@ -45,12 +45,19 @@ whenever it is more than 128 ms wrong.
   honest servers does not hand the clock to the rest. Use at least four.
 - **Discipline** (`discipline.zig`, `frequency.zig`): when to step, slew or refuse, and a per-server estimate of the oscillator's error.
 
+- **NTS** (`nts.zig`): a library only, see below. Key establishment request and response,
+  exporter inputs, retry intervals; packets with unique identifier, cookies (never sent twice),
+  placeholders and AEAD_AES_SIV_CMAC_256 from `std.crypto`. Cookies are not kept on disk.
+
 ## Not supported
 
 - Server, symmetric, broadcast and manycast modes; NTPv3 and older; interleaved mode (RFC 9769).
 - Symmetric-key MACs and Autokey. Without NTS, an attacker on the path can forge answers.
 - Leap seconds are parsed but not announced to the system.
-- NTS (RFC 8915) is not here yet; a server marked `nts` is an error, never asked without it.
+- NTS (RFC 8915) end to end. `src/nts.zig` has the key establishment messages and the packet
+  protection, but the keys come from a TLS 1.3 connection with ALPN and a key exporter, and
+  neither `std.crypto.tls.Client` (0.17.0) nor anything in this repository has those. Until
+  then a server marked `nts` in the configuration is an error, never asked without NTS.
 - Setting the clock on macOS. Kernel receive timestamps. Noticing a suspend: restart zntp.
 
 ## Tests

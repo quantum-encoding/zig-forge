@@ -9,6 +9,10 @@ const Timestamp = time.Timestamp;
 const sim = @import("sim.zig");
 const testing = std.testing;
 
+test {
+    _ = @import("nts_tests.zig");
+}
+
 const s_ns = time.ns_per_s;
 const minute = 60 * s_ns;
 const hour = 60 * minute;

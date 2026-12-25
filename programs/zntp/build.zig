@@ -24,6 +24,14 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(exe);
 
+    const probe = b.addExecutable(.{ .name = "nts-probe", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/nts_probe.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    probe.root_module.addImport("zntp", mod);
+    b.step("nts-probe", "Build the helper of tools/chrony_nts.py").dependOn(&b.addInstallArtifact(probe, .{}).step);
+
     const test_step = b.step("test", "Vectors, simulated networks, hostile input; freestanding compile check");
     const suite_mod = b.createModule(.{
         .root_source_file = b.path("src/tests.zig"),
@@ -32,6 +40,7 @@ pub fn build(b: *std.Build) void {
     });
     suite_mod.addImport("zntp", mod);
     suite_mod.addAnonymousImport("chrony.txt", .{ .root_source_file = b.path("vectors/chrony.txt") });
+    suite_mod.addAnonymousImport("chrony_nts.txt", .{ .root_source_file = b.path("vectors/chrony_nts.txt") });
     suite_mod.addAnonymousImport("zntp.conf.example", .{ .root_source_file = b.path("zntp.conf.example") });
     const suite = b.addTest(.{ .root_module = suite_mod, .use_llvm = true, .use_lld = target.result.os.tag == .linux });
     const suite_step = b.step("suite", "Only the tests, without the compile checks (tools/mutate.py)");
