@@ -321,6 +321,18 @@ test "the client refuses a server it cannot authenticate, with the right alert" 
     try e.connect();
 }
 
+test "an impostor with the server's certificate but not its key is refused" {
+    // The whole handshake is consistent; only the signature is not the certificate's.
+    const s = try Sim.create(testing.allocator, .{});
+    defer s.destroy();
+    s.credential[0].key = .{ .ed25519 = try .generateDeterministic(@splat(5)) };
+    var e: Echo = .{ .s = s };
+    defer e.deinit();
+    try e.until(isClientClosed);
+    try testing.expect(!e.client_connected);
+    try testing.expectEqual(0x100 + 51, e.client_closed.?.code);
+}
+
 test "no common ALPN protocol: alert 120" {
     const s = try Sim.create(testing.allocator, .{ .client_alpn = &.{"nope"} });
     defer s.destroy();

@@ -223,7 +223,8 @@ test "a large body waits for flow control instead of memory" {
     try p.connect();
     _ = try p.client.sendRequest(&get, true);
     while (!std.mem.endsWith(u8, p.client_log.items, "end ")) try p.step();
-    try testing.expectEqual(5_000_000, std.mem.count(u8, p.client_log.items, "z"));
+    // One more is in the header value "zig_quic".
+    try testing.expectEqual(5_000_000 + 1, std.mem.count(u8, p.client_log.items, "z"));
     try testing.expect(std.mem.endsWith(u8, p.client_log.items, "zend "));
 }
 

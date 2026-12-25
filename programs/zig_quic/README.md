@@ -101,28 +101,28 @@ Everything a peer can make us remember has a bound:
 
 ## Tests
 
-`zig build test` runs @@TESTS@@ tests:
+`zig build test` runs 92 tests:
 
 | Anchor | Source | Result |
 |---|---|---|
 | RFC 9001 Appendix A, all of it: keys, client and server Initial, Retry, ChaCha20 packet, key update | `testdata/rfc9001_appendix_a.txt`, cut from the RFC by `tools/extract_rfc9001.py` | byte for byte |
 | RFC 9000 Appendix A.1 to A.3 examples | in `src/codec_test.zig` | all |
 | RFC 9204 Appendix B, all five examples | `testdata/rfc9204_appendix_b.txt`, cut by `tools/extract_rfc9204.py` | all |
-| QPACK by six other encoders (f5, ls-qpack, nghttp3, proxygen, qthingey, quinn) | `testdata/qifs`, from github.com/qpackers/qifs at da52cd9 (MIT; `SHA256SUMS`) | 432 of 432 field sections |
+| QPACK by six other encoders (f5, ls-qpack, nghttp3, proxygen, qthingey, quinn) | `testdata/qifs`, from github.com/qpackers/qifs at da52cd9 (its licence and `SHA256SUMS` beside it) | 432 of 432 field sections |
 | qifs `encoded/errors` | copied into `src/qpack_test.zig` | 10 of 12 refused; err9 and err10 were written for an older draft's static table and are valid in RFC 9204 |
 
-RFC texts used, by sha256: 9001 `3bbaecdf...f98a591`, 9204 `926b4d7e...3c931` (in full in the
-extracted files).
+The extracted files name the RFC's URL and the sha256 of the text they were cut from.
 
 The rest are our own: whole connections on a virtual network with seeded loss, reordering,
 duplication and corruption (`src/sim.zig`); a peer with valid keys that breaks one rule at a
 time and must be answered with the RFC's error code (`src/hostile_test.zig`,
 `src/h3_test.zig`); each byte of the server's TLS flight changed in turn; allocation failure at
-every point; random bytes at every parser. `MUTATIONS.md` records that the checks are tested.
+every point; random bytes at every parser. `MUTATIONS.md` lists 67 checks that were broken on purpose, and
+the tests that noticed.
 
 ## Interop
 
-`interop/run.py` runs these on loopback, @@INTEROP@@ on 25 Dec 2026:
+`interop/run.py` runs these on loopback, 31 of 31 on 25 Dec 2026:
 
 | Peer | Runs |
 |---|---|

@@ -48,7 +48,7 @@ MUTATIONS = [
     m("qpack-evicted", C, "an entry above Required Insert Count may be used", "qpack.zig", "        if (index >= required) return error.Malformed;\n", "        _ = required;\n"),
     m("qpack-section-limit", C, "a field section may be any size", "qpack.zig", "            if (total > d.max_section) return error.SectionTooLarge;\n"),
     m("qpack-refs", C, "entries still referred to may be evicted", "qpack.zig", "if (x.refs > 0 or index >= e.known_received) return false;", "if (index >= e.known_received) return false;"),
-    m("qpack-early-length", C, "an impossible string length is waited for", "qpack.zig", "        if (least > max) return error.Malformed;\n", "        _ = least;\n"),
+    m("qpack-early-length", C, "an impossible string length is waited for", "qpack.zig", "        if (least > max) return error.Malformed;\n", "        if (least > max and max > 1 << 40) return error.Malformed;\n"),
     m("qpack-increment", C, "the peer may acknowledge inserts never made", "qpack.zig", "if (more == 0 or more > e.table.inserted - e.known_received) return error.Malformed;", "if (more == 0) return error.Malformed;"),
     # connection
     m("amplification", "at most three times", "an unvalidated client gets five times what it sent", "connection.zig", "return 3 * p.received -| p.sent;", "return 5 * p.received -| p.sent;"),
@@ -75,12 +75,12 @@ MUTATIONS = [
     m("crypto-ahead", "every violation", "CRYPTO data is buffered without limit", "connection.zig", "        if (offset + data.len > sp.crypto_recv.base + max_crypto_ahead) return error.CryptoBufferExceeded;\n", "        if (offset + data.len > sp.crypto_recv.base + max_crypto_ahead) return;\n"),
     m("challenge-once", "address changes", "PATH_CHALLENGE is sent once only", "connection.zig", "            c.path.challenge_pending = true;\n            c.path.challenge_again", "            c.path.challenge_again"),
     m("path-response", "PATH_RESPONSE that does not echo", "any PATH_RESPONSE validates a path", "connection.zig", "if (c.path.validate_by != null and std.crypto.timing_safe.eql([8]u8, data, c.path.challenge)) {", "if (c.path.validate_by != null and data.len == 8) {"),
-    m("no-probe", "tail loss is probed", "nothing is sent on a probe timeout", "connection.zig", "        sp.probes = if (sp.eliciting_in_flight > 0) 2 else 1;\n        var n: u8 = 0;", "        sp.probes = 0;\n        var n: u8 = 2;"),
+    m("no-probe", "tail loss is probed", "nothing is sent on a probe timeout", "connection.zig", "            c.onPto(p.which) catch |e| return c.fail(now, e);\n", "            c.pto_count += 1;\n"),
     m("cc-no-halve", "window halves", "congestion does not shrink the window", "recovery.zig", "c.ssthresh = c.window / 2;", "c.ssthresh = c.window;"),
     m("rtt-min", "round-trip time", "the peer's delay may push a sample below the minimum", "recovery.zig", "if (sample >= r.min + ack_delay) sample - ack_delay else sample", "sample -| ack_delay"),
     # the client's TLS
     m("tls-finished", "TLS client: no changed", "the server's Finished is not checked", "tls_client.zig", "        if (!want.eql(msg[4..])) return error.DecryptError;\n", "        _ = want;\n"),
-    m("tls-cert-verify", "TLS client: no changed", "CertificateVerify is not checked", "tls_client.zig", "        try verifySignature(&hs.server_key.?, scheme, sig, &parts);\n", "        if (scheme == 0) try verifySignature(&hs.server_key.?, scheme, sig, &parts);\n"),
+    m("tls-cert-verify", "impostor with the server's certificate", "CertificateVerify is not checked", "tls_client.zig", "        try verifySignature(&hs.server_key.?, scheme, sig, &parts);\n", "        if (scheme == 0) try verifySignature(&hs.server_key.?, scheme, sig, &parts);\n"),
     m("tls-name", "cannot authenticate", "the server's name is not checked", "tls_client.zig", "                subject.verifyHostName(hs.config.server_name) catch return error.BadCertificate;\n"),
     m("tls-root", "cannot authenticate", "any chain is trusted", "tls_client.zig", "        if (!trusted) return error.UnknownCa;\n"),
     m("tls-alpn", "what EncryptedExtensions", "the server need not pick a protocol", "tls_client.zig", "        if (hs.chosen_alpn == null) return error.NoApplicationProtocol;\n"),
@@ -98,6 +98,11 @@ MUTATIONS = [
     m("h3-length", "malformed requests", "content-length need not match the body", "h3_message.zig", "        if (c.content_length) |n| if (c.got != n) return error.Malformed;\n", "        if (c.content_length) |n| if (c.got > n) return error.Malformed;\n"),
     m("h3-host", "malformed requests", "host may differ from :authority", "h3_message.zig", "        if (authority != null and p.host != null and !std.mem.eql(u8, authority.?, p.host.?)) return error.Malformed;\n"),
 ]
+
+
+def errors(out):
+    """The lines worth reading: not the compiler's command line."""
+    return "\n".join(l[:300] for l in out.split("\n") if "error:" in l and "failed command" not in l) or out[-500:]
 
 
 def limited(cmd, cwd, seconds):
@@ -142,7 +147,7 @@ def main():
         for t in sorted({x["tests"] or "" for x in MUTATIONS if not a.only or x["id"] in a.only}):
             out, rc, tests = suite(t or None)
             if rc != 0:
-                sys.exit("not green before mutating (%s):\n%s" % (t or "codec", out[-2000:]))
+                sys.exit("not green before mutating (%s):\n%s" % (t or "codec", errors(out)))
         rows, bad = [], 0
         for x in MUTATIONS:
             if a.only and x["id"] not in a.only:
@@ -159,7 +164,7 @@ def main():
             names = [t.split(".test.")[-1] for t in tests]
             print("%s: %s; %d tests" % (x["id"], verdict, len(names)), file=sys.stderr, flush=True)
             if verdict != "red":
-                print(out[-1500:], file=sys.stderr)
+                print(errors(out), file=sys.stderr)
             shown = "; ".join(names[:3]) + ("; and %d more" % (len(names) - 3) if len(names) > 3 else "")
             rows.append("| `%s`: %s | `%s` | %s | %d: %s |" % (x["id"], x["what"], x["file"], verdict, len(names), shown))
         print("| mutation | file | result | tests red |\n|---|---|---|---|")

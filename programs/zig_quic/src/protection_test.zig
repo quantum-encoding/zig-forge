@@ -178,3 +178,24 @@ test "every flipped bit of a protected packet is refused" {
         try testing.expectError(error.AuthenticationFailed, keys.packet.open(pn, pkt[0..h.len], long.pn_offset + u.pn_len));
     }
 }
+
+test "RFC 9001 section 5.4.1: the packet type stays readable, whatever the mask" {
+    // Neither of the RFC's long header samples has the mask bit that would show a mistake.
+    const s = protection.initialSecrets("12345678");
+    const keys: protection.Keys = .derive(.aes_128_gcm_sha256, &s.client);
+    for (0..64) |pn| {
+        for ([_]packet.LongType{ .initial, .handshake }) |kind| {
+            var buf: [100]u8 = @splat(0);
+            var w: quic.wire.Writer = .init(&buf);
+            const at = try packet.writeLong(&w, kind, .empty, .empty, "", pn, 1);
+            packet.patchLength(&buf, at, 1 + 20 + 16);
+            const n = protection.protect(&keys, pn, &buf, at.pn_offset, 1, 20);
+            try testing.expectEqual(kind, (try packet.parse(buf[0..n], 0)).header.long.type);
+        }
+        var buf: [100]u8 = @splat(0);
+        var w: quic.wire.Writer = .init(&buf);
+        const at = try packet.writeShort(&w, .empty, 0, pn, 1);
+        _ = protection.protect(&keys, pn, &buf, at, 1, 20);
+        try testing.expectEqual(0x40, buf[0] & 0xe0);
+    }
+}
