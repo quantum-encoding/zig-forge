@@ -83,6 +83,7 @@ MUTATIONS = [
     m("tls-cert-verify", "impostor with the server's certificate", "CertificateVerify is not checked", "tls_client.zig", "        try verifySignature(&hs.server_key.?, scheme, sig, &parts);\n", "        if (scheme == 0) try verifySignature(&hs.server_key.?, scheme, sig, &parts);\n"),
     m("tls-name", "cannot authenticate", "the server's name is not checked", "tls_client.zig", "                subject.verifyHostName(hs.config.server_name) catch return error.BadCertificate;\n"),
     m("tls-root", "cannot authenticate", "any chain is trusted", "tls_client.zig", "        if (!trusted) return error.UnknownCa;\n"),
+    m("tls-path-len", "an issuer that may not sign", "a chain may be deeper than its issuers allow", "tls_client.zig", "                    if (intermediates > max) return error.BadCertificate;\n", "                    _ = max;\n"),
     m("tls-alpn", "what EncryptedExtensions", "the server need not pick a protocol", "tls_client.zig", "        if (hs.chosen_alpn == null) return error.NoApplicationProtocol;\n"),
     # HTTP/3
     m("h3-settings-first", "connection errors", "the control stream may start with any frame", "h3.zig", "            if (t != frame_type.settings) return error.MissingSettings;\n"),

@@ -24,6 +24,10 @@ The first run had 63 of 67 red. What the other four showed:
 - `no-probe` did not do what it said (it still resent the data), and `qpack-early-length` did not
   compile. Both were rewritten, and are red.
 
+`tls-path-len` was added and run the same day, by itself. Whether an issuer may sign at all is
+checked in the forge's patched std (`Certificate.Parsed.isCa`), out of this tool's reach. In a
+copy of std without the CA half of it, and then without the keyCertSign half, the same test was red.
+
 Two bugs were found by other tests and have a mutation to keep them out: `challenge-once` (a
 lost PATH_RESPONSE left a new path unvalidated for good) and `h3-body-event` (a body was
 announced before its bytes were there, which kept the event loop spinning; found by curl).
@@ -84,6 +88,7 @@ announced before its bytes were there, which kept the event loop spinning; found
 | `tls-cert-verify`: CertificateVerify is not checked | `src/tls_client.zig` | red | 1: an impostor with the server's certificate but not its key is refused |
 | `tls-name`: the server's name is not checked | `src/tls_client.zig` | red | 1: the client refuses a server it cannot authenticate, with the right alert |
 | `tls-root`: any chain is trusted | `src/tls_client.zig` | red | 1: the client refuses a server it cannot authenticate, with the right alert |
+| `tls-path-len`: a chain may be deeper than its issuers allow | `src/tls_client.zig` | red | 1: an issuer that may not sign, or not that deep a chain, is refused |
 | `tls-alpn`: the server need not pick a protocol | `src/tls_client.zig` | red | 1: TLS client: what EncryptedExtensions must and must not hold |
 | `h3-settings-first`: the control stream may start with any frame | `src/h3.zig` | red | 1: connection errors: each rule with its code |
 | `h3-critical`: a critical stream may end | `src/h3.zig` | red | 1: connection errors: each rule with its code |

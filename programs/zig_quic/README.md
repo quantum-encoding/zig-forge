@@ -101,7 +101,7 @@ Everything a peer can make us remember has a bound:
 
 ## Tests
 
-`zig build test` runs 92 tests:
+`zig build test` runs 93 tests:
 
 | Anchor | Source | Result |
 |---|---|---|
@@ -126,7 +126,7 @@ The rest are our own: whole connections on a virtual network with seeded loss, r
 duplication and corruption (`src/sim.zig`); a peer with valid keys that breaks one rule at a
 time and must be answered with the RFC's error code (`src/hostile_test.zig`,
 `src/h3_test.zig`); each byte of the server's TLS flight changed in turn; allocation failure at
-every point; random bytes at every parser. `MUTATIONS.md` lists 67 checks that were broken on purpose, and
+every point; random bytes at every parser. `MUTATIONS.md` lists 68 checks that were broken on purpose, and
 the tests that noticed.
 
 ## Interop

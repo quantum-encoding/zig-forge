@@ -2,6 +2,7 @@
 const std = @import("std");
 const quic = @import("zig_quic");
 const sim = @import("sim.zig");
+const certs = @import("test_certs.zig");
 const testing = std.testing;
 const Sim = sim.Sim;
 
@@ -319,6 +320,32 @@ test "the client refuses a server it cannot authenticate, with the right alert" 
     var e: Echo = .{ .s = s };
     defer e.deinit();
     try e.connect();
+}
+
+test "an issuer that may not sign, or not that deep a chain, is refused" {
+    const cases = [_]struct { issuers: []const u8, fine: bool }{
+        .{ .issuers = certs.inter, .fine = true },
+        .{ .issuers = certs.inter_not_ca, .fine = false },
+        .{ .issuers = certs.inter_no_sign, .fine = false },
+        .{ .issuers = certs.inter_of_upper ++ "\n" ++ certs.upper_1, .fine = true },
+        .{ .issuers = certs.inter_of_upper ++ "\n" ++ certs.upper_0, .fine = false },
+    };
+    inline for (cases) |c| {
+        const s = try Sim.create(testing.allocator, .{});
+        defer s.destroy();
+        const chain = try quic.tls.Credential.fromPem(testing.allocator, certs.inter_leaf ++ "\n" ++ c.issuers, certs.quick_leaf_key);
+        s.credential[0].deinit(testing.allocator);
+        s.credential[0] = chain;
+        var e: Echo = .{ .s = s };
+        defer e.deinit();
+        if (c.fine) {
+            try e.connect();
+        } else {
+            try e.until(isServerClosed);
+            try testing.expect(!e.client_connected);
+            try testing.expectEqual(0x100 + 42, e.client_closed.?.code);
+        }
+    }
 }
 
 test "an impostor with the server's certificate but not its key is refused" {

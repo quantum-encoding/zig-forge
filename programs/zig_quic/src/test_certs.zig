@@ -75,6 +75,106 @@ pub const quick_leaf =
     \\-----END CERTIFICATE-----
 ;
 
+/// Like `quick_leaf`, but signed by "zig_quic inter". The certificates below are the issuers a
+/// test can put behind it; all have the key of `quick_root`.
+pub const inter_leaf =
+    \\-----BEGIN CERTIFICATE-----
+    \\MIIBlTCCATygAwIBAgIQTgWbRYc9hLQZ/LqlU9KjPzAKBggqhkjOPQQDAjAZMRcw
+    \\FQYDVQQDDA56aWdfcXVpYyBpbnRlcjAgFw0yNjEyMjUxMDIzMDZaGA8yMTI2MTIw
+    \\MTEwMjMwNlowFDESMBAGA1UEAwwJbG9jYWxob3N0MCowBQYDK2VwAyEAGb9ECWmE
+    \\zf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuGjgZcwgZQwHwYDVR0RBBgwFoIJbG9j
+    \\YWxob3N0gglxdWljLnRlc3QwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4Aw
+    \\EwYDVR0lBAwwCgYIKwYBBQUHAwEwHQYDVR0OBBYEFKKMwfhuWWDT4DrnXJYsl6jU
+    \\SCk8MB8GA1UdIwQYMBaAFFtwp5gX95/2N9L349xEbCEJ17vUMAoGCCqGSM49BAMC
+    \\A0cAMEQCIGLmn98Gux8S3UfPQvxlDRq5Z5J8F8+CGVRaFDkNqy13AiAaW0kf+Wwl
+    \\cZRC7PhgzML+XrJBOYmOHctttgKq0iyYew==
+    \\-----END CERTIFICATE-----
+;
+
+/// May sign certificates.
+pub const inter =
+    \\-----BEGIN CERTIFICATE-----
+    \\MIIBeTCCAR+gAwIBAgIQSWVsfcx8bbYUmqfTKN/C3zAKBggqhkjOPQQDAjAeMRww
+    \\GgYDVQQDDBN6aWdfcXVpYyBxdWljayByb290MCAXDTI2MTIyNTEwMjMwNloYDzIx
+    \\MjYxMjAxMTAyMzA2WjAZMRcwFQYDVQQDDA56aWdfcXVpYyBpbnRlcjBZMBMGByqG
+    \\SM49AgEGCCqGSM49AwEHA0IABEIlSPiPt4L/teyjdERSxyoeVY+9b3O+XkjpMjLM
+    \\RcWxbEzRDEy41bihcTnpSILImSVymTQl9BQZq36QpCpJQnKjQjBAMA8GA1UdEwEB
+    \\/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBRbcKeYF/ef9jfS9+Pc
+    \\RGwhCde71DAKBggqhkjOPQQDAgNIADBFAiEAyrfpsOZ+buRkBjc0JCjL1ZsDQNS2
+    \\k4gpmZLn4ExhJW8CIEP2AeBSbominDFLAaTrVuGn4yWnnS+vO0D/SS4ELv7g
+    \\-----END CERTIFICATE-----
+;
+
+/// CA:FALSE.
+pub const inter_not_ca =
+    \\-----BEGIN CERTIFICATE-----
+    \\MIIBdzCCARygAwIBAgIQSglyizA4zZeRn562QRi4zzAKBggqhkjOPQQDAjAeMRww
+    \\GgYDVQQDDBN6aWdfcXVpYyBxdWljayByb290MCAXDTI2MTIyNTEwMjMwNloYDzIx
+    \\MjYxMjAxMTAyMzA2WjAZMRcwFQYDVQQDDA56aWdfcXVpYyBpbnRlcjBZMBMGByqG
+    \\SM49AgEGCCqGSM49AwEHA0IABEIlSPiPt4L/teyjdERSxyoeVY+9b3O+XkjpMjLM
+    \\RcWxbEzRDEy41bihcTnpSILImSVymTQl9BQZq36QpCpJQnKjPzA9MAwGA1UdEwEB
+    \\/wQCMAAwDgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBRbcKeYF/ef9jfS9+PcRGwh
+    \\Cde71DAKBggqhkjOPQQDAgNJADBGAiEAxBCR2N4/5hq/KD2Q7UPT43UOKblBtx+6
+    \\FK/Z4j0s0LQCIQC/J5tO/mwggf2oPIxPgBvgZ1+IlwQJzsv0aM/nOVlWMQ==
+    \\-----END CERTIFICATE-----
+;
+
+/// CA:TRUE, but its key usage has no keyCertSign.
+pub const inter_no_sign =
+    \\-----BEGIN CERTIFICATE-----
+    \\MIIBejCCAR+gAwIBAgIQSRm36ZdKVB/zYiCd8cF53DAKBggqhkjOPQQDAjAeMRww
+    \\GgYDVQQDDBN6aWdfcXVpYyBxdWljayByb290MCAXDTI2MTIyNTEwMjMwNloYDzIx
+    \\MjYxMjAxMTAyMzA2WjAZMRcwFQYDVQQDDA56aWdfcXVpYyBpbnRlcjBZMBMGByqG
+    \\SM49AgEGCCqGSM49AwEHA0IABEIlSPiPt4L/teyjdERSxyoeVY+9b3O+XkjpMjLM
+    \\RcWxbEzRDEy41bihcTnpSILImSVymTQl9BQZq36QpCpJQnKjQjBAMA8GA1UdEwEB
+    \\/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgGCMB0GA1UdDgQWBBRbcKeYF/ef9jfS9+Pc
+    \\RGwhCde71DAKBggqhkjOPQQDAgNJADBGAiEA0nMWTazdZ5G988M9B3I9jMcxgtqI
+    \\6gl5WEoZqmBoZcYCIQCM9VCmOfWDAiJ8GFnoE88tkDqIA9T3lyf7izZ3M/UYow==
+    \\-----END CERTIFICATE-----
+;
+
+/// May sign, and is itself signed by "zig_quic upper".
+pub const inter_of_upper =
+    \\-----BEGIN CERTIFICATE-----
+    \\MIIBczCCARqgAwIBAgIQTQygv4se0is+JCFlVqjNpjAKBggqhkjOPQQDAjAZMRcw
+    \\FQYDVQQDDA56aWdfcXVpYyB1cHBlcjAgFw0yNjEyMjUxMDIzMDZaGA8yMTI2MTIw
+    \\MTEwMjMwNlowGTEXMBUGA1UEAwwOemlnX3F1aWMgaW50ZXIwWTATBgcqhkjOPQIB
+    \\BggqhkjOPQMBBwNCAARCJUj4j7eC/7Xso3REUscqHlWPvW9zvl5I6TIyzEXFsWxM
+    \\0QxMuNW4oXE56UiCyJklcpk0JfQUGat+kKQqSUJyo0IwQDAPBgNVHRMBAf8EBTAD
+    \\AQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUW3CnmBf3n/Y30vfj3ERsIQnX
+    \\u9QwCgYIKoZIzj0EAwIDRwAwRAIgUDwjgmnbSpRUF4jq1CMQ0akSmKPOJKFcpC0f
+    \\HG4bvw8CIFd1K2o4KAOAmp3/IYfrJ494g+8o+GN5fCOG2xWwud/6
+    \\-----END CERTIFICATE-----
+;
+
+/// pathlen:0, so nothing it signs may be a CA in the chain.
+pub const upper_0 =
+    \\-----BEGIN CERTIFICATE-----
+    \\MIIBfDCCASKgAwIBAgIQRIRsaXaRhghoZWdww/EgmTAKBggqhkjOPQQDAjAeMRww
+    \\GgYDVQQDDBN6aWdfcXVpYyBxdWljayByb290MCAXDTI2MTIyNTEwMjMwNloYDzIx
+    \\MjYxMjAxMTAyMzA2WjAZMRcwFQYDVQQDDA56aWdfcXVpYyB1cHBlcjBZMBMGByqG
+    \\SM49AgEGCCqGSM49AwEHA0IABEIlSPiPt4L/teyjdERSxyoeVY+9b3O+XkjpMjLM
+    \\RcWxbEzRDEy41bihcTnpSILImSVymTQl9BQZq36QpCpJQnKjRTBDMBIGA1UdEwEB
+    \\/wQIMAYBAf8CAQAwDgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBRbcKeYF/ef9jfS
+    \\9+PcRGwhCde71DAKBggqhkjOPQQDAgNIADBFAiEAhyXRDsBM6K0F3/JXKYZNUP+/
+    \\eU2LEI7plPhe5fGFnQcCIF39ACdrA/w3ProQLLOw6DQ0C+29Bl9zTDdeE4zlyW+Z
+    \\-----END CERTIFICATE-----
+;
+
+/// pathlen:1.
+pub const upper_1 =
+    \\-----BEGIN CERTIFICATE-----
+    \\MIIBezCCASKgAwIBAgIQQrLQcoWE410wMOAGN2wQMzAKBggqhkjOPQQDAjAeMRww
+    \\GgYDVQQDDBN6aWdfcXVpYyBxdWljayByb290MCAXDTI2MTIyNTEwMjMwNloYDzIx
+    \\MjYxMjAxMTAyMzA2WjAZMRcwFQYDVQQDDA56aWdfcXVpYyB1cHBlcjBZMBMGByqG
+    \\SM49AgEGCCqGSM49AwEHA0IABEIlSPiPt4L/teyjdERSxyoeVY+9b3O+XkjpMjLM
+    \\RcWxbEzRDEy41bihcTnpSILImSVymTQl9BQZq36QpCpJQnKjRTBDMBIGA1UdEwEB
+    \\/wQIMAYBAf8CAQEwDgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBRbcKeYF/ef9jfS
+    \\9+PcRGwhCde71DAKBggqhkjOPQQDAgNHADBEAiBYWy/ZqeJmnrnMm8t3z08p4loD
+    \\09PZSEXgFnHnogUePAIgDS4ZDCTkrZf5jdMGDEksdjdnA1hIHgPj9iC86zz2zUU=
+    \\-----END CERTIFICATE-----
+;
+
 /// RFC 8410 section 10.3.
 pub const quick_leaf_key =
     \\-----BEGIN PRIVATE KEY-----
