@@ -3,6 +3,7 @@
 //! run without end.
 const std = @import("std");
 const zsh = @import("zigix-shell");
+const options = @import("options");
 const sysm = zsh.sys;
 const Shell = zsh.Shell;
 
@@ -256,13 +257,13 @@ fn session(seed: u64, count: usize) !void {
 }
 
 test "hostile scripts, seed 1" {
-    try session(1, 1500);
+    try session(1 + options.seed, options.scripts);
 }
 test "hostile scripts, seed 2" {
-    try session(2, 1500);
+    try session(2 + options.seed, options.scripts);
 }
 test "hostile scripts, seed 3" {
-    try session(3, 1500);
+    try session(3 + options.seed, options.scripts);
 }
 
 test "deep nesting is an error, not a crash" {

@@ -28,7 +28,7 @@ def prepare(work, jobs):
             sys.exit(f"{tar}: SHA-256 is {got}, not {SHA256}")
         with tarfile.open(tar) as t:
             t.extractall(work, filter="data")
-        subprocess.run(["./configure", "--disable-lineedit", "--disable-nls"], cwd=src, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["./configure", "--disable-lineedit", "--disable-nls", "--disable-doc"], cwd=src, check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["make", f"-j{jobs}", "yash"], cwd=src, check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["make", "ptwrap", "checkfg", "resetsig"], cwd=os.path.join(src, "tests"), check=True, stdout=subprocess.DEVNULL)
     return src

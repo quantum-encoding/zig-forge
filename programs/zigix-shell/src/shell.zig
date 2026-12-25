@@ -1134,7 +1134,8 @@ pub const Shell = struct {
         if (words) |ws| {
             for (ws) |w| try expand.fields(sh, a, w, &list);
         } else for (sh.args) |s| try list.append(a, try a.dupe(u8, s));
-        sh.status = 0;
+        // The first command in the body still sees the status from before the loop.
+        if (list.items.len == 0) sh.status = 0;
         sh.loops += 1;
         defer sh.loops -= 1;
         for (list.items) |v| {

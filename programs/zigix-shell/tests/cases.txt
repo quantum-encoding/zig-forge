@@ -596,3 +596,13 @@ sleep 0 & p=$!; wait $p; echo $?
 --- stdout
 0
 7
+=== status seen in a for loop 0
+false; for i in a; do echo $?; done
+false; for i in a $(exit 3); do echo $?; done
+false; for i in $(true); do :; done; echo $?
+false; case $(exit 3) in "") echo $?;; esac
+--- stdout
+1
+1
+0
+1

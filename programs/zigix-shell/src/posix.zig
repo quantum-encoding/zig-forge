@@ -179,7 +179,22 @@ fn tcgetpgrp(fd: Fd) Error!Pid {
     _ = try check(linux.tcgetpgrp(fd, &g));
     return g;
 }
+/// The terminal may be changed from the background with SIGTTOU blocked. A trap for it is not
+/// for the shell's own changes.
+fn blockTtou() c.sigset_t {
+    var set = if (mac) @as(c.sigset_t, 0) else linux.sigemptyset();
+    (if (mac) std.c.sigaddset else linux.sigaddset)(&set, .TTOU);
+    var old = set;
+    _ = c.sigprocmask(SIG.BLOCK, &set, &old);
+    return old;
+}
+fn unblock(old: c.sigset_t) void {
+    _ = c.sigprocmask(SIG.SETMASK, &old, null);
+}
+
 fn tcsetpgrp(fd: Fd, group: Pid) Error!void {
+    const old = blockTtou();
+    defer unblock(old);
     _ = try check(if (mac) suspend_c.tcsetpgrp(fd, group) else linux.tcsetpgrp(fd, &group));
 }
 
@@ -468,6 +483,8 @@ fn saveTty(fd: Fd) void {
     saved = getattr(fd);
 }
 fn restoreTty(fd: Fd) void {
+    const old = blockTtou();
+    defer unblock(old);
     if (saved) |*t| _ = c.tcsetattr(fd, .DRAIN, t);
 }
 fn winsize(fd: Fd) ?sysm.Winsize {

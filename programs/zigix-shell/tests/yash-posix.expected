@@ -1,0 +1,16 @@
+# What this shell does differently from what the Yash 2.62 POSIX tests ask; tools/yash-posix.py --expect.
+# Killed commands are reported ("Terminated") by non-interactive shells too, as dash and bash do.
+FAILED kill1-p.tst:41: printing signal name HUP from exit status
+FAILED kill1-p.tst:44: printing signal name ABRT from exit status
+FAILED kill1-p.tst:45: printing signal name KILL from exit status
+FAILED kill1-p.tst:46: printing signal name ALRM from exit status
+FAILED kill1-p.tst:47: printing signal name TERM from exit status
+FAILED kill4-p.tst:13: sending signal to process 0
+FAILED kill4-p.tst:20: sending signal with negative process number: -s HUP
+FAILED kill4-p.tst:30: sending signal with negative process number: -1
+# Built-ins that are not special run without a PATH search, as in dash and bash.
+FAILED command-p.tst:188: output of describing non-special built-in (-v)
+FAILED simple-p.tst:172: non-intrinsic command echo is not found w/o PATH
+FAILED simple-p.tst:207: PATH is searched after assignments (pwd)
+# Required by POSIX; the suite marks it as failing in yash.
+PASSED_UNEXPECTEDLY return-p.tst:159: default exit status in trap in function

@@ -56,6 +56,10 @@ pub fn build(b: *std.Build) void {
         .link_libc = libc,
     });
     fuzz_mod.addImport("zigix-shell", mod);
+    const fuzz_options = b.addOptions();
+    fuzz_options.addOption(u32, "scripts", b.option(u32, "fuzz", "Scripts for each of the fuzzer's seeds (1500)") orelse 1500);
+    fuzz_options.addOption(u64, "seed", b.option(u64, "fuzz-seed", "Added to the fuzzer's seeds") orelse 0);
+    fuzz_mod.addOptions("options", fuzz_options);
     const fuzz = b.addTest(.{ .root_module = fuzz_mod });
     test_step.dependOn(&b.addRunArtifact(fuzz).step);
 
