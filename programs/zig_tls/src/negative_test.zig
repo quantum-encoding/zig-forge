@@ -36,7 +36,6 @@ fn refuse(server: *Server, options: tls.HandshakeOptions, hello: tc.Hello, want:
     try expectError(want, hs.feed(.initial, try c.hello(hello)));
     try std.testing.expectEqual(tls.alertFor(want), hs.alert().?);
     try expect(hs.nextEvent() == null); // nothing half-done is sent
-    try expect(std.mem.allEqual(u8, &hs.server_hs.buf, 0) and std.mem.allEqual(u8, &hs.master.buf, 0));
 }
 
 test "ClientHello: what is refused, and how" {
@@ -191,5 +190,9 @@ test "message order, sizes and key changes at the core" {
         const zeros: [case[0]]u8 = @splat(0);
         try expectError(case[1], hs.feed(.handshake, try tc.message(a, 20, &zeros)));
         try expect(!hs.isComplete());
+        // The failure wiped what the handshake had derived.
+        inline for (.{ "client_hs", "server_hs", "client_app", "server_app", "exporter", "master" }) |f| {
+            try expect(std.mem.allEqual(u8, &@field(hs, f).buf, 0));
+        }
     }
 }
