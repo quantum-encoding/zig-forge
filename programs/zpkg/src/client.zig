@@ -19,6 +19,8 @@ const State = state.State;
 pub const base = "zpkg";
 pub const current_link = "run/zpkg/current";
 const beside = ".zpkg-new";
+/// The latest time at which metadata was accepted; "+" as `tuf.MetaStore` says.
+const clock = "+clock";
 
 pub const Error = package.Error || tuf.Error || tuf.FetchError || tuf.StoreError || resolve.Error || error{
     /// No /zpkg here yet.
@@ -97,6 +99,8 @@ pub const Result = struct {
     changes: []const Change = &.{},
     /// Configuration files a person had changed; the new version is beside them.
     kept: []const []const u8 = &.{},
+    /// Configuration files that could not be put in place, because something else is there.
+    skipped: []const []const u8 = &.{},
     /// The change is tried at the next boot.
     restart: bool = false,
 };
@@ -122,6 +126,8 @@ pub const Client = struct {
     report: resolve.Report = .{},
     /// The path when `FileConflict`.
     conflict: []const u8 = "",
+    /// Configuration files that found no place in /etc.
+    skipped: std.ArrayList([]const u8) = .empty,
 
     fn print(c: *Client, comptime fmt: []const u8, args: anytype) Allocator.Error![]const u8 {
         return std.fmt.allocPrint(c.arena, fmt, args);
@@ -248,6 +254,7 @@ pub const Client = struct {
         const dir = try c.print(base ++ "/gen/{d}", .{number});
         const tree = try c.print("{s}/tree", .{dir});
         try c.fs.mkdirNew(dir);
+        errdefer c.fs.removeTree(c.arena, dir, limits.max_path_depth + 2) catch {};
         try c.fs.mkdirNew(tree);
         var seen: std.array_hash_map.String(tar.Kind) = .empty;
         var kernel: state.Kernel = .{};
@@ -270,9 +277,7 @@ pub const Client = struct {
                 if (f.kind == .dir) {
                     try c.fs.mkdirNew(at);
                 } else {
-                    var up: std.ArrayList(u8) = .empty;
-                    for (0..std.mem.count(u8, f.path, "/") + 3) |_| try up.appendSlice(c.arena, "../");
-                    try c.fs.symlink(try c.print("{s}store/{s}/{s}", .{ up.items, p.store, f.path }), at);
+                    try c.fs.symlink(try c.linkInto(p.store, f.path), at);
                 }
             }
         }
@@ -284,6 +289,13 @@ pub const Client = struct {
         try c.fs.syncDir(dir);
         try c.fs.syncDir(base ++ "/gen");
         return .{ .number = number, .db_sha256 = try json.unhex(32, &json.hexDigest(text)), .kernel = kernel };
+    }
+
+    /// What a generation's link at `path` points to.
+    fn linkInto(c: *Client, store: []const u8, path: []const u8) Allocator.Error![]const u8 {
+        var up: std.ArrayList(u8) = .empty;
+        for (0..std.mem.count(u8, path, "/") + 3) |_| try up.appendSlice(c.arena, "../");
+        return c.print("{s}store/{s}/{s}", .{ up.items, store, path });
     }
 
     fn conflicts(c: *Client, path: []const u8) Error {
@@ -298,8 +310,7 @@ pub const Client = struct {
     fn configOf(c: *Client, number: u64) Error!std.array_hash_map.String(ConfigFile) {
         var map: std.array_hash_map.String(ConfigFile) = .empty;
         if (number == 0) return map;
-        const text = try c.fs.readFile(c.arena, try c.print(base ++ "/gen/{d}/db.json", .{number}), limits.max_db) orelse return error.DatabaseDamaged;
-        for ((try c.parseDatabase(text)).packages) |p| {
+        for ((try c.databaseOf(number)).packages) |p| {
             for ((try c.loadManifest(p)).files) |f|
                 if (f.isConfig()) try map.put(c.arena, f.path, .{ .file = f, .store = p.store });
         }
@@ -357,26 +368,37 @@ pub const Client = struct {
         s.plan_sha256 = try json.unhex(32, &json.hexDigest(text));
     }
 
-    /// Carry out the plan the state names, from the start, whether or not some of it was done.
+    /// Carry out the plan the state names, from the start, whether or not some of it was done. What /etc
+    /// has no place for is left out and listed in `skipped`: the generation runs already, and every
+    /// later operation begins here.
     fn finishPlan(c: *Client, s: State) Error!State {
+        // Whatever comes next builds on this state, /etc and gc included.
+        try c.statePair().settle(c.arena);
         if (s.plan == 0) return s;
         const text = try c.fs.readFile(c.arena, try c.print(base ++ "/plan/{d}.json", .{s.plan}), limits.max_plan) orelse return error.StateDamaged;
         if (!std.mem.eql(u8, &json.hexDigest(text), &std.fmt.bytesToHex(s.plan_sha256, .lower))) return error.StateDamaged;
         const plan = std.json.parseFromSliceLeaky(Plan, c.arena, text, .{}) catch return error.StateDamaged;
-        for (plan.actions) |a| switch (a.do) {
-            .write => try c.putConfig(a, a.path),
-            .beside => try c.putConfig(a, try c.print("{s}" ++ beside, .{a.path})),
-            .delete => {
-                c.fs.unlink(a.path) catch |e| if (e != error.FileNotFound) return e;
-                try c.fs.syncDir(vfs.parentOf(a.path));
-            },
-        };
+        for (plan.actions) |a| {
+            const path = if (a.do == .beside) try c.print("{s}" ++ beside, .{a.path}) else a.path;
+            const did = if (a.do == .delete) c.dropConfig(path) else c.putConfig(a, path);
+            did catch |e| switch (e) {
+                error.FileNotFound, error.PathAlreadyExists, error.NotDir, error.IsDir, error.NotPermitted => try c.skipped.append(c.arena, path),
+                else => return e,
+            };
+        }
         var done = s;
         done.plan = 0;
         done.plan_sha256 = @splat(0);
         done.config = plan.to;
         try c.saveState(done);
         return done;
+    }
+
+    fn dropConfig(c: *Client, path: []const u8) Error!void {
+        // Gone already: perhaps by a run that ended before it could flush that.
+        c.fs.unlink(path) catch |e| if (e != error.FileNotFound) return e;
+        if (try c.fs.lstat(vfs.parentOf(path)) == null) return;
+        try c.fs.syncDir(vfs.parentOf(path));
     }
 
     fn putConfig(c: *Client, a: Action, path: []const u8) Error!void {
@@ -390,7 +412,12 @@ pub const Client = struct {
         try c.fs.write(h, 0, bytes);
         try c.fs.setLen(h, bytes.len);
         try c.fs.sync(h);
-        try c.fs.syncDir(vfs.parentOf(path));
+        // All the way up: a run that was interrupted may have made the directories, and not flushed them.
+        var dir = path;
+        while (dir.len != 0) {
+            dir = vfs.parentOf(dir);
+            try c.fs.syncDir(dir);
+        }
     }
 
     // ---- switching ----
@@ -419,7 +446,7 @@ pub const Client = struct {
         next.good = s.target;
         next.target = g;
         next.failed = 0;
-        const running: Database = if (s.booted == 0 or s.booted == old.number) old else c.runningDatabase(s) catch old;
+        const running: Database = if (s.booted == 0 or s.booted == old.number) old else c.databaseOf(s.booted) catch old;
         // Only a boot loader that reads the state writes `booted`. Without one there are no trials
         // and `system` packages are like others.
         const other_system = !c.sameSystem(running, new);
@@ -438,12 +465,14 @@ pub const Client = struct {
             try c.link(g.number);
             _ = try c.finishPlan(next);
         }
-        return .{ .generation = g.number, .changes = try c.diff(old, new), .kept = kept, .restart = restart };
+        return .{ .generation = g.number, .changes = try c.diff(old, new), .kept = kept, .skipped = c.skipped.items, .restart = restart };
     }
 
-    fn runningDatabase(c: *Client, s: State) Error!Database {
-        const text = try c.fs.readFile(c.arena, try c.print(base ++ "/gen/{d}/db.json", .{s.booted}), limits.max_db) orelse return error.DatabaseDamaged;
-        return c.parseDatabase(text);
+    /// Of a generation the state names by its number only, without its digest.
+    fn databaseOf(c: *Client, number: u64) Error!Database {
+        const text = try c.fs.readFile(c.arena, try c.print(base ++ "/gen/{d}/db.json", .{number}), limits.max_db) orelse return error.DatabaseDamaged;
+        const db = try c.parseDatabase(text);
+        return if (db.number == number) db else error.DatabaseDamaged;
     }
 
     fn keptBy(c: *Client, plan: Plan) Error![]const []const u8 {
@@ -495,13 +524,13 @@ pub const Client = struct {
     /// Bring the signed metadata up to date.
     pub fn refresh(c: *Client, fetcher: tuf.Fetcher) Error!tuf.Updater {
         const meta = c.metaStore();
-        if (try meta.load(meta.ctx, c.arena, "clock")) |text| {
+        if (try meta.load(meta.ctx, c.arena, clock)) |text| {
             const last = std.fmt.parseInt(i64, text, 10) catch return error.StateDamaged;
             if (c.now < last) return error.ClockWentBack;
         }
         var u: tuf.Updater = .{ .arena = c.arena, .fetcher = fetcher, .store = meta, .now = c.now, .policy = c.config.policy };
         try u.refresh();
-        try meta.save(meta.ctx, "clock", try c.print("{d}", .{c.now}));
+        try meta.save(meta.ctx, clock, try c.print("{d}", .{c.now}));
         return u;
     }
 
@@ -568,18 +597,25 @@ pub const Client = struct {
             for (chosen) |pick| if (pick.id != null and pick.info.system) return error.LoaderNotSeen;
 
         const packages = try c.arena.alloc(Package, chosen.len);
+        var fetched: std.ArrayList([]const u8) = .empty;
+        // Until the generation is written nothing refers to them; after that they stay whatever happens.
+        errdefer for (fetched.items) |store| c.fs.removeTree(c.arena, store, limits.max_path_depth + 2) catch {};
         for (chosen, packages) |pick, *p| {
             const before = db.find(pick.info.name);
             p.* = if (pick.id) |id| try c.fetch(u, id, pick.info) else before.?;
+            if (pick.id != null) try fetched.append(c.arena, try c.print(base ++ "/store/{s}", .{p.store}));
             p.explicit = if (before) |b| b.explicit else false;
             for (requests) |r| if (std.mem.eql(u8, r.name, p.info.name)) {
                 p.explicit = true;
             };
         }
-        return c.commit(s, db, packages);
+        const g = try c.generationOf(db, packages) orelse return .{};
+        fetched = .empty;
+        return c.switchTo(s, g);
     }
 
-    fn commit(c: *Client, s: State, db: Database, packages: []Package) Error!Result {
+    /// A new generation with these packages, or null when it would be the same as `db`.
+    fn generationOf(c: *Client, db: Database, packages: []Package) Error!?state.Generation {
         std.mem.sort(Package, packages, {}, struct {
             fn lt(_: void, a: Package, b: Package) bool {
                 return std.mem.order(u8, a.info.name, b.info.name) == .lt;
@@ -588,9 +624,9 @@ pub const Client = struct {
         if (packages.len == db.packages.len) {
             for (packages, db.packages) |a, b| {
                 if (!a.same(b)) break;
-            } else return .{};
+            } else return null;
         }
-        return c.switchTo(s, try c.writeGeneration(packages));
+        return try c.writeGeneration(packages);
     }
 
     /// Download, check, and unpack into a new place in the store.
@@ -599,6 +635,9 @@ pub const Client = struct {
         const target = u.targets.targets.values()[id];
         if (target.length > limits.max_package) return error.TooLarge;
         const file = try c.print(base ++ "/dl/{d}.zpk", .{try c.nextNumber(base ++ "/dl")});
+        // What was made just now can go again: a mirror could fill the disk with what is refused. After
+        // a power cut it stays for `gc`.
+        errdefer c.fs.unlink(file) catch {};
         {
             const h = try c.fs.createNew(file, 0o600);
             defer c.fs.close(h);
@@ -608,10 +647,12 @@ pub const Client = struct {
             try w.interface.flush();
         }
         const store = try c.print("{d}-{s}-{s}", .{ try c.nextNumber(base ++ "/store"), info.name, info.version });
+        const place = try c.print(base ++ "/store/{s}", .{store});
+        errdefer c.fs.removeTree(c.arena, place, limits.max_path_depth + 2) catch {};
         const h = try c.fs.openRead(file);
         var buf: [4096]u8 = undefined;
         var r: vfs.FileReader = .init(c.fs, h, &buf);
-        const got = package.unpack(c.arena, c.fs, &r.interface, try c.print(base ++ "/store/{s}", .{store}));
+        const got = package.unpack(c.arena, c.fs, &r.interface, place);
         c.fs.close(h);
         const unpacked = try got;
         if (!unpacked.manifest.info.eql(info)) return error.SignedInfoMismatch;
@@ -645,7 +686,7 @@ pub const Client = struct {
         };
         const packages = try c.arena.alloc(Package, left.len);
         for (left, packages) |l, *p| p.* = at.db.find(l.info.name).?;
-        return c.commit(at.s, at.db, packages);
+        return c.switchTo(at.s, try c.generationOf(at.db, packages) orelse return .{});
     }
 
     /// Back to the generation before, or to `to`. Drops an update that is not confirmed.
@@ -693,20 +734,27 @@ pub const Client = struct {
         const s = try c.loadState();
         const g = s.live();
         const db = try c.loadDatabase(g);
+        var known: std.array_hash_map.String(void) = .empty;
+        var whole = true;
         for (db.packages) |p| {
             try bad.appendSlice(c.arena, try c.checkPackage(p));
-            const m = c.loadManifest(p) catch continue;
+            const m = c.loadManifest(p) catch {
+                whole = false;
+                continue;
+            };
             for (m.files) |f| {
+                try known.put(c.arena, f.path, {});
                 const at = try c.print(base ++ "/gen/{d}/tree/{s}", .{ g.number, f.path });
                 const st = try c.fs.lstat(at);
                 if (st == null or st.?.kind != @as(vfs.Kind, if (f.kind == .dir) .dir else .link)) {
                     try bad.append(c.arena, try c.print("missing {s}", .{at}));
                 } else if (f.kind != .dir) {
-                    const want = try c.print("store/{s}/{s}", .{ p.store, f.path });
-                    if (!std.mem.endsWith(u8, try c.fs.readLink(c.arena, at), want)) try bad.append(c.arena, try c.print("changed {s}", .{at}));
+                    if (!std.mem.eql(u8, try c.fs.readLink(c.arena, at), try c.linkInto(p.store, f.path))) try bad.append(c.arena, try c.print("changed {s}", .{at}));
                 }
             }
         }
+        // Of a package that cannot be read it is not known what belongs to it.
+        if (whole) try c.findExtra(try c.print(base ++ "/gen/{d}/tree", .{g.number}), "", known, &bad, 0);
         return bad.items;
     }
 
@@ -732,19 +780,22 @@ pub const Client = struct {
             };
             if (!ok) try bad.append(c.arena, try c.print("changed {s}", .{at}));
         }
-        try c.findExtra(dir, "", m, &bad, 0);
+        var known: std.array_hash_map.String(void) = .empty;
+        for (m.files) |f| try known.put(c.arena, f.path, {});
+        try known.put(c.arena, manifest.reserved, {});
+        try known.put(c.arena, manifest.member, {});
+        try c.findExtra(dir, "", known, &bad, 0);
         return bad.items;
     }
 
-    fn findExtra(c: *Client, dir: []const u8, below: []const u8, m: manifest.Manifest, bad: *std.ArrayList([]const u8), depth: usize) Error!void {
+    fn findExtra(c: *Client, dir: []const u8, below: []const u8, known: std.array_hash_map.String(void), bad: *std.ArrayList([]const u8), depth: usize) Error!void {
         if (depth > limits.max_path_depth) return;
         const here = if (below.len == 0) dir else try c.print("{s}/{s}", .{ dir, below });
         for (try c.fs.list(c.arena, here)) |e| {
             const path = if (below.len == 0) e.name else try c.print("{s}/{s}", .{ below, e.name });
-            if (std.mem.eql(u8, path, manifest.reserved)) continue;
-            if (m.find(path) == null) {
+            if (!known.contains(path)) {
                 try bad.append(c.arena, try c.print("extra {s}/{s}", .{ dir, path }));
-            } else if (e.kind == .dir) try c.findExtra(dir, path, m, bad, depth + 1);
+            } else if (e.kind == .dir) try c.findExtra(dir, path, known, bad, depth + 1);
         }
     }
 
@@ -756,9 +807,11 @@ pub const Client = struct {
         const g = s.live();
         _ = try c.loadDatabase(g);
         // Zigix mounts a damaged disk read-only. The programs are of use then too, and the state
-        // still says which configuration is due.
-        c.configure(s, g.number) catch |e| if (e != error.ReadOnly) return e;
+        // still says which configuration is due. Nor is any other trouble with /etc a reason to
+        // leave the machine without its programs.
+        const configured = c.configure(s, g.number);
         try c.link(g.number);
+        configured catch |e| if (e != error.ReadOnly) return e;
         return g;
     }
 
@@ -786,12 +839,16 @@ pub const Client = struct {
         const s = try c.finishPlan(try c.loadState());
         var keep: std.array_hash_map.String(void) = .empty;
         var gens: std.ArrayList(u64) = .empty;
-        for ([_]u64{ s.target.number, s.good.number, s.booted, s.config }) |n| {
+        // If one of these cannot be read, it is not known what may go.
+        for ([_]state.Generation{ s.target, s.good }) |g| {
+            if (g.number == 0) continue;
+            try gens.append(c.arena, g.number);
+            for ((try c.loadDatabase(g)).packages) |p| try keep.put(c.arena, p.store, {});
+        }
+        for ([_]u64{ s.booted, s.config }) |n| {
             if (n == 0) continue;
-            const text = try c.fs.readFile(c.arena, try c.print(base ++ "/gen/{d}/db.json", .{n}), limits.max_db) orelse continue;
             try gens.append(c.arena, n);
-            // If one of these cannot be read, it is not known what may go.
-            for ((try c.parseDatabase(text)).packages) |p| try keep.put(c.arena, p.store, {});
+            for ((try c.databaseOf(n)).packages) |p| try keep.put(c.arena, p.store, {});
         }
         var n: usize = 0;
         for (try c.fs.list(c.arena, base ++ "/gen")) |e| {

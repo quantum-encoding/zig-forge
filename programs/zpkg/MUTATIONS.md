@@ -8,14 +8,29 @@ tools/tuf-conformance.sh WORKDIR/conf     # once: fetches the suite
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig WORKDIR/mut WORKDIR/conf [mutation-id ...]
 ```
 
-The anchor, client and loader tests run first; then, for the TUF files, the conformance suite; then power
-cuts and 20,000 fuzz rounds. A mutant stops at the first stage that catches it, so "tests red" is not
-every test that would.
+The suites that take seconds run first, as one program (`src/quick_tests.zig`; `QUICK=1` in the environment
+stops there); then, for the TUF files, the conformance suite; then power cuts, random lives and 20,000 fuzz
+rounds. A mutant stops at the first stage that catches it, so "tests red" is not every test that would.
 
-Recorded 25 Dec 2026 with Zig 0.17.0-p2: 96 mutations, 96 red. The 17 on the loader and
-the state files were run again after the last change to those; the others before it.
+Recorded 25 Dec 2026 with Zig 0.17.0-p2: 155 mutations, 155 red, in one complete run.
 
-That is the state after three rounds. The first had 79 mutations: 65 red, 2 that did not compile, and 12 that
+96 are by zpkg's author, 59 by its auditor; the auditor's begin with `a-`.
+
+## The auditor's
+
+Before `src/rule_tests.zig` was written, 40 of the 58 passed the suites that take seconds, or did not compile.
+At least nine of those **survived** the conformance suite and everything after it as well: `a-keyid-twice`,
+`a-threshold-zero`, `a-role-twice`, `a-role-top-level`, `a-paths-and-prefixes`, `a-timestamp-same-expired`,
+`a-snapshot-own-copy`, `a-targets-own-copy` and `a-targets-own-expiry`. That run was stopped there, so for some of
+the rest it is not known. The code was right in each place. The suites that take seconds now catch 35 of the 40;
+the other five are about what is flushed, which only the simulated disks can tell. One of those five,
+`a-state-unflushed`, **survived** the first complete run: no test let `gc` follow a flush that had failed. One in
+`src/walk.zig` does. The rule is needed; without it `gc` can delete a plan that the state before still names.
+`a-slot-name-unflushed` is the 59th, written with the code it breaks.
+
+## The author's
+
+These rounds were before the audit. The first had 79 mutations: 65 red, 2 that did not compile, and 12 that
 **survived**. The code was right in all 12 places and nothing would have noticed if it had not been:
 
 - `fast-forward`, `snapshot-version`, `targets-version`, `keyid`: the conformance suite passes without these
@@ -35,35 +50,35 @@ and `rollback` now. After that the 14 of `src/client.zig` ran once more, all red
 
 | mutation | file | result | tests red |
 |---|---|---|---|
-| `threshold`: one good signature is enough, whatever the threshold | `src/tuf.zig` | red | 1: one key under two ids does not meet a threshold of two |
-| `one-key-two-ids`: a key listed under two ids counts twice | `src/tuf.zig` | red | 1: one key under two ids does not meet a threshold of two |
-| `capital-hex`: a key written in capitals counts as another | `src/tuf.zig` | red | 1: one key under two ids does not meet a threshold of two |
+| `threshold`: one good signature is enough, whatever the threshold | `src/tuf.zig` | red | 2: one key under two ids does not meet a threshold of two; one key in two spellings of its PEM is one key |
+| `one-key-two-ids`: a key listed under two ids counts twice | `src/tuf.zig` | red | 2: one key under two ids does not meet a threshold of two; one key in two spellings of its PEM is one key |
+| `capital-hex`: a key spelt otherwise counts as another | `src/tuf.zig` | red | 2: one key under two ids does not meet a threshold of two; one key in two spellings of its PEM is one key |
 | `two-signatures-one-id`: two signatures with one key id are accepted | `src/tuf.zig` | red | 1: conformance: test_duplicate_sig_keyids |
 | `wrong-type`: metadata of another role is accepted | `src/tuf.zig` | red | 1: conformance: test_incorrect_metadata_type |
 | `root-old-keys`: a new root need not be signed by the old one | `src/tuf.zig` | red | 3: conformance: test_root_rotation[1-of-1-key-rotation-fail-not-signed-with-old-key]; conformance: test_root_rotation[3-of-5-one-key-rotate-fails-not-signed-with-3-old-keys]; conformance: test_root_rotation[2-of-3-threshold-decr-to-1-of-3-fails-old-threshold-not-eached] |
 | `root-own-keys`: a new root need not be signed by itself | `src/tuf.zig` | red | 3: conformance: test_root_rotation[1-of-1-key-rotation-fail-not-signed-with-new-key]; conformance: test_root_rotation[3-of-5-one-key-rotate-fails-not-signed-with-3-new-keys]; conformance: test_root_rotation[1-of-3-threshold-bump-to-2-of-3-fails-new-threshold-not-reached] |
 | `root-version`: a new root may have any version | `src/tuf.zig` | red | 1: conformance: test_url_and_metadata_version_mismatch[root] |
-| `root-expiry`: an expired root is trusted | `src/tuf.zig` | red | 2: conformance: test_faketime; conformance: test_root_expired |
-| `fast-forward`: old timestamp and snapshot stay after their keys were replaced | `src/tuf.zig` | red | 1: a stolen snapshot key is replaced: the versions its thief ran up do not lock the machine out |
+| `root-expiry`: an expired root is trusted | `src/tuf.zig` | red | 1: spec 5.3.11 holds when the refresh that brought the new keys did not get to it |
+| `fast-forward`: old timestamp and snapshot stay after their keys were replaced | `src/tuf.zig` | red | 3: a stolen snapshot key is replaced: the versions its thief ran up do not lock the machine out; spec 5.3.11 holds when the refresh that brought the new keys did not get to it; a key taken away and given back in later roots has been replaced all the same |
 | `timestamp-rollback`: an older timestamp is accepted | `src/tuf.zig` | red | 1: conformance: test_new_timestamp_version_rollback |
 | `timestamp-expiry`: an expired timestamp is accepted | `src/tuf.zig` | red | 1: a mirror that lies: altered package, other package, old metadata, expired metadata, clock set back |
 | `snapshot-pinned-rollback`: a timestamp may name an older snapshot | `src/tuf.zig` | red | 2: conformance: test_snapshot_rollback[basic]; conformance: test_snapshot_rollback[with |
-| `snapshot-check`: the snapshot need not have the digest the timestamp gives | `src/tuf.zig` | red | 1: conformance: test_snapshot_hash_mismatch |
+| `snapshot-check`: the snapshot need not have the digest the timestamp gives | `src/tuf.zig` | red | 1: spec_version is a version, and a listed length is the length |
 | `snapshot-version`: the snapshot may have another version than the timestamp says | `src/tuf.zig` | red | 1: signed metadata whose versions disagree, or go back, is refused |
 | `targets-rollback`: a snapshot may list an older targets file | `src/tuf.zig` | red | 1: signed metadata whose versions disagree, or go back, is refused |
 | `targets-dropped`: a snapshot may drop a targets file it had | `src/tuf.zig` | red | 1: conformance: test_targets_role_removal |
 | `snapshot-expiry`: an expired snapshot is accepted | `src/tuf.zig` | red | 1: conformance: test_snapshot_expired |
 | `targets-check`: targets need not have the digest the snapshot gives | `src/tuf.zig` | red | 1: conformance: test_targets_hash_mismatch |
-| `targets-version`: targets may have another version than the snapshot says | `src/tuf.zig` | red | 1: signed metadata whose versions disagree, or go back, is refused |
+| `targets-version`: targets may have another version than the snapshot says | `src/tuf.zig` | red | 2: signed metadata whose versions disagree, or go back, is refused; stored metadata is used only when it is what is listed |
 | `targets-expiry`: expired targets are accepted | `src/tuf.zig` | red | 1: conformance: test_targets_expired |
 | `delegation-paths`: a delegated role may speak for any path | `src/tuf.zig` | red | 10: conformance: test_graph_traversal[two-level-ignores-all-branches-not-matching-paths]; conformance: test_graph_traversal[three-level-ignores-all-branches-not-matching-paths]; conformance: test_graph_traversal[two-roles-delegating-to-a-third-different-paths]; and 7 more |
 | `terminating`: a terminating delegation does not end the search | `src/tuf.zig` | red | 2: conformance: test_graph_traversal[two-level-terminating-ignores-all-but-roles-descendants]; conformance: test_graph_traversal[three-level-terminating-ignores-all-but-roles-descendants] |
 | `glob-slash`: a star matches slashes | `src/tuf.zig` | red | 1: path patterns agree with CPython's glob, the specification's examples among them |
-| `glob-question`: a question mark matches a slash | `src/tuf.zig` | red | 1: path patterns agree with CPython's glob, the specification's examples among them |
-| `target-digest`: a download need not have the signed digest | `src/tuf.zig` | red | 1: a mirror that lies: altered package, other package, old metadata, expired metadata, clock set back |
+| `glob-question`: a question mark matches a slash | `src/tuf.zig` | red | 2: path patterns agree with CPython's glob, the specification's examples among them; a question mark in a path pattern is one character, not one byte |
+| `target-digest`: a download need not have the signed digest | `src/tuf.zig` | red | 2: a mirror that lies: altered package, other package, old metadata, expired metadata, clock set back; a package that is refused leaves nothing on the disk, however often it is offered |
 | `target-length`: a download may be longer than signed | `src/tuf.zig` | red | 1: a download longer than signed is refused, by a fetcher with limits and by one without |
 | `keyid`: a key id need not be the digest of its key | `src/keys.zig` | red | 1: one key under two ids does not meet a threshold of two |
-| `signature`: any well-formed Ed25519 signature is good | `src/keys.zig` | red | 2: OpenSSL's signature over CPython's canonical JSON is accepted, and nothing altered is; RFC 8032 section 7.1: public keys, signatures, verification |
+| `signature`: any well-formed Ed25519 signature is good | `src/keys.zig` | red | 2: RFC 8032 section 7.1: public keys, signatures, verification; OpenSSL's signature over CPython's canonical JSON is accepted, and nothing altered is |
 | `canonical-order`: canonical JSON keeps the keys in the order found | `src/json.zig` | red | 1: OpenSSL's signature over CPython's canonical JSON is accepted, and nothing altered is |
 | `json-depth`: no bound on nesting | `src/json.zig` | red | 1: JSON nested deeper than the limit is refused |
 | `leap-day`: every fourth year is a leap year | `src/time.zig` | red | 1: dates: the specification's example, and instants as POSIX date gives them |
@@ -89,45 +104,104 @@ and `rollback` now. After that the 14 of `src/client.zig` ran once more, all red
 | `below-link`: a file may lie below a link or a file | `src/manifest.zig` | red | 1: CPython's hostile archives: each is refused, for its reason, and nothing lands outside |
 | `manifest-order`: files may be listed twice and in any order | `src/manifest.zig` | red | 1: CPython's hostile archives: each is refused, for its reason, and nothing lands outside |
 | `prerelease`: a pre-release is taken unasked | `src/version.zig` | red | 1: resolver: backtracks from the newest, says who asked, prefers what is there |
-| `signed-info`: the archive's manifest may differ from the signed description | `src/client.zig` | red | 1: signed metadata and archive must describe the same package |
+| `signed-info`: the archive's manifest may differ from the signed description | `src/client.zig` | red | 2: signed metadata and archive must describe the same package; a package that is refused leaves nothing on the disk, however often it is offered |
 | `clock`: the clock may go back | `src/client.zig` | red | 1: a mirror that lies: altered package, other package, old metadata, expired metadata, clock set back |
 | `conflict`: two packages may have one file | `src/client.zig` | red | 1: two packages with one file are refused; a shared directory is not |
-| `config-edited`: an edited configuration file is overwritten | `src/client.zig` | red | 1: configuration a person changed is kept, with the new version beside it |
-| `commit-before-plan`: the plan for /etc is not in the committed state | `src/client.zig` | red | 2: power cut at every change: install; power cut at every change: rollback |
-| `generation-sync`: a generation's directory of links is not flushed | `src/client.zig` | red | 2: power cut at every change: install; power cut at every change: upgrade |
-| `generation-entry-sync`: a generation's entry is not flushed | `src/client.zig` | red | 5: power cut at every change: init; power cut at every change: install; power cut at every change: remove; and 2 more |
-| `store-sync`: a package's entry in the store is not flushed | `src/client.zig` | red | 2: power cut at every change: install; power cut at every change: upgrade |
-| `plan-sync`: the plan's entry is not flushed | `src/client.zig` | red | 5: power cut at every change: activation of a trial; power cut at every change: install; power cut at every change: remove; and 2 more |
-| `config-sync`: configuration is not flushed before the plan is struck off | `src/client.zig` | red | 4: power cut at every change: activation of a trial; power cut at every change: install; power cut at every change: rollback; and 1 more |
-| `unpack-sync`: unpacked files are not flushed | `src/package.zig` | red | 2: power cut at every change: install; power cut at every change: upgrade |
-| `trial`: a system update takes effect at once | `src/client.zig` | red | 5: a damaged new kernel is given up at once; rollback drops a waiting or running trial; a system update that is never confirmed is given up after three boots; a system update waits for its boot, and stays once confirmed; and 2 more |
+| `config-edited`: an edited configuration file is overwritten | `src/client.zig` | red | 2: configuration a person changed is kept, with the new version beside it; the place beside an edited file is taken by a link: the link is not followed, nor in the way |
+| `commit-before-plan`: the plan for /etc is not in the committed state | `src/client.zig` | red | 5: gc after a flush that failed deletes nothing that the state before it needs; lives of 400 machines, with power cuts, full disks and failed writes; power cut at every change: install; and 2 more |
+| `generation-sync`: a generation's directory of links is not flushed | `src/client.zig` | red | 5: gc after a flush that failed deletes nothing that the state before it needs; lives of 400 machines, with power cuts, full disks and failed writes; power cut at every change: install; and 2 more |
+| `generation-entry-sync`: a generation's entry is not flushed | `src/client.zig` | red | 8: gc after a flush that failed deletes nothing that the state before it needs; lives of 400 machines, with power cuts, full disks and failed writes; power cut at every change: init; and 5 more |
+| `store-sync`: a package's entry in the store is not flushed | `src/client.zig` | red | 5: gc after a flush that failed deletes nothing that the state before it needs; lives of 400 machines, with power cuts, full disks and failed writes; power cut at every change: install; and 2 more |
+| `plan-sync`: the plan's entry is not flushed | `src/client.zig` | red | 6: lives of 400 machines, with power cuts, full disks and failed writes; power cut at every change: activation of a trial; power cut at every change: install; and 3 more |
+| `config-sync`: configuration is not flushed before the plan is struck off | `src/client.zig` | red | 7: gc after a flush that failed deletes nothing that the state before it needs; lives of 400 machines, with power cuts, full disks and failed writes; power cut at every change: activation of a trial; and 4 more |
+| `unpack-sync`: unpacked files are not flushed | `src/package.zig` | red | 5: gc after a flush that failed deletes nothing that the state before it needs; lives of 400 machines, with power cuts, full disks and failed writes; power cut at every change: install; and 2 more |
+| `trial`: a system update takes effect at once | `src/client.zig` | red | 7: a system update waits for its boot, and stays once confirmed; where the loader reads the state, no system package before it has done so; on a read-only disk a generation is linked, and its configuration waits; and 4 more |
 | `confirm-unbooted`: an update can be confirmed before it ran | `src/client.zig` | red | 1: a system update waits for its boot, and stays once confirmed |
-| `tries`: tries are not counted | `src/state.zig` | red | 4: a system update that is never confirmed is given up after three boots; loader: a state file whose blocks are another file's is not written; loader: one state file is enough, and the attempts are counted in it; and 1 more |
-| `slot-digest`: a slot's digest is not looked at | `src/slots.zig` | red | 1: loader: a damaged kernel, a damaged state, a disk that does not take writes |
-| `slot-newest`: the newest slot is overwritten | `src/slots.zig` | red | 1: power cut at every change: init |
-| `slot-sync`: a slot is not flushed | `src/slots.zig` | red | 8: power cut at every change: confirm; power cut at every change: init; power cut at every change: install; and 5 more |
+| `tries`: tries are not counted | `src/state.zig` | red | 5: a system update that is never confirmed is given up after three boots; loader: three attempts at a trial, each written down first, then back for good; loader: one state file is enough, and the attempts are counted in it; and 2 more |
+| `slot-digest`: a slot's digest is not looked at | `src/slots.zig` | red | 2: loader: a damaged kernel, a damaged state, a disk that does not take writes; loader: whatever the state files, the kernels and the disk are like |
+| `slot-newest`: the newest slot is overwritten | `src/slots.zig` | red | 1: one state file is enough, whichever it is, and the next change makes the other one again |
+| `slot-sync`: a slot is not flushed | `src/slots.zig` | red | 6: a slot that was written but never flushed is not relied on; gc after a flush that failed deletes nothing that the state before it needs; lives of 400 machines, with power cuts, full disks and failed writes; and 3 more |
 | `ext4-links`: a link is walked through as if it were a directory | `src/ext4.zig` | red | 1: ext4 and ext2 made by mke2fs: every file, its content and its blocks as debugfs has them |
 | `ext4-bounds`: a block number beyond the disk is used | `src/ext4.zig` | red | 1: a file that goes on behind the end of the filesystem is not read, nor found for writing |
 | `ext4-unwritten`: holes behind an extent are read as its next blocks | `src/ext4.zig` | red | 1: ext4 and ext2 made by mke2fs: every file, its content and its blocks as debugfs has them |
 | `ext4-whole`: a file in pieces passes for one in one piece | `src/ext4.zig` | red | 1: ext4 and ext2 made by mke2fs: every file, its content and its blocks as debugfs has them |
-| `boot-digest`: the kernel's digest is not looked at | `src/boot.zig` | red | 1: loader: a damaged kernel, a damaged state, a disk that does not take writes |
-| `boot-uncounted`: a trial starts although the attempt could not be written down | `src/boot.zig` | red | 3: loader: a damaged kernel, a damaged state, a disk that does not take writes; loader: a state file whose blocks are another file's is not written; loader: nothing is written to a filesystem marked as damaged |
-| `boot-slot`: the loader overwrites the newest state | `src/boot.zig` | red | 1: loader: three attempts at a trial, each written down first, then back for good |
-| `boot-give-up`: a trial without tries is started again | `src/state.zig` | red | 4: a system update that is never confirmed is given up after three boots; loader: a state file whose blocks are another file's is not written; loader: one state file is enough, and the attempts are counted in it; and 1 more |
+| `boot-digest`: the kernel's digest is not looked at | `src/boot.zig` | red | 2: loader: a damaged kernel, a damaged state, a disk that does not take writes; loader: whatever the state files, the kernels and the disk are like |
+| `boot-uncounted`: a trial starts although the attempt could not be written down | `src/boot.zig` | red | 4: loader: a damaged kernel, a damaged state, a disk that does not take writes; loader: a state file whose blocks are another file's is not written; loader: nothing is written to a filesystem marked as damaged; and 1 more |
+| `boot-slot`: the loader overwrites the newest state | `src/boot.zig` | red | 2: loader: three attempts at a trial, each written down first, then back for good; loader: whatever the state files, the kernels and the disk are like |
+| `boot-give-up`: a trial without tries is started again | `src/state.zig` | red | 5: a system update that is never confirmed is given up after three boots; loader: three attempts at a trial, each written down first, then back for good; loader: one state file is enough, and the attempts are counted in it; and 2 more |
 | `target-limit`: the fetcher is not told the signed length | `src/tuf.zig` | red | 1: a download longer than signed is refused, by a fetcher with limits and by one without |
 | `ext4-bounds-pointer`: the same, for the block pointers of ext2 | `src/ext4.zig` | red | 1: a file that goes on behind the end of the filesystem is not read, nor found for writing |
 | `loader-unseen`: a system package goes in untried before the loader has read the state | `src/client.zig` | red | 1: nor is one taken away before the loader has read the state |
-| `loader-unseen-late`: a system package is downloaded before it is refused | `src/client.zig` | red | 6: a damaged new kernel is given up at once; rollback drops a waiting or running trial; a system update that is never confirmed is given up after three boots; a system update waits for its boot, and stays once confirmed; and 3 more |
-| `read-only-link`: on a read-only disk a generation is not linked | `src/client.zig` | red | 1: on a read-only disk a generation is linked, and its configuration waits |
+| `loader-unseen-late`: a system package is downloaded before it is refused | `src/client.zig` | red | 8: a system update waits for its boot, and stays once confirmed; where the loader reads the state, no system package before it has done so; nor is one taken away before the loader has read the state; and 5 more |
+| `read-only-link`: a disk that cannot be written makes activation fail | `src/client.zig` | red | 1: on a read-only disk a generation is linked, and its configuration waits |
 | `boot-one-lost`: one missing state file makes the loader ignore the other | `src/boot.zig` | red | 1: loader: one state file is enough, and the attempts are counted in it |
-| `boot-one-left`: with one state file left, attempts are not counted | `src/boot.zig` | red | 6: loader: a damaged kernel, a damaged state, a disk that does not take writes; loader: a kernel that it cannot start counts as damaged, on trial or confirmed; loader: a newer state of an unknown version leaves the older one in force; and 3 more |
-| `boot-anywhere`: the loader writes the state where the inode points, whatever is there | `src/boot.zig` | red | 2: loader: a newer state of an unknown version leaves the older one in force; loader: a state file whose blocks are another file's is not written |
-| `boot-other-version`: the loader overwrites a state of an unknown version | `src/boot.zig` | red | 1: loader: a newer state of an unknown version leaves the older one in force |
-| `boot-errors`: the loader writes to a filesystem marked as damaged | `src/boot.zig` | red | 1: loader: nothing is written to a filesystem marked as damaged |
-| `boot-errors-bit`: the wrong bit is taken for the mark of damage | `src/ext4.zig` | red | 1: loader: nothing is written to a filesystem marked as damaged |
+| `boot-one-left`: with one state file left, attempts are not counted | `src/boot.zig` | red | 6: loader: a damaged kernel, a damaged state, a disk that does not take writes; loader: one state file is enough, and the attempts are counted in it; loader: a state file whose blocks are another file's is not written; and 3 more |
+| `boot-anywhere`: the loader writes the state where the inode points, whatever is there | `src/boot.zig` | red | 1: loader: a state file whose blocks are another file's is not written |
+| `boot-other-version`: the loader overwrites a state of an unknown version | `src/boot.zig` | red | 2: loader: a newer state of an unknown version leaves the older one in force; loader: whatever the state files, the kernels and the disk are like |
+| `boot-errors`: the loader writes to a filesystem marked as damaged | `src/boot.zig` | red | 2: loader: nothing is written to a filesystem marked as damaged; loader: whatever the state files, the kernels and the disk are like |
+| `boot-errors-bit`: the wrong bit is taken for the mark of damage | `src/ext4.zig` | red | 2: loader: nothing is written to a filesystem marked as damaged; loader: whatever the state files, the kernels and the disk are like |
 | `boot-unusable`: a kernel that cannot be started is started | `src/boot.zig` | red | 1: loader: a kernel that it cannot start counts as damaged, on trial or confirmed |
 | `boot-back-unsaved`: going back from a damaged confirmed kernel is not written down | `src/boot.zig` | red | 2: loader: a damaged kernel, a damaged state, a disk that does not take writes; loader: a kernel that it cannot start counts as damaged, on trial or confirmed |
 | `boot-unknown-newer`: a newer state of an unknown version hides the older one | `src/boot.zig` | red | 1: loader: a newer state of an unknown version leaves the older one in force |
 | `boot-superseded`: the client is left with a newer state that the loader did not go by | `src/boot.zig` | red | 1: loader: a newer state of an unknown version leaves the older one in force |
 | `one-state-file`: without the second state file the machine counts as not set up | `src/client.zig` | red | 1: one state file is enough, whichever it is, and the next change makes the other one again |
 | `half-set-up`: a setup that was cut off in its first write cannot be repeated | `src/client.zig` | red | 1: power cut at every change: init |
+| `a-length-short`: metadata shorter than listed is accepted | `src/tuf.zig` | red | 1: spec_version is a version, and a listed length is the length |
+| `a-spec-digits`: any text may follow the major version of the specification | `src/tuf.zig` | red | 1: spec_version is a version, and a listed length is the length |
+| `a-keyid-twice`: a role may list one key id twice | `src/tuf.zig` | red | 1: a role lists each key once and needs at least one |
+| `a-threshold-zero`: a threshold may be zero | `src/tuf.zig` | red | 1: a role lists each key once and needs at least one |
+| `a-role-twice`: one role may be delegated to twice | `src/tuf.zig` | red | 1: a delegation has a name of its own and one kind of paths |
+| `a-role-top-level`: a delegated role may bear the name of a top-level role | `src/tuf.zig` | red | 1: a delegation has a name of its own and one kind of paths |
+| `a-paths-and-prefixes`: a delegation may have both kinds of paths, or none | `src/tuf.zig` | red | 1: a delegation has a name of its own and one kind of paths |
+| `a-timestamp-same-expired`: the same timestamp again is taken though it has expired | `src/tuf.zig` | red | 1: stored metadata that is still the newest expires all the same |
+| `a-snapshot-own-copy`: the stored snapshot need not be the one listed | `src/tuf.zig` | red | 1: stored metadata is used only when it is what is listed |
+| `a-targets-own-copy`: the stored targets need not be the ones listed | `src/tuf.zig` | red | 1: stored metadata is used only when it is what is listed |
+| `a-targets-own-version`: the stored targets may have another version than the one listed | `src/tuf.zig` | red | 1: stored metadata is used only when it is what is listed |
+| `a-targets-own-expiry`: the stored targets may have expired | `src/tuf.zig` | red | 1: stored metadata that is still the newest expires all the same |
+| `a-recovery-marker`: nothing remembers that step 5.3.11 is still to do | `src/tuf.zig` | red | 1: spec 5.3.11 holds when the refresh that brought the new keys did not get to it |
+| `a-recovery-done`: step 5.3.11 is done again at each refresh | `src/tuf.zig` | red | 1: spec 5.3.11 holds when the refresh that brought the new keys did not get to it |
+| `a-timestamp-signed`: a timestamp needs no signatures | `src/tuf.zig` | red | 1: timestamp, snapshot and targets count only when their role's key signed them |
+| `a-snapshot-signed`: a snapshot needs no signatures | `src/tuf.zig` | red | 1: timestamp, snapshot and targets count only when their role's key signed them |
+| `a-targets-signed`: targets need no signatures | `src/tuf.zig` | red | 1: timestamp, snapshot and targets count only when their role's key signed them |
+| `a-sha512`: a listed SHA-512 is not compared | `src/tuf.zig` | red | 1: every digest listed must match, and one of a known kind must be listed |
+| `a-no-hash`: hashes of unknown kinds only are as good as a match | `src/tuf.zig` | red | 1: every digest listed must match, and one of a known kind must be listed |
+| `a-delegation-visits`: a search visits any number of roles | `src/tuf.zig` | red | 1: a search for a target ends after 32 delegated roles |
+| `a-slot-name`: a long role name is a file name as it is | `src/tuf.zig` | red | 1: a role's name of any length fits a file name |
+| `a-key-kind`: an elliptic curve key may say that it is something else | `src/keys.zig` | red | 1: an elliptic curve key says that it is one, and only Ed25519 counts for a package repository |
+| `a-ed25519-only`: a package repository may use any scheme | `src/keys.zig` | red | 1: an elliptic curve key says that it is one, and only Ed25519 counts for a package repository |
+| `a-dir-mode`: a directory may ask for any mode | `src/manifest.zig` | red | 1: a directory's mode is the one directories get |
+| `a-config-size`: a configuration file may be larger than zpkg copies | `src/manifest.zig` | red | 1: a configuration file larger than zpkg copies is refused before anything is installed |
+| `a-reserved`: a package may bring files of zpkg's own directory | `src/manifest.zig` | red | 1: a package brings nothing of zpkg's own, needs each other package once, and is of a size |
+| `a-parent`: a file's directory need not be listed | `src/manifest.zig` | red | 1: CPython's hostile archives: each is refused, for its reason, and nothing lands outside |
+| `a-depends-twice`: one package may be needed twice | `src/manifest.zig` | red | 1: a package brings nothing of zpkg's own, needs each other package once, and is of a size |
+| `a-total`: the files together may be of any size | `src/manifest.zig` | red | 1: a package brings nothing of zpkg's own, needs each other package once, and is of a size |
+| `a-utf8`: a path need not be UTF-8 | `src/tar.zig` | red | 1: CPython's hostile archives: each is refused, for its reason, and nothing lands outside |
+| `a-header-end`: the last bytes of a header are not looked at | `src/tar.zig` | red | 1: CPython's hostile archives: each is refused, for its reason, and nothing lands outside |
+| `a-second-zero`: one block of zeroes ends an archive | `src/tar.zig` | red | 1: CPython's hostile archives: each is refused, for its reason, and nothing lands outside |
+| `a-dir-slash`: a directory's name need not end in a slash | `src/tar.zig` | red | 1: a directory's name in an archive ends in a slash |
+| `a-dir-size`: a directory or link may have content | `src/tar.zig` | red | 1: CPython's hostile archives: each is refused, for its reason, and nothing lands outside |
+| `a-slot-length`: a slot's length is believed | `src/slots.zig` | red | 1: lengths in a slot and in a state are not believed |
+| `a-slot-dir-sync`: the first writing of a slot does not flush its directory | `src/slots.zig` | red | 1: lives of 400 machines, with power cuts, full disks and failed writes |
+| `a-manifest-digest`: the manifest in the store is believed | `src/client.zig` | red | 1: a manifest in the store is the one that was installed, and a file's mode is part of it |
+| `a-plan-digest`: a plan is carried out whatever is in it | `src/client.zig` | red | 1: a plan for /etc is carried out only as it was committed |
+| `a-refused-store`: what was unpacked of a refused package stays | `src/client.zig` | red | 1: a package that is refused leaves nothing on the disk, however often it is offered |
+| `a-refused-others`: packages fetched beside a refused one stay | `src/client.zig` | red | 1: a package that is refused leaves nothing on the disk, however often it is offered |
+| `a-skipped`: a configuration file that cannot be placed stops everything | `src/client.zig` | red | 1: /etc holds a file where a package has a directory: installed, said, and not stuck |
+| `a-verify-mode`: verify does not compare modes | `src/client.zig` | red | 1: a manifest in the store is the one that was installed, and a file's mode is part of it |
+| `a-verify-target`: verify does not compare where a generation's links lead | `src/client.zig` | red | 1: verify sees a program added to the running generation, and a link that only ends as it should |
+| `a-verify-extra`: verify does not see what a generation has besides | `src/client.zig` | red | 1: verify sees a program added to the running generation, and a link that only ends as it should |
+| `a-gc-booted`: gc forgets the generation that runs, and the one whose configuration is there | `src/client.zig` | red | 1: gc keeps the generation that runs when the state has gone back from it |
+| `a-old-build`: a system package of an older build is no change of system | `src/client.zig` | red | 6: a system update waits for its boot, and stays once confirmed; on a read-only disk a generation is linked, and its configuration waits; a system update that is never confirmed is given up after three boots; and 3 more |
+| `a-rollback-checked`: rollback to a generation whose files changed | `src/client.zig` | red | 1: rollback to an older generation wants its packages as they were installed |
+| `a-resolver-steps`: the resolver goes on for as long as it takes | `src/resolve.zig` | red | 1: resolver: nothing gets older, and a search without end is given up |
+| `a-resolver-older`: a package may be replaced by an older one | `src/resolve.zig` | red | 1: resolver: nothing gets older, and a search without end is given up |
+| `a-kernel-size`: a kernel of any size is asked memory for | `src/boot.zig` | red | 1: loader: a kernel is as long as recorded, and no longer than a kernel may be |
+| `a-kernel-inode-size`: a kernel file may have another size than recorded | `src/boot.zig` | red | 1: loader: a kernel is as long as recorded, and no longer than a kernel may be |
+| `a-state-path`: a state's kernel path may be longer than its field | `src/state.zig` | red | 1: lengths in a slot and in a state are not believed |
+| `a-slot-unflushed`: a slot is written though the newest may not be flushed | `src/slots.zig` | red | 2: a slot that was written but never flushed is not relied on; a slot's file that was lost and made again has a name that lasts |
+| `a-state-unflushed`: an operation builds on a state that may not be flushed | `src/client.zig` | red | 1: gc after a flush that failed deletes nothing that the state before it needs |
+| `a-config-gone`: a deletion that a run before this one did is not flushed | `src/client.zig` | red | 1: what is carried on with after an error is as safe as what had none |
+| `a-config-dirs`: only the directory a configuration file is in is flushed | `src/client.zig` | red | 2: gc after a flush that failed deletes nothing that the state before it needs; what is carried on with after an error is as safe as what had none |
+| `a-pattern-byte`: a question mark is one byte | `src/tuf.zig` | red | 1: a question mark in a path pattern is one character, not one byte |
+| `a-owner`: an archive's owner and time are not looked at | `src/tar.zig` | red | 1: an archive's owner and time are numbers |
+| `a-slot-name-unflushed`: the name of the newest slot is taken for flushed | `src/slots.zig` | red | 1: a slot's file that was lost and made again has a name that lasts |

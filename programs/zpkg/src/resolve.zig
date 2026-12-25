@@ -39,46 +39,66 @@ const Search = struct {
     chosen: std.ArrayList(Candidate) = .empty,
     report: *Report,
 
-    /// Settle `needs[at..]`. What it adds to `chosen` and `needs` is taken back on failure.
-    fn solve(s: *Search, needs: *std.ArrayList(Need), at: usize) Error!bool {
-        s.steps += 1;
-        // Every level of the recursion settles one need, and each package's needs are bounded.
-        if (s.steps > limits.max_resolver_steps or at > 8 * limits.max_installed) return error.TooComplex;
-        var i = at;
-        while (i < needs.items.len) : (i += 1) {
-            const need = needs.items[i];
+    /// One need, the packages that would settle it, and how to take the present one back.
+    const Choice = struct { need: usize, fitting: []const Candidate, next: usize = 0, needs: usize, chosen: usize };
+
+    /// Settle all needs, those included that the packages chosen bring with them. No recursion: a chain
+    /// of dependencies may be as long as a system is large, and a stack is not.
+    fn solve(s: *Search, needs: *std.ArrayList(Need)) Error!bool {
+        var made: std.ArrayList(Choice) = .empty;
+        var at: usize = 0;
+        while (true) {
+            s.steps += 1;
+            if (s.steps > limits.max_resolver_steps or at > 8 * limits.max_installed) return error.TooComplex;
+            switch (s.unsettled(needs.items, at)) {
+                .none => return true,
+                .clash => {},
+                .need => |i| {
+                    if (s.chosen.items.len >= limits.max_installed) return error.TooComplex;
+                    const fitting = try s.options(needs.items[i]);
+                    if (fitting.len == 0) s.report.* = .{ .name = needs.items[i].name, .needed_by = needs.items[i].by };
+                    try made.append(s.arena, .{ .need = i, .fitting = fitting, .needs = needs.items.len, .chosen = s.chosen.items.len });
+                },
+            }
+            // The next package for the latest choice that has one left.
+            while (true) {
+                if (made.items.len == 0) return false;
+                const last = &made.items[made.items.len - 1];
+                needs.shrinkRetainingCapacity(last.needs);
+                s.chosen.shrinkRetainingCapacity(last.chosen);
+                if (last.next == last.fitting.len) {
+                    _ = made.pop();
+                    continue;
+                }
+                const c = last.fitting[last.next];
+                last.next += 1;
+                at = last.need + 1;
+                try s.chosen.append(s.arena, c);
+                for (c.info.depends) |d| try needs.append(s.arena, .{
+                    .name = d.name,
+                    .constraint = version.Constraint.parse(d.version) catch return error.Unsatisfiable,
+                    .by = c.info.name,
+                });
+                break;
+            }
+        }
+    }
+
+    /// The first need from `at` on for which no package is chosen, unless one before it clashes with
+    /// what is chosen.
+    fn unsettled(s: *Search, needs: []const Need, at: usize) union(enum) { none, clash, need: usize } {
+        for (needs[@min(at, needs.len)..], at..) |need, i| {
             const have = for (s.chosen.items) |c| {
                 if (std.mem.eql(u8, c.info.name, need.name)) break c;
-            } else return s.choose(needs, i);
+            } else return .{ .need = i };
             // A pre-release is only ever chosen because something names it or it is installed; then
             // it will do for whoever takes any version.
             if (need.constraint.len != 0 and !need.constraint.allows(have.version)) {
                 s.report.* = .{ .name = need.name, .needed_by = need.by };
-                return false;
+                return .clash;
             }
         }
-        return true;
-    }
-
-    fn choose(s: *Search, needs: *std.ArrayList(Need), i: usize) Error!bool {
-        const need = needs.items[i];
-        if (s.chosen.items.len >= limits.max_installed) return error.TooComplex;
-        const fitting = try s.options(need);
-        for (fitting) |c| {
-            const n_needs = needs.items.len;
-            const n_chosen = s.chosen.items.len;
-            try s.chosen.append(s.arena, c);
-            for (c.info.depends) |d| try needs.append(s.arena, .{
-                .name = d.name,
-                .constraint = version.Constraint.parse(d.version) catch return error.Unsatisfiable,
-                .by = c.info.name,
-            });
-            if (try s.solve(needs, i + 1)) return true;
-            needs.shrinkRetainingCapacity(n_needs);
-            s.chosen.shrinkRetainingCapacity(n_chosen);
-        }
-        if (fitting.len == 0) s.report.* = .{ .name = need.name, .needed_by = need.by };
-        return false;
+        return .none;
     }
 
     /// Best first: what is installed unless upgrading, then newest to oldest, never older than
@@ -120,6 +140,6 @@ pub fn resolve(arena: Allocator, problem: Problem, report: *Report) Error![]cons
     var s: Search = .{ .arena = arena, .problem = problem, .report = report };
     var needs: std.ArrayList(Need) = .empty;
     for (problem.wants) |w| try needs.append(arena, .{ .name = w.name, .constraint = w.constraint, .by = "" });
-    if (!try s.solve(&needs, 0)) return error.Unsatisfiable;
+    if (!try s.solve(&needs)) return error.Unsatisfiable;
     return s.chosen.items;
 }

@@ -3,7 +3,7 @@
 zpkg builds, signs, serves, installs and rolls back packages for Zigix, whole-system updates
 included, with The Update Framework (TUF) 1.0.37 as its only trust scheme.
 
-Status: unaudited; not in the forge's table of promoted libraries. Pure Zig, no C, no dependencies
+Status: audited on 25 Dec 2026, see [AUDIT.md](AUDIT.md) for what that covers; not yet in the forge's table of promoted libraries. Pure Zig, no C, no dependencies
 outside this repository. Why it is built this way, and against whom: [DECISIONS.md](DECISIONS.md).
 
 | Program | For |
@@ -35,14 +35,17 @@ start, and stays only after `zpkg confirm`.
 
 ## What is checked, and by whom
 
-Run on 25 Dec 2026, on macOS (arm64) with the forge's Zig 0.17.0-p2:
+Run on 25 Dec 2026, on Linux (x86_64) with the forge's Zig 0.17.0-p2:
 
 | Run | Result | Judged by |
 |---|---|---|
-| `zig build test` | 56 of 56, from a fresh cache | RFC 8032 section 7.1 vectors; OpenSSL's signature over CPython's canonical JSON; a GNU tar 1.35 archive; 63 hostile archives by CPython; semver.org's precedence examples; ext2 and ext4 images by e2fsprogs. The rest are zpkg's own tests: client, power cuts, 20,000 fuzz rounds |
+| `zig build test` | 96 of 96, from a fresh cache | RFC 8032 section 7.1 vectors; OpenSSL's signature over CPython's canonical JSON; a GNU tar 1.35 archive; 63 hostile archives by CPython; semver.org's precedence examples; ext2 and ext4 images by e2fsprogs. The rest are zpkg's own tests: client, edge cases, single rules, power cuts, 400 random lives of a machine, 20,000 fuzz rounds |
 | `tools/tuf-conformance.sh WORKDIR` | 119 of 119 | theupdateframework/tuf-conformance v2.5.0 |
-| `tools/end-to-end.py WORKDIR OPENSSL GNU_TAR` | 41 of 41 | OpenSSL verifies the signatures, GNU tar reads and rewrites the packages; over HTTP on the loopback |
-| `zig build fuzz -- 300` | 40,625,000 rounds, clean; after the last change another 60 seconds, 5,638,000 rounds, clean | No panic, no leak, nothing written outside: archives, manifests, root metadata, JSON, keys, versions, dates, link targets, state slots, disk images |
+| `tools/end-to-end.py WORKDIR OPENSSL GNU_TAR` | 50 of 50 | OpenSSL verifies the signatures, GNU tar reads and rewrites the packages; over HTTP on the loopback |
+| `zig build fuzz -- 120` | 2,151,000 rounds, clean | No panic, no leak, nothing written outside: archives, manifests, root metadata, JSON, keys, versions, dates, link targets, state slots, disk images |
+| `zig build walk -- 300` | 10,474 lives of a machine, clean | Random operations on a simulated disk with power cuts, full disks and failed writes |
+| `tools/differential.py JUDGE SECONDS` | Nothing taken that the other refuses; numbers in AUDIT.md | python-tuf, securesystemslib, CPython's tarfile, e2fsprogs |
+| `tools/slow-server.py ZPKG WORKDIR` | Three requests, each over after 59 s | The single-threaded build for Zigix |
 
 The power-cut tests in `zig build test` cut a simulated disk.
 
@@ -79,6 +82,13 @@ check is removed.
   ML-DSA when a caller's policy says so.
 - Updating the boot loader, `zpkg-init` or the kernel on the EFI partition. There is no Secure Boot.
 - Finding out that a clock has always been wrong. Expiry is judged by the system's clock.
+- **Coming back by itself from every bad kernel on Zigix. Do not update the system of a machine that nobody can
+  reach.** The firmware's watchdog covers a trial only until the loader calls ExitBootServices, and `zpkg-init`
+  only once it runs, and while the kernel still runs processes and timers. A trial kernel that hangs, panics or
+  halts outside that stays stopped until somebody restarts the machine. Each attempt was counted before it
+  started: after three, the next start is the known-good system. Some aarch64 machines have a hardware watchdog
+  that Zigix's kernel uses, which would restart them after a panic; that has not been tested with zpkg. This limit
+  stays until the kernel restarts itself during a trial.
 - Repairing the filesystem. Zigix's ext4 has no journal: after a power cut run `e2fsck` before `zpkg gc`.
 - Writing to a disk that Zigix mounted read-only because a power cut damaged it. The generation still runs and
   `zpkg` says why it cannot write; `e2fsck` has to run from another system first.

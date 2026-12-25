@@ -117,11 +117,14 @@ fn run(app: *App, init: std.process.Init) !void {
     const reads = what == .list or what == .search or what == .verify or what == .status;
     if (!reads) {
         // Held until the process ends.
-        _ = dir.createFile(app.io, zpkg.client.base ++ "/lock", .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true }) catch |e| return switch (e) {
+        // For its owner only: whoever can open a file can lock it, and so keep an update from being confirmed.
+        const lock = dir.createFile(app.io, zpkg.client.base ++ "/lock", .{ .read = true, .truncate = false, .permissions = .fromMode(0o600), .lock = .exclusive, .lock_nonblocking = true }) catch |e| return switch (e) {
             error.WouldBlock => app.fail("another zpkg is running", .{}),
             error.ReadOnlyFileSystem => error.ReadOnly,
+            error.AccessDenied, error.PermissionDenied => error.NotPermitted,
             else => app.fail("the lock: {t}", .{e}),
         };
+        lock.setPermissions(app.io, .fromMode(0o600)) catch |e| return app.fail("the lock: {t}", .{e});
     }
 
     switch (what) {
@@ -181,7 +184,10 @@ fn run(app: *App, init: std.process.Init) !void {
             if (s.plan != 0) try app.out.writeAll("configuration not finished: run zpkg activate\n");
         },
         .confirm => try app.out.print("generation {d} confirmed\n", .{try c.confirm()}),
-        .activate => try app.out.print("generation {d}\n", .{(try c.activate()).number}),
+        .activate => {
+            try app.out.print("generation {d}\n", .{(try c.activate()).number});
+            try leftOut(app, c.skipped.items);
+        },
         .gc => try app.out.print("{d} deleted\n", .{try c.collect()}),
     }
 }
@@ -196,7 +202,12 @@ fn show(app: *App, r: zpkg.client.Result) !void {
         else try app.out.print("~ {s} {s} -> {s}\n", .{ ch.name, ch.from.?, ch.to.? });
     }
     for (r.kept) |k| try app.out.print("kept your /{s}; the new one is /{s}.zpkg-new\n", .{ k, k });
+    try leftOut(app, r.skipped);
     try app.out.print("generation {d}{s}\n", .{ r.generation, if (r.restart) ": restart to use it" else "" });
+}
+
+fn leftOut(app: *App, paths: []const []const u8) !void {
+    for (paths) |p| try app.out.print("left out /{s}: something else is in its place\n", .{p});
 }
 
 fn refresh(app: *App, c: *zpkg.client.Client) !zpkg.tuf.Updater {
@@ -243,6 +254,7 @@ fn explain(app: *App, e: anyerror) void {
         error.NotBootedYet => app.fail("the update is not running yet: restart first", .{}),
         error.LoaderNotSeen => app.fail("restart once before a system update: the boot loader has not seen zpkg yet", .{}),
         error.ReadOnly => app.fail("the disk is read-only; after a power cut it may need e2fsck", .{}),
+        error.NotPermitted => app.fail("not permitted; zpkg changes the system as root", .{}),
         error.NoSuchGeneration => app.fail("no such generation", .{}),
         else => app.fail("{t}", .{e}),
     };

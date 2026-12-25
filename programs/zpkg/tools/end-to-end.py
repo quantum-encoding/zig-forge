@@ -153,13 +153,28 @@ def main():
     expect("init again is refused", ["init", f"{repo}/metadata/1.root.json"], 1, "already set up")
     expect("update", ["update"], 0, "2 packages")
     expect("search", ["search", "HELLO"], 0, "hello 1.0.0  Says hello")
+    old = os.umask(0o077)
     expect("install brings the dependency", ["install", "hello"], 0, "+ hello 1.0.0", "+ libgreet 1.0.0")
+    os.umask(old)
+    check("the lock is its owner's only", os.stat(f"{root}/zpkg/lock").st_mode & 0o777 == 0o600, oct(os.stat(f"{root}/zpkg/lock").st_mode))
+    places = [d for top in ("store", "gen") for d, _, _ in os.walk(f"{root}/zpkg/{top}")]
+    check("programs are for every user, whatever the umask", all(os.stat(p).st_mode & 0o777 == 0o755 for p in places) and len(places) > 6)
     expect("list", ["list"], 0, "hello 1.0.0\n", "libgreet 1.0.0 (dependency)")
     check("the program is found through the link", live("bin/hello") == b"#!/bin/sh\necho hello 1\n")
     check("and is executable", os.stat(f"{root}{os.readlink(f'{root}/run/zpkg/current')}/bin/hello").st_mode & 0o777 == 0o755)
     expect("verify", ["verify"], 0, "2 packages verified")
     put("root/etc/hello.conf", b"mine\n")
-    repo_tool("publish", repo, "--keys", f"{work}/keys", f"{work}/pkg/hello-2.0.0-any.zpk")
+    # As an interrupted publication leaves it: metadata that nothing leads to, and half a package.
+    with open(f"{work}/pkg/hello-2.0.0-any.zpk", "rb") as f:
+        whole = f.read()
+    half = f"{repo}/targets/hello/{hashlib.sha256(whole).hexdigest()}.hello-2.0.0-any.zpk"
+    for path, data in ((f"{repo}/metadata/2.targets.json", b"{"), (f"{repo}/metadata/2.snapshot.json", b"{"), (half, whole[:700])):
+        with open(path, "wb") as f:
+            f.write(data)
+    code, out = run(os.path.join(BIN, "zpkg-repo"), "publish", repo, "--keys", f"{work}/keys", f"{work}/pkg/hello-2.0.0-any.zpk")
+    check("publish after one that was interrupted", code == 0, out)
+    with open(half, "rb") as f:
+        check("the package is whole", f.read() == whole)
     expect("upgrade keeps edited configuration", ["upgrade"], 0, "~ hello 1.0.0 -> 2.0.0", "kept your /etc/hello.conf")
     check("both configurations are there", content("etc/hello.conf") == b"mine\n" and content("etc/hello.conf.zpkg-new") == b"conf 2\n")
     expect("rollback", ["rollback"], 0, "~ hello 2.0.0 -> 1.0.0")
@@ -167,6 +182,20 @@ def main():
     expect("a package in use stays", ["remove", "libgreet"], 1, "libgreet is needed by hello")
     expect("remove", ["remove", "hello"], 0, "- hello 1.0.0", "- libgreet 1.0.0")
     expect("gc", ["gc"], 0, "deleted")
+    os.unlink(f"{root}/etc/hello.conf")
+    os.unlink(f"{root}/etc/hello.conf.zpkg-new")
+    os.mkdir(f"{root}/etc/hello.conf")
+    os.symlink("elsewhere", f"{root}/etc/hello.conf.zpkg-new")
+    expect("a configuration file that has no place is left out, and said", ["install", "hello"], 0, "left out /etc/hello.conf.zpkg-new")
+    check("the link in its place is not followed", not os.path.lexists(f"{root}/etc/elsewhere"))
+    expect("the system is whole all the same", ["verify"], 0, "2 packages verified")
+    expect("remove again", ["remove", "hello"], 0, "- hello 2.0.0")
+    os.unlink(f"{root}/etc/hello.conf.zpkg-new")
+    os.rmdir(f"{root}/etc/hello.conf")
+    if os.getuid() != 0:
+        os.chmod(f"{root}/zpkg/lock", 0)
+        expect("without permission", ["gc"], 1, "not permitted")
+        os.chmod(f"{root}/zpkg/lock", 0o600)
     expect("an unknown package", ["install", "nothing"], 1, "no version of nothing")
 
     # New keys for everything; the old root keys vouch for the new root.
@@ -179,7 +208,7 @@ def main():
     expect("a change of all keys is followed", ["install", "hello"], 0, "+ hello 2.0.0")
     expect("verify after it", ["verify"], 0)
 
-    store = [d for d in os.listdir(f"{root}/zpkg/store") if "hello-2" in d][0]
+    store = max((d for d in os.listdir(f"{root}/zpkg/store") if "hello-2" in d), key=lambda d: int(d.split("-")[0]))
     put(f"root/zpkg/store/{store}/bin/hello", b"#!/bin/sh\necho hello 3\n", 0o755)
     expect("verify finds an altered file", ["verify"], 1, "changed", "bin/hello")
     with open(f"{repo}/metadata/timestamp.json", "r+b") as f:

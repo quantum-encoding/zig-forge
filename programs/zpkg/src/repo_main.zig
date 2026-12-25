@@ -254,18 +254,26 @@ const Repo = struct {
             const target = try r.path("targets/{s}", .{p.info.name});
             try r.fs.mkdirAll(target);
             const name = try zpkg.tuf.targetFileName(r.a, true, try repo.targetPath(r.a, p.info), .{ .sha256 = p.sha256 });
-            try r.copy(file, try r.path("targets/{s}", .{name}));
+            try r.copy(file, try r.path("targets/{s}", .{name}), p);
         }
 
-        const t_version = if (before.targets) |t| t.version + 1 else 1;
+        const t_version = try r.unused("targets", if (before.targets) |t| t.version + 1 else 1);
         const t_bytes = try repo.targets(r.a, t_version, r.now + 365 * day, list.items, .{ .signers = try r.signers(keys, "targets"), .threshold = 1 });
         _ = try zpkg.tuf.loadTargets(r.a, before.root.keys, before.root.targets, t_bytes, .strict);
         try r.fs.writeNew(try r.path("metadata/{d}.targets.json", .{t_version}), 0o644, t_bytes);
-        const s_version = before.snapshot_version + 1;
+        const s_version = try r.unused("snapshot", before.snapshot_version + 1);
         const s_bytes = try repo.snapshot(r.a, s_version, r.now + 30 * day, t_version, t_bytes, .{ .signers = try r.signers(keys, "snapshot"), .threshold = 1 });
         _ = try zpkg.tuf.loadSnapshot(r.a, before.root, s_bytes);
         try r.fs.writeNew(try r.path("metadata/{d}.snapshot.json", .{s_version}), 0o644, s_bytes);
         try r.writeTimestamp(before, keys, s_version, s_bytes);
+    }
+
+    /// `from`, or the next version of which there is no file: a publication that was interrupted leaves
+    /// some that no timestamp leads to.
+    fn unused(r: *Repo, role: []const u8, from: i64) !i64 {
+        var v = from;
+        while (try r.fs.lstat(try r.path("metadata/{d}.{s}.json", .{ v, role })) != null) v += 1;
+        return v;
     }
 
     fn timestamp(r: *Repo, keys: []const u8) !void {
@@ -287,21 +295,34 @@ const Repo = struct {
         try cwd.rename(new, cwd, try r.path("metadata/timestamp.json", .{}), r.io);
     }
 
-    fn copy(r: *Repo, from: []const u8, to: []const u8) !void {
-        // Named by its digest: if it is there, it is the same.
-        if (try r.fs.lstat(to) != null) return;
-        const in = try r.fs.openRead(from);
-        defer r.fs.close(in);
-        const out = try r.fs.createNew(to, 0o644);
-        defer r.fs.close(out);
-        var buf: [65536]u8 = undefined;
-        var at: u64 = 0;
-        while (true) {
-            const n = try r.fs.read(in, at, &buf);
-            if (n == 0) break;
-            try r.fs.write(out, at, buf[0..n]);
-            at += n;
+    /// Under its own name only when it is whole and flushed.
+    fn copy(r: *Repo, from: []const u8, to: []const u8, p: repo.PackageTarget) !void {
+        if (try r.fs.lstat(to) != null and try r.holds(to, p)) return;
+        const new = try std.fmt.allocPrint(r.a, "{s}.new", .{to});
+        r.fs.unlink(new) catch |e| if (e != error.FileNotFound) return e;
+        {
+            const in = try r.fs.openRead(from);
+            defer r.fs.close(in);
+            const out = try r.fs.createNew(new, 0o644);
+            defer r.fs.close(out);
+            var buf: [65536]u8 = undefined;
+            var at: u64 = 0;
+            while (true) {
+                const n = try r.fs.read(in, at, &buf);
+                if (n == 0) break;
+                try r.fs.write(out, at, buf[0..n]);
+                at += n;
+            }
+            try r.fs.sync(out);
         }
-        try r.fs.sync(out);
+        if (!try r.holds(new, p)) return error.PackageChanged;
+        const cwd = Io.Dir.cwd();
+        try cwd.rename(new, cwd, to, r.io);
+        try r.fs.syncDir(zpkg.vfs.parentOf(to));
+    }
+
+    fn holds(r: *Repo, path_: []const u8, p: repo.PackageTarget) !bool {
+        const got = try zpkg.package.hashFile(r.fs, path_);
+        return got.size == p.length and std.mem.eql(u8, &got.sha256, &p.sha256);
     }
 };

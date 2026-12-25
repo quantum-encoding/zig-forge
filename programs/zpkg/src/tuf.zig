@@ -38,7 +38,8 @@ pub const Fetcher = struct {
     target: *const fn (ctx: *anyopaque, name: []const u8, max: u64, out: *std.Io.Writer) FetchError!void,
 };
 
-/// Keeps the trusted metadata, byte for byte. `role` is safe as part of a file name.
+/// Keeps the trusted metadata, byte for byte. `role` is safe as part of a file name. A name with "+" in
+/// front is a record of the client's own: no role's name has one, once quoted.
 pub const MetaStore = struct {
     ctx: *anyopaque,
     load: *const fn (ctx: *anyopaque, arena: Allocator, role: []const u8) StoreError!?[]u8,
@@ -94,7 +95,10 @@ pub const MetaFile = struct {
     }
 
     fn check(m: MetaFile, bytes: []const u8) Error!void {
-        if (m.length) |n| if (bytes.len > n) return error.TooLarge;
+        if (m.length) |n| {
+            if (bytes.len > n) return error.TooLarge;
+            if (bytes.len < n) return error.HashMismatch;
+        }
         if (m.hashes) |h| try h.check(bytes);
     }
 
@@ -164,7 +168,8 @@ pub const Targets = struct {
     delegations: []const Delegation,
 };
 
-/// `*` and `?` as in glob(7): neither matches a slash. No other character is special.
+/// `*` and `?` as in glob(7): neither matches a slash, and `?` is one character however many bytes
+/// UTF-8 needs for it. No other character is special.
 pub fn matchPath(pattern: []const u8, path: []const u8) bool {
     var p: usize = 0;
     var s: usize = 0;
@@ -175,17 +180,25 @@ pub fn matchPath(pattern: []const u8, path: []const u8) bool {
             star = p;
             mark = s;
             p += 1;
-        } else if (p < pattern.len and (pattern[p] == path[s] or (pattern[p] == '?' and path[s] != '/'))) {
+        } else if (p < pattern.len and pattern[p] == '?' and path[s] != '/') {
+            p += 1;
+            s = behind(path, s);
+        } else if (p < pattern.len and pattern[p] == path[s]) {
             p += 1;
             s += 1;
         } else if (star != null and path[mark] != '/') {
-            mark += 1;
+            mark = behind(path, mark);
             s = mark;
             p = star.? + 1;
         } else return false;
     }
     while (p < pattern.len and pattern[p] == '*') p += 1;
     return p == pattern.len;
+}
+
+/// Where the character that starts at `i` ends.
+fn behind(text: []const u8, i: usize) usize {
+    return @min(text.len, i + (std.unicode.utf8ByteSequenceLength(text[i]) catch 1));
 }
 
 /// A signed document whose signatures have not been looked at yet.
@@ -211,8 +224,20 @@ const Envelope = struct {
         if (!std.mem.eql(u8, try json.getString(body, "_type"), type_name)) return error.WrongType;
         // "clients MUST verify that spec_version matches": the major version decides.
         const spec = try json.getString(body, "spec_version");
-        if (!std.mem.startsWith(u8, spec, "1.")) return error.UnsupportedSpecVersion;
+        if (!supported(spec)) return error.UnsupportedSpecVersion;
         return .{ .signed = body, .canonical = try json.canonical(arena, signed), .signatures = sigs };
+    }
+
+    /// 1.MINOR or 1.MINOR.PATCH.
+    fn supported(spec: []const u8) bool {
+        var it = std.mem.splitScalar(u8, spec, '.');
+        if (!std.mem.eql(u8, it.first(), "1")) return false;
+        var n: usize = 0;
+        while (it.next()) |part| : (n += 1) {
+            if (part.len == 0) return false;
+            for (part) |c| if (!std.ascii.isDigit(c)) return false;
+        }
+        return n == 1 or n == 2;
     }
 
     /// A threshold of different keys of `role` must have signed.
@@ -221,9 +246,10 @@ const Envelope = struct {
         ids: for (role.keyids) |id| {
             const sig = e.signatures.get(id) orelse continue;
             const key = known.get(id) orelse continue;
-            // One key under two ids is still one key, and so it is in capital hex digits.
-            for (good.items) |seen| if (std.ascii.eqlIgnoreCase(seen, key.public)) continue :ids;
-            if (key.verify(arena, e.canonical, sig)) try good.append(arena, key.public);
+            // One key under two ids is still one key, however it is spelt.
+            const itself = key.identity(arena) orelse continue;
+            for (good.items) |seen| if (std.mem.eql(u8, seen, itself)) continue :ids;
+            if (key.verify(arena, e.canonical, sig)) try good.append(arena, itself);
         }
         if (good.items.len < role.threshold) return error.Unsigned;
     }
@@ -449,8 +475,8 @@ pub const Updater = struct {
     fn updateRoot(u: *Updater) AnyError!void {
         const first = try u.store.load(u.store.ctx, u.arena, "root") orelse return error.NoTrustedRoot;
         u.root = try loadRoot(u.arena, first, u.policy);
-        const before = u.root;
 
+        var due = try u.recoveryDue();
         var n: usize = 0;
         while (n < limits.max_root_rotations) : (n += 1) {
             const name = try std.fmt.allocPrint(u.arena, "{d}.root.json", .{u.root.version + 1});
@@ -458,15 +484,31 @@ pub const Updater = struct {
                 error.NotFound => break,
                 else => return e,
             };
-            u.root = try nextRoot(u.arena, u.root, bytes, u.policy);
+            const new = try nextRoot(u.arena, u.root, bytes, u.policy);
+            if (due == null and !(sameKeys(u.root.timestamp, new.timestamp) and sameKeys(u.root.snapshot, new.snapshot))) {
+                try u.store.save(u.store.ctx, recovery, try std.fmt.allocPrint(u.arena, "{d}", .{new.version}));
+                due = new.version;
+            }
+            u.root = new;
             try u.store.save(u.store.ctx, "root", bytes);
         }
         if (u.root.expires <= u.now) return error.Expired;
         // 5.3.11: recover from a fast-forward attack.
-        if (!sameKeys(before.timestamp, u.root.timestamp) or !sameKeys(before.snapshot, u.root.snapshot)) {
+        if (due) |since| if (since <= u.root.version) {
             try u.store.delete(u.store.ctx, "timestamp");
             try u.store.delete(u.store.ctx, "snapshot");
-        }
+            try u.store.delete(u.store.ctx, recovery);
+        };
+    }
+
+    /// The version of the first root that replaced timestamp or snapshot keys and whose step 5.3.11 is
+    /// not done. Written before that root is, because a refresh can end between any two steps.
+    const recovery = "+recovery";
+
+    fn recoveryDue(u: *Updater) AnyError!?i64 {
+        const text = try u.store.load(u.store.ctx, u.arena, recovery) orelse return null;
+        // Unreadable: doing it once too often is the lesser evil.
+        return std.fmt.parseInt(i64, text, 10) catch 1;
     }
 
     fn sameKeys(a: Role, b: Role) bool {
@@ -612,6 +654,7 @@ pub const Updater = struct {
         u.fetcher.target(u.fetcher.ctx, name, target.length, &check.writer) catch |e| return e;
         check.writer.flush() catch return error.FetchFailed;
         if (check.count > target.length) return error.TooLarge;
+        if (check.count < target.length) return error.HashMismatch;
         try check.hasher.finish(target.hashes);
     }
 };

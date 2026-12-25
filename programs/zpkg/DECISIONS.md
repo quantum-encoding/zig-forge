@@ -33,7 +33,7 @@ there is no Secure Boot on Zigix; hiding *which* packages a machine downloads.
 | Arbitrary software (A1) | Every package's length and SHA-256 come from targets metadata signed by a threshold. The archive's bytes are hashed before anything in it is parsed |
 | Rollback (A1, A2) | Versions of timestamp, snapshot and every targets role never go down; roles never vanish from snapshot (spec 5.4.3, 5.5.5). `upgrade` never picks a lower version |
 | Freeze (A1) | Every role expires; the time is fixed once at the start of a refresh (5.1). An expired timestamp stops install and upgrade. The time comes from the caller; a clock earlier than the newest time this machine has recorded is refused (`error.ClockWentBack`), see section 9 |
-| Fast-forward (A2, A3) | When root replaces the timestamp or snapshot keys, the stored timestamp and snapshot are dropped (5.3.11) |
+| Fast-forward (A2, A3) | When root replaces the timestamp or snapshot keys, the stored timestamp and snapshot are dropped (5.3.11). That it is due is written down before the new root is, so a refresh that ends early does it the next time |
 | Mix-and-match (A1, A2) | Snapshot fixes the version of every targets file; `zpkg-repo` also writes length and SHA-256 |
 | Endless data, slow retrieval (A1) | Every download has a byte limit before it starts and a deadline. The limits are in `src/limits.zig` |
 | Key compromise | Root signs a new root with the old and new thresholds (5.3.4). The loss of any one online key cannot install software: that needs the offline targets keys |
@@ -71,6 +71,8 @@ as the manifest lists them.
   resolved against its directory, stay inside the package; `..` may only stand at its front, because
   behind a name that is itself a link it would climb from wherever that link leads. No member may lie under a path that is a
   link or a file.
+- **Modes.** A directory's MUST be 755; it is what a generation's own directories get.
+- **Configuration files** MUST NOT be larger than 4 MiB: they are copied through memory.
 - **Extraction** goes to a new, empty directory that only zpkg writes, opens files with
   create-exclusive and never follows a link. Each file is hashed while written.
 
@@ -101,14 +103,16 @@ So zpkg MUST NOT depend on rename, and does not depend on it on any system:
 
 What this cannot repair: without a journal, a cut while files are being created can leave ext4's own
 bitmaps behind its inodes. Deleting the half-made files could then free blocks that something else
-has been given. zpkg therefore never deletes the remains of an interrupted operation on its own;
-`zpkg gc` does, and is to be run after `e2fsck`. The kernel side is filed as work for zigix-os.
+has been given. zpkg therefore never deletes the remains of an earlier, interrupted operation on its own;
+`zpkg gc` does, and is to be run after `e2fsck`. What an operation has itself just written it does take back when
+a package turns out to be refused, so that a bad mirror cannot fill the disk. The kernel side is filed as work for zigix-os.
 
 ## 7. Generations
 
 ```
 /zpkg/state.0, state.1     which generation is current, which is known good, tries left
-/zpkg/meta/ROLE.0, .1      trusted metadata
+/zpkg/meta/ROLE.0, .1      trusted metadata; `+clock` and `+recovery` are zpkg's own, as no role's quoted name has a `+`
+/zpkg/lock                 held by whoever changes something; mode 600, as whoever can open a file can lock it
 /zpkg/store/N-NAME-VERSION/    a package's files; never changed after they are written
 /zpkg/gen/N/db.json        the database: every package in generation N
 /zpkg/gen/N/tree/bin/...   links into the store
@@ -126,6 +130,11 @@ decides for each file and writes the decisions down: replace a file nobody chang
 somebody did (the new version goes beside it as `NAME.zpkg-new`), leave a changed file on removal.
 The state names that plan; it is carried out after the commit, and again from the start if interrupted.
 A person's edit decides nothing after the commit, so a half-written file cannot pass for an edit.
+A file whose place is taken by a directory, a link or anything else that is not a file, or below a name that
+is no directory, is left out and named; the rest of the plan goes on. At boot the generation is linked before
+its configuration is looked at, so that `/etc` can never keep a system from starting.
+
+`gc` deletes nothing unless it can read what every generation it keeps needs.
 
 ## 8. Whole-system updates
 

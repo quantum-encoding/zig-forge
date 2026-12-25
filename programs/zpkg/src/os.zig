@@ -48,7 +48,8 @@ pub const OsFs = struct {
         return switch (e) {
             error.FileNotFound => error.FileNotFound,
             error.PathAlreadyExists => error.PathAlreadyExists,
-            error.NotDir => error.NotDir,
+            error.NotDir, error.SymLinkLoop => error.NotDir,
+            error.AccessDenied, error.PermissionDenied => error.NotPermitted,
             error.IsDir => error.IsDir,
             error.DirNotEmpty => error.DirNotEmpty,
             error.NoSpaceLeft, error.DiskQuota => error.NoSpaceLeft,
@@ -61,6 +62,10 @@ pub const OsFs = struct {
     fn mkdir(ctx: *anyopaque, path: []const u8) Error!void {
         const s = of(ctx);
         s.root.createDir(s.io, path, .fromMode(0o755)) catch |e| return mapped(e);
+        // Whatever the umask took away: programs are for every user.
+        const d = s.root.openDir(s.io, path, .{ .iterate = true, .follow_symlinks = false }) catch |e| return mapped(e);
+        defer d.close(s.io);
+        d.setPermissions(s.io, .fromMode(0o755)) catch |e| return mapped(e);
     }
 
     fn createNew(ctx: *anyopaque, path: []const u8, mode: u16) Error!vfs.Handle {

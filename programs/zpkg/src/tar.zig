@@ -223,6 +223,7 @@ pub const Reader = struct {
         if (kind == .link) {
             if (!safeLink(path, target)) return error.UnsafePath;
         } else if (target.len != 0) return error.BadHeader;
+        for ([_]Field{ f_uid, f_gid, f_mtime }) |f| _ = try number(slice(h, f));
         const mode = try number(slice(h, f_mode));
         if (mode > 0o777) return error.Unsupported;
         const size = try number(slice(h, f_size));

@@ -76,13 +76,34 @@ pub const Pair = struct {
         return if (s[1].?.seq > s[0].?.seq) s[1] else s[0];
     }
 
+    fn newestOf(s: [2]?Decoded) usize {
+        return if (s[0] == null) 1 else if (s[1] == null) 0 else @intFromBool(s[1].?.seq > s[0].?.seq);
+    }
+
+    /// When this returns, what `read` returns survives a power cut. A writer that was ended before its
+    /// flush leaves a value that can be read and may yet be lost, and then the other one is all there is.
+    pub fn settle(p: Pair, a: Allocator) vfs.Error!void {
+        return p.flush(a, try p.load(a));
+    }
+
+    fn flush(p: Pair, a: Allocator, both: Both) vfs.Error!void {
+        const i = newestOf(both.slot);
+        if (both.slot[i] == null) return;
+        const h = try p.fs.openWrite(try p.file(a, i));
+        defer p.fs.close(h);
+        try p.fs.sync(h);
+        // Its name too: the first writing makes it, and so does one after the file was lost.
+        try p.fs.syncDir(vfs.parentOf(p.path));
+    }
+
     /// When this returns, the new value survives a power cut; when it fails, the old one does or
     /// the new one does.
     pub fn write(p: Pair, a: Allocator, payload: []const u8) vfs.Error!void {
         if (payload.len > p.max) return error.IoFailed;
         const both = try p.load(a);
         const s = both.slot;
-        const newest: usize = if (s[0] == null) 1 else if (s[1] == null) 0 else @intFromBool(s[1].?.seq > s[0].?.seq);
+        const newest = newestOf(s);
+        try p.flush(a, both);
         const seq = if (s[newest]) |v| v.seq + 1 else 1;
         const i = 1 - newest;
         const out = try a.alloc(u8, @max(header_len + payload.len, p.fixed));

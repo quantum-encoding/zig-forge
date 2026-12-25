@@ -151,8 +151,10 @@ pub const Manifest = struct {
             if (std.mem.eql(u8, f.path, reserved) or std.mem.startsWith(u8, f.path, reserved ++ "/")) return error.InvalidManifest;
             if (f.kind == .link and !tar.safeLink(f.path, f.target)) return error.InvalidManifest;
             // zpkg itself has to be able to list a directory and to look into a file.
-            if (f.kind == .dir and f.mode & 0o700 != 0o700) return error.InvalidManifest;
             if (f.kind == .file and f.mode & 0o400 == 0) return error.InvalidManifest;
+            // What every directory gets when it is unpacked.
+            if (f.kind == .dir and f.mode != 0o755) return error.InvalidManifest;
+            if (f.isConfig() and f.size > limits.max_config) return error.InvalidManifest;
             if (i != 0 and std.mem.order(u8, m.files[i - 1].path, f.path) != .lt) return error.InvalidManifest;
             // Every directory is listed, before what is in it.
             if (std.mem.lastIndexOfScalar(u8, f.path, '/')) |s|

@@ -10,6 +10,9 @@ const P256 = std.crypto.sign.ecdsa.EcdsaP256Sha256;
 const P384 = std.crypto.sign.ecdsa.EcdsaP384Sha384;
 const mldsa = std.crypto.sign.mldsa;
 
+const oid_ec = [_]u8{ 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01 };
+const oid_rsa = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01 };
+
 pub const Scheme = enum {
     ed25519,
     @"ecdsa-sha2-nistp256",
@@ -36,7 +39,7 @@ pub const Key = struct {
     id: []const u8,
     /// Null for a scheme this client does not know or does not accept.
     scheme: ?Scheme,
-    /// The key as written, for telling whether two ids name one key.
+    /// The key as written.
     public: []const u8,
 
     pub fn parse(arena: std.mem.Allocator, id: []const u8, v: json.Value, policy: Policy) json.Error!Key {
@@ -51,6 +54,28 @@ pub const Key = struct {
         var scheme = std.meta.stringToEnum(Scheme, scheme_text);
         if (policy.ed25519_only and scheme != .ed25519) scheme = null;
         return .{ .id = id, .scheme = scheme, .public = public };
+    }
+
+    /// The key itself, the same bytes however it is written; null when it is no key.
+    pub fn identity(key: Key, scratch: std.mem.Allocator) ?[]const u8 {
+        const scheme = key.scheme orelse return null;
+        return switch (scheme) {
+            .ed25519 => scratch.dupe(u8, &(json.unhex(32, key.public) catch return null)) catch null,
+            .@"ecdsa-sha2-nistp256" => point(P256, scratch, key.public),
+            .@"ecdsa-sha2-nistp384" => point(P384, scratch, key.public),
+            .@"rsassa-pss-sha256", .@"rsassa-pss-sha384", .@"rsassa-pss-sha512" => modulus: {
+                const bits = publicKeyBits(scratch, key.public, &oid_rsa) orelse return null;
+                const parts = rsa.PublicKey.parseDer(bits) catch return null;
+                break :modulus std.mem.trimStart(u8, parts.modulus, "\x00");
+            },
+            .@"ml-dsa-44/1", .@"ml-dsa-65/1", .@"ml-dsa-87/1" => publicKeyBits(scratch, key.public, null),
+        };
+    }
+
+    fn point(comptime S: type, scratch: std.mem.Allocator, pem: []const u8) ?[]const u8 {
+        const bits = publicKeyBits(scratch, pem, &oid_ec) orelse return null;
+        const pk = S.PublicKey.fromSec1(bits) catch return null;
+        return scratch.dupe(u8, &pk.toUncompressedSec1()) catch null;
     }
 
     /// Whether `sig_hex` is this key's signature of `msg`.
@@ -82,7 +107,7 @@ pub fn verifyEd25519(public_hex: []const u8, msg: []const u8, sig: []const u8) b
 }
 
 fn verifyEcdsa(comptime S: type, scratch: std.mem.Allocator, pem: []const u8, msg: []const u8, sig: []const u8) bool {
-    const bits = publicKeyBits(scratch, pem, &.{ 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01 }) orelse return false;
+    const bits = publicKeyBits(scratch, pem, &oid_ec) orelse return false;
     const pk = S.PublicKey.fromSec1(bits) catch return false;
     const s = S.Signature.fromDer(sig) catch return false;
     s.verify(msg, pk) catch return false;
@@ -90,7 +115,7 @@ fn verifyEcdsa(comptime S: type, scratch: std.mem.Allocator, pem: []const u8, ms
 }
 
 fn verifyRsa(comptime Hash: type, scratch: std.mem.Allocator, pem: []const u8, msg: []const u8, sig: []const u8) bool {
-    const bits = publicKeyBits(scratch, pem, &.{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01 }) orelse return false;
+    const bits = publicKeyBits(scratch, pem, &oid_rsa) orelse return false;
     const parts = rsa.PublicKey.parseDer(bits) catch return false;
     if (parts.modulus.len != sig.len) return false;
     const pk = rsa.PublicKey.fromBytes(parts.exponent, parts.modulus) catch return false;

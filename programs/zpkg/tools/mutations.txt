@@ -4,13 +4,13 @@ One rule broken at a time, for tools/mutate.py: "=== id file what", the snippet,
 --->
         if (good.items.len < 1) return error.Unsigned;
 === one-key-two-ids tuf.zig a key listed under two ids counts twice
-            for (good.items) |seen| if (std.ascii.eqlIgnoreCase(seen, key.public)) continue :ids;
+            for (good.items) |seen| if (std.mem.eql(u8, seen, itself)) continue :ids;
 --->
             for (good.items) |seen| if (seen.len == 0) continue :ids;
-=== capital-hex tuf.zig a key written in capitals counts as another
-std.ascii.eqlIgnoreCase(seen, key.public)
+=== capital-hex tuf.zig a key spelt otherwise counts as another
+            const itself = key.identity(arena) orelse continue;
 --->
-std.mem.eql(u8, seen, key.public)
+            const itself = key.public;
 === two-signatures-one-id tuf.zig two signatures with one key id are accepted
             if (entry.found_existing) return error.InvalidJson;
             entry.value_ptr.*
@@ -108,7 +108,7 @@ star != null and path[mark] != '/'
 --->
 star != null
 === glob-question tuf.zig a question mark matches a slash
-(pattern[p] == '?' and path[s] != '/')
+pattern[p] == '?' and path[s] != '/'
 --->
 pattern[p] == '?'
 === target-digest tuf.zig a download need not have the signed digest
@@ -280,16 +280,10 @@ h.mode != f.mode or
 --->
 
 === config-sync client.zig configuration is not flushed before the plan is struck off
+        try c.fs.setLen(h, bytes.len);
         try c.fs.sync(h);
-        try c.fs.syncDir(vfs.parentOf(path));
-    }
-
-    // ---- switching
 --->
-        try c.fs.syncDir(vfs.parentOf(path));
-    }
-
-    // ---- switching
+        try c.fs.setLen(h, bytes.len);
 === unpack-sync package.zig unpacked files are not flushed
                 if (out) |o| try fs.sync(o);
 --->
@@ -315,8 +309,10 @@ const restart = other_system and s.booted == std.math.maxInt(u64);
 --->
         const i = newest;
 === slot-sync slots.zig a slot is not flushed
+        try p.fs.write(h, 0, out);
         try p.fs.sync(h);
 --->
+        try p.fs.write(h, 0, out);
 
 === ext4-links ext4.zig a link is walked through as if it were a directory
 if (parts > 32 or !at.isDir()) return error.NotFound;
@@ -366,10 +362,10 @@ if (other_system and s.booted == 0 and c.config.has_loader and old.number > new.
 if (s.booted == 0 and c.config.has_loader)
 --->
 if (s.booted == 0 and !c.config.has_loader)
-=== read-only-link client.zig on a read-only disk a generation is not linked
-c.configure(s, g.number) catch |e| if (e != error.ReadOnly) return e;
+=== read-only-link client.zig a disk that cannot be written makes activation fail
+configured catch |e| if (e != error.ReadOnly) return e;
 --->
-try c.configure(s, g.number);
+try configured;
 === boot-one-lost boot.zig one missing state file makes the loader ignore the other
             s.readSlot(i) catch continue;
 --->
@@ -419,3 +415,243 @@ state.State.decode(d.payload) orelse return null;
 orelse return if (second) error.StateDamaged else error.NotSetUp;
 --->
 orelse return error.StateDamaged;
+=== a-length-short tuf.zig metadata shorter than listed is accepted
+            if (bytes.len < n) return error.HashMismatch;
+--->
+
+=== a-spec-digits tuf.zig any text may follow the major version of the specification
+            for (part) |c| if (!std.ascii.isDigit(c)) return false;
+--->
+
+=== a-keyid-twice tuf.zig a role may list one key id twice
+        for (ids[0..i]) |earlier| if (std.mem.eql(u8, earlier, ids[i])) return error.InvalidJson;
+--->
+
+=== a-threshold-zero tuf.zig a threshold may be zero
+try json.getInt(o, "threshold", 1)
+--->
+try json.getInt(o, "threshold", 0)
+=== a-role-twice tuf.zig one role may be delegated to twice
+            for (delegations.items) |earlier| if (std.mem.eql(u8, earlier.name, name)) return error.InvalidJson;
+--->
+
+=== a-role-top-level tuf.zig a delegated role may bear the name of a top-level role
+                if (std.mem.eql(u8, name, top)) return error.InvalidJson;
+--->
+                _ = top;
+=== a-paths-and-prefixes tuf.zig a delegation may have both kinds of paths, or none
+            if ((paths == null) == (prefixes == null)) return error.InvalidJson;
+--->
+
+=== a-timestamp-same-expired tuf.zig the same timestamp again is taken though it has expired
+                if (old.expires <= u.now) return error.Expired;
+--->
+
+=== a-snapshot-own-copy tuf.zig the stored snapshot need not be the one listed
+                if (s.version == want.version) if (want.check(bytes)) {
+--->
+                if (s.version == want.version) if (@as(Error!void, {})) {
+=== a-targets-own-copy tuf.zig the stored targets need not be the ones listed
+            want.check(bytes) catch break :cached;
+--->
+
+=== a-targets-own-version tuf.zig the stored targets may have another version than the one listed
+            if (t.version != want.version) break :cached;
+--->
+
+=== a-targets-own-expiry tuf.zig the stored targets may have expired
+            if (t.version != want.version) break :cached;
+            if (t.expires <= u.now) return error.Expired;
+--->
+            if (t.version != want.version) break :cached;
+=== a-recovery-marker tuf.zig nothing remembers that step 5.3.11 is still to do
+                try u.store.save(u.store.ctx, recovery, try std.fmt.allocPrint(u.arena, "{d}", .{new.version}));
+--->
+
+=== a-recovery-done tuf.zig step 5.3.11 is done again at each refresh
+            try u.store.delete(u.store.ctx, recovery);
+--->
+
+=== a-timestamp-signed tuf.zig a timestamp needs no signatures
+    try e.verify(arena, root.keys, root.timestamp);
+--->
+    _ = root;
+=== a-snapshot-signed tuf.zig a snapshot needs no signatures
+    try e.verify(arena, root.keys, root.snapshot);
+--->
+    _ = root;
+=== a-targets-signed tuf.zig targets need no signatures
+    try e.verify(arena, known, role);
+--->
+    _ = .{ known, role };
+=== a-sha512 tuf.zig a listed SHA-512 is not compared
+        if (want.sha512) |w| if (!std.mem.eql(u8, &w, &h.b.finalResult())) return error.HashMismatch;
+--->
+
+=== a-no-hash tuf.zig hashes of unknown kinds only are as good as a match
+        if (want.sha256 == null and want.sha512 == null) return error.HashMismatch;
+--->
+
+=== a-delegation-visits tuf.zig a search visits any number of roles
+                if (visited.count() > limits.max_delegations_visited) return .stop;
+--->
+
+=== a-slot-name tuf.zig a long role name is a file name as it is
+        if (quoted.len <= 180) return quoted;
+--->
+        if (quoted.len != 0) return quoted;
+=== a-key-kind keys.zig an elliptic curve key may say that it is something else
+    if (oid) |want| if (!std.mem.eql(u8, bytes[id.slice.start..id.slice.end], want)) return null;
+--->
+    _ = .{ oid, id };
+=== a-ed25519-only keys.zig a package repository may use any scheme
+        if (policy.ed25519_only and scheme != .ed25519) scheme = null;
+--->
+        _ = &scheme;
+=== a-dir-mode manifest.zig a directory may ask for any mode
+            if (f.kind == .dir and f.mode != 0o755) return error.InvalidManifest;
+--->
+
+=== a-config-size manifest.zig a configuration file may be larger than zpkg copies
+            if (f.isConfig() and f.size > limits.max_config) return error.InvalidManifest;
+--->
+
+=== a-reserved manifest.zig a package may bring files of zpkg's own directory
+            if (std.mem.eql(u8, f.path, reserved) or std.mem.startsWith(u8, f.path, reserved ++ "/")) return error.InvalidManifest;
+--->
+
+=== a-parent manifest.zig a file's directory need not be listed
+                if (kinds.get(f.path[0..s]) != .dir) return error.InvalidManifest;
+--->
+                _ = s;
+=== a-depends-twice manifest.zig one package may be needed twice
+            for (i.depends[0..n]) |e| if (std.mem.eql(u8, e.name, d.name)) return error.InvalidManifest;
+--->
+            _ = n;
+=== a-total manifest.zig the files together may be of any size
+        if (total > limits.max_package) return error.InvalidManifest;
+--->
+
+=== a-utf8 tar.zig a path need not be UTF-8
+    if (!std.unicode.utf8ValidateSlice(path)) return false;
+--->
+
+=== a-header-end tar.zig the last bytes of a header are not looked at
+        for (h[500..]) |c| if (c != 0) return error.BadHeader;
+--->
+
+=== a-second-zero tar.zig one block of zeroes ends an archive
+            if (!std.mem.allEqual(u8, h, 0)) return error.BadHeader;
+            _ = r.in
+--->
+            _ = r.in
+=== a-dir-slash tar.zig a directory's name need not end in a slash
+            if (n == 0 or r.path[n - 1] != '/') return error.BadHeader;
+            n -= 1;
+--->
+            if (n != 0 and r.path[n - 1] == '/') n -= 1;
+=== a-dir-size tar.zig a directory or link may have content
+        if (kind != .file and size != 0) return error.BadHeader;
+--->
+
+=== a-slot-length slots.zig a slot's length is believed
+    if (len > bytes.len - header_len) return null;
+--->
+
+=== a-slot-dir-sync slots.zig the first writing of a slot does not flush its directory
+        if (!both.there[i]) try p.fs.syncDir(vfs.parentOf(p.path));
+--->
+
+=== a-manifest-digest client.zig the manifest in the store is believed
+        if (!std.mem.eql(u8, &json.hexDigest(text), &std.fmt.bytesToHex(p.manifest_sha256, .lower))) return error.DatabaseDamaged;
+        return .parse
+--->
+        return .parse
+=== a-plan-digest client.zig a plan is carried out whatever is in it
+        if (!std.mem.eql(u8, &json.hexDigest(text), &std.fmt.bytesToHex(s.plan_sha256, .lower))) return error.StateDamaged;
+--->
+
+=== a-refused-store client.zig what was unpacked of a refused package stays
+        errdefer c.fs.removeTree(c.arena, place, limits.max_path_depth + 2) catch {};
+--->
+
+=== a-refused-others client.zig packages fetched beside a refused one stay
+        errdefer for (fetched.items) |store| c.fs.removeTree(c.arena, store, limits.max_path_depth + 2) catch {};
+--->
+
+=== a-skipped client.zig a configuration file that cannot be placed stops everything
+                error.FileNotFound, error.PathAlreadyExists, error.NotDir, error.IsDir, error.NotPermitted => try c.skipped.append(c.arena, path),
+--->
+                error.PathAlreadyExists => try c.skipped.append(c.arena, path),
+=== a-verify-mode client.zig verify does not compare modes
+st.kind == .file and st.mode & 0o777 == f.mode and
+--->
+st.kind == .file and
+=== a-verify-target client.zig verify does not compare where a generation's links lead
+                    if (!std.mem.eql(u8, try c.fs.readLink(c.arena, at), try c.linkInto(p.store, f.path))) try bad.append(c.arena, try c.print("changed {s}", .{at}));
+--->
+
+=== a-verify-extra client.zig verify does not see what a generation has besides
+        if (whole) try c.findExtra(try c.print(base ++ "/gen/{d}/tree", .{g.number}), "", known, &bad, 0);
+--->
+        std.mem.doNotOptimizeAway(whole);
+=== a-gc-booted client.zig gc forgets the generation that runs, and the one whose configuration is there
+        for ([_]u64{ s.booted, s.config }) |n| {
+--->
+        for ([_]u64{}) |n| {
+=== a-old-build client.zig a system package of an older build is no change of system
+            if (!std.mem.eql(u8, p.store, q.store)) return false;
+--->
+            _ = q;
+
+=== a-rollback-checked client.zig rollback to a generation whose files changed
+        for (db.packages) |p| if ((try c.checkPackage(p)).len != 0) return error.DatabaseDamaged;
+--->
+
+=== a-resolver-steps resolve.zig the resolver goes on for as long as it takes
+            if (s.steps > limits.max_resolver_steps or at > 8 * limits.max_installed) return error.TooComplex;
+--->
+
+=== a-resolver-older resolve.zig a package may be replaced by an older one
+            if (installed) |have| if (version.order(c.version, have.version) != .gt) continue;
+--->
+
+=== a-kernel-size boot.zig a kernel of any size is asked memory for
+    if (k.size == 0 or k.size > max_kernel) return null;
+--->
+    if (k.size == 0) return null;
+=== a-kernel-inode-size boot.zig a kernel file may have another size than recorded
+    if (!inode.isFile() or inode.size != k.size) return null;
+--->
+    if (!inode.isFile()) return null;
+=== a-state-path state.zig a state's kernel path may be longer than its field
+            if (n > max_kernel_path) return null;
+--->
+=== a-slot-unflushed slots.zig a slot is written though the newest may not be flushed
+        try p.flush(a, both);
+--->
+
+=== a-state-unflushed client.zig an operation builds on a state that may not be flushed
+        try c.statePair().settle(c.arena);
+--->
+
+=== a-config-gone client.zig a deletion that a run before this one did is not flushed
+        c.fs.unlink(path) catch |e| if (e != error.FileNotFound) return e;
+--->
+        c.fs.unlink(path) catch |e| return if (e == error.FileNotFound) {} else e;
+=== a-config-dirs client.zig only the directory a configuration file is in is flushed
+        while (dir.len != 0) {
+--->
+        for (0..1) |_| {
+=== a-pattern-byte tuf.zig a question mark is one byte
+            s = behind(path, s);
+--->
+            s += 1;
+=== a-owner tar.zig an archive's owner and time are not looked at
+        for ([_]Field{ f_uid, f_gid, f_mtime }) |f| _ = try number(slice(h, f));
+--->
+=== a-slot-name-unflushed slots.zig the name of the newest slot is taken for flushed
+        // Its name too: the first writing makes it, and so does one after the file was lost.
+        try p.fs.syncDir(vfs.parentOf(p.path));
+--->
+

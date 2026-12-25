@@ -24,6 +24,9 @@ pub fn build(b: *std.Build) void {
         if (p[2]) b.getInstallStep().dependOn(&install.step);
     }
 
+    const judge = b.addExecutable(.{ .name = "judge", .root_module = b.createModule(.{ .root_source_file = b.path("src/judge.zig"), .target = target, .optimize = Optimize.ReleaseSafe }), .use_llvm = true });
+    b.step("judge", "Build the program tools/differential.py asks").dependOn(&b.addInstallArtifact(judge, .{}).step);
+
     // PID 1 on Zigix: Linux system calls, nothing else.
     if (target.result.os.tag == .linux) {
         const m = b.createModule(.{ .root_source_file = b.path("src/init.zig"), .target = target, .optimize = optimize });
@@ -42,9 +45,12 @@ pub fn build(b: *std.Build) void {
         .{ "anchor_tests", optimize },
         .{ "client_tests", optimize },
         .{ "boot_tests", optimize },
+        .{ "edge_tests", optimize },
+        .{ "rule_tests", optimize },
         // These replay whole installations thousands of times. ReleaseSafe keeps every check.
         .{ "power_tests", Optimize.ReleaseSafe },
         .{ "fuzz", Optimize.ReleaseSafe },
+        .{ "walk", Optimize.ReleaseSafe },
     }) |suite| {
         const name, const mode = suite;
         const m = b.createModule(.{ .root_source_file = b.path(b.fmt("src/{s}.zig", .{name})), .target = target, .optimize = mode });
@@ -55,11 +61,13 @@ pub fn build(b: *std.Build) void {
         b.step(b.fmt("test-{s}", .{name}), b.fmt("Only src/{s}.zig", .{name})).dependOn(&run.step);
     }
 
-    const fuzz = b.createModule(.{ .root_source_file = b.path("src/fuzz.zig"), .target = target, .optimize = Optimize.ReleaseSafe });
-    fuzz.addAnonymousImport("testdata", .{ .root_source_file = b.path("tests/data.zig") });
-    const run_fuzz = b.addRunArtifact(b.addExecutable(.{ .name = "zpkg-fuzz", .root_module = fuzz, .use_llvm = true }));
-    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run_fuzz.addPassthruArgs() else if (b.args) |a| run_fuzz.addArgs(a);
-    b.step("fuzz", "Fuzz the parsers: -- SECONDS [SEED]").dependOn(&run_fuzz.step);
+    for ([_][2][]const u8{ .{ "fuzz", "Fuzz the parsers: -- SECONDS [SEED]" }, .{ "walk", "Random lives of a machine, with faults: -- SECONDS [SEED]" } }) |p| {
+        const m = b.createModule(.{ .root_source_file = b.path(b.fmt("src/{s}.zig", .{p[0]})), .target = target, .optimize = Optimize.ReleaseSafe });
+        m.addAnonymousImport("testdata", .{ .root_source_file = b.path("tests/data.zig") });
+        const run = b.addRunArtifact(b.addExecutable(.{ .name = b.fmt("zpkg-{s}", .{p[0]}), .root_module = m, .use_llvm = true }));
+        if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
+        b.step(p[0], p[1]).dependOn(&run.step);
+    }
 
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
         const t = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .freestanding, .abi = .none });

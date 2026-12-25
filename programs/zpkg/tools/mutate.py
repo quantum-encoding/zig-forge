@@ -4,7 +4,7 @@
     python3 -I tools/mutate.py ZIG WORKDIR CONFORMANCE_DIR [mutation-id ...]
 
 Each mutation replaces one snippet, which must occur exactly once, in a copy of the source below
-WORKDIR; the tree itself is not touched. One runs at a time (WORKERS). One that does not compile is a mistake in
+WORKDIR; the tree itself is not touched. WORKERS run at a time (1). One that does not compile is a mistake in
 the list (tools/mutations.txt), not a catch. CONFORMANCE_DIR is the WORKDIR of an earlier
 tools/tuf-conformance.sh. Prints a Markdown table; exit 1 if any mutant survived or did not compile.
 """
@@ -18,8 +18,11 @@ import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The later stages cost more, and only run on a mutant that the earlier ones left alive.
-STAGES = [["test-anchor_tests", "test-client_tests", "test-boot_tests"], "conformance", ["test-power_tests", "test-fuzz"]]
-WORKERS = int(os.environ.get("WORKERS", "1"))
+# "quick" is anchor, client, boot, edge and rule tests in one program, by the compiler's own fast backend.
+STAGES = ["quick", "conformance", ["test-power_tests", "test-fuzz", "test-walk"]]
+if os.environ.get("QUICK"):
+    STAGES = STAGES[:1]  # who survives this needs the full run
+WORKERS = int(os.environ.get("WORKERS", "1"))  # each takes two processors
 
 # What only a repository of many keys and roles can tell: the conformance suite judges these too.
 TUF_FILES = {"tuf.zig", "keys.zig", "json.zig", "time.zig"}
@@ -75,11 +78,12 @@ def main():
                     out = p.stdout.decode(errors="replace")
                     red = ["conformance: " + f for f in re.findall(r"^FAILED \S*::(\S+)", out, re.M)]
                 else:
-                    p = subprocess.run([zig, "build", *stage, "-j2", "--summary", "all"], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900, env=env)
+                    command = [zig, "test", "--dep", "testdata", "-Mroot=src/quick_tests.zig", "-Mtestdata=tests/data.zig"] if stage == "quick" else [zig, "build", *stage, "-j2", "--summary", "all"]
+                    p = subprocess.run(command, cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900, env=env)
                     out = p.stdout.decode(errors="replace")
-                    if re.search(r"\d+ compilation errors", out):
+                    if re.search(r"\d+ compilation errors", out) or (stage == "quick" and p.returncode and not re.search(r"^\d+/\d+ ", out, re.M)):
                         return name, file, what, "INVALID: does not compile", []
-                    red = sorted(set(re.findall(r"\w+\.test\.(.+?)' (?:failed|leaked|terminated|crashed|timed)", out)))
+                    red = re.findall(r"^\d+/\d+ \w+\.test\.(.+?)\.\.\.(?!OK$)", out, re.M) if stage == "quick" else sorted(set(re.findall(r"\w+\.test\.(.+?)' (?:failed|leaked|terminated|crashed|timed)", out)))
                     if p.returncode and not red:
                         red = ["(crash)"]
                 log += out

@@ -1,0 +1,107 @@
+# zpkg: independent audit
+
+25 December 2026, by a session that wrote none of the code before it. Audited: `4be92a81`, and the
+author's change to the loader after it, `be5636fb`; the fixes are in the commits that touch `programs/zpkg`. Zig 0.17.0-p2, on x86_64 Linux (Debian 12) unless something else is said.
+
+## Verdict
+
+**Promote, for exactly this:** the module `src/root.zig` as TUF 1.0.37 client for one repository with Ed25519 keys;
+the package format, reader and writer; generations, configuration and rollback on a filesystem that keeps what
+`fsync` promised; and, for a boot loader, `src/boot.zig`, `src/state.zig` and `src/ext4.zig`. With the programs
+`zpkg` and `zpkg-repo` around it.
+
+**Not promoted:** `src/init.zig`, which only tests inside Zigix can judge and this audit only read; signatures other
+than Ed25519 as something to rely on (the conformance suite covers them, no package repository may use them); anything
+under "Not supported" in the README. That a machine keeps its *filesystem* over a power cut is Zigix's to give, not
+zpkg's: see README, "Inside Zigix".
+
+## What was there, run again
+
+| Claim at `4be92a81` | Found |
+|---|---|
+| `zig build test`: 45 of 45 | 45 of 45, fresh cache |
+| tuf-conformance v2.5.0: 119 of 119 | 119 of 119, suite fetched again, digest as recorded |
+| `end-to-end.py`: 41 of 41 | 41 of 41 with GNU tar 1.35 built from source and OpenSSL 3.0.22. GNU tar 1.34 fills two header fields differently, and one check says so |
+| "TUF 1.0.37", "no C, no dependencies outside this repository" | Specification fetched again, same digest; read clause by clause against `src/tuf.zig` |
+| 84 mutations, 84 red | See MUTATIONS.md for the present list |
+
+**Anchors.** RFC 8032, the specification, semver.org and GNU tar 1.35 were fetched again; all digests are those in
+`tests/vectors/SOURCES.md`. `gnu.tar`, the 63 hostile archives, `glob.txt`, `rfc8032.txt`, `openssl-root.json` and
+`tests/data.zig` were made again and are the same byte for byte. The two filesystem images differ from a new run in 8 and 4
+bytes, their lists in none. No test is a bare round trip.
+
+## New here
+
+| Tool | What it does | Result |
+|---|---|---|
+| `src/walk.zig` | A second simulated disk, of another design than `crashfs.zig`: each sector, length and name survives on its own, in no order, and what was never written reads as rubbish. Random machines live through installs, removals, upgrades, rollbacks, `gc`, restarts and edits in `/etc`, with power cuts, full disks and failed writes at any change, during recovery too. After each step: the old system or the new, `verify` clean, `/etc` as the generation wants it, edits kept | 10,474 lives in 300 s on the final code, clean. On the way there it found missing flushes, see below |
+| `tools/differential.py` `tuf` | Repositories that change over many refreshes, well signed and mostly slightly wrong, judged by zpkg and python-tuf 7.0.0 | 7,549 repositories, 27,365 refreshes: zpkg took nothing that python-tuf refused; 224 differences, each of a kind listed below |
+| ... `tar` | Archives with altered headers, against CPython's `tarfile` | 107,607 archives, no difference in what zpkg takes |
+| ... `canonical` | Against securesystemslib 1.5.0 | 192,246 documents, no difference |
+| ... `pattern` | Path patterns, against python-tuf | 383,428, no difference |
+| ... `image` | ext2, ext3 and ext4 by mke2fs with random files, holes and deleted names | 1,263 images, no difference |
+| `src/edge_tests.zig` | 16 cases, each red on the source of `4be92a81` | green |
+| `src/rule_tests.zig` | 18 tests for single rules that the quick suites did not look at, see MUTATIONS.md, and the loader's below. The code was right in each | green; also in ReleaseFast |
+| ... loader | `boot.choose` on an e2fsprogs image with random state files, kernels, marks of damage, refused and cut-off writes. An attempt is counted before it starts, no more than three follow each other, only a state file is written over, a sound known-good kernel starts | 4,000 machines in each `zig build test` |
+| `zig build fuzz` | The author's fuzzer | 3,934,000 rounds in 300 s before the last merge and 2,151,000 in 120 s on the final code, clean |
+| `tools/slow-server.py` | A server that sends a byte each two seconds, in the head, the body, or never; the single-threaded build for Zigix | Each request ends after 59 s of the 60 it has |
+| `tools/mutations.txt`, `a-` | 59 mutations of this audit's own, beside the author's 96 | All 155 red. At least ten of the 59 had survived every suite; each has a test now |
+
+## The specification, clause by clause
+
+Section 5 of TUF 1.0.37 against `src/tuf.zig` and `src/client.zig`.
+
+| Clause | In zpkg |
+|---|---|
+| 5.1 time fixed at the start | The caller gives it once; a clock behind the last accepted refresh is refused as well |
+| 5.2 trusted root | From the image, checked against its own keys at `init` and each load; its expiry does not matter here |
+| 5.3.3 to 5.3.9 root chain | One version at a time, each at most 512 KiB, at most 256; old and new threshold; exactly N+1; kept before the next one is asked for |
+| 5.3.4 one signature for each key | By key, not only by key id; two signatures with one key id are refused (4.2.1) |
+| 5.3.10, 5.3.11 expiry, then recovery | In that order; what is due survives an interruption |
+| 5.4 timestamp | Signatures, version, listed snapshot version, expiry, then kept. **Deviation:** for an equal version the kept file is used and the refresh goes on, where the text ends the cycle. A refresh that ended after the timestamp could otherwise never complete |
+| 5.5 snapshot | Hash and length before anything is parsed, signatures, version, no listed role goes back or away, expiry, then kept |
+| 5.6.1 to 5.6.6 targets | The same, for delegated roles too, with the delegating role's keys |
+| 5.6.7 delegations | Pre-order, each role once, at most 32 roles; a terminating delegation ends the search; a role that cannot be had ends it with an error |
+| 5.7 target | At most the signed length arrives, exactly that and the signed hashes are accepted; the file is unpacked only then |
+
+## What changed
+
+Each with a test that failed first, but for the last sentence, about Zigix' timer: that change was only read and
+compiled.
+
+- A refresh that ends early finishes the specification's step 5.3.11 the next time. The client's own records can
+  never have the name of a delegated role.
+- One key counts once towards a threshold, however its PEM is written.
+- `spec_version` must be a version, a listed length must be the length, and `?` in a path pattern is one character.
+- The newest state and its name are flushed before anything builds on it or the older one is overwritten, and configuration that an
+  interrupted run had placed or deleted is flushed by the run that carries on.
+- Something else in the place of a configuration file no longer stops zpkg: it is left out and named. At boot the
+  generation is linked before its configuration is looked at.
+- What a refused package left on the disk is taken back. `gc` deletes nothing when it cannot read what it must keep.
+- `verify` compares the whole target of a generation's links and sees what a generation has besides.
+- The resolver needs no stack for long chains. Directories have mode 755 whatever the umask, configuration files a
+  size limit, the lock file mode 600.
+- `zpkg-repo publish` goes on after a publication that was interrupted. On Zigix a request without a working timer fails.
+
+## Where zpkg is stricter than python-tuf
+
+Refused by zpkg, taken by python-tuf 7.0.0: a name twice in one JSON object, one key under two ids, a key id that is not
+the key's digest, `true` as a number, `spec_version` "1", and a stored file that no longer has the listed digest.
+The other way round there was nothing.
+
+## Not checked
+
+- Zigix itself. The runs there are the author's; none was repeated. aarch64 was compiled, not run.
+- `src/init.zig` and the Zigix half of `src/fetch.zig` beyond the slow server above and reading.
+- `std.crypto`, `std.json` and `http_sentinel`, which are taken as they are.
+- Real keys, hosting, and how an operator keeps either.
+- Disks that report a failed flush and then forget it.
+
+## Known limits
+
+- The loader and `zpkg-init` cannot be rolled back.
+- On Zigix a trial kernel that stops after the loader has handed over stays stopped until somebody restarts the
+  machine: see README, "Not supported".
+- A configuration file's mode is that of the first installation; an upgrade replaces its content only.
+- The loader reads its state only when each slot is one piece on the disk, which is how zpkg writes it.
+- Descriptions and paths may hold the control characters U+0080 to U+009F, which some terminals obey.

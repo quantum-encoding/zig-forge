@@ -20,11 +20,12 @@ const connect_timeout = 20 * std.time.ns_per_s;
 /// than a power cut.
 pub const one_thread = builtin.os.tag == .linux and builtin.abi == .none;
 
-fn alarm(timeout_ns: u64) void {
-    if (!one_thread) return;
+/// Whether it is set. Without it nothing would end a wait.
+fn alarm(timeout_ns: u64) bool {
+    if (!one_thread) return true;
     const linux = std.os.linux;
     const t: linux.itimerspec = .{ .it_interval = .{ .sec = 0, .nsec = 0 }, .it_value = .{ .sec = @intCast(timeout_ns / std.time.ns_per_s), .nsec = 0 } };
-    _ = linux.setitimer(0, &t, null);
+    return linux.errno(linux.setitimer(0, &t, null)) == .SUCCESS;
 }
 
 fn monotonic() u64 {
@@ -48,7 +49,7 @@ const Winding = struct {
         const left = self.end -| monotonic();
         // The alarm counts whole seconds, and 0 would turn it off.
         if (left < std.time.ns_per_s) return error.WriteFailed;
-        alarm(@min(left, stall_timeout));
+        if (!alarm(@min(left, stall_timeout))) return error.WriteFailed;
     }
     fn drain(w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
         const self: *Winding = @alignCast(@fieldParentPtr("writer", w));
@@ -108,7 +109,7 @@ pub const HttpFetcher = struct {
         var winding: Winding = .init(out, timeout, &buffer);
         var sink: Sink = .{ .out = if (one_thread) &winding.writer else out };
         if (one_thread) winding.wind() catch return error.FetchFailed;
-        defer alarm(0);
+        defer _ = alarm(0);
         // The length and digest in the metadata are of the file as it is.
         _ = f.client.requestStream(.GET, url, &.{}, null, .{ .ctx = &sink, .head = Sink.head }, .{
             .decode_body = false,
