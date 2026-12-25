@@ -87,7 +87,7 @@ test "golden: queries" {
     try T.expectEqual(79, try replay(@embedFile("testdata/golden/queries.txt")));
 }
 test "golden: values, operators, functions" {
-    try T.expectEqual(48, try replay(@embedFile("testdata/golden/values.txt")));
+    try T.expectEqual(55, try replay(@embedFile("testdata/golden/values.txt")));
 }
 test "golden: generated statements" {
     try T.expectEqual(generated, try replay(@embedFile("testdata/golden/generated.txt")));

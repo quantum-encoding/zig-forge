@@ -297,7 +297,7 @@ pub const QueryRun = struct {
     }
 };
 
-fn dupeRow(a: Allocator, row: []const Value) Error![]const Value {
+fn dupeRow(a: Allocator, row: []const Value) Error![]Value {
     const out = try a.alloc(Value, row.len);
     for (row, out) |v, *o| o.* = try v.dupe(a);
     return out;
@@ -701,7 +701,15 @@ const LoopRun = struct {
             .query => |q| {
                 const run = try queryRun(env, q);
                 try run.open(s.r.frame.parent);
-                while (try run.next()) |row| try rows.append(a, try dupeRow(a, row));
+                while (try run.next()) |row| {
+                    const own = try dupeRow(a, row);
+                    // A column that is REAL by its first part is REAL in every part.
+                    if (q.cores.len > 1) for (own, q.affs) |*v, aff| if (aff == .real and v.* == .int) {
+                        const i = v.int; // read it before the union changes its tag
+                        v.* = .{ .real = @floatFromInt(i) };
+                    };
+                    try rows.append(a, own);
+                }
             },
             .catalog => for (env.sch.entries) |e| {
                 const row = try a.alloc(Value, 5);

@@ -86,10 +86,36 @@ C API.
 | text or blob | 64 MiB |
 | memory per statement | 1 GiB |
 
-Sorting, grouping and hash joins work in memory; over the limit the statement fails. `INTERRUPT`:
+Sorting, grouping and hash joins work in memory; over the limit the statement fails.
 `c.interrupt.store(true, .monotonic)` from any thread stops a running statement.
 
 The planner reads a table by rowid, by the leading columns of one index, or through a hash table
 built for the query. It does not combine two indexes, use an index for OR, or read an index
 without its table. FROM subqueries and views are computed in full before they are joined.
 
+## Evidence
+
+| anchor | where | result |
+|---|---|---|
+| sqllogictest, 8 scripts kept in the tree | `zig build test` | 1,372 records passed, 0 failed, 3 for other engines |
+| sqllogictest, the whole corpus: all 622 scripts of github.com/gregrahn/sqllogictest at c93ac416 | `tools/slt.sh` | CORPUS |
+| answers of sqlite3 3.55.0 to 361 hand-written statements | `zig build test` | all the same |
+| answers of sqlite3 3.55.0 to GENERATED generated statements | `zig build test` | all the same |
+| new generated statements against sqlite3 | `tools/diff.py` | DIFF |
+| power loss on a simulated disk that tears and reorders writes | `zig build test` | every reopened database is a committed state and passes integrity_check |
+| random statements, tampered catalogs, rows and indexes, memory running out at every allocation | `zig build test` | no crash, no leak, no damage |
+| deliberate faults | `tools/mutate.py`, [MUTATIONS.md](MUTATIONS.md) | MUTANTS |
+
+sqllogictest runs as the engine it calls `sqlite`.
+
+```sh
+zig build test                  # all of the above but the corpus, diff.py and mutate.py
+zig build test -Dsoak=true -Doptimize=ReleaseSafe -Dseed=1000   # long crash and fuzz loops
+zig build slt-tool && tools/slt.sh zig-out/bin/zig-sql-slt path/to/sqllogictest/test results 4
+python3 -I tools/diff.py --zig zig-out/bin/zig-sql --seed 1 --scripts 200
+python3 -I tools/mutate.py path/to/zig
+```
+
+Built and run on x86_64 Linux with the forge's Zig 0.17.0. Not run on macOS or Zigix; the core
+compiles for x86_64 and aarch64 without an operating system. No performance measurements have
+been made.

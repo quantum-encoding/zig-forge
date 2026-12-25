@@ -206,7 +206,10 @@ pub fn cast(v: Value, aff: Affinity, a: Allocator) Allocator.Error!Value {
             .int, .real => return v,
             .text, .blob => |t| {
                 const n = (Value{ .text = t }).toNumeric();
-                return if (n == .real) exactInt(n.real, true) else n;
+                if (n != .real) return n;
+                // Unlike storing in a NUMERIC column, a cast makes only small integers.
+                const small = @abs(n.real) < 2251799813685248.0 and @trunc(n.real) == n.real;
+                return if (small or n.real == -2251799813685248.0) .{ .int = @intFromFloat(n.real) } else n;
             },
             .null => unreachable,
         },

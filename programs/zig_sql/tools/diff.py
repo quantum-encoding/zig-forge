@@ -7,7 +7,7 @@
 Each script makes tables with random schemas, indexes and rows, then mixes queries with
 changes. Every statement's rows (`quote` mode, so types show) and whether it failed must be
 the same. Rows are compared in order only when an ORDER BY fixes it. Results that differ only
-in which of two equal numbers they show (1 or 1.0) are counted apart.
+in which of two equal values they show (1 or 1.0, 'a' or 'A') are counted apart.
 """
 import argparse, os, random, re, subprocess, sys, tempfile
 
@@ -134,7 +134,6 @@ class Gen:
         cs = self.names(t)
         if self.chance(.2): cs = cs[1:]
         verb = self.pick("INSERT", "INSERT", "INSERT OR IGNORE", "INSERT OR REPLACE", "REPLACE", "INSERT OR FAIL")
-        # Near the largest rowid, SQLite picks new ones at random: nothing to compare.
         first = lambda c: self.lit().replace("9223372036854775806", "77") if c == "a" else self.lit()
         rows = ", ".join("(%s)" % ", ".join(first(c) for c in cs) for _ in range(self.r.randint(1, 5)))
         if self.chance(.1) and verb == "INSERT":
@@ -218,8 +217,10 @@ class Gen:
         for _ in range(steps):
             k = self.r.random()
             if k < .60: out.append(self.query())
-            elif k < .72: out.append((self.insert(), False))
-            elif k < .82: out.append((self.change(), False))
+            elif k < .82:
+                out.append((self.insert() if k < .72 else self.change(), False))
+                # After the largest rowid SQLite picks new ones at random: nothing to compare.
+                out += [("DELETE FROM %s WHERE rowid > 9000000000000000000" % t, False) for t in self.tables]
             elif k < .90: out.append((self.index(), False))
             elif k < .96:
                 out.append((self.pick("COMMIT", "ROLLBACK") if inside else "BEGIN", False))
@@ -257,8 +258,9 @@ def canon(rows, ordered):
     return rows if ordered else sorted(rows)
 
 
-def loose(rows):
-    """1 and 1.0 are equal: SQL leaves open which of them stands for a group or comes first."""
+def loose(q, rows):
+    """1 and 1.0 are equal, and 'a' and 'A' may be: SQL leaves open which stands for a group."""
+    if re.search(r"UNION|DISTINCT|INTERSECT|EXCEPT|GROUP BY", q): rows = [l.lower() for l in rows]
     return [re.sub(r"(?<![\w'.])(-?\d+)\.0(?!\d)", r"\1", l) for l in rows]
 
 
@@ -294,14 +296,14 @@ def main():
             if x == y:
                 same += 1
                 continue
-            if loose(x) == loose(y) or (not ordered and sorted(loose(x)) == sorted(loose(y))):
+            if loose(q, x) == loose(q, y) or (not ordered and sorted(loose(q, x)) == sorted(loose(q, y))):
                 ties += 1
                 continue
             diffs += 1
             print("--- seed %d statement %d\n%s;\nsqlite3: %s\nzig-sql: %s" % (seed, i, q, only(x, y), only(y, x)), flush=True)
             if diffs >= a.stop or i >= len(ours): break
         if diffs >= a.stop: break
-    print("seeds %d..%d: %d statements the same (%d of them errors in both), %d the same but for 1 against 1.0, %d different" % (a.seed, seed, same, errors, ties, diffs))
+    print("seeds %d..%d: %d statements the same (%d of them errors in both), %d the same but for which of two equal values is shown, %d different" % (a.seed, seed, same, errors, ties, diffs))
     if a.save and not diffs and not ties:
         with open(a.save, "w", encoding="latin-1") as f:
             for q, ordered, x in saved: f.write("%s %s\n%s\n\n" % ("Q" if ordered else "U", q, "\n".join(x)))
