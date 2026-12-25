@@ -988,8 +988,6 @@ pub const Connection = struct {
         return c.cid_changes.pop();
     }
 
-    /// The client's address changed (section 9.3): send there from now on, but little until it
-    /// proves it is reachable there.
     /// An answer still owed to the current address gets only what that address has left of its
     /// three times (section 8).
     fn leavePath(c: *Connection) void {
@@ -998,6 +996,8 @@ pub const Connection = struct {
         };
     }
 
+    /// The client's address changed (section 9.3): send there from now on, but little until it
+    /// proves it is reachable there.
     fn migrate(c: *Connection, now: u64, to: Address, datagram_len: usize) Fail!void {
         const old = c.path;
         c.leavePath();
