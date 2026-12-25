@@ -34,6 +34,9 @@ pub const UnlockError = kdf.Error || Storage.Error || error{
     NoSuchKeyslot,
     /// The slot exists but its type, cipher, hash or KDF is not supported.
     UnsupportedKeyslot,
+    /// The slot holds some other key, not this volume's ("unbound" in cryptsetup). Reading or
+    /// writing the data with it would only produce noise.
+    UnboundKeyslot,
     UnsupportedRequirements,
     PassphraseTooLong,
 };
@@ -177,6 +180,7 @@ pub const Volume = struct {
         if (passphrase.len > max_passphrase) return error.PassphraseTooLong;
         if (only) |id| {
             const slot = v.doc.keyslot(id) orelse return error.NoSuchKeyslot;
+            if (!v.doc.isBound(id)) return error.UnboundKeyslot;
             try v.unlockSlot(slot, passphrase, key);
             return id;
         }
@@ -185,7 +189,7 @@ pub const Volume = struct {
         var reason: UnlockError = error.WrongPassphrase;
         for ([_]metadata.Priority{ .prefer, .normal }) |priority| {
             for (v.doc.keyslots.slice()) |*slot| {
-                if (slot.priority != priority) continue;
+                if (slot.priority != priority or !v.doc.isBound(slot.id)) continue;
                 v.unlockSlot(slot, passphrase, key) catch |err| {
                     if (err == error.Canceled) return err;
                     if (err != error.WrongPassphrase) reason = err;
@@ -272,7 +276,7 @@ pub const Volume = struct {
         const slot = v.doc.keyslot(id) orelse return error.NoSuchKeyslot;
         if (!options.allow_last) {
             const others = for (v.doc.keyslots.slice()) |k| {
-                if (k.id != id and k.unlock != null) break true;
+                if (k.id != id and k.unlock != null and v.doc.isBound(k.id)) break true;
             } else false;
             if (!others) return error.LastKeyslot;
         }

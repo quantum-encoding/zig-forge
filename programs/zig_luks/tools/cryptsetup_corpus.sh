@@ -31,10 +31,11 @@ printf '#!/bin/sh\nexit 0\n' > shim/rm
 chmod +x shim/jq shim/rm
 
 xz -dc "$tests/luks2_valid_hdr.img.xz" > base.img
+(cd "$here" && exec "$zig" build corpus -j2 --prefix "$work/out" --cache-dir "$work/cache") &
+build=$!
 cd "$tests/generators"
 for g in ./generate-*.sh; do PATH=$work/shim:$PATH "$g" "$work/images" "$work/base.img" > /dev/null; done
 grep -oE '^RUN +[^ ]+\s+"[RF]"' "$tests/luks2-validation-test" | awk '{print $2, $3}' | tr -d '"' > "$work/expect.txt"
 
-cd "$here"
-"$zig" build corpus -j4 -Doptimize=ReleaseSafe --prefix "$work/out" --cache-dir "$work/cache"
+wait "$build"
 "$work/out/bin/luks-corpus" "$work/images" "$work/expect.txt"

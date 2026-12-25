@@ -78,6 +78,10 @@ slots() {
   cs token export --token-id 0 s | jq -cS . > token.after
   echo '{"free":{"list":[1,2.5e3,null,true],"text":"\u00e9 \" \\"},"keyslots":["0"],"type":"zluks-test"}' | jq -cS . | cmp - token.after
   cs luksDump s | grep -q 'kept label'
+
+  # An unbound slot holds a key that is not the volume's.
+  cs luksAddKey --unbound --key-size 512 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 s k3
+  refuses s k3; zrefuses s k3; zopens s k1
 }
 
 backups() {

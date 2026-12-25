@@ -153,6 +153,12 @@ pub const Document = struct {
         return null;
     }
 
+    /// Whether slot `id` holds the key of the data, which a digest says by naming a segment.
+    pub fn isBound(d: *const Document, id: u5) bool {
+        const g = d.digestOfKeyslot(id) orelse return false;
+        return g.segments != 0;
+    }
+
     /// Write the JSON text, NUL-padded, into a whole JSON area.
     pub fn render(d: *const Document, json_area: []u8) error{MetadataTooLarge}!void {
         @memset(json_area, 0);

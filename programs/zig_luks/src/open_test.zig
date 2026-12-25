@@ -127,6 +127,31 @@ test "priorities: prefer first, ignore only when asked for" {
     try testing.expectEqual(@as(u5, 0), try v.unlock(support.passphrase, 0, &key));
 }
 
+test "an unbound slot's key is never taken for the volume key" {
+    const image = try support.unpack(support.fixture_pbkdf2);
+    defer gpa.free(image);
+    // Move slot 0 from the data's digest to a second one that covers no segment.
+    const old = support.jsonOf(image);
+    const start = std.mem.indexOf(u8, old, "\"digests\":{\"0\":").? + "\"digests\":{\"0\":".len;
+    const end = std.mem.indexOfScalarPos(u8, old, start, '}').? + 1;
+    const digest = old[start..end];
+    const no_slots = try std.mem.replaceOwned(u8, gpa, digest, "\"keyslots\":[\"0\"]", "\"keyslots\":[]");
+    defer gpa.free(no_slots);
+    const no_segments = try std.mem.replaceOwned(u8, gpa, digest, "\"segments\":[\"0\"]", "\"segments\":[]");
+    defer gpa.free(no_segments);
+    const json = try std.mem.concat(gpa, u8, &.{ old[0..start], no_slots, ",\"1\":", no_segments, old[end..] });
+    defer gpa.free(json);
+    support.setJson(image, json);
+    var memory: luks.MemoryStorage = .{ .bytes = image };
+    var v = try luks.Volume.open(context(), memory.storage());
+    defer v.deinit();
+    var key: luks.SecretKey = .{};
+    defer key.wipe();
+    try testing.expectError(error.WrongPassphrase, v.unlock(support.passphrase, null, &key));
+    try testing.expectError(error.UnboundKeyslot, v.unlock(support.passphrase, 0, &key));
+    try testing.expectEqual(@as(usize, 0), key.len);
+}
+
 test "running out of memory anywhere is an error, not a leak or a crash" {
     const image = try support.unpack(support.fixture_pbkdf2);
     defer gpa.free(image);

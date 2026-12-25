@@ -93,6 +93,8 @@ M = [
      "if (!try v.matches(&check, key)) {", "if (try v.matches(&check, key) and false) {", "open"),
     ("ignore-priority", "slots marked \"ignore\" are tried", "volume.zig",
      "[_]metadata.Priority{ .prefer, .normal }", "[_]metadata.Priority{ .prefer, .normal, .ignore }", "open"),
+    ("unbound-slot", "the key of an unbound slot is taken for the volume key", "metadata.zig",
+     "return g.segments != 0;", "return g.segments != 0 or true;", "open"),
     # updates
     ("update-in-place", "the only good header copy is overwritten first", "volume.zig",
      "if (v.redundancy == .primary_only) .secondary else .primary;", "if (v.redundancy == .primary_only) .primary else .secondary;", "crash"),
