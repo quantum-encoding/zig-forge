@@ -11,14 +11,8 @@ const testing = std.testing;
 const gpa = testing.allocator;
 const golden = @embedFile("vectors/regex.golden");
 
-fn repeat(comptime s: []const u8, comptime n: usize) *const [s.len * n]u8 {
-    return comptime blk: {
-        @setEvalBranchQuota(1_000_000);
-        var out: [s.len * n]u8 = undefined;
-        for (0..n) |i| out[i * s.len ..][0..s.len].* = s[0..s.len].*;
-        const done = out;
-        break :blk &done;
-    };
+fn repeat(comptime c: u8, comptime n: usize) [n]u8 {
+    return @splat(c);
 }
 
 fn textOf(s: []const u8) !Text {
@@ -159,15 +153,15 @@ test "lines: anchors, CRLF, bytes that are not UTF-8, plain text, case" {
 
 test "patterns that are refused, and why" {
     const cases = [_]struct { []const u8, regex.CompileError }{
-        .{ "a(b", error.UnmatchedParen },                                        .{ "a)b", error.UnmatchedParen },                      .{ "[ab", error.UnmatchedBracket },
-        .{ "[]", error.UnmatchedBracket },                                       .{ "[b-a]", error.BadRange },                          .{ "[[:nope:]]", error.BadClass },
-        .{ "[[:word:]]", error.BadClass },                                       .{ "a\\", error.TrailingBackslash },                   .{ "*a", error.NothingToRepeat },
-        .{ "a|+", error.NothingToRepeat },                                       .{ "{2}", error.NothingToRepeat },                     .{ "(a)\\1", error.BackReference },
-        .{ "a\\nb", error.Newline },                                             .{ "a\nb", error.Newline },                            .{ "\\q", error.UnknownEscape },
-        .{ "a{3,2}", error.BadRepeat },                                          .{ "a{1001}", error.BadRepeat },                       .{ "\xFF", error.NotUtf8 },
-        .{ "[[=ab=]]", error.BadClass },                                         .{ "[[.", error.UnmatchedBracket },                    .{ "[a-", error.UnmatchedBracket },
-        .{ repeat("(", 100), error.PatternTooComplex },                          .{ repeat("a", 5000), error.PatternTooLong },          .{ "((((a{99}){99}){99}){99}){99}", error.PatternTooComplex },
-        .{ "((((a{0,99}){0,99}){0,99}){0,99}){0,99}", error.PatternTooComplex }, .{ "a" ++ repeat("*", 100), error.PatternTooComplex },
+        .{ "a(b", error.UnmatchedParen },                                        .{ "a)b", error.UnmatchedParen },                           .{ "[ab", error.UnmatchedBracket },
+        .{ "[]", error.UnmatchedBracket },                                       .{ "[b-a]", error.BadRange },                               .{ "[[:nope:]]", error.BadClass },
+        .{ "[[:word:]]", error.BadClass },                                       .{ "a\\", error.TrailingBackslash },                        .{ "*a", error.NothingToRepeat },
+        .{ "a|+", error.NothingToRepeat },                                       .{ "{2}", error.NothingToRepeat },                          .{ "(a)\\1", error.BackReference },
+        .{ "a\\nb", error.Newline },                                             .{ "a\nb", error.Newline },                                 .{ "\\q", error.UnknownEscape },
+        .{ "a{3,2}", error.BadRepeat },                                          .{ "a{1001}", error.BadRepeat },                            .{ "\xFF", error.NotUtf8 },
+        .{ "[[=ab=]]", error.BadClass },                                         .{ "[[.", error.UnmatchedBracket },                         .{ "[a-", error.UnmatchedBracket },
+        .{ &repeat('(', 100), error.PatternTooComplex },                         .{ &repeat('a', 5000), error.PatternTooLong },              .{ "((((a{99}){99}){99}){99}){99}", error.PatternTooComplex },
+        .{ "((((a{0,99}){0,99}){0,99}){0,99}){0,99}", error.PatternTooComplex }, .{ &("a".* ++ repeat('*', 100)), error.PatternTooComplex },
     };
     for (cases) |c| {
         errdefer std.debug.print("{s}\n", .{c[0]});
@@ -177,7 +171,7 @@ test "patterns that are refused, and why" {
 }
 
 test "patterns that make backtracking engines hang are quick" {
-    const line = repeat("a", 2000) ++ "!";
+    const line = repeat('a', 2000) ++ "!";
     for ([_][]const u8{ "(a+)+$", "(a|aa)+$", "(a*)*b", "(a?){300}a{300}b", "([a-z]+)*\\1?x" }) |pattern| {
         var re = Regex.compile(gpa, pattern, .{}) catch |e| {
             try testing.expectEqual(error.BackReference, e);
@@ -191,7 +185,7 @@ test "patterns that make backtracking engines hang are quick" {
     // Groups over a long match either come out or are refused, in bounded work.
     var re = try Regex.compile(gpa, "((a|a)*)*", .{});
     defer re.deinit();
-    var t = try textOf(repeat("a", 60_000));
+    var t = try textOf(&repeat('a', 60_000));
     defer t.deinit();
     try testing.expectError(error.TooComplex, regex.captures(gpa, &re, &t, .{ .start = 0, .end = 60_000 }));
 }

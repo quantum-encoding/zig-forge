@@ -2,7 +2,7 @@ const std = @import("std");
 
 const Optimize = std.builtin.OptimizeMode;
 
-const suites = [_][]const u8{ "core_test", "regex_test", "search_test" };
+const suites = [_][]const u8{ "core_test", "regex_test", "search_test", "save_test" };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -28,11 +28,10 @@ pub fn build(b: *std.Build) void {
                 .target = target,
                 .optimize = optimize,
             }),
-            // Debug builds that link libc need LLVM and LLD on current glibc (CLAUDE.md).
-            .use_llvm = if (target.result.os.tag == .linux) true else null,
-            .use_lld = if (target.result.os.tag == .linux) true else null,
         });
-        unit_step.dependOn(&b.addRunArtifact(suite).step);
+        const run = b.addRunArtifact(suite);
+        unit_step.dependOn(&run.step);
+        b.step(name, b.fmt("Only src/{s}.zig", .{name})).dependOn(&run.step);
     }
 
     const fs_step = b.step("freestanding", "Compile the core for x86_64-freestanding and aarch64-freestanding");

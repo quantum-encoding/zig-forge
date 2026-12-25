@@ -6,6 +6,9 @@ pub const unicode = @import("unicode.zig");
 pub const text = @import("text.zig");
 pub const document = @import("document.zig");
 pub const regex = @import("regex.zig");
+pub const fs = @import("fs.zig");
+pub const save = @import("save.zig");
+pub const journal = @import("journal.zig");
 pub const search = @import("search.zig");
 
 pub const Text = text.Text;
