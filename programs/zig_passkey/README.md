@@ -1,0 +1,106 @@
+# zig_passkey
+
+Passkeys for a relying party: verifies WebAuthn Level 3 registrations and logins, and reads and writes the CBOR (RFC 8949) and COSE keys (RFC 9052, 9053) under them. Pure Zig, no C, no packages. The core does no I/O and has no clock and no source of randomness: the caller passes those in, so it also builds for freestanding targets.
+
+`zpasskey` is a small command line tool around it.
+
+## What the caller must do
+
+The library checks one response against what it is told to expect. It keeps nothing. The caller
+
+- makes a **challenge** of at least 16 random bytes for each ceremony, stores it with the user's session, passes the stored one in, and **deletes it after one use**, good or bad. The library compares the challenge in the response with the one passed in; it cannot know that it was used before, or how old it is;
+- refuses a **credential ID that is already registered** (section 7.1 step 26);
+- finds the account and its credential record for a login, and stores the updated record afterwards;
+- chooses **trust anchors** if it cares which authenticators its users have, and checks **revocation** and the FIDO metadata for them.
+
+```zig
+const pk = @import("zig_passkey");
+
+const r = try pk.registration.verify(gpa, try pk.json.parseRegistration(arena, body), .{
+    .client = .{ .challenge = session.challenge, .origins = &.{"https://example.org"} },
+    .rp_id = "example.org",
+    .user_verification = true,
+    .trust = .any, // or .{ .anchors = &.{ root_der, … } }
+    .now = now,
+});
+try store(user, r.credential()); // the slices point into the response: copy them
+
+const login = try pk.authentication.verify(gpa, try pk.json.parseAuthentication(arena, body), .{
+    .client = .{ .challenge = session.challenge, .origins = &.{"https://example.org"} },
+    .rp_id = "example.org",
+    .user_verification = true,
+    .user = .{ .discovered = account.handle },
+    .credential = record,
+});
+try update(login.credential);
+```
+
+## Scope
+
+- **Registration** (section 7.1, steps 5 to 27) and **login** (section 7.2, steps 5 to 24): type, challenge, origin, crossOrigin and topOrigin, RP ID, user presence and verification, backup flags, algorithm, attestation, signature, signature counter. Origins are compared as whole strings.
+- **Attestation formats:** none, packed (self and with certificates), tpm, android-key, apple, fido-u2f, each with the certificate requirements of section 8. The statement is always verified. Whether its certificates are believed depends on `trust`: with `.any` they are not looked at and `trusted` is false; with `.anchors` a path must lead to one of the caller's certificates.
+- **Credential algorithms:** ES256, ES384, ES256K, EdDSA with Ed25519, RS256/384/512 and PS256/384/512 with 2048, 3072 or 4096 bits, ML-DSA-44/65/87, and the names ESP256, ESP384 and Ed25519 of RFC 9864. All arithmetic is `std.crypto`'s. Offered by default: ES256, EdDSA, RS256.
+- **CBOR:** a checked view of an item without allocation, bounded in depth, with repeated keys refused however they are spelled; an encoder for the deterministic form; diagnostic notation. `Options.deterministic` accepts only section 4.2.1's form; `Options.ctap2` is CTAP2's canonical form.
+
+### Choices a caller should know of
+
+- **A counter that does not go up is an error** (`CounterNotIncreased`). The specification leaves it to the relying party; `accept_stale_counter` reports it instead.
+- **Android keys must be described by secure hardware**; `android_hardware_only = false` also takes software's word.
+- **SHA-1 is refused** in TPM statements and certificate signatures. Older Windows machines attest with it: `sha1 = true`.
+- **fido-u2f signs neither the AAGUID, nor the flags, nor the counter.** Do not take the model from them.
+- Extension outputs are returned, not interpreted.
+
+### Not supported
+
+- ES512 (P-521) and Ed448, because `std.crypto` has neither, and RSA keys of other sizes. Attestation certificates with secp256k1, ML-DSA or RSA-PSS keys.
+- The formats android-safetynet (deprecated) and compound.
+- Revocation (CRL, OCSP), the FIDO Metadata Service, name constraints (a critical one is refused, one that is not critical is ignored), and certificates out of order in `x5c`.
+- The `appid` extension, token binding (gone since Level 3), and making the options for `navigator.credentials`.
+- `clientDataJSON` that is not valid UTF-8 or has a known member twice is refused, where a browser's parser would go on.
+- CTAP: talking to authenticators is not part of this version.
+
+`zig_tls` checks TLS servers and refuses certificates made for other purposes, as attestation certificates are, so the path check here is its own, on the same `std.crypto.Certificate`.
+
+## Command line
+
+    zpasskey cbor a2616101616202
+    zpasskey register --challenge … --origin https://example.org --rp-id example.org --root ca.pem response.json
+    zpasskey login --challenge … --origin https://example.org --rp-id example.org --key … --count 7 response.json
+
+`zpasskey --help` lists the options. It reads what `PublicKeyCredential.toJSON()` gives in a browser.
+
+## Evidence
+
+| Against | What | How |
+|---|---|---|
+| RFC 8949 appendix A | 81 items: value, diagnostic notation, whether deterministic, written again | `zig build test` |
+| RFC 8949 appendix F.1 | 94 items that are not well-formed, all refused | `zig build test` |
+| WebAuthn Level 3 section 16 | 12 registrations with their logins, through every format above; ES512, Ed448 and a 4484-bit RSA key refused | `zig build test` |
+| The same, changed and signed again with the keys the specification publishes | each requirement on certificates, TPM structures, Android's key description, Apple's nonce | `zig build test` |
+| OpenSSL 4.1.1, through pyca/cryptography | 28 signatures, every algorithm and RSA size; 24 certificate chains with OpenSSL's verdict | `zig build test`, made by `tools/make_vectors.py` |
+| py_webauthn 3.1.0 (`79ff4533`) | every response in its tests, many from real authenticators, and damaged copies | `tools/compare_webauthn.py` |
+| Its own tests | 74 checks broken, one at a time | `tools/mutate.py`, [MUTATIONS.md](MUTATIONS.md) |
+
+On five chains the answer differs from OpenSSL's on purpose: accepted when a second anchor has the same name; refused for certificates out of order, 1024-bit RSA, P-521, and SHA-1.
+
+The comparison with py_webauthn, 25 December 2026, gives both sides the same root certificates. Of the responses in its tests, both accept 36 and both refuse 34; 16 have challenges shorter than 16 bytes and one test patches py_webauthn, and these are left out. Two differ: an Android certificate with an ML-DSA key (refused here, as `std.crypto` does not read it) and an unknown `tokenBinding` status (ignored here, as Level 3 says). Of damaged copies, 4,500 logins are refused by both. Of 11,700 registrations 11,322 get the same answer, and the others fall into these groups:
+
+- 315 are refused here only: a public key that is not on its curve or not a key, a credential ID other than `rawId`, damage to CBOR, base64 or a certificate that py_webauthn reads over.
+- 63 are accepted here only. In those reported as `trusted` the damage is in the copy of the root at the end of `x5c`, which the path does not need: it ends at the caller's own copy. The others are reported as not trusted: without anchors nobody checks the signature on a certificate. Some of them name an AAGUID in fido-u2f, which should be zero there and is returned as sent.
+
+`zig build fuzz` builds a fuzzer for every parser, run as `zig-out/bin/fuzz SECONDS SEED`: 756,200 damaged inputs, each through nine parsers, without a failure (ReleaseSafe, three seeds).
+
+### Sources
+
+| File | From | sha256 of the source |
+|---|---|---|
+| `rfc8949-appendix-a.txt`, `rfc8949-appendix-f.txt` | https://www.rfc-editor.org/rfc/rfc8949.txt | `f1164a5b31a39350ad46abe29b83575eb933ca6c45366989c118b6b1058a214a` |
+| the column "deterministic" | https://raw.githubusercontent.com/cbor/test-vectors/master/appendix_a.json | `80e78dc2f53cfdc9836094791d09e84c6818edf380f7cdd4be26a5c2dc4e9f3a` |
+| `webauthn-level3-section-16.txt` | https://www.w3.org/TR/2026/REC-webauthn-3-20260825/ | `157030c980d44a3ce4b1ec5bcfaa16790c7dfefac20709af6ed2b11c7120970b` |
+
+`tools/extract_vectors.py` writes the files from these.
+
+    zig build test            # Zig 0.17.0 with the forge's patches
+    zig build freestanding
+
+The tests were run on x86_64 Linux and on macOS 27 (arm64).

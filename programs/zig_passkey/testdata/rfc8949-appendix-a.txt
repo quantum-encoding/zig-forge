@@ -1,0 +1,81 @@
+00	deterministic	0
+01	deterministic	1
+0a	deterministic	10
+17	deterministic	23
+1818	deterministic	24
+1819	deterministic	25
+1864	deterministic	100
+1903e8	deterministic	1000
+1a000f4240	deterministic	1000000
+1b000000e8d4a51000	deterministic	1000000000000
+1bffffffffffffffff	deterministic	18446744073709551615
+c249010000000000000000	deterministic	18446744073709551616
+3bffffffffffffffff	deterministic	-18446744073709551616
+c349010000000000000000	deterministic	-18446744073709551617
+20	deterministic	-1
+29	deterministic	-10
+3863	deterministic	-100
+3903e7	deterministic	-1000
+f90000	deterministic	0.0
+f98000	deterministic	-0.0
+f93c00	deterministic	1.0
+fb3ff199999999999a	deterministic	1.1
+f93e00	deterministic	1.5
+f97bff	deterministic	65504.0
+fa47c35000	deterministic	100000.0
+fa7f7fffff	deterministic	3.4028234663852886e+38
+fb7e37e43c8800759c	deterministic	1.0e+300
+f90001	deterministic	5.960464477539063e-8
+f90400	deterministic	0.00006103515625
+f9c400	deterministic	-4.0
+fbc010666666666666	deterministic	-4.1
+f97c00	deterministic	Infinity
+f97e00	deterministic	NaN
+f9fc00	deterministic	-Infinity
+fa7f800000	other	Infinity
+fa7fc00000	other	NaN
+faff800000	other	-Infinity
+fb7ff0000000000000	other	Infinity
+fb7ff8000000000000	other	NaN
+fbfff0000000000000	other	-Infinity
+f4	deterministic	false
+f5	deterministic	true
+f6	deterministic	null
+f7	deterministic	undefined
+f0	deterministic	simple(16)
+f8ff	deterministic	simple(255)
+c074323031332d30332d32315432303a30343a30305a	deterministic	0("2013-03-21T20:04:00Z")
+c11a514b67b0	deterministic	1(1363896240)
+c1fb41d452d9ec200000	deterministic	1(1363896240.5)
+d74401020304	deterministic	23(h'01020304')
+d818456449455446	deterministic	24(h'6449455446')
+d82076687474703a2f2f7777772e6578616d706c652e636f6d	deterministic	32("http://www.example.com")
+40	deterministic	h''
+4401020304	deterministic	h'01020304'
+60	deterministic	""
+6161	deterministic	"a"
+6449455446	deterministic	"IETF"
+62225c	deterministic	"\"\\"
+62c3bc	deterministic	"\u00fc"
+63e6b0b4	deterministic	"\u6c34"
+64f0908591	deterministic	"\ud800\udd51"
+80	deterministic	[]
+83010203	deterministic	[1, 2, 3]
+8301820203820405	deterministic	[1, [2, 3], [4, 5]]
+98190102030405060708090a0b0c0d0e0f101112131415161718181819	deterministic	[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
+a0	deterministic	{}
+a201020304	deterministic	{1: 2, 3: 4}
+a26161016162820203	deterministic	{"a": 1, "b": [2, 3]}
+826161a161626163	deterministic	["a", {"b": "c"}]
+a56161614161626142616361436164614461656145	deterministic	{"a": "A", "b": "B", "c": "C", "d": "D", "e": "E"}
+5f42010243030405ff	other	(_ h'0102', h'030405')
+7f657374726561646d696e67ff	other	(_ "strea", "ming")
+9fff	other	[_ ]
+9f018202039f0405ffff	other	[_ 1, [2, 3], [_ 4, 5]]
+9f01820203820405ff	other	[_ 1, [2, 3], [4, 5]]
+83018202039f0405ff	other	[1, [2, 3], [_ 4, 5]]
+83019f0203ff820405	other	[1, [_ 2, 3], [4, 5]]
+9f0102030405060708090a0b0c0d0e0f101112131415161718181819ff	other	[_ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
+bf61610161629f0203ffff	other	{_ "a": 1, "b": [_ 2, 3]}
+826161bf61626163ff	other	["a", {_ "b": "c"}]
+bf6346756ef563416d7421ff	other	{_ "Fun": true, "Amt": -2}

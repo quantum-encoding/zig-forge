@@ -1,0 +1,74 @@
+cbor.zig ==> 24 => h.arg >= 24, ==> 24 => true,
+cbor.zig ==> if (major == 7 and info == 24 and arg < 32) return error.Malformed; ==> 
+cbor.zig ==> if (top.kind == .map and !top.key) return error.Malformed; ==> 
+cbor.zig ==> (h.major != stack[depth - 1].major or h.indefinite())) return error.Malformed; ==> (h.major != stack[depth - 1].major)) return error.Malformed;
+cbor.zig ==> if (h.major == 3 and !std.unicode.utf8ValidateSlice(bytes[at..][0..len])) return error.InvalidUtf8; ==> 
+cbor.zig ==> if (depth == max_depth) return error.TooDeep; ==> if (depth == max_nesting or max_depth == 0) return error.TooDeep;
+cbor.zig ==> .eq => return error.DuplicateKey, ==> .eq => {},
+cbor.zig ==> if (loose) top.pairwise = true; ==> 
+cbor.zig ==> .gt => { ==> .gt => if (true) { top.pairwise = true; } else {
+cbor.zig ==> if (b.* == 0) return null; ==> 
+cbor.zig ==> if (item.raw.len != bytes.len) return error.TrailingData; ==> 
+cbor.zig ==> 0, 1 => return ha.arg == hb.arg, ==> 0, 1 => return false,
+cose.zig ==> .es256, .esp256 => try ec2(m, kty, .p256, 1), ==> .es256, .esp256 => try ec2(m, 2, .p256, 1),
+cose.zig ==> if (kty != 2 or curve(m) != crv) return error.BadKey; ==> if (kty != 2 or crv == 0) return error.BadKey;
+client_data.zig ==> if (sent.len < min_challenge) return false; ==> 
+client_data.zig ==> if (!sameChallenge(c.challenge, expected.challenge)) return error.ChallengeMismatch; ==> 
+client_data.zig ==> if (!contains(expected.origins, c.origin)) return error.OriginMismatch; ==> 
+client_data.zig ==> })) return error.WrongType; ==> })) {}
+client_data.zig ==> if (c.crossOrigin orelse false and !expected.cross_origin) return error.CrossOrigin; ==> 
+client_data.zig ==> if (!expected.cross_origin or !contains(expected.top_origins, top)) ==> if (!expected.cross_origin or top.len == 0)
+client_data.zig ==> if (std.mem.startsWith(u8, json, "\xef\xbb\xbf")) json[3..] else json; ==> json;
+registration.zig ==> if (!std.mem.eql(u8, &rp_id_hash, data.rp_id_hash)) return error.RpIdMismatch; ==> 
+registration.zig ==> if (presence and !data.flags.user_present) return error.UserNotPresent; ==> _ = presence;
+registration.zig ==> if (verification and !data.flags.user_verified) return error.UserNotVerified; ==> _ = verification;
+registration.zig ==> if (data.flags.backed_up and !data.flags.backup_eligible) return error.BadBackupState; ==> 
+registration.zig ==> return error.AlgorithmNotOffered; ==> {}
+registration.zig ==> if (result.path.len == 0) return error.AttestationNotAccepted; ==> if (result.path.len == 0) return result;
+registration.zig ==> try x509.verifyPath(result.path.certificates(), anchors, .{ .now = options.now, .sha1 = options.attestation.sha1 }); ==> _ = anchors;
+registration.zig ==> if (!std.mem.eql(u8, id, attested.credential_id)) return error.CredentialIdMismatch; ==> if (!std.mem.eql(u8, id, attested.credential_id) and id.len == 0) return error.CredentialIdMismatch;
+authentication.zig ==> } else return error.CredentialNotAllowed; ==> }
+authentication.zig ==> if (record.id.len == 0 or !std.mem.eql(u8, record.id, response.credential_id)) return error.CredentialIdMismatch; ==> 
+authentication.zig ==> .known => |handle| if (response.user_handle) |h| if (!client_data.equalSecret(h, handle)) return error.UserHandleMismatch, ==> .known => {},
+authentication.zig ==> if (data.flags.backup_eligible != record.backup_eligible) return error.BackupEligibilityChanged; ==> 
+authentication.zig ==> try key.verify(response.signature, &.{ response.authenticator_data, &hash }); ==> key.verify(response.signature, &.{ response.authenticator_data, &hash }) catch {};
+authentication.zig ==> data.sign_count > record.sign_count ==> data.sign_count >= record.sign_count
+authentication.zig ==> if (counter == .not_increased and !options.accept_stale_counter) return error.CounterNotIncreased; ==> 
+authenticator_data.zig ==> if (rest.len != 0) return error.BadAuthenticatorData; ==> 
+attestation.zig ==> .none => if (in.statement.count() == 0) .none else error.BadAttestationStatement, ==> .none => .none,
+attestation.zig ==> if (algorithm != in.key.algorithm) return error.AttestationMismatch; ==> 
+attestation.zig ==> try checkSignature(in.key.public, algorithm, signature, signed); ==> 
+attestation.zig ==> try checkSignature(try publicKeyOf(c), algorithm, signature, signed); ==> 
+attestation.zig ==> if (!c.isV3() or c.saysCa() or country.len != 2 ==> if (!c.isV3() or country.len != 2
+attestation.zig ==> !eql(u8, unit, "Authenticator Attestation") ==> unit.len == 0
+attestation.zig ==> |e| if (e.critical) return error.BadAttestationCertificate; ==> |_| {}
+attestation.zig ==> if (!eql(u8, aaguid, &data.attested.?.aaguid)) return error.AttestationMismatch; ==> if (!eql(u8, aaguid, &data.attested.?.aaguid) and aaguid.len == 0) return error.AttestationMismatch;
+attestation.zig ==> if (!public.matches(in.key.public)) return error.AttestationMismatch; ==> 
+attestation.zig ==> try checkAikCertificate(c); ==> 
+attestation.zig ==> if (!c.isV3() or c.saysCa() or c.subject.len != 0) return bad; ==> if (!c.isV3() or c.saysCa()) return bad;
+attestation.zig ==> if (c.extension("\x55\x1d\x13") == null) return bad; ==> 
+attestation.zig ==> try checkSignature(try publicKeyOf(c), algorithm, signature, &.{cert_info}); ==> checkSignature(try publicKeyOf(c), algorithm, signature, &.{cert_info}) catch {};
+attestation.zig ==> if (!bound or !public.hasName(info.name, in.options.sha1)) ==> if (!bound)
+attestation.zig ==> if (!bound or !public.hasName(info.name, in.options.sha1)) ==> if ((!bound and info.name.len == 0) or !public.hasName(info.name, in.options.sha1))
+attestation.zig ==> if (!key.eql(in.key.public)) return error.AttestationMismatch; ==> 
+attestation.zig ==> if (!eql(u8, description.challenge, in.client_data_hash)) return error.AttestationMismatch; ==> 
+attestation.zig ==> if (software.all_applications or hardware.all_applications) return error.AttestationMismatch; ==> 
+attestation.zig ==> if (list.origin) |o| if (o != 0) return error.AttestationMismatch; ==> 
+attestation.zig ==> if (list.purpose) |p| if (p != .only_sign) return error.AttestationMismatch; ==> 
+attestation.zig ==> const either = !in.options.android_hardware_only; ==> const either = true;
+attestation.zig ==> if (path.len != 1) return error.BadAttestationStatement; ==> 
+attestation.zig ==> if (!eql(u8, nonce, &h.finalResult())) return error.AttestationMismatch; ==> if (!eql(u8, nonce, &h.finalResult()) and nonce.len == 0) return error.AttestationMismatch;
+attestation.zig ==> if (!(try publicKeyOf(c)).eql(in.key.public)) return error.AttestationMismatch; ==> 
+tpm.zig ==> if (try r.int(u32) != 0xff544347) return error.BadTpmStructure; ==> _ = try r.int(u32);
+tpm.zig ==> if (try r.int(u16) != 0x8017) return error.BadTpmStructure; ==> _ = try r.int(u16);
+tpm.zig ==> return k.curve == 0x0003 and samePoint ==> return samePoint
+x509.zig ==> if (!std.mem.eql(u8, algorithm, try tbs.expect(der.sequence))) return error.BadDer; ==> if (!std.mem.eql(u8, algorithm, try tbs.expect(der.sequence)) and algorithm.len == 0) return error.BadDer;
+x509.zig ==> if (std.mem.eql(u8, (try oneExtension(&later)).id, e.id)) return error.BadDer; ==> if (std.mem.eql(u8, (try oneExtension(&later)).id, e.id) and e.id.len == 0) return error.BadDer;
+x509.zig ==> if (c.parsed.unknown_critical_extension) return error.UntrustedCertificate; ==> 
+x509.zig ==> or options.now > c.parsed.validity.not_after) ==> )
+x509.zig ==> options.now < c.parsed.validity.not_before or ==> 
+x509.zig ==> if (between > max) return false; ==> if (between > max and max > 100) return false;
+x509.zig ==> .sha1WithRSAEncryption => if (!options.sha1) return false, ==> .sha1WithRSAEncryption => {},
+x509.zig ==> _ = issuer.publicKey() catch return false; ==> 
+x509.zig ==> c.parsed.verify(issuer.parsed, options.now) catch return false; ==> 
+json.zig ==> if (!std.mem.eql(u8, id_text, raw)) return error.BadResponse; ==> _ = id_text;

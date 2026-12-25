@@ -1,0 +1,8 @@
+.{
+    .name = .zig_passkey,
+    .version = "0.1.0",
+    .fingerprint = 0x7315722427fa5672,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "testdata", "tools", "README.md", "MUTATIONS.md" },
+    .dependencies = .{},
+}
