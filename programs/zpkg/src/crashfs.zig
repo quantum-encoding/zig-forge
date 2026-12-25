@@ -40,6 +40,8 @@ pub const CrashFs = struct {
     /// Changes that still succeed; then every operation fails.
     budget: usize = std.math.maxInt(usize),
     cut: bool = false,
+    /// Nothing but /run can be changed.
+    read_only: bool = false,
 
     pub fn init(arena: Allocator) !CrashFs {
         var self: CrashFs = .{ .arena = arena };
@@ -51,7 +53,7 @@ pub const CrashFs = struct {
         return .{ .ctx = self, .vtable = &.{
             .mkdir = mkdir,
             .createNew = createNew,
-            .openWrite = openAny,
+            .openWrite = openWrite,
             .openRead = openAny,
             .read = read,
             .write = write,
@@ -195,6 +197,7 @@ pub const CrashFs = struct {
 
     fn add(self: *CrashFs, path: []const u8, kind: vfs.Kind, mode: u16, target: []const u8) Error!u32 {
         if (self.cut) return error.IoFailed;
+        try self.writable(path);
         const dir = try self.walk(vfs.parentOf(path), true, 0) orelse return error.FileNotFound;
         if (self.nodes.items[dir].kind != .dir) return error.NotDir;
         const name = path[if (std.mem.lastIndexOfScalar(u8, path, '/')) |s| s + 1 else 0..];
@@ -211,6 +214,13 @@ pub const CrashFs = struct {
     }
     fn createNew(ctx: *anyopaque, path: []const u8, mode: u16) Error!vfs.Handle {
         return try of(ctx).add(path, .file, mode, "");
+    }
+    fn writable(self: *CrashFs, path: []const u8) Error!void {
+        if (self.read_only and !std.mem.startsWith(u8, path, "run/")) return error.ReadOnly;
+    }
+    fn openWrite(ctx: *anyopaque, path: []const u8) Error!vfs.Handle {
+        try of(ctx).writable(path);
+        return openAny(ctx, path);
     }
     fn openAny(ctx: *anyopaque, path: []const u8) Error!vfs.Handle {
         const self = of(ctx);
@@ -279,6 +289,7 @@ pub const CrashFs = struct {
     }
     fn removeName(self: *CrashFs, path: []const u8, dir_wanted: bool) Error!void {
         if (self.cut) return error.IoFailed;
+        try self.writable(path);
         const dir = try self.walk(vfs.parentOf(path), true, 0) orelse return error.FileNotFound;
         const name = path[if (std.mem.lastIndexOfScalar(u8, path, '/')) |s| s + 1 else 0..];
         const ino = self.nodes.items[dir].names.get(name) orelse return error.FileNotFound;

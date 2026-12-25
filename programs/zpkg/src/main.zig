@@ -29,6 +29,8 @@ const usage =
     \\
 ;
 
+const on_zigix = fetch.one_thread;
+
 const Exit = error{Reported};
 
 const App = struct {
@@ -50,11 +52,13 @@ const App = struct {
 };
 
 pub fn main(init: std.process.Init) u8 {
+    var alone: Io.Threaded = .init_single_threaded;
+    const io = if (fetch.one_thread) alone.io() else init.io;
     var out_buf: [4096]u8 = undefined;
     var err_buf: [1024]u8 = undefined;
-    var out = Io.File.stdout().writerStreaming(init.io, &out_buf);
-    var err = Io.File.stderr().writerStreaming(init.io, &err_buf);
-    var app: App = .{ .arena = init.arena.allocator(), .gpa = init.gpa, .io = init.io, .out = &out.interface, .err = &err.interface };
+    var out = Io.File.stdout().writerStreaming(io, &out_buf);
+    var err = Io.File.stderr().writerStreaming(io, &err_buf);
+    var app: App = .{ .arena = init.arena.allocator(), .gpa = init.gpa, .io = io, .out = &out.interface, .err = &err.interface };
     const ok = if (run(&app, init)) |_| true else |e| blk: {
         if (e != error.Reported) explain(&app, e);
         break :blk false;
@@ -89,7 +93,7 @@ fn run(app: *App, init: std.process.Init) !void {
         .arena = app.arena,
         .fs = disk.fs(),
         .now = @intCast(@divFloor(Io.Clock.real.now(app.io).nanoseconds, std.time.ns_per_s)),
-        .config = .{ .arch = app.arch },
+        .config = .{ .arch = app.arch, .has_loader = on_zigix and std.mem.eql(u8, app.root, "/") },
     };
     active = &c;
 
@@ -115,6 +119,7 @@ fn run(app: *App, init: std.process.Init) !void {
         // Held until the process ends.
         _ = dir.createFile(app.io, zpkg.client.base ++ "/lock", .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true }) catch |e| return switch (e) {
             error.WouldBlock => app.fail("another zpkg is running", .{}),
+            error.ReadOnlyFileSystem => error.ReadOnly,
             else => app.fail("the lock: {t}", .{e}),
         };
     }
@@ -236,6 +241,8 @@ fn explain(app: *App, e: anyerror) void {
         error.UpdatePending => app.fail("a system update waits: restart, then zpkg confirm; or zpkg rollback", .{}),
         error.NoUpdatePending => app.fail("no update to confirm", .{}),
         error.NotBootedYet => app.fail("the update is not running yet: restart first", .{}),
+        error.LoaderNotSeen => app.fail("restart once before a system update: the boot loader has not seen zpkg yet", .{}),
+        error.ReadOnly => app.fail("the disk is read-only; after a power cut it may need e2fsck", .{}),
         error.NoSuchGeneration => app.fail("no such generation", .{}),
         else => app.fail("{t}", .{e}),
     };

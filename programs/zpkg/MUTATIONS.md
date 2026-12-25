@@ -12,9 +12,9 @@ The anchor, client and loader tests run first; then, for the TUF files, the conf
 cuts and 20,000 fuzz rounds. A mutant stops at the first stage that catches it, so "tests red" is not
 every test that would.
 
-Recorded 25 Dec 2026 with Zig 0.17.0-p2: 81 mutations, 81 red.
+Recorded 25 Dec 2026 with Zig 0.17.0-p2: 84 mutations, 84 red.
 
-That is the state after two rounds. The first had 79 mutations: 65 red, 2 that did not compile, and 12 that
+That is the state after three rounds. The first had 79 mutations: 65 red, 2 that did not compile, and 12 that
 **survived**. The code was right in all 12 places and nothing would have noticed if it had not been:
 
 - `fast-forward`, `snapshot-version`, `targets-version`, `keyid`: the conformance suite passes without these
@@ -27,7 +27,10 @@ That is the state after two rounds. The first had 79 mutations: 65 red, 2 that d
 - `ext4-links`, `ext4-bounds`, `boot-slot`: no file posed as a directory, none went on behind the end of the
   filesystem, and nobody looked whether the loader leaves the newest state alone.
 
-The 65 were not run again after those tests were added; tests were only added or made stricter.
+The third ran all 83 on the code as it is: 81 red. `trial` no longer applied, because its line had been
+reworded, and `loader-unseen` **survived**, because installs are refused earlier. It has a test with `remove`
+and `rollback` now. After that the 14 of `src/client.zig` ran once more, all red; the other 69 were red already.
+`read-only-link` came last, with the code it breaks; the then 15 of `src/client.zig` ran again with it, all red.
 
 | mutation | file | result | tests red |
 |---|---|---|---|
@@ -96,7 +99,7 @@ The 65 were not run again after those tests were added; tests were only added or
 | `plan-sync`: the plan's entry is not flushed | `src/client.zig` | red | 5: power cut at every change: activation of a trial; power cut at every change: install; power cut at every change: remove; and 2 more |
 | `config-sync`: configuration is not flushed before the plan is struck off | `src/client.zig` | red | 4: power cut at every change: activation of a trial; power cut at every change: install; power cut at every change: rollback; and 1 more |
 | `unpack-sync`: unpacked files are not flushed | `src/package.zig` | red | 2: power cut at every change: install; power cut at every change: upgrade |
-| `trial`: a system update takes effect at once | `src/client.zig` | red | 3: a damaged new kernel is given up at once; rollback drops a waiting or running trial; a system update that is never confirmed is given up after three boots; a system update waits for its boot, and stays once confirmed |
+| `trial`: a system update takes effect at once | `src/client.zig` | red | 5: a damaged new kernel is given up at once; rollback drops a waiting or running trial; a system update that is never confirmed is given up after three boots; a system update waits for its boot, and stays once confirmed; and 2 more |
 | `confirm-unbooted`: an update can be confirmed before it ran | `src/client.zig` | red | 1: a system update waits for its boot, and stays once confirmed |
 | `tries`: tries are not counted | `src/state.zig` | red | 2: a system update that is never confirmed is given up after three boots; loader: three attempts at a trial, each written down first, then back for good |
 | `slot-digest`: a slot's digest is not looked at | `src/slots.zig` | red | 1: loader: a damaged kernel, a damaged state, a disk that does not take writes |
@@ -112,3 +115,6 @@ The 65 were not run again after those tests were added; tests were only added or
 | `boot-give-up`: a trial without tries is started again | `src/state.zig` | red | 2: a system update that is never confirmed is given up after three boots; loader: three attempts at a trial, each written down first, then back for good |
 | `target-limit`: the fetcher is not told the signed length | `src/tuf.zig` | red | 1: a download longer than signed is refused, by a fetcher with limits and by one without |
 | `ext4-bounds-pointer`: the same, for the block pointers of ext2 | `src/ext4.zig` | red | 1: a file that goes on behind the end of the filesystem is not read, nor found for writing |
+| `loader-unseen`: a system package goes in untried before the loader has read the state | `src/client.zig` | red | 1: nor is one taken away before the loader has read the state |
+| `loader-unseen-late`: a system package is downloaded before it is refused | `src/client.zig` | red | 6: a damaged new kernel is given up at once; rollback drops a waiting or running trial; a system update that is never confirmed is given up after three boots; a system update waits for its boot, and stays once confirmed; and 3 more |
+| `read-only-link`: on a read-only disk a generation is not linked | `src/client.zig` | red | 1: on a read-only disk a generation is linked, and its configuration waits |

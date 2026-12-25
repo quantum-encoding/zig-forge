@@ -295,9 +295,9 @@ h.mode != f.mode or
 --->
                 if (out) |o| _ = o;
 === trial client.zig a system update takes effect at once
-        const restart = s.booted != 0 and !c.sameSystem(running, new);
+const restart = other_system and s.booted != 0;
 --->
-        const restart = s.booted != 0 and !c.sameSystem(running, new) and false;
+const restart = other_system and s.booted == std.math.maxInt(u64);
 === confirm-unbooted client.zig an update can be confirmed before it ran
         if (s.booted != s.target.number) return error.NotBootedYet;
 --->
@@ -358,3 +358,15 @@ u.fetcher.target(u.fetcher.ctx, name, std.math.maxInt(u64), &check.writer)
         return if (p >= v.blocks) error.Damaged else p;
 --->
         return if (p == 0 and p >= v.blocks) error.Damaged else p;
+=== loader-unseen client.zig a system package goes in untried before the loader has read the state
+if (other_system and s.booted == 0 and c.config.has_loader) return error.LoaderNotSeen;
+--->
+if (other_system and s.booted == 0 and c.config.has_loader and old.number > new.number) return error.LoaderNotSeen;
+=== loader-unseen-late client.zig a system package is downloaded before it is refused
+if (s.booted == 0 and c.config.has_loader)
+--->
+if (s.booted == 0 and !c.config.has_loader)
+=== read-only-link client.zig on a read-only disk a generation is not linked
+c.configure(s, g.number) catch |e| if (e != error.ReadOnly) return e;
+--->
+try c.configure(s, g.number);

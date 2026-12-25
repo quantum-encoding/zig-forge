@@ -233,6 +233,50 @@ test "a system update waits for its boot, and stays once confirmed" {
     for (0..5) |_| try testing.expectEqualStrings("kernel 2", try boot(a, &w.c));
 }
 
+test "where the loader reads the state, no system package before it has done so" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{ world.base1, lib1 });
+    defer w.end();
+    const a = w.arena.allocator();
+    w.c.config.has_loader = true;
+    try testing.expectError(error.LoaderNotSeen, w.install(&.{"base"}));
+    try testing.expectEqual(0, (try w.c.fs.list(a, "zpkg/store")).len);
+    _ = try w.install(&.{"libgreet"});
+    try expectNames("libgreet 1.0.0", a, &w.c);
+    _ = try boot(a, &w.c);
+    _ = try w.c.activate();
+    try testing.expect((try w.install(&.{"base"})).restart);
+    try testing.expectEqualStrings("kernel 1", try boot(a, &w.c));
+}
+
+test "nor is one taken away before the loader has read the state" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{world.base1});
+    defer w.end();
+    _ = try w.install(&.{"base"});
+    w.c.config.has_loader = true;
+    try testing.expectError(error.LoaderNotSeen, w.c.remove(&.{"base"}));
+    try testing.expectError(error.LoaderNotSeen, w.c.rollback(null));
+    try expectNames("base 1.0.0", w.arena.allocator(), &w.c);
+}
+
+test "on a read-only disk a generation is linked, and its configuration waits" {
+    var w: World = .{ .arena = undefined };
+    try booted(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.upgrade();
+    try testing.expectEqualStrings("kernel 2", try boot(a, &w.c));
+    w.disk.read_only = true;
+    _ = try w.c.activate();
+    try testing.expectEqualStrings("init 2", try readLive(&w.c, "bin/init"));
+    try testing.expectEqualStrings("motd 1", try read(&w.c, "etc/motd"));
+    try testing.expectError(error.ReadOnly, w.c.confirm());
+    w.disk.read_only = false;
+    _ = try w.c.activate();
+    try testing.expectEqualStrings("motd 2", try read(&w.c, "etc/motd"));
+}
+
 test "a system update that is never confirmed is given up after three boots" {
     var w: World = .{ .arena = undefined };
     try booted(&w);

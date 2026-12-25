@@ -1,6 +1,7 @@
 //! Where a repository's files come from: HTTP through http_sentinel, or a directory.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const tuf = @import("zpkg").tuf;
 const http = @import("http-sentinel");
 const Allocator = std.mem.Allocator;
@@ -9,7 +10,48 @@ const Io = std.Io;
 const metadata_timeout = 60 * std.time.ns_per_s;
 /// For a whole package, however large: a stalled server must not hold the lock for ever.
 const target_timeout = 60 * 60 * std.time.ns_per_s;
+/// With `one_thread`: how long nothing may arrive.
+const stall_timeout = 60 * std.time.ns_per_s;
 const connect_timeout = 20 * std.time.ns_per_s;
+
+/// Without a libc, which is Zigix. `std.Io.Threaded` ends a wait by sending the thread SIGIO, and
+/// Zigix has been seen to end the thread itself, so that the others wait for ever. Everything is done
+/// on one thread there, and the deadline is the process's own timer: SIGALRM ends zpkg, which is no worse
+/// than a power cut.
+pub const one_thread = builtin.os.tag == .linux and builtin.abi == .none;
+
+fn alarm(timeout_ns: u64) void {
+    if (!one_thread) return;
+    const linux = std.os.linux;
+    const t: linux.itimerspec = .{ .it_interval = .{ .sec = 0, .nsec = 0 }, .it_value = .{ .sec = @intCast(timeout_ns / std.time.ns_per_s), .nsec = 0 } };
+    _ = linux.setitimer(0, &t, null);
+}
+
+/// Winds the alarm up again whenever something arrives.
+const Winding = struct {
+    out: *Io.Writer,
+    writer: Io.Writer,
+
+    fn init(out: *Io.Writer, buffer: []u8) Winding {
+        return .{ .out = out, .writer = .{ .buffer = buffer, .vtable = &.{ .drain = drain } } };
+    }
+    fn drain(w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
+        const self: *Winding = @alignCast(@fieldParentPtr("writer", w));
+        alarm(stall_timeout);
+        try self.out.writeAll(w.buffered());
+        w.end = 0;
+        var n: usize = 0;
+        for (data[0 .. data.len - 1]) |d| {
+            try self.out.writeAll(d);
+            n += d.len;
+        }
+        for (0..splat) |_| {
+            try self.out.writeAll(data[data.len - 1]);
+            n += data[data.len - 1].len;
+        }
+        return n;
+    }
+};
 
 pub const HttpFetcher = struct {
     client: http.HttpClient,
@@ -47,13 +89,17 @@ pub const HttpFetcher = struct {
         const a = f.client.allocator;
         const url = try std.fmt.allocPrint(a, "{s}/{s}", .{ base, name });
         defer a.free(url);
-        var sink: Sink = .{ .out = out };
+        var buffer: [16384]u8 = undefined;
+        var winding: Winding = .init(out, &buffer);
+        var sink: Sink = .{ .out = if (one_thread) &winding.writer else out };
+        alarm(stall_timeout);
+        defer alarm(0);
         // The length and digest in the metadata are of the file as it is.
         _ = f.client.requestStream(.GET, url, &.{}, null, .{ .ctx = &sink, .head = Sink.head }, .{
             .decode_body = false,
             .max_stream_size = max,
-            .timeout_ns = timeout,
-            .connect_timeout_ns = connect_timeout,
+            .timeout_ns = if (one_thread) 0 else timeout,
+            .connect_timeout_ns = if (one_thread) 0 else connect_timeout,
         }) catch |e| {
             f.last_error = e;
             return switch (e) {
@@ -62,6 +108,7 @@ pub const HttpFetcher = struct {
                 else => error.FetchFailed,
             };
         };
+        if (one_thread) winding.writer.flush() catch return error.FetchFailed;
         f.last_status = sink.status;
         switch (sink.status) {
             200 => {},

@@ -16,6 +16,48 @@ const base_init = "/bin/zinit.base";
 const wait_file = "etc/zpkg/confirm-within";
 const default_wait = 600;
 
+/// Where the kernel finds this program.
+const own_path = "/bin/zinit";
+
+/// The entry point. Zigix starts the first process without the arguments and the auxiliary vector
+/// that std's `_start` relies on: x86_64 gives an argc of 0 and no AT_PHDR, aarch64 a stack pointer
+/// at the very end of the stack, with nothing written. `execve` gives all of it, so a bare start
+/// executes this program once more.
+export fn zpkg_init_start() callconv(.naked) noreturn {
+    switch (builtin.cpu.arch) {
+        .x86_64 => asm volatile (
+            \\ testq $0xfff, %%rsp
+            \\ jz 1f
+            \\ cmpq $1, (%%rsp)
+            \\ jne 1f
+            \\ jmp _start
+            \\1:
+            \\ andq $-16, %%rsp
+            \\ call zpkg_init_again
+        ),
+        .aarch64 => asm volatile (
+            \\ mov x9, sp
+            \\ tst x9, #0xfff
+            \\ b.eq 1f
+            \\ ldr x9, [sp]
+            \\ cmp x9, #1
+            \\ b.ne 1f
+            \\ b _start
+            \\1:
+            \\ bl zpkg_init_again
+        ),
+        else => @compileError("no entry point for this architecture"),
+    }
+}
+
+/// Runs before thread-local storage exists: system calls only.
+export fn zpkg_init_again() callconv(.c) noreturn {
+    @setRuntimeSafety(false);
+    exec(own_path);
+    exec(base_init);
+    while (true) _ = linux.pause();
+}
+
 fn say(comptime fmt: []const u8, args: anytype) void {
     std.debug.print("[zpkg] " ++ fmt ++ "\n", args);
 }

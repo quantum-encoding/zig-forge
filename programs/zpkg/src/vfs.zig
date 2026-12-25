@@ -5,7 +5,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-pub const Error = error{ FileNotFound, PathAlreadyExists, NotDir, IsDir, DirNotEmpty, NoSpaceLeft, IoFailed, OutOfMemory };
+pub const Error = error{ FileNotFound, PathAlreadyExists, NotDir, IsDir, DirNotEmpty, NoSpaceLeft, ReadOnly, IoFailed, OutOfMemory };
 
 pub const Handle = u64;
 pub const Kind = enum { file, dir, link, other };

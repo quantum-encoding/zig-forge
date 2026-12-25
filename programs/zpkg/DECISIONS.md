@@ -141,10 +141,21 @@ A generation holding a different `system` package is not switched to; it is *tri
    that restarts the machine if nobody confirms in time.
 4. `zpkg confirm`, run once the system is up, makes the target the known-good generation.
 
+On Zigix `zpkg` runs on one thread: the kernel ends a thread that std.Io interrupts, and the others then
+wait for ever (ledger B2054ACD). Without a second thread there is no timer to cancel a request, so a
+process timer ends `zpkg` when nothing has arrived for 60 seconds. That is safe at any point, being no
+worse than a power cut. `zpkg-init` has an entry point of its own, because the kernel gives its first
+process neither arguments nor an auxiliary vector (AD8F02FA): it executes itself once, and gets both.
+
 The loader and `zpkg-init` are outside generations: replacing them is not covered, and a fault in
 them is not recovered from. They are kept small for that reason. The kernel is read from the root
 filesystem because Zigix cannot write the EFI partition; the one there remains the last resort when
 the state is unreadable.
+
+A trial needs a loader that reads the state, and the client knows of one only once it has: the loader notes
+the generation it starts. On Zigix a `system` package is therefore refused until the machine has restarted
+once after `zpkg init`; otherwise a first bad kernel would have no way back. Elsewhere, where no loader takes
+part, `system` packages are like others.
 
 While an update is unconfirmed, install, remove and upgrade are refused; `rollback` drops it.
 

@@ -52,6 +52,7 @@ pub const OsFs = struct {
             error.IsDir => error.IsDir,
             error.DirNotEmpty => error.DirNotEmpty,
             error.NoSpaceLeft, error.DiskQuota => error.NoSpaceLeft,
+            error.ReadOnlyFileSystem => error.ReadOnly,
             error.OutOfMemory => error.OutOfMemory,
             else => error.IoFailed,
         };

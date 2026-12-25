@@ -28,7 +28,9 @@ pub fn build(b: *std.Build) void {
     if (target.result.os.tag == .linux) {
         const m = b.createModule(.{ .root_source_file = b.path("src/init.zig"), .target = target, .optimize = optimize });
         m.addImport("zpkg", core);
-        const install = b.addInstallArtifact(b.addExecutable(.{ .name = "zpkg-init", .root_module = m, .use_llvm = true, .use_lld = true }), .{});
+        const exe = b.addExecutable(.{ .name = "zpkg-init", .root_module = m, .use_llvm = true, .use_lld = true });
+        exe.entry = .{ .symbol_name = "zpkg_init_start" };
+        const install = b.addInstallArtifact(exe, .{});
         b.step("zpkg-init", "Build zpkg-init").dependOn(&install.step);
         b.getInstallStep().dependOn(&install.step);
     }
@@ -56,7 +58,7 @@ pub fn build(b: *std.Build) void {
     const fuzz = b.createModule(.{ .root_source_file = b.path("src/fuzz.zig"), .target = target, .optimize = Optimize.ReleaseSafe });
     fuzz.addAnonymousImport("testdata", .{ .root_source_file = b.path("tests/data.zig") });
     const run_fuzz = b.addRunArtifact(b.addExecutable(.{ .name = "zpkg-fuzz", .root_module = fuzz, .use_llvm = true }));
-    run_fuzz.addPassthruArgs();
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run_fuzz.addPassthruArgs() else if (b.args) |a| run_fuzz.addArgs(a);
     b.step("fuzz", "Fuzz the parsers: -- SECONDS [SEED]").dependOn(&run_fuzz.step);
 
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {

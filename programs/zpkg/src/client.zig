@@ -39,6 +39,8 @@ pub const Error = package.Error || tuf.Error || tuf.FetchError || tuf.StoreError
     UpdatePending,
     NoUpdatePending,
     NotBootedYet,
+    /// The boot loader has not read the state yet, so a system update could not be tried first.
+    LoaderNotSeen,
     NoSuchGeneration,
     KernelPathTooLong,
 };
@@ -47,6 +49,8 @@ pub const Config = struct {
     /// "x86_64" or "aarch64".
     arch: []const u8,
     policy: tuf.Policy = .strict,
+    /// The boot loader here reads the state, so `system` packages are refused until it has.
+    has_loader: bool = false,
 };
 
 pub const Package = struct {
@@ -412,7 +416,9 @@ pub const Client = struct {
         const running: Database = if (s.booted == 0 or s.booted == old.number) old else c.runningDatabase(s) catch old;
         // Only a boot loader that reads the state writes `booted`. Without one there are no trials
         // and `system` packages are like others.
-        const restart = s.booted != 0 and !c.sameSystem(running, new);
+        const other_system = !c.sameSystem(running, new);
+        if (other_system and s.booted == 0 and c.config.has_loader) return error.LoaderNotSeen;
+        const restart = other_system and s.booted != 0;
         var kept: []const []const u8 = &.{};
         if (restart) {
             next.status = .trial;
@@ -550,6 +556,10 @@ pub const Client = struct {
             .installed = try c.installedCandidates(db),
             .upgrade = up,
         }, &c.report);
+
+        // `switchTo` would refuse it too, after the download.
+        if (s.booted == 0 and c.config.has_loader)
+            for (chosen) |pick| if (pick.id != null and pick.info.system) return error.LoaderNotSeen;
 
         const packages = try c.arena.alloc(Package, chosen.len);
         for (chosen, packages) |pick, *p| {
@@ -736,16 +746,22 @@ pub const Client = struct {
 
     /// At boot, and after a power cut: the link and the configuration of the generation that runs.
     pub fn activate(c: *Client) Error!state.Generation {
-        var s = try c.finishPlan(try c.loadState());
+        const s = try c.loadState();
         const g = s.live();
         _ = try c.loadDatabase(g);
-        if (s.config != g.number) {
-            try c.recordPlan(&s, try c.makePlan(s.config, g.number));
-            try c.saveState(s);
-            s = try c.finishPlan(s);
-        }
+        // Zigix mounts a damaged disk read-only. The programs are of use then too, and the state
+        // still says which configuration is due.
+        c.configure(s, g.number) catch |e| if (e != error.ReadOnly) return e;
         try c.link(g.number);
         return g;
+    }
+
+    fn configure(c: *Client, from: State, number: u64) Error!void {
+        var s = try c.finishPlan(from);
+        if (s.config == number) return;
+        try c.recordPlan(&s, try c.makePlan(s.config, number));
+        try c.saveState(s);
+        _ = try c.finishPlan(s);
     }
 
     /// The system that is running works: keep it.
