@@ -6,8 +6,8 @@ It is a library in two modules and a program, `zacme`. It is not an ACME server.
 
 Pure Zig: no C, no package dependencies. Cryptography is `std.crypto`'s and `../zig_tls`'s.
 
-It has been tested on Linux against Pebble, Let's Encrypt's test server, and **against no real
-authority yet**.
+It has been tested on Linux against Pebble, Let's Encrypt's test server, and once from macOS
+against Let's Encrypt itself, staging and production (see Evidence).
 
 ## zacme
 
@@ -103,5 +103,11 @@ failed. Among them: all three ways to answer, external account binding, renewal 
 suggestion and by age (a certificate that lives 62 seconds), refused names and failed
 challenges; and zerve renewing its own certificate about every three seconds for 25 seconds,
 while 77,438 requests on 8 lasting connections and 27,297 new connections all succeeded.
+
+On 25 Dec 2026 `zacme once --http`, on macOS arm64 behind a Cloudflare Tunnel, got one certificate
+for one name from Let's Encrypt's staging server and then one from its production server, each at the
+first attempt. OpenSSL 4.1.1 verified the production one against the roots of macOS,
+`security verify-cert` did so too, and a second run asked for nothing. Renewal, `--tls` and `--webroot` have not been
+tried against a real authority.
 
 `tools/mutate.py` breaks one rule at a time: [MUTATIONS.md](MUTATIONS.md).
