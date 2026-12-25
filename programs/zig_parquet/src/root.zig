@@ -27,6 +27,7 @@ test {
     _ = @import("hybrid.zig");
     _ = @import("encode.zig");
     _ = @import("compress.zig");
+    _ = @import("IpcWriter.zig");
     _ = @import("delta.zig");
     _ = @import("alp.zig");
     _ = @import("flat.zig");

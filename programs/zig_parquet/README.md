@@ -123,8 +123,9 @@ whether one is good, and the writer asks it.
   and replacements, buffers compressed with LZ4 or Zstandard, both orders of bytes, and
   metadata of versions 4 and 5, also as before Arrow 0.15.
 
-Not supported in reading: Brotli, LZO, encryption, and columns in other files. Each is an error of its own,
-or `UnsupportedCodec`. So are tensors of Arrow. Size and geospatial statistics are in `file.meta`, and nothing uses them.
+Not supported in reading: Brotli, LZO, encryption, and columns in other files. Each is an
+error of its own, or `UnsupportedCodec`. So are tensors of Arrow. Size and geospatial statistics
+are in `file.meta`, and nothing uses them.
 
 ## What it writes
 
@@ -135,13 +136,12 @@ or `UnsupportedCodec`. So are tensors of Arrow. Size and geospatial statistics a
 - Compression: Zstandard (default), Snappy, gzip and LZ4_RAW.
 - Statistics, page indexes, checksums, and Bloom filters by choice. Strings above 64 bytes are
   cut off in bounds. Files say how many NaN there are.
-
 - Arrow IPC: the same as it reads, little endian, metadata version 5, and dictionaries before
   the batch that needs them.
 
-Not supported in writing: tensors, encryption, sorting columns, size and geospatial statistics, and the
-IEEE 754 order of columns. That the levels of columns in the same group of the schema agree is
-the caller's part.
+Not supported in writing: tensors, encryption, sorting columns, size and geospatial statistics,
+and the IEEE 754 order of columns. That the levels of columns in the same group of the schema
+agree is the caller's part.
 
 What DuckDB 2.0.1 makes of the files: `=` finds nothing in FLOAT16 columns and decimals of more
 than 38 digits that have a Bloom filter, because it looks for FLOAT and DOUBLE there; for FLOAT16
@@ -188,7 +188,7 @@ there.
 zparquet schema FILE                     the columns, their types and levels
 zparquet meta FILE                       the footer: row groups and column chunks
 zparquet pages FILE                      the page index: rows, bounds and nulls of each page
-zparquet cat [-s N] [-n N] [-c A,B.C] FILE
+zparquet cat [-s N] [-n N] [-c A,B.C] [--row-max N] FILE
                                          rows, one JSON object per line
 zparquet check FILE                      decode everything, report the first error
 zparquet rewrite [OPTIONS] FILE NEW      the same rows in a new file; --help has the options
@@ -217,8 +217,42 @@ statistics, page indexes and Bloom filters, is compared with the values.
   above are left out.
 - `tools/compare_arrow.py` compares the rows of Arrow files with the JSON that arrow-testing has
   for them and with pyarrow; `tools/rewritten_arrow.py` lets pyarrow compare files written here
-  with the originals.
+  with the originals. On 25 December 2026, of 182 integration files 348 comparisons agreed and
+  none did not; 16 could not be made, for pyarrow 27.0.0 has no Python values for intervals of
+  months and does not survive some unions. Of 260 files written anew in four ways, those that
+  both sides read, 640 files, were equal.
 - `zig build fuzz` builds the fuzzer, which damages files and reads them between guard pages.
   What can still be read is written, and read again.
 - `tools/mutate.py` breaks the code in one place at a time: see MUTATIONS.md.
-- `zig build bench` builds the measuring of speed.
+- `zig build bench` builds the measuring of speed: see below.
+
+The tests passed on x86_64 Linux with Zig 0.17.0 (the forge's) and 0.16.0. Built for macOS, all
+but the check of the tool passed on macOS 27.3.1 on Apple silicon. For RISC-V, and without an
+operating system, the library has only been compiled.
+
+## Speed
+
+Reading whole files, one thread, 4 million values in each (a million rows of five columns in the
+mixed ones), the best of five rounds. Measured on 25 December 2026 on a Google Cloud
+c4d-standard-8 (AMD EPYC 9B45, Debian 12) with `zig build bench -Doptimize=ReleaseFast
+-Dcpu=x86_64_v3` and `taskset -c 2 python tools/speed.py BENCH DIR`. A second run was within 5%.
+
+| File | MB | zig_parquet | pyarrow 27.0.0 | DuckDB 2.0.1 |
+|---|---|---|---|---|
+| int64 plain | 32.0 | 2.1 ms | 2.5 ms | 8.1 ms |
+| int64 dictionary | 5.1 | 4.2 ms | 4.4 ms | 8.7 ms |
+| int64 dictionary, 10% null | 5.2 | 13.4 ms | 14.8 ms | 18.0 ms |
+| int64 delta | 3.6 | 5.7 ms | 4.5 ms | 7.7 ms |
+| double split | 32.0 | 6.2 ms | 4.2 ms | 11.3 ms |
+| strings dictionary | 5.1 | 4.4 ms | 37.4 ms | 8.5 ms |
+| strings plain | 46.3 | 6.8 ms | 34.2 ms | 18.2 ms |
+| lists of int32 | 5.5 | 7.2 ms | 11.4 ms | 16.3 ms |
+| mixed, snappy | 14.1 | 13.6 ms | 33.5 ms | 18.0 ms |
+| mixed, zstd | 8.2 | 24.5 ms | 29.9 ms | 24.6 ms |
+| mixed, gzip | 9.2 | 103.8 ms | 45.6 ms | 43.6 ms |
+| mixed, lz4 | 14.1 | 13.5 ms | 26.4 ms | 20.4 ms |
+
+It is faster than both with strings, lists, Snappy and LZ4, and slower with gzip, where it takes
+2.3 times as long, and than pyarrow with DELTA_BINARY_PACKED and BYTE_STREAM_SPLIT. The three do
+not do the same: pyarrow builds arrays of whole columns, zig_parquet gives batches that are gone
+with the next one, and DuckDB adds the values up. Writing and Arrow IPC were not measured.

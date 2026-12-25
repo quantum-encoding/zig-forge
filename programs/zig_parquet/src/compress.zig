@@ -269,6 +269,13 @@ test "distances and lengths where the formats have their limits" {
         // One of them alone gives a match with the next: the first four bytes are not looked up.
         for ([_]usize{ 1, 1 + distance }) |at| @memcpy(plain[at..][0..8], "abcdefgh");
         try roundTrip(&c, kind, plain[0 .. distance + 30], &out);
+        if (kind == .snappy) {
+            // 72 bytes: a copy of 64, and one of 8, which is a length for the short kind.
+            const long = plain[0 .. distance + 73];
+            @memset(long[distance + 30 ..], 0);
+            try roundTrip(&c, kind, long, &out);
+            try roundTrip(&c, kind, plain[0 .. distance + 30], &out);
+        }
         // The second time they are a match, if it is not too far.
         const found = std.mem.count(u8, out.items, "abcdefgh") == 1;
         if (distance < 65535) try std.testing.expect(found);

@@ -358,3 +358,23 @@ fn writeType(b: *flat.Builder, from: usize, t: *const arrow.Type) Error!void {
         for (all, 0..) |id, i| std.mem.writeInt(i32, b.out.items[v + 4 * i ..][0..4], id, .little);
     }
 }
+
+test "a schema with a body" {
+    const ipc = @import("ipc.zig");
+    const gpa = std.testing.allocator;
+    for ([_]u64{ 0, 8 }) |body| {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        var b: flat.Builder = try .init(arena.allocator());
+        try writeSchema(&b, try header(&b, 1, body), &.{ .fields = &.{} });
+        var head: [8]u8 = @splat(0xff);
+        std.mem.writeInt(u32, head[4..], @intCast(b.out.items.len), .little);
+        const all = try std.mem.concat(arena.allocator(), u8, &.{ &head, b.out.items, &zeros });
+        var in: std.Io.Reader = .fixed(all);
+        const got = ipc.Stream.init(gpa, &in, .{});
+        if (body == 0) {
+            var s = try got;
+            s.deinit();
+        } else try std.testing.expectError(error.InvalidMetadata, got);
+    }
+}

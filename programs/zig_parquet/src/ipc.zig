@@ -483,3 +483,136 @@ pub const File = struct {
         return .{ m, try f.get(arena, b.offset + b.metadata, @intCast(m.body)) };
     }
 };
+
+test "batches with parts that no column has, or compressed in another way" {
+    const gpa = std.testing.allocator;
+    var shared: Shared = .init(gpa, .{});
+    defer shared.deinit();
+    const Case = struct { nodes: usize = 0, buffers: usize = 0, method: ?i8 = null, codec: i8 = 0, want: ?Error = null };
+    for ([_]Case{
+        .{},
+        .{ .method = 0 },
+        .{ .nodes = 1, .want = error.InvalidArray },
+        .{ .buffers = 1, .want = error.InvalidArray },
+        .{ .method = 1, .want = error.UnsupportedCodec },
+        .{ .method = 0, .codec = 2, .want = error.UnsupportedCodec },
+    }) |x| {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        var b: flat.Builder = try .init(arena.allocator());
+        const t = try b.table(4, .{ .none, .ref, .ref, if (x.method == null) .none else .ref });
+        try b.refer(0, t.at);
+        _ = try b.vector(t.fields[1], x.nodes, 16, 8);
+        _ = try b.vector(t.fields[2], x.buffers, 16, 8);
+        if (x.method) |m| try b.refer(t.fields[3], (try b.table(2, .{ .{ .i8 = x.codec }, .{ .i8 = m } })).at);
+        const root: flat.Table = try .root(b.out.items);
+        var d: Decoder = .{ .s = &shared, .arena = arena.allocator(), .body = "", .old = false, .room = 0 };
+        const got = d.batch(&root, &.{}, false);
+        if (x.want) |e| try std.testing.expectError(e, got) else try std.testing.expectEqual(0, (try got).columns.len);
+    }
+}
+
+test "nodes and counts of views that do not fit" {
+    const gpa = std.testing.allocator;
+    var shared: Shared = .init(gpa, .{});
+    defer shared.deinit();
+    const nothing: Field = .{ .type = .null };
+    const view: Field = .{ .type = .utf8_view };
+    const either: Field = .{ .type = .{ .@"union" = .{ .dense = false, .ids = &.{0} } }, .children = &.{nothing} };
+    const Case = struct { field: *const Field, nodes: []const [2]i64, buffers: usize = 0, views: ?[]const i64 = null, old: bool = false, len: i64 = 0, want: ?Error = null };
+    const empty: Field = .{ .type = .@"struct" };
+    for ([_]Case{
+        .{ .field = &nothing, .nodes = &.{.{ 0, 0 }} },
+        .{ .field = &nothing, .nodes = &.{.{ 0, 1 }}, .want = error.InvalidArray },
+        .{ .field = &nothing, .nodes = &.{.{ 0, -1 }}, .want = error.InvalidArray },
+        .{ .field = &nothing, .nodes = &.{.{ -1, 0 }}, .want = error.InvalidArray },
+        .{ .field = &nothing, .nodes = &.{}, .want = error.InvalidArray },
+        .{ .field = &view, .nodes = &.{.{ 0, 0 }}, .buffers = 4, .views = &.{2} },
+        .{ .field = &view, .nodes = &.{.{ 0, 0 }}, .buffers = 2, .views = &.{0} },
+        .{ .field = &view, .nodes = &.{.{ 0, 0 }}, .buffers = 2, .want = error.InvalidArray },
+        .{ .field = &view, .nodes = &.{.{ 0, 0 }}, .buffers = 2, .views = &.{}, .want = error.InvalidArray },
+        .{ .field = &view, .nodes = &.{.{ 0, 0 }}, .buffers = 4, .views = &.{3}, .want = error.InvalidArray },
+        .{ .field = &view, .nodes = &.{.{ 0, 0 }}, .buffers = 4, .views = &.{-1}, .want = error.InvalidArray },
+        .{ .field = &empty, .nodes = &.{.{ 1, 0 }}, .buffers = 1, .len = 1 },
+        .{ .field = &empty, .nodes = &.{.{ 1, 1 }}, .buffers = 1, .len = 1, .want = error.InvalidArray },
+        .{ .field = &either, .nodes = &.{ .{ 0, 0 }, .{ 0, 0 } }, .buffers = 1 },
+        .{ .field = &either, .nodes = &.{ .{ 0, 0 }, .{ 0, 0 } }, .buffers = 2, .old = true },
+        .{ .field = &either, .nodes = &.{ .{ 0, 0 }, .{ 0, 0 } }, .buffers = 1, .old = true, .want = error.InvalidArray },
+    }) |x| {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        var b: flat.Builder = try .init(arena.allocator());
+        const t = try b.table(5, .{ .{ .i64 = x.len }, .ref, .ref, .none, if (x.views == null) .none else .ref });
+        try b.refer(0, t.at);
+        const nodes = try b.vector(t.fields[1], x.nodes.len, 16, 8);
+        for (x.nodes, 0..) |n, i| for (n, 0..) |v, k| std.mem.writeInt(i64, b.out.items[nodes + 16 * i + 8 * k ..][0..8], v, .little);
+        // Their places and lengths are zero.
+        _ = try b.vector(t.fields[2], x.buffers, 16, 8);
+        if (x.views) |all| {
+            const at = try b.vector(t.fields[4], all.len, 8, 8);
+            for (all, 0..) |v, i| std.mem.writeInt(i64, b.out.items[at + 8 * i ..][0..8], v, .little);
+        }
+        const root: flat.Table = try .root(b.out.items);
+        var d: Decoder = .{ .s = &shared, .arena = arena.allocator(), .body = "", .old = x.old, .room = 0 };
+        const got = d.batch(&root, x.field[0..1], false);
+        if (x.want) |e| try std.testing.expectError(e, got) else _ = try got;
+    }
+    // A union of version 4 that is null itself.
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var b: flat.Builder = try .init(arena.allocator());
+    const t = try b.table(3, .{ .{ .i64 = 1 }, .ref, .ref });
+    try b.refer(0, t.at);
+    const nodes = try b.vector(t.fields[1], 2, 16, 8);
+    for ([_]i64{ 1, 1, 1, 1 }, 0..) |v, i| std.mem.writeInt(i64, b.out.items[nodes + 8 * i ..][0..8], v, .little);
+    const buffers = try b.vector(t.fields[2], 2, 16, 8);
+    // The type id.
+    std.mem.writeInt(i64, b.out.items[buffers + 24 ..][0..8], 1, .little);
+    const root: flat.Table = try .root(b.out.items);
+    var d: Decoder = .{ .s = &shared, .arena = arena.allocator(), .body = "\x00", .old = true, .room = 0 };
+    try std.testing.expectError(error.UnsupportedVersion, d.batch(&root, (&either)[0..1], false));
+}
+
+test "buffers of a body" {
+    const gpa = std.testing.allocator;
+    var shared: Shared = .init(gpa, .{});
+    defer shared.deinit();
+    const big = "\x00\x00\x00\x20\x00\x00\x00\x00";
+    const Case = struct { body: []const u8, from: i64 = 0, len: ?i64 = null, codec: @FieldType(Decoder, "codec") = .none, endian: std.builtin.Endian = .little, room: usize = 1 << 30, want: Error![]const u8 };
+    for ([_]Case{
+        .{ .body = "abcd", .want = "abcd" },
+        .{ .body = "abcd", .from = 4, .len = 0, .want = "" },
+        .{ .body = "abcd", .from = 5, .len = 0, .want = error.InvalidArray },
+        .{ .body = "abcd", .from = 1, .len = 4, .want = error.InvalidArray },
+        .{ .body = "abcd", .from = -1, .len = 1, .want = error.InvalidArray },
+        .{ .body = "abcd", .len = -1, .want = error.InvalidArray },
+        .{ .body = "abcdefgh", .endian = .big, .want = "dcbahgfe" },
+        .{ .body = "abcdefgh", .endian = .big, .room = 7, .want = error.TooLarge },
+        .{ .body = "", .codec = .zstd, .want = "" },
+        .{ .body = "\xff\xff\xff\xff\xff\xff\xff\xffabcd", .codec = .zstd, .want = "abcd" },
+        .{ .body = "\xff\xff\xff\xff\xff\xff\xff", .codec = .zstd, .want = error.InvalidCompressedData },
+        .{ .body = "\xfe\xff\xff\xff\xff\xff\xff\xff", .codec = .zstd, .want = error.InvalidCompressedData },
+        // Half a gigabyte from nothing is refused before there is memory for it.
+        .{ .body = big ++ "abcd", .codec = .zstd, .want = error.InvalidCompressedData },
+        .{ .body = big ++ "abcd", .codec = .lz4, .want = error.InvalidCompressedData },
+        .{ .body = big ++ "abcd", .codec = .lz4, .room = 1 << 28, .want = error.TooLarge },
+    }) |x| {
+        shared.endian = x.endian;
+        var memory: [4096]u8 = undefined;
+        var fixed: std.heap.FixedBufferAllocator = .init(&memory);
+        var place: [16]u8 = undefined;
+        std.mem.writeInt(i64, place[0..8], x.from, .little);
+        std.mem.writeInt(i64, place[8..], x.len orelse @intCast(x.body.len), .little);
+        var d: Decoder = .{ .s = &shared, .arena = fixed.allocator(), .body = x.body, .old = false, .room = x.room, .codec = x.codec };
+        d.buffers = .{ .b = &place, .at = 0, .len = 1, .size = 16 };
+        const got = d.buffer(&.{4});
+        if (x.want) |b| try std.testing.expectEqualStrings(b, try got) else |e| try std.testing.expectError(e, got);
+    }
+}
+
+test "views of the other order of bytes" {
+    // Up to 12 bytes are in the view, and more are elsewhere: length, prefix, buffer, place.
+    var b = "\x00\x00\x00\x0cabcdefghijkl\x00\x00\x00\x0dabcd\x00\x00\x00\x01\x00\x00\x02\x03".*;
+    Decoder.turn(&b, &.{0});
+    try std.testing.expectEqualStrings("\x0c\x00\x00\x00abcdefghijkl\x0d\x00\x00\x00abcd\x01\x00\x00\x00\x03\x02\x00\x00", &b);
+}

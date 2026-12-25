@@ -26,13 +26,14 @@ pub const Codec = struct {
     }
 
     /// Whether `in` bytes can become `out` at all: to be asked before memory is taken.
-    /// Zstandard has no such limit.
     pub fn plausible(kind: format.Codec, in: usize, out: usize) bool {
         return out <= switch (kind) {
             .snappy => snappy.most(in),
             .lz4, .lz4_raw => lz4.most(in),
             // A match of 258 bytes takes two bits.
             .gzip => in *| 1032 +| 1032,
+            // A block is 128 KiB at most, and takes three bytes and one that is repeated.
+            .zstd => in / 4 *| (128 << 10),
             else => std.math.maxInt(usize),
         };
     }
@@ -93,4 +94,18 @@ test "data that is shorter or longer than its page" {
         } else try std.testing.expectError(error.InvalidCompressedData, got);
     };
     try std.testing.expectError(error.UnsupportedCodec, c.decode(.brotli, "", &.{}));
+}
+
+test "the most that Zstandard can make of a few bytes" {
+    // One block of 128 KiB of the same byte, by RFC 8878: no checksum, a window of 128 KiB.
+    const frame = "\x28\xb5\x2f\xfd\x00\x38" ++ "\x03\x00\x10" ++ "a";
+    const gpa = std.testing.allocator;
+    var c: Codec = .{ .gpa = gpa };
+    defer c.deinit();
+    const out = try gpa.alloc(u8, 128 << 10);
+    defer gpa.free(out);
+    try c.decode(.zstd, frame, out);
+    try std.testing.expect(std.mem.allEqual(u8, out, 'a'));
+    try std.testing.expect(Codec.plausible(.zstd, 4, out.len));
+    try std.testing.expect(!Codec.plausible(.zstd, 4, out.len + 1));
 }

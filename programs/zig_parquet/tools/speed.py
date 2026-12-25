@@ -71,6 +71,6 @@ for name, path in names.items():
     ours = float(re.match(r"([\d.]+) s", subprocess.run([bench, path, str(rounds)], capture_output=True, text=True, check=True).stderr)[1])
     arrow = best(lambda: pq.ParquetFile(io.BytesIO(data)).read(use_threads=False))
     schema = pq.read_schema(path)
-    each = ", ".join({"string": "sum(strlen(%s))", "bool": "count_if(%s)", "timestamp[us]": "max(%s)"}.get(str(f.type), "sum(len(%s))" if "list" in str(f.type) else "sum(%s)") % f.name for f in schema)
+    each = ", ".join({"string": "sum(strlen(%s))", "bool": "count_if(%s)", "timestamp[us]": "max(%s)"}.get(str(f.type), "sum(len(%s))" if "list" in str(f.type) else "sum(%s)") % ('"%s"' % f.name) for f in schema)
     duck = best(lambda: db.execute("select %s from '%s'" % (each, path)).fetchall())
     print("| %s | %.1f | %.1f ms | %.1f ms | %.1f ms |" % (name, len(data) / 1e6, ours * 1e3, arrow * 1e3, duck * 1e3), flush=True)

@@ -250,3 +250,15 @@ fn everything(b: []const u8) !void {
         if (r.table(@intCast(id)) catch null) |t| _ = t.get(i64, 0, 0) catch {};
     }
 }
+
+test "elements lie where their size wants it" {
+    const gpa = std.testing.allocator;
+    var b: Builder = try .init(gpa);
+    defer b.out.deinit(gpa);
+    const t = try b.table(3, .{ .ref, .ref, .ref });
+    try b.refer(0, t.at);
+    for (t.fields[1..], [_]usize{ 4, 8 }) |from, alignment| for (0..9) |n| {
+        try b.string(t.fields[0], "abcdefgh"[0..n]);
+        try std.testing.expectEqual(0, try b.vector(from, 1, alignment, alignment) % alignment);
+    };
+}

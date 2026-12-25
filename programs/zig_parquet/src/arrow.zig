@@ -392,7 +392,6 @@ pub const Array = struct {
                 if (a.isNull(i)) continue;
                 const v = a.data[i * 16 ..][0..16];
                 const n = std.mem.readInt(u32, v[0..4], .little);
-                if (n > std.math.maxInt(i32)) return error.InvalidArray;
                 if (n <= 12) continue;
                 const which = std.mem.readInt(u32, v[8..12], .little);
                 const from = std.mem.readInt(u32, v[12..16], .little);
@@ -805,5 +804,32 @@ test "fields that share their bytes, and a dictionary of an unknown kind" {
         if (n == 1) try b.refer(f.fields[4], (try b.table(4, .{ .none, .none, .none, .{ .i16 = 1 } })).at);
         const t: flat.Table = try .root(b.out.items);
         try std.testing.expectError(want.?, readSchema(arena.allocator(), &t));
+    }
+}
+
+test "a union that does not say what stands for its members" {
+    const gpa = std.testing.allocator;
+    for ([_]usize{ 128, 129 }) |n| {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        var b: flat.Builder = try .init(arena.allocator());
+        const s = try b.table(2, .{ .none, .ref });
+        try b.refer(0, s.at);
+        const v = try b.vector(s.fields[1], 1, 4, 4);
+        const u = try b.table(6, .{ .none, .none, .{ .i8 = @as(i8, @intFromEnum(Type.@"union")) + 1 }, .ref, .none, .ref });
+        try b.refer(v, u.at);
+        try b.refer(u.fields[3], (try b.table(1, .{.{ .i16 = 1 }})).at);
+        const members = try b.vector(u.fields[5], n, 4, 4);
+        for (0..n) |i| {
+            const f = try b.table(4, .{ .none, .none, .{ .i8 = @as(i8, @intFromEnum(Type.bool)) + 1 }, .ref });
+            try b.refer(members + 4 * i, f.at);
+            try b.refer(f.fields[3], (try b.table(1, .{.none})).at);
+        }
+        const t: flat.Table = try .root(b.out.items);
+        const got = readSchema(arena.allocator(), &t);
+        if (n == 128) {
+            const schema, _ = try got;
+            try std.testing.expectEqual(127, schema.fields[0].type.@"union".ids[127]);
+        } else try std.testing.expectError(error.InvalidSchema, got);
     }
 }

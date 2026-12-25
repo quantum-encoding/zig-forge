@@ -63,7 +63,7 @@ thrift ==> if (id > last and id - last < 16) ==> if (id > last and id - last < 1
 thrift ==> if (v.len < 15) try ==> if (v.len < 16) try
 thrift ==> bool => try out.append(gpa, if (v) 1 else 2), ==> bool => try out.append(gpa, if (v) 1 else 1),
 Writer ==> if (!b.known or o.compare(low, b.low.items) == .lt) ==> if (!b.known or o.compare(low, b.low.items) == .gt)
-Writer ==> if (c.bloom.len > 0 and i == before) c.mark(raw); ==> 
+Writer ==> if (c.bloom.len > 0 and i == before) c.mark(raw); ==> if (c.bloom.len > 1 << 40 and i == before) c.mark(raw);
 Writer ==> other[v.len - 1] ^= 0x80; ==> 
 Writer ==> if (done < values.len) try c.spell(gpa); ==> if (done < values.len) c.dictionary = null;
 Writer ==> if (float) c.nans += @intFromBool(std.math.isNan(v)); ==> 
@@ -77,7 +77,6 @@ Writer ==> if (n < v.len) { ==> if (false) {
 Writer ==> if (v[n] == 0xff) continue; ==> 
 Writer ==> const next: u21 = if (point == 0xd7ff) 0xe000 else point + 1; ==> const next: u21 = point + 1;
 Writer ==> for (locations) |*l| l.offset += @intCast(first); ==> 
-Writer ==> low[i] = if (x.empty) "" else x.low orelse return null; ==> low[i] = x.low orelse "";
 Writer ==> up = up and l != .gt and h != .gt; ==> up = up and l != .gt;
 Writer ==> down = down and l != .lt and h != .lt; ==> down = down and h != .lt;
 Writer ==> .nan_counts = if (o.isFloat()) nans else null, ==> .nan_counts = null,
@@ -85,12 +84,12 @@ Writer ==> x.meta_data.?.bloom_filter_length = @intCast(w.header.items.len + c.b
 Writer ==> while (n > 0 and v[n] & 0xc0 == 0x80) { ==> while (false) {
 lz4 ==> } else at = try after(block, room, at); ==> } else at += try decode(block, room[at..]);
 flat ==> len = std.mem.alignForward(usize, len, size); ==> 
-flat ==> try b.pad(@max(4, alignment), 4); ==> try b.pad(4, 4);
+flat ==> try b.pad(@max(4, alignment), 4); ==> try b.pad(@min(4, alignment), 4);
 arrow ==> if (n <= 12) return v[4..][0..n]; ==> if (n < 12) return v[4..][0..n];
 ipc ==> const own = try a.dupe(u8, body); ==> const own = body;
 IpcWriter ==> const smaller = small.items.len < plain.len; ==> const smaller = true;
 IpcWriter ==> from = old.parts; ==> from = 0;
-IpcWriter ==> .delta = i > 0 ==> .delta = false
+IpcWriter ==> .delta = i > 0 ==> .delta = i > 1
 IpcWriter ==> sum += @popCount(b[n / 8] & (@as(u8, 1) << @intCast(n % 8)) - 1); ==> sum += @popCount(b[n / 8]);
 IpcWriter ==> .{ .i32 = @as(i32, x.bytes) * 8 } ==> .none
 ipc ==> .version = e.dictionary.version +% 1 ==> .version = e.dictionary.version
@@ -106,4 +105,5 @@ arrow ==> if (d.ends.items[mid] > i) high = mid ==> if (d.ends.items[mid] >= i) 
 arrow ==> if (k.version != d.version) { ==> if (false) {
 value ==> const n = 1 + bytes / 64; ==> const n = bytes / 64;
 value ==> e.left -= n; ==> 
-value ==> const n = 1 + bytes / 64; ==> const n = 1;
+value ==> const n = 1 + bytes / 64; ==> const n = 1 + bytes / 65536;
+codec ==> .zstd => in / 4 *| (128 << 10), ==> .zstd => in / 4 *| (127 << 10),

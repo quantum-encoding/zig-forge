@@ -223,9 +223,7 @@ test "sizes that compressed data cannot have take no memory" {
     var memory: [4096]u8 = undefined;
     for ([_]format.Codec{ .snappy, .gzip, .lz4, .lz4_raw, .zstd }) |codec| {
         var fixed: std.heap.FixedBufferAllocator = .init(&memory);
-        // Only Zstandard can make so much of three bytes.
-        const e = if (codec == .zstd) error.OutOfMemory else error.InvalidCompressedData;
-        try refuse(e, .{ .type = .int32, .values = 1, .codec = codec, .allocator = fixed.allocator() }, &.{.{ .n = 1, .plain = 100 << 20, .body = "abc" }});
+        try refuse(error.InvalidCompressedData, .{ .type = .int32, .values = 1, .codec = codec, .allocator = fixed.allocator() }, &.{.{ .n = 1, .plain = 100 << 20, .body = "abc" }});
     }
 }
 

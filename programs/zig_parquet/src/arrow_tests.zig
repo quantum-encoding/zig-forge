@@ -168,6 +168,11 @@ test "what the check of an array accepts can be written and read" {
 
 test "arrays that do not fit their fields" {
     const child: Field = .{ .type = .bool };
+    try (Array{ .field = &child, .len = 9, .validity = "\x00\x00", .data = "\x00\x00" }).check();
+    try std.testing.expectError(error.InvalidArray, (Array{ .field = &child, .len = 9, .validity = "\x00", .data = "\x00\x00" }).check());
+    const nothing: Field = .{ .type = .null };
+    try (Array{ .field = &nothing, .len = std.math.maxInt(usize) >> 8 }).check();
+    try std.testing.expectError(error.InvalidArray, (Array{ .field = &nothing, .len = std.math.maxInt(usize) }).check());
     const other: Field = .{ .type = .utf8 };
     const coded: Field = .{ .type = .bool, .dictionary = .{ .id = 1 } };
     const none: Array = .{ .field = &child, .len = 0 };
@@ -193,6 +198,10 @@ test "arrays that do not fit their fields" {
     const a = arena.allocator();
     try std.testing.expectError(error.InvalidBatch, stream(a, &.{.{ .field = &coded, .len = 0 }}));
     var d: parquet.arrow.Dictionary = .{};
+    // Indices of 32 bits.
+    try (Array{ .field = &coded, .len = 2, .data = &@as([8]u8, @splat(0)), .dictionary = &d }).check();
+    try std.testing.expectError(error.InvalidArray, (Array{ .field = &coded, .len = 2, .data = &@as([7]u8, @splat(0)), .dictionary = &d }).check());
+    try std.testing.expectError(error.InvalidArray, (Array{ .field = &child, .len = 0, .dictionary = &d }).check());
     try d.add(a, .{ .field = &other, .len = 0 });
     try std.testing.expectError(error.InvalidBatch, stream(a, &.{.{ .field = &coded, .len = 0, .dictionary = &d }}));
 }
@@ -392,4 +401,260 @@ test "row by row, Parquet and Arrow have the same limit" {
     // The name, the value and its bytes.
     try parquet.arrow.writeRow(&none.writer, &b, 0, .{ .row_max = 13 });
     try std.testing.expectError(error.RowTooLarge, parquet.arrow.writeRow(&none.writer, &b, 0, .{ .row_max = 12 }));
+}
+
+test "arrays with something wrong in one place" {
+    const e = error.InvalidArray;
+    const child: Field = .{ .type = .bool };
+    const one: Array = .{ .field = &child, .len = 1, .data = "\x01" };
+    const two: Array = .{ .field = &child, .len = 2, .data = "\x01" };
+
+    const pair: Field = .{ .type = .@"struct", .children = &.{ child, child } };
+    try (Array{ .field = &pair, .len = 1, .children = &.{ one, two } }).check();
+    try std.testing.expectError(e, (Array{ .field = &pair, .len = 1, .children = &.{one} }).check());
+    try std.testing.expectError(e, (Array{ .field = &pair, .len = 2, .children = &.{ one, two } }).check());
+
+    const view: Field = .{ .type = .binary_view };
+    const buffers: []const []const u8 = &.{"0123456789abcdefghij"};
+    // Length, the first four bytes, which buffer, and where.
+    const head = "\x0d\x00\x00\x00....";
+    try (Array{ .field = &view, .len = 1, .data = head ++ "\x00\x00\x00\x00\x07\x00\x00\x00", .buffers = buffers }).check();
+    try (Array{ .field = &view, .len = 1, .data = "\x0c\x00\x00\x00............" }).check();
+    for ([_]*const [8:0]u8{ "\x00\x00\x00\x00\x08\x00\x00\x00", "\x00\x00\x00\x00\x15\x00\x00\x00", "\x01\x00\x00\x00\x00\x00\x00\x00", "\x00\x00\x00\x00\xff\xff\xff\xff" }) |tail| {
+        const data = head.* ++ tail.*;
+        try std.testing.expectError(e, (Array{ .field = &view, .len = 1, .data = &data, .buffers = buffers }).check());
+        // Not looked at if it is null.
+        try (Array{ .field = &view, .len = 1, .data = &data, .buffers = buffers, .validity = "\x00" }).check();
+    }
+    try std.testing.expectError(e, (Array{ .field = &view, .len = 1, .data = "\xff\xff\xff\xff............", .buffers = buffers }).check());
+
+    const end: Field = .{ .type = .{ .int = .{ .bits = 16, .signed = true } } };
+    const runs: Field = .{ .type = .run_end_encoded, .children = &.{ end, child } };
+    const Case = struct { ends: []const u8, validity: []const u8 = "", values: Array = two, good: bool = false };
+    for ([_]Case{
+        .{ .ends = "\x01\x00\x03\x00", .good = true },
+        .{ .ends = "\x01\x00\x03\x00", .values = one },
+        .{ .ends = "\x01\x00\x03\x00", .validity = "\x03" },
+        .{ .ends = "\x03\x00\x03\x00" },
+        .{ .ends = "\x00\x00\x03\x00" },
+        .{ .ends = "\xff\xff\x03\x00" },
+        .{ .ends = "\x01\x00\x02\x00" },
+    }) |x| {
+        const a: Array = .{ .field = &runs, .len = 3, .children = &.{ .{ .field = &end, .len = 2, .data = x.ends, .validity = x.validity }, x.values } };
+        if (x.good) try a.check() else try std.testing.expectError(e, a.check());
+    }
+
+    // The largest index there is.
+    const coded: Field = .{ .type = .bool, .dictionary = .{ .id = 1, .index = .{ .bits = 64, .signed = false } } };
+    var d: parquet.arrow.Dictionary = .{};
+    defer d.deinit(gpa);
+    try d.add(gpa, two);
+    var c: parquet.arrow.Checker = .{ .gpa = gpa };
+    defer c.deinit();
+    try std.testing.expectError(error.InvalidIndex, c.check(&.{ .len = 1, .columns = &.{.{ .field = &coded, .len = 1, .data = &@as([8]u8, @splat(0xff)), .dictionary = &d }} }));
+}
+
+test "a dictionary with more bytes than its limit" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const f: Field = .{ .type = .{ .fixed_size_binary = 1 << 14 }, .dictionary = .{ .id = 1 } };
+    var d: parquet.arrow.Dictionary = .{};
+    const zeros: [1 << 14]u8 = @splat(0);
+    try d.add(arena.allocator(), .{ .field = &f, .len = 1, .data = &zeros });
+    const bytes = try stream(arena.allocator(), &.{.{ .field = &f, .len = 0, .dictionary = &d }});
+    for ([_]usize{ 100, 1 << 16 }) |max| {
+        var in: std.Io.Reader = .fixed(bytes);
+        var s: parquet.ipc.Stream = try .init(gpa, &in, .{ .dictionaries_max = max });
+        defer s.deinit();
+        if (max == 100) try std.testing.expectError(error.TooLarge, s.next()) else _ = (try s.next()).?;
+    }
+}
+
+test "what is no file, and limits of messages" {
+    const v = for (&vectors.files) |*v| {
+        if (v.failure == null and std.mem.startsWith(u8, v.bytes, "ARROW1")) break v;
+    } else unreachable;
+    for (0..18) |n| {
+        const source: parquet.Source = .memory(v.bytes[0..n]);
+        try std.testing.expectError(error.NotArrow, parquet.ipc.File.open(gpa, &source, .{}));
+    }
+    const all = try gpa.dupe(u8, v.bytes);
+    defer gpa.free(all);
+    const source: parquet.Source = .memory(all);
+    for ([_]usize{ 0, 5, all.len - 6, all.len - 1 }) |i| {
+        all[i] ^= 1;
+        defer all[i] ^= 1;
+        try std.testing.expectError(error.NotArrow, parquet.ipc.File.open(gpa, &source, .{}));
+    }
+    try std.testing.expectError(error.TooLarge, parquet.ipc.File.open(gpa, &source, .{ .metadata_max = 50 }));
+
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const f: Field = .{ .type = .bool };
+    const plain = try stream(arena.allocator(), &.{.{ .field = &f, .len = 8, .data = "\x01" }});
+    // A body of one buffer, filled up to 8 bytes.
+    for ([_]usize{ 7, 8 }) |max| {
+        var in: std.Io.Reader = .fixed(plain);
+        var s: parquet.ipc.Stream = try .init(gpa, &in, .{ .body_max = max });
+        defer s.deinit();
+        if (max == 7) try std.testing.expectError(error.TooLarge, s.next()) else _ = (try s.next()).?;
+    }
+    var in: std.Io.Reader = .fixed(plain);
+    try std.testing.expectError(error.TooLarge, parquet.ipc.Stream.init(gpa, &in, .{ .metadata_max = 50 }));
+}
+
+test "files whose index means other messages, and limits of their parts" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const f: Field = .{ .type = .bool, .dictionary = .{ .id = 1, .index = .{ .bits = 8, .signed = true } } };
+    var d: parquet.arrow.Dictionary = .{};
+    try d.add(a, .{ .field = &f, .len = 1, .data = "\x01" });
+    const schema: parquet.arrow.Schema = .{ .fields = &.{f} };
+    for (0..3) |wrong| {
+        var out: std.Io.Writer.Allocating = .init(a);
+        var w: parquet.ipc.Writer = try .init(gpa, &out.writer, &schema, .{ .format = .file });
+        defer w.deinit();
+        try w.batch(&.{ .len = 9, .columns = &.{.{ .field = &f, .len = 9, .data = &@as([9]u8, @splat(0)), .dictionary = &d }} });
+        const dictionary = w.dictionary_blocks.items[0];
+        if (wrong == 1) w.dictionary_blocks.items[0] = w.batch_blocks.items[0];
+        if (wrong == 2) w.batch_blocks.items[0] = dictionary;
+        try w.finish();
+        const source: parquet.Source = .memory(out.written());
+        if (wrong == 1) {
+            try std.testing.expectError(error.UnexpectedMessage, parquet.ipc.File.open(gpa, &source, .{}));
+            continue;
+        }
+        var file: parquet.ipc.File = try .open(gpa, &source, .{});
+        defer file.deinit();
+        if (wrong == 2) {
+            try std.testing.expectError(error.UnexpectedMessage, file.batch(a, 0));
+            continue;
+        }
+        _ = try file.batch(a, 0);
+        // The dictionary has 8 bytes, the batch 16.
+        var small: parquet.ipc.File = try .open(gpa, &source, .{ .body_max = 15 });
+        defer small.deinit();
+        try std.testing.expectError(error.TooLarge, small.batch(a, 0));
+    }
+    // The footer alone, for there is nothing else.
+    var out: std.Io.Writer.Allocating = .init(a);
+    var w: parquet.ipc.Writer = try .init(gpa, &out.writer, &schema, .{ .format = .file });
+    defer w.deinit();
+    try w.finish();
+    const source: parquet.Source = .memory(out.written());
+    try std.testing.expectError(error.TooLarge, parquet.ipc.File.open(gpa, &source, .{ .metadata_max = 50 }));
+}
+
+test "another dictionary, or none of the columns" {
+    const f: Field = .{ .type = .bool, .dictionary = .{ .id = 1, .index = .{ .bits = 8, .signed = true } } };
+    const schema: parquet.arrow.Schema = .{ .fields = &.{f} };
+    var d: [2]parquet.arrow.Dictionary = @splat(.{});
+    defer for (&d) |*x| x.deinit(gpa);
+    for (&d) |*x| try x.add(gpa, .{ .field = &f, .len = 1, .data = "\x01" });
+    for ([_]bool{ false, true }) |file| {
+        var none: std.Io.Writer.Discarding = .init(&.{});
+        var w: parquet.ipc.Writer = try .init(gpa, &none.writer, &schema, .{ .format = if (file) .file else .stream });
+        defer w.deinit();
+        try std.testing.expectError(error.InvalidBatch, w.batch(&.{ .len = 1, .columns = &.{} }));
+        const first: Array = .{ .field = &f, .len = 1, .data = "\x00", .dictionary = &d[0] };
+        try w.batch(&.{ .len = 1, .columns = &.{first} });
+        try w.batch(&.{ .len = 1, .columns = &.{first} });
+        // Written once.
+        if (file) try std.testing.expectEqual(1, w.dictionary_blocks.items.len);
+        var second = first;
+        second.dictionary = &d[1];
+        const got = w.batch(&.{ .len = 1, .columns = &.{second} });
+        if (file) try std.testing.expectError(error.DictionaryReplaced, got) else try got;
+    }
+}
+
+test "what does not get smaller is stored as it is" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const f: Field = .{ .type = .{ .fixed_size_binary = 1000 } };
+    const schema: parquet.arrow.Schema = .{ .fields = &.{f} };
+    var data: [1000]u8 = undefined;
+    var prng: std.Random.DefaultPrng = .init(3);
+    prng.random().bytes(&data);
+    for ([_]parquet.ipc.Writer.Codec{ .lz4, .zstd }) |codec| {
+        var out: std.Io.Writer.Allocating = .init(arena.allocator());
+        var w: parquet.ipc.Writer = try .init(gpa, &out.writer, &schema, .{ .codec = codec });
+        defer w.deinit();
+        try w.batch(&.{ .len = 1, .columns = &.{.{ .field = &f, .len = 1, .data = &data }} });
+        const at = std.mem.find(u8, out.written(), &data).?;
+        try std.testing.expectEqual(-1, std.mem.readInt(i64, out.written()[at - 8 ..][0..8], .little));
+    }
+}
+
+test "a dictionary that takes the place of another one is written again" {
+    const f: Field = .{ .type = .bool, .dictionary = .{ .id = 1, .index = .{ .bits = 8, .signed = true } } };
+    const schema: parquet.arrow.Schema = .{ .fields = &.{f} };
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    {
+        var w: parquet.ipc.Writer = try .init(gpa, &out.writer, &schema, .{});
+        defer w.deinit();
+        for ([_][]const u8{ "\x01", "\x00" }) |data| {
+            var d: parquet.arrow.Dictionary = .{ .version = data[0] };
+            defer d.deinit(gpa);
+            try d.add(gpa, .{ .field = &f, .len = 1, .data = data });
+            try w.batch(&.{ .len = 1, .columns = &.{.{ .field = &f, .len = 1, .data = "\x00", .dictionary = &d }} });
+        }
+        try w.finish();
+    }
+    const new = try exercise.arrowRewrite(gpa, out.written(), .{});
+    defer gpa.free(new);
+    var in: std.Io.Reader = .fixed(new);
+    var s: parquet.ipc.Stream = try .init(gpa, &in, .{});
+    defer s.deinit();
+    for ([_][]const u8{ "true", "false" }) |want| {
+        const b = (try s.next()).?;
+        var text: [8]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&text);
+        try parquet.arrow.writeValue(&w, &b.columns[0], 0, .{});
+        try std.testing.expectEqualStrings(want, w.buffered());
+    }
+    try std.testing.expectEqual(null, try s.next());
+    try std.testing.expectError(error.DictionaryReplaced, exercise.arrowRewrite(gpa, out.written(), .{ .format = .file }));
+}
+
+test "indices in dictionaries that were replaced" {
+    const inner: Field = .{ .type = .bool, .dictionary = .{ .id = 1, .index = .{ .bits = 8, .signed = true } } };
+    const outer: Field = .{ .type = .@"struct", .children = &.{inner}, .dictionary = .{ .id = 2, .index = .{ .bits = 8, .signed = true } } };
+    var d: [2]parquet.arrow.Dictionary = @splat(.{});
+    defer for (&d) |*x| x.deinit(gpa);
+    const Kind = enum { inner, outer };
+    const put = struct {
+        fn put(x: *parquet.arrow.Dictionary, field: *const Field, of: *const parquet.arrow.Dictionary, parts: []const []const u8, kind: Kind) !void {
+            x.parts.clearRetainingCapacity();
+            x.ends.clearRetainingCapacity();
+            x.version += 1;
+            for (parts) |p| try x.add(gpa, switch (kind) {
+                .inner => .{ .field = field, .len = p.len, .data = p },
+                .outer => .{ .field = field, .len = p.len, .children = try children(p, of) },
+            });
+        }
+        var store: [8][1]Array = undefined;
+        var used: usize = 0;
+        fn children(p: []const u8, of: *const parquet.arrow.Dictionary) ![]const Array {
+            defer used += 1;
+            store[used] = .{.{ .field = &outer.children[0], .len = p.len, .data = p, .dictionary = of }};
+            return &store[used];
+        }
+    }.put;
+    var c: parquet.arrow.Checker = .{ .gpa = gpa };
+    defer c.deinit();
+    const b: parquet.arrow.Batch = .{ .len = 1, .columns = &.{.{ .field = &outer, .len = 1, .data = "\x00", .dictionary = &d[1] }} };
+    try put(&d[0], &inner, &d[0], &.{"\x01\x01\x01"}, .inner);
+    // The first part needs three values, the second one.
+    try put(&d[1], &outer, &d[0], &.{ "\x02", "\x00" }, .outer);
+    try c.check(&b);
+    try put(&d[0], &inner, &d[0], &.{"\x01\x01"}, .inner);
+    try std.testing.expectError(error.InvalidIndex, c.check(&b));
+    // As many parts as before, but others.
+    try put(&d[1], &outer, &d[0], &.{ "\x01", "\x00" }, .outer);
+    try c.check(&b);
+    try put(&d[1], &outer, &d[0], &.{ "\x01", "\x02" }, .outer);
+    try std.testing.expectError(error.InvalidIndex, c.check(&b));
 }
