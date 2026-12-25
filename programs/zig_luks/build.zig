@@ -21,7 +21,7 @@ pub fn build(b: *std.Build) void {
 
     // The rest of the suite sees the module as a consumer does. One binary per file, so that the
     // build runs them side by side.
-    for ([_][]const u8{ "vectors", "open", "hostile" }) |name| {
+    for ([_][]const u8{ "vectors", "open", "hostile", "update", "crash" }) |name| {
         const suite_mod = b.createModule(.{
             .root_source_file = b.path(b.fmt("src/{s}_test.zig", .{name})),
             .target = target,
@@ -31,6 +31,14 @@ pub fn build(b: *std.Build) void {
         const suite = b.addTest(.{ .name = name, .root_module = suite_mod });
         test_step.dependOn(&b.addRunArtifact(suite).step);
     }
+
+    const exe = b.addExecutable(.{ .name = "zluks", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    exe.root_module.addImport("zig_luks", mod);
+    b.installArtifact(exe);
 
     // Header corpus checker, run by tools/cryptsetup_corpus.sh over cryptsetup's own test images.
     const corpus = b.addExecutable(.{ .name = "luks-corpus", .root_module = b.createModule(.{

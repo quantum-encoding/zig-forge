@@ -6,6 +6,8 @@ pub const Entropy = @import("storage.zig").Entropy;
 pub const MemoryStorage = @import("storage.zig").MemoryStorage;
 pub const SecretKey = @import("secret.zig").SecretKey;
 pub const WipingAllocator = @import("secret.zig").WipingAllocator;
+/// Constant-time comparison of secrets of any one length.
+pub const eqlSecret = @import("secret.zig").eqlSecret;
 pub const Hash = @import("hash.zig").Hash;
 pub const xts = @import("xts.zig");
 pub const SectorCipher = xts.SectorCipher;
@@ -22,6 +24,10 @@ pub const Layout = sector.Layout;
 pub const volume = @import("volume.zig");
 pub const Volume = volume.Volume;
 pub const Context = volume.Context;
+pub const FormatOptions = volume.FormatOptions;
+pub const SlotOptions = volume.SlotOptions;
+pub const format = volume.format;
+pub const restore = volume.restore;
 
 test {
     _ = @import("secret.zig");

@@ -161,6 +161,172 @@ pub const Document = struct {
         std.json.Stringify.value(d.root, .{}, &w) catch return error.MetadataTooLarge;
     }
 
+    // ---- changes: made on a copy, validated, then written by the volume ----
+
+    /// An independent copy with every field, known or not, to change and then commit.
+    pub fn clone(d: *const Document, gpa: Allocator) (Error || error{MetadataTooLarge})!Document {
+        const area = try gpa.alloc(u8, @intCast(d.hdr_size - header.bin_size));
+        defer gpa.free(area);
+        try d.render(area);
+        return parse(gpa, area, d.hdr_size);
+    }
+
+    pub const NewKeyslot = struct {
+        key_size: u32,
+        area_key_size: u32,
+        area_offset: u64,
+        area_size: u64,
+        af_hash: Hash,
+        kdf: Kdf,
+        salt: [salt_size]u8,
+    };
+
+    /// Add slot `id` to digest `digest_id`, or replace the slot's key material description. A
+    /// replaced slot keeps its other fields (priority) and its digest.
+    pub fn putKeyslot(d: *Document, id: u5, digest_id: u5, n: NewKeyslot) Error!void {
+        const a = d.arena.allocator();
+        const slots = &d.root.object.getPtr("keyslots").?.object;
+        const name = try std.fmt.allocPrint(a, "{d}", .{id});
+        const gop = try slots.getOrPut(a, name);
+        if (!gop.found_existing) {
+            gop.value_ptr.* = .{ .object = .empty };
+            const digest = d.root.object.getPtr("digests").?.object.getPtr(try std.fmt.allocPrint(a, "{d}", .{digest_id})) orelse return error.InvalidMetadata;
+            // A new list, because a parsed array still names the allocator it was parsed with.
+            const refs = &digest.object.getPtr("keyslots").?.array;
+            const grown = try a.alloc(Value, refs.items.len + 1);
+            @memcpy(grown[0..refs.items.len], refs.items);
+            grown[refs.items.len] = .{ .string = name };
+            refs.items = grown;
+            refs.capacity = grown.len;
+        }
+        const slot = &gop.value_ptr.object;
+        try slot.put(a, "type", .{ .string = "luks2" });
+        try slot.put(a, "key_size", try number(a, n.key_size));
+        try slot.put(a, "af", try tree(a, &.{
+            .{ "type", .{ .string = "luks1" } },
+            .{ "stripes", try number(a, af.stripes) },
+            .{ "hash", .{ .string = n.af_hash.name() } },
+        }));
+        try slot.put(a, "area", try tree(a, &.{
+            .{ "type", .{ .string = "raw" } },
+            .{ "offset", try decimalString(a, n.area_offset) },
+            .{ "size", try decimalString(a, n.area_size) },
+            .{ "encryption", .{ .string = xts.SectorCipher.name } },
+            .{ "key_size", try number(a, n.area_key_size) },
+        }));
+        const salt = try base64(a, &n.salt);
+        try slot.put(a, "kdf", switch (n.kdf) {
+            .pbkdf2 => |p| try tree(a, &.{
+                .{ "type", .{ .string = "pbkdf2" } },
+                .{ "hash", .{ .string = p.hash.name() } },
+                .{ "iterations", try number(a, p.iterations) },
+                .{ "salt", salt },
+            }),
+            .argon2 => |p| try tree(a, &.{
+                .{ "type", .{ .string = @tagName(p.variant) } },
+                .{ "time", try number(a, p.time) },
+                .{ "memory", try number(a, p.memory_kib) },
+                .{ "cpus", try number(a, p.lanes) },
+                .{ "salt", salt },
+            }),
+        });
+        try d.refresh();
+    }
+
+    /// Remove slot `id` and every reference to it from digests and tokens. The tokens stay.
+    pub fn removeKeyslot(d: *Document, id: u5) Error!void {
+        var buf: [2]u8 = undefined;
+        const name = std.fmt.bufPrint(&buf, "{d}", .{id}) catch unreachable; // at most "31"
+        _ = d.root.object.getPtr("keyslots").?.object.orderedRemove(name);
+        for ([_][]const u8{ "digests", "tokens" }) |section| {
+            for (d.root.object.getPtr(section).?.object.values()) |*v| {
+                const refs = &v.object.getPtr("keyslots").?.array;
+                var i: usize = 0;
+                while (i < refs.items.len) {
+                    if (std.mem.eql(u8, refs.items[i].string, name)) _ = refs.orderedRemove(i) else i += 1;
+                }
+            }
+        }
+        try d.refresh();
+    }
+
+    pub const NewVolume = struct {
+        hdr_size: u64,
+        keyslots_size: u64,
+        data_offset: u64,
+        sector_size: u32,
+        digest_hash: Hash,
+        digest_iterations: u32,
+        digest_salt: [salt_size]u8,
+        digest: []const u8,
+    };
+
+    /// Metadata with one data segment, one digest and no key slot yet.
+    pub fn create(gpa: Allocator, n: NewVolume) Error!Document {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        errdefer arena.deinit();
+        const a = arena.allocator();
+        const none: Value = .{ .array = .init(a) };
+        var segment_refs: std.json.Array = .init(a);
+        try segment_refs.append(.{ .string = "0" });
+        const root = try tree(a, &.{
+            .{ "keyslots", .{ .object = .empty } },
+            .{ "tokens", .{ .object = .empty } },
+            .{ "segments", try tree(a, &.{.{ "0", try tree(a, &.{
+                .{ "type", .{ .string = "crypt" } },
+                .{ "offset", try decimalString(a, n.data_offset) },
+                .{ "size", .{ .string = "dynamic" } },
+                .{ "iv_tweak", .{ .string = "0" } },
+                .{ "encryption", .{ .string = xts.SectorCipher.name } },
+                .{ "sector_size", try number(a, n.sector_size) },
+            }) }}) },
+            .{ "digests", try tree(a, &.{.{ "0", try tree(a, &.{
+                .{ "type", .{ .string = "pbkdf2" } },
+                .{ "keyslots", none },
+                .{ "segments", .{ .array = segment_refs } },
+                .{ "hash", .{ .string = n.digest_hash.name() } },
+                .{ "iterations", try number(a, n.digest_iterations) },
+                .{ "salt", try base64(a, &n.digest_salt) },
+                .{ "digest", try base64(a, n.digest) },
+            }) }}) },
+            .{ "config", try tree(a, &.{
+                .{ "json_size", try decimalString(a, n.hdr_size - header.bin_size) },
+                .{ "keyslots_size", try decimalString(a, n.keyslots_size) },
+            }) },
+        });
+        return fromTree(arena, root, n.hdr_size);
+    }
+
+    /// Rebuild the typed view from the tree, applying every check a header from disk gets.
+    fn refresh(d: *Document) Error!void {
+        d.keyslots = .{};
+        d.digests = .{};
+        d.segments = .{};
+        d.requirements = &.{};
+        try d.validate();
+    }
+
+    /// The first gap of `size` bytes in the key slot area, 4096-aligned.
+    pub fn findArea(d: *const Document, size: u64) error{NoSpaceForKeyslot}!u64 {
+        var at = 2 * d.hdr_size;
+        search: while (at <= d.headerEnd() and size <= d.headerEnd() - at) {
+            for (d.keyslots.slice()) |k| {
+                const end = k.area.offset + k.area.size;
+                if (at < end and k.area.offset < at + size) {
+                    at = std.mem.alignForward(u64, end, 4096);
+                    continue :search;
+                }
+            }
+            return at;
+        }
+        return error.NoSpaceForKeyslot;
+    }
+
+    pub fn freeKeyslotId(d: *const Document) error{NoFreeKeyslot}!u5 {
+        for (0..max_keyslots) |i| if (d.keyslot(@intCast(i)) == null) return @intCast(i);
+        return error.NoFreeKeyslot;
+    }
+
     // ---- validation ----
 
     fn validate(d: *Document) Error!void {
@@ -220,6 +386,8 @@ pub const Document = struct {
         for (all, 0..) |k, i| {
             const a = k.area;
             const end = std.math.add(u64, a.offset, a.size) catch return error.InvalidMetadata;
+            // Key material is read and written in whole 512-byte sectors.
+            if (a.offset % 512 != 0 or a.size % 512 != 0) return error.InvalidMetadata;
             if (a.size == 0 or a.offset < 2 * d.hdr_size or end > d.headerEnd()) return error.InvalidMetadata;
             // Ends cannot overflow for earlier entries: they passed the check above.
             for (all[0..i]) |o| if (a.offset < o.area.offset + o.area.size and o.area.offset < end) return error.InvalidMetadata;
@@ -280,6 +448,25 @@ fn checkShape(gpa: Allocator, json: []const u8) Error!void {
             else => {},
         }
     }
+}
+
+// ---- building trees; everything lives in the document's arena ----
+
+fn number(a: Allocator, n: u32) Allocator.Error!Value {
+    return .{ .number_string = try std.fmt.allocPrint(a, "{d}", .{n}) };
+}
+fn decimalString(a: Allocator, n: u64) Allocator.Error!Value {
+    return .{ .string = try std.fmt.allocPrint(a, "{d}", .{n}) };
+}
+fn base64(a: Allocator, bytes: []const u8) Allocator.Error!Value {
+    const encoder = std.base64.standard.Encoder;
+    return .{ .string = encoder.encode(try a.alloc(u8, encoder.calcSize(bytes.len)), bytes) };
+}
+const Field = struct { []const u8, Value };
+fn tree(a: Allocator, fields: []const Field) Allocator.Error!Value {
+    var o: std.json.ObjectMap = .empty;
+    for (fields) |f| try o.put(a, f[0], f[1]);
+    return .{ .object = o };
 }
 
 // ---- field access: every one of these fails closed ----
@@ -383,7 +570,7 @@ fn parseKeyslot(id: u5, o: std.json.ObjectMap) error{InvalidMetadata}!Keyslot {
     // From here on nothing is malformed; it is usable or it is not.
     if (af_hash == null or params == null or !k.area.cipher_ok or !validKeySize(k.key_size)) return k;
     if (stripes != af.stripes or salt_len != salt_size) return k;
-    if (k.area.offset % 512 != 0 or af.splitSize(k.key_size) > k.area.size) return error.InvalidMetadata;
+    if (af.splitSize(k.key_size) > k.area.size) return error.InvalidMetadata;
     k.unlock = .{ .af_hash = af_hash.?, .kdf = params.?, .salt = salt[0..salt_size].* };
     return k;
 }

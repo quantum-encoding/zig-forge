@@ -47,13 +47,15 @@ pub const TestEntropy = struct {
 
 /// Recompute the checksums of both header copies after a test edited them, as an attacker would.
 pub fn fixChecksums(image: []u8, hdr_size: usize) void {
-    for ([_]usize{ 0, hdr_size }) |at| {
-        const copy = image[at..][0..hdr_size];
-        @memset(copy[448..512], 0);
-        var d: [32]u8 = undefined;
-        std.crypto.hash.sha2.Sha256.hash(copy, &d, .{});
-        copy[448..480].* = d;
-    }
+    fixChecksum(image[0..hdr_size]);
+    fixChecksum(image[hdr_size..][0..hdr_size]);
+}
+
+pub fn fixChecksum(copy: []u8) void {
+    @memset(copy[448..512], 0);
+    var d: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(copy, &d, .{});
+    copy[448..480].* = d;
 }
 
 /// Replace the JSON of both copies of a 16 KiB header and fix the checksums.
@@ -69,3 +71,6 @@ pub fn setJson(image: []u8, json: []const u8) void {
 pub fn jsonOf(image: []const u8) []const u8 {
     return std.mem.sliceTo(image[4096..0x4000], 0);
 }
+
+/// The lowest costs `SlotOptions` allows, to keep tests quick.
+pub const cheap: luks.SlotOptions = .{ .kdf = .{ .argon2 = .{ .time = 4, .memory_kib = 32, .lanes = 1 } } };

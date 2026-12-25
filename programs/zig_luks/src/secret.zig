@@ -45,6 +45,18 @@ pub const WipingAllocator = struct {
     }
 };
 
+/// Compare two secrets of any length in time that depends only on their lengths.
+pub fn eqlSecret(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return false;
+    var i: usize = 0;
+    var same = true;
+    while (i < a.len) : (i += 64) {
+        const n = @min(64, a.len - i);
+        same = eqlConstantTime(a[i..][0..n], b[i..][0..n]) and same;
+    }
+    return same;
+}
+
 /// Compare two byte strings of at most 64 bytes in time that depends only on their lengths.
 pub fn eqlConstantTime(a: []const u8, b: []const u8) bool {
     if (a.len != b.len or a.len > 64) return false;
@@ -74,6 +86,14 @@ test "constant-time compare" {
     try std.testing.expect(!eqlConstantTime("abc", "abd"));
     try std.testing.expect(!eqlConstantTime("abc", "ab"));
     try std.testing.expect(!eqlConstantTime("abc\x00", "abc"));
+    const long: [130]u8 = @splat('x');
+    var other = long;
+    try std.testing.expect(eqlSecret(&long, &other));
+    for ([_]usize{ 0, 63, 64, 129 }) |i| {
+        other[i] ^= 1;
+        try std.testing.expect(!eqlSecret(&long, &other));
+        other[i] ^= 1;
+    }
 }
 
 test "a wiped key holds nothing" {

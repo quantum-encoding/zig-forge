@@ -192,17 +192,20 @@ fn exercise(image: []u8) !void {
     } else |_| {}
 }
 
-test "mutated headers with correct checksums never crash (20000 mutants)" {
-    const pristine = try support.unpack(support.fixture_pbkdf2);
-    defer gpa.free(pristine);
+fn mutate(pristine: []const u8, seed: u64, count: usize, result: *anyerror!void) void {
+    result.* = mutateAll(pristine, seed, count);
+}
+
+fn mutateAll(pristine: []const u8, seed: u64, count: usize) !void {
     const image = try gpa.dupe(u8, pristine);
     defer gpa.free(image);
-    var prng: std.Random.DefaultPrng = .init(0x6c756b73);
+    var prng: std.Random.DefaultPrng = .init(seed);
     const r = prng.random();
+    image[0x4000] ^= 1; // one copy is enough, and half the hashing
     const json_len = support.jsonOf(pristine).len;
     const interesting = "0123456789\"{}[]:,-e.\\\x00 abn";
-    for (0..20000) |_| {
-        @memcpy(image[0..0x8000], pristine[0..0x8000]);
+    for (0..count) |_| {
+        @memcpy(image[0..0x4000], pristine[0..0x4000]);
         const json = image[4096..][0..json_len];
         for (0..r.intRangeAtMost(usize, 1, 4)) |_| switch (r.uintLessThan(u8, 5)) {
             0 => json[r.uintLessThan(usize, json_len)] = interesting[r.uintLessThan(usize, interesting.len)],
@@ -219,10 +222,24 @@ test "mutated headers with correct checksums never crash (20000 mutants)" {
             },
             else => image[r.uintLessThan(usize, 512)] = r.int(u8), // binary header
         };
-        @memcpy(image[0x4000 + 4096 ..][0..0x3000], image[4096..][0..0x3000]);
-        support.fixChecksums(image, 0x4000);
+        support.fixChecksum(image[0..0x4000]);
         try exercise(image);
     }
+}
+
+test "mutated headers with correct checksums never crash (20000 mutants)" {
+    const pristine = try support.unpack(support.fixture_pbkdf2);
+    defer gpa.free(pristine);
+    var threads: [4]std.Thread = undefined;
+    var results: [4]anyerror!void = @splat({});
+    var started: usize = 0;
+    for (&threads, &results, 0..) |*t, *result, seed| {
+        t.* = std.Thread.spawn(.{}, mutate, .{ pristine, seed, 5000, result }) catch break;
+        started += 1;
+    }
+    for (threads[0..started]) |t| t.join();
+    try testing.expectEqual(threads.len, started);
+    for (results) |result| try result;
 }
 
 test "fuzz: any JSON area" {
