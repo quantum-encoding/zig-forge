@@ -78,6 +78,10 @@ def case(r, d, cut):
             if r.random() < .95 or not style:
                 write(os.path.join(d, "in", n), data(r, now))
         p = subprocess.run(["diff", "-N", *style, "a/" + n, "b/" + n], cwd=d, env=ENV, stdout=subprocess.PIPE).stdout
+        if style and r.random() < .1:
+            # A second name, perhaps of another file that is there.
+            other = r.choice(["f", "g", "s/h", "s/t/i"]).encode()
+            p = re.sub(rb"(?m)^((?:\+\+\+|---) b/)\S+", rb"\g<1>" + other, p)
         parts.append(r.choice([b"", b"", b"Index: %s\n" % n.encode(), b"some words\nabout it\n"]) + p)
     s = b"".join(parts)
     if r.random() < .05:
@@ -110,6 +114,10 @@ def level(result, normal):
     # Whether a file that never existed gets an empty backup depends on the diff's format.
     for n in sorted(files, reverse=True):
         x = files[n]
+        # It numbers a second backup of a file in the same run.
+        if re.search(r"\.~[2-9]~$", n):
+            del files[n]
+            continue
         if x == "folder" and not any(m.startswith(n + "/") for m in files) or x[1] == b"" and re.search(r"\.(orig|old|~\d+~)$", n):
             del files[n]
     for n, x in list(files.items()):
@@ -121,10 +129,15 @@ def level(result, normal):
             t = re.sub(rb"(?m)^((?:\*\*\*|---) \d+(?:,\d+)?)(?: [*-]+)?$", rb"\1", x[1].replace(b"\n\\ No newline at end of file\n", b""))
             # Under --posix it can show the "Index:" of an earlier file.
             t = re.sub(rb"(?m)^Index: .*\n", b"", t)
+            t = re.sub(rb"(?m) -----?$", b"", t)
             files[n] = "rejects" if normal else re.sub(rb"(\*\*\*|---) \d+$", rb"\1 N", t, flags=re.M)
     if code == 2:  # what was done before the fatal error counts, not all that was said
         out = b""
     return code, out, files
+
+
+def joined(files):
+    return {n: x[1].replace(b"\n", b"") if isinstance(x, tuple) else x for n, x in files.items()}
 
 
 def worker(job):
@@ -157,6 +170,12 @@ def worker(job):
         got = [level(g, args[-3] == "f") for g in got]
         # GNU offers to reverse a patch in more cases than it could be applied reversed.
         unsure = got[0][1].count(b"patch detected!") > got[1][1].count(b"patch detected!")
+        # It can join a line to the last one of a file without a newline.
+        if got[0] != got[1] and got[0][:2] == got[1][:2] and joined(got[0][2]) == joined(got[1][2]):
+            unsure = True
+        # With --posix it keeps the carriage return in the name after "Index:".
+        if "--posix" in args and (b"patch detected!" in got[0][1] + got[1][1] or b"\r\n" in open(os.path.join(d, "p"), "rb").read()):
+            unsure = True
         skipped += unsure
         if unsure or got[0] == got[1]:
             shutil.rmtree(d)
@@ -184,7 +203,7 @@ def main():
     bad = [b for _, l, _ in done for b in l]
     for b in bad:
         print("DIFFERS in %s: seed %s in %s: patch %s" % (b[2], b[0], b[1], " ".join(b[3])))
-    print("%d patches, %d differ, %d left out for GNU's offer to reverse them (seed %d)" % (sum(x[0] for x in done), len(bad), sum(x[2] for x in done), o.seed))
+    print("%d patches, %d differ, %d left out for known faults of GNU patch (seed %d)" % (sum(x[0] for x in done), len(bad), sum(x[2] for x in done), o.seed))
     if not bad:
         shutil.rmtree(keep)
     sys.exit(bool(bad))

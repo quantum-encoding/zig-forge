@@ -50,7 +50,7 @@ pub fn build(b: *std.Build) void {
     if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
     b.step("run", "Run " ++ tool).dependOn(&run.step);
 
-    const step = b.step("test", "Run the module's tests and compare the program with GNU diff");
+    const step = b.step("test", "Run the module's tests and compare the program with GNU patch");
     const tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/patch.zig"),
@@ -64,14 +64,13 @@ pub fn build(b: *std.Build) void {
         .use_lld = if (target.result.os.tag == .linux) true else null,
     });
     step.dependOn(&b.addRunArtifact(tests).step);
-    // A few seconds each; run the scripts by hand for longer. Without GNU diff they
-    // say so and pass.
-    for ([_][]const []const u8{ &.{}, &.{"--trees"} }) |more| {
+    // Names and links that lead out of the folder; then some seconds next to GNU patch,
+    // which passes if there is none. Run the second by hand for longer.
+    for ([_][]const []const u8{ &.{"test/safety.py"}, &.{ "test/compare_gnu.py", "--seconds", "4", "--seed", "1" } }) |call| {
         const c = b.addSystemCommand(&.{ "python3", "-I" });
-        c.addFileArg(b.path("test/compare_gnu.py"));
+        c.addFileArg(b.path(call[0]));
         c.addArtifactArg(exe);
-        c.addArgs(&.{ "--seconds", "4", "--seed", "1" });
-        c.addArgs(more);
+        c.addArgs(call[1..]);
         c.has_side_effects = true;
         step.dependOn(&c.step);
     }

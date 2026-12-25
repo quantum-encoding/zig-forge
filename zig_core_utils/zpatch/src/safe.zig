@@ -148,10 +148,16 @@ pub fn write(p: Place, c: Content) sys.Error!void {
     }
 }
 
+/// A name nobody can guess, for a file on its way to its real one.
 fn temp(name: *[18]u8) sys.Error![]const u8 {
     var r: [5]u8 = undefined;
     try sys.random(&r);
-    return std.fmt.bufPrint(name, ".zpatch{x}", .{&r}) catch unreachable;
+    name[0..7].* = ".zpatch".*;
+    for (r, 0..) |x, i| {
+        name[7 + 2 * i] = std.fmt.digitToChar(x >> 4, .lower);
+        name[8 + 2 * i] = std.fmt.digitToChar(x & 15, .lower);
+    }
+    return name[0..17];
 }
 
 /// Keep the file under another name as well, by a second link if possible.

@@ -10,7 +10,7 @@ pub const Options = struct {
     /// Take runs of blanks as equal, and blanks at the end of a line as nothing.
     loose_blanks: bool = false,
     /// Lines looked at before searching is given up for the whole file.
-    work: u64 = 1 << 31,
+    work: u64 = 1 << 28,
 };
 
 pub const Error = error{ OutOfMemory, TooMuchWork };
@@ -70,7 +70,8 @@ pub const Applier = struct {
         if (size == 0) return p.at(h, @min(@max(guess, @as(i64, @intCast(p.settled)) + 1), n + 1));
         const around = h.context();
         const most: i64 = @intCast(@max(around[0], around[1]));
-        const f: i64 = @intCast(fuzz);
+        // More than all context cannot be ignored.
+        const f: i64 = @min(@as(i64, @intCast(@min(fuzz, w.len))), most);
         const skip_front = f + @as(i64, @intCast(around[0])) - most;
         const skip_back = f + @as(i64, @intCast(around[1])) - most;
         const front: usize = @intCast(@max(skip_front, 0));
@@ -84,7 +85,7 @@ pub const Applier = struct {
         }
         if (skip_back < 0) {
             const last = n - size + 1;
-            if (last < 1 or last + @as(i64, @intCast(around[0])) < lowest) return null;
+            if (last < 1 or last < lowest) return null;
             return if (try p.fits(w, last, front, back)) p.at(h, last) else null;
         }
         const top = @max(1, lowest);

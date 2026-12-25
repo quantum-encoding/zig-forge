@@ -34,6 +34,8 @@ held in memory whole, so their size is bounded only by memory.
 - Names are sorted by bytes on Linux, whatever the locale.
 - Names equal but for case are sorted under `--ignore-file-name-case`; GNU leaves them in
   the order of the directory.
+- With `-N` and a file missing on the command line, GNU 3.12 gives both headers the time of
+  the epoch. zdiff gives the existing file its own.
 - A symbolic link present on one side only, with `-N --no-dereference`, is reported as
   "Only in"; GNU reports an error.
 - In UTF-8 locales GNU's `-Z` tells `a<space><tab>` from `a<tab><space>`, and `-E -Z`

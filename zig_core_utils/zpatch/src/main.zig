@@ -255,7 +255,7 @@ fn nonEmpty(v: []const u8, comptime what: []const u8) []const u8 {
 
 fn chooseControl(typed: ?[]const u8) void {
     const table: []const struct { []const u8, ?Control } = &.{
-        .{ "none", null },         .{ "off", null },       .{ "simple", .simple },     .{ "never", .simple },
+        .{ "none", null },          .{ "off", null },      .{ "simple", .simple },     .{ "never", .simple },
         .{ "existing", .existing }, .{ "nil", .existing }, .{ "numbered", .numbered }, .{ "t", .numbered },
     };
     var from: []const u8 = "--version-control or -V option";
@@ -797,8 +797,10 @@ fn writeRejects(w: *std.Io.Writer, f: patch.File, list: []const Rejected) !void 
     for (marks, [2]usize{ @intFromBool(reverse), 1 - @as(usize, @intFromBool(reverse)) }) |m, k| {
         const n = f.names[k] orelse patch.Name{ .path = "/dev/null" };
         try w.print("{s} ", .{m});
-        try quoted(w, stripped(n) orelse "/dev/null");
-        try w.print("{s}\n", .{n.rest});
+        const path = stripped(n);
+        try quoted(w, path orelse "/dev/null");
+        const gone = path == null and !std.mem.eql(u8, n.path, "/dev/null");
+        try w.print("{s}\n", .{if (gone) "" else n.rest});
     }
     for (list) |r| if (unified) try patch.reject.unified(w, r.hunk, r.shift) else try patch.reject.context(w, r.hunk, r.shift);
 }
@@ -925,6 +927,8 @@ fn choose(f: patch.File) Target {
         };
         if (pick == null) return .{ .lost = true };
     } else pick = best(list, .exists);
+    // What "Index:" says matters for files that exist; for others the header goes first.
+    if (pick == null and (list[0] != null or list[1] != null)) list[2] = null;
     const last = list[2] orelse list[1] orelse list[0];
     if (last) |l| if (!posix) {
         const x = pick orelse l;
@@ -1075,7 +1079,7 @@ fn askForFile() void {
 /// seems the wrong way round; `reverse` is then changed if the user agrees.
 fn mayBeReversed(f: patch.File, path: []const u8, absent: bool, empty: bool) bool {
     const r = @intFromBool(reverse);
-    const says = @intFromEnum(f.absent[r ^ @as(u1, @intFromBool(empty))]);
+    const says = @backingInt(f.absent[r ^ @as(u1, @intFromBool(empty))]);
     if (@intFromBool(!empty) >= says) return false;
     // An empty file may be made or taken away if the patch is about an empty file.
     const k = r ^ @as(u1, @intFromBool(absent));
