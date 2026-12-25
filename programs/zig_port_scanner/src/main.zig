@@ -19,7 +19,7 @@ const Mutex = struct {
 };
 
 // Keep in sync with README.md, docs/CHANGELOG.md, and build.zig.zon.
-const VERSION = "2.0.0"; // Sovereign Forge Edition; native Zig 0.16 connect-timeout networking
+const VERSION = "2.0.0"; // Sovereign Forge Edition; connect-scan with a timeout per port
 const MAX_PORTS = 65535;
 const DEFAULT_TIMEOUT_MS = 1000;
 const MAX_THREADS = 100;
@@ -138,31 +138,70 @@ pub fn getServiceName(port: u16) []const u8 {
     };
 }
 
-/// Scan a port using native Zig networking API with timeout support
-pub fn scanPort(io: Io, addr: IpAddress, timeout_ms: u32) !PortStatus {
-    // Use Zig's native networking API with our newly implemented timeout support
-    const timeout_ns: i96 = @intCast(@as(u64, timeout_ms) * std.time.ns_per_ms);
-
-    const stream = addr.connect(io, .{
-        .mode = .stream, // TCP connection
-        .timeout = .{ .duration = .{
-            .raw = .{ .nanoseconds = timeout_ns },
-            .clock = .awake,
-        } },
-    }) catch |err| {
-        return switch (err) {
-            error.ConnectionRefused => .closed,
-            error.Timeout => .filtered,
-            error.HostUnreachable,
-            error.NetworkUnreachable,
-            => .filtered,
-            else => .unknown,
-        };
+/// Try to connect, and give up after `timeout_ms`. Done with the socket calls themselves:
+/// `std.Io.net.IpAddress.connect` panics on POSIX systems when given a timeout (Zig 0.17.0,
+/// "TODO implement netConnectIpPosix with timeout").
+pub fn scanPort(addr: IpAddress, timeout_ms: u32) PortStatus {
+    const system = posix.system;
+    var in: posix.sockaddr.in = undefined;
+    var in6: posix.sockaddr.in6 = undefined;
+    const family: u32, const sockaddr: *const posix.sockaddr, const len: posix.socklen_t = switch (addr) {
+        .ip4 => |ip| v4: {
+            in = .{ .port = std.mem.nativeToBig(u16, ip.port), .addr = @bitCast(ip.bytes) };
+            break :v4 .{ posix.AF.INET, @ptrCast(&in), @sizeOf(posix.sockaddr.in) };
+        },
+        .ip6 => |ip| v6: {
+            in6 = .{ .port = std.mem.nativeToBig(u16, ip.port), .flowinfo = ip.flow, .addr = ip.bytes, .scope_id = ip.interface.index };
+            break :v6 .{ posix.AF.INET6, @ptrCast(&in6), @sizeOf(posix.sockaddr.in6) };
+        },
     };
 
-    // Connection successful - port is open
-    defer stream.close(io);
-    return .open;
+    const made = system.socket(family, posix.SOCK.STREAM, 0);
+    if (posix.errno(made) != .SUCCESS) return .unknown;
+    const fd: posix.socket_t = @intCast(made);
+    defer _ = system.close(fd);
+    const flags = system.fcntl(fd, posix.F.GETFL, @as(usize, 0));
+    if (posix.errno(flags) != .SUCCESS) return .unknown;
+    const nonblock: u32 = @bitCast(posix.O{ .NONBLOCK = true });
+    if (posix.errno(system.fcntl(fd, posix.F.SETFL, @as(usize, @intCast(flags)) | nonblock)) != .SUCCESS) return .unknown;
+
+    const deadline = monotonicMs() + timeout_ms;
+    switch (posix.errno(system.connect(fd, sockaddr, len))) {
+        // Interrupted, the attempt goes on by itself.
+        .INPROGRESS, .INTR => {},
+        else => |e| return statusOf(e),
+    }
+    while (true) {
+        const left = deadline - monotonicMs();
+        if (left <= 0) return .filtered;
+        var fds = [1]posix.pollfd{.{ .fd = fd, .events = posix.POLL.OUT, .revents = 0 }};
+        const n = system.poll(&fds, 1, @intCast(@min(left, std.math.maxInt(i32))));
+        switch (posix.errno(n)) {
+            .SUCCESS => if (n > 0) break,
+            .INTR => {},
+            else => return .unknown,
+        }
+    }
+    // Writable means decided; SO_ERROR says how.
+    var outcome: c_int = 0;
+    var outcome_len: posix.socklen_t = @sizeOf(c_int);
+    if (posix.errno(system.getsockopt(fd, posix.SOL.SOCKET, posix.SO.ERROR, @ptrCast(&outcome), &outcome_len)) != .SUCCESS) return .unknown;
+    return statusOf(@fromBackingInt(@intCast(outcome)));
+}
+
+fn statusOf(e: posix.E) PortStatus {
+    return switch (e) {
+        .SUCCESS => .open,
+        .CONNREFUSED => .closed,
+        .TIMEDOUT, .HOSTUNREACH, .NETUNREACH => .filtered,
+        else => .unknown,
+    };
+}
+
+fn monotonicMs() i64 {
+    var ts: posix.timespec = undefined;
+    _ = posix.system.clock_gettime(.MONOTONIC, &ts);
+    return @as(i64, ts.sec) * std.time.ms_per_s + @divTrunc(@as(i64, ts.nsec), std.time.ns_per_ms);
 }
 
 fn addResult(config: *ScanConfig, port: u16, status: PortStatus) !void {
@@ -174,10 +213,6 @@ fn addResult(config: *ScanConfig, port: u16, status: PortStatus) !void {
 }
 
 fn scanThread(data: *ThreadData) !void {
-    var threaded = Io.Threaded.init_single_threaded;
-    defer threaded.deinit();
-    const io = threaded.io();
-
     var idx = data.port_start_idx;
     while (idx < data.port_end_idx and running.load(.seq_cst)) : (idx += 1) {
         const port = data.config.ports.items[idx];
@@ -188,7 +223,7 @@ fn scanThread(data: *ThreadData) !void {
             .ip6 => |ip6| IpAddress{ .ip6 = .{ .port = port, .bytes = ip6.bytes, .flow = ip6.flow, .interface = ip6.interface } },
         };
 
-        const status = scanPort(io, target, data.config.timeout_ms) catch .unknown;
+        const status = scanPort(target, data.config.timeout_ms);
 
         if (status == .open or (data.config.show_closed and status == .closed)) {
             try addResult(data.config, port, status);
@@ -271,7 +306,7 @@ pub fn resolveHost(io: Io, hostname: []const u8) !IpAddress {
     // Diagnostics are the caller's responsibility: a library resolver returns
     // an error, it does not print. (Printing here also corrupts the Zig test
     // runner's stdout protocol under `zig build test`.)
-    if (@intFromEnum(rc) != 0 or result == null) {
+    if (@backingInt(rc) != 0 or result == null) {
         return ScannerError.ResolutionFailed;
     }
 

@@ -1,10 +1,20 @@
 name: CI
 
+# GitHub runs only the workflows in the repository's own .github/workflows, so this one does
+# nothing here; move it there to switch it on. Paths are from the repository's root.
+#
+# The compiler is the forge's Zig: scripts/patch-zig-0.17.sh downloads the official 0.17.0,
+# checks its checksum and applies the forge's patches.
+
 on:
   push:
     branches: [ main, feat/* ]
   pull_request:
     branches: [ main ]
+
+defaults:
+  run:
+    working-directory: programs/zig_port_scanner
 
 jobs:
   test:
@@ -14,16 +24,16 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        zig-version: ['0.16.0-dev.1303']
 
     steps:
     - name: Checkout code
       uses: actions/checkout@v3
 
-    - name: Setup Zig
-      uses: goto-bus-stop/setup-zig@v2
-      with:
-        version: ${{ matrix.zig-version }}
+    - name: Install the forge's Zig
+      working-directory: .
+      run: |
+        scripts/patch-zig-0.17.sh --prefix "$RUNNER_TEMP/zig"
+        echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
     - name: Verify Zig installation
       run: |
@@ -65,10 +75,11 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v3
 
-    - name: Setup Zig
-      uses: goto-bus-stop/setup-zig@v2
-      with:
-        version: '0.16.0-dev.1303'
+    - name: Install the forge's Zig
+      working-directory: .
+      run: |
+        scripts/patch-zig-0.17.sh --prefix "$RUNNER_TEMP/zig"
+        echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
     - name: Build for ${{ matrix.target }}
       run: zig build -Dtarget=${{ matrix.target }}
@@ -81,10 +92,11 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v3
 
-    - name: Setup Zig
-      uses: goto-bus-stop/setup-zig@v2
-      with:
-        version: '0.16.0-dev.1303'
+    - name: Install the forge's Zig
+      working-directory: .
+      run: |
+        scripts/patch-zig-0.17.sh --prefix "$RUNNER_TEMP/zig"
+        echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
     - name: Check formatting
       run: |
@@ -122,10 +134,11 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v3
 
-    - name: Setup Zig
-      uses: goto-bus-stop/setup-zig@v2
-      with:
-        version: '0.16.0-dev.1303'
+    - name: Install the forge's Zig
+      working-directory: .
+      run: |
+        scripts/patch-zig-0.17.sh --prefix "$RUNNER_TEMP/zig"
+        echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
     - name: Build release binaries
       run: |
@@ -146,9 +159,9 @@ jobs:
         sha256sum zig-port-scanner-* > SHA256SUMS
 
     - name: Upload release artifacts
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v4
       with:
         name: release-binaries
         path: |
-          zig-port-scanner-*
-          SHA256SUMS
+          programs/zig_port_scanner/zig-port-scanner-*
+          programs/zig_port_scanner/SHA256SUMS

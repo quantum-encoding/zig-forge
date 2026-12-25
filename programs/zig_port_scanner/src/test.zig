@@ -201,20 +201,13 @@ test "port status to string" {
 // ============================================================================
 
 test "scan localhost port - should be closed" {
-    const io = std.testing.io;
-
     const addr = try IpAddress.parse("127.0.0.1", 54321); // Random unlikely port
-    const status = try main.scanPort(io, addr, 1000);
-
-    // Should be either closed or filtered (not open)
-    try testing.expect(status != .open);
+    try testing.expectEqual(PortStatus.closed, main.scanPort(addr, 1000));
 }
 
 test "scan localhost - IPv6" {
-    const io = std.testing.io;
-
     const addr = try IpAddress.parse("::1", 54321);
-    const status = try main.scanPort(io, addr, 1000);
+    const status = main.scanPort(addr, 1000);
 
     // Should complete without error
     try testing.expect(status != .open);
@@ -240,7 +233,7 @@ test "scan open port on a locally-bound listener - should be open" {
     defer server.deinit(io);
 
     const target = try IpAddress.parse("127.0.0.1", bound_port);
-    const status = try main.scanPort(io, target, 1000);
+    const status = main.scanPort(target, 1000);
     try testing.expectEqual(PortStatus.open, status);
 }
 
@@ -292,13 +285,11 @@ test "resolve invalid hostname" {
 // ============================================================================
 
 test "timeout on unreachable host" {
-    const io = std.testing.io;
-
     // 192.0.2.1 is TEST-NET-1 (RFC 5737) - reserved for documentation, should timeout
     const addr = try IpAddress.parse("192.0.2.1", 80);
 
     const start_time = getMonotonicMs();
-    _ = try main.scanPort(io, addr, 1000); // 1 second timeout
+    _ = main.scanPort(addr, 1000); // 1 second timeout
     const elapsed_ms = getMonotonicMs() - start_time;
 
     // In proxied environments or corporate firewalls, this might succeed (.open) or fail immediately.
@@ -354,14 +345,12 @@ test "whitespace in port spec" {
 // ============================================================================
 
 test "multiple threads scanning same port" {
-    const io = std.testing.io;
-
     const addr = try IpAddress.parse("127.0.0.1", 54321);
 
     // Scan same port multiple times concurrently (simulating thread pool)
     var i: usize = 0;
     while (i < 10) : (i += 1) {
-        const status = try main.scanPort(io, addr, 500);
+        const status = main.scanPort(addr, 500);
         try testing.expect(status != .open);
     }
 }
@@ -383,16 +372,14 @@ test "scan after DNS failure" {
 }
 
 test "scan after connection failure" {
-    const io = std.testing.io;
-
     // Scan closed port
     const addr1 = try IpAddress.parse("127.0.0.1", 54321);
-    const status1 = try main.scanPort(io, addr1, 500);
+    const status1 = main.scanPort(addr1, 500);
     try testing.expect(status1 == .closed or status1 == .filtered);
 
     // Then scan another port (should work fine)
     const addr2 = try IpAddress.parse("127.0.0.1", 54322);
-    const status2 = try main.scanPort(io, addr2, 500);
+    const status2 = main.scanPort(addr2, 500);
     try testing.expect(status2 == .closed or status2 == .filtered);
 }
 
@@ -419,7 +406,7 @@ test "integration: scan google.com HTTP" {
         .ip6 => |ip6| IpAddress{ .ip6 = .{ .port = 80, .bytes = ip6.bytes, .flow = ip6.flow, .interface = ip6.interface } },
     };
 
-    const status = try main.scanPort(io, addr_with_port, 5000);
+    const status = main.scanPort(addr_with_port, 5000);
     try testing.expect(status == .open); // Google port 80 should be open
 }
 
@@ -438,7 +425,7 @@ test "integration: scan github.com SSH" {
         .ip6 => |ip6| IpAddress{ .ip6 = .{ .port = 22, .bytes = ip6.bytes, .flow = ip6.flow, .interface = ip6.interface } },
     };
 
-    const status = try main.scanPort(io, addr_with_port, 5000);
+    const status = main.scanPort(addr_with_port, 5000);
     try testing.expect(status == .open); // GitHub SSH should be open
 }
 
@@ -461,14 +448,12 @@ test "performance: parse 1000 ports" {
 }
 
 test "performance: scan 10 ports localhost" {
-    const io = std.testing.io;
-
     const start_time = getMonotonicMs();
 
     var i: u16 = 54321;
     while (i < 54331) : (i += 1) {
         const addr = try IpAddress.parse("127.0.0.1", i);
-        _ = try main.scanPort(io, addr, 500);
+        _ = main.scanPort(addr, 500);
     }
 
     const elapsed_ms = getMonotonicMs() - start_time;

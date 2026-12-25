@@ -27,16 +27,17 @@ This port scanner is part of the zig_forge security monitoring infrastructure, d
 
 - **Multi-threaded scanning**: Concurrent port scanning with configurable thread count (up to 100 threads). Because scanning is I/O-bound, `-j` is honored up to the 100-thread ceiling regardless of CPU count.
 - **Flexible port ranges**: Scan single ports, ranges, or comma-separated lists. Overlapping ranges and repeated ports are de-duplicated (sorted, each port scanned once).
-- **Connection timeout**: Uses Zig 0.16's `std.Io` connect-with-timeout (native non-blocking connect + `poll()` inside the stdlib) for a bounded per-port wait.
+- **Connection timeout**: A non-blocking connect and `poll()` bound the wait for each port.
 - **Service detection**: Identifies common services running on open ports
 - **Timeout control**: Configurable connection timeout for faster scanning
 - **Real-time feedback**: Optional verbose mode for live results
 
 ## Building
 
-Requires Zig 0.16.0 or newer (the connect-with-timeout path uses the native
-`std.Io` networking API — no stdlib patching required; the `patches/` directory
-is retained only as historical reference for pre-0.16.0 toolchains).
+Built and tested with the forge's patched Zig 0.17.0 (`scripts/patch-zig-0.17.sh` at the root
+of this repository). The scanner makes the timed connect itself, because `std.Io`'s panics on
+POSIX systems when given a timeout; nothing needs patching for it. `patches/` and
+`stdlib-timeout-patch.zig` are old attempts at adding it to std, kept for reference only.
 
 ```bash
 zig build            # from this program directory
@@ -136,9 +137,7 @@ When monitoring AI coding agents, this scanner can detect if an agent attempts t
 
 ## Architecture
 
-Built for Zig 0.16:
-- TCP connect-scan via `std.Io.net.IpAddress.connect` with a per-attempt
-  `.timeout` (the stdlib drives the non-blocking connect + `poll()` internally)
+- TCP connect-scan: a non-blocking connect with a deadline for each port
 - A pool of OS worker threads, each scanning a contiguous slice of the sorted,
   de-duplicated port list
 - Thread-safe result collection with a pthread mutex
