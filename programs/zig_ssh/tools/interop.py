@@ -12,7 +12,7 @@ p = argparse.ArgumentParser()
 p.add_argument("bin", type=pathlib.Path); p.add_argument("openssh", type=pathlib.Path); p.add_argument("-k", default="")
 a = p.parse_args()
 BIN, O = a.bin.resolve(), a.openssh.resolve()
-D = pathlib.Path(tempfile.mkdtemp(prefix="zig-ssh-interop."))
+D = pathlib.Path(tempfile.mkdtemp(prefix="zig-ssh-interop.")).resolve()
 HOME = D / "home"; HOME.mkdir()
 USER = os.environ.get("USER") or subprocess.check_output(["id", "-un"], text=True).strip()
 ENV = {"HOME": str(HOME), "USER": USER, "PATH": os.environ["PATH"], "TERM": "xterm-256color"}
@@ -245,6 +245,15 @@ def host_keys():
     eq(run([argv[0], "--batch", *argv[1:]])[:2], (0, b"in\n"))
     f.write_text("")
     eq(run([argv[0], "--batch", "--accept-new", *argv[1:]])[:2], (0, b"in\n"))
+    # Known by an RSA key only: no option adds the new kind, a person may.
+    subprocess.run([O / "bin/ssh-keygen", "-q", "-t", "rsa", "-N", "", "-f", D / "rsa_host"], check=True)
+    f.write_text(known(port, key=D / "rsa_host", name="rsa").read_text())
+    before = f.read_bytes()
+    code, out, err = run([argv[0], "--batch", "--accept-new", *argv[1:]])
+    eq((code, out, f.read_bytes()), (255, b"", before)); has(err, "CAREFUL")
+    t = Terminal([argv[0], "--accept-new", *argv[1:]]); t.expect(b"CAREFUL"); t.expect(b"Type yes"); t.type(b"no\n"); eq(t.finish(), 255); eq(f.read_bytes(), before)
+    t = Terminal(argv); t.expect(b"CAREFUL"); t.expect(b"Type yes"); t.type(b"yes\n"); t.expect(b"in\r\n"); eq(t.finish(), 0)
+    eq(f.read_bytes().startswith(before) and f.read_bytes() != before, True)
 
 
 @test
@@ -425,6 +434,229 @@ asyncio.run(main())
 """
     code, out, err = run([sys.executable, "-c", script])
     eq((code, out, err), (0, b"fine\n", ""))
+
+
+def tree(root):
+    """Files with contents of awkward lengths, awkward names, and a link."""
+    (root / "sub/deeper").mkdir(parents=True)
+    (root / "empty").write_bytes(b"")
+    (root / "one").write_bytes(b"1")
+    (root / "exact").write_bytes(os.urandom(32768 * 3))
+    (root / "sub/big").write_bytes(os.urandom(5_000_001))
+    (root / "sub/a name; $(x) *?'\"").write_bytes(b"odd")
+    (root / "sub/deeper/caf\u00e9").write_bytes(b"utf-8")
+    (root / "sub/link").symlink_to("../one")
+    os.chmod(root / "one", 0o751); os.utime(root / "one", (1_000_000_000, 1_100_000_000))
+    return root
+
+
+def same(a, b, meta=False):
+    """As `scp -r` copies: links become what they lead to."""
+    left, right = ({p.relative_to(r).as_posix(): p for p in r.rglob("*")} for r in (a, b))
+    eq(sorted(left), sorted(right))
+    for name, p in left.items():
+        if p.is_dir():
+            continue
+        if p.read_bytes() != right[name].read_bytes():
+            raise AssertionError(f"{name} differs")
+        if meta and not p.is_symlink():
+            eq((oct(p.stat().st_mode), int(p.stat().st_mtime)), (oct(right[name].stat().st_mode), int(right[name].stat().st_mtime)))
+
+
+def ours(program, port, *args, hosts=None, **kw):
+    return run([BIN / program, "--batch", "--no-agent", "-p", port, "-i", user, "--known-hosts", hosts or known(port), *args], **kw)
+
+
+def work(name):
+    d = D / name; d.mkdir()
+    return d
+
+
+# sshd with OpenSSH's sftp-server and with ours.
+def servers():
+    yield "openssh", sshd()
+    port = free_port()
+    config = D / f"sshd.{port}"
+    config.write_text(f"ListenAddress 127.0.0.1\nPort {port}\nHostKey {host}\nPidFile none\nAuthorizedKeysFile {D}/authorized\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nSubsystem sftp {BIN}/zsftp-server\n")
+    spawn([O / "sbin/sshd", "-D", "-e", "-f", config], f"sshd.{port}.log")
+    wait_port(port)
+    yield "ours", port
+
+
+@test
+def zscp_copies():
+    for name, port in servers():
+        d = work(f"zscp.{name}")
+        src = tree(d / "src")
+        at = f"{USER}@127.0.0.1"
+        eq(ours("zscp", port, "-r", "-c", src, f"{at}:{d}/up"), (0, b"", ""))
+        same(src, d / "up", meta=True)
+        eq(ours("zscp", port, "-r", "-c", f"{at}:{d}/src", d / "down"), (0, b"", ""))
+        same(src, d / "down", meta=True)
+        # Into a directory that is there, and patterns.
+        (d / "into").mkdir()
+        eq(ours("zscp", port, f"{at}:{d}/src/e*", f"{at}:{d}/src/one", d / "into"), (0, b"", ""))
+        eq(sorted(p.name for p in (d / "into").iterdir()), ["empty", "exact", "one"])
+        eq(ours("zscp", port, src / "one", src / "exact", f"{at}:{d}/into"), (0, b"", ""))
+        # Shorter than what was there.
+        eq(ours("zscp", port, src / "one", f"{at}:{d}/into/exact")[0], 0); eq((d / "into/exact").read_bytes(), b"1")
+        eq(ours("zscp", port, f"{at}:{d}/src/empty", d / "into/exact")[0], 0); eq((d / "into/exact").read_bytes(), b"")
+        # What cannot be done is said, and the rest is done.
+        code, _, err = ours("zscp", port, f"{at}:{d}/nothing", f"{at}:{d}/src/one", d / "into")
+        eq(code, 1); has(err, "nothing: no such file")
+        code, _, err = ours("zscp", port, src, f"{at}:{d}/into"); eq(code, 1); has(err, "is a directory")
+        os.chmod(src / "one", 0)
+        code, _, err = ours("zscp", port, f"{at}:{d}/src/one", d / "x"); eq(code, 1); has(err, "permission denied")
+        os.chmod(src / "one", 0o644)
+        (d / "loop").mkdir(); (d / "loop/again").symlink_to(".")
+        code, _, err = ours("zscp", port, "-r", f"{at}:{d}/loop", d / "loop2"); eq(code, 1); has(err, "again")
+
+
+@test
+def zsftp_commands():
+    for name, port in servers():
+        d = work(f"zsftp.{name}")
+        tree(d / "src")
+        script = f"""cd {d}
+pwd
+mkdir new
+cd new
+put -r -c {d}/src
+ls src
+ls -l src/one
+mv src/one "two words"
+ls two\\ words
+ln target link
+chmod 600 "two words"
+rm "two words"
+rm link
+cd ..
+rmdir new/src/sub/deeper/x
+"""
+        code, out, err = ours("zsftp", port, "-b", f"{USER}@127.0.0.1", input=script.encode())
+        eq(code, 1); has(err, "no such file")
+        lines = out.decode().splitlines()
+        eq(lines[:5], [str(d), "empty", "exact", "one", "sub"])
+        has(lines[5], "-rwxr-x--x"); has(lines[5], "Nov  9 2004 "); has(lines[5], "/new/src/one")
+        eq(lines[6:], [f"{d}/new/two words"])
+        eq(sorted(p.name for p in (d / "new").iterdir()), ["src"])
+        code, out, err = ours("zsftp", port, "-b", f"{USER}@127.0.0.1", input=f"lcd {d}\nget -r new/src got\nget {d}/new/src/empty\nexit\nnothing\n".encode(), cwd=d)
+        eq(code, 1); has(err, "no such file")
+        code, out, err = ours("zsftp", port, "-b", f"{USER}@127.0.0.1", input=f"lcd {d}\nget -r {d}/new/src got\nget {d}/new/src/empty\nexit\nnothing\n".encode())
+        eq((code, out, err), (0, b"", ""))
+        same(d / "new/src", d / "got"); eq((d / "empty").exists(), True)
+    t = Terminal([BIN / "zsftp", "--no-agent", "-p", port, "-i", user, "--known-hosts", known(port), f"{USER}@127.0.0.1"])
+    t.expect(b"zsftp> "); t.type(b"nonsense\n"); t.expect(b"unknown command nonsense"); t.expect(b"zsftp> ")
+    t.type(f"get {d}/src/sub/big {d}/big\n".encode()); t.expect(b"4.8MiB  100%"); t.expect(b"zsftp> "); t.type(b"exit\n"); eq(t.finish(), 0)
+
+
+@test
+def openssh_sftp_with_our_server():
+    d = work("their.sftp")
+    src = tree(d / "src")
+    # OpenSSH's sftp leaves links out.
+    (src / "sub/link").unlink()
+    script = f"""put -Rp {src} {d}/up
+get -Rp {d}/src {d}/down
+ls -la {d}/src
+rename {d}/up/one {d}/up/uno
+symlink ../here {d}/up/sym
+ln {d}/up/uno {d}/up/hard
+chmod 640 {d}/up/uno
+mkdir {d}/up/made
+rmdir {d}/up/made
+rm {d}/up/exact
+get -a {d}/src/sub/big {d}/part
+cd {d}/src
+pwd
+"""
+    (d / "part").write_bytes((src / "sub/big").read_bytes()[:3_000_000])
+    code, out, err = run([O / "bin/sftp", "-q", "-b", "-", "-D", BIN / "zsftp-server"], input=script.encode())
+    eq((code, err), (0, ""))
+    same(src, d / "down", meta=True)
+    has(out.decode(), "-rwxr-x--x"); has(out.decode(), f"Remote working directory: {d}/src")
+    eq(os.readlink(d / "up/sym"), "../here"); eq((d / "up/uno").stat().st_nlink, 2); eq(oct((d / "up/uno").stat().st_mode & 0o777), "0o640")
+    eq((d / "up/exact").exists() or (d / "up/made").exists(), False)
+    eq((d / "part").read_bytes() == (src / "sub/big").read_bytes(), True)
+    for refused, why in ((f"rmdir {d}/src", "Failure"), (f"get {d}/nothing", "not found"), (f"mkdir {d}/src", ""), (f"ls /root/x", "")):
+        code, out, err = run([O / "bin/sftp", "-q", "-b", "-", "-D", BIN / "zsftp-server"], input=(refused + "\n").encode())
+        eq(code, 1); has(err + out.decode(), why)
+
+
+EVIL = r'''
+import struct, sys
+i, o = sys.stdin.buffer, sys.stdout.buffer
+name, kind = sys.argv[1].replace("EMPTY", "").encode().decode("unicode_escape").encode("latin-1"), sys.argv[2]
+s = lambda b: struct.pack(">I", len(b)) + b
+def out(t, body): o.write(s(bytes([t]) + body)); o.flush()
+listed = 0
+while True:
+    head = i.read(4)
+    if len(head) < 4: break
+    m = i.read(struct.unpack(">I", head)[0]); t, id = m[0], m[1:5]
+    attrs = struct.pack(">II", 4, 0o40755 if kind == "dir" and listed == 0 else 0o100644)
+    if t == 1: out(2, struct.pack(">I", 3))
+    elif t in (7, 17): out(105, id + attrs)
+    elif t in (3, 11): out(102, id + s(b"h"))
+    elif t == 12 and not listed: listed = 1; out(104, id + struct.pack(">I", 1) + s(name) + s(name) + struct.pack(">II", 4, 0o100644))
+    elif t == 5: out(103, id + s(b"x" * (40000 if kind == "long" else 0)))
+    elif t == 16: out(104, id + struct.pack(">I", 1) + s(b"/") + s(b"/") + struct.pack(">I", 0))
+    else: out(101, id + struct.pack(">I", 1 if t in (5, 12) else 0) + s(b"") + s(b""))
+'''
+
+
+@test
+def a_server_that_sends_paths_for_names():
+    d = work("evil")
+    (d / "evil.py").write_text(EVIL)
+    port = None
+    for i, (name, kind) in enumerate((("../out", "dir"), ("/tmp/zig-ssh-out", "dir"), ("a\\0b", "dir"), ("EMPTY", "dir"), ("x", "long"), ("x", "none"))):
+        port = sshd()
+        config = D / f"sshd.{port}"
+        config.write_text(config.read_text().replace(f"Subsystem sftp {O}/libexec/sftp-server", f"Subsystem sftp {sys.executable} {d}/evil.py '{name}' {kind}"))
+        q = [q for q in procs if q.args[-1] == str(config)][0]
+        q.kill(); q.wait(); spawn([O / "sbin/sshd", "-D", "-e", "-f", config], f"sshd.{port}.log"); wait_port(port)
+        (d / f"in{i}").mkdir()
+        code, _, err = ours("zscp", port, "-r", f"{USER}@127.0.0.1:x", d / f"in{i}/x")
+        eq(code != 0, True); has(err, "a name that is a path" if kind == "dir" else "makes no sense")
+        eq([p.name for p in d.rglob("*") if p.name in ("out",)] + [p for p in ("/tmp/zig-ssh-out",) if os.path.exists(p)], [])
+
+
+@test
+def raw_server_requests():
+    """What no client of ours sends."""
+    d = work("raw")
+    (d / "a").write_bytes(b"A"); (d / "b").write_bytes(b"B")
+    s = lambda b: struct.pack(">I", len(b)) + b
+    path = lambda name: s(str(d / name).encode())
+    def talk(*messages):
+        code, out, err = run([BIN / "zsftp-server"], input=b"".join(s(m) for m in (b"\x01\0\0\0\x03", *messages)))
+        replies = []
+        while out:
+            n = struct.unpack(">I", out[:4])[0]; replies.append(out[4:4 + n]); out = out[4 + n:]
+        return code, replies[1:], err
+    status = lambda m: (m[0], struct.unpack(">I", m[5:9])[0])
+    id = b"\0\0\0\x07"
+    read = struct.pack(">II", 1, 0)
+    # The draft's rename replaces nothing.
+    _, r, _ = talk(bytes([18]) + id + path("a") + path("b"), bytes([18]) + id + path("a") + path("c"))
+    eq([status(m) for m in r], [(101, 4), (101, 0)]); eq(((d / "b").read_bytes(), (d / "c").read_bytes()), (b"B", b"A"))
+    # The first handle, closed; its place has another file.
+    first = s(struct.pack(">II", 0, 0))
+    _, r, _ = talk(bytes([3]) + id + path("b") + read, bytes([4]) + id + first, bytes([3]) + id + path("c") + read, bytes([5]) + id + first + struct.pack(">QI", 0, 10), bytes([4]) + id + first)
+    eq([m[0] for m in r], [102, 101, 102, 101, 101]); eq([status(r[1]), status(r[3]), status(r[4])], [(101, 0), (101, 5), (101, 5)])
+    # Handles that are none, offsets that are too far, a name with a zero in it, no such request.
+    far = struct.pack(">Q", 2**63 - 1)
+    _, r, _ = talk(bytes([3]) + id + path("b") + read, bytes([5]) + id + first + far + struct.pack(">I", 10), bytes([5]) + id + first + b"\xff" * 12,
+        bytes([5]) + id + s(b"") + b"\0" * 12, bytes([12]) + id + first, bytes([17]) + id + s(b"/etc\0x"), bytes([99]) + id, bytes([200]) + id + s(b"x@y"), bytes([5]) + id + first + struct.pack(">QI", 0, 0xffffffff))
+    eq([m[0] for m in r], [102] + [101] * 7 + [103]); eq([status(m)[1] for m in r[1:8]], [5, 5, 5, 5, 5, 8, 8]); eq(r[8][9:], b"B")
+    # Too many handles are refused, and the rest goes on.
+    _, r, _ = talk(*[bytes([3]) + id + path("b") + read] * 66, bytes([17]) + id + path("b"))
+    eq([m[0] for m in r], [102] * 64 + [101] * 2 + [105])
+    # A message that is none ends it.
+    for bad in (bytes([3]) + id, b"\x03", bytes([3]) + id + path("b") + read + b"x"):
+        code, r, err = talk(bad); eq((code, r), (1, [])); has(err, "Malformed")
+    eq(run([BIN / "zsftp-server"], input=b"\xff" * 4)[0], 1)
 
 
 if __name__ == "__main__":

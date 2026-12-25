@@ -27,7 +27,7 @@ until the connection ends:
         pty-req    -> openPty; reply
         shell      -> spawn; reply
         exec       -> spawn the login shell with -c and the command; reply
-        subsystem  -> refuse (sftp: later)
+        subsystem  -> "sftp": spawn zsftp-server, over pipes; reply. Refuse others
         window_change -> TIOCSWINSZ on the master
         data       -> write to the master; consumed() for as much as it took
         eof        -> close the shell's stdin, if that is a pipe
@@ -59,6 +59,6 @@ Rules the loop must keep:
 2. Replace `handleConnection` by the loop, passwords only, one session, pty and pipes. Delete `ssh.zig` and `crypto.zig`.
 3. Test in QEMU with OpenSSH's `ssh` and with `zssh`: a password, a wrong one, root, a terminal and its size, `exec` with its exit status, 100 MiB each way, `RekeyLimit=1M`, and a connection that says nothing.
 4. The same on C4A and C4D.
-5. Authorised keys. Then SFTP, once zig_ssh has it.
+5. Authorised keys. Then the subsystem `sftp` with `zsftp-server`, which `zscp`, `zsftp` and OpenSSH's scp and sftp use.
 
 Clients need Ed25519 host keys and either strict key exchange or AES-GCM: OpenSSH from 9.6 on, or an older one with `aes256-gcm@openssh.com`.

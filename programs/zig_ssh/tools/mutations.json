@@ -863,8 +863,8 @@
  {
   "file": "src/cli/login.zig",
   "what": "an unknown host key without a question",
-  "old": "if (!o.accept_new) {",
-  "new": "if (!o.accept_new and o.batch) {",
+  "old": "if (!o.accept_new or u.other_kinds) {",
+  "new": "if ((!o.accept_new or u.other_kinds) and o.batch) {",
   "tests": [
    "interop:host_keys"
   ]
@@ -1029,6 +1029,160 @@
   "new": "ch.held",
   "tests": [
    "server"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "more given back than was received",
+  "old": "const n: u32 = @intCast(@min(len, ch.held));\n        ch.held -= n;",
+  "new": "const n: u32 = @intCast(len);\n        ch.held -|= n;",
+  "tests": [
+   "server"
+  ]
+ },
+ {
+  "file": "src/cli/login.zig",
+  "what": "--accept-new for a host known by other keys",
+  "old": "if (!o.accept_new or u.other_kinds) {",
+  "new": "if (!o.accept_new) {",
+  "tests": [
+   "interop:host_keys"
+  ]
+ },
+ {
+  "file": "src/sftp.zig",
+  "what": "the draft's order for symlinks",
+  "old": "try w.string(x.target);\n            try w.string(x.link);",
+  "new": "try w.string(x.link);\n            try w.string(x.target);",
+  "tests": [
+   "sftp"
+  ]
+ },
+ {
+  "file": "src/sftp.zig",
+  "what": "a path is a name",
+  "old": "std.mem.indexOfAny(u8, name, \"/\\x00\") == null",
+  "new": "std.mem.indexOfAny(u8, name, \"\\x00\") == null",
+  "tests": [
+   "sftp",
+   "interop:a_server_that"
+  ]
+ },
+ {
+  "file": "src/sftp.zig",
+  "what": "the directory above is a name",
+  "old": "or std.mem.eql(u8, name, \"..\")) return false",
+  "new": ") return false",
+  "tests": [
+   "sftp"
+  ]
+ },
+ {
+  "file": "src/sftp.zig",
+  "what": "no limit on a message",
+  "old": "if (len == 0 or len > max_message) return error.Malformed;",
+  "new": "if (len == 0) return error.Malformed;",
+  "tests": [
+   "sftp"
+  ]
+ },
+ {
+  "file": "src/sftp.zig",
+  "what": "answers to nothing",
+  "old": "orelse return error.UnexpectedReply;",
+  "new": "orelse return null;",
+  "tests": [
+   "sftp"
+  ]
+ },
+ {
+  "file": "src/sftp.zig",
+  "what": "an answer counts twice",
+  "old": "c.waiting[place] = 0;",
+  "new": "_ = place;",
+  "tests": [
+   "sftp"
+  ]
+ },
+ {
+  "file": "src/sftp.zig",
+  "what": "no limit on a handle",
+  "old": "if (handle.len > max_handle) return error.Malformed;",
+  "new": "",
+  "tests": [
+   "sftp"
+  ]
+ },
+ {
+  "file": "src/sftp.zig",
+  "what": "any version",
+  "old": "if (try r.int() != version) return error.UnsupportedVersion;",
+  "new": "_ = try r.int();",
+  "tests": [
+   "sftp"
+  ]
+ },
+ {
+  "file": "src/sftp.zig",
+  "what": "unknown attributes accepted",
+  "old": "!= 0) return error.Malformed;\n        var a: Attrs = .{};",
+  "new": "!= 0) {}\n        var a: Attrs = .{};",
+  "tests": [
+   "sftp"
+  ]
+ },
+ {
+  "file": "src/sftp.zig",
+  "what": "names not read before they are given out",
+  "old": "_ = try Attrs.read(&r);\n            }\n            break :names",
+  "new": "}\n            break :names",
+  "tests": [
+   "sftp"
+  ]
+ },
+ {
+  "file": "src/cli/remote.zig",
+  "what": "paths for names written",
+  "old": "if (!sftp.isPlainName(name.name)) return fail(",
+  "new": "if (!sftp.isPlainName(name.name)) say(",
+  "tests": [
+   "interop:a_server_that"
+  ]
+ },
+ {
+  "file": "src/cli/remote.zig",
+  "what": "more data than was asked for",
+  "old": "if (bytes.len == 0 or bytes.len > piece.len) return",
+  "new": "if (bytes.len == 0) return",
+  "tests": [
+   "interop:a_server_that"
+  ]
+ },
+ {
+  "file": "src/cli/remote.zig",
+  "what": "files not cut to their new length",
+  "old": ".CREAT = true, .TRUNC = true, .CLOEXEC = true }, @intCast(mode",
+  "new": ".CREAT = true, .TRUNC = false, .CLOEXEC = true }, @intCast(mode",
+  "tests": [
+   "interop:zscp"
+  ]
+ },
+ {
+  "file": "src/cli/zsftp-server.zig",
+  "what": "handles that were closed",
+  "old": "or std.mem.readInt(u32, name[4..8], .big) != s.generations[i]) return",
+  "new": ") return",
+  "tests": [
+   "interop:raw_server"
+  ]
+ },
+ {
+  "file": "src/cli/zsftp-server.zig",
+  "what": "rename replaces a file",
+  "old": "cwd.renamePreserve(from, cwd, to, io)",
+  "new": "@as(Dir.RenamePreserveError!void, @errorCast(cwd.rename(from, cwd, to, io)))",
+  "tests": [
+   "interop:raw_server"
   ]
  }
 ]

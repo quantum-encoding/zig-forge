@@ -12,6 +12,8 @@ pub const key_file = @import("key_file.zig");
 pub const known_hosts = @import("known_hosts.zig");
 pub const agent = @import("agent.zig");
 pub const text = @import("text.zig");
+pub const sftp = @import("sftp.zig");
+pub const listing = @import("listing.zig");
 
 pub const Entropy = @import("entropy.zig").Entropy;
 pub const Transport = transport.Transport;

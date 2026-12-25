@@ -297,6 +297,29 @@ test "sessions" {
     try expectEqual(null, try p.heard());
 }
 
+test "bytes given back late, to a channel that has the number of another" {
+    var p: Pair = undefined;
+    try p.init(false);
+    defer p.deinit();
+    try p.toOpen();
+    for (0..2) |_| {
+        try p.say(.{ @as(u8, 90), "session", 50, 100, 100 });
+        try expectEqual(0, (try p.event()).?.channel.opened);
+        _ = try p.heard();
+        try p.say(.{ @as(u8, 94), 0, "four" });
+        _ = (try p.event()).?.channel.data;
+        try p.s.channels.consumed(&p.s.t, 0, ssh.channels.window);
+        try p.s.channels.consumed(&p.s.t, 0, ssh.channels.window);
+        // The window has not grown by more than was received.
+        try expectEqual(null, try p.heard());
+        try expectEqual(ssh.channels.window, p.s.channels.list[0].receive_window + p.s.channels.list[0].consumed);
+        try p.say(.{ @as(u8, 97), 0 });
+        try expectEqual(0, (try p.event()).?.channel.closed);
+        try p.expectHeard(.{ @as(u8, 97), 50 });
+        try p.s.channels.consumed(&p.s.t, 0, 4);
+    }
+}
+
 fn hostile(seed: u64) !void {
     var prng: std.Random.DefaultPrng = .init(seed);
     const random = prng.random();

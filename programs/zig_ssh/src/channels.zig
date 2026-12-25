@@ -162,12 +162,14 @@ pub const Channels = struct {
         return done;
     }
 
-    /// `n` bytes of the data events are dealt with: the peer may send as many more.
-    pub fn consumed(c: *Channels, t: *Transport, id: Id, n: usize) CallError!void {
+    /// `len` bytes of the data events are dealt with: the peer may send as many more. No more
+    /// counts than the channel has received: the bytes may be those of a channel that is closed,
+    /// whose number the peer has got again.
+    pub fn consumed(c: *Channels, t: *Transport, id: Id, len: usize) CallError!void {
         const ch = c.get(id) catch return;
-        std.debug.assert(n <= ch.held);
-        ch.held -= @intCast(n);
-        ch.consumed += @intCast(n);
+        const n: u32 = @intCast(@min(len, ch.held));
+        ch.held -= n;
+        ch.consumed += n;
         if (ch.consumed < window / 2 or ch.got_eof or ch.sent_close) return;
         try c.sendInt(t, Message.window_adjust, ch.remote, ch.consumed);
         ch.receive_window += ch.consumed;

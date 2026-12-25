@@ -1,6 +1,6 @@
 # zig_ssh
 
-SSH 2 (RFC 4251 to 4254) in pure Zig, client and server, as a core without I/O, and `zssh`, a client for a terminal. SFTP is not written yet.
+SSH 2 (RFC 4251 to 4254) in pure Zig, client and server, with SFTP version 3, as a core without I/O; and the programs `zssh`, `zscp`, `zsftp` and `zsftp-server`.
 
 ## What it does
 
@@ -13,6 +13,7 @@ SSH 2 (RFC 4251 to 4254) in pure Zig, client and server, as a core without I/O, 
 - **Letting in** (`server`): publickey with Ed25519, and password. The caller says who may; the signature is checked before it is asked. A yes to a key that was only offered logs nobody in. Refusals (6) and requests (30) are limited.
 - **Sessions** (`channels`): a pty, environment, shell, command or subsystem, window sizes, signals, exit status, flow control.
 - **Files:** OpenSSH private keys (`key_file`), read and written, with aes256-ctr or aes256-gcm under a passphrase; `known_hosts` with patterns, exceptions, hashed names, ports and `@revoked`.
+- **SFTP** (`sftp`): the messages of version 3 for both sides, and OpenSSH's posix-rename, hardlink, fsync, lsetstat and limits.
 - **Agent** (`agent`): the keys an agent has, and signatures from it.
 - `text` makes what the other side says fit for a terminal.
 - EXT_INFO (RFC 8308) with `server-sig-algs`, and OpenSSH's ping.
@@ -33,6 +34,28 @@ zssh [options] [user@]host [command...]
 
 The exit status is the command's, or 255.
 
+## zscp and zsftp
+
+```
+zscp [options] [user@]host:path... path
+zscp [options] path... [user@]host:path
+zsftp [options] [user@]host
+```
+
+Both take the options of `zssh` for the host, the keys and the host key. `zscp -r` copies directories, `-c` keeps times and permissions; `zscp` always speaks SFTP, never the old protocol of rcp. `zsftp --help` lists its commands; `zsftp -b` reads them from a pipe and stops at the first that fails.
+
+A server that sends a path, `..` or an empty name as the name of a file ends the copy: nothing is written outside of the target. Links are followed, up to 64 directories deep. Set-user-id, set-group-id and sticky bits are not copied.
+
+## zsftp-server
+
+The server's end, on stdin and stdout, to be started by an SSH server as the subsystem `sftp`, after it has become the user:
+
+```
+Subsystem sftp /path/to/zsftp-server
+```
+
+It can do what that user can, and confines nobody to a directory. At most 64 files are open at once.
+
 ## A server
 
 `tools/serve.zig` is a small one, for the tests: it starts no programs. [docs/zsshd.md](docs/zsshd.md) plans the change of Zigix's zsshd to this library. A server has to keep time itself: end a connection that is not logged in after a while, and answer wrong passwords late.
@@ -40,6 +63,8 @@ The exit status is the command's, or 255.
 ## What it does not do
 
 - As a server: no keyboard-interactive, no login that needs two methods, no environment from the client unless the caller takes it.
+- No copy between two other machines, no resuming, no limit on speed. `zsftp` has no history and no completion.
+- SFTP: no version but 3; no copy-data, statvfs, expand-path, home-directory or users-groups-by-id.
 - No forwarding: not of ports, sockets, X11 or the agent. A server that opens a channel is refused.
 - No changing of a password that the server calls expired.
 - `known_hosts`: `@cert-authority` lines are ignored. A host known only by RSA or ECDSA keys counts as unknown, and `zssh` says so.
@@ -84,8 +109,12 @@ After an error from `next`, `pendingOutput` holds the goodbye that tells the pee
 - `files`: OpenSSH's own test keys, `known_hosts` and pattern tests, and a key from ssh-keygen with aes256-gcm.
 - `login`: the client against a server written message by message, and arbitrary messages in each state.
 - `server`: the same for the server.
+- `sftp`: an exchange between OpenSSH's sftp and sftp-server, read and written again byte for byte, cut and damaged.
+- `cli`: small parts of the programs.
 - `fuzz`: damaged recordings, and arbitrary messages under the right keys.
 
-`tools/interop.py` runs `zssh` against OpenSSH's sshd and ssh-agent and against asyncssh, and OpenSSH's ssh and asyncssh against `tools/serve.zig`, on 127.0.0.1 with keys made for the run. It is not part of `zig build test`.
+`tools/interop.py` runs `zssh`, `zscp` and `zsftp` against OpenSSH's sshd, sftp-server and ssh-agent and against asyncssh, OpenSSH's ssh and asyncssh against `tools/serve.zig`, and OpenSSH's sftp against `zsftp-server`, on 127.0.0.1 with keys made for the run. It is not part of `zig build test`.
+
+The same runs have been made with the programs built without a libc (x86_64-linux-none) and with those for macOS against its own OpenSSH, there without asyncssh. Nothing has been run on Zigix yet.
 
 `tools/record.sh` makes new recordings from an OpenSSH you name; a change to what we offer needs that. `tools/mutate.py` breaks the source one check at a time: see [MUTATIONS.md](MUTATIONS.md). Sources of the test data are in [testdata/README.md](testdata/README.md).

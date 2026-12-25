@@ -251,8 +251,9 @@ pub const Connection = struct {
                 \\should have. Only if it is the one above, delete line {d} and connect again.
             , .{ name, key.fingerprint(), old.key.fingerprint(), path, old.line, old.line }),
             .unknown => |u| {
-                if (u.other_kinds) say("{s} is known by other kinds of keys, which zssh does not have, and not by an Ed25519 key.", .{name});
-                if (!o.accept_new) {
+                // Someone in between could offer the one kind that is not known: a person has to look.
+                if (u.other_kinds) say("CAREFUL: {s} is known by other kinds of keys, which are not supported here, and not by an Ed25519 key.", .{name});
+                if (!o.accept_new or u.other_kinds) {
                     if (o.batch) return fail("the host key of {s} is not known: {s}", .{ name, key.fingerprint() });
                     say("The host key of {s} is not known. Its fingerprint is\n  {s}", .{ name, key.fingerprint() });
                     if (!try c.yes("Is that right? Type yes to connect and remember it: ")) return fail("not connected", .{});

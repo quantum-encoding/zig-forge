@@ -112,9 +112,26 @@ Each row breaks one check in the source; `red` means that the named tests then f
 | `src/server.zig` | any service | server | red |
 | `src/server.zig` | passwords where there are none | server | red |
 | `src/server.zig` | a change of password counts as a password | server | red |
-| `src/server.zig` | channels before the login | server | red (does not end) |
+| `src/server.zig` | channels before the login | server | red |
 | `src/server.zig` | requests after the login break the connection | server | red |
 | `src/channels.zig` | no limit on sessions | server | red |
 | `src/channels.zig` | any type of channel | server | red |
 | `src/channels.zig` | an exit status from the client | server | red |
 | `src/channels.zig` | data after our close is given out | server | red |
+| `src/channels.zig` | more given back than was received | server | red |
+| `src/cli/login.zig` | --accept-new for a host known by other keys | interop:host_keys | red |
+| `src/sftp.zig` | the draft's order for symlinks | sftp | red |
+| `src/sftp.zig` | a path is a name | sftp, interop:a_server_that | red |
+| `src/sftp.zig` | the directory above is a name | sftp | red |
+| `src/sftp.zig` | no limit on a message | sftp | red |
+| `src/sftp.zig` | answers to nothing | sftp | red |
+| `src/sftp.zig` | an answer counts twice | sftp | red |
+| `src/sftp.zig` | no limit on a handle | sftp | red |
+| `src/sftp.zig` | any version | sftp | red |
+| `src/sftp.zig` | unknown attributes accepted | sftp | red |
+| `src/sftp.zig` | names not read before they are given out | sftp | red |
+| `src/cli/remote.zig` | paths for names written | interop:a_server_that | red |
+| `src/cli/remote.zig` | more data than was asked for | interop:a_server_that | red |
+| `src/cli/remote.zig` | files not cut to their new length | interop:zscp | red |
+| `src/cli/zsftp-server.zig` | handles that were closed | interop:raw_server | red |
+| `src/cli/zsftp-server.zig` | rename replaces a file | interop:raw_server | red |

@@ -4,6 +4,8 @@
 
 `recordings/` holds the bytes that OpenSSH 10.6p2 (`VERSION`) sent to `tools/record.zig` on 127.0.0.1, made by `tools/record.sh`: `server.*` by sshd, `client.*` by ssh. Our side used the fixed randomness of `src/testing.zig`. OpenSSH was built from `openssh-10.6p2.tar.gz` of <https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/>.
 
+`recordings/sftp.client` and `recordings/sftp.server` are what sftp and sftp-server of the same OpenSSH said to each other, made by `tools/record_sftp.py`.
+
 `keygen/` was made for these tests by OpenSSH 10.6p2: `ssh-keygen -t ed25519 -a 4 -Z aes256-gcm@openssh.com -N mekmitasdigoat -C gcm`.
 
 The vectors in `src/anchors_test.zig` are from:
@@ -19,6 +21,8 @@ The cases in `src/files_test.zig` are from `regress/unittests/hostkeys/test_iter
 SHA-256:
 
 ```
+a95751bc4a9ac5c7ed60cb4f0fc4233c2420ea90868d393b233dac5848be3a6b  recordings/sftp.client
+4d42679cc9be1758f90b5bbcbe84afaf18628646ae824ef27b458f24f9f4a5e6  recordings/sftp.server
 6896947d952c0ffa9cfc676df6c666ce98e1dfe52d7d0224d9de3ea2d689bd7d  keygen/ed25519_gcm
 2ae64ca3905caf49c10df7246124aa36088dcb33ab5fae1710a40468ff1c5899  keygen/ed25519_gcm.pub
 74f95c1990e3512af471cf6fb58d08a8078bbab597e7ee86a7ccd233f6855fd1  openssh/ed25519_1
