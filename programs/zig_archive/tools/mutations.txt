@@ -1,0 +1,17 @@
+# file ==> text ==> new text
+tar ==> want == s.u or want == s.s ==> want == s.u
+tar ==> want == s.u or want == s.s ==> want == s.s
+tar ==> r.stored = over.size orelse noted; ==> r.stored = noted;
+tar ==> for (r.globals.items) |g| try over.set(a, limits, g); ==> 
+tar ==> return .{ .sec = -whole - 1, .nsec = 1_000_000_000 - ns }; ==> return .{ .sec = -whole, .nsec = 1_000_000_000 - ns };
+tar ==> if (star) 476 else 500 ==> 500
+tar ==> e.name[e.name.len - 1] == '/') e.kind = .dir; ==> false) e.kind = .dir;
+tar ==> v |= b; ==> v |= b & 0x7f;
+tar ==> return (block - size % block) % block; ==> return block - size % block;
+tar ==> while (m.len > 0 and r.pos >= m.*[0].offset + m.*[0].len) ==> if (m.len > 0 and r.pos >= m.*[0].offset + m.*[0].len)
+tar ==> r.failure = e; ==> r.failure = null;
+cpio ==> return @intCast((4 - r.at % 4) % 4); ==> return @intCast(4 - r.at % 4);
+cpio ==> r.padding = (4 - e.size % 4) % 4; ==> r.padding = 0;
+cpio ==> e.kind() == .file and e.size > 0) f[12] else null; ==> e.size > 0) f[12] else null;
+names ==> if (named or depth == 0) return false; ==> if (depth == 0) return false;
+names ==> if (named or depth == 0) return false; ==> if (named) return false;
