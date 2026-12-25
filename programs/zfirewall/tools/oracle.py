@@ -453,6 +453,17 @@ def case_tcp(k, rng, name):
         # ignore it; the kernel lets it disturb the handshake, so nothing after it compares.
         c.send(sd, seg(server, client, "RA", seq=0, ack=client.nxt + rng.choice([1000, -1000])), cls="tcp_window")
         return c
+    if r < 0.32 and r >= 0.26:  # both sides call at once (RFC 9293 figure 7)
+        c.send(sd, seg(server, client, "S", opts=syn_opts(server)))
+        server.nxt += 1
+        client.rcv = server.nxt
+        c.send(cd, seg(client, server, "SA", seq=client.isn, opts=syn_opts(client)))
+        c.send(sd, seg(server, client, "SA", seq=server.isn, opts=syn_opts(server)))
+        c.send(cd, seg(client, server, "PA", data=b"hello"))
+        client.nxt += 5
+        server.rcv = client.nxt
+        c.send(sd, seg(server, client, "A"))
+        return c
     if r < 0.26:  # an answer to some older SYN (RFC 9293 figures 8 and 9), and its refutation
         old = client.isn - rng.randint(10, 1000)
         c.send(sd, seg(server, client, rng.choice(["SA", "A"]), ack=old))

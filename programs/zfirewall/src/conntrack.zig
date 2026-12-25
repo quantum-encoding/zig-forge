@@ -155,9 +155,25 @@ pub const Table = struct {
         return null;
     }
 
+    /// Slots `insert` looks at for expired entries before it counts what is free.
+    const insert_sweep = 4;
+
     /// Whether `insert` would find room, evicting if it must.
-    pub fn hasRoom(self: *const Table, d: t.Direction) bool {
-        return self.free != nil and !self.inboundFull(d) or self.victim(d) != null;
+    pub fn hasRoom(self: *const Table, k: Key, d: t.Direction, now: u64) bool {
+        if (self.free != nil and !self.inboundFull(d) or self.victim(d) != null) return true;
+        // Then only what `insert` clears away first can help: expired entries, and an earlier
+        // connection with the same key.
+        const need_inbound = self.inboundFull(d);
+        for (0..@min(insert_sweep, self.entries.len)) |i| {
+            const e = &self.entries[(self.sweep_at + i) % self.entries.len];
+            if (e.used and e.expires <= now and (!need_inbound or e.subject.direction == .in)) return true;
+        }
+        var i = self.bucketOf(k).*;
+        while (i != nil) : (i = self.entries[i].next) {
+            const e = &self.entries[i];
+            if (e.key.eql(k)) return !need_inbound or e.subject.direction == .in;
+        }
+        return false;
     }
 
     fn inboundFull(self: *const Table, d: t.Direction) bool {
@@ -176,7 +192,7 @@ pub const Table = struct {
     /// Add a connection nobody has answered yet. Null when only established connections are
     /// left to evict. The caller has made sure there is no live entry with this key.
     pub fn insert(self: *Table, k: Key, subject: table.Subject, starter_is_b: bool, now: u64) ?u32 {
-        self.sweep(now, 4);
+        self.sweep(now, insert_sweep);
         const bucket = self.bucketOf(k);
         var i = bucket.*;
         while (i != nil) : (i = self.entries[i].next) if (self.entries[i].key.eql(k)) {

@@ -351,7 +351,7 @@ pub const Firewall = struct {
         const d = self.ask(&subject, .new, meta.now, write, trace);
         if (!d.accepted()) return .{ .decision = d };
         if (!write) {
-            if (!self.connections.hasRoom(meta.direction)) return .{ .decision = .drop(.connection_table_full) };
+            if (!self.connections.hasRoom(key, meta.direction, meta.now)) return .{ .decision = .drop(.connection_table_full) };
             return .{ .decision = d };
         }
         const i = self.connections.insert(key, subject, from_b, meta.now) orelse

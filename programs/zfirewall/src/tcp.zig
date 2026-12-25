@@ -166,27 +166,23 @@ fn onSyn(c: *Connection, me: *Side, peer: *Side, seg: Segment) Step {
 
 fn onSynAck(c: *Connection, me: *Side, peer: *Side, seg: Segment) Step {
     if (peer.phase == .silent) return .{ .drop = .tcp_state };
-    switch (me.phase) {
-        .silent, .syn_sent => {
-            // It must acknowledge the SYN, and nothing not yet sent (RFC 9293 3.10.7.3).
-            if (!answers(peer, seg)) return stale(c, me, seg);
-            if (me.phase == .silent or seg.seq != me.isn) me.start(seg);
-            if (!me.offers_scale or !peer.offers_scale) {
-                me.scale = 0;
-                peer.scale = 0;
-            }
-            me.limit = later(me.limit, me.end +% peer.window);
-            me.window = @max(me.window, seg.window);
-            peer.limit = later(peer.limit, seg.ack +% @max(seg.window, 1));
-            peer.acked = later(peer.acked, seg.ack);
-            if (peer.phase == .syn_sent) peer.phase = .open;
-            return .{ .pass = c.* };
-        },
-        else => {
-            if (seg.seq != me.isn) return .{ .drop = .tcp_window };
-            return .{ .pass = c.* };
-        },
+    const settled = me.phase != .silent and me.phase != .syn_sent;
+    if (settled and seg.seq != me.isn) return .{ .drop = .tcp_window };
+    // A repeat, unless in a simultaneous open it is what acknowledges the other SYN.
+    if (settled and peer.phase != .syn_sent) return .{ .pass = c.* };
+    // It must acknowledge the SYN, and nothing not yet sent (RFC 9293 3.10.7.3).
+    if (!answers(peer, seg)) return stale(c, me, seg);
+    if (me.phase == .silent or seg.seq != me.isn) me.start(seg);
+    if (!me.offers_scale or !peer.offers_scale) {
+        me.scale = 0;
+        peer.scale = 0;
     }
+    me.limit = later(me.limit, me.end +% peer.window);
+    me.window = @max(me.window, seg.window);
+    peer.limit = later(peer.limit, seg.ack +% @max(seg.window, 1));
+    peer.acked = later(peer.acked, seg.ack);
+    if (peer.phase == .syn_sent) peer.phase = .open;
+    return .{ .pass = c.* };
 }
 
 /// Whether `seg` acknowledges the SYN of `peer`, and nothing `peer` has not sent.

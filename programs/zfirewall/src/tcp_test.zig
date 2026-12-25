@@ -174,7 +174,7 @@ test "RFC 9293 3.10.7.4: acceptability by segment length and window" {
         .{ 1099, 1, true },
         .{ 100, 1002, false },
         .{ 1200, 10, false },
-        .{ 100 -% 1002, 0, false }, // more than a window old
+        .{ @as(u32, 100) -% 1002, 0, false }, // more than a window old
         .{ 90, 10, true }, // a retransmission: the answer is an ACK (3.10.7.4)
     }) |k| {
         const got = tcp.step(c, 0, seg(k[0], 300, "A", k[1]));
@@ -208,8 +208,8 @@ test "RFC 5961 5.2: SND.UNA - MAX.SND.WND =< SEG.ACK =< SND.NXT" {
     var c = try established();
     try pass(&c, 1, seg(300, 100, "A", 500));
     try pass(&c, 0, seg(100, 800, "A", 0)); // SND.UNA = SND.NXT = 800, MAX.SND.WND = 1000
-    try expect(tcp.step(c, 0, seg(100, 800 -% 1000, "A", 0)) == .pass);
-    try expect(tcp.step(c, 0, seg(100, 800 -% 1001, "A", 0)) == .drop);
+    try expect(tcp.step(c, 0, seg(100, @as(u32, 800) -% 1000, "A", 0)) == .pass);
+    try expect(tcp.step(c, 0, seg(100, @as(u32, 800) -% 1001, "A", 0)) == .drop);
     try expect(tcp.step(c, 0, seg(100, 801, "A", 0)) == .drop);
 }
 
