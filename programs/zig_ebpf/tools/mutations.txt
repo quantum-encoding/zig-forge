@@ -1,0 +1,50 @@
+# file	old	new
+interp.zig	@as(i64, @as(i8,	@as(i64, @as(u8,
+interp.zig	if (b == 0) x else if (b == -1) 0 else	if (b == 0) 0 else if (b == -1) 0 else
+interp.zig	.arsh => @bitCast(a >> shift)	.arsh => x >> shift
+interp.zig	.sgt => a > b	.sgt => p > q
+interp.zig	.sle => a <= b	.sle => a < b
+interp.zig	return if (wide) v else @as(u32, @truncate(v));	return if (wide) v else v;
+interp.zig	if (l.signed) extend(v, l.size.bytes() * 8) else v	v
+interp.zig	.cmpxchg => vm.regs[0] = old	.cmpxchg => {}
+interp.zig	vm.regs[6..10].* = f.saved;	
+interp.zig	const gap = 0x10000;	const gap = 0;
+interp.zig	if (o < deepest or len	if ((o < deepest and o > deepest) or len
+interp.zig	0xdead_beef_0000_0000 + n	r.* +% (n - n)
+insn.zig	size == .dw) return error.UnknownOpcode;	false) return error.UnknownOpcode;
+insn.zig	break :alu with(a.src, .{ .code = code | aluClass(a.wide)	break :alu with(a.src, .{ .code = code | aluClass(true)
+check.zig	.lt => o +| 1,	.lt => o,
+check.zig	const is_null = taken == (j.cond == .eq);	const is_null = taken != (j.cond == .eq);
+check.zig	s.proven = @min(s.proven, t.proven);	
+check.zig	if (unset_a or unset_b) return .maybe;	
+check.zig	if (known != false) {	{
+check.zig	if (h == null or h.?.moves_packet) forgetPacket(s, .packet_stale);	
+asm.zig	if (wide) std.math.maxInt(i32) else std.math.maxInt(u32)	if (wide) std.math.maxInt(u32) else std.math.maxInt(u32)
+builder.zig	if (value <= std.math.maxInt(u32)) return	if (value <= std.math.maxInt(i32)) return
+core_relo.zig	if (at == 0 or at + 3 == name.len) name else name[0..at]	if (at <= name.len) name else name[0..at]
+core_relo.zig	from = s.bits / 8 / bytes * bytes;\n        while	from = s.bits / 8;\n        while
+core_relo.zig	if (a.len > 1 or s.n == 0) return false;	if (s.n == 0) return a.len == 0;
+core_relo.zig	if (b.value != f.value or place != at) return error.Ambiguous;	if (b.value != f.value) return error.Ambiguous;
+core_relo.zig	i.code = i.code & 0xe7 | @as(u8, @intFromEnum(to)) << 3;	_ = to;
+core_relo.zig	code[relo.at + 1] = poison_call;	
+core_relo.zig	s.* = saved;	_ = saved;
+object.zig	i.src = .r5;	i.src = .r1;
+object.zig	second.imm = @bitCast(@as(u32, @intCast(offset)));	second.imm = 0;
+object.zig	if (s.type == elf.Section.nobits) null else s.data	s.data
+object.zig	if (constant) read_only_for_programs else 0	if (!constant) read_only_for_programs else 0
+object.zig	if (x.words[0] / 8 == f.start) try func_info	try func_info
+object.zig	for (list.items) |g| place[g] = null;	
+object.zig	x.section < sec or (x.section == sec and x.words[0] / 8 < at)	(x.section == sec and x.words[0] / 8 < at)
+elf.zig	rest = std.math.sub(usize, rest, s.data.len) catch return error.BadElf;	rest -|= s.data.len;
+btf.zig	b.strings[off..];\n        const end = std.mem.indexOfScalar(u8, rest[0..@min(rest.len, max_name + 1)], 0)	b.strings[off..];\n        const end = std.mem.indexOfScalar(u8, rest, 0)
+core_relo.zig	return t.len != 0 and last.index == t.len - 1;	return last.index + 1 == t.len;
+core_relo.zig	try r.spend(relo.access.len);	try r.spend(0);
+core_relo.zig	try r.spend(t.name.len);	try r.spend(0);
+core_relo.zig	try r.spend(v.name.len);	try r.spend(0);
+core_relo.zig	try r.spend(m.name.len);	try r.spend(0);
+check.zig	c.reported += 1;\n        c.found.appendBounded(f) catch {};	c.found.appendBounded(f) catch {};\n        c.reported = c.found.items.len;
+btf.zig	if (t.flag) off & 0xffffff else off	off
+btf.zig	if (t.flag) @bitCast(@as(i64, @as(i32, @bitCast(v)))) else v	v
+core_relo.zig	if (@as(u32, @bitCast(i.imm)) != b) return	if (b != b) return
+core_relo.zig	if (i.off < 0 or i.off != b) return	if (b != b) return
+core_relo.zig	if (has != b) return error	if (has != has and b != b) return error
