@@ -82,7 +82,7 @@ python3 -I tools/mutate.py <zig> <scratch dir>             # MUTATIONS.md
 | GNU grep 3.12 `-oE` [3] | the same patterns | 2,995; in the other 5 grep disagrees with CPython |
 | GNU sed 4.10 `-E s///g` [3] | what groups `\1`, `\2` hold | 2,976 of 2,994; the 18 others are repeated groups that can match nothing or hold an anchor, where sed departs from the POSIX rule |
 | tmux 3.8a | `tools/e2e.py`: screen, cursor, clipboard, terminal modes, files, `kill -9` | 13 of 13 scenarios |
-| Linux, by ptrace | the program killed at each system call while saving: plain file, symbolic link, hard link | 171 of 171, nothing lost |
+| Linux, by ptrace | the program killed at each system call while saving: plain file, symbolic link, hard link | 177 of 177, nothing lost |
 
 The crash tests on a simulated disk (`src/save_test.zig`) stop at each of 343 operations over 12
 scenarios and look at 4,752 states a disk could be in after a power cut (each name change kept

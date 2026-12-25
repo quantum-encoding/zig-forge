@@ -1,5 +1,9 @@
 # Mutation tests
 
+The results below are for the text buffer, undo and Unicode (milestone 1). The list in
+`tools/mutations.json` also has the regular expressions, saving, recovery and the editor; their
+results are added when the full list has been run.
+
 Each mutation in `tools/mutations.json` breaks one rule in the source; `tools/mutate.py` runs
 the whole suite against it in a copy outside the repository and records which tests turned red.
 A mutation that does not compile counts as a failure of the tool, not as caught.

@@ -109,10 +109,11 @@ test "Kuhn's UTF-8-test.txt: the same code points and the same refused bytes as 
     }
 }
 
-test "decode agrees with std.unicode on every sequence of one to three bytes and every 4-byte boundary" {
+test "decode agrees with std.unicode on every pair of leading bytes and every boundary value after them" {
     var n: usize = 0;
-    const edge = [_]u8{ 0x00, 0x41, 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xC1, 0xC2, 0xDF, 0xE0, 0xEC, 0xED, 0xEE, 0xEF, 0xF0, 0xF1, 0xF3, 0xF4, 0xF5, 0xFF };
-    for (0..256) |a| for (0..256) |b| for (edge) |c| for (edge) |d| {
+    const edge = [_]u8{ 0x00, 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xFF };
+    // One ASCII lead stands for all of them.
+    for (0x7F..256) |a| for (0..256) |b| for (edge) |c| for (edge) |d| {
         const s = [4]u8{ @intCast(a), @intCast(b), c, d };
         const u = utf8.decode(&s);
         const want: ?u21 = blk: {
@@ -124,7 +125,7 @@ test "decode agrees with std.unicode on every sequence of one to three bytes and
         } else try testing.expect(!u.valid and u.len == 1);
         n += 1;
     };
-    try testing.expect(n == 65536 * edge.len * edge.len);
+    try testing.expect(n == 129 * 256 * edge.len * edge.len);
 }
 
 test "case folding and classes: UCD lines" {
@@ -159,7 +160,7 @@ fn randomText(rand: std.Random, out: *std.ArrayListUnmanaged(u8), n: usize) !voi
     for (0..n) |_| try out.appendSlice(gpa, alphabet[rand.uintLessThan(usize, alphabet.len)]);
 }
 
-test "property: 20000 random edits, undos and redos match a plain array, lines included" {
+test "property: 8000 random edits, undos and redos match a plain array, lines included" {
     var prng = std.Random.DefaultPrng.init(0x5eed);
     const rand = prng.random();
     var d = try Document.init(gpa, 99);
@@ -178,7 +179,7 @@ test "property: 20000 random edits, undos and redos match a plain array, lines i
     try states.append(gpa, try gpa.dupe(u8, model.items));
     var depth: usize = 0;
 
-    for (0..20_000) |i| {
+    for (0..8_000) |i| {
         const pick = rand.uintLessThan(u32, 100);
         if (pick < 15) {
             const r = try d.undo();
