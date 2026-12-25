@@ -86,6 +86,8 @@ pub const Content = struct {
     bytes: []const u8,
     mode: u32,
     link: bool = false,
+    /// Whose it is, for what takes its place: user and group.
+    owner: ?[2]u32 = null,
 };
 
 /// What a name stands for: null if nothing. Links are not followed. The caller owns the
@@ -97,7 +99,7 @@ pub fn read(a: std.mem.Allocator, path: []const u8, trust: Trust) sys.Error!?Con
     if (st.isLink()) {
         var buf: [4096]u8 = undefined;
         const to = try sys.readlinkAt(p.dir, p.leaf, &buf);
-        return .{ .bytes = a.dupe(u8, to) catch core.oom(), .mode = 0o120000, .link = true };
+        return .{ .bytes = a.dupe(u8, to) catch core.oom(), .mode = 0o120000, .link = true, .owner = .{ st.uid, st.gid } };
     }
     if (st.isDir()) return error.EISDIR;
     // A pipe or device could block or never end.
@@ -106,7 +108,7 @@ pub fn read(a: std.mem.Allocator, path: []const u8, trust: Trust) sys.Error!?Con
     defer sys.close(fd);
     const now = try sys.fstat(fd);
     if (!now.isReg()) return error.EINVAL;
-    return .{ .bytes = try readAll(a, fd, now.size), .mode = now.mode & 0o7777 };
+    return .{ .bytes = try readAll(a, fd, now.size), .mode = now.mode & 0o7777, .owner = .{ now.uid, now.gid } };
 }
 
 fn readAll(a: std.mem.Allocator, fd: sys.fd_t, size: u64) sys.Error![]u8 {
@@ -121,6 +123,27 @@ fn readAll(a: std.mem.Allocator, fd: sys.fd_t, size: u64) sys.Error![]u8 {
     return a.realloc(buf, n) catch core.oom();
 }
 
+/// The name being written to, which a signal that ends the program has to remove. It is
+/// noted before the file is made.
+var unfinished: ?Place = null;
+
+pub fn tidyOnSignals() void {
+    inline for (.{ "HUP", "INT", "TERM" }) |s| {
+        const n = comptime core.proc.sig(s);
+        if (!sys.isIgnored(n)) sys.onSignal(n, .{ .call = onSignal }) catch {};
+    }
+}
+
+fn onSignal(n: c_int) callconv(.c) void {
+    if (unfinished) |x| sys.unlinkAt(x.dir, x.leaf) catch {};
+    // The default action again, so that whoever waits learns of the signal.
+    const s: u8 = @intCast(n);
+    sys.onSignal(s, .default) catch {};
+    sys.maskSignal(s, false);
+    sys.kill(sys.getpid(), s) catch {};
+    sys.exit(128 +| s);
+}
+
 /// Put a file in place in one step: written under another name first. Whatever had the
 /// name is replaced, not written to, so a link there leads nowhere.
 pub fn write(p: Place, c: Content) sys.Error!void {
@@ -128,24 +151,52 @@ pub fn write(p: Place, c: Content) sys.Error!void {
     if (c.link) {
         while (true) {
             const t = try temp(&name);
+            unfinished = .{ .dir = p.dir, .leaf = t };
+            defer unfinished = null;
             sys.symlinkAt(c.bytes, p.dir, t) catch |e| if (e == error.EEXIST) continue else return e;
             errdefer sys.unlinkAt(p.dir, t) catch {};
+            if (c.owner) |o| {
+                const st = try sys.statAt(p.dir, t, .nofollow);
+                if (st.uid != o[0] or st.gid != o[1]) sys.chownAt(p.dir, t, o[0], o[1], .nofollow) catch |e| if (e != error.EPERM) return e;
+            }
             return sys.renameAt(p.dir, t, p.dir, p.leaf, .replace);
         }
     }
     while (true) {
         const t = try temp(&name);
+        unfinished = .{ .dir = p.dir, .leaf = t };
+        defer unfinished = null;
         const fd = sys.openAt(p.dir, t, .{ .mode = .w, .create = true, .excl = true, .nofollow = true, .perm = 0o600 }) catch |e|
             if (e == error.EEXIST) continue else return e;
         errdefer sys.unlinkAt(p.dir, t) catch {};
         {
             errdefer sys.close(fd);
             try sys.writeAll(fd, c.bytes);
+            if (c.owner) |o| try give(fd, o);
             try sys.fchmod(fd, c.mode & 0o777);
         }
         try sys.closeChecked(fd);
         return sys.renameAt(p.dir, t, p.dir, p.leaf, .replace);
     }
+}
+
+/// Give a new file its owner. Users other than root may do so with a group of theirs only,
+/// and otherwise keep the file.
+fn give(fd: sys.fd_t, owner: [2]u32) sys.Error!void {
+    const st = try sys.fstat(fd);
+    if (st.uid == owner[0] and st.gid == owner[1]) return;
+    sys.fchown(fd, owner[0], owner[1]) catch |e| {
+        if (e != error.EPERM) return e;
+        if (st.gid != owner[1]) sys.fchown(fd, st.uid, owner[1]) catch |x| if (x != error.EPERM) return x;
+    };
+}
+
+/// Open what the user named if it is there and no regular file, such as /dev/null or a
+/// pipe: that is written to and never replaced. Null for anything else.
+pub fn special(path: []const u8) sys.Error!?sys.fd_t {
+    const st = sys.stat(path) catch return null;
+    if (st.isReg() or st.isDir()) return null;
+    return try sys.open(path, .{ .mode = .w, .noctty = true });
 }
 
 /// A name nobody can guess, for a file on its way to its real one.
@@ -160,15 +211,23 @@ fn temp(name: *[18]u8) sys.Error![]const u8 {
     return name[0..17];
 }
 
-/// Keep the file under another name as well, by a second link if possible.
-pub fn keep(from: Place, to: Place, c: Content) sys.Error!void {
+/// Keep the file under another name as well. A second link does if the first name is about
+/// to get another file; if it `stays`, the two must not be one.
+pub fn keep(from: Place, to: Place, c: Content, stays: bool) sys.Error!void {
     var name: [18]u8 = undefined;
+    if (stays) {
+        const st = try sys.statAt(from.dir, from.leaf, .nofollow);
+        try write(to, c);
+        return sys.utimensAt(to.dir, to.leaf, .omit, .{ .at = st.mtime }, .nofollow);
+    }
     if (temp(&name)) |t| {
+        unfinished = .{ .dir = to.dir, .leaf = t };
+        defer unfinished = null;
         if (sys.linkAt(from.dir, from.leaf, to.dir, t, .nofollow)) |_| {
-            return sys.renameAt(to.dir, t, to.dir, to.leaf, .replace) catch |e| {
-                sys.unlinkAt(to.dir, t) catch {};
-                return e;
-            };
+            // If the two are links to one file already, renaming does nothing and leaves
+            // both names.
+            defer sys.unlinkAt(to.dir, t) catch {};
+            return sys.renameAt(to.dir, t, to.dir, to.leaf, .replace);
         } else |_| {}
     } else |_| {}
     return write(to, c);

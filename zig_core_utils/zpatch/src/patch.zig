@@ -103,6 +103,8 @@ pub const File = struct {
     /// Whether such a line was there, even if it named /dev/null.
     headed: [2]bool = .{ false, false },
     index: ?Name = null,
+    /// From "Prereq:", a word that the file must have.
+    needs: ?[]const u8 = null,
     absent: [2]Absent = .{ .no, .no },
     git: ?Git = null,
     /// The line of the first hunk, or of the end of the header without one.
@@ -245,6 +247,11 @@ pub const Parser = struct {
                 var absent: Absent = .no;
                 f.index = try p.name(std.mem.trimStart(u8, s[6..], " \t"), i, &absent);
                 f.strip_cr = hasCr(s);
+                continue;
+            }
+            if (std.mem.startsWith(u8, s, "Prereq:")) {
+                var it = std.mem.tokenizeAny(u8, s[7..], " \t\r\n\x0b\x0c");
+                f.needs = it.next();
                 continue;
             }
             const format: Format = if (p.wants(.unified) and std.mem.startsWith(u8, s, "@@ -"))

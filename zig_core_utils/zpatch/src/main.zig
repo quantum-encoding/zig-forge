@@ -61,6 +61,7 @@ const help =
 
 pub fn main(i: core.Init) u8 {
     core.write_error_status = trouble;
+    safe.tidyOnSignals();
     return core.start(i, "zpatch", help, run);
 }
 
@@ -366,7 +367,7 @@ fn commit(x: Pending) sys.Error!void {
     if (x.now == null) {
         const p = safe.enter(x.path, x.trust, false) catch |e| return if (e == error.ENOENT) {} else e;
         defer p.close();
-        if (x.want_backup) try keepOriginal(x, p);
+        if (x.want_backup) try keepOriginal(x, p, false);
         if (talk == .verbose) say.print("Removing file {f}\n", .{core.qf(x.path)});
         sys.unlinkAt(p.dir, p.leaf) catch |e| if (e != error.ENOENT) return e;
         if (x.prune and x.trust == .patch) safe.prune(x.path, pruned);
@@ -374,19 +375,19 @@ fn commit(x: Pending) sys.Error!void {
     }
     const p = try safe.enter(x.path, x.trust, true);
     defer p.close();
-    if (x.want_backup) try keepOriginal(x, p) else backed_up.put(core.arena, x.path, {}) catch core.oom();
+    if (x.want_backup) try keepOriginal(x, p, false) else backed_up.put(core.arena, x.path, {}) catch core.oom();
     try safe.write(p, x.now.?);
 }
 
 /// Make a backup unless this run made one or created the file. A file that did not
-/// exist gets an empty one, which says so.
-fn keepOriginal(x: Pending, p: safe.Place) sys.Error!void {
+/// exist gets an empty one, which says so. `stays`: the file itself is left as it is.
+fn keepOriginal(x: Pending, p: safe.Place, stays: bool) sys.Error!void {
     const got = backed_up.getOrPut(core.arena, x.path) catch core.oom();
     if (got.found_existing) return;
     const to = try backupPlace(x, p);
     defer if (to.dir != p.dir) to.close();
     const old = safe.read(gpa, x.path, x.trust) catch |e| if (e == error.EINVAL) null else return e;
-    if (old) |c| try safe.keep(p, to, c) else try safe.write(to, .{ .bytes = "", .mode = 0o666 & ~umask });
+    if (old) |c| try safe.keep(p, to, c, stays) else try safe.write(to, .{ .bytes = "", .mode = 0o666 & ~umask });
 }
 
 fn backupPlace(x: Pending, p: safe.Place) sys.Error!safe.Place {
@@ -467,7 +468,7 @@ fn applyAll(parser: *patch.Parser, empty: bool) void {
         // An empty patch changes nothing, but the output is still wanted.
         const t: Target = .{ .path = path, .trust = .user, .old = readTarget(path, .user, .{}, &skip) };
         announce(.{}, t);
-        if (t.old) |c| addOutput(c.bytes);
+        if (t.old) |c| addOutput(c.bytes, t.old);
     };
     if (!any and empty and talk == .verbose) say.write("Hmm...  I can't seem to find a patch in there anywhere.\n");
     if (!any and !empty) fatal("Only garbage was found in the patch input.", .{});
@@ -544,6 +545,8 @@ fn applyFile(parser: *patch.Parser, f: patch.File) void {
     if (f.indent > 0 and talk == .verbose and !dropped) say.print("(Patch is indented {d} space{s}.)\n", .{ f.indent, if (f.indent == 1) "" else "s" });
     if ((talk == .verbose and !dropped) or t.lost) leadingText(f);
     if (t.lost) askForFile();
+
+    if (f.needs) |word| if (!skip and !t.refused) if (t.old) |c| checkWord(word, c.bytes);
 
     if (f.git) |g| if (g.binary) {
         while (nextHunk(parser) != null) {}
@@ -640,7 +643,7 @@ fn applyFile(parser: *patch.Parser, f: patch.File) void {
         return;
     }
     if (hunks > 0 and failed == hunks and t.source == null) {
-        if (output_file != null) return addOutput(text.bytes);
+        if (output_file != null) return addOutput(text.bytes, t.old);
         // Nothing changes, but a backup is made if one was asked for.
         const keep = backup or (if_mismatch orelse !posix);
         if (t.copy_of != null) return if (t.old != null and keep) decideBackup(t);
@@ -651,6 +654,22 @@ fn applyFile(parser: *patch.Parser, f: patch.File) void {
     hunks_seen = hunks;
     some_failed = failed > 0;
     settle(f, t, result.?, inexact or failed > 0);
+}
+
+/// "Prereq:" in a patch gives a word that the file has if it is the right version.
+fn checkWord(word: []const u8, bytes: []const u8) void {
+    var it = std.mem.tokenizeAny(u8, bytes, " \t\n\r\x0b\x0c");
+    while (it.next()) |x| if (std.mem.eql(u8, x, word)) {
+        if (talk == .verbose) say.print("Good.  This file appears to be the {f} version.\n", .{Shown{ .s = word }});
+        return;
+    };
+    if (force) {
+        if (talk != .silent) say.print("Warning: this file doesn't appear to be the {f} version -- patching anyway.\n", .{Shown{ .s = word }});
+        return;
+    }
+    if (batch) fatal("This file doesn't appear to be the {f} version -- aborting.", .{Shown{ .s = word }});
+    say.print("This file doesn't appear to be the {f} version", .{Shown{ .s = word }});
+    if (ask(" -- patch anyway? [n] ") != 'y') fatal("aborted", .{});
 }
 
 /// Whether a hunk holds all of a file that does not exist before.
@@ -707,7 +726,7 @@ fn decideBackup(t: Target) void {
     const x: Pending = .{ .path = core.dupe(t.path.?), .trust = t.trust, .now = t.old, .want_backup = true };
     const p = safe.enter(x.path, x.trust, false) catch return;
     defer p.close();
-    keepOriginal(x, p) catch |e| fatal("Can't create a backup of file {f} : {s}", .{ core.qf(x.path), core.errno.message(e) });
+    keepOriginal(x, p, true) catch |e| fatal("Can't create a backup of file {f} : {s}", .{ core.qf(x.path), core.errno.message(e) });
 }
 
 /// Whether the file is to be removed because the patch says that there is none
@@ -741,7 +760,7 @@ var some_failed = false;
 /// Decide the new state of the file.
 fn settle(f: patch.File, t: Target, bytes: []const u8, inexact: bool) void {
     const path = t.path.?;
-    if (output_file != null) return addOutput(bytes);
+    if (output_file != null) return addOutput(bytes, t.old);
     if (t.copy_of) |original_path| {
         const want = backup or (inexact and (if_mismatch orelse !posix));
         if (t.old == null or some_failed) return;
@@ -764,6 +783,7 @@ fn settle(f: patch.File, t: Target, bytes: []const u8, inexact: bool) void {
         .bytes = gpa.dupe(u8, bytes) catch core.oom(),
         .mode = if (t.old) |c| c.mode else 0o666 & ~umask,
         .link = if (t.old) |c| c.link else false,
+        .owner = if (t.old) |c| c.owner else null,
     };
     if (new_mode) |m| {
         now.link = isLinkMode(m);
@@ -791,7 +811,11 @@ fn freshSource(path: []const u8) bool {
 
 var gathered: std.ArrayListUnmanaged(u8) = .empty;
 
-fn addOutput(bytes: []const u8) void {
+/// The rights that every file in the output has.
+var gathered_mode: u32 = 0o777;
+
+fn addOutput(bytes: []const u8, from: ?safe.Content) void {
+    if (from) |c| gathered_mode &= c.mode | 0o700;
     gathered.appendSlice(gpa, bytes) catch core.oom();
 }
 
@@ -803,9 +827,28 @@ fn finishOutput() void {
 }
 
 fn writeUser(path: []const u8, bytes: []const u8) void {
-    const p = safe.enter(path, .user, true) catch |e| fatal("Can't create file {f} : {s}", .{ core.qf(path), core.errno.message(e) });
+    if (writeSpecial(path, bytes)) return;
+    const p = safe.enter(path, .user, true) catch |e| cantCreate(path, e);
     defer p.close();
-    safe.write(p, .{ .bytes = bytes, .mode = 0o666 & ~umask }) catch |e| fatal("Can't create file {f} : {s}", .{ core.qf(path), core.errno.message(e) });
+    var c: safe.Content = .{ .bytes = bytes, .mode = 0o666 & ~umask & gathered_mode };
+    // A file that is there keeps its rights and owner.
+    if (sys.statAt(p.dir, p.leaf, .nofollow) catch null) |st| if (st.isReg()) {
+        c.mode = st.perm();
+        c.owner = .{ st.uid, st.gid };
+    };
+    safe.write(p, c) catch |e| cantCreate(path, e);
+}
+
+/// Write to a device or pipe the user named. False if it is none.
+fn writeSpecial(path: []const u8, bytes: []const u8) bool {
+    const fd = (safe.special(path) catch |e| cantCreate(path, e)) orelse return false;
+    defer sys.close(fd);
+    sys.writeAll(fd, bytes) catch |e| fatal("write error : {s}", .{core.errno.message(e)});
+    return true;
+}
+
+fn cantCreate(path: []const u8, e: sys.Error) noreturn {
+    fatal("Can't create file {f} : {s}", .{ core.qf(path), core.errno.message(e) });
 }
 
 // ── Rejects ─────────────────────────────────────────────────────────────────
@@ -824,10 +867,10 @@ fn saveRejects(f: patch.File, target: []const u8, target_trust: safe.Trust, list
     const got = rejects.getOrPut(core.arena, path) catch core.oom();
     if (!got.found_existing) got.value_ptr.* = .empty;
     got.value_ptr.appendSlice(gpa, w.written()) catch core.oom();
-    const p = safe.enter(path, trust, true) catch |e| fatal("Can't create file {f} : {s}", .{ core.qf(path), core.errno.message(e) });
+    if (reject_file != null and writeSpecial(path, w.written())) return;
+    const p = safe.enter(path, trust, true) catch |e| cantCreate(path, e);
     defer p.close();
-    safe.write(p, .{ .bytes = got.value_ptr.items, .mode = 0o666 & ~umask }) catch |e|
-        fatal("Can't create file {f} : {s}", .{ core.qf(path), core.errno.message(e) });
+    safe.write(p, .{ .bytes = got.value_ptr.items, .mode = 0o666 & ~umask }) catch |e| cantCreate(path, e);
 }
 
 fn writeRejects(w: *std.Io.Writer, f: patch.File, list: []const Rejected) !void {
@@ -1124,7 +1167,7 @@ fn askForFile() void {
 /// seems the wrong way round; `reverse` is then changed if the user agrees.
 fn mayBeReversed(f: patch.File, path: []const u8, absent: bool, empty: bool) bool {
     const r = @intFromBool(reverse);
-    const says = @backingInt(f.absent[r ^ @as(u1, @intFromBool(empty))]);
+    const says = @intFromEnum(f.absent[r ^ @as(u1, @intFromBool(empty))]);
     if (@intFromBool(!empty) >= says) return false;
     // An empty file may be made or taken away if the patch is about an empty file.
     const k = r ^ @as(u1, @intFromBool(absent));

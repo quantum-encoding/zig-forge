@@ -21,7 +21,11 @@ directory. No program is ever run. `test/safety.py` checks this with the shapes 
 CVE-2010-4651, CVE-2015-1196, -1395, -1396, CVE-2018-1000156 and CVE-2019-13638.
 
 Files named on the command line (ORIGFILE, `-o`, `-r`, the folder in `-B`) are the user's
-and may be anywhere.
+and may be anywhere. If one is a device or a pipe, such as `-r /dev/null`, it is written
+to and stays what it is. A file made by `-o` has no rights that the patched files lack.
+
+A patched file keeps its owner and group if the user may give them. HUP, INT and TERM
+leave each file as it was or as it will be, and no temporary file.
 
 Looking for the places of hunks in one file ends with an error after 2^28 line
 comparisons. The patch and each file are held in memory whole.
@@ -47,6 +51,8 @@ names may touch is the caller's to decide. `src/tests.zig` shows how the parts f
   undoing it would work.
 - Undoing a git patch that copies a file takes the copy away. GNU patch changes the
   original instead.
+- `-V none` makes no backup, also with `-b`; GNU makes a numbered one.
+- A hunk that ends too early is an error; GNU writes it to the rejects.
 - In a dry run, later patches see what earlier ones would have done.
 
 ## Tests
