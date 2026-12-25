@@ -313,7 +313,7 @@ pub fn writeAll(fd: Fd, bytes: []const u8) bool {
 pub fn reap(child: i32) u8 {
     var status: i32 = 0;
     while (true) {
-        switch (linux.errno(linux.wait4(child, &status, 0, null))) {
+        switch (linux.errno(linux.syscall4(.wait4, @intCast(child), @intFromPtr(&status), 0, 0))) {
             .SUCCESS => break,
             .INTR => {},
             else => return 1,
