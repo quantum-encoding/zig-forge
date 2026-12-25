@@ -421,28 +421,12 @@ pub const Function = struct {
                 const v = std.mem.readInt(u32, in[0..4], .little);
                 switch (offset) {
                     4 => c.setDriverFeatures(false, v),
-                    8 => f.placeLegacyQueue(v),
+                    8 => c.placeLegacyQueue(f.queue_select, @as(u64, v) << 12, 4096),
                     else => {},
                 }
             },
             else => {},
         }
         return null;
-    }
-
-    /// Page number `pfn` of a queue whose areas follow each other; 0 takes it away.
-    fn placeLegacyQueue(f: *Function, pfn: u32) void {
-        const c = &f.core;
-        const q = c.queue(f.queue_select) orelse return;
-        if (pfn == 0) {
-            q.* = .{ .size = c.device.queues[f.queue_select] };
-            return;
-        }
-        if (q.enabled) return;
-        const n: u64 = q.size;
-        q.desc_addr = @as(u64, pfn) << 12;
-        q.avail_addr = q.desc_addr + 16 * n;
-        q.used_addr = std.mem.alignForward(u64, q.avail_addr + 6 + 2 * n, 4096);
-        c.enableQueue(f.queue_select);
     }
 };

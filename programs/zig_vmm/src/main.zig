@@ -214,7 +214,7 @@ fn run(c: Cli, arena: std.mem.Allocator, args: []const [:0]const u8) !u8 {
 
 pub fn main(init: std.process.Init) !void {
     var err_buf: [512]u8 = undefined;
-    var err_file = std.Io.File.stderr().writer(init.io, &err_buf);
+    var err_file = std.Io.File.stderr().writerStreaming(init.io, &err_buf);
     const c: Cli = .{ .err = &err_file.interface };
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const status: u8 = status: {
@@ -225,7 +225,7 @@ pub fn main(init: std.process.Init) !void {
             };
         }
         const asked = args.len == 2 and (std.mem.eql(u8, args[1], "help") or std.mem.eql(u8, args[1], "--help"));
-        var out_file = std.Io.File.stdout().writer(init.io, &.{});
+        var out_file = std.Io.File.stdout().writerStreaming(init.io, &.{});
         try (if (asked) &out_file.interface else c.err).writeAll(help);
         break :status if (asked) 0 else 2;
     };

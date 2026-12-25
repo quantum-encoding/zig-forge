@@ -159,6 +159,24 @@ pub const Core = struct {
         q.enable(c.mem) catch {};
     }
 
+    /// The interface from before 1.0: a queue whose areas follow each other from `at` on, the
+    /// used ring at the next multiple of `alignment`, a power of two. 0 takes the queue away.
+    pub fn placeLegacyQueue(c: *Core, index: u32, at: u64, alignment: u32) void {
+        const q = c.queue(index) orelse return;
+        if (at == 0) {
+            q.* = .{ .size = c.device.queues[index] };
+            return;
+        }
+        if (q.enabled) return;
+        const n: u64 = q.size;
+        const avail = std.math.add(u64, at, 16 * n) catch return;
+        const end = std.math.add(u64, avail, 6 + 2 * n + alignment) catch return;
+        q.desc_addr = at;
+        q.avail_addr = avail;
+        q.used_addr = std.mem.alignBackward(u64, end - 1, alignment);
+        c.enableQueue(index);
+    }
+
     /// The driver says there is something on a queue. True: call again, after giving
     /// others a chance at the lock.
     pub fn notify(c: *Core, index: u32) bool {

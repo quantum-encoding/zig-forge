@@ -23,6 +23,7 @@ pub const Net = struct {
     send: *const fn (ctx: *anyopaque, frame: []const u8) void,
     /// The guest has given buffers for frames.
     refilled: *const fn (ctx: *anyopaque) void,
+    /// The address, and the status: 1, the link is up.
     config: [8]u8,
     dropped: u64 = 0,
 
@@ -32,7 +33,7 @@ pub const Net = struct {
         refilled: *const fn (*anyopaque) void,
         mac: [6]u8,
     ) Net {
-        return .{ .ctx = ctx, .send = send, .refilled = refilled, .config = mac ++ [2]u8{ 1, 0 } }; // the link is up
+        return .{ .ctx = ctx, .send = send, .refilled = refilled, .config = mac ++ [2]u8{ 1, 0 } };
     }
 
     pub fn device(n: *Net) virtio.Device {

@@ -1,4 +1,5 @@
-//! A lock for the threads of a machine (Linux), asleep in the kernel when contended. It needs nothing but futex(2), which the sandbox allows.
+//! A lock for the threads of a machine, asleep in the kernel when contended. On Linux it
+//! needs nothing but futex(2), which the sandbox allows.
 
 const std = @import("std");
 const linux = std.os.linux;
@@ -40,11 +41,26 @@ pub const Gate = struct {
     }
 };
 
+const on_macos = @import("builtin").os.tag == .macos;
+const darwin = struct {
+    // os/os_sync_wait_on_address.h, macOS 14.4.
+    extern "c" fn os_sync_wait_on_address(address: *anyopaque, value: u64, size: usize, flags: u32) c_int;
+    extern "c" fn os_sync_wake_by_address_all(address: *anyopaque, size: usize, flags: u32) c_int;
+};
+
 fn wait(word: *std.atomic.Value(u32), seen: u32) void {
+    if (on_macos) {
+        _ = darwin.os_sync_wait_on_address(&word.raw, seen, 4, 0);
+        return;
+    }
     _ = linux.futex_4arg(&word.raw, .{ .cmd = .WAIT, .private = true }, seen, null);
 }
 
 fn wake(word: *std.atomic.Value(u32), count: u32) void {
+    if (on_macos) {
+        _ = darwin.os_sync_wake_by_address_all(&word.raw, 4, 0);
+        return;
+    }
     _ = linux.futex_3arg(&word.raw, .{ .cmd = .WAKE, .private = true }, count);
 }
 

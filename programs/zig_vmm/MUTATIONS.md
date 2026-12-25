@@ -7,7 +7,7 @@ compile, and a test must fail; one that hangs does not count. Reproduce with:
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig      # from programs/zig_vmm, on x86_64 Linux
 ```
 
-Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain): 84 mutations, 84 red.
+Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain): 109 mutations, 109 red.
 
 What survived at first, and what it showed:
 
@@ -15,11 +15,19 @@ What survived at first, and what it showed:
 - `blk-short-header`: a cut-off header was refused by luck, by what was in the memory it was not read into.
 - `rng-limit`: no test asked for more random bytes than one request gets.
 - `linux-extent`: the case had an initrd, which found no room either.
+- `arm-initrd`: no test had an initrd larger than the address of the space for it.
+- `elf-machine`: the arm64 case had a wrong entry too, which another check refused first.
+- A guard in virtio-mmio against moving a queue in use: it did nothing, as addresses are read once, when a queue is
+  enabled. It is gone.
 - `lock-exclusion` hung in one run: the test waited without end for a thread that had already passed.
 
 One rule has no mutation: the bound on the buffers tried for one piece of console input
 (`console.zig`, `left > 0`). A queue holds fewer buffers than the bound, so only a second processor
 that keeps adding empty ones gets there, and no test does that.
+
+`machine.zig`, `machine_hvf.zig` and the command line are not mutated: real guests test them
+(`tools/check_linux.py`, `check_zigix.py`, `check_macos.py`). The `confined` check on macOS was seen to fail
+before the machine closed the descriptors that it was started with.
 
 | Mutation | Result | Tests that failed |
 |---|---|---|
@@ -34,7 +42,7 @@ that keeps adding empty ones gets there, and no test does that.
 | `queue-used-extent` | red | interrupts: with EVENT_IDX only past the index the driver named (2.7.7); queue: areas must be aligned, in RAM, and of an allowed size (2.7); random drivers do n |
 | `avail-index` | red | queue: what breaks the rules stops the device until a reset (2.1.2) |
 | `desc-index` | red | queue: what breaks the rules stops the device until a reset (2.1.2); random drivers do no harm |
-| `chain-length` | red | queue: an indirect chain of the queue's size works, one longer does not |
+| `chain-length` | red | error: 'hostile_tests.test.queue: an indirect chain of the queue's size works, one longer does not' failed: |
 | `indirect-negotiated` | red | queue: what breaks the rules stops the device until a reset (2.1.2) |
 | `indirect-nested` | red | queue: what breaks the rules stops the device until a reset (2.1.2) |
 | `indirect-next` | red | queue: what breaks the rules stops the device until a reset (2.1.2) |
@@ -55,7 +63,7 @@ that keeps adding empty ones gets there, and no test does that.
 | `reset-features` | red | features: only offered ones, only with VERSION_1, and only before FEATURES_OK |
 | `reset-queues` | red | queue: areas must be aligned, in RAM, and of an allowed size (2.7); queue: what breaks the rules stops the device until a reset (2.1.2) |
 | `moving-queue` | red | queue: areas must be aligned, in RAM, and of an allowed size (2.7) |
-| `config-end` | red | random drivers do no harm |
+| `config-end` | red | mmio: random accesses do no harm; random drivers do no harm |
 | `blk-past-end` | red | blk: reads and writes land where they should, and nowhere past the end |
 | `blk-first` | red | blk: reads and writes land where they should, and nowhere past the end |
 | `blk-ragged` | red | blk: reads and writes land where they should, and nowhere past the end |
@@ -96,14 +104,39 @@ that keeps adding empty ones gets there, and no test does that.
 | `linux-cmdline` | red | linux: refused |
 | `linux-setup-end` | red | linux: refused |
 | `initrd-floor` | red | linux: refused |
-| `elf-file-extent` | red | damaged kernels do no harm; elf: refused |
+| `elf-file-extent` | red | arm64: damaged kernels do no harm; damaged kernels do no harm; elf: refused |
 | `elf-filesz` | red | elf: refused |
 | `elf-low` | red | elf: refused |
-| `elf-top` | red | elf: refused |
+| `elf-top` | red | arm64: damaged kernels do no harm; elf: refused |
 | `note-end` | red | damaged kernels do no harm; elf: refused |
 | `cmdline-nul` | red | linux: refused |
 | `zigix-size` | red | zigix: a kernel larger than its page directory is refused |
-| `zigix-far` | red | zigix: loaded at 2 MiB, mapped at its own and at the direct map's addresses |
+| `zigix-far` | red | error: 'boot_tests.test.zigix: loaded at 2 MiB, mapped at its own and at the direct map's addresses' failed: |
 | `sandbox-arch` | red | only the listed calls with the listed arguments pass |
 | `sandbox-argument` | red | only the listed calls with the listed arguments pass; the kernel holds the process to it |
 | `sandbox-default` | red | only the listed calls with the listed arguments pass; the kernel holds the process to it |
+| `elf-machine` | red | arm64: an ELF file enters at a physical address inside itself |
+| `arm-ram` | red | arm64: an Image goes to the start of RAM, the tree and the initrd to its end; arm64: damaged kernels do no harm |
+| `arm-initrd` | red | arm64: an Image goes to the start of RAM, the tree and the initrd to its end |
+| `arm-endian` | red | arm64: an Image goes to the start of RAM, the tree and the initrd to its end |
+| `arm-old-image` | red | arm64: an Image goes to the start of RAM, the tree and the initrd to its end |
+| `arm-offset` | red | arm64: an Image goes to the start of RAM, the tree and the initrd to its end |
+| `arm-offset-far` | red | arm64: an Image goes to the start of RAM, the tree and the initrd to its end |
+| `arm-entry` | red | arm64: an ELF file enters at a physical address inside itself; arm64: damaged kernels do no harm |
+| `arm-cmdline` | red | arm64: an Image goes to the start of RAM, the tree and the initrd to its end |
+| `mmio-width` | red | mmio: random accesses do no harm |
+| `mmio-disable` | red | mmio version 2: from reset to an answer (3.1.1, 4.2.3); mmio: random accesses do no harm |
+| `mmio-size` | red | mmio version 2: from reset to an answer (3.1.1, 4.2.3) |
+| `mmio-ack` | red | mmio version 2: from reset to an answer (3.1.1, 4.2.3) |
+| `mmio-page-size` | red | mmio version 1: a queue by page number (4.2.4); mmio: random accesses do no harm |
+| `mmio-power` | red | mmio version 1: a queue by page number (4.2.4); mmio: random accesses do no harm |
+| `mmio-reset` | red | mmio version 1: a queue by page number (4.2.4) |
+| `mmio-old-features` | red | mmio version 1: a queue by page number (4.2.4) |
+| `psci-target` | red | error: 'psci.test.psci: a processor's life (DEN0022, section 5)' failed: |
+| `psci-address` | red | error: 'psci.test.psci: a processor's life (DEN0022, section 5)' failed: |
+| `psci-twice` | red | error: 'psci.test.psci: a processor's life (DEN0022, section 5)' failed: |
+| `psci-narrow` | red | error: 'psci.test.psci: a processor's life (DEN0022, section 5)' failed: |
+| `abort-valid` | red | a load fills the register as the instruction would |
+| `abort-sign` | red | a load fills the register as the instruction would |
+| `input-pending` | red | input: escapes, also divided over two reads |
+| `fdt-room` | red | fdt: a tree that does not fit is an error at every size |

@@ -25,6 +25,7 @@ const Console = @import("console.zig").Console;
 const console = @import("console.zig");
 const Rng = @import("rng.zig").Rng;
 const lock = @import("lock.zig");
+const Input = @import("input.zig").Input;
 
 pub const max_disks = 4;
 
@@ -162,10 +163,7 @@ pub const Machine = struct {
     console_function: *virtio_pci.Function = undefined,
     rng: Rng = undefined,
 
-    /// Input the guest had no room for yet.
-    pending: [256]u8 = undefined,
-    pending_len: usize = 0,
-    escape: bool = false,
+    typed: Input = .{},
 
     /// Make the machine in place, with `in` loaded and nothing running. The process is not
     /// expected to go on after the machine: descriptors and RAM are left to its end.
@@ -505,7 +503,7 @@ pub const Machine = struct {
             m.lock.acquire();
             m.typePending();
             const stop = m.stop;
-            const room = m.pending_len == 0;
+            const room = m.typed.len == 0;
             const frames = if (m.network_function) |f| f.core.awaiting(net.receive) else false;
             m.lock.release();
             if (stop) |s| return s;
@@ -522,50 +520,32 @@ pub const Machine = struct {
                 _ = linux.read(m.wake, std.mem.asBytes(&n), 8);
             }
             if (p[1].revents != 0) {
-                var b: [m_pending]u8 = undefined;
+                var b: [Input.size]u8 = undefined;
                 const n = linux.read(input.?, &b, b.len);
                 if (failed(n)) {
                     if (linux.errno(n) != .INTR and linux.errno(n) != .AGAIN) input = null;
                 } else if (n == 0) {
                     input = null; // the end of a file or pipe; the guest goes on
-                } else if (m.typed(b[0..n])) return .quit;
+                } else {
+                    m.lock.acquire();
+                    defer m.lock.release();
+                    if (m.typed.typed(b[0..n])) return .quit;
+                }
             }
             if (p[2].revents != 0) m.receive();
         }
     }
 
-    const m_pending = 256;
-
-    /// Take input, less the escapes: Ctrl-A x ends the machine, Ctrl-A Ctrl-A is one Ctrl-A.
-    fn typed(m: *Machine, bytes: []const u8) bool {
-        m.lock.acquire();
-        defer m.lock.release();
-        for (bytes) |b| {
-            if (m.escape) {
-                m.escape = false;
-                if (b == 'x' or b == 'X') return true;
-                if (b != 1) continue;
-            } else if (b == 1) {
-                m.escape = true;
-                continue;
-            }
-            m.pending[m.pending_len] = b;
-            m.pending_len += 1;
-        }
-        return false;
-    }
-
     fn typePending(m: *Machine) void {
-        if (m.pending_len == 0) return;
-        const bytes = m.pending[0..m.pending_len];
+        const bytes = m.typed.waiting();
+        if (bytes.len == 0) return;
         const n = if (m.options.virtio_input) n: {
             const core = &m.console_function.core;
             const taken = m.console.input(core, bytes);
             if (taken < bytes.len and core.awaiting(console.receive)) m.wakeUp();
             break :n taken;
         } else m.serial.receive(bytes);
-        std.mem.copyForwards(u8, &m.pending, bytes[n..]);
-        m.pending_len -= n;
+        m.typed.taken(n);
     }
 
     fn receive(m: *Machine) void {
@@ -653,7 +633,7 @@ pub const Machine = struct {
             const reg: u3 = @intCast(at - layout.serial_port);
             if (write) m.serial.out(reg, bytes[0]) else bytes[0] = m.serial.in(reg);
             // There may be room for input now.
-            if (!write and reg == 0 and m.pending_len > 0 and m.serial.held == 0) m.wakeUp();
+            if (!write and reg == 0 and m.typed.len > 0 and m.serial.held == 0) m.wakeUp();
             return;
         }
         if (at >= pc.pm_base and at < pc.pm_base + 12) return m.power(at, bytes, write);
