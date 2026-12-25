@@ -367,7 +367,8 @@ fn saved(size: u64, csize: u64, b: *[16]u8) []const u8 {
     const gain = @as(i128, size) - csize;
     const u: u128 = @abs(gain);
     const tenths = if (size > 2000000) (u + (size / 1000 >> 1)) / (size / 1000) else (u * 1000 + (size >> 1)) / size;
-    return std.fmt.bufPrint(b, "{s}{d}%", .{ if (gain < 0) "-" else "", (tenths + 5) / 10 }) catch unreachable;
+    const percent = (tenths + 5) / 10;
+    return std.fmt.bufPrint(b, "{s}{d}%", .{ if (gain < 0 and percent > 0) "-" else "", percent }) catch unreachable;
 }
 
 fn method(e: *const Entry, b: *[16]u8) []const u8 {
@@ -663,7 +664,7 @@ fn member(e: *const Entry) void {
     var replace = false;
     while (true) {
         if (freshen or update) {
-            // Nothing is made for a file that will not be extracted.
+            // Not even its directory is made for a file that stays away.
             const st = look(path);
             if (st == null and freshen and !update) return;
             if (st) |s| if (s.mtime.sec >= timeOf(e)) return;
@@ -710,6 +711,7 @@ fn look(path: []const u8) ?sys.Stat {
 }
 
 fn directory(e: *const Entry, path: []const u8) void {
+    if (freshen and !update) return;
     const at = enter(path) orelse return;
     // Until the end the owner must be able to work in it.
     sys.mkdirAt(at.dir, at.name, 0o777) catch |x| {
