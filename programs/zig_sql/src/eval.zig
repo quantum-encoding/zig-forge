@@ -295,10 +295,10 @@ pub fn comparable(v: Value, aff: value.Affinity, tmp: Allocator) Error!Value {
 
 /// The rowid that equals `v`, if any can.
 pub fn asRowid(v: Value) ?i64 {
-    const n = value.Affinity.numeric.apply(v, undefinedAllocator()) catch unreachable; // numeric conversion never allocates
+    const n: Value = switch (v) {
+        .text => |t| value.numericText(t, true),
+        .real => |r| value.exactInt(r, false),
+        else => v,
+    };
     return if (n == .int) n.int else null;
-}
-
-fn undefinedAllocator() Allocator {
-    return Allocator.failing;
 }

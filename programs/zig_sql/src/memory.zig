@@ -92,9 +92,11 @@ pub const Scratch = struct {
             return cur.ptr + from;
         }
         const size = @max(cur.len * 2, std.math.add(usize, len, 16) catch return null);
-        s.chunks.ensureUnusedCapacity(s.child, 1) catch return null;
         const chunk = s.child.alignedAlloc(u8, .@"16", size) catch return null;
-        s.chunks.appendAssumeCapacity(chunk);
+        s.chunks.append(s.child, chunk) catch {
+            s.child.free(chunk);
+            return null;
+        };
         s.at = len;
         return chunk.ptr;
     }

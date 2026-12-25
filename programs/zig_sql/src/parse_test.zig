@@ -27,9 +27,9 @@ test "statements that parse" {
 
 test "statements that do not" {
     for ([_][]const u8{
-        "SELECT",                "SELECT 1 1",      "SELECT (1",  "SELECT 'abc",  "SELECT 1 FROM",     "SELECT a b c",
-        "INSERT t VALUES (1)",   "SELECT x'1'",     "SELECT 1 +", "CREATE TABLE t(", "SELECT 12abc",   "SELECT 0x",
-        "SELECT * FROM t WHERE", "VALUES (1), (2, 3)", "SELECT :", "explain explain select 1",
+        "SELECT",                "SELECT 1 1",         "SELECT (1",  "SELECT 'abc",              "SELECT 1 FROM", "SELECT a b c",
+        "INSERT t VALUES (1)",   "SELECT x'1'",        "SELECT 1 +", "CREATE TABLE t(",          "SELECT 12abc",  "SELECT 0x",
+        "SELECT * FROM t WHERE", "VALUES (1), (2, 3)", "SELECT :",   "explain explain select 1",
     }) |s| try std.testing.expectError(error.Sql, tryParse(s));
 }
 
@@ -47,11 +47,11 @@ test "nesting and height are bounded" {
 
 test "random token soup never crashes the parser" {
     const words = [_][]const u8{
-        "select ", "from ",  "t ",       "a ",      "1 ",      "( ",      ") ",       ", ",       "where ",  "and ",    "or ",         "not ",
-        "in ",     "* ",     ". ",       "'s' ",    "= ",      "join ",   "left ",    "on ",      "group ",  "by ",     "order ",      "limit ",
-        "case ",   "when ",  "then ",    "end ",    "null ",   "union ",  "all ",     "values ",  "insert ", "into ",   "create ",     "table ",
-        "index ",  "primary ", "key ",   "unique ", "check ",  "with ",   "as ",      "is ",      "like ",   "between ", "exists ",    "cast ",
-        "\"q ",    "x'00' ", "? ",       ":p ",     "- ",      "|| ",     "collate ", "nocase ",  "update ", "set ",    "delete ",     "\xff ",
+        "select ",  "from ",       "t ",    "a ",      "1 ",     "( ",     ") ",       ", ",      "where ",  "and ",     "or ",     "not ",
+        "in ",      "* ",          ". ",    "'s' ",    "= ",     "join ",  "left ",    "on ",     "group ",  "by ",      "order ",  "limit ",
+        "case ",    "when ",       "then ", "end ",    "null ",  "union ", "all ",     "values ", "insert ", "into ",    "create ", "table ",
+        "index ",   "primary ",    "key ",  "unique ", "check ", "with ",  "as ",      "is ",     "like ",   "between ", "exists ", "cast ",
+        "\"q ",     "x'00' ",      "? ",    ":p ",     "- ",     "|| ",    "collate ", "nocase ", "update ", "set ",     "delete ", "\xff ",
         "default ", "references ", "; ",
     };
     var prng = std.Random.DefaultPrng.init(11);

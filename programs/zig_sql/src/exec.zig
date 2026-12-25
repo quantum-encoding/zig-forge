@@ -215,7 +215,7 @@ pub const QueryRun = struct {
             }
         }.less);
         rows.clearRetainingCapacity();
-        for (out.items) |k| rows.appendAssumeCapacity(k.row);
+        for (out.items) |k| try rows.append(a, k.row);
     }
 
     fn sortsBefore(keys: []plan.SortKey, x: []const Value, y: []const Value) bool {

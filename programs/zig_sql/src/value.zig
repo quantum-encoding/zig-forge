@@ -106,7 +106,7 @@ pub const Value = union(enum) {
 };
 
 pub fn formatInt(buf: *[24]u8, i: i64) []const u8 {
-    return std.fmt.bufPrint(buf, "{d}", .{i}) catch unreachable; // 20 bytes at most
+    return buf[0..std.fmt.printInt(buf, i, 10, .lower, .{})];
 }
 
 pub const Affinity = enum(u8) {
@@ -119,7 +119,7 @@ pub const Affinity = enum(u8) {
     real,
 
     pub fn isNumeric(a: Affinity) bool {
-        return @intFromEnum(a) >= @intFromEnum(Affinity.numeric);
+        return @backingInt(a) >= @backingInt(Affinity.numeric);
     }
 
     /// The affinity of a declared column type (datatype3.html, 3.1).
@@ -177,14 +177,14 @@ pub const Affinity = enum(u8) {
 
 /// A real with an integer value becomes that integer (the least one only if it was not text:
 /// SQLite's rule, kept to the letter).
-fn exactInt(r: f64, from_text: bool) Value {
+pub fn exactInt(r: f64, from_text: bool) Value {
     const i = num.realToInt(r);
     if ((i > std.math.minInt(i64) or !from_text) and i < std.math.maxInt(i64) and @as(f64, @floatFromInt(i)) == r) return .{ .int = i };
     return .{ .real = r };
 }
 
 /// Text that is a number becomes it; any other text stays.
-fn numericText(t: []const u8, try_int: bool) Value {
+pub fn numericText(t: []const u8, try_int: bool) Value {
     const p = num.parse(t);
     if (!p.whole or p.special) return .{ .text = t };
     if (!p.real) {

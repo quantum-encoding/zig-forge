@@ -172,7 +172,7 @@ pub fn encodeKey(out: *std.ArrayList(u8), a: Allocator, v: Value, coll: Collatio
 fn escaped(out: *std.ArrayList(u8), a: Allocator, s: []const u8, fold: bool) Allocator.Error!void {
     try out.ensureUnusedCapacity(a, s.len + 2);
     if (!fold and std.mem.findScalar(u8, s, 0) == null) {
-        out.appendSliceAssumeCapacity(s);
+        try out.appendSlice(a, s);
     } else for (s) |c| {
         try out.append(a, if (fold) std.ascii.toLower(c) else c);
         if (c == 0) try out.append(a, 0xff);
@@ -223,17 +223,17 @@ pub fn successor(key: []u8) usize {
 test "key order is value order for every pair" {
     const a = std.testing.allocator;
     const vs = [_]Value{
-        .null,                                  .{ .int = 0 },                       .{ .int = 1 },
-        .{ .int = -1 },                         .{ .int = std.math.maxInt(i64) },    .{ .int = std.math.minInt(i64) },
-        .{ .int = std.math.maxInt(i64) - 1 },   .{ .int = 9007199254740993 },        .{ .int = 9007199254740992 },
-        .{ .int = -9007199254740993 },          .{ .real = 9007199254740992.0 },     .{ .real = 1.0 },
-        .{ .real = 1.5 },                       .{ .real = -1.5 },                   .{ .real = 9223372036854775808.0 },
-        .{ .real = -9223372036854775808.0 },    .{ .real = std.math.inf(f64) },      .{ .real = -std.math.inf(f64) },
-        .{ .real = 5e-324 },                    .{ .real = -0.0 },                   .{ .text = "" },
-        .{ .text = "a" },                       .{ .text = "a\x00" },                .{ .text = "a\x00b" },
-        .{ .text = "a\x01" },                   .{ .text = "A" },                    .{ .text = "ab" },
-        .{ .text = "a  " },                     .{ .text = "\xff" },                 .{ .blob = "" },
-        .{ .blob = "\x00" },                    .{ .blob = "\x00\xff" },             .{ .blob = "a" },
+        .null,                                .{ .int = 0 },                    .{ .int = 1 },
+        .{ .int = -1 },                       .{ .int = std.math.maxInt(i64) }, .{ .int = std.math.minInt(i64) },
+        .{ .int = std.math.maxInt(i64) - 1 }, .{ .int = 9007199254740993 },     .{ .int = 9007199254740992 },
+        .{ .int = -9007199254740993 },        .{ .real = 9007199254740992.0 },  .{ .real = 1.0 },
+        .{ .real = 1.5 },                     .{ .real = -1.5 },                .{ .real = 9223372036854775808.0 },
+        .{ .real = -9223372036854775808.0 },  .{ .real = std.math.inf(f64) },   .{ .real = -std.math.inf(f64) },
+        .{ .real = 5e-324 },                  .{ .real = -0.0 },                .{ .text = "" },
+        .{ .text = "a" },                     .{ .text = "a\x00" },             .{ .text = "a\x00b" },
+        .{ .text = "a\x01" },                 .{ .text = "A" },                 .{ .text = "ab" },
+        .{ .text = "a  " },                   .{ .text = "\xff" },              .{ .blob = "" },
+        .{ .blob = "\x00" },                  .{ .blob = "\x00\xff" },          .{ .blob = "a" },
     };
     for ([_]Collation{ .binary, .nocase, .rtrim }) |coll| for (vs) |x| for (vs) |y| {
         var kx: std.ArrayList(u8) = .empty;

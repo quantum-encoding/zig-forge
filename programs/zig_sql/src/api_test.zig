@@ -33,6 +33,20 @@ test "api: parameters, reset, column names" {
     try b.expect("DELETE FROM t WHERE a > 3; SELECT changes(), total_changes()", "6|16");
 }
 
+test "api: column names are known before the first step" {
+    var b = try Bench.init();
+    defer b.deinit();
+    try b.c.exec("CREATE TABLE t(a)");
+    for ([_]struct { []const u8, usize }{
+        .{ "PRAGMA integrity_check", 1 }, .{ "PRAGMA table_info(t)", 6 }, .{ "PRAGMA foreign_keys", 1 }, .{ "PRAGMA foreign_keys = ON", 0 }, .{ "EXPLAIN SELECT * FROM t", 3 }, .{ "BEGIN", 0 },
+    }) |x| {
+        const st = (try b.c.prepare(x[0], null)).?;
+        defer st.deinit();
+        try T.expectEqual(x[1], st.columnCount());
+        while (try st.step()) try T.expectEqual(x[1], st.values().len);
+    }
+}
+
 test "api: a prepared statement survives schema changes" {
     var b = try Bench.init();
     defer b.deinit();
@@ -172,4 +186,26 @@ test "planner: the access path each condition gets" {
     try plan(&b, "SELECT * FROM u p JOIN u q ON p.x = q.y", &.{ "SCAN u AS p", "SEARCH u AS q USING HASH TABLE (1 KEY)" });
     try plan(&b, "SELECT * FROM u LEFT JOIN t ON t.a = u.x", &.{ "SCAN u", "SEARCH t USING ROWID (rowid=?) LEFT-JOIN" });
     try plan(&b, "SELECT (SELECT max(x) FROM u WHERE y = t.c) FROM t WHERE a = 1", &.{ "SEARCH t USING ROWID (rowid=?)", "CORRELATED SCALAR SUBQUERY", "SCAN u" });
+}
+
+test "api: opening a small foreign file leaves it alone" {
+    var tmp = T.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(T.allocator, ".zig-cache/tmp/{s}/notes.txt", .{tmp.sub_path});
+    defer T.allocator.free(path);
+    for ([_]usize{ 1, 40, 4096, 8192 }) |n| {
+        const text = try T.allocator.alloc(u8, n);
+        defer T.allocator.free(text);
+        @memset(text, 'x');
+        try tmp.dir.writeFile(T.io, .{ .sub_path = "notes.txt", .data = text });
+        try T.expectError(error.NotADatabase, sql.Connection.openPath(T.allocator, path, .{}, .{}));
+        const after = try tmp.dir.readFileAlloc(T.io, "notes.txt", T.allocator, .unlimited);
+        defer T.allocator.free(after);
+        try T.expectEqualStrings(text, after);
+    }
+    // An empty file is a database about to be made.
+    try tmp.dir.writeFile(T.io, .{ .sub_path = "notes.txt", .data = "" });
+    const c = try sql.Connection.openPath(T.allocator, path, .{}, .{});
+    defer c.close();
+    try c.exec("CREATE TABLE t(a)");
 }

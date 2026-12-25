@@ -134,10 +134,11 @@ pub const Tx = struct {
         const old = try tx.get(key);
         const size = key.len + if (old) |o| o.len else 0;
         if (tx.undo_bytes + size > tx.undo_limit) return error.Limit;
-        try tx.undo.ensureUnusedCapacity(tx.a, 1);
         const saved = if (old) |o| try tx.a.dupe(u8, o) else null;
         errdefer if (saved) |s| tx.a.free(s);
-        tx.undo.appendAssumeCapacity(.{ .key = try tx.a.dupe(u8, key), .old = saved });
+        const own = try tx.a.dupe(u8, key);
+        errdefer tx.a.free(own);
+        try tx.undo.append(tx.a, .{ .key = own, .old = saved });
         tx.undo_bytes += size;
     }
 

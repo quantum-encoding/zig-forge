@@ -960,8 +960,8 @@ pub const Binder = struct {
 
     fn aggKind(c: *const ast.Call) ?plan.AggKind {
         const names = std.StaticStringMapWithEql(plan.AggKind, std.ascii.eqlIgnoreCase).initComptime(.{
-            .{ "count", .count }, .{ "sum", .sum },                   .{ "total", .total },             .{ "avg", .avg },
-            .{ "min", .min },     .{ "max", .max },                   .{ "group_concat", .group_concat }, .{ "string_agg", .group_concat },
+            .{ "count", .count }, .{ "sum", .sum }, .{ "total", .total },               .{ "avg", .avg },
+            .{ "min", .min },     .{ "max", .max }, .{ "group_concat", .group_concat }, .{ "string_agg", .group_concat },
         });
         const k = names.get(c.name) orelse return null;
         if ((k == .min or k == .max) and c.args.len != 1) return null; // the scalar function

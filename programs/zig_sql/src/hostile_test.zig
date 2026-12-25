@@ -10,12 +10,13 @@ const options = @import("test_options");
 const T = std.testing;
 
 const words = [_][]const u8{
-    "select ", "from ",    "t ",       "u ",       "a ",         "b ",       "c ",        "1 ",       "'x' ",      "null ",     "( ",       ") ",       ", ",
-    "where ",  "and ",     "or ",      "not ",     "in ",        "* ",       ". ",        "= ",       "< ",        "join ",     "left join ", "on ",    "group by ", "having ",
-    "order by ", "limit ", "union ",   "except ",  "count(*) ",  "sum(a) ",  "max(b) ",   "abs( ",    "substr( ",  "exists ( ", "case ",    "when ",    "then ",    "end ",
-    "insert into t ", "values ", "update t set ", "delete from t ", "distinct ", "is ",  "like ",    "between ", "cast( ",    "as ",       "text ",    "? ",       "-1 ",      "9223372036854775807 ",
-    "1e308 ",  "|| ",      "+ ",       "/ ",       "% ",         "<< ",      "collate nocase ", "begin; ", "commit; ", "rollback; ", "savepoint s; ", "rollback to s; ", "; ", "zeroblob( ",
-    "create table u(a, b) ", "drop table u ", "create index i on t( ", "with q as ( ", "rowid ", "replace ", "coalesce( ", "x'00' ", "as v ", "t.a ", "v.b ",
+    "select ",       "from ",           "t ",                   "u ",         "a ",                    "b ",             "c ",                    "1 ",           "'x' ",   "null ",           "( ",         ") ",       ", ",
+    "where ",        "and ",            "or ",                  "not ",       "in ",                   "* ",             ". ",                    "= ",           "< ",     "join ",           "left join ", "on ",      "group by ",
+    "having ",       "order by ",       "limit ",               "union ",     "except ",               "count(*) ",      "sum(a) ",               "max(b) ",      "abs( ",  "substr( ",        "exists ( ",  "case ",    "when ",
+    "then ",         "end ",            "insert into t ",       "values ",    "update t set ",         "delete from t ", "distinct ",             "is ",          "like ",  "between ",        "cast( ",     "as ",      "text ",
+    "? ",            "-1 ",             "9223372036854775807 ", "1e308 ",     "|| ",                   "+ ",             "/ ",                    "% ",           "<< ",    "collate nocase ", "begin; ",    "commit; ", "rollback; ",
+    "savepoint s; ", "rollback to s; ", "; ",                   "zeroblob( ", "create table u(a, b) ", "drop table u ",  "create index i on t( ", "with q as ( ", "rowid ", "replace ",        "coalesce( ", "x'00' ",   "as v ",
+    "t.a ",          "v.b ",
 };
 
 /// `n` random statements; the engine may refuse them, never crash, and must stay sound.
@@ -48,9 +49,9 @@ test "hostile: random statements" {
 
 test "hostile: tampered rows, entries and catalogs give errors, not crashes" {
     const queries = [_][]const u8{
-        "SELECT * FROM t",                      "SELECT * FROM t WHERE b = 'x'",        "SELECT * FROM t WHERE a > 0 ORDER BY b LIMIT 2", "INSERT INTO t(b) VALUES('new')",
-        "UPDATE t SET b = b || 'z'",            "DELETE FROM t WHERE c IS NULL",        "PRAGMA integrity_check",                        "SELECT * FROM sqlite_schema",
-        "CREATE INDEX extra ON t(c, b)",        "SELECT count(*) FROM t JOIN v USING (a)", "REINDEX",                                      "DROP TABLE t",
+        "SELECT * FROM t",               "SELECT * FROM t WHERE b = 'x'",           "SELECT * FROM t WHERE a > 0 ORDER BY b LIMIT 2", "INSERT INTO t(b) VALUES('new')",
+        "UPDATE t SET b = b || 'z'",     "DELETE FROM t WHERE c IS NULL",           "PRAGMA integrity_check",                         "SELECT * FROM sqlite_schema",
+        "CREATE INDEX extra ON t(c, b)", "SELECT count(*) FROM t JOIN v USING (a)", "REINDEX",                                        "DROP TABLE t",
     };
     var prng = std.Random.DefaultPrng.init(options.seed);
     const rnd = prng.random();

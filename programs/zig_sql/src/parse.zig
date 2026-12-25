@@ -16,14 +16,14 @@ const Error = common.Error;
 /// Words that are never names unless quoted.
 const reserved = std.StaticStringMapWithEql(void, std.ascii.eqlIgnoreCase).initComptime(blk: {
     const words = [_][]const u8{
-        "add",        "all",     "alter",    "and",       "as",       "autoincrement", "between",  "case",    "check",
-        "collate",    "commit",  "constraint", "create",  "cross",    "default",       "deferrable", "delete", "distinct",
-        "drop",       "else",    "escape",   "except",    "exists",   "foreign",       "from",     "full",    "group",
-        "having",     "in",      "index",    "inner",     "insert",   "intersect",     "into",     "is",      "isnull",
-        "join",       "left",    "limit",    "natural",   "not",      "nothing",       "notnull",  "null",    "on",
-        "or",         "order",   "outer",    "primary",   "references", "returning",   "right",    "select",  "set",
-        "table",      "then",    "to",       "transaction", "union",  "unique",        "update",   "using",   "values",
-        "when",       "where",
+        "add",     "all",    "alter",      "and",         "as",         "autoincrement", "between",    "case",   "check",
+        "collate", "commit", "constraint", "create",      "cross",      "default",       "deferrable", "delete", "distinct",
+        "drop",    "else",   "escape",     "except",      "exists",     "foreign",       "from",       "full",   "group",
+        "having",  "in",     "index",      "inner",       "insert",     "intersect",     "into",       "is",     "isnull",
+        "join",    "left",   "limit",      "natural",     "not",        "nothing",       "notnull",    "null",   "on",
+        "or",      "order",  "outer",      "primary",     "references", "returning",     "right",      "select", "set",
+        "table",   "then",   "to",         "transaction", "union",      "unique",        "update",     "using",  "values",
+        "when",    "where",
     };
     var kv: [words.len]struct { []const u8 } = undefined;
     for (words, 0..) |w, i| kv[i] = .{w};

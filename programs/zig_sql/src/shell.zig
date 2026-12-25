@@ -329,15 +329,20 @@ pub fn main(init: std.process.Init) !u8 {
     const path: []const u8 = if (i < argv.len) argv[i] else ":memory:";
     var mem: zdb.MemStorage = .init(s.a);
     defer mem.deinit();
-    const in_memory = std.mem.eql(u8, path, ":memory:");
-    const db = (if (in_memory) zdb.Db.open(s.a, mem.storage(), .{}) else zdb.Db.openPath(s.a, path, db_opts)) catch |e| {
-        std.debug.print("Error: cannot open {s}: {t}\n", .{ path, e });
-        return 1;
-    };
-    defer db.close();
     var seed: [8]u8 = undefined;
     init.io.random(&seed);
-    s.c = try sql.Connection.init(s.a, db, .{ .seed = @bitCast(seed), .busy_wait_ms = if (in_memory) 0 else 5000 });
+    const opts: sql.Options = .{ .seed = @bitCast(seed), .busy_wait_ms = 5000 };
+    const in_memory = std.mem.eql(u8, path, ":memory:");
+    const db = if (in_memory) try zdb.Db.open(s.a, mem.storage(), .{}) else null;
+    defer if (db) |d| d.close();
+    s.c = (if (db) |d| sql.Connection.init(s.a, d, opts) else sql.Connection.openPath(s.a, path, db_opts, opts)) catch |e| {
+        std.debug.print("Error: cannot open {s}: {s}\n", .{ path, switch (e) {
+            error.NotADatabase => "file is not a database",
+            error.Busy => "another process has it open exclusively",
+            else => @errorName(e),
+        } });
+        return 1;
+    };
     defer s.c.close();
     if (i + 1 < argv.len) {
         for (argv[i + 1 ..]) |text| {
