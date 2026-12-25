@@ -84,11 +84,9 @@ const Client = struct {
             }
             c.got += rc;
             if (rc != 0) return;
-            var w: std.Io.Writer = .fixed(&c.answer);
-            w.writeByte('0') catch unreachable; // the buffer is not empty
-            const exit = answerTo(fw, c.request[0..c.got], &w) catch '0'; // a listing cut short
-            c.answer[0] = exit;
-            c.len = w.end;
+            var w: std.Io.Writer = .fixed(c.answer[1..]);
+            c.answer[0] = answerTo(fw, c.request[0..c.got], &w) catch '0'; // a listing cut short
+            c.len = 1 + w.end;
             c.sent = 0;
             c.answering = true;
         }
