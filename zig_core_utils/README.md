@@ -22,6 +22,16 @@ estimates that were not measured; where they disagree with status.json, status.j
 
 ## Warning: tools that remove or replace files
 
+- **Old builds on a Mac with FAT32 and exFAT disks**, such as USB sticks: `zmv`, `zsed -i`, `ztar`,
+  `zcurl -o`, `zgzip`, `zxz` and `zzstd` from before commit d5bcbb4f can lose, without a word, a file
+  of your own named `._X` when they move, replace, remove or make `X` beside it, and the resource
+  fork or Finder information that old Macs keep there; `zmv` also tags that are changed meanwhile.
+  Replace them. Present ones leave both files alone and say so.
+- **A new file `X` beside your own `._X` on such a disk**: macOS itself replaces `._X` as soon as any
+  program makes `X`. The tools above look before they do; `zcp` and `zinstall` do not yet.
+- **Old builds of `ztar`** from before commit 2d08f195, extracting with `-x` on a Mac onto such a disk:
+  Finder tags and other extended attributes in an archive made on a Mac are lost there without a word,
+  and so is the resource fork of an old Mac file. The archive still has them: extract it again.
 - **Old builds of `zmv`**, from before commit 5a31dccf, can lose files when moving between file
   systems, in some cases with exit status 0. Replace them. Moves within one file system were not
   affected. Builds from before commit b963bf60 can lose a tag, another extended attribute or an
@@ -60,11 +70,18 @@ all that was still in the drive's own cache. No file was missing or damaged in m
 80,000 such states of these and earlier versions, while versions with their flushes taken out did
 lose files.
 
+On real hardware there was one test, with one FAT32 stick on a Mac:
+
+- 214 files were copied, moved, edited, compressed or archived onto the stick, which was then
+  ejected and plugged in again. All of them were right.
+- While `zmv` and `ztar -c --remove-files` were moving 360 files onto it, the stick was pulled out.
+  Each file was whole, on the Mac or on the stick. This was done once.
+
 The limits:
 
 - Only ext4 with its default settings was tested, with one kernel, files of up to 1.2 MB, and a
-  sample of the possible states. macOS, FAT, exFAT, other Linux file systems and network disks were
-  not tested for power failures.
+  sample of the possible states. But for the one stick above, macOS, FAT, exFAT, other Linux file
+  systems and network disks were not tested for power failures.
 - Where the system can flush neither a folder nor its whole file system, the tools say "cannot be
   flushed to the disk", once in a run, and go on. The contents of files are still flushed, but
   after a power failure files just moved or made may be missing or have a temporary name.

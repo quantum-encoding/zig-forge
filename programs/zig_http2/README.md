@@ -1,0 +1,116 @@
+# zig_http2
+
+`zig_http2` speaks HTTP/2 (RFC 9113, with HPACK, RFC 7541) as a client and as a server, over
+any stream of octets the caller supplies.
+
+Pure Zig, no C, no package dependencies. The protocol core makes no OS calls: the caller passes
+the allocator, the octets and a clock. It compiles for `x86_64-freestanding` and
+`aarch64-freestanding` (checked by `zig build test`). Built and tested with the forge's patched
+Zig 0.17.0 on x86_64 Linux; nothing else has been run. Unaudited.
+
+| build module | what is in it |
+|---|---|
+| `huffman` | the Huffman code of RFC 7541 Appendix B, which QPACK shares: `encodedLen`, `encode`, `maxDecodedLen`, `decode`. One file, no imports |
+| `http2` | everything else, below |
+
+| in `http2` | what it is |
+|---|---|
+| `Connection` | one connection, client or server, no I/O: `receive(octets)` gives events, `pendingOutput` / `outputSent` the octets to send. Streams, both flow-control windows, SETTINGS, GOAWAY, trailers, 1xx |
+| `Server`, `serve` | whole requests to a handler, responses back; content from memory or from a `Source` read as the peer takes it. `Server` does no I/O; `serve` runs it over a `std.Io.Reader` and `std.Io.Writer` |
+| `serveSecure` | `Server` over a TLS connection with the interface of `programs/zig_tls`, which it takes as a parameter and does not depend on |
+| `Client` | blocking: `fetch`, or `start` and `finish` for several requests at once |
+| `hpack`, `frame`, `fields` | the codec, the frames, and what makes a header list malformed |
+
+```zig
+const http2 = @import("http2");
+
+fn handle(_: *anyopaque, arena: std.mem.Allocator, r: *const http2.server.Request) anyerror!http2.server.Response {
+    return .{ .body = .{ .bytes = try std.fmt.allocPrint(arena, "you asked for {s}\n", .{r.head.path}) } };
+}
+
+var server = try http2.Server.init(gpa, .{}, clock, .{ .context = &app, .handleFn = handle });
+defer server.deinit();
+const failure = try http2.serve(&server, reader, writer); // null, or how the peer broke the rules
+
+var client = try http2.Client.init(gpa, reader, writer, .{}, clock);
+defer client.deinit();
+var response = try client.fetch(.{ .authority = "example.com", .path = "/" });
+defer response.deinit();
+```
+
+```sh
+zig build test                                  # everything that needs nothing from outside
+zig build example-server -- 8080                # then: curl --http2-prior-knowledge http://127.0.0.1:8080/
+zig build example-client -- 127.0.0.1 8080 / /trailers
+cd examples/tls && zig build run -- 8443 chain.pem key.pem      # TLS 1.3 and ALPN, through zig_tls
+```
+
+## Limits
+
+Each is a field of `Config` (or `server.Options`) and has a test. Going past one of the
+"connection" kind sends GOAWAY with ENHANCE_YOUR_CALM.
+
+| attack | limit | default | what happens |
+|---|---|---|---|
+| rapid reset, CVE-2023-44487; and making the server reset, CVE-2025-8671 | `resets` | 200 at once, then 33/s | connection |
+| CONTINUATION flood | `max_continuations`, `max_header_block` | 8 frames, 32 KiB | connection |
+| HPACK bomb | `max_header_list_size` | 32 KiB, counted as RFC 9113 §6.5.2 | request answered 431; the connection goes on |
+| memory held by compression | `header_table_size`, `encoder_table_size` | 4 KiB each | the peer cannot raise them |
+| PING, SETTINGS, PRIORITY, empty DATA, WINDOW_UPDATE and unknown-frame floods | `overhead` | 1000 at once, then 200/s | connection |
+| replies the peer never reads | `max_queued_replies` | 1000 frames | connection |
+| too many streams | `max_concurrent_streams` | 100 | REFUSED_STREAM |
+| request smuggling, response splitting | `fields.zig` | always on | malformed request: RST_STREAM, never reaches the handler |
+| large or many uploads | `max_request_body`, `max_buffered` | 1 MiB, 8 MiB a connection | 413, 503 |
+
+Header validation refuses more than §8.2.1 requires: names must be RFC 9110 tokens, values may
+hold no control but tab, `content-length` must be one plain number that matches the content,
+`host` must agree with `:authority`, and `:path` may hold no blank, control or `#`. The same
+checks run on what we send.
+
+## Not supported
+
+- **TLS for the client.** `Client` takes any reader and writer, so a TLS stream on which "h2" was
+  negotiated will do, but none is supplied (`zig_tls` is a server) and it has been run over
+  plain TCP and in memory only.
+- **TLS 1.2.** `serveSecure` has been run with `zig_tls` alone, which speaks TLS 1.3 only, so the
+  cipher rules of RFC 9113 §9.2.2 do not come up and are not checked.
+- The HTTP/1.1 `Upgrade: h2c` way in. Plain TCP works with prior knowledge.
+- Server push: a client switches it off, a server cannot send it.
+- Priorities: RFC 7540's are read and ignored, RFC 9218's are ignored.
+- Extended CONNECT (RFC 8441, WebSocket) and tunnels in the drivers. `Connection` accepts a
+  plain CONNECT.
+- Changing our own SETTINGS after the start.
+- Timeouts. A peer that goes quiet holds `serve` until the reader fails; set them on the socket.
+  The TLS example does; the plain one has none.
+- Handlers that run at the same time, or see a request before all of it has arrived, in
+  `Server`. `Connection` has no such limit.
+- Content coding, cookies, redirects, retries, connection pools.
+
+## Tests from outside
+
+| source | what runs | result |
+|---|---|---|
+| RFC 7541, `rfc-editor.org/rfc/rfc7541.txt`, sha256 `2239d7f8fb839b69ae2e928e685559b11376888269f131512197a0e3bacf7f7a` | tables and Appendix C extracted by `tools/gen_rfc7541.py`; C.1's integers, and all 16 blocks of C.2 to C.6 decoded, and encoded octet for octet, with the dynamic table compared after each | `zig build test` |
+| [hpack-test-case](https://github.com/http2jp/hpack-test-case) `8a1406e7d14bfcb6c046021f13cc15cfb162726d` (MIT) | 16 vendored stories from 14 encoders, `src/testdata/hpack-test-case/SHA256SUMS` | `zig build test` |
+| the same, whole checkout | `zig build hpack-suite -- <dir>` | 446 of 446 stories, 47,142 blocks, 548,382 fields |
+| [http2-frame-test-case](https://github.com/http2jp/http2-frame-test-case) `5c67db0d4d68e1fb7d3a241d6e01fc04d981f465` (MIT) | all of it: 12 valid and 22 invalid frames, sha256 of each file in the bundle | 34 of 34, `zig build test` |
+| [python-hpack](https://pypi.org/project/hpack/) 4.2.0, wheel sha256 `858ac0b02280fa582b5080d68db0899c62a80375e0e5413a74970c5e518b6986` | decodes what our encoder wrote for the suite's 32 raw stories, `tools/check_encoder.py` | 3,384 of 3,384 blocks |
+| [h2spec](https://github.com/summerwind/h2spec) 2.6.0, release tarball sha256 `157ee0de702e01ad40e752dbf074b366027e550c8e7504f9450da2809e279318` | `--strict` against the example servers | plain TCP: 147 of 147; TLS 1.3: 147 of 147; none skipped |
+| curl 8.24.0 (nghttp2 1.72.0, OpenSSL 4.1.1), Node 26.15.1 | curl and Node's client to our server, over plain TCP and over TLS with the certificate verified; ALPN chosen and refused; a real rapid reset; our client to Node's server over plain TCP | 38 of 38 checks |
+
+The last two rows are one runner, which counts each h2spec run as a check (40 of 40):
+
+```sh
+zig build -Doptimize=ReleaseSafe && (cd examples/tls && zig build -Doptimize=ReleaseSafe)
+node tools/interop.mjs zig-out/bin <h2spec> examples/tls/zig-out/bin/h2-server
+```
+
+Tests of our own: 65 in `zig build test` (Debug and ReleaseSafe), among them 300 connections of
+echoed requests under random cuts and windows, 40,000 mutated conversations, 200,000 mutated
+header blocks, and the server and client with each allocation failing in turn. 68 mutations,
+all caught ([MUTATIONS.md](MUTATIONS.md)).
+
+`zig build soak -Doptimize=ReleaseSafe -- 20 7` ran 20,872,000 mutated conversations without a
+panic or a broken bound. That mutator is blind: Zig's coverage-guided fuzzer
+(`zig build test --fuzz`) has targets here but has not completed a run, because the machine
+this was written on does not let it delete its corpus files.

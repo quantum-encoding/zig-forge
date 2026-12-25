@@ -1,0 +1,762 @@
+[
+ {
+  "id": "gb3",
+  "what": "CR and LF are two clusters",
+  "file": "src/unicode.zig",
+  "find": "    if (A == .cr and B == .lf) return .joined; // GB3\n",
+  "replace": "",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "gb6",
+  "what": "Hangul L does not join a vowel",
+  "file": "src/unicode.zig",
+  "find": "if (B == .l or B == .v or B == .lv or B == .lvt) return .joined, // GB6",
+  "replace": "if (B == .l or B == .lv or B == .lvt) return .joined, // GB6",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "gb8",
+  "what": "Hangul LVT does not join a trailing consonant",
+  "file": "src/unicode.zig",
+  "find": ".lvt, .t => if (B == .t)",
+  "replace": ".t => if (B == .t)",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "gb9a",
+  "what": "spacing marks start a cluster",
+  "file": "src/unicode.zig",
+  "find": "B == .extend or B == .zwj or B == .spacing_mark",
+  "replace": "B == .extend or B == .zwj",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "gb9b",
+  "what": "a prepended mark stands alone",
+  "file": "src/unicode.zig",
+  "find": "    if (A == .prepend) return .joined; // GB9b\n",
+  "replace": "",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "gb9c",
+  "what": "Indic conjuncts are split",
+  "file": "src/unicode.zig",
+  "find": "(p.incb == .consonant and self.conjunct == .linked) or",
+  "replace": "",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "gb9c-linker",
+  "what": "any extender links a conjunct",
+  "file": "src/unicode.zig",
+  "find": ".extend => self.conjunct,",
+  "replace": ".extend => if (self.conjunct == .none) .none else .linked,",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "gb11",
+  "what": "joined emoji are split",
+  "file": "src/unicode.zig",
+  "find": "(p.pict and self.pict == .joined) or",
+  "replace": "",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "gb12",
+  "what": "every pair of regional indicators joins",
+  "file": "src/unicode.zig",
+  "find": "(p.gcb == .regional and self.regional_odd)",
+  "replace": "(p.gcb == .regional)",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "utf8-overlong",
+  "what": "overlong three-byte forms decode",
+  "file": "src/utf8.zig",
+  "find": "        0xE0 => 0xA0,\n",
+  "replace": "",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "utf8-surrogate",
+  "what": "surrogates decode",
+  "file": "src/utf8.zig",
+  "find": "        0xED => 0x9F,\n",
+  "replace": "",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "utf8-max",
+  "what": "values above U+10FFFF decode",
+  "file": "src/utf8.zig",
+  "find": "        0xF4 => 0x8F,\n",
+  "replace": "",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "utf8-c0",
+  "what": "0xC0 and 0xC1 start a sequence",
+  "file": "src/utf8.zig",
+  "find": "b0 < 0xC2 or",
+  "replace": "b0 < 0xC0 or",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "utf8-back",
+  "what": "backwards, a sequence longer than its lead says is accepted",
+  "file": "src/utf8.zig",
+  "find": "if (u.valid and u.len == back) return u;",
+  "replace": "if (u.valid) return u;",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "text-newlines-cut",
+  "what": "a cut piece keeps all its newlines",
+  "file": "src/text.zig",
+  "find": ".newlines = p.newlines - head },",
+  "replace": ".newlines = p.newlines },",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "text-extend-gap",
+  "what": "a piece grows over bytes that do not follow it",
+  "file": "src/text.zig",
+  "find": "q.chunk != p.chunk or q.start + q.len != p.start or",
+  "replace": "q.chunk != p.chunk or",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "text-piece-cross",
+  "what": "sequences crossing a piece are not put together",
+  "file": "src/text.zig",
+  "find": "if (s[0] < 0x80 or s.len >= 4) return",
+  "replace": "if (s[0] < 0x80 or s.len >= 1) return",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "text-piece-cross-back",
+  "what": "the same, backwards",
+  "file": "src/text.zig",
+  "find": "if (s[s.len - 1] < 0x80 or s.len >= 4) break",
+  "replace": "if (s[s.len - 1] < 0x80 or s.len >= 1) break",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "text-heap",
+  "what": "new pieces all get the same priority",
+  "file": "src/text.zig",
+  "find": ".pri = @truncate((t.rng *% 0x2545F4914F6CDD1D) >> 32),",
+  "replace": ".pri = 1,",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "text-crlf-end",
+  "what": "the end of a CRLF line is after its CR",
+  "file": "src/text.zig",
+  "find": "t.byteAt(nl - 1) == '\\r') return nl - 1;",
+  "replace": "t.byteAt(nl - 1) == '\\r') return nl;",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "text-cluster-cap",
+  "what": "no limit on a cluster",
+  "file": "src/text.zig",
+  "find": "while (n < max_cluster) : (n += 1)",
+  "replace": "while (n < 1 << 30) : (n += 1)",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "text-delete-rollback",
+  "what": "a deletion that runs out of memory loses the text",
+  "file": "src/text.zig",
+  "find": "            t.root = t.merge(a[0], t.merge(b[0], b[1]));\n            return e;",
+  "replace": "            t.root = t.merge(a[0], b[1]);\n            return e;",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "doc-typing-group",
+  "what": "every key is its own undo step",
+  "file": "src/document.zig",
+  "find": "const joins = d.open and kind != .other",
+  "replace": "const joins = false and d.open and kind != .other",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "doc-save-group",
+  "what": "typing after a save joins the step before it",
+  "file": "src/document.zig",
+  "find": "        d.saved_id = d.currentId();\n        d.open = false;",
+  "replace": "        d.saved_id = d.currentId();",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "doc-redo-kept",
+  "what": "a new edit keeps the old redo steps",
+  "file": "src/document.zig",
+  "find": "        d.dropRedo();\n        d.text.insertPieces",
+  "replace": "        d.text.insertPieces",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "doc-undo-order",
+  "what": "a group's changes are undone first to last",
+  "file": "src/document.zig",
+  "find": "            const c = g.changes.items[i];\n            d.text.discard(c.off, c.inserted_len);",
+  "replace": "            const c = g.changes.items[g.changes.items.len - 1 - i];\n            d.text.discard(c.off, c.inserted_len);",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "doc-oom-text",
+  "what": "a failed edit does not put the deleted text back",
+  "file": "src/document.zig",
+  "find": "            d.text.insertPieces(off, removed.items);\n            return e;",
+  "replace": "            return e;",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "doc-crlf-detect",
+  "what": "the line ending is always LF",
+  "file": "src/document.zig",
+  "find": "== '\\r') .crlf else .lf",
+  "replace": "== '\\r') .lf else .lf",
+  "suites": [
+   "core_test"
+  ]
+ },
+ {
+  "id": "re-longest",
+  "what": "the first match end is taken, not the longest",
+  "file": "src/regex.zig",
+  "find": "                    s.best = .{ .start = start, .end = s.pos };",
+  "replace": "                    if (s.best == null) s.best = .{ .start = start, .end = s.pos };",
+  "suites": [
+   "regex_test"
+  ]
+ },
+ {
+  "id": "re-leftmost",
+  "what": "a later start can win",
+  "file": "src/regex.zig",
+  "find": "                        if (th.start > b.start) break;",
+  "replace": "                        if (th.start > b.start + 1000) break;",
+  "suites": [
+   "regex_test"
+  ]
+ },
+ {
+  "id": "re-word",
+  "what": "\\\\b holds everywhere",
+  "file": "src/regex.zig",
+  "find": "        .word => wp != wn,",
+  "replace": "        .word => wp or wn,",
+  "suites": [
+   "regex_test"
+  ]
+ },
+ {
+  "id": "re-dot-bytes",
+  "what": "`.` matches a byte that is not UTF-8",
+  "file": "src/regex.zig",
+  "find": "        if (!u.valid) return false;\n        return switch (inst) {",
+  "replace": "        return switch (inst) {",
+  "suites": [
+   "regex_test"
+  ]
+ },
+ {
+  "id": "re-group-rule",
+  "what": "groups take as little as they can",
+  "file": "src/regex.zig",
+  "find": "    var it = b.iterator(.{ .direction = .reverse });",
+  "replace": "    var it = b.iterator(.{});",
+  "suites": [
+   "regex_test"
+  ]
+ },
+ {
+  "id": "re-crlf",
+  "what": "the CR of a CRLF is part of the line",
+  "file": "src/regex.zig",
+  "find": "                if (v.is('\\n')) return null;",
+  "replace": "                if (v.is('\\n')) return u;",
+  "suites": [
+   "regex_test"
+  ]
+ },
+ {
+  "id": "re-program-cap",
+  "what": "no limit on a compiled pattern",
+  "file": "src/regex.zig",
+  "find": "const max_program = 20_000;",
+  "replace": "const max_program = 20_000_000;",
+  "suites": [
+   "regex_test"
+  ]
+ },
+ {
+  "id": "re-fold",
+  "what": "ignoring case does nothing to a range",
+  "file": "src/regex.zig",
+  "find": "if (!in and s.fold) {",
+  "replace": "if (!in and s.fold and false) {",
+  "suites": [
+   "regex_test"
+  ]
+ },
+ {
+  "id": "search-empty",
+  "what": "an empty match right after a match counts",
+  "file": "src/search.zig",
+  "find": "const counts = m.end > m.start or it.last_end != m.start;",
+  "replace": "const counts = true;",
+  "suites": [
+   "regex_test"
+  ]
+ },
+ {
+  "id": "search-cancel",
+  "what": "stopping a replacement keeps what was done",
+  "file": "src/search.zig",
+  "find": "        if (r.begun) _ = d.undo() catch {};\n",
+  "replace": "        _ = d;\n",
+  "suites": [
+   "search_test"
+  ]
+ },
+ {
+  "id": "save-no-sync",
+  "what": "the new file is renamed without fsync",
+  "file": "src/save.zig",
+  "find": "        try f.chmod(h, req.new_mode);\n    }\n    try f.sync(h);",
+  "replace": "        try f.chmod(h, req.new_mode);\n    }",
+  "suites": [
+   "save_test"
+  ]
+ },
+ {
+  "id": "save-mode",
+  "what": "the mode is not kept",
+  "file": "src/save.zig",
+  "find": "        f.chmod(h, s.mode) catch return error.CannotReplace;\n",
+  "replace": "",
+  "suites": [
+   "save_test"
+  ]
+ },
+ {
+  "id": "save-hardlink",
+  "what": "a file with other links is replaced",
+  "file": "src/save.zig",
+  "find": "        if (s.nlink > 1) return inPlace",
+  "replace": "        if (s.nlink > 1000) return inPlace",
+  "suites": [
+   "save_test"
+  ]
+ },
+ {
+  "id": "save-race",
+  "what": "a write by another program during ours goes unnoticed",
+  "file": "src/save.zig",
+  "find": "    if (!sameFile(old, try current(f, path))) return error.ChangedOnDisk;\n",
+  "replace": "",
+  "suites": [
+   "save_test"
+  ]
+ },
+ {
+  "id": "save-changed",
+  "what": "a file changed since it was read is overwritten",
+  "file": "src/save.zig",
+  "find": "    if (!req.overwrite) try unchanged(old, req.expect);\n",
+  "replace": "",
+  "suites": [
+   "save_test"
+  ]
+ },
+ {
+  "id": "save-order",
+  "what": "in place, the old part is overwritten before there is room for the new",
+  "file": "src/save.zig",
+  "find": "            f.truncate(h, old.size) catch return error.Damaged;\n",
+  "replace": "",
+  "suites": [
+   "save_test"
+  ]
+ },
+ {
+  "id": "save-backup-first",
+  "what": "writing in place starts without a durable copy",
+  "file": "src/save.zig",
+  "find": "        b.keep(b.ctx, req.text) catch |e| if (!req.without_backup) {",
+  "replace": "        if (false) b.keep(b.ctx, req.text) catch |e| if (!req.without_backup) {",
+  "suites": [
+   "save_test"
+  ]
+ },
+ {
+  "id": "save-link",
+  "what": "a symbolic link is replaced by a file",
+  "file": "src/save.zig",
+  "find": "    const path = try fs_mod.resolve(f, req.path, &path_buf);",
+  "replace": "    const path = req.path;\n    _ = &path_buf;",
+  "suites": [
+   "save_test"
+  ]
+ },
+ {
+  "id": "save-temp",
+  "what": "a failed save leaves its temporary file",
+  "file": "src/save.zig",
+  "find": "        f.unlink(temp) catch {};\n    }\n\n    var hash",
+  "replace": "    }\n\n    var hash",
+  "suites": [
+   "save_test"
+  ]
+ },
+ {
+  "id": "journal-dirsync",
+  "what": "a journal whose name is not durable counts",
+  "file": "src/journal.zig",
+  "find": "catch |e| if (e != error.Unsupported) return e;\n        j.stale = false;",
+  "replace": "catch {};\n        j.stale = false;",
+  "suites": [
+   "save_test"
+  ]
+ },
+ {
+  "id": "journal-checksum",
+  "what": "damaged records are used",
+  "file": "src/journal.zig",
+  "find": "    if (checksum(body) != sum) return null;\n",
+  "replace": "    _ = sum;\n",
+  "suites": [
+   "save_test"
+  ]
+ },
+ {
+  "id": "journal-bounds",
+  "what": "an edit outside the text is applied",
+  "file": "src/journal.zig",
+  "find": "                    if (op.off > d.len() or op.del > d.len() - op.off) break;\n",
+  "replace": "",
+  "suites": [
+   "save_test"
+  ]
+ },
+ {
+  "id": "journal-saved",
+  "what": "the record of a save is ignored",
+  "file": "src/journal.zig",
+  "find": "if (file != null and size == file_size and hash == file_hash) {",
+  "replace": "if (file != null and size == file_size and hash == file_hash and false) {",
+  "suites": [
+   "save_test"
+  ]
+ },
+ {
+  "id": "journal-lock",
+  "what": "the lock is not taken",
+  "file": "src/journal.zig",
+  "find": "            j.fs.lock(h) catch |e| {\n                j.fs.close(h) catch {};\n                if (e == error.Locked) continue;\n                return e;\n            };\n",
+  "replace": "",
+  "suites": [
+   "save_test"
+  ]
+ },
+ {
+  "id": "journal-undo",
+  "what": "undoing is not recorded",
+  "file": "src/document.zig",
+  "find": "            d.tell(c.off, c.inserted_len, c.removed_len, i + 1 == g.changes.items.len);\n",
+  "replace": "",
+  "suites": [
+   "save_test"
+  ]
+ },
+ {
+  "id": "view-c0",
+  "what": "control characters reach the screen",
+  "file": "src/view.zig",
+  "find": "        if (cp < 0x20 or cp == 0x7F) {",
+  "replace": "        if (cp == 0x7F) {",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "view-c1",
+  "what": "C1 controls reach the screen",
+  "file": "src/view.zig",
+  "find": "if ((cp >= 0x80 and cp < 0xA0) or cp == 0x2028",
+  "replace": "if (cp == 0x2028",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "view-bidi",
+  "what": "characters that reverse text are hidden",
+  "file": "src/view.zig",
+  "find": "            if (joins and !first) return;",
+  "replace": "            if (joins or !first or true) return;",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "view-tab",
+  "what": "a tab is always as wide as a tab stop",
+  "file": "src/view.zig",
+  "find": "const n = tab - @as(u8, @intCast(col % tab));",
+  "replace": "const n = tab;\n        _ = col;",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "view-tone",
+  "what": "a skin tone takes two columns of its own",
+  "file": "src/view.zig",
+  "find": "if (cp >= 0x1F3FB and cp <= 0x1F3FF and !first) return c.add(.{ .cp = '+', .special = true });",
+  "replace": "",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "ed-paste-cr",
+  "what": "a CRLF cut between two pieces of a paste becomes two lines",
+  "file": "src/editor.zig",
+  "find": "            if (b == '\\n' and e.paste_cr) {",
+  "replace": "            if (b == '\\n' and e.paste_cr and false) {",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "ed-paste-group",
+  "what": "each piece of a paste is its own undo step",
+  "file": "src/editor.zig",
+  "find": "        if (!e.pasting) e.tab().doc.closeGroup();",
+  "replace": "        e.tab().doc.closeGroup();",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "ed-quit-asks",
+  "what": "quitting does not ask about unsaved text",
+  "file": "src/editor.zig",
+  "find": "            if (t.doc.modified() and !t.read_only) {\n                e.active = i;",
+  "replace": "            if (false and t.doc.modified() and !t.read_only) {\n                e.active = i;",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "ed-goal",
+  "what": "moving up and down forgets the column",
+  "file": "src/editor.zig",
+  "find": "        e.move(p.off, extend);\n        t.goal = goal;",
+  "replace": "        e.move(p.off, extend);",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "ed-exists",
+  "what": "saving under another name overwrites unasked",
+  "file": "src/editor.zig",
+  "find": "            if (elsewhere and !e.save_overwrite) return e.setMode(.{ .question = .overwrite_existing });\n",
+  "replace": "            if (elsewhere) e.save_overwrite = true;\n",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "ed-osc52",
+  "what": "any length is sent to the terminal's clipboard",
+  "file": "src/editor.zig",
+  "find": "        if (s.len > max_osc52) {",
+  "replace": "        if (s.len > max_osc52 * 1000) {",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "syn-zig-escape",
+  "what": "an escaped quote ends a string",
+  "file": "src/syntax.zig",
+  "find": "            if (b == '\\\\') {\n                p.paint(2, .escape);\n            } else {\n                p.paint(1, class);",
+  "replace": "            if (false) {\n                p.paint(2, .escape);\n            } else {\n                p.paint(1, class);",
+  "suites": [
+   "syntax_test"
+  ]
+ },
+ {
+  "id": "syn-zig-line-string",
+  "what": "`\\\\\\\\` lines are not strings",
+  "file": "src/syntax.zig",
+  "find": "        } else if (p.has(\"\\\\\\\\\")) {\n            p.rest(.string);\n",
+  "replace": "",
+  "suites": [
+   "syntax_test"
+  ]
+ },
+ {
+  "id": "syn-json-key",
+  "what": "keys are coloured as values",
+  "file": "src/syntax.zig",
+  "find": "            if (p.at(n) == ':') {",
+  "replace": "            if (p.at(n) == ':' and false) {",
+  "suites": [
+   "syntax_test"
+  ]
+ },
+ {
+  "id": "syn-c-comment",
+  "what": "a block comment ends with its line",
+  "file": "src/syntax.zig",
+  "find": "if (!p.until(\"*/\", .comment)) return .{ .mode = .block_comment };",
+  "replace": "if (!p.until(\"*/\", .comment)) return .{};",
+  "suites": [
+   "syntax_test"
+  ]
+ },
+ {
+  "id": "syn-heredoc-word",
+  "what": "a here-document never ends",
+  "file": "src/syntax.zig",
+  "find": "if (s.len > 0 and hashWord(s) == state.hash) {",
+  "replace": "if (s.len > 0 and hashWord(s) == state.hash +% 1) {",
+  "suites": [
+   "syntax_test"
+  ]
+ },
+ {
+  "id": "syn-fence-length",
+  "what": "any fence closes a longer one",
+  "file": "src/syntax.zig",
+  "find": "indent < 4 and run >= state.count and",
+  "replace": "indent < 4 and run >= 3 and",
+  "suites": [
+   "syntax_test"
+  ]
+ },
+ {
+  "id": "syn-invalidate",
+  "what": "an edit leaves later lines' states as they were",
+  "file": "src/syntax.zig",
+  "find": "        if (h.marks.items.len > keep) h.marks.shrinkRetainingCapacity(@intCast(keep));",
+  "replace": "        if (h.marks.items.len > keep + (1 << 40)) h.marks.shrinkRetainingCapacity(@intCast(keep));",
+  "suites": [
+   "syntax_test"
+  ]
+ },
+ {
+  "id": "syn-indent",
+  "what": "spaces are always taken four at a time",
+  "file": "src/syntax.zig",
+  "find": "        if (n > widths[best]) best = w;",
+  "replace": "        if (n > widths[best]) best = 4;\n        _ = w;",
+  "suites": [
+   "syntax_test"
+  ]
+ },
+ {
+  "id": "ed-colour-observer",
+  "what": "the editor does not tell the colours of edits",
+  "file": "src/editor.zig",
+  "find": "        t.colours.changed(text.lineOf(off));\n",
+  "replace": "",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "ed-journal-observer",
+  "what": "the editor does not tell the journal of edits",
+  "file": "src/editor.zig",
+  "find": "        j.changed(j.ctx, text, off, del, ins, new_group);\n",
+  "replace": "        _ = .{ j, text, off, del, ins, new_group };\n",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "ed-outdent-group",
+  "what": "outdenting many lines takes many undos",
+  "file": "src/editor.zig",
+  "find": "                try t.doc.replaceMore(start, del, ins, sel);",
+  "replace": "                t.doc.closeGroup();\n                _ = try t.doc.replace(start, del, ins, .other, before, sel);",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "ed-bracket",
+  "what": "a closing bracket stays at its line's depth",
+  "file": "src/editor.zig",
+  "find": "if (!try e.closeBracket(c)) try e.insert",
+  "replace": "try e.insert",
+  "suites": [
+   "editor_test"
+  ]
+ }
+]

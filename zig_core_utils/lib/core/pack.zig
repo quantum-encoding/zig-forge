@@ -547,6 +547,14 @@ fn place(j: *Job, i: *Item, n: usize) bool {
     defer temporary[n] = null;
     const wrong: sys.Error = wrong: {
         sys.closeChecked(i.new) catch |e| break :wrong e;
+        // On FAT and exFAT macOS would overwrite "._f" along with f.
+        const beside = core.moved.besideOther(sys.cwd, i.target) catch |e| break :wrong e;
+        if (beside) |other| if (!core.moved.isLeftOver(other)) {
+            core.warn("{f}: not made, as macOS would overwrite {f} with it", .{ core.qf(i.target), core.qf(other) });
+            sys.unlinkAt(sys.cwd, i.temp) catch {};
+            j.fail();
+            return false;
+        };
         sys.renameAt(sys.cwd, i.temp, sys.cwd, i.target, if (j.force) .replace else .noreplace) catch |e| switch (e) {
             error.ENOSYS, error.EINVAL => {
                 // Without a kernel that can refuse, look once more and then rename.

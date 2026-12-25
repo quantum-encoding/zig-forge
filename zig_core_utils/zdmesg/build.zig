@@ -1,0 +1,68 @@
+//! dmesg. Links no libc on Linux.
+const std = @import("std");
+
+const tool = "zdmesg";
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+    // macOS has no stable system call interface, so only there libSystem is used.
+    const libc = target.result.os.tag != .linux;
+    const strip = b.option(bool, "strip", "Leave out symbols and debug information") orelse false;
+
+    // The part that needs no operating system.
+    const kmsg = b.addModule("kmsg", .{
+        .root_source_file = b.path("src/kmsg.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+    });
+    const core = b.createModule(.{
+        .root_source_file = b.path("../lib/core/core.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = libc,
+        .strip = strip,
+    });
+    const exe = b.addExecutable(.{
+        .name = tool,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = libc,
+            .strip = strip,
+            .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "kmsg", .module = kmsg } },
+        }),
+    });
+    b.installArtifact(exe);
+
+    const run = b.addRunArtifact(exe);
+    run.addPassthruArgs();
+    b.step("run", "Run " ++ tool).dependOn(&run.step);
+
+    const step = b.step("test", "Run the tests that need no other program");
+    // LLVM, as the fuzzer sees what is reached only in its code.
+    const unit = b.addTest(.{ .use_llvm = true, .root_module = b.createModule(.{
+        .root_source_file = b.path("src/kmsg.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = libc,
+    }) });
+    step.dependOn(&b.addRunArtifact(unit).step);
+    // It must keep building where there is no operating system.
+    const free = b.addObject(.{ .name = "kmsg-freestanding", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/freestanding.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_arch = target.result.cpu.arch, .os_tag = .freestanding }),
+        .optimize = .small,
+    }) });
+    step.dependOn(&free.step);
+
+    // util-linux's dmesg against this program, on the same files.
+    const anchors = b.step("anchors", "Compare with dmesg of util-linux; needs python3");
+    const c = b.addSystemCommand(&.{ "python3", "-I" });
+    c.addFileArg(b.path("test/anchors.py"));
+    c.addArtifactArg(exe);
+    c.has_side_effects = true;
+    anchors.dependOn(&c.step);
+}

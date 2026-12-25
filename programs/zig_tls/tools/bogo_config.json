@@ -1,0 +1,125 @@
+{
+  "DisabledTests": {
+    "GREASE-Server-TLS13": "the server sends no GREASE",
+    "RejectEmptyCertificateAuthorities-Server-*": "an extension zig_tls does not implement, so its contents are ignored (RFC 8446 section 4.2)",
+    "ExtensionTrailingData-CertificateAuthorities-Server-*": "an extension zig_tls does not implement, so its contents are ignored (RFC 8446 section 4.2)",
+    "ExtensionTrailingData-TrustAnchors-ClientHello-Server-*": "an extension zig_tls does not implement, so its contents are ignored (RFC 8446 section 4.2)",
+    "TrustAnchors-*-ClientHello": "an extension zig_tls does not implement, so its contents are ignored (RFC 8446 section 4.2)",
+    "DuplicateCertCompressionExt-TLS13": "an extension zig_tls does not implement, so its contents are ignored (RFC 8446 section 4.2)",
+    "PAKE-Extension-Duplicate": "an extension zig_tls does not implement, so its contents are ignored (RFC 8446 section 4.2)",
+    "ServerCertificateType-Server-RejectsDefaultOnly-TLS13": "an extension zig_tls does not implement, so its contents are ignored (RFC 8446 section 4.2)",
+    "CertificateSelection-Server-CertificateType-*-MatchNone-*": "an extension zig_tls does not implement, so its contents are ignored (RFC 8446 section 4.2)",
+    "*-ECH-Server-ECHInner*": "ECH is not implemented; the inner marker is ignored like any unknown extension",
+    "Resume-Server-UnofferedCipher-TLS13": "resuming under another cipher suite with the same hash is allowed (RFC 8446 section 4.2.11); the runner's comment says only BoringSSL declines",
+    "Resume-Server-BinderWrongLength*": "a binder under 32 bytes breaks the message's own syntax: decode_error, where BoringSSL says decrypt_error",
+    "Resume-Server-OmitAllPSKsOnSecondClientHello": "falls back to a full handshake, where BoringSSL fails",
+    "TrailingMessageData-TLS13-ClientFinished-*": "a Finished of the wrong length is decode_error, where BoringSSL says decrypt_error",
+    "SkipEarlyData-SecondClientHelloEarlyData-TLS13": "early_data after a retry is refused at once with illegal_parameter, where BoringSSL fails on the next record",
+    "EmptySessionID-TLS13": "no ChangeCipherSpec is sent to a client that did not ask for compatibility mode (RFC 8446 appendix D.4), as in the RFC 8448 traces",
+    "Server-JDK11-NoWorkaround-3": "as EmptySessionID-TLS13",
+    "Server-SignDefault-RSA_PSS_SHA384-TLS13": "the shim's RSA test signer only has PSS with SHA-256",
+    "Server-SignDefault-RSA_PSS_SHA512-TLS13": "the shim's RSA test signer only has PSS with SHA-256",
+    "ServerAuth-SignatureType-TLS13": "the shim's RSA test signer only has PSS with SHA-256",
+    "PostQuantumEnabledByDefaultForAServer": "no post-quantum key exchange",
+    "CheckECDSACurve-NotApplicable-TLS13": "needs P-384 key exchange"
+  },
+  "ErrorMap": {
+    ":BAD_ALERT:": [
+      ":DecodeError:"
+    ],
+    ":BAD_ECPOINT:": [
+      ":IllegalParameter:"
+    ],
+    ":CLIENTHELLO_PARSE_FAILED:": [
+      ":DecodeError:"
+    ],
+    ":DECODE_ERROR:": [
+      ":DecodeError:"
+    ],
+    ":DECRYPTION_FAILED_OR_BAD_RECORD_MAC:": [
+      ":BadRecordMac:"
+    ],
+    ":DIGEST_CHECK_FAILED:": [
+      ":DecryptError:"
+    ],
+    ":DUPLICATE_KEY_SHARE:": [
+      ":IllegalParameter:"
+    ],
+    ":ERROR_PARSING_EXTENSION:": [
+      ":DecodeError:"
+    ],
+    ":EXCESS_HANDSHAKE_DATA:": [
+      ":UnexpectedMessage:"
+    ],
+    ":HTTPS_PROXY_REQUEST:": [
+      ":UnexpectedMessage:"
+    ],
+    ":HTTP_REQUEST:": [
+      ":UnexpectedMessage:"
+    ],
+    ":INVALID_COMPRESSION_LIST:": [
+      ":IllegalParameter:"
+    ],
+    ":MISSING_EXTENSION:": [
+      ":MissingExtension:"
+    ],
+    ":MISSING_KEY_SHARE:": [
+      ":MissingExtension:"
+    ],
+    ":NO_APPLICATION_PROTOCOL:": [
+      ":NoApplicationProtocol:"
+    ],
+    ":NO_COMMON_SIGNATURE_ALGORITHMS:": [
+      ":HandshakeFailure:",
+      ":MissingExtension:"
+    ],
+    ":NO_SHARED_CIPHER:": [
+      ":HandshakeFailure:"
+    ],
+    ":NO_SHARED_GROUP:": [
+      ":MissingExtension:",
+      ":HandshakeFailure:"
+    ],
+    ":PARSE_TLSEXT:": [
+      ":DecodeError:"
+    ],
+    ":PRE_SHARED_KEY_MUST_BE_LAST:": [
+      ":IllegalParameter:"
+    ],
+    ":PSK_IDENTITY_BINDER_COUNT_MISMATCH:": [
+      ":IllegalParameter:"
+    ],
+    ":SSLV3_ALERT_HANDSHAKE_FAILURE:": [
+      "peer alert 40 handshake_failure"
+    ],
+    ":TLSV1_ALERT_RECORD_OVERFLOW:": [
+      "peer alert 22 record_overflow"
+    ],
+    ":TOO_MANY_EMPTY_FRAGMENTS:": [
+      ":UnexpectedMessage:"
+    ],
+    ":TOO_MUCH_SKIPPED_EARLY_DATA:": [
+      ":BadRecordMac:"
+    ],
+    ":UNEXPECTED_COMPATIBILITY_MODE:": [
+      ":IllegalParameter:"
+    ],
+    ":UNEXPECTED_MESSAGE:": [
+      ":UnexpectedMessage:"
+    ],
+    ":UNEXPECTED_RECORD:": [
+      ":UnexpectedMessage:",
+      ":BadRecordMac:"
+    ],
+    ":UNSUPPORTED_PROTOCOL:": [
+      ":ProtocolVersion:"
+    ],
+    ":WRONG_CURVE:": [
+      ":IllegalParameter:"
+    ],
+    ":WRONG_VERSION_NUMBER:": [
+      ":UnexpectedMessage:",
+      "peer alert 30"
+    ]
+  }
+}

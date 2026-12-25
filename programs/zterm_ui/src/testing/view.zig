@@ -220,6 +220,26 @@ test "a program can neither read the clipboard nor leave something for it, nor p
     try testing.expectEqual(@as(usize, 0), t.win.view.term.graphics.images.items.len);
 }
 
+test "braille: each bit is its dot, where Unicode's chart has it" {
+    var t: T = undefined;
+    try t.init(20, 4);
+    defer t.deinit();
+    // Dots 1, 2, 3 and 7 are the left column from the top, 4, 5, 6 and 8 the right.
+    const chart = [8]u4{ 1, 2, 3, 7, 4, 5, 6, 8 };
+    for (chart, 0..) |dot, i| {
+        var b: [16]u8 = undefined;
+        t.win.view.feed(try std.fmt.bufPrint(&b, "\x1b[H{u}\x1b[9G", .{@as(u21, 0x2800) + (@as(u21, 1) << (dot - 1))}));
+        t.paint();
+        var n: usize = 0;
+        for (0..18) |y| for (0..8) |x| if (t.s.get(@intCast(6 + x), @intCast(6 + y)) != t.s.get(200, 60)) {
+            n += 1;
+            try testing.expectEqual(i / 4, x / 4);
+            try testing.expectEqual(i % 4, (y - 1) / 4);
+        };
+        try testing.expectEqual(@as(usize, 4), n);
+    }
+}
+
 test "closing asks while a program runs in it" {
     var t: T = undefined;
     try t.init(80, 24);

@@ -1,0 +1,154 @@
+# zig_shape
+
+`zig_shape` turns Unicode text into positioned glyphs in pure Zig: bidirectional levels, grapheme,
+word and line boundaries, script runs, and OpenType shaping (GSUB, GPOS, GDEF, the old `kern`
+table) for Latin and other simple scripts, Arabic, Hebrew, Thai, the Indic scripts, Khmer,
+Myanmar, Hangul and the scripts of the Universal Shaping Engine.
+
+Unicode 18.0.0 (UAX #9, #14, #24, #29). Shaping follows HarfBuzz 15.2.0, which uses the same
+Unicode version: the behaviour, and in places the structure, come from reading its source
+(`testdata/licenses/LICENSE-HARFBUZZ.txt`). Nothing here has been audited; it is not in the
+"Promoted libraries" table.
+
+The core makes no OS calls and links no libc: callers pass in the allocator and the font's bytes.
+`zig build freestanding` compiles it for `x86_64-freestanding` and `aarch64-freestanding`.
+
+```sh
+zig build test                  # all vectors in testdata/, the sample, fuzz seeds, freestanding check
+zig build test-unicode          # only the Unicode conformance files
+zig build test-shape            # only the shaping vectors and damaged fonts
+zig build test --fuzz           # Zig's fuzzer
+zig build test-draw -Dupdate-goldens=true                     # redraw goldens/sample.png
+zig build hb-conformance -- <vectors.txt> <font directory>    # HarfBuzz's whole test suite, below
+zig build fuzz-fonts -- <seconds> <seed> <font.ttf>...        # damaged copies of real fonts
+python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <dir>   # mutation tests (MUTATIONS.md)
+```
+
+## Use
+
+```zig
+const shape = @import("zig_shape");
+
+const face = try shape.Face.init(font_bytes, 0);
+var font: shape.Font = .init(&face);      // positions in font units; set x_scale, y_scale for others
+var plan: shape.Plan = try .init(gpa, &face, .{ .script = .deva, .direction = .ltr, .language = "hi" }, &.{}, &.{});
+defer plan.deinit();                      // one plan serves any number of runs
+
+var buffer: shape.Buffer = .init(gpa);
+defer buffer.deinit();
+for (text, 0..) |cp, i| try buffer.add(cp, @intCast(i));
+try shape.shape(&plan, &font, &buffer);
+for (buffer.text(), buffer.positions()) |glyph, position| ...
+```
+
+A run has one script and one direction; `paragraph.itemize` cuts a paragraph into such runs.
+Glyphs come out in visual order. `glyph.cluster` is the index of the first character a glyph
+stands for, and `glyph.mask & GlyphFlags.unsafe_to_break` says whether a line can be broken before
+it without shaping again.
+
+| module | what |
+|---|---|
+| `bidi` | `paragraphEnd` (P1), `resolve` (P2 to I2, and L1 for the paragraph as one line), `finishLine` (L1 for one line), `visualRuns`, `visualOrder`, `reorder` (L2), `mirror` (L4) |
+| `segment` | `Graphemes` (extended clusters), `Words`, `Lines`: iterators returning the end of each segment; `GraphemeState`, the cluster rule as a streaming state machine |
+| `script` | `Runs`: script runs with Script_Extensions and paired brackets; `of`, `extensions`, `fromTag` |
+| `paragraph` | `itemize`: levels and script runs together, for shaping |
+| `Face`, `Font` | a font file, and the same at a size: character map, advances, glyph boxes |
+| `Plan`, `Buffer`, `shape` | shaping, with user features (`Feature`, whole text or a range of clusters) |
+| `variations` | user axis settings to coordinates, for variable fonts |
+| `zig_shape_draw` | a second module: shaped text on a zraster canvas through zfont's glyph cache |
+
+![Five scripts in both directions, drawn by zig_shape_draw](goldens/sample.png)
+
+## Test results
+
+### Unicode 18.0.0 conformance files, in `zig build test`
+
+| file | cases | passed |
+|---|---|---|
+| `BidiTest.txt` | 490,846 lines, 770,241 line and direction pairs | all |
+| `BidiCharacterTest.txt` | 91,707 | all |
+| `GraphemeBreakTest.txt` | 853 | all |
+| `WordBreakTest.txt` | 1,944 | all |
+| `LineBreakTest.txt` | 19,346 | all |
+
+Script runs have no Unicode test file. They agree with Pango 1.59.0 on 600 generated strings that
+use no character with Script_Extensions, which Pango ignores; how runs treat Script_Extensions is
+covered only by this package's own unit tests.
+
+### HarfBuzz 15.2.0's shaping tests
+
+`tools/hb_vectors.py` rewrites `test/shape/data` of the tag (commit `ed51d202`) into vectors, and
+`zig build hb-conformance` runs them: every test the project runs with its OpenType shaper, 6,376 in
+all. It leaves out the imported files HarfBuzz lists as disabled because it does not pass them.
+Glyphs, clusters and positions must match exactly, and the break flags where a test prints them.
+
+| suite | passed | of |
+|---|---|---|
+| `aots` (Annotated OpenType Specification; also in `zig build test`) | 276 | 276 |
+| `text-rendering-tests` (108 of them also in `zig build test`) | 334 | 437 |
+| `in-house` | 5,395 | 5,663 |
+| **total** | **6,005** | **6,376** |
+
+326 of the 371 failures use a font with Apple's `morx`, `kerx` or `trak` tables, which are not
+supported. Over the other fonts, by script:
+
+| script | passed | of | | script | passed | of |
+|---|---|---|---|---|---|---|
+| Common (digits, spaces, `aots`) | 4,221 | 4,229 | | Thai | 38 | 38 |
+| Latin | 381 | 407 | | Marchen | 35 | 35 |
+| Devanagari | 188 | 188 | | Malayalam | 32 | 32 |
+| Arabic | 145 | 155 | | Syriac | 28 | 28 |
+| Khmer | 136 | 136 | | Hangul, Gurmukhi, Lao | 26 each | 26 each |
+| Tibetan | 124 | 124 | | Mongolian | 23 | 23 |
+| Hebrew | 57 | 57 | | Sinhala, Ethiopic | 15 each | 15 each |
+| Javanese | 55 | 55 | | Phags-pa | 14 | 14 |
+| Bengali | 54 | 54 | | Oriya, Telugu, Balinese | 11 each | 11 each |
+| Kannada | 52 | 52 | | Myanmar | 10 | 11 |
+| Han | 46 | 46 | | Tamil | 6 | 6 |
+| Gujarati | 39 | 39 | | 22 others | 85 | 85 |
+
+What the 45 failures are: glyph boxes of bitmap, COLR and CFF glyphs (14); Arabic fonts from before
+Unicode, with their own encodings (14); LookupVariations, a newer kind of feature variation (6);
+advances or ascenders that vary only in `gvar` or `MVAR` (3); synthetic slant and bold (2);
+`unsafe_to_concat` in fonts with cross-stream kerning, kerning off (2); and one each for
+state-machine kerning, a Mac resource-fork font, Zawgyi-encoded Myanmar, and a font whose damaged
+GSUB HarfBuzz discards whole and this reader partly uses.
+
+### Real fonts against libharfbuzz
+
+`tools/hb_real_fonts.py` generates text from each font's own repertoire (words with viramas,
+joiners and stacked marks, and noise) and records what libharfbuzz 15.2.0 makes of it at three
+scales and four cluster levels. 120 Noto and Liberation Regular fonts, 25,920 strings: glyphs,
+clusters, positions and all break flags agree on every one. 753 strings with Noto Sans Devanagari,
+Naskh Arabic, Sans Hebrew and Sans Thai, sentences included, are in `zig build test`.
+
+So are 312 cases on tiny fonts (`tools/hb_made_fonts.py`) for rules the other packed suites do not
+reach: reverse chaining, contexts that grow or shrink the text, cursive chains, marks on ligature
+components, features over a range. The expected results are libharfbuzz's again.
+
+### Damaged fonts
+
+Any bytes are accepted as a font. Reads outside a table give zero, counts are clamped to the table,
+and work is limited: about 8,000 rules, subtables and glyph moves per character (the most expensive
+real font measured needs 1,200), after which `shape` returns `error.TooComplex` and leaves the
+buffer in a valid state. Nested lookups stop at 64 levels, matches at 64 glyphs.
+
+`zig build test` shapes 1,500 damaged copies of fonts, fails every allocation once, and has fuzz
+targets for the Unicode algorithms and for fonts. `zig build fuzz-fonts` over 18 real fonts ran 2,605
+damaged copies (three texts each) in a debug build without a crash or a leak; the slowest took
+1.6 s on a heavily loaded machine. See `MUTATIONS.md` for what breaking the code does.
+
+## Not supported
+
+- Apple Advanced Typography (`morx`, `kerx`, `trak`, state-machine `kern`) and Graphite.
+- Varying advances from `gvar` when a variable font has no HVAR; MVAR; avar version 2;
+  LookupVariations.
+- Arabic fonts without Unicode character maps, and the Zawgyi encoding of Myanmar.
+- Glyph boxes for CFF, bitmap and COLR glyphs. They matter only where marks are placed without
+  GPOS and for vertical origins without VORG; otherwise fonts with CFF outlines shape normally.
+  `zig_shape_draw` draws TrueType outlines only, because zfont does.
+- Synthetic slant and bold, optical size, `JSTF`, `BASE`, and justification.
+- Dictionary line and word breaking. Thai, Lao, Khmer and Myanmar text gets no break opportunity
+  inside a run, which is what LB1 says to do without a dictionary.
+- Tailoring of any Unicode rule, legacy grapheme clusters, sentence boundaries.
+- Fitting lines: `segment.Lines` finds opportunities and the caller measures.

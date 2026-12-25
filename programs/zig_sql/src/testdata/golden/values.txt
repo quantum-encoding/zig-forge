@@ -1,0 +1,212 @@
+U SELECT 1, 1.0, 1e3, .5, 0x1F, 'it''s', x'00fF', NULL, TRUE, false
+1,1.0,1000.0,0.5,31,'it''s',x'00ff',NULL,1,0
+
+U SELECT 9223372036854775807 + 1, -9223372036854775808 - 1, 9223372036854775807 * 2, -(-9223372036854775808), abs(-9223372036854775807)
+9.2233720368547758e+18,-9.2233720368547758e+18,1.8446744073709552e+19,9.2233720368547758e+18,9223372036854775807
+
+U SELECT abs(-9223372036854775808)
+ERROR
+
+U SELECT 9223372036854775808, -9223372036854775809, 1e400, -1e400, 1e-400
+9.2233720368547758e+18,-9.2233720368547758e+18,9.0e+999,-9.0e+999,0.0
+
+U SELECT 7/2, -7/2, 7/2.0, 7%3, -7%3, 7%-3, 7/0, 7%0, 7.5%2, 1/0.0
+3,-3,3.5,1,-1,1,NULL,NULL,1.0,NULL
+
+U SELECT 1<<63, 1<<64, -1>>1, -1>>100, 1<<-1, 8>>-1, 5&3, 5|3, ~5, ~NULL
+-9223372036854775808,0,-1,-1,0,16,1,7,-6,NULL
+
+U SELECT '3abc'+4, 'abc'+1, '1e2x'+0, ' 12 '+0, ''+1, '0x10'+0, x'3334'+1, -'7', +'7', - '1.50'
+7,1,100.0,12,1,0,35,-7,'7',-1.5
+
+U SELECT '10' = 10, 10 = '10.0', '10' < 9, x'31' = '1', 'a' < 'B', 'a' < x'00', 5 < 'a', NULL < 1
+0,0,0,0,0,1,1,NULL
+
+U SELECT CAST('10' AS INT) = 10, CAST(10 AS TEXT) = '10', CAST(10 AS TEXT) = 10, CAST('1.0' AS NUMERIC), CAST('1.5e3' AS INT), CAST(1e19 AS INT), CAST(-1.9 AS INT), CAST('' AS INT), CAST(1.0 AS TEXT), CAST('abc' AS BLOB), CAST(12 AS BLOB)
+1,1,1,1,1,9223372036854775807,-1,0,'1.0',x'616263',x'3132'
+
+U SELECT typeof(1), typeof(1.0), typeof('a'), typeof(x''), typeof(NULL), typeof(1+1.0), typeof('1'+1), typeof(5/2), typeof(1||1)
+'integer','real','text','blob','null','real','integer','integer','text'
+
+U CREATE TABLE a(i INTEGER, t TEXT, r REAL, n NUMERIC, b BLOB, x)
+
+
+U INSERT INTO a VALUES('12','12','12','12','12','12'),(12,12,12,12,12,12),(1.5,1.5,1.5,1.5,1.5,1.5),('1.0','1.0','1.0','1.0','1.0','1.0'),('zz',x'41',x'41',x'41',x'41',x'41'),(1e30,1e30,1e30,1e30,1e30,1e30),(9007199254740993,9007199254740993,9007199254740993,9007199254740993,0,0),('0x10',' 5 ','5 ',' 5','1e2',NULL)
+
+
+Q SELECT * FROM a ORDER BY rowid
+12,'12',12.0,12,'12','12'
+12,'12',12.0,12,12,12
+1.5,'1.5',1.5,1.5,1.5,1.5
+1,'1.0',1.0,1,'1.0','1.0'
+'zz',x'41',x'41',x'41',x'41',x'41'
+1.0e+30,'1.0e+30',1.0e+30,1.0e+30,1.0e+30,1.0e+30
+9007199254740993,'9007199254740993',9007199254740992.0,9007199254740993,0,0
+'0x10',' 5 ',5.0,5,'1e2',NULL
+
+Q SELECT typeof(i),typeof(t),typeof(r),typeof(n),typeof(b),typeof(x) FROM a ORDER BY rowid
+'integer','text','real','integer','text','text'
+'integer','text','real','integer','integer','integer'
+'real','text','real','real','real','real'
+'integer','text','real','integer','text','text'
+'text','blob','blob','blob','blob','blob'
+'real','text','real','real','real','real'
+'integer','text','real','integer','integer','integer'
+'text','text','real','integer','text','null'
+
+Q SELECT i=t, t=n, b=n, t=12, i='12', b='12', x='12', x=12, r=12 FROM a ORDER BY rowid
+1,1,1,1,1,1,1,0,1
+1,1,1,1,1,0,0,1,1
+1,1,1,0,0,0,0,0,0
+1,1,1,0,0,0,0,0,0
+0,1,1,0,0,0,0,0,0
+1,1,1,0,0,0,0,0,0
+1,1,0,0,0,0,0,0,0
+0,1,0,0,0,0,NULL,NULL,0
+
+Q SELECT x FROM a ORDER BY x
+NULL
+0
+1.5
+12
+1.0e+30
+'1.0'
+'12'
+x'41'
+
+Q SELECT x FROM a ORDER BY x DESC
+x'41'
+'12'
+'1.0'
+1.0e+30
+12
+1.5
+0
+NULL
+
+U SELECT max(x), min(x), max(b), min(b) FROM a
+x'41',0,x'41',0
+
+Q SELECT x, count(*) FROM a GROUP BY x ORDER BY 1
+NULL,1
+0,1
+1.5,1
+12,1
+1.0e+30,1
+'1.0',1
+'12',1
+x'41',1
+
+U SELECT length('héllo'), length(x'c3a9'), length(12.5), length(NULL), octet_length('é'), upper('é'), lower('ÀB')
+5,2,4,NULL,2,'é','Àb'
+
+U SELECT substr('héllo',2,3), substr('héllo',-2), substr('abc',0), substr('abc',0,2), substr('abc',-5,3), substr('abc',2,-1), substr('abc',5), substr(x'010203',2,1), substr('abc',NULL), substr(12345,2,3)
+'éll','lo','abc','a','a','a','',x'02',NULL,'234'
+
+U SELECT round(2.5), round(-2.5), round(0.5), round(1.005,2), round(1234.5678,2), round(1234.5678,-2), round(1e20,2), round('3.7'), round(NULL), round(2.675,2), round(0.285,2)
+3.0,-3.0,1.0,1.0,1234.57,1235.0,1.0e+20,4.0,NULL,2.67,0.28
+
+U SELECT hex('abc'), hex(12), hex(NULL), quote('a''b'), quote(NULL), quote(1.0), quote(x'0aFF'), unhex('4142'), unhex('41 42',' '), unhex('4'), unhex('zz')
+'616263','3132','','''a''''b''','NULL','1.0','X''0AFF''',x'4142',x'4142',NULL,NULL
+
+U SELECT instr('abcabc','ca'), instr('abc',''), instr('abc','z'), instr(NULL,'a'), instr(x'0102',x'02'), instr('éa','a')
+3,1,0,NULL,2,2
+
+U SELECT replace('aaa','a','bb'), replace('abc','','x'), replace('abc','b',NULL), replace(121,1,'x')
+'bbbbbb','abc',NULL,'x2x'
+
+U SELECT trim('  x '), trim('xxaxx','x'), ltrim('xya','yx'), rtrim('ayx','xy'), trim('éaé','é'), trim('a',''), trim(NULL)
+'x','a','a','a','a','a',NULL
+
+U SELECT coalesce(NULL,NULL,3), ifnull(NULL,2), nullif(1,1), nullif(1,2), nullif('a','A' COLLATE NOCASE), iif(1,2,3), iif(NULL,2,3), iif(0,2)
+3,2,NULL,1,NULL,2,3,NULL
+
+U SELECT min(1,'a',x'00'), max(1,'a',x'00'), min(3,2.0,2), max(1,NULL), min('b','A' COLLATE NOCASE)
+1,x'00',2,NULL,'A'
+
+U SELECT char(72,105), char(), char(8364), unicode('€'), unicode(''), sign(-3), sign(0.0), sign('x'), sign('-2'), concat('a',NULL,1), concat_ws('-','a',NULL,'b'), concat_ws(NULL,'a')
+'Hi','','€',8364,NULL,-1,0,NULL,-1,'a1','a-b',NULL
+
+U SELECT 'abc' LIKE 'ABC', 'abc' LIKE 'a%', 'abc' LIKE '_b_', 'a%c' LIKE 'a\%c' ESCAPE '\', 'abc' LIKE 'a\%c' ESCAPE '\', NULL LIKE 'a', 'é' LIKE 'É', 12 LIKE '1%', like('a%','ABC'), 'abc' NOT LIKE 'z%'
+1,1,1,1,0,NULL,0,1,1,1
+
+U SELECT 'abc' GLOB 'a*', 'abc' GLOB 'A*', 'abc' GLOB '[a-c]b?', 'a]' GLOB 'a[]]', 'abc' GLOB '[^a]*', 'a*c' GLOB 'a[*]c', glob('a?c','abc'), 'a-' GLOB 'a[x-]'
+1,0,1,1,0,1,1,1
+
+U SELECT 'a' LIKE 'a' ESCAPE 'xx'
+ERROR
+
+U SELECT 1 BETWEEN 0 AND 2, 'b' BETWEEN 'a' AND 'c', NULL BETWEEN 1 AND 2, 5 BETWEEN NULL AND 2, 1 NOT BETWEEN 2 AND 3, '5' BETWEEN 1 AND 9
+1,1,NULL,0,1,0
+
+U SELECT 1 IS TRUE, 2 IS TRUE, 0 IS FALSE, NULL IS TRUE, NULL IS NOT FALSE, 'a' IS TRUE, 2 IS 2.0, NULL IS NULL, 1 IS DISTINCT FROM 2, NULL IS NOT DISTINCT FROM NULL
+1,1,1,0,1,0,1,1,1,1
+
+U SELECT 1 || 2, 1.0 || 'x', NULL || 'a', x'41' || 'b', 'a' || x'42'
+'12','1.0x',NULL,'Ab','aB'
+
+U SELECT 2 + 3 * 4 - 1, (2 + 3) * 4, 10 - 2 - 3, 2 * 3 % 4, 1 + 2 || 3, - 2 * - 3, 1 = 1 = 1, 1 < 2 < 0, NOT 1 = 2, NOT 0 + 1, 1 | 2 & 4, 1 << 2 + 1, ~1 + 1
+13,20,5,2,24,6,1,0,1,0,0,8,-1
+
+U SELECT 0.1 + 0.2, 1e15 + 0.5, 100000000000000000000, 1.0e10, 123456789.125, 0.00001, 1e-5, 1.7976931348623157e308, 2.2250738585072014e-308, 5e-324, 4.35, 0.1, 1e23, 9007199254740993.0
+0.30000000000000004,1000000000000000.5,1.0e+20,10000000000.0,123456789.125,1.0e-05,1.0e-05,1.7976931348623157e+308,2.2250738585072014e-308,4.9406564584124654e-324,4.35,0.1,1.0e+23,9007199254740992.0
+
+U SELECT 1/3.0, 2/3.0, 10/3.0, 1e16/3, 1e17/3, 22/7.0, 100/3.0, 1e-7/3
+0.33333333333333332,0.66666666666666663,3.3333333333333335,3333333333333333.5,33333333333333332.0,3.1428571428571428,33.333333333333336,3.3333333333333334e-08
+
+U SELECT sum(c), total(c), avg(c), typeof(sum(c)) FROM (VALUES(1),(2),(NULL)) AS v JOIN (SELECT 1 AS c) 
+3,3.0,1.0,'integer'
+
+U SELECT sum(column1), avg(column1), total(column1), typeof(sum(column1)) FROM (VALUES(0.1),(0.2),(0.3),(1e16),(-1e16))
+0.6,0.12,0.6,'real'
+
+U SELECT sum(column1) FROM (VALUES(9223372036854775807),(1))
+ERROR
+
+U SELECT sum(column1), typeof(sum(column1)) FROM (VALUES(9223372036854775807),(1),(1.0))
+9.2233720368547758e+18,'real'
+
+U SELECT sum(column1), typeof(sum(column1)) FROM (VALUES('3'),('4x'),(x'35'))
+12.0,'real'
+
+U SELECT group_concat(column1), group_concat(column1,''), string_agg(column1,'-') FROM (VALUES(1),(NULL),('b'),(2.5))
+'1,b,2.5','1b2.5','1-b-2.5'
+
+U SELECT 'a' = 'A' COLLATE NOCASE, 'a ' = 'a' COLLATE RTRIM, 'a' COLLATE NOCASE = 'A', 'a' = 'A' COLLATE BINARY, 'a' = 'b' COLLATE nosuch
+ERROR
+
+U SELECT 0x7fffffffffffffff, 0xffffffffffffffff, 0x10000000000000000
+ERROR
+
+U SELECT 12abc
+ERROR
+
+U SELECT CAST('1e15' AS NUMERIC), CAST('1e18' AS NUMERIC), CAST('1000000000000000000' AS NUMERIC), CAST('-2251799813685248.0' AS NUMERIC), CAST('2251799813685248.0' AS NUMERIC), CAST(1e18 AS NUMERIC)
+1000000000000000,1.0e+18,1000000000000000000,-2251799813685248,2251799813685248.0,1.0e+18
+
+U CREATE TABLE ty(r REAL, i INT, x)
+
+
+U INSERT INTO ty VALUES(5,1,2)
+
+
+Q SELECT r, typeof(r) FROM (SELECT r FROM ty UNION ALL SELECT i FROM ty UNION SELECT 7) ORDER BY r
+1.0,'real'
+5.0,'real'
+7.0,'real'
+
+Q SELECT r FROM (SELECT CAST(r AS REAL) r FROM ty UNION SELECT 7) ORDER BY 1
+5.0
+7
+
+Q SELECT r FROM (SELECT i AS r FROM ty UNION SELECT r FROM ty) ORDER BY 1
+1
+5.0
+
+U SELECT r = '5', x = '2' FROM (SELECT r, x FROM ty UNION ALL SELECT 'a', i FROM ty)
+0,0
+0,0
+
+U SELECT 'open
+ERROR
+

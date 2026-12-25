@@ -1,0 +1,16 @@
+.{
+    .name = .zig_wireguard,
+    .version = "0.1.0",
+    .fingerprint = 0x1a4cfa711bfb9b43,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "vectors",
+        "README.md",
+    },
+    .dependencies = .{
+        .zig_noise = .{ .path = "../zig_noise" },
+    },
+}

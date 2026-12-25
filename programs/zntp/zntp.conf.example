@@ -1,0 +1,21 @@
+# /etc/zntp.conf: every setting, with its default.
+
+# Up to 16 servers; use at least four of different operators.
+#server time.cloudflare.com
+#server 192.0.2.1 port 123
+
+# Poll interval, log2 seconds: 6 is 64 s, 10 is 1024 s. At least 4.
+minpoll 6
+maxpoll 10
+
+# Servers that must agree (default: more than half of those listed).
+#minsources 3
+
+# Largest correction after the first, seconds.
+maxchange 1000
+
+# Where the oscillator's error is kept between runs, or none.
+driftfile /var/lib/zntp.drift
+
+# User and group of the process that talks to the network.
+userid 65534

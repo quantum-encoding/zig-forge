@@ -5,6 +5,7 @@
 
 pub const keys = @import("keys.zig");
 pub const mouse = @import("mouse.zig");
+pub const paste = @import("paste.zig");
 pub const view = @import("view.zig");
 pub const window = @import("window.zig");
 pub const View = view.View;
@@ -14,6 +15,7 @@ pub const engine = @import("engine");
 test {
     _ = keys;
     _ = mouse;
+    _ = paste;
     _ = view;
     _ = window;
 }

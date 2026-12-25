@@ -1,0 +1,56 @@
+cpython.zip	7:7:a5539ce2:0:plain.txt	10000:48:bdce8b57:8:squeezed.txt	11:13:d7b27cd0:8:café/世.txt	0:2:00000000:8:empty	100:39:5e0e5d8f:12:bz
+infozip.zip	0:0:00000000:0:d/	3:3:0cf34930:0:d/c^Ax	9:9:13c1bb1e:0:d/bad	1:1:76d32be0:0:d/link	0:0:00000000:0:d/empty	23893:11097:2ee1d798:8:d/seq	6:6:363a3020:0:d/f	0:0:00000000:0:d/sub/	6:6:363a3020:0:d/sub/ünï
+go/comment-truncated.zip	refused
+go/crc32-not-streamed.zip	4:4:7e3265a8:0:foo.txt	4:4:04a2b3e9:0:bar.txt
+go/dd.zip	25:24:a2e3d6d3:8:filename
+go/dupdir.zip	0:0:00000000:0:a/	0:0:00000000:0:a/b	0:0:00000000:0:a/b/	0:0:00000000:0:a/b/c
+go/go-with-datadesc-sig.zip	4:4:7e3265a8:0:foo.txt	4:4:04a2b3e9:0:bar.txt
+go/readme.zip	1096:598:82080ae0:8:README
+go/subdir.zip	0:0:00000000:0:a/	0:0:00000000:0:a/b/	0:0:00000000:0:a/b/c
+go/symlink.zip	9:9:8e9efad1:0:symlink
+go/test-badbase.zip	refused
+go/test-baddirsz.zip	refused
+go/test-prefix.zip	26:25:c3edd7c0:8:test.txt	785:785:54d531fe:0:gophercolor16x16.png
+go/test-trailing-junk.zip	26:25:c3edd7c0:8:test.txt	785:785:54d531fe:0:gophercolor16x16.png
+go/test.zip	26:25:c3edd7c0:8:test.txt	785:785:54d531fe:0:gophercolor16x16.png
+go/time-22738.zip	0:0:00000000:0:file
+go/time-7zip.zip	0:0:00000000:0:test.txt
+go/time-go.zip	0:0:00000000:0:test.txt
+go/time-infozip.zip	0:0:00000000:0:test.txt
+go/time-osx.zip	0:0:00000000:0:test.txt
+go/time-win7.zip	0:0:00000000:0:test.txt
+go/time-winrar.zip	0:0:00000000:0:test.txt
+go/time-winzip.zip	0:0:00000000:0:test.txt
+go/unix.zip	8:8:7d13fc8d:0:hello	6:6:7a7e9b9e:0:dir/bar	0:0:00000000:0:dir/empty/	12:12:ba6e115a:0:readonly
+go/utf8-7zip.zip	0:0:00000000:0:世界
+go/utf8-infozip.zip	0:0:00000000:0:世界
+go/utf8-osx.zip	0:0:00000000:0:世界
+go/utf8-winrar.zip	0:0:00000000:0:世界
+go/utf8-winzip.zip	0:0:00000000:0:世界
+go/winxp.zip	8:8:7d13fc8d:0:hello	6:6:7a7e9b9e:0:dir/bar	0:0:00000000:0:dir/empty/	12:12:ba6e115a:0:readonly
+go/zip64-2.zip	36:36:69ffe77e:8:README
+go/zip64.zip	36:36:69ffe77e:8:README
+go/zip64/go126-deflate-zeros-5g.zsparse	5368709120:5217974:193838c3:8:big5g.bin
+go/zip64/go126-offset-eq-4g.zsparse	4294967244:4294967244:e2d6326f:0:first	42:42:e46f28fb:0:small.bin
+go/zip64/go126-offset-past-4g.zsparse	5368709120:5368709120:193838c3:0:big5g.bin	42:42:e46f28fb:0:small.bin
+go/zip64/go126-store-4g-minus-1.zsparse	4294967295:4294967295:00000000:0:big4g-1.bin
+go/zip64/go126-store-4g-minus-2.zsparse	4294967294:4294967294:0f6a7026:0:big4g-2.bin
+go/zip64/go126-store-5g.zsparse	5368709120:5368709120:193838c3:0:big5g.bin
+go/zip64/go126-store-exact-4g.zsparse	4294967296:4294967296:d202ef8d:0:big4g.bin
+go/zip64/go126-store-just-under-4g.zsparse	4294967237:4294967237:afd0a035:0:under4g.bin
+go/zip64/infozip-deflate-zeros-5g.zsparse	5368709120:5210192:193838c3:8:big5g.bin
+go/zip64/infozip-offset-eq-4g.zsparse	4294967260:4294967260:ad4e9463:0:first	42:42:e46f28fb:0:small.bin
+go/zip64/infozip-offset-past-4g.zsparse	5368709120:5368709120:193838c3:0:big5g.bin	42:42:e46f28fb:0:small.bin
+go/zip64/infozip-store-4g-minus-1.zsparse	4294967295:4294967295:00000000:0:big4g-1.bin
+go/zip64/infozip-store-4g-minus-2.zsparse	4294967294:4294967294:0f6a7026:0:big4g-2.bin
+go/zip64/infozip-store-5g.zsparse	5368709120:5368709120:193838c3:0:big5g.bin
+go/zip64/infozip-store-exact-4g.zsparse	4294967296:4294967296:d202ef8d:0:big4g.bin
+go/zip64/infozip-store-just-under-4g.zsparse	4294967237:4294967237:afd0a035:0:under4g.bin
+go/zip64/libarchive-deflate-zeros-5g.zsparse	5368709120:5218129:193838c3:8:big5g.bin
+go/zip64/libarchive-offset-eq-4g.zsparse	4294967260:4294967260:ad4e9463:0:first	42:42:e46f28fb:0:small.bin
+go/zip64/libarchive-offset-past-4g.zsparse	5368709120:5368709120:193838c3:0:big5g.bin	42:42:e46f28fb:0:small.bin
+go/zip64/libarchive-store-4g-minus-1.zsparse	4294967295:4294967295:00000000:0:big4g-1.bin
+go/zip64/libarchive-store-4g-minus-2.zsparse	4294967294:4294967294:0f6a7026:0:big4g-2.bin
+go/zip64/libarchive-store-5g.zsparse	5368709120:5368709120:193838c3:0:big5g.bin
+go/zip64/libarchive-store-exact-4g.zsparse	4294967296:4294967296:d202ef8d:0:big4g.bin
+go/zip64/libarchive-store-just-under-4g.zsparse	4294967237:4294967237:afd0a035:0:under4g.bin

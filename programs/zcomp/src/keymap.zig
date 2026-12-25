@@ -192,6 +192,17 @@ fn control(cp: u21) u21 {
     };
 }
 
+/// Whether this press asks for what was copied: Ctrl+V, Ctrl+Shift+V (a terminal's, where Ctrl+V
+/// is a character) or Shift+Insert.
+pub fn isPaste(code: u16, mods: Modifiers) bool {
+    if (mods.alt or mods.super) return false;
+    return switch (resolve(code, .{}).keysym) {
+        'v' => mods.ctrl,
+        0xff63 => mods.shift and !mods.ctrl,
+        else => false,
+    };
+}
+
 pub fn resolve(code: u16, m: Modifiers) Resolved {
     var r = Resolved{ .keysym = keysymOf(code, m) };
     var cp = codepointOf(r.keysym) orelse return r;

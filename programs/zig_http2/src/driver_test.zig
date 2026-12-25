@@ -1,0 +1,537 @@
+//! The server and client drivers. The server is driven by a client `Connection`, the client by
+//! octets a server `Connection` wrote.
+
+const std = @import("std");
+const http2 = @import("http2");
+const rig = @import("rig.zig");
+const testing = std.testing;
+const f = rig.f;
+const get = rig.get;
+const post = rig.post;
+const Field = http2.Field;
+
+/// Run `function` with its first allocation failing, then its second, until none is left to
+/// fail. std.testing.checkAllAllocationFailures wants the same count every time, and an arena
+/// that can sometimes grow in place does not have one.
+fn failEach(comptime function: anytype, args: anytype) !void {
+    for (0..1000) |i| {
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = i });
+        const result = @call(.auto, function, .{failing.allocator()} ++ args);
+        try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+        if (!failing.has_induced_failure) {
+            try testing.expect(i > 10); // it did allocate
+            return result;
+        }
+        try testing.expectError(error.OutOfMemory, result);
+    }
+    return error.NeverRanOut;
+}
+
+// ---- server ----
+
+const App = struct {
+    calls: usize = 0,
+    closed: usize = 0,
+    last_body: usize = 0,
+    left: usize = 0,
+
+    fn handler(a: *App) http2.server.Handler {
+        return .{ .context = a, .handleFn = handle };
+    }
+
+    fn handle(context: *anyopaque, arena: std.mem.Allocator, r: *const http2.server.Request) anyerror!http2.server.Response {
+        const a: *App = @ptrCast(@alignCast(context));
+        a.calls += 1;
+        a.last_body = r.body.len;
+        const p = r.head.path;
+        const is = std.mem.eql;
+        if (is(u8, p, "/error")) return error.Broken;
+        if (is(u8, p, "/split")) return .{ .fields = &.{.{ .name = "location", .value = "/\r\nx: y" }}, .body = a.source() };
+        if (is(u8, p, "/bad-length")) return .{ .fields = &.{.{ .name = "content-length", .value = "9" }}, .body = .{ .bytes = "short" } };
+        if (is(u8, p, "/source")) {
+            a.left = 40_000;
+            return .{ .body = a.source(), .trailers = &.{.{ .name = "x-end", .value = "1" }} };
+        }
+        if (is(u8, p, "/source-short")) {
+            a.left = 10;
+            return .{ .fields = &.{.{ .name = "content-length", .value = "11" }}, .body = a.source() };
+        }
+        if (is(u8, p, "/204")) return .{ .status = 204 };
+        return .{ .body = .{ .bytes = try std.fmt.allocPrint(arena, "{s} {d} {d}", .{ r.head.method, r.body.len, r.trailers.len }) } };
+    }
+
+    fn source(a: *App) http2.server.Body {
+        return .{ .source = .{ .context = a, .readFn = read, .closeFn = close } };
+    }
+    fn read(context: *anyopaque, buf: []u8) anyerror!usize {
+        const a: *App = @ptrCast(@alignCast(context));
+        const n = @min(buf.len, a.left, 7000);
+        @memset(buf[0..n], 's');
+        a.left -= n;
+        return n;
+    }
+    fn close(context: *anyopaque) void {
+        const a: *App = @ptrCast(@alignCast(context));
+        a.closed += 1;
+    }
+};
+
+const Seen = struct {
+    status: u16 = 0,
+    length: ?u64 = null,
+    body: usize = 0,
+    trailers: usize = 0,
+    ended: bool = false,
+    reset: ?http2.ErrorCode = null,
+};
+
+const Session = struct {
+    gpa: std.mem.Allocator,
+    peer: http2.Connection,
+    server: http2.Server,
+    seen: [64]Seen = @splat(.{}),
+
+    fn init(gpa: std.mem.Allocator, app: *App, options: http2.server.Options) !Session {
+        rig.fake_ms = 0;
+        var peer = try http2.Connection.init(gpa, .client, .{}, rig.clock);
+        errdefer peer.deinit();
+        return .{ .gpa = gpa, .peer = peer, .server = try .init(gpa, options, rig.clock, app.handler()) };
+    }
+    fn deinit(s: *Session) void {
+        s.peer.deinit();
+        s.server.deinit();
+    }
+
+    /// Pass octets both ways until neither side has any.
+    fn settle(s: *Session) !void {
+        while (true) {
+            const up = s.peer.pendingOutput();
+            if (up.len > 0) {
+                try s.server.receive(up);
+                s.peer.outputSent(up.len);
+            }
+            const down = s.server.pendingOutput();
+            if (up.len == 0 and down.len == 0) return;
+            var rest = down;
+            while (rest.len > 0) {
+                const got = try s.peer.receive(rest);
+                rest = rest[got.consumed..];
+                const e = got.event orelse continue;
+                switch (e) {
+                    .response => |r| s.at(r.stream).* = .{ .status = r.head.status, .length = r.head.content_length, .ended = r.end_stream },
+                    .data => |d| {
+                        s.at(d.stream).body += d.bytes.len;
+                        s.at(d.stream).ended = d.end_stream;
+                        try s.peer.release(d.stream, d.bytes.len);
+                    },
+                    .trailers => |t| {
+                        s.at(t.stream).trailers = t.fields.len;
+                        s.at(t.stream).ended = true;
+                    },
+                    .reset => |r| s.at(r.stream).reset = r.code,
+                    else => {},
+                }
+            }
+            try s.server.outputSent(down.len);
+        }
+    }
+
+    fn at(s: *Session, id: u31) *Seen {
+        return &s.seen[id];
+    }
+
+    fn ask(s: *Session, method: []const u8, path: []const u8) !Seen {
+        const id = try s.peer.open(&.{ f(":method", method), f(":scheme", "http"), f(":path", path) }, true);
+        try s.settle();
+        return s.at(id).*;
+    }
+};
+
+test "server: answers, lengths, HEAD, 204, handler errors and bad fields" {
+    var app: App = .{};
+    var s = try Session.init(testing.allocator, &app, .{});
+    defer s.deinit();
+    try testing.expectEqual(Seen{ .status = 200, .length = 7, .body = 7, .ended = true }, try s.ask("GET", "/"));
+    try testing.expectEqual(Seen{ .status = 200, .length = 8, .ended = true }, try s.ask("HEAD", "/"));
+    try testing.expectEqual(Seen{ .status = 204, .ended = true }, try s.ask("GET", "/204"));
+    for ([_][]const u8{ "/error", "/split", "/bad-length" }) |p| {
+        try testing.expectEqual(Seen{ .status = 500, .length = 0, .ended = true }, try s.ask("GET", p));
+    }
+    try testing.expectEqual(1, app.closed); // the source of /split, never read
+    try testing.expectEqual(0, s.server.exchanges.items.len);
+    try testing.expectEqual(0, s.server.buffered);
+}
+
+test "server: a source is read to its end, then trailers; a short one resets; both are closed once" {
+    var app: App = .{};
+    var s = try Session.init(testing.allocator, &app, .{ .connection = .{ .max_output = 3000 } });
+    defer s.deinit();
+    try testing.expectEqual(Seen{ .status = 200, .body = 40_000, .trailers = 1, .ended = true }, try s.ask("GET", "/source"));
+    try testing.expectEqual(1, app.closed);
+    const short = try s.ask("GET", "/source-short");
+    try testing.expectEqual(http2.ErrorCode.internal_error, short.reset.?);
+    try testing.expectEqual(2, app.closed);
+    try testing.expectEqual(0, (try s.ask("HEAD", "/source")).body);
+    try testing.expectEqual(3, app.closed);
+}
+
+test "server: content over the limits is 413 or 503 without the handler, and the rest is not wanted" {
+    var app: App = .{};
+    var s = try Session.init(testing.allocator, &app, .{ .max_request_body = 1000, .max_buffered = 3500 });
+    defer s.deinit();
+    const kb: [1001]u8 = @splat('b');
+    // Announced.
+    var id = try s.peer.open(&(post ++ .{f("content-length", "1001")}), false);
+    try s.settle();
+    try testing.expectEqual(413, s.at(id).status);
+    try testing.expectEqual(http2.ErrorCode.no_error, s.at(id).reset.?);
+    // Not announced.
+    id = try s.peer.open(&post, false);
+    _ = try s.peer.sendData(id, &kb, false);
+    try s.settle();
+    try testing.expectEqual(413, s.at(id).status);
+    // Four requests kept open, their fields within the limit and their content not.
+    var ids: [4]u31 = undefined;
+    for (&ids) |*i| i.* = try s.peer.open(&post, false);
+    for (&ids) |*i| {
+        _ = try s.peer.sendData(i.*, kb[0..900], false);
+        try s.settle();
+    }
+    try testing.expectEqual(503, s.at(ids[3]).status);
+    try testing.expectEqual(0, app.calls);
+    _ = try s.peer.sendData(ids[0], "", true);
+    try s.settle();
+    try testing.expectEqual(200, s.at(ids[0]).status);
+    try testing.expectEqual(900, app.last_body);
+    try testing.expect(s.server.buffered <= 3500);
+}
+
+test "server: header list over the limit is 431; shutdown finishes what is open" {
+    var app: App = .{};
+    var s = try Session.init(testing.allocator, &app, .{ .connection = .{ .max_header_list_size = 1000 } });
+    defer s.deinit();
+    const big: [2000]u8 = @splat('~');
+    var id = try s.peer.open(&(get ++ .{f("x", &big)}), true); // before its SETTINGS arrive
+    try s.settle();
+    try testing.expectEqual(431, s.at(id).status);
+    try testing.expectError(error.HeaderListTooLarge, s.peer.open(&(get ++ .{f("x", &big)}), true));
+    id = try s.peer.open(&post, false);
+    try s.settle();
+    try s.server.shutdown();
+    try s.settle();
+    try testing.expect(!s.server.isDone());
+    try testing.expectError(error.GoingAway, s.peer.open(&get, true));
+    _ = try s.peer.sendData(id, "end", true);
+    try s.settle();
+    try testing.expectEqual(200, s.at(id).status);
+    try testing.expect(s.server.isDone());
+}
+
+test "server: a reset in the middle frees the exchange" {
+    var app: App = .{};
+    var s = try Session.init(testing.allocator, &app, .{ .connection = .{ .max_output = 100 } });
+    defer s.deinit();
+    const id = try s.peer.open(&.{ f(":method", "GET"), f(":scheme", "http"), f(":path", "/source") }, true);
+    try s.server.receive(s.peer.pendingOutput());
+    s.peer.outputSent(s.peer.pendingOutput().len);
+    try testing.expectEqual(1, s.server.exchanges.items.len);
+    try s.peer.reset(id, .cancel);
+    try s.settle();
+    try testing.expectEqual(0, s.server.exchanges.items.len);
+    try testing.expectEqual(1, app.closed);
+}
+
+fn session(gpa: std.mem.Allocator) !void {
+    var app: App = .{};
+    var s = try Session.init(gpa, &app, .{});
+    defer s.deinit();
+    const id = try s.peer.open(&post, false);
+    _ = try s.peer.sendData(id, "body", false);
+    try s.peer.sendTrailers(id, &.{f("t", "1")});
+    try s.settle();
+    // The handler allocates too, and its failure is a 500, not the end of the connection.
+    if (s.at(id).status == 500) return error.OutOfMemory;
+    try testing.expectEqual(200, s.at(id).status);
+    _ = try s.ask("GET", "/source");
+    _ = try s.ask("GET", "/split");
+    try testing.expectEqual(2, app.closed);
+}
+
+test "server: every allocation may fail, and nothing leaks" {
+    try failEach(session, .{});
+}
+
+// ---- over TLS ----
+
+/// Has the interface serveSecure wants and no cryptography: "ciphertext" is the plaintext. It
+/// takes and gives a few octets at a time, as a full record buffer would make it.
+const FakeTls = struct {
+    in: [64]u8 = undefined,
+    in_len: usize = 0,
+    out: std.ArrayList(u8) = .empty,
+    /// close_notify is an octet that HTTP/2 text here never starts a piece with.
+    ending: bool = false,
+    closed: usize = 0,
+    fail_at: ?usize = null,
+
+    pub fn read(t: *FakeTls, buf: []u8) !usize {
+        const n = @min(buf.len, t.in_len);
+        @memcpy(buf[0..n], t.in[0..n]);
+        std.mem.copyForwards(u8, t.in[0 .. t.in_len - n], t.in[n..t.in_len]);
+        t.in_len -= n;
+        return n;
+    }
+    pub fn write(t: *FakeTls, bytes: []const u8) !usize {
+        const n = @min(bytes.len, 100 - @min(100, t.out.items.len));
+        try t.out.appendSlice(testing.allocator, bytes[0..n]);
+        return n;
+    }
+    pub fn recvBuffer(t: *FakeTls) []u8 {
+        return t.in[t.in_len..];
+    }
+    pub fn received(t: *FakeTls, n: usize) !void {
+        if (t.fail_at) |*left| {
+            if (n >= left.*) {
+                try t.out.appendSlice(testing.allocator, "ALERT");
+                return error.BadRecord;
+            }
+            left.* -= n;
+        }
+        t.in_len += n;
+    }
+    pub fn pendingOutput(t: *const FakeTls) []const u8 {
+        return t.out.items;
+    }
+    pub fn outputSent(t: *FakeTls, n: usize) void {
+        std.debug.assert(n == t.out.items.len);
+        t.out.clearRetainingCapacity();
+    }
+    pub fn peerClosed(t: *const FakeTls) bool {
+        return t.ending and t.in_len == 0;
+    }
+    pub fn close(t: *FakeTls) void {
+        t.closed += 1;
+    }
+};
+
+const FakeSocket = struct {
+    tls: *FakeTls,
+    input: []const u8,
+    /// Whether close_notify follows the input.
+    clean: bool,
+    sent: std.ArrayList(u8) = .empty,
+
+    pub fn recv(s: *FakeSocket, buf: []u8) !usize {
+        const n = @min(buf.len, s.input.len, 33);
+        @memcpy(buf[0..n], s.input[0..n]);
+        s.input = s.input[n..];
+        if (s.input.len == 0 and s.clean) s.tls.ending = true;
+        return n;
+    }
+    pub fn sendAll(s: *FakeSocket, bytes: []const u8) !void {
+        try s.sent.appendSlice(testing.allocator, bytes);
+    }
+};
+
+const Secured = struct {
+    result: anyerror!?http2.ErrorCode,
+    body: usize = 0,
+    goaway: ?http2.ErrorCode = null,
+    closed: usize,
+    tail: [5]u8 = @splat(0),
+};
+
+fn secured(input: []const u8, clean: bool, fail_at: ?usize) !Secured {
+    var app: App = .{};
+    var server: http2.Server = try .init(testing.allocator, .{}, rig.clock, app.handler());
+    defer server.deinit();
+    var tls: FakeTls = .{ .fail_at = fail_at };
+    defer tls.out.deinit(testing.allocator);
+    var socket: FakeSocket = .{ .tls = &tls, .input = input, .clean = clean };
+    defer socket.sent.deinit(testing.allocator);
+    var r: Secured = .{ .result = null, .closed = 0 };
+    if (http2.serveSecure(&server, &tls, &socket)) |failure| {
+        r.result = if (failure) |x| x.code else null;
+    } else |e| r.result = e;
+    r.closed = tls.closed;
+    @memcpy(&r.tail, socket.sent.items[socket.sent.items.len - 5 ..]);
+    var peer: http2.Connection = try .init(testing.allocator, .client, .{}, rig.clock);
+    defer peer.deinit();
+    _ = try peer.open(&.{ f(":method", "GET"), f(":scheme", "https"), f(":path", "/source") }, true);
+    var rest: []const u8 = socket.sent.items;
+    while (rest.len > 0) {
+        const got = try peer.receive(rest);
+        rest = rest[got.consumed..];
+        switch (got.event orelse continue) {
+            .data => |d| r.body += d.bytes.len,
+            .goaway => |g| r.goaway = g.code,
+            else => {},
+        }
+    }
+    return r;
+}
+
+test "serveSecure: answers through small buffers, close_notify, truncation, a bad record, a bad peer" {
+    var peer: http2.Connection = try .init(testing.allocator, .client, .{}, rig.clock);
+    defer peer.deinit();
+    _ = try peer.open(&.{ f(":method", "GET"), f(":scheme", "https"), f(":path", "/source") }, true);
+    const input = peer.pendingOutput();
+
+    const clean = try secured(input, true, null);
+    try testing.expectEqual(null, try clean.result);
+    try testing.expectEqual(40_000, clean.body);
+    try testing.expectEqual(1, clean.closed);
+
+    const cut = try secured(input, false, null);
+    try testing.expectError(error.Truncated, cut.result);
+    try testing.expectEqual(40_000, cut.body);
+
+    const bad = try secured(input[0..60], false, 50);
+    try testing.expectError(error.BadRecord, bad.result);
+    try testing.expectEqualStrings("ALERT", &bad.tail);
+
+    const rude = try secured("GET / HTTP/1.1\r\n\r\n", false, null);
+    try testing.expectEqual(http2.ErrorCode.protocol_error, (try rude.result).?);
+    try testing.expectEqual(http2.ErrorCode.protocol_error, rude.goaway.?);
+    try testing.expectEqual(1, rude.closed);
+}
+
+// ---- client ----
+
+/// What a server sends, prepared in advance; numbers are 1, 3, 5 in the order of the requests.
+const Script = struct {
+    conn: rig.Rig,
+
+    fn init() !Script {
+        var r = try rig.Rig.raw(.server, .{});
+        errdefer r.deinit();
+        try r.setting(.max_concurrent_streams, 10);
+        try r.put(.settings, http2.frame.flag.ack, 0, "");
+        return .{ .conn = r };
+    }
+};
+
+const Fixture = struct {
+    reader: std.Io.Reader,
+    writer: std.Io.Writer.Allocating,
+    client: http2.Client,
+
+    fn init(x: *Fixture, gpa: std.mem.Allocator, script: []const u8, options: http2.client.Options) !void {
+        x.reader = .fixed(script);
+        x.writer = .init(gpa);
+        errdefer x.writer.deinit();
+        x.client = try .init(gpa, &x.reader, &x.writer.writer, options, rig.clock);
+    }
+    fn deinit(x: *Fixture) void {
+        x.client.deinit();
+        x.writer.deinit();
+    }
+};
+
+const request: http2.client.Request = .{ .authority = "a" };
+const es = http2.frame.flag.end_stream;
+
+test "client: three requests at once, answered out of order" {
+    var s = try Script.init();
+    defer s.conn.deinit();
+    const c = &s.conn;
+    try c.headers(3, es, &.{f(":status", "404")});
+    try c.headers(1, 0, &.{f(":status", "103")});
+    try c.headers(1, 0, &(rig.ok ++ .{f("x", "y")}));
+    try c.put(.data, 0, 1, "ab");
+    try c.headers(5, 0, &rig.ok);
+    try c.put(.data, es, 5, "five");
+    try c.put(.data, 0, 1, "cd");
+    try c.headers(1, es, &.{f("t", "1")});
+    var x: Fixture = undefined;
+    try x.init(testing.allocator, c.in.items, .{});
+    defer x.deinit();
+    var ids: [3]u31 = undefined;
+    for (&ids) |*id| id.* = try x.client.start(request);
+    var one = try x.client.finish(ids[0]);
+    defer one.deinit();
+    try testing.expectEqualStrings("abcd", one.body);
+    try testing.expectEqualStrings("y", one.get("x").?);
+    try testing.expectEqual(1, one.trailers.len);
+    var two = try x.client.finish(ids[1]);
+    defer two.deinit();
+    try testing.expectEqual(404, two.status);
+    try testing.expectError(error.UnknownRequest, x.client.finish(ids[1]));
+}
+
+fn expectOutcome(want: anyerror, script: *const Script, options: http2.client.Options) !void {
+    var x: Fixture = undefined;
+    try x.init(testing.allocator, script.conn.in.items, options);
+    defer x.deinit();
+    try testing.expectError(want, x.client.fetch(request));
+}
+
+test "client: how a request can fail" {
+    {
+        var s = try Script.init();
+        defer s.conn.deinit();
+        try s.conn.headers(1, 0, &rig.ok);
+        try s.conn.put(.data, 0, 1, "cut off");
+        try expectOutcome(error.ConnectionLost, &s, .{});
+        try expectOutcome(error.ResponseTooLarge, &s, .{ .max_response_body = 6 });
+    }
+    {
+        var s = try Script.init();
+        defer s.conn.deinit();
+        try s.conn.word(.rst_stream, 1, 7);
+        try expectOutcome(error.NotProcessed, &s, .{});
+    }
+    {
+        var s = try Script.init();
+        defer s.conn.deinit();
+        try s.conn.word(.rst_stream, 1, 2);
+        try expectOutcome(error.StreamReset, &s, .{});
+    }
+    {
+        var s = try Script.init();
+        defer s.conn.deinit();
+        try s.conn.put(.goaway, 0, 0, "\x00\x00\x00\x00\x00\x00\x00\x00");
+        try expectOutcome(error.NotProcessed, &s, .{});
+    }
+    {
+        var s = try Script.init();
+        defer s.conn.deinit();
+        try s.conn.put(.data, 0, 0, "x");
+        try expectOutcome(error.ConnectionLost, &s, .{});
+    }
+}
+
+test "client: an answer before the upload is done stops the upload" {
+    var s = try Script.init();
+    defer s.conn.deinit();
+    try s.conn.headers(1, es, &.{f(":status", "413")});
+    var x: Fixture = undefined;
+    try x.init(testing.allocator, s.conn.in.items, .{});
+    defer x.deinit();
+    const big: [200_000]u8 = @splat('u');
+    var r = try x.client.fetch(.{ .method = "POST", .authority = "a", .body = &big });
+    defer r.deinit();
+    try testing.expectEqual(413, r.status);
+    try testing.expectEqual(0, x.client.conn.streamCount());
+}
+
+fn fetchOnce(gpa: std.mem.Allocator, script: []const u8) !void {
+    var x: Fixture = undefined;
+    try x.init(gpa, script, .{ .connection = .{} });
+    defer x.deinit();
+    var r = x.client.fetch(.{ .method = "POST", .authority = "a", .body = "up" }) catch |e| switch (e) {
+        // The writer here is memory, too.
+        error.WriteFailed => return error.OutOfMemory,
+        else => return e,
+    };
+    r.deinit();
+}
+
+test "client: every allocation may fail, and nothing leaks" {
+    var s = try Script.init();
+    defer s.conn.deinit();
+    try s.conn.headers(1, 0, &(rig.ok ++ .{f("x", "y")}));
+    try s.conn.put(.data, 0, 1, "content");
+    try s.conn.headers(1, es, &.{f("t", "1")});
+    try failEach(fetchOnce, .{s.conn.in.items});
+}

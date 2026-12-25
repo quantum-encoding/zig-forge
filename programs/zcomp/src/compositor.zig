@@ -238,6 +238,9 @@ pub const Compositor = struct {
     launch: ?struct { pid: u32, until: u64 } = null,
     /// The serial just before the last key or button that went down, wherever it went.
     pressed_at: u32 = 0,
+    /// The serial of the last key that means "paste": whoever got it may read the clipboard, once.
+    /// 0: nobody.
+    paste: u32 = 0,
     /// The key for the panel's menu is down, and nothing else was pressed since.
     menu_key: bool = false,
     /// The window whose content is under the pointer, or that holds the pointer.
@@ -673,11 +676,14 @@ pub const Compositor = struct {
                 c.sendSelection(cl);
             },
             .clipboard_request => |m| {
-                if (!c.mayAct(cl, m.serial, now)) return;
+                // Only for what the user pressed to paste: any other key is no leave to read what
+                // was copied elsewhere.
+                if (m.serial != c.paste or !c.mayAct(cl, m.serial, now)) return;
                 const owner = c.clip_owner orelse return;
                 for (0..c.clip_n) |i| {
                     if (!std.mem.eql(u8, c.clip_mimes[i][0..c.clip_lens[i]], m.mime)) continue;
                     taken.* = true;
+                    c.paste = 0;
                     c.sendFd(owner, 0, .{ .clipboard_send = .{ .mime = m.mime } }, fds[0]);
                     return;
                 }
@@ -1228,6 +1234,7 @@ pub const Compositor = struct {
         if (!pressed and !c.keys_told.isSet(code)) return;
         c.keys_told.set(code, pressed);
         c.sendKey(f, code, if (pressed) .pressed else .released, now);
+        if (pressed and keymap.isPaste(code, c.keys.modifiers())) c.paste = c.serial;
         if (pressed and !keymap.State.isModifier(code)) c.repeat = .{ .code = code, .at = now + c.opts.repeat_delay_ns };
     }
 

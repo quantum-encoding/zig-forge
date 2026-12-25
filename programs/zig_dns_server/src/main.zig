@@ -12,7 +12,7 @@
 //!   -b, --bind <address>    Bind address (default: 0.0.0.0)
 //!   --tcp                   Enable TCP listener
 //!   --doh                   Enable DNS over HTTPS
-//!   --dot                   Enable DNS over TLS
+//!   --dot                   Enable DNS over TLS (needs --tls-cert and --tls-key)
 //!   --dnssec                Enable DNSSEC signing
 //!   -v, --verbose           Verbose output
 //!   -h, --help              Show this help
@@ -88,12 +88,58 @@ pub fn main(init: std.process.Init) !void {
         return err;
     };
 
+    var dot: DoT = undefined;
+    if (args.enable_dot) {
+        dot.start(init, args, bind_addr, &server.handler) catch |err| {
+            std.debug.print("DNS over TLS did not start: {}\n", .{err});
+            return err;
+        };
+        std.debug.print("DNS over TLS on port {d}\n", .{args.dot_port});
+    }
+    defer if (args.enable_dot) dot.stop();
+
     // Run event loop (blocking)
     server.run() catch |err| {
         std.debug.print("Server run error: {}\n", .{err});
         return err;
     };
 }
+
+/// The DNS over TLS listener and what it owns. Not to be moved once started.
+const DoT = struct {
+    credentials: [1]dns.tls.Credential,
+    ring: dns.tls.tickets.Keyring,
+    config: dns.tls.Config,
+    server: dns.DoTServer,
+    thread: std.Thread,
+
+    fn start(self: *DoT, init: std.process.Init, args: Args, listen_addr: []const u8, handler: *dns.server.QueryHandler) !void {
+        const a = init.arena.allocator();
+        const cwd = std.Io.Dir.cwd();
+        const limit: std.Io.Limit = .limited(dns.tls.credentials.max_pem_len);
+        const cert = args.tls_cert orelse return error.TlsCertRequired;
+        const key = args.tls_key orelse return error.TlsKeyRequired;
+        self.credentials[0] = try .fromPem(a, try cwd.readFileAlloc(init.io, cert, a, limit), try cwd.readFileAlloc(init.io, key, a, limit));
+        self.ring = .{ .current = .generate(dns.tls.system.entropy) };
+        self.config = .{
+            .entropy = dns.tls.system.entropy,
+            .clock = dns.tls.system.clock,
+            .credentials = &self.credentials,
+            .alpn = &dns.transport.dot.alpn,
+            .ticket_keys = &self.ring,
+        };
+        self.server = .init(std.heap.c_allocator, .{ .listen_addr = listen_addr, .port = args.dot_port, .tls = &self.config }, handler);
+        try self.server.start();
+        errdefer self.server.deinit();
+        self.thread = try std.Thread.spawn(.{}, dns.DoTServer.run, .{&self.server});
+    }
+
+    fn stop(self: *DoT) void {
+        self.server.stop();
+        self.thread.join();
+        self.server.deinit();
+    }
+};
 
 const Args = struct {
     config_file: ?[]const u8 = null,
@@ -104,6 +150,9 @@ const Args = struct {
     enable_tcp: bool = true,
     enable_doh: bool = false,
     enable_dot: bool = false,
+    dot_port: u16 = 853,
+    tls_cert: ?[]const u8 = null,
+    tls_key: ?[]const u8 = null,
     enable_dnssec: bool = false,
     verbose: bool = false,
     show_help: bool = false,
@@ -144,6 +193,14 @@ fn parseArgs(allocator: std.mem.Allocator, init: std.process.Init) !Args {
             args.enable_doh = true;
         } else if (std.mem.eql(u8, arg, "--dot")) {
             args.enable_dot = true;
+        } else if (std.mem.eql(u8, arg, "--dot-port") or std.mem.eql(u8, arg, "--tls-cert") or std.mem.eql(u8, arg, "--tls-key")) {
+            i += 1;
+            if (i >= argv.len) return error.MissingValue;
+            if (std.mem.eql(u8, arg, "--dot-port")) {
+                args.dot_port = try std.fmt.parseInt(u16, argv[i], 10);
+            } else if (std.mem.eql(u8, arg, "--tls-cert")) {
+                args.tls_cert = argv[i];
+            } else args.tls_key = argv[i];
         } else if (std.mem.eql(u8, arg, "--dnssec")) {
             args.enable_dnssec = true;
         } else if (std.mem.eql(u8, arg, "-c") or std.mem.eql(u8, arg, "--config")) {
@@ -251,7 +308,10 @@ fn printHelp() void {
         \\    -b, --bind <address>    Bind address (default: 0.0.0.0)
         \\    --tcp                   Enable TCP listener (default: on)
         \\    --doh                   Enable DNS over HTTPS (port 443)
-        \\    --dot                   Enable DNS over TLS (port 853)
+        \\    --dot                   Enable DNS over TLS (TLS 1.3 only)
+        \\    --dot-port <port>       DNS over TLS port (default: 853)
+        \\    --tls-cert <file>       Certificate chain for --dot (PEM, Ed25519 or P-256)
+        \\    --tls-key <file>        Its private key (PEM)
         \\    --dnssec                Enable DNSSEC signing
         \\    -v, --verbose           Verbose output
         \\    -h, --help              Show this help
@@ -264,7 +324,7 @@ fn printHelp() void {
         \\    dns-server -z example.com.zone -z example.org.zone
         \\
         \\    # Enable DoT and DNSSEC
-        \\    dns-server --dot --dnssec -z secure.example.zone
+        \\    dns-server --dot --tls-cert chain.pem --tls-key key.pem --dnssec -z secure.example.zone
         \\
         \\    # Custom port and address
         \\    dns-server -b 127.0.0.1 -p 5353 -z local.zone

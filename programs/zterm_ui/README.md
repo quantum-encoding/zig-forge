@@ -13,6 +13,10 @@ win.view.feed(printed);                      // from the pseudo-terminal
 win.view.out.items; win.view.sent(n);        // to it: keys, mouse, answers
 if (win.view.resized) { ... }                // TIOCSWINSZ, then set it to false
 if (win.newTitle()) |t| try app.setTitle(t);
+if (win.view.did_copy) ...                   // false again, then app.offerText();
+win.on_copy = f;                             // f(win, fd): write win.view.copied to fd, close it
+if (win.view.want_paste) ...                 // false again, then app.requestText(a pipe's end)
+win.pasted(text);                            // what came through the pipe
 if (win.quit) ...                            // closed, and the user was asked if need be
 win.view.wait();                             // when to call win.view.refresh()
 ```
@@ -38,18 +42,29 @@ Builds and tests with Zig 0.16 and 0.17.
   (zraster `boxdraw`), so lines meet; 16, 256 and true colours; bold struck twice, dim,
   underline, strikethrough, inverse, hidden; the cursor as block, line or bar, hollow without
   the keyboard. Only rows that changed are repainted.
+- **Selecting** by dragging or a double click, in the history too, and past the edge; Shift does it in
+  a program that has the mouse. The selection stays with its text as that scrolls and goes when the
+  text changes, so what is copied is what was seen. Hidden text is copied as blanks.
+- **Copy and paste**: Ctrl+Shift+C; Ctrl+Shift+V or Shift+Insert. A paste is only text: Return for a
+  line's end, Tab, and no other control character, so it can neither press keys nor end the marks
+  a program asked for (DEC 2004). Before line breaks go to a shell, which would run each line at
+  once, the user is asked.
 - **Synchronized output** (DEC 2026) is held back, for 200 ms at most.
 - **Closing** asks, with Cancel as the default, while a program runs.
 
 ## What it refuses
 
-- The clipboard (OSC 52) is not a program's to set or read. One that asks is told it is empty.
+- The clipboard (OSC 52) is not a program's to set or read. One that asks is told it is empty. It
+  gets what the user pastes, when they do.
+- A paste over 512 KiB: none of it, rather than a part.
 - Pictures are not drawn, and none are kept in memory.
 - What was typed and sent is wiped from the buffer; it may be a password.
 
 ## Not there yet
 
-Selecting text and copy and paste; italics (the bundled font has none); blinking.
+Italics (the bundled font has none); blinking; characters the font lacks but Braille, which is
+drawn by program, as are lines and blocks. A line that was too long and went on in the next is one
+when copied, but not once it is in the history, which does not keep that.
 
 `goldens/screen.vt` is the screen of the goldens as a program prints it, so that another test can
 show the same in a real terminal and compare.
