@@ -166,13 +166,17 @@ const inode_cases = [_]Case{
             try l.fs.writeInode(n);
         }
     }.go },
-    .{ .fs = .ext2, .kind = .block_illegal, .injure = struct {
-        fn go(l: *Lab) !void {
-            const n = try l.inode("/frag");
-            w32(n.blockArea(), 0, @intCast(l.fs.geo.blocks_count)); // the first one outside
-            try l.fs.writeInode(n);
-        }
-    }.go },
+    .{
+        .fs = .ext2,
+        .kind = .block_illegal,
+        .injure = struct {
+            fn go(l: *Lab) !void {
+                const n = try l.inode("/frag");
+                w32(n.blockArea(), 0, @intCast(l.fs.geo.blocks_count)); // the first one outside
+                try l.fs.writeInode(n);
+            }
+        }.go,
+    },
     .{ .fs = .ext2, .kind = .block_shared, .injure = struct {
         fn go(l: *Lab) !void {
             const other = (try l.fs.map(try l.inode("/slow"), 0)).pblk.?;
@@ -181,36 +185,48 @@ const inode_cases = [_]Case{
             try l.fs.writeInode(n);
         }
     }.go },
-    .{ .fs = .ext4, .kind = .block_shared, .injure = struct {
-        fn go(l: *Lab) !void {
-            // A file whose block is the group's own inode bitmap.
-            const n = try l.inode("/slow");
-            w32(n.blockArea(), 12 + 8, @intCast(l.fs.desc(0).inodeBitmap()));
-            n.set(u16, I.mode, f.Mode.reg | 0o644);
-            try l.fs.writeInode(n);
-        }
-    }.go },
-    .{ .fs = .ext4, .kind = .xattr_inode, .injure = struct {
-        fn go(l: *Lab) !void {
-            const n = try l.inode("/dir");
-            const at = 128 + @as(usize, n.get(u16, I.extra_isize));
-            w32(n.raw, at, f.xattr_magic);
-            n.raw[at + 4] = 200; // a name longer than the space
-            try l.fs.writeInode(n);
-        }
-    }.go },
+    .{
+        .fs = .ext4,
+        .kind = .block_shared,
+        .injure = struct {
+            fn go(l: *Lab) !void {
+                // A file whose block is the group's own inode bitmap.
+                const n = try l.inode("/slow");
+                w32(n.blockArea(), 12 + 8, @intCast(l.fs.desc(0).inodeBitmap()));
+                n.set(u16, I.mode, f.Mode.reg | 0o644);
+                try l.fs.writeInode(n);
+            }
+        }.go,
+    },
+    .{
+        .fs = .ext4,
+        .kind = .xattr_inode,
+        .injure = struct {
+            fn go(l: *Lab) !void {
+                const n = try l.inode("/dir");
+                const at = 128 + @as(usize, n.get(u16, I.extra_isize));
+                w32(n.raw, at, f.xattr_magic);
+                n.raw[at + 4] = 200; // a name longer than the space
+                try l.fs.writeInode(n);
+            }
+        }.go,
+    },
     .{ .fs = .ext4, .kind = .xattr_block_checksum, .injure = struct {
         fn go(l: *Lab) !void {
             const acl = (try l.inode("/frag")).fileAcl(&l.fs.geo);
             l.bytes[@intCast(acl * 1024 + 20)] ^= 1;
         }
     }.go },
-    .{ .fs = .ext2, .kind = .xattr_block, .injure = struct {
-        fn go(l: *Lab) !void {
-            const acl = (try l.inode("/frag")).fileAcl(&l.fs.geo);
-            l.bytes[@intCast(acl * 1024 + 32 + 12)] ^= 1; // the entry's hash
-        }
-    }.go },
+    .{
+        .fs = .ext2,
+        .kind = .xattr_block,
+        .injure = struct {
+            fn go(l: *Lab) !void {
+                const acl = (try l.inode("/frag")).fileAcl(&l.fs.geo);
+                l.bytes[@intCast(acl * 1024 + 32 + 12)] ^= 1; // the entry's hash
+            }
+        }.go,
+    },
     .{ .fs = .ext2, .kind = .xattr_refcount, .injure = struct {
         fn go(l: *Lab) !void {
             const acl = (try l.inode("/frag")).fileAcl(&l.fs.geo);
@@ -233,20 +249,28 @@ fn putLeaf(l: *Lab, n: f.Inode, at: u64) !void {
 }
 
 const extent_cases = [_]Case{
-    .{ .fs = .ext4, .kind = .extent_checksum, .injure = struct {
-        fn go(l: *Lab) !void {
-            _, const at = try extentLeaf(l);
-            l.bytes[@intCast(at * 1024 + 8)] ^= 1; // the generation, which nothing reads
-        }
-    }.go },
-    .{ .fs = .ext4, .kind = .extent_node, .injure = struct {
-        fn go(l: *Lab) !void {
-            // A node that claims room for fewer entries than it has room for.
-            const n = try l.inode("/slow");
-            w16(n.blockArea(), 4, 1);
-            try l.fs.writeInode(n);
-        }
-    }.go },
+    .{
+        .fs = .ext4,
+        .kind = .extent_checksum,
+        .injure = struct {
+            fn go(l: *Lab) !void {
+                _, const at = try extentLeaf(l);
+                l.bytes[@intCast(at * 1024 + 8)] ^= 1; // the generation, which nothing reads
+            }
+        }.go,
+    },
+    .{
+        .fs = .ext4,
+        .kind = .extent_node,
+        .injure = struct {
+            fn go(l: *Lab) !void {
+                // A node that claims room for fewer entries than it has room for.
+                const n = try l.inode("/slow");
+                w16(n.blockArea(), 4, 1);
+                try l.fs.writeInode(n);
+            }
+        }.go,
+    },
     .{ .fs = .ext4, .kind = .extent_node, .injure = struct {
         fn go(l: *Lab) !void {
             const n, const at = try extentLeaf(l);
@@ -268,28 +292,36 @@ const extent_cases = [_]Case{
             try putLeaf(l, n, at);
         }
     }.go },
-    .{ .fs = .ext4, .kind = .extent_index_start, .injure = struct {
-        fn go(l: *Lab) !void {
-            const n, _ = try extentLeaf(l);
-            const x: f.ExtentIndex = .decode(l.blk[12..24]);
-            try std.testing.expectEqual(0, x.lblk);
-            // Move the leaf's first extent on by one block; the index still says 0.
-            var e: f.Extent = .decode(l.blk[12..24]);
-            e.lblk += 1;
-            e.encode(l.blk[12..24]);
-            try putLeaf(l, n, (f.ExtentIndex.decode(n.blockArea()[12..24])).child);
-        }
-    }.go },
+    .{
+        .fs = .ext4,
+        .kind = .extent_index_start,
+        .injure = struct {
+            fn go(l: *Lab) !void {
+                const n, _ = try extentLeaf(l);
+                const x: f.ExtentIndex = .decode(l.blk[12..24]);
+                try std.testing.expectEqual(0, x.lblk);
+                // Move the leaf's first extent on by one block; the index still says 0.
+                var e: f.Extent = .decode(l.blk[12..24]);
+                e.lblk += 1;
+                e.encode(l.blk[12..24]);
+                try putLeaf(l, n, (f.ExtentIndex.decode(n.blockArea()[12..24])).child);
+            }
+        }.go,
+    },
 };
 
 const dir_cases = [_]Case{
-    .{ .fs = .ext4, .kind = .dir_checksum, .injure = struct {
-        fn go(l: *Lab) !void {
-            const at = try l.block(try l.inode("/dir"), 0);
-            // Slack at the end of the last record: only the checksum covers it.
-            l.bytes[@intCast(at * 1024 + 1000)] ^= 1;
-        }
-    }.go },
+    .{
+        .fs = .ext4,
+        .kind = .dir_checksum,
+        .injure = struct {
+            fn go(l: *Lab) !void {
+                const at = try l.block(try l.inode("/dir"), 0);
+                // Slack at the end of the last record: only the checksum covers it.
+                l.bytes[@intCast(at * 1024 + 1000)] ^= 1;
+            }
+        }.go,
+    },
     .{ .fs = .ext4, .kind = .dir_entry_unused, .injure = struct {
         fn go(l: *Lab) !void {
             const n = try l.inode("/dir");
@@ -381,68 +413,88 @@ const dir_cases = [_]Case{
             try l.put(n, at);
         }
     }.go },
-    .{ .fs = .ext4, .kind = .htree_checksum, .injure = struct {
-        fn go(l: *Lab) !void {
-            const at = try l.block(try l.inode("/names"), 0);
-            // Bytes after the checksum tail's own reserved word would be ignored; that word
-            // itself is covered and otherwise unused.
-            const limit = std.mem.readInt(u16, l.data()[0x20..0x22], .little);
-            l.bytes[@intCast(at * 1024 + 0x20 + @as(u64, limit) * 8)] ^= 1;
-        }
-    }.go },
-    .{ .fs = .ext4, .kind = .htree_range, .injure = struct {
-        fn go(l: *Lab) !void {
-            const n = try l.inode("/names");
-            const at = try l.block(n, 0);
-            // Move the second leaf's lower bound up: names below it are now misplaced.
-            const h = std.mem.readInt(u32, l.data()[0x28..0x2c], .little);
-            const next = std.mem.readInt(u32, l.data()[0x30..0x34], .little);
-            w32(l.data(), 0x28, (h + (next - h) / 2) & ~@as(u32, 1));
-            f.sealDx(n.blockSeed(l.fs.seed), l.data(), 0x20);
-            try l.fs.writeBlock(at, l.data());
-        }
-    }.go },
-    .{ .fs = .ext4, .kind = .htree_node, .injure = struct {
-        fn go(l: *Lab) !void {
-            const n = try l.inode("/names");
-            const at = try l.block(n, 0);
-            // One more entry, for a leaf that already has one: every block is still named.
-            const count = std.mem.readInt(u16, l.data()[0x22..0x24], .little);
-            const at_new = 0x20 + 8 * @as(usize, count);
-            w32(l.data(), at_new, 0xfffffff0);
-            w32(l.data(), at_new + 4, std.mem.readInt(u32, l.data()[0x24..0x28], .little));
-            w16(l.data(), 0x22, count + 1);
-            f.sealDx(n.blockSeed(l.fs.seed), l.data(), 0x20);
-            try l.fs.writeBlock(at, l.data());
-        }
-    }.go },
-    .{ .fs = .ext4, .kind = .htree_node, .injure = struct {
-        fn go(l: *Lab) !void {
-            const n = try l.inode("/names");
-            const at = try l.block(n, 0);
-            // One entry fewer: its leaf is in the directory but not in the index.
-            w16(l.data(), 0x22, std.mem.readInt(u16, l.data()[0x22..0x24], .little) - 1);
-            f.sealDx(n.blockSeed(l.fs.seed), l.data(), 0x20);
-            try l.fs.writeBlock(at, l.data());
-        }
-    }.go },
-    .{ .fs = .ext4, .kind = .dir_corrupt, .injure = struct {
-        fn go(l: *Lab) !void {
-            const n = try l.inode("/dir");
-            const at = try l.block(n, 0);
-            // Shift the last record by two bytes and make both lengths agree with that, so
-            // that alignment is all that is wrong.
-            const b = l.data();
-            const p = record(b, 0);
-            const len = std.mem.readInt(u16, b[p + 4 ..][0..2], .little);
-            const q = p + len;
-            const last = std.mem.readInt(u16, b[q + 4 ..][0..2], .little);
-            std.mem.copyBackwards(u8, b[q + 2 ..][0..16], b[q..][0..16]);
-            w16(b, p + 4, len + 2);
-            w16(b, q + 2 + 4, last - 2);
-            try l.put(n, at);
-        }
-    }.go },
+    .{
+        .fs = .ext4,
+        .kind = .htree_checksum,
+        .injure = struct {
+            fn go(l: *Lab) !void {
+                const at = try l.block(try l.inode("/names"), 0);
+                // Bytes after the checksum tail's own reserved word would be ignored; that word
+                // itself is covered and otherwise unused.
+                const limit = std.mem.readInt(u16, l.data()[0x20..0x22], .little);
+                l.bytes[@intCast(at * 1024 + 0x20 + @as(u64, limit) * 8)] ^= 1;
+            }
+        }.go,
+    },
+    .{
+        .fs = .ext4,
+        .kind = .htree_range,
+        .injure = struct {
+            fn go(l: *Lab) !void {
+                const n = try l.inode("/names");
+                const at = try l.block(n, 0);
+                // Move the second leaf's lower bound up: names below it are now misplaced.
+                const h = std.mem.readInt(u32, l.data()[0x28..0x2c], .little);
+                const next = std.mem.readInt(u32, l.data()[0x30..0x34], .little);
+                w32(l.data(), 0x28, (h + (next - h) / 2) & ~@as(u32, 1));
+                f.sealDx(n.blockSeed(l.fs.seed), l.data(), 0x20);
+                try l.fs.writeBlock(at, l.data());
+            }
+        }.go,
+    },
+    .{
+        .fs = .ext4,
+        .kind = .htree_node,
+        .injure = struct {
+            fn go(l: *Lab) !void {
+                const n = try l.inode("/names");
+                const at = try l.block(n, 0);
+                // One more entry, for a leaf that already has one: every block is still named.
+                const count = std.mem.readInt(u16, l.data()[0x22..0x24], .little);
+                const at_new = 0x20 + 8 * @as(usize, count);
+                w32(l.data(), at_new, 0xfffffff0);
+                w32(l.data(), at_new + 4, std.mem.readInt(u32, l.data()[0x24..0x28], .little));
+                w16(l.data(), 0x22, count + 1);
+                f.sealDx(n.blockSeed(l.fs.seed), l.data(), 0x20);
+                try l.fs.writeBlock(at, l.data());
+            }
+        }.go,
+    },
+    .{
+        .fs = .ext4,
+        .kind = .htree_node,
+        .injure = struct {
+            fn go(l: *Lab) !void {
+                const n = try l.inode("/names");
+                const at = try l.block(n, 0);
+                // One entry fewer: its leaf is in the directory but not in the index.
+                w16(l.data(), 0x22, std.mem.readInt(u16, l.data()[0x22..0x24], .little) - 1);
+                f.sealDx(n.blockSeed(l.fs.seed), l.data(), 0x20);
+                try l.fs.writeBlock(at, l.data());
+            }
+        }.go,
+    },
+    .{
+        .fs = .ext4,
+        .kind = .dir_corrupt,
+        .injure = struct {
+            fn go(l: *Lab) !void {
+                const n = try l.inode("/dir");
+                const at = try l.block(n, 0);
+                // Shift the last record by two bytes and make both lengths agree with that, so
+                // that alignment is all that is wrong.
+                const b = l.data();
+                const p = record(b, 0);
+                const len = std.mem.readInt(u16, b[p + 4 ..][0..2], .little);
+                const q = p + len;
+                const last = std.mem.readInt(u16, b[q + 4 ..][0..2], .little);
+                std.mem.copyBackwards(u8, b[q + 2 ..][0..16], b[q..][0..16]);
+                w16(b, p + 4, len + 2);
+                w16(b, q + 2 + 4, last - 2);
+                try l.put(n, at);
+            }
+        }.go,
+    },
     .{ .fs = .ext4, .kind = .htree_root, .injure = struct {
         fn go(l: *Lab) !void {
             const n = try l.inode("/names");
@@ -531,17 +583,21 @@ const group_cases = [_]Case{
             try l.supers();
         }
     }.go },
-    .{ .fs = .ext4, .kind = .dir_entry_uninit, .injure = struct {
-        fn go(l: *Lab) !void {
-            const d = l.fs.desc(0);
-            d.setItableUnused(d.freeInodes());
-            const n = try l.inode("/slow");
-            // Claim that everything from this inode on was never used.
-            d.setItableUnused(l.fs.geo.inodes_per_group - (n.ino - 1));
-            d.setFreeInodes(d.itableUnused());
-            try l.supers();
-        }
-    }.go },
+    .{
+        .fs = .ext4,
+        .kind = .dir_entry_uninit,
+        .injure = struct {
+            fn go(l: *Lab) !void {
+                const d = l.fs.desc(0);
+                d.setItableUnused(d.freeInodes());
+                const n = try l.inode("/slow");
+                // Claim that everything from this inode on was never used.
+                d.setItableUnused(l.fs.geo.inodes_per_group - (n.ino - 1));
+                d.setFreeInodes(d.itableUnused());
+                try l.supers();
+            }
+        }.go,
+    },
     .{ .fs = .ext2, .kind = .desc_inode_bitmap, .injure = struct {
         fn go(l: *Lab) !void {
             l.fs.desc(0).setInodeBitmap(1 << 30);
@@ -554,12 +610,16 @@ const group_cases = [_]Case{
             l.bytes[@intCast(at * 1024)] ^= 1;
         }
     }.go },
-    .{ .fs = .ext3, .kind = .journal_flag_clear, .injure = struct {
-        fn go(l: *Lab) !void {
-            const at = (try l.fs.map(try l.fs.readInode(8, &l.raw), 0)).pblk.?;
-            l.bytes[@intCast(at * 1024 + 0x1f)] = 5; // s_start, big-endian
-        }
-    }.go },
+    .{
+        .fs = .ext3,
+        .kind = .journal_flag_clear,
+        .injure = struct {
+            fn go(l: *Lab) !void {
+                const at = (try l.fs.map(try l.fs.readInode(8, &l.raw), 0)).pblk.?;
+                l.bytes[@intCast(at * 1024 + 0x1f)] = 5; // s_start, big-endian
+            }
+        }.go,
+    },
     .{ .fs = .ext3, .kind = .journal_inode, .injure = struct {
         fn go(l: *Lab) !void {
             const n = try l.fs.readInode(8, &l.raw);

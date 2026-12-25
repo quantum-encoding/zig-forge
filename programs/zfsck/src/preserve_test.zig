@@ -784,3 +784,22 @@ test "journal features this library does not know: nothing is thrown away" {
     bytes[at + 0x28] = 0x80; // an incompatible feature, big-endian
     try testing.expectError(error.Unsupported, mend(bytes));
 }
+
+test "a file kept in its inode reads as zeros where its size goes past that" {
+    // Linux's ext4_read_inline_page: what is there, then zeros. e2fsck finds nothing wrong.
+    const bytes = try hostile.image(gpa, "ext4_plain");
+    defer gpa.free(bytes);
+    var mem: zfsck.device.Mem = .{ .bytes = bytes };
+    var fs: zfsck.Fs = try .open(gpa, mem.device(), .{});
+    defer fs.deinit();
+    var raw: [1024]u8 = undefined;
+    const n = try fs.readInode(43, &raw);
+    try testing.expect(n.has(f.InodeFlags.inline_data));
+    n.set(u32, I.size_lo, 1066);
+    @memcpy(raw[I.block..][0..5], "hello");
+    var buf: [2000]u8 = @splat(0xEE);
+    try testing.expectEqual(1066, try fs.read(n, 0, &buf));
+    try testing.expectEqualStrings("hello", buf[0..5]);
+    try testing.expect(std.mem.allEqual(u8, buf[5..1066], 0));
+    try testing.expectEqual(66, try fs.read(n, 1000, &buf));
+}

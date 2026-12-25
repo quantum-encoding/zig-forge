@@ -402,7 +402,7 @@ fn forget(c: *check.Checker) void {
     sb.set(u32, S.journal_inum, 0);
     sb.set(u32, S.journal_dev, 0);
     @memset(sb.raw[S.journal_uuid..][0..16], 0);
-    @memset(sb.raw[S.jnl_blocks..][0..17 * 4], 0);
+    @memset(sb.raw[S.jnl_blocks..][0 .. 17 * 4], 0);
     sb.raw[S.jnl_backup_type] = 0;
     c.setFeature(S.compat, f.Compat.has_journal, false);
     c.setFeature(S.incompat, f.Incompat.recover, false);

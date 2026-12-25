@@ -40,7 +40,7 @@ fn run(init: std.process.Init) !u8 {
     var fs: zfsck.Fs = try .open(gpa, fd.device(), .{});
     defer fs.deinit();
     var buf: [65536]u8 = undefined;
-    var out_file = std.Io.File.stdout().writer(io, &buf);
+    var out_file = std.Io.File.stdout().writerStreaming(io, &buf);
     const out = &out_file.interface;
     defer out.flush() catch {};
     const path = names[1] orelse {

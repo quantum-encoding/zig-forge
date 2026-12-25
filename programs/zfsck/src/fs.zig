@@ -71,8 +71,7 @@ pub const Fs = struct {
         const descs = try gpa.alloc(u8, std.math.cast(usize, table) orelse return error.OutOfMemory);
         errdefer gpa.free(descs);
         const super_blk = opts.super_at >> geo.log_block_size;
-        const super_group: u32 = if (super_blk <= geo.first_data_block) 0 else
-            @intCast(@min((super_blk - geo.first_data_block) / geo.blocks_per_group, geo.groups - 1));
+        const super_group: u32 = if (super_blk <= geo.first_data_block) 0 else @intCast(@min((super_blk - geo.first_data_block) / geo.blocks_per_group, geo.groups - 1));
         for (0..geo.desc_blocks) |i| {
             const blk = geo.descBlock(@intCast(i), super_group);
             d.read(blk << geo.log_block_size, descs[i * geo.block_size ..][0..geo.block_size]) catch |e|
@@ -213,8 +212,11 @@ pub const Fs = struct {
         if (n.has(f.InodeFlags.inline_data)) {
             const data = try fs.inlineData(n);
             defer fs.gpa.free(data);
-            if (size > data.len) return error.Corrupt;
-            @memcpy(buf[0..want], data[@intCast(off)..][0..want]);
+            // As Linux has it: a size past what is there means zeros.
+            const from: usize = @intCast(@min(off, data.len));
+            const have = @min(want, data.len - from);
+            @memcpy(buf[0..have], data[from..][0..have]);
+            @memset(buf[have..want], 0);
             return want;
         }
         var done: usize = 0;

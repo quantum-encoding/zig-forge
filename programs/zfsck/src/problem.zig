@@ -297,6 +297,25 @@ pub const Kind = enum {
     }
 
     /// Findings that are worth a line but are not damage: they do not affect the verdict.
+    /// Putting it right loses nothing: no file, name, attribute or content that could still
+    /// be had. This is what a repair may do with nobody there to ask.
+    pub fn routine(k: Kind) bool {
+        return switch (k) {
+            .super_free_blocks, .super_free_inodes, .super_future_time, .super_error_state => true,
+            .group_free_blocks, .group_free_inodes, .group_used_dirs => true,
+            .block_bitmap, .inode_bitmap, .block_bitmap_checksum, .inode_bitmap_checksum, .bitmap_padding => true,
+            .block_uninit, .inode_uninit, .desc_itable_unused, .desc_counts_range => true,
+            .journal_needs_recovery, .journal_flag_clear, .orphan_inode => true,
+            .quota_space, .quota_inodes => true,
+            .inode_no_dtime, .inode_low_dtime, .inode_dtime, .inode_blocks => true,
+            .link_count, .super_dir_nlink, .ea_inode_refs, .xattr_refcount => true,
+            .lost_found, .inode_unattached, .inode_unattached_empty, .dir_unconnected, .dir_parent => true,
+            // The name of a file that is not there any more.
+            .dir_entry_unused, .dir_entry_type, .dir_entry_no_type => true,
+            else => false,
+        };
+    }
+
     pub fn informational(k: Kind) bool {
         return switch (k) {
             .journal_needs_recovery, .super_future_time, .super_error_state, .quota_visible, .dir_entry_no_type => true,
@@ -337,6 +356,8 @@ pub const Log = struct {
     keep: usize = 10_000,
     damage: u64 = 0,
     notes: u64 = 0,
+    /// The damage that is not `routine`.
+    grave: u64 = 0,
 
     pub fn deinit(l: *Log) void {
         l.items.deinit(l.gpa);
@@ -344,6 +365,7 @@ pub const Log = struct {
 
     pub fn add(l: *Log, p: Problem) error{OutOfMemory}!void {
         if (p.kind.informational()) l.notes += 1 else l.damage += 1;
+        if (!p.kind.informational() and !p.kind.routine()) l.grave += 1;
         if (l.items.items.len < l.keep) try l.items.append(l.gpa, p);
     }
 

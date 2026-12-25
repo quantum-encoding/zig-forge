@@ -174,3 +174,112 @@ test "overlay: reads see writes, the base does not" {
     defer gpa.free(ch);
     try std.testing.expectEqualSlices(u64, &.{ 0, 1, 2 }, ch);
 }
+
+/// Reads ahead, for a device where every read is a trip to the disk: small reads are answered
+/// from the last few segments. Writes go straight through.
+pub const Cached = struct {
+    base: Device,
+    slots: []Slot,
+
+    pub const segment = 64 * 1024;
+    pub const Slot = struct {
+        /// The segment held, plus one; 0 for none, which is how to start.
+        holds: u64,
+        bytes: [segment]u8,
+    };
+
+    pub fn device(c: *Cached) Device {
+        return .{ .ptr = c, .vtable = &.{ .read = read, .write = write, .flush = flush }, .size = c.base.size };
+    }
+
+    fn read(ptr: *anyopaque, off: u64, buf: []u8) Error!void {
+        const c: *Cached = @ptrCast(@alignCast(ptr));
+        const index = off / segment;
+        const in: usize = @intCast(off % segment);
+        if (buf.len > segment - in) return c.base.read(off, buf);
+        const slot = &c.slots[@intCast(index % c.slots.len)];
+        if (slot.holds != index + 1) {
+            const len: usize = @intCast(@min(segment, c.base.size - index * segment));
+            slot.holds = 0;
+            // A sector that cannot be read must not take its neighbours with it.
+            c.base.read(index * segment, slot.bytes[0..len]) catch return c.base.read(off, buf);
+            slot.holds = index + 1;
+        }
+        @memcpy(buf, slot.bytes[in..][0..buf.len]);
+    }
+
+    fn write(ptr: *anyopaque, off: u64, buf: []const u8) Error!void {
+        const c: *Cached = @ptrCast(@alignCast(ptr));
+        if (buf.len == 0) return;
+        // Forgotten before the write, which may fail halfway.
+        const last = (off + buf.len - 1) / segment;
+        for (c.slots) |*s| if (s.holds != 0 and s.holds - 1 >= off / segment and s.holds - 1 <= last) {
+            s.holds = 0;
+        };
+        return c.base.write(off, buf);
+    }
+
+    fn flush(ptr: *anyopaque) Error!void {
+        const c: *Cached = @ptrCast(@alignCast(ptr));
+        return c.base.flush();
+    }
+};
+
+/// For a base that takes whole sectors only. What a write covers in part is read first; the
+/// base is `size` long, a multiple of `sector`.
+pub const Sectors = struct {
+    base: Device,
+
+    pub const sector = 512;
+
+    pub fn device(s: *Sectors) Device {
+        return .{ .ptr = s, .vtable = &.{ .read = read, .write = write, .flush = flush }, .size = s.base.size };
+    }
+
+    /// The next stretch: whole sectors that go straight through, or what one buffer holds.
+    fn step(at: u64, left: usize) struct { whole: bool, in: usize, n: usize } {
+        const in: usize = @intCast(at % sector);
+        if (in == 0 and left >= sector) return .{ .whole = true, .in = 0, .n = left - left % sector };
+        return .{ .whole = false, .in = in, .n = @min(left, sector - in) };
+    }
+
+    fn read(ptr: *anyopaque, off: u64, buf: []u8) Error!void {
+        const s: *Sectors = @ptrCast(@alignCast(ptr));
+        var pos: usize = 0;
+        while (pos < buf.len) {
+            const x = step(off + pos, buf.len - pos);
+            const to = buf[pos..][0..x.n];
+            if (x.whole) {
+                try s.base.read(off + pos, to);
+            } else {
+                var one: [sector]u8 = undefined;
+                try s.base.read(off + pos - x.in, &one);
+                @memcpy(to, one[x.in..][0..x.n]);
+            }
+            pos += x.n;
+        }
+    }
+
+    fn write(ptr: *anyopaque, off: u64, buf: []const u8) Error!void {
+        const s: *Sectors = @ptrCast(@alignCast(ptr));
+        var pos: usize = 0;
+        while (pos < buf.len) {
+            const x = step(off + pos, buf.len - pos);
+            const from = buf[pos..][0..x.n];
+            if (x.whole) {
+                try s.base.write(off + pos, from);
+            } else {
+                var one: [sector]u8 = undefined;
+                try s.base.read(off + pos - x.in, &one);
+                @memcpy(one[x.in..][0..x.n], from);
+                try s.base.write(off + pos - x.in, &one);
+            }
+            pos += x.n;
+        }
+    }
+
+    fn flush(ptr: *anyopaque) Error!void {
+        const s: *Sectors = @ptrCast(@alignCast(ptr));
+        return s.base.flush();
+    }
+};

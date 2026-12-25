@@ -21,12 +21,14 @@ pub const mkfs = @import("mkfs.zig");
 pub const mmp = @import("mmp.zig");
 pub const fast_commit = @import("fast_commit.zig");
 pub const quota = @import("quota.zig");
+pub const boot = @import("boot.zig");
 pub const xattr = @import("xattr.zig");
 
 test {
     _ = @import("bitmap.zig");
     _ = @import("check_inodes.zig");
     _ = @import("check_dirs.zig");
+    _ = boot;
     _ = crc;
     _ = device;
     _ = hash;

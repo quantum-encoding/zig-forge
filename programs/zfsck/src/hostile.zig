@@ -214,4 +214,3 @@ pub fn case(gpa: Allocator, stats: *Stats, name: []const u8, clean: []const u8, 
     stats.problems += log.damage;
     if (log.damage == 0) stats.clean += 1 else stats.repaired += 1;
 }
-

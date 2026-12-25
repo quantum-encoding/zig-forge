@@ -6,4 +6,5 @@ test {
     _ = @import("preserve_test.zig");
     _ = @import("fast_test.zig");
     _ = @import("quota_test.zig");
+    _ = @import("boot_test.zig");
 }

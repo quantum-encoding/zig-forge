@@ -85,6 +85,8 @@ pub const S = struct {
 
 pub const state_valid: u16 = 1;
 pub const state_error: u16 = 2;
+/// Orphans were being recovered.
+pub const state_orphans: u16 = 4;
 pub const flag_signed_hash: u32 = 1;
 pub const flag_unsigned_hash: u32 = 2;
 

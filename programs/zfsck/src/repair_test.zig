@@ -1,83 +1,15 @@
-//! Repairs that stop halfway. The model of a crash is the pessimistic one: of the sectors
-//! written since the last flush, any subset may have reached the disk, in any order.
+//! Repairs that stop halfway.
 
 const std = @import("std");
 const zfsck = @import("zfsck");
 const hostile = @import("hostile.zig");
+const power_model = @import("power.zig");
 const repair = zfsck.repair;
 const testing = std.testing;
 const gpa = testing.allocator;
-const sector = 512;
 
-/// Two devices that share one power supply.
-const Power = struct {
-    /// Sector writes until the power fails.
-    left: u64 = std.math.maxInt(u64),
-    random: std.Random,
-    writes: u64 = 0,
-    disks: [2]*Disk = undefined,
-
-    fn fail(p: *Power) void {
-        for (p.disks) |d| d.lose();
-    }
-};
-
-const Disk = struct {
-    power: *Power,
-    /// What survives a crash.
-    durable: []u8,
-    /// What a read returns.
-    seen: []u8,
-    pending: std.AutoArrayHashMapUnmanaged(u64, void) = .empty,
-
-    fn init(power: *Power, contents: []const u8) !Disk {
-        const durable = try gpa.dupe(u8, contents);
-        errdefer gpa.free(durable);
-        return .{ .power = power, .durable = durable, .seen = try gpa.dupe(u8, contents) };
-    }
-    fn deinit(d: *Disk) void {
-        gpa.free(d.durable);
-        gpa.free(d.seen);
-        d.pending.deinit(gpa);
-    }
-    fn device(d: *Disk) zfsck.Device {
-        return .{ .ptr = d, .vtable = &.{ .read = read, .write = write, .flush = flush }, .size = d.seen.len };
-    }
-    fn keep(d: *Disk, s: u64) void {
-        const a: usize = @intCast(s * sector);
-        const b = @min(a + sector, d.seen.len);
-        @memcpy(d.durable[a..b], d.seen[a..b]);
-    }
-    fn lose(d: *Disk) void {
-        for (d.pending.keys()) |s| if (d.power.random.boolean()) d.keep(s);
-        d.pending.clearRetainingCapacity();
-    }
-    fn read(ptr: *anyopaque, off: u64, buf: []u8) zfsck.device.Error!void {
-        const d: *Disk = @ptrCast(@alignCast(ptr));
-        @memcpy(buf, d.seen[@intCast(off)..][0..buf.len]);
-    }
-    fn write(ptr: *anyopaque, off: u64, buf: []const u8) zfsck.device.Error!void {
-        const d: *Disk = @ptrCast(@alignCast(ptr));
-        var s = off / sector;
-        while (s * sector < off + buf.len) : (s += 1) {
-            if (d.power.left == 0) {
-                d.power.fail();
-                return error.InputOutput;
-            }
-            d.power.left -= 1;
-            d.power.writes += 1;
-            const a = @max(s * sector, off);
-            const b = @min((s + 1) * sector, off + buf.len);
-            @memcpy(d.seen[@intCast(a)..@intCast(b)], buf[@intCast(a - off)..@intCast(b - off)]);
-            try d.pending.put(gpa, s, {});
-        }
-    }
-    fn flush(ptr: *anyopaque) zfsck.device.Error!void {
-        const d: *Disk = @ptrCast(@alignCast(ptr));
-        for (d.pending.keys()) |s| d.keep(s);
-        d.pending.clearRetainingCapacity();
-    }
-};
+const Power = power_model.Power;
+const Disk = power_model.Disk;
 
 /// Check and repair in memory; the overlay holds the result.
 fn mend(d: zfsck.Device, overlay: *zfsck.Overlay) !bool {

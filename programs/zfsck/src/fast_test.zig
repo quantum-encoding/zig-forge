@@ -340,9 +340,9 @@ test "an inode table never written holds nothing" {
 
 test "operations that make no sense are left out, and that is said" {
     const bad = [_]struct { u16, u32, u32, []const u8 }{
-        .{ creat, 2, 300, "a/b" },    .{ creat, 2, 300, ".." },       .{ creat, 2, 300, "nul\x00" }, .{ creat, 2, 0, "zero" },
-        .{ creat, 2, 9999, "high" },  .{ creat, 2, 8, "journal" },    .{ creat, 13, 300, "in-file" }, .{ creat, 0, 300, "nowhere" },
-        .{ link, 2, 2, "root" },      .{ link, 2, 499, "no-inode" }, .{ unlink, 7, 300, "resize" },  .{ 42, 2, 300, "unknown" },
+        .{ creat, 2, 300, "a/b" },   .{ creat, 2, 300, ".." },      .{ creat, 2, 300, "nul\x00" },  .{ creat, 2, 0, "zero" },
+        .{ creat, 2, 9999, "high" }, .{ creat, 2, 8, "journal" },   .{ creat, 13, 300, "in-file" }, .{ creat, 0, 300, "nowhere" },
+        .{ link, 2, 2, "root" },     .{ link, 2, 499, "no-inode" }, .{ unlink, 7, 300, "resize" },  .{ 42, 2, 300, "unknown" },
     };
     for (bad) |x| {
         var b: Base = try .init();

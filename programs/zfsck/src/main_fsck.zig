@@ -40,7 +40,7 @@ fn run(init: std.process.Init) !u8 {
     const io = init.io;
     const gpa = init.gpa;
     var out_buf: [4096]u8 = undefined;
-    var out_file = std.Io.File.stdout().writer(io, &out_buf);
+    var out_file = std.Io.File.stdout().writerStreaming(io, &out_buf);
     const out = &out_file.interface;
     defer out.flush() catch {};
 
@@ -133,6 +133,15 @@ fn run(init: std.process.Init) !u8 {
             }
         },
     };
+    if (fix) {
+        fd.writable = true;
+        const back = zfsck.boot.takeBack(fd.device(), true) catch |e| {
+            std.debug.print("zfsck: {s}: a repair at boot was cut short and cannot be taken back: {s}\n", .{ name, @errorName(e) });
+            return 8;
+        };
+        fd.writable = false;
+        if (back orelse false) try out.print("{s}: a repair at boot was cut short; taken back\n", .{name});
+    } else if (try zfsck.boot.halfRepaired(fd.device())) try out.print("{s}: a repair at boot was cut short; -y takes it back first\n", .{name});
     var overlay: zfsck.Overlay = .init(gpa, fd.device());
     defer overlay.deinit();
     var log: zfsck.problem.Log = .{ .gpa = gpa };

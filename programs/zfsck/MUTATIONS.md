@@ -7,10 +7,10 @@ images and injuries; the random part is left out, so a catch is never luck). Rep
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig WORKDIR      # from programs/zfsck
 ```
 
-Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain), in batches: 85 mutations,
-85 red.
+Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain), in batches: 102 mutations,
+102 red.
 
-Nine survived at first, and each showed a weak test, not a wrong checker:
+Eleven survived at first, and each showed a weak test, not a wrong checker:
 
 - `block-range`: the injury used a block number far outside the filesystem. It now uses the
   first one outside.
@@ -27,6 +27,10 @@ Nine survived at first, and each showed a weak test, not a wrong checker:
   now compares the tree with that of a log that ends there.
 - `quota-path`: no test led an id to a leaf that had been read before and does not hold it. One
   does now.
+- `boot-before`: the undo store of a repair at boot happened to lie elsewhere. The test now leaves
+  it only the last blocks.
+- `boot-log`: the test looked at the disk after the next repair, not at the moment of the cut, and
+  no disk had the mark of an earlier repair.
 - `undo-crc`: a checksum per record repeated what the checksum over all records says. The
   redundant one was removed from the code.
 
@@ -113,6 +117,23 @@ looked caught. The runner now refuses to start unless the unmutated copy is gree
 | `replay-escape`: the escaped magic number is not restored | `src/journal.zig` | red | 1: journals written by debugfs replay to the blocks e2fsck leaves |
 | `replay-uncommitted`: a transaction without a commit is replayed | `src/journal.zig` | red | 1: journals written by debugfs replay to the blocks e2fsck leaves |
 | `replay-data-csum`: a damaged data block is replayed | `src/journal.zig` | red | 1: a journal damaged by one bit is noticed when it has checksums |
+| `boot-mark`: a repair at boot starts without saying so | `src/boot.zig` | red | 3: test.a log that holds the first block does not carry the first sector away; test.marked half repaired, it is not taken for clean because its superblock says so; test.the power fails during the repair, and during the one after it |
+| `boot-after`: the undo store may use blocks that are in use after the repair | `src/boot.zig` | red | 2: test.after a stop it repairs what loses nothing, keeps every file, and is then clean; test.the power fails during the repair, and during the one after it |
+| `boot-clean`: taken back, but believed to be unmounted | `src/boot.zig` | red | 1: test.cut short, then repaired by somebody who does not know the mark |
+| `sectors-part`: the rest of a sector is lost | `src/device.zig` | red | 1: test.a device of whole sectors takes any read and write, and sees only whole ones |
+| `boot-again`: the same repair is made for ever | `src/boot.zig` | red | 1: test.a disk that keeps needing the same repair is given up, for a while |
+| `boot-mmp`: another machine's mark is not looked at | `src/boot.zig` | red | 1: test.marked by another machine, it is not touched |
+| `boot-half`: a repair cut short is not taken back | `src/boot.zig` | red | 4: test.a log that holds the first block does not carry the first sector away; test.cut short, then repaired by somebody who does not know the mark; test.marked half repaired, it is not taken for clean because its superblock says so; test.the power fails during the repair, and during the one after it |
+| `boot-ask`: what loses something is done without asking | `src/boot.zig` | red | 1: test.what would lose something waits for a yes |
+| `boot-cut`: a repair cut short counts as one that did not last | `src/boot.zig` | red | 1: test.the power fails during the repair, and during the one after it |
+| `cache-write`: the cache keeps what was written over | `src/device.zig` | red | 1: test.a cached device answers like the device |
+| `boot-sector`: a first sector in use is written over | `src/boot.zig` | red | 2: test.a first sector that somebody else uses is left alone; test.a mark with a wrong checksum is somebody else's sector |
+| `boot-room`: a store too small is used | `src/boot.zig` | red | 1: test.no room for the undo store: left as it is |
+| `cache-bad`: a sector that cannot be read spoils its neighbours | `src/device.zig` | red | 1: test.a cached device answers like the device |
+| `boot-before`: the undo store may use blocks that were in use | `src/boot.zig` | red | 1: test.the undo store keeps away from what was in use before the repair |
+| `boot-stale`: what an earlier undo store says is not wiped first | `src/boot.zig` | red | 1: test.a store left over from the last repair does not speak for this one |
+| `inline-tail`: a file in its inode ends with what was in the buffer | `src/fs.zig` | red | 1: test.a file kept in its inode reads as zeros where its size goes past that |
+| `boot-log`: a log's copy of the first block replaces the first sector | `src/boot.zig` | red | 1: test.a log that holds the first block does not carry the first sector away |
 | `undo-late`: the image is written before the undo store is flushed | `src/repair.zig` | red | 1: test.power cuts anywhere in a repair: undo restores the original, or a new repair succeeds |
 | `undo-header-first`: the undo header is not held back until its records are safe | `src/repair.zig` | red | 1: test.power cuts anywhere in a repair: undo restores the original, or a new repair succeeds |
 | `undo-stale`: an old undo header is not wiped first | `src/repair.zig` | red | 1: test.a power cut at every single write, with an undo store left over from another repair |

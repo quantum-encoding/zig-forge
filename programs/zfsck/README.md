@@ -3,7 +3,7 @@
 `zfsck` makes, reads, checks and repairs ext2, ext3 and ext4 filesystem images, with e2fsck's
 exit codes and an undo file for every repair, in pure Zig.
 
-It is a library (`@import("zfsck")`) and three programs. The core needs no operating system: the
+It is a library (`@import("zfsck")`) and four programs. The core needs no operating system: the
 caller supplies the allocator, the storage (`Device`: read, write, flush at byte offsets) and
 the time. It compiles for `x86_64-freestanding` and `aarch64-freestanding`.
 
@@ -14,6 +14,7 @@ zfsck --undo IMAGE.undo IMAGE   # take the repair back, byte for byte
 zfsck -n --replay IMAGE   # judge it as it would be after journal recovery (in memory)
 zfsls -c IMAGE            # list the tree with SHA-256 sums; -x adds attributes
 zfsls IMAGE /path/file    # copy a file out
+zfsck-boot /dev/root      # a system repairs its own root before it is writable (zig build boot)
 ```
 
 ## Repairing
@@ -35,7 +36,7 @@ Stopped at any point, take the repair back with `--undo` and start again: that l
 checks the undo file and that every sector still holds its old or its repaired contents before
 it writes anything; `-F` skips the second check.
 
-Only regular files are written to, never a block device. An image that a loop device is using
+`zfsck -y` writes to regular files only, never to a block device. An image that a loop device is using
 is refused, mounted or not, and the file is locked meanwhile. Other ways of having an image in
 use (a virtual machine, fuse2fs) cannot be detected: do not repair an image that is in use.
 
@@ -46,6 +47,11 @@ inode, which is only for growing online.
 
 A quota file that is wrong is written anew. Limits and grace periods are kept wherever they
 can still be read.
+
+`zfsck-boot` is a static program for the start of a system. It repairs a block device without
+asking if that loses nothing, keeps the old contents in free blocks of the same filesystem, and
+takes a repair that was cut short back the next time. [BOOT.md](BOOT.md) has its rules, its exit
+codes and what a kernel has to offer it. No system uses it yet.
 
 ## Making images
 
@@ -124,6 +130,7 @@ debugfs, dumpe2fs and resize2fs.
 | `journal`: random journals written by debugfs in 7 formats, some with a damaged log: the blocks they name are what `e2fsck -fy` leaves | 138/140 (833 transactions, 43 damaged logs); in the other 2 e2fsck discards a damaged log whole and zfsck replays the transactions before the damage |
 | `tools/fast_kernel.py`: a random workload on ext4 with fast commits, mounted by Linux 6.1; the image copied while in use: names, inode numbers, modes and links after `zfsck -y` are those the mounted filesystem had | 120/120 (seeds 1000-1059 and 2000-2059, 2106 fast commits) |
 | `tools/quota_kernel.py`: quota files that Linux 6.1 kept during a random workload by many owners, with limits: right as they are; then, with random bytes in them changed, after `zfsck -y`: nothing for `e2fsck -fn` to find, and the usage that was there | 200/200 (seeds 0-39, 1000-1039, 2000-2039, 3000-3039 and 4000-4039, 14453 entries); 4537 of 4566 limits survived, 4229 with `e2fsck -fy` |
+| `tools/boot_kernel.py`: filesystems that Linux 6.1 had mounted, copied in the middle of a workload; `zfsck-boot` on the copy, killed at a random write up to three times: `e2fsck -fn` finds nothing and every synced file is whole, or the copy is refused | 400 disks (seeds 3001-3200 and 4001-4200), 360 kills: 348 sound, 52 refused, 0 wrong |
 
 In 10 of those 120 the kernel's own replay lost names or could not mount the copy, so what was
 mounted is the reference, not that replay.
@@ -146,12 +153,13 @@ SHA-256 `fd5bf388cbdbe006a3d3b318d983b2948382440acc85a87f1e7d108653e8db0b`.
 
 ```sh
 zig build test            # unit, golden images, injuries, a few hostile seeds, freestanding
-zig build fuzz && zig-out/bin/zfsck-fuzz FIRST COUNT
+zig build fuzz && zig-out/bin/zfsck-fuzz FIRST COUNT [boot]
 python3 -I tools/anchors.py matrix|corrupt|mkfs|mend|journal|mmp WORKDIR
 python3 -I tools/anchors.py corpus|repair|crash WORKDIR E2FSPROGS_SOURCE
 python3 -I tools/survive.py WORKDIR [COUNT] [SEED]   # names and contents left, next to e2fsck -fy
 sudo python3 -I tools/fast_kernel.py WORKDIR [COUNT] [SEED]   # mounts images: use a spare machine
 sudo python3 -I tools/quota_kernel.py WORKDIR [COUNT] [SEED]  # the same; needs setquota
+sudo python3 -I tools/boot_kernel.py WORKDIR [COUNT] [SEED]   # the same; needs strace
 ```
 
 - `src/testdata`: images made by mke2fs, trees read by debugfs and hashes computed by debugfs
@@ -166,6 +174,8 @@ sudo python3 -I tools/quota_kernel.py WORKDIR [COUNT] [SEED]  # the same; needs 
 - `src/repair_test.zig`: power cuts during repair, where any subset of the sectors written since
   the last flush may have reached the image and the undo file; at every single write of a small
   repair, and at random ones over damaged images.
+- `src/boot_test.zig`: the same for a repair at boot, whose undo store is on the device itself, and
+  for the repair after a cut being cut short in turn.
 - `src/mkfs_test.zig`: mkfs in memory over versions, sizes and random options, checked and read
   back by zfsck itself; a regression guard, not an anchor.
 - Hostile input: seeds 1000-1199 and 1400-1599 over four images gave 1600 cases with no crash,

@@ -22,6 +22,36 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(exe);
     }
 
+    // For a system to run on its own root before it is writable. Linux system calls and no libc;
+    // safety checks stay on, because stopping is better than going on wrong.
+    const boot_step = b.step("boot", "Install zfsck-boot-x86_64 and zfsck-boot-aarch64, static");
+    for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
+        const boot_target = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .linux, .abi = .none });
+        const Optimize = std.builtin.OptimizeMode;
+        const boot_exe = b.addExecutable(.{
+            .name = b.fmt("zfsck-boot-{s}", .{@tagName(arch)}),
+            .use_llvm = true,
+            .use_lld = true,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/main_boot.zig"),
+                .target = boot_target,
+                .optimize = Optimize.ReleaseSafe,
+                .strip = true,
+                .single_threaded = true,
+                .unwind_tables = .none,
+                .imports = &.{.{ .name = "zfsck", .module = b.createModule(.{
+                    .root_source_file = b.path("src/root.zig"),
+                    .target = boot_target,
+                    .optimize = Optimize.ReleaseSafe,
+                    .strip = true,
+                    .single_threaded = true,
+                    .unwind_tables = .none,
+                }) }},
+            }),
+        });
+        boot_step.dependOn(&b.addInstallArtifact(boot_exe, .{}).step);
+    }
+
     const test_step = b.step("test", "Unit tests, external vectors, golden images, fuzz seeds; freestanding compile check");
     const unit = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
@@ -40,7 +70,7 @@ pub fn build(b: *std.Build) void {
     b.step("quick", "The golden image and injury tests only").dependOn(&b.addRunArtifact(quick).step);
 
     // Separate programs, so they run at the same time.
-    for ([_][]const u8{ "src/tests.zig", "src/injuries.zig", "src/mkfs_test.zig", "src/repair_test.zig", "src/preserve_test.zig", "src/fast_test.zig", "src/quota_test.zig" }) |path| {
+    for ([_][]const u8{ "src/tests.zig", "src/injuries.zig", "src/mkfs_test.zig", "src/repair_test.zig", "src/preserve_test.zig", "src/fast_test.zig", "src/quota_test.zig", "src/boot_test.zig" }) |path| {
         const suite = b.addTest(.{ .root_module = b.createModule(.{
             .root_source_file = b.path(path),
             .target = target,
@@ -93,5 +123,6 @@ pub fn build(b: *std.Build) void {
         fs_step.dependOn(&obj.step);
     }
     test_step.dependOn(fs_step);
+    test_step.dependOn(boot_step);
     b.getInstallStep().dependOn(fs_step);
 }
