@@ -136,11 +136,11 @@ per-source table, which gives them a fresh allowance rather than locking them ou
 
 | Anchor | What runs | Where |
 |---|---|---|
-| Linux nftables verdicts on scapy's packets, recorded | @RECORDED@ | `zig build test` |
+| Linux nftables verdicts on scapy's packets, recorded | 122 cases, 2574 packets, 0 mismatches; 63 of them "stricter", below | `zig build test` |
 | The same, live, any seed | `tools/oracle.py`, then `replay` | by hand: Linux, nft, scapy |
 | RFC 9293 figures 6 to 13, 3.10.7.3, 3.10.7.4, 3.8.6.1; RFC 5961 3.2 and 5.2; RFC 7323 2.2 | 19 tests in `src/tcp_test.zig` | `zig build test` |
 | `std.Io.net`'s address parser | 200,000 strings, same answer | `zig build test` |
-| Two Linux network stacks with `zfw run` between them | @DEMO@ | `tools/tap_demo.py` |
+| Two Linux network stacks with `zfw run` between them | 25 checks, among them 60,000 spoofed SYNs | `tools/tap_demo.py` |
 | Mutation tests | @MUTATIONS@ | `MUTATIONS.md` |
 
 The oracle works in a network namespace of its own, with the kernel routing between two TUN
@@ -174,7 +174,7 @@ made, and the replay insists on the drop and its reason.
   transport bytes.
 
 Not compared with the kernel, and different: neighbour discovery needs hop limit 255 and code
-0; ICMPv4 redirects go to the rules, where Linux calls them related; source quench is dropped;
+0; ICMPv4 redirects go to the rules and source quench is dropped, neither being an error here;
 a UDP packet longer than its UDP length says is accepted when the shorter part's checksum is
 right; timeouts are this library's own.
 
@@ -207,7 +207,8 @@ looks like it needs, from reading `kernel/net` and `kernel/arch/aarch64`.
 3. **Lock.** `net.poll` runs on one CPU, but `ipv4.send` runs in system calls on any. Put one
    spinlock, taken with interrupts off, around `filter` and `commit`. Nothing in the filter
    blocks. It must never be held across `sendFrame`.
-4. **Memory.** `Memory(.{})` holds 4096 connections in @MEMORY@. Make it a static.
+4. **Memory.** `Memory(.{})` holds 4096 connections in 1.1 MB (240 bytes each, and two
+   rule tables of 42 KB). Make it a static.
    `filter` keeps its state there and little on the stack; `load` needs a few KB of stack, and
    `explain` a few hundred bytes for the trace.
 5. **Randomness and time.** 16 bytes for `hash_key` from `cpurng.fill` or `hwrng.fillRandom`,

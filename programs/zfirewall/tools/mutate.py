@@ -60,10 +60,10 @@ MUTATIONS = [
     m("tcp-extend", "a fragmented segment ends at its first fragment", "tcp.zig", "    me.end = later(me.end, end);\n    if (me.fin and", "    if (me.fin and"),
     # the connection table
     m("ct-inbound-share", "inbound connections may fill the table", "conntrack.zig", "return d == .in and self.count", "return false and d == .in and self.count"),
-    m("ct-evict-out", "inbound floods evict outbound connections", "conntrack.zig", "        if (d == .in) return null;\n", ""),
+    m("ct-evict-out", "inbound floods evict outbound connections", "conntrack.zig", "        if (d == .in) return null;\n", "        _ = d;\n"),
     m("ct-evict-established", "established TCP can be evicted", "conntrack.zig", ".established, .closing => false,", ".closing => false,\n            .established => true,"),
     m("ct-keep-place", "a repeated SYN goes to the back of the queue", "conntrack.zig", "if (keep_place) return;", "_ = keep_place;"),
-    m("ct-expiry", "expired entries are still found", "conntrack.zig", "return if (e.expires > now) i else null;", "return i;"),
+    m("ct-expiry", "expired entries are still found", "conntrack.zig", "return if (e.expires > now) i else null;", "return if (e.expires > 0 *| now) i else null;"),
     m("ct-udp-replied", "an answered UDP exchange times out like an unanswered one", "conntrack.zig", "if (e.replied) tm.udp_replied else tm.udp_new", "tm.udp_new"),
     m("ct-explain-room", "explain forgets what insertion sweeps away", "conntrack.zig", "for (0..@min(insert_sweep, self.entries.len)) |i| {", "for (0..0) |i| {"),
     # fragments
@@ -82,9 +82,9 @@ MUTATIONS = [
     m("limit-refill", "buckets refill twice as fast", "limit.zig", "b.level +| (now -| b.updated)", "b.level +| 2 *| (now -| b.updated)"),
     m("limit-source", "every IPv6 address is its own source", "limit.zig", "t.Prefix.init(a, 64).addr", "a"),
     m("limit-idle", "a refused source ages out", "limit.zig", "if (commit) slot.bucket = slot.bucket.refilled(l, now);", ""),
-    m("explain-writes", "explain takes a token", "firewall.zig", "if (write) .take else .peek", ".take"),
+    m("explain-writes", "explain takes a token", "firewall.zig", "if (write) .take else .peek", "if (write or true) .take else .peek"),
     # the language
-    m("lang-host-bits", "10.0.0.1/8 is taken for 10.0.0.0/8", "lang.zig", "if (!p.addr.eql(addr)) return c.failAt(.host_bits_set, at);", ""),
+    m("lang-host-bits", "10.0.0.1/8 is taken for 10.0.0.0/8", "lang.zig", "if (!p.addr.eql(addr)) return c.failAt(.host_bits_set, at);", "_ = at;"),
     m("lang-negation", "! is read and forgotten", "lang.zig", "            try c.addPrefix(try c.prefix());\n        }\n        span.negated = negated;", "            try c.addPrefix(try c.prefix());\n        }\n        span.negated = negated and false;"),
     m("lang-leading-zero", "010.0.0.1 is an address", "lang.zig", " or (part.len > 1 and part[0] == '0')", ""),
     m("table-prefix", "a /17 matches like a /16", "types.zig", "(a.int() & mask(p.len)) == p.addr.int()", "((a.int() ^ p.addr.int()) & mask(p.len -| 1)) == 0"),
