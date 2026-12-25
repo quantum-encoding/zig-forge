@@ -1,0 +1,298 @@
+//! The window over a pretend system.
+
+const std = @import("std");
+const zui = @import("zui");
+const zr = @import("zraster");
+const m = @import("zmonitor_ui");
+const Window = m.Window;
+const Fault = m.window.Fault;
+const Process = m.sample.Process;
+const testing = std.testing;
+const expect = testing.expect;
+const eq = testing.expectEqualStrings;
+const sym = zui.event.sym;
+
+pub const System = struct {
+    win: Window = undefined,
+    list: []const Process,
+    cpu: ?m.proc.Cpu = null,
+    /// What was sent, as "pid" or "pid!".
+    sent: [64]u8 = undefined,
+    len: usize = 0,
+    fault: ?Fault = null,
+
+    pub fn init(s: *System, gpa: std.mem.Allocator, uid: u32, list: []const Process, cpu: ?m.proc.Cpu) !void {
+        s.* = .{ .list = list, .cpu = cpu };
+        try s.win.init(gpa, .{ .ctx = s, .vt = &.{ .look = look, .end = end }, .uid = uid });
+        s.win.ui.resize(720, 480);
+    }
+    fn look(ctx: *anyopaque, out: *m.sample.Sample) void {
+        const s: *System = @ptrCast(@alignCast(ctx));
+        for (s.list) |p| out.add(p) catch return;
+        out.cpu = s.cpu;
+        out.cpus = 4;
+        out.memory = .{ .total = 4 << 30, .free = 3 << 30 };
+        out.disk = .{ .total = 2_000_000_000, .free = 150_000_000 };
+        out.uptime = 3 * 3600 + 25 * 60;
+    }
+    fn end(ctx: *anyopaque, pid: u32, started: u64, force: bool) Fault!void {
+        const s: *System = @ptrCast(@alignCast(ctx));
+        const there = for (s.list) |p| {
+            if (p.pid == pid and p.started == started) break true;
+        } else false;
+        if (!there) return error.Gone;
+        if (s.fault) |f| return f;
+        const text = std.fmt.bufPrint(s.sent[s.len..], "{d}{s} ", .{ pid, if (force) "!" else "" }) catch return;
+        s.len += text.len;
+    }
+    pub fn key(s: *System, k: u32) void {
+        const e: zui.event.Key = .{ .sym = k, .text = if (k == sym.@"return") "\r" else "" };
+        const o = s.win.options();
+        if (!o.on_key.?(o.ctx, e)) s.win.ui.dispatch(.{ .key = e });
+    }
+    pub fn click(s: *System, x: i32, y: i32) void {
+        for ([_]bool{ true, false }) |down| s.win.ui.dispatch(.{ .button = .{ .x = @floatFromInt(x), .y = @floatFromInt(y), .pressed = down } });
+    }
+    fn asks(s: *System) bool {
+        return s.win.ui.isOpen(s.win.dialog.widget());
+    }
+    fn order(s: *System, buf: []u8) []const u8 {
+        var w: std.Io.Writer = .fixed(buf);
+        for (s.win.list.rows) |p| w.print("{d} ", .{p.pid}) catch @panic("long");
+        return w.buffered();
+    }
+};
+
+pub const programs = [_]Process{
+    .{ .pid = 1, .started = 0, .name = "zinit", .uid = 0, .owner = "root", .virtual = 900_000 },
+    .{ .pid = 40, .started = 90, .name = "zsshd", .uid = 0, .owner = "root", .virtual = 2_400_000, .state = .waiting },
+    .{ .pid = 55, .started = 700, .name = "zterm", .uid = 1000, .owner = "alice", .virtual = 9_000_000 },
+    .{ .pid = 56, .started = 710, .name = "zsh", .uid = 1000, .owner = "alice", .virtual = 1_100_000, .state = .running, .ticks = 100 },
+    .{ .pid = 60, .started = 900, .name = "a\x1b[31mb", .uid = 1000, .owner = "alice", .virtual = 700_000 },
+    .{ .pid = 50, .started = 500, .name = "zcomp", .uid = 1000, .owner = "alice", .virtual = 30_000_000 },
+    .{ .pid = 70, .started = 950, .name = "guess", .uid = 1001, .owner = "bob", .virtual = 5_000 },
+};
+
+test "ending one is asked, and only what is one's own is offered" {
+    var s: System = undefined;
+    try s.init(testing.allocator, 1000, &programs, null);
+    defer s.win.deinit();
+    // Nothing is selected: nothing to end.
+    s.key(sym.delete);
+    try expect(!s.asks());
+    for (s.win.list.rows, 0..) |p, i| {
+        s.win.list.select(i);
+        s.key(sym.delete);
+        try testing.expectEqual(p.uid == 1000, s.asks());
+        if (!s.asks()) {
+            try expect(std.mem.indexOf(u8, s.win.status.text, "cannot be ended") != null or std.mem.startsWith(u8, s.win.status.text, "Only "));
+            continue;
+        }
+        try expect(std.mem.indexOfScalar(u8, s.win.dialog.message, 0x1b) == null);
+        try testing.expectEqual(p.pid == 50, std.mem.indexOf(u8, s.win.dialog.message, "desktop") != null);
+        // Enter and Escape leave it.
+        s.key(if (i % 2 == 0) sym.@"return" else sym.escape);
+        try expect(s.len == 0 and !s.asks());
+    }
+    s.win.list.select(0);
+    try eq("a\x1b[31mb", s.win.list.current().?.name);
+    s.key(sym.delete);
+    s.key(sym.tab);
+    s.key(sym.@"return");
+    try eq("60 ", s.sent[0..s.len]);
+    // Once is enough: while it is waited for, no more questions.
+    s.key(sym.delete);
+    try expect(!s.asks());
+}
+
+test "root may end anybody's, but not the first" {
+    var s: System = undefined;
+    try s.init(testing.allocator, 0, &programs, null);
+    defer s.win.deinit();
+    for (s.win.list.rows, 0..) |p, i| {
+        s.win.list.select(i);
+        const b = s.win.end.node.bounds;
+        s.click(b.x + 5, b.y + 5);
+        try testing.expectEqual(p.pid != 1, s.asks());
+        if (s.asks()) s.key(sym.escape);
+    }
+}
+
+test "one that does not end is asked about again; force is a question of its own" {
+    var s: System = undefined;
+    try s.init(testing.allocator, 1000, &programs, null);
+    defer s.win.deinit();
+    s.win.list.select(0);
+    s.key(sym.delete);
+    s.key(sym.tab);
+    s.key(sym.@"return");
+    s.win.tick();
+    s.win.tick();
+    try expect(!s.asks());
+    s.win.tick();
+    try expect(s.asks());
+    try eq("It did not end. Make it?", s.win.dialog.title);
+    s.key(sym.@"return");
+    try eq("60 ", s.sent[0..s.len]);
+    for (0..5) |_| s.win.tick();
+    try expect(!s.asks());
+    // Once more, and this time it is made to.
+    s.key(sym.delete);
+    s.key(sym.tab);
+    s.key(sym.@"return");
+    for (0..3) |_| s.win.tick();
+    s.key(sym.tab);
+    s.key(sym.@"return");
+    try eq("60 60 60! ", s.sent[0..s.len]);
+    // It went in time: no question.
+    s.win.list.select(1);
+    s.key(sym.delete);
+    s.key(sym.tab);
+    s.key(sym.@"return");
+    const gone = s.win.list.current();
+    try expect(gone != null);
+    var left: [programs.len]Process = undefined;
+    var n: usize = 0;
+    for (programs) |p| if (p.pid != gone.?.pid) {
+        left[n] = p;
+        n += 1;
+    };
+    s.list = left[0..n];
+    for (0..4) |_| s.win.tick();
+    try expect(!s.asks() and s.win.list.selected == null);
+}
+
+test "a number that another program got is not the one that was meant" {
+    var s: System = undefined;
+    var list = programs;
+    try s.init(testing.allocator, 1000, &list, null);
+    defer s.win.deinit();
+    s.win.list.select(0);
+    s.key(sym.delete);
+    try expect(s.asks());
+    // As the question is up, it ends, and its number is another's.
+    list[4].started = 5000;
+    list[4].name = "precious";
+    s.win.tick();
+    s.key(sym.tab);
+    s.key(sym.@"return");
+    try expect(s.len == 0 and !s.asks() and s.win.list.selected == null);
+    // What the system refuses is told.
+    s.fault = error.NotAllowed;
+    s.win.list.select(1);
+    s.key(sym.delete);
+    s.key(sym.tab);
+    s.key(sym.@"return");
+    try expect(s.asks());
+    try eq("That was not done", s.win.dialog.title);
+}
+
+test "shares: of the time between two samples, of one processor; what is not counted is not shown" {
+    var s: System = undefined;
+    var list = programs;
+    list[6].ticks = 15;
+    try s.init(testing.allocator, 1000, &list, .{ .busy = 1000, .all = 8000 });
+    defer s.win.deinit();
+    try expect(s.win.now.busy == null and s.win.list.rows[0].share == null);
+    // 800 ticks for four processors: 200 each. One used 150 of them, another began since, with
+    // the number of one that had used 15, and used 20.
+    s.cpu = .{ .busy = 1200, .all = 8800 };
+    list[3].ticks = 250;
+    list[6].started = 9000;
+    list[6].ticks = 20;
+    s.win.tick();
+    try expect(s.win.now.busy.? == 250);
+    var b: [80]u8 = undefined;
+    // The busiest first, as it is sorted when it opens; then by name.
+    try eq("56 70 60 50 1 40 55 ", s.order(&b));
+    try expect(s.win.list.rows[0].share.? == 750 and s.win.list.rows[1].share.? == 100 and s.win.list.rows[2].share.? == 0);
+    // Counters that go back say nothing.
+    s.cpu = .{ .busy = 5, .all = 50 };
+    s.win.tick();
+    try expect(s.win.now.busy == null and s.win.list.rows[0].share == null);
+    s.cpu = null;
+    s.win.tick();
+    try eq("not counted here", s.win.cpu.text);
+    try expect(!s.win.list.has_cpu);
+}
+
+test "sorting by a click on a head, and the selection stays with its program" {
+    var s: System = undefined;
+    try s.init(testing.allocator, 1000, &programs, null);
+    defer s.win.deinit();
+    var b: [80]u8 = undefined;
+    try eq("60 70 50 1 56 40 55 ", s.order(&b));
+    s.key(sym.home);
+    const t = s.win.list.node.bounds;
+    const right: i32 = @intCast(t.right());
+    s.click(right - 120, t.y + 8);
+    try eq("50 55 40 56 1 60 70 ", s.order(&b));
+    try expect(s.win.list.current().?.pid == 60);
+    s.click(right - 120, t.y + 8);
+    try eq("70 60 1 56 40 55 50 ", s.order(&b));
+    s.click(right - 400, t.y + 8);
+    try eq("1 40 50 55 56 60 70 ", s.order(&b));
+    s.click(right - 300, t.y + 8);
+    try eq("60 50 56 55 70 1 40 ", s.order(&b));
+    s.click(t.x + 20, t.y + 8);
+    s.click(t.x + 20, t.y + 8);
+    try eq("55 40 56 1 50 70 60 ", s.order(&b));
+    s.click(t.x + 20, t.y + 30);
+    try expect(s.win.list.current().?.pid == 55);
+}
+
+test "hostile: keys, clicks and programs that come and go; no signal without a yes, and every picture is whole" {
+    var prng = std.Random.DefaultPrng.init(4);
+    const r = prng.random();
+    var list: [40]Process = undefined;
+    for (&list, 0..) |*p, i| p.* = .{ .pid = @intCast(i + 1), .started = i, .name = "x", .uid = 1000, .owner = "alice" };
+    var s: System = undefined;
+    try s.init(testing.allocator, 1000, &list, .{ .busy = 1, .all = 10 });
+    defer s.win.deinit();
+    var a = try zr.Surface.init(testing.allocator, 720, 480);
+    defer a.deinit(testing.allocator);
+    var full = try zr.Surface.init(testing.allocator, 720, 480);
+    defer full.deinit(testing.allocator);
+    s.win.ui.paintAll(a);
+    var bytes: [15]u8 = undefined;
+    var sent: usize = 0;
+    for (0..3000) |i| {
+        var yes = false;
+        const asks = s.asks();
+        switch (r.uintLessThan(u8, 8)) {
+            0...3 => {
+                const keys = [_]u32{ sym.up, sym.down, sym.end, sym.home, sym.delete, sym.tab, sym.@"return", sym.escape };
+                const k = keys[r.uintLessThan(usize, keys.len)];
+                yes = asks and k == sym.@"return" and s.win.dialog.focused_button == 0;
+                s.key(k);
+            },
+            4, 5 => {
+                s.click(r.uintLessThan(u16, 720), r.uintLessThan(u16, 480));
+                yes = asks;
+            },
+            6 => s.win.ui.dispatch(.{ .scroll = .{ .x = 300, .y = 300, .dy = @floatFromInt(r.intRangeAtMost(i8, -4, 4)) } }),
+            else => {
+                for (0..3) |_| {
+                    r.bytes(&bytes);
+                    const p = &list[r.uintLessThan(usize, list.len)];
+                    p.* = .{ .pid = p.pid, .started = if (r.boolean()) p.started else i, .name = &bytes, .uid = if (r.boolean()) 1000 else 0, .owner = "o", .ticks = r.uintLessThan(u64, 1000), .virtual = r.int(u64), .resident = if (r.boolean()) r.int(u64) else 0, .state = r.enumValue(m.proc.State) };
+                }
+                s.cpu = if (r.uintLessThan(u8, 5) == 0) null else .{ .busy = r.uintLessThan(u64, 100), .all = 100 + r.uintLessThan(u64, 100) };
+                s.list = list[0..r.uintAtMost(usize, list.len)];
+                s.win.tick();
+            },
+        }
+        if (s.len > 0) {
+            try expect(yes);
+            sent += 1;
+            s.len = 0;
+        }
+        if (i % 4 == 0) _ = s.win.ui.paint(a);
+        if (i % 20 == 0) {
+            s.win.ui.paintAll(full);
+            try expect(a.eql(full));
+        }
+    }
+    errdefer std.debug.print("walk: {d} sent\n", .{sent});
+    try expect(sent > 3);
+}
