@@ -19,6 +19,7 @@ test "options" {
     try t.expectEqual(ms.noatime | ms.nosuid, o.set);
     try t.expectEqualStrings("errors=remount-ro,data=\"a,b\"", o.data);
     try t.expect(o.nofail and o.netdev and !o.noauto and o.unsupported == null);
+    try t.expectEqual(0, (try parse(a, "context=\"a,ro,b\"")).set);
     // The last word counts.
     try t.expectEqual(0, (try parse(a, "ro,rw")).set);
     try t.expectEqual(ms.rdonly, (try parse(a, "rw,ro")).set);

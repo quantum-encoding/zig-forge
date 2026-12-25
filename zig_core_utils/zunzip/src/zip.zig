@@ -548,7 +548,7 @@ fn readableName(a: Allocator, e: *const Entry) Allocator.Error![]const u8 {
             try r.append(a, c);
         } else {
             var b: [4]u8 = undefined;
-            const n = std.unicode.utf8Encode(cp437[c - 0x80], &b) catch unreachable;
+            const n = std.unicode.utf8Encode(cp437[c - 0x80], &b) catch 0;
             try r.appendSlice(a, b[0..n]);
         }
     }

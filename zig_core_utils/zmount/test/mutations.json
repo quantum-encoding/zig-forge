@@ -8,7 +8,7 @@
 {"id": "unknown-x-mount", "what": "X-mount. options that are not known are passed over", "file": "src/mnt.zig", "suite": "test", "find": "                // Asks for something: to go on without it would be wrong.\n                o.unsupported = w;", "replace": "                // Nothing."},
 {"id": "octal", "what": "\\\\040 is not decoded", "file": "src/mnt.zig", "suite": "test", "find": "            b[n] = c;\n            i += 4;\n            continue;", "replace": "            b[n] = s[i] + (c & 0);\n            i += 1;\n            continue;"},
 {"id": "journal", "what": "the journal of ext3 is taken for a file system", "file": "src/mnt.zig", "suite": "test", "find": "        if (incompat & 8 != 0) return null;\n", "replace": ""},
-{"id": "ext4", "what": "ext4 is taken for ext3", "file": "src/mnt.zig", "suite": "test", "find": "if (four) \"ext4\" else", "replace": ""},
+{"id": "ext4", "what": "ext4 is taken for ext3", "file": "src/mnt.zig", "suite": "test", "find": "if (four) \"ext4\" else", "replace": "if (four and false) \"ext4\" else"},
 {"id": "negated", "what": "-t noext4 selects ext4", "file": "src/mnt.zig", "suite": "test", "find": "return !none;\n        // \"fuse\"", "replace": "return true;\n        // \"fuse\""},
 {"id": "noauto", "what": "-a mounts what is marked noauto", "file": "src/main.zig", "suite": "anchors", "find": "l.isSwap() or root or o.noauto or", "replace": "l.isSwap() or root or"},
 {"id": "already", "what": "-a mounts again what is mounted", "file": "src/main.zig", "suite": "anchors", "find": "if (isMounted(mountsOrDie(), src, l, &o)) {", "replace": "if (false) {"},

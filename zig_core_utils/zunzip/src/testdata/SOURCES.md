@@ -1,0 +1,70 @@
+# Where the archives are from
+
+`go/`: the test files of Go 1.27.5, `src/archive/zip/testdata` (https://go.dev/src/archive/zip/testdata/),
+under Go's licence, `go/LICENSE`. They were made with many programs; Go's `reader_test.go` says which.
+Those in `go/zip64` have only the parts that are not zeros; `zip64_sparse_test.go` there explains the form.
+
+`infozip.zip`: `zip -r -y t.zip d` with Info-ZIP zip 3.0. `cpython.zip`: `zipfile` of CPython 3.14.10.
+
+`expected.txt`: what CPython's zipfile and Info-ZIP's `unzip -Z1` find in them; `test/expect.py` writes it.
+
+SHA-256:
+
+```
+593c6634710da10801782ffd602c4dae761f427a42b5e3e446c2db387e993d5d  cpython.zip
+e1af2e2747ee4460b882ffae6da8fdbd0aa75375eabcf144a49cc8dcb8b3e67a  infozip.zip
+898b98f14b279d1a79c9e9d3e15d92f7ec630bb6990226ecb693a80c4bf0696c  go/comment-truncated.zip
+bbf109e827cd301e67ef3b08082db8e0bacd9d7fe7e517278bf41821d3207898  go/crc32-not-streamed.zip
+dcec917ea7852418f21c2b8fe67c8355fd6ff0e875c5bc3718e1b8684a064171  go/dd.zip
+80a6fbb7eb70527702bb1312d0ecf41c282b5c6910e47abe93858ce296cfbc93  go/dupdir.zip
+6be41a66578438afdda77edfaec1857ca553fa091dc31a2bd7db0d8a3a3e9a30  go/go-with-datadesc-sig.zip
+9ee76aa8a1c2ce04924b43424bf9d1b3138f812a80d6239f06f1133876f50d40  go/readme.zip
+d57eff008fa79aab7d863c5e003d2bc35a5f734a9eac8b62289b9c6c395bb71f  go/subdir.zip
+c871234a8d0c8787eacb357e53245d6663803fef1750518204a1aa97ec321f62  go/symlink.zip
+d11fa637a1153619ed3443401942d242238519feb24233bc1965a693b5f0d326  go/test-badbase.zip
+60452121e8533c13ae22ce41a2539278049ffb63a08e1fea3d7239b7e627e55a  go/test-baddirsz.zip
+d88728cfbbc295b8e146bde1e21fd4514ea60cc9909eb9ddb7537b0d448bfcea  go/test-prefix.zip
+acb77caa34accd11067629705ceb3d7cb01868134ae56fca3f9c6348dbd585d4  go/test-trailing-junk.zip
+e36d2ee9fbc41f7fe0b2717dc4b1fdc1978c9396dd28f3398b1f3a1a29dc146c  go/test.zip
+ffecd2607b24eb31a12d3d94b8cf951c48b2e17c66b19d71150fb98da0a727e3  go/time-22738.zip
+12e1b7b71a0943547acca38516aef5d89d2466c79dae5279a915389b7beace4d  go/time-7zip.zip
+45c2b43fd74e27b3a511a2f3f31de08651689366e4344ff5e4a644b3be35f4b9  go/time-go.zip
+0e129eb30eeda61f7bec57f7708047750e4cf6add713a289d4b879b394459846  go/time-infozip.zip
+c374ae7910a6b6b8499c0bb7757474456450c994bf39dbe4d9a1ab8361f50856  go/time-osx.zip
+28774f00d29804f65a6af708a125d9b56ea20a98b1681ae4ab0e001474710e2a  go/time-win7.zip
+058b9c059e88fcd17d8e8bee4239f31073969c8affa4993498dbb7e5c1508518  go/time-winrar.zip
+b1ae5e20dc1608e8fda463f6d19c667f1dd2ce290981565528a1e11ac7452bfa  go/time-winzip.zip
+ae84fe91799e805724d20949195c4476aa4e7c124a9229c79987a4f7e0cdb178  go/unix.zip
+fda31b416bcacec89be0a8e1a9fe8f16b07b1761b34285a073f3cdde25209c4e  go/utf8-7zip.zip
+d73791c790a2e4593a207d5e9ef7a5fdcb937db571be85747421b951655c98f6  go/utf8-infozip.zip
+5da98564f0188c6ea25c5a681adac2bcf402a22b7e16bfdf087034be9e8b17a5  go/utf8-osx.zip
+f41036f0d011ae1c98de383360b1e26eb41f216cea17ab909f8fcf027ba20791  go/utf8-winrar.zip
+f04b2fca5ebaac681e7ca1f859bc0a1abe4193800255a449b2a3a871dc3f64a0  go/utf8-winzip.zip
+d60fd70a6de4cc16363b5a424bcf703f5345f01c6a0595f5246ae12822bf719d  go/winxp.zip
+941bf893b024dcb2269684357b6df18ca747ce873d6bdc626796572bf3a3f9e3  go/zip64-2.zip
+d1a659d5a2d292682a17d789834d97b97650b6a8d188799ac1166fd85ace7dbd  go/zip64.zip
+0771ede7836f0517271272e182ec2cfaf052bc8894928f62f7acf3524bbd196c  go/zip64/go126-deflate-zeros-5g.zsparse
+bc2af272b6563174c0e69577a6d2b2d3e48e71984f570a13da666acfa613d2f0  go/zip64/go126-offset-eq-4g.zsparse
+6e27abbcfffd7a6d872bdb8a15f4704b19d3c10e28a52a7e81e34b6f154c66a3  go/zip64/go126-offset-past-4g.zsparse
+ce94aba5a7511d70a27d381007d6c1e8a3e497db8d41c3bce0e0afb58a98ded7  go/zip64/go126-store-4g-minus-1.zsparse
+957f9d1d8f1bfa67f7d61dac6e90527f62af39f7d53cf42b457cbe795cb4b54d  go/zip64/go126-store-4g-minus-2.zsparse
+c573f303e726d26d1fac03100f91e41f643a601ab6d5ba704947e04867d4b673  go/zip64/go126-store-5g.zsparse
+b6c5bdf8f8e11510d212f82fe126662956f1d85172e3a609705ab050bf509073  go/zip64/go126-store-exact-4g.zsparse
+e5a4bcef5ea2fc438865843e79e327aa9a0c13bfdd3279c30cbb195b95f0cbc6  go/zip64/go126-store-just-under-4g.zsparse
+4f85be3f32259b61fb81481f96e93e605edf3ec2c5b8bbfb46a8d3c631391d01  go/zip64/infozip-deflate-zeros-5g.zsparse
+8576652f086e35bd6104d9b91aa7857f43894e2f3622387903e7bb527c9d4a38  go/zip64/infozip-offset-eq-4g.zsparse
+30562c47ac435509b7d886ec7a1ede1f3f24954e6c9127861da93a880438491d  go/zip64/infozip-offset-past-4g.zsparse
+840f4049749834f9f53f8ae00a3cd84b7bcd9bd9af879dc7b56aabca0e394703  go/zip64/infozip-store-4g-minus-1.zsparse
+1340db93418cdca4fdc5dc535ae00b013eb705c4764acedea1324c0a34dc9b41  go/zip64/infozip-store-4g-minus-2.zsparse
+623603bc37be94f70f2084d28ba4834416447d977e3c5a7d8b0dbf85a73bd990  go/zip64/infozip-store-5g.zsparse
+2d899c11f28b37b31873c08afe4a5606eb0227e1cfb5513c34a1167d43aed533  go/zip64/infozip-store-exact-4g.zsparse
+2802701fc270299cca102ea0ffb3cca9b1a84bdc843d951b75e90b14f87137e8  go/zip64/infozip-store-just-under-4g.zsparse
+e5df3b3dadec4aedb74687915e8160cf698f23079dca2503e338f678d6f49315  go/zip64/libarchive-deflate-zeros-5g.zsparse
+60b778925c2015a1138ad79c57dbdbfe8d966d958c37967a6297252af00435bc  go/zip64/libarchive-offset-eq-4g.zsparse
+c875a7101c4fc101c9284c38ddd8bbcb9fbb4811d4c02b0ab7ee3fd6ef6b3e5a  go/zip64/libarchive-offset-past-4g.zsparse
+6d6ca517b5d42b33a25d95650ef3aca9d5117fb94c2ea46e260b801697e008d3  go/zip64/libarchive-store-4g-minus-1.zsparse
+475a0fc0d164e767ed823cf65267fac1c55333f861567ff00d3c653b7a1a27be  go/zip64/libarchive-store-4g-minus-2.zsparse
+582462e64cd92d59c6193748059eba80633135dd132194275c9548d77b33b75e  go/zip64/libarchive-store-5g.zsparse
+abcc43198c6cc1e6095d2ec0e818af5eafbde7016ae2631023069d4624cde286  go/zip64/libarchive-store-exact-4g.zsparse
+e54620d432304e78465514cbae7648265e1841db75015bfb3197c9004b45414d  go/zip64/libarchive-store-just-under-4g.zsparse
+```

@@ -420,11 +420,11 @@ pub const Found = struct {
         @memcpy(f.label[0..f.label_len], n[0..f.label_len]);
     }
     fn setUuid(f: *Found, b: *const [16]u8) void {
-        const s = std.fmt.bufPrint(&f.uuid, "{x}-{x}-{x}-{x}-{x}", .{ b[0..4], b[4..6], b[6..8], b[8..10], b[10..16] }) catch unreachable;
+        const s = std.fmt.bufPrint(&f.uuid, "{x}-{x}-{x}-{x}-{x}", .{ b[0..4], b[4..6], b[6..8], b[8..10], b[10..16] }) catch return;
         f.uuid_len = s.len;
     }
     fn setSerial(f: *Found, b: *const [4]u8) void {
-        const s = std.fmt.bufPrint(&f.uuid, "{X:0>2}{X:0>2}-{X:0>2}{X:0>2}", .{ b[3], b[2], b[1], b[0] }) catch unreachable;
+        const s = std.fmt.bufPrint(&f.uuid, "{X:0>2}{X:0>2}-{X:0>2}{X:0>2}", .{ b[3], b[2], b[1], b[0] }) catch return;
         f.uuid_len = s.len;
     }
 };

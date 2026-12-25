@@ -442,6 +442,11 @@ fn onSignal(n: c_int) callconv(.c) void {
     sys.exit(128 +| s);
 }
 
+/// `Output` never fails, as it leaves by `cannotWrite`; this is for what cannot happen.
+fn stopped() noreturn {
+    cannotWrite(error.EIO);
+}
+
 fn cannotWrite(e: sys.Error) noreturn {
     core.dieErr(15, e, "cannot write {f}", .{core.qa(target_name)});
 }
@@ -481,7 +486,7 @@ fn write(path: ?[]const u8) void {
         count += 1;
     }
     const at = out.at();
-    out.w.writeAll(directory.written()) catch unreachable;
+    out.w.writeAll(directory.written()) catch stopped();
     ok(zip.writeEnd(&out.w, count, directory.written().len, at, if (old) |z| z.comment else "", force64), "");
     out.flush();
     if (path == null) return;
@@ -500,7 +505,7 @@ fn copyFront(z: *const zip.Archive) void {
     while (at < z.before) {
         const b = in_buffer[0..@intCast(@min(in_buffer.len, z.before - at))];
         old_input.get(at, b) catch |e| core.dieErr(3, e, "{f}", .{core.qf(old_name)});
-        out.w.writeAll(b) catch unreachable;
+        out.w.writeAll(b) catch stopped();
         at += b.len;
     }
 }
@@ -532,7 +537,7 @@ fn addOld(e: *const zip.Entry) ?zip.New {
     if (!later) n.flags &= ~zip.flag_descriptor;
     ok(zip.writeLocal(&out.w, &n), e.name);
     z.copyRaw(e, &out.w, &buffers) catch |x| badOld(x);
-    if (later) zip.writeDescriptor(&out.w, &n) catch unreachable;
+    if (later) zip.writeDescriptor(&out.w, &n) catch stopped();
     return n;
 }
 
@@ -543,17 +548,17 @@ fn extras(st: sys.Stat, x: *Extra) void {
     var l: std.Io.Writer = .fixed(&x.local);
     var c: std.Io.Writer = .fixed(&x.central);
     if (std.math.cast(i32, st.mtime.sec)) |m| if (std.math.cast(i32, st.atime.sec)) |a| {
-        l.writeAll("UT\x09\x00\x03") catch unreachable;
-        l.writeInt(i32, m, .little) catch unreachable;
-        l.writeInt(i32, a, .little) catch unreachable;
-        c.writeAll("UT\x05\x00\x03") catch unreachable;
-        c.writeInt(i32, m, .little) catch unreachable;
+        l.writeAll("UT\x09\x00\x03") catch stopped();
+        l.writeInt(i32, m, .little) catch stopped();
+        l.writeInt(i32, a, .little) catch stopped();
+        c.writeAll("UT\x05\x00\x03") catch stopped();
+        c.writeInt(i32, m, .little) catch stopped();
     };
     for ([_]*std.Io.Writer{ &l, &c }) |w| {
-        w.writeAll("ux\x0b\x00\x01\x04") catch unreachable;
-        w.writeInt(u32, st.uid, .little) catch unreachable;
-        w.writeByte(4) catch unreachable;
-        w.writeInt(u32, st.gid, .little) catch unreachable;
+        w.writeAll("ux\x0b\x00\x01\x04") catch stopped();
+        w.writeInt(u32, st.uid, .little) catch stopped();
+        w.writeByte(4) catch stopped();
+        w.writeInt(u32, st.gid, .little) catch stopped();
     }
     x.nl = l.end;
     x.nc = c.end;
@@ -617,7 +622,7 @@ fn small(n: *zip.New, data: []const u8) bool {
     n.crc = std.hash.Crc32.hash(data);
     n.zip64 = force64;
     ok(zip.writeLocal(&out.w, n), n.name);
-    out.w.writeAll(data) catch unreachable;
+    out.w.writeAll(data) catch stopped();
     return true;
 }
 
@@ -681,7 +686,7 @@ fn pass(n: *zip.New, fd: sys.fd_t, f: File) bool {
     if (n.method == zip.deflated) {
         const O = flate.Compress.Options;
         const levels = [_]O{ .level_1, .level_2, .level_3, .level_4, .level_5, .level_6, .level_7, .level_8, .level_9 };
-        compressor = flate.Compress.init(&out.w, &window, .raw, levels[level - 1]) catch unreachable;
+        compressor = flate.Compress.init(&out.w, &window, .raw, levels[level - 1]) catch stopped();
     }
     var crc: std.hash.Crc32 = .init();
     var size: u64 = 0;
@@ -697,9 +702,9 @@ fn pass(n: *zip.New, fd: sys.fd_t, f: File) bool {
         const b = in_buffer[0..got];
         crc.update(b);
         size += got;
-        (if (n.method == zip.deflated) &compressor.writer else &out.w).writeAll(b) catch unreachable;
+        (if (n.method == zip.deflated) &compressor.writer else &out.w).writeAll(b) catch stopped();
     }
-    if (n.method == zip.deflated) compressor.finish() catch unreachable;
+    if (n.method == zip.deflated) compressor.finish() catch stopped();
     const announced = n.size;
     n.size = size;
     n.crc = crc.final();
@@ -710,7 +715,7 @@ fn pass(n: *zip.New, fd: sys.fd_t, f: File) bool {
     }
     if (!n.fits()) core.die(18, "{f}: the file grew beyond 4 GiB while it was read", .{core.qf(f.path)});
     if (!out.seekable) {
-        zip.writeDescriptor(&out.w, n) catch unreachable;
+        zip.writeDescriptor(&out.w, n) catch stopped();
         return true;
     }
     const end = out.at();

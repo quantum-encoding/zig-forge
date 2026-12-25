@@ -48,7 +48,7 @@ def kmsg(rnd, n):
     return b"\0".join(out)
 
 
-OPTIONS = ["", "-r", "-x", "-t", "-T", "-d", "-e", "-J", "-J -x", "-x -t", "-d -T", "-d -t", "-x -d", "-x -e", "-l err,warn", "-l err+", "-l +err",
+OPTIONS = ["", "-r", "-x", "-t", "-T", "-d", "-e", "-J", "-J -x", "-x -t", "-d -T", "-d -t", "-x -d", "-x -e", "-d -l err+", "-e -k", "-l err,warn", "-l err+", "-l +err",
            "-l crit", "-f user", "-f daemon,kern", "-k", "-u", "-f auth -l 6", "--time-format iso", "--time-format delta", "--time-format reltime",
            "--time-format raw", "-L=always", "-L=always -x -T", "--color=never", "--noescape", "-H -P"]
 

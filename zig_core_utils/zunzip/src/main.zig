@@ -355,10 +355,10 @@ fn padded(s: []const u8) void {
 fn moment(e: *const Entry, b: *[32]u8) []const u8 {
     if (e.mtime()) |t| {
         const m = zone.tm(.{ .sec = t });
-        return std.fmt.bufPrint(b, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{ @as(u64, @intCast(m.year)), m.month, m.day, m.hour, m.min }) catch unreachable;
+        return std.fmt.bufPrint(b, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{ @as(u64, @intCast(m.year)), m.month, m.day, m.hour, m.min }) catch "";
     }
     const m: zip.DosTime = .from(e.dos);
-    return std.fmt.bufPrint(b, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{ m.year, m.month, m.day, m.hour, m.min }) catch unreachable;
+    return std.fmt.bufPrint(b, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{ m.year, m.month, m.day, m.hour, m.min }) catch "";
 }
 
 /// Space saved in percent, rounded twice as Info-ZIP does.
@@ -368,7 +368,7 @@ fn saved(size: u64, csize: u64, b: *[16]u8) []const u8 {
     const u: u128 = @abs(gain);
     const tenths = if (size > 2000000) (u + (size / 1000 >> 1)) / (size / 1000) else (u * 1000 + (size >> 1)) / size;
     const percent = (tenths + 5) / 10;
-    return std.fmt.bufPrint(b, "{s}{d}%", .{ if (gain < 0 and percent > 0) "-" else "", percent }) catch unreachable;
+    return std.fmt.bufPrint(b, "{s}{d}%", .{ if (gain < 0 and percent > 0) "-" else "", percent }) catch "";
 }
 
 fn method(e: *const Entry, b: *[16]u8) []const u8 {
@@ -376,15 +376,15 @@ fn method(e: *const Entry, b: *[16]u8) []const u8 {
     return switch (e.method) {
         0 => "Stored",
         1 => "Shrunk",
-        2, 3, 4, 5 => std.fmt.bufPrint(b, "Reduce{d}", .{e.method - 1}) catch unreachable,
+        2, 3, 4, 5 => std.fmt.bufPrint(b, "Reduce{d}", .{e.method - 1}) catch "",
         6 => "Implode",
-        8 => std.fmt.bufPrint(b, "Defl:{c}", .{level}) catch unreachable,
-        9 => std.fmt.bufPrint(b, "Def64{c}", .{level}) catch unreachable,
+        8 => std.fmt.bufPrint(b, "Defl:{c}", .{level}) catch "",
+        9 => std.fmt.bufPrint(b, "Def64{c}", .{level}) catch "",
         12 => "BZip2",
         14 => "LZMA",
         93 => "Zstd",
         95 => "XZ",
-        else => std.fmt.bufPrint(b, "Unk:{d:0>3}", .{e.method}) catch unreachable,
+        else => std.fmt.bufPrint(b, "Unk:{d:0>3}", .{e.method}) catch "",
     };
 }
 

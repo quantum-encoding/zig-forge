@@ -212,7 +212,9 @@ def main(tmp):
     d = fresh(tmp + "/dir")
     shutil.copy(z, d + "/a.zip")
     was = open(d + "/a.zip", "rb").read()
-    p = subprocess.run(["bash", "-c", 'ulimit -f 100; trap "" XFSZ; exec "$@"', "-", EXE, "-0", d + "/a.zip", "zeros"], cwd=src, env=ENV,
+    open(tmp + "/small.py", "w").write("import os, resource, signal, sys\nsignal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
+                                       "resource.setrlimit(resource.RLIMIT_FSIZE, (102400, 102400))\nos.execv(sys.argv[1], sys.argv[1:])\n")
+    p = subprocess.run([sys.executable, "-I", tmp + "/small.py", EXE, "-0", d + "/a.zip", "zeros"], cwd=src, env=ENV,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     check("no room", p.returncode == 15 and b"cannot write" in p.stderr, p)
     check("no room: the old archive", open(d + "/a.zip", "rb").read() == was and os.listdir(d) == ["a.zip"], os.listdir(d))

@@ -299,6 +299,8 @@ fn wanted(r: *const kmsg.Record) bool {
 }
 
 fn show(r: kmsg.Record) void {
+    // Differences are to the message before, shown or not.
+    defer last = r.time;
     if (!wanted(&r)) return;
     defer count += 1;
     var decode_buffer: [8192]u8 = undefined;
@@ -369,9 +371,7 @@ fn difference(r: *const kmsg.Record) f64 {
 
 /// The time in front of a message, with the space after it.
 fn stamp(w: *std.Io.Writer, r: *const kmsg.Record) void {
-    const delta = difference(r);
-    last = r.time;
-    write(w, r, delta) catch {};
+    write(w, r, difference(r)) catch {};
 }
 
 fn write(w: *std.Io.Writer, r: *const kmsg.Record, delta: f64) std.Io.Writer.Error!void {
@@ -388,7 +388,7 @@ fn write(w: *std.Io.Writer, r: *const kmsg.Record, delta: f64) std.Io.Writer.Err
                 return w.print("[{s}{d: >2} {d:0>2}:{d:0>2}] ", .{ core.time.month_names[m.month - 1][0..3], m.day, m.hour, m.min });
             }
             var b: [32]u8 = undefined;
-            const s = std.fmt.bufPrint(&b, "{s}{d:.6}", .{ if (delta < 0) "" else "+", delta }) catch unreachable;
+            const s = std.fmt.bufPrint(&b, "{s}{d:.6}", .{ if (delta < 0) "" else "+", delta }) catch "";
             return w.print("[{s: >11}] ", .{s});
         },
         .ctime => try w.print("[{s} {s} {d: >2} {d:0>2}:{d:0>2}:{d:0>2} {d}", .{ core.time.day_names[m.wday][0..3], core.time.month_names[m.month - 1][0..3], m.day, m.hour, m.min, m.sec, m.year }),

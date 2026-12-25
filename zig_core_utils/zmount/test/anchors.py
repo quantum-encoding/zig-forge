@@ -41,7 +41,8 @@ for line in open(script):
     held = None
     if line.startswith("hold "):
         held = open(line.split()[1] + "/held", "w"); line = line.split(None, 2)[2]
-    p = subprocess.run(["bash", "-c", 'mount() { "%s" "$@"; }; umount() { "%s" "$@"; }; ' % (mount, umount) + line], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    open(script + ".sh", "w").write('mount() { "%s" "$@"; }\numount() { "%s" "$@"; }\n%s\n' % (mount, umount, line))
+    p = subprocess.run(["bash", script + ".sh"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if held: held.close()
     out = p.stdout.decode(errors="replace").replace(top, "@").replace("zmount", "mount").replace("zumount", "umount")
     print(repr((line.replace(top, "@"), p.returncode, out, state())))
