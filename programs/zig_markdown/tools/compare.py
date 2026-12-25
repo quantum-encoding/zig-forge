@@ -1,17 +1,18 @@
 """Compares with cmark or cmark-gfm on random documents:
 compare.py BATCH commonmark LIBCMARK SECONDS SEED
-compare.py BATCH gfm LIBCMARK_GFM SECONDS SEED      (libcmark-gfm-extensions beside it)
+compare.py BATCH gfm|github LIBCMARK_GFM SECONDS SEED      (libcmark-gfm-extensions beside it)
 
 BATCH is the program that `zig build batch` makes. Prints short documents whose pages
 differ, and the counts."""
 import ctypes, os, random, re, sys, tempfile, time
 
 batch, mode, lib, seconds, seed = sys.argv[1:6]
-gfm = mode.endswith("gfm")
+github = mode.endswith("github")
+gfm = github or mode.endswith("gfm")
 c = ctypes.CDLL(lib, mode=ctypes.RTLD_GLOBAL)
 free = ctypes.CDLL(None).free
 free.argtypes = [ctypes.c_void_p]
-UNSAFE = 0 if mode.startswith("safe-") else 1 << 17
+UNSAFE = (0 if mode.startswith("safe-") else 1 << 17) | github << 13
 if gfm:
     e = ctypes.CDLL(lib.replace("libcmark-gfm.", "libcmark-gfm-extensions."))
     e.cmark_gfm_core_extensions_ensure_registered()
@@ -43,6 +44,7 @@ COMMON = ["a", "b", "foo", " ", " ", "  ", "    ", "\t", "\n", "\n", "\n\n", "\n
           "&amp;", "&copy;", "&#65;", "&", ";", "<a>", "</a>", "<a href=\"b\">", "<!--", "-->", "<div>", "</div>", "<pre>", "</pre>", "<?", "?>", "<!X", "<http://a.b>", "<a@b.c>", "\"", "'", ".", "!", ":", "/",
           "é", "中", "\u00a0", "“", "€", "\r\n", "\"t\"", "'t'", "  \n", "0", "1", "&nbsp;", "%20", "http:", "(b)", "\n- ", "\n  ", "\n    ", "\n> ", "\n1. "]
 GFM = ["|", "|", "|", " | ", "|-|", "\n|-|-|\n", "| - | - |\n", "\n-|-\n", ":-:", "|:-", "~", "~~", "~~~", "[ ] ", "[x] ", "- [ ] a", "www.", "www.a.b", "http://", "https://a.b/c", "http://a.b", "@", "a@b.c", "ftp://x.y", "\\|", "_", "a_b", "&hl;", "mailto:", "xmpp:", "/x", "?q=", ")", "a | b\n"]
+if github: GFM += ["[^a]", "[^a]", "[^b]", "[^a]: ", "\n[^a]: ", "\n[^b]: ", "\n\n[^b]:\n    ", "[^", "[^A]", "\n    "]
 rnd = random.Random(int(seed))
 
 def make():
@@ -100,6 +102,12 @@ if gfm: KNOWN |= {
     # A task in an item that starts on the same line as the one around it.
     "- - [ ]": lambda s, a, b: re.search(rb"([-+*>]|\d[.)])[ \t]*([-+*]|\d[.)])[ \t]+\[[ x]\]", s),
     "<a>": lambda s, a, b: re.search(rb"\n[ >]*</?a", s),
+}
+if github: KNOWN |= {
+    # It loses what is after a bracket inside what looks like a reference.
+    "[^[": lambda s, a, b: re.search(rb"\[\^[^\]]*\[", s),
+    # And what is on another line.
+    "[^\\n": lambda s, a, b: re.search(rb"\[\^[^\]]*\n", s),
 }
 known = dict.fromkeys(KNOWN, 0)
 

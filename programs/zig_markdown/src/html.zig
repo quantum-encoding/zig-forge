@@ -93,6 +93,25 @@ const Renderer = struct {
         try escape(r.w, t);
         try r.w.writeAll("\"");
     }
+
+    /// The links from the end of a footnote to the references to it.
+    fn backs(r: *Renderer, node: Document.Index) !void {
+        const n = r.doc.at(node);
+        const x = n.extra.note;
+        for (1..@as(usize, x.uses) + 1) |i| {
+            if (i > 1) try r.w.writeAll(" ");
+            try r.w.writeAll("<a href=\"#fnref-");
+            try writeAddress(r.w, r.doc.slice(n.text));
+            if (i > 1) try r.w.print("-{d}", .{i});
+            try r.w.print("\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"{d}", .{x.number});
+            if (i > 1) try r.w.print("-{d}", .{i});
+            try r.w.print("\" aria-label=\"Back to reference {d}", .{x.number});
+            if (i > 1) try r.w.print("-{d}", .{i});
+            try r.w.writeAll("\">\u{21a9}");
+            if (i > 1) try r.w.print("<sup class=\"footnote-ref\">{d}</sup>", .{i});
+            try r.text("</a>");
+        }
+    }
 };
 
 const filtered = [_][]const u8{ "title", "textarea", "style", "xmp", "iframe", "noembed", "noframes", "script", "plaintext" };
@@ -189,7 +208,13 @@ pub fn render(doc: *const Document, w: *Writer, options: Options) Writer.Error!v
                 if (e.enter) {
                     try r.line();
                     try r.text("<p>");
-                } else try r.text("</p>\n");
+                    continue;
+                }
+                if (parent.tag == .footnote and n.next == Document.none) {
+                    try r.text(" ");
+                    try r.backs(n.parent);
+                }
+                try r.text("</p>\n");
             },
             .heading => {
                 if (e.enter) try r.line();
@@ -242,6 +267,31 @@ pub fn render(doc: *const Document, w: *Writer, options: Options) Writer.Error!v
                     try w.print("</{s}", .{name});
                     try r.text(">\n");
                 }
+            },
+            .footnote => if (e.enter) {
+                try r.line();
+                if (n.extra.note.number == 1) try r.text("<section class=\"footnotes\" data-footnotes>\n<ol>\n");
+                try w.writeAll("<li id=\"fn-");
+                try writeAddress(w, doc.slice(n.text));
+                try r.text("\">\n");
+            } else {
+                if (n.last == Document.none or doc.at(n.last).tag != .paragraph) {
+                    try r.line();
+                    try r.backs(e.node);
+                    try r.text("\n");
+                }
+                try r.text("</li>\n");
+                if (n.next == Document.none) try r.text("</ol>\n</section>\n");
+            },
+            .note => {
+                const x = n.extra.note;
+                for ([_][]const u8{ "<sup class=\"footnote-ref\"><a href=\"#fn-", "\" id=\"fnref-" }) |s| {
+                    try w.writeAll(s);
+                    try writeAddress(w, doc.slice(n.text));
+                }
+                if (x.uses > 1) try w.print("-{d}", .{x.uses});
+                try w.print("\" data-footnote-ref>{d}", .{x.number});
+                try r.text("</a></sup>");
             },
             .text => try r.escaped(doc.slice(n.text)),
             .soft_break => try r.text("\n"),

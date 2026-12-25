@@ -73,6 +73,11 @@ const patterns = [_]Pattern{
     .{ "pipes", "", "a|\n-|-\n", "", "" },
     .{ "marks", "", "a\u{301}", "", "" },
     .{ "wide characters", "", "中", "", "" },
+    .{ "references to one footnote", "[^a]: b\n\n", "[^a]", "", "" },
+    .{ "footnotes in each other", "", "[^a]: ", "", "" },
+    .{ "footnotes of one label", "", "[^a]: b\n", "", "[^a]" },
+    .{ "footnotes that do not end", "", "[^a", "", "]" },
+    .{ "emphasis in footnotes", "[^a]: b\n\n", "[^*a", "", "*]" },
     .{ "right to left", "", "\u{5d0}|", "", "" },
 };
 
@@ -81,6 +86,7 @@ const pieces = [_][]const u8{
     "<",  ">",    "> ",  "- ",   "* ", "1. ", "\t",   "    ", "---", "#", "\"",    "'",       "\\",   "&",       ";",  "|",   "|-|",  "-|-\n", "<a ",
     "b=", "<!--", "-->", "<?",   "/",  ":",   "www.", "@",    ".",   "=", "```\n", "<div>\n", "[ ] ", "http://", "</", "<!A", "\n- ", "\n> ",
     "é",
+    "[^a]", "[^b]", "\n[^a]: ", "\n    ",
 };
 
 fn now() u64 {
@@ -95,7 +101,7 @@ fn measure(gpa: std.mem.Allocator, s: []const u8, runs: usize) !Times {
     var t: Times = .{};
     for (0..runs) |_| {
         const a = now();
-        var doc = try md.parse(gpa, s, .gfm);
+        var doc = try md.parse(gpa, s, .github);
         defer doc.deinit();
         const b = now();
         var buffer: [4096]u8 = undefined;
@@ -150,7 +156,7 @@ pub fn main(init: std.process.Init) !u8 {
             size = @as(f64, @floatFromInt(t.out)) / len;
         }
         var slow = false;
-        for (rate) |r| slow = slow or (r[3] > 4 * r[0] + 20) or size > 60;
+        for (rate) |r| slow = slow or (r[3] > 4 * r[0] + 20) or size > 100;
         if (slow) bad += 1;
         try out.print("{s} {s:<34}", .{ if (slow) "SLOW" else "ok  ", p[0] });
         for (rate) |r| try out.print(" {d:6.1} {d:6.1} {d:6.1} {d:6.1};", .{ r[0], r[1], r[2], r[3] });

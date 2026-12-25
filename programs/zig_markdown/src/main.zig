@@ -36,7 +36,7 @@ pub fn main(init: std.process.Init) !u8 {
     const out = &out_writer.interface;
 
     var output: Output = .terminal;
-    var options: md.Options = .gfm;
+    var options: md.Options = .github;
     var html: md.html.Options = .{};
     var width: ?usize = null;
     var color: When = .auto;

@@ -1,7 +1,7 @@
 //! Converts many documents at once, for tools/compare.py: batch MODE IN OUT
 //!
 //! The documents, and the pages, are separated by bytes 0x1e. MODE is "commonmark" or
-//! "gfm", and "safe-" before it leaves out raw HTML and dangerous links.
+//! "gfm", or "github" with footnotes, and "safe-" before it leaves out raw HTML and dangerous links.
 
 const std = @import("std");
 const md = @import("markdown");
@@ -14,12 +14,13 @@ pub fn main(init: std.process.Init) !u8 {
     const text = try cwd.readFileAlloc(init.io, args[2], gpa, .limited(1 << 30));
     defer gpa.free(text);
     const safe = std.mem.startsWith(u8, args[1], "safe-");
-    const gfm = std.mem.endsWith(u8, args[1], "gfm");
+    const github = std.mem.endsWith(u8, args[1], "github");
+    const gfm = github or std.mem.endsWith(u8, args[1], "gfm");
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
     var docs = std.mem.splitScalar(u8, text, 0x1e);
     while (docs.next()) |source| {
-        const page = try md.toHtml(gpa, source, if (gfm) .gfm else .commonmark, .{
+        const page = try md.toHtml(gpa, source, if (github) .github else if (gfm) .gfm else .commonmark, .{
             .raw_html = if (safe) .omit else .keep,
             .any_scheme = !safe,
             .merge_strong = gfm,

@@ -1,5 +1,5 @@
 //! Markdown: CommonMark 0.31.2 and the extensions of GitHub's (tables, strikethrough,
-//! addresses as links, task lists). `parse` makes a tree of a document, and `html`, `text`
+//! addresses as links, task lists, footnotes). `parse` makes a tree of a document, and `html`, `text`
 //! and `terminal` write it out.
 //!
 //! The time and the memory for a document are in proportion to its length, whatever is in
@@ -23,12 +23,15 @@ pub const Options = struct {
     /// Links that are written without any mark, like www.example.com.
     autolinks: bool = true,
     task_lists: bool = true,
+    /// `[^a]` and `[^a]: text`. GitHub has them, but not its specification.
+    footnotes: bool = false,
     /// Longer documents are refused. At most `longest`. The tree of a document takes up to
     /// some 100 times its length, and usually less than 10 times.
     max_len: usize = 64 << 20,
 
     pub const longest = 256 << 20;
     pub const gfm: Options = .{};
+    pub const github: Options = .{ .footnotes = true };
     pub const commonmark: Options = .{ .tables = false, .strikethrough = false, .autolinks = false, .task_lists = false };
 };
 
@@ -44,6 +47,7 @@ pub fn parse(gpa: std.mem.Allocator, source: []const u8, options: Options) Parse
     try Blocks.run(&doc, &refs, source, options);
     refs.sort();
     try Inlines.run(&doc, &refs, options);
+    refs.placeNotes();
     return doc;
 }
 

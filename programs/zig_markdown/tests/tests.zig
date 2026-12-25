@@ -20,7 +20,7 @@ fn expectHtml(source: []const u8, options: md.Options, output: md.html.Options, 
 test "the same as cmark and cmark-gfm" {
     for (recorded.cases) |c| {
         const output: md.html.Options = .{ .raw_html = if (c.gfm) .filter else .keep, .any_scheme = true, .merge_strong = c.gfm };
-        try expectHtml(c.source, if (c.gfm) .gfm else .commonmark, output, c.html);
+        try expectHtml(c.source, if (c.github) .github else if (c.gfm) .gfm else .commonmark, output, c.html);
     }
 }
 
@@ -30,7 +30,7 @@ test "line endings make no difference" {
         for ([_][]const u8{ "\r\n", "\r" }) |end| {
             const s = try std.mem.replaceOwned(u8, gpa, c.source, "\n", end);
             defer gpa.free(s);
-            try expectHtml(s, if (c.gfm) .gfm else .commonmark, output, c.html);
+            try expectHtml(s, if (c.github) .github else if (c.gfm) .gfm else .commonmark, output, c.html);
         }
     }
 }
@@ -196,6 +196,17 @@ test "a terminal gets no control characters and no misleading order" {
     try expectTerminal("|a|b|\n|-|-|\n|\u{5d0}|\u{5d1}|", .{}, "a │ b\n──┼──\n\u{5d0}\u{200e} │ \u{5d1}\u{200e}\n");
 }
 
+test "footnotes" {
+    const s = "a[^x] ![^X] [^y] [^*z*]\n\n[^y]:\n    b\n\n    - c\n[^x]: d\n[^x]: e\n[^unused]: f\n";
+    var doc = try md.parse(gpa, s, .github);
+    defer doc.deinit();
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try md.terminal.render(&doc, gpa, &out.writer, .{});
+    try testing.expectEqualStrings("a[1] ![1] [2] [^*z*]\n\n[1] d\n\n[2] b\n\n    • c\n", out.written());
+    try expectHtml("[^a]\n\n[^a]: b", .gfm, .{}, "<p><a href=\"b\">^a</a></p>\n");
+}
+
 test "words only" {
     var doc = try md.parse(gpa, "# A *b*\n\n[c](d) `e` ![f](g)\nh\n\n- i\n- j\n\n|k|l|\n|-|-|\n|m\u{202e}|\x1bn|\n\n    o\n\n<b>p &lt;</b>\n", .gfm);
     defer doc.deinit();
@@ -259,7 +270,7 @@ test "long and deep documents" {
         const got = try md.toHtml(gpa, source, .commonmark, unsafe);
         defer gpa.free(got);
         try testing.expect(std.mem.eql(u8, want, got));
-        try check.all(gpa, source, .gfm, 80);
+        try check.all(gpa, source, .github, 80);
     }
 }
 
@@ -288,6 +299,10 @@ test "limits of the specification" {
         else
             "<p>[" ++ label ++ "]: /b</p>\n<p>[" ++ label ++ "]</p>\n");
     }
+    inline for (.{ 999, 1000 }) |n| {
+        const label = @as([n]u8, @splat('a'));
+        try expectHtml("[^" ++ label ++ "]: b c", .github, .{}, if (n == 999) "" else "<p>[^" ++ label ++ "]: b c</p>\n");
+    }
     const wide = "a" ++ @as([1000]u8, @splat(' ')) ++ "b";
     try expectHtml("[a b]: /c\n\n[" ++ wide ++ "]", .gfm, .{}, "<p>[" ++ wide ++ "]</p>\n");
     // "Implementations may impose limits on parentheses nesting": cmark's is 32.
@@ -307,11 +322,11 @@ test "definitions" {
 }
 
 fn everything(a: std.mem.Allocator, source: []const u8) !void {
-    check.all(a, source, .gfm, 40) catch |e| return if (e == error.WriteFailed) error.OutOfMemory else e;
+    check.all(a, source, .github, 40) catch |e| return if (e == error.WriteFailed) error.OutOfMemory else e;
 }
 
 test "memory may run out at any time" {
-    const s = "# a\n> - b *c* [d](e) [f]\n> - `g` ~~h~~\n\n[f]: g 'h'\n\n|i|j|\n|-|-|\n|k www.l.m|<b>n@o.p</b>&amp;|\n\n<details>\n<b>q\n";
+    const s = "# a[^s]\n\n[^s]: t\n\n> - b *c* [d](e) [f]\n> - `g` ~~h~~\n\n[f]: g 'h'\n\n|i|j|\n|-|-|\n|k www.l.m|<b>n@o.p</b>&amp;|\n\n<details>\n<b>q\n";
     try testing.checkAllAllocationFailures(gpa, everything, .{s});
 }
 
@@ -322,13 +337,13 @@ test "between pages that may not be touched" {
         for (recorded.cases) |c| {
             const s = try a.dupe(u8, c.source);
             defer a.free(s);
-            for ([_]md.Options{ .gfm, .commonmark }) |o| try check.all(a, s, o, 30);
+            for ([_]md.Options{ .github, .gfm, .commonmark }) |o| try check.all(a, s, o, 30);
             // Cut off at any place.
             var i: usize = 0;
             while (i < s.len) : (i += 7) {
                 const cut = try a.dupe(u8, c.source[0..i]);
                 defer a.free(cut);
-                try check.all(a, cut, .gfm, 50);
+                try check.all(a, cut, .github, 50);
             }
         }
     }

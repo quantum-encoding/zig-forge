@@ -54,7 +54,7 @@ scan ==> if (i == v) return null; ==> {}
 References ==> if (size > r.budget) return null; ==> {}
 References ==> r.budget -= size; ==> {}
 References ==> or label.len > 999 ==> 
-References ==> if (!std.mem.eql(u8, r.labelOf(d), r.scratch.items)) return null; ==> {}
+References ==>  or !std.mem.eql(u8, r.labelOf(items[lo]), r.scratch.items) ==> 
 root ==> if (source.len > @min(options.max_len, Options.longest)) return ==> if (source.len > Options.longest) return
 url ==> 0...' ', 0x7f => continue, ==> 0x7f => continue,
 url ==> std.ascii.toLower(c) ==> c
@@ -97,3 +97,16 @@ text ==> else => !chars.isHidden(d.c), ==> else => true,
 chars ==> value != 0 and value <= 0x10ffff ==> value <= 0x10ffff
 chars ==> const most: usize = if (hex) 6 else 7; ==> const most: usize = 7;
 chars ==> !(value >= 0xd800 and value < 0xe000) ==> true
+inlines ==> !(p.options.footnotes and p.pos + 2 < s.len and s[p.pos + 2] == '^') and try ==> try
+inlines ==> p.delimiters.shrinkRetainingCapacity(b.delimiters); ==> {}
+inlines ==> label.len < 2 or label[0] != '^' ==> label.len < 2
+References ==> if (n.uses == 0) { ==> if (true) {
+References ==> for (r.used.items) |node| r.doc.append(0, node); ==> {}
+References ==> n.uses += 1; ==> n.uses = 1;
+blocks ==> .tag = .footnote, .indent = 4 ==> .tag = .footnote, .indent = 5
+blocks ==> (if (b.options.footnotes) scan.footnote(text) else null) ==> scan.footnote(text)
+scan ==> i == 2 or i > 1001 ==> i > 1001
+scan ==> i == 2 or i > 1001 or ==> i == 2 or
+html ==> parent.tag == .footnote and n.next == Document.none ==> parent.tag == .footnote
+html ==> if (x.uses > 1) try w.print("-{d}", .{x.uses}); ==> {}
+html ==> n.last == Document.none or doc.at(n.last).tag != .paragraph ==> n.last == Document.none

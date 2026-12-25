@@ -119,7 +119,9 @@ fn parse(p: *Inlines, block: Index) !void {
             '<' => try p.angle(),
             '*', '_', '~' => try p.delimiter(c),
             '[' => try p.open(1),
-            '!' => p.pos + 1 < s.len and s[p.pos + 1] == '[' and try p.open(2),
+            '!' => p.pos + 1 < s.len and s[p.pos + 1] == '[' and
+                // Here the '!' is the end of a sentence.
+                !(p.options.footnotes and p.pos + 2 < s.len and s[p.pos + 2] == '^') and try p.open(2),
             ']' => try p.close(),
             else => try p.address(c),
         };
@@ -354,7 +356,7 @@ fn close(p: *Inlines) !bool {
     const active = b.image or p.brackets.items.len >= p.inactive;
     p.inactive = @min(p.inactive, p.brackets.items.len);
     if (!active) return false;
-    const to = try p.inlineTarget() orelse try p.referenceTarget(b) orelse return false;
+    const to = try p.inlineTarget() orelse try p.referenceTarget(b) orelse return p.note(b);
     try p.flush(p.pos);
     p.pos = to.after;
     p.pending = to.after;
@@ -367,6 +369,27 @@ fn close(p: *Inlines) !bool {
     doc.unlink(b.node);
     // A link holds no links.
     if (!b.image) p.inactive = p.brackets.items.len;
+    return true;
+}
+
+/// Makes a reference to a footnote of what is in the brackets, if it is `^` and a label. If
+/// there is no such footnote, all of it is plain text, as on GitHub.
+fn note(p: *Inlines, b: Bracket) !bool {
+    const label = p.s[b.after..p.pos];
+    if (!p.options.footnotes or b.nested or label.len < 2 or label[0] != '^') return false;
+    const n = try p.refs.useNote(label[1..]);
+    try p.flush(p.pos);
+    const doc = p.doc;
+    while (doc.at(b.node).next != none) doc.unlink(doc.at(b.node).next);
+    p.delimiters.shrinkRetainingCapacity(b.delimiters);
+    const node = doc.at(b.node);
+    if (n) |x| {
+        node.tag = .note;
+        node.text = doc.at(x.node).text;
+        node.extra = .{ .note = .{ .number = x.number, .uses = x.uses } };
+    } else node.text = p.spanOf(b.after - 1, p.pos + 1);
+    p.pos += 1;
+    p.pending = p.pos;
     return true;
 }
 

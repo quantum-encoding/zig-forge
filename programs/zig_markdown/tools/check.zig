@@ -21,7 +21,7 @@ pub fn all(gpa: Allocator, source: []const u8, options: md.Options, width: usize
         try md.html.render(&doc, &out.writer, .{ .raw_html = raw });
         try html(gpa, out.written());
         // Each byte can become six, and be part of the few tags that a node has.
-        if (out.written().len > 400 + 100 * source.len + 100_000) return error.Size;
+        if (out.written().len > 400 + 150 * source.len + 100_000) return error.Size;
     }
     for ([_]md.html.RawHtml{ .filter, .keep }) |raw| {
         out.clearRetainingCapacity();
@@ -52,6 +52,11 @@ fn reorders(c: u21) bool {
         0x061c, 0x200e, 0x200f, 0x202a...0x202e, 0x2066...0x2069 => true,
         else => false,
     };
+}
+
+/// Footnotes are the last blocks of the document, and have been referred to.
+fn isPlaced(doc: *const Document, n: Document.Node) bool {
+    return n.parent == 0 and n.extra.note.uses > 0 and (n.next == 0 or doc.nodes.items[n.next].tag == .footnote);
 }
 
 pub fn tree(gpa: Allocator, doc: *const Document, source: []const u8) !void {
@@ -88,7 +93,7 @@ pub fn tree(gpa: Allocator, doc: *const Document, source: []const u8) !void {
             if (n.prev == 0 and p.first != e.node or n.prev != 0 and nodes[n.prev].next != e.node) return error.Tree;
             if (n.next == 0 and p.last != e.node or n.next != 0 and nodes[n.next].prev != e.node) return error.Tree;
             const fits = switch (p.tag) {
-                .document, .quote, .item => n.tag.isBlock() and n.tag != .item and n.tag != .row and n.tag != .cell and n.tag != .document,
+                .document, .quote, .item, .footnote => n.tag.isBlock() and (n.tag != .footnote or isPlaced(doc, n)) and n.tag != .item and n.tag != .row and n.tag != .cell and n.tag != .document,
                 .list => n.tag == .item,
                 .table => n.tag == .row,
                 .row => n.tag == .cell,
@@ -97,7 +102,7 @@ pub fn tree(gpa: Allocator, doc: *const Document, source: []const u8) !void {
             if (!fits) return error.Tree;
             if (n.tag.isBlock()) {
                 if (n.line < p.line or n.end_line < n.line or n.end_line > p.end_line) return error.Tree;
-                if (n.prev != 0 and n.tag != .cell and nodes[n.prev].end_line > n.line) return error.Tree;
+                if (n.prev != 0 and n.tag != .cell and n.tag != .footnote and nodes[n.prev].end_line > n.line) return error.Tree;
             }
         }
         if (n.tag == .list and n.first == 0 or n.tag == .table and n.first == 0) return error.Tree;
@@ -107,8 +112,8 @@ pub fn tree(gpa: Allocator, doc: *const Document, source: []const u8) !void {
 
 const elements =
     " a abbr b blockquote br caption center cite code dd del details dfn div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img input ins kbd li" ++
-    " mark ol p pre q rp rt ruby s samp small span strike strong sub summary sup table tbody td tfoot th thead tr tt u ul var wbr ";
-const attributes = " align alt checked class colspan disabled height href open rowspan src start title type width ";
+    " mark ol p pre q rp rt ruby s samp section small span strike strong sub summary sup table tbody td tfoot th thead tr tt u ul var wbr ";
+const attributes = " align alt aria-label checked class colspan data-footnote-backref-idx disabled height href id open rowspan src start title type width ";
 
 fn listed(list: []const u8, name: []const u8) bool {
     var it = std.mem.tokenizeScalar(u8, list, ' ');
@@ -149,14 +154,19 @@ pub fn html(gpa: Allocator, s: []const u8) !void {
         while (i + 1 < s.len and s[i] == ' ' and s[i + 1] != '/') {
             i += 1;
             const a = i;
-            while (i < s.len and std.ascii.isAlphabetic(s[i])) i += 1;
+            while (i < s.len and (std.ascii.isAlphabetic(s[i]) or s[i] == '-')) i += 1;
             const attribute = s[a..i];
+            // Of footnotes. They have no value.
+            if (listed(" data-footnotes data-footnote-ref data-footnote-backref ", attribute)) continue;
             if (!listed(attributes, attribute) or !std.mem.startsWith(u8, s[i..], "=\"")) return error.Html;
             i += 2;
             const end = std.mem.indexOfScalarPos(u8, s, i, '"') orelse return error.Html;
             const value = s[i..end];
             i = end + 1;
             if (std.mem.indexOfAny(u8, value, "<>") != null) return error.Html;
+            // Nothing in a document can choose these freely.
+            if (std.mem.eql(u8, attribute, "id") and !std.mem.startsWith(u8, value, "fn-") and !std.mem.startsWith(u8, value, "fnref-")) return error.Html;
+            if (std.mem.eql(u8, attribute, "class") and !std.mem.startsWith(u8, value, "language-") and !listed(" footnotes footnote-ref footnote-backref ", value)) return error.Html;
             if (std.mem.eql(u8, attribute, "href") or std.mem.eql(u8, attribute, "src")) {
                 for (value) |c| if (c <= ' ' or c >= 0x7f) return error.Html;
                 const to = value[0 .. std.mem.indexOfAny(u8, value, "/?#") orelse value.len];

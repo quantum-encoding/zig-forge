@@ -18,7 +18,7 @@ const Blocks = @This();
 const Frame = struct {
     node: Index,
     tag: Document.Tag,
-    /// Of an item: columns that a line has to be indented by to belong to it.
+    /// Of an item or footnote: columns that a line has to be indented by to belong to it.
     indent: u32 = 0,
     /// Of a list: the bullet, or what follows the number.
     marker: u8 = 0,
@@ -171,7 +171,7 @@ fn readLine(b: *Blocks) !void {
                 b.takeQuote();
                 quotes += 1;
             },
-            .item => if (b.indent() >= f.indent) {
+            .item, .footnote => if (b.indent() >= f.indent) {
                 b.takeColumns(f.indent);
             } else if (b.blank()) {
                 b.takeSpace();
@@ -266,6 +266,17 @@ fn openBlocks(b: *Blocks, matched_at_first: usize) !void {
             '#' => {
                 if (!try b.heading(text, matched)) break;
                 return;
+            },
+            '[' => {
+                const label = (if (b.options.footnotes) scan.footnote(text) else null) orelse break;
+                try b.closeTo(matched);
+                const start = b.doc.content.items.len;
+                try b.append(text[label.start..label.end]);
+                const node = try b.addBlock(.{ .tag = .footnote, .text = b.spanFrom(start) });
+                try b.refs.defineNote(node);
+                try b.frames.append(b.doc.gpa, .{ .node = node, .tag = .footnote, .indent = 4, .last_line = b.number });
+                b.takeText(label.after);
+                b.takeSpace();
             },
             '`', '~' => {
                 var n: usize = 0;

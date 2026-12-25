@@ -23,6 +23,7 @@ const pieces = [_][]const u8{
     "\u{4e2d}",        "\u{301}",           "\u{1f600}",                       "\u{feff}",              "\u{2028}",                     "\u{9b}",         "\x1b[31m",       "\x00",       "\xff",    "\xe2\x80",
     "](javascript:a)", "](java\nscript:a)", "<a href=\"javascript&colon;a\">", "<img src=x onerror=a>", "<a href='&#106;avascript:a'>", "<td colspan=2>", "<details open>", "</details>", "<style>", "<table>",
     "</p>",            "</li>",             "</a>",                            "<svg>",                 "<a title=\"'>\">",             "\x07",           "\x7f",
+    "[^a]", "[^a]: ", "[^b]", "\n[^b]:\n    ", "[^", "![^A]",
 };
 
 const Limited = struct {
@@ -97,7 +98,11 @@ pub fn main(init: std.process.Init) !u8 {
         const a = limited.allocator();
         const source = try a.dupe(u8, s.items);
         current = s.items;
-        const options: md.Options = if (random.uintLessThan(u8, 4) == 0) .commonmark else .gfm;
+        const options: md.Options = switch (random.uintLessThan(u8, 6)) {
+            0 => .commonmark,
+            1 => .gfm,
+            else => .github,
+        };
         const width = random.intRangeAtMost(usize, 10, 100);
         check.all(a, source, options, width) catch |e| {
             // Without what is not needed to fail in the same way.

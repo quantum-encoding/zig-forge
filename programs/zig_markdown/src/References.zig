@@ -16,7 +16,19 @@ pub const Definition = struct {
     title: Span,
 };
 
+pub const Note = struct {
+    label_start: usize,
+    label_len: usize,
+    node: Document.Index,
+    /// 0 until something refers to it.
+    number: u32 = 0,
+    uses: u32 = 0,
+};
+
 doc: *Document,
+notes: std.ArrayList(Note) = .empty,
+/// The footnotes that are referred to, in the order of the first references.
+used: std.ArrayList(Document.Index) = .empty,
 list: std.ArrayList(Definition) = .empty,
 labels: std.ArrayList(u8) = .empty,
 scratch: std.ArrayList(u8) = .empty,
@@ -26,6 +38,8 @@ budget: usize,
 
 pub fn deinit(r: *References) void {
     r.list.deinit(r.doc.gpa);
+    r.notes.deinit(r.doc.gpa);
+    r.used.deinit(r.doc.gpa);
     r.labels.deinit(r.doc.gpa);
     r.scratch.deinit(r.doc.gpa);
 }
@@ -68,32 +82,68 @@ pub fn define(r: *References, text: []const u8, d: scan.Definition) !void {
     });
 }
 
-fn labelOf(r: *const References, d: Definition) []const u8 {
+pub fn defineNote(r: *References, node: Document.Index) !void {
+    const start = r.labels.items.len;
+    try normalize(r.doc.gpa, &r.labels, r.doc.slice(r.doc.at(node).text));
+    try r.notes.append(r.doc.gpa, .{ .label_start = start, .label_len = r.labels.items.len - start, .node = node });
+}
+
+fn labelOf(r: *const References, d: anytype) []const u8 {
     return r.labels.items[d.label_start..][0..d.label_len];
 }
 
-fn lessThan(r: *const References, a: Definition, b: Definition) bool {
-    return std.mem.lessThan(u8, r.labelOf(a), r.labelOf(b));
+fn Order(T: type) type {
+    return struct {
+        fn lessThan(r: *const References, a: T, b: T) bool {
+            return std.mem.lessThan(u8, r.labelOf(a), r.labelOf(b));
+        }
+    };
 }
 
 /// To be called once, before `find`. Of definitions of one label the first one stays first.
 pub fn sort(r: *References) void {
-    std.sort.block(Definition, r.list.items, @as(*const References, r), lessThan);
+    std.sort.block(Definition, r.list.items, @as(*const References, r), Order(Definition).lessThan);
+    std.sort.block(Note, r.notes.items, @as(*const References, r), Order(Note).lessThan);
 }
 
-pub fn find(r: *References, label: []const u8) !?Definition {
-    if (r.list.items.len == 0 or label.len > 999) return null;
+/// The first of the `items` with the label.
+fn search(r: *References, T: type, items: []T, label: []const u8) !?*T {
+    if (items.len == 0 or label.len > 999) return null;
     r.scratch.clearRetainingCapacity();
     try normalize(r.doc.gpa, &r.scratch, label);
     var lo: usize = 0;
-    var hi = r.list.items.len;
+    var hi = items.len;
     while (lo < hi) {
         const mid = lo + (hi - lo) / 2;
-        if (std.mem.lessThan(u8, r.labelOf(r.list.items[mid]), r.scratch.items)) lo = mid + 1 else hi = mid;
+        if (std.mem.lessThan(u8, r.labelOf(items[mid]), r.scratch.items)) lo = mid + 1 else hi = mid;
     }
-    if (lo == r.list.items.len) return null;
-    const d = r.list.items[lo];
-    if (!std.mem.eql(u8, r.labelOf(d), r.scratch.items)) return null;
+    if (lo == items.len or !std.mem.eql(u8, r.labelOf(items[lo]), r.scratch.items)) return null;
+    return &items[lo];
+}
+
+/// Counts a reference to the footnote with this label, if there is one.
+pub fn useNote(r: *References, label: []const u8) !?Note {
+    const n = try r.search(Note, r.notes.items, label) orelse return null;
+    if (n.uses == 0) {
+        try r.used.append(r.doc.gpa, n.node);
+        n.number = @intCast(r.used.items.len);
+    }
+    n.uses += 1;
+    return n.*;
+}
+
+/// Takes the footnotes from where they were written, and puts those that something refers to
+/// at the end of the document.
+pub fn placeNotes(r: *References) void {
+    for (r.notes.items) |n| {
+        r.doc.unlink(n.node);
+        r.doc.at(n.node).extra = .{ .note = .{ .number = n.number, .uses = n.uses } };
+    }
+    for (r.used.items) |node| r.doc.append(0, node);
+}
+
+pub fn find(r: *References, label: []const u8) !?Definition {
+    const d = (try r.search(Definition, r.list.items, label) orelse return null).*;
     const size = d.destination.len + @as(usize, d.title.len);
     if (size > r.budget) return null;
     r.budget -= size;

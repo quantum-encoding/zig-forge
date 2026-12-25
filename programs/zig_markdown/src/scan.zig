@@ -36,6 +36,15 @@ pub fn label(s: []const u8, from: usize) ?Piece {
     return null;
 }
 
+/// The start of a footnote, `[^label]:`.
+pub fn footnote(s: []const u8) ?Piece {
+    if (!std.mem.startsWith(u8, s, "[^")) return null;
+    var i: usize = 2;
+    while (i < s.len and s[i] != ']' and !chars.isBlank(s[i])) i += 1;
+    if (i == 2 or i > 1001 or !std.mem.startsWith(u8, s[i..], "]:")) return null;
+    return .{ .start = 2, .end = i, .after = i + 2 };
+}
+
 /// The most parentheses inside each other in a destination without `<>`, as in cmark. It
 /// also bounds how often a text full of unfinished links is read.
 const parens_max = 32;

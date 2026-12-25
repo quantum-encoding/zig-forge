@@ -18,7 +18,7 @@ done <<END
 commonmark commonmark-0.31.2.txt https://spec.commonmark.org/0.31.2/spec.txt bfef4ddc97276b6ab6c2a28ace48478e35b1c50e60cde9f517ab8ab030aa3b82 652 of 652
 gfm gfm-0.29.txt $gh/spec.txt 7d8e5814befec287ac116786d81ff14e0adc9b13295b4494649e995408fd871c 672 of 672
 commonmark cmark-regression.txt $cm/regression.txt aaa16d0e50464dfd03628acb4eaa4db462efb3ae523d7419ba15787add74d3ed 23 of 23
-gfm gfm-extensions.txt $gh/extensions.txt a2a45e98be9fca95f564f927265a0f63beea6cae5369d1cf4bde44caa51b2a3a 27 of 30
-gfm gfm-regression.txt $gh/regression.txt 0920d7e8134d5e4ec3693f3f52d904b42de45e23a66c29f54fe714dc54213fd9 20 of 26
+gfm gfm-extensions.txt $gh/extensions.txt a2a45e98be9fca95f564f927265a0f63beea6cae5369d1cf4bde44caa51b2a3a 30 of 30
+gfm gfm-regression.txt $gh/regression.txt 0920d7e8134d5e4ec3693f3f52d904b42de45e23a66c29f54fe714dc54213fd9 26 of 26
 END
 exit $status

@@ -39,6 +39,7 @@ pub fn main(init: std.process.Init) !u8 {
             .tables = all or std.mem.indexOf(u8, names, "table") != null,
             .strikethrough = all or std.mem.indexOf(u8, names, "strikethrough") != null,
             .autolinks = all or std.mem.indexOf(u8, names, "autolink") != null,
+            .footnotes = all or std.mem.indexOf(u8, names, "footnotes") != null,
             .task_lists = all or std.mem.indexOf(u8, names, "disabled") != null,
         };
         const filter = all or std.mem.indexOf(u8, names, "tagfilter") != null;

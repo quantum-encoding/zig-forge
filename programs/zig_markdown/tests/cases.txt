@@ -322,3 +322,72 @@ commonmark
 [a]: <b>"t"
 
 [a]
+%%
+github
+Some text![^1]. Other text[^Other]. And[^nope].
+
+[^1]: A *note*
+
+    with more
+
+        code
+
+not in it
+
+[^other]: > a quote
+[^other]: twice
+[^unused]: never[^1]
+%%
+a[^x] b[^x] [c[^x]](/d) *e*[^x]*h* ![f[^x]](g)
+
+[^x]:
+    - g
+    - h
+%%
+- a[^1]
+
+  [^1]: in an item
+- b
+
+> [^2]: in a quote
+lazy
+> [^3]:
+%%
+[^a]: b[^b]
+[^b]: c[^a]
+%%
+[^a][b] [^a](/c) [^a][] [^a] [^A] [^ a] [^] [^a b]
+
+[b]: /d
+[^a]: `e`
+[^a b]: /f
+[^c]:no space
+%%
+text
+[^a]: ends the paragraph
+
+|[^a]|
+|-|
+|[^a]|
+%%
+[^"><i>]
+
+[^"><i>]: x
+%%
+[^a]
+
+[^a]:
+%%
+[^a]: b
+  c
+   # d
+
+[^a]
+%%
+[^*a*] *b[^c*] [^`d`\*] [^www.e.f] ![^g] [[^h]](/i) ![a[^`]
+%%
+[^]: x
+
+[^] [xa] [*a*]
+
+[^a]: b

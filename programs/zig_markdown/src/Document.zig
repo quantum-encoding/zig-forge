@@ -27,6 +27,10 @@ pub const Tag = enum(u8) {
     row,
     /// `level` is an `Alignment`.
     cell,
+    /// The text of a note. Those that are referred to are the last blocks of the document, in
+    /// the order of their numbers. `text` is the label; `extra.note` has the number, and how
+    /// many references there are.
+    footnote,
 
     text,
     soft_break,
@@ -39,6 +43,9 @@ pub const Tag = enum(u8) {
     /// The destination is `text` with `prefix()` before it; the title is `extra.span`.
     link,
     image,
+    /// A reference to a footnote. `text` is the footnote's label; `extra.note` has its number,
+    /// and which of the references to it this is.
+    note,
 
     pub fn isBlock(t: Tag) bool {
         return @intFromEnum(t) < @intFromEnum(Tag.text);
@@ -46,7 +53,7 @@ pub const Tag = enum(u8) {
 
     pub fn isLeaf(t: Tag) bool {
         return switch (t) {
-            .code_block, .html_block, .thematic_break, .text, .soft_break, .hard_break, .code, .html => true,
+            .code_block, .html_block, .thematic_break, .text, .soft_break, .hard_break, .code, .html, .note => true,
             else => false,
         };
     }
@@ -81,7 +88,7 @@ pub const Node = struct {
     first: Index = none,
     last: Index = none,
     text: Span = .{},
-    extra: union { span: Span, number: u32 } = .{ .span = .{} },
+    extra: union { span: Span, number: u32, note: struct { number: u32, uses: u32 } } = .{ .span = .{} },
     /// First and last line in the source, from 1. Only of blocks.
     line: u32 = 0,
     end_line: u32 = 0,

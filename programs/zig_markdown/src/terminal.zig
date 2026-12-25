@@ -286,7 +286,7 @@ pub fn render(doc: *const Document, gpa: Allocator, w: *Writer, options: Options
         switch (n.tag) {
             .document, .list => {},
             .quote => if (e.enter) try p.enter(.{ .marker = null, .width = 2 }) else try p.leave(),
-            .item => if (e.enter) try p.enter(try itemMargin(doc, e.node)) else try p.leave(),
+            .item, .footnote => if (e.enter) try p.enter(try itemMargin(doc, e.node)) else try p.leave(),
             .paragraph, .heading => {
                 walk.skip(e.node);
                 var f = p.flow();
@@ -331,7 +331,9 @@ fn itemMargin(doc: *const Document, item: Index) !Margin {
     const list = doc.at(n.parent);
     var m: Margin = .{ .marker = .{ .bytes = undefined, .len = 0 }, .width = 0 };
     const k = &m.marker.?;
-    const s = switch (@as(Document.Task, @enumFromInt(n.level))) {
+    const s = if (n.tag == .footnote)
+        std.fmt.bufPrint(&k.bytes, "[{d}] ", .{n.extra.note.number}) catch return error.WriteFailed
+    else switch (@as(Document.Task, @enumFromInt(n.level))) {
         .open => "[ ] ",
         .done => "[x] ",
         .none => if (list.flags.ordered)
@@ -399,6 +401,10 @@ fn inlines(f: *Flow, doc: *const Document, block: Index, base: Style) !void {
                 try f.text(doc.slice(n.text));
                 if (!f.styles) try f.char('`');
                 f.set(style);
+            },
+            .note => {
+                var b: [16]u8 = undefined;
+                try f.ascii(std.fmt.bufPrint(&b, "[{d}]", .{n.extra.note.number}) catch return error.WriteFailed);
             },
             .strikethrough => if (!f.styles) try f.char('~'),
             .link, .image => if (e.enter) {
