@@ -49,6 +49,10 @@ whenever it is more than 128 ms wrong.
   exporter inputs, retry intervals; packets with unique identifier, cookies (never sent twice),
   placeholders and AEAD_AES_SIV_CMAC_256 from `std.crypto`. Cookies are not kept on disk.
 
+- **NTS** (`nts.zig`): a library only, see below. Key establishment request and response,
+  exporter inputs, retry intervals; packets with unique identifier, cookies (never sent twice),
+  placeholders and AEAD_AES_SIV_CMAC_256 from `std.crypto`. Cookies are not kept on disk.
+
 ## Not supported
 
 - Server, symmetric, broadcast and manycast modes; NTPv3 and older; interleaved mode (RFC 9769).
