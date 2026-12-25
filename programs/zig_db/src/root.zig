@@ -42,6 +42,7 @@ test {
     _ = @import("toy.zig");
     _ = @import("db.zig");
     _ = @import("db_test.zig");
+    _ = @import("creation_test.zig");
     _ = @import("fuzz_db.zig");
     _ = @import("fuzz_multi.zig");
     _ = @import("vector.zig");

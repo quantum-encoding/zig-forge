@@ -20,7 +20,8 @@ const Share = share_mod.Share;
 pub const Error = error{
     /// A page failed its checksum or identity check, or the structure is inconsistent.
     Corrupt,
-    /// Neither metapage carries the zig_db magic and the file is not empty.
+    /// Neither metapage carries the zig_db magic, or the file is at most two pages long and
+    /// neither a database nor a creation cut short. It was not changed.
     NotADatabase,
     Io,
     NoSpace,
@@ -621,7 +622,9 @@ pub const Db = struct {
         const metas: [2]?Meta = .{ page.readMeta(&bufs[0], 0), page.readMeta(&bufs[1], 1) };
         const checks = [2]page.MetaCheck{ page.metaCheck(&bufs[0], 0), page.metaCheck(&bufs[1], 1) };
         if (metas[0] == null and metas[1] == null) {
-            if (try db.storage.size() <= 2 * page.size) return db.initFresh();
+            const len = try db.storage.size();
+            if (unfinishedCreation(&bufs[0], len)) return db.initFresh();
+            if (len <= 2 * page.size) return error.NotADatabase;
             if (checks[0] == .no_magic and checks[1] == .no_magic) return error.NotADatabase;
             return error.Corrupt;
         }
@@ -649,9 +652,28 @@ pub const Db = struct {
         return error.Corrupt;
     }
 
+    /// The commit every database starts with. Its metapage has been the same 4096 bytes in
+    /// every version, which is what lets a creation cut short be told from a foreign file.
+    const first_meta: Meta = .{ .txn = 1 };
+
+    /// Whether a file without a valid metapage, `len` bytes long and beginning with `first`
+    /// (zeros past its end), is what a power cut or a kill inside `initFresh` leaves: nothing,
+    /// or the start of the first metapage and then zeros. Page 1 is written only once page 0
+    /// is durable, so such a file never reaches into it (SPEC §5).
+    fn unfinishedCreation(first: *const Page, len: u64) bool {
+        if (mutation.is(.create_over_any_small)) return len <= 2 * page.size;
+        if (mutation.is(.create_over_empty_only)) return len == 0;
+        if (len > page.size and !mutation.is(.create_over_long)) return false;
+        var whole: Page = undefined;
+        page.writeMeta(&whole, 0, first_meta);
+        const same = std.mem.findDiff(u8, first, &whole) orelse page.size;
+        if (mutation.is(.create_over_torn_garbage)) return len == 0 or same > 0;
+        return std.mem.allEqual(u8, first[same..], 0);
+    }
+
     fn initFresh(db: *Db) Error!void {
         if (db.opts.read_only) return error.ReadOnly;
-        const m: Meta = .{ .txn = 1 };
+        const m = first_meta;
         var buf: Page = undefined;
         page.writeMeta(&buf, 0, m);
         try db.storage.write(&buf, 0);

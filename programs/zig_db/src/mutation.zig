@@ -52,6 +52,14 @@ pub const Mutation = enum {
     truncate_short,
     /// Recovery overwrites the older metapage before the commit it adopted is durable.
     burn_before_sync,
+    /// Any file of up to two pages without a valid metapage is made a new database.
+    create_over_any_small,
+    /// Only an empty file is: a creation cut short stays unusable.
+    create_over_empty_only,
+    /// A file that starts like the first metapage is, whatever follows.
+    create_over_torn_garbage,
+    /// So is one that reaches into the second page.
+    create_over_long,
     /// A new vector links to its neighbours, but they do not link back.
     ann_no_backlinks,
     /// Removing a vector leaves the links to it in its neighbours.

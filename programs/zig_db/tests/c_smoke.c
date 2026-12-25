@@ -22,6 +22,19 @@ int main(void) {
     snprintf(path, sizeof path, "%s/zig-db-c-smoke-%d.db", tmp ? tmp : "/tmp", (int)getpid());
 
     zdb_db *db;
+    /* A small file that is not ours is refused and keeps its bytes. */
+    static const char note[] = "call the bank\n";
+    char back[64];
+    FILE *f = fopen(path, "wb");
+    if (!f || fwrite(note, 1, sizeof note, f) != sizeof note || fclose(f) != 0) return 30;
+    const int modes[] = {ZDB_SYNC_FSYNC, ZDB_READ_ONLY, ZDB_EXCLUSIVE, ZDB_UNLOCKED};
+    for (size_t i = 0; i < sizeof modes / sizeof *modes; i++)
+        if (zdb_open(path, modes[i], &db) != ZDB_ENOTDB || db != NULL) return 31;
+    f = fopen(path, "rb");
+    if (!f || fread(back, 1, sizeof back, f) != sizeof note || memcmp(back, note, sizeof note) != 0) return 32;
+    fclose(f);
+    unlink(path);
+
     if (zdb_open(path, ZDB_READ_ONLY, &db) != ZDB_EACCESS || db != NULL) return 20;
     CHECK(zdb_open(path, ZDB_SYNC_FSYNC, &db));
     zdb_txn *w;

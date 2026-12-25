@@ -48,7 +48,7 @@ enum {
     ZDB_NOTFOUND = 1,
     ZDB_EINVAL = -1,     /* bad argument (null pointer, unknown op or kind) */
     ZDB_ECORRUPT = -2,   /* a page failed its checksum or structure check */
-    ZDB_ENOTDB = -3,     /* the file is not a zig_db database */
+    ZDB_ENOTDB = -3,     /* the file is not a zig_db database; it was not changed */
     ZDB_EIO = -4,
     ZDB_ENOSPACE = -5,
     ZDB_ENOMEM = -6,

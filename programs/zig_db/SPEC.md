@@ -120,9 +120,22 @@ that was killed (with the power still on) before its `sync` returned leaves a co
 back whole from the operating system's cache; the id-burning commit overwrites the metapage of the
 one before it, the last one the medium certainly has.
 
-If no slot is a valid candidate and the file is at most 2 pages long, no commit ever completed: the
-file is initialised as an empty database. If no slot is valid and the file is longer,
-`error.Corrupt`.
+**No valid candidate.** Creating a database writes metapage 0 with `txn` 1, syncs, and only then
+writes page 1 (the id-burning commit above). Metapage 0 of `txn` 1 is the same 4096 bytes in every
+version, all zero past its fields (the last byte that is not is at 88). So a creation cut short by a power loss or a kill
+leaves one of these, and nothing else:
+
+| the file | how it opens |
+|---|---|
+| is empty, or at most one page long: the first *k* bytes of that metapage (*k* may be 0), then only zeros | an unfinished creation: initialised as an empty database (`error.ReadOnly` when opened read-only) |
+| has all bytes of that metapage that are not zero, even if it ends right after them | metapage 0 is valid |
+| has metapage 0 whole, and page 1 absent, torn or whole | metapage 0 or 1 is valid |
+
+Any other file of at most two pages is `error.NotADatabase`, and a longer one is
+`error.NotADatabase` without the magic in either slot and `error.Corrupt` with it. A refused file is
+not changed. (A file of 1 to 4096 zero bytes cannot be told from a creation cut short. With
+`.sync = .fsync` on Darwin, a power loss may also reorder the two writes; if that tears both pages,
+the file is refused. §6 promises nothing for that case.)
 
 `Db.recovery` reports what open saw: whether the newest-looking slot was rejected and why.
 

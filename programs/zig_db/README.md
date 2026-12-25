@@ -17,6 +17,8 @@ choices behind them in [DECISIONS.md](DECISIONS.md); the fault-injection evidenc
   transaction or exactly the one before it.
 - **Corruption is detected.** Every page carries a CRC32C and the (page number, transaction
   id) its parent expects; a bad page is `error.Corrupt`, never data.
+- **Other files are left alone.** Opening a file that is neither a database nor a creation cut
+  short fails with `error.NotADatabase` and does not change it.
 - **Snapshots.** A read transaction sees one commit for its whole life, on any thread, while
   the writer keeps committing. Pages it can still see are not reused until it ends.
 - **One writer at a time.** A second `beginWrite`, on the same `Db` or in another process,

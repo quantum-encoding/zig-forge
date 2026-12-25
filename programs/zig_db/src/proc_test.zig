@@ -410,6 +410,119 @@ fn expectError(want: anyerror, path: []const u8, o: zdb.Options) !void {
     }
 }
 
+/// Wait at the gate, then open and commit one key of our own.
+fn createAndPut(path: []const u8, who: u64) !void {
+    _ = board.commits.fetchAdd(1, .seq_cst);
+    while (board.flag.load(.seq_cst) == 0) {}
+    const db = try Db.openPath(alloc, path, opts);
+    defer db.close();
+    var t = try db.beginWriteWait(20_000);
+    var kb: [8]u8 = undefined;
+    try t.put(try std.fmt.bufPrint(&kb, "k{d}", .{who}), "here");
+    try t.commit();
+    _ = board.acked.fetchOr(@as(u64, 1) << @intCast(who), .seq_cst);
+}
+
+fn openForeign(path: []const u8, read_only: bool) !void {
+    _ = board.commits.fetchAdd(1, .seq_cst);
+    while (board.flag.load(.seq_cst) == 0) {}
+    try expectError(error.NotADatabase, path, .{ .sync = .fsync, .cache_pages = 0, .read_only = read_only });
+}
+
+fn openGate(kids: usize) !void {
+    const t0 = clock.nowNs();
+    while (board.commits.load(.seq_cst) < kids) {
+        if (clock.nowNs() - t0 > 20 * std.time.ns_per_s) return error.ChildNeverReady;
+        clock.sleepNs(50_000);
+    }
+    board.flag.store(1, .seq_cst);
+}
+
+/// Processes that create one database at the same moment share it, whatever a creation cut
+/// short had left there and whoever is killed on the way.
+fn createTogether(seed: u64) !void {
+    const page = @import("page.zig");
+    var first: page.Page = undefined;
+    page.writeMeta(&first, 0, .{ .txn = 1 });
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    var killed: u32 = 0;
+    var round: usize = 0;
+    // However fast the storage is, go on until some kills have landed inside an open.
+    while (round < 24 or (killed < 4 and round < 2000)) : (round += 1) {
+        board.* = .{};
+        const p = try Path.make("create");
+        defer p.remove();
+        if (round % 3 != 0) {
+            // Left by a creation cut short: an empty file, or a first page torn somewhere.
+            var fs = try file.FileStorage.open(p.get(), .fsync);
+            defer fs.close();
+            var torn: page.Page = @splat(0);
+            const cut = r.uintLessThan(usize, 104);
+            @memcpy(torn[0..cut], first[0..cut]);
+            if (round % 3 == 1) try fs.storage().write(torn[0 .. cut + r.uintLessThan(usize, page.size - cut)], 0);
+        }
+        var kids: [3]Pid = undefined;
+        for (&kids, 0..) |*k, i| k.* = try spawn(createAndPut, .{ p.get(), i });
+        try openGate(kids.len);
+        const victim: ?usize = if (round % 2 == 0) null else r.uintLessThan(usize, kids.len);
+        if (victim) |v| {
+            // From a microsecond to 4 ms, each scale as likely.
+            clock.sleepNs(r.uintLessThan(u64, @as(u64, 1) << r.intRangeAtMost(u6, 10, 22)));
+            send(kids[v], .KILL);
+        }
+        var failed = false;
+        for (kids, 0..) |k, i| {
+            const code = wait(k) orelse {
+                killed += 1;
+                if (victim != i) failed = true;
+                continue;
+            };
+            if (code != 0) failed = true;
+        }
+        if (failed) return error.WorkerFailed;
+        const db = try Db.openPath(alloc, p.get(), opts);
+        defer db.close();
+        var t = try db.beginRead();
+        defer t.end();
+        const acked = board.acked.load(.seq_cst);
+        for (0..kids.len) |i| {
+            var kb: [8]u8 = undefined;
+            const there = try t.get(try std.fmt.bufPrint(&kb, "k{d}", .{i})) != null;
+            if (acked >> @intCast(i) & 1 == 1 and !there) return error.LostCommit;
+        }
+    }
+    if (killed < 4) return error.NothingHappened;
+}
+
+/// Processes that open a foreign file at the same moment all refuse it and change nothing.
+fn foreignTogether(seed: u64) !void {
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    var text: [8192]u8 = undefined;
+    for (&text, 0..) |*c, i| c.* = "notes, not a database\n"[i % 22];
+    for (0..40) |_| {
+        board.* = .{};
+        const p = try Path.make("foreign");
+        defer p.remove();
+        const n = 1 + r.uintLessThan(usize, text.len);
+        var fs = try file.FileStorage.open(p.get(), .fsync);
+        defer fs.close();
+        try fs.storage().write(text[0..n], 0);
+        var kids: [3]Pid = undefined;
+        for (&kids, 0..) |*k, i| k.* = try spawn(openForeign, .{ p.get(), i == 2 });
+        try openGate(kids.len);
+        var failed = false;
+        for (kids) |k| if (wait(k) != 0) {
+            failed = true;
+        };
+        if (failed) return error.WorkerFailed;
+        var back: [8192]u8 = undefined;
+        try fs.storage().read(back[0..n], 0);
+        if (try fs.storage().size() != n or !std.mem.eql(u8, text[0..n], back[0..n])) return error.ForeignFileChanged;
+    }
+}
+
 const exclusive: zdb.Options = .{ .sync = .fsync, .access = .exclusive };
 
 fn accessModes() !void {
@@ -662,6 +775,8 @@ pub fn main(init: std.process.Init) !u8 {
     var failed: u32 = 0;
     inline for (.{
         .{ "access modes", accessModes, .{} },
+        .{ "creating one database together", createTogether, .{seed} },
+        .{ "foreign file opened together", foreignTogether, .{seed} },
         .{ "writer lock and its death", writerLock, .{} },
         .{ "reader pins, stopped and killed", readerPins, .{} },
         .{ "links to one file", aliases, .{} },

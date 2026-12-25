@@ -80,39 +80,12 @@ pub const Connection = struct {
 
     /// Open or create the database file at `path`.
     pub fn openPath(a: Allocator, path: []const u8, db_opts: zdb.Options, opts: Options) Error!*Connection {
-        try refuseForeign(path);
         const db = zdb.Db.openPath(a, path, db_opts) catch |e| return store.mapError(e);
         errdefer db.close();
         const c = try init(a, db, opts);
         c.owns_db = true;
         return c;
     }
-
-    /// zig_db takes a file of up to two pages without a valid metapage for a creation cut
-    /// short and starts it afresh. That must not happen to somebody's small text file: let
-    /// through only what such a creation can leave behind.
-    fn refuseForeign(path: []const u8) Error!void {
-        var fs = zdb.FileStorage.openExisting(path, .fsync) catch |e| return switch (e) {
-            error.FileNotFound => {},
-            else => store.mapError(e),
-        };
-        defer fs.close();
-        var buf: [2 * page_size]u8 = undefined;
-        const size = fs.storage().size() catch |e| return store.mapError(e);
-        if (size == 0 or size > buf.len) return;
-        const head = buf[0..@intCast(size)];
-        fs.storage().read(head, 0) catch |e| return store.mapError(e);
-        for ([_]usize{ 0, page_size }) |at| if (head.len >= at + magic_at + magic.len and
-            std.mem.eql(u8, head[at + magic_at ..][0..magic.len], magic)) return;
-        // The first page torn before its magic was whole: nothing but zeros from there on.
-        const torn = head.len > magic_at and std.mem.allEqual(u8, std.mem.trimStart(u8, head[magic_at..], magic[0..7]), 0);
-        if (!torn) return error.NotADatabase;
-    }
-
-    const page_size = 4096;
-    /// ../zig_db/SPEC.md, the metapage.
-    const magic_at = 32;
-    const magic = "ZIGDBv1\x00";
 
     /// Every statement must be deinitialised first. An open transaction is rolled back.
     pub fn close(c: *Connection) void {

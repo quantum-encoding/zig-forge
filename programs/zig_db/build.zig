@@ -148,8 +148,17 @@ pub fn build(b: *std.Build) void {
         mutants_step.dependOn(&run.step);
     }
 
-    // Faults in the approximate index, against its unit tests.
-    for ([_][]const u8{ "ann_no_backlinks", "ann_keep_links" }) |m| {
+    // Faults in the approximate index and in telling a creation cut short from a foreign
+    // file, against their unit tests.
+    for ([_][2][]const u8{
+        .{ "ann_no_backlinks", "ann: re" },
+        .{ "ann_keep_links", "ann: re" },
+        .{ "create_over_any_small", "creation:" },
+        .{ "create_over_empty_only", "creation:" },
+        .{ "create_over_torn_garbage", "creation:" },
+        .{ "create_over_long", "creation:" },
+    }) |pair| {
+        const m = pair[0];
         const fo = b.addOptions();
         fo.addOption([]const u8, "mutation", m);
         const fm = b.createModule(.{
@@ -159,7 +168,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = if (is_linux) false else null,
         });
         fm.addImport("zig_db_options", fo.createModule());
-        const exe = b.addTest(.{ .name = b.fmt("zig-db-{s}", .{m}), .root_module = fm, .use_llvm = true, .filters = &.{"ann: re"} });
+        const exe = b.addTest(.{ .name = b.fmt("zig-db-{s}", .{m}), .root_module = fm, .use_llvm = true, .filters = b.dupeStrings(&.{pair[1]}) });
         // Run as a plain program: a failing test is then an exit code.
         const run = std.Build.Step.Run.create(b, b.fmt("run {s}", .{m}));
         run.addArtifactArg(exe);

@@ -115,3 +115,15 @@ target has SSE4.2 (`-mcpu=x86_64_v2`) and when CPUID selects it at run time (bas
   `BM25Similarity.idf`, not by an external golden.
 - Vector scores are checked against a scalar f64 recomputation written here (a drift
   lock, not an external anchor).
+
+## Creation cut short, or a foreign file (SPEC §5)
+
+`zig build mutants` runs the unit tests named "creation: ..." with each fault. Recorded 2026-12-25 on
+x86_64 Linux; without a fault all of them pass.
+
+| Mutation | What it breaks | Tests red |
+|---|---|---|
+| `create_over_any_small` | any file of up to two pages without a valid metapage is made a new database (the behaviour before this check) | foreign files of 1 to 8192 bytes; one wrong byte; small damaged databases; `openPath` in every mode |
+| `create_over_empty_only` | only an empty file counts as an unfinished creation | every torn or short first page; power lost at every write and sync |
+| `create_over_torn_garbage` | a file that begins like the first metapage counts, whatever follows | 4: torn pages of zeros no longer recover, and foreign files are taken |
+| `create_over_long` | so does one that reaches into the second page | foreign files of 1 to 8192 bytes |

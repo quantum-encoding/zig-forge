@@ -17,6 +17,9 @@ One line each: the question, the choice, why.
   freeing needs only the pointer and length, reading is one run of pages.
 - **Freelist representation?** A page chain rewritten whole at each commit. Cost is
   O(free pages) per commit; fine while the free set stays small, which reuse keeps it.
+- **A small file without a valid metapage: new, or somebody else's?** New only if its bytes are what
+  a creation cut short leaves: the first metapage is the same in every version, so this can be
+  compared exactly. Taking any file of up to two pages for new, as before, overwrote small foreign files.
 - **Corrupted newest metapage?** Indistinguishable from a torn one: open falls back to the previous
   commit and reports it in `Db.recovery`; never silently presented as "no fallback".
 - **Dirty-page spilling?** Not in v1: a transaction's dirty pages live in memory until commit, so
