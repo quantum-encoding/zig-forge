@@ -25,13 +25,15 @@ with tempfile.TemporaryDirectory(prefix="zedit-large-", dir=os.environ.get("TMPD
     def t(*a):
         return subprocess.run([tmux, "-S", d + "/s", "-f", "/dev/null", "-u", *a], capture_output=True, env=env, cwd=d).stdout.decode()
 
-    def until(what, want, absent=False, limit=120):
+    def until(what, want, absent=False, limit=40):
         start = time.time()
-        while (want in t("capture-pane", "-p")) == absent:
+        while (want in t("capture-pane", "-p").replace("\n", " \n")) == absent:
             if time.time() - start > limit:
-                sys.exit(f"never: {what}\n" + t("capture-pane", "-p"))
+                screen = t("capture-pane", "-p")
+                t("kill-server")
+                sys.exit(f"never: {what}\n{screen}")
             time.sleep(0.005)
-        print(f"{(time.time() - start) * 1000:8.0f} ms  {what}")
+        print(f"{(time.time() - start) * 1000:8.0f} ms  {what}", flush=True)
 
     print(f"{os.path.getsize(d + '/big') / 2**20:.0f} MiB, {n} lines")
     t("new-session", "-d", "-x", "100", "-y", "30", zedit, "big")

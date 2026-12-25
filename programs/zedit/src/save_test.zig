@@ -237,8 +237,8 @@ test "a crash at every operation, whatever the disk kept: the recorded text is t
         }
     }
     // Exact, so that a scenario that stops being exercised is noticed.
-    try testing.expectEqual(@as(usize, 319), points);
-    try testing.expectEqual(@as(usize, 4176), states);
+    try testing.expectEqual(@as(usize, 343), points);
+    try testing.expectEqual(@as(usize, 4752), states);
     try testing.expectEqual(@as(usize, 368), from_backup);
 }
 
@@ -288,7 +288,7 @@ test "every operation failing in every way: the file is whole, or damaged with a
             };
         }
     };
-    try testing.expectEqual(@as(usize, 2456), runs);
+    try testing.expectEqual(@as(usize, 2648), runs);
     try testing.expectEqual(@as(usize, 192), damaged);
 }
 

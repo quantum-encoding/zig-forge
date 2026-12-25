@@ -169,6 +169,8 @@ pub const Regex = struct {
     first: ?[256]bool,
     /// The only byte a match can start with, when there is just one.
     first_byte: ?u8,
+    /// The whole pattern, when it is nothing but characters.
+    needle: []const u8,
 
     pub fn compile(gpa: Allocator, pattern: []const u8, opts: Options) CompileError!Regex {
         if (pattern.len > max_pattern) return error.PatternTooLong;
@@ -197,8 +199,10 @@ pub const Regex = struct {
             .groups = p.group_count,
             .first = null,
             .first_byte = null,
+            .needle = "",
         };
         try re.findFirst(a);
+        re.needle = try plainText(a, re.nodes, root);
         re.arena = arena.state;
         return re;
     }
@@ -206,6 +210,22 @@ pub const Regex = struct {
     pub fn deinit(re: *Regex) void {
         re.arena.promote(re.gpa).deinit();
         re.* = undefined;
+    }
+
+    fn plainText(a: Allocator, nodes: []const Node, root: NodeId) ![]const u8 {
+        const items: []const NodeId = switch (nodes[root]) {
+            .cat => |c| c,
+            else => &.{root},
+        };
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        for (items) |i| switch (nodes[i]) {
+            .char => |cp| {
+                var b: [4]u8 = undefined;
+                try out.appendSlice(a, utf8.encode(cp, &b));
+            },
+            else => return "",
+        };
+        return out.items;
     }
 
     /// Which bytes a match can begin with, from what is reachable before any input is read.
@@ -767,7 +787,12 @@ pub const Search = struct {
         while (r.off - from < most) {
             const sl = r.slice();
             if (sl.len == 0) break;
-            const n = if (s.re.first_byte) |b| blk: {
+            const needle = s.re.needle;
+            const n = if (needle.len > 1 and sl.len >= needle.len) blk: {
+                // Nothing before where the needle is; at the end of the slice it may go on in
+                // the next.
+                break :blk std.mem.indexOf(u8, sl, needle) orelse sl.len - (needle.len - 1);
+            } else if (s.re.first_byte) |b| blk: {
                 // Line ends need no stop when only one byte can begin a match.
                 break :blk std.mem.indexOfScalar(u8, sl, b) orelse sl.len;
             } else blk: {

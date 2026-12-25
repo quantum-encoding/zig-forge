@@ -68,12 +68,12 @@ pub const Result = struct {
 
 const buffer_size = 1 << 16;
 
-/// Write `text` from `from` to `to` at the same offsets of `h`, in large pieces.
-fn writeRange(f: Fs, h: fs_mod.Handle, text: *const Text, from: u64, to: u64, hash: ?*Hash) fs_mod.Error!void {
+/// Write `text` from `from` to `to` in large pieces, at `base` plus the same offsets of `h`.
+pub fn writeRange(f: Fs, h: fs_mod.Handle, base: u64, text: *const Text, from: u64, to: u64, hash: ?*Hash) fs_mod.Error!void {
     var buf: [buffer_size]u8 = undefined;
     var r = text.reader(from);
     var held: usize = 0;
-    var at = from;
+    var at = base + from;
     while (r.off < to) {
         var s = r.slice();
         s = s[0..@intCast(@min(s.len, to - r.off))];
@@ -113,7 +113,7 @@ pub fn hashText(text: *const Text) u64 {
 
 /// Write all of `text` to a new open file and make it durable.
 pub fn writeNew(f: Fs, h: fs_mod.Handle, text: *const Text, hash: ?*Hash) fs_mod.Error!void {
-    try writeRange(f, h, text, 0, text.len(), hash);
+    try writeRange(f, h, 0, text, 0, text.len(), hash);
     try f.sync(h);
 }
 
@@ -184,7 +184,7 @@ fn replace(f: Fs, req: Request, path: []const u8, old: ?fs_mod.Stat) (Error || e
     }
 
     var hash = Hash.init(0);
-    try writeRange(f, h, req.text, 0, req.text.len(), &hash);
+    try writeRange(f, h, 0, req.text, 0, req.text.len(), &hash);
     if (old) |s| {
         const mine = try f.statHandle(h);
         if (mine.uid != s.uid or mine.gid != s.gid) {
@@ -234,7 +234,7 @@ fn inPlace(f: Fs, req: Request, path: []const u8, old: fs_mod.Stat) Error!Result
     // The part past the old end first: if there is no room for it, the old text is whole.
     if (n > old.size) {
         const grown = blk: {
-            writeRange(f, h, req.text, old.size, n, null) catch |e| break :blk e;
+            writeRange(f, h, 0, req.text, old.size, n, null) catch |e| break :blk e;
             f.sync(h) catch |e| break :blk e;
         };
         grown catch |e| {
@@ -243,7 +243,7 @@ fn inPlace(f: Fs, req: Request, path: []const u8, old: fs_mod.Stat) Error!Result
             return e;
         };
     }
-    writeRange(f, h, req.text, 0, @min(n, old.size), null) catch return error.Damaged;
+    writeRange(f, h, 0, req.text, 0, @min(n, old.size), null) catch return error.Damaged;
     if (n < old.size) f.truncate(h, n) catch return error.Damaged;
     f.sync(h) catch return error.Damaged;
     const done = f.statHandle(h) catch return error.Damaged;

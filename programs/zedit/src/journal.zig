@@ -33,6 +33,9 @@ const max_read = 1 << 31;
 const slots = 8;
 /// A journal this much larger than the text is started afresh.
 const compact_at = 16 << 20;
+/// One change that puts in more than this (undoing a huge deletion) is not copied into the
+/// journal; the next flush writes the whole text instead, if it still differs from the file.
+const max_change = 16 << 20;
 
 const Tag = enum(u8) { base = 1, replace = 2, saved = 3 };
 
@@ -134,6 +137,11 @@ pub const Journal = struct {
     fn changed(ctx: *anyopaque, text: *const text_mod.Text, off: u64, del: u64, ins: u64, new_group: bool) void {
         const j: *Journal = @ptrCast(@alignCast(ctx)); // zig-lens-ignore: NAKED-POINTER-CAST the observer's own context
         if (j.dir == null or j.broken) return;
+        if (ins > max_change) {
+            j.pending.clearRetainingCapacity();
+            j.broken = true;
+            return;
+        }
         var fixed: [17]u8 = undefined;
         std.mem.writeInt(u64, fixed[0..8], off, .little);
         std.mem.writeInt(u64, fixed[8..16], del, .little);
@@ -254,10 +262,25 @@ pub const Journal = struct {
         std.mem.writeInt(u64, fixed[2..10], j.base.size, .little);
         std.mem.writeInt(u64, fixed[10..18], j.base.hash, .little);
         std.mem.writeInt(u32, fixed[18..22], std.math.cast(u32, j.path.len) orelse return error.TooLarge, .little);
-        const content = if (whole) try d.text.dupeRange(j.gpa, 0, d.len()) else try j.gpa.alloc(u8, 0);
-        defer j.gpa.free(content);
-        try appendRecord(j.gpa, &out, .base, &.{ &fixed, j.path, content });
-        if (!whole) try out.appendSlice(j.gpa, j.pending.items);
+        const text_len: u64 = if (whole) d.len() else 0;
+        const len = std.math.cast(u32, 1 + fixed.len + j.path.len + text_len) orelse return error.TooLarge;
+        // The record's checksum covers the text, which is written straight from the buffer.
+        var sum = Hash.init(0);
+        for ([_][]const u8{ &.{@backingInt(Tag.base)}, &fixed, j.path }) |part| sum.update(part);
+        if (whole) {
+            var r = d.text.reader(0);
+            while (true) {
+                const s = r.slice();
+                if (s.len == 0) break;
+                sum.update(s);
+                r.off += s.len;
+            }
+        }
+        var head: [Header.size]u8 = undefined;
+        std.mem.writeInt(u32, head[0..4], len, .little);
+        std.mem.writeInt(u32, head[4..8], @truncate(sum.final()), .little);
+        for ([_][]const u8{ &head, &.{@backingInt(Tag.base)}, &fixed, j.path }) |part| try out.appendSlice(j.gpa, part);
+        const after: []const u8 = if (whole) "" else j.pending.items;
 
         // A new file renamed over the old: the old records are good until the new are durable.
         const first = j.file == null;
@@ -265,8 +288,7 @@ pub const Journal = struct {
         var final_buf: [fs_mod.max_path]u8 = undefined;
         const final = try j.name(&final_buf, j.slot, ".journal");
         if (first and (try j.fs.statHandle(j.file.?)).size == 0) {
-            try j.fs.writeAll(j.file.?, 0, out.items);
-            try j.fs.sync(j.file.?);
+            try writeStart(j.fs, j.file.?, out.items, if (whole) &d.text else null, after);
         } else {
             var temp_buf: [fs_mod.max_path]u8 = undefined;
             const temp = try j.name(&temp_buf, j.slot, ".new");
@@ -276,8 +298,7 @@ pub const Journal = struct {
             errdefer j.fs.close(h) catch {};
             try j.fs.lock(h);
             try j.fs.truncate(h, 0);
-            try j.fs.writeAll(h, 0, out.items);
-            try j.fs.sync(h);
+            try writeStart(j.fs, h, out.items, if (whole) &d.text else null, after);
             try j.fs.rename(temp, final);
             j.fs.close(j.file.?) catch {};
             j.file = h;
@@ -286,10 +307,17 @@ pub const Journal = struct {
         j.stale = true;
         j.fs.syncDir(j.dir.?) catch |e| if (e != error.Unsupported) return e;
         j.stale = false;
-        j.size = out.items.len;
+        j.size = out.items.len + text_len + after.len;
         j.pending.clearRetainingCapacity();
         j.broken = false;
         j.stale = false;
+    }
+
+    fn writeStart(f: Fs, h: fs_mod.Handle, head: []const u8, text: ?*const text_mod.Text, after: []const u8) fs_mod.Error!void {
+        try f.writeAll(h, 0, head);
+        if (text) |t| try save.writeRange(f, h, head.len, t, 0, t.len(), null);
+        try f.writeAll(h, head.len, after);
+        try f.sync(h);
     }
 
     /// The file is about to become the text as it is now. If the journal outlives the save by

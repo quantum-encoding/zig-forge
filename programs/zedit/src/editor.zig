@@ -447,6 +447,11 @@ pub const Editor = struct {
     pub fn tick(e: *Editor, now: u64) void {
         e.now = now;
         for (e.tabs.items) |t| {
+            if (t.journal.dirty() and t.loader == null and !t.doc.modified()) {
+                // Undone back to what the file holds: nothing to protect.
+                t.journal.clear();
+                t.first_unrecorded = null;
+            }
             if (t.doc.revision != t.recorded_revision and t.journal.dirty()) {
                 t.last_edit = now;
                 t.recorded_revision = t.doc.revision;
