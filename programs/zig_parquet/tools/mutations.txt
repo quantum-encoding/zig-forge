@@ -1,0 +1,109 @@
+# Values and steps of the formats, for the anchors to notice.
+thrift ==> std.math.add(i16, last, delta) ==> std.math.add(i16, last, @min(delta, 1))
+thrift ==> if (element) try r.byte() == 1 else kind == .true ==> (if (element) kind == .true else kind == .true)
+snappy ==> n = (tag >> 2 & 7) + 4; ==> n = (tag >> 2 & 7) + 1;
+snappy ==> const bytes = n - 59; ==> const bytes = n - 60 + @intFromBool(n < 62);
+lz4 ==> if (c != 255) return n; ==> if (c != 254) return n;
+lz4 ==> if (framed(in, out)) return; ==> 
+hybrid ==> h.left = n * 8; ==> h.left = n;
+hybrid ==> @min(rest.len, n * h.width) ==> n * h.width
+delta ==> v +%= o.* +% d.min; ==> v +%= o.*;
+delta ==> var n = c.total -| 1; ==> var n = c.total;
+delta ==> p.now ^= 1; ==> 
+delta ==> if (used > 0) break; ==> 
+alp ==> v.* = x * up * down; ==> v.* = x * (up * down);
+alp ==> w +% base ==> w +% base *% 0
+Schema ==> n.rep += 1; ==> 
+Schema ==> if (s.nodes[e].repetition == .repeated) return whole; ==> 
+Schema ==> if (std.mem.eql(u8, rn.name, "array")) return whole; ==> 
+Schema ==> .map, .map_key_value => .map, ==> .map => .map, .map_key_value => .none,
+Schema ==> .fixed_len_byte_array => d.precision <= digits(n.length), ==> .fixed_len_byte_array => true,
+File ==> d > 0 and d < offset ==> d < offset
+File ==> shortened(f.meta.created_by orelse "") ==> false
+Column ==> if (h.is_compressed == false or rest.len == 0) rest ==> if (h.is_compressed == false) rest
+Column ==> const low = comptime zip(0); ==> const low = comptime zip(8);
+Column ==> c.rows += count(rep, 0); ==> c.rows += n;
+Column ==> bits.unpackHighFirst(out, b.in, b.next, levelWidth(max)); ==> bits.unpack(u8, out, b.in, b.next, levelWidth(max));
+Rows ==> if (try r.cursor(node).rep() != level) break; ==> if (try r.cursor(node).rep() != level or true) break;
+value ==> - 2440588) ==> - 2440587)
+value ==> std.mem.readInt(i32, v[i][8..12], .little) ==> std.mem.readInt(u32, v[i][8..12], .little)
+value ==> limbs[k / 4] |= @as(u32, if (negative) ~c else c) ==> limbs[k / 4] |= @as(u32, c)
+bounds ==> if (o == .int96) null else o, ==> o,
+bounds ==> !node.logical.int.signed) .uint32 ==> false) .uint32
+bounds ==> !node.logical.int.signed) .uint64 ==> false) .uint64
+bounds ==> const sign: u8 = if (negative) 0xff else 0; ==> const sign: u8 = 0;
+bounds ==> if (min) |v| if (!o.valid(node, v) or o.isNan(v)) { ==> if (min) |v| if (!o.valid(node, v)) {
+bounds ==> if (max) |v| if (!o.valid(node, v) or o.isNan(v)) { ==> if (max) |v| if (!o.valid(node, v)) {
+bounds ==> o.compare(max, l) == .lt ==> o.compare(max, l) != .gt
+bounds ==> o.compare(min, h) == .gt ==> o.compare(min, h) != .lt
+bounds ==> return b.nans != 0; ==> break;
+bounds ==> .boolean, .int32, .int64, .float, .double => b = ==> .boolean, .int32, .int64, .float, .double, .uint32, .bytes => b =
+bounds ==> return if (v <= most) v else null; ==> return if (v <= most) v else v;
+Bloom ==> (h >> 32) * b.blocks >> 32 ==> h % b.blocks
+Bloom ==> low *% salt >> @splat(27) ==> low *% salt >> @splat(28)
+Pages ==> c.null_pages[i] and of.node.def > 0 ==> c.null_pages[i]
+Pages ==> (c.null_counts == null or p.bounds.nulls != null) ==> true
+Pages ==> x.first_row <= r; ==> x.first_row < r;
+File ==> all.len == f.schema.leaves.len ==> leaf < all.len
+Column ==> if (c.offset == j.from) c.offset = j.to; ==> 
+Rows ==> if (left == 0) return; ==> if (left <= 1) return;
+encode ==> held = std.math.shr(u64, v, width - n); ==> held = 0;
+encode ==> const used = (n + mini - 1) / mini; ==> const used = n / mini;
+encode ==> least = @min(least, @as(I, @bitCast(x.*))); ==> least = @bitCast(@min(@as(T, @bitCast(least)), x.*));
+encode ==> return 64 - @as(u7, @clz(most)); ==> return @max(1, 64 - @as(u7, @clz(most)));
+compress ==> const n = @min(in.len - i, 1 << 16); ==> const n = @min(in.len - i, 1 << 18);
+compress ==> if (i - old > std.math.maxInt(u16) or ==> if (i - old > std.math.maxInt(u16) + 1 or
+compress ==> const start_margin = 12 - 4; ==> const start_margin = 0;
+compress ==> const end_margin = 5; ==> const end_margin = 4;
+compress ==> if (left >= 4 and left <= 11 and offset < 2048) { ==> if (left >= 4 and left <= 12 and offset < 2048) {
+compress ==> if (left >= 4 and left <= 11 and offset < 2048) { ==> if (left >= 4 and left <= 11 and offset < 2049) {
+compress ==> const bytes: usize = if (n < 256) 1 else 2; ==> const bytes: usize = if (n < 257) 1 else 2;
+Bloom ==> for (words, @as([8]u32, mask(h))) |*x, m| x.* |= m; ==> for (words, @as([8]u32, mask(h))) |*x, m| x.* = m;
+thrift ==> if (id > last and id - last < 16) ==> if (id > last and id - last < 17)
+thrift ==> if (v.len < 15) try ==> if (v.len < 16) try
+thrift ==> bool => try out.append(gpa, if (v) 1 else 2), ==> bool => try out.append(gpa, if (v) 1 else 1),
+Writer ==> if (!b.known or o.compare(low, b.low.items) == .lt) ==> if (!b.known or o.compare(low, b.low.items) == .gt)
+Writer ==> if (c.bloom.len > 0 and i == before) c.mark(raw); ==> 
+Writer ==> other[v.len - 1] ^= 0x80; ==> 
+Writer ==> if (done < values.len) try c.spell(gpa); ==> if (done < values.len) c.dictionary = null;
+Writer ==> if (float) c.nans += @intFromBool(std.math.isNan(v)); ==> 
+Writer ==> if (o == .float16 and o.isNan(v)) { ==> if (false) {
+Writer ==> if (o == .decimal and v.len == 0) continue; ==> 
+Writer ==> .is_compressed = compressed, ==> .is_compressed = true,
+Writer ==> c.uncompressed += c.pages.items.len - start - stored.len + body.items.len; ==> c.uncompressed += c.pages.items.len - start;
+Writer ==> .first_row_index = @intCast(c.all_rows) ==> .first_row_index = @intCast(c.all_entries)
+Writer ==> z[z.len - 1] = 0x80; ==> 
+Writer ==> if (n < v.len) { ==> if (false) {
+Writer ==> if (v[n] == 0xff) continue; ==> 
+Writer ==> const next: u21 = if (point == 0xd7ff) 0xe000 else point + 1; ==> const next: u21 = point + 1;
+Writer ==> for (locations) |*l| l.offset += @intCast(first); ==> 
+Writer ==> low[i] = if (x.empty) "" else x.low orelse return null; ==> low[i] = x.low orelse "";
+Writer ==> up = up and l != .gt and h != .gt; ==> up = up and l != .gt;
+Writer ==> down = down and l != .lt and h != .lt; ==> down = down and h != .lt;
+Writer ==> .nan_counts = if (o.isFloat()) nans else null, ==> .nan_counts = null,
+Writer ==> x.meta_data.?.bloom_filter_length = @intCast(w.header.items.len + c.bloom.len); ==> x.meta_data.?.bloom_filter_length = @intCast(c.bloom.len);
+Writer ==> while (n > 0 and v[n] & 0xc0 == 0x80) { ==> while (false) {
+lz4 ==> } else at = try after(block, room, at); ==> } else at += try decode(block, room[at..]);
+flat ==> len = std.mem.alignForward(usize, len, size); ==> 
+flat ==> try b.pad(@max(4, alignment), 4); ==> try b.pad(4, 4);
+arrow ==> if (n <= 12) return v[4..][0..n]; ==> if (n < 12) return v[4..][0..n];
+ipc ==> const own = try a.dupe(u8, body); ==> const own = body;
+IpcWriter ==> const smaller = small.items.len < plain.len; ==> const smaller = true;
+IpcWriter ==> from = old.parts; ==> from = 0;
+IpcWriter ==> .delta = i > 0 ==> .delta = false
+IpcWriter ==> sum += @popCount(b[n / 8] & (@as(u8, 1) << @intCast(n % 8)) - 1); ==> sum += @popCount(b[n / 8]);
+IpcWriter ==> .{ .i32 = @as(i32, x.bytes) * 8 } ==> .none
+ipc ==> .version = e.dictionary.version +% 1 ==> .version = e.dictionary.version
+ipc ==> if (std.mem.readInt(i32, b[at..][0..4], .little) > 12) { ==> if (std.mem.readInt(i32, b[at..][0..4], .little) > 13) {
+arrow ==> if (stops.integer(mid) > i) high = mid ==> if (stops.integer(mid) >= i) high = mid
+Writer ==> if (!std.unicode.utf8ValidateSlice(v[from..n])) return null; ==> if (n - from > 4) return null;
+IpcWriter ==> try p.buffer(if (n == 0) zeros[0 .. count * width] else ==> try p.buffer(if (a.offsets.len == 0) zeros[0 .. count * width] else
+IpcWriter ==> for (parts[@min(from, parts.len -| 1)..]) |*p| { ==> for (parts[0..0]) |*p| {
+ipc ==> e.held = e.memory.queryCapacity(); ==> e.held = 0;
+arrow ==> len = @max(len, n + 1); ==> len = 0;
+arrow ==> got.value_ptr.* = @max(len, if (got.found_existing) got.value_ptr.* else 0); ==> got.value_ptr.* = len;
+arrow ==> if (d.ends.items[mid] > i) high = mid ==> if (d.ends.items[mid] >= i) high = mid
+arrow ==> if (k.version != d.version) { ==> if (false) {
+value ==> const n = 1 + bytes / 64; ==> const n = bytes / 64;
+value ==> e.left -= n; ==> 
+value ==> const n = 1 + bytes / 64; ==> const n = 1;

@@ -1,0 +1,7 @@
+.{
+    .name = .zig_parquet,
+    .version = "0.1.0",
+    .fingerprint = 0x8c7561d82730d9fc,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "tools", "vectors", "README.md", "MUTATIONS.md" },
+}
