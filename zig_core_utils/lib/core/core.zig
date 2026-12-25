@@ -117,7 +117,7 @@ pub fn finish(status: u8) u8 {
     if (out.err) |e| {
         out.err = null;
         warn("write error: {s}", .{errno.message(e)});
-        return if (status == 0) write_error_status else status;
+        return @max(status, write_error_status);
     }
     return status;
 }
