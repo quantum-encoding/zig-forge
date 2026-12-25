@@ -265,7 +265,7 @@ pub const Name = struct {
                     continue;
                 }
                 if (label_len > MAX_LABEL_LENGTH) return error.LabelTooLong;
-                if (pos + 1 + label_len > MAX_NAME_LENGTH) return error.NameTooLong;
+                if (pos + 1 + label_len + 1 > MAX_NAME_LENGTH) return error.NameTooLong;
 
                 name.data[pos] = @intCast(label_len);
                 pos += 1;
@@ -348,6 +348,10 @@ pub const Name = struct {
         if (parent.len == 1 and parent.data[0] == 0) return true; // Everything is under root
 
         const offset = self.len - parent.len;
+        // The parent has to start where one of the labels does.
+        var pos: usize = 0;
+        while (pos < offset) pos += 1 + @as(usize, self.data[pos]);
+        if (pos != offset) return false;
         for (parent.data[0..parent.len], 0..) |b, i| {
             if (std.ascii.toLower(self.data[offset + i]) != std.ascii.toLower(b)) return false;
         }
@@ -729,4 +733,24 @@ test "Name.isSubdomainOf" {
 
     try std.testing.expect(child.isSubdomainOf(&parent));
     try std.testing.expect(!other.isSubdomainOf(&parent));
+}
+
+test "Name.fromString: 255 bytes is the most, with or without a final dot" {
+    const label = @as([63]u8, @splat('a'));
+    const most = label ++ "." ++ label ++ "." ++ label ++ "." ++ @as([61]u8, @splat('a'));
+    try std.testing.expectEqual(@as(u8, 255), (try Name.fromString(most)).len);
+    try std.testing.expectEqual(@as(u8, 255), (try Name.fromString(most ++ ".")).len);
+    try std.testing.expectError(error.NameTooLong, Name.fromString(most ++ "a"));
+    try std.testing.expectError(error.NameTooLong, Name.fromString(most ++ "a."));
+}
+
+test "Name.isSubdomainOf: only at a label boundary" {
+    const parent = try Name.fromString("example.com");
+    // One label whose bytes end like the wire form of the parent.
+    var child: Name = .{};
+    const wire = "\x0ax\x07example\x03com\x00";
+    @memcpy(child.data[0..wire.len], wire);
+    child.data[0] = 9;
+    child.len = wire.len;
+    try std.testing.expect(!child.isSubdomainOf(&parent));
 }

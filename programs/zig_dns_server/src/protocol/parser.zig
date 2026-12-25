@@ -13,7 +13,7 @@
 //!
 
 const std = @import("std");
-const types = @import("types.zig");
+pub const types = @import("types.zig");
 
 const Header = types.Header;
 const Name = types.Name;
@@ -131,6 +131,7 @@ pub const Parser = struct {
                 // These contain compressed names - decompress
                 const start_pos = self.pos;
                 const decompressed = try self.parseName();
+                if (self.pos != start_pos + rdlength) return error.InvalidRdata;
                 rr.rdlength = decompressed.len;
                 @memcpy(rr.rdata[0..decompressed.len], decompressed.wireFormat());
                 // Advance past the compressed name in the wire format
@@ -145,6 +146,7 @@ pub const Parser = struct {
 
                 const start_pos = self.pos;
                 const exchange = try self.parseName();
+                if (self.pos != start_pos + (rdlength - 2)) return error.InvalidRdata;
                 const total_len = 2 + exchange.len;
                 if (total_len > types.RDATA_BUFFER_SIZE) return error.BufferTooSmall;
                 @memcpy(rr.rdata[2..][0..exchange.len], exchange.wireFormat());
@@ -165,8 +167,7 @@ pub const Parser = struct {
                 rdata_pos += rname.len;
 
                 // Copy the 5 u32 values (serial, refresh, retry, expire, minimum)
-                const soa_remaining = start_pos + rdlength - self.pos;
-                if (soa_remaining != 20) return error.InvalidRdata;
+                if (self.pos + 20 != start_pos + rdlength) return error.InvalidRdata;
                 @memcpy(rr.rdata[rdata_pos..][0..20], self.data[self.pos..][0..20]);
                 rdata_pos += 20;
                 rr.rdlength = @intCast(rdata_pos);
@@ -189,6 +190,8 @@ pub const Parser = struct {
         var depth: u8 = 0;
         var jumped = false;
         var saved_pos: usize = 0;
+        // A pointer leads to an earlier place than the labels it follows (RFC 1035 section 4.1.4).
+        var limit = self.pos;
 
         while (true) {
             if (self.pos >= self.data.len) return error.InvalidName;
@@ -208,8 +211,9 @@ pub const Parser = struct {
 
                 // Get offset from pointer
                 const offset = (@as(u16, label_len & 0x3F) << 8) | self.data[self.pos + 1];
-                if (offset >= self.data.len) return error.InvalidName;
+                if (offset >= limit) return error.InvalidName;
 
+                limit = offset;
                 self.pos = offset;
                 depth += 1;
                 continue;
@@ -255,6 +259,7 @@ pub const Parser = struct {
 
             if ((label_len & 0xC0) == 0xC0) {
                 // Compression pointer - skip 2 bytes and done
+                if (self.pos + 2 > self.data.len) return error.InvalidName;
                 self.pos += 2;
                 return;
             }
@@ -265,6 +270,7 @@ pub const Parser = struct {
             }
 
             if (label_len > types.MAX_LABEL_LENGTH) return error.InvalidName;
+            if (self.pos + 1 + label_len > self.data.len) return error.InvalidName;
             self.pos += 1 + label_len;
         }
     }
@@ -437,7 +443,7 @@ pub const Message = struct {
     additional: [16]ResourceRecord = undefined,
     additional_count: u8 = 0,
 
-    /// Parse a complete DNS message
+    /// Parse a complete DNS message. Entries beyond the storage are read and left out.
     pub fn parse(data: []const u8) ParseError!Message {
         var msg = Message{};
         var parser = Parser.init(data);
@@ -446,29 +452,37 @@ pub const Message = struct {
 
         // Parse questions
         var i: u16 = 0;
-        while (i < msg.header.qd_count and msg.question_count < 16) : (i += 1) {
-            msg.questions[msg.question_count] = try parser.parseQuestion();
+        while (i < msg.header.qd_count) : (i += 1) {
+            const item = try parser.parseQuestion();
+            if (msg.question_count == msg.questions.len) continue;
+            msg.questions[msg.question_count] = item;
             msg.question_count += 1;
         }
 
         // Parse answers
         i = 0;
-        while (i < msg.header.an_count and msg.answer_count < 64) : (i += 1) {
-            msg.answers[msg.answer_count] = try parser.parseRecord();
+        while (i < msg.header.an_count) : (i += 1) {
+            const item = try parser.parseRecord();
+            if (msg.answer_count == msg.answers.len) continue;
+            msg.answers[msg.answer_count] = item;
             msg.answer_count += 1;
         }
 
         // Parse authority
         i = 0;
-        while (i < msg.header.ns_count and msg.authority_count < 16) : (i += 1) {
-            msg.authority[msg.authority_count] = try parser.parseRecord();
+        while (i < msg.header.ns_count) : (i += 1) {
+            const item = try parser.parseRecord();
+            if (msg.authority_count == msg.authority.len) continue;
+            msg.authority[msg.authority_count] = item;
             msg.authority_count += 1;
         }
 
         // Parse additional
         i = 0;
-        while (i < msg.header.ar_count and msg.additional_count < 16) : (i += 1) {
-            msg.additional[msg.additional_count] = try parser.parseRecord();
+        while (i < msg.header.ar_count) : (i += 1) {
+            const item = try parser.parseRecord();
+            if (msg.additional_count == msg.additional.len) continue;
+            msg.additional[msg.additional_count] = item;
             msg.additional_count += 1;
         }
 
@@ -607,4 +621,42 @@ test "Message.parse full query" {
 
     var buf: [256]u8 = undefined;
     try std.testing.expectEqualStrings("google.com", q.name.toString(&buf));
+}
+
+test "Parser.parseName: a pointer goes backwards" {
+    // To itself, forwards, and to the start of the name it ends.
+    for ([_][]const u8{ "\xc0\x00", "\xc0\x02\x01a\x00", "\x01a\xc0\x00" }) |bytes| {
+        var parser = Parser.init(bytes);
+        try std.testing.expectError(error.InvalidName, parser.parseName());
+    }
+}
+
+test "Parser.skipName stays inside the message" {
+    for ([_][]const u8{ "\xc0", "\x05ab", "\x01a" }) |bytes| {
+        var parser = Parser.init(bytes);
+        try std.testing.expectError(error.InvalidName, parser.skipName());
+    }
+}
+
+test "Parser.parseRecord: a name in the data fills it exactly" {
+    const head = "\x00\x00\x0c\x00\x01\x00\x00\x00\x0a";
+    var short = Parser.init(head ++ "\x00\x02\x01a\x00");
+    try std.testing.expectError(error.InvalidRdata, short.parseRecord());
+    var long = Parser.init(head ++ "\x00\x04\x01a\x00\x00");
+    try std.testing.expectError(error.InvalidRdata, long.parseRecord());
+    var right = Parser.init(head ++ "\x00\x03\x01a\x00");
+    try std.testing.expectEqualStrings("\x01a\x00", (try right.parseRecord()).rdataSlice());
+}
+
+test "Message.parse: sections stay apart when one overflows its storage" {
+    const header = "\x00\x00\x00\x00\x00\x11\x00\x01\x00\x00\x00\x00";
+    const question = "\x00\x00\x01\x00\x01";
+    var data: [header.len + 17 * question.len + 15]u8 = undefined;
+    @memcpy(data[0..header.len], header);
+    for (0..17) |i| @memcpy(data[header.len + i * question.len ..][0..question.len], question);
+    @memcpy(data[data.len - 15 ..], "\x00\x00\x01\x00\x01\x00\x00\x00\x0a\x00\x04\x7f\x00\x00\x01");
+    const msg = try Message.parse(&data);
+    try std.testing.expectEqual(@as(u8, 16), msg.question_count);
+    try std.testing.expectEqual(@as(u8, 1), msg.answer_count);
+    try std.testing.expectEqualStrings("\x7f\x00\x00\x01", msg.answers[0].rdataSlice());
 }
