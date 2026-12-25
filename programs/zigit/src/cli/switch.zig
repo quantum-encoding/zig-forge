@@ -151,6 +151,10 @@ pub fn applyCommit(
     // Load the index for the staged-conflict check.
     var index = try zigit.Index.load(allocator, io, repo.git_dir);
     defer index.deinit();
+    if (index.unmerged() or zigit.merge.state.under(io, repo.git_dir)) {
+        try File.stderr().writeStreamingAll(io, "error: cannot switch while a merge is not finished: `zigit commit` finishes it, `zigit merge --abort` undoes it\n");
+        return error.WouldLoseChanges;
+    }
     var index_map: PathMap = .empty;
     defer index_map.deinit(allocator);
     for (index.entries.items) |e| try index_map.put(allocator, e.path, .{ .mode = e.mode, .oid = e.oid });

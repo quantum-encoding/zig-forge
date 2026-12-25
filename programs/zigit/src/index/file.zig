@@ -26,44 +26,65 @@ pub const trailer_size: usize = 20;
 
 pub const Index = struct {
     allocator: std.mem.Allocator,
-    /// Sorted by `Entry.path`. Owned by this Index — paths point into
-    /// `path_storage` so we get one allocation for all of them.
+    /// Sorted by path, then stage; `append` leaves that to `save`.
     entries: std.ArrayListUnmanaged(Entry) = .empty,
-    /// Backing storage for entry paths. Re-built on every save.
-    path_storage: std.ArrayListUnmanaged(u8) = .empty,
+    /// Holds the paths, which stay where they are while it grows.
+    paths: std.heap.ArenaAllocator,
 
     pub fn empty(allocator: std.mem.Allocator) Index {
-        return .{ .allocator = allocator };
+        return .{ .allocator = allocator, .paths = .init(allocator) };
     }
 
     pub fn deinit(self: *Index) void {
         self.entries.deinit(self.allocator);
-        self.path_storage.deinit(self.allocator);
+        self.paths.deinit();
         self.* = undefined;
     }
 
-    /// Add or replace the entry for `path`. The slice is dup'd into
-    /// our path_storage so the caller can free its copy.
+    /// Put `e` in place of everything the index has at its path, the sides of a conflict
+    /// included. The path is copied.
     pub fn upsert(self: *Index, e: Entry) !void {
-        // Dup the path into storage, then point e.path at the dup.
-        const path_copy_offset = self.path_storage.items.len;
-        try self.path_storage.appendSlice(self.allocator, e.path);
-        const stored_path = self.path_storage.items[path_copy_offset..][0..e.path.len];
-
         var copy = e;
-        copy.path = stored_path;
+        copy.path = try self.paths.allocator().dupe(u8, e.path);
+        const at = self.range(e.path);
+        try self.entries.replaceRange(self.allocator, at.start, at.end - at.start, &.{copy});
+    }
 
-        // Look for an existing entry by path (linear — fine for now,
-        // small repos). Replace if found.
-        for (self.entries.items, 0..) |existing, i| {
-            if (std.mem.eql(u8, existing.path, copy.path)) {
-                self.entries.items[i] = copy;
-                return;
-            }
-        }
+    /// Take out everything the index has at `path`. False if there was nothing.
+    pub fn remove(self: *Index, path: []const u8) bool {
+        const at = self.range(path);
+        self.entries.replaceRangeAssumeCapacity(at.start, at.end - at.start, &.{});
+        return at.end > at.start;
+    }
 
+    /// Add `e` at the end, for building an index in one go. The path is copied.
+    pub fn append(self: *Index, e: Entry) !void {
+        var copy = e;
+        copy.path = try self.paths.allocator().dupe(u8, e.path);
         try self.entries.append(self.allocator, copy);
+    }
+
+    /// Put the entries in order after `append`.
+    pub fn sort(self: *Index) void {
         sortEntries(self.entries.items);
+    }
+
+    /// Whether a merge left something for the user to decide.
+    pub fn unmerged(self: *const Index) bool {
+        for (self.entries.items) |e| if (e.stage() != 0) return true;
+        return false;
+    }
+
+    fn range(self: *const Index, path: []const u8) struct { start: usize, end: usize } {
+        const items = self.entries.items;
+        const start = std.sort.lowerBound(Entry, items, path, struct {
+            fn order(want: []const u8, x: Entry) std.math.Order {
+                return std.mem.order(u8, want, x.path);
+            }
+        }.order);
+        var end = start;
+        while (end < items.len and std.mem.eql(u8, items[end].path, path)) end += 1;
+        return .{ .start = start, .end = end };
     }
 
     /// Load .git/index from disk, or return an empty Index if the
@@ -103,16 +124,7 @@ pub const Index = struct {
         while (i < count) : (i += 1) {
             const got = try entry_mod.read(bytes, offset);
 
-            // Copy path into our backing storage so the entry survives
-            // the original buffer being freed.
-            const path_copy_offset = index.path_storage.items.len;
-            try index.path_storage.appendSlice(allocator, got.entry.path);
-            const stored_path = index.path_storage.items[path_copy_offset..][0..got.entry.path.len];
-
-            var copy = got.entry;
-            copy.path = stored_path;
-            try index.entries.append(allocator, copy);
-
+            try index.append(got.entry);
             offset += got.advance;
         }
         // We deliberately ignore extensions between offset and the trailer.
@@ -156,7 +168,11 @@ pub const Index = struct {
 fn sortEntries(entries: []Entry) void {
     std.mem.sort(Entry, entries, {}, struct {
         fn lt(_: void, a: Entry, b: Entry) bool {
-            return std.mem.lessThan(u8, a.path, b.path);
+            return switch (std.mem.order(u8, a.path, b.path)) {
+                .lt => true,
+                .gt => false,
+                .eq => a.stage() < b.stage(),
+            };
         }
     }.lt);
 }
@@ -210,4 +226,24 @@ test "upsert inserts then replaces" {
     try testing.expectEqual(@as(usize, 1), idx.entries.items.len);
     try testing.expectEqual(@as(u32, 7), idx.entries.items[0].file_size);
     try testing.expect(std.mem.eql(u8, &oid_b.bytes, &idx.entries.items[0].oid.bytes));
+}
+
+test "paths stay right while the index grows, and an entry takes the place of a conflict" {
+    var idx: Index = .empty(testing.allocator);
+    defer idx.deinit();
+    const oid: @import("../object/oid.zig").Oid = .{ .bytes = @splat(1) };
+    var buf: [32]u8 = undefined;
+    for (0..2000) |i| try idx.upsert(.without(try std.fmt.bufPrint(&buf, "dir/{d:0>5}", .{(i * 7) % 2000}), 0o100644, oid, 0));
+    for (idx.entries.items, 0..) |e, i| try testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "dir/{d:0>5}", .{i}), e.path);
+
+    try testing.expect(idx.remove("dir/00005"));
+    try testing.expect(!idx.remove("dir/00005"));
+    for ([_]u2{ 3, 1, 2 }) |stage| try idx.append(.without("dir/00005", 0o100644, oid, stage));
+    sortEntries(idx.entries.items);
+    try testing.expect(idx.unmerged());
+    try testing.expectEqual(1, idx.entries.items[5].stage());
+    try testing.expectEqual(3, idx.entries.items[7].stage());
+    try idx.upsert(.without("dir/00005", 0o100644, oid, 0));
+    try testing.expect(!idx.unmerged());
+    try testing.expectEqual(2000, idx.entries.items.len);
 }

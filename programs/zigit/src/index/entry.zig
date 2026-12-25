@@ -64,6 +64,38 @@ pub const Entry = struct {
         return @intCast((self.flags >> 12) & 0b11);
     }
 
+    /// An entry that says nothing about the file on disk.
+    pub fn without(path: []const u8, mode: u32, oid: Oid, stage_: u2) Entry {
+        return .{
+            .ctime_s = 0,
+            .ctime_ns = 0,
+            .mtime_s = 0,
+            .mtime_ns = 0,
+            .dev = 0,
+            .ino = 0,
+            .mode = mode,
+            .uid = 0,
+            .gid = 0,
+            .file_size = 0,
+            .oid = oid,
+            .flags = @as(u16, stage_) << 12 | @as(u16, @intCast(@min(path.len, 0xFFF))),
+            .path = path,
+        };
+    }
+
+    pub fn takeStat(e: *Entry, st: std.Io.File.Stat) void {
+        e.ctime_s = seconds(st.ctime.nanoseconds);
+        e.ctime_ns = @intCast(@mod(st.ctime.nanoseconds, std.time.ns_per_s));
+        e.mtime_s = seconds(st.mtime.nanoseconds);
+        e.mtime_ns = @intCast(@mod(st.mtime.nanoseconds, std.time.ns_per_s));
+        e.ino = @truncate(@as(u128, @bitCast(@as(i128, st.inode))));
+        e.file_size = std.math.cast(u32, st.size) orelse std.math.maxInt(u32);
+    }
+
+    fn seconds(ns: i96) u32 {
+        return @intCast(std.math.clamp(@divFloor(ns, std.time.ns_per_s), 0, std.math.maxInt(u32)));
+    }
+
     /// Total on-disk length including the 8-byte alignment padding
     /// (which always includes ≥ 1 trailing NUL).
     pub fn onDiskLen(path_len: usize) usize {

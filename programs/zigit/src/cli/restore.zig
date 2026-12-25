@@ -63,6 +63,11 @@ fn restoreWorkdir(
         for (index.entries.items) |e| {
             if (!std.mem.eql(u8, e.path, path)) continue;
             found = true;
+            if (e.stage() != 0) {
+                var msg_buf: [Dir.max_path_bytes + 64]u8 = undefined;
+                try File.stderr().writeStreamingAll(io, try std.fmt.bufPrint(&msg_buf, "error: path '{s}' is unmerged\n", .{path}));
+                return error.PathspecNotFound;
+            }
             var loaded = try store.read(allocator, e.oid);
             defer loaded.deinit(allocator);
             if (loaded.kind != .blob) return error.NotABlob;
@@ -103,39 +108,10 @@ fn restoreStaged(
 
     for (paths) |path| {
         if (head_map.get(path)) |slot| {
-            // Find the existing index entry to overwrite, or insert anew.
-            const existing_idx_opt = blk: {
-                for (index.entries.items, 0..) |e, i| {
-                    if (std.mem.eql(u8, e.path, path)) break :blk i;
-                }
-                break :blk null;
-            };
-            if (existing_idx_opt) |i| {
-                var entry = index.entries.items[i];
-                entry.mode = slot.mode;
-                entry.oid = slot.oid;
-                index.entries.items[i] = entry;
-            } else {
-                // Add to index from HEAD-only state (path was deleted from index).
-                try index.upsert(.{
-                    .ctime_s = 0, .ctime_ns = 0, .mtime_s = 0, .mtime_ns = 0,
-                    .dev = 0, .ino = 0,
-                    .mode = slot.mode, .uid = 0, .gid = 0, .file_size = 0,
-                    .oid = slot.oid,
-                    .flags = if (path.len > 0xFFF) 0xFFF else @intCast(path.len),
-                    .path = path,
-                });
-            }
+            try index.upsert(.without(path, slot.mode, slot.oid, 0));
         } else {
-            // Path not in HEAD → drop from index (mirrors `git reset HEAD <path>`).
-            var i: usize = 0;
-            while (i < index.entries.items.len) {
-                if (std.mem.eql(u8, index.entries.items[i].path, path)) {
-                    _ = index.entries.orderedRemove(i);
-                } else {
-                    i += 1;
-                }
-            }
+            // Not in HEAD: out of the index (as `git reset HEAD <path>`).
+            _ = index.remove(path);
         }
     }
 

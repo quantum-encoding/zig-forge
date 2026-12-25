@@ -50,6 +50,8 @@ const Status = enum { unmodified, modified, added, deleted };
 const PathState = struct {
     staged: Status = .unmodified,
     unstaged: Status = .unmodified,
+    /// Which sides of a conflict the index has: 1 the base, 2 ours, 4 theirs.
+    sides: u3 = 0,
 };
 
 /// Where the current branch sits relative to its configured upstream.
@@ -103,7 +105,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     defer index.deinit();
     var index_map: std.StringHashMapUnmanaged(PathOid) = .empty;
     defer index_map.deinit(allocator);
-    for (index.entries.items) |e| try index_map.put(allocator, e.path, .{ .mode = e.mode, .oid = e.oid });
+    for (index.entries.items) |e| if (e.stage() == 0) try index_map.put(allocator, e.path, .{ .mode = e.mode, .oid = e.oid });
 
     // Open the work tree as a Dir handle so we can stat / read files
     // by path relative to it. The repo holds .git/, but its parent on
@@ -144,6 +146,10 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     var untracked: std.ArrayListUnmanaged([]const u8) = .empty;
     defer untracked.deinit(allocator);
 
+    for (index.entries.items) |e| if (e.stage() != 0) {
+        (try getOrPutState(allocator, &state_by_path, a, e.path)).sides |= @as(u3, 1) << (e.stage() - 1);
+    };
+
     // ── Pass 1: staged comparison (Index vs HEAD). ─────────────────────
     // Pure index_map vs head_map; the workdir / ignore filter never
     // touch this.
@@ -161,7 +167,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     }
     var head_iter = head_map.iterator();
     while (head_iter.next()) |kv| {
-        if (!index_map.contains(kv.key_ptr.*)) {
+        if (!index_map.contains(kv.key_ptr.*) and !isUnmerged(&state_by_path, kv.key_ptr.*)) {
             try setStaged(allocator, &state_by_path, a, kv.key_ptr.*, .deleted);
         }
     }
@@ -232,7 +238,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     const listing = try zigit.workdir.walk(allocator, io, work_root, &rs);
     defer zigit.workdir.freeEntries(allocator, listing);
     for (listing) |w_entry| {
-        if (!index_map.contains(w_entry.path)) {
+        if (!index_map.contains(w_entry.path) and !isUnmerged(&state_by_path, w_entry.path)) {
             try untracked.append(allocator, try a.dupe(u8, w_entry.path));
         }
     }
@@ -254,7 +260,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
         }
         defer if (tracking_opt) |t| allocator.free(@constCast(t.upstream_label));
 
-        try renderLong(allocator, io, branch_short, head_oid != null, tracking_opt, &state_by_path, untracked.items);
+        try renderLong(allocator, io, branch_short, head_oid != null, tracking_opt, &state_by_path, untracked.items, zigit.merge.state.under(io, repo.git_dir));
     }
 }
 
@@ -362,6 +368,25 @@ fn setUnstaged(
     ptr.unstaged = s;
 }
 
+fn isUnmerged(map: *const std.StringHashMapUnmanaged(PathState), path: []const u8) bool {
+    const st = map.get(path) orelse return false;
+    return st.sides != 0;
+}
+
+/// As `git status --porcelain` and the long format name the ways of being unmerged.
+fn unmergedNames(sides: u3) struct { code: *const [2]u8, label: []const u8 } {
+    return switch (sides) {
+        0 => unreachable,
+        1 => .{ .code = "DD", .label = "both deleted:   " },
+        2 => .{ .code = "AU", .label = "added by us:    " },
+        3 => .{ .code = "UD", .label = "deleted by them:" },
+        4 => .{ .code = "UA", .label = "added by them:  " },
+        5 => .{ .code = "DU", .label = "deleted by us:  " },
+        6 => .{ .code = "AA", .label = "both added:     " },
+        7 => .{ .code = "UU", .label = "both modified:  " },
+    };
+}
+
 fn statusChar(s: Status) u8 {
     return switch (s) {
         .unmodified => ' ',
@@ -397,7 +422,7 @@ fn renderPorcelain(
     defer rows.deinit(allocator);
     var it = state_by_path.iterator();
     while (it.next()) |kv| {
-        if (kv.value_ptr.staged == .unmodified and kv.value_ptr.unstaged == .unmodified) continue;
+        if (kv.value_ptr.staged == .unmodified and kv.value_ptr.unstaged == .unmodified and kv.value_ptr.sides == 0) continue;
         try rows.append(allocator, .{ .path = kv.key_ptr.*, .st = kv.value_ptr.* });
     }
     std.mem.sort(PorcelainRow, rows.items, {}, lessByPath(PorcelainRow));
@@ -405,6 +430,10 @@ fn renderPorcelain(
     const out = File.stdout();
     var line_buf: [4096]u8 = undefined;
     for (rows.items) |row| {
+        if (row.st.sides != 0) {
+            try out.writeStreamingAll(io, try std.fmt.bufPrint(&line_buf, "{s} {s}\n", .{ unmergedNames(row.st.sides).code, row.path }));
+            continue;
+        }
         const line = try std.fmt.bufPrint(&line_buf, "{c}{c} {s}\n", .{
             statusChar(row.st.staged),
             statusChar(row.st.unstaged),
@@ -430,6 +459,7 @@ fn renderLong(
     tracking: ?Tracking,
     state_by_path: *const std.StringHashMapUnmanaged(PathState),
     untracked: []const []const u8,
+    merging: bool,
 ) !void {
     const out = File.stdout();
     var buf: [4096]u8 = undefined;
@@ -438,6 +468,8 @@ fn renderLong(
     if (!has_commits) try out.writeStreamingAll(io, "\nNo commits yet\n");
     if (tracking) |t| try writeTrackingLines(io, &buf, t);
 
+    var unmerged_rows: std.ArrayListUnmanaged(LongRow) = .empty;
+    defer unmerged_rows.deinit(allocator);
     var staged_rows: std.ArrayListUnmanaged(LongRow) = .empty;
     defer staged_rows.deinit(allocator);
     var unstaged_rows: std.ArrayListUnmanaged(LongRow) = .empty;
@@ -447,6 +479,7 @@ fn renderLong(
     while (it.next()) |kv| {
         const st = kv.value_ptr.*;
         const path = kv.key_ptr.*;
+        if (st.sides != 0) try unmerged_rows.append(allocator, .{ .label = unmergedNames(st.sides).label, .path = path });
         switch (st.staged) {
             .added => try staged_rows.append(allocator, .{ .label = "new file", .path = path }),
             .modified => try staged_rows.append(allocator, .{ .label = "modified", .path = path }),
@@ -459,6 +492,15 @@ fn renderLong(
             .added, .unmodified => {},
         }
     }
+    std.mem.sort(LongRow, unmerged_rows.items, {}, lessByPath(LongRow));
+    if (unmerged_rows.items.len > 0) {
+        try out.writeStreamingAll(io, if (merging)
+            "\nYou have unmerged paths.\n  (fix conflicts, `zigit add` each file and run `zigit commit`)\n  (use `zigit merge --abort` to abort the merge)\n"
+        else
+            "\nYou have unmerged paths.\n  (fix conflicts and `zigit add` each file)\n");
+    } else if (merging) {
+        try out.writeStreamingAll(io, "\nAll conflicts fixed but you are still merging.\n  (use `zigit commit` to conclude the merge)\n");
+    }
     std.mem.sort(LongRow, staged_rows.items, {}, lessByPath(LongRow));
     std.mem.sort(LongRow, unstaged_rows.items, {}, lessByPath(LongRow));
 
@@ -468,6 +510,10 @@ fn renderLong(
             const line = try std.fmt.bufPrint(&buf, "\t{s}:   {s}\n", .{ r.label, r.path });
             try out.writeStreamingAll(io, line);
         }
+    }
+    if (unmerged_rows.items.len > 0) {
+        try out.writeStreamingAll(io, "\nUnmerged paths:\n");
+        for (unmerged_rows.items) |r| try out.writeStreamingAll(io, try std.fmt.bufPrint(&buf, "\t{s} {s}\n", .{ r.label, r.path }));
     }
     if (unstaged_rows.items.len > 0) {
         try out.writeStreamingAll(io, "\nChanges not staged for commit:\n");
@@ -488,7 +534,7 @@ fn renderLong(
         }
     }
 
-    if (staged_rows.items.len == 0 and unstaged_rows.items.len == 0 and untracked.len == 0) {
+    if (!merging and unmerged_rows.items.len == 0 and staged_rows.items.len == 0 and unstaged_rows.items.len == 0 and untracked.len == 0) {
         if (has_commits) {
             try out.writeStreamingAll(io, "\nnothing to commit, working tree clean\n");
         } else {

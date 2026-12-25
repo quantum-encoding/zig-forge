@@ -1,348 +1,119 @@
 // `zigit rebase ONTO`
 //
-// Replay every commit on the current branch since merge_base(HEAD,
-// ONTO) on top of ONTO. Each replay is a cherry-pick: a three-way
-// merge whose base is the commit's *original* parent.
+// Replay the commits of the current branch since its merge base with ONTO on top of ONTO.
+// Each is merged with its own parent as the base, its changes being "theirs". Merge commits
+// are replayed as what they changed against their first parent.
 //
-// Workflow:
-//
-//   1. Resolve current branch + tip + ONTO oid.
-//   2. base ← merge_base(tip, ONTO)
-//   3. If base == tip → "Already on top of ONTO."
-//   4. If base == ONTO → "Up to date" (already includes ONTO).
-//   5. Walk first-parent from tip back to base, collecting commits
-//      in chronological (oldest-first) order.
-//   6. new_tip ← ONTO
-//      for commit in to_replay:
-//        cherry-pick commit onto new_tip:
-//          base   = commit's original parent's tree
-//          ours   = new_tip's tree
-//          theirs = commit's tree
-//          three_way.merge(...)
-//          if conflicts → abort cleanly
-//        build merged tree, create new commit with new_tip as parent
-//        new_tip ← new commit oid
-//   7. Move HEAD's branch ref → new_tip; materialise.
-//
-// We don't yet support interactive rebase, --autostash, or
-// fixup/squash. Conflicts abort the whole rebase (no half-finished
-// state on disk because we only update HEAD at the very end).
+// Everything is made as objects first. The working tree, the index and the branch move once,
+// at the end; a conflict before that ends the rebase and changes nothing. There is no
+// interactive rebase and no going on after a conflict.
 
 const std = @import("std");
 const Io = std.Io;
-const File = Io.File;
-const Dir = Io.Dir;
 const zigit = @import("zigit");
+const moving = @import("moving.zig");
+const Session = moving.Session;
+const trees = zigit.merge.trees;
 
-const heads_dir = "refs/heads";
-
-pub fn run(
-    allocator: std.mem.Allocator,
-    io: Io,
-    environ: std.process.Environ,
-    args: []const []const u8,
-) !void {
+pub fn run(gpa: std.mem.Allocator, io: Io, environ: std.process.Environ, args: []const []const u8) !void {
     if (args.len != 1) return error.UsageRebaseOneOnto;
-    const onto_branch = args[0];
+    const name = args[0];
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var s: Session = undefined;
+    try s.open(arena.allocator(), io);
+    defer s.close();
 
-    var repo = try zigit.Repository.discover(allocator, io);
-    defer repo.deinit();
-    var store = repo.looseStore();
+    const current = try zigit.refs.resolveSymbolic(s.arena, io, s.repo.git_dir, zigit.refs.head_path);
+    if (!std.mem.startsWith(u8, current, "refs/heads/")) return error.HeadIsDetached;
+    const tip = (try zigit.refs.tryResolve(s.arena, io, s.repo.git_dir, current)) orelse return error.UnbornBranch;
+    const onto = (try zigit.refs.tryResolve(s.arena, io, s.repo.git_dir, try std.fmt.allocPrint(s.arena, "refs/heads/{s}", .{name}))) orelse return error.OntoNotFound;
 
-    const current_full = try zigit.refs.resolveSymbolic(allocator, io, repo.git_dir, zigit.refs.head_path);
-    defer allocator.free(current_full);
-    if (!std.mem.startsWith(u8, current_full, "refs/heads/")) return error.HeadIsDetached;
-    const tip = (try zigit.refs.tryResolve(allocator, io, repo.git_dir, current_full)) orelse return error.UnbornBranch;
-
-    var ref_buf: [Dir.max_path_bytes]u8 = undefined;
-    const onto_ref = try std.fmt.bufPrint(&ref_buf, "{s}/{s}", .{ heads_dir, onto_branch });
-    const onto = (try zigit.refs.tryResolve(allocator, io, repo.git_dir, onto_ref)) orelse return error.OntoNotFound;
-
-    if (tip.eql(onto)) {
-        try File.stdout().writeStreamingAll(io, "Current branch already at onto.\n");
-        return;
+    if (tip.eql(onto)) return s.print("Current branch already at onto.\n", .{});
+    try s.mustBeSettled("Rebasing");
+    const bases = try moving.bases(&s, tip, onto);
+    if (bases.len > 1) {
+        try s.say("error: {s} was merged into this branch, or the other way round, more than once; zigit cannot rebase that. Nothing was changed.\n", .{name});
+        return error.MergeConflict;
     }
+    if (bases[0].eql(onto)) return s.print("Onto is an ancestor of current branch — nothing to rebase.\n", .{});
 
-    const base_oid = (try zigit.merge.base.find(allocator, &store, tip, onto)) orelse return error.NoCommonAncestor;
+    const head = try trees.loadCommit(s.arena, &s.store, tip);
+    const c = s.context();
+    const local = try zigit.checkout.localChanges(&c, head);
+    if (local.len > 0) return s.refuse(local, "rebase");
 
-    if (base_oid.eql(tip)) {
-        try File.stdout().writeStreamingAll(io, "Current branch is already an ancestor of onto — fast-forwarding.\n");
-        try checkoutAndMove(allocator, io, &repo, &store, current_full, onto);
-        try logRebase(allocator, io, environ, &repo, current_full, tip, onto, onto_branch);
-        return;
-    }
-    if (base_oid.eql(onto)) {
-        try File.stdout().writeStreamingAll(io, "Onto is an ancestor of current branch — nothing to rebase.\n");
-        return;
-    }
-
-    // Collect commits to replay (tip → base, exclusive), reverse to oldest-first.
-    var to_replay: std.ArrayListUnmanaged(zigit.Oid) = .empty;
-    defer to_replay.deinit(allocator);
-    var current = tip;
-    while (!current.eql(base_oid)) {
-        try to_replay.append(allocator, current);
-        current = try firstParent(allocator, &store, current) orelse return error.WalkedPastBase;
-    }
-    std.mem.reverse(zigit.Oid, to_replay.items);
-
-    var msg_buf: [256]u8 = undefined;
-    const start = try std.fmt.bufPrint(
-        &msg_buf,
-        "Rebasing {d} commits onto {s}\n",
-        .{ to_replay.items.len, onto_branch },
-    );
-    try File.stdout().writeStreamingAll(io, start);
-
-    // Replay one by one.
     var new_tip = onto;
-    var cfg = try zigit.config.load(allocator, io, repo.git_dir);
-    defer cfg.deinit();
-
-    const author_name = try resolveString(allocator, environ, &cfg, "GIT_AUTHOR_NAME", "user.name", "zigit");
-    defer allocator.free(author_name);
-    const author_email = try resolveString(allocator, environ, &cfg, "GIT_AUTHOR_EMAIL", "user.email", "zigit@local");
-    defer allocator.free(author_email);
-
-    for (to_replay.items, 0..) |commit_oid, i| {
-        const replayed = cherryPick(allocator, io, environ, &store, new_tip, commit_oid, author_name, author_email) catch |err| switch (err) {
-            error.MergeConflict => {
-                var buf: [256]u8 = undefined;
-                const oops = try std.fmt.bufPrint(
-                    &buf,
-                    "rebase: conflict at commit {d}/{d} — aborting (working tree unchanged).\n",
-                    .{ i + 1, to_replay.items.len },
-                );
-                try File.stderr().writeStreamingAll(io, oops);
-                return error.MergeConflict;
-            },
-            else => return err,
+    if (bases[0].eql(tip)) {
+        try s.print("Current branch is already an ancestor of onto — fast-forwarding.\n", .{});
+    } else {
+        var replay: std.ArrayList(zigit.Oid) = .empty;
+        var at = tip;
+        while (!at.eql(bases[0])) {
+            try replay.append(s.arena, at);
+            const parents = (try parse(&s, at)).parent_oids;
+            if (parents.len == 0) return error.WalkedPastBase;
+            at = parents[0];
+        }
+        std.mem.reverse(zigit.Oid, replay.items);
+        try s.print("Rebasing {d} commits onto {s}\n", .{ replay.items.len, name });
+        const committer = try zigit.reflog.identityFromEnviron(s.arena, io, environ, s.repo.git_dir);
+        const when = try zigit.reflog.timestampFromEnviron(io, environ);
+        for (replay.items, 1..) |commit, i| new_tip = replayOne(&s, new_tip, commit, name, .{ .name = committer.name, .email = committer.email, .when_unix = when }) catch |e| {
+            if (e == error.MergeConflict) try s.say("rebase: conflict at commit {d}/{d} ({s}). Nothing was changed.\n", .{ i, replay.items.len, hexOf(commit)[0..7] });
+            return e;
         };
-        new_tip = replayed;
     }
 
-    // Now atomically move the branch + materialise the new tip.
-    try checkoutAndMove(allocator, io, &repo, &store, current_full, new_tip);
-    try logRebase(allocator, io, environ, &repo, current_full, tip, new_tip, onto_branch);
-
-    var hex: [40]u8 = undefined;
-    new_tip.toHex(&hex);
-    const done = try std.fmt.bufPrint(&msg_buf, "Rebased to {s}\n", .{hex[0..7]});
-    try File.stdout().writeStreamingAll(io, done);
-}
-
-fn logRebase(
-    allocator: std.mem.Allocator,
-    io: Io,
-    environ: std.process.Environ,
-    repo: *zigit.Repository,
-    current_ref: []const u8,
-    old_tip: zigit.Oid,
-    new_tip: zigit.Oid,
-    onto_branch: []const u8,
-) !void {
-    const id = try zigit.reflog.identityFromEnviron(allocator, io, environ, repo.git_dir);
-    defer zigit.reflog.deinitIdentity(allocator, id);
+    const move = try s.plan(head, .{ .clean = try trees.loadCommit(s.arena, &s.store, new_tip), .conflicts = &.{} }, "rebase");
+    try s.keepOrigHead(tip);
+    try zigit.checkout.carryOut(&c, s.repo.git_dir, move, false);
+    try zigit.refs.update(io, s.repo.git_dir, current, new_tip);
+    const id = try zigit.reflog.identityFromEnviron(s.arena, io, environ, s.repo.git_dir);
     const ts = try zigit.reflog.timestampFromEnviron(io, environ);
-    var buf: [256]u8 = undefined;
-    const msg = try std.fmt.bufPrint(&buf, "rebase finished: returning to {s}", .{onto_branch});
-    try zigit.reflog.logUpdate(allocator, io, repo.git_dir, current_ref, old_tip, new_tip, id, ts, msg);
+    try zigit.reflog.logUpdate(s.arena, io, s.repo.git_dir, current, tip, new_tip, id, ts, try std.fmt.allocPrint(s.arena, "rebase finished: returning to {s}", .{name}));
+    if (!bases[0].eql(tip)) try s.print("Rebased to {s}\n", .{hexOf(new_tip)[0..7]});
 }
 
-/// Cherry-pick `commit_oid` (whose original parent's tree is the
-/// merge base) on top of `onto_tip`. Returns the new commit oid.
-fn cherryPick(
-    allocator: std.mem.Allocator,
-    io: Io,
-    environ: std.process.Environ,
-    store: *zigit.LooseStore,
-    onto_tip: zigit.Oid,
-    commit_oid: zigit.Oid,
-    author_name: []const u8,
-    author_email: []const u8,
-) !zigit.Oid {
-    var commit_obj = try store.read(allocator, commit_oid);
-    defer commit_obj.deinit(allocator);
-    var parsed = try zigit.object.commit.parse(allocator, commit_obj.payload);
-    defer parsed.deinit(allocator);
+/// Put `commit` on top of `onto`, with its author and message.
+fn replayOne(s: *Session, onto: zigit.Oid, commit: zigit.Oid, onto_name: []const u8, committer: zigit.object.commit.Author) !zigit.Oid {
+    const old = try parse(s, commit);
+    const parent = try trees.loadCommit(s.arena, &s.store, old.parent_oids[0]);
+    const ours = try trees.loadCommit(s.arena, &s.store, onto);
+    const theirs = try trees.load(s.arena, &s.store, old.tree_oid);
+    var options = try s.style();
+    options.ours = onto_name;
+    options.theirs = hexOf(commit)[0..7];
+    const m = try trees.merge(s.arena, &s.store, parent, ours, theirs, options);
+    if (m.conflicts.len > 0) {
+        try s.tellConflicts(m.conflicts, options.ours, options.theirs);
+        return error.MergeConflict;
+    }
+    const tree = try trees.write(s.arena, &s.store, m.clean);
+    const parent_tree = try trees.treeOf(s.arena, &s.store, old.parent_oids[0]);
+    // ONTO has all of it already.
+    if (tree.eql(try trees.treeOf(s.arena, &s.store, onto)) and !parent_tree.eql(old.tree_oid)) return onto;
 
-    if (parsed.parent_oids.len == 0) return error.RootCommitInRebase;
-    const original_parent = parsed.parent_oids[0];
-
-    const base_tree = try treeOfCommit(allocator, store, original_parent);
-    const ours_tree = try treeOfCommit(allocator, store, onto_tip);
-    const theirs_tree = parsed.tree_oid;
-
-    var base_map = try buildMap(allocator, store, base_tree);
-    defer freeMap(allocator, &base_map);
-    var ours_map = try buildMap(allocator, store, ours_tree);
-    defer freeMap(allocator, &ours_map);
-    var theirs_map = try buildMap(allocator, store, theirs_tree);
-    defer freeMap(allocator, &theirs_map);
-
-    var result = try zigit.merge.three_way.merge(allocator, base_map, ours_map, theirs_map);
-    defer result.deinit(allocator);
-
-    if (result.conflicts.len > 0) return error.MergeConflict;
-
-    const merged_tree = try buildTreeFromResolved(allocator, store, result.merged);
-
-    const when_unix = try resolveUnixOrNow(io, environ, "GIT_AUTHOR_DATE");
-    const parents = [_]zigit.Oid{onto_tip};
-    const payload = try zigit.object.commit.serialize(allocator, .{
-        .tree_oid = merged_tree,
-        .parent_oids = &parents,
-        .author = .{ .name = author_name, .email = author_email, .when_unix = when_unix },
-        .committer = .{ .name = author_name, .email = author_email, .when_unix = when_unix },
-        .message = parsed.message,
+    const payload = try zigit.object.commit.serialize(s.arena, .{
+        .tree_oid = tree,
+        .parent_oids = &.{onto},
+        .author = try zigit.object.commit.parseIdent(old.author_line),
+        .committer = committer,
+        .message = old.message,
     });
-    defer allocator.free(payload);
-
-    const new_oid = zigit.object.computeOid(.commit, payload);
-    try store.write(allocator, .commit, payload, new_oid);
-    return new_oid;
-}
-
-fn checkoutAndMove(
-    allocator: std.mem.Allocator,
-    io: Io,
-    repo: *zigit.Repository,
-    store: *zigit.LooseStore,
-    current_ref: []const u8,
-    new_tip: zigit.Oid,
-) !void {
-    const tree = try treeOfCommit(allocator, store, new_tip);
-    var work_root = try openWorkRoot(io, repo);
-    defer work_root.close(io);
-    try zigit.worktree.applyTree(allocator, io, work_root, store, tree);
-    try zigit.refs.update(io, repo.git_dir, current_ref, new_tip);
-}
-
-// ── Helpers (mirror cli/merge.zig — small enough to duplicate; a
-// shared cherry-pick module is fair game as a follow-up) ─────────────
-
-fn firstParent(allocator: std.mem.Allocator, store: *zigit.LooseStore, oid: zigit.Oid) !?zigit.Oid {
-    var obj = try store.read(allocator, oid);
-    defer obj.deinit(allocator);
-    var parsed = try zigit.object.commit.parse(allocator, obj.payload);
-    defer parsed.deinit(allocator);
-    if (parsed.parent_oids.len == 0) return null;
-    return parsed.parent_oids[0];
-}
-
-fn openWorkRoot(io: Io, repo: *zigit.Repository) !Dir {
-    const root = std.fs.path.dirname(repo.git_dir_path) orelse return error.NoWorkTree;
-    return try Dir.openDirAbsolute(io, root, .{});
-}
-
-fn treeOfCommit(allocator: std.mem.Allocator, store: *zigit.LooseStore, commit_oid: zigit.Oid) !zigit.Oid {
-    var commit_obj = try store.read(allocator, commit_oid);
-    defer commit_obj.deinit(allocator);
-    if (commit_obj.kind != .commit) return error.NotACommit;
-    var parsed = try zigit.object.commit.parse(allocator, commit_obj.payload);
-    defer parsed.deinit(allocator);
-    return parsed.tree_oid;
-}
-
-fn buildMap(allocator: std.mem.Allocator, store: *zigit.LooseStore, tree_oid: zigit.Oid) !zigit.merge.three_way.Map {
-    var map: zigit.merge.three_way.Map = .empty;
-    errdefer freeMap(allocator, &map);
-
-    const Reader = struct {
-        s: *zigit.LooseStore,
-        a: std.mem.Allocator,
-        fn read(self: @This(), oid: zigit.Oid) ![]const u8 {
-            const loaded = try self.s.read(self.a, oid);
-            return loaded.payload;
-        }
-    };
-    const leaves = try zigit.object.tree.walkRecursive(allocator, tree_oid, Reader{ .s = store, .a = allocator }, Reader.read);
-    defer zigit.object.tree.freeLeaves(allocator, leaves);
-    for (leaves) |l| {
-        const owned = try allocator.dupe(u8, l.path);
-        try map.put(allocator, owned, .{ .mode = l.mode, .oid = l.oid });
-    }
-    return map;
-}
-
-fn freeMap(allocator: std.mem.Allocator, map: *zigit.merge.three_way.Map) void {
-    var it = map.keyIterator();
-    while (it.next()) |k| allocator.free(k.*);
-    map.deinit(allocator);
-}
-
-fn buildTreeFromResolved(
-    allocator: std.mem.Allocator,
-    store: *zigit.LooseStore,
-    resolved: []const zigit.merge.three_way.Resolved,
-) !zigit.Oid {
-    return try buildTreeRec(allocator, store, resolved, "");
-}
-
-fn buildTreeRec(
-    allocator: std.mem.Allocator,
-    store: *zigit.LooseStore,
-    entries: []const zigit.merge.three_way.Resolved,
-    prefix: []const u8,
-) !zigit.Oid {
-    var subdirs: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged(zigit.merge.three_way.Resolved)) = .empty;
-    defer {
-        var it = subdirs.iterator();
-        while (it.next()) |kv| kv.value_ptr.deinit(allocator);
-        subdirs.deinit(allocator);
-    }
-    var tree_entries: std.ArrayListUnmanaged(zigit.object.TreeEntry) = .empty;
-    defer tree_entries.deinit(allocator);
-
-    for (entries) |e| {
-        if (!std.mem.startsWith(u8, e.path, prefix)) continue;
-        const rel = e.path[prefix.len..];
-        if (rel.len == 0) continue;
-        if (std.mem.indexOfScalar(u8, rel, '/')) |slash| {
-            const component = rel[0..slash];
-            const gop = try subdirs.getOrPut(allocator, component);
-            if (!gop.found_existing) gop.value_ptr.* = .empty;
-            try gop.value_ptr.append(allocator, e);
-        } else {
-            try tree_entries.append(allocator, .{ .mode = e.mode, .name = rel, .oid = e.oid });
-        }
-    }
-
-    var sit = subdirs.iterator();
-    while (sit.next()) |kv| {
-        const sub_prefix = try std.fmt.allocPrint(allocator, "{s}{s}/", .{ prefix, kv.key_ptr.* });
-        defer allocator.free(sub_prefix);
-        const sub_oid = try buildTreeRec(allocator, store, kv.value_ptr.items, sub_prefix);
-        try tree_entries.append(allocator, .{
-            .mode = zigit.object.tree.tree_mode_octal,
-            .name = kv.key_ptr.*,
-            .oid = sub_oid,
-        });
-    }
-    std.mem.sort(zigit.object.TreeEntry, tree_entries.items, {}, zigit.object.tree.lessThanForTree);
-
-    const payload = try zigit.object.tree.serialize(allocator, tree_entries.items);
-    defer allocator.free(payload);
-    const oid = zigit.object.computeOid(.tree, payload);
-    try store.write(allocator, .tree, payload, oid);
+    const oid = zigit.object.computeOid(.commit, payload);
+    try s.store.write(s.arena, .commit, payload, oid);
     return oid;
 }
 
-fn resolveString(
-    allocator: std.mem.Allocator,
-    environ: std.process.Environ,
-    cfg: *const zigit.config.Config,
-    env_key: []const u8,
-    config_key: []const u8,
-    fallback: []const u8,
-) ![]u8 {
-    if (environ.getPosix(env_key)) |v| return try allocator.dupe(u8, v);
-    if (cfg.get(config_key)) |v| return try allocator.dupe(u8, v);
-    return try allocator.dupe(u8, fallback);
+fn parse(s: *Session, commit: zigit.Oid) !zigit.object.commit.Parsed {
+    const x = try s.store.read(s.arena, commit);
+    if (x.kind != .commit) return error.NotACommit;
+    return zigit.object.commit.parse(s.arena, x.payload);
 }
 
-fn resolveUnixOrNow(io: Io, environ: std.process.Environ, env_key: []const u8) !i64 {
-    if (environ.getPosix(env_key)) |v| return try std.fmt.parseInt(i64, v, 10);
-    const now: std.Io.Timestamp = .now(io, .real);
-    return @intCast(@divFloor(now.nanoseconds, std.time.ns_per_s));
+fn hexOf(oid: zigit.Oid) [40]u8 {
+    var hex: [40]u8 = undefined;
+    oid.toHex(&hex);
+    return hex;
 }

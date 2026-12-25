@@ -61,6 +61,9 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     });
     defer rs.deinit();
 
+    var index = try zigit.Index.load(allocator, io, repo.git_dir);
+    defer index.deinit();
+
     // Classify each arg.
     var explicit_files: std.ArrayListUnmanaged([]const u8) = .empty;
     defer explicit_files.deinit(allocator);
@@ -82,9 +85,10 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
             continue;
         }
 
-        const stat = work_root.statFile(io, norm, .{}) catch |err| switch (err) {
-            error.FileNotFound => {
-                try missing_paths.append(allocator, raw_arg);
+        const stat = work_root.statFile(io, norm, .{ .follow_symlinks = false }) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir => {
+                // A tracked path that is gone is staged as deleted.
+                if (tracks(&index, norm)) try dir_prefixes.append(allocator, norm) else try missing_paths.append(allocator, raw_arg);
                 continue;
             },
             else => return err,
@@ -176,11 +180,24 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
         try File.stderr().writeStreamingAll(io, "hint: Use -f if you really want to add them.\n");
     }
 
+    // Tracked files under the arguments that are gone from disk.
+    var gone: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer gone.deinit(allocator);
+    for (index.entries.items) |e| {
+        if (e.mode == zigit.merge.trees.mode_module) continue;
+        if (!matchesAnyPrefix(e.path, dir_prefixes.items) and !contains(dir_prefixes.items, e.path)) continue;
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        defer arena.deinit();
+        switch (try zigit.checkout.look(arena.allocator(), io, work_root, e.path)) {
+            .nothing, .directory => try gone.append(allocator, e.path),
+            .file, .other => {},
+        }
+    }
+
     // Stage everything.
-    if (to_stage.items.len > 0) {
-        var index = try zigit.Index.load(allocator, io, repo.git_dir);
-        defer index.deinit();
+    if (to_stage.items.len > 0 or gone.items.len > 0) {
         var store = repo.looseStore();
+        for (gone.items) |p| _ = index.remove(p);
         for (to_stage.items) |p| {
             try addOne(allocator, io, work_root, &store, &index, p);
         }
@@ -217,6 +234,17 @@ fn matchesAnyPrefix(path: []const u8, prefixes: []const []const u8) bool {
     return false;
 }
 
+/// Whether the index has `path`, or files below it.
+fn tracks(index: *const zigit.Index, path: []const u8) bool {
+    for (index.entries.items) |e| if (std.mem.eql(u8, e.path, path) or matchesAnyPrefix(e.path, &.{path})) return true;
+    return false;
+}
+
+fn contains(list: []const []const u8, path: []const u8) bool {
+    for (list) |p| if (std.mem.eql(u8, p, path)) return true;
+    return false;
+}
+
 fn openWorkRoot(io: Io, repo: *zigit.Repository) !Dir {
     const root_path = std.fs.path.dirname(repo.git_dir_path) orelse return error.NoWorkTree;
     return Dir.openDirAbsolute(io, root_path, .{ .iterate = true });
@@ -238,50 +266,15 @@ fn addOne(
     index: *zigit.Index,
     rel_path: []const u8,
 ) !void {
-    var file = try work_root.openFile(io, rel_path, .{});
-    defer file.close(io);
-    const stat = try file.stat(io);
-
-    const content = try work_root.readFileAlloc(io, rel_path, allocator, .unlimited);
-    defer allocator.free(content);
-
-    const oid = zigit.object.computeOid(.blob, content);
-    try store.write(allocator, .blob, content, oid);
-
-    const mode_value: u32 = blk: {
-        if (@TypeOf(stat.permissions).has_executable_bit) {
-            const m = stat.permissions.toMode();
-            if ((m & 0o111) != 0) break :blk @intFromEnum(zigit.index.Mode.executable);
-        }
-        break :blk @intFromEnum(zigit.index.Mode.regular);
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    // A link is staged as a link, whatever it points to.
+    const f = switch (try zigit.checkout.look(arena.allocator(), io, work_root, rel_path)) {
+        .file => |f| f,
+        else => return error.NotAFile,
     };
-
-    const flags_path_len: u16 = if (rel_path.len > 0xFFF) 0xFFF else @intCast(rel_path.len);
-
-    try index.upsert(.{
-        .ctime_s = clampSeconds(stat.ctime.nanoseconds),
-        .ctime_ns = clampNanos(stat.ctime.nanoseconds),
-        .mtime_s = clampSeconds(stat.mtime.nanoseconds),
-        .mtime_ns = clampNanos(stat.mtime.nanoseconds),
-        .dev = 0,
-        .ino = @truncate(@as(u128, @bitCast(@as(i128, stat.inode)))),
-        .mode = mode_value,
-        .uid = 0,
-        .gid = 0,
-        .file_size = std.math.cast(u32, stat.size) orelse std.math.maxInt(u32),
-        .oid = oid,
-        .flags = flags_path_len,
-        .path = rel_path,
-    });
-}
-
-fn clampSeconds(ns: i96) u32 {
-    const seconds = @divFloor(ns, std.time.ns_per_s);
-    if (seconds < 0) return 0;
-    if (seconds > std.math.maxInt(u32)) return std.math.maxInt(u32);
-    return @intCast(seconds);
-}
-
-fn clampNanos(ns: i96) u32 {
-    return @intCast(@mod(ns, std.time.ns_per_s));
+    try store.write(allocator, .blob, f.bytes, f.slot.oid);
+    var e: zigit.index.Entry = .without(rel_path, f.slot.mode, f.slot.oid, 0);
+    e.takeStat(f.stat);
+    try index.upsert(e);
 }

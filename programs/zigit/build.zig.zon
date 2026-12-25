@@ -4,7 +4,9 @@
     .fingerprint = 0x9da10f94aaf39686,
     .minimum_zig_version = "0.17.0",
 
-    .dependencies = .{},
+    .dependencies = .{
+        .zig_delta = .{ .path = "../zig_delta" },
+    },
 
     .paths = .{
         "build.zig",

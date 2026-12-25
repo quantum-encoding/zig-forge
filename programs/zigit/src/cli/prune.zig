@@ -1,8 +1,8 @@
 // `zigit prune [--dry-run]`
 //
 // Walk every ref (HEAD + everything under refs/{heads,tags}/ +
-// packed-refs entries + every reflog entry's new oid) to build a
-// reachable set, then delete any loose object that isn't in it.
+// packed-refs entries + every reflog entry's new oid, the index, the
+// stashes and a merge under way) to build a reachable set, then delete any loose object that isn't in it.
 //
 // What we deliberately don't do:
 //   * Honour `--expire <when>` / `gc.pruneExpire`. Real git defaults
@@ -125,6 +125,20 @@ fn collectReachable(
     // for the grace period). We don't model the grace period — these
     // oids count as reachable forever.
     try collectReflogOids(allocator, io, repo.git_dir, &tips);
+
+    // What is not committed yet: staged files, the sides of a merge under way, and stashes.
+    var index = try zigit.Index.load(allocator, io, repo.git_dir);
+    defer index.deinit();
+    for (index.entries.items) |e| if (e.mode != zigit.merge.trees.mode_module) try reachable.put(allocator, e.oid.bytes, {});
+    for ([_][]const u8{ "MERGE_HEAD", "ORIG_HEAD", "zigit-stash-list" }) |name| {
+        const text = repo.git_dir.readFileAlloc(io, name, allocator, .unlimited) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        defer allocator.free(text);
+        var lines = std.mem.tokenizeAny(u8, text, "\r\n");
+        while (lines.next()) |l| try tips.append(allocator, zigit.Oid.fromHex(l) catch continue);
+    }
 
     const empty: std.AutoHashMapUnmanaged([20]u8, void) = .empty;
     for (tips.items) |tip| {

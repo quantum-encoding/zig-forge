@@ -72,6 +72,12 @@ pub fn run(allocator: std.mem.Allocator, io: Io, environ: std.process.Environ, a
     // Snapshot old tip for the reflog.
     const old_oid = try zigit.refs.tryResolve(allocator, io, repo.git_dir, branch_ref);
 
+    if (mode == .soft and zigit.merge.state.under(io, repo.git_dir)) return error.SoftResetInTheMiddleOfAMerge;
+
+    // What is tracked now, to take away with --hard what the target does not have.
+    var before = try zigit.Index.load(allocator, io, repo.git_dir);
+    defer before.deinit();
+
     // 1. Always: move the branch ref.
     try zigit.refs.update(io, repo.git_dir, branch_ref, target_oid);
 
@@ -97,6 +103,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, environ: std.process.Environ, a
     // 2. --mixed and --hard: rewrite index from target's tree.
     const tree_oid = try treeOfCommit(allocator, &store, target_oid);
     try rebuildIndexFromTree(allocator, io, &repo, &store, tree_oid);
+    try zigit.merge.state.end(io, repo.git_dir);
 
     if (mode == .mixed) {
         try printSummary(io, target_oid, "mixed");
@@ -106,9 +113,28 @@ pub fn run(allocator: std.mem.Allocator, io: Io, environ: std.process.Environ, a
     // 3. --hard: also rewrite the work tree.
     var work_root = try openWorkRoot(io, &repo);
     defer work_root.close(io);
+    try removeUntracked(allocator, io, &repo, work_root, &before);
     try zigit.worktree.applyTree(allocator, io, work_root, &store, tree_oid);
 
     try printSummary(io, target_oid, "hard");
+}
+
+/// Take away the files that were tracked and are no more.
+fn removeUntracked(allocator: std.mem.Allocator, io: Io, repo: *zigit.Repository, work_root: Dir, before: *const zigit.Index) !void {
+    var after = try zigit.Index.load(allocator, io, repo.git_dir);
+    defer after.deinit();
+    var keep = try zigit.checkout.indexMap(allocator, &after);
+    defer keep.deinit(allocator);
+    var gone: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer gone.deinit(allocator);
+    for (before.entries.items) |e| {
+        if (keep.contains(e.path)) continue;
+        // Not through a link that has taken the place of a directory.
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        defer arena.deinit();
+        if (try zigit.checkout.look(arena.allocator(), io, work_root, e.path) == .file) try gone.append(allocator, e.path);
+    }
+    try zigit.worktree.removePaths(io, work_root, gone.items);
 }
 
 fn resolveCommitish(

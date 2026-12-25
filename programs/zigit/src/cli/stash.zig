@@ -7,8 +7,9 @@
 //   * Each stash is a commit object:
 //       tree      = snapshot of the work tree (every indexed path's
 //                   current on-disk content)
-//       parent    = HEAD when stashed (so `pop` knows the base for
-//                   the three-way merge that re-applies the stash)
+//       parents   = HEAD when stashed (so `pop` knows the base for
+//                   the three-way merge that re-applies the stash),
+//                   and a commit of what was staged
 //       message   = "stash on <branch>: <user-msg-or-head-subject>"
 //   * The stack lives in .git/zigit-stash-list, one oid per line,
 //     newest first. (Real git uses the reflog of refs/stash for this;
@@ -19,11 +20,11 @@
 //                   + index to HEAD. Refuses if HEAD is unborn or
 //                   there are no local changes.
 //   list            Print one line per stash: `stash@{N}: <subject>`
-//   pop             Apply the top stash via three-way merge against
-//                   HEAD, then drop it. Aborts with conflicts left in
-//                   the work tree if the merge isn't clean (drop
-//                   doesn't happen so the user can retry after
-//                   resolving).
+//   pop             Merge the top stash into the index and the work
+//                   tree, then drop it. As with git, what it changes
+//                   is left unstaged. With conflicts, both are left
+//                   as after a merge, and the stash is kept. Refuses
+//                   if it would overwrite something.
 //   drop            Just remove the top stash without applying.
 
 const std = @import("std");
@@ -31,6 +32,8 @@ const Io = std.Io;
 const File = Io.File;
 const Dir = Io.Dir;
 const zigit = @import("zigit");
+const Session = @import("moving.zig").Session;
+const trees = zigit.merge.trees;
 
 const stash_list_file = "zigit-stash-list";
 
@@ -58,7 +61,7 @@ pub fn run(
 // ── push ──────────────────────────────────────────────────────────────────────
 
 fn cmdPush(
-    allocator: std.mem.Allocator,
+    gpa: std.mem.Allocator,
     io: Io,
     environ: std.process.Environ,
     args: []const []const u8,
@@ -75,29 +78,55 @@ fn cmdPush(
         }
     }
 
-    var repo = try zigit.Repository.discover(allocator, io);
-    defer repo.deinit();
-    var store = repo.looseStore();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var s: Session = undefined;
+    try s.open(allocator, io);
+    defer s.close();
+    try s.mustBeSettled("Stashing");
+    const repo = &s.repo;
+    const store = &s.store;
 
     const head_oid = (try zigit.refs.tryResolve(allocator, io, repo.git_dir, zigit.refs.head_path)) orelse
         return error.UnbornBranch;
-    const head_tree = try treeOfCommit(allocator, &store, head_oid);
+    const head = try trees.loadCommit(allocator, store, head_oid);
 
-    var work_root = try openWorkRoot(io, &repo);
-    defer work_root.close(io);
+    // Every indexed path as it is on disk. Untracked files are not stashed.
+    var now: trees.Map = .empty;
+    for (s.index.entries.items) |e| {
+        if (e.mode == trees.mode_module) {
+            try now.put(allocator, e.path, .{ .mode = e.mode, .oid = e.oid });
+            continue;
+        }
+        switch (try zigit.checkout.look(allocator, io, s.root, e.path)) {
+            .file => |f| {
+                try store.write(allocator, .blob, f.bytes, f.slot.oid);
+                var slot = f.slot;
+                if (!s.context().exec_bit and slot.mode != 0o120000 and e.mode != 0o120000) slot.mode = e.mode;
+                try now.put(allocator, e.path, slot);
+            },
+            .nothing => {},
+            // Something else has taken its place, which a stash cannot hold.
+            .directory, .other => return s.refuse(&.{.{ .path = e.path, .kind = .changed }}, "stash"),
+        }
+    }
+    const workdir_tree = try trees.write(allocator, store, now);
 
-    var index = try zigit.Index.load(allocator, io, repo.git_dir);
-    defer index.deinit();
-
-    // Build a tree from the workdir's current content, walking every
-    // indexed path. (Untracked files are NOT stashed — that's the
-    // `--include-untracked` flag we don't support yet.)
-    const workdir_tree = try snapshotWorkdirTree(allocator, io, work_root, &store, &index);
-
-    if (workdir_tree.eql(head_tree)) {
+    if (workdir_tree.eql(try trees.treeOf(allocator, store, head_oid))) {
         try File.stdout().writeStreamingAll(io, "No local changes to save\n");
         return;
     }
+
+    // Back to HEAD. All that goes is in the stash; files that were only in the index go, too.
+    const staged_map = try zigit.checkout.indexMap(allocator, &s.index);
+    var index: zigit.Index = .empty(allocator);
+    var it = now.iterator();
+    while (it.next()) |kv| try index.append(.without(kv.key_ptr.*, kv.value_ptr.mode, kv.value_ptr.oid, 0));
+    index.sort();
+    s.index = index;
+    const c = s.context();
+    const move = try s.plan(now, .{ .clean = head, .conflicts = &.{} }, "stash");
 
     // Author + commit.
     var cfg = try zigit.config.load(allocator, io, repo.git_dir);
@@ -124,12 +153,23 @@ fn cmdPush(
         try std.fmt.allocPrint(allocator, "stash on {s}: {s}\n", .{ branch_short, head_subject });
     defer allocator.free(message);
 
-    const parents = [_]zigit.Oid{head_oid};
+    const author: zigit.object.commit.Author = .{ .name = author_name, .email = author_email, .when_unix = when_unix };
+    // What was staged is a commit of its own, as in git's stashes. `pop` does not use it.
+    const staged = try zigit.object.commit.serialize(allocator, .{
+        .tree_oid = try trees.write(allocator, store, staged_map),
+        .parent_oids = &.{head_oid},
+        .author = author,
+        .committer = author,
+        .message = try std.fmt.allocPrint(allocator, "index on {s}: {s}\n", .{ branch_short, head_subject }),
+    });
+    const staged_oid = zigit.object.computeOid(.commit, staged);
+    try store.write(allocator, .commit, staged, staged_oid);
+
     const payload = try zigit.object.commit.serialize(allocator, .{
         .tree_oid = workdir_tree,
-        .parent_oids = &parents,
-        .author = .{ .name = author_name, .email = author_email, .when_unix = when_unix },
-        .committer = .{ .name = author_name, .email = author_email, .when_unix = when_unix },
+        .parent_oids = &.{ head_oid, staged_oid },
+        .author = author,
+        .committer = author,
         .message = message,
     });
     defer allocator.free(payload);
@@ -140,9 +180,7 @@ fn cmdPush(
     // Push onto the stack.
     try pushStashOnto(allocator, io, repo.git_dir, stash_oid);
 
-    // Reset workdir + index to HEAD.
-    try zigit.worktree.applyTree(allocator, io, work_root, &store, head_tree);
-    try rebuildIndexFromTree(allocator, io, &repo, &store, head_tree);
+    try zigit.checkout.carryOut(&c, repo.git_dir, move, false);
 
     var hex: [40]u8 = undefined;
     stash_oid.toHex(&hex);
@@ -178,69 +216,39 @@ fn cmdList(allocator: std.mem.Allocator, io: Io) !void {
 
 // ── pop ───────────────────────────────────────────────────────────────────────
 
-fn cmdPop(allocator: std.mem.Allocator, io: Io) !void {
-    var repo = try zigit.Repository.discover(allocator, io);
-    defer repo.deinit();
-    var store = repo.looseStore();
+fn cmdPop(gpa: std.mem.Allocator, io: Io) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var s: Session = undefined;
+    try s.open(arena.allocator(), io);
+    defer s.close();
+    try s.mustBeSettled("Applying a stash");
 
-    const oids = try readStashList(allocator, io, repo.git_dir);
-    defer allocator.free(oids);
+    const oids = try readStashList(s.arena, io, s.repo.git_dir);
     if (oids.len == 0) return error.StashIsEmpty;
+    const stash = try s.store.read(s.arena, oids[0]);
+    const parsed = try zigit.object.commit.parse(s.arena, stash.payload);
+    if (parsed.parent_oids.len == 0) return error.MalformedStash;
 
-    const top = oids[0];
-
-    // Decode the stash.
-    var stash_obj = try store.read(allocator, top);
-    defer stash_obj.deinit(allocator);
-    var stash_parsed = try zigit.object.commit.parse(allocator, stash_obj.payload);
-    defer stash_parsed.deinit(allocator);
-    if (stash_parsed.parent_oids.len == 0) return error.MalformedStash;
-    const base_oid = stash_parsed.parent_oids[0];
-
-    const head_oid = (try zigit.refs.tryResolve(allocator, io, repo.git_dir, zigit.refs.head_path)) orelse
-        return error.UnbornBranch;
-
-    const stash_tree = stash_parsed.tree_oid;
-    const head_tree = try treeOfCommit(allocator, &store, head_oid);
-    const base_tree = try treeOfCommit(allocator, &store, base_oid);
-
-    var base_map = try buildMap(allocator, &store, base_tree);
-    defer freeMap(allocator, &base_map);
-    var ours_map = try buildMap(allocator, &store, head_tree);
-    defer freeMap(allocator, &ours_map);
-    var theirs_map = try buildMap(allocator, &store, stash_tree);
-    defer freeMap(allocator, &theirs_map);
-
-    var result = try zigit.merge.three_way.merge(allocator, base_map, ours_map, theirs_map);
-    defer result.deinit(allocator);
-
-    if (result.conflicts.len > 0) {
-        var buf: [4096]u8 = undefined;
-        try File.stderr().writeStreamingAll(io, "stash pop: conflicts in:\n");
-        for (result.conflicts) |c| {
-            const line = try std.fmt.bufPrint(&buf, "  {s}\n", .{c.path});
-            try File.stderr().writeStreamingAll(io, line);
-        }
-        try File.stderr().writeStreamingAll(io, "stash pop: stash kept (resolve + drop manually)\n");
+    // As git does: on top of the index, and what comes back is left unstaged.
+    const c = s.context();
+    const ours = try zigit.checkout.indexMap(s.arena, &s.index);
+    var options = try s.style();
+    options.ours = "Updated upstream";
+    options.theirs = "Stashed changes";
+    options.base = "Stash base";
+    const merged = try trees.merge(s.arena, &s.store, try trees.loadCommit(s.arena, &s.store, parsed.parent_oids[0]), ours, try trees.load(s.arena, &s.store, parsed.tree_oid), options);
+    const move = try s.plan(ours, merged, "stash pop");
+    try zigit.checkout.carryOut(&c, s.repo.git_dir, move, true);
+    if (merged.conflicts.len > 0) {
+        try s.tellConflicts(merged.conflicts, options.ours, options.theirs);
+        try s.say("The stash is kept in case you need it again.\n", .{});
         return error.StashConflict;
     }
-
-    // Apply.
-    var work_root = try openWorkRoot(io, &repo);
-    defer work_root.close(io);
-    const merged_tree = try buildTreeFromResolved(allocator, &store, result.merged);
-    try zigit.worktree.applyTree(allocator, io, work_root, &store, merged_tree);
-    try removeStalePaths(allocator, io, work_root, ours_map, result.merged);
-    try rebuildIndexFromTree(allocator, io, &repo, &store, merged_tree);
-
-    // Drop the top.
-    try writeStashList(allocator, io, repo.git_dir, oids[1..]);
-
+    try writeStashList(s.arena, io, s.repo.git_dir, oids[1..]);
     var hex: [40]u8 = undefined;
-    top.toHex(&hex);
-    var buf: [256]u8 = undefined;
-    const msg = try std.fmt.bufPrint(&buf, "Dropped stash@{{0}} ({s})\n", .{hex[0..7]});
-    try File.stdout().writeStreamingAll(io, msg);
+    oids[0].toHex(&hex);
+    try s.print("Dropped stash@{{0}} ({s})\n", .{hex[0..7]});
 }
 
 // ── drop ──────────────────────────────────────────────────────────────────────
@@ -308,193 +316,11 @@ fn writeStashList(allocator: std.mem.Allocator, io: Io, git_dir: Dir, oids: []co
     }
 }
 
-fn snapshotWorkdirTree(
-    allocator: std.mem.Allocator,
-    io: Io,
-    work_root: Dir,
-    store: *zigit.LooseStore,
-    index: *zigit.Index,
-) !zigit.Oid {
-    var entries: std.ArrayListUnmanaged(zigit.merge.three_way.Resolved) = .empty;
-    defer {
-        for (entries.items) |e| allocator.free(e.path);
-        entries.deinit(allocator);
-    }
-
-    for (index.entries.items) |e| {
-        // Read the current on-disk content for each indexed path; if
-        // the file was deleted, drop it from the snapshot tree.
-        const bytes = work_root.readFileAlloc(io, e.path, allocator, .unlimited) catch |err| switch (err) {
-            error.FileNotFound => continue,
-            else => return err,
-        };
-        defer allocator.free(bytes);
-        const oid = zigit.object.computeOid(.blob, bytes);
-        try store.write(allocator, .blob, bytes, oid);
-        try entries.append(allocator, .{
-            .path = try allocator.dupe(u8, e.path),
-            .mode = e.mode,
-            .oid = oid,
-        });
-    }
-
-    return try buildTreeFromResolved(allocator, store, entries.items);
-}
-
 fn shortBranchName(allocator: std.mem.Allocator, io: Io, git_dir: Dir) ![]u8 {
     const full = try zigit.refs.resolveSymbolic(allocator, io, git_dir, zigit.refs.head_path);
     defer allocator.free(full);
     const short = if (std.mem.startsWith(u8, full, "refs/heads/")) full[11..] else full;
     return try allocator.dupe(u8, short);
-}
-
-// (Same helpers as merge / rebase — duplicated here to keep the
-// patch surface small. A shared module is a clean-up follow-up.)
-
-fn openWorkRoot(io: Io, repo: *zigit.Repository) !Dir {
-    const root = std.fs.path.dirname(repo.git_dir_path) orelse return error.NoWorkTree;
-    return try Dir.openDirAbsolute(io, root, .{});
-}
-
-fn treeOfCommit(allocator: std.mem.Allocator, store: *zigit.LooseStore, commit_oid: zigit.Oid) !zigit.Oid {
-    var commit_obj = try store.read(allocator, commit_oid);
-    defer commit_obj.deinit(allocator);
-    var parsed = try zigit.object.commit.parse(allocator, commit_obj.payload);
-    defer parsed.deinit(allocator);
-    return parsed.tree_oid;
-}
-
-fn buildMap(allocator: std.mem.Allocator, store: *zigit.LooseStore, tree_oid: zigit.Oid) !zigit.merge.three_way.Map {
-    var map: zigit.merge.three_way.Map = .empty;
-    errdefer freeMap(allocator, &map);
-    const Reader = struct {
-        s: *zigit.LooseStore,
-        a: std.mem.Allocator,
-        fn read(self: @This(), oid: zigit.Oid) ![]const u8 {
-            const loaded = try self.s.read(self.a, oid);
-            return loaded.payload;
-        }
-    };
-    const leaves = try zigit.object.tree.walkRecursive(allocator, tree_oid, Reader{ .s = store, .a = allocator }, Reader.read);
-    defer zigit.object.tree.freeLeaves(allocator, leaves);
-    for (leaves) |l| {
-        const owned = try allocator.dupe(u8, l.path);
-        try map.put(allocator, owned, .{ .mode = l.mode, .oid = l.oid });
-    }
-    return map;
-}
-
-fn freeMap(allocator: std.mem.Allocator, map: *zigit.merge.three_way.Map) void {
-    var it = map.keyIterator();
-    while (it.next()) |k| allocator.free(k.*);
-    map.deinit(allocator);
-}
-
-fn buildTreeFromResolved(
-    allocator: std.mem.Allocator,
-    store: *zigit.LooseStore,
-    resolved: []const zigit.merge.three_way.Resolved,
-) !zigit.Oid {
-    return try buildTreeRec(allocator, store, resolved, "");
-}
-
-fn buildTreeRec(
-    allocator: std.mem.Allocator,
-    store: *zigit.LooseStore,
-    entries: []const zigit.merge.three_way.Resolved,
-    prefix: []const u8,
-) !zigit.Oid {
-    var subdirs: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged(zigit.merge.three_way.Resolved)) = .empty;
-    defer {
-        var it = subdirs.iterator();
-        while (it.next()) |kv| kv.value_ptr.deinit(allocator);
-        subdirs.deinit(allocator);
-    }
-    var tree_entries: std.ArrayListUnmanaged(zigit.object.TreeEntry) = .empty;
-    defer tree_entries.deinit(allocator);
-
-    for (entries) |e| {
-        if (!std.mem.startsWith(u8, e.path, prefix)) continue;
-        const rel = e.path[prefix.len..];
-        if (rel.len == 0) continue;
-        if (std.mem.indexOfScalar(u8, rel, '/')) |slash| {
-            const component = rel[0..slash];
-            const gop = try subdirs.getOrPut(allocator, component);
-            if (!gop.found_existing) gop.value_ptr.* = .empty;
-            try gop.value_ptr.append(allocator, e);
-        } else {
-            try tree_entries.append(allocator, .{ .mode = e.mode, .name = rel, .oid = e.oid });
-        }
-    }
-
-    var sit = subdirs.iterator();
-    while (sit.next()) |kv| {
-        const sub_prefix = try std.fmt.allocPrint(allocator, "{s}{s}/", .{ prefix, kv.key_ptr.* });
-        defer allocator.free(sub_prefix);
-        const sub_oid = try buildTreeRec(allocator, store, kv.value_ptr.items, sub_prefix);
-        try tree_entries.append(allocator, .{
-            .mode = zigit.object.tree.tree_mode_octal,
-            .name = kv.key_ptr.*,
-            .oid = sub_oid,
-        });
-    }
-    std.mem.sort(zigit.object.TreeEntry, tree_entries.items, {}, zigit.object.tree.lessThanForTree);
-
-    const payload = try zigit.object.tree.serialize(allocator, tree_entries.items);
-    defer allocator.free(payload);
-    const oid = zigit.object.computeOid(.tree, payload);
-    try store.write(allocator, .tree, payload, oid);
-    return oid;
-}
-
-fn removeStalePaths(
-    allocator: std.mem.Allocator,
-    io: Io,
-    work_root: Dir,
-    old_map: zigit.merge.three_way.Map,
-    new_entries: []const zigit.merge.three_way.Resolved,
-) !void {
-    var new_set: std.StringHashMapUnmanaged(void) = .empty;
-    defer new_set.deinit(allocator);
-    for (new_entries) |e| try new_set.put(allocator, e.path, {});
-    var to_remove: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer to_remove.deinit(allocator);
-    var it = old_map.keyIterator();
-    while (it.next()) |k| if (!new_set.contains(k.*)) try to_remove.append(allocator, k.*);
-    try zigit.worktree.removePaths(io, work_root, to_remove.items);
-}
-
-fn rebuildIndexFromTree(
-    allocator: std.mem.Allocator,
-    io: Io,
-    repo: *zigit.Repository,
-    store: *zigit.LooseStore,
-    tree_oid: zigit.Oid,
-) !void {
-    const Reader = struct {
-        s: *zigit.LooseStore,
-        a: std.mem.Allocator,
-        fn read(self: @This(), oid: zigit.Oid) ![]const u8 {
-            const loaded = try self.s.read(self.a, oid);
-            return loaded.payload;
-        }
-    };
-    const leaves = try zigit.object.tree.walkRecursive(allocator, tree_oid, Reader{ .s = store, .a = allocator }, Reader.read);
-    defer zigit.object.tree.freeLeaves(allocator, leaves);
-    var index: zigit.Index = .empty(allocator);
-    defer index.deinit();
-    for (leaves) |l| {
-        const flags_path_len: u16 = if (l.path.len > 0xFFF) 0xFFF else @intCast(l.path.len);
-        try index.upsert(.{
-            .ctime_s = 0, .ctime_ns = 0, .mtime_s = 0, .mtime_ns = 0,
-            .dev = 0, .ino = 0,
-            .mode = l.mode, .uid = 0, .gid = 0, .file_size = 0,
-            .oid = l.oid,
-            .flags = flags_path_len,
-            .path = l.path,
-        });
-    }
-    try index.save(io, repo.git_dir);
 }
 
 fn resolveString(

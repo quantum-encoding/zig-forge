@@ -8,6 +8,27 @@ the bottom; this file foregrounds the v1.0-track polish work.
 
 ### Fixed
 
+- **Merging could lose work without a word.** Up to 25 December 2026:
+  - a line that one side deleted and the other changed was taken from one of them, with no
+    conflict; binary files were merged by lines, and a change of permissions was dropped;
+  - after a merge, pull or rebase the index still held the old files, so that the next commit
+    undid what had been merged in;
+  - `merge`, `pull`, `rebase` and `stash pop` overwrote changes that were not committed, and
+    `merge`, `pull` and `stash pop` untracked files too;
+  - the merge base could be an older ancestor than the best one, which brought back what had
+    been reverted;
+  - `prune` deleted stashes and staged files.
+
+  `python3 -I tools/find_lost_work.py REPOSITORY` lists the commits to look at. Uncommitted
+  work that was overwritten left no trace.
+- Lines are now merged by zig_delta, by the rules of `git merge-file`. A conflict leaves the
+  working tree, the index and `MERGE_HEAD` as git does; `zigit add` and `zigit commit`
+  finish the merge, `zigit merge --abort` undoes it. git can finish what zigit began, and
+  the other way round.
+- If something uncommitted is in the way, nothing at all is changed.
+- `rebase` keeps the authors of commits. `add` stages deleted files, and links as links.
+  `reset --hard` takes away files that the target does not have.
+
 - A login is sent only to the server it is for: a redirect to another scheme, host or
   port is followed without it. A redirect from https to http is an error.
 

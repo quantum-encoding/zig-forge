@@ -31,6 +31,8 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     var index = try zigit.Index.load(allocator, io, repo.git_dir);
     defer index.deinit();
 
+    if (index.unmerged()) return error.Unmerged;
+
     var store = repo.looseStore();
 
     // Adapt index entries into a flat list of (path, mode, oid)

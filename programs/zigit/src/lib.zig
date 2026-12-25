@@ -9,6 +9,7 @@ pub const config = @import("config.zig");
 pub const repo = @import("repo.zig");
 pub const workdir = @import("workdir.zig");
 pub const worktree = @import("worktree.zig");
+pub const checkout = @import("checkout.zig");
 pub const diff = @import("diff/mod.zig");
 pub const pack = @import("pack/mod.zig");
 pub const net = @import("net/mod.zig");
@@ -31,6 +32,7 @@ test {
     _ = repo;
     _ = workdir;
     _ = worktree;
+    _ = checkout;
     _ = diff;
     _ = pack;
     _ = net;

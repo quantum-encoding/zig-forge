@@ -1,5 +1,9 @@
 // `zigit commit -m <message>`
 //
+// While a merge waits to be finished, the commit gets its other
+// parents too, and -m can be left out: the merge has left a message.
+// Refused as long as a file in the index is unmerged.
+//
 // The porcelain workflow on top of write-tree + commit-tree:
 //
 //   1. Resolve HEAD → branch ref name (e.g. "refs/heads/main").
@@ -46,11 +50,16 @@ pub fn run(
             return error.UnknownArgument;
         }
     }
-    const msg = message orelse return error.MissingMessage;
-
     var repo = try zigit.Repository.discover(allocator, io);
     defer repo.deinit();
     var store = repo.looseStore();
+
+    // A merge that is being finished: its other parents, and the message it left.
+    const merged = try zigit.merge.state.heads(allocator, io, repo.git_dir);
+    defer allocator.free(merged);
+    const waiting = if (merged.len > 0) try zigit.merge.state.message(allocator, io, repo.git_dir) else null;
+    defer if (waiting) |w| allocator.free(w);
+    const msg = message orelse waiting orelse return error.MissingMessage;
 
     // 1. Which branch does HEAD point at?
     const branch_ref_name = try zigit.refs.resolveSymbolic(allocator, io, repo.git_dir, zigit.refs.head_path);
@@ -63,7 +72,18 @@ pub fn run(
     // 3. Build tree from the current index.
     var index = try zigit.Index.load(allocator, io, repo.git_dir);
     defer index.deinit();
-    if (index.entries.items.len == 0) return error.NothingToCommit;
+    if (index.unmerged()) {
+        try File.stderr().writeStreamingAll(io, "error: Committing is not possible because you have unmerged files:\n");
+        var last: []const u8 = "";
+        for (index.entries.items) |e| if (e.stage() != 0 and !std.mem.eql(u8, e.path, last)) {
+            last = e.path;
+            for ([_][]const u8{ "\t", e.path, "\n" }) |part| try File.stderr().writeStreamingAll(io, part);
+        };
+        try File.stderr().writeStreamingAll(io, "Fix them up in the work tree, and then `zigit add` each.\n");
+        return error.Unmerged;
+    }
+    // A merge may leave no files at all.
+    if (index.entries.items.len == 0 and merged.len == 0) return error.NothingToCommit;
 
     const tree_oid = try writeTreeFromIndex(allocator, &store, &index);
 
@@ -83,11 +103,11 @@ pub fn run(
     const author_when = try resolveUnixOrNow(io, environ, "GIT_AUTHOR_DATE");
     const committer_when = try resolveUnixOrFallback(environ, "GIT_COMMITTER_DATE", author_when);
 
-    var parents_storage: [1]zigit.Oid = undefined;
-    const parents: []const zigit.Oid = if (parent_oid) |p| blk: {
-        parents_storage[0] = p;
-        break :blk parents_storage[0..1];
-    } else &.{};
+    var parents_list: std.ArrayListUnmanaged(zigit.Oid) = .empty;
+    defer parents_list.deinit(allocator);
+    if (parent_oid) |p| try parents_list.append(allocator, p);
+    try parents_list.appendSlice(allocator, merged);
+    const parents = parents_list.items;
 
     const payload = try zigit.object.commit.serialize(allocator, .{
         .tree_oid = tree_oid,
@@ -103,9 +123,11 @@ pub fn run(
 
     // 5. Move the branch.
     try zigit.refs.update(io, repo.git_dir, branch_ref_name, commit_oid);
+    if (merged.len > 0) try zigit.merge.state.end(io, repo.git_dir);
 
     // 5b. Reflog: this is "commit (initial): <subject>" for a root
-    //     commit, otherwise "commit: <subject>". Mirrors what real
+    //     commit, "commit (merge): <subject>" for the end of a merge,
+    //     otherwise "commit: <subject>". Mirrors what real
     //     git writes so `git reflog` reads our entries unchanged.
     const subject_end = std.mem.indexOfScalar(u8, msg, '\n') orelse msg.len;
     const subject = msg[0..subject_end];
@@ -113,6 +135,8 @@ pub fn run(
         var msg_buf: [1024]u8 = undefined;
         const reflog_msg = if (is_root)
             try std.fmt.bufPrint(&msg_buf, "commit (initial): {s}", .{subject})
+        else if (merged.len > 0)
+            try std.fmt.bufPrint(&msg_buf, "commit (merge): {s}", .{subject})
         else
             try std.fmt.bufPrint(&msg_buf, "commit: {s}", .{subject});
         try zigit.reflog.logUpdate(

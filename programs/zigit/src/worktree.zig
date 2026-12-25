@@ -150,10 +150,12 @@ fn writeBlob(
     // Regular file (mode 100644 / 100755).
     try work_root.writeFile(io, .{ .sub_path = rel_path, .data = loaded.payload });
 
-    if (mode == tree_mod.blob_mode_executable) {
+    if (@TypeOf(@as(File.Stat, undefined).permissions).has_executable_bit) {
         if (work_root.openFile(io, rel_path, .{})) |f| {
             defer f.close(io);
-            f.setPermissions(io, .fromMode(0o755)) catch {};
+            const old = (try f.stat(io)).permissions.toMode() & 0o777;
+            const new = if (mode == tree_mod.blob_mode_executable) old | (old & 0o444) >> 2 else old & ~@as(@TypeOf(old), 0o111);
+            if (new != old) f.setPermissions(io, .fromMode(new)) catch {};
         } else |_| {}
     }
 }

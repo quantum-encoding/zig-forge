@@ -44,14 +44,33 @@ check() {
 }
 
 WORK="$(mktemp -d -t zigit-parity-XXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+# At the end all of it goes to the trash, or stays where it is if there is no such command.
+put_away() {
+    if command -v trash >/dev/null 2>&1; then trash "$WORK"
+    elif command -v gio >/dev/null 2>&1; then gio trash "$WORK"
+    else echo "left in $WORK"; fi
+}
+trap put_away EXIT
+
+# Take files out of a repository by moving them beside it.
+DISCARDED=0
+discard() {
+    local f
+    for f in "$@"; do
+        if [ -e "$f" ] || [ -L "$f" ]; then
+            DISCARDED=$((DISCARDED + 1))
+            mkdir -p "$WORK/discarded"
+            mv "$f" "$WORK/discarded/$DISCARDED"
+        fi
+    done
+}
 
 # ── Section 1: hash-object parity (no write) ──────────────────────────────────
 echo "1. hash-object parity (file path, no -w)"
 mkdir -p "$WORK/fixtures"
 
 # Generate a battery of fixtures.
-: > "$WORK/fixtures/empty.txt"
+printf '' > "$WORK/fixtures/empty.txt"
 echo -n "hello" > "$WORK/fixtures/no-newline.txt"
 echo "hello" > "$WORK/fixtures/with-newline.txt"
 printf 'line1\nline2\nline3\n' > "$WORK/fixtures/multiline.txt"
@@ -496,7 +515,7 @@ git_porc=$(cd "$SI" && git status --porcelain)
 check "tracked-but-ignored file modified shows ' M', not deleted" "$git_porc" "$zigit_porc"
 
 # Delete the tracked-but-ignored file from disk. Must show ` D`.
-rm "$SI/legacy.log"
+discard "$SI/legacy.log"
 zigit_porc=$(cd "$SI" && "$ZIGIT_BIN" status -s)
 git_porc=$(cd "$SI" && git status --porcelain)
 check "tracked-but-ignored file deleted shows ' D'" "$git_porc" "$zigit_porc"
@@ -635,7 +654,7 @@ else
     check "switch refusal uses non-zero exit" "1" "$rc"
 fi
 # Cleanup the local edit and verify switch now succeeds.
-( cd "$BR" && "$ZIGIT_BIN" checkout file.txt 2>/dev/null || git checkout -- file.txt )
+( cd "$BR" && git show HEAD:file.txt > file.txt )
 ( cd "$BR" && "$ZIGIT_BIN" switch main >/dev/null )
 
 # Detached HEAD: checkout a commit by hex — HEAD becomes raw oid.
@@ -799,7 +818,7 @@ diff <(cd "$GC" && "$ZIGIT_BIN" diff) <(cd "$GC" && git diff) >/dev/null && diff
 check "zigit diff matches git diff after gc" "match" "$diff_match"
 
 # A second gc with no loose objects is a no-op.
-output=$(cd "$GC" && git checkout -- file.txt && "$ZIGIT_BIN" gc 2>&1 | head -1)
+output=$(cd "$GC" && git show HEAD:file.txt > file.txt && "$ZIGIT_BIN" gc 2>&1 | head -1)
 check "second gc reports nothing to repack" "Nothing to repack." "$output"
 
 # Cloning the zigit-packed repo into a fresh dir works.
@@ -1136,9 +1155,9 @@ check "tag -d removed v2-here" "v3-here" "$remaining"
 
 unset TZ GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE
 
-# ── Section 20: diff3-aware merge (disjoint hunks resolve, overlap → markers) ─
+# ── Section 20: line-level merge (disjoint hunks resolve, overlap → markers) ─
 echo
-echo "20. merge with diff3 (disjoint resolve, overlap → markers)"
+echo "20. line-level merge (disjoint resolve, overlap → markers)"
 D3="$WORK/diff3"
 mkdir -p "$D3"
 
@@ -1162,7 +1181,7 @@ GIT_AUTHOR_DATE=1700000300 GIT_COMMITTER_DATE=1700000300 \
     bash -c "cd '$DJ' && '$ZIGIT_BIN' merge feature >/dev/null"
 content=$(cat "$DJ/poem")
 expected_dj=$'L1-changed\nL2\nL3\nL4\nL5-changed'
-check "diff3 resolved disjoint hunks cleanly" "$expected_dj" "$content"
+check "merge resolved disjoint hunks cleanly" "$expected_dj" "$content"
 
 # (b) Overlapping changes: same line modified differently → markers.
 OV="$D3/overlap"
@@ -1182,12 +1201,12 @@ fi
 
 # Conflict markers landed in the file with both contents.
 overlap_content=$(cat "$OV/shared")
-echo "$overlap_content" | grep -q '^<<<<<<< ours' && a=ok || a=missing
-check "marker file has <<<<<<< ours" "ok" "$a"
+echo "$overlap_content" | grep -q '^<<<<<<< HEAD' && a=ok || a=missing
+check "marker file has <<<<<<< HEAD" "ok" "$a"
 echo "$overlap_content" | grep -q '^=======' && b=ok || b=missing
 check "marker file has =======" "ok" "$b"
-echo "$overlap_content" | grep -q '^>>>>>>> theirs' && c=ok || c=missing
-check "marker file has >>>>>>> theirs" "ok" "$c"
+echo "$overlap_content" | grep -q '^>>>>>>> feature' && c=ok || c=missing
+check "marker file has >>>>>>> feature" "ok" "$c"
 echo "$overlap_content" | grep -q "from-feature" && f=yes || f=no
 check "marker block contains theirs content" "yes" "$f"
 echo "$overlap_content" | grep -q "from-main" && m=yes || m=no
@@ -1391,7 +1410,7 @@ esac
 
 # Pack must be smaller than the sum of unpacked blob sizes — sanity
 # check that deltification actually saved bytes.
-pack_size=$(stat -f %z "$DT"/.git/objects/pack/pack-*.pack 2>/dev/null || stat -c %s "$DT"/.git/objects/pack/pack-*.pack)
+pack_size=$(cat "$DT"/.git/objects/pack/pack-*.pack | wc -c | tr -d ' ')
 big_size=$(wc -c < "$DT/big.txt" | tr -d ' ')
 # 5 commits × ~big_size of blob alone; with deltas the pack should be
 # well under the raw blob × commit_count.
@@ -1602,8 +1621,7 @@ case "$midx_status" in
             # We piggy-back on the unit-test surface for the parsing
             # itself; here we just confirm the file exists and is at
             # least the minimum size (header + chunk table + trailer).
-            mx_size=$(stat -f %z "$MX/.git/objects/pack/multi-pack-index" 2>/dev/null \
-                || stat -c %s "$MX/.git/objects/pack/multi-pack-index")
+            mx_size=$(wc -c < "$MX/.git/objects/pack/multi-pack-index" | tr -d ' ')
             if [ "$mx_size" -ge 32 ]; then
                 check "git wrote a non-trivial midx" "ok" "ok"
             else
@@ -2059,13 +2077,13 @@ mkdir -p "$CH_REPO"
 # § 31.1 + 31.2 — absolute-path helper.
 git -C "$CH_REPO" config credential.helper "$CH_DIR/bin/git-credential-witness"
 git -C "$CH_REPO" remote add origin "https://example.invalid/repo.git"
-rm -f "$CH_DIR/witness-abs.txt"
+discard "$CH_DIR/witness-abs.txt"
 HELPER_WITNESS="$CH_DIR/witness-abs.txt" \
     "$ZIGIT_BIN" -C "$CH_REPO" push origin main 2>/dev/null || true
 # Older zigit doesn't support -C; fall back to a subshell-cd if the
 # command didn't exit cleanly with a useful witness.
 if [ ! -s "$CH_DIR/witness-abs.txt" ]; then
-    rm -f "$CH_DIR/witness-abs.txt"
+    discard "$CH_DIR/witness-abs.txt"
     HELPER_WITNESS="$CH_DIR/witness-abs.txt" \
         bash -c "cd '$CH_REPO' && '$ZIGIT_BIN' push origin main 2>/dev/null" || true
 fi
@@ -2078,7 +2096,7 @@ check "31.1 helper invoked (absolute path)" "$expected_witness" "$witness_abs"
 
 # § 31.3 + 31.4 — short-name helper resolved via PATH.
 git -C "$CH_REPO" config credential.helper witness
-rm -f "$CH_DIR/witness-short.txt"
+discard "$CH_DIR/witness-short.txt"
 PATH="$CH_DIR/bin:$PATH" HELPER_WITNESS="$CH_DIR/witness-short.txt" \
     bash -c "cd '$CH_REPO' && '$ZIGIT_BIN' push origin main 2>/dev/null" || true
 witness_short=$(cat "$CH_DIR/witness-short.txt" 2>/dev/null)
@@ -2144,7 +2162,7 @@ if [[ "$SLT_OS" == "Linux" || "$SLT_OS" == "Darwin" ]]; then
     # Now blow away the work tree, leaving just .git/, and have
     # zigit reconstitute it from HEAD. This exercises the
     # materialize side.
-    rm "$SLT/v1.2.3.txt" "$SLT/latest" "$SLT/broken"
+    discard "$SLT/v1.2.3.txt" "$SLT/latest" "$SLT/broken"
     ( cd "$SLT" && "$ZIGIT_BIN" checkout HEAD 2>/dev/null || true )
 
     # If checkout didn't materialize them, fall back to switch.
@@ -2193,7 +2211,7 @@ if [[ "$SLT_OS" == "Linux" || "$SLT_OS" == "Darwin" ]]; then
     # § 32.4 — Modify a symlink's target on disk, status reports
     # modified. (Replaces `latest` with a link to a different name.)
     if [ -L "$SLT/latest" ]; then
-        rm "$SLT/latest"
+        discard "$SLT/latest"
         ln -s "other-target.txt" "$SLT/latest"
         zigit_status=$(cd "$SLT" && "$ZIGIT_BIN" status -s | grep latest)
         case "$zigit_status" in
@@ -2213,7 +2231,7 @@ if [[ "$SLT_OS" == "Linux" || "$SLT_OS" == "Darwin" ]]; then
     echo "target" > "$SLT2/target.txt"
     ( cd "$SLT2" && git add swap target.txt && GIT_AUTHOR_DATE=1700001000 GIT_COMMITTER_DATE=1700001000 git commit -qm "swap as file" )
     ( cd "$SLT2" && git checkout -q -b feature )
-    rm "$SLT2/swap"
+    discard "$SLT2/swap"
     ln -s target.txt "$SLT2/swap"
     ( cd "$SLT2" && git add swap && GIT_AUTHOR_DATE=1700002000 GIT_COMMITTER_DATE=1700002000 git commit -qm "swap as symlink" )
     # Back to main (swap is a file), then switch to feature (swap

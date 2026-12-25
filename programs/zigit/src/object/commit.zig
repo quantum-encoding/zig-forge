@@ -72,6 +72,19 @@ fn writeIdent(w: *std.Io.Writer, label: []const u8, ident: Author) !void {
     );
 }
 
+/// The parts of an `author_line` or `committer_line`, which they borrow from.
+pub fn parseIdent(line: []const u8) !Author {
+    const close = std.mem.lastIndexOfScalar(u8, line, '>') orelse return error.MalformedIdent;
+    const open = std.mem.lastIndexOfScalar(u8, line[0..close], '<') orelse return error.MalformedIdent;
+    var rest = std.mem.tokenizeScalar(u8, line[close + 1 ..], ' ');
+    return .{
+        .name = std.mem.trimEnd(u8, line[0..open], " "),
+        .email = line[open + 1 .. close],
+        .when_unix = std.fmt.parseInt(i64, rest.next() orelse return error.MalformedIdent, 10) catch return error.MalformedIdent,
+        .timezone = rest.next() orelse "+0000",
+    };
+}
+
 /// Parsed view of a commit object's payload. All slices borrow from
 /// the input bytes — copy if you need to outlive them.
 pub const Parsed = struct {
@@ -198,4 +211,13 @@ test "parse round-trips serialize" {
     try testing.expectEqualStrings("Author <a@x> 42 +0000", parsed.author_line);
     try testing.expectEqualStrings("Committer <c@x> 43 +0000", parsed.committer_line);
     try testing.expectEqualStrings("subject\n\nbody body body\n", parsed.message);
+}
+
+test "parseIdent takes an author line apart" {
+    const a = try parseIdent("A. U. Thor <a@x> 1700000000 -0330");
+    try testing.expectEqualStrings("A. U. Thor", a.name);
+    try testing.expectEqualStrings("a@x", a.email);
+    try testing.expectEqual(1700000000, a.when_unix);
+    try testing.expectEqualStrings("-0330", a.timezone);
+    try testing.expectError(error.MalformedIdent, parseIdent("nobody"));
 }

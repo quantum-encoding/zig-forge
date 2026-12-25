@@ -45,6 +45,11 @@ zig build parity        # byte-for-byte checks vs real `git` (needs system git)
 ./tests/redirect_login.py zig-out/bin/zigit   # clone, fetch and push through redirects
 ```
 
+`tests/merge_compare.py zig-out/bin/zigit` lets git and zigit merge the same
+random repositories, and `tests/replay_merges.py zig-out/bin/zigit REPOSITORY`
+does the merges of a real one again. The tests work in folders of their own,
+which go to the trash at the end.
+
 The parity suite includes a network-dependent clone test against
 `https://github.com/octocat/Spoon-Knife` (skipped if offline) and
 local push/fetch/pull tests that spin up a Python wrapper around
@@ -81,6 +86,14 @@ flag each gap; if any blocks your workflow, it's a v1.1 candidate.
   full history.
 - **Cherry-pick / revert as commands** — the cherry-pick mechanic
   exists internally (rebase uses it) but isn't exposed.
+- **Renames in merges**: git guesses them from how alike two files are;
+  zigit does not. A file that one side moved and the other changed is a
+  conflict for you to settle. That is on purpose: a wrong guess would put
+  a change into the wrong file without a word.
+- **Merging**: Branches with several merge bases
+  that conflict with each other are refused, and so is a rebase over them.
+  Merge drivers of your own are not run: such files are left to you. A
+  conflict in `rebase` ends it with nothing changed.
 - **Hooks, GPG signing, LFS, bisect, worktree, blame --follow,
   grep, archive** — none.
 - **`log` flag richness** — `log` supports `--oneline` and `-n N`
@@ -120,8 +133,9 @@ src/
 ├── refs/                 ref resolution (symbolic + direct + packed-refs)
 ├── pack/                 pack reader/writer, idx reader/writer, deltify, midx reader
 ├── net/                  smart-http v2 + v1, pkt-line, auth, url, credentials
-├── diff/                 myers + unified + diff3
-├── merge/                three-way + merge-base
+├── diff/                 myers + unified
+├── merge/                trees + merge base + attributes + merge under way
+├── checkout.zig          moves the work tree and index, after looking for local changes
 └── blame/                region tracking + algorithm + formatters
 
 tests/

@@ -56,7 +56,7 @@ const usage =
     \\
     \\Porcelain:
     \\  add <file>...                                 Stage files (wraps update-index --add)
-    \\  commit -m <message>                           Snapshot index, advance HEAD's branch
+    \\  commit [-m <message>]                         Snapshot index, advance HEAD's branch, finish a merge
     \\  log [-n N]                                    Walk first-parent chain from HEAD
     \\  status [-s|--porcelain]                       Show staged / unstaged / untracked changes
     \\  diff [--cached] [pathspec...]                 Unified diff: workdir vs index, or index vs HEAD
@@ -66,7 +66,7 @@ const usage =
     \\  gc                                            Pack loose objects + refs into a single pack
     \\  clone URL [PATH]                              Read-only smart-HTTPS v2 clone
     \\  push URL [BRANCH]                             Push BRANCH (default = current) to URL
-    \\  merge BRANCH                                  Fast-forward when possible, otherwise three-way
+    \\  merge BRANCH | --abort                        Fast-forward when possible, otherwise three-way
     \\  rebase ONTO                                   Replay HEAD's commits on top of ONTO
     \\  restore [--staged] PATH...                    Restore PATH(s) from index (or HEAD if --staged)
     \\  reset [--soft|--mixed|--hard] [TARGET]        Move HEAD ± rewrite index ± rewrite workdir
@@ -123,7 +123,10 @@ pub fn main(init: std.process.Init) !void {
             else => return err,
         };
     } else if (std.mem.eql(u8, cmd, "commit")) {
-        try commit_cmd.run(allocator, io, environ, rest);
+        commit_cmd.run(allocator, io, environ, rest) catch |err| switch (err) {
+            error.Unmerged => std.process.exit(1),
+            else => return err,
+        };
     } else if (std.mem.eql(u8, cmd, "log")) {
         try log_cmd.run(allocator, io, rest);
     } else if (std.mem.eql(u8, cmd, "status")) {
@@ -165,12 +168,12 @@ pub fn main(init: std.process.Init) !void {
         try push_cmd.run(allocator, io, environ, rest);
     } else if (std.mem.eql(u8, cmd, "merge")) {
         merge_cmd.run(allocator, io, environ, rest) catch |err| switch (err) {
-            error.MergeConflict => std.process.exit(1),
+            error.MergeConflict, error.WouldLoseChanges => std.process.exit(1),
             else => return err,
         };
     } else if (std.mem.eql(u8, cmd, "rebase")) {
         rebase_cmd.run(allocator, io, environ, rest) catch |err| switch (err) {
-            error.MergeConflict => std.process.exit(1),
+            error.MergeConflict, error.WouldLoseChanges => std.process.exit(1),
             else => return err,
         };
     } else if (std.mem.eql(u8, cmd, "restore")) {
@@ -184,7 +187,7 @@ pub fn main(init: std.process.Init) !void {
         try tag_cmd.run(allocator, io, rest);
     } else if (std.mem.eql(u8, cmd, "stash")) {
         stash_cmd.run(allocator, io, environ, rest) catch |err| switch (err) {
-            error.StashConflict => std.process.exit(1),
+            error.StashConflict, error.WouldLoseChanges => std.process.exit(1),
             else => return err,
         };
     } else if (std.mem.eql(u8, cmd, "prune")) {
@@ -204,7 +207,7 @@ pub fn main(init: std.process.Init) !void {
         // gets a clean exit 1 (the message has already been printed),
         // anything else propagates.
         pull_cmd.run(allocator, io, environ, rest) catch |err| switch (err) {
-            error.MergeConflict => std.process.exit(1),
+            error.MergeConflict, error.WouldLoseChanges => std.process.exit(1),
             else => return err,
         };
     } else if (std.mem.eql(u8, cmd, "blame")) {

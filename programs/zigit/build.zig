@@ -9,7 +9,10 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .link_libc = false,
-        .imports = &.{.{ .name = "zig_inflate", .module = b.createModule(.{ .root_source_file = b.path("../zig_inflate/src/lib.zig") }) }},
+        .imports = &.{
+            .{ .name = "zig_inflate", .module = b.createModule(.{ .root_source_file = b.path("../zig_inflate/src/lib.zig") }) },
+            .{ .name = "zig_delta", .module = b.dependency("zig_delta", .{ .target = target, .optimize = optimize }).module("zig_delta") },
+        },
     });
 
     const cli_module = b.createModule(.{

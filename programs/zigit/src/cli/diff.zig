@@ -59,7 +59,8 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     defer index.deinit();
     var index_map: std.StringHashMapUnmanaged(PathOid) = .empty;
     defer index_map.deinit(allocator);
-    for (index.entries.items) |e| try index_map.put(allocator, e.path, .{ .mode = e.mode, .oid = e.oid });
+    // Of an unmerged file our side is shown, against which the user is resolving it.
+    for (index.entries.items) |e| if (e.stage() == 0 or e.stage() == 2) try index_map.put(allocator, e.path, .{ .mode = e.mode, .oid = e.oid });
 
     if (cached) {
         // before = HEAD tree, after = index
