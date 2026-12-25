@@ -136,7 +136,11 @@ pub const Client = struct {
     /// Make /zpkg with an empty database. `root` is the trusted root.json, checked here.
     pub fn setUp(c: *Client, root: []const u8) Error!void {
         _ = try tuf.loadRoot(c.arena, root, c.config.policy);
-        if (try c.fs.lstat(state.path ++ ".1") != null) return error.AlreadySetUp;
+        if (c.loadState()) |_| return error.AlreadySetUp else |e| switch (e) {
+            error.NotSetUp => {},
+            error.StateDamaged => return error.AlreadySetUp,
+            else => return e,
+        }
         for ([_][]const u8{ "", "/meta", "/store", "/gen", "/plan", "/dl" }) |d| {
             const dir = try c.print(base ++ "{s}", .{d});
             try c.fs.mkdir(dir);
@@ -147,14 +151,16 @@ pub const Client = struct {
         try meta.save(meta.ctx, "root", root);
         const db = try c.writeGeneration(&.{});
         const s: State = .{ .target = db };
-        // Twice: both files exist from now on. The second one is what makes it set up.
+        // The first makes it set up. Twice, so that both files exist from now on.
         try c.saveState(s);
         try c.saveState(s);
     }
 
     pub fn loadState(c: *Client) Error!State {
-        if (try c.fs.lstat(state.path ++ ".1") == null) return error.NotSetUp;
-        const d = try c.statePair().read(c.arena) orelse return error.StateDamaged;
+        const second = try c.fs.lstat(state.path ++ ".1") != null;
+        if (!second and try c.fs.lstat(state.path ++ ".0") == null) return error.NotSetUp;
+        // The first file alone and unreadable: setting up was cut off while writing it.
+        const d = try c.statePair().read(c.arena) orelse return if (second) error.StateDamaged else error.NotSetUp;
         return State.decode(d.payload) orelse error.StateDamaged;
     }
 

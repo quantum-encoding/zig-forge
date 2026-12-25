@@ -134,8 +134,9 @@ A generation holding a different `system` package is not switched to; it is *tri
 1. zpkg writes the state: target generation, known-good generation, three tries, both kernels' paths,
    lengths and SHA-256.
 2. The loader reads the state from the root filesystem. While tries are left it takes one, writes
-   that down **before** starting, checks the kernel's SHA-256 and starts it. With none left, or if the kernel
-   does not match, it starts the known-good one and records that.
+   that down **before** starting, checks the kernel's SHA-256 and that it can be started, and starts it. With
+   none left, or if the kernel fails a check, it starts the known-good one and records that. A confirmed
+   kernel that fails a check is treated the same way; if both fail, the EFI partition's kernel starts.
 3. The first process, `zpkg-init`, makes `/run/zpkg/current` for the generation the loader chose and
    starts that generation's init. While the update is unconfirmed it also leaves a watchdog behind
    that restarts the machine if nobody confirms in time.
@@ -157,6 +158,15 @@ A trial needs a loader that reads the state, and the client knows of one only on
 the generation it starts. On Zigix a `system` package is therefore refused until the machine has restarted
 once after `zpkg init`; otherwise a first bad kernel would have no way back. Elsewhere, where no loader takes
 part, `system` packages are like others.
+
+**What the loader makes of a damaged state.** One undamaged file of a known version is enough. If the other one is
+missing, or is no state, the loader writes over the only good one: a power cut during that write
+loses the state and starts the EFI partition's kernel, but an attempt that is not counted could be repeated for
+ever. It writes only where the disk itself holds a state of a known version at that moment, whatever the inode says,
+and nothing at all if the superblock says that the filesystem has errors. A trial that cannot be counted is not
+started. If an earlier attempt of it was counted, the state on the disk still names it as running, and the first
+process then links its files under the known-good kernel; that lasts until the disk is repaired. On a read-only
+disk `zpkg-init` never restarts the machine: nobody could confirm, and nothing would be counted.
 
 While an update is unconfirmed, install, remove and upgrade are refused; `rollback` drops it.
 

@@ -277,6 +277,36 @@ test "on a read-only disk a generation is linked, and its configuration waits" {
     try testing.expectEqualStrings("motd 2", try read(&w.c, "etc/motd"));
 }
 
+test "one state file is enough, whichever it is, and the next change makes the other one again" {
+    for ([_][]const u8{ "zpkg/state.0", "zpkg/state.1" }) |lost| {
+        var w: World = .{ .arena = undefined };
+        try w.start(&.{ lib1, hello1 });
+        defer w.end();
+        const a = w.arena.allocator();
+        _ = try w.install(&.{"hello"});
+        const before = try w.c.loadState();
+        // The older of the two, by writing the same once more if need be.
+        if (try newestIs(a, w.c.fs, lost)) try rewrite(a, w.c.fs, before);
+        try w.c.fs.unlink(lost);
+        try testing.expectEqualDeep(before, try w.c.loadState());
+        try testing.expectError(error.AlreadySetUp, w.c.setUp(w.repo.root));
+        _ = try w.c.remove(&.{"hello"});
+        try expectNames("", a, &w.c);
+        try testing.expect(try w.c.fs.lstat(lost) != null);
+    }
+}
+
+fn pairOf(fs: zpkg.vfs.Fs) zpkg.slots.Pair {
+    return .{ .fs = fs, .path = zpkg.state.path, .max = zpkg.state.State.encoded_len, .fixed = zpkg.state.file_size };
+}
+fn rewrite(a: std.mem.Allocator, fs: zpkg.vfs.Fs, s: zpkg.state.State) !void {
+    try pairOf(fs).write(a, &s.encode());
+}
+fn newestIs(a: std.mem.Allocator, fs: zpkg.vfs.Fs, path: []const u8) !bool {
+    const d = zpkg.slots.decode((try fs.readFile(a, path, zpkg.state.file_size)).?).?;
+    return d.seq == (try pairOf(fs).read(a)).?.seq;
+}
+
 test "a system update that is never confirmed is given up after three boots" {
     var w: World = .{ .arena = undefined };
     try booted(&w);

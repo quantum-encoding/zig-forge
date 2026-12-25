@@ -339,13 +339,13 @@ if ((into >= count and count == 0) or !written) return null;
 --->
     if (sha.len != k.sha256.len) return null;
 === boot-uncounted boot.zig a trial starts although the attempt could not be written down
-if (!s.save(io, b.next) and found.status == .trial)
+!s.save(io, b.next) and found.status == .trial)
 --->
-if (!s.save(io, b.next) and found.status == .trial and found.tries > 3)
+!s.save(io, b.next) and found.status == .trial and found.tries > 3)
 === boot-slot boot.zig the loader overwrites the newest state
-        const i = 1 - s.newest;
+        const i = if (s.isSlot(io, 1 - s.newest)) 1 - s.newest else
 --->
-        const i = s.newest;
+        const i = if (s.isSlot(io, 1 - s.newest) and s.seq == 0) 1 - s.newest else
 === boot-give-up state.zig a trial without tries is started again
             return s.giveUp();
 --->
@@ -370,3 +370,52 @@ if (s.booted == 0 and !c.config.has_loader)
 c.configure(s, g.number) catch |e| if (e != error.ReadOnly) return e;
 --->
 try c.configure(s, g.number);
+=== boot-one-lost boot.zig one missing state file makes the loader ignore the other
+            s.readSlot(i) catch continue;
+--->
+            s.readSlot(i) catch return null;
+=== boot-one-left boot.zig with one state file left, attempts are not counted
+ else if (s.isSlot(io, s.newest)) s.newest else return false;
+--->
+ else return false;
+=== boot-anywhere boot.zig the loader writes the state where the inode points, whatever is there
+        return std.mem.eql(u8, head[0..slots.magic.len], slots.magic) and head[slots.header_len] == state.State.version;
+--->
+        return head.len > slots.header_len;
+=== boot-other-version boot.zig the loader overwrites a state of an unknown version
+ and head[slots.header_len] == state.State.version;
+--->
+;
+=== boot-errors boot.zig the loader writes to a filesystem marked as damaged
+        if (s.volume.errors) return false;
+--->
+
+=== boot-errors-bit ext4.zig the wrong bit is taken for the mark of damage
+58) & 2 != 0
+--->
+58) & 4 != 0
+=== boot-unusable boot.zig a kernel that cannot be started is started
+    if (!io.usable(io.disk.ctx, image)) return null;
+--->
+
+=== boot-back-unsaved boot.zig going back from a damaged confirmed kernel is not written down
+            _ = s.save(io, b.next);
+            return with(c, b);
+--->
+            return with(c, b);
+=== boot-unknown-newer boot.zig a newer state of an unknown version hides the older one
+state.State.decode(d.payload) orelse continue;
+--->
+state.State.decode(d.payload) orelse return null;
+=== boot-superseded boot.zig the client is left with a newer state that the loader did not go by
+        s.superseded = s.seq != own;
+--->
+        s.superseded = false;
+=== one-state-file client.zig without the second state file the machine counts as not set up
+        if (!second and try c.fs.lstat(state.path ++ ".0") == null) return error.NotSetUp;
+--->
+        if (!second) return error.NotSetUp;
+=== half-set-up client.zig a setup that was cut off in its first write cannot be repeated
+orelse return if (second) error.StateDamaged else error.NotSetUp;
+--->
+orelse return error.StateDamaged;

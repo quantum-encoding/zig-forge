@@ -70,7 +70,10 @@ pub fn main(init: std.process.Init) void {
         var disk: os.OsFs = .{ .io = init.io, .root = root };
         var c = clientOn(a, &disk);
         if (c.loadState()) |s| {
-            trial = onTrial(s);
+            // Where nothing can be written nobody can confirm, nor can the loader count: restarting would never end.
+            const stuck = readOnly(c.fs);
+            trial = onTrial(s) and !stuck;
+            if (stuck and onTrial(s)) say("the disk is read-only, so the update cannot be confirmed; it may need e2fsck", .{});
             if (c.fs.readFile(a, wait_file, 32) catch null) |text|
                 wait = std.fmt.parseInt(u32, std.mem.trim(u8, text, " \r\n"), 10) catch default_wait;
             if (trial) watch(init.io, wait);
@@ -103,6 +106,13 @@ fn onTrial(s: zpkg.state.State) bool {
     return s.status == .trial and s.booted == s.target.number;
 }
 
+fn readOnly(fs: zpkg.vfs.Fs) bool {
+    for ([_][]const u8{ zpkg.state.path ++ ".0", zpkg.state.path ++ ".1" }) |path| {
+        fs.close(fs.openWrite(path) catch |e| if (e == error.ReadOnly) return true else continue);
+    }
+    return false;
+}
+
 fn exec(path: [*:0]const u8) void {
     const argv = [_:null]?[*:0]const u8{path};
     const envp = [_:null]?[*:0]const u8{"PATH=/run/zpkg/current/bin:/bin"};
@@ -129,7 +139,7 @@ fn watch(io: Io, seconds: u64) void {
     var disk: os.OsFs = .{ .io = io, .root = root };
     var c = clientOn(arena.allocator(), &disk);
     const s = c.loadState() catch restart();
-    if (onTrial(s)) {
+    if (onTrial(s) and !readOnly(c.fs)) {
         say("the update was not confirmed within {d} seconds", .{seconds});
         restart();
     }

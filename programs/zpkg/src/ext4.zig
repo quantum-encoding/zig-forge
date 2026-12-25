@@ -58,6 +58,8 @@ pub const Volume = struct {
     inode_size: u32,
     desc_size: u32,
     first_data_block: u32,
+    /// Whoever used the filesystem last found damage in it (EXT2_ERROR_FS); e2fsck takes the mark away.
+    errors: bool,
 
     pub fn open(disk: Disk) Error!Volume {
         var sb: [1024]u8 = undefined;
@@ -78,6 +80,7 @@ pub const Volume = struct {
             .inode_size = if (old) 128 else le(u16, &sb, 88),
             .desc_size = if (wide) le(u16, &sb, 254) else 32,
             .first_data_block = le(u32, &sb, 20),
+            .errors = le(u16, &sb, 58) & 2 != 0,
         };
         if (v.inodes_per_group == 0 or v.blocks == 0 or v.blocks > 1 << 48 or v.first_data_block > 1) return error.Damaged;
         if (v.inode_size < 128 or v.inode_size > v.block_size or !std.math.isPowerOfTwo(v.inode_size)) return error.Damaged;

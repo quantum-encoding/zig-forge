@@ -53,7 +53,7 @@ pub const State = struct {
         return s.target;
     }
 
-    const version = 1;
+    pub const version = 1;
     const generation_len = 8 + 32 + 8 + 32 + 2 + max_kernel_path;
     pub const encoded_len = 1 + 1 + 1 + 5 + 2 * generation_len + 4 * 8 + 32;
     comptime {

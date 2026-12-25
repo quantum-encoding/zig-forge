@@ -12,7 +12,8 @@ The anchor, client and loader tests run first; then, for the TUF files, the conf
 cuts and 20,000 fuzz rounds. A mutant stops at the first stage that catches it, so "tests red" is not
 every test that would.
 
-Recorded 25 Dec 2026 with Zig 0.17.0-p2: 84 mutations, 84 red.
+Recorded 25 Dec 2026 with Zig 0.17.0-p2: 96 mutations, 96 red. The 17 on the loader and
+the state files were run again after the last change to those; the others before it.
 
 That is the state after three rounds. The first had 79 mutations: 65 red, 2 that did not compile, and 12 that
 **survived**. The code was right in all 12 places and nothing would have noticed if it had not been:
@@ -101,7 +102,7 @@ and `rollback` now. After that the 14 of `src/client.zig` ran once more, all red
 | `unpack-sync`: unpacked files are not flushed | `src/package.zig` | red | 2: power cut at every change: install; power cut at every change: upgrade |
 | `trial`: a system update takes effect at once | `src/client.zig` | red | 5: a damaged new kernel is given up at once; rollback drops a waiting or running trial; a system update that is never confirmed is given up after three boots; a system update waits for its boot, and stays once confirmed; and 2 more |
 | `confirm-unbooted`: an update can be confirmed before it ran | `src/client.zig` | red | 1: a system update waits for its boot, and stays once confirmed |
-| `tries`: tries are not counted | `src/state.zig` | red | 2: a system update that is never confirmed is given up after three boots; loader: three attempts at a trial, each written down first, then back for good |
+| `tries`: tries are not counted | `src/state.zig` | red | 4: a system update that is never confirmed is given up after three boots; loader: a state file whose blocks are another file's is not written; loader: one state file is enough, and the attempts are counted in it; and 1 more |
 | `slot-digest`: a slot's digest is not looked at | `src/slots.zig` | red | 1: loader: a damaged kernel, a damaged state, a disk that does not take writes |
 | `slot-newest`: the newest slot is overwritten | `src/slots.zig` | red | 1: power cut at every change: init |
 | `slot-sync`: a slot is not flushed | `src/slots.zig` | red | 8: power cut at every change: confirm; power cut at every change: init; power cut at every change: install; and 5 more |
@@ -110,11 +111,23 @@ and `rollback` now. After that the 14 of `src/client.zig` ran once more, all red
 | `ext4-unwritten`: holes behind an extent are read as its next blocks | `src/ext4.zig` | red | 1: ext4 and ext2 made by mke2fs: every file, its content and its blocks as debugfs has them |
 | `ext4-whole`: a file in pieces passes for one in one piece | `src/ext4.zig` | red | 1: ext4 and ext2 made by mke2fs: every file, its content and its blocks as debugfs has them |
 | `boot-digest`: the kernel's digest is not looked at | `src/boot.zig` | red | 1: loader: a damaged kernel, a damaged state, a disk that does not take writes |
-| `boot-uncounted`: a trial starts although the attempt could not be written down | `src/boot.zig` | red | 1: loader: a damaged kernel, a damaged state, a disk that does not take writes |
+| `boot-uncounted`: a trial starts although the attempt could not be written down | `src/boot.zig` | red | 3: loader: a damaged kernel, a damaged state, a disk that does not take writes; loader: a state file whose blocks are another file's is not written; loader: nothing is written to a filesystem marked as damaged |
 | `boot-slot`: the loader overwrites the newest state | `src/boot.zig` | red | 1: loader: three attempts at a trial, each written down first, then back for good |
-| `boot-give-up`: a trial without tries is started again | `src/state.zig` | red | 2: a system update that is never confirmed is given up after three boots; loader: three attempts at a trial, each written down first, then back for good |
+| `boot-give-up`: a trial without tries is started again | `src/state.zig` | red | 4: a system update that is never confirmed is given up after three boots; loader: a state file whose blocks are another file's is not written; loader: one state file is enough, and the attempts are counted in it; and 1 more |
 | `target-limit`: the fetcher is not told the signed length | `src/tuf.zig` | red | 1: a download longer than signed is refused, by a fetcher with limits and by one without |
 | `ext4-bounds-pointer`: the same, for the block pointers of ext2 | `src/ext4.zig` | red | 1: a file that goes on behind the end of the filesystem is not read, nor found for writing |
 | `loader-unseen`: a system package goes in untried before the loader has read the state | `src/client.zig` | red | 1: nor is one taken away before the loader has read the state |
 | `loader-unseen-late`: a system package is downloaded before it is refused | `src/client.zig` | red | 6: a damaged new kernel is given up at once; rollback drops a waiting or running trial; a system update that is never confirmed is given up after three boots; a system update waits for its boot, and stays once confirmed; and 3 more |
 | `read-only-link`: on a read-only disk a generation is not linked | `src/client.zig` | red | 1: on a read-only disk a generation is linked, and its configuration waits |
+| `boot-one-lost`: one missing state file makes the loader ignore the other | `src/boot.zig` | red | 1: loader: one state file is enough, and the attempts are counted in it |
+| `boot-one-left`: with one state file left, attempts are not counted | `src/boot.zig` | red | 6: loader: a damaged kernel, a damaged state, a disk that does not take writes; loader: a kernel that it cannot start counts as damaged, on trial or confirmed; loader: a newer state of an unknown version leaves the older one in force; and 3 more |
+| `boot-anywhere`: the loader writes the state where the inode points, whatever is there | `src/boot.zig` | red | 2: loader: a newer state of an unknown version leaves the older one in force; loader: a state file whose blocks are another file's is not written |
+| `boot-other-version`: the loader overwrites a state of an unknown version | `src/boot.zig` | red | 1: loader: a newer state of an unknown version leaves the older one in force |
+| `boot-errors`: the loader writes to a filesystem marked as damaged | `src/boot.zig` | red | 1: loader: nothing is written to a filesystem marked as damaged |
+| `boot-errors-bit`: the wrong bit is taken for the mark of damage | `src/ext4.zig` | red | 1: loader: nothing is written to a filesystem marked as damaged |
+| `boot-unusable`: a kernel that cannot be started is started | `src/boot.zig` | red | 1: loader: a kernel that it cannot start counts as damaged, on trial or confirmed |
+| `boot-back-unsaved`: going back from a damaged confirmed kernel is not written down | `src/boot.zig` | red | 2: loader: a damaged kernel, a damaged state, a disk that does not take writes; loader: a kernel that it cannot start counts as damaged, on trial or confirmed |
+| `boot-unknown-newer`: a newer state of an unknown version hides the older one | `src/boot.zig` | red | 1: loader: a newer state of an unknown version leaves the older one in force |
+| `boot-superseded`: the client is left with a newer state that the loader did not go by | `src/boot.zig` | red | 1: loader: a newer state of an unknown version leaves the older one in force |
+| `one-state-file`: without the second state file the machine counts as not set up | `src/client.zig` | red | 1: one state file is enough, whichever it is, and the next change makes the other one again |
+| `half-set-up`: a setup that was cut off in its first write cannot be repeated | `src/client.zig` | red | 1: power cut at every change: init |
