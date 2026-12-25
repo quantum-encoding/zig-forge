@@ -850,7 +850,8 @@ const LostFound = struct {
     /// Give an inode the name "#<number>" there; returns the directory's inode number.
     fn attach(l: *LostFound, ino: u32, file_type: u8) Error!?u32 {
         const c = l.c;
-        const i = try l.get() orelse return null;
+        // Without room for the directory, the root has to do.
+        const i = try l.get() orelse c.dir_index.get(Ino.root).?;
         const home = c.dir_list.items[i].ino;
         const buf = try c.gpa.alloc(u8, c.fs.geo.inode_size);
         defer c.gpa.free(buf);

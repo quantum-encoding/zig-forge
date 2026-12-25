@@ -6,6 +6,7 @@
     python3 -I tools/anchors.py corrupt WORKDIR [COUNT] [SEED]
     python3 -I tools/anchors.py mkfs    WORKDIR
     python3 -I tools/anchors.py repair  WORKDIR E2FSPROGS_SOURCE [TEST ...]
+    python3 -I tools/anchors.py crash   WORKDIR E2FSPROGS_SOURCE [SEED]
 
 Run from programs/zfsck after `zig build`. WORKDIR holds scratch images (a few hundred MB
 at most) and must be outside the repository. Needs mke2fs, e2fsck and debugfs.
@@ -20,6 +21,9 @@ mkfs     zmkfs images: e2fsck's verdict, debugfs against lstat of the source, co
          resize2fs doubled them.
 repair   zfsck -y on the corpus: e2fsck -fn must find the result clean, --undo must restore the
          image byte for byte, and the files left are compared with those e2fsck -fy leaves.
+crash    the same images with only a random part of the repair's sectors written: repairing
+         again must satisfy e2fsck, and --undo must restore the original. A third of the
+         corpus per seed; seeds 0, 1 and 2 cover it.
 
 Prints one line per disagreement and a total; exits 1 if anything disagrees that is not in
 the documented list (KNOWN below).
@@ -55,7 +59,14 @@ KNOWN = {
 }
 
 # Images zfsck -y leaves alone or incomplete, with the reason.
-REPAIR_KNOWN = {}
+_FULL = "no free blocks; e2fsck makes room by deleting a file, zfsck changes nothing and says so"
+_QUOTA = "quota usage is not updated"
+REPAIR_KNOWN = {
+    "f_cloneblock_alloc_error": _FULL, "f_jnl_etb_alloc_fail": _FULL,
+    "f_quota": _QUOTA, "f_quota_deallocate_inode": _QUOTA, "f_quota_invalid_inum": _QUOTA, "f_quota_shrinkdir": _QUOTA,
+    "f_ext_journal": "external journal, which e2fsck insists on seeing",
+    "f_inlinedata_repair": "an attribute block has two users; e2fsck overlooks the one that is an inline symlink",
+}
 
 # The machine is shared, so no more than this many checks at once.
 WORKERS = 2
@@ -551,6 +562,67 @@ def repair_one(work, undo_dir, tests, name):
     return ("FAIL" if problems else "ok"), "; ".join(problems), trees
 
 
+def crash_one(work, undo_dir, tests, name, seed):
+    """Repair, then fake a power cut: only some of the changed sectors reached the disk."""
+    slot = threading.current_thread().name.rsplit("_")[-1]
+    image = os.path.join(work, f"cut-{slot}.img")
+    with gzip.open(os.path.join(tests, name, "image.gz")) as i:
+        old = i.read()
+    with open(image, "wb") as f:
+        f.write(old)
+    undo = os.path.join(undo_dir, f"{name}-{seed}")
+    if run(os.path.join(BIN, "zfsck"), "-y", "-z", undo, image).returncode != 1:
+        return None
+    with open(image, "rb") as f:
+        new = f.read()
+    r = random.Random(f"{name}{seed}")
+    cut = bytearray(old)
+    share = r.random()
+    kept = 0
+    for at in range(0, len(old), 512):
+        if old[at:at + 512] != new[at:at + 512] and r.random() < share:
+            cut[at:at + 512] = new[at:at + 512]
+            kept += 1
+    with open(image, "wb") as f:
+        f.write(cut)
+    problems = []
+    again = undo + "-again"
+    z = run(os.path.join(BIN, "zfsck"), "-y", "-z", again, image)
+    e, _, _ = e2fsck_check(image)
+    if z.returncode not in (0, 1) or e:
+        problems.append(f"second repair: zfsck={z.returncode} e2fsck={e}")
+    with open(image, "wb") as f:
+        f.write(cut)
+    run(os.path.join(BIN, "zfsck"), "--undo", undo, image)
+    with open(image, "rb") as f:
+        if f.read() != old:
+            problems.append("undo did not restore the original")
+    for path in (undo, again):
+        if os.path.exists(path):
+            os.truncate(path, 0)
+    return problems, kept
+
+
+def crash(work, source, seed):
+    """Every third image of the corpus that is small and repairable, one cut each."""
+    tests = os.path.join(source, "tests")
+    undo_dir = os.path.join(work, f"undo-{int(time.time())}")
+    os.makedirs(undo_dir)
+    names = [n for n in sorted(os.listdir(tests)) if n[0] in "fj" and os.path.exists(os.path.join(tests, n, "image.gz"))]
+    names = [n for n in names[seed % 3::3] if n not in REPAIR_KNOWN]
+    cuts = bad = 0
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for name, got in zip(names, pool.map(lambda n: crash_one(work, undo_dir, tests, n, seed), names)):
+            if got is None:
+                continue
+            cuts += 1
+            if got[0]:
+                bad += 1
+                print(f"FAIL {name} ({got[1]} sectors kept): " + "; ".join(got[0]), flush=True)
+    print(f"crash: {cuts - bad}/{cuts} cut repairs end clean for e2fsck when repeated, and are restored by --undo (seed {seed})")
+    return bad == 0
+
+
 def repair(work, source, only=()):
     tests = os.path.join(source, "tests")
     undo_dir = os.path.join(work, f"undo-{int(time.time())}")
@@ -611,6 +683,8 @@ def main():
         ok = matrix(work)
     elif what == "corpus":
         ok = corpus(work, sys.argv[3])
+    elif what == "crash":
+        ok = crash(work, sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 0)
     elif what == "repair":
         ok = repair(work, sys.argv[3], sys.argv[4:])
     elif what == "mkfs":

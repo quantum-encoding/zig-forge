@@ -26,7 +26,7 @@ fn inflate(gpa: Allocator, gz: []const u8) ![]u8 {
 }
 
 /// Damage `bytes` in a few places that hold something.
-fn damage(r: std.Random, bytes: []u8) void {
+pub fn damage(r: std.Random, bytes: []u8) void {
     for (0..r.uintLessThan(usize, 4) + 1) |_| {
         var at: usize = 0;
         for (0..200) |_| {

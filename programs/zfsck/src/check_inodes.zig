@@ -58,6 +58,8 @@ const One = struct {
     /// Clusters charged to the inode so far.
     clusters: u64 = 0,
     policy: u32 = 0,
+    /// The attribute block this inode was counted as a user of.
+    counted: ?u64 = null,
 
     const Keep = enum { keep, drop };
 
@@ -82,6 +84,14 @@ const One = struct {
     /// Delete the inode: no links, no flags, a deletion time.
     fn erase(o: *One) Error!void {
         const n = o.n;
+        if (o.counted) |blk| {
+            const e = o.c.ea_blocks.getPtr(blk).?;
+            e.seen -= 1;
+            if (e.seen == 0) {
+                _ = o.c.ea_blocks.remove(blk);
+                o.c.release(blk);
+            }
+        }
         n.set(u16, I.links, 0);
         n.set(u32, I.flags, 0);
         n.set(u32, I.dtime, @max(o.c.opt.now, 1));
@@ -594,7 +604,8 @@ const One = struct {
             return;
         }
         if (c.ea_blocks.getPtr(blk)) |e| {
-            e.seen +|= 1;
+            e.seen += 1;
+            o.counted = blk;
             o.clusters += e.clusters;
             return;
         }
@@ -619,6 +630,7 @@ const One = struct {
             if (!c.isMeta(blk)) try c.fs.writeBlock(blk, buf);
         }
         try c.ea_blocks.put(c.gpa, blk, .{ .stored = rd(u32, buf, 4), .seen = 1, .clusters = 1 + vc });
+        o.counted = blk;
         _ = try c.claim(blk);
         o.clusters += 1 + vc;
     }
@@ -1125,6 +1137,15 @@ pub fn separateShared(c: *Checker) Error!bool {
     const raw = try c.gpa.alloc(u8, c.fs.geo.inode_size);
     defer c.gpa.free(raw);
     var changed = false;
+    // Blocks on the bad list belong to nobody: every file using one gets a copy elsewhere.
+    if (!c.bad_itable.contains(0)) {
+        var bad: Mapping = try .read(c, try c.fs.readInode(Ino.bad_blocks, raw));
+        defer bad.deinit(c.gpa);
+        for (bad.extents.items) |e| for (0..e.len) |i| {
+            _ = try owned.set(c.fs.geo.clusterOf(e.pblk + i));
+        };
+        for (bad.tree.items) |b| _ = try owned.set(c.fs.geo.clusterOf(b));
+    }
     var next: u64 = 1;
     while (c.inode_used.firstSet(next, @as(u64, c.fs.geo.inodes_count) + 1)) |i| : (next = i + 1) {
         const ino: u32 = @intCast(i);
