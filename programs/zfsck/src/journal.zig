@@ -306,19 +306,15 @@ pub fn replay(fs: *const reader.Fs) Error!Replay {
     if (j.has(Incompat.fast_commit)) {
         const n = rd(u32, j.super, J.num_fc_blocks);
         r.last -= if (n == 0) @min(256, r.last - r.first - 1) else n;
-        // The fast commit area is only meaningful right after an unfinished journal; its
-        // first block says whether it was used.
-        try j.read(r.last, r.data);
-        if (std.mem.readInt(u16, r.data[0..2], .little) == 0x0009 and j.start() != 0) {
-            const tid = std.mem.readInt(u32, r.data[8..12], .little);
-            if (tid >= rd(u32, j.super, J.sequence)) return error.Unsupported;
-        }
     }
     var out: Replay = .{};
     const from = rd(u32, j.super, J.sequence);
     var end = from;
     if (j.start() != 0) {
         end = try r.pass(.scan, from, from, &out);
+        // Nothing has been written yet. Replaying the log without the fast commits that
+        // follow it would lose what they hold, so that is refused, not done quietly.
+        if (j.has(Incompat.fast_commit) and try r.fastCommits(end)) return error.Unsupported;
         _ = try r.pass(.revoke, from, end, &out);
         _ = try r.pass(.replay, from, end, &out);
         out.transactions = end -% from;
@@ -349,6 +345,21 @@ const Run = struct {
     v1_csum: bool = false,
 
     const Pass = enum { scan, revoke, replay };
+
+    /// Whether the area behind the log holds fast commits made after transaction `end` - 1.
+    /// The area begins one block past the log's end (and once began right at it).
+    fn fastCommits(r: *Run, end: u32) Error!bool {
+        for ([_]u32{ r.last, r.last + 1 }) |blk| {
+            if (blk >= r.j.blocks) continue;
+            try r.j.read(blk, r.data);
+            // A head tag, little-endian unlike the rest: type, length, features, transaction.
+            const tag = std.mem.readInt(u16, r.data[0..2], .little);
+            const len = std.mem.readInt(u16, r.data[2..4], .little);
+            const tid = std.mem.readInt(u32, r.data[8..12], .little);
+            if (tag == 0x0009 and len >= 8 and tid -% end < 1 << 31) return true;
+        }
+        return false;
+    }
 
     fn step(r: *const Run, blk: *u32) void {
         blk.* += 1;

@@ -6,6 +6,7 @@
     python3 -I tools/anchors.py corrupt WORKDIR [COUNT] [SEED]
     python3 -I tools/anchors.py mkfs    WORKDIR
     python3 -I tools/anchors.py repair  WORKDIR E2FSPROGS_SOURCE [TEST ...]
+    python3 -I tools/anchors.py mend    WORKDIR [COUNT] [SEED]
     python3 -I tools/anchors.py journal WORKDIR [COUNT] [SEED]
     python3 -I tools/anchors.py crash   WORKDIR E2FSPROGS_SOURCE [SEED]
 
@@ -22,6 +23,7 @@ mkfs     zmkfs images: e2fsck's verdict, debugfs against lstat of the source, co
          resize2fs doubled them.
 repair   zfsck -y on the corpus: e2fsck -fn must find the result clean, --undo must restore the
          image byte for byte, and the files left are compared with those e2fsck -fy leaves.
+mend     random damage to sound images, repaired by zfsck -y and judged by e2fsck -fn.
 journal  random journals written by debugfs (7 formats, revokes, unfinished transactions, some
          with a damaged log): the blocks they name must end up as e2fsck leaves them.
 crash    the same images with only a random part of the repair's sectors written: repairing
@@ -68,6 +70,7 @@ REPAIR_KNOWN = {
     "f_cloneblock_alloc_error": _FULL, "f_jnl_etb_alloc_fail": _FULL,
     "f_quota": _QUOTA, "f_quota_deallocate_inode": _QUOTA, "f_quota_invalid_inum": _QUOTA, "f_quota_shrinkdir": _QUOTA,
     "f_ext_journal": "external journal, which e2fsck insists on seeing",
+    "j_recover_fast_commit": "fast commits are not replayed; zfsck changes nothing rather than lose them",
     "f_inlinedata_repair": "an attribute block has two users; e2fsck overlooks the one that is an inline symlink",
 }
 
@@ -328,6 +331,54 @@ def damage(data, r):
     return ",".join(notes)
 
 
+def mend_one(work, undo_dir, bases, seed):
+    r = random.Random(seed)
+    name = r.choice(sorted(bases))
+    data = bytearray(bases[name])
+    notes = damage(data, r)
+    image = os.path.join(work, f"mend-{threading.current_thread().name.rsplit('_')[-1]}.img")
+    with open(image, "wb") as f:
+        f.write(data)
+    undo = os.path.join(undo_dir, str(seed))
+    z = run(os.path.join(BIN, "zfsck"), "-y", "-z", undo, image)
+    e, text, _ = e2fsck_check(image)
+    problems = []
+    if z.returncode in (0, 1):
+        if e or any("? no" in l and "Optimize?" not in l for l in text.splitlines()):
+            problems.append(f"e2fsck={e} after the repair: " + " | ".join(l for l in text.splitlines()[1:] if l and not l.startswith("Pass"))[:300])
+    if os.path.exists(undo):
+        if os.path.getsize(undo):
+            run(os.path.join(BIN, "zfsck"), "--undo", undo, image)
+        os.truncate(undo, 0)
+    with open(image, "rb") as f:
+        if f.read() != data:
+            problems.append("undo did not restore the damaged image")
+    return seed, name, notes, z.returncode, z.stdout.decode(errors="replace"), problems
+
+
+def mend(work, count, first):
+    src = os.path.join(work, "csrc2")
+    corrupt_tree(src)
+    undo_dir = os.path.join(work, f"undo-{int(time.time())}")
+    os.makedirs(undo_dir)
+    bases = {}
+    for name, opts in CORRUPT_BASES:
+        with open(make(work, name, opts, src, "4M"), "rb") as f:
+            bases[name] = f.read()
+    statuses, bad = {}, 0
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for seed, name, notes, z, text, problems in pool.map(lambda s: mend_one(work, undo_dir, bases, s), range(first, first + count)):
+            statuses[z] = statuses.get(z, 0) + 1
+            if z not in (0, 1):
+                print(f"left alone: seed {seed} {name} at {notes}: exit {z}: {text.strip().splitlines()[-1][-160:]}")
+            if problems:
+                bad += 1
+                print(f"FAIL seed {seed} {name} at {notes}: " + "; ".join(problems), flush=True)
+    print(f"mend: {count - bad}/{count} randomly damaged images are clean for e2fsck after zfsck -y, or left alone, and undone exactly; "
+          "exit statuses " + ", ".join(f"{k}: {v}" for k, v in sorted(statuses.items())))
+    return bad == 0
+
+
 def explained(e, etext, ztext):
     """Whether a verdict stricter than e2fsck's is one of the documented kinds."""
     if e == 0:
@@ -557,7 +608,7 @@ def repair_one(work, undo_dir, tests, name):
     elif other is not None:
         drop = {"/", "/lost+found"}
         trees = {k: v for k, v in tree.items() if k not in drop} == {k: v for k, v in other.items() if k not in drop}
-    if z.returncode == 1:
+    if os.path.exists(undo):
         run(os.path.join(BIN, "zfsck"), "--undo", undo, mine)
         os.truncate(undo, 0)
     if sha(mine) != before:
@@ -776,6 +827,8 @@ def main():
         ok = corpus(work, sys.argv[3])
     elif what == "journal":
         ok = journal(work, int(sys.argv[3]) if len(sys.argv) > 3 else 12, int(sys.argv[4]) if len(sys.argv) > 4 else 0)
+    elif what == "mend":
+        ok = mend(work, int(sys.argv[3]) if len(sys.argv) > 3 else 400, int(sys.argv[4]) if len(sys.argv) > 4 else 1)
     elif what == "crash":
         ok = crash(work, sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 0)
     elif what == "repair":

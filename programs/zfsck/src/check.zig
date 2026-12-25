@@ -297,6 +297,12 @@ pub const Checker = struct {
             try c.report(.{ .kind = .super_free_blocks, .found = sb.freeBlocks() });
             sb.setFreeBlocks(0);
         }
+        const reserved = sb.wide(S.r_blocks_count_lo, S.r_blocks_count_hi);
+        if (reserved > geo.blocks_count / 2) {
+            try c.report(.{ .kind = .super_reserved_blocks, .found = reserved, .expected = geo.blocks_count / 20 });
+            sb.setWide(S.r_blocks_count_lo, S.r_blocks_count_hi, geo.blocks_count / 20);
+            c.sb_dirty = true;
+        }
         if (geo.inode_size > 128) {
             const max = geo.inode_size - 128;
             for ([_]usize{ S.min_extra_isize, S.want_extra_isize }) |off| {
@@ -649,7 +655,8 @@ pub const Checker = struct {
             return;
         }
         const ino = c.fs.sb.get(u32, S.orphan_file_inum);
-        const bad = try c.orphanFileBlocks(ino, buf, present);
+        // It is written under the journal's protection and means nothing without one.
+        const bad = !geo.hasCompat(f.Compat.has_journal) or try c.orphanFileBlocks(ino, buf, present);
         if (bad) {
             // The file only matters between an unlink and the next mount: without it the
             // kernel falls back to the list in the superblock.

@@ -861,9 +861,15 @@ pub const ExtentHeader = struct {
 
     /// Read and bound-check a node: `node` is the whole block, or the inode's 60 bytes.
     pub fn parse(node: []const u8) error{BadExtentNode}!ExtentHeader {
+        const h = try parseDeep(node);
+        return if (h.depth > max_extent_depth) error.BadExtentNode else h;
+    }
+
+    /// As `parse`, but allows trees deeper than the kernel does, for a repair to flatten.
+    pub fn parseDeep(node: []const u8) error{BadExtentNode}!ExtentHeader {
         const h: ExtentHeader = .{ .entries = rd(u16, node, 2), .max = rd(u16, node, 4), .depth = rd(u16, node, 6) };
         if (rd(u16, node, 0) != extent_magic or h.entries > h.max or h.max == 0 or h.max > capacity(node.len) or
-            h.depth > max_extent_depth) return error.BadExtentNode;
+            h.depth > 4 * max_extent_depth) return error.BadExtentNode;
         return h;
     }
 

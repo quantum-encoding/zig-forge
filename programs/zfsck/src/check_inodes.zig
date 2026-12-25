@@ -265,11 +265,21 @@ const One = struct {
             try o.bad(.inode_flag_ea);
             clear(o, IF.ea_inode);
         }
-        const root = f.ExtentHeader.parse(n.blockArea());
+        const root = f.ExtentHeader.parseDeep(n.blockArea());
         const has_tree = if (root) |_| true else |_| false;
         if (n.has(IF.inline_data) and n.has(IF.extents)) {
             try o.bad(.inode_flag_inline);
+            const in_attr = (c.fs.inodeAttr(n, 7, "data") catch null) != null;
             clear(o, if (has_tree) IF.inline_data else IF.extents);
+            if (!has_tree and !in_attr) {
+                // Neither a tree nor inline data: if the pointers make sense it is a plain
+                // block map, and what they point to should not be lost.
+                clear(o, IF.inline_data);
+                for (0..15) |i| {
+                    const v = rd(u32, n.blockArea(), 4 * i);
+                    if (v != 0 and !c.inRange(v)) return .drop;
+                }
+            }
         }
         if (n.has(IF.inline_data) and n.ino >= geo.first_ino) {
             const value = c.fs.inodeAttr(n, 7, "data") catch null;
@@ -280,8 +290,11 @@ const One = struct {
             } else if (value == null) {
                 try o.bad(.inode_flag_inline);
                 clear(o, IF.inline_data);
-                n.setSize(0);
-                @memset(n.blockArea(), 0);
+                // A device keeps its number there.
+                if (n.isReg() or n.isDir() or n.isLnk()) {
+                    n.setSize(0);
+                    @memset(n.blockArea(), 0);
+                }
             }
         }
         if (n.has(IF.extents) and !geo.hasIncompat(f.Incompat.extents)) {
@@ -510,6 +523,9 @@ const One = struct {
         const c = o.c;
         const n = o.n;
         const geo = &c.fs.geo;
+        // Decided before the attribute block is judged: dropping that changes the very block
+        // count that tells a link in the inode from one in a block.
+        const fast = n.isLnk() and reader.isFastLink(geo, n);
         try o.attrBlock();
 
         var w: Walk = .{ .c = c, .n = n, .is_dir = n.isDir() };
@@ -518,7 +534,7 @@ const One = struct {
         const kind = n.kind();
         const mapped = !n.has(IF.inline_data) and switch (kind) {
             f.Mode.chr, f.Mode.blk, f.Mode.fifo, f.Mode.sock => false,
-            f.Mode.lnk => !reader.isFastLink(geo, n),
+            f.Mode.lnk => !fast,
             else => true,
         };
         if (mapped) {
@@ -822,13 +838,17 @@ const Walk = struct {
 
     fn extentRoot(w: *Walk) Error!void {
         const root = w.n.blockArea();
-        const h = f.ExtentHeader.parse(root) catch {
+        const h = f.ExtentHeader.parseDeep(root) catch {
             try w.bad(.extent_node, null);
             f.ExtentHeader.write(.{ .entries = 0, .max = 4, .depth = 0 }, root);
             @memset(root[12..], 0);
             w.dirty = true;
             return;
         };
+        if (h.depth > f.max_extent_depth) {
+            try w.bad(.extent_node, null);
+            w.rewrite = true;
+        }
         try w.extentNode(root, h, 1 << 32);
         if (w.rewrite or w.collapsed) {
             // What is left always fits in the tree blocks it came from.
@@ -897,7 +917,7 @@ const Walk = struct {
                 continue;
             }
             try c.fs.readBlock(x.child, child);
-            const ch = f.ExtentHeader.parse(child) catch null;
+            const ch = f.ExtentHeader.parseDeep(child) catch null;
             if (ch == null or ch.?.depth != h.depth - 1 or ch.?.entries == 0) {
                 try w.bad(.extent_node, x.child);
                 w.rewrite = true;
