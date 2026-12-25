@@ -8,6 +8,10 @@ const cose = pk.cose;
 const t = std.testing;
 const Ecdsa = std.crypto.sign.ecdsa.EcdsaP256Sha256;
 
+test {
+    _ = @import("ctap_tests.zig");
+}
+
 const appendix_a = @embedFile("rfc8949-appendix-a.txt");
 const appendix_f = @embedFile("rfc8949-appendix-f.txt");
 const section_16 = @embedFile("webauthn-level3-section-16.txt");
@@ -122,6 +126,9 @@ test "deterministic form: key order, tags, depth" {
     try expectCbor(error.NotDeterministic, "a2200018640" ++ "0", strict);
     try expectCbor(error.NotDeterministic, "a26261610061" ++ "7a00", strict);
     try expectCbor(error.TagNotAllowed, "c000", .ctap2);
+    // In CTAP2's form the width of a float is part of its value.
+    try expectCbor(error.NotDeterministic, "fb3ff8000000000000", strict);
+    _ = try cbor.parse(&hex("fb3ff8000000000000"), .ctap2);
     try expectCbor(error.InvalidUtf8, "61ff", .{});
     try expectCbor(error.InvalidUtf8, "7f61c361bcff", .{});
     const deep: [100]u8 = @splat(0x81);

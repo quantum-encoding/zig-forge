@@ -72,3 +72,48 @@ x509.zig ==> .sha1WithRSAEncryption => if (!options.sha1) return false, ==> .sha
 x509.zig ==> _ = issuer.publicKey() catch return false; ==> 
 x509.zig ==> c.parsed.verify(issuer.parsed, options.now) catch return false; ==> 
 json.zig ==> if (!std.mem.eql(u8, id_text, raw)) return error.BadResponse; ==> _ = id_text;
+cbor.zig ==> if (options.deterministic and !options.any_float and ==> if (options.deterministic and
+ctaphid.zig ==> if (std.mem.readInt(u32, report[0..4], .big) != c.id) return .nothing; ==> 
+ctaphid.zig ==> if (report.len != c.report_size) return c.fail(error.BadPacket); ==> if (report.len < 8) return c.fail(error.BadPacket);
+ctaphid.zig ==> if (len != 1 or c.length != null) return c.fail(error.BadPacket); ==> if (len != 1) return c.fail(error.BadPacket);
+ctaphid.zig ==> if (len != 1) return c.fail(error.BadPacket); ==> 
+ctaphid.zig ==> if (c.length != null and c.id != broadcast) return c.fail(error.BadPacket); ==> 
+ctaphid.zig ==> if (len > c.buffer.len) return c.fail(error.ResponseTooLong); ==> 
+ctaphid.zig ==> if (c.length == null) return .nothing; ==> if (c.length == null) return c.fail(error.BadPacket);
+ctaphid.zig ==> if (report[4] != c.sequence) return c.fail(error.BadPacket); ==> 
+ctaphid.zig ==> or !std.mem.eql(u8, message[0..8], &c.nonce)) return .nothing; ==> ) return .nothing;
+ctaphid.zig ==> if (id == 0 or id == broadcast or ==> if (id == 0 or
+ctaphid.zig ==> (c.id != broadcast and id != c.id)) return ==> false) return
+ctaphid.zig ==> if (page != 0xf1d0 or ==> if (
+ctaphid.zig ==> if (payload.len > maxMessage(c.report_size)) return error.RequestTooLong; ==> 
+pin.zig ==> P256.scalar.rejectNonCanonical(private.*, .big) catch return error.BadRandom; ==> 
+pin.zig ==> if (int(m, 1) != 2 or int(m, -1) != 1) return error.BadPeerKey; ==> if (int(m, 1) != 2) return error.BadPeerKey;
+pin.zig ==> if (alg.integer() != -25) return error.BadPeerKey; ==> _ = alg;
+pin.zig ==> if (sent.len < over or sent.len % 16 != 0 or ==> if (sent.len < over or
+pin.zig ==> if (plain.len != 32 and !(s.protocol == .one and plain.len == 16)) ==> if (plain.len != 32 and plain.len != 16)
+pin.zig ==> Hkdf.expand(&s.aes_key, "CTAP2 AES key", prk); ==> Hkdf.expand(&s.aes_key, "CTAP2 HMAC key", prk);
+pin.zig ==> .len = if (p == .one) 16 else 32 }; ==> .len = if (p == .one) 32 else 32 };
+pin.zig ==> if (n < @max(min_length, 4)) ==> if (n < min_length)
+pin.zig ==> const n = std.unicode.utf8CountCodepoints(pin) catch return error.BadPin; ==> const n = pin.len;
+pin.zig ==> secureZero(u8, &t.bytes); ==> 
+pin.zig ==> secureZero(u8, &s.aes_key); ==> 
+ctap.zig ==> if (attested.credential_id.len == 0 or !rpIs(&data, request.rp_id)) ==> if (attested.credential_id.len == 0)
+ctap.zig ==> if (std.mem.findScalar(cose.Algorithm, request.algorithms, algorithm) == null) return error.BadResponse; ==> _ = algorithm;
+ctap.zig ==> if (!rpIs(&data, request.rp_id)) return error.BadResponse; ==> 
+ctap.zig ==> if (!request.user_presence and data.flags.user_present) return error.BadResponse; ==> 
+ctap.zig ==> } else return error.BadResponse;\n        }\n        var a ==> }\n        }\n        var a
+ctap.zig ==> else if (request.allow.len == 0) return error.BadResponse; ==> 
+ctap.zig ==> else if (request.allow.len == 1) ==> else if (request.allow.len > 0)
+ctap.zig ==> if (aaguid.len != 16) return error.BadResponse; ==> 
+ctap.zig ==> |n| if (info.protocol == null) { ==> |n| {
+authenticator.zig ==> if (!a.channel.capabilities.cbor) return error.NotCtap2; ==> 
+authenticator.zig ==> if (bytes.len > a.info.max_message) return error.RequestTooLong; ==> 
+authenticator.zig ==> var stop = now >= end; ==> var stop = now >= end + 5000;
+authenticator.zig ==> if (cancelled or !can_cancel) return error.TimedOut; ==> if (!can_cancel) return error.TimedOut;
+authenticator.zig ==> if (a.stale) try a.openChannel(); ==> 
+authenticator.zig ==> if (with != null and !assertion.data.flags.user_verified) return error.BadResponse; ==> 
+authenticator.zig ==> if (with != null and !created.data.flags.user_verified) return error.BadResponse; ==> 
+ctap.zig ==> _ = cbor.parse(bytes, .ctap2) catch return error.BadRequest; ==> 
+authenticator.zig ==> try pin.check(current, 0); ==> 
+authenticator.zig ==> try pin.check(text, 0); ==> 
+authenticator.zig ==> errdefer a.channel.id = ctaphid.broadcast; ==> 

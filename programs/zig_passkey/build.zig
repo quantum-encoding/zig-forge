@@ -13,7 +13,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Vectors, negatives and the freestanding check");
     const tests = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = test_optimize });
     tests.addImport("zig_passkey", test_core);
-    const files = [_][]const u8{ "rfc8949-appendix-a.txt", "rfc8949-appendix-f.txt", "webauthn-level3-section-16.txt", "signatures.txt", "chains.txt" };
+    const files = [_][]const u8{ "rfc8949-appendix-a.txt", "rfc8949-appendix-f.txt", "webauthn-level3-section-16.txt", "signatures.txt", "chains.txt", "pin.txt", "canokey-session-1.txt", "canokey-session-2.txt" };
     for (files) |file| tests.addAnonymousImport(file, .{ .root_source_file = b.path(b.fmt("testdata/{s}", .{file})) });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "tests", .root_module = tests, .use_llvm = true, .use_lld = if (target.result.os.tag == .linux) true else null })).step);
 
@@ -23,6 +23,13 @@ pub fn build(b: *std.Build) void {
     for (files) |file| fuzz.addAnonymousImport(file, .{ .root_source_file = b.path(b.fmt("testdata/{s}", .{file})) });
     const fuzzer = b.addExecutable(.{ .name = "fuzz", .root_module = fuzz, .use_llvm = true, .use_lld = if (target.result.os.tag == .linux) true else null });
     b.step("fuzz", "Install the fuzzer").dependOn(&b.addInstallArtifact(fuzzer, .{}).step);
+
+    // zig build record, for Linux: the session of src/session.zig with a software authenticator.
+    if (target.result.os.tag == .linux) {
+        const record = b.createModule(.{ .root_source_file = b.path("src/record.zig"), .target = target, .optimize = test_optimize });
+        record.addImport("zig_passkey", test_core);
+        b.step("record", "Install the recorder").dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = "record", .root_module = record }), .{}).step);
+    }
 
     // The core must not need an operating system. Installed, so that code is generated too.
     const freestanding = b.step("freestanding", "Compile the core for x86_64-freestanding and aarch64-freestanding");

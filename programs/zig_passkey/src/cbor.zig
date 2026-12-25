@@ -30,13 +30,15 @@ pub const Options = struct {
     /// Core deterministic encoding, RFC 8949 section 4.2.1: shortest arguments and floats,
     /// definite lengths, map keys in bytewise order. The one NaN allowed is f97e00.
     deterministic: bool = false,
+    /// With `deterministic`: take floats of any width as they are.
+    any_float: bool = false,
     tags: bool = true,
     /// Arrays, maps, tags and strings in pieces each count as one level.
     max_depth: u8 = 16,
 
     /// The CTAP2 canonical CBOR encoding form (CTAP 2.1 section 8). Its key order is the
     /// bytewise order for every key that is not itself an array or a map, and CTAP has none.
-    pub const ctap2: Options = .{ .deterministic = true, .tags = false, .max_depth = 8 };
+    pub const ctap2: Options = .{ .deterministic = true, .any_float = true, .tags = false, .max_depth = 8 };
 };
 
 /// The one item that is all of `bytes`.
@@ -163,7 +165,7 @@ pub fn parsePrefix(bytes: []const u8, options: Options) Error!Item {
                     if (!options.tags) return error.TagNotAllowed;
                     complete = false;
                 },
-                7 => if (options.deterministic and !shortestFloat(h)) return error.NotDeterministic,
+                7 => if (options.deterministic and !options.any_float and !shortestFloat(h)) return error.NotDeterministic,
             }
             if (!complete) {
                 if (depth == max_depth) return error.TooDeep;

@@ -1,8 +1,8 @@
 # Mutations
 
-`tools/mutate.py ZIG WORKDIR` breaks one check at a time and runs the tests, which must fail. The 74 entries are in `tools/mutations.txt`; all of them turn a test red (Zig 0.17.0 with the forge's patches, x86_64 Linux, 25 December 2026). The tests are built in Debug for it, with 5 damaged copies of each vector where `zig build test` takes 1500.
+`tools/mutate.py ZIG WORKDIR` breaks one check at a time and runs the tests, which must fail. The 119 entries are in `tools/mutations.txt`; all of them turn a test red (Zig 0.17.0 with the forge's patches, x86_64 Linux, 25 December 2026). The tests are built in Debug for it, with 5 damaged copies of each vector where `zig build test` takes 1500, and one damaged copy of each recorded session where it takes 400.
 
-Five checks had no test that noticed at first, and got one: bytes after a CBOR item, `max_depth` below the default, that a TPM's or an Android certificate's key is the credential's, the curve of a TPM key, and an unknown critical extension in a certificate that is itself an anchor.
+Five checks had no test that noticed at first, and got one: bytes after a CBOR item, `max_depth` below the default, that a TPM's or an Android certificate's key is the credential's, the curve of a TPM key, and an unknown critical extension in a certificate that is itself an anchor. In the client two had none: that an account found without a credential ID names its user, and that a new credential says the user was verified when a token was sent.
 
 | File | Check | Broken to | Red |
 |---|---|---|---|
@@ -80,3 +80,48 @@ Five checks had no test that noticed at first, and got one: bytes after a CBOR i
 | `x509.zig` | `_ = issuer.publicKey() catch return false;` | removed | certificate chains, against OpenSSL's verdict |
 | `x509.zig` | `c.parsed.verify(issuer.parsed, options.now) catch return false;` | removed | certificate chains, against OpenSSL's verdict; packed: certificate requirements and path; damaged input never gets through, and never panics |
 | `json.zig` | `if (!std.mem.eql(u8, id_text, raw)) return error.BadResponse;` | `_ = id_text;` | JSON responses |
+| `cbor.zig` | `if (options.deterministic and !options.any_float and` | `if (options.deterministic and` | deterministic form: key order, tags, depth |
+| `ctaphid.zig` | `if (len != 1) return c.fail(error.BadPacket);` | removed | what a channel takes |
+| `ctaphid.zig` | `if (report[4] != c.sequence) return c.fail(error.BadPacket);` | removed | what a channel takes |
+| `ctaphid.zig` | `if (page != 0xf1d0 or` | `if (` | HID report descriptors |
+| `pin.zig` | `if (alg.integer() != -25) return error.BadPeerKey;` | `_ = alg;` | PIN protocols, against python-fido2 |
+| `pin.zig` | `secureZero(u8, &s.aes_key);` | removed | PIN protocols, against python-fido2 |
+| `ctap.zig` | `if (!request.user_presence and data.flags.user_present) return error.BadResponse;` | removed | responses must answer the request |
+| `ctap.zig` | `if (aaguid.len != 16) return error.BadResponse;` | removed | authenticatorGetInfo |
+| `authenticator.zig` | `var stop = now >= end;` | `var stop = now >= end + 5000;` | authenticators that keep the client waiting |
+| `ctaphid.zig` | `if (std.mem.readInt(u32, report[0..4], .big) != c.id) return .nothing;` | removed | what a channel takes |
+| `ctaphid.zig` | `if (c.length != null and c.id != broadcast) return c.fail(error.BadPacket);` | removed | what a channel takes |
+| `ctaphid.zig` | `or !std.mem.eql(u8, message[0..8], &c.nonce)) return .nothing;` | `) return .nothing;` | what a channel takes |
+| `ctaphid.zig` | `if (payload.len > maxMessage(c.report_size)) return error.RequestTooLong;` | removed | messages in reports |
+| `pin.zig` | `if (sent.len < over or sent.len % 16 != 0 or` | `if (sent.len < over or` | PIN protocols, against python-fido2 |
+| `pin.zig` | `if (n < @max(min_length, 4))` | `if (n < min_length)` | new PINs; authenticators that keep the client waiting |
+| `ctap.zig` | `if (attested.credential_id.len == 0 or !rpIs(&data, request.rp_id))` | `if (attested.credential_id.len == 0)` | responses must answer the request |
+| `ctap.zig` | `} else return error.BadResponse; } var a` | `} } var a` | responses must answer the request |
+| `ctap.zig` | `|n| if (info.protocol == null) {` | `|n| {` | authenticatorGetInfo |
+| `ctaphid.zig` | `if (report.len != c.report_size) return c.fail(error.BadPacket);` | `if (report.len < 8) return c.fail(error.BadPacket);` | what a channel takes |
+| `ctaphid.zig` | `if (len > c.buffer.len) return c.fail(error.ResponseTooLong);` | removed | what a channel takes |
+| `ctaphid.zig` | `if (id == 0 or id == broadcast or` | `if (id == 0 or` | what a channel takes |
+| `pin.zig` | `P256.scalar.rejectNonCanonical(private.*, .big) catch return error.BadRandom;` | removed | PIN protocols, against python-fido2 |
+| `pin.zig` | `if (plain.len != 32 and !(s.protocol == .one and plain.len == 16))` | `if (plain.len != 32 and plain.len != 16)` | PIN protocols, against python-fido2 |
+| `pin.zig` | `const n = std.unicode.utf8CountCodepoints(pin) catch return error.BadPin;` | `const n = pin.len;` | new PINs |
+| `ctap.zig` | `if (std.mem.findScalar(cose.Algorithm, request.algorithms, algorithm) == null) return error.BadResponse;` | `_ = algorithm;` | responses must answer the request |
+| `authenticator.zig` | `if (!a.channel.capabilities.cbor) return error.NotCtap2;` | removed | authenticators that keep the client waiting |
+| `authenticator.zig` | `if (a.stale) try a.openChannel();` | removed | authenticators that keep the client waiting |
+| `ctaphid.zig` | `if (len != 1 or c.length != null) return c.fail(error.BadPacket);` | `if (len != 1) return c.fail(error.BadPacket);` | what a channel takes |
+| `ctaphid.zig` | `if (c.length == null) return .nothing;` | `if (c.length == null) return c.fail(error.BadPacket);` | what a channel takes |
+| `ctaphid.zig` | `(c.id != broadcast and id != c.id)) return` | `false) return` | what a channel takes |
+| `pin.zig` | `if (int(m, 1) != 2 or int(m, -1) != 1) return error.BadPeerKey;` | `if (int(m, 1) != 2) return error.BadPeerKey;` | PIN protocols, against python-fido2 |
+| `pin.zig` | `Hkdf.expand(&s.aes_key, "CTAP2 AES key", prk);` | `Hkdf.expand(&s.aes_key, "CTAP2 HMAC key", prk);` | a session with CanoKey, PIN protocols one and two; PIN protocols, against python-fido2 |
+| `pin.zig` | `secureZero(u8, &t.bytes);` | removed | PIN protocols, against python-fido2 |
+| `ctap.zig` | `if (!rpIs(&data, request.rp_id)) return error.BadResponse;` | removed | responses must answer the request |
+| `ctap.zig` | `else if (request.allow.len == 1)` | `else if (request.allow.len > 0)` | responses must answer the request |
+| `authenticator.zig` | `if (bytes.len > a.info.max_message) return error.RequestTooLong;` | removed | authenticators that keep the client waiting |
+| `authenticator.zig` | `if (with != null and !assertion.data.flags.user_verified) return error.BadResponse;` | removed | responses must answer the request |
+| `pin.zig` | `.len = if (p == .one) 16 else 32 };` | `.len = if (p == .one) 32 else 32 };` | a session with CanoKey, PIN protocols one and two; PIN protocols, against python-fido2 |
+| `ctap.zig` | `_ = cbor.parse(bytes, .ctap2) catch return error.BadRequest;` | removed | authenticators that keep the client waiting |
+| `ctap.zig` | `else if (request.allow.len == 0) return error.BadResponse;` | removed | responses must answer the request |
+| `authenticator.zig` | `try pin.check(current, 0);` | removed | authenticators that keep the client waiting |
+| `authenticator.zig` | `try pin.check(text, 0);` | removed | authenticators that keep the client waiting |
+| `authenticator.zig` | `if (with != null and !created.data.flags.user_verified) return error.BadResponse;` | removed | responses must answer the request |
+| `authenticator.zig` | `errdefer a.channel.id = ctaphid.broadcast;` | removed | authenticators that keep the client waiting |
+| `authenticator.zig` | `if (cancelled or !can_cancel) return error.TimedOut;` | `if (!can_cancel) return error.TimedOut;` | the tests do not end |

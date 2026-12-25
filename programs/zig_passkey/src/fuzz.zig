@@ -29,6 +29,26 @@ pub fn main(init: std.process.Init) !void {
     try seeds.append(arena,
         \\{"id":"AQI","rawId":"AQI","type":"public-key","response":{"clientDataJSON":"e30","attestationObject":"AA","authenticatorData":"AA","signature":"AQID","userHandle":null}}
     );
+    // What an authenticator sent, put together from its reports.
+    inline for (.{ "canokey-session-1.txt", "canokey-session-2.txt" }) |file| {
+        var lines = std.mem.tokenizeScalar(u8, @embedFile(file), '\n');
+        const whole = try arena.alloc(u8, pk.authenticator.max_message);
+        var channel: pk.ctaphid.Channel = .{ .buffer = whole };
+        while (lines.next()) |line| {
+            var report: [64]u8 = @splat(0);
+            _ = try std.fmt.hexToBytes(&report, line[2..]);
+            try seeds.append(arena, try arena.dupe(u8, &report));
+            if (line[0] == '>') {
+                if (report[4] != 0x90) continue;
+                channel.id = std.mem.readInt(u32, report[0..4], .big);
+                _ = try channel.start(.cbor, "");
+            } else switch (try channel.receive(&report)) {
+                .message => |m| if (m.len > 1) try seeds.append(arena, try arena.dupe(u8, m[1..])),
+                else => {},
+            }
+        }
+    }
+    try seeds.append(arena, "\x06\xd0\xf1\x09\x01\xa1\x01\x09\x20\x15\x00\x26\xff\x00\x75\x08\x95\x40\x81\x02\x09\x21\x15\x00\x26\xff\x00\x75\x08\x95\x40\x91\x02\xc0");
     // Structures inside the seeds are seeds too.
     for (0..seeds.items.len) |i| {
         const item = cbor.parse(seeds.items[i], .{}) catch continue;
@@ -110,8 +130,8 @@ fn damage(random: std.Random, seeds: []const []const u8, buffer: []u8) []const u
 }
 
 const Target = fn (std.mem.Allocator, []const u8) anyerror!bool;
-const targets = [_]Target{ fuzzCbor, fuzzKey, fuzzData, fuzzCertificate, fuzzPublic, fuzzCertify, fuzzRegistration, fuzzLogin, fuzzClientData };
-const names = [_][]const u8{ "cbor", "cose key", "authenticator data", "certificate", "TPMT_PUBLIC", "TPMS_ATTEST", "RegistrationResponseJSON", "AuthenticationResponseJSON", "client data" };
+const targets = [_]Target{ fuzzCbor, fuzzKey, fuzzData, fuzzCertificate, fuzzPublic, fuzzCertify, fuzzRegistration, fuzzLogin, fuzzClientData, fuzzInfo, fuzzCreated, fuzzAssertion, fuzzPin, fuzzChannel, fuzzInterface };
+const names = [_][]const u8{ "cbor", "cose key", "authenticator data", "certificate", "TPMT_PUBLIC", "TPMS_ATTEST", "RegistrationResponseJSON", "AuthenticationResponseJSON", "client data", "getInfo", "makeCredential", "getAssertion", "clientPIN", "CTAPHID", "HID descriptor" };
 
 fn fuzzCbor(a: std.mem.Allocator, input: []const u8) !bool {
     const item = cbor.parse(input, .{}) catch {
@@ -210,4 +230,56 @@ fn fuzzClientData(a: std.mem.Allocator, input: []const u8) !bool {
     const challenge: [16]u8 = @splat(7);
     _ = pk.client_data.verify(a, input, .create, .{ .challenge = &challenge, .origins = &.{"https://example.org"} }) catch return false;
     return error.ForgedChallenge;
+}
+
+const hash: [32]u8 = @splat(7);
+
+fn fuzzInfo(_: std.mem.Allocator, input: []const u8) !bool {
+    _ = pk.ctap.Info.parse(input) catch return false;
+    return true;
+}
+
+fn fuzzCreated(_: std.mem.Allocator, input: []const u8) !bool {
+    const c = pk.ctap.Created.parse(input, &.{ .client_data_hash = &hash, .rp_id = "example.org", .user = .{ .id = "x" }, .algorithms = &.{ .es256, .eddsa } }) catch return false;
+    var buffer: [33 * 1024]u8 = undefined;
+    const object = try c.attestationObject(&buffer);
+    if ((try cbor.parse(object, .{ .tags = false })).map() == null) return error.NotAnObject;
+    return true;
+}
+
+fn fuzzAssertion(_: std.mem.Allocator, input: []const u8) !bool {
+    _ = pk.ctap.Assertion.parse(input, &.{ .client_data_hash = &hash, .rp_id = "example.org" }) catch return false;
+    return true;
+}
+
+fn fuzzPin(_: std.mem.Allocator, input: []const u8) !bool {
+    const r = pk.ctap.PinResponse.parse(input) catch return false;
+    for ([_]pk.pin.Protocol{ .one, .two }) |protocol| {
+        var secret = pk.pin.Secret.agree(protocol, r.key_agreement orelse continue, &hash) catch continue;
+        defer secret.erase();
+        var token = secret.openToken(r.token orelse input) catch continue;
+        token.erase();
+    }
+    return true;
+}
+
+/// The input is cut into reports, for a channel that waits for an answer.
+fn fuzzChannel(_: std.mem.Allocator, input: []const u8) !bool {
+    if (input.len < 6) return false;
+    var small: [100]u8 = undefined;
+    var c: pk.ctaphid.Channel = .{ .buffer = &small, .report_size = 8 + input[5] % 57, .id = std.mem.readInt(u32, input[0..4], .big) };
+    if (input[4] & 1 == 0) _ = c.open(@splat(1)) else _ = c.start(.cbor, "") catch return false;
+    var rest = input;
+    var any = false;
+    while (rest.len > 0) {
+        const n = @min(rest.len, c.report_size);
+        any = (c.receive(rest[0..n]) catch return any) != .nothing or any;
+        if (c.waiting != null and c.received > small.len) return error.TooMuch;
+        rest = rest[n..];
+    }
+    return any;
+}
+
+fn fuzzInterface(_: std.mem.Allocator, input: []const u8) !bool {
+    return pk.ctaphid.interface(input) != null;
 }
