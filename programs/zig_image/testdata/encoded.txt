@@ -1,0 +1,42 @@
+pngsuite/basn2c08.png jpeg 5c72fd1f9970135c25e56140997ccf9f8c59e73a9ca2043121a5bbaade2fcde7 --quality=90
+pngsuite/basn2c08.png jpeg fd973453933bf45753761f1c059b93ac231400a888af5398a177a2186f17edae --quality=75 --usual-tables
+pngsuite/basn2c08.png jpeg ad4bc64702374f96b5ba6c1cbf58efc24ba7b757582ea978e450a46e9385028d --quality=35 --4:2:2
+pngsuite/basn2c08.png jpeg 503e657c9fb1a50794c2fd6bc33a986dc6ef7bf1f4a0048cc80f4aa05bc92014 --quality=100 --4:4:4
+pngsuite/basn2c08.png jpeg cd62453634575c8053c3b33227b78e7f60c1ce0b61d01e861ff163e229fce1f4 --quality=5 --gray --usual-tables
+pngsuite/basn2c08.png png b6028662a1e734e54f3380605b29ed060bd850e8ebaa0beb3e85127ce7b7e4f4
+pngsuite/basn2c08.png webp 61e4202401013d8c570bdb8d8cd88960a6b0772941a6fc224ab7a827b9db2c77
+pngsuite/basn6a08.png jpeg d523097098f03236adf4712c45d4d0af1bb1d3a2fbcbbaccb75372dd2ac83694 --quality=90
+pngsuite/basn6a08.png jpeg 9c2437762c3697ce395b697b6d001a6046e1a6c9added8785bbda23c01d88a8f --quality=75 --usual-tables
+pngsuite/basn6a08.png jpeg 4cfbc83740323296a6edb8731d5353da14862f215d70d1d9ba9e868b56c2515f --quality=35 --4:2:2
+pngsuite/basn6a08.png jpeg ea6df4c9e5d73c39b0f7fc4bcfb65eced1668b061117c3733c1d0450520c95a9 --quality=100 --4:4:4
+pngsuite/basn6a08.png jpeg c29cffc80dc8762a2484a3eadbeaefd77e9b1ecd546a7f6efc26b9acdb24acc2 --quality=5 --gray --usual-tables
+pngsuite/basn6a08.png png 7dfc026551f40c300e80e4bc8cd6286e4111546552ccfad2a8bb0fdc5dbcd122
+pngsuite/basn6a08.png webp 0239224fdba20ad2dd2a7f54e839c707fc7e568d5005930904b7bd073d53df31
+pngsuite/basn3p04.png jpeg 12d54ca9ce6c2c06809f174b21639ee968563a5fe77074aedef6a67c4b2933fc --quality=90
+pngsuite/basn3p04.png jpeg ca506578b1b7c06cb5639f932f5b0361ed3de0abcec85903290990b2c047737d --quality=75 --usual-tables
+pngsuite/basn3p04.png jpeg 70707a0c843c6736f82e6bde9fb19152f68962e9faf4540dc2743a9a4b588f75 --quality=35 --4:2:2
+pngsuite/basn3p04.png jpeg 0aa49c0729db2456df5764537d5a0b60b7dfd66fa320d78daadf9fb816b97dc3 --quality=100 --4:4:4
+pngsuite/basn3p04.png jpeg 5e698973715f319b0121455d023f6d3176343d84591977a7191143c11b932830 --quality=5 --gray --usual-tables
+pngsuite/basn3p04.png png 8f89cffa3d439325ce3009999afac46a4022d8dfe97953f1b1d8e259f071160f
+pngsuite/basn3p04.png webp a5b4a4e028c43cf275170d9e4760bb153e43260d278f328794b60ee1d7b67e78
+pngsuite/basn0g16.png jpeg 4fe703a30246a4768e9f349a89a6af2e416735001a58a2035fb8272090ea4fad --quality=90
+pngsuite/basn0g16.png jpeg aa68a44276ca93d9093aeca749dc1c59856275d549d077ba4dd9b931cba7356c --quality=75 --usual-tables
+pngsuite/basn0g16.png jpeg 9e5598a5120d12927e57bfaaef80321baf50335d9926d6db47999dfc29763930 --quality=35 --4:2:2
+pngsuite/basn0g16.png jpeg 0d2de36dc881ed68d5381283c14ae280ced8834265c55d447b8a3c5228e53695 --quality=100 --4:4:4
+pngsuite/basn0g16.png jpeg 47842299fbed51d96d55bf3fe3e2ec2589d8c43911a44f330c7e7b52c2f2b785 --quality=5 --gray --usual-tables
+pngsuite/basn0g16.png png a001fde575e7b7c300b97b5e12a9158a447257e0706622b0aa98c9e03fe8cabf
+pngsuite/basn0g16.png webp c72c137d67e9622f2728f6609799f9138b469fbb6ab0a5aa4d1e1833f9f8230a
+pngsuite/tbbn3p08.png jpeg 6e639321606e3ca327b2e1c13fc6801141a46928af59dcb87c38ce3aeafef94d --quality=90
+pngsuite/tbbn3p08.png jpeg d8d1b7fd3058357244e98a8682ea771c2fe68cca8ad0bdacdb8c8a194359c244 --quality=75 --usual-tables
+pngsuite/tbbn3p08.png jpeg 6a831bd2ecf794b0d94d1d773fc4b578c02783c844cfe2c5426da2510bd6f699 --quality=35 --4:2:2
+pngsuite/tbbn3p08.png jpeg 00199eb3fca9a66b25f1b038ea278a1afd97e73ac1275d6b147da84f421b63ab --quality=100 --4:4:4
+pngsuite/tbbn3p08.png jpeg 976cb923b9ef4d6afd6a928795c85f752e32801c565220f81f773187ad28d41c --quality=5 --gray --usual-tables
+pngsuite/tbbn3p08.png png 07bd314f657f05bcce83d01711d1d2d85d4fee804b7f607279ea0a272a554d70
+pngsuite/tbbn3p08.png webp 9a660eb54fa53ce120990717ed1b06b7627c0dfe97fe21b453180d6d3598c075
+orientation/1.png jpeg b7883e7fd8c5c9696d75e681c9b8a05c1bae1d9386daa66bdbe76086fd4c0858 --quality=90
+orientation/1.png jpeg 6cb86bf8a6157db49d4c7267f6e5004541e29ca743a71e26708b228a0b93591b --quality=75 --usual-tables
+orientation/1.png jpeg 4256a4ebf128252a2d295bb76cb1cdd1736e34d16ba6d8f83522c915b6cf2926 --quality=35 --4:2:2
+orientation/1.png jpeg acd62ad12e1199c1212b1c3274f4703cf5f446957c5081b1c69c85daf9c04869 --quality=100 --4:4:4
+orientation/1.png jpeg 8d91e616d5653b5fe59a45d5e2abe08f70e6d4901e1fb48b98c19c9df4d59448 --quality=5 --gray --usual-tables
+orientation/1.png png dd7aff1fb83ed11d6ce69e20bfc8b2262b72a5349c2fc27f8237aaf92268c232
+orientation/1.png webp 39ed7f9c5a6c70477e9b6801b84d0085b13aac17d6932052fb7696db57b15af8
