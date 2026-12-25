@@ -3,7 +3,7 @@
 
     python3 -I tools/mutate.py <zig> [mutation-id ...]
 
-Works on four copies of this directory in a temporary place, never on the tree itself. Each
+Works on two copies of this directory in a temporary place, never on the tree itself. Each
 mutation replaces one exact snippet (it must occur exactly once), runs `zig build test`, and
 collects the names of the tests that failed. A mutation that does not compile is reported as
 such, not as caught. Prints a Markdown table for MUTATIONS.md; exit 1 if any was not caught.
@@ -19,7 +19,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WORKERS = 4
+WORKERS = 2
 
 
 def m(id, what, file, find, replace):

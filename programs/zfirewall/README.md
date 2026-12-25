@@ -140,7 +140,7 @@ per-source table, which gives them a fresh allowance rather than locking them ou
 | The same, live, any seed | `tools/oracle.py`, then `replay` | by hand: Linux, nft, scapy |
 | RFC 9293 figures 6 to 13, 3.10.7.3, 3.10.7.4, 3.8.6.1; RFC 5961 3.2 and 5.2; RFC 7323 2.2 | 19 tests in `src/tcp_test.zig` | `zig build test` |
 | `std.Io.net`'s address parser | 200,000 strings, same answer | `zig build test` |
-| Two Linux network stacks with `zfw run` between them | 25 checks, among them 60,000 spoofed SYNs | `tools/tap_demo.py` |
+| Two Linux network stacks with `zfw run` between them | 24 checks, among them 60,000 spoofed SYNs | `tools/tap_demo.py` |
 | Mutation tests | @MUTATIONS@ | `MUTATIONS.md` |
 
 The oracle works in a network namespace of its own, with the kernel routing between two TUN

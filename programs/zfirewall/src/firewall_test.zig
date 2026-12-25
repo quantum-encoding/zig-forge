@@ -198,6 +198,9 @@ test "a table full of established connections refuses more, and leaves room to c
     try expectEqual(t.Reason.connection_table_full, fw.explain(build(.{ .sport = 9 }), at(.in, 0), &tr).reason);
     try expectEqual(t.Reason.connection_table_full, fw.filter(build(.{ .sport = 9 }), at(.in, 0)).reason);
     for (0..4) |i| try expect(fw.filter(build(.{ .src = .{ 10, 0, 0, 1 }, .dst = .{ 9, 9, 9, 9 }, .sport = @intCast(i + 1) }), at(.out, 0)).accepted());
+    // Inbound may not push those out, though nobody has answered them yet.
+    try expectEqual(t.Reason.connection_table_full, fw.filter(build(.{ .sport = 10 }), at(.in, 0)).reason);
+    try expectEqual([2]u32{ 12, 4 }, fw.connections.count);
     // Idle long enough, they are gone.
     const later = fw.connections.timeouts.tcp_established + 1;
     fw.tick(later, 16);
