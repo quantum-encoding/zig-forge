@@ -73,6 +73,7 @@ znproc
 znumfmt
 zod
 zpaste
+zpatch
 zpathchk
 zpgrep
 zping
