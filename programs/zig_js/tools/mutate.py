@@ -50,7 +50,7 @@ M = [
     ("iter-close", "src/vm.zig", "                if (!done) try closeIterator(rt, top(rt, 2).object);", "                _ = done;", "break does not close an iterator", ["language/statements/for-of/"]),
     ("private-brand", "src/vm.zig", "    if (cur != null) return twice(rt, s);", "", "private fields can be added twice", ["language/statements/class/elements/"]),
     ("regexp-empty", "src/regexp.zig", "                    if (pos == m.regs[c.pos_reg] and m.regs[c.reg] > c.min) break :blk false;", "                    _ = c;", "empty loop iterations repeat", []),
-    ("regexp-atomic", "src/regexp.zig", "if (e == .restore) {\n                            m.stack.items[w] = e;", "if (e != .run) {\n                            m.stack.items[w] = e;", "lookahead can be re-entered by backtracking", []),
+    ("regexp-atomic", "src/regexp.zig", "if (e == .restore) {\n                            m.stack.items[w] = e;", "if (e == .restore or w >= mark) {\n                            m.stack.items[w] = e;", "lookahead can be re-entered by backtracking", []),
     ("number-round", "src/number.zig", "        const up = d.digits[k] >= '5';", "        const up = d.digits[k] > '5';", "toFixed rounds halves down", ["built-ins/Number/prototype/toFixed/"]),
     ("array-length", "src/object.zig", "                    if (!o.flags.length_writable) return false;", "", "elements can pass a read-only length", ["built-ins/Array/length/", "built-ins/Object/defineProperty/"]),
     ("verify", "src/bytecode.zig", "            } else if (s.depths[pc] != depth) return error.BadBytecode;", "            }", "the verifier accepts inconsistent stack depths", []),
