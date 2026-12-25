@@ -234,6 +234,8 @@ pub const Runtime = struct {
     fuel_left: ?u64,
     prng: u64 = 0x2545f4914f6cdd1d,
     async_seq: u64 = 0,
+    /// Objects being joined, to cut cycles.
+    joining: std.ArrayList(*Object) = .empty,
     /// Case-folding pairs for RegExp /i and /iu, built on first use.
     case_pairs: [2]?[]const [2]u21 = .{ null, null },
 
@@ -280,6 +282,7 @@ pub const Runtime = struct {
         const parent = rt.heap.parent;
         const gpa = rt.gpa;
         rt.jobs.deinit(gpa);
+        rt.joining.deinit(gpa);
         rt.kept_alive.deinit(gpa);
         rt.pinned.deinit(gpa);
         rt.symbol_registry.deinit(gpa);

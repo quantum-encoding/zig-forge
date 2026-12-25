@@ -6,6 +6,8 @@ const function = @import("function.zig");
 const promise = @import("promise.zig");
 const generator = @import("generator.zig");
 const proxy = @import("proxy.zig");
+const object = @import("object.zig");
+const array = @import("array.zig");
 const scope = @import("../scope.zig");
 const Runtime = @import("../runtime.zig").Runtime;
 const Realm = @import("../realm.zig").Realm;
@@ -122,8 +124,44 @@ pub fn install(rt: *Runtime, r: *Realm) Error!void {
 
     try methods(rt, r.get(.iterator_prototype), &.{.{ .name = "@@iterator", .f = function.returnThis }});
     try methods(rt, r.get(.async_iterator_prototype), &.{.{ .name = "@@asyncIterator", .f = function.returnThis }});
-    const values = try function.newNative(rt, function.returnUndefined, "values", 0, 0, &.{});
-    r.slots.set(.array_values, values);
+
+    const oc = try class(rt, "Object", object.constructor, 1, 0, r.get(.object_prototype));
+    try methods(rt, oc, &object.statics);
+    try methods(rt, r.get(.object_prototype), &object.methods);
+    const reflect = try rt.newObject();
+    try methods(rt, reflect, &object.reflect);
+    try tag(rt, reflect, "Reflect");
+    try g.put(rt, try keyOf(rt, "Reflect"), .{ .object = reflect }, .hidden);
+
+    try errors(rt, r);
+
+    const sc = try class(rt, "Symbol", object.symbolConstructor, 0, 0, r.get(.symbol_prototype));
+    try methods(rt, sc, &object.symbol_statics);
+    for (std.enums.values(@import("../runtime.zig").WellKnown)) |s|
+        try sc.put(rt, .{ .string = try rt.intern(.{ .latin1 = @tagName(s) }) }, .{ .symbol = rt.symbols.get(s) }, .none);
+    try methods(rt, r.get(.symbol_prototype), &object.symbol_methods);
+    const tp = try function.newNative(rt, object.symbolValueOf, "[Symbol.toPrimitive]", 1, 0, &.{});
+    try r.get(.symbol_prototype).put(rt, rt.sym(.toPrimitive), .{ .object = tp }, .config);
+    try tag(rt, r.get(.symbol_prototype), "Symbol");
+
+    _ = try class(rt, "Boolean", object.booleanConstructor, 1, 0, r.get(.boolean_prototype));
+    try methods(rt, r.get(.boolean_prototype), &object.boolean_methods);
+
+    const ap = r.get(.array_prototype);
+    const ac = try class(rt, "Array", array.constructor, 1, 0, ap);
+    r.slots.set(.array, ac);
+    try methods(rt, ac, &array.statics);
+    try methods(rt, ac, &.{.{ .name = "@@species", .f = function.returnThis, .kind = .getter }});
+    try methods(rt, ap, &array.methods);
+    const values = try ap.get(rt, try keyOf(rt, "values"));
+    r.slots.set(.array_values, values.object);
+    try ap.put(rt, rt.sym(.iterator), values, .hidden);
+    const un = try Object.create(rt, null, .ordinary);
+    for ([_][]const u8{ "at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex", "flat", "flatMap", "includes", "keys", "toReversed", "toSorted", "toSpliced", "values" }) |n|
+        try un.put(rt, try keyOf(rt, n), .{ .bool = true }, .all);
+    try ap.put(rt, rt.sym(.unscopables), .{ .object = un }, .config);
+    try methods(rt, r.get(.array_iterator_prototype), &.{.{ .name = "next", .f = array.iteratorNext }});
+    try tag(rt, r.get(.array_iterator_prototype), "Array Iterator");
 
     const pc = try class(rt, "Promise", promise.constructor, 1, 0, r.get(.promise_prototype));
     r.slots.set(.promise, pc);
@@ -132,6 +170,7 @@ pub fn install(rt: *Runtime, r: *Realm) Error!void {
     try methods(rt, r.get(.promise_prototype), &promise.methods);
     try tag(rt, r.get(.promise_prototype), "Promise");
 
+    try generators(rt, r);
     try methods(rt, r.get(.generator_prototype), &generator.methods);
     try methods(rt, r.get(.async_generator_prototype), &generator.async_methods);
     try methods(rt, r.get(.async_from_sync_prototype), &generator.sync_methods);
@@ -140,6 +179,57 @@ pub fn install(rt: *Runtime, r: *Realm) Error!void {
     px.flags.constructor = true;
     try methods(rt, px, &proxy.statics);
     try g.put(rt, try keyOf(rt, "Proxy"), .{ .object = px }, .hidden);
+}
+
+fn errors(rt: *Runtime, r: *Realm) Error!void {
+    const base = try class(rt, "Error", object.errorConstructor, 1, @intFromEnum(Realm.Slot.error_prototype), r.get(.error_prototype));
+    const kinds = .{
+        .{ "Error", Realm.Slot.error_prototype },
+        .{ "TypeError", Realm.Slot.type_error_prototype },
+        .{ "RangeError", Realm.Slot.range_error_prototype },
+        .{ "ReferenceError", Realm.Slot.reference_error_prototype },
+        .{ "SyntaxError", Realm.Slot.syntax_error_prototype },
+        .{ "EvalError", Realm.Slot.eval_error_prototype },
+        .{ "URIError", Realm.Slot.uri_error_prototype },
+        .{ "AggregateError", Realm.Slot.aggregate_error_prototype },
+    };
+    inline for (kinds) |k| {
+        const p = r.get(k[1]);
+        if (k[1] != .error_prototype) {
+            const len = if (k[1] == .aggregate_error_prototype) 2 else 1;
+            const c = try class(rt, k[0], object.errorConstructor, len, @intFromEnum(k[1]), p);
+            c.proto = base;
+        }
+        try p.put(rt, rt.key(.name), .{ .string = try rt.intern(.{ .latin1 = k[0] }) }, .hidden);
+        try p.put(rt, rt.key(.message), .{ .string = rt.empty_string }, .hidden);
+    }
+    try methods(rt, r.get(.error_prototype), &.{.{ .name = "toString", .f = object.errorToString }});
+}
+
+/// The hidden constructors GeneratorFunction, AsyncFunction and AsyncGeneratorFunction, and
+/// the prototype links between generator functions and generators.
+fn generators(rt: *Runtime, r: *Realm) Error!void {
+    const rows = .{
+        .{ "GeneratorFunction", Realm.Slot.generator_function_prototype, function.Dynamic.generator, Realm.Slot.generator_prototype, "Generator" },
+        .{ "AsyncGeneratorFunction", Realm.Slot.async_generator_function_prototype, function.Dynamic.async_generator, Realm.Slot.async_generator_prototype, "AsyncGenerator" },
+        .{ "AsyncFunction", Realm.Slot.async_function_prototype, function.Dynamic.@"async", null, "" },
+    };
+    const parent = (try r.global.get(rt, try keyOf(rt, "Function"))).object;
+    inline for (rows) |row| {
+        const p = r.get(row[1]);
+        const c = try function.newNative(rt, function.constructor, row[0], 1, @intFromEnum(row[2]), &.{});
+        c.flags.constructor = true;
+        c.proto = parent;
+        try c.put(rt, rt.key(.prototype), .{ .object = p }, .none);
+        try p.put(rt, rt.key(.constructor), .{ .object = c }, .config);
+        try tag(rt, p, row[0]);
+        if (@TypeOf(row[3]) != @TypeOf(null)) {
+            const gp = r.get(row[3]);
+            try p.put(rt, rt.key(.prototype), .{ .object = gp }, .config);
+            try gp.put(rt, rt.key(.constructor), .{ .object = p }, .config);
+            try tag(rt, gp, row[4]);
+        }
+    }
 }
 
 fn evalFn(rt: *Runtime, c: *const Call) Error!Value {

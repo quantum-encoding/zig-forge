@@ -71,8 +71,10 @@ pub fn call(rt: *Runtime, f: Value, this: Value, args: []const Value) Error!Valu
     try rt.checkStack();
     switch (o.data) {
         .closure => {
+            // Popping a frame already drops its arguments, so failure restores, never subtracts.
+            const sp = rt.sp;
+            errdefer rt.sp = sp;
             try pushCall(rt, f, this, args);
-            errdefer rt.sp -= args.len + 2;
             try pushFrame(rt, o, args.len, null, true);
             const r = try run(rt, false);
             try rt.rootValue(r);
@@ -96,8 +98,9 @@ pub fn construct(rt: *Runtime, o: *Object, args: []const Value, new_target: *Obj
     switch (o.data) {
         .closure => {
             const this = try constructThis(rt, o, new_target);
+            const sp = rt.sp;
+            errdefer rt.sp = sp;
             try pushCall(rt, .{ .object = o }, this, args);
-            errdefer rt.sp -= args.len + 2;
             try pushFrame(rt, o, args.len, new_target, true);
             const r = try run(rt, false);
             try rt.rootValue(r);
