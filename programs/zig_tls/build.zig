@@ -1,0 +1,70 @@
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    // Sans-I/O and libc-free on Linux; `system.zig` is only compiled by programs that use it.
+    const mod = b.addModule("zig_tls", .{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const test_step = b.step("test", "RFC 8448 traces, negative, property, std client and freestanding checks");
+
+    const unit = b.addTest(.{ .name = "unit", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(unit).step);
+
+    // Against the module as a consumer sees it.
+    const suite_mod = b.createModule(.{
+        .root_source_file = b.path("src/tests.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    suite_mod.addImport("zig_tls", mod);
+    for ([_][]const u8{"rfc8448.txt"}) |f| {
+        suite_mod.addAnonymousImport(f, .{ .root_source_file = b.path(b.fmt("testdata/{s}", .{f})) });
+    }
+    const suite = b.addTest(.{ .name = "suite", .root_module = suite_mod });
+    test_step.dependOn(&b.addRunArtifact(suite).step);
+
+    // The core must not need an operating system.
+    const freestanding = b.step("freestanding", "Compile the core for x86_64-freestanding and aarch64-freestanding");
+    for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
+        const obj = b.addObject(.{
+            .name = b.fmt("zig_tls-{s}-freestanding", .{@tagName(arch)}),
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/freestanding.zig"),
+                .target = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .freestanding, .abi = .none }),
+                .optimize = std.builtin.OptimizeMode.ReleaseSmall,
+            }),
+        });
+        freestanding.dependOn(&obj.step);
+    }
+    test_step.dependOn(freestanding);
+
+    // A small server for the interop runner (tools/interop.py) and for trying things by hand.
+    const server_mod = b.createModule(.{
+        .root_source_file = b.path("tools/server.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    server_mod.addImport("zig_tls", mod);
+    const server = b.addExecutable(.{ .name = "zig-tls-server", .root_module = server_mod });
+    b.installArtifact(server);
+
+    // The shim BoringSSL's test runner drives (tools/bogo.sh).
+    const shim_mod = b.createModule(.{
+        .root_source_file = b.path("tools/bogo_shim.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    shim_mod.addImport("zig_tls", mod);
+    const shim = b.addExecutable(.{ .name = "zig-tls-bogo-shim", .root_module = shim_mod });
+    b.step("bogo-shim", "Build the shim for BoringSSL's BoGo runner").dependOn(&b.addInstallArtifact(shim, .{}).step);
+}
