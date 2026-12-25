@@ -158,16 +158,70 @@ test "an authenticated client sending nonsense: 3000 connections" {
     }
 }
 
-test "fuzz: handshake core" {
+/// A ClientHello with sound outer framing whose fields and extensions the fuzzer picks: bytes
+/// chosen blindly never get past the first length check.
+fn smithHello(a: std.mem.Allocator, smith: *std.testing.Smith) ![]u8 {
+    var c: tc.Client = .{ .a = a };
+    const valid = try c.hello(.{
+        .server_name = "localhost",
+        .alpn = &.{ "h3", "h2" },
+        .shares = &.{ 0x1d, 0x17 },
+        .extra = &.{ .{ .type = 0x39, .data = "params" }, .{ .type = 44, .data = "\x00\x01c" }, .{ .type = 42, .data = "" } },
+    });
+    const ch = try tls.messages.ClientHello.parse(valid);
+    var buf: [200]u8 = undefined;
+    var exts: tc.List = .empty;
+    const kinds = [_]u16{ 0, 10, 13, 16, 43, 45, 51, 0x39, 44, 42, 41, 28 };
+    // Start from every extension in its valid form, then drop or replace some.
+    for (kinds) |kind| {
+        const body: []const u8 = switch (smith.value(u8) % 8) {
+            0 => continue,
+            1 => buf[0..smith.slice(&buf)],
+            2 => cut: { // the valid body with one byte changed
+                const from = ch.extension(kind) orelse continue;
+                const copy = try a.dupe(u8, from);
+                if (copy.len != 0) copy[smith.value(u8) % copy.len] = smith.value(u8);
+                break :cut copy;
+            },
+            else => ch.extension(kind) orelse continue,
+        };
+        try exts.appendSlice(a, &tc.be(kind));
+        try exts.appendSlice(a, &tc.be(@intCast(body.len)));
+        try exts.appendSlice(a, body);
+    }
+    const session: []const u8 = if (smith.value(bool)) "" else try a.dupe(u8, buf[0..@min(smith.slice(&buf), 40)]);
+    const suites: []const u8 = if (smith.value(u8) % 4 != 0) ch.cipher_suites.bytes else try a.dupe(u8, buf[0..smith.slice(&buf)]);
+    const compression: []const u8 = if (smith.value(u8) % 8 != 0) "\x00" else "\x01\x00";
+    return tc.message(a, 1, try std.mem.concat(a, u8, &.{
+        &.{ 3, 3 },                       ch.random,
+        &.{@intCast(session.len)},        session,
+        &tc.be(@intCast(suites.len)),     suites,
+        &.{@intCast(compression.len)},    compression,
+        &tc.be(@intCast(exts.items.len)), exts.items,
+    }));
+}
+
+test "fuzz: ClientHello and what may follow it" {
     var t: Target = undefined;
     try t.init();
     defer t.deinit();
     try std.testing.fuzz(&t, struct {
         fn one(target: *Target, smith: *std.testing.Smith) anyerror!void {
-            var buf: [1024]u8 = undefined;
-            const n = smith.slice(&buf);
-            try target.core(buf[0..n], n % 2 == 0);
-            try target.connection(buf[0..n]);
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            const a = arena.allocator();
+            const hello = try smithHello(a, smith);
+            if (smith.value(bool)) return target.core(hello, true);
+            // Over records, then more records of the fuzzer's making: early data, alerts, junk.
+            var conn = try tls.Connection.init(gpa, &target.config, .{});
+            defer conn.deinit();
+            tc.send(&conn, try tc.plainRecord(a, 22, hello)) catch return;
+            var buf: [64]u8 = undefined;
+            for (0..4) |_| {
+                const body = buf[0..smith.slice(&buf)];
+                tc.send(&conn, try tc.plainRecord(a, 20 + smith.value(u8) % 4, body)) catch return;
+            }
+            try std.testing.expect(!conn.isHandshakeComplete());
         }
     }.one, .{});
 }

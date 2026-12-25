@@ -12,7 +12,9 @@ or a run that fails for any other reason (a full disk, say), is reported as inva
 """
 import os
 import re
+import resource
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -103,6 +105,13 @@ M = [
 ]
 
 
+MEMORY_LIMIT = 8 << 30  # per process: a mutant that drops a bound must not take the machine
+
+
+def limit():
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT, MEMORY_LIMIT))
+
+
 def run(zig, work, mutation):
     mid, what, path, find, replace = mutation
     box = os.path.join(work, "tree")
@@ -115,11 +124,15 @@ def run(zig, work, mutation):
     with open(target, "w") as f:
         f.write(text.replace(find, replace))
     cmd = [zig, "build", "test", "-j2", "-Dtest-optimize=debug", "--cache-dir", os.path.join(work, "cache")]
+    p = subprocess.Popen(cmd, cwd=box, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=limit)
     try:
-        p = subprocess.run(cmd, cwd=box, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
-        out, code = p.stdout.decode("utf-8", "replace"), p.returncode
-    except subprocess.TimeoutExpired:
-        return mid, what, path, "red", "the suite hung"
+        out, code = p.communicate(timeout=300)[0].decode("utf-8", "replace"), p.returncode
+    except BaseException as e:
+        os.killpg(p.pid, signal.SIGKILL)  # the build runner's children too
+        p.wait()
+        if isinstance(e, subprocess.TimeoutExpired):
+            return mid, what, path, "red", "0: the suite hung"
+        raise
     if "compilation errors" in out:
         line = re.search(r"^src/.*error: .*$", out, re.M)
         return mid, what, path, "INVALID", line.group(0) if line else "does not compile"
