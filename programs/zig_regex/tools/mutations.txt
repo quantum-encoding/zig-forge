@@ -1,0 +1,78 @@
+# file ==> text, once in the file ==> what it becomes
+parse ==> if (digits.len == 0 or (digits.len > 1 and digits[0] == '0')) return null ==> if (digits.len == 0) return null
+parse ==> if (p.repeated_at == from) return error.RepeatOfRepeat ==> if (p.repeated_at == from + 1) return error.RepeatOfRepeat
+parse ==> if (max) |m| if (m > p.set.max_repeat or m < min) return error.BadRepeatSize ==> if (max) |m| if (m > p.set.max_repeat) return error.BadRepeatSize
+parse ==> if (count.* > p.set.max_repeat) return error.BadRepeatSize ==> if (false) return error.BadRepeatSize
+parse ==> if (p.frames.items.len > p.set.max_nesting) return error.NestingTooDeep ==> if (p.frames.items.len > p.set.max_nesting + 1) return error.NestingTooDeep
+parse ==> if (c == ']' and !first) break ==> if (c == ']') break
+parse ==> if (hi < lo) return error.BadClassRange ==> if (false) return error.BadClassRange
+parse ==> 's' => "\t\n\x0c\r  " ==> 's' => "\t\r  "
+parse ==> .{ "space", "\t\r  " } ==> .{ "space", "\t\n\x0c\r  " }
+parse ==> p.flags = f.flags; ==> _ = f.flags;
+parse ==> negated = !negated; ==> negated = true;
+parse ==> while (f.next()) |c| try s.add(c, c); ==> _ = &f;
+parse ==> all.from_start = true ==> all.from_start = false or k == 0
+parse ==> .from_start = sub.from_start and min > 0 ==> .from_start = sub.from_start
+parse ==> node.from_start = node.from_start and b.from_start ==> node.from_start = node.from_start or b.from_start
+parse ==> greedy = !greedy; ==> greedy = !!greedy;
+Prog ==> if (r.sub.min_len == 0) try c.add(fork(ret, f.next, r.greedy)) else f.loop ==> f.loop
+Prog ==> const tail = if (r.max) |m| m - r.min else 1 ==> const tail = if (r.max) |m| (m - r.min) / 2 else 1
+Prog ==> if (c.options.backwards) l.mirrored() else l ==> l
+Prog ==> if (lo <= 0xdfff and hi >= 0xd800) { ==> if (false) {
+Prog ==> @memset(words[0xd800 >> 6 .. 0xe000 >> 6], 0); ==> {}
+Prog ==> (z > 0 or v >= 16) ==> true
+Prog ==> m[0][0] &= ~@as(u64, 0xffffffff); ==> {}
+Prog ==> @memset(words[0..2], 0); ==> {}
+Prog ==> if (c.looks.contains(.line_start) or c.looks.contains(.line_end)) E.range(&c.edges, '\n', '\n'); ==> {}
+Prog ==> if (c.looks.contains(.char_edge)) E.range(&c.edges, 0x80, 0xbf); ==> {}
+Prog ==> E.range(&c.edges, '_', '_'); ==> {}
+Prog ==> == t.unicodeWord(at, false) and !t.broken(at) ==> == t.unicodeWord(at, false)
+Prog ==> .char_edge => at == b.len or b[at] & 0xc0 != 0x80 ==> .char_edge => true
+Pike ==> p.places[r.slot] = r.old; ==> p.places[r.slot] = @max(r.old, p.places[r.slot]);
+Pike ==> if (slots[0] > p.best[0]) break; ==> {}
+Pike ==> if (slots[0] == p.best[0] and p.best[1] >= base + at) continue; ==> {}
+Pike ==> if (p.anchored) p.seeding = false; ==> {}
+prefilter ==> text.len -| (p.longest - 1) ==> text.len -| (p.longest - p.longest)
+prefilter ==> return @min(edge, got orelse edge); ==> return got orelse edge;
+Dfa ==> d.kind == .first) break; ==> d.kind == .longest) break;
+Dfa ==> if (d.found.items.len > 0) break; ==> {}
+Dfa ==> d.fresh = seeding and d.roots.items.len == 0; ==> d.fresh = seeding;
+Dfa ==> d.fresh = false; ==> {}
+Dfa ==> const items = if (need.count() == 0) d.other.items else d.roots.items; ==> const items = d.other.items;
+Dfa ==> if (d.clears == clears) d.table ==> if (d.clears >= clears) d.table
+Dfa ==> if (d.found.items.len > 0 and d.kind != .all) seeding = false; ==> if (d.found.items.len > 0 and d.kind == .all) seeding = false;
+Dfa ==> if (b == '\n') after.insert(.line_start); ==> if (b == '\r') after.insert(.line_start);
+Dfa ==> if (b == null or b.? & 0xc0 != 0x80) have.insert(.char_edge); ==> have.insert(.char_edge);
+Dfa ==> if (which <= 1) have.insert(.line_start); ==> if (which == 0) have.insert(.line_start);
+Dfa ==> if (wordy) if (before) |x| if (x >= 0x80) return error.GaveUp; ==> _ = wordy;
+Dfa ==> and s.after_word == after_word and ==> and
+Dfa ==> s.need.bits.mask == need.bits.mask and ==> true and
+Dfa ==> s.seeding == seeding and ==> true and
+Dfa ==> d.found.items[0] = @min(d.found.items[0], pattern) ==> d.found.items[0] = pattern
+Dfa ==> if (next & match_flag != 0) last = i; ==> if (next & match_flag != 0 and last == null) last = i;
+OnePass ==> if (seen[s.id] == turn) return null; ==> if (seen[s.id] == turn) continue;
+OnePass ==> if (w.next != 0 and w.* != way) return null; ==> {}
+OnePass ==> if (here and way.match_first and !longest) break; ==> if (here and way.match_first and longest) break;
+OnePass ==> if (way.looks != 0 and !holds(text, way.looks, at)) break; ==> {}
+OnePass ==> if (x.slot >= max_slots) return null; ==> if (x.slot >= max_slots) continue;
+prefilter ==> if (at > last) return null; ==> {}
+prefilter ==> while (i <= last and text.len - i >= far + width) ==> while (i <= last and text.len - i >= far + 1)
+prefilter ==> while (text.len -| i >= width + 2) ==> while (text.len -| i >= width)
+prefilter ==> if (r.min > 0) return part; ==> if (r.max != 0) return part;
+prefilter ==> if (r.max != 1) for (part) |*l| { ==> if (false) for (part) |*l| {
+prefilter ==> .whole = y.whole and len == y.s.len ==> .whole = y.whole
+prefilter ==> l.* = .{ .s = l.s[0..most], .whole = false }; ==> l.* = .{ .s = l.s[1..], .whole = false };
+Regex ==> if (from > to) return null; ==> if (from > text.len) return null;
+Regex ==> if (m.start == m.end and it.last == m.end) { ==> if (false) {
+Regex ==> const from = @min(w.clean, last.at); ==> const from = last.at;
+Regex ==> if (st.at - keep > st.most) return error.TooMuchToKeep; ==> {}
+Regex ==> if (w.at - w.clean > st.most) return error.GaveUp; ==> {}
+Regex ==> const n = before -| around; ==> const n = before;
+Regex ==> .last = st.ended }, st.base ==> .last = true }, st.base
+Regex ==> .first = st.base == 0, .last = st.ended }, st.base ==> .first = true, .last = st.ended }, st.base
+Regex ==> if (e == error.OutOfMemory and limited.hit) error.PatternTooBig else e ==> e
+Regex ==> patterns.len) > options.limits.scratch) ==> patterns.len) == options.limits.scratch)
+unicode ==> if (c < least or c > max_char or (c >= 0xd800 and c <= 0xdfff)) return bad; ==> if (c < least and c > max_char) return bad;
+unicode ==> return if (d.len == k) d.c else null; ==> return d.c;
+unicode ==> if (c == ' ' or c == '-' or c == '_') continue; ==> {}
+limit ==> if (new > old and new - old > l.left) { ==> if (new > old and new - old > l.left and l.left < 0) {

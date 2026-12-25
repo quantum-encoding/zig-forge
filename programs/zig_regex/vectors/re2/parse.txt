@@ -1,0 +1,210 @@
+valid	a
+valid	a.
+valid	a.b
+valid	ab
+valid	a.b.c
+valid	abc
+valid	a|^
+class	a|b	0x61-0x62
+valid	(a)
+valid	(a)|b
+valid	a*
+valid	a+
+valid	a?
+valid	a{2}
+valid	a{2,3}
+valid	a{2,}
+valid	a*?
+valid	a+?
+valid	a??
+valid	a{2}?
+valid	a{2,3}?
+valid	a{2,}?
+valid	x{1001
+valid	x{9876543210
+valid	x{9876543210,
+valid	x{2,1
+valid	x{1,9876543210
+valid	
+valid	|
+valid	|x|
+valid	.
+valid	^
+valid	$
+valid	\\|
+valid	\\(
+valid	\\)
+valid	\\*
+valid	\\+
+valid	\\?
+valid	{
+valid	}
+valid	\\.
+valid	\\^
+valid	\\$
+valid	\\\\
+class	[ace]	0x61 0x63 0x65
+class	[abc]	0x61-0x63
+class	[a-z]	0x61-0x7a
+valid	[a]
+valid	\\-
+valid	-
+valid	\\_
+valid	abc
+valid	abc|def
+valid	abc|def|ghi
+class	[[:lower:]]	0x61-0x7a
+class	[a-z]	0x61-0x7a
+class	[^[:lower:]]	0x0-0x60 0x7b-0x10ffff
+class	[[:^lower:]]	0x0-0x60 0x7b-0x10ffff
+class	(?i)[[:lower:]]	0x41-0x5a 0x61-0x7a 0x17f 0x212a
+class	(?i)[a-z]	0x41-0x5a 0x61-0x7a 0x17f 0x212a
+class	(?i)[^[:lower:]]	0x0-0x40 0x5b-0x60 0x7b-0x17e 0x180-0x2129 0x212b-0x10ffff
+class	(?i)[[:^lower:]]	0x0-0x40 0x5b-0x60 0x7b-0x17e 0x180-0x2129 0x212b-0x10ffff
+class	\\d	0x30-0x39
+class	\\D	0x0-0x2f 0x3a-0x10ffff
+class	\\s	0x9-0xa 0xc-0xd 0x20
+class	\\S	0x0-0x8 0xb 0xe-0x1f 0x21-0x10ffff
+class	\\w	0x30-0x39 0x41-0x5a 0x5f 0x61-0x7a
+class	\\W	0x0-0x2f 0x3a-0x40 0x5b-0x5e 0x60 0x7b-0x10ffff
+class	(?i)\\w	0x30-0x39 0x41-0x5a 0x5f 0x61-0x7a 0x17f 0x212a
+class	(?i)\\W	0x0-0x2f 0x3a-0x40 0x5b-0x5e 0x60 0x7b-0x17e 0x180-0x2129 0x212b-0x10ffff
+class	[^\\\\]	0x0-0x5b 0x5d-0x10ffff
+class	\\p{Braille}	0x2800-0x28ff
+class	\\P{Braille}	0x0-0x27ff 0x2900-0x10ffff
+class	\\p{^Braille}	0x0-0x27ff 0x2900-0x10ffff
+class	\\P{^Braille}	0x2800-0x28ff
+class	\\pZ	0x20 0xa0 0x1680 0x2000-0x200a 0x2028-0x2029 0x202f 0x205f 0x3000
+class	[\\p{Braille}]	0x2800-0x28ff
+class	[\\P{Braille}]	0x0-0x27ff 0x2900-0x10ffff
+class	[\\p{^Braille}]	0x0-0x27ff 0x2900-0x10ffff
+class	[\\P{^Braille}]	0x2800-0x28ff
+class	[\\pZ]	0x20 0xa0 0x1680 0x2000-0x200a 0x2028-0x2029 0x202f 0x205f 0x3000
+valid	\\p{Any}
+class	\\p{^Any}	
+class	(?i)\\p{ascii}	0x0-0x7f 0x17f 0x212a
+valid	[\\012-\\234]\\141
+valid	[\\x{41}-\\x7a]\\x61
+valid	a{,2}
+valid	\\.\\^\\$\\\\
+class	[a-zABC]	0x41-0x43 0x61-0x7a
+class	[^a]	0x0-0x60 0x62-0x10ffff
+class	[α-ε☺]	0x3b1-0x3b5 0x263a
+valid	a*{
+valid	(?:ab)*
+valid	(ab)*
+valid	ab|cd
+valid	a(b|c)d
+valid	(?:a)
+valid	(?:ab)(?:cd)
+valid	(?:a+b+)(?:c+d+)
+valid	(?:a+|b+)|(?:c+|d+)
+class	(?:a|b)|(?:c|d)	0x61-0x64
+valid	a|.
+valid	.|a
+valid	(?:[abc]|A|Z|hello|world)
+class	(?:[abc]|A|Z)	0x41 0x5a 0x61-0x63
+valid	\\Q+|*?{[\\E
+valid	\\Q+\\E+
+valid	\\Qab\\E+
+valid	\\Q\\\\E
+valid	\\Q\\\\\\E
+valid	(?m)^
+valid	(?m)$
+valid	(?-m)^
+valid	(?-m)$
+valid	(?m)\\A
+valid	(?m)\\z
+valid	(?-m)\\A
+valid	(?-m)\\z
+valid	(?P<name>a)
+valid	(?<name>a)
+valid	[Aa]
+valid	[\\x{100}\\x{101}]
+valid	[Δδ]
+valid	abcde
+valid	[Aa][Bb]cd
+valid	abc|abd|aef|bcx|bcy
+valid	ax+y|ax+z|ay+w
+valid	(?:.)
+valid	(?:x|(?:xa))
+valid	(?:.|(?:.a))
+valid	(?:A(?:A|a))
+valid	(?:A|a)
+valid	A|(?:A|a)
+valid	(?s).
+valid	(?-s).
+valid	(?:(?:^).)
+valid	(?-s)(?:(?:^).)
+valid	[\\s\\S]a
+valid	abc|abd
+valid	a(?:b)c|abd
+valid	abc|x|abd
+valid	(?i)abc|ABD
+valid	[ab]c|[ab]d
+valid	.c|.d
+valid	x{2}|x{2}[0-9]
+valid	x{2}y|x{2}[0-9]y
+valid	a.*?c|a.*?b
+valid	((((((((((x{2}){2}){2}){2}){2}){2}){2}){2}){2}))
+valid	((((((((((x{1}){2}){2}){2}){2}){2}){2}){2}){2}){2})
+validi	AbCdE
+validi	[Aa]
+validi	a
+validi	A[F-g]
+classi	[[:upper:]]	0x41-0x5a 0x61-0x7a 0x17f 0x212a
+classi	[[:lower:]]	0x41-0x5a 0x61-0x7a 0x17f 0x212a
+invalidRegexps	(
+invalidRegexps	)
+invalidRegexps	(a
+invalidRegexps	a)
+invalidRegexps	(a))
+invalidRegexps	(a|b|
+invalidRegexps	a|b|)
+invalidRegexps	(a|b|))
+invalidRegexps	(a|b
+invalidRegexps	a|b)
+invalidRegexps	(a|b))
+invalidRegexps	[a-z
+invalidRegexps	([a-z)
+invalidRegexps	[a-z)
+invalidRegexps	([a-z]))
+invalidRegexps	x{1001}
+invalidRegexps	x{9876543210}
+invalidRegexps	x{2,1}
+invalidRegexps	x{1,9876543210}
+invalidRegexps	\xff
+invalidRegexps	[\xff]
+invalidRegexps	[\\\xff]
+invalidRegexps	\\\xff
+invalidRegexps	(?P<name>a
+invalidRegexps	(?P<name>
+invalidRegexps	(?P<name
+invalidRegexps	(?P<x y>a)
+invalidRegexps	(?P<>a)
+invalidRegexps	(?<name>a
+invalidRegexps	(?<name>
+invalidRegexps	(?<name
+invalidRegexps	(?<x y>a)
+invalidRegexps	(?<>a)
+invalidRegexps	[a-Z]
+invalidRegexps	(?i)[a-Z]
+invalidRegexps	\\Q\\E*
+invalidRegexps	a{100000}
+invalidRegexps	a{100000,}
+invalidRegexps	((((((((((x{2}){2}){2}){2}){2}){2}){2}){2}){2}){2})
+onlyPerl	[a-b-c]
+onlyPerl	\\Qabc\\E
+onlyPerl	\\Q*+?{[\\E
+onlyPerl	\\Q\\\\E
+onlyPerl	\\Q\\\\\\E
+onlyPerl	\\Q\\\\\\\\E
+onlyPerl	\\Q\\\\\\\\\\E
+onlyPerl	(?:a)
+onlyPerl	(?P<name>a)
+onlyPOSIX	a++
+onlyPOSIX	a**
+onlyPOSIX	a?*
+onlyPOSIX	a+*
+onlyPOSIX	a{1}*
+onlyPOSIX	.{1}{2}.{3}

@@ -1,0 +1,7 @@
+.{
+    .name = .zig_regex,
+    .version = "0.1.0",
+    .fingerprint = 0x7bcf21eb6cec1d7e,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "tools", "vectors", "README.md", "MUTATIONS.md", "UNICODE-LICENSE.txt" },
+}
