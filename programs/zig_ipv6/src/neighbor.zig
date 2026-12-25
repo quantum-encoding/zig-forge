@@ -42,6 +42,13 @@ pub fn Cache(comptime capacity: usize) type {
         reachable_ms: u32 = 30_000,
         retrans_ms: u32 = 1_000,
 
+        pub fn has(c: *const Self, addr: Address) bool {
+            for (&c.entries) |*slot| {
+                if (slot.*) |*e| if (e.addr.eql(addr)) return true;
+            }
+            return false;
+        }
+
         pub fn find(c: *Self, addr: Address) ?*Entry {
             for (&c.entries) |*slot| {
                 if (slot.*) |*e| if (e.addr.eql(addr)) return e;
@@ -83,16 +90,18 @@ pub fn Cache(comptime capacity: usize) type {
             return &slot.*.?;
         }
 
-        /// A free slot, or the entry that is missed least: anyone on the link can make entries
-        /// (RFC 6583), so hosts go before routers, unconfirmed ones first, and then by last use.
+        /// A free slot, or the entry that is missed least: anyone can make entries (RFC 6583),
+        /// so hosts go before routers, among them those with no known address first, then
+        /// unconfirmed ones, and then by last use.
         fn room(c: *Self, now: u64) *?Entry {
             var pick = &c.entries[0];
             var pick_cost: u64 = std.math.maxInt(u64);
             for (&c.entries) |*slot| {
                 const e = slot.* orelse return slot;
                 const confirmed = e.state == .reachable and now < e.deadline;
-                const rank = @as(u64, @intFromBool(e.is_router)) * 2 + @intFromBool(confirmed);
-                const cost = rank << 62 | @min(e.used, (1 << 62) - 1);
+                const known: u64 = if (confirmed) 2 else @intFromBool(e.state != .incomplete);
+                const rank = @as(u64, @intFromBool(e.is_router)) * 4 + known;
+                const cost = rank << 61 | @min(e.used, (1 << 61) - 1);
                 if (cost < pick_cost) {
                     pick = slot;
                     pick_cost = cost;

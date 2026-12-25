@@ -160,6 +160,8 @@ pub fn Destinations(comptime capacity: usize) type {
             pmtu: ?u16,
             pmtu_expires: u64,
             used: u64,
+            /// Something other than answers to unproven senders goes there.
+            proven: bool,
         };
 
         entries: [capacity]?Entry = @splat(null),
@@ -174,29 +176,40 @@ pub fn Destinations(comptime capacity: usize) type {
             return null;
         }
 
-        /// The entry for a destination about to be sent to; the least recently used gives way.
-        pub fn touch(d: *Self, now: u64, addr: Address) *Entry {
+        /// The entry for a destination about to be sent to; the least recently used gives way,
+        /// unproven ones first. Null when `proven` is false and the table is full of proven ones:
+        /// anyone can have answers sent to any number of forged addresses, and must not make this
+        /// node forget the path MTUs and redirects of the destinations it uses.
+        pub fn touch(d: *Self, now: u64, addr: Address, proven: bool) ?*Entry {
             if (d.find(addr)) |e| {
                 e.used = now;
+                e.proven = e.proven or proven;
                 return e;
             }
-            var pick = &d.entries[0];
+            var pick: ?*?Entry = null;
             for (&d.entries) |*slot| {
                 const e = slot.* orelse {
                     pick = slot;
                     break;
                 };
-                if (e.used < pick.*.?.used) pick = slot;
+                if (e.proven and !proven) continue;
+                const best = if (pick) |p| p.*.? else {
+                    pick = slot;
+                    continue;
+                };
+                if (if (e.proven == best.proven) e.used < best.used else best.proven) pick = slot;
             }
-            pick.* = .{
+            const slot = pick orelse return null;
+            slot.* = .{
                 .addr = addr,
                 .next_hop = null,
                 .redirected = false,
                 .pmtu = null,
                 .pmtu_expires = 0,
                 .used = now,
+                .proven = proven,
             };
-            return &pick.*.?;
+            return &slot.*.?;
         }
 
         /// `next_hop` is gone, or no longer routes: whoever used it chooses again.

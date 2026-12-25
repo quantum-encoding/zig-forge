@@ -304,23 +304,23 @@ pub fn minUpperLen(protocol: u8) usize {
     };
 }
 
-/// What a packet carries, found without judging the headers on the way.
+/// What a packet carries, found without judging the headers on the way. `offset` is the end of the
+/// packet when that is cut before the upper-layer header.
 pub const Skim = struct { protocol: u8, offset: usize, first_fragment: bool };
 
 /// Find the upper-layer header of a packet that may be cut short or refused by `walk`: the packet
 /// inside an ICMPv6 error, or one about to be answered with an error. Null when it is cut before
-/// its upper-layer header.
+/// the upper layer is named.
 pub fn skim(b: []const u8) ?Skim {
     if (b.len < header_len) return null;
     var next = b[6];
     var at: usize = header_len;
     while (true) switch (next) {
         proto.hop_by_hop, proto.routing, proto.destination_options => {
-            if (b.len - at < 8) return null;
+            if (b.len - at < 2) return null;
             const len = (@as(usize, b[at + 1]) + 1) * 8;
-            if (len > b.len - at) return null;
             next = b[at];
-            at += len;
+            at = @min(at + len, b.len);
         },
         proto.fragment => {
             if (b.len - at < fragment_header_len) return null;

@@ -7,4 +7,5 @@ test {
     _ = @import("neighbor_test.zig");
     _ = @import("nd_test.zig");
     _ = @import("host_test.zig");
+    _ = @import("audit_test.zig");
 }

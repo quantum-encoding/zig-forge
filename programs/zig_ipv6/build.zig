@@ -45,6 +45,7 @@ pub fn build(b: *std.Build) void {
                 .optimize = Optimize.ReleaseSmall,
             }),
         });
+        _ = obj.getEmittedBin(); // without a user of the object, no code is generated
         freestanding.dependOn(&obj.step);
     }
     // The TAP demonstration: Linux only, run by tools/demo.py.
@@ -58,6 +59,17 @@ pub fn build(b: *std.Build) void {
         const demo = b.addExecutable(.{ .name = "zig-ipv6-tap", .root_module = demo_mod });
         b.step("demo", "Build the TAP demonstration").dependOn(&b.addInstallArtifact(demo, .{}).step);
         test_step.dependOn(&demo.step);
+
+        // The host as a filter, for tools/linux_diff.py.
+        const answers_mod = b.createModule(.{
+            .root_source_file = b.path("demo/answers.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        answers_mod.addImport("zig_ipv6", mod);
+        const answers = b.addExecutable(.{ .name = "zig-ipv6-answers", .root_module = answers_mod });
+        b.step("answers", "Build the filter tools/linux_diff.py compares with Linux").dependOn(&b.addInstallArtifact(answers, .{}).step);
+        test_step.dependOn(&answers.step);
     }
     test_step.dependOn(freestanding);
     b.getInstallStep().dependOn(freestanding);

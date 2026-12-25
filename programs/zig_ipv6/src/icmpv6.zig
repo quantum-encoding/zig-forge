@@ -114,22 +114,24 @@ pub const Report = struct {
     }
 };
 
-/// The token bucket section 2.4 (f) recommends, with its example defaults: bursts of 10, 10 a
-/// second on average.
+/// The token bucket section 2.4 (f) recommends, never above its example defaults: bursts of 10,
+/// 10 a second on average. A message costs one token or two, at random: everyone shares the
+/// bucket, and from an exact count a stranger could tell what others were sent, and with that
+/// which ports are open (CVE-2020-25705).
 pub const TokenBucket = struct {
     burst: u32 = 10,
     interval_ms: u32 = 100,
     tokens: u32 = 10,
     refilled: u64 = 0,
 
-    pub fn take(b: *TokenBucket, now: u64) bool {
+    pub fn take(b: *TokenBucket, now: u64, rng: std.Random) bool {
         const due = (now -| b.refilled) / b.interval_ms;
         if (due != 0) {
             b.tokens = @intCast(@min(b.burst, b.tokens + due));
             b.refilled += due * b.interval_ms;
         }
         if (b.tokens == 0) return false;
-        b.tokens -= 1;
+        b.tokens -|= 1 + @as(u32, rng.int(u1));
         return true;
     }
 };

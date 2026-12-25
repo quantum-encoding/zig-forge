@@ -1,4 +1,4 @@
-//! Fragment reassembly (RFC 8200 section 4.5, RFC 5722, RFC 6946, RFC 7112) in fixed storage,
+//! Fragment reassembly (RFC 8200 section 4.5, RFC 5722, 6946, 7112, 3168 section 5.3) in fixed storage,
 //! and the reverse: cutting a packet into fragments.
 //!
 //! Overlapping fragments void the whole packet, including fragments still to come. An exact
@@ -60,6 +60,8 @@ pub fn Reassembler(comptime options: Options) type {
             first_len: usize = 0,
             next_header: u8 = 0,
             link_multicast: bool = false,
+            /// The ECN codepoints seen, bit n for codepoint n.
+            marks: u4 = 0,
             /// Headers end, and data starts, at `options.max_headers`, so the finished packet
             /// is already in one piece.
             buffer: [options.max_headers + options.max_payload]u8 = undefined,
@@ -90,6 +92,11 @@ pub fn Reassembler(comptime options: Options) type {
             if (start == 0 and !holdsWholeChain(whole, f, limits)) {
                 return .{ .problem = .{ .code = .incomplete_first_fragment, .pointer = 0 } };
             }
+            // Hop-by-Hop Options may only follow the IPv6 header, which the finished packet would
+            // make it look like (RFC 8200 section 4).
+            if (start == 0 and f.header.next_header == packet.proto.hop_by_hop) {
+                return .{ .problem = .{ .code = .unrecognized_next_header, .pointer = @intCast(f.offset) } };
+            }
             if (data.len == 0) return .{ .discard = .empty };
 
             const s = r.slotFor(now, whole.header.src, whole.header.dst, f.header.id);
@@ -115,6 +122,7 @@ pub fn Reassembler(comptime options: Options) type {
             s.range_count += 1;
             s.received += @intCast(data.len);
             if (!f.header.more) s.total = @intCast(end);
+            s.marks |= @as(u4, 1) << @as(u2, @truncate(whole.header.traffic_class));
             @memcpy(s.buffer[options.max_headers + start ..][0..data.len], data);
             if (start == 0) {
                 s.headers_len = f.offset;
@@ -132,6 +140,10 @@ pub fn Reassembler(comptime options: Options) type {
             const out = s.buffer[options.max_headers - s.headers_len .. options.max_headers + total];
             const payload = out.len - packet.header_len;
             if (payload > 65535) return .{ .discard = .too_big };
+            // RFC 3168 section 5.3: congestion that any fragment met counts for the packet, and
+            // one sender marks all of them as capable of ECN or none.
+            if (s.marks & 1 != 0 and s.marks != 1) return .{ .discard = .inconsistent };
+            if (s.marks & 8 != 0) out[1] |= 0x30;
             out[s.named_at] = s.next_header;
             std.mem.writeInt(u16, out[4..6], @intCast(payload), .big);
             return .{ .complete = out };
@@ -168,6 +180,7 @@ pub fn Reassembler(comptime options: Options) type {
             pick.received = 0;
             pick.range_count = 0;
             pick.headers_len = 0;
+            pick.marks = 0;
             return pick;
         }
 

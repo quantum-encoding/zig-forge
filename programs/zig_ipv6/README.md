@@ -51,12 +51,13 @@ The parts can be used alone:
 
 ## Tests and anchors
 
-`zig build test` runs 76 tests and compiles the core for x86_64- and aarch64-freestanding. The Zig
-is `~/.local/zig-0.17.0-p2/zig`. Expected values come from outside:
+`zig build test` runs 96 tests and compiles the core for x86_64- and aarch64-freestanding. The Zig
+is `~/.local/zig-0.17.0-p2/zig`; 0.16.0 passes them too. Expected values come from outside:
 
 | Anchor | Compared | Where |
 |---|---|---|
 | Linux 7.3.10, recorded | 94 frames, normal and hostile, given to Linux and to `Host`: the same 47 answers, octet for octet (random fragment identifications masked), and the same 49 silences | `vectors/linux_answers.tsv` |
+| Linux 6.1, live | random header chains, options, fragments and neighbor messages, given to Linux and to `Host`; see below | `tools/linux_diff.py` |
 | Linux, recorded | the frames sent when an interface comes up (DAD nonce masked) | `vectors/linux_startup.tsv` |
 | Linux, recorded | the source address chosen for 403 destinations | `vectors/linux_source.tsv` |
 | CPython 3.14.10 `ipaddress` | 1500 address texts, valid and mangled | `vectors/addresses.tsv` |
@@ -82,12 +83,26 @@ zig build demo
 unshare -Urn --map-root-user <venv with scapy>/bin/python -I tools/demo.py
 ```
 
-**Fuzzing:** three seeded tests in the suite (header chains, fragments against a model, mutated
-frames into a whole `Host` with its clock jumping). A longer run, 60 times the default (900,000
-frames, 180,000 packets in fragments, 1.2 million chains) with safety checks on, was clean:
+**Random frames, against Linux:** `tools/linux_diff.py` sends the same frames to Linux and to
+`Host` and compares the answers octet for octet. 160,000 cases (201,287 frames) on 25 Dec 2026:
+55,692 with the same answer, 98,909 with none from either, 5,399 different, every one for a reason
+that the tool works out from the frames: those under "Limits and choices", and four habits of
+Linux's own (it answers an echo request with a code, takes a UDP length of 0, ignores a Routing
+header to a group, and is silent about some faulty fragments).
+
+```sh
+zig build answers -Doptimize=safe
+sudo unshare -n python3 -I tools/linux_diff.py --seed 1 --cases 20000
+```
+
+**Fuzzing:** four seeded tests in the suite (header chains, fragments against a model, mutated
+frames into a whole `Host` with its clock jumping, and storms of well-formed control messages after
+which the host must still work). Longer runs, 60 times the default (900,000 mutated frames, 1.8
+million control messages, 180,000 packets in fragments, 1.2 million chains) with safety checks on,
+were clean for three seeds:
 `zig build suite -Doptimize=safe -Dtest-filter=fuzz -Dfuzz=60 -Dfuzz-seed=1`.
 
-**Mutations:** 131, all caught; see `MUTATIONS.md`.
+**Mutations:** 176, all caught; see `MUTATIONS.md`.
 
 RFC texts used, `https://www.rfc-editor.org/rfc/rfcNNNN.txt`, sha256:
 
@@ -110,7 +125,10 @@ RFC texts used, `https://www.rfc-editor.org/rfc/rfcNNNN.txt`, sha256:
 
 Every table is fixed; `host.Options` sets the sizes. When full:
 
-- neighbors: hosts go before routers, unconfirmed before confirmed, then the least recently used;
+- neighbors: hosts go before routers, those with no known address first, then unconfirmed ones, then
+  the least recently used; packets that waited for one come back as a `failure`;
+- destinations: those that only got answers from this node (echo replies, errors, `send` with
+  `.unproven`) go first, and never push out one this node sends to for itself;
 - routers, prefixes, addresses: new ones are ignored, so forged advertisements cannot displace
   the ones in use;
 - fragments: the oldest unfinished packet is dropped (4 packets of up to 8192 octets, 64 fragments);
@@ -120,6 +138,11 @@ Stricter than the RFCs, on purpose:
 
 - at most 8 extension headers, 512 octets of them, 8 options each; padding over 7 octets or not
   zero is refused; so is a Fragment header inside a reassembled packet;
+- a link-layer address option that is not 8 octets long voids its message;
+- no error is sent about an ICMPv6 packet whose type cannot be seen, being cut off or in another
+  fragment;
+- an error costs one or two tokens at random, so bursts are 5 to 10 and the count tells nobody
+  what others were sent (CVE-2020-25705);
 - a Router Advertisement cannot set the hop limit under 32 (CVE-2015-2922), nor RetransTimer
   outside 0.1 to 60 seconds;
 - an exact duplicate of a fragment is ignored only if its octets are the same;
@@ -128,6 +151,29 @@ Stricter than the RFCs, on purpose:
 
 Where RFC 4861's text and its appendix C disagree (an unsolicited advertisement without Override and
 with another link-layer address), the text counts, as in Linux: REACHABLE becomes STALE.
+
+ECN: a congestion mark on any fragment marks the packet put together, and fragments of which only
+some are marked as capable of ECN are dropped (RFC 3168 section 5.3), as in Linux.
+
+## What the caller must guarantee
+
+- One lock around every call, frames drained after each, slices used before the next.
+- A seed nobody can guess, new at each start. Without a real source of randomness, leave IPv6 off.
+- `now` never goes back.
+- `.unproven = true` on whatever answers a stranger: SYN-ACK, RST, replies of UDP servers. Without
+  it, forged sources can push the path MTUs of real peers out of the destination cache.
+- TCP ignores datagrams with `link_multicast` set or a multicast `dst`. Before believing a
+  `Failure`, compare the ports, and for TCP the sequence number, in its `payload`.
+- Addresses set by hand are added before the link is up: advertisements can fill the table (16),
+  and one with an infinite lifetime stays until the next `init`. Call `init` on every link change.
+- `.identifier = .stable`. With `.eui64` a single forged reply during duplicate detection turns
+  IPv6 off, as RFC 4862 section 5.4.5 says it must.
+- Tables sized for the network: `neighbors` and `destinations` for the peers in use at once,
+  `reassembly.slots` for what fragments matter. Anyone can keep all reassembly slots busy.
+- Stack: 4 KB for the largest frame in release modes, 14 KB in Debug (SHA-256). `memcpy`, `memmove`
+  and `memset` are expected from the kernel.
+- Hosts on the same link can still forge Neighbor Discovery; that takes RA Guard and the like in
+  the switch.
 
 ## Not supported
 
@@ -178,8 +224,8 @@ working unchanged at every step.
    `isV4Mapped`. Unclaimed datagrams go to `host.reject(.{ .unreachable_ = .port })`.
 8. **TCP.** `tcp.zig` keeps `local_ip` and `remote_ip` as `u32` and computes its own pseudo-header
    in three places. Widen as above. Ask `sourceFor` once per connection and pass it as `src`, since
-   a temporary address may be replaced during its life; pass `checksum_at = 16` and drop the local
-   checksum for IPv6. The segment size is `pathMtu(dst) - 60`, asked again after a `packet_too_big`
+   a temporary address may be replaced during its life; pass `checksum_at = 16` and
+   drop the local checksum for IPv6. Set `.unproven` until the handshake is done. The segment size is `pathMtu(dst) - 60`, asked again after a `packet_too_big`
    failure. `resolveBlocking` has no counterpart and needs none: the frame waits inside the host.
    Call `confirmReachable` when an ACK covers new data.
 9. **System calls.** `AF_INET6` (10) with the 28-octet `sockaddr_in6` in `socket`, `bind`, `connect`,

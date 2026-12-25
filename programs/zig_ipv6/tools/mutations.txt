@@ -226,8 +226,8 @@
 -            if (e.state == .reachable and now >= e.deadline) e.state = .stale;
 +
 @ nud-room | src/neighbor.zig | a flood of neighbors pushes out routers
--                const rank = @as(u64, @intFromBool(e.is_router)) * 2 + @intFromBool(confirmed);
-+                const rank = @as(u64, @intFromBool(confirmed));
+-                const rank = @as(u64, @intFromBool(e.is_router)) * 4 + known;
++                const rank = known;
 @ router-lost | src/neighbor.zig | a router that became a host stays a router
 -            const lost = e.is_router and !na.router;
 +            const lost = false;
@@ -440,3 +440,157 @@
 @ host-order | src/host.zig | frames leave in slot order, not in the order sent
 -                if (f.state == .ready and (first == null or f.number < first.?.number)) first = f;
 +                if (f.state == .ready and (first == null or f.number > first.?.number)) first = f;
+
+# ---- added by the audit of 25 Dec 2026 ----
+@ audit-room-unknown | src/neighbor.zig | neighbors with no address go no earlier than unconfirmed ones
+-                const known: u64 = if (confirmed) 2 else @intFromBool(e.state != .incomplete);
++                const known: u64 = if (confirmed) 2 else 1;
+@ audit-room-lru | src/neighbor.zig | the most recently used neighbor gives way
+-                const cost = rank << 61 | @min(e.used, (1 << 61) - 1);
++                const cost = rank << 61 | ((1 << 61) - 1 - @min(e.used, (1 << 61) - 1));
+@ audit-learn-stale | src/neighbor.zig | a changed address counts as confirmed
+-                e.mac = mac;
+-                e.state = .stale;
++                e.mac = mac;
++                c.setReachable(now, e);
+@ audit-na-stale | src/neighbor.zig | an unsolicited new address counts as confirmed
+-                e.state = .stale;
+-            }
+-            const lost
++                c.setReachable(now, e);
++            }
++            const lost
+@ audit-na-create | src/neighbor.zig | an advertisement nobody asked for makes an entry
+-            const e = c.find(na.target) orelse return .{};
++            const e = c.find(na.target) orelse c.create(now, na.target, .stale, na.target_lladdr orelse return .{});
+@ audit-retrans | src/neighbor.zig | solicitations go out at once, one after the other
+-                e.deadline = now +| c.retrans_ms;
++                e.deadline = now;
+@ audit-dest-proven | src/route.zig | answers to strangers push out destinations in use
+-                if (e.proven and !proven) continue;
++
+@ audit-dest-order | src/route.zig | destinations in use go before those of strangers
+-                if (if (e.proven == best.proven) e.used < best.used else best.proven) pick = slot;
++                if (if (e.proven == best.proven) e.used < best.used else !best.proven) pick = slot;
+@ audit-dest-keep | src/route.zig | an answer to a destination in use makes it expendable
+-                e.proven = e.proven or proven;
++                e.proven = proven;
+@ audit-dest-raise | src/route.zig | a destination first seen as a stranger's stays expendable
+-                e.proven = e.proven or proven;
++
+@ audit-pmtu-own | src/route.zig | a path MTU above the link's is used
+-            return @min(pmtu, link_mtu);
++            return pmtu;
+@ audit-limiter-random | src/icmpv6.zig | every error costs one token
+-        b.tokens -|= 1 + @as(u32, rng.int(u1));
++        _ = rng;
++        b.tokens -= 1;
+@ audit-limiter-refill | src/icmpv6.zig | tokens pile up beyond a burst
+-            b.tokens = @intCast(@min(b.burst, b.tokens + due));
++            b.tokens = @intCast(b.tokens + due);
+@ audit-error-unseen | src/icmpv6.zig | an ICMPv6 packet cut before its type is answered
+-        if (!upper.first_fragment or upper.offset >= invoking.len) return false;
++        if (!upper.first_fragment) return false;
++        if (upper.offset >= invoking.len) return true;
+@ audit-error-later | src/icmpv6.zig | a later fragment of an ICMPv6 packet is answered
+-        if (!upper.first_fragment or upper.offset >= invoking.len) return false;
++        if (!upper.first_fragment) return true;
++        if (upper.offset >= invoking.len) return false;
+@ audit-error-unspecified | src/icmpv6.zig | errors go to the unspecified address
+-        if (src.isUnspecified() or src.isMulticast() or src.isLoopback()) return false;
++        if (src.isMulticast() or src.isLoopback()) return false;
+@ audit-skim-two | src/packet.zig | a header cut under 8 octets hides what it names
+-            if (b.len - at < 2) return null;
++            if (b.len - at < 8) return null;
+@ audit-hbh-fragment | src/reassembly.zig | hop-by-hop options may follow a Fragment header
+-            if (start == 0 and f.header.next_header == packet.proto.hop_by_hop) {
++            if (start == 1 and f.header.next_header == packet.proto.hop_by_hop) {
+@ audit-ecn-mark | src/reassembly.zig | a congestion mark on a later fragment is lost
+-            if (s.marks & 8 != 0) out[1] |= 0x30;
++
+@ audit-ecn-mixed | src/reassembly.zig | contradicting ECN marks are taken
+-            if (s.marks & 1 != 0 and s.marks != 1) return .{ .discard = .inconsistent };
++
+@ audit-ecn-reset | src/reassembly.zig | ECN marks of an earlier packet stay in the slot
+-            pick.marks = 0;
++
+@ audit-slot-headers | src/reassembly.zig | a reused slot remembers the headers of the packet before
+-            pick.headers_len = 0;
++
+@ audit-slot-total | src/reassembly.zig | a reused slot remembers the length of the packet before
+-            pick.total = null;
++
+@ audit-slot-newest | src/reassembly.zig | the newest unfinished packet gives way
+-                if (s.deadline < pick.deadline) pick = s;
++                if (s.deadline >= pick.deadline) pick = s;
+@ audit-void-report | src/reassembly.zig | a refused packet is reported as timed out
+-                const report = s.state == .collecting and s.headers_len != 0;
++                const report = s.headers_len != 0;
+@ audit-send-local | src/host.zig | interface-local groups go out on the link
+-                .interface_local => return error.Local,
+-
++
+@ audit-send-reserved | src/host.zig | groups of reserved scope go out on the link
+-                .reserved0 => return error.Invalid,
+-
++
+@ audit-send-mapped | src/host.zig | IPv4-mapped addresses go out on the link
+-            if (dst.isUnspecified() or dst.isLoopback() or dst.isV4Mapped()) return error.Invalid;
++            if (dst.isUnspecified() or dst.isLoopback()) return error.Invalid;
+@ audit-send-tentative | src/host.zig | an own address still being checked is a neighbor
+-            if (h.addresses.find(dst) != null) return error.Local;
++            if (h.addresses.isAssigned(now, dst)) return error.Local;
+@ audit-ra-own | src/host.zig | this node takes itself for a router
+-            if (h.addresses.find(src) != null) return; // a forgery: this node is no router
++
+@ audit-redirect-own | src/host.zig | a redirect may point at this node
+-            if (h.addresses.find(r.target) != null or h.addresses.find(r.destination) != null) return;
++
+@ audit-learn-own | src/host.zig | our own address gets a neighbor entry
+-            if (h.addresses.find(addr) != null) return; // a forgery, or our own coming back
++
+@ audit-vain | src/host.zig | a packet whose neighbor made way for others waits for ever
+-            return f.state == .waiting and !h.neighbors.has(f.next_hop);
++            _ = h;
++            return f.state == .waiting and f.number == std.math.maxInt(u64);
+@ audit-vain-deadline | src/host.zig | nobody is told that a packet has failed
+-            for (&h.frames) |*f| if (h.waitsInVain(f)) return 0;
+-
++
+@ audit-echo-unspecified | src/host.zig | a ping from the unspecified address is answered
+-                    if (src.isUnspecified() or m[1] != 0) return h.ignored();
+-                    if (m.len
++                    if (m[1] != 0) return h.ignored();
++                    if (m.len
+@ audit-echo-code | src/host.zig | an echo request with a code is answered
+-                    if (src.isUnspecified() or m[1] != 0) return h.ignored();
+-                    if (m.len
++                    if (src.isUnspecified()) return h.ignored();
++                    if (m.len
+@ audit-error-group | src/host.zig | errors sent to a group are believed
+-                    if (!kind.isError() or to_group) return h.ignored();
++                    if (!kind.isError() or (to_group and m.len == 0)) return h.ignored();
+@ audit-report-source | src/host.zig | errors about packets from other addresses are believed
+-            if (!h.addresses.isAssigned(now, src) or h.destinations
++            if (h.destinations
+@ audit-ra-mtu-high | src/host.zig | a router may raise the MTU over the configured one
+-mtu <= @max(h.config.mtu, packet.min_mtu)) {
++mtu <= max_mtu) {
+@ audit-ra-reachable | src/host.zig | a router may keep neighbors REACHABLE for weeks
+-ra.reachable_ms <= 3_600_000 and 
++
+@ audit-solicit-source | src/host.zig | solicitations do not use the address of the packet that asks
+-                if (h.addresses.isAssigned(now, src)) break src;
++                if (h.addresses.isAssigned(now, src) and src.isMulticast()) break src;
+@ audit-tcp-short | src/host.zig | TCP shorter than its header is delivered
+-                    if (payload.len < 20 or !checksum
++                    if (!checksum
+@ audit-tcp-checksum | src/host.zig | TCP checksums are not verified
+-                    if (payload.len < 20 or !checksum.verify(p.header.src, p.header.dst, u.protocol, payload))
++                    if (payload.len < 20)
+@ audit-own-datagram | src/host.zig | a datagram from our own address is delivered
+-            if (p.header.src.isUnspecified() or h.addresses.isAssigned(now, p.header.src)) {
++            if (p.header.src.isUnspecified()) {
+@ audit-wrong-mac | src/host.zig | frames for other link-layer addresses are taken
+-            if (!to_group and !std.mem.eql(u8, frame[0..6], &h.mac())) return null;
++

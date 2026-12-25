@@ -119,6 +119,9 @@ pub const Outgoing = struct {
     fragment: bool = false,
     /// Prefer a stable source to a temporary one.
     prefer_public: bool = false,
+    /// An answer to someone who has shown nothing yet, such as a SYN-ACK or a RST: it takes no
+    /// room in the destination cache from the destinations of other packets.
+    unproven: bool = false,
 };
 
 pub const SendError = error{
@@ -132,11 +135,13 @@ pub const SendError = error{
     TooBig,
     /// Frames are waiting: take them with `nextFrame` first.
     QueueFull,
-    /// To this node itself: the caller's loopback, not a matter for the link.
+    /// To this node itself, or an interface-local group: the caller's loopback, not a matter for
+    /// the link.
     Local,
     /// Duplicate address detection turned IPv6 off (see `addrconf.Addresses.disabled`).
     Disabled,
-    /// The unspecified or loopback address, or a checksum position outside the payload.
+    /// The unspecified, loopback or an IPv4-mapped address, a multicast one of reserved scope, or
+    /// a checksum position outside the payload.
     Invalid,
 };
 
@@ -159,6 +164,8 @@ pub const Stats = struct {
 };
 
 pub fn Host(comptime o: Options) type {
+    // A report about every group goes out in one packet, which any link must carry.
+    comptime std.debug.assert(packet.header_len + 8 + mld.Listener(o.groups).max_message <= packet.min_mtu);
     return struct {
         const Self = @This();
 
@@ -205,8 +212,6 @@ pub fn Host(comptime o: Options) type {
 
         frames: [o.frames]Frame = @splat(.{}),
         frame_number: u64 = 0,
-        /// Address resolution for it failed; `poll` is handing back what waited for it.
-        unreachable_hop: ?Address = null,
         scratch: [max_packet]u8 = undefined,
 
         /// Bring the interface up. Detection for the link-local address starts, and Router
@@ -310,10 +315,20 @@ pub fn Host(comptime o: Options) type {
             return h.routers.select(&h.neighbors);
         }
 
+        /// Whether packets from upper layers may go to `dst` over the link.
+        fn checkDestination(h: *const Self, dst: Address) SendError!void {
+            if (h.addresses.disabled) return error.Disabled;
+            if (dst.isUnspecified() or dst.isLoopback() or dst.isV4Mapped()) return error.Invalid;
+            if (dst.isMulticast()) switch (dst.scope()) {
+                .reserved0 => return error.Invalid,
+                .interface_local => return error.Local,
+                else => {},
+            };
+        }
+
         /// Send one packet. Everything goes out or nothing does.
         pub fn send(h: *Self, now: u64, s: Outgoing, payload: []const u8) SendError!void {
-            if (h.addresses.disabled) return error.Disabled;
-            if (s.dst.isUnspecified() or s.dst.isLoopback()) return error.Invalid;
+            try h.checkDestination(s.dst);
             if (s.checksum_at) |at| if (payload.len < 2 or at > payload.len - 2) return error.Invalid;
             const src = if (s.src) |src| blk: {
                 if (!h.addresses.isAssigned(now, src)) return error.BadSource;
@@ -334,13 +349,12 @@ pub fn Host(comptime o: Options) type {
                 .hop_limit = s.hop_limit orelse h.hop_limit,
                 .src = src,
                 .dst = s.dst,
-            }, payload.len, s.fragment);
+            }, payload.len, .{ .fragment = s.fragment, .proven = !s.unproven });
         }
 
         /// Send an ICMPv6 Echo Request; the answer is an `echo_reply` event.
         pub fn ping(h: *Self, now: u64, dst: Address, id: u16, sequence: u16, data: []const u8) SendError!void {
-            if (h.addresses.disabled) return error.Disabled;
-            if (dst.isUnspecified() or dst.isLoopback()) return error.Invalid;
+            try h.checkDestination(dst);
             const src = h.sourceFor(now, dst, false) orelse return error.NoSource;
             const len = icmpv6.header_len + data.len;
             if (len > max_packet - packet.header_len) return error.TooBig;
@@ -349,12 +363,19 @@ pub fn Host(comptime o: Options) type {
             std.mem.writeInt(u16, m[4..6], id, .big);
             std.mem.writeInt(u16, m[6..8], sequence, .big);
             @memcpy(m[icmpv6.header_len..], data);
-            return h.sendIcmp(now, src, dst, h.hop_limit, len, true);
+            return h.sendIcmp(now, src, dst, h.hop_limit, len, .{ .fragment = true, .proven = true });
         }
+
+        const How = struct {
+            /// Cut the packet up when it does not fit.
+            fragment: bool = false,
+            /// This node wants something from the destination, rather than answering it.
+            proven: bool = false,
+        };
 
         /// Finish and send the ICMPv6 message of `len` octets in `scratch`, after the room for
         /// the IPv6 header; its checksum field is zero.
-        fn sendIcmp(h: *Self, now: u64, src: Address, dst: Address, hop_limit: u8, len: usize, may_fragment: bool) SendError!void {
+        fn sendIcmp(h: *Self, now: u64, src: Address, dst: Address, hop_limit: u8, len: usize, how: How) SendError!void {
             const m = h.scratch[packet.header_len..][0..len];
             std.mem.writeInt(u16, m[2..4], checksum.compute(src, dst, packet.proto.icmpv6, m), .big);
             return h.transmit(now, .{
@@ -362,17 +383,18 @@ pub fn Host(comptime o: Options) type {
                 .hop_limit = hop_limit,
                 .src = src,
                 .dst = dst,
-            }, len, may_fragment);
+            }, len, how);
         }
 
         /// Send the packet whose payload is in `scratch` after the room for its header.
-        fn transmit(h: *Self, now: u64, header: packet.Header, payload_len: usize, may_fragment: bool) SendError!void {
+        fn transmit(h: *Self, now: u64, header: packet.Header, payload_len: usize, how: How) SendError!void {
             const total = packet.header_len + payload_len;
             const dst = header.dst;
-            if (h.addresses.isAssigned(now, dst)) return error.Local;
+            // Also while duplicate detection for it is under way.
+            if (h.addresses.find(dst) != null) return error.Local;
             const hop: Address = if (dst.isMulticast()) dst else h.nextHop(dst) orelse return error.NoRoute;
             const mtu = h.pathMtu(now, dst);
-            if (total > mtu and (!may_fragment or payload_len > 65535)) return error.TooBig;
+            if (total > mtu and (!how.fragment or payload_len > 65535)) return error.TooBig;
 
             var head = header;
             head.payload_len = @intCast(payload_len);
@@ -389,9 +411,10 @@ pub fn Host(comptime o: Options) type {
             if (h.freeFrames() < need) return error.QueueFull;
 
             if (!dst.isMulticast()) {
-                const e = h.destinations.touch(now, dst);
-                if (e.next_hop == null) h.routers.advance(hop);
-                e.next_hop = hop;
+                if (h.destinations.touch(now, dst, how.proven)) |e| {
+                    if (e.next_hop == null) h.routers.advance(hop);
+                    e.next_hop = hop;
+                } else h.routers.advance(hop);
             }
             const to: ?Mac = if (dst.isMulticast()) dst.multicastMac() else h.neighbors.use(now, hop);
             if (fragments) |*f| {
@@ -490,12 +513,12 @@ pub fn Host(comptime o: Options) type {
             const dst: Address = .{ .bytes = invoking[24..40].* };
             // Section 2.2: from the address it was sent to, when that is ours.
             const from = if (h.addresses.isAssigned(now, dst)) dst else h.sourceFor(now, src, false) orelse return;
-            if (!h.errors.take(now)) {
+            if (!h.errors.take(now, h.rng())) {
                 h.stats.errors_limited += 1;
                 return;
             }
             const m = e.write(h.scratch[packet.header_len..], invoking);
-            h.reply(h.sendIcmp(now, from, src, h.hop_limit, m.len, false));
+            h.reply(h.sendIcmp(now, from, src, h.hop_limit, m.len, .{}));
         }
 
         // ---- receiving ----
@@ -615,7 +638,7 @@ pub fn Host(comptime o: Options) type {
                     const out = h.scratch[packet.header_len..][0..m.len];
                     @memcpy(out, m);
                     out[0..4].* = .{ @intFromEnum(icmpv6.Type.echo_reply), 0, 0, 0 };
-                    h.reply(h.sendIcmp(now, from, src, h.hop_limit, m.len, true));
+                    h.reply(h.sendIcmp(now, from, src, h.hop_limit, m.len, .{ .fragment = true }));
                     return null;
                 },
                 .echo_reply => {
@@ -674,7 +697,7 @@ pub fn Host(comptime o: Options) type {
         fn failure(h: *Self, from: Address, r: icmpv6.Report, src: Address, dst: Address) ?Event {
             _ = h;
             const upper = packet.skim(r.invoking) orelse return null;
-            if (!upper.first_fragment) return null;
+            if (!upper.first_fragment or upper.offset == r.invoking.len) return null;
             return .{ .failure = .{
                 .from = from,
                 .type = r.type,
@@ -705,7 +728,7 @@ pub fn Host(comptime o: Options) type {
                     // Whoever asked by unicast has the link-layer address already.
                     const lladdr: ?Mac = if (multicast) h.mac() else null;
                     const m = nd.writeAdvertisement(h.scratch[packet.header_len..][0..nd.max_written], ns.target, lladdr, !src.isUnspecified());
-                    h.reply(h.sendIcmp(now, ns.target, to, 255, m.len, false));
+                    h.reply(h.sendIcmp(now, ns.target, to, 255, m.len, .{}));
                 },
             }
         }
@@ -721,6 +744,7 @@ pub fn Host(comptime o: Options) type {
         }
 
         fn routerAdvertised(h: *Self, now: u64, src: Address, ra: nd.RouterAdvertisement) void {
+            if (h.addresses.find(src) != null) return; // a forgery: this node is no router
             const changed = h.routers.update(now, src, now +| @as(u64, ra.lifetime_s) * 1000);
             if (changed) {
                 h.destinations.forgetNextHop(src);
@@ -772,9 +796,7 @@ pub fn Host(comptime o: Options) type {
         /// `nextFrame` has any: with no frame free, timers wait.
         pub fn poll(h: *Self, now: u64) ?Event {
             while (true) {
-                if (h.unreachable_hop) |hop| {
-                    if (h.failedFrame(hop)) |event| return event;
-                }
+                if (h.failedFrame()) |event| return event;
                 while (h.routers.expire(now)) |addr| h.destinations.forgetNextHop(addr);
                 if (h.prefixes.expire(now)) h.destinations.forgetChoices();
                 if (now >= h.redraw_at) h.drawReachable(now);
@@ -804,7 +826,7 @@ pub fn Host(comptime o: Options) type {
                     .leave => |addr| h.groups.leave(now, addr.solicitedNode()),
                     .probe => |p| {
                         const m = nd.writeSolicitation(h.scratch[packet.header_len..][0..nd.max_written], p.target, null, p.nonce);
-                        h.reply(h.sendIcmp(now, .unspecified, p.target.solicitedNode(), 255, m.len, false));
+                        h.reply(h.sendIcmp(now, .unspecified, p.target.solicitedNode(), 255, m.len, .{}));
                     },
                     .assigned => |origin| if (origin == .link_local) {
                         h.groups.announceAll(now);
@@ -819,15 +841,12 @@ pub fn Host(comptime o: Options) type {
                 h.solicit_at = now +| solicitation_interval_ms;
                 const from = h.addresses.linkLocal();
                 const m = nd.writeRouterSolicitation(h.scratch[packet.header_len..][0..nd.max_written], if (from == null) null else h.mac());
-                h.reply(h.sendIcmp(now, from orelse .unspecified, .all_routers, 255, m.len, false));
+                h.reply(h.sendIcmp(now, from orelse .unspecified, .all_routers, 255, m.len, .{}));
                 return true;
             }
             if (h.neighbors.poll(now)) |action| {
                 switch (action) {
-                    .failed => |addr| {
-                        h.destinations.forgetNextHop(addr);
-                        h.unreachable_hop = addr;
-                    },
+                    .failed => |addr| h.destinations.forgetNextHop(addr),
                     .solicit => |s| h.solicit(now, s.target, s.mac),
                 }
                 return true;
@@ -845,7 +864,7 @@ pub fn Host(comptime o: Options) type {
             const m = nd.writeSolicitation(h.scratch[packet.header_len..][0..nd.max_written], target, h.mac(), null);
             const len = m.len;
             if (to == null) {
-                h.reply(h.sendIcmp(now, from, target.solicitedNode(), 255, len, false));
+                h.reply(h.sendIcmp(now, from, target.solicitedNode(), 255, len, .{}));
                 return;
             }
             // A probe goes to the address being probed, not through `use`, which would count
@@ -876,13 +895,19 @@ pub fn Host(comptime o: Options) type {
                 .hop_limit = 1,
                 .src = src,
                 .dst = r.dst,
-            }, options.len + r.message.len, false);
+            }, options.len + r.message.len, .{});
         }
 
-        /// Hand back one frame that waited for an address that did not answer (section 7.2.2).
-        fn failedFrame(h: *Self, hop: Address) ?Event {
+        /// Whether `f` waits for a neighbor that did not answer (section 7.2.2), or that had to
+        /// make room for others: either way the cache has no entry for it any more.
+        fn waitsInVain(h: *const Self, f: *const Frame) bool {
+            return f.state == .waiting and !h.neighbors.has(f.next_hop);
+        }
+
+        /// Hand back one frame that waits in vain.
+        fn failedFrame(h: *Self) ?Event {
             for (&h.frames) |*f| {
-                if (f.state != .waiting or !f.next_hop.eql(hop)) continue;
+                if (!h.waitsInVain(f)) continue;
                 f.state = .free;
                 const invoking = f.bytes[ethernet_header_len..f.len];
                 const src: Address = .{ .bytes = invoking[8..24].* };
@@ -894,13 +919,12 @@ pub fn Host(comptime o: Options) type {
                     .invoking = invoking,
                 }, src, dst) orelse continue;
             }
-            h.unreachable_hop = null;
             return null;
         }
 
         /// When `poll` next has something to do; null when never. May lie in the past.
         pub fn nextDeadline(h: *const Self) ?u64 {
-            if (h.unreachable_hop != null) return 0;
+            for (&h.frames) |*f| if (h.waitsInVain(f)) return 0;
             var min: u64 = h.redraw_at;
             if (h.addresses.disabled) return min;
             const parts = [_]?u64{

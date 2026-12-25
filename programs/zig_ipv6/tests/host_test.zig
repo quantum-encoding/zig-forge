@@ -598,14 +598,14 @@ test "path MTU: down only, not under 1280, for destinations in use, and forgotte
 
 test "path MTU: the table itself refuses values under 1280" {
     var d: ipv6.route.Destinations(2) = .{};
-    _ = d.touch(0, far);
+    _ = d.touch(0, far, true);
     try t.expect(!d.tooBig(0, far, 1279, 1500));
     try t.expectEqual(1500, d.pathMtu(0, far, 1500));
     try t.expect(d.tooBig(0, far, 1280, 1500));
     // A full table forgets the destination used longest ago.
-    _ = d.touch(1, near);
-    _ = d.touch(2, far);
-    _ = d.touch(3, ip("2001:db8::3"));
+    _ = d.touch(1, near, true);
+    _ = d.touch(2, far, true);
+    _ = d.touch(3, ip("2001:db8::3"), true);
     try t.expect(d.find(near) == null and d.find(far) != null);
 }
 
@@ -805,7 +805,7 @@ test "receive: a datagram is delivered with its addresses; one from ::1, ourselv
     }
 }
 
-test "errors: ten in a burst, then ten a second (RFC 4443 section 2.4 (f))" {
+test "errors: at most ten in a burst, then ten a second (RFC 4443 section 2.4 (f))" {
     var r: Rig = try .init(.{ .now = 1_000_000 });
     defer r.deinit();
     var rows: vectors.Rows = .init(@embedFile("linux_answers.tsv"));
@@ -819,13 +819,16 @@ test "errors: ten in a burst, then ten a second (RFC 4443 section 2.4 (f))" {
     r.neighbor(ip("2001:db8::99"), .{ 2, 0, 0, 0, 0, 0x99 });
     r.forget();
     for (0..50) |_| try r.receive(frame);
-    try t.expectEqual(10, r.sent.items.len);
-    try t.expectEqual(40, r.h.stats.errors_limited);
-    for (0..20) |_| {
+    const burst = r.sent.items.len;
+    try t.expect(burst >= 5 and burst <= 10);
+    try t.expectEqual(50 - burst, r.h.stats.errors_limited);
+    for (0..200) |_| {
         r.now += 50;
         try r.receive(frame);
     }
-    try t.expectEqual(20, r.sent.items.len);
+    // A hundred tokens in ten seconds, at one or two each.
+    const steady = r.sent.items.len - burst;
+    try t.expect(steady >= 55 and steady <= 100);
 }
 
 test "ping: an echo request goes out whole and its reply comes back as an event" {
