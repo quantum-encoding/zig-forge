@@ -359,7 +359,7 @@ def mend_one(work, undo_dir, bases, seed):
 def mend(work, count, first):
     src = os.path.join(work, "csrc2")
     corrupt_tree(src)
-    undo_dir = os.path.join(work, f"undo-{int(time.time())}")
+    undo_dir = os.path.join(work, f"undo-{int(time.time())}-{os.getpid()}")
     os.makedirs(undo_dir)
     bases = {}
     for name, opts in CORRUPT_BASES:
@@ -748,7 +748,7 @@ def crash_one(work, undo_dir, tests, name, seed):
 def crash(work, source, seed):
     """Every third image of the corpus that is small and repairable, one cut each."""
     tests = os.path.join(source, "tests")
-    undo_dir = os.path.join(work, f"undo-{int(time.time())}")
+    undo_dir = os.path.join(work, f"undo-{int(time.time())}-{os.getpid()}")
     os.makedirs(undo_dir)
     names = [n for n in sorted(os.listdir(tests)) if n[0] in "fj" and os.path.exists(os.path.join(tests, n, "image.gz"))]
     names = [n for n in names[seed % 3::3] if n not in REPAIR_KNOWN]
@@ -767,7 +767,7 @@ def crash(work, source, seed):
 
 def repair(work, source, only=()):
     tests = os.path.join(source, "tests")
-    undo_dir = os.path.join(work, f"undo-{int(time.time())}")
+    undo_dir = os.path.join(work, f"undo-{int(time.time())}-{os.getpid()}")
     os.makedirs(undo_dir)
     names = [n for n in sorted(os.listdir(tests)) if n[0] in "fj" and os.path.exists(os.path.join(tests, n, "image.gz"))]
     names = [n for n in names if not only or n in only]

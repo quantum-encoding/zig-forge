@@ -241,6 +241,14 @@ const extent_cases = [_]Case{
     }.go },
     .{ .fs = .ext4, .kind = .extent_node, .injure = struct {
         fn go(l: *Lab) !void {
+            // A node that claims room for fewer entries than it has room for.
+            const n = try l.inode("/slow");
+            w16(n.blockArea(), 4, 1);
+            try l.fs.writeInode(n);
+        }
+    }.go },
+    .{ .fs = .ext4, .kind = .extent_node, .injure = struct {
+        fn go(l: *Lab) !void {
             const n, const at = try extentLeaf(l);
             w16(l.data(), 2, 2000);
             try putLeaf(l, n, at);
@@ -452,6 +460,12 @@ const group_cases = [_]Case{
             l.bytes[1024 + S.wtime] ^= 1;
         }
     }.go },
+    .{ .fs = .ext4, .kind = .super_reserved_blocks, .injure = struct {
+        fn go(l: *Lab) !void {
+            l.fs.sb.set(u32, S.r_blocks_count_lo, @intCast(l.fs.geo.blocks_count - 1));
+            try l.supers();
+        }
+    }.go },
     .{ .fs = .ext4, .kind = .desc_checksum, .injure = struct {
         fn go(l: *Lab) !void {
             l.bytes[2 * 1024 + G.checksum] ^= 1;
@@ -583,4 +597,90 @@ test "injuries to directories are named and repaired" {
 }
 test "injuries to groups, the superblock and the journal are named and repaired" {
     try all(&group_cases);
+}
+
+fn mend(overlay: *zfsck.Overlay) !void {
+    var log: zfsck.problem.Log = .{ .gpa = gpa };
+    defer log.deinit();
+    const res = try zfsck.fsck.run(gpa, overlay, .{ .now = 1_800_000_000, .until_clean = true, .replay = true }, &log);
+    try std.testing.expect(res.clean);
+}
+
+test "a repair keeps what can be kept" {
+    // A link whose attribute block is nonsense is still a link.
+    {
+        const l = try Lab.init("ext4");
+        defer l.deinit();
+        const n = try l.inode("/fast");
+        n.setFileAcl(l.fs.desc(0).blockBitmap());
+        n.setSectors(&l.fs.geo, 2);
+        try l.fs.writeInode(n);
+        var overlay: zfsck.Overlay = .init(gpa, l.mem.device());
+        defer overlay.deinit();
+        try mend(&overlay);
+        var fs: zfsck.Fs = try .open(gpa, overlay.device(), .{});
+        defer fs.deinit();
+        var text: [64]u8 = undefined;
+        try std.testing.expectEqualStrings("quick", try fs.readLink(try fs.readInode(try fs.resolve("/fast"), &l.raw), &text));
+    }
+    // A tree deeper than the kernel accepts still leads to the data.
+    {
+        const l = try Lab.init("ext4_plain");
+        defer l.deinit();
+        const n = try l.inode("/frag");
+        var before: [1000]u8 = undefined;
+        try std.testing.expectEqual(1000, try l.fs.read(n, 9000, &before));
+        const m = try zfsck.reader.Fs.map(&l.fs, n, 0);
+        // Seven levels, in blocks at the end of the image that nothing uses.
+        var node: [4096]u8 = @splat(0);
+        const all_of_it: f.Extent = .{ .lblk = 0, .len = 1, .pblk = m.pblk.? };
+        var top: u64 = l.fs.geo.blocks_count - 1;
+        (f.ExtentHeader{ .entries = 1, .max = 340, .depth = 0 }).write(&node);
+        all_of_it.encode(node[12..24]);
+        try l.fs.writeBlock(top, &node);
+        for (1..7) |depth| {
+            (f.ExtentHeader{ .entries = 1, .max = 340, .depth = @intCast(depth) }).write(&node);
+            (f.ExtentIndex{ .lblk = 0, .child = top }).encode(node[12..24]);
+            top -= 1;
+            try l.fs.writeBlock(top, &node);
+        }
+        (f.ExtentHeader{ .entries = 1, .max = 4, .depth = 7 }).write(n.blockArea());
+        (f.ExtentIndex{ .lblk = 0, .child = top }).encode(n.blockArea()[12..24]);
+        n.setSize(1);
+        try l.fs.writeInode(n);
+        var overlay: zfsck.Overlay = .init(gpa, l.mem.device());
+        defer overlay.deinit();
+        try mend(&overlay);
+        var fs: zfsck.Fs = try .open(gpa, overlay.device(), .{});
+        defer fs.deinit();
+        var byte: [1]u8 = undefined;
+        try std.testing.expectEqual(1, try fs.read(try fs.readInode(try fs.resolve("/frag"), &l.raw), 0, &byte));
+        try std.testing.expectEqual(1, byte[0]);
+    }
+}
+
+test "fast commits are refused before anything is replayed" {
+    const bytes = try hostile.inflate(gpa, @embedFile("testdata/journal_plain.img.gz"));
+    defer gpa.free(bytes);
+    var mem: zfsck.device.Mem = .{ .bytes = bytes };
+    var fs: zfsck.Fs = try .open(gpa, mem.device(), .{});
+    defer fs.deinit();
+    const raw = try gpa.alloc(u8, fs.geo.inode_size);
+    defer gpa.free(raw);
+    const n = try fs.readInode(8, raw);
+    const super: usize = @intCast((try fs.map(n, 0)).pblk.? * 1024);
+    // Version 2 with the fast commit feature: by default the last 256 blocks are its area,
+    // which starts one block in. The log holds transactions 1 to 4.
+    bytes[super + 0x2B] |= 0x20;
+    const area: usize = @intCast((try fs.map(n, 1024 - 256 + 1)).pblk.? * 1024);
+    @memcpy(bytes[area..][0..12], &[_]u8{ 9, 0, 8, 0, 0, 0, 0, 0, 5, 0, 0, 0 });
+    var overlay: zfsck.Overlay = .init(gpa, mem.device());
+    defer overlay.deinit();
+    var log: zfsck.problem.Log = .{ .gpa = gpa };
+    defer log.deinit();
+    try std.testing.expectError(error.Unsupported, zfsck.fsck.run(gpa, &overlay, .{ .replay = true }, &log));
+    try std.testing.expectEqual(0, overlay.pieces.count());
+    // Ones older than the log's end were already committed the ordinary way.
+    bytes[area + 8] = 4;
+    _ = try zfsck.fsck.run(gpa, &overlay, .{ .replay = true }, &log);
 }

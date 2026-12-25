@@ -19,6 +19,7 @@ pub const Kind = enum {
     super_journal_fields,
     super_reserved_gdt,
     super_quota_ino,
+    super_quota_unchecked,
     super_orphan_head,
     super_future_time,
     super_error_state,
@@ -161,6 +162,7 @@ pub const Kind = enum {
             .super_journal_fields => "superblock journal fields contradict the feature flags",
             .super_reserved_gdt => "reserved descriptor blocks without a resize inode",
             .super_quota_ino => "superblock names an invalid quota inode",
+            .super_quota_unchecked => "quota usage is neither checked nor updated; e2fsck can do that",
             .super_orphan_head => "superblock names an invalid first orphan inode",
             .super_future_time => "superblock time is in the future",
             .super_error_state => "the kernel recorded errors in this filesystem",
@@ -283,7 +285,7 @@ pub const Kind = enum {
     /// Findings that are worth a line but are not damage: they do not affect the verdict.
     pub fn informational(k: Kind) bool {
         return switch (k) {
-            .journal_needs_recovery, .super_future_time, .super_error_state, .dir_entry_no_type => true,
+            .journal_needs_recovery, .super_future_time, .super_error_state, .super_quota_unchecked, .dir_entry_no_type => true,
             else => false,
         };
     }

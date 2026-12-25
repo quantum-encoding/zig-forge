@@ -275,10 +275,10 @@ const One = struct {
                 // Neither a tree nor inline data: if the pointers make sense it is a plain
                 // block map, and what they point to should not be lost.
                 clear(o, IF.inline_data);
-                for (0..15) |i| {
+                if (n.isReg() or n.isDir()) for (0..15) |i| {
                     const v = rd(u32, n.blockArea(), 4 * i);
                     if (v != 0 and !c.inRange(v)) return .drop;
-                }
+                };
             }
         }
         if (n.has(IF.inline_data) and n.ino >= geo.first_ino) {
@@ -845,7 +845,7 @@ const Walk = struct {
             w.dirty = true;
             return;
         };
-        if (h.depth > f.max_extent_depth) {
+        if (h.depth > f.max_extent_depth or !h.plausibleMax(root.len)) {
             try w.bad(.extent_node, null);
             w.rewrite = true;
         }
@@ -929,6 +929,10 @@ const Walk = struct {
             }
             if (rd(u32, child, 12) != x.lblk) {
                 try w.bad(.extent_index_start, x.child);
+                w.rewrite = true;
+            }
+            if (!ch.?.plausibleMax(child.len)) {
+                try w.bad(.extent_node, x.child);
                 w.rewrite = true;
             }
             if (c.isMeta(x.child)) w.rewrite = true;

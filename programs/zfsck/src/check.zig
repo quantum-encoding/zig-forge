@@ -339,6 +339,7 @@ pub const Checker = struct {
             c.backups_dirty = true;
         }
         if (geo.hasRo(f.RoCompat.quota)) {
+            if (!c.log.has(.super_quota_unchecked)) try c.report(.{ .kind = .super_quota_unchecked });
             const wanted = [_]u32{ f.Ino.usr_quota, f.Ino.grp_quota, 0 };
             for ([_]usize{ S.usr_quota_inum, S.grp_quota_inum, S.prj_quota_inum }, wanted) |off, want| {
                 const v = sb.get(u32, off);

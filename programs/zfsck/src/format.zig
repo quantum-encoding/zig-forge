@@ -873,6 +873,11 @@ pub const ExtentHeader = struct {
         return h;
     }
 
+    /// Whether `max` is what a node this size has, give or take the room for a checksum.
+    pub fn plausibleMax(h: ExtentHeader, node_len: usize) bool {
+        return @as(usize, h.max) + 2 >= capacity(node_len);
+    }
+
     pub fn write(h: ExtentHeader, node: []u8) void {
         wr(u16, node, 0, extent_magic);
         wr(u16, node, 2, h.entries);
